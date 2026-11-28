@@ -238,6 +238,14 @@ def main() -> int:
             f"Expected macOS ARM64, got {platform.system()} {platform.machine()}"
         )
 
+    framework_text = os.environ.get("ZERO_VERIFIED_PYTHON_FRAMEWORK", "")
+    expected_framework_sha256 = os.environ.get("ZERO_VERIFIED_PYTHON_FRAMEWORK_SHA256", "")
+    if not framework_text or not expected_framework_sha256:
+        raise RuntimeError("Verified installer framework path and SHA-256 are required")
+    runtime_sha256 = verify_installer_runtime(
+        Path(framework_text), expected_framework_sha256, Path(sys.base_prefix)
+    )
+
     output = Path(os.environ["RUNNER_TEMP"]) / "zero-coreml-toolchain-audit"
     wheelhouse = output / "wheelhouse"
     output.mkdir(parents=True, exist_ok=True)
@@ -358,13 +366,7 @@ print({
 '''
     import_output = run([sys.executable, "-c", import_test], env=offline_env)
 
-    framework_text = os.environ.get("ZERO_VERIFIED_PYTHON_FRAMEWORK", "")
-    expected_framework_sha256 = os.environ.get("ZERO_VERIFIED_PYTHON_FRAMEWORK_SHA256", "")
-    if not framework_text or not expected_framework_sha256:
-        raise RuntimeError("Verified installer framework path and SHA-256 are required")
-    runtime_sha256 = verify_installer_runtime(
-        Path(framework_text), expected_framework_sha256, Path(sys.base_prefix)
-    )
+
     provenance_matrix = {
         "schema_version": 1,
         "purpose": "per-wheel PEP 740 Integrity API evidence with Sigstore verification for every present attestation bundle",
