@@ -31,9 +31,11 @@ class CPythonInstallerAuditTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             framework = Path(temporary) / "Python.framework"
             version = framework / "Versions" / "3.12"
-            version.mkdir(parents=True)
+            (version / "bin").mkdir(parents=True)
+            executable = version / "bin" / "python3.12"
+            executable.write_text("verified runtime")
             with self.assertRaisesRegex(RuntimeError, "fingerprint mismatch"):
-                verify_installer_runtime(framework, "0" * 64, version / "bin" / "python3.12")
+                verify_installer_runtime(framework, "0" * 64, executable)
 
     def test_toolchain_runtime_rejects_executable_outside_verified_framework(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -54,7 +56,7 @@ class CPythonInstallerAuditTests(unittest.TestCase):
             other = Path(temporary) / "other-python"
             other.mkdir()
             expected = runtime_tree_sha256(framework)
-            with self.assertRaisesRegex(RuntimeError, "not based on the verified installer"):
+            with self.assertRaisesRegex(RuntimeError, "outside the verified installer runtime"):
                 verify_installer_runtime(framework, expected, other / "python")
 
     def test_verifier_venv_symlink_is_not_resolved_to_base_python(self):
