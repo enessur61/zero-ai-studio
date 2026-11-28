@@ -166,7 +166,7 @@ def verify_pypi_attestations(
         bundle_file = evidence_dir / f"{wheel.name}.bundle-{index + 1}.provenance.json"
         bundle_file.write_text(
             json.dumps({"version": payload.get("version", 1), "attestation_bundles": [bundle]},
-                       indent=2, sort_keys=True) + "\\n",
+                       indent=2, sort_keys=True) + "\n",
             encoding="utf-8",
         )
         try:
