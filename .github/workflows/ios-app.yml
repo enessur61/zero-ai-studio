@@ -194,6 +194,10 @@ jobs:
           python-version: "3.12.10"
           architecture: "arm64"
 
+      - name: Test CPython installer and PyPI provenance verification gates
+        working-directory: tools/model-build/llama32-coreml
+        run: python -m unittest -v test_audit_cpython_installer
+
       - name: Install hash-locked Sigstore and PyPI attestation verifiers
         shell: bash
         run: |
