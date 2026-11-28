@@ -255,15 +255,6 @@ def main() -> int:
     lock_path = output / "requirements.lock"
     report_path = output / "toolchain-audit.json"
 
-    pip_probe = subprocess.run(
-        [sys.executable, "-m", "pip", "--version"],
-        check=False, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-    )
-    pip_bootstrap_output = ""
-    if pip_probe.returncode != 0:
-        # The python.org installer authenticates ensurepip's bundled pip wheel.
-        # Bootstrap it only after the pristine framework fingerprint was checked.
-        pip_bootstrap_output = run([sys.executable, "-m", "ensurepip", "--upgrade"]).strip()
     pip_python = os.environ.get("ZERO_PIP_EXECUTABLE", "")
     if not pip_python or not Path(pip_python).is_file():
         raise RuntimeError("ZERO_PIP_EXECUTABLE must identify the runner's pinned Python 3.12.10 pip helper")
@@ -388,7 +379,12 @@ print({
 })
 '''
     import_output = run([sys.executable, "-c", import_test], env=offline_env)
-
+    final_runtime_sha256 = runtime_tree_sha256(Path(framework_text))
+    if final_runtime_sha256 != runtime_sha256:
+        raise RuntimeError(
+            "Verified CPython.framework changed during toolchain audit: "
+            f"{runtime_sha256} -> {final_runtime_sha256}"
+        )
 
     provenance_matrix = {
         "schema_version": 1,
@@ -419,7 +415,6 @@ print({
             "base_runtime_tree_sha256": runtime_sha256,
             "pip": pip_version,
         "pip_execution_scope": "runner CPython helper; packages installed to isolated target and imported by verified installer CPython",
-            "pip_bootstrap_from_verified_ensurepip": pip_bootstrap_output,
         },
         "platform": platform.platform(),
         "wheel_count": len(wheel_records),
