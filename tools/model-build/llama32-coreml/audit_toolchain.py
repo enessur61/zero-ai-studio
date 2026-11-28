@@ -33,10 +33,13 @@ def verify_installer_runtime(framework_root: Path, expected_sha256: str, executa
     executable = executable_path.resolve()
     if framework_root.name != "Python.framework" or not expected_base.is_dir():
         raise RuntimeError(f"Unexpected verified Python framework layout: {framework_root}")
-    if not executable.is_file() or not executable.is_relative_to(expected_base):
+    exists = executable.is_file()
+    contained = executable.is_relative_to(expected_base)
+    if not exists or not contained:
         raise RuntimeError(
             f"Running Python executable is outside the verified installer runtime: "
-            f"{executable} (expected beneath {expected_base})"
+            f"{executable} (expected beneath {expected_base}; is_file={exists}; "
+            f"is_relative_to_base={contained})"
         )
     actual = runtime_tree_sha256(framework_root)
     if not expected_sha256 or actual != expected_sha256:
