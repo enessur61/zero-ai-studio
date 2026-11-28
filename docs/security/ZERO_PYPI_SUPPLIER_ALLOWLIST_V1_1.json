@@ -93,7 +93,7 @@
         "workflow_blob_sha1": "78d98f68088e224f44b7eed9935ffaa9de50b921",
         "workflow_run_id": 23299546967,
         "workflow_event": "release",
-        "workflow_ref": "refs/heads/26.1.0",
+        "workflow_ref": "refs/tags/26.1.0 (release event head ref 26.1.0)",
         "workflow_run_conclusion": "success",
         "jobs": {
           "build_verify": {
