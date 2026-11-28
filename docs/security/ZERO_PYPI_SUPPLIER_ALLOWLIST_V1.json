@@ -49,7 +49,7 @@
       "branch_or_tag_protection": "NOT_VERIFIED",
       "exact_workflow_revision": {
         "ref": "4.16.0",
-        "git_blob_sha256": "b44bbf11266b27fc5e73e6a462dd027c3e69f062",
+        "git_blob_sha1": "b44bbf11266b27fc5e73e6a462dd027c3e69f062",
         "commit_sha_bound_by_publish_attestation": false
       }
     },
@@ -79,7 +79,7 @@
       "branch_or_tag_protection": "NOT_VERIFIED",
       "exact_workflow_revision": {
         "ref": "26.1.0",
-        "git_blob_sha256": "78d98f68088e224f44b7eed9935ffaa9de50b921",
+        "git_blob_sha1": "78d98f68088e224f44b7eed9935ffaa9de50b921",
         "commit_sha_bound_by_publish_attestation": false
       }
     },
@@ -109,7 +109,7 @@
       "branch_or_tag_protection": "NOT_VERIFIED",
       "exact_workflow_revision": {
         "ref": "v26.2.1",
-        "git_blob_sha256": "5e6b3ced5534f780068b3b4f0b61efea44f17a6f",
+        "git_blob_sha1": "5e6b3ced5534f780068b3b4f0b61efea44f17a6f",
         "commit_sha_bound_by_publish_attestation": false
       }
     },
@@ -139,7 +139,7 @@
       "branch_or_tag_protection": "NOT_VERIFIED",
       "exact_workflow_revision": {
         "ref": "8.5.1",
-        "git_blob_sha256": "0dc1dbc3ece33d1e9383fe9c24e12776f0642e5d",
+        "git_blob_sha1": "0dc1dbc3ece33d1e9383fe9c24e12776f0642e5d",
         "commit_sha_bound_by_publish_attestation": false
       }
     },
@@ -169,7 +169,7 @@
       "branch_or_tag_protection": "NOT_VERIFIED",
       "exact_workflow_revision": {
         "ref": "4.3.2",
-        "git_blob_sha256": "2f19db978c5f162b8dacf5f024fe67f61a5f7c37",
+        "git_blob_sha1": "2f19db978c5f162b8dacf5f024fe67f61a5f7c37",
         "commit_sha_bound_by_publish_attestation": false
       }
     },
@@ -199,7 +199,7 @@
       "branch_or_tag_protection": "NOT_VERIFIED",
       "exact_workflow_revision": {
         "ref": "main",
-        "git_blob_sha256": "c7a35343f025329b79b49b6e67a29e4b4ddc906e",
+        "git_blob_sha1": "c7a35343f025329b79b49b6e67a29e4b4ddc906e",
         "commit_sha_bound_by_publish_attestation": false
       }
     },
@@ -229,7 +229,7 @@
       "branch_or_tag_protection": "NOT_VERIFIED",
       "exact_workflow_revision": {
         "ref": "v2.16.2",
-        "git_blob_sha256": "4691b12ffcf719f4a6a721d98add74902bc7d43e",
+        "git_blob_sha1": "4691b12ffcf719f4a6a721d98add74902bc7d43e",
         "commit_sha_bound_by_publish_attestation": false
       }
     },
@@ -259,7 +259,7 @@
       "branch_or_tag_protection": "NOT_VERIFIED",
       "exact_workflow_revision": {
         "ref": "v2.16.2",
-        "git_blob_sha256": "4691b12ffcf719f4a6a721d98add74902bc7d43e",
+        "git_blob_sha1": "4691b12ffcf719f4a6a721d98add74902bc7d43e",
         "commit_sha_bound_by_publish_attestation": false
       }
     },
@@ -289,7 +289,7 @@
       "branch_or_tag_protection": "NOT_VERIFIED",
       "exact_workflow_revision": {
         "ref": "main",
-        "git_blob_sha256": "3e6a7d39cbb2d42f1084f6846babc83a38f4104d",
+        "git_blob_sha1": "3e6a7d39cbb2d42f1084f6846babc83a38f4104d",
         "commit_sha_bound_by_publish_attestation": false
       }
     },
@@ -319,7 +319,7 @@
       "branch_or_tag_protection": "NOT_VERIFIED",
       "exact_workflow_revision": {
         "ref": "v3.20",
-        "git_blob_sha256": "4debdb85d01773cafdffc7e941d5ea7eed5525fd",
+        "git_blob_sha1": "4debdb85d01773cafdffc7e941d5ea7eed5525fd",
         "commit_sha_bound_by_publish_attestation": false
       }
     },
@@ -349,7 +349,7 @@
       "branch_or_tag_protection": "NOT_VERIFIED",
       "exact_workflow_revision": {
         "ref": "v4.3.0",
-        "git_blob_sha256": "44c350ccbd0d1f6be888abf0e03d7a9c8cdf21e2",
+        "git_blob_sha1": "44c350ccbd0d1f6be888abf0e03d7a9c8cdf21e2",
         "commit_sha_bound_by_publish_attestation": false
       }
     },
@@ -379,7 +379,7 @@
       "branch_or_tag_protection": "NOT_VERIFIED",
       "exact_workflow_revision": {
         "ref": "3.1.6",
-        "git_blob_sha256": "d609abdb645b25e211cab8f50943a92f34bea20e",
+        "git_blob_sha1": "d609abdb645b25e211cab8f50943a92f34bea20e",
         "commit_sha_bound_by_publish_attestation": false
       }
     },
@@ -409,7 +409,7 @@
       "branch_or_tag_protection": "NOT_VERIFIED",
       "exact_workflow_revision": {
         "ref": "3.0.4",
-        "git_blob_sha256": "722a88279a609b817e387dbc3b2dc8db42b821c4",
+        "git_blob_sha1": "722a88279a609b817e387dbc3b2dc8db42b821c4",
         "commit_sha_bound_by_publish_attestation": false
       }
     },
@@ -439,7 +439,7 @@
       "branch_or_tag_protection": "NOT_VERIFIED",
       "exact_workflow_revision": {
         "ref": "networkx-3.7",
-        "git_blob_sha256": "0cf5fe66e582e528ac53dfcbb164b0fbb8f04880",
+        "git_blob_sha1": "0cf5fe66e582e528ac53dfcbb164b0fbb8f04880",
         "commit_sha_bound_by_publish_attestation": false
       }
     },
@@ -469,7 +469,7 @@
       "branch_or_tag_protection": "NOT_VERIFIED",
       "exact_workflow_revision": {
         "ref": "maintenance/2.5.x",
-        "git_blob_sha256": "2c009ead9938096cc4a3cbc0a66e9a4a93fa7ca3",
+        "git_blob_sha1": "2c009ead9938096cc4a3cbc0a66e9a4a93fa7ca3",
         "commit_sha_bound_by_publish_attestation": false
       }
     },
@@ -499,7 +499,7 @@
       "branch_or_tag_protection": "NOT_VERIFIED",
       "exact_workflow_revision": {
         "ref": "main",
-        "git_blob_sha256": "6e01117cbb5cbc0cda78d98cae8c4eb076b11390",
+        "git_blob_sha1": "6e01117cbb5cbc0cda78d98cae8c4eb076b11390",
         "commit_sha_bound_by_publish_attestation": false
       }
     },
@@ -529,7 +529,7 @@
       "branch_or_tag_protection": "NOT_VERIFIED",
       "exact_workflow_revision": {
         "ref": "25.0.1",
-        "git_blob_sha256": "60b32a5c960f4c8e75caa8eac6b4d01b064bf2b4",
+        "git_blob_sha1": "60b32a5c960f4c8e75caa8eac6b4d01b064bf2b4",
         "commit_sha_bound_by_publish_attestation": false
       }
     },
@@ -559,7 +559,7 @@
       "branch_or_tag_protection": "NOT_VERIFIED",
       "exact_workflow_revision": {
         "ref": "v2.14.4",
-        "git_blob_sha256": "f04f109aebd9e49ed2c952bf9d504d2d01a5b28a",
+        "git_blob_sha1": "f04f109aebd9e49ed2c952bf9d504d2d01a5b28a",
         "commit_sha_bound_by_publish_attestation": false
       }
     },
@@ -589,7 +589,7 @@
       "branch_or_tag_protection": "NOT_VERIFIED",
       "exact_workflow_revision": {
         "ref": "sympy-1.14.0",
-        "git_blob_sha256": "2a6da6848aca418bae7e6704a27e20b29de5d113",
+        "git_blob_sha1": "2a6da6848aca418bae7e6704a27e20b29de5d113",
         "commit_sha_bound_by_publish_attestation": false
       }
     },
@@ -619,7 +619,7 @@
       "branch_or_tag_protection": "NOT_VERIFIED",
       "exact_workflow_revision": {
         "ref": "v0.23.3",
-        "git_blob_sha256": "d0aa739efbc6ff0b8bc1d06e4bb5e2b4c94d4c5c",
+        "git_blob_sha1": "d0aa739efbc6ff0b8bc1d06e4bb5e2b4c94d4c5c",
         "commit_sha_bound_by_publish_attestation": false
       }
     },
@@ -649,7 +649,7 @@
       "branch_or_tag_protection": "NOT_VERIFIED",
       "exact_workflow_revision": {
         "ref": "v4.70.1",
-        "git_blob_sha256": "7189586a581a4b7170ea79459938d180169519dd",
+        "git_blob_sha1": "7189586a581a4b7170ea79459938d180169519dd",
         "commit_sha_bound_by_publish_attestation": false
       }
     },
@@ -679,7 +679,7 @@
       "branch_or_tag_protection": "NOT_VERIFIED",
       "exact_workflow_revision": {
         "ref": "v5.24.1",
-        "git_blob_sha256": "d2de5d30e987191d9e6e3df682f4ea5bb2fa74ef",
+        "git_blob_sha1": "d2de5d30e987191d9e6e3df682f4ea5bb2fa74ef",
         "commit_sha_bound_by_publish_attestation": false
       }
     },
@@ -709,7 +709,7 @@
       "branch_or_tag_protection": "NOT_VERIFIED",
       "exact_workflow_revision": {
         "ref": "v0.10.5",
-        "git_blob_sha256": "9fe9a73de46556cab89d7851e24177a335f4a837",
+        "git_blob_sha1": "9fe9a73de46556cab89d7851e24177a335f4a837",
         "commit_sha_bound_by_publish_attestation": false
       }
     },
@@ -739,7 +739,7 @@
       "branch_or_tag_protection": "NOT_VERIFIED",
       "exact_workflow_revision": {
         "ref": "4.16.0",
-        "git_blob_sha256": "72efb7f71b4632448613d1c4171f03ce2b41a895",
+        "git_blob_sha1": "72efb7f71b4632448613d1c4171f03ce2b41a895",
         "commit_sha_bound_by_publish_attestation": false
       }
     },
@@ -769,7 +769,7 @@
       "branch_or_tag_protection": "NOT_VERIFIED",
       "exact_workflow_revision": {
         "ref": "v0.4.5",
-        "git_blob_sha256": "16518921fb43f809d281c42da30df1dddfc996c2",
+        "git_blob_sha1": "16518921fb43f809d281c42da30df1dddfc996c2",
         "commit_sha_bound_by_publish_attestation": false
       }
     }
