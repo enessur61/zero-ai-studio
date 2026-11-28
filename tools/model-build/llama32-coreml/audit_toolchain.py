@@ -26,16 +26,17 @@ ROOT = Path(__file__).resolve().parent
 EXPECTED_BASE_RUNTIME_TREE_SHA256 = None
 
 
-def verify_installer_runtime(framework_root: Path, expected_sha256: str, base_prefix: Path) -> str:
-    """Bind the active venv's base interpreter to the extracted, verified installer."""
+def verify_installer_runtime(framework_root: Path, expected_sha256: str, executable_path: Path) -> str:
+    """Bind the running interpreter executable to the extracted, verified installer."""
     framework_root = framework_root.resolve()
     expected_base = (framework_root / "Versions" / "3.12").resolve()
+    executable = executable_path.resolve()
     if framework_root.name != "Python.framework" or not expected_base.is_dir():
         raise RuntimeError(f"Unexpected verified Python framework layout: {framework_root}")
-    if base_prefix.resolve() != expected_base:
+    if not executable.is_file() or not executable.is_relative_to(expected_base):
         raise RuntimeError(
-            f"Toolchain interpreter is not based on the verified installer runtime: "
-            f"{base_prefix} != {expected_base}"
+            f"Running Python executable is outside the verified installer runtime: "
+            f"{executable} (expected beneath {expected_base})"
         )
     actual = runtime_tree_sha256(framework_root)
     if not expected_sha256 or actual != expected_sha256:
@@ -243,7 +244,7 @@ def main() -> int:
     if not framework_text or not expected_framework_sha256:
         raise RuntimeError("Verified installer framework path and SHA-256 are required")
     runtime_sha256 = verify_installer_runtime(
-        Path(framework_text), expected_framework_sha256, Path(sys.base_prefix)
+        Path(framework_text), expected_framework_sha256, Path(sys.executable)
     )
 
     output = Path(os.environ["RUNNER_TEMP"]) / "zero-coreml-toolchain-audit"
