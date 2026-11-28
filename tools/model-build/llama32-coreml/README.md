@@ -41,7 +41,7 @@ All test assets and the local Git repository are generated synthetically in temp
 
 ## CPython 3.12.10 installer-origin audit (macOS ARM64 CI)
 
-The native iOS workflow has a separate, hash-locked Sigstore verifier environment sourced from the upstream `sigstore-python` dependency lock at commit `896cfe13105495e6dc6f8faf23e1007da35edeeb`. The lock is committed as `sigstore-verifier-requirements.lock`; the pinned upstream lock currently selects `sigstore==3.6.0`.
+The native iOS workflow has a separate, hash-locked Sigstore verifier environment sourced from the upstream `sigstore-python` dependency lock at commit `181074f4dc11b7e85ef44556e25248ef14fcb554`. The lock is committed as `sigstore-verifier-requirements.lock`; the pinned upstream lock currently selects `sigstore==4.4.0`.
 
 The installer audit downloads only the official Python.org CPython 3.12.10 universal2 installer and its adjacent `.sigstore` bundle:
 - `https://www.python.org/ftp/python/3.12.10/python-3.12.10-macos11.pkg`
