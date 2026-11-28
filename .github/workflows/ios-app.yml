@@ -217,13 +217,21 @@ jobs:
             --python "$RUNNER_TEMP/sigstore-verifier-venv/bin/python" \
             --output "$RUNNER_TEMP/python-installer-audit"
 
-      - name: Resolve, verify PyPI wheel hashes and attestations, install offline and smoke-test imports
+      - name: Resolve, verify PyPI wheel hashes and attestations using the verified installer runtime
         shell: bash
         env:
           ZERO_PYPI_ATTESTATIONS_CLI: ${{ runner.temp }}/sigstore-verifier-venv/bin/pypi-attestations
         run: |
           set -euo pipefail
-          python -m venv "$RUNNER_TEMP/toolchain-audit-venv"
+          FRAMEWORK_ROOT="$RUNNER_TEMP/python-installer-audit/runtime-layout/Library/Frameworks/Python.framework"
+          VERSION_ROOT="$FRAMEWORK_ROOT/Versions/3.12"
+          BASE_PYTHON="$VERSION_ROOT/bin/python3.12"
+          test -x "$BASE_PYTHON"
+          EXPECTED_FRAMEWORK_SHA256="$(python -c 'import json,sys; print(json.load(open(sys.argv[1]))["runtime"]["framework_tree_sha256"])' "$RUNNER_TEMP/python-installer-audit/installer-origin-audit.json")"
+          test -n "$EXPECTED_FRAMEWORK_SHA256"
+          PYTHONHOME="$VERSION_ROOT" "$BASE_PYTHON" -m venv "$RUNNER_TEMP/toolchain-audit-venv"
+          ZERO_VERIFIED_PYTHON_FRAMEWORK="$FRAMEWORK_ROOT" \
+          ZERO_VERIFIED_PYTHON_FRAMEWORK_SHA256="$EXPECTED_FRAMEWORK_SHA256" \
           "$RUNNER_TEMP/toolchain-audit-venv/bin/python" tools/model-build/llama32-coreml/audit_toolchain.py
 
       - name: Build XcodeGen from the pinned source revision without cache
