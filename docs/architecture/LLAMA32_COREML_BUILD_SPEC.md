@@ -525,7 +525,7 @@ These facts support trying the candidate combination in an isolated resolver/imp
 
 - CoreMLTools 9.0 PyPI release: https://pypi.org/project/coremltools/9.0/
 - CoreMLTools 9.0 signed GitHub release notes and PyTorch 2.7 support statement: https://github.com/apple/coremltools/releases/tag/9.0
-- PyTorch 2.7.1 PyPI release: https://pypi.org/project/torch/2.7.0/
+- PyTorch 2.7.0 PyPI release: https://pypi.org/project/torch/2.7.0/
 - Transformers 5.24.1 PyPI release and Trusted Publishing provenance: https://pypi.org/project/transformers/5.24.1/
 - safetensors 0.8.0 PyPI release: https://pypi.org/project/safetensors/0.8.0/
 - tokenizers 0.23.3 PyPI release and provenance: https://pypi.org/project/tokenizers/0.23.3/
@@ -625,3 +625,77 @@ The pinned source commit includes `Package.resolved` with ten exact Swift packag
 The next audit adds an import-only check for the Transformers `LlamaTokenizer` class. No tokenizer files are loaded. The current successful checks prove the package resolver, wheel integrity, offline install, package imports, CPU tensor execution and XcodeGen build identity only. They do not prove actual Llama 3.2 conversion or runtime inference.
 
 No Llama model weights or tokenizer assets were downloaded, no model conversion was invoked, and no provider, GPU, signing key or tensor specification was used.
+
+
+## 23. Batch 50 – Publisher provenance and CPython installer-origin audit
+
+This section records an evidence-only audit. It does not change the wheel lock, download a Python installer, install a different interpreter, fetch model assets, or invoke conversion.
+
+### 23.1 PyPI Trusted Publishing attestations – 44-wheel result
+
+The successful toolchain audit artifact from Native iOS workflow run `46171418269`, artifact `15274484566`, contains the exact generated `requirements.lock` and `toolchain-audit.json`. The report contains 44 wheel records. Every record has `pypi_provenance: false` (0/44 with a PyPI provenance object in the JSON file metadata queried by the audit).
+
+This means the existing audit establishes:
+- each downloaded wheel's SHA-256 equals the SHA-256 in the corresponding PyPI JSON file record;
+- the generated 44-entry lock exactly matches the committed lock;
+- offline `--require-hashes` installation succeeds.
+
+It does **not** establish Trusted Publisher identity or build provenance for any of the 44 wheels. No PyPI publish attestation or SLSA attestation was present in the report's per-file metadata. Therefore the PyPI publisher-provenance gate remains **open for all 44 wheels**. Absence of an attestation is not evidence that a package is malicious; it means the file origin cannot be cryptographically verified through a PyPI attestation.
+
+PyPI's documented verification route is the Integrity API plus `pypi-attestations verify pypi --repository <expected-repository> <wheel-url>`. The verifier checks the attestation signature and the expected Trusted Publisher repository identity. The current audit does not invoke that verifier; it only records the truthiness of the PyPI JSON `provenance` field. Do not mark this gate complete based on a matching file hash alone.
+
+The CoreMLTools 9.0 release page independently publishes the CPython 3.12 macOS ARM64 wheel digest:
+`7079e8b6ff5a63f0e2c08eeeb8673e4eab8ca231d4b2eae4f7fb005e0d08a8cd`.
+This matches the CoreMLTools wheel hash in the committed lock. Its GitHub release is marked as a verified GitHub-signed release. This is useful corroborating evidence for that one wheel's integrity and release origin, but it does not close PyPI Trusted Publishing verification for the complete 44-wheel graph, nor replace verification of the exact PyPI distribution through its own attestation.
+
+### 23.2 CPython 3.12.10 ARM64 installer origin
+
+The current CI workflow uses the pinned `actions/setup-python` action with `python-version: 3.12.10` and `architecture: arm64`. The full successful job log shows the interpreter path:
+`/Users/runner/hostedtoolcache/Python/3.12.10/arm64`.
+The runtime tree SHA-256 is a stable observed fingerprint in two clean runs, but it is not a publisher signature or an installer-origin proof. The job log does not identify a downloaded, authenticated python.org installer. Thus the interpreter actually used by the current audit is runner-tool-cache supplied, not demonstrated to originate from the python.org macOS installer.
+
+Python.org does publish an official Python 3.12.10 macOS 64-bit universal2 installer (43.6 MB) and links both a Sigstore bundle (`.sigstore`) and an OpenPGP signature (`.asc`). The release's documented Sigstore identity for the Python 3.12 release manager is `thomas@python.org`, with OIDC issuer `https://accounts.google.com`. Python.org documents the macOS installer Developer ID as `Python Software Foundation (BMM5U3QVKW)`.
+
+A future CI verification can use the official Sigstore command:
+`python -m sigstore verify identity --bundle python-3.12.10-macos11.pkg.sigstore --cert-identity thomas@python.org --cert-oidc-issuer https://accounts.google.com python-3.12.10-macos11.pkg`
+and independently run:
+`pkgutil --check-signature python-3.12.10-macos11.pkg`
+The resulting package should also be checked with macOS Gatekeeper assessment and its architecture slices inspected before use. The expected Team ID above is sourced from Python.org documentation; it must be asserted against the actual `pkgutil` output, not merely printed.
+
+No installer or Sigstore bundle was downloaded or verified in Batch 50. The Python.org installer SHA-256 was not available as a visible SHA-256 value on the 3.12.10 release page; the page displays an MD5 checksum, which is not sufficient as the ZERO artifact pin. Do not convert the MD5 to or substitute it for SHA-256. A cryptographically verified Sigstore bundle can authenticate the installer digest, after which CI can record the locally computed SHA-256 as the pinned artifact digest.
+
+Accordingly:
+- official Python.org installer availability and expected Sigstore/Apple signer identities are documented;
+- the actual CI interpreter's python.org installer provenance is **not yet verified**;
+- the installed runtime fingerprint remains an integrity fingerprint only;
+- no Python installer SHA-256 or publisher verification result is asserted.
+
+### 23.3 CoreMLTools 9.0 / PyTorch 2.7.0 compatibility boundary
+
+The CoreMLTools 9.0 upstream release notes explicitly list support for PyTorch 2.7. The previous CoreMLTools runtime warning identified PyTorch 2.7.0 as the most recent tested version and warned for 2.7.1. The selected lock therefore uses PyTorch 2.7.0, not 2.7.1.
+
+The current CI evidence confirms:
+- the exact CPython 3.12 macOS ARM64 PyTorch 2.7.0 wheel resolves and its SHA-256 matches PyPI file metadata;
+- CoreMLTools 9.0, PyTorch 2.7.0, Transformers 5.24.1, safetensors 0.8.0 and tokenizers 0.23.3 install from the 44-wheel offline lock;
+- package imports, `LlamaConfig` and `LlamaTokenizer` class imports, and a CPU tensor smoke test pass;
+- the CoreMLTools conversion API is imported but never invoked.
+
+This is package-level compatibility and import evidence only. It does not prove that Transformers 5.24.1's Llama graph/export path converts successfully, that CoreMLTools accepts the actual Llama model's operators, dynamic dimensions or state layout, or that the resulting ML Program is valid on iPhone. Those questions require a separately authorized conversion and real artifact metadata inspection; both remain outside this batch.
+
+### 23.4 Batch 50 disposition
+
+- PyPI Trusted Publisher / SLSA provenance: **OPEN**, 0/44 wheel attestations present in the audited report.
+- CPython python.org installer origin for the CI interpreter: **OPEN**; official verification materials and expected identities are known, but no installer was downloaded or verified.
+- CoreMLTools 9.0 + PyTorch 2.7.0 package compatibility: **PASS at import/smoke-test level only**; model conversion compatibility remains untested.
+- No dependency hashes, installer hashes, keys, tensor specifications, model revisions or provenance claims were invented.
+- No model/tokenizer downloads, model conversion, provider calls, GPU reservations, merge or deployment occurred.
+- PR #123 remains Draft; Issue #71 was not modified.
+
+References:
+- PyPI provenance and attestation semantics: https://docs.pypi.org/using-pypi/package-security/provenance/
+- PyPI attestation verification: https://docs.pypi.org/attestations/consuming-attestations/
+- PyPI publish attestation: https://docs.pypi.org/attestations/publish/v1/
+- CPython 3.12.10 release files: https://www.python.org/downloads/release/python-31210/
+- CPython Sigstore release-manager identities: https://www.python.org/downloads/metadata/sigstore/
+- Python.org macOS installer signing identity: https://www.python.org/downloads/
+- CoreMLTools 9.0 release notes and wheel hashes: https://github.com/apple/coremltools/releases
