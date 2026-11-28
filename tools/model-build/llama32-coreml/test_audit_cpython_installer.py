@@ -72,7 +72,7 @@ class CPythonInstallerAuditTests(unittest.TestCase):
     def test_integrity_api_empty_bundle_list_is_not_a_pass(self):
         result = classify_integrity_payload({"attestation_bundles": []}, http_status=200)
         self.assertEqual(result["status"], "NO_ATTESTATION")
-        self.assertFalse(result["publisher_provenance_passed")
+        self.assertFalse(result["publisher_provenance_passed"])
 
 
 if __name__ == "__main__":
