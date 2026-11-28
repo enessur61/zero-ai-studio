@@ -33,7 +33,7 @@ def run(args: list[str], *, env: dict[str, str] | None = None) -> str:
 def require_apple_signer(output: str) -> None:
     if APPLE_SIGNER not in output:
         raise RuntimeError("Installer certificate does not match the pinned Python.org Developer ID Team ID")
-    if "Status:" not in output or "trusted" not in output.lower():
+    if "Status:" not in output or "trusted" not in output.lower() or "not trusted" in output.lower():
         raise RuntimeError("Apple installer signature chain is not reported as trusted")
 
 
@@ -132,7 +132,7 @@ def main() -> int:
     if len(candidates) != 1:
         raise RuntimeError(f"Expected exactly one Python.framework runtime executable, found {len(candidates)}")
     executable = candidates[0]
-    framework_root = executable.parents[2]
+    framework_root = executable.parents[3]
     version_root = executable.parent.parent
     file_output = run(["file", str(executable)])
     if "arm64" not in file_output or "x86_64" not in file_output:
