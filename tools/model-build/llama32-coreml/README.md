@@ -37,3 +37,33 @@ python3 -m unittest -v
 ```
 
 All test assets and the local Git repository are generated synthetically in temporary directories. The synthetic weights bytes are not model weights; the synthetic license/AUP text is not official legal text; the synthetic commit is not a Meta commit. Tests require only Python's standard library and a local Git executable. No test accesses the network.
+
+
+## CPython 3.12.10 installer-origin audit (macOS ARM64 CI)
+
+The native iOS workflow has a separate, hash-locked Sigstore verifier environment sourced from the upstream `sigstore-python` dependency lock at commit `896cfe13105495e6dc6f8faf23e1007da35edeeb`. The lock is committed as `sigstore-verifier-requirements.lock`; the pinned upstream lock currently selects `sigstore==3.6.0`.
+
+The installer audit downloads only the official Python.org CPython 3.12.10 universal2 installer and its adjacent `.sigstore` bundle:
+- `https://www.python.org/ftp/python/3.12.10/python-3.12.10-macos11.pkg`
+- `https://www.python.org/ftp/python/3.12.10/python-3.12.10-macos11.pkg.sigstore`
+
+It requires all of the following before inspecting the payload:
+1. Sigstore identity verification for `thomas@python.org` and OIDC issuer `https://accounts.google.com`.
+2. `pkgutil --check-signature` output containing the exact Developer ID Installer identity `Python Software Foundation (BMM5U3QVKW)` and a trusted certificate-chain status.
+3. Gatekeeper `spctl --assess --type install` acceptance explicitly reporting `Notarized Developer ID`.
+
+Only after all three checks pass does it expand the package into the runner temp directory. It does not execute package scripts or install system-wide. It locates the packaged `Python.framework`, confirms the executable contains both universal2 architecture slices, runs the extracted interpreter with an isolated `PYTHONHOME`, and computes a deterministic SHA-256 tree fingerprint for the extracted framework. This fingerprint is distinct from the existing GitHub runner toolcache fingerprint. It is an extracted-payload fingerprint, not a post-install filesystem fingerprint.
+
+The audit writes `installer-origin-audit.json`, `installer.sha256`, and `runtime-framework.sha256` into the native workflow artifact. The installer package itself is not re-published as a workflow artifact.
+
+## PyPI wheel provenance matrix
+
+The toolchain resolver now queries the PEP 740 PyPI Integrity API separately for every resolved wheel. It writes `wheel-provenance-matrix.json` with the exact wheel filename and SHA-256, Integrity API status, attestation-bundle count, and explicit booleans for cryptographic verification and publisher-provenance approval.
+
+Statuses are deliberately fail-closed:
+- `NO_ATTESTATION`: Integrity API returns 404 or an empty attestation bundle list.
+- `PRESENT_NOT_VERIFIED`: an attestation bundle exists, but this workflow has not cryptographically verified it against an expected publisher repository identity.
+
+Both states keep `cryptographically_verified=false` and `publisher_provenance_passed=false`. A PyPI JSON checksum match or the mere presence of an attestation never counts as a provenance pass. The current workflow does not claim cryptographic verification of PyPI attestations; if a bundle appears, it remains explicitly unverified until a dedicated verifier is added and run against an expected publisher identity.
+
+Unit tests cover wrong Apple Team ID, untrusted certificate chains, Gatekeeper rejection, absent attestations, and present-but-unverified attestations. No model assets are downloaded and no Core ML conversion is invoked.
