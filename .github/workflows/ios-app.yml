@@ -194,6 +194,24 @@ jobs:
           python-version: "3.12.10"
           architecture: "arm64"
 
+      - name: Install hash-locked Sigstore verifier in an isolated environment
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m venv "$RUNNER_TEMP/sigstore-verifier-venv"
+          "$RUNNER_TEMP/sigstore-verifier-venv/bin/python" -m pip install \
+            --disable-pip-version-check --require-hashes \
+            -r tools/model-build/llama32-coreml/sigstore-verifier-requirements.lock
+          "$RUNNER_TEMP/sigstore-verifier-venv/bin/python" -m sigstore --version
+
+      - name: Verify official CPython 3.12.10 installer provenance and extracted runtime
+        shell: bash
+        run: |
+          set -euo pipefail
+          python tools/model-build/llama32-coreml/audit_cpython_installer.py \
+            --python "$RUNNER_TEMP/sigstore-verifier-venv/bin/python" \
+            --output "$RUNNER_TEMP/python-installer-audit"
+
       - name: Resolve, verify PyPI wheel hashes, install offline and smoke-test imports
         shell: bash
         run: |
@@ -228,5 +246,9 @@ jobs:
             ${{ runner.temp }}/zero-coreml-toolchain-audit/requirements.lock
             ${{ runner.temp }}/zero-coreml-toolchain-audit/toolchain-audit.json
             ${{ runner.temp }}/zero-coreml-toolchain-audit/xcodegen-binary.sha256
+            ${{ runner.temp }}/zero-coreml-toolchain-audit/wheel-provenance-matrix.json
+            ${{ runner.temp }}/python-installer-audit/installer-origin-audit.json
+            ${{ runner.temp }}/python-installer-audit/installer.sha256
+            ${{ runner.temp }}/python-installer-audit/runtime-framework.sha256
           if-no-files-found: error
           retention-days: 14
