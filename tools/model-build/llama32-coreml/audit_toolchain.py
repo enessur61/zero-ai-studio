@@ -255,6 +255,15 @@ def main() -> int:
     lock_path = output / "requirements.lock"
     report_path = output / "toolchain-audit.json"
 
+    pip_probe = subprocess.run(
+        [sys.executable, "-m", "pip", "--version"],
+        check=False, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+    )
+    pip_bootstrap_output = ""
+    if pip_probe.returncode != 0:
+        # The python.org installer authenticates ensurepip's bundled pip wheel.
+        # Bootstrap it only after the pristine framework fingerprint was checked.
+        pip_bootstrap_output = run([sys.executable, "-m", "ensurepip", "--upgrade"]).strip()
     pip_version = run([sys.executable, "-m", "pip", "--version"]).strip()
     if not pip_version.startswith("pip "):
         raise RuntimeError(f"Verified installer runtime has no usable pip: {pip_version}")
@@ -403,6 +412,7 @@ print({
             "base_prefix": sys.base_prefix,
             "base_runtime_tree_sha256": runtime_sha256,
             "pip": pip_version,
+            "pip_bootstrap_from_verified_ensurepip": pip_bootstrap_output,
         },
         "platform": platform.platform(),
         "wheel_count": len(wheel_records),
