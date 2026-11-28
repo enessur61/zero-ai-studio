@@ -151,7 +151,7 @@ def serialize_provenance_bundle(payload: dict, bundle: dict) -> str:
     return json.dumps(
         {"version": payload.get("version", 1), "attestation_bundles": [bundle]},
         indent=2, sort_keys=True,
-    ) + "\\n"
+    ) + "\n"
 
 
 def verify_pypi_attestations(
