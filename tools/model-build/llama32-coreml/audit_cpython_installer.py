@@ -147,7 +147,15 @@ def main() -> int:
         and item.parent.parent.parent.parent.name == "Python.framework"
     ]
     if len(candidates) != 1:
-        raise RuntimeError(f"Expected exactly one Python.framework runtime executable, found {len(candidates)}")
+        nearby = [
+            item.relative_to(expanded).as_posix()
+            for item in expanded.rglob("*")
+            if item.name in {"Python.framework", "python3.12", "Python", "Versions"}
+        ][:120]
+        raise RuntimeError(
+            f"Expected exactly one Python.framework runtime executable, found {len(candidates)}; "
+            f"expanded package paths: {nearby}"
+        )
     executable = candidates[0]
     framework_root = executable.parents[3]
     version_root = executable.parent.parent
