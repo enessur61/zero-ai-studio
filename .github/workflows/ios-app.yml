@@ -194,7 +194,7 @@ jobs:
           python-version: "3.12.10"
           architecture: "arm64"
 
-      - name: Install hash-locked Sigstore verifier in an isolated environment
+      - name: Install hash-locked Sigstore and PyPI attestation verifiers
         shell: bash
         run: |
           set -euo pipefail
@@ -203,6 +203,7 @@ jobs:
             --disable-pip-version-check --require-hashes \
             -r tools/model-build/llama32-coreml/sigstore-verifier-requirements.lock
           "$RUNNER_TEMP/sigstore-verifier-venv/bin/python" -m sigstore --version
+          "$RUNNER_TEMP/sigstore-verifier-venv/bin/pypi-attestations" --version
 
       - name: Verify official CPython 3.12.10 installer provenance and extracted runtime
         shell: bash
@@ -212,8 +213,10 @@ jobs:
             --python "$RUNNER_TEMP/sigstore-verifier-venv/bin/python" \
             --output "$RUNNER_TEMP/python-installer-audit"
 
-      - name: Resolve, verify PyPI wheel hashes, install offline and smoke-test imports
+      - name: Resolve, verify PyPI wheel hashes and attestations, install offline and smoke-test imports
         shell: bash
+        env:
+          ZERO_PYPI_ATTESTATIONS_CLI: ${{ runner.temp }}/sigstore-verifier-venv/bin/pypi-attestations
         run: |
           set -euo pipefail
           python -m venv "$RUNNER_TEMP/toolchain-audit-venv"
@@ -247,6 +250,7 @@ jobs:
             ${{ runner.temp }}/zero-coreml-toolchain-audit/toolchain-audit.json
             ${{ runner.temp }}/zero-coreml-toolchain-audit/xcodegen-binary.sha256
             ${{ runner.temp }}/zero-coreml-toolchain-audit/wheel-provenance-matrix.json
+            ${{ runner.temp }}/zero-coreml-toolchain-audit/provenance/
             ${{ runner.temp }}/python-installer-audit/installer-origin-audit.json
             ${{ runner.temp }}/python-installer-audit/installer.sha256
             ${{ runner.temp }}/python-installer-audit/runtime-framework.sha256
