@@ -229,10 +229,12 @@ jobs:
           test -x "$BASE_PYTHON"
           EXPECTED_FRAMEWORK_SHA256="$(python -c 'import json,sys; print(json.load(open(sys.argv[1]))["runtime"]["framework_tree_sha256"])' "$RUNNER_TEMP/python-installer-audit/installer-origin-audit.json")"
           test -n "$EXPECTED_FRAMEWORK_SHA256"
-          PYTHONHOME="$VERSION_ROOT" "$BASE_PYTHON" -m venv "$RUNNER_TEMP/toolchain-audit-venv"
           ZERO_VERIFIED_PYTHON_FRAMEWORK="$FRAMEWORK_ROOT" \
           ZERO_VERIFIED_PYTHON_FRAMEWORK_SHA256="$EXPECTED_FRAMEWORK_SHA256" \
-          "$RUNNER_TEMP/toolchain-audit-venv/bin/python" tools/model-build/llama32-coreml/audit_toolchain.py
+          PYTHONHOME="$VERSION_ROOT" \
+          PYTHONNOUSERSITE=1 \
+          PYTHONDONTWRITEBYTECODE=1 \
+          "$BASE_PYTHON" tools/model-build/llama32-coreml/audit_toolchain.py
 
       - name: Build XcodeGen from the pinned source revision without cache
         shell: bash
