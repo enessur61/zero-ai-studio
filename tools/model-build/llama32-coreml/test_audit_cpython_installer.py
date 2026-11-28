@@ -79,6 +79,13 @@ class CPythonInstallerAuditTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             require_notarized_gatekeeper("rejected (source=no usable signature)")
 
+    def test_gatekeeper_not_accepted_substring_is_not_mistaken_for_acceptance(self):
+        with self.assertRaises(RuntimeError):
+            require_notarized_gatekeeper(
+                "python-3.12.10-macos11.pkg: not accepted\\n"
+                "source=Notarized Developer ID"
+            )
+
     def test_missing_pypi_attestation_is_not_a_pass(self):
         result = classify_attestation(None, http_status=404)
         self.assertEqual(result["status"], "NO_ATTESTATION")
