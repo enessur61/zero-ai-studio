@@ -5,7 +5,7 @@ from pathlib import Path
 from audit_toolchain import classify_integrity_payload
 from audit_cpython_installer import (
     APPLE_SIGNER, IDENTITY, OIDC_ISSUER, classify_attestation,
-    require_apple_signer, require_notarized_gatekeeper, verifier_python_path,
+    find_python_framework_runtime, require_apple_signer, require_notarized_gatekeeper, verifier_python_path,
 )
 
 
@@ -26,6 +26,29 @@ class CPythonInstallerAuditTests(unittest.TestCase):
             selected = verifier_python_path(str(venv_python))
             self.assertEqual(selected, Path(str(venv_python)))
             self.assertTrue(selected.is_symlink())
+
+    def test_extracted_pkg_payload_framework_layout_is_resolved(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            executable = root / "Python_Framework.pkg" / "Payload" / "Versions" / "3.12" / "bin" / "python3.12"
+            executable.parent.mkdir(parents=True)
+            executable.write_text("#!/bin/sh\\n")
+            framework_root = root / "Python_Framework.pkg" / "Payload"
+            (framework_root / "Python").symlink_to("Versions/Current/Python")
+            found, payload, version_root = find_python_framework_runtime(root)
+            self.assertEqual(found, executable)
+            self.assertEqual(payload, framework_root)
+            self.assertEqual(version_root, framework_root / "Versions" / "3.12")
+
+    def test_extracted_pkg_rejects_ambiguous_runtime_executables(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            for name in ("Python_Framework.pkg", "Duplicate_Framework.pkg"):
+                executable = root / name / "Payload" / "Versions" / "3.12" / "bin" / "python3.12"
+                executable.parent.mkdir(parents=True)
+                executable.write_text("#!/bin/sh\\n")
+            with self.assertRaises(RuntimeError):
+                find_python_framework_runtime(root)
 
     def test_apple_team_identifier_is_required(self):
         require_apple_signer(
