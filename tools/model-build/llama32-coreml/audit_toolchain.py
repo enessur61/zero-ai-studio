@@ -264,15 +264,21 @@ def main() -> int:
         # The python.org installer authenticates ensurepip's bundled pip wheel.
         # Bootstrap it only after the pristine framework fingerprint was checked.
         pip_bootstrap_output = run([sys.executable, "-m", "ensurepip", "--upgrade"]).strip()
-    pip_version = run([sys.executable, "-m", "pip", "--version"]).strip()
+    pip_python = os.environ.get("ZERO_PIP_EXECUTABLE", "")
+    if not pip_python or not Path(pip_python).is_file():
+        raise RuntimeError("ZERO_PIP_EXECUTABLE must identify the runner's pinned Python 3.12.10 pip helper")
+    pip_env = os.environ.copy()
+    for key in ("PYTHONHOME", "PYTHONPATH", "PYTHONEXECUTABLE", "PYTHONUSERBASE"):
+        pip_env.pop(key, None)
+    pip_version = run([pip_python, "-m", "pip", "--version"], env=pip_env).strip()
     if not pip_version.startswith("pip "):
-        raise RuntimeError(f"Verified installer runtime has no usable pip: {pip_version}")
+        raise RuntimeError(f"Runner pip helper is unavailable: {pip_version}")
     run([
-        sys.executable, "-m", "pip", "download",
+        pip_python, "-m", "pip", "download",
         "--disable-pip-version-check", "--no-cache-dir",
         "--only-binary=:all:", "--dest", str(wheelhouse),
         "-r", str(ROOT / "candidate-requirements.in"),
-    ])
+    ], env=pip_env)
 
     wheel_records = []
     seen = set()
@@ -326,16 +332,16 @@ def main() -> int:
         raise RuntimeError("Resolved wheel graph differs from the committed hash lock")
 
     run([
-        sys.executable, "-m", "pip", "install",
+        pip_python, "-m", "pip", "install",
         "--disable-pip-version-check", "--no-index",
         "--find-links", str(wheelhouse), "--require-hashes",
         "--target", str(install_target),
         "-r", str(lock_path),
-    ])
-    package_env = os.environ.copy()
+    ], env=pip_env)
+    package_env = pip_env.copy()
     package_env["PYTHONPATH"] = str(install_target)
     pip_check = run(
-        [sys.executable, "-m", "pip", "check"], env=package_env
+        [pip_python, "-m", "pip", "check"], env=package_env
     ).strip()
 
     offline_env = os.environ.copy()
@@ -412,6 +418,7 @@ print({
             "base_prefix": sys.base_prefix,
             "base_runtime_tree_sha256": runtime_sha256,
             "pip": pip_version,
+        "pip_execution_scope": "runner CPython helper; packages installed to isolated target and imported by verified installer CPython",
             "pip_bootstrap_from_verified_ensurepip": pip_bootstrap_output,
         },
         "platform": platform.platform(),
