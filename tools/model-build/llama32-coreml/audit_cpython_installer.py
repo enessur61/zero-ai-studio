@@ -124,9 +124,8 @@ def find_python_framework_runtime(expanded: Path) -> tuple[Path, Path, Path]:
             f"expanded package paths: {nearby}"
         )
     executable = candidates[0]
-    version_root = executable.parent.parent
     framework_payload_root = executable.parents[3]
-    return executable, framework_payload_root, version_root
+    return executable, framework_payload_root, framework_payload_root / "Versions" / "3.12"
 
 
 def main() -> int:
@@ -162,7 +161,18 @@ def main() -> int:
     if expanded.exists():
         shutil.rmtree(expanded)
     run(["pkgutil", "--expand-full", str(package), str(expanded)])
-    executable, framework_root, version_root = find_python_framework_runtime(expanded)
+    _expanded_executable, framework_payload_root, _expanded_version_root = find_python_framework_runtime(expanded)
+    # Recreate the framework at its canonical .framework path. This preserves
+    # @rpath/@executable_path behavior while remaining entirely under RUNNER_TEMP.
+    framework_root = output / "runtime-layout" / "Library" / "Frameworks" / "Python.framework"
+    framework_root.parent.mkdir(parents=True, exist_ok=True)
+    if framework_root.exists():
+        shutil.rmtree(framework_root)
+    shutil.copytree(framework_payload_root, framework_root, symlinks=True)
+    version_root = framework_root / "Versions" / "3.12"
+    executable = version_root / "bin" / "python3.12"
+    if not executable.is_file():
+        raise RuntimeError(f"Copied framework is missing its CPython executable: {executable}")
     file_output = run(["file", str(executable)])
     if "arm64" not in file_output or "x86_64" not in file_output:
         raise RuntimeError("Extracted CPython executable is not a universal2 arm64+x86_64 binary")
