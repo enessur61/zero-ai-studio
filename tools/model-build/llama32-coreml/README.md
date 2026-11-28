@@ -58,12 +58,15 @@ The audit writes `installer-origin-audit.json`, `installer.sha256`, and `runtime
 
 ## PyPI wheel provenance matrix
 
-The toolchain resolver now queries the PEP 740 PyPI Integrity API separately for every resolved wheel. It writes `wheel-provenance-matrix.json` with the exact wheel filename and SHA-256, Integrity API status, attestation-bundle count, and explicit booleans for cryptographic verification and publisher-provenance approval.
+The toolchain audit queries the PEP 740 PyPI Integrity API for every exact wheel filename and SHA-256. For every returned attestation bundle it invokes the separately hash-locked `pypi-attestations` verifier against the locally downloaded wheel and the publisher identity carried by the signed bundle. All bundles for a wheel must verify successfully before that wheel is marked `CRYPTOGRAPHICALLY_VERIFIED`.
 
-Statuses are deliberately fail-closed:
-- `NO_ATTESTATION`: Integrity API returns 404 or an empty attestation bundle list.
-- `PRESENT_NOT_VERIFIED`: an attestation bundle exists, but this workflow has not cryptographically verified it against an expected publisher repository identity.
+The matrix `wheel-provenance-matrix.json` records each of the 44 wheels independently: filename, version, SHA-256, attestation count, publisher identity, verifier exit status and output, plus explicit cryptographic and publisher-provenance booleans.
 
-Both states keep `cryptographically_verified=false` and `publisher_provenance_passed=false`. A PyPI JSON checksum match or the mere presence of an attestation never counts as a provenance pass. The current workflow does not claim cryptographic verification of PyPI attestations; if a bundle appears, it remains explicitly unverified until a dedicated verifier is added and run against an expected publisher identity.
+Fail-closed states:
+- `NO_ATTESTATION`: the Integrity API returns 404 or an empty bundle list.
+- `CRYPTOGRAPHICALLY_VERIFIED`: every attestation bundle for the exact local wheel passes the pinned verifier.
+- `VERIFICATION_FAILED`: any bundle fails verification or uses a publisher kind unsupported by the pinned CLI. No partial success is promoted to pass.
 
-Unit tests cover wrong Apple Team ID, untrusted certificate chains, Gatekeeper rejection, absent attestations, and present-but-unverified attestations. No model assets are downloaded and no Core ML conversion is invoked.
+The separate repository-policy field remains false: cryptographic verification proves the bundle's signed publisher identity and artifact binding, but does not mean ZERO has independently approved that publisher as a software supplier. A PyPI JSON checksum match alone is file-integrity evidence, never publisher provenance. The pinned `pypi-attestations` CLI is explicitly experimental upstream; the lock pins its complete dependency graph and CI captures exact command output for audit.
+
+Unit tests cover CPython signer/issuer constants, Apple Team ID and trusted chain, Gatekeeper notarization and false-positive rejection, extracted universal2 framework layout, venv symlink preservation, and unsupported/absent/present PyPI publisher states. No model assets are downloaded and no Core ML conversion is invoked.
