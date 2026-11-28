@@ -769,3 +769,24 @@ The no-attestation group includes the important conversion packages `coremltools
 - XcodeGen 2.46.0 clean-build binary SHA-256: `4b1f269d7acb37dde467682b92c397d7065ccb6e7091b92154800bd28bb1e2ef`.
 
 No model/tokenizer assets were downloaded, no Core ML conversion or prediction was invoked, and no provider/GPU inference was invoked. Production approval remains false. CI smoke tests are not a physical iPhone model-inference test and are not a production deployment.
+
+
+## 25. Batch 52 – ZERO Supplier Policy and individual publisher assessment
+
+The full policy and 25-entry evidence matrix are maintained in `docs/security/ZERO_PYPI_SUPPLIER_POLICY_BATCH52.md`.
+
+The policy separates (1) exact-wheel PEP 740 cryptographic verification, (2) publisher/workflow identity, (3) canonical upstream ownership, (4) release workflow semantics, (5) workflow/action integrity and branch protection, (6) source-to-wheel build provenance, and (7) an explicit ZERO allowlist decision. A valid PyPI Publish v1 attestation proves the exact uploaded file was published by the signed Trusted Publisher identity; it does not, alone, prove the complete build process or approve that repository as a ZERO supplier.
+
+Batch 52 re-opened CI artifact `15277152267` and independently inspected the 25 bundle statements/certificates and the workflow files at the attested tag or branch refs. Results:
+- 25/25 exact wheel attestations remained cryptographically valid.
+- 21 publisher identities used release/version tags; four used branch refs (`huggingface/xet-core`, `huggingface/huggingface_hub`, `numpy/numpy-release`, `pypa/packaging`).
+- 24 workflows contained the PyPA publishing action. `tqdm` used third-party `casperdcl/deploy-pypi@v3` and remains conditional pending action review.
+- `transformers` workflow had a TestPyPI-labelled step with no explicit TestPyPI repository URL; the mismatch is recorded for exact-run review.
+- 0/25 suppliers are ZERO-approved. This is a deliberate fail-closed result, not a cryptographic failure.
+
+Alternative evidence for the three critical wheels:
+- `coremltools==9.0`: official Apple GitHub release v9.0 has a verified signed release commit and its macOS ARM64 CPython 3.12 asset digest matches the locked wheel SHA-256. This corroborates the exact digest but is not a signature/attestation over the wheel bytes.
+- `torch==2.7.0`: official PyTorch v2.7.0 release tag is GitHub-verified signed and official installation docs identify the macOS package version; no exact locked wheel digest is bound to the signed tag. Wheel provenance remains open.
+- `safetensors==0.8.0`: official source tag is signed and release documentation describes provenance generation, but PyPI marks the exact macOS ARM64 wheel used by ZERO as Without provenance. Attestations for other platform wheels do not transfer to this wheel.
+
+None of these alternative signals is promoted to PyPI cryptographic provenance or ZERO approval. The three critical package gates remain open. No model assets or tokenizer were downloaded; no conversion, inference, provider or GPU operation occurred. Production approval remains false; PR #123 remains Draft/unmerged and Issue #71 untouched.
