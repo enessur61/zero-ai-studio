@@ -43,7 +43,15 @@ def require_apple_signer(output: str) -> None:
 
 def require_notarized_gatekeeper(output: str) -> None:
     lowered = output.lower()
-    if "accepted" not in lowered or "notarized developer id" not in lowered:
+    accepted_line = any(
+        line.strip().endswith(": accepted")
+        for line in lowered.splitlines()
+    )
+    if (
+        not accepted_line
+        or "source=notarized developer id" not in lowered
+        or "rejected" in lowered
+    ):
         raise RuntimeError("Gatekeeper did not report an accepted Notarized Developer ID installer")
 
 
