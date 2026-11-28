@@ -147,6 +147,13 @@ def publisher_verification_args(publisher: dict) -> list[str]:
     )
 
 
+def serialize_provenance_bundle(payload: dict, bundle: dict) -> str:
+    return json.dumps(
+        {"version": payload.get("version", 1), "attestation_bundles": [bundle]},
+        indent=2, sort_keys=True,
+    ) + "\\n"
+
+
 def verify_pypi_attestations(
     wheel: Path, payload: dict, evidence_dir: Path, cli_path: str
 ) -> dict:
@@ -165,8 +172,7 @@ def verify_pypi_attestations(
         publisher = bundle.get("publisher", {})
         bundle_file = evidence_dir / f"{wheel.name}.bundle-{index + 1}.provenance.json"
         bundle_file.write_text(
-            json.dumps({"version": payload.get("version", 1), "attestation_bundles": [bundle]},
-                       indent=2, sort_keys=True) + "\n",
+            serialize_provenance_bundle(payload, bundle),
             encoding="utf-8",
         )
         try:
