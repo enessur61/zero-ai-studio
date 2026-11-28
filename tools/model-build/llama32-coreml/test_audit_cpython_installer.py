@@ -2,7 +2,7 @@ import unittest
 import tempfile
 from pathlib import Path
 
-from audit_toolchain import classify_integrity_payload
+from audit_toolchain import classify_integrity_payload, publisher_verification_args
 from audit_cpython_installer import (
     APPLE_SIGNER, IDENTITY, OIDC_ISSUER, classify_attestation,
     find_python_framework_runtime, require_apple_signer, require_notarized_gatekeeper, verifier_python_path,
@@ -111,6 +111,37 @@ class CPythonInstallerAuditTests(unittest.TestCase):
         result = classify_integrity_payload({"attestation_bundles": []}, http_status=200)
         self.assertEqual(result["status"], "NO_ATTESTATION")
         self.assertFalse(result["publisher_provenance_passed"])
+
+    def test_github_publisher_verification_uses_signed_repository_claim(self):
+        self.assertEqual(
+            publisher_verification_args({"kind": "GitHub", "repository": "pypa/packaging"}),
+            ["--repository", "https://github.com/pypa/packaging"],
+        )
+
+    def test_gitlab_publisher_verification_uses_signed_repository_claim(self):
+        self.assertEqual(
+            publisher_verification_args({"kind": "GitLab", "repository": "group/project"}),
+            ["--repository", "https://gitlab.com/group/project"],
+        )
+
+    def test_google_publisher_verification_requires_exact_service_account(self):
+        self.assertEqual(
+            publisher_verification_args({"kind": "Google", "email": "builder@example.iam.gserviceaccount.com"}),
+            ["--gcp-service-account", "builder@example.iam.gserviceaccount.com"],
+        )
+
+    def test_circleci_publisher_verification_requires_project_and_pipeline_ids(self):
+        self.assertEqual(
+            publisher_verification_args({
+                "kind": "CircleCI", "project_id": "project-id",
+                "pipeline_definition_id": "pipeline-id",
+            }),
+            ["--circleci-project-id", "project-id", "--circleci-pipeline-definition-id", "pipeline-id"],
+        )
+
+    def test_unknown_publisher_kind_fails_closed(self):
+        with self.assertRaises(RuntimeError):
+            publisher_verification_args({"kind": "Unknown"})
 
 
 if __name__ == "__main__":
