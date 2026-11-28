@@ -2,7 +2,7 @@ import unittest
 import tempfile
 from pathlib import Path
 
-from audit_toolchain import classify_integrity_payload, publisher_verification_args, serialize_provenance_bundle
+from audit_toolchain import (\n    classify_integrity_payload, publisher_verification_args, serialize_provenance_bundle,\n    runtime_tree_sha256, verify_installer_runtime,\n)
 from audit_cpython_installer import (
     APPLE_SIGNER, IDENTITY, OIDC_ISSUER, classify_attestation,
     find_python_framework_runtime, require_apple_signer, require_notarized_gatekeeper, verifier_python_path,
@@ -13,6 +13,35 @@ class CPythonInstallerAuditTests(unittest.TestCase):
     def test_release_manager_identity_is_exact(self):
         self.assertEqual(IDENTITY, "thomas@python.org")
         self.assertEqual(OIDC_ISSUER, "https://accounts.google.com")
+
+    def test_toolchain_runtime_must_match_verified_installer_framework(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            framework = Path(temporary) / "Python.framework"
+            version = framework / "Versions" / "3.12"
+            (version / "bin").mkdir(parents=True)
+            (version / "bin" / "python3.12").write_text("verified runtime")
+            expected = runtime_tree_sha256(framework)
+            actual = verify_installer_runtime(framework, expected, version)
+            self.assertEqual(actual, expected)
+
+    def test_toolchain_runtime_rejects_mismatched_framework_digest(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            framework = Path(temporary) / "Python.framework"
+            version = framework / "Versions" / "3.12"
+            version.mkdir(parents=True)
+            with self.assertRaisesRegex(RuntimeError, "fingerprint mismatch"):
+                verify_installer_runtime(framework, "0" * 64, version)
+
+    def test_toolchain_runtime_rejects_different_base_interpreter(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            framework = Path(temporary) / "Python.framework"
+            version = framework / "Versions" / "3.12"
+            version.mkdir(parents=True)
+            other = Path(temporary) / "other-python"
+            other.mkdir()
+            expected = runtime_tree_sha256(framework)
+            with self.assertRaisesRegex(RuntimeError, "not based on the verified installer"):
+                verify_installer_runtime(framework, expected, other)
 
     def test_verifier_venv_symlink_is_not_resolved_to_base_python(self):
         with tempfile.TemporaryDirectory() as temporary:
