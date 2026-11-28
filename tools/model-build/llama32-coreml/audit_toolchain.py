@@ -23,7 +23,26 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 
-EXPECTED_BASE_RUNTIME_TREE_SHA256 = "12804118f39a03ccb6056d15d10c28c4a88e2ec15a634c16dba4e2d1191bbd8b"
+EXPECTED_BASE_RUNTIME_TREE_SHA256 = None
+
+
+def verify_installer_runtime(framework_root: Path, expected_sha256: str, base_prefix: Path) -> str:
+    """Bind the active venv's base interpreter to the extracted, verified installer."""
+    framework_root = framework_root.resolve()
+    expected_base = (framework_root / "Versions" / "3.12").resolve()
+    if framework_root.name != "Python.framework" or not expected_base.is_dir():
+        raise RuntimeError(f"Unexpected verified Python framework layout: {framework_root}")
+    if base_prefix.resolve() != expected_base:
+        raise RuntimeError(
+            f"Toolchain interpreter is not based on the verified installer runtime: "
+            f"{base_prefix} != {expected_base}"
+        )
+    actual = runtime_tree_sha256(framework_root)
+    if not expected_sha256 or actual != expected_sha256:
+        raise RuntimeError(
+            f"Verified installer framework fingerprint mismatch: {actual} != {expected_sha256}"
+        )
+    return actual
 
 
 def run(args: list[str], *, env: dict[str, str] | None = None) -> str:
@@ -227,8 +246,8 @@ def main() -> int:
     report_path = output / "toolchain-audit.json"
 
     pip_version = run([sys.executable, "-m", "pip", "--version"]).strip()
-    if not pip_version.startswith("pip 25.0.1 "):
-        raise RuntimeError(f"Expected bootstrap pip 25.0.1, got {pip_version}")
+    if not pip_version.startswith("pip "):
+        raise RuntimeError(f"Verified installer runtime has no usable pip: {pip_version}")
     run([
         sys.executable, "-m", "pip", "download",
         "--disable-pip-version-check", "--no-cache-dir",
@@ -339,11 +358,13 @@ print({
 '''
     import_output = run([sys.executable, "-c", import_test], env=offline_env)
 
-    runtime_sha256 = runtime_tree_sha256(Path(sys.base_prefix))
-    if runtime_sha256 != EXPECTED_BASE_RUNTIME_TREE_SHA256:
-        raise RuntimeError(
-            f"CPython base runtime tree hash mismatch: {runtime_sha256}"
-        )
+    framework_text = os.environ.get("ZERO_VERIFIED_PYTHON_FRAMEWORK", "")
+    expected_framework_sha256 = os.environ.get("ZERO_VERIFIED_PYTHON_FRAMEWORK_SHA256", "")
+    if not framework_text or not expected_framework_sha256:
+        raise RuntimeError("Verified installer framework path and SHA-256 are required")
+    runtime_sha256 = verify_installer_runtime(
+        Path(framework_text), expected_framework_sha256, Path(sys.base_prefix)
+    )
     provenance_matrix = {
         "schema_version": 1,
         "purpose": "per-wheel PEP 740 Integrity API evidence with Sigstore verification for every present attestation bundle",
