@@ -25,8 +25,12 @@ PACKAGE_NAME = "python-3.12.10-macos11.pkg"
 
 
 def run(args: list[str], *, env: dict[str, str] | None = None) -> str:
-    result = subprocess.run(args, check=True, text=True, stdout=subprocess.PIPE,
+    result = subprocess.run(args, check=False, text=True, stdout=subprocess.PIPE,
                             stderr=subprocess.STDOUT, env=env)
+    if result.returncode != 0:
+        raise RuntimeError(
+            f"Command failed ({result.returncode}): {args!r}\\n{result.stdout}"
+        )
     return result.stdout
 
 
