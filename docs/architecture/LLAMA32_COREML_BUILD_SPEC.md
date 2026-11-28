@@ -701,64 +701,71 @@ References:
 - CoreMLTools 9.0 release notes and wheel hashes: https://github.com/apple/coremltools/releases
 
 
-## 24. Batch 51 – Authenticated CPython installer and per-wheel provenance matrix
+## 24. Batch 51 – Authenticated CPython installer and per-wheel PyPI provenance
 
-### 24.1 Official CPython 3.12.10 macOS installer verification
+### 24.1 Official CPython 3.12.10 macOS installer
 
-The native macOS ARM64 toolchain audit now downloads the official Python.org universal2 package and its adjacent Sigstore bundle:
+The native macOS ARM64 workflow downloads only the official Python.org universal2 installer and its adjacent Sigstore bundle:
 - `python-3.12.10-macos11.pkg`
 - `python-3.12.10-macos11.pkg.sigstore`
 
-A separate verifier virtual environment is installed using `--require-hashes` from the upstream Sigstore Python dependency lock committed at source commit `181074f4dc11b7e85ef44556e25248ef14fcb554`. The upstream lock file itself is preserved byte-for-byte as `tools/model-build/llama32-coreml/sigstore-verifier-requirements.lock`; it currently pins `sigstore==4.4.0`.
+A separate verifier virtual environment uses a complete hash-locked dependency graph based on the upstream `sigstore-python` lock at commit `181074f4dc11b7e85ef44556e25248ef14fcb554`, with explicit verified version/hash updates for `sigstore==4.6.0`, `pypi-attestations==0.0.32`, `cryptography==50.0.2`, `certifi==2026.11.20`, `pyopenssl==26.4.0`, `packaging==26.4`, and `rfc3986==2.0.0`. The resulting full lock is committed at `tools/model-build/llama32-coreml/sigstore-verifier-requirements.lock`; it is adapted from, not byte-identical to, the upstream lock.
 
-The installer audit requires:
+The audit requires all three independent checks before expanding the package:
 1. Sigstore bundle verification with exact certificate identity `thomas@python.org` and OIDC issuer `https://accounts.google.com`.
-2. Apple package signature verification with `pkgutil --check-signature`, requiring the exact certificate identity `Developer ID Installer: Python Software Foundation (BMM5U3QVKW)` and trusted-chain status.
-3. Gatekeeper installer assessment via `spctl --assess --type install --verbose=4`, requiring accepted status and `Notarized Developer ID` source.
+2. `pkgutil --check-signature` requiring `Developer ID Installer: Python Software Foundation (BMM5U3QVKW)`.
+3. Gatekeeper `spctl --assess --type install` acceptance with `Notarized Developer ID` source.
 
-The Sigstore verification is based on the official CPython 3.12 release-manager identity published by Python.org. The Apple Team ID is the documented Python Software Foundation Developer ID identity. A failed or missing check aborts the job; no hash-only fallback exists.
+A missing or failed check aborts the job; no hash-only fallback exists.
 
-### 24.2 Runtime fingerprint from verified installer payload
+### 24.2 Runtime fingerprint from the verified installer
 
-After all three verification checks pass, the workflow uses `pkgutil --expand-full` to expand the signed package into a temporary directory. It does not invoke the macOS Installer application, execute package installation scripts, or modify the runner's system-wide Python installation.
+After verification, `pkgutil --expand-full` extracts the installer into a temporary directory. The workflow does not execute package installation scripts or install CPython system-wide. It reconstructs the canonical temporary `Python.framework` layout, confirms both universal2 slices (`arm64` and `x86_64`), and executes the extracted CPython 3.12.10 with an isolated `PYTHONHOME`.
 
-The audit locates the packaged `Python.framework/Versions/3.12/bin/python3.12`, verifies the binary has both `arm64` and `x86_64` universal2 slices, then executes the extracted interpreter with an isolated `PYTHONHOME` and user-site/bytecode writes disabled. It records version, implementation, runtime architecture and a deterministic SHA-256 fingerprint of the extracted `Python.framework` tree.
+The exact `Python.framework` tree SHA-256 is checked before and after the toolchain smoke test. The framework remains immutable. Dependency wheels are installed into a separate temporary `site-packages` target by a separate pinned runner pip helper; imports and CPU tensor smoke execute under the extracted, verified CPython runtime. This avoids a venv `pyvenv.cfg` fallback to the runner's global framework and avoids modifying the verified framework.
 
-This is a fingerprint of the actual framework payload extracted from the Sigstore- and Apple-verified installer. It is intentionally distinct from the GitHub-hosted runner toolcache fingerprint. It does not claim that the package was installed system-wide or that the post-install system state was measured.
+### 24.3 PEP 740 PyPI Trusted Publishing verification
 
-The artifact contains the installer SHA-256 and extracted framework SHA-256. These values are generated from the downloaded and verified bytes in CI; they are not hardcoded or fabricated.
+For every one of the 44 resolved wheels, the audit:
+- confirms the downloaded wheel SHA-256 against PyPI file metadata;
+- queries the exact wheel's PEP 740 Integrity API endpoint;
+- for each returned attestation bundle, writes an isolated provenance file and invokes the hash-locked `pypi-attestations` CLI against the local wheel and the bundle's publisher identity;
+- records verifier exit code and output; all bundles for a wheel must pass.
 
-### 24.3 Per-wheel PyPI Integrity API and cryptographic verification matrix
+The pinned verifier is `pypi-attestations==0.0.32` with `sigstore==4.6.0`. Unsupported publisher kinds and failed signature/transparency/wheel-binding checks fail closed. The CLI is described upstream as experimental; its exact version and transitive dependencies are pinned and the bundle-level evidence is preserved in the workflow artifact.
 
-The toolchain audit queries the PEP 740 Integrity API for every exact resolved wheel filename. It first confirms the downloaded wheel's SHA-256 against PyPI file metadata; this is recorded as file integrity only.
-
-For each returned attestation bundle, the audit uses the separately hash-locked `pypi-attestations` CLI to verify the exact local wheel against the bundle and its signed Trusted Publisher identity. Every bundle for a wheel must pass. A missing bundle, failed signature/transparency verification, or publisher kind unsupported by the pinned verifier is never marked as a pass.
-
-The generated `wheel-provenance-matrix.json` contains one row per resolved wheel (expected 44), including exact wheel SHA-256, API status, bundle count, publisher identity, verifier exit code/output, and explicit verification flags. Statuses:
+Matrix statuses:
 - `NO_ATTESTATION`: Integrity API returns 404 or an empty bundle list.
-- `CRYPTOGRAPHICALLY_VERIFIED`: all bundles for the exact local wheel pass the pinned verifier.
+- `CRYPTOGRAPHICALLY_VERIFIED`: every attestation bundle for the exact local wheel passes.
 - `VERIFICATION_FAILED`: any bundle fails or the publisher kind is unsupported.
 
-The current implementation supports the documented repository-based GitHub Trusted Publisher identity. Other publisher kinds fail closed rather than using invented CLI flags. The matrix separately keeps `repository_policy_approved=false`: cryptographic verification establishes the bundle's signed publisher identity and wheel binding, but does not mean ZERO has independently approved that repository as a dependency supplier.
+The matrix keeps `repository_policy_approved=false` separately. A verified Sigstore certificate establishes the signed Trusted Publisher identity and wheel binding; it does not mean ZERO has independently approved that repository as a dependency supplier.
 
-The upstream `pypi-attestations` project labels its CLI experimental. The verifier and complete transitive dependency graph are pinned by hashes in a separate lock; CI preserves per-bundle evidence and verifier output. The CLI is used here as an auditable verification command, not treated as a stable public API contract.
+### 24.4 Batch 51 final verified evidence
 
-### 24.4 Tests, outputs and limits
+Native workflow run `46179649828`, toolchain job `141086175700`; General CI run `46179649869`. All completed successfully.
 
-Synthetic unit tests cover:
-- exact CPython release-manager identity and OIDC issuer;
-- exact Apple Developer ID Team ID;
-- rejection of a different signer and untrusted certificate chain;
-- Gatekeeper notarization acceptance, rejection and misleading "not accepted" output;
-- the actual expanded universal2 framework package layout and ambiguous-path rejection;
-- preservation of the isolated verifier virtualenv interpreter symlink;
-- missing PyPI attestations, signed-bundle presence, supported GitHub publisher identity, and unsupported publisher kinds failing closed.
+**CPython installer**
+- Package SHA-256: `8373e58da4ea146b3eb1c1f9834f19a319440b6b679b06050b1f9ee3237aa8e4`
+- Sigstore: verified for `thomas@python.org` / `https://accounts.google.com`
+- Apple Developer ID: verified for `BMM5U3QVKW`
+- Gatekeeper: accepted, `Notarized Developer ID`
+- CPython: 3.12.10, arm64 runtime; universal2 arm64+x86_64 slices
+- Extracted framework SHA-256: `cb71043cddcce96fa11b962a82fcaab58c8aa22a1c3195b165219175e6491fec`
 
-The native CI artifact is extended with:
-- `installer-origin-audit.json`;
-- `installer.sha256`;
-- `runtime-framework.sha256`;
-- `wheel-provenance-matrix.json`;
-- existing 44-wheel lock, toolchain report and XcodeGen binary digest.
+**44-wheel provenance**
+- Exact committed lock SHA-256: `65c739dadb4463d7d0c358c5e630b7c7f7161b2a174c5203860a0742a5db5acd`
+- 25/44: PEP 740 attestations cryptographically verified
+- 19/44: no PyPI attestation; not marked as passed
+- 0 verification failures among present bundles
+- 0 repositories independently approved by a ZERO publisher allowlist
 
-No model/tokenizer files are fetched, no model conversion or Core ML prediction is run, no provider/GPU operation occurs, and no model key or tensor specification is introduced. Production approval remains false.
+The no-attestation group includes the important conversion packages `coremltools==9.0`, `torch==2.7.0`, and `safetensors==0.8.0`. Their SHA-256 values match PyPI file metadata, but publisher provenance remains unverified. These gates are still open.
+
+**Runtime compatibility**
+- `pip check`: no broken requirements.
+- CoreMLTools 9.0, PyTorch 2.7.0, Transformers 5.24.1, safetensors 0.8.0, tokenizers 0.23.3 imported.
+- `LlamaConfig` and `LlamaTokenizer` imports passed; CPU tensor smoke returned 6.
+- XcodeGen 2.46.0 clean-build binary SHA-256: `4b1f269d7acb37dde467682b92c397d7065ccb6e7091b92154800bd28bb1e2ef`.
+
+No model/tokenizer assets were downloaded, no Core ML conversion or prediction was invoked, and no provider/GPU inference was invoked. Production approval remains false. CI smoke tests are not a physical iPhone model-inference test and are not a production deployment.
