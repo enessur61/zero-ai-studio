@@ -1,9 +1,11 @@
 import unittest
+import tempfile
+from pathlib import Path
 
 from audit_toolchain import classify_integrity_payload
 from audit_cpython_installer import (
     APPLE_SIGNER, IDENTITY, OIDC_ISSUER, classify_attestation,
-    require_apple_signer, require_notarized_gatekeeper,
+    require_apple_signer, require_notarized_gatekeeper, verifier_python_path,
 )
 
 
@@ -11,6 +13,19 @@ class CPythonInstallerAuditTests(unittest.TestCase):
     def test_release_manager_identity_is_exact(self):
         self.assertEqual(IDENTITY, "thomas@python.org")
         self.assertEqual(OIDC_ISSUER, "https://accounts.google.com")
+
+    def test_verifier_venv_symlink_is_not_resolved_to_base_python(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            base = root / "base-python"
+            base.write_text("#!/bin/sh\\n")
+            venv_bin = root / "venv" / "bin"
+            venv_bin.mkdir(parents=True)
+            venv_python = venv_bin / "python"
+            venv_python.symlink_to(base)
+            selected = verifier_python_path(str(venv_python))
+            self.assertEqual(selected, Path(str(venv_python)))
+            self.assertTrue(selected.is_symlink())
 
     def test_apple_team_identifier_is_required(self):
         require_apple_signer(
