@@ -16,6 +16,7 @@ import sys
 import urllib.parse
 import urllib.request
 import zipfile
+import re
 from pathlib import Path
 
 
@@ -86,6 +87,40 @@ def pypi_file_metadata(name: str, version: str, filename: str) -> dict:
     return matches[0]
 
 
+def pypi_integrity_provenance(name: str, version: str, filename: str) -> dict:
+    project = re.sub(r"[-_.]+", "-", name).lower()
+    url = (
+        "https://pypi.org/integrity/"
+        + urllib.parse.quote(project, safe="-") + "/"
+        + urllib.parse.quote(version, safe="") + "/"
+        + urllib.parse.quote(filename, safe="") + "/provenance"
+    )
+    request = urllib.request.Request(
+        url, headers={
+            "User-Agent": "ZERO-CoreML-Wheel-Provenance-Audit/1.0",
+            "Accept": "application/vnd.pypi.integrity.v1+json",
+        }
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=45) as response:
+            payload = json.load(response)
+    except urllib.error.HTTPError as error:
+        if error.code == 404:
+            return {"status": "NO_ATTESTATION", "attestation_bundle_count": 0,
+                    "cryptographically_verified": False,
+                    "publisher_provenance_passed": False, "integrity_api_http_status": 404}
+        raise
+    bundles = payload.get("attestation_bundles", [])
+    status = "PRESENT_NOT_VERIFIED" if bundles else "NO_ATTESTATION"
+    return {
+        "status": status,
+        "attestation_bundle_count": len(bundles),
+        "cryptographically_verified": False,
+        "publisher_provenance_passed": False,
+        "integrity_api_http_status": 200,
+    }
+
+
 def main() -> int:
     if sys.version_info[:3] != (3, 12, 10):
         raise RuntimeError(f"Expected CPython 3.12.10, got {sys.version}")
@@ -124,6 +159,7 @@ def main() -> int:
         expected_hash = pypi.get("digests", {}).get("sha256")
         if not expected_hash or actual_hash != expected_hash:
             raise RuntimeError(f"PyPI SHA-256 mismatch for {wheel.name}")
+        integrity = pypi_integrity_provenance(name, version, wheel.name)
         wheel_records.append({
             "name": name,
             "version": version,
@@ -131,7 +167,8 @@ def main() -> int:
             "sha256": actual_hash,
             "size_bytes": wheel.stat().st_size,
             "pypi_upload_time": pypi.get("upload_time_iso_8601"),
-            "pypi_provenance": bool(pypi.get("provenance")),
+            "pypi_json_provenance_present": bool(pypi.get("provenance")),
+            "pypi_integrity_api": integrity,
         })
 
     if not wheel_records:
@@ -204,6 +241,23 @@ print({
         raise RuntimeError(
             f"CPython base runtime tree hash mismatch: {runtime_sha256}"
         )
+    provenance_matrix = {
+        "schema_version": 1,
+        "purpose": "per-wheel PyPI Integrity API evidence; no attestation is marked verified by this matrix",
+        "wheel_count": len(wheel_records),
+        "summary": {
+            "no_attestation": sum(1 for item in wheel_records if item["pypi_integrity_api"]["status"] == "NO_ATTESTATION"),
+            "present_not_verified": sum(1 for item in wheel_records if item["pypi_integrity_api"]["status"] == "PRESENT_NOT_VERIFIED"),
+            "cryptographically_verified": 0,
+            "publisher_provenance_passed": 0,
+        },
+        "wheels": [
+            {key: item[key] for key in ("name", "version", "filename", "sha256", "pypi_integrity_api")}
+            for item in wheel_records
+        ],
+    }
+    matrix_path = output / "wheel-provenance-matrix.json"
+    matrix_path.write_text(json.dumps(provenance_matrix, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     report = {
         "schema_version": 1,
         "purpose": "candidate toolchain resolver and import compatibility audit only",
@@ -219,6 +273,8 @@ print({
         "wheel_count": len(wheel_records),
         "wheels": wheel_records,
         "requirements_lock_sha256": hashlib.sha256(lock_path.read_bytes()).hexdigest(),
+        "wheel_provenance_matrix": str(matrix_path),
+        "wheel_provenance_summary": provenance_matrix["summary"],
         "pip_check": pip_check,
         "import_test_output": import_output,
         "model_assets_downloaded": False,
@@ -236,6 +292,8 @@ print({
         "runtime_tree_sha256": report["python"]["base_runtime_tree_sha256"],
         "import_test_output": import_output,
         "report": str(report_path),
+        "wheel_provenance_matrix": str(matrix_path),
+        "wheel_provenance_summary": provenance_matrix["summary"],
         "production_approval": False,
     }, indent=2))
     return 0
