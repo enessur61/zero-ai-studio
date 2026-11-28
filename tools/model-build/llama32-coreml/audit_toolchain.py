@@ -14,6 +14,7 @@ import platform
 import subprocess
 import sys
 import urllib.parse
+import urllib.error
 import urllib.request
 import zipfile
 import re
@@ -87,6 +88,24 @@ def pypi_file_metadata(name: str, version: str, filename: str) -> dict:
     return matches[0]
 
 
+def classify_integrity_payload(payload: dict | None, *, http_status: int) -> dict:
+    if http_status == 404 or payload is None:
+        return {"status": "NO_ATTESTATION", "attestation_bundle_count": 0,
+                "cryptographically_verified": False,
+                "publisher_provenance_passed": False, "integrity_api_http_status": http_status}
+    if http_status != 200:
+        raise RuntimeError(f"Unexpected PyPI Integrity API HTTP status: {http_status}")
+    bundles = payload.get("attestation_bundles", [])
+    status = "PRESENT_NOT_VERIFIED" if bundles else "NO_ATTESTATION"
+    return {
+        "status": status,
+        "attestation_bundle_count": len(bundles),
+        "cryptographically_verified": False,
+        "publisher_provenance_passed": False,
+        "integrity_api_http_status": 200,
+    }
+
+
 def pypi_integrity_provenance(name: str, version: str, filename: str) -> dict:
     project = re.sub(r"[-_.]+", "-", name).lower()
     url = (
@@ -106,19 +125,9 @@ def pypi_integrity_provenance(name: str, version: str, filename: str) -> dict:
             payload = json.load(response)
     except urllib.error.HTTPError as error:
         if error.code == 404:
-            return {"status": "NO_ATTESTATION", "attestation_bundle_count": 0,
-                    "cryptographically_verified": False,
-                    "publisher_provenance_passed": False, "integrity_api_http_status": 404}
+            return classify_integrity_payload(None, http_status=404)
         raise
-    bundles = payload.get("attestation_bundles", [])
-    status = "PRESENT_NOT_VERIFIED" if bundles else "NO_ATTESTATION"
-    return {
-        "status": status,
-        "attestation_bundle_count": len(bundles),
-        "cryptographically_verified": False,
-        "publisher_provenance_passed": False,
-        "integrity_api_http_status": 200,
-    }
+    return classify_integrity_payload(payload, http_status=200)
 
 
 def main() -> int:
