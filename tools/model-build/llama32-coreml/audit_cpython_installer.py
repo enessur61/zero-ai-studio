@@ -105,6 +105,30 @@ def verifier_python_path(value: str) -> Path:
     return Path(os.path.abspath(value))
 
 
+def find_python_framework_runtime(expanded: Path) -> tuple[Path, Path, Path]:
+    candidates = [
+        item for item in expanded.rglob("python3.12")
+        if item.is_file()
+        and item.parent.name == "bin"
+        and item.parent.parent.name == "3.12"
+        and item.parent.parent.parent.name == "Versions"
+    ]
+    if len(candidates) != 1:
+        nearby = [
+            item.relative_to(expanded).as_posix()
+            for item in expanded.rglob("*")
+            if item.name in {"Python.framework", "python3.12", "Python", "Versions"}
+        ][:120]
+        raise RuntimeError(
+            f"Expected exactly one CPython 3.12 framework executable, found {len(candidates)}; "
+            f"expanded package paths: {nearby}"
+        )
+    executable = candidates[0]
+    version_root = executable.parent.parent
+    framework_payload_root = executable.parents[3]
+    return executable, framework_payload_root, version_root
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--python", required=True, help="Python executable in the isolated, hash-locked Sigstore verifier venv")
@@ -138,27 +162,7 @@ def main() -> int:
     if expanded.exists():
         shutil.rmtree(expanded)
     run(["pkgutil", "--expand-full", str(package), str(expanded)])
-    candidates = [
-        item for item in expanded.rglob("python3.12")
-        if item.is_file()
-        and item.parent.name == "bin"
-        and item.parent.parent.name == "3.12"
-        and item.parent.parent.parent.name == "Versions"
-        and item.parent.parent.parent.parent.name == "Python.framework"
-    ]
-    if len(candidates) != 1:
-        nearby = [
-            item.relative_to(expanded).as_posix()
-            for item in expanded.rglob("*")
-            if item.name in {"Python.framework", "python3.12", "Python", "Versions"}
-        ][:120]
-        raise RuntimeError(
-            f"Expected exactly one Python.framework runtime executable, found {len(candidates)}; "
-            f"expanded package paths: {nearby}"
-        )
-    executable = candidates[0]
-    framework_root = executable.parents[3]
-    version_root = executable.parent.parent
+    executable, framework_root, version_root = find_python_framework_runtime(expanded)
     file_output = run(["file", str(executable)])
     if "arm64" not in file_output or "x86_64" not in file_output:
         raise RuntimeError("Extracted CPython executable is not a universal2 arm64+x86_64 binary")
