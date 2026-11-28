@@ -24,7 +24,7 @@ class CPythonInstallerAuditTests(unittest.TestCase):
             (version / "bin").mkdir(parents=True)
             (version / "bin" / "python3.12").write_text("verified runtime")
             expected = runtime_tree_sha256(framework)
-            actual = verify_installer_runtime(framework, expected, version)
+            actual = verify_installer_runtime(framework, expected, version / "bin" / "python3.12")
             self.assertEqual(actual, expected)
 
     def test_toolchain_runtime_rejects_mismatched_framework_digest(self):
@@ -33,7 +33,18 @@ class CPythonInstallerAuditTests(unittest.TestCase):
             version = framework / "Versions" / "3.12"
             version.mkdir(parents=True)
             with self.assertRaisesRegex(RuntimeError, "fingerprint mismatch"):
-                verify_installer_runtime(framework, "0" * 64, version)
+                verify_installer_runtime(framework, "0" * 64, version / "bin" / "python3.12")
+
+    def test_toolchain_runtime_rejects_executable_outside_verified_framework(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            framework = Path(temporary) / "Python.framework"
+            version = framework / "Versions" / "3.12"
+            version.mkdir(parents=True)
+            outside = Path(temporary) / "python"
+            outside.write_text("unverified interpreter")
+            expected = runtime_tree_sha256(framework)
+            with self.assertRaisesRegex(RuntimeError, "outside the verified installer runtime"):
+                verify_installer_runtime(framework, expected, outside)
 
     def test_toolchain_runtime_rejects_different_base_interpreter(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -44,7 +55,7 @@ class CPythonInstallerAuditTests(unittest.TestCase):
             other.mkdir()
             expected = runtime_tree_sha256(framework)
             with self.assertRaisesRegex(RuntimeError, "not based on the verified installer"):
-                verify_installer_runtime(framework, expected, other)
+                verify_installer_runtime(framework, expected, other / "python")
 
     def test_verifier_venv_symlink_is_not_resolved_to_base_python(self):
         with tempfile.TemporaryDirectory() as temporary:
