@@ -64,8 +64,9 @@ All 25 entries below have one present PEP 740 PyPI Publish v1 bundle. The Batch 
 - 25/25: exact wheel digest and PEP 740 publisher identity cryptographically verified.
 - 21: attested ref is a version/release tag.
 - 4: attested ref is a branch (`hf-xet`, `huggingface-hub`, `numpy`, `packaging`); these need branch protection and source-commit review.
-- 24: workflow source contains the PyPA publishing action.
-- 1 (`tqdm`): uses third-party `casperdcl/deploy-pypi@v3`; keep conditional until action source and release behavior are reviewed.
+- 23: workflow source contains the PyPA publishing action.
+- 1 workflow (`pydantic/httpx2`, covering `httpcore2` and `httpx2`): `uv publish --trusted-publishing always` plus `astral-sh/attest-action@v0.0.7`; conditional pending immutable action/source review.
+- 1 workflow (`tqdm`): third-party `casperdcl/deploy-pypi@v3`; conditional pending action review.
 - `transformers`: tag-based OIDC publish identity, but the publish step label says TestPyPI while the action has no explicit TestPyPI repository URL; clarify the mismatch.
 - 0/25: ZERO supplier allowlist approvals. This is intentional: no publisher is silently approved by cryptographic verification alone.
 
