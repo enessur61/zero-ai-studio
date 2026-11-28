@@ -1,5 +1,6 @@
 import unittest
 
+from audit_toolchain import classify_integrity_payload
 from audit_cpython_installer import (
     APPLE_SIGNER, IDENTITY, OIDC_ISSUER, classify_attestation,
     require_apple_signer, require_notarized_gatekeeper,
@@ -51,6 +52,27 @@ class CPythonInstallerAuditTests(unittest.TestCase):
         self.assertEqual(result["status"], "PRESENT_NOT_VERIFIED")
         self.assertFalse(result["cryptographically_verified"])
         self.assertFalse(result["publisher_provenance_passed"])
+
+    def test_integrity_api_404_is_explicitly_absent_not_verified(self):
+        result = classify_integrity_payload(None, http_status=404)
+        self.assertEqual(result["status"], "NO_ATTESTATION")
+        self.assertFalse(result["cryptographically_verified"])
+        self.assertFalse(result["publisher_provenance_passed"])
+
+    def test_integrity_api_attestation_bundle_requires_external_crypto_verification(self):
+        result = classify_integrity_payload(
+            {"attestation_bundles": [{"attestations": [{"envelope": {}}]}]},
+            http_status=200,
+        )
+        self.assertEqual(result["status"], "PRESENT_NOT_VERIFIED")
+        self.assertEqual(result["attestation_bundle_count"], 1)
+        self.assertFalse(result["cryptographically_verified"])
+        self.assertFalse(result["publisher_provenance_passed"])
+
+    def test_integrity_api_empty_bundle_list_is_not_a_pass(self):
+        result = classify_integrity_payload({"attestation_bundles": []}, http_status=200)
+        self.assertEqual(result["status"], "NO_ATTESTATION")
+        self.assertFalse(result["publisher_provenance_passed")
 
 
 if __name__ == "__main__":
