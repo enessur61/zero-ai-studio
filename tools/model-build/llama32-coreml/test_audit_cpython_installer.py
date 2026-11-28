@@ -2,7 +2,7 @@ import unittest
 import tempfile
 from pathlib import Path
 
-from audit_toolchain import classify_integrity_payload, publisher_verification_args
+from audit_toolchain import classify_integrity_payload, publisher_verification_args, serialize_provenance_bundle
 from audit_cpython_installer import (
     APPLE_SIGNER, IDENTITY, OIDC_ISSUER, classify_attestation,
     find_python_framework_runtime, require_apple_signer, require_notarized_gatekeeper, verifier_python_path,
@@ -118,6 +118,12 @@ class CPythonInstallerAuditTests(unittest.TestCase):
         result = classify_integrity_payload({"attestation_bundles": []}, http_status=200)
         self.assertEqual(result["status"], "NO_ATTESTATION")
         self.assertFalse(result["publisher_provenance_passed"])
+
+    def test_provenance_bundle_serialization_is_valid_json(self):
+        bundle = {"publisher": {"kind": "GitHub", "repository": "pypa/packaging"}, "attestations": []}
+        encoded = serialize_provenance_bundle({"version": 1}, bundle)
+        decoded = __import__("json").loads(encoded)
+        self.assertEqual(decoded, {"version": 1, "attestation_bundles": [bundle]})
 
     def test_github_publisher_verification_uses_signed_repository_claim(self):
         self.assertEqual(
