@@ -139,26 +139,12 @@ def publisher_verification_args(publisher: dict) -> list[str]:
         if not repository or repository.count("/") < 1:
             raise RuntimeError(f"Malformed GitHub Trusted Publisher repository: {publisher!r}")
         return ["--repository", f"https://github.com/{repository}"]
-    if kind == "GitLab":
-        repository = publisher.get("repository")
-        if not repository or repository.count("/") < 1:
-            raise RuntimeError(f"Malformed GitLab Trusted Publisher repository: {publisher!r}")
-        return ["--repository", f"https://gitlab.com/{repository}"]
-    if kind == "Google":
-        email = publisher.get("email")
-        if not email:
-            raise RuntimeError(f"Malformed Google Trusted Publisher identity: {publisher!r}")
-        return ["--gcp-service-account", email]
-    if kind == "CircleCI":
-        project_id = publisher.get("project_id")
-        definition_id = publisher.get("pipeline_definition_id")
-        if not project_id or not definition_id:
-            raise RuntimeError(f"Malformed CircleCI Trusted Publisher identity: {publisher!r}")
-        return [
-            "--circleci-project-id", project_id,
-            "--circleci-pipeline-definition-id", definition_id,
-        ]
-    raise RuntimeError(f"Unsupported PyPI Trusted Publisher kind: {kind!r}")
+    # The pinned pypi-attestations CLI exposes a repository-based verifier.
+    # Do not invent flags for other PEP 740 publisher kinds: report them as
+    # unsupported and keep their cryptographic status false.
+    raise RuntimeError(
+        f"Unsupported publisher kind for the pinned verifier CLI: {kind!r}"
+    )
 
 
 def verify_pypi_attestations(
@@ -183,9 +169,19 @@ def verify_pypi_attestations(
                        indent=2, sort_keys=True) + "\\n",
             encoding="utf-8",
         )
+        try:
+            publisher_args = publisher_verification_args(publisher)
+        except RuntimeError as error:
+            results.append({
+                "publisher": publisher, "return_code": None,
+                "cryptographically_verified": False,
+                "output": str(error), "provenance_file": bundle_file.name,
+                "status": "UNSUPPORTED_PUBLISHER_KIND",
+            })
+            continue
         command = [
             str(cli), "verify", "pypi",
-            *publisher_verification_args(publisher),
+            *publisher_args,
             "--provenance-file", str(bundle_file), str(wheel),
         ]
         completed = subprocess.run(
@@ -197,6 +193,7 @@ def verify_pypi_attestations(
             "cryptographically_verified": completed.returncode == 0,
             "output": completed.stdout.strip()[-6000:],
             "provenance_file": bundle_file.name,
+            "status": "VERIFIED" if completed.returncode == 0 else "VERIFICATION_FAILED",
         })
     verified = len(results) == len(bundles) and all(
         item["cryptographically_verified"] for item in results
