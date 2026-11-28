@@ -99,12 +99,18 @@ def tree_sha256(root: Path) -> str:
     return digest.hexdigest()
 
 
+def verifier_python_path(value: str) -> Path:
+    # Keep the venv's bin/python symlink intact: Path.resolve() follows it to
+    # the base interpreter and bypasses the venv's installed site-packages.
+    return Path(os.path.abspath(value))
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--python", required=True, help="Python executable in the isolated, hash-locked Sigstore verifier venv")
     parser.add_argument("--output", required=True, type=Path)
     args = parser.parse_args()
-    verifier_python = Path(args.python).resolve()
+    verifier_python = verifier_python_path(args.python)
     if not verifier_python.is_file():
         raise RuntimeError("Pinned Sigstore verifier Python executable is missing")
     if platform.system() != "Darwin" or platform.machine() != "arm64":
