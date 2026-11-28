@@ -699,3 +699,61 @@ References:
 - CPython Sigstore release-manager identities: https://www.python.org/downloads/metadata/sigstore/
 - Python.org macOS installer signing identity: https://www.python.org/downloads/
 - CoreMLTools 9.0 release notes and wheel hashes: https://github.com/apple/coremltools/releases
+
+
+## 24. Batch 51 – Authenticated CPython installer and per-wheel provenance matrix
+
+### 24.1 Official CPython 3.12.10 macOS installer verification
+
+The native macOS ARM64 toolchain audit now downloads the official Python.org universal2 package and its adjacent Sigstore bundle:
+- `python-3.12.10-macos11.pkg`
+- `python-3.12.10-macos11.pkg.sigstore`
+
+A separate verifier virtual environment is installed using `--require-hashes` from the upstream Sigstore Python dependency lock committed at source commit `896cfe13105495e6dc6f8faf23e1007da35edeeb`. The upstream lock file itself is preserved byte-for-byte as `tools/model-build/llama32-coreml/sigstore-verifier-requirements.lock`; it currently pins `sigstore==3.6.0`.
+
+The installer audit requires:
+1. Sigstore bundle verification with exact certificate identity `thomas@python.org` and OIDC issuer `https://accounts.google.com`.
+2. Apple package signature verification with `pkgutil --check-signature`, requiring the exact certificate identity `Developer ID Installer: Python Software Foundation (BMM5U3QVKW)` and trusted-chain status.
+3. Gatekeeper installer assessment via `spctl --assess --type install --verbose=4`, requiring accepted status and `Notarized Developer ID` source.
+
+The Sigstore verification is based on the official CPython 3.12 release-manager identity published by Python.org. The Apple Team ID is the documented Python Software Foundation Developer ID identity. A failed or missing check aborts the job; no hash-only fallback exists.
+
+### 24.2 Runtime fingerprint from verified installer payload
+
+After all three verification checks pass, the workflow uses `pkgutil --expand-full` to expand the signed package into a temporary directory. It does not invoke the macOS Installer application, execute package installation scripts, or modify the runner's system-wide Python installation.
+
+The audit locates the packaged `Python.framework/Versions/3.12/bin/python3.12`, verifies the binary has both `arm64` and `x86_64` universal2 slices, then executes the extracted interpreter with an isolated `PYTHONHOME` and user-site/bytecode writes disabled. It records version, implementation, runtime architecture and a deterministic SHA-256 fingerprint of the extracted `Python.framework` tree.
+
+This is a fingerprint of the actual framework payload extracted from the Sigstore- and Apple-verified installer. It is intentionally distinct from the GitHub-hosted runner toolcache fingerprint. It does not claim that the package was installed system-wide or that the post-install system state was measured.
+
+The artifact contains the installer SHA-256 and extracted framework SHA-256. These values are generated from the downloaded and verified bytes in CI; they are not hardcoded or fabricated.
+
+### 24.3 Per-wheel PyPI Integrity API provenance matrix
+
+The existing 44-wheel resolver now queries the PEP 740 Integrity API for every exact wheel filename. The generated `wheel-provenance-matrix.json` records wheel name/version/filename, exact wheel SHA-256, Integrity API HTTP status, attestation-bundle count, and explicit verification/approval booleans.
+
+The matrix uses only these evidence states:
+- `NO_ATTESTATION`: Integrity API returns 404 or no attestation bundles.
+- `PRESENT_NOT_VERIFIED`: an attestation bundle is present, but no cryptographic verifier has yet checked it against an expected publisher repository identity.
+
+No entry is marked `cryptographically_verified=true` or `publisher_provenance_passed=true` by this audit. Matching PyPI file SHA-256 metadata is recorded as file integrity only. If any future wheel has an attestation, the matrix reports it as present-but-unverified until a dedicated verifier cryptographically validates its signature, transparency evidence and expected Trusted Publisher identity.
+
+This preserves the distinction in PyPI documentation between checksum integrity and authenticated provenance. It does not imply that missing attestations mean a package is malicious.
+
+### 24.4 Tests, outputs and limits
+
+Synthetic unit tests cover:
+- exact CPython release-manager identity and OIDC issuer;
+- exact Apple Developer ID Team ID;
+- rejection of a different signer and untrusted certificate chain;
+- Gatekeeper acceptance versus rejection;
+- missing, empty and present-but-unverified PyPI attestation states.
+
+The native CI artifact is extended with:
+- `installer-origin-audit.json`;
+- `installer.sha256`;
+- `runtime-framework.sha256`;
+- `wheel-provenance-matrix.json`;
+- existing 44-wheel lock, toolchain report and XcodeGen binary digest.
+
+No model/tokenizer files are fetched, no model conversion or Core ML prediction is run, no provider/GPU operation occurs, and no model key or tensor specification is introduced. Production approval remains false.
