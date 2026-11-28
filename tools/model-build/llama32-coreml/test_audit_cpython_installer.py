@@ -2,7 +2,10 @@ import unittest
 import tempfile
 from pathlib import Path
 
-from audit_toolchain import (\n    classify_integrity_payload, publisher_verification_args, serialize_provenance_bundle,\n    runtime_tree_sha256, verify_installer_runtime,\n)
+from audit_toolchain import (
+    classify_integrity_payload, publisher_verification_args, serialize_provenance_bundle,
+    runtime_tree_sha256, verify_installer_runtime,
+)
 from audit_cpython_installer import (
     APPLE_SIGNER, IDENTITY, OIDC_ISSUER, classify_attestation,
     find_python_framework_runtime, require_apple_signer, require_notarized_gatekeeper, verifier_python_path,
