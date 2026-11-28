@@ -394,6 +394,10 @@ print({
         "wheel_provenance_summary": provenance_matrix["summary"],
         "production_approval": False,
     }, indent=2))
+    if provenance_matrix["summary"]["verification_failed"] > 0:
+        raise RuntimeError(
+            f"{provenance_matrix['summary']['verification_failed']} PyPI wheel attestation bundle(s) failed cryptographic verification"
+        )
     return 0
 
 
