@@ -248,8 +248,10 @@ def main() -> int:
 
     output = Path(os.environ["RUNNER_TEMP"]) / "zero-coreml-toolchain-audit"
     wheelhouse = output / "wheelhouse"
+    install_target = output / "site-packages"
     output.mkdir(parents=True, exist_ok=True)
     wheelhouse.mkdir(parents=True, exist_ok=True)
+    install_target.mkdir(parents=True, exist_ok=True)
     lock_path = output / "requirements.lock"
     report_path = output / "toolchain-audit.json"
 
@@ -318,11 +320,17 @@ def main() -> int:
         sys.executable, "-m", "pip", "install",
         "--disable-pip-version-check", "--no-index",
         "--find-links", str(wheelhouse), "--require-hashes",
+        "--target", str(install_target),
         "-r", str(lock_path),
     ])
-    pip_check = run([sys.executable, "-m", "pip", "check"]).strip()
+    package_env = os.environ.copy()
+    package_env["PYTHONPATH"] = str(install_target)
+    pip_check = run(
+        [sys.executable, "-m", "pip", "check"], env=package_env
+    ).strip()
 
     offline_env = os.environ.copy()
+    offline_env["PYTHONPATH"] = str(install_target)
     offline_env.update({
         "HF_HUB_OFFLINE": "1",
         "TRANSFORMERS_OFFLINE": "1",
