@@ -154,6 +154,7 @@ def main() -> int:
     apple_output = run(["pkgutil", "--check-signature", str(package)])
     require_apple_signer(apple_output)
     gatekeeper_output = run(["spctl", "--assess", "--type", "install", "--verbose=4", str(package)])
+    require_notarized_gatekeeper(gatekeeper_output)
 
     # Expand only after both cryptographic publisher identity and Apple package
     # signature/notarization checks pass. No installer script is executed.
