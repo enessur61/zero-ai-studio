@@ -90,19 +90,21 @@ def pypi_file_metadata(name: str, version: str, filename: str) -> dict:
 
 def classify_integrity_payload(payload: dict | None, *, http_status: int) -> dict:
     if http_status == 404 or payload is None:
-        return {"status": "NO_ATTESTATION", "attestation_bundle_count": 0,
-                "cryptographically_verified": False,
-                "publisher_provenance_passed": False, "integrity_api_http_status": http_status}
+        return {
+            "status": "NO_ATTESTATION", "attestation_bundle_count": 0,
+            "publisher_identities": [], "cryptographically_verified": False,
+            "publisher_provenance_passed": False, "integrity_api_http_status": http_status,
+            "payload": None,
+        }
     if http_status != 200:
         raise RuntimeError(f"Unexpected PyPI Integrity API HTTP status: {http_status}")
     bundles = payload.get("attestation_bundles", [])
-    status = "PRESENT_NOT_VERIFIED" if bundles else "NO_ATTESTATION"
+    publishers = [bundle.get("publisher", {}) for bundle in bundles]
     return {
-        "status": status,
-        "attestation_bundle_count": len(bundles),
-        "cryptographically_verified": False,
-        "publisher_provenance_passed": False,
-        "integrity_api_http_status": 200,
+        "status": "PRESENT_NOT_VERIFIED" if bundles else "NO_ATTESTATION",
+        "attestation_bundle_count": len(bundles), "publisher_identities": publishers,
+        "cryptographically_verified": False, "publisher_provenance_passed": False,
+        "integrity_api_http_status": 200, "payload": payload,
     }
 
 
@@ -128,6 +130,82 @@ def pypi_integrity_provenance(name: str, version: str, filename: str) -> dict:
             return classify_integrity_payload(None, http_status=404)
         raise
     return classify_integrity_payload(payload, http_status=200)
+
+
+def publisher_verification_args(publisher: dict) -> list[str]:
+    kind = publisher.get("kind")
+    if kind == "GitHub":
+        repository = publisher.get("repository")
+        if not repository or repository.count("/") < 1:
+            raise RuntimeError(f"Malformed GitHub Trusted Publisher repository: {publisher!r}")
+        return ["--repository", f"https://github.com/{repository}"]
+    if kind == "GitLab":
+        repository = publisher.get("repository")
+        if not repository or repository.count("/") < 1:
+            raise RuntimeError(f"Malformed GitLab Trusted Publisher repository: {publisher!r}")
+        return ["--repository", f"https://gitlab.com/{repository}"]
+    if kind == "Google":
+        email = publisher.get("email")
+        if not email:
+            raise RuntimeError(f"Malformed Google Trusted Publisher identity: {publisher!r}")
+        return ["--gcp-service-account", email]
+    if kind == "CircleCI":
+        project_id = publisher.get("project_id")
+        definition_id = publisher.get("pipeline_definition_id")
+        if not project_id or not definition_id:
+            raise RuntimeError(f"Malformed CircleCI Trusted Publisher identity: {publisher!r}")
+        return [
+            "--circleci-project-id", project_id,
+            "--circleci-pipeline-definition-id", definition_id,
+        ]
+    raise RuntimeError(f"Unsupported PyPI Trusted Publisher kind: {kind!r}")
+
+
+def verify_pypi_attestations(
+    wheel: Path, payload: dict, evidence_dir: Path, cli_path: str
+) -> dict:
+    bundles = payload.get("attestation_bundles", [])
+    if not bundles:
+        return {
+            "status": "NO_ATTESTATION", "cryptographically_verified": False,
+            "publisher_provenance_passed": False, "publisher_verification_results": [],
+        }
+    cli = Path(cli_path)
+    if not cli.is_file():
+        raise RuntimeError(f"pypi-attestations verifier executable is missing: {cli_path}")
+    evidence_dir.mkdir(parents=True, exist_ok=True)
+    results = []
+    for index, bundle in enumerate(bundles):
+        publisher = bundle.get("publisher", {})
+        bundle_file = evidence_dir / f"{wheel.name}.bundle-{index + 1}.provenance.json"
+        bundle_file.write_text(
+            json.dumps({"version": payload.get("version", 1), "attestation_bundles": [bundle]},
+                       indent=2, sort_keys=True) + "\\n",
+            encoding="utf-8",
+        )
+        command = [
+            str(cli), "verify", "pypi",
+            *publisher_verification_args(publisher),
+            "--provenance-file", str(bundle_file), str(wheel),
+        ]
+        completed = subprocess.run(
+            command, check=False, text=True, stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+        )
+        results.append({
+            "publisher": publisher, "return_code": completed.returncode,
+            "cryptographically_verified": completed.returncode == 0,
+            "output": completed.stdout.strip()[-6000:],
+            "provenance_file": bundle_file.name,
+        })
+    verified = len(results) == len(bundles) and all(
+        item["cryptographically_verified"] for item in results
+    )
+    return {
+        "status": "CRYPTOGRAPHICALLY_VERIFIED" if verified else "VERIFICATION_FAILED",
+        "cryptographically_verified": verified, "publisher_provenance_passed": verified,
+        "publisher_verification_results": results, "repository_policy_approved": False,
+    }
 
 
 def main() -> int:
@@ -169,12 +247,25 @@ def main() -> int:
         if not expected_hash or actual_hash != expected_hash:
             raise RuntimeError(f"PyPI SHA-256 mismatch for {wheel.name}")
         integrity = pypi_integrity_provenance(name, version, wheel.name)
+        if integrity["status"] == "PRESENT_NOT_VERIFIED":
+            cli_path = os.environ.get("ZERO_PYPI_ATTESTATIONS_CLI", "")
+            if not cli_path:
+                raise RuntimeError("ZERO_PYPI_ATTESTATIONS_CLI is required to verify present PyPI attestations")
+            verification = verify_pypi_attestations(
+                wheel, integrity["payload"], output / "provenance", cli_path
+            )
+            integrity.pop("payload", None)
+            integrity.update(verification)
+        else:
+            integrity.pop("payload", None)
+            integrity.update({
+                "publisher_provenance_passed": False,
+                "repository_policy_approved": False,
+                "publisher_verification_results": [],
+            })
         wheel_records.append({
-            "name": name,
-            "version": version,
-            "filename": wheel.name,
-            "sha256": actual_hash,
-            "size_bytes": wheel.stat().st_size,
+            "name": name, "version": version, "filename": wheel.name,
+            "sha256": actual_hash, "size_bytes": wheel.stat().st_size,
             "pypi_upload_time": pypi.get("upload_time_iso_8601"),
             "pypi_json_provenance_present": bool(pypi.get("provenance")),
             "pypi_integrity_api": integrity,
@@ -252,13 +343,14 @@ print({
         )
     provenance_matrix = {
         "schema_version": 1,
-        "purpose": "per-wheel PyPI Integrity API evidence; no attestation is marked verified by this matrix",
+        "purpose": "per-wheel PEP 740 Integrity API evidence with Sigstore verification for every present attestation bundle",
         "wheel_count": len(wheel_records),
         "summary": {
             "no_attestation": sum(1 for item in wheel_records if item["pypi_integrity_api"]["status"] == "NO_ATTESTATION"),
-            "present_not_verified": sum(1 for item in wheel_records if item["pypi_integrity_api"]["status"] == "PRESENT_NOT_VERIFIED"),
-            "cryptographically_verified": 0,
-            "publisher_provenance_passed": 0,
+            "cryptographically_verified": sum(1 for item in wheel_records if item["pypi_integrity_api"]["cryptographically_verified"]),
+            "verification_failed": sum(1 for item in wheel_records if item["pypi_integrity_api"]["status"] == "VERIFICATION_FAILED"),
+            "publisher_provenance_passed": sum(1 for item in wheel_records if item["pypi_integrity_api"]["publisher_provenance_passed"]),
+            "repository_policy_approved": 0,
         },
         "wheels": [
             {key: item[key] for key in ("name", "version", "filename", "sha256", "pypi_integrity_api")}
