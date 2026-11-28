@@ -728,17 +728,20 @@ This is a fingerprint of the actual framework payload extracted from the Sigstor
 
 The artifact contains the installer SHA-256 and extracted framework SHA-256. These values are generated from the downloaded and verified bytes in CI; they are not hardcoded or fabricated.
 
-### 24.3 Per-wheel PyPI Integrity API provenance matrix
+### 24.3 Per-wheel PyPI Integrity API and cryptographic verification matrix
 
-The existing 44-wheel resolver now queries the PEP 740 Integrity API for every exact wheel filename. The generated `wheel-provenance-matrix.json` records wheel name/version/filename, exact wheel SHA-256, Integrity API HTTP status, attestation-bundle count, and explicit verification/approval booleans.
+The toolchain audit queries the PEP 740 Integrity API for every exact resolved wheel filename. It first confirms the downloaded wheel's SHA-256 against PyPI file metadata; this is recorded as file integrity only.
 
-The matrix uses only these evidence states:
-- `NO_ATTESTATION`: Integrity API returns 404 or no attestation bundles.
-- `PRESENT_NOT_VERIFIED`: an attestation bundle is present, but no cryptographic verifier has yet checked it against an expected publisher repository identity.
+For each returned attestation bundle, the audit uses the separately hash-locked `pypi-attestations` CLI to verify the exact local wheel against the bundle and its signed Trusted Publisher identity. Every bundle for a wheel must pass. A missing bundle, failed signature/transparency verification, or publisher kind unsupported by the pinned verifier is never marked as a pass.
 
-No entry is marked `cryptographically_verified=true` or `publisher_provenance_passed=true` by this audit. Matching PyPI file SHA-256 metadata is recorded as file integrity only. If any future wheel has an attestation, the matrix reports it as present-but-unverified until a dedicated verifier cryptographically validates its signature, transparency evidence and expected Trusted Publisher identity.
+The generated `wheel-provenance-matrix.json` contains one row per resolved wheel (expected 44), including exact wheel SHA-256, API status, bundle count, publisher identity, verifier exit code/output, and explicit verification flags. Statuses:
+- `NO_ATTESTATION`: Integrity API returns 404 or an empty bundle list.
+- `CRYPTOGRAPHICALLY_VERIFIED`: all bundles for the exact local wheel pass the pinned verifier.
+- `VERIFICATION_FAILED`: any bundle fails or the publisher kind is unsupported.
 
-This preserves the distinction in PyPI documentation between checksum integrity and authenticated provenance. It does not imply that missing attestations mean a package is malicious.
+The current implementation supports the documented repository-based GitHub Trusted Publisher identity. Other publisher kinds fail closed rather than using invented CLI flags. The matrix separately keeps `repository_policy_approved=false`: cryptographic verification establishes the bundle's signed publisher identity and wheel binding, but does not mean ZERO has independently approved that repository as a dependency supplier.
+
+The upstream `pypi-attestations` project labels its CLI experimental. The verifier and complete transitive dependency graph are pinned by hashes in a separate lock; CI preserves per-bundle evidence and verifier output. The CLI is used here as an auditable verification command, not treated as a stable public API contract.
 
 ### 24.4 Tests, outputs and limits
 
@@ -746,8 +749,10 @@ Synthetic unit tests cover:
 - exact CPython release-manager identity and OIDC issuer;
 - exact Apple Developer ID Team ID;
 - rejection of a different signer and untrusted certificate chain;
-- Gatekeeper acceptance versus rejection;
-- missing, empty and present-but-unverified PyPI attestation states.
+- Gatekeeper notarization acceptance, rejection and misleading "not accepted" output;
+- the actual expanded universal2 framework package layout and ambiguous-path rejection;
+- preservation of the isolated verifier virtualenv interpreter symlink;
+- missing PyPI attestations, signed-bundle presence, supported GitHub publisher identity, and unsupported publisher kinds failing closed.
 
 The native CI artifact is extended with:
 - `installer-origin-audit.json`;
