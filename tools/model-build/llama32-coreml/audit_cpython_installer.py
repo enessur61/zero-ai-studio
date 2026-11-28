@@ -128,7 +128,14 @@ def main() -> int:
     if expanded.exists():
         shutil.rmtree(expanded)
     run(["pkgutil", "--expand-full", str(package), str(expanded)])
-    candidates = list(expanded.rglob("Python.framework/Versions/3.12/bin/python3.12"))
+    candidates = [
+        item for item in expanded.rglob("python3.12")
+        if item.is_file()
+        and item.parent.name == "bin"
+        and item.parent.parent.name == "3.12"
+        and item.parent.parent.parent.name == "Versions"
+        and item.parent.parent.parent.parent.name == "Python.framework"
+    ]
     if len(candidates) != 1:
         raise RuntimeError(f"Expected exactly one Python.framework runtime executable, found {len(candidates)}")
     executable = candidates[0]
