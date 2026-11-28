@@ -780,7 +780,7 @@ The policy separates (1) exact-wheel PEP 740 cryptographic verification, (2) pub
 Batch 52 re-opened CI artifact `15277152267` and independently inspected the 25 bundle statements/certificates and the workflow files at the attested tag or branch refs. Results:
 - 25/25 exact wheel attestations remained cryptographically valid.
 - 21 publisher identities used release/version tags; four used branch refs (`huggingface/xet-core`, `huggingface/huggingface_hub`, `numpy/numpy-release`, `pypa/packaging`).
-- 24 workflows contained the PyPA publishing action. `tqdm` used third-party `casperdcl/deploy-pypi@v3` and remains conditional pending action review.
+- 23 workflows contained the PyPA publishing action. The `pydantic/httpx2` workflow (for `httpcore2` and `httpx2`) uses `uv publish --trusted-publishing always` plus `astral-sh/attest-action@v0.0.7`; it remains conditional pending immutable action/source review. `tqdm` uses third-party `casperdcl/deploy-pypi@v3` and remains conditional pending action review.
 - `transformers` workflow had a TestPyPI-labelled step with no explicit TestPyPI repository URL; the mismatch is recorded for exact-run review.
 - 0/25 suppliers are ZERO-approved. This is a deliberate fail-closed result, not a cryptographic failure.
 
