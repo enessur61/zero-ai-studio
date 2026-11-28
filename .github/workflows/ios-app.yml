@@ -246,6 +246,7 @@ jobs:
           echo "XcodeGen source=$ACTUAL_SOURCE"
 
       - name: Upload candidate lock and toolchain provenance report
+        if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: zero-coreml-toolchain-audit
@@ -258,5 +259,5 @@ jobs:
             ${{ runner.temp }}/python-installer-audit/installer-origin-audit.json
             ${{ runner.temp }}/python-installer-audit/installer.sha256
             ${{ runner.temp }}/python-installer-audit/runtime-framework.sha256
-          if-no-files-found: error
+          if-no-files-found: warn
           retention-days: 14
