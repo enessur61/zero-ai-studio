@@ -709,7 +709,7 @@ The native macOS ARM64 toolchain audit now downloads the official Python.org uni
 - `python-3.12.10-macos11.pkg`
 - `python-3.12.10-macos11.pkg.sigstore`
 
-A separate verifier virtual environment is installed using `--require-hashes` from the upstream Sigstore Python dependency lock committed at source commit `896cfe13105495e6dc6f8faf23e1007da35edeeb`. The upstream lock file itself is preserved byte-for-byte as `tools/model-build/llama32-coreml/sigstore-verifier-requirements.lock`; it currently pins `sigstore==3.6.0`.
+A separate verifier virtual environment is installed using `--require-hashes` from the upstream Sigstore Python dependency lock committed at source commit `181074f4dc11b7e85ef44556e25248ef14fcb554`. The upstream lock file itself is preserved byte-for-byte as `tools/model-build/llama32-coreml/sigstore-verifier-requirements.lock`; it currently pins `sigstore==4.4.0`.
 
 The installer audit requires:
 1. Sigstore bundle verification with exact certificate identity `thomas@python.org` and OIDC issuer `https://accounts.google.com`.
