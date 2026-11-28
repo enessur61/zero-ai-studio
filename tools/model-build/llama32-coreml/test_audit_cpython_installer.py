@@ -125,26 +125,15 @@ class CPythonInstallerAuditTests(unittest.TestCase):
             ["--repository", "https://github.com/pypa/packaging"],
         )
 
-    def test_gitlab_publisher_verification_uses_signed_repository_claim(self):
-        self.assertEqual(
-            publisher_verification_args({"kind": "GitLab", "repository": "group/project"}),
-            ["--repository", "https://gitlab.com/group/project"],
-        )
-
-    def test_google_publisher_verification_requires_exact_service_account(self):
-        self.assertEqual(
-            publisher_verification_args({"kind": "Google", "email": "builder@example.iam.gserviceaccount.com"}),
-            ["--gcp-service-account", "builder@example.iam.gserviceaccount.com"],
-        )
-
-    def test_circleci_publisher_verification_requires_project_and_pipeline_ids(self):
-        self.assertEqual(
-            publisher_verification_args({
-                "kind": "CircleCI", "project_id": "project-id",
-                "pipeline_definition_id": "pipeline-id",
-            }),
-            ["--circleci-project-id", "project-id", "--circleci-pipeline-definition-id", "pipeline-id"],
-        )
+    def test_non_github_publisher_kinds_fail_closed(self):
+        for publisher in (
+            {"kind": "GitLab", "repository": "group/project"},
+            {"kind": "Google", "email": "builder@example.com"},
+            {"kind": "CircleCI", "project_id": "project", "pipeline_definition_id": "pipeline"},
+        ):
+            with self.subTest(publisher=publisher):
+                with self.assertRaises(RuntimeError):
+                    publisher_verification_args(publisher)
 
     def test_unknown_publisher_kind_fails_closed(self):
         with self.assertRaises(RuntimeError):
