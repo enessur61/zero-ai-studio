@@ -7,7 +7,7 @@ Optional self-hosted inference worker for ZERO AI STUDIO. This is a real model r
 - One request creates one **5-second, 480p shot** (81 frames at 16 fps).
 - One autonomous episode can use at most three Wan shots; the other scenes use the local storyboard compositor.
 - The worker's conservative default is **3 jobs/day**. An operator may configure up to **15 jobs/day** (ZERO_WAN_GPU_DAILY_JOB_LIMIT=15), enough for three shots in each of five episodes. The backend enforces a separate hard limit of **3 accepted shots per project per UTC day**, as well as one GPU job at a time; these are ceilings, not throughput guarantees.
-- ZERO's final assembled video must remain at or below **60 seconds**.
+- ZERO's final assembled video may be up to **1200 seconds (20 minutes)**. The worker remains subject to the existing strict zero-cost gate; this duration change does not enable GPU usage.
 - The worker has no hosted inference provider and no paid fallback.
 - The model weights are downloaded from Hugging Face on first generation. They are not included in this repository or Docker image.
 - An NVIDIA CUDA GPU is mandatory. For this Diffusers pipeline, plan for roughly 11 GB VRAM as a starting point; actual memory depends on driver, precision, offload behavior, and runtime versions. CUDA availability alone does not guarantee enough memory. CPU-only and iPhone execution are not supported.
