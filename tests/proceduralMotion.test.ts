@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { drawProceduralScene, getProceduralPalette, getProceduralParticle, resolveProceduralTheme, resolveProceduralTheme } from '../lib/proceduralMotion.ts';
+import { drawProceduralScene, getProceduralPalette, getProceduralParticle, resolveProceduralTheme } from '../lib/proceduralMotion.ts';
 
 assert.equal(resolveProceduralTheme('Planet über dem Mars') , 'space');
 assert.equal(resolveProceduralTheme('Wald am Meer bei Sonnenuntergang'), 'nature');
