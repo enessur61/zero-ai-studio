@@ -233,6 +233,16 @@ try {
        WHERE database_role = $1::name`,
       [databaseRole],
     );
+    await expectDatabaseReject(
+      async () => {
+        await client.query(
+          "UPDATE zero_trust.challenges SET status = 'CONSUMED', consumed_at = clock_timestamp() WHERE challenge_id = $1",
+          [challengeId],
+        );
+        await client.query('SET CONSTRAINTS zero_trust_consumed_challenge_claim_commit IMMEDIATE');
+      },
+      /consumed challenge requires its exact replay claim/,
+    );
     const claimId = randomUUID();
     const consumed = await client.query<{ claim_id: string; replayed: boolean }>(
       'SELECT * FROM zero_trust.consume_challenge($1, $2, $3)',
