@@ -3,12 +3,46 @@ import { watchProjectVideoRecovery, type ProjectVideoRecoveryState } from '../li
 import { clearProjectVideoPlaybackSnapshot, findProjectVideoPlaybackAsset, readProjectVideoPlaybackSnapshot, saveProjectVideoPlaybackSnapshot, persistProjectVideoPlaybackOnUnmount, type ProjectVideoPlaybackSnapshot, type ProjectVideoSnapshotStorage } from '../lib/projectVideoPlayback.ts';
 import { AlertTriangle, Download, Film, Loader2, Music, Play, Share2, Trash2 } from 'lucide-react';
 import { renderTimelineVideo, type VideoRenderResult } from '../lib/localVideoCompositor.ts';
+import { drawProceduralScene } from '../lib/proceduralMotion.ts';
 import { MAX_VIDEO_DURATION_SEC } from '../server/filmLimits.ts';
 import type { FilmScene, StudioProject } from '../types/zero.ts';
 import { deleteSceneVideoClip, loadSceneVideoClip, saveSceneVideoClip } from '../lib/sceneVideoStore.ts';
 import { apiRequest } from '../lib/api.ts';
 import { projectService } from '../lib/services/projectService.ts';
 import { VideoObjectUrlRegistry } from '../lib/videoObjectUrlRegistry.ts';
+
+function ProceduralSceneThumbnail({ scene }: { scene: FilmScene }) {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const context = canvas.getContext('2d');
+    if (!context) return;
+    const width = 480;
+    const height = 270;
+    canvas.width = width;
+    canvas.height = height;
+    drawProceduralScene({
+      ctx: context,
+      width,
+      height,
+      progress: 0.22,
+      title: scene.title,
+      location: scene.location,
+      timeOfDay: scene.timeOfDay,
+      sceneContext: [scene.subtitleText, scene.narrationText, scene.imagePrompt, scene.videoPrompt].filter(Boolean).join(' '),
+      sceneIndex: scene.index,
+    });
+  }, [scene.title, scene.location, scene.timeOfDay, scene.subtitleText, scene.narrationText, scene.imagePrompt, scene.videoPrompt, scene.index]);
+
+  return (
+    <div className="relative w-full h-full">
+      <canvas ref={canvasRef} aria-label={`Offline-Motion-Vorschau: ${scene.title}`} className="w-full h-full object-cover" />
+      <span className="absolute bottom-1.5 left-1.5 rounded bg-black/65 px-1.5 py-1 text-[8px] font-semibold tracking-wide text-white/85">OFFLINE MOTION</span>
+    </div>
+  );
+}
 
 interface WanJobHistoryItem {
   id: string;
@@ -862,9 +896,7 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
                     className="w-full h-full object-cover"
                   />
                 ) : (
-                  <div className="w-full h-full flex items-center justify-center text-xs text-slate-600">
-                    Kein Frame
-                  </div>
+                  <ProceduralSceneThumbnail scene={scene} />
                 )}
               </div>
 
