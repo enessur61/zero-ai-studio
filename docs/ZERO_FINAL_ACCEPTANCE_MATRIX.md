@@ -22,7 +22,7 @@ This matrix separates repository implementation from external acceptance. A gree
 | 10 | Film Director | Multi-step film pipeline and scene handoff implemented | End-to-end production acceptance depends on image, voice and video engines that are actually available and verified. |
 | 11 | Automation and web intelligence | Bounded plan creation and confirmation gate implemented and tested; confirmation does not execute work | Real execution modules and a supervised end-to-end practice run remain outstanding. Search grounding remains provider-gated. |
 | 12 | Native iOS integration | Unsigned Simulator/device builds and 46 Swift 6 XCTest cases passed in historical CI; Core ML toolchain provenance audit passed | Install/run on the physical iPhone 16 Pro Max and validate actual on-device model inference with verified model artifacts. |
-| 13 | OpenCode orchestration | Connected to ZERO BRAIN, Film Director and series dramaturgy through a secured server bridge; all listed free models are price-checked before use | Runtime activation still requires a secured OpenCode server, authenticated account and persistent data storage. Free catalog availability and quotas are time-limited and can change. |
+| 13 | OpenCode orchestration | Connected to ZERO BRAIN, Film Director and series dramaturgy through an authenticated server bridge; the live OpenCode chat catalog is discovered dynamically and only models with active status plus exactly zero input/output/cache price metadata are admitted | Runtime activation still requires a secured OpenCode server, authenticated account and persistent data storage. Free catalog availability and quotas are time-limited and can change. |
 
 ## Historical CI evidence
 
