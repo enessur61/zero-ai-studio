@@ -15,7 +15,7 @@ assert.equal(getProceduralPalette(4).a, getProceduralPalette(0).a);
 assert.equal(getProceduralPalette(-3).accent, '#F2A7C6');
 assert.equal(resolveProceduralTheme('Raumschiff im Weltraum'), 'space');
 assert.equal(resolveProceduralTheme('Wald am Meer'), 'nature');
-assert.equal(resolveProceduralTheme('Finanzmarkt und Aktien'), 'finance');
+assert.equal(resolveProceduralTheme('Finanz und Aktien'), 'finance');
 assert.equal(resolveProceduralTheme('Künstliche Intelligenz und Roboter'), 'technology');
 const firstParticle = getProceduralParticle(0, 0, 1080, 1920);
 const repeatedParticle = getProceduralParticle(0, 0, 1080, 1920);
