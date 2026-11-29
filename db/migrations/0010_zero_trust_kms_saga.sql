@@ -71,13 +71,16 @@ AS $function$
 DECLARE
   v_identity TEXT;
   v_role TEXT;
+  v_request_snapshot zero_trust.signing_requests%ROWTYPE;
   v_request zero_trust.signing_requests%ROWTYPE;
   v_result zero_trust.evaluation_results%ROWTYPE;
   v_job zero_trust.verification_jobs%ROWTYPE;
   v_challenge zero_trust.challenges%ROWTYPE;
   v_root zero_trust.trust_roots%ROWTYPE;
+  v_policy zero_trust.policies%ROWTYPE;
   v_key zero_trust.trusted_keys%ROWTYPE;
   v_existing zero_trust.signer_grants%ROWTYPE;
+  v_claim_id UUID;
   v_now TIMESTAMPTZ := clock_timestamp();
 BEGIN
   v_identity := zero_trust.current_workload_identity();
@@ -92,43 +95,12 @@ BEGIN
     RAISE EXCEPTION 'ZERO signer grant request is malformed or expired' USING ERRCODE = '22023';
   END IF;
 
-  SELECT r.* INTO v_request
+  -- Read immutable request bindings without a lock, then acquire locks in the global order.
+  SELECT r.* INTO v_request_snapshot
   FROM zero_trust.signing_requests AS r
-  WHERE r.request_id = p_request_id
-  FOR UPDATE;
-  IF NOT FOUND OR v_request.status NOT IN ('PENDING', 'AUTHORIZED') THEN
-    RAISE EXCEPTION 'ZERO signing request is not authorizable' USING ERRCODE = '55000';
-  END IF;
-
-  SELECT e.* INTO v_result
-  FROM zero_trust.evaluation_results AS e
-  WHERE e.job_id = v_request.job_id
-  FOR SHARE;
-  IF NOT FOUND OR v_result.decision <> 'ACCEPTED'
-     OR v_result.result_digest <> v_request.result_digest THEN
-    RAISE EXCEPTION 'ZERO signer grant requires the exact ACCEPTED evaluation result'
-      USING ERRCODE = '55000';
-  END IF;
-
-  SELECT j.* INTO v_job
-  FROM zero_trust.verification_jobs AS j
-  WHERE j.job_id = v_request.job_id
-  FOR SHARE;
-  IF NOT FOUND OR v_job.input_digest IS NULL THEN
-    RAISE EXCEPTION 'ZERO signer grant job binding is missing' USING ERRCODE = '23503';
-  END IF;
-
-  SELECT c.* INTO v_challenge
-  FROM zero_trust.challenges AS c
-  WHERE c.challenge_id = p_challenge_id
-  FOR SHARE;
-  IF NOT FOUND OR v_challenge.status <> 'CONSUMED'
-     OR v_challenge.workload_identity <> v_job.workload_identity
-     OR v_challenge.policy_id <> v_request.policy_id
-     OR v_challenge.policy_epoch <> v_request.policy_epoch
-     OR v_challenge.policy_digest <> v_request.policy_digest THEN
-    RAISE EXCEPTION 'ZERO signer grant challenge is not consumed or does not match the job/policy'
-      USING ERRCODE = '23514';
+  WHERE r.request_id = p_request_id;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'ZERO signing request not found' USING ERRCODE = 'P0002';
   END IF;
 
   SELECT r.* INTO v_root
@@ -139,6 +111,16 @@ BEGIN
     RAISE EXCEPTION 'ZERO signer grant trust root is not active' USING ERRCODE = '55000';
   END IF;
 
+  SELECT p.* INTO v_policy
+  FROM zero_trust.policies AS p
+  WHERE p.policy_id = v_request_snapshot.policy_id
+    AND p.policy_epoch = v_request_snapshot.policy_epoch
+    AND p.policy_digest = v_request_snapshot.policy_digest
+  FOR SHARE;
+  IF NOT FOUND OR v_policy.status <> 'ACTIVE' THEN
+    RAISE EXCEPTION 'ZERO signer grant policy is not active' USING ERRCODE = '55000';
+  END IF;
+
   SELECT k.* INTO v_key
   FROM zero_trust.trusted_keys AS k
   WHERE k.key_id = p_key_id AND k.key_version = p_key_version
@@ -147,6 +129,65 @@ BEGIN
   IF NOT FOUND OR v_key.status <> 'ACTIVE'
      OR v_key.valid_from > v_now OR v_key.valid_until < p_expires_at THEN
     RAISE EXCEPTION 'ZERO signer key is inactive or outside its validity interval'
+      USING ERRCODE = '55000';
+  END IF;
+
+  SELECT c.* INTO v_challenge
+  FROM zero_trust.challenges AS c
+  WHERE c.challenge_id = p_challenge_id
+  FOR SHARE;
+  IF NOT FOUND OR v_challenge.status <> 'CONSUMED'
+     OR v_challenge.policy_id <> v_request_snapshot.policy_id
+     OR v_challenge.policy_epoch <> v_request_snapshot.policy_epoch
+     OR v_challenge.policy_digest <> v_request_snapshot.policy_digest THEN
+    RAISE EXCEPTION 'ZERO signer grant challenge is not consumed or does not match the policy'
+      USING ERRCODE = '23514';
+  END IF;
+
+  SELECT r.claim_id INTO v_claim_id
+  FROM zero_trust.replay_claims AS r
+  WHERE r.challenge_id = p_challenge_id
+    AND r.job_id = v_request_snapshot.job_id
+    AND r.workload_identity = v_challenge.workload_identity
+    AND r.status = 'CLAIMED'
+  FOR SHARE;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'ZERO signer grant requires the exact consumed challenge/replay claim'
+      USING ERRCODE = '23503';
+  END IF;
+
+  SELECT j.* INTO v_job
+  FROM zero_trust.verification_jobs AS j
+  WHERE j.job_id = v_request_snapshot.job_id
+  FOR SHARE;
+  IF NOT FOUND OR v_job.status <> 'EVALUATED'
+     OR v_job.workload_identity <> v_challenge.workload_identity THEN
+    RAISE EXCEPTION 'ZERO signer grant job binding or terminal state is invalid'
+      USING ERRCODE = '23514';
+  END IF;
+
+  SELECT e.* INTO v_result
+  FROM zero_trust.evaluation_results AS e
+  WHERE e.job_id = v_request_snapshot.job_id
+  FOR SHARE;
+  IF NOT FOUND OR v_result.decision <> 'ACCEPTED'
+     OR v_result.result_digest <> v_request_snapshot.result_digest THEN
+    RAISE EXCEPTION 'ZERO signer grant requires the exact ACCEPTED evaluation result'
+      USING ERRCODE = '55000';
+  END IF;
+
+  SELECT r.* INTO v_request
+  FROM zero_trust.signing_requests AS r
+  WHERE r.request_id = p_request_id
+  FOR UPDATE;
+  IF NOT FOUND
+     OR v_request.job_id <> v_request_snapshot.job_id
+     OR v_request.result_digest <> v_request_snapshot.result_digest
+     OR v_request.policy_id <> v_request_snapshot.policy_id
+     OR v_request.policy_epoch <> v_request_snapshot.policy_epoch
+     OR v_request.policy_digest <> v_request_snapshot.policy_digest
+     OR v_request.status NOT IN ('PENDING', 'AUTHORIZED', 'SIGNING') THEN
+    RAISE EXCEPTION 'ZERO signing request changed or is not authorizable'
       USING ERRCODE = '55000';
   END IF;
 
@@ -165,6 +206,10 @@ BEGIN
     END IF;
     RAISE EXCEPTION 'ZERO signing request already has a different live signer grant'
       USING ERRCODE = '23505';
+  END IF;
+  IF v_request.status = 'SIGNING' THEN
+    RAISE EXCEPTION 'ZERO SIGNING request has no matching live signer grant'
+      USING ERRCODE = '55000';
   END IF;
 
   INSERT INTO zero_trust.signer_grants (
@@ -186,7 +231,6 @@ BEGIN
   RETURN p_grant_id;
 END
 $function$;
-
 CREATE OR REPLACE FUNCTION zero_trust.claim_signer_grant(p_grant_id UUID)
 RETURNS UUID
 LANGUAGE plpgsql
@@ -196,41 +240,51 @@ AS $function$
 DECLARE
   v_identity TEXT;
   v_role TEXT;
+  v_grant_snapshot zero_trust.signer_grants%ROWTYPE;
   v_grant zero_trust.signer_grants%ROWTYPE;
   v_key_status TEXT;
   v_root_status TEXT;
-  v_request_status TEXT;
+  v_request zero_trust.signing_requests%ROWTYPE;
 BEGIN
   v_identity := zero_trust.current_workload_identity();
   v_role := zero_trust.current_service_role();
   IF v_identity IS NULL OR v_role <> 'RECEIPT_SIGNER' THEN
     RAISE EXCEPTION 'ZERO receipt signer workload role required' USING ERRCODE = '42501';
   END IF;
+  SELECT g.* INTO v_grant_snapshot
+  FROM zero_trust.signer_grants AS g
+  WHERE g.grant_id = p_grant_id;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'ZERO signer grant not found' USING ERRCODE = 'P0002';
+  END IF;
+
+  SELECT r.status INTO v_root_status
+  FROM zero_trust.trust_roots AS r
+  WHERE r.root_id = v_grant_snapshot.root_id AND r.root_version = v_grant_snapshot.root_version
+  FOR SHARE;
+  SELECT k.status INTO v_key_status
+  FROM zero_trust.trusted_keys AS k
+  WHERE k.key_id = v_grant_snapshot.key_id AND k.key_version = v_grant_snapshot.key_version
+    AND k.root_id = v_grant_snapshot.root_id AND k.root_version = v_grant_snapshot.root_version
+  FOR SHARE;
+  SELECT r.* INTO v_request
+  FROM zero_trust.signing_requests AS r
+  WHERE r.request_id = v_grant_snapshot.request_id
+  FOR UPDATE;
+  IF NOT FOUND OR v_request.status NOT IN ('AUTHORIZED', 'SIGNING') THEN
+    RAISE EXCEPTION 'ZERO signing request is not AUTHORIZED or SIGNING' USING ERRCODE = '55000';
+  END IF;
+
   SELECT g.* INTO v_grant
   FROM zero_trust.signer_grants AS g
   WHERE g.grant_id = p_grant_id
   FOR UPDATE;
-  IF NOT FOUND THEN
-    RAISE EXCEPTION 'ZERO signer grant not found' USING ERRCODE = 'P0002';
-  END IF;
   IF v_grant.status = 'CLAIMED' AND v_grant.signer_identity = v_identity THEN
     RETURN p_grant_id;
   END IF;
-  IF v_grant.status <> 'ISSUED' OR v_grant.expires_at <= clock_timestamp() THEN
-    RAISE EXCEPTION 'ZERO signer grant is not claimable' USING ERRCODE = '55000';
-  END IF;
-
-  SELECT k.status INTO v_key_status
-  FROM zero_trust.trusted_keys AS k
-  WHERE k.key_id = v_grant.key_id AND k.key_version = v_grant.key_version
-    AND k.root_id = v_grant.root_id AND k.root_version = v_grant.root_version
-  FOR SHARE;
-  SELECT r.status INTO v_root_status
-  FROM zero_trust.trust_roots AS r
-  WHERE r.root_id = v_grant.root_id AND r.root_version = v_grant.root_version
-  FOR SHARE;
-  IF v_key_status <> 'ACTIVE' OR v_root_status <> 'ACTIVE' THEN
-    RAISE EXCEPTION 'ZERO signer grant trust root or key was revoked before claim'
+  IF v_grant.status <> 'ISSUED' OR v_grant.expires_at <= clock_timestamp()
+     OR v_key_status <> 'ACTIVE' OR v_root_status <> 'ACTIVE' THEN
+    RAISE EXCEPTION 'ZERO signer grant, trust root or key is not claimable'
       USING ERRCODE = '55000';
   END IF;
 
@@ -238,20 +292,14 @@ BEGIN
   SET status = 'CLAIMED', claimed_at = clock_timestamp(), signer_identity = v_identity
   WHERE grant_id = p_grant_id AND status = 'ISSUED';
 
-  SELECT r.status INTO v_request_status
-  FROM zero_trust.signing_requests AS r
-  WHERE r.request_id = v_grant.request_id
-  FOR UPDATE;
-  IF v_request_status <> 'AUTHORIZED' THEN
-    RAISE EXCEPTION 'ZERO signing request is not AUTHORIZED' USING ERRCODE = '55000';
+  IF v_request.status = 'AUTHORIZED' THEN
+    UPDATE zero_trust.signing_requests
+    SET status = 'SIGNING'
+    WHERE request_id = v_grant.request_id AND status = 'AUTHORIZED';
   END IF;
-  UPDATE zero_trust.signing_requests
-  SET status = 'SIGNING'
-  WHERE request_id = v_grant.request_id AND status = 'AUTHORIZED';
   RETURN p_grant_id;
 END
 $function$;
-
 CREATE OR REPLACE FUNCTION zero_trust.prepare_kms_operation(
   p_operation_id UUID,
   p_grant_id UUID,
@@ -327,8 +375,9 @@ AS $function$
 DECLARE
   v_identity TEXT;
   v_role TEXT;
-  v_operation zero_trust.kms_operations%ROWTYPE;
+  v_grant_id UUID;
   v_grant zero_trust.signer_grants%ROWTYPE;
+  v_operation zero_trust.kms_operations%ROWTYPE;
 BEGIN
   v_identity := zero_trust.current_workload_identity();
   v_role := zero_trust.current_service_role();
@@ -338,15 +387,21 @@ BEGIN
     RAISE EXCEPTION 'ZERO KMS submitter or external operation reference is invalid'
       USING ERRCODE = '42501';
   END IF;
-  SELECT k.* INTO v_operation FROM zero_trust.kms_operations AS k
-  WHERE k.operation_id = p_operation_id FOR UPDATE;
+  SELECT k.grant_id INTO v_grant_id
+  FROM zero_trust.kms_operations AS k
+  WHERE k.operation_id = p_operation_id;
   IF NOT FOUND THEN
     RAISE EXCEPTION 'ZERO KMS operation not found' USING ERRCODE = 'P0002';
   END IF;
   SELECT g.* INTO v_grant FROM zero_trust.signer_grants AS g
-  WHERE g.grant_id = v_operation.grant_id FOR SHARE;
+  WHERE g.grant_id = v_grant_id FOR SHARE;
   IF v_grant.signer_identity <> v_identity THEN
     RAISE EXCEPTION 'ZERO KMS operation belongs to another signer' USING ERRCODE = '42501';
+  END IF;
+  SELECT k.* INTO v_operation FROM zero_trust.kms_operations AS k
+  WHERE k.operation_id = p_operation_id FOR UPDATE;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'ZERO KMS operation disappeared during submission' USING ERRCODE = '40001';
   END IF;
   IF v_operation.status = 'SUBMITTED'
      AND v_operation.external_operation_ref = p_external_operation_ref THEN
@@ -364,7 +419,6 @@ BEGIN
   RETURN 'SUBMITTED';
 END
 $function$;
-
 CREATE OR REPLACE FUNCTION zero_trust.mark_kms_unknown(p_operation_id UUID)
 RETURNS TEXT
 LANGUAGE plpgsql
@@ -374,23 +428,30 @@ AS $function$
 DECLARE
   v_identity TEXT;
   v_role TEXT;
-  v_operation zero_trust.kms_operations%ROWTYPE;
+  v_grant_id UUID;
   v_grant zero_trust.signer_grants%ROWTYPE;
+  v_operation zero_trust.kms_operations%ROWTYPE;
 BEGIN
   v_identity := zero_trust.current_workload_identity();
   v_role := zero_trust.current_service_role();
   IF v_identity IS NULL OR v_role <> 'RECEIPT_SIGNER' THEN
     RAISE EXCEPTION 'ZERO receipt signer workload role required' USING ERRCODE = '42501';
   END IF;
-  SELECT k.* INTO v_operation FROM zero_trust.kms_operations AS k
-  WHERE k.operation_id = p_operation_id FOR UPDATE;
+  SELECT k.grant_id INTO v_grant_id
+  FROM zero_trust.kms_operations AS k
+  WHERE k.operation_id = p_operation_id;
   IF NOT FOUND THEN
     RAISE EXCEPTION 'ZERO KMS operation not found' USING ERRCODE = 'P0002';
   END IF;
   SELECT g.* INTO v_grant FROM zero_trust.signer_grants AS g
-  WHERE g.grant_id = v_operation.grant_id FOR SHARE;
+  WHERE g.grant_id = v_grant_id FOR SHARE;
   IF v_grant.signer_identity <> v_identity THEN
     RAISE EXCEPTION 'ZERO KMS operation belongs to another signer' USING ERRCODE = '42501';
+  END IF;
+  SELECT k.* INTO v_operation FROM zero_trust.kms_operations AS k
+  WHERE k.operation_id = p_operation_id FOR UPDATE;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'ZERO KMS operation disappeared during reconciliation' USING ERRCODE = '40001';
   END IF;
   IF v_operation.status = 'UNKNOWN' THEN
     RETURN 'UNKNOWN';
@@ -405,7 +466,6 @@ BEGIN
   RETURN 'UNKNOWN';
 END
 $function$;
-
 CREATE OR REPLACE FUNCTION zero_trust.record_kms_status_observation(
   p_observation_id UUID,
   p_operation_id UUID,
@@ -648,8 +708,13 @@ AS $function$
 DECLARE
   v_identity TEXT;
   v_role TEXT;
+  v_operation_snapshot zero_trust.kms_operations%ROWTYPE;
+  v_grant_snapshot zero_trust.signer_grants%ROWTYPE;
   v_operation zero_trust.kms_operations%ROWTYPE;
   v_grant zero_trust.signer_grants%ROWTYPE;
+  v_request zero_trust.signing_requests%ROWTYPE;
+  v_job zero_trust.verification_jobs%ROWTYPE;
+  v_result zero_trust.evaluation_results%ROWTYPE;
   v_existing zero_trust.receipts%ROWTYPE;
   v_claim_id UUID;
   v_challenge_id UUID;
@@ -660,23 +725,74 @@ BEGIN
   IF v_identity IS NULL OR v_role <> 'RECEIPT_SIGNER' THEN
     RAISE EXCEPTION 'ZERO receipt signer workload role required' USING ERRCODE = '42501';
   END IF;
-  IF p_receipt_id IS NULL OR p_dsse_payload_type <> 'application/vnd.zero.tlc-evaluation-result.v1+json'
+  IF p_receipt_id IS NULL
+     OR p_dsse_payload_type IS DISTINCT FROM 'application/vnd.zero.tlc-evaluation-result.v1+json'
      OR p_dsse_pae IS NULL OR octet_length(p_dsse_pae) NOT BETWEEN 1 AND 16777216
      OR p_signature IS NULL OR octet_length(p_signature) NOT BETWEEN 1 AND 4096 THEN
     RAISE EXCEPTION 'ZERO receipt envelope is malformed' USING ERRCODE = '22023';
   END IF;
 
+  SELECT k.* INTO v_operation_snapshot
+  FROM zero_trust.kms_operations AS k
+  WHERE k.operation_id = p_operation_id;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'ZERO KMS operation not found' USING ERRCODE = 'P0002';
+  END IF;
+  SELECT g.* INTO v_grant_snapshot
+  FROM zero_trust.signer_grants AS g
+  WHERE g.grant_id = v_operation_snapshot.grant_id;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'ZERO signer grant not found for KMS operation' USING ERRCODE = 'P0002';
+  END IF;
+
+  SELECT r.claim_id, r.challenge_id INTO v_claim_id, v_challenge_id
+  FROM zero_trust.replay_claims AS r
+  WHERE r.challenge_id = v_grant_snapshot.challenge_id
+    AND r.workload_identity = v_grant_snapshot.challenge_workload_identity
+    AND r.job_id = v_grant_snapshot.job_id
+    AND r.status = 'CLAIMED'
+  FOR SHARE;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'ZERO receipt requires the exact consumed challenge/replay claim'
+      USING ERRCODE = '23503';
+  END IF;
+
+  SELECT j.* INTO v_job
+  FROM zero_trust.verification_jobs AS j
+  WHERE j.job_id = v_grant_snapshot.job_id
+  FOR SHARE;
+  IF NOT FOUND OR v_job.status <> 'EVALUATED' THEN
+    RAISE EXCEPTION 'ZERO receipt job is not evaluated' USING ERRCODE = '55000';
+  END IF;
+  SELECT e.* INTO v_result
+  FROM zero_trust.evaluation_results AS e
+  WHERE e.job_id = v_job.job_id
+  FOR SHARE;
+  IF NOT FOUND OR v_result.decision <> 'ACCEPTED'
+     OR v_result.result_digest <> v_grant_snapshot.result_digest THEN
+    RAISE EXCEPTION 'ZERO receipt requires the exact ACCEPTED evaluation result'
+      USING ERRCODE = '55000';
+  END IF;
+
+  SELECT r.* INTO v_request
+  FROM zero_trust.signing_requests AS r
+  WHERE r.request_id = v_grant_snapshot.request_id
+  FOR UPDATE;
+  IF NOT FOUND OR v_request.status <> 'SIGNING' THEN
+    RAISE EXCEPTION 'ZERO signing request is not in SIGNING state' USING ERRCODE = '55000';
+  END IF;
+
+  SELECT g.* INTO v_grant
+  FROM zero_trust.signer_grants AS g
+  WHERE g.grant_id = v_grant_snapshot.grant_id
+  FOR UPDATE;
   SELECT k.* INTO v_operation
   FROM zero_trust.kms_operations AS k
   WHERE k.operation_id = p_operation_id
   FOR UPDATE;
   IF NOT FOUND THEN
-    RAISE EXCEPTION 'ZERO KMS operation not found' USING ERRCODE = 'P0002';
+    RAISE EXCEPTION 'ZERO KMS operation disappeared before receipt commit' USING ERRCODE = '40001';
   END IF;
-  SELECT g.* INTO v_grant
-  FROM zero_trust.signer_grants AS g
-  WHERE g.grant_id = v_operation.grant_id
-  FOR UPDATE;
 
   SELECT r.* INTO v_existing
   FROM zero_trust.receipts AS r
@@ -701,21 +817,10 @@ BEGIN
     RAISE EXCEPTION 'ZERO receipt bytes/signature do not match the reconciled KMS result'
       USING ERRCODE = '23514';
   END IF;
-  IF v_grant.status <> 'CLAIMED' OR v_grant.signer_identity <> v_identity THEN
-    RAISE EXCEPTION 'ZERO signer grant is not claimed by this receipt signer'
+  IF v_grant.status <> 'CLAIMED' OR v_grant.signer_identity <> v_identity
+     OR v_grant.expires_at <= v_now THEN
+    RAISE EXCEPTION 'ZERO signer grant is not live and claimed by this receipt signer'
       USING ERRCODE = '55000';
-  END IF;
-
-  SELECT r.claim_id, r.challenge_id INTO v_claim_id, v_challenge_id
-  FROM zero_trust.replay_claims AS r
-  WHERE r.challenge_id = v_grant.challenge_id
-    AND r.workload_identity = v_grant.challenge_workload_identity
-    AND r.job_id = v_grant.job_id
-    AND r.status = 'CLAIMED'
-  FOR SHARE;
-  IF NOT FOUND THEN
-    RAISE EXCEPTION 'ZERO receipt requires the exact consumed challenge/replay claim'
-      USING ERRCODE = '23503';
   END IF;
 
   INSERT INTO zero_trust.receipts (
@@ -741,7 +846,6 @@ BEGIN
   RETURN p_receipt_id;
 END
 $function$;
-
 CREATE OR REPLACE FUNCTION zero_trust.record_receipt_verification(
   p_receipt_id UUID,
   p_verified BOOLEAN,
