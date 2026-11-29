@@ -127,7 +127,7 @@ const firstMigrationStatementCount = client.statements.length;
 
 await runZeroSchemaMigrations(poolFor(client));
 assert.equal(client.rows.length, 11, 'second run does not duplicate any migration');
-assert.equal(client.globalRows.length, 6, 'database-scoped migrations are not duplicated on repeat');
+assert.equal(client.globalRows.length, 7, 'database-scoped migrations are not duplicated on repeat');
 assert.ok(client.statements.length > firstMigrationStatementCount, 'second run still verifies migration state');
 assert.equal(client.statements.filter((sql) => sql === migration.sql).length, 1, 'first applied migration SQL is not replayed');
 assert.equal(client.statements.filter((sql) => sql === principalMigration.sql).length, 1, 'principal migration SQL is not replayed');
