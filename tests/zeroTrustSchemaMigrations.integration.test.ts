@@ -100,12 +100,12 @@ try {
   const migrations = await pool.query<{ version: number }>(
     'SELECT version FROM zero_schema_migrations ORDER BY version',
   );
-  assert.deepEqual(migrations.rows.map((row) => Number(row.version)), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
+  assert.deepEqual(migrations.rows.map((row) => Number(row.version)), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
 
   const globalMigrations = await pool.query<{ version: number }>(
     'SELECT version FROM public.zero_schema_global_migrations ORDER BY version',
   );
-  assert.deepEqual(globalMigrations.rows.map((row) => Number(row.version)), [5, 6, 7, 8, 9, 10, 11]);
+  assert.deepEqual(globalMigrations.rows.map((row) => Number(row.version)), [5, 6, 7, 8, 9, 10, 11, 12]);
   // Exercise the real PostgreSQL functions with synthetic keys and attestations only.
   // This proves transaction/constraint behavior, not external KMS cryptographic validity.
   const client = await pool.connect();
@@ -226,6 +226,13 @@ try {
        WHERE database_role = $1::name`,
       [databaseRole],
     );
+    await expectDatabaseReject(
+      () => client.query(
+        "UPDATE zero_trust.challenges SET status = 'CONSUMED', consumed_at = clock_timestamp() WHERE challenge_id = $1",
+        [challengeId],
+      ),
+      /challenge transition requires its mapped workload/,
+    );
     const claimId = randomUUID();
     const consumed = await client.query<{ claim_id: string; replayed: boolean }>(
       'SELECT * FROM zero_trust.consume_challenge($1, $2, $3)',
@@ -249,6 +256,13 @@ try {
       [jobId, verificationId, claimId, inputDigest, runtimeDigest],
     );
     assert.equal(createdJob.rows[0]?.create_verification_job, jobId);
+    await expectDatabaseReject(
+      () => client.query(
+        "UPDATE zero_trust.verification_jobs SET status = 'EVALUATED', started_at = clock_timestamp(), completed_at = clock_timestamp() WHERE job_id = $1",
+        [jobId],
+      ),
+      /verification job transition requires its mapped workload/,
+    );
     const sameJob = await client.query<{ create_verification_job: string }>(
       'SELECT zero_trust.create_verification_job($1, $2, $3, $4, $5)',
       [jobId, verificationId, claimId, inputDigest, runtimeDigest],
@@ -291,6 +305,13 @@ try {
       );
       assert.equal(sameEvidence.rows[0]?.register_evidence, evidenceId);
     }
+    await expectDatabaseReject(
+      () => client.query(
+        "UPDATE zero_trust.evidence_register SET verification_status = 'VERIFIED', verifier_identity = 'ci:forged-verifier', verified_at = clock_timestamp() WHERE evidence_id = $1",
+        [gateEvidence[0]?.evidenceId],
+      ),
+      /evidence transition requires a matching independent verification record/,
+    );
 
     await expectDatabaseReject(
       () => client.query(
@@ -348,6 +369,13 @@ try {
     await client.query(
       'SELECT zero_trust.open_conflict($1, $2, $3, $4, $5, $6)',
       [resolvedConflictId, jobId, 'SYNTHETIC_RESOLVED_CONFLICT', Buffer.alloc(32, 0xc2), gateEvidence[0]?.evidenceId, gateEvidence[0]?.contentDigest],
+    );
+    await expectDatabaseReject(
+      () => client.query(
+        "UPDATE zero_trust.conflicts SET status = 'RESOLVED', resolved_at = clock_timestamp(), resolver_identity = 'ci:forged-resolver' WHERE conflict_id = $1",
+        [openConflictId],
+      ),
+      /conflict resolution requires the mapped evaluation operator/,
     );
 
     await client.query(
@@ -476,6 +504,13 @@ try {
     await client.query('SELECT zero_trust.mark_kms_unknown($1)', [kmsOperationId]);
     await expectDatabaseReject(
       () => client.query(
+        "UPDATE zero_trust.kms_operations SET status = 'SUCCEEDED', completed_at = clock_timestamp(), result_digest_from_kms = $2 WHERE operation_id = $1",
+        [kmsOperationId, Buffer.alloc(32, 0x96)],
+      ),
+      /KMS transition requires signer ownership or independent KMS reconciliation/,
+    );
+    await expectDatabaseReject(
+      () => client.query(
         "SELECT zero_trust.mark_kms_submitted($1, 'ci-kms-operation-ref')",
         [kmsOperationId],
       ),
@@ -551,6 +586,13 @@ try {
     );
     await client.query('SELECT zero_trust.add_witness_member($1, $2, $3, 1)', [witnessSetId, witnessA, keyId]);
     await client.query('SELECT zero_trust.add_witness_member($1, $2, $3, 1)', [witnessSetId, witnessB, keyId]);
+    await expectDatabaseReject(
+      () => client.query(
+        "UPDATE zero_trust.witness_sets SET status = 'ACTIVE', activated_at = clock_timestamp() WHERE witness_set_id = $1",
+        [witnessSetId],
+      ),
+      /witness activation requires exact member digest and independently verified approval quorum/,
+    );
     const voteA = randomUUID();
     const voteB = randomUUID();
     await client.query(
@@ -561,6 +603,13 @@ try {
     await client.query(
       'SELECT zero_trust.record_witness_vote($1, $2, $3, $4, $5)',
       [voteA, witnessSetId, 'APPROVE', Buffer.alloc(32, 0xe1), Buffer.from('synthetic-witness-signature-a')],
+    );
+    await expectDatabaseReject(
+      () => client.query(
+        "UPDATE zero_trust.witness_votes SET status = 'VERIFIED', verified_at = clock_timestamp(), verifier_identity = 'ci:forged-verifier', verification_attestation_digest = $2 WHERE vote_id = $1",
+        [voteA, Buffer.alloc(32, 0x99)],
+      ),
+      /witness vote verification requires its independent mapped verifier/,
     );
     await client.query(
       `UPDATE zero_trust.service_principals SET role_code = 'RESULT_VERIFIER', workload_identity = 'ci:independent-verifier'
@@ -620,6 +669,20 @@ try {
       'SELECT zero_trust.create_recovery_case($1, $2, $3, $4, $5)',
       [recoveryId, 'GLOBAL_FORK_FENCE', 'global', Buffer.alloc(32, 0xe7), fenceHead1],
     );
+    await expectDatabaseReject(
+      () => client.query(
+        "UPDATE zero_trust.global_fork_fence SET status = 'OPEN', fence_epoch = fence_epoch + 1, chain_digest = $1, reason_code = NULL, updated_at = clock_timestamp() WHERE singleton",
+        [fenceHead2],
+      ),
+      /fork fence reopening requires matching reconciled four-eyes recovery/,
+    );
+    await expectDatabaseReject(
+      () => client.query(
+        "UPDATE zero_trust.recovery_cases SET status = 'RECONCILED', outcome_digest = $2, reconciled_at = clock_timestamp(), reconciled_by = 'ci:recovery-requester' WHERE recovery_id = $1",
+        [recoveryId, Buffer.alloc(32, 0x98)],
+      ),
+      /recovery reconciliation lacks independently verified four-eyes approval/,
+    );
     const approvalId = randomUUID();
     await client.query(
       `UPDATE zero_trust.service_principals SET role_code = 'RECOVERY_OPERATOR', workload_identity = 'ci:recovery-approver'
@@ -629,6 +692,13 @@ try {
     await client.query(
       'SELECT zero_trust.submit_recovery_approval($1, $2, $3, $4)',
       [approvalId, recoveryId, 'APPROVE', Buffer.alloc(32, 0xe8)],
+    );
+    await expectDatabaseReject(
+      () => client.query(
+        "UPDATE zero_trust.recovery_approvals SET status = 'VERIFIED', verified_at = clock_timestamp(), verifier_identity = 'ci:forged-verifier', attestation_digest = $2 WHERE approval_id = $1",
+        [approvalId, Buffer.alloc(32, 0x97)],
+      ),
+      /recovery approval verification requires its independent mapped verifier/,
     );
     await client.query(
       `UPDATE zero_trust.service_principals SET role_code = 'RESULT_VERIFIER', workload_identity = 'ci:independent-verifier'
