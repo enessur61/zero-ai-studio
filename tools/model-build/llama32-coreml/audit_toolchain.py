@@ -49,6 +49,14 @@ def verify_installer_runtime(framework_root: Path, expected_sha256: str, executa
     return actual
 
 
+def verified_pip_executable() -> str:
+    """Use pip only through the already verified CPython interpreter."""
+    executable = Path(sys.executable)
+    if not executable.is_file():
+        raise RuntimeError("Verified installer CPython executable is unavailable for pip")
+    return str(executable)
+
+
 def run(args: list[str], *, env: dict[str, str] | None = None) -> str:
     completed = subprocess.run(
         args, check=True, text=True, stdout=subprocess.PIPE,
@@ -259,15 +267,15 @@ def main() -> int:
     lock_path = output / "requirements.lock"
     report_path = output / "toolchain-audit.json"
 
-    pip_python = os.environ.get("ZERO_PIP_EXECUTABLE", "")
-    if not pip_python or not Path(pip_python).is_file():
-        raise RuntimeError("ZERO_PIP_EXECUTABLE must identify the runner's pinned Python 3.12.10 pip helper")
+    # Do not accept a runner-provided interpreter override. The current process
+    # was already bound to the signed, notarized CPython installer above.
+    pip_python = verified_pip_executable()
     pip_env = os.environ.copy()
-    for key in ("PYTHONHOME", "PYTHONPATH", "PYTHONEXECUTABLE", "PYTHONUSERBASE"):
+    for key in ("PYTHONPATH", "PYTHONEXECUTABLE", "PYTHONUSERBASE"):
         pip_env.pop(key, None)
     pip_version = run([pip_python, "-m", "pip", "--version"], env=pip_env).strip()
     if not pip_version.startswith("pip "):
-        raise RuntimeError(f"Runner pip helper is unavailable: {pip_version}")
+        raise RuntimeError(f"Verified installer CPython pip is unavailable: {pip_version}")
     run([
         pip_python, "-m", "pip", "download",
         "--disable-pip-version-check", "--no-cache-dir",
@@ -418,7 +426,8 @@ print({
             "base_prefix": sys.base_prefix,
             "base_runtime_tree_sha256": runtime_sha256,
             "pip": pip_version,
-        "pip_execution_scope": "runner CPython helper; packages installed to isolated target and imported by verified installer CPython",
+            "pip_executable": str(Path(sys.executable)),
+            "pip_execution_scope": "verified CPython 3.12.10; wheel resolution, hash-locked offline installation and pip check use the verified installer runtime",
         },
         "platform": platform.platform(),
         "wheel_count": len(wheel_records),
