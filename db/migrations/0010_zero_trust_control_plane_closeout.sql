@@ -160,7 +160,7 @@ CREATE TABLE zero_trust.outbox_events (
   recipient_identity TEXT NOT NULL CHECK (length(recipient_identity) BETWEEN 1 AND 512),
   payload BYTEA NOT NULL CHECK (octet_length(payload) BETWEEN 1 AND 1048576),
   payload_digest BYTEA NOT NULL CHECK (octet_length(payload_digest) = 32),
-  status TEXT NOT NULL CHECK (status IN ('PENDING', 'LEASED', 'ACKNOWLEDGED', 'DEAD')),
+  status TEXT NOT NULL CHECK (status IN ('PENDING', 'LEASED', 'PENDING_RECEIPT_VERIFICATION', 'ACKNOWLEDGED', 'DEAD')),
   attempt_count INTEGER NOT NULL DEFAULT 0 CHECK (attempt_count >= 0),
   lease_owner TEXT,
   lease_expires_at TIMESTAMPTZ,
@@ -171,9 +171,11 @@ CREATE TABLE zero_trust.outbox_events (
           AND acknowledged_at IS NULL) OR
          (status = 'LEASED' AND lease_owner IS NOT NULL AND lease_expires_at IS NOT NULL
           AND acknowledged_at IS NULL) OR
+         (status = 'PENDING_RECEIPT_VERIFICATION' AND lease_owner IS NULL AND lease_expires_at IS NULL
+          AND acknowledged_at IS NULL) OR
          (status = 'ACKNOWLEDGED' AND lease_owner IS NULL AND lease_expires_at IS NULL
           AND acknowledged_at IS NOT NULL) OR
-         (status = 'DEAD' AND acknowledged_at IS NULL))
+         (status = 'DEAD' AND lease_owner IS NULL AND lease_expires_at IS NULL AND acknowledged_at IS NULL))
 );
 CREATE INDEX zero_trust_outbox_claim_idx
   ON zero_trust.outbox_events(status, lease_expires_at, created_at);
@@ -188,6 +190,25 @@ CREATE TABLE zero_trust.outbox_receipts (
   UNIQUE (event_id),
   FOREIGN KEY (event_id, recipient_identity, payload_digest)
     REFERENCES zero_trust.outbox_events(event_id, recipient_identity, payload_digest) ON DELETE RESTRICT
+);
+
+CREATE TABLE zero_trust.outbox_receipt_verifications (
+  event_id UUID PRIMARY KEY REFERENCES zero_trust.outbox_receipts(event_id) ON DELETE RESTRICT,
+  outcome TEXT NOT NULL CHECK (outcome IN ('VERIFIED', 'REJECTED')),
+  verifier_identity TEXT NOT NULL,
+  attestation_digest BYTEA NOT NULL CHECK (octet_length(attestation_digest) = 32),
+  checked_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE zero_trust.kms_reconciliation_records (
+  reconciliation_id UUID PRIMARY KEY,
+  operation_id UUID NOT NULL REFERENCES zero_trust.kms_operations(operation_id) ON DELETE RESTRICT,
+  outcome TEXT NOT NULL CHECK (outcome IN ('SUCCEEDED', 'FAILED', 'UNKNOWN')),
+  verifier_identity TEXT NOT NULL,
+  attestation_digest BYTEA NOT NULL CHECK (octet_length(attestation_digest) = 32),
+  external_operation_ref TEXT,
+  reconciled_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (operation_id, outcome, attestation_digest)
 );
 
 CREATE TABLE zero_trust.receipt_verification_records (
@@ -230,7 +251,7 @@ AS $function$
 DECLARE v_role TEXT; v_operation zero_trust.kms_operations%ROWTYPE;
 BEGIN
   v_role := zero_trust.current_service_role();
-  IF v_role <> 'KMS_VERIFIER' OR p_operation_id IS NULL
+  IF v_role IS DISTINCT FROM 'KMS_VERIFIER' OR p_operation_id IS NULL
      OR p_external_operation_ref IS NULL OR length(p_external_operation_ref) NOT BETWEEN 1 AND 512 THEN
     RAISE EXCEPTION 'ZERO KMS submitter role and external reference required' USING ERRCODE = '42501';
   END IF;
@@ -285,7 +306,7 @@ DECLARE v_role TEXT; v_operation zero_trust.kms_operations%ROWTYPE;
 BEGIN
   v_role := zero_trust.current_service_role();
   IF v_role <> 'KMS_VERIFIER' OR p_operation_id IS NULL
-     OR p_outcome NOT IN ('SUCCEEDED', 'FAILED', 'UNKNOWN')
+     OR p_outcome IS NULL OR p_outcome NOT IN ('SUCCEEDED', 'FAILED', 'UNKNOWN')
      OR p_attestation_digest IS NULL OR octet_length(p_attestation_digest) <> 32 THEN
     RAISE EXCEPTION 'ZERO KMS reconciliation request is invalid or unauthorized' USING ERRCODE = '42501';
   END IF;
@@ -314,6 +335,11 @@ BEGIN
     WHERE operation_id = p_operation_id;
     RETURN 'UNKNOWN';
   END IF;
+  INSERT INTO zero_trust.kms_reconciliation_records(reconciliation_id, operation_id, outcome,
+    verifier_identity, attestation_digest, external_operation_ref)
+  VALUES (gen_random_uuid(), p_operation_id, p_outcome, zero_trust.current_workload_identity(),
+    p_attestation_digest, COALESCE(p_external_operation_ref, v_operation.external_operation_ref))
+  ON CONFLICT (operation_id, outcome, attestation_digest) DO NOTHING;
   UPDATE zero_trust.kms_operations SET status = p_outcome,
     result_digest_from_kms = CASE WHEN p_outcome = 'SUCCEEDED' THEN p_result_digest ELSE NULL END,
     external_operation_ref = COALESCE(p_external_operation_ref, external_operation_ref),
@@ -336,7 +362,7 @@ DECLARE v_role TEXT; v_receipt zero_trust.receipts%ROWTYPE; v_identity TEXT;
 BEGIN
   v_role := zero_trust.current_service_role();
   v_identity := zero_trust.current_workload_identity();
-  IF v_role <> 'RESULT_VERIFIER' OR v_identity IS NULL OR p_receipt_id IS NULL
+  IF v_role IS DISTINCT FROM 'RESULT_VERIFIER' OR v_identity IS NULL OR p_receipt_id IS NULL
      OR p_verified IS NULL OR p_attestation_digest IS NULL OR octet_length(p_attestation_digest) <> 32 THEN
     RAISE EXCEPTION 'ZERO receipt verification requires independent result verifier' USING ERRCODE = '42501';
   END IF;
@@ -349,9 +375,12 @@ BEGIN
   INSERT INTO zero_trust.receipt_verification_records(receipt_id, outcome, verifier_identity, attestation_digest)
   VALUES (p_receipt_id, CASE WHEN p_verified THEN 'VERIFIED' ELSE 'REJECTED' END, v_identity, p_attestation_digest);
   UPDATE zero_trust.receipts SET status = CASE WHEN p_verified THEN 'VERIFIED' ELSE 'REJECTED' END,
-    verified_at = CASE WHEN p_verified THEN clock_timestamp() ELSE NULL END,
-    verifier_identity = v_identity
+    verified_at = clock_timestamp(), verifier_identity = v_identity
   WHERE receipt_id = p_receipt_id;
+  UPDATE zero_trust.signing_requests SET
+    status = CASE WHEN p_verified THEN 'SIGNED' ELSE 'RECOVERY_REQUIRED' END,
+    completed_at = CASE WHEN p_verified THEN clock_timestamp() ELSE NULL END
+  WHERE request_id = v_receipt.request_id AND status IN ('AUTHORIZED', 'SIGNING', 'RECOVERY_REQUIRED');
   RETURN CASE WHEN p_verified THEN 'VERIFIED' ELSE 'REJECTED' END;
 END
 $function$;
@@ -388,7 +417,7 @@ AS $function$
 DECLARE v_role TEXT; v_set zero_trust.witness_sets%ROWTYPE;
 BEGIN
   v_role := zero_trust.current_service_role();
-  IF v_role <> 'TRUST_POLICY_ADMIN' OR p_witness_identity IS NULL
+  IF v_role IS DISTINCT FROM 'TRUST_POLICY_ADMIN' OR p_witness_identity IS NULL
      OR length(p_witness_identity) NOT BETWEEN 1 AND 512 THEN
     RAISE EXCEPTION 'ZERO witness membership requires policy administrator' USING ERRCODE = '42501';
   END IF;
@@ -411,7 +440,7 @@ DECLARE v_identity TEXT; v_role TEXT; v_set zero_trust.witness_sets%ROWTYPE; v_e
 BEGIN
   v_identity := zero_trust.current_workload_identity(); v_role := zero_trust.current_service_role();
   IF v_role <> 'WITNESS_OPERATOR' OR v_identity IS NULL OR p_vote_id IS NULL
-     OR p_vote NOT IN ('APPROVE', 'REJECT') OR p_vote_digest IS NULL OR octet_length(p_vote_digest) <> 32
+     OR p_vote IS NULL OR p_vote NOT IN ('APPROVE', 'REJECT') OR p_vote_digest IS NULL OR octet_length(p_vote_digest) <> 32
      OR p_signature IS NULL OR octet_length(p_signature) NOT BETWEEN 1 AND 4096 THEN
     RAISE EXCEPTION 'ZERO witness vote ingest is invalid or unauthorized' USING ERRCODE = '42501';
   END IF;
@@ -446,7 +475,7 @@ AS $function$
 DECLARE v_role TEXT; v_identity TEXT; v_vote zero_trust.witness_votes%ROWTYPE;
 BEGIN
   v_role := zero_trust.current_service_role(); v_identity := zero_trust.current_workload_identity();
-  IF v_role <> 'RESULT_VERIFIER' OR v_identity IS NULL OR p_vote_id IS NULL
+  IF v_role IS DISTINCT FROM 'RESULT_VERIFIER' OR v_identity IS NULL OR p_vote_id IS NULL
      OR p_verified IS NULL OR p_attestation_digest IS NULL OR octet_length(p_attestation_digest) <> 32 THEN
     RAISE EXCEPTION 'ZERO witness vote verification requires independent verifier' USING ERRCODE = '42501';
   END IF;
@@ -470,7 +499,7 @@ AS $function$
 DECLARE v_role TEXT; v_set zero_trust.witness_sets%ROWTYPE; v_approvals INTEGER; v_rejections INTEGER;
 BEGIN
   v_role := zero_trust.current_service_role();
-  IF v_role <> 'TRUST_POLICY_ADMIN' THEN
+  IF v_role IS DISTINCT FROM 'TRUST_POLICY_ADMIN' THEN
     RAISE EXCEPTION 'ZERO witness set activation requires policy administrator' USING ERRCODE = '42501';
   END IF;
   SELECT * INTO v_set FROM zero_trust.witness_sets WHERE witness_set_id = p_witness_set_id FOR UPDATE;
@@ -574,7 +603,7 @@ AS $function$
 DECLARE v_role TEXT; v_identity TEXT;
 BEGIN
   v_role := zero_trust.current_service_role(); v_identity := zero_trust.current_workload_identity();
-  IF v_role <> 'RECOVERY_OPERATOR' OR v_identity IS NULL OR p_recovery_id IS NULL
+  IF v_role IS DISTINCT FROM 'RECOVERY_OPERATOR' OR v_identity IS NULL OR p_recovery_id IS NULL
      OR p_target_kind IS NULL OR length(p_target_kind) NOT BETWEEN 1 AND 64
      OR p_target_id IS NULL OR length(p_target_id) NOT BETWEEN 1 AND 256
      OR p_request_digest IS NULL OR octet_length(p_request_digest) <> 32
@@ -597,8 +626,8 @@ AS $function$
 DECLARE v_role TEXT; v_identity TEXT; v_case zero_trust.recovery_cases%ROWTYPE;
 BEGIN
   v_role := zero_trust.current_service_role(); v_identity := zero_trust.current_workload_identity();
-  IF v_role <> 'RECOVERY_OPERATOR' OR v_identity IS NULL OR p_approval_id IS NULL
-     OR p_decision NOT IN ('APPROVE', 'REJECT') OR p_approval_digest IS NULL
+  IF v_role IS DISTINCT FROM 'RECOVERY_OPERATOR' OR v_identity IS NULL OR p_approval_id IS NULL
+     OR p_decision IS NULL OR p_decision NOT IN ('APPROVE', 'REJECT') OR p_approval_digest IS NULL
      OR octet_length(p_approval_digest) <> 32 THEN
     RAISE EXCEPTION 'ZERO recovery approval is invalid or unauthorized' USING ERRCODE = '42501';
   END IF;
@@ -621,7 +650,7 @@ AS $function$
 DECLARE v_role TEXT; v_identity TEXT; v_approval zero_trust.recovery_approvals%ROWTYPE;
 BEGIN
   v_role := zero_trust.current_service_role(); v_identity := zero_trust.current_workload_identity();
-  IF v_role <> 'RESULT_VERIFIER' OR v_identity IS NULL OR p_approval_id IS NULL
+  IF v_role IS DISTINCT FROM 'RESULT_VERIFIER' OR v_identity IS NULL OR p_approval_id IS NULL
      OR p_verified IS NULL OR p_attestation_digest IS NULL OR octet_length(p_attestation_digest) <> 32 THEN
     RAISE EXCEPTION 'ZERO recovery approval verification requires independent verifier' USING ERRCODE = '42501';
   END IF;
@@ -646,7 +675,7 @@ AS $function$
 DECLARE v_role TEXT; v_identity TEXT; v_case zero_trust.recovery_cases%ROWTYPE; v_approval_count INTEGER;
 BEGIN
   v_role := zero_trust.current_service_role(); v_identity := zero_trust.current_workload_identity();
-  IF v_role <> 'RECOVERY_OPERATOR' OR v_identity IS NULL OR p_recovery_id IS NULL
+  IF v_role IS DISTINCT FROM 'RECOVERY_OPERATOR' OR v_identity IS NULL OR p_recovery_id IS NULL
      OR p_outcome NOT IN ('RECONCILED', 'REJECTED') OR p_outcome_digest IS NULL
      OR octet_length(p_outcome_digest) <> 32 THEN
     RAISE EXCEPTION 'ZERO recovery reconciliation is invalid or unauthorized' USING ERRCODE = '42501';
@@ -678,7 +707,7 @@ AS $function$
 DECLARE v_role TEXT; v_identity TEXT; v_head zero_trust.audit_head%ROWTYPE;
 BEGIN
   v_role := zero_trust.current_service_role(); v_identity := zero_trust.current_workload_identity();
-  IF v_role <> 'SECURITY_AUDITOR' OR v_identity IS NULL OR p_event_id IS NULL
+  IF v_role IS DISTINCT FROM 'SECURITY_AUDITOR' OR v_identity IS NULL OR p_event_id IS NULL
      OR p_genesis_digest IS NULL OR octet_length(p_genesis_digest) <> 32 THEN
     RAISE EXCEPTION 'ZERO audit genesis requires security auditor and valid digest' USING ERRCODE = '42501';
   END IF;
@@ -715,7 +744,7 @@ BEGIN
   IF v_head.sequence_no = 0 THEN RAISE EXCEPTION 'ZERO audit genesis is not initialized' USING ERRCODE = '55000'; END IF;
   v_next := v_head.sequence_no + 1;
   v_digest := public.digest(convert_to('ZERO_AUDIT_V1', 'UTF8') || int8send(v_next)
-    || v_head.event_digest || p_event_id::text::bytea
+    || v_head.event_digest || convert_to(p_event_id::text, 'UTF8')
     || convert_to(p_event_type, 'UTF8') || p_payload_digest, 'sha256');
   INSERT INTO zero_trust.audit_events(sequence_no, event_id, event_type, actor_identity,
     payload_digest, previous_event_digest, event_digest)
@@ -767,7 +796,7 @@ AS $function$
 DECLARE v_identity TEXT; v_role TEXT; v_event zero_trust.outbox_events%ROWTYPE;
 BEGIN
   v_identity := zero_trust.current_workload_identity(); v_role := zero_trust.current_service_role();
-  IF v_role <> 'OUTBOX_RECEIVER' OR v_identity IS NULL OR p_lease_seconds IS NULL
+  IF v_role IS DISTINCT FROM 'OUTBOX_RECEIVER' OR v_identity IS NULL OR p_lease_seconds IS NULL
      OR p_lease_seconds NOT BETWEEN 5 AND 900 THEN
     RAISE EXCEPTION 'ZERO outbox receiver lease is invalid or unauthorized' USING ERRCODE = '42501';
   END IF;
@@ -796,7 +825,7 @@ AS $function$
 DECLARE v_identity TEXT; v_role TEXT; v_event zero_trust.outbox_events%ROWTYPE; v_existing zero_trust.outbox_receipts%ROWTYPE;
 BEGIN
   v_identity := zero_trust.current_workload_identity(); v_role := zero_trust.current_service_role();
-  IF v_role <> 'OUTBOX_RECEIVER' OR v_identity IS NULL OR p_receipt_id IS NULL
+  IF v_role IS DISTINCT FROM 'OUTBOX_RECEIVER' OR v_identity IS NULL OR p_receipt_id IS NULL
      OR p_event_id IS NULL OR p_payload_digest IS NULL OR octet_length(p_payload_digest) <> 32
      OR p_receipt_digest IS NULL OR octet_length(p_receipt_digest) <> 32 THEN
     RAISE EXCEPTION 'ZERO recipient receipt is invalid or unauthorized' USING ERRCODE = '42501';
@@ -816,8 +845,8 @@ BEGIN
   INSERT INTO zero_trust.outbox_receipts(receipt_id, event_id, recipient_identity,
     payload_digest, receipt_digest)
   VALUES (p_receipt_id, p_event_id, v_identity, p_payload_digest, p_receipt_digest);
-  UPDATE zero_trust.outbox_events SET status = 'ACKNOWLEDGED', lease_owner = NULL,
-    lease_expires_at = NULL, acknowledged_at = clock_timestamp() WHERE event_id = p_event_id;
+  UPDATE zero_trust.outbox_events SET status = 'PENDING_RECEIPT_VERIFICATION', lease_owner = NULL,
+    lease_expires_at = NULL WHERE event_id = p_event_id;
   RETURN p_receipt_id;
 END
 $function$;
@@ -832,9 +861,6 @@ BEGIN
 END
 $function$;
 
-CREATE TRIGGER zero_trust_witness_votes_immutable
-BEFORE UPDATE OR DELETE ON zero_trust.witness_votes
-FOR EACH ROW EXECUTE FUNCTION zero_trust.reject_immutable_trust_mutation();
 CREATE TRIGGER zero_trust_fork_events_immutable
 BEFORE UPDATE OR DELETE ON zero_trust.fork_fence_events
 FOR EACH ROW EXECUTE FUNCTION zero_trust.reject_immutable_trust_mutation();
@@ -847,9 +873,6 @@ FOR EACH ROW EXECUTE FUNCTION zero_trust.reject_immutable_trust_mutation();
 CREATE TRIGGER zero_trust_receipt_verification_immutable
 BEFORE UPDATE OR DELETE ON zero_trust.receipt_verification_records
 FOR EACH ROW EXECUTE FUNCTION zero_trust.reject_immutable_trust_mutation();
-CREATE TRIGGER zero_trust_recovery_approvals_immutable
-BEFORE UPDATE OR DELETE ON zero_trust.recovery_approvals
-FOR EACH ROW EXECUTE FUNCTION zero_trust.reject_immutable_trust_mutation();
 
 CREATE OR REPLACE FUNCTION zero_trust.guard_outbox_transition()
 RETURNS TRIGGER LANGUAGE plpgsql
@@ -861,7 +884,8 @@ BEGIN
   END IF;
   IF NEW.status <> OLD.status AND NOT (
     (OLD.status = 'PENDING' AND NEW.status IN ('LEASED', 'DEAD')) OR
-    (OLD.status = 'LEASED' AND NEW.status IN ('LEASED', 'PENDING', 'ACKNOWLEDGED', 'DEAD'))
+    (OLD.status = 'LEASED' AND NEW.status IN ('LEASED', 'PENDING', 'PENDING_RECEIPT_VERIFICATION', 'DEAD')) OR
+    (OLD.status = 'PENDING_RECEIPT_VERIFICATION' AND NEW.status IN ('ACKNOWLEDGED', 'DEAD'))
   ) THEN
     RAISE EXCEPTION 'ZERO invalid outbox transition: % -> %', OLD.status, NEW.status USING ERRCODE = '55000';
   END IF;
@@ -898,10 +922,10 @@ BEGIN
           THEN '''RECEIPT_SIGNER'',''KMS_VERIFIER'',''RESULT_VERIFIER'',''SECURITY_AUDITOR'''
         WHEN t.tablename IN ('recovery_cases','recovery_approvals','global_fork_fence','fork_fence_events')
           THEN '''RECOVERY_OPERATOR'',''RESULT_VERIFIER'',''TRUST_POLICY_ADMIN'',''SECURITY_AUDITOR'''
-        WHEN t.tablename IN ('audit_events','audit_head')
+        WHEN t.tablename IN ('audit_events','audit_head','kms_reconciliation_records','outbox_receipt_verifications')
           THEN '''SECURITY_AUDITOR'',''RECOVERY_OPERATOR'',''TRUST_POLICY_ADMIN'',''KMS_VERIFIER'',''OUTBOX_RECEIVER'''
         WHEN t.tablename IN ('outbox_events','outbox_receipts')
-          THEN '''OUTBOX_RECEIVER'',''SECURITY_AUDITOR'',''RECOVERY_OPERATOR'',''KMS_VERIFIER'',''TRUST_POLICY_ADMIN'''
+          THEN '''OUTBOX_RECEIVER'',''RESULT_VERIFIER'',''SECURITY_AUDITOR'',''RECOVERY_OPERATOR'',''KMS_VERIFIER'',''TRUST_POLICY_ADMIN'''
         ELSE '''SECURITY_AUDITOR'''
       END;
       EXECUTE format(
@@ -914,8 +938,30 @@ END
 $rls$;
 
 REVOKE ALL ON ALL TABLES IN SCHEMA zero_trust FROM PUBLIC;
-REVOKE ALL ON ALL FUNCTIONS IN SCHEMA zero_trust FROM PUBLIC;
+REVOKE ALL ON FUNCTION zero_trust.guard_kms_operation_transition() FROM PUBLIC;
+REVOKE ALL ON FUNCTION zero_trust.mark_kms_operation_submitted(UUID, TEXT) FROM PUBLIC;
+REVOKE ALL ON FUNCTION zero_trust.mark_kms_operation_unknown(UUID, TEXT) FROM PUBLIC;
+REVOKE ALL ON FUNCTION zero_trust.reconcile_kms_operation(UUID, TEXT, BYTEA, BYTEA, TEXT) FROM PUBLIC;
+REVOKE ALL ON FUNCTION zero_trust.verify_receipt(UUID, BOOLEAN, BYTEA) FROM PUBLIC;
+REVOKE ALL ON FUNCTION zero_trust.create_witness_set(UUID, UUID, BIGINT, UUID, BIGINT, BYTEA, BYTEA, INTEGER) FROM PUBLIC;
+REVOKE ALL ON FUNCTION zero_trust.add_witness_member(UUID, TEXT, UUID, INTEGER) FROM PUBLIC;
+REVOKE ALL ON FUNCTION zero_trust.record_witness_vote(UUID, UUID, TEXT, BYTEA, BYTEA) FROM PUBLIC;
+REVOKE ALL ON FUNCTION zero_trust.verify_witness_vote(UUID, BOOLEAN, BYTEA) FROM PUBLIC;
+REVOKE ALL ON FUNCTION zero_trust.activate_witness_set(UUID) FROM PUBLIC;
+REVOKE ALL ON FUNCTION zero_trust.advance_global_fork_fence(UUID, BIGINT, BYTEA, BYTEA, BYTEA) FROM PUBLIC;
+REVOKE ALL ON FUNCTION zero_trust.clear_global_fork_fence(UUID, BYTEA, BYTEA, UUID, BYTEA) FROM PUBLIC;
+REVOKE ALL ON FUNCTION zero_trust.create_recovery_case(UUID, TEXT, TEXT, BYTEA, BYTEA) FROM PUBLIC;
+REVOKE ALL ON FUNCTION zero_trust.submit_recovery_approval(UUID, UUID, TEXT, BYTEA) FROM PUBLIC;
+REVOKE ALL ON FUNCTION zero_trust.verify_recovery_approval(UUID, BOOLEAN, BYTEA) FROM PUBLIC;
+REVOKE ALL ON FUNCTION zero_trust.reconcile_recovery_case(UUID, TEXT, BYTEA) FROM PUBLIC;
+REVOKE ALL ON FUNCTION zero_trust.initialize_audit_genesis(UUID, BYTEA) FROM PUBLIC;
+REVOKE ALL ON FUNCTION zero_trust.append_audit_event(UUID, TEXT, BYTEA) FROM PUBLIC;
+REVOKE ALL ON FUNCTION zero_trust.enqueue_outbox_event(UUID, TEXT, TEXT, TEXT, TEXT, BYTEA) FROM PUBLIC;
+REVOKE ALL ON FUNCTION zero_trust.lease_outbox_event(UUID, INTEGER) FROM PUBLIC;
+REVOKE ALL ON FUNCTION zero_trust.acknowledge_outbox_receipt(UUID, UUID, BYTEA, BYTEA) FROM PUBLIC;
 GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA zero_trust TO CURRENT_USER;
+GRANT EXECUTE ON FUNCTION zero_trust.current_workload_identity() TO CURRENT_USER;
+GRANT EXECUTE ON FUNCTION zero_trust.current_service_role() TO CURRENT_USER;
 GRANT EXECUTE ON FUNCTION zero_trust.guard_kms_operation_transition() TO CURRENT_USER;
 GRANT EXECUTE ON FUNCTION zero_trust.mark_kms_operation_submitted(UUID, TEXT) TO CURRENT_USER;
 GRANT EXECUTE ON FUNCTION zero_trust.mark_kms_operation_unknown(UUID, TEXT) TO CURRENT_USER;
@@ -937,3 +983,162 @@ GRANT EXECUTE ON FUNCTION zero_trust.append_audit_event(UUID, TEXT, BYTEA) TO CU
 GRANT EXECUTE ON FUNCTION zero_trust.enqueue_outbox_event(UUID, TEXT, TEXT, TEXT, TEXT, BYTEA) TO CURRENT_USER;
 GRANT EXECUTE ON FUNCTION zero_trust.lease_outbox_event(UUID, INTEGER) TO CURRENT_USER;
 GRANT EXECUTE ON FUNCTION zero_trust.acknowledge_outbox_receipt(UUID, UUID, BYTEA, BYTEA) TO CURRENT_USER;
+
+CREATE OR REPLACE FUNCTION zero_trust.guard_witness_vote_transition()
+RETURNS TRIGGER LANGUAGE plpgsql SET search_path = pg_catalog, zero_trust
+AS $function$
+BEGIN
+  IF TG_OP = 'DELETE' OR OLD.status <> 'PENDING'
+     OR NEW.vote_id <> OLD.vote_id OR NEW.witness_set_id <> OLD.witness_set_id
+     OR NEW.witness_identity <> OLD.witness_identity OR NEW.witness_set_digest <> OLD.witness_set_digest
+     OR NEW.vote <> OLD.vote OR NEW.vote_digest <> OLD.vote_digest OR NEW.signature <> OLD.signature
+     OR NEW.submitted_at <> OLD.submitted_at
+     OR NEW.status NOT IN ('VERIFIED', 'REJECTED') THEN
+    RAISE EXCEPTION 'ZERO witness vote is immutable outside one-way verification' USING ERRCODE = '55000';
+  END IF;
+  RETURN NEW;
+END
+$function$;
+CREATE TRIGGER zero_trust_witness_vote_transition
+BEFORE UPDATE OR DELETE ON zero_trust.witness_votes
+FOR EACH ROW EXECUTE FUNCTION zero_trust.guard_witness_vote_transition();
+
+CREATE OR REPLACE FUNCTION zero_trust.guard_recovery_approval_transition()
+RETURNS TRIGGER LANGUAGE plpgsql SET search_path = pg_catalog, zero_trust
+AS $function$
+BEGIN
+  IF TG_OP = 'DELETE' OR OLD.status <> 'PENDING_VERIFICATION'
+     OR NEW.approval_id <> OLD.approval_id OR NEW.recovery_id <> OLD.recovery_id
+     OR NEW.approver_identity <> OLD.approver_identity OR NEW.decision <> OLD.decision
+     OR NEW.approval_digest <> OLD.approval_digest OR NEW.submitted_at <> OLD.submitted_at
+     OR NEW.status NOT IN ('VERIFIED', 'REJECTED') THEN
+    RAISE EXCEPTION 'ZERO recovery approval is immutable outside one-way verification' USING ERRCODE = '55000';
+  END IF;
+  RETURN NEW;
+END
+$function$;
+CREATE TRIGGER zero_trust_recovery_approval_transition
+BEFORE UPDATE OR DELETE ON zero_trust.recovery_approvals
+FOR EACH ROW EXECUTE FUNCTION zero_trust.guard_recovery_approval_transition();
+
+CREATE OR REPLACE FUNCTION zero_trust.guard_receipt_transition()
+RETURNS TRIGGER LANGUAGE plpgsql SET search_path = pg_catalog, zero_trust
+AS $function$
+BEGIN
+  IF OLD.status <> 'PENDING_VERIFICATION'
+     OR NEW.receipt_id <> OLD.receipt_id OR NEW.operation_id <> OLD.operation_id
+     OR NEW.grant_id <> OLD.grant_id OR NEW.request_id <> OLD.request_id
+     OR NEW.job_id <> OLD.job_id OR NEW.result_digest <> OLD.result_digest
+     OR NEW.root_id <> OLD.root_id OR NEW.root_version <> OLD.root_version
+     OR NEW.key_id <> OLD.key_id OR NEW.key_version <> OLD.key_version
+     OR NEW.claim_id <> OLD.claim_id OR NEW.challenge_id <> OLD.challenge_id
+     OR NEW.dsse_payload_type <> OLD.dsse_payload_type OR NEW.dsse_pae <> OLD.dsse_pae
+     OR NEW.dsse_pae_digest <> OLD.dsse_pae_digest OR NEW.signature <> OLD.signature
+     OR NEW.created_at <> OLD.created_at OR NEW.status NOT IN ('VERIFIED', 'REJECTED') THEN
+    RAISE EXCEPTION 'ZERO receipt is immutable outside one-way verification' USING ERRCODE = '55000';
+  END IF;
+  RETURN NEW;
+END
+$function$;
+CREATE TRIGGER zero_trust_receipt_transition
+BEFORE UPDATE ON zero_trust.receipts
+FOR EACH ROW EXECUTE FUNCTION zero_trust.guard_receipt_transition();
+
+CREATE OR REPLACE FUNCTION zero_trust.guard_witness_member_mutation()
+RETURNS TRIGGER LANGUAGE plpgsql SET search_path = pg_catalog, zero_trust
+AS $function$
+DECLARE v_set_id UUID; v_status TEXT;
+BEGIN
+  v_set_id := CASE WHEN TG_OP = 'DELETE' THEN OLD.witness_set_id ELSE NEW.witness_set_id END;
+  SELECT status INTO v_status FROM zero_trust.witness_sets WHERE witness_set_id = v_set_id FOR UPDATE;
+  IF v_status <> 'PENDING' OR EXISTS (
+    SELECT 1 FROM zero_trust.witness_votes WHERE witness_set_id = v_set_id
+  ) THEN
+    RAISE EXCEPTION 'ZERO witness membership is frozen after first vote or set activation' USING ERRCODE = '55000';
+  END IF;
+  IF TG_OP = 'DELETE' THEN RETURN OLD; END IF;
+  RETURN NEW;
+END
+$function$;
+CREATE TRIGGER zero_trust_witness_member_frozen
+BEFORE INSERT OR UPDATE OR DELETE ON zero_trust.witness_members
+FOR EACH ROW EXECUTE FUNCTION zero_trust.guard_witness_member_mutation();
+
+CREATE OR REPLACE FUNCTION zero_trust.guard_witness_set_transition()
+RETURNS TRIGGER LANGUAGE plpgsql SET search_path = pg_catalog, zero_trust
+AS $function$
+BEGIN
+  IF OLD.status <> 'PENDING' OR NEW.witness_set_id <> OLD.witness_set_id
+     OR NEW.root_id <> OLD.root_id OR NEW.root_version <> OLD.root_version
+     OR NEW.policy_id <> OLD.policy_id OR NEW.policy_epoch <> OLD.policy_epoch
+     OR NEW.policy_digest <> OLD.policy_digest OR NEW.witness_set_digest <> OLD.witness_set_digest
+     OR NEW.quorum_threshold <> OLD.quorum_threshold OR NEW.created_by <> OLD.created_by
+     OR NEW.created_at <> OLD.created_at OR NEW.status NOT IN ('ACTIVE', 'RETIRED', 'REVOKED') THEN
+    RAISE EXCEPTION 'ZERO witness set is immutable outside one-way activation' USING ERRCODE = '55000';
+  END IF;
+  RETURN NEW;
+END
+$function$;
+CREATE TRIGGER zero_trust_witness_set_transition
+BEFORE UPDATE ON zero_trust.witness_sets
+FOR EACH ROW EXECUTE FUNCTION zero_trust.guard_witness_set_transition();
+
+CREATE OR REPLACE FUNCTION zero_trust.guard_recovery_case_transition()
+RETURNS TRIGGER LANGUAGE plpgsql SET search_path = pg_catalog, zero_trust
+AS $function$
+BEGIN
+  IF OLD.status IN ('RECONCILED', 'REJECTED')
+     OR NEW.recovery_id <> OLD.recovery_id OR NEW.target_kind <> OLD.target_kind
+     OR NEW.target_id <> OLD.target_id OR NEW.request_digest <> OLD.request_digest
+     OR NEW.evidence_digest <> OLD.evidence_digest OR NEW.requested_by <> OLD.requested_by
+     OR NEW.created_at <> OLD.created_at OR NEW.status NOT IN ('APPROVED', 'RECONCILED', 'REJECTED') THEN
+    RAISE EXCEPTION 'ZERO recovery case is immutable after reconciliation' USING ERRCODE = '55000';
+  END IF;
+  RETURN NEW;
+END
+$function$;
+CREATE TRIGGER zero_trust_recovery_case_transition
+BEFORE UPDATE ON zero_trust.recovery_cases
+FOR EACH ROW EXECUTE FUNCTION zero_trust.guard_recovery_case_transition();
+
+CREATE OR REPLACE FUNCTION zero_trust.verify_outbox_receipt(
+  p_event_id UUID, p_verified BOOLEAN, p_attestation_digest BYTEA
+) RETURNS TEXT LANGUAGE plpgsql SECURITY INVOKER
+SET search_path = pg_catalog, zero_trust
+AS $function$
+DECLARE v_role TEXT; v_identity TEXT; v_receipt zero_trust.outbox_receipts%ROWTYPE;
+BEGIN
+  v_role := zero_trust.current_service_role(); v_identity := zero_trust.current_workload_identity();
+  IF v_role IS DISTINCT FROM 'RESULT_VERIFIER' OR v_identity IS NULL OR p_event_id IS NULL
+     OR p_verified IS NULL OR p_attestation_digest IS NULL OR octet_length(p_attestation_digest) <> 32 THEN
+    RAISE EXCEPTION 'ZERO outbox receipt verification requires independent verifier' USING ERRCODE = '42501';
+  END IF;
+  SELECT * INTO v_receipt FROM zero_trust.outbox_receipts WHERE event_id = p_event_id FOR UPDATE;
+  IF NOT FOUND THEN RAISE EXCEPTION 'ZERO outbox recipient receipt not found' USING ERRCODE = 'P0002'; END IF;
+  INSERT INTO zero_trust.outbox_receipt_verifications(event_id, outcome, verifier_identity, attestation_digest)
+  VALUES (p_event_id, CASE WHEN p_verified THEN 'VERIFIED' ELSE 'REJECTED' END, v_identity, p_attestation_digest);
+  UPDATE zero_trust.outbox_events SET status = CASE WHEN p_verified THEN 'ACKNOWLEDGED' ELSE 'DEAD' END,
+    acknowledged_at = CASE WHEN p_verified THEN clock_timestamp() ELSE NULL END
+  WHERE event_id = p_event_id AND status = 'PENDING_RECEIPT_VERIFICATION';
+  IF NOT FOUND THEN RAISE EXCEPTION 'ZERO outbox event is not awaiting receipt verification' USING ERRCODE = '55000'; END IF;
+  RETURN CASE WHEN p_verified THEN 'ACKNOWLEDGED' ELSE 'DEAD' END;
+END
+$function$;
+CREATE TRIGGER zero_trust_outbox_receipts_immutable
+BEFORE UPDATE OR DELETE ON zero_trust.outbox_receipts
+FOR EACH ROW EXECUTE FUNCTION zero_trust.reject_immutable_trust_mutation();
+CREATE TRIGGER zero_trust_outbox_receipt_verifications_immutable
+BEFORE UPDATE OR DELETE ON zero_trust.outbox_receipt_verifications
+FOR EACH ROW EXECUTE FUNCTION zero_trust.reject_immutable_trust_mutation();
+CREATE TRIGGER zero_trust_kms_reconciliation_immutable
+BEFORE UPDATE OR DELETE ON zero_trust.kms_reconciliation_records
+FOR EACH ROW EXECUTE FUNCTION zero_trust.reject_immutable_trust_mutation();
+
+REVOKE ALL ON FUNCTION zero_trust.guard_witness_vote_transition() FROM PUBLIC;
+REVOKE ALL ON FUNCTION zero_trust.guard_recovery_approval_transition() FROM PUBLIC;
+REVOKE ALL ON FUNCTION zero_trust.guard_receipt_transition() FROM PUBLIC;
+REVOKE ALL ON FUNCTION zero_trust.guard_witness_member_mutation() FROM PUBLIC;
+REVOKE ALL ON FUNCTION zero_trust.guard_witness_set_transition() FROM PUBLIC;
+REVOKE ALL ON FUNCTION zero_trust.guard_recovery_case_transition() FROM PUBLIC;
+REVOKE ALL ON FUNCTION zero_trust.verify_outbox_receipt(UUID, BOOLEAN, BYTEA) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION zero_trust.verify_outbox_receipt(UUID, BOOLEAN, BYTEA) TO CURRENT_USER;
