@@ -12,7 +12,7 @@ The release candidate adds an autonomous, bounded film-production workflow and a
 
 ## Autonomous production
 
-The production pipeline coordinates project/scene persistence, available voiceovers, and local timeline rendering. New Wan jobs are disabled because ZERO does not use cloud GPUs. Previously archived project clips may still be restored for playback or local editing. Temporary Blob URLs are kept out of persisted project JSON and revoked when their owner is released.
+The production pipeline coordinates project/scene persistence, available voiceovers, and local timeline rendering. Missing or unreachable scene images/clips fall back to the local storyboard treatment instead of aborting the whole export. The renderer verifies that every expected frame was recorded before reporting success. New Wan jobs are disabled because ZERO does not use cloud GPUs. Previously archived project clips may still be restored for playback or local editing. Temporary Blob URLs are kept out of persisted project JSON and revoked when their owner is released.
 
 The current Video Studio also persists timeline edits with optimistic project-version checks. Wan job history is normalized before it reaches the iPhone UI, and queued/running jobs can be cancelled through the authenticated worker proxy.
 

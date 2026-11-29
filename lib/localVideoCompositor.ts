@@ -231,13 +231,9 @@ export async function renderTimelineVideo(
       }
     })
   );
-  const failedImageIndex = renderScenes.findIndex(
-    (scene, index) => Boolean(scene.imageUrl) && !loadedImages[index]
-  );
-  if (failedImageIndex >= 0) {
-    throw new Error(
-      `Das Szenenbild für „${renderScenes[failedImageIndex].title}“ konnte nicht geladen werden.`
-    );
+  const failedImageCount = renderScenes.filter((scene, index) => Boolean(scene.imageUrl) && !loadedImages[index]).length;
+  if (failedImageCount > 0) {
+    onProgress?.(6, `${failedImageCount} Szenenbild(er) nicht verfügbar – ZERO verwendet den lokalen Storyboard-Hintergrund.`);
   }
 
   onProgress?.(7, 'Lade generierte KI-Videoclips...');
@@ -251,13 +247,9 @@ export async function renderTimelineVideo(
       }
     })
   );
-  const failedVideoIndex = renderScenes.findIndex(
-    (scene, index) => Boolean(scene.videoUrl) && !loadedVideos[index]
-  );
-  if (failedVideoIndex >= 0) {
-    throw new Error(
-      `Der KI-Videoclip für „${renderScenes[failedVideoIndex].title}“ konnte nicht geladen werden.`
-    );
+  const failedVideoCount = renderScenes.filter((scene, index) => Boolean(scene.videoUrl) && !loadedVideos[index]).length;
+  if (failedVideoCount > 0) {
+    onProgress?.(8, `${failedVideoCount} Szenenclip(s) nicht verfügbar – ZERO verwendet Bild- oder Storyboard-Schnitt.`);
   }
 
   const canvas = document.createElement('canvas');
@@ -526,6 +518,12 @@ export async function renderTimelineVideo(
   }
 
   const blob = await stopped;
+  if (frameIndex !== totalFrames) {
+    throw new Error(`Videoexport vorzeitig gestoppt: ${frameIndex} von ${totalFrames} Frames gerendert. Bitte ZERO im Vordergrund geöffnet lassen und erneut versuchen.`);
+  }
+  if (blob.size === 0) {
+    throw new Error('Der Videoexport hat keine Videodaten erzeugt. Bitte erneut versuchen.');
+  }
   onProgress?.(100, 'Export abgeschlossen');
 
   return {
