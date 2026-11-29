@@ -190,7 +190,7 @@ jobs:
             sleep 1
           done
           test -s /tmp/zero-health-b.json
-          node -e "const h=require('/tmp/zero-health.json'); if(!h.ok || h.app !== 'ZERO AI STUDIO' || h.maxVideoDurationSec !== 60 || h.readiness?.database !== 'ready' || h.readiness?.authentication !== 'ready') process.exit(1); console.log(JSON.stringify(h))"
+          node -e "const h=require('/tmp/zero-health.json'); if(!h.ok || h.app !== 'ZERO AI STUDIO' || h.maxVideoDurationSec !== 1200 || h.readiness?.database !== 'ready' || h.readiness?.authentication !== 'ready') process.exit(1); console.log(JSON.stringify(h))"
           for asset in /manifest.webmanifest /sw.js /icons/apple-touch-icon.png; do
             curl --fail --silent --output /dev/null "http://127.0.0.1:4179$asset"
           done
@@ -332,14 +332,14 @@ jobs:
           const durationResponse = await authFetch('/api/projects', {
             method: 'POST',
             body: JSON.stringify({
-              title: 'CI 60-second cap test',
+              title: 'CI 20-minute duration cap test',
               scenes: Array.from({ length: 16 }, (_, index) => ({ id: 'scene-' + index, durationSec: 5, imageUrl: 'javascript:alert(1)', audioDataUrl: 'data:text/html;base64,PHNjcmlwdD4=' }))
             })
           });
           if (!durationResponse.ok) throw new Error('Project duration cap endpoint failed: ' + durationResponse.status + ' ' + await durationResponse.text());
           const { project: durationProject } = await durationResponse.json();
           const totalDuration = durationProject.scenes.reduce((sum, scene) => sum + scene.durationSec, 0);
-          if (totalDuration > 60) throw new Error('Film duration exceeded hard 60-second cap: ' + totalDuration);
+          if (totalDuration > 1200) throw new Error('Film duration exceeded hard 20-minute cap: ' + totalDuration);
           if (durationProject.scenes.some((scene) => scene.imageUrl !== undefined || scene.audioDataUrl !== undefined) ||
               durationProject.snapshots[0].state.scenes.some((scene) => scene.imageUrl !== undefined || scene.audioDataUrl !== undefined)) {
             throw new Error('Project creation persisted unsafe scene media URLs');
@@ -400,7 +400,7 @@ jobs:
           if (editedProject.id !== durationProject.id ||
               editedProject.createdAt !== durationProject.createdAt ||
               editedProject.version !== durationProject.version + 1 ||
-              editedProject.targetDurationSec > 60 ||
+              editedProject.targetDurationSec > 1200 ||
               editedProject.status !== durationProject.status ||
               editedProject.assets.length !== durationProject.assets.length ||
               editedProject.snapshots.length === 0 ||
