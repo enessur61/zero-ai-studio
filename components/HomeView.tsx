@@ -71,7 +71,7 @@ export function HomeView({
     {
       tab: 'video',
       title: 'Video Studio',
-      desc: 'Ken-Burns Schnitt, Untertitel & Export bis max. 60 Sekunden.',
+      desc: 'Ken-Burns Schnitt, Untertitel & Export bis maximal 20 Minuten.',
       icon: Film,
     },
     {
@@ -169,9 +169,9 @@ export function HomeView({
         <div className="bg-[#11151E] border border-white/[0.08] rounded-2xl p-4 sm:p-5">
           <p className="text-xs text-slate-400">Video-Obergrenze</p>
           <p className="mt-2 text-2xl font-semibold text-white font-mono tabular-nums">
-            60,0 s
+            1200 s
           </p>
-          <p className="mt-1 text-xs text-slate-400">Zielbereich 55–60 Sekunden</p>
+          <p className="mt-1 text-xs text-slate-400">Social-Media-Standard: 80 Sekunden (9:16)</p>
         </div>
 
         <div className="bg-[#11151E] border border-white/[0.08] rounded-2xl p-4 sm:p-5">
