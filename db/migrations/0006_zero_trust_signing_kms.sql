@@ -18,7 +18,8 @@ CREATE TABLE zero_trust.signing_requests (
   FOREIGN KEY (job_id, verification_id, policy_id, policy_epoch, policy_digest, result_digest)
     REFERENCES zero_trust.evaluation_results(job_id, verification_id, policy_id, policy_epoch, policy_digest, result_digest)
     ON DELETE RESTRICT,
-  CHECK ((status IN ('PENDING', 'RECOVERY_REQUIRED') AND authorized_at IS NULL AND completed_at IS NULL) OR
+  CHECK ((status = 'PENDING' AND authorized_at IS NULL AND completed_at IS NULL) OR
+         (status = 'RECOVERY_REQUIRED' AND authorized_at IS NOT NULL AND completed_at IS NULL) OR
          (status IN ('AUTHORIZED', 'SIGNING', 'SIGNED', 'REJECTED') AND authorized_at IS NOT NULL)),
   CHECK (completed_at IS NULL OR (authorized_at IS NOT NULL AND completed_at >= authorized_at))
 );
