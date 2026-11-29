@@ -1,7 +1,8 @@
 import type { FilmScene, StudioProject } from '../src/types/zero.ts';
 import type { VideoRenderResult } from './localVideoCompositor.ts';
 
-export const FILM_PRODUCTION_MAX_DURATION_SEC = 60;
+export const FILM_PRODUCTION_MAX_DURATION_SEC = 1200;
+export const FILM_PRODUCTION_DEFAULT_DURATION_SEC = 80;
 export const FILM_PRODUCTION_MAX_WAN_CLIPS = 3;
 
 export interface FilmProductionProgress {
@@ -38,7 +39,7 @@ export interface FilmProductionPipelineResult {
 /**
  * Runs one complete, browser-driven episode production without changing the
  * database schema: create the director draft, add available free-tier voices,
- * persist the scene assets, then render the <=60s master locally.
+ * persist the scene assets, then render the <=20-minute master locally.
  *
  * Provider selection and billing enforcement stay inside the existing API
  * endpoints. A failed free provider is reported; this coordinator never
@@ -62,7 +63,7 @@ export async function runAutonomousFilmProduction(
     return sum + scene.durationSec;
   }, 0);
   if (totalDurationSec > FILM_PRODUCTION_MAX_DURATION_SEC) {
-    throw new Error(`Produktion gestoppt: ${totalDurationSec}s überschreiten das harte 60-Sekunden-Limit.`);
+    throw new Error(`Produktion gestoppt: ${totalDurationSec}s überschreiten das harte 20-Minuten-Limit.`);
   }
 
   const warnings = (draft.imageGenerationWarnings ?? []).filter(
@@ -161,7 +162,7 @@ export async function runAutonomousFilmProduction(
     const savedProject = await services.saveProject(project.id, persistedScenes);
     const savedDuration = savedProject.scenes.reduce((sum, scene) => sum + scene.durationSec, 0);
     if (savedDuration > FILM_PRODUCTION_MAX_DURATION_SEC) {
-      throw new Error(`Gespeicherte Szenen überschreiten das 60-Sekunden-Limit (${savedDuration}s).`);
+      throw new Error(`Gespeicherte Szenen überschreiten das 20-Minuten-Limit (${savedDuration}s).`);
     }
 
     onProgress?.({ percent: 70, label: 'ZERO schneidet den finalen Hochkantfilm...', stage: 'rendering' });
@@ -195,7 +196,7 @@ export async function runAutonomousFilmProduction(
       video = await services.renderVideo(storyboardProject, reportRenderProgress);
     }
     if (!Number.isFinite(video.durationSec) || video.durationSec > FILM_PRODUCTION_MAX_DURATION_SEC) {
-      throw new Error('Der Videoexport hat das harte 60-Sekunden-Limit verletzt und wird nicht als Ergebnis freigegeben.');
+      throw new Error('Der Videoexport hat das harte 20-Minuten-Limit verletzt und wird nicht als Ergebnis freigegeben.');
     }
 
     onProgress?.({ percent: 100, label: 'Episode erfolgreich exportiert.', stage: 'complete' });
