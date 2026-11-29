@@ -38,7 +38,7 @@ class GitHubBundleVerificationTests(unittest.TestCase):
         # no runner parameter, so callers cannot substitute a successful fake.
         mocked_process = runner if runner is not None else FakeRunner(0)
         with patch("verify_github_provenance.subprocess.run", mocked_process):
-            return _self.verify(bundle, expected, **kwargs)
+            return _verify_github_build_bundle(bundle, expected, **kwargs)
 
     def test_public_api_does_not_expose_runner_injection(self):
         self.assertNotIn("runner", inspect.signature(_verify_github_build_bundle).parameters)
@@ -103,7 +103,7 @@ class GitHubBundleVerificationTests(unittest.TestCase):
 
     def test_valid_synthetic_statement_invokes_sigstore_github_verifier(self):
         runner = FakeRunner(0)
-        result = verify_github_build_bundle(self.bundle(), self.expected(), runner=runner)
+        result = self.verify(self.bundle(), self.expected(), runner=runner)
         self.assertEqual(result.status, "CRYPTOGRAPHICALLY_VERIFIED")
         self.assertTrue(result.cryptographically_verified)
         self.assertFalse(result.supplier_approved)
@@ -124,7 +124,7 @@ class GitHubBundleVerificationTests(unittest.TestCase):
         self.assertEqual(kwargs["capture_output"], True)
 
     def test_signature_failure_fails_closed(self):
-        result = verify_github_build_bundle(
+        result = self.verify(
             self.bundle(), self.expected(), runner=FakeRunner(1)
         )
         self.assertEqual(result.status, "VERIFICATION_FAILED")
@@ -132,27 +132,27 @@ class GitHubBundleVerificationTests(unittest.TestCase):
 
     def test_certificate_identity_failure_fails_closed(self):
         # The real Sigstore CLI enforces this identity; a non-zero CLI result is never promoted.
-        result = verify_github_build_bundle(
+        result = self.verify(
             self.bundle(), self.expected(), runner=FakeRunner(1)
         )
         self.assertEqual(result.status, "VERIFICATION_FAILED")
 
     def test_github_oidc_issuer_is_bound_by_github_verifier_mode(self):
         runner = FakeRunner(0)
-        verify_github_build_bundle(self.bundle(), self.expected(), runner=runner)
+        self.verify(self.bundle(), self.expected(), runner=runner)
         args, _ = runner.calls[0]
         self.assertEqual(args[args.index("verify") + 1], "github")
         # Sigstore's GitHub mode fixes the issuer to GitHub Actions; identity mode is not used.
         self.assertNotIn("identity", args)
 
     def test_oidc_issuer_failure_fails_closed(self):
-        result = verify_github_build_bundle(
+        result = self.verify(
             self.bundle(), self.expected(), runner=FakeRunner(1)
         )
         self.assertEqual(result.status, "VERIFICATION_FAILED")
 
     def test_rekor_or_timestamp_failure_fails_closed(self):
-        result = verify_github_build_bundle(
+        result = self.verify(
             self.bundle(), self.expected(), runner=FakeRunner(1)
         )
         self.assertEqual(result.status, "VERIFICATION_FAILED")
@@ -161,7 +161,7 @@ class GitHubBundleVerificationTests(unittest.TestCase):
         bundle = self.bundle()
         bundle["verificationMaterial"]["tlogEntries"] = []
         runner = FakeRunner(0)
-        result = verify_github_build_bundle(bundle, self.expected(), runner=runner)
+        result = self.verify(bundle, self.expected(), runner=runner)
         self.assertEqual(result.status, "PRESENT_NOT_VERIFIED")
         self.assertEqual(runner.calls, [])
 
@@ -169,7 +169,7 @@ class GitHubBundleVerificationTests(unittest.TestCase):
         statement = self.statement()
         statement["subject"][0]["digest"]["sha256"] = "b" * 64
         runner = FakeRunner(0)
-        result = verify_github_build_bundle(
+        result = self.verify(
             self.bundle(statement), self.expected(), runner=runner
         )
         self.assertEqual(result.status, "SUBJECT_MISMATCH")
@@ -178,7 +178,7 @@ class GitHubBundleVerificationTests(unittest.TestCase):
     def test_wrong_repository_is_policy_hold(self):
         statement = self.statement()
         statement["predicate"]["buildDefinition"]["externalParameters"]["workflow"]["repository"] = "https://github.com/attacker/repo"
-        result = verify_github_build_bundle(
+        result = self.verify(
             self.bundle(statement), self.expected(), runner=FakeRunner(0)
         )
         self.assertEqual(result.status, "POLICY_HOLD")
@@ -186,7 +186,7 @@ class GitHubBundleVerificationTests(unittest.TestCase):
     def test_wrong_workflow_path_is_policy_hold(self):
         statement = self.statement()
         statement["predicate"]["buildDefinition"]["externalParameters"]["workflow"]["path"] = ".github/workflows/other.yml"
-        result = verify_github_build_bundle(
+        result = self.verify(
             self.bundle(statement), self.expected(), runner=FakeRunner(0)
         )
         self.assertEqual(result.status, "POLICY_HOLD")
@@ -194,7 +194,7 @@ class GitHubBundleVerificationTests(unittest.TestCase):
     def test_wrong_ref_is_policy_hold(self):
         statement = self.statement()
         statement["predicate"]["buildDefinition"]["externalParameters"]["workflow"]["ref"] = "refs/heads/main"
-        result = verify_github_build_bundle(
+        result = self.verify(
             self.bundle(statement), self.expected(), runner=FakeRunner(0)
         )
         self.assertEqual(result.status, "POLICY_HOLD")
@@ -202,7 +202,7 @@ class GitHubBundleVerificationTests(unittest.TestCase):
     def test_wrong_source_commit_is_policy_hold(self):
         statement = self.statement()
         statement["predicate"]["buildDefinition"]["resolvedDependencies"][0]["digest"]["gitCommit"] = "2" * 40
-        result = verify_github_build_bundle(
+        result = self.verify(
             self.bundle(statement), self.expected(), runner=FakeRunner(0)
         )
         self.assertEqual(result.status, "POLICY_HOLD")
@@ -210,7 +210,7 @@ class GitHubBundleVerificationTests(unittest.TestCase):
     def test_wrong_predicate_type_is_policy_hold(self):
         statement = self.statement()
         statement["predicateType"] = "https://example.invalid/predicate"
-        result = verify_github_build_bundle(
+        result = self.verify(
             self.bundle(statement), self.expected(), runner=FakeRunner(0)
         )
         self.assertEqual(result.status, "POLICY_HOLD")
@@ -218,13 +218,13 @@ class GitHubBundleVerificationTests(unittest.TestCase):
     def test_wrong_build_type_is_policy_hold(self):
         statement = self.statement()
         statement["predicate"]["buildDefinition"]["buildType"] = "https://example.invalid/build"
-        result = verify_github_build_bundle(
+        result = self.verify(
             self.bundle(statement), self.expected(), runner=FakeRunner(0)
         )
         self.assertEqual(result.status, "POLICY_HOLD")
 
     def test_malformed_bundle_fails_closed(self):
-        result = verify_github_build_bundle(
+        result = self.verify(
             {"mediaType": "wrong"}, self.expected(), runner=FakeRunner(0)
         )
         self.assertEqual(result.status, "PRESENT_NOT_VERIFIED")
@@ -232,7 +232,7 @@ class GitHubBundleVerificationTests(unittest.TestCase):
     def test_malformed_base64_fails_closed(self):
         bundle = self.bundle()
         bundle["dsseEnvelope"]["payload"] = "%%%"
-        result = verify_github_build_bundle(
+        result = self.verify(
             bundle, self.expected(), runner=FakeRunner(0)
         )
         self.assertEqual(result.status, "PRESENT_NOT_VERIFIED")
@@ -242,7 +242,7 @@ class GitHubBundleVerificationTests(unittest.TestCase):
         bundle["dsseEnvelope"]["signatures"].append(
             bundle["dsseEnvelope"]["signatures"][0]
         )
-        result = verify_github_build_bundle(
+        result = self.verify(
             bundle, self.expected(), runner=FakeRunner(0)
         )
         self.assertEqual(result.status, "PRESENT_NOT_VERIFIED")
@@ -250,20 +250,20 @@ class GitHubBundleVerificationTests(unittest.TestCase):
     def test_oversized_bundle_rejected(self):
         bundle = self.bundle()
         bundle["extra"] = "x" * 2048
-        result = verify_github_build_bundle(
+        result = self.verify(
             bundle, self.expected(), runner=FakeRunner(0), max_bundle_bytes=1024
         )
         self.assertEqual(result.status, "PRESENT_NOT_VERIFIED")
 
     def test_invalid_expected_digest_rejected(self):
-        result = verify_github_build_bundle(
+        result = self.verify(
             self.bundle(), self.expected(subject_sha256="A" * 64),
             runner=FakeRunner(0),
         )
         self.assertEqual(result.status, "POLICY_HOLD")
 
     def test_invalid_expected_workflow_path_rejected(self):
-        result = verify_github_build_bundle(
+        result = self.verify(
             self.bundle(), self.expected(workflow_path="../workflow.yml"),
             runner=FakeRunner(0),
         )
@@ -272,7 +272,7 @@ class GitHubBundleVerificationTests(unittest.TestCase):
     def test_timeout_and_process_error_fail_closed(self):
         def timeout_runner(*args, **kwargs):
             raise subprocess.TimeoutExpired(args[0], kwargs.get("timeout"))
-        result = verify_github_build_bundle(
+        result = self.verify(
             self.bundle(), self.expected(), runner=timeout_runner
         )
         self.assertEqual(result.status, "VERIFICATION_FAILED")
@@ -286,7 +286,7 @@ class GitHubBundleVerificationTests(unittest.TestCase):
             observed["bundle"] = json.loads(Path(bundle_arg).read_text())
             return FakeCompleted(0)
 
-        result = verify_github_build_bundle(
+        result = self.verify(
             self.bundle(), self.expected(), runner=runner
         )
         self.assertEqual(result.status, "CRYPTOGRAPHICALLY_VERIFIED")
