@@ -20,6 +20,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping
 
+# Capture the process primitive before untrusted application code can mutate the module.
+_Popen = subprocess.Popen
+
 SLSA_PREDICATE = "https://slsa.dev/provenance/v1"
 INTOTO_STATEMENT = "https://in-toto.io/Statement/v1"
 INTOTO_PAYLOAD_TYPE = "application/vnd.in-toto+json"
@@ -248,7 +251,7 @@ def _invoke_sigstore(snapshot_path: Path, expected: ExpectedBuild, temp_dir: str
     }
     process = None
     try:
-        process = subprocess.Popen(
+        process = _Popen(
             args,
             cwd=temp_dir,
             env=isolated_env,

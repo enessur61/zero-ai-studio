@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import type { Pool, PoolClient, QueryResultRow } from 'pg';
 import { ZERO_COST_ADVISORY_LOCK } from './zeroCostGuard.ts';
 
@@ -6,6 +7,7 @@ export interface ZeroSchemaMigration {
   version: number;
   name: string;
   sql: string;
+  scope?: 'schema' | 'database';
 }
 
 interface AppliedMigration extends QueryResultRow {
@@ -13,6 +15,39 @@ interface AppliedMigration extends QueryResultRow {
   name: string;
   checksum: string;
 }
+
+const ZERO_TRUST_FOUNDATION_SQL = readFileSync(
+  new URL('../db/migrations/0005_zero_trust_foundation.sql', import.meta.url),
+  'utf8',
+);
+const ZERO_TRUST_SIGNING_KMS_SQL = readFileSync(
+  new URL('../db/migrations/0006_zero_trust_signing_kms.sql', import.meta.url),
+  'utf8',
+);
+const ZERO_TRUST_CHALLENGE_REPLAY_SQL = readFileSync(
+  new URL('../db/migrations/0007_zero_trust_challenge_replay.sql', import.meta.url),
+  'utf8',
+);
+const ZERO_TRUST_EVIDENCE_GATES_SQL = readFileSync(
+  new URL('../db/migrations/0008_zero_trust_evidence_gates.sql', import.meta.url),
+  'utf8',
+);
+const ZERO_TRUST_NULLABLE_EVIDENCE_SQL = readFileSync(
+  new URL('../db/migrations/0009_zero_trust_nullable_evidence_fk.sql', import.meta.url),
+  'utf8',
+);
+const ZERO_TRUST_KMS_SAGA_SQL = readFileSync(
+  new URL('../db/migrations/0010_zero_trust_kms_saga.sql', import.meta.url),
+  'utf8',
+);
+const ZERO_TRUST_CONTROL_PLANE_SQL = readFileSync(
+  new URL('../db/migrations/0011_zero_trust_control_plane_closeout.sql', import.meta.url),
+  'utf8',
+);
+const ZERO_TRUST_TRANSITION_AUTHORIZATION_SQL = readFileSync(
+  new URL('../db/migrations/0012_zero_trust_transition_authorization.sql', import.meta.url),
+  'utf8',
+);
 
 export const ZERO_SCHEMA_MIGRATIONS: readonly ZeroSchemaMigration[] = [
   {
@@ -429,6 +464,54 @@ export const ZERO_SCHEMA_MIGRATIONS: readonly ZeroSchemaMigration[] = [
       $migration$;
     `,
   },
+  {
+    version: 5,
+    name: 'zero-trust-relational-foundation',
+    scope: 'database',
+    sql: ZERO_TRUST_FOUNDATION_SQL,
+  },
+  {
+    version: 6,
+    name: 'zero-trust-signing-kms-receipts',
+    scope: 'database',
+    sql: ZERO_TRUST_SIGNING_KMS_SQL,
+  },
+  {
+    version: 7,
+    name: 'zero-trust-challenge-replay-functions',
+    scope: 'database',
+    sql: ZERO_TRUST_CHALLENGE_REPLAY_SQL,
+  },
+  {
+    version: 8,
+    name: 'zero-trust-evidence-gates-finalization',
+    scope: 'database',
+    sql: ZERO_TRUST_EVIDENCE_GATES_SQL,
+  },
+  {
+    version: 9,
+    name: 'zero-trust-nullable-evidence-bindings',
+    scope: 'database',
+    sql: ZERO_TRUST_NULLABLE_EVIDENCE_SQL,
+  },
+  {
+    version: 10,
+    name: 'zero-trust-kms-saga-receipt-verification',
+    scope: 'database',
+    sql: ZERO_TRUST_KMS_SAGA_SQL,
+  },
+  {
+    version: 11,
+    name: 'zero-trust-control-plane-closeout',
+    scope: 'database',
+    sql: ZERO_TRUST_CONTROL_PLANE_SQL,
+  },
+  {
+    version: 12,
+    name: 'zero-trust-transition-authorization-hardening',
+    scope: 'database',
+    sql: ZERO_TRUST_TRANSITION_AUTHORIZATION_SQL,
+  },
 ];
 export function getZeroSchemaMigrationChecksum(migration: ZeroSchemaMigration): string {
   return createHash('sha256').update(migration.sql).digest('hex');
@@ -443,27 +526,82 @@ async function applyZeroSchemaMigrations(client: PoolClient): Promise<void> {
       applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     )
   `);
+  // Database-scoped migrations own fixed schemas (for example zero_trust) and
+  // therefore need one ledger shared by callers with different search_path values.
+  await client.query(`
+    CREATE TABLE IF NOT EXISTS public.zero_schema_global_migrations (
+      version INTEGER PRIMARY KEY CHECK (version > 0),
+      name TEXT NOT NULL,
+      checksum CHAR(64) NOT NULL CHECK (checksum ~ '^[a-f0-9]{64}$'),
+      applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+  `);
 
   const applied = await client.query<AppliedMigration>(
     'SELECT version, name, checksum FROM zero_schema_migrations ORDER BY version'
   );
+  const globalApplied = await client.query<AppliedMigration>(
+    'SELECT version, name, checksum FROM public.zero_schema_global_migrations ORDER BY version'
+  );
   const appliedByVersion = new Map(applied.rows.map((row) => [Number(row.version), row]));
+  const globalByVersion = new Map(globalApplied.rows.map((row) => [Number(row.version), row]));
 
   for (const migration of ZERO_SCHEMA_MIGRATIONS) {
     const checksum = getZeroSchemaMigrationChecksum(migration);
     const existing = appliedByVersion.get(migration.version);
-    if (existing) {
-      if (existing.name !== migration.name || existing.checksum.trim() !== checksum) {
-        throw new Error(`ZERO schema migration ${migration.version} checksum/name mismatch.`);
+    if (existing && (existing.name !== migration.name || existing.checksum.trim() !== checksum)) {
+      throw new Error(`ZERO schema migration ${migration.version} checksum/name mismatch.`);
+    }
+
+    if (migration.scope === 'database') {
+      const globalExisting = globalByVersion.get(migration.version);
+      if (globalExisting) {
+        if (globalExisting.name !== migration.name || globalExisting.checksum.trim() !== checksum) {
+          throw new Error(`ZERO global schema migration ${migration.version} checksum/name mismatch.`);
+        }
+        if (!existing) {
+          await client.query(
+            'INSERT INTO zero_schema_migrations (version, name, checksum) VALUES ($1, $2, $3)',
+            [migration.version, migration.name, checksum],
+          );
+          appliedByVersion.set(migration.version, {
+            version: migration.version, name: migration.name, checksum,
+          } as AppliedMigration);
+        }
+        continue;
       }
+      if (existing) {
+        throw new Error(
+          `ZERO global schema migration ${migration.version} has a local record but no global record; reconciliation required.`
+        );
+      }
+      await client.query(migration.sql);
+      await client.query(
+        'INSERT INTO zero_schema_migrations (version, name, checksum) VALUES ($1, $2, $3)',
+        [migration.version, migration.name, checksum],
+      );
+      await client.query(
+        'INSERT INTO public.zero_schema_global_migrations (version, name, checksum) VALUES ($1, $2, $3)',
+        [migration.version, migration.name, checksum],
+      );
+      appliedByVersion.set(migration.version, {
+        version: migration.version, name: migration.name, checksum,
+      } as AppliedMigration);
+      globalByVersion.set(migration.version, {
+        version: migration.version, name: migration.name, checksum,
+      } as AppliedMigration);
       continue;
     }
 
+    if (existing) continue;
     await client.query(migration.sql);
     await client.query(
       'INSERT INTO zero_schema_migrations (version, name, checksum) VALUES ($1, $2, $3)',
       [migration.version, migration.name, checksum],
     );
+    appliedByVersion.set(migration.version, {
+      version: migration.version, name: migration.name, checksum,
+    } as AppliedMigration);
   }
 }
 

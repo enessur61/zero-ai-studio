@@ -98,12 +98,13 @@ try {
   await Promise.all([storeA.ensureSchema(), storeB.ensureSchema()]);
 
   // Principal-bound durable video assets use versioned PostgreSQL schema and
-  // binary storage. Exercise >8 MB payloads across independent DB pools.
+  // binary storage. The shared database ledger now also contains ZERO Trust v5-v11.
+  // Exercise >8 MB payloads across independent DB pools.
   await ensureZeroCostResourceSchema(poolA);
   await ensureZeroCostResourceSchema(poolB);
   const migrationVersions = await poolA.query('SELECT version FROM zero_schema_migrations ORDER BY version');
-  assert.deepEqual(migrationVersions.rows.map((row) => Number(row.version)), [1, 2, 3, 4],
-    'project video archive schema is reconciled through the versioned migration chain');
+  assert.deepEqual(migrationVersions.rows.map((row) => Number(row.version)), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
+    'project video archive and ZERO Trust schemas are reconciled through the versioned migration chain');
 
   const principalChecks = await poolA.query<{ conname: string; convalidated: boolean; definition: string }>(
     `SELECT conname, convalidated, pg_get_constraintdef(oid, false) AS definition
@@ -187,15 +188,15 @@ try {
   assert.deepEqual(videoIndex.rows[0].options, [0, 0, 3], 'index sort bits encode ASC, ASC, DESC NULLS FIRST');
   assert.match(videoIndex.rows[0].definition, /principal_hash, project_id, created_at DESC/);
 
-  // A separate empty schema exercises the fresh-install path where migration 3
-  // creates the strict check and migration 4 must recognize it via the catalog.
+  // A separate empty schema exercises the fresh-install path for both the project-video
+  // schema and the database-scoped ZERO Trust migrations.
   const freshSchema = `zero_revision_fresh_${randomUUID().replaceAll('-', '')}`;
   await adminPool.query(`CREATE SCHEMA "${freshSchema}"`);
   const freshPool = new Pool({ connectionString, options: `-c search_path=${freshSchema}`, max: 1 });
   try {
     await ensureZeroCostResourceSchema(freshPool);
     const freshVersions = await freshPool.query('SELECT version FROM zero_schema_migrations ORDER BY version');
-    assert.deepEqual(freshVersions.rows.map((row) => Number(row.version)), [1, 2, 3, 4]);
+    assert.deepEqual(freshVersions.rows.map((row) => Number(row.version)), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
     const freshPrincipalChecks = await freshPool.query<{ conname: string; convalidated: boolean; definition: string }>(
       `SELECT conname, convalidated, pg_get_constraintdef(oid, false) AS definition
        FROM pg_constraint

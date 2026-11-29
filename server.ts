@@ -26,6 +26,7 @@ import { readinessForStage, type HealthReadinessStage } from './server/healthRea
 import { createWanWorkerStatusPayload, isWanGpuAllowed } from './server/wanWorkerReadiness.ts';
 import { isPiperWorkerAllowed } from './server/piperWorkerReadiness.ts';
 import { createApiAuthMiddleware } from './server/apiAuth.ts';
+import { confirmAutomationRun, createAutomationRun } from './server/automationPlan.ts';
 import { ensureProjectDeletionIdempotencySchema, isProjectDeletionIdempotentRetry, recordProjectDeletionIdempotency } from './server/projectDeletionIdempotency.ts';
 import { isPiperWorkerHealthPayload } from './server/piperWorkerHealth.ts';
 import { postPiperWorkerTts } from './server/piperWorkerClient.ts';
@@ -84,7 +85,6 @@ import {
   verifyZipBuffer,
 } from './server/zipExporter.ts';
 import type {
-  AutomationRun,
   CharacterProfile,
   FilmScene,
   MemoryEntry,
@@ -3564,35 +3564,14 @@ app.post('/api/automation/run', asyncRoute(async (req, res) => {
       steps: Array<{ title: string; module: string; outputSummary: string }>;
     };
 
-    // This endpoint creates a plan only. It does not execute arbitrary modules,
-    // so never label generated steps as successful or the run as completed.
-    const run: AutomationRun = {
-      id: `auto-${Date.now()}`,
+    // The planner is intentionally plan-only. It never executes arbitrary modules.
+    const run = createAutomationRun({
+      id: `auto-${randomUUID()}`,
       goal,
-      status: includeExternalPublishGate ? 'pausiert_bestätigung' : 'geplant',
+      steps: parsed.steps ?? [],
+      includeExternalPublishGate,
       createdAt: new Date().toISOString(),
-      steps: (parsed.steps || []).slice(0, 4).map((st, idx) => ({
-        id: `step-${idx + 1}`,
-        title: st.title,
-        module: st.module,
-        modelId: 'gemini-3.8-flash',
-        status: 'wartend',
-        requiresConfirmation: false,
-        outputSummary: `Geplanter Arbeitsschritt – noch nicht ausgeführt. Vorschlag: ${st.outputSummary}`,
-      })),
-    };
-
-    if (includeExternalPublishGate) {
-      run.steps.push({
-        id: `step-gate`,
-        title: 'Externe Veröffentlichung / Export-Freigabe',
-        module: 'ZERO SAFETY GATE',
-        modelId: 'policy-guard',
-        status: 'bestätigung_erforderlich',
-        requiresConfirmation: true,
-        outputSummary: 'Wartet auf ausdrückliche Benutzerbestätigung (Regel 15: keine unautorisierte externe Aktion).',
-      });
-    }
+    });
 
     db.automationRuns.unshift(run);
     if (db.automationRuns.length > 20) db.automationRuns = db.automationRuns.slice(0, 20);
@@ -3609,22 +3588,15 @@ app.post('/api/automation/:id/confirm', asyncRoute(async (req, res) => {
   const run = db.automationRuns.find((r) => r.id === req.params.id);
   if (!run) return res.status(404).json({ error: 'Lauf nicht gefunden.' });
 
-  run.steps = run.steps.map((s) =>
-    s.status === 'bestätigung_erforderlich'
-      ? {
-          ...s,
-          status: 'freigegeben',
-          requiresConfirmation: false,
-          outputSummary: 'Durch Benutzer freigegeben. Die eigentliche Aktion wurde noch nicht ausgeführt.',
-        }
-      : s
-  );
-  // Approval authorizes the gated action but does not execute the plan.
-  // Keep the run open until real module executors report completion.
-  run.status = 'geplant';
-  run.finishedAt = undefined;
+  let approvedRun = run;
+  try {
+    approvedRun = confirmAutomationRun(run);
+  } catch (error) {
+    return res.status(409).json({ error: error instanceof Error ? error.message : 'Keine ausstehende Freigabe.' });
+  }
+  db.automationRuns[db.automationRuns.indexOf(run)] = approvedRun;
   await saveDb(db);
-  res.json({ run });
+  res.json({ run: approvedRun });
 }));
 
 // Convert otherwise-unhandled Express 4 async route rejections into JSON 500 responses.
