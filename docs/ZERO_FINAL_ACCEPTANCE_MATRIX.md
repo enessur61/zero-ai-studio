@@ -34,11 +34,12 @@ On the earlier revision `713f3e1f14acda9ddd230e71013b2735ac5345bc`, the three re
 
 The PR records six required green checks, including browser E2E, lint, application tests, PostgreSQL revision/concurrency integration, production build/server smoke, ARM64/Piper container smoke and Compose/Caddy validation. The native iOS workflow built unsigned Simulator and iPhone-device targets and passed 46 Swift 6 XCTest cases.
 
-These are historical CI results for that earlier revision, not proof of production deployment or physical-device acceptance. The current code implementation revision `792bb146134ec3c8b767e029f056b3852a246316` has not been built or tested in this session. No GitHub Actions workflow was started for the current changes; the commits carry the repository's `[skip ci]` marker. The current verification is source-level inspection only.
+These are historical CI results for that earlier revision, not proof of production deployment or physical-device acceptance. The current branch head reviewed for this matrix is `fafb563127048708d1b7a0a0789a85104acd2ae4`; it has not been built or tested in this session. The latest OpenCode/documentation follow-up commits use `[skip ci]`; no workflow was manually started for them. The PR description records that earlier migration-0012 commits automatically triggered pull-request workflows; their final results have not been independently revalidated in this review. Current verification is therefore source-level inspection only.
 
 ## Security and release gates
 
-1. **TLA+ trust:** Do not execute or enable the currently investigated TLA+ artifacts as a production trust root until the source, immutable release, artifact digest/signature and maintainer key binding are independently authenticated. The current evidence and blockers are documented in PR #124.
+1. **PostgreSQL transition authorization:** Migration `0012_zero_trust_transition_authorization.sql` and its static/negative integration tests are present on this branch. They are not accepted as operationally verified until the exact branch head passes the PostgreSQL 16.16 integration and migration-runner tests. No migration has been applied to production, and this closeout does not authorize applying one.
+2. **TLA+ trust:** Do not execute or enable the currently investigated TLA+ artifacts as a production trust root until the source, immutable release, artifact digest/signature and maintainer key binding are independently authenticated. The current evidence and blockers are documented in PR #124.
 2. **Model/provider activation:** Keep providers disabled until a fresh live test, verified terms, free-tier status and all shared/provider-specific cost gates are independently confirmed. No paid fallback.
 3. **Physical iPhone:** Run the app on the actual target device; verify installation, permissions, memory behavior, audio/video paths and real inference using authenticated model artifacts.
 4. **Memory recovery:** Rehearse restore on an isolated database copy, validate row counts/integrity and document rollback before any production restore procedure.
@@ -55,16 +56,16 @@ These are historical CI results for that earlier revision, not proof of producti
 
 ## OpenCode v2 bridge
 
-The current branch contains an authenticated OpenCode server adapter for ZERO BRAIN. It allows only the static allowlist of current OpenCode Console free chat models and requires the server's model metadata to declare zero input/output/cache prices before generation. OpenCode v2's stateless text response contains no per-request cost field, so ZERO relies on the preflight price metadata and does not claim per-request cost reporting. No alternate provider is used on failure.
+The current branch contains an authenticated OpenCode server adapter for ZERO BRAIN. It discovers the live OpenCode chat catalog and admits a model only when the provider is `opencode`, the model is enabled and active, and every reported input/output/cache price tier is exactly zero. The known model IDs are preference-ranked, not a closed allowlist; newly published models can qualify only through the same live metadata gate. OpenCode v2's stateless text response contains no per-request cost field, so ZERO relies on preflight price metadata and does not claim independent per-request cost reporting. No alternate provider is used on failure.
 
 Runtime activation is still environment-dependent: a reachable HTTPS OpenCode v2 server, HTTP Basic Auth password, and a connected OpenCode free-model account are required. The branch does not include credentials and this integration has not been exercised against a live OpenCode server.
 
 
 ## OpenCode v2 runtime
 
-The production Docker image now installs the pinned OpenCode v2 CLI (2.4.2). When enabled with a long server password, ZERO starts the OpenCode HTTP server on loopback and proxies only models from the verified OpenCode Free allowlist through the authenticated ZERO API. The server is not exposed as a public port. External HTTPS OpenCode servers remain supported.
+The production Docker image now installs the pinned OpenCode v2 CLI (2.4.2). When enabled with a long server password, ZERO starts the OpenCode HTTP server on loopback and proxies only models admitted by the live, exact-zero pricing gate through the authenticated ZERO API. The server is not exposed as a public port. External HTTPS OpenCode servers remain supported.
 
 Persistence of OpenCode's own auth/session data depends on the hosting filesystem. Platforms with ephemeral storage may require re-authentication after a restart; this has not been validated on the current hosting service. The runtime server has not yet been deployed or exercised in this session.
 
 
-The OpenCode adapter's allowlist includes the currently published free chat models (MiMo, DeepSeek V4.1 Flash, Nemotron 3.5, Big Pickle, Tidepool, Seaglass, Iceman, Beam, Flint 40B and Hy4 Flash). Each option is surfaced only when OpenCode reports every input/output/cache price tier as exactly zero. Unknown models are rejected before generation.
+The preference order currently includes known free chat models such as MiMo, DeepSeek V4.1 Flash, Nemotron 3.5, Big Pickle, Tidepool, Seaglass, Iceman, Beam, Flint 40B and Hy4 Flash. This list does not restrict discovery: any live catalog model can be surfaced if and only if it passes the same provider, enabled/active and exact-zero input/output/cache pricing checks. A model that fails any check is rejected before generation.
