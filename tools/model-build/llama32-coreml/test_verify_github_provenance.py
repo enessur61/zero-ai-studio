@@ -40,9 +40,12 @@ class FakeRunner:
         self.on_call = on_call
         self.calls = []
         self.processes = []
+        self.cwd_exists_at_call = []
 
     def __call__(self, args, **kwargs):
         self.calls.append((args, kwargs))
+        if "cwd" in kwargs:
+            self.cwd_exists_at_call.append(Path(kwargs["cwd"]).is_dir())
         if self.on_call:
             self.on_call(args, kwargs)
         process = FakeCompleted(self.returncode)
@@ -59,14 +62,14 @@ class GitHubBundleVerificationTests(unittest.TestCase):
 
     def setUp(self):
         self.runner = FakeRunner(0)
-        self.patch_runner = patch("verify_github_provenance.subprocess.Popen", self.runner)
+        self.patch_runner = patch("verify_github_provenance._TRUSTED_POPEN", self.runner)
         self.patch_runner.start()
         self.addCleanup(self.patch_runner.stop)
 
     def verify(self, bundle, expected, runner=None, **kwargs):
         if runner is None:
             return _verify_github_build_bundle(bundle, expected, **kwargs)
-        with patch("verify_github_provenance.subprocess.Popen", runner):
+        with patch("verify_github_provenance._TRUSTED_POPEN", runner):
             return _verify_github_build_bundle(bundle, expected, **kwargs)
 
     def expected(self, **changes):
@@ -154,11 +157,11 @@ class GitHubBundleVerificationTests(unittest.TestCase):
         self.assertEqual(kwargs["stdin"], subprocess.DEVNULL)
         self.assertEqual(kwargs["stdout"], subprocess.DEVNULL)
         self.assertEqual(kwargs["stderr"], subprocess.DEVNULL)
-        self.assertTrue(Path(kwargs["cwd"]).is_dir())
+        self.assertEqual(self.runner.cwd_exists_at_call, [True])
 
     def test_runtime_interpreter_and_subprocess_module_mutations_do_not_change_captured_boundary(self):
         replacement = FakeRunner(0)
-        with patch("verify_github_provenance.subprocess.Popen", replacement), \
+        with patch("verify_github_provenance._TRUSTED_POPEN", replacement), \
              patch("verify_github_provenance.sys.executable", "/tmp/attacker-python"), \
              patch("verify_github_provenance.subprocess.Popen", side_effect=AssertionError("module Popen used")), \
              patch.dict(os.environ, {
