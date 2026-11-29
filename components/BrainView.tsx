@@ -366,8 +366,21 @@ export function BrainView({
       } else {
         setInput('');
         setWebgpuAssistantDraft('');
+        // ZERO AUTO refreshes the free OpenCode readiness check on send.
+        // When a verified free OpenCode model is ready, use it automatically;
+        // users never need to select or activate an OpenCode model per message.
+        let routeToOpenCode = selectedModel.startsWith('opencode-');
+        if (selectedModel === 'auto' && !useWebSearch) {
+          try {
+            const latestStatus = await apiRequest<NonNullable<typeof openCodeStatus>>('/api/opencode/status');
+            setOpenCodeStatus(latestStatus);
+            routeToOpenCode = latestStatus.modelReady;
+          } catch {
+            // Keep the existing ZERO AUTO route if OpenCode status is unavailable.
+          }
+        }
         const response = await fetch(
-          selectedModel.startsWith('opencode-') ? '/api/brain/opencode' : '/api/brain/chat',
+          routeToOpenCode ? '/api/brain/opencode' : '/api/brain/chat',
           {
           method: 'POST',
           credentials: 'same-origin',
@@ -600,7 +613,7 @@ export function BrainView({
                 }
                 className="min-h-[40px] w-full min-w-0 max-w-full bg-[#090B10] border border-white/[0.1] rounded-lg px-3 text-xs text-slate-200 focus:outline-none focus:border-[#2563EB] sm:w-auto sm:max-w-full sm:flex-1"
               >
-                <option value="auto">ZERO AUTO · beste geprüfte kostenlose Engine</option>
+                <option value="auto">ZERO AUTO · OpenCode Free automatisch zuerst</option>
                 <option value="gemini-3.8-flash">Gemini 3.8 Flash (Free-Tier, API-Key erforderlich)</option>
                 <option value="gemini-3.1-flash-lite">Gemini 3.1 Flash Lite (Schnell · 0 €)</option>
                 <option value="gemini-3.6-flash">Gemini 3.6 Flash (Free-Tier)</option>
