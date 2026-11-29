@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { getProceduralPalette, getProceduralParticle } from '../lib/proceduralMotion.ts';
+import { drawProceduralScene, getProceduralPalette, getProceduralParticle } from '../lib/proceduralMotion.ts';
 
 assert.equal(getProceduralPalette(0).a, '#07111F');
 assert.equal(getProceduralPalette(4).a, getProceduralPalette(0).a);
@@ -13,5 +13,44 @@ assert.ok(particle.y >= 0 && particle.y <= 1280);
 assert.ok(particle.radius > 0);
 assert.ok(particle.alpha > 0 && particle.alpha < 1);
 assert.ok(Number.isFinite(getProceduralParticle(1, Number.NaN, 720, 1280).x));
+
+const alphaStack: number[] = [];
+const gradient = { addColorStop() {} };
+const mockContext = {
+  globalAlpha: 0.5,
+  fillStyle: '',
+  strokeStyle: '',
+  lineWidth: 1,
+  textAlign: 'left',
+  font: '',
+  save() { alphaStack.push(this.globalAlpha); },
+  restore() { this.globalAlpha = alphaStack.pop() ?? 1; },
+  createLinearGradient() { return gradient; },
+  createRadialGradient() { return gradient; },
+  fillRect() {},
+  beginPath() {},
+  moveTo() {},
+  lineTo() {},
+  stroke() {},
+  ellipse() {},
+  arc() {},
+  fill() {},
+  translate() {},
+  rotate() {},
+  measureText(text: string) { return { width: text.length * 10 }; },
+  fillText() {},
+} as unknown as CanvasRenderingContext2D;
+drawProceduralScene({
+  ctx: mockContext,
+  width: 720,
+  height: 1280,
+  progress: 0.4,
+  title: 'Eine sichere Testszene',
+  location: 'Berlin',
+  timeOfDay: 'Nacht',
+  sceneIndex: 2,
+});
+assert.equal(mockContext.globalAlpha, 0.5, 'motion renderer must preserve compositor crossfade alpha');
+assert.equal(alphaStack.length, 0, 'motion renderer must balance canvas save/restore');
 
 console.log('ZERO procedural motion helpers: OK');
