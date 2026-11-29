@@ -31,6 +31,7 @@ export async function startOpenCodeServer(
     env: {
       ...env,
       OPENCODE_PASSWORD: password,
+      OPENCODE_DISABLE_FREE_MODELS: 'false',
       XDG_DATA_HOME: dataHome,
       XDG_CONFIG_HOME: `${dataHome}/config`,
     },

@@ -97,7 +97,8 @@ export function BrainView({
     setOpenCodeAuthMessage('');
     try {
       const options = await apiRequest<{ integrations: Array<{ id: string; name: string; methods: Array<{ id: string; label: string; type: string }> }> }>('/api/opencode/auth-options');
-      const integration = options.integrations.find((item) => item.methods.some((method) => method.type === 'oauth'));
+      const integration = options.integrations.find((item) => item.id === 'opencode' && item.methods.some((method) => method.type === 'oauth'))
+        ?? options.integrations.find((item) => item.methods.some((method) => method.type === 'oauth'));
       const method = integration?.methods.find((item) => item.type === 'oauth');
       if (!integration || !method) throw new Error('Der OpenCode-Server bietet derzeit keine OAuth-Anmeldung an.');
       const result = await apiRequest<{ attempt: { attemptID: string; url: string; instructions: string; mode: 'auto' | 'code'; paste?: true } }>('/api/opencode/connect', {
