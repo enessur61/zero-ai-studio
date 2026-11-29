@@ -101,7 +101,7 @@ export function HomeView({
               BEYOND LIMITS. Dein KI-Produktionsstudio.
             </h1>
             <p className="mt-4 text-sm sm:text-base text-slate-300 leading-relaxed max-w-2xl">
-              ZERO AI STUDIO kombiniert Gemini-Free-Tier-Modelle (eigener API-Key und Kontingent erforderlich) mit lokalen Audio-, Bildbearbeitungs-, Musik- und Video-Pipelines. Nicht verifizierte Cloud-Generierung bleibt deaktiviert. Keine kostenpflichtigen Fallbacks, harte 60-Sekunden-Videogrenze.
+              ZERO AI STUDIO kombiniert Gemini-Free-Tier-Modelle (eigener API-Key und Kontingent erforderlich) mit lokalen Audio-, Bildbearbeitungs-, Musik- und Video-Pipelines. Nicht verifizierte Cloud-Generierung bleibt deaktiviert. Keine kostenpflichtigen Fallbacks, bis zu 20 Minuten szenenbasierter Videoexport.
             </p>
           </div>
 
@@ -133,7 +133,7 @@ export function HomeView({
           <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/35 to-transparent" />
           <div className="absolute bottom-0 left-0 right-0 p-5">
             <p className="text-xs text-slate-300">
-              Aktives Beispielprojekt · {activeProject?.targetDurationSec ?? 58}s Laufzeit
+              Aktives Beispielprojekt · {activeProject?.targetDurationSec ?? 80}s Laufzeit
             </p>
             <p className="mt-1 text-base font-semibold text-white">
               {activeProject ? activeProject.title : 'Schatten über Mitte'}
