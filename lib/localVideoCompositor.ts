@@ -88,6 +88,7 @@ function drawCoverFrame(
       title,
       location: sceneLocation,
       timeOfDay: sceneTimeOfDay,
+      sceneContext: subtitle,
       sceneIndex,
     });
   } else {
