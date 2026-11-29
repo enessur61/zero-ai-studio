@@ -510,6 +510,10 @@ try {
       /KMS transition requires signer ownership or independent KMS reconciliation/,
     );
     await expectDatabaseReject(
+      () => client.query('DELETE FROM zero_trust.kms_operations WHERE operation_id = $1', [kmsOperationId]),
+      /trust state rows cannot be deleted directly/,
+    );
+    await expectDatabaseReject(
       () => client.query(
         "SELECT zero_trust.mark_kms_submitted($1, 'ci-kms-operation-ref')",
         [kmsOperationId],
@@ -610,6 +614,10 @@ try {
         [voteA, Buffer.alloc(32, 0x99)],
       ),
       /witness vote verification requires its independent mapped verifier/,
+    );
+    await expectDatabaseReject(
+      () => client.query('DELETE FROM zero_trust.witness_votes WHERE vote_id = $1', [voteA]),
+      /trust state rows cannot be deleted directly/,
     );
     await client.query(
       `UPDATE zero_trust.service_principals SET role_code = 'RESULT_VERIFIER', workload_identity = 'ci:independent-verifier'
