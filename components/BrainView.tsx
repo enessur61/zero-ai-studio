@@ -51,27 +51,7 @@ export function BrainView({
   // Assistant state
   const [messages, setMessages] = useState<ChatMessage[]>(initialMessages);
   const [input, setInput] = useState('');
-  const [selectedModel, setSelectedModel] = useState<
-    | 'auto'
-    | 'gemini-3.8-flash'
-    | 'gemini-3.1-flash-lite'
-    | 'gemini-3.6-flash'
-    | 'gemini-3.5-flash-lite'
-    | 'gpt-oss-20b-free'
-    | 'opencode-mimo-v2.6-flash-free'
-    | 'opencode-deepseek-v4.1-flash-free'
-    | 'opencode-nemotron-3.5-lightning-free'
-    | 'opencode-nemotron-3.5-super-vl-free'
-    | 'opencode-big-pickle'
-    | 'opencode-tidepool-alpha-free'
-    | 'opencode-seaglass-alpha-free'
-    | 'opencode-iceman-free'
-    | 'opencode-beam-free'
-    | 'opencode-flint-40b-free'
-    | 'opencode-hy4-flash-free'
-    | 'webgpu-llama-3.2-1b'
-    | NativeIOSTextModelId
-  >('auto');
+  const [selectedModel, setSelectedModel] = useState<string>('auto');
   const [useWebSearch, setUseWebSearch] = useState(false);
   const [selectedProjectId, setSelectedProjectId] = useState('');
   const [chatLoading, setChatLoading] = useState(false);
@@ -136,7 +116,7 @@ export function BrainView({
       if (status === 'complete') {
         const updated = await apiRequest<typeof openCodeStatus>('/api/opencode/status');
         if (updated) setOpenCodeStatus(updated);
-        setOpenCodeAuthMessage('OpenCode-Anmeldung abgeschlossen. ZERO prüft jetzt das kostenlose MiMo-Modell.');
+        setOpenCodeAuthMessage('OpenCode-Anmeldung abgeschlossen. ZERO prüft jetzt alle verfügbaren kostenlosen OpenCode-Modelle.');
         setOpenCodeAuthAttempt(null);
       } else {
         setOpenCodeAuthMessage(result.data?.message || (status === 'expired' ? 'Anmeldelink abgelaufen. Bitte erneut verbinden.' : 'Anmeldung noch nicht abgeschlossen.'));
@@ -163,7 +143,7 @@ export function BrainView({
       if (result.data?.status === 'complete') {
         const updated = await apiRequest<NonNullable<typeof openCodeStatus>>('/api/opencode/status');
         setOpenCodeStatus(updated);
-        setOpenCodeAuthMessage('OpenCode-Anmeldung abgeschlossen. ZERO prüft jetzt das kostenlose MiMo-Modell.');
+        setOpenCodeAuthMessage('OpenCode-Anmeldung abgeschlossen. ZERO prüft jetzt alle verfügbaren kostenlosen OpenCode-Modelle.');
         setOpenCodeAuthAttempt(null);
       } else {
         setOpenCodeAuthMessage(result.data?.message || 'Code übermittelt. Bitte den Anmeldestatus erneut prüfen.');
@@ -597,20 +577,7 @@ export function BrainView({
             <div className="grid w-full min-w-0 grid-cols-1 gap-2 sm:flex sm:w-auto sm:flex-1 sm:flex-wrap sm:items-center">
               <select
                 value={selectedModel}
-                onChange={(e) =>
-                  setSelectedModel(
-                    e.target.value as
-                      | 'auto'
-                      | 'gemini-3.8-flash'
-                      | 'gemini-3.1-flash-lite'
-                      | 'gemini-3.6-flash'
-                      | 'gemini-3.5-flash-lite'
-                      | 'gpt-oss-20b-free'
-                      | 'opencode-mimo-v2.6-flash-free'
-                      | 'webgpu-llama-3.2-1b'
-                      | NativeIOSTextModelId
-                  )
-                }
+                onChange={(e) => setSelectedModel(e.target.value)}
                 className="min-h-[40px] w-full min-w-0 max-w-full bg-[#090B10] border border-white/[0.1] rounded-lg px-3 text-xs text-slate-200 focus:outline-none focus:border-[#2563EB] sm:w-auto sm:max-w-full sm:flex-1"
               >
                 <option value="auto">ZERO AUTO · OpenCode Free automatisch zuerst</option>
@@ -621,39 +588,11 @@ export function BrainView({
                 <option value="gpt-oss-20b-free" disabled>
                   GPT-OSS 20B (Open Cloud · deaktiviert)
                 </option>
-                <option value="opencode-mimo-v2.6-flash-free" disabled={openCodeStatus !== null && !openCodeStatus.availableModels.includes('mimo-v2.6-flash-free')}>
-                  MiMo-V2.6-Flash Free (OpenCode · 0 €)
-                </option>
-                <option value="opencode-deepseek-v4.1-flash-free" disabled={openCodeStatus !== null && !openCodeStatus.availableModels.includes('deepseek-v4.1-flash-free')}>
-                  DeepSeek V4.1 Flash Free (OpenCode · 0 €)
-                </option>
-                <option value="opencode-nemotron-3.5-lightning-free" disabled={openCodeStatus !== null && !openCodeStatus.availableModels.includes('nemotron-3.5-lightning-free')}>
-                  Nemotron 3.5 Lightning Free (OpenCode · 0 €)
-                </option>
-                <option value="opencode-nemotron-3.5-super-vl-free" disabled={openCodeStatus !== null && !openCodeStatus.availableModels.includes('nemotron-3.5-super-vl-free')}>
-                  Nemotron 3.5 Super VL Free (OpenCode · 0 €)
-                </option>
-                <option value="opencode-big-pickle" disabled={openCodeStatus !== null && !openCodeStatus.availableModels.includes('big-pickle')}>
-                  Big Pickle Free (OpenCode · 0 €)
-                </option>
-                <option value="opencode-tidepool-alpha-free" disabled={openCodeStatus !== null && !openCodeStatus.availableModels.includes('tidepool-alpha-free')}>
-                  Tidepool Alpha Free (OpenCode · 0 €)
-                </option>
-                <option value="opencode-seaglass-alpha-free" disabled={openCodeStatus !== null && !openCodeStatus.availableModels.includes('seaglass-alpha-free')}>
-                  Seaglass Alpha Free (OpenCode · 0 €)
-                </option>
-                <option value="opencode-iceman-free" disabled={openCodeStatus !== null && !openCodeStatus.availableModels.includes('iceman-free')}>
-                  Iceman Free (OpenCode · 0 €)
-                </option>
-                <option value="opencode-beam-free" disabled={openCodeStatus !== null && !openCodeStatus.availableModels.includes('beam-free')}>
-                  Beam Free (OpenCode · 0 €)
-                </option>
-                <option value="opencode-flint-40b-free" disabled={openCodeStatus !== null && !openCodeStatus.availableModels.includes('flint-40b-free')}>
-                  Flint 40B Free (OpenCode · 0 €)
-                </option>
-                <option value="opencode-hy4-flash-free" disabled={openCodeStatus !== null && !openCodeStatus.availableModels.includes('hy4-flash-free')}>
-                  Hy4 Flash Free (OpenCode · 0 €)
-                </option>
+                {(openCodeStatus?.availableModels ?? []).map((modelId) => (
+                  <option key={modelId} value={`opencode-${modelId}`}>
+                    {modelId} (OpenCode · verifiziert 0 €)
+                  </option>
+                ))}
                 <option value="llama-3.2-1b-coreml">
                   Llama 3.2 1B (Apple CoreML · iPhone Lokal · 0 €)
                 </option>
