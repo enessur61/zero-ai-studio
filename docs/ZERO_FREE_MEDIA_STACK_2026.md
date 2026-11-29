@@ -34,7 +34,7 @@ Die Produktionspipeline soll in austauschbare Adapter aufgeteilt werden:
 | Musik | ACE-Step 1.5 | Repository MIT; Modellgewichte und deren konkrete Bedingungen separat prüfen; Projekt empfiehlt GPU, listet aber auch CPU-Backend | Kandidat für selbst betriebene Musikproduktion. Kein Nachweis für produktionsfähige CPU-Geschwindigkeit oder mobile Laufzeit. |
 | Schnitt / Encoding | FFmpeg | LGPL 2.1+ im Standard; bestimmte optionale GPL-Komponenten ändern die Lizenzpflichten | Kernwerkzeug für Postproduktion. Vor Aufnahme in Runtime ein bewusstes LGPL-Build ohne GPL-Optionen und ein Lizenzinventar verwenden. |
 | Mathematik-/Erkläranimation | Manim Community Edition | MIT | Guter CPU-fähiger Kandidat für programmierte Erklärfilme; Renderleistung muss gemessen werden. Noch nicht in ZERO installiert. |
-| React Motion Design | Remotion | Free License nur bei Erfüllung der Bedingungen; Automator-/Video-Tool-Angebot ist kostenpflichtig | Nicht als ZERO-Produktionskern einsetzen, solange das Studio als automatisiertes Video-Tool nicht eindeutig unter die kostenlose Lizenz fällt. |
+| React Motion Design | Remotion | Free License für Einzelpersonen und gewinnorientierte Teams/Unternehmen bis einschließlich 3 Personen; laut aktueller FAQ sind kommerzielle Nutzung und automatisierte Renderings ohne Renderlimit erlaubt. Größere gewinnorientierte Organisationen benötigen für Automatisierungen Remotion for Automators (0,01 USD/Render, mindestens 100 USD/Monat). | Als bedingt kostenlos geeignete lokale Render-Engine aufnehmen: ZERO-Betreiber muss die Free-License-Kriterien erfüllen; keine Remotion-Cloud oder kostenpflichtige Automator-Lizenz verwenden. Vor produktivem Einsatz Lizenzstatus des Betreibers bestätigen. |
 | Allgemeine programmierte Motion Graphics | HTML/CSS/SVG/Canvas | Web-Plattform-APIs | Jetzt bevorzugen: ohne Modellgebühr, direkt im Browser/iPhone, keine zusätzliche GPU-Infrastruktur. |
 
 ## Bewusst ausgeschlossen / nicht automatisch aktivieren
@@ -42,7 +42,7 @@ Die Produktionspipeline soll in austauschbare Adapter aufgeteilt werden:
 - **HunyuanVideo 1.5:** Die veröffentlichte Community-Lizenz schließt EU, UK und Südkorea aus. Für ZERO in Deutschland deshalb nicht für die Produktion einplanen.
 - **Wan 2.1 im aktuellen GPU-Worker:** Der bestehende Worker ist technisch real, aber ein optionaler NVIDIA-GPU-Worker. Er erzeugt nur kurze Einzelshots und benötigt eine dedizierte GPU. Nicht starten oder in einen kostenlosen Cloud-Dienst verschieben.
 - **LTX-2.5:** Nicht pauschal „Open Source“ oder „kostenlos kommerziell“ nennen. Die 2.x Community-Lizenz muss für das konkrete Produkt, den Einsatz und die Gewichte geprüft werden.
-- **Remotion Automator:** Keine Integration in den automatisierten Produktpfad, wenn dafür pro Render oder monatliche Nutzungsgebühren anfallen.
+- **Remotion-Lizenz:** Nicht jeder Betreiber ist kostenlos berechtigt. Einzelpersonen und gewinnorientierte Teams/Unternehmen bis 3 Personen können laut aktueller Remotion-FAQ auch Automatisierungen kommerziell ohne Renderlimit betreiben; größere gewinnorientierte Organisationen benötigen die kostenpflichtige Automator-Lizenz. ZERO darf deshalb nur die lokale Engine nutzen, wenn der konkrete Betreiber die Free-License-Kriterien erfüllt. Keine Remotion-Cloud oder bezahlte Automator-Lizenz.
 - **Beliebige Hugging-Face- oder Demo-Endpunkte:** Kein Produktionsfallback ohne prüfbare Lizenz, kostenfreie Nutzung, Privacy-Bedingungen, Quoten und einen echten Adaptertest.
 
 ## Was bereits im Repository vorhanden ist
@@ -82,6 +82,7 @@ Die Produktionspipeline soll in austauschbare Adapter aufgeteilt werden:
 - Manim Community: https://github.com/ManimCommunity/manim
 - FFmpeg Lizenz: https://ffmpeg.org/legal.html
 - Remotion Lizenz und Preise: https://www.remotion.dev/docs/license/pricing
+- Remotion Free-License-FAQ (Einzelpersonen, Teams bis 3 Personen, Automatisierung): https://www.remotion.dev/docs/license/faq
 
 ## Produktionsregel
 
