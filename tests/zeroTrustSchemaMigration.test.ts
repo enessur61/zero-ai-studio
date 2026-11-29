@@ -11,6 +11,8 @@ for (const table of requiredTables) {
   assert.match(sql, new RegExp('CREATE TABLE IF NOT EXISTS zero_trust\\.' + table + '\\b'));
 }
 assert.match(sql, /MATCH FULL ON DELETE RESTRICT/);
+assert.match(sql, /UNIQUE \(job_id, challenge_id, workload_identity\)/);
+assert.match(sql, /FOREIGN KEY \(job_id, challenge_id, workload_identity\)/);
 assert.match(sql, /UNIQUE \(verification_id, job_id, policy_id, policy_epoch, policy_digest\)/);
 assert.match(sql, /octet_length\(nonce_hash\) = 32/);
 assert.match(sql, /octet_length\(policy_digest\) = 32/);
