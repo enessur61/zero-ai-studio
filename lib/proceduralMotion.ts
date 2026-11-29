@@ -96,6 +96,7 @@ export function drawProceduralScene(input: ProceduralSceneInput): void {
   const { ctx, width, height, progress, title, location, timeOfDay, sceneContext, sceneIndex } = input;
   // Preserve the compositor's crossfade alpha and all caller canvas state.
   ctx.save();
+  const baseAlpha = ctx.globalAlpha;
   const context = [title, location, timeOfDay, sceneContext].filter(Boolean).join(' ');
   const theme = resolveProceduralTheme(context);
   const palette = THEME_PALETTES[theme];
@@ -123,7 +124,7 @@ export function drawProceduralScene(input: ProceduralSceneInput): void {
   if (theme === 'space') {
     for (let i = 0; i < 6; i += 1) {
       ctx.strokeStyle = palette.secondary;
-      ctx.globalAlpha = 0.08 + i * 0.018;
+      ctx.globalAlpha = baseAlpha * (0.08 + i * 0.018);
       ctx.lineWidth = Math.max(1, 1.4 * scale);
       ctx.beginPath();
       ctx.ellipse(width * 0.68, height * 0.39, width * (0.15 + i * 0.05), height * (0.06 + i * 0.02), -0.25, 0, Math.PI * 2);
@@ -132,12 +133,12 @@ export function drawProceduralScene(input: ProceduralSceneInput): void {
     const px = width * (0.68 + Math.sin(phase) * 0.025), py = height * 0.38;
     const planet = ctx.createRadialGradient(px - width * 0.07, py - height * 0.08, width * 0.01, px, py, width * 0.17);
     planet.addColorStop(0, '#E0F2FE'); planet.addColorStop(0.35, palette.secondary); planet.addColorStop(1, '#10152C');
-    ctx.globalAlpha = 0.94; ctx.fillStyle = planet; ctx.beginPath(); ctx.arc(px, py, width * 0.15, 0, Math.PI * 2); ctx.fill();
+    ctx.globalAlpha = baseAlpha * 0.94; ctx.fillStyle = planet; ctx.beginPath(); ctx.arc(px, py, width * 0.15, 0, Math.PI * 2); ctx.fill();
   } else if (theme === 'nature') {
     const sun = ctx.createRadialGradient(width * 0.73, height * 0.34, 0, width * 0.73, height * 0.34, width * 0.29);
     sun.addColorStop(0, palette.accent + 'DD'); sun.addColorStop(0.2, palette.accent + '60'); sun.addColorStop(1, palette.accent + '00');
     ctx.fillStyle = sun; ctx.fillRect(0, 0, width, height * 0.78);
-    ctx.globalAlpha = 0.96; ctx.fillStyle = '#122E32'; ctx.beginPath();
+    ctx.globalAlpha = baseAlpha * 0.96; ctx.fillStyle = '#122E32'; ctx.beginPath();
     ctx.moveTo(0, height * 0.71); ctx.lineTo(width * 0.22, height * 0.4); ctx.lineTo(width * 0.43, height * 0.7);
     ctx.lineTo(width * 0.65, height * 0.43); ctx.lineTo(width * 0.91, height * 0.73); ctx.lineTo(width, height * 0.61);
     ctx.lineTo(width, height); ctx.lineTo(0, height); ctx.closePath(); ctx.fill();
@@ -153,7 +154,7 @@ export function drawProceduralScene(input: ProceduralSceneInput): void {
       ctx.strokeStyle = palette.secondary + '66'; ctx.lineWidth = Math.max(1, scale); ctx.strokeRect(x, top, buildingW, buildingH);
       for (let row = 0; row < 7; row += 1) for (let col = 0; col < 3; col += 1) {
         if ((i * 13 + row * 7 + col * 3 + seed) % 5 !== 0) {
-          ctx.globalAlpha = 0.25 + 0.25 * Math.sin(phase + row + col);
+          ctx.globalAlpha = baseAlpha * (0.25 + 0.25 * Math.sin(phase + row + col));
           ctx.fillStyle = col % 2 ? palette.accent : palette.secondary;
           ctx.fillRect(x + buildingW * (0.16 + col * 0.27), top + height * (0.025 + row * 0.045), buildingW * 0.09, height * 0.018);
         }
@@ -164,14 +165,14 @@ export function drawProceduralScene(input: ProceduralSceneInput): void {
     for (let i = 0; i < 7; i += 1) {
       const y = height * (0.2 + i * 0.105); ctx.beginPath(); ctx.moveTo(width * 0.08, y); ctx.lineTo(width * 0.94, y); ctx.stroke();
     }
-    ctx.globalAlpha = 0.6;
+    ctx.globalAlpha = baseAlpha * 0.6;
     const points: Array<[number, number]> = [];
     for (let i = 0; i < 18; i += 1) {
       const x = width * (0.09 + i * 0.048), barH = height * (0.08 + ((i * 29 + seed * 3) % 30) / 100), y = height * 0.72 - barH;
       ctx.fillStyle = i % 4 === 0 ? palette.accent : palette.secondary; ctx.fillRect(x, y, width * 0.022, barH);
       points.push([x + width * 0.011, y - height * 0.025]);
     }
-    ctx.globalAlpha = 0.95; ctx.strokeStyle = palette.accent; ctx.lineWidth = 4 * scale; ctx.beginPath();
+    ctx.globalAlpha = baseAlpha * 0.95; ctx.strokeStyle = palette.accent; ctx.lineWidth = 4 * scale; ctx.beginPath();
     points.forEach(([x, y], i) => { if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y); }); ctx.stroke();
   } else if (theme === 'technology' || theme === 'science') {
     const cx = width * 0.69, cy = height * 0.4;
@@ -180,7 +181,7 @@ export function drawProceduralScene(input: ProceduralSceneInput): void {
       const y = height * (0.16 + i * 0.07); ctx.beginPath(); ctx.moveTo(width * 0.06, y); ctx.lineTo(width * 0.94, y); ctx.stroke();
     }
     for (let i = 0; i < 3; i += 1) {
-      ctx.strokeStyle = i % 2 ? palette.secondary : palette.accent; ctx.globalAlpha = 0.58;
+      ctx.strokeStyle = i % 2 ? palette.secondary : palette.accent; ctx.globalAlpha = baseAlpha * 0.58;
       ctx.beginPath();
       ctx.ellipse(cx, cy, width * (theme === 'science' ? 0.2 : 0.16), height * (0.07 + i * 0.025), i * Math.PI / 3 + phase * 0.025, 0, Math.PI * 2);
       ctx.stroke();
@@ -190,7 +191,7 @@ export function drawProceduralScene(input: ProceduralSceneInput): void {
   } else if (theme === 'mystery') {
     const cx = width * (0.72 - p * 0.08), cy = height * 0.42;
     for (let i = 0; i < 7; i += 1) {
-      ctx.strokeStyle = palette.accent; ctx.globalAlpha = 0.08 + i * 0.018; ctx.lineWidth = 2 * scale;
+      ctx.strokeStyle = palette.accent; ctx.globalAlpha = baseAlpha * (0.08 + i * 0.018); ctx.lineWidth = 2 * scale;
       ctx.beginPath(); ctx.arc(cx, cy, width * (0.06 + i * 0.055 + Math.sin(phase) * 0.004), 0, Math.PI * 2); ctx.stroke();
     }
     const ray = ctx.createLinearGradient(cx, cy, width * 0.12, height);
@@ -199,7 +200,7 @@ export function drawProceduralScene(input: ProceduralSceneInput): void {
   } else {
     ctx.strokeStyle = palette.accent;
     for (let i = 0; i < 6; i += 1) {
-      ctx.globalAlpha = 0.08 + i * 0.018; ctx.lineWidth = 2 * scale;
+      ctx.globalAlpha = baseAlpha * (0.08 + i * 0.018); ctx.lineWidth = 2 * scale;
       ctx.beginPath(); ctx.arc(width * 0.73, height * 0.39, width * (0.1 + i * 0.07 + p * 0.012), 0, Math.PI * 2); ctx.stroke();
     }
   }
@@ -209,11 +210,11 @@ export function drawProceduralScene(input: ProceduralSceneInput): void {
     const orbit = 0.08 + ((i * 37) % 100) / 180;
     const x = width * (0.5 + Math.cos(angle) * orbit);
     const y = height * (0.42 + Math.sin(angle * 1.31) * orbit * 0.72);
-    ctx.globalAlpha = 0.16 + ((i * 13) % 30) / 100;
+    ctx.globalAlpha = baseAlpha * (0.16 + ((i * 13) % 30) / 100);
     ctx.fillStyle = i % 3 ? palette.accent : palette.secondary;
     ctx.beginPath(); ctx.arc(x, y, Math.max(1.5, width * (0.0007 + (i % 4) * 0.00025)), 0, Math.PI * 2); ctx.fill();
   }
-  ctx.globalAlpha = 1;
+  ctx.globalAlpha = baseAlpha;
 
   const shade = ctx.createLinearGradient(0, height * 0.38, 0, height);
   shade.addColorStop(0, 'rgba(2,5,12,0.02)'); shade.addColorStop(1, 'rgba(2,5,12,0.91)');
