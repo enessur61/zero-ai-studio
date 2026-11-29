@@ -148,6 +148,7 @@ CREATE TABLE IF NOT EXISTS zero_trust.verification_jobs (
   completed_at TIMESTAMPTZ,
   UNIQUE (verification_id, job_id, policy_id, policy_epoch, policy_digest),
   UNIQUE (job_id, verification_id, policy_id, policy_epoch, policy_digest),
+  UNIQUE (job_id, challenge_id, workload_identity),
   FOREIGN KEY (challenge_id, workload_identity)
     REFERENCES zero_trust.challenges(challenge_id, workload_identity) ON DELETE RESTRICT,
   FOREIGN KEY (policy_id, policy_epoch, policy_digest)
@@ -176,6 +177,9 @@ CREATE TABLE IF NOT EXISTS zero_trust.replay_claims (
   UNIQUE (claim_id, challenge_id),
   FOREIGN KEY (challenge_id, workload_identity)
     REFERENCES zero_trust.challenges(challenge_id, workload_identity) ON DELETE RESTRICT,
+  FOREIGN KEY (job_id, challenge_id, workload_identity)
+    REFERENCES zero_trust.verification_jobs(job_id, challenge_id, workload_identity)
+    ON DELETE RESTRICT,
   FOREIGN KEY (verification_id, job_id, policy_id, policy_epoch, policy_digest)
     REFERENCES zero_trust.verification_jobs(verification_id, job_id, policy_id, policy_epoch, policy_digest)
     MATCH FULL ON DELETE RESTRICT,
