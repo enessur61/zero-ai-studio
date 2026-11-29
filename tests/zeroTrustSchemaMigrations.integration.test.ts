@@ -74,6 +74,15 @@ try {
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
+    const expectDatabaseReject = async (action: () => Promise<unknown>, expected: RegExp): Promise<void> => {
+      await client.query('SAVEPOINT zero_expected_rejection');
+      try {
+        await assert.rejects(action, expected);
+      } finally {
+        await client.query('ROLLBACK TO SAVEPOINT zero_expected_rejection');
+        await client.query('RELEASE SAVEPOINT zero_expected_rejection');
+      }
+    };
     const session = await client.query<{ role_name: string }>('SELECT session_user::text AS role_name');
     const databaseRole = session.rows[0]?.role_name;
     assert.ok(databaseRole);
@@ -144,7 +153,7 @@ try {
     assert.equal(replayedIssue.rows[0]?.replayed, true);
     assert.deepEqual(replayedIssue.rows[0]?.response_ciphertext, responseCiphertext);
 
-    await assert.rejects(
+    await expectDatabaseReject(
       () => client.query(
         `SELECT * FROM zero_trust.issue_challenge(
           $1, $2, $3, 1, $4, $5, $6, $7, $8, 'ci-kms-key', 'v1', $9, $10
