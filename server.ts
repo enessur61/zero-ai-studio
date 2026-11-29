@@ -1140,6 +1140,7 @@ app.get('/api/opencode/status', asyncRoute(async (_req, res) => {
 }));
 
 app.post('/api/brain/opencode', asyncRoute(async (req, res) => {
+  const requestStartedAt = Date.now();
   const database = await loadDb();
   const message = String(req.body?.message ?? '').trim();
   const projectId = req.body?.projectId ? String(req.body.projectId) : undefined;
@@ -1154,18 +1155,18 @@ app.post('/api/brain/opencode', asyncRoute(async (req, res) => {
     const recentHistory = database.chatHistory.slice(-8)
       .filter((item) => item.role === 'user' || item.role === 'assistant')
       .map((item) => `${item.role === 'user' ? 'Nutzer' : 'ZERO BRAIN'}: ${item.content}`)
-      .join('\\n\\n');
+      .join('\n\n');
     const memories = database.memories.slice(0, 4)
       .map((item) => `- ${item.title}: ${item.content}`)
-      .join('\\n');
+      .join('\n');
     const systemInstruction = [
       'Du bist ZERO BRAIN, der zentrale KI-Assistent von ZERO AI STUDIO.',
       'Antworte auf Deutsch, präzise und technisch ehrlich. Laufende Kosten müssen 0 Euro bleiben.',
       'ZERO produziert Videos mit frei wählbarer Laufzeit bis maximal 1.200 Sekunden (20 Minuten).',
       `Aktives Projekt: ${activeProject ? `${activeProject.title} (${activeProject.scenes.length} Szenen, ${activeProject.targetDurationSec}s)` : 'Keines'}.`,
-      `Langzeitgedächtnis:\\n${memories || 'Keine zusätzlichen Erinnerungen.'}`,
-    ].join('\\n');
-    const prompt = [systemInstruction, recentHistory, `Nutzer: ${message}`].filter(Boolean).join('\\n\\n');
+      `Langzeitgedächtnis:\n${memories || 'Keine zusätzlichen Erinnerungen.'}`,
+    ].join('\n');
+    const prompt = [systemInstruction, recentHistory, `Nutzer: ${message}`].filter(Boolean).join('\n\n');
     const generated = await generateOpenCodeText(prompt);
     const now = new Date().toISOString();
     database.chatHistory.push(
@@ -1187,7 +1188,7 @@ app.post('/api/brain/opencode', asyncRoute(async (req, res) => {
       modelUsed: 'MiMo-V2.6-Flash Free (OpenCode)',
       routingSteps: ['ZERO BRAIN -> OpenCode -> MiMo-V2.6-Flash Free', 'Modellpreise und Antwortkosten mit 0 USD bestätigt'],
       sources: [],
-      performance: { totalMs: 0, contextMode: projectId ? 'full' : 'fast' },
+      performance: { totalMs: Date.now() - requestStartedAt, contextMode: projectId ? 'full' : 'fast' },
       messages: database.chatHistory,
     };
     if (req.headers.accept?.includes('text/event-stream')) {
@@ -1195,9 +1196,9 @@ app.post('/api/brain/opencode', asyncRoute(async (req, res) => {
       res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
       res.setHeader('Cache-Control', 'no-cache, no-transform');
       res.setHeader('Connection', 'keep-alive');
-      res.write('data: ' + JSON.stringify({ type: 'start', modelUsed: result.modelUsed }) + '\\n\\n');
-      res.write('data: ' + JSON.stringify({ type: 'delta', text: generated.text }) + '\\n\\n');
-      res.write('data: ' + JSON.stringify({ type: 'done', ...result }) + '\\n\\n');
+      res.write('data: ' + JSON.stringify({ type: 'start', modelUsed: result.modelUsed }) + '\n\n');
+      res.write('data: ' + JSON.stringify({ type: 'delta', text: generated.text }) + '\n\n');
+      res.write('data: ' + JSON.stringify({ type: 'done', ...result }) + '\n\n');
       return res.end();
     }
     return res.json(result);
