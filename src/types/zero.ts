@@ -283,6 +283,7 @@ export interface DevelopmentPhase {
 
 export type NavigationTab =
   | 'home'
+  | 'create'
   | 'brain'
   | 'models'
   | 'image'

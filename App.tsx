@@ -13,6 +13,7 @@ import {
   Mic,
   Music,
   Settings,
+  Sparkles,
   Workflow,
   X,
 } from 'lucide-react';
@@ -35,6 +36,7 @@ import type {
   SystemBackupMeta,
 } from './types/zero.ts';
 const HomeView = lazy(() => import('./components/HomeView.tsx').then((module) => ({ default: module.HomeView })));
+const CreateView = lazy(() => import('./components/CreateView.tsx').then((module) => ({ default: module.CreateView })));
 const BrainView = lazy(() => import('./components/BrainView.tsx').then((module) => ({ default: module.BrainView })));
 const ModelHubView = lazy(() => import('./components/ModelHubView.tsx').then((module) => ({ default: module.ModelHubView })));
 const ImageStudioView = lazy(() => import('./components/ImageStudioView.tsx').then((module) => ({ default: module.ImageStudioView })));
@@ -82,18 +84,12 @@ interface NavItem {
 }
 
 const NAV_ITEMS: NavItem[] = [
-  { id: 'home', label: 'Home', icon: Home },
-  { id: 'brain', label: 'ZERO BRAIN', icon: Brain },
+  { id: 'home', label: 'ÜBERSICHT', icon: Home },
+  { id: 'create', label: 'ERSTELLEN', icon: Sparkles },
+  { id: 'projects', label: 'PROJEKTE', icon: FolderKanban },
   { id: 'models', label: 'MODEL HUB', icon: Cpu },
-  { id: 'image', label: 'IMAGE STUDIO', icon: ImageIcon },
-  { id: 'video', label: 'VIDEO STUDIO', icon: Film },
-  { id: 'audio', label: 'AUDIO STUDIO', icon: Mic },
-  { id: 'music', label: 'MUSIC STUDIO', icon: Music },
-  { id: 'director', label: 'FILM DIRECTOR', icon: Clapperboard },
-  { id: 'projects', label: 'PROJECTS', icon: FolderKanban },
-  { id: 'memory', label: 'MEMORY', icon: Database },
-  { id: 'automation', label: 'AUTOMATION', icon: Workflow },
-  { id: 'settings', label: 'SETTINGS', icon: Settings },
+  { id: 'memory', label: 'BIBLIOTHEK', icon: Database },
+  { id: 'settings', label: 'EINSTELLUNGEN', icon: Settings },
 ];
 
 export default function App() {
@@ -304,7 +300,7 @@ export default function App() {
     setProjects((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
   }, []);
 
-  const activeNav = NAV_ITEMS.find((n) => n.id === activeTab) ?? NAV_ITEMS[0];
+  const activeNavLabel = NAV_ITEMS.find((n) => n.id === activeTab)?.label ?? 'ERSTELLEN';
 
   if (authStatusLoading || loading) {
     return (
@@ -452,7 +448,7 @@ export default function App() {
           <span className="block">ZERO AI STUDIO</span>
           <span className="block text-[9px] tracking-[0.24em] text-rose-400 font-medium">BEYOND LIMITS.</span>
         </button>
-        <span className="text-xs font-medium text-slate-400 truncate">{activeNav.label}</span>
+        <span className="text-xs font-medium text-slate-400 truncate">{activeNavLabel}</span>
         <button
           onClick={() => setMobileSheetOpen(true)}
           className="min-h-[40px] px-2.5 text-xs font-medium text-sky-400 whitespace-nowrap shrink-0"
@@ -505,6 +501,8 @@ export default function App() {
           )}
           <StudioLoadErrorBoundary>
           <Suspense fallback={<div className="flex min-h-[40vh] items-center justify-center gap-3 text-sm text-slate-400"><Loader2 className="h-5 w-5 animate-spin text-rose-400" />Studio wird geladen…</div>}>
+          {activeTab === 'create' && <CreateView onNavigate={navigateTo} />}
+
           {activeTab === 'home' && (
             <HomeView
               models={models}
@@ -626,7 +624,7 @@ export default function App() {
       <nav aria-label="Hauptnavigation" className="lg:hidden fixed bottom-0 left-0 right-0 z-40 min-h-[72px] pb-safe bg-[#090B10]/96 backdrop-blur-xl border-t border-white/[0.10] grid grid-cols-6 items-center px-1">
         {([
           { id: 'home', label: 'Übersicht', icon: LayoutGrid, active: activeTab === 'home' },
-          { id: 'director', label: 'Erstellen', icon: Clapperboard, active: ['brain','automation','director','image','video','audio','music'].includes(activeTab) },
+          { id: 'create', label: 'Erstellen', icon: Sparkles, active: ['create','brain','automation','director','image','video','audio','music'].includes(activeTab) },
           { id: 'projects', label: 'Projekte', icon: Film, active: activeTab === 'projects' },
           { id: 'models', label: 'Modelle', icon: Cpu, active: activeTab === 'models' },
           { id: 'memory', label: 'Bibliothek', icon: FolderKanban, active: activeTab === 'memory' },

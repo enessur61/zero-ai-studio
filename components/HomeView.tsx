@@ -107,7 +107,7 @@ export function HomeView({
 
           <div className="mt-8 flex flex-wrap items-center gap-3">
             <button
-              onClick={() => onNavigate('director')}
+              onClick={() => onNavigate('create')}
               className="min-h-[44px] px-5 py-2.5 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-sm font-medium inline-flex items-center gap-2 transition-colors whitespace-nowrap shrink-0"
             >
               Kurzfilm produzieren
