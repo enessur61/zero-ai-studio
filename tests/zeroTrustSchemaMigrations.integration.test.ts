@@ -483,6 +483,11 @@ try {
       ),
       /requires the exact ACCEPTED evaluation result/,
     );
+    await client.query(
+      `UPDATE zero_trust.service_principals SET role_code = 'EVALUATION_OPERATOR'
+       WHERE database_role = $1::name`,
+      [databaseRole],
+    );
 
     await expectDatabaseReject(
       () => client.query("SELECT zero_trust.resolve_conflict($1, 'RESOLVED')", [openConflictId]),
