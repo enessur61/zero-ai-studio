@@ -274,7 +274,7 @@ BEGIN
   SELECT * INTO v_policy FROM zero_trust.policies
   WHERE policy_id = v_request.policy_id AND policy_epoch = v_request.policy_epoch
     AND policy_digest = v_request.policy_digest FOR SHARE;
-  IF NOT FOUND OR v_policy.root_id <> p_root_id OR v_policy.root_version <> p_root_version THEN
+  IF NOT FOUND OR v_policy.status <> 'ACTIVE' OR v_policy.root_id <> p_root_id OR v_policy.root_version <> p_root_version THEN
     RAISE EXCEPTION 'ZERO signer grant root does not match the evaluated policy root' USING ERRCODE = '23514';
   END IF;
   SELECT * INTO v_root FROM zero_trust.trust_roots
@@ -858,6 +858,10 @@ BEGIN
   UPDATE zero_trust.recovery_approvals SET status = CASE WHEN p_verified THEN 'VERIFIED' ELSE 'REJECTED' END,
     verified_at = clock_timestamp(), verifier_identity = v_identity, attestation_digest = p_attestation_digest
   WHERE approval_id = p_approval_id;
+  IF p_verified AND v_approval.decision = 'APPROVE' THEN
+    UPDATE zero_trust.recovery_cases SET status = 'APPROVED'
+    WHERE recovery_id = v_approval.recovery_id AND status = 'PENDING_APPROVAL';
+  END IF;
   RETURN CASE WHEN p_verified THEN 'VERIFIED' ELSE 'REJECTED' END;
 END
 $function$;
@@ -1536,3 +1540,74 @@ REVOKE ALL ON FUNCTION zero_trust.guard_recovery_approval_insert() FROM PUBLIC;
 REVOKE ALL ON FUNCTION zero_trust.guard_outbox_receipt_insert() FROM PUBLIC;
 REVOKE ALL ON FUNCTION zero_trust.guard_audit_head_transition() FROM PUBLIC;
 REVOKE ALL ON FUNCTION zero_trust.guard_audit_event_insert() FROM PUBLIC;
+
+CREATE OR REPLACE FUNCTION zero_trust.guard_recovery_case_insert()
+RETURNS TRIGGER LANGUAGE plpgsql SECURITY INVOKER
+SET search_path = pg_catalog, zero_trust
+AS $function$
+BEGIN
+  IF zero_trust.current_service_role() IS DISTINCT FROM 'RECOVERY_OPERATOR'
+     OR zero_trust.current_workload_identity() IS DISTINCT FROM NEW.requested_by
+     OR NEW.status <> 'PENDING_APPROVAL' OR NEW.reconciled_at IS NOT NULL
+     OR NEW.reconciled_by IS NOT NULL OR NEW.outcome_digest IS NOT NULL THEN
+    RAISE EXCEPTION 'ZERO recovery case must be opened by its authenticated requester' USING ERRCODE = '42501';
+  END IF;
+  RETURN NEW;
+END
+$function$;
+CREATE TRIGGER zero_trust_recovery_case_ingest
+BEFORE INSERT ON zero_trust.recovery_cases
+FOR EACH ROW EXECUTE FUNCTION zero_trust.guard_recovery_case_insert();
+
+CREATE OR REPLACE FUNCTION zero_trust.guard_kms_reconciliation_insert()
+RETURNS TRIGGER LANGUAGE plpgsql SECURITY INVOKER
+SET search_path = pg_catalog, zero_trust
+AS $function$
+BEGIN
+  IF zero_trust.current_service_role() IS DISTINCT FROM 'KMS_VERIFIER'
+     OR zero_trust.current_workload_identity() IS DISTINCT FROM NEW.verifier_identity THEN
+    RAISE EXCEPTION 'ZERO KMS reconciliation must be recorded by the authenticated KMS verifier' USING ERRCODE = '42501';
+  END IF;
+  RETURN NEW;
+END
+$function$;
+CREATE TRIGGER zero_trust_kms_reconciliation_ingest
+BEFORE INSERT ON zero_trust.kms_reconciliation_records
+FOR EACH ROW EXECUTE FUNCTION zero_trust.guard_kms_reconciliation_insert();
+
+CREATE OR REPLACE FUNCTION zero_trust.guard_receipt_verification_insert()
+RETURNS TRIGGER LANGUAGE plpgsql SECURITY INVOKER
+SET search_path = pg_catalog, zero_trust
+AS $function$
+BEGIN
+  IF zero_trust.current_service_role() IS DISTINCT FROM 'RESULT_VERIFIER'
+     OR zero_trust.current_workload_identity() IS DISTINCT FROM NEW.verifier_identity THEN
+    RAISE EXCEPTION 'ZERO receipt verification must be recorded by the authenticated result verifier' USING ERRCODE = '42501';
+  END IF;
+  RETURN NEW;
+END
+$function$;
+CREATE TRIGGER zero_trust_receipt_verification_ingest
+BEFORE INSERT ON zero_trust.receipt_verification_records
+FOR EACH ROW EXECUTE FUNCTION zero_trust.guard_receipt_verification_insert();
+
+CREATE OR REPLACE FUNCTION zero_trust.guard_outbox_receipt_verification_insert()
+RETURNS TRIGGER LANGUAGE plpgsql SECURITY INVOKER
+SET search_path = pg_catalog, zero_trust
+AS $function$
+BEGIN
+  IF zero_trust.current_service_role() IS DISTINCT FROM 'RESULT_VERIFIER'
+     OR zero_trust.current_workload_identity() IS DISTINCT FROM NEW.verifier_identity THEN
+    RAISE EXCEPTION 'ZERO outbox receipt verification must be recorded by the authenticated verifier' USING ERRCODE = '42501';
+  END IF;
+  RETURN NEW;
+END
+$function$;
+CREATE TRIGGER zero_trust_outbox_receipt_verification_ingest
+BEFORE INSERT ON zero_trust.outbox_receipt_verifications
+FOR EACH ROW EXECUTE FUNCTION zero_trust.guard_outbox_receipt_verification_insert();
+
+REVOKE ALL ON FUNCTION zero_trust.guard_recovery_case_insert() FROM PUBLIC;
+REVOKE ALL ON FUNCTION zero_trust.guard_kms_reconciliation_insert() FROM PUBLIC;
+REVOKE ALL ON FUNCTION zero_trust.guard_receipt_verification_insert() FROM PUBLIC;
+REVOKE ALL ON FUNCTION zero_trust.guard_outbox_receipt_verification_insert() FROM PUBLIC;
