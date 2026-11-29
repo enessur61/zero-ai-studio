@@ -24,7 +24,7 @@ DECLARE
 BEGIN
   v_identity := zero_trust.current_workload_identity();
   v_role := zero_trust.current_service_role();
-  IF v_identity IS NULL OR v_role <> 'EVALUATOR_WORKLOAD' THEN
+  IF p_job_id IS NULL OR v_identity IS NULL OR v_role <> 'EVALUATOR_WORKLOAD' THEN
     RAISE EXCEPTION 'ZERO evaluator workload role required' USING ERRCODE = '42501';
   END IF;
   SELECT j.* INTO v_job
@@ -70,7 +70,7 @@ BEGIN
   IF v_identity IS NULL OR v_role <> 'EVALUATOR_WORKLOAD' THEN
     RAISE EXCEPTION 'ZERO evidence ingest requires evaluator workload role' USING ERRCODE = '42501';
   END IF;
-  IF p_evidence_id IS NULL OR p_evidence_type IS NULL OR length(p_evidence_type) NOT BETWEEN 1 AND 128
+  IF p_job_id IS NULL OR p_evidence_id IS NULL OR p_evidence_type IS NULL OR length(p_evidence_type) NOT BETWEEN 1 AND 128
      OR p_content_digest IS NULL OR octet_length(p_content_digest) <> 32
      OR p_source_identity IS NULL OR length(p_source_identity) NOT BETWEEN 1 AND 512 THEN
     RAISE EXCEPTION 'ZERO evidence request is malformed' USING ERRCODE = '22023';
@@ -138,7 +138,8 @@ BEGIN
   IF v_identity IS NULL OR v_role <> 'RESULT_VERIFIER' THEN
     RAISE EXCEPTION 'ZERO independent result verifier role required' USING ERRCODE = '42501';
   END IF;
-  IF p_content_digest IS NULL OR octet_length(p_content_digest) <> 32
+  IF p_evidence_id IS NULL OR p_verified IS NULL
+     OR p_content_digest IS NULL OR octet_length(p_content_digest) <> 32
      OR p_attestation_digest IS NULL OR octet_length(p_attestation_digest) <> 32 THEN
     RAISE EXCEPTION 'ZERO evidence verification digest is malformed' USING ERRCODE = '22023';
   END IF;
@@ -209,7 +210,8 @@ BEGIN
   IF v_identity IS NULL OR v_role <> 'EVALUATOR_WORKLOAD' THEN
     RAISE EXCEPTION 'ZERO gate ingest requires evaluator workload role' USING ERRCODE = '42501';
   END IF;
-  IF p_gate_id NOT IN ('G1','G2','G3','G4','G5','G6','G7','G8')
+  IF p_job_id IS NULL OR p_gate_id IS NULL OR p_status IS NULL
+     OR p_gate_id NOT IN ('G1','G2','G3','G4','G5','G6','G7','G8')
      OR p_status NOT IN ('PASS', 'FAIL', 'UNKNOWN')
      OR (p_evidence_digest IS NOT NULL AND octet_length(p_evidence_digest) <> 32)
      OR (p_result_digest IS NOT NULL AND octet_length(p_result_digest) <> 32)
@@ -301,7 +303,7 @@ BEGIN
   IF v_identity IS NULL OR v_role <> 'EVALUATOR_WORKLOAD' THEN
     RAISE EXCEPTION 'ZERO conflict ingest requires evaluator workload role' USING ERRCODE = '42501';
   END IF;
-  IF p_conflict_id IS NULL OR p_conflict_type IS NULL OR length(p_conflict_type) NOT BETWEEN 1 AND 128
+  IF p_conflict_id IS NULL OR p_job_id IS NULL OR p_conflict_type IS NULL OR length(p_conflict_type) NOT BETWEEN 1 AND 128
      OR p_details_digest IS NULL OR octet_length(p_details_digest) <> 32
      OR ((p_evidence_id IS NULL) <> (p_evidence_digest IS NULL))
      OR (p_evidence_digest IS NOT NULL AND octet_length(p_evidence_digest) <> 32) THEN
@@ -374,7 +376,7 @@ BEGIN
   IF v_identity IS NULL OR v_role <> 'EVALUATION_OPERATOR' THEN
     RAISE EXCEPTION 'ZERO conflict resolver role required' USING ERRCODE = '42501';
   END IF;
-  IF p_resolution NOT IN ('RESOLVED', 'REJECTED') THEN
+  IF p_conflict_id IS NULL OR p_resolution IS NULL OR p_resolution NOT IN ('RESOLVED', 'REJECTED') THEN
     RAISE EXCEPTION 'ZERO conflict resolution must be RESOLVED or REJECTED' USING ERRCODE = '22023';
   END IF;
   SELECT j.status INTO v_job_status
@@ -439,7 +441,7 @@ BEGIN
   IF v_identity IS NULL OR v_role <> 'EVALUATION_OPERATOR' THEN
     RAISE EXCEPTION 'ZERO evaluation finalizer role required' USING ERRCODE = '42501';
   END IF;
-  IF p_canonical_result IS NULL OR octet_length(p_canonical_result) NOT BETWEEN 1 AND 2097152
+  IF p_job_id IS NULL OR p_canonical_result IS NULL OR octet_length(p_canonical_result) NOT BETWEEN 1 AND 2097152
      OR p_result_digest IS NULL OR octet_length(p_result_digest) <> 32
      OR public.digest(p_canonical_result, 'sha256') <> p_result_digest THEN
     RAISE EXCEPTION 'ZERO evaluation result bytes/digest mismatch' USING ERRCODE = '23514';
