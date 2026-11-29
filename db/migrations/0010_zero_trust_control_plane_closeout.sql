@@ -219,6 +219,175 @@ CREATE TABLE zero_trust.receipt_verification_records (
   checked_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
+
+CREATE OR REPLACE FUNCTION zero_trust.create_signing_request(
+  p_request_id UUID, p_job_id UUID
+) RETURNS UUID LANGUAGE plpgsql SECURITY INVOKER
+SET search_path = pg_catalog, zero_trust
+AS $function$
+DECLARE v_role TEXT; v_identity TEXT; v_result zero_trust.evaluation_results%ROWTYPE;
+BEGIN
+  v_role := zero_trust.current_service_role(); v_identity := zero_trust.current_workload_identity();
+  IF v_role IS DISTINCT FROM 'RECEIPT_SIGNER' OR v_identity IS NULL OR p_request_id IS NULL OR p_job_id IS NULL THEN
+    RAISE EXCEPTION 'ZERO signing request requires receipt signer' USING ERRCODE = '42501';
+  END IF;
+  SELECT * INTO v_result FROM zero_trust.evaluation_results WHERE job_id = p_job_id FOR SHARE;
+  IF NOT FOUND OR v_result.decision <> 'ACCEPTED' THEN
+    RAISE EXCEPTION 'ZERO only an accepted canonical evaluation can be signed' USING ERRCODE = '55000';
+  END IF;
+  INSERT INTO zero_trust.signing_requests(request_id, job_id, verification_id, policy_id,
+    policy_epoch, policy_digest, result_digest, status)
+  VALUES (p_request_id, v_result.job_id, v_result.verification_id, v_result.policy_id,
+    v_result.policy_epoch, v_result.policy_digest, v_result.result_digest, 'PENDING');
+  RETURN p_request_id;
+END
+$function$;
+
+CREATE OR REPLACE FUNCTION zero_trust.issue_signer_grant(
+  p_grant_id UUID, p_request_id UUID, p_root_id UUID, p_root_version BIGINT,
+  p_key_id UUID, p_key_version INTEGER, p_expires_at TIMESTAMPTZ
+) RETURNS UUID LANGUAGE plpgsql SECURITY INVOKER
+SET search_path = pg_catalog, zero_trust
+AS $function$
+DECLARE v_role TEXT; v_identity TEXT; v_request zero_trust.signing_requests%ROWTYPE;
+  v_job zero_trust.verification_jobs%ROWTYPE; v_root zero_trust.trust_roots%ROWTYPE;
+  v_key zero_trust.trusted_keys%ROWTYPE; v_claim zero_trust.replay_claims%ROWTYPE;
+  v_auth_digest BYTEA;
+BEGIN
+  v_role := zero_trust.current_service_role(); v_identity := zero_trust.current_workload_identity();
+  IF v_role IS DISTINCT FROM 'RECEIPT_SIGNER' OR v_identity IS NULL OR p_grant_id IS NULL
+     OR p_request_id IS NULL OR p_root_id IS NULL OR p_root_version IS NULL
+     OR p_key_id IS NULL OR p_key_version IS NULL OR p_expires_at IS NULL
+     OR p_expires_at <= clock_timestamp() OR p_expires_at > clock_timestamp() + interval '10 minutes' THEN
+    RAISE EXCEPTION 'ZERO signer grant request is invalid or unauthorized' USING ERRCODE = '42501';
+  END IF;
+  SELECT * INTO v_request FROM zero_trust.signing_requests WHERE request_id = p_request_id FOR UPDATE;
+  IF NOT FOUND OR v_request.status <> 'PENDING' THEN
+    RAISE EXCEPTION 'ZERO signing request is not pending' USING ERRCODE = '55000';
+  END IF;
+  SELECT * INTO v_job FROM zero_trust.verification_jobs
+  WHERE job_id = v_request.job_id AND verification_id = v_request.verification_id FOR SHARE;
+  IF NOT FOUND OR v_job.status NOT IN ('EVALUATED', 'SIGNING') THEN
+    RAISE EXCEPTION 'ZERO signing request job is not evaluated' USING ERRCODE = '55000';
+  END IF;
+  SELECT * INTO v_root FROM zero_trust.trust_roots
+  WHERE root_id = p_root_id AND root_version = p_root_version FOR SHARE;
+  SELECT * INTO v_key FROM zero_trust.trusted_keys
+  WHERE key_id = p_key_id AND key_version = p_key_version
+    AND root_id = p_root_id AND root_version = p_root_version FOR SHARE;
+  IF NOT FOUND OR v_root.status <> 'ACTIVE' OR v_key.status <> 'ACTIVE'
+     OR v_key.valid_from > clock_timestamp() OR v_key.valid_until <= clock_timestamp() THEN
+    RAISE EXCEPTION 'ZERO signing root/key is not currently trusted' USING ERRCODE = '55000';
+  END IF;
+  SELECT * INTO v_claim FROM zero_trust.replay_claims
+  WHERE challenge_id = v_job.challenge_id AND job_id = v_job.job_id
+    AND workload_identity = v_job.workload_identity AND status = 'CONSUMED' FOR SHARE;
+  IF NOT FOUND OR v_claim.consumed_at IS NULL THEN
+    RAISE EXCEPTION 'ZERO signing requires the consumed replay claim for the exact job' USING ERRCODE = '55000';
+  END IF;
+  v_auth_digest := public.digest(convert_to(
+    p_grant_id::text || '|' || p_request_id::text || '|' || v_request.job_id::text || '|'
+    || encode(v_request.result_digest, 'hex') || '|' || p_root_id::text || '|'
+    || p_root_version::text || '|' || p_key_id::text || '|' || p_key_version::text || '|'
+    || encode(v_request.policy_digest, 'hex') || '|' || encode(v_job.input_digest, 'hex') || '|'
+    || v_job.challenge_id::text || '|' || v_job.workload_identity || '|'
+    || extract(epoch FROM p_expires_at)::text, 'UTF8'), 'sha256');
+  INSERT INTO zero_trust.signer_grants(grant_id, request_id, job_id, result_digest,
+    root_id, root_version, key_id, key_version, policy_digest, input_digest,
+    challenge_id, challenge_workload_identity, authorization_digest, status, issued_at, expires_at)
+  VALUES (p_grant_id, p_request_id, v_request.job_id, v_request.result_digest,
+    p_root_id, p_root_version, p_key_id, p_key_version, v_request.policy_digest, v_job.input_digest,
+    v_job.challenge_id, v_job.workload_identity, v_auth_digest, 'ISSUED', clock_timestamp(), p_expires_at);
+  UPDATE zero_trust.signing_requests SET status = 'AUTHORIZED', authorized_at = clock_timestamp()
+  WHERE request_id = p_request_id;
+  RETURN p_grant_id;
+END
+$function$;
+
+CREATE OR REPLACE FUNCTION zero_trust.prepare_kms_operation(
+  p_operation_id UUID, p_grant_id UUID, p_operation_kind TEXT,
+  p_idempotency_key TEXT, p_request_digest BYTEA
+) RETURNS UUID LANGUAGE plpgsql SECURITY INVOKER
+SET search_path = pg_catalog, zero_trust
+AS $function$
+DECLARE v_role TEXT; v_grant zero_trust.signer_grants%ROWTYPE;
+  v_existing zero_trust.kms_operations%ROWTYPE;
+BEGIN
+  v_role := zero_trust.current_service_role();
+  IF v_role IS DISTINCT FROM 'RECEIPT_SIGNER' OR p_operation_id IS NULL OR p_grant_id IS NULL
+     OR p_operation_kind IS NULL OR p_operation_kind NOT IN ('SIGN_DSSE', 'DECRYPT_NONCE', 'VERIFY_STATUS')
+     OR p_idempotency_key IS NULL OR length(p_idempotency_key) NOT BETWEEN 1 AND 256
+     OR p_request_digest IS NULL OR octet_length(p_request_digest) <> 32 THEN
+    RAISE EXCEPTION 'ZERO KMS operation preparation is invalid or unauthorized' USING ERRCODE = '42501';
+  END IF;
+  SELECT * INTO v_grant FROM zero_trust.signer_grants WHERE grant_id = p_grant_id FOR UPDATE;
+  IF NOT FOUND THEN RAISE EXCEPTION 'ZERO signer grant not found' USING ERRCODE = 'P0002'; END IF;
+  SELECT * INTO v_existing FROM zero_trust.kms_operations
+  WHERE grant_id = p_grant_id AND idempotency_key = p_idempotency_key FOR UPDATE;
+  IF FOUND THEN
+    IF v_existing.request_digest = p_request_digest AND v_existing.operation_kind = p_operation_kind
+    THEN RETURN v_existing.operation_id; END IF;
+    RAISE EXCEPTION 'ZERO KMS idempotency key reused with different request' USING ERRCODE = '23505';
+  END IF;
+  IF v_grant.status <> 'ISSUED' OR v_grant.expires_at <= clock_timestamp() THEN
+    RAISE EXCEPTION 'ZERO signer grant is not claimable' USING ERRCODE = '55000';
+  END IF;
+  INSERT INTO zero_trust.kms_operations(operation_id, grant_id, request_id, job_id,
+    result_digest, root_id, root_version, key_id, key_version, operation_kind,
+    idempotency_key, request_digest, status)
+  VALUES (p_operation_id, v_grant.grant_id, v_grant.request_id, v_grant.job_id,
+    v_grant.result_digest, v_grant.root_id, v_grant.root_version, v_grant.key_id,
+    v_grant.key_version, p_operation_kind, p_idempotency_key, p_request_digest, 'PREPARED');
+  UPDATE zero_trust.signer_grants SET status = 'CLAIMED', claimed_at = clock_timestamp()
+  WHERE grant_id = p_grant_id;
+  UPDATE zero_trust.signing_requests SET status = 'SIGNING'
+  WHERE request_id = v_grant.request_id AND status = 'AUTHORIZED';
+  RETURN p_operation_id;
+END
+$function$;
+
+CREATE OR REPLACE FUNCTION zero_trust.register_kms_receipt(
+  p_receipt_id UUID, p_operation_id UUID, p_claim_id UUID,
+  p_dsse_pae BYTEA, p_signature BYTEA
+) RETURNS UUID LANGUAGE plpgsql SECURITY INVOKER
+SET search_path = pg_catalog, zero_trust
+AS $function$
+DECLARE v_role TEXT; v_operation zero_trust.kms_operations%ROWTYPE;
+  v_grant zero_trust.signer_grants%ROWTYPE; v_request zero_trust.signing_requests%ROWTYPE;
+  v_claim zero_trust.replay_claims%ROWTYPE;
+BEGIN
+  v_role := zero_trust.current_service_role();
+  IF v_role IS DISTINCT FROM 'RECEIPT_SIGNER' OR p_receipt_id IS NULL OR p_operation_id IS NULL
+     OR p_claim_id IS NULL OR p_dsse_pae IS NULL OR octet_length(p_dsse_pae) NOT BETWEEN 1 AND 16777216
+     OR p_signature IS NULL OR octet_length(p_signature) NOT BETWEEN 1 AND 4096 THEN
+    RAISE EXCEPTION 'ZERO KMS receipt ingest is invalid or unauthorized' USING ERRCODE = '42501';
+  END IF;
+  SELECT * INTO v_operation FROM zero_trust.kms_operations WHERE operation_id = p_operation_id FOR SHARE;
+  IF NOT FOUND OR v_operation.status <> 'SUCCEEDED' OR v_operation.operation_kind <> 'SIGN_DSSE' THEN
+    RAISE EXCEPTION 'ZERO receipt requires reconciled successful DSSE signing operation' USING ERRCODE = '55000';
+  END IF;
+  SELECT * INTO v_grant FROM zero_trust.signer_grants WHERE grant_id = v_operation.grant_id FOR SHARE;
+  SELECT * INTO v_request FROM zero_trust.signing_requests WHERE request_id = v_operation.request_id FOR SHARE;
+  SELECT * INTO v_claim FROM zero_trust.replay_claims
+    WHERE claim_id = p_claim_id AND challenge_id = v_grant.challenge_id
+      AND workload_identity = v_grant.challenge_workload_identity
+      AND job_id = v_grant.job_id AND status = 'CONSUMED' FOR SHARE;
+  IF NOT FOUND OR v_claim.consumed_at IS NULL OR v_request.result_digest <> v_operation.result_digest
+     OR v_operation.result_digest_from_kms <> v_request.result_digest THEN
+    RAISE EXCEPTION 'ZERO receipt replay claim/result binding is invalid' USING ERRCODE = '23514';
+  END IF;
+  INSERT INTO zero_trust.receipts(receipt_id, operation_id, grant_id, request_id, job_id,
+    result_digest, root_id, root_version, key_id, key_version, claim_id, challenge_id,
+    dsse_payload_type, dsse_pae, dsse_pae_digest, signature, status)
+  VALUES (p_receipt_id, v_operation.operation_id, v_grant.grant_id, v_request.request_id,
+    v_request.job_id, v_request.result_digest, v_grant.root_id, v_grant.root_version,
+    v_grant.key_id, v_grant.key_version, p_claim_id, v_grant.challenge_id,
+    'application/vnd.zero.tlc-evaluation-result.v1+json', p_dsse_pae,
+    public.digest(p_dsse_pae, 'sha256'), p_signature, 'PENDING_VERIFICATION');
+  RETURN p_receipt_id;
+END
+$function$;
+
 CREATE OR REPLACE FUNCTION zero_trust.guard_kms_operation_transition()
 RETURNS TRIGGER LANGUAGE plpgsql
 SET search_path = pg_catalog, zero_trust
@@ -375,7 +544,7 @@ BEGIN
   INSERT INTO zero_trust.receipt_verification_records(receipt_id, outcome, verifier_identity, attestation_digest)
   VALUES (p_receipt_id, CASE WHEN p_verified THEN 'VERIFIED' ELSE 'REJECTED' END, v_identity, p_attestation_digest);
   UPDATE zero_trust.receipts SET status = CASE WHEN p_verified THEN 'VERIFIED' ELSE 'REJECTED' END,
-    verified_at = clock_timestamp(), verifier_identity = v_identity
+    verified_at = CASE WHEN p_verified THEN clock_timestamp() ELSE NULL END, verifier_identity = v_identity
   WHERE receipt_id = p_receipt_id;
   UPDATE zero_trust.signing_requests SET
     status = CASE WHEN p_verified THEN 'SIGNED' ELSE 'RECOVERY_REQUIRED' END,
@@ -497,6 +666,7 @@ RETURNS TEXT LANGUAGE plpgsql SECURITY INVOKER
 SET search_path = pg_catalog, zero_trust
 AS $function$
 DECLARE v_role TEXT; v_set zero_trust.witness_sets%ROWTYPE; v_approvals INTEGER; v_rejections INTEGER;
+  v_members_digest BYTEA; v_member_count INTEGER;
 BEGIN
   v_role := zero_trust.current_service_role();
   IF v_role IS DISTINCT FROM 'TRUST_POLICY_ADMIN' THEN
@@ -506,13 +676,22 @@ BEGIN
   IF NOT FOUND THEN RAISE EXCEPTION 'ZERO witness set not found' USING ERRCODE = 'P0002'; END IF;
   IF v_set.status = 'ACTIVE' THEN RETURN 'ACTIVE'; END IF;
   IF v_set.status <> 'PENDING' THEN RAISE EXCEPTION 'ZERO witness set is not pending' USING ERRCODE = '55000'; END IF;
+  SELECT count(*) INTO v_member_count FROM zero_trust.witness_members WHERE witness_set_id = p_witness_set_id;
+  SELECT public.digest(convert_to(string_agg(
+    witness_identity || ':' || key_id::text || ':' || key_version::text, E'\\n' ORDER BY witness_identity
+  ), 'UTF8'), 'sha256') INTO v_members_digest
+  FROM zero_trust.witness_members WHERE witness_set_id = p_witness_set_id;
   SELECT count(*) FILTER (WHERE status = 'VERIFIED' AND vote = 'APPROVE'),
          count(*) FILTER (WHERE status = 'VERIFIED' AND vote = 'REJECT')
     INTO v_approvals, v_rejections
   FROM zero_trust.witness_votes WHERE witness_set_id = p_witness_set_id;
-  IF v_rejections > 0 OR v_approvals < v_set.quorum_threshold THEN
+  IF v_member_count < v_set.quorum_threshold OR v_members_digest <> v_set.witness_set_digest
+     OR v_rejections > 0 OR v_approvals < v_set.quorum_threshold THEN
     RAISE EXCEPTION 'ZERO witness quorum is not satisfied' USING ERRCODE = '55000';
   END IF;
+  UPDATE zero_trust.witness_sets SET status = 'RETIRED'
+  WHERE policy_id = v_set.policy_id AND policy_epoch = v_set.policy_epoch
+    AND status = 'ACTIVE' AND witness_set_id <> p_witness_set_id;
   UPDATE zero_trust.witness_sets SET status = 'ACTIVE', activated_at = clock_timestamp()
   WHERE witness_set_id = p_witness_set_id;
   RETURN 'ACTIVE';
@@ -922,8 +1101,10 @@ BEGIN
           THEN '''RECEIPT_SIGNER'',''KMS_VERIFIER'',''RESULT_VERIFIER'',''SECURITY_AUDITOR'''
         WHEN t.tablename IN ('recovery_cases','recovery_approvals','global_fork_fence','fork_fence_events')
           THEN '''RECOVERY_OPERATOR'',''RESULT_VERIFIER'',''TRUST_POLICY_ADMIN'',''SECURITY_AUDITOR'''
-        WHEN t.tablename IN ('audit_events','audit_head','kms_reconciliation_records','outbox_receipt_verifications')
+        WHEN t.tablename IN ('audit_events','audit_head','kms_reconciliation_records')
           THEN '''SECURITY_AUDITOR'',''RECOVERY_OPERATOR'',''TRUST_POLICY_ADMIN'',''KMS_VERIFIER'',''OUTBOX_RECEIVER'''
+        WHEN t.tablename = 'outbox_receipt_verifications'
+          THEN '''RESULT_VERIFIER'',''SECURITY_AUDITOR'''
         WHEN t.tablename IN ('outbox_events','outbox_receipts')
           THEN '''OUTBOX_RECEIVER'',''RESULT_VERIFIER'',''SECURITY_AUDITOR'',''RECOVERY_OPERATOR'',''KMS_VERIFIER'',''TRUST_POLICY_ADMIN'''
         ELSE '''SECURITY_AUDITOR'''
@@ -938,6 +1119,10 @@ END
 $rls$;
 
 REVOKE ALL ON ALL TABLES IN SCHEMA zero_trust FROM PUBLIC;
+REVOKE ALL ON FUNCTION zero_trust.create_signing_request(UUID, UUID) FROM PUBLIC;
+REVOKE ALL ON FUNCTION zero_trust.issue_signer_grant(UUID, UUID, UUID, BIGINT, UUID, INTEGER, TIMESTAMPTZ) FROM PUBLIC;
+REVOKE ALL ON FUNCTION zero_trust.prepare_kms_operation(UUID, UUID, TEXT, TEXT, BYTEA) FROM PUBLIC;
+REVOKE ALL ON FUNCTION zero_trust.register_kms_receipt(UUID, UUID, UUID, BYTEA, BYTEA) FROM PUBLIC;
 REVOKE ALL ON FUNCTION zero_trust.guard_kms_operation_transition() FROM PUBLIC;
 REVOKE ALL ON FUNCTION zero_trust.mark_kms_operation_submitted(UUID, TEXT) FROM PUBLIC;
 REVOKE ALL ON FUNCTION zero_trust.mark_kms_operation_unknown(UUID, TEXT) FROM PUBLIC;
@@ -962,6 +1147,10 @@ REVOKE ALL ON FUNCTION zero_trust.acknowledge_outbox_receipt(UUID, UUID, BYTEA, 
 GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA zero_trust TO CURRENT_USER;
 GRANT EXECUTE ON FUNCTION zero_trust.current_workload_identity() TO CURRENT_USER;
 GRANT EXECUTE ON FUNCTION zero_trust.current_service_role() TO CURRENT_USER;
+GRANT EXECUTE ON FUNCTION zero_trust.create_signing_request(UUID, UUID) TO CURRENT_USER;
+GRANT EXECUTE ON FUNCTION zero_trust.issue_signer_grant(UUID, UUID, UUID, BIGINT, UUID, INTEGER, TIMESTAMPTZ) TO CURRENT_USER;
+GRANT EXECUTE ON FUNCTION zero_trust.prepare_kms_operation(UUID, UUID, TEXT, TEXT, BYTEA) TO CURRENT_USER;
+GRANT EXECUTE ON FUNCTION zero_trust.register_kms_receipt(UUID, UUID, UUID, BYTEA, BYTEA) TO CURRENT_USER;
 GRANT EXECUTE ON FUNCTION zero_trust.guard_kms_operation_transition() TO CURRENT_USER;
 GRANT EXECUTE ON FUNCTION zero_trust.mark_kms_operation_submitted(UUID, TEXT) TO CURRENT_USER;
 GRANT EXECUTE ON FUNCTION zero_trust.mark_kms_operation_unknown(UUID, TEXT) TO CURRENT_USER;
@@ -1068,7 +1257,9 @@ CREATE OR REPLACE FUNCTION zero_trust.guard_witness_set_transition()
 RETURNS TRIGGER LANGUAGE plpgsql SET search_path = pg_catalog, zero_trust
 AS $function$
 BEGIN
-  IF OLD.status <> 'PENDING' OR NEW.witness_set_id <> OLD.witness_set_id
+  IF NOT ((OLD.status = 'PENDING' AND NEW.status IN ('ACTIVE', 'RETIRED', 'REVOKED'))
+       OR (OLD.status = 'ACTIVE' AND NEW.status IN ('RETIRED', 'REVOKED')))
+     OR NEW.witness_set_id <> OLD.witness_set_id
      OR NEW.root_id <> OLD.root_id OR NEW.root_version <> OLD.root_version
      OR NEW.policy_id <> OLD.policy_id OR NEW.policy_epoch <> OLD.policy_epoch
      OR NEW.policy_digest <> OLD.policy_digest OR NEW.witness_set_digest <> OLD.witness_set_digest
@@ -1115,6 +1306,15 @@ BEGIN
   END IF;
   SELECT * INTO v_receipt FROM zero_trust.outbox_receipts WHERE event_id = p_event_id FOR UPDATE;
   IF NOT FOUND THEN RAISE EXCEPTION 'ZERO outbox recipient receipt not found' USING ERRCODE = 'P0002'; END IF;
+  IF EXISTS (SELECT 1 FROM zero_trust.outbox_receipt_verifications
+    WHERE event_id = p_event_id) THEN
+    IF EXISTS (SELECT 1 FROM zero_trust.outbox_receipt_verifications
+      WHERE event_id = p_event_id AND outcome = CASE WHEN p_verified THEN 'VERIFIED' ELSE 'REJECTED' END
+        AND attestation_digest = p_attestation_digest) THEN
+      RETURN CASE WHEN p_verified THEN 'ACKNOWLEDGED' ELSE 'DEAD' END;
+    END IF;
+    RAISE EXCEPTION 'ZERO outbox receipt was already independently verified with another outcome' USING ERRCODE = '55000';
+  END IF;
   INSERT INTO zero_trust.outbox_receipt_verifications(event_id, outcome, verifier_identity, attestation_digest)
   VALUES (p_event_id, CASE WHEN p_verified THEN 'VERIFIED' ELSE 'REJECTED' END, v_identity, p_attestation_digest);
   UPDATE zero_trust.outbox_events SET status = CASE WHEN p_verified THEN 'ACKNOWLEDGED' ELSE 'DEAD' END,
@@ -1141,4 +1341,10 @@ REVOKE ALL ON FUNCTION zero_trust.guard_witness_member_mutation() FROM PUBLIC;
 REVOKE ALL ON FUNCTION zero_trust.guard_witness_set_transition() FROM PUBLIC;
 REVOKE ALL ON FUNCTION zero_trust.guard_recovery_case_transition() FROM PUBLIC;
 REVOKE ALL ON FUNCTION zero_trust.verify_outbox_receipt(UUID, BOOLEAN, BYTEA) FROM PUBLIC;
+REVOKE ALL ON FUNCTION zero_trust.guard_witness_vote_transition() FROM PUBLIC;
+REVOKE ALL ON FUNCTION zero_trust.guard_recovery_approval_transition() FROM PUBLIC;
+REVOKE ALL ON FUNCTION zero_trust.guard_receipt_transition() FROM PUBLIC;
+REVOKE ALL ON FUNCTION zero_trust.guard_witness_member_mutation() FROM PUBLIC;
+REVOKE ALL ON FUNCTION zero_trust.guard_witness_set_transition() FROM PUBLIC;
+REVOKE ALL ON FUNCTION zero_trust.guard_recovery_case_transition() FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION zero_trust.verify_outbox_receipt(UUID, BOOLEAN, BYTEA) TO CURRENT_USER;
