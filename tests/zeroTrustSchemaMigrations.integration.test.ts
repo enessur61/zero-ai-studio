@@ -28,8 +28,44 @@ try {
     'replay_claims', 'evidence_register', 'gate_results', 'conflicts', 'evaluation_results',
     'signing_requests', 'signer_grants', 'kms_operations', 'receipts', 'nonce_escrow_verifications', 'evidence_verification_records',
     'kms_status_observations', 'receipt_verification_records',
+    'witness_sets', 'witness_members', 'witness_votes', 'global_fork_fence', 'fork_fence_events',
+    'recovery_cases', 'recovery_approvals', 'audit_events', 'audit_head',
+    'outbox_events', 'outbox_receipts', 'outbox_receipt_verifications',
   ]) {
     assert.ok(names.includes(required), `missing PostgreSQL table zero_trust.${required}`);
+  }
+
+
+  const rlsCoverage = await pool.query<{ count: string; total: string }>(`
+    SELECT count(*) FILTER (WHERE c.relrowsecurity AND c.relforcerowsecurity)::text AS count,
+           count(*)::text AS total
+    FROM pg_class c
+    JOIN pg_namespace n ON n.oid = c.relnamespace
+    WHERE n.nspname = 'zero_trust' AND c.relkind = 'r'
+  `);
+  assert.equal(rlsCoverage.rows[0]?.count, rlsCoverage.rows[0]?.total,
+    'every ZERO Trust table must enable and force row-level security');
+
+  const requiredFunctions = [
+    'zero_trust.create_witness_set(uuid,uuid,bigint,uuid,bigint,bytea,bytea,integer)',
+    'zero_trust.record_witness_vote(uuid,uuid,text,bytea,bytea)',
+    'zero_trust.verify_witness_vote(uuid,boolean,bytea)',
+    'zero_trust.activate_witness_set(uuid)',
+    'zero_trust.advance_global_fork_fence(uuid,bigint,bytea,bytea,bytea)',
+    'zero_trust.create_recovery_case(uuid,text,text,bytea,bytea)',
+    'zero_trust.submit_recovery_approval(uuid,uuid,text,bytea)',
+    'zero_trust.verify_recovery_approval(uuid,boolean,bytea)',
+    'zero_trust.reconcile_recovery_case(uuid,text,bytea)',
+    'zero_trust.initialize_audit_genesis(uuid,bytea)',
+    'zero_trust.append_audit_event(uuid,text,bytea)',
+    'zero_trust.enqueue_outbox_event(uuid,text,text,text,text,bytea)',
+    'zero_trust.lease_outbox_event(uuid,integer)',
+    'zero_trust.acknowledge_outbox_receipt(uuid,uuid,bytea,bytea)',
+    'zero_trust.verify_outbox_receipt(uuid,boolean,bytea)',
+  ];
+  for (const signature of requiredFunctions) {
+    const exists = await pool.query<{ present: boolean }>('SELECT to_regprocedure($1) IS NOT NULL AS present', [signature]);
+    assert.equal(exists.rows[0]?.present, true, `missing ZERO Trust function ${signature}`);
   }
 
   const fullMatchFks = await pool.query<{ count: string }>(`
@@ -64,12 +100,12 @@ try {
   const migrations = await pool.query<{ version: number }>(
     'SELECT version FROM zero_schema_migrations ORDER BY version',
   );
-  assert.deepEqual(migrations.rows.map((row) => Number(row.version)), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+  assert.deepEqual(migrations.rows.map((row) => Number(row.version)), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
 
   const globalMigrations = await pool.query<{ version: number }>(
     'SELECT version FROM public.zero_schema_global_migrations ORDER BY version',
   );
-  assert.deepEqual(globalMigrations.rows.map((row) => Number(row.version)), [5, 6, 7, 8, 9, 10]);
+  assert.deepEqual(globalMigrations.rows.map((row) => Number(row.version)), [5, 6, 7, 8, 9, 10, 11]);
   // Exercise the real PostgreSQL functions with synthetic keys and attestations only.
   // This proves transaction/constraint behavior, not external KMS cryptographic validity.
   const client = await pool.connect();
