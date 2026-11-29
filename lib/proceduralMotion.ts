@@ -43,7 +43,7 @@ export function resolveProceduralTheme(context: string): ProceduralSceneTheme {
   if (/\b(space|weltraum|planet|galax|stern|mond|mars|orbit|kosmos|universum)\b/.test(value)) return 'space';
   if (/\b(wald|forest|meer|ocean|strand|berg|natur|jungle|baum|fluss|wüste|tier)\b/.test(value)) return 'nature';
   if (/\b(stadt|city|urban|straße|strasse|street|neon|skyline|metropole|hochhaus)\b/.test(value)) return 'city';
-  if (/\b(wirtschaft|finanz|markt|börse|boerse|geld|business|startup|unternehmen|investment|aktie)\b/.test(value)) return 'finance';
+  if (/\b(wirtschaft\w*|finanz\w*|markt\w*|börs\w*|boers\w*|geld\w*|business|startup|unternehmen\w*|investment\w*|aktie\w*)\b/.test(value)) return 'finance';
   if (/\b(wissenschaft|physik|chemie|mathe|formel|molekül|molekuel|atom|science|labor)\b/.test(value)) return 'science';
   if (/\b(ki|künstliche intelligenz|kuenstliche intelligenz|ai|computer|robot|code|technologie|digital|chip|netzwerk|data|cyber)\b/.test(value)) return 'technology';
   if (/\b(mystery|thriller|geheimnis|dunkel|ermittlung|krimi|schatten|horror|rätsel|raetsel)\b/.test(value)) return 'mystery';
