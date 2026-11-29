@@ -76,6 +76,9 @@ class ReceiptTests(unittest.TestCase):
     def test_root_version_mismatch_rejected(self):
         self.roots.key=replace(self.key,root_version=2)
         self.assertEqual(self.verify().status,"POLICY_HOLD")
+    def test_trust_store_key_id_mismatch_rejected(self):
+        self.roots.key=replace(self.key,key_id="other-key")
+        self.assertEqual(self.verify().status,"RECEIPT_IDENTITY_MISMATCH")
     def test_revoked_key_rejected(self):
         self.roots.key=replace(self.key,status="REVOKED")
         self.assertEqual(self.verify().status,"RECEIPT_IDENTITY_MISMATCH")

@@ -183,6 +183,7 @@ def verify_receipt(envelope_bytes: bytes, expected: ExpectedReceipt, roots: Root
         key = roots.get_key(kid)
         if key is None: return _result("RECEIPT_IDENTITY_MISMATCH","untrusted signing key",digest)
         if type(version) is not int or version < 1 or key.root_version != version: return _result("POLICY_HOLD","stale or rolled-back trust root",digest)
+        if key.key_id != kid: return _result("RECEIPT_IDENTITY_MISMATCH","trusted key identifier mismatch",digest)
         if key.status != "ACTIVE" or key.verifier_id != expected.verifier_id or key.signer_identity != expected.signer_identity or key.oidc_issuer != expected.signer_oidc_issuer: return _result("RECEIPT_IDENTITY_MISMATCH","trusted signer identity mismatch",digest)
         if type(key.public_key) is not bytes or len(key.public_key) != 32: return _result("POLICY_HOLD","malformed trusted public key",digest)
         try:
