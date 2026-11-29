@@ -395,7 +395,7 @@ BEGIN
   END IF;
   SELECT g.* INTO v_grant FROM zero_trust.signer_grants AS g
   WHERE g.grant_id = v_grant_id FOR SHARE;
-  IF v_grant.signer_identity <> v_identity THEN
+  IF v_grant.signer_identity IS DISTINCT FROM v_identity THEN
     RAISE EXCEPTION 'ZERO KMS operation belongs to another signer' USING ERRCODE = '42501';
   END IF;
   SELECT k.* INTO v_operation FROM zero_trust.kms_operations AS k
@@ -919,6 +919,10 @@ LANGUAGE plpgsql
 SET search_path = pg_catalog, zero_trust
 AS $function$
 BEGIN
+  IF (OLD.authorized_at IS NOT NULL AND NEW.authorized_at IS DISTINCT FROM OLD.authorized_at)
+     OR (OLD.completed_at IS NOT NULL AND NEW.completed_at IS DISTINCT FROM OLD.completed_at) THEN
+    RAISE EXCEPTION 'ZERO signing request timestamps are write-once' USING ERRCODE = '55000';
+  END IF;
   IF (to_jsonb(NEW) - 'status' - 'authorized_at' - 'completed_at')
      <> (to_jsonb(OLD) - 'status' - 'authorized_at' - 'completed_at') THEN
     RAISE EXCEPTION 'ZERO signing request binding is immutable' USING ERRCODE = '55000';
@@ -958,6 +962,11 @@ LANGUAGE plpgsql
 SET search_path = pg_catalog, zero_trust
 AS $function$
 BEGIN
+  IF (OLD.claimed_at IS NOT NULL AND NEW.claimed_at IS DISTINCT FROM OLD.claimed_at)
+     OR (OLD.consumed_at IS NOT NULL AND NEW.consumed_at IS DISTINCT FROM OLD.consumed_at)
+     OR (OLD.signer_identity IS NOT NULL AND NEW.signer_identity IS DISTINCT FROM OLD.signer_identity) THEN
+    RAISE EXCEPTION 'ZERO signer grant claim fields are write-once' USING ERRCODE = '55000';
+  END IF;
   IF (to_jsonb(NEW) - 'status' - 'claimed_at' - 'consumed_at' - 'signer_identity')
      <> (to_jsonb(OLD) - 'status' - 'claimed_at' - 'consumed_at' - 'signer_identity') THEN
     RAISE EXCEPTION 'ZERO signer grant authorization binding is immutable' USING ERRCODE = '55000';
@@ -992,6 +1001,13 @@ LANGUAGE plpgsql
 SET search_path = pg_catalog, zero_trust
 AS $function$
 BEGIN
+  IF (OLD.external_operation_ref IS NOT NULL AND NEW.external_operation_ref IS DISTINCT FROM OLD.external_operation_ref)
+     OR (OLD.result_digest_from_kms IS NOT NULL AND NEW.result_digest_from_kms IS DISTINCT FROM OLD.result_digest_from_kms)
+     OR (OLD.submitted_at IS NOT NULL AND NEW.submitted_at IS DISTINCT FROM OLD.submitted_at)
+     OR (OLD.unknown_at IS NOT NULL AND NEW.unknown_at IS DISTINCT FROM OLD.unknown_at)
+     OR (OLD.completed_at IS NOT NULL AND NEW.completed_at IS DISTINCT FROM OLD.completed_at) THEN
+    RAISE EXCEPTION 'ZERO KMS operation reconciliation fields are write-once' USING ERRCODE = '55000';
+  END IF;
   IF (to_jsonb(NEW) - 'status' - 'external_operation_ref' - 'result_digest_from_kms'
       - 'submitted_at' - 'unknown_at' - 'completed_at' - 'last_reconciled_at')
      <> (to_jsonb(OLD) - 'status' - 'external_operation_ref' - 'result_digest_from_kms'
