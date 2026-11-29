@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import type { Pool, PoolClient, QueryResultRow } from 'pg';
 import { ZERO_COST_ADVISORY_LOCK } from './zeroCostGuard.ts';
 
@@ -13,6 +14,11 @@ interface AppliedMigration extends QueryResultRow {
   name: string;
   checksum: string;
 }
+
+const ZERO_TRUST_FOUNDATION_SQL = readFileSync(
+  new URL('../db/migrations/0005_zero_trust_foundation.sql', import.meta.url),
+  'utf8',
+);
 
 export const ZERO_SCHEMA_MIGRATIONS: readonly ZeroSchemaMigration[] = [
   {
@@ -428,6 +434,11 @@ export const ZERO_SCHEMA_MIGRATIONS: readonly ZeroSchemaMigration[] = [
       END
       $migration$;
     `,
+  },
+  {
+    version: 5,
+    name: 'zero-trust-relational-foundation',
+    sql: ZERO_TRUST_FOUNDATION_SQL,
   },
 ];
 export function getZeroSchemaMigrationChecksum(migration: ZeroSchemaMigration): string {
