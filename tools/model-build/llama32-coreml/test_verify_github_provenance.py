@@ -368,7 +368,7 @@ class GitHubBundleVerificationTests(unittest.TestCase):
             observed["mode"] = path.stat().st_mode & 0o777
             observed["path"] = path
         runner = FakeRunner(0, on_call=mutate_after_snapshot)
-        with patch("verify_github_provenance.subprocess.Popen", runner), \
+        with patch("verify_github_provenance._TRUSTED_POPEN", runner), \
              patch("verify_github_provenance.json.dumps", wraps=json.dumps) as dumps:
             result = _verify_github_build_bundle(bundle, self.expected())
         self.assertEqual(result.status, "VERIFIER_PROCESS_SUCCEEDED_UNCONFIRMED")
