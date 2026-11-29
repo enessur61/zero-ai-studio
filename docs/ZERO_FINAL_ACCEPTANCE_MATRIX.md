@@ -22,7 +22,7 @@ This matrix separates repository implementation from external acceptance. A gree
 | 10 | Film Director | Multi-step film pipeline and scene handoff implemented | End-to-end production acceptance depends on image, voice and video engines that are actually available and verified. |
 | 11 | Automation and web intelligence | Bounded plan creation and confirmation gate implemented and tested; confirmation does not execute work | Real execution modules and a supervised end-to-end practice run remain outstanding. Search grounding remains provider-gated. |
 | 12 | Native iOS integration | Unsigned Simulator/device builds and 46 Swift 6 XCTest cases passed in historical CI; Core ML toolchain provenance audit passed | Install/run on the physical iPhone 16 Pro Max and validate actual on-device model inference with verified model artifacts. |
-| 13 | OpenCode orchestration | Not connected to ZERO BRAIN in the current branch; current routing remains Gemini/Cloudflare/local | Requires a secured OpenCode server, authenticated access, and a strict free-model allowlist. OpenCode's current free catalog includes MiMo-V2.6-Flash Free on a limited-time basis; availability and quotas can change. |
+| 13 | OpenCode orchestration | Connected to ZERO BRAIN, Film Director and series dramaturgy through a secured server bridge; all listed free models are price-checked before use | Runtime activation still requires a secured OpenCode server, authenticated account and persistent data storage. Free catalog availability and quotas are time-limited and can change. |
 
 ## Historical CI evidence
 
@@ -55,14 +55,14 @@ These are historical CI results for that earlier revision, not proof of producti
 
 ## OpenCode v2 bridge
 
-The current branch contains an authenticated OpenCode server adapter for ZERO BRAIN. It allows only the OpenCode Console free model `mimo-v2.6-flash-free`, requires the server's model metadata to declare zero input/output/cache prices before generation. OpenCode v2's stateless text response contains no per-request cost field, so ZERO relies on the preflight price metadata and does not claim per-request cost reporting. No alternate provider is used on failure.
+The current branch contains an authenticated OpenCode server adapter for ZERO BRAIN. It allows only the static allowlist of current OpenCode Console free chat models and requires the server's model metadata to declare zero input/output/cache prices before generation. OpenCode v2's stateless text response contains no per-request cost field, so ZERO relies on the preflight price metadata and does not claim per-request cost reporting. No alternate provider is used on failure.
 
 Runtime activation is still environment-dependent: a reachable HTTPS OpenCode v2 server, HTTP Basic Auth password, and a connected OpenCode free-model account are required. The branch does not include credentials and this integration has not been exercised against a live OpenCode server.
 
 
 ## OpenCode v2 runtime
 
-The production Docker image now installs the pinned OpenCode v2 CLI (2.4.2). When enabled with a long server password, ZERO starts the OpenCode HTTP server on loopback and proxies only the allowlisted free MiMo model through the authenticated ZERO API. The server is not exposed as a public port. External HTTPS OpenCode servers remain supported.
+The production Docker image now installs the pinned OpenCode v2 CLI (2.4.2). When enabled with a long server password, ZERO starts the OpenCode HTTP server on loopback and proxies only models from the verified OpenCode Free allowlist through the authenticated ZERO API. The server is not exposed as a public port. External HTTPS OpenCode servers remain supported.
 
 Persistence of OpenCode's own auth/session data depends on the hosting filesystem. Platforms with ephemeral storage may require re-authentication after a restart; this has not been validated on the current hosting service. The runtime server has not yet been deployed or exercised in this session.
 

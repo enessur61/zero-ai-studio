@@ -129,7 +129,7 @@ ZERO startet keine neuen Cloud-GPU-Videogenerierungen. Die serverseitige Freigab
 
 ## OpenCode-Integrationsstatus
 
-ZERO enthält eine optionale OpenCode-v2-Laufzeit im Docker-Image. Bei aktiviertem `ZERO_OPENCODE_ENABLED=true` startet der Server OpenCode lokal auf Loopback; der Container-Datenträger `zero-app-data` speichert die OpenCode-Datenbank. ZERO BRAIN und Film Director bevorzugen ausschließlich `opencode/mimo-v2.6-flash-free`, wenn OpenCode die Modell-Metadaten mit exakt 0 USD für Input, Output und Cache bestätigt. Andernfalls bleibt OpenCode gesperrt und die vorhandenen Free-Tier-Routen greifen nur bei ausdrücklicher Tarif-/Budgetfreigabe. Es gibt keinen kostenpflichtigen Fallback. Der lokale OpenCode-Server wurde in dieser Branch-Änderung noch nicht deployed oder live getestet.
+ZERO enthält eine optionale OpenCode-v2-Laufzeit im Docker-Image. Bei aktiviertem `ZERO_OPENCODE_ENABLED=true` startet der Server OpenCode lokal auf Loopback; der Container-Datenträger `zero-app-data` speichert die OpenCode-Datenbank. ZERO BRAIN, Film Director und die Serien-Dramaturgie verwenden ausschließlich Modelle aus der statischen OpenCode-Free-Allowlist, wenn OpenCode für alle Preisstufen exakt 0 USD meldet. Andernfalls bleibt OpenCode gesperrt und die vorhandenen Free-Tier-Routen greifen nur bei ausdrücklicher Tarif-/Budgetfreigabe. Es gibt keinen kostenpflichtigen Fallback. Der lokale OpenCode-Server wurde in dieser Branch-Änderung noch nicht deployed oder live getestet.
 
 
 ---
@@ -242,7 +242,7 @@ Für lokale Entwicklung (`NODE_ENV` nicht `production`) bleibt die Anmeldung dea
 
 ## OpenCode v2 in ZERO BRAIN
 
-ZERO BRAIN enthält einen abgesicherten OpenCode-Server-Adapter. Der Adapter akzeptiert ausschließlich `opencode/mimo-v2.6-flash-free`, prüft vor jeder Anfrage die OpenCode-Modellmetadaten auf exakt 0 USD (Input, Output, Cache-Lesen und Cache-Schreiben). Die OpenCode-v2-Textantwort enthält selbst kein Kostenfeld; ZERO behauptet daher keine nachgelagerte Einzelkostenmessung. Bei fehlender Verbindung, Authentifizierung oder Free-Preis-Metadaten wird kein anderer und kein kostenpflichtiger Fallback gestartet.
+ZERO BRAIN enthält einen abgesicherten OpenCode-Server-Adapter. Der Adapter akzeptiert ausschließlich die statische Allowlist der OpenCode-Free-Chatmodelle und prüft vor jeder Anfrage alle gemeldeten Preisstufen (Input, Output, Cache-Lesen und Cache-Schreiben) auf exakt 0 USD. Die OpenCode-v2-Textantwort enthält selbst kein Kostenfeld; ZERO behauptet daher keine nachgelagerte Einzelkostenmessung. Bei fehlender Verbindung, Authentifizierung oder Free-Preis-Metadaten wird kein anderer und kein kostenpflichtiger Fallback gestartet.
 
 Für die Aktivierung muss ein eigener OpenCode-v2-Server mit HTTPS und HTTP-Basic-Auth bereitstehen. In der ZERO-Serverumgebung müssen `ZERO_OPENCODE_ENABLED=true`, `ZERO_OPENCODE_SERVER_URL` und `ZERO_OPENCODE_SERVER_PASSWORD` gesetzt werden. Der OpenCode-Server muss mit dem Free-Modell verbunden sein. Die OpenCode-Free-Angebote können zeitlich begrenzt sein und Quoten besitzen; ZERO behandelt sie daher nicht als dauerhaft garantiert.
 
@@ -254,7 +254,7 @@ Das Produktions-Docker-Image enthält OpenCode CLI v2.4.2. Wenn `ZERO_OPENCODE_E
 Für `docker-compose.workers.yml` ist OpenCode optional: Setze `ZERO_OPENCODE_ENABLED=true` und `ZERO_OPENCODE_SERVER_PASSWORD` beim Compose-Aufruf, um es zu starten. Die OpenCode-Daten liegen unter `/app/data`. Auf Hosting-Plattformen ohne persistentes Dateisystem können OpenCode-Anmeldedaten bei einem Container-Neustart verloren gehen; eine dauerhaft persistente OpenCode-Datenablage ist deshalb vor einer Produktionsfreigabe zu prüfen. OpenCode führt selbst keine Video-Inferenz aus und benötigt keine Cloud-GPU.
 
 
-OpenCode v2 uses `OPENCODE_PASSWORD` for HTTP Basic Auth; the username is fixed to `opencode`. ZERO sets this internally for the loopback server and keeps the listener private. The official v2 CLI is installed from the pinned `@opencode/cli@2.4.2` package. Free models remain enabled in the local server; ZERO itself only requests the exact allowlisted MiMo Free model after checking all listed price tiers.
+OpenCode v2 uses `OPENCODE_PASSWORD` for HTTP Basic Auth; the username is fixed to `opencode`. ZERO sets this internally for the loopback server and keeps the listener private. The official v2 CLI is installed from the pinned `@opencode/cli@2.4.2` package. Free models remain enabled in the local server; ZERO requests only models from the static Free allowlist after checking every reported price tier.
 
 
 ZERO BRAIN and Film Director can use the current OpenCode Free catalog, not just MiMo: MiMo-V2.6-Flash, DeepSeek V4.1 Flash, Nemotron 3.5, Big Pickle, Tidepool, Seaglass, Iceman, Beam, Flint 40B and Hy4 Flash are in the static security allowlist. A model is offered in the UI only when the running OpenCode server reports every input, output and cache price tier as exactly zero. The catalog is time-limited and may change; unknown models remain blocked.
