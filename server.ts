@@ -1239,7 +1239,10 @@ app.post('/api/brain/opencode', asyncRoute(async (req, res) => {
       `Langzeitgedächtnis:\n${memories || 'Keine zusätzlichen Erinnerungen.'}`,
     ].join('\n');
     const prompt = [systemInstruction, recentHistory, `Nutzer: ${message}`].filter(Boolean).join('\n\n');
-    const generated = await generateOpenCodeText(prompt, parseOpenCodeModelId(req.body?.modelId));
+    const requestedModelId = req.body?.modelId ? parseOpenCodeModelId(req.body.modelId) : undefined;
+    // In ZERO AUTO, let the bridge select the first currently verified free model;
+    // do not silently force MiMo when another allowlisted model is the available one.
+    const generated = await generateOpenCodeText(prompt, requestedModelId);
     const now = new Date().toISOString();
     database.chatHistory.push(
       { id: `msg-u-${Date.now()}`, role: 'user', content: message, timestamp: now },
