@@ -431,7 +431,8 @@ BEGIN
   IF v_identity IS NULL OR v_role <> 'KMS_VERIFIER' THEN
     RAISE EXCEPTION 'ZERO independent KMS verifier role required' USING ERRCODE = '42501';
   END IF;
-  IF p_observation_id IS NULL OR p_observed_status NOT IN ('SUCCEEDED', 'FAILED', 'NOT_FOUND', 'UNKNOWN')
+  IF p_observation_id IS NULL OR p_observed_status IS NULL
+     OR p_observed_status NOT IN ('SUCCEEDED', 'FAILED', 'NOT_FOUND', 'UNKNOWN')
      OR p_request_digest IS NULL OR octet_length(p_request_digest) <> 32
      OR p_attestation_digest IS NULL OR octet_length(p_attestation_digest) <> 32
      OR (p_observed_status = 'SUCCEEDED' AND (p_result_digest IS NULL OR octet_length(p_result_digest) <> 32))
@@ -562,6 +563,23 @@ BEGIN
   END IF;
 
   IF v_latest.observed_status IN ('NOT_FOUND', 'UNKNOWN') THEN
+    IF EXISTS (
+      SELECT 1 FROM zero_trust.kms_status_observations AS o
+      WHERE o.operation_id = p_operation_id
+        AND o.request_digest = v_operation.request_digest
+        AND o.observed_status IN ('SUCCEEDED', 'FAILED')
+    ) THEN
+      IF v_operation.status IN ('SUCCEEDED', 'FAILED') THEN
+        RAISE EXCEPTION 'ZERO terminal KMS operation has a conflicting later nonterminal observation'
+          USING ERRCODE = '55000';
+      END IF;
+      UPDATE zero_trust.kms_operations
+      SET status = 'RECOVERY_REQUIRED',
+          unknown_at = COALESCE(unknown_at, v_now),
+          last_reconciled_at = v_now
+      WHERE operation_id = p_operation_id;
+      RETURN 'RECOVERY_REQUIRED';
+    END IF;
     IF v_operation.status IN ('SUCCEEDED', 'FAILED') THEN
       RAISE EXCEPTION 'ZERO terminal KMS operation has a conflicting nonterminal observation'
         USING ERRCODE = '55000';
