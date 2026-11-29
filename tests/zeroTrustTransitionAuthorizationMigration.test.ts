@@ -25,7 +25,7 @@ for (const invariant of [
   'TRUST_POLICY_ADMIN', 'EVALUATOR_WORKLOAD', 'EVALUATION_OPERATOR',
   'verification_attestation_digest', 'attestation_digest', 'quorum_threshold',
   'recovery_approvals', 'kms_status_observations', 'receipt_verification_records',
-  'evidence_verification_records', 'DEFERRABLE INITIALLY DEFERRED',
+  'evidence_verification_records', 'DEFERRABLE INITIALLY DEFERRED', 'consumed challenge requires its exact replay claim',
 ]) assert.ok(sql.includes(invariant), `migration 12 must enforce ${invariant}`);
 
 for (const bypass of [
