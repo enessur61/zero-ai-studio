@@ -108,3 +108,14 @@ assert.equal(oauthStatus.data?.status, 'pending');
 await (await import('../server/opencodeBridge.ts')).completeOpenCodeOAuth('opencode', 'attempt_123', 'https://auth.opencode.ai/callback?code=123', env, oauthFetcher);
 
 console.log('OpenCode bridge and OAuth tests passed.');
+
+const noCacheWriteFetcher: typeof fetch = async (input) => {
+  const url = String(input);
+  if (url.endsWith('/api/info')) return jsonResponse({ version: '2.4.2' });
+  if (url.includes('/api/model?types=chat')) {
+    return jsonResponse({ data: [{ ...freeModel, cost: [{ input: 0, output: 0, cache: { read: 0 } }] }] });
+  }
+  throw new Error('Generation must not run in this pricing metadata test.');
+};
+const noCacheWriteStatus = await getOpenCodeStatus(env, noCacheWriteFetcher);
+assert.equal(noCacheWriteStatus.modelReady, true);

@@ -113,8 +113,9 @@ function isStrictlyFreeModel(model: OpenCodeModelInfo | undefined): boolean {
   return model.cost.every((tier) =>
     tier.input === 0 &&
     tier.output === 0 &&
-    tier.cache?.read === 0 &&
-    tier.cache?.write === 0
+    // Missing cache rates mean that cache billing is not offered for this model.
+    (tier.cache?.read === undefined || tier.cache.read === 0) &&
+    (tier.cache?.write === undefined || tier.cache.write === 0)
   );
 }
 
@@ -144,7 +145,7 @@ export async function getOpenCodeStatus(
       modelReady,
       modelId: OPENCODE_FREE_MODEL_ID,
       message: modelReady
-        ? 'OpenCode verbunden · MiMo-V2.6-Flash Free aktiv · Preis-Metadaten bestätigen 0 USD.'
+        ? 'OpenCode verbunden · MiMo-V2.6-Flash Free aktiv · Input/Output und verfügbare Cache-Raten sind kostenlos.'
         : 'OpenCode ist erreichbar, aber das freigegebene MiMo-Free-Modell fehlt, ist nicht aktiviert oder hat keine nachweislich kostenlosen Preis-Metadaten. ZERO blockiert den Aufruf.',
     };
   } catch (error) {
