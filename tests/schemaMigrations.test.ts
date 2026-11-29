@@ -60,7 +60,7 @@ class FakeMigrationClient {
         checksum: String(values[2]),
       });
       if (this.failMigration && Number(values[0]) === 5) {
-        throw new Error('simulated migration 4 version-row failure');
+        throw new Error('simulated migration 5 version-row failure');
       }
       return { rows: [], rowCount: 1 };
     }
@@ -80,7 +80,10 @@ const migration = ZERO_SCHEMA_MIGRATIONS[0];
 const principalMigration = ZERO_SCHEMA_MIGRATIONS[1];
 const projectVideoMigration = ZERO_SCHEMA_MIGRATIONS[2];
 const projectVideoReconciliationMigration = ZERO_SCHEMA_MIGRATIONS[3];
-assert.ok(migration && principalMigration && projectVideoMigration && projectVideoReconciliationMigration, 'all five additive migrations are registered');
+const zeroTrustFoundationMigration = ZERO_SCHEMA_MIGRATIONS[4];
+assert.ok(migration && principalMigration && projectVideoMigration && projectVideoReconciliationMigration && zeroTrustFoundationMigration, 'all five additive migrations are registered');
+assert.equal(zeroTrustFoundationMigration.version, 5);
+assert.equal(zeroTrustFoundationMigration.scope, 'database');
 assert.match(getZeroSchemaMigrationChecksum(migration), /^[a-f0-9]{64}$/);
 assert.match(migration.sql, /request_fingerprint CHAR\(64\)/);
 assert.match(migration.sql, /principal_hash/);
