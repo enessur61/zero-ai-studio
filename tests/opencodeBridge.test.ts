@@ -78,7 +78,24 @@ assert.equal(alternateGenerated.modelId, alternateModelId);
 assert.equal(alternateGenerated.text, 'ALTERNATIVE FREE MODEL');
 assert.equal(parseOpenCodeModelId('opencode-deepseek-v4.1-flash-free'), 'deepseek-v4.1-flash-free');
 assert.equal(OPENCODE_FREE_MODEL_IDS.includes('big-pickle'), true);
-assert.throws(() => parseOpenCodeModelId('opencode-gpt-6.2-astra'), OpenCodeBridgeError);
+// New provider models are accepted by syntax, but generation still requires
+// live metadata proving every price tier is exactly zero.
+assert.equal(parseOpenCodeModelId('opencode-new-community-free-model'), 'new-community-free-model');
+assert.throws(() => parseOpenCodeModelId('opencode-invalid/model'), OpenCodeBridgeError);
+
+const newlyPublishedFreeModel = {
+  ...freeModel,
+  id: 'opencode/new-community-free-model',
+  modelID: 'new-community-free-model',
+};
+const dynamicCatalogFetcher: typeof fetch = async (input) => {
+  const url = String(input);
+  if (url.endsWith('/api/info')) return jsonResponse({ version: '2.4.2' });
+  if (url.includes('/api/model?types=chat')) return jsonResponse({ data: [freeModel, newlyPublishedFreeModel] });
+  throw new Error('No generation request expected in discovery test.');
+};
+const dynamicCatalogStatus = await getOpenCodeStatus(env, dynamicCatalogFetcher);
+assert.equal(dynamicCatalogStatus.availableModels.includes('new-community-free-model'), true);
 
 const paidModelFetcher: typeof fetch = async (input) => {
   const url = String(input);
