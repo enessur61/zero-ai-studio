@@ -63,6 +63,11 @@ try {
   );
   assert.deepEqual(migrations.rows.map((row) => Number(row.version)), [1, 2, 3, 4, 5]);
 
+  const globalMigrations = await pool.query<{ version: number }>(
+    'SELECT version FROM public.zero_schema_global_migrations ORDER BY version',
+  );
+  assert.deepEqual(globalMigrations.rows.map((row) => Number(row.version)), [5]);
+
   await ensureZeroCostResourceSchema(pool);
   const repeated = await pool.query<{ count: string }>(
     "SELECT count(*)::text AS count FROM pg_tables WHERE schemaname = 'zero_trust'",
