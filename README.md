@@ -127,6 +127,10 @@ ZERO startet keine neuen Cloud-GPU-Videogenerierungen. Die serverseitige Freigab
 - Das optionale GPU-Worker-Paket bleibt nur aus Kompatibilitäts- und Auditgründen im Repository. Es ist kein aktiver Produktionsweg.
 - Es gibt keinen kostenpflichtigen oder GPU-basierten Fallback.
 
+## OpenCode-Integrationsstatus
+
+OpenCode ist aktuell noch nicht mit ZERO BRAIN verbunden. ZERO BRAIN verwendet weiterhin die vorhandenen, kostenkontrollierten Gemini-/Cloudflare-Routen sowie lokale iOS-/WebGPU-Modelle. Eine spätere OpenCode-Anbindung benötigt einen abgesicherten OpenCode-Server und eine feste Allowlist ausschließlich kostenloser Modelle. Kostenpflichtige Modelle und automatische kostenpflichtige Fallbacks bleiben ausgeschlossen.
+
 
 ---
 

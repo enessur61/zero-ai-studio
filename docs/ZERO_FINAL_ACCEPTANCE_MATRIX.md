@@ -2,7 +2,7 @@
 
 Stand: 2026-11-29  
 Branch: `feat/zero-phase-closeout`  
-Current source revision after zero-cost and local-export hardening: `1f3ffe75c93f36ca1e90f9de90afdb0a40941273`
+Code implementation revision including the iPhone MP4 guard: `792bb146134ec3c8b767e029f056b3852a246316`
 
 This matrix separates repository implementation from external acceptance. A green CI run does not prove a live provider, a physical iPhone, a production restore, or a release is operationally accepted.
 
@@ -21,7 +21,8 @@ This matrix separates repository implementation from external acceptance. A gree
 | 9 | Character Engine | Character profiles and studio handoff implemented | End-to-end visual/voice consistency depends on the separately verified media engines selected for production. |
 | 10 | Film Director | Multi-step film pipeline and scene handoff implemented | End-to-end production acceptance depends on image, voice and video engines that are actually available and verified. |
 | 11 | Automation and web intelligence | Bounded plan creation and confirmation gate implemented and tested; confirmation does not execute work | Real execution modules and a supervised end-to-end practice run remain outstanding. Search grounding remains provider-gated. |
-| 12 | Native iOS integration | Unsigned Simulator/device builds and 46 Swift 6 XCTest cases passed in CI; Core ML toolchain provenance audit passed | Install/run on the physical iPhone 16 Pro Max and validate actual on-device model inference with verified model artifacts. |
+| 12 | Native iOS integration | Unsigned Simulator/device builds and 46 Swift 6 XCTest cases passed in historical CI; Core ML toolchain provenance audit passed | Install/run on the physical iPhone 16 Pro Max and validate actual on-device model inference with verified model artifacts. |
+| 13 | OpenCode orchestration | Not connected to ZERO BRAIN in the current branch; current routing remains Gemini/Cloudflare/local | Requires a secured OpenCode server, authenticated access, and a strict free-model allowlist. OpenCode's current free catalog includes MiMo-V2.6-Flash Free on a limited-time basis; availability and quotas can change. |
 
 ## Historical CI evidence
 
@@ -33,7 +34,7 @@ On the earlier revision `713f3e1f14acda9ddd230e71013b2735ac5345bc`, the three re
 
 The PR records six required green checks, including browser E2E, lint, application tests, PostgreSQL revision/concurrency integration, production build/server smoke, ARM64/Piper container smoke and Compose/Caddy validation. The native iOS workflow built unsigned Simulator and iPhone-device targets and passed 46 Swift 6 XCTest cases.
 
-These are historical CI results for that earlier revision, not proof of production deployment or physical-device acceptance. The current source revision `1f3ffe75c93f36ca1e90f9de90afdb0a40941273` has not been built or tested in this session. No GitHub Actions workflow was started for the current changes; the commits carry the repository's `[skip ci]` marker. The current verification is source-level inspection only.
+These are historical CI results for that earlier revision, not proof of production deployment or physical-device acceptance. The current code implementation revision `792bb146134ec3c8b767e029f056b3852a246316` has not been built or tested in this session. No GitHub Actions workflow was started for the current changes; the commits carry the repository's `[skip ci]` marker. The current verification is source-level inspection only.
 
 ## Security and release gates
 
