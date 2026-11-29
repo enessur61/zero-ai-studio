@@ -1,5 +1,9 @@
-export function isWanGpuAllowed(env: Record<string, string | undefined> = process.env): boolean {
-  return env.ZERO_WAN_GPU_ENABLED === 'true' && env.ZERO_WAN_GPU_COSTS_CONFIRMED === 'true';
+/**
+ * ZERO's product policy forbids cloud-GPU video generation. Keep the legacy
+ * readiness schema for historical jobs, but never authorize a new GPU job.
+ */
+export function isWanGpuAllowed(_env: Record<string, string | undefined> = process.env): boolean {
+  return false;
 }
 
 export interface WanWorkerHealthPayload {

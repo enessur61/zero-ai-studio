@@ -2145,7 +2145,7 @@ app.get('/api/video/engine/status', asyncRoute(async (_req, res) => {
       online: false,
       engine: 'Wan 2.1',
       status: 'ZERO_COST_GATE_CLOSED',
-      message: 'Wan-GPU bleibt standardmäßig gesperrt. ZERO_WAN_GPU_ENABLED und ZERO_WAN_GPU_COSTS_CONFIRMED müssen nach einer separaten Kostenprüfung beide ausdrücklich true sein.',
+      message: 'Cloud-GPU-Videogenerierung ist gemäß ZERO-Produktvorgabe deaktiviert. Neue Wan-Aufträge werden nicht gestartet; der lokale Storyboard-Export bleibt verfügbar.',
       maxDurationSec: 1200,
       costFallback: false,
     });

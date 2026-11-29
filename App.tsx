@@ -372,7 +372,7 @@ export default function App() {
   return (
     <div className="min-h-screen bg-[#090B10] text-[#F1F4F9] flex flex-col">
       {/* Desktop Top Bar (3-Zone Contract) */}
-      <header className="hidden lg:flex h-14 px-6 border-b border-white/[0.08] bg-[#090B10]/95 backdrop-blur-md sticky top-0 z-30 items-center justify-between gap-8">
+      <header className="hidden lg:flex h-14 px-4 xl:px-6 border-b border-white/[0.08] bg-[#090B10]/95 backdrop-blur-md sticky top-0 z-30 items-center justify-between gap-3">
         <button
           onClick={() => navigateTo('home')}
           className="text-base font-bold tracking-tight text-white whitespace-nowrap shrink-0"
@@ -380,7 +380,7 @@ export default function App() {
           ZERO AI STUDIO
         </button>
 
-        <nav aria-label="Hauptnavigation" className="hidden xl:flex items-center gap-3 text-xs font-medium text-slate-400">
+        <nav aria-label="Hauptnavigation" className="flex min-w-0 flex-1 items-center justify-center gap-0.5 text-[10px] font-medium text-slate-400">
           {NAV_ITEMS.map((item) => {
             const Icon = item.icon;
             const active = item.id === activeTab || (item.id === 'create' && ['brain','automation','director','image','video','audio','music'].includes(activeTab));
@@ -390,7 +390,7 @@ export default function App() {
                 type="button"
                 onClick={() => navigateTo(item.id)}
                 aria-current={active ? 'page' : undefined}
-                className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-2 transition-colors hover:bg-white/[0.05] hover:text-white ${active ? 'bg-white/[0.07] text-white' : ''}`}
+                className={`inline-flex items-center gap-1 rounded-lg px-1.5 py-2 transition-colors hover:bg-white/[0.05] hover:text-white ${active ? 'bg-white/[0.07] text-white' : ''}`}
               >
                 <Icon className="h-3.5 w-3.5" />
                 {item.label}
@@ -412,7 +412,7 @@ export default function App() {
             onClick={() => navigateTo('create')}
             className="min-h-[38px] px-4 py-1.5 rounded-lg bg-[#F43F5E] hover:bg-[#E11D48] text-xs font-medium text-white transition-colors whitespace-nowrap shrink-0"
           >
-            Kurzfilm starten
+            Erstellen
           </button>
         </div>
       </header>

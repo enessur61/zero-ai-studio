@@ -9,9 +9,7 @@ import {
 import { apiRequest } from '../lib/api.ts';
 import { renderTimelineVideo, type VideoRenderResult } from '../lib/localVideoCompositor.ts';
 import { FILM_PRODUCTION_DEFAULT_DURATION_SEC, FILM_PRODUCTION_MAX_DURATION_SEC, runAutonomousFilmProduction } from '../lib/filmProductionPipeline.ts';
-import { projectMediaService } from '../lib/services/projectMediaService.ts';
 import { projectService } from '../lib/services/projectService.ts';
-import { wanJobService } from '../lib/services/wanJobService.ts';
 import type { CharacterProfile, StudioProject } from '../types/zero.ts';
 import type { CharacterKnowledge, ContinuityEvent, ContinuitySeries, SemanticContinuityConflict } from '../src/types/continuity.ts';
 
@@ -221,7 +219,6 @@ export function FilmDirectorView({
   function editEvent(item: ContinuityEvent) { setEventDraft({ id: item.id, title: item.title, description: item.description, occurredAt: localDateValue(item.occurredAt), kind: item.kind || 'fact', subjectCharacterId: item.subjectCharacterId || '', canonicalValue: item.canonicalValue || '', timeMode: item.timeMode || 'present', characterIds: item.characterIds || [] }); }
 
   async function handleCreateFilm(e: React.FormEvent) {
-    let wanGenerationStopped = false;
     e.preventDefault();
     if (!idea.trim() || directing) return;
     setDirecting(true);
@@ -262,48 +259,6 @@ export function FilmDirectorView({
             }),
           });
           return { audioDataUrl: tts.audioDataUrl, modelUsed: tts.modelUsed };
-        },
-        generateVideoClip: async (scene, projectId, onClipProgress) => {
-          // A blocked or unconfigured worker is detected once; never hammer a
-          // known-closed gate with more episode requests.
-          if (wanGenerationStopped) return null;
-          try {
-            onClipProgress(`Wan nimmt Szene ${scene.index} an...`);
-            const job = await wanJobService.create({
-              projectId,
-              sceneId: scene.id,
-              prompt: `${scene.videoPrompt}. Cinematic continuity, preserve the established character appearance. Shot length exactly 5 seconds.`.slice(0, 1800),
-              aspectRatio: '9:16',
-            });
-            const deadline = Date.now() + 6 * 60 * 1000;
-            let status = job.status;
-            while (Date.now() < deadline && status !== 'succeeded') {
-              await new Promise((resolve) => window.setTimeout(resolve, 2000));
-              const snapshot = await wanJobService.get(job.id);
-              if (snapshot.id !== job.id) throw new Error('Wan lieferte einen fremden Auftragsstatus.');
-              status = snapshot.status;
-              if (status === 'failed') throw new Error(snapshot.error || 'Wan-Worker hat die Szene als fehlgeschlagen markiert.');
-              if (status === 'cancelled' || status === 'cancel_requested') throw new Error('Wan-Auftrag wurde abgebrochen.');
-              if (status !== 'queued' && status !== 'running' && status !== 'succeeded') throw new Error(`Unbekannter Wan-Jobstatus: ${status}`);
-              onClipProgress(status === 'queued' ? `Wan wartet auf GPU · Szene ${scene.index}...` : status === 'running' ? `Wan rendert Szene ${scene.index}...` : `Lade fertigen Wan-Clip für Szene ${scene.index}...`);
-            }
-            if (status !== 'succeeded') throw new Error('Zeitlimit: Wan hat den Clip nicht innerhalb von sechs Minuten fertiggestellt.');
-            const blob = await wanJobService.download(job.id);
-            if (blob.size > 100 * 1024 * 1024 || !blob.type.toLowerCase().includes('video')) {
-              throw new Error('Wan lieferte keine gültige MP4-Datei innerhalb des 100-MB-Limits.');
-            }
-            return URL.createObjectURL(blob);
-          } catch (clipError) {
-            const message = clipError instanceof Error ? clipError.message : 'Wan-Worker nicht verfügbar.';
-            // Stop the episode's Wan queue after the first failure: do not burn
-            // the remaining worker quota on a known-bad or closed provider.
-            wanGenerationStopped = true;
-            throw new Error(message);
-          }
-        },
-        saveVideoClip: async (projectId, sceneId, blob) => {
-          const saved = await projectMediaService.saveSceneVideo(projectId, sceneId, blob);
-          return { serverPersisted: saved.serverPersisted };
         },
         saveProject: async (projectId, scenes) => {
           const currentProject = await projectService.get(projectId);

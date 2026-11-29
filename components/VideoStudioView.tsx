@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { watchProjectVideoRecovery, type ProjectVideoRecoveryState } from '../lib/projectVideoRecovery.ts';
 import { clearProjectVideoPlaybackSnapshot, findProjectVideoPlaybackAsset, readProjectVideoPlaybackSnapshot, saveProjectVideoPlaybackSnapshot, persistProjectVideoPlaybackOnUnmount, type ProjectVideoPlaybackSnapshot, type ProjectVideoSnapshotStorage } from '../lib/projectVideoPlayback.ts';
-import { AlertTriangle, Download, Film, Loader2, Music, Play, Share2, Sparkles, Trash2 } from 'lucide-react';
+import { AlertTriangle, Download, Film, Loader2, Music, Play, Share2, Trash2 } from 'lucide-react';
 import { renderTimelineVideo, type VideoRenderResult } from '../lib/localVideoCompositor.ts';
 import { MAX_VIDEO_DURATION_SEC } from '../server/filmLimits.ts';
 import type { FilmScene, StudioProject } from '../types/zero.ts';
@@ -67,7 +67,6 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
   const [progress, setProgress] = useState({ pct: 0, label: '' });
   const [result, setResult] = useState<VideoRenderResult | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [wanWorker, setWanWorker] = useState({ online: false, status: 'CHECKING', message: 'Prüfe Wan-GPU-Verbindung...' });
   const [wanBusy, setWanBusy] = useState(false);
   const [wanProgress, setWanProgress] = useState('');
   const [wanClipUrl, setWanClipUrl] = useState<string | null>(null);
@@ -431,23 +430,7 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
     }
   }, [soundtrack]);
 
-  useEffect(() => {
-    let active = true;
-    fetch('/api/video/engine/status', { credentials: 'include', cache: 'no-store' })
-      .then(async (response) => {
-        const payload = await response.json();
-        if (!response.ok) throw new Error(payload.error || 'Wan-Status nicht verfügbar.');
-        if (active) setWanWorker({
-          online: payload.online === true,
-          status: String(payload.status || 'UNKNOWN'),
-          message: String(payload.message || 'Kein Status verfügbar.'),
-        });
-      })
-      .catch((err) => {
-        if (active) setWanWorker({ online: false, status: 'STATUS_ERROR', message: err instanceof Error ? err.message : 'Wan-Status konnte nicht geladen werden.' });
-      });
-    return () => { active = false; };
-  }, []);
+
 
   async function restoreWanJobVideo(jobId: string, scene: FilmScene, isActive: () => boolean = () => true) {
     const videoResponse = await fetch(`/api/video/engine/jobs/${jobId}/video`, { credentials: 'include', cache: 'no-store' });
@@ -557,37 +540,6 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
     })();
     return () => { active = false; };
   }, [currentProject?.id]);
-
-  async function handleWanSceneGeneration(scene: FilmScene) {
-    if (wanBusy || !wanWorker.online || !currentProject?.id) return;
-    setWanBusy(true);
-    setWanProgress('Sende Szene idempotent an den Wan-GPU-Worker...');
-    setError(null);
-    replaceWanClipPreview(null);
-    try {
-      const prompt = (scene.videoPrompt || [scene.title, scene.location, scene.timeOfDay, scene.subtitleText].filter(Boolean).join('. ')).trim();
-      if (prompt.length < 8) throw new Error('Für diese Szene fehlt ein ausreichender Video-Prompt.');
-      const requestBody = JSON.stringify({
-        prompt: prompt.slice(0, 1800),
-        aspectRatio,
-        projectId: currentProject.id,
-        sceneId: scene.id,
-      });
-      const createdPayload = await apiRequest<{
-        job: { id: string; status: string };
-      }>('/api/video/engine/jobs', { method: 'POST', body: requestBody });
-      if (typeof createdPayload.job?.id !== 'string') throw new Error('Wan-Auftrag konnte nicht gestartet werden.');
-      setWanProgress('Wan 2.1 rendert den 5-Sekunden-Clip. Der Auftrag bleibt bei Verbindungsabbruch gespeichert...');
-      const completed = await waitForWanJob(createdPayload.job.id, scene);
-      if (!completed) throw new Error('Wan-Auftrag wird im Hintergrund fortgesetzt und kann später wieder aufgenommen werden.');
-      await refreshWanJobHistory(currentProject.id).catch(() => undefined);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Wan-Clip konnte nicht generiert werden.');
-      setWanProgress('');
-    } finally {
-      setWanBusy(false);
-    }
-  }
 
 
   const projectAudioAssets = (currentProject?.assets ?? []).filter(
@@ -800,13 +752,13 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
           </div>
           <div className="bg-[#11151E] border border-white/[0.08] rounded-2xl p-4 space-y-3">
             <div className="flex items-center justify-between gap-2">
-              <span className="text-sm font-semibold text-white">ZERO NEURAL VIDEO · Wan 2.1</span>
-              <span className={`text-[10px] font-semibold rounded-full px-2 py-1 ${wanWorker.online ? 'bg-emerald-500/15 text-emerald-300' : 'bg-amber-500/15 text-amber-300'}`}>
-                {wanWorker.online ? 'GPU ONLINE' : 'GPU NICHT VERBUNDEN'}
+              <span className="text-sm font-semibold text-white">KI-Video-Engine</span>
+              <span className="text-[10px] font-semibold rounded-full bg-slate-500/15 px-2 py-1 text-slate-300">
+                CLOUD-GPU GESPERRT
               </span>
             </div>
-            <p className="text-xs text-slate-400">{wanWorker.message}</p>
-            <p className="text-[11px] text-slate-500">Ein echter KI-Clip pro Auftrag · 5 Sekunden · 480p. Hinzugefügte Clips werden beim finalen Timeline-Export eingebettet. Kein kostenpflichtiger Fallback; die GPU muss separat bereitgestellt werden.</p>
+            <p className="text-xs text-slate-400">ZERO startet keine Cloud-GPU-Aufträge. Bereits im Projektarchiv gespeicherte Videoclips können weiterhin lokal abgespielt und in den Timeline-Export eingebunden werden.</p>
+            <p className="text-[11px] text-slate-500">Neue Szenen werden ohne externe GPU als lokaler Storyboard-Schnitt exportiert. Es gibt keinen kostenpflichtigen oder GPU-basierten Fallback.</p>
             {wanBusy && <div className="text-xs text-sky-300 inline-flex items-center gap-2"><Loader2 className="w-3.5 h-3.5 animate-spin" />{wanProgress}</div>}
             {!wanBusy && wanProgress && <p className="text-xs text-emerald-300">{wanProgress}</p>}
             {wanClipUrl && (
@@ -931,15 +883,7 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
 
                 <p className="text-xs text-slate-300 line-clamp-2">{scene.subtitleText}</p>
                 {scene.videoUrl && <p className="text-[10px] font-semibold text-emerald-300">NEURAL CLIP BEREIT · wird im finalen Export verwendet</p>}
-                <button
-                  type="button"
-                  onClick={() => void handleWanSceneGeneration(scene)}
-                  disabled={!wanWorker.online || wanBusy}
-                  className="min-h-[38px] rounded-lg border border-violet-400/30 bg-violet-500/10 px-3 text-[11px] font-medium text-violet-200 disabled:opacity-40 inline-flex items-center gap-2"
-                >
-                  {wanBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
-                  {wanBusy ? 'Wan rendert...' : 'Echten 5s-Wan-Clip generieren'}
-                </button>
+                <p className="text-[10px] text-slate-500">Neue Cloud-GPU-Clips sind deaktiviert.</p>
 
                 <div className="grid grid-cols-2 gap-2 pt-1">
                   <select

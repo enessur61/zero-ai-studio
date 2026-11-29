@@ -96,7 +96,8 @@ const healthyStatus = createWanWorkerStatusPayload({
   payload: healthy,
   env: { ZERO_WAN_GPU_ENABLED: 'true', ZERO_WAN_GPU_COSTS_CONFIRMED: 'true' },
 });
-assert.equal(healthyStatus.online, true);
+assert.equal(healthyStatus.online, false);
+assert.equal(healthyStatus.status, 'ZERO_COST_GATE_CLOSED');
 const closedStatusGate = createWanWorkerStatusPayload({
   workerUrlConfigured: base.workerUrlConfigured,
   workerTokenConfigured: base.workerTokenConfigured,
@@ -116,8 +117,8 @@ for (const [name, payload, expectedStatus] of [
   ['persistent model cache', { ...healthy, model_cache_persistent: false }, 'WORKER_MODEL_CACHE_NOT_PERSISTENT'],
   ['GPU VRAM', { ...healthy, gpu_vram_total_mb: 8192 }, 'WORKER_GPU_VRAM_INSUFFICIENT'],
 ]) {
-  const status = createWanWorkerStatusPayload({ ...base, payload, env: { ZERO_WAN_GPU_ENABLED: 'true', ZERO_WAN_GPU_COSTS_CONFIRMED: 'true' } });
-  assert.equal(status.online, false, `Video Studio must not enable Wan when ${name} is unavailable`);
+  const status = evaluateWanWorkerReadiness({ ...base, payload });
+  assert.equal(status.online, false, `Readiness must fail when ${name} is unavailable`);
   assert.equal(status.status, expectedStatus);
 }
 const offlineStatus = createWanWorkerStatusPayload({ ...base, workerReachable: false, env: { ZERO_WAN_GPU_ENABLED: 'true', ZERO_WAN_GPU_COSTS_CONFIRMED: 'true' } });
@@ -140,4 +141,4 @@ console.log('Wan worker readiness regression tests passed.');
 assert.equal(isWanGpuAllowed({}), false);
 assert.equal(isWanGpuAllowed({ ZERO_WAN_GPU_ENABLED: 'true' }), false);
 assert.equal(isWanGpuAllowed({ ZERO_WAN_GPU_COSTS_CONFIRMED: 'true' }), false);
-assert.equal(isWanGpuAllowed({ ZERO_WAN_GPU_ENABLED: 'true', ZERO_WAN_GPU_COSTS_CONFIRMED: 'true' }), true);
+assert.equal(isWanGpuAllowed({ ZERO_WAN_GPU_ENABLED: 'true', ZERO_WAN_GPU_COSTS_CONFIRMED: 'true' }), false);
