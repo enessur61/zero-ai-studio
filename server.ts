@@ -348,13 +348,20 @@ app.post('/api/continuity/series/:seriesId/analyze-dramaturgy', asyncRoute(async
     ? chooseZeroChatModel(db.models, db.budgetGuard, 'cloudflare-glm-4.7-flash')
     : null;
   if (openCodeStatus.modelReady) {
-    const result = await generateOpenCodeText(
-      `${input.systemPrompt}\n\n${input.prompt}`
-    );
-    raw = result.text;
-    modelId = `opencode/${result.modelId}`;
-    costMode = 'confirmed-free-opencode';
-  } else if (cloudflareRoute?.modelId === 'cloudflare-glm-4.7-flash') {
+    try {
+      const result = await generateOpenCodeText(
+        `${input.systemPrompt}\n\n${input.prompt}`
+      );
+      raw = result.text;
+      modelId = `opencode/${result.modelId}`;
+      costMode = 'confirmed-free-opencode';
+    } catch (error) {
+      // A failed OpenCode Free request may only fall through to the explicit
+      // Cloudflare/Gemini Free-Tier gates below; no paid model is considered.
+      console.warn('[ZERO STORY SUPERVISOR] OpenCode Free request failed; checking other explicitly free routes.', error);
+    }
+  }
+  if (costMode === 'blocked' && cloudflareRoute?.modelId === 'cloudflare-glm-4.7-flash') {
     const result = await generateCloudflareText({
       systemPrompt: input.systemPrompt,
       prompt: input.prompt,
@@ -364,7 +371,8 @@ app.post('/api/continuity/series/:seriesId/analyze-dramaturgy', asyncRoute(async
     raw = result.text;
     modelId = result.modelId;
     costMode = 'confirmed-free-cloud';
-  } else {
+  }
+  if (costMode === 'blocked') {
     if (process.env.ZERO_GEMINI_FREE_TIER_ONLY !== 'true') {
       return res.status(503).json({
         error: 'KI-Analyse sicher blockiert: Kein bestätigtes kostenloses Modell verfügbar. Cloudflare benötigt den bestätigten Workers-Free-Plan; Gemini benötigt ZERO_GEMINI_FREE_TIER_ONLY=true. Kein Provider-Aufruf und kein kostenpflichtiger Fallback.',
@@ -2692,10 +2700,15 @@ async function generateFreeFilmDirectorText(params: {
   // its exact MiMo model metadata confirms zero input/output/cache pricing.
   const openCodeStatus = await getOpenCodeStatus();
   if (openCodeStatus.modelReady) {
-    const result = await generateOpenCodeText(
-      `${params.systemPrompt}\n\n${params.prompt}`
-    );
-    return { text: result.text, modelId: `opencode/${result.modelId}` };
+    try {
+      const result = await generateOpenCodeText(
+        `${params.systemPrompt}\n\n${params.prompt}`
+      );
+      return { text: result.text, modelId: `opencode/${result.modelId}` };
+    } catch (error) {
+      // Only the already-gated free Cloudflare/Gemini routes may be considered next.
+      console.warn('[ZERO FILM DIRECTOR] OpenCode Free request failed; checking other explicitly free routes.', error);
+    }
   }
 
   // Cloudflare is excluded unless the operator has explicitly confirmed a
