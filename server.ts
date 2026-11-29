@@ -340,7 +340,7 @@ app.post('/api/continuity/series/:seriesId/analyze-dramaturgy', asyncRoute(async
     const result = await generateCloudflareText({
       systemPrompt: input.systemPrompt,
       prompt: input.prompt,
-      maxTokens: Math.min(8192, Math.max(1800, sceneCount * 240)),
+      maxTokens: 1800,
       enableThinking: true,
     });
     raw = result.text;
@@ -2664,7 +2664,7 @@ Gib ausschließlich dieses JSON-Schema zurück:
 }
 cameraMovement muss einer dieser Werte sein: Statisch, Langsamer Zoom-In, Sanfter Zoom-Out, Schwenk Links, Schwenk Rechts, Vertikaler Tilt.
 Die ${sceneCount} durationSec-Werte müssen exakt ${targetDurationSec} ergeben.`,
-      maxTokens: Math.min(12000, sceneCount * 400),
+      maxTokens: Math.min(8192, Math.max(1800, sceneCount * 240)),
     });
     const parsed = parseCloudflareJsonObject(modelResponse.text) as {
       title: string;
