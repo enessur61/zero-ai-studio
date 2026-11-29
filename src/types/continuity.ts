@@ -42,7 +42,7 @@ export interface SemanticContinuityConflict {
 
 export interface DramaturgyAnalysisVersion {
   id: string; seriesId: string; version: number; createdAt: string;
-  modelId: string; costMode: 'confirmed-free-cloud' | 'local';
+  modelId: string; costMode: 'confirmed-free-cloud' | 'confirmed-free-opencode' | 'local';
   sourceFingerprint: string;
   analysis: {
     overallAssessment: string;

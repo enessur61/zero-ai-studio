@@ -341,12 +341,20 @@ app.post('/api/continuity/series/:seriesId/analyze-dramaturgy', asyncRoute(async
 
   let raw = '';
   let modelId = '';
-  let costMode: 'confirmed-free-cloud' | 'blocked' = 'blocked';
+  let costMode: 'confirmed-free-cloud' | 'confirmed-free-opencode' | 'blocked' = 'blocked';
+  const openCodeStatus = await getOpenCodeStatus();
   const cloudflareFree = isCloudflareWorkersAiConfigured() && isCloudflareWorkersAiAllowed();
   const cloudflareRoute = cloudflareFree
     ? chooseZeroChatModel(db.models, db.budgetGuard, 'cloudflare-glm-4.7-flash')
     : null;
-  if (cloudflareRoute?.modelId === 'cloudflare-glm-4.7-flash') {
+  if (openCodeStatus.modelReady) {
+    const result = await generateOpenCodeText(
+      `${input.systemPrompt}\n\n${input.prompt}`
+    );
+    raw = result.text;
+    modelId = `opencode/${result.modelId}`;
+    costMode = 'confirmed-free-opencode';
+  } else if (cloudflareRoute?.modelId === 'cloudflare-glm-4.7-flash') {
     const result = await generateCloudflareText({
       systemPrompt: input.systemPrompt,
       prompt: input.prompt,
