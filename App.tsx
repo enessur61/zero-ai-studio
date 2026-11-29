@@ -380,39 +380,23 @@ export default function App() {
           ZERO AI STUDIO
         </button>
 
-        <nav className="flex items-center gap-6 text-sm font-medium text-slate-400">
-          <button
-            onClick={() => navigateTo('brain')}
-            className={`hover:text-white transition-colors whitespace-nowrap shrink-0 ${
-              activeTab === 'brain' ? 'text-white' : ''
-            }`}
-          >
-            ZERO BRAIN
-          </button>
-          <button
-            onClick={() => navigateTo('models')}
-            className={`hover:text-white transition-colors whitespace-nowrap shrink-0 ${
-              activeTab === 'models' ? 'text-white' : ''
-            }`}
-          >
-            MODEL HUB
-          </button>
-          <button
-            onClick={() => navigateTo('director')}
-            className={`hover:text-white transition-colors whitespace-nowrap shrink-0 ${
-              activeTab === 'director' ? 'text-white' : ''
-            }`}
-          >
-            FILM DIRECTOR
-          </button>
-          <button
-            onClick={() => navigateTo('settings')}
-            className={`hover:text-white transition-colors whitespace-nowrap shrink-0 ${
-              activeTab === 'settings' ? 'text-white' : ''
-            }`}
-          >
-            BACKUP & EXPORT
-          </button>
+        <nav aria-label="Hauptnavigation" className="hidden xl:flex items-center gap-3 text-xs font-medium text-slate-400">
+          {NAV_ITEMS.map((item) => {
+            const Icon = item.icon;
+            const active = item.id === activeTab || (item.id === 'create' && ['brain','automation','director','image','video','audio','music'].includes(activeTab));
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => navigateTo(item.id)}
+                aria-current={active ? 'page' : undefined}
+                className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-2 transition-colors hover:bg-white/[0.05] hover:text-white ${active ? 'bg-white/[0.07] text-white' : ''}`}
+              >
+                <item.icon className="h-3.5 w-3.5" />
+                {item.label}
+              </button>
+            );
+          })}
         </nav>
 
         <div className="shrink-0 flex items-center gap-2">
@@ -425,7 +409,7 @@ export default function App() {
             </button>
           )}
           <button
-            onClick={() => navigateTo('director')}
+            onClick={() => navigateTo('create')}
             className="min-h-[38px] px-4 py-1.5 rounded-lg bg-[#F43F5E] hover:bg-[#E11D48] text-xs font-medium text-white transition-colors whitespace-nowrap shrink-0"
           >
             Kurzfilm starten
