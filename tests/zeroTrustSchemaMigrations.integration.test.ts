@@ -533,6 +533,192 @@ try {
       () => client.query('UPDATE zero_trust.gate_results SET status = \'FAIL\' WHERE job_id = $1 AND gate_id = \'G1\'', [jobId]),
       /append-only\/immutable/,
     );
+
+    const witnessSetId = randomUUID();
+    const witnessA = `ci:witness-a:${randomUUID()}`;
+    const witnessB = `ci:witness-b:${randomUUID()}`;
+    const witnessMembersCanonical = [witnessA, witnessB].sort()
+      .map((identity) => `${identity}:${keyId}:1`).join('\\n');
+    const witnessSetDigest = createHash('sha256').update(witnessMembersCanonical).digest();
+    await client.query(
+      `UPDATE zero_trust.service_principals SET role_code = 'TRUST_POLICY_ADMIN', workload_identity = 'ci:trust-admin'
+       WHERE database_role = $1::name`,
+      [databaseRole],
+    );
+    await client.query(
+      'SELECT zero_trust.create_witness_set($1, $2, 1, $3, 1, $4, $5, 2)',
+      [witnessSetId, rootId, policyId, policyDigest, witnessSetDigest],
+    );
+    await client.query('SELECT zero_trust.add_witness_member($1, $2, $3, 1)', [witnessSetId, witnessA, keyId]);
+    await client.query('SELECT zero_trust.add_witness_member($1, $2, $3, 1)', [witnessSetId, witnessB, keyId]);
+    const voteA = randomUUID();
+    const voteB = randomUUID();
+    await client.query(
+      `UPDATE zero_trust.service_principals SET role_code = 'WITNESS_OPERATOR', workload_identity = $2
+       WHERE database_role = $1::name`,
+      [databaseRole, witnessA],
+    );
+    await client.query(
+      'SELECT zero_trust.record_witness_vote($1, $2, $3, $4, $5)',
+      [voteA, witnessSetId, 'APPROVE', Buffer.alloc(32, 0xe1), Buffer.from('synthetic-witness-signature-a')],
+    );
+    await client.query(
+      `UPDATE zero_trust.service_principals SET role_code = 'RESULT_VERIFIER', workload_identity = 'ci:independent-verifier'
+       WHERE database_role = $1::name`,
+      [databaseRole],
+    );
+    await client.query('SELECT zero_trust.verify_witness_vote($1, TRUE, $2)', [voteA, Buffer.alloc(32, 0xe2)]);
+    await client.query(
+      `UPDATE zero_trust.service_principals SET role_code = 'WITNESS_OPERATOR', workload_identity = $2
+       WHERE database_role = $1::name`,
+      [databaseRole, witnessB],
+    );
+    await client.query(
+      'SELECT zero_trust.record_witness_vote($1, $2, $3, $4, $5)',
+      [voteB, witnessSetId, 'APPROVE', Buffer.alloc(32, 0xe3), Buffer.from('synthetic-witness-signature-b')],
+    );
+    await client.query(
+      `UPDATE zero_trust.service_principals SET role_code = 'RESULT_VERIFIER', workload_identity = 'ci:independent-verifier'
+       WHERE database_role = $1::name`,
+      [databaseRole],
+    );
+    await client.query('SELECT zero_trust.verify_witness_vote($1, TRUE, $2)', [voteB, Buffer.alloc(32, 0xe4)]);
+    await client.query(
+      `UPDATE zero_trust.service_principals SET role_code = 'TRUST_POLICY_ADMIN', workload_identity = 'ci:trust-admin'
+       WHERE database_role = $1::name`,
+      [databaseRole],
+    );
+    const activatedWitnessSet = await client.query<{ activate_witness_set: string }>(
+      'SELECT zero_trust.activate_witness_set($1)', [witnessSetId],
+    );
+    assert.equal(activatedWitnessSet.rows[0]?.activate_witness_set, 'ACTIVE');
+    await expectDatabaseReject(
+      () => client.query('SELECT zero_trust.add_witness_member($1, $2, $3, 1)', [witnessSetId, `ci:witness-late:${randomUUID()}`, keyId]),
+      /membership is frozen/,
+    );
+
+    const fenceHead0 = Buffer.alloc(32, 0x71);
+    const fenceHead1 = Buffer.alloc(32, 0x72);
+    const fenceHead2 = Buffer.alloc(32, 0x73);
+    const advancedFence = await client.query<{ advance_global_fork_fence: string }>(
+      'SELECT zero_trust.advance_global_fork_fence($1, 0, $2, $3, $4)',
+      [randomUUID(), fenceHead0, fenceHead1, Buffer.alloc(32, 0xe5)],
+    );
+    assert.equal(advancedFence.rows[0]?.advance_global_fork_fence, 'ADVANCED');
+    const forkDetected = await client.query<{ advance_global_fork_fence: string }>(
+      'SELECT zero_trust.advance_global_fork_fence($1, 0, $2, $3, $4)',
+      [randomUUID(), fenceHead0, Buffer.alloc(32, 0x74), Buffer.alloc(32, 0xe6)],
+    );
+    assert.equal(forkDetected.rows[0]?.advance_global_fork_fence, 'FORK_DETECTED');
+    await client.query(
+      `UPDATE zero_trust.service_principals SET role_code = 'RECOVERY_OPERATOR', workload_identity = 'ci:recovery-requester'
+       WHERE database_role = $1::name`,
+      [databaseRole],
+    );
+    const recoveryId = randomUUID();
+    await client.query(
+      'SELECT zero_trust.create_recovery_case($1, $2, $3, $4, $5)',
+      [recoveryId, 'GLOBAL_FORK_FENCE', 'global', Buffer.alloc(32, 0xe7), fenceHead1],
+    );
+    const approvalId = randomUUID();
+    await client.query(
+      `UPDATE zero_trust.service_principals SET role_code = 'RECOVERY_OPERATOR', workload_identity = 'ci:recovery-approver'
+       WHERE database_role = $1::name`,
+      [databaseRole],
+    );
+    await client.query(
+      'SELECT zero_trust.submit_recovery_approval($1, $2, $3, $4)',
+      [approvalId, recoveryId, 'APPROVE', Buffer.alloc(32, 0xe8)],
+    );
+    await client.query(
+      `UPDATE zero_trust.service_principals SET role_code = 'RESULT_VERIFIER', workload_identity = 'ci:independent-verifier'
+       WHERE database_role = $1::name`,
+      [databaseRole],
+    );
+    await client.query('SELECT zero_trust.verify_recovery_approval($1, TRUE, $2)', [approvalId, Buffer.alloc(32, 0xe9)]);
+    await client.query(
+      `UPDATE zero_trust.service_principals SET role_code = 'RECOVERY_OPERATOR', workload_identity = 'ci:recovery-requester'
+       WHERE database_role = $1::name`,
+      [databaseRole],
+    );
+    const reconciledRecovery = await client.query<{ reconcile_recovery_case: string }>(
+      'SELECT zero_trust.reconcile_recovery_case($1, $2, $3)',
+      [recoveryId, 'RECONCILED', Buffer.alloc(32, 0xea)],
+    );
+    assert.equal(reconciledRecovery.rows[0]?.reconcile_recovery_case, 'RECONCILED');
+    const clearedFence = await client.query<{ clear_global_fork_fence: string }>(
+      'SELECT zero_trust.clear_global_fork_fence($1, $2, $3, $4, $5)',
+      [recoveryId, fenceHead1, fenceHead2, randomUUID(), Buffer.alloc(32, 0xeb)],
+    );
+    assert.equal(clearedFence.rows[0]?.clear_global_fork_fence, 'OPEN');
+
+    await client.query(
+      `UPDATE zero_trust.service_principals SET role_code = 'SECURITY_AUDITOR', workload_identity = 'ci:audit-genesis'
+       WHERE database_role = $1::name`,
+      [databaseRole],
+    );
+    const genesisDigest = Buffer.alloc(32, 0xec);
+    const genesisSequence = await client.query<{ initialize_audit_genesis: string }>(
+      'SELECT zero_trust.initialize_audit_genesis($1, $2)',
+      [randomUUID(), genesisDigest],
+    );
+    assert.equal(Number(genesisSequence.rows[0]?.initialize_audit_genesis), 1);
+    const auditSequence = await client.query<{ append_audit_event: string }>(
+      'SELECT zero_trust.append_audit_event($1, $2, $3)',
+      [randomUUID(), 'CI_SYNTHETIC_AUDIT_EVENT', Buffer.alloc(32, 0xed)],
+    );
+    assert.equal(Number(auditSequence.rows[0]?.append_audit_event), 2);
+    await expectDatabaseReject(
+      () => client.query('UPDATE zero_trust.audit_events SET event_type = $1 WHERE sequence_no = 1', ['TAMPERED']),
+      /append-only/,
+    );
+
+    const outboxEventId = randomUUID();
+    const outboxReceiptId = randomUUID();
+    const outboxPayload = Buffer.from('synthetic-zero-recipient-receipt-payload');
+    const outboxPayloadDigest = createHash('sha256').update(outboxPayload).digest();
+    await client.query(
+      `UPDATE zero_trust.service_principals SET role_code = 'TRUST_POLICY_ADMIN', workload_identity = 'ci:trust-admin'
+       WHERE database_role = $1::name`,
+      [databaseRole],
+    );
+    await client.query(
+      'SELECT zero_trust.enqueue_outbox_event($1, $2, $3, $4, $5, $6)',
+      [outboxEventId, 'CI', jobId, 'CI_RECEIPT_REQUIRED', 'ci:outbox-recipient', outboxPayload],
+    );
+    await client.query(
+      `UPDATE zero_trust.service_principals SET role_code = 'OUTBOX_RECEIVER', workload_identity = 'ci:outbox-recipient'
+       WHERE database_role = $1::name`,
+      [databaseRole],
+    );
+    const leasedOutbox = await client.query<{ event_id: string; payload_digest: Buffer }>(
+      'SELECT * FROM zero_trust.lease_outbox_event($1, 30)', [outboxEventId],
+    );
+    assert.equal(leasedOutbox.rows[0]?.event_id, outboxEventId);
+    assert.deepEqual(leasedOutbox.rows[0]?.payload_digest, outboxPayloadDigest);
+    await client.query(
+      'SELECT zero_trust.acknowledge_outbox_receipt($1, $2, $3, $4)',
+      [outboxReceiptId, outboxEventId, outboxPayloadDigest, Buffer.alloc(32, 0xee)],
+    );
+    await client.query(
+      `UPDATE zero_trust.service_principals SET role_code = 'RESULT_VERIFIER', workload_identity = 'ci:independent-verifier'
+       WHERE database_role = $1::name`,
+      [databaseRole],
+    );
+    const outboxAck = await client.query<{ verify_outbox_receipt: string }>(
+      'SELECT zero_trust.verify_outbox_receipt($1, TRUE, $2)',
+      [outboxEventId, Buffer.alloc(32, 0xef)],
+    );
+    assert.equal(outboxAck.rows[0]?.verify_outbox_receipt, 'ACKNOWLEDGED');
+    const outboxStatus = await client.query<{ status: string }>(
+      'SELECT status FROM zero_trust.outbox_events WHERE event_id = $1', [outboxEventId],
+    );
+    assert.equal(outboxStatus.rows[0]?.status, 'ACKNOWLEDGED');
+    await expectDatabaseReject(
+      () => client.query('UPDATE zero_trust.outbox_receipts SET receipt_digest = $1 WHERE event_id = $2', [Buffer.alloc(32, 0x01), outboxEventId]),
+      /append-only/,
+    );
+
     await client.query('ROLLBACK');
   } catch (error) {
     await client.query('ROLLBACK').catch(() => undefined);
