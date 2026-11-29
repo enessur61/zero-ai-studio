@@ -12,6 +12,7 @@ import json
 import math
 import os
 import re
+import signal
 import subprocess
 import sys
 import tempfile
@@ -33,10 +34,8 @@ _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 _GIT_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 _REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 
-# Capture the process primitive and canonical interpreter once, at module load.
-# The verifier never consults mutable sys.executable, subprocess attributes or
-# inherited Python/dynamic-loader environment variables at invocation time.
-_TRUSTED_POPEN = subprocess.Popen
+# Capture the canonical interpreter path for child execution. This does not
+# authenticate the interpreter or package; process exit never asserts crypto trust.
 _TRUSTED_EXECUTABLE = os.path.realpath(sys.executable)
 
 
@@ -80,6 +79,7 @@ class VerificationResult:
     supplier_approved: bool = False
     production_approved: bool = False
     statement: Mapping[str, Any] | None = None
+    process_succeeded: bool = False
 
 
 def _result(status: str, detail: str, statement: Mapping[str, Any] | None = None) -> VerificationResult:
@@ -225,7 +225,7 @@ def _validate_statement(statement: Mapping[str, Any], expected: ExpectedBuild) -
 
 def _invoke_sigstore(snapshot_path: Path, expected: ExpectedBuild, temp_dir: str,
                      timeout_seconds: int) -> bool:
-    """Run Sigstore with a captured executable/process primitive and isolated context."""
+    """Return only whether the child process exited zero; never assert crypto trust."""
     if (not isinstance(_TRUSTED_EXECUTABLE, str)
             or not os.path.isabs(_TRUSTED_EXECUTABLE)
             or not os.path.isfile(_TRUSTED_EXECUTABLE)):
@@ -248,7 +248,7 @@ def _invoke_sigstore(snapshot_path: Path, expected: ExpectedBuild, temp_dir: str
     }
     process = None
     try:
-        process = _TRUSTED_POPEN(
+        process = subprocess.Popen(
             args,
             cwd=temp_dir,
             env=isolated_env,
@@ -257,18 +257,38 @@ def _invoke_sigstore(snapshot_path: Path, expected: ExpectedBuild, temp_dir: str
             stderr=subprocess.DEVNULL,
             close_fds=True,
             shell=False,
+            start_new_session=(os.name == "posix"),
         )
         return_code = process.wait(timeout=timeout_seconds)
         return type(return_code) is int and return_code == 0
     except subprocess.TimeoutExpired:
         if process is not None:
             try:
-                process.kill()
-                process.wait()
+                if os.name == "posix":
+                    os.killpg(process.pid, signal.SIGKILL)
+                else:
+                    process.kill()
+            except ProcessLookupError:
+                pass
+            except OSError:
+                pass
+            except Exception:
+                pass
+            try:
+                process.wait(timeout=5)
             except Exception:
                 pass
         return False
     except Exception:
+        if process is not None:
+            try:
+                if os.name == "posix":
+                    os.killpg(process.pid, signal.SIGKILL)
+                else:
+                    process.kill()
+                process.wait(timeout=5)
+            except Exception:
+                pass
         return False
 
 
@@ -279,12 +299,13 @@ def verify_github_build_bundle(
     timeout_seconds: int = 90,
     max_bundle_bytes: int = MAX_BUNDLE_BYTES,
 ) -> VerificationResult:
-    """Verify a GitHub Sigstore bundle and exact SLSA provenance claims.
+    """Check SLSA claims and run Sigstore as an isolated child process.
 
-    The isolated Sigstore CLI validates certificate, GitHub OIDC identity,
-    DSSE signature, SCT and Rekor inclusion. Local checks bind its statement
-    to the expected repository, workflow, ref, commit and wheel digest.
-    Supplier and production approval remain separate and always false here.
+    A zero child exit code is process-orchestration evidence only. A Python
+    caller can replace process-launch primitives in its own interpreter, so
+    this API NEVER promotes that result to cryptographic trust. A separately
+    authenticated verifier receipt is required for that status.
+    ZERO supplier and production approval always remain false here.
     """
     try:
         if type(expected) is not ExpectedBuild:
@@ -320,17 +341,18 @@ def verify_github_build_bundle(
             # Verify that the exact file bytes still equal the checked snapshot.
             if bundle_path.read_bytes() != snapshot:
                 return _result("VERIFICATION_FAILED", "immutable bundle snapshot changed before verification", statement)
-            if not _invoke_sigstore(bundle_path, expected, temp_dir, timeout_seconds):
+            process_succeeded = _invoke_sigstore(bundle_path, expected, temp_dir, timeout_seconds)
+            if not process_succeeded:
                 return _result(
                     "VERIFICATION_FAILED",
-                    "isolated Sigstore verifier rejected the bundle or could not complete",
+                    "isolated Sigstore process failed, timed out, or could not complete",
                     statement,
                 )
     except (OSError, ValueError, RecursionError, OverflowError):
         return _result("VERIFICATION_FAILED", "Sigstore verifier could not complete", statement)
 
     return VerificationResult(
-        "CRYPTOGRAPHICALLY_VERIFIED",
-        "Isolated Sigstore verification and exact SLSA subject/source/workflow checks passed; ZERO supplier approval remains separate",
-        True, False, False, statement,
+        "VERIFIER_PROCESS_SUCCEEDED_UNCONFIRMED",
+        "Sigstore child process exited zero and SLSA claims matched; cryptographic trust is NOT established by this Python orchestration result",
+        False, False, False, statement, True,
     )

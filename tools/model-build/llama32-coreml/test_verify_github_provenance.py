@@ -23,6 +23,7 @@ class FakeCompleted:
         self.returncode = returncode
         self.killed = False
         self.wait_calls = []
+        self.pid = 4242
 
     def wait(self, timeout=None):
         self.wait_calls.append(timeout)
@@ -58,14 +59,14 @@ class GitHubBundleVerificationTests(unittest.TestCase):
 
     def setUp(self):
         self.runner = FakeRunner(0)
-        self.patch_runner = patch("verify_github_provenance._TRUSTED_POPEN", self.runner)
+        self.patch_runner = patch("verify_github_provenance.subprocess.Popen", self.runner)
         self.patch_runner.start()
         self.addCleanup(self.patch_runner.stop)
 
     def verify(self, bundle, expected, runner=None, **kwargs):
         if runner is None:
             return _verify_github_build_bundle(bundle, expected, **kwargs)
-        with patch("verify_github_provenance._TRUSTED_POPEN", runner):
+        with patch("verify_github_provenance.subprocess.Popen", runner):
             return _verify_github_build_bundle(bundle, expected, **kwargs)
 
     def expected(self, **changes):
@@ -127,8 +128,9 @@ class GitHubBundleVerificationTests(unittest.TestCase):
 
     def test_valid_synthetic_statement_uses_isolated_sigstore_command(self):
         result = self.verify(self.bundle(), self.expected())
-        self.assertEqual(result.status, "CRYPTOGRAPHICALLY_VERIFIED")
-        self.assertTrue(result.cryptographically_verified)
+        self.assertEqual(result.status, "VERIFIER_PROCESS_SUCCEEDED_UNCONFIRMED")
+        self.assertTrue(result.process_succeeded)
+        self.assertFalse(result.cryptographically_verified)
         self.assertFalse(result.supplier_approved)
         self.assertFalse(result.production_approved)
         args, kwargs = self.runner.calls[0]
@@ -144,6 +146,7 @@ class GitHubBundleVerificationTests(unittest.TestCase):
         self.assertIn(self.COMMIT, args)
         self.assertIn("--ref", args)
         self.assertEqual(kwargs["shell"], False)
+        self.assertTrue(kwargs["start_new_session"])
         self.assertEqual(kwargs["close_fds"], True)
         self.assertNotIn("PATH", kwargs["env"])
         self.assertNotIn("PYTHONPATH", kwargs["env"])
@@ -155,7 +158,7 @@ class GitHubBundleVerificationTests(unittest.TestCase):
 
     def test_runtime_interpreter_and_subprocess_module_mutations_do_not_change_captured_boundary(self):
         replacement = FakeRunner(0)
-        with patch("verify_github_provenance._TRUSTED_POPEN", replacement), \
+        with patch("verify_github_provenance.subprocess.Popen", replacement), \
              patch("verify_github_provenance.sys.executable", "/tmp/attacker-python"), \
              patch("verify_github_provenance.subprocess.Popen", side_effect=AssertionError("module Popen used")), \
              patch.dict(os.environ, {
@@ -165,7 +168,9 @@ class GitHubBundleVerificationTests(unittest.TestCase):
                  "DYLD_INSERT_LIBRARIES": "/tmp/attacker.dylib",
              }, clear=False):
             result = _verify_github_build_bundle(self.bundle(), self.expected())
-        self.assertEqual(result.status, "CRYPTOGRAPHICALLY_VERIFIED")
+        self.assertEqual(result.status, "VERIFIER_PROCESS_SUCCEEDED_UNCONFIRMED")
+        self.assertTrue(result.process_succeeded)
+        self.assertFalse(result.cryptographically_verified)
         args, kwargs = replacement.calls[0]
         self.assertEqual(args[0], _TRUSTED_EXECUTABLE)
         self.assertIn("-I", args)
@@ -200,7 +205,36 @@ class GitHubBundleVerificationTests(unittest.TestCase):
         runner = TimeoutRunner()
         result = self.verify(self.bundle(), self.expected(), runner=runner)
         self.assertEqual(result.status, "VERIFICATION_FAILED")
-        self.assertTrue(runner.processes[0].killed)
+        self.assertEqual(runner.processes[0].wait_calls[-1], 5)
+
+    def test_fake_zero_exit_never_produces_cryptographic_success(self):
+        fake = FakeRunner(0)
+        result = self.verify(self.bundle(), self.expected(), runner=fake)
+        self.assertEqual(result.status, "VERIFIER_PROCESS_SUCCEEDED_UNCONFIRMED")
+        self.assertTrue(result.process_succeeded)
+        self.assertFalse(result.cryptographically_verified)
+        self.assertFalse(result.supplier_approved)
+        self.assertFalse(result.production_approved)
+
+    def test_timeout_uses_process_group_kill_and_bounded_reap(self):
+        class TimeoutProcess(FakeCompleted):
+            def wait(self, timeout=None):
+                self.wait_calls.append(timeout)
+                if timeout == 5:
+                    return -9
+                raise subprocess.TimeoutExpired("sigstore", timeout)
+        class TimeoutRunner(FakeRunner):
+            def __call__(self, args, **kwargs):
+                self.calls.append((args, kwargs))
+                process = TimeoutProcess(0)
+                self.processes.append(process)
+                return process
+        runner = TimeoutRunner()
+        with patch("verify_github_provenance.os.killpg") as killpg:
+            result = self.verify(self.bundle(), self.expected(), runner=runner)
+        self.assertEqual(result.status, "VERIFICATION_FAILED")
+        self.assertEqual(runner.processes[0].wait_calls, [90, 5])
+        killpg.assert_called_once_with(4242, __import__("signal").SIGKILL)
 
     def test_process_creation_error_fails_closed(self):
         def broken_popen(*args, **kwargs):
@@ -328,10 +362,11 @@ class GitHubBundleVerificationTests(unittest.TestCase):
             observed["mode"] = path.stat().st_mode & 0o777
             observed["path"] = path
         runner = FakeRunner(0, on_call=mutate_after_snapshot)
-        with patch("verify_github_provenance._TRUSTED_POPEN", runner), \
+        with patch("verify_github_provenance.subprocess.Popen", runner), \
              patch("verify_github_provenance.json.dumps", wraps=json.dumps) as dumps:
             result = _verify_github_build_bundle(bundle, self.expected())
-        self.assertEqual(result.status, "CRYPTOGRAPHICALLY_VERIFIED")
+        self.assertEqual(result.status, "VERIFIER_PROCESS_SUCCEEDED_UNCONFIRMED")
+        self.assertFalse(result.cryptographically_verified)
         self.assertEqual(dumps.call_count, 1)
         self.assertTrue(observed["during_exists"])
         self.assertEqual(observed["bytes"], original_snapshot)
@@ -346,7 +381,8 @@ class GitHubBundleVerificationTests(unittest.TestCase):
             observed["cwd"] = Path(kwargs["cwd"])
             observed["directory_mode"] = observed["cwd"].stat().st_mode & 0o777
         result = self.verify(self.bundle(), self.expected(), runner=FakeRunner(0, on_call=inspect_path))
-        self.assertEqual(result.status, "CRYPTOGRAPHICALLY_VERIFIED")
+        self.assertEqual(result.status, "VERIFIER_PROCESS_SUCCEEDED_UNCONFIRMED")
+        self.assertFalse(result.cryptographically_verified)
         self.assertEqual(observed["path"].parent, observed["cwd"])
         self.assertEqual(observed["directory_mode"], 0o700)
         self.assertFalse(observed["path"].exists())
