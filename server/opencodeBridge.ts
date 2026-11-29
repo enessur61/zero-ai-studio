@@ -1,5 +1,6 @@
 export const OPENCODE_PROVIDER_ID = 'opencode';
 export const OPENCODE_FREE_MODEL_ID = 'mimo-v2.6-flash-free';
+/** Known free models are preference-ranked only; live eligibility is determined by strict zero-price metadata below. */
 export const OPENCODE_FREE_MODEL_IDS = [
   'mimo-v2.6-flash-free',
   'deepseek-v4.1-flash-free',
