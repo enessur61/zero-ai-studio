@@ -36,17 +36,17 @@ MAX_PAYLOAD_BYTES = 512 * 1024
 MAX_CHALLENGE_BYTES = 64 * 1024
 MAX_ROOT_BYTES = 256 * 1024
 MAX_DEPTH = 32
+MAX_CHALLENGE_TTL_SECONDS = 300
+OFFLINE_VALID_STATUS = "OFFLINE_TEST_ONLY_RECEIPT_VALID_UNTRUSTED"
 SHA = re.compile(r"^[0-9a-f]{64}$")
 KEY_ID = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
 IDENTIFIER = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
 NONCE = re.compile(r"^[A-Za-z0-9_-]{43}$")
 
-# These values are intentionally unset. They must be provisioned by a
-# separately reviewed ZERO release, never by a receipt or caller argument.
-TRUST_ROOT_PUBLIC_KEY_B64: str | None = None
-TRUST_ROOT_ENVELOPE_PATH: str | None = None
-MIN_TRUST_ROOT_VERSION: int | None = None
-REPLAY_DB_PATH: str | None = None
+# There is deliberately no in-process production trust configuration.
+# A Python module variable, file path, or caller-provided object is not an
+# independently authenticated trust anchor. Production verification remains
+# disabled until a separately authenticated verifier service exists.
 
 
 @dataclass(frozen=True)
@@ -431,10 +431,14 @@ def _load_trust_context(
         seen.add(kid)
         if type(record["rootVersion"]) is not int or record["rootVersion"] != version:
             raise ValueError("receipt key root version mismatch")
-        if record["status"] not in ("ACTIVE", "RETIRING", "REVOKED"):
+        if type(record["status"]) is not str or record["status"] not in ("ACTIVE", "RETIRING", "REVOKED"):
             raise ValueError("invalid receipt key status")
         for field in ("verifierId", "signerIdentity", "oidcIssuer"):
-            if not isinstance(record[field], str) or not record[field]:
+            if (
+                not isinstance(record[field], str)
+                or not record[field]
+                or any(c in record[field] for c in "\r\n\x00")
+            ):
                 raise ValueError("invalid receipt key identity")
         before, after = _time(record["notBefore"]), _time(record["notAfter"])
         if before is None or after is None or before > after:
@@ -525,8 +529,12 @@ def _verify_challenge(challenge_envelope: bytes, context: TrustContext, now: dat
         ):
             raise ValueError("invalid challenge field: " + field)
     issued, expires = _time(challenge["issuedAt"]), _time(challenge["expiresAt"])
-    if issued is None or expires is None or issued >= expires or not issued <= now <= expires:
-        raise ValueError("challenge expired or not yet valid")
+    if (
+        issued is None or expires is None or issued >= expires
+        or (expires - issued).total_seconds() > MAX_CHALLENGE_TTL_SECONDS
+        or not issued <= now <= expires
+    ):
+        raise ValueError("challenge expired, overlong, or not yet valid")
     return challenge
 
 
@@ -560,7 +568,10 @@ def _validate_vsa(statement: dict, challenge: dict, key: TrustedReceiptKey, now:
     if type(version) is not dict or set(version) != {"verifier_version", "verifier_image"}:
         return "RECEIPT_SCHEMA_INVALID"
     if (
-        verifier["id"] != challenge["verifierId"]
+        type(verifier["id"]) is not str
+        or type(version["verifier_version"]) is not str
+        or type(version["verifier_image"]) is not str
+        or verifier["id"] != challenge["verifierId"]
         or verifier["id"] != key.verifier_id
         or version["verifier_version"] != challenge["verifierVersion"]
         or version["verifier_image"] != challenge["runtimeImageDigest"]
@@ -643,7 +654,7 @@ def _validate_vsa(statement: dict, challenge: dict, key: TrustedReceiptKey, now:
     return None
 
 
-def _verify_receipt_with_context(
+def _verify_receipt_for_offline_tests(
     envelope_bytes: bytes,
     challenge_envelope_bytes: bytes,
     artifact_bytes: bytes,
@@ -651,14 +662,24 @@ def _verify_receipt_with_context(
     context: TrustContext,
     replay_store: ReplayStore,
     now: datetime,
+    expected_caller_identity: str,
 ) -> VerificationResult:
+    """Test-only cryptographic exercise; never yields a production trust status."""
     digest = hashlib.sha256(envelope_bytes).hexdigest() if type(envelope_bytes) is bytes else None
     try:
         if now.tzinfo is None or now.utcoffset() is None:
             return _result("POLICY_HOLD", "verification clock must be timezone-aware", digest)
         if type(artifact_bytes) is not bytes or type(bundle_bytes) is not bytes:
             return _result("POLICY_HOLD", "artifact and bundle bytes are required", digest)
+        if (
+            not isinstance(expected_caller_identity, str)
+            or not expected_caller_identity
+            or any(c in expected_caller_identity for c in "\r\n\x00")
+        ):
+            return _result("POLICY_HOLD", "expected caller identity is required", digest)
         challenge = _verify_challenge(challenge_envelope_bytes, context, now)
+        if challenge["callerIdentity"] != expected_caller_identity:
+            return _result("RECEIPT_IDENTITY_MISMATCH", "challenge caller identity mismatch", digest)
         if hashlib.sha256(artifact_bytes).hexdigest() != challenge["artifactSha256"]:
             return _result("SUBJECT_MISMATCH", "artifact bytes do not match signed challenge", digest)
         if hashlib.sha256(bundle_bytes).hexdigest() != challenge["bundleSha256"]:
@@ -703,9 +724,9 @@ def _verify_receipt_with_context(
         ) is not True:
             return _result("RECEIPT_REPLAYED", "challenge or receipt already consumed", digest)
         return VerificationResult(
-            "CRYPTOGRAPHICALLY_VERIFIED",
-            "signed challenge, artifact, bundle, DSSE/VSA, root and replay state verified",
-            True,
+            OFFLINE_VALID_STATUS,
+            "offline cryptographic checks passed; trust context and replay state are not production-authenticated",
+            False,
             False,
             False,
             digest,
@@ -725,19 +746,10 @@ def verify_receipt(
     artifact_bytes: bytes,
     bundle_bytes: bytes,
 ) -> VerificationResult:
-    """Production entry point. Returns HOLD until protected ZERO anchors are provisioned."""
+    """Production entry point: intentionally fail-closed in this in-process prototype."""
     digest = hashlib.sha256(envelope_bytes).hexdigest() if type(envelope_bytes) is bytes else None
-    if (not TRUST_ROOT_PUBLIC_KEY_B64 or not TRUST_ROOT_ENVELOPE_PATH or not REPLAY_DB_PATH
-            or type(MIN_TRUST_ROOT_VERSION) is not int or MIN_TRUST_ROOT_VERSION < 1):
-        return _result("POLICY_HOLD", "ZERO trust anchors and durable replay store are not provisioned", digest)
-    try:
-        now = datetime.now(timezone.utc)
-        root_bytes = Path(TRUST_ROOT_ENVELOPE_PATH).read_bytes()
-        context = _load_trust_context(root_bytes, TRUST_ROOT_PUBLIC_KEY_B64, now, MIN_TRUST_ROOT_VERSION)
-        replay = SQLiteReplayStore(REPLAY_DB_PATH)
-        return _verify_receipt_with_context(
-            envelope_bytes, challenge_envelope_bytes, artifact_bytes, bundle_bytes,
-            context, replay, now
-        )
-    except Exception:
-        return _result("POLICY_HOLD", "production trust context unavailable", digest)
+    return _result(
+        "POLICY_HOLD",
+        "independent ZERO verifier identity and rollback-resistant trust/replay services are not provisioned",
+        digest,
+    )
