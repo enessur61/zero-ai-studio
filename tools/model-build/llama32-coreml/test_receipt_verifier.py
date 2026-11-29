@@ -64,6 +64,9 @@ class ReceiptTests(unittest.TestCase):
     def test_replay_rejected(self):
         self.assertEqual(self.verify().status,"CRYPTOGRAPHICALLY_VERIFIED")
         self.assertEqual(self.verify().status,"RECEIPT_REPLAYED")
+    def test_receipt_id_reuse_across_challenges_rejected_by_replay_store(self):
+        self.assertTrue(self.replay.consume("c-1","r-1","n-1","2026-11-29T10:05:00Z"))
+        self.assertFalse(self.replay.consume("c-2","r-1","n-2","2026-11-29T10:05:00Z"))
     def test_signature_tampering_rejected(self):
         x=json.loads(self.envelope()); x["signatures"][0]["sig"]=base64.b64encode(b"x"*64).decode()
         self.assertEqual(self.verify(json.dumps(x).encode()).status,"RECEIPT_SIGNATURE_INVALID")

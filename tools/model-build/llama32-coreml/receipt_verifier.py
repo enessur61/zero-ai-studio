@@ -61,10 +61,12 @@ class VerificationResult:
     receipt_sha256: str | None = None
 
 class RootStore(Protocol):
+    """Externally provisioned trust store; version state must be durable and monotonic."""
     def current_version(self) -> int: ...
     def get_key(self, key_id: str) -> TrustedReceiptKey | None: ...
 
 class ReplayStore(Protocol):
+    """Durable atomic consume: reject any previously used challenge_id OR receipt_id."""
     def consume(self, challenge_id: str, receipt_id: str, nonce_sha256: str, expires_at: str) -> bool: ...
 
 def _result(status: str, detail: str, digest: str | None = None) -> VerificationResult:
