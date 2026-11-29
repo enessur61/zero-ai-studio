@@ -110,6 +110,8 @@ class SQLiteReplayStore:
         requested.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         if requested.parent.is_symlink() or not requested.parent.is_dir():
             raise ValueError("replay database parent must be a real directory")
+        if requested.parent.stat().st_mode & 0o022:
+            raise ValueError("replay database parent must not be group/world writable")
         self.path = requested.parent.resolve(strict=True) / requested.name
         flags = os.O_CREAT | os.O_EXCL | os.O_RDWR
         if not hasattr(os, "O_NOFOLLOW"):
@@ -158,6 +160,7 @@ class SQLiteReplayStore:
             not stat.S_ISREG(info.st_mode)
             or info.st_nlink != 1
             or info.st_mode & 0o077
+            or (hasattr(os, "getuid") and info.st_uid != os.getuid())
         ):
             raise ValueError("replay database must be private, regular, and single-link")
 
@@ -190,6 +193,20 @@ class SQLiteReplayStore:
         tables = [name for kind, name in objects if kind == "table"]
         if tables != ["consumed_receipts"]:
             raise ValueError("unexpected replay database schema")
+        table_sql = connection.execute(
+            "SELECT sql FROM sqlite_master WHERE type='table' AND name='consumed_receipts'"
+        ).fetchone()[0]
+        normalized_sql = " ".join(table_sql.split()).casefold()
+        expected_sql = (
+            "create table consumed_receipts ( challenge_id text primary key, "
+            "receipt_id text not null unique, nonce_sha256 text not null unique, "
+            "expires_at text not null, consumed_at text not null )"
+        )
+        expected_sql_if = expected_sql.replace(
+            "create table consumed_receipts", "create table if not exists consumed_receipts"
+        )
+        if normalized_sql not in (expected_sql, expected_sql_if):
+            raise ValueError("replay database DDL does not match the ZERO schema")
         columns = connection.execute("PRAGMA table_info(consumed_receipts)").fetchall()
         actual = tuple((row[1], row[2].upper(), row[3], row[5]) for row in columns)
         if actual != self._COLUMNS:
@@ -197,7 +214,7 @@ class SQLiteReplayStore:
         indexes = connection.execute("PRAGMA index_list(consumed_receipts)").fetchall()
         unique_columns = set()
         for index in indexes:
-            if index[2] == 1:
+            if index[2] == 1 and index[4] == 0:
                 quoted = '"' + index[1].replace('"', '""') + '"'
                 names = tuple(
                     row[2] for row in connection.execute(

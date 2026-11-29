@@ -233,7 +233,10 @@ class ReceiptVerifierTests(unittest.TestCase):
     def test_challenge_signature_tampering_rejected(self):
         tampered = bytearray(self.challenge_envelope)
         tampered[-3] = ord("A") if tampered[-3] != ord("A") else ord("B")
-        self.assertNotEqual(self.verify(challenge=bytes(tampered)).status, "CRYPTOGRAPHICALLY_VERIFIED")
+        self.assertIn(
+            self.verify(challenge=bytes(tampered)).status,
+            {"POLICY_HOLD", "RECEIPT_SIGNATURE_INVALID"},
+        )
 
     def test_wrong_challenge_signer_rejected(self):
         wrong = signed_document(
