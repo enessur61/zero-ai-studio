@@ -63,12 +63,12 @@ try {
   const migrations = await pool.query<{ version: number }>(
     'SELECT version FROM zero_schema_migrations ORDER BY version',
   );
-  assert.deepEqual(migrations.rows.map((row) => Number(row.version)), [1, 2, 3, 4, 5, 6, 7, 8]);
+  assert.deepEqual(migrations.rows.map((row) => Number(row.version)), [1, 2, 3, 4, 5, 6, 7, 8, 9]);
 
   const globalMigrations = await pool.query<{ version: number }>(
     'SELECT version FROM public.zero_schema_global_migrations ORDER BY version',
   );
-  assert.deepEqual(globalMigrations.rows.map((row) => Number(row.version)), [5, 6, 7, 8]);
+  assert.deepEqual(globalMigrations.rows.map((row) => Number(row.version)), [5, 6, 7, 8, 9]);
   // Exercise the real PostgreSQL functions with synthetic keys and attestations only.
   // This proves transaction/constraint behavior, not external KMS cryptographic validity.
   const client = await pool.connect();
