@@ -780,12 +780,14 @@ BEGIN
     ELSE
       roles := CASE
         WHEN t.tablename IN ('trust_roots','trusted_keys','policies','witness_sets','witness_members','witness_votes')
-          THEN '''TRUST_POLICY_ADMIN'',''TRUST_ROOT_AUTHORITY'',''WITNESS_OPERATOR'',''RECEIPT_SIGNER'',''RESULT_VERIFIER'',''SECURITY_AUDITOR'''
+          THEN '''TRUST_POLICY_ADMIN'',''TRUST_ROOT_AUTHORITY'',''WITNESS_OPERATOR'',''EVALUATION_OPERATOR'',''RECEIPT_SIGNER'',''RESULT_VERIFIER'',''SECURITY_AUDITOR'''
         WHEN t.tablename IN ('challenges','nonce_escrows','nonce_escrow_verifications','idempotency_records','replay_claims')
           THEN '''EVIDENCE_SUBMITTER'',''EVALUATION_OPERATOR'',''EVALUATOR_WORKLOAD'',''RECEIPT_SIGNER'',''KMS_VERIFIER'',''SECURITY_AUDITOR'''
         WHEN t.tablename IN ('verification_jobs','evidence_register','evidence_verification_records','gate_results','conflicts','evaluation_results')
           THEN '''EVIDENCE_SUBMITTER'',''EVALUATOR_WORKLOAD'',''EVALUATION_OPERATOR'',''RECEIPT_SIGNER'',''RESULT_VERIFIER'',''SECURITY_AUDITOR'''
-        WHEN t.tablename IN ('signing_requests','signer_grants','kms_operations','receipts','receipt_verification_records')
+        WHEN t.tablename IN ('signing_requests','signer_grants')
+          THEN '''EVALUATION_OPERATOR'',''RECEIPT_SIGNER'',''RESULT_VERIFIER'',''SECURITY_AUDITOR'''
+        WHEN t.tablename IN ('kms_operations','receipts','receipt_verification_records')
           THEN '''RECEIPT_SIGNER'',''KMS_VERIFIER'',''RESULT_VERIFIER'',''SECURITY_AUDITOR'''
         WHEN t.tablename = 'kms_status_observations'
           THEN '''KMS_VERIFIER'',''SECURITY_AUDITOR'''
