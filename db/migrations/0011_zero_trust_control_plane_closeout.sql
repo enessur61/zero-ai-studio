@@ -1,4 +1,4 @@
--- ZERO Trust control-plane closeout, migration 10.
+-- ZERO Trust control-plane closeout, migration 11.
 -- Adds reconciled KMS saga, witness quorum, global fork fence, recovery approvals,
 -- hash-chained audit genesis and recipient-confirmed outbox delivery.
 -- External cryptographic checks remain performed by independently trusted verifiers.
@@ -356,7 +356,7 @@ BEGIN
   IF v_role NOT IN ('TRUST_POLICY_ADMIN', 'SECURITY_AUDITOR') OR v_identity IS NULL
      OR p_event_id IS NULL OR p_expected_epoch IS NULL
      OR p_expected_digest IS NULL OR octet_length(p_expected_digest) <> 32
-     OR p_next_digest IS NULL OR octet_length(p_next_digest) <> 32
+     OR p_next_digest IS NULL OR octet_length(p_next_digest) <> 32 OR p_next_digest = p_expected_digest
      OR p_event_digest IS NULL OR octet_length(p_event_digest) <> 32 THEN
     RAISE EXCEPTION 'ZERO fork fence advance is invalid or unauthorized' USING ERRCODE = '42501';
   END IF;
@@ -391,8 +391,9 @@ AS $function$
 DECLARE v_role TEXT; v_identity TEXT; v_case zero_trust.recovery_cases%ROWTYPE; v_fence zero_trust.global_fork_fence%ROWTYPE;
 BEGIN
   v_role := zero_trust.current_service_role(); v_identity := zero_trust.current_workload_identity();
-  IF v_role <> 'RECOVERY_OPERATOR' OR v_identity IS NULL OR p_expected_digest IS NULL
+  IF v_role IS DISTINCT FROM 'RECOVERY_OPERATOR' OR v_identity IS NULL OR p_expected_digest IS NULL
      OR octet_length(p_expected_digest) <> 32 OR p_new_digest IS NULL OR octet_length(p_new_digest) <> 32
+     OR p_new_digest = p_expected_digest
      OR p_event_id IS NULL OR p_event_digest IS NULL OR octet_length(p_event_digest) <> 32 THEN
     RAISE EXCEPTION 'ZERO fork-fence recovery is invalid or unauthorized' USING ERRCODE = '42501';
   END IF;
@@ -633,7 +634,7 @@ BEGIN
   SELECT * INTO v_event FROM zero_trust.outbox_events
   WHERE outbox_events.event_id = p_event_id FOR UPDATE;
   IF NOT FOUND OR v_event.recipient_identity <> v_identity
-     OR v_event.status = 'ACKNOWLEDGED' OR v_event.status = 'DEAD' THEN
+     OR v_event.status NOT IN ('PENDING', 'LEASED') THEN
     RAISE EXCEPTION 'ZERO outbox event unavailable to this recipient' USING ERRCODE = '55000';
   END IF;
   IF v_event.status = 'LEASED' AND v_event.lease_expires_at > clock_timestamp()
@@ -708,16 +709,52 @@ CREATE OR REPLACE FUNCTION zero_trust.guard_outbox_transition()
 RETURNS TRIGGER LANGUAGE plpgsql
 SET search_path = pg_catalog, zero_trust
 AS $function$
+DECLARE v_role TEXT; v_identity TEXT;
 BEGIN
+  v_role := zero_trust.current_service_role();
+  v_identity := zero_trust.current_workload_identity();
   IF OLD.status IN ('ACKNOWLEDGED', 'DEAD') THEN
     RAISE EXCEPTION 'ZERO terminal outbox event is immutable' USING ERRCODE = '55000';
   END IF;
   IF NEW.status <> OLD.status AND NOT (
-    (OLD.status = 'PENDING' AND NEW.status IN ('LEASED', 'DEAD')) OR
-    (OLD.status = 'LEASED' AND NEW.status IN ('LEASED', 'PENDING', 'PENDING_RECEIPT_VERIFICATION', 'DEAD')) OR
+    (OLD.status = 'PENDING' AND NEW.status = 'LEASED') OR
+    (OLD.status = 'LEASED' AND NEW.status IN ('LEASED', 'PENDING', 'PENDING_RECEIPT_VERIFICATION')) OR
     (OLD.status = 'PENDING_RECEIPT_VERIFICATION' AND NEW.status IN ('ACKNOWLEDGED', 'DEAD'))
   ) THEN
     RAISE EXCEPTION 'ZERO invalid outbox transition: % -> %', OLD.status, NEW.status USING ERRCODE = '55000';
+  END IF;
+  IF NEW.status = 'LEASED' AND (
+    v_role IS DISTINCT FROM 'OUTBOX_RECEIVER' OR v_identity IS DISTINCT FROM NEW.lease_owner
+    OR NEW.lease_expires_at <= clock_timestamp()
+    OR NEW.lease_expires_at > clock_timestamp() + interval '15 minutes'
+    OR NEW.attempt_count <> OLD.attempt_count + 1
+  ) THEN
+    RAISE EXCEPTION 'ZERO outbox lease must be created by the mapped recipient with bounded expiry' USING ERRCODE = '42501';
+  END IF;
+  IF NEW.status = 'PENDING' AND OLD.status = 'LEASED'
+     AND (v_role NOT IN ('OUTBOX_RECEIVER', 'RECOVERY_OPERATOR')
+       OR (v_role = 'OUTBOX_RECEIVER' AND v_identity IS DISTINCT FROM OLD.lease_owner)
+       OR OLD.lease_expires_at > clock_timestamp()) THEN
+    RAISE EXCEPTION 'ZERO outbox lease cannot be released before expiry by another principal' USING ERRCODE = '42501';
+  END IF;
+  IF NEW.status = 'PENDING_RECEIPT_VERIFICATION' AND NOT EXISTS (
+    SELECT 1 FROM zero_trust.outbox_receipts r
+    WHERE r.event_id = OLD.event_id AND r.recipient_identity = OLD.recipient_identity
+      AND r.payload_digest = OLD.payload_digest
+  ) THEN
+    RAISE EXCEPTION 'ZERO outbox event cannot await verification without exact recipient receipt' USING ERRCODE = '23514';
+  END IF;
+  IF NEW.status = 'ACKNOWLEDGED' AND NOT EXISTS (
+    SELECT 1 FROM zero_trust.outbox_receipt_verifications v
+    WHERE v.event_id = OLD.event_id AND v.outcome = 'VERIFIED'
+  ) THEN
+    RAISE EXCEPTION 'ZERO outbox acknowledgement requires independently verified recipient receipt' USING ERRCODE = '23514';
+  END IF;
+  IF NEW.status = 'DEAD' AND OLD.status = 'PENDING_RECEIPT_VERIFICATION' AND NOT EXISTS (
+    SELECT 1 FROM zero_trust.outbox_receipt_verifications v
+    WHERE v.event_id = OLD.event_id AND v.outcome = 'REJECTED'
+  ) THEN
+    RAISE EXCEPTION 'ZERO outbox dead-letter requires rejected recipient receipt' USING ERRCODE = '23514';
   END IF;
   RETURN NEW;
 END
@@ -853,7 +890,8 @@ DECLARE v_set_id UUID; v_status TEXT;
 BEGIN
   v_set_id := CASE WHEN TG_OP = 'DELETE' THEN OLD.witness_set_id ELSE NEW.witness_set_id END;
   SELECT status INTO v_status FROM zero_trust.witness_sets WHERE witness_set_id = v_set_id FOR UPDATE;
-  IF v_status <> 'PENDING' OR EXISTS (
+  IF zero_trust.current_service_role() IS DISTINCT FROM 'TRUST_POLICY_ADMIN'
+     OR v_status <> 'PENDING' OR EXISTS (
     SELECT 1 FROM zero_trust.witness_votes WHERE witness_set_id = v_set_id
   ) THEN
     RAISE EXCEPTION 'ZERO witness membership is frozen after first vote or set activation' USING ERRCODE = '55000';
@@ -1135,3 +1173,127 @@ REVOKE ALL ON FUNCTION zero_trust.guard_recovery_approval_transition() FROM PUBL
 REVOKE ALL ON FUNCTION zero_trust.guard_witness_member_mutation() FROM PUBLIC;
 REVOKE ALL ON FUNCTION zero_trust.guard_witness_set_transition() FROM PUBLIC;
 REVOKE ALL ON FUNCTION zero_trust.guard_recovery_case_transition() FROM PUBLIC;
+
+CREATE OR REPLACE FUNCTION zero_trust.guard_witness_set_insert()
+RETURNS TRIGGER LANGUAGE plpgsql SECURITY INVOKER
+SET search_path = pg_catalog, zero_trust
+AS $function$
+BEGIN
+  IF zero_trust.current_service_role() IS DISTINCT FROM 'TRUST_POLICY_ADMIN'
+     OR zero_trust.current_workload_identity() IS DISTINCT FROM NEW.created_by
+     OR NEW.status <> 'PENDING' OR NEW.activated_at IS NOT NULL THEN
+    RAISE EXCEPTION 'ZERO witness set must be created by the authenticated policy administrator' USING ERRCODE = '42501';
+  END IF;
+  RETURN NEW;
+END
+$function$;
+CREATE TRIGGER zero_trust_witness_set_ingest
+BEFORE INSERT ON zero_trust.witness_sets
+FOR EACH ROW EXECUTE FUNCTION zero_trust.guard_witness_set_insert();
+
+CREATE OR REPLACE FUNCTION zero_trust.guard_outbox_event_insert()
+RETURNS TRIGGER LANGUAGE plpgsql SECURITY INVOKER
+SET search_path = pg_catalog, zero_trust
+AS $function$
+BEGIN
+  IF zero_trust.current_service_role() NOT IN ('KMS_VERIFIER','RECOVERY_OPERATOR',
+      'TRUST_POLICY_ADMIN','SECURITY_AUDITOR')
+     OR zero_trust.current_workload_identity() IS NULL
+     OR NEW.payload_digest <> public.digest(NEW.payload, 'sha256')
+     OR NEW.status <> 'PENDING' OR NEW.attempt_count <> 0
+     OR NEW.lease_owner IS NOT NULL OR NEW.lease_expires_at IS NOT NULL
+     OR NEW.acknowledged_at IS NOT NULL THEN
+    RAISE EXCEPTION 'ZERO outbox event must be enqueued with canonical payload digest and initial state' USING ERRCODE = '42501';
+  END IF;
+  RETURN NEW;
+END
+$function$;
+CREATE TRIGGER zero_trust_outbox_event_ingest
+BEFORE INSERT ON zero_trust.outbox_events
+FOR EACH ROW EXECUTE FUNCTION zero_trust.guard_outbox_event_insert();
+
+CREATE OR REPLACE FUNCTION zero_trust.guard_global_fork_fence_insert()
+RETURNS TRIGGER LANGUAGE plpgsql SECURITY INVOKER
+SET search_path = pg_catalog, zero_trust
+AS $function$
+BEGIN
+  IF zero_trust.current_service_role() NOT IN ('TRUST_POLICY_ADMIN','SECURITY_AUDITOR')
+     OR zero_trust.current_workload_identity() IS NULL
+     OR NEW.fence_epoch <> 0 OR NEW.status <> 'OPEN' OR NEW.reason_code IS NOT NULL THEN
+    RAISE EXCEPTION 'ZERO global fork fence genesis is invalid or unauthorized' USING ERRCODE = '42501';
+  END IF;
+  RETURN NEW;
+END
+$function$;
+CREATE TRIGGER zero_trust_global_fork_fence_genesis
+BEFORE INSERT ON zero_trust.global_fork_fence
+FOR EACH ROW EXECUTE FUNCTION zero_trust.guard_global_fork_fence_insert();
+
+CREATE OR REPLACE FUNCTION zero_trust.guard_global_fork_fence_transition()
+RETURNS TRIGGER LANGUAGE plpgsql SECURITY INVOKER
+SET search_path = pg_catalog, zero_trust
+AS $function$
+DECLARE v_role TEXT;
+BEGIN
+  v_role := zero_trust.current_service_role();
+  IF NEW.singleton IS DISTINCT FROM OLD.singleton THEN
+    RAISE EXCEPTION 'ZERO fork fence singleton identity is immutable' USING ERRCODE = '55000';
+  END IF;
+  IF OLD.status = 'OPEN' AND NEW.status = 'FENCED' THEN
+    IF NEW.fence_epoch <> OLD.fence_epoch OR NEW.chain_digest <> OLD.chain_digest
+       OR NEW.reason_code <> 'EXPECTED_HEAD_MISMATCH'
+       OR v_role NOT IN ('TRUST_POLICY_ADMIN','SECURITY_AUDITOR') THEN
+      RAISE EXCEPTION 'ZERO fork fence can only close on exact expected-head mismatch' USING ERRCODE = '55000';
+    END IF;
+  ELSIF OLD.status = 'OPEN' AND NEW.status = 'OPEN' THEN
+    IF NEW.fence_epoch <> OLD.fence_epoch + 1 OR NEW.chain_digest = OLD.chain_digest
+       OR NEW.reason_code IS NOT NULL
+       OR v_role NOT IN ('TRUST_POLICY_ADMIN','SECURITY_AUDITOR') THEN
+      RAISE EXCEPTION 'ZERO fork fence advance must be monotonic and administrator-authorized' USING ERRCODE = '55000';
+    END IF;
+  ELSIF OLD.status = 'FENCED' AND NEW.status = 'OPEN' THEN
+    IF NEW.fence_epoch <> OLD.fence_epoch + 1 OR NEW.chain_digest = OLD.chain_digest
+       OR NEW.reason_code IS NOT NULL OR v_role IS DISTINCT FROM 'RECOVERY_OPERATOR' THEN
+      RAISE EXCEPTION 'ZERO fork fence reopening requires monotonic recovery reconciliation' USING ERRCODE = '55000';
+    END IF;
+  ELSE
+    RAISE EXCEPTION 'ZERO invalid global fork fence transition' USING ERRCODE = '55000';
+  END IF;
+  RETURN NEW;
+END
+$function$;
+CREATE TRIGGER zero_trust_global_fork_fence_transition
+BEFORE UPDATE ON zero_trust.global_fork_fence
+FOR EACH ROW EXECUTE FUNCTION zero_trust.guard_global_fork_fence_transition();
+
+CREATE OR REPLACE FUNCTION zero_trust.guard_fork_fence_event_insert()
+RETURNS TRIGGER LANGUAGE plpgsql SECURITY INVOKER
+SET search_path = pg_catalog, zero_trust
+AS $function$
+DECLARE v_fence zero_trust.global_fork_fence%ROWTYPE;
+BEGIN
+  SELECT * INTO v_fence FROM zero_trust.global_fork_fence WHERE singleton FOR SHARE;
+  IF zero_trust.current_workload_identity() IS DISTINCT FROM NEW.actor_identity OR NOT FOUND
+     OR (NEW.outcome = 'ADVANCED' AND
+       (v_fence.status <> 'OPEN' OR v_fence.fence_epoch <> NEW.resulting_epoch
+        OR v_fence.chain_digest <> NEW.observed_digest OR NEW.resulting_epoch <> NEW.observed_epoch + 1))
+     OR (NEW.outcome = 'FORK_DETECTED' AND
+       (v_fence.status <> 'FENCED' OR v_fence.fence_epoch <> NEW.resulting_epoch
+        OR v_fence.chain_digest <> NEW.observed_digest))
+     OR (NEW.outcome = 'RECOVERY_CLEARED' AND
+       (v_fence.status <> 'OPEN' OR v_fence.fence_epoch <> NEW.resulting_epoch
+        OR v_fence.chain_digest <> NEW.observed_digest OR NEW.resulting_epoch <> NEW.observed_epoch + 1)) THEN
+    RAISE EXCEPTION 'ZERO fork fence event does not match authenticated resulting global state' USING ERRCODE = '23514';
+  END IF;
+  RETURN NEW;
+END
+$function$;
+CREATE TRIGGER zero_trust_fork_fence_event_ingest
+BEFORE INSERT ON zero_trust.fork_fence_events
+FOR EACH ROW EXECUTE FUNCTION zero_trust.guard_fork_fence_event_insert();
+
+REVOKE ALL ON FUNCTION zero_trust.guard_witness_set_insert() FROM PUBLIC;
+REVOKE ALL ON FUNCTION zero_trust.guard_outbox_event_insert() FROM PUBLIC;
+REVOKE ALL ON FUNCTION zero_trust.guard_global_fork_fence_insert() FROM PUBLIC;
+REVOKE ALL ON FUNCTION zero_trust.guard_global_fork_fence_transition() FROM PUBLIC;
+REVOKE ALL ON FUNCTION zero_trust.guard_fork_fence_event_insert() FROM PUBLIC;
