@@ -98,12 +98,13 @@ try {
   await Promise.all([storeA.ensureSchema(), storeB.ensureSchema()]);
 
   // Principal-bound durable video assets use versioned PostgreSQL schema and
-  // binary storage. Exercise >8 MB payloads across independent DB pools.
+  // binary storage. The shared database ledger now also contains ZERO Trust v5-v11.
+  // Exercise >8 MB payloads across independent DB pools.
   await ensureZeroCostResourceSchema(poolA);
   await ensureZeroCostResourceSchema(poolB);
   const migrationVersions = await poolA.query('SELECT version FROM zero_schema_migrations ORDER BY version');
-  assert.deepEqual(migrationVersions.rows.map((row) => Number(row.version)), [1, 2, 3, 4],
-    'project video archive schema is reconciled through the versioned migration chain');
+  assert.deepEqual(migrationVersions.rows.map((row) => Number(row.version)), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
+    'project video archive and ZERO Trust schemas are reconciled through the versioned migration chain');
 
   const principalChecks = await poolA.query<{ conname: string; convalidated: boolean; definition: string }>(
     `SELECT conname, convalidated, pg_get_constraintdef(oid, false) AS definition
