@@ -96,6 +96,7 @@ const dynamicCatalogFetcher: typeof fetch = async (input) => {
 };
 const dynamicCatalogStatus = await getOpenCodeStatus(env, dynamicCatalogFetcher);
 assert.equal(dynamicCatalogStatus.availableModels.includes('new-community-free-model'), true);
+assert.equal(OPENCODE_FREE_MODEL_IDS.includes('new-community-free-model' as never), false, 'new catalog models are not added to the preference list automatically');
 
 const paidModelFetcher: typeof fetch = async (input) => {
   const url = String(input);
