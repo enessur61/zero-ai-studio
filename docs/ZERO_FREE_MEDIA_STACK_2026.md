@@ -7,7 +7,7 @@ Dieses Dokument trennt vier Dinge, die nicht verwechselt werden dürfen: offene 
 
 ## Architekturentscheidung
 
-OpenCode wird als Agenten- und Produktions-Orchestrator verwendet — nicht als Video-Diffusionsmodell. Es kann Produktionscode, Remotion-/Manim-Skripte, Shell-/FFmpeg-Aufträge, Szenenpläne und die Nutzung freigegebener lokaler Werkzeuge steuern. In ZERO dürfen Agenten nur explizit erlaubte Werkzeuge aufrufen; keine unbekannten Shell-Befehle, keine bezahlten Provider und keine automatische Umgehung von Quoten.
+OpenCode ist als Agenten- und Produktions-Orchestrator vorgesehen — nicht als Video-Diffusionsmodell. **Die derzeitige ZERO-Bridge nutzt OpenCodes stateless Generate-Text-API. Sie startet noch keine OpenCode-Agentensitzungen und führt über die Web-App keine Shell-/FFmpeg-/Manim-Aufträge aus.** Ein späterer Produktions-Agent muss in einer isolierten Laufzeit mit einer festen Befehls-Allowlist, Arbeitsverzeichnis-Sandbox, Zeit-/Speicherlimits und ZERO-Kosten-Gates betrieben werden. Keine beliebigen Shell-Befehle, keine bezahlten Provider und keine automatische Umgehung von Quoten.
 
 Die Produktionspipeline soll in austauschbare Adapter aufgeteilt werden:
 
@@ -22,7 +22,7 @@ Die Produktionspipeline soll in austauschbare Adapter aufgeteilt werden:
 | Bereich | Kandidat | Lizenz / Status | ZERO-Entscheidung |
 |---|---|---|---|
 | Agenten / Planung | OpenCode v2 + Free-Model-Allowlist | Vorhandene Integration; OpenCode-Preflight prüft Input/Output/Cache-Preise auf 0 | Beibehalten und als Orchestrator ausbauen. Runtime/OAuth und persistente Speicherung bleiben Voraussetzung. |
-| Lokale Bildgenerierung | FLUX.1 Schnell | Apache 2.0; ZERO hat Cloudflare-Workers-AI-Adapter, aber Free-Kontingent und Zugangsdaten sind erforderlich | Nur mit aktivem Free-Plan-Gate, aktuellem Live-Test und gemeinsamem Neuron-Limit. Nicht als unbegrenzt kostenlos bezeichnen. |
+| Bildgenerierung (Free-Cloud-Gate) | FLUX.1 Schnell | Apache 2.0; ZERO hat Cloudflare-Workers-AI-Adapter, aber Free-Kontingent und Zugangsdaten sind erforderlich | Nur mit aktivem Free-Plan-Gate, aktuellem Live-Test und gemeinsamem Neuron-Limit. Nicht als unbegrenzt kostenlos bezeichnen. |
 | Lokale Bildbearbeitung | ZERO Canvas / WebGL | Eigener lokaler Code, keine API | Sofort verwendbarer Pfad; keine fotorealistische Text-zu-Bild-Diffusion. |
 | Videogenerierung — stark | Wan 2.2 TI2V-5B | Offizielles Repo Apache 2.0; 720p/24fps; Consumer-GPU-Klasse, offizielles Projekt nennt RTX-4090 für das 5B-Modell | Höchste Priorität für einen späteren selbst betriebenen Adapter. Nicht auf iPhone ausführbar, keine kostenlose GPU-Infrastruktur vorhanden. |
 | Videogenerierung — lange Clips | LongCat-Video 13.6B | MIT; T2V, I2V und Video-Continuation; Projekt beschreibt minutenlange Fortsetzung | Starker Kandidat für lange, zusammenhängende Sequenzen. GPU-/Speicherbedarf und Laufzeit auf eigener Hardware zuerst messen. |
@@ -57,13 +57,13 @@ Die Produktionspipeline soll in austauschbare Adapter aufgeteilt werden:
 
 ## Wichtige Lücken vor echter End-to-End-Produktion
 
-1. Im Produktions-Docker-Image sind derzeit weder FFmpeg noch Manim noch Remotion als ausführbare Produktionswerkzeuge installiert.
-2. Der Wan-Worker liegt in einem gesonderten GPU-Profil und benötigt NVIDIA-Hardware. Keine GPU darf automatisch gestartet oder kostenpflichtig angemietet werden.
+1. Im Produktions-Docker-Image sind derzeit weder FFmpeg noch Manim noch Remotion als ausführbare Produktionswerkzeuge installiert. Die ZERO-OpenCode-Bridge bietet aktuell nur Textgenerierung, keine Agentensitzung mit Terminalwerkzeugen.
+2. Der Wan-2.1-Worker liegt in einem gesonderten GPU-Profil und benötigt NVIDIA-Hardware. Keine GPU darf automatisch gestartet oder kostenpflichtig angemietet werden. Wan 2.2, LongCat und LTX sind bislang Recherche-/Integrationskandidaten, keine ausführbaren ZERO-Adapter.
 3. Ein erfolgreiches Quellcode- oder Modellkatalog-Listing beweist keine Inferenz. Die bestehenden Fail-Closed-Aktivierungsregeln bleiben bestehen.
 4. Die 20-Minuten-Canvas-Ausgabe ist keine 20-Minuten-Diffusionsgenerierung. Fehlende Clips werden nicht als echte KI-Aufnahmen ausgegeben.
 5. Die iPhone-Tests für 75–90 Sekunden, 20 Minuten, Audio/MP4, Safari-Speicherverhalten, Download und Wiedergabe bleiben Akzeptanztests.
 6. Free-Tier-Kontingente, Tarife und Anbieterregeln können sich ändern. Der Studio-Code muss bei Kontingentende stoppen, nicht wechseln zu einem bezahlten Tarif.
-7. Die neue Motion-Graphics-Engine wurde im Repository verdrahtet; Quellcode-Präsenz und statische Regressionstests ersetzen keinen echten Safari-/iPhone-Render- und MP4-Akzeptanztest.
+7. Die Motion-Graphics-Engine wurde im Repository verdrahtet; Quellcode-Präsenz und statische Regressionstests ersetzen keinen echten Safari-/iPhone-Render- und MP4-Akzeptanztest. In dieser Arbeitsrunde wurden weder Build noch Tests noch ein physischer iPhone-Export ausgeführt.
 
 ## Recherchequellen (offizielle Projekte)
 
