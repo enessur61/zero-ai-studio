@@ -4,7 +4,7 @@
 
 CREATE SCHEMA IF NOT EXISTS zero_trust;
 
-CREATE TABLE IF NOT EXISTS zero_trust.service_principals (
+CREATE TABLE zero_trust.service_principals (
   database_role NAME PRIMARY KEY,
   workload_identity TEXT NOT NULL UNIQUE CHECK (length(workload_identity) BETWEEN 1 AND 512),
   role_code TEXT NOT NULL CHECK (role_code IN (
@@ -18,7 +18,7 @@ CREATE TABLE IF NOT EXISTS zero_trust.service_principals (
   CHECK (database_role <> 'PUBLIC'::name)
 );
 
-CREATE TABLE IF NOT EXISTS zero_trust.trust_roots (
+CREATE TABLE zero_trust.trust_roots (
   root_id UUID NOT NULL,
   root_version BIGINT NOT NULL CHECK (root_version > 0),
   root_digest BYTEA NOT NULL CHECK (octet_length(root_digest) = 32),
@@ -35,7 +35,7 @@ CREATE TABLE IF NOT EXISTS zero_trust.trust_roots (
          (status <> 'PENDING' AND activated_at IS NOT NULL))
 );
 
-CREATE TABLE IF NOT EXISTS zero_trust.trusted_keys (
+CREATE TABLE zero_trust.trusted_keys (
   key_id UUID NOT NULL,
   key_version INTEGER NOT NULL CHECK (key_version > 0),
   root_id UUID NOT NULL,
@@ -54,7 +54,7 @@ CREATE TABLE IF NOT EXISTS zero_trust.trusted_keys (
   CHECK ((status = 'PENDING') OR valid_from <= created_at)
 );
 
-CREATE TABLE IF NOT EXISTS zero_trust.policies (
+CREATE TABLE zero_trust.policies (
   policy_id UUID NOT NULL,
   policy_epoch BIGINT NOT NULL CHECK (policy_epoch > 0),
   policy_version TEXT NOT NULL CHECK (length(policy_version) BETWEEN 1 AND 64),
@@ -72,10 +72,10 @@ CREATE TABLE IF NOT EXISTS zero_trust.policies (
   CHECK ((status = 'PENDING' AND activated_at IS NULL) OR
          (status <> 'PENDING' AND activated_at IS NOT NULL))
 );
-CREATE UNIQUE INDEX IF NOT EXISTS zero_trust_one_active_policy_per_id
+CREATE UNIQUE INDEX zero_trust_one_active_policy_per_id
   ON zero_trust.policies(policy_id) WHERE status = 'ACTIVE';
 
-CREATE TABLE IF NOT EXISTS zero_trust.challenges (
+CREATE TABLE zero_trust.challenges (
   challenge_id UUID PRIMARY KEY,
   workload_identity TEXT NOT NULL CHECK (length(workload_identity) BETWEEN 1 AND 512),
   nonce_hash BYTEA NOT NULL CHECK (octet_length(nonce_hash) = 32),
@@ -97,10 +97,10 @@ CREATE TABLE IF NOT EXISTS zero_trust.challenges (
   CHECK ((status IN ('ISSUED', 'EXPIRED') AND consumed_at IS NULL) OR
          (status = 'CONSUMED' AND consumed_at IS NOT NULL))
 );
-CREATE INDEX IF NOT EXISTS zero_trust_challenges_expiry_idx
+CREATE INDEX zero_trust_challenges_expiry_idx
   ON zero_trust.challenges(status, expires_at);
 
-CREATE TABLE IF NOT EXISTS zero_trust.nonce_escrows (
+CREATE TABLE zero_trust.nonce_escrows (
   challenge_id UUID PRIMARY KEY,
   workload_identity TEXT NOT NULL,
   ciphertext BYTEA NOT NULL CHECK (octet_length(ciphertext) BETWEEN 1 AND 8192),
@@ -113,7 +113,7 @@ CREATE TABLE IF NOT EXISTS zero_trust.nonce_escrows (
     REFERENCES zero_trust.challenges(challenge_id, workload_identity) ON DELETE RESTRICT
 );
 
-CREATE TABLE IF NOT EXISTS zero_trust.idempotency_records (
+CREATE TABLE zero_trust.idempotency_records (
   workload_identity TEXT NOT NULL,
   idempotency_key TEXT NOT NULL CHECK (length(idempotency_key) BETWEEN 1 AND 256),
   request_digest BYTEA NOT NULL CHECK (octet_length(request_digest) = 32),
@@ -129,7 +129,7 @@ CREATE TABLE IF NOT EXISTS zero_trust.idempotency_records (
   CHECK (expires_at > created_at)
 );
 
-CREATE TABLE IF NOT EXISTS zero_trust.verification_jobs (
+CREATE TABLE zero_trust.verification_jobs (
   job_id UUID PRIMARY KEY,
   verification_id UUID NOT NULL UNIQUE,
   challenge_id UUID NOT NULL,
@@ -158,10 +158,10 @@ CREATE TABLE IF NOT EXISTS zero_trust.verification_jobs (
   CHECK (started_at IS NULL OR started_at >= created_at),
   CHECK (completed_at IS NULL OR (started_at IS NOT NULL AND completed_at >= started_at))
 );
-CREATE INDEX IF NOT EXISTS zero_trust_jobs_status_idx
+CREATE INDEX zero_trust_jobs_status_idx
   ON zero_trust.verification_jobs(status, created_at);
 
-CREATE TABLE IF NOT EXISTS zero_trust.replay_claims (
+CREATE TABLE zero_trust.replay_claims (
   claim_id UUID PRIMARY KEY,
   challenge_id UUID NOT NULL UNIQUE,
   workload_identity TEXT NOT NULL,
@@ -192,7 +192,7 @@ CREATE TABLE IF NOT EXISTS zero_trust.replay_claims (
          (status IN ('CONSUMED', 'REJECTED') AND consumed_at IS NOT NULL))
 );
 
-CREATE TABLE IF NOT EXISTS zero_trust.evidence_register (
+CREATE TABLE zero_trust.evidence_register (
   evidence_id UUID PRIMARY KEY,
   verification_id UUID NOT NULL,
   job_id UUID NOT NULL,
@@ -213,10 +213,10 @@ CREATE TABLE IF NOT EXISTS zero_trust.evidence_register (
   CHECK ((verification_status = 'VERIFIED' AND verifier_identity IS NOT NULL AND verified_at IS NOT NULL)
       OR (verification_status <> 'VERIFIED' AND verified_at IS NULL))
 );
-CREATE INDEX IF NOT EXISTS zero_trust_evidence_job_idx
+CREATE INDEX zero_trust_evidence_job_idx
   ON zero_trust.evidence_register(job_id, evidence_type, verification_status);
 
-CREATE TABLE IF NOT EXISTS zero_trust.gate_results (
+CREATE TABLE zero_trust.gate_results (
   job_id UUID NOT NULL,
   verification_id UUID NOT NULL,
   policy_id UUID NOT NULL,
@@ -246,10 +246,10 @@ CREATE TABLE IF NOT EXISTS zero_trust.gate_results (
   CHECK ((status = 'PASS' AND evidence_id IS NOT NULL AND result_digest IS NOT NULL) OR
          (status <> 'PASS'))
 );
-CREATE INDEX IF NOT EXISTS zero_trust_gate_job_status_idx
+CREATE INDEX zero_trust_gate_job_status_idx
   ON zero_trust.gate_results(job_id, status);
 
-CREATE TABLE IF NOT EXISTS zero_trust.conflicts (
+CREATE TABLE zero_trust.conflicts (
   conflict_id UUID PRIMARY KEY,
   job_id UUID NOT NULL,
   verification_id UUID NOT NULL,
@@ -278,10 +278,10 @@ CREATE TABLE IF NOT EXISTS zero_trust.conflicts (
   CHECK ((status = 'OPEN' AND resolved_at IS NULL AND resolver_identity IS NULL) OR
          (status IN ('RESOLVED', 'REJECTED') AND resolved_at IS NOT NULL AND resolver_identity IS NOT NULL))
 );
-CREATE INDEX IF NOT EXISTS zero_trust_open_conflicts_idx
+CREATE INDEX zero_trust_open_conflicts_idx
   ON zero_trust.conflicts(job_id) WHERE status = 'OPEN';
 
-CREATE TABLE IF NOT EXISTS zero_trust.evaluation_results (
+CREATE TABLE zero_trust.evaluation_results (
   job_id UUID PRIMARY KEY,
   verification_id UUID NOT NULL,
   policy_id UUID NOT NULL,
