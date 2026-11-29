@@ -449,6 +449,9 @@ BEGIN
     IF NEW.status = 'EXPIRED' AND NEW.consumed_at IS NOT NULL THEN
       RAISE EXCEPTION 'ZERO expired challenge cannot have consumed_at' USING ERRCODE = '23514';
     END IF;
+    IF NEW.status = 'EXPIRED' AND OLD.expires_at > clock_timestamp() THEN
+      RAISE EXCEPTION 'ZERO challenge cannot expire before its deadline' USING ERRCODE = '23514';
+    END IF;
     RETURN NEW;
   END IF;
   IF OLD.status = NEW.status AND OLD.consumed_at IS NOT DISTINCT FROM NEW.consumed_at THEN
