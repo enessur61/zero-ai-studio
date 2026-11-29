@@ -40,14 +40,16 @@ class MemoryReplay:
     def __init__(self):
         self.challenges = set()
         self.receipts = set()
+        self.nonces = set()
         self.lock = threading.Lock()
 
     def consume(self, challenge_id, receipt_id, nonce_sha256, expires_at):
         with self.lock:
-            if challenge_id in self.challenges or receipt_id in self.receipts:
+            if challenge_id in self.challenges or receipt_id in self.receipts or nonce_sha256 in self.nonces:
                 return False
             self.challenges.add(challenge_id)
             self.receipts.add(receipt_id)
+            self.nonces.add(nonce_sha256)
             return True
 
 
@@ -349,12 +351,14 @@ class ReceiptVerifierTests(unittest.TestCase):
         self.assertTrue(store.consume("c-1", "r-1", "a" * 64, "2026-11-29T10:05:00Z"))
         self.assertFalse(store.consume("c-1", "r-2", "b" * 64, "2026-11-29T10:05:00Z"))
         self.assertFalse(store.consume("c-2", "r-1", "c" * 64, "2026-11-29T10:05:00Z"))
+        self.assertFalse(store.consume("c-2", "r-3", "a" * 64, "2026-11-29T10:05:00Z"))
 
     def test_sqlite_replay_survives_store_reopen(self):
         self.assertTrue(self.replay.consume("c-1", "r-1", "a" * 64, "2026-11-29T10:05:00Z"))
         reopened = rv.SQLiteReplayStore(self.db_path)
         self.assertFalse(reopened.consume("c-1", "r-2", "b" * 64, "2026-11-29T10:05:00Z"))
         self.assertFalse(reopened.consume("c-2", "r-1", "c" * 64, "2026-11-29T10:05:00Z"))
+        self.assertFalse(reopened.consume("c-2", "r-3", "a" * 64, "2026-11-29T10:05:00Z"))
 
     def test_sqlite_replay_concurrent_consume_has_single_winner(self):
         def consume(_):

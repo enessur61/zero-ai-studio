@@ -107,7 +107,7 @@ class SQLiteReplayStore:
                 """CREATE TABLE IF NOT EXISTS consumed_receipts (
                     challenge_id TEXT PRIMARY KEY,
                     receipt_id TEXT NOT NULL UNIQUE,
-                    nonce_sha256 TEXT NOT NULL,
+                    nonce_sha256 TEXT NOT NULL UNIQUE,
                     expires_at TEXT NOT NULL,
                     consumed_at TEXT NOT NULL
                 )"""
@@ -115,6 +115,10 @@ class SQLiteReplayStore:
             connection.execute(
                 "CREATE UNIQUE INDEX IF NOT EXISTS consumed_receipt_id "
                 "ON consumed_receipts(receipt_id)"
+            )
+            connection.execute(
+                "CREATE UNIQUE INDEX IF NOT EXISTS consumed_nonce_sha256 "
+                "ON consumed_receipts(nonce_sha256)"
             )
         finally:
             connection.close()
