@@ -46,7 +46,7 @@ class FakeMigrationClient {
         name: String(values[1]),
         checksum: String(values[2]),
       });
-      if (this.failMigration && Number(values[0]) === 4) {
+      if (this.failMigration && Number(values[0]) === 5) {
         throw new Error('simulated migration 4 version-row failure');
       }
       return { rows: [], rowCount: 1 };
@@ -67,7 +67,7 @@ const migration = ZERO_SCHEMA_MIGRATIONS[0];
 const principalMigration = ZERO_SCHEMA_MIGRATIONS[1];
 const projectVideoMigration = ZERO_SCHEMA_MIGRATIONS[2];
 const projectVideoReconciliationMigration = ZERO_SCHEMA_MIGRATIONS[3];
-assert.ok(migration && principalMigration && projectVideoMigration && projectVideoReconciliationMigration, 'all four additive migrations are registered');
+assert.ok(migration && principalMigration && projectVideoMigration && projectVideoReconciliationMigration, 'all five additive migrations are registered');
 assert.match(getZeroSchemaMigrationChecksum(migration), /^[a-f0-9]{64}$/);
 assert.match(migration.sql, /request_fingerprint CHAR\(64\)/);
 assert.match(migration.sql, /principal_hash/);
@@ -95,7 +95,7 @@ assert.ok(projectVideoReconciliationMigration.sql.includes('indoption'));
 
 const client = new FakeMigrationClient();
 await runZeroSchemaMigrations(poolFor(client));
-assert.equal(client.rows.length, 4, 'first run records all four migrations');
+assert.equal(client.rows.length, 5, 'first run records all five migrations');
 assert.ok(client.statements.some((sql) => sql.includes('pg_advisory_xact_lock')), 'migration uses the shared advisory lock');
 assert.ok(client.statements.some((sql) => sql.includes('CREATE TABLE IF NOT EXISTS zero_cost_resource_rate_events')), 'migration creates the rolling rate-event table');
 assert.ok(client.statements.some((sql) => sql.includes('CREATE TABLE IF NOT EXISTS zero_cost_principal_resource_usage')), 'migration creates principal daily usage');
@@ -103,7 +103,7 @@ assert.ok(client.statements.some((sql) => sql.includes('CREATE TABLE IF NOT EXIS
 const firstMigrationStatementCount = client.statements.length;
 
 await runZeroSchemaMigrations(poolFor(client));
-assert.equal(client.rows.length, 4, 'second run does not duplicate any migration');
+assert.equal(client.rows.length, 5, 'second run does not duplicate any migration');
 assert.ok(client.statements.length > firstMigrationStatementCount, 'second run still verifies migration state');
 assert.equal(client.statements.filter((sql) => sql === migration.sql).length, 1, 'first applied migration SQL is not replayed');
 assert.equal(client.statements.filter((sql) => sql === principalMigration.sql).length, 1, 'principal migration SQL is not replayed');
@@ -118,23 +118,23 @@ await assert.rejects(
 );
 assert.ok(mismatch.statements.includes('ROLLBACK'), 'checksum mismatch rolls back');
 
-const failedMigration4 = new FakeMigrationClient();
-failedMigration4.rows = ZERO_SCHEMA_MIGRATIONS.slice(0, 3).map((item) => ({
+const failedMigration5 = new FakeMigrationClient();
+failedMigration5.rows = ZERO_SCHEMA_MIGRATIONS.slice(0, 4).map((item) => ({
   version: item.version,
   name: item.name,
   checksum: getZeroSchemaMigrationChecksum(item),
 }));
-failedMigration4.failMigration = true;
+failedMigration5.failMigration = true;
 await assert.rejects(
-  () => runZeroSchemaMigrations(poolFor(failedMigration4)),
+  () => runZeroSchemaMigrations(poolFor(failedMigration5)),
   /ZERO schema migrations failed/,
 );
-assert.deepEqual(failedMigration4.rows.map((row) => row.version), [1, 2, 3],
+assert.deepEqual(failedMigration5.rows.map((row) => row.version), [1, 2, 3, 4],
   'a failed migration 4 must preserve previously committed migration versions');
-assert.ok(failedMigration4.statements.includes('ROLLBACK'), 'migration 4 failure rolls back');
+assert.ok(failedMigration5.statements.includes('ROLLBACK'), 'migration 4 failure rolls back');
 assert.ok(
-  failedMigration4.statements.some((sql) => sql.includes('zero_project_video_assets_principal_hash_v4_check')),
-  'migration 4 DDL completed before the simulated version-row failure',
+  failedMigration5.statements.some((sql) => sql.includes('CREATE SCHEMA IF NOT EXISTS zero_trust')),
+  'migration 5 DDL completed before the simulated version-row failure',
 );
 
 const failed = new FakeMigrationClient();
