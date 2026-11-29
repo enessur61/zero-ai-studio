@@ -106,11 +106,11 @@ class SQLiteReplayStore:
     )
 
     def __init__(self, database_path: str | os.PathLike[str]):
-        self.path = Path(os.path.abspath(os.fspath(database_path)))
-        self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        for parent in (self.path.parent, *self.path.parent.parents):
-            if parent.is_symlink() or not parent.is_dir():
-                raise ValueError("replay database parent must be a real directory")
+        requested = Path(os.path.abspath(os.fspath(database_path)))
+        requested.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if requested.parent.is_symlink() or not requested.parent.is_dir():
+            raise ValueError("replay database parent must be a real directory")
+        self.path = requested.parent.resolve(strict=True) / requested.name
         flags = os.O_CREAT | os.O_EXCL | os.O_RDWR
         if not hasattr(os, "O_NOFOLLOW"):
             raise ValueError("platform lacks no-follow file creation")

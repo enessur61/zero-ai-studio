@@ -2,6 +2,7 @@
 import base64
 import hashlib
 import json
+import sqlite3
 import tempfile
 import threading
 import unittest
@@ -125,8 +126,8 @@ class ReceiptVerifierTests(unittest.TestCase):
             "signerIdentity": "https://zero.example/workflows/verifier.yml@refs/heads/main",
             "signerOidcIssuer": "https://token.actions.githubusercontent.com",
             "callerIdentity": "zero-toolchain-audit",
-            "issuedAt": "2026-11-29T09:55:00Z",
-            "expiresAt": "2026-11-29T10:05:00Z",
+            "issuedAt": "2026-11-29T09:57:00Z",
+            "expiresAt": "2026-11-29T10:02:00Z",
         }
         self.challenge_envelope = signed_document(
             rv.CHALLENGE_PAYLOAD_TYPE, self.challenge, "zero-challenge-v7", self.challenge_signer
@@ -200,7 +201,7 @@ class ReceiptVerifierTests(unittest.TestCase):
         })
 
     def verify(self, receipt=None, **kwargs):
-        return rv._verify_receipt_with_context(
+        return rv._verify_receipt_for_offline_tests(
             receipt or self.receipt(),
             kwargs.get("challenge", self.challenge_envelope),
             kwargs.get("artifact", self.artifact),
@@ -208,20 +209,21 @@ class ReceiptVerifierTests(unittest.TestCase):
             kwargs.get("context", self.context),
             kwargs.get("replay", self.replay),
             kwargs.get("now", self.NOW),
+            kwargs.get("caller", "zero-toolchain-audit"),
         )
 
     def test_valid_real_ed25519_signatures_verify_without_supplier_approval(self):
         result = self.verify()
-        self.assertEqual(result.status, "CRYPTOGRAPHICALLY_VERIFIED")
-        self.assertTrue(result.cryptographically_verified)
+        self.assertEqual(result.status, rv.OFFLINE_VALID_STATUS)
+        self.assertFalse(result.cryptographically_verified)
         self.assertFalse(result.supplier_approved)
         self.assertFalse(result.production_approved)
 
     def test_production_entrypoint_fails_closed_without_provisioned_anchors(self):
-        with patch.object(rv, "TRUST_ROOT_PUBLIC_KEY_B64", None), \
-             patch.object(rv, "TRUST_ROOT_ENVELOPE_PATH", None), \
-             patch.object(rv, "MIN_TRUST_ROOT_VERSION", None), \
-             patch.object(rv, "REPLAY_DB_PATH", None):
+        with patch.object(rv, "TRUST_ROOT_PUBLIC_KEY_B64", "attacker", create=True), \
+             patch.object(rv, "TRUST_ROOT_ENVELOPE_PATH", "/tmp/attacker", create=True), \
+             patch.object(rv, "MIN_TRUST_ROOT_VERSION", 1, create=True), \
+             patch.object(rv, "REPLAY_DB_PATH", "/tmp/attacker", create=True):
             result = rv.verify_receipt(
                 self.receipt(), self.challenge_envelope, self.artifact, self.bundle
             )
@@ -258,7 +260,7 @@ class ReceiptVerifierTests(unittest.TestCase):
     def test_root_signature_tampering_rejected(self):
         damaged = bytearray(self.root_envelope)
         damaged[-3] = ord("A") if damaged[-3] != ord("A") else ord("B")
-        with self.assertRaises((ValueError, InvalidSignature, Exception)):
+        with self.assertRaises((ValueError, InvalidSignature)):
             rv._load_trust_context(bytes(damaged), b64(self.bootstrap_public), self.NOW, 7)
 
     def test_old_root_version_below_pinned_minimum_rejected(self):
@@ -271,6 +273,19 @@ class ReceiptVerifierTests(unittest.TestCase):
         envelope = signed_document(rv.TRUST_ROOT_PAYLOAD_TYPE, root, "root", self.bootstrap)
         with self.assertRaises(ValueError):
             rv._load_trust_context(envelope, b64(self.bootstrap_public), self.NOW, 7)
+
+    def test_challenge_ttl_over_five_minutes_rejected(self):
+        challenge = dict(self.challenge)
+        challenge["expiresAt"] = "2026-11-29T10:03:00Z"
+        envelope = signed_document(
+            rv.CHALLENGE_PAYLOAD_TYPE, challenge, "zero-challenge-v7", self.challenge_signer
+        )
+        self.assertEqual(self.verify(challenge=envelope).status, "POLICY_HOLD")
+
+    def test_wrong_caller_identity_rejected(self):
+        result = self.verify(caller="different-audit-client")
+        self.assertEqual(result.status, "RECEIPT_IDENTITY_MISMATCH")
+        self.assertFalse(result.cryptographically_verified)
 
     def test_expired_challenge_rejected(self):
         now = datetime(2026, 11, 29, 10, 6, tzinfo=timezone.utc)
@@ -376,6 +391,34 @@ class ReceiptVerifierTests(unittest.TestCase):
         link.symlink_to(target)
         with self.assertRaises(ValueError):
             rv.SQLiteReplayStore(link)
+
+    def test_sqlite_replay_rejects_tampered_schema_trigger(self):
+        connection = sqlite3.connect(self.db_path)
+        try:
+            connection.execute(
+                "CREATE TRIGGER forged AFTER INSERT ON consumed_receipts "
+                "BEGIN DELETE FROM consumed_receipts; END"
+            )
+            connection.commit()
+        finally:
+            connection.close()
+        with self.assertRaises(ValueError):
+            rv.SQLiteReplayStore(self.db_path)
+
+    def test_sqlite_replay_rejects_world_readable_database(self):
+        self.db_path.chmod(0o644)
+        with self.assertRaises(ValueError):
+            rv.SQLiteReplayStore(self.db_path)
+
+    def test_injected_context_and_always_accepting_replay_never_yield_production_status(self):
+        class AlwaysAccept:
+            def consume(self, *args):
+                return True
+        result = self.verify(replay=AlwaysAccept())
+        self.assertEqual(result.status, rv.OFFLINE_VALID_STATUS)
+        self.assertFalse(result.cryptographically_verified)
+        self.assertFalse(result.supplier_approved)
+        self.assertFalse(result.production_approved)
 
     def test_replay_outage_fails_closed(self):
         result = self.verify(replay=BrokenReplay())
