@@ -16,7 +16,7 @@ import sys
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Mapping
+from typing import Any, Mapping
 
 SLSA_PREDICATE = "https://slsa.dev/provenance/v1"
 INTOTO_STATEMENT = "https://in-toto.io/Statement/v1"
@@ -168,7 +168,6 @@ def verify_github_build_bundle(
     bundle: Mapping[str, Any],
     expected: ExpectedBuild,
     *,
-    runner: Callable[..., Any] = subprocess.run,
     python_executable: str = sys.executable,
     timeout_seconds: int = 90,
     max_bundle_bytes: int = MAX_BUNDLE_BYTES,
@@ -215,7 +214,7 @@ def verify_github_build_bundle(
                 "--sha", expected.source_commit,
                 "--ref", expected.ref,
             ]
-            completed = runner(
+            completed = subprocess.run(
                 args, check=False, capture_output=True, text=True,
                 timeout=timeout_seconds,
             )

@@ -1,15 +1,17 @@
 """Synthetic offline tests for GitHub Sigstore/SLSA verification orchestration."""
 import base64
 import json
+import inspect
 import subprocess
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from verify_github_provenance import (
     ExpectedBuild,
     SIGSTORE_BUNDLE_MEDIA_TYPE,
     INTOTO_PAYLOAD_TYPE,
-    verify_github_build_bundle,
+    verify_github_build_bundle as _verify_github_build_bundle,
 )
 
 
@@ -31,6 +33,20 @@ class FakeRunner:
 
 
 class GitHubBundleVerificationTests(unittest.TestCase):
+    def verify(self, bundle, expected, runner=None, **kwargs):
+        # Test-only patch of the subprocess boundary. The production API exposes
+        # no runner parameter, so callers cannot substitute a successful fake.
+        mocked_process = runner if runner is not None else FakeRunner(0)
+        with patch("verify_github_provenance.subprocess.run", mocked_process):
+            return _self.verify(bundle, expected, **kwargs)
+
+    def test_public_api_does_not_expose_runner_injection(self):
+        self.assertNotIn("runner", inspect.signature(_verify_github_build_bundle).parameters)
+        with self.assertRaises(TypeError):
+            _verify_github_build_bundle(
+                self.bundle(), self.expected(), runner=FakeRunner(0)
+            )
+
     REPO = "example/publisher"
     WORKFLOW = ".github/workflows/release.yml"
     REF = "refs/tags/v1.2.3"
