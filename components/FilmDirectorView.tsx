@@ -7,8 +7,8 @@ import {
   Volume2,
 } from 'lucide-react';
 import { apiRequest } from '../lib/api.ts';
-import { renderTimelineVideoMax60s, type VideoRenderResult } from '../lib/localVideoCompositor.ts';
-import { runAutonomousFilmProduction } from '../lib/filmProductionPipeline.ts';
+import { renderTimelineVideo, type VideoRenderResult } from '../lib/localVideoCompositor.ts';
+import { FILM_PRODUCTION_DEFAULT_DURATION_SEC, FILM_PRODUCTION_MAX_DURATION_SEC, runAutonomousFilmProduction } from '../lib/filmProductionPipeline.ts';
 import { projectMediaService } from '../lib/services/projectMediaService.ts';
 import { projectService } from '../lib/services/projectService.ts';
 import { wanJobService } from '../lib/services/wanJobService.ts';
@@ -51,7 +51,7 @@ export function FilmDirectorView({
     'Ein verlassener Berliner U-Bahn-Schacht sendet jede Nacht um 03:00 Uhr eine verschlüsselte Morse-Melodie.'
   );
   const [genre, setGenre] = useState('Neo-Noir Mystery Thriller');
-  const [targetDurationSec, setTargetDurationSec] = useState(58);
+  const [targetDurationSec, setTargetDurationSec] = useState(FILM_PRODUCTION_DEFAULT_DURATION_SEC);
   const [characterId, setCharacterId] = useState(characters[0]?.id ?? '');
   const [generateImages, setGenerateImages] = useState(true);
   const [directing, setDirecting] = useState(false);
@@ -242,7 +242,7 @@ export function FilmDirectorView({
             body: JSON.stringify({
               idea: idea.trim(),
               genre,
-              targetDurationSec: Math.min(60, Math.max(20, targetDurationSec)),
+              targetDurationSec: Math.min(FILM_PRODUCTION_MAX_DURATION_SEC, Math.max(20, targetDurationSec)),
               characterId,
               generateImages,
               ...(selectedSeriesId ? { seriesId: selectedSeriesId } : {}),
@@ -320,7 +320,7 @@ export function FilmDirectorView({
           setActiveProjectId(saved.project.id);
           return saved.project;
         },
-        renderVideo: async (project, onRenderProgress) => renderTimelineVideoMax60s({
+        renderVideo: async (project, onRenderProgress) => renderTimelineVideo({
           scenes: project.scenes,
           aspectRatio: '9:16',
           burnSubtitles: true,
@@ -414,7 +414,7 @@ export function FilmDirectorView({
       <div>
         <h1 className="text-2xl font-semibold text-white">ZERO FILM DIRECTOR</h1>
         <p className="text-xs text-slate-400 mt-1">
-          Autonome Episode: Drehbuch, Szenen, verfügbare Gratis-Voiceovers, Schnitt und Hochkant-Export · Strikt max. 60 Sekunden
+          Autonome Episode: Drehbuch, Szenen, verfügbare Gratis-Voiceovers, Schnitt und Hochkant-Export · Standard 80 Sekunden · maximal 20 Minuten
         </p>
       </div>
 
@@ -449,15 +449,15 @@ export function FilmDirectorView({
 
             <div>
               <label className="text-xs text-slate-400 block mb-1">
-                Ziel-Dauer (20–60s)
+                Ziel-Dauer (20–1200s)
               </label>
               <input
                 type="number"
                 min={20}
-                max={60}
+                max={FILM_PRODUCTION_MAX_DURATION_SEC}
                 value={targetDurationSec}
                 onChange={(e) =>
-                  setTargetDurationSec(Math.min(60, Math.max(20, Number(e.target.value))))
+                  setTargetDurationSec(Math.min(FILM_PRODUCTION_MAX_DURATION_SEC, Math.max(20, Number(e.target.value))))
                 }
                 className="w-full min-h-[42px] bg-[#090B10] border border-white/[0.1] rounded-xl px-3 text-sm font-mono text-white"
               />
@@ -661,7 +661,7 @@ export function FilmDirectorView({
                     <h2 className="text-lg font-semibold text-white">{activeProject.title}</h2>
                     <p className="text-xs text-slate-400 mt-0.5">
                       {activeProject.genre} · {activeProject.scenes.length} Szenen ·{' '}
-                      <span className="font-mono text-emerald-400">{totalSec}s / 60s</span>
+                      <span className="font-mono text-emerald-400">{totalSec}s / 1200s</span>
                     </p>
                   </div>
 
