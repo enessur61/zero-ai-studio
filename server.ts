@@ -3588,13 +3588,15 @@ app.post('/api/automation/:id/confirm', asyncRoute(async (req, res) => {
   const run = db.automationRuns.find((r) => r.id === req.params.id);
   if (!run) return res.status(404).json({ error: 'Lauf nicht gefunden.' });
 
+  let approvedRun;
   try {
-    db.automationRuns[db.automationRuns.indexOf(run)] = confirmAutomationRun(run);
+    approvedRun = confirmAutomationRun(run);
   } catch (error) {
     return res.status(409).json({ error: error instanceof Error ? error.message : 'Keine ausstehende Freigabe.' });
   }
+  db.automationRuns[db.automationRuns.indexOf(run)] = approvedRun;
   await saveDb(db);
-  res.json({ run });
+  res.json({ run: approvedRun });
 }));
 
 // Convert otherwise-unhandled Express 4 async route rejections into JSON 500 responses.
