@@ -72,7 +72,8 @@ function drawCoverFrame(
   alpha = 1,
   sceneIndex = 0,
   sceneLocation = '',
-  sceneTimeOfDay = ''
+  sceneTimeOfDay = '',
+  sceneContext = ''
 ): void {
   ctx.save();
   ctx.globalAlpha = alpha;
@@ -88,7 +89,7 @@ function drawCoverFrame(
       title,
       location: sceneLocation,
       timeOfDay: sceneTimeOfDay,
-      sceneContext: subtitle,
+      sceneContext: [subtitle, sceneContext].filter(Boolean).join(' '),
       sceneIndex,
     });
   } else {
@@ -432,7 +433,8 @@ export async function renderTimelineVideo(
             1 - blend,
             previousScene.index,
             previousScene.location,
-            previousScene.timeOfDay
+            previousScene.timeOfDay,
+            previousScene.imagePrompt + ' ' + previousScene.videoPrompt
           );
           drawCoverFrame(
             ctx,
@@ -447,7 +449,8 @@ export async function renderTimelineVideo(
             blend,
             scene.index,
             scene.location,
-            scene.timeOfDay
+            scene.timeOfDay,
+            scene.imagePrompt + ' ' + scene.videoPrompt
           );
         } else {
           const fadeInAlpha = sIdx === 0 && f < 10 ? f / 10 : 1;
