@@ -28,6 +28,7 @@ assert.ok(particle.alpha > 0 && particle.alpha < 1);
 assert.ok(Number.isFinite(getProceduralParticle(1, Number.NaN, 720, 1280).x));
 
 const alphaStack: number[] = [];
+const observedAlphas: number[] = [];
 const gradient = { addColorStop() {} };
 const mockContext = {
   globalAlpha: 0.5,
@@ -40,14 +41,14 @@ const mockContext = {
   restore() { this.globalAlpha = alphaStack.pop() ?? 1; },
   createLinearGradient() { return gradient; },
   createRadialGradient() { return gradient; },
-  fillRect() {},
+  fillRect() { observedAlphas.push(this.globalAlpha); },
   beginPath() {},
   moveTo() {},
   lineTo() {},
   closePath() {},
   quadraticCurveTo() {},
   strokeRect() {},
-  stroke() {},
+  stroke() { observedAlphas.push(this.globalAlpha); },
   ellipse() {},
   arc() {},
   fill() {},
@@ -67,6 +68,8 @@ drawProceduralScene({
   sceneIndex: 2,
 });
 assert.equal(mockContext.globalAlpha, 0.5, 'motion renderer must preserve compositor crossfade alpha');
+assert.ok(observedAlphas.length > 0, 'motion renderer should emit visual layers');
+assert.ok(observedAlphas.every((alpha) => alpha <= 0.5), 'all procedural layers must respect the incoming crossfade alpha');
 assert.equal(alphaStack.length, 0, 'motion renderer must balance canvas save/restore');
 
 console.log('ZERO procedural motion helpers: OK');
