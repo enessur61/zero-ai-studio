@@ -1,10 +1,12 @@
 import unittest
 import tempfile
+import os
+from unittest.mock import patch
 from pathlib import Path
 
 from audit_toolchain import (
     classify_integrity_payload, publisher_verification_args, serialize_provenance_bundle,
-    runtime_tree_sha256, verify_installer_runtime,
+    runtime_tree_sha256, verify_installer_runtime, verified_pip_executable,
 )
 from audit_cpython_installer import (
     APPLE_SIGNER, IDENTITY, OIDC_ISSUER, classify_attestation,
@@ -13,6 +15,17 @@ from audit_cpython_installer import (
 
 
 class CPythonInstallerAuditTests(unittest.TestCase):
+    def test_pip_uses_verified_interpreter_not_runner_override(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            verified = Path(temporary) / "verified-python"
+            runner = Path(temporary) / "runner-python"
+            verified.write_text("verified interpreter")
+            runner.write_text("runner helper")
+            with patch("audit_toolchain.sys.executable", str(verified)), patch.dict(
+                os.environ, {"ZERO_PIP_EXECUTABLE": str(runner)}
+            ):
+                self.assertEqual(verified_pip_executable(), str(verified))
+
     def test_release_manager_identity_is_exact(self):
         self.assertEqual(IDENTITY, "thomas@python.org")
         self.assertEqual(OIDC_ISSUER, "https://accounts.google.com")
