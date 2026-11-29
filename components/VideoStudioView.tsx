@@ -2,7 +2,8 @@ import { useEffect, useRef, useState } from 'react';
 import { watchProjectVideoRecovery, type ProjectVideoRecoveryState } from '../lib/projectVideoRecovery.ts';
 import { clearProjectVideoPlaybackSnapshot, findProjectVideoPlaybackAsset, readProjectVideoPlaybackSnapshot, saveProjectVideoPlaybackSnapshot, persistProjectVideoPlaybackOnUnmount, type ProjectVideoPlaybackSnapshot, type ProjectVideoSnapshotStorage } from '../lib/projectVideoPlayback.ts';
 import { AlertTriangle, Download, Film, Loader2, Music, Play, Share2, Sparkles, Trash2 } from 'lucide-react';
-import { renderTimelineVideoMax60s, type VideoRenderResult } from '../lib/localVideoCompositor.ts';
+import { renderTimelineVideo, type VideoRenderResult } from '../lib/localVideoCompositor.ts';
+import { MAX_VIDEO_DURATION_SEC } from '../server/filmLimits.ts';
 import type { FilmScene, StudioProject } from '../types/zero.ts';
 import { deleteSceneVideoClip, loadSceneVideoClip, saveSceneVideoClip } from '../lib/sceneVideoStore.ts';
 import { apiRequest } from '../lib/api.ts';
@@ -595,7 +596,7 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
   const hasVoiceoverCount = scenes.filter((s) => Boolean(s.audioDataUrl)).length;
 
   const totalDuration = scenes.reduce((sum, s) => sum + s.durationSec, 0);
-  const exceedsLimit = totalDuration > 60;
+  const exceedsLimit = totalDuration > MAX_VIDEO_DURATION_SEC;
 
   async function handleImportSceneImages(files: FileList | null) {
     if (!files?.length || !scenes.length) return;
@@ -638,7 +639,7 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
   }
 
   function updateSceneDuration(id: string, val: number) {
-    const safeVal = Math.max(3, Math.min(30, val));
+    const safeVal = Math.max(3, Math.min(MAX_VIDEO_DURATION_SEC, val));
     setScenes((prev) => prev.map((s) => (s.id === id ? { ...s, durationSec: safeVal } : s)));
   }
 
@@ -648,11 +649,11 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
     );
   }
 
-  function clampTo58Seconds() {
+  function clampToMaxDuration() {
     if (!scenes.length) return;
-    const target = 58;
+    const target = MAX_VIDEO_DURATION_SEC;
     const current = scenes.reduce((sum, s) => sum + s.durationSec, 0);
-    if (current <= 60) return;
+    if (current <= MAX_VIDEO_DURATION_SEC) return;
     const ratio = target / current;
     let sum = 0;
     setScenes((prev) =>
@@ -701,7 +702,7 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
     setError(null);
     setProgress({ pct: 2, label: 'Initialisiere Video-Pipeline...' });
     try {
-      const rendered = await renderTimelineVideoMax60s({
+      const rendered = await renderTimelineVideo({
         scenes,
         aspectRatio,
         burnSubtitles,
@@ -723,7 +724,7 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
         <div>
           <h1 className="text-2xl font-semibold text-white">ZERO VIDEO STUDIO</h1>
           <p className="text-xs text-slate-400 mt-1">
-            Szenen-Schnitt, 1080p-Full-HD-Master, 24 fps, Untertitel & Audio-Mix · Harte Grenze: max. 60 Sekunden
+            Szenen-Schnitt, 1080p-Full-HD-Master, 24 fps, Untertitel & Audio-Mix · Standard: 80 Sekunden · maximal 20 Minuten
           </p>
         </div>
 
@@ -740,18 +741,18 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
         </select>
       </div>
 
-      {/* 60s Duration Guard Bar */}
+      {/* Duration Guard Bar: 80-second social preset, 20-minute maximum */}
       <div className="bg-[#11151E] border border-white/[0.08] rounded-2xl p-5 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <span className="text-sm font-medium text-white">
-            Schnitt-Laufzeit (Zielbereich 55–60 Sekunden)
+            Schnitt-Laufzeit (Social-Media-Standard: 80 Sekunden)
           </span>
           <span
             className={`text-sm font-mono tabular-nums font-semibold ${
-              exceedsLimit ? 'text-rose-400' : totalDuration >= 55 ? 'text-emerald-400' : 'text-sky-400'
+              exceedsLimit ? 'text-rose-400' : totalDuration >= 80 ? 'text-emerald-400' : 'text-sky-400'
             }`}
           >
-            {totalDuration.toFixed(1)} s / 60,0 s max
+            {totalDuration.toFixed(1)} s / {MAX_VIDEO_DURATION_SEC.toLocaleString('de-DE')} s max
           </span>
         </div>
 
@@ -760,7 +761,7 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
             className={`h-full transition-all ${
               exceedsLimit ? 'bg-rose-500' : totalDuration >= 55 ? 'bg-emerald-500' : 'bg-[#2563EB]'
             }`}
-            style={{ width: `${Math.min(100, (totalDuration / 60) * 100)}%` }}
+            style={{ width: `${Math.min(100, (totalDuration / MAX_VIDEO_DURATION_SEC) * 100)}%` }}
           />
         </div>
 
@@ -768,13 +769,13 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
           <div className="flex flex-wrap items-center justify-between gap-3 pt-1 text-xs text-rose-300">
             <span className="inline-flex items-center gap-1.5">
               <AlertTriangle className="w-4 h-4" />
-              Export blockiert: Gesamtlänge überschreitet das 60-Sekunden-Limit.
+              Export blockiert: Gesamtlänge überschreitet das 20-Minuten-Limit.
             </span>
             <button
-              onClick={clampTo58Seconds}
+              onClick={clampToMaxDuration}
               className="min-h-[38px] px-3 rounded-lg bg-rose-500 text-white font-medium"
             >
-              Automatisch auf 58s kürzen
+              Auf maximal 20 Minuten begrenzen
             </button>
           </div>
         )}
