@@ -24,6 +24,10 @@ const ZERO_TRUST_SIGNING_KMS_SQL = readFileSync(
   new URL('../db/migrations/0006_zero_trust_signing_kms.sql', import.meta.url),
   'utf8',
 );
+const ZERO_TRUST_CHALLENGE_REPLAY_SQL = readFileSync(
+  new URL('../db/migrations/0007_zero_trust_challenge_replay.sql', import.meta.url),
+  'utf8',
+);
 
 export const ZERO_SCHEMA_MIGRATIONS: readonly ZeroSchemaMigration[] = [
   {
@@ -451,6 +455,12 @@ export const ZERO_SCHEMA_MIGRATIONS: readonly ZeroSchemaMigration[] = [
     name: 'zero-trust-signing-kms-receipts',
     scope: 'database',
     sql: ZERO_TRUST_SIGNING_KMS_SQL,
+  },
+  {
+    version: 7,
+    name: 'zero-trust-challenge-replay-functions',
+    scope: 'database',
+    sql: ZERO_TRUST_CHALLENGE_REPLAY_SQL,
   },
 ];
 export function getZeroSchemaMigrationChecksum(migration: ZeroSchemaMigration): string {
