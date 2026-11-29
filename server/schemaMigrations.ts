@@ -44,6 +44,10 @@ const ZERO_TRUST_CONTROL_PLANE_SQL = readFileSync(
   new URL('../db/migrations/0011_zero_trust_control_plane_closeout.sql', import.meta.url),
   'utf8',
 );
+const ZERO_TRUST_TRANSITION_AUTHORIZATION_SQL = readFileSync(
+  new URL('../db/migrations/0012_zero_trust_transition_authorization.sql', import.meta.url),
+  'utf8',
+);
 
 export const ZERO_SCHEMA_MIGRATIONS: readonly ZeroSchemaMigration[] = [
   {
@@ -501,6 +505,12 @@ export const ZERO_SCHEMA_MIGRATIONS: readonly ZeroSchemaMigration[] = [
     name: 'zero-trust-control-plane-closeout',
     scope: 'database',
     sql: ZERO_TRUST_CONTROL_PLANE_SQL,
+  },
+  {
+    version: 12,
+    name: 'zero-trust-transition-authorization-hardening',
+    scope: 'database',
+    sql: ZERO_TRUST_TRANSITION_AUTHORIZATION_SQL,
   },
 ];
 export function getZeroSchemaMigrationChecksum(migration: ZeroSchemaMigration): string {
