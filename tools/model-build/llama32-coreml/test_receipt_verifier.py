@@ -143,6 +143,6 @@ class ReceiptTests(unittest.TestCase):
             self.assertEqual(self.verify().status,"POLICY_HOLD")
     def test_invalid_expected_digest_fails_closed(self):
         bad=replace(self.e,artifact_sha256="bad")
-        self.assertEqual(verify_receipt(self.envelope(),bad,self.roots,Replay(),now=self.NOW).status,"POLICY_HOLD")
+        self.assertEqual(verify_receipt(self.envelope(),bad,self.roots,Replay()).status,"POLICY_HOLD")
 
 if __name__ == "__main__": unittest.main()
