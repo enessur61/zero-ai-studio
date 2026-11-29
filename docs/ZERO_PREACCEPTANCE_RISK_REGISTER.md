@@ -25,8 +25,8 @@
 
 ## Newly added in this revision
 
-- `lib/proceduralMotion.ts`: deterministic, offline Canvas motion graphics with four palettes, animated orbital geometry, grid, particles and scene metadata. It uses no remote API, paid asset, model download or GPU.
-- `lib/localVideoCompositor.ts`: uses those motion graphics when a scene has neither a usable video clip nor a usable image. Existing user media still takes precedence.
+- `lib/proceduralMotion.ts`: deterministic, offline Canvas motion graphics with eight context-aware themes (space, nature, city, technology, science, finance, mystery and cinematic), animated scene motifs, particles and scene metadata. It uses no remote API, paid asset, model download or GPU.
+- `lib/localVideoCompositor.ts`: uses those motion graphics when a scene has neither a usable video clip nor a usable image; scene titles and image/video prompts guide theme selection. Existing user media still takes precedence.
 - `tests/proceduralMotion.test.ts`: tests deterministic palette/particle helpers and invalid progress handling.
 - `package.json`: runs the procedural helper test as part of the main `npm test` sequence.
 - Video Studio copy now explains that this fallback is animated motion graphics, not photorealistic AI video.
