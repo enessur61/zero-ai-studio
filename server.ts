@@ -6,7 +6,7 @@ import { createRestoreHandlers } from './server/restoreHandlers.ts';
 import { createConcurrencyGate, createPostgresConcurrencyGate } from './server/concurrencyGate.ts';
 import { BackupCleanupError } from './server/versionedZipBackup.ts';
 import { isSafeProjectAssetUrl, sanitizeProjectAssets, sanitizeProjectScenes, sanitizeProjectSnapshots } from './server/safeProjectAssetUrl.ts';
-import { clampScenesToMax60Seconds } from './server/filmLimits.ts';
+import { clampScenesToMaxDuration } from './server/filmLimits.ts';
 import { buildContinuityDirectorContext, recordFilmProductionContinuity, recordFilmSceneRevision, detectSemanticContinuityConflicts, resolveFilmCameraMovement } from './server/filmDirection.ts';
 import { validateContinuityState } from './server/continuity.ts';
 import { createDramaturgyAnalysisVersion } from './server/dramaturgyVersions.ts';
@@ -340,7 +340,7 @@ app.post('/api/continuity/series/:seriesId/analyze-dramaturgy', asyncRoute(async
     const result = await generateCloudflareText({
       systemPrompt: input.systemPrompt,
       prompt: input.prompt,
-      maxTokens: 1800,
+      maxTokens: Math.min(12000, sceneCount * 400),
       enableThinking: true,
     });
     raw = result.text;
@@ -470,7 +470,7 @@ app.get('/api/health', asyncRoute(async (_req, res) => {
       ok: false,
       app: 'ZERO AI STUDIO',
       core: 'ZERO CORE',
-      maxVideoDurationSec: 60,
+      maxVideoDurationSec: 1200,
       readiness: readinessForStage('not_configured'),
       message: 'Produktionsanmeldung ist nicht vollständig konfiguriert.',
     });
@@ -492,7 +492,7 @@ app.get('/api/health', asyncRoute(async (_req, res) => {
       ok: true,
       app: 'ZERO AI STUDIO',
       core: 'ZERO CORE',
-      maxVideoDurationSec: 60,
+      maxVideoDurationSec: 1200,
       readiness: readinessForStage(readinessStage),
     });
   } catch (error) {
@@ -506,7 +506,7 @@ app.get('/api/health', asyncRoute(async (_req, res) => {
       ok: false,
       app: 'ZERO AI STUDIO',
       core: 'ZERO CORE',
-      maxVideoDurationSec: 60,
+      maxVideoDurationSec: 1200,
       readiness: readinessForStage(readinessStage),
       message: 'Die Datenbank oder ein erforderliches Produktionsschema ist nicht verfügbar.',
     });
@@ -1189,7 +1189,7 @@ app.post('/api/brain/chat', asyncRoute(async (req, res) => {
       : '';
 
     const systemInstruction = `Du bist ZERO BRAIN, der zentrale KI-Assistent von ZERO AI STUDIO ("BEYOND LIMITS").
-Zielgerät: iPhone 16 Pro Max. Budget-Regel: strikt 0 € laufende Kosten. Maximale Videolänge: 60 Sekunden (bevorzugt 55–60s).
+Zielgerät: iPhone 16 Pro Max. Budget-Regel: strikt 0 € laufende Kosten. Maximale Videolänge: 1200 Sekunden (20 Minuten); Social-Media-Standard: 80 Sekunden im Format 9:16.
 Antworte auf Deutsch, präzise, technisch ehrlich und ohne erfundene Fähigkeiten.
 Tatsächlich aktive kostenlose Module: ${availableModelsSummary}.
 Aktives Projekt: ${activeProject ? `${activeProject.title} (${activeProject.scenes.length} Szenen, ${activeProject.targetDurationSec}s)` : 'Keines'}.
@@ -2146,7 +2146,7 @@ app.get('/api/video/engine/status', asyncRoute(async (_req, res) => {
       engine: 'Wan 2.1',
       status: 'ZERO_COST_GATE_CLOSED',
       message: 'Wan-GPU bleibt standardmäßig gesperrt. ZERO_WAN_GPU_ENABLED und ZERO_WAN_GPU_COSTS_CONFIRMED müssen nach einer separaten Kostenprüfung beide ausdrücklich true sein.',
-      maxDurationSec: 60,
+      maxDurationSec: 1200,
       costFallback: false,
     });
   }
@@ -2373,7 +2373,7 @@ app.post('/api/video/engine/jobs', asyncRoute(async (req, res) => {
     return { status: payload.replayed === true ? 200 : 202, body: {
       job: { id: job.id, status: job.status, durationSec: 5, engine: 'Wan 2.1', replayed: payload.replayed === true },
       resourceReservation: reservation.reservationId,
-      maxFinalDurationSec: 60,
+      maxFinalDurationSec: 1200,
       costFallback: false,
     } };
   } catch {
@@ -2611,8 +2611,9 @@ app.post('/api/film/direct', asyncRoute(async (req, res) => {
   try {
     const idea = String(req.body?.idea ?? '').trim();
     const genre = String(req.body?.genre ?? 'Thriller / Neo-Noir').trim();
-    const rawTargetDurationSec = Number(req.body?.targetDurationSec ?? 58);
-    const targetDurationSec = Math.min(60, Math.max(20, Number.isFinite(rawTargetDurationSec) ? Math.round(rawTargetDurationSec) : 58));
+    const rawTargetDurationSec = Number(req.body?.targetDurationSec ?? 80);
+    const targetDurationSec = Math.min(1200, Math.max(20, Number.isFinite(rawTargetDurationSec) ? Math.round(rawTargetDurationSec) : 80));
+    const sceneCount = Math.max(4, Math.min(30, Math.ceil(targetDurationSec / 40)));
     const characterId = req.body?.characterId ? String(req.body.characterId) : '';
     const generateImages = Boolean(req.body?.generateImages);
 
@@ -2634,10 +2635,10 @@ app.post('/api/film/direct', asyncRoute(async (req, res) => {
       prompt: `Erstelle eine vollständige Kurzfilm-Produktion auf Deutsch.
 Idee: ${idea}
 Genre: ${genre}
-Ziel-Gesamtdauer: exakt ${targetDurationSec} Sekunden; niemals über 60 Sekunden.
+Ziel-Gesamtdauer: exakt ${targetDurationSec} Sekunden; niemals über 1200 Sekunden.
 ${charContext}
 ${continuityContext?.promptText ?? ''}
-Erstelle exakt 4 Szenen, deren Dauer zusammen exakt ${targetDurationSec} Sekunden ergibt. Jede Szene muss mindestens 5 Sekunden haben. Halte die Felder kompakt, aber konkret.
+Erstelle exakt ${sceneCount} Szenen, deren Dauer zusammen exakt ${targetDurationSec} Sekunden ergibt. Jede Szene muss mindestens 5 Sekunden haben. Halte die Felder kompakt, aber konkret.
 
 Gib ausschließlich dieses JSON-Schema zurück:
 {
@@ -2662,7 +2663,7 @@ Gib ausschließlich dieses JSON-Schema zurück:
   ]
 }
 cameraMovement muss einer dieser Werte sein: Statisch, Langsamer Zoom-In, Sanfter Zoom-Out, Schwenk Links, Schwenk Rechts, Vertikaler Tilt.
-Die vier durationSec-Werte müssen exakt ${targetDurationSec} ergeben.`,
+Die ${sceneCount} durationSec-Werte müssen exakt ${targetDurationSec} ergeben.`,
       maxTokens: 1800,
     });
     const parsed = parseCloudflareJsonObject(modelResponse.text) as {
@@ -2684,17 +2685,17 @@ Die vier durationSec-Werte müssen exakt ${targetDurationSec} ergeben.`,
         videoPrompt: string;
       }>;
     };
-    if (!Array.isArray(parsed.scenes) || parsed.scenes.length < 4) {
-      throw new Error('ZERO FILM DIRECTOR erhielt weniger als vier Szenen. Bitte den Entwurf erneut erstellen.');
+    if (!Array.isArray(parsed.scenes) || parsed.scenes.length < sceneCount) {
+      throw new Error(`ZERO FILM DIRECTOR erhielt weniger als ${sceneCount} Szenen. Bitte den Entwurf erneut erstellen.`);
     }
 
-    let mappedScenes: FilmScene[] = parsed.scenes.slice(0, 4).map((s, idx) => ({
+    let mappedScenes: FilmScene[] = parsed.scenes.slice(0, sceneCount).map((s, idx) => ({
       id: `scene-${Date.now()}-${idx + 1}`,
       index: idx + 1,
       title: s.title,
       location: s.location,
       timeOfDay: s.timeOfDay,
-      durationSec: Math.max(5, Math.min(20, Number(s.durationSec) || 14)),
+      durationSec: Math.max(5, Math.min(1200, Number(s.durationSec) || 14)),
       cameraMovement: resolveFilmCameraMovement(s.cameraMovement, idx),
       characterIds: char ? [char.id] : [],
       narrationText: s.narrationText,
@@ -2706,13 +2707,13 @@ Die vier durationSec-Werte müssen exakt ${targetDurationSec} ergeben.`,
       status: 'Entwurf',
     }));
 
-    // Keep the requested total duration exact and guarantee four valid 5–15-second scenes.
+    // Keep the requested total duration exact across the selected scene count.
     const baseSceneDuration = Math.floor(targetDurationSec / 4);
     const extraSceneSeconds = targetDurationSec % 4;
     mappedScenes.forEach((scene, idx) => {
       scene.durationSec = baseSceneDuration + (idx < extraSceneSeconds ? 1 : 0);
     });
-    mappedScenes = clampScenesToMax60Seconds(mappedScenes);
+    mappedScenes = clampScenesToMaxDuration(mappedScenes);
 
     const imageGenerationWarnings: string[] = [];
     if (generateImages) {
@@ -2896,13 +2897,13 @@ app.post('/api/projects', asyncRoute(async (req, res) => {
   if (!principal) return res.status(401).json({ error: 'Anmeldung erforderlich.' });
   const db = await loadDb();
   const now = new Date().toISOString();
-  const rawDuration = Number(req.body?.targetDurationSec ?? 58);
-  const clampedDuration = Math.min(60, Math.max(10, rawDuration));
+  const rawDuration = Number(req.body?.targetDurationSec ?? 80);
+  const clampedDuration = Math.min(1200, Math.max(10, Number.isFinite(rawDuration) ? rawDuration : 80));
   const scenes = Array.isArray(req.body?.scenes)
-    ? sanitizeProjectScenes(clampScenesToMax60Seconds(req.body.scenes as FilmScene[]))
+    ? sanitizeProjectScenes(clampScenesToMaxDuration(req.body.scenes as FilmScene[]))
     : [];
   const scenesDuration = scenes.reduce((sum, scene) => sum + scene.durationSec, 0);
-  const projectDuration = Math.min(60, scenesDuration || clampedDuration);
+  const projectDuration = Math.min(1200, scenesDuration || clampedDuration);
   const newProject: StudioProject = {
     id: `proj-${Date.now()}`,
     ownerId: principal.id,
@@ -2963,7 +2964,7 @@ app.put('/api/projects/:id', asyncRoute(async (req, res) => {
     ? req.body as Record<string, unknown>
     : {};
   const nextScenes = sanitizeProjectScenes(
-    Array.isArray(body.scenes) ? clampScenesToMax60Seconds(body.scenes) : prev.scenes
+    Array.isArray(body.scenes) ? clampScenesToMaxDuration(body.scenes) : prev.scenes
   );
   const safePreviousAssets = sanitizeProjectAssets(prev.assets);
   const safePreviousScenes = sanitizeProjectScenes(prev.scenes);
@@ -3003,7 +3004,7 @@ app.put('/api/projects/:id', asyncRoute(async (req, res) => {
     status: requestedStatus,
     scenes: nextScenes,
     assets: safePreviousAssets,
-    targetDurationSec: Math.min(60, nextTotal || prev.targetDurationSec),
+    targetDurationSec: Math.min(1200, nextTotal || prev.targetDurationSec),
     version: nextVersion,
     updatedAt: now,
     snapshots: [
@@ -3015,7 +3016,7 @@ app.put('/api/projects/:id', asyncRoute(async (req, res) => {
           : `Sicherung vor Version ${nextVersion}`,
         createdAt: now,
         sceneCount: prev.scenes.length,
-        totalDurationSec: Math.min(60, prev.targetDurationSec),
+        totalDurationSec: Math.min(1200, prev.targetDurationSec),
         state: previousState,
       },
       ...sanitizeProjectSnapshots(prev.snapshots),
@@ -3052,8 +3053,8 @@ app.post('/api/projects/:id/snapshots/:snapshotId/restore', asyncRoute(async (re
     assets: sanitizeProjectAssets(project.assets),
     status: project.status,
   };
-  const restoredScenes = sanitizeProjectScenes(clampScenesToMax60Seconds(snapshot.state.scenes));
-  const restoredDuration = Math.min(60, restoredScenes.reduce((sum, scene) => sum + scene.durationSec, 0) || snapshot.state.targetDurationSec);
+  const restoredScenes = sanitizeProjectScenes(clampScenesToMaxDuration(snapshot.state.scenes));
+  const restoredDuration = Math.min(1200, restoredScenes.reduce((sum, scene) => sum + scene.durationSec, 0) || snapshot.state.targetDurationSec);
   const nextVersion = project.version + 1;
   const safetySnapshot = {
     id: `snap-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
@@ -3061,7 +3062,7 @@ app.post('/api/projects/:id/snapshots/:snapshotId/restore', asyncRoute(async (re
     note: `Sicherung vor Wiederherstellung von Version ${snapshot.version}`,
     createdAt: now,
     sceneCount: project.scenes.length,
-    totalDurationSec: Math.min(60, project.targetDurationSec),
+    totalDurationSec: Math.min(1200, project.targetDurationSec),
     state: currentState,
   };
   const restoredProject: StudioProject = {
@@ -3220,7 +3221,7 @@ app.post('/api/projects/:id/assets', asyncRoute(async (req, res) => {
     modelId: String(req.body?.modelId || 'zero-studio').trim().slice(0, 100),
     sourceText: typeof sourceText === 'string' ? sourceText : undefined,
     voiceLabel: typeof voiceLabel === 'string' ? voiceLabel : undefined,
-    durationSec: durationSec === undefined ? undefined : Math.min(60, durationSec),
+    durationSec: durationSec === undefined ? undefined : Math.min(1200, durationSec),
     createdAt: new Date().toISOString(),
   };
   // Bound both current assets and their embedded snapshot copies. This keeps
