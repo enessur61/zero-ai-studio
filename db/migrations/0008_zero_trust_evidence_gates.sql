@@ -377,20 +377,25 @@ BEGIN
   IF p_resolution NOT IN ('RESOLVED', 'REJECTED') THEN
     RAISE EXCEPTION 'ZERO conflict resolution must be RESOLVED or REJECTED' USING ERRCODE = '22023';
   END IF;
+  SELECT j.status INTO v_job_status
+  FROM zero_trust.verification_jobs AS j
+  WHERE j.job_id = (
+    SELECT c.job_id FROM zero_trust.conflicts AS c WHERE c.conflict_id = p_conflict_id
+  )
+  FOR UPDATE;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'ZERO conflict or owning job not found' USING ERRCODE = 'P0002';
+  END IF;
+  IF v_job_status <> 'RUNNING' THEN
+    RAISE EXCEPTION 'ZERO conflict can only be resolved before evaluation finalization'
+      USING ERRCODE = '55000';
+  END IF;
   SELECT c.* INTO v_conflict
   FROM zero_trust.conflicts AS c
   WHERE c.conflict_id = p_conflict_id
   FOR UPDATE;
   IF NOT FOUND THEN
     RAISE EXCEPTION 'ZERO conflict not found' USING ERRCODE = 'P0002';
-  END IF;
-  SELECT j.status INTO v_job_status
-  FROM zero_trust.verification_jobs AS j
-  WHERE j.job_id = v_conflict.job_id
-  FOR UPDATE;
-  IF v_job_status <> 'RUNNING' THEN
-    RAISE EXCEPTION 'ZERO conflict can only be resolved before evaluation finalization'
-      USING ERRCODE = '55000';
   END IF;
   IF v_conflict.status <> 'OPEN' THEN
     IF v_conflict.status = p_resolution AND v_conflict.resolver_identity = v_identity THEN
@@ -638,9 +643,14 @@ BEGIN
      AND OLD.started_at IS NULL AND NEW.started_at IS NOT NULL AND NEW.completed_at IS NULL THEN
     RETURN NEW;
   END IF;
-  IF OLD.status = 'RUNNING' AND NEW.status IN ('EVALUATED', 'FAILED', 'RECOVERY_REQUIRED')
+  IF OLD.status = 'RUNNING' AND NEW.status IN ('EVALUATED', 'FAILED')
      AND OLD.started_at IS NOT NULL AND NEW.started_at = OLD.started_at
      AND NEW.completed_at IS NOT NULL THEN
+    RETURN NEW;
+  END IF;
+  IF OLD.status = 'RUNNING' AND NEW.status = 'RECOVERY_REQUIRED'
+     AND OLD.started_at IS NOT NULL AND NEW.started_at = OLD.started_at
+     AND NEW.completed_at IS NULL THEN
     RETURN NEW;
   END IF;
   IF OLD.status = NEW.status
