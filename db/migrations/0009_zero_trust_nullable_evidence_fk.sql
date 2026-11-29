@@ -40,6 +40,9 @@ ALTER TABLE zero_trust.conflicts
   ADD COLUMN evidence_policy_epoch BIGINT,
   ADD COLUMN evidence_policy_digest BYTEA;
 
+ALTER TABLE zero_trust.gate_results DISABLE TRIGGER zero_trust_gate_results_immutable;
+ALTER TABLE zero_trust.conflicts DISABLE TRIGGER zero_trust_conflicts_transition;
+
 UPDATE zero_trust.gate_results AS g
 SET evidence_verification_id = e.verification_id,
     evidence_job_id = e.job_id,
@@ -59,6 +62,9 @@ SET evidence_verification_id = e.verification_id,
 FROM zero_trust.evidence_register AS e
 WHERE c.evidence_id = e.evidence_id
   AND c.evidence_content_digest = e.content_digest;
+
+ALTER TABLE zero_trust.gate_results ENABLE TRIGGER zero_trust_gate_results_immutable;
+ALTER TABLE zero_trust.conflicts ENABLE TRIGGER zero_trust_conflicts_transition;
 
 ALTER TABLE zero_trust.gate_results
   ADD CONSTRAINT gate_results_evidence_binding_all_or_none_ck
