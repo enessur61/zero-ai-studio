@@ -25,7 +25,7 @@ try {
     'service_principals', 'trust_roots', 'trusted_keys', 'policies',
     'challenges', 'nonce_escrows', 'idempotency_records', 'verification_jobs',
     'replay_claims', 'evidence_register', 'gate_results', 'conflicts', 'evaluation_results',
-    'signing_requests', 'signer_grants', 'kms_operations', 'receipts',
+    'signing_requests', 'signer_grants', 'kms_operations', 'receipts', 'nonce_escrow_verifications',
   ]) {
     assert.ok(names.includes(required), `missing PostgreSQL table zero_trust.${required}`);
   }
@@ -62,12 +62,12 @@ try {
   const migrations = await pool.query<{ version: number }>(
     'SELECT version FROM zero_schema_migrations ORDER BY version',
   );
-  assert.deepEqual(migrations.rows.map((row) => Number(row.version)), [1, 2, 3, 4, 5, 6]);
+  assert.deepEqual(migrations.rows.map((row) => Number(row.version)), [1, 2, 3, 4, 5, 6, 7]);
 
   const globalMigrations = await pool.query<{ version: number }>(
     'SELECT version FROM public.zero_schema_global_migrations ORDER BY version',
   );
-  assert.deepEqual(globalMigrations.rows.map((row) => Number(row.version)), [5, 6]);
+  assert.deepEqual(globalMigrations.rows.map((row) => Number(row.version)), [5, 6, 7]);
 
   await ensureZeroCostResourceSchema(pool);
   const repeated = await pool.query<{ count: string }>(
