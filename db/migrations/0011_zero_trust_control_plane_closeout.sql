@@ -975,9 +975,6 @@ BEGIN
   RETURN CASE WHEN p_verified THEN 'ACKNOWLEDGED' ELSE 'DEAD' END;
 END
 $function$;
-CREATE TRIGGER zero_trust_outbox_receipts_immutable
-BEFORE UPDATE OR DELETE ON zero_trust.outbox_receipts
-FOR EACH ROW EXECUTE FUNCTION zero_trust.reject_immutable_trust_mutation();
 CREATE TRIGGER zero_trust_outbox_receipt_verifications_immutable
 BEFORE UPDATE OR DELETE ON zero_trust.outbox_receipt_verifications
 FOR EACH ROW EXECUTE FUNCTION zero_trust.reject_immutable_trust_mutation();
