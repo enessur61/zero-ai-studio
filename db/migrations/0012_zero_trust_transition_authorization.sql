@@ -489,7 +489,8 @@ BEGIN
     SELECT 1 FROM zero_trust.fork_fence_events e
     WHERE e.outcome = v_outcome AND e.resulting_epoch = NEW.fence_epoch
       AND e.observed_digest = NEW.chain_digest
-      AND (v_outcome <> 'RECOVERY_CLEARED' OR e.expected_digest = OLD.chain_digest)
+      AND ((v_outcome = 'FORK_DETECTED' AND e.expected_digest <> e.observed_digest)
+        OR (v_outcome IN ('ADVANCED', 'RECOVERY_CLEARED') AND e.expected_digest = OLD.chain_digest))
       AND e.actor_identity = zero_trust.current_workload_identity()
   ) THEN
     RAISE EXCEPTION 'ZERO global fork fence update must have its matching append-only event in the same transaction' USING ERRCODE = '23514';
