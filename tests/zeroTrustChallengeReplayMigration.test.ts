@@ -9,7 +9,7 @@ for (const fn of [
 assert.match(sql, /ON CONFLICT \(workload_identity, idempotency_key\) DO NOTHING/);
 assert.match(sql, /status <> 'VERIFIED'/);
 assert.match(sql, /nonce escrow has not passed external KMS verification/);
-assert.match(sql, /UNIQUE \(challenge_id\)/);
+assert.match(sql, /challenge_id UUID NOT NULL UNIQUE/);
 assert.match(sql, /FOR UPDATE/);
 assert.match(sql, /REVOKE ALL ON FUNCTION .* FROM PUBLIC/);
 assert.match(sql, /GRANT EXECUTE ON FUNCTION .* TO CURRENT_USER/);
