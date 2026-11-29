@@ -46,8 +46,14 @@ export async function startOpenCodeServer(
     console.warn(`[ZERO OPENCODE] Server exited (code=${code ?? 'null'}, signal=${signal ?? 'none'}).`);
     if (openCodeChild === child) openCodeChild = null;
   });
-  process.once('SIGTERM', () => { if (!child.killed) child.kill('SIGTERM'); });
-  process.once('SIGINT', () => { if (!child.killed) child.kill('SIGTERM'); });
+  process.once('SIGTERM', () => {
+    if (!child.killed) child.kill('SIGTERM');
+    process.exit(0);
+  });
+  process.once('SIGINT', () => {
+    if (!child.killed) child.kill('SIGTERM');
+    process.exit(0);
+  });
 
   const authorization = 'Basic ' + Buffer.from('opencode:' + password).toString('base64');
   for (let attempt = 0; attempt < 30; attempt += 1) {
