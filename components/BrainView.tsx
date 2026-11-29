@@ -79,6 +79,80 @@ export function BrainView({
     modelId: string;
     message: string;
   } | null>(null);
+  const [openCodeAuthBusy, setOpenCodeAuthBusy] = useState(false);
+  const [openCodeAuthAttempt, setOpenCodeAuthAttempt] = useState<{
+    integrationId: string;
+    attemptID: string;
+    url: string;
+    instructions: string;
+    mode: 'auto' | 'code';
+    paste?: true;
+  } | null>(null);
+  const [openCodeAuthCode, setOpenCodeAuthCode] = useState('');
+  const [openCodeAuthMessage, setOpenCodeAuthMessage] = useState('');
+
+  async function startOpenCodeConnection() {
+    if (openCodeAuthBusy) return;
+    setOpenCodeAuthBusy(true);
+    setOpenCodeAuthMessage('');
+    try {
+      const options = await apiRequest<{ integrations: Array<{ id: string; name: string; methods: Array<{ id: string; label: string; type: string }> }> }>('/api/opencode/auth-options');
+      const integration = options.integrations.find((item) => item.methods.some((method) => method.type === 'oauth'));
+      const method = integration?.methods.find((item) => item.type === 'oauth');
+      if (!integration || !method) throw new Error('Der OpenCode-Server bietet derzeit keine OAuth-Anmeldung an.');
+      const result = await apiRequest<{ attempt: { attemptID: string; url: string; instructions: string; mode: 'auto' | 'code'; paste?: true } }>('/api/opencode/connect', {
+        method: 'POST',
+        body: JSON.stringify({ integrationId: integration.id, methodId: method.id }),
+      });
+      setOpenCodeAuthAttempt({ integrationId: integration.id, ...result.attempt });
+      window.open(result.attempt.url, '_blank', 'noopener,noreferrer');
+      setOpenCodeAuthMessage('Autorisierungsseite geöffnet. Nach der Anmeldung hier den Status prüfen.');
+    } catch (error) {
+      setOpenCodeAuthMessage(error instanceof Error ? error.message : 'OpenCode-Anmeldung konnte nicht gestartet werden.');
+    } finally {
+      setOpenCodeAuthBusy(false);
+    }
+  }
+
+  async function refreshOpenCodeConnection() {
+    if (!openCodeAuthAttempt || openCodeAuthBusy) return;
+    setOpenCodeAuthBusy(true);
+    try {
+      const result = await apiRequest<{ data?: { status?: string; message?: string } }>(
+        `/api/opencode/connect/${encodeURIComponent(openCodeAuthAttempt.integrationId)}/${encodeURIComponent(openCodeAuthAttempt.attemptID)}`
+      );
+      const status = result.data?.status ?? 'pending';
+      if (status === 'complete') {
+        const updated = await apiRequest<typeof openCodeStatus>('/api/opencode/status');
+        if (updated) setOpenCodeStatus(updated);
+        setOpenCodeAuthMessage('OpenCode-Anmeldung abgeschlossen. ZERO prüft jetzt das kostenlose MiMo-Modell.');
+        setOpenCodeAuthAttempt(null);
+      } else {
+        setOpenCodeAuthMessage(result.data?.message || (status === 'expired' ? 'Anmeldelink abgelaufen. Bitte erneut verbinden.' : 'Anmeldung noch nicht abgeschlossen.'));
+      }
+    } catch (error) {
+      setOpenCodeAuthMessage(error instanceof Error ? error.message : 'OpenCode-Status konnte nicht geprüft werden.');
+    } finally {
+      setOpenCodeAuthBusy(false);
+    }
+  }
+
+  async function completeOpenCodeConnection() {
+    if (!openCodeAuthAttempt || !openCodeAuthCode.trim() || openCodeAuthBusy) return;
+    setOpenCodeAuthBusy(true);
+    try {
+      await apiRequest<void>(
+        `/api/opencode/connect/${encodeURIComponent(openCodeAuthAttempt.integrationId)}/${encodeURIComponent(openCodeAuthAttempt.attemptID)}/complete`,
+        { method: 'POST', body: JSON.stringify({ code: openCodeAuthCode.trim() }) }
+      );
+      setOpenCodeAuthCode('');
+      await refreshOpenCodeConnection();
+    } catch (error) {
+      setOpenCodeAuthMessage(error instanceof Error ? error.message : 'OAuth-Code konnte nicht abgeschlossen werden.');
+    } finally {
+      setOpenCodeAuthBusy(false);
+    }
+  }
 
   useEffect(() => {
     let active = true;
@@ -536,9 +610,30 @@ export function BrainView({
                   Llama 3.2 1B (WebGPU · Safari 26+ · lokal · 0 €)
                 </option>
               </select>
-              <p className="sm:col-span-2 text-[10px] leading-4 text-slate-500">
-                OpenCode: {openCodeStatus?.message ?? 'Verbindungsstatus wird geprüft …'}
-              </p>
+              <div className="sm:col-span-2 flex flex-wrap items-center justify-between gap-2">
+                <p className="min-w-0 flex-1 text-[10px] leading-4 text-slate-500">
+                  OpenCode: {openCodeStatus?.message ?? 'Verbindungsstatus wird geprüft …'}
+                </p>
+                {openCodeStatus?.configured && !openCodeStatus.modelReady && (
+                  <button type="button" onClick={startOpenCodeConnection} disabled={openCodeAuthBusy} className="min-h-[34px] rounded-lg border border-violet-400/30 px-3 text-[10px] text-violet-200 disabled:opacity-50">
+                    {openCodeAuthBusy ? 'Verbinde …' : 'OpenCode verbinden'}
+                  </button>
+                )}
+              </div>
+              {openCodeAuthAttempt && (
+                <div className="sm:col-span-2 rounded-xl border border-violet-400/20 bg-violet-500/[0.05] p-3 space-y-2">
+                  <a href={openCodeAuthAttempt.url} target="_blank" rel="noreferrer" className="text-xs text-violet-200 underline">OpenCode-Autorisierung öffnen</a>
+                  <p className="text-[10px] text-slate-400">{openCodeAuthAttempt.instructions}</p>
+                  {openCodeAuthAttempt.paste && (
+                    <div className="flex gap-2">
+                      <input value={openCodeAuthCode} onChange={(event) => setOpenCodeAuthCode(event.target.value)} placeholder="OAuth-Code oder Redirect-URL" className="min-w-0 flex-1 min-h-[38px] rounded-lg bg-[#090B10] border border-white/10 px-2 text-xs text-white" />
+                      <button type="button" onClick={completeOpenCodeConnection} disabled={!openCodeAuthCode.trim() || openCodeAuthBusy} className="min-h-[38px] px-3 rounded-lg bg-violet-500/20 text-xs text-violet-100 disabled:opacity-40">Code senden</button>
+                    </div>
+                  )}
+                  <button type="button" onClick={refreshOpenCodeConnection} disabled={openCodeAuthBusy} className="min-h-[36px] rounded-lg bg-white/[0.08] px-3 text-[10px] text-white disabled:opacity-50">Anmeldestatus prüfen</button>
+                </div>
+              )}
+              {openCodeAuthMessage && <p role="status" className="sm:col-span-2 text-[10px] text-violet-200">{openCodeAuthMessage}</p>}
 
               <select
                 value={selectedProjectId}

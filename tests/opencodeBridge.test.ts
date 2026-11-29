@@ -93,3 +93,30 @@ assert.equal(insecureRemote.configured, false);
 
 assert.equal(OPENCODE_BRAIN_MODEL_ID, 'opencode-mimo-v2.6-flash-free');
 console.log('OpenCode bridge tests passed.');
+
+
+const oauthFetcher: typeof fetch = async (input, init) => {
+  const url = String(input);
+  if (url.endsWith('/api/integration') && !init?.method) {
+    return jsonResponse({ data: [{ id: 'opencode', name: 'OpenCode', methods: [{ id: 'oauth-login', type: 'oauth', label: 'Sign in' }], connections: [] }] });
+  }
+  if (url.endsWith('/api/integration/opencode/connect/oauth')) {
+    return jsonResponse({ data: { attemptID: 'attempt_123', url: 'https://auth.opencode.ai/login', instructions: 'Authorize ZERO', mode: 'auto' } });
+  }
+  if (url.endsWith('/api/integration/opencode/connect/oauth/attempt_123') && !init?.method) {
+    return jsonResponse({ data: { status: 'pending', time: { created: 1, expires: 2 } } });
+  }
+  if (url.endsWith('/api/integration/opencode/connect/oauth/attempt_123/complete')) {
+    return new Response(null, { status: 204 });
+  }
+  return jsonResponse({ error: 'not found' }, 404);
+};
+const options = await (await import('../server/opencodeBridge.ts')).listOpenCodeAuthOptions(env, oauthFetcher);
+assert.equal(options.length, 1);
+assert.equal(options[0].methods[0].id, 'oauth-login');
+const oauth = await (await import('../server/opencodeBridge.ts')).startOpenCodeOAuth('opencode', 'oauth-login', env, oauthFetcher);
+assert.equal(oauth.attemptID, 'attempt_123');
+assert.equal(oauth.url, 'https://auth.opencode.ai/login');
+const oauthStatus = await (await import('../server/opencodeBridge.ts')).getOpenCodeOAuthStatus('opencode', 'attempt_123', env, oauthFetcher) as { data?: { status?: string } };
+assert.equal(oauthStatus.data?.status, 'pending');
+await (await import('../server/opencodeBridge.ts')).completeOpenCodeOAuth('opencode', 'attempt_123', 'https://auth.opencode.ai/callback?code=123', env, oauthFetcher);

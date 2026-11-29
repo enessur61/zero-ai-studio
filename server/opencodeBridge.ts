@@ -97,6 +97,7 @@ async function requestOpenCode<T>(
       }
       throw new OpenCodeBridgeError(`OpenCode hat den Auftrag abgelehnt (HTTP ${response.status}). Es wird kein anderes oder kostenpflichtiges Modell gestartet.`, 502);
     }
+    if (response.status === 204) return undefined as T;
     return await response.json() as T;
   } catch (error) {
     if (error instanceof OpenCodeBridgeError) throw error;
@@ -182,4 +183,116 @@ export async function generateOpenCodeText(
   const text = response.data.text?.trim();
   if (!text) throw new OpenCodeBridgeError('OpenCode hat keine Textantwort geliefert.', 502);
   return { text, modelId: OPENCODE_FREE_MODEL_ID, costUsd: 0 };
+}
+
+export interface OpenCodeAuthOption {
+  id: string;
+  name: string;
+  methods: Array<{ id: string; label: string; type: string }>;
+  connected: boolean;
+}
+
+export interface OpenCodeOAuthAttempt {
+  attemptID: string;
+  url: string;
+  instructions: string;
+  mode: 'auto' | 'code';
+  paste?: true;
+}
+
+function safeIntegrationId(value: string): boolean {
+  return /^[A-Za-z0-9._:-]{1,160}$/.test(value);
+}
+
+export async function listOpenCodeAuthOptions(
+  env: OpenCodeBridgeEnvironment = process.env,
+  fetchImpl: typeof fetch = fetch,
+): Promise<OpenCodeAuthOption[]> {
+  const response = await requestOpenCode<{
+    data?: Array<{
+      id: string;
+      name: string;
+      methods: Array<{ id: string; type: string; label?: string }>;
+      connections: unknown[];
+    }>;
+  }>('/api/integration', {}, env, fetchImpl);
+  return (response.data ?? [])
+    .filter((item) => /opencode/i.test(item.id + ' ' + item.name))
+    .map((item) => ({
+      id: item.id,
+      name: item.name,
+      methods: item.methods
+        .filter((method) => method.type === 'oauth')
+        .map((method) => ({ id: method.id, label: method.label || 'OAuth', type: method.type })),
+      connected: item.connections.length > 0,
+    }));
+}
+
+export async function startOpenCodeOAuth(
+  integrationId: string,
+  methodId: string,
+  env: OpenCodeBridgeEnvironment = process.env,
+  fetchImpl: typeof fetch = fetch,
+): Promise<OpenCodeOAuthAttempt> {
+  if (!safeIntegrationId(integrationId) || !safeIntegrationId(methodId)) {
+    throw new OpenCodeBridgeError('Ungültige OpenCode-Integrationsauswahl.', 400);
+  }
+  const options = await listOpenCodeAuthOptions(env, fetchImpl);
+  const integration = options.find((item) => item.id === integrationId);
+  if (!integration || !integration.methods.some((method) => method.id === methodId)) {
+    throw new OpenCodeBridgeError('Diese OpenCode-OAuth-Methode ist nicht verfügbar.', 400);
+  }
+  const response = await requestOpenCode<{ data?: OpenCodeOAuthAttempt }>(
+    `/api/integration/${encodeURIComponent(integrationId)}/connect/oauth`,
+    { method: 'POST', body: JSON.stringify({ methodID: methodId }) },
+    env,
+    fetchImpl,
+  );
+  const attempt = response.data;
+  if (!attempt?.attemptID || !attempt.url || !attempt.instructions) {
+    throw new OpenCodeBridgeError('OpenCode hat keine gültigen OAuth-Anmeldedaten zurückgegeben.', 502);
+  }
+  let authorizationUrl: URL;
+  try { authorizationUrl = new URL(attempt.url); } catch {
+    throw new OpenCodeBridgeError('OpenCode hat eine ungültige Autorisierungs-URL zurückgegeben.', 502);
+  }
+  if (authorizationUrl.protocol !== 'https:') {
+    throw new OpenCodeBridgeError('OpenCode-OAuth muss eine HTTPS-Autorisierungs-URL verwenden.', 502);
+  }
+  return attempt;
+}
+
+export async function getOpenCodeOAuthStatus(
+  integrationId: string,
+  attemptId: string,
+  env: OpenCodeBridgeEnvironment = process.env,
+  fetchImpl: typeof fetch = fetch,
+): Promise<unknown> {
+  if (!safeIntegrationId(integrationId) || !safeIntegrationId(attemptId)) {
+    throw new OpenCodeBridgeError('Ungültige OpenCode-OAuth-Anfrage.', 400);
+  }
+  return requestOpenCode(
+    `/api/integration/${encodeURIComponent(integrationId)}/connect/oauth/${encodeURIComponent(attemptId)}`,
+    {},
+    env,
+    fetchImpl,
+  );
+}
+
+export async function completeOpenCodeOAuth(
+  integrationId: string,
+  attemptId: string,
+  code: string,
+  env: OpenCodeBridgeEnvironment = process.env,
+  fetchImpl: typeof fetch = fetch,
+): Promise<void> {
+  if (!safeIntegrationId(integrationId) || !safeIntegrationId(attemptId) || !code.trim() || code.length > 4000) {
+    throw new OpenCodeBridgeError('Ungültiger OpenCode-OAuth-Code.', 400);
+  }
+  await requestOpenCode(
+    `/api/integration/${encodeURIComponent(integrationId)}/connect/oauth/${encodeURIComponent(attemptId)}/complete`,
+    { method: 'POST', body: JSON.stringify({ code: code.trim() }) },
+    env,
+    fetchImpl,
+  );
 }

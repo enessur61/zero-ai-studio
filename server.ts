@@ -73,7 +73,15 @@ import {
   toggleZipBackupProtection,
 } from './server/store.ts';
 import { chooseZeroChatModel, chooseZeroMediaModel } from './server/zeroRouter.ts';
-import { generateOpenCodeText, getOpenCodeStatus, OpenCodeBridgeError } from './server/opencodeBridge.ts';
+import {
+  generateOpenCodeText,
+  getOpenCodeStatus,
+  OpenCodeBridgeError,
+  listOpenCodeAuthOptions,
+  startOpenCodeOAuth,
+  getOpenCodeOAuthStatus,
+  completeOpenCodeOAuth,
+} from './server/opencodeBridge.ts';
 import { startOpenCodeServer } from './server/opencodeProcess.ts';
 import { createContinuityRouter } from './src/routes/continuity.ts';
 import { isValidWanJobId, loadWanJobList, normalizeWanJobStatus } from './server/wanJobList.ts';
@@ -1138,6 +1146,52 @@ app.post('/api/models/:id/test', asyncRoute(async (req, res) => {
 app.get('/api/opencode/status', asyncRoute(async (_req, res) => {
   res.setHeader('Cache-Control', 'no-store');
   res.json(await getOpenCodeStatus());
+}));
+
+app.get('/api/opencode/auth-options', asyncRoute(async (_req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  try {
+    res.json({ integrations: await listOpenCodeAuthOptions() });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'OpenCode-Anmeldemethoden konnten nicht geladen werden.';
+    res.status(error instanceof OpenCodeBridgeError ? error.statusCode : 503).json({ error: message });
+  }
+}));
+
+app.post('/api/opencode/connect', asyncRoute(async (req, res) => {
+  try {
+    const integrationId = String(req.body?.integrationId ?? '');
+    const methodId = String(req.body?.methodId ?? '');
+    const attempt = await startOpenCodeOAuth(integrationId, methodId);
+    res.json({ attempt });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'OpenCode-Anmeldung konnte nicht gestartet werden.';
+    res.status(error instanceof OpenCodeBridgeError ? error.statusCode : 503).json({ error: message });
+  }
+}));
+
+app.get('/api/opencode/connect/:integrationId/:attemptId', asyncRoute(async (req, res) => {
+  try {
+    const status = await getOpenCodeOAuthStatus(req.params.integrationId, req.params.attemptId);
+    res.json(status);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'OpenCode-Anmeldestatus konnte nicht geladen werden.';
+    res.status(error instanceof OpenCodeBridgeError ? error.statusCode : 503).json({ error: message });
+  }
+}));
+
+app.post('/api/opencode/connect/:integrationId/:attemptId/complete', asyncRoute(async (req, res) => {
+  try {
+    await completeOpenCodeOAuth(
+      req.params.integrationId,
+      req.params.attemptId,
+      String(req.body?.code ?? ''),
+    );
+    res.status(204).end();
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'OpenCode-Anmeldung konnte nicht abgeschlossen werden.';
+    res.status(error instanceof OpenCodeBridgeError ? error.statusCode : 503).json({ error: message });
+  }
 }));
 
 app.post('/api/brain/opencode', asyncRoute(async (req, res) => {
