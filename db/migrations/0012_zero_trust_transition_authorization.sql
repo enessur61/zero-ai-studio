@@ -69,7 +69,7 @@ BEGIN
     IF NEW.status = 'ACTIVE' THEN
       SELECT count(*)::INTEGER,
         public.digest(convert_to(string_agg(
-          witness_identity || ':' || key_id::text || ':' || key_version::text, E'\n' ORDER BY witness_identity
+          witness_identity || ':' || key_id::text || ':' || key_version::text, E'\\n' ORDER BY witness_identity
         ), 'UTF8'), 'sha256')
       INTO v_member_count, v_members_digest
       FROM zero_trust.witness_members WHERE witness_set_id = OLD.witness_set_id;
