@@ -33,15 +33,24 @@ assert.equal(approved.steps[3].requiresConfirmation, false);
 assert.match(approved.steps[3].outputSummary ?? '', /noch nicht ausgeführt/);
 assert.equal(planned.steps[3].status, 'bestätigung_erforderlich', 'confirmation returns a copy and preserves original plan');
 
-const noGate = createAutomationRun({
+const localOnly = createAutomationRun({
   id: 'auto-test-2',
   goal: 'Local only',
   createdAt: '2026-11-29T12:00:00.000Z',
   includeExternalPublishGate: false,
   steps: [{ title: 'Local step', module: 'project.create', outputSummary: 'Plan only' }],
 });
-assert.equal(noGate.status, 'geplant');
-assert.throws(() => confirmAutomationRun(noGate), /keine ausstehende Freigabe/);
+assert.equal(localOnly.status, 'geplant');
+assert.throws(() => confirmAutomationRun(localOnly), /keine ausstehende Freigabe/);
+
+const unknownModule = createAutomationRun({
+  id: 'auto-test-4',
+  goal: 'Unknown module must be gated',
+  createdAt: '2026-11-29T12:00:00.000Z',
+  includeExternalPublishGate: false,
+  steps: [{ title: 'Unknown', module: 'external.publish', outputSummary: 'Not allowlisted' }],
+});
+assert.equal(unknownModule.status, 'pausiert_bestätigung', 'unknown and external modules always require an explicit gate');
 assert.throws(() => createAutomationRun({
   id: 'auto-test-3',
   goal: 'No valid steps',
