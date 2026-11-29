@@ -221,6 +221,150 @@ try {
     );
     assert.equal(binding.rows[0]?.job_id, jobId);
     assert.equal(binding.rows[0]?.challenge_id, challengeId);
+
+    const started = await client.query<{ start_verification_job: string }>(
+      'SELECT zero_trust.start_verification_job($1)',
+      [jobId],
+    );
+    assert.equal(started.rows[0]?.start_verification_job, 'RUNNING');
+
+    const gateEvidence: Array<{ gateId: string; evidenceId: string; contentDigest: Buffer; resultDigest: Buffer }> = [];
+    for (let index = 1; index <= 8; index += 1) {
+      const gateId = `G${index}`;
+      const evidenceId = randomUUID();
+      const contentDigest = Buffer.alloc(32, 0x90 + index);
+      const resultDigest = Buffer.alloc(32, 0xa0 + index);
+      gateEvidence.push({ gateId, evidenceId, contentDigest, resultDigest });
+      await client.query(
+        'SELECT zero_trust.register_evidence($1, $2, $3, $4, $5)',
+        [evidenceId, jobId, `synthetic-${gateId}`, contentDigest, `ci-source:${gateId}`],
+      );
+      const sameEvidence = await client.query<{ register_evidence: string }>(
+        'SELECT zero_trust.register_evidence($1, $2, $3, $4, $5)',
+        [evidenceId, jobId, `synthetic-${gateId}`, contentDigest, `ci-source:${gateId}`],
+      );
+      assert.equal(sameEvidence.rows[0]?.register_evidence, evidenceId);
+    }
+
+    await assert.rejects(
+      () => client.query(
+        'SELECT zero_trust.record_gate_result($1, $2, $3, $4, $5, $6)',
+        [jobId, 'G1', 'PASS', gateEvidence[0]?.evidenceId, gateEvidence[0]?.contentDigest, gateEvidence[0]?.resultDigest],
+      ),
+      /has not passed independent verification/,
+    );
+
+    await client.query(
+      `UPDATE zero_trust.service_principals SET role_code = 'RESULT_VERIFIER'
+       WHERE database_role = $1::name`,
+      [databaseRole],
+    );
+    for (const item of gateEvidence) {
+      await client.query(
+        'SELECT zero_trust.record_evidence_verification($1, $2, $3, TRUE)',
+        [item.evidenceId, item.contentDigest, Buffer.alloc(32, 0xb0 + Number(item.gateId.slice(1)))],
+      );
+      await client.query(
+        'SELECT zero_trust.record_evidence_verification($1, $2, $3, TRUE)',
+        [item.evidenceId, item.contentDigest, Buffer.alloc(32, 0xb0 + Number(item.gateId.slice(1)))],
+      );
+    }
+
+    await client.query(
+      `UPDATE zero_trust.service_principals SET role_code = 'EVALUATOR_WORKLOAD'
+       WHERE database_role = $1::name`,
+      [databaseRole],
+    );
+    for (const item of gateEvidence) {
+      await client.query(
+        'SELECT zero_trust.record_gate_result($1, $2, $3, $4, $5, $6)',
+        [jobId, item.gateId, 'PASS', item.evidenceId, item.contentDigest, item.resultDigest],
+      );
+    }
+    await client.query(
+      'SELECT zero_trust.record_gate_result($1, $2, $3, $4, $5, $6)',
+      [jobId, gateEvidence[0]?.gateId, 'PASS', gateEvidence[0]?.evidenceId, gateEvidence[0]?.contentDigest, gateEvidence[0]?.resultDigest],
+    );
+
+    const openConflictId = randomUUID();
+    const resolvedConflictId = randomUUID();
+    await client.query(
+      'SELECT zero_trust.open_conflict($1, $2, $3, $4, $5, $6)',
+      [openConflictId, jobId, 'SYNTHETIC_OPEN_CONFLICT', Buffer.alloc(32, 0xc1), null, null],
+    );
+    await client.query(
+      'SELECT zero_trust.open_conflict($1, $2, $3, $4, $5, $6)',
+      [resolvedConflictId, jobId, 'SYNTHETIC_RESOLVED_CONFLICT', Buffer.alloc(32, 0xc2), gateEvidence[0]?.evidenceId, gateEvidence[0]?.contentDigest],
+    );
+
+    await client.query(
+      `UPDATE zero_trust.service_principals SET role_code = 'EVALUATION_OPERATOR'
+       WHERE database_role = $1::name`,
+      [databaseRole],
+    );
+    await client.query(
+      "SELECT zero_trust.resolve_conflict($1, 'RESOLVED')",
+      [resolvedConflictId],
+    );
+    await client.query(
+      "SELECT zero_trust.resolve_conflict($1, 'RESOLVED')",
+      [resolvedConflictId],
+    );
+
+    const gatePayload = await client.query<{ gates: Array<Record<string, unknown>> }>(`
+      SELECT COALESCE(jsonb_agg(jsonb_build_object(
+        'gate_id', g.gate_id,
+        'status', g.status,
+        'evidence_id', g.evidence_id,
+        'evidence_digest', CASE WHEN g.evidence_content_digest IS NULL THEN NULL ELSE encode(g.evidence_content_digest, 'hex') END,
+        'result_digest', CASE WHEN g.result_digest IS NULL THEN NULL ELSE encode(g.result_digest, 'hex') END
+      ) ORDER BY g.gate_id), '[]'::jsonb) AS gates
+      FROM zero_trust.gate_results AS g WHERE g.job_id = $1
+    `, [jobId]);
+    const conflictPayload = await client.query<{ conflicts: Array<Record<string, unknown>> }>(`
+      SELECT COALESCE(jsonb_agg(jsonb_build_object(
+        'conflict_id', c.conflict_id,
+        'type', c.conflict_type,
+        'status', c.status,
+        'details_digest', encode(c.details_digest, 'hex'),
+        'evidence_id', c.evidence_id,
+        'evidence_digest', CASE WHEN c.evidence_content_digest IS NULL THEN NULL ELSE encode(c.evidence_content_digest, 'hex') END
+      ) ORDER BY c.conflict_id), '[]'::jsonb) AS conflicts
+      FROM zero_trust.conflicts AS c WHERE c.job_id = $1
+    `, [jobId]);
+    const canonicalResult = Buffer.from(JSON.stringify({
+      job_id: jobId,
+      verification_id: verificationId,
+      policy_id: policyId,
+      policy_epoch: 1,
+      policy_digest: policyDigest.toString('hex'),
+      input_digest: inputDigest.toString('hex'),
+      decision: 'POLICY_HOLD',
+      gates: gatePayload.rows[0]?.gates ?? [],
+      conflicts: conflictPayload.rows[0]?.conflicts ?? [],
+    }));
+    const resultDigest = createHash('sha256').update(canonicalResult).digest();
+    const finalized = await client.query<{ decision: string; result_digest: Buffer }>(
+      'SELECT * FROM zero_trust.finalize_evaluation($1, $2, $3)',
+      [jobId, canonicalResult, resultDigest],
+    );
+    assert.equal(finalized.rows[0]?.decision, 'POLICY_HOLD');
+    assert.deepEqual(finalized.rows[0]?.result_digest, resultDigest);
+    const replayedFinalize = await client.query<{ decision: string; result_digest: Buffer }>(
+      'SELECT * FROM zero_trust.finalize_evaluation($1, $2, $3)',
+      [jobId, canonicalResult, resultDigest],
+    );
+    assert.equal(replayedFinalize.rows[0]?.decision, 'POLICY_HOLD');
+    assert.deepEqual(replayedFinalize.rows[0]?.result_digest, resultDigest);
+
+    await assert.rejects(
+      () => client.query("SELECT zero_trust.resolve_conflict($1, 'RESOLVED')", [openConflictId]),
+      /before evaluation finalization/,
+    );
+    await assert.rejects(
+      () => client.query('UPDATE zero_trust.gate_results SET status = \'FAIL\' WHERE job_id = $1 AND gate_id = \'G1\'', [jobId]),
+      /append-only\/immutable/,
+    );
     await client.query('ROLLBACK');
   } catch (error) {
     await client.query('ROLLBACK').catch(() => undefined);
