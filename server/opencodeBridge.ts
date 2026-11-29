@@ -1,5 +1,18 @@
 export const OPENCODE_PROVIDER_ID = 'opencode';
 export const OPENCODE_FREE_MODEL_ID = 'mimo-v2.6-flash-free';
+export const OPENCODE_FREE_MODEL_IDS = [
+  'mimo-v2.6-flash-free',
+  'deepseek-v4.1-flash-free',
+  'nemotron-3.5-lightning-free',
+  'nemotron-3.5-super-vl-free',
+  'big-pickle',
+  'tidepool-alpha-free',
+  'seaglass-alpha-free',
+  'iceman-free',
+  'beam-free',
+  'flint-40b-free',
+  'hy4-flash-free',
+] as const;
 export const OPENCODE_BRAIN_MODEL_ID = 'opencode-mimo-v2.6-flash-free';
 
 export interface OpenCodeBridgeEnvironment {
@@ -13,6 +26,7 @@ export interface OpenCodeStatus {
   reachable: boolean;
   modelReady: boolean;
   modelId: string;
+  availableModels: string[];
   message: string;
 }
 
@@ -108,7 +122,7 @@ async function requestOpenCode<T>(
 }
 
 function isStrictlyFreeModel(model: OpenCodeModelInfo | undefined): boolean {
-  if (!model || model.providerID !== OPENCODE_PROVIDER_ID || model.modelID !== OPENCODE_FREE_MODEL_ID) return false;
+  if (!model || model.providerID !== OPENCODE_PROVIDER_ID || !OPENCODE_FREE_MODEL_IDS.includes(model.modelID as typeof OPENCODE_FREE_MODEL_IDS[number])) return false;
   if (model.enabled !== true || model.status !== 'active' || !Array.isArray(model.cost) || model.cost.length === 0) return false;
   return model.cost.every((tier) =>
     tier.input === 0 &&
@@ -129,24 +143,32 @@ export async function getOpenCodeStatus(
       reachable: false,
       modelReady: false,
       modelId: OPENCODE_FREE_MODEL_ID,
+      availableModels: [],
       message: 'OpenCode ist noch nicht mit ZERO verbunden. Server-URL und Serverpasswort fehlen oder die Verbindung ist deaktiviert.',
     };
   }
   try {
     await requestOpenCode<{ version?: string }>('/api/info', {}, env, fetchImpl);
     const response = await requestOpenCode<{ data?: OpenCodeModelInfo[] }>('/api/model?types=chat', {}, env, fetchImpl);
-    const model = response.data?.find((item) =>
-      item.providerID === OPENCODE_PROVIDER_ID && item.modelID === OPENCODE_FREE_MODEL_ID
-    );
-    const modelReady = isStrictlyFreeModel(model);
+    const availableModels = OPENCODE_FREE_MODEL_IDS.filter((modelId) => {
+      const model = response.data?.find((item) =>
+        item.providerID === OPENCODE_PROVIDER_ID && item.modelID === modelId
+      );
+      return isStrictlyFreeModel(model);
+    });
+    const modelReady = availableModels.length > 0;
+    const selectedModelId = availableModels.includes(OPENCODE_FREE_MODEL_ID)
+      ? OPENCODE_FREE_MODEL_ID
+      : (availableModels[0] ?? OPENCODE_FREE_MODEL_ID);
     return {
       configured: true,
       reachable: true,
       modelReady,
-      modelId: OPENCODE_FREE_MODEL_ID,
+      modelId: selectedModelId,
+      availableModels,
       message: modelReady
-        ? 'OpenCode verbunden · MiMo-V2.6-Flash Free aktiv · Input/Output und verfügbare Cache-Raten sind kostenlos.'
-        : 'OpenCode ist erreichbar, aber das freigegebene MiMo-Free-Modell fehlt, ist nicht aktiviert oder hat keine nachweislich kostenlosen Preis-Metadaten. ZERO blockiert den Aufruf.',
+        ? `OpenCode verbunden · ${availableModels.length} verifizierte Free-Modelle verfügbar · alle verfügbaren Preisstufen 0 USD.`
+        : 'OpenCode ist erreichbar, aber keines der freigegebenen Free-Modelle ist aktiviert oder hat vollständig kostenlose Preis-Metadaten. ZERO blockiert den Aufruf.',
     };
   } catch (error) {
     return {
@@ -154,13 +176,24 @@ export async function getOpenCodeStatus(
       reachable: false,
       modelReady: false,
       modelId: OPENCODE_FREE_MODEL_ID,
+      availableModels: [],
       message: error instanceof Error ? error.message : 'OpenCode-Verbindung fehlgeschlagen.',
     };
   }
 }
 
+export function parseOpenCodeModelId(value: unknown): string {
+  const raw = typeof value === 'string' && value.trim() ? value.trim() : OPENCODE_BRAIN_MODEL_ID;
+  const modelId = raw.startsWith('opencode-') ? raw.slice('opencode-'.length) : raw;
+  if (!OPENCODE_FREE_MODEL_IDS.includes(modelId as typeof OPENCODE_FREE_MODEL_IDS[number])) {
+    throw new OpenCodeBridgeError('Dieses OpenCode-Modell steht nicht auf der ZERO-Free-Allowlist.', 400);
+  }
+  return modelId;
+}
+
 export async function generateOpenCodeText(
   prompt: string,
+  requestedModelId?: string,
   env: OpenCodeBridgeEnvironment = process.env,
   fetchImpl: typeof fetch = fetch,
 ): Promise<{ text: string; modelId: string; costUsd: number }> {
@@ -169,13 +202,17 @@ export async function generateOpenCodeText(
   }
   const status = await getOpenCodeStatus(env, fetchImpl);
   if (!status.modelReady) throw new OpenCodeBridgeError(status.message);
+  const modelId = requestedModelId ? parseOpenCodeModelId(requestedModelId) : status.modelId;
+  if (!status.availableModels.includes(modelId)) {
+    throw new OpenCodeBridgeError(`Das ausgewählte OpenCode-Free-Modell ${modelId} ist aktuell nicht verfügbar oder nicht mit 0 USD verifiziert.`);
+  }
   const response = await requestOpenCode<{
     data?: { text?: string };
   }>('/api/experimental/generate/text', {
     method: 'POST',
     body: JSON.stringify({
       prompt,
-      model: { providerID: OPENCODE_PROVIDER_ID, id: OPENCODE_FREE_MODEL_ID },
+      model: { providerID: OPENCODE_PROVIDER_ID, id: modelId },
     }),
   }, env, fetchImpl);
   // OpenCode v2's stateless GenerateTextResponse exposes text only, not a
@@ -183,7 +220,7 @@ export async function generateOpenCodeText(
   // input/output/cache price before this request.
   const text = response.data?.text?.trim();
   if (!text) throw new OpenCodeBridgeError('OpenCode hat keine Textantwort geliefert.', 502);
-  return { text, modelId: OPENCODE_FREE_MODEL_ID, costUsd: 0 };
+  return { text, modelId, costUsd: 0 };
 }
 
 export interface OpenCodeAuthOption {

@@ -65,3 +65,6 @@ Runtime activation is still environment-dependent: a reachable HTTPS OpenCode v2
 The production Docker image now installs the pinned OpenCode v2 CLI (2.4.2). When enabled with a long server password, ZERO starts the OpenCode HTTP server on loopback and proxies only the allowlisted free MiMo model through the authenticated ZERO API. The server is not exposed as a public port. External HTTPS OpenCode servers remain supported.
 
 Persistence of OpenCode's own auth/session data depends on the hosting filesystem. Platforms with ephemeral storage may require re-authentication after a restart; this has not been validated on the current hosting service. The runtime server has not yet been deployed or exercised in this session.
+
+
+The OpenCode adapter's allowlist includes the currently published free chat models (MiMo, DeepSeek V4.1 Flash, Nemotron 3.5, Big Pickle, Tidepool, Seaglass, Iceman, Beam, Flint 40B and Hy4 Flash). Each option is surfaced only when OpenCode reports every input/output/cache price tier as exactly zero. Unknown models are rejected before generation.

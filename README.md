@@ -255,3 +255,6 @@ Für `docker-compose.workers.yml` ist OpenCode optional: Setze `ZERO_OPENCODE_EN
 
 
 OpenCode v2 uses `OPENCODE_PASSWORD` for HTTP Basic Auth; the username is fixed to `opencode`. ZERO sets this internally for the loopback server and keeps the listener private. The official v2 CLI is installed from the pinned `@opencode/cli@2.4.2` package. Free models remain enabled in the local server; ZERO itself only requests the exact allowlisted MiMo Free model after checking all listed price tiers.
+
+
+ZERO BRAIN and Film Director can use the current OpenCode Free catalog, not just MiMo: MiMo-V2.6-Flash, DeepSeek V4.1 Flash, Nemotron 3.5, Big Pickle, Tidepool, Seaglass, Iceman, Beam, Flint 40B and Hy4 Flash are in the static security allowlist. A model is offered in the UI only when the running OpenCode server reports every input, output and cache price tier as exactly zero. The catalog is time-limited and may change; unknown models remain blocked.

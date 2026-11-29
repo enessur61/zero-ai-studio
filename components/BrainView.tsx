@@ -59,6 +59,16 @@ export function BrainView({
     | 'gemini-3.5-flash-lite'
     | 'gpt-oss-20b-free'
     | 'opencode-mimo-v2.6-flash-free'
+    | 'opencode-deepseek-v4.1-flash-free'
+    | 'opencode-nemotron-3.5-lightning-free'
+    | 'opencode-nemotron-3.5-super-vl-free'
+    | 'opencode-big-pickle'
+    | 'opencode-tidepool-alpha-free'
+    | 'opencode-seaglass-alpha-free'
+    | 'opencode-iceman-free'
+    | 'opencode-beam-free'
+    | 'opencode-flint-40b-free'
+    | 'opencode-hy4-flash-free'
     | 'webgpu-llama-3.2-1b'
     | NativeIOSTextModelId
   >('auto');
@@ -77,6 +87,7 @@ export function BrainView({
     reachable: boolean;
     modelReady: boolean;
     modelId: string;
+    availableModels: string[];
     message: string;
   } | null>(null);
   const [openCodeAuthBusy, setOpenCodeAuthBusy] = useState(false);
@@ -171,6 +182,7 @@ export function BrainView({
       reachable: boolean;
       modelReady: boolean;
       modelId: string;
+      availableModels: string[];
       message: string;
     }>('/api/opencode/status')
       .then((status) => { if (active) setOpenCodeStatus(status); })
@@ -180,6 +192,7 @@ export function BrainView({
           reachable: false,
           modelReady: false,
           modelId: 'mimo-v2.6-flash-free',
+          availableModels: [],
           message: 'OpenCode-Status konnte nicht geladen werden.',
         });
       });
@@ -354,7 +367,7 @@ export function BrainView({
         setInput('');
         setWebgpuAssistantDraft('');
         const response = await fetch(
-          selectedModel === 'opencode-mimo-v2.6-flash-free' ? '/api/brain/opencode' : '/api/brain/chat',
+          selectedModel.startsWith('opencode-') ? '/api/brain/opencode' : '/api/brain/chat',
           {
           method: 'POST',
           credentials: 'same-origin',
@@ -595,8 +608,38 @@ export function BrainView({
                 <option value="gpt-oss-20b-free" disabled>
                   GPT-OSS 20B (Open Cloud · deaktiviert)
                 </option>
-                <option value="opencode-mimo-v2.6-flash-free">
-                  MiMo-V2.6-Flash Free (OpenCode · 0 €-Preisprüfung)
+                <option value="opencode-mimo-v2.6-flash-free" disabled={openCodeStatus !== null && !openCodeStatus.availableModels.includes('mimo-v2.6-flash-free')}>
+                  MiMo-V2.6-Flash Free (OpenCode · 0 €)
+                </option>
+                <option value="opencode-deepseek-v4.1-flash-free" disabled={openCodeStatus !== null && !openCodeStatus.availableModels.includes('deepseek-v4.1-flash-free')}>
+                  DeepSeek V4.1 Flash Free (OpenCode · 0 €)
+                </option>
+                <option value="opencode-nemotron-3.5-lightning-free" disabled={openCodeStatus !== null && !openCodeStatus.availableModels.includes('nemotron-3.5-lightning-free')}>
+                  Nemotron 3.5 Lightning Free (OpenCode · 0 €)
+                </option>
+                <option value="opencode-nemotron-3.5-super-vl-free" disabled={openCodeStatus !== null && !openCodeStatus.availableModels.includes('nemotron-3.5-super-vl-free')}>
+                  Nemotron 3.5 Super VL Free (OpenCode · 0 €)
+                </option>
+                <option value="opencode-big-pickle" disabled={openCodeStatus !== null && !openCodeStatus.availableModels.includes('big-pickle')}>
+                  Big Pickle Free (OpenCode · 0 €)
+                </option>
+                <option value="opencode-tidepool-alpha-free" disabled={openCodeStatus !== null && !openCodeStatus.availableModels.includes('tidepool-alpha-free')}>
+                  Tidepool Alpha Free (OpenCode · 0 €)
+                </option>
+                <option value="opencode-seaglass-alpha-free" disabled={openCodeStatus !== null && !openCodeStatus.availableModels.includes('seaglass-alpha-free')}>
+                  Seaglass Alpha Free (OpenCode · 0 €)
+                </option>
+                <option value="opencode-iceman-free" disabled={openCodeStatus !== null && !openCodeStatus.availableModels.includes('iceman-free')}>
+                  Iceman Free (OpenCode · 0 €)
+                </option>
+                <option value="opencode-beam-free" disabled={openCodeStatus !== null && !openCodeStatus.availableModels.includes('beam-free')}>
+                  Beam Free (OpenCode · 0 €)
+                </option>
+                <option value="opencode-flint-40b-free" disabled={openCodeStatus !== null && !openCodeStatus.availableModels.includes('flint-40b-free')}>
+                  Flint 40B Free (OpenCode · 0 €)
+                </option>
+                <option value="opencode-hy4-flash-free" disabled={openCodeStatus !== null && !openCodeStatus.availableModels.includes('hy4-flash-free')}>
+                  Hy4 Flash Free (OpenCode · 0 €)
                 </option>
                 <option value="llama-3.2-1b-coreml">
                   Llama 3.2 1B (Apple CoreML · iPhone Lokal · 0 €)

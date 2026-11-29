@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import {
   generateOpenCodeText,
   getOpenCodeStatus,
+  parseOpenCodeModelId,
+  OPENCODE_FREE_MODEL_IDS,
   OpenCodeBridgeError,
   OPENCODE_BRAIN_MODEL_ID,
   OPENCODE_FREE_MODEL_ID,
@@ -46,14 +48,18 @@ const status = await getOpenCodeStatus(env, fetcher);
 assert.equal(status.configured, true);
 assert.equal(status.reachable, true);
 assert.equal(status.modelReady, true);
+assert.deepEqual(status.availableModels, [OPENCODE_FREE_MODEL_ID]);
 assert.match(status.message, /0 USD/);
 
 paths = [];
-const generated = await generateOpenCodeText('Antworte BEREIT.', env, fetcher);
+const generated = await generateOpenCodeText('Antworte BEREIT.', undefined, env, fetcher);
 assert.equal(generated.text, 'BEREIT');
 assert.equal(generated.costUsd, 0);
 assert.equal(generated.modelId, OPENCODE_FREE_MODEL_ID);
 assert.equal(paths.some((path) => path.endsWith('/api/experimental/generate/text')), true);
+assert.equal(parseOpenCodeModelId('opencode-deepseek-v4.1-flash-free'), 'deepseek-v4.1-flash-free');
+assert.equal(OPENCODE_FREE_MODEL_IDS.includes('big-pickle'), true);
+assert.throws(() => parseOpenCodeModelId('opencode-gpt-6.2-astra'), OpenCodeBridgeError);
 
 const paidModelFetcher: typeof fetch = async (input) => {
   const url = String(input);
@@ -65,6 +71,7 @@ const paidModelFetcher: typeof fetch = async (input) => {
 };
 const paidStatus = await getOpenCodeStatus(env, paidModelFetcher);
 assert.equal(paidStatus.modelReady, false);
+assert.deepEqual(paidStatus.availableModels, []);
 await assert.rejects(
   () => generateOpenCodeText('Do not run.', env, paidModelFetcher),
   (error: unknown) => error instanceof OpenCodeBridgeError,

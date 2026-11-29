@@ -350,7 +350,8 @@ app.post('/api/continuity/series/:seriesId/analyze-dramaturgy', asyncRoute(async
   if (openCodeStatus.modelReady) {
     try {
       const result = await generateOpenCodeText(
-        `${input.systemPrompt}\n\n${input.prompt}`
+        `${input.systemPrompt}\n\n${input.prompt}`,
+        openCodeStatus.modelId,
       );
       raw = result.text;
       modelId = `opencode/${result.modelId}`;
@@ -1238,7 +1239,7 @@ app.post('/api/brain/opencode', asyncRoute(async (req, res) => {
       `Langzeitgedächtnis:\n${memories || 'Keine zusätzlichen Erinnerungen.'}`,
     ].join('\n');
     const prompt = [systemInstruction, recentHistory, `Nutzer: ${message}`].filter(Boolean).join('\n\n');
-    const generated = await generateOpenCodeText(prompt);
+    const generated = await generateOpenCodeText(prompt, parseOpenCodeModelId(req.body?.modelId));
     const now = new Date().toISOString();
     database.chatHistory.push(
       { id: `msg-u-${Date.now()}`, role: 'user', content: message, timestamp: now },
@@ -1246,8 +1247,8 @@ app.post('/api/brain/opencode', asyncRoute(async (req, res) => {
         id: `msg-a-${Date.now() + 1}`,
         role: 'assistant',
         content: generated.text,
-        modelUsed: 'MiMo-V2.6-Flash Free (OpenCode)',
-        routingSteps: ['ZERO BRAIN -> OpenCode -> MiMo-V2.6-Flash Free', 'Modell-Preis-Metadaten vor dem Aufruf: Input, Output und Cache exakt 0 USD'],
+        modelUsed: `${generated.modelId} (OpenCode Free)`,
+        routingSteps: [`ZERO BRAIN -> OpenCode -> ${generated.modelId}`, 'Modell-Preis-Metadaten vor dem Aufruf: Input, Output und Cache exakt 0 USD'],
         sources: [],
         timestamp: new Date().toISOString(),
       }
@@ -1256,8 +1257,8 @@ app.post('/api/brain/opencode', asyncRoute(async (req, res) => {
     await saveDb(database);
     const result = {
       reply: generated.text,
-      modelUsed: 'MiMo-V2.6-Flash Free (OpenCode)',
-      routingSteps: ['ZERO BRAIN -> OpenCode -> MiMo-V2.6-Flash Free', 'Modell-Preis-Metadaten vor dem Aufruf: Input, Output und Cache exakt 0 USD'],
+      modelUsed: `${generated.modelId} (OpenCode Free)`,
+      routingSteps: [`ZERO BRAIN -> OpenCode -> ${generated.modelId}`, 'Modell-Preis-Metadaten vor dem Aufruf: Input, Output und Cache exakt 0 USD'],
       sources: [],
       performance: { totalMs: Date.now() - requestStartedAt, contextMode: projectId ? 'full' : 'fast' },
       messages: database.chatHistory,
