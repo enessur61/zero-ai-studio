@@ -374,6 +374,116 @@ try {
     assert.equal(replayedFinalize.rows[0]?.decision, 'POLICY_HOLD');
     assert.deepEqual(replayedFinalize.rows[0]?.result_digest, resultDigest);
 
+    const keyId = randomUUID();
+    const signingRequestId = randomUUID();
+    const grantId = randomUUID();
+    const kmsOperationId = randomUUID();
+    const authorizationDigest = Buffer.alloc(32, 0xd1);
+    const kmsSignature = Buffer.from('synthetic-kms-signature-for-state-machine-test');
+    const dssePae = Buffer.from('DSSEv1 58 application/vnd.zero.tlc-evaluation-result.v1+json 123 {"synthetic":true}');
+    const kmsRequestDigest = createHash('sha256').update(dssePae).digest();
+    const kmsSignatureDigest = createHash('sha256').update(kmsSignature).digest();
+    const grantExpiresAt = new Date(Date.now() + 180_000);
+    await client.query(
+      `INSERT INTO zero_trust.trusted_keys
+       (key_id, key_version, root_id, root_version, algorithm, public_key, status, valid_from, valid_until)
+       VALUES ($1, 1, $2, 1, 'ED25519', $3, 'ACTIVE', clock_timestamp() - interval '1 minute', clock_timestamp() + interval '10 minutes')`,
+      [keyId, rootId, Buffer.alloc(32, 0xd2)],
+    );
+    await client.query(
+      `INSERT INTO zero_trust.signing_requests
+       (request_id, job_id, verification_id, policy_id, policy_epoch, policy_digest,
+        result_digest, status)
+       VALUES ($1, $2, $3, $4, 1, $5, $6, 'PENDING')`,
+      [signingRequestId, jobId, verificationId, policyId, policyDigest, resultDigest],
+    );
+    await expectDatabaseReject(
+      () => client.query(
+        'SELECT zero_trust.issue_signer_grant($1, $2, $3, 1, $4, 1, $5, $6, $7)',
+        [randomUUID(), signingRequestId, rootId, keyId, challengeId, authorizationDigest, grantExpiresAt],
+      ),
+      /requires the exact ACCEPTED evaluation result/,
+    );
+    await client.query(
+      `UPDATE zero_trust.signing_requests
+       SET status = 'AUTHORIZED', authorized_at = clock_timestamp()
+       WHERE request_id = $1`,
+      [signingRequestId],
+    );
+    // This synthetic grant bypasses only the issuer so downstream KMS state transitions
+    // can be exercised against a POLICY_HOLD result. Receipt commit must still reject it.
+    await client.query(
+      `INSERT INTO zero_trust.signer_grants
+       (grant_id, request_id, job_id, result_digest, root_id, root_version, key_id, key_version,
+        policy_digest, input_digest, challenge_id, challenge_workload_identity,
+        authorization_digest, status, issued_at, expires_at)
+       VALUES ($1, $2, $3, $4, $5, 1, $6, 1, $7, $8, $9, $10, $11, 'ISSUED', clock_timestamp(), $12)`,
+      [
+        grantId, signingRequestId, jobId, resultDigest, rootId, keyId, policyDigest,
+        inputDigest, challengeId, workloadIdentity, authorizationDigest, grantExpiresAt,
+      ],
+    );
+    await client.query(
+      `UPDATE zero_trust.service_principals SET role_code = 'RECEIPT_SIGNER'
+       WHERE database_role = $1::name`,
+      [databaseRole],
+    );
+    await client.query('SELECT zero_trust.claim_signer_grant($1)', [grantId]);
+    await client.query(
+      'SELECT zero_trust.prepare_kms_operation($1, $2, $3, $4)',
+      [kmsOperationId, grantId, 'receipt-signature-v1', kmsRequestDigest],
+    );
+    await client.query(
+      "SELECT zero_trust.mark_kms_submitted($1, 'ci-kms-operation-ref')",
+      [kmsOperationId],
+    );
+    await client.query('SELECT zero_trust.mark_kms_unknown($1)', [kmsOperationId]);
+    await expectDatabaseReject(
+      () => client.query(
+        "SELECT zero_trust.mark_kms_submitted($1, 'ci-kms-operation-ref')",
+        [kmsOperationId],
+      ),
+      /blind retry is forbidden/,
+    );
+
+    await client.query(
+      `UPDATE zero_trust.service_principals SET role_code = 'KMS_VERIFIER'
+       WHERE database_role = $1::name`,
+      [databaseRole],
+    );
+    await client.query(
+      `SELECT zero_trust.record_kms_status_observation(
+        $1, $2, 'SUCCEEDED', $3, $4, 'ci-kms-operation-ref', $5
+      )`,
+      [randomUUID(), kmsOperationId, kmsRequestDigest, kmsSignatureDigest, Buffer.alloc(32, 0xd3)],
+    );
+    const reconciledKms = await client.query<{ reconcile_kms_operation: string }>(
+      'SELECT zero_trust.reconcile_kms_operation($1)',
+      [kmsOperationId],
+    );
+    assert.equal(reconciledKms.rows[0]?.reconcile_kms_operation, 'SUCCEEDED');
+    const kmsState = await client.query<{ status: string }>(
+      'SELECT status FROM zero_trust.kms_operations WHERE operation_id = $1',
+      [kmsOperationId],
+    );
+    assert.equal(kmsState.rows[0]?.status, 'SUCCEEDED');
+
+    await client.query(
+      `UPDATE zero_trust.service_principals SET role_code = 'RECEIPT_SIGNER'
+       WHERE database_role = $1::name`,
+      [databaseRole],
+    );
+    await expectDatabaseReject(
+      () => client.query(
+        'SELECT zero_trust.commit_receipt($1, $2, $3, $4, $5)',
+        [
+          randomUUID(), kmsOperationId,
+          'application/vnd.zero.tlc-evaluation-result.v1+json', dssePae, kmsSignature,
+        ],
+      ),
+      /requires the exact ACCEPTED evaluation result/,
+    );
+
     await expectDatabaseReject(
       () => client.query("SELECT zero_trust.resolve_conflict($1, 'RESOLVED')", [openConflictId]),
       /before evaluation finalization/,
