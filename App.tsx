@@ -1,20 +1,14 @@
 import { Component, lazy, Suspense, useCallback, useEffect, useRef, useState, type ErrorInfo, type FormEvent, type ReactNode } from 'react';
 import {
-  Brain,
-  Clapperboard,
   Cpu,
   Database,
   Film,
   FolderKanban,
   Home,
-  Image as ImageIcon,
   LayoutGrid,
   Loader2,
-  Mic,
-  Music,
   Settings,
   Sparkles,
-  Workflow,
   X,
 } from 'lucide-react';
 import { apiRequest } from './lib/api.ts';
