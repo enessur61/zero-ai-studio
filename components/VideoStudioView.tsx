@@ -758,7 +758,7 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
               </span>
             </div>
             <p className="text-xs text-slate-400">ZERO startet keine Cloud-GPU-Aufträge. Bereits im Projektarchiv gespeicherte Videoclips können weiterhin lokal abgespielt und in den Timeline-Export eingebunden werden.</p>
-            <p className="text-[11px] text-slate-500">Neue Szenen ohne Bild- oder Videomaterial erhalten automatisch lokal erzeugte, animierte Motion Graphics. Das ist keine fotorealistische KI-Videogenerierung. Es gibt keinen kostenpflichtigen oder GPU-basierten Fallback.</p>
+            <p className="text-[11px] text-slate-500">Neue Szenen ohne Bild- oder Videomaterial erhalten automatisch themengesteuerte Motion Graphics aus Titel, Ort und Drehbuchtext (Weltraum, Natur, Stadt, Technik/Wissenschaft, Finanzen, Mystery oder Cinematic). Das läuft offline im Browser und ist keine fotorealistische KI-Videogenerierung. Es gibt keinen kostenpflichtigen oder GPU-basierten Fallback.</p>
             {wanBusy && <div className="text-xs text-sky-300 inline-flex items-center gap-2"><Loader2 className="w-3.5 h-3.5 animate-spin" />{wanProgress}</div>}
             {!wanBusy && wanProgress && <p className="text-xs text-emerald-300">{wanProgress}</p>}
             {wanClipUrl && (
