@@ -221,17 +221,17 @@ try {
       ],
     );
 
-    await client.query(
-      `UPDATE zero_trust.service_principals SET role_code = 'EVALUATOR_WORKLOAD'
-       WHERE database_role = $1::name`,
-      [databaseRole],
-    );
     await expectDatabaseReject(
       () => client.query(
         "UPDATE zero_trust.challenges SET status = 'CONSUMED', consumed_at = clock_timestamp() WHERE challenge_id = $1",
         [challengeId],
       ),
       /challenge transition requires its mapped workload/,
+    );
+    await client.query(
+      `UPDATE zero_trust.service_principals SET role_code = 'EVALUATOR_WORKLOAD'
+       WHERE database_role = $1::name`,
+      [databaseRole],
     );
     const claimId = randomUUID();
     const consumed = await client.query<{ claim_id: string; replayed: boolean }>(
