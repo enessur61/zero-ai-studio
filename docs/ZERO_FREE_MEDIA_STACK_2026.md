@@ -50,6 +50,7 @@ Die Produktionspipeline soll in austauschbare Adapter aufgeteilt werden:
 - OpenCode v2 Bridge mit statischer Free-Model-Allowlist und Preis-Metadatenprüfung.
 - Film Director, Serien-/Charakterkontinuität und Prompt-/Szenenpipeline.
 - ZERO Video Studio mit Canvas + MediaRecorder, 20-Minuten-Zeitlimit, MP4-Prüfung auf Apple-Geräten und speicherschonender Szenen-Decodierung.
+- Offline Motion Renderer mit textgesteuerter Themenwahl (Weltraum, Natur, Stadt, Technik/Wissenschaft, Finanzen, Mystery, Cinematic), bewegten Partikeln, Licht, Diagrammen, Skylines und Landschaftsformen; vollständig ohne Modell-API und externe GPU. Das sind programmierte Motion Graphics, keine fotorealistischen Diffusionsclips.
 - Piper CPU Worker und deutsche Stimme; Worker-Hosting ist nicht automatisch kostenlos.
 - Cloudflare FLUX, Whisper, GLM und Moondream Adapter samt Kosten-/Aktivierungs-Gates.
 - Lokale prozedurale Music-/WebAudio-Funktionen.
@@ -62,6 +63,7 @@ Die Produktionspipeline soll in austauschbare Adapter aufgeteilt werden:
 4. Die 20-Minuten-Canvas-Ausgabe ist keine 20-Minuten-Diffusionsgenerierung. Fehlende Clips werden nicht als echte KI-Aufnahmen ausgegeben.
 5. Die iPhone-Tests für 75–90 Sekunden, 20 Minuten, Audio/MP4, Safari-Speicherverhalten, Download und Wiedergabe bleiben Akzeptanztests.
 6. Free-Tier-Kontingente, Tarife und Anbieterregeln können sich ändern. Der Studio-Code muss bei Kontingentende stoppen, nicht wechseln zu einem bezahlten Tarif.
+7. Die neue Motion-Graphics-Engine wurde im Repository verdrahtet; Quellcode-Präsenz und statische Regressionstests ersetzen keinen echten Safari-/iPhone-Render- und MP4-Akzeptanztest.
 
 ## Recherchequellen (offizielle Projekte)
 
