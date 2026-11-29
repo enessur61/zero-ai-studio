@@ -44,7 +44,7 @@ export function ProjectsCharactersView({
   // New Project form
   const [projTitle, setProjTitle] = useState('');
   const [projLogline, setProjLogline] = useState('');
-  const [projDuration, setProjDuration] = useState(58);
+  const [projDuration, setProjDuration] = useState(80);
   const [creatingProj, setCreatingProj] = useState(false);
 
   // New Character form
@@ -67,7 +67,7 @@ export function ProjectsCharactersView({
         body: JSON.stringify({
           title: projTitle.trim(),
           logline: projLogline.trim(),
-          targetDurationSec: Math.min(60, Math.max(15, projDuration)),
+          targetDurationSec: Math.min(1200, Math.max(15, projDuration)),
         }),
       });
       onProjectCreated(data.project);
@@ -192,14 +192,14 @@ export function ProjectsCharactersView({
             />
             <div>
               <label className="text-xs text-slate-400 block mb-1">
-                Ziel-Laufzeit (max 60s)
+                Ziel-Laufzeit (max. 20 Minuten)
               </label>
               <input
                 type="number"
                 min={15}
-                max={60}
+                max={1200}
                 value={projDuration}
-                onChange={(e) => setProjDuration(Math.min(60, Math.max(15, Number(e.target.value))))}
+                onChange={(e) => setProjDuration(Math.min(1200, Math.max(15, Number(e.target.value))))}
                 className="w-full min-h-[42px] bg-[#090B10] border border-white/[0.1] rounded-xl px-3 text-sm font-mono text-white"
               />
             </div>
