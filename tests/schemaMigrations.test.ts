@@ -112,7 +112,7 @@ assert.ok(projectVideoReconciliationMigration.sql.includes('indoption'));
 
 const client = new FakeMigrationClient();
 await runZeroSchemaMigrations(poolFor(client));
-assert.equal(client.rows.length, 5, 'first run records all five migrations');
+assert.equal(client.rows.length, 6, 'first run records all six migrations');
 assert.deepEqual(client.globalRows.map((row) => row.version), [5, 6], 'database-scoped migrations are recorded globally');
 assert.ok(client.statements.some((sql) => sql.includes('pg_advisory_xact_lock')), 'migration uses the shared advisory lock');
 assert.ok(client.statements.some((sql) => sql.includes('CREATE TABLE IF NOT EXISTS zero_cost_resource_rate_events')), 'migration creates the rolling rate-event table');
@@ -121,7 +121,7 @@ assert.ok(client.statements.some((sql) => sql.includes('CREATE TABLE IF NOT EXIS
 const firstMigrationStatementCount = client.statements.length;
 
 await runZeroSchemaMigrations(poolFor(client));
-assert.equal(client.rows.length, 5, 'second run does not duplicate any migration');
+assert.equal(client.rows.length, 6, 'second run does not duplicate any migration');
 assert.equal(client.globalRows.length, 2, 'database-scoped migrations are not duplicated on repeat');
 assert.ok(client.statements.length > firstMigrationStatementCount, 'second run still verifies migration state');
 assert.equal(client.statements.filter((sql) => sql === migration.sql).length, 1, 'first applied migration SQL is not replayed');
@@ -132,7 +132,7 @@ assert.equal(client.statements.filter((sql) => sql === projectVideoReconciliatio
 const secondSchema = new FakeMigrationClient();
 secondSchema.globalRows = client.globalRows.map((row) => ({ ...row }));
 await runZeroSchemaMigrations(poolFor(secondSchema));
-assert.equal(secondSchema.rows.length, 5, 'each schema receives its own migration ledger');
+assert.equal(secondSchema.rows.length, 6, 'each schema receives its own migration ledger');
 assert.deepEqual(secondSchema.globalRows.map((row) => row.version), [5, 6], 'global ledger remains singular');
 assert.equal(
   secondSchema.statements.filter((sql) => sql.includes('CREATE SCHEMA IF NOT EXISTS zero_trust')).length,
