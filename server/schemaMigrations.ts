@@ -36,6 +36,10 @@ const ZERO_TRUST_NULLABLE_EVIDENCE_SQL = readFileSync(
   new URL('../db/migrations/0009_zero_trust_nullable_evidence_fk.sql', import.meta.url),
   'utf8',
 );
+const ZERO_TRUST_KMS_SAGA_SQL = readFileSync(
+  new URL('../db/migrations/0010_zero_trust_kms_saga.sql', import.meta.url),
+  'utf8',
+);
 
 export const ZERO_SCHEMA_MIGRATIONS: readonly ZeroSchemaMigration[] = [
   {
@@ -481,6 +485,12 @@ export const ZERO_SCHEMA_MIGRATIONS: readonly ZeroSchemaMigration[] = [
     name: 'zero-trust-nullable-evidence-bindings',
     scope: 'database',
     sql: ZERO_TRUST_NULLABLE_EVIDENCE_SQL,
+  },
+  {
+    version: 10,
+    name: 'zero-trust-kms-saga-receipt-verification',
+    scope: 'database',
+    sql: ZERO_TRUST_KMS_SAGA_SQL,
   },
 ];
 export function getZeroSchemaMigrationChecksum(migration: ZeroSchemaMigration): string {
