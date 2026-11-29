@@ -214,43 +214,24 @@ export async function renderTimelineVideo(
     );
   }
 
-  // Full-HD master export. Keep the cinematic 24 fps cadence while rendering
-  // enough pixels for modern phone screens and high-quality social delivery.
-  const width = aspectRatio === '9:16' ? 1080 : 1920;
-  const height = aspectRatio === '9:16' ? 1920 : 1080;
+  const isAppleMobileBrowser =
+    /iPhone|iPad|iPod/i.test(navigator.userAgent) ||
+    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  // Preserve 1080p for normal 75–90 second social videos. For long iPhone
+  // exports, use a 720p profile to reduce canvas, decoder and output memory.
+  const longMobileExport = isAppleMobileBrowser && rawTotal >= 600;
+  const width = aspectRatio === '9:16'
+    ? (longMobileExport ? 720 : 1080)
+    : (longMobileExport ? 1280 : 1920);
+  const height = aspectRatio === '9:16'
+    ? (longMobileExport ? 1280 : 1920)
+    : (longMobileExport ? 720 : 1080);
   const fps = 24;
 
-  onProgress?.(5, 'Lade Szenenbilder...');
-  const loadedImages = await Promise.all(
-    renderScenes.map(async (s) => {
-      if (!s.imageUrl) return null;
-      try {
-        return await loadImage(s.imageUrl);
-      } catch {
-        return null;
-      }
-    })
-  );
-  const failedImageCount = renderScenes.filter((scene, index) => Boolean(scene.imageUrl) && !loadedImages[index]).length;
-  if (failedImageCount > 0) {
-    onProgress?.(6, `${failedImageCount} Szenenbild(er) nicht verfügbar – ZERO verwendet den lokalen Storyboard-Hintergrund.`);
-  }
-
-  onProgress?.(7, 'Lade generierte KI-Videoclips...');
-  const loadedVideos = await Promise.all(
-    renderScenes.map(async (scene) => {
-      if (!scene.videoUrl) return null;
-      try {
-        return await loadVideo(scene.videoUrl);
-      } catch {
-        return null;
-      }
-    })
-  );
-  const failedVideoCount = renderScenes.filter((scene, index) => Boolean(scene.videoUrl) && !loadedVideos[index]).length;
-  if (failedVideoCount > 0) {
-    onProgress?.(8, `${failedVideoCount} Szenenclip(s) nicht verfügbar – ZERO verwendet Bild- oder Storyboard-Schnitt.`);
-  }
+  // Decode only the current scene and its predecessor. Loading every source
+  // image/video at once can exhaust Safari memory on long iPhone timelines.
+  const loadedImages: Array<HTMLImageElement | null> = new Array(renderScenes.length).fill(null);
+  const loadedVideos: Array<HTMLVideoElement | null> = new Array(renderScenes.length).fill(null);
 
   const canvas = document.createElement('canvas');
   canvas.width = width;
@@ -351,7 +332,11 @@ export async function renderTimelineVideo(
       ];
   // Long iPhone exports use a lower bitrate to keep the final in-memory MP4
   // within realistic mobile-browser memory limits; short clips retain 6 Mbps.
-  const targetVideoBitrate = rawTotal >= 600 ? 2_500_000 : rawTotal >= 180 ? 4_000_000 : 6_000_000;
+  const targetVideoBitrate = rawTotal >= 900
+    ? (isAppleMobileBrowser ? 1_250_000 : 2_000_000)
+    : rawTotal >= 600
+      ? (isAppleMobileBrowser ? 1_600_000 : 2_500_000)
+      : rawTotal >= 180 ? 4_000_000 : 6_000_000;
   const recorderOptions: MediaRecorderOptions = {
     videoBitsPerSecond: targetVideoBitrate,
     ...(hasAudioTrack ? { audioBitsPerSecond: 128_000 } : {}),
@@ -389,9 +374,6 @@ export async function renderTimelineVideo(
 
   // iPhone exports must be MP4 for reliable playback and social upload.
   // Never silently hand an iPhone user a WebM file under an MP4 workflow.
-  const isAppleMobileBrowser =
-    /iPhone|iPad|iPod/i.test(navigator.userAgent) ||
-    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
   if (isAppleMobileBrowser && !mimeType.toLowerCase().includes('mp4')) {
     finalStream.getTracks().forEach((track) => track.stop());
     if (audioCtx) await audioCtx.close().catch(() => {});
@@ -439,8 +421,19 @@ export async function renderTimelineVideo(
   try {
     for (let sIdx = 0; sIdx < renderScenes.length; sIdx++) {
       const scene = renderScenes[sIdx];
-      const img = loadedVideos[sIdx] ?? loadedImages[sIdx];
-      const sceneVideo = loadedVideos[sIdx];
+      const [sceneImage, sceneVideo] = await Promise.all([
+        scene.imageUrl ? loadImage(scene.imageUrl).catch(() => null) : Promise.resolve(null),
+        scene.videoUrl ? loadVideo(scene.videoUrl).catch(() => null) : Promise.resolve(null),
+      ]);
+      loadedImages[sIdx] = sceneImage;
+      loadedVideos[sIdx] = sceneVideo;
+      if (scene.imageUrl && !sceneImage) {
+        onProgress?.(6, `Szenenbild „${scene.title}“ nicht verfügbar – ZERO verwendet den lokalen Storyboard-Hintergrund.`);
+      }
+      if (scene.videoUrl && !sceneVideo) {
+        onProgress?.(8, `Szenenclip „${scene.title}“ nicht verfügbar – ZERO verwendet Bild- oder Storyboard-Schnitt.`);
+      }
+      const img = sceneVideo ?? sceneImage;
       if (sceneVideo) {
         sceneVideo.currentTime = 0;
         await sceneVideo.play().catch(() => {
@@ -518,6 +511,22 @@ export async function renderTimelineVideo(
         }
       }
       sceneVideo?.pause();
+      // The previous scene is no longer needed after this scene's transition.
+      // Release its decoder/source before moving further down the timeline.
+      if (sIdx > 0) {
+        const previousVideo = loadedVideos[sIdx - 1];
+        if (previousVideo) {
+          previousVideo.pause();
+          previousVideo.removeAttribute('src');
+          previousVideo.load();
+          loadedVideos[sIdx - 1] = null;
+        }
+        const previousImage = loadedImages[sIdx - 1];
+        if (previousImage) {
+          previousImage.src = '';
+          loadedImages[sIdx - 1] = null;
+        }
+      }
     }
   } finally {
     window.clearTimeout(hardTimeoutId);
