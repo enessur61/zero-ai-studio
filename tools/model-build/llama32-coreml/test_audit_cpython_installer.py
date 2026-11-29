@@ -6,7 +6,7 @@ from pathlib import Path
 
 from audit_toolchain import (
     classify_integrity_payload, publisher_verification_args, serialize_provenance_bundle,
-    runtime_tree_sha256, verify_installer_runtime, verified_pip_executable,
+    runtime_tree_sha256, verify_installer_runtime, verified_pip_executable, verified_pip_environment,
 )
 from audit_cpython_installer import (
     APPLE_SIGNER, IDENTITY, OIDC_ISSUER, classify_attestation,
@@ -15,6 +15,31 @@ from audit_cpython_installer import (
 
 
 class CPythonInstallerAuditTests(unittest.TestCase):
+    def test_pip_bootstrap_environment_isolated_and_uses_official_pypi(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            verified = Path(temporary) / "verified-python"
+            verified.write_text("verified interpreter")
+            with patch("audit_toolchain.sys.executable", str(verified)), patch.dict(
+                os.environ,
+                {
+                    "PYTHONPATH": "/tmp/attacker-modules",
+                    "PYTHONHOME": "/verified/runtime",
+                    "PYTHONNOUSERSITE": "1",
+                    "PIP_INDEX_URL": "https://attacker.invalid/simple",
+                    "PIP_EXTRA_INDEX_URL": "https://attacker.invalid/extra",
+                },
+                clear=False,
+            ):
+                executable, env = verified_pip_environment(Path(temporary))
+        self.assertEqual(executable, str(verified))
+        self.assertEqual(env["PYTHONUSERBASE"], str(Path(temporary) / "verified-pip-user"))
+        self.assertNotIn("PYTHONPATH", env)
+        self.assertNotIn("PYTHONNOUSERSITE", env)
+        self.assertEqual(env["PYTHONHOME"], "/verified/runtime")
+        self.assertEqual(env["PIP_INDEX_URL"], "https://pypi.org/simple")
+        self.assertEqual(env["PIP_CONFIG_FILE"], os.devnull)
+        self.assertNotIn("PIP_EXTRA_INDEX_URL", env)
+
     def test_pip_uses_verified_interpreter_not_runner_override(self):
         with tempfile.TemporaryDirectory() as temporary:
             verified = Path(temporary) / "verified-python"
