@@ -152,7 +152,7 @@ BEGIN
     p_challenge_id, v_identity, p_nonce_hash, p_policy_id, p_policy_epoch, p_policy_digest,
     p_idempotency_key, p_request_digest, 'ISSUED', v_now, p_expires_at
   )
-  ON CONFLICT (workload_identity, idempotency_key) DO NOTHING
+  ON CONFLICT ON CONSTRAINT challenges_workload_identity_idempotency_key_key DO NOTHING
   RETURNING inserted.challenge_id INTO v_inserted;
 
   IF v_inserted IS NULL THEN
