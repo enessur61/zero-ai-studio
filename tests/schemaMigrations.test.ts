@@ -81,13 +81,14 @@ const principalMigration = ZERO_SCHEMA_MIGRATIONS[1];
 const projectVideoMigration = ZERO_SCHEMA_MIGRATIONS[2];
 const projectVideoReconciliationMigration = ZERO_SCHEMA_MIGRATIONS[3];
 const zeroTrustFoundationMigration = ZERO_SCHEMA_MIGRATIONS[4];
-assert.ok(migration && principalMigration && projectVideoMigration && projectVideoReconciliationMigration && zeroTrustFoundationMigration && ZERO_SCHEMA_MIGRATIONS[5] && ZERO_SCHEMA_MIGRATIONS[6] && ZERO_SCHEMA_MIGRATIONS[7] && ZERO_SCHEMA_MIGRATIONS[8], 'all nine additive migrations are registered');
+assert.ok(migration && principalMigration && projectVideoMigration && projectVideoReconciliationMigration && zeroTrustFoundationMigration && ZERO_SCHEMA_MIGRATIONS[5] && ZERO_SCHEMA_MIGRATIONS[6] && ZERO_SCHEMA_MIGRATIONS[7] && ZERO_SCHEMA_MIGRATIONS[8] && ZERO_SCHEMA_MIGRATIONS[9], 'all ten additive migrations are registered');
 assert.equal(zeroTrustFoundationMigration.version, 5);
 assert.equal(zeroTrustFoundationMigration.scope, 'database');
 assert.equal(ZERO_SCHEMA_MIGRATIONS[5]?.scope, 'database');
 assert.equal(ZERO_SCHEMA_MIGRATIONS[6]?.scope, 'database');
 assert.equal(ZERO_SCHEMA_MIGRATIONS[7]?.scope, 'database');
 assert.equal(ZERO_SCHEMA_MIGRATIONS[8]?.scope, 'database');
+assert.equal(ZERO_SCHEMA_MIGRATIONS[9]?.scope, 'database');
 assert.match(getZeroSchemaMigrationChecksum(migration), /^[a-f0-9]{64}$/);
 assert.match(migration.sql, /request_fingerprint CHAR\(64\)/);
 assert.match(migration.sql, /principal_hash/);
@@ -115,8 +116,8 @@ assert.ok(projectVideoReconciliationMigration.sql.includes('indoption'));
 
 const client = new FakeMigrationClient();
 await runZeroSchemaMigrations(poolFor(client));
-assert.equal(client.rows.length, 9, 'first run records all nine migrations');
-assert.deepEqual(client.globalRows.map((row) => row.version), [5, 6, 7, 8, 9], 'database-scoped migrations are recorded globally');
+assert.equal(client.rows.length, 10, 'first run records all ten migrations');
+assert.deepEqual(client.globalRows.map((row) => row.version), [5, 6, 7, 8, 9, 10], 'database-scoped migrations are recorded globally');
 assert.ok(client.statements.some((sql) => sql.includes('pg_advisory_xact_lock')), 'migration uses the shared advisory lock');
 assert.ok(client.statements.some((sql) => sql.includes('CREATE TABLE IF NOT EXISTS zero_cost_resource_rate_events')), 'migration creates the rolling rate-event table');
 assert.ok(client.statements.some((sql) => sql.includes('CREATE TABLE IF NOT EXISTS zero_cost_principal_resource_usage')), 'migration creates principal daily usage');
@@ -124,7 +125,7 @@ assert.ok(client.statements.some((sql) => sql.includes('CREATE TABLE IF NOT EXIS
 const firstMigrationStatementCount = client.statements.length;
 
 await runZeroSchemaMigrations(poolFor(client));
-assert.equal(client.rows.length, 9, 'second run does not duplicate any migration');
+assert.equal(client.rows.length, 10, 'second run does not duplicate any migration');
 assert.equal(client.globalRows.length, 5, 'database-scoped migrations are not duplicated on repeat');
 assert.ok(client.statements.length > firstMigrationStatementCount, 'second run still verifies migration state');
 assert.equal(client.statements.filter((sql) => sql === migration.sql).length, 1, 'first applied migration SQL is not replayed');
@@ -135,8 +136,8 @@ assert.equal(client.statements.filter((sql) => sql === projectVideoReconciliatio
 const secondSchema = new FakeMigrationClient();
 secondSchema.globalRows = client.globalRows.map((row) => ({ ...row }));
 await runZeroSchemaMigrations(poolFor(secondSchema));
-assert.equal(secondSchema.rows.length, 9, 'each schema receives its own migration ledger');
-assert.deepEqual(secondSchema.globalRows.map((row) => row.version), [5, 6, 7, 8, 9], 'global ledger remains singular');
+assert.equal(secondSchema.rows.length, 10, 'each schema receives its own migration ledger');
+assert.deepEqual(secondSchema.globalRows.map((row) => row.version), [5, 6, 7, 8, 9, 10], 'global ledger remains singular');
 assert.equal(
   secondSchema.statements.filter((sql) => sql.includes('CREATE SCHEMA IF NOT EXISTS zero_trust')).length,
   0,
