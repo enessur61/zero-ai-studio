@@ -4,7 +4,9 @@ import { getProceduralPalette, getProceduralParticle } from '../lib/proceduralMo
 assert.equal(getProceduralPalette(0).a, '#07111F');
 assert.equal(getProceduralPalette(4).a, getProceduralPalette(0).a);
 assert.equal(getProceduralPalette(-3).accent, '#F2A7C6');
-assert.equal(getProceduralParticle(0, 0, 1080, 1920).x, getProceduralParticle(0, 0, 1080, 1920).x);
+const firstParticle = getProceduralParticle(0, 0, 1080, 1920);
+const repeatedParticle = getProceduralParticle(0, 0, 1080, 1920);
+assert.deepEqual(repeatedParticle, firstParticle);
 const particle = getProceduralParticle(7, 0.5, 720, 1280);
 assert.ok(particle.x >= 0 && particle.x <= 720);
 assert.ok(particle.y >= 0 && particle.y <= 1280);
