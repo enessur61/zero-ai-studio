@@ -2535,7 +2535,7 @@ app.get('/api/video/engine/jobs/:id/video', asyncRoute(async (req, res) => {
   }
 }));
 
-// === ZERO FILM DIRECTOR (<= 60s HARD CAP) ===
+// === ZERO FILM DIRECTOR (20-MINUTE HARD CAP) ===
 function requireActiveCloudflareTextModel(db: Awaited<ReturnType<typeof loadDb>>): void {
   const model = db.models.find((item) => item.id === 'cloudflare-glm-4.7-flash');
   if (!model || !model.enabled || !model.testPassed || model.status !== 'FUNKTIONIERT' || !model.hasRealAdapter) {
@@ -2664,7 +2664,7 @@ Gib ausschließlich dieses JSON-Schema zurück:
 }
 cameraMovement muss einer dieser Werte sein: Statisch, Langsamer Zoom-In, Sanfter Zoom-Out, Schwenk Links, Schwenk Rechts, Vertikaler Tilt.
 Die ${sceneCount} durationSec-Werte müssen exakt ${targetDurationSec} ergeben.`,
-      maxTokens: 1800,
+      maxTokens: Math.min(12000, sceneCount * 400),
     });
     const parsed = parseCloudflareJsonObject(modelResponse.text) as {
       title: string;
@@ -2708,8 +2708,8 @@ Die ${sceneCount} durationSec-Werte müssen exakt ${targetDurationSec} ergeben.`
     }));
 
     // Keep the requested total duration exact across the selected scene count.
-    const baseSceneDuration = Math.floor(targetDurationSec / 4);
-    const extraSceneSeconds = targetDurationSec % 4;
+    const baseSceneDuration = Math.floor(targetDurationSec / sceneCount);
+    const extraSceneSeconds = targetDurationSec % sceneCount;
     mappedScenes.forEach((scene, idx) => {
       scene.durationSec = baseSceneDuration + (idx < extraSceneSeconds ? 1 : 0);
     });
