@@ -7,7 +7,7 @@ for (const fn of [
   'mark_kms_submitted', 'mark_kms_unknown', 'record_kms_status_observation',
   'reconcile_kms_operation', 'commit_receipt', 'record_receipt_verification',
 ]) assert.match(sql, new RegExp('FUNCTION zero_trust\\.' + fn + '\\b'));
-assert.match(sql, /UNIQUE \(grant_id, idempotency_key\)/);
+assert.match(sql, /WHERE k\\.grant_id = p_grant_id AND k\\.idempotency_key = p_idempotency_key/);
 assert.match(sql, /status = 'UNKNOWN'/);
 assert.match(sql, /RECOVERY_REQUIRED/);
 assert.match(sql, /15 minutes/);
