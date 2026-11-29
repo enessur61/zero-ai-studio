@@ -626,7 +626,7 @@ export default function App() {
       <nav aria-label="Hauptnavigation" className="lg:hidden fixed bottom-0 left-0 right-0 z-40 min-h-[72px] pb-safe bg-[#090B10]/96 backdrop-blur-xl border-t border-white/[0.10] grid grid-cols-6 items-center px-1">
         {([
           { id: 'home', label: 'Übersicht', icon: LayoutGrid, active: activeTab === 'home' },
-          { id: 'brain', label: 'Erstellen', icon: Brain, active: ['brain','automation','director','image','video','audio','music'].includes(activeTab) },
+          { id: 'director', label: 'Erstellen', icon: Clapperboard, active: ['brain','automation','director','image','video','audio','music'].includes(activeTab) },
           { id: 'projects', label: 'Projekte', icon: Film, active: activeTab === 'projects' },
           { id: 'models', label: 'Modelle', icon: Cpu, active: activeTab === 'models' },
           { id: 'memory', label: 'Bibliothek', icon: FolderKanban, active: activeTab === 'memory' },

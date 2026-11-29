@@ -59,7 +59,7 @@ export function HomeView({
     {
       tab: 'director',
       title: 'Film Director',
-      desc: 'Idee zu komplettem 58-Sekunden-Kurzfilm mit Szenenregie.',
+      desc: 'Idee, Drehbuch und Szenenplan mit frei wählbarer Laufzeit bis 20 Minuten.',
       icon: Clapperboard,
     },
     {
@@ -163,7 +163,7 @@ export function HomeView({
           <p className="mt-2 text-2xl font-semibold text-white font-mono tabular-nums">
             {activeModels.length} / {models.length}
           </p>
-          <p className="mt-1 text-xs text-slate-400">Geprüft & sofort lauffähig</p>
+          <p className="mt-1 text-xs text-slate-400">Im Modellkatalog als aktiv markiert</p>
         </div>
 
         <div className="bg-[#11151E] border border-white/[0.08] rounded-2xl p-4 sm:p-5">
@@ -179,7 +179,7 @@ export function HomeView({
           <p className="mt-2 text-2xl font-semibold text-white font-mono tabular-nums">
             {projects.length}
           </p>
-          <p className="mt-1 text-xs text-slate-400">Lokal persistent gesichert</p>
+          <p className="mt-1 text-xs text-slate-400">In ZERO gespeichert</p>
         </div>
       </section>
 
@@ -187,7 +187,7 @@ export function HomeView({
       <section className="space-y-4">
         <div className="flex items-center justify-between">
           <h2 className="text-lg font-semibold text-white">Produktionsmodule</h2>
-          <span className="text-xs text-slate-400">Alle Werkzeuge ohne Bezahlschranke</span>
+          <span className="text-xs text-slate-400">Kostenlose und lokal verfügbare Werkzeuge</span>
         </div>
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
           {studioShortcuts.map((item) => {
@@ -246,10 +246,10 @@ export function HomeView({
         <div className="bg-[#11151E] border border-white/[0.08] rounded-2xl p-5 sm:p-6 space-y-4">
           <div>
             <h2 className="text-base font-semibold text-white">
-              12-Phasen Entwicklungsplan
+              Entwicklungsstand & nächste Schritte
             </h2>
             <p className="mt-1 text-xs text-slate-400">
-              Web-Ökosystem komplett produktiv; Phase 12 beschreibt die native iOS SwiftUI Bridge
+              Übersicht der vorhandenen Grundlagen und noch offenen Arbeiten
             </p>
           </div>
           <div className="space-y-2.5 max-h-[380px] overflow-y-auto pr-1">
