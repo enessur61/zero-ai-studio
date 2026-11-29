@@ -20,6 +20,10 @@ const ZERO_TRUST_FOUNDATION_SQL = readFileSync(
   new URL('../db/migrations/0005_zero_trust_foundation.sql', import.meta.url),
   'utf8',
 );
+const ZERO_TRUST_SIGNING_KMS_SQL = readFileSync(
+  new URL('../db/migrations/0006_zero_trust_signing_kms.sql', import.meta.url),
+  'utf8',
+);
 
 export const ZERO_SCHEMA_MIGRATIONS: readonly ZeroSchemaMigration[] = [
   {
@@ -441,6 +445,12 @@ export const ZERO_SCHEMA_MIGRATIONS: readonly ZeroSchemaMigration[] = [
     name: 'zero-trust-relational-foundation',
     scope: 'database',
     sql: ZERO_TRUST_FOUNDATION_SQL,
+  },
+  {
+    version: 6,
+    name: 'zero-trust-signing-kms-receipts',
+    scope: 'database',
+    sql: ZERO_TRUST_SIGNING_KMS_SQL,
   },
 ];
 export function getZeroSchemaMigrationChecksum(migration: ZeroSchemaMigration): string {
