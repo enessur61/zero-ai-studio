@@ -21,7 +21,7 @@ Die Produktionspipeline soll in austauschbare Adapter aufgeteilt werden:
 
 | Bereich | Kandidat | Lizenz / Status | ZERO-Entscheidung |
 |---|---|---|---|
-| Agenten / Planung | OpenCode v2 + Free-Model-Allowlist | Vorhandene Integration; OpenCode-Preflight prüft Input/Output/Cache-Preise auf 0 | Beibehalten und als Orchestrator ausbauen. Runtime/OAuth und persistente Speicherung bleiben Voraussetzung. |
+| Agenten / Planung | OpenCode v2 + dynamische Free-Model-Allowlist | Vorhandene Integration; OpenCode-Preflight prüft Input/Output/Cache-Preise auf exakt 0. Mehrere Modelle werden vom Anbieter als zeitlich begrenzt kostenlos markiert. | Beibehalten; Verfügbarkeit und Preise bei jedem Aufruf neu prüfen. Runtime/OAuth und persistente Speicherung bleiben Voraussetzung. |
 | Bildgenerierung (Free-Cloud-Gate) | FLUX.1 Schnell | Apache 2.0; ZERO hat Cloudflare-Workers-AI-Adapter, aber Free-Kontingent und Zugangsdaten sind erforderlich | Nur mit aktivem Free-Plan-Gate, aktuellem Live-Test und gemeinsamem Neuron-Limit. Nicht als unbegrenzt kostenlos bezeichnen. |
 | Lokale Bildbearbeitung | ZERO Canvas / WebGL | Eigener lokaler Code, keine API | Sofort verwendbarer Pfad; keine fotorealistische Text-zu-Bild-Diffusion. |
 | Videogenerierung — stark | Wan 2.2 TI2V-5B | Offizielles Repo Apache 2.0; 720p/24fps; Consumer-GPU-Klasse, offizielles Projekt nennt RTX-4090 für das 5B-Modell | Höchste Priorität für einen späteren selbst betriebenen Adapter. Nicht auf iPhone ausführbar, keine kostenlose GPU-Infrastruktur vorhanden. |
@@ -30,7 +30,7 @@ Die Produktionspipeline soll in austauschbare Adapter aufgeteilt werden:
 | TTS / Stimme | Qwen3-TTS 0.6B / 1.7B | Apache 2.0; unterstützt Deutsch, Voice Design und Voice Cloning laut Modellprojekt | Für lokale/self-hosted Runtime vormerken; keine Gewichte oder Laufzeit derzeit in ZERO nachgewiesen. |
 | TTS / leichtgewichtig | Kokoro 82M | Apache 2.0 | Als ressourcenschonende Option prüfen; bestehende Piper-Integration nicht ersetzen, bevor Qualitäts- und Laufzeittest erfolgt. |
 | TTS / bereits vorhanden | Piper | Bestehender CPU-Worker und deutscher Thorsten-Stimmenpfad im Repository | Beibehalten; Worker bleibt aus, bis Hosting- und Betriebsressourcen tatsächlich kostenfrei sind. Stimmen-/Modelllizenzen einzeln beachten. |
-| Transkription | Cloudflare Whisper large-v3-turbo | Vorhandener Adapter, gemeinsames Workers-AI-Free-Kontingent | Nur mit Free-Kosten-Gates und Live-Test. Lokal Whisper.cpp als Offline-Option für spätere Runtime prüfen. |
+| Transkription | Cloudflare Whisper large-v3-turbo | Vorhandener Adapter; Workers AI Free umfasst aktuell insgesamt 10.000 Neurons/Tag über Modelle, Reset 00:00 UTC. Mehrverbrauch erfordert einen Paid-Plan. | Nur mit Free-Kosten-Gates und Live-Test. ZERO muss bei erschöpftem Kontingent stoppen. Lokal Whisper.cpp als Offline-Option für spätere Runtime prüfen. |
 | Musik | ACE-Step 1.5 | Repository MIT; Modellgewichte und deren konkrete Bedingungen separat prüfen; Projekt empfiehlt GPU, listet aber auch CPU-Backend | Kandidat für selbst betriebene Musikproduktion. Kein Nachweis für produktionsfähige CPU-Geschwindigkeit oder mobile Laufzeit. |
 | Schnitt / Encoding | FFmpeg | LGPL 2.1+ im Standard; bestimmte optionale GPL-Komponenten ändern die Lizenzpflichten | Kernwerkzeug für Postproduktion. Vor Aufnahme in Runtime ein bewusstes LGPL-Build ohne GPL-Optionen und ein Lizenzinventar verwenden. |
 | Mathematik-/Erkläranimation | Manim Community Edition | MIT | Guter CPU-fähiger Kandidat für programmierte Erklärfilme; Renderleistung muss gemessen werden. Noch nicht in ZERO installiert. |
@@ -68,6 +68,8 @@ Die Produktionspipeline soll in austauschbare Adapter aufgeteilt werden:
 ## Recherchequellen (offizielle Projekte)
 
 - OpenCode: https://opencode.ai/
+- OpenCode live pricing / temporary free model labels: https://opencode.ai/docs/console/models
+- Cloudflare Workers AI pricing (updated 18 Nov 2026): https://developers.cloudflare.com/workers-ai/platform/pricing/
 - Wan 2.2: https://github.com/Wan-Video/Wan2.2
 - LongCat-Video: https://github.com/meituan-longcat/LongCat-Video
 - LTX-2 / LTX-2.5: https://github.com/Lightricks/LTX-2
