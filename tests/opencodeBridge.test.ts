@@ -57,6 +57,25 @@ assert.equal(generated.text, 'BEREIT');
 assert.equal(generated.costUsd, 0);
 assert.equal(generated.modelId, OPENCODE_FREE_MODEL_ID);
 assert.equal(paths.some((path) => path.endsWith('/api/experimental/generate/text')), true);
+
+// ZERO AUTO must select another verified free model when MiMo is not available.
+const alternateModelId = 'deepseek-v4.1-flash-free';
+const alternateModelFetcher: typeof fetch = async (input, init) => {
+  const url = String(input);
+  if (url.endsWith('/api/info')) return jsonResponse({ version: '2.4.2' });
+  if (url.includes('/api/model?types=chat')) {
+    return jsonResponse({ data: [{ ...freeModel, id: `opencode/${alternateModelId}`, modelID: alternateModelId }] });
+  }
+  if (url.endsWith('/api/experimental/generate/text')) {
+    const body = JSON.parse(String(init?.body ?? '{}')) as { model?: { providerID?: string; id?: string } };
+    assert.deepEqual(body.model, { providerID: 'opencode', id: alternateModelId });
+    return jsonResponse({ data: { text: 'ALTERNATIVE FREE MODEL' } });
+  }
+  return jsonResponse({ error: 'not found' }, 404);
+};
+const alternateGenerated = await generateOpenCodeText('Use the available free model.', undefined, env, alternateModelFetcher);
+assert.equal(alternateGenerated.modelId, alternateModelId);
+assert.equal(alternateGenerated.text, 'ALTERNATIVE FREE MODEL');
 assert.equal(parseOpenCodeModelId('opencode-deepseek-v4.1-flash-free'), 'deepseek-v4.1-flash-free');
 assert.equal(OPENCODE_FREE_MODEL_IDS.includes('big-pickle'), true);
 assert.throws(() => parseOpenCodeModelId('opencode-gpt-6.2-astra'), OpenCodeBridgeError);
