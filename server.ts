@@ -74,6 +74,7 @@ import {
 } from './server/store.ts';
 import { chooseZeroChatModel, chooseZeroMediaModel } from './server/zeroRouter.ts';
 import { generateOpenCodeText, getOpenCodeStatus, OpenCodeBridgeError } from './server/opencodeBridge.ts';
+import { startOpenCodeServer } from './server/opencodeProcess.ts';
 import { createContinuityRouter } from './src/routes/continuity.ts';
 import { isValidWanJobId, loadWanJobList, normalizeWanJobStatus } from './server/wanJobList.ts';
 import { streamWanVideoResponse } from './server/wanVideoStream.ts';
@@ -3743,6 +3744,8 @@ async function startServer() {
       res.sendFile(path.join(distDir, 'index.html'));
     });
   }
+
+  await startOpenCodeServer();
 
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`ZERO AI STUDIO Server aktiv auf http://0.0.0.0:${PORT}`);

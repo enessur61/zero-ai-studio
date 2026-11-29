@@ -8,6 +8,7 @@ RUN npm run build \
 
 FROM node:22-bookworm-slim AS runtime
 WORKDIR /app
+RUN npm install --global --no-audit --no-fund @opencode/cli@2.4.2
 ENV NODE_ENV=production PORT=3000
 COPY --from=build --chown=node:node /app ./
 RUN mkdir -p /app/data /app/exports/zips \

@@ -58,3 +58,10 @@ These are historical CI results for that earlier revision, not proof of producti
 The current branch contains an authenticated OpenCode server adapter for ZERO BRAIN. It allows only the OpenCode Console free model `mimo-v2.6-flash-free`, requires the server's model metadata to declare zero input/output/cache prices, and rejects any generation response whose reported cost is not exactly zero USD. No alternate provider is used on failure.
 
 Runtime activation is still environment-dependent: a reachable HTTPS OpenCode v2 server, HTTP Basic Auth password, and a connected OpenCode free-model account are required. The branch does not include credentials and this integration has not been exercised against a live OpenCode server.
+
+
+## OpenCode v2 runtime
+
+The production Docker image now installs the pinned OpenCode v2 CLI (2.4.2). When enabled with a long server password, ZERO starts the OpenCode HTTP server on loopback and proxies only the allowlisted free MiMo model through the authenticated ZERO API. The server is not exposed as a public port. External HTTPS OpenCode servers remain supported.
+
+Persistence of OpenCode's own auth/session data depends on the hosting filesystem. Platforms with ephemeral storage may require re-authentication after a restart; this has not been validated on the current hosting service. The runtime server has not yet been deployed or exercised in this session.

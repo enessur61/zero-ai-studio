@@ -245,3 +245,10 @@ Für lokale Entwicklung (`NODE_ENV` nicht `production`) bleibt die Anmeldung dea
 ZERO BRAIN enthält einen abgesicherten OpenCode-Server-Adapter. Der Adapter akzeptiert ausschließlich `opencode/mimo-v2.6-flash-free`, prüft vor jeder Anfrage die OpenCode-Modellmetadaten auf exakt 0 USD und verwirft Antworten, deren gemeldete Kosten nicht exakt 0 USD sind. Bei fehlender Verbindung, Authentifizierung oder Free-Preis-Metadaten wird kein anderer und kein kostenpflichtiger Fallback gestartet.
 
 Für die Aktivierung muss ein eigener OpenCode-v2-Server mit HTTPS und HTTP-Basic-Auth bereitstehen. In der ZERO-Serverumgebung müssen `ZERO_OPENCODE_ENABLED=true`, `ZERO_OPENCODE_SERVER_URL` und `ZERO_OPENCODE_SERVER_PASSWORD` gesetzt werden. Der OpenCode-Server muss mit dem Free-Modell verbunden sein. Die OpenCode-Free-Angebote können zeitlich begrenzt sein und Quoten besitzen; ZERO behandelt sie daher nicht als dauerhaft garantiert.
+
+
+### OpenCode-Server im Docker-Deployment
+
+Das Produktions-Docker-Image enthält OpenCode CLI v2.4.2. Wenn `ZERO_OPENCODE_ENABLED=true` und ein mindestens 16 Zeichen langes `ZERO_OPENCODE_SERVER_PASSWORD` gesetzt sind, startet ZERO den OpenCode-Server automatisch als lokalen Prozess auf `127.0.0.1:4096`. Der Server wird nicht öffentlich freigegeben; alle Aufrufe laufen durch die authentifizierte ZERO-API. Ein externer HTTPS-OpenCode-Server kann stattdessen über `ZERO_OPENCODE_SERVER_URL` verwendet werden.
+
+Für `docker-compose.workers.yml` ist OpenCode optional aktiviert; setze `ZERO_OPENCODE_SERVER_PASSWORD` beim Compose-Aufruf. Die OpenCode-Daten liegen unter `/app/data`. Auf Hosting-Plattformen ohne persistentes Dateisystem können OpenCode-Anmeldedaten bei einem Container-Neustart verloren gehen; eine dauerhaft persistente OpenCode-Datenablage ist deshalb vor einer Produktionsfreigabe zu prüfen. OpenCode führt selbst keine Video-Inferenz aus und benötigt keine Cloud-GPU.

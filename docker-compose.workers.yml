@@ -17,6 +17,8 @@ services:
       PORT: "3000"
       ZERO_TTS_WORKER_URL: http://zero-worker:8000
       ZERO_VIDEO_ENGINE_URL: http://wan-worker:8000
+      ZERO_OPENCODE_ENABLED: "true"
+      ZERO_OPENCODE_SERVER_PASSWORD: ${ZERO_OPENCODE_SERVER_PASSWORD:?Set a long random OpenCode server password}
     ports:
       - "127.0.0.1:3000:3000"
     security_opt:
