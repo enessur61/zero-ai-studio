@@ -1,6 +1,7 @@
 """Offline synthetic security tests; never use test keys as production trust roots."""
 import base64, json, unittest
 from datetime import datetime, timezone
+from unittest.mock import patch
 from dataclasses import replace
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives import serialization
@@ -57,7 +58,7 @@ class ReceiptTests(unittest.TestCase):
           "signatures":[{"keyid":self.key.key_id,"sig":base64.b64encode(sig).decode()}]},
           sort_keys=True,separators=(",",":")).encode()
     def verify(self,data=None,**kw):
-        return verify_receipt(data or self.envelope(),self.e,self.roots,self.replay,now=self.NOW,**kw)
+        return verify_receipt(data or self.envelope(),self.e,self.roots,self.replay,**kw)
     def test_valid_signature_and_claims_do_not_approve_supplier(self):
         r=self.verify(); self.assertEqual(r.status,"CRYPTOGRAPHICALLY_VERIFIED")
         self.assertTrue(r.cryptographically_verified); self.assertFalse(r.supplier_approved); self.assertFalse(r.production_approved)
@@ -109,7 +110,7 @@ class ReceiptTests(unittest.TestCase):
         self.assertEqual(self.verify(self.envelope(s)).status,"VERIFICATION_FAILED")
     def test_expired_receipt_rejected(self):
         late=datetime(2026,11,29,10,6,tzinfo=timezone.utc)
-        self.assertEqual(verify_receipt(self.envelope(),self.e,self.roots,Replay(),now=late).status,"RECEIPT_EXPIRED")
+        self.assertEqual(verify_receipt(self.envelope(),replace(self.e,issued_after="2026-11-29T09:00:00Z",valid_until="2026-11-29T09:30:00Z"),self.roots,Replay()).status,"RECEIPT_EXPIRED")
     def test_key_expiry_rejected(self):
         self.roots.key=replace(self.key,not_after="2026-11-29T09:00:00Z")
         self.assertEqual(self.verify().status,"RECEIPT_IDENTITY_MISMATCH")
@@ -136,9 +137,11 @@ class ReceiptTests(unittest.TestCase):
         class Down:
             def current_version(self): raise RuntimeError()
             def get_key(self,_k): return None
-        self.assertEqual(verify_receipt(self.envelope(),self.e,Down(),Replay(),now=self.NOW).status,"POLICY_HOLD")
-    def test_naive_clock_fails_closed(self):
-        self.assertEqual(verify_receipt(self.envelope(),self.e,self.roots,Replay(),now=datetime(2026,11,29)).status,"POLICY_HOLD")
+        self.assertEqual(verify_receipt(self.envelope(),self.e,Down(),Replay()).status,"POLICY_HOLD")
+    def test_clock_failure_fails_closed(self):
+        with patch("verify_receipt.datetime") as clock:
+            clock.now.side_effect=RuntimeError("clock unavailable")
+            self.assertEqual(self.verify().status,"POLICY_HOLD")
     def test_invalid_expected_digest_fails_closed(self):
         bad=replace(self.e,artifact_sha256="bad")
         self.assertEqual(verify_receipt(self.envelope(),bad,self.roots,Replay(),now=self.NOW).status,"POLICY_HOLD")

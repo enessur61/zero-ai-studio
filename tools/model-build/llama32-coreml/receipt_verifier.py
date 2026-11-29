@@ -143,7 +143,7 @@ def _validate_vsa(s, e, key, now):
     inputs = p.get("inputAttestations")
     if type(inputs) is not list or len(inputs) != 1 or type(inputs[0]) is not dict or type(inputs[0].get("digest")) is not dict or inputs[0]["digest"].get("sha256") != e.bundle_sha256: return "SUBJECT_MISMATCH"
     if p.get("verificationResult") != "PASSED": return "VERIFICATION_FAILED"
-    if type(p.get("verifiedLevels")) is not list or VSA_UNEVALUATED not in p["verifiedLevels"]: return "POLICY_HOLD"
+    if p.get("verifiedLevels") != [VSA_UNEVALUATED]: return "POLICY_HOLD"
     tv = _time(p.get("timeVerified"))
     start, end = _time(e.issued_after), _time(e.valid_until)
     if tv is None or start is None or end is None or not start <= tv <= end or not start <= now <= end or tv > now: return "RECEIPT_EXPIRED"
@@ -165,12 +165,12 @@ def _validate_vsa(s, e, key, now):
     return None
 
 def verify_receipt(envelope_bytes: bytes, expected: ExpectedReceipt, roots: RootStore,
-                   replay_store: ReplayStore, *, now: datetime | None = None) -> VerificationResult:
+                   replay_store: ReplayStore) -> VerificationResult:
     """Verify DSSE signature, VSA bindings, trust-root version and one-time challenge."""
     digest = hashlib.sha256(envelope_bytes).hexdigest() if type(envelope_bytes) is bytes else None
     try:
         _validate_expected(expected)
-        current = now or datetime.now(timezone.utc)
+        current = datetime.now(timezone.utc)
         if current.tzinfo is None: return _result("POLICY_HOLD", "clock must be timezone-aware", digest)
         env = _json(envelope_bytes, MAX_ENVELOPE_BYTES)
         if type(env) is not dict or set(env) != {"payloadType","payload","signatures"} or env["payloadType"] != PAYLOAD_TYPE: return _result("RECEIPT_SCHEMA_INVALID","invalid DSSE envelope",digest)
