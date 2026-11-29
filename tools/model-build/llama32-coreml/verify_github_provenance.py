@@ -115,6 +115,15 @@ def _reject_json_constant(_value: str) -> None:
     raise ValueError("non-standard JSON numeric constant")
 
 
+def _unique_json_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate JSON object key")
+        result[key] = value
+    return result
+
+
 def _snapshot_bundle(bundle: Any, max_bundle_bytes: int) -> tuple[bytes | None, str | None]:
     """Serialize once; every later check and the CLI consume these exact bytes."""
     if type(bundle) is not dict or not _json_tree_is_safe(bundle):
@@ -134,7 +143,7 @@ def _snapshot_bundle(bundle: Any, max_bundle_bytes: int) -> tuple[bytes | None, 
 def _decode_statement(snapshot: bytes) -> tuple[dict[str, Any] | None, str | None]:
     """Parse only the immutable snapshot that will be passed to Sigstore."""
     try:
-        bundle = json.loads(snapshot.decode("utf-8"), parse_constant=_reject_json_constant)
+        bundle = json.loads(snapshot.decode("utf-8"), parse_constant=_reject_json_constant, object_pairs_hook=_unique_json_object)
         if type(bundle) is not dict or not _json_tree_is_safe(bundle):
             return None, "bundle JSON is not a bounded object"
         if bundle.get("mediaType") != SIGSTORE_BUNDLE_MEDIA_TYPE:
@@ -157,7 +166,7 @@ def _decode_statement(snapshot: bytes) -> tuple[dict[str, Any] | None, str | Non
         if not isinstance(payload, str):
             return None, "DSSE payload is missing"
         decoded = base64.b64decode(payload, validate=True)
-        statement = json.loads(decoded.decode("utf-8"), parse_constant=_reject_json_constant)
+        statement = json.loads(decoded.decode("utf-8"), parse_constant=_reject_json_constant, object_pairs_hook=_unique_json_object)
         if type(statement) is not dict or not _json_tree_is_safe(statement):
             return None, "in-toto statement is not a bounded JSON object"
         return statement, None

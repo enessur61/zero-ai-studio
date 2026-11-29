@@ -302,6 +302,14 @@ class GitHubBundleVerificationTests(unittest.TestCase):
         bundle["extra"] = nested
         self.assertEqual(self.verify(bundle, self.expected()).status, "PRESENT_NOT_VERIFIED")
 
+    def test_duplicate_json_keys_in_dsse_statement_are_rejected(self):
+        duplicate_payload = b'{"_type":"wrong","_type":"https://in-toto.io/Statement/v1"}'
+        bundle = self.bundle()
+        bundle["dsseEnvelope"]["payload"] = base64.b64encode(duplicate_payload).decode()
+        result = self.verify(bundle, self.expected())
+        self.assertEqual(result.status, "PRESENT_NOT_VERIFIED")
+        self.assertEqual(self.runner.calls, [])
+
     def test_parser_recursion_error_is_fail_closed(self):
         deep_payload = b'[' * 2000 + b'0' + b']' * 2000
         bundle = self.bundle()
