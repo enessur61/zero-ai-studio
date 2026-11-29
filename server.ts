@@ -340,7 +340,7 @@ app.post('/api/continuity/series/:seriesId/analyze-dramaturgy', asyncRoute(async
     const result = await generateCloudflareText({
       systemPrompt: input.systemPrompt,
       prompt: input.prompt,
-      maxTokens: 1800,
+      maxTokens: Math.min(12000, sceneCount * 400),
       enableThinking: true,
     });
     raw = result.text;
