@@ -40,6 +40,10 @@ const ZERO_TRUST_KMS_SAGA_SQL = readFileSync(
   new URL('../db/migrations/0010_zero_trust_kms_saga.sql', import.meta.url),
   'utf8',
 );
+const ZERO_TRUST_CONTROL_PLANE_SQL = readFileSync(
+  new URL('../db/migrations/0011_zero_trust_control_plane_closeout.sql', import.meta.url),
+  'utf8',
+);
 
 export const ZERO_SCHEMA_MIGRATIONS: readonly ZeroSchemaMigration[] = [
   {
@@ -491,6 +495,12 @@ export const ZERO_SCHEMA_MIGRATIONS: readonly ZeroSchemaMigration[] = [
     name: 'zero-trust-kms-saga-receipt-verification',
     scope: 'database',
     sql: ZERO_TRUST_KMS_SAGA_SQL,
+  },
+  {
+    version: 11,
+    name: 'zero-trust-control-plane-closeout',
+    scope: 'database',
+    sql: ZERO_TRUST_CONTROL_PLANE_SQL,
   },
 ];
 export function getZeroSchemaMigrationChecksum(migration: ZeroSchemaMigration): string {
