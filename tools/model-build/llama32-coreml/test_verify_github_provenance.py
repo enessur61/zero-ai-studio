@@ -42,9 +42,14 @@ class GitHubBundleVerificationTests(unittest.TestCase):
 
     def test_public_api_does_not_expose_runner_injection(self):
         self.assertNotIn("runner", inspect.signature(_verify_github_build_bundle).parameters)
+        self.assertNotIn("python_executable", inspect.signature(_verify_github_build_bundle).parameters)
         with self.assertRaises(TypeError):
             _verify_github_build_bundle(
                 self.bundle(), self.expected(), runner=FakeRunner(0)
+            )
+        with self.assertRaises(TypeError):
+            _verify_github_build_bundle(
+                self.bundle(), self.expected(), python_executable="/tmp/fake-sigstore"
             )
 
     REPO = "example/publisher"

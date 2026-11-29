@@ -168,7 +168,6 @@ def verify_github_build_bundle(
     bundle: Mapping[str, Any],
     expected: ExpectedBuild,
     *,
-    python_executable: str = sys.executable,
     timeout_seconds: int = 90,
     max_bundle_bytes: int = MAX_BUNDLE_BYTES,
 ) -> VerificationResult:
@@ -206,7 +205,7 @@ def verify_github_build_bundle(
                 encoding="utf-8",
             )
             args = [
-                python_executable, "-m", "sigstore", "verify", "github",
+                sys.executable, "-m", "sigstore", "verify", "github",
                 f"sha256:{expected.subject_sha256}",
                 "--bundle", bundle_path.as_posix(),
                 "--cert-identity", expected.certificate_identity,
