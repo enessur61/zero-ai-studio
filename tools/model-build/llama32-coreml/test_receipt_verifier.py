@@ -109,7 +109,6 @@ class ReceiptTests(unittest.TestCase):
         s=self.statement(); s["predicate"]["verificationResult"]="FAILED"
         self.assertEqual(self.verify(self.envelope(s)).status,"VERIFICATION_FAILED")
     def test_expired_receipt_rejected(self):
-        late=datetime(2026,11,29,10,6,tzinfo=timezone.utc)
         self.assertEqual(verify_receipt(self.envelope(),replace(self.e,issued_after="2026-11-29T09:00:00Z",valid_until="2026-11-29T09:30:00Z"),self.roots,Replay()).status,"RECEIPT_EXPIRED")
     def test_key_expiry_rejected(self):
         self.roots.key=replace(self.key,not_after="2026-11-29T09:00:00Z")
@@ -131,7 +130,7 @@ class ReceiptTests(unittest.TestCase):
     def test_oversized_envelope_rejected(self):
         self.assertEqual(self.verify(b"x"*(MAX_ENVELOPE_BYTES+1)).status,"POLICY_HOLD")
     def test_replay_store_outage_fails_closed(self):
-        r=verify_receipt(self.envelope(),self.e,self.roots,BrokenReplay(),now=self.NOW)
+        r=verify_receipt(self.envelope(),self.e,self.roots,BrokenReplay())
         self.assertEqual(r.status,"POLICY_HOLD"); self.assertFalse(r.cryptographically_verified)
     def test_root_store_outage_fails_closed(self):
         class Down:
