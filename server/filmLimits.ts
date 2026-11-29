@@ -1,11 +1,11 @@
-export const MAX_VIDEO_DURATION_SEC = 60;
+export const MAX_VIDEO_DURATION_SEC = 1200;
 export const MAX_VIDEO_SCENES = 30;
 
 /**
  * Normalize scene durations and guarantee that the exported film timeline
- * never exceeds 60 seconds, even when a project contains too many scenes.
+ * never exceeds 1200 seconds, even when a project contains too many scenes.
  */
-export function clampScenesToMax60Seconds<T extends { durationSec: number }>(scenes: T[]): T[] {
+export function clampScenesToMaxDuration<T extends { durationSec: number }>(scenes: T[]): T[] {
   const normalized = scenes.slice(0, MAX_VIDEO_SCENES).map((scene) => ({
     ...scene,
     durationSec: Math.max(
@@ -57,7 +57,7 @@ export function clampScenesToMax60Seconds<T extends { durationSec: number }>(sce
 
 /**
  * Normalize each scene before rendering without silently changing the overall
- * timeline. The compositor performs the separate 60-second total-duration check.
+ * timeline. The compositor performs the separate 1200-second total-duration check.
  */
 export function normalizeSceneDurationsForRender<T extends { durationSec: number }>(
   scenes: T[]
