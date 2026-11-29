@@ -60,6 +60,7 @@ function wrapCanvasText(ctx: CanvasRenderingContext2D, text: string, maxWidth: n
 /** Deterministic, offline motion graphics: no remote assets, API keys or GPU. */
 export function drawProceduralScene(input: ProceduralSceneInput): void {
   const { ctx, width, height, progress, title, location, timeOfDay, sceneIndex } = input;
+  ctx.save();
   const palette = getProceduralPalette(sceneIndex);
   const p = Math.min(1, Math.max(0, Number.isFinite(progress) ? progress : 0));
   const t = p * Math.PI * 2;
@@ -145,4 +146,5 @@ export function drawProceduralScene(input: ProceduralSceneInput): void {
   ctx.fillStyle = 'rgba(235,243,255,0.7)';
   ctx.font = `500 ${Math.round(width * 0.015)}px Arial, sans-serif`;
   ctx.fillText('OFFLINE MOTION GRAPHICS  •  ZERO AI STUDIO', margin, height * 0.92);
+  ctx.restore();
 }
