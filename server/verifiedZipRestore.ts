@@ -165,7 +165,7 @@ export function createVerifiedZipRestoreService(dependencies: VerifiedZipRestore
       ].slice(0, 40),
     };
     parsedRestoredDb.backups = preservedJsonBackups;
-    parsedRestoredDb.settings = { ...parsedRestoredDb.settings, maxVideoDurationSec: 60 };
+    parsedRestoredDb.settings = { ...parsedRestoredDb.settings, maxVideoDurationSec: 1200 };
     parsedRestoredDb.models = parsedRestoredDb.models.map(dependencies.enrichModelMetadata);
 
     // A normal write after the safety snapshot advances the revision; CAS rejects restore.
