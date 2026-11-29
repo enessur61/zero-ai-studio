@@ -1231,7 +1231,7 @@ app.post('/api/brain/opencode', asyncRoute(async (req, res) => {
         role: 'assistant',
         content: generated.text,
         modelUsed: 'MiMo-V2.6-Flash Free (OpenCode)',
-        routingSteps: ['ZERO BRAIN -> OpenCode -> MiMo-V2.6-Flash Free', 'Modellpreise und Antwortkosten mit 0 USD bestätigt'],
+        routingSteps: ['ZERO BRAIN -> OpenCode -> MiMo-V2.6-Flash Free', 'Modell-Preis-Metadaten vor dem Aufruf: Input, Output und Cache exakt 0 USD'],
         sources: [],
         timestamp: new Date().toISOString(),
       }
@@ -1241,7 +1241,7 @@ app.post('/api/brain/opencode', asyncRoute(async (req, res) => {
     const result = {
       reply: generated.text,
       modelUsed: 'MiMo-V2.6-Flash Free (OpenCode)',
-      routingSteps: ['ZERO BRAIN -> OpenCode -> MiMo-V2.6-Flash Free', 'Modellpreise und Antwortkosten mit 0 USD bestätigt'],
+      routingSteps: ['ZERO BRAIN -> OpenCode -> MiMo-V2.6-Flash Free', 'Modell-Preis-Metadaten vor dem Aufruf: Input, Output und Cache exakt 0 USD'],
       sources: [],
       performance: { totalMs: Date.now() - requestStartedAt, contextMode: projectId ? 'full' : 'fast' },
       messages: database.chatHistory,

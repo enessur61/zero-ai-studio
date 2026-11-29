@@ -55,7 +55,7 @@ These are historical CI results for that earlier revision, not proof of producti
 
 ## OpenCode v2 bridge
 
-The current branch contains an authenticated OpenCode server adapter for ZERO BRAIN. It allows only the OpenCode Console free model `mimo-v2.6-flash-free`, requires the server's model metadata to declare zero input/output/cache prices, and rejects any generation response whose reported cost is not exactly zero USD. No alternate provider is used on failure.
+The current branch contains an authenticated OpenCode server adapter for ZERO BRAIN. It allows only the OpenCode Console free model `mimo-v2.6-flash-free`, requires the server's model metadata to declare zero input/output/cache prices before generation. OpenCode v2's stateless text response contains no per-request cost field, so ZERO relies on the preflight price metadata and does not claim per-request cost reporting. No alternate provider is used on failure.
 
 Runtime activation is still environment-dependent: a reachable HTTPS OpenCode v2 server, HTTP Basic Auth password, and a connected OpenCode free-model account are required. The branch does not include credentials and this integration has not been exercised against a live OpenCode server.
 

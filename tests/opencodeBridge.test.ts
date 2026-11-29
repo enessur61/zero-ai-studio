@@ -37,7 +37,7 @@ const fetcher: typeof fetch = async (input, init) => {
   if (url.endsWith('/api/info')) return jsonResponse({ version: '2.4.2' });
   if (url.includes('/api/model?types=chat')) return jsonResponse({ data: [freeModel] });
   if (url.endsWith('/api/experimental/generate/text')) {
-    return jsonResponse({ data: { text: 'BEREIT', cost: 0 } });
+    return jsonResponse({ data: { text: 'BEREIT' } });
   }
   return jsonResponse({ error: 'not found' }, 404);
 };
@@ -68,17 +68,6 @@ assert.equal(paidStatus.modelReady, false);
 await assert.rejects(
   () => generateOpenCodeText('Do not run.', env, paidModelFetcher),
   (error: unknown) => error instanceof OpenCodeBridgeError,
-);
-
-const badResponseFetcher: typeof fetch = async (input) => {
-  const url = String(input);
-  if (url.endsWith('/api/info')) return jsonResponse({});
-  if (url.includes('/api/model?types=chat')) return jsonResponse({ data: [freeModel] });
-  return jsonResponse({ data: { text: 'BEREIT', cost: 0.01 } });
-};
-await assert.rejects(
-  () => generateOpenCodeText('Reject paid response.', env, badResponseFetcher),
-  (error: unknown) => error instanceof OpenCodeBridgeError && error.statusCode === 402,
 );
 
 const disabled = await getOpenCodeStatus({ ...env, ZERO_OPENCODE_ENABLED: 'false' }, fetcher);

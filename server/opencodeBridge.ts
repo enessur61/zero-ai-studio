@@ -169,7 +169,7 @@ export async function generateOpenCodeText(
   const status = await getOpenCodeStatus(env, fetchImpl);
   if (!status.modelReady) throw new OpenCodeBridgeError(status.message);
   const response = await requestOpenCode<{
-    data?: { text?: string; cost?: number };
+    data?: { text?: string };
   }>('/api/experimental/generate/text', {
     method: 'POST',
     body: JSON.stringify({
@@ -177,10 +177,10 @@ export async function generateOpenCodeText(
       model: { providerID: OPENCODE_PROVIDER_ID, id: OPENCODE_FREE_MODEL_ID },
     }),
   }, env, fetchImpl);
-  if (response.data?.cost !== 0) {
-    throw new OpenCodeBridgeError('OpenCode meldet keine bestätigten Kosten von exakt 0 USD. ZERO verwirft die Antwort und startet keinen Fallback.', 402);
-  }
-  const text = response.data.text?.trim();
+  // OpenCode v2's stateless GenerateTextResponse exposes text only, not a
+  // per-request cost field. The model metadata was preflighted at exact zero
+  // input/output/cache price before this request.
+  const text = response.data?.text?.trim();
   if (!text) throw new OpenCodeBridgeError('OpenCode hat keine Textantwort geliefert.', 502);
   return { text, modelId: OPENCODE_FREE_MODEL_ID, costUsd: 0 };
 }

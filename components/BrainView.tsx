@@ -105,8 +105,7 @@ export function BrainView({
         body: JSON.stringify({ integrationId: integration.id, methodId: method.id }),
       });
       setOpenCodeAuthAttempt({ integrationId: integration.id, ...result.attempt });
-      window.open(result.attempt.url, '_blank', 'noopener,noreferrer');
-      setOpenCodeAuthMessage('Autorisierungsseite geöffnet. Nach der Anmeldung hier den Status prüfen.');
+      setOpenCodeAuthMessage('Anmeldelink bereit. Öffne ihn und prüfe danach hier den Status.');
     } catch (error) {
       setOpenCodeAuthMessage(error instanceof Error ? error.message : 'OpenCode-Anmeldung konnte nicht gestartet werden.');
     } finally {
@@ -146,7 +145,17 @@ export function BrainView({
         { method: 'POST', body: JSON.stringify({ code: openCodeAuthCode.trim() }) }
       );
       setOpenCodeAuthCode('');
-      await refreshOpenCodeConnection();
+      const result = await apiRequest<{ data?: { status?: string; message?: string } }>(
+        `/api/opencode/connect/${encodeURIComponent(openCodeAuthAttempt.integrationId)}/${encodeURIComponent(openCodeAuthAttempt.attemptID)}`
+      );
+      if (result.data?.status === 'complete') {
+        const updated = await apiRequest<NonNullable<typeof openCodeStatus>>('/api/opencode/status');
+        setOpenCodeStatus(updated);
+        setOpenCodeAuthMessage('OpenCode-Anmeldung abgeschlossen. ZERO prüft jetzt das kostenlose MiMo-Modell.');
+        setOpenCodeAuthAttempt(null);
+      } else {
+        setOpenCodeAuthMessage(result.data?.message || 'Code übermittelt. Bitte den Anmeldestatus erneut prüfen.');
+      }
     } catch (error) {
       setOpenCodeAuthMessage(error instanceof Error ? error.message : 'OAuth-Code konnte nicht abgeschlossen werden.');
     } finally {
@@ -624,7 +633,7 @@ export function BrainView({
                 <div className="sm:col-span-2 rounded-xl border border-violet-400/20 bg-violet-500/[0.05] p-3 space-y-2">
                   <a href={openCodeAuthAttempt.url} target="_blank" rel="noreferrer" className="text-xs text-violet-200 underline">OpenCode-Autorisierung öffnen</a>
                   <p className="text-[10px] text-slate-400">{openCodeAuthAttempt.instructions}</p>
-                  {openCodeAuthAttempt.paste && (
+                  {(openCodeAuthAttempt.paste || openCodeAuthAttempt.mode === 'code') && (
                     <div className="flex gap-2">
                       <input value={openCodeAuthCode} onChange={(event) => setOpenCodeAuthCode(event.target.value)} placeholder="OAuth-Code oder Redirect-URL" className="min-w-0 flex-1 min-h-[38px] rounded-lg bg-[#090B10] border border-white/10 px-2 text-xs text-white" />
                       <button type="button" onClick={completeOpenCodeConnection} disabled={!openCodeAuthCode.trim() || openCodeAuthBusy} className="min-h-[38px] px-3 rounded-lg bg-violet-500/20 text-xs text-violet-100 disabled:opacity-40">Code senden</button>

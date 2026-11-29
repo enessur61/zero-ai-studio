@@ -26,6 +26,7 @@ export async function startOpenCodeServer(
   await mkdir(dataHome, { recursive: true });
   await mkdir(`${dataHome}/config`, { recursive: true });
 
+  let startupError = false;
   const child = spawn('opencode', ['serve', '--hostname', '127.0.0.1', '--port', '4096'], {
     env: {
       ...env,
@@ -37,6 +38,7 @@ export async function startOpenCodeServer(
   });
   openCodeChild = child;
   child.once('error', (error) => {
+    startupError = true;
     console.error('[ZERO OPENCODE] Server process failed:', error.message);
     if (openCodeChild === child) openCodeChild = null;
   });
@@ -49,7 +51,7 @@ export async function startOpenCodeServer(
 
   const authorization = 'Basic ' + Buffer.from('opencode:' + password).toString('base64');
   for (let attempt = 0; attempt < 30; attempt += 1) {
-    if (child.exitCode !== null || child.signalCode !== null) break;
+    if (startupError || child.exitCode !== null || child.signalCode !== null) break;
     try {
       const response = await fetch('http://127.0.0.1:4096/api/info', {
         headers: { Authorization: authorization, Accept: 'application/json' },
