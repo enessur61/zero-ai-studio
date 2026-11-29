@@ -285,10 +285,17 @@ try {
       [databaseRole],
     );
     for (const item of gateEvidence) {
-      await client.query(
-        'SELECT zero_trust.record_gate_result($1, $2, $3, $4, $5, $6)',
-        [jobId, item.gateId, 'PASS', item.evidenceId, item.contentDigest, item.resultDigest],
-      );
+      if (item.gateId === 'G8') {
+        await client.query(
+          'SELECT zero_trust.record_gate_result($1, $2, $3, $4, $5, $6)',
+          [jobId, item.gateId, 'UNKNOWN', null, null, null],
+        );
+      } else {
+        await client.query(
+          'SELECT zero_trust.record_gate_result($1, $2, $3, $4, $5, $6)',
+          [jobId, item.gateId, 'PASS', item.evidenceId, item.contentDigest, item.resultDigest],
+        );
+      }
     }
     await client.query(
       'SELECT zero_trust.record_gate_result($1, $2, $3, $4, $5, $6)',
