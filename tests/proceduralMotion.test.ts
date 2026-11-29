@@ -65,6 +65,7 @@ drawProceduralScene({
   title: 'Eine sichere Testszene',
   location: 'Berlin',
   timeOfDay: 'Nacht',
+  sceneContext: 'KI Computer Chip und Netzwerk',
   sceneIndex: 2,
 });
 assert.equal(mockContext.globalAlpha, 0.5, 'motion renderer must preserve compositor crossfade alpha');
