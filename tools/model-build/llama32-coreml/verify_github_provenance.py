@@ -37,6 +37,9 @@ _REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 # Capture the canonical interpreter path for child execution. This does not
 # authenticate the interpreter or package; process exit never asserts crypto trust.
 _TRUSTED_EXECUTABLE = os.path.realpath(sys.executable)
+_TRUSTED_POPEN = subprocess.Popen
+_TRUSTED_DEVNULL = subprocess.DEVNULL
+_TRUSTED_TIMEOUT_EXPIRED = subprocess.TimeoutExpired
 
 
 @dataclass(frozen=True)
@@ -248,20 +251,20 @@ def _invoke_sigstore(snapshot_path: Path, expected: ExpectedBuild, temp_dir: str
     }
     process = None
     try:
-        process = subprocess.Popen(
+        process = _TRUSTED_POPEN(
             args,
             cwd=temp_dir,
             env=isolated_env,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
+            stdin=_TRUSTED_DEVNULL,
+            stdout=_TRUSTED_DEVNULL,
+            stderr=_TRUSTED_DEVNULL,
             close_fds=True,
             shell=False,
             start_new_session=(os.name == "posix"),
         )
         return_code = process.wait(timeout=timeout_seconds)
         return type(return_code) is int and return_code == 0
-    except subprocess.TimeoutExpired:
+    except _TRUSTED_TIMEOUT_EXPIRED:
         if process is not None:
             try:
                 if os.name == "posix":
