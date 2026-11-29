@@ -349,6 +349,13 @@ export async function renderTimelineVideo(
         'video/webm;codecs=vp8',
         'video/webm',
       ];
+  // Long iPhone exports use a lower bitrate to keep the final in-memory MP4
+  // within realistic mobile-browser memory limits; short clips retain 6 Mbps.
+  const targetVideoBitrate = rawTotal >= 600 ? 2_500_000 : rawTotal >= 180 ? 4_000_000 : 6_000_000;
+  const recorderOptions: MediaRecorderOptions = {
+    videoBitsPerSecond: targetVideoBitrate,
+    ...(hasAudioTrack ? { audioBitsPerSecond: 128_000 } : {}),
+  };
   const supportedMimes = typeof MediaRecorder.isTypeSupported === 'function'
     ? preferredMimes.filter((candidate) => MediaRecorder.isTypeSupported(candidate))
     : [];
@@ -359,7 +366,7 @@ export async function renderTimelineVideo(
     try {
       recorder = new MediaRecorder(finalStream, {
         mimeType: candidate,
-        videoBitsPerSecond: 6_000_000,
+        ...recorderOptions,
       });
       mimeType = candidate;
       break;
@@ -369,7 +376,7 @@ export async function renderTimelineVideo(
   }
   if (!recorder) {
     try {
-      recorder = new MediaRecorder(finalStream, { videoBitsPerSecond: 6_000_000 });
+      recorder = new MediaRecorder(finalStream, recorderOptions);
       mimeType = recorder.mimeType || '';
     } catch (error) {
       finalStream.getTracks().forEach((track) => track.stop());
@@ -411,7 +418,7 @@ export async function renderTimelineVideo(
     }
   }, MAX_VIDEO_DURATION_SEC * 1000 + 120_000);
 
-  recorder.start(250);
+  recorder.start(1000);
 
   if (audioCtx && scheduledSources.length > 0) {
     if (audioCtx.state === 'suspended') {
