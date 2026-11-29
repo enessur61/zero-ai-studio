@@ -676,7 +676,7 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
         <div>
           <h1 className="text-2xl font-semibold text-white">ZERO VIDEO STUDIO</h1>
           <p className="text-xs text-slate-400 mt-1">
-            Szenen-Schnitt, 1080p-Full-HD-Master, 24 fps, Untertitel & Audio-Mix · Standard: 80 Sekunden · maximal 20 Minuten
+            Szenen-Schnitt, 1080p-Master (lange iPhone-Exporte speicherschonend 720p), 24 fps, Untertitel & Audio-Mix · Standard: 80 Sekunden · maximal 20 Minuten
           </p>
         </div>
 
