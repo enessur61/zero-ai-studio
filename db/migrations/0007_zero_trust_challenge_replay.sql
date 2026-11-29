@@ -145,7 +145,7 @@ BEGIN
     RETURN;
   END IF;
 
-  INSERT INTO zero_trust.challenges (
+  INSERT INTO zero_trust.challenges AS inserted (
     challenge_id, workload_identity, nonce_hash, policy_id, policy_epoch, policy_digest,
     idempotency_key, request_digest, status, issued_at, expires_at
   ) VALUES (
@@ -153,7 +153,7 @@ BEGIN
     p_idempotency_key, p_request_digest, 'ISSUED', v_now, p_expires_at
   )
   ON CONFLICT (workload_identity, idempotency_key) DO NOTHING
-  RETURNING zero_trust.challenges.challenge_id INTO v_inserted;
+  RETURNING inserted.challenge_id INTO v_inserted;
 
   IF v_inserted IS NULL THEN
     SELECT c.* INTO v_existing
@@ -362,6 +362,7 @@ DECLARE
   v_role TEXT;
   v_claim zero_trust.replay_claims%ROWTYPE;
   v_existing zero_trust.verification_jobs%ROWTYPE;
+  v_rows INTEGER;
 BEGIN
   v_identity := zero_trust.current_workload_identity();
   v_role := zero_trust.current_service_role();
@@ -383,10 +384,16 @@ BEGIN
       USING ERRCODE = 'P0002';
   END IF;
   IF v_claim.job_id IS NOT NULL THEN
-    IF v_claim.job_id = p_job_id THEN
+    SELECT j.* INTO v_existing
+    FROM zero_trust.verification_jobs AS j
+    WHERE j.job_id = v_claim.job_id;
+    IF FOUND AND v_claim.job_id = p_job_id
+       AND v_existing.verification_id = p_verification_id
+       AND v_existing.input_digest = p_input_digest
+       AND v_existing.runtime_digest IS NOT DISTINCT FROM p_runtime_digest THEN
       RETURN p_job_id;
     END IF;
-    RAISE EXCEPTION 'ZERO replay claim is already bound to another job'
+    RAISE EXCEPTION 'ZERO replay claim is already bound to a different job request'
       USING ERRCODE = '23505';
   END IF;
   IF v_claim.status <> 'CLAIMED' THEN
@@ -403,6 +410,11 @@ BEGIN
   FROM zero_trust.challenges AS c
   WHERE c.challenge_id = v_claim.challenge_id
     AND c.workload_identity = v_identity;
+  GET DIAGNOSTICS v_rows = ROW_COUNT;
+  IF v_rows <> 1 THEN
+    RAISE EXCEPTION 'ZERO verification job could not be created from the replay claim'
+      USING ERRCODE = '23503';
+  END IF;
 
   UPDATE zero_trust.replay_claims
   SET job_id = p_job_id,
@@ -411,6 +423,11 @@ BEGIN
       policy_epoch = (SELECT policy_epoch FROM zero_trust.challenges WHERE challenge_id = v_claim.challenge_id),
       policy_digest = (SELECT policy_digest FROM zero_trust.challenges WHERE challenge_id = v_claim.challenge_id)
   WHERE claim_id = p_claim_id AND job_id IS NULL;
+  GET DIAGNOSTICS v_rows = ROW_COUNT;
+  IF v_rows <> 1 THEN
+    RAISE EXCEPTION 'ZERO replay claim could not be bound to the new verification job'
+      USING ERRCODE = '40001';
+  END IF;
 
   RETURN p_job_id;
 END
