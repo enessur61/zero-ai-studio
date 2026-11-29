@@ -3588,7 +3588,7 @@ app.post('/api/automation/:id/confirm', asyncRoute(async (req, res) => {
   const run = db.automationRuns.find((r) => r.id === req.params.id);
   if (!run) return res.status(404).json({ error: 'Lauf nicht gefunden.' });
 
-  let approvedRun;
+  let approvedRun = run;
   try {
     approvedRun = confirmAutomationRun(run);
   } catch (error) {
