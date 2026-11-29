@@ -748,8 +748,10 @@ BEGIN
           THEN '''EVIDENCE_SUBMITTER'',''EVALUATION_OPERATOR'',''EVALUATOR_WORKLOAD'',''RECEIPT_SIGNER'',''KMS_VERIFIER'',''SECURITY_AUDITOR'''
         WHEN t.tablename IN ('verification_jobs','evidence_register','evidence_verification_records','gate_results','conflicts','evaluation_results')
           THEN '''EVIDENCE_SUBMITTER'',''EVALUATOR_WORKLOAD'',''EVALUATION_OPERATOR'',''RECEIPT_SIGNER'',''RESULT_VERIFIER'',''SECURITY_AUDITOR'''
-        WHEN t.tablename IN ('signing_requests','signer_grants','kms_operations','kms_status_observations','receipts','receipt_verification_records')
+        WHEN t.tablename IN ('signing_requests','signer_grants','kms_operations','receipts','receipt_verification_records')
           THEN '''RECEIPT_SIGNER'',''KMS_VERIFIER'',''RESULT_VERIFIER'',''SECURITY_AUDITOR'''
+        WHEN t.tablename = 'kms_status_observations'
+          THEN '''KMS_VERIFIER'',''SECURITY_AUDITOR'''
         WHEN t.tablename IN ('recovery_cases','recovery_approvals','global_fork_fence','fork_fence_events')
           THEN '''RECOVERY_OPERATOR'',''RESULT_VERIFIER'',''TRUST_POLICY_ADMIN'',''SECURITY_AUDITOR'''
         WHEN t.tablename IN ('audit_events','audit_head')
@@ -1065,8 +1067,6 @@ CREATE TRIGGER zero_trust_audit_event_ingest
 BEFORE INSERT ON zero_trust.audit_events
 FOR EACH ROW EXECUTE FUNCTION zero_trust.guard_audit_event_insert();
 
-REVOKE ALL ON FUNCTION zero_trust.guard_signing_request_transition() FROM PUBLIC;
-REVOKE ALL ON FUNCTION zero_trust.guard_signer_grant_transition() FROM PUBLIC;
 REVOKE ALL ON FUNCTION zero_trust.guard_witness_vote_insert() FROM PUBLIC;
 REVOKE ALL ON FUNCTION zero_trust.guard_recovery_approval_insert() FROM PUBLIC;
 REVOKE ALL ON FUNCTION zero_trust.guard_outbox_receipt_insert() FROM PUBLIC;
@@ -1124,6 +1124,13 @@ BEFORE INSERT ON zero_trust.outbox_receipt_verifications
 FOR EACH ROW EXECUTE FUNCTION zero_trust.guard_outbox_receipt_verification_insert();
 
 REVOKE ALL ON FUNCTION zero_trust.guard_recovery_case_insert() FROM PUBLIC;
-REVOKE ALL ON FUNCTION zero_trust.guard_kms_reconciliation_insert() FROM PUBLIC;
 REVOKE ALL ON FUNCTION zero_trust.guard_receipt_verification_insert() FROM PUBLIC;
 REVOKE ALL ON FUNCTION zero_trust.guard_outbox_receipt_verification_insert() FROM PUBLIC;
+
+REVOKE ALL ON FUNCTION zero_trust.reject_immutable_trust_mutation() FROM PUBLIC;
+REVOKE ALL ON FUNCTION zero_trust.guard_outbox_transition() FROM PUBLIC;
+REVOKE ALL ON FUNCTION zero_trust.guard_witness_vote_transition() FROM PUBLIC;
+REVOKE ALL ON FUNCTION zero_trust.guard_recovery_approval_transition() FROM PUBLIC;
+REVOKE ALL ON FUNCTION zero_trust.guard_witness_member_mutation() FROM PUBLIC;
+REVOKE ALL ON FUNCTION zero_trust.guard_witness_set_transition() FROM PUBLIC;
+REVOKE ALL ON FUNCTION zero_trust.guard_recovery_case_transition() FROM PUBLIC;
