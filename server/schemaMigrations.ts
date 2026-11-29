@@ -7,6 +7,7 @@ export interface ZeroSchemaMigration {
   version: number;
   name: string;
   sql: string;
+  scope?: 'schema' | 'database';
 }
 
 interface AppliedMigration extends QueryResultRow {
@@ -438,6 +439,7 @@ export const ZERO_SCHEMA_MIGRATIONS: readonly ZeroSchemaMigration[] = [
   {
     version: 5,
     name: 'zero-trust-relational-foundation',
+    scope: 'database',
     sql: ZERO_TRUST_FOUNDATION_SQL,
   },
 ];
@@ -454,27 +456,82 @@ async function applyZeroSchemaMigrations(client: PoolClient): Promise<void> {
       applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     )
   `);
+  // Database-scoped migrations own fixed schemas (for example zero_trust) and
+  // therefore need one ledger shared by callers with different search_path values.
+  await client.query(`
+    CREATE TABLE IF NOT EXISTS public.zero_schema_global_migrations (
+      version INTEGER PRIMARY KEY CHECK (version > 0),
+      name TEXT NOT NULL,
+      checksum CHAR(64) NOT NULL CHECK (checksum ~ '^[a-f0-9]{64}$'),
+      applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+  `);
 
   const applied = await client.query<AppliedMigration>(
     'SELECT version, name, checksum FROM zero_schema_migrations ORDER BY version'
   );
+  const globalApplied = await client.query<AppliedMigration>(
+    'SELECT version, name, checksum FROM public.zero_schema_global_migrations ORDER BY version'
+  );
   const appliedByVersion = new Map(applied.rows.map((row) => [Number(row.version), row]));
+  const globalByVersion = new Map(globalApplied.rows.map((row) => [Number(row.version), row]));
 
   for (const migration of ZERO_SCHEMA_MIGRATIONS) {
     const checksum = getZeroSchemaMigrationChecksum(migration);
     const existing = appliedByVersion.get(migration.version);
-    if (existing) {
-      if (existing.name !== migration.name || existing.checksum.trim() !== checksum) {
-        throw new Error(`ZERO schema migration ${migration.version} checksum/name mismatch.`);
+    if (existing && (existing.name !== migration.name || existing.checksum.trim() !== checksum)) {
+      throw new Error(`ZERO schema migration ${migration.version} checksum/name mismatch.`);
+    }
+
+    if (migration.scope === 'database') {
+      const globalExisting = globalByVersion.get(migration.version);
+      if (globalExisting) {
+        if (globalExisting.name !== migration.name || globalExisting.checksum.trim() !== checksum) {
+          throw new Error(`ZERO global schema migration ${migration.version} checksum/name mismatch.`);
+        }
+        if (!existing) {
+          await client.query(
+            'INSERT INTO zero_schema_migrations (version, name, checksum) VALUES ($1, $2, $3)',
+            [migration.version, migration.name, checksum],
+          );
+          appliedByVersion.set(migration.version, {
+            version: migration.version, name: migration.name, checksum,
+          } as AppliedMigration);
+        }
+        continue;
       }
+      if (existing) {
+        throw new Error(
+          `ZERO global schema migration ${migration.version} has a local record but no global record; reconciliation required.`
+        );
+      }
+      await client.query(migration.sql);
+      await client.query(
+        'INSERT INTO zero_schema_migrations (version, name, checksum) VALUES ($1, $2, $3)',
+        [migration.version, migration.name, checksum],
+      );
+      await client.query(
+        'INSERT INTO public.zero_schema_global_migrations (version, name, checksum) VALUES ($1, $2, $3)',
+        [migration.version, migration.name, checksum],
+      );
+      appliedByVersion.set(migration.version, {
+        version: migration.version, name: migration.name, checksum,
+      } as AppliedMigration);
+      globalByVersion.set(migration.version, {
+        version: migration.version, name: migration.name, checksum,
+      } as AppliedMigration);
       continue;
     }
 
+    if (existing) continue;
     await client.query(migration.sql);
     await client.query(
       'INSERT INTO zero_schema_migrations (version, name, checksum) VALUES ($1, $2, $3)',
       [migration.version, migration.name, checksum],
     );
+    appliedByVersion.set(migration.version, {
+      version: migration.version, name: migration.name, checksum,
+    } as AppliedMigration);
   }
 }
 
