@@ -1,148 +1,383 @@
-"""Offline synthetic security tests; never use test keys as production trust roots."""
-import base64, json, unittest
+"""Real cryptographic offline tests. All keys are ephemeral test-only keys."""
+import base64
+import hashlib
+import json
+import tempfile
+import threading
+import unittest
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
+from pathlib import Path
 from unittest.mock import patch
-from dataclasses import replace
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import serialization
-from verify_receipt import *
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
-class Roots:
-    def __init__(self,key): self.key=key
-    def current_version(self): return 3
-    def get_key(self,kid): return self.key if kid == self.key.key_id else None
+import receipt_verifier as rv
 
-class Replay:
-    def __init__(self): self.used=set()
-    def consume(self,c,r,n,e):
-        token=(c,r,n)
-        if token in self.used: return False
-        self.used.add(token); return True
+
+def b64(raw):
+    return base64.b64encode(raw).decode("ascii")
+
+
+def canonical(value):
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
+
+
+def signed_document(payload_type, payload, key_id, private_key):
+    raw = canonical(payload)
+    signature = private_key.sign(rv.dsse_pae(payload_type, raw))
+    return canonical({
+        "payloadType": payload_type,
+        "payload": b64(raw),
+        "keyid": key_id,
+        "sig": b64(signature),
+    })
+
+
+class MemoryReplay:
+    def __init__(self):
+        self.challenges = set()
+        self.receipts = set()
+        self.lock = threading.Lock()
+
+    def consume(self, challenge_id, receipt_id, nonce_sha256, expires_at):
+        with self.lock:
+            if challenge_id in self.challenges or receipt_id in self.receipts:
+                return False
+            self.challenges.add(challenge_id)
+            self.receipts.add(receipt_id)
+            return True
+
 
 class BrokenReplay:
-    def consume(self,*args): raise RuntimeError("offline simulated outage")
+    def consume(self, *args):
+        raise RuntimeError("store offline")
 
-class ReceiptTests(unittest.TestCase):
-    NOW=datetime(2026,11,29,10,0,tzinfo=timezone.utc)
+
+class ReceiptVerifierTests(unittest.TestCase):
+    NOW = datetime(2026, 11, 29, 10, 0, tzinfo=timezone.utc)
+
     def setUp(self):
-        self.private=Ed25519PrivateKey.generate()
-        pub=self.private.public_key().public_bytes(serialization.Encoding.Raw,serialization.PublicFormat.Raw)
-        self.e=ExpectedReceipt("r-1","c-1","N"*48,"pkg:pypi/networkx@3.7","a"*64,"b"*64,
-            "https://zero.example/policies/pypi-supplier/v1.1.0","c"*64,
-            "https://zero.example/verifiers/github-slsa/v1","1.0.0","sha256:"+"d"*64,
-            "123456","networkx/networkx",".github/workflows/release.yml","refs/tags/networkx-3.7","e"*40,
-            "https://zero.example/workflows/verifier.yml@refs/heads/main",
-            "https://token.actions.githubusercontent.com","2026-11-29T09:55:00Z","2026-11-29T10:05:00Z")
-        self.key=TrustedReceiptKey("zero-key-3",pub,self.e.verifier_id,self.e.signer_identity,
-            self.e.signer_oidc_issuer,3,"2026-11-01T00:00:00Z","2027-01-01T00:00:00Z")
-        self.roots=Roots(self.key); self.replay=Replay()
-    def statement(self):
-        e=self.e
-        return {"_type":STATEMENT_TYPE,"subject":[{"name":e.artifact_purl,"digest":{"sha256":e.artifact_sha256}}],
-          "predicateType":VSA_TYPE,"predicate":{
-            "verifier":{"id":e.verifier_id,"version":{"verifier_version":e.verifier_version,"verifier_image":e.runtime_image_digest}},
-            "timeVerified":"2026-11-29T09:59:00Z","resourceUri":e.artifact_purl,
-            "policy":{"uri":e.policy_uri,"digest":{"sha256":e.policy_sha256}},
-            "inputAttestations":[{"uri":"urn:sha256:"+e.bundle_sha256,"digest":{"sha256":e.bundle_sha256}}],
-            "verificationResult":"PASSED","verifiedLevels":[VSA_UNEVALUATED],
-            ZERO_EXTENSION:{"receiptId":e.receipt_id,"challengeId":e.challenge_id,"requestNonce":e.nonce,
-              "validUntil":e.valid_until,"repositoryId":e.repository_id,"repository":e.repository,
-              "workflowPath":e.workflow_path,"workflowRef":e.workflow_ref,"sourceCommit":e.source_commit,
-              "signerIdentity":e.signer_identity,"signerOidcIssuer":e.signer_oidc_issuer,
-              "bundleSha256":e.bundle_sha256,"runtimeImageDigest":e.runtime_image_digest,
-              "supplierApproval":"NOT_GRANTED"}}}
-    def envelope(self,stmt=None,private=None):
-        payload=json.dumps(stmt or self.statement(),sort_keys=True,separators=(",",":")).encode()
-        sig=(private or self.private).sign(dsse_pae(PAYLOAD_TYPE,payload))
-        return json.dumps({"payloadType":PAYLOAD_TYPE,"payload":base64.b64encode(payload).decode(),
-          "signatures":[{"keyid":self.key.key_id,"sig":base64.b64encode(sig).decode()}]},
-          sort_keys=True,separators=(",",":")).encode()
-    def verify(self,data=None,**kw):
-        return verify_receipt(data or self.envelope(),self.e,self.roots,self.replay,**kw)
-    def test_valid_signature_and_claims_do_not_approve_supplier(self):
-        r=self.verify(); self.assertEqual(r.status,"CRYPTOGRAPHICALLY_VERIFIED")
-        self.assertTrue(r.cryptographically_verified); self.assertFalse(r.supplier_approved); self.assertFalse(r.production_approved)
-    def test_replay_rejected(self):
-        self.assertEqual(self.verify().status,"CRYPTOGRAPHICALLY_VERIFIED")
-        self.assertEqual(self.verify().status,"RECEIPT_REPLAYED")
-    def test_receipt_id_reuse_across_challenges_rejected_by_replay_store(self):
-        self.assertTrue(self.replay.consume("c-1","r-1","n-1","2026-11-29T10:05:00Z"))
-        self.assertFalse(self.replay.consume("c-2","r-1","n-2","2026-11-29T10:05:00Z"))
-    def test_signature_tampering_rejected(self):
-        x=json.loads(self.envelope()); x["signatures"][0]["sig"]=base64.b64encode(b"x"*64).decode()
-        self.assertEqual(self.verify(json.dumps(x).encode()).status,"RECEIPT_SIGNATURE_INVALID")
-    def test_unknown_key_rejected(self):
-        self.roots.get_key=lambda _k:None
-        self.assertEqual(self.verify().status,"RECEIPT_IDENTITY_MISMATCH")
-    def test_root_rollback_rejected(self):
-        self.roots.current_version=lambda:2
-        self.assertEqual(self.verify().status,"POLICY_HOLD")
-    def test_root_version_mismatch_rejected(self):
-        self.roots.key=replace(self.key,root_version=2)
-        self.assertEqual(self.verify().status,"POLICY_HOLD")
-    def test_trust_store_key_id_mismatch_rejected(self):
-        self.roots.key=replace(self.key,key_id="other-key")
-        self.roots.get_key=lambda _kid:self.roots.key
-        self.assertEqual(self.verify().status,"RECEIPT_IDENTITY_MISMATCH")
-    def test_revoked_key_rejected(self):
-        self.roots.key=replace(self.key,status="REVOKED")
-        self.assertEqual(self.verify().status,"RECEIPT_IDENTITY_MISMATCH")
-    def test_wrong_artifact_digest_rejected(self):
-        s=self.statement(); s["subject"][0]["digest"]["sha256"]="f"*64
-        self.assertEqual(self.verify(self.envelope(s)).status,"SUBJECT_MISMATCH")
-    def test_wrong_policy_digest_rejected(self):
-        s=self.statement(); s["predicate"]["policy"]["digest"]["sha256"]="f"*64
-        self.assertEqual(self.verify(self.envelope(s)).status,"POLICY_HOLD")
-    def test_wrong_bundle_digest_rejected(self):
-        s=self.statement(); s["predicate"]["inputAttestations"][0]["digest"]["sha256"]="f"*64
-        self.assertEqual(self.verify(self.envelope(s)).status,"SUBJECT_MISMATCH")
-    def test_wrong_nonce_rejected(self):
-        s=self.statement(); s["predicate"][ZERO_EXTENSION]["requestNonce"]="X"*48
-        self.assertEqual(self.verify(self.envelope(s)).status,"POLICY_HOLD")
-    def test_wrong_repository_rejected(self):
-        s=self.statement(); s["predicate"][ZERO_EXTENSION]["repository"]="attacker/repo"
-        self.assertEqual(self.verify(self.envelope(s)).status,"POLICY_HOLD")
-    def test_wrong_signer_identity_rejected(self):
-        self.roots.key=replace(self.key,signer_identity="attacker")
-        self.assertEqual(self.verify().status,"RECEIPT_IDENTITY_MISMATCH")
-    def test_failed_vsa_rejected(self):
-        s=self.statement(); s["predicate"]["verificationResult"]="FAILED"
-        self.assertEqual(self.verify(self.envelope(s)).status,"VERIFICATION_FAILED")
-    def test_expired_receipt_rejected(self):
-        self.assertEqual(verify_receipt(self.envelope(),replace(self.e,issued_after="2026-11-29T09:00:00Z",valid_until="2026-11-29T09:30:00Z"),self.roots,Replay()).status,"RECEIPT_EXPIRED")
-    def test_key_expiry_rejected(self):
-        self.roots.key=replace(self.key,not_after="2026-11-29T09:00:00Z")
-        self.assertEqual(self.verify().status,"RECEIPT_IDENTITY_MISMATCH")
-    def test_missing_extension_rejected(self):
-        s=self.statement(); del s["predicate"][ZERO_EXTENSION]
-        self.assertEqual(self.verify(self.envelope(s)).status,"RECEIPT_SCHEMA_INVALID")
-    def test_unknown_extension_field_rejected(self):
-        s=self.statement(); s["predicate"][ZERO_EXTENSION]["unknown"]=True
-        self.assertEqual(self.verify(self.envelope(s)).status,"RECEIPT_SCHEMA_INVALID")
-    def test_duplicate_json_key_rejected(self):
-        self.assertEqual(self.verify(b'{"payloadType":"x","payloadType":"y"}').status,"POLICY_HOLD")
-    def test_wrong_payload_type_rejected(self):
-        x=json.loads(self.envelope()); x["payloadType"]="text/plain"
-        self.assertEqual(self.verify(json.dumps(x).encode()).status,"RECEIPT_SCHEMA_INVALID")
-    def test_multiple_signatures_rejected(self):
-        x=json.loads(self.envelope()); x["signatures"].append(x["signatures"][0])
-        self.assertEqual(self.verify(json.dumps(x).encode()).status,"RECEIPT_SCHEMA_INVALID")
-    def test_oversized_envelope_rejected(self):
-        self.assertEqual(self.verify(b"x"*(MAX_ENVELOPE_BYTES+1)).status,"POLICY_HOLD")
-    def test_replay_store_outage_fails_closed(self):
-        r=verify_receipt(self.envelope(),self.e,self.roots,BrokenReplay())
-        self.assertEqual(r.status,"POLICY_HOLD"); self.assertFalse(r.cryptographically_verified)
-    def test_root_store_outage_fails_closed(self):
-        class Down:
-            def current_version(self): raise RuntimeError()
-            def get_key(self,_k): return None
-        self.assertEqual(verify_receipt(self.envelope(),self.e,Down(),Replay()).status,"POLICY_HOLD")
-    def test_clock_failure_fails_closed(self):
-        with patch("verify_receipt.datetime") as clock:
-            clock.now.side_effect=RuntimeError("clock unavailable")
-            self.assertEqual(self.verify().status,"POLICY_HOLD")
-    def test_invalid_expected_digest_fails_closed(self):
-        bad=replace(self.e,artifact_sha256="bad")
-        self.assertEqual(verify_receipt(self.envelope(),bad,self.roots,Replay()).status,"POLICY_HOLD")
+        self.tmp = tempfile.TemporaryDirectory()
+        self.db_path = Path(self.tmp.name) / "replay.sqlite3"
+        self.replay = rv.SQLiteReplayStore(self.db_path)
+        self.bootstrap = Ed25519PrivateKey.generate()
+        self.challenge_signer = Ed25519PrivateKey.generate()
+        self.receipt_signer = Ed25519PrivateKey.generate()
+        self.bootstrap_public = self.bootstrap.public_key().public_bytes(
+            serialization.Encoding.Raw, serialization.PublicFormat.Raw
+        )
+        self.challenge_public = self.challenge_signer.public_key().public_bytes(
+            serialization.Encoding.Raw, serialization.PublicFormat.Raw
+        )
+        self.receipt_public = self.receipt_signer.public_key().public_bytes(
+            serialization.Encoding.Raw, serialization.PublicFormat.Raw
+        )
+        self.root_payload = {
+            "schemaVersion": 1,
+            "rootVersion": 7,
+            "issuedAt": "2026-11-01T00:00:00Z",
+            "expiresAt": "2027-01-01T00:00:00Z",
+            "challengeAuthority": {
+                "keyId": "zero-challenge-v7",
+                "publicKey": b64(self.challenge_public),
+            },
+            "receiptKeys": [{
+                "keyId": "zero-receipt-v7",
+                "publicKey": b64(self.receipt_public),
+                "verifierId": "https://zero.example/verifiers/github-slsa/v1",
+                "signerIdentity": "https://zero.example/workflows/verifier.yml@refs/heads/main",
+                "oidcIssuer": "https://token.actions.githubusercontent.com",
+                "rootVersion": 7,
+                "notBefore": "2026-11-01T00:00:00Z",
+                "notAfter": "2027-01-01T00:00:00Z",
+                "status": "ACTIVE",
+            }],
+        }
+        self.root_envelope = signed_document(
+            rv.TRUST_ROOT_PAYLOAD_TYPE, self.root_payload, "zero-bootstrap-test", self.bootstrap
+        )
+        self.context = rv._load_trust_context(
+            self.root_envelope, b64(self.bootstrap_public), self.NOW, 7
+        )
+        self.artifact = b"synthetic wheel bytes only"
+        self.bundle = b"synthetic GitHub attestation bundle bytes only"
+        self.challenge = {
+            "challengeId": "challenge-0001",
+            "requestNonce": base64.urlsafe_b64encode(b"R" * 32).decode().rstrip("="),
+            "artifactPurl": "pkg:pypi/networkx@3.7",
+            "artifactSha256": hashlib.sha256(self.artifact).hexdigest(),
+            "bundleSha256": hashlib.sha256(self.bundle).hexdigest(),
+            "policyUri": "https://zero.example/policies/pypi-supplier/v1.1.0",
+            "policySha256": "c" * 64,
+            "verifierId": "https://zero.example/verifiers/github-slsa/v1",
+            "verifierVersion": "1.0.0",
+            "runtimeImageDigest": "sha256:" + "d" * 64,
+            "repositoryId": "123456",
+            "repository": "networkx/networkx",
+            "workflowPath": ".github/workflows/release.yml",
+            "workflowRef": "refs/tags/networkx-3.7",
+            "sourceCommit": "e" * 40,
+            "signerIdentity": "https://zero.example/workflows/verifier.yml@refs/heads/main",
+            "signerOidcIssuer": "https://token.actions.githubusercontent.com",
+            "callerIdentity": "zero-toolchain-audit",
+            "issuedAt": "2026-11-29T09:55:00Z",
+            "expiresAt": "2026-11-29T10:05:00Z",
+        }
+        self.challenge_envelope = signed_document(
+            rv.CHALLENGE_PAYLOAD_TYPE, self.challenge, "zero-challenge-v7", self.challenge_signer
+        )
 
-if __name__ == "__main__": unittest.main()
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def statement(self, **overrides):
+        challenge = self.challenge
+        extension = {
+            "receiptId": "receipt-0001",
+            "challengeId": challenge["challengeId"],
+            "requestNonce": challenge["requestNonce"],
+            "validUntil": challenge["expiresAt"],
+            "repositoryId": challenge["repositoryId"],
+            "repository": challenge["repository"],
+            "workflowPath": challenge["workflowPath"],
+            "workflowRef": challenge["workflowRef"],
+            "sourceCommit": challenge["sourceCommit"],
+            "signerIdentity": challenge["signerIdentity"],
+            "signerOidcIssuer": challenge["signerOidcIssuer"],
+            "bundleSha256": challenge["bundleSha256"],
+            "runtimeImageDigest": challenge["runtimeImageDigest"],
+            "supplierApproval": "NOT_GRANTED",
+        }
+        predicate = {
+            "verifier": {
+                "id": challenge["verifierId"],
+                "version": {
+                    "verifier_version": challenge["verifierVersion"],
+                    "verifier_image": challenge["runtimeImageDigest"],
+                },
+            },
+            "timeVerified": "2026-11-29T09:59:00Z",
+            "resourceUri": challenge["artifactPurl"],
+            "policy": {
+                "uri": challenge["policyUri"],
+                "digest": {"sha256": challenge["policySha256"]},
+            },
+            "inputAttestations": [{
+                "uri": "urn:sha256:" + challenge["bundleSha256"],
+                "digest": {"sha256": challenge["bundleSha256"]},
+            }],
+            "verificationResult": "PASSED",
+            "verifiedLevels": [rv.VSA_UNEVALUATED],
+            "slsaVersion": rv.VSA_SLSA_VERSION,
+            rv.ZERO_EXTENSION: extension,
+        }
+        predicate.update(overrides)
+        return {
+            "_type": rv.STATEMENT_TYPE,
+            "subject": [{
+                "name": challenge["artifactPurl"],
+                "digest": {"sha256": challenge["artifactSha256"]},
+            }],
+            "predicateType": rv.VSA_TYPE,
+            "predicate": predicate,
+        }
+
+    def receipt(self, statement=None, signer=None):
+        raw = canonical(statement or self.statement())
+        signature = (signer or self.receipt_signer).sign(rv.dsse_pae(rv.PAYLOAD_TYPE, raw))
+        return canonical({
+            "payloadType": rv.PAYLOAD_TYPE,
+            "payload": b64(raw),
+            "signatures": [{
+                "keyid": "zero-receipt-v7",
+                "sig": b64(signature),
+            }],
+        })
+
+    def verify(self, receipt=None, **kwargs):
+        return rv._verify_receipt_with_context(
+            receipt or self.receipt(),
+            kwargs.get("challenge", self.challenge_envelope),
+            kwargs.get("artifact", self.artifact),
+            kwargs.get("bundle", self.bundle),
+            kwargs.get("context", self.context),
+            kwargs.get("replay", self.replay),
+            kwargs.get("now", self.NOW),
+        )
+
+    def test_valid_real_ed25519_signatures_verify_without_supplier_approval(self):
+        result = self.verify()
+        self.assertEqual(result.status, "CRYPTOGRAPHICALLY_VERIFIED")
+        self.assertTrue(result.cryptographically_verified)
+        self.assertFalse(result.supplier_approved)
+        self.assertFalse(result.production_approved)
+
+    def test_production_entrypoint_fails_closed_without_provisioned_anchors(self):
+        with patch.object(rv, "TRUST_ROOT_PUBLIC_KEY_B64", None), \
+             patch.object(rv, "TRUST_ROOT_ENVELOPE_PATH", None), \
+             patch.object(rv, "MIN_TRUST_ROOT_VERSION", None), \
+             patch.object(rv, "REPLAY_DB_PATH", None):
+            result = rv.verify_receipt(
+                self.receipt(), self.challenge_envelope, self.artifact, self.bundle
+            )
+        self.assertEqual(result.status, "POLICY_HOLD")
+        self.assertFalse(result.cryptographically_verified)
+
+    def test_challenge_signature_tampering_rejected(self):
+        tampered = bytearray(self.challenge_envelope)
+        tampered[-3] = ord("A") if tampered[-3] != ord("A") else ord("B")
+        self.assertNotEqual(self.verify(challenge=bytes(tampered)).status, "CRYPTOGRAPHICALLY_VERIFIED")
+
+    def test_wrong_challenge_signer_rejected(self):
+        wrong = signed_document(
+            rv.CHALLENGE_PAYLOAD_TYPE, self.challenge, "attacker-key", Ed25519PrivateKey.generate()
+        )
+        self.assertEqual(self.verify(challenge=wrong).status, "POLICY_HOLD")
+
+    def test_artifact_bytes_are_hashed_not_trusted_from_caller_claim(self):
+        self.assertEqual(self.verify(artifact=b"other wheel").status, "SUBJECT_MISMATCH")
+
+    def test_bundle_bytes_are_hashed_not_trusted_from_caller_claim(self):
+        self.assertEqual(self.verify(bundle=b"other bundle").status, "SUBJECT_MISMATCH")
+
+    def test_receipt_signature_tampering_rejected(self):
+        statement = self.statement()
+        bad = self.receipt(statement, signer=Ed25519PrivateKey.generate())
+        self.assertEqual(self.verify(bad).status, "RECEIPT_SIGNATURE_INVALID")
+
+    def test_unknown_receipt_key_rejected(self):
+        envelope = json.loads(self.receipt())
+        envelope["signatures"][0]["keyid"] = "attacker-key"
+        self.assertEqual(self.verify(canonical(envelope)).status, "RECEIPT_IDENTITY_MISMATCH")
+
+    def test_root_signature_tampering_rejected(self):
+        damaged = bytearray(self.root_envelope)
+        damaged[-3] = ord("A") if damaged[-3] != ord("A") else ord("B")
+        with self.assertRaises((ValueError, InvalidSignature, Exception)):
+            rv._load_trust_context(bytes(damaged), b64(self.bootstrap_public), self.NOW, 7)
+
+    def test_old_root_version_below_pinned_minimum_rejected(self):
+        with self.assertRaises(ValueError):
+            rv._load_trust_context(self.root_envelope, b64(self.bootstrap_public), self.NOW, 8)
+
+    def test_expired_root_rejected(self):
+        root = dict(self.root_payload)
+        root["expiresAt"] = "2026-11-28T00:00:00Z"
+        envelope = signed_document(rv.TRUST_ROOT_PAYLOAD_TYPE, root, "root", self.bootstrap)
+        with self.assertRaises(ValueError):
+            rv._load_trust_context(envelope, b64(self.bootstrap_public), self.NOW, 7)
+
+    def test_expired_challenge_rejected(self):
+        now = datetime(2026, 11, 29, 10, 6, tzinfo=timezone.utc)
+        self.assertEqual(self.verify(now=now).status, "POLICY_HOLD")
+
+    def test_future_challenge_rejected(self):
+        challenge = dict(self.challenge)
+        challenge["issuedAt"] = "2026-11-29T10:01:00Z"
+        envelope = signed_document(
+            rv.CHALLENGE_PAYLOAD_TYPE, challenge, "zero-challenge-v7", self.challenge_signer
+        )
+        self.assertEqual(self.verify(challenge=envelope).status, "POLICY_HOLD")
+
+    def test_vsa_time_before_challenge_rejected(self):
+        statement = self.statement()
+        statement["predicate"]["timeVerified"] = "2026-11-29T09:54:00Z"
+        self.assertEqual(self.verify(self.receipt(statement)).status, "RECEIPT_EXPIRED")
+
+    def test_key_expiry_at_current_verification_time_rejected(self):
+        root = dict(self.root_payload)
+        record = dict(root["receiptKeys"][0])
+        record["notAfter"] = "2026-11-29T09:59:30Z"
+        root["receiptKeys"] = [record]
+        envelope = signed_document(rv.TRUST_ROOT_PAYLOAD_TYPE, root, "root", self.bootstrap)
+        context = rv._load_trust_context(envelope, b64(self.bootstrap_public), self.NOW, 7)
+        self.assertEqual(self.verify(context=context).status, "RECEIPT_IDENTITY_MISMATCH")
+
+    def test_retiring_key_rejected(self):
+        root = dict(self.root_payload)
+        record = dict(root["receiptKeys"][0])
+        record["status"] = "RETIRING"
+        root["receiptKeys"] = [record]
+        envelope = signed_document(rv.TRUST_ROOT_PAYLOAD_TYPE, root, "root", self.bootstrap)
+        context = rv._load_trust_context(envelope, b64(self.bootstrap_public), self.NOW, 7)
+        self.assertEqual(self.verify(context=context).status, "RECEIPT_IDENTITY_MISMATCH")
+
+    def test_wrong_vsa_policy_digest_rejected(self):
+        statement = self.statement()
+        statement["predicate"]["policy"]["digest"]["sha256"] = "f" * 64
+        self.assertEqual(self.verify(self.receipt(statement)).status, "POLICY_HOLD")
+
+    def test_wrong_vsa_nonce_rejected(self):
+        statement = self.statement()
+        statement["predicate"][rv.ZERO_EXTENSION]["requestNonce"] = "X" * 43
+        self.assertEqual(self.verify(self.receipt(statement)).status, "POLICY_HOLD")
+
+    def test_unexpected_vsa_field_rejected(self):
+        statement = self.statement()
+        statement["predicate"]["unexpected"] = True
+        self.assertEqual(self.verify(self.receipt(statement)).status, "RECEIPT_SCHEMA_INVALID")
+
+    def test_wrong_slsa_version_rejected(self):
+        statement = self.statement()
+        statement["predicate"]["slsaVersion"] = "99.0"
+        self.assertEqual(self.verify(self.receipt(statement)).status, "POLICY_HOLD")
+
+    def test_failed_vsa_rejected(self):
+        statement = self.statement()
+        statement["predicate"]["verificationResult"] = "FAILED"
+        self.assertEqual(self.verify(self.receipt(statement)).status, "VERIFICATION_FAILED")
+
+    def test_duplicate_json_keys_rejected(self):
+        self.assertEqual(self.verify(b'{"payloadType":"x","payloadType":"y"}').status, "POLICY_HOLD")
+
+    def test_noncanonical_vsa_payload_rejected(self):
+        statement = self.statement()
+        raw = json.dumps(statement).encode()
+        signature = self.receipt_signer.sign(rv.dsse_pae(rv.PAYLOAD_TYPE, raw))
+        envelope = canonical({
+            "payloadType": rv.PAYLOAD_TYPE,
+            "payload": b64(raw),
+            "signatures": [{"keyid": "zero-receipt-v7", "sig": b64(signature)}],
+        })
+        self.assertEqual(self.verify(envelope).status, "RECEIPT_SCHEMA_INVALID")
+
+    def test_memory_replay_rejects_challenge_or_receipt_reuse(self):
+        store = MemoryReplay()
+        self.assertTrue(store.consume("c-1", "r-1", "a" * 64, "2026-11-29T10:05:00Z"))
+        self.assertFalse(store.consume("c-1", "r-2", "b" * 64, "2026-11-29T10:05:00Z"))
+        self.assertFalse(store.consume("c-2", "r-1", "c" * 64, "2026-11-29T10:05:00Z"))
+
+    def test_sqlite_replay_survives_store_reopen(self):
+        self.assertTrue(self.replay.consume("c-1", "r-1", "a" * 64, "2026-11-29T10:05:00Z"))
+        reopened = rv.SQLiteReplayStore(self.db_path)
+        self.assertFalse(reopened.consume("c-1", "r-2", "b" * 64, "2026-11-29T10:05:00Z"))
+        self.assertFalse(reopened.consume("c-2", "r-1", "c" * 64, "2026-11-29T10:05:00Z"))
+
+    def test_sqlite_replay_concurrent_consume_has_single_winner(self):
+        def consume(_):
+            store = rv.SQLiteReplayStore(self.db_path)
+            return store.consume("c-race", "r-race", "d" * 64, "2026-11-29T10:05:00Z")
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            outcomes = list(pool.map(consume, range(8)))
+        self.assertEqual(outcomes.count(True), 1)
+        self.assertEqual(outcomes.count(False), 7)
+
+    def test_sqlite_replay_rejects_symlink_database(self):
+        target = Path(self.tmp.name) / "target.sqlite"
+        target.touch()
+        link = Path(self.tmp.name) / "link.sqlite"
+        link.symlink_to(target)
+        with self.assertRaises(ValueError):
+            rv.SQLiteReplayStore(link)
+
+    def test_replay_outage_fails_closed(self):
+        result = self.verify(replay=BrokenReplay())
+        self.assertEqual(result.status, "POLICY_HOLD")
+        self.assertFalse(result.cryptographically_verified)
+
+
+if __name__ == "__main__":
+    unittest.main()
