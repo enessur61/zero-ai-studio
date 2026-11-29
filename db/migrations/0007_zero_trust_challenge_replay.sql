@@ -228,7 +228,7 @@ BEGIN
   IF v_identity IS NULL OR v_role <> 'KMS_VERIFIER' THEN
     RAISE EXCEPTION 'ZERO nonce escrow verifier role required' USING ERRCODE = '42501';
   END IF;
-  IF p_ciphertext_digest IS NULL OR octet_length(p_ciphertext_digest) <> 32
+  IF p_verified IS NULL OR p_ciphertext_digest IS NULL OR octet_length(p_ciphertext_digest) <> 32
      OR p_aad_digest IS NULL OR octet_length(p_aad_digest) <> 32
      OR p_attestation_digest IS NULL OR octet_length(p_attestation_digest) <> 32 THEN
     RAISE EXCEPTION 'ZERO KMS verification digest is malformed' USING ERRCODE = '22023';
@@ -242,7 +242,7 @@ BEGIN
     RAISE EXCEPTION 'ZERO nonce escrow verification record not found' USING ERRCODE = 'P0002';
   END IF;
   IF v_record.status <> 'PENDING' THEN
-    IF v_record.status = CASE WHEN p_verified THEN 'VERIFIED' ELSE 'REJECTED' END
+    IF ((p_verified AND v_record.status = 'VERIFIED') OR (NOT p_verified AND v_record.status = 'REJECTED'))
        AND v_record.attestation_digest = p_attestation_digest
        AND v_record.verifier_identity = v_identity THEN
       RETURN;
