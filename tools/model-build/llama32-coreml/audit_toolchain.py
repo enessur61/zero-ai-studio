@@ -57,6 +57,26 @@ def verified_pip_executable() -> str:
     return str(executable)
 
 
+def verified_pip_environment(output: Path) -> tuple[str, dict[str, str]]:
+    """Bootstrap pip from the verified runtime into an isolated temporary user site."""
+    pip_env = os.environ.copy()
+    for key in ("PYTHONPATH", "PYTHONEXECUTABLE"):
+        pip_env.pop(key, None)
+    for key in (
+        "PIP_EXTRA_INDEX_URL", "PIP_TRUSTED_HOST", "PIP_FIND_LINKS",
+        "PIP_CONSTRAINT", "PIP_REQUIRE_VIRTUALENV",
+    ):
+        pip_env.pop(key, None)
+    pip_env.pop("PYTHONNOUSERSITE", None)
+    pip_env["PYTHONUSERBASE"] = str(output / "verified-pip-user")
+    pip_env["PIP_CONFIG_FILE"] = os.devnull
+    pip_env["PIP_INDEX_URL"] = "https://pypi.org/simple"
+    pip_env["PIP_NO_INPUT"] = "1"
+    pip_env["PIP_DISABLE_PIP_VERSION_CHECK"] = "1"
+    pip_env["PIP_NO_CACHE_DIR"] = "1"
+    return verified_pip_executable(), pip_env
+
+
 def run(args: list[str], *, env: dict[str, str] | None = None) -> str:
     completed = subprocess.run(
         args, check=True, text=True, stdout=subprocess.PIPE,
@@ -267,15 +287,17 @@ def main() -> int:
     lock_path = output / "requirements.lock"
     report_path = output / "toolchain-audit.json"
 
-    # Do not accept a runner-provided interpreter override. The current process
-    # was already bound to the signed, notarized CPython installer above.
-    pip_python = verified_pip_executable()
-    pip_env = os.environ.copy()
-    for key in ("PYTHONPATH", "PYTHONEXECUTABLE", "PYTHONUSERBASE"):
-        pip_env.pop(key, None)
+    # The signed installer ships ensurepip but not an installed pip module.
+    # Bootstrap only from that runtime's bundled wheel into a temporary user site;
+    # never fall back to the hosted runner's Python or pip executable.
+    pip_python, pip_env = verified_pip_environment(output)
+    run(
+        [pip_python, "-m", "ensurepip", "--upgrade", "--user", "--default-pip"],
+        env=pip_env,
+    )
     pip_version = run([pip_python, "-m", "pip", "--version"], env=pip_env).strip()
     if not pip_version.startswith("pip "):
-        raise RuntimeError(f"Verified installer CPython pip is unavailable: {pip_version}")
+        raise RuntimeError(f"Verified installer CPython pip bootstrap failed: {pip_version}")
     run([
         pip_python, "-m", "pip", "download",
         "--disable-pip-version-check", "--no-cache-dir",
@@ -427,6 +449,7 @@ print({
             "base_runtime_tree_sha256": runtime_sha256,
             "pip": pip_version,
             "pip_executable": str(Path(sys.executable)),
+            "pip_bootstrap": "verified CPython ensurepip bundled wheel installed to isolated temporary user site",
             "pip_execution_scope": "verified CPython 3.12.10; wheel resolution, hash-locked offline installation and pip check use the verified installer runtime",
         },
         "platform": platform.platform(),
