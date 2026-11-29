@@ -588,14 +588,14 @@ try {
        WHERE database_role = $1::name`,
       [databaseRole],
     );
-    const activatedWitnessSet = await client.query<{ activate_witness_set: string }>(
-      'SELECT zero_trust.activate_witness_set($1)', [witnessSetId],
-    );
-    assert.equal(activatedWitnessSet.rows[0]?.activate_witness_set, 'ACTIVE');
     await expectDatabaseReject(
       () => client.query('SELECT zero_trust.add_witness_member($1, $2, $3, 1)', [witnessSetId, `ci:witness-late:${randomUUID()}`, keyId]),
       /membership is frozen/,
     );
+    const activatedWitnessSet = await client.query<{ activate_witness_set: string }>(
+      'SELECT zero_trust.activate_witness_set($1)', [witnessSetId],
+    );
+    assert.equal(activatedWitnessSet.rows[0]?.activate_witness_set, 'ACTIVE');
 
     const fenceHead0 = Buffer.alloc(32, 0x71);
     const fenceHead1 = Buffer.alloc(32, 0x72);
