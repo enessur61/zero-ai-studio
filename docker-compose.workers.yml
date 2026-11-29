@@ -23,6 +23,8 @@ services:
       - "127.0.0.1:3000:3000"
     security_opt:
       - no-new-privileges:true
+    volumes:
+      - zero-app-data:/app/data
   zero-worker:
     depends_on:
       searxng:
@@ -105,6 +107,7 @@ services:
     gpus: all
 
 volumes:
+  zero-app-data:
   piper-voice-cache:
   searxng-cache:
   wan-video-jobs:
