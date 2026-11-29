@@ -1,6 +1,15 @@
 import assert from 'node:assert/strict';
 import { drawProceduralScene, getProceduralPalette, getProceduralParticle } from '../lib/proceduralMotion.ts';
 
+assert.equal(resolveProceduralTheme('Planet über dem Mars') , 'space');
+assert.equal(resolveProceduralTheme('Wald am Meer bei Sonnenuntergang'), 'nature');
+assert.equal(resolveProceduralTheme('Neon Skyline in der Stadt'), 'city');
+assert.equal(resolveProceduralTheme('KI Computer Chip und Netzwerk'), 'technology');
+assert.equal(resolveProceduralTheme('Physik Labor Atom und Molekül'), 'science');
+assert.equal(resolveProceduralTheme('Finanzmarkt Aktien und Börse'), 'finance');
+assert.equal(resolveProceduralTheme('Dunkler Thriller und Geheimnis'), 'mystery');
+assert.equal(resolveProceduralTheme('Eine fremde Reise'), 'cinematic');
+
 assert.equal(getProceduralPalette(0).a, '#07111F');
 assert.equal(getProceduralPalette(4).a, getProceduralPalette(0).a);
 assert.equal(getProceduralPalette(-3).accent, '#F2A7C6');
