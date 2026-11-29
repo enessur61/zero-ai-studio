@@ -46,7 +46,7 @@ export interface ZeroDatabase {
   continuity?: ContinuityState;
   settings: {
     targetDevice: 'iPhone 16 Pro Max';
-    maxVideoDurationSec: 60;
+    maxVideoDurationSec: number;
     preferredVideoDurationSec: number;
     language: 'de-DE';
     offlineFirstPreferLocal: boolean;
@@ -135,7 +135,7 @@ export const IST_ZUSTAND_REPORT: IstZustandItem[] = [
   {
     area: 'Lokale On-Device Engines (iPhone 16 Pro Max)',
     status: 'neu_implementiert',
-    summary: 'Web-Audio-Synthesizer mit WAV-Export, lokaler Canvas-/MediaRecorder-Video-Kompositor (<= 60s), lokale Bildbearbeitung/Upscaling und Apple Web Speech.',
+    summary: 'Web-Audio-Synthesizer mit WAV-Export, lokaler Canvas-/MediaRecorder-Video-Kompositor (<= 20 min), lokale Bildbearbeitung/Upscaling und Apple Web Speech.',
     details: 'Diese Browserfunktionen benötigen keine externen KI-Provider. Canvas-Bildbearbeitung ist keine generative Bild-KI; der Video-Kompositor erzeugt keine KI-Videos. Die tatsächliche iPhone-Laufzeit muss auf dem Gerät getestet werden.',
   },
   {
@@ -191,7 +191,7 @@ export const DEVELOPMENT_ROADMAP: DevelopmentPhase[] = [
   },
   {
     phase: 7,
-    title: 'ZERO VIDEO STUDIO (<= 60s Limit)',
+    title: 'ZERO VIDEO STUDIO (bis 20 Minuten)',
     status: 'abgeschlossen',
     deliverables: ['Lokaler Szenen-Kompositor mit harter 60,0s Grenze', 'Ken-Burns Kamerafahrten & Übergänge', 'WebM/MP4 Export inkl. Audio; kein generatives KI-Video ohne externen GPU-Worker'], 
   },
@@ -211,7 +211,7 @@ export const DEVELOPMENT_ROADMAP: DevelopmentPhase[] = [
     phase: 10,
     title: 'ZERO FILM DIRECTOR',
     status: 'abgeschlossen',
-    deliverables: ['14-stufige Kurzfilm-Pipeline (55–60s)', 'Einzel-Szenen-Regenerierung', 'Direktübergabe an Video-Export'],
+    deliverables: ['Szenenbasierte Film-Pipeline (80s Social-Standard, bis 20 Minuten)', 'Einzel-Szenen-Regenerierung', 'Direktübergabe an Video-Export'],
   },
   {
     phase: 11,
@@ -452,8 +452,8 @@ function createDefaultDatabase(): ZeroDatabase {
     },
     settings: {
       targetDevice: 'iPhone 16 Pro Max',
-      maxVideoDurationSec: 60,
-      preferredVideoDurationSec: 58,
+      maxVideoDurationSec: 1200,
+      preferredVideoDurationSec: 80,
       language: 'de-DE',
       offlineFirstPreferLocal: false,
     },
@@ -850,7 +850,7 @@ export async function restoreSystemBackup(backupId: string): Promise<ZeroDatabas
   const expectedRevision = process.env.DATABASE_URL ? getSystemBackupRevision(safetyBackup) : undefined;
   restored.backups = current.backups;
   restored.backupConfig = current.backupConfig;
-  restored.settings = { ...restored.settings, maxVideoDurationSec: 60 };
+  restored.settings = { ...restored.settings, maxVideoDurationSec: 1200 };
   restored.models = restored.models.map(enrichModelMetadata);
   await saveDb(restored, { expectedRevision });
   return restored;
