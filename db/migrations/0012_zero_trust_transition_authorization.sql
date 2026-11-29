@@ -489,7 +489,7 @@ BEGIN
     SELECT 1 FROM zero_trust.fork_fence_events e
     WHERE e.outcome = v_outcome AND e.resulting_epoch = NEW.fence_epoch
       AND e.observed_digest = NEW.chain_digest
-      AND ((v_outcome = 'FORK_DETECTED' AND e.expected_digest <> e.observed_digest)
+      AND ((v_outcome = 'FORK_DETECTED' AND (e.observed_epoch <> e.resulting_epoch OR e.expected_digest <> e.observed_digest))
         OR (v_outcome IN ('ADVANCED', 'RECOVERY_CLEARED') AND e.expected_digest = OLD.chain_digest))
       AND e.actor_identity = zero_trust.current_workload_identity()
   ) THEN
@@ -508,3 +508,30 @@ REVOKE ALL ON FUNCTION zero_trust.guard_authorized_state_transition() FROM PUBLI
 REVOKE ALL ON FUNCTION zero_trust.guard_verification_record_insert() FROM PUBLIC;
 REVOKE ALL ON FUNCTION zero_trust.guard_kms_observation_insert() FROM PUBLIC;
 REVOKE ALL ON FUNCTION zero_trust.guard_fork_fence_event_commit() FROM PUBLIC;
+
+CREATE OR REPLACE FUNCTION zero_trust.guard_consumed_challenge_claim_commit()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY INVOKER
+SET search_path = pg_catalog, zero_trust
+AS $function$
+BEGIN
+  IF NEW.status = 'CONSUMED' AND NOT EXISTS (
+    SELECT 1 FROM zero_trust.replay_claims r
+    WHERE r.challenge_id = NEW.challenge_id
+      AND r.workload_identity = NEW.workload_identity
+      AND r.request_digest = NEW.request_digest
+      AND r.status IN ('CLAIMED', 'CONSUMED', 'REJECTED')
+  ) THEN
+    RAISE EXCEPTION 'ZERO consumed challenge requires its exact replay claim in the same transaction' USING ERRCODE = '23514';
+  END IF;
+  RETURN NULL;
+END
+$function$;
+DROP TRIGGER IF EXISTS zero_trust_consumed_challenge_claim_commit ON zero_trust.challenges;
+CREATE CONSTRAINT TRIGGER zero_trust_consumed_challenge_claim_commit
+AFTER UPDATE ON zero_trust.challenges
+DEFERRABLE INITIALLY DEFERRED
+FOR EACH ROW EXECUTE FUNCTION zero_trust.guard_consumed_challenge_claim_commit();
+
+REVOKE ALL ON FUNCTION zero_trust.guard_consumed_challenge_claim_commit() FROM PUBLIC;
