@@ -245,6 +245,7 @@ DECLARE
   v_key_status TEXT;
   v_root_status TEXT;
   v_request zero_trust.signing_requests%ROWTYPE;
+  v_now TIMESTAMPTZ := clock_timestamp();
 BEGIN
   v_identity := zero_trust.current_workload_identity();
   v_role := zero_trust.current_service_role();
@@ -279,17 +280,20 @@ BEGIN
   FROM zero_trust.signer_grants AS g
   WHERE g.grant_id = p_grant_id
   FOR UPDATE;
-  IF v_grant.status = 'CLAIMED' AND v_grant.signer_identity = v_identity THEN
+  IF v_grant.status = 'CLAIMED' AND v_grant.signer_identity = v_identity
+     AND v_grant.expires_at > v_now
+     AND v_key_status = 'ACTIVE' AND v_root_status = 'ACTIVE' THEN
     RETURN p_grant_id;
   END IF;
-  IF v_grant.status <> 'ISSUED' OR v_grant.expires_at <= clock_timestamp()
-     OR v_key_status <> 'ACTIVE' OR v_root_status <> 'ACTIVE' THEN
+  IF v_grant.status <> 'ISSUED' OR v_grant.expires_at <= v_now
+     OR v_key_status IS DISTINCT FROM 'ACTIVE'
+     OR v_root_status IS DISTINCT FROM 'ACTIVE' THEN
     RAISE EXCEPTION 'ZERO signer grant, trust root or key is not claimable'
       USING ERRCODE = '55000';
   END IF;
 
   UPDATE zero_trust.signer_grants
-  SET status = 'CLAIMED', claimed_at = clock_timestamp(), signer_identity = v_identity
+  SET status = 'CLAIMED', claimed_at = v_now, signer_identity = v_identity
   WHERE grant_id = p_grant_id AND status = 'ISSUED';
 
   IF v_request.status = 'AUTHORIZED' THEN
@@ -314,27 +318,49 @@ AS $function$
 DECLARE
   v_identity TEXT;
   v_role TEXT;
+  v_grant_snapshot zero_trust.signer_grants%ROWTYPE;
   v_grant zero_trust.signer_grants%ROWTYPE;
   v_existing zero_trust.kms_operations%ROWTYPE;
+  v_key_status TEXT;
+  v_root_status TEXT;
 BEGIN
   v_identity := zero_trust.current_workload_identity();
   v_role := zero_trust.current_service_role();
   IF v_identity IS NULL OR v_role <> 'RECEIPT_SIGNER' THEN
     RAISE EXCEPTION 'ZERO receipt signer workload role required' USING ERRCODE = '42501';
   END IF;
-  IF p_operation_id IS NULL OR p_idempotency_key IS NULL
+  IF p_operation_id IS NULL OR p_grant_id IS NULL OR p_idempotency_key IS NULL
      OR length(p_idempotency_key) NOT BETWEEN 1 AND 256
      OR p_request_digest IS NULL OR octet_length(p_request_digest) <> 32 THEN
     RAISE EXCEPTION 'ZERO KMS operation request is malformed' USING ERRCODE = '22023';
   END IF;
 
+  SELECT g.* INTO v_grant_snapshot
+  FROM zero_trust.signer_grants AS g
+  WHERE g.grant_id = p_grant_id;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'ZERO signer grant not found' USING ERRCODE = 'P0002';
+  END IF;
+  SELECT r.status INTO v_root_status
+  FROM zero_trust.trust_roots AS r
+  WHERE r.root_id = v_grant_snapshot.root_id AND r.root_version = v_grant_snapshot.root_version
+  FOR SHARE;
+  SELECT k.status INTO v_key_status
+  FROM zero_trust.trusted_keys AS k
+  WHERE k.key_id = v_grant_snapshot.key_id AND k.key_version = v_grant_snapshot.key_version
+    AND k.root_id = v_grant_snapshot.root_id AND k.root_version = v_grant_snapshot.root_version
+  FOR SHARE;
+
   SELECT g.* INTO v_grant
   FROM zero_trust.signer_grants AS g
   WHERE g.grant_id = p_grant_id
   FOR UPDATE;
-  IF NOT FOUND OR v_grant.status <> 'CLAIMED' OR v_grant.signer_identity <> v_identity
-     OR v_grant.expires_at <= clock_timestamp() THEN
-    RAISE EXCEPTION 'ZERO KMS operation requires a live grant claimed by this signer'
+  IF v_grant.status <> 'CLAIMED'
+     OR v_grant.signer_identity IS DISTINCT FROM v_identity
+     OR v_grant.expires_at <= clock_timestamp()
+     OR v_key_status IS DISTINCT FROM 'ACTIVE'
+     OR v_root_status IS DISTINCT FROM 'ACTIVE' THEN
+    RAISE EXCEPTION 'ZERO KMS operation requires a live grant and active key/root claimed by this signer'
       USING ERRCODE = '55000';
   END IF;
 
@@ -362,7 +388,6 @@ BEGIN
   RETURN p_operation_id;
 END
 $function$;
-
 CREATE OR REPLACE FUNCTION zero_trust.mark_kms_submitted(
   p_operation_id UUID,
   p_external_operation_ref TEXT
@@ -376,8 +401,11 @@ DECLARE
   v_identity TEXT;
   v_role TEXT;
   v_grant_id UUID;
+  v_grant_snapshot zero_trust.signer_grants%ROWTYPE;
   v_grant zero_trust.signer_grants%ROWTYPE;
   v_operation zero_trust.kms_operations%ROWTYPE;
+  v_key_status TEXT;
+  v_root_status TEXT;
 BEGIN
   v_identity := zero_trust.current_workload_identity();
   v_role := zero_trust.current_service_role();
@@ -393,10 +421,30 @@ BEGIN
   IF NOT FOUND THEN
     RAISE EXCEPTION 'ZERO KMS operation not found' USING ERRCODE = 'P0002';
   END IF;
+  SELECT g.* INTO v_grant_snapshot
+  FROM zero_trust.signer_grants AS g
+  WHERE g.grant_id = v_grant_id;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'ZERO signer grant not found' USING ERRCODE = 'P0002';
+  END IF;
+  SELECT r.status INTO v_root_status
+  FROM zero_trust.trust_roots AS r
+  WHERE r.root_id = v_grant_snapshot.root_id AND r.root_version = v_grant_snapshot.root_version
+  FOR SHARE;
+  SELECT k.status INTO v_key_status
+  FROM zero_trust.trusted_keys AS k
+  WHERE k.key_id = v_grant_snapshot.key_id AND k.key_version = v_grant_snapshot.key_version
+    AND k.root_id = v_grant_snapshot.root_id AND k.root_version = v_grant_snapshot.root_version
+  FOR SHARE;
   SELECT g.* INTO v_grant FROM zero_trust.signer_grants AS g
   WHERE g.grant_id = v_grant_id FOR SHARE;
-  IF v_grant.signer_identity IS DISTINCT FROM v_identity THEN
-    RAISE EXCEPTION 'ZERO KMS operation belongs to another signer' USING ERRCODE = '42501';
+  IF v_grant.signer_identity IS DISTINCT FROM v_identity
+     OR v_grant.status <> 'CLAIMED'
+     OR v_grant.expires_at <= clock_timestamp()
+     OR v_key_status IS DISTINCT FROM 'ACTIVE'
+     OR v_root_status IS DISTINCT FROM 'ACTIVE' THEN
+    RAISE EXCEPTION 'ZERO KMS operation belongs to a revoked, expired or different signer grant'
+      USING ERRCODE = '42501';
   END IF;
   SELECT k.* INTO v_operation FROM zero_trust.kms_operations AS k
   WHERE k.operation_id = p_operation_id FOR UPDATE;
