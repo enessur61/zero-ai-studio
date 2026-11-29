@@ -331,9 +331,9 @@ BEGIN
       USING ERRCODE = '55000';
   END IF;
 
-  UPDATE zero_trust.challenges
+  UPDATE zero_trust.challenges AS challenge_row
   SET status = 'CONSUMED', consumed_at = clock_timestamp()
-  WHERE challenge_id = p_challenge_id AND status = 'ISSUED';
+  WHERE challenge_row.challenge_id = p_challenge_id AND challenge_row.status = 'ISSUED';
 
   INSERT INTO zero_trust.replay_claims (
     claim_id, challenge_id, workload_identity, request_digest, status, claimed_at
