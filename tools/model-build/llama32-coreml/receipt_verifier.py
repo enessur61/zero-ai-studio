@@ -14,6 +14,7 @@ import json
 import os
 import re
 import sqlite3
+import stat
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -94,13 +95,38 @@ class ReplayStore(Protocol):
 
 
 class SQLiteReplayStore:
-    """Atomic local replay store. Production use requires protected durable storage."""
+    """Hardened local replay prototype; never a production rollback authority."""
+
+    _COLUMNS = (
+        ("challenge_id", "TEXT", 0, 1),
+        ("receipt_id", "TEXT", 1, 0),
+        ("nonce_sha256", "TEXT", 1, 0),
+        ("expires_at", "TEXT", 1, 0),
+        ("consumed_at", "TEXT", 1, 0),
+    )
 
     def __init__(self, database_path: str | os.PathLike[str]):
-        self.path = Path(database_path)
+        self.path = Path(os.path.abspath(os.fspath(database_path)))
         self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        if self.path.is_symlink():
-            raise ValueError("replay database must not be a symlink")
+        for parent in (self.path.parent, *self.path.parent.parents):
+            if parent.is_symlink() or not parent.is_dir():
+                raise ValueError("replay database parent must be a real directory")
+        flags = os.O_CREAT | os.O_EXCL | os.O_RDWR
+        if not hasattr(os, "O_NOFOLLOW"):
+            raise ValueError("platform lacks no-follow file creation")
+        flags |= os.O_NOFOLLOW
+        try:
+            fd = os.open(self.path, flags, 0o600)
+        except FileExistsError:
+            self._check_file()
+        else:
+            try:
+                info = os.fstat(fd)
+                if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                    raise ValueError("replay database must be a single-link regular file")
+                os.fchmod(fd, 0o600)
+            finally:
+                os.close(fd)
         connection = self._connect()
         try:
             connection.execute(
@@ -120,17 +146,67 @@ class SQLiteReplayStore:
                 "CREATE UNIQUE INDEX IF NOT EXISTS consumed_nonce_sha256 "
                 "ON consumed_receipts(nonce_sha256)"
             )
+            self._validate_schema(connection)
         finally:
             connection.close()
-        os.chmod(self.path, 0o600)
+
+    def _check_file(self):
+        info = self.path.lstat()
+        if (
+            not stat.S_ISREG(info.st_mode)
+            or info.st_nlink != 1
+            or info.st_mode & 0o077
+        ):
+            raise ValueError("replay database must be private, regular, and single-link")
 
     def _connect(self):
+        self._check_file()
+        before = self.path.stat()
         connection = sqlite3.connect(
             str(self.path), timeout=10.0, isolation_level=None
         )
-        connection.execute("PRAGMA synchronous=FULL")
-        connection.execute("PRAGMA foreign_keys=ON")
-        return connection
+        try:
+            after = self.path.stat()
+            if (before.st_dev, before.st_ino) != (after.st_dev, after.st_ino):
+                raise ValueError("replay database changed during open")
+            connection.execute("PRAGMA trusted_schema=OFF")
+            connection.execute("PRAGMA journal_mode=DELETE")
+            connection.execute("PRAGMA synchronous=FULL")
+            connection.execute("PRAGMA foreign_keys=ON")
+            self._check_file()
+            return connection
+        except Exception:
+            connection.close()
+            raise
+
+    def _validate_schema(self, connection):
+        objects = connection.execute(
+            "SELECT type, name FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'"
+        ).fetchall()
+        if any(kind in ("trigger", "view") for kind, _ in objects):
+            raise ValueError("replay database must not contain triggers or views")
+        tables = [name for kind, name in objects if kind == "table"]
+        if tables != ["consumed_receipts"]:
+            raise ValueError("unexpected replay database schema")
+        columns = connection.execute("PRAGMA table_info(consumed_receipts)").fetchall()
+        actual = tuple((row[1], row[2].upper(), row[3], row[5]) for row in columns)
+        if actual != self._COLUMNS:
+            raise ValueError("replay database columns do not match the ZERO schema")
+        indexes = connection.execute("PRAGMA index_list(consumed_receipts)").fetchall()
+        unique_columns = set()
+        for index in indexes:
+            if index[2] == 1:
+                quoted = '"' + index[1].replace('"', '""') + '"'
+                names = tuple(
+                    row[2] for row in connection.execute(
+                        "PRAGMA index_info(" + quoted + ")"
+                    ).fetchall()
+                )
+                unique_columns.add(names)
+        if not {("challenge_id",), ("receipt_id",), ("nonce_sha256",)}.issubset(unique_columns):
+            raise ValueError("replay database uniqueness constraints are incomplete")
+        if connection.execute("PRAGMA quick_check").fetchone()[0] != "ok":
+            raise ValueError("replay database integrity check failed")
 
     def consume(
         self, challenge_id: str, receipt_id: str, nonce_sha256: str, expires_at: str
@@ -148,6 +224,7 @@ class SQLiteReplayStore:
         connection = self._connect()
         try:
             connection.execute("BEGIN IMMEDIATE")
+            self._validate_schema(connection)
             connection.execute(
                 """INSERT INTO consumed_receipts
                    (challenge_id, receipt_id, nonce_sha256, expires_at, consumed_at)
@@ -163,7 +240,8 @@ class SQLiteReplayStore:
             connection.execute("COMMIT")
             return True
         except sqlite3.IntegrityError:
-            connection.execute("ROLLBACK")
+            if connection.in_transaction:
+                connection.execute("ROLLBACK")
             return False
         except Exception:
             if connection.in_transaction:
