@@ -13,6 +13,10 @@ on:
       - 'components/SettingsView.tsx'
       - 'server.ts'
       - 'tests/zeroCostResourceGuard*.test.ts'
+      - 'tests/zeroTrustSchemaMigrations.integration.test.ts'
+      - 'db/migrations/0005_zero_trust_foundation.sql'
+      - 'server/schemaMigrations.ts'
+      - 'server/zeroCostResourceGuard.ts'
       - 'tests/videoStudioAuthUnmount.integration.test.mjs'
       - '.github/workflows/zero-resource-guard-integration.yml'
       - 'package.json'
@@ -53,6 +57,11 @@ jobs:
       - run: npm ci --no-audit --no-fund
       - run: npm run lint
       - run: npm test
+      - name: ZERO Trust Services PostgreSQL 16 migration integration (no provider calls)
+        env:
+          DATABASE_URL: postgres://zero:zero-test-password@localhost:5432/zero_test
+          ZERO_POSTGRES_TESTS: 'true'
+        run: npx tsx tests/zeroTrustSchemaMigrations.integration.test.ts
       - name: ZERO resource guard PostgreSQL integration (no provider calls)
         env:
           DATABASE_URL: postgres://zero:zero-test-password@localhost:5432/zero_test
