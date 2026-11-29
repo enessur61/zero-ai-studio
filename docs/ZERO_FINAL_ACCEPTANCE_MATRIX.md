@@ -40,11 +40,11 @@ These are historical CI results for that earlier revision, not proof of producti
 
 1. **PostgreSQL transition authorization:** Migration `0012_zero_trust_transition_authorization.sql` and its static/negative integration tests are present on this branch. They are not accepted as operationally verified until the exact branch head passes the PostgreSQL 16.16 integration and migration-runner tests. No migration has been applied to production, and this closeout does not authorize applying one.
 2. **TLA+ trust:** Do not execute or enable the currently investigated TLA+ artifacts as a production trust root until the source, immutable release, artifact digest/signature and maintainer key binding are independently authenticated. The current evidence and blockers are documented in PR #124.
-2. **Model/provider activation:** Keep providers disabled until a fresh live test, verified terms, free-tier status and all shared/provider-specific cost gates are independently confirmed. No paid fallback.
-3. **Physical iPhone:** Run the app on the actual target device; verify installation, permissions, memory behavior, audio/video paths and real inference using authenticated model artifacts.
-4. **Memory recovery:** Rehearse restore on an isolated database copy, validate row counts/integrity and document rollback before any production restore procedure.
-5. **Automation:** Execute only allowlisted local actions in a supervised practice run; prove that external actions remain confirmation-gated and that failures/retries are safe.
-6. **Release:** Review and merge the stacked PRs in dependency order, then perform a separately authorized deployment and production smoke test. This closeout does not authorize merge or deployment.
+3. **Model/provider activation:** Keep providers disabled until a fresh live test, verified terms, free-tier status and all shared/provider-specific cost gates are independently confirmed. No paid fallback.
+4. **Physical iPhone:** Run the app on the actual target device; verify installation, permissions, memory behavior, audio/video paths and real inference using authenticated model artifacts.
+5. **Memory recovery:** Rehearse restore on an isolated database copy, validate row counts/integrity and document rollback before any production restore procedure.
+6. **Automation:** Execute only allowlisted local actions in a supervised practice run; prove that external actions remain confirmation-gated and that failures/retries are safe.
+7. **Release:** Review and merge the stacked PRs in dependency order, then perform a separately authorized deployment and production smoke test. This closeout does not authorize merge or deployment.
 
 ## Current safety boundary
 
