@@ -158,7 +158,7 @@ class GitHubBundleVerificationTests(unittest.TestCase):
 
     def test_runtime_interpreter_and_subprocess_module_mutations_do_not_change_captured_boundary(self):
         replacement = FakeRunner(0)
-        with patch("verify_github_provenance.subprocess.Popen", replacement), \
+        with patch("verify_github_provenance._Popen", replacement), \
              patch("verify_github_provenance.sys.executable", "/tmp/attacker-python"), \
              patch("verify_github_provenance.subprocess.Popen", side_effect=AssertionError("module Popen used")), \
              patch.dict(os.environ, {
