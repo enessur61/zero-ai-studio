@@ -906,7 +906,7 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
                     <input
                       type="number"
                       min={3}
-                      max={30}
+                      max={MAX_VIDEO_DURATION_SEC}
                       value={scene.durationSec}
                       onChange={(e) => updateSceneDuration(scene.id, Number(e.target.value))}
                       className="w-full bg-transparent text-xs font-mono text-white focus:outline-none"
