@@ -1,5 +1,5 @@
 import type { FilmScene } from '../types/zero.ts';
-import { normalizeSceneDurationsForRender } from '../server/filmLimits.ts';
+import { MAX_VIDEO_DURATION_SEC, normalizeSceneDurationsForRender } from '../server/filmLimits.ts';
 
 export interface VideoRenderOptions {
   scenes: FilmScene[];
@@ -196,7 +196,7 @@ function drawCoverFrame(
   ctx.restore();
 }
 
-export async function renderTimelineVideoMax60s(
+export async function renderTimelineVideo(
   options: VideoRenderOptions
 ): Promise<VideoRenderResult> {
   const { scenes, aspectRatio, burnSubtitles, audioUrl, includeSceneVoiceovers = true, onProgress } =
@@ -206,11 +206,11 @@ export async function renderTimelineVideoMax60s(
     throw new Error('Keine Szenen zum Rendern vorhanden.');
   }
 
-  // HARD CAP: MAXIMAL 60 SEKUNDEN
+  // HARD CAP: MAXIMAL 1200 SEKUNDEN (20 MINUTEN)
   const rawTotal = renderScenes.reduce((sum, scene) => sum + scene.durationSec, 0);
-  if (rawTotal > 60) {
+  if (rawTotal > MAX_VIDEO_DURATION_SEC) {
     throw new Error(
-      `Videolimit überschritten (${rawTotal}s > 60s). ZERO AI STUDIO erlaubt maximal 60 Sekunden pro Video.`
+      `Videolimit überschritten (${rawTotal}s > ${MAX_VIDEO_DURATION_SEC}s). ZERO AI STUDIO erlaubt maximal 20 Minuten pro Video.`
     );
   }
 
@@ -399,12 +399,12 @@ export async function renderTimelineVideoMax60s(
     };
   });
 
-  // Hard runtime safety stop strictly enforcing <= 60.0s
+  // Watchdog beyond the 20-minute timeline limit; the timeline itself is validated above.
   const hardTimeoutId = window.setTimeout(() => {
     if (recorder.state === 'recording') {
       recorder.stop();
     }
-  }, 60_000);
+  }, MAX_VIDEO_DURATION_SEC * 1000 + 120_000);
 
   recorder.start(250);
 
@@ -417,7 +417,7 @@ export async function renderTimelineVideoMax60s(
       const tagged = src as AudioBufferSourceNode & { _startOffset?: number; _maxDur?: number };
       const offset = tagged._startOffset ?? 0;
       const dur = tagged._maxDur ? Math.min(tagged._maxDur, Math.max(0.5, rawTotal - offset)) : rawTotal;
-      src.start(baseTime + offset, 0, Math.min(dur, 60));
+      src.start(baseTime + offset, 0, dur);
     }
   }
 
@@ -441,7 +441,7 @@ export async function renderTimelineVideoMax60s(
         if (recorder.state !== 'recording') break;
         // Pace against an absolute frame budget. Sleeping a full frame AFTER
         // drawing adds render time on top of the timeline and can truncate
-        // otherwise valid 55-60 second exports at the 60-second safety stop.
+        // otherwise valid exports at the render watchdog.
         const frameStartedAt = performance.now();
         const progress = f / Math.max(1, sceneFrames - 1);
         ctx.fillStyle = '#090B10';
