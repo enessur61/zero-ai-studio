@@ -31,9 +31,11 @@ voice_lock=threading.Lock()
 synth_lock=threading.Lock()
 idempotency_lock=threading.Lock()
 IDEMPOTENCY_DB=MODEL_DIR/'piper-idempotency.sqlite3'
-ONNX_PROVIDERS=ort.get_available_providers()
-if "CPUExecutionProvider" not in ONNX_PROVIDERS:
+# The wheel may register optional providers (including Azure), but Piper is configured CPU-only.
+ONNX_AVAILABLE_PROVIDERS=ort.get_available_providers()
+if "CPUExecutionProvider" not in ONNX_AVAILABLE_PROVIDERS:
  raise RuntimeError("Piper requires ONNX Runtime CPUExecutionProvider; CUDA is not required")
+ONNX_PROVIDERS=["CPUExecutionProvider"]
 
 def initialize_idempotency_store(db_path:Path=IDEMPOTENCY_DB):
  os.umask(0o077)
@@ -151,7 +153,11 @@ def get_voice():
  with voice_lock:
   if voice is None:
    download("model",MODEL,100*1024*1024); download("config",CONFIG,1024*1024)
-   voice=PiperVoice.load(str(MODEL), use_cuda=False)
+   loaded_voice=PiperVoice.load(str(MODEL), use_cuda=False)
+   active_providers=loaded_voice.session.get_providers()
+   if active_providers != ONNX_PROVIDERS:
+    raise RuntimeError(f"Piper CPU-only policy violation: active providers={active_providers!r}")
+   voice=loaded_voice
   return voice
 
 def synthesize(text:str,speed:float)->bytes:
@@ -173,7 +179,7 @@ def synthesize(text:str,speed:float)->bytes:
 def health():
  if not token_is_configured():
   raise HTTPException(503,"TTS worker authentication is not securely configured")
- return {"ok":True,"auth_configured":True,"engine":"Piper ONNX CPU","model_id":VOICE,"voice":VOICE,"voice_revision":REV,"model_revision":REV,"voice_sample_rate":22050,"voice_loaded":voice is not None,"architecture":platform.machine(),"execution_providers":ONNX_PROVIDERS,"engine_version":__import__("importlib.metadata",fromlist=["version"]).version("piper-tts"),"engine_license":"GPL-3.0-or-later","voice_dataset_license":"CC0","voice_training_base":"rdh (nl_BE, one Flemish speaker, CC0)","model_sha256":MODEL_SHA256,"commercial_use_confirmed":False,"model_dir":str(MODEL_DIR),"cost_eur":0,"paid_fallback":False}
+ return {"ok":True,"auth_configured":True,"engine":"Piper ONNX CPU","model_id":VOICE,"voice":VOICE,"voice_revision":REV,"model_revision":REV,"voice_sample_rate":22050,"voice_loaded":voice is not None,"architecture":platform.machine(),"execution_providers":ONNX_PROVIDERS,"active_execution_providers":voice.session.get_providers() if voice is not None else [],"execution_provider_policy":"CPU_ONLY","engine_version":__import__("importlib.metadata",fromlist=["version"]).version("piper-tts"),"engine_license":"GPL-3.0-or-later","voice_dataset_license":"CC0","voice_training_base":"rdh (nl_BE, one Flemish speaker, CC0)","model_sha256":MODEL_SHA256,"commercial_use_confirmed":False,"model_dir":str(MODEL_DIR),"cost_eur":0,"paid_fallback":False}
 
 @app.post("/tts")
 def tts(request:Request,authorization:str|None=Header(default=None),idempotency_key:str|None=Header(default=None,alias="Idempotency-Key")):
