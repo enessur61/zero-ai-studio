@@ -204,9 +204,11 @@ class GitHubBundleVerificationTests(unittest.TestCase):
                 self.processes.append(process)
                 return process
         runner = TimeoutRunner()
-        result = self.verify(self.bundle(), self.expected(), runner=runner)
+        with patch("verify_github_provenance.os.killpg") as killpg:
+            result = self.verify(self.bundle(), self.expected(), runner=runner)
         self.assertEqual(result.status, "VERIFICATION_FAILED")
         self.assertEqual(runner.processes[0].wait_calls[-1], 5)
+        killpg.assert_called_once_with(4242, __import__("signal").SIGKILL)
 
     def test_fake_zero_exit_never_produces_cryptographic_success(self):
         fake = FakeRunner(0)
