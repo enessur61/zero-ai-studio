@@ -217,7 +217,7 @@ try {
       [jobId, verificationId, claimId, inputDigest, runtimeDigest],
     );
     assert.equal(sameJob.rows[0]?.create_verification_job, jobId);
-    await assert.rejects(
+    await expectDatabaseReject(
       () => client.query(
         'SELECT zero_trust.create_verification_job($1, $2, $3, $4, $5)',
         [jobId, randomUUID(), claimId, inputDigest, runtimeDigest],
@@ -255,7 +255,7 @@ try {
       assert.equal(sameEvidence.rows[0]?.register_evidence, evidenceId);
     }
 
-    await assert.rejects(
+    await expectDatabaseReject(
       () => client.query(
         'SELECT zero_trust.record_gate_result($1, $2, $3, $4, $5, $6)',
         [jobId, 'G1', 'PASS', gateEvidence[0]?.evidenceId, gateEvidence[0]?.contentDigest, gateEvidence[0]?.resultDigest],
@@ -366,11 +366,11 @@ try {
     assert.equal(replayedFinalize.rows[0]?.decision, 'POLICY_HOLD');
     assert.deepEqual(replayedFinalize.rows[0]?.result_digest, resultDigest);
 
-    await assert.rejects(
+    await expectDatabaseReject(
       () => client.query("SELECT zero_trust.resolve_conflict($1, 'RESOLVED')", [openConflictId]),
       /before evaluation finalization/,
     );
-    await assert.rejects(
+    await expectDatabaseReject(
       () => client.query('UPDATE zero_trust.gate_results SET status = \'FAIL\' WHERE job_id = $1 AND gate_id = \'G1\'', [jobId]),
       /append-only\/immutable/,
     );
