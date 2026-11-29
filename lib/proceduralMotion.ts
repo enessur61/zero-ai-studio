@@ -186,7 +186,7 @@ export function drawProceduralScene(input: ProceduralSceneInput): void {
       ctx.ellipse(cx, cy, width * (theme === 'science' ? 0.2 : 0.16), height * (0.07 + i * 0.025), i * Math.PI / 3 + phase * 0.025, 0, Math.PI * 2);
       ctx.stroke();
     }
-    ctx.fillStyle = palette.accent; ctx.globalAlpha = 0.95; ctx.shadowColor = palette.accent; ctx.shadowBlur = 20 * scale;
+    ctx.fillStyle = palette.accent; ctx.globalAlpha = baseAlpha * 0.95; ctx.shadowColor = palette.accent; ctx.shadowBlur = 20 * scale;
     ctx.beginPath(); ctx.arc(cx, cy, width * 0.026, 0, Math.PI * 2); ctx.fill(); ctx.shadowBlur = 0;
   } else if (theme === 'mystery') {
     const cx = width * (0.72 - p * 0.08), cy = height * 0.42;
