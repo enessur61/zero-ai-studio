@@ -42,6 +42,11 @@ class OfflineArm64PiperSynthesisTests(unittest.TestCase):
                 1.0,
             )
             self.assertIsNotNone(app.voice, "Piper must load the real ONNX voice")
+            self.assertEqual(
+                app.voice.session.get_providers(),
+                ["CPUExecutionProvider"],
+                "Piper must execute only on local CPU, never via Azure, GPU, or remote providers",
+            )
             self._assert_valid_wav(first_audio)
 
             # Force a second load from the verified on-disk cache.
@@ -51,6 +56,11 @@ class OfflineArm64PiperSynthesisTests(unittest.TestCase):
                 1.0,
             )
             self.assertIsNotNone(app.voice)
+            self.assertEqual(
+                app.voice.session.get_providers(),
+                ["CPUExecutionProvider"],
+                "Reloaded Piper voice must remain local CPU-only",
+            )
             self._assert_valid_wav(second_audio)
 
         blocked_download.assert_not_called()
