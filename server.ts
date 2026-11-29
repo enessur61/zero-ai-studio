@@ -340,7 +340,7 @@ app.post('/api/continuity/series/:seriesId/analyze-dramaturgy', asyncRoute(async
     const result = await generateCloudflareText({
       systemPrompt: input.systemPrompt,
       prompt: input.prompt,
-      maxTokens: Math.min(12000, sceneCount * 400),
+      maxTokens: Math.min(8192, Math.max(1800, sceneCount * 240)),
       enableThinking: true,
     });
     raw = result.text;
@@ -2631,8 +2631,8 @@ app.post('/api/film/direct', asyncRoute(async (req, res) => {
 
     const modelResponse = await generateFreeFilmDirectorText({
       db,
-      systemPrompt: 'Du bist ZERO FILM DIRECTOR, ein professioneller deutscher Kurzfilm-Regisseur. Antworte ausschließlich mit einem gültigen JSON-Objekt ohne Markdown, Vorrede oder Codeblock. Erfinde keine zusätzlichen Felder. Halte jede Szene filmisch präzise und produktionstauglich.',
-      prompt: `Erstelle eine vollständige Kurzfilm-Produktion auf Deutsch.
+      systemPrompt: 'Du bist ZERO FILM DIRECTOR, ein professioneller deutscher Film- und Episoden-Regisseur. Antworte ausschließlich mit einem gültigen JSON-Objekt ohne Markdown, Vorrede oder Codeblock. Erfinde keine zusätzlichen Felder. Halte jede Szene filmisch präzise und produktionstauglich.',
+      prompt: `Erstelle eine vollständige szenenbasierte Filmproduktion auf Deutsch.
 Idee: ${idea}
 Genre: ${genre}
 Ziel-Gesamtdauer: exakt ${targetDurationSec} Sekunden; niemals über 1200 Sekunden.
