@@ -172,7 +172,9 @@ BEGIN
        OR (OLD.completed_at IS NOT NULL AND NEW.completed_at IS DISTINCT FROM OLD.completed_at) THEN
       RAISE EXCEPTION 'ZERO signing request binding/timestamps are immutable' USING ERRCODE = '55000';
     END IF;
-    IF OLD.status = NEW.status THEN RETURN NEW; END IF;
+    IF OLD.status = NEW.status
+       AND OLD.authorized_at IS NOT DISTINCT FROM NEW.authorized_at
+       AND OLD.completed_at IS NOT DISTINCT FROM NEW.completed_at THEN RETURN NEW; END IF;
     IF OLD.status = 'PENDING' AND NEW.status = 'AUTHORIZED' AND v_role = 'EVALUATION_OPERATOR'
        AND NEW.authorized_at IS NOT NULL AND NEW.completed_at IS NULL THEN RETURN NEW; END IF;
     IF OLD.status = 'AUTHORIZED' AND NEW.status = 'SIGNING' AND v_role = 'RECEIPT_SIGNER'
@@ -349,57 +351,57 @@ FOR EACH ROW EXECUTE FUNCTION zero_trust.guard_authorized_state_transition();
 
 DROP TRIGGER IF EXISTS zero_trust_witness_set_transition ON zero_trust.witness_sets;
 CREATE TRIGGER zero_trust_witness_set_transition
-BEFORE UPDATE ON zero_trust.witness_sets
+BEFORE UPDATE OR DELETE ON zero_trust.witness_sets
 FOR EACH ROW EXECUTE FUNCTION zero_trust.guard_authorized_state_transition();
 
 DROP TRIGGER IF EXISTS zero_trust_recovery_case_transition ON zero_trust.recovery_cases;
 CREATE TRIGGER zero_trust_recovery_case_transition
-BEFORE UPDATE ON zero_trust.recovery_cases
+BEFORE UPDATE OR DELETE ON zero_trust.recovery_cases
 FOR EACH ROW EXECUTE FUNCTION zero_trust.guard_authorized_state_transition();
 
 DROP TRIGGER IF EXISTS zero_trust_global_fork_fence_transition ON zero_trust.global_fork_fence;
 CREATE TRIGGER zero_trust_global_fork_fence_transition
-BEFORE UPDATE ON zero_trust.global_fork_fence
+BEFORE UPDATE OR DELETE ON zero_trust.global_fork_fence
 FOR EACH ROW EXECUTE FUNCTION zero_trust.guard_authorized_state_transition();
 
 DROP TRIGGER IF EXISTS zero_trust_signing_requests_transition ON zero_trust.signing_requests;
 CREATE TRIGGER zero_trust_signing_requests_transition
-BEFORE UPDATE ON zero_trust.signing_requests
+BEFORE UPDATE OR DELETE ON zero_trust.signing_requests
 FOR EACH ROW EXECUTE FUNCTION zero_trust.guard_authorized_state_transition();
 
 DROP TRIGGER IF EXISTS zero_trust_signer_grants_transition ON zero_trust.signer_grants;
 CREATE TRIGGER zero_trust_signer_grants_transition
-BEFORE UPDATE ON zero_trust.signer_grants
+BEFORE UPDATE OR DELETE ON zero_trust.signer_grants
 FOR EACH ROW EXECUTE FUNCTION zero_trust.guard_authorized_state_transition();
 
 DROP TRIGGER IF EXISTS zero_trust_kms_operations_transition ON zero_trust.kms_operations;
 CREATE TRIGGER zero_trust_kms_operations_transition
-BEFORE UPDATE ON zero_trust.kms_operations
+BEFORE UPDATE OR DELETE ON zero_trust.kms_operations
 FOR EACH ROW EXECUTE FUNCTION zero_trust.guard_authorized_state_transition();
 
 DROP TRIGGER IF EXISTS zero_trust_receipts_transition ON zero_trust.receipts;
 CREATE TRIGGER zero_trust_receipts_transition
-BEFORE UPDATE ON zero_trust.receipts
+BEFORE UPDATE OR DELETE ON zero_trust.receipts
 FOR EACH ROW EXECUTE FUNCTION zero_trust.guard_authorized_state_transition();
 
 DROP TRIGGER IF EXISTS zero_trust_evidence_transition ON zero_trust.evidence_register;
 CREATE TRIGGER zero_trust_evidence_transition
-BEFORE UPDATE ON zero_trust.evidence_register
+BEFORE UPDATE OR DELETE ON zero_trust.evidence_register
 FOR EACH ROW EXECUTE FUNCTION zero_trust.guard_authorized_state_transition();
 
 DROP TRIGGER IF EXISTS zero_trust_verification_jobs_transition ON zero_trust.verification_jobs;
 CREATE TRIGGER zero_trust_verification_jobs_transition
-BEFORE UPDATE ON zero_trust.verification_jobs
+BEFORE UPDATE OR DELETE ON zero_trust.verification_jobs
 FOR EACH ROW EXECUTE FUNCTION zero_trust.guard_authorized_state_transition();
 
 DROP TRIGGER IF EXISTS zero_trust_conflicts_transition ON zero_trust.conflicts;
 CREATE TRIGGER zero_trust_conflicts_transition
-BEFORE UPDATE ON zero_trust.conflicts
+BEFORE UPDATE OR DELETE ON zero_trust.conflicts
 FOR EACH ROW EXECUTE FUNCTION zero_trust.guard_authorized_state_transition();
 
 DROP TRIGGER IF EXISTS zero_trust_challenges_transition ON zero_trust.challenges;
 CREATE TRIGGER zero_trust_challenges_transition
-BEFORE UPDATE ON zero_trust.challenges
+BEFORE UPDATE OR DELETE ON zero_trust.challenges
 FOR EACH ROW EXECUTE FUNCTION zero_trust.guard_authorized_state_transition();
 
 CREATE OR REPLACE FUNCTION zero_trust.guard_verification_record_insert()
