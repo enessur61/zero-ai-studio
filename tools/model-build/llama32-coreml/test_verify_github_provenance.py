@@ -1,8 +1,10 @@
-"""Synthetic offline tests for GitHub Sigstore/SLSA verification orchestration."""
+"""Synthetic offline tests for isolated GitHub Sigstore/SLSA verification."""
 import base64
 import json
 import inspect
+import os
 import subprocess
+import sys
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -12,51 +14,59 @@ from verify_github_provenance import (
     SIGSTORE_BUNDLE_MEDIA_TYPE,
     INTOTO_PAYLOAD_TYPE,
     verify_github_build_bundle as _verify_github_build_bundle,
+    _TRUSTED_EXECUTABLE,
 )
 
 
 class FakeCompleted:
     def __init__(self, returncode=0):
         self.returncode = returncode
-        self.stdout = "synthetic verifier result"
-        self.stderr = ""
+        self.killed = False
+        self.wait_calls = []
+
+    def wait(self, timeout=None):
+        self.wait_calls.append(timeout)
+        return self.returncode
+
+    def kill(self):
+        self.killed = True
+        self.returncode = -9
 
 
 class FakeRunner:
-    def __init__(self, returncode=0):
+    def __init__(self, returncode=0, on_call=None):
         self.returncode = returncode
+        self.on_call = on_call
         self.calls = []
+        self.processes = []
 
     def __call__(self, args, **kwargs):
         self.calls.append((args, kwargs))
-        return FakeCompleted(self.returncode)
+        if self.on_call:
+            self.on_call(args, kwargs)
+        process = FakeCompleted(self.returncode)
+        self.processes.append(process)
+        return process
 
 
 class GitHubBundleVerificationTests(unittest.TestCase):
-    def verify(self, bundle, expected, runner=None, **kwargs):
-        # Test-only patch of the subprocess boundary. The production API exposes
-        # no runner parameter, so callers cannot substitute a successful fake.
-        mocked_process = runner if runner is not None else FakeRunner(0)
-        with patch("verify_github_provenance.subprocess.run", mocked_process):
-            return _verify_github_build_bundle(bundle, expected, **kwargs)
-
-    def test_public_api_does_not_expose_runner_injection(self):
-        self.assertNotIn("runner", inspect.signature(_verify_github_build_bundle).parameters)
-        self.assertNotIn("python_executable", inspect.signature(_verify_github_build_bundle).parameters)
-        with self.assertRaises(TypeError):
-            _verify_github_build_bundle(
-                self.bundle(), self.expected(), runner=FakeRunner(0)
-            )
-        with self.assertRaises(TypeError):
-            _verify_github_build_bundle(
-                self.bundle(), self.expected(), python_executable="/tmp/fake-sigstore"
-            )
-
     REPO = "example/publisher"
     WORKFLOW = ".github/workflows/release.yml"
     REF = "refs/tags/v1.2.3"
     COMMIT = "1" * 40
     DIGEST = "a" * 64
+
+    def setUp(self):
+        self.runner = FakeRunner(0)
+        self.patch_runner = patch("verify_github_provenance._TRUSTED_POPEN", self.runner)
+        self.patch_runner.start()
+        self.addCleanup(self.patch_runner.stop)
+
+    def verify(self, bundle, expected, runner=None, **kwargs):
+        if runner is None:
+            return _verify_github_build_bundle(bundle, expected, **kwargs)
+        with patch("verify_github_provenance._TRUSTED_POPEN", runner):
+            return _verify_github_build_bundle(bundle, expected, **kwargs)
 
     def expected(self, **changes):
         values = dict(
@@ -106,197 +116,247 @@ class GitHubBundleVerificationTests(unittest.TestCase):
             },
         }
 
-    def test_valid_synthetic_statement_invokes_sigstore_github_verifier(self):
-        runner = FakeRunner(0)
-        result = self.verify(self.bundle(), self.expected(), runner=runner)
+    def test_public_api_does_not_expose_process_or_interpreter_injection(self):
+        parameters = inspect.signature(_verify_github_build_bundle).parameters
+        self.assertNotIn("runner", parameters)
+        self.assertNotIn("python_executable", parameters)
+        with self.assertRaises(TypeError):
+            _verify_github_build_bundle(self.bundle(), self.expected(), runner=FakeRunner(0))
+        with self.assertRaises(TypeError):
+            _verify_github_build_bundle(self.bundle(), self.expected(), python_executable="/tmp/fake")
+
+    def test_valid_synthetic_statement_uses_isolated_sigstore_command(self):
+        result = self.verify(self.bundle(), self.expected())
         self.assertEqual(result.status, "CRYPTOGRAPHICALLY_VERIFIED")
         self.assertTrue(result.cryptographically_verified)
         self.assertFalse(result.supplier_approved)
         self.assertFalse(result.production_approved)
-        args, kwargs = runner.calls[0]
+        args, kwargs = self.runner.calls[0]
+        self.assertEqual(args[0], _TRUSTED_EXECUTABLE)
+        self.assertEqual(args[1:4], ["-I", "-m", "sigstore"])
         self.assertIn("verify", args)
         self.assertIn("github", args)
         self.assertIn("--cert-identity", args)
-        self.assertIn(
-            f"https://github.com/{self.REPO}/{self.WORKFLOW}@{self.REF}", args
-        )
+        self.assertIn(f"https://github.com/{self.REPO}/{self.WORKFLOW}@{self.REF}", args)
         self.assertIn("--repository", args)
         self.assertIn(self.REPO, args)
         self.assertIn("--sha", args)
         self.assertIn(self.COMMIT, args)
         self.assertIn("--ref", args)
-        self.assertEqual(kwargs["check"], False)
-        self.assertEqual(kwargs["capture_output"], True)
+        self.assertEqual(kwargs["shell"], False)
+        self.assertEqual(kwargs["close_fds"], True)
+        self.assertNotIn("PATH", kwargs["env"])
+        self.assertNotIn("PYTHONPATH", kwargs["env"])
+        self.assertNotIn("LD_PRELOAD", kwargs["env"])
+        self.assertEqual(kwargs["stdin"], subprocess.DEVNULL)
+        self.assertEqual(kwargs["stdout"], subprocess.DEVNULL)
+        self.assertEqual(kwargs["stderr"], subprocess.DEVNULL)
+        self.assertTrue(Path(kwargs["cwd"]).is_dir())
 
-    def test_signature_failure_fails_closed(self):
-        result = self.verify(
-            self.bundle(), self.expected(), runner=FakeRunner(1)
-        )
+    def test_runtime_interpreter_and_subprocess_module_mutations_do_not_change_captured_boundary(self):
+        replacement = FakeRunner(0)
+        with patch("verify_github_provenance._TRUSTED_POPEN", replacement), \
+             patch("verify_github_provenance.sys.executable", "/tmp/attacker-python"), \
+             patch("verify_github_provenance.subprocess.Popen", side_effect=AssertionError("module Popen used")), \
+             patch.dict(os.environ, {
+                 "PYTHONPATH": "/tmp/attacker-modules",
+                 "PYTHONHOME": "/tmp/attacker-home",
+                 "LD_PRELOAD": "/tmp/attacker.so",
+                 "DYLD_INSERT_LIBRARIES": "/tmp/attacker.dylib",
+             }, clear=False):
+            result = _verify_github_build_bundle(self.bundle(), self.expected())
+        self.assertEqual(result.status, "CRYPTOGRAPHICALLY_VERIFIED")
+        args, kwargs = replacement.calls[0]
+        self.assertEqual(args[0], _TRUSTED_EXECUTABLE)
+        self.assertIn("-I", args)
+        self.assertNotIn("PYTHONPATH", kwargs["env"])
+        self.assertNotIn("PYTHONHOME", kwargs["env"])
+        self.assertNotIn("LD_PRELOAD", kwargs["env"])
+        self.assertNotIn("DYLD_INSERT_LIBRARIES", kwargs["env"])
+
+    def test_nonzero_exit_code_fails_closed(self):
+        result = self.verify(self.bundle(), self.expected(), runner=FakeRunner(1))
         self.assertEqual(result.status, "VERIFICATION_FAILED")
         self.assertFalse(result.cryptographically_verified)
 
-    def test_certificate_identity_failure_fails_closed(self):
-        # The real Sigstore CLI enforces this identity; a non-zero CLI result is never promoted.
-        result = self.verify(
-            self.bundle(), self.expected(), runner=FakeRunner(1)
-        )
+    def test_boolean_or_non_integer_exit_code_fails_closed(self):
+        for code in (True, "0", None):
+            with self.subTest(code=code):
+                runner = FakeRunner(code)
+                result = self.verify(self.bundle(), self.expected(), runner=runner)
+                self.assertEqual(result.status, "VERIFICATION_FAILED")
+                self.assertFalse(result.cryptographically_verified)
+
+    def test_timeout_kills_process_and_fails_closed(self):
+        class TimeoutProcess(FakeCompleted):
+            def wait(self, timeout=None):
+                raise subprocess.TimeoutExpired("sigstore", timeout)
+        class TimeoutRunner(FakeRunner):
+            def __call__(self, args, **kwargs):
+                self.calls.append((args, kwargs))
+                process = TimeoutProcess(0)
+                self.processes.append(process)
+                return process
+        runner = TimeoutRunner()
+        result = self.verify(self.bundle(), self.expected(), runner=runner)
+        self.assertEqual(result.status, "VERIFICATION_FAILED")
+        self.assertTrue(runner.processes[0].killed)
+
+    def test_process_creation_error_fails_closed(self):
+        def broken_popen(*args, **kwargs):
+            raise OSError("synthetic process creation failure")
+        result = self.verify(self.bundle(), self.expected(), runner=broken_popen)
         self.assertEqual(result.status, "VERIFICATION_FAILED")
 
-    def test_github_oidc_issuer_is_bound_by_github_verifier_mode(self):
-        runner = FakeRunner(0)
-        self.verify(self.bundle(), self.expected(), runner=runner)
-        args, _ = runner.calls[0]
-        self.assertEqual(args[args.index("verify") + 1], "github")
-        # Sigstore's GitHub mode fixes the issuer to GitHub Actions; identity mode is not used.
-        self.assertNotIn("identity", args)
-
-    def test_oidc_issuer_failure_fails_closed(self):
-        result = self.verify(
-            self.bundle(), self.expected(), runner=FakeRunner(1)
-        )
+    def test_process_wait_error_fails_closed(self):
+        class BrokenProcess(FakeCompleted):
+            def wait(self, timeout=None):
+                raise RuntimeError("synthetic wait failure")
+        class BrokenRunner(FakeRunner):
+            def __call__(self, args, **kwargs):
+                self.calls.append((args, kwargs))
+                return BrokenProcess(0)
+        result = self.verify(self.bundle(), self.expected(), runner=BrokenRunner())
         self.assertEqual(result.status, "VERIFICATION_FAILED")
 
-    def test_rekor_or_timestamp_failure_fails_closed(self):
-        result = self.verify(
-            self.bundle(), self.expected(), runner=FakeRunner(1)
-        )
-        self.assertEqual(result.status, "VERIFICATION_FAILED")
-
-    def test_missing_transparency_log_entry_is_rejected_before_cli(self):
+    def test_missing_transparency_log_entry_is_rejected_before_process(self):
         bundle = self.bundle()
         bundle["verificationMaterial"]["tlogEntries"] = []
-        runner = FakeRunner(0)
-        result = self.verify(bundle, self.expected(), runner=runner)
+        result = self.verify(bundle, self.expected())
         self.assertEqual(result.status, "PRESENT_NOT_VERIFIED")
-        self.assertEqual(runner.calls, [])
+        self.assertEqual(self.runner.calls, [])
 
     def test_subject_digest_mismatch_is_rejected(self):
         statement = self.statement()
         statement["subject"][0]["digest"]["sha256"] = "b" * 64
-        runner = FakeRunner(0)
-        result = self.verify(
-            self.bundle(statement), self.expected(), runner=runner
-        )
+        result = self.verify(self.bundle(statement), self.expected())
         self.assertEqual(result.status, "SUBJECT_MISMATCH")
-        self.assertEqual(runner.calls, [])
+        self.assertEqual(self.runner.calls, [])
 
     def test_wrong_repository_is_policy_hold(self):
         statement = self.statement()
         statement["predicate"]["buildDefinition"]["externalParameters"]["workflow"]["repository"] = "https://github.com/attacker/repo"
-        result = self.verify(
-            self.bundle(statement), self.expected(), runner=FakeRunner(0)
-        )
-        self.assertEqual(result.status, "POLICY_HOLD")
+        self.assertEqual(self.verify(self.bundle(statement), self.expected()).status, "POLICY_HOLD")
 
     def test_wrong_workflow_path_is_policy_hold(self):
         statement = self.statement()
         statement["predicate"]["buildDefinition"]["externalParameters"]["workflow"]["path"] = ".github/workflows/other.yml"
-        result = self.verify(
-            self.bundle(statement), self.expected(), runner=FakeRunner(0)
-        )
-        self.assertEqual(result.status, "POLICY_HOLD")
+        self.assertEqual(self.verify(self.bundle(statement), self.expected()).status, "POLICY_HOLD")
 
     def test_wrong_ref_is_policy_hold(self):
         statement = self.statement()
         statement["predicate"]["buildDefinition"]["externalParameters"]["workflow"]["ref"] = "refs/heads/main"
-        result = self.verify(
-            self.bundle(statement), self.expected(), runner=FakeRunner(0)
-        )
-        self.assertEqual(result.status, "POLICY_HOLD")
+        self.assertEqual(self.verify(self.bundle(statement), self.expected()).status, "POLICY_HOLD")
 
     def test_wrong_source_commit_is_policy_hold(self):
         statement = self.statement()
         statement["predicate"]["buildDefinition"]["resolvedDependencies"][0]["digest"]["gitCommit"] = "2" * 40
-        result = self.verify(
-            self.bundle(statement), self.expected(), runner=FakeRunner(0)
-        )
-        self.assertEqual(result.status, "POLICY_HOLD")
+        self.assertEqual(self.verify(self.bundle(statement), self.expected()).status, "POLICY_HOLD")
 
     def test_wrong_predicate_type_is_policy_hold(self):
         statement = self.statement()
         statement["predicateType"] = "https://example.invalid/predicate"
-        result = self.verify(
-            self.bundle(statement), self.expected(), runner=FakeRunner(0)
-        )
-        self.assertEqual(result.status, "POLICY_HOLD")
+        self.assertEqual(self.verify(self.bundle(statement), self.expected()).status, "POLICY_HOLD")
 
     def test_wrong_build_type_is_policy_hold(self):
         statement = self.statement()
         statement["predicate"]["buildDefinition"]["buildType"] = "https://example.invalid/build"
-        result = self.verify(
-            self.bundle(statement), self.expected(), runner=FakeRunner(0)
-        )
-        self.assertEqual(result.status, "POLICY_HOLD")
+        self.assertEqual(self.verify(self.bundle(statement), self.expected()).status, "POLICY_HOLD")
 
     def test_malformed_bundle_fails_closed(self):
-        result = self.verify(
-            {"mediaType": "wrong"}, self.expected(), runner=FakeRunner(0)
-        )
-        self.assertEqual(result.status, "PRESENT_NOT_VERIFIED")
+        self.assertEqual(self.verify({"mediaType": "wrong"}, self.expected()).status, "PRESENT_NOT_VERIFIED")
 
     def test_malformed_base64_fails_closed(self):
         bundle = self.bundle()
         bundle["dsseEnvelope"]["payload"] = "%%%"
-        result = self.verify(
-            bundle, self.expected(), runner=FakeRunner(0)
-        )
-        self.assertEqual(result.status, "PRESENT_NOT_VERIFIED")
+        self.assertEqual(self.verify(bundle, self.expected()).status, "PRESENT_NOT_VERIFIED")
 
     def test_multiple_dsse_signatures_rejected(self):
         bundle = self.bundle()
-        bundle["dsseEnvelope"]["signatures"].append(
-            bundle["dsseEnvelope"]["signatures"][0]
-        )
-        result = self.verify(
-            bundle, self.expected(), runner=FakeRunner(0)
-        )
-        self.assertEqual(result.status, "PRESENT_NOT_VERIFIED")
+        bundle["dsseEnvelope"]["signatures"].append(bundle["dsseEnvelope"]["signatures"][0])
+        self.assertEqual(self.verify(bundle, self.expected()).status, "PRESENT_NOT_VERIFIED")
 
     def test_oversized_bundle_rejected(self):
         bundle = self.bundle()
         bundle["extra"] = "x" * 2048
-        result = self.verify(
-            bundle, self.expected(), runner=FakeRunner(0), max_bundle_bytes=1024
+        self.assertEqual(
+            self.verify(bundle, self.expected(), max_bundle_bytes=1024).status,
+            "PRESENT_NOT_VERIFIED",
         )
-        self.assertEqual(result.status, "PRESENT_NOT_VERIFIED")
+
+    def test_non_json_values_and_cycles_are_rejected(self):
+        bundle = self.bundle()
+        bundle["extra"] = float("nan")
+        self.assertEqual(self.verify(bundle, self.expected()).status, "PRESENT_NOT_VERIFIED")
+        cyclic = self.bundle()
+        cyclic["cycle"] = cyclic
+        self.assertEqual(self.verify(cyclic, self.expected()).status, "PRESENT_NOT_VERIFIED")
+
+    def test_excessive_json_depth_is_rejected(self):
+        bundle = self.bundle()
+        nested = {}
+        cursor = nested
+        for _ in range(70):
+            cursor["next"] = {}
+            cursor = cursor["next"]
+        bundle["extra"] = nested
+        self.assertEqual(self.verify(bundle, self.expected()).status, "PRESENT_NOT_VERIFIED")
+
+    def test_parser_recursion_error_is_fail_closed(self):
+        deep_payload = b'[' * 2000 + b'0' + b']' * 2000
+        bundle = self.bundle()
+        bundle["dsseEnvelope"]["payload"] = base64.b64encode(deep_payload).decode()
+        self.assertEqual(self.verify(bundle, self.expected()).status, "PRESENT_NOT_VERIFIED")
+
+    def test_bundle_is_serialized_once_and_same_snapshot_reaches_process(self):
+        bundle = self.bundle()
+        original_snapshot = json.dumps(bundle, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False).encode()
+        observed = {}
+        def mutate_after_snapshot(args, kwargs):
+            bundle["dsseEnvelope"]["payload"] = "attacker-mutated"
+            path = Path(args[args.index("--bundle") + 1])
+            observed["during_exists"] = path.is_file()
+            observed["bytes"] = path.read_bytes()
+            observed["mode"] = path.stat().st_mode & 0o777
+            observed["path"] = path
+        runner = FakeRunner(0, on_call=mutate_after_snapshot)
+        with patch("verify_github_provenance._TRUSTED_POPEN", runner), \
+             patch("verify_github_provenance.json.dumps", wraps=json.dumps) as dumps:
+            result = _verify_github_build_bundle(bundle, self.expected())
+        self.assertEqual(result.status, "CRYPTOGRAPHICALLY_VERIFIED")
+        self.assertEqual(dumps.call_count, 1)
+        self.assertTrue(observed["during_exists"])
+        self.assertEqual(observed["bytes"], original_snapshot)
+        self.assertEqual(observed["mode"], 0o600)
+        self.assertFalse(observed["path"].exists())
+
+    def test_bundle_file_is_created_inside_private_temp_directory(self):
+        observed = {}
+        def inspect_path(args, kwargs):
+            path = Path(args[args.index("--bundle") + 1])
+            observed["path"] = path
+            observed["cwd"] = Path(kwargs["cwd"])
+            observed["directory_mode"] = observed["cwd"].stat().st_mode & 0o777
+        result = self.verify(self.bundle(), self.expected(), runner=FakeRunner(0, on_call=inspect_path))
+        self.assertEqual(result.status, "CRYPTOGRAPHICALLY_VERIFIED")
+        self.assertEqual(observed["path"].parent, observed["cwd"])
+        self.assertEqual(observed["directory_mode"], 0o700)
+        self.assertFalse(observed["path"].exists())
 
     def test_invalid_expected_digest_rejected(self):
-        result = self.verify(
-            self.bundle(), self.expected(subject_sha256="A" * 64),
-            runner=FakeRunner(0),
-        )
+        result = self.verify(self.bundle(), self.expected(subject_sha256="A" * 64))
         self.assertEqual(result.status, "POLICY_HOLD")
 
     def test_invalid_expected_workflow_path_rejected(self):
-        result = self.verify(
-            self.bundle(), self.expected(workflow_path="../workflow.yml"),
-            runner=FakeRunner(0),
-        )
+        result = self.verify(self.bundle(), self.expected(workflow_path="../workflow.yml"))
         self.assertEqual(result.status, "POLICY_HOLD")
 
-    def test_timeout_and_process_error_fail_closed(self):
-        def timeout_runner(*args, **kwargs):
-            raise subprocess.TimeoutExpired(args[0], kwargs.get("timeout"))
-        result = self.verify(
-            self.bundle(), self.expected(), runner=timeout_runner
-        )
-        self.assertEqual(result.status, "VERIFICATION_FAILED")
+    def test_boolean_timeout_and_size_values_are_rejected(self):
+        self.assertEqual(self.verify(self.bundle(), self.expected(), timeout_seconds=True).status, "PRESENT_NOT_VERIFIED")
+        self.assertEqual(self.verify(self.bundle(), self.expected(), max_bundle_bytes=True).status, "PRESENT_NOT_VERIFIED")
 
-    def test_bundle_is_written_to_private_temporary_directory(self):
-        observed = {}
-
-        def runner(args, **kwargs):
-            bundle_arg = args[args.index("--bundle") + 1]
-            observed["exists_during_run"] = Path(bundle_arg).is_file()
-            observed["bundle"] = json.loads(Path(bundle_arg).read_text())
-            return FakeCompleted(0)
-
-        result = self.verify(
-            self.bundle(), self.expected(), runner=runner
-        )
-        self.assertEqual(result.status, "CRYPTOGRAPHICALLY_VERIFIED")
-        self.assertTrue(observed["exists_during_run"])
-        self.assertEqual(observed["bundle"]["mediaType"], SIGSTORE_BUNDLE_MEDIA_TYPE)
+    def test_invalid_expected_object_fails_closed(self):
+        self.assertEqual(self.verify(self.bundle(), object()).status, "POLICY_HOLD")
 
 
 if __name__ == "__main__":

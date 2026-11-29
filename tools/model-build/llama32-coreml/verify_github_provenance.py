@@ -1,15 +1,16 @@
 """Fail-closed verification for GitHub Actions SLSA build attestations.
 
-The Sigstore CLI performs certificate, signature, OIDC identity, SCT and Rekor
-verification. This module then validates the authenticated in-toto/SLSA claims
-against an exact expected wheel and publisher build identity. It never grants
-ZERO supplier or production approval.
+Sigstore verifies the cryptographic bundle. This module binds the authenticated
+in-toto/SLSA statement to the expected wheel and publisher identity. It never
+grants ZERO supplier or production approval.
 """
 from __future__ import annotations
 
 import base64
 import binascii
 import json
+import math
+import os
 import re
 import subprocess
 import sys
@@ -27,9 +28,16 @@ GITHUB_WORKFLOW_BUILD_TYPES = {
     "https://actions.github.io/buildtypes/workflow/v1",
 }
 MAX_BUNDLE_BYTES = 10 * 1024 * 1024
+MAX_JSON_DEPTH = 64
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 _GIT_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 _REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+
+# Capture the process primitive and canonical interpreter once, at module load.
+# The verifier never consults mutable sys.executable, subprocess attributes or
+# inherited Python/dynamic-loader environment variables at invocation time.
+_TRUSTED_POPEN = subprocess.Popen
+_TRUSTED_EXECUTABLE = os.path.realpath(sys.executable)
 
 
 @dataclass(frozen=True)
@@ -78,40 +86,84 @@ def _result(status: str, detail: str, statement: Mapping[str, Any] | None = None
     return VerificationResult(status, detail, False, False, False, statement)
 
 
-def _decode_statement(bundle: Mapping[str, Any], max_bundle_bytes: int) -> tuple[dict[str, Any] | None, str | None]:
+def _json_tree_is_safe(value: Any, depth: int = 0, active: set[int] | None = None) -> bool:
+    """Accept only ordinary JSON values, bounded depth, and no cyclic containers."""
+    if depth > MAX_JSON_DEPTH:
+        return False
+    if value is None or type(value) in (str, bool, int):
+        return True
+    if type(value) is float:
+        return math.isfinite(value)
+    if type(value) not in (dict, list):
+        return False
+    if active is None:
+        active = set()
+    identity = id(value)
+    if identity in active:
+        return False
+    active.add(identity)
     try:
-        raw_bundle = json.dumps(bundle, sort_keys=True, separators=(",", ":")).encode("utf-8")
-    except (TypeError, ValueError, UnicodeEncodeError):
-        return None, "bundle is not JSON serializable"
-    if len(raw_bundle) > max_bundle_bytes:
+        if type(value) is dict:
+            return all(type(key) is str and _json_tree_is_safe(item, depth + 1, active)
+                       for key, item in value.items())
+        return all(_json_tree_is_safe(item, depth + 1, active) for item in value)
+    finally:
+        active.remove(identity)
+
+
+def _reject_json_constant(_value: str) -> None:
+    raise ValueError("non-standard JSON numeric constant")
+
+
+def _snapshot_bundle(bundle: Any, max_bundle_bytes: int) -> tuple[bytes | None, str | None]:
+    """Serialize once; every later check and the CLI consume these exact bytes."""
+    if type(bundle) is not dict or not _json_tree_is_safe(bundle):
+        return None, "bundle must contain only bounded, ordinary JSON values"
+    try:
+        snapshot = json.dumps(
+            bundle, sort_keys=True, separators=(",", ":"),
+            ensure_ascii=False, allow_nan=False,
+        ).encode("utf-8")
+    except (TypeError, ValueError, UnicodeEncodeError, RecursionError, OverflowError):
+        return None, "bundle is not safely JSON serializable"
+    if len(snapshot) > max_bundle_bytes:
         return None, "bundle exceeds configured size limit"
-    if bundle.get("mediaType") != SIGSTORE_BUNDLE_MEDIA_TYPE:
-        return None, "unsupported Sigstore bundle media type"
-    material = bundle.get("verificationMaterial")
-    if not isinstance(material, dict):
-        return None, "bundle has no verification material"
-    entries = material.get("tlogEntries")
-    if not isinstance(entries, list) or not entries:
-        return None, "bundle has no transparency-log entry"
-    envelope = bundle.get("dsseEnvelope")
-    if not isinstance(envelope, dict):
-        return None, "bundle has no DSSE envelope"
-    if envelope.get("payloadType") != INTOTO_PAYLOAD_TYPE:
-        return None, "unsupported DSSE payload type"
-    signatures = envelope.get("signatures")
-    if not isinstance(signatures, list) or len(signatures) != 1 or not isinstance(signatures[0], dict):
-        return None, "DSSE envelope must contain exactly one signature"
-    payload = envelope.get("payload")
-    if not isinstance(payload, str):
-        return None, "DSSE payload is missing"
+    return snapshot, None
+
+
+def _decode_statement(snapshot: bytes) -> tuple[dict[str, Any] | None, str | None]:
+    """Parse only the immutable snapshot that will be passed to Sigstore."""
     try:
+        bundle = json.loads(snapshot.decode("utf-8"), parse_constant=_reject_json_constant)
+        if type(bundle) is not dict or not _json_tree_is_safe(bundle):
+            return None, "bundle JSON is not a bounded object"
+        if bundle.get("mediaType") != SIGSTORE_BUNDLE_MEDIA_TYPE:
+            return None, "unsupported Sigstore bundle media type"
+        material = bundle.get("verificationMaterial")
+        if type(material) is not dict:
+            return None, "bundle has no verification material"
+        entries = material.get("tlogEntries")
+        if type(entries) is not list or not entries:
+            return None, "bundle has no transparency-log entry"
+        envelope = bundle.get("dsseEnvelope")
+        if type(envelope) is not dict:
+            return None, "bundle has no DSSE envelope"
+        if envelope.get("payloadType") != INTOTO_PAYLOAD_TYPE:
+            return None, "unsupported DSSE payload type"
+        signatures = envelope.get("signatures")
+        if type(signatures) is not list or len(signatures) != 1 or type(signatures[0]) is not dict:
+            return None, "DSSE envelope must contain exactly one signature"
+        payload = envelope.get("payload")
+        if not isinstance(payload, str):
+            return None, "DSSE payload is missing"
         decoded = base64.b64decode(payload, validate=True)
-        statement = json.loads(decoded.decode("utf-8"))
-    except (binascii.Error, UnicodeDecodeError, json.JSONDecodeError, ValueError):
-        return None, "DSSE payload is not valid base64-encoded JSON"
-    if not isinstance(statement, dict):
-        return None, "in-toto statement must be a JSON object"
-    return statement, None
+        statement = json.loads(decoded.decode("utf-8"), parse_constant=_reject_json_constant)
+        if type(statement) is not dict or not _json_tree_is_safe(statement):
+            return None, "in-toto statement is not a bounded JSON object"
+        return statement, None
+    except (binascii.Error, UnicodeDecodeError, json.JSONDecodeError,
+            ValueError, TypeError, RecursionError, OverflowError):
+        return None, "bundle or DSSE payload is malformed"
 
 
 def _validate_statement(statement: Mapping[str, Any], expected: ExpectedBuild) -> tuple[str | None, str]:
@@ -130,7 +182,6 @@ def _validate_statement(statement: Mapping[str, Any], expected: ExpectedBuild) -
     ]
     if len(matching) != 1:
         return "SUBJECT_MISMATCH", "statement does not contain exactly one matching wheel SHA-256 subject"
-
     predicate = statement.get("predicate")
     build = predicate.get("buildDefinition") if isinstance(predicate, dict) else None
     if not isinstance(build, dict):
@@ -147,7 +198,6 @@ def _validate_statement(statement: Mapping[str, Any], expected: ExpectedBuild) -
         return "POLICY_HOLD", "SLSA workflow path mismatch"
     if workflow.get("ref") != expected.ref:
         return "POLICY_HOLD", "SLSA workflow ref mismatch"
-
     dependencies = build.get("resolvedDependencies")
     if not isinstance(dependencies, list):
         return "POLICY_HOLD", "SLSA resolvedDependencies is missing"
@@ -164,6 +214,55 @@ def _validate_statement(statement: Mapping[str, Any], expected: ExpectedBuild) -
     return None, "SLSA claims match the expected wheel and publisher build identity"
 
 
+def _invoke_sigstore(snapshot_path: Path, expected: ExpectedBuild, temp_dir: str,
+                     timeout_seconds: int) -> bool:
+    """Run Sigstore with a captured executable/process primitive and isolated context."""
+    if (not isinstance(_TRUSTED_EXECUTABLE, str)
+            or not os.path.isabs(_TRUSTED_EXECUTABLE)
+            or not os.path.isfile(_TRUSTED_EXECUTABLE)):
+        return False
+    args = [
+        _TRUSTED_EXECUTABLE, "-I", "-m", "sigstore", "verify", "github",
+        f"sha256:{expected.subject_sha256}",
+        "--bundle", snapshot_path.as_posix(),
+        "--cert-identity", expected.certificate_identity,
+        "--repository", expected.repository,
+        "--sha", expected.source_commit,
+        "--ref", expected.ref,
+    ]
+    # No inherited PATH, PYTHON*, HOME, loader injection, proxy or credential
+    # variables. -I ignores Python environment/user-site/current-directory paths.
+    isolated_env = {
+        "HOME": temp_dir,
+        "TMPDIR": temp_dir,
+        "LANG": "C.UTF-8",
+    }
+    process = None
+    try:
+        process = _TRUSTED_POPEN(
+            args,
+            cwd=temp_dir,
+            env=isolated_env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            close_fds=True,
+            shell=False,
+        )
+        return_code = process.wait(timeout=timeout_seconds)
+        return type(return_code) is int and return_code == 0
+    except subprocess.TimeoutExpired:
+        if process is not None:
+            try:
+                process.kill()
+                process.wait()
+            except Exception:
+                pass
+        return False
+    except Exception:
+        return False
+
+
 def verify_github_build_bundle(
     bundle: Mapping[str, Any],
     expected: ExpectedBuild,
@@ -171,63 +270,58 @@ def verify_github_build_bundle(
     timeout_seconds: int = 90,
     max_bundle_bytes: int = MAX_BUNDLE_BYTES,
 ) -> VerificationResult:
-    """Verify a GitHub Sigstore bundle and its exact SLSA provenance claims.
+    """Verify a GitHub Sigstore bundle and exact SLSA provenance claims.
 
-    The pinned sigstore==4.6.0 CLI's `verify github` mode validates the
-    certificate chain, GitHub OIDC issuer/identity, DSSE signature, SCT and
-    Rekor transparency-log inclusion. The authenticated statement is then
-    checked locally against the expected repository, workflow, ref, commit,
-    and exact wheel digest. No ZERO supplier approval is inferred.
+    The isolated Sigstore CLI validates certificate, GitHub OIDC identity,
+    DSSE signature, SCT and Rekor inclusion. Local checks bind its statement
+    to the expected repository, workflow, ref, commit and wheel digest.
+    Supplier and production approval remain separate and always false here.
     """
     try:
+        if type(expected) is not ExpectedBuild:
+            return _result("POLICY_HOLD", "expected build policy has an invalid type")
         expected.validate()
-    except (AttributeError, TypeError, ValueError) as exc:
-        return _result("POLICY_HOLD", f"invalid expected build policy: {exc}")
-    if not isinstance(bundle, Mapping):
-        return _result("PRESENT_NOT_VERIFIED", "bundle must be a JSON object")
-    if not isinstance(timeout_seconds, int) or not 1 <= timeout_seconds <= 300:
+    except Exception as exc:
+        return _result("POLICY_HOLD", f"invalid expected build policy: {type(exc).__name__}")
+    if not isinstance(timeout_seconds, int) or isinstance(timeout_seconds, bool) or not 1 <= timeout_seconds <= 300:
         return _result("PRESENT_NOT_VERIFIED", "invalid verifier timeout")
-    if not isinstance(max_bundle_bytes, int) or not 1024 <= max_bundle_bytes <= MAX_BUNDLE_BYTES:
+    if not isinstance(max_bundle_bytes, int) or isinstance(max_bundle_bytes, bool) or not 1024 <= max_bundle_bytes <= MAX_BUNDLE_BYTES:
         return _result("PRESENT_NOT_VERIFIED", "invalid bundle size limit")
 
-    statement, error = _decode_statement(bundle, max_bundle_bytes)
-    if error:
-        return _result("PRESENT_NOT_VERIFIED", error)
-    status, detail = _validate_statement(statement, expected)
+    snapshot, error = _snapshot_bundle(bundle, max_bundle_bytes)
+    if error or snapshot is None:
+        return _result("PRESENT_NOT_VERIFIED", error or "bundle snapshot failed")
+    statement, error = _decode_statement(snapshot)
+    if error or statement is None:
+        return _result("PRESENT_NOT_VERIFIED", error or "bundle decoding failed")
+    try:
+        status, detail = _validate_statement(statement, expected)
+    except (AttributeError, TypeError, ValueError, RecursionError, OverflowError):
+        return _result("PRESENT_NOT_VERIFIED", "SLSA statement validation failed")
     if status:
         return _result(status, detail, statement)
 
     try:
         with tempfile.TemporaryDirectory(prefix="zero-gh-attestation-") as temp_dir:
             bundle_path = Path(temp_dir) / "attestation.bundle.json"
-            bundle_path.write_text(
-                json.dumps(bundle, sort_keys=True, separators=(",", ":")),
-                encoding="utf-8",
-            )
-            args = [
-                sys.executable, "-m", "sigstore", "verify", "github",
-                f"sha256:{expected.subject_sha256}",
-                "--bundle", bundle_path.as_posix(),
-                "--cert-identity", expected.certificate_identity,
-                "--repository", expected.repository,
-                "--sha", expected.source_commit,
-                "--ref", expected.ref,
-            ]
-            completed = subprocess.run(
-                args, check=False, capture_output=True, text=True,
-                timeout=timeout_seconds,
-            )
-            if int(getattr(completed, "returncode", 1)) != 0:
+            with bundle_path.open("xb") as handle:
+                os.chmod(bundle_path, 0o600)
+                handle.write(snapshot)
+                handle.flush()
+            # Verify that the exact file bytes still equal the checked snapshot.
+            if bundle_path.read_bytes() != snapshot:
+                return _result("VERIFICATION_FAILED", "immutable bundle snapshot changed before verification", statement)
+            if not _invoke_sigstore(bundle_path, expected, temp_dir, timeout_seconds):
                 return _result(
                     "VERIFICATION_FAILED",
-                    "Sigstore rejected signature, certificate identity/issuer, timestamp, or transparency-log proof",
+                    "isolated Sigstore verifier rejected the bundle or could not complete",
                     statement,
                 )
-    except (OSError, subprocess.SubprocessError, TimeoutError, ValueError):
-        return _result("VERIFICATION_FAILED", "Sigstore verifier could not complete")
+    except (OSError, ValueError, RecursionError, OverflowError):
+        return _result("VERIFICATION_FAILED", "Sigstore verifier could not complete", statement)
 
     return VerificationResult(
         "CRYPTOGRAPHICALLY_VERIFIED",
-        "Sigstore GitHub verification and exact SLSA subject/source/workflow checks passed; ZERO supplier approval remains separate",
+        "Isolated Sigstore verification and exact SLSA subject/source/workflow checks passed; ZERO supplier approval remains separate",
         True, False, False, statement,
     )
