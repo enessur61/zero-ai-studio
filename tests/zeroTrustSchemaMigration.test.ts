@@ -8,7 +8,7 @@ const requiredTables = [
   'replay_claims', 'evidence_register', 'gate_results', 'conflicts', 'evaluation_results',
 ];
 for (const table of requiredTables) {
-  assert.match(sql, new RegExp('CREATE TABLE IF NOT EXISTS zero_trust\\.' + table + '\\b'));
+  assert.match(sql, new RegExp('CREATE TABLE zero_trust\\.' + table + '\\b'));
 }
 assert.match(sql, /MATCH FULL ON DELETE RESTRICT/);
 assert.match(sql, /UNIQUE \(job_id, challenge_id, workload_identity\)/);
