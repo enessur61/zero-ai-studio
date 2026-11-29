@@ -491,7 +491,6 @@ BEGIN
       AND e.observed_digest = NEW.chain_digest
       AND ((v_outcome = 'FORK_DETECTED' AND (e.observed_epoch <> e.resulting_epoch OR e.expected_digest <> e.observed_digest))
         OR (v_outcome IN ('ADVANCED', 'RECOVERY_CLEARED') AND e.expected_digest = OLD.chain_digest))
-      AND e.actor_identity = zero_trust.current_workload_identity()
   ) THEN
     RAISE EXCEPTION 'ZERO global fork fence update must have its matching append-only event in the same transaction' USING ERRCODE = '23514';
   END IF;
