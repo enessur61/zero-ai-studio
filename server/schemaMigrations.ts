@@ -28,6 +28,10 @@ const ZERO_TRUST_CHALLENGE_REPLAY_SQL = readFileSync(
   new URL('../db/migrations/0007_zero_trust_challenge_replay.sql', import.meta.url),
   'utf8',
 );
+const ZERO_TRUST_EVIDENCE_GATES_SQL = readFileSync(
+  new URL('../db/migrations/0008_zero_trust_evidence_gates.sql', import.meta.url),
+  'utf8',
+);
 
 export const ZERO_SCHEMA_MIGRATIONS: readonly ZeroSchemaMigration[] = [
   {
@@ -461,6 +465,12 @@ export const ZERO_SCHEMA_MIGRATIONS: readonly ZeroSchemaMigration[] = [
     name: 'zero-trust-challenge-replay-functions',
     scope: 'database',
     sql: ZERO_TRUST_CHALLENGE_REPLAY_SQL,
+  },
+  {
+    version: 8,
+    name: 'zero-trust-evidence-gates-finalization',
+    scope: 'database',
+    sql: ZERO_TRUST_EVIDENCE_GATES_SQL,
   },
 ];
 export function getZeroSchemaMigrationChecksum(migration: ZeroSchemaMigration): string {
