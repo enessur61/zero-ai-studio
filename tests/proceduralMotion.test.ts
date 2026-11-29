@@ -57,20 +57,33 @@ const mockContext = {
   measureText(text: string) { return { width: text.length * 10 }; },
   fillText() {},
 } as unknown as CanvasRenderingContext2D;
-drawProceduralScene({
-  ctx: mockContext,
-  width: 720,
-  height: 1280,
-  progress: 0.4,
-  title: 'Eine sichere Testszene',
-  location: 'Berlin',
-  timeOfDay: 'Nacht',
-  sceneContext: 'KI Computer Chip und Netzwerk',
-  sceneIndex: 2,
-});
-assert.equal(mockContext.globalAlpha, 0.5, 'motion renderer must preserve compositor crossfade alpha');
+const renderContexts = [
+  'Planet im Weltraum',
+  'Wald am Meer',
+  'Neon Skyline in der Stadt',
+  'KI Computer Chip und Netzwerk',
+  'Physik Labor Atom und Molekül',
+  'Finanzmarkt Aktien und Börse',
+  'Dunkler Thriller und Geheimnis',
+  'Eine fremde Reise',
+];
+for (const sceneContext of renderContexts) {
+  drawProceduralScene({
+    ctx: mockContext,
+    width: 720,
+    height: 1280,
+    progress: 0.4,
+    title: 'Eine sichere Testszene',
+    location: 'Berlin',
+    timeOfDay: 'Nacht',
+    sceneContext,
+    sceneIndex: 2,
+  });
+  assert.equal(mockContext.globalAlpha, 0.5, 'motion renderer must preserve compositor crossfade alpha');
+  assert.equal(alphaStack.length, 0, 'motion renderer must balance canvas save/restore');
+}
+
 assert.ok(observedAlphas.length > 0, 'motion renderer should emit visual layers');
 assert.ok(observedAlphas.every((alpha) => alpha <= 0.5), 'all procedural layers must respect the incoming crossfade alpha');
-assert.equal(alphaStack.length, 0, 'motion renderer must balance canvas save/restore');
 
 console.log('ZERO procedural motion helpers: OK');
