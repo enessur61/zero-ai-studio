@@ -380,6 +380,19 @@ export async function renderTimelineVideo(
     }
   }
 
+  // iPhone exports must be MP4 for reliable playback and social upload.
+  // Never silently hand an iPhone user a WebM file under an MP4 workflow.
+  const isAppleMobileBrowser =
+    /iPhone|iPad|iPod/i.test(navigator.userAgent) ||
+    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  if (isAppleMobileBrowser && !mimeType.toLowerCase().includes('mp4')) {
+    finalStream.getTracks().forEach((track) => track.stop());
+    if (audioCtx) await audioCtx.close().catch(() => {});
+    throw new Error(
+      'Dieser Safari-Browser kann aktuell keinen MP4-Export über MediaRecorder bereitstellen. Bitte iOS aktualisieren und ZERO erneut in Safari öffnen. Es wird kein WebM-Ersatz als MP4 ausgegeben.'
+    );
+  }
+
   const chunks: BlobPart[] = [];
   recorder.ondataavailable = (ev) => {
     if (ev.data && ev.data.size > 0) chunks.push(ev.data);
