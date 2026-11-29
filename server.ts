@@ -6,7 +6,7 @@ import { createRestoreHandlers } from './server/restoreHandlers.ts';
 import { createConcurrencyGate, createPostgresConcurrencyGate } from './server/concurrencyGate.ts';
 import { BackupCleanupError } from './server/versionedZipBackup.ts';
 import { isSafeProjectAssetUrl, sanitizeProjectAssets, sanitizeProjectScenes, sanitizeProjectSnapshots } from './server/safeProjectAssetUrl.ts';
-import { clampScenesToMaxDuration } from './server/filmLimits.ts';
+import { clampScenesToMaxDuration, MAX_VIDEO_DURATION_SEC } from './server/filmLimits.ts';
 import { buildContinuityDirectorContext, recordFilmProductionContinuity, recordFilmSceneRevision, detectSemanticContinuityConflicts, resolveFilmCameraMovement } from './server/filmDirection.ts';
 import { validateContinuityState } from './server/continuity.ts';
 import { createDramaturgyAnalysisVersion } from './server/dramaturgyVersions.ts';
@@ -3221,7 +3221,7 @@ app.post('/api/projects/:id/assets', asyncRoute(async (req, res) => {
     modelId: String(req.body?.modelId || 'zero-studio').trim().slice(0, 100),
     sourceText: typeof sourceText === 'string' ? sourceText : undefined,
     voiceLabel: typeof voiceLabel === 'string' ? voiceLabel : undefined,
-    durationSec: durationSec === undefined ? undefined : Math.min(1200, durationSec),
+    durationSec: durationSec === undefined ? undefined : Math.min(type === 'video' ? MAX_VIDEO_DURATION_SEC : 60, durationSec),
     createdAt: new Date().toISOString(),
   };
   // Bound both current assets and their embedded snapshot copies. This keeps

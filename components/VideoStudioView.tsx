@@ -759,7 +759,7 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
         <div className="h-2.5 w-full rounded-full bg-[#090B10] overflow-hidden border border-white/[0.06]">
           <div
             className={`h-full transition-all ${
-              exceedsLimit ? 'bg-rose-500' : totalDuration >= 55 ? 'bg-emerald-500' : 'bg-[#2563EB]'
+              exceedsLimit ? 'bg-rose-500' : totalDuration >= 80 ? 'bg-emerald-500' : 'bg-[#2563EB]'
             }`}
             style={{ width: `${Math.min(100, (totalDuration / MAX_VIDEO_DURATION_SEC) * 100)}%` }}
           />

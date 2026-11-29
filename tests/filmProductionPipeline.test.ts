@@ -176,7 +176,7 @@ function makeVideo(durationSec: number) {
 }
 
 {
-  const overLimit = makeProject([makeScene(1, 31), makeScene(2, 30)]);
+  const overLimit = makeProject([makeScene(1, 601), makeScene(2, 600)]);
   let providerCalls = 0;
   await assert.rejects(
     () => runAutonomousFilmProduction({
@@ -186,9 +186,9 @@ function makeVideo(durationSec: number) {
         return { audioDataUrl: 'data:audio/wav;base64,AAAA' };
       },
       saveProject: async (_id, scenes) => ({ ...overLimit, scenes }),
-      renderVideo: async () => makeVideo(61),
+      renderVideo: async () => makeVideo(1201),
     }),
-    /60-Sekunden-Limit/,
+    /1200-Sekunden-Limit/,
   );
   assert.equal(providerCalls, 0, 'over-limit productions must stop before provider calls');
 }
@@ -224,15 +224,15 @@ function makeVideo(durationSec: number) {
 }
 
 {
-  const project = makeProject([makeScene(1, 60)]);
+  const project = makeProject([makeScene(1, 1200)]);
   await assert.rejects(
     () => runAutonomousFilmProduction({
       createDraft: async () => ({ project }),
       generateVoiceover: async () => ({ audioDataUrl: 'data:audio/wav;base64,AAAA' }),
       saveProject: async (_id, scenes) => ({ ...project, scenes }),
-      renderVideo: async () => makeVideo(61),
+      renderVideo: async () => makeVideo(1201),
     }),
-    /60-Sekunden-Limit/,
+    /1200-Sekunden-Limit/,
   );
 }
 
@@ -280,4 +280,15 @@ function makeVideo(durationSec: number) {
   }
 }
 
-console.log('Film production pipeline tests passed: autonomous order, durable clip storage, upload-failure fallback, cleanup and hard 60s cap.');
+{
+  const project = makeProject([makeScene(1, 1200)]);
+  const result = await runAutonomousFilmProduction({
+    createDraft: async () => ({ project }),
+    generateVoiceover: async () => ({ audioDataUrl: 'data:audio/wav;base64,AAAA' }),
+    saveProject: async (_id, scenes) => ({ ...project, scenes }),
+    renderVideo: async () => makeVideo(1200),
+  });
+  assert.equal(result.video.durationSec, 1200, 'the exact 20-minute maximum is accepted');
+}
+
+console.log('Film production pipeline tests passed: autonomous order, durable clip storage, upload-failure fallback, cleanup and hard 1200s cap.');
