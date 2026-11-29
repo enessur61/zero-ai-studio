@@ -169,7 +169,7 @@ export const DEVELOPMENT_ROADMAP: DevelopmentPhase[] = [
     phase: 3,
     title: 'ZERO MODEL HUB & Adapter-Integration',
     status: 'aktiv',
-    deliverables: ['26 katalogisierte Modelle mit Lizenz-, RAM- & iOS-Metadaten', 'Live-Testrunner; Modellfreigabe nur nach erfolgreichem Laufzeittest', 'Nicht verfügbare Provider bleiben deaktiviert'], 
+    deliverables: ['49 katalogisierte Modelle mit Lizenz-, RAM- & iOS-Metadaten', '12 explizit geprüfte Free-Cloud-Modelle; Aktivierung nur nach frischem Live-Test und allen Kosten-Gates', 'Nicht verfügbare Provider und ungetestete lokale Laufzeiten bleiben deaktiviert'], 
   },
   {
     phase: 4,
