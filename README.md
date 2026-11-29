@@ -238,3 +238,10 @@ Für lokale Entwicklung (`NODE_ENV` nicht `production`) bleibt die Anmeldung dea
 
 
 `npm start` erzwingt `NODE_ENV=production` und damit den Login-Schutz. Für die tägliche Nutzung muss der Hoster `GEMINI_API_KEY`, `ZERO_GEMINI_FREE_TIER_ONLY`, `ZERO_ADMIN_PASSWORD` und `ZERO_SESSION_SECRET` bereitstellen. Für lokale Entwicklung ausschließlich `npm run dev` verwenden; dieser Befehl startet den ausdrücklich als Development markierten Server.
+
+
+## OpenCode v2 in ZERO BRAIN
+
+ZERO BRAIN enthält einen abgesicherten OpenCode-Server-Adapter. Der Adapter akzeptiert ausschließlich `opencode/mimo-v2.6-flash-free`, prüft vor jeder Anfrage die OpenCode-Modellmetadaten auf exakt 0 USD und verwirft Antworten, deren gemeldete Kosten nicht exakt 0 USD sind. Bei fehlender Verbindung, Authentifizierung oder Free-Preis-Metadaten wird kein anderer und kein kostenpflichtiger Fallback gestartet.
+
+Für die Aktivierung muss ein eigener OpenCode-v2-Server mit HTTPS und HTTP-Basic-Auth bereitstehen. In der ZERO-Serverumgebung müssen `ZERO_OPENCODE_ENABLED=true`, `ZERO_OPENCODE_SERVER_URL` und `ZERO_OPENCODE_SERVER_PASSWORD` gesetzt werden. Der OpenCode-Server muss mit dem Free-Modell verbunden sein. Die OpenCode-Free-Angebote können zeitlich begrenzt sein und Quoten besitzen; ZERO behandelt sie daher nicht als dauerhaft garantiert.

@@ -73,6 +73,7 @@ import {
   toggleZipBackupProtection,
 } from './server/store.ts';
 import { chooseZeroChatModel, chooseZeroMediaModel } from './server/zeroRouter.ts';
+import { generateOpenCodeText, getOpenCodeStatus, OpenCodeBridgeError, OPENCODE_BRAIN_MODEL_ID } from './server/opencodeBridge.ts';
 import { createContinuityRouter } from './src/routes/continuity.ts';
 import { isValidWanJobId, loadWanJobList, normalizeWanJobStatus } from './server/wanJobList.ts';
 import { streamWanVideoResponse } from './server/wanVideoStream.ts';
@@ -1133,6 +1134,80 @@ app.post('/api/models/:id/test', asyncRoute(async (req, res) => {
 }));
 
 // === ZERO CORE & ZERO BRAIN ===
+app.get('/api/opencode/status', asyncRoute(async (_req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  res.json(await getOpenCodeStatus());
+}));
+
+app.post('/api/brain/opencode', asyncRoute(async (req, res) => {
+  const database = await loadDb();
+  const message = String(req.body?.message ?? '').trim();
+  const projectId = req.body?.projectId ? String(req.body.projectId) : undefined;
+  const useWebSearch = Boolean(req.body?.useWebSearch);
+  if (!message) return res.status(400).json({ error: 'Nachricht darf nicht leer sein.' });
+  if (useWebSearch) return res.status(503).json({ error: 'Websuche ist für den OpenCode-Free-Pfad noch nicht verbunden. Bitte Websuche deaktivieren; es wird kein anderes Modell als Fallback gestartet.' });
+  const principal = getZeroPrincipal(res.locals);
+  if (!principal) return res.status(401).json({ error: 'Anmeldung erforderlich.' });
+  const activeProject = projectId ? resolveOwnedProject(database.projects, principal, projectId) : undefined;
+  if (projectId && !activeProject) return res.status(404).json({ error: 'Projekt nicht gefunden.' });
+  try {
+    const recentHistory = database.chatHistory.slice(-8)
+      .filter((item) => item.role === 'user' || item.role === 'assistant')
+      .map((item) => `${item.role === 'user' ? 'Nutzer' : 'ZERO BRAIN'}: ${item.content}`)
+      .join('\\n\\n');
+    const memories = database.memories.slice(0, 4)
+      .map((item) => `- ${item.title}: ${item.content}`)
+      .join('\\n');
+    const systemInstruction = [
+      'Du bist ZERO BRAIN, der zentrale KI-Assistent von ZERO AI STUDIO.',
+      'Antworte auf Deutsch, präzise und technisch ehrlich. Laufende Kosten müssen 0 Euro bleiben.',
+      'ZERO produziert Videos mit frei wählbarer Laufzeit bis maximal 1.200 Sekunden (20 Minuten).',
+      `Aktives Projekt: ${activeProject ? `${activeProject.title} (${activeProject.scenes.length} Szenen, ${activeProject.targetDurationSec}s)` : 'Keines'}.`,
+      `Langzeitgedächtnis:\\n${memories || 'Keine zusätzlichen Erinnerungen.'}`,
+    ].join('\\n');
+    const prompt = [systemInstruction, recentHistory, `Nutzer: ${message}`].filter(Boolean).join('\\n\\n');
+    const generated = await generateOpenCodeText(prompt);
+    const now = new Date().toISOString();
+    database.chatHistory.push(
+      { id: `msg-u-${Date.now()}`, role: 'user', content: message, timestamp: now },
+      {
+        id: `msg-a-${Date.now() + 1}`,
+        role: 'assistant',
+        content: generated.text,
+        modelUsed: 'MiMo-V2.6-Flash Free (OpenCode)',
+        routingSteps: ['ZERO BRAIN -> OpenCode -> MiMo-V2.6-Flash Free', 'Modellpreise und Antwortkosten mit 0 USD bestätigt'],
+        sources: [],
+        timestamp: new Date().toISOString(),
+      }
+    );
+    if (database.chatHistory.length > 60) database.chatHistory = database.chatHistory.slice(-60);
+    await saveDb(database);
+    const result = {
+      reply: generated.text,
+      modelUsed: 'MiMo-V2.6-Flash Free (OpenCode)',
+      routingSteps: ['ZERO BRAIN -> OpenCode -> MiMo-V2.6-Flash Free', 'Modellpreise und Antwortkosten mit 0 USD bestätigt'],
+      sources: [],
+      performance: { totalMs: 0, contextMode: projectId ? 'full' : 'fast' },
+      messages: database.chatHistory,
+    };
+    if (req.headers.accept?.includes('text/event-stream')) {
+      res.status(200);
+      res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-cache, no-transform');
+      res.setHeader('Connection', 'keep-alive');
+      res.write('data: ' + JSON.stringify({ type: 'start', modelUsed: result.modelUsed }) + '\\n\\n');
+      res.write('data: ' + JSON.stringify({ type: 'delta', text: generated.text }) + '\\n\\n');
+      res.write('data: ' + JSON.stringify({ type: 'done', ...result }) + '\\n\\n');
+      return res.end();
+    }
+    return res.json(result);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'OpenCode-Aufruf fehlgeschlagen.';
+    const statusCode = error instanceof OpenCodeBridgeError ? error.statusCode : 503;
+    return res.status(statusCode).json({ error: message });
+  }
+}));
+
 app.get('/api/brain/history', asyncRoute(async (_req, res) => {
   const db = await loadDb();
   res.json({ messages: db.chatHistory });

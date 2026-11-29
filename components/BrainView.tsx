@@ -58,6 +58,7 @@ export function BrainView({
     | 'gemini-3.6-flash'
     | 'gemini-3.5-flash-lite'
     | 'gpt-oss-20b-free'
+    | 'opencode-mimo-v2.6-flash-free'
     | 'webgpu-llama-3.2-1b'
     | NativeIOSTextModelId
   >('auto');
@@ -71,6 +72,35 @@ export function BrainView({
   const [webgpuModelLoading, setWebgpuModelLoading] = useState(false);
   const [webgpuProgress, setWebgpuProgress] = useState<WebGPULocalModelProgress | null>(null);
   const [webgpuAssistantDraft, setWebgpuAssistantDraft] = useState('');
+  const [openCodeStatus, setOpenCodeStatus] = useState<{
+    configured: boolean;
+    reachable: boolean;
+    modelReady: boolean;
+    modelId: string;
+    message: string;
+  } | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    void apiRequest<{
+      configured: boolean;
+      reachable: boolean;
+      modelReady: boolean;
+      modelId: string;
+      message: string;
+    }>('/api/opencode/status')
+      .then((status) => { if (active) setOpenCodeStatus(status); })
+      .catch(() => {
+        if (active) setOpenCodeStatus({
+          configured: false,
+          reachable: false,
+          modelReady: false,
+          modelId: 'mimo-v2.6-flash-free',
+          message: 'OpenCode-Status konnte nicht geladen werden.',
+        });
+      });
+    return () => { active = false; };
+  }, []);
 
   // Web Intelligence state
   const [researchQuery, setResearchQuery] = useState('');
@@ -239,7 +269,9 @@ export function BrainView({
       } else {
         setInput('');
         setWebgpuAssistantDraft('');
-        const response = await fetch('/api/brain/chat', {
+        const response = await fetch(
+          selectedModel === 'opencode-mimo-v2.6-flash-free' ? '/api/brain/opencode' : '/api/brain/chat',
+          {
           method: 'POST',
           credentials: 'same-origin',
           headers: {
@@ -252,7 +284,8 @@ export function BrainView({
             useWebSearch,
             projectId: selectedProjectId,
           }),
-        });
+          }
+        );
         if (!response.ok) {
           const payload = await response.json().catch(() => null);
           if (shouldUseZeroLocalFallback({
@@ -463,6 +496,7 @@ export function BrainView({
                       | 'gemini-3.6-flash'
                       | 'gemini-3.5-flash-lite'
                       | 'gpt-oss-20b-free'
+                      | 'opencode-mimo-v2.6-flash-free'
                       | 'webgpu-llama-3.2-1b'
                       | NativeIOSTextModelId
                   )
@@ -475,7 +509,10 @@ export function BrainView({
                 <option value="gemini-3.6-flash">Gemini 3.6 Flash (Free-Tier)</option>
                 <option value="gemini-3.5-flash-lite">Gemini 3.5 Flash-Lite (Free-Tier · Schnell)</option>
                 <option value="gpt-oss-20b-free" disabled>
-                  GPT-OSS 20B (Open Cloud · kein API-Key · 0 €)
+                  GPT-OSS 20B (Open Cloud · deaktiviert)
+                </option>
+                <option value="opencode-mimo-v2.6-flash-free">
+                  MiMo-V2.6-Flash Free (OpenCode · 0 €-Preisprüfung)
                 </option>
                 <option value="llama-3.2-1b-coreml">
                   Llama 3.2 1B (Apple CoreML · iPhone Lokal · 0 €)
@@ -499,6 +536,9 @@ export function BrainView({
                   Llama 3.2 1B (WebGPU · Safari 26+ · lokal · 0 €)
                 </option>
               </select>
+              <p className="sm:col-span-2 text-[10px] leading-4 text-slate-500">
+                OpenCode: {openCodeStatus?.message ?? 'Verbindungsstatus wird geprüft …'}
+              </p>
 
               <select
                 value={selectedProjectId}

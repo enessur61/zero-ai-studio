@@ -51,3 +51,10 @@ These are historical CI results for that earlier revision, not proof of producti
 - Issue #71 remains untouched.
 - No production migration, production restore, deployment, Render operation, provider call, paid service or GPU reservation was performed.
 - No physical iPhone test is claimed.
+
+
+## OpenCode v2 bridge
+
+The current branch contains an authenticated OpenCode server adapter for ZERO BRAIN. It allows only the OpenCode Console free model `mimo-v2.6-flash-free`, requires the server's model metadata to declare zero input/output/cache prices, and rejects any generation response whose reported cost is not exactly zero USD. No alternate provider is used on failure.
+
+Runtime activation is still environment-dependent: a reachable HTTPS OpenCode v2 server, HTTP Basic Auth password, and a connected OpenCode free-model account are required. The branch does not include credentials and this integration has not been exercised against a live OpenCode server.
