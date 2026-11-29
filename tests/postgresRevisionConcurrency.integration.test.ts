@@ -1624,8 +1624,8 @@ try {
     },
     settings: {
       targetDevice: 'iPhone 16 Pro Max',
-      maxVideoDurationSec: 60,
-      preferredVideoDurationSec: 58,
+      maxVideoDurationSec: 1200,
+      preferredVideoDurationSec: 80,
       language: 'de-DE',
       offlineFirstPreferLocal: false,
     },
