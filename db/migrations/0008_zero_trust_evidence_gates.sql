@@ -445,6 +445,14 @@ BEGIN
     RAISE EXCEPTION 'ZERO evaluation result bytes/digest mismatch' USING ERRCODE = '23514';
   END IF;
 
+  SELECT j.* INTO v_job
+  FROM zero_trust.verification_jobs AS j
+  WHERE j.job_id = p_job_id
+  FOR UPDATE;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'ZERO evaluation job not found' USING ERRCODE = 'P0002';
+  END IF;
+
   SELECT e.* INTO v_existing
   FROM zero_trust.evaluation_results AS e
   WHERE e.job_id = p_job_id
@@ -458,12 +466,7 @@ BEGIN
     RAISE EXCEPTION 'ZERO evaluation result is already finalized with different bytes'
       USING ERRCODE = '23505';
   END IF;
-
-  SELECT j.* INTO v_job
-  FROM zero_trust.verification_jobs AS j
-  WHERE j.job_id = p_job_id
-  FOR UPDATE;
-  IF NOT FOUND OR v_job.status <> 'RUNNING' THEN
+  IF v_job.status <> 'RUNNING' THEN
     RAISE EXCEPTION 'ZERO evaluation job must be RUNNING before finalization'
       USING ERRCODE = '55000';
   END IF;
