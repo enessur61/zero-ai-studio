@@ -73,7 +73,7 @@ const paidStatus = await getOpenCodeStatus(env, paidModelFetcher);
 assert.equal(paidStatus.modelReady, false);
 assert.deepEqual(paidStatus.availableModels, []);
 await assert.rejects(
-  () => generateOpenCodeText('Do not run.', env, paidModelFetcher),
+  () => generateOpenCodeText('Do not run.', undefined, env, paidModelFetcher),
   (error: unknown) => error instanceof OpenCodeBridgeError,
 );
 
