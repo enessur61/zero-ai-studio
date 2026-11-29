@@ -130,8 +130,8 @@ await assert.rejects(
   /ZERO schema migrations failed/,
 );
 assert.deepEqual(failedMigration5.rows.map((row) => row.version), [1, 2, 3, 4],
-  'a failed migration 4 must preserve previously committed migration versions');
-assert.ok(failedMigration5.statements.includes('ROLLBACK'), 'migration 4 failure rolls back');
+  'a failed migration 5 must preserve previously committed migration versions');
+assert.ok(failedMigration5.statements.includes('ROLLBACK'), 'migration 5 failure rolls back');
 assert.ok(
   failedMigration5.statements.some((sql) => sql.includes('CREATE SCHEMA IF NOT EXISTS zero_trust')),
   'migration 5 DDL completed before the simulated version-row failure',
