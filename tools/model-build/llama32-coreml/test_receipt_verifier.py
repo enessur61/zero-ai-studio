@@ -212,7 +212,7 @@ class ReceiptVerifierTests(unittest.TestCase):
             kwargs.get("caller", "zero-toolchain-audit"),
         )
 
-    def test_valid_real_ed25519_signatures_verify_without_supplier_approval(self):
+    def test_offline_ed25519_checks_pass_without_claiming_trust(self):
         result = self.verify()
         self.assertEqual(result.status, rv.OFFLINE_VALID_STATUS)
         self.assertFalse(result.cryptographically_verified)

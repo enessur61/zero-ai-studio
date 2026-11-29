@@ -1,9 +1,9 @@
-"""Fail-closed ZERO DSSE/VSA receipt verifier.
+"""Fail-closed ZERO DSSE/VSA receipt verifier prototype.
 
-Production trust is deliberately disabled until a ZERO root public key, signed
-root envelope path and durable replay database are provisioned by a protected
-release process. Test-only helpers accept synthetic keys and are not a trust
-boundary.
+No in-process trust configuration can establish independent production
+identity or rollback-resistant replay. The production entry point therefore
+always returns POLICY_HOLD. Private helpers are exclusively offline test
+machinery and their positive result is explicitly untrusted.
 """
 from __future__ import annotations
 
@@ -119,6 +119,8 @@ class SQLiteReplayStore:
             fd = os.open(self.path, flags, 0o600)
         except FileExistsError:
             self._check_file()
+        except OSError as exc:
+            raise ValueError("replay database could not be opened without following links") from exc
         else:
             try:
                 info = os.fstat(fd)
@@ -372,6 +374,7 @@ def _load_trust_context(
     root_envelope: bytes, bootstrap_public_key_b64: str, now: datetime,
     minimum_root_version: int,
 ) -> TrustContext:
+    """Parse synthetic/offline trust roots only; never a production anchor."""
     bootstrap = _decode_b64(bootstrap_public_key_b64, 32)
     root, payload = _verify_signed_document(
         root_envelope, TRUST_ROOT_PAYLOAD_TYPE, bootstrap, MAX_ROOT_BYTES
@@ -491,6 +494,7 @@ CHALLENGE_FIELDS = {
 
 
 def _verify_challenge(challenge_envelope: bytes, context: TrustContext, now: datetime) -> dict:
+    """Verify a signed offline challenge against an untrusted in-process context."""
     envelope = _json(challenge_envelope, MAX_CHALLENGE_BYTES)
     if type(envelope) is not dict or envelope.get("keyid") != context.challenge_key_id:
         raise ValueError("challenge signer mismatch")
