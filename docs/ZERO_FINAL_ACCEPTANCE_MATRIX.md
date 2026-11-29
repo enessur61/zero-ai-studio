@@ -2,7 +2,7 @@
 
 Stand: 2026-11-29  
 Branch: `feat/zero-phase-closeout`  
-Current closeout revision before this document: `713f3e1f14acda9ddd230e71013b2735ac5345bc`
+Current source revision after zero-cost and local-export hardening: `1f3ffe75c93f36ca1e90f9de90afdb0a40941273`
 
 This matrix separates repository implementation from external acceptance. A green CI run does not prove a live provider, a physical iPhone, a production restore, or a release is operationally accepted.
 
@@ -16,16 +16,16 @@ This matrix separates repository implementation from external acceptance. A gree
 | 4 | Audio Studio and speech pipeline | Implemented in repository | Device/runtime acceptance for each selected native engine remains separate; no unverified local model weights are implied. |
 | 5 | Persistent Memory | PostgreSQL persistence and backup/restore code present | Controlled restore rehearsal against an isolated, representative backup is outstanding. Do not run against production without explicit operational authorization and a rollback plan. |
 | 6 | Image Studio | Local editing and bounded 2x upscale implemented and regression-tested | Vision and generative image features remain gated on a supported provider's live verification. |
-| 7 | Video Studio | Local compositor, export and 60-second hard limit implemented | Physical-device playback/export acceptance remains an operational check. No generative video capability is claimed without a verified GPU worker. |
+| 7 | Video Studio | Local compositor, export and 1,200-second hard limit implemented; new cloud-GPU generation hard-disabled | Physical iPhone acceptance for a full 20-minute render, MP4 codec selection, memory stability and saved-file playback remains outstanding. |
 | 8 | Music Studio | Procedural audio and offline WAV export implemented | Product-level listening/acceptance on the target iPhone remains outstanding. |
 | 9 | Character Engine | Character profiles and studio handoff implemented | End-to-end visual/voice consistency depends on the separately verified media engines selected for production. |
 | 10 | Film Director | Multi-step film pipeline and scene handoff implemented | End-to-end production acceptance depends on image, voice and video engines that are actually available and verified. |
 | 11 | Automation and web intelligence | Bounded plan creation and confirmation gate implemented and tested; confirmation does not execute work | Real execution modules and a supervised end-to-end practice run remain outstanding. Search grounding remains provider-gated. |
 | 12 | Native iOS integration | Unsigned Simulator/device builds and 46 Swift 6 XCTest cases passed in CI; Core ML toolchain provenance audit passed | Install/run on the physical iPhone 16 Pro Max and validate actual on-device model inference with verified model artifacts. |
 
-## Verified on closeout revision
+## Historical CI evidence
 
-On `713f3e1f14acda9ddd230e71013b2735ac5345bc`, the three relevant workflow runs completed successfully:
+On the earlier revision `713f3e1f14acda9ddd230e71013b2735ac5345bc`, the three relevant workflow runs completed successfully:
 
 - Full ZERO CI: `46277360727`
 - PostgreSQL 16.16 Resource Guard integration: `46277360774`
@@ -33,7 +33,7 @@ On `713f3e1f14acda9ddd230e71013b2735ac5345bc`, the three relevant workflow runs 
 
 The PR records six required green checks, including browser E2E, lint, application tests, PostgreSQL revision/concurrency integration, production build/server smoke, ARM64/Piper container smoke and Compose/Caddy validation. The native iOS workflow built unsigned Simulator and iPhone-device targets and passed 46 Swift 6 XCTest cases.
 
-These are CI results, not proof of production deployment or physical-device acceptance.
+These are historical CI results for that earlier revision, not proof of production deployment or physical-device acceptance. The current source revision `1f3ffe75c93f36ca1e90f9de90afdb0a40941273` has not been built or tested in this session. No GitHub Actions workflow was started for the current changes; the commits carry the repository's `[skip ci]` marker. The current verification is source-level inspection only.
 
 ## Security and release gates
 

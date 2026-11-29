@@ -117,19 +117,16 @@ Der Cloudflare Free-Tarif stellt eine gemeinsame Zuteilung von 10.000 Neurons pr
 
 ---
 
-## Wan 2.1 GPU Worker (optional)
+## Cloud-GPU policy
 
-ZERO now includes an optional self-hosted Wan 2.1 T2V-1.3B worker in `gpu-worker/`. The worker accepts authenticated generation jobs and returns short MP4 shots; the ZERO backend proxies job creation, status, and video downloads without exposing the worker token to the browser.
+ZERO startet keine neuen Cloud-GPU-Videogenerierungen. Die serverseitige Freigabe ist im Produktcode hart gesperrt; auch gesetzte historische Wan-Umgebungsvariablen können keine neuen Aufträge autorisieren. Film Director und Video Studio senden deshalb keine neuen Wan-Aufträge.
 
-- One worker job produces one 5-second 480p shot; each autonomous episode can use at most three Wan shots, and the final ZERO timeline remains hard-capped at 60 seconds.
-- The worker defaults to 3 shots/day; an explicitly configured ceiling of 15 supports up to five episodes with three generated shots each. Inference is serialized, and the ceiling does not guarantee daily throughput.
-- Requires a separate NVIDIA CUDA GPU host. The iPhone and Render web service do not run this model.
-- Model weights download on first inference; no weights or GPU compute are bundled.
-- Configure `ZERO_VIDEO_ENGINE_URL` and the matching `ZERO_VIDEO_ENGINE_TOKEN` on the ZERO server. The worker itself also requires the same token.
-- See [gpu-worker/README.md](gpu-worker/README.md) for Docker deployment and API details.
-- No paid provider fallback is implemented. Open weights do not make GPU compute or hosting permanently free.
+- Die Filmproduktion verwendet den lokalen Canvas-/MediaRecorder-Storyboard-Export.
+- Fehlende oder nicht ladbare Szenenbilder und alte Videoclips fallen beim Export auf den lokalen Storyboard-Hintergrund zurück.
+- Bereits im ZERO-Projektarchiv gespeicherte Videoclips bleiben für Wiedergabe und Schnitt verfügbar.
+- Das optionale GPU-Worker-Paket bleibt nur aus Kompatibilitäts- und Auditgründen im Repository. Es ist kein aktiver Produktionsweg.
+- Es gibt keinen kostenpflichtigen oder GPU-basierten Fallback.
 
-The worker source, authenticated proxy routes, per-scene Wan controls, and final-timeline video-clip playback are prepared in this repository. No GPU worker is deployed and no generation run has been verified yet.
 
 ---
 
@@ -189,7 +186,7 @@ Die PWA muss unter HTTPS ausgeliefert werden. Der Hoster muss den Build-Ordner d
 | `POST` | `/api/audio/tts` | Sprachsynthese (`gemini-3.8-flash-lite-tts` / `gemini-3.8-flash-tts`, WAV) |
 | `POST` | `/api/audio/transcribe` | Audio-Transkription über Cloudflare Whisper Large-v3-Turbo Free oder aktiviertes Gemini-Modell; VTT-/Segmentdaten werden für SRT verwendet |
 | `POST` | `/api/music/compose` | KI-Musikparameter für den lokalen WebAudio DSP-Synthesizer |
-| `POST` | `/api/film/direct` | Vollautomatische Kurzfilm-Regie (hart begrenzt auf max. 60 Sekunden) |
+| `POST` | `/api/film/direct` | Filmregie mit frei wählbarer Laufzeit von 20 bis maximal 1.200 Sekunden |
 | `POST` | `/api/film/regenerate-scene` | Einzelne Szene inkl. neuem Bild regenerieren |
 | `GET/POST/PUT/DELETE` | `/api/projects` | Projektverwaltung mit Versions-Snapshots & Asset-Speicherung (`POST /api/projects/:id/assets`) |
 | `GET/POST` | `/api/characters` | Charakterprofile für visuelle & stimmliche Konsistenz |
