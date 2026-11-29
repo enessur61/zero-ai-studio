@@ -14,6 +14,10 @@ export interface CreateAutomationRunInput {
   createdAt: string;
 }
 
+const LOCAL_AUTOMATION_MODULES = new Set([
+  'project.create', 'memory.search', 'image.local', 'video.preview', 'model.status', 'workflow.plan',
+]);
+
 function safePlanText(value: unknown, maxLength: number): string {
   return typeof value === 'string' ? value.trim().replace(/\s+/g, ' ').slice(0, maxLength) : '';
 }
@@ -34,7 +38,10 @@ export function createAutomationRun(input: CreateAutomationRunInput): Automation
     }))
     .filter((step) => step.title.length > 0 && step.module.length > 0);
   if (steps.length === 0) throw new Error('Der Automatisierungsplan enthält keine gültigen Arbeitsschritte.');
-  if (input.includeExternalPublishGate) {
+  const requiresGate = input.includeExternalPublishGate || steps.some((step) =>
+    !LOCAL_AUTOMATION_MODULES.has(step.module.toLowerCase()),
+  );
+  if (requiresGate) {
     steps.push({
       id: 'step-gate',
       title: 'Externe Veröffentlichung / Export-Freigabe',
@@ -48,7 +55,7 @@ export function createAutomationRun(input: CreateAutomationRunInput): Automation
   return {
     id: input.id,
     goal,
-    status: input.includeExternalPublishGate ? 'pausiert_bestätigung' : 'geplant',
+    status: requiresGate ? 'pausiert_bestätigung' : 'geplant',
     createdAt: input.createdAt,
     steps,
   };
