@@ -73,7 +73,7 @@ import {
   toggleZipBackupProtection,
 } from './server/store.ts';
 import { chooseZeroChatModel, chooseZeroMediaModel } from './server/zeroRouter.ts';
-import { generateOpenCodeText, getOpenCodeStatus, OpenCodeBridgeError, OPENCODE_BRAIN_MODEL_ID } from './server/opencodeBridge.ts';
+import { generateOpenCodeText, getOpenCodeStatus, OpenCodeBridgeError } from './server/opencodeBridge.ts';
 import { createContinuityRouter } from './src/routes/continuity.ts';
 import { isValidWanJobId, loadWanJobList, normalizeWanJobStatus } from './server/wanJobList.ts';
 import { streamWanVideoResponse } from './server/wanVideoStream.ts';
