@@ -195,6 +195,7 @@ class GitHubBundleVerificationTests(unittest.TestCase):
     def test_timeout_kills_process_and_fails_closed(self):
         class TimeoutProcess(FakeCompleted):
             def wait(self, timeout=None):
+                self.wait_calls.append(timeout)
                 raise subprocess.TimeoutExpired("sigstore", timeout)
         class TimeoutRunner(FakeRunner):
             def __call__(self, args, **kwargs):
