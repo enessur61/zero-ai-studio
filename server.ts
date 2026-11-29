@@ -350,7 +350,7 @@ app.post('/api/continuity/series/:seriesId/analyze-dramaturgy', asyncRoute(async
     const result = await generateCloudflareText({
       systemPrompt: input.systemPrompt,
       prompt: input.prompt,
-      maxTokens: Math.min(12000, sceneCount * 400),
+      maxTokens: 1800,
       enableThinking: true,
     });
     raw = result.text;
@@ -2680,6 +2680,16 @@ async function generateFreeFilmDirectorText(params: {
   prompt: string;
   maxTokens: number;
 }): Promise<{ text: string; modelId: string }> {
+  // OpenCode is the preferred text orchestrator. It is selected only after
+  // its exact MiMo model metadata confirms zero input/output/cache pricing.
+  const openCodeStatus = await getOpenCodeStatus();
+  if (openCodeStatus.modelReady) {
+    const result = await generateOpenCodeText(
+      `${params.systemPrompt}\n\n${params.prompt}`
+    );
+    return { text: result.text, modelId: `opencode/${result.modelId}` };
+  }
+
   // Cloudflare is excluded unless the operator has explicitly confirmed a
   // Workers Free account. Gemini is selected only through ZERO's free quota gate.
   const models = params.db.models.filter((model) =>

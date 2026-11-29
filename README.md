@@ -129,7 +129,7 @@ ZERO startet keine neuen Cloud-GPU-Videogenerierungen. Die serverseitige Freigab
 
 ## OpenCode-Integrationsstatus
 
-OpenCode ist aktuell noch nicht mit ZERO BRAIN verbunden. ZERO BRAIN verwendet weiterhin die vorhandenen, kostenkontrollierten Gemini-/Cloudflare-Routen sowie lokale iOS-/WebGPU-Modelle. Eine spätere OpenCode-Anbindung benötigt einen abgesicherten OpenCode-Server und eine feste Allowlist ausschließlich kostenloser Modelle. Kostenpflichtige Modelle und automatische kostenpflichtige Fallbacks bleiben ausgeschlossen.
+ZERO enthält eine optionale OpenCode-v2-Laufzeit im Docker-Image. Bei aktiviertem `ZERO_OPENCODE_ENABLED=true` startet der Server OpenCode lokal auf Loopback; der Container-Datenträger `zero-app-data` speichert die OpenCode-Datenbank. ZERO BRAIN und Film Director bevorzugen ausschließlich `opencode/mimo-v2.6-flash-free`, wenn OpenCode die Modell-Metadaten mit exakt 0 USD für Input, Output und Cache bestätigt. Andernfalls bleibt OpenCode gesperrt und die vorhandenen Free-Tier-Routen greifen nur bei ausdrücklicher Tarif-/Budgetfreigabe. Es gibt keinen kostenpflichtigen Fallback. Der lokale OpenCode-Server wurde in dieser Branch-Änderung noch nicht deployed oder live getestet.
 
 
 ---
