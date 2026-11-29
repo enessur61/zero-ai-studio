@@ -59,14 +59,14 @@ class GitHubBundleVerificationTests(unittest.TestCase):
 
     def setUp(self):
         self.runner = FakeRunner(0)
-        self.patch_runner = patch("verify_github_provenance.subprocess.Popen", self.runner)
+        self.patch_runner = patch("verify_github_provenance._Popen", self.runner)
         self.patch_runner.start()
         self.addCleanup(self.patch_runner.stop)
 
     def verify(self, bundle, expected, runner=None, **kwargs):
         if runner is None:
             return _verify_github_build_bundle(bundle, expected, **kwargs)
-        with patch("verify_github_provenance.subprocess.Popen", runner):
+        with patch("verify_github_provenance._Popen", runner):
             return _verify_github_build_bundle(bundle, expected, **kwargs)
 
     def expected(self, **changes):
@@ -154,7 +154,7 @@ class GitHubBundleVerificationTests(unittest.TestCase):
         self.assertEqual(kwargs["stdin"], subprocess.DEVNULL)
         self.assertEqual(kwargs["stdout"], subprocess.DEVNULL)
         self.assertEqual(kwargs["stderr"], subprocess.DEVNULL)
-        self.assertTrue(Path(kwargs["cwd"]).is_dir())
+        self.assertFalse(Path(kwargs["cwd"]).exists(), "temporary verifier workspace is removed after verification")
 
     def test_runtime_interpreter_and_subprocess_module_mutations_do_not_change_captured_boundary(self):
         replacement = FakeRunner(0)
