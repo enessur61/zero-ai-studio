@@ -121,8 +121,12 @@ async function requestOpenCode<T>(
   }
 }
 
+function isSafeOpenCodeModelId(value: unknown): value is string {
+  return typeof value === 'string' && /^[a-z0-9][a-z0-9._:-]{0,159}$/i.test(value);
+}
+
 function isStrictlyFreeModel(model: OpenCodeModelInfo | undefined): boolean {
-  if (!model || model.providerID !== OPENCODE_PROVIDER_ID || !OPENCODE_FREE_MODEL_IDS.includes(model.modelID as typeof OPENCODE_FREE_MODEL_IDS[number])) return false;
+  if (!model || model.providerID !== OPENCODE_PROVIDER_ID || !isSafeOpenCodeModelId(model.modelID)) return false;
   if (model.enabled !== true || model.status !== 'active' || !Array.isArray(model.cost) || model.cost.length === 0) return false;
   return model.cost.every((tier) =>
     tier.input === 0 &&
@@ -150,12 +154,14 @@ export async function getOpenCodeStatus(
   try {
     await requestOpenCode<{ version?: string }>('/api/info', {}, env, fetchImpl);
     const response = await requestOpenCode<{ data?: OpenCodeModelInfo[] }>('/api/model?types=chat', {}, env, fetchImpl);
-    const availableModels = OPENCODE_FREE_MODEL_IDS.filter((modelId) => {
-      const model = response.data?.find((item) =>
-        item.providerID === OPENCODE_PROVIDER_ID && item.modelID === modelId
-      );
-      return isStrictlyFreeModel(model);
-    });
+    // Discover the complete live OpenCode chat catalog instead of freezing ZERO
+    // to the model IDs known at release time. Every candidate must still pass
+    // the provider, enabled/active, and exact-zero input/output/cache price gate.
+    const freeCatalog = (response.data ?? []).filter(isStrictlyFreeModel);
+    const preferredOrder = new Map<string, number>(OPENCODE_FREE_MODEL_IDS.map((id, index) => [id, index]));
+    const availableModels = [...new Set(freeCatalog.map((model) => model.modelID!))]
+      .sort((a, b) => (preferredOrder.get(a) ?? Number.MAX_SAFE_INTEGER) - (preferredOrder.get(b) ?? Number.MAX_SAFE_INTEGER) || a.localeCompare(b))
+      .slice(0, 100);
     const modelReady = availableModels.length > 0;
     const selectedModelId = availableModels.includes(OPENCODE_FREE_MODEL_ID)
       ? OPENCODE_FREE_MODEL_ID
@@ -185,8 +191,8 @@ export async function getOpenCodeStatus(
 export function parseOpenCodeModelId(value: unknown): string {
   const raw = typeof value === 'string' && value.trim() ? value.trim() : OPENCODE_BRAIN_MODEL_ID;
   const modelId = raw.startsWith('opencode-') ? raw.slice('opencode-'.length) : raw;
-  if (!OPENCODE_FREE_MODEL_IDS.includes(modelId as typeof OPENCODE_FREE_MODEL_IDS[number])) {
-    throw new OpenCodeBridgeError('Dieses OpenCode-Modell steht nicht auf der ZERO-Free-Allowlist.', 400);
+  if (!isSafeOpenCodeModelId(modelId)) {
+    throw new OpenCodeBridgeError('Die OpenCode-Modell-ID enthält ungültige Zeichen.', 400);
   }
   return modelId;
 }
