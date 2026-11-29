@@ -699,7 +699,7 @@ export const INITIAL_MODEL_CATALOG: ModelDefinition[] = [
   // === VIDEOGENERIERUNG & SCHNITT ===
   {
     id: 'zero-timeline-video-60s',
-    name: 'ZERO Timeline & Motion Video Engine (<= 60s)',
+    name: 'ZERO Timeline & Motion Video Engine (bis 20 Minuten)',
     family: 'ZERO Video',
     category: 'Videogenerierung',
     executionMode: 'LOCAL ON-DEVICE',
@@ -709,7 +709,7 @@ export const INITIAL_MODEL_CATALOG: ModelDefinition[] = [
     sizeGB: 0.01,
     ramRequirementGB: 0.4,
     iosCompatible: true,
-    iosNotes: 'Rendert direkt auf dem iPhone 16 Pro Max via Hardware-beschleunigtem Canvas + MediaRecorder (WebM/MP4). Striktes 60s-Limit.',
+    iosNotes: 'Rendert direkt auf dem iPhone 16 Pro Max via Hardware-beschleunigtem Canvas + MediaRecorder (WebM/MP4). Szenenbasierter Export bis 20 Minuten.',
     provider: 'ZERO Media Pipeline',
     adapterId: 'local-video-compositor',
     hasRealAdapter: true,
@@ -717,12 +717,12 @@ export const INITIAL_MODEL_CATALOG: ModelDefinition[] = [
     requiresExternalGpu: false,
     costEur: 0,
     enabled: false,
-    capabilities: ['Image-to-Video', 'Ken Burns Kamera', 'Szenenübergänge', 'Untertitel-Burn-In', 'Audio-Sync', 'Max 60s Export'],
+    capabilities: ['Image-to-Video', 'Ken Burns Kamera', 'Szenenübergänge', 'Untertitel-Burn-In', 'Audio-Sync', 'Max. 20 Minuten Export'],
     lastTestedAt: null,
     lastTestLatencyMs: null,
     lastTestMessage: 'Quellcode vorhanden; Browser-/iPhone-Laufzeit muss direkt auf dem Zielgerät geprüft werden.',
     testPassed: false,
-    version: '1.0-60s-cap',
+    version: '2.0-20m-cap',
     limitations: 'Erzeugt animierte Kino-Szenen aus generierten/hochgeladenen Frames (keine neuronale Diffusion-Video-Synthese ohne GPU).',
   },
   {
