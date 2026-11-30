@@ -17,19 +17,22 @@ function mp4U32(n) { const a=new Uint8Array(4);new DataView(a.buffer).setUint32(
 function mp4Box(type,payload) { const a=new Uint8Array(8+payload.length);new DataView(a.buffer).setUint32(0,a.length);a.set([...type].map(c=>c.charCodeAt(0)),4);a.set(payload,8);return a; }
 function mp4Full(type,payload) { return mp4Box(type,concatBytes(new Uint8Array(4),payload)); }
 function mp4Track(kind,id,offset) {
- const tkhd=mp4Box('tkhd',concatBytes(new Uint8Array(12),mp4U32(id)));
+ const tkhd=mp4Full('tkhd',concatBytes(mp4U32(0),mp4U32(0),mp4U32(id),mp4U32(0),mp4U32(1000)));
  const hdlr=mp4Full('hdlr',concatBytes(new Uint8Array(4),new TextEncoder().encode(kind),new Uint8Array(4)));
  const stsd=mp4Full('stsd',concatBytes(mp4U32(1),mp4Box(kind==='soun'?'mp4a':'avc1',new Uint8Array())));
+ const mdhd=mp4Full('mdhd',concatBytes(mp4U32(0),mp4U32(0),mp4U32(1000),mp4U32(1000)));
  const stsz=mp4Full('stsz',concatBytes(mp4U32(0),mp4U32(1),mp4U32(4)));
+ const stts=mp4Full('stts',concatBytes(mp4U32(1),mp4U32(1),mp4U32(1000)));
  const stco=mp4Full('stco',concatBytes(mp4U32(1),mp4U32(offset)));
  const stsc=mp4Full('stsc',concatBytes(mp4U32(1),mp4U32(1),mp4U32(1),mp4U32(1)));
- return mp4Box('trak',concatBytes(tkhd,mp4Box('mdia',concatBytes(hdlr,mp4Box('minf',mp4Box('stbl',concatBytes(stsd,stsz,stco,stsc)))))));
+ return mp4Box('trak',concatBytes(tkhd,mp4Box('mdia',concatBytes(mdhd,hdlr,mp4Box('minf',mp4Box('stbl',concatBytes(stsd,stsz,stts,stco,stsc)))))));
 }
 function makeMp4Fixture(audio = true) {
  const ftyp=mp4Box('ftyp',new Uint8Array(16));
- const placeholder=mp4Box('moov',concatBytes(mp4Track('vide',1,0),...(audio?[mp4Track('soun',2,0)]:[])));
+ const movieHeader=mp4Full('mvhd',concatBytes(mp4U32(0),mp4U32(0),mp4U32(1000),mp4U32(1000)));
+ const placeholder=mp4Box('moov',concatBytes(movieHeader,mp4Track('vide',1,0),...(audio?[mp4Track('soun',2,0)]:[])));
  const start=ftyp.length+placeholder.length+8;
- const moov=mp4Box('moov',concatBytes(mp4Track('vide',1,start),...(audio?[mp4Track('soun',2,start+4)]:[])));
+ const moov=mp4Box('moov',concatBytes(movieHeader,mp4Track('vide',1,start),...(audio?[mp4Track('soun',2,start+4)]:[])));
  return concatBytes(ftyp,moov,mp4Box('mdat',new Uint8Array(8)));
 }
 const tracks = []; let recorderMode = 'success', audioCloseCount = 0, sourceStopCount = 0, keepAliveStopCount = 0, supportsMp4 = false, forceEmptyMime = false, recordedContainer = 'webm', recorderStopCount = 0, latestRecorder = null;
