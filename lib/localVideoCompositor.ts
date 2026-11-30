@@ -287,7 +287,8 @@ export async function renderTimelineVideo(
   const stopAudioKeepAlive = () => {
     if (audioKeepAliveStopped) return;
     audioKeepAliveStopped = true;
-    stopAudioKeepAlive();
+    try { audioKeepAlive?.stop(); } catch { /* already stopped or context closed */ }
+    try { audioKeepAlive?.disconnect(); } catch { /* context closed */ }
   };
 
   // Decode only the current scene and its predecessor. Loading every source
