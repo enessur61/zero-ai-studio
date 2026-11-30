@@ -773,6 +773,65 @@ try {
 
 function setRaceVisibilityForClearTest(value) { Object.defineProperty(window.document, 'visibilityState', { configurable: true, value }); }
 
+  // Real React shareOrDownloadVideo download: failed listener removals are
+  // retried by repeated lifecycle events after the lease has already revoked.
+  const listenerRetryRootNode = window.document.createElement('div');
+  window.document.body.appendChild(listenerRetryRootNode);
+  const listenerRetryRoot = createRoot(listenerRetryRootNode);
+  await act(async () => { listenerRetryRoot.render(renderView()); await tick(); });
+  await clickButton((label) => label.includes('Video rendern'));
+  assert.equal(renderCalls.length, 11);
+  await settleRender(10);
+  assert.equal(renderCalls[10].result.audioPlaybackVerified, false);
+  nativeShareMode = 'unavailable';
+  await clickButton((label) => label.includes('Auf dem iPhone teilen oder sichern'));
+  await clickButton((label) => label.includes('Auf dem iPhone teilen oder sichern'));
+  const listenerRetryDownloadUrl = anchorHandoffs.at(-1).href;
+  const listenerRetryPreviewUrl = renderCalls[10].result.videoUrl;
+  const listenerRetryTimer = harness.getActiveLongTimer(60_000);
+  assert.ok(listenerRetryTimer);
+  const addCountsBefore = {
+    visibility: harness.getListenerAddAttempts('document', 'visibilitychange'),
+    show: harness.getListenerAddAttempts('window', 'pageshow'),
+    hide: harness.getListenerAddAttempts('window', 'pagehide'),
+  };
+  harness.failNextRemoveEventListener('document', 'visibilitychange', 2);
+  harness.failNextRemoveEventListener('window', 'pageshow', 2);
+  harness.failNextRemoveEventListener('window', 'pagehide', 2);
+  const timerSchedulesBeforeCleanup = harness.getLongTimerScheduleAttempts();
+  harness.fireLongTimer(60_000);
+  assert.equal(revoked.filter((url) => url === listenerRetryDownloadUrl).length, 1);
+  assert.equal(harness.getActiveListenerCount('document', 'visibilitychange'), 1);
+  assert.equal(harness.getActiveListenerCount('window', 'pageshow'), 1);
+  assert.equal(harness.getActiveListenerCount('window', 'pagehide'), 1);
+  assert.equal(harness.getListenerAddAttempts('document', 'visibilitychange') - addCountsBefore.visibility, 1);
+  assert.equal(harness.getListenerAddAttempts('window', 'pageshow') - addCountsBefore.show, 1);
+  assert.equal(harness.getListenerAddAttempts('window', 'pagehide') - addCountsBefore.hide, 1);
+  listenerRetryTimer.callback();
+  listenerRetryTimer.callback();
+  window.document.dispatchEvent(new window.Event('visibilitychange'));
+  window.document.dispatchEvent(new window.Event('visibilitychange'));
+  window.dispatchEvent(new window.Event('pagehide'));
+  window.dispatchEvent(new window.Event('pageshow'));
+  window.dispatchEvent(new window.Event('pagehide'));
+  window.dispatchEvent(new window.Event('pageshow'));
+  window.document.dispatchEvent(new window.Event('visibilitychange'));
+  assert.equal(harness.getActiveListenerCount('document', 'visibilitychange'), 0);
+  assert.equal(harness.getActiveListenerCount('window', 'pageshow'), 0);
+  assert.equal(harness.getActiveListenerCount('window', 'pagehide'), 0);
+  assert.equal(harness.getListenerAddAttempts('document', 'visibilitychange') - addCountsBefore.visibility, 1);
+  assert.equal(harness.getListenerAddAttempts('window', 'pageshow') - addCountsBefore.show, 1);
+  assert.equal(harness.getListenerAddAttempts('window', 'pagehide') - addCountsBefore.hide, 1);
+  assert.equal(harness.getLongTimerScheduleAttempts(), timerSchedulesBeforeCleanup);
+  listenerRetryTimer.callback();
+  window.document.dispatchEvent(new window.Event('visibilitychange'));
+  window.dispatchEvent(new window.Event('pageshow'));
+  assert.equal(revoked.filter((url) => url === listenerRetryDownloadUrl).length, 1);
+  assert.ok(revoked.includes(listenerRetryPreviewUrl));
+  assert.ok(!revoked.includes(soundtrackUrl));
+  await act(async () => { listenerRetryRoot.unmount(); });
+  assert.ok(!revoked.includes(soundtrackUrl));
+
   console.log('VideoStudioView + renderTimelineVideo React DOM integration: StrictMode, actual MediaRecorder, A→B→A abort, audio resume abort, recording unmount, late-result revocation, preview ownership, native File share, AbortError, share-unavailable, download-requested versus opened, preview ownership and borrowed audio ownership covered.');
 } finally {
   URL.revokeObjectURL = originalRevoke;

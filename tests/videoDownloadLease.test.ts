@@ -617,6 +617,48 @@ try {
     assert.equal(revoked.filter((url) => url === 'blob:clear-fails-before-revoke').length, 1);
   }
 
+  // Listener removal can fail repeatedly during final revoke. The URL and
+  // timer ownership are terminal immediately; later lifecycle events only
+  // retry removal and must never schedule another timer or revoke twice.
+  {
+    const fake = makeLifecycle();
+    scheduleDownloadUrlRevocation('blob:listener-removal-retries-after-revoke', 5_000, fake.lifecycle);
+    const stale = [...fake.timers.values()][0].callback;
+    fake.documentTarget.failRemove('visibilitychange', 2);
+    fake.windowTarget.failRemove('pageshow', 2);
+    fake.windowTarget.failRemove('pagehide', 2);
+    const schedulesBefore = fake.getScheduleAttempts();
+    fake.advance(5_000);
+    assert.equal(revoked.filter((url) => url === 'blob:listener-removal-retries-after-revoke').length, 1);
+    assert.equal(fake.documentTarget.listenerCount('visibilitychange'), 1);
+    assert.equal(fake.windowTarget.listenerCount('pageshow'), 1);
+    assert.equal(fake.windowTarget.listenerCount('pagehide'), 1);
+    assert.equal(fake.documentTarget.addAttemptCount('visibilitychange'), 1);
+    assert.equal(fake.windowTarget.addAttemptCount('pageshow'), 1);
+    assert.equal(fake.windowTarget.addAttemptCount('pagehide'), 1);
+    stale();
+    stale();
+    fake.documentTarget.visibilityState = 'hidden';
+    fake.documentTarget.dispatch('visibilitychange');
+    fake.documentTarget.dispatch('visibilitychange');
+    fake.windowTarget.dispatch('pagehide');
+    fake.windowTarget.dispatch('pageshow');
+    fake.windowTarget.dispatch('pagehide');
+    fake.windowTarget.dispatch('pageshow');
+    fake.documentTarget.dispatch('visibilitychange');
+    assert.equal(fake.documentTarget.listenerCount('visibilitychange'), 0);
+    assert.equal(fake.windowTarget.listenerCount('pageshow'), 0);
+    assert.equal(fake.windowTarget.listenerCount('pagehide'), 0);
+    assert.equal(fake.documentTarget.addAttemptCount('visibilitychange'), 1);
+    assert.equal(fake.windowTarget.addAttemptCount('pageshow'), 1);
+    assert.equal(fake.windowTarget.addAttemptCount('pagehide'), 1);
+    assert.equal(fake.getScheduleAttempts(), schedulesBefore);
+    stale();
+    fake.documentTarget.dispatch('visibilitychange');
+    fake.windowTarget.dispatch('pageshow');
+    assert.equal(revoked.filter((url) => url === 'blob:listener-removal-retries-after-revoke').length, 1);
+  }
+
   console.log('videoDownloadLease: visible-time lease, hidden/pagehide pause, pageshow resume, stale timer and exact-once cleanup fixtures passed');
 } finally {
   URL.revokeObjectURL = originalRevoke;
