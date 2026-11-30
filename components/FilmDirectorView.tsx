@@ -661,7 +661,7 @@ export function FilmDirectorView({
                 onClick={async () => {
                   try {
                     const blob = productionVideo.blob ?? await (await fetch(productionVideo.videoUrl)).blob();
-                    await shareOrDownloadVideo({ blob, mimeType: productionVideo.mimeType, fileName: activeProject?.title || 'zero-episode' });
+                    await shareOrDownloadVideo({ blob, mimeType: productionVideo.mimeType, fileName: activeProject?.title || 'zero-episode', containerVerified: true });
                   } catch (exportError) {
                     if (exportError instanceof DOMException && exportError.name === 'AbortError') return;
                     setError(exportError instanceof Error ? exportError.message : 'Video konnte nicht geteilt oder heruntergeladen werden.');
