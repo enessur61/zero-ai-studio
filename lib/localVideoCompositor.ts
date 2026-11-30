@@ -46,6 +46,21 @@ function loadVideo(src: string): Promise<HTMLVideoElement> {
 }
 
 
+async function detectRecordedContainer(blob: Blob): Promise<'video/mp4' | 'video/webm'> {
+  const header = new Uint8Array(await blob.slice(0, 16).arrayBuffer());
+  const isMp4 = header.length >= 8 && String.fromCharCode(...header.slice(4, 8)) === 'ftyp';
+  const isWebm = header.length >= 4 && header[0] === 0x1a && header[1] === 0x45 && header[2] === 0xdf && header[3] === 0xa3;
+  if (!isMp4 && !isWebm) {
+    throw new Error('ZERO hat einen unbekannten Video-Container erhalten. Die Datei wird nicht mit einer falschen MP4-/WebM-Endung ausgegeben.');
+  }
+  const detectedMime = isMp4 ? 'video/mp4' : 'video/webm';
+  const declaredMime = blob.type.split(';')[0].trim().toLowerCase();
+  if (declaredMime && declaredMime !== detectedMime) {
+    throw new Error(`Der MediaRecorder meldet ${declaredMime}, aber die tatsächlichen Videodaten sind ${detectedMime}. Der Export wurde aus Sicherheitsgründen abgebrochen.`);
+  }
+  return detectedMime;
+}
+
 async function decodeAudioFromUrl(ctx: AudioContext, url: string): Promise<AudioBuffer> {
   try {
     const res = await fetch(url);
@@ -348,7 +363,7 @@ export async function renderTimelineVideo(
 
   // iPhone exports must be MP4 for reliable playback and social upload.
   // Never silently hand an iPhone user a WebM file under an MP4 workflow.
-  if (isAppleMobileBrowser && !mimeType.toLowerCase().includes('mp4')) {
+  if (isAppleMobileBrowser && mimeType && !mimeType.toLowerCase().includes('mp4')) {
     finalStream.getTracks().forEach((track) => track.stop());
     if (audioCtx) await audioCtx.close().catch(() => {});
     throw new Error(
@@ -572,11 +587,20 @@ export async function renderTimelineVideo(
   if (blob.size === 0) {
     throw new Error('Der Videoexport hat keine Videodaten erzeugt. Bitte erneut versuchen.');
   }
+  // The byte-level container signature is authoritative. Some Safari/WebView
+  // builds expose an empty negotiated MIME type for the default recorder.
+  const actualMimeType = await detectRecordedContainer(blob);
+  if (isAppleMobileBrowser && actualMimeType !== 'video/mp4') {
+    throw new Error('Safari hat keinen echten MP4-Container erzeugt. ZERO gibt diese Datei nicht als iPhone-MP4 aus; bitte iOS aktualisieren und erneut versuchen.');
+  }
+  // Drop the large canvas backing store as soon as recording has completed.
+  canvas.width = 0;
+  canvas.height = 0;
   onProgress?.(100, 'Export abgeschlossen');
 
   return {
     videoUrl: URL.createObjectURL(blob),
-    mimeType: blob.type || 'video/webm',
+    mimeType: actualMimeType,
     blob,
     durationSec: rawTotal,
     sizeBytes: blob.size,
