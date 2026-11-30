@@ -214,6 +214,7 @@ export async function renderTimelineVideo(
     ? (longMobileExport ? 1280 : 1920)
     : (longMobileExport ? 720 : 1080);
   const fps = 24;
+  const MAX_RECORDED_BYTES = 220 * 1024 * 1024;
 
   // Decode only the current scene and its predecessor. Loading every source
   // image/video at once can exhaust Safari memory on long iPhone timelines.
@@ -327,9 +328,10 @@ export async function renderTimelineVideo(
     : rawTotal >= 600
       ? (isAppleMobileBrowser ? 1_600_000 : 2_500_000)
       : rawTotal >= 180 ? 4_000_000 : 6_000_000;
+  const targetAudioBitrate = rawTotal >= 900 ? 96_000 : 128_000;
   const recorderOptions: MediaRecorderOptions = {
     videoBitsPerSecond: targetVideoBitrate,
-    ...(hasAudioTrack ? { audioBitsPerSecond: 128_000 } : {}),
+    ...(hasAudioTrack ? { audioBitsPerSecond: targetAudioBitrate } : {}),
   };
   // Some embedded Safari/WebView implementations expose isTypeSupported
   // but throw for individual codec strings. Probe candidates independently so
@@ -385,14 +387,23 @@ export async function renderTimelineVideo(
   }
 
   const chunks: BlobPart[] = [];
+  let recordedBytes = 0;
   const releaseRecorderBuffers = () => {
     chunks.length = 0;
+    recordedBytes = 0;
     recorder.ondataavailable = null;
     recorder.onstop = null;
     recorder.onerror = null;
   };
   recorder.ondataavailable = (ev) => {
-    if (ev.data && ev.data.size > 0) chunks.push(ev.data);
+    if (!ev.data || ev.data.size <= 0) return;
+    if (recordedBytes + ev.data.size > MAX_RECORDED_BYTES) {
+      failStopped(new Error('Der Export überschreitet das sichere 220-MiB-Speicherlimit dieses Browser-Renderers. Bitte kürzere Abschnitte exportieren.'));
+      requestRecorderStop();
+      return;
+    }
+    recordedBytes += ev.data.size;
+    chunks.push(ev.data);
   };
 
   let stopTimeoutId: number | undefined;
