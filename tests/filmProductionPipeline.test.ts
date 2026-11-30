@@ -51,6 +51,7 @@ function makeVideo(durationSec: number) {
     durationSec,
     sizeBytes: 1024,
     hasAudioTrack: true,
+    audioTrackVerified: true,
   };
 }
 
