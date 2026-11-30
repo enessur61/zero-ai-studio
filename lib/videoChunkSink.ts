@@ -1,4 +1,3 @@
-import { MAX_VIDEO_EXPORT_BYTES } from './videoValidation.ts';
 interface OpfsWritable {
   write(data: Blob): Promise<void>;
   close(): Promise<void>;
@@ -16,7 +15,7 @@ interface OpfsStorage {
   getDirectory?: () => Promise<OpfsDirectory>;
 }
 
-const MAX_VIDEO_CHUNK_BYTES = MAX_VIDEO_EXPORT_BYTES;
+const MAX_VIDEO_CHUNK_BYTES = 220 * 1024 * 1024;
 
 async function abortWritable(writer: OpfsWritable | undefined): Promise<void> {
   if (typeof writer?.abort !== 'function') return;

@@ -1,3 +1,4 @@
+import { MAX_VIDEO_EXPORT_BYTES } from './videoValidation.ts';
 import { scheduleDownloadUrlRevocation } from './videoDownloadLease.ts';
 
 export interface ShareVideoOptions {
@@ -5,6 +6,7 @@ export interface ShareVideoOptions {
   mimeType: string;
   fileName: string;
   containerVerified?: boolean;
+  videoDecodeVerified?: boolean;
   skipNativeShare?: boolean;
 }
 export type VideoExportAction = 'shared' | 'download-requested' | 'opened' | 'share-unavailable';
@@ -53,8 +55,11 @@ export async function shareOrDownloadVideo({
   mimeType,
   fileName,
   containerVerified = false,
+  videoDecodeVerified = false,
   skipNativeShare = false,
 }: ShareVideoOptions): Promise<VideoExportAction> {
+  if (!videoDecodeVerified) throw new Error('Videoübergabe gesperrt: Safari-Decodierung wurde nicht erfolgreich bestätigt.');
+  if (!(blob instanceof Blob) || blob.size <= 0 || blob.size > MAX_VIDEO_EXPORT_BYTES) throw new Error('Videoübergabe gesperrt: ungültige Dateigröße oder 220-MiB-Limit überschritten.');
   const blobMime = blob.type.split(';')[0].trim().toLowerCase();
   const declaredMime = blobMime.startsWith('video/') ? blobMime : '';
   let detectedMime = '';
