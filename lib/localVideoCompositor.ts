@@ -31,6 +31,22 @@ function abortError(message = 'Videoexport wurde abgebrochen.'): DOMException {
   return new DOMException(message, 'AbortError');
 }
 
+function awaitWithAbort<T>(value: PromiseLike<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return Promise.resolve(value);
+  if (signal.aborted) return Promise.reject(abortError());
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => {
+      signal.removeEventListener('abort', onAbort);
+      reject(abortError());
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    Promise.resolve(value).then(
+      (result) => { signal.removeEventListener('abort', onAbort); resolve(result); },
+      (error) => { signal.removeEventListener('abort', onAbort); reject(error); },
+    );
+  });
+}
+
 function loadImage(src: string, signal?: AbortSignal): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
     const img = new Image();
@@ -121,7 +137,7 @@ async function decodeAudioFromUrl(ctx: AudioContext, url: string, signal?: Abort
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const arr = await res.arrayBuffer();
     if (!arr.byteLength) throw new Error('leere Audiodatei');
-    return await ctx.decodeAudioData(arr);
+    return await awaitWithAbort(ctx.decodeAudioData(arr), signal);
   } catch (error) {
     if (signal?.aborted || (error instanceof DOMException && error.name === 'AbortError')) throw abortError();
     throw new Error(
@@ -313,12 +329,13 @@ export async function renderTimelineVideo(
         (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       audioCtx = suppliedAudioContext ?? new AudioCtx();
       if (audioContextReady) {
-        try { await audioContextReady; }
-        catch {
+        try { await awaitWithAbort(audioContextReady, signal); }
+        catch (error) {
+          if (signal?.aborted || (error instanceof DOMException && error.name === 'AbortError')) throw abortError();
           throw new Error('ZERO konnte die Audiospur nicht starten, weil Safari die Audio-Aktivierung durch die Export-Schaltfläche verweigert hat. Bitte erneut direkt auf „Film erstellen“ tippen.');
         }
       }
-      if (audioCtx.state === 'suspended') await audioCtx.resume();
+      if (audioCtx.state === 'suspended') await awaitWithAbort(audioCtx.resume(), signal);
       if (audioCtx.state !== 'running') throw new Error('ZERO konnte die Audiospur nicht starten, weil Safari den AudioContext nicht freigegeben hat. Bitte den Export erneut direkt über die ZERO-Schaltfläche beginnen.');
       const dest = audioCtx.createMediaStreamDestination();
 
@@ -647,7 +664,8 @@ export async function renderTimelineVideo(
       const img = sceneVideo ?? sceneImage;
       if (sceneVideo) {
         sceneVideo.currentTime = 0;
-        await sceneVideo.play().catch(() => {
+        await awaitWithAbort(sceneVideo.play(), signal).catch((error) => {
+          if (signal?.aborted || (error instanceof DOMException && error.name === 'AbortError')) throw abortError();
           throw new Error(`Der KI-Videoclip für „${scene.title}“ konnte nicht abgespielt werden.`);
         });
       }
