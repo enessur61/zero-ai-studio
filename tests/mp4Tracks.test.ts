@@ -112,3 +112,34 @@ function fragmentedTfhdDefaultsFixture(){
 const tfhdDefaults = await inspectMp4Tracks(fragmentedTfhdDefaultsFixture());
 assert.equal(tfhdDefaults.videoSampleCount,1,'tfhd sample-description and default-size override is applied');
 assert.equal(tfhdDefaults.videoSampleBytes,6,'tfhd default sample size takes precedence over trex default size');
+
+function box64(type:string,payload:Uint8Array){
+ const a=new Uint8Array(16+payload.length);
+ const view=new DataView(a.buffer);
+ view.setUint32(0,1);a.set([...type].map(c=>c.charCodeAt(0)),4);view.setBigUint64(8,BigInt(a.length));a.set(payload,16);
+ return a;
+}
+function extendedFragmentFixture(){
+ const ftyp=box('ftyp',new Uint8Array(16));
+ const moov=box('moov',concat(fragmentTrack('vide',1),box('mvex',trex(1,1,4))));
+ const placeholder=box64('moof',box('traf',concat(tfhd(1,0x020000),trun(1,1,0))));
+ const dataOffset=placeholder.length+16;
+ const moof=box64('moof',box('traf',concat(tfhd(1,0x020000),trun(1,1,dataOffset))));
+ const mdat=box64('mdat',new Uint8Array(4));
+ return new Blob([ftyp,moov,moof,mdat]);
+}
+const extended = await inspectMp4Tracks(extendedFragmentFixture());
+assert.equal(extended.hasVideoSamples,true,'64-bit extended-size moof/mdat headers are supported');
+
+const zeroMdatBytes = new Uint8Array(await classicFixture().arrayBuffer());
+let topOffset = 0;
+while (topOffset < zeroMdatBytes.length) {
+ const view = new DataView(zeroMdatBytes.buffer,zeroMdatBytes.byteOffset,zeroMdatBytes.byteLength);
+ const size = view.getUint32(topOffset);
+ const type = String.fromCharCode(...zeroMdatBytes.slice(topOffset+4,topOffset+8));
+ if (type === 'mdat') { view.setUint32(topOffset,0); break; }
+ topOffset += size;
+}
+const zeroMdat = await inspectMp4Tracks(new Blob([zeroMdatBytes]));
+assert.equal(zeroMdat.hasAudioSamples,true,'a final size-zero mdat extending to EOF is accepted');
+console.log('mp4Tracks Safari boundaries: extended-size fragmented boxes and size-zero terminal mdat passed');
