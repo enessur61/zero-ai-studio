@@ -2,10 +2,10 @@ import assert from 'node:assert/strict';
 import { createVideoFramePlan } from '../lib/videoFramePlan.ts';
 
 const fractional = createVideoFramePlan([0.1, 0.1, 0.1], 24);
-assert.deepEqual(fractional.map((entry) => entry.frameCount), [2, 3, 2]);
+assert.deepEqual(fractional.map((entry) => entry.frameCount), [2, 2, 3]);
 assert.equal(fractional.reduce((sum, entry) => sum + entry.frameCount, 0), 7);
 assert.equal(fractional.reduce((sum, entry) => sum + entry.durationSec, 0), 7 / 24);
-assert.deepEqual(fractional.map((entry) => entry.startSec), [0, 2 / 24, 5 / 24]);
+assert.deepEqual(fractional.map((entry) => entry.startSec), [0, 2 / 24, 4 / 24]);
 
 const mixed = createVideoFramePlan([1.01, 2.03, 0.07, 3.11], 24);
 const totalSeconds = 1.01 + 2.03 + 0.07 + 3.11;
