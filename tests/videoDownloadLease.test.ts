@@ -659,6 +659,48 @@ try {
     assert.equal(revoked.filter((url) => url === 'blob:listener-removal-retries-after-revoke').length, 1);
   }
 
+
+  // Combined failure: pagehide clearTimeout throws, the stale physical callback
+  // remains queued, and final listener removal also throws. A later pageshow
+  // owns one fresh generation; stale callbacks cannot consume its time.
+  {
+    const fake = makeLifecycle();
+    scheduleDownloadUrlRevocation('blob:combined-cleanup-failures', 10_000, fake.lifecycle);
+    const [oldId, oldTimer] = [...fake.timers.entries()][0];
+    fake.advance(2_000, false);
+    fake.failNextClear(1);
+    fake.windowTarget.dispatch('pagehide');
+    assert.equal(fake.getClearAttempts(), 1);
+    assert.equal(fake.timers.has(oldId), true, 'clear failure leaves only a physically queued stale callback');
+    fake.advance(30_000, false);
+    fake.documentTarget.visibilityState = 'visible';
+    fake.windowTarget.dispatch('pageshow');
+    const current = [...fake.timers.entries()].find(([id]) => id !== oldId);
+    assert.ok(current, 'pageshow creates the current timer generation');
+    oldTimer.callback();
+    oldTimer.callback();
+    assert.equal(fake.timers.get(current[0]), current[1], 'stale callback cannot remove current timer ownership');
+    assert.equal(revoked.includes('blob:combined-cleanup-failures'), false);
+    fake.documentTarget.failRemove('visibilitychange', 2);
+    fake.windowTarget.failRemove('pageshow', 2);
+    fake.windowTarget.failRemove('pagehide', 2);
+    fake.advance(7_999);
+    assert.equal(revoked.includes('blob:combined-cleanup-failures'), false,
+      'remaining 8 seconds of visible time are not double-subtracted');
+    fake.advance(1);
+    assert.equal(revoked.filter((url) => url === 'blob:combined-cleanup-failures').length, 1);
+    oldTimer.callback();
+    current[1].callback();
+    fake.documentTarget.dispatch('visibilitychange');
+    fake.windowTarget.dispatch('pagehide');
+    fake.windowTarget.dispatch('pageshow');
+    assert.equal(fake.getScheduleAttempts(), 2, 'post-revoke retries never schedule another timer');
+    assert.equal(revoked.filter((url) => url === 'blob:combined-cleanup-failures').length, 1);
+    assert.equal(fake.documentTarget.listenerCount('visibilitychange'), 0);
+    assert.equal(fake.windowTarget.listenerCount('pageshow'), 0);
+    assert.equal(fake.windowTarget.listenerCount('pagehide'), 0);
+  }
+
   console.log('videoDownloadLease: visible-time lease, hidden/pagehide pause, pageshow resume, stale timer and exact-once cleanup fixtures passed');
 } finally {
   URL.revokeObjectURL = originalRevoke;

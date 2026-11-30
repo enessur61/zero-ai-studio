@@ -836,6 +836,47 @@ function setRaceVisibilityForClearTest(value) { Object.defineProperty(window.doc
   await act(async () => { listenerRetryRoot.unmount(); });
   assert.ok(!revoked.includes(soundtrackUrl));
 
+
+  // Combined real React download path: a failed pagehide clear leaves a
+  // stale timer callback queued; the new pageshow generation remains owner.
+  const combinedRootNode = window.document.createElement('div');
+  window.document.body.appendChild(combinedRootNode);
+  const combinedRoot = createRoot(combinedRootNode);
+  await act(async () => { combinedRoot.render(renderView()); await tick(); });
+  await clickButton((label) => label.includes('Video rendern'));
+  assert.equal(renderCalls.length, 12);
+  await settleRender(11);
+  nativeShareMode = 'unavailable';
+  await clickButton((label) => label.includes('Auf dem iPhone teilen oder sichern'));
+  await clickButton((label) => label.includes('Auf dem iPhone teilen oder sichern'));
+  const combinedDownloadUrl = anchorHandoffs.at(-1).href;
+  harness.failNextClearTimeout();
+  window.dispatchEvent(new window.Event('pagehide'));
+  assert.ok(harness.getClearTimeoutAttempts() > 0, 'pagehide attempts to clear the active download timer');
+  window.document.dispatchEvent(new window.Event('visibilitychange'));
+  window.dispatchEvent(new window.Event('pageshow'));
+  harness.failNextRemoveEventListener('document', 'visibilitychange', 2);
+  harness.failNextRemoveEventListener('window', 'pageshow', 2);
+  harness.failNextRemoveEventListener('window', 'pagehide', 2);
+  harness.fireLongTimer(60_000);
+  assert.equal(revoked.filter((url) => url === combinedDownloadUrl).length, 1);
+  const combinedSchedulesAfterRevoke = harness.getLongTimerScheduleAttempts();
+  window.document.dispatchEvent(new window.Event('visibilitychange'));
+  window.dispatchEvent(new window.Event('visibilitychange'));
+  window.dispatchEvent(new window.Event('pagehide'));
+  window.dispatchEvent(new window.Event('pageshow'));
+  window.dispatchEvent(new window.Event('pagehide'));
+  window.dispatchEvent(new window.Event('pageshow'));
+  assert.equal(harness.getLongTimerScheduleAttempts(), combinedSchedulesAfterRevoke,
+    'post-revoke lifecycle retries only remove listeners and never schedule');
+  assert.equal(revoked.filter((url) => url === combinedDownloadUrl).length, 1);
+  assert.ok(!revoked.includes(soundtrackUrl), 'combined cleanup never revokes borrowed audio');
+  await selectProject('project-b');
+  await selectProject('project-a');
+  assert.ok(revoked.includes(renderCalls[11].result.videoUrl), 'A→B→A independently releases the preview');
+  assert.ok(!revoked.includes(combinedDownloadUrl), 'component project changes do not own download handoff');
+  await act(async () => { combinedRoot.unmount(); });
+
   console.log('VideoStudioView + renderTimelineVideo React DOM integration: StrictMode, actual MediaRecorder, A→B→A abort, audio resume abort, recording unmount, late-result revocation, preview ownership, native File share, AbortError, share-unavailable, download-requested versus opened, preview ownership and borrowed audio ownership covered.');
 } finally {
   URL.revokeObjectURL = originalRevoke;
