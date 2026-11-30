@@ -10,6 +10,8 @@ export interface VideoRenderOptions {
   audioUrl?: string;
   includeSceneVoiceovers?: boolean;
   signal?: AbortSignal;
+  audioContext?: AudioContext;
+  audioContextReady?: Promise<void>;
   onProgress?: (pct: number, label: string) => void;
 }
 
@@ -180,7 +182,7 @@ function drawCoverFrame(
 export async function renderTimelineVideo(
   options: VideoRenderOptions
 ): Promise<VideoRenderResult> {
-  const { scenes, aspectRatio, burnSubtitles, audioUrl, includeSceneVoiceovers = true, signal, onProgress } =
+  const { scenes, aspectRatio, burnSubtitles, audioUrl, includeSceneVoiceovers = true, signal, audioContext: suppliedAudioContext, audioContextReady, onProgress } =
     options;
   const throwIfAborted = () => {
     if (signal?.aborted) throw new DOMException('Videoexport wurde abgebrochen.', 'AbortError');
@@ -245,7 +247,10 @@ export async function renderTimelineVideo(
       const AudioCtx =
         window.AudioContext ||
         (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-      audioCtx = new AudioCtx();
+      audioCtx = suppliedAudioContext ?? new AudioCtx();
+      if (audioContextReady) await audioContextReady;
+      if (audioCtx.state === 'suspended') await audioCtx.resume();
+      if (audioCtx.state !== 'running') throw new Error('ZERO konnte die Audiospur nicht im aktiven Browser-Kontext starten. Bitte den Export erneut direkt über die ZERO-Schaltfläche beginnen.');
       const dest = audioCtx.createMediaStreamDestination();
 
       if (audioUrl) {
@@ -642,11 +647,11 @@ export async function renderTimelineVideo(
   let audioTrackVerified = false;
   if (actualMimeType === 'video/mp4') {
     const tracks = await inspectMp4Tracks(blob);
-    if (!tracks.hasVideoTrack) {
+    if (!tracks.hasVideoTrack || !tracks.hasVideoSamples) {
       throw new Error('Das erzeugte MP4 enthält keinen nachweisbaren Videotrack. ZERO gibt die Datei nicht als fertigen Export aus.');
     }
-    if (hasAudioTrack && !tracks.hasAudioTrack) {
-      throw new Error('Die Audiospur wurde angefordert, aber Safari hat sie nicht in das fertige MP4 gemuxt. Bitte Export erneut versuchen oder Audiospur prüfen.');
+    if (hasAudioTrack && (!tracks.hasAudioTrack || !tracks.hasAudioSamples)) {
+      throw new Error('Die Audiospur wurde angefordert, aber Safari hat keine Audio-Samples in das fertige MP4 gemuxt. Bitte Export erneut versuchen oder Audiospur prüfen.');
     }
     actualAudioTrack = tracks.hasAudioTrack;
     audioTrackVerified = true;
