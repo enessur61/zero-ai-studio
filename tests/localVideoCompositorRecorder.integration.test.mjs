@@ -54,6 +54,7 @@ class FakeMediaRecorder {
     latestRecorder = this;
   }
   start() {
+    if (recorderMode === 'start-throws') throw new Error('fake-recorder-start-failure');
     this.state = 'recording';
     if (recorderMode === 'early-stop') window.setTimeout(() => this.stop(), 0);
     if (recorderMode === 'error') window.setTimeout(() => { this.state = 'inactive'; this.onerror?.({ error: new Error('fake-recorder-error') }); this.onstop?.(); }, 0);
@@ -133,6 +134,10 @@ try {
   run = await render('success', true, { audioContext: keepAliveContext, audioKeepAlive: silentKeepAlive });
   await run.promise;
   assert.equal(keepAliveStopCount, beforeKeepAliveStop + 1, 'gesture-authorized silent oscillator must stop after real audio sources are scheduled');
+  run = await render('start-throws', false);
+  await assert.rejects(run.promise, /fake-recorder-start-failure/);
+  assert.ok(tracks.every((track) => track.stopped), 'MediaRecorder.start failure stops all stream tracks');
+  assert.equal(createdCanvases.at(-1)?.width, 0, 'MediaRecorder.start failure releases canvas backing memory');
   run = await render('empty'); await assert.rejects(run.promise, /keine Videodaten/i);
   assert.ok(tracks.every((track) => track.stopped)); assert.equal(audioCloseCount, run.beforeClose + 1);
   run = await render('oversized'); await assert.rejects(run.promise, /220-MiB-Speicherlimit/);
