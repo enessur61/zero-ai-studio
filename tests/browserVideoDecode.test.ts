@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { verifyBrowserVideoDecode } from '../lib/browserVideoDecode.ts';
-type Mode = 'success'|'decoder-error'|'seek-timeout'|'missing-last-frame'|'audio-only-decode-failure'|'canplay-timeout'|'play-timeout'|'late-play'|'play-error'|'late-frame'|'duplicate-frame'|'late-seeked';
+type Mode = 'success'|'decoder-error'|'seek-timeout'|'missing-last-frame'|'audio-only-decode-failure'|'canplay-timeout'|'play-timeout'|'late-play'|'play-error'|'late-frame'|'duplicate-frame'|'late-seeked'|'late-post-success-events';
 class FakeLifecycleDocument extends EventTarget { visibilityState = 'visible'; }
 class FakeLifecycleWindow extends EventTarget {}
 class FakeVideo extends EventTarget {
@@ -23,6 +23,14 @@ class FakeVideo extends EventTarget {
       if(this.mode==='decoder-error'){this.error={code:3,message:'synthetic decoder failure'} as MediaError;this.dispatchEvent(new Event('error'));return;}
       this.readyState=1;this.dispatchEvent(new Event('loadedmetadata'));
       if(this.mode!=='canplay-timeout'){this.readyState=3;this.dispatchEvent(new Event('canplay'));}
+      if(this.mode==='late-post-success-events'){
+        setTimeout(()=>{
+          this.error={code:3,message:'late event after successful handoff'} as MediaError;
+          this.dispatchEvent(new Event('error'));
+          this.dispatchEvent(new Event('loadedmetadata'));
+          this.dispatchEvent(new Event('seeked'));
+        },60);
+      }
     });
   }
   async play(){
@@ -157,7 +165,31 @@ const blob=new Blob([new Uint8Array([0,0,0,8,102,116,121,112])],{type:'video/mp4
   const f=fixture();(f.video as unknown as {requestVideoFrameCallback?:unknown}).requestVideoFrameCallback=undefined;
   await assert.rejects(f.run(blob),/requestVideoFrameCallback nicht bereit/);assert.equal(f.revoked.length,1);
 }
+{
+  const f=fixture('late-post-success-events');
+  const result=await f.run(blob);
+  assert.equal(result.videoUrl,'blob:decode-1');
+  assert.equal(f.revoked.length,0,'successful decoder URL transfers to the preview owner');
+  await new Promise(resolve=>setTimeout(resolve,80));
+  assert.equal(f.video.src,'','decoder element stays detached after delayed media events');
+  assert.equal(f.revoked.length,0,'late error/metadata/seek events after detach cannot revoke the transferred preview URL');
+}
+
 console.log('browserVideoDecode: lifecycle aborts, pagehide/visibilitychange, late and duplicate events, MediaError, seek/frame/play timeouts, exactly-once URL revocation and audio evidence boundaries fixtures added');
+
+{
+  const oversized = new Blob(['small']);
+  Object.defineProperty(oversized, 'size', { configurable: true, value: 220 * 1024 * 1024 + 1 });
+  const f = fixture();
+  await assert.rejects(f.run(oversized), /220-MiB/);
+  assert.equal(f.revoked.length, 0, 'oversized Blob is rejected before allocating an ObjectURL');
+}
+{
+  const f = fixture();
+  await assert.rejects(f.run(blob, 1201), /ungültige erwartete Dauer/);
+  assert.equal(f.revoked.length, 0, 'duration above 20 minutes is rejected before allocating an ObjectURL');
+}
+ lifecycle aborts, pagehide/visibilitychange, late and duplicate events, MediaError, seek/frame/play timeouts, exactly-once URL revocation and audio evidence boundaries fixtures added');
 
 {
   const oversized = new Blob(['small']);
