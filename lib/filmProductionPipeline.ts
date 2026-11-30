@@ -242,6 +242,9 @@ export async function runAutonomousFilmProduction(
     }
 
     onProgress?.({ percent: 100, label: 'Episode erfolgreich exportiert.', stage: 'complete' });
+    // The final progress observer is external code and may synchronously
+    // cancel/unmount production. Keep URL ownership until after this gate.
+    throwIfAborted(signal);
     preserveRenderedVideo = true;
     return { project: savedProject, video, warnings, imagesReady, voiceoversReady };
   } finally {

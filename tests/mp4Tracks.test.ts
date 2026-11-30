@@ -398,7 +398,31 @@ await assert.rejects(inspectMp4Tracks(new Blob([unknownFragmentTrack])),/unbekan
   finishRead();
 }
 {
-  const tooLarge = classicFixture();
+    const fragmentedSlow = fragmentedFixture();
+  const fragmentedBytes = new Uint8Array(await fragmentedSlow.slice(0, 64).arrayBuffer());
+  const ftypSize = new DataView(fragmentedBytes.buffer, fragmentedBytes.byteOffset).getUint32(0);
+  const moovSize = new DataView(fragmentedBytes.buffer, fragmentedBytes.byteOffset + ftypSize).getUint32(0);
+  const moofOffset = ftypSize + moovSize;
+  const moofSize = new DataView(fragmentedBytes.buffer, fragmentedBytes.byteOffset + moofOffset).getUint32(0);
+  const nativeFragmentSlice = fragmentedSlow.slice.bind(fragmentedSlow);
+  let finishFragmentRead!: () => void;
+  Object.defineProperty(fragmentedSlow, 'slice', { configurable: true, value: (...args: Parameters<Blob['slice']>) => {
+    const part = nativeFragmentSlice(...args);
+    if (args[0] === moofOffset && args[1] === moofOffset + moofSize) {
+      return { arrayBuffer: () => new Promise<ArrayBuffer>((resolve) => {
+        finishFragmentRead = () => { void part.arrayBuffer().then(resolve); };
+      }) } as unknown as Blob;
+    }
+    return part;
+  }});
+  const fragmentController = new AbortController();
+  const fragmentPending = inspectMp4Tracks(fragmentedSlow, fragmentController.signal);
+  fragmentController.abort();
+  await assert.rejects(fragmentPending, (error: Error) => error.name === 'AbortError',
+    'abort while reading fragmented moof sample metadata rejects promptly');
+  finishFragmentRead();
+
+const tooLarge = classicFixture();
   Object.defineProperty(tooLarge, 'size', { configurable: true, value: 220 * 1024 * 1024 + 1 });
   await assert.rejects(inspectMp4Tracks(tooLarge), /220-MiB/);
 }

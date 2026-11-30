@@ -392,6 +392,42 @@ function makeVideo(durationSec: number) {
   }
 }
 
+{
+  const project = makeProject([makeScene(1, 20)]);
+  const controller = new AbortController();
+  const revoked: string[] = [];
+  const originalRevoke = URL.revokeObjectURL;
+  URL.revokeObjectURL = ((url: string) => { revoked.push(url); }) as typeof URL.revokeObjectURL;
+  try {
+    await assert.rejects(() => runAutonomousFilmProduction({
+      createDraft: async () => ({ project }),
+      generateVoiceover: async () => ({ audioDataUrl: 'data:audio/wav;base64,AAAA' }),
+      saveProject: async (_id, scenes) => ({ ...project, scenes }),
+      renderVideo: async () => ({ ...makeVideo(20), videoUrl: 'blob:abort-from-complete-progress' }),
+    }, (progress) => {
+      if (progress.stage === 'complete') controller.abort(new DOMException('abort from final progress observer', 'AbortError'));
+    }, controller.signal), /abort from final progress observer/);
+    assert.deepEqual(revoked, ['blob:abort-from-complete-progress'],
+      'abort synchronously triggered by the completion observer prevents URL transfer and revokes exactly once');
+  } finally { URL.revokeObjectURL = originalRevoke; }
+}
+{
+  const project = makeProject([makeScene(1, 20)]);
+  const revoked: string[] = [];
+  const originalRevoke = URL.revokeObjectURL;
+  URL.revokeObjectURL = ((url: string) => { revoked.push(url); }) as typeof URL.revokeObjectURL;
+  try {
+    const result = await runAutonomousFilmProduction({
+      createDraft: async () => ({ project }),
+      generateVoiceover: async () => ({ audioDataUrl: 'data:audio/wav;base64,AAAA' }),
+      saveProject: async (_id, scenes) => ({ ...project, scenes }),
+      renderVideo: async () => ({ ...makeVideo(20), videoUrl: 'blob:successful-preview-owner' }),
+    });
+    assert.equal(result.video.videoUrl, 'blob:successful-preview-owner');
+    assert.deepEqual(revoked, [], 'successful pipeline transfers preview URL ownership to the caller');
+  } finally { URL.revokeObjectURL = originalRevoke; }
+}
+
 console.log('Film production pipeline tests passed: autonomous order, durable clip storage, upload-failure fallback, cleanup and hard 1200s cap.');
 
 {

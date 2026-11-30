@@ -175,6 +175,55 @@ const blob=new Blob([new Uint8Array([0,0,0,8,102,116,121,112])],{type:'video/mp4
   assert.equal(f.revoked.length,0,'late error/metadata/seek events after detach cannot revoke the transferred preview URL');
 }
 
+{
+  const controller = new AbortController();
+  const revoked: string[] = [];
+  let videoElementCreations = 0;
+  await assert.rejects(verifyBrowserVideoDecode(blob,1200,controller.signal,{
+    timeoutMs:40,
+    createObjectUrl:()=>{controller.abort(new DOMException('abort inside URL allocator','AbortError'));return 'blob:abort-in-url-allocator';},
+    revokeObjectUrl:url=>revoked.push(url),
+    createVideoElement:()=>{videoElementCreations++;return new FakeVideo('success') as unknown as HTMLVideoElement;},
+  }),/abort inside URL allocator/);
+  assert.deepEqual(revoked,['blob:abort-in-url-allocator'],'URL allocated immediately before synchronous abort is revoked once');
+  assert.equal(videoElementCreations,0,'decoder element is not created after allocator-triggered abort');
+}
+{
+  const controller = new AbortController();
+  const revoked: string[] = [];
+  let returnedVideo: FakeVideo | undefined;
+  await assert.rejects(verifyBrowserVideoDecode(blob,1200,controller.signal,{
+    timeoutMs:40,createObjectUrl:()=> 'blob:abort-in-element-factory',
+    revokeObjectUrl:url=>revoked.push(url),
+    createVideoElement:()=>{returnedVideo=new FakeVideo('success');controller.abort(new DOMException('abort inside element factory','AbortError'));return returnedVideo as unknown as HTMLVideoElement;},
+  }),/abort inside element factory/);
+  assert.deepEqual(revoked,['blob:abort-in-element-factory'],'URL is revoked when element factory synchronously aborts');
+  assert.equal(returnedVideo?.src,'','no media source is attached after element-factory abort');
+}
+{
+  const controller = new AbortController();
+  const revoked: string[] = [];
+  let createdVideo: FakeVideo | undefined;
+  const audioTracks = { get length(){controller.abort(new DOMException('abort at ownership handoff','AbortError'));return 1;} };
+  await assert.rejects(verifyBrowserVideoDecode(blob,1200,controller.signal,{
+    timeoutMs:40,createObjectUrl:()=> 'blob:abort-before-transfer',
+    revokeObjectUrl:url=>revoked.push(url),
+    createVideoElement:()=>{createdVideo=new FakeVideo('success');createdVideo.audioTracks=audioTracks;return createdVideo as unknown as HTMLVideoElement;},
+  }),/abort at ownership handoff/);
+  assert.deepEqual(revoked,['blob:abort-before-transfer'],'abort in final diagnostics prevents preview URL ownership transfer');
+  assert.equal(createdVideo?.src,'','decoder media source is detached after late abort');
+}
+{
+  const revoked:string[]=[];
+  const video=new FakeVideo('decoder-error');
+  await assert.rejects(verifyBrowserVideoDecode(blob,1200,undefined,{
+    timeoutMs:40,createObjectUrl:()=> 'blob:metadata-gate-failure',
+    revokeObjectUrl:url=>revoked.push(url),createVideoElement:()=>video as unknown as HTMLVideoElement,
+  }),/konnte das MP4 nicht decodieren/);
+  assert.deepEqual(revoked,['blob:metadata-gate-failure'],'metadata error aborts its pending canplay sibling and revokes once');
+  assert.equal(video.src,'','failed readiness gate detaches media source');
+}
+
 console.log('browserVideoDecode: lifecycle aborts, pagehide/visibilitychange, late and duplicate events, MediaError, seek/frame/play timeouts, exactly-once URL revocation and audio evidence boundaries fixtures added');
 
 {

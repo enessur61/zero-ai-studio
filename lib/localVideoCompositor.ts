@@ -5,7 +5,7 @@ import { inspectMp4Tracks } from './mp4Tracks.ts';
 import { assertMp4TimelineMatches, inspectMp4Timeline } from './mp4Timeline.ts';
 import { createVideoChunkSink } from './videoChunkSink.ts';
 import { verifyBrowserVideoDecode } from './browserVideoDecode.ts';
-import { MAX_VIDEO_EXPORT_BYTES } from './videoValidation.ts';
+import { MAX_VIDEO_EXPORT_BYTES, readVideoBlobRange, throwIfVideoAborted } from './videoValidation.ts';
 import { createVideoFramePlan } from './videoFramePlan.ts';
 
 export interface VideoRenderOptions {
@@ -122,8 +122,10 @@ function waitForFrame(delayMs: number, signal?: AbortSignal): Promise<void> {
 }
 
 
-async function detectRecordedContainer(blob: Blob): Promise<'video/mp4' | 'video/webm'> {
-  const header = new Uint8Array(await blob.slice(0, 16).arrayBuffer());
+async function detectRecordedContainer(blob: Blob, signal?: AbortSignal): Promise<'video/mp4' | 'video/webm'> {
+  throwIfVideoAborted(signal);
+  const header = await readVideoBlobRange(blob, 0, Math.min(blob.size, 16), signal);
+  throwIfVideoAborted(signal);
   const isMp4 = header.length >= 8 && String.fromCharCode(...header.slice(4, 8)) === 'ftyp';
   const isWebm = header.length >= 4 && header[0] === 0x1a && header[1] === 0x45 && header[2] === 0xdf && header[3] === 0xa3;
   if (!isMp4 && !isWebm) {
@@ -873,7 +875,7 @@ export async function renderTimelineVideo(
     }
     // The byte-level container signature is authoritative. Some Safari/WebView
     // builds expose an empty negotiated MIME type for the default recorder.
-    const actualMimeType = await detectRecordedContainer(blob);
+    const actualMimeType = await detectRecordedContainer(blob, renderSignal);
     throwIfAborted();
     if (isAppleMobileBrowser && actualMimeType !== 'video/mp4') {
       throw new Error('Safari hat keinen echten MP4-Container erzeugt. ZERO gibt diese Datei nicht als iPhone-MP4 aus; bitte iOS aktualisieren und erneut versuchen.');

@@ -336,6 +336,32 @@ try {
   await Promise.resolve();
   installOpfsTestMode('off');
 
+  // Abort while detectRecordedContainer is waiting for its 16-byte header
+  // read. The pending Blob read may finish later, but it must not allocate a
+  // decoder/share ObjectURL or revive the completed render.
+  const originalBlobSlice = Blob.prototype.slice;
+  let resolvePendingContainerRead = null;
+  Blob.prototype.slice = function(start, end, contentType) {
+    const part = originalBlobSlice.call(this, start, end, contentType);
+    if (recorderMode === 'container-header-pending' && this.size === 6 && start === 0) {
+      return { arrayBuffer: () => new Promise((resolve) => {
+        resolvePendingContainerRead = () => { void part.arrayBuffer().then(resolve); };
+      }) };
+    }
+    return part;
+  };
+  const containerAbort = new AbortController();
+  const urlsBeforeContainerAbort = createdObjectUrls;
+  run = await render('container-header-pending', false, { signal: containerAbort.signal });
+  for (let i = 0; i < 30 && !resolvePendingContainerRead; i++) await Promise.resolve();
+  assert.equal(typeof resolvePendingContainerRead, 'function', 'container signature read is deferred');
+  containerAbort.abort();
+  await assert.rejects(run.promise, (error) => error.name === 'AbortError');
+  assert.equal(createdObjectUrls, urlsBeforeContainerAbort, 'aborted container signature read never creates a decoder URL');
+  resolvePendingContainerRead();
+  Blob.prototype.slice = originalBlobSlice;
+  recorderMode = 'success';
+
   // Abort during an unresolved image load must actively cancel the image
   // request and settle the export without waiting for a future load event.
   const originalImage = globalThis.Image;

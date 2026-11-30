@@ -160,14 +160,32 @@ export async function verifyBrowserVideoDecode(blob: Blob, expectedDurationSec: 
   try {
     if (signal.aborted) throw abortReason(signal);
     videoUrl = createObjectUrl(blob);
+    // URL allocation is an ownership boundary: an allocator may synchronously
+    // trigger cancellation. Do not construct or attach a decoder after it wins.
+    if (signal.aborted) throw abortReason(signal);
     video = createVideoElement() as VideoWithFrameCallback;
+    if (signal.aborted) throw abortReason(signal);
     video.preload = 'auto'; video.muted = true; video.defaultMuted = true;
     video.playsInline = true; video.autoplay = false; video.controls = false;
     video.setAttribute('muted', ''); video.setAttribute('playsinline', '');
-    const metadataReady = waitForMediaCondition(video, () => video!.readyState >= 1, 'loadedmetadata', timeoutMs, signal);
-    const canPlayReady = waitForMediaCondition(video, () => video!.readyState >= 3, 'canplay', timeoutMs, signal);
-    video.src = videoUrl; video.load();
-    await Promise.all([metadataReady, canPlayReady]);
+    // Metadata and canplay are independent gates. If either fails, abort its
+    // sibling immediately so no orphaned timer/listener survives URL teardown.
+    const mediaGate = new AbortController();
+    const abortMediaGate = () => mediaGate.abort(abortReason(signal));
+    signal.addEventListener('abort', abortMediaGate, { once: true });
+    try {
+      const metadataReady = waitForMediaCondition(video, () => video!.readyState >= 1, 'loadedmetadata', timeoutMs, mediaGate.signal);
+      const canPlayReady = waitForMediaCondition(video, () => video!.readyState >= 3, 'canplay', timeoutMs, mediaGate.signal);
+      video.src = videoUrl; video.load();
+      try { await Promise.all([metadataReady, canPlayReady]); }
+      catch (error) {
+        if (!mediaGate.signal.aborted) mediaGate.abort(error instanceof Error ? error : new Error('Safari-Metadatenprüfung fehlgeschlagen.'));
+        throw error;
+      }
+    } finally {
+      signal.removeEventListener('abort', abortMediaGate);
+      if (!mediaGate.signal.aborted) mediaGate.abort(new DOMException('Safari-Medienbereitschaft abgeschlossen.', 'AbortError'));
+    }
     if (signal.aborted) throw abortReason(signal);
     if (!Number.isFinite(video.duration) || video.duration <= 0) throw new Error('Safari meldet keine endliche MP4-Metadaten-Dauer.');
     if (!video.videoWidth || !video.videoHeight) throw new Error('Safari meldet ungültige oder fehlende MP4-Videodimensionen.');
@@ -201,6 +219,9 @@ export async function verifyBrowserVideoDecode(blob: Blob, expectedDurationSec: 
       const audioTracks = (video as HTMLVideoElement & { audioTracks?: { length: number } }).audioTracks;
       if (audioTracks && Number.isFinite(audioTracks.length)) audioTrackDetected = audioTracks.length > 0;
     } catch { /* Optional diagnostic API can be absent or throw. */ }
+    // A final abort can race the optional audio-track diagnostic after the
+    // third frame. Ownership transfers only after this last synchronous gate.
+    if (signal.aborted) throw abortReason(signal);
     succeeded = true;
     return { videoUrl, durationSec: duration, width: video.videoWidth, height: video.videoHeight, decodedFrames: decodedTimes.length, checkedTimesSec: decodedTimes, audioTrackDetected, audioPlaybackVerified: false };
   } finally {

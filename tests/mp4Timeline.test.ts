@@ -190,7 +190,31 @@ console.log('mp4Timeline: classic/fragmented PTS, B-frame reordering, signed/uns
   finishRead();
 }
 {
-  const tooLarge = classic();
+    const fragmentedSlow = fragmented();
+  const fragmentedBytes = new Uint8Array(await fragmentedSlow.slice(0, 64).arrayBuffer());
+  const ftypSize = new DataView(fragmentedBytes.buffer, fragmentedBytes.byteOffset).getUint32(0);
+  const moovSize = new DataView(fragmentedBytes.buffer, fragmentedBytes.byteOffset + ftypSize).getUint32(0);
+  const moofOffset = ftypSize + moovSize;
+  const moofSize = new DataView(fragmentedBytes.buffer, fragmentedBytes.byteOffset + moofOffset).getUint32(0);
+  const nativeFragmentSlice = fragmentedSlow.slice.bind(fragmentedSlow);
+  let finishFragmentRead!: () => void;
+  Object.defineProperty(fragmentedSlow, 'slice', { configurable: true, value: (...args: Parameters<Blob['slice']>) => {
+    const part = nativeFragmentSlice(...args);
+    if (args[0] === moofOffset && args[1] === moofOffset + moofSize) {
+      return { arrayBuffer: () => new Promise<ArrayBuffer>((resolve) => {
+        finishFragmentRead = () => { void part.arrayBuffer().then(resolve); };
+      }) } as unknown as Blob;
+    }
+    return part;
+  }});
+  const fragmentController = new AbortController();
+  const fragmentPending = inspectMp4Timeline(fragmentedSlow, fragmentController.signal);
+  fragmentController.abort();
+  await assert.rejects(fragmentPending, (error: Error) => error.name === 'AbortError',
+    'abort while reading fragmented moof metadata rejects without waiting for the deferred snapshot');
+  finishFragmentRead();
+
+const tooLarge = classic();
   Object.defineProperty(tooLarge, 'size', { configurable: true, value: 220 * 1024 * 1024 + 1 });
   await assert.rejects(inspectMp4Timeline(tooLarge), /220-MiB/);
 }

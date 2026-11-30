@@ -396,7 +396,7 @@ export async function inspectMp4Timeline(blob: Blob, signal?: AbortSignal): Prom
       waitingForMdat = true;
       metadataBytes += size;
       if (metadataBytes > MAX_META) throw Error('MP4-Zeitmetadaten überschreiten das 64-MiB-Limit.');
-      moofs.push(new Uint8Array(await blob.slice(offset, offset + size).arrayBuffer()));
+      moofs.push(await readVideoBlobRange(blob, offset, offset + size, signal));
     }
     if (metadataBytes > MAX_META) throw Error('MP4-Zeitmetadaten überschreiten das 64-MiB-Limit.');
     offset += size;
