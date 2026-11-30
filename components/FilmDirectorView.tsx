@@ -282,7 +282,7 @@ export function FilmDirectorView({
 
   async function handleCreateFilm(e: React.FormEvent) {
     e.preventDefault();
-    if (!idea.trim() || directing) return;
+    if (!idea.trim() || directing || productionAbortControllerRef.current) return;
     setDirecting(true);
     const abortController = new AbortController();
     productionAbortControllerRef.current = abortController;
@@ -427,8 +427,9 @@ export function FilmDirectorView({
       if (prewarmedAudioContext && prewarmedAudioContext.state !== 'closed') {
         await prewarmedAudioContext.close().catch(() => {});
       }
-      if (productionAbortControllerRef.current === abortController) productionAbortControllerRef.current = null;
-      if (productionMountedRef.current) setDirecting(false);
+      const ownsProductionSlot = productionAbortControllerRef.current === abortController;
+      if (ownsProductionSlot) productionAbortControllerRef.current = null;
+      if (ownsProductionSlot && productionMountedRef.current) setDirecting(false);
     }
   }
 

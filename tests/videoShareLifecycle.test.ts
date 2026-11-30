@@ -452,6 +452,7 @@ console.log('videoShareLifecycle: delayed share resolution, project switch, unmo
   lease.adopt('blob:delayed-preview');
   assert.equal(releaseVideoPreview(media, lease, 'blob:delayed-preview'), false, 'URL remains leased while WebKit reports the old currentSrc');
   assert.equal(releaseVideoPreview(media, lease, 'blob:delayed-preview'), false, 'duplicate cleanup does not attach a second event listener');
+  await Promise.resolve();
   assert.equal(listeners.size, 1);
   assert.deepEqual(revoked, []);
   currentSrc = '';
@@ -480,7 +481,7 @@ console.log('videoShareLifecycle: delayed share resolution, project switch, unmo
   const newMedia = { currentSrc: '', pause() {}, removeAttribute() {}, setAttribute() {}, getAttribute() { return ''; }, load() {}, addEventListener() {}, removeEventListener() {} };
   oldLease.adopt('blob:old-instance');
   newLease.adopt('blob:new-instance');
-  assert.equal(releaseVideoPreview(oldMedia, oldLease, 'blob:old-instance'), false);
+  assert.equal(releaseVideoPreview(oldMedia, oldLease, 'blob:old-instance'), true);
   assert.equal(releaseVideoPreview(newMedia, newLease, 'blob:new-instance'), true);
   await Promise.resolve();
   assert.deepEqual(revoked, ['blob:new-instance']);
@@ -540,4 +541,31 @@ console.log('videoShareLifecycle: delayed share resolution, project switch, unmo
   for (const listener of [...listeners]) listener();
   assert.deepEqual(revoked, ['blob:unmount-event']);
   assert.equal(listeners.size, 0, 'unmount detach listener is removed exactly once');
+}
+// Sequential renders reuse the React video element but never cross-release
+// the previous or next URL lease.
+{
+  const revoked: string[] = [];
+  const lease = new ObjectUrlLease((url) => revoked.push(url));
+  const attributes = new Map<string, string>();
+  let currentSrc = '';
+  const media = {
+    get currentSrc() { return currentSrc; },
+    pause() {},
+    getAttribute(name: string) { return attributes.get(name) ?? null; },
+    setAttribute(name: string, value: string) { attributes.set(name, value); currentSrc = value; },
+    removeAttribute(name: string) { attributes.delete(name); currentSrc = ''; },
+    load() {}, addEventListener() {}, removeEventListener() {},
+  };
+  retainVideoPreview(media, lease, 'blob:render-one');
+  releaseVideoPreview(media, lease, 'blob:render-one');
+  await Promise.resolve();
+  assert.deepEqual(revoked, ['blob:render-one']);
+  retainVideoPreview(media, lease, 'blob:render-two');
+  assert.equal(attributes.get('src'), 'blob:render-two');
+  assert.equal(lease.has('blob:render-two'), true);
+  assert.equal(lease.has('blob:render-one'), false);
+  releaseVideoPreview(media, lease, 'blob:render-two');
+  await Promise.resolve();
+  assert.deepEqual(revoked, ['blob:render-one', 'blob:render-two']);
 }
