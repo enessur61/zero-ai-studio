@@ -119,3 +119,12 @@ The 220 MiB limit is a byte ceiling, not a promise of sufficient device storage 
 ## Compositor integration coverage for OPFS failures
 
 The JSDOM/FakeMediaRecorder integration suite injects an OPFS QuotaExceededError during the first recorder write, a NotReadableError from the final getFile() snapshot, and a write Promise held open while the document becomes hidden. These scenarios assert a single recorder stop, writer abort and temporary-entry cleanup, stopped stream tracks, released canvas backing store, and no object URL/decoder/share handoff for incomplete bytes. They are simulated browser lifecycle tests, not a physical iPhone/Safari storage-pressure measurement.
+
+
+## Unified validation cancellation and 220-MiB release gate
+
+The MP4 track/sample parser and presentation-timeline parser now accept the render AbortSignal. Each asynchronous Blob range read is raced against cancellation and late range-read completion is ignored; the parsers read only box headers and bounded metadata slices, never the full video Blob. Both parsers reject an input Blob above 220 MiB before parsing. The track parser also caps aggregate fragmented-moof metadata at 64 MiB rather than applying only a per-fragment limit. The Safari decoder independently enforces the same 220-MiB ceiling and rejects expected durations above 1,200 seconds before creating an ObjectURL.
+
+The same exported 220-MiB constant is used by the chunk sink, compositor, MP4 parsers, decoder and share handoff. The compositor checks the final snapshot size against both the hard limit and the recorder's byte count. Film Production refuses to mark an export complete unless it has the original nonempty Blob, exact Blob/sizeBytes agreement, a Blob preview URL, an explicit successful browser decode flag, and the invariant audioPlaybackVerified=false. The share helper independently refuses handoff without the decoder flag or above the size ceiling. These checks are software gates, not proof of audible AAC playback or a physical iPhone acceptance test.
+
+Abort is prompt while a parser is awaiting a Blob metadata read. Synchronous parsing of an already-loaded metadata buffer remains a JavaScript task and cannot be preempted mid-instruction; the signal is checked between parser phases and after every asynchronous range read. A browser's underlying Blob read may finish later, but its result cannot be returned as a successful validation after cancellation.

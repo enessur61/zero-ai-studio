@@ -45,13 +45,18 @@ function makeProject(scenes: FilmScene[]): StudioProject {
 }
 
 function makeVideo(durationSec: number) {
+  const blob = new Blob(['verified test MP4']);
   return {
     videoUrl: 'blob:zero-test-video',
     mimeType: 'video/mp4',
+    blob,
     durationSec,
-    sizeBytes: 1024,
+    sizeBytes: blob.size,
     hasAudioTrack: true,
-    audioTrackVerified: true,
+    audioTrackMetadataVerified: true,
+    videoDecodeVerified: true,
+    audioPlaybackVerified: false as const,
+    browserAudioTrackDetected: true,
   };
 }
 
@@ -381,3 +386,22 @@ function makeVideo(durationSec: number) {
 }
 
 console.log('Film production pipeline tests passed: autonomous order, durable clip storage, upload-failure fallback, cleanup and hard 1200s cap.');
+
+{
+  const project = makeProject([makeScene(1, 20)]);
+  await assert.rejects(() => runAutonomousFilmProduction({
+    createDraft: async () => ({ project }),
+    generateVoiceover: async () => ({ audioDataUrl: 'data:audio/wav;base64,AAAA' }),
+    saveProject: async (_id, scenes) => ({ ...project, scenes }),
+    renderVideo: async () => ({ ...makeVideo(20), videoDecodeVerified: false }),
+  }), /nicht vollständig validiert/);
+}
+{
+  const project = makeProject([makeScene(1, 20)]);
+  await assert.rejects(() => runAutonomousFilmProduction({
+    createDraft: async () => ({ project }),
+    generateVoiceover: async () => ({ audioDataUrl: 'data:audio/wav;base64,AAAA' }),
+    saveProject: async (_id, scenes) => ({ ...project, scenes }),
+    renderVideo: async () => ({ ...makeVideo(20), blob: undefined }),
+  }), /nicht vollständig validiert/);
+}
