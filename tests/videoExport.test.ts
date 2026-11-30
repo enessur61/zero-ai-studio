@@ -75,6 +75,8 @@ try {
     'every temporary download URL must eventually be revoked');
   const mislabeledWebm = new Blob([new Uint8Array([0x1a, 0x45, 0xdf, 0xa3])], { type: 'video/mp4' });
   await assert.rejects(shareOrDownloadVideo({ blob: mislabeledWebm, mimeType: 'video/mp4', fileName: 'Bad' }), /Container/);
+  canShareThrows = false;
+  shareAllowed = true;
   // Large payloads are passed to File as Blob parts; the helper only reads
   // the small container header and preserves the complete payload size.
   const largeBytes = new Uint8Array(24 * 1024 * 1024);
