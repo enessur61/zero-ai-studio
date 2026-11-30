@@ -428,6 +428,48 @@ gate.setMounted(true);
   assert.deepEqual(observations, [true, false],
     'only the active StrictMode subscription receives lease events; cleaned-up listener is not retained');
 }
+
+{
+  // Two overlapping React preview elements may temporarily own the exact
+  // same Blob URL during a ref handoff. The old element's emptied event must
+  // release only its own lease, not revoke the new element's live source.
+  const revoked: string[] = [];
+  const oldLease = new ObjectUrlLease((url) => revoked.push(url));
+  const newLease = new ObjectUrlLease((url) => revoked.push('unexpected:' + url));
+  let oldCurrentSrc = 'blob:ref-handoff-shared';
+  let newCurrentSrc = 'blob:ref-handoff-shared';
+  const oldListeners = new Set<() => void>();
+  const oldMedia = {
+    get currentSrc() { return oldCurrentSrc; },
+    pause() {}, getAttribute() { return 'blob:ref-handoff-shared'; },
+    setAttribute() {}, removeAttribute() {}, load() {},
+    addEventListener(_type: string, callback: () => void) { oldListeners.add(callback); },
+    removeEventListener(_type: string, callback: () => void) { oldListeners.delete(callback); },
+  };
+  const newMedia = {
+    get currentSrc() { return newCurrentSrc; },
+    pause() {}, getAttribute() { return 'blob:ref-handoff-shared'; },
+    setAttribute() {}, removeAttribute() { newCurrentSrc = ''; }, load() {},
+    addEventListener() {}, removeEventListener() {},
+  };
+  retainVideoPreview(oldMedia, oldLease, 'blob:ref-handoff-shared');
+  retainVideoPreview(newMedia, newLease, 'blob:ref-handoff-shared');
+  assert.equal(releaseVideoPreview(oldMedia, oldLease, 'blob:ref-handoff-shared'), true);
+  await Promise.resolve();
+  assert.equal(oldLease.has('blob:ref-handoff-shared'), true, 'old lease remains until its own decoder reports emptied');
+  assert.equal(newLease.has('blob:ref-handoff-shared'), true, 'new ref independently retains the shared URL');
+  oldCurrentSrc = '';
+  for (const callback of [...oldListeners]) callback();
+  assert.deepEqual(revoked, [], 'old ref cleanup cannot revoke the URL while the replacement ref is live');
+  assert.equal(newCurrentSrc, 'blob:ref-handoff-shared', 'new preview source survives old ref cleanup');
+  assert.equal(releaseVideoPreview(newMedia, newLease, 'blob:ref-handoff-shared'), true);
+  await Promise.resolve();
+  newCurrentSrc = '';
+  // The fake replacement element has no listener because its currentSrc
+  // becomes empty synchronously after the detach request in this fixture.
+  assert.deepEqual(revoked, ['blob:ref-handoff-shared'], 'the final owner performs exactly one revocation');
+}
+
 console.log('videoShareLifecycle: delayed share resolution, project switch, unmount, retry, single-flight and stale-finally isolation passed');
 
 // Safari may keep currentSrc populated after src removal until the queued

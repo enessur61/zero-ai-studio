@@ -67,4 +67,47 @@ import { ObjectUrlLease } from '../lib/objectUrlLease.ts';
   assert.deepEqual(lease.releaseAll(), [], 'failed revoke remains relinquished and is not retried as an owned URL');
 }
 
+
+{
+  const firstRevokes: string[] = [];
+  const secondRevokes: string[] = [];
+  const first = new ObjectUrlLease((url) => firstRevokes.push(url));
+  const second = new ObjectUrlLease((url) => secondRevokes.push(url));
+  first.adopt('blob:shared-between-components');
+  second.adopt('blob:shared-between-components');
+  assert.equal(first.release('blob:shared-between-components'), true);
+  assert.deepEqual(firstRevokes, [], 'one lease cannot revoke a Blob URL still owned by another instance');
+  assert.deepEqual(secondRevokes, [], 'the second instance remains independently responsible for its lease');
+  assert.equal(second.has('blob:shared-between-components'), true);
+  assert.equal(second.release('blob:shared-between-components'), true);
+  assert.deepEqual(firstRevokes, ['blob:shared-between-components'], 'the original URL revoker runs once after the final owner releases');
+  assert.deepEqual(secondRevokes, [], 'a later adopter cannot replace the original URL revoker');
+}
+
+{
+  const revoked: string[] = [];
+  const source = new ObjectUrlLease((url) => revoked.push(url));
+  const destination = new ObjectUrlLease((url) => revoked.push('wrong:' + url));
+  source.adopt('blob:transferred-between-instances');
+  assert.equal(source.transfer('blob:transferred-between-instances'), true);
+  assert.equal(source.has('blob:transferred-between-instances'), false);
+  destination.adopt('blob:transferred-between-instances');
+  assert.deepEqual(revoked, [], 'transfer followed by adopt must not create a zero-owner revoke window');
+  assert.equal(destination.release('blob:transferred-between-instances'), true);
+  assert.deepEqual(revoked, ['blob:transferred-between-instances'], 'the original owner revoker remains authoritative after transfer');
+}
+
+{
+  const revoked: string[] = [];
+  const first = new ObjectUrlLease((url) => revoked.push(url));
+  const second = new ObjectUrlLease((url) => revoked.push(url));
+  first.adopt('blob:first-independent-url');
+  second.adopt('blob:second-independent-url');
+  first.releaseAll();
+  assert.deepEqual(revoked, ['blob:first-independent-url'], 'releasing one distinct URL does not affect another lease');
+  assert.equal(second.has('blob:second-independent-url'), true);
+  second.releaseAll();
+  assert.deepEqual(revoked, ['blob:first-independent-url', 'blob:second-independent-url']);
+}
+
 console.log('Object URL lease tests passed: replacement, one-time cleanup, transfer and data URL safety.');
