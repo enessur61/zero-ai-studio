@@ -139,10 +139,10 @@ export async function runAutonomousFilmProduction(
         const videoUrl = await services.generateVideoClip(scene, project.id, (label) => {
           onProgress?.({ percent: 60 + Math.round(((index + 0.5) / candidates.length) * 8), label, stage: 'video' });
         });
+        if (videoUrl?.startsWith('blob:')) temporaryClipUrls.push(videoUrl);
         throwIfAborted(signal);
         if (videoUrl) {
           if (!videoUrl.startsWith('blob:')) throw new Error('Der Worker-Clip muss als temporäre lokale Blob-URL bereitgestellt werden.');
-          temporaryClipUrls.push(videoUrl);
           if (!services.saveVideoClip) throw new Error('ProjectMediaService ist nicht verfügbar; der KI-Clip wird nicht ohne dauerhafte Speicherung verwendet.');
           const clipResponse = await fetch(videoUrl);
           if (!clipResponse.ok) throw new Error('Der temporäre Wan-Clip konnte vor der Speicherung nicht gelesen werden.');
@@ -157,7 +157,8 @@ export async function runAutonomousFilmProduction(
           warnings.push(`Szene ${scene.index}: kein KI-Videoclip verfügbar. ZERO verwendet den lokalen Storyboard-Schnitt.`);
         }
       } catch (error) {
-        throwIfAborted(signal);
+        // Defer abort propagation until the cleanup finally below, so every
+        // temporary clip URL already created is revoked before returning.
         stopWanAfterFailure = true;
         const detail = error instanceof Error ? error.message : 'Unbekannter Wan-Worker-Fehler';
         warnings.push(`Szene ${scene.index}: KI-Videoclip nicht verfügbar – ${detail}. ZERO verwendet den lokalen Storyboard-Schnitt.`);
@@ -169,6 +170,7 @@ export async function runAutonomousFilmProduction(
   }
 
   try {
+    throwIfAborted(signal);
     onProgress?.({ percent: 69, label: 'Sichere Szenen und verfügbare Sprachaufnahmen...', stage: 'saving' });
     // Never persist browser blob: URLs: they are ephemeral and invalid after reload.
     const persistedScenes = renderScenes.map(({ videoUrl: _temporaryVideoUrl, ...scene }) => scene);
