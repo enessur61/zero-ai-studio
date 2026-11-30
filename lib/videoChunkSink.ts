@@ -78,42 +78,60 @@ export async function createVideoChunkSink(mimeType: string): Promise<VideoChunk
   let pendingWrite = Promise.resolve();
   let totalBytes = 0;
   let settled = false;
+  let finalizing = false;
+  let abortRequested = false;
+  let finalizePromise: Promise<Blob> | null = null;
   const cleanupEntry = async () => {
     if (root && fileName) { try { await root.removeEntry?.(fileName); } catch { /* best-effort temporary-file cleanup */ } }
   };
   return {
     mode: 'opfs',
     append(chunk) {
-      if (settled) return Promise.reject(new Error('Video-Speicher ist bereits abgeschlossen.'));
+      if (settled || finalizing || abortRequested) return Promise.reject(new Error('Video-Speicher ist bereits abgeschlossen.'));
       totalBytes += chunk.size;
       pendingWrite = pendingWrite.then(() => writer!.write(chunk));
       return pendingWrite;
     },
-    async finalize() {
-      if (settled) throw new Error('Video-Speicher wurde bereits abgeschlossen.');
-      try {
-        await pendingWrite;
-        await writer!.close();
-        const file = await handle!.getFile!();
-        if (file.size !== totalBytes) {
-          throw new Error('Der lokale Safari-Zwischenspeicher hat eine unvollständige Videodatei geliefert.');
+    finalize() {
+      if (settled || abortRequested) return Promise.reject(new Error('Video-Speicher wurde bereits abgeschlossen.'));
+      if (finalizePromise) return finalizePromise;
+      finalizing = true;
+      finalizePromise = (async () => {
+        try {
+          await pendingWrite;
+          if (abortRequested) throw new DOMException('OPFS-Export wurde abgebrochen.', 'AbortError');
+          await writer!.close();
+          if (abortRequested) throw new DOMException('OPFS-Export wurde abgebrochen.', 'AbortError');
+          const file = await handle!.getFile!();
+          if (abortRequested) throw new DOMException('OPFS-Export wurde abgebrochen.', 'AbortError');
+          if (file.size !== totalBytes) {
+            throw new Error('Der lokale Safari-Zwischenspeicher hat eine unvollständige Videodatei geliefert.');
+          }
+          settled = true;
+          // Keep the OPFS File snapshot itself. Calling slice() here creates an
+          // avoidable intermediate Blob wrapper before the final named File is
+          // built for Web Share. The snapshot remains readable after unlinking
+          // its private OPFS entry; its bytes are not copied into a JS array.
+          await cleanupEntry();
+          return file;
+        } catch (error) {
+          settled = true;
+          try { await writer!.abort?.(); } catch { /* writer may already be closed */ }
+          await cleanupEntry();
+          throw error;
+        } finally {
+          finalizing = false;
         }
-        settled = true;
-        // Keep the OPFS File snapshot itself. Calling slice() here creates an
-        // avoidable intermediate Blob wrapper before the final named File is
-        // built for Web Share. The snapshot remains readable after unlinking
-        // its private OPFS entry; its bytes are not copied into a JS array.
-        await cleanupEntry();
-        return file;
-      } catch (error) {
-        settled = true;
-        try { await writer!.abort?.(); } catch { /* writer may already be closed */ }
-        await cleanupEntry();
-        throw error;
-      }
+      })();
+      return finalizePromise;
     },
     async abort() {
       if (settled) return;
+      abortRequested = true;
+      if (finalizePromise) {
+        try { await finalizePromise; } catch { /* finalizer owns writer and entry cleanup */ }
+        return;
+      }
       settled = true;
       await pendingWrite.catch(() => {});
       try { await writer!.abort?.(); } catch { /* best-effort stream abort */ }
