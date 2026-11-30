@@ -303,8 +303,17 @@ export async function renderTimelineVideo(
     videoBitsPerSecond: targetVideoBitrate,
     ...(hasAudioTrack ? { audioBitsPerSecond: 128_000 } : {}),
   };
+  // Some embedded Safari/WebView implementations expose isTypeSupported
+  // but throw for individual codec strings. Probe candidates independently so
+  // one broken capability query cannot abort an otherwise usable default recorder.
   const supportedMimes = typeof MediaRecorder.isTypeSupported === 'function'
-    ? preferredMimes.filter((candidate) => MediaRecorder.isTypeSupported(candidate))
+    ? preferredMimes.filter((candidate) => {
+        try {
+          return MediaRecorder.isTypeSupported(candidate);
+        } catch {
+          return false;
+        }
+      })
     : [];
   let recorder: MediaRecorder | null = null;
   let mimeType = '';
