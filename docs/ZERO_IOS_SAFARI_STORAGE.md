@@ -37,6 +37,14 @@ Audio evidence is deliberately separate:
 
 The browser gate checks three representative presentation points, not every encoded frame and not uninterrupted 20-minute playback. A browser can still encounter a later decoder stall, device suspension, output-route problem or AAC payload error. Passing this gate is stronger than container metadata validation, but it is not a full-duration decode or audio listening test.
 
+## Export handoff and preview ownership
+
+Film Director owns the decoded preview URL through an explicit `ObjectUrlLease`. When the preview is replaced, the project changes, the export is shared/downloaded, or the component unmounts, it pauses the captured `<video>` element, removes its `src`, calls `load()` to detach the Safari media resource, and releases the URL lease. Lease release is idempotent, so overlapping project-switch/unmount cleanup cannot revoke the same URL twice. The separate `VideoObjectUrlRegistry` remains scoped to Video Studio scene/preview references; Film Director does not register its episode export in that registry.
+
+The share/download action is single-flight. A successful native share or initiated browser download clears the exact preview that was handed off, releasing the component's Blob reference and preview URL. A cancelled share (`AbortError`) deliberately keeps the preview available and does not start a download. The download fallback owns a second short-lived URL for up to 60 seconds so Safari can begin consuming the file; its revocation callback is guarded to run once. A stale completion from an older share sheet cannot clear a newer export or display a success message for a different project.
+
+Film Director passes the compositor's original Blob directly to `File`/download; it no longer fetches the preview URL to construct another full-size Blob when the optional `blob` field is missing. If the original Blob is unavailable, the action fails closed and asks for a fresh export. This avoids an explicit second full-file fetch/copy, but does not guarantee that WebKit's internal `File` or Web Share implementation is zero-copy. The 60-second download URL intentionally retains the underlying Blob until revocation; actual memory reclamation timing remains browser-controlled.
+
 ## Acceptance still required
 
 1. On the actual target iPhone/iOS build, verify OPFS feature detection and a write/close/getFile/delete round-trip.
