@@ -560,6 +560,7 @@ export async function renderTimelineVideo(
     throw error;
   }
   let recordedBytes = 0;
+  let finalizedRecordedBytes = 0;
   let receivedChunks = 0;
   let writeQueue = Promise.resolve();
   let writeError: unknown = null;
@@ -614,6 +615,8 @@ export async function renderTimelineVideo(
           if (!receivedChunks) throw new Error('Der Videoexport hat keine Videodaten erzeugt. Bitte erneut versuchen.');
           const recordedBlob = await chunkSink.finalize();
           if (!recordedBlob.size) throw new Error('Der lokale Video-Zwischenspeicher enthält keine Videodaten.');
+          finalizedRecordedBytes = recordedBytes;
+          if (recordedBlob.size !== finalizedRecordedBytes) throw new Error('Der finale Snapshot stimmt nicht mit der vom Recorder bestätigten Bytezahl überein.');
           settle(() => resolve(recordedBlob));
         } catch (error) {
           settle(() => reject(error instanceof Error ? error : new Error('Video-Zwischenspeicherung fehlgeschlagen.')));

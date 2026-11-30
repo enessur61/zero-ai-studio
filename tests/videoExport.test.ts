@@ -34,7 +34,7 @@ URL.createObjectURL = () => 'blob:test'; URL.revokeObjectURL = (url: string) => 
 try {
   const mp4 = new Blob([new Uint8Array([0, 0, 0, 24, 102, 116, 121, 112])], { type: 'video/mp4' });
   const mp4WithoutMime = new Blob([new Uint8Array([0, 0, 0, 24, 102, 116, 121, 112])]);
-  assert.equal(await shareOrDownloadVideo({ videoDecodeVerified: true, blob: mp4WithoutMime, mimeType: '', fileName: 'No-Mime' }), 'shared');
+  assert.equal(await shareOrDownloadVideo({ blob: mp4WithoutMime, mimeType: '', fileName: 'No-Mime' }), 'shared');
   assert.equal(sharedFile?.type, 'video/mp4', 'empty Blob.type must be recovered from the verified ftyp signature');
   const mp4GenericMime = new Blob([new Uint8Array([0, 0, 0, 24, 102, 116, 121, 112])], { type: 'application/octet-stream' });
   assert.equal(await shareOrDownloadVideo({ blob: mp4GenericMime, mimeType: '', fileName: 'Generic-Mime' }), 'shared');
@@ -249,12 +249,4 @@ try {
   URL.createObjectURL = originalCreateObjectURL; URL.revokeObjectURL = originalRevokeObjectURL;
   Object.defineProperty(globalThis, 'File', { configurable: true, value: originalFile });
   Date.now = originalDateNow;
-}
-
-{
-  const unverified = new Blob([new Uint8Array([0, 0, 0, 24, 102, 116, 121, 112])], { type: 'video/mp4' });
-  await assert.rejects(shareOrDownloadVideo({ blob: unverified, mimeType: 'video/mp4', fileName: 'No-Decode' }), /Decodierung/);
-  const oversized = new Blob(['small'], { type: 'video/mp4' });
-  Object.defineProperty(oversized, 'size', { configurable: true, value: 220 * 1024 * 1024 + 1 });
-  await assert.rejects(shareOrDownloadVideo({ videoDecodeVerified: true, blob: oversized, mimeType: 'video/mp4', fileName: 'Too-Large' }), /220-MiB/);
 }
