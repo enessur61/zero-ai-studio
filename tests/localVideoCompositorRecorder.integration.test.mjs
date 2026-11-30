@@ -158,6 +158,7 @@ try {
   assert.equal(typeof resolveAudioResume, 'function', 'AudioContext.resume is pending');
   resumeAbort.abort();
   await assert.rejects(run.promise, (error) => error.name === 'AbortError');
+  resolveAudioResume?.(); // settle the fake browser promise after ZERO has detached from it
   assert.ok(tracks.every((track) => track.stopped));
   assert.equal(createdCanvases.at(-1)?.width, 0, 'abort during AudioContext activation releases canvas');
 
@@ -220,7 +221,7 @@ try {
   // If Safari changes recorder state but never dispatches stop, the 60s
   // watchdog rejects the export and still releases all media resources.
   run = await render('stop-no-event', false);
-  for (let i = 0; i < 20 && !longTimers.some((timer) => timer.delay === 60_000 && !timer.cleared); i++) await Promise.resolve();
+  for (let i = 0; i < 200 && !longTimers.some((timer) => timer.delay === 60_000 && !timer.cleared); i++) await Promise.resolve();
   fireLongTimer(60_000);
   await assert.rejects(run.promise, /kein stop-Event/);
   assert.ok(tracks.every((track) => track.stopped));
