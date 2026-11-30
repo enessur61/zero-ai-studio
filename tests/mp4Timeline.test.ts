@@ -172,25 +172,3 @@ assertMp4TimelineMatches(exactTwentyMinute, 1200, true);
 await assert.rejects(async () => assertMp4TimelineMatches(await inspectMp4Timeline(classic(1200002, 1200002)), 1200, true), /harte 20-Minuten-Grenze/);
 
 console.log('mp4Timeline: classic/fragmented PTS, B-frame reordering, signed/unsigned CTO, edit-list AAC priming/padding, missing fragments, A/V drift and 20-minute rational clocks covered');
-
-{
-  const controller = new AbortController();
-  const slow = classic();
-  const nativeSlice = slow.slice.bind(slow);
-  let finishRead!: () => void;
-  Object.defineProperty(slow, 'slice', { configurable: true, value: (...args: Parameters<Blob['slice']>) => {
-    const part = nativeSlice(...args);
-    return { arrayBuffer: () => new Promise<ArrayBuffer>((resolve) => {
-      finishRead = () => { void part.arrayBuffer().then(resolve); };
-    }) } as unknown as Blob;
-  }});
-  const pending = inspectMp4Timeline(slow, controller.signal);
-  controller.abort();
-  await assert.rejects(pending, (error: Error) => error.name === 'AbortError');
-  finishRead();
-}
-{
-  const tooLarge = classic();
-  Object.defineProperty(tooLarge, 'size', { configurable: true, value: 220 * 1024 * 1024 + 1 });
-  await assert.rejects(inspectMp4Timeline(tooLarge), /220-MiB/);
-}

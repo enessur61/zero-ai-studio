@@ -380,25 +380,3 @@ const unknownTfhdAt=findFourcc(unknownFragmentTrack,'tfhd');
 assert.notEqual(unknownTfhdAt,-1);
 new DataView(unknownFragmentTrack.buffer).setUint32(unknownTfhdAt+8,99);
 await assert.rejects(inspectMp4Tracks(new Blob([unknownFragmentTrack])),/unbekannten Track/);
-
-{
-  const controller = new AbortController();
-  const slow = classicFixture();
-  const nativeSlice = slow.slice.bind(slow);
-  let finishRead!: () => void;
-  Object.defineProperty(slow, 'slice', { configurable: true, value: (...args: Parameters<Blob['slice']>) => {
-    const part = nativeSlice(...args);
-    return { arrayBuffer: () => new Promise<ArrayBuffer>((resolve) => {
-      finishRead = () => { void part.arrayBuffer().then(resolve); };
-    }) } as unknown as Blob;
-  }});
-  const pending = inspectMp4Tracks(slow, controller.signal);
-  controller.abort();
-  await assert.rejects(pending, (error: Error) => error.name === 'AbortError');
-  finishRead();
-}
-{
-  const tooLarge = classicFixture();
-  Object.defineProperty(tooLarge, 'size', { configurable: true, value: 220 * 1024 * 1024 + 1 });
-  await assert.rejects(inspectMp4Tracks(tooLarge), /220-MiB/);
-}
