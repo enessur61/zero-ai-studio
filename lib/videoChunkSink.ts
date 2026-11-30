@@ -15,6 +15,15 @@ interface OpfsStorage {
   getDirectory?: () => Promise<OpfsDirectory>;
 }
 
+async function abortWritable(writer: OpfsWritable | undefined): Promise<void> {
+  if (typeof writer?.abort !== 'function') return;
+  await new Promise<void>((resolve) => {
+    const finish = () => { clearTimeout(timer); resolve(); };
+    const timer = setTimeout(finish, 5_000);
+    Promise.resolve().then(() => writer.abort!()).then(finish, finish);
+  });
+}
+
 export interface VideoChunkSink {
   readonly mode: 'opfs' | 'memory';
   append(chunk: Blob): Promise<void>;
@@ -75,7 +84,7 @@ export async function createVideoChunkSink(mimeType: string, signal?: AbortSigna
     writer = await handle.createWritable({ keepExistingData: false });
     throwIfAborted();
   } catch (error) {
-    if (writer) { try { await writer.abort?.(); } catch { /* discard partial OPFS output */ } }
+    await abortWritable(writer);
     if (root && fileName) { try { await root.removeEntry?.(fileName); } catch { /* discard partial OPFS output */ } }
     if (signal?.aborted || (error instanceof DOMException && error.name === 'AbortError')) throw error;
     return createMemorySink(mimeType);
@@ -125,7 +134,7 @@ export async function createVideoChunkSink(mimeType: string, signal?: AbortSigna
           return file;
         } catch (error) {
           settled = true;
-          try { await writer!.abort?.(); } catch { /* writer may already be closed */ }
+          await abortWritable(writer);
           await cleanupEntry();
           throw error;
         } finally {
@@ -142,11 +151,7 @@ export async function createVideoChunkSink(mimeType: string, signal?: AbortSigna
       // Abort the writable stream before waiting on queued writes. A Safari
       // write or getFile promise can remain pending during storage pressure;
       // cleanup must not wait forever for that promise to settle.
-      const abortTask = Promise.resolve().then(() => writer!.abort?.()).catch(() => {});
-      await Promise.race([
-        abortTask,
-        new Promise<void>((resolve) => setTimeout(resolve, 5_000)),
-      ]);
+      await abortWritable(writer);
       await cleanupEntry();
     },
   };
