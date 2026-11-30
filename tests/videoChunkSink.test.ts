@@ -180,6 +180,66 @@ try {
   await racingAbort;
   assert.equal(raceRemoved, true, 'abort/finalize race removes the temporary OPFS entry exactly through finalizer cleanup');
 
+  // Abort during OPFS setup must not silently fall back to RAM or leave
+  // a newly-created temporary entry behind once createWritable resolves.
+  let finishWriterSetup!: (writer: { write(data: Blob): Promise<void>; close(): Promise<void>; abort(): Promise<void> }) => void;
+  let setupAbortCalled = false;
+  let setupAbortRemoved = false;
+  const setupController = new AbortController();
+  setNavigator({ storage: { async getDirectory() {
+    return {
+      async getFileHandle() {
+        return {
+          async createWritable() {
+            return await new Promise((resolve) => { finishWriterSetup = resolve; });
+          },
+          async getFile() { return new File([], 'unused.part'); },
+        };
+      },
+      async removeEntry() { setupAbortRemoved = true; },
+    };
+  } } });
+  const setupPending = createVideoChunkSink('video/mp4', setupController.signal);
+  for (let i = 0; i < 12 && !finishWriterSetup; i++) await Promise.resolve();
+  assert.equal(typeof finishWriterSetup, 'function');
+  setupController.abort();
+  finishWriterSetup({ async write() {}, async close() {}, async abort() { setupAbortCalled = true; } });
+  await assert.rejects(setupPending, (error: Error) => error.name === 'AbortError');
+  assert.equal(setupAbortCalled, true);
+  assert.equal(setupAbortRemoved, true);
+
+  // A blocked write is actively aborted before cleanup; cleanup does not wait
+  // forever for the write promise to settle.
+  let unblockWrite!: () => void;
+  let blockedWriteAbort = false;
+  let blockedWriteRemoved = false;
+  setNavigator({ storage: { async getDirectory() {
+    return {
+      async getFileHandle() {
+        return {
+          async createWritable() {
+            return {
+              async write() { await new Promise<void>((resolve) => { unblockWrite = resolve; }); },
+              async close() {},
+              async abort() { blockedWriteAbort = true; },
+            };
+          },
+          async getFile() { return new File([], 'unused.part'); },
+        };
+      },
+      async removeEntry() { blockedWriteRemoved = true; },
+    };
+  } } });
+  const blockedSink = await createVideoChunkSink('video/mp4');
+  const blockedAppend = blockedSink.append(new Blob(['blocked']));
+  for (let i = 0; i < 12 && !unblockWrite; i++) await Promise.resolve();
+  assert.equal(typeof unblockWrite, 'function');
+  await blockedSink.abort();
+  assert.equal(blockedWriteAbort, true);
+  assert.equal(blockedWriteRemoved, true);
+  unblockWrite();
+  await blockedAppend.catch(() => {});
+
   console.log('videoChunkSink: direct OPFS File snapshot, large Blob streaming, memory fallback, setup/write/finalize failure and abort cleanup checks passed');
 } finally {
   if (originalNavigator) Object.defineProperty(globalThis, 'navigator', originalNavigator);
