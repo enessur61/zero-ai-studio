@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { abortProductionOnProjectSwitch, isVideoShareAbort, isVideoShareLeaseActive, subscribeVideoShareLease, VideoShareOperationGate } from '../lib/videoShareLifecycle.ts';
 import { ObjectUrlLease } from '../lib/objectUrlLease.ts';
-import { releaseVideoPreview } from '../lib/videoPreviewLease.ts';
+import { releaseVideoPreview, retainVideoPreview } from '../lib/videoPreviewLease.ts';
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -245,7 +245,7 @@ gate.setMounted(true);
   const revoked: string[] = [];
   const lease = new ObjectUrlLease((url) => revoked.push(url));
   lease.adopt('blob:old-production-preview');
-  releaseVideoPreview({ currentSrc: '', pause() {}, removeAttribute() {}, load() {}, addEventListener() {}, removeEventListener() {} }, lease, 'blob:old-production-preview');
+  releaseVideoPreview({ currentSrc: '', pause() {}, removeAttribute() {}, setAttribute() {}, getAttribute() { return ''; }, load() {}, addEventListener() {}, removeEventListener() {} }, lease, 'blob:old-production-preview');
   visibleVideo = null;
   assert.equal(operation.video.blob, oldBlob, 'new production start cannot release the old share Blob');
   assert.equal(await oldBlob.slice(0, oldBlob.size).text(), 'old-native-share-payload');
@@ -310,10 +310,12 @@ gate.setMounted(true);
     currentSrc: '',
     pause() {},
     removeAttribute(name) { if (name === 'src') detached = true; },
+    setAttribute() {}, getAttribute() { return ''; },
     load() {},
     addEventListener() {},
     removeEventListener() {},
   }, urlLease, 'blob:old-preview');
+  await Promise.resolve();
   assert.equal(detached, true);
   assert.deepEqual(revoked, ['blob:old-preview']);
   gate.updateCurrent(newVideo, 'project-B', 'project-B');
@@ -381,6 +383,7 @@ gate.setMounted(true);
     currentSrc: '',
     pause() { pauseCalls++; },
     removeAttribute(name: string) { if (name === 'src') detachCalls++; },
+    setAttribute() {}, getAttribute() { return ''; },
     load() { loadCalls++; },
     addEventListener() {},
     removeEventListener() {},
@@ -388,6 +391,7 @@ gate.setMounted(true);
   releaseVideoPreview(media, lease, 'blob:preview-owned');
   releaseVideoPreview(media, lease, 'blob:preview-owned');
   releaseVideoPreview(media, lease, 'blob:foreign-not-owned');
+  await Promise.resolve();
   assert.deepEqual(revoked, ['blob:preview-owned'],
     'duplicate preview cleanup revokes its exact owned URL once and never revokes a foreign URL');
   assert.equal(lease.has('blob:other-owner'), true,
@@ -440,6 +444,7 @@ console.log('videoShareLifecycle: delayed share resolution, project switch, unmo
     get currentSrc() { return currentSrc; },
     pause() {},
     removeAttribute(name: string) { if (name === 'src') detachCalls++; },
+    setAttribute() {}, getAttribute() { return ''; },
     load() { loadCalls++; },
     addEventListener(type: string, callback: () => void) { assert.equal(type, 'emptied'); listeners.add(callback); },
     removeEventListener(type: string, callback: () => void) { assert.equal(type, 'emptied'); listeners.delete(callback); },
@@ -468,18 +473,71 @@ console.log('videoShareLifecycle: delayed share resolution, project switch, unmo
   const oldListeners = new Set<() => void>();
   const oldMedia = {
     get currentSrc() { return oldCurrentSrc; },
-    pause() {}, removeAttribute() {}, load() {},
+    pause() {}, removeAttribute() {}, setAttribute() {}, getAttribute() { return ''; }, load() {},
     addEventListener(_type: string, callback: () => void) { oldListeners.add(callback); },
     removeEventListener(_type: string, callback: () => void) { oldListeners.delete(callback); },
   };
-  const newMedia = { currentSrc: '', pause() {}, removeAttribute() {}, load() {}, addEventListener() {}, removeEventListener() {} };
+  const newMedia = { currentSrc: '', pause() {}, removeAttribute() {}, setAttribute() {}, getAttribute() { return ''; }, load() {}, addEventListener() {}, removeEventListener() {} };
   oldLease.adopt('blob:old-instance');
   newLease.adopt('blob:new-instance');
   assert.equal(releaseVideoPreview(oldMedia, oldLease, 'blob:old-instance'), false);
   assert.equal(releaseVideoPreview(newMedia, newLease, 'blob:new-instance'), true);
+  await Promise.resolve();
   assert.deepEqual(revoked, ['blob:new-instance']);
   oldCurrentSrc = '';
   for (const listener of [...oldListeners]) listener();
   assert.deepEqual(revoked, ['blob:new-instance', 'blob:old-instance'], 'late old-element event releases only its own URL and lease');
   assert.equal(oldListeners.size, 0);
+}
+// React StrictMode setup-cleanup-setup must not detach or revoke the preview.
+{
+  const revoked: string[] = [];
+  const lease = new ObjectUrlLease((url) => revoked.push(url));
+  const attributes = new Map<string, string>();
+  let currentSrc = 'blob:strict-replay';
+  let detachCalls = 0;
+  let loadCalls = 0;
+  const media = {
+    get currentSrc() { return currentSrc; },
+    pause() {},
+    getAttribute(name: string) { return attributes.get(name) ?? null; },
+    setAttribute(name: string, value: string) { attributes.set(name, value); },
+    removeAttribute(name: string) { if (name === 'src') { attributes.delete(name); detachCalls++; } },
+    load() { loadCalls++; },
+    addEventListener() {}, removeEventListener() {},
+  };
+  retainVideoPreview(media, lease, 'blob:strict-replay');
+  releaseVideoPreview(media, lease, 'blob:strict-replay');
+  retainVideoPreview(media, lease, 'blob:strict-replay');
+  await Promise.resolve();
+  assert.equal(detachCalls, 0, 'StrictMode replay cancels the simulated teardown before src detachment');
+  assert.deepEqual(revoked, [], 'StrictMode replay never revokes the active preview URL');
+  assert.equal(lease.has('blob:strict-replay'), true);
+  assert.equal(attributes.get('src'), 'blob:strict-replay', 'retained preview source remains attached');
+  assert.equal(loadCalls, 0, 'same attached source is not redundantly reloaded');
+}
+
+// A real unmount detaches on the next microtask, then releases only after
+// WebKit emits emptied and currentSrc becomes empty.
+{
+  const revoked: string[] = [];
+  const lease = new ObjectUrlLease((url) => revoked.push(url));
+  const listeners = new Set<() => void>();
+  let currentSrc = 'blob:unmount-event';
+  const media = {
+    get currentSrc() { return currentSrc; },
+    pause() {}, getAttribute() { return 'blob:unmount-event'; }, setAttribute() {},
+    removeAttribute() {}, load() {},
+    addEventListener(_type: string, callback: () => void) { listeners.add(callback); },
+    removeEventListener(_type: string, callback: () => void) { listeners.delete(callback); },
+  };
+  retainVideoPreview(media, lease, 'blob:unmount-event');
+  releaseVideoPreview(media, lease, 'blob:unmount-event');
+  await Promise.resolve();
+  assert.equal(lease.has('blob:unmount-event'), true, 'URL remains leased while old media currentSrc is active');
+  assert.equal(listeners.size, 1, 'one emptied listener is retained for actual detach completion');
+  currentSrc = '';
+  for (const listener of [...listeners]) listener();
+  assert.deepEqual(revoked, ['blob:unmount-event']);
+  assert.equal(listeners.size, 0, 'unmount detach listener is removed exactly once');
 }

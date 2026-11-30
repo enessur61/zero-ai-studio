@@ -9,7 +9,7 @@ import {
 import { apiRequest } from '../lib/api.ts';
 import { shareOrDownloadVideo } from '../lib/videoExport.ts';
 import { ObjectUrlLease } from '../lib/objectUrlLease.ts';
-import { releaseVideoPreview } from '../lib/videoPreviewLease.ts';
+import { releaseVideoPreview, retainVideoPreview } from '../lib/videoPreviewLease.ts';
 import { abortProductionOnProjectSwitch, isVideoShareAbort, isVideoShareLeaseActive, subscribeVideoShareLease, VideoShareOperationGate } from '../lib/videoShareLifecycle.ts';
 import { renderTimelineVideo, type VideoRenderResult } from '../lib/localVideoCompositor.ts';
 import { FILM_PRODUCTION_DEFAULT_DURATION_SEC, FILM_PRODUCTION_MAX_DURATION_SEC, runAutonomousFilmProduction } from '../lib/filmProductionPipeline.ts';
@@ -120,7 +120,7 @@ export function FilmDirectorView({
   useEffect(() => {
     const preview = productionPreviewRef.current;
     const url = productionVideo?.videoUrl;
-    if (url?.startsWith('blob:')) productionVideoUrlLeaseRef.current.adopt(url);
+    if (url?.startsWith('blob:')) retainVideoPreview(preview, productionVideoUrlLeaseRef.current, url);
     return () => {
       // Detach the captured media element before releasing its URL. This drops
       // Safari's decoder/media-source reference before the Blob lease is freed.

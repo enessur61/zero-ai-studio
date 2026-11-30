@@ -2,15 +2,16 @@ import type { ObjectUrlLease } from './objectUrlLease.ts';
 
 export type PreviewMediaElement = Pick<
   HTMLVideoElement,
-  'pause' | 'removeAttribute' | 'load' | 'currentSrc' | 'addEventListener' | 'removeEventListener'
+  'pause' | 'removeAttribute' | 'setAttribute' | 'getAttribute' | 'load' | 'currentSrc' | 'addEventListener' | 'removeEventListener'
 >;
 
-// One pending detach listener per exact media-element/URL pair. React StrictMode
-// may run the same cleanup more than once; it must not stack duplicate handlers.
+// Pending teardown is keyed by the exact media element and URL. Deferring the
+// detach by one microtask lets React StrictMode's setup-cleanup-setup replay
+// retain the same preview before any DOM/media mutation occurs.
 const pendingDetach = new WeakMap<PreviewMediaElement, Map<string, () => void>>();
 
-function removePendingDetach(video: PreviewMediaElement, url: string, callback: () => void): void {
-  try { video.removeEventListener('emptied', callback); } catch { /* listener cleanup is best-effort on detached WebKit elements */ }
+function clearPending(video: PreviewMediaElement, url: string, callback: () => void): void {
+  try { video.removeEventListener('emptied', callback); } catch { /* detached WebKit element */ }
   const urls = pendingDetach.get(video);
   if (urls?.get(url) === callback) {
     urls.delete(url);
@@ -18,45 +19,55 @@ function removePendingDetach(video: PreviewMediaElement, url: string, callback: 
   }
 }
 
+/** Reacquire a preview during effect setup; cancels StrictMode's simulated cleanup. */
+export function retainVideoPreview(video: PreviewMediaElement | null, lease: ObjectUrlLease, url: string | null | undefined): boolean {
+  if (!video || !url?.startsWith('blob:')) return false;
+  const pending = pendingDetach.get(video)?.get(url);
+  if (pending) clearPending(video, url, pending);
+  lease.adopt(url);
+  try {
+    if (video.getAttribute('src') !== url) {
+      video.setAttribute('src', url);
+      video.load();
+    }
+  } catch { return false; }
+  return true;
+}
+
 /**
- * Detach the captured preview element before releasing its Blob URL.
- * removeAttribute()/load() returning without throwing is not sufficient proof
- * on WebKit: keep the lease until currentSrc is empty, using the native
- * emptied event instead of a timing guess or cleanup timeout.
+ * Schedule source detachment after the current React effect flush. A StrictMode
+ * replay or a replacement effect can reacquire the same URL before this
+ * microtask runs. Once detachment starts, retain() cancels the exact listener
+ * and restores the source; revocation waits for currentSrc to become empty.
  */
-export function releaseVideoPreview(
-  video: PreviewMediaElement | null,
-  lease: ObjectUrlLease,
-  url: string | null | undefined,
-): boolean {
+export function releaseVideoPreview(video: PreviewMediaElement | null, lease: ObjectUrlLease, url: string | null | undefined): boolean {
   if (!url?.startsWith('blob:') || !video || !lease.has(url)) return false;
-
-  const pending = pendingDetach.get(video);
-  if (pending?.has(url)) return false;
-
+  const existing = pendingDetach.get(video);
+  if (existing?.has(url)) return false;
+  let started = false;
   const onEmptied = () => {
     if (video.currentSrc !== '') return;
-    removePendingDetach(video, url, onEmptied);
-    try { lease.release(url); } catch { /* detached; do not make an unsafe retry */ }
+    clearPending(video, url, onEmptied);
+    try { lease.release(url); } catch { /* ownership relinquished; never retry a revoke */ }
   };
-
-  try {
-    video.addEventListener('emptied', onEmptied);
-    const urls = pendingDetach.get(video) ?? new Map<string, () => void>();
-    urls.set(url, onEmptied);
-    pendingDetach.set(video, urls);
-    try { video.pause(); } catch { /* continue with source detachment */ }
-    video.removeAttribute('src');
-    video.load();
-  } catch {
-    removePendingDetach(video, url, onEmptied);
-    return false;
-  }
-
-  if (video.currentSrc === '') {
-    removePendingDetach(video, url, onEmptied);
-    if (!lease.has(url)) return true; // emptied may have fired synchronously in load()
-    try { return lease.release(url); } catch { return false; }
-  }
-  return false;
+  const urls = existing ?? new Map<string, () => void>();
+  urls.set(url, onEmptied);
+  pendingDetach.set(video, urls);
+  void Promise.resolve().then(() => {
+    if (pendingDetach.get(video)?.get(url) !== onEmptied) return;
+    started = true;
+    try {
+      video.addEventListener('emptied', onEmptied);
+      try { video.pause(); } catch { /* continue detaching */ }
+      video.removeAttribute('src');
+      video.load();
+    } catch {
+      clearPending(video, url, onEmptied);
+      return;
+    }
+    if (video.currentSrc === '') onEmptied();
+  });
+  // The pending token is intentionally retained until emptied or reacquired.
+  void started;
+  return true;
 }
