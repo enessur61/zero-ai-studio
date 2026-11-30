@@ -511,7 +511,7 @@ export async function renderTimelineVideo(
     recorder.onerror = null;
   };
   recorder.ondataavailable = (ev) => {
-    if (!ev.data || ev.data.size <= 0 || stoppedSettled || writeError) return;
+    if (!ev.data || ev.data.size <= 0 || stoppedSettled || stopEventReceived || writeError) return;
     if (recordedBytes + ev.data.size > MAX_RECORDED_BYTES) {
       failStopped(new Error('Der Export überschreitet das sichere 220-MiB-Speicherlimit dieses Browser-Renderers. Bitte kürzere Abschnitte exportieren.'));
       requestRecorderStop();
@@ -528,6 +528,7 @@ export async function renderTimelineVideo(
 
   let stopTimeoutId: number | undefined;
   let stoppedSettled = false;
+  let stopEventReceived = false;
   let stopRequested = false;
   let failStopped: (error: Error) => void = () => {};
   const stopped = new Promise<Blob>((resolve, reject) => {
@@ -541,6 +542,8 @@ export async function renderTimelineVideo(
     };
     failStopped = (error) => settle(() => reject(error));
     recorder.onstop = () => {
+      if (stopEventReceived) return;
+      stopEventReceived = true;
       void (async () => {
         try {
           await writeQueue;
