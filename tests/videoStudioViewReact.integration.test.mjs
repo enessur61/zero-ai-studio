@@ -827,8 +827,12 @@ function setRaceVisibilityForClearTest(value) { Object.defineProperty(window.doc
   window.document.dispatchEvent(new window.Event('visibilitychange'));
   window.dispatchEvent(new window.Event('pageshow'));
   assert.equal(revoked.filter((url) => url === listenerRetryDownloadUrl).length, 1);
-  assert.ok(revoked.includes(listenerRetryPreviewUrl));
-  assert.ok(!revoked.includes(soundtrackUrl));
+  assert.ok(!revoked.includes(listenerRetryPreviewUrl), 'lease cleanup does not own the React preview URL');
+  await selectProject('project-b');
+  await selectProject('project-a');
+  assert.ok(revoked.includes(listenerRetryPreviewUrl), 'A→B→A releases the component preview independently');
+  assert.ok(!revoked.includes(listenerRetryDownloadUrl), 'A→B→A cannot revoke the active download handoff');
+  assert.ok(!revoked.includes(soundtrackUrl), 'foreign audio URL remains borrowed');
   await act(async () => { listenerRetryRoot.unmount(); });
   assert.ok(!revoked.includes(soundtrackUrl));
 
