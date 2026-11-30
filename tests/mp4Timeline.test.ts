@@ -14,13 +14,14 @@ const hdlr=(kind:'vide'|'soun')=>full('hdlr',concat(u32(0),new TextEncoder().enc
 const stsd=(kind:'vide'|'soun')=>full('stsd',concat(u32(1),box(kind==='vide'?'avc1':'mp4a',new Uint8Array())));
 const stsz=(count:number)=>full('stsz',concat(u32(0),u32(count),...Array.from({length:count},()=>u32(4))));
 const stts=(count:number,delta:number)=>full('stts',concat(u32(count?1:0),...(count?[u32(count),u32(delta)]:[])));
-function classicTrack(kind:'vide'|'soun',id:number,duration:number,elst=false){
- const tables=concat(stsd(kind),stsz(1),stts(1,duration));
+function classicTrack(kind:'vide'|'soun',id:number,duration:number,elst=false,cttsVersion:number|null=null){
+ const ctts=cttsVersion===null?new Uint8Array():full('ctts',concat(u32(1),u32(1),cttsVersion===0?u32(10):i32(-10)),cttsVersion??0);
+ const tables=concat(stsd(kind),stsz(1),stts(1,duration),ctts);
  const edit=elst?box('edts',full('elst',concat(u32(1),u32(duration),i32(0),i16(1),i16(0)))):new Uint8Array();
  return box('trak',concat(tkhd(id,duration),edit,box('mdia',concat(mdhd(duration),hdlr(kind),box('minf',box('stbl',tables))))));
 }
-function classic(duration=1000,audioDuration=1000,withEdit=false){
- return new Blob([box('ftyp',new Uint8Array(8)),box('moov',concat(mvhd(duration),classicTrack('vide',1,duration),classicTrack('soun',2,audioDuration,withEdit))),box('mdat',new Uint8Array(8))]);
+function classic(duration=1000,audioDuration=1000,withEdit=false,cttsVersion:number|null=null){
+ return new Blob([box('ftyp',new Uint8Array(8)),box('moov',concat(mvhd(duration),classicTrack('vide',1,duration,false,cttsVersion),classicTrack('soun',2,audioDuration,withEdit))),box('mdat',new Uint8Array(8))]);
 }
 function versionOneFixture(){
  const movie=full('mvhd',concat(u64(0),u64(0),u32(1000),u64(1000)),1);
@@ -34,6 +35,8 @@ assertMp4TimelineMatches(classicReport,1,true);
 assert.equal(classicReport.video.durationSec,1);
 assert.equal(classicReport.audio?.durationSec,1);
 assert.equal(classicReport.avDurationDeltaSec,0);
+assert.equal((await inspectMp4Timeline(classic(1000,1000,false,0))).video.durationSec,1,'version-0 unsigned ctts offsets are validated');
+assert.equal((await inspectMp4Timeline(classic(1000,1000,false,1))).video.durationSec,1,'version-1 signed ctts offsets are validated');
 assertMp4TimelineMatches(await inspectMp4Timeline(classic(1200000,1200000)),1200,true);
 assert.equal((await inspectMp4Timeline(classic(1000,1000,true))).video.durationSec,1,'simple rate-1 edit list is interpreted');
 await assert.rejects(async()=>assertMp4TimelineMatches(await inspectMp4Timeline(classic(900,900)),1,true),/kürzer oder länger/);
@@ -58,6 +61,12 @@ function tfhdDurationOverrideFixture(){
  const traf=box('traf',concat(header,tfdt(0),trun()));
  return new Blob([box('ftyp',new Uint8Array(8)),init,box('moof',traf),box('mdat',new Uint8Array(4))]);
 }
+function trunDurationOverrideFixture(){
+ const init=box('moov',concat(mvhd(750),fragmentTrack('vide',1),box('mvex',trex(1))));
+ const traf=box('traf',concat(tfhd(1),tfdt(0),full('trun',concat(u32(1),u32(750)),0,0x100)));
+ return new Blob([box('ftyp',new Uint8Array(8)),init,box('moof',traf),box('mdat',new Uint8Array(4))]);
+}
+assert.equal((await inspectMp4Timeline(trunDurationOverrideFixture())).video.durationSec,0.75,'per-sample trun duration overrides tfhd/trex defaults');
 const tfhdOverride=await inspectMp4Timeline(tfhdDurationOverrideFixture());
 assert.equal(tfhdOverride.video.durationSec,0.5,'tfhd default_sample_duration overrides trex');
 const fragmentedReport=await inspectMp4Timeline(fragmented());
