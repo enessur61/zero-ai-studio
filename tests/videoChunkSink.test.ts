@@ -153,6 +153,33 @@ try {
   assert.equal(mismatchAborted, true, 'failed finalization aborts/closes the writable handle');
   assert.equal(mismatchRemoved, true, 'failed finalization removes the temporary OPFS entry');
 
+  // Abort arriving while getFile() is resolving must win over finalization;
+  // the snapshot must never escape as a successful completed export.
+  let resolveSnapshot!: (file: File) => void;
+  let raceRemoved = false;
+  const raceSinkFactory = {
+    async getFileHandle() {
+      return {
+        async createWritable() {
+          return { async write() {}, async close() {}, async abort() {} };
+        },
+        async getFile() { return await new Promise<File>((resolve) => { resolveSnapshot = resolve; }); },
+      };
+    },
+    async removeEntry() { raceRemoved = true; },
+  };
+  setNavigator({ storage: { async getDirectory() { return raceSinkFactory; } } });
+  const racing = await createVideoChunkSink('video/mp4');
+  await racing.append(new Blob(['race']));
+  const racingFinalize = racing.finalize();
+  for (let i = 0; i < 8 && !resolveSnapshot; i++) await Promise.resolve();
+  assert.equal(typeof resolveSnapshot, 'function', 'finalization reached the asynchronous File snapshot');
+  const racingAbort = racing.abort();
+  resolveSnapshot(new File(['race'], 'race.part'));
+  await assert.rejects(racingFinalize, (error: Error) => error.name === 'AbortError');
+  await racingAbort;
+  assert.equal(raceRemoved, true, 'abort/finalize race removes the temporary OPFS entry exactly through finalizer cleanup');
+
   console.log('videoChunkSink: direct OPFS File snapshot, large Blob streaming, memory fallback, setup/write/finalize failure and abort cleanup checks passed');
 } finally {
   if (originalNavigator) Object.defineProperty(globalThis, 'navigator', originalNavigator);
