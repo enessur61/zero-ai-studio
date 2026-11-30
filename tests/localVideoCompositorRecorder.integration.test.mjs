@@ -18,7 +18,13 @@ class FakeMediaStream {
 }
 class FakeMediaRecorder {
   static isTypeSupported(type) { return type.startsWith('video/webm'); }
-  constructor(stream, options = {}) { this.stream = stream; this.mimeType = options.mimeType || 'video/webm'; this.state = 'inactive'; }
+  constructor(stream, options = {}) {
+    this.stream = stream;
+    // Simulate a browser normalizing the requested codec MIME to its actual
+    // negotiated container MIME.
+    this.mimeType = options.mimeType?.split(';')[0] || 'video/webm';
+    this.state = 'inactive';
+  }
   start() {
     this.state = 'recording';
     if (recorderMode === 'early-stop') window.setTimeout(() => this.stop(), 0);
