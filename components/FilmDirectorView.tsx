@@ -740,7 +740,12 @@ export function FilmDirectorView({
                       setProductionVideoProjectId((current) => current === projectId ? '' : current);
                     }
                   } catch (exportError) {
-                    if (isVideoShareAbort(exportError)) return;
+                    if (isVideoShareAbort(exportError)) {
+                      if (videoShareGateRef.current.isCurrent(operation)) {
+                        setProductionExportMessage('Teilen wurde abgebrochen. Die Vorschau bleibt erhalten; du kannst den Vorgang erneut starten.');
+                      }
+                      return;
+                    }
                     if (videoShareGateRef.current.isCurrent(operation) && video.blob) {
                       setDownloadFallbackAvailable(true);
                       setProductionExportMessage('Die Übergabe ist fehlgeschlagen. Die Vorschau bleibt erhalten; du kannst den Safari-Download ausdrücklich erneut versuchen.');
@@ -787,7 +792,12 @@ export function FilmDirectorView({
                           setProductionVideoProjectId((current) => current === projectId ? '' : current);
                         }
                       } catch (exportError) {
-                        if (isVideoShareAbort(exportError)) return;
+                        if (isVideoShareAbort(exportError)) {
+                          if (videoShareGateRef.current.isCurrent(operation)) {
+                            setProductionExportMessage('Download-Versuch abgebrochen. Die Vorschau bleibt erhalten; du kannst es erneut versuchen.');
+                          }
+                          return;
+                        }
                         if (videoShareGateRef.current.isCurrent(operation)) {
                           setDownloadFallbackAvailable(true);
                           setProductionExportMessage('Der Safari-Download konnte nicht ausgelöst werden. Die Vorschau bleibt erhalten; du kannst es erneut versuchen.');

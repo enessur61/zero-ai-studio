@@ -180,6 +180,49 @@ gate.setMounted(true);
   preview = null;
 }
 
+// Native platform failures all preserve the exact preview, expose an
+// explicit retry, and release the lease exactly once after settlement.
+{
+  for (const name of ['DataError', 'NotAllowedError', 'InvalidStateError']) {
+    const blob = new Blob([name], { type: 'video/mp4' });
+    const video = { id: name, blob };
+    gate.updateCurrent(video, 'project-errors', 'project-errors');
+    const operation = gate.begin(video, 'project-errors', 'project-errors')!;
+    const nativeShare = deferred<void>();
+    let preview: typeof video | null = video;
+    let retryVisible = false;
+    const completion = nativeShare.promise.catch((error) => {
+      if (!isVideoShareAbort(error) && gate.isCurrent(operation)) retryVisible = true;
+    }).finally(() => { gate.finish(operation); });
+    nativeShare.reject(new DOMException('native share failed', name));
+    await completion;
+    assert.equal(preview, video, name + ' keeps the exact export preview');
+    assert.ok(preview);
+    assert.equal(preview.blob, blob, name + ' keeps the original Blob available for retry');
+    assert.equal(retryVisible, true, name + ' exposes explicit retry');
+    assert.equal(gate.finish(operation), false, name + ' operation is released exactly once');
+    const retry = gate.begin(video, 'project-errors', 'project-errors');
+    assert.ok(retry, name + ' permits a new user-initiated retry after settlement');
+    gate.finish(retry!);
+    preview = null;
+  }
+}
+
+// A faulty UI observer must not prevent the remaining subscribers from seeing
+// release, and every unsubscribe must remove its listener.
+{
+  const events: boolean[] = [];
+  const unsubscribeThrowing = subscribeVideoShareLease(() => { throw new Error('synthetic UI observer failure'); });
+  const unsubscribeHealthy = subscribeVideoShareLease(() => events.push(isVideoShareLeaseActive()));
+  gate.updateCurrent(videoA, 'project-observers', 'project-observers');
+  const operation = gate.begin(videoA, 'project-observers', 'project-observers')!;
+  assert.deepEqual(events, [true], 'healthy observer receives acquire despite another listener throwing');
+  unsubscribeThrowing();
+  gate.finish(operation);
+  assert.deepEqual(events, [true, false], 'healthy observer still receives release');
+  unsubscribeHealthy();
+}
+
 // A project switch may release the old preview URL, but the pending operation
 // must retain its Blob reference until native Promise settlement. It must not
 // clear or overwrite a newer project's preview.
