@@ -392,7 +392,7 @@ export async function renderTimelineVideo(
     failStopped = (error) => settle(() => reject(error));
     recorder.onstop = () => settle(() => {
       if (!chunks.length) reject(new Error('Der Videoexport hat keine Videodaten erzeugt. Bitte erneut versuchen.'));
-      else resolve(new Blob(chunks, { type: mimeType || recorder.mimeType || 'video/webm' }));
+      else resolve(new Blob(chunks, { type: mimeType || recorder.mimeType || '' }));
     });
     recorder.onerror = (event) => {
       const error = (event as Event & { error?: Error }).error;
