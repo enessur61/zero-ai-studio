@@ -1,4 +1,4 @@
-export interface ShareVideoOptions { blob: Blob; mimeType: string; fileName: string; }
+export interface ShareVideoOptions { blob: Blob; mimeType: string; fileName: string; containerVerified?: boolean; }
 export type VideoExportAction = 'shared' | 'downloaded';
 
 function isShareCancelled(error: unknown): boolean {
@@ -27,15 +27,23 @@ function triggerBrowserDownload(blob: Blob, fileName: string): void {
   }
 }
 
-export async function shareOrDownloadVideo({ blob, mimeType, fileName }: ShareVideoOptions): Promise<VideoExportAction> {
-  const header = new Uint8Array(await blob.slice(0, 16).arrayBuffer());
-  const isMp4Container = header.length >= 8 && String.fromCharCode(...header.slice(4, 8)) === 'ftyp';
-  const isWebmContainer = header.length >= 4 && header[0] === 0x1a && header[1] === 0x45 && header[2] === 0xdf && header[3] === 0xa3;
-  const detectedMime = isMp4Container ? 'video/mp4' : isWebmContainer ? 'video/webm' : '';
+export async function shareOrDownloadVideo({ blob, mimeType, fileName, containerVerified = false }: ShareVideoOptions): Promise<VideoExportAction> {
   const blobMime = blob.type.split(';')[0].trim().toLowerCase();
   const declaredMime = blobMime.startsWith('video/') ? blobMime : '';
-  // Blob.type can be empty in browser-produced MediaRecorder output. In that
-  // case trust the verified container signature, never an extension guess.
+  let detectedMime = '';
+  if (containerVerified) {
+    // Film Director passes this only after the compositor has inspected the
+    // actual container bytes. Keep this branch synchronous so navigator.share
+    // is invoked while Safari's transient user activation is still available.
+    detectedMime = mimeType.split(';')[0].trim().toLowerCase();
+  } else {
+    const header = new Uint8Array(await blob.slice(0, 16).arrayBuffer());
+    const isMp4Container = header.length >= 8 && String.fromCharCode(...header.slice(4, 8)) === 'ftyp';
+    const isWebmContainer = header.length >= 4 && header[0] === 0x1a && header[1] === 0x45 && header[2] === 0xdf && header[3] === 0xa3;
+    detectedMime = isMp4Container ? 'video/mp4' : isWebmContainer ? 'video/webm' : '';
+  }
+  // Blob.type may be empty for MediaRecorder/OPFS snapshots. In the verified
+  // path the compositor's byte-level check supplies the authoritative type.
   const actualMime = declaredMime || detectedMime;
   const extension = detectedMime === 'video/mp4' && actualMime === 'video/mp4'
     ? 'mp4'
