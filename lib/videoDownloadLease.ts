@@ -31,15 +31,15 @@ export function scheduleDownloadUrlRevocation(
   let revoked = false;
 
   const removeListeners = () => {
-    lifecycle.document?.removeEventListener('visibilitychange', onVisibilityChange);
-    lifecycle.window?.removeEventListener('pageshow', onPageShow);
-    lifecycle.window?.removeEventListener('pagehide', onPageHide);
+    try { lifecycle.document?.removeEventListener('visibilitychange', onVisibilityChange); } catch { /* URL revocation must still proceed */ }
+    try { lifecycle.window?.removeEventListener('pageshow', onPageShow); } catch { /* URL revocation must still proceed */ }
+    try { lifecycle.window?.removeEventListener('pagehide', onPageHide); } catch { /* URL revocation must still proceed */ }
   };
 
   const revokeOnce = () => {
     if (revoked) return;
     revoked = true;
-    if (timerId !== null) lifecycle.clearTimeout(timerId);
+    if (timerId !== null) { try { lifecycle.clearTimeout(timerId); } catch { /* continue with URL release */ } }
     timerId = null;
     removeListeners();
     try { URL.revokeObjectURL(url); } catch { /* browser may already have discarded it */ }
