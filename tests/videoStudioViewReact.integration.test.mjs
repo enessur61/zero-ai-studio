@@ -1014,6 +1014,12 @@ function setRaceVisibilityForClearTest(value) { Object.defineProperty(window.doc
   assert.equal(harness.getLongTimerScheduleAttempts(), revokeSchedulesBefore,
     'post-revoke listener retries never schedule');
   assert.equal(targetRevokeCalls, 1);
+  assert.equal(revoked.filter((url) => url === revokeRaceUrl).length, 1,
+    'host-side release followed by a throw is still one exact URL revocation');
+  assert.equal(harness.getActiveListenerCount('document', 'visibilitychange'), 0,
+    're-entrant terminal cleanup eventually removes the visibility listener');
+  assert.equal(harness.getActiveListenerCount('window', 'pageshow'), 0);
+  assert.equal(harness.getActiveListenerCount('window', 'pagehide'), 0);
   assert.ok(!revoked.includes(revokeRacePreview), 'download lease never revokes the separate React preview');
   assert.ok(!revoked.includes(soundtrackUrl), 'download lease never revokes borrowed soundtrack');
   URL.revokeObjectURL = revokeOriginal;
