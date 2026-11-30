@@ -5,7 +5,7 @@ const { window } = dom;
 const originalSetTimeout = window.setTimeout.bind(window);
 window.setTimeout = (callback, delay = 0, ...args) => { if (delay > 1000) return 0; queueMicrotask(() => callback(...args)); return 1; };
 window.clearTimeout = () => {};
-const tracks = []; let recorderMode = 'success', audioCloseCount = 0, sourceStopCount = 0, supportsMp4 = false;
+const tracks = []; let recorderMode = 'success', audioCloseCount = 0, sourceStopCount = 0, supportsMp4 = false, forceEmptyMime = false, recordedContainer = 'webm';
 class FakeTrack {
   constructor(kind) { this.kind = kind; this.stopped = false; tracks.push(this); }
   stop() { this.stopped = true; }
@@ -17,12 +17,12 @@ class FakeMediaStream {
   getAudioTracks() { return this.streamTracks.filter((track) => track.kind === 'audio'); }
 }
 class FakeMediaRecorder {
-  static isTypeSupported(type) { return type.startsWith(supportsMp4 ? 'video/mp4' : 'video/webm'); }
+  static isTypeSupported(type) { return !forceEmptyMime && type.startsWith(supportsMp4 ? 'video/mp4' : 'video/webm'); }
   constructor(stream, options = {}) {
     this.stream = stream;
     // Simulate a browser normalizing the requested codec MIME to its actual
     // negotiated container MIME.
-    this.mimeType = options.mimeType?.split(';')[0] || 'video/webm';
+    this.mimeType = forceEmptyMime ? '' : options.mimeType?.split(';')[0] || 'video/webm';
     this.state = 'inactive';
   }
   start() {
@@ -34,7 +34,7 @@ class FakeMediaRecorder {
     if (this.state !== 'recording') return;
     this.state = 'inactive';
     if (recorderMode !== 'empty' && recorderMode !== 'error') {
-      const bytes = this.mimeType.startsWith('video/webm')
+      const bytes = recordedContainer === 'webm'
         ? new Uint8Array([0x1a, 0x45, 0xdf, 0xa3, 0x93, 0x42])
         : new Uint8Array([0, 0, 0, 24, 0x66, 0x74, 0x79, 0x70]);
       this.ondataavailable?.({ data: new Blob([bytes], { type: this.mimeType }) });
@@ -110,6 +110,18 @@ try {
   supportsMp4 = false;
   run = await render('success');
   await assert.rejects(run.promise, /Safari hat keinen MP4-Container|keinen MP4-Export/);
+
+  // Some browser builds leave MediaRecorder.mimeType empty when the default
+  // recorder is selected. Verify that the final bytes, not a guessed WebM
+  // fallback, decide whether the iPhone MP4 export is accepted.
+  forceEmptyMime = true;
+  recordedContainer = 'mp4';
+  run = await render('success');
+  const defaultRecorderMp4 = await run.promise;
+  assert.equal(defaultRecorderMp4.mimeType, 'video/mp4');
+  assert.equal(defaultRecorderMp4.blob?.type, '');
+  forceEmptyMime = false;
+  recordedContainer = 'webm';
   Object.defineProperty(window.navigator, 'userAgent', { configurable: true, value: originalUserAgent });
   console.log('renderTimelineVideo JSDOM/FakeMediaRecorder integration: MP4/WebM signatures, iPhone MP4 gate, empty chunks, error, early stop, suspended audio and cleanup checks passed');
 } finally { window.setTimeout = originalSetTimeout; dom.window.close(); }
