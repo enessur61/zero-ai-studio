@@ -287,8 +287,7 @@ export async function renderTimelineVideo(
   const stopAudioKeepAlive = () => {
     if (audioKeepAliveStopped) return;
     audioKeepAliveStopped = true;
-    try { audioKeepAlive?.stop(); } catch { /* already stopped or context closed */ }
-    try { audioKeepAlive?.disconnect(); } catch { /* context closed */ }
+    stopAudioKeepAlive();
   };
 
   // Decode only the current scene and its predecessor. Loading every source
@@ -297,11 +296,11 @@ export async function renderTimelineVideo(
   const loadedVideos: Array<HTMLVideoElement | null> = new Array(renderScenes.length).fill(null);
 
   const canvas = document.createElement('canvas');
+  const releaseCanvas = () => { canvas.width = 0; canvas.height = 0; };
   canvas.width = width;
   canvas.height = height;
   const ctx = canvas.getContext('2d');
   if (!ctx) { stopAudioKeepAlive(); releaseCanvas(); throw new Error('Canvas 2D Kontext nicht verfügbar.'); }
-  const releaseCanvas = () => { canvas.width = 0; canvas.height = 0; };
 
   if (typeof MediaRecorder === 'undefined' || typeof canvas.captureStream !== 'function') {
     stopAudioKeepAlive();
@@ -629,8 +628,9 @@ export async function renderTimelineVideo(
     if (audioCtx && scheduledSources.length > 0) {
       if (audioCtx.state === 'suspended') {
         try {
-          await audioCtx.resume();
-        } catch {
+          await awaitWithAbort(audioCtx.resume(), signal);
+        } catch (error) {
+          if (signal?.aborted || (error instanceof DOMException && error.name === 'AbortError')) throw abortError();
           throw new Error('ZERO konnte die Audiospur nicht aktivieren. Bitte starte den Export erneut direkt über die Schaltfläche in Safari.');
         }
       }
@@ -652,12 +652,17 @@ export async function renderTimelineVideo(
       activeSceneLoadController = new AbortController();
       const abortSceneLoad = () => activeSceneLoadController?.abort();
       signal?.addEventListener('abort', abortSceneLoad, { once: true });
-      const [sceneImage, sceneVideo] = await Promise.all([
-        scene.imageUrl ? loadImage(scene.imageUrl, activeSceneLoadController.signal).catch((error) => { if (error instanceof DOMException && error.name === 'AbortError') throw error; return null; }) : Promise.resolve(null),
-        scene.videoUrl ? loadVideo(scene.videoUrl, activeSceneLoadController.signal).catch((error) => { if (error instanceof DOMException && error.name === 'AbortError') throw error; return null; }) : Promise.resolve(null),
-      ]);
-      signal?.removeEventListener('abort', abortSceneLoad);
-      activeSceneLoadController = null;
+      let sceneImage: HTMLImageElement | null;
+      let sceneVideo: HTMLVideoElement | null;
+      try {
+        [sceneImage, sceneVideo] = await Promise.all([
+          scene.imageUrl ? loadImage(scene.imageUrl, activeSceneLoadController.signal).catch((error) => { if (error instanceof DOMException && error.name === 'AbortError') throw error; return null; }) : Promise.resolve(null),
+          scene.videoUrl ? loadVideo(scene.videoUrl, activeSceneLoadController.signal).catch((error) => { if (error instanceof DOMException && error.name === 'AbortError') throw error; return null; }) : Promise.resolve(null),
+        ]);
+      } finally {
+        signal?.removeEventListener('abort', abortSceneLoad);
+        activeSceneLoadController = null;
+      }
       throwIfAborted();
       loadedImages[sIdx] = sceneImage;
       loadedVideos[sIdx] = sceneVideo;
