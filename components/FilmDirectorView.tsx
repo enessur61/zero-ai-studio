@@ -10,7 +10,7 @@ import { apiRequest } from '../lib/api.ts';
 import { shareOrDownloadVideo } from '../lib/videoExport.ts';
 import { ObjectUrlLease } from '../lib/objectUrlLease.ts';
 import { releaseVideoPreview } from '../lib/videoPreviewLease.ts';
-import { isVideoShareAbort, isVideoShareLeaseActive, subscribeVideoShareLease, VideoShareOperationGate } from '../lib/videoShareLifecycle.ts';
+import { abortProductionOnProjectSwitch, isVideoShareAbort, isVideoShareLeaseActive, subscribeVideoShareLease, VideoShareOperationGate } from '../lib/videoShareLifecycle.ts';
 import { renderTimelineVideo, type VideoRenderResult } from '../lib/localVideoCompositor.ts';
 import { FILM_PRODUCTION_DEFAULT_DURATION_SEC, FILM_PRODUCTION_MAX_DURATION_SEC, runAutonomousFilmProduction } from '../lib/filmProductionPipeline.ts';
 import { projectService } from '../lib/services/projectService.ts';
@@ -167,8 +167,18 @@ export function FilmDirectorView({
   }, [selectedSeriesId]);
 
   const [activeProjectId, setActiveProjectId] = useState(projects[0]?.id ?? '');
+  const activeProjectIdRef = useRef(activeProjectId);
   const activeProject = projects.find((p) => p.id === activeProjectId) ?? projects[0];
   videoShareGateRef.current.updateCurrent(productionVideo, productionVideoProjectId, activeProject?.id ?? '');
+
+  function handleActiveProjectSelection(nextProjectId: string) {
+    const previousProjectId = activeProjectIdRef.current;
+    if (previousProjectId !== nextProjectId) {
+      abortProductionOnProjectSwitch(previousProjectId, nextProjectId, productionAbortControllerRef.current);
+      activeProjectIdRef.current = nextProjectId;
+      setActiveProjectId(nextProjectId);
+    }
+  }
 
   const [regenSceneId, setRegenSceneId] = useState<string | null>(null);
   const [regenInstruction, setRegenInstruction] = useState(
@@ -366,6 +376,7 @@ export function FilmDirectorView({
           });
           if (isCurrentProduction() && !signal.aborted) {
             onProjectCreated(saved.project);
+            activeProjectIdRef.current = saved.project.id;
             setActiveProjectId(saved.project.id);
           }
           return saved.project;
@@ -395,6 +406,7 @@ export function FilmDirectorView({
         setDownloadFallbackAvailable(false);
         setProductionVideo(result.video);
         setProductionVideoProjectId(result.project.id);
+        activeProjectIdRef.current = result.project.id;
         setActiveProjectId(result.project.id);
       }
     } catch (err) {
@@ -842,7 +854,7 @@ export function FilmDirectorView({
                   <div>
                     <select
                       value={activeProject.id}
-                      onChange={(e) => setActiveProjectId(e.target.value)}
+                      onChange={(e) => handleActiveProjectSelection(e.target.value)}
                       className="bg-[#090B10] border border-white/[0.1] rounded-lg px-2.5 py-1.5 text-xs text-slate-300 mb-2"
                     >
                       {projects.map((p) => (

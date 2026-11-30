@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { isVideoShareAbort, isVideoShareLeaseActive, subscribeVideoShareLease, VideoShareOperationGate } from '../lib/videoShareLifecycle.ts';
+import { abortProductionOnProjectSwitch, isVideoShareAbort, isVideoShareLeaseActive, subscribeVideoShareLease, VideoShareOperationGate } from '../lib/videoShareLifecycle.ts';
 import { ObjectUrlLease } from '../lib/objectUrlLease.ts';
 import { releaseVideoPreview } from '../lib/videoPreviewLease.ts';
 
@@ -351,6 +351,19 @@ gate.setMounted(true);
   share.resolve();
   await completion;
   assert.equal(isVideoShareLeaseActive(), false, 'only native Promise settlement releases the lease');
+}
+
+
+{
+  const controller = new AbortController();
+  assert.equal(abortProductionOnProjectSwitch('project-A','project-A',controller),false,
+    'selecting the already active project does not cancel its render');
+  assert.equal(abortProductionOnProjectSwitch('project-A','project-B',controller),true,
+    'switching projects aborts the old production');
+  assert.equal(controller.signal.aborted,true);
+  assert.equal((controller.signal.reason as DOMException).name,'AbortError');
+  assert.equal(abortProductionOnProjectSwitch('project-B','project-C',controller),false,
+    'a completed cancellation is not reissued');
 }
 
 console.log('videoShareLifecycle: delayed share resolution, project switch, unmount, retry, single-flight and stale-finally isolation passed');

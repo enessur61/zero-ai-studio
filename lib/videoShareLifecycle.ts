@@ -88,3 +88,14 @@ export class VideoShareOperationGate<T extends object> {
 export function isVideoShareAbort(error: unknown): boolean {
   return Boolean(error && typeof error === 'object' && 'name' in error && error.name === 'AbortError');
 }
+
+/** Abort an in-flight Film Director render when the user explicitly switches projects. */
+export function abortProductionOnProjectSwitch(
+  currentProjectId: string,
+  nextProjectId: string,
+  controller: AbortController | null,
+): boolean {
+  if (currentProjectId === nextProjectId || !controller || controller.signal.aborted) return false;
+  controller.abort(new DOMException('Projekt wurde während der ZERO-Produktion gewechselt.', 'AbortError'));
+  return true;
+}
