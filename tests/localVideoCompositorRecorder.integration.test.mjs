@@ -62,6 +62,13 @@ const context = new Proxy({}, {
 });
 window.HTMLCanvasElement.prototype.getContext = () => context;
 window.HTMLCanvasElement.prototype.captureStream = () => new FakeMediaStream([new FakeTrack('video')]);
+const createdCanvases = [];
+const originalCreateElement = window.document.createElement.bind(window.document);
+window.document.createElement = ((tagName, options) => {
+  const element = originalCreateElement(tagName, options);
+  if (tagName.toLowerCase() === 'canvas') createdCanvases.push(element);
+  return element;
+});
 window.AudioContext = FakeAudioContext;
 Object.defineProperty(window.navigator, 'userAgent', { configurable: true, value: 'ZERO JSDOM integration test' });
 Object.assign(globalThis, { window, document: window.document, HTMLVideoElement: window.HTMLVideoElement, MediaRecorder: FakeMediaRecorder, MediaStream: FakeMediaStream, AudioContext: FakeAudioContext });
@@ -80,6 +87,8 @@ try {
   let run = await render('success'); const result = await run.promise;
   assert.ok(result.sizeBytes > 0); assert.ok(result.mimeType.startsWith('video/webm'));
   assert.ok(tracks.length >= 2 && tracks.every((track) => track.stopped));
+  assert.equal(createdCanvases.at(-1)?.width, 0, 'canvas backing store must be released after recording');
+  assert.equal(createdCanvases.at(-1)?.height, 0, 'canvas backing store must be released after recording');
   assert.equal(audioCloseCount, run.beforeClose + 1); assert.equal(sourceStopCount, run.beforeSourceStop + 1);
   run = await render('empty'); await assert.rejects(run.promise, /keine Videodaten/i);
   assert.ok(tracks.every((track) => track.stopped)); assert.equal(audioCloseCount, run.beforeClose + 1);
