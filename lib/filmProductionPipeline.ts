@@ -160,9 +160,21 @@ export async function runAutonomousFilmProduction(
     // Never persist browser blob: URLs: they are ephemeral and invalid after reload.
     const persistedScenes = renderScenes.map(({ videoUrl: _temporaryVideoUrl, ...scene }) => scene);
     const savedProject = await services.saveProject(project.id, persistedScenes);
+    if (!Array.isArray(savedProject.scenes) || savedProject.scenes.length !== persistedScenes.length) {
+      throw new Error('Die Serverspeicherung hat nicht alle Filmszenen bestätigt. ZERO stoppt vor dem Export, damit kein unvollständiger Film entsteht.');
+    }
+    const savedSceneIds = savedProject.scenes.map((scene) => scene.id);
+    const expectedSceneIds = persistedScenes.map((scene) => scene.id);
+    if (savedSceneIds.some((id, index) => id !== expectedSceneIds[index])) {
+      throw new Error('Die gespeicherte Szenenreihenfolge stimmt nicht mit dem Drehbuch überein. ZERO stoppt vor dem Export.');
+    }
     const savedDuration = savedProject.scenes.reduce((sum, scene) => sum + scene.durationSec, 0);
+    const expectedDuration = persistedScenes.reduce((sum, scene) => sum + scene.durationSec, 0);
     if (savedDuration > FILM_PRODUCTION_MAX_DURATION_SEC) {
       throw new Error(`Gespeicherte Szenen überschreiten das 20-Minuten-Limit (${savedDuration}s).`);
+    }
+    if (Math.abs(savedDuration - expectedDuration) > 0.001) {
+      throw new Error(`Die Serverspeicherung hat die Filmlänge verändert (${expectedDuration}s angefordert, ${savedDuration}s gespeichert). ZERO stoppt vor dem Export.`);
     }
 
     onProgress?.({ percent: 70, label: 'ZERO schneidet den finalen Hochkantfilm...', stage: 'rendering' });
