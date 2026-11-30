@@ -65,6 +65,7 @@ export function FilmDirectorView({
   productionVideoRef.current = productionVideo;
   const [videoShareInProgress, setVideoShareInProgress] = useState(false);
   const [productionExportMessage, setProductionExportMessage] = useState('');
+  const [downloadFallbackAvailable, setDownloadFallbackAvailable] = useState(false);
   const productionPreviewRef = useRef<HTMLVideoElement | null>(null);
   const productionVideoUrlLeaseRef = useRef(new ObjectUrlLease());
   const videoShareInFlightRef = useRef(false);
@@ -124,6 +125,7 @@ export function FilmDirectorView({
       setProductionVideo(null);
       setProductionVideoProjectId('');
       setProductionExportMessage('');
+      setDownloadFallbackAvailable(false);
     }
   }, [activeProject?.id, productionVideo, productionVideoProjectId]);
 
@@ -296,6 +298,7 @@ export function FilmDirectorView({
     setError(null);
     setProductionWarnings([]);
     setProductionExportMessage('');
+    setDownloadFallbackAvailable(false);
     setProductionVideo(null);
     setProductionVideoProjectId('');
     setProductionProgress({ percent: 1, label: 'ZERO startet die autonome Episode...' });
@@ -370,6 +373,7 @@ export function FilmDirectorView({
         throw new DOMException('ZERO-Produktion wurde abgebrochen.', 'AbortError');
       }
       setProductionWarnings(result.warnings);
+      setDownloadFallbackAvailable(false);
       setProductionVideo(result.video);
       setProductionVideoProjectId(result.project.id);
       setActiveProjectId(result.project.id);
@@ -709,17 +713,25 @@ export function FilmDirectorView({
                       containerVerified: true,
                     });
                     if (componentMountedRef.current && productionVideoRef.current === video && activeProjectIdRef.current === projectId) {
+                      if (action === 'share-unavailable') {
+                        setDownloadFallbackAvailable(true);
+                        setProductionExportMessage('Safari konnte die Datei nicht über das Teilen-Menü übergeben. Du kannst den Download in einem zweiten Schritt ausdrücklich versuchen.');
+                        return;
+                      }
+                      setDownloadFallbackAvailable(false);
                       setProductionExportMessage(action === 'shared'
-                        ? 'MP4 geteilt. Die temporäre Vorschau wurde zur Speicherfreigabe geschlossen.'
-                        : 'Safari wurde zum Download aufgefordert. Die Vorschau wurde freigegeben; den tatsächlichen Downloadabschluss kann die Web-App nicht bestätigen.');
-                      // Only clear the exact export that was shared/downloaded;
+                        ? 'MP4 an das Teilen-Menü übergeben. Die temporäre Vorschau wurde freigegeben.'
+                        : action === 'opened'
+                          ? 'Safari wurde gebeten, das MP4 in einem neuen Tab zu öffnen. Dort kannst du das Video über das Teilen-Menü sichern.'
+                          : 'Safari wurde zum Download aufgefordert. Die Vorschau wurde freigegeben; den tatsächlichen Downloadabschluss kann die Web-App nicht bestätigen.');
+                      // Only clear the exact export that was handed off;
                       // a newer render or project switch must not be changed by
                       // a stale completion from an older share sheet.
                       setProductionVideo(null);
                       setProductionVideoProjectId((current) => current === projectId ? '' : current);
                     }
                   } catch (exportError) {
-                    if (exportError instanceof DOMException && exportError.name === 'AbortError') return;
+                    if (exportError instanceof Error && exportError.name === 'AbortError') return;
                     if (componentMountedRef.current) setError(exportError instanceof Error ? exportError.message : 'Video konnte nicht geteilt oder heruntergeladen werden.');
                   } finally {
                     videoShareInFlightRef.current = false;
@@ -730,6 +742,48 @@ export function FilmDirectorView({
               >
                 {videoShareInProgress ? 'Video wird übergeben…' : 'Video teilen / herunterladen'}
               </button>
+              {downloadFallbackAvailable && productionVideo && productionVideoProjectId === activeProject?.id && (
+                <div className="space-y-2 rounded-xl border border-amber-400/20 bg-amber-400/[0.06] p-3">
+                  <p role="status" className="text-xs text-amber-100">{productionExportMessage}</p>
+                  <button
+                    type="button"
+                    disabled={videoShareInProgress}
+                    onClick={async () => {
+                      const video = productionVideo;
+                      const projectId = productionVideoProjectId;
+                      if (!video?.blob || videoShareInFlightRef.current) return;
+                      videoShareInFlightRef.current = true;
+                      setVideoShareInProgress(true);
+                      try {
+                        const action = await shareOrDownloadVideo({
+                          blob: video.blob,
+                          mimeType: video.mimeType,
+                          fileName: activeProject?.title || 'zero-episode',
+                          containerVerified: true,
+                          skipNativeShare: true,
+                        });
+                        if (componentMountedRef.current && productionVideoRef.current === video && activeProjectIdRef.current === projectId) {
+                          setDownloadFallbackAvailable(false);
+                          setProductionExportMessage(action === 'opened'
+                            ? 'Safari wurde gebeten, das MP4 in einem neuen Tab zu öffnen. Nutze dort das Teilen-Menü zum Sichern.'
+                            : 'Safari wurde zum Download aufgefordert. Der tatsächliche Downloadabschluss ist für die Web-App nicht feststellbar.');
+                          setProductionVideo(null);
+                          setProductionVideoProjectId((current) => current === projectId ? '' : current);
+                        }
+                      } catch (exportError) {
+                        if (exportError instanceof Error && exportError.name === 'AbortError') return;
+                        if (componentMountedRef.current) setError(exportError instanceof Error ? exportError.message : 'Safari-Download konnte nicht ausgelöst werden.');
+                      } finally {
+                        videoShareInFlightRef.current = false;
+                        if (componentMountedRef.current) setVideoShareInProgress(false);
+                      }
+                    }}
+                    className="min-h-[40px] rounded-lg border border-amber-300/30 px-3 text-xs font-semibold text-amber-50 disabled:opacity-50"
+                  >
+                    {videoShareInProgress ? 'Download wird vorbereitet…' : 'Download über Safari versuchen'}
+                  </button>
+                </div>
+              )}
             </div>
           )}
           {productionExportMessage && !productionVideo && (
