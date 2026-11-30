@@ -324,7 +324,10 @@ export async function renderTimelineVideo(
         mimeType: candidate,
         ...recorderOptions,
       });
-      mimeType = candidate;
+      // Read the recorder's negotiated MIME type, not just the requested
+      // candidate. The browser may normalize codec parameters or choose a
+      // different supported container.
+      mimeType = recorder.mimeType || candidate;
       break;
     } catch (error) {
       recorderError = error;
@@ -404,7 +407,16 @@ export async function renderTimelineVideo(
   try {
     recorder.start(1000);
     if (audioCtx && scheduledSources.length > 0) {
-      if (audioCtx.state === 'suspended') await audioCtx.resume().catch(() => {});
+      if (audioCtx.state === 'suspended') {
+        try {
+          await audioCtx.resume();
+        } catch {
+          throw new Error('ZERO konnte die Audiospur nicht aktivieren. Bitte starte den Export erneut direkt über die Schaltfläche in Safari.');
+        }
+      }
+      if (audioCtx.state !== 'running') {
+        throw new Error('ZERO konnte die Audiospur nicht starten. Der Export wurde gestoppt, damit kein Video ohne den angeforderten Ton entsteht.');
+      }
       const baseTime = audioCtx.currentTime;
       for (const src of scheduledSources) {
         const tagged = src as AudioBufferSourceNode & { _startOffset?: number; _maxDur?: number };
