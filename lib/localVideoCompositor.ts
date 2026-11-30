@@ -324,10 +324,10 @@ export async function renderTimelineVideo(
         'video/webm;codecs=vp8',
         'video/webm',
       ];
-  // Long iPhone exports use a lower bitrate to keep the final in-memory MP4
-  // within realistic mobile-browser memory limits; short clips retain 6 Mbps.
+  // Long iPhone exports use 720p, a reduced bitrate and five-second chunks.
+  // These reduce memory pressure but do not make a 20-minute in-memory Blob risk-free.
   const targetVideoBitrate = rawTotal >= 900
-    ? (isAppleMobileBrowser ? 1_250_000 : 2_000_000)
+    ? (isAppleMobileBrowser ? 1_100_000 : 2_000_000)
     : rawTotal >= 600
       ? (isAppleMobileBrowser ? 1_600_000 : 2_500_000)
       : rawTotal >= 180 ? 4_000_000 : 6_000_000;
