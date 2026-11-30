@@ -99,10 +99,10 @@ globalThis.fetch = async () => ({ ok: true, arrayBuffer: async () => new ArrayBu
 URL.createObjectURL = () => 'blob:zero-test';
 const { renderTimelineVideo } = await import('../lib/localVideoCompositor.ts');
 const scene = { id: 'scene-1', index: 1, title: 'Testszene', location: 'Innen', timeOfDay: 'Nacht', durationSec: 1, cameraMovement: 'Statisch', characterIds: [], narrationText: 'Test', dialogueText: '', subtitleText: 'Test', soundCue: '', imagePrompt: '', videoPrompt: '', status: 'Entwurf' };
-async function render(mode, withAudio = true) {
+async function render(mode, withAudio = true, extraOptions = {}) {
   recorderMode = mode; tracks.length = 0;
   const beforeClose = audioCloseCount, beforeSourceStop = sourceStopCount;
-  const promise = renderTimelineVideo({ scenes: [scene], aspectRatio: '9:16', burnSubtitles: false, ...(withAudio ? { audioUrl: 'data:audio/test' } : {}) });
+  const promise = renderTimelineVideo({ scenes: [scene], aspectRatio: '9:16', burnSubtitles: false, ...(withAudio ? { audioUrl: 'data:audio/test' } : {}), ...extraOptions });
   return { promise, beforeClose, beforeSourceStop };
 }
 try {
@@ -120,6 +120,12 @@ try {
   assert.ok(tracks.every((track) => track.stopped)); assert.equal(audioCloseCount, run.beforeClose + 1);
   run = await render('audio-suspended'); await assert.rejects(run.promise, /Audiospur nicht starten/);
   assert.ok(tracks.every((track) => track.stopped)); assert.equal(audioCloseCount, run.beforeClose + 1);
+  const abortController = new AbortController();
+  run = await render('success', true, { signal: abortController.signal, onProgress: () => abortController.abort() });
+  await assert.rejects(run.promise, (error) => error.name === 'AbortError');
+  assert.ok(tracks.every((track) => track.stopped), 'cancel must stop every stream track');
+  assert.equal(audioCloseCount, run.beforeClose + 1, 'cancel must close AudioContext');
+  assert.equal(createdCanvases.at(-1)?.width, 0, 'cancel must release canvas backing memory');
 
   const originalUserAgent = window.navigator.userAgent;
   Object.defineProperty(window.navigator, 'userAgent', { configurable: true, value: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Version/18.0 Mobile/15E148 Safari/604.1' });
