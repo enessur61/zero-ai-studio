@@ -90,6 +90,16 @@ export function FilmDirectorView({
     if (productionVideo?.videoUrl.startsWith('blob:')) URL.revokeObjectURL(productionVideo.videoUrl);
   }, [productionVideo]);
 
+  // A rendered episode can retain a large 20-minute Blob. Release it when the
+  // user switches to another project instead of keeping the hidden export in
+  // React state and consuming iPhone memory.
+  useEffect(() => {
+    if (productionVideo && productionVideoProjectId !== activeProject?.id) {
+      setProductionVideo(null);
+      setProductionVideoProjectId('');
+    }
+  }, [activeProject?.id, productionVideo, productionVideoProjectId]);
+
   useEffect(() => {
     let cancelled = false;
     apiRequest<{ series: ContinuitySeries[] }>('/api/continuity/series').then((data) => { if (!cancelled) setContinuitySeries(data.series.filter((series) => !series.archivedAt)); }).catch((err) => { if (!cancelled) setContinuityNotice(err instanceof Error ? err.message : 'Serien konnten nicht geladen werden.'); });
