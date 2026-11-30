@@ -277,7 +277,7 @@ export function FilmDirectorView({
     try {
       let defaultCharacter = characters.find((item) => item.id === characterId);
       const result = await runAutonomousFilmProduction({
-        createDraft: async () => {
+        createDraft: async (signal) => {
           const draft = await apiRequest<{
             project: StudioProject;
             imageGenerationWarnings?: string[];
@@ -291,11 +291,12 @@ export function FilmDirectorView({
               generateImages,
               ...(selectedSeriesId ? { seriesId: selectedSeriesId } : {}),
             }),
+            signal,
           });
           defaultCharacter = characters.find((item) => draft.project.characterIds.includes(item.id)) || defaultCharacter;
           return draft;
         },
-        generateVoiceover: async (scene) => {
+        generateVoiceover: async (scene, signal) => {
           const sceneCharacter = characters.find((item) => scene.characterIds.includes(item.id)) || defaultCharacter;
           const tts = await apiRequest<{ audioDataUrl: string; modelUsed?: string }>('/api/audio/tts', {
             method: 'POST',
@@ -304,11 +305,12 @@ export function FilmDirectorView({
               voiceName: sceneCharacter?.voiceName || 'Kore',
               style: sceneCharacter?.voiceStyle || 'Ruhige, klare deutsche Thriller-Erzählstimme',
             }),
+            signal,
           });
           return { audioDataUrl: tts.audioDataUrl, modelUsed: tts.modelUsed };
         },
-        saveProject: async (projectId, scenes) => {
-          const currentProject = await projectService.get(projectId);
+        saveProject: async (projectId, scenes, signal) => {
+          const currentProject = await projectService.get(projectId, signal);
           const saved = await apiRequest<{ project: StudioProject }>(`/api/projects/${projectId}`, {
             method: 'PUT',
             body: JSON.stringify({
@@ -317,6 +319,7 @@ export function FilmDirectorView({
               snapshotNote: 'ZERO autonome Episode: Szenen und verfügbare Voiceovers',
               expectedVersion: currentProject.version,
             }),
+            signal,
           });
           onProjectCreated(saved.project);
           setActiveProjectId(saved.project.id);
