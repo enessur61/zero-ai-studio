@@ -5,12 +5,13 @@ const originalCreateObjectURL = URL.createObjectURL, originalRevokeObjectURL = U
 const originalFile = globalThis.File, originalDateNow = Date.now;
 let fakeNow = 0;
 Date.now = () => fakeNow;
-let clickedDownload = '', sharedFile: File | undefined, shareAllowed = true, canShareThrows = false, createElementThrows = false;
+let clickedDownload = '', openedTarget = '', sharedFile: File | undefined, shareAllowed = true, canShareThrows = false, createElementThrows = false, supportsDownloadAttribute = true;
 let shareError: Error | undefined;
 const revokedUrls: string[] = [];
 const scheduledTimers: Array<() => void> = [];
 let clickThrows = false;
-const fakeAnchor = { href: '', download: '', rel: '', style: { display: '' }, click() { if (clickThrows) throw new Error('synthetic download activation failure'); clickedDownload = this.download; }, remove() {} };
+const fakeAnchor = { href: '', download: '', target: '', rel: '', style: { display: '' }, click() { if (clickThrows) throw new Error('synthetic download activation failure'); clickedDownload = this.download; openedTarget = this.target; }, remove() {} };
+const fakeAnchorWithoutDownload = { href: '', target: '', rel: '', style: { display: '' }, click() { if (clickThrows) throw new Error('synthetic open activation failure'); openedTarget = this.target; }, remove() {} };
 Object.defineProperty(globalThis, 'navigator', { configurable: true, value: {
   canShare: () => { if (canShareThrows) throw new Error('canShare unavailable'); return shareAllowed; },
   share: async (data: ShareData) => {
@@ -18,13 +19,13 @@ Object.defineProperty(globalThis, 'navigator', { configurable: true, value: {
     if (shareError) throw shareError;
   },
 } });
-const fakeDocument = { visibilityState: 'visible', addEventListener() {}, removeEventListener() {}, createElement: () => { if (createElementThrows) throw new Error('DOM unavailable'); return fakeAnchor; }, body: { appendChild() {} } };
+const fakeDocument = { visibilityState: 'visible', addEventListener() {}, removeEventListener() {}, createElement: () => { if (createElementThrows) throw new Error('DOM unavailable'); return supportsDownloadAttribute ? fakeAnchor : fakeAnchorWithoutDownload; }, body: { appendChild() {} } };
 Object.defineProperty(globalThis, 'document', { configurable: true, value: fakeDocument });
 Object.defineProperty(globalThis, 'window', { configurable: true, value: {
   addEventListener() {},
   removeEventListener() {},
   setTimeout(callback: () => void, delay: number) {
-    assert.equal(delay, 60_000, 'download URLs should remain alive long enough for Safari to consume them');
+    assert.ok(delay === 60_000 || delay === 300_000, 'download URLs use a bounded lease; opened-tab fallback gets a longer handoff window');
     scheduledTimers.push(() => { fakeNow += delay; callback(); });
     return scheduledTimers.length;
   },
@@ -107,6 +108,17 @@ try {
   assert.equal(sharedFile?.size, largeMp4.size, 'large file size is preserved for Web Share');
   assert.equal(sharedFile?.type, 'video/mp4');
 
+  // A browser without the download attribute must open the Blob URL as media
+  // instead of pretending that a download was started.
+  supportsDownloadAttribute = false;
+  shareAllowed = false;
+  const beforeOpenFallback = scheduledTimers.length;
+  assert.equal(await shareOrDownloadVideo({ blob: mp4, mimeType: 'video/mp4', fileName: 'Open-Fallback', containerVerified: true }), 'opened');
+  assert.equal(openedTarget, '_blank', 'unsupported download attribute uses a new-tab media handoff');
+  assert.equal(scheduledTimers.length, beforeOpenFallback + 1, 'new-tab media handoff keeps a longer bounded Blob URL lease');
+  supportsDownloadAttribute = true;
+  shareAllowed = true;
+
   // Failed anchor creation/activation must not keep an unused large Blob URL alive.
   shareAllowed = false;
   createElementThrows = true;
@@ -145,7 +157,7 @@ try {
   Object.defineProperty(globalThis, 'File', { configurable: true, value: NativeFile });
   scheduledTimers.at(-1)?.();
   assert.equal(revokedUrls.at(-1), 'blob:test');
-  console.log('videoExport: container-based MIME recovery, native share, canShare-less Safari fallback, cancellation, download fallback, and object-URL revocation checks passed');
+  console.log('videoExport: container MIME recovery, guarded native file share, cancellation, supported/unsupported download attribute, large Blob handoff and URL cleanup passed');
 } finally {
   Object.defineProperty(globalThis, 'navigator', { configurable: true, value: originalNavigator });
   Object.defineProperty(globalThis, 'document', { configurable: true, value: originalDocument });
