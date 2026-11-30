@@ -45,8 +45,15 @@ export function releaseVideoPreview(video: PreviewMediaElement | null, lease: Ob
   const existing = pendingDetach.get(video);
   if (existing?.has(url)) return false;
   // The captured element may already display a newer React preview. Never
+  // detach that newer source while cleaning up the previous URL.
+  try {
+    if (video.getAttribute('src') !== url && video.currentSrc !== url) return lease.release(url);
+  } catch { return false; }
   let listenerInstalled = false;
   const onEmptied = () => {
+    // removeEventListener can fail on detached WebKit elements. The identity
+    // token prevents such a stale callback from revoking a subsequently retained URL.
+    if (pendingDetach.get(video)?.get(url) !== onEmptied) return;
     if (video.currentSrc !== '') return;
     if (listenerInstalled) clearPending(video, url, onEmptied);
     else {
