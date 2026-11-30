@@ -162,6 +162,21 @@ try {
   assert.ok(tracks.every((track) => track.stopped));
   assert.equal(createdCanvases.at(-1)?.width, 0, 'abort during AudioContext activation releases canvas');
 
+  // A background transition during pre-recorder AudioContext activation
+  // is also observed; lifecycle monitoring starts before asynchronous setup.
+  const earlyVisibilityDescriptor = Object.getOwnPropertyDescriptor(window.document, 'visibilityState');
+  run = await render('audio-resume-pending', true);
+  for (let i = 0; i < 12 && !resolveAudioResume; i++) await Promise.resolve();
+  assert.equal(typeof resolveAudioResume, 'function');
+  Object.defineProperty(window.document, 'visibilityState', { configurable: true, value: 'hidden' });
+  window.document.dispatchEvent(new window.Event('visibilitychange'));
+  await assert.rejects(run.promise, /AbortError/);
+  resolveAudioResume?.();
+  assert.ok(tracks.every((track) => track.stopped));
+  assert.equal(createdCanvases.at(-1)?.width, 0, 'backgrounding during audio setup releases canvas');
+  if (earlyVisibilityDescriptor) Object.defineProperty(window.document, 'visibilityState', earlyVisibilityDescriptor);
+  else delete window.document.visibilityState;
+
   // Abort during an unresolved image load must actively cancel the image
   // request and settle the export without waiting for a future load event.
   const originalImage = globalThis.Image;
