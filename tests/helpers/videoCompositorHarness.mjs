@@ -22,7 +22,7 @@ window.clearTimeout = (id) => {
   const timer = [...longTimers, ...heldFrameTimers].find((item) => item.id === id);
   if (timer) timer.cleared = true;
 };
-function fireLongTimer(delay) { const timer = longTimers.find((item) => item.delay === delay && !item.cleared); assert.ok(timer, `expected active ${delay}ms timer`); timer.cleared = true; timer.callback(); }
+function fireLongTimer(delay) { const timer = longTimers.find((item) => item.delay === delay && !item.cleared); assert.ok(timer, `expected active ${delay}ms timer`); timer.cleared = true; advanceTime(delay); timer.callback(); }
 function advanceTime(ms) { assert.ok(Number.isFinite(ms) && ms >= 0); virtualNow += ms; }
 function getActiveLongTimer(delay) { return [...longTimers].reverse().find((item) => item.delay === delay && !item.cleared) ?? null; }
 function concatBytes(...parts) { const out = new Uint8Array(parts.reduce((n,p)=>n+p.length,0)); let o=0; for(const p of parts){out.set(p,o);o+=p.length;} return out; }
