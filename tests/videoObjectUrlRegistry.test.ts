@@ -80,4 +80,32 @@ function makeRegistry() {
   assert.equal(registry.has(exportUrl), false);
   assert.equal(registry.has(pendingImport), false);
 }
+
+{
+  const { registry, create, revoked } = makeRegistry();
+  // Mirrors VideoStudioView's asynchronous scene restoration: the component
+  // unmounts while loadSceneVideoClip is pending, then the late result creates
+  // a URL and the inactive effect releases its scene reference.
+  registry.releaseAll();
+  const lateRestored = create('project-late', 'scene-late', 'restored');
+  assert.equal(registry.has(lateRestored), true, 'late completion is registered even after the earlier unmount cleanup');
+  assert.equal(registry.releaseSceneReference(lateRestored, 'project-late', 'scene-late'), true,
+    'the inactive async effect can still release its late-created scene reference');
+  assert.deepEqual(revoked, [lateRestored], 'late completion after unmount does not orphan a Blob URL');
+  assert.deepEqual(registry.releaseAll(), [], 'a subsequent unmount remains idempotent');
+}
+
+{
+  const { registry, create, revoked } = makeRegistry();
+  const shared = create('project-a', 'scene-a', 'generated');
+  registry.retainPreview(shared, 'preview-old-element', 'project-a', 'generated');
+  registry.retainPreview(shared, 'preview-new-element', 'project-a', 'generated');
+  assert.equal(registry.releasePreview(shared, 'preview-old-element'), true);
+  assert.equal(registry.has(shared), true, 'old React preview cleanup cannot revoke a URL retained by the replacement element');
+  assert.equal(registry.releasePreview(shared, 'preview-new-element'), true);
+  assert.equal(registry.has(shared), true, 'scene ownership outlives both preview elements');
+  assert.equal(registry.releaseSceneReference(shared, 'project-a', 'scene-a'), true);
+  assert.deepEqual(revoked, [shared], 'final scene owner revokes the shared preview URL exactly once');
+}
+
 console.log('Video object URL registry tests passed: project switch, multiple clips, preview replacement and unmount.');

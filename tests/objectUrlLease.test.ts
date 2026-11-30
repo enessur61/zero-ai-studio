@@ -110,4 +110,44 @@ import { ObjectUrlLease } from '../lib/objectUrlLease.ts';
   assert.deepEqual(revoked, ['blob:first-independent-url', 'blob:second-independent-url']);
 }
 
+
+{
+  const revoked: string[] = [];
+  const first = new ObjectUrlLease((url) => revoked.push(url));
+  const second = new ObjectUrlLease((url) => revoked.push('second:' + url));
+  first.adopt('blob:duplicate-adopt');
+  first.adopt('blob:duplicate-adopt');
+  second.adopt('blob:duplicate-adopt');
+  assert.equal(first.release('blob:duplicate-adopt'), true);
+  assert.deepEqual(revoked, [], 'duplicate adopt in one lease is idempotent and does not inflate the owner count');
+  assert.equal(second.release('blob:duplicate-adopt'), true);
+  assert.deepEqual(revoked, ['blob:duplicate-adopt']);
+}
+
+{
+  const revoked: string[] = [];
+  const source = new ObjectUrlLease((url) => revoked.push(url));
+  const failingDestination = new class extends ObjectUrlLease {
+    override adopt(_url: string): string { throw new Error('destination refused ownership'); }
+  }();
+  source.adopt('blob:failed-destination-handoff');
+  assert.throws(() => source.transfer('blob:failed-destination-handoff', failingDestination), /refused ownership/);
+  assert.equal(source.has('blob:failed-destination-handoff'), true, 'failed destination adoption leaves source ownership intact');
+  assert.deepEqual(revoked, [], 'failed transfer cannot revoke the source URL');
+  source.releaseAll();
+  assert.deepEqual(revoked, ['blob:failed-destination-handoff']);
+}
+
+{
+  const revoked: string[] = [];
+  const source = new ObjectUrlLease((url) => revoked.push(url));
+  const destination = new ObjectUrlLease((url) => revoked.push('wrong:' + url));
+  source.adopt('blob:release-all-after-transfer');
+  assert.equal(source.transfer('blob:release-all-after-transfer', destination), true);
+  assert.deepEqual(source.releaseAll(), [], 'source unmount after transfer has no stale URL to revoke');
+  assert.equal(destination.has('blob:release-all-after-transfer'), true, 'destination retains ownership after source releaseAll');
+  destination.releaseAll();
+  assert.deepEqual(revoked, ['blob:release-all-after-transfer']);
+}
+
 console.log('Object URL lease tests passed: replacement, one-time cleanup, transfer and data URL safety.');

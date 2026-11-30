@@ -24,8 +24,9 @@ export class ObjectUrlLease {
   }
 
   /**
-   * Transfer ownership to another component without revoking the URL.
-   * The receiving lease must adopt the URL after this call.
+   * Transfer ownership without revoking the URL. Supplying a destination
+   * adopts before relinquishing the source; omitting it hands ownership to
+   * an external consumer, which must keep the URL alive and eventually revoke it.
    */
   transfer(url: string, destination?: ObjectUrlLease): boolean {
     if (!this.owned.has(url)) return false;
