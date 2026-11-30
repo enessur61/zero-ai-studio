@@ -96,7 +96,7 @@ try {
   const largeBytes = new Uint8Array(24 * 1024 * 1024);
   largeBytes.set([0, 0, 0, 24, 102, 116, 121, 112]);
   const largeMp4 = new Blob([largeBytes], { type: 'video/mp4' });
-  assert.equal(await shareOrDownloadVideo({ blob: largeMp4, mimeType: 'video/mp4', fileName: 'Large' }), 'shared');
+  assert.equal(await shareOrDownloadVideo({ blob: largeMp4, mimeType: 'video/mp4', fileName: 'Large', containerVerified: true }), 'shared');
   assert.equal(sharedFile?.size, largeMp4.size, 'large file size is preserved for Web Share');
   assert.equal(sharedFile?.type, 'video/mp4');
 
