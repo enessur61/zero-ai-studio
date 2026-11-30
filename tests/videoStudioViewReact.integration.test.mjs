@@ -519,6 +519,72 @@ try {
   if (visibilityDescriptor) Object.defineProperty(window.document, 'visibilityState', visibilityDescriptor);
   else delete window.document.visibilityState;
 
+  // Early and strongly delayed callbacks through the real React download path.
+  const earlyRootNode = window.document.createElement('div');
+  window.document.body.appendChild(earlyRootNode);
+  const earlyRoot = createRoot(earlyRootNode);
+  await act(async () => { earlyRoot.render(renderView()); await tick(); });
+  await clickButton((label) => label.includes('Video rendern'));
+  assert.equal(renderCalls.length, 8);
+  await settleRender(7);
+  assert.equal(renderCalls[7].result.audioPlaybackVerified, false);
+  nativeShareMode = 'unavailable';
+  await clickButton((label) => label.includes('Auf dem iPhone teilen oder sichern'));
+  await clickButton((label) => label.includes('Auf dem iPhone teilen oder sichern'));
+  const earlyDownloadUrl = anchorHandoffs.at(-1).href;
+  const earlyPreviewUrl = renderCalls[7].result.videoUrl;
+  assert.match(earlyDownloadUrl, /^blob:/);
+  assert.ok(window.document.querySelector('video[src="' + earlyPreviewUrl + '"]'));
+  const addsBeforeEarly = {
+    visibility: harness.getListenerAddAttempts('document', 'visibilitychange'),
+    pageshow: harness.getListenerAddAttempts('window', 'pageshow'),
+    pagehide: harness.getListenerAddAttempts('window', 'pagehide'),
+  };
+  const attemptsBeforeEarly = harness.getLongTimerScheduleAttempts();
+  const originalEarlyTimer = harness.getActiveLongTimer(60_000);
+  assert.ok(originalEarlyTimer, 'real share fallback installs its initial 60-second lease timer');
+  harness.failNextLongTimers(2);
+  harness.fireLongTimer(60_000, 10_000);
+  assert.equal(harness.getLongTimerScheduleAttempts(), attemptsBeforeEarly + 2,
+    'early callback tries to re-arm for 50 seconds and scheduling fails');
+  assert.equal(harness.getActiveLongTimer(50_000), null);
+  assert.ok(!revoked.includes(earlyDownloadUrl), 'early callback cannot revoke the URL');
+  window.document.dispatchEvent(new window.Event('visibilitychange'));
+  assert.equal(harness.getLongTimerScheduleAttempts(), attemptsBeforeEarly + 3,
+    'first lifecycle retry fails as configured');
+  assert.equal(harness.getActiveLongTimer(50_000), null);
+  window.document.dispatchEvent(new window.Event('visibilitychange'));
+  const earlyRetryTimer = harness.getActiveLongTimer(50_000);
+  assert.equal(harness.getLongTimerScheduleAttempts(), attemptsBeforeEarly + 4,
+    'later visible event schedules exactly the remaining 50 seconds');
+  assert.ok(earlyRetryTimer);
+  window.document.dispatchEvent(new window.Event('visibilitychange'));
+  window.dispatchEvent(new window.Event('pageshow'));
+  assert.equal(harness.getActiveLongTimer(50_000), earlyRetryTimer,
+    'repeated lifecycle events cannot create a duplicate active timer');
+  assert.equal(harness.getActiveListenerCount('document', 'visibilitychange'), 1);
+  assert.equal(harness.getActiveListenerCount('window', 'pageshow'), 1);
+  assert.equal(harness.getActiveListenerCount('window', 'pagehide'), 1);
+  assert.equal(harness.getListenerAddAttempts('document', 'visibilitychange'), addsBeforeEarly.visibility + 1);
+  assert.equal(harness.getListenerAddAttempts('window', 'pageshow'), addsBeforeEarly.pageshow + 1);
+  assert.equal(harness.getListenerAddAttempts('window', 'pagehide'), addsBeforeEarly.pagehide + 1);
+  await selectProject('project-b');
+  await selectProject('project-a');
+  assert.ok(revoked.includes(earlyPreviewUrl), 'A→B→A releases only the React-owned preview URL');
+  assert.ok(!revoked.includes(earlyDownloadUrl), 'project changes do not revoke the active download handoff');
+  assert.ok(!revoked.includes(soundtrackUrl), 'borrowed soundtrack URL is never revoked');
+  await act(async () => { earlyRoot.unmount(); });
+  assert.ok(!revoked.includes(earlyDownloadUrl), 'React unmount does not cancel the browser download lease');
+  harness.fireLongTimer(50_000, 55_000);
+  assert.equal(revoked.filter((url) => url === earlyDownloadUrl).length, 1,
+    'late real download callback revokes its exact temporary URL once');
+  earlyRetryTimer.callback();
+  originalEarlyTimer.callback();
+  assert.equal(revoked.filter((url) => url === earlyDownloadUrl).length, 1,
+    'old callbacks after pageshow/unmount/release are generation-protected');
+  assert.ok(!revoked.includes(soundtrackUrl), 'foreign audio URL remains borrowed after final release');
+  assert.equal(harness.getActiveLongTimer(50_000), null);
+
   console.log('VideoStudioView + renderTimelineVideo React DOM integration: StrictMode, actual MediaRecorder, A→B→A abort, audio resume abort, recording unmount, late-result revocation, preview ownership, native File share, AbortError, share-unavailable, download-requested versus opened, preview ownership and borrowed audio ownership covered.');
 } finally {
   URL.revokeObjectURL = originalRevoke;

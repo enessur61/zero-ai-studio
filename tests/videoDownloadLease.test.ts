@@ -358,6 +358,64 @@ try {
     assert.equal(revoked.filter((url) => url === 'blob:two').length, 1);
   }
 
+  // Early timer delivery plus repeated failed re-arms must preserve visible time.
+  {
+    const fake = makeLifecycle();
+    scheduleDownloadUrlRevocation('blob:early-callback-retry', 60_000, fake.lifecycle);
+    const [firstId, firstTimer] = [...fake.timers.entries()][0];
+    fake.failNextSchedule(2);
+    fake.advance(10_000, false);
+    fake.timers.delete(firstId);
+    firstTimer.callback();
+    assert.equal(fake.getScheduleAttempts(), 2, 'early callback attempts one 50-second re-arm, which fails');
+    assert.equal(fake.timers.size, 0);
+    assert.equal(revoked.includes('blob:early-callback-retry'), false, 'early callback never revokes before expiry');
+    fake.documentTarget.dispatch('visibilitychange');
+    assert.equal(fake.getScheduleAttempts(), 3, 'first lifecycle retry also fails');
+    assert.equal(fake.timers.size, 0);
+    fake.documentTarget.dispatch('visibilitychange');
+    assert.equal(fake.getScheduleAttempts(), 4, 'later lifecycle event successfully schedules remaining visible time');
+    assert.equal(fake.timers.size, 1, 'exactly one active timer is installed');
+    const [activeId, activeTimer] = [...fake.timers.entries()][0];
+    assert.equal(activeTimer.at - 10_000, 50_000, 'remaining lease equals 60 seconds minus 10 visible seconds');
+    fake.documentTarget.dispatch('visibilitychange');
+    fake.windowTarget.dispatch('pageshow');
+    assert.equal(fake.timers.size, 1, 'repeated events cannot duplicate the timer');
+    assert.equal(fake.documentTarget.listenerCount('visibilitychange'), 1);
+    assert.equal(fake.windowTarget.listenerCount('pageshow'), 1);
+    assert.equal(fake.windowTarget.listenerCount('pagehide'), 1);
+    fake.advance(49_999, false);
+    assert.equal(revoked.includes('blob:early-callback-retry'), false, 'URL remains live one millisecond before expiry');
+    fake.timers.delete(activeId);
+    fake.advance(5_001, false);
+    activeTimer.callback();
+    assert.equal(revoked.filter((url) => url === 'blob:early-callback-retry').length, 1,
+      'strongly delayed visible callback revokes once after actual remaining time elapses');
+    firstTimer.callback();
+    activeTimer.callback();
+    assert.equal(revoked.filter((url) => url === 'blob:early-callback-retry').length, 1,
+      'late and duplicate callbacks after release are inert');
+    assert.equal(fake.timers.size, 0);
+    assert.equal(fake.documentTarget.listenerCount('visibilitychange'), 0);
+    assert.equal(fake.windowTarget.listenerCount('pageshow'), 0);
+    assert.equal(fake.windowTarget.listenerCount('pagehide'), 0);
+  }
+
+  // A callback delivered late while still visible revokes immediately.
+  {
+    const fake = makeLifecycle();
+    scheduleDownloadUrlRevocation('blob:late-visible-callback', 10_000, fake.lifecycle);
+    const [id, timer] = [...fake.timers.entries()][0];
+    fake.advance(15_000, false);
+    fake.timers.delete(id);
+    timer.callback();
+    assert.equal(revoked.filter((url) => url === 'blob:late-visible-callback').length, 1,
+      'late callback after the full visible lease revokes immediately');
+    timer.callback();
+    assert.equal(revoked.filter((url) => url === 'blob:late-visible-callback').length, 1,
+      'duplicate callback after release cannot revoke twice');
+  }
+
   console.log('videoDownloadLease: visible-time lease, hidden/pagehide pause, pageshow resume, stale timer and exact-once cleanup fixtures passed');
 } finally {
   URL.revokeObjectURL = originalRevoke;

@@ -76,7 +76,7 @@ window.removeEventListener = (type, listener, options) => {
   return originalWindowRemove(type, listener, options);
 };
 function getRemoveAttempts(target, type) { return removeAttempts.get(`${target}:${type}`) ?? 0; }
-function fireLongTimer(delay) { const timer = longTimers.find((item) => item.delay === delay && !item.cleared && !item.fired); assert.ok(timer, `expected active ${delay}ms timer`); timer.cleared = true; advanceTime(delay); timer.callback(); }
+function fireLongTimer(delay, elapsedMs = delay) { const timer = longTimers.find((item) => item.delay === delay && !item.cleared && !item.fired); assert.ok(timer, `expected active ${delay}ms timer`); assert.ok(Number.isFinite(elapsedMs) && elapsedMs >= 0, 'elapsed timer time must be finite and non-negative'); timer.cleared = true; advanceTime(elapsedMs); timer.callback(); }
 function advanceTime(ms) { assert.ok(Number.isFinite(ms) && ms >= 0); virtualNow += ms; }
 function failNextLongTimer() { failLongTimerSchedulesRemaining += 1; }
 function failNextLongTimers(count) { failLongTimerSchedulesRemaining += Math.max(0, Math.floor(count)); }
