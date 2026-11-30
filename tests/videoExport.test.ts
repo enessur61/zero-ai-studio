@@ -114,12 +114,22 @@ try {
   // guard prevents this late result from mutating a newer export.
   let resolveDelayedShare!: () => void;
   let delayedShareStarted = false;
+  let delayedShareFile: File | undefined;
   Object.defineProperty(globalThis, 'navigator', { configurable: true, value: {
     canShare: () => true,
-    share: () => { delayedShareStarted = true; return new Promise<void>((resolve) => { resolveDelayedShare = resolve; }); },
+    share: (data: ShareData) => {
+      delayedShareStarted = true;
+      delayedShareFile = data.files?.[0] as File | undefined;
+      return new Promise<void>((resolve) => { resolveDelayedShare = resolve; });
+    },
   } });
   const delayedShare = shareOrDownloadVideo({ blob: mp4, mimeType: 'video/mp4', fileName: 'Delayed-Share', containerVerified: true });
   assert.equal(delayedShareStarted, true, 'share is invoked synchronously in the user activation task');
+  assert.ok(delayedShareFile, 'native share receives a named File before its Promise settles');
+  fakeDocument.visibilityState = 'hidden';
+  assert.equal(await delayedShareFile!.slice(0, 8).text(), String.fromCharCode(0, 0, 0, 24) + 'ftyp',
+    'the share payload remains readable while Safari is simulated as backgrounded and the native Promise is pending');
+  fakeDocument.visibilityState = 'visible';
   resolveDelayedShare();
   assert.equal(await delayedShare, 'shared');
 
@@ -143,6 +153,27 @@ try {
   assert.equal(await shareOrDownloadVideo({ blob: largeMp4, mimeType: 'video/mp4', fileName: 'Large', containerVerified: true }), 'shared');
   assert.equal(sharedFile?.size, largeMp4.size, 'large file size is preserved for Web Share');
   assert.equal(sharedFile?.type, 'video/mp4');
+  let fullBlobArrayBufferCalls = 0;
+  Object.defineProperty(largeMp4, 'arrayBuffer', { configurable: true, value: async () => {
+    fullBlobArrayBufferCalls += 1;
+    throw new Error('full 179 MB Blob arrayBuffer copy must not be requested');
+  } });
+  assert.equal(await shareOrDownloadVideo({ blob: largeMp4, mimeType: 'video/mp4', fileName: 'Large-No-Copy', containerVerified: true }), 'shared');
+  assert.equal(fullBlobArrayBufferCalls, 0, 'verified large MP4 sharing must not materialize the complete Blob as an ArrayBuffer');
+
+  const NativeFileForLargeFailure = globalThis.File;
+  Object.defineProperty(globalThis, 'File', { configurable: true, value: class LargeFileFailure {
+    constructor(parts: BlobPart[]) {
+      if (parts.some((part) => part instanceof Blob && part.size >= 100 * 1024 * 1024)) {
+        throw new DOMException('synthetic large File allocation failure', 'QuotaExceededError');
+      }
+    }
+  } });
+  const clicksBeforeLargeFileFailure = clickCount;
+  assert.equal(await shareOrDownloadVideo({ blob: largeMp4, mimeType: 'video/mp4', fileName: 'Large-File-Failure', containerVerified: true }), 'download-requested');
+  assert.equal(clickCount, clicksBeforeLargeFileFailure + 1, 'large File allocation failure falls back to original Blob URL');
+  assert.equal(fullBlobArrayBufferCalls, 0, 'large File fallback must not copy the full Blob into an ArrayBuffer');
+  Object.defineProperty(globalThis, 'File', { configurable: true, value: NativeFileForLargeFailure });
 
   // A silent browser-level block cannot be observed by page JavaScript. The
   // result therefore describes only the request, never a confirmed download.

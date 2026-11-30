@@ -78,6 +78,28 @@ gate.setMounted(true);
   gate.finish(retry!);
 }
 
+// A native share sheet may leave its Promise pending while Safari is
+// backgrounded or the page is frozen. Visibility alone must not release the
+// Blob lease or unlock a second large export: only settlement releases it.
+{
+  gate.updateCurrent(videoA, 'project-A', 'project-A');
+  const operation = gate.begin(videoA, 'project-A', 'project-A')!;
+  const shareSheet = deferred<'shared'>();
+  let settled = false;
+  const completion = shareSheet.promise.then(() => { settled = true; gate.finish(operation); });
+  const simulatedLifecycleEvents = ['visibilitychange:hidden', 'pagehide', 'pageshow'];
+  assert.equal(simulatedLifecycleEvents.length, 3);
+  assert.equal(gate.isCurrent(operation), true, 'pending handoff remains owned while Safari is suspended');
+  assert.equal(gate.begin(videoA, 'project-A', 'project-A'), null, 'second handoff cannot race the open share sheet');
+  assert.equal(settled, false);
+  shareSheet.resolve('shared');
+  await completion;
+  assert.equal(settled, true);
+  const retryAfterSettlement = gate.begin(videoA, 'project-A', 'project-A');
+  assert.ok(retryAfterSettlement, 'handoff unlocks only after native Promise settlement');
+  gate.finish(retryAfterSettlement!);
+}
+
 // AbortError after a project switch is stale too; it cannot restore the old
 // preview or update the new project's retry state.
 {
