@@ -86,6 +86,10 @@ export async function createVideoChunkSink(mimeType: string, signal?: AbortSigna
   let writer: OpfsWritable | undefined;
   let handle: OpfsFileHandle | undefined;
   const throwIfAborted = () => { if (signal?.aborted) throw new DOMException('OPFS-Export wurde abgebrochen.', 'AbortError'); };
+  const cleanupPendingSetup = () => {
+    if (root && fileName) void removeTemporaryEntry(root, fileName);
+  };
+  signal?.addEventListener('abort', cleanupPendingSetup, { once: true });
   try {
     throwIfAborted();
     root = await storage.getDirectory();
@@ -103,10 +107,12 @@ export async function createVideoChunkSink(mimeType: string, signal?: AbortSigna
   } catch (error) {
     await abortWritable(writer);
     await removeTemporaryEntry(root, fileName);
+    signal?.removeEventListener('abort', cleanupPendingSetup);
     if (signal?.aborted || (error instanceof DOMException && error.name === 'AbortError')) throw error;
     return createMemorySink(mimeType);
   }
 
+  signal?.removeEventListener('abort', cleanupPendingSetup);
   let pendingWrite = Promise.resolve();
   let totalBytes = 0;
   let settled = false;
