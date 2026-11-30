@@ -7,7 +7,7 @@ let clickedDownload = '', sharedFile: File | undefined, shareAllowed = true, can
 let shareError: Error | undefined;
 const revokedUrls: string[] = [];
 const scheduledTimers: Array<() => void> = [];
-const fakeAnchor = { href: '', download: '', rel: '', style: { display: '' }, click() { clickedDownload = this.download; }, remove() {} };
+let clickThrows = false;\nconst fakeAnchor = { href: '', download: '', rel: '', style: { display: '' }, click() { if (clickThrows) throw new Error('synthetic download activation failure'); clickedDownload = this.download; }, remove() {} };
 Object.defineProperty(globalThis, 'navigator', { configurable: true, value: {
   canShare: () => { if (canShareThrows) throw new Error('canShare unavailable'); return shareAllowed; },
   share: async (data: ShareData) => {
@@ -15,7 +15,7 @@ Object.defineProperty(globalThis, 'navigator', { configurable: true, value: {
     if (shareError) throw shareError;
   },
 } });
-Object.defineProperty(globalThis, 'document', { configurable: true, value: { createElement: () => { if (createElementThrows) throw new Error('DOM unavailable'); return fakeAnchor; }, body: { appendChild() {} } } });
+const fakeDocument = { visibilityState: 'visible', addEventListener() {}, removeEventListener() {}, createElement: () => { if (createElementThrows) throw new Error('DOM unavailable'); return fakeAnchor; }, body: { appendChild() {} } };\nObject.defineProperty(globalThis, 'document', { configurable: true, value: fakeDocument });
 Object.defineProperty(globalThis, 'window', { configurable: true, value: {
   setTimeout(callback: () => void, delay: number) {
     assert.equal(delay, 60_000, 'download URLs should remain alive long enough for Safari to consume them');
