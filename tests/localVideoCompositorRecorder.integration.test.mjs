@@ -252,9 +252,13 @@ try {
   installOpfsTestMode('quota');
   const urlsBeforeQuotaFailure = createdObjectUrls;
   const stopsBeforeQuotaFailure = recorderStopCount;
+  const closesBeforeQuotaFailure = audioCloseCount;
+  const sourceStopsBeforeQuotaFailure = sourceStopCount;
   run = await render('success');
   await assert.rejects(run.promise, /Zwischenspeicher konnte einen Recorder-Abschnitt nicht sichern/);
   assert.equal(recorderStopCount, stopsBeforeQuotaFailure + 1, 'OPFS write failure stops MediaRecorder exactly once');
+  assert.equal(audioCloseCount, closesBeforeQuotaFailure + 1, 'OPFS write failure closes AudioContext');
+  assert.equal(sourceStopCount, sourceStopsBeforeQuotaFailure + 1, 'OPFS write failure stops scheduled audio sources');
   assert.equal(opfsWriterAbortCount, 1, 'OPFS writer is aborted after quota failure');
   assert.equal(opfsEntryRemoveCount, 1, 'quota failure removes the temporary OPFS entry once');
   assert.equal(opfsGetFileCount, 0, 'quota failure never snapshots or finalizes partial bytes');
@@ -268,9 +272,13 @@ try {
   installOpfsTestMode('unreadable');
   const urlsBeforeSnapshotFailure = createdObjectUrls;
   const stopsBeforeSnapshotFailure = recorderStopCount;
+  const closesBeforeSnapshotFailure = audioCloseCount;
+  const sourceStopsBeforeSnapshotFailure = sourceStopCount;
   run = await render('success');
   await assert.rejects(run.promise, /simulated snapshot read failure/);
   assert.equal(recorderStopCount, stopsBeforeSnapshotFailure + 1);
+  assert.equal(audioCloseCount, closesBeforeSnapshotFailure + 1, 'snapshot failure closes AudioContext');
+  assert.equal(sourceStopCount, sourceStopsBeforeSnapshotFailure + 1, 'snapshot failure stops scheduled audio sources');
   assert.equal(opfsGetFileCount, 1);
   assert.equal(opfsWriterAbortCount, 1);
   assert.equal(opfsEntryRemoveCount, 1);
@@ -283,6 +291,9 @@ try {
   // reject the render, and never wait for the unresolved write to complete.
   installOpfsTestMode('pending-write');
   const urlsBeforeSuspendedWrite = createdObjectUrls;
+  const closesBeforeSuspendedWrite = audioCloseCount;
+  const sourceStopsBeforeSuspendedWrite = sourceStopCount;
+  const stopsBeforeSuspendedWrite = recorderStopCount;
   run = await render('success');
   for (let i = 0; i < 20 && !resolvePendingOpfsWrite; i++) await Promise.resolve();
   assert.equal(typeof resolvePendingOpfsWrite, 'function', 'the OPFS write is intentionally pending');
@@ -290,6 +301,9 @@ try {
   Object.defineProperty(window.document, 'visibilityState', { configurable: true, value: 'hidden' });
   window.document.dispatchEvent(new window.Event('visibilitychange'));
   await assert.rejects(run.promise, /Hintergrund verschoben/);
+  assert.equal(recorderStopCount, stopsBeforeSuspendedWrite + 1, 'backgrounding during OPFS write stops MediaRecorder exactly once');
+  assert.equal(audioCloseCount, closesBeforeSuspendedWrite + 1, 'backgrounding during OPFS write closes AudioContext');
+  assert.equal(sourceStopCount, sourceStopsBeforeSuspendedWrite + 1, 'backgrounding during OPFS write stops scheduled audio sources');
   assert.equal(opfsWriterAbortCount, 1, 'backgrounding aborts the pending OPFS writer');
   assert.equal(opfsEntryRemoveCount, 1, 'backgrounding removes the temporary entry best-effort');
   assert.equal(createdObjectUrls, urlsBeforeSuspendedWrite, 'suspended incomplete output never reaches decode/share');
