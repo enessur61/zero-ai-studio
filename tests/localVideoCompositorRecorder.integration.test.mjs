@@ -215,6 +215,15 @@ try {
   if (visibilityDescriptor) Object.defineProperty(window.document, 'visibilityState', visibilityDescriptor);
   else delete window.document.visibilityState;
 
+  // pagehide is handled independently from visibilitychange and also
+  // prevents a navigation from leaving an active recorder behind.
+  run = await render('success', false);
+  for (let i = 0; i < 12 && (!latestRecorder || latestRecorder.state !== 'recording'); i++) await Promise.resolve();
+  window.dispatchEvent(new window.Event('pagehide'));
+  await assert.rejects(run.promise, /ZERO-Seite verlassen/);
+  assert.ok(tracks.every((track) => track.stopped));
+  assert.equal(createdCanvases.at(-1)?.width, 0);
+
   // stop may be delivered asynchronously by Safari; the final dataavailable
   // event must be flushed before the OPFS/memory sink is finalized.
   run = await render('delayed-stop', false);
