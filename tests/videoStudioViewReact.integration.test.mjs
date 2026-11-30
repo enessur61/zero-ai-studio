@@ -1046,19 +1046,21 @@ function setRaceVisibilityForClearTest(value) { Object.defineProperty(window.doc
   nativeShareMode = 'unavailable';
   await clickButton((label) => label.includes('Auf dem iPhone teilen oder sichern'));
   const handoffsBeforeAddRace = anchorHandoffs.length;
-  harness.reenterOnNextAddEventListener('document', 'visibilitychange',
+  harness.reenterOnNextAddEventListener('window', 'pageshow',
     ['visibilitychange', 'fire:60000'], 'before');
-  harness.failNextAddEventListener('document', 'visibilitychange', 'after');
+  harness.failNextAddEventListener('window', 'pageshow', 'after');
   await clickButton((label) => label.includes('Auf dem iPhone teilen oder sichern'));
   assert.equal(anchorHandoffs.length, handoffsBeforeAddRace + 1);
   const actualAddReentryUrl = anchorHandoffs.at(-1).href;
   assert.equal(revoked.filter((url) => url === actualAddReentryUrl).length, 1,
     'nested timer expiry revokes the actual download URL exactly once');
   assert.equal(harness.getActiveListenerCount('document', 'visibilitychange'), 0,
+    'previously attached listener is removed after terminal re-entry');
+  assert.equal(harness.getActiveListenerCount('window', 'pageshow'), 0,
     'listener attached after terminal re-entry is removed after addEventListener returns');
-  assert.equal(harness.getListenerAddAttempts('window', 'pageshow'), 0,
-    'terminal registration skips subsequent lifecycle listeners');
-  assert.equal(harness.getListenerAddAttempts('window', 'pagehide'), 0);
+  assert.equal(harness.getListenerAddAttempts('window', 'pageshow'), 1);
+  assert.equal(harness.getListenerAddAttempts('window', 'pagehide'), 0,
+    'terminal registration skips the final lifecycle listener');
   assert.ok(!revoked.includes(renderCalls[16].result.videoUrl), 'download lease leaves React preview independently owned');
   assert.ok(!revoked.includes(soundtrackUrl), 'download lease leaves borrowed soundtrack untouched');
   await selectProject('project-b');

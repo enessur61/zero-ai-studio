@@ -871,21 +871,23 @@ try {
   // the host call returns, so an attach-after-revoke cannot leak a listener.
   {
     const fake = makeLifecycle();
-    fake.documentTarget.beforeAdd = (type) => {
-      if (type !== 'visibilitychange') return;
+    fake.windowTarget.beforeAdd = (type) => {
+      if (type !== 'pageshow') return;
       fake.documentTarget.dispatch('visibilitychange');
       fake.advance(5_000);
     };
-    fake.documentTarget.failAdd('visibilitychange', 'after');
-    fake.windowTarget.failAdd('pageshow', 'before');
+    fake.windowTarget.failAdd('pageshow', 'after');
     scheduleDownloadUrlRevocation('blob:add-reentrant-after-attach', 5_000, fake.lifecycle);
     assert.equal(revoked.filter((url) => url === 'blob:add-reentrant-after-attach').length, 1);
     assert.equal(fake.documentTarget.listenerCount('visibilitychange'), 0,
+      'existing listener remains removable after nested terminal cleanup');
+    assert.equal(fake.windowTarget.listenerCount('pageshow'), 0,
       'listener attached after nested terminal cleanup is removed when addEventListener returns');
-    assert.equal(fake.windowTarget.addAttemptCount('pageshow'), 0,
+    assert.equal(fake.windowTarget.addAttemptCount('pageshow'), 1);
+    assert.equal(fake.windowTarget.addAttemptCount('pagehide'), 0,
       'terminal state skips later listener registrations');
-    assert.equal(fake.windowTarget.addAttemptCount('pagehide'), 0);
     assert.equal(fake.documentTarget.removeAttemptCount('visibilitychange'), 1);
+    assert.equal(fake.windowTarget.removeAttemptCount('pageshow'), 1);
     assert.equal(fake.getScheduleAttempts(), 1);
     fake.documentTarget.dispatch('visibilitychange');
     fake.windowTarget.dispatch('pageshow');
