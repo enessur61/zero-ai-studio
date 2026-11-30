@@ -422,6 +422,10 @@ export async function renderTimelineVideo(
     failStopped = (error) => settle(() => reject(error));
     recorder.onstop = () => {
       if (stoppedSettled) {
+        if (stopTimeoutId !== undefined) {
+          window.clearTimeout(stopTimeoutId);
+          stopTimeoutId = undefined;
+        }
         releaseRecorderBuffers();
         return;
       }
