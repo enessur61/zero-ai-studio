@@ -20,11 +20,21 @@ interface Track {
 interface SampleDescription { count: number }
 interface FragmentDefaults { descriptionIndex: number; sampleSize: number }
 interface MdatRange { start: number; end: number }
-interface RunResult { count: number; bytes: number; end: number }
+interface RunResult { count: number; bytes: number; start: number; end: number }
+interface ClaimedRange { start: number; end: number; label: string }
 
 const MAX_META = 64 * 1024 * 1024;
 const MAX_SAMPLES = 5_000_000;
 
+function containsFourcc(data: Uint8Array, value: string): boolean {
+  const bytes = Array.from(value, (character) => character.charCodeAt(0));
+  for (let index = 0; index <= data.length - bytes.length; index++) {
+    let match = true;
+    for (let byte = 0; byte < bytes.length; byte++) if (data[index + byte] !== bytes[byte]) { match = false; break; }
+    if (match) return true;
+  }
+  return false;
+}
 function boxHeader(data: Uint8Array, offset: number, available: number): Box {
   if (offset < 0 || offset + 8 > data.length) throw Error('MP4 enthält einen unvollständigen Box-Header.');
   const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
@@ -63,6 +73,10 @@ function payload(box: Box): number { return box.offset + box.headerSize; }
 function u32(data: Uint8Array, offset: number, end: number): number {
   if (offset < 0 || offset + 4 > end) throw Error('MP4-Feld abgeschnitten.');
   return new DataView(data.buffer, data.byteOffset, data.byteLength).getUint32(offset);
+}
+function u16(data: Uint8Array, offset: number, end: number): number {
+  if (offset < 0 || offset + 2 > end) throw Error('MP4-16-Bit-Feld abgeschnitten.');
+  return new DataView(data.buffer, data.byteOffset, data.byteLength).getUint16(offset);
 }
 function i32(data: Uint8Array, offset: number, end: number): number {
   if (offset < 0 || offset + 4 > end) throw Error('MP4-Offset abgeschnitten.');
@@ -109,18 +123,23 @@ function sampleSizes(data: Uint8Array, stbl: Box): number[] {
   const q = payload(table);
   const end = table.offset + table.size;
   if (table.type === 'stsz') {
+    if (fullFlags(data, table) !== 0) throw Error('MP4-stsz enthält nicht unterstützte Flags.');
     const constantSize = u32(data, q + 4, end);
     const count = u32(data, q + 8, end);
     if (count > MAX_SAMPLES) throw Error('MP4 Sample-Limit überschritten.');
-    if (constantSize) return Array(count).fill(constantSize);
-    if (q + 12 + count * 4 > end) throw Error('MP4-stsz abgeschnitten.');
+    if (constantSize) {
+      if (q + 12 !== end) throw Error('MP4-stsz-Konstantgrößentabelle enthält Zusatzdaten.');
+      return Array(count).fill(constantSize);
+    }
+    if (q + 12 + count * 4 !== end) throw Error('MP4-stsz abgeschnitten oder enthält Zusatzdaten.');
     return Array.from({ length: count }, (_, index) => u32(data, q + 12 + index * 4, end));
   }
+  if (fullFlags(data, table) !== 0) throw Error('MP4-stz2 enthält nicht unterstützte Flags.');
   const fieldSize = data[q + 7];
   const count = u32(data, q + 8, end);
   if (count > MAX_SAMPLES || ![4, 8, 16].includes(fieldSize)) throw Error('MP4-stz2 ungültig.');
   const packedBytes = fieldSize === 4 ? Math.ceil(count / 2) : count * (fieldSize / 8);
-  if (q + 12 + packedBytes > end) throw Error('MP4-stz2 abgeschnitten.');
+  if (q + 12 + packedBytes !== end) throw Error('MP4-stz2 abgeschnitten oder enthält Zusatzdaten.');
   const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
   return Array.from({ length: count }, (_, index) => {
     const at = q + 12 + (fieldSize === 4 ? Math.floor(index / 2) : index * (fieldSize / 8));
@@ -130,20 +149,42 @@ function sampleSizes(data: Uint8Array, stbl: Box): number[] {
   });
 }
 
-function sampleDescription(data: Uint8Array, stbl: Box): SampleDescription {
+function sampleDescription(data: Uint8Array, stbl: Box, minf: Box): SampleDescription {
   const matches = children(data, stbl).filter((box) => box.type === 'stsd');
   if (matches.length !== 1) throw Error('MP4-Track benötigt genau eine stsd-Sample-Beschreibung.');
   const box = matches[0];
   const q = payload(box);
   const end = box.offset + box.size;
+  if (fullFlags(data, box) !== 0) throw Error('MP4-stsd enthält nicht unterstützte Flags.');
   const count = u32(data, q + 4, end);
   const entries = boxes(data, q + 8, end);
-  if (!count || entries.length !== count) throw Error('MP4-stsd enthält keine vollständigen Sample-Beschreibungen.');
+  if (count !== 1 || entries.length !== count) throw Error('MP4-stsd muss genau eine eindeutig unterstützte Sample-Beschreibung enthalten.');
+  const entry = entries[0];
+  if (entry.type === 'encv' || entry.type === 'enca') throw Error('MP4-verschlüsselte Sample-Beschreibungen werden nicht unterstützt.');
+  const entryPayload = payload(entry), entryEnd = entry.offset + entry.size;
+  if (entryPayload + 8 > entryEnd) throw Error('MP4-Sample-Beschreibung enthält keinen vollständigen data_reference_index.');
+  const dataReferenceIndex = u16(data, entryPayload + 6, entryEnd);
+  if (!dataReferenceIndex) throw Error('MP4-Sample-Beschreibung verweist auf einen ungültigen Datenreferenzindex.');
+  const dinfs = children(data, minf).filter((child) => child.type === 'dinf');
+  if (dinfs.length > 1) throw Error('MP4-minf enthält mehrere dinf-Container.');
+  if (!dinfs.length && dataReferenceIndex !== 1) throw Error('MP4-Sample-Beschreibung verweist ohne dref-Tabelle auf eine unbekannte Datenreferenz.');
+  if (dinfs.length === 1) {
+    const drefs = children(data, dinfs[0]).filter((child) => child.type === 'dref');
+    if (drefs.length !== 1) throw Error('MP4-dinf benötigt genau eine dref-Tabelle.');
+    const dref = drefs[0], dq = payload(dref), de = dref.offset + dref.size;
+    if (data[dq] !== 0 || fullFlags(data, dref) !== 0) throw Error('MP4-dref-Version oder -Flags werden nicht unterstützt.');
+    const referenceCount = u32(data, dq + 4, de), references = boxes(data, dq + 8, de);
+    if (references.length !== referenceCount || dataReferenceIndex > references.length) throw Error('MP4-data_reference_index liegt außerhalb der dref-Tabelle.');
+    const reference = references[dataReferenceIndex - 1], rq = payload(reference), re = reference.offset + reference.size;
+    if (reference.type !== 'url ' || data[rq] !== 0 || fullFlags(data, reference) !== 1 || rq + 4 !== re) {
+      throw Error('MP4 verwendet eine externe oder nicht unterstützte Datenreferenz; nur self-contained mdat-Daten werden akzeptiert.');
+    }
+  }
   return { count };
 }
 
-function classicSamples(data: Uint8Array, stbl: Box, mdats: MdatRange[]) {
-  const descriptions = sampleDescription(data, stbl);
+function classicSamples(data: Uint8Array, stbl: Box, minf: Box, mdats: MdatRange[], claimed: ClaimedRange[]) {
+  const descriptions = sampleDescription(data, stbl, minf);
   const sizes = sampleSizes(data, stbl);
   if (!sizes.length) return { count: 0, bytes: 0 };
   if (sizes.some((size) => size <= 0)) throw Error('MP4 enthält Samples ohne Nutzdaten-Größe.');
@@ -156,9 +197,10 @@ function classicSamples(data: Uint8Array, stbl: Box, mdats: MdatRange[]) {
   const q = payload(chunkTable);
   const end = chunkTable.offset + chunkTable.size;
   const wide = chunkTable.type === 'co64';
+  if (fullFlags(data, chunkTable) !== 0) throw Error('MP4-stco/co64 enthält nicht unterstützte Flags.');
   const chunkCount = u32(data, q + 4, end);
   const stride = wide ? 8 : 4;
-  if (chunkCount > MAX_SAMPLES || q + 8 + chunkCount * stride > end) throw Error('MP4 Chunk-Offsets ungültig.');
+  if (chunkCount > MAX_SAMPLES || q + 8 + chunkCount * stride !== end) throw Error('MP4 Chunk-Offsets ungültig.');
   const offsets = Array.from({ length: chunkCount }, (_, index) =>
     wide ? u64(data, q + 8 + index * 8, end) : u32(data, q + 8 + index * 4, end)
   );
@@ -166,8 +208,9 @@ function classicSamples(data: Uint8Array, stbl: Box, mdats: MdatRange[]) {
   const stsc = stscTables[0];
   const r = payload(stsc);
   const stscEnd = stsc.offset + stsc.size;
+  if (fullFlags(data, stsc) !== 0) throw Error('MP4-stsc enthält nicht unterstützte Flags.');
   const entryCount = u32(data, r + 4, stscEnd);
-  if (!entryCount || entryCount > MAX_SAMPLES || r + 8 + entryCount * 12 > stscEnd) throw Error('MP4-stsc ungültig.');
+  if (!entryCount || entryCount > MAX_SAMPLES || r + 8 + entryCount * 12 !== stscEnd) throw Error('MP4-stsc ungültig.');
   const entries = Array.from({ length: entryCount }, (_, index) => ({
     firstChunk: u32(data, r + 8 + index * 12, stscEnd),
     samplesPerChunk: u32(data, r + 12 + index * 12, stscEnd),
@@ -197,7 +240,8 @@ function classicSamples(data: Uint8Array, stbl: Box, mdats: MdatRange[]) {
     const chunkEnd = offsets[chunk - 1] + chunkBytes;
     if (!Number.isSafeInteger(chunkEnd) || (chunkBytes > 0 && !mdats.some((mdat) =>
       offsets[chunk - 1] >= mdat.start && chunkEnd <= mdat.end
-    ))) throw Error('MP4 Sample-Chunk verweist nicht auf mdat-Nutzdaten.');
+    ))) throw Error('MP4 Sample-Chunk verweist nicht vollständig auf eine mdat-Nutzdatenbox.');
+    if (chunkBytes > 0) claimed.push({ start: offsets[chunk - 1], end: chunkEnd, label: 'classic chunk' });
     totalBytes += chunkBytes;
     if (!Number.isSafeInteger(totalBytes)) throw Error('MP4 Sample-Größe überschreitet sichere Ganzzahlgrenzen.');
   }
@@ -213,8 +257,9 @@ function trexDefaults(data: Uint8Array, moov: Box): Map<number, FragmentDefaults
     for (const trex of children(data, mvex[0]).filter((box) => box.type === 'trex')) {
       const q = payload(trex);
       const end = trex.offset + trex.size;
-      if (data[q] !== 0) throw Error('MP4-trex-Version wird nicht unterstützt.');
+      if (data[q] !== 0 || fullFlags(data, trex) !== 0 || q + 24 !== end) throw Error('MP4-trex-Version, Flags oder Länge werden nicht unterstützt.');
       const id = u32(data, q + 4, end);
+      if (!id || u32(data, q + 8, end) !== 1) throw Error('MP4-trex enthält eine ungültige Track-ID oder Sample-Beschreibung.');
       if (defaults.has(id)) throw Error('MP4 enthält doppelte trex-Defaults für einen Track.');
       defaults.set(id, { descriptionIndex: u32(data, q + 8, end), sampleSize: u32(data, q + 16, end) });
     }
@@ -226,7 +271,7 @@ function tfhdInfo(data: Uint8Array, box: Box) {
   const q = payload(box);
   const end = box.offset + box.size;
   const flags = fullFlags(data, box);
-  if (data[q] !== 0 || (flags & ~0x03003b) !== 0 || ((flags & 0x000001) && (flags & 0x020000))) {
+  if (data[q] !== 0 || (flags & ~0x03003b) !== 0) {
     throw Error('MP4-tfhd verwendet eine ungültige Version oder Flag-Kombination.');
   }
   const id = u32(data, q + 4, end);
@@ -240,7 +285,8 @@ function tfhdInfo(data: Uint8Array, box: Box) {
   if (flags & 0x000008) cursor = skip(data, cursor, 4, end);
   if (flags & 0x000010) { defaultSampleSize = u32(data, cursor, end); cursor += 4; }
   if (flags & 0x000020) cursor = skip(data, cursor, 4, end);
-  if (cursor > end) throw Error('MP4-tfhd abgeschnitten.');
+  if (cursor !== end) throw Error('MP4-tfhd ist abgeschnitten oder enthält nicht interpretierte Zusatzdaten.');
+  if (flags & 0x010000) throw Error('MP4-tfhd duration-is-empty wird für einen vollständigen Export nicht unterstützt.');
   return {
     id,
     baseOffset,
@@ -256,7 +302,8 @@ function fragmentRun(
   defaultSampleSize: number,
   baseOffset: number,
   previousRunEnd: number | null,
-  mdats: MdatRange[]
+  mdats: MdatRange[],
+  claimed: ClaimedRange[]
 ): RunResult {
   const q = payload(box);
   const end = box.offset + box.size;
@@ -266,7 +313,7 @@ function fragmentRun(
     throw Error('MP4-trun verwendet eine ungültige Version oder Flag-Kombination.');
   }
   const count = u32(data, q + 4, end);
-  if (count > MAX_SAMPLES) throw Error('MP4-Fragment-Sample-Limit überschritten.');
+  if (!count || count > MAX_SAMPLES) throw Error('MP4-Fragment-Sample-Anzahl ist leer oder überschreitet das Limit.');
   let cursor = q + 8;
   let dataOffset: number | null = null;
   if (flags & 0x000001) { dataOffset = i32(data, cursor, end); cursor += 4; }
@@ -287,12 +334,13 @@ function fragmentRun(
     byteCount += size;
     if (!Number.isSafeInteger(byteCount)) throw Error('MP4-Fragment-Sample-Größe überschreitet sichere Ganzzahlgrenzen.');
   }
-  if (cursor > end) throw Error('MP4-trun ist abgeschnitten.');
+  if (cursor !== end) throw Error('MP4-trun ist abgeschnitten oder enthält nicht interpretierte Zusatzdaten.');
   const runEnd = start + byteCount;
   if (!Number.isSafeInteger(runEnd) || (byteCount > 0 && !mdats.some((mdat) =>
     start >= mdat.start && runEnd <= mdat.end
-  ))) throw Error('MP4-Fragment-Samples verweisen nicht auf mdat-Nutzdaten.');
-  return { count, bytes: byteCount, end: runEnd };
+  ))) throw Error('MP4-Fragment-Samples verweisen nicht vollständig auf eine zugehörige mdat-Nutzdatenbox.');
+  if (byteCount > 0) claimed.push({ start, end: runEnd, label: 'fragment run' });
+  return { count, bytes: byteCount, start, end: runEnd };
 }
 
 export async function inspectMp4Tracks(blob: Blob): Promise<Mp4TrackPresence> {
@@ -302,6 +350,7 @@ export async function inspectMp4Tracks(blob: Blob): Promise<Mp4TrackPresence> {
   let moovHeaderSize = 8;
   const moofs: Box[] = [];
   const mdats: MdatRange[] = [];
+  const claimed: ClaimedRange[] = [];
 
   while (offset < blob.size) {
     const remaining = blob.size - offset;
@@ -325,6 +374,9 @@ export async function inspectMp4Tracks(blob: Blob): Promise<Mp4TrackPresence> {
 
   const moov = boxHeader(moovBytes, 0, moovBytes.length);
   if (moov.headerSize !== moovHeaderSize) throw Error('MP4-moov Header inkonsistent.');
+  if (['sinf', 'schm', 'tenc', 'encv', 'enca'].some((fourcc) => containsFourcc(moovBytes!, fourcc))) {
+    throw Error('MP4 enthält verschlüsselte Sample-Beschreibungs- oder Protection-Metadaten, die ZERO nicht sicher abbildet.');
+  }
   const tracks: Track[] = [];
   for (const trak of children(moovBytes, moov).filter((box) => box.type === 'trak')) {
     const parts = children(moovBytes, trak);
@@ -338,22 +390,34 @@ export async function inspectMp4Tracks(blob: Blob): Promise<Mp4TrackPresence> {
     const minf = mediaParts.find((box) => box.type === 'minf');
     const stbl = minf ? children(moovBytes, minf).find((box) => box.type === 'stbl') : undefined;
     if (!stbl) throw Error('MP4-Track besitzt keine Sample-Tabelle.');
-    const samples = classicSamples(moovBytes, stbl, mdats);
+    const id = trackId(moovBytes, tkhd);
+    if (tracks.some((existing) => existing.id === id)) throw Error('MP4 enthält doppelte Track-IDs.');
+    const samples = classicSamples(moovBytes, stbl, minf!, mdats, claimed);
     tracks.push({
-      id: trackId(moovBytes, tkhd),
+      id,
       kind,
       sampleCount: samples.count,
       sampleBytes: samples.bytes,
-      sampleDescriptionCount: sampleDescription(moovBytes, stbl).count,
+      sampleDescriptionCount: sampleDescription(moovBytes, stbl, minf!).count,
     });
   }
 
   const defaults = trexDefaults(moovBytes, moov);
-  for (const moof of moofs) {
+  for (const id of defaults.keys()) if (!tracks.some((track) => track.id === id)) throw Error('MP4-trex verweist auf einen unbekannten Track.');
+  if (moofs.length) {
+    for (let moofIndex = 0; moofIndex < moofs.length; moofIndex++) {
+    const moof = moofs[moofIndex];
+    const nextMoofOffset = moofs[moofIndex + 1]?.offset ?? blob.size;
+    const fragmentMdats = mdats.filter((mdat) => mdat.start >= moof.offset + moof.size && mdat.start < nextMoofOffset);
+    if (!fragmentMdats.length) throw Error('MP4-moof besitzt vor dem nächsten Fragment keine zugehörige mdat-Box.');
     const fragmentBytes = new Uint8Array(await blob.slice(moof.offset, moof.offset + moof.size).arrayBuffer());
+    if (['senc', 'saiz', 'saio'].some((fourcc) => containsFourcc(fragmentBytes, fourcc))) {
+      throw Error('MP4-Fragment enthält nicht unterstützte verschlüsselte/auxiliary Sample-Daten-Metadaten.');
+    }
     const localMoof = boxHeader(fragmentBytes, 0, fragmentBytes.length);
     let previousTrafDataEnd: number | null = null;
     const trafs = children(fragmentBytes, localMoof).filter((box) => box.type === 'traf');
+    if (!trafs.length) throw Error('MP4-moof enthält keine Track-Fragmente.');
     for (let trafIndex = 0; trafIndex < trafs.length; trafIndex++) {
       const traf = trafs[trafIndex];
       const parts = children(fragmentBytes, traf);
@@ -376,9 +440,9 @@ export async function inspectMp4Tracks(blob: Blob): Promise<Mp4TrackPresence> {
       let previousRunEnd: number | null = null;
       let trafDataEnd: number | null = null;
       for (const trun of parts.filter((box) => box.type === 'trun')) {
-        const run = fragmentRun(fragmentBytes, trun, defaultSize, baseOffset, previousRunEnd, mdats);
+        const run = fragmentRun(fragmentBytes, trun, defaultSize, baseOffset, previousRunEnd, fragmentMdats, claimed);
         previousRunEnd = run.end;
-        trafDataEnd = trafDataEnd === null ? run.end : Math.max(trafDataEnd, run.end);
+        trafDataEnd = run.end;
         track.sampleCount += run.count;
         track.sampleBytes += run.bytes;
         if (!Number.isSafeInteger(track.sampleCount) || !Number.isSafeInteger(track.sampleBytes)) {
@@ -386,6 +450,14 @@ export async function inspectMp4Tracks(blob: Blob): Promise<Mp4TrackPresence> {
         }
       }
       if (trafDataEnd !== null) previousTrafDataEnd = trafDataEnd;
+    }
+    }
+  }
+
+  claimed.sort((a, b) => a.start - b.start || a.end - b.end);
+  for (let index = 1; index < claimed.length; index++) {
+    if (claimed[index].start < claimed[index - 1].end) {
+      throw Error(`MP4-Sample-Datenbereiche überlappen sich (${claimed[index - 1].label}/${claimed[index].label}).`);
     }
   }
 

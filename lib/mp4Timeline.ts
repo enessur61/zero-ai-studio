@@ -248,7 +248,7 @@ function parseFragments(d: Uint8Array, moof: Box, tracks: Map<number, InternalTr
     let at = hz.q + 8;
     if (hz.flags & ~(0x000001 | 0x000002 | 0x000008 | 0x000010 | 0x000020 | 0x010000 | 0x020000)) throw Error('MP4-tfhd enthält nicht unterstützte Flags.');
     if (hz.flags & 0x010000) throw Error('MP4-tfhd markiert einen leeren Track-Fragment trotz vorhandener Samples.');
-    if ((hz.flags & 0x000001) && (hz.flags & 0x020000)) throw Error('MP4-tfhd kombiniert base_data_offset und default-base-is-moof.');
+    
     if (hz.flags & 0x000001) at += 8;
     if (hz.flags & 0x000002) {
       if (u32(d, at, hz.end) !== 1) throw Error('MP4-tfhd wechselt auf eine nicht unterstützte Sample-Beschreibung.');

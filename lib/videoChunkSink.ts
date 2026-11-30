@@ -41,6 +41,12 @@ async function removeTemporaryEntry(root: OpfsDirectory | undefined, fileName: s
   });
 }
 
+/**
+ * MediaRecorder timeslice Blobs are opaque byte slices: the individual Blobs
+ * are not required to be playable. append() preserves their arrival order and
+ * concatenates their bytes unchanged; the completed Blob is validated only
+ * after MediaRecorder fires its final dataavailable/stop sequence.
+ */
 export interface VideoChunkSink {
   readonly mode: 'opfs' | 'memory';
   append(chunk: Blob): Promise<void>;
@@ -130,7 +136,10 @@ export async function createVideoChunkSink(mimeType: string, signal?: AbortSigna
     mode: 'opfs',
     append(chunk) {
       if (settled || finalizing || abortRequested) return Promise.reject(new Error('Video-Speicher ist bereits abgeschlossen.'));
-      totalBytes += chunk.size;
+      if (!chunk.size) return Promise.resolve();
+      const nextTotalBytes = totalBytes + chunk.size;
+      if (!Number.isSafeInteger(nextTotalBytes)) return Promise.reject(new Error('Video-Zwischenspeicher überschreitet sichere Größenlimits.'));
+      totalBytes = nextTotalBytes;
       pendingWrite = pendingWrite.then(() => writer!.write(chunk));
       return pendingWrite;
     },

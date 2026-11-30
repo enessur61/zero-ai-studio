@@ -6,7 +6,7 @@ const box=(type:string,payload:Uint8Array)=>{const a=new Uint8Array(8+payload.le
 const full=(type:string,payload:Uint8Array,flags=0)=>box(type,concat(new Uint8Array([0,(flags>>16)&255,(flags>>8)&255,flags&255]),payload));
 const tkhd=(id:number)=>box('tkhd',concat(new Uint8Array(12),u32(id)));
 const hdlr=(kind:'vide'|'soun')=>full('hdlr',concat(new Uint8Array(4),new TextEncoder().encode(kind),new Uint8Array(4)));
-const stsd=(kind:'vide'|'soun')=>full('stsd',concat(u32(1),box(kind==='soun'?'mp4a':'avc1',new Uint8Array())));
+const stsd=(kind:'vide'|'soun')=>{const entry=new Uint8Array(8);new DataView(entry.buffer).setUint16(6,1);return full('stsd',concat(u32(1),box(kind==='soun'?'mp4a':'avc1',entry)));};
 const stsz=(sizes:number[])=>full('stsz',concat(u32(0),u32(sizes.length),...sizes.map(u32)));
 const stz2=(sizes:number[])=>{const packed=new Uint8Array(Math.ceil(sizes.length/2));sizes.forEach((s,i)=>packed[Math.floor(i/2)]|=(i%2===0?s<<4:s));return full('stz2',concat(new Uint8Array([0,0,0,4]),u32(sizes.length),packed));};
 const stco=(offset:number)=>full('stco',concat(u32(1),u32(offset)));
@@ -143,3 +143,145 @@ while (topOffset < zeroMdatBytes.length) {
 const zeroMdat = await inspectMp4Tracks(new Blob([zeroMdatBytes]));
 assert.equal(zeroMdat.hasAudioSamples,true,'a final size-zero mdat extending to EOF is accepted');
 console.log('mp4Tracks Safari boundaries: extended-size fragmented boxes and size-zero terminal mdat passed');
+
+
+function u64(n:number){
+ const a=new Uint8Array(8);new DataView(a.buffer).setBigUint64(0,BigInt(n));return a;
+}
+function fragmentedExplicitBaseFixture(negativeOffset=false,bothBaseFlags=false){
+ const ftyp=box('ftyp',new Uint8Array(16));
+ const moov=box('moov',concat(fragmentTrack('vide',1),box('mvex',trex(1,1,4))));
+ const baseFlags=0x000001|(bothBaseFlags?0x020000:0);
+ const placeholder=box('moof',box('traf',concat(tfhd(1,baseFlags,[u64(0)]),trun(1,negativeOffset?1:0,negativeOffset?-4:undefined))));
+ const moofOffset=ftyp.length+moov.length;
+ const payloadStart=moofOffset+placeholder.length+8;
+ const base=negativeOffset?payloadStart+4:payloadStart;
+ const traf=box('traf',concat(tfhd(1,baseFlags,[u64(base)]),trun(1,negativeOffset?1:0,negativeOffset?-4:undefined)));
+ const moof=box('moof',traf);
+ return new Blob([ftyp,moov,moof,box('mdat',new Uint8Array(8))]);
+}
+const explicitBase=await inspectMp4Tracks(fragmentedExplicitBaseFixture());
+assert.equal(explicitBase.videoSampleBytes,4,'absolute tfhd base_data_offset points to the exact mdat payload');
+const signedBackOffset=await inspectMp4Tracks(fragmentedExplicitBaseFixture(true));
+assert.equal(signedBackOffset.videoSampleBytes,4,'negative signed trun.data_offset resolves relative to an absolute tfhd base');
+const bothBaseFlags=await inspectMp4Tracks(fragmentedExplicitBaseFixture(false,true));
+assert.equal(bothBaseFlags.videoSampleBytes,4,'base_data_offset takes precedence when default-base-is-moof is also set, as specified');
+
+function fragmentedTwoMdatsOneMoofFixture(overlap=false){
+ const ftyp=box('ftyp',new Uint8Array(16));
+ const moov=box('moov',concat(fragmentTrack('vide',1),fragmentTrack('soun',2),box('mvex',concat(trex(1),trex(2)))));
+ const make=(first:number,second:number)=>box('moof',concat(
+  box('traf',concat(tfhd(1,0x020000),trun(1,1,first))),
+  box('traf',concat(tfhd(2,0x020000),trun(1,1,second)))
+ ));
+ const placeholder=make(0,0);
+ const firstOffset=placeholder.length+8;
+ const secondOffset=overlap?firstOffset:firstOffset+12;
+ return new Blob([ftyp,moov,make(firstOffset,secondOffset),box('mdat',new Uint8Array(4)),box('mdat',new Uint8Array(4))]);
+}
+const splitMdat=await inspectMp4Tracks(fragmentedTwoMdatsOneMoofFixture());
+assert.equal(splitMdat.videoSampleBytes,4);
+assert.equal(splitMdat.audioSampleBytes,4,'one moof may reference multiple following mdat payloads');
+await assert.rejects(inspectMp4Tracks(fragmentedTwoMdatsOneMoofFixture(true)),/überlappen/);
+
+function fragmentedWrongMdatOrderFixture(){
+ const ftyp=box('ftyp',new Uint8Array(16));
+ const moov=box('moov',concat(fragmentTrack('vide',1),box('mvex',trex(1))));
+ const make=(offset:number)=>box('moof',box('traf',concat(tfhd(1,0x020000),trun(1,1,offset))));
+ const placeholder=make(0);
+ const moof1=make(placeholder.length+8+placeholder.length+8+4);
+ const moof2=make(placeholder.length+8);
+ return new Blob([ftyp,moov,moof1,moof2,box('mdat',new Uint8Array(4)),box('mdat',new Uint8Array(4))]);
+}
+await assert.rejects(inspectMp4Tracks(fragmentedWrongMdatOrderFixture()),/zugehörige mdat-Box/);
+
+function fragmentedTooShortMdatFixture(){
+ const ftyp=box('ftyp',new Uint8Array(16));
+ const moov=box('moov',concat(fragmentTrack('vide',1),box('mvex',trex(1,1,8))));
+ const placeholder=box('moof',box('traf',concat(tfhd(1,0x020000),trun(1,1,0))));
+ const moof=box('moof',box('traf',concat(tfhd(1,0x020000),trun(1,1,placeholder.length+8))));
+ return new Blob([ftyp,moov,moof,box('mdat',new Uint8Array(4))]);
+}
+await assert.rejects(inspectMp4Tracks(fragmentedTooShortMdatFixture()),/zugehörige mdat-Nutzdatenbox/);
+
+function fragmentedTrailingTrunFixture(){
+ const ftyp=box('ftyp',new Uint8Array(16));
+ const moov=box('moov',concat(fragmentTrack('vide',1),box('mvex',trex(1))));
+ const placeholder=box('moof',box('traf',concat(tfhd(1,0x020000),box('trun',concat(u32(1),u32(0),u32(1234))))));
+ const moof=box('moof',box('traf',concat(tfhd(1,0x020000),box('trun',concat(u32(1),u32(placeholder.length+8),u32(1234))))));
+ return new Blob([ftyp,moov,moof,box('mdat',new Uint8Array(4))]);
+}
+await assert.rejects(inspectMp4Tracks(fragmentedTrailingTrunFixture()),/trun.*Zusatzdaten/);
+
+console.log('mp4Tracks byte mapping: absolute/signed offsets, multi-mdat-per-moof, fragment-to-mdat order, overlap and truncated payload rejection covered');
+
+
+function classicInvalidRangeFixture(overlap=false){
+ const ftyp=box('ftyp',new Uint8Array(16));
+ const placeholder=box('moov',concat(classicTrack('vide',1,0,[4]),classicTrack('soun',2,0,[4])));
+ const dataStart=ftyp.length+placeholder.length+8;
+ const moov=box('moov',concat(
+  classicTrack('vide',1,overlap?dataStart:dataStart+5,[4]),
+  classicTrack('soun',2,dataStart,[4])
+ ));
+ return new Blob([ftyp,moov,box('mdat',new Uint8Array(8))]);
+}
+await assert.rejects(inspectMp4Tracks(classicInvalidRangeFixture()),/mdat-Nutzdatenbox/);
+await assert.rejects(inspectMp4Tracks(classicInvalidRangeFixture(true)),/überlappen/);
+console.log('mp4Tracks classic mapping: out-of-range and overlapping stco chunk references rejected');
+
+
+function classicMultipleDescriptionFixture(){
+ const ftyp=box('ftyp',new Uint8Array(16));
+ const entryOne=new Uint8Array(8),entryTwo=new Uint8Array(8);new DataView(entryOne.buffer).setUint16(6,1);new DataView(entryTwo.buffer).setUint16(6,1);const stsdTwo=full('stsd',concat(u32(2),box('avc1',entryOne),box('avc3',entryTwo)));
+ const table=concat(stsdTwo,stsz([4]),stco(0),stsc(2));
+ const placeholder=box('moov',box('trak',concat(tkhd(1),box('mdia',concat(hdlr('vide'),box('minf',box('stbl',table)))))));
+ const dataStart=ftyp.length+placeholder.length+8;
+ const finalTable=concat(stsdTwo,stsz([4]),stco(dataStart),stsc(2));
+ const moov=box('moov',box('trak',concat(tkhd(1),box('mdia',concat(hdlr('vide'),box('minf',box('stbl',finalTable)))))));
+ return new Blob([ftyp,moov,box('mdat',new Uint8Array(4))]);
+}
+await assert.rejects(inspectMp4Tracks(classicMultipleDescriptionFixture()),/genau eine.*Sample-Beschreibung/);
+
+function fragmentedTfhdTrailingFixture(){
+ const ftyp=box('ftyp',new Uint8Array(16));
+ const moov=box('moov',concat(fragmentTrack('vide',1),box('mvex',trex(1))));
+ const make=(offset:number)=>box('moof',box('traf',concat(tfhd(1,0x020000,[u32(0xdecafbad)]),trun(1,1,offset))));
+ const placeholder=make(0), moof=make(placeholder.length+8);
+ return new Blob([ftyp,moov,moof,box('mdat',new Uint8Array(4))]);
+}
+await assert.rejects(inspectMp4Tracks(fragmentedTfhdTrailingFixture()),/tfhd.*Zusatzdaten/);
+console.log('mp4Tracks strict descriptors: multi-entry stsd and trailing tfhd bytes fail closed');
+
+
+function classicDataReferenceFixture(external=false){
+ const ftyp=box('ftyp',new Uint8Array(16));
+ const entry=new Uint8Array(8);new DataView(entry.buffer).setUint16(6,1);
+ const stsdTable=full('stsd',concat(u32(1),box('avc1',entry)));
+ const reference=external
+  ? full('url ',new TextEncoder().encode('https://external.example/media'),0)
+  : full('url ',new Uint8Array(),1);
+ const dinf=box('dinf',full('dref',concat(u32(1),reference)));
+ const table=concat(stsdTable,stsz([4]),stco(0),stsc(1));
+ const placeholder=box('moov',box('trak',concat(tkhd(1),box('mdia',concat(hdlr('vide'),box('minf',concat(dinf,box('stbl',table))))))));
+ const dataStart=ftyp.length+placeholder.length+8;
+ const finalTable=concat(stsdTable,stsz([4]),stco(dataStart),stsc(1));
+ const moov=box('moov',box('trak',concat(tkhd(1),box('mdia',concat(hdlr('vide'),box('minf',concat(dinf,box('stbl',finalTable))))))));
+ return new Blob([ftyp,moov,box('mdat',new Uint8Array(4))]);
+}
+assert.equal((await inspectMp4Tracks(classicDataReferenceFixture(false))).hasVideoSamples,true,'self-contained url data references are accepted');
+await assert.rejects(inspectMp4Tracks(classicDataReferenceFixture(true)),/externe oder nicht unterstützte Datenreferenz/);
+console.log('mp4Tracks data references: local self-contained url accepted; external url rejected');
+
+
+function encryptedFragmentFixture(){
+ const ftyp=box('ftyp',new Uint8Array(16));
+ const moov=box('moov',concat(fragmentTrack('vide',1),box('mvex',trex(1))));
+ const traf=box('traf',concat(tfhd(1,0x020000),trun(1,1,0),box('senc',new Uint8Array(4))));
+ const placeholder=box('moof',traf);
+ const dataOffset=placeholder.length+8;
+ const actual=box('moof',box('traf',concat(tfhd(1,0x020000),trun(1,1,dataOffset),box('senc',new Uint8Array(4)))));
+ return new Blob([ftyp,moov,actual,box('mdat',new Uint8Array(4))]);
+}
+await assert.rejects(inspectMp4Tracks(encryptedFragmentFixture()),/verschlüsselte\/auxiliary/);
+console.log('mp4Tracks encrypted auxiliary metadata fails closed');

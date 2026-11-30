@@ -242,6 +242,39 @@ try {
   unblockWrite();
   await blockedAppend.catch(() => {});
 
+
+  // Five-second MediaRecorder slices are opaque byte pieces: the individual
+  // Blobs may split an MP4 box header or payload. OPFS must concatenate them
+  // byte-for-byte in event order; the complete result is parsed only at stop.
+  const recorderBytes = new Uint8Array(97);
+  for (let index = 0; index < recorderBytes.length; index++) recorderBytes[index] = (index * 37) & 255;
+  const recorderSlices = [recorderBytes.slice(0, 3), recorderBytes.slice(3, 11), recorderBytes.slice(11, 42), recorderBytes.slice(42, 43), recorderBytes.slice(43)];
+  const recorderWrites: Blob[] = [];
+  let recorderEntryRemoved = false;
+  setNavigator({ storage: { async getDirectory() {
+    return {
+      async getFileHandle() {
+        return {
+          async createWritable() {
+            return {
+              async write(blob: Blob) { recorderWrites.push(blob); },
+              async close() {},
+              async abort() {},
+            };
+          },
+          async getFile() { return new File(recorderWrites, 'timeslice-concatenated.mp4'); },
+        };
+      },
+      async removeEntry() { recorderEntryRemoved = true; },
+    };
+  } } });
+  const timesliceSink = await createVideoChunkSink('video/mp4');
+  for (const slice of recorderSlices) await timesliceSink.append(new Blob([slice], { type: 'video/mp4' }));
+  const concatenated = await timesliceSink.finalize();
+  assert.deepEqual(new Uint8Array(await concatenated.arrayBuffer()), recorderBytes, '5-second event slices concatenate byte-exactly without per-slice parsing or dropped/reordered bytes');
+  assert.equal(recorderWrites.length, recorderSlices.length, 'every timeslice Blob is written exactly once in arrival order');
+  assert.equal(recorderEntryRemoved, true, 'the completed concatenated OPFS staging file is unlinked after snapshot');
+
   console.log('videoChunkSink: direct OPFS File snapshot, large Blob streaming, memory fallback, setup/write/finalize failure and abort cleanup checks passed');
 } finally {
   if (originalNavigator) Object.defineProperty(globalThis, 'navigator', originalNavigator);

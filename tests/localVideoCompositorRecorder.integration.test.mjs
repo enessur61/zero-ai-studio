@@ -19,7 +19,8 @@ function mp4Full(type,payload) { return mp4Box(type,concatBytes(new Uint8Array(4
 function mp4Track(kind,id,offset) {
  const tkhd=mp4Full('tkhd',concatBytes(mp4U32(0),mp4U32(0),mp4U32(id),mp4U32(0),mp4U32(1000)));
  const hdlr=mp4Full('hdlr',concatBytes(new Uint8Array(4),new TextEncoder().encode(kind),new Uint8Array(4)));
- const stsd=mp4Full('stsd',concatBytes(mp4U32(1),mp4Box(kind==='soun'?'mp4a':'avc1',new Uint8Array())));
+ const sampleEntry=new Uint8Array(8);new DataView(sampleEntry.buffer).setUint16(6,1);
+ const stsd=mp4Full('stsd',concatBytes(mp4U32(1),mp4Box(kind==='soun'?'mp4a':'avc1',sampleEntry)));
  const mdhd=mp4Full('mdhd',concatBytes(mp4U32(0),mp4U32(0),mp4U32(1000),mp4U32(1000)));
  const stsz=mp4Full('stsz',concatBytes(mp4U32(0),mp4U32(1),mp4U32(4)));
  const stts=mp4Full('stts',concatBytes(mp4U32(1),mp4U32(1),mp4U32(1000)));
@@ -35,7 +36,7 @@ function makeMp4Fixture(audio = true) {
  const moov=mp4Box('moov',concatBytes(movieHeader,mp4Track('vide',1,start),...(audio?[mp4Track('soun',2,start+4)]:[])));
  return concatBytes(ftyp,moov,mp4Box('mdat',new Uint8Array(8)));
 }
-const tracks = []; let recorderMode = 'success', audioCloseCount = 0, sourceStopCount = 0, keepAliveStopCount = 0, supportsMp4 = false, forceEmptyMime = false, recordedContainer = 'webm', recorderStopCount = 0, latestRecorder = null;
+const tracks = []; let createdObjectUrls = 0; let recorderMode = 'success', audioCloseCount = 0, sourceStopCount = 0, keepAliveStopCount = 0, supportsMp4 = false, forceEmptyMime = false, recordedContainer = 'webm', recorderStopCount = 0, latestRecorder = null;
 class FakeTrack {
   constructor(kind) { this.kind = kind; this.stopped = false; tracks.push(this); }
   stop() { this.stopped = true; }
@@ -71,7 +72,7 @@ class FakeMediaRecorder {
       if (recorderMode !== 'empty' && recorderMode !== 'error') {
         const bytes = recordedContainer === 'webm'
           ? new Uint8Array([0x1a, 0x45, 0xdf, 0xa3, 0x93, 0x42])
-          : makeMp4Fixture(recordedContainer !== 'mp4-no-audio');
+          : recorderMode === 'bad-mp4-offset' ? (() => { const invalid = makeMp4Fixture(false); for (let i = 0; i < invalid.length - 4; i++) { if (String.fromCharCode(...invalid.slice(i, i + 4)) === 'stco') { new DataView(invalid.buffer, invalid.byteOffset, invalid.byteLength).setUint32(i + 12, 0xffffffff); break; } } return invalid; })() : makeMp4Fixture(recordedContainer !== 'mp4-no-audio');
         this.ondataavailable?.({ data: recorderMode === 'oversized' ? { size: 221 * 1024 * 1024 } : new Blob([bytes], { type: this.mimeType }) });
       }
       this.onstop?.();
@@ -115,7 +116,7 @@ Object.defineProperty(window.navigator, 'userAgent', { configurable: true, value
 Object.assign(globalThis, { window, document: window.document, HTMLVideoElement: window.HTMLVideoElement, MediaRecorder: FakeMediaRecorder, MediaStream: FakeMediaStream, AudioContext: FakeAudioContext });
 Object.defineProperty(globalThis, 'navigator', { configurable: true, value: window.navigator });
 globalThis.fetch = async () => ({ ok: true, arrayBuffer: async () => new ArrayBuffer(8) });
-URL.createObjectURL = () => 'blob:zero-test';
+URL.createObjectURL = () => { createdObjectUrls++; return 'blob:zero-test'; };
 const { renderTimelineVideo } = await import('../lib/localVideoCompositor.ts');
 const scene = { id: 'scene-1', index: 1, title: 'Testszene', location: 'Innen', timeOfDay: 'Nacht', durationSec: 1, cameraMovement: 'Statisch', characterIds: [], narrationText: 'Test', dialogueText: '', subtitleText: 'Test', soundCue: '', imagePrompt: '', videoPrompt: '', status: 'Entwurf' };
 async function render(mode, withAudio = true, extraOptions = {}) {
@@ -272,6 +273,10 @@ try {
   await assert.rejects(run.promise, /keine Audio-Samples/);
   assert.ok(tracks.every((track) => track.stopped));
   recordedContainer = 'mp4';
+  const urlsBeforeInvalidByteMap = createdObjectUrls;
+  run = await render('bad-mp4-offset', false);
+  await assert.rejects(run.promise, /mdat-Nutzdatenbox/);
+  assert.equal(createdObjectUrls, urlsBeforeInvalidByteMap, 'an MP4 with sample offsets outside mdat is rejected before a shareable object URL is created');
   assert.ok(tracks.every((track) => track.stopped));
   supportsMp4 = false;
   run = await render('success');

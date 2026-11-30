@@ -22,6 +22,33 @@ The report establishes the fragmented container layout and zero-duration-header 
 - Sample-description switching is not inferred: each media track must expose one sample description, and fragment defaults/overrides must continue to reference entry 1. Metadata parsing is bounded to 64 MiB, 250,000 samples per track and 500,000 samples total. This covers the intended 20-minute 24-fps video plus 48-kHz AAC track without expanding unbounded sample metadata.
 - The export gate applies the resulting timeline check before it returns the Blob/object URL to the share/download layer. The 1,200-second cap is applied to video, audio and movie presentation endpoints (with 1 ms numerical allowance only).
 
+
+## Sample-byte mapping and MediaRecorder chunk assembly
+
+The byte validator runs before the timeline validator and before the compositor creates the final object URL:
+
+- Classic MP4 sample sizes from `stsz`/`stz2` are grouped by `stsc` and resolved through `stco`/`co64`. Every complete chunk byte range must fit inside one actual `mdat` payload range; the sample-description index must resolve to the one supported `stsd` entry.
+- Fragmented MP4 resolves each sample size using `trun` per-sample size, then `tfhd` default size, then `trex` default size. A run is a contiguous byte range. Every run must fit wholly inside an `mdat` payload associated with its own `moof`, before the next `moof`.
+- `tfhd.base_data_offset` is an absolute file offset and takes precedence when present. Otherwise `default-base-is-moof` anchors the offset at the enclosing `moof`; legacy implicit addressing uses the first `moof` or the end of the preceding `traf` data. A simultaneous `base-data-offset-present` and `default-base-is-moof` flag is accepted with the explicit base offset taking precedence (the latter flag is ignored in that case).
+- `trun.data_offset` is decoded as a signed 32-bit value and added to the resolved base. Negative offsets are supported only when the resulting absolute byte position is safe and points into the associated `mdat` payload.
+- One `moof` may own multiple following `mdat` boxes. Each `trun` must fit wholly inside one of them; a run cannot bridge an intervening MP4 box header. Each referenced byte range is claimed once. Overlapping ranges between chunks, runs, tracks or fragments fail closed.
+- The parser rejects fragments with no following `mdat` before the next `moof`, references into an earlier fragment's `mdat`, references that jump past the next `moof`, missing sample bytes, zero/unknown sample sizes, malformed trailing fields, duplicate track IDs, unknown `trex` track IDs, and unsupported/multiple sample-description entries.
+
+### Five-second MediaRecorder slices
+
+ZERO calls `MediaRecorder.start(5000)` for long renders. These `dataavailable` Blobs are **not parsed or required to be individually playable**. The OPFS sink serializes writes in event arrival order and writes each Blob byte-for-byte; it does not strip, rewrite, or add MP4 headers. Only after the final `dataavailable` event and `stop` does ZERO snapshot the complete OPFS file and run the whole-file MP4 checks.
+
+This matches the MediaStream Recording specification: individual Blobs emitted by `timeslice` or `requestData()` need not be playable, while the concatenation of all Blobs from a completed recording must be playable. AddPipe's Safari capture report shows Safari emits fragmented MP4 with `ftyp`/`moov` followed by `moof`/`mdat` pairs and that timeslice events carry actual data; it does not guarantee every iOS/Safari release uses identical chunk boundaries. Therefore the source-level contract is byte-preserving concatenation, not an assumption that every five-second Blob is a standalone fragment.
+
+The tests split a byte stream at arbitrary positions—including inside box headers and payloads—and verify that the OPFS sink's final snapshot exactly matches the original byte sequence. Separate parser fixtures cover a single `moof` with multiple `mdat` boxes, multiple `moof`/`mdat` pairs, absolute and signed relative offsets, missing payload bytes, cross-fragment references and overlapping ranges. These are synthetic fixtures, not captures from a physical iPhone.
+
+### Deliberate limits
+
+- Only one sample-description entry (index 1) per media track is accepted. Codec/sample-description switching is not implemented.
+- Explicit external `dref` entries are rejected; only a self-contained `url ` data-reference entry is accepted when a `dinf/dref` table is present. If no `dinf` is present, all referenced sample bytes must still resolve inside the file's own `mdat` payloads. Encrypted sample entries (`encv`/`enca`, `sinf`/`schm`/`tenc`) and fragment auxiliary-data boxes (`senc`/`saiz`/`saio`) fail closed.
+- Fragment data references are restricted to `mdat` boxes after the current `moof` and before the next `moof`, matching the W3C ISO-BMFF media-segment layout used by browser Media Source pipelines. Exotic files that intentionally reference data outside this segment layout fail closed.
+- The validator verifies byte ranges and sample sizes, not the contents of H.264/AAC elementary streams. A byte-complete MP4 can still contain undecodable or silent codec payloads; actual iPhone playback and audible A/V acceptance remain necessary.
+
 ## AAC priming and padding: explicit limits
 
 AAC encoder delay and tail padding are only reported as known when an `elst` media range explicitly removes them. Without that signal, the parser reports `primingMetadata: not-signalled`, leaves the exact trim values unknown, and still validates the actual encoded audio PTS boundaries against video. It does not claim that the AAC payload is sample-accurately audible from its first encoded frame.
@@ -37,6 +64,8 @@ If `iTunSMPB` appears in the movie metadata, export fails closed because that ov
 
 ## References
 
+- [W3C: MediaStream Recording](https://www.w3.org/TR/mediastream-recording/) — individual timeslice Blobs need not be playable; the ordered concatenation of a completed recording must be playable.
+- [W3C: ISO BMFF Byte Stream Format](https://www.w3.org/TR/mse-byte-stream-format-isobmff/) — a media segment is one `moof` followed by one or more `mdat` boxes; all referenced samples must be present in those boxes.
 - [WebKit: MediaRecorder API](https://webkit.org/blog/11353/) — Safari's H.264/AAC MP4 MediaRecorder support and MediaStream input model.
 - [AddPipe, 15 May 2026: Duration in MP4 Files Produced by Chrome/Safari](https://blog.addpipe.com/duration-in-mp4-files-produced-by-chrome-safari/) — actual Safari fragmented MP4 dump and zero `mvhd`/`tkhd`/`mdhd` duration example.
 - [ISO/IEC MPEG contribution: Clarifications on ISOBMFF negative composition offsets](https://biblio.telecom-paristech.fr/cgi-bin/download.cgi?id=14941) — signed version-1 `ctts` composition offsets and B-frame ordering.
