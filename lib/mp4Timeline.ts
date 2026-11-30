@@ -298,11 +298,11 @@ function parseFragments(d: Uint8Array, moof: Box, tracks: Map<number, InternalTr
     if (!samplesInFragment || !Number.isSafeInteger(cursor)) throw Error('MP4-Fragment-Zeitachse ist leer oder unsicher.');
   }
 }
-function sortedIntervals(track: InternalTrack): Interval[] {
+function sortedIntervals(track: InternalTrack, requireContinuous = true): Interval[] {
   const intervals = track.intervals.slice().sort((a, b) => a.start - b.start || a.end - b.end);
   if (!intervals.length) throw Error('MP4-Track enthält keine zeitlich nachweisbaren Samples.');
   const tolerance = Math.max(1, track.scale * 0.001);
-  for (let i = 1; i < intervals.length; i++) {
+  if (requireContinuous) for (let i = 1; i < intervals.length; i++) {
     const delta = intervals[i].start - intervals[i - 1].end;
     if (delta > tolerance) throw Error('MP4-PTS-Zeitachse enthält eine Lücke.');
     if (delta < -tolerance) throw Error('MP4-PTS-Zeitachse enthält überlappende Sample-Intervalle.');
@@ -312,7 +312,7 @@ function sortedIntervals(track: InternalTrack): Interval[] {
 function presentation(track: InternalTrack, movieScale: number): {
   durationSec: number; startSec: number; endSec: number; primingSec: number | null; paddingSec: number | null; editDurationTicks: number | null;
 } {
-  const intervals = sortedIntervals(track);
+  const intervals = sortedIntervals(track, !track.edits);
   const rawStart = intervals[0].start, rawEnd = intervals[intervals.length - 1].end;
   const tolerance = Math.max(1, track.scale * 0.001);
   if (!track.edits) {
