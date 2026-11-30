@@ -42,15 +42,18 @@ try {
 
   const navigatorWithShareOnly = { share: async (data: ShareData) => { sharedFile = data.files?.[0] as File | undefined; } };
   Object.defineProperty(globalThis, 'navigator', { configurable: true, value: navigatorWithShareOnly });
-  assert.equal(await shareOrDownloadVideo({ blob: mp4, mimeType: 'video/mp4', fileName: 'Share-Only' }), 'shared',
-    'try native file sharing when canShare is unavailable');
+  assert.equal(await shareOrDownloadVideo({ blob: mp4, mimeType: 'video/mp4', fileName: 'Share-Only' }), 'downloaded',
+    'do not attempt asynchronous file sharing when canShare(files) is unavailable');
+  assert.equal(clickedDownload, 'Share-Only.mp4');
 
   Object.defineProperty(globalThis, 'navigator', { configurable: true, value: {
     canShare: () => true,
     share: async () => { throw new Error('share unavailable'); },
   } });
-  assert.equal(await shareOrDownloadVideo({ blob: mp4, mimeType: 'video/mp4', fileName: 'Share-Failed' }), 'downloaded');
-  assert.equal(clickedDownload, 'Share-Failed.mp4', 'non-cancellation share errors must use the download fallback');
+  assert.equal(await shareOrDownloadVideo({ blob: mp4, mimeType: 'video/mp4', fileName: 'Share-Failed' }), 'share-unavailable');
+  assert.equal(clickedDownload, 'Share-Only.mp4', 'a rejected async share must not fire a gesture-less download');
+  assert.equal(await shareOrDownloadVideo({ blob: mp4, mimeType: 'video/mp4', fileName: 'Share-Failed', containerVerified: true, skipNativeShare: true }), 'downloaded');
+  assert.equal(clickedDownload, 'Share-Failed.mp4', 'an explicit second user action can use the download fallback');
 
   Object.defineProperty(globalThis, 'navigator', { configurable: true, value: {
     canShare: () => true,
@@ -87,6 +90,7 @@ try {
   shareAllowed = true;
   let immediateShareCalled = false;
   Object.defineProperty(globalThis, 'navigator', { configurable: true, value: {
+    canShare: () => true,
     share: async () => { immediateShareCalled = true; },
   } });
   const activationPreservingShare = shareOrDownloadVideo({
@@ -101,9 +105,11 @@ try {
 
   // Large payloads are passed to File as Blob parts; the helper only reads
   // the small container header and preserves the complete payload size.
-  const largeBytes = new Uint8Array(24 * 1024 * 1024);
-  largeBytes.set([0, 0, 0, 24, 102, 116, 121, 112]);
-  const largeMp4 = new Blob([largeBytes], { type: 'video/mp4' });
+  const oneMiBBlob = new Blob([new Uint8Array(1024 * 1024)]);
+  const largeMp4 = new Blob([
+    new Uint8Array([0, 0, 0, 24, 102, 116, 121, 112]),
+    ...Array(171).fill(oneMiBBlob),
+  ], { type: 'video/mp4' });
   assert.equal(await shareOrDownloadVideo({ blob: largeMp4, mimeType: 'video/mp4', fileName: 'Large', containerVerified: true }), 'shared');
   assert.equal(sharedFile?.size, largeMp4.size, 'large file size is preserved for Web Share');
   assert.equal(sharedFile?.type, 'video/mp4');
