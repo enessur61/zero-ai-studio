@@ -325,6 +325,9 @@ try {
   assert.equal(opfsGetFileCount, 1, 'onstop finalizer obtained the OPFS snapshot');
   assert.equal(typeof resolvePendingOpfsRemoval, 'function', 'onstop finalizer is waiting for OPFS removal');
   latestRecorder.onerror?.({ error: new Error('simulated recorder error during snapshot cleanup') });
+  // Resolve the shared removeEntry promise so both finalize and abort cleanup
+  // can settle; the render must not claim cleanup before this point.
+  resolvePendingOpfsRemoval();
   await assert.rejects(run.promise, /simulated recorder error during snapshot cleanup/);
   assert.equal(opfsWriterAbortCount, 1, 'recorder error and finalizer share one writer abort');
   assert.equal(opfsEntryRemoveCount, 1, 'recorder error and finalizer share one staging-entry removal');
