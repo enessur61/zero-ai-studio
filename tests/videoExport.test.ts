@@ -86,6 +86,10 @@ try {
   });
   assert.equal(immediateShareCalled, true, 'verified-container native share is invoked synchronously before the first await');
   assert.equal(await activationPreservingShare, 'shared');
+  Object.defineProperty(globalThis, 'navigator', { configurable: true, value: {
+    canShare: () => { if (canShareThrows) throw new Error('canShare unavailable'); return shareAllowed; },
+    share: async (data: ShareData) => { sharedFile = data.files?.[0] as File | undefined; },
+  } });
 
   // Large payloads are passed to File as Blob parts; the helper only reads
   // the small container header and preserves the complete payload size.
