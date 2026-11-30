@@ -250,7 +250,6 @@ export async function renderTimelineVideo(
   const { scenes, aspectRatio, burnSubtitles, audioUrl, includeSceneVoiceovers = true, signal, audioContext: suppliedAudioContext, audioContextReady, audioKeepAlive, onProgress } =
     options;
   let lifecycleError: Error | null = null;
-  let activeSceneLoadController: AbortController | null = null;
   const throwIfAborted = () => {
     if (signal?.aborted) throw abortError();
     if (lifecycleError) throw lifecycleError;
@@ -336,7 +335,7 @@ export async function renderTimelineVideo(
           throw new Error('ZERO konnte die Audiospur nicht starten, weil Safari die Audio-Aktivierung durch die Export-Schaltfläche verweigert hat. Bitte erneut direkt auf „Film erstellen“ tippen.');
         }
       }
-      if (audioCtx.state === 'suspended') await awaitWithAbort(audioCtx.resume(), signal);
+      if (audioCtx.state === 'suspended') await awaitWithAbort(audioCtx.resume(), renderSignal);
       if (audioCtx.state !== 'running') throw new Error('ZERO konnte die Audiospur nicht starten, weil Safari den AudioContext nicht freigegeben hat. Bitte den Export erneut direkt über die ZERO-Schaltfläche beginnen.');
       const dest = audioCtx.createMediaStreamDestination();
 
@@ -528,6 +527,8 @@ export async function renderTimelineVideo(
 
   let stopTimeoutId: number | undefined;
   let stoppedSettled = false;
+  const lifecycleController = new AbortController();
+  const renderSignal = lifecycleController.signal;
   let stopEventReceived = false;
   let stopRequested = false;
   let failStopped: (error: Error) => void = () => {};
@@ -600,7 +601,7 @@ export async function renderTimelineVideo(
   const stopForLifecycleChange = (reason: Error) => {
     if (lifecycleError || stoppedSettled) return;
     lifecycleError = reason;
-    activeSceneLoadController?.abort();
+    lifecycleController.abort(reason);
     failStopped(reason);
     requestRecorderStop();
   };
@@ -653,20 +654,10 @@ export async function renderTimelineVideo(
     for (let sIdx = 0; sIdx < renderScenes.length; sIdx++) {
       throwIfAborted();
       const scene = renderScenes[sIdx];
-      activeSceneLoadController = new AbortController();
-      const abortSceneLoad = () => activeSceneLoadController?.abort();
-      signal?.addEventListener('abort', abortSceneLoad, { once: true });
-      let sceneImage: HTMLImageElement | null;
-      let sceneVideo: HTMLVideoElement | null;
-      try {
-        [sceneImage, sceneVideo] = await Promise.all([
-          scene.imageUrl ? loadImage(scene.imageUrl, activeSceneLoadController.signal).catch((error) => { if (error instanceof DOMException && error.name === 'AbortError') throw error; return null; }) : Promise.resolve(null),
-          scene.videoUrl ? loadVideo(scene.videoUrl, activeSceneLoadController.signal).catch((error) => { if (error instanceof DOMException && error.name === 'AbortError') throw error; return null; }) : Promise.resolve(null),
-        ]);
-      } finally {
-        signal?.removeEventListener('abort', abortSceneLoad);
-        activeSceneLoadController = null;
-      }
+      const [sceneImage, sceneVideo] = await Promise.all([
+        scene.imageUrl ? loadImage(scene.imageUrl, renderSignal).catch((error) => { if (error instanceof DOMException && error.name === 'AbortError') throw error; return null; }) : Promise.resolve(null),
+        scene.videoUrl ? loadVideo(scene.videoUrl, renderSignal).catch((error) => { if (error instanceof DOMException && error.name === 'AbortError') throw error; return null; }) : Promise.resolve(null),
+      ]);
       throwIfAborted();
       loadedImages[sIdx] = sceneImage;
       loadedVideos[sIdx] = sceneVideo;
@@ -679,7 +670,7 @@ export async function renderTimelineVideo(
       const img = sceneVideo ?? sceneImage;
       if (sceneVideo) {
         sceneVideo.currentTime = 0;
-        await awaitWithAbort(sceneVideo.play(), signal).catch((error) => {
+        await awaitWithAbort(sceneVideo.play(), renderSignal).catch((error) => {
           if (signal?.aborted || (error instanceof DOMException && error.name === 'AbortError')) throw abortError();
           throw new Error(`Der KI-Videoclip für „${scene.title}“ konnte nicht abgespielt werden.`);
         });
@@ -763,7 +754,7 @@ export async function renderTimelineVideo(
         const frameWorkMs = performance.now() - frameStartedAt;
         const remainingFrameMs = Math.max(0, 1000 / fps - frameWorkMs);
         if (remainingFrameMs > 0) {
-          await waitForFrame(remainingFrameMs, signal);
+          await waitForFrame(remainingFrameMs, renderSignal);
         }
       }
       sceneVideo?.pause();
@@ -791,8 +782,6 @@ export async function renderTimelineVideo(
     signal?.removeEventListener('abort', handleExternalAbort);
     document.removeEventListener('visibilitychange', handleVisibilityChange);
     window.removeEventListener('pagehide', handlePageHide);
-    activeSceneLoadController?.abort();
-    activeSceneLoadController = null;
     if (recorder.state === 'recording') requestRecorderStop();
     else if (!stoppedSettled && !stopRequested) {
       failStopped(new Error('MediaRecorder wurde vorzeitig beendet, bevor der Export abgeschlossen war.'));
