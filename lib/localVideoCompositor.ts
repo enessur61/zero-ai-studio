@@ -778,10 +778,6 @@ export async function renderTimelineVideo(
   } catch (error) {
     renderError = error;
   } finally {
-    window.clearTimeout(hardTimeoutId);
-    signal?.removeEventListener('abort', handleExternalAbort);
-    document.removeEventListener('visibilitychange', handleVisibilityChange);
-    window.removeEventListener('pagehide', handlePageHide);
     if (recorder.state === 'recording') requestRecorderStop();
     else if (!stoppedSettled && !stopRequested) {
       failStopped(new Error('MediaRecorder wurde vorzeitig beendet, bevor der Export abgeschlossen war.'));
@@ -802,58 +798,70 @@ export async function renderTimelineVideo(
     stopAudioKeepAlive();
   }
   let blob: Blob;
-  try { blob = await stopped; }
-  catch (stopError) {
-    await chunkSink.abort();
-    if (stopTimeoutId !== undefined) {
-      window.clearTimeout(stopTimeoutId);
-      stopTimeoutId = undefined;
+  try {
+    try { blob = await stopped; }
+    catch (stopError) {
+      await chunkSink.abort();
+      if (stopTimeoutId !== undefined) {
+        window.clearTimeout(stopTimeoutId);
+        stopTimeoutId = undefined;
+      }
+      releaseRecorderBuffers();
+      throw renderError ?? stopError;
     }
+    throwIfAborted();
+    if (renderError) throw renderError;
+    if (frameIndex !== totalFrames) {
+      throw new Error(`Videoexport vorzeitig gestoppt: ${frameIndex} von ${totalFrames} Frames gerendert. Bitte ZERO im Vordergrund geöffnet lassen und erneut versuchen.`);
+    }
+    if (blob.size === 0) {
+      throw new Error('Der Videoexport hat keine Videodaten erzeugt. Bitte erneut versuchen.');
+    }
+    // The byte-level container signature is authoritative. Some Safari/WebView
+    // builds expose an empty negotiated MIME type for the default recorder.
+    const actualMimeType = await detectRecordedContainer(blob);
+    throwIfAborted();
+    if (isAppleMobileBrowser && actualMimeType !== 'video/mp4') {
+      throw new Error('Safari hat keinen echten MP4-Container erzeugt. ZERO gibt diese Datei nicht als iPhone-MP4 aus; bitte iOS aktualisieren und erneut versuchen.');
+    }
+    let actualAudioTrack = hasAudioTrack;
+    let audioTrackVerified = false;
+    if (actualMimeType === 'video/mp4') {
+      const tracks = await inspectMp4Tracks(blob);
+      throwIfAborted();
+      if (!tracks.hasVideoTrack || !tracks.hasVideoSamples) {
+        throw new Error('Das erzeugte MP4 enthält keinen nachweisbaren Videotrack. ZERO gibt die Datei nicht als fertigen Export aus.');
+      }
+      if (hasAudioTrack && (!tracks.hasAudioTrack || !tracks.hasAudioSamples)) {
+        throw new Error('Die Audiospur wurde angefordert, aber Safari hat keine Audio-Samples in das fertige MP4 gemuxt. Bitte Export erneut versuchen oder Audiospur prüfen.');
+      }
+      actualAudioTrack = tracks.hasAudioTrack;
+      audioTrackVerified = true;
+    }
+    throwIfAborted();
+    onProgress?.(100, 'Export abgeschlossen');
+    throwIfAborted();
+
+    return {
+      videoUrl: URL.createObjectURL(blob),
+      mimeType: actualMimeType,
+      blob,
+      durationSec: rawTotal,
+      sizeBytes: blob.size,
+      hasAudioTrack: actualAudioTrack,
+      audioTrackVerified,
+    };
+  } finally {
+    window.clearTimeout(hardTimeoutId);
+    if (stopTimeoutId !== undefined) window.clearTimeout(stopTimeoutId);
+    signal?.removeEventListener('abort', handleExternalAbort);
+    document.removeEventListener('visibilitychange', handleVisibilityChange);
+    window.removeEventListener('pagehide', handlePageHide);
     releaseRecorderBuffers();
-    throw renderError ?? stopError;
-  }
-  finally {
     finalStream.getTracks().forEach((track) => { try { track.stop(); } catch { /* already ended */ } });
     if (audioCtx) await audioCtx.close().catch(() => {});
     // Release the potentially large 720p/1080p backing store on success and
     // on every post-recording failure, including invalid container signatures.
     releaseCanvas();
   }
-  if (renderError) throw renderError;
-  if (frameIndex !== totalFrames) {
-    throw new Error(`Videoexport vorzeitig gestoppt: ${frameIndex} von ${totalFrames} Frames gerendert. Bitte ZERO im Vordergrund geöffnet lassen und erneut versuchen.`);
-  }
-  if (blob.size === 0) {
-    throw new Error('Der Videoexport hat keine Videodaten erzeugt. Bitte erneut versuchen.');
-  }
-  // The byte-level container signature is authoritative. Some Safari/WebView
-  // builds expose an empty negotiated MIME type for the default recorder.
-  const actualMimeType = await detectRecordedContainer(blob);
-  if (isAppleMobileBrowser && actualMimeType !== 'video/mp4') {
-    throw new Error('Safari hat keinen echten MP4-Container erzeugt. ZERO gibt diese Datei nicht als iPhone-MP4 aus; bitte iOS aktualisieren und erneut versuchen.');
-  }
-  let actualAudioTrack = hasAudioTrack;
-  let audioTrackVerified = false;
-  if (actualMimeType === 'video/mp4') {
-    const tracks = await inspectMp4Tracks(blob);
-    if (!tracks.hasVideoTrack || !tracks.hasVideoSamples) {
-      throw new Error('Das erzeugte MP4 enthält keinen nachweisbaren Videotrack. ZERO gibt die Datei nicht als fertigen Export aus.');
-    }
-    if (hasAudioTrack && (!tracks.hasAudioTrack || !tracks.hasAudioSamples)) {
-      throw new Error('Die Audiospur wurde angefordert, aber Safari hat keine Audio-Samples in das fertige MP4 gemuxt. Bitte Export erneut versuchen oder Audiospur prüfen.');
-    }
-    actualAudioTrack = tracks.hasAudioTrack;
-    audioTrackVerified = true;
-  }
-  onProgress?.(100, 'Export abgeschlossen');
-
-  return {
-    videoUrl: URL.createObjectURL(blob),
-    mimeType: actualMimeType,
-    blob,
-    durationSec: rawTotal,
-    sizeBytes: blob.size,
-    hasAudioTrack: actualAudioTrack,
-    audioTrackVerified,
-  };
 }
