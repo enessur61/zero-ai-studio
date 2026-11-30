@@ -14,6 +14,7 @@ export interface VideoRenderOptions {
 export interface VideoRenderResult {
   videoUrl: string;
   mimeType: string;
+  blob?: Blob;
   durationSec: number;
   sizeBytes: number;
   hasAudioTrack: boolean;
@@ -348,38 +349,61 @@ export async function renderTimelineVideo(
     if (ev.data && ev.data.size > 0) chunks.push(ev.data);
   };
 
-  const stopped = new Promise<Blob>((resolve) => {
-    recorder.onstop = () => {
-      resolve(new Blob(chunks, { type: mimeType || 'video/webm' }));
+  let stopTimeoutId: number | undefined;
+  let stoppedSettled = false;
+  let stopRequested = false;
+  let failStopped: (error: Error) => void = () => {};
+  const stopped = new Promise<Blob>((resolve, reject) => {
+    let settled = false;
+    const settle = (callback: () => void) => {
+      if (settled) return;
+      settled = true;
+      stoppedSettled = true;
+      if (stopTimeoutId !== undefined) window.clearTimeout(stopTimeoutId);
+      callback();
+    };
+    failStopped = (error) => settle(() => reject(error));
+    recorder.onstop = () => settle(() => {
+      if (!chunks.length) reject(new Error('Der Videoexport hat keine Videodaten erzeugt. Bitte erneut versuchen.'));
+      else resolve(new Blob(chunks, { type: mimeType || recorder.mimeType || 'video/webm' }));
+    });
+    recorder.onerror = (event) => {
+      const error = (event as Event & { error?: Error }).error;
+      failStopped(error ?? new Error('MediaRecorder ist während des Videoexports fehlgeschlagen.'));
+      if (recorder.state === 'recording') {
+        stopRequested = true;
+        try { recorder.stop(); } catch { /* recorder already failed */ }
+      }
     };
   });
+  void stopped.catch(() => undefined);
+  const requestRecorderStop = () => {
+    if (recorder.state !== 'recording') return;
+    stopRequested = true;
+    stopTimeoutId = window.setTimeout(() => failStopped(new Error('MediaRecorder hat nach dem Stop-Aufruf kein stop-Event geliefert.')), 15_000);
+    try { recorder.stop(); }
+    catch (error) { failStopped(error instanceof Error ? error : new Error('MediaRecorder konnte nicht gestoppt werden.')); }
+  };
 
   // Watchdog beyond the 20-minute timeline limit; the timeline itself is validated above.
-  const hardTimeoutId = window.setTimeout(() => {
-    if (recorder.state === 'recording') {
-      recorder.stop();
-    }
-  }, MAX_VIDEO_DURATION_SEC * 1000 + 120_000);
-
-  recorder.start(1000);
-
-  if (audioCtx && scheduledSources.length > 0) {
-    if (audioCtx.state === 'suspended') {
-      await audioCtx.resume().catch(() => {});
-    }
-    const baseTime = audioCtx.currentTime;
-    for (const src of scheduledSources) {
-      const tagged = src as AudioBufferSourceNode & { _startOffset?: number; _maxDur?: number };
-      const offset = tagged._startOffset ?? 0;
-      const dur = tagged._maxDur ? Math.min(tagged._maxDur, Math.max(0.5, rawTotal - offset)) : rawTotal;
-      src.start(baseTime + offset, 0, dur);
-    }
-  }
+  const hardTimeoutId = window.setTimeout(requestRecorderStop, MAX_VIDEO_DURATION_SEC * 1000 + 120_000);
 
   const totalFrames = Math.floor(rawTotal * fps);
   let frameIndex = 0;
+  let renderError: unknown;
 
   try {
+    recorder.start(1000);
+    if (audioCtx && scheduledSources.length > 0) {
+      if (audioCtx.state === 'suspended') await audioCtx.resume().catch(() => {});
+      const baseTime = audioCtx.currentTime;
+      for (const src of scheduledSources) {
+        const tagged = src as AudioBufferSourceNode & { _startOffset?: number; _maxDur?: number };
+        const offset = tagged._startOffset ?? 0;
+        const dur = tagged._maxDur ? Math.min(tagged._maxDur, Math.max(0.5, rawTotal - offset)) : rawTotal;
+        src.start(baseTime + offset, 0, dur);
+      }
+    }
     for (let sIdx = 0; sIdx < renderScenes.length; sIdx++) {
       const scene = renderScenes[sIdx];
       const [sceneImage, sceneVideo] = await Promise.all([
@@ -500,25 +524,27 @@ export async function renderTimelineVideo(
         }
       }
     }
+  } catch (error) {
+    renderError = error;
   } finally {
     window.clearTimeout(hardTimeoutId);
-    if (recorder.state === 'recording') {
-      recorder.stop();
-    }
-    loadedVideos.forEach((video) => video?.pause());
-    scheduledSources.forEach((s) => {
-      try {
-        s.stop();
-      } catch {
-        // already stopped
-      }
+    if (recorder.state === 'recording') requestRecorderStop();
+    else if (!stoppedSettled && !stopRequested) failStopped(new Error('MediaRecorder wurde vorzeitig beendet, bevor der Export abgeschlossen war.'));
+    loadedVideos.forEach((video) => {
+      if (!video) return;
+      video.pause(); video.removeAttribute('src'); video.load();
     });
-    if (audioCtx) {
-      await audioCtx.close().catch(() => {});
-    }
+    loadedImages.forEach((image) => { if (image) image.src = ''; });
+    scheduledSources.forEach((source) => { try { source.stop(); } catch { /* already stopped */ } });
   }
-
-  const blob = await stopped;
+  let blob: Blob;
+  try { blob = await stopped; }
+  catch (stopError) { throw renderError ?? stopError; }
+  finally {
+    finalStream.getTracks().forEach((track) => { try { track.stop(); } catch { /* already ended */ } });
+    if (audioCtx) await audioCtx.close().catch(() => {});
+  }
+  if (renderError) throw renderError;
   if (frameIndex !== totalFrames) {
     throw new Error(`Videoexport vorzeitig gestoppt: ${frameIndex} von ${totalFrames} Frames gerendert. Bitte ZERO im Vordergrund geöffnet lassen und erneut versuchen.`);
   }
@@ -530,6 +556,7 @@ export async function renderTimelineVideo(
   return {
     videoUrl: URL.createObjectURL(blob),
     mimeType: blob.type || 'video/webm',
+    blob,
     durationSec: rawTotal,
     sizeBytes: blob.size,
     hasAudioTrack,

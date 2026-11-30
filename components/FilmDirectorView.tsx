@@ -7,6 +7,7 @@ import {
   Volume2,
 } from 'lucide-react';
 import { apiRequest } from '../lib/api.ts';
+import { shareOrDownloadVideo } from '../lib/videoExport.ts';
 import { renderTimelineVideo, type VideoRenderResult } from '../lib/localVideoCompositor.ts';
 import { FILM_PRODUCTION_DEFAULT_DURATION_SEC, FILM_PRODUCTION_MAX_DURATION_SEC, runAutonomousFilmProduction } from '../lib/filmProductionPipeline.ts';
 import { projectService } from '../lib/services/projectService.ts';
@@ -585,15 +586,18 @@ export function FilmDirectorView({
               />
               <button
                 type="button"
-                onClick={() => {
-                  const link = document.createElement('a');
-                  link.href = productionVideo.videoUrl;
-                  link.download = `${(activeProject?.title || 'zero-episode').replace(/[^a-z0-9-_]+/gi, '-').toLowerCase()}.${productionVideo.mimeType.includes('mp4') ? 'mp4' : 'webm'}`;
-                  link.click();
+                onClick={async () => {
+                  try {
+                    const blob = productionVideo.blob ?? await (await fetch(productionVideo.videoUrl)).blob();
+                    await shareOrDownloadVideo({ blob, mimeType: productionVideo.mimeType, fileName: activeProject?.title || 'zero-episode' });
+                  } catch (exportError) {
+                    if (exportError instanceof DOMException && exportError.name === 'AbortError') return;
+                    setError(exportError instanceof Error ? exportError.message : 'Video konnte nicht geteilt oder heruntergeladen werden.');
+                  }
                 }}
                 className="min-h-[42px] rounded-xl bg-[#2563EB] px-4 text-xs font-semibold text-white"
               >
-                Exportiertes Video herunterladen
+                Video teilen / herunterladen
               </button>
             </div>
           )}

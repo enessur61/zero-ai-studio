@@ -1,0 +1,78 @@
+import assert from 'node:assert/strict';
+import { JSDOM } from 'jsdom';
+const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'http://localhost/', pretendToBeVisual: true });
+const { window } = dom;
+const originalSetTimeout = window.setTimeout.bind(window);
+window.setTimeout = (callback, delay = 0, ...args) => { if (delay > 1000) return 0; queueMicrotask(() => callback(...args)); return 1; };
+window.clearTimeout = () => {};
+const tracks = []; let recorderMode = 'success', audioCloseCount = 0, sourceStopCount = 0;
+class FakeTrack {
+  constructor(kind) { this.kind = kind; this.stopped = false; tracks.push(this); }
+  stop() { this.stopped = true; }
+}
+class FakeMediaStream {
+  constructor(streamTracks = []) { this.streamTracks = streamTracks; }
+  getTracks() { return this.streamTracks; }
+  getVideoTracks() { return this.streamTracks.filter((track) => track.kind === 'video'); }
+  getAudioTracks() { return this.streamTracks.filter((track) => track.kind === 'audio'); }
+}
+class FakeMediaRecorder {
+  static isTypeSupported(type) { return type.startsWith('video/webm'); }
+  constructor(stream, options = {}) { this.stream = stream; this.mimeType = options.mimeType || 'video/webm'; this.state = 'inactive'; }
+  start() {
+    this.state = 'recording';
+    if (recorderMode === 'early-stop') window.setTimeout(() => this.stop(), 0);
+    if (recorderMode === 'error') window.setTimeout(() => { this.state = 'inactive'; this.onerror?.({ error: new Error('fake-recorder-error') }); this.onstop?.(); }, 0);
+  }
+  stop() {
+    if (this.state !== 'recording') return;
+    this.state = 'inactive';
+    if (recorderMode !== 'empty' && recorderMode !== 'error') this.ondataavailable?.({ data: new Blob(['fake-recorder-data'], { type: this.mimeType }) });
+    this.onstop?.();
+  }
+}
+class FakeAudioContext {
+  state = 'running'; currentTime = 0;
+  async decodeAudioData() { return { duration: 1 }; }
+  createMediaStreamDestination() { return { stream: new FakeMediaStream([new FakeTrack('audio')]) }; }
+  createBufferSource() { return { connect(node) { return node; }, start() {}, stop() { sourceStopCount += 1; } }; }
+  createGain() { return { gain: { value: 1 }, connect(node) { return node; } }; }
+  async close() { audioCloseCount += 1; } async resume() {}
+}
+const context = new Proxy({}, {
+  get(_target, property) {
+    if (property === 'measureText') return () => ({ width: 10 });
+    if (property === 'createLinearGradient' || property === 'createRadialGradient') return () => ({ addColorStop() {} });
+    if (property === 'canvas') return { width: 1080, height: 1920 };
+    return () => {};
+  }, set() { return true; },
+});
+window.HTMLCanvasElement.prototype.getContext = () => context;
+window.HTMLCanvasElement.prototype.captureStream = () => new FakeMediaStream([new FakeTrack('video')]);
+window.AudioContext = FakeAudioContext;
+Object.defineProperty(window.navigator, 'userAgent', { configurable: true, value: 'ZERO JSDOM integration test' });
+Object.assign(globalThis, { window, document: window.document, HTMLVideoElement: window.HTMLVideoElement, MediaRecorder: FakeMediaRecorder, MediaStream: FakeMediaStream, AudioContext: FakeAudioContext });
+Object.defineProperty(globalThis, 'navigator', { configurable: true, value: window.navigator });
+globalThis.fetch = async () => ({ ok: true, arrayBuffer: async () => new ArrayBuffer(8) });
+URL.createObjectURL = () => 'blob:zero-test';
+const { renderTimelineVideo } = await import('../lib/localVideoCompositor.ts');
+const scene = { id: 'scene-1', index: 1, title: 'Testszene', location: 'Innen', timeOfDay: 'Nacht', durationSec: 1, cameraMovement: 'Statisch', characterIds: [], narrationText: 'Test', dialogueText: '', subtitleText: 'Test', soundCue: '', imagePrompt: '', videoPrompt: '', status: 'Entwurf' };
+async function render(mode, withAudio = true) {
+  recorderMode = mode; tracks.length = 0;
+  const beforeClose = audioCloseCount, beforeSourceStop = sourceStopCount;
+  const promise = renderTimelineVideo({ scenes: [scene], aspectRatio: '9:16', burnSubtitles: false, ...(withAudio ? { audioUrl: 'data:audio/test' } : {}) });
+  return { promise, beforeClose, beforeSourceStop };
+}
+try {
+  let run = await render('success'); const result = await run.promise;
+  assert.ok(result.sizeBytes > 0); assert.ok(result.mimeType.startsWith('video/webm'));
+  assert.ok(tracks.length >= 2 && tracks.every((track) => track.stopped));
+  assert.equal(audioCloseCount, run.beforeClose + 1); assert.equal(sourceStopCount, run.beforeSourceStop + 1);
+  run = await render('empty'); await assert.rejects(run.promise, /keine Videodaten/i);
+  assert.ok(tracks.every((track) => track.stopped)); assert.equal(audioCloseCount, run.beforeClose + 1);
+  run = await render('error'); await assert.rejects(run.promise, /fake-recorder-error/);
+  assert.ok(tracks.every((track) => track.stopped)); assert.equal(audioCloseCount, run.beforeClose + 1);
+  run = await render('early-stop'); await assert.rejects(run.promise, /vorzeitig gestoppt/);
+  assert.ok(tracks.every((track) => track.stopped)); assert.equal(audioCloseCount, run.beforeClose + 1);
+  console.log('renderTimelineVideo JSDOM/FakeMediaRecorder integration: success, empty chunks, error, early stop, stream/audio cleanup passed');
+} finally { window.setTimeout = originalSetTimeout; dom.window.close(); }

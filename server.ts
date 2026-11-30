@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import express from 'express';
+import { buildOfflineFilmDraft } from './server/offlineFilmDraft.ts';
 import { sendProjectVideoStream } from './server/projectVideoHttp.ts';
 import { asyncRoute } from './server/asyncRoute.ts';
 import { createRestoreHandlers } from './server/restoreHandlers.ts';
@@ -2795,6 +2796,13 @@ app.post('/api/film/direct', asyncRoute(async (req, res) => {
     if (seriesId && !continuityContext) return res.status(404).json({ error: 'Die ausgewählte Serie existiert nicht oder ist archiviert.' });
     if (continuityContext && (continuityContext.conflicts.length || continuityContext.semanticConflicts.length)) return res.status(409).json({ error: 'Die Serienkontinuität enthält Widersprüche. Bitte zuerst die Konflikte im Continuity-Bereich beheben.', code: 'CONTINUITY_CONFLICT', conflicts: continuityContext.conflicts, semanticConflicts: continuityContext.semanticConflicts });
 
+    type FilmDirectorDraft = {
+      title: string; logline: string; concept: string; story: string; screenplay: string;
+      scenes: Array<{ title: string; location: string; timeOfDay: string; durationSec: number; cameraMovement: string; narrationText: string; subtitleText: string; soundCue: string; imagePrompt: string; videoPrompt: string }>;
+    };
+    let parsed: FilmDirectorDraft;
+    let offlineDraftWarning = '';
+    try {
     const modelResponse = await generateFreeFilmDirectorText({
       db,
       systemPrompt: 'Du bist ZERO FILM DIRECTOR, ein professioneller deutscher Film- und Episoden-Regisseur. Antworte ausschließlich mit einem gültigen JSON-Objekt ohne Markdown, Vorrede oder Codeblock. Erfinde keine zusätzlichen Felder. Halte jede Szene filmisch präzise und produktionstauglich.',
@@ -2832,27 +2840,21 @@ cameraMovement muss einer dieser Werte sein: Statisch, Langsamer Zoom-In, Sanfte
 Die ${sceneCount} durationSec-Werte müssen exakt ${targetDurationSec} ergeben.`,
       maxTokens: Math.min(8192, Math.max(1800, sceneCount * 240)),
     });
-    const parsed = parseCloudflareJsonObject(modelResponse.text) as {
-      title: string;
-      logline: string;
-      concept: string;
-      story: string;
-      screenplay: string;
-      scenes: Array<{
-        title: string;
-        location: string;
-        timeOfDay: string;
-        durationSec: number;
-        cameraMovement: string;
-        narrationText: string;
-        subtitleText: string;
-        soundCue: string;
-        imagePrompt: string;
-        videoPrompt: string;
-      }>;
-    };
-    if (!Array.isArray(parsed.scenes) || parsed.scenes.length < sceneCount) {
-      throw new Error(`ZERO FILM DIRECTOR erhielt weniger als ${sceneCount} Szenen. Bitte den Entwurf erneut erstellen.`);
+    parsed = parseCloudflareJsonObject(modelResponse.text) as FilmDirectorDraft;
+    if (!Array.isArray(parsed.scenes) || parsed.scenes.length < sceneCount || !parsed.scenes.every((scene) =>
+      scene && typeof scene.title === 'string' && typeof scene.location === 'string' &&
+      typeof scene.timeOfDay === 'string' && typeof scene.durationSec === 'number' && Number.isFinite(scene.durationSec) &&
+      typeof scene.cameraMovement === 'string' && typeof scene.narrationText === 'string' &&
+      typeof scene.subtitleText === 'string' && typeof scene.soundCue === 'string' &&
+      typeof scene.imagePrompt === 'string' && typeof scene.videoPrompt === 'string'
+    )) {
+      throw new Error(`ZERO FILM DIRECTOR erhielt weniger als ${sceneCount} gültige Szenen. Bitte den Entwurf erneut erstellen.`);
+    }
+    } catch (modelError) {
+      parsed = buildOfflineFilmDraft({ idea, genre, targetDurationSec,
+        characterDescription: [char?.consistencyPrompt, continuityContext?.promptText].filter(Boolean).join(' '),
+      });
+      offlineDraftWarning = `Offline-Filmplan verwendet: ${modelError instanceof Error ? modelError.message : 'Das kostenlose Textmodell lieferte keine gültige Antwort.'} Es wurden keine kostenpflichtigen Dienste aufgerufen.`;
     }
 
     let mappedScenes: FilmScene[] = parsed.scenes.slice(0, sceneCount).map((s, idx) => ({
@@ -2882,6 +2884,7 @@ Die ${sceneCount} durationSec-Werte müssen exakt ${targetDurationSec} ergeben.`
     mappedScenes = clampScenesToMaxDuration(mappedScenes);
 
     const imageGenerationWarnings: string[] = [];
+    if (offlineDraftWarning) imageGenerationWarnings.push(offlineDraftWarning);
     if (generateImages) {
       const imageModel = db.models.find((item) => item.id === 'flux-1-schnell-free');
       const imageReady = Boolean(
