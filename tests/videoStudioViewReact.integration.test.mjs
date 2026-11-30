@@ -176,7 +176,7 @@ try {
   assert.ok(pendingShare.file instanceof File, 'native share receives a real File');
   assert.equal(pendingShare.file.type, firstResult.mimeType);
   assert.equal(pendingShare.file.size, firstResult.blob.size);
-  assert.match(pendingShare.file.name, /\\.(mp4|webm)$/);
+  assert.match(pendingShare.file.name, /\.(mp4|webm)$/);
   assert.equal(fullBlobArrayBufferCalls, 0, 'verified native share never materializes the complete compositor Blob as an ArrayBuffer');
   await selectProject('project-b');
   assert.equal(pendingShare.file.size, firstResult.blob.size, 'native File payload remains retained during project switch');
@@ -234,7 +234,7 @@ try {
   assert.equal(nativeShareCalls.length, nativeCallsBeforeRetry, 'explicit second tap bypasses native share');
   assert.equal(anchorHandoffs.length, clicksBeforeAbort + 1, 'real download fallback dispatches one anchor click');
   assert.match(anchorHandoffs.at(-1).href, /^blob:/);
-  assert.match(anchorHandoffs.at(-1).download, /\\.(mp4|webm)$/);
+  assert.match(anchorHandoffs.at(-1).download, /\.(mp4|webm)$/);
   assert.equal(anchorHandoffs.at(-1).target, '');
   assert.ok(!window.document.body.textContent.includes('Safari konnte den Teilen-Dialog nicht öffnen'));
   assert.ok(!revoked.includes(retryPreview), 'download handoff does not prematurely revoke the preview URL');
