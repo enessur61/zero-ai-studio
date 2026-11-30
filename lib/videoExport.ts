@@ -1,39 +1,60 @@
 import { scheduleDownloadUrlRevocation } from './videoDownloadLease.ts';
 
-export interface ShareVideoOptions { blob: Blob; mimeType: string; fileName: string; containerVerified?: boolean; }
-export type VideoExportAction = 'shared' | 'downloaded';
+export interface ShareVideoOptions {
+  blob: Blob;
+  mimeType: string;
+  fileName: string;
+  containerVerified?: boolean;
+  skipNativeShare?: boolean;
+}
+export type VideoExportAction = 'shared' | 'downloaded' | 'opened' | 'share-unavailable';
 
 function isShareCancelled(error: unknown): boolean {
   return Boolean(error && typeof error === 'object' && 'name' in error && error.name === 'AbortError');
 }
 
-function triggerBrowserDownload(blob: Blob, fileName: string): void {
+function triggerBrowserDownload(blob: Blob, fileName: string): VideoExportAction {
   const objectUrl = URL.createObjectURL(blob);
   let anchor: HTMLAnchorElement | null = null;
+  let supportsDownloadAttribute = false;
   try {
     anchor = document.createElement('a');
     anchor.href = objectUrl;
-    anchor.download = fileName;
     anchor.rel = 'noopener';
     anchor.style.display = 'none';
+    // Property presence detects API support, not whether Safari will honor a
+    // particular download. If absent, navigate to the Blob in a new tab so the
+    // user can use Safari's native video controls/share menu instead.
+    supportsDownloadAttribute = 'download' in anchor;
+    if (supportsDownloadAttribute) {
+      anchor.download = fileName;
+    } else {
+      anchor.target = '_blank';
+    }
     document.body.appendChild(anchor);
     // click() returning only confirms that the DOM activation was dispatched.
-    // It does not confirm that Safari finished, or even accepted, the download.
+    // It does not confirm that Safari accepted or completed a download.
     anchor.click();
   } catch (error) {
-    // No successful activation was dispatched: do not retain a large Blob URL.
     try { URL.revokeObjectURL(objectUrl); } catch { /* browser may already have discarded it */ }
     throw error;
   } finally {
     try { anchor?.remove(); } catch { /* detached anchor cleanup is best-effort */ }
   }
 
-  // Retain the URL after a dispatched click. Safari exposes no download-complete
-  // event; lifecycle-aware expiry avoids revoking while its page is suspended.
-  scheduleDownloadUrlRevocation(objectUrl, 60_000);
+  // A new-tab media handoff may need more time for the user to reach Safari's
+  // share/save controls. No web API confirms that the tab or download finished.
+  scheduleDownloadUrlRevocation(objectUrl, supportsDownloadAttribute ? 60_000 : 5 * 60_000);
+  return supportsDownloadAttribute ? 'downloaded' : 'opened';
 }
 
-export async function shareOrDownloadVideo({ blob, mimeType, fileName, containerVerified = false }: ShareVideoOptions): Promise<VideoExportAction> {
+export async function shareOrDownloadVideo({
+  blob,
+  mimeType,
+  fileName,
+  containerVerified = false,
+  skipNativeShare = false,
+}: ShareVideoOptions): Promise<VideoExportAction> {
   const blobMime = blob.type.split(';')[0].trim().toLowerCase();
   const declaredMime = blobMime.startsWith('video/') ? blobMime : '';
   let detectedMime = '';
@@ -48,8 +69,6 @@ export async function shareOrDownloadVideo({ blob, mimeType, fileName, container
     const isWebmContainer = header.length >= 4 && header[0] === 0x1a && header[1] === 0x45 && header[2] === 0xdf && header[3] === 0xa3;
     detectedMime = isMp4Container ? 'video/mp4' : isWebmContainer ? 'video/webm' : '';
   }
-  // Blob.type may be empty for MediaRecorder/OPFS snapshots. In the verified
-  // path the compositor's byte-level check supplies the authoritative type.
   const actualMime = declaredMime || detectedMime;
   const extension = detectedMime === 'video/mp4' && actualMime === 'video/mp4'
     ? 'mp4'
@@ -62,28 +81,37 @@ export async function shareOrDownloadVideo({ blob, mimeType, fileName, container
 
   const safeBaseName = fileName.replace(/\\.[a-z0-9]+$/i, '').replace(/[^a-z0-9-_]+/gi, '-').replace(/^-+|-+$/g, '') || 'zero-episode';
   const finalFileName = `${safeBaseName}.${extension}`;
-  const shareNavigator = navigator as Navigator & { canShare?: (data?: ShareData) => boolean; share?: (data?: ShareData) => Promise<void> };
+  const shareNavigator = navigator as Navigator & {
+    canShare?: (data?: ShareData) => boolean;
+    share?: (data?: ShareData) => Promise<void>;
+  };
 
-  if (typeof File !== 'undefined' && typeof shareNavigator.share === 'function') {
+  // File sharing is attempted only when the browser explicitly confirms that
+  // this File can be shared. Older iOS versions expose navigator.share for
+  // text/URLs but do not support file payloads. An absent canShare must not
+  // trigger an async share failure followed by a gesture-less fake download.
+  if (!skipNativeShare && typeof File !== 'undefined'
+    && typeof shareNavigator.share === 'function'
+    && typeof shareNavigator.canShare === 'function') {
     try {
       const file = new File([blob], finalFileName, { type: actualMime });
-      const canShareFiles = typeof shareNavigator.canShare !== 'function'
-        || shareNavigator.canShare({ files: [file] });
-      if (canShareFiles) {
+      if (shareNavigator.canShare({ files: [file] })) {
         try {
           await shareNavigator.share({ files: [file], title: safeBaseName });
           return 'shared';
         } catch (error) {
           if (isShareCancelled(error)) throw error;
-          // A native share failure falls back to the browser download.
+          // Transient user activation may have expired while share() was pending.
+          // Ask for a second explicit tap rather than silently firing a blocked
+          // synthetic download after the share sheet rejects.
+          return 'share-unavailable';
         }
       }
     } catch (error) {
       if (isShareCancelled(error)) throw error;
-      // File construction / canShare failures preserve the rendered video.
+      // File construction/canShare failures fall through synchronously.
     }
   }
 
-  triggerBrowserDownload(blob, finalFileName);
-  return 'downloaded';
+  return triggerBrowserDownload(blob, finalFileName);
 }
