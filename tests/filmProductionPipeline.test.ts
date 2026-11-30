@@ -312,6 +312,32 @@ function makeVideo(durationSec: number) {
 }
 
 {
+  const project = makeProject([makeScene(1, 20)]);
+  const controller = new AbortController();
+  const revoked: string[] = [];
+  const originalRevoke = URL.revokeObjectURL;
+  URL.revokeObjectURL = ((url: string) => { revoked.push(url); }) as typeof URL.revokeObjectURL;
+  const clipUrl = URL.createObjectURL(new Blob(['temporary clip cancelled during generation']));
+  let saved = false;
+  try {
+    await assert.rejects(() => runAutonomousFilmProduction({
+      createDraft: async () => ({ project }),
+      generateVoiceover: async () => ({ audioDataUrl: 'data:audio/wav;base64,AAAA' }),
+      generateVideoClip: async () => {
+        controller.abort();
+        return clipUrl;
+      },
+      saveProject: async (_id, scenes) => { saved = true; return { ...project, scenes }; },
+      renderVideo: async () => { throw new Error('render must not run after cancellation'); },
+    }, undefined, controller.signal), (error: Error) => error.name === 'AbortError');
+    assert.deepEqual(revoked, [clipUrl], 'a clip returned during cancellation must be revoked');
+    assert.equal(saved, false, 'cancelled production must not continue to project save');
+  } finally {
+    URL.revokeObjectURL = originalRevoke;
+  }
+}
+
+{
   const project = makeProject([makeScene(1, 1200)]);
   const result = await runAutonomousFilmProduction({
     createDraft: async () => ({ project }),
