@@ -34,7 +34,7 @@ On the earlier revision `713f3e1f14acda9ddd230e71013b2735ac5345bc`, the three re
 
 The PR records six required green checks, including browser E2E, lint, application tests, PostgreSQL revision/concurrency integration, production build/server smoke, ARM64/Piper container smoke and Compose/Caddy validation. The native iOS workflow built unsigned Simulator and iPhone-device targets and passed 46 Swift 6 XCTest cases.
 
-These are historical CI results for that earlier revision, not proof of production deployment or physical-device acceptance. The current MP4 presentation-time changes in this update are source-reviewed only and have not been built or tested in this session. All commits in this closeout use `[skip ci]`; no workflow was manually started. The PR description records that earlier migration-0012 commits automatically triggered pull-request workflows; their final results have not been independently revalidated in this review. Current verification is therefore source-level inspection only.
+These are historical CI results for that earlier revision, not proof of production deployment or physical-device acceptance. The current MP4 presentation-time changes in this update are source-reviewed only and have not been built or tested in this session. Both MP4 presentation-time commits in this update use `[skip ci]`; no workflow was manually started. The PR description records that earlier migration-0012 commits automatically triggered pull-request workflows; their final results have not been independently revalidated in this review. Current verification is therefore source-level inspection only.
 
 ## Security and release gates
 
