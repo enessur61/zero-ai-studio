@@ -30,7 +30,7 @@ export async function shareOrDownloadVideo({ blob, mimeType, fileName }: ShareVi
   const extension = isMp4Container && actualMime === 'video/mp4' ? 'mp4' : isWebmContainer && actualMime === 'video/webm' ? 'webm' : '';
   if (!extension) throw new Error(`Videodaten und MIME-Typ passen nicht zu einem unterstützten MP4-/WebM-Container (${actualMime || 'unbekannt'}).`);
 
-  const safeBaseName = fileName.replace(/\\.[a-z0-9]+$/i, '').replace(/[^a-z0-9-_]+/gi, '-').replace(/^-+|-+$/g, '') || 'zero-episode';
+  const safeBaseName = fileName.replace(/\.[a-z0-9]+$/i, '').replace(/[^a-z0-9-_]+/gi, '-').replace(/^-+|-+$/g, '') || 'zero-episode';
   const finalFileName = `${safeBaseName}.${extension}`;
   const shareNavigator = navigator as Navigator & { canShare?: (data?: ShareData) => boolean; share?: (data?: ShareData) => Promise<void> };
 
