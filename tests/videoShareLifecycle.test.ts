@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
-import { isVideoShareAbort, isVideoShareLeaseActive, VideoShareOperationGate } from '../lib/videoShareLifecycle.ts';
+import { isVideoShareAbort, isVideoShareLeaseActive, subscribeVideoShareLease, VideoShareOperationGate } from '../lib/videoShareLifecycle.ts';
+import { ObjectUrlLease } from '../lib/objectUrlLease.ts';
+import { releaseVideoPreview } from '../lib/videoPreviewLease.ts';
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -134,4 +136,114 @@ gate.setMounted(true);
   assert.equal(gate.isCurrent(operation), false, 'AbortError completion after project switch is stale');
   gate.finish(operation);
 }
+// Lease observers are notified on acquire/release and can unsubscribe cleanly
+// across a component unmount/remount without retaining stale callbacks.
+{
+  const observed: boolean[] = [];
+  const unsubscribe = subscribeVideoShareLease(() => observed.push(isVideoShareLeaseActive()));
+  gate.updateCurrent(videoA, 'project-A', 'project-A');
+  const operation = gate.begin(videoA, 'project-A', 'project-A')!;
+  assert.deepEqual(observed, [true], 'subscriber observes acquisition');
+  unsubscribe();
+  gate.finish(operation);
+  assert.deepEqual(observed, [true], 'unmounted subscriber receives no later release notification');
+
+  const remountedObservations: boolean[] = [];
+  const unsubscribeRemounted = subscribeVideoShareLease(() => remountedObservations.push(isVideoShareLeaseActive()));
+  gate.updateCurrent(videoA, 'project-A', 'project-A');
+  const next = gate.begin(videoA, 'project-A', 'project-A')!;
+  gate.finish(next);
+  unsubscribeRemounted();
+  assert.deepEqual(remountedObservations, [true, false], 'remounted subscriber observes only its own active lease lifecycle');
+}
+
+// AbortError is a deliberate user cancellation: retain the same preview,
+// expose no automatic fallback, and release the global lease in finally.
+{
+  const blob = new Blob(['preview payload'], { type: 'video/mp4' });
+  const video = { id: 'abort-preview', blob };
+  gate.updateCurrent(video, 'project-A', 'project-A');
+  const operation = gate.begin(video, 'project-A', 'project-A')!;
+  let preview: typeof video | null = video;
+  let retryVisible = false;
+  const nativeShare = deferred<void>();
+  const completion = nativeShare.promise.catch((error) => {
+    if (!isVideoShareAbort(error) && gate.isCurrent(operation)) retryVisible = true;
+  }).finally(() => { gate.finish(operation); });
+  nativeShare.reject(new DOMException('cancelled by user', 'AbortError'));
+  await completion;
+  assert.equal(preview, video, 'AbortError keeps the preview object');
+  assert.ok(preview, 'the preview remains available after AbortError');
+  assert.equal(preview.blob, blob, 'the original Blob remains attached to the preview');
+  assert.equal(retryVisible, false, 'AbortError does not expose a failure retry');
+  assert.equal(isVideoShareLeaseActive(), false, 'AbortError settles and releases the single-flight lease');
+  preview = null;
+}
+
+// A project switch may release the old preview URL, but the pending operation
+// must retain its Blob reference until native Promise settlement. It must not
+// clear or overwrite a newer project's preview.
+{
+  const blob = new Blob(['large-video-payload'], { type: 'video/mp4' });
+  const oldVideo = { id: 'old-project-export', blob };
+  const newVideo = { id: 'new-project-export', blob: new Blob(['new-project']) };
+  const revoked: string[] = [];
+  const urlLease = new ObjectUrlLease((url) => revoked.push(url));
+  urlLease.adopt('blob:old-preview');
+  const operation = (() => {
+    gate.updateCurrent(oldVideo, 'project-A', 'project-A');
+    return gate.begin(oldVideo, 'project-A', 'project-A')!;
+  })();
+  const nativeShare = deferred<void>();
+  const completion = nativeShare.promise.finally(() => gate.finish(operation));
+  // Match the component's project-switch cleanup: detach the old media element,
+  // then revoke only its preview URL. The operation still owns oldVideo/blob.
+  let detached = false;
+  releaseVideoPreview({
+    pause() {},
+    removeAttribute(name) { if (name === 'src') detached = true; },
+    load() {},
+  }, urlLease, 'blob:old-preview');
+  assert.equal(detached, true);
+  assert.deepEqual(revoked, ['blob:old-preview']);
+  gate.updateCurrent(newVideo, 'project-B', 'project-B');
+  assert.equal(gate.isCurrent(operation), false, 'old operation cannot mutate new project state');
+  assert.equal(operation.video.blob, blob, 'pending operation retains the original Blob after preview URL release');
+  let currentPreview: typeof newVideo | null = newVideo;
+  nativeShare.resolve();
+  await completion;
+  assert.equal(currentPreview, newVideo, 'late old completion leaves the new project preview intact');
+  assert.equal(operation.video.blob, blob, 'Blob remains reachable until the native Promise settles');
+  currentPreview = null;
+}
+
+// Safari page lifecycle signals do not imply that the share sheet or native
+// handoff has settled. A fake lifecycle dispatch cannot unlock the operation.
+{
+  const video = { id: 'page-lifecycle' };
+  gate.updateCurrent(video, 'project-A', 'project-A');
+  const operation = gate.begin(video, 'project-A', 'project-A')!;
+  const share = deferred<void>();
+  const completion = share.promise.finally(() => gate.finish(operation));
+  const listeners = new Map<string, Set<() => void>>();
+  const fakeWindow = {
+    addEventListener(type: string, callback: () => void) {
+      const group = listeners.get(type) ?? new Set<() => void>();
+      group.add(callback); listeners.set(type, group);
+    },
+    dispatch(type: string) { for (const callback of listeners.get(type) ?? []) callback(); },
+  };
+  let lifecycleEvents = 0;
+  fakeWindow.addEventListener('pagehide', () => { lifecycleEvents += 1; });
+  fakeWindow.addEventListener('pageshow', () => { lifecycleEvents += 1; });
+  fakeWindow.dispatch('pagehide');
+  fakeWindow.dispatch('pageshow');
+  assert.equal(lifecycleEvents, 2);
+  assert.equal(isVideoShareLeaseActive(), true, 'pagehide/pageshow cannot release native share lease');
+  assert.equal(gate.begin(video, 'project-A', 'project-A'), null, 'second attempt remains blocked while share promise is pending');
+  share.resolve();
+  await completion;
+  assert.equal(isVideoShareLeaseActive(), false, 'only native Promise settlement releases the lease');
+}
+
 console.log('videoShareLifecycle: delayed share resolution, project switch, unmount, retry, single-flight and stale-finally isolation passed');

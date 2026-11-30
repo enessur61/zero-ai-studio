@@ -5,7 +5,9 @@ let activeShareLease: object | null = null;
 const shareLeaseListeners = new Set<() => void>();
 
 function notifyShareLeaseListeners(): void {
-  for (const listener of shareLeaseListeners) listener();
+  for (const listener of shareLeaseListeners) {
+    try { listener(); } catch { /* one subscriber must not block other lease observers */ }
+  }
 }
 
 export function isVideoShareLeaseActive(): boolean {
