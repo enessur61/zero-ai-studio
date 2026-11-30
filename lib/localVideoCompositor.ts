@@ -277,7 +277,7 @@ export async function renderTimelineVideo(
   canvas.width = width;
   canvas.height = height;
   const ctx = canvas.getContext('2d');
-  if (!ctx) throw new Error('Canvas 2D Kontext nicht verfügbar.');
+  if (!ctx) { releaseCanvas(); throw new Error('Canvas 2D Kontext nicht verfügbar.'); }
   const releaseCanvas = () => { canvas.width = 0; canvas.height = 0; };
 
   if (typeof MediaRecorder === 'undefined' || typeof canvas.captureStream !== 'function') {
@@ -287,7 +287,9 @@ export async function renderTimelineVideo(
     );
   }
 
-  const canvasStream = canvas.captureStream(fps);
+  let canvasStream: MediaStream;
+  try { canvasStream = canvas.captureStream(fps); }
+  catch (error) { releaseCanvas(); throw error; }
   const combinedTracks: MediaStreamTrack[] = [...canvasStream.getVideoTracks()];
 
   // Optional real audio mixing via WebAudio MediaStreamAudioDestinationNode
@@ -360,17 +362,29 @@ export async function renderTimelineVideo(
         audioCtx = null;
       }
     } catch (audioError) {
+      scheduledSources.forEach((source) => {
+        try { source.stop(); } catch { /* source may not have started */ }
+        try { source.disconnect(); } catch { /* context may be closing */ }
+      });
+      scheduledSources.length = 0;
       if (audioCtx) {
         await audioCtx.close().catch(() => {});
         audioCtx = null;
       }
-      canvasStream.getTracks().forEach((track) => track.stop());
+      canvasStream.getTracks().forEach((track) => { try { track.stop(); } catch { /* already stopped */ } });
       releaseCanvas();
       throw audioError;
     }
   }
 
-  const finalStream = new MediaStream(combinedTracks);
+  let finalStream: MediaStream;
+  try { finalStream = new MediaStream(combinedTracks); }
+  catch (error) {
+    combinedTracks.forEach((track) => { try { track.stop(); } catch { /* already stopped */ } });
+    if (audioCtx) await audioCtx.close().catch(() => {});
+    releaseCanvas();
+    throw error;
+  }
   // Safari on iPhone generally prefers MP4/H.264; Chromium browsers commonly
   // prefer WebM. Probe support instead of assuming one container is available.
   const preferredMimes = hasAudioTrack
@@ -455,7 +469,14 @@ export async function renderTimelineVideo(
     );
   }
 
-  const chunkSink = await createVideoChunkSink(mimeType || recorder.mimeType || '');
+  let chunkSink: Awaited<ReturnType<typeof createVideoChunkSink>>;
+  try { chunkSink = await createVideoChunkSink(mimeType || recorder.mimeType || ''); }
+  catch (error) {
+    finalStream.getTracks().forEach((track) => { try { track.stop(); } catch { /* already stopped */ } });
+    if (audioCtx) await audioCtx.close().catch(() => {});
+    releaseCanvas();
+    throw error;
+  }
   let recordedBytes = 0;
   let receivedChunks = 0;
   let writeQueue = Promise.resolve();
@@ -749,7 +770,13 @@ export async function renderTimelineVideo(
       video.pause(); video.removeAttribute('src'); video.load();
     });
     loadedImages.forEach((image) => { if (image) image.src = ''; });
-    scheduledSources.forEach((source) => { try { source.stop(); } catch { /* already stopped */ } });
+    loadedVideos.fill(null);
+    loadedImages.fill(null);
+    scheduledSources.forEach((source) => {
+      try { source.stop(); } catch { /* already stopped */ }
+      try { source.disconnect(); } catch { /* context may be closed */ }
+    });
+    scheduledSources.length = 0;
     try { audioKeepAlive?.stop(); } catch { /* already stopped or context closed */ }
     try { audioKeepAlive?.disconnect(); } catch { /* context closed */ }
   }
