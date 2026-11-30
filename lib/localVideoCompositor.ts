@@ -303,6 +303,7 @@ export async function renderTimelineVideo(
   document.addEventListener('visibilitychange', handleVisibilityChange);
   window.addEventListener('pagehide', handlePageHide);
   if (signal?.aborted) handleExternalAbort();
+  else if (document.visibilityState === 'hidden') handleVisibilityChange();
   try { throwIfAborted(); }
   catch (error) { removeLifecycleListeners(); throw error; }
 
