@@ -25,6 +25,7 @@ export interface FilmProductionPipelineServices {
   renderVideo(
     project: StudioProject,
     onProgress: (percent: number, label: string) => void,
+    signal?: AbortSignal,
   ): Promise<VideoRenderResult>;
 }
 
