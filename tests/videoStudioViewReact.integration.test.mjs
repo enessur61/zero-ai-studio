@@ -993,6 +993,7 @@ function setRaceVisibilityForClearTest(value) { Object.defineProperty(window.doc
       window.dispatchEvent(new window.Event('pagehide'));
       window.dispatchEvent(new window.Event('pageshow'));
       revokeRaceTimer.callback();
+      revokeOriginal(url);
       throw new Error('synthetic revoke failure after host-side release');
     }
     return revokeOriginal(url);
