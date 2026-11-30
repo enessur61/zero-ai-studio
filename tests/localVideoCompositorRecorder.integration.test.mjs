@@ -44,6 +44,7 @@ class FakeMediaRecorder {
 }
 class FakeAudioContext {
   state = 'running'; currentTime = 0;
+  constructor() { if (recorderMode === 'audio-suspended') this.state = 'suspended'; }
   async decodeAudioData() { return { duration: 1 }; }
   createMediaStreamDestination() { return { stream: new FakeMediaStream([new FakeTrack('audio')]) }; }
   createBufferSource() { return { connect(node) { return node; }, start() {}, stop() { sourceStopCount += 1; } }; }
