@@ -61,7 +61,7 @@ let resolvePendingOpfsRemoval = null;
 let opfsTestMode = 'off', opfsWriterAbortCount = 0, opfsEntryRemoveCount = 0, opfsGetFileCount = 0, resolvePendingOpfsWrite = null;
 const originalStorageDescriptor = Object.getOwnPropertyDescriptor(window.navigator, 'storage');
 function installOpfsTestMode(mode) {
-  opfsTestMode = mode; opfsWriterAbortCount = 0; opfsEntryRemoveCount = 0; opfsGetFileCount = 0; resolvePendingOpfsWrite = null;
+  opfsTestMode = mode; opfsWriterAbortCount = 0; opfsEntryRemoveCount = 0; opfsGetFileCount = 0; resolvePendingOpfsWrite = null; resolvePendingOpfsRemoval = null;
   if (mode === 'off') { delete window.navigator.storage; return; }
   Object.defineProperty(window.navigator, 'storage', { configurable: true, value: { async getDirectory() {
     return { async getFileHandle() {
