@@ -1,6 +1,7 @@
 import type { FilmScene } from '../types/zero.ts';
 import { MAX_VIDEO_DURATION_SEC, normalizeSceneDurationsForRender } from '../server/filmLimits.ts';
 import { drawProceduralScene } from './proceduralMotion.ts';
+import { inspectMp4Tracks } from './mp4Tracks.ts';
 
 export interface VideoRenderOptions {
   scenes: FilmScene[];
@@ -18,6 +19,7 @@ export interface VideoRenderResult {
   durationSec: number;
   sizeBytes: number;
   hasAudioTrack: boolean;
+  audioTrackVerified: boolean;
 }
 
 function loadImage(src: string): Promise<HTMLImageElement> {
@@ -391,10 +393,28 @@ export async function renderTimelineVideo(
       callback();
     };
     failStopped = (error) => settle(() => reject(error));
-    recorder.onstop = () => settle(() => {
-      if (!chunks.length) reject(new Error('Der Videoexport hat keine Videodaten erzeugt. Bitte erneut versuchen.'));
-      else resolve(new Blob(chunks, { type: mimeType || recorder.mimeType || '' }));
-    });
+    recorder.onstop = () => {
+      if (stoppedSettled) {
+        chunks.length = 0;
+        recorder.ondataavailable = null;
+        recorder.onstop = null;
+        recorder.onerror = null;
+        return;
+      }
+      settle(() => {
+        if (!chunks.length) {
+          chunks.length = 0;
+          reject(new Error('Der Videoexport hat keine Videodaten erzeugt. Bitte erneut versuchen.'));
+        } else {
+          const recordedBlob = new Blob(chunks, { type: mimeType || recorder.mimeType || '' });
+          chunks.length = 0;
+          resolve(recordedBlob);
+        }
+      });
+      recorder.ondataavailable = null;
+      recorder.onstop = null;
+      recorder.onerror = null;
+    };
     recorder.onerror = (event) => {
       const error = (event as Event & { error?: Error }).error;
       failStopped(error ?? new Error('MediaRecorder ist während des Videoexports fehlgeschlagen.'));
@@ -408,7 +428,13 @@ export async function renderTimelineVideo(
   const requestRecorderStop = () => {
     if (recorder.state !== 'recording') return;
     stopRequested = true;
-    stopTimeoutId = window.setTimeout(() => failStopped(new Error('MediaRecorder hat nach dem Stop-Aufruf kein stop-Event geliefert.')), 15_000);
+    stopTimeoutId = window.setTimeout(() => {
+      failStopped(new Error('MediaRecorder hat nach dem Stop-Aufruf kein stop-Event geliefert.'));
+      chunks.length = 0;
+      recorder.ondataavailable = null;
+      recorder.onstop = null;
+      recorder.onerror = null;
+    }, 15_000);
     try { recorder.stop(); }
     catch (error) { failStopped(error instanceof Error ? error : new Error('MediaRecorder konnte nicht gestoppt werden.')); }
   };
@@ -566,7 +592,13 @@ export async function renderTimelineVideo(
   } finally {
     window.clearTimeout(hardTimeoutId);
     if (recorder.state === 'recording') requestRecorderStop();
-    else if (!stoppedSettled && !stopRequested) failStopped(new Error('MediaRecorder wurde vorzeitig beendet, bevor der Export abgeschlossen war.'));
+    else if (!stoppedSettled && !stopRequested) {
+      failStopped(new Error('MediaRecorder wurde vorzeitig beendet, bevor der Export abgeschlossen war.'));
+      chunks.length = 0;
+      recorder.ondataavailable = null;
+      recorder.onstop = null;
+      recorder.onerror = null;
+    }
     loadedVideos.forEach((video) => {
       if (!video) return;
       video.pause(); video.removeAttribute('src'); video.load();
@@ -598,6 +630,19 @@ export async function renderTimelineVideo(
   if (isAppleMobileBrowser && actualMimeType !== 'video/mp4') {
     throw new Error('Safari hat keinen echten MP4-Container erzeugt. ZERO gibt diese Datei nicht als iPhone-MP4 aus; bitte iOS aktualisieren und erneut versuchen.');
   }
+  let actualAudioTrack = hasAudioTrack;
+  let audioTrackVerified = false;
+  if (actualMimeType === 'video/mp4') {
+    const tracks = await inspectMp4Tracks(blob);
+    if (!tracks.hasVideoTrack) {
+      throw new Error('Das erzeugte MP4 enthält keinen nachweisbaren Videotrack. ZERO gibt die Datei nicht als fertigen Export aus.');
+    }
+    if (hasAudioTrack && !tracks.hasAudioTrack) {
+      throw new Error('Die Audiospur wurde angefordert, aber Safari hat sie nicht in das fertige MP4 gemuxt. Bitte Export erneut versuchen oder Audiospur prüfen.');
+    }
+    actualAudioTrack = tracks.hasAudioTrack;
+    audioTrackVerified = true;
+  }
   onProgress?.(100, 'Export abgeschlossen');
 
   return {
@@ -606,6 +651,7 @@ export async function renderTimelineVideo(
     blob,
     durationSec: rawTotal,
     sizeBytes: blob.size,
-    hasAudioTrack,
+    hasAudioTrack: actualAudioTrack,
+    audioTrackVerified,
   };
 }
