@@ -37,7 +37,7 @@ function awaitWithAbort<T>(value: PromiseLike<T>, signal?: AbortSignal): Promise
   return new Promise<T>((resolve, reject) => {
     const onAbort = () => {
       signal.removeEventListener('abort', onAbort);
-      reject(abortError());
+      reject(signal.reason instanceof Error ? signal.reason : abortError());
     };
     signal.addEventListener('abort', onAbort, { once: true });
     Promise.resolve(value).then(
@@ -58,7 +58,7 @@ function loadImage(src: string, signal?: AbortSignal): Promise<HTMLImageElement>
     const onAbort = () => {
       cleanup();
       img.src = '';
-      reject(abortError());
+      reject(signal?.reason instanceof Error ? signal.reason : abortError());
     };
     img.crossOrigin = 'anonymous';
     img.onload = () => { cleanup(); resolve(img); };
@@ -82,7 +82,7 @@ function loadVideo(src: string, signal?: AbortSignal): Promise<HTMLVideoElement>
       video.pause();
       video.removeAttribute('src');
       video.load();
-      reject(abortError());
+      reject(signal?.reason instanceof Error ? signal.reason : abortError());
     };
     video.crossOrigin = 'anonymous';
     video.muted = true;
@@ -108,7 +108,7 @@ function waitForFrame(delayMs: number, signal?: AbortSignal): Promise<void> {
     const onAbort = () => {
       window.clearTimeout(timer);
       signal?.removeEventListener('abort', onAbort);
-      reject(abortError());
+      reject(signal?.reason instanceof Error ? signal.reason : abortError());
     };
     signal?.addEventListener('abort', onAbort, { once: true });
   });
@@ -139,7 +139,7 @@ async function decodeAudioFromUrl(ctx: AudioContext, url: string, signal?: Abort
     if (!arr.byteLength) throw new Error('leere Audiodatei');
     return await awaitWithAbort(ctx.decodeAudioData(arr), signal);
   } catch (error) {
-    if (signal?.aborted || (error instanceof DOMException && error.name === 'AbortError')) throw abortError();
+    if (signal?.aborted || (error instanceof DOMException && error.name === 'AbortError')) throw signal?.reason instanceof Error ? signal.reason : abortError();
     throw new Error(
       'Eine ausgewählte Audiospur konnte nicht geladen oder dekodiert werden. Bitte eine gültige WAV-, MP3- oder M4A-Datei auswählen.'
     );
