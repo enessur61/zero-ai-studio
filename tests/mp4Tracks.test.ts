@@ -27,8 +27,9 @@ function fragmentTrack(kind:'vide'|'soun',id:number){
 }
 function fragmentedFixture(){
  const ftyp=box('ftyp',new Uint8Array(16));
- const moov=box('moov',concat(fragmentTrack('vide',1),fragmentTrack('soun',2)));
- const traf=(id:number,offset:number)=>box('traf',concat(full('tfhd',u32(id),0x020000),box('trun',concat(new Uint8Array([0,0,2,1]),u32(1),u32(offset),u32(4)))));
+ const trex=(id:number)=>full('trex',concat(u32(id),u32(1),u32(1000),u32(4),u32(0)));
+ const moov=box('moov',concat(fragmentTrack('vide',1),fragmentTrack('soun',2),box('mvex',concat(trex(1),trex(2)))));
+ const traf=(id:number,offset:number)=>box('traf',concat(full('tfhd',u32(id),0x020000),box('trun',concat(new Uint8Array([0,0,0,1]),u32(1),u32(offset)))));
  const placeholder=box('moof',concat(traf(1,0),traf(2,4)));
  const start=placeholder.length+8;
  const moof=box('moof',concat(traf(1,start),traf(2,start+4)));
