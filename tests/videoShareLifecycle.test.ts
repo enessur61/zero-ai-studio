@@ -60,6 +60,24 @@ gate.setMounted(true);
   gate.finish(next);
 }
 
+// A stale promise from a previous mount must not unlock a newer share operation.
+{
+  gate.updateCurrent(videoA, 'project-A', 'project-A');
+  const oldOperation = gate.begin(videoA, 'project-A', 'project-A')!;
+  const oldShare = deferred<void>();
+  gate.setMounted(false);
+  gate.setMounted(true);
+  gate.updateCurrent(videoB, 'project-B', 'project-B');
+  const newOperation = gate.begin(videoB, 'project-B', 'project-B')!;
+  assert.ok(newOperation, 'a remounted component can begin a fresh operation');
+  oldShare.resolve();
+  await oldShare.promise;
+  assert.equal(gate.finish(oldOperation), false, 'late finally cannot claim it released a newer operation');
+  assert.equal(gate.isCurrent(newOperation), true, 'new operation remains current after stale finally');
+  assert.equal(gate.finish(newOperation), true, 'only the active operation releases the single-flight slot');
+  assert.equal(gate.finish(newOperation), false, 'duplicate finish is harmless and reports no release');
+}
+
 // A failed handoff on the still-current preview must release its single-flight
 // token so the explicit download retry can begin with the same Blob owner.
 {

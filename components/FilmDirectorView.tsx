@@ -738,8 +738,9 @@ export function FilmDirectorView({
                       setError(exportError instanceof Error ? exportError.message : 'Video konnte nicht geteilt oder heruntergeladen werden.');
                     }
                   } finally {
-                    videoShareGateRef.current.finish(operation);
-                    if (videoShareGateRef.current.isMounted) setVideoShareInProgress(false);
+                    const releasedOperation = videoShareGateRef.current.finish(operation);
+                    // A stale completion must not clear a newer operation's busy state.
+                    if (releasedOperation && videoShareGateRef.current.isMounted) setVideoShareInProgress(false);
                   }
                 }}
                 className="min-h-[42px] rounded-xl bg-[#2563EB] px-4 text-xs font-semibold text-white disabled:opacity-50"
@@ -784,8 +785,9 @@ export function FilmDirectorView({
                           setError(exportError instanceof Error ? exportError.message : 'Safari-Download konnte nicht ausgelöst werden.');
                         }
                       } finally {
-                        videoShareGateRef.current.finish(operation);
-                        if (videoShareGateRef.current.isMounted) setVideoShareInProgress(false);
+                        const releasedOperation = videoShareGateRef.current.finish(operation);
+                        // A stale completion must not clear a newer operation's busy state.
+                        if (releasedOperation && videoShareGateRef.current.isMounted) setVideoShareInProgress(false);
                       }
                     }}
                     className="min-h-[40px] rounded-lg border border-amber-300/30 px-3 text-xs font-semibold text-amber-50 disabled:opacity-50"

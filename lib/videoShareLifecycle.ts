@@ -47,8 +47,11 @@ export class VideoShareOperationGate<T extends object> {
       && this.activeProjectId === operation.activeProjectId;
   }
 
-  finish(operation: VideoShareOperation<T>): void {
-    if (this.activeOperation === operation) this.activeOperation = null;
+  /** Returns true only when this exact operation released the active single-flight slot. */
+  finish(operation: VideoShareOperation<T>): boolean {
+    if (this.activeOperation !== operation) return false;
+    this.activeOperation = null;
+    return true;
   }
 }
 
