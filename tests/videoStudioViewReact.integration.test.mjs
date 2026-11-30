@@ -1030,6 +1030,43 @@ function setRaceVisibilityForClearTest(value) { Object.defineProperty(window.doc
   await act(async () => { revokeRaceRoot.unmount(); });
 
 
+
+  // Actual React download: addEventListener re-enters before attachment,
+  // starts the real lease timer, and that timer expires while registration is
+  // still on the stack. The host then attaches and throws; deferred cleanup
+  // must remove that late attachment without touching preview/audio ownership.
+  const addReentryRootNode = window.document.createElement('div');
+  window.document.body.appendChild(addReentryRootNode);
+  const addReentryRoot = createRoot(addReentryRootNode);
+  await act(async () => { addReentryRoot.render(renderView()); await tick(); });
+  await clickButton((label) => label.includes('Video rendern'));
+  assert.equal(renderCalls.length, 17);
+  await settleRender(16);
+  assert.equal(renderCalls[16].result.audioPlaybackVerified, false);
+  nativeShareMode = 'unavailable';
+  await clickButton((label) => label.includes('Auf dem iPhone teilen oder sichern'));
+  const handoffsBeforeAddRace = anchorHandoffs.length;
+  harness.reenterOnNextAddEventListener('document', 'visibilitychange',
+    ['visibilitychange', 'fire:60000'], 'before');
+  harness.failNextAddEventListener('document', 'visibilitychange', 'after');
+  await clickButton((label) => label.includes('Auf dem iPhone teilen oder sichern'));
+  assert.equal(anchorHandoffs.length, handoffsBeforeAddRace + 1);
+  const actualAddReentryUrl = anchorHandoffs.at(-1).href;
+  assert.equal(revoked.filter((url) => url === actualAddReentryUrl).length, 1,
+    'nested timer expiry revokes the actual download URL exactly once');
+  assert.equal(harness.getActiveListenerCount('document', 'visibilitychange'), 0,
+    'listener attached after terminal re-entry is removed after addEventListener returns');
+  assert.equal(harness.getListenerAddAttempts('window', 'pageshow'), 0,
+    'terminal registration skips subsequent lifecycle listeners');
+  assert.equal(harness.getListenerAddAttempts('window', 'pagehide'), 0);
+  assert.ok(!revoked.includes(renderCalls[16].result.videoUrl), 'download lease leaves React preview independently owned');
+  assert.ok(!revoked.includes(soundtrackUrl), 'download lease leaves borrowed soundtrack untouched');
+  await selectProject('project-b');
+  await selectProject('project-a');
+  assert.ok(revoked.includes(renderCalls[16].result.videoUrl), 'A→B→A releases preview separately');
+  assert.ok(!revoked.includes(soundtrackUrl));
+  await act(async () => { addReentryRoot.unmount(); });
+
   // Actual React download: removeEventListener dispatches nested lifecycle
   // events synchronously; mixed success/failure retains only failed listeners.
   const removeReentryRootNode = window.document.createElement('div');

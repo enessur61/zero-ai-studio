@@ -35,10 +35,20 @@ export function scheduleDownloadUrlRevocation(
   let pageHidden = false;
 
   let listenerCleanupInProgress = false;
+  let listenerRegistrationDepth = 0;
+  let listenerCleanupRequested = false;
   let visibilityListenerRemoved = false;
   let pageshowListenerRemoved = false;
   let pagehideListenerRemoved = false;
   const removeListeners = () => {
+    // addEventListener may synchronously dispatch an event which revokes the
+    // URL before the host has finished attaching the listener. Defer cleanup
+    // until that host call returns, otherwise the listener can be attached
+    // after its only removal attempt.
+    if (listenerRegistrationDepth > 0) {
+      listenerCleanupRequested = true;
+      return;
+    }
     // removeEventListener is host code too: it may synchronously dispatch
     // lifecycle events. Do not recursively enter the same cleanup sequence.
     if (listenerCleanupInProgress) return;
@@ -161,8 +171,27 @@ export function scheduleDownloadUrlRevocation(
     clearTimer();
   }
 
-  try { lifecycle.document?.addEventListener('visibilitychange', onVisibilityChange); } catch { /* timers still provide cleanup */ }
-  try { lifecycle.window?.addEventListener('pageshow', onPageShow); } catch { /* visibility event may still resume */ }
-  try { lifecycle.window?.addEventListener('pagehide', onPageHide); } catch { /* visibility event may still pause */ }
+  const addLifecycleListener = (
+    target: Pick<EventTarget, 'addEventListener'> | undefined,
+    type: string,
+    listener: EventListener,
+  ) => {
+    if (revoked) return;
+    listenerRegistrationDepth += 1;
+    try {
+      target?.addEventListener(type, listener);
+    } catch { /* timers still provide cleanup; removal handles attach-then-throw hosts */ }
+    finally {
+      listenerRegistrationDepth -= 1;
+      if (listenerRegistrationDepth === 0 && (listenerCleanupRequested || revoked)) {
+        listenerCleanupRequested = false;
+        removeListeners();
+      }
+    }
+  };
+
+  addLifecycleListener(lifecycle.document, 'visibilitychange', onVisibilityChange);
+  if (!revoked) addLifecycleListener(lifecycle.window, 'pageshow', onPageShow);
+  if (!revoked) addLifecycleListener(lifecycle.window, 'pagehide', onPageHide);
   arm();
 }

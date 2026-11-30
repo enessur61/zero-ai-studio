@@ -6,13 +6,27 @@ class FakeTarget {
   private removeFailures = new Map<string, number>();
   private removeAttempts = new Map<string, number>();
   private addAttempts = new Map<string, number>();
+  private addFailures = new Map<string, { phase: 'before' | 'after'; count: number }>();
+  beforeAdd?: (type: string) => void;
   beforeRemove?: (type: string) => void;
   addEventListener(type: string, listener: EventListenerOrEventListenerObject | (() => void)) {
     this.addAttempts.set(type, (this.addAttempts.get(type) ?? 0) + 1);
+    this.beforeAdd?.(type);
+    const plan = this.addFailures.get(type);
+    if (plan?.phase === 'before' && plan.count > 0) {
+      plan.count -= 1;
+      if (plan.count === 0) this.addFailures.delete(type);
+      throw new Error('synthetic addEventListener before-attach failure');
+    }
     const callback = typeof listener === 'function' ? listener as () => void : () => listener.handleEvent(new Event(type));
     const set = this.listeners.get(type) ?? new Set<() => void>();
     set.add(callback);
     this.listeners.set(type, set);
+    if (plan?.phase === 'after' && plan.count > 0) {
+      plan.count -= 1;
+      if (plan.count === 0) this.addFailures.delete(type);
+      throw new Error('synthetic addEventListener after-attach failure');
+    }
   }
   removeEventListener(type: string, listener: EventListenerOrEventListenerObject | (() => void)) {
     this.removeAttempts.set(type, (this.removeAttempts.get(type) ?? 0) + 1);
@@ -24,6 +38,7 @@ class FakeTarget {
   }
   dispatch(type: string) { for (const listener of [...(this.listeners.get(type) ?? [])]) listener(); }
   listenerCount(type: string) { return this.listeners.get(type)?.size ?? 0; }
+  failAdd(type: string, phase: 'before' | 'after', count = 1) { this.addFailures.set(type, { phase, count }); }
   failRemove(type: string, count = 1) { this.removeFailures.set(type, count); }
   removeAttemptCount(type: string) { return this.removeAttempts.get(type) ?? 0; }
   addAttemptCount(type: string) { return this.addAttempts.get(type) ?? 0; }
@@ -848,6 +863,55 @@ try {
     assert.equal(fake.windowTarget.listenerCount('pagehide'), 0);
     assert.equal(fake.getScheduleAttempts(), schedules, 'terminal retries never arm timers');
     assert.equal(revoked.filter((url) => url === 'blob:remove-reentrant-partial-success').length, 1);
+  }
+
+
+  // addEventListener can synchronously re-enter the lease and throw either
+  // before or after the native listener is attached. Cleanup is deferred until
+  // the host call returns, so an attach-after-revoke cannot leak a listener.
+  {
+    const fake = makeLifecycle();
+    fake.documentTarget.beforeAdd = (type) => {
+      if (type !== 'visibilitychange') return;
+      fake.documentTarget.dispatch('visibilitychange');
+      fake.advance(5_000);
+    };
+    fake.documentTarget.failAdd('visibilitychange', 'after');
+    fake.windowTarget.failAdd('pageshow', 'before');
+    scheduleDownloadUrlRevocation('blob:add-reentrant-after-attach', 5_000, fake.lifecycle);
+    assert.equal(revoked.filter((url) => url === 'blob:add-reentrant-after-attach').length, 1);
+    assert.equal(fake.documentTarget.listenerCount('visibilitychange'), 0,
+      'listener attached after nested terminal cleanup is removed when addEventListener returns');
+    assert.equal(fake.windowTarget.addAttemptCount('pageshow'), 0,
+      'terminal state skips later listener registrations');
+    assert.equal(fake.windowTarget.addAttemptCount('pagehide'), 0);
+    assert.equal(fake.documentTarget.removeAttemptCount('visibilitychange'), 1);
+    assert.equal(fake.getScheduleAttempts(), 1);
+    fake.documentTarget.dispatch('visibilitychange');
+    fake.windowTarget.dispatch('pageshow');
+    assert.equal(fake.getScheduleAttempts(), 1, 'terminal add retries cannot re-arm');
+    assert.equal(revoked.filter((url) => url === 'blob:add-reentrant-after-attach').length, 1);
+  }
+
+  // Pre-attach and post-attach failures across a partial listener set are
+  // tolerated; a later terminal timer removes every listener actually attached.
+  {
+    const fake = makeLifecycle();
+    fake.documentTarget.failAdd('visibilitychange', 'before');
+    fake.windowTarget.failAdd('pageshow', 'after');
+    scheduleDownloadUrlRevocation('blob:add-partial-registration', 3_000, fake.lifecycle);
+    assert.equal(fake.documentTarget.listenerCount('visibilitychange'), 0);
+    assert.equal(fake.windowTarget.listenerCount('pageshow'), 1);
+    assert.equal(fake.windowTarget.listenerCount('pagehide'), 1);
+    assert.equal(fake.documentTarget.addAttemptCount('visibilitychange'), 1);
+    assert.equal(fake.windowTarget.addAttemptCount('pageshow'), 1);
+    assert.equal(fake.windowTarget.addAttemptCount('pagehide'), 1);
+    fake.advance(3_000);
+    assert.equal(revoked.filter((url) => url === 'blob:add-partial-registration').length, 1);
+    assert.equal(fake.documentTarget.listenerCount('visibilitychange'), 0);
+    assert.equal(fake.windowTarget.listenerCount('pageshow'), 0);
+    assert.equal(fake.windowTarget.listenerCount('pagehide'), 0);
+    assert.equal(fake.getScheduleAttempts(), 1);
   }
 
   // A lifecycle listener re-enters synchronously from the callback's

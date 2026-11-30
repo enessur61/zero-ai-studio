@@ -39,18 +39,59 @@ const originalDocumentAdd = window.document.addEventListener.bind(window.documen
 const originalWindowAdd = window.addEventListener.bind(window);
 function trackAdd(target, type, listener) {
   const key = `${target}:${type}`;
-  listenerAdds.set(key, (listenerAdds.get(key) ?? 0) + 1);
   const listeners = activeListeners.get(key) ?? new Set();
   listeners.add(listener);
   activeListeners.set(key, listeners);
 }
+const addFailurePlans = new Map();
+const addReentryPlans = new Map();
+function failNextAddEventListener(target, type, phase = 'before', count = 1) {
+  addFailurePlans.set(`${target}:${type}`, { phase, count });
+}
+function reenterOnNextAddEventListener(target, type, events, phase = 'before') {
+  addReentryPlans.set(`${target}:${type}`, { phase, events: [...events] });
+}
+function runAddReentry(target, type, phase) {
+  const key = `${target}:${type}`;
+  const plan = addReentryPlans.get(key);
+  if (!plan || plan.phase !== phase) return;
+  addReentryPlans.delete(key);
+  for (const event of plan.events) {
+    if (event.startsWith('fire:')) fireLongTimer(Number(event.slice(5)));
+    else if (event === 'visibilitychange') window.document.dispatchEvent(new window.Event(event));
+    else window.dispatchEvent(new window.Event(event));
+  }
+}
+function checkAddFailure(target, type, phase) {
+  const key = `${target}:${type}`;
+  const plan = addFailurePlans.get(key);
+  if (!plan || plan.phase !== phase || plan.count <= 0) return;
+  plan.count -= 1;
+  if (plan.count === 0) addFailurePlans.delete(key);
+  throw new Error(`synthetic addEventListener ${phase} failure`);
+}
+function trackAddAttempt(target, type) {
+  const key = `${target}:${type}`;
+  listenerAdds.set(key, (listenerAdds.get(key) ?? 0) + 1);
+  runAddReentry(target, type, 'before');
+  checkAddFailure(target, type, 'before');
+}
+function trackAddComplete(target, type, listener) {
+  trackAdd(target, type, listener);
+  runAddReentry(target, type, 'after');
+  checkAddFailure(target, type, 'after');
+}
 window.document.addEventListener = (type, listener, options) => {
-  trackAdd('document', type, listener);
-  return originalDocumentAdd(type, listener, options);
+  trackAddAttempt('document', type);
+  const result = originalDocumentAdd(type, listener, options);
+  trackAddComplete('document', type, listener);
+  return result;
 };
 window.addEventListener = (type, listener, options) => {
-  trackAdd('window', type, listener);
-  return originalWindowAdd(type, listener, options);
+  trackAddAttempt('window', type);
+  const result = originalWindowAdd(type, listener, options);
+  trackAddComplete('window', type, listener);
+  return result;
 };
 let failClearTimeoutRemaining = 0;
 let clearTimeoutAttempts = 0;
@@ -307,6 +348,8 @@ async function render(mode, withAudio = true, extraOptions = {}) {
     getLongTimerScheduleAttempts,
     getListenerAddAttempts,
     getActiveListenerCount,
+    failNextAddEventListener,
+    reenterOnNextAddEventListener,
     failNextClearTimeout,
     getClearTimeoutAttempts,
     failNextRemoveEventListener,
