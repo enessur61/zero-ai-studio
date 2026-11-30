@@ -38,3 +38,4 @@ No physical iPhone test, 20-minute export, browser quota measurement, build or a
 - Apple, *Safari 26.0 Release Notes* (File System WritableStream API): https://developer.apple.com/documentation/safari-release-notes/safari-26-release-notes
 - WebKit, *WebKit Features in Safari 26.0*: https://webkit.org/blog/17333/webkit-features-in-safari-26-0/
 - Can I use, *FileSystemFileHandle.createWritable*: https://caniuse.com/mdn-api_filesystemfilehandle_createwritable
+- Can I use, *Window.showSaveFilePicker*: https://caniuse.com/mdn-api_window_showsavefilepicker
