@@ -27,7 +27,8 @@ export async function shareOrDownloadVideo({ blob, mimeType, fileName }: ShareVi
   const isMp4Container = header.length >= 8 && String.fromCharCode(...header.slice(4, 8)) === 'ftyp';
   const isWebmContainer = header.length >= 4 && header[0] === 0x1a && header[1] === 0x45 && header[2] === 0xdf && header[3] === 0xa3;
   const detectedMime = isMp4Container ? 'video/mp4' : isWebmContainer ? 'video/webm' : '';
-  const declaredMime = blob.type.split(';')[0].trim().toLowerCase();
+  const blobMime = blob.type.split(';')[0].trim().toLowerCase();
+  const declaredMime = blobMime.startsWith('video/') ? blobMime : '';
   // Blob.type can be empty in browser-produced MediaRecorder output. In that
   // case trust the verified container signature, never an extension guess.
   const actualMime = declaredMime || detectedMime;
