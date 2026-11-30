@@ -223,6 +223,70 @@ gate.setMounted(true);
   unsubscribeHealthy();
 }
 
+// Starting a second production clears the visible preview, but an open
+// native share retains the first render and its Blob until the native promise
+// settles. The new production result becomes current without being overwritten
+// by the old share completion.
+{
+  const oldBlob = new Blob(['old-native-share-payload'], { type: 'video/mp4' });
+  const oldVideo = { id: 'old-share-render', blob: oldBlob };
+  const newBlob = new Blob(['new-production-render'], { type: 'video/mp4' });
+  const newVideo = { id: 'new-production-render', blob: newBlob };
+  gate.updateCurrent(oldVideo, 'project-old', 'project-old');
+  const operation = gate.begin(oldVideo, 'project-old', 'project-old')!;
+  const nativeShare = deferred<void>();
+  let visibleVideo: typeof oldVideo | typeof newVideo | null = oldVideo;
+  const oldCompletion = nativeShare.promise.then(() => {
+    if (gate.isCurrent(operation)) visibleVideo = null;
+  }).finally(() => { gate.finish(operation); });
+
+  // Simulate production start: detach/revoke old preview URL and clear the
+  // visible video while retaining the immutable operation's Blob reference.
+  const revoked: string[] = [];
+  const lease = new ObjectUrlLease((url) => revoked.push(url));
+  lease.adopt('blob:old-production-preview');
+  releaseVideoPreview({ pause() {}, removeAttribute() {}, load() {} }, lease, 'blob:old-production-preview');
+  visibleVideo = null;
+  assert.equal(operation.video.blob, oldBlob, 'new production start cannot release the old share Blob');
+  assert.equal(await oldBlob.slice(0, oldBlob.size).text(), 'old-native-share-payload');
+  gate.updateCurrent(newVideo, 'project-new', 'project-new');
+  visibleVideo = newVideo;
+  nativeShare.resolve();
+  await oldCompletion;
+  assert.equal(visibleVideo, newVideo, 'late old share result cannot replace the new production preview');
+  assert.equal(operation.video.blob, oldBlob, 'old payload remains reachable through native promise settlement');
+  assert.deepEqual(revoked, ['blob:old-production-preview'], 'only the old preview URL is revoked');
+  assert.equal(isVideoShareLeaseActive(), false, 'native settlement releases old share lease');
+}
+
+// Production abort/unmount invalidates the production owner independently of
+// the native share owner; settling the old share cannot publish stale output.
+{
+  const pendingBlob = new Blob(['pending-share'], { type: 'video/mp4' });
+  const pendingVideo = { id: 'pending-production-share', blob: pendingBlob };
+  gate.updateCurrent(pendingVideo, 'project-pending', 'project-pending');
+  const operation = gate.begin(pendingVideo, 'project-pending', 'project-pending')!;
+  const share = deferred<void>();
+  let mounted = true;
+  let currentVideo: typeof pendingVideo | null = pendingVideo;
+  let staleProductionPublished = false;
+  const shareCompletion = share.promise.finally(() => gate.finish(operation));
+  const production = deferred<typeof pendingVideo>();
+  const productionCompletion = production.promise.then((result) => {
+    if (mounted) { currentVideo = result; staleProductionPublished = true; }
+  });
+  mounted = false; // component unmount aborts production but not native sharing
+  currentVideo = null;
+  production.resolve({ id: 'late-after-unmount', blob: new Blob(['late']) });
+  await productionCompletion;
+  share.resolve();
+  await shareCompletion;
+  assert.equal(staleProductionPublished, false, 'late production result cannot publish after unmount');
+  assert.equal(currentVideo, null, 'unmounted component state remains untouched');
+  assert.equal(operation.video.blob, pendingBlob, 'share payload reference survives production abort/unmount');
+  assert.equal(isVideoShareLeaseActive(), false, 'share lease releases only after native promise settles');
+}
+
 // A project switch may release the old preview URL, but the pending operation
 // must retain its Blob reference until native Promise settlement. It must not
 // clear or overwrite a newer project's preview.
