@@ -226,8 +226,10 @@ export async function renderTimelineVideo(
   canvas.height = height;
   const ctx = canvas.getContext('2d');
   if (!ctx) throw new Error('Canvas 2D Kontext nicht verfügbar.');
+  const releaseCanvas = () => { canvas.width = 0; canvas.height = 0; };
 
   if (typeof MediaRecorder === 'undefined' || typeof canvas.captureStream !== 'function') {
+    releaseCanvas();
     throw new Error(
       'Dein Browser unterstützt den ZERO-Videoexport nicht. Bitte öffne ZERO in Safari auf einem aktuellen iPhone oder iPad.'
     );
@@ -251,7 +253,7 @@ export async function renderTimelineVideo(
       audioCtx = suppliedAudioContext ?? new AudioCtx();
       if (audioContextReady) await audioContextReady;
       if (audioCtx.state === 'suspended') await audioCtx.resume();
-      if (audioCtx.state !== 'running') throw new Error('ZERO konnte die Audiospur nicht im aktiven Browser-Kontext starten. Bitte den Export erneut direkt über die ZERO-Schaltfläche beginnen.');
+      if (audioCtx.state !== 'running') throw new Error('ZERO konnte die Audiospur nicht starten, weil Safari den AudioContext nicht freigegeben hat. Bitte den Export erneut direkt über die ZERO-Schaltfläche beginnen.');
       const dest = audioCtx.createMediaStreamDestination();
 
       if (audioUrl) {
@@ -299,6 +301,7 @@ export async function renderTimelineVideo(
         audioCtx = null;
       }
       canvasStream.getTracks().forEach((track) => track.stop());
+      releaseCanvas();
       throw audioError;
     }
   }
@@ -370,6 +373,7 @@ export async function renderTimelineVideo(
     } catch (error) {
       finalStream.getTracks().forEach((track) => track.stop());
       if (audioCtx) await audioCtx.close().catch(() => {});
+      releaseCanvas();
       throw new Error(
         `ZERO konnte keinen kompatiblen Videoexport starten. Aktualisiere iOS und öffne ZERO erneut. ${error instanceof Error ? error.message : recorderError instanceof Error ? recorderError.message : ''}`
       );
@@ -381,6 +385,7 @@ export async function renderTimelineVideo(
   if (isAppleMobileBrowser && mimeType && !mimeType.toLowerCase().includes('mp4')) {
     finalStream.getTracks().forEach((track) => track.stop());
     if (audioCtx) await audioCtx.close().catch(() => {});
+    releaseCanvas();
     throw new Error(
       'Dieser Safari-Browser kann aktuell keinen MP4-Export über MediaRecorder bereitstellen. Bitte iOS aktualisieren und ZERO erneut in Safari öffnen. Es wird kein WebM-Ersatz als MP4 ausgegeben.'
     );
@@ -643,8 +648,7 @@ export async function renderTimelineVideo(
     if (audioCtx) await audioCtx.close().catch(() => {});
     // Release the potentially large 720p/1080p backing store on success and
     // on every post-recording failure, including invalid container signatures.
-    canvas.width = 0;
-    canvas.height = 0;
+    releaseCanvas();
   }
   if (renderError) throw renderError;
   if (frameIndex !== totalFrames) {
