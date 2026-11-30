@@ -54,18 +54,32 @@ const renderVideo = (options) => {
   renderCalls.push(entry);
   return entry.promise;
 };
-const shareCalls = [];
+const nativeShareCalls = [];
+const anchorHandoffs = [];
+let nativeShareMode = 'pending';
+let resolveNativeShare = null;
+Object.defineProperty(window.navigator, 'canShare', { configurable: true, value: (data) => {
+  assert.ok(data?.files?.[0] instanceof File, 'canShare receives the actual File payload');
+  return true;
+} });
+Object.defineProperty(window.navigator, 'share', { configurable: true, value: (data) => {
+  const file = data?.files?.[0];
+  nativeShareCalls.push({ data, file });
+  if (nativeShareMode === 'abort') return Promise.reject(new DOMException('user cancelled', 'AbortError'));
+  if (nativeShareMode === 'unavailable') return Promise.reject(new DOMException('share unavailable', 'NotAllowedError'));
+  return new Promise((resolve) => { resolveNativeShare = resolve; });
+} });
+const originalAnchorClick = window.HTMLAnchorElement.prototype.click;
+window.HTMLAnchorElement.prototype.click = function () {
+  anchorHandoffs.push({ href: this.href, download: this.download, target: this.target });
+};
 function deferred() {
   let resolve;
   let reject;
   const promise = new Promise((done, fail) => { resolve = done; reject = fail; });
   return { promise, resolve, reject };
 }
-const shareVideo = (options) => {
-  const pending = deferred();
-  shareCalls.push({ options, pending });
-  return pending.promise;
-};
+
 const scene = (id, title) => ({
   id, index: 0, title, location: 'Innen', timeOfDay: 'Nacht', durationSec: 1,
   cameraMovement: 'Statisch', characterIds: [], narrationText: 'Test',
@@ -83,13 +97,14 @@ try {
   const { act, createElement, StrictMode } = await import('react');
   const { createRoot } = await import('react-dom/client');
   const { VideoStudioView } = await import('../components/VideoStudioView.tsx');
+  const { shareOrDownloadVideo } = await import('../lib/videoExport.ts');
   const reactRoot = createRoot(window.document.getElementById('root'));
   const soundtrackUrl = 'https://audio.example.test/borrowed-track.mp3';
   const renderView = () => createElement(StrictMode, null, createElement(VideoStudioView, {
     projects,
     activeProjectId: 'project-a',
     soundtrack: { url: soundtrackUrl, title: 'Borrowed track' },
-    exportDependencies: { render: renderVideo, share: shareVideo },
+    exportDependencies: { render: renderVideo, share: shareOrDownloadVideo },
   }));
   const selectProject = async (id) => {
     await act(async () => {
@@ -144,6 +159,9 @@ try {
   await settleRender(0);
   const firstResult = renderCalls[0].result;
   assert.ok(firstResult?.blob instanceof Blob);
+  let fullBlobArrayBufferCalls = 0;
+  const originalBlobArrayBuffer = firstResult.blob.arrayBuffer.bind(firstResult.blob);
+  firstResult.blob.arrayBuffer = async () => { fullBlobArrayBufferCalls++; return originalBlobArrayBuffer(); };
   assert.equal(firstResult.videoDecodeVerified, true, 'actual compositor completed its browser-decoder gate');
   assert.equal(firstResult.audioPlaybackVerified, false, 'MP4/WebM metadata never claims audible playback');
   assert.ok(firstResult.sizeBytes > 0);
@@ -153,13 +171,17 @@ try {
   // Keep the actual compositor Blob alive during a pending native-share handoff
   // even after React changes projects and releases its preview ObjectURL.
   await clickButton((label) => label.includes('Auf dem iPhone teilen oder sichern'));
-  assert.equal(shareCalls.length, 1);
-  const pendingShare = shareCalls[0];
-  assert.equal(await pendingShare.options.blob.size, firstResult.blob.size);
+  assert.equal(nativeShareCalls.length, 1, 'real navigator.share is invoked synchronously by the user click');
+  const pendingShare = nativeShareCalls[0];
+  assert.ok(pendingShare.file instanceof File, 'native share receives a real File');
+  assert.equal(pendingShare.file.type, firstResult.mimeType);
+  assert.equal(pendingShare.file.size, firstResult.blob.size);
+  assert.match(pendingShare.file.name, /\\.(mp4|webm)$/);
+  assert.equal(fullBlobArrayBufferCalls, 0, 'verified native share never materializes the complete compositor Blob as an ArrayBuffer');
   await selectProject('project-b');
-  assert.equal(await pendingShare.options.blob.size, firstResult.blob.size);
+  assert.equal(pendingShare.file.size, firstResult.blob.size, 'native File payload remains retained during project switch');
   assert.ok(revoked.includes(firstResult.videoUrl), 'project switch releases the old compositor preview URL');
-  pendingShare.pending.resolve('shared');
+  resolveNativeShare?.();
   await act(async () => { await tick(); });
 
   // Exercise a real MediaRecorder in A→B→A. Hold the compositor at its frame
@@ -195,20 +217,46 @@ try {
   assert.ok(window.document.body.textContent.includes('Export fertig'));
   const retryPreview = renderCalls[2].result.videoUrl;
 
-  // Native share unavailable requires a deliberate second tap. That retry
-  // takes the explicit browser-download path and keeps "download-requested"
-  // distinct from a confirmed save.
+  nativeShareMode = 'abort';
+  const clicksBeforeAbort = anchorHandoffs.length;
   await clickButton((label) => label.includes('Auf dem iPhone teilen oder sichern'));
-  assert.equal(shareCalls.length, 2);
-  assert.equal(shareCalls[1].options.skipNativeShare, false);
-  await act(async () => { shareCalls[1].pending.resolve('share-unavailable'); await tick(); });
+  assert.equal(nativeShareCalls.length, 2);
+  assert.ok(!revoked.includes(retryPreview), 'native share cancellation preserves the current preview URL');
+  assert.equal(anchorHandoffs.length, clicksBeforeAbort, 'AbortError never triggers a synthetic download');
+  assert.ok(window.document.querySelector('video[src="' + retryPreview + '"]'), 'preview remains mounted after native share cancellation');
+
+  nativeShareMode = 'unavailable';
+  await clickButton((label) => label.includes('Auf dem iPhone teilen oder sichern'));
+  assert.equal(nativeShareCalls.length, 3);
   assert.ok(window.document.body.textContent.includes('Safari konnte den Teilen-Dialog nicht öffnen'));
+  const nativeCallsBeforeRetry = nativeShareCalls.length;
   await clickButton((label) => label.includes('Auf dem iPhone teilen oder sichern'));
-  assert.equal(shareCalls.length, 3);
-  assert.equal(shareCalls[2].options.skipNativeShare, true);
-  await act(async () => { shareCalls[2].pending.resolve('download-requested'); await tick(); });
+  assert.equal(nativeShareCalls.length, nativeCallsBeforeRetry, 'explicit second tap bypasses native share');
+  assert.equal(anchorHandoffs.length, clicksBeforeAbort + 1, 'real download fallback dispatches one anchor click');
+  assert.match(anchorHandoffs.at(-1).href, /^blob:/);
+  assert.match(anchorHandoffs.at(-1).download, /\\.(mp4|webm)$/);
+  assert.equal(anchorHandoffs.at(-1).target, '');
   assert.ok(!window.document.body.textContent.includes('Safari konnte den Teilen-Dialog nicht öffnen'));
-  assert.ok(!revoked.includes(soundtrackUrl));
+  assert.ok(!revoked.includes(retryPreview), 'download handoff does not prematurely revoke the preview URL');
+  assert.ok(!revoked.includes(soundtrackUrl), 'borrowed soundtrack URL remains externally owned');
+
+  const downloadDescriptor = Object.getOwnPropertyDescriptor(window.HTMLAnchorElement.prototype, 'download');
+  delete window.HTMLAnchorElement.prototype.download;
+  try {
+    const action = await shareOrDownloadVideo({
+      blob: renderCalls[2].result.blob,
+      mimeType: 'video/webm',
+      fileName: 'Opened-Fallback',
+      containerVerified: true,
+      videoDecodeVerified: true,
+      skipNativeShare: true,
+    });
+    assert.equal(action, 'opened', 'legacy anchor without download support is reported as opened');
+    assert.equal(anchorHandoffs.at(-1).target, '_blank');
+    assert.equal(anchorHandoffs.at(-1).download, '');
+  } finally {
+    if (downloadDescriptor) Object.defineProperty(window.HTMLAnchorElement.prototype, 'download', downloadDescriptor);
+  }
 
   // Unmount while AudioContext.resume() is unresolved. The real compositor has
   // already started MediaRecorder; React unmount aborts it and releases all
@@ -238,7 +286,7 @@ try {
       projects,
       activeProjectId: 'project-a',
       soundtrack: null,
-      exportDependencies: { render: renderVideo, share: shareVideo },
+      exportDependencies: { render: renderVideo, share: shareOrDownloadVideo },
     })));
     await tick();
   });
@@ -268,7 +316,7 @@ try {
       projects,
       activeProjectId: 'project-a',
       soundtrack: null,
-      exportDependencies: { render: renderVideo, share: shareVideo },
+      exportDependencies: { render: renderVideo, share: shareOrDownloadVideo },
     })));
     await tick();
   });
@@ -299,9 +347,10 @@ try {
     'late renderer result never becomes the new project preview');
   await act(async () => { thirdRoot.unmount(); });
 
-  console.log('VideoStudioView + renderTimelineVideo React DOM integration: StrictMode, actual MediaRecorder, A→B→A abort, audio resume abort, recording unmount, late-result revocation, preview ownership, native-share payload and explicit download retry passed.');
+  console.log('VideoStudioView + renderTimelineVideo React DOM integration: StrictMode, actual MediaRecorder, A→B→A abort, audio resume abort, recording unmount, late-result revocation, preview ownership, native File share, AbortError, share-unavailable, download-requested versus opened, preview ownership and borrowed audio ownership covered.');
 } finally {
   URL.revokeObjectURL = originalRevoke;
+  window.HTMLAnchorElement.prototype.click = originalAnchorClick;
   harness.close();
   dom.window.close();
 }
