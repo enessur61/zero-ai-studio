@@ -54,7 +54,8 @@ async function detectRecordedContainer(blob: Blob): Promise<'video/mp4' | 'video
     throw new Error('ZERO hat einen unbekannten Video-Container erhalten. Die Datei wird nicht mit einer falschen MP4-/WebM-Endung ausgegeben.');
   }
   const detectedMime = isMp4 ? 'video/mp4' : 'video/webm';
-  const declaredMime = blob.type.split(';')[0].trim().toLowerCase();
+  const blobMime = blob.type.split(';')[0].trim().toLowerCase();
+  const declaredMime = blobMime.startsWith('video/') ? blobMime : '';
   if (declaredMime && declaredMime !== detectedMime) {
     throw new Error(`Der MediaRecorder meldet ${declaredMime}, aber die tatsächlichen Videodaten sind ${detectedMime}. Der Export wurde aus Sicherheitsgründen abgebrochen.`);
   }
