@@ -599,10 +599,10 @@ export async function renderTimelineVideo(
   };
 
   const stopForLifecycleChange = (reason: Error) => {
-    if (lifecycleError || stoppedSettled) return;
+    if (lifecycleError) return;
     lifecycleError = reason;
     lifecycleController.abort(reason);
-    failStopped(reason);
+    if (!stoppedSettled) failStopped(reason);
     requestRecorderStop();
   };
   const handleExternalAbort = () => stopForLifecycleChange(abortError());
