@@ -15,6 +15,8 @@ try {
   const mp4 = new Blob([new Uint8Array([0, 0, 0, 24, 102, 116, 121, 112])], { type: 'video/mp4' });
   assert.equal(await shareOrDownloadVideo({ blob: mp4, mimeType: 'video/mp4', fileName: 'Film' }), 'shared');
   assert.equal(sharedFile?.name, 'Film.mp4'); assert.equal(sharedFile?.type, 'video/mp4');
+  await shareOrDownloadVideo({ blob: mp4, mimeType: 'video/mp4', fileName: 'Film.mp4' });
+  assert.equal(sharedFile?.name, 'Film.mp4');
   shareAllowed = false;
   const webm = new Blob([new Uint8Array([0x1a, 0x45, 0xdf, 0xa3, 0x93])], { type: 'video/webm' });
   assert.equal(await shareOrDownloadVideo({ blob: webm, mimeType: 'video/webm', fileName: 'Film' }), 'downloaded');
