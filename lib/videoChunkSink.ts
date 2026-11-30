@@ -51,7 +51,7 @@ function createMemorySink(mimeType: string): VideoChunkSink {
  * Files/Photos directory. If unavailable (for example private browsing or an
  * older Safari build), retain the bounded in-memory Blob fallback.
  */
-export async function createVideoChunkSink(mimeType: string): Promise<VideoChunkSink> {
+export async function createVideoChunkSink(mimeType: string, signal?: AbortSignal): Promise<VideoChunkSink> {
   const storage = (globalThis.navigator as Navigator & { storage?: OpfsStorage } | undefined)?.storage;
   if (typeof storage?.getDirectory !== 'function') return createMemorySink(mimeType);
 
@@ -59,19 +59,25 @@ export async function createVideoChunkSink(mimeType: string): Promise<VideoChunk
   let fileName = '';
   let writer: OpfsWritable | undefined;
   let handle: OpfsFileHandle | undefined;
+  const throwIfAborted = () => { if (signal?.aborted) throw new DOMException('OPFS-Export wurde abgebrochen.', 'AbortError'); };
   try {
+    throwIfAborted();
     root = await storage.getDirectory();
+    throwIfAborted();
     if (typeof root.getFileHandle !== 'function') return createMemorySink(mimeType);
     fileName = `zero-video-${Date.now()}-${Math.random().toString(36).slice(2)}.part`;
     handle = await root.getFileHandle(fileName, { create: true });
+    throwIfAborted();
     if (typeof handle.createWritable !== 'function' || typeof handle.getFile !== 'function') {
       try { await root.removeEntry?.(fileName); } catch { /* optional OPFS cleanup */ }
       return createMemorySink(mimeType);
     }
     writer = await handle.createWritable({ keepExistingData: false });
-  } catch {
+    throwIfAborted();
+  } catch (error) {
     if (writer) { try { await writer.abort?.(); } catch { /* discard partial OPFS output */ } }
     if (root && fileName) { try { await root.removeEntry?.(fileName); } catch { /* discard partial OPFS output */ } }
+    if (signal?.aborted || (error instanceof DOMException && error.name === 'AbortError')) throw error;
     return createMemorySink(mimeType);
   }
 
@@ -128,13 +134,15 @@ export async function createVideoChunkSink(mimeType: string): Promise<VideoChunk
     async abort() {
       if (settled) return;
       abortRequested = true;
-      if (finalizePromise) {
-        try { await finalizePromise; } catch { /* finalizer owns writer and entry cleanup */ }
-        return;
-      }
       settled = true;
-      await pendingWrite.catch(() => {});
-      try { await writer!.abort?.(); } catch { /* best-effort stream abort */ }
+      // Abort the writable stream before waiting on queued writes. A Safari
+      // write or getFile promise can remain pending during storage pressure;
+      // cleanup must not wait forever for that promise to settle.
+      const abortTask = Promise.resolve().then(() => writer!.abort?.()).catch(() => {});
+      await Promise.race([
+        abortTask,
+        new Promise<void>((resolve) => setTimeout(resolve, 5_000)),
+      ]);
       await cleanupEntry();
     },
   };
