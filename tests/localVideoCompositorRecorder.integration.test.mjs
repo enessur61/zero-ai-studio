@@ -5,27 +5,25 @@ const { window } = dom;
 const originalSetTimeout = window.setTimeout.bind(window);
 window.setTimeout = (callback, delay = 0, ...args) => { if (delay > 1000) return 0; queueMicrotask(() => callback(...args)); return 1; };
 window.clearTimeout = () => {};
-function concatBytes(...parts) {
-  const output = new Uint8Array(parts.reduce((sum, part) => sum + part.length, 0));
-  let offset = 0;
-  for (const part of parts) { output.set(part, offset); offset += part.length; }
-  return output;
-}
-function mp4Box(type, payload) {
-  const output = new Uint8Array(8 + payload.length);
-  new DataView(output.buffer).setUint32(0, output.length);
-  output.set([...type].map((char) => char.charCodeAt(0)), 4);
-  output.set(payload, 8);
-  return output;
-}
-function mp4Track(kind) {
-  const payload = new Uint8Array(24);
-  payload.set([...kind].map((char) => char.charCodeAt(0)), 8);
-  return mp4Box('trak', mp4Box('mdia', mp4Box('hdlr', payload)));
+function concatBytes(...parts) { const out = new Uint8Array(parts.reduce((n,p)=>n+p.length,0)); let o=0; for(const p of parts){out.set(p,o);o+=p.length;} return out; }
+function mp4U32(n) { const a=new Uint8Array(4);new DataView(a.buffer).setUint32(0,n);return a; }
+function mp4Box(type,payload) { const a=new Uint8Array(8+payload.length);new DataView(a.buffer).setUint32(0,a.length);a.set([...type].map(c=>c.charCodeAt(0)),4);a.set(payload,8);return a; }
+function mp4Full(type,payload) { return mp4Box(type,concatBytes(new Uint8Array(4),payload)); }
+function mp4Track(kind,id,offset) {
+ const tkhd=mp4Box('tkhd',concatBytes(new Uint8Array(12),mp4U32(id)));
+ const hdlr=mp4Full('hdlr',concatBytes(new Uint8Array(4),new TextEncoder().encode(kind),new Uint8Array(4)));
+ const stsd=mp4Full('stsd',concatBytes(mp4U32(1),mp4Box(kind==='soun'?'mp4a':'avc1',new Uint8Array())));
+ const stsz=mp4Full('stsz',concatBytes(mp4U32(0),mp4U32(1),mp4U32(4)));
+ const stco=mp4Full('stco',concatBytes(mp4U32(1),mp4U32(offset)));
+ const stsc=mp4Full('stsc',concatBytes(mp4U32(1),mp4U32(1),mp4U32(1),mp4U32(1)));
+ return mp4Box('trak',concatBytes(tkhd,mp4Box('mdia',concatBytes(hdlr,mp4Box('minf',mp4Box('stbl',concatBytes(stsd,stsz,stco,stsc)))))));
 }
 function makeMp4Fixture(audio = true) {
-  const moov = mp4Box('moov', audio ? concatBytes(mp4Track('vide'), mp4Track('soun')) : mp4Track('vide'));
-  return concatBytes(mp4Box('ftyp', new Uint8Array(16)), moov, mp4Box('mdat', new Uint8Array([1, 2, 3])));
+ const ftyp=mp4Box('ftyp',new Uint8Array(16));
+ const placeholder=mp4Box('moov',concatBytes(mp4Track('vide',1,0),...(audio?[mp4Track('soun',2,0)]:[])));
+ const start=ftyp.length+placeholder.length+8;
+ const moov=mp4Box('moov',concatBytes(mp4Track('vide',1,start),...(audio?[mp4Track('soun',2,start+4)]:[])));
+ return concatBytes(ftyp,moov,mp4Box('mdat',new Uint8Array(8)));
 }
 const tracks = []; let recorderMode = 'success', audioCloseCount = 0, sourceStopCount = 0, supportsMp4 = false, forceEmptyMime = false, recordedContainer = 'webm';
 class FakeTrack {
@@ -134,10 +132,10 @@ try {
   const iphoneMp4 = await run.promise;
   assert.equal(iphoneMp4.mimeType, 'video/mp4', 'iPhone export must be based on actual MP4 container signature');
   assert.equal(iphoneMp4.hasAudioTrack, true);
-  assert.equal(iphoneMp4.audioTrackVerified, true, 'MP4 audio must be confirmed from its hdlr track metadata');
+  assert.equal(iphoneMp4.audioTrackVerified, true, 'MP4 audio must be confirmed from sample tables and mdat payload');
   recordedContainer = 'mp4-no-audio';
   run = await render('success');
-  await assert.rejects(run.promise, /nicht in das fertige MP4 gemuxt/);
+  await assert.rejects(run.promise, /keine Audio-Samples/);
   assert.ok(tracks.every((track) => track.stopped));
   recordedContainer = 'mp4';
   assert.ok(tracks.every((track) => track.stopped));
