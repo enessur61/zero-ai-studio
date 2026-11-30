@@ -52,6 +52,14 @@ function fragmented(gap=false,versionOneTfdt=false,initialBase=0){
  const m2=box('moof',concat(box('traf',concat(tfhd(1),tfdt(initialBase+(gap?1100:1000),versionOneTfdt?1:0),trun())),box('traf',concat(tfhd(2),tfdt(initialBase+1000,versionOneTfdt?1:0),trun()))));
  return new Blob([box('ftyp',new Uint8Array(8)),init,m1,box('mdat',new Uint8Array(8)),m2,box('mdat',new Uint8Array(8))]);
 }
+function tfhdDurationOverrideFixture(){
+ const init=box('moov',concat(mvhd(500),fragmentTrack('vide',1),box('mvex',trex(1))));
+ const header=full('tfhd',concat(u32(1),u32(500)),0,0x020008);
+ const traf=box('traf',concat(header,tfdt(0),trun()));
+ return new Blob([box('ftyp',new Uint8Array(8)),init,box('moof',traf),box('mdat',new Uint8Array(4))]);
+}
+const tfhdOverride=await inspectMp4Timeline(tfhdDurationOverrideFixture());
+assert.equal(tfhdOverride.video.durationSec,0.5,'tfhd default_sample_duration overrides trex');
 const fragmentedReport=await inspectMp4Timeline(fragmented());
 assert.equal((await inspectMp4Timeline(fragmented(false,true))).video.durationSec,2,'version-1 64-bit tfdt is supported');
 assertMp4TimelineMatches(fragmentedReport,2,true);
