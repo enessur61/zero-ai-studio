@@ -77,6 +77,16 @@ try {
   await assert.rejects(shareOrDownloadVideo({ blob: mislabeledWebm, mimeType: 'video/mp4', fileName: 'Bad' }), /Container/);
   canShareThrows = false;
   shareAllowed = true;
+  let immediateShareCalled = false;
+  Object.defineProperty(globalThis, 'navigator', { configurable: true, value: {
+    share: async () => { immediateShareCalled = true; },
+  } });
+  const activationPreservingShare = shareOrDownloadVideo({
+    blob: mp4WithoutMime, mimeType: 'video/mp4', fileName: 'Gesture', containerVerified: true,
+  });
+  assert.equal(immediateShareCalled, true, 'verified-container native share is invoked synchronously before the first await');
+  assert.equal(await activationPreservingShare, 'shared');
+
   // Large payloads are passed to File as Blob parts; the helper only reads
   // the small container header and preserves the complete payload size.
   const largeBytes = new Uint8Array(24 * 1024 * 1024);
