@@ -33,7 +33,12 @@ class FakeMediaRecorder {
   stop() {
     if (this.state !== 'recording') return;
     this.state = 'inactive';
-    if (recorderMode !== 'empty' && recorderMode !== 'error') this.ondataavailable?.({ data: new Blob(['fake-recorder-data'], { type: this.mimeType }) });
+    if (recorderMode !== 'empty' && recorderMode !== 'error') {
+      const bytes = this.mimeType.startsWith('video/webm')
+        ? new Uint8Array([0x1a, 0x45, 0xdf, 0xa3, 0x93, 0x42])
+        : new Uint8Array([0, 0, 0, 24, 0x66, 0x74, 0x79, 0x70]);
+      this.ondataavailable?.({ data: new Blob([bytes], { type: this.mimeType }) });
+    }
     this.onstop?.();
   }
 }
@@ -43,7 +48,8 @@ class FakeAudioContext {
   createMediaStreamDestination() { return { stream: new FakeMediaStream([new FakeTrack('audio')]) }; }
   createBufferSource() { return { connect(node) { return node; }, start() {}, stop() { sourceStopCount += 1; } }; }
   createGain() { return { gain: { value: 1 }, connect(node) { return node; } }; }
-  async close() { audioCloseCount += 1; } async resume() {}
+  async close() { audioCloseCount += 1; }
+  async resume() { if (recorderMode !== 'audio-suspended') this.state = 'running'; }
 }
 const context = new Proxy({}, {
   get(_target, property) {
@@ -80,5 +86,7 @@ try {
   assert.ok(tracks.every((track) => track.stopped)); assert.equal(audioCloseCount, run.beforeClose + 1);
   run = await render('early-stop'); await assert.rejects(run.promise, /vorzeitig gestoppt/);
   assert.ok(tracks.every((track) => track.stopped)); assert.equal(audioCloseCount, run.beforeClose + 1);
-  console.log('renderTimelineVideo JSDOM/FakeMediaRecorder integration: success, empty chunks, error, early stop, stream/audio cleanup passed');
+  run = await render('audio-suspended'); await assert.rejects(run.promise, /Audiospur nicht starten/);
+  assert.ok(tracks.every((track) => track.stopped)); assert.equal(audioCloseCount, run.beforeClose + 1);
+  console.log('renderTimelineVideo JSDOM/FakeMediaRecorder integration: valid container, empty chunks, error, early stop, suspended audio and stream/audio cleanup passed');
 } finally { window.setTimeout = originalSetTimeout; dom.window.close(); }
