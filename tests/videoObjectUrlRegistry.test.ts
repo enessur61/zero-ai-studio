@@ -22,6 +22,7 @@ function makeRegistry() {
   const pendingImport = create('project-a', undefined, 'temporary');
   const restoredIncoming = create('project-b', 'scene-c', 'restored');
   assert.deepEqual(registry.releaseProjectRestored('project-a'), [restoredOutgoing]);
+  assert.deepEqual(registry.releaseProjectRestored('project-a'), [], 'repeated project cleanup must not revoke a URL twice');
   assert.deepEqual(revoked, [restoredOutgoing]);
   assert.equal(registry.has(generatedOutgoing), true);
   assert.equal(registry.has(pendingImport), true, 'project switching does not prematurely revoke an in-flight image import URL');
@@ -72,6 +73,8 @@ function makeRegistry() {
   const released = registry.releaseAll();
   assert.deepEqual(new Set(released), new Set([restored, generated, exportUrl, pendingImport]));
   assert.deepEqual(new Set(revoked), new Set([restored, generated, exportUrl, pendingImport]));
+  assert.deepEqual(registry.releaseAll(), [], 'repeated unmount cleanup has no URLs left to revoke');
+  assert.equal(revoked.length, 4, 'releaseAll called twice still revokes each registered URL exactly once');
   assert.equal(registry.has(restored), false);
   assert.equal(registry.has(generated), false);
   assert.equal(registry.has(exportUrl), false);
