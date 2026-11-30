@@ -120,7 +120,7 @@ function waitForDecodedFrame(video: VideoWithFrameCallback, targetTime: number, 
     const timer = setTimeout(() => finish(new Error('Safari-Decodierprüfung: Kein decodierter Videoframe bei ' + targetTime.toFixed(2) + ' s innerhalb des Zeitlimits.')), timeoutMs);
     video.addEventListener('error', onError); signal?.addEventListener('abort', onAbort, { once: true });
     try {
-      callbackId = video.requestVideoFrameCallback!((_now, metadata) => {
+      const requestedCallbackId = video.requestVideoFrameCallback!((_now, metadata) => {
         if (settled) return; // Ignore callbacks queued before cancellation/timeout.
         if (signal?.aborted) { finish(abortReason(signal)); return; }
         if (video.error) { finish(mediaError(video)); return; }
@@ -132,6 +132,12 @@ function waitForDecodedFrame(video: VideoWithFrameCallback, targetTime: number, 
         }
         finish(undefined, metadata.mediaTime);
       });
+      // Handle synchronous callbacks and aborts that occur during registration.
+      if (settled) {
+        try { video.cancelVideoFrameCallback?.(requestedCallbackId); } catch { /* already dispatched */ }
+      } else {
+        callbackId = requestedCallbackId;
+      }
     } catch (error) {
       finish(error instanceof Error ? error : new Error('requestVideoFrameCallback fehlgeschlagen.'));
     }

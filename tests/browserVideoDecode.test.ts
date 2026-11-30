@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import { verifyBrowserVideoDecode } from '../lib/browserVideoDecode.ts';
-type Mode = 'success'|'decoder-error'|'seek-timeout'|'missing-last-frame'|'audio-only-decode-failure'|'canplay-timeout'|'play-timeout'|'play-error'|'late-frame'|'duplicate-frame'|'late-seeked';
+type Mode = 'success'|'decoder-error'|'seek-timeout'|'missing-last-frame'|'audio-only-decode-failure'|'canplay-timeout'|'play-timeout'|'late-play'|'play-error'|'late-frame'|'duplicate-frame'|'late-seeked';
 class FakeLifecycleDocument extends EventTarget { visibilityState = 'visible'; }
 class FakeLifecycleWindow extends EventTarget {}
 class FakeVideo extends EventTarget {
   readyState=0; duration=1200; videoWidth=720; videoHeight=1280; error:MediaError|null=null;
   paused=true; seeking=false; muted=false; defaultMuted=false; playsInline=false; autoplay=false; controls=false; preload='';
-  src=''; current=0; mode:Mode; audioTracks?:{length:number}; loadCalls=0; pauseCalls=0; callbackId=0;
+  src=''; current=0; mode:Mode; audioTracks?:{length:number}; loadCalls=0; pauseCalls=0; callbackId=0; cancelledCallbacks=0;
   onPlay?:()=>void; onFrameRequest?:()=>void;
   constructor(mode:Mode,audioTracks?:{length:number}) { super(); this.mode=mode; this.audioTracks=audioTracks; }
   get currentTime(){return this.current;}
@@ -27,7 +27,7 @@ class FakeVideo extends EventTarget {
   }
   async play(){
     this.paused=false;this.onPlay?.();
-    if(this.mode==='play-timeout')return await new Promise<void>(()=>{});
+    if(this.mode==='play-timeout')return await new Promise<void>(()=>{});\n    if(this.mode==='late-play')return await new Promise<void>(resolve=>setTimeout(resolve,80));
     if(this.mode==='play-error')queueMicrotask(()=>{this.error={code:3,message:'decoder failed after canplay'} as MediaError;this.dispatchEvent(new Event('error'));});
     return;
   }
@@ -41,7 +41,7 @@ class FakeVideo extends EventTarget {
     else queueMicrotask(()=>{invoke();if(this.mode==='duplicate-frame')invoke();});
     return id;
   }
-  cancelVideoFrameCallback(){}
+  cancelVideoFrameCallback(){this.cancelledCallbacks++;}
 }
 function fixture(mode:Mode='success',audioTracks?:{length:number},lifecycle?:{document?:FakeLifecycleDocument;window?:FakeLifecycleWindow}){
   const video=new FakeVideo(mode,audioTracks);let created:Blob|undefined;const revoked:string[]=[];let serial=0;
@@ -112,7 +112,7 @@ const blob=new Blob([new Uint8Array([0,0,0,8,102,116,121,112])],{type:'video/mp4
 }
 {
   const f=fixture();const controller=new AbortController();f.video.onFrameRequest=()=>controller.abort();
-  await assert.rejects(f.run(blob,1200,controller.signal),/abgebrochen/);assert.equal(f.revoked.length,1);
+  await assert.rejects(f.run(blob,1200,controller.signal),/abgebrochen/);assert.equal(f.revoked.length,1);assert.ok(f.video.cancelledCallbacks>0,'callback registered during abort is cancelled after its ID returns');
 }
 {
   const f=fixture('play-timeout');const controller=new AbortController();f.video.onPlay=()=>controller.abort();
@@ -145,7 +145,7 @@ const blob=new Blob([new Uint8Array([0,0,0,8,102,116,121,112])],{type:'video/mp4
   const f=fixture('canplay-timeout');await assert.rejects(f.run(blob),/Timeout bei canplay/);assert.equal(f.revoked.length,1);
 }
 {
-  const f=fixture('play-timeout');await assert.rejects(f.run(blob),/video.play\(\) wurde nicht rechtzeitig freigegeben/);assert.equal(f.revoked.length,1);
+  const f=fixture('late-play');await assert.rejects(f.run(blob),/video.play\\(\\) wurde nicht rechtzeitig freigegeben/);\n  const pausesAtTimeout=f.video.pauseCalls;await new Promise(resolve=>setTimeout(resolve,90));\n  assert.ok(f.video.pauseCalls>pausesAtTimeout,'late native play() resolution pauses again after timeout and teardown');assert.equal(f.revoked.length,1);\n}\n{\n  const f=fixture('play-timeout');await assert.rejects(f.run(blob),/video.play\(\) wurde nicht rechtzeitig freigegeben/);assert.equal(f.revoked.length,1);
 }
 {
   const f=fixture();(f.video as unknown as {requestVideoFrameCallback?:unknown}).requestVideoFrameCallback=undefined;
