@@ -211,6 +211,36 @@ function makeVideo(durationSec: number) {
 }
 
 {
+  const project = makeProject([makeScene(1, 20), makeScene(2, 20)]);
+  let rendered = false;
+  await assert.rejects(
+    () => runAutonomousFilmProduction({
+      createDraft: async () => ({ project }),
+      generateVoiceover: async () => ({ audioDataUrl: 'data:audio/wav;base64,AAAA' }),
+      saveProject: async (_id, scenes) => ({ ...project, scenes: scenes.slice(0, 1) }),
+      renderVideo: async () => { rendered = true; return makeVideo(20); },
+    }),
+    /nicht alle Filmszenen bestätigt/,
+  );
+  assert.equal(rendered, false, 'ZERO must never render a project after the server drops a scene');
+}
+
+{
+  const project = makeProject([makeScene(1, 20), makeScene(2, 20)]);
+  let rendered = false;
+  await assert.rejects(
+    () => runAutonomousFilmProduction({
+      createDraft: async () => ({ project }),
+      generateVoiceover: async () => ({ audioDataUrl: 'data:audio/wav;base64,AAAA' }),
+      saveProject: async (_id, scenes) => ({ ...project, scenes: scenes.map((scene, index) => ({ ...scene, durationSec: index === 0 ? 19 : scene.durationSec })) }),
+      renderVideo: async () => { rendered = true; return makeVideo(39); },
+    }),
+    /Filmlänge verändert/,
+  );
+  assert.equal(rendered, false, 'ZERO must never render a timeline whose persisted duration changed');
+}
+
+{
   const project = makeProject([]);
   await assert.rejects(
     () => runAutonomousFilmProduction({
