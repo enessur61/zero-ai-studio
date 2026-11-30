@@ -161,6 +161,35 @@ try {
   assert.equal(await shareOrDownloadVideo({ videoDecodeVerified: true, blob: largeMp4, mimeType: 'video/mp4', fileName: 'Large-No-Copy', containerVerified: true }), 'shared');
   assert.equal(fullBlobArrayBufferCalls, 0, 'verified large MP4 sharing must not materialize the complete Blob as an ArrayBuffer');
 
+  // Keep the 179-MiB File payload reachable and readable until a deferred
+  // native share settles, including while Safari is backgrounded. Abort must
+  // propagate without manufacturing a download fallback.
+  let rejectLargePendingShare!: (reason: unknown) => void;
+  let pendingLargeFile: File | undefined;
+  Object.defineProperty(globalThis, 'navigator', { configurable: true, value: {
+    canShare: () => true,
+    share: (data: ShareData) => {
+      pendingLargeFile = data.files?.[0] as File | undefined;
+      return new Promise<void>((_resolve, reject) => { rejectLargePendingShare = reject; });
+    },
+  } });
+  const clicksBeforePendingLargeShare = clickCount;
+  const pendingLargeShare = shareOrDownloadVideo({
+    videoDecodeVerified: true, blob: largeMp4, mimeType: 'video/mp4',
+    fileName: 'Large-Pending', containerVerified: true,
+  });
+  assert.equal(pendingLargeFile?.size, largeMp4.size, 'native share receives the complete large File payload');
+  fakeDocument.visibilityState = 'hidden';
+  assert.equal(await pendingLargeFile!.slice(0, 8).text(), String.fromCharCode(0, 0, 0, 24) + 'ftyp',
+    'large File header remains readable while native share is pending in background');
+  assert.equal(await pendingLargeFile!.slice(-16).size, 16,
+    'large File tail remains addressable without reading the full payload');
+  rejectLargePendingShare(new DOMException('user cancelled large share', 'AbortError'));
+  await assert.rejects(pendingLargeShare, (error: Error) => error.name === 'AbortError');
+  fakeDocument.visibilityState = 'visible';
+  assert.equal(clickCount, clicksBeforePendingLargeShare, 'aborted native share does not trigger a fallback download');
+  pendingLargeFile = undefined;
+
   const NativeFileForLargeFailure = globalThis.File;
   Object.defineProperty(globalThis, 'File', { configurable: true, value: class LargeFileFailure {
     constructor(parts: BlobPart[]) {
