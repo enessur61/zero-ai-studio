@@ -5,7 +5,9 @@ class FakeTarget {
   private listeners = new Map<string, Set<() => void>>();
   private removeFailures = new Map<string, number>();
   private removeAttempts = new Map<string, number>();
+  private addAttempts = new Map<string, number>();
   addEventListener(type: string, listener: EventListenerOrEventListenerObject | (() => void)) {
+    this.addAttempts.set(type, (this.addAttempts.get(type) ?? 0) + 1);
     const callback = typeof listener === 'function' ? listener as () => void : () => listener.handleEvent(new Event(type));
     const set = this.listeners.get(type) ?? new Set<() => void>();
     set.add(callback);
@@ -22,6 +24,7 @@ class FakeTarget {
   listenerCount(type: string) { return this.listeners.get(type)?.size ?? 0; }
   failRemove(type: string, count = 1) { this.removeFailures.set(type, count); }
   removeAttemptCount(type: string) { return this.removeAttempts.get(type) ?? 0; }
+  addAttemptCount(type: string) { return this.addAttempts.get(type) ?? 0; }
 }
 
 function makeLifecycle() {
@@ -57,15 +60,17 @@ function makeLifecycle() {
       }
     }
   };
-  let failNextSchedule = false;
+  let failSchedulesRemaining = 0;
+  let scheduleAttempts = 0;
   let failNextClear = false;
   lifecycle.setTimeout = (callback, delayMs) => {
-    if (failNextSchedule) { failNextSchedule = false; throw new Error('synthetic timer scheduling failure'); }
+    scheduleAttempts += 1;
+    if (failSchedulesRemaining > 0) { failSchedulesRemaining -= 1; throw new Error('synthetic timer scheduling failure'); }
     const id = ++nextId;
     timers.set(id, { at: now + delayMs, callback });
     return id;
   };
-  return { lifecycle, documentTarget, windowTarget, advance, timers, failNextSchedule: () => { failNextSchedule = true; }, failNextClear: () => { failNextClear = true; } };
+  return { lifecycle, documentTarget, windowTarget, advance, timers, failNextSchedule: (count = 1) => { failSchedulesRemaining += count; }, getScheduleAttempts: () => scheduleAttempts, failNextClear: () => { failNextClear = true; } };
 }
 
 const originalRevoke = URL.revokeObjectURL;
@@ -216,6 +221,52 @@ try {
     assert.equal(fake.documentTarget.listenerCount('visibilitychange'), 0);
     assert.equal(fake.windowTarget.listenerCount('pagehide'), 0);
     assert.equal(fake.windowTarget.listenerCount('pageshow'), 0);
+  }
+
+  // Repeated setTimeout failures across initial arm, visible change and
+  // pageshow retain the URL; only a later allowed event schedules one timer.
+  {
+    const fake = makeLifecycle();
+    fake.failNextSchedule(3);
+    const beforeAdds = {
+      visibility: fake.documentTarget.addAttemptCount('visibilitychange'),
+      pageshow: fake.windowTarget.addAttemptCount('pageshow'),
+      pagehide: fake.windowTarget.addAttemptCount('pagehide'),
+    };
+    scheduleDownloadUrlRevocation('blob:repeated-schedule-failures', 30_000, fake.lifecycle);
+    assert.equal(fake.getScheduleAttempts(), 1, 'initial scheduling attempt fails');
+    assert.equal(fake.timers.size, 0);
+    fake.documentTarget.dispatch('visibilitychange');
+    assert.equal(fake.getScheduleAttempts(), 2, 'visible change retries once and fails');
+    assert.equal(fake.timers.size, 0);
+    fake.windowTarget.dispatch('pagehide');
+    fake.documentTarget.visibilityState = 'hidden';
+    fake.documentTarget.dispatch('visibilitychange');
+    fake.documentTarget.visibilityState = 'visible';
+    fake.documentTarget.dispatch('visibilitychange');
+    assert.equal(fake.getScheduleAttempts(), 2,
+      'visibilitychange cannot retry while pagehide is outstanding');
+    fake.windowTarget.dispatch('pageshow');
+    assert.equal(fake.getScheduleAttempts(), 3, 'pageshow retries and fails');
+    assert.equal(fake.timers.size, 0);
+    assert.equal(revoked.includes('blob:repeated-schedule-failures'), false);
+    fake.documentTarget.dispatch('visibilitychange');
+    assert.equal(fake.getScheduleAttempts(), 4, 'later visible event successfully retries');
+    assert.equal(fake.timers.size, 1, 'only one timer exists after successful retry');
+    fake.windowTarget.dispatch('pageshow');
+    fake.documentTarget.dispatch('visibilitychange');
+    assert.equal(fake.timers.size, 1, 'repeated events cannot duplicate an active timer');
+    assert.equal(fake.documentTarget.addAttemptCount('visibilitychange'), beforeAdds.visibility + 1);
+    assert.equal(fake.windowTarget.addAttemptCount('pageshow'), beforeAdds.pageshow + 1);
+    assert.equal(fake.windowTarget.addAttemptCount('pagehide'), beforeAdds.pagehide + 1);
+    assert.equal(fake.documentTarget.listenerCount('visibilitychange'), 1);
+    assert.equal(fake.windowTarget.listenerCount('pageshow'), 1);
+    assert.equal(fake.windowTarget.listenerCount('pagehide'), 1);
+    fake.advance(29_999);
+    assert.equal(revoked.includes('blob:repeated-schedule-failures'), false);
+    fake.advance(1);
+    assert.equal(revoked.filter((url) => url === 'blob:repeated-schedule-failures').length, 1);
+    assert.equal(fake.timers.size, 0);
   }
 
   // clearTimeout throwing must still invalidate the old generation, account

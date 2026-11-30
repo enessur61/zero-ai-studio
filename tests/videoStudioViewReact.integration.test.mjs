@@ -379,7 +379,13 @@ try {
     'BFCache/download path preserves the unverified-audio contract');
   await clickButton((label) => label.includes('Auf dem iPhone teilen oder sichern'));
   assert.equal(nativeShareCalls.length, 4, 'first gesture attempts native share');
-  harness.failNextLongTimer();
+  harness.failNextLongTimers(3);
+  const scheduleAttemptsBeforeDownload = harness.getLongTimerScheduleAttempts();
+  const listenerAddsBeforeDownload = {
+    visibility: harness.getListenerAddAttempts('document', 'visibilitychange'),
+    pageshow: harness.getListenerAddAttempts('window', 'pageshow'),
+    pagehide: harness.getListenerAddAttempts('window', 'pagehide'),
+  };
   await clickButton((label) => label.includes('Auf dem iPhone teilen oder sichern'));
   const bfcacheDownloadUrl = anchorHandoffs.at(-1).href;
   assert.equal(anchorHandoffs.length, clicksBeforeAbort + 3);
@@ -389,11 +395,42 @@ try {
   assert.ok(window.document.querySelector('video[src="' + bfcachePreviewUrl + '"]'));
   const visibilityDescriptor = Object.getOwnPropertyDescriptor(window.document, 'visibilityState');
   Object.defineProperty(window.document, 'visibilityState', { configurable: true, value: 'visible' });
+  assert.equal(harness.getLongTimerScheduleAttempts(), scheduleAttemptsBeforeDownload + 1,
+    'initial timer scheduling fails exactly once');
   assert.equal(harness.getActiveLongTimer(60_000), null,
-    'failed timer scheduling retains the temporary URL without premature revocation');
+    'initial scheduling failure retains the temporary URL without premature revocation');
+  window.document.dispatchEvent(new window.Event('visibilitychange'));
+  assert.equal(harness.getLongTimerScheduleAttempts(), scheduleAttemptsBeforeDownload + 2,
+    'visible visibilitychange is the first permitted retry and also fails');
+  assert.equal(harness.getActiveLongTimer(60_000), null,
+    'second failed scheduling creates no phantom timer');
+  window.dispatchEvent(new window.Event('pagehide'));
+  Object.defineProperty(window.document, 'visibilityState', { configurable: true, value: 'hidden' });
+  window.document.dispatchEvent(new window.Event('visibilitychange'));
+  Object.defineProperty(window.document, 'visibilityState', { configurable: true, value: 'visible' });
+  window.document.dispatchEvent(new window.Event('visibilitychange'));
+  assert.equal(harness.getLongTimerScheduleAttempts(), scheduleAttemptsBeforeDownload + 2,
+    'visibilitychange cannot retry while pagehide is outstanding');
+  window.dispatchEvent(new window.Event('pageshow'));
+  assert.equal(harness.getLongTimerScheduleAttempts(), scheduleAttemptsBeforeDownload + 3,
+    'pageshow is the sole retry after pagehide and this attempt fails');
+  assert.equal(harness.getActiveLongTimer(60_000), null,
+    'repeated setTimeout failures retain the URL');
   window.document.dispatchEvent(new window.Event('visibilitychange'));
   const firstLeaseTimer = harness.getActiveLongTimer(60_000);
-  assert.ok(firstLeaseTimer, 'a later lifecycle event retries and schedules the real download URL lease');
+  assert.equal(harness.getLongTimerScheduleAttempts(), scheduleAttemptsBeforeDownload + 4,
+    'subsequent visible event successfully re-arms the lease');
+  assert.ok(firstLeaseTimer, 'successful retry creates the real download URL lease');
+  window.dispatchEvent(new window.Event('pageshow'));
+  window.document.dispatchEvent(new window.Event('visibilitychange'));
+  assert.equal(harness.getActiveLongTimer(60_000), firstLeaseTimer,
+    'repeated lifecycle events cannot create a duplicate active timer');
+  assert.equal(harness.getActiveListenerCount('document', 'visibilitychange'), 1);
+  assert.equal(harness.getActiveListenerCount('window', 'pageshow'), 1);
+  assert.equal(harness.getActiveListenerCount('window', 'pagehide'), 1);
+  assert.equal(harness.getListenerAddAttempts('document', 'visibilitychange'), listenerAddsBeforeDownload.visibility + 1);
+  assert.equal(harness.getListenerAddAttempts('window', 'pageshow'), listenerAddsBeforeDownload.pageshow + 1);
+  assert.equal(harness.getListenerAddAttempts('window', 'pagehide'), listenerAddsBeforeDownload.pagehide + 1);
 
   // Fifteen seconds of visible time are consumed before Safari backgrounds.
   harness.advanceTime(15_000);
