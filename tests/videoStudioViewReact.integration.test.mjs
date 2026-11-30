@@ -422,6 +422,10 @@ try {
   window.dispatchEvent(new window.Event('pageshow'));
   const resumedLeaseTimer = harness.getActiveLongTimer(45_000);
   assert.ok(resumedLeaseTimer, 'pageshow resumes exactly the remaining 45 seconds');
+  firstLeaseTimer.callback();
+  assert.equal(harness.getActiveLongTimer(45_000), resumedLeaseTimer,
+    'late callback from the pre-BFCache timer cannot replace or cancel the resumed lease');
+  assert.ok(!revoked.includes(bfcacheDownloadUrl), 'stale callback after pageshow cannot revoke the active download URL');
   await act(async () => { leaseRoot.unmount(); });
   assert.ok(!revoked.includes(bfcacheDownloadUrl), 'React unmount does not revoke a live browser download handoff');
   harness.advanceTime(44_999);
