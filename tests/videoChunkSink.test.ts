@@ -275,6 +275,142 @@ try {
   assert.equal(recorderWrites.length, recorderSlices.length, 'every timeslice Blob is written exactly once in arrival order');
   assert.equal(recorderEntryRemoved, true, 'the completed concatenated OPFS staging file is unlinked after snapshot');
 
+
+  // A quota failure after the OPFS sink has been selected is terminal. It
+  // must never replace the active OPFS sink with a second in-memory buffer.
+  let quotaWriterAbort = 0;
+  let quotaEntryRemove = 0;
+  let quotaGetFile = 0;
+  const quotaFailure = Object.assign(new Error('OPFS quota exhausted'), { name: 'QuotaExceededError' });
+  setNavigator({ storage: { async getDirectory() {
+    return {
+      async getFileHandle() {
+        return {
+          async createWritable() {
+            return { async write() { throw quotaFailure; }, async close() {}, async abort() { quotaWriterAbort++; } };
+          },
+          async getFile() { quotaGetFile++; return new File([], 'must-not-finalize.part'); },
+        };
+      },
+      async removeEntry() { quotaEntryRemove++; },
+    };
+  } } });
+  const quotaSink = await createVideoChunkSink('video/mp4');
+  assert.equal(quotaSink.mode, 'opfs');
+  await assert.rejects(quotaSink.append(new Blob(['quota'])), (error: Error) => error.name === 'QuotaExceededError');
+  await assert.rejects(quotaSink.append(new Blob(['must-not-buffer'])), (error: Error) => error.name === 'QuotaExceededError');
+  await Promise.all([quotaSink.abort(), quotaSink.abort()]);
+  assert.equal(quotaSink.mode, 'opfs', 'the selected sink never changes to RAM after recording has begun');
+  assert.equal(quotaWriterAbort, 1, 'repeated abort calls abort the writer exactly once');
+  assert.equal(quotaEntryRemove, 1, 'repeated abort calls share one temporary-entry cleanup');
+  assert.equal(quotaGetFile, 0, 'a failed OPFS write cannot produce a snapshot');
+
+  // The 220-MiB boundary is enforced by both sink implementations as a
+  // defense-in-depth guard, independently of the recorder event counter.
+  const atLimit = new Blob(['x']);
+  Object.defineProperty(atLimit, 'size', { configurable: true, value: 220 * 1024 * 1024 });
+  const overLimit = new Blob(['y']);
+  setNavigator({});
+  const boundedMemory = await createVideoChunkSink('video/mp4');
+  await boundedMemory.append(atLimit);
+  await assert.rejects(boundedMemory.append(overLimit), /220-MiB/);
+  await boundedMemory.abort();
+
+  let boundedOpfsAborts = 0;
+  let boundedOpfsRemoves = 0;
+  setNavigator({ storage: { async getDirectory() {
+    return {
+      async getFileHandle() {
+        return {
+          async createWritable() {
+            return { async write() {}, async close() {}, async abort() { boundedOpfsAborts++; } };
+          },
+          async getFile() { return new File([], 'unused.part'); },
+        };
+      },
+      async removeEntry() { boundedOpfsRemoves++; },
+    };
+  } } });
+  const boundedOpfs = await createVideoChunkSink('video/mp4');
+  await boundedOpfs.append(atLimit);
+  await assert.rejects(boundedOpfs.append(overLimit), /220-MiB/);
+  await boundedOpfs.abort();
+  assert.equal(boundedOpfsAborts, 1);
+  assert.equal(boundedOpfsRemoves, 1);
+
+  // A NotReadableError from getFile() is terminal and cleans the staging entry.
+  let unreadableAborted = false;
+  let unreadableRemoved = false;
+  setNavigator({ storage: { async getDirectory() {
+    return {
+      async getFileHandle() {
+        return {
+          async createWritable() {
+            return { async write() {}, async close() {}, async abort() { unreadableAborted = true; } };
+          },
+          async getFile() { throw Object.assign(new Error('snapshot unavailable'), { name: 'NotReadableError' }); },
+        };
+      },
+      async removeEntry() { unreadableRemoved = true; },
+    };
+  } } });
+  const unreadableSink = await createVideoChunkSink('video/mp4');
+  await unreadableSink.append(new Blob(['snapshot']));
+  await assert.rejects(unreadableSink.finalize(), (error: Error) => error.name === 'NotReadableError');
+  assert.equal(unreadableAborted, true);
+  assert.equal(unreadableRemoved, true);
+
+  // A close() promise that hangs is raced against abort; late resolution cannot
+  // resurrect a snapshot or repeat cleanup.
+  let resolveClose!: () => void;
+  let closeAbortCalls = 0;
+  let closeRemoveCalls = 0;
+  setNavigator({ storage: { async getDirectory() {
+    return {
+      async getFileHandle() {
+        return {
+          async createWritable() {
+            return {
+              async write() {},
+              async close() { await new Promise<void>((resolve) => { resolveClose = resolve; }); },
+              async abort() { closeAbortCalls++; },
+            };
+          },
+          async getFile() { throw new Error('getFile must not run after close abort'); },
+        };
+      },
+      async removeEntry() { closeRemoveCalls++; },
+    };
+  } } });
+  const closePendingSink = await createVideoChunkSink('video/mp4');
+  await closePendingSink.append(new Blob(['close-pending']));
+  const closeFinalizing = closePendingSink.finalize();
+  for (let i = 0; i < 12 && !resolveClose; i++) await Promise.resolve();
+  assert.equal(typeof resolveClose, 'function');
+  await Promise.all([closePendingSink.abort(), closePendingSink.abort()]);
+  await assert.rejects(closeFinalizing, (error: Error) => error.name === 'AbortError');
+  resolveClose();
+  assert.equal(closeAbortCalls, 1);
+  assert.equal(closeRemoveCalls, 1);
+
+  // A writer AbortError is preserved as cancellation and never converted to fallback.
+  setNavigator({ storage: { async getDirectory() {
+    return {
+      async getFileHandle() {
+        return {
+          async createWritable() {
+            return { async write() { throw new DOMException('writer cancelled', 'AbortError'); }, async close() {}, async abort() {} };
+          },
+          async getFile() { return new File([], 'unused.part'); },
+        };
+      },
+      async removeEntry() {},
+    };
+  } } });
+  const abortedWriteSink = await createVideoChunkSink('video/mp4');
+  await assert.rejects(abortedWriteSink.append(new Blob(['cancel'])), (error: Error) => error.name === 'AbortError');
+  await abortedWriteSink.abort();
+
   console.log('videoChunkSink: direct OPFS File snapshot, large Blob streaming, memory fallback, setup/write/finalize failure and abort cleanup checks passed');
 } finally {
   if (originalNavigator) Object.defineProperty(globalThis, 'navigator', originalNavigator);

@@ -15,6 +15,8 @@ interface OpfsStorage {
   getDirectory?: () => Promise<OpfsDirectory>;
 }
 
+const MAX_VIDEO_CHUNK_BYTES = 220 * 1024 * 1024;
+
 async function abortWritable(writer: OpfsWritable | undefined): Promise<void> {
   if (typeof writer?.abort !== 'function') return;
   await new Promise<void>((resolve) => {
@@ -56,11 +58,17 @@ export interface VideoChunkSink {
 
 function createMemorySink(mimeType: string): VideoChunkSink {
   const chunks: Blob[] = [];
+  let totalBytes = 0;
   let settled = false;
   return {
     mode: 'memory',
     async append(chunk) {
       if (settled) throw new Error('Video-Speicher ist bereits abgeschlossen.');
+      const nextTotalBytes = totalBytes + chunk.size;
+      if (!Number.isSafeInteger(nextTotalBytes) || nextTotalBytes > MAX_VIDEO_CHUNK_BYTES) {
+        throw new Error('Der Export überschreitet das sichere 220-MiB-Speicherlimit dieses Browser-Renderers.');
+      }
+      totalBytes = nextTotalBytes;
       chunks.push(chunk);
     },
     async finalize() {
@@ -68,11 +76,13 @@ function createMemorySink(mimeType: string): VideoChunkSink {
       settled = true;
       const blob = new Blob(chunks, { type: mimeType });
       chunks.length = 0;
+      totalBytes = 0;
       return blob;
     },
     async abort() {
       settled = true;
       chunks.length = 0;
+      totalBytes = 0;
     },
   };
 }
@@ -92,8 +102,11 @@ export async function createVideoChunkSink(mimeType: string, signal?: AbortSigna
   let writer: OpfsWritable | undefined;
   let handle: OpfsFileHandle | undefined;
   const throwIfAborted = () => { if (signal?.aborted) throw new DOMException('OPFS-Export wurde abgebrochen.', 'AbortError'); };
+  let pendingSetupCleanup: Promise<void> | null = null;
   const cleanupPendingSetup = () => {
-    if (root && fileName) void removeTemporaryEntry(root, fileName);
+    if (!root || !fileName) return Promise.resolve();
+    pendingSetupCleanup ??= removeTemporaryEntry(root, fileName);
+    return pendingSetupCleanup;
   };
   signal?.addEventListener('abort', cleanupPendingSetup, { once: true });
   try {
@@ -105,7 +118,7 @@ export async function createVideoChunkSink(mimeType: string, signal?: AbortSigna
     handle = await root.getFileHandle(fileName, { create: true });
     throwIfAborted();
     if (typeof handle.createWritable !== 'function' || typeof handle.getFile !== 'function') {
-      await removeTemporaryEntry(root, fileName);
+      await cleanupPendingSetup();
       signal?.removeEventListener('abort', cleanupPendingSetup);
       return createMemorySink(mimeType);
     }
@@ -113,7 +126,7 @@ export async function createVideoChunkSink(mimeType: string, signal?: AbortSigna
     throwIfAborted();
   } catch (error) {
     await abortWritable(writer);
-    await removeTemporaryEntry(root, fileName);
+    await cleanupPendingSetup();
     signal?.removeEventListener('abort', cleanupPendingSetup);
     if (signal?.aborted || (error instanceof DOMException && error.name === 'AbortError')) throw error;
     return createMemorySink(mimeType);
@@ -126,21 +139,38 @@ export async function createVideoChunkSink(mimeType: string, signal?: AbortSigna
   let finalizing = false;
   let abortRequested = false;
   let finalizePromise: Promise<Blob> | null = null;
+  let abortPromise: Promise<void> | null = null;
+  let writerAbortPromise: Promise<void> | null = null;
+  let cleanupPromise: Promise<void> | null = null;
+  let writeFailure: unknown = null;
   let rejectFinalizeAbort!: (reason?: unknown) => void;
   const finalizeAbort = new Promise<never>((_resolve, reject) => { rejectFinalizeAbort = reject; });
   void finalizeAbort.catch(() => {});
-  const cleanupEntry = async () => {
-    await removeTemporaryEntry(root, fileName);
+  const cleanupEntry = () => {
+    cleanupPromise ??= removeTemporaryEntry(root, fileName);
+    return cleanupPromise;
+  };
+  const abortWriterOnce = () => {
+    writerAbortPromise ??= abortWritable(writer);
+    return writerAbortPromise;
   };
   return {
     mode: 'opfs',
     append(chunk) {
       if (settled || finalizing || abortRequested) return Promise.reject(new Error('Video-Speicher ist bereits abgeschlossen.'));
+      if (writeFailure) return Promise.reject(writeFailure);
       if (!chunk.size) return Promise.resolve();
       const nextTotalBytes = totalBytes + chunk.size;
-      if (!Number.isSafeInteger(nextTotalBytes)) return Promise.reject(new Error('Video-Zwischenspeicher überschreitet sichere Größenlimits.'));
+      if (!Number.isSafeInteger(nextTotalBytes) || nextTotalBytes > MAX_VIDEO_CHUNK_BYTES) {
+        const error = new Error('Der Export überschreitet das sichere 220-MiB-Speicherlimit dieses Browser-Renderers.');
+        writeFailure = error;
+        return Promise.reject(error);
+      }
       totalBytes = nextTotalBytes;
-      pendingWrite = pendingWrite.then(() => writer!.write(chunk));
+      pendingWrite = pendingWrite.then(() => writer!.write(chunk)).catch((error) => {
+        writeFailure = error;
+        throw error;
+      });
       return pendingWrite;
     },
     finalize() {
@@ -167,7 +197,7 @@ export async function createVideoChunkSink(mimeType: string, signal?: AbortSigna
           return file;
         } catch (error) {
           settled = true;
-          await abortWritable(writer);
+          await abortWriterOnce();
           await cleanupEntry();
           throw error;
         } finally {
@@ -176,16 +206,20 @@ export async function createVideoChunkSink(mimeType: string, signal?: AbortSigna
       })();
       return finalizePromise;
     },
-    async abort() {
-      if (settled) return;
+    abort() {
+      if (abortPromise) return abortPromise;
+      if (settled && !abortRequested) return cleanupPromise ?? Promise.resolve();
       abortRequested = true;
       settled = true;
       rejectFinalizeAbort(new DOMException('OPFS-Export wurde abgebrochen.', 'AbortError'));
       // Abort the writable stream before waiting on queued writes. A Safari
-      // write or getFile promise can remain pending during storage pressure;
-      // cleanup must not wait forever for that promise to settle.
-      await abortWritable(writer);
-      await cleanupEntry();
+      // write, close or getFile promise can remain pending during storage
+      // pressure; cleanup must not wait for those abandoned operations.
+      abortPromise = (async () => {
+        await abortWriterOnce();
+        await cleanupEntry();
+      })();
+      return abortPromise;
     },
   };
 }
