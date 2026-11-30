@@ -3,16 +3,56 @@ import { shareOrDownloadVideo } from '../lib/videoExport.ts';
 const originalNavigator = globalThis.navigator, originalDocument = globalThis.document, originalWindow = globalThis.window;
 const originalCreateObjectURL = URL.createObjectURL, originalRevokeObjectURL = URL.revokeObjectURL;
 let clickedDownload = '', sharedFile: File | undefined, shareAllowed = true, canShareThrows = false;
+let shareError: Error | undefined;
+const revokedUrls: string[] = [];
+const scheduledTimers: Array<() => void> = [];
 const fakeAnchor = { href: '', download: '', rel: '', style: { display: '' }, click() { clickedDownload = this.download; }, remove() {} };
 Object.defineProperty(globalThis, 'navigator', { configurable: true, value: {
   canShare: () => { if (canShareThrows) throw new Error('canShare unavailable'); return shareAllowed; },
-  share: async (data: ShareData) => { sharedFile = data.files?.[0] as File | undefined; },
+  share: async (data: ShareData) => {
+    sharedFile = data.files?.[0] as File | undefined;
+    if (shareError) throw shareError;
+  },
 } });
 Object.defineProperty(globalThis, 'document', { configurable: true, value: { createElement: () => fakeAnchor, body: { appendChild() {} } } });
-Object.defineProperty(globalThis, 'window', { configurable: true, value: { setTimeout() { return 1; } } });
-URL.createObjectURL = () => 'blob:test'; URL.revokeObjectURL = () => {};
+Object.defineProperty(globalThis, 'window', { configurable: true, value: {
+  setTimeout(callback: () => void, delay: number) {
+    assert.equal(delay, 60_000, 'download URLs should remain alive long enough for Safari to consume them');
+    scheduledTimers.push(callback);
+    return scheduledTimers.length;
+  },
+} });
+URL.createObjectURL = () => 'blob:test'; URL.revokeObjectURL = (url: string) => { revokedUrls.push(url); };
 try {
   const mp4 = new Blob([new Uint8Array([0, 0, 0, 24, 102, 116, 121, 112])], { type: 'video/mp4' });
+  const mp4WithoutMime = new Blob([new Uint8Array([0, 0, 0, 24, 102, 116, 121, 112])]);
+  assert.equal(await shareOrDownloadVideo({ blob: mp4WithoutMime, mimeType: '', fileName: 'No-Mime' }), 'shared');
+  assert.equal(sharedFile?.type, 'video/mp4', 'empty Blob.type must be recovered from the verified ftyp signature');
+
+  const navigatorWithShareOnly = { share: async (data: ShareData) => { sharedFile = data.files?.[0] as File | undefined; } };
+  Object.defineProperty(globalThis, 'navigator', { configurable: true, value: navigatorWithShareOnly });
+  assert.equal(await shareOrDownloadVideo({ blob: mp4, mimeType: 'video/mp4', fileName: 'Share-Only' }), 'shared',
+    'try native file sharing when canShare is unavailable');
+
+  Object.defineProperty(globalThis, 'navigator', { configurable: true, value: {
+    canShare: () => true,
+    share: async () => { throw new Error('share unavailable'); },
+  } });
+  assert.equal(await shareOrDownloadVideo({ blob: mp4, mimeType: 'video/mp4', fileName: 'Share-Failed' }), 'downloaded');
+  assert.equal(clickedDownload, 'Share-Failed.mp4', 'non-cancellation share errors must use the download fallback');
+
+  Object.defineProperty(globalThis, 'navigator', { configurable: true, value: {
+    canShare: () => true,
+    share: async () => { throw new DOMException('cancelled', 'AbortError'); },
+  } });
+  await assert.rejects(shareOrDownloadVideo({ blob: mp4, mimeType: 'video/mp4', fileName: 'Cancelled' }), (error: Error) => error.name === 'AbortError');
+  assert.equal(clickedDownload, 'Share-Failed.mp4', 'user cancellation must not trigger a download');
+
+  Object.defineProperty(globalThis, 'navigator', { configurable: true, value: {
+    canShare: () => { if (canShareThrows) throw new Error('canShare unavailable'); return shareAllowed; },
+    share: async (data: ShareData) => { sharedFile = data.files?.[0] as File | undefined; },
+  } });
+
   assert.equal(await shareOrDownloadVideo({ blob: mp4, mimeType: 'video/mp4', fileName: 'Film' }), 'shared');
   assert.equal(sharedFile?.name, 'Film.mp4'); assert.equal(sharedFile?.type, 'video/mp4');
   await shareOrDownloadVideo({ blob: mp4, mimeType: 'video/mp4', fileName: 'Film.mp4' });
@@ -26,9 +66,13 @@ try {
   shareAllowed = true; canShareThrows = true;
   assert.equal(await shareOrDownloadVideo({ blob: mp4, mimeType: 'video/mp4', fileName: 'Fallback' }), 'downloaded');
   assert.equal(clickedDownload, 'Fallback.mp4');
+  assert.ok(scheduledTimers.length > 0);
+  scheduledTimers.forEach((callback) => callback());
+  assert.ok(revokedUrls.length > 0 && revokedUrls.every((url) => url === 'blob:test'),
+    'every temporary download URL must eventually be revoked');
   const mislabeledWebm = new Blob([new Uint8Array([0x1a, 0x45, 0xdf, 0xa3])], { type: 'video/mp4' });
   await assert.rejects(shareOrDownloadVideo({ blob: mislabeledWebm, mimeType: 'video/mp4', fileName: 'Bad' }), /Container/);
-  console.log('videoExport: MP4/WebM container signature, native File share, download fallback, and MIME mismatch guards passed');
+  console.log('videoExport: container-based MIME recovery, native share, canShare-less Safari fallback, cancellation, download fallback, and object-URL revocation checks passed');
 } finally {
   Object.defineProperty(globalThis, 'navigator', { configurable: true, value: originalNavigator });
   Object.defineProperty(globalThis, 'document', { configurable: true, value: originalDocument });
