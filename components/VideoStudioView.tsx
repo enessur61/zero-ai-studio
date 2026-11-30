@@ -144,7 +144,9 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
       objectUrlRegistry.retainPreview(nextUrl, 'wan-clip-preview', projectId, kind);
       wanClipProjectIdRef.current = projectId;
     } else {
-      wanClipProjectIdRef.current = null;
+      // Server-backed archived previews are borrowed (not revoked), but still
+      // belong to the selected project and must disappear on project switch.
+      wanClipProjectIdRef.current = nextUrl ? (projectId ?? null) : null;
     }
     wanClipUrlRef.current = nextUrl;
     setWanClipUrl(nextUrl);
