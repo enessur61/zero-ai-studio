@@ -51,6 +51,7 @@ export async function inspectMp4Tracks(blob: Blob): Promise<Mp4TrackPresence> {
   let offset = 0;
   let foundFtyp = false;
   let moovBytes: Uint8Array | null = null;
+  let moovHeaderSize = 8;
   while (offset < blob.size) {
     const remaining = blob.size - offset;
     const headerBytes = new Uint8Array(await blob.slice(offset, Math.min(blob.size, offset + 16)).arrayBuffer());
@@ -58,6 +59,7 @@ export async function inspectMp4Tracks(blob: Blob): Promise<Mp4TrackPresence> {
     if (box.type === 'ftyp') foundFtyp = true;
     if (box.type === 'moov') {
       if (box.size > MAX_MOOV_BYTES) throw new Error('MP4-Metadaten überschreiten das sichere Prüflimit.');
+      moovHeaderSize = box.headerSize;
       moovBytes = new Uint8Array(await blob.slice(offset, offset + box.size).arrayBuffer());
     }
     offset += box.size;
@@ -65,7 +67,7 @@ export async function inspectMp4Tracks(blob: Blob): Promise<Mp4TrackPresence> {
   }
   if (!foundFtyp || !moovBytes) throw new Error('MP4 ist unvollständig: Datei- oder Track-Metadaten (ftyp/moov) fehlen.');
 
-  const moovBoxes = listBoxes(moovBytes, 8, moovBytes.length);
+  const moovBoxes = listBoxes(moovBytes, moovHeaderSize, moovBytes.length);
   let hasVideoTrack = false;
   let hasAudioTrack = false;
   for (const trak of moovBoxes.filter((box) => box.type === 'trak')) {
