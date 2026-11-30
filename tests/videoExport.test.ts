@@ -25,7 +25,7 @@ Object.defineProperty(globalThis, 'window', { configurable: true, value: {
   removeEventListener() {},
   setTimeout(callback: () => void, delay: number) {
     assert.equal(delay, 60_000, 'download URLs should remain alive long enough for Safari to consume them');
-    scheduledTimers.push(callback);
+    scheduledTimers.push(() => { fakeNow += delay; callback(); });
     return scheduledTimers.length;
   },
 } });
