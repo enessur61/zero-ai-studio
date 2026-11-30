@@ -585,6 +585,117 @@ try {
   assert.ok(!revoked.includes(soundtrackUrl), 'foreign audio URL remains borrowed after final release');
   assert.equal(harness.getActiveLongTimer(50_000), null);
 
+  // Real React shareOrDownloadVideo timer races with lifecycle listeners.
+  const raceRootNode = window.document.createElement('div');
+  window.document.body.appendChild(raceRootNode);
+  const raceRoot = createRoot(raceRootNode);
+  await act(async () => { raceRoot.render(renderView()); await tick(); });
+  await clickButton((label) => label.includes('Video rendern'));
+  assert.equal(renderCalls.length, 9);
+  await settleRender(8);
+  assert.equal(renderCalls[8].result.audioPlaybackVerified, false);
+  nativeShareMode = 'unavailable';
+  await clickButton((label) => label.includes('Auf dem iPhone teilen oder sichern'));
+  const raceVisibilityDescriptor = Object.getOwnPropertyDescriptor(window.document, 'visibilityState');
+  const setRaceVisibility = (value) => Object.defineProperty(window.document, 'visibilityState', { configurable: true, value });
+  let visibilityRaceTimer = null;
+  let pagehideRaceTimer = null;
+  let pagehideRaceRearmed = null;
+  const beforeLeaseVisibility = () => {
+    setRaceVisibility('hidden');
+    if (visibilityRaceTimer) {
+      visibilityRaceTimer.cleared = true;
+      visibilityRaceTimer.callback();
+    }
+  };
+  const beforeLeasePagehide = () => {
+    if (pagehideRaceTimer) {
+      pagehideRaceTimer.cleared = true;
+      pagehideRaceTimer.callback();
+      pagehideRaceRearmed = harness.getActiveLongTimer(43_000) ??
+        harness.getActiveLongTimer(40_000);
+    }
+  };
+  window.document.addEventListener('visibilitychange', beforeLeaseVisibility);
+  window.addEventListener('pagehide', beforeLeasePagehide);
+  await clickButton((label) => label.includes('Auf dem iPhone teilen oder sichern'));
+  const raceDownloadUrl = anchorHandoffs.at(-1).href;
+  const racePreviewUrl = renderCalls[8].result.videoUrl;
+  assert.match(raceDownloadUrl, /^blob:/);
+  assert.ok(window.document.querySelector('video[src="' + racePreviewUrl + '"]'));
+  visibilityRaceTimer = harness.getActiveLongTimer(60_000);
+  assert.ok(visibilityRaceTimer);
+  harness.advanceTime(12_000);
+  window.document.dispatchEvent(new window.Event('visibilitychange'));
+  assert.ok(!revoked.includes(raceDownloadUrl), 'callback during hidden transition cannot revoke the URL');
+  assert.equal(harness.getActiveLongTimer(48_000), null, 'pre-handler callback cannot re-arm while hidden');
+  harness.advanceTime(90_000);
+  window.document.removeEventListener('visibilitychange', beforeLeaseVisibility);
+  setRaceVisibility('visible');
+  window.document.dispatchEvent(new window.Event('visibilitychange'));
+  const afterVisibilityResume = harness.getActiveLongTimer(48_000);
+  assert.ok(afterVisibilityResume, 'visible transition resumes only 48 seconds remaining');
+  visibilityRaceTimer.callback();
+  assert.equal(harness.getActiveLongTimer(48_000), afterVisibilityResume,
+    'late callback after visibility resume cannot replace the current generation');
+
+  // A listener registered before the lease fires its timer before the
+  // lease's pagehide handler; the handler must cancel the callback's re-arm.
+  harness.advanceTime(5_000);
+  pagehideRaceTimer = afterVisibilityResume;
+  window.dispatchEvent(new window.Event('pagehide'));
+  assert.equal(harness.getActiveLongTimer(43_000), null,
+    'pagehide invalidates the timer re-armed by the earlier callback');
+  assert.ok(!revoked.includes(raceDownloadUrl));
+  setRaceVisibility('hidden');
+  window.document.dispatchEvent(new window.Event('visibilitychange'));
+  harness.advanceTime(120_000);
+  setRaceVisibility('visible');
+  window.dispatchEvent(new window.Event('pageshow'));
+  const afterFirstPageShow = harness.getActiveLongTimer(43_000);
+  assert.ok(afterFirstPageShow, 'pageshow restores the 43 seconds remaining');
+  pagehideRaceRearmed?.callback();
+  visibilityRaceTimer.callback();
+  assert.equal(harness.getActiveLongTimer(43_000), afterFirstPageShow,
+    'pre-pagehide callbacks cannot replace the restored timer');
+
+  // Repeat the race for a second BFCache cycle, then change A→B→A and unmount.
+  harness.advanceTime(3_000);
+  pagehideRaceTimer = afterFirstPageShow;
+  window.dispatchEvent(new window.Event('pagehide'));
+  assert.equal(harness.getActiveLongTimer(40_000), null);
+  setRaceVisibility('hidden');
+  window.document.dispatchEvent(new window.Event('visibilitychange'));
+  harness.advanceTime(180_000);
+  setRaceVisibility('visible');
+  window.dispatchEvent(new window.Event('pageshow'));
+  const afterSecondPageShow = harness.getActiveLongTimer(40_000);
+  assert.ok(afterSecondPageShow, 'second pageshow restores only 40 seconds');
+  pagehideRaceRearmed?.callback();
+  afterFirstPageShow.callback();
+  assert.equal(harness.getActiveLongTimer(40_000), afterSecondPageShow,
+    'callbacks from earlier BFCache generations cannot replace the active timer');
+  await selectProject('project-b');
+  await selectProject('project-a');
+  assert.ok(revoked.includes(racePreviewUrl), 'A→B→A releases the React preview independently');
+  assert.ok(!revoked.includes(raceDownloadUrl), 'project changes retain the browser download handoff');
+  assert.ok(!revoked.includes(soundtrackUrl), 'borrowed audio URL remains untouched');
+  await act(async () => { raceRoot.unmount(); });
+  assert.ok(!revoked.includes(raceDownloadUrl), 'React unmount does not revoke the active download URL');
+  harness.advanceTime(39_999);
+  assert.ok(!revoked.includes(raceDownloadUrl), 'hidden wall time and stale callbacks cannot shorten the lease');
+  harness.advanceTime(1);
+  assert.equal(revoked.filter((url) => url === raceDownloadUrl).length, 1,
+    'real download URL is released exactly once after remaining visible time');
+  afterSecondPageShow.callback();
+  pagehideRaceRearmed?.callback();
+  assert.equal(revoked.filter((url) => url === raceDownloadUrl).length, 1,
+    'late callbacks after release are inert');
+  window.removeEventListener('pagehide', beforeLeasePagehide);
+  if (raceVisibilityDescriptor) Object.defineProperty(window.document, 'visibilityState', raceVisibilityDescriptor);
+  else delete window.document.visibilityState;
+  assert.ok(!revoked.includes(soundtrackUrl), 'foreign audio URL remains borrowed after lease completion');
+
   console.log('VideoStudioView + renderTimelineVideo React DOM integration: StrictMode, actual MediaRecorder, A→B→A abort, audio resume abort, recording unmount, late-result revocation, preview ownership, native File share, AbortError, share-unavailable, download-requested versus opened, preview ownership and borrowed audio ownership covered.');
 } finally {
   URL.revokeObjectURL = originalRevoke;

@@ -416,6 +416,134 @@ try {
       'duplicate callback after release cannot revoke twice');
   }
 
+  // Callback just before visibility becomes hidden: charge visible time once,
+  // then invalidate the re-armed generation from the lifecycle handler.
+  {
+    const fake = makeLifecycle();
+    scheduleDownloadUrlRevocation('blob:before-hidden-race', 60_000, fake.lifecycle);
+    const [firstId, first] = [...fake.timers.entries()][0];
+    fake.advance(10_000, false);
+    fake.timers.delete(firstId);
+    first.callback();
+    const rearmed = [...fake.timers.entries()][0];
+    assert.equal(rearmed[1].at - 10_000, 50_000);
+    fake.documentTarget.visibilityState = 'hidden';
+    fake.documentTarget.dispatch('visibilitychange');
+    assert.equal(fake.timers.size, 0, 'hidden transition cancels the just-rearmed generation');
+    first.callback();
+    fake.advance(90_000);
+    assert.equal(revoked.includes('blob:before-hidden-race'), false, 'hidden wall time is excluded');
+    fake.documentTarget.visibilityState = 'visible';
+    fake.documentTarget.dispatch('visibilitychange');
+    const resumed = [...fake.timers.values()][0];
+    assert.equal(resumed.at - 100_000, 50_000, 'resume preserves the remaining 50 visible seconds');
+    fake.advance(49_999);
+    assert.equal(revoked.includes('blob:before-hidden-race'), false);
+    fake.advance(1);
+    assert.equal(revoked.filter((url) => url === 'blob:before-hidden-race').length, 1);
+    rearmed[1].callback();
+    assert.equal(revoked.filter((url) => url === 'blob:before-hidden-race').length, 1);
+  }
+
+  // Callback runs re-entrantly during visibilitychange, before the lease's
+  // listener. The already-hidden document prevents it from re-arming.
+  {
+    const fake = makeLifecycle();
+    let callback: (() => void) | null = null;
+    let timerId: number | null = null;
+    fake.documentTarget.addEventListener('visibilitychange', () => {
+      fake.documentTarget.visibilityState = 'hidden';
+      if (timerId !== null) fake.timers.delete(timerId);
+      callback?.();
+    });
+    scheduleDownloadUrlRevocation('blob:during-hidden-race', 60_000, fake.lifecycle);
+    const first = [...fake.timers.entries()][0];
+    timerId = first[0];
+    callback = first[1].callback;
+    fake.advance(12_000, false);
+    fake.documentTarget.dispatch('visibilitychange');
+    assert.equal(fake.timers.size, 0, 'pre-handler callback sees hidden and leaves no timer');
+    callback();
+    fake.advance(90_000);
+    assert.equal(revoked.includes('blob:during-hidden-race'), false);
+    fake.documentTarget.visibilityState = 'visible';
+    fake.documentTarget.dispatch('visibilitychange');
+    const resumed = [...fake.timers.values()][0];
+    assert.equal(resumed.at - 102_000, 48_000, 'only 12 visible seconds were consumed');
+    callback();
+    fake.advance(47_999);
+    assert.equal(revoked.includes('blob:during-hidden-race'), false);
+    fake.advance(1);
+    assert.equal(revoked.filter((url) => url === 'blob:during-hidden-race').length, 1);
+  }
+
+  // A pagehide listener registered before the lease invokes the timer callback
+  // before onPageHide. Each early callback re-arms, then pagehide invalidates
+  // that generation. Two BFCache cycles retain only visible elapsed time.
+  {
+    const fake = makeLifecycle();
+    let callback: (() => void) | null = null;
+    let callbackId: number | null = null;
+    const displacedCallbacks: Array<() => void> = [];
+    fake.windowTarget.addEventListener('pagehide', () => {
+      if (callbackId !== null) fake.timers.delete(callbackId);
+      callback?.();
+      const rearmed = [...fake.timers.entries()][0];
+      if (rearmed) displacedCallbacks.push(rearmed[1].callback);
+    });
+    scheduleDownloadUrlRevocation('blob:pagehide-handler-race', 60_000, fake.lifecycle);
+    let active = [...fake.timers.entries()][0];
+    callbackId = active[0];
+    callback = active[1].callback;
+    fake.advance(15_000, false);
+    fake.windowTarget.dispatch('pagehide');
+    assert.equal(fake.timers.size, 0, 'pagehide clears the timer re-armed by the earlier listener');
+    fake.advance(120_000);
+    fake.windowTarget.dispatch('pageshow');
+    active = [...fake.timers.entries()][0];
+    assert.equal(active[1].at - 135_000, 45_000, 'first pageshow resumes 45 seconds');
+    const firstResume = active[1].callback;
+    callbackId = active[0];
+    callback = firstResume;
+    fake.advance(5_000, false);
+    fake.windowTarget.dispatch('pagehide');
+    assert.equal(fake.timers.size, 0, 'second pagehide also invalidates its re-armed generation');
+    fake.advance(180_000);
+    fake.documentTarget.visibilityState = 'visible';
+    fake.documentTarget.dispatch('visibilitychange');
+    assert.equal(fake.timers.size, 0, 'visibilitychange cannot bypass either pagehide');
+    fake.windowTarget.dispatch('pageshow');
+    active = [...fake.timers.entries()][0];
+    assert.equal(active[1].at - 320_000, 40_000, 'second pageshow resumes exactly 40 seconds');
+    for (const stale of displacedCallbacks) stale();
+    firstResume();
+    callback?.();
+    assert.equal(fake.timers.size, 1, 'earlier generations cannot replace the resumed timer');
+    fake.advance(39_999);
+    assert.equal(revoked.includes('blob:pagehide-handler-race'), false);
+    fake.advance(1);
+    assert.equal(revoked.filter((url) => url === 'blob:pagehide-handler-race').length, 1);
+    for (const stale of displacedCallbacks) stale();
+    assert.equal(revoked.filter((url) => url === 'blob:pagehide-handler-race').length, 1);
+  }
+
+  // A strongly delayed callback that has already exceeded its visible lease
+  // may revoke immediately even when pagehide dispatches before its handler.
+  {
+    const fake = makeLifecycle();
+    let callback: (() => void) | null = null;
+    fake.windowTarget.addEventListener('pagehide', () => callback?.());
+    scheduleDownloadUrlRevocation('blob:expired-before-pagehide', 5_000, fake.lifecycle);
+    const [id, timer] = [...fake.timers.entries()][0];
+    callback = timer.callback;
+    fake.advance(8_000, false);
+    fake.timers.delete(id);
+    fake.windowTarget.dispatch('pagehide');
+    assert.equal(revoked.filter((url) => url === 'blob:expired-before-pagehide').length, 1);
+    timer.callback();
+    assert.equal(revoked.filter((url) => url === 'blob:expired-before-pagehide').length, 1);
+  }
+
   console.log('videoDownloadLease: visible-time lease, hidden/pagehide pause, pageshow resume, stale timer and exact-once cleanup fixtures passed');
 } finally {
   URL.revokeObjectURL = originalRevoke;
