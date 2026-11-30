@@ -25,7 +25,7 @@ function makeMp4Fixture(audio = true) {
  const moov=mp4Box('moov',concatBytes(mp4Track('vide',1,start),...(audio?[mp4Track('soun',2,start+4)]:[])));
  return concatBytes(ftyp,moov,mp4Box('mdat',new Uint8Array(8)));
 }
-const tracks = []; let recorderMode = 'success', audioCloseCount = 0, sourceStopCount = 0, supportsMp4 = false, forceEmptyMime = false, recordedContainer = 'webm';
+const tracks = []; let recorderMode = 'success', audioCloseCount = 0, sourceStopCount = 0, keepAliveStopCount = 0, supportsMp4 = false, forceEmptyMime = false, recordedContainer = 'webm';
 class FakeTrack {
   constructor(kind) { this.kind = kind; this.stopped = false; tracks.push(this); }
   stop() { this.stopped = true; }
@@ -63,11 +63,12 @@ class FakeMediaRecorder {
   }
 }
 class FakeAudioContext {
-  state = 'running'; currentTime = 0;
+  state = 'running'; currentTime = 0; destination = {};
   constructor() { if (recorderMode === 'audio-suspended') this.state = 'suspended'; }
   async decodeAudioData() { return { duration: 1 }; }
   createMediaStreamDestination() { return { stream: new FakeMediaStream([new FakeTrack('audio')]) }; }
   createBufferSource() { return { connect(node) { return node; }, start() {}, stop() { sourceStopCount += 1; } }; }
+  createOscillator() { return { connect(node) { return node; }, start() {}, stop() { keepAliveStopCount += 1; }, disconnect() {} }; }
   createGain() { return { gain: { value: 1 }, connect(node) { return node; } }; }
   async close() { audioCloseCount += 1; }
   async resume() { if (recorderMode !== 'audio-suspended') this.state = 'running'; }
@@ -110,6 +111,12 @@ try {
   assert.equal(createdCanvases.at(-1)?.width, 0, 'canvas backing store must be released after recording');
   assert.equal(createdCanvases.at(-1)?.height, 0, 'canvas backing store must be released after recording');
   assert.equal(audioCloseCount, run.beforeClose + 1); assert.equal(sourceStopCount, run.beforeSourceStop + 1);
+  const keepAliveContext = new FakeAudioContext();
+  const silentKeepAlive = keepAliveContext.createOscillator();
+  const beforeKeepAliveStop = keepAliveStopCount;
+  run = await render('success', true, { audioContext: keepAliveContext, audioKeepAlive: silentKeepAlive });
+  await run.promise;
+  assert.equal(keepAliveStopCount, beforeKeepAliveStop + 1, 'gesture-authorized silent oscillator must stop after real audio sources are scheduled');
   run = await render('empty'); await assert.rejects(run.promise, /keine Videodaten/i);
   assert.ok(tracks.every((track) => track.stopped)); assert.equal(audioCloseCount, run.beforeClose + 1);
   run = await render('oversized'); await assert.rejects(run.promise, /220-MiB-Speicherlimit/);

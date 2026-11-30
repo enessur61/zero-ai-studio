@@ -2,6 +2,7 @@ import type { FilmScene } from '../types/zero.ts';
 import { MAX_VIDEO_DURATION_SEC, normalizeSceneDurationsForRender } from '../server/filmLimits.ts';
 import { drawProceduralScene } from './proceduralMotion.ts';
 import { inspectMp4Tracks } from './mp4Tracks.ts';
+import { createVideoChunkSink } from './videoChunkSink.ts';
 
 export interface VideoRenderOptions {
   scenes: FilmScene[];
@@ -12,6 +13,7 @@ export interface VideoRenderOptions {
   signal?: AbortSignal;
   audioContext?: AudioContext;
   audioContextReady?: Promise<void>;
+  audioKeepAlive?: OscillatorNode;
   onProgress?: (pct: number, label: string) => void;
 }
 
@@ -182,7 +184,7 @@ function drawCoverFrame(
 export async function renderTimelineVideo(
   options: VideoRenderOptions
 ): Promise<VideoRenderResult> {
-  const { scenes, aspectRatio, burnSubtitles, audioUrl, includeSceneVoiceovers = true, signal, audioContext: suppliedAudioContext, audioContextReady, onProgress } =
+  const { scenes, aspectRatio, burnSubtitles, audioUrl, includeSceneVoiceovers = true, signal, audioContext: suppliedAudioContext, audioContextReady, audioKeepAlive, onProgress } =
     options;
   const throwIfAborted = () => {
     if (signal?.aborted) throw new DOMException('Videoexport wurde abgebrochen.', 'AbortError');
@@ -242,6 +244,13 @@ export async function renderTimelineVideo(
   let audioCtx: AudioContext | null = null;
   let hasAudioTrack = false;
   const scheduledSources: AudioBufferSourceNode[] = [];
+  let audioKeepAliveStopped = false;
+  const stopAudioKeepAlive = () => {
+    if (audioKeepAliveStopped) return;
+    audioKeepAliveStopped = true;
+    try { audioKeepAlive?.stop(); } catch { /* already stopped or context closed */ }
+    try { audioKeepAlive?.disconnect(); } catch { /* context closed */ }
+  };
 
   const hasVoiceovers = includeSceneVoiceovers && renderScenes.some((s) => Boolean(s.audioDataUrl));
   if (audioUrl || hasVoiceovers) {
@@ -329,8 +338,8 @@ export async function renderTimelineVideo(
         'video/webm;codecs=vp8',
         'video/webm',
       ];
-  // Long iPhone exports use 720p, a reduced bitrate and five-second chunks.
-  // These reduce memory pressure but do not make a 20-minute in-memory Blob risk-free.
+  // Long iPhone exports use 720p, reduced bitrates and five-second chunks.
+  // Safari's OPFS writer keeps encoded chunks off the JS heap when available; the bounded memory fallback is not risk-free.
   const targetVideoBitrate = rawTotal >= 900
     ? (isAppleMobileBrowser ? 1_100_000 : 2_000_000)
     : rawTotal >= 600
@@ -396,24 +405,31 @@ export async function renderTimelineVideo(
     );
   }
 
-  const chunks: BlobPart[] = [];
+  const chunkSink = await createVideoChunkSink(mimeType || recorder.mimeType || '');
   let recordedBytes = 0;
+  let receivedChunks = 0;
+  let writeQueue = Promise.resolve();
+  let writeError: unknown = null;
   const releaseRecorderBuffers = () => {
-    chunks.length = 0;
     recordedBytes = 0;
     recorder.ondataavailable = null;
     recorder.onstop = null;
     recorder.onerror = null;
   };
   recorder.ondataavailable = (ev) => {
-    if (!ev.data || ev.data.size <= 0) return;
+    if (!ev.data || ev.data.size <= 0 || stoppedSettled || writeError) return;
     if (recordedBytes + ev.data.size > MAX_RECORDED_BYTES) {
       failStopped(new Error('Der Export überschreitet das sichere 220-MiB-Speicherlimit dieses Browser-Renderers. Bitte kürzere Abschnitte exportieren.'));
       requestRecorderStop();
       return;
     }
     recordedBytes += ev.data.size;
-    chunks.push(ev.data);
+    receivedChunks++;
+    writeQueue = writeQueue.then(() => chunkSink.append(ev.data)).catch((error) => {
+      writeError = error;
+      failStopped(new Error('Der lokale Video-Zwischenspeicher konnte einen Recorder-Abschnitt nicht sichern. Prüfe den freien iPhone-Speicher und starte den Export erneut.'));
+      requestRecorderStop();
+    });
   };
 
   let stopTimeoutId: number | undefined;
@@ -431,25 +447,29 @@ export async function renderTimelineVideo(
     };
     failStopped = (error) => settle(() => reject(error));
     recorder.onstop = () => {
-      if (stoppedSettled) {
-        if (stopTimeoutId !== undefined) {
-          window.clearTimeout(stopTimeoutId);
-          stopTimeoutId = undefined;
-        }
-        releaseRecorderBuffers();
-        return;
-      }
-      settle(() => {
-        if (!chunks.length) {
+      void (async () => {
+        try {
+          await writeQueue;
+          if (stoppedSettled) {
+            await chunkSink.abort();
+            return;
+          }
+          if (writeError) throw writeError;
+          if (!receivedChunks) throw new Error('Der Videoexport hat keine Videodaten erzeugt. Bitte erneut versuchen.');
+          const recordedBlob = await chunkSink.finalize();
+          if (!recordedBlob.size) throw new Error('Der lokale Video-Zwischenspeicher enthält keine Videodaten.');
+          settle(() => resolve(recordedBlob));
+        } catch (error) {
+          settle(() => reject(error instanceof Error ? error : new Error('Video-Zwischenspeicherung fehlgeschlagen.')));
+          await chunkSink.abort();
+        } finally {
+          if (stopTimeoutId !== undefined) {
+            window.clearTimeout(stopTimeoutId);
+            stopTimeoutId = undefined;
+          }
           releaseRecorderBuffers();
-          reject(new Error('Der Videoexport hat keine Videodaten erzeugt. Bitte erneut versuchen.'));
-        } else {
-          const recordedBlob = new Blob(chunks, { type: mimeType || recorder.mimeType || '' });
-          releaseRecorderBuffers();
-          resolve(recordedBlob);
         }
-      });
-      releaseRecorderBuffers();
+      })();
     };
     recorder.onerror = (event) => {
       const error = (event as Event & { error?: Error }).error;
@@ -469,7 +489,7 @@ export async function renderTimelineVideo(
     stopTimeoutId = window.setTimeout(() => {
       failStopped(new Error('MediaRecorder hat nach dem Stop-Aufruf kein stop-Event geliefert.'));
       releaseRecorderBuffers();
-    }, 15_000);
+    }, 60_000);
     try { recorder.stop(); }
     catch (error) {
       failStopped(error instanceof Error ? error : new Error('MediaRecorder konnte nicht gestoppt werden.'));
@@ -485,7 +505,7 @@ export async function renderTimelineVideo(
   let renderError: unknown;
 
   try {
-    // Five-second chunks reduce per-Blob overhead on long exports; total encoded bytes remain in-memory.
+    // Five-second recorder chunks are streamed to OPFS when Safari exposes its writable-file API.
     recorder.start(rawTotal >= 600 ? 5000 : 1000);
     if (audioCtx && scheduledSources.length > 0) {
       if (audioCtx.state === 'suspended') {
@@ -505,6 +525,7 @@ export async function renderTimelineVideo(
         const dur = tagged._maxDur ? Math.min(tagged._maxDur, Math.max(0.5, rawTotal - offset)) : rawTotal;
         src.start(baseTime + offset, 0, dur);
       }
+      stopAudioKeepAlive();
     }
     for (let sIdx = 0; sIdx < renderScenes.length; sIdx++) {
       throwIfAborted();
@@ -644,10 +665,15 @@ export async function renderTimelineVideo(
     });
     loadedImages.forEach((image) => { if (image) image.src = ''; });
     scheduledSources.forEach((source) => { try { source.stop(); } catch { /* already stopped */ } });
+    try { audioKeepAlive?.stop(); } catch { /* already stopped or context closed */ }
+    try { audioKeepAlive?.disconnect(); } catch { /* context closed */ }
   }
   let blob: Blob;
   try { blob = await stopped; }
-  catch (stopError) { throw renderError ?? stopError; }
+  catch (stopError) {
+    await chunkSink.abort();
+    throw renderError ?? stopError;
+  }
   finally {
     finalStream.getTracks().forEach((track) => { try { track.stop(); } catch { /* already ended */ } });
     if (audioCtx) await audioCtx.close().catch(() => {});

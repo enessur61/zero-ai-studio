@@ -244,15 +244,30 @@ export function FilmDirectorView({
     // Start it synchronously in the submit handler, before the first awaited API call.
     let prewarmedAudioContext: AudioContext | null = null;
     let audioActivation: Promise<void> | undefined;
+    let audioKeepAlive: OscillatorNode | null = null;
     try {
       const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       if (AudioCtx) {
         prewarmedAudioContext = new AudioCtx();
         audioActivation = prewarmedAudioContext.resume();
         void audioActivation.catch(() => {});
+        // Keep Safari's user-gesture-authorized AudioContext active while the
+        // Director performs its network/TTS steps before the renderer starts.
+        const silentGain = prewarmedAudioContext.createGain();
+        silentGain.gain.value = 0;
+        audioKeepAlive = prewarmedAudioContext.createOscillator();
+        audioKeepAlive.connect(silentGain).connect(prewarmedAudioContext.destination);
+        audioKeepAlive.start();
       }
     } catch {
+      try { audioKeepAlive?.stop(); } catch { /* gesture keep-alive may not have started */ }
+      try { audioKeepAlive?.disconnect(); } catch { /* context may already be closed */ }
+      if (prewarmedAudioContext && prewarmedAudioContext.state !== 'closed') {
+        await prewarmedAudioContext.close().catch(() => {});
+      }
       prewarmedAudioContext = null;
+      audioActivation = undefined;
+      audioKeepAlive = null;
     }
     setError(null);
     setProductionWarnings([]);
@@ -314,6 +329,7 @@ export function FilmDirectorView({
           includeSceneVoiceovers: true,
           audioContext: prewarmedAudioContext ?? undefined,
           audioContextReady: audioActivation,
+          audioKeepAlive: audioKeepAlive ?? undefined,
           onProgress: onRenderProgress,
           signal,
         }),
@@ -336,6 +352,8 @@ export function FilmDirectorView({
         label: err instanceof Error ? err.message : 'Produktion wurde unterbrochen.',
       }));
     } finally {
+      try { audioKeepAlive?.stop(); } catch { /* already stopped */ }
+      try { audioKeepAlive?.disconnect(); } catch { /* context closed */ }
       if (prewarmedAudioContext && prewarmedAudioContext.state !== 'closed') {
         await prewarmedAudioContext.close().catch(() => {});
       }
