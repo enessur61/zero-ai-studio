@@ -121,7 +121,7 @@ try {
   run = await render('audio-suspended'); await assert.rejects(run.promise, /Audiospur nicht starten/);
   assert.ok(tracks.every((track) => track.stopped)); assert.equal(audioCloseCount, run.beforeClose + 1);
   const abortController = new AbortController();
-  run = await render('success', true, { signal: abortController.signal, onProgress: () => abortController.abort() });
+  run = await render('success', true, { signal: abortController.signal, onProgress: (percent) => { if (percent > 10) abortController.abort(); } });
   await assert.rejects(run.promise, (error) => error.name === 'AbortError');
   assert.ok(tracks.every((track) => track.stopped), 'cancel must stop every stream track');
   assert.equal(audioCloseCount, run.beforeClose + 1, 'cancel must close AudioContext');
