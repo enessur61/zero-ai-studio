@@ -375,6 +375,12 @@ export async function renderTimelineVideo(
   }
 
   const chunks: BlobPart[] = [];
+  const releaseRecorderBuffers = () => {
+    chunks.length = 0;
+    recorder.ondataavailable = null;
+    recorder.onstop = null;
+    recorder.onerror = null;
+  };
   recorder.ondataavailable = (ev) => {
     if (ev.data && ev.data.size > 0) chunks.push(ev.data);
   };
@@ -395,32 +401,27 @@ export async function renderTimelineVideo(
     failStopped = (error) => settle(() => reject(error));
     recorder.onstop = () => {
       if (stoppedSettled) {
-        chunks.length = 0;
-        recorder.ondataavailable = null;
-        recorder.onstop = null;
-        recorder.onerror = null;
+        releaseRecorderBuffers();
         return;
       }
       settle(() => {
         if (!chunks.length) {
-          chunks.length = 0;
+          releaseRecorderBuffers();
           reject(new Error('Der Videoexport hat keine Videodaten erzeugt. Bitte erneut versuchen.'));
         } else {
           const recordedBlob = new Blob(chunks, { type: mimeType || recorder.mimeType || '' });
-          chunks.length = 0;
+          releaseRecorderBuffers();
           resolve(recordedBlob);
         }
       });
-      recorder.ondataavailable = null;
-      recorder.onstop = null;
-      recorder.onerror = null;
+      releaseRecorderBuffers();
     };
     recorder.onerror = (event) => {
       const error = (event as Event & { error?: Error }).error;
       failStopped(error ?? new Error('MediaRecorder ist während des Videoexports fehlgeschlagen.'));
       if (recorder.state === 'recording') {
         stopRequested = true;
-        try { recorder.stop(); } catch { /* recorder already failed */ }
+        try { recorder.stop(); } catch { releaseRecorderBuffers(); }
       }
     };
   });
@@ -430,13 +431,13 @@ export async function renderTimelineVideo(
     stopRequested = true;
     stopTimeoutId = window.setTimeout(() => {
       failStopped(new Error('MediaRecorder hat nach dem Stop-Aufruf kein stop-Event geliefert.'));
-      chunks.length = 0;
-      recorder.ondataavailable = null;
-      recorder.onstop = null;
-      recorder.onerror = null;
+      releaseRecorderBuffers();
     }, 15_000);
     try { recorder.stop(); }
-    catch (error) { failStopped(error instanceof Error ? error : new Error('MediaRecorder konnte nicht gestoppt werden.')); }
+    catch (error) {
+      failStopped(error instanceof Error ? error : new Error('MediaRecorder konnte nicht gestoppt werden.'));
+      releaseRecorderBuffers();
+    }
   };
 
   // Watchdog beyond the 20-minute timeline limit; the timeline itself is validated above.
@@ -594,10 +595,7 @@ export async function renderTimelineVideo(
     if (recorder.state === 'recording') requestRecorderStop();
     else if (!stoppedSettled && !stopRequested) {
       failStopped(new Error('MediaRecorder wurde vorzeitig beendet, bevor der Export abgeschlossen war.'));
-      chunks.length = 0;
-      recorder.ondataavailable = null;
-      recorder.onstop = null;
-      recorder.onerror = null;
+      releaseRecorderBuffers();
     }
     loadedVideos.forEach((video) => {
       if (!video) return;
