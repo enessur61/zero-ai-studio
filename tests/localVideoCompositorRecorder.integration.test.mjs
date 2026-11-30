@@ -19,8 +19,20 @@ function mp4Full(type,payload) { return mp4Box(type,concatBytes(new Uint8Array(4
 function mp4Track(kind,id,offset) {
  const tkhd=mp4Full('tkhd',concatBytes(mp4U32(0),mp4U32(0),mp4U32(id),mp4U32(0),mp4U32(1000)));
  const hdlr=mp4Full('hdlr',concatBytes(new Uint8Array(4),new TextEncoder().encode(kind),new Uint8Array(4)));
- const sampleEntry=new Uint8Array(8);new DataView(sampleEntry.buffer).setUint16(6,1);
- const stsd=mp4Full('stsd',concatBytes(mp4U32(1),mp4Box(kind==='soun'?'mp4a':'avc1',sampleEntry)));
+ const descriptor=(tag,payload)=>concatBytes(new Uint8Array([tag,payload.length]),payload);
+ const sampleEntry=new Uint8Array(kind==='soun'?28:78),entryView=new DataView(sampleEntry.buffer);
+ entryView.setUint16(6,1);
+ let codecConfig;
+ if(kind==='vide'){
+  entryView.setUint16(24,640);entryView.setUint16(26,360);
+  codecConfig=mp4Box('avcC',new Uint8Array([1,0x42,0,0x1e,0xff,0xe1,0,4,0x67,0x42,0,0x1e,1,0,2,0x68,0xce]));
+ }else{
+  entryView.setUint16(16,2);entryView.setUint16(18,16);entryView.setUint32(24,48000*65536);
+  const asc=descriptor(5,new Uint8Array([0x11,0x90]));
+  const decoder=descriptor(4,concatBytes(new Uint8Array([0x40,0x15,0,0,0,0,0,0,0,0,0,0,0]),asc));
+  codecConfig=mp4Full('esds',descriptor(3,concatBytes(new Uint8Array([0,1,0]),decoder,descriptor(6,new Uint8Array([2])))));
+ }
+ const stsd=mp4Full('stsd',concatBytes(mp4U32(1),mp4Box(kind==='soun'?'mp4a':'avc1',concatBytes(sampleEntry,codecConfig))));
  const mdhd=mp4Full('mdhd',concatBytes(mp4U32(0),mp4U32(0),mp4U32(1000),mp4U32(1000)));
  const stsz=mp4Full('stsz',concatBytes(mp4U32(0),mp4U32(1),mp4U32(4)));
  const stts=mp4Full('stts',concatBytes(mp4U32(1),mp4U32(1),mp4U32(1000)));
@@ -72,7 +84,7 @@ class FakeMediaRecorder {
       if (recorderMode !== 'empty' && recorderMode !== 'error') {
         const bytes = recordedContainer === 'webm'
           ? new Uint8Array([0x1a, 0x45, 0xdf, 0xa3, 0x93, 0x42])
-          : recorderMode === 'bad-mp4-offset' ? (() => { const invalid = makeMp4Fixture(false); for (let i = 0; i < invalid.length - 4; i++) { if (String.fromCharCode(...invalid.slice(i, i + 4)) === 'stco') { new DataView(invalid.buffer, invalid.byteOffset, invalid.byteLength).setUint32(i + 12, 0xffffffff); break; } } return invalid; })() : makeMp4Fixture(recordedContainer !== 'mp4-no-audio');
+          : recorderMode === 'bad-mp4-offset' ? (() => { const invalid = makeMp4Fixture(false); for (let i = 0; i < invalid.length - 4; i++) { if (String.fromCharCode(...invalid.slice(i, i + 4)) === 'stco') { new DataView(invalid.buffer, invalid.byteOffset, invalid.byteLength).setUint32(i + 12, 0xffffffff); break; } } return invalid; })() : recorderMode === 'bad-mp4-codec' ? (() => { const invalid = makeMp4Fixture(false); for (let i = 0; i < invalid.length - 4; i++) { if (String.fromCharCode(...invalid.slice(i, i + 4)) === 'avcC') { invalid[i + 9] = 0x64; break; } } return invalid; })() : makeMp4Fixture(recordedContainer !== 'mp4-no-audio');
         this.ondataavailable?.({ data: recorderMode === 'oversized' ? { size: 221 * 1024 * 1024 } : new Blob([bytes], { type: this.mimeType }) });
       }
       this.onstop?.();
@@ -278,6 +290,10 @@ try {
   await assert.rejects(run.promise, /mdat-Nutzdatenbox/);
   assert.equal(createdObjectUrls, urlsBeforeInvalidByteMap, 'an MP4 with sample offsets outside mdat is rejected before a shareable object URL is created');
   assert.ok(tracks.every((track) => track.stopped));
+  const urlsBeforeInvalidCodec = createdObjectUrls;
+  run = await render('bad-mp4-codec', false);
+  await assert.rejects(run.promise, /SPS-NAL passt nicht/);
+  assert.equal(createdObjectUrls, urlsBeforeInvalidCodec, 'MP4 with inconsistent AVC decoder configuration is rejected before a shareable URL is created');
   supportsMp4 = false;
   run = await render('success');
   await assert.rejects(run.promise, /Safari hat keinen MP4-Container|keinen MP4-Export/);

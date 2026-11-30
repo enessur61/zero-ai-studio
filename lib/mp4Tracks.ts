@@ -16,11 +16,12 @@ interface Track {
   sampleCount: number;
   sampleBytes: number;
   sampleDescriptionCount: number;
+  firstSampleSync: boolean | null;
 }
-interface SampleDescription { count: number }
-interface FragmentDefaults { descriptionIndex: number; sampleSize: number }
+interface SampleDescription { count: number; codec: 'avc1' | 'avc3' | 'mp4a' }
+interface FragmentDefaults { descriptionIndex: number; sampleSize: number; sampleFlags: number }
 interface MdatRange { start: number; end: number }
-interface RunResult { count: number; bytes: number; start: number; end: number }
+interface RunResult { count: number; bytes: number; start: number; end: number; firstSampleFlags: number }
 interface ClaimedRange { start: number; end: number; label: string }
 
 const MAX_META = 64 * 1024 * 1024;
@@ -149,7 +150,140 @@ function sampleSizes(data: Uint8Array, stbl: Box): number[] {
   });
 }
 
-function sampleDescription(data: Uint8Array, stbl: Box, minf: Box): SampleDescription {
+
+function descriptor(data: Uint8Array, offset: number, end: number) {
+  if (offset >= end) throw Error('MP4-esds-Descriptor abgeschnitten.');
+  const tag = data[offset++];
+  let length = 0, complete = false;
+  for (let index = 0; index < 4; index++) {
+    if (offset >= end) throw Error('MP4-esds-Descriptorlänge abgeschnitten.');
+    const byte = data[offset++];
+    length = length * 128 + (byte & 0x7f);
+    if (!Number.isSafeInteger(length)) throw Error('MP4-esds-Descriptor ist zu groß.');
+    if (!(byte & 0x80)) { complete = true; break; }
+  }
+  if (!complete || offset + length > end) throw Error('MP4-esds-Descriptor besitzt eine ungültige Länge.');
+  return { tag, start: offset, end: offset + length, next: offset + length };
+}
+function audioSpecificConfig(data: Uint8Array, start: number, end: number) {
+  if (end - start < 2) throw Error('MP4-AAC AudioSpecificConfig ist abgeschnitten.');
+  let bit = 0;
+  const read = (count: number) => {
+    if (bit + count > (end - start) * 8) throw Error('MP4-AAC AudioSpecificConfig ist abgeschnitten.');
+    let value = 0;
+    for (let index = 0; index < count; index++, bit++) value = (value << 1) | ((data[start + (bit >> 3)] >> (7 - (bit & 7))) & 1);
+    return value;
+  };
+  let objectType = read(5);
+  if (objectType === 31) objectType = 32 + read(6);
+  if (objectType !== 2) throw Error('MP4-AAC AudioObjectType ' + objectType + ' wird nicht als Safari AAC-LC akzeptiert.');
+  const frequencyIndex = read(4);
+  const frequencies = [96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350];
+  const sampleRate = frequencyIndex === 15 ? read(24) : frequencies[frequencyIndex];
+  if (!sampleRate || frequencyIndex === 13 || frequencyIndex === 14) throw Error('MP4-AAC besitzt eine ungültige Samplingfrequenz.');
+  const channelConfiguration = read(4);
+  const channelCounts = [0, 1, 2, 3, 4, 5, 6, 8];
+  const channels = channelCounts[channelConfiguration];
+  if (!channels) throw Error('MP4-AAC Channel Configuration 0 oder reservierter Wert wird nicht unterstützt.');
+  read(1);
+  const dependsOnCoreCoder = read(1), extensionFlag = read(1);
+  if (dependsOnCoreCoder || extensionFlag) throw Error('MP4-AAC-LC verwendet nicht unterstützte GASpecificConfig-Erweiterungen.');
+  return { sampleRate, channels };
+}
+function parseEsds(data: Uint8Array, box: Box) {
+  const q = payload(box), end = box.offset + box.size;
+  if (q + 4 > end || data[q] !== 0 || fullFlags(data, box) !== 0) throw Error('MP4-esds-Version oder Flags werden nicht unterstützt.');
+  const root = descriptor(data, q + 4, end);
+  if (root.tag !== 0x03 || root.next !== end) throw Error('MP4-esds benötigt genau einen vollständigen ES_Descriptor.');
+  let cursor = root.start;
+  if (cursor + 3 > root.end) throw Error('MP4-ES_Descriptor ist abgeschnitten.');
+  cursor += 2;
+  const esFlags = data[cursor++];
+  if (esFlags & 0x80) cursor = skip(data, cursor, 2, root.end);
+  if (esFlags & 0x40) {
+    if (cursor >= root.end) throw Error('MP4-ES_Descriptor URL-Länge fehlt.');
+    cursor = skip(data, cursor, 1 + data[cursor], root.end);
+  }
+  if (esFlags & 0x20) cursor = skip(data, cursor, 2, root.end);
+  let decoderConfig: ReturnType<typeof descriptor> | null = null;
+  let scan = cursor;
+  while (scan < root.end) {
+    const item = descriptor(data, scan, root.end);
+    if (item.tag === 0x04) {
+      if (decoderConfig) throw Error('MP4-esds enthält mehrere DecoderConfigDescriptor.');
+      decoderConfig = item;
+    }
+    scan = item.next;
+  }
+  if (!decoderConfig) throw Error('MP4-esds besitzt keinen DecoderConfigDescriptor.');
+  const dc = decoderConfig.start;
+  if (dc + 13 > decoderConfig.end) throw Error('MP4-DecoderConfigDescriptor ist abgeschnitten.');
+  const objectType = data[dc], stream = data[dc + 1];
+  if (objectType !== 0x40 || (stream & 0xfc) !== 0x14 || (stream & 0x03) !== 0x01) {
+    throw Error('MP4-esds beschreibt keinen selbständigen MPEG-4-AAC-Audiostream.');
+  }
+  scan = dc + 13;
+  let asc: ReturnType<typeof descriptor> | null = null;
+  while (scan < decoderConfig.end) {
+    const item = descriptor(data, scan, decoderConfig.end);
+    if (item.tag === 0x05) {
+      if (asc) throw Error('MP4-esds enthält mehrere DecoderSpecificInfo-Elemente.');
+      asc = item;
+    }
+    scan = item.next;
+  }
+  if (!asc) throw Error('MP4-esds besitzt keine AAC AudioSpecificConfig.');
+  return audioSpecificConfig(data, asc.start, asc.end);
+}
+function parseAvcC(data: Uint8Array, box: Box, sampleEntryType: string) {
+  const q = payload(box), end = box.offset + box.size;
+  if (end - q < 7 || data[q] !== 1) throw Error('MP4-avcC besitzt keine gültige AVCDecoderConfigurationRecord-Version.');
+  if ((data[q + 4] & 0xfc) !== 0xfc || (data[q + 5] & 0xe0) !== 0xe0 || (data[q + 4] & 3) === 2) {
+    throw Error('MP4-avcC enthält ungültige Reserved- oder NAL-Length-Felder.');
+  }
+  const profile = data[q + 1], compatibility = data[q + 2], level = data[q + 3];
+  const spsCount = data[q + 5] & 0x1f;
+  let cursor = q + 6;
+  const sps: Uint8Array[] = [];
+  for (let index = 0; index < spsCount; index++) {
+    const length = u16(data, cursor, end); cursor += 2;
+    if (length < 4 || cursor + length > end) throw Error('MP4-avcC enthält eine abgeschnittene/zu kurze SPS.');
+    const nal = data.slice(cursor, cursor + length); cursor += length;
+    if ((nal[0] & 0x80) || (nal[0] & 0x1f) !== 7 || nal[1] !== profile || nal[2] !== compatibility || nal[3] !== level) {
+      throw Error('MP4-avcC SPS-NAL passt nicht zum deklarierten AVC-Profil/Level.');
+    }
+    sps.push(nal);
+  }
+  if (cursor >= end) throw Error('MP4-avcC enthält keine PPS-Anzahl.');
+  const ppsCount = data[cursor++];
+  const pps: Uint8Array[] = [];
+  for (let index = 0; index < ppsCount; index++) {
+    const length = u16(data, cursor, end); cursor += 2;
+    if (length < 2 || cursor + length > end) throw Error('MP4-avcC enthält eine abgeschnittene/zu kurze PPS.');
+    const nal = data[cursor];
+    if ((nal & 0x80) || (nal & 0x1f) !== 8) throw Error('MP4-avcC enthält eine ungültige PPS-NAL-Einheit.');
+    pps.push(data.slice(cursor, cursor + length)); cursor += length;
+  }
+  if (sampleEntryType === 'avc1' && (!sps.length || !pps.length)) throw Error('MP4-avc1 benötigt SPS- und PPS-Konfiguration.');
+  if (cursor < end) {
+    const highProfiles = new Set([44, 83, 86, 100, 110, 118, 122, 128, 134, 135, 138, 139, 144, 244]);
+    if (!highProfiles.has(profile) || end - cursor < 4 ||
+      (data[cursor] & 0xfc) !== 0xfc || (data[cursor + 1] & 0xf8) !== 0xf8 ||
+      (data[cursor + 2] & 0xf8) !== 0xf8) {
+      throw Error('MP4-avcC enthält nicht interpretierte oder ungültige Profil-Erweiterungsdaten.');
+    }
+    const extensionCount = data[cursor + 3]; cursor += 4;
+    for (let index = 0; index < extensionCount; index++) {
+      const length = u16(data, cursor, end); cursor += 2;
+      if (length < 2 || cursor + length > end || (data[cursor] & 0x1f) !== 13) throw Error('MP4-avcC enthält eine ungültige SPS-Extension.');
+      cursor += length;
+    }
+    if (cursor !== end) throw Error('MP4-avcC enthält zusätzliche unbekannte Daten.');
+  }
+  return { profile, level };
+}
+
+function sampleDescription(data: Uint8Array, stbl: Box, minf: Box, kind: 'vide' | 'soun'): SampleDescription {
   const matches = children(data, stbl).filter((box) => box.type === 'stsd');
   if (matches.length !== 1) throw Error('MP4-Track benötigt genau eine stsd-Sample-Beschreibung.');
   const box = matches[0];
@@ -161,6 +295,12 @@ function sampleDescription(data: Uint8Array, stbl: Box, minf: Box): SampleDescri
   if (count !== 1 || entries.length !== count) throw Error('MP4-stsd muss genau eine eindeutig unterstützte Sample-Beschreibung enthalten.');
   const entry = entries[0];
   if (entry.type === 'encv' || entry.type === 'enca') throw Error('MP4-verschlüsselte Sample-Beschreibungen werden nicht unterstützt.');
+  if (kind === 'vide' && entry.type !== 'avc1' && entry.type !== 'avc3') {
+    throw Error('ZERO unterstützt für MP4-Video derzeit nur AVC/H.264 Sample-Entries avc1 und avc3.');
+  }
+  if (kind === 'soun' && entry.type !== 'mp4a') {
+    throw Error('ZERO unterstützt für MP4-Audio derzeit nur AAC-LC Sample-Entries mp4a.');
+  }
   const entryPayload = payload(entry), entryEnd = entry.offset + entry.size;
   if (entryPayload + 8 > entryEnd) throw Error('MP4-Sample-Beschreibung enthält keinen vollständigen data_reference_index.');
   const dataReferenceIndex = u16(data, entryPayload + 6, entryEnd);
@@ -180,13 +320,37 @@ function sampleDescription(data: Uint8Array, stbl: Box, minf: Box): SampleDescri
       throw Error('MP4 verwendet eine externe oder nicht unterstützte Datenreferenz; nur self-contained mdat-Daten werden akzeptiert.');
     }
   }
-  return { count };
-}
 
-function classicSamples(data: Uint8Array, stbl: Box, minf: Box, mdats: MdatRange[], claimed: ClaimedRange[]) {
-  const descriptions = sampleDescription(data, stbl, minf);
+  if (kind === 'vide') {
+    const fixedEnd = entryPayload + 78;
+    if (fixedEnd > entryEnd) throw Error('MP4-AVC Sample-Entry ist vor den Codec-Konfigurationsboxen abgeschnitten.');
+    const width = u16(data, entryPayload + 24, entryEnd), height = u16(data, entryPayload + 26, entryEnd);
+    if (!width || !height || width > 16384 || height > 16384) throw Error('MP4-AVC Sample-Entry besitzt ungültige Bildabmessungen.');
+    const codecBoxes = boxes(data, fixedEnd, entryEnd).filter((child) => child.type === 'avcC');
+    if (codecBoxes.length !== 1) throw Error('MP4-avc1/avc3 benötigt genau eine avcC-Konfiguration.');
+    parseAvcC(data, codecBoxes[0], entry.type);
+  } else {
+    if (entryPayload + 28 > entryEnd) throw Error('MP4-mp4a Sample-Entry ist abgeschnitten.');
+    const version = u16(data, entryPayload + 8, entryEnd);
+    const childOffset = version === 0 ? entryPayload + 28 : version === 1 ? entryPayload + 44 : -1;
+    if (childOffset < 0 || childOffset > entryEnd) throw Error('MP4-mp4a Sample-Entry-Version wird nicht unterstützt.');
+    const channels = u16(data, entryPayload + 16, entryEnd);
+    const sampleRateFixed = u32(data, entryPayload + 24, entryEnd);
+    const sampleRate = sampleRateFixed >>> 16;
+    if (!channels || !sampleRate || (sampleRateFixed & 0xffff) !== 0) throw Error('MP4-mp4a besitzt ungültige Kanal- oder Samplingfrequenzfelder.');
+    const esdsBoxes = boxes(data, childOffset, entryEnd).filter((child) => child.type === 'esds');
+    if (esdsBoxes.length !== 1) throw Error('MP4-mp4a benötigt genau eine esds-Decoderkonfiguration.');
+    const config = parseEsds(data, esdsBoxes[0]);
+    if (config.sampleRate !== sampleRate || config.channels !== channels) {
+      throw Error('MP4-mp4a AudioSampleEntry stimmt nicht mit AAC AudioSpecificConfig überein.');
+    }
+  }
+  return { count, codec: entry.type as SampleDescription['codec'] };
+}
+function classicSamples(data: Uint8Array, stbl: Box, minf: Box, kind: 'vide' | 'soun', mdats: MdatRange[], claimed: ClaimedRange[]) {
+  const descriptions = sampleDescription(data, stbl, minf, kind);
   const sizes = sampleSizes(data, stbl);
-  if (!sizes.length) return { count: 0, bytes: 0 };
+  if (!sizes.length) return { count: 0, bytes: 0, firstSampleSync: null };
   if (sizes.some((size) => size <= 0)) throw Error('MP4 enthält Samples ohne Nutzdaten-Größe.');
 
   const list = children(data, stbl);
@@ -246,7 +410,24 @@ function classicSamples(data: Uint8Array, stbl: Box, minf: Box, mdats: MdatRange
     if (!Number.isSafeInteger(totalBytes)) throw Error('MP4 Sample-Größe überschreitet sichere Ganzzahlgrenzen.');
   }
   if (sampleIndex !== sizes.length) throw Error('MP4 Sample-Anzahl stimmt nicht mit stsc überein.');
-  return { count: sizes.length, bytes: totalBytes };
+  const syncTables = list.filter((box) => box.type === 'stss');
+  if (syncTables.length > 1) throw Error('MP4-Track enthält mehrere stss-Sync-Sample-Tabellen.');
+  let firstSampleSync = true;
+  if (syncTables.length) {
+    const sync = syncTables[0], sq = payload(sync), se = sync.offset + sync.size;
+    if (fullFlags(data, sync) !== 0) throw Error('MP4-stss enthält nicht unterstützte Flags.');
+    const syncCount = u32(data, sq + 4, se);
+    if (sq + 8 + syncCount * 4 !== se || syncCount > sizes.length) throw Error('MP4-stss besitzt eine ungültige Sample-Anzahl.');
+    let previous = 0;
+    for (let index = 0; index < syncCount; index++) {
+      const sampleNumber = u32(data, sq + 8 + index * 4, se);
+      if (!sampleNumber || sampleNumber > sizes.length || sampleNumber <= previous) throw Error('MP4-stss enthält ungültige oder unsortierte Sync-Sample-Indizes.');
+      if (index === 0) firstSampleSync = sampleNumber === 1;
+      previous = sampleNumber;
+    }
+    if (!syncCount) firstSampleSync = false;
+  }
+  return { count: sizes.length, bytes: totalBytes, firstSampleSync };
 }
 
 function trexDefaults(data: Uint8Array, moov: Box): Map<number, FragmentDefaults> {
@@ -261,7 +442,7 @@ function trexDefaults(data: Uint8Array, moov: Box): Map<number, FragmentDefaults
       const id = u32(data, q + 4, end);
       if (!id || u32(data, q + 8, end) !== 1) throw Error('MP4-trex enthält eine ungültige Track-ID oder Sample-Beschreibung.');
       if (defaults.has(id)) throw Error('MP4 enthält doppelte trex-Defaults für einen Track.');
-      defaults.set(id, { descriptionIndex: u32(data, q + 8, end), sampleSize: u32(data, q + 16, end) });
+      defaults.set(id, { descriptionIndex: u32(data, q + 8, end), sampleSize: u32(data, q + 16, end), sampleFlags: u32(data, q + 20, end) });
     }
   }
   return defaults;
@@ -280,11 +461,12 @@ function tfhdInfo(data: Uint8Array, box: Box) {
   let baseOffset: number | null = null;
   let descriptionIndex: number | null = null;
   let defaultSampleSize: number | null = null;
+  let defaultSampleFlags: number | null = null;
   if (flags & 0x000001) { baseOffset = u64(data, cursor, end); cursor += 8; }
   if (flags & 0x000002) { descriptionIndex = u32(data, cursor, end); cursor += 4; }
   if (flags & 0x000008) cursor = skip(data, cursor, 4, end);
   if (flags & 0x000010) { defaultSampleSize = u32(data, cursor, end); cursor += 4; }
-  if (flags & 0x000020) cursor = skip(data, cursor, 4, end);
+  if (flags & 0x000020) { defaultSampleFlags = u32(data, cursor, end); cursor += 4; }
   if (cursor !== end) throw Error('MP4-tfhd ist abgeschnitten oder enthält nicht interpretierte Zusatzdaten.');
   if (flags & 0x010000) throw Error('MP4-tfhd duration-is-empty wird für einen vollständigen Export nicht unterstützt.');
   return {
@@ -292,6 +474,7 @@ function tfhdInfo(data: Uint8Array, box: Box) {
     baseOffset,
     descriptionIndex,
     defaultSampleSize,
+    defaultSampleFlags,
     defaultBaseIsMoof: Boolean(flags & 0x020000),
   };
 }
@@ -300,6 +483,7 @@ function fragmentRun(
   data: Uint8Array,
   box: Box,
   defaultSampleSize: number,
+  defaultSampleFlags: number,
   baseOffset: number,
   previousRunEnd: number | null,
   mdats: MdatRange[],
@@ -317,7 +501,8 @@ function fragmentRun(
   let cursor = q + 8;
   let dataOffset: number | null = null;
   if (flags & 0x000001) { dataOffset = i32(data, cursor, end); cursor += 4; }
-  if (flags & 0x000004) cursor = skip(data, cursor, 4, end);
+  let firstSampleFlags = flags & 0x000004 ? u32(data, cursor, end) : defaultSampleFlags;
+  if (flags & 0x000004) cursor += 4;
   const start = dataOffset !== null
     ? baseOffset + dataOffset
     : previousRunEnd ?? baseOffset;
@@ -328,7 +513,10 @@ function fragmentRun(
     if (flags & 0x000100) cursor = skip(data, cursor, 4, end);
     const size = flags & 0x000200 ? u32(data, cursor, end) : defaultSampleSize;
     if (flags & 0x000200) cursor += 4;
-    if (flags & 0x000400) cursor = skip(data, cursor, 4, end);
+    if (flags & 0x000400) {
+      const sampleFlags = u32(data, cursor, end); cursor += 4;
+      if (index === 0) firstSampleFlags = sampleFlags;
+    }
     if (flags & 0x000800) cursor = skip(data, cursor, 4, end);
     if (!size) throw Error('MP4-Fragment-Sample ohne nachweisbare Größe.');
     byteCount += size;
@@ -340,7 +528,7 @@ function fragmentRun(
     start >= mdat.start && runEnd <= mdat.end
   ))) throw Error('MP4-Fragment-Samples verweisen nicht vollständig auf eine zugehörige mdat-Nutzdatenbox.');
   if (byteCount > 0) claimed.push({ start, end: runEnd, label: 'fragment run' });
-  return { count, bytes: byteCount, start, end: runEnd };
+  return { count, bytes: byteCount, start, end: runEnd, firstSampleFlags };
 }
 
 export async function inspectMp4Tracks(blob: Blob): Promise<Mp4TrackPresence> {
@@ -348,6 +536,8 @@ export async function inspectMp4Tracks(blob: Blob): Promise<Mp4TrackPresence> {
   let hasFtyp = false;
   let moovBytes: Uint8Array | null = null;
   let moovHeaderSize = 8;
+  let moovOffset = -1;
+  let ftypOffset = -1;
   const moofs: Box[] = [];
   const mdats: MdatRange[] = [];
   const claimed: ClaimedRange[] = [];
@@ -356,11 +546,12 @@ export async function inspectMp4Tracks(blob: Blob): Promise<Mp4TrackPresence> {
     const remaining = blob.size - offset;
     const header = new Uint8Array(await blob.slice(offset, Math.min(blob.size, offset + 16)).arrayBuffer());
     const box = boxHeader(header, 0, remaining);
-    if (box.type === 'ftyp') hasFtyp = true;
+    if (box.type === 'ftyp') { if (hasFtyp) throw Error('MP4 enthält mehrere ftyp-Container.'); hasFtyp = true; ftypOffset = offset; }
     if (box.type === 'moov') {
       if (moovBytes) throw Error('MP4 enthält mehrere moov-Container.');
       if (box.size > MAX_META) throw Error('MP4-Metadaten zu groß.');
       moovHeaderSize = box.headerSize;
+      moovOffset = offset;
       moovBytes = new Uint8Array(await blob.slice(offset, offset + box.size).arrayBuffer());
     }
     if (box.type === 'moof') {
@@ -392,19 +583,25 @@ export async function inspectMp4Tracks(blob: Blob): Promise<Mp4TrackPresence> {
     if (!stbl) throw Error('MP4-Track besitzt keine Sample-Tabelle.');
     const id = trackId(moovBytes, tkhd);
     if (tracks.some((existing) => existing.id === id)) throw Error('MP4 enthält doppelte Track-IDs.');
-    const samples = classicSamples(moovBytes, stbl, minf!, mdats, claimed);
+    const description = sampleDescription(moovBytes, stbl, minf!, kind);
+    const samples = classicSamples(moovBytes, stbl, minf!, kind, mdats, claimed);
     tracks.push({
       id,
       kind,
       sampleCount: samples.count,
       sampleBytes: samples.bytes,
-      sampleDescriptionCount: sampleDescription(moovBytes, stbl, minf!).count,
+      sampleDescriptionCount: description.count,
+      firstSampleSync: samples.count ? samples.firstSampleSync : null,
     });
   }
 
   const defaults = trexDefaults(moovBytes, moov);
   for (const id of defaults.keys()) if (!tracks.some((track) => track.id === id)) throw Error('MP4-trex verweist auf einen unbekannten Track.');
   if (moofs.length) {
+    if (ftypOffset < 0 || ftypOffset >= moovOffset || moovOffset >= moofs[0].offset) throw Error('Fragmentiertes MP4 benötigt ftyp und moov-Initialisierung vor dem ersten moof.');
+    const mvexBoxes = children(moovBytes, moov).filter((box) => box.type === 'mvex');
+    if (mvexBoxes.length !== 1) throw Error('Fragmentiertes MP4 benötigt genau einen mvex-Initialisierungscontainer.');
+    for (const track of tracks) if (!defaults.has(track.id)) throw Error('Fragmentiertes MP4 benötigt einen trex-Default für jeden Audio-/Video-Track.');
     for (let moofIndex = 0; moofIndex < moofs.length; moofIndex++) {
     const moof = moofs[moofIndex];
     const nextMoofOffset = moofs[moofIndex + 1]?.offset ?? blob.size;
@@ -416,6 +613,7 @@ export async function inspectMp4Tracks(blob: Blob): Promise<Mp4TrackPresence> {
     }
     const localMoof = boxHeader(fragmentBytes, 0, fragmentBytes.length);
     let previousTrafDataEnd: number | null = null;
+    const seenTrackIds = new Set<number>();
     const trafs = children(fragmentBytes, localMoof).filter((box) => box.type === 'traf');
     if (!trafs.length) throw Error('MP4-moof enthält keine Track-Fragmente.');
     for (let trafIndex = 0; trafIndex < trafs.length; trafIndex++) {
@@ -424,6 +622,8 @@ export async function inspectMp4Tracks(blob: Blob): Promise<Mp4TrackPresence> {
       const tfhds = parts.filter((box) => box.type === 'tfhd');
       if (tfhds.length !== 1) throw Error('MP4-traf benötigt genau einen tfhd-Header.');
       const info = tfhdInfo(fragmentBytes, tfhds[0]);
+      if (seenTrackIds.has(info.id)) throw Error('MP4-moof enthält mehrere traf-Container für dieselbe Track-ID.');
+      seenTrackIds.add(info.id);
       const track = tracks.find((candidate) => candidate.id === info.id);
       if (!track) throw Error('MP4-Fragment verweist auf einen unbekannten Track.');
       const trex = defaults.get(info.id);
@@ -437,12 +637,14 @@ export async function inspectMp4Tracks(blob: Blob): Promise<Mp4TrackPresence> {
         throw Error('MP4-Fragment besitzt keinen eindeutig ableitbaren impliziten Basis-Offset.');
       }
       const defaultSize = info.defaultSampleSize ?? trex?.sampleSize ?? 0;
+      const defaultFlags = info.defaultSampleFlags ?? trex?.sampleFlags ?? 0;
       let previousRunEnd: number | null = null;
       let trafDataEnd: number | null = null;
       for (const trun of parts.filter((box) => box.type === 'trun')) {
-        const run = fragmentRun(fragmentBytes, trun, defaultSize, baseOffset, previousRunEnd, fragmentMdats, claimed);
+        const run = fragmentRun(fragmentBytes, trun, defaultSize, defaultFlags, baseOffset, previousRunEnd, fragmentMdats, claimed);
         previousRunEnd = run.end;
         trafDataEnd = run.end;
+        if (track.sampleCount === 0) track.firstSampleSync = (run.firstSampleFlags & 0x00010000) === 0;
         track.sampleCount += run.count;
         track.sampleBytes += run.bytes;
         if (!Number.isSafeInteger(track.sampleCount) || !Number.isSafeInteger(track.sampleBytes)) {
@@ -461,6 +663,11 @@ export async function inspectMp4Tracks(blob: Blob): Promise<Mp4TrackPresence> {
     }
   }
 
+  for (const track of tracks) {
+    if (track.kind === 'vide' && track.sampleCount > 0 && track.firstSampleSync !== true) {
+      throw Error('MP4-Videospur beginnt nicht mit einem nachweisbaren Sync-/Keyframe-Sample.');
+    }
+  }
   const audio = tracks.filter((track) => track.kind === 'soun');
   const video = tracks.filter((track) => track.kind === 'vide');
   const audioSampleCount = audio.reduce((sum, track) => sum + track.sampleCount, 0);

@@ -49,6 +49,23 @@ The tests split a byte stream at arbitrary positions—including inside box head
 - Fragment data references are restricted to `mdat` boxes after the current `moof` and before the next `moof`, matching the W3C ISO-BMFF media-segment layout used by browser Media Source pipelines. Exotic files that intentionally reference data outside this segment layout fail closed.
 - The validator verifies byte ranges and sample sizes, not the contents of H.264/AAC elementary streams. A byte-complete MP4 can still contain undecodable or silent codec payloads; actual iPhone playback and audible A/V acceptance remain necessary.
 
+
+## Codec configuration and decoder plausibility
+
+The byte/sample validator now also validates the decoder configuration attached to each supported sample description. This is a structural codec-header check, not a software decoder:
+
+- Video accepts avc1 and avc3 H.264 sample entries only. Exactly one avcC box is required. The parser checks AVCDecoderConfigurationRecord version/reserved bits/NAL length-size, SPS/PPS lengths and NAL unit types, and verifies that SPS profile/compatibility/level bytes match the avcC declaration. avc1 requires at least one SPS and PPS. avc3 may omit out-of-band SPS/PPS because that sample-entry type permits in-band parameter sets; ZERO does not currently decode the media payload to prove those in-band parameter sets are present.
+- Audio accepts mp4a AAC-LC only. Exactly one esds is required. Descriptor lengths and nesting are bounds-checked; the MPEG-4 Audio object type, audio stream type, DecoderSpecificInfo and AudioSpecificConfig are parsed. AAC-LC object type, channel configuration and sampling frequency must agree with the mp4a AudioSampleEntry fields. Truncated, duplicated or contradictory codec configuration fails closed.
+- The first video sample must be a sync/keyframe. Classic stss is checked when present (absence retains the ISO meaning that all samples are sync samples). Fragmented sample flags are resolved in trun per-sample / first-sample, tfhd, then trex default precedence. A first video sample marked non-sync is rejected.
+- A fragmented file must have ftyp and moov before the first moof, exactly one mvex, and a trex default for every supported audio/video track. Each moof may contain at most one traf for a given track ID; every tfhd ID must map to a track in the initialization segment. Fragment decode-time continuity remains validated separately by mp4Timeline.ts through tfdt/trun.
+- These checks prove that the declared sample entry and decoder configuration are internally plausible and consistent. They do not parse every H.264 slice, prove SPS/PPS references are valid throughout the stream, decode AAC access units, or guarantee a browser/Photos player will accept the result. A file can still contain corrupted elementary-stream bytes despite valid mdat ranges and headers.
+
+### Safari codec scope
+
+WebKit documents Safari MediaRecorder MP4 output using H.264 video and AAC audio. ZERO requests an explicit H.264/AAC-LC MIME type on its MP4 path, and accepts H.264 avc1/avc3 configuration variants rather than pinning a single H.264 profile/level. Safari 18.4 also documents WebM/Opus, an MP4 example combining H.264 with Opus, fragmented MP4, HEVC/AV1 video, and ALAC/PCM audio. Those are valid Safari capabilities, but are not the current ZERO export contract: Opus-in-MP4, HEVC/AV1, WebM, ALAC and PCM sample entries are rejected rather than being mislabeled as H.264/AAC MP4. AAC HE-AAC and other AudioObjectTypes are also outside the current AAC-LC contract. If ZERO later requests those MIME types, their sample-entry/config parsers and playback acceptance must be added explicitly.
+
+The H.264 configuration parser checks the declared SPS/PPS framing and consistency but does not parse the full SPS/PPS syntax or slice payloads. For avc3, in-band parameter-set presence is not proven. The AAC parser checks AAC-LC AudioSpecificConfig and metadata agreement but does not decode AAC frames or inspect priming/padding acoustically. Therefore a successful structural validation is not equivalent to a decode test.
+
 ## AAC priming and padding: explicit limits
 
 AAC encoder delay and tail padding are only reported as known when an `elst` media range explicitly removes them. Without that signal, the parser reports `primingMetadata: not-signalled`, leaves the exact trim values unknown, and still validates the actual encoded audio PTS boundaries against video. It does not claim that the AAC payload is sample-accurately audible from its first encoded frame.
@@ -66,6 +83,7 @@ If `iTunSMPB` appears in the movie metadata, export fails closed because that ov
 
 - [W3C: MediaStream Recording](https://www.w3.org/TR/mediastream-recording/) — individual timeslice Blobs need not be playable; the ordered concatenation of a completed recording must be playable.
 - [W3C: ISO BMFF Byte Stream Format](https://www.w3.org/TR/mse-byte-stream-format-isobmff/) — a media segment is one `moof` followed by one or more `mdat` boxes; all referenced samples must be present in those boxes.
-- [WebKit: MediaRecorder API](https://webkit.org/blog/11353/) — Safari's H.264/AAC MP4 MediaRecorder support and MediaStream input model.
+- [WebKit: MediaRecorder API](https://webkit.org/blog/11353/) — Safari's H.264/AAC MP4 MediaRecorder path.
+- [WebKit: Safari 18.4 media format support](https://webkit.org/blog/16574/webkit-features-in-safari-18-4/) — additional HEVC/AV1 video and ALAC/PCM recording capabilities.
 - [AddPipe, 15 May 2026: Duration in MP4 Files Produced by Chrome/Safari](https://blog.addpipe.com/duration-in-mp4-files-produced-by-chrome-safari/) — actual Safari fragmented MP4 dump and zero `mvhd`/`tkhd`/`mdhd` duration example.
 - [ISO/IEC MPEG contribution: Clarifications on ISOBMFF negative composition offsets](https://biblio.telecom-paristech.fr/cgi-bin/download.cgi?id=14941) — signed version-1 `ctts` composition offsets and B-frame ordering.

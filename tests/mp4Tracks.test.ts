@@ -6,7 +6,25 @@ const box=(type:string,payload:Uint8Array)=>{const a=new Uint8Array(8+payload.le
 const full=(type:string,payload:Uint8Array,flags=0)=>box(type,concat(new Uint8Array([0,(flags>>16)&255,(flags>>8)&255,flags&255]),payload));
 const tkhd=(id:number)=>box('tkhd',concat(new Uint8Array(12),u32(id)));
 const hdlr=(kind:'vide'|'soun')=>full('hdlr',concat(new Uint8Array(4),new TextEncoder().encode(kind),new Uint8Array(4)));
-const stsd=(kind:'vide'|'soun')=>{const entry=new Uint8Array(8);new DataView(entry.buffer).setUint16(6,1);return full('stsd',concat(u32(1),box(kind==='soun'?'mp4a':'avc1',entry)));};
+
+const descriptor=(tag:number,payload:Uint8Array)=>concat(new Uint8Array([tag,payload.length]),payload);
+const avcConfig=()=>box('avcC',new Uint8Array([1,0x42,0,0x1e,0xff,0xe1,0,4,0x67,0x42,0,0x1e,1,0,2,0x68,0xce]));
+const aacEsds=()=>{
+ const asc=descriptor(5,new Uint8Array([0x11,0x90]));
+ const decoder=descriptor(4,concat(new Uint8Array([0x40,0x15,0,0,0,0,0,0,0,0,0,0,0]),asc));
+ const sl=descriptor(6,new Uint8Array([2]));
+ return full('esds',descriptor(3,concat(new Uint8Array([0,1,0]),decoder,sl)));
+};
+const sampleEntryPayload=(kind:'vide'|'soun',dataReferenceIndex=1)=>{
+ const entry=new Uint8Array(kind==='vide'?78:28);
+ const view=new DataView(entry.buffer);
+ view.setUint16(6,dataReferenceIndex);
+ if(kind==='vide'){view.setUint16(24,640);view.setUint16(26,360);return concat(entry,avcConfig());}
+ view.setUint16(16,2);view.setUint16(18,16);view.setUint32(24,48000*65536);
+ return concat(entry,aacEsds());
+};
+const stsd=(kind:'vide'|'soun')=>full('stsd',concat(u32(1),box(kind==='soun'?'mp4a':'avc1',sampleEntryPayload(kind))));
+
 const stsz=(sizes:number[])=>full('stsz',concat(u32(0),u32(sizes.length),...sizes.map(u32)));
 const stz2=(sizes:number[])=>{const packed=new Uint8Array(Math.ceil(sizes.length/2));sizes.forEach((s,i)=>packed[Math.floor(i/2)]|=(i%2===0?s<<4:s));return full('stz2',concat(new Uint8Array([0,0,0,4]),u32(sizes.length),packed));};
 const stco=(offset:number)=>full('stco',concat(u32(1),u32(offset)));
@@ -50,8 +68,8 @@ await assert.rejects(inspectMp4Tracks(new Blob([box('ftyp',new Uint8Array(8))]))
 await assert.rejects(inspectMp4Tracks(new Blob([new Uint8Array([0,0,0,4,109,111,111,118])])),/ungültige Größe/);
 console.log('mp4Tracks: stsd/stsz/stz2, stco/stsc-to-mdat ranges, fragmented moof/traf/trun and empty audio samples passed');
 
-function trex(id:number,descriptionIndex=1,defaultSize=4){
- return full('trex',concat(u32(id),u32(descriptionIndex),u32(1000),u32(defaultSize),u32(0)));
+function trex(id:number,descriptionIndex=1,defaultSize=4,defaultFlags=0){
+ return full('trex',concat(u32(id),u32(descriptionIndex),u32(1000),u32(defaultSize),u32(defaultFlags)));
 }
 function tfhd(id:number,flags:number,fields:Uint8Array[]=[]){return full('tfhd',concat(u32(id),...fields),flags);}
 function trun(count:number,flags:number,dataOffset?:number,sizes:number[]=[]){
@@ -233,7 +251,7 @@ console.log('mp4Tracks classic mapping: out-of-range and overlapping stco chunk 
 
 function classicMultipleDescriptionFixture(){
  const ftyp=box('ftyp',new Uint8Array(16));
- const entryOne=new Uint8Array(8),entryTwo=new Uint8Array(8);new DataView(entryOne.buffer).setUint16(6,1);new DataView(entryTwo.buffer).setUint16(6,1);const stsdTwo=full('stsd',concat(u32(2),box('avc1',entryOne),box('avc3',entryTwo)));
+ const entryOne=sampleEntryPayload('vide'),entryTwo=sampleEntryPayload('vide');const stsdTwo=full('stsd',concat(u32(2),box('avc1',entryOne),box('avc3',entryTwo)));
  const table=concat(stsdTwo,stsz([4]),stco(0),stsc(2));
  const placeholder=box('moov',box('trak',concat(tkhd(1),box('mdia',concat(hdlr('vide'),box('minf',box('stbl',table)))))));
  const dataStart=ftyp.length+placeholder.length+8;
@@ -256,7 +274,7 @@ console.log('mp4Tracks strict descriptors: multi-entry stsd and trailing tfhd by
 
 function classicDataReferenceFixture(external=false){
  const ftyp=box('ftyp',new Uint8Array(16));
- const entry=new Uint8Array(8);new DataView(entry.buffer).setUint16(6,1);
+ const entry=sampleEntryPayload('vide');
  const stsdTable=full('stsd',concat(u32(1),box('avc1',entry)));
  const reference=external
   ? full('url ',new TextEncoder().encode('https://external.example/media'),0)
@@ -285,3 +303,80 @@ function encryptedFragmentFixture(){
 }
 await assert.rejects(inspectMp4Tracks(encryptedFragmentFixture()),/verschlüsselte\/auxiliary/);
 console.log('mp4Tracks encrypted auxiliary metadata fails closed');
+
+
+function findFourcc(bytes:Uint8Array,name:string){
+ const needle=[...name].map(c=>c.charCodeAt(0));
+ for(let i=0;i<=bytes.length-needle.length;i++) if(needle.every((v,j)=>bytes[i+j]===v)) return i;
+ return -1;
+}
+function replaceFourcc(bytes:Uint8Array,from:string,to:string){
+ const copy=bytes.slice(),at=findFourcc(copy,from);assert.notEqual(at,-1,from+' exists in fixture');
+ copy.set([...to].map(c=>c.charCodeAt(0)),at);return new Blob([copy]);
+}
+const validClassicBytes=new Uint8Array(await classicFixture().arrayBuffer());
+const avc3Variant=await inspectMp4Tracks(replaceFourcc(validClassicBytes,'avc1','avc3'));
+assert.equal(avc3Variant.hasVideoSamples,true,'valid avc3 in-band-capable sample entry variant is accepted');
+await assert.rejects(inspectMp4Tracks(replaceFourcc(validClassicBytes,'avcC','free')),/avc1\/avc3 benötigt genau eine avcC/);
+await assert.rejects(inspectMp4Tracks(replaceFourcc(validClassicBytes,'esds','free')),/mp4a benötigt genau eine esds/);
+const mismatchedAvc=validClassicBytes.slice();
+const avcAt=findFourcc(mismatchedAvc,'avcC');
+mismatchedAvc[avcAt+9]=0x64; // avcC profile no longer matches SPS profile_idc
+await assert.rejects(inspectMp4Tracks(new Blob([mismatchedAvc])),/SPS-NAL passt nicht/);
+const mismatchedAac=validClassicBytes.slice();
+let ascAt=-1;for(let i=0;i<=mismatchedAac.length-4;i++)if(mismatchedAac[i]===5&&mismatchedAac[i+1]===2&&mismatchedAac[i+2]===0x11&&mismatchedAac[i+3]===0x90){ascAt=i;break;}
+assert.notEqual(ascAt,-1,'AAC AudioSpecificConfig fixture exists');
+mismatchedAac[ascAt+2]=0x12;mismatchedAac[ascAt+3]=0x10; // change AAC sampling frequency to 44.1 kHz, sample entry remains 48 kHz
+await assert.rejects(inspectMp4Tracks(new Blob([mismatchedAac])),/stimmt nicht mit AAC AudioSpecificConfig überein/);
+
+function classicNoSyncFixture(){
+ const ftyp=box('ftyp',new Uint8Array(16));
+ const track=(offset:number)=>box('trak',concat(tkhd(1),box('mdia',concat(hdlr('vide'),box('minf',box('stbl',concat(stsd('vide'),stsz([4]),stco(offset),stsc(1),full('stss',u32(0)))))))));
+ const placeholder=box('moov',track(0)),start=ftyp.length+placeholder.length+8;
+ return new Blob([ftyp,box('moov',track(start)),box('mdat',new Uint8Array(4))]);
+}
+await assert.rejects(inspectMp4Tracks(classicNoSyncFixture()),/beginnt nicht mit einem nachweisbaren Sync/);
+
+function fragmentedNonSyncFixture(){
+ const ftyp=box('ftyp',new Uint8Array(16));
+ const moov=box('moov',concat(fragmentTrack('vide',1),box('mvex',trex(1))));
+ const make=(offset:number)=>box('moof',box('traf',concat(tfhd(1,0x020000),full('trun',concat(u32(1),u32(offset),u32(0x00010000)),0x000005))));
+ const placeholder=make(0),moof=make(placeholder.length+8);
+ return new Blob([ftyp,moov,moof,box('mdat',new Uint8Array(4))]);
+}
+await assert.rejects(inspectMp4Tracks(fragmentedNonSyncFixture()),/beginnt nicht mit einem nachweisbaren Sync/);
+const noMvex=await fragmentedFixture().arrayBuffer();
+await assert.rejects(inspectMp4Tracks(replaceFourcc(new Uint8Array(noMvex),'mvex','free')),/mvex-Initialisierungscontainer/);
+const noTrex=await fragmentedFixture().arrayBuffer();
+await assert.rejects(inspectMp4Tracks(replaceFourcc(new Uint8Array(noTrex),'trex','free')),/trex-Default für jeden/);
+console.log('mp4Tracks codec validation: avcC/SPS/PPS, AAC esds/ASC, codec consistency, sync-start and fragmented initialization rejection covered');
+
+function fragmentedDefaultNonSyncFixture(source:'tfhd'|'trex'){
+ const ftyp=box('ftyp',new Uint8Array(16));
+ const defaults=source==='trex'?trex(1,1,4,0x00010000):trex(1);
+ const moov=box('moov',concat(fragmentTrack('vide',1),box('mvex',defaults)));
+ const tfhdFlags=source==='tfhd'?0x020020:0x020000;
+ const fields=source==='tfhd'?[u32(0x00010000)]:[];
+ const make=(offset:number)=>box('moof',box('traf',concat(tfhd(1,tfhdFlags,fields),trun(1,1,offset))));
+ const placeholder=make(0),moof=make(placeholder.length+8);
+ return new Blob([ftyp,moov,moof,box('mdat',new Uint8Array(4))]);
+}
+await assert.rejects(inspectMp4Tracks(fragmentedDefaultNonSyncFixture('tfhd')),/beginnt nicht mit einem nachweisbaren Sync/);
+await assert.rejects(inspectMp4Tracks(fragmentedDefaultNonSyncFixture('trex')),/beginnt nicht mit einem nachweisbaren Sync/);
+
+const initOrderBytes=new Uint8Array(await fragmentedFixture().arrayBuffer());
+const view=new DataView(initOrderBytes.buffer,initOrderBytes.byteOffset,initOrderBytes.byteLength);
+const ftypLength=view.getUint32(0),moovLength=view.getUint32(ftypLength);
+const moofOffset=ftypLength+moovLength,moofLength=view.getUint32(moofOffset);
+const moovAfterFragment=concat(
+ initOrderBytes.slice(0,ftypLength),
+ initOrderBytes.slice(moofOffset,moofOffset+moofLength),
+ initOrderBytes.slice(moofOffset+moofLength),
+ initOrderBytes.slice(ftypLength,moofOffset)
+);
+await assert.rejects(inspectMp4Tracks(new Blob([moovAfterFragment])),/moov-Initialisierung vor dem ersten moof/);
+const unknownFragmentTrack=new Uint8Array(await fragmentedFixture().arrayBuffer());
+const unknownTfhdAt=findFourcc(unknownFragmentTrack,'tfhd');
+assert.notEqual(unknownTfhdAt,-1);
+new DataView(unknownFragmentTrack.buffer).setUint32(unknownTfhdAt+8,99);
+await assert.rejects(inspectMp4Tracks(new Blob([unknownFragmentTrack])),/unbekannten Track/);
