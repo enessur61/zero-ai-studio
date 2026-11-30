@@ -2,6 +2,7 @@ import type { FilmScene } from '../types/zero.ts';
 import { MAX_VIDEO_DURATION_SEC, normalizeSceneDurationsForRender } from '../server/filmLimits.ts';
 import { drawProceduralScene } from './proceduralMotion.ts';
 import { inspectMp4Tracks } from './mp4Tracks.ts';
+import { assertMp4TimelineMatches, inspectMp4Timeline } from './mp4Timeline.ts';
 import { createVideoChunkSink } from './videoChunkSink.ts';
 import { createVideoFramePlan } from './videoFramePlan.ts';
 
@@ -878,6 +879,9 @@ export async function renderTimelineVideo(
         throw new Error('Die Audiospur wurde angefordert, aber Safari hat keine Audio-Samples in das fertige MP4 gemuxt. Bitte Export erneut versuchen oder Audiospur prüfen.');
       }
       actualAudioTrack = tracks.hasAudioTrack;
+      const timeline = await inspectMp4Timeline(blob);
+      throwIfAborted();
+      assertMp4TimelineMatches(timeline, renderDuration, hasAudioTrack);
       audioTrackVerified = true;
     }
     throwIfAborted();
