@@ -816,6 +816,11 @@ export async function renderTimelineVideo(
   try { blob = await stopped; }
   catch (stopError) {
     await chunkSink.abort();
+    if (stopTimeoutId !== undefined) {
+      window.clearTimeout(stopTimeoutId);
+      stopTimeoutId = undefined;
+    }
+    releaseRecorderBuffers();
     throw renderError ?? stopError;
   }
   finally {
