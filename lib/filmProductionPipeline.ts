@@ -12,16 +12,16 @@ export interface FilmProductionProgress {
 }
 
 export interface FilmProductionPipelineServices {
-  createDraft(): Promise<{
+  createDraft(signal?: AbortSignal): Promise<{
     project: StudioProject;
     imageGenerationWarnings?: string[];
   }>;
-  generateVoiceover(scene: FilmScene): Promise<{ audioDataUrl: string; modelUsed?: string }>;
+  generateVoiceover(scene: FilmScene, signal?: AbortSignal): Promise<{ audioDataUrl: string; modelUsed?: string }>;
   /** Returns a temporary browser object URL for a completed 5-second Wan MP4, or null when unavailable. */
-  generateVideoClip?(scene: FilmScene, projectId: string, onProgress: (label: string) => void): Promise<string | null>;
+  generateVideoClip?(scene: FilmScene, projectId: string, onProgress: (label: string) => void, signal?: AbortSignal): Promise<string | null>;
   /** Must confirm durable server persistence before a generated clip is used in the render. */
-  saveVideoClip?(projectId: string, sceneId: string, blob: Blob): Promise<{ serverPersisted: boolean }>;
-  saveProject(projectId: string, scenes: FilmScene[]): Promise<StudioProject>;
+  saveVideoClip?(projectId: string, sceneId: string, blob: Blob, signal?: AbortSignal): Promise<{ serverPersisted: boolean }>;
+  saveProject(projectId: string, scenes: FilmScene[], signal?: AbortSignal): Promise<StudioProject>;
   renderVideo(
     project: StudioProject,
     onProgress: (percent: number, label: string) => void,
@@ -57,7 +57,7 @@ export async function runAutonomousFilmProduction(
 ): Promise<FilmProductionPipelineResult> {
   throwIfAborted(signal);
   onProgress?.({ percent: 3, label: 'ZERO erstellt Drehbuch und Szenenplan...', stage: 'script' });
-  const draft = await services.createDraft();
+  const draft = await services.createDraft(signal);
   throwIfAborted(signal);
   const project = draft.project;
   if (!project || !Array.isArray(project.scenes) || project.scenes.length === 0) {
@@ -102,7 +102,7 @@ export async function runAutonomousFilmProduction(
       stage: 'voiceover',
     });
     try {
-      const voice = await services.generateVoiceover(scene);
+      const voice = await services.generateVoiceover(scene, signal);
       throwIfAborted(signal);
       if (!voice.audioDataUrl.startsWith('data:audio/')) {
         throw new Error('Der Sprachdienst lieferte keine gültige Audio-Data-URL.');
@@ -138,16 +138,16 @@ export async function runAutonomousFilmProduction(
       try {
         const videoUrl = await services.generateVideoClip(scene, project.id, (label) => {
           onProgress?.({ percent: 60 + Math.round(((index + 0.5) / candidates.length) * 8), label, stage: 'video' });
-        });
+        }, signal);
         if (videoUrl?.startsWith('blob:')) temporaryClipUrls.push(videoUrl);
         throwIfAborted(signal);
         if (videoUrl) {
           if (!videoUrl.startsWith('blob:')) throw new Error('Der Worker-Clip muss als temporäre lokale Blob-URL bereitgestellt werden.');
           if (!services.saveVideoClip) throw new Error('ProjectMediaService ist nicht verfügbar; der KI-Clip wird nicht ohne dauerhafte Speicherung verwendet.');
-          const clipResponse = await fetch(videoUrl);
+          const clipResponse = await fetch(videoUrl, { signal });
           if (!clipResponse.ok) throw new Error('Der temporäre Wan-Clip konnte vor der Speicherung nicht gelesen werden.');
           const clipBlob = await clipResponse.blob();
-          const savedClip = await services.saveVideoClip(project.id, scene.id, clipBlob);
+          const savedClip = await services.saveVideoClip(project.id, scene.id, clipBlob, signal);
           throwIfAborted(signal);
           if (savedClip.serverPersisted !== true) {
             throw new Error('Dauerhafte Serverspeicherung des Wan-Clips wurde nicht bestätigt; ZERO verwendet den Storyboard-Schnitt.');
@@ -169,12 +169,14 @@ export async function runAutonomousFilmProduction(
     }
   }
 
+  let renderedVideo: VideoRenderResult | null = null;
+  let preserveRenderedVideo = false;
   try {
     throwIfAborted(signal);
     onProgress?.({ percent: 69, label: 'Sichere Szenen und verfügbare Sprachaufnahmen...', stage: 'saving' });
     // Never persist browser blob: URLs: they are ephemeral and invalid after reload.
     const persistedScenes = renderScenes.map(({ videoUrl: _temporaryVideoUrl, ...scene }) => scene);
-    const savedProject = await services.saveProject(project.id, persistedScenes);
+    const savedProject = await services.saveProject(project.id, persistedScenes, signal);
     throwIfAborted(signal);
     if (!Array.isArray(savedProject.scenes) || savedProject.scenes.length !== persistedScenes.length) {
       throw new Error('Die Serverspeicherung hat nicht alle Filmszenen bestätigt. ZERO stoppt vor dem Export, damit kein unvollständiger Film entsteht.');
@@ -224,15 +226,22 @@ export async function runAutonomousFilmProduction(
       };
       video = await services.renderVideo(storyboardProject, reportRenderProgress, signal);
     }
+    renderedVideo = video;
     throwIfAborted(signal);
     if (!Number.isFinite(video.durationSec) || video.durationSec > FILM_PRODUCTION_MAX_DURATION_SEC) {
       throw new Error('Der Videoexport hat das harte 20-Minuten-Limit verletzt und wird nicht als Ergebnis freigegeben.');
     }
 
     onProgress?.({ percent: 100, label: 'Episode erfolgreich exportiert.', stage: 'complete' });
+    preserveRenderedVideo = true;
     return { project: savedProject, video, warnings, imagesReady, voiceoversReady };
   } finally {
     // Clip blobs are only needed during rendering. The final export has its own URL.
     for (const url of temporaryClipUrls) URL.revokeObjectURL(url);
+    // If cancellation or validation fails after the compositor has returned,
+    // its newly-created final Blob URL must not leak outside the failed run.
+    if (!preserveRenderedVideo && renderedVideo?.videoUrl.startsWith('blob:')) {
+      URL.revokeObjectURL(renderedVideo.videoUrl);
+    }
   }
 }
