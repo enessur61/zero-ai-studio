@@ -76,14 +76,14 @@ class FakeMediaRecorder {
 }
 class FakeAudioContext {
   state = 'running'; currentTime = 0; destination = {};
-  constructor() { if (recorderMode === 'audio-suspended') this.state = 'suspended'; }
+  constructor() { if (recorderMode === 'audio-suspended' || recorderMode === 'audio-resume-pending') this.state = 'suspended'; }
   async decodeAudioData() { return { duration: 1 }; }
   createMediaStreamDestination() { return { stream: new FakeMediaStream([new FakeTrack('audio')]) }; }
   createBufferSource() { return { connect(node) { return node; }, start() {}, stop() { sourceStopCount += 1; } }; }
   createOscillator() { return { connect(node) { return node; }, start() {}, stop() { keepAliveStopCount += 1; }, disconnect() {} }; }
   createGain() { return { gain: { value: 1 }, connect(node) { return node; } }; }
   async close() { audioCloseCount += 1; }
-  async resume() { if (recorderMode !== 'audio-suspended') this.state = 'running'; }
+  async resume() { if (recorderMode === 'audio-resume-pending') return await new Promise((resolve) => { resolveAudioResume = () => { this.state = 'running'; resolve(); }; }); if (recorderMode !== 'audio-suspended') this.state = 'running'; }
 }
 const context = new Proxy({}, {
   get(_target, property) {
@@ -145,6 +145,17 @@ try {
   assert.ok(tracks.every((track) => track.stopped), 'cancel must stop every stream track');
   assert.equal(audioCloseCount, run.beforeClose + 1, 'cancel must close AudioContext');
   assert.equal(createdCanvases.at(-1)?.width, 0, 'cancel must release canvas backing memory');
+
+  // Abort while Safari's AudioContext.resume() is unresolved must not hang
+  // before MediaRecorder setup; audio tracks and canvas are still released.
+  const resumeAbort = new AbortController();
+  run = await render('audio-resume-pending', true, { signal: resumeAbort.signal });
+  for (let i = 0; i < 12 && !resolveAudioResume; i++) await Promise.resolve();
+  assert.equal(typeof resolveAudioResume, 'function', 'AudioContext.resume is pending');
+  resumeAbort.abort();
+  await assert.rejects(run.promise, (error) => error.name === 'AbortError');
+  assert.ok(tracks.every((track) => track.stopped));
+  assert.equal(createdCanvases.at(-1)?.width, 0, 'abort during AudioContext activation releases canvas');
 
   // Abort during an unresolved image load must actively cancel the image
   // request and settle the export without waiting for a future load event.
