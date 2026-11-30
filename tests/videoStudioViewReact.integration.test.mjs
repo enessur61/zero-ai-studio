@@ -858,7 +858,9 @@ function setRaceVisibilityForClearTest(value) { Object.defineProperty(window.doc
   harness.failNextRemoveEventListener('document', 'visibilitychange', 2);
   harness.failNextRemoveEventListener('window', 'pageshow', 2);
   harness.failNextRemoveEventListener('window', 'pagehide', 2);
-  harness.fireLongTimer(60_000);
+  harness.fireLongTimer(60_000); // first callback is the stale generation left by failed clearTimeout
+  assert.equal(revoked.filter((url) => url === combinedDownloadUrl).length, 0);
+  harness.fireLongTimer(60_000); // current pageshow generation owns the lease
   assert.equal(revoked.filter((url) => url === combinedDownloadUrl).length, 1);
   const combinedSchedulesAfterRevoke = harness.getLongTimerScheduleAttempts();
   window.document.dispatchEvent(new window.Event('visibilitychange'));
