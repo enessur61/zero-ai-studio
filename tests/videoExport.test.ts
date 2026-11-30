@@ -9,9 +9,9 @@ let clickedDownload = '', openedTarget = '', sharedFile: File | undefined, share
 let shareError: Error | undefined;
 const revokedUrls: string[] = [];
 const scheduledTimers: Array<() => void> = [];
-let clickThrows = false;
-const fakeAnchor = { href: '', download: '', target: '', rel: '', style: { display: '' }, click() { if (clickThrows) throw new Error('synthetic download activation failure'); clickedDownload = this.download; openedTarget = this.target; }, remove() {} };
-const fakeAnchorWithoutDownload = { href: '', target: '', rel: '', style: { display: '' }, click() { if (clickThrows) throw new Error('synthetic open activation failure'); openedTarget = this.target; }, remove() {} };
+let clickThrows = false, silentClickBlocked = false, clickCount = 0;
+const fakeAnchor = { href: '', download: '', target: '', rel: '', style: { display: '' }, click() { clickCount += 1; if (clickThrows) throw new Error('synthetic download activation failure'); if (!silentClickBlocked) clickedDownload = this.download; openedTarget = this.target; }, remove() {} };
+const fakeAnchorWithoutDownload = { href: '', target: '', rel: '', style: { display: '' }, click() { clickCount += 1; if (clickThrows) throw new Error('synthetic open activation failure'); openedTarget = this.target; }, remove() {} };
 Object.defineProperty(globalThis, 'navigator', { configurable: true, value: {
   canShare: () => { if (canShareThrows) throw new Error('canShare unavailable'); return shareAllowed; },
   share: async (data: ShareData) => {
@@ -42,7 +42,7 @@ try {
 
   const navigatorWithShareOnly = { share: async (data: ShareData) => { sharedFile = data.files?.[0] as File | undefined; } };
   Object.defineProperty(globalThis, 'navigator', { configurable: true, value: navigatorWithShareOnly });
-  assert.equal(await shareOrDownloadVideo({ blob: mp4, mimeType: 'video/mp4', fileName: 'Share-Only' }), 'downloaded',
+  assert.equal(await shareOrDownloadVideo({ blob: mp4, mimeType: 'video/mp4', fileName: 'Share-Only' }), 'download-requested',
     'do not attempt asynchronous file sharing when canShare(files) is unavailable');
   assert.equal(clickedDownload, 'Share-Only.mp4');
 
@@ -52,7 +52,7 @@ try {
   } });
   assert.equal(await shareOrDownloadVideo({ blob: mp4, mimeType: 'video/mp4', fileName: 'Share-Failed' }), 'share-unavailable');
   assert.equal(clickedDownload, 'Share-Only.mp4', 'a rejected async share must not fire a gesture-less download');
-  assert.equal(await shareOrDownloadVideo({ blob: mp4, mimeType: 'video/mp4', fileName: 'Share-Failed', containerVerified: true, skipNativeShare: true }), 'downloaded');
+  assert.equal(await shareOrDownloadVideo({ blob: mp4, mimeType: 'video/mp4', fileName: 'Share-Failed', containerVerified: true, skipNativeShare: true }), 'download-requested');
   assert.equal(clickedDownload, 'Share-Failed.mp4', 'an explicit second user action can use the download fallback');
 
   Object.defineProperty(globalThis, 'navigator', { configurable: true, value: {
@@ -73,12 +73,12 @@ try {
   assert.equal(sharedFile?.name, 'Film.mp4');
   shareAllowed = false;
   const webm = new Blob([new Uint8Array([0x1a, 0x45, 0xdf, 0xa3, 0x93])], { type: 'video/webm' });
-  assert.equal(await shareOrDownloadVideo({ blob: webm, mimeType: 'video/webm', fileName: 'Film' }), 'downloaded');
+  assert.equal(await shareOrDownloadVideo({ blob: webm, mimeType: 'video/webm', fileName: 'Film' }), 'download-requested');
   assert.equal(clickedDownload, 'Film.webm');
-  assert.equal(await shareOrDownloadVideo({ blob: webm, mimeType: 'video/mp4', fileName: 'Wrong' }), 'downloaded');
+  assert.equal(await shareOrDownloadVideo({ blob: webm, mimeType: 'video/mp4', fileName: 'Wrong' }), 'download-requested');
   assert.equal(clickedDownload, 'Wrong.webm');
   shareAllowed = true; canShareThrows = true;
-  assert.equal(await shareOrDownloadVideo({ blob: mp4, mimeType: 'video/mp4', fileName: 'Fallback' }), 'downloaded');
+  assert.equal(await shareOrDownloadVideo({ blob: mp4, mimeType: 'video/mp4', fileName: 'Fallback' }), 'download-requested');
   assert.equal(clickedDownload, 'Fallback.mp4');
   assert.ok(scheduledTimers.length > 0);
   scheduledTimers.forEach((callback) => callback());
@@ -114,6 +114,23 @@ try {
   assert.equal(sharedFile?.size, largeMp4.size, 'large file size is preserved for Web Share');
   assert.equal(sharedFile?.type, 'video/mp4');
 
+  // A silent browser-level block cannot be observed by page JavaScript. The
+  // result therefore describes only the request, never a confirmed download.
+  shareAllowed = false;
+  const previousClickCount = clickCount;
+  silentClickBlocked = true;
+  assert.equal(await shareOrDownloadVideo({ blob: mp4, mimeType: 'video/mp4', fileName: 'Silently-Blocked', containerVerified: true }), 'download-requested');
+  assert.equal(clickCount, previousClickCount + 1, 'the anchor activation was dispatched');
+  assert.equal(clickedDownload, 'Fallback.mp4', 'a silent browser-level block is not observable from script');
+  silentClickBlocked = false;
+
+  shareAllowed = false;
+  const beforeLargeFallbackClicks = clickCount;
+  assert.equal(await shareOrDownloadVideo({ blob: largeMp4, mimeType: 'video/mp4', fileName: 'Large-Fallback', containerVerified: true }), 'download-requested');
+  assert.equal(clickCount, beforeLargeFallbackClicks + 1, 'large Blob fallback dispatches a download anchor');
+  assert.equal(clickedDownload, 'Large-Fallback.mp4');
+  shareAllowed = true;
+
   // A browser without the download attribute must open the Blob URL as media
   // instead of pretending that a download was started.
   supportsDownloadAttribute = false;
@@ -143,7 +160,7 @@ try {
 
   const beforeExactlyOnce = revokedUrls.length;
   const timerCountBeforeSuccess = scheduledTimers.length;
-  assert.equal(await shareOrDownloadVideo({ blob: mp4, mimeType: 'video/mp4', fileName: 'Delayed' }), 'downloaded');
+  assert.equal(await shareOrDownloadVideo({ blob: mp4, mimeType: 'video/mp4', fileName: 'Delayed' }), 'download-requested');
   assert.equal(scheduledTimers.length, timerCountBeforeSuccess + 1);
   const delayedDownloadRevoke = scheduledTimers.at(-1)!;
   assert.equal(revokedUrls.length, beforeExactlyOnce, 'download URL remains valid until delayed cleanup runs');
@@ -157,13 +174,13 @@ try {
   Object.defineProperty(globalThis, 'File', { configurable: true, value: class BrokenFile { constructor() { throw new Error('synthetic File allocation failure'); } } });
   shareAllowed = true;
   const beforeFileFallback = scheduledTimers.length;
-  assert.equal(await shareOrDownloadVideo({ blob: mp4, mimeType: 'video/mp4', fileName: 'File-Failure' }), 'downloaded');
+  assert.equal(await shareOrDownloadVideo({ blob: mp4, mimeType: 'video/mp4', fileName: 'File-Failure' }), 'download-requested');
   assert.equal(clickedDownload, 'File-Failure.mp4');
   assert.equal(scheduledTimers.length, beforeFileFallback + 1, 'File construction failure falls back to a delayed-revocation download');
   Object.defineProperty(globalThis, 'File', { configurable: true, value: NativeFile });
   scheduledTimers.at(-1)?.();
   assert.equal(revokedUrls.at(-1), 'blob:test');
-  console.log('videoExport: container MIME recovery, guarded native file share, cancellation, supported/unsupported download attribute, large Blob handoff and URL cleanup passed');
+  console.log('videoExport: container MIME recovery, guarded native file share, cancellation, supported/unsupported download attribute, large Blob share/download handoff and URL cleanup passed');
 } finally {
   Object.defineProperty(globalThis, 'navigator', { configurable: true, value: originalNavigator });
   Object.defineProperty(globalThis, 'document', { configurable: true, value: originalDocument });

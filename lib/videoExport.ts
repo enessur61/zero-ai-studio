@@ -7,7 +7,7 @@ export interface ShareVideoOptions {
   containerVerified?: boolean;
   skipNativeShare?: boolean;
 }
-export type VideoExportAction = 'shared' | 'downloaded' | 'opened' | 'share-unavailable';
+export type VideoExportAction = 'shared' | 'download-requested' | 'opened' | 'share-unavailable';
 
 function isShareCancelled(error: unknown): boolean {
   return Boolean(error && typeof error === 'object' && 'name' in error && error.name === 'AbortError');
@@ -45,7 +45,7 @@ function triggerBrowserDownload(blob: Blob, fileName: string): VideoExportAction
   // A new-tab media handoff may need more time for the user to reach Safari's
   // share/save controls. No web API confirms that the tab or download finished.
   scheduleDownloadUrlRevocation(objectUrl, supportsDownloadAttribute ? 60_000 : 5 * 60_000);
-  return supportsDownloadAttribute ? 'downloaded' : 'opened';
+  return supportsDownloadAttribute ? 'download-requested' : 'opened';
 }
 
 export async function shareOrDownloadVideo({

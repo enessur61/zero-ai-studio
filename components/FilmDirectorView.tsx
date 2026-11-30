@@ -723,7 +723,7 @@ export function FilmDirectorView({
                         ? 'MP4 an das Teilen-Menü übergeben. Die temporäre Vorschau wurde freigegeben.'
                         : action === 'opened'
                           ? 'Safari wurde gebeten, das MP4 in einem neuen Tab zu öffnen. Dort kannst du das Video über das Teilen-Menü sichern.'
-                          : 'Safari wurde zum Download aufgefordert. Die Vorschau wurde freigegeben; den tatsächlichen Downloadabschluss kann die Web-App nicht bestätigen.');
+                          : 'Safari wurde zum Download aufgefordert. Ob der Download gestartet oder abgeschlossen wurde, kann ZERO nicht feststellen. Die Vorschau wurde freigegeben.');
                       // Only clear the exact export that was handed off;
                       // a newer render or project switch must not be changed by
                       // a stale completion from an older share sheet.
@@ -766,7 +766,7 @@ export function FilmDirectorView({
                           setDownloadFallbackAvailable(false);
                           setProductionExportMessage(action === 'opened'
                             ? 'Safari wurde gebeten, das MP4 in einem neuen Tab zu öffnen. Nutze dort das Teilen-Menü zum Sichern.'
-                            : 'Safari wurde zum Download aufgefordert. Der tatsächliche Downloadabschluss ist für die Web-App nicht feststellbar.');
+                            : 'Safari wurde zum Download aufgefordert. Ob der Download gestartet oder abgeschlossen wurde, kann ZERO nicht feststellen.');
                           setProductionVideo(null);
                           setProductionVideoProjectId((current) => current === projectId ? '' : current);
                         }
