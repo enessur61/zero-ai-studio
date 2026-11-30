@@ -27,28 +27,74 @@ export interface VideoRenderResult {
   audioTrackVerified: boolean;
 }
 
-function loadImage(src: string): Promise<HTMLImageElement> {
+function abortError(message = 'Videoexport wurde abgebrochen.'): DOMException {
+  return new DOMException(message, 'AbortError');
+}
+
+function loadImage(src: string, signal?: AbortSignal): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
     const img = new Image();
+    const cleanup = () => {
+      img.onload = null;
+      img.onerror = null;
+      signal?.removeEventListener('abort', onAbort);
+    };
+    const onAbort = () => {
+      cleanup();
+      img.src = '';
+      reject(abortError());
+    };
     img.crossOrigin = 'anonymous';
-    img.onload = () => resolve(img);
-    img.onerror = () => reject(new Error(`Bild konnte nicht geladen werden: ${src.slice(0, 64)}`));
+    img.onload = () => { cleanup(); resolve(img); };
+    img.onerror = () => { cleanup(); reject(new Error(`Bild konnte nicht geladen werden: ${src.slice(0, 64)}`)); };
+    if (signal?.aborted) { onAbort(); return; }
+    signal?.addEventListener('abort', onAbort, { once: true });
     img.src = src;
   });
 }
 
-function loadVideo(src: string): Promise<HTMLVideoElement> {
+function loadVideo(src: string, signal?: AbortSignal): Promise<HTMLVideoElement> {
   return new Promise((resolve, reject) => {
     const video = document.createElement('video');
+    const cleanup = () => {
+      video.onloadeddata = null;
+      video.onerror = null;
+      signal?.removeEventListener('abort', onAbort);
+    };
+    const onAbort = () => {
+      cleanup();
+      video.pause();
+      video.removeAttribute('src');
+      video.load();
+      reject(abortError());
+    };
     video.crossOrigin = 'anonymous';
     video.muted = true;
     video.playsInline = true;
     video.loop = true; // A 5-second Wan shot fills its full scene duration without freezing.
     video.preload = 'auto';
-    video.onloadeddata = () => resolve(video);
-    video.onerror = () => reject(new Error('Ein generierter Szenenclip konnte nicht geladen werden.'));
+    video.onloadeddata = () => { cleanup(); resolve(video); };
+    video.onerror = () => { cleanup(); reject(new Error('Ein generierter Szenenclip konnte nicht geladen werden.')); };
+    if (signal?.aborted) { onAbort(); return; }
+    signal?.addEventListener('abort', onAbort, { once: true });
     video.src = src;
     video.load();
+  });
+}
+
+function waitForFrame(delayMs: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.reject(abortError());
+  return new Promise((resolve, reject) => {
+    const timer = window.setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, delayMs);
+    const onAbort = () => {
+      window.clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
+      reject(abortError());
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
   });
 }
 
@@ -69,14 +115,15 @@ async function detectRecordedContainer(blob: Blob): Promise<'video/mp4' | 'video
   return detectedMime;
 }
 
-async function decodeAudioFromUrl(ctx: AudioContext, url: string): Promise<AudioBuffer> {
+async function decodeAudioFromUrl(ctx: AudioContext, url: string, signal?: AbortSignal): Promise<AudioBuffer> {
   try {
-    const res = await fetch(url);
+    const res = await fetch(url, { signal });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const arr = await res.arrayBuffer();
     if (!arr.byteLength) throw new Error('leere Audiodatei');
     return await ctx.decodeAudioData(arr);
-  } catch {
+  } catch (error) {
+    if (signal?.aborted || (error instanceof DOMException && error.name === 'AbortError')) throw abortError();
     throw new Error(
       'Eine ausgewählte Audiospur konnte nicht geladen oder dekodiert werden. Bitte eine gültige WAV-, MP3- oder M4A-Datei auswählen.'
     );
@@ -187,7 +234,7 @@ export async function renderTimelineVideo(
   const { scenes, aspectRatio, burnSubtitles, audioUrl, includeSceneVoiceovers = true, signal, audioContext: suppliedAudioContext, audioContextReady, audioKeepAlive, onProgress } =
     options;
   const throwIfAborted = () => {
-    if (signal?.aborted) throw new DOMException('Videoexport wurde abgebrochen.', 'AbortError');
+    if (signal?.aborted) throw abortError();
   };
   throwIfAborted();
   const renderScenes = normalizeSceneDurationsForRender(scenes);
@@ -271,7 +318,7 @@ export async function renderTimelineVideo(
       const dest = audioCtx.createMediaStreamDestination();
 
       if (audioUrl) {
-        const bgBuf = await decodeAudioFromUrl(audioCtx, audioUrl);
+        const bgBuf = await decodeAudioFromUrl(audioCtx, audioUrl, signal);
         const bgSource = audioCtx.createBufferSource();
         bgSource.buffer = bgBuf;
         bgSource.loop = bgBuf.duration < rawTotal;
@@ -286,7 +333,7 @@ export async function renderTimelineVideo(
         let offsetSec = 0;
         for (const sc of renderScenes) {
           if (sc.audioDataUrl) {
-            const voiceBuf = await decodeAudioFromUrl(audioCtx, sc.audioDataUrl);
+            const voiceBuf = await decodeAudioFromUrl(audioCtx, sc.audioDataUrl, signal);
             const voiceSource = audioCtx.createBufferSource();
             voiceSource.buffer = voiceBuf;
             const vGain = audioCtx.createGain();
