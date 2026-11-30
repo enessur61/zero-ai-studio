@@ -8,8 +8,9 @@ export class ObjectUrlLease {
     return url;
   }
 
-  /** Replace an owned URL and adopt the new one as one ownership operation. */
+  /** Re-adopting the current URL must not revoke the resource being retained. */
   replace(previousUrl: string | null | undefined, nextUrl: string): string {
+    if (previousUrl === nextUrl) return this.adopt(nextUrl);
     this.release(previousUrl);
     return this.adopt(nextUrl);
   }
@@ -28,7 +29,11 @@ export class ObjectUrlLease {
   releaseAll(): string[] {
     const released = [...this.owned];
     this.owned.clear();
-    released.forEach((url) => this.revoke(url));
+    // One broken revoke must not prevent the remaining large Blob URLs from
+    // being released during project teardown or component unmount.
+    for (const url of released) {
+      try { this.revoke(url); } catch { /* ownership is already relinquished */ }
+    }
     return released;
   }
 

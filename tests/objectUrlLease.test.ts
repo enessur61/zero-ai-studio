@@ -43,4 +43,28 @@ import { ObjectUrlLease } from '../lib/objectUrlLease.ts';
   assert.deepEqual(revoked, []);
 }
 
+{
+  const revoked: string[] = [];
+  const lease = new ObjectUrlLease((url) => revoked.push(url));
+  lease.adopt('blob:same');
+  assert.equal(lease.replace('blob:same', 'blob:same'), 'blob:same');
+  assert.equal(lease.has('blob:same'), true, 'same-URL replacement must preserve the live lease');
+  assert.deepEqual(revoked, [], 'same-URL replacement must not revoke the still-used resource');
+  assert.equal(lease.release('blob:same'), true);
+  assert.deepEqual(revoked, ['blob:same']);
+}
+
+{
+  const attempted: string[] = [];
+  const lease = new ObjectUrlLease((url) => {
+    attempted.push(url);
+    if (url === 'blob:throws') throw new Error('synthetic revoke failure');
+  });
+  lease.adopt('blob:throws');
+  lease.adopt('blob:still-release');
+  assert.deepEqual(lease.releaseAll(), ['blob:throws', 'blob:still-release']);
+  assert.deepEqual(attempted, ['blob:throws', 'blob:still-release'], 'one revoke failure must not block cleanup of remaining URLs');
+  assert.deepEqual(lease.releaseAll(), [], 'failed revoke remains relinquished and is not retried as an owned URL');
+}
+
 console.log('Object URL lease tests passed: replacement, one-time cleanup, transfer and data URL safety.');

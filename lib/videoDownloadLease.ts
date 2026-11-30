@@ -17,76 +17,93 @@ function defaultLifecycle(): DownloadLeaseLifecycle {
 }
 
 /**
- * Keeps a download Blob URL alive for a grace period after anchor.click().
+ * Keeps a download Blob URL alive for a grace period of active, visible time.
  * Browsers expose no reliable event confirming that a download has finished.
- * Background/pagehide pauses cleanup; a visible/pageshow lifecycle resumes it.
+ * Hidden/pagehide time is excluded; visibility/pageshow resumes the remaining
+ * lease instead of consuming it while Safari is suspended or in the BFCache.
  */
 export function scheduleDownloadUrlRevocation(
   url: string,
   delayMs = 60_000,
   lifecycle: DownloadLeaseLifecycle = defaultLifecycle(),
 ): void {
-  const deadline = lifecycle.now() + Math.max(0, delayMs);
+  let remainingMs = Math.max(0, Number.isFinite(delayMs) ? delayMs : 0);
   let timerId: number | null = null;
+  let timerStartedAt: number | null = null;
+  let timerGeneration = 0;
   let revoked = false;
 
   const removeListeners = () => {
-    try { lifecycle.document?.removeEventListener('visibilitychange', onVisibilityChange); } catch { /* URL revocation must still proceed */ }
-    try { lifecycle.window?.removeEventListener('pageshow', onPageShow); } catch { /* URL revocation must still proceed */ }
-    try { lifecycle.window?.removeEventListener('pagehide', onPageHide); } catch { /* URL revocation must still proceed */ }
+    try { lifecycle.document?.removeEventListener('visibilitychange', onVisibilityChange); } catch { /* cleanup continues */ }
+    try { lifecycle.window?.removeEventListener('pageshow', onPageShow); } catch { /* cleanup continues */ }
+    try { lifecycle.window?.removeEventListener('pagehide', onPageHide); } catch { /* cleanup continues */ }
+  };
+
+  const clearTimer = () => {
+    timerGeneration += 1;
+    if (timerId !== null) {
+      try { lifecycle.clearTimeout(timerId); } catch { /* stale callback is invalidated by generation */ }
+    }
+    timerId = null;
+    if (timerStartedAt !== null) {
+      const elapsed = Math.max(0, lifecycle.now() - timerStartedAt);
+      remainingMs = Math.max(0, remainingMs - elapsed);
+    }
+    timerStartedAt = null;
   };
 
   const revokeOnce = () => {
     if (revoked) return;
     revoked = true;
-    if (timerId !== null) { try { lifecycle.clearTimeout(timerId); } catch { /* continue with URL release */ } }
-    timerId = null;
+    clearTimer();
     removeListeners();
     try { URL.revokeObjectURL(url); } catch { /* browser may already have discarded it */ }
   };
 
   const arm = () => {
-    if (revoked || lifecycle.document?.visibilityState === 'hidden') return;
-    const remaining = deadline - lifecycle.now();
-    if (remaining <= 0) {
+    if (revoked || lifecycle.document?.visibilityState === 'hidden' || timerId !== null) return;
+    if (remainingMs <= 0) {
       revokeOnce();
       return;
     }
-    if (timerId !== null) lifecycle.clearTimeout(timerId);
+    const generation = ++timerGeneration;
+    const startedAt = lifecycle.now();
     try {
-      timerId = lifecycle.setTimeout(() => {
+      const scheduledId = lifecycle.setTimeout(() => {
+        if (revoked || generation !== timerGeneration || timerId !== scheduledId) return;
         timerId = null;
-        // Do not revoke while Safari is backgrounded: its download handling may
-        // be suspended too. The next visible/pageshow event checks the deadline.
+        const elapsed = Math.max(0, lifecycle.now() - startedAt);
+        remainingMs = Math.max(0, remainingMs - elapsed);
+        timerStartedAt = null;
         if (lifecycle.document?.visibilityState === 'hidden') return;
-        try { arm(); } catch { /* retain until the document is discarded if timers fail */ }
-      }, remaining);
+        if (remainingMs <= 0) revokeOnce();
+        else arm();
+      }, remainingMs);
+      timerId = scheduledId;
+      timerStartedAt = startedAt;
     } catch {
-      // A timer failure must not revoke a possibly active download too early.
-      // Keep lifecycle listeners so a later pageshow/visibility event can retry.
+      // If scheduling fails, retain the URL and retry on the next lifecycle event.
       timerId = null;
+      timerStartedAt = null;
+      timerGeneration += 1;
     }
   };
 
   function onVisibilityChange() {
-    if (lifecycle.document?.visibilityState === 'visible') {
-      try { arm(); } catch { /* keep the URL until a later lifecycle event */ }
-    }
+    if (lifecycle.document?.visibilityState === 'hidden') clearTimer();
+    else arm();
   }
 
   function onPageShow() {
-    try { arm(); } catch { /* keep the URL until a later lifecycle event */ }
+    arm();
   }
 
   function onPageHide() {
-    // A pagehide can enter the back/forward cache or precede a download handoff.
-    // Keep the URL; pageshow resumes the remaining lease if this document returns.
-    if (timerId !== null) lifecycle.clearTimeout(timerId);
-    timerId = null;
+    clearTimer();
   }
 
-  lifecycle.document?.addEventListener('visibilitychange', onVisibilityChange);
-  lifecycle.window?.addEventListener('pageshow', onPageShow);
-  lifecycle.window?.addEventListener('pagehide', onPageHide);
-  try { arm(); } catch { /* do not revoke a URL when the browser timer is unavailable */ }
+  try { lifecycle.document?.addEventListener('visibilitychange', onVisibilityChange); } catch { /* timers still provide cleanup */ }
+  try { lifecycle.window?.addEventListener('pageshow', onPageShow); } catch { /* visibility event may still resume */ }
+  try { lifecycle.window?.addEventListener('pagehide', onPageHide); } catch { /* visibility event may still pause */ }
+  arm();
 }

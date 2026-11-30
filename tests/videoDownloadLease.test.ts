@@ -56,33 +56,39 @@ const originalRevoke = URL.revokeObjectURL;
 const revoked: string[] = [];
 URL.revokeObjectURL = (url: string) => { revoked.push(url); };
 try {
-  // A backgrounded Safari tab may not run its 60-second timer. Do not revoke
-  // while hidden; revoke on return once the absolute grace deadline elapsed.
+  // Hidden wall time is excluded: only active, visible lease time counts.
   {
     const fake = makeLifecycle();
     scheduleDownloadUrlRevocation('blob:hidden', 60_000, fake.lifecycle);
+    fake.advance(20_000, false);
     fake.documentTarget.visibilityState = 'hidden';
-    fake.advance(60_000);
-    assert.equal(revoked.includes('blob:hidden'), false, 'hidden timer callback must retain the download URL');
+    fake.documentTarget.dispatch('visibilitychange');
+    fake.advance(90_000);
+    assert.equal(revoked.includes('blob:hidden'), false, 'hidden time must not consume the lease');
     fake.documentTarget.visibilityState = 'visible';
     fake.documentTarget.dispatch('visibilitychange');
-    assert.equal(revoked.filter((url) => url === 'blob:hidden').length, 1, 'visible transition reaps an expired URL');
+    fake.advance(39_999);
+    assert.equal(revoked.includes('blob:hidden'), false, 'remaining active time must be preserved on resume');
+    fake.advance(1);
+    assert.equal(revoked.filter((url) => url === 'blob:hidden').length, 1, 'URL revokes after the remaining visible time');
   }
 
-  // pagehide may enter the back/forward cache. Preserve the URL until pageshow,
-  // then apply the elapsed deadline instead of revoking during pagehide.
+  // pagehide pauses the active-time clock; pageshow resumes the remaining lease.
   {
     const fake = makeLifecycle();
     scheduleDownloadUrlRevocation('blob:bfcache', 60_000, fake.lifecycle);
+    fake.advance(15_000, false);
     fake.windowTarget.dispatch('pagehide');
     fake.advance(90_000);
-    assert.equal(revoked.includes('blob:bfcache'), false, 'pagehide alone must not revoke a download URL');
+    assert.equal(revoked.includes('blob:bfcache'), false, 'pagehide must not consume the remaining lease');
     fake.windowTarget.dispatch('pageshow');
+    fake.advance(44_999);
+    assert.equal(revoked.includes('blob:bfcache'), false);
+    fake.advance(1);
     assert.equal(revoked.filter((url) => url === 'blob:bfcache').length, 1);
   }
 
-  // Simulate timer throttling: wall time passes but callback is delayed. A
-  // visibility event checks the absolute deadline and avoids an extra 60s wait.
+  // Timer throttling while visible is reconciled against actual active elapsed time.
   {
     const fake = makeLifecycle();
     scheduleDownloadUrlRevocation('blob:throttled', 60_000, fake.lifecycle);
@@ -91,8 +97,26 @@ try {
     assert.equal(revoked.filter((url) => url === 'blob:throttled').length, 1);
   }
 
-  // Duplicate/late timer callbacks and repeated exports are independently
-  // idempotent; one export cannot revoke another export's URL.
+  // A stale timer callback cannot revoke after a pause and resume has re-armed.
+  {
+    const fake = makeLifecycle();
+    scheduleDownloadUrlRevocation('blob:stale', 10_000, fake.lifecycle);
+    const staleCallback = [...fake.timers.values()][0].callback;
+    fake.advance(2_000, false);
+    fake.documentTarget.visibilityState = 'hidden';
+    fake.documentTarget.dispatch('visibilitychange');
+    fake.advance(50_000, false);
+    fake.documentTarget.visibilityState = 'visible';
+    fake.documentTarget.dispatch('visibilitychange');
+    staleCallback();
+    assert.equal(revoked.includes('blob:stale'), false, 'stale timer callback is ignored');
+    fake.advance(7_999);
+    assert.equal(revoked.includes('blob:stale'), false);
+    fake.advance(1);
+    assert.equal(revoked.filter((url) => url === 'blob:stale').length, 1);
+  }
+
+  // Duplicate/late timer callbacks and repeated exports are independently idempotent.
   {
     const fake = makeLifecycle();
     scheduleDownloadUrlRevocation('blob:one', 60_000, fake.lifecycle);
@@ -108,7 +132,7 @@ try {
     assert.equal(revoked.filter((url) => url === 'blob:two').length, 1);
   }
 
-  console.log('videoDownloadLease: background timer throttling, pagehide/pageshow, visibility resume, duplicate callbacks and repeated exports passed');
+  console.log('videoDownloadLease: visible-time lease, hidden/pagehide pause, pageshow resume, stale timer and exact-once cleanup fixtures passed');
 } finally {
   URL.revokeObjectURL = originalRevoke;
 }
