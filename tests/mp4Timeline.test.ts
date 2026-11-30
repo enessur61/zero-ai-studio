@@ -191,11 +191,13 @@ console.log('mp4Timeline: classic/fragmented PTS, B-frame reordering, signed/uns
 }
 {
     const fragmentedSlow = fragmented();
-  const fragmentedBytes = new Uint8Array(await fragmentedSlow.slice(0, 64).arrayBuffer());
-  const ftypSize = new DataView(fragmentedBytes.buffer, fragmentedBytes.byteOffset).getUint32(0);
-  const moovSize = new DataView(fragmentedBytes.buffer, fragmentedBytes.byteOffset + ftypSize).getUint32(0);
+  const ftypHeader = new Uint8Array(await fragmentedSlow.slice(0, 8).arrayBuffer());
+  const ftypSize = new DataView(ftypHeader.buffer, ftypHeader.byteOffset).getUint32(0);
+  const moovHeader = new Uint8Array(await fragmentedSlow.slice(ftypSize, ftypSize + 8).arrayBuffer());
+  const moovSize = new DataView(moovHeader.buffer, moovHeader.byteOffset).getUint32(0);
   const moofOffset = ftypSize + moovSize;
-  const moofSize = new DataView(fragmentedBytes.buffer, fragmentedBytes.byteOffset + moofOffset).getUint32(0);
+  const moofHeader = new Uint8Array(await fragmentedSlow.slice(moofOffset, moofOffset + 8).arrayBuffer());
+  const moofSize = new DataView(moofHeader.buffer, moofHeader.byteOffset).getUint32(0);
   const nativeFragmentSlice = fragmentedSlow.slice.bind(fragmentedSlow);
   let finishFragmentRead!: () => void;
   Object.defineProperty(fragmentedSlow, 'slice', { configurable: true, value: (...args: Parameters<Blob['slice']>) => {
