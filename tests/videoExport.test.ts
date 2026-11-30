@@ -28,6 +28,9 @@ try {
   const mp4WithoutMime = new Blob([new Uint8Array([0, 0, 0, 24, 102, 116, 121, 112])]);
   assert.equal(await shareOrDownloadVideo({ blob: mp4WithoutMime, mimeType: '', fileName: 'No-Mime' }), 'shared');
   assert.equal(sharedFile?.type, 'video/mp4', 'empty Blob.type must be recovered from the verified ftyp signature');
+  const mp4GenericMime = new Blob([new Uint8Array([0, 0, 0, 24, 102, 116, 121, 112])], { type: 'application/octet-stream' });
+  assert.equal(await shareOrDownloadVideo({ blob: mp4GenericMime, mimeType: '', fileName: 'Generic-Mime' }), 'shared');
+  assert.equal(sharedFile?.type, 'video/mp4', 'generic Blob MIME must be recovered from the verified container');
 
   const navigatorWithShareOnly = { share: async (data: ShareData) => { sharedFile = data.files?.[0] as File | undefined; } };
   Object.defineProperty(globalThis, 'navigator', { configurable: true, value: navigatorWithShareOnly });
