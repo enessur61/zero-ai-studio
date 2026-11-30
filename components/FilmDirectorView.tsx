@@ -61,6 +61,8 @@ export function FilmDirectorView({
   const [productionWarnings, setProductionWarnings] = useState<string[]>([]);
   const [productionVideo, setProductionVideo] = useState<VideoRenderResult | null>(null);
   const [productionVideoProjectId, setProductionVideoProjectId] = useState('');
+  const productionVideoRef = useRef<VideoRenderResult | null>(productionVideo);
+  productionVideoRef.current = productionVideo;
   const [videoShareInProgress, setVideoShareInProgress] = useState(false);
   const [productionExportMessage, setProductionExportMessage] = useState('');
   const productionPreviewRef = useRef<HTMLVideoElement | null>(null);
@@ -704,13 +706,14 @@ export function FilmDirectorView({
                       fileName: activeProject?.title || 'zero-episode',
                       containerVerified: true,
                     });
-                    if (componentMountedRef.current) {
+                    if (componentMountedRef.current && productionVideoRef.current === video) {
                       setProductionExportMessage(action === 'shared'
                         ? 'MP4 geteilt. Die temporäre Vorschau wurde zur Speicherfreigabe geschlossen.'
                         : 'Download gestartet. Die Vorschau wurde freigegeben; der Download-Link bleibt kurzzeitig verfügbar.');
                       // Only clear the exact export that was shared/downloaded;
-                      // a newer render must never be removed by a stale handler.
-                      setProductionVideo((current) => current === video ? null : current);
+                      // a newer render or project switch must not be changed by
+                      // a stale completion from an older share sheet.
+                      setProductionVideo(null);
                       setProductionVideoProjectId((current) => current === projectId ? '' : current);
                     }
                   } catch (exportError) {
