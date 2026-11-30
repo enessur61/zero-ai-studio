@@ -90,8 +90,6 @@ const makeResult = (url, content = 'video-payload') => ({
   browserAudioTrackDetected: null,
 });
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
-const root = null;
-
 try {
   const { act, createElement, StrictMode } = await import('react');
   const { createRoot } = await import('react-dom/client');
@@ -141,11 +139,11 @@ try {
   assert.equal(renderCalls.length, 1, 'real component click starts exactly one renderer operation');
   const staleCall = renderCalls[0];
   assert.equal(staleCall.options.audioUrl, soundtrackUrl, 'selected soundtrack is passed through as a borrowed source');
-  staleCall.options.onProgress(73, 'STALE PROJECT PROGRESS');
+  await act(async () => { staleCall.options.onProgress(73, 'STALE PROJECT PROGRESS'); await tick(); });
   await selectProject('project-b');
   assert.equal(staleCall.options.signal.aborted, true, 'project switch aborts the active renderer');
   await selectProject('project-a');
-  staleCall.options.onProgress(91, 'STALE AFTER A-B-A');
+  await act(async () => { staleCall.options.onProgress(91, 'STALE AFTER A-B-A'); await tick(); });
   assert.ok(!window.document.body.textContent.includes('STALE AFTER A-B-A'),
     'old A progress cannot overwrite the new A generation');
 
