@@ -2,6 +2,13 @@ import assert from 'node:assert/strict';
 import { runAutonomousFilmProduction } from '../lib/filmProductionPipeline.ts';
 import type { FilmScene, StudioProject } from '../src/types/zero.ts';
 
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => { resolve = res; reject = rej; });
+  return { promise, resolve, reject };
+}
+
 function makeScene(index: number, durationSec: number): FilmScene {
   return {
     id: `scene-${index}`,
@@ -415,3 +422,72 @@ console.log('Film production pipeline tests passed: autonomous order, durable cl
     renderVideo: async () => ({ ...makeVideo(20), audioTrackMetadataVerified: false }),
   }), /nicht vollständig validiert/);
 }
+
+{
+  const project = makeProject([makeScene(1, 20)]);
+  const controller = new AbortController();
+  const render = deferred<ReturnType<typeof makeVideo>>();
+  const nativeShare = deferred<void>();
+  const revoked: string[] = [];
+  const originalRevoke = URL.revokeObjectURL;
+  URL.revokeObjectURL = ((url: string) => { revoked.push(url); }) as typeof URL.revokeObjectURL;
+  const shareBlob = new Blob(['native-share-retained-after-render-abort'], { type: 'video/mp4' });
+  const video = { ...makeVideo(20), blob: shareBlob, videoUrl: 'blob:late-render-after-abort' };
+  const nativePayload = { blob: shareBlob };
+  const shareCompletion = nativeShare.promise;
+  try {
+    const production = runAutonomousFilmProduction({
+      createDraft: async () => ({ project }),
+      generateVoiceover: async () => ({ audioDataUrl: 'data:audio/wav;base64,AAAA' }),
+      saveProject: async (_id, scenes) => ({ ...project, scenes }),
+      renderVideo: async () => render.promise,
+    }, undefined, controller.signal);
+
+    // Model renderer completion after it has already created its Blob/URL,
+    // while Safari's native share still holds the same Blob reference.
+    controller.abort();
+    render.resolve(video);
+    await assert.rejects(production, (error: Error) => error.name === 'AbortError');
+    assert.deepEqual(revoked, ['blob:late-render-after-abort'],
+      'a render that resolves after cancellation transfers no URL and is revoked exactly once');
+    assert.equal(await nativePayload.blob.text(), 'native-share-retained-after-render-abort',
+      'revoking the preview URL never invalidates a Blob retained by native share');
+    assert.equal(shareCompletion instanceof Promise, true);
+    nativeShare.resolve();
+    await shareCompletion;
+    assert.deepEqual(revoked, ['blob:late-render-after-abort'],
+      'native share settlement does not cause a second revocation of the pipeline URL');
+  } finally {
+    URL.revokeObjectURL = originalRevoke;
+  }
+}
+
+{
+  const project = makeProject([makeScene(1, 20)]);
+  const controller = new AbortController();
+  const render = deferred<ReturnType<typeof makeVideo>>();
+  const revoked: string[] = [];
+  const originalRevoke = URL.revokeObjectURL;
+  URL.revokeObjectURL = ((url: string) => { revoked.push(url); }) as typeof URL.revokeObjectURL;
+  let progressAfterAbort = 0;
+  try {
+    const production = runAutonomousFilmProduction({
+      createDraft: async () => ({ project }),
+      generateVoiceover: async () => ({ audioDataUrl: 'data:audio/wav;base64,AAAA' }),
+      saveProject: async (_id, scenes) => ({ ...project, scenes }),
+      renderVideo: async (_project, onProgress) => {
+        render.promise.then(() => onProgress(99, 'late renderer progress'));
+        return render.promise;
+      },
+    }, (item) => { if (item.label === 'late renderer progress') progressAfterAbort += 1; }, controller.signal);
+    controller.abort();
+    render.resolve({ ...makeVideo(20), videoUrl: 'blob:unmounted-late-render' });
+    await assert.rejects(production, (error: Error) => error.name === 'AbortError');
+    await Promise.resolve();
+    assert.equal(progressAfterAbort, 0, 'late renderer progress is ignored after abort/unmount');
+    assert.deepEqual(revoked, ['blob:unmounted-late-render'], 'late render URL is released exactly once');
+  } finally {
+    URL.revokeObjectURL = originalRevoke;
+  }
+}
+

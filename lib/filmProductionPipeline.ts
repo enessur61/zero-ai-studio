@@ -206,6 +206,7 @@ export async function runAutonomousFilmProduction(
       })),
     };
     const reportRenderProgress = (percent: number, label: string) => {
+      if (signal?.aborted) return;
       onProgress?.({
         percent: Math.min(98, 70 + Math.round(Math.max(0, Math.min(100, percent)) * 0.28)),
         label,
@@ -245,7 +246,9 @@ export async function runAutonomousFilmProduction(
     return { project: savedProject, video, warnings, imagesReady, voiceoversReady };
   } finally {
     // Clip blobs are only needed during rendering. The final export has its own URL.
-    for (const url of temporaryClipUrls) URL.revokeObjectURL(url);
+    for (const url of temporaryClipUrls) {
+      try { URL.revokeObjectURL(url); } catch { /* continue releasing remaining owned URLs */ }
+    }
     // If cancellation or validation fails after the compositor has returned,
     // its newly-created final Blob URL must not leak outside the failed run.
     if (!preserveRenderedVideo && renderedVideo?.videoUrl.startsWith('blob:')) {
