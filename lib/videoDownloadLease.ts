@@ -32,6 +32,7 @@ export function scheduleDownloadUrlRevocation(
   let timerStartedAt: number | null = null;
   let timerGeneration = 0;
   let revoked = false;
+  let pageHidden = false;
 
   const removeListeners = () => {
     try { lifecycle.document?.removeEventListener('visibilitychange', onVisibilityChange); } catch { /* cleanup continues */ }
@@ -61,7 +62,7 @@ export function scheduleDownloadUrlRevocation(
   };
 
   const arm = () => {
-    if (revoked || lifecycle.document?.visibilityState === 'hidden' || timerId !== null) return;
+    if (revoked || pageHidden || lifecycle.document?.visibilityState === 'hidden' || timerId !== null) return;
     if (remainingMs <= 0) {
       revokeOnce();
       return;
@@ -95,10 +96,12 @@ export function scheduleDownloadUrlRevocation(
   }
 
   function onPageShow() {
+    pageHidden = false;
     arm();
   }
 
   function onPageHide() {
+    pageHidden = true;
     clearTimer();
   }
 

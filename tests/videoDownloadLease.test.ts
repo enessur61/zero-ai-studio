@@ -88,6 +88,26 @@ try {
     assert.equal(revoked.filter((url) => url === 'blob:bfcache').length, 1);
   }
 
+  // A visibility event alone must not resume a page frozen by pagehide.
+  // Only pageshow proves that Safari restored the document from BFCache.
+  {
+    const fake = makeLifecycle();
+    scheduleDownloadUrlRevocation('blob:pagehide-visibility-race', 60_000, fake.lifecycle);
+    fake.advance(12_000, false);
+    fake.windowTarget.dispatch('pagehide');
+    fake.documentTarget.visibilityState = 'visible';
+    fake.documentTarget.dispatch('visibilitychange');
+    fake.advance(90_000);
+    assert.equal(revoked.includes('blob:pagehide-visibility-race'), false,
+      'visibilitychange cannot resume a page while pagehide is still active');
+    fake.windowTarget.dispatch('pageshow');
+    fake.advance(47_999);
+    assert.equal(revoked.includes('blob:pagehide-visibility-race'), false);
+    fake.advance(1);
+    assert.equal(revoked.filter((url) => url === 'blob:pagehide-visibility-race').length, 1,
+      'pageshow resumes exactly the remaining visible lease time');
+  }
+
   // Timer throttling while visible is reconciled against actual active elapsed time.
   {
     const fake = makeLifecycle();
