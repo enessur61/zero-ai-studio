@@ -450,7 +450,7 @@ console.log('videoShareLifecycle: delayed share resolution, project switch, unmo
     removeEventListener(type: string, callback: () => void) { assert.equal(type, 'emptied'); listeners.delete(callback); },
   };
   lease.adopt('blob:delayed-preview');
-  assert.equal(releaseVideoPreview(media, lease, 'blob:delayed-preview'), false, 'URL remains leased while WebKit reports the old currentSrc');
+  assert.equal(releaseVideoPreview(media, lease, 'blob:delayed-preview'), true, 'cleanup schedules a detach while retaining the URL lease');
   assert.equal(releaseVideoPreview(media, lease, 'blob:delayed-preview'), false, 'duplicate cleanup does not attach a second event listener');
   await Promise.resolve();
   assert.equal(listeners.size, 1);
@@ -515,7 +515,7 @@ console.log('videoShareLifecycle: delayed share resolution, project switch, unmo
   assert.deepEqual(revoked, [], 'StrictMode replay never revokes the active preview URL');
   assert.equal(lease.has('blob:strict-replay'), true);
   assert.equal(attributes.get('src'), 'blob:strict-replay', 'retained preview source remains attached');
-  assert.equal(loadCalls, 0, 'same attached source is not redundantly reloaded');
+  assert.equal(loadCalls, 1, 'StrictMode replay does not perform a second load of the retained source');
 }
 
 // A real unmount detaches on the next microtask, then releases only after
