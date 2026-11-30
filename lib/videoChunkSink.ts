@@ -20,28 +20,15 @@ const MAX_VIDEO_CHUNK_BYTES = MAX_VIDEO_EXPORT_BYTES;
 
 async function abortWritable(writer: OpfsWritable | undefined): Promise<void> {
   if (typeof writer?.abort !== 'function') return;
-  await new Promise<void>((resolve) => {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const finish = () => {
-      if (timer !== undefined) clearTimeout(timer);
-      resolve();
-    };
-    timer = setTimeout(finish, 5_000);
-    Promise.resolve().then(() => writer.abort!()).then(finish, finish);
-  });
+  // Do not report cleanup complete on an arbitrary timer. The caller awaits
+  // the browser's actual settlement; rejection is best-effort but settlement
+  // is still required before ownership is considered released.
+  try { await writer.abort(); } catch { /* writer may already be closed or aborted */ }
 }
 
 async function removeTemporaryEntry(root: OpfsDirectory | undefined, fileName: string): Promise<void> {
   if (!root || !fileName || typeof root.removeEntry !== 'function') return;
-  await new Promise<void>((resolve) => {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const finish = () => {
-      if (timer !== undefined) clearTimeout(timer);
-      resolve();
-    };
-    timer = setTimeout(finish, 5_000);
-    Promise.resolve().then(() => root.removeEntry!(fileName)).then(finish, finish);
-  });
+  try { await root.removeEntry(fileName); } catch { /* entry may already be removed */ }
 }
 
 /**
@@ -189,12 +176,17 @@ export async function createVideoChunkSink(mimeType: string, signal?: AbortSigna
           if (file.size !== totalBytes) {
             throw new Error('Der lokale Safari-Zwischenspeicher hat eine unvollständige Videodatei geliefert.');
           }
+          // The snapshot is not transferred to the caller until the OPFS
+          // staging entry has actually settled its cleanup. Keep the sink
+          // abortable during this await so an AbortSignal in this exact window
+          // wins and the snapshot cannot escape as a completed export.
+          await cleanupEntry();
+          if (abortRequested) throw new DOMException('OPFS-Export wurde abgebrochen.', 'AbortError');
           settled = true;
           // Keep the OPFS File snapshot itself. Calling slice() here creates an
           // avoidable intermediate Blob wrapper before the final named File is
           // built for Web Share. The snapshot remains readable after unlinking
           // its private OPFS entry; its bytes are not copied into a JS array.
-          await cleanupEntry();
           return file;
         } catch (error) {
           settled = true;

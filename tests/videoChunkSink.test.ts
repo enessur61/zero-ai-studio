@@ -411,6 +411,82 @@ try {
   await assert.rejects(abortedWriteSink.append(new Blob(['cancel'])), (error: Error) => error.name === 'AbortError');
   await abortedWriteSink.abort();
 
+  // Abort during post-snapshot staging-entry removal must still win over
+  // finalize(). The snapshot is not transferred until cleanup settles.
+  let finishSnapshotRemoval!: () => void;
+  let snapshotRemovalStarted = false;
+  let snapshotWriterAbortCount = 0;
+  let snapshotRemoveCount = 0;
+  setNavigator({ storage: { async getDirectory() {
+    return {
+      async getFileHandle() {
+        return {
+          async createWritable() {
+            return { async write() {}, async close() {}, async abort() { snapshotWriterAbortCount++; } };
+          },
+          async getFile() { return new File(['snapshot-ready'], 'snapshot.part'); },
+        };
+      },
+      async removeEntry() {
+        snapshotRemovalStarted = true;
+        snapshotRemoveCount++;
+        await new Promise<void>((resolve) => { finishSnapshotRemoval = resolve; });
+      },
+    };
+  } } });
+  const snapshotRace = await createVideoChunkSink('video/mp4');
+  await snapshotRace.append(new Blob(['snapshot-ready']));
+  const snapshotFinalizing = snapshotRace.finalize();
+  for (let i = 0; i < 12 && !snapshotRemovalStarted; i++) await Promise.resolve();
+  assert.equal(snapshotRemovalStarted, true, 'finalize reached OPFS staging cleanup after obtaining the File snapshot');
+  const snapshotAbort = snapshotRace.abort();
+  finishSnapshotRemoval();
+  await snapshotAbort;
+  await assert.rejects(snapshotFinalizing, (error: Error) => error.name === 'AbortError',
+    'abort during snapshot cleanup prevents the File from escaping as a successful export');
+  assert.equal(snapshotWriterAbortCount, 1, 'snapshot/finalize abort shares one writer cleanup');
+  assert.equal(snapshotRemoveCount, 1, 'snapshot/finalize abort shares one staging-entry cleanup');
+
+  // Abort and remove are not declared complete by a cleanup timeout. They
+  // remain pending until the browser's own cleanup promises settle.
+  let finishWriterAbort!: () => void;
+  let finishEntryRemove!: () => void;
+  let delayedAbortStarted = false;
+  let delayedRemoveStarted = false;
+  setNavigator({ storage: { async getDirectory() {
+    return {
+      async getFileHandle() {
+        return {
+          async createWritable() {
+            return { async write() {}, async close() {}, async abort() {
+              delayedAbortStarted = true;
+              await new Promise<void>((resolve) => { finishWriterAbort = resolve; });
+            } };
+          },
+          async getFile() { return new File([], 'unused.part'); },
+        };
+      },
+      async removeEntry() {
+        delayedRemoveStarted = true;
+        await new Promise<void>((resolve) => { finishEntryRemove = resolve; });
+      },
+    };
+  } } });
+  const delayedCleanupSink = await createVideoChunkSink('video/mp4');
+  await delayedCleanupSink.append(new Blob(['partial']));
+  let delayedAbortSettled = false;
+  const delayedCleanup = delayedCleanupSink.abort().then(() => { delayedAbortSettled = true; });
+  for (let i = 0; i < 12 && !delayedAbortStarted; i++) await Promise.resolve();
+  assert.equal(delayedAbortStarted, true);
+  assert.equal(delayedAbortSettled, false, 'abort does not claim completion while writer.abort is pending');
+  finishWriterAbort();
+  for (let i = 0; i < 12 && !delayedRemoveStarted; i++) await Promise.resolve();
+  assert.equal(delayedRemoveStarted, true);
+  assert.equal(delayedAbortSettled, false, 'abort waits for removeEntry after writer abort settles');
+  finishEntryRemove();
+  await delayedCleanup;
+  assert.equal(delayedAbortSettled, true);
+
   console.log('videoChunkSink: direct OPFS File snapshot, large Blob streaming, memory fallback, setup/write/finalize failure and abort cleanup checks passed');
 } finally {
   if (originalNavigator) Object.defineProperty(globalThis, 'navigator', originalNavigator);

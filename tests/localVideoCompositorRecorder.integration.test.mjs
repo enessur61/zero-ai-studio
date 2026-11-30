@@ -314,6 +314,25 @@ try {
   else delete window.document.visibilityState;
   installOpfsTestMode('off');
 
+  // MediaRecorder.onerror can race the asynchronous onstop finalizer after
+  // the OPFS File snapshot exists but before its staging entry is removed.
+  // The recorder error must win: no preview URL is created and cleanup is
+  // shared with the in-flight finalize operation.
+  installOpfsTestMode('pending-removal');
+  const urlsBeforeRecorderErrorRace = createdObjectUrls;
+  run = await render('success', false);
+  for (let i = 0; i < 30 && (!opfsGetFileCount || !resolvePendingOpfsRemoval); i++) await Promise.resolve();
+  assert.equal(opfsGetFileCount, 1, 'onstop finalizer obtained the OPFS snapshot');
+  assert.equal(typeof resolvePendingOpfsRemoval, 'function', 'onstop finalizer is waiting for OPFS removal');
+  latestRecorder.onerror?.({ error: new Error('simulated recorder error during snapshot cleanup') });
+  await assert.rejects(run.promise, /simulated recorder error during snapshot cleanup/);
+  assert.equal(opfsWriterAbortCount, 1, 'recorder error and finalizer share one writer abort');
+  assert.equal(opfsEntryRemoveCount, 1, 'recorder error and finalizer share one staging-entry removal');
+  assert.equal(createdObjectUrls, urlsBeforeRecorderErrorRace, 'recorder error during finalize never creates a decoder/share URL');
+  resolvePendingOpfsRemoval();
+  await Promise.resolve();
+  installOpfsTestMode('off');
+
   // Abort during an unresolved image load must actively cancel the image
   // request and settle the export without waiting for a future load event.
   const originalImage = globalThis.Image;
