@@ -366,4 +366,31 @@ gate.setMounted(true);
     'a completed cancellation is not reissued');
 }
 
+{
+  const revoked: string[] = [];
+  const lease = new ObjectUrlLease((url) => revoked.push(url));
+  lease.adopt('blob:preview-owned');
+  lease.adopt('blob:other-owner');
+  let pauseCalls = 0;
+  let detachCalls = 0;
+  let loadCalls = 0;
+  const media = {
+    pause() { pauseCalls++; },
+    removeAttribute(name: string) { if (name === 'src') detachCalls++; },
+    load() { loadCalls++; },
+  };
+  releaseVideoPreview(media, lease, 'blob:preview-owned');
+  releaseVideoPreview(media, lease, 'blob:preview-owned');
+  releaseVideoPreview(media, lease, 'blob:foreign-not-owned');
+  assert.deepEqual(revoked, ['blob:preview-owned'],
+    'duplicate preview cleanup revokes its exact owned URL once and never revokes a foreign URL');
+  assert.equal(lease.has('blob:other-owner'), true,
+    'releasing one preview cannot release another URL held by the same lease');
+  assert.equal(pauseCalls, 3);
+  assert.equal(detachCalls, 3);
+  assert.equal(loadCalls, 3);
+  lease.release('blob:other-owner');
+  assert.deepEqual(revoked, ['blob:preview-owned', 'blob:other-owner']);
+}
+
 console.log('videoShareLifecycle: delayed share resolution, project switch, unmount, retry, single-flight and stale-finally isolation passed');
