@@ -78,9 +78,14 @@ interface VideoStudioViewProps {
   activeProjectId?: string;
   soundtrack?: { url: string; title: string } | null;
   onProjectUpdated?: (project: StudioProject) => void;
+  /** Internal dependency seam for deterministic React DOM lifecycle integration tests. */
+  exportDependencies?: {
+    render: typeof renderTimelineVideo;
+    share: typeof shareOrDownloadVideo;
+  };
 }
 
-export function VideoStudioView({ projects, activeProjectId, soundtrack, onProjectUpdated }: VideoStudioViewProps) {
+export function VideoStudioView({ projects, activeProjectId, soundtrack, onProjectUpdated, exportDependencies }: VideoStudioViewProps) {
   const playbackStorage = getPlaybackSnapshotStorage();
   const initialPlaybackSnapshotRef = useRef<ProjectVideoPlaybackSnapshot | null>(null);
   const [selectedProjectId, setSelectedProjectId] = useState(() => {
@@ -748,7 +753,8 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
     if (!operation) return;
     const fileBaseName = (currentProject?.title || 'zero-film').replace(/[^a-z0-9-_]+/gi, '-').slice(0, 48);
     try {
-      const action = await shareOrDownloadVideo({
+      const shareVideo = exportDependencies?.share ?? shareOrDownloadVideo;
+      const action = await shareVideo({
         blob: currentResult.blob,
         mimeType: currentResult.mimeType,
         fileName: fileBaseName,
@@ -793,7 +799,8 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
     setError(null);
     setProgress({ pct: 2, label: 'Initialisiere Video-Pipeline...' });
     try {
-      const rendered = await renderTimelineVideo({
+      const renderVideo = exportDependencies?.render ?? renderTimelineVideo;
+      const rendered = await renderVideo({
         scenes,
         aspectRatio,
         burnSubtitles,
