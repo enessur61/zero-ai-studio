@@ -114,3 +114,8 @@ The chunk sink enforces the same 220 MiB hard ceiling itself, in addition to the
 Writer abort and temporary-entry cleanup are memoized so concurrent abort/finalize cleanup shares one operation. Abort races a pending write, close or getFile snapshot; a late browser Promise cannot turn the failed export into a successful snapshot. The cleanup operations have bounded best-effort waits, but Safari may suspend timers and OPFS operations; if WebKit kills the process or never resumes a pending operation, JavaScript cannot guarantee that the temporary entry was removed. `QuotaExceededError`, `NotReadableError` and `AbortError` are terminal after recording begins. The browser does not expose a reliable quota reservation for a future 20-minute recording, so a successful setup is not a guarantee that later writes will fit.
 
 The 220 MiB limit is a byte ceiling, not a promise of sufficient device storage or memory. No full Blob/ArrayBuffer conversion is introduced, and no zero-copy guarantee is made.
+
+
+## Compositor integration coverage for OPFS failures
+
+The JSDOM/FakeMediaRecorder integration suite injects an OPFS QuotaExceededError during the first recorder write, a NotReadableError from the final getFile() snapshot, and a write Promise held open while the document becomes hidden. These scenarios assert a single recorder stop, writer abort and temporary-entry cleanup, stopped stream tracks, released canvas backing store, and no object URL/decoder/share handoff for incomplete bytes. They are simulated browser lifecycle tests, not a physical iPhone/Safari storage-pressure measurement.

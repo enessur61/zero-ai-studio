@@ -48,6 +48,25 @@ function makeMp4Fixture(audio = true) {
  const moov=mp4Box('moov',concatBytes(movieHeader,mp4Track('vide',1,start),...(audio?[mp4Track('soun',2,start+4)]:[])));
  return concatBytes(ftyp,moov,mp4Box('mdat',new Uint8Array(8)));
 }
+let opfsTestMode = 'off', opfsWriterAbortCount = 0, opfsEntryRemoveCount = 0, opfsGetFileCount = 0, resolvePendingOpfsWrite = null;
+const originalStorageDescriptor = Object.getOwnPropertyDescriptor(window.navigator, 'storage');
+function installOpfsTestMode(mode) {
+  opfsTestMode = mode; opfsWriterAbortCount = 0; opfsEntryRemoveCount = 0; opfsGetFileCount = 0; resolvePendingOpfsWrite = null;
+  if (mode === 'off') { delete window.navigator.storage; return; }
+  Object.defineProperty(window.navigator, 'storage', { configurable: true, value: { async getDirectory() {
+    return { async getFileHandle() {
+      return { async createWritable() { return {
+        async write() {
+          if (opfsTestMode === 'quota') throw Object.assign(new Error('simulated OPFS quota'), { name: 'QuotaExceededError' });
+          if (opfsTestMode === 'pending-write') await new Promise((resolve) => { resolvePendingOpfsWrite = resolve; });
+        },
+        async close() {},
+        async abort() { opfsWriterAbortCount++; },
+      }; },
+      async getFile() { opfsGetFileCount++; if (opfsTestMode === 'unreadable') throw Object.assign(new Error('simulated snapshot read failure'), { name: 'NotReadableError' }); return new File(['unused'], 'opfs-test.mp4'); } };
+    }, async removeEntry() { opfsEntryRemoveCount++; } };
+  } } });
+}
 const tracks = []; let createdObjectUrls = 0, revokedObjectUrls = 0; let recorderMode = 'success', audioCloseCount = 0, sourceStopCount = 0, keepAliveStopCount = 0, supportsMp4 = false, forceEmptyMime = false, recordedContainer = 'webm', recorderStopCount = 0, latestRecorder = null;
 class FakeTrack {
   constructor(kind) { this.kind = kind; this.stopped = false; tracks.push(this); }
@@ -226,6 +245,60 @@ try {
   assert.equal(createdCanvases.at(-1)?.width, 0, 'backgrounding during audio setup releases canvas');
   if (earlyVisibilityDescriptor) Object.defineProperty(window.document, 'visibilityState', earlyVisibilityDescriptor);
   else delete window.document.visibilityState;
+
+  // OPFS quota exhaustion after recorder start is terminal: stop once,
+  // abort/remove the OPFS staging file, release media resources and never
+  // create a decoder/share object URL.
+  installOpfsTestMode('quota');
+  const urlsBeforeQuotaFailure = createdObjectUrls;
+  const stopsBeforeQuotaFailure = recorderStopCount;
+  run = await render('success');
+  await assert.rejects(run.promise, /Zwischenspeicher konnte einen Recorder-Abschnitt nicht sichern/);
+  assert.equal(recorderStopCount, stopsBeforeQuotaFailure + 1, 'OPFS write failure stops MediaRecorder exactly once');
+  assert.equal(opfsWriterAbortCount, 1, 'OPFS writer is aborted after quota failure');
+  assert.equal(opfsEntryRemoveCount, 1, 'quota failure removes the temporary OPFS entry once');
+  assert.equal(opfsGetFileCount, 0, 'quota failure never snapshots or finalizes partial bytes');
+  assert.equal(createdObjectUrls, urlsBeforeQuotaFailure, 'failed OPFS bytes never reach decoder or share URL creation');
+  assert.ok(tracks.every((track) => track.stopped), 'quota failure releases every MediaStream track');
+  assert.equal(createdCanvases.at(-1)?.width, 0, 'quota failure releases canvas backing memory');
+  installOpfsTestMode('off');
+
+  // A NotReadableError from the OPFS snapshot rejects finalization before
+  // decoder/share handoff and still releases the recorder's resources.
+  installOpfsTestMode('unreadable');
+  const urlsBeforeSnapshotFailure = createdObjectUrls;
+  const stopsBeforeSnapshotFailure = recorderStopCount;
+  run = await render('success');
+  await assert.rejects(run.promise, /simulated snapshot read failure/);
+  assert.equal(recorderStopCount, stopsBeforeSnapshotFailure + 1);
+  assert.equal(opfsGetFileCount, 1);
+  assert.equal(opfsWriterAbortCount, 1);
+  assert.equal(opfsEntryRemoveCount, 1);
+  assert.equal(createdObjectUrls, urlsBeforeSnapshotFailure, 'unreadable OPFS snapshot never reaches browser decoder');
+  assert.ok(tracks.every((track) => track.stopped));
+  assert.equal(createdCanvases.at(-1)?.width, 0);
+  installOpfsTestMode('off');
+
+  // A pending OPFS write plus Safari backgrounding must abort the writer,
+  // reject the render, and never wait for the unresolved write to complete.
+  installOpfsTestMode('pending-write');
+  const urlsBeforeSuspendedWrite = createdObjectUrls;
+  run = await render('success');
+  for (let i = 0; i < 20 && !resolvePendingOpfsWrite; i++) await Promise.resolve();
+  assert.equal(typeof resolvePendingOpfsWrite, 'function', 'the OPFS write is intentionally pending');
+  const suspendedVisibility = Object.getOwnPropertyDescriptor(window.document, 'visibilityState');
+  Object.defineProperty(window.document, 'visibilityState', { configurable: true, value: 'hidden' });
+  window.document.dispatchEvent(new window.Event('visibilitychange'));
+  await assert.rejects(run.promise, /Hintergrund verschoben/);
+  assert.equal(opfsWriterAbortCount, 1, 'backgrounding aborts the pending OPFS writer');
+  assert.equal(opfsEntryRemoveCount, 1, 'backgrounding removes the temporary entry best-effort');
+  assert.equal(createdObjectUrls, urlsBeforeSuspendedWrite, 'suspended incomplete output never reaches decode/share');
+  assert.ok(tracks.every((track) => track.stopped));
+  assert.equal(createdCanvases.at(-1)?.width, 0);
+  resolvePendingOpfsWrite();
+  if (suspendedVisibility) Object.defineProperty(window.document, 'visibilityState', suspendedVisibility);
+  else delete window.document.visibilityState;
+  installOpfsTestMode('off');
 
   // Abort during an unresolved image load must actively cancel the image
   // request and settle the export without waiting for a future load event.
