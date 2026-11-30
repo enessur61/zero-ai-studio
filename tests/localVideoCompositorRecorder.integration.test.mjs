@@ -3,8 +3,13 @@ import { JSDOM } from 'jsdom';
 const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'http://localhost/', pretendToBeVisual: true });
 const { window } = dom;
 const originalSetTimeout = window.setTimeout.bind(window);
-window.setTimeout = (callback, delay = 0, ...args) => { if (delay > 1000) return 0; queueMicrotask(() => callback(...args)); return 1; };
-window.clearTimeout = () => {};
+const longTimers = [];
+window.setTimeout = (callback, delay = 0, ...args) => {
+  if (delay > 1000) { const timer = { callback: () => callback(...args), delay, cleared: false }; longTimers.push(timer); return longTimers.length; }
+  queueMicrotask(() => callback(...args)); return 1;
+};
+window.clearTimeout = (id) => { if (id > 0 && longTimers[id - 1]) longTimers[id - 1].cleared = true; };
+function fireLongTimer(delay) { const timer = longTimers.find((item) => item.delay === delay && !item.cleared); assert.ok(timer, `expected active ${delay}ms timer`); timer.cleared = true; timer.callback(); }
 function concatBytes(...parts) { const out = new Uint8Array(parts.reduce((n,p)=>n+p.length,0)); let o=0; for(const p of parts){out.set(p,o);o+=p.length;} return out; }
 function mp4U32(n) { const a=new Uint8Array(4);new DataView(a.buffer).setUint32(0,n);return a; }
 function mp4Box(type,payload) { const a=new Uint8Array(8+payload.length);new DataView(a.buffer).setUint32(0,a.length);a.set([...type].map(c=>c.charCodeAt(0)),4);a.set(payload,8);return a; }
@@ -25,7 +30,7 @@ function makeMp4Fixture(audio = true) {
  const moov=mp4Box('moov',concatBytes(mp4Track('vide',1,start),...(audio?[mp4Track('soun',2,start+4)]:[])));
  return concatBytes(ftyp,moov,mp4Box('mdat',new Uint8Array(8)));
 }
-const tracks = []; let recorderMode = 'success', audioCloseCount = 0, sourceStopCount = 0, keepAliveStopCount = 0, supportsMp4 = false, forceEmptyMime = false, recordedContainer = 'webm';
+const tracks = []; let recorderMode = 'success', audioCloseCount = 0, sourceStopCount = 0, keepAliveStopCount = 0, supportsMp4 = false, forceEmptyMime = false, recordedContainer = 'webm', recorderStopCount = 0, latestRecorder = null;
 class FakeTrack {
   constructor(kind) { this.kind = kind; this.stopped = false; tracks.push(this); }
   stop() { this.stopped = true; }
@@ -44,6 +49,7 @@ class FakeMediaRecorder {
     // negotiated container MIME.
     this.mimeType = forceEmptyMime ? '' : options.mimeType?.split(';')[0] || 'video/webm';
     this.state = 'inactive';
+    latestRecorder = this;
   }
   start() {
     this.state = 'recording';
@@ -52,14 +58,20 @@ class FakeMediaRecorder {
   }
   stop() {
     if (this.state !== 'recording') return;
+    recorderStopCount += 1;
     this.state = 'inactive';
-    if (recorderMode !== 'empty' && recorderMode !== 'error') {
-      const bytes = recordedContainer === 'webm'
-        ? new Uint8Array([0x1a, 0x45, 0xdf, 0xa3, 0x93, 0x42])
-        : makeMp4Fixture(recordedContainer !== 'mp4-no-audio');
-      this.ondataavailable?.({ data: recorderMode === 'oversized' ? { size: 221 * 1024 * 1024 } : new Blob([bytes], { type: this.mimeType }) });
-    }
-    this.onstop?.();
+    if (recorderMode === 'stop-no-event') return;
+    const finish = () => {
+      if (recorderMode !== 'empty' && recorderMode !== 'error') {
+        const bytes = recordedContainer === 'webm'
+          ? new Uint8Array([0x1a, 0x45, 0xdf, 0xa3, 0x93, 0x42])
+          : makeMp4Fixture(recordedContainer !== 'mp4-no-audio');
+        this.ondataavailable?.({ data: recorderMode === 'oversized' ? { size: 221 * 1024 * 1024 } : new Blob([bytes], { type: this.mimeType }) });
+      }
+      this.onstop?.();
+    };
+    if (recorderMode === 'delayed-stop') window.setTimeout(finish, 25);
+    else finish();
   }
 }
 class FakeAudioContext {
@@ -134,6 +146,60 @@ try {
   assert.equal(audioCloseCount, run.beforeClose + 1, 'cancel must close AudioContext');
   assert.equal(createdCanvases.at(-1)?.width, 0, 'cancel must release canvas backing memory');
 
+  // Abort during an unresolved image load must actively cancel the image
+  // request and settle the export without waiting for a future load event.
+  const originalImage = globalThis.Image;
+  const pendingImages = [];
+  globalThis.Image = class PendingImage {
+    width = 100; height = 100; crossOrigin = ''; onload = null; onerror = null; _src = '';
+    constructor() { pendingImages.push(this); }
+    set src(value) { this._src = value; }
+    get src() { return this._src; }
+  };
+  const loadAbort = new AbortController();
+  run = await render('success', false, { scenes: [{ ...scene, imageUrl: 'https://example.test/pending.jpg' }], signal: loadAbort.signal });
+  for (let i = 0; i < 12 && pendingImages.length === 0; i++) await Promise.resolve();
+  assert.equal(pendingImages.length, 1, 'image loading is pending before cancellation');
+  loadAbort.abort();
+  await assert.rejects(run.promise, (error) => error.name === 'AbortError');
+  assert.equal(pendingImages[0].src, '', 'abort clears the pending image source');
+  assert.ok(tracks.every((track) => track.stopped));
+  assert.equal(createdCanvases.at(-1)?.width, 0);
+  globalThis.Image = originalImage;
+
+  // A Safari background transition aborts the export, and simultaneous
+  // external abort/background events must still call MediaRecorder.stop once.
+  const visibilityDescriptor = Object.getOwnPropertyDescriptor(window.document, 'visibilityState');
+  const visibilityAbort = new AbortController();
+  const beforeStopCount = recorderStopCount;
+  run = await render('success', false, { signal: visibilityAbort.signal });
+  for (let i = 0; i < 12 && (!latestRecorder || latestRecorder.state !== 'recording'); i++) await Promise.resolve();
+  Object.defineProperty(window.document, 'visibilityState', { configurable: true, value: 'hidden' });
+  window.document.dispatchEvent(new window.Event('visibilitychange'));
+  visibilityAbort.abort();
+  await assert.rejects(run.promise, /Hintergrund verschoben|AbortError/);
+  assert.equal(recorderStopCount, beforeStopCount + 1, 'racing lifecycle aborts stop the recorder exactly once');
+  assert.ok(tracks.every((track) => track.stopped));
+  assert.equal(createdCanvases.at(-1)?.width, 0);
+  if (visibilityDescriptor) Object.defineProperty(window.document, 'visibilityState', visibilityDescriptor);
+  else delete window.document.visibilityState;
+
+  // stop may be delivered asynchronously by Safari; the final dataavailable
+  // event must be flushed before the OPFS/memory sink is finalized.
+  run = await render('delayed-stop', false);
+  const delayed = await run.promise;
+  assert.ok(delayed.sizeBytes > 0);
+  assert.ok(tracks.every((track) => track.stopped));
+
+  // If Safari changes recorder state but never dispatches stop, the 60s
+  // watchdog rejects the export and still releases all media resources.
+  run = await render('stop-no-event', false);
+  for (let i = 0; i < 20 && !longTimers.some((timer) => timer.delay === 60_000 && !timer.cleared); i++) await Promise.resolve();
+  fireLongTimer(60_000);
+  await assert.rejects(run.promise, /kein stop-Event/);
+  assert.ok(tracks.every((track) => track.stopped));
+  assert.equal(createdCanvases.at(-1)?.width, 0);
+
   const originalUserAgent = window.navigator.userAgent;
   Object.defineProperty(window.navigator, 'userAgent', { configurable: true, value: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Version/18.0 Mobile/15E148 Safari/604.1' });
   supportsMp4 = true;
@@ -165,5 +231,5 @@ try {
   forceEmptyMime = false;
   recordedContainer = 'webm';
   Object.defineProperty(window.navigator, 'userAgent', { configurable: true, value: originalUserAgent });
-  console.log('renderTimelineVideo JSDOM/FakeMediaRecorder integration: MP4/WebM signatures, iPhone MP4 gate, empty chunks, error, early stop, suspended audio and cleanup checks passed');
+  console.log('renderTimelineVideo JSDOM/FakeMediaRecorder integration: MP4/WebM, abort during image load, Safari background, idempotent stop, delayed/missing stop event and cleanup checks passed');
 } finally { window.setTimeout = originalSetTimeout; dom.window.close(); }
