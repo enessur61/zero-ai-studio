@@ -34,6 +34,8 @@ function makeLifecycle() {
   const documentTarget = new FakeTarget() as FakeTarget & { visibilityState: DocumentVisibilityState };
   documentTarget.visibilityState = 'visible';
   const windowTarget = new FakeTarget();
+  let failClearRemaining = 0;
+  let clearAttempts = 0;
   const lifecycle: DownloadLeaseLifecycle = {
     now: () => now,
     setTimeout: (callback, delayMs) => {
@@ -41,7 +43,7 @@ function makeLifecycle() {
       timers.set(id, { at: now + delayMs, callback });
       return id;
     },
-    clearTimeout: (id) => { if (failNextClear) { failNextClear = false; throw new Error('synthetic clearTimeout failure'); } timers.delete(id); },
+    clearTimeout: (id) => { clearAttempts += 1; if (failClearRemaining > 0) { failClearRemaining -= 1; throw new Error('synthetic clearTimeout failure'); } timers.delete(id); },
     document: documentTarget as unknown as DownloadLeaseLifecycle['document'],
     window: windowTarget as unknown as DownloadLeaseLifecycle['window'],
   };
@@ -62,7 +64,6 @@ function makeLifecycle() {
   };
   let failSchedulesRemaining = 0;
   let scheduleAttempts = 0;
-  let failNextClear = false;
   lifecycle.setTimeout = (callback, delayMs) => {
     scheduleAttempts += 1;
     if (failSchedulesRemaining > 0) { failSchedulesRemaining -= 1; throw new Error('synthetic timer scheduling failure'); }
@@ -70,7 +71,7 @@ function makeLifecycle() {
     timers.set(id, { at: now + delayMs, callback });
     return id;
   };
-  return { lifecycle, documentTarget, windowTarget, advance, timers, failNextSchedule: (count = 1) => { failSchedulesRemaining += count; }, getScheduleAttempts: () => scheduleAttempts, failNextClear: () => { failNextClear = true; } };
+  return { lifecycle, documentTarget, windowTarget, advance, timers, failNextSchedule: (count = 1) => { failSchedulesRemaining += count; }, getScheduleAttempts: () => scheduleAttempts, failNextClear: (count = 1) => { failClearRemaining += count; }, getClearAttempts: () => clearAttempts };
 }
 
 const originalRevoke = URL.revokeObjectURL;
@@ -542,6 +543,78 @@ try {
     assert.equal(revoked.filter((url) => url === 'blob:expired-before-pagehide').length, 1);
     timer.callback();
     assert.equal(revoked.filter((url) => url === 'blob:expired-before-pagehide').length, 1);
+  }
+
+  // Repeated same-turn visibility/pagehide/pageshow events with clearTimeout
+  // failures: stale physical timers cannot consume time twice or own the new generation.
+  {
+    const fake = makeLifecycle();
+    scheduleDownloadUrlRevocation('blob:concurrent-clear-races', 60_000, fake.lifecycle);
+    const [firstId, first] = [...fake.timers.entries()][0];
+    fake.advance(8_000, false);
+    fake.failNextClear();
+    fake.documentTarget.visibilityState = 'hidden';
+    fake.documentTarget.dispatch('visibilitychange');
+    assert.equal(fake.getClearAttempts(), 1);
+    assert.equal(fake.timers.has(firstId), true, 'failed clear leaves a physically pending stale timer');
+    first.callback();
+    first.callback();
+    assert.equal(revoked.includes('blob:concurrent-clear-races'), false);
+    fake.windowTarget.dispatch('pagehide');
+    fake.documentTarget.visibilityState = 'visible';
+    fake.documentTarget.dispatch('visibilitychange');
+    fake.advance(90_000);
+    assert.equal(fake.timers.size, 0, 'pagehide prevents a hidden-page retry');
+    fake.windowTarget.dispatch('pageshow');
+    const resumed1 = [...fake.timers.entries()][0];
+    assert.ok(resumed1);
+    assert.equal(resumed1[1].at - 98_000, 52_000, 'only eight visible seconds were consumed');
+    fake.advance(3_000, false);
+    fake.failNextClear();
+    fake.windowTarget.dispatch('pagehide');
+    assert.equal(fake.getClearAttempts(), 2, 'second generation also experiences clearTimeout failure');
+    fake.documentTarget.visibilityState = 'hidden';
+    fake.advance(120_000);
+    fake.documentTarget.visibilityState = 'visible';
+    fake.documentTarget.dispatch('visibilitychange');
+    assert.equal(fake.timers.size, 0, 'visibilitychange cannot bypass pagehide after stale callbacks elapse');
+    fake.windowTarget.dispatch('pageshow');
+    const resumed2 = [...fake.timers.entries()][0];
+    assert.ok(resumed2);
+    assert.equal(resumed2[1].at - 221_000, 49_000, 'remaining time is 60s minus 8s minus 3s, not double-subtracted');
+    first.callback();
+    first.callback();
+    resumed1[1].callback();
+    resumed1[1].callback();
+    assert.equal(fake.timers.get(resumed2[0]), resumed2[1],
+      'stale callbacks cannot clear or replace the current timer owner');
+    assert.equal(revoked.includes('blob:concurrent-clear-races'), false);
+    fake.advance(48_999);
+    assert.equal(revoked.includes('blob:concurrent-clear-races'), false);
+    fake.advance(1);
+    assert.equal(revoked.filter((url) => url === 'blob:concurrent-clear-races').length, 1);
+    first.callback();
+    resumed1[1].callback();
+    resumed2[1].callback();
+    assert.equal(revoked.filter((url) => url === 'blob:concurrent-clear-races').length, 1);
+  }
+
+  // clearTimeout can fail immediately before the final visible-time release.
+  {
+    const fake = makeLifecycle();
+    scheduleDownloadUrlRevocation('blob:clear-fails-before-revoke', 5_000, fake.lifecycle);
+    const [id, timer] = [...fake.timers.entries()][0];
+    fake.advance(6_000, false);
+    fake.failNextClear();
+    fake.windowTarget.dispatch('pagehide');
+    assert.equal(fake.getClearAttempts(), 1);
+    assert.equal(fake.timers.has(id), true, 'failed clear leaves a physical callback pending');
+    fake.windowTarget.dispatch('pageshow');
+    assert.equal(revoked.filter((url) => url === 'blob:clear-fails-before-revoke').length, 1,
+      'visible restoration releases the already-expired lease immediately');
+    timer.callback();
+    timer.callback();
+    assert.equal(revoked.filter((url) => url === 'blob:clear-fails-before-revoke').length, 1);
   }
 
   console.log('videoDownloadLease: visible-time lease, hidden/pagehide pause, pageshow resume, stale timer and exact-once cleanup fixtures passed');

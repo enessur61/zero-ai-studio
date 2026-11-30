@@ -50,15 +50,18 @@ window.addEventListener = (type, listener, options) => {
   trackAdd('window', type, listener);
   return originalWindowAdd(type, listener, options);
 };
-let failClearTimeoutOnce = false;
+let failClearTimeoutRemaining = 0;
+let clearTimeoutAttempts = 0;
 const removeFailureCounts = new Map();
 const removeAttempts = new Map();
 window.clearTimeout = (id) => {
-  if (failClearTimeoutOnce) { failClearTimeoutOnce = false; throw new Error('synthetic clearTimeout failure'); }
+  clearTimeoutAttempts += 1;
+  if (failClearTimeoutRemaining > 0) { failClearTimeoutRemaining -= 1; throw new Error('synthetic clearTimeout failure'); }
   const timer = [...longTimers, ...heldFrameTimers].find((item) => item.id === id);
   if (timer) timer.cleared = true;
 };
-function failNextClearTimeout() { failClearTimeoutOnce = true; }
+function failNextClearTimeout(count = 1) { failClearTimeoutRemaining += Math.max(0, Math.floor(count)); }
+function getClearTimeoutAttempts() { return clearTimeoutAttempts; }
 function failNextRemoveEventListener(target, type, count = 1) { removeFailureCounts.set(`${target}:${type}`, count); }
 function trackRemove(target, type, listener) {
   const key = `${target}:${type}`;
@@ -289,6 +292,7 @@ async function render(mode, withAudio = true, extraOptions = {}) {
     getListenerAddAttempts,
     getActiveListenerCount,
     failNextClearTimeout,
+    getClearTimeoutAttempts,
     failNextRemoveEventListener,
     getRemoveAttempts,
     getActiveLongTimer,

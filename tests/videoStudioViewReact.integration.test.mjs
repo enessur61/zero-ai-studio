@@ -696,6 +696,83 @@ try {
   else delete window.document.visibilityState;
   assert.ok(!revoked.includes(soundtrackUrl), 'foreign audio URL remains borrowed after lease completion');
 
+  // Real React download handoff under concurrent lifecycle events and
+  // repeated clearTimeout failures; old callbacks cannot own a later generation.
+  const clearRaceRootNode = window.document.createElement('div');
+  window.document.body.appendChild(clearRaceRootNode);
+  const clearRaceRoot = createRoot(clearRaceRootNode);
+  await act(async () => { clearRaceRoot.render(renderView()); await tick(); });
+  await clickButton((label) => label.includes('Video rendern'));
+  assert.equal(renderCalls.length, 10);
+  await settleRender(9);
+  assert.equal(renderCalls[9].result.audioPlaybackVerified, false);
+  nativeShareMode = 'unavailable';
+  await clickButton((label) => label.includes('Auf dem iPhone teilen oder sichern'));
+  await clickButton((label) => label.includes('Auf dem iPhone teilen oder sichern'));
+  const clearRaceVisibilityDescriptor = Object.getOwnPropertyDescriptor(window.document, 'visibilityState');
+  const clearRaceDownloadUrl = anchorHandoffs.at(-1).href;
+  const clearRacePreviewUrl = renderCalls[9].result.videoUrl;
+  assert.match(clearRaceDownloadUrl, /^blob:/);
+  const clearRaceInitial = harness.getActiveLongTimer(60_000);
+  assert.ok(clearRaceInitial);
+  const clearAttemptsBefore = harness.getClearTimeoutAttempts();
+  harness.advanceTime(8_000);
+  harness.failNextClearTimeout();
+  setRaceVisibilityForClearTest('hidden');
+  window.document.dispatchEvent(new window.Event('visibilitychange'));
+  assert.equal(harness.getClearTimeoutAttempts(), clearAttemptsBefore + 1);
+  clearRaceInitial.callback();
+  clearRaceInitial.callback();
+  assert.ok(!revoked.includes(clearRaceDownloadUrl), 'stale callbacks after failed clear cannot revoke');
+  harness.advanceTime(90_000);
+  setRaceVisibilityForClearTest('visible');
+  window.document.dispatchEvent(new window.Event('visibilitychange'));
+  const clearRaceResume1 = harness.getActiveLongTimer(52_000);
+  assert.ok(clearRaceResume1, 'visible transition resumes the 52 seconds still owed');
+  harness.advanceTime(3_000);
+  harness.failNextClearTimeout();
+  window.dispatchEvent(new window.Event('pagehide'));
+  assert.equal(harness.getClearTimeoutAttempts(), clearAttemptsBefore + 2);
+  setRaceVisibilityForClearTest('hidden');
+  harness.advanceTime(120_000);
+  setRaceVisibilityForClearTest('visible');
+  window.document.dispatchEvent(new window.Event('visibilitychange'));
+  assert.equal(harness.getActiveLongTimer(49_000), null,
+    'visibilitychange cannot resume a page while pagehide is outstanding');
+  window.dispatchEvent(new window.Event('pageshow'));
+  const clearRaceResume2 = harness.getActiveLongTimer(49_000);
+  assert.ok(clearRaceResume2, 'pageshow restores exactly 49 visible seconds');
+  clearRaceInitial.callback();
+  clearRaceInitial.callback();
+  clearRaceResume1.callback();
+  clearRaceResume1.callback();
+  assert.equal(harness.getActiveLongTimer(49_000), clearRaceResume2,
+    'stale callbacks cannot clear or replace the active timer owner');
+  assert.ok(!revoked.includes(clearRaceDownloadUrl));
+  await selectProject('project-b');
+  await selectProject('project-a');
+  assert.ok(revoked.includes(clearRacePreviewUrl), 'A→B→A releases only the preview URL');
+  assert.ok(!revoked.includes(clearRaceDownloadUrl), 'project changes retain the active browser download URL');
+  assert.ok(!revoked.includes(soundtrackUrl), 'foreign audio URL remains borrowed');
+  await act(async () => { clearRaceRoot.unmount(); });
+  assert.ok(!revoked.includes(clearRaceDownloadUrl), 'React unmount does not revoke the download lease');
+  harness.advanceTime(48_999);
+  assert.ok(!revoked.includes(clearRaceDownloadUrl), 'no early release before all remaining visible time elapses');
+  harness.advanceTime(1);
+  clearRaceResume2.callback();
+  assert.equal(revoked.filter((url) => url === clearRaceDownloadUrl).length, 1,
+    'actual download URL is revoked exactly once');
+  clearRaceInitial.callback();
+  clearRaceResume1.callback();
+  clearRaceResume2.callback();
+  assert.equal(revoked.filter((url) => url === clearRaceDownloadUrl).length, 1,
+    'late duplicate callbacks after release remain inert');
+  assert.ok(!revoked.includes(soundtrackUrl));
+  if (clearRaceVisibilityDescriptor) Object.defineProperty(window.document, 'visibilityState', clearRaceVisibilityDescriptor);
+  else delete window.document.visibilityState;
+
+function setRaceVisibilityForClearTest(value) { Object.defineProperty(window.document, 'visibilityState', { configurable: true, value }); }
+
   console.log('VideoStudioView + renderTimelineVideo React DOM integration: StrictMode, actual MediaRecorder, A→B→A abort, audio resume abort, recording unmount, late-result revocation, preview ownership, native File share, AbortError, share-unavailable, download-requested versus opened, preview ownership and borrowed audio ownership covered.');
 } finally {
   URL.revokeObjectURL = originalRevoke;
