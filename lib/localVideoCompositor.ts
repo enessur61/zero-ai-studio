@@ -491,7 +491,7 @@ export async function renderTimelineVideo(
   }
 
   let chunkSink: Awaited<ReturnType<typeof createVideoChunkSink>>;
-  try { chunkSink = await createVideoChunkSink(mimeType || recorder.mimeType || ''); }
+  try { chunkSink = await createVideoChunkSink(mimeType || recorder.mimeType || '', signal); }
   catch (error) {
     finalStream.getTracks().forEach((track) => { try { track.stop(); } catch { /* already stopped */ } });
     stopAudioKeepAlive();
