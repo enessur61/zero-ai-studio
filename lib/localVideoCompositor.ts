@@ -335,7 +335,7 @@ export async function renderTimelineVideo(
           throw new Error('ZERO konnte die Audiospur nicht starten, weil Safari die Audio-Aktivierung durch die Export-Schaltfläche verweigert hat. Bitte erneut direkt auf „Film erstellen“ tippen.');
         }
       }
-      if (audioCtx.state === 'suspended') await awaitWithAbort(audioCtx.resume(), renderSignal);
+      if (audioCtx.state === 'suspended') await awaitWithAbort(audioCtx.resume(), signal);
       if (audioCtx.state !== 'running') throw new Error('ZERO konnte die Audiospur nicht starten, weil Safari den AudioContext nicht freigegeben hat. Bitte den Export erneut direkt über die ZERO-Schaltfläche beginnen.');
       const dest = audioCtx.createMediaStreamDestination();
 
@@ -633,7 +633,7 @@ export async function renderTimelineVideo(
     if (audioCtx && scheduledSources.length > 0) {
       if (audioCtx.state === 'suspended') {
         try {
-          await awaitWithAbort(audioCtx.resume(), signal);
+          await awaitWithAbort(audioCtx.resume(), renderSignal);
         } catch (error) {
           if (signal?.aborted || (error instanceof DOMException && error.name === 'AbortError')) throw abortError();
           throw new Error('ZERO konnte die Audiospur nicht aktivieren. Bitte starte den Export erneut direkt über die Schaltfläche in Safari.');
