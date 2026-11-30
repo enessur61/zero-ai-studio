@@ -348,4 +348,36 @@ function makeVideo(durationSec: number) {
   assert.equal(result.video.durationSec, 1200, 'the exact 20-minute maximum is accepted');
 }
 
+{
+  const project = makeProject([makeScene(1, 20)]);
+  const controller = new AbortController();
+  const revoked: string[] = [];
+  const originalRevoke = URL.revokeObjectURL;
+  URL.revokeObjectURL = ((url: string) => { revoked.push(url); }) as typeof URL.revokeObjectURL;
+  try {
+    await assert.rejects(() => runAutonomousFilmProduction({
+      createDraft: async (signal) => {
+        assert.equal(signal, controller.signal, 'abort signal is propagated to the draft request');
+        return { project };
+      },
+      generateVoiceover: async (_scene, signal) => {
+        assert.equal(signal, controller.signal, 'abort signal is propagated to voice generation');
+        return { audioDataUrl: 'data:audio/wav;base64,AAAA' };
+      },
+      saveProject: async (_id, scenes, signal) => {
+        assert.equal(signal, controller.signal, 'abort signal is propagated to project persistence');
+        return { ...project, scenes };
+      },
+      renderVideo: async (_project, _progress, signal) => {
+        assert.equal(signal, controller.signal);
+        controller.abort();
+        return makeVideo(20);
+      },
+    }, undefined, controller.signal), (error: Error) => error.name === 'AbortError');
+    assert.deepEqual(revoked, ['blob:zero-test-video'], 'a completed compositor Blob URL is revoked when cancellation wins immediately after render');
+  } finally {
+    URL.revokeObjectURL = originalRevoke;
+  }
+}
+
 console.log('Film production pipeline tests passed: autonomous order, durable clip storage, upload-failure fallback, cleanup and hard 1200s cap.');
