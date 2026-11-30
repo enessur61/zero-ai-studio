@@ -91,20 +91,26 @@ export async function createVideoChunkSink(mimeType: string): Promise<VideoChunk
     },
     async finalize() {
       if (settled) throw new Error('Video-Speicher wurde bereits abgeschlossen.');
-      await pendingWrite;
-      await writer!.close();
-      const file = await handle!.getFile!();
-      if (file.size !== totalBytes) {
+      try {
+        await pendingWrite;
+        await writer!.close();
+        const file = await handle!.getFile!();
+        if (file.size !== totalBytes) {
+          throw new Error('Der lokale Safari-Zwischenspeicher hat eine unvollständige Videodatei geliefert.');
+        }
         settled = true;
+        // Keep the OPFS File snapshot itself. Calling slice() here creates an
+        // avoidable intermediate Blob wrapper before the final named File is
+        // built for Web Share. The snapshot remains readable after unlinking
+        // its private OPFS entry; its bytes are not copied into a JS array.
         await cleanupEntry();
-        throw new Error('Der lokale Safari-Zwischenspeicher hat eine unvollständige Videodatei geliefert.');
+        return file;
+      } catch (error) {
+        settled = true;
+        try { await writer!.abort?.(); } catch { /* writer may already be closed */ }
+        await cleanupEntry();
+        throw error;
       }
-      settled = true;
-      // getFile() returns a snapshot. A typed Blob slice preserves the content
-      // while allowing the temporary OPFS entry to be removed immediately.
-      const result = file.slice(0, file.size, mimeType);
-      await cleanupEntry();
-      return result;
     },
     async abort() {
       if (settled) return;
