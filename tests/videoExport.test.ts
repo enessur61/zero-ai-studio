@@ -7,7 +7,8 @@ let clickedDownload = '', sharedFile: File | undefined, shareAllowed = true, can
 let shareError: Error | undefined;
 const revokedUrls: string[] = [];
 const scheduledTimers: Array<() => void> = [];
-let clickThrows = false;\nconst fakeAnchor = { href: '', download: '', rel: '', style: { display: '' }, click() { if (clickThrows) throw new Error('synthetic download activation failure'); clickedDownload = this.download; }, remove() {} };
+let clickThrows = false;
+const fakeAnchor = { href: '', download: '', rel: '', style: { display: '' }, click() { if (clickThrows) throw new Error('synthetic download activation failure'); clickedDownload = this.download; }, remove() {} };
 Object.defineProperty(globalThis, 'navigator', { configurable: true, value: {
   canShare: () => { if (canShareThrows) throw new Error('canShare unavailable'); return shareAllowed; },
   share: async (data: ShareData) => {
@@ -15,8 +16,11 @@ Object.defineProperty(globalThis, 'navigator', { configurable: true, value: {
     if (shareError) throw shareError;
   },
 } });
-const fakeDocument = { visibilityState: 'visible', addEventListener() {}, removeEventListener() {}, createElement: () => { if (createElementThrows) throw new Error('DOM unavailable'); return fakeAnchor; }, body: { appendChild() {} } };\nObject.defineProperty(globalThis, 'document', { configurable: true, value: fakeDocument });
+const fakeDocument = { visibilityState: 'visible', addEventListener() {}, removeEventListener() {}, createElement: () => { if (createElementThrows) throw new Error('DOM unavailable'); return fakeAnchor; }, body: { appendChild() {} } };
+Object.defineProperty(globalThis, 'document', { configurable: true, value: fakeDocument });
 Object.defineProperty(globalThis, 'window', { configurable: true, value: {
+  addEventListener() {},
+  removeEventListener() {},
   setTimeout(callback: () => void, delay: number) {
     assert.equal(delay, 60_000, 'download URLs should remain alive long enough for Safari to consume them');
     scheduledTimers.push(callback);
@@ -101,14 +105,26 @@ try {
   assert.equal(sharedFile?.size, largeMp4.size, 'large file size is preserved for Web Share');
   assert.equal(sharedFile?.type, 'video/mp4');
 
-  // A URL created before DOM setup must still be revoked if anchor creation fails.
+  // Failed anchor creation/activation must not keep an unused large Blob URL alive.
   shareAllowed = false;
   createElementThrows = true;
   const timerCountBeforeDomFailure = scheduledTimers.length;
+  const revokeCountBeforeDomFailure = revokedUrls.length;
   await assert.rejects(shareOrDownloadVideo({ blob: mp4, mimeType: 'video/mp4', fileName: 'Dom-Failure' }), /DOM unavailable/);
-  assert.equal(scheduledTimers.length, timerCountBeforeDomFailure + 1, 'URL cleanup is scheduled even when anchor creation fails');
+  assert.equal(scheduledTimers.length, timerCountBeforeDomFailure, 'failed anchor creation must not schedule a delayed lease');
+  assert.equal(revokedUrls.length, revokeCountBeforeDomFailure + 1, 'failed anchor creation immediately releases its URL');
   createElementThrows = false;
+
+  clickThrows = true;
+  const revokeCountBeforeClickFailure = revokedUrls.length;
+  await assert.rejects(shareOrDownloadVideo({ blob: mp4, mimeType: 'video/mp4', fileName: 'Click-Failure' }), /activation failure/);
+  assert.equal(revokedUrls.length, revokeCountBeforeClickFailure + 1, 'a thrown anchor.click immediately releases the unused URL');
+  clickThrows = false;
+
   const beforeExactlyOnce = revokedUrls.length;
+  const timerCountBeforeSuccess = scheduledTimers.length;
+  assert.equal(await shareOrDownloadVideo({ blob: mp4, mimeType: 'video/mp4', fileName: 'Delayed' }), 'downloaded');
+  assert.equal(scheduledTimers.length, timerCountBeforeSuccess + 1);
   const delayedDownloadRevoke = scheduledTimers.at(-1)!;
   assert.equal(revokedUrls.length, beforeExactlyOnce, 'download URL remains valid until delayed cleanup runs');
   delayedDownloadRevoke();
