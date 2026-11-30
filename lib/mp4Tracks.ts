@@ -1,4 +1,3 @@
-import { MAX_VIDEO_EXPORT_BYTES, readVideoBlobRange, throwIfVideoAborted } from './videoValidation.ts';
 export interface Mp4TrackPresence {
   hasVideoTrack: boolean;
   hasAudioTrack: boolean;
@@ -532,24 +531,20 @@ function fragmentRun(
   return { count, bytes: byteCount, start, end: runEnd, firstSampleFlags };
 }
 
-export async function inspectMp4Tracks(blob: Blob, signal?: AbortSignal): Promise<Mp4TrackPresence> {
-  throwIfVideoAborted(signal);
-  if (blob.size > MAX_VIDEO_EXPORT_BYTES) throw Error('MP4 überschreitet das harte 220-MiB-Exportlimit.');
+export async function inspectMp4Tracks(blob: Blob): Promise<Mp4TrackPresence> {
   let offset = 0;
   let hasFtyp = false;
   let moovBytes: Uint8Array | null = null;
   let moovHeaderSize = 8;
   let moovOffset = -1;
   let ftypOffset = -1;
-  let fragmentMetadataBytes = 0;
   const moofs: Box[] = [];
   const mdats: MdatRange[] = [];
   const claimed: ClaimedRange[] = [];
 
   while (offset < blob.size) {
-    throwIfVideoAborted(signal);
     const remaining = blob.size - offset;
-    const header = await readVideoBlobRange(blob, offset, Math.min(blob.size, offset + 16), signal);
+    const header = new Uint8Array(await blob.slice(offset, Math.min(blob.size, offset + 16)).arrayBuffer());
     const box = boxHeader(header, 0, remaining);
     if (box.type === 'ftyp') { if (hasFtyp) throw Error('MP4 enthält mehrere ftyp-Container.'); hasFtyp = true; ftypOffset = offset; }
     if (box.type === 'moov') {
@@ -557,17 +552,15 @@ export async function inspectMp4Tracks(blob: Blob, signal?: AbortSignal): Promis
       if (box.size > MAX_META) throw Error('MP4-Metadaten zu groß.');
       moovHeaderSize = box.headerSize;
       moovOffset = offset;
-      moovBytes = await readVideoBlobRange(blob, offset, offset + box.size, signal);
+      moovBytes = new Uint8Array(await blob.slice(offset, offset + box.size).arrayBuffer());
     }
     if (box.type === 'moof') {
-      fragmentMetadataBytes += box.size;
-      if (box.size > MAX_META || fragmentMetadataBytes > MAX_META) throw Error('MP4-Fragment-Metadaten überschreiten das 64-MiB-Gesamtlimit.');
+      if (box.size > MAX_META) throw Error('MP4-Fragment-Metadaten zu groß.');
       moofs.push({ ...box, offset });
     }
     if (box.type === 'mdat') mdats.push({ start: offset + box.headerSize, end: offset + box.size });
     offset += box.size;
   }
-  throwIfVideoAborted(signal);
   if (!hasFtyp || !moovBytes || !mdats.length) throw Error('MP4 unvollständig: ftyp, moov oder mdat fehlen.');
 
   const moov = boxHeader(moovBytes, 0, moovBytes.length);
@@ -577,7 +570,6 @@ export async function inspectMp4Tracks(blob: Blob, signal?: AbortSignal): Promis
   }
   const tracks: Track[] = [];
   for (const trak of children(moovBytes, moov).filter((box) => box.type === 'trak')) {
-    throwIfVideoAborted(signal);
     const parts = children(moovBytes, trak);
     const tkhd = parts.find((box) => box.type === 'tkhd');
     const mdia = parts.find((box) => box.type === 'mdia');
@@ -611,12 +603,11 @@ export async function inspectMp4Tracks(blob: Blob, signal?: AbortSignal): Promis
     if (mvexBoxes.length !== 1) throw Error('Fragmentiertes MP4 benötigt genau einen mvex-Initialisierungscontainer.');
     for (const track of tracks) if (!defaults.has(track.id)) throw Error('Fragmentiertes MP4 benötigt einen trex-Default für jeden Audio-/Video-Track.');
     for (let moofIndex = 0; moofIndex < moofs.length; moofIndex++) {
-    throwIfVideoAborted(signal);
     const moof = moofs[moofIndex];
     const nextMoofOffset = moofs[moofIndex + 1]?.offset ?? blob.size;
     const fragmentMdats = mdats.filter((mdat) => mdat.start >= moof.offset + moof.size && mdat.start < nextMoofOffset);
     if (!fragmentMdats.length) throw Error('MP4-moof besitzt vor dem nächsten Fragment keine zugehörige mdat-Box.');
-    const fragmentBytes = await readVideoBlobRange(blob, moof.offset, moof.offset + moof.size, signal);
+    const fragmentBytes = new Uint8Array(await blob.slice(moof.offset, moof.offset + moof.size).arrayBuffer());
     if (['senc', 'saiz', 'saio'].some((fourcc) => containsFourcc(fragmentBytes, fourcc))) {
       throw Error('MP4-Fragment enthält nicht unterstützte verschlüsselte/auxiliary Sample-Daten-Metadaten.');
     }
@@ -665,7 +656,6 @@ export async function inspectMp4Tracks(blob: Blob, signal?: AbortSignal): Promis
     }
   }
 
-  throwIfVideoAborted(signal);
   claimed.sort((a, b) => a.start - b.start || a.end - b.end);
   for (let index = 1; index < claimed.length; index++) {
     if (claimed[index].start < claimed[index - 1].end) {
@@ -678,7 +668,6 @@ export async function inspectMp4Tracks(blob: Blob, signal?: AbortSignal): Promis
       throw Error('MP4-Videospur beginnt nicht mit einem nachweisbaren Sync-/Keyframe-Sample.');
     }
   }
-  throwIfVideoAborted(signal);
   const audio = tracks.filter((track) => track.kind === 'soun');
   const video = tracks.filter((track) => track.kind === 'vide');
   const audioSampleCount = audio.reduce((sum, track) => sum + track.sampleCount, 0);

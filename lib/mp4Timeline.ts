@@ -1,4 +1,3 @@
-import { MAX_VIDEO_EXPORT_BYTES, readVideoBlobRange, throwIfVideoAborted } from './videoValidation.ts';
 export interface Mp4TimelineTrack {
   id: number;
   kind: 'vide' | 'soun';
@@ -368,14 +367,11 @@ function presentation(track: InternalTrack, movieScale: number): {
     editDurationTicks: movieCursor,
   };
 }
-export async function inspectMp4Timeline(blob: Blob, signal?: AbortSignal): Promise<Mp4TimelineReport> {
-  throwIfVideoAborted(signal);
-  if (blob.size > MAX_VIDEO_EXPORT_BYTES) throw Error('MP4-Zeitachse überschreitet das harte 220-MiB-Exportlimit.');
+export async function inspectMp4Timeline(blob: Blob): Promise<Mp4TimelineReport> {
   let offset = 0, moovBytes: Uint8Array | null = null, metadataBytes = 0, waitingForMdat = false;
   const moofs: Uint8Array[] = [];
   while (offset < blob.size) {
-    throwIfVideoAborted(signal);
-    const header = await readVideoBlobRange(blob, offset, Math.min(blob.size, offset + 16), signal);
+    const header = new Uint8Array(await blob.slice(offset, offset + 16).arrayBuffer());
     if (header.length < 8) throw Error('MP4-Zeitbox am Dateiende abgeschnitten.');
     const view = new DataView(header.buffer, header.byteOffset, header.byteLength);
     const size32 = view.getUint32(0), type = String.fromCharCode(...header.slice(4, 8));
@@ -390,7 +386,7 @@ export async function inspectMp4Timeline(blob: Blob, signal?: AbortSignal): Prom
     if (type === 'moov') {
       if (moovBytes || size > MAX_META) throw Error('MP4-moov fehlt, ist doppelt oder zu groß.');
       metadataBytes += size;
-      moovBytes = await readVideoBlobRange(blob, offset, offset + size, signal);
+      moovBytes = new Uint8Array(await blob.slice(offset, offset + size).arrayBuffer());
     }
     if (type === 'moof') {
       waitingForMdat = true;
@@ -401,7 +397,6 @@ export async function inspectMp4Timeline(blob: Blob, signal?: AbortSignal): Prom
     if (metadataBytes > MAX_META) throw Error('MP4-Zeitmetadaten überschreiten das 64-MiB-Limit.');
     offset += size;
   }
-  throwIfVideoAborted(signal);
   if (waitingForMdat) throw Error('MP4-letztes Fragment besitzt kein abschließendes mdat.');
   if (!moovBytes) throw Error('MP4-moov fehlt.');
   const roots = parseBoxes(moovBytes, 0, moovBytes.length);
@@ -413,7 +408,6 @@ export async function inspectMp4Timeline(blob: Blob, signal?: AbortSignal): Prom
   if (containsAscii(moovBytes, 'iTunSMPB')) throw Error('MP4 enthält iTunSMPB-AAC-Priming-Metadaten, deren Padding-/Delay-Override ZERO derzeit nicht sicher interpretiert.');
   const tracks = new Map<number, InternalTrack>();
   for (const trak of top.filter(x => x.type === 'trak')) {
-    throwIfVideoAborted(signal);
     const parts = kids(moovBytes, trak), tkhd = parts.filter(x => x.type === 'tkhd'), mdias = parts.filter(x => x.type === 'mdia');
     if (tkhd.length !== 1 || mdias.length !== 1) throw Error('MP4-trak benötigt genau eine tkhd- und mdia-Box.');
     const tk = headerTimes(moovBytes, tkhd[0], 'tkhd'), mdia = mdias[0], mediaParts = kids(moovBytes, mdia);
@@ -438,14 +432,11 @@ export async function inspectMp4Timeline(blob: Blob, signal?: AbortSignal): Prom
   }
   let totalSamples = 0;
   for (const moofBytes of moofs) {
-    throwIfVideoAborted(signal);
     const rootsMoof = parseBoxes(moofBytes, 0, moofBytes.length);
     if (rootsMoof.length !== 1 || rootsMoof[0].type !== 'moof') throw Error('MP4-moof-Struktur ist ungültig.');
     parseFragments(moofBytes, rootsMoof[0], tracks, defaults);
   }
-  throwIfVideoAborted(signal);
   for (const track of tracks.values()) {
-    throwIfVideoAborted(signal);
     totalSamples += track.sampleCount;
     if (totalSamples > MAX_TOTAL_SAMPLES) throw Error('MP4 überschreitet das sichere Gesamtlimit für Zeitachsen-Samples.');
     if (!track.sampleCount || !track.decodeEnd) throw Error('MP4-Track enthält keine zeitlich nachweisbaren Samples.');
@@ -465,7 +456,6 @@ export async function inspectMp4Timeline(blob: Blob, signal?: AbortSignal): Prom
       minCompositionOffsetTicks: track.minOffset, maxCompositionOffsetTicks: track.maxOffset,
     };
   });
-  throwIfVideoAborted(signal);
   const v = reports.find(x => x.kind === 'vide');
   const audioTracks = reports.filter(x => x.kind === 'soun');
   if (!v || audioTracks.length > 1) throw Error('MP4 muss genau einen Videotrack und höchstens einen Audiotrack enthalten.');

@@ -1,3 +1,4 @@
+import { MAX_VIDEO_EXPORT_BYTES } from './videoValidation.ts';
 export interface BrowserVideoDecodeResult {
   videoUrl: string; durationSec: number; width: number; height: number;
   decodedFrames: number; checkedTimesSec: number[]; audioTrackDetected: boolean | null; audioPlaybackVerified: false;
@@ -146,7 +147,8 @@ function waitForDecodedFrame(video: VideoWithFrameCallback, targetTime: number, 
 /** The original Blob is passed to one object URL; no full-file ArrayBuffer copy is made. The URL transfers to the caller only on success. */
 export async function verifyBrowserVideoDecode(blob: Blob, expectedDurationSec: number, externalSignal?: AbortSignal, options: BrowserVideoDecodeOptions = {}): Promise<BrowserVideoDecodeResult> {
   if (!(blob instanceof Blob) || blob.size === 0) throw new Error('MP4-Decodierprüfung benötigt einen nichtleeren Video-Blob.');
-  if (!Number.isFinite(expectedDurationSec) || expectedDurationSec <= 0) throw new Error('MP4-Decodierprüfung erhielt eine ungültige erwartete Dauer.');
+  if (blob.size > MAX_VIDEO_EXPORT_BYTES) throw new Error('MP4 überschreitet das harte 220-MiB-Exportlimit vor der Safari-Decodierung.');
+  if (!Number.isFinite(expectedDurationSec) || expectedDurationSec <= 0 || expectedDurationSec > 1200) throw new Error('MP4-Decodierprüfung erhielt eine ungültige erwartete Dauer.');
   if (externalSignal?.aborted) throw abortReason(externalSignal);
   const lifecycle = createLifecycleSignal(externalSignal, options.lifecycle);
   const signal = lifecycle.signal;
