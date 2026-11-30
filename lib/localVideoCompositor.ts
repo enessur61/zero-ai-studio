@@ -250,9 +250,39 @@ export async function renderTimelineVideo(
   const { scenes, aspectRatio, burnSubtitles, audioUrl, includeSceneVoiceovers = true, signal, audioContext: suppliedAudioContext, audioContextReady, audioKeepAlive, onProgress } =
     options;
   let lifecycleError: Error | null = null;
+  const lifecycleController = new AbortController();
+  const renderSignal = lifecycleController.signal;
+  let stopRecorderForLifecycle: ((reason: Error) => void) | null = null;
+  const abortLifecycle = (reason: Error) => {
+    if (lifecycleError) return;
+    lifecycleError = reason;
+    lifecycleController.abort(reason);
+  };
+  const handleExternalAbort = () => {
+    const reason = abortError();
+    if (stopRecorderForLifecycle) stopRecorderForLifecycle(reason);
+    else abortLifecycle(reason);
+  };
+  const handleVisibilityChange = () => {
+    if (document.visibilityState === 'hidden') {
+      const reason = new Error('Safari hat ZERO in den Hintergrund verschoben. Der Videoexport wurde sicher abgebrochen; bitte ZERO während des Renderns im Vordergrund geöffnet lassen.');
+      if (stopRecorderForLifecycle) stopRecorderForLifecycle(reason);
+      else abortLifecycle(reason);
+    }
+  };
+  const handlePageHide = () => {
+    const reason = new Error('Safari hat die ZERO-Seite verlassen. Der unvollständige Videoexport wurde verworfen.');
+    if (stopRecorderForLifecycle) stopRecorderForLifecycle(reason);
+    else abortLifecycle(reason);
+  };
+  const removeLifecycleListeners = () => {
+    signal?.removeEventListener('abort', handleExternalAbort);
+    document.removeEventListener('visibilitychange', handleVisibilityChange);
+    window.removeEventListener('pagehide', handlePageHide);
+  };
   const throwIfAborted = () => {
-    if (signal?.aborted) throw abortError();
     if (lifecycleError) throw lifecycleError;
+    if (signal?.aborted || renderSignal.aborted) throw abortError();
   };
   throwIfAborted();
   const renderScenes = normalizeSceneDurationsForRender(scenes);
