@@ -5,6 +5,28 @@ const { window } = dom;
 const originalSetTimeout = window.setTimeout.bind(window);
 window.setTimeout = (callback, delay = 0, ...args) => { if (delay > 1000) return 0; queueMicrotask(() => callback(...args)); return 1; };
 window.clearTimeout = () => {};
+function concatBytes(...parts) {
+  const output = new Uint8Array(parts.reduce((sum, part) => sum + part.length, 0));
+  let offset = 0;
+  for (const part of parts) { output.set(part, offset); offset += part.length; }
+  return output;
+}
+function mp4Box(type, payload) {
+  const output = new Uint8Array(8 + payload.length);
+  new DataView(output.buffer).setUint32(0, output.length);
+  output.set([...type].map((char) => char.charCodeAt(0)), 4);
+  output.set(payload, 8);
+  return output;
+}
+function mp4Track(kind) {
+  const payload = new Uint8Array(24);
+  payload.set([...kind].map((char) => char.charCodeAt(0)), 8);
+  return mp4Box('trak', mp4Box('mdia', mp4Box('hdlr', payload)));
+}
+function makeMp4Fixture(audio = true) {
+  const moov = mp4Box('moov', audio ? concatBytes(mp4Track('vide'), mp4Track('soun')) : mp4Track('vide'));
+  return concatBytes(mp4Box('ftyp', new Uint8Array(16)), moov, mp4Box('mdat', new Uint8Array([1, 2, 3])));
+}
 const tracks = []; let recorderMode = 'success', audioCloseCount = 0, sourceStopCount = 0, supportsMp4 = false, forceEmptyMime = false, recordedContainer = 'webm';
 class FakeTrack {
   constructor(kind) { this.kind = kind; this.stopped = false; tracks.push(this); }
@@ -36,7 +58,7 @@ class FakeMediaRecorder {
     if (recorderMode !== 'empty' && recorderMode !== 'error') {
       const bytes = recordedContainer === 'webm'
         ? new Uint8Array([0x1a, 0x45, 0xdf, 0xa3, 0x93, 0x42])
-        : new Uint8Array([0, 0, 0, 24, 0x66, 0x74, 0x79, 0x70]);
+        : makeMp4Fixture(recordedContainer !== 'mp4-no-audio');
       this.ondataavailable?.({ data: new Blob([bytes], { type: this.mimeType }) });
     }
     this.onstop?.();
@@ -106,6 +128,12 @@ try {
   const iphoneMp4 = await run.promise;
   assert.equal(iphoneMp4.mimeType, 'video/mp4', 'iPhone export must be based on actual MP4 container signature');
   assert.equal(iphoneMp4.hasAudioTrack, true);
+  assert.equal(iphoneMp4.audioTrackVerified, true, 'MP4 audio must be confirmed from its hdlr track metadata');
+  recordedContainer = 'mp4-no-audio';
+  run = await render('success');
+  await assert.rejects(run.promise, /nicht in das fertige MP4 gemuxt/);
+  assert.ok(tracks.every((track) => track.stopped));
+  recordedContainer = 'mp4';
   assert.ok(tracks.every((track) => track.stopped));
   supportsMp4 = false;
   run = await render('success');
@@ -119,6 +147,7 @@ try {
   run = await render('success');
   const defaultRecorderMp4 = await run.promise;
   assert.equal(defaultRecorderMp4.mimeType, 'video/mp4');
+  assert.equal(defaultRecorderMp4.audioTrackVerified, true);
   assert.equal(defaultRecorderMp4.blob?.type, '');
   forceEmptyMime = false;
   recordedContainer = 'webm';
