@@ -57,7 +57,7 @@ class FakeMediaRecorder {
       const bytes = recordedContainer === 'webm'
         ? new Uint8Array([0x1a, 0x45, 0xdf, 0xa3, 0x93, 0x42])
         : makeMp4Fixture(recordedContainer !== 'mp4-no-audio');
-      this.ondataavailable?.({ data: new Blob([bytes], { type: this.mimeType }) });
+      this.ondataavailable?.({ data: recorderMode === 'oversized' ? { size: 221 * 1024 * 1024 } : new Blob([bytes], { type: this.mimeType }) });
     }
     this.onstop?.();
   }
@@ -112,6 +112,8 @@ try {
   assert.equal(audioCloseCount, run.beforeClose + 1); assert.equal(sourceStopCount, run.beforeSourceStop + 1);
   run = await render('empty'); await assert.rejects(run.promise, /keine Videodaten/i);
   assert.ok(tracks.every((track) => track.stopped)); assert.equal(audioCloseCount, run.beforeClose + 1);
+  run = await render('oversized'); await assert.rejects(run.promise, /220-MiB-Speicherlimit/);
+  assert.ok(tracks.every((track) => track.stopped), 'oversized output must stop every stream track');
   run = await render('error'); await assert.rejects(run.promise, /fake-recorder-error/);
   assert.ok(tracks.every((track) => track.stopped)); assert.equal(audioCloseCount, run.beforeClose + 1);
   run = await render('early-stop'); await assert.rejects(run.promise, /vorzeitig gestoppt/);
