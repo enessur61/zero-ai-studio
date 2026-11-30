@@ -249,6 +249,7 @@ export function FilmDirectorView({
       if (AudioCtx) {
         prewarmedAudioContext = new AudioCtx();
         audioActivation = prewarmedAudioContext.resume();
+        void audioActivation.catch(() => {});
       }
     } catch {
       prewarmedAudioContext = null;
