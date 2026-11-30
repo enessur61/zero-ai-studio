@@ -1046,9 +1046,9 @@ function setRaceVisibilityForClearTest(value) { Object.defineProperty(window.doc
   nativeShareMode = 'unavailable';
   await clickButton((label) => label.includes('Auf dem iPhone teilen oder sichern'));
   const handoffsBeforeAddRace = anchorHandoffs.length;
-  harness.reenterOnNextAddEventListener('window', 'pageshow',
-    ['visibilitychange', 'fire:60000'], 'before');
-  harness.failNextAddEventListener('window', 'pageshow', 'after');
+  harness.reenterOnNextAddEventListener('window', 'pagehide',
+    ['visibilitychange', 'pagehide', 'pageshow', 'fire:60000'], 'before');
+  harness.failNextAddEventListener('window', 'pagehide', 'after');
   await clickButton((label) => label.includes('Auf dem iPhone teilen oder sichern'));
   assert.equal(anchorHandoffs.length, handoffsBeforeAddRace + 1);
   const actualAddReentryUrl = anchorHandoffs.at(-1).href;
@@ -1056,11 +1056,11 @@ function setRaceVisibilityForClearTest(value) { Object.defineProperty(window.doc
     'nested timer expiry revokes the actual download URL exactly once');
   assert.equal(harness.getActiveListenerCount('document', 'visibilitychange'), 0,
     'previously attached listener is removed after terminal re-entry');
-  assert.equal(harness.getActiveListenerCount('window', 'pageshow'), 0,
+  assert.equal(harness.getActiveListenerCount('window', 'pageshow'), 0);
+  assert.equal(harness.getActiveListenerCount('window', 'pagehide'), 0,
     'listener attached after terminal re-entry is removed after addEventListener returns');
   assert.equal(harness.getListenerAddAttempts('window', 'pageshow'), 1);
-  assert.equal(harness.getListenerAddAttempts('window', 'pagehide'), 0,
-    'terminal registration skips the final lifecycle listener');
+  assert.equal(harness.getListenerAddAttempts('window', 'pagehide'), 1);
   assert.ok(!revoked.includes(renderCalls[16].result.videoUrl), 'download lease leaves React preview independently owned');
   assert.ok(!revoked.includes(soundtrackUrl), 'download lease leaves borrowed soundtrack untouched');
   await selectProject('project-b');

@@ -872,25 +872,33 @@ try {
   {
     const fake = makeLifecycle();
     fake.windowTarget.beforeAdd = (type) => {
-      if (type !== 'pageshow') return;
+      if (type !== 'pagehide') return;
       fake.documentTarget.dispatch('visibilitychange');
+      fake.windowTarget.dispatch('pagehide');
+      fake.windowTarget.dispatch('pageshow');
       fake.advance(5_000);
     };
-    fake.windowTarget.failAdd('pageshow', 'after');
+    fake.windowTarget.failAdd('pagehide', 'after');
     scheduleDownloadUrlRevocation('blob:add-reentrant-after-attach', 5_000, fake.lifecycle);
     assert.equal(revoked.filter((url) => url === 'blob:add-reentrant-after-attach').length, 1);
     assert.equal(fake.documentTarget.listenerCount('visibilitychange'), 0,
       'existing listener remains removable after nested terminal cleanup');
-    assert.equal(fake.windowTarget.listenerCount('pageshow'), 0,
+    assert.equal(fake.windowTarget.listenerCount('pageshow'), 0);
+    assert.equal(fake.windowTarget.listenerCount('pagehide'), 0,
       'listener attached after nested terminal cleanup is removed when addEventListener returns');
     assert.equal(fake.windowTarget.addAttemptCount('pageshow'), 1);
-    assert.equal(fake.windowTarget.addAttemptCount('pagehide'), 0,
-      'terminal state skips later listener registrations');
+    assert.equal(fake.windowTarget.addAttemptCount('pagehide'), 1);
     assert.equal(fake.documentTarget.removeAttemptCount('visibilitychange'), 1);
     assert.equal(fake.windowTarget.removeAttemptCount('pageshow'), 1);
+    assert.equal(fake.windowTarget.removeAttemptCount('pagehide'), 1);
     assert.equal(fake.getScheduleAttempts(), 1);
     fake.documentTarget.dispatch('visibilitychange');
+    fake.windowTarget.dispatch('pagehide');
     fake.windowTarget.dispatch('pageshow');
+    assert.equal(fake.documentTarget.addAttemptCount('visibilitychange'), 1);
+    assert.equal(fake.windowTarget.addAttemptCount('pageshow'), 1);
+    assert.equal(fake.windowTarget.addAttemptCount('pagehide'), 1,
+      'nested and later lifecycle events never duplicate listener registration');
     assert.equal(fake.getScheduleAttempts(), 1, 'terminal add retries cannot re-arm');
     assert.equal(revoked.filter((url) => url === 'blob:add-reentrant-after-attach').length, 1);
   }
