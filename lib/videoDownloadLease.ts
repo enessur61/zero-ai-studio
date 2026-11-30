@@ -63,7 +63,7 @@ export function scheduleDownloadUrlRevocation(
   };
 
   function onVisibilityChange() {
-    if (lifecycle.document?.visibilityState === 'visible') arm();
+    if (lifecycle.document?.visibilityState === 'visible') { try { arm(); } catch { /* keep the URL until a later lifecycle event */ } }
   }
 
   function onPageShow() {
