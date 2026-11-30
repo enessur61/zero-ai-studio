@@ -100,12 +100,14 @@ function fullBox(d: Uint8Array, b: Box) {
 function headerTimes(d: Uint8Array, b: Box, kind: 'mvhd' | 'tkhd' | 'mdhd') {
   const z = fullBox(d, b), v = z.v, q = z.q;
   if (kind === 'mvhd') {
+    if (z.flags !== 0) throw Error('MP4-mvhd enthält nicht unterstützte Flags.');
     const scale = u32(d, q + (v ? 20 : 12), z.end);
     const duration = v ? u64(d, q + 24, z.end) : u32(d, q + 16, z.end);
     if (!scale) throw Error('MP4-mvhd-Timescale ist null.');
     return { scale, duration, id: 0 };
   }
   if (kind === 'tkhd') return { scale: 0, id: u32(d, q + (v ? 20 : 12), z.end), duration: v ? u64(d, q + 28, z.end) : u32(d, q + 20, z.end) };
+  if (z.flags !== 0) throw Error('MP4-mdhd enthält nicht unterstützte Flags.');
   const scale = u32(d, q + (v ? 20 : 12), z.end);
   const duration = v ? u64(d, q + 24, z.end) : u32(d, q + 16, z.end);
   if (!scale) throw Error('MP4-mdhd-Timescale ist null.');
@@ -120,9 +122,9 @@ function sampleCodec(d: Uint8Array, stbl: Box): string | null {
   const tables = kids(d, stbl).filter(x => x.type === 'stsd');
   if (tables.length !== 1) throw Error('MP4-Track benötigt genau eine stsd-Tabelle.');
   const z = fullBox(d, tables[0]);
-  if (z.v !== 0) throw Error('MP4-stsd-Version wird nicht unterstützt.');
+  if (z.v !== 0 || z.flags !== 0) throw Error('MP4-stsd-Version oder -Flags werden nicht unterstützt.');
   const count = u32(d, z.q + 4, z.end);
-  if (!count || count > 64) throw Error('MP4-stsd enthält keine oder zu viele Sample-Beschreibungen.');
+  if (count !== 1) throw Error('MP4-stsd enthält mehrere oder keine Sample-Beschreibungen; dynamische Codec-Wechsel werden nicht interpretiert.');
   const entries = parseBoxes(d, z.q + 8, z.end);
   if (entries.length !== count) throw Error('MP4-stsd-Eintragsanzahl stimmt nicht.');
   return entries[0]?.type ?? null;
@@ -152,7 +154,7 @@ function parseRuns(d: Uint8Array, stbl: Box, type: 'stts' | 'ctts', expected: nu
   if (type === 'ctts' && found.length > 1) throw Error('MP4 enthält mehrere ctts-Tabellen.');
   if (!found.length) return [];
   const b = found[0], z = fullBox(d, b);
-  if (type === 'stts' && z.v !== 0) throw Error('MP4-stts-Version wird nicht unterstützt.');
+  if ((type === 'stts' && z.v !== 0) || z.flags !== 0) throw Error('MP4-stts/ctts-Version oder -Flags werden nicht unterstützt.');
   const count = u32(d, z.q + 4, z.end);
   if (count > MAX_TRACK_SAMPLES || z.q + 8 + count * 8 !== z.end) throw Error('MP4-' + type + ' abgeschnitten oder ungültig.');
   const runs: Run[] = [];
@@ -200,7 +202,9 @@ function parseEdits(d: Uint8Array, trak: Box): Edit[] | null {
   if (!containers.length) return null;
   const lists = kids(d, containers[0]).filter(x => x.type === 'elst');
   if (lists.length !== 1) throw Error('MP4-edts benötigt genau eine elst-Tabelle.');
-  const b = lists[0], z = fullBox(d, b), count = u32(d, z.q + 4, z.end), stride = z.v ? 20 : 12;
+  const b = lists[0], z = fullBox(d, b);
+  if (z.flags !== 0) throw Error('MP4-elst enthält nicht unterstützte Flags.');
+  const count = u32(d, z.q + 4, z.end), stride = z.v ? 20 : 12;
   if (!count || count > MAX_EDITS || z.q + 8 + count * stride !== z.end) throw Error('MP4-elst abgeschnitten oder ungültig.');
   const edits: Edit[] = [];
   for (let i = 0; i < count; i++) {
@@ -222,8 +226,9 @@ function parseTrex(d: Uint8Array, moov: Box): Map<number, number> {
   if (!containers.length) return result;
   for (const b of kids(d, containers[0]).filter(x => x.type === 'trex')) {
     const z = fullBox(d, b);
-    if (z.v !== 0 || z.q + 24 !== z.end) throw Error('MP4-trex-Version oder -Länge ungültig.');
+    if (z.v !== 0 || z.flags !== 0 || z.q + 24 !== z.end) throw Error('MP4-trex-Version oder -Länge ungültig.');
     const q = payload(b), id = u32(d, q + 4, b.offset + b.size);
+    if (u32(d, q + 8, b.offset + b.size) !== 1) throw Error('MP4-trex verweist auf eine nicht unterstützte Sample-Beschreibung.');
     if (result.has(id)) throw Error('MP4-trex Track doppelt.');
     result.set(id, u32(d, q + 12, b.offset + b.size));
   }
@@ -245,7 +250,10 @@ function parseFragments(d: Uint8Array, moof: Box, tracks: Map<number, InternalTr
     if (hz.flags & 0x010000) throw Error('MP4-tfhd markiert einen leeren Track-Fragment trotz vorhandener Samples.');
     if ((hz.flags & 0x000001) && (hz.flags & 0x020000)) throw Error('MP4-tfhd kombiniert base_data_offset und default-base-is-moof.');
     if (hz.flags & 0x000001) at += 8;
-    if (hz.flags & 0x000002) at += 4;
+    if (hz.flags & 0x000002) {
+      if (u32(d, at, hz.end) !== 1) throw Error('MP4-tfhd wechselt auf eine nicht unterstützte Sample-Beschreibung.');
+      at += 4;
+    }
     let defaultDuration = defaults.get(id) ?? 0;
     if (hz.flags & 0x000008) { defaultDuration = u32(d, at, hz.end); at += 4; }
     if (hz.flags & 0x000010) at += 4;
