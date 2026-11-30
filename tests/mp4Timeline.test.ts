@@ -46,10 +46,10 @@ const tfhd=(id:number)=>full('tfhd',u32(id),0,0x020000);
 const tfdt=(base:number,version=0)=>full('tfdt',version?u64(base):u32(base),version);
 const trun=(count=1)=>full('trun',u32(count));
 function fragment(id:number,base:number){return box('moof',box('traf',concat(tfhd(id),tfdt(base),trun())));}
-function fragmented(gap=false,versionOneTfdt=false){
+function fragmented(gap=false,versionOneTfdt=false,initialBase=0){
  const init=box('moov',concat(mvhd(2000),fragmentTrack('vide',1),fragmentTrack('soun',2),box('mvex',concat(trex(1),trex(2)))));
- const m1=box('moof',concat(box('traf',concat(tfhd(1),tfdt(0,versionOneTfdt?1:0),trun())),box('traf',concat(tfhd(2),tfdt(0),trun()))));
- const m2=box('moof',concat(box('traf',concat(tfhd(1),tfdt(gap?1100:1000,versionOneTfdt?1:0),trun())),box('traf',concat(tfhd(2),tfdt(1000,versionOneTfdt?1:0),trun()))));
+ const m1=box('moof',concat(box('traf',concat(tfhd(1),tfdt(initialBase,versionOneTfdt?1:0),trun())),box('traf',concat(tfhd(2),tfdt(0),trun()))));
+ const m2=box('moof',concat(box('traf',concat(tfhd(1),tfdt(initialBase+(gap?1100:1000),versionOneTfdt?1:0),trun())),box('traf',concat(tfhd(2),tfdt(initialBase+1000,versionOneTfdt?1:0),trun()))));
  return new Blob([box('ftyp',new Uint8Array(8)),init,m1,box('mdat',new Uint8Array(8)),m2,box('mdat',new Uint8Array(8))]);
 }
 const fragmentedReport=await inspectMp4Timeline(fragmented());
@@ -58,4 +58,5 @@ assertMp4TimelineMatches(fragmentedReport,2,true);
 assert.equal(fragmentedReport.video.sampleCount,2);
 assert.equal(fragmentedReport.audio?.sampleCount,2);
 await assert.rejects(inspectMp4Timeline(fragmented(true)),/Lücke oder Überlappung/);
+await assert.rejects(inspectMp4Timeline(fragmented(false,false,250)),/beginnt nicht bei null/);
 console.log('mp4Timeline: classic stts/ctts timing, edit lists, fragment tfdt/trun defaults, discontinuity, A/V sync and 20-minute duration passed');
