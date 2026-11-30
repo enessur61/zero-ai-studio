@@ -5,6 +5,7 @@ import { inspectMp4Tracks } from './mp4Tracks.ts';
 import { assertMp4TimelineMatches, inspectMp4Timeline } from './mp4Timeline.ts';
 import { createVideoChunkSink } from './videoChunkSink.ts';
 import { verifyBrowserVideoDecode } from './browserVideoDecode.ts';
+import { MAX_VIDEO_EXPORT_BYTES } from './videoValidation.ts';
 import { createVideoFramePlan } from './videoFramePlan.ts';
 
 export interface VideoRenderOptions {
@@ -335,7 +336,7 @@ export async function renderTimelineVideo(
     releaseCanvas();
     throw new Error('Die gerasterte Videozeit überschreitet das 20-Minuten-Limit oder enthält keine Frames.');
   }
-  const MAX_RECORDED_BYTES = 220 * 1024 * 1024;
+  const MAX_RECORDED_BYTES = MAX_VIDEO_EXPORT_BYTES;
   let audioKeepAliveStopped = false;
   const stopAudioKeepAlive = () => {
     if (audioKeepAliveStopped) return;
@@ -877,7 +878,7 @@ export async function renderTimelineVideo(
     let actualAudioTrack = hasAudioTrack;
     let audioTrackMetadataVerified = false;
     if (actualMimeType === 'video/mp4') {
-      const tracks = await inspectMp4Tracks(blob);
+      const tracks = await inspectMp4Tracks(blob, renderSignal);
       throwIfAborted();
       if (!tracks.hasVideoTrack || !tracks.hasVideoSamples) {
         throw new Error('Das erzeugte MP4 enthält keinen nachweisbaren Videotrack. ZERO gibt die Datei nicht als fertigen Export aus.');
@@ -886,7 +887,7 @@ export async function renderTimelineVideo(
         throw new Error('Die Audiospur wurde angefordert, aber Safari hat keine Audio-Samples in das fertige MP4 gemuxt. Bitte Export erneut versuchen oder Audiospur prüfen.');
       }
       actualAudioTrack = tracks.hasAudioTrack;
-      const timeline = await inspectMp4Timeline(blob);
+      const timeline = await inspectMp4Timeline(blob, renderSignal);
       throwIfAborted();
       assertMp4TimelineMatches(timeline, renderDuration, hasAudioTrack);
       audioTrackMetadataVerified = true;
