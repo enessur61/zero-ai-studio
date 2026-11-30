@@ -3,6 +3,7 @@ import { MAX_VIDEO_DURATION_SEC, normalizeSceneDurationsForRender } from '../ser
 import { drawProceduralScene } from './proceduralMotion.ts';
 import { inspectMp4Tracks } from './mp4Tracks.ts';
 import { createVideoChunkSink } from './videoChunkSink.ts';
+import { createVideoFramePlan } from './videoFramePlan.ts';
 
 export interface VideoRenderOptions {
   scenes: FilmScene[];
@@ -320,6 +321,15 @@ export async function renderTimelineVideo(
     ? (longMobileExport ? 1280 : 1920)
     : (longMobileExport ? 720 : 1080);
   const fps = 24;
+  const framePlan = createVideoFramePlan(renderScenes.map((scene) => scene.durationSec), fps);
+  const totalFrames = framePlan.reduce((sum, entry) => sum + entry.frameCount, 0);
+  const renderDuration = totalFrames / fps;
+  if (!totalFrames || renderDuration > MAX_VIDEO_DURATION_SEC) {
+    removeLifecycleListeners();
+    stopAudioKeepAlive();
+    releaseCanvas();
+    throw new Error('Die gerasterte Videozeit überschreitet das 20-Minuten-Limit oder enthält keine Frames.');
+  }
   const MAX_RECORDED_BYTES = 220 * 1024 * 1024;
   let audioKeepAliveStopped = false;
   const stopAudioKeepAlive = () => {
@@ -383,7 +393,7 @@ export async function renderTimelineVideo(
         const bgBuf = await decodeAudioFromUrl(audioCtx, audioUrl, renderSignal);
         const bgSource = audioCtx.createBufferSource();
         bgSource.buffer = bgBuf;
-        bgSource.loop = bgBuf.duration < rawTotal;
+        bgSource.loop = bgBuf.duration < renderDuration;
         const bgGain = audioCtx.createGain();
         bgGain.gain.value = hasVoiceovers ? 0.38 : 0.85;
         bgSource.connect(bgGain).connect(dest);
@@ -392,8 +402,9 @@ export async function renderTimelineVideo(
       }
 
       if (hasVoiceovers) {
-        let offsetSec = 0;
-        for (const sc of renderScenes) {
+        for (let sceneIndex = 0; sceneIndex < renderScenes.length; sceneIndex++) {
+          const sc = renderScenes[sceneIndex];
+          const timing = framePlan[sceneIndex];
           if (sc.audioDataUrl) {
             const voiceBuf = await decodeAudioFromUrl(audioCtx, sc.audioDataUrl, renderSignal);
             const voiceSource = audioCtx.createBufferSource();
@@ -403,12 +414,11 @@ export async function renderTimelineVideo(
             voiceSource.connect(vGain).connect(dest);
             // Store start offset in custom property
             (voiceSource as AudioBufferSourceNode & { _startOffset?: number })._startOffset =
-              offsetSec;
-            (voiceSource as AudioBufferSourceNode & { _maxDur?: number })._maxDur = sc.durationSec;
+              timing.startSec;
+            (voiceSource as AudioBufferSourceNode & { _maxDur?: number })._maxDur = timing.durationSec;
             scheduledSources.push(voiceSource);
             hasAudioTrack = true;
           }
-          offsetSec += sc.durationSec;
         }
       }
 
@@ -655,7 +665,6 @@ export async function renderTimelineVideo(
     stopForLifecycleChange(new Error('Der Videoexport hat das 22-Minuten-Sicherheitszeitfenster überschritten und wurde abgebrochen.'));
   }, MAX_VIDEO_DURATION_SEC * 1000 + 120_000);
 
-  const totalFrames = Math.floor(rawTotal * fps);
   let frameIndex = 0;
   let renderError: unknown;
 
@@ -679,7 +688,7 @@ export async function renderTimelineVideo(
       for (const src of scheduledSources) {
         const tagged = src as AudioBufferSourceNode & { _startOffset?: number; _maxDur?: number };
         const offset = tagged._startOffset ?? 0;
-        const dur = tagged._maxDur ? Math.min(tagged._maxDur, Math.max(0.5, rawTotal - offset)) : rawTotal;
+        const dur = tagged._maxDur !== undefined ? tagged._maxDur : renderDuration;
         src.start(baseTime + offset, 0, dur);
       }
       stopAudioKeepAlive();
@@ -708,7 +717,7 @@ export async function renderTimelineVideo(
           throw new Error(`Der KI-Videoclip für „${scene.title}“ konnte nicht abgespielt werden.`);
         });
       }
-      const sceneFrames = Math.floor(scene.durationSec * fps);
+      const sceneFrames = framePlan[sIdx].frameCount;
 
       for (let f = 0; f < sceneFrames; f++) {
         throwIfAborted();
@@ -879,7 +888,7 @@ export async function renderTimelineVideo(
       videoUrl: URL.createObjectURL(blob),
       mimeType: actualMimeType,
       blob,
-      durationSec: rawTotal,
+      durationSec: renderDuration,
       sizeBytes: blob.size,
       hasAudioTrack: actualAudioTrack,
       audioTrackVerified,
