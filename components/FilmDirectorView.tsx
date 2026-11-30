@@ -8,6 +8,7 @@ import {
 } from 'lucide-react';
 import { apiRequest } from '../lib/api.ts';
 import { shareOrDownloadVideo } from '../lib/videoExport.ts';
+import { ObjectUrlLease } from '../lib/objectUrlLease.ts';
 import { renderTimelineVideo, type VideoRenderResult } from '../lib/localVideoCompositor.ts';
 import { FILM_PRODUCTION_DEFAULT_DURATION_SEC, FILM_PRODUCTION_MAX_DURATION_SEC, runAutonomousFilmProduction } from '../lib/filmProductionPipeline.ts';
 import { projectService } from '../lib/services/projectService.ts';
@@ -59,6 +60,12 @@ export function FilmDirectorView({
   const [productionWarnings, setProductionWarnings] = useState<string[]>([]);
   const [productionVideo, setProductionVideo] = useState<VideoRenderResult | null>(null);
   const [productionVideoProjectId, setProductionVideoProjectId] = useState('');
+  const [videoShareInProgress, setVideoShareInProgress] = useState(false);
+  const [productionExportMessage, setProductionExportMessage] = useState('');
+  const productionPreviewRef = useRef<HTMLVideoElement | null>(null);
+  const productionVideoUrlLeaseRef = useRef(new ObjectUrlLease());
+  const videoShareInFlightRef = useRef(false);
+  const componentMountedRef = useRef(false);
   const productionAbortControllerRef = useRef<AbortController | null>(null);
   const [continuitySeries, setContinuitySeries] = useState<ContinuitySeries[]>([]);
   const [selectedSeriesId, setSelectedSeriesId] = useState('');
@@ -87,13 +94,28 @@ export function FilmDirectorView({
   const [eventDraft, setEventDraft] = useState({ id: '', title: '', description: '', occurredAt: new Date().toISOString().slice(0, 16), kind: 'fact' as 'scene' | 'fact' | 'death' | 'identity_reveal' | 'secret_reveal', subjectCharacterId: '', canonicalValue: '', timeMode: 'present' as 'present' | 'flashback' | 'dream', characterIds: [] as string[] });
   const [savingContinuityItem, setSavingContinuityItem] = useState(false);
 
-  useEffect(() => () => {
-    if (productionVideo?.videoUrl.startsWith('blob:')) URL.revokeObjectURL(productionVideo.videoUrl);
-  }, [productionVideo]);
-
-  useEffect(() => () => {
-    productionAbortControllerRef.current?.abort();
+  useEffect(() => {
+    componentMountedRef.current = true;
+    return () => {
+      componentMountedRef.current = false;
+      productionAbortControllerRef.current?.abort();
+    };
   }, []);
+
+  useEffect(() => {
+    const preview = productionPreviewRef.current;
+    const url = productionVideo?.videoUrl;
+    if (url?.startsWith('blob:')) productionVideoUrlLeaseRef.current.adopt(url);
+    return () => {
+      // Detach the captured media element before releasing its URL. This drops
+      // Safari's decoder/media-source reference before the Blob lease is freed.
+      if (preview) {
+        try { preview.pause(); } catch { /* already stopped */ }
+        try { preview.removeAttribute('src'); preview.load(); } catch { /* detached WebKit element */ }
+      }
+      productionVideoUrlLeaseRef.current.release(url);
+    };
+  }, [productionVideo]);
 
   // A rendered episode can retain a large 20-minute Blob. Release it when the
   // user switches to another project instead of keeping the hidden export in
@@ -102,6 +124,7 @@ export function FilmDirectorView({
     if (productionVideo && productionVideoProjectId !== activeProject?.id) {
       setProductionVideo(null);
       setProductionVideoProjectId('');
+      setProductionExportMessage('');
     }
   }, [activeProject?.id, productionVideo, productionVideoProjectId]);
 
@@ -271,6 +294,7 @@ export function FilmDirectorView({
     }
     setError(null);
     setProductionWarnings([]);
+    setProductionExportMessage('');
     setProductionVideo(null);
     setProductionVideoProjectId('');
     setProductionProgress({ percent: 1, label: 'ZERO startet die autonome Episode...' });
@@ -658,6 +682,7 @@ export function FilmDirectorView({
                 </p>
               </div>
               <video
+                ref={productionPreviewRef}
                 src={productionVideo.videoUrl}
                 controls
                 playsInline
@@ -665,20 +690,48 @@ export function FilmDirectorView({
               />
               <button
                 type="button"
+                disabled={videoShareInProgress}
                 onClick={async () => {
+                  const video = productionVideo;
+                  const projectId = productionVideoProjectId;
+                  if (!video || videoShareInFlightRef.current) return;
+                  videoShareInFlightRef.current = true;
+                  setVideoShareInProgress(true);
                   try {
-                    const blob = productionVideo.blob ?? await (await fetch(productionVideo.videoUrl)).blob();
-                    await shareOrDownloadVideo({ blob, mimeType: productionVideo.mimeType, fileName: activeProject?.title || 'zero-episode', containerVerified: true });
+                    // renderTimelineVideo must hand over its original Blob. Do
+                    // not fetch the preview URL into a second full-size Blob.
+                    if (!video.blob) throw new Error('Der geprüfte MP4-Blob ist nicht mehr verfügbar. Bitte erstelle den Videoexport erneut.');
+                    const action = await shareOrDownloadVideo({
+                      blob: video.blob,
+                      mimeType: video.mimeType,
+                      fileName: activeProject?.title || 'zero-episode',
+                      containerVerified: true,
+                    });
+                    if (componentMountedRef.current) {
+                      setProductionExportMessage(action === 'shared'
+                        ? 'MP4 geteilt. Die temporäre Vorschau wurde zur Speicherfreigabe geschlossen.'
+                        : 'Download gestartet. Die Vorschau wurde freigegeben; der Download-Link bleibt kurzzeitig verfügbar.');
+                      // Only clear the exact export that was shared/downloaded;
+                      // a newer render must never be removed by a stale handler.
+                      setProductionVideo((current) => current === video ? null : current);
+                      setProductionVideoProjectId((current) => current === projectId ? '' : current);
+                    }
                   } catch (exportError) {
                     if (exportError instanceof DOMException && exportError.name === 'AbortError') return;
-                    setError(exportError instanceof Error ? exportError.message : 'Video konnte nicht geteilt oder heruntergeladen werden.');
+                    if (componentMountedRef.current) setError(exportError instanceof Error ? exportError.message : 'Video konnte nicht geteilt oder heruntergeladen werden.');
+                  } finally {
+                    videoShareInFlightRef.current = false;
+                    if (componentMountedRef.current) setVideoShareInProgress(false);
                   }
                 }}
-                className="min-h-[42px] rounded-xl bg-[#2563EB] px-4 text-xs font-semibold text-white"
+                className="min-h-[42px] rounded-xl bg-[#2563EB] px-4 text-xs font-semibold text-white disabled:opacity-50"
               >
-                Video teilen / herunterladen
+                {videoShareInProgress ? 'Video wird übergeben…' : 'Video teilen / herunterladen'}
               </button>
             </div>
+          )}
+          {productionExportMessage && !productionVideo && (
+            <p role="status" className="rounded-xl border border-emerald-400/20 bg-emerald-400/[0.06] p-3 text-xs text-emerald-200">{productionExportMessage}</p>
           )}
           {activeProject && (
             <>

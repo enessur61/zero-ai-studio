@@ -107,6 +107,23 @@ try {
   await assert.rejects(shareOrDownloadVideo({ blob: mp4, mimeType: 'video/mp4', fileName: 'Dom-Failure' }), /DOM unavailable/);
   assert.equal(scheduledTimers.length, timerCountBeforeDomFailure + 1, 'URL cleanup is scheduled even when anchor creation fails');
   createElementThrows = false;
+  const beforeExactlyOnce = revokedUrls.length;
+  const delayedDownloadRevoke = scheduledTimers.at(-1)!;
+  assert.equal(revokedUrls.length, beforeExactlyOnce, 'download URL remains valid until delayed cleanup runs');
+  delayedDownloadRevoke();
+  assert.equal(revokedUrls.length, beforeExactlyOnce + 1);
+  delayedDownloadRevoke();
+  assert.equal(revokedUrls.length, beforeExactlyOnce + 1, 'duplicate delayed timer callbacks revoke the download URL exactly once');
+
+  // A File constructor failure must preserve the video via the download path.
+  const NativeFile = globalThis.File;
+  Object.defineProperty(globalThis, 'File', { configurable: true, value: class BrokenFile { constructor() { throw new Error('synthetic File allocation failure'); } } });
+  shareAllowed = true;
+  const beforeFileFallback = scheduledTimers.length;
+  assert.equal(await shareOrDownloadVideo({ blob: mp4, mimeType: 'video/mp4', fileName: 'File-Failure' }), 'downloaded');
+  assert.equal(clickedDownload, 'File-Failure.mp4');
+  assert.equal(scheduledTimers.length, beforeFileFallback + 1, 'File construction failure falls back to a delayed-revocation download');
+  Object.defineProperty(globalThis, 'File', { configurable: true, value: NativeFile });
   scheduledTimers.at(-1)?.();
   assert.equal(revokedUrls.at(-1), 'blob:test');
   console.log('videoExport: container-based MIME recovery, native share, canShare-less Safari fallback, cancellation, download fallback, and object-URL revocation checks passed');

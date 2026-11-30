@@ -19,10 +19,16 @@ function triggerBrowserDownload(blob: Blob, fileName: string): void {
   } finally {
     try { anchor?.remove(); } catch { /* URL cleanup must still run if DOM cleanup fails */ }
     // Revoke only after the browser has had time to begin consuming the URL.
+    let revoked = false;
+    const revokeOnce = () => {
+      if (revoked) return;
+      revoked = true;
+      try { URL.revokeObjectURL(objectUrl); } catch { /* already released by the browser */ }
+    };
     try {
-      window.setTimeout(() => URL.revokeObjectURL(objectUrl), 60_000);
+      window.setTimeout(revokeOnce, 60_000);
     } catch {
-      URL.revokeObjectURL(objectUrl);
+      revokeOnce();
     }
   }
 }
