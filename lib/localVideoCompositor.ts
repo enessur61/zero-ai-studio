@@ -33,7 +33,7 @@ function abortError(message = 'Videoexport wurde abgebrochen.'): DOMException {
 
 function awaitWithAbort<T>(value: PromiseLike<T>, signal?: AbortSignal): Promise<T> {
   if (!signal) return Promise.resolve(value);
-  if (signal.aborted) return Promise.reject(abortError());
+  if (signal.aborted) return Promise.reject(signal.reason instanceof Error ? signal.reason : abortError());
   return new Promise<T>((resolve, reject) => {
     const onAbort = () => {
       signal.removeEventListener('abort', onAbort);
@@ -99,7 +99,7 @@ function loadVideo(src: string, signal?: AbortSignal): Promise<HTMLVideoElement>
 }
 
 function waitForFrame(delayMs: number, signal?: AbortSignal): Promise<void> {
-  if (signal?.aborted) return Promise.reject(abortError());
+  if (signal?.aborted) return Promise.reject(signal.reason instanceof Error ? signal.reason : abortError());
   return new Promise((resolve, reject) => {
     const timer = window.setTimeout(() => {
       signal?.removeEventListener('abort', onAbort);
