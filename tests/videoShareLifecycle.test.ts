@@ -392,9 +392,9 @@ gate.setMounted(true);
     'duplicate preview cleanup revokes its exact owned URL once and never revokes a foreign URL');
   assert.equal(lease.has('blob:other-owner'), true,
     'releasing one preview cannot release another URL held by the same lease');
-  assert.equal(pauseCalls, 3);
-  assert.equal(detachCalls, 3);
-  assert.equal(loadCalls, 3);
+  assert.equal(pauseCalls, 1, 'already released and foreign URLs are ignored');
+  assert.equal(detachCalls, 1, 'already released and foreign URLs are not detached');
+  assert.equal(loadCalls, 1, 'already released and foreign URLs are not reloaded');
   lease.release('blob:other-owner');
   assert.deepEqual(revoked, ['blob:preview-owned', 'blob:other-owner']);
 }
