@@ -170,7 +170,7 @@ try {
   assert.equal(typeof resolveAudioResume, 'function');
   Object.defineProperty(window.document, 'visibilityState', { configurable: true, value: 'hidden' });
   window.document.dispatchEvent(new window.Event('visibilitychange'));
-  await assert.rejects(run.promise, /AbortError/);
+  await assert.rejects(run.promise, /Hintergrund verschoben/);
   resolveAudioResume?.();
   assert.ok(tracks.every((track) => track.stopped));
   assert.equal(createdCanvases.at(-1)?.width, 0, 'backgrounding during audio setup releases canvas');
