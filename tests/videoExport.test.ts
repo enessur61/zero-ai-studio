@@ -103,8 +103,8 @@ try {
     share: async (data: ShareData) => { sharedFile = data.files?.[0] as File | undefined; },
   } });
 
-  // Large payloads are passed to File as Blob parts; the helper only reads
-  // the small container header and preserves the complete payload size.
+  // A ~179 MB payload approximates the encoded size of a 20-minute iPhone export.
+  // Repeated Blob parts avoid allocating a second giant source ArrayBuffer.
   const oneMiBBlob = new Blob([new Uint8Array(1024 * 1024)]);
   const largeMp4 = new Blob([
     new Uint8Array([0, 0, 0, 24, 102, 116, 121, 112]),
