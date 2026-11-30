@@ -87,6 +87,9 @@ export async function createVideoChunkSink(mimeType: string, signal?: AbortSigna
   let finalizing = false;
   let abortRequested = false;
   let finalizePromise: Promise<Blob> | null = null;
+  let rejectFinalizeAbort!: (reason?: unknown) => void;
+  const finalizeAbort = new Promise<never>((_resolve, reject) => { rejectFinalizeAbort = reject; });
+  void finalizeAbort.catch(() => {});
   const cleanupEntry = async () => {
     if (root && fileName) { try { await root.removeEntry?.(fileName); } catch { /* best-effort temporary-file cleanup */ } }
   };
@@ -104,11 +107,11 @@ export async function createVideoChunkSink(mimeType: string, signal?: AbortSigna
       finalizing = true;
       finalizePromise = (async () => {
         try {
-          await pendingWrite;
+          await Promise.race([pendingWrite, finalizeAbort]);
           if (abortRequested) throw new DOMException('OPFS-Export wurde abgebrochen.', 'AbortError');
-          await writer!.close();
+          await Promise.race([writer!.close(), finalizeAbort]);
           if (abortRequested) throw new DOMException('OPFS-Export wurde abgebrochen.', 'AbortError');
-          const file = await handle!.getFile!();
+          const file = await Promise.race([handle!.getFile!(), finalizeAbort]);
           if (abortRequested) throw new DOMException('OPFS-Export wurde abgebrochen.', 'AbortError');
           if (file.size !== totalBytes) {
             throw new Error('Der lokale Safari-Zwischenspeicher hat eine unvollständige Videodatei geliefert.');
@@ -135,6 +138,7 @@ export async function createVideoChunkSink(mimeType: string, signal?: AbortSigna
       if (settled) return;
       abortRequested = true;
       settled = true;
+      rejectFinalizeAbort(new DOMException('OPFS-Export wurde abgebrochen.', 'AbortError'));
       // Abort the writable stream before waiting on queued writes. A Safari
       // write or getFile promise can remain pending during storage pressure;
       // cleanup must not wait forever for that promise to settle.
