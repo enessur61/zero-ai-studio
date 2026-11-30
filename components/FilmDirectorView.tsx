@@ -10,6 +10,7 @@ import { apiRequest } from '../lib/api.ts';
 import { shareOrDownloadVideo } from '../lib/videoExport.ts';
 import { ObjectUrlLease } from '../lib/objectUrlLease.ts';
 import { releaseVideoPreview } from '../lib/videoPreviewLease.ts';
+import { VideoShareOperationGate } from '../lib/videoShareLifecycle.ts';
 import { renderTimelineVideo, type VideoRenderResult } from '../lib/localVideoCompositor.ts';
 import { FILM_PRODUCTION_DEFAULT_DURATION_SEC, FILM_PRODUCTION_MAX_DURATION_SEC, runAutonomousFilmProduction } from '../lib/filmProductionPipeline.ts';
 import { projectService } from '../lib/services/projectService.ts';
@@ -61,15 +62,13 @@ export function FilmDirectorView({
   const [productionWarnings, setProductionWarnings] = useState<string[]>([]);
   const [productionVideo, setProductionVideo] = useState<VideoRenderResult | null>(null);
   const [productionVideoProjectId, setProductionVideoProjectId] = useState('');
-  const productionVideoRef = useRef<VideoRenderResult | null>(productionVideo);
-  productionVideoRef.current = productionVideo;
+  const videoShareGateRef = useRef(new VideoShareOperationGate<VideoRenderResult>());
   const [videoShareInProgress, setVideoShareInProgress] = useState(false);
   const [productionExportMessage, setProductionExportMessage] = useState('');
   const [downloadFallbackAvailable, setDownloadFallbackAvailable] = useState(false);
   const productionPreviewRef = useRef<HTMLVideoElement | null>(null);
   const productionVideoUrlLeaseRef = useRef(new ObjectUrlLease());
-  const videoShareInFlightRef = useRef(false);
-  const componentMountedRef = useRef(false);
+
   const productionAbortControllerRef = useRef<AbortController | null>(null);
   const [continuitySeries, setContinuitySeries] = useState<ContinuitySeries[]>([]);
   const [selectedSeriesId, setSelectedSeriesId] = useState('');
@@ -99,9 +98,9 @@ export function FilmDirectorView({
   const [savingContinuityItem, setSavingContinuityItem] = useState(false);
 
   useEffect(() => {
-    componentMountedRef.current = true;
+    videoShareGateRef.current.setMounted(true);
     return () => {
-      componentMountedRef.current = false;
+      videoShareGateRef.current.setMounted(false);
       productionAbortControllerRef.current?.abort();
     };
   }, []);
@@ -157,8 +156,7 @@ export function FilmDirectorView({
 
   const [activeProjectId, setActiveProjectId] = useState(projects[0]?.id ?? '');
   const activeProject = projects.find((p) => p.id === activeProjectId) ?? projects[0];
-  const activeProjectIdRef = useRef(activeProject?.id ?? '');
-  activeProjectIdRef.current = activeProject?.id ?? '';
+  videoShareGateRef.current.updateCurrent(productionVideo, productionVideoProjectId, activeProject?.id ?? '');
 
   const [regenSceneId, setRegenSceneId] = useState<string | null>(null);
   const [regenInstruction, setRegenInstruction] = useState(
@@ -699,8 +697,9 @@ export function FilmDirectorView({
                 onClick={async () => {
                   const video = productionVideo;
                   const projectId = productionVideoProjectId;
-                  if (!video || videoShareInFlightRef.current) return;
-                  videoShareInFlightRef.current = true;
+                  if (!video) return;
+                  const operation = videoShareGateRef.current.begin(video, projectId, activeProject?.id ?? '');
+                  if (!operation) return;
                   setVideoShareInProgress(true);
                   try {
                     // renderTimelineVideo must hand over its original Blob. Do
@@ -712,7 +711,7 @@ export function FilmDirectorView({
                       fileName: activeProject?.title || 'zero-episode',
                       containerVerified: true,
                     });
-                    if (componentMountedRef.current && productionVideoRef.current === video && activeProjectIdRef.current === projectId) {
+                    if (videoShareGateRef.current.isCurrent(operation)) {
                       if (action === 'share-unavailable') {
                         setDownloadFallbackAvailable(true);
                         setProductionExportMessage('Safari konnte die Datei nicht über das Teilen-Menü übergeben. Du kannst den Download in einem zweiten Schritt ausdrücklich versuchen.');
@@ -732,16 +731,14 @@ export function FilmDirectorView({
                     }
                   } catch (exportError) {
                     if (exportError instanceof Error && exportError.name === 'AbortError') return;
-                    if (componentMountedRef.current && productionVideoRef.current === video && activeProjectIdRef.current === projectId && video?.blob) {
+                    if (videoShareGateRef.current.isCurrent(operation) && video.blob) {
                       setDownloadFallbackAvailable(true);
                       setProductionExportMessage('Die Übergabe ist fehlgeschlagen. Die Vorschau bleibt erhalten; du kannst den Safari-Download ausdrücklich erneut versuchen.');
                       setError(exportError instanceof Error ? exportError.message : 'Video konnte nicht geteilt oder heruntergeladen werden.');
-                    } else if (componentMountedRef.current) {
-                      setError(exportError instanceof Error ? exportError.message : 'Video konnte nicht geteilt oder heruntergeladen werden.');
                     }
                   } finally {
-                    videoShareInFlightRef.current = false;
-                    if (componentMountedRef.current) setVideoShareInProgress(false);
+                    videoShareGateRef.current.finish(operation);
+                    if (videoShareGateRef.current.isMounted) setVideoShareInProgress(false);
                   }
                 }}
                 className="min-h-[42px] rounded-xl bg-[#2563EB] px-4 text-xs font-semibold text-white disabled:opacity-50"
@@ -757,8 +754,9 @@ export function FilmDirectorView({
                     onClick={async () => {
                       const video = productionVideo;
                       const projectId = productionVideoProjectId;
-                      if (!video?.blob || videoShareInFlightRef.current) return;
-                      videoShareInFlightRef.current = true;
+                      if (!video?.blob) return;
+                      const operation = videoShareGateRef.current.begin(video, projectId, activeProject?.id ?? '');
+                      if (!operation) return;
                       setVideoShareInProgress(true);
                       try {
                         const action = await shareOrDownloadVideo({
@@ -768,7 +766,7 @@ export function FilmDirectorView({
                           containerVerified: true,
                           skipNativeShare: true,
                         });
-                        if (componentMountedRef.current && productionVideoRef.current === video && activeProjectIdRef.current === projectId) {
+                        if (videoShareGateRef.current.isCurrent(operation)) {
                           setDownloadFallbackAvailable(false);
                           setProductionExportMessage(action === 'opened'
                             ? 'Safari wurde gebeten, das MP4 in einem neuen Tab zu öffnen. Nutze dort das Teilen-Menü zum Sichern.'
@@ -778,10 +776,14 @@ export function FilmDirectorView({
                         }
                       } catch (exportError) {
                         if (exportError instanceof Error && exportError.name === 'AbortError') return;
-                        if (componentMountedRef.current) setError(exportError instanceof Error ? exportError.message : 'Safari-Download konnte nicht ausgelöst werden.');
+                        if (videoShareGateRef.current.isCurrent(operation)) {
+                          setDownloadFallbackAvailable(true);
+                          setProductionExportMessage('Der Safari-Download konnte nicht ausgelöst werden. Die Vorschau bleibt erhalten; du kannst es erneut versuchen.');
+                          setError(exportError instanceof Error ? exportError.message : 'Safari-Download konnte nicht ausgelöst werden.');
+                        }
                       } finally {
-                        videoShareInFlightRef.current = false;
-                        if (componentMountedRef.current) setVideoShareInProgress(false);
+                        videoShareGateRef.current.finish(operation);
+                        if (videoShareGateRef.current.isMounted) setVideoShareInProgress(false);
                       }
                     }}
                     className="min-h-[40px] rounded-lg border border-amber-300/30 px-3 text-xs font-semibold text-amber-50 disabled:opacity-50"

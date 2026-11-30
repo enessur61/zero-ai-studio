@@ -1,0 +1,53 @@
+export interface VideoShareOperation<T extends object> {
+  readonly id: number;
+  readonly video: T;
+  readonly productionProjectId: string;
+  readonly activeProjectId: string;
+}
+
+/** Guards asynchronous share/download completions against project and component lifecycle changes. */
+export class VideoShareOperationGate<T extends object> {
+  private mounted = false;
+  private currentVideo: T | null = null;
+  private productionProjectId = '';
+  private activeProjectId = '';
+  private nextId = 0;
+  private activeOperation: VideoShareOperation<T> | null = null;
+
+  get isMounted(): boolean { return this.mounted; }
+
+  setMounted(mounted: boolean): void {
+    this.mounted = mounted;
+    if (!mounted) {
+      this.currentVideo = null;
+      this.productionProjectId = '';
+      this.activeProjectId = '';
+      this.activeOperation = null;
+    }
+  }
+
+  updateCurrent(video: T | null, productionProjectId: string, activeProjectId: string): void {
+    this.currentVideo = video;
+    this.productionProjectId = productionProjectId;
+    this.activeProjectId = activeProjectId;
+  }
+
+  begin(video: T, productionProjectId: string, activeProjectId: string): VideoShareOperation<T> | null {
+    if (!this.mounted || this.activeOperation) return null;
+    if (this.currentVideo !== video || this.productionProjectId !== productionProjectId || this.activeProjectId !== activeProjectId) return null;
+    const operation = Object.freeze({ id: ++this.nextId, video, productionProjectId, activeProjectId });
+    this.activeOperation = operation;
+    return operation;
+  }
+
+  isCurrent(operation: VideoShareOperation<T>): boolean {
+    return this.mounted && this.activeOperation === operation
+      && this.currentVideo === operation.video
+      && this.productionProjectId === operation.productionProjectId
+      && this.activeProjectId === operation.activeProjectId;
+  }
+
+  finish(operation: VideoShareOperation<T>): void {
+    if (this.activeOperation === operation) this.activeOperation = null;
+  }
+}
