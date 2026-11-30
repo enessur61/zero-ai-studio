@@ -240,6 +240,19 @@ export function FilmDirectorView({
     setDirecting(true);
     const abortController = new AbortController();
     productionAbortControllerRef.current = abortController;
+    // Safari requires AudioContext.resume() to be invoked during a user gesture.
+    // Start it synchronously in the submit handler, before the first awaited API call.
+    let prewarmedAudioContext: AudioContext | null = null;
+    let audioActivation: Promise<void> | undefined;
+    try {
+      const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      if (AudioCtx) {
+        prewarmedAudioContext = new AudioCtx();
+        audioActivation = prewarmedAudioContext.resume();
+      }
+    } catch {
+      prewarmedAudioContext = null;
+    }
     setError(null);
     setProductionWarnings([]);
     setProductionVideo(null);
@@ -298,6 +311,8 @@ export function FilmDirectorView({
           aspectRatio: '9:16',
           burnSubtitles: true,
           includeSceneVoiceovers: true,
+          audioContext: prewarmedAudioContext ?? undefined,
+          audioContextReady: audioActivation,
           onProgress: onRenderProgress,
           signal,
         }),
@@ -320,6 +335,9 @@ export function FilmDirectorView({
         label: err instanceof Error ? err.message : 'Produktion wurde unterbrochen.',
       }));
     } finally {
+      if (prewarmedAudioContext && prewarmedAudioContext.state !== 'closed') {
+        await prewarmedAudioContext.close().catch(() => {});
+      }
       if (productionAbortControllerRef.current === abortController) productionAbortControllerRef.current = null;
       setDirecting(false);
     }
