@@ -460,7 +460,8 @@ export async function renderTimelineVideo(
   let renderError: unknown;
 
   try {
-    recorder.start(1000);
+    // Five-second chunks reduce per-Blob overhead on long exports; total encoded bytes remain in-memory.
+    recorder.start(rawTotal >= 600 ? 5000 : 1000);
     if (audioCtx && scheduledSources.length > 0) {
       if (audioCtx.state === 'suspended') {
         try {
