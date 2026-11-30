@@ -4,6 +4,7 @@ import { drawProceduralScene } from './proceduralMotion.ts';
 import { inspectMp4Tracks } from './mp4Tracks.ts';
 import { assertMp4TimelineMatches, inspectMp4Timeline } from './mp4Timeline.ts';
 import { createVideoChunkSink } from './videoChunkSink.ts';
+import { verifyBrowserVideoDecode } from './browserVideoDecode.ts';
 import { createVideoFramePlan } from './videoFramePlan.ts';
 
 export interface VideoRenderOptions {
@@ -26,7 +27,10 @@ export interface VideoRenderResult {
   durationSec: number;
   sizeBytes: number;
   hasAudioTrack: boolean;
-  audioTrackVerified: boolean;
+  audioTrackMetadataVerified: boolean;
+  videoDecodeVerified: boolean;
+  audioPlaybackVerified: false;
+  browserAudioTrackDetected: boolean | null;
 }
 
 function abortError(message = 'Videoexport wurde abgebrochen.'): DOMException {
@@ -868,7 +872,7 @@ export async function renderTimelineVideo(
       throw new Error('Safari hat keinen echten MP4-Container erzeugt. ZERO gibt diese Datei nicht als iPhone-MP4 aus; bitte iOS aktualisieren und erneut versuchen.');
     }
     let actualAudioTrack = hasAudioTrack;
-    let audioTrackVerified = false;
+    let audioTrackMetadataVerified = false;
     if (actualMimeType === 'video/mp4') {
       const tracks = await inspectMp4Tracks(blob);
       throwIfAborted();
@@ -882,21 +886,32 @@ export async function renderTimelineVideo(
       const timeline = await inspectMp4Timeline(blob);
       throwIfAborted();
       assertMp4TimelineMatches(timeline, renderDuration, hasAudioTrack);
-      audioTrackVerified = true;
+      audioTrackMetadataVerified = true;
     }
-    throwIfAborted();
-    onProgress?.(100, 'Export abgeschlossen');
-    throwIfAborted();
 
-    return {
-      videoUrl: URL.createObjectURL(blob),
-      mimeType: actualMimeType,
-      blob,
-      durationSec: renderDuration,
-      sizeBytes: blob.size,
-      hasAudioTrack: actualAudioTrack,
-      audioTrackVerified,
-    };
+    // Container/codec structure is not a decoder test. Decode actual frames
+    // through Safari's media element before handing a shareable URL to the UI.
+    const decoded = await verifyBrowserVideoDecode(blob, renderDuration, renderSignal);
+    try {
+      throwIfAborted();
+      onProgress?.(100, 'Video in Safari decodiert und geprüft');
+      throwIfAborted();
+      return {
+        videoUrl: decoded.videoUrl,
+        mimeType: actualMimeType,
+        blob,
+        durationSec: renderDuration,
+        sizeBytes: blob.size,
+        hasAudioTrack: actualAudioTrack,
+        audioTrackMetadataVerified,
+        videoDecodeVerified: true,
+        audioPlaybackVerified: false,
+        browserAudioTrackDetected: decoded.audioTrackDetected,
+      };
+    } catch (error) {
+      URL.revokeObjectURL(decoded.videoUrl);
+      throw error;
+    }
   } finally {
     window.clearTimeout(hardTimeoutId);
     if (stopTimeoutId !== undefined) window.clearTimeout(stopTimeoutId);

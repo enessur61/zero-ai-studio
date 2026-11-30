@@ -23,11 +23,25 @@ The OPFS file is temporary browser-private staging. The compositor now returns t
 
 For the long iPhone profile (1.1 Mbit/s video + 96 kbit/s audio), a 1,200-second export is approximately 179.4 MB of encoded payload before MP4/container overhead. The 220 MiB ceiling is a rejection boundary, not a promise that every iPhone has enough OPFS quota or RAM. The export can still fail earlier because of Safari suspension, quota exhaustion, thermal/resource pressure, MediaRecorder limitations, audio muxing, or native share constraints. ZERO now aborts the render when `visibilitychange` reports a hidden document or `pagehide` fires; the 60-second recorder-stop watchdog and 22-minute overall watchdog are best-effort browser timers and cannot execute while iOS has fully suspended or terminated the page. If iOS terminates the WebKit process without delivering a lifecycle event, JavaScript cleanup cannot run; a temporary OPFS entry may remain until the origin's storage is reclaimed. ZERO cannot guarantee cleanup after forced process termination.
 
+
+## Browser-native decode gate and audio evidence
+
+After container/sample/timeline validation, the completed Blob is now opened through one temporary HTMLVideoElement and one object URL. ZERO waits for both loadedmetadata and canplay, checks finite duration and nonzero decoded dimensions, then seeks to the beginning, midpoint and near the end. At each position it requires a requestVideoFrameCallback frame whose mediaTime is close to the seek target. MediaError, missing frames, seek/decode timeouts and AbortSignal cancellation reject the export. A failed gate revokes its object URL; on success that same URL is transferred to the preview/share UI and later revoked by the component lifecycle. The Blob is passed directly to createObjectURL; the gate does not call arrayBuffer(), create a second full-file Blob or copy the 20-minute output into JavaScript memory.
+
+The decode element is muted and inline. Safari permits muted inline video playback without the audible autoplay permission that applies to unmuted media; this avoids unexpected sound during validation. A play() rejection still fails closed rather than pretending that metadata is a decoded frame. requestVideoFrameCallback has been supported by WebKit since Safari 15.4. Older WebKit versions or embedded environments without it are rejected by this strict gate instead of silently falling back to timeupdate.
+
+Audio evidence is deliberately separate:
+- MP4 sample tables and the AAC-LC configuration prove only that an audio track and its sample bytes are structurally present and that the declared track timeline is plausible.
+- HTMLMediaElement.audioTracks has limited browser availability and is treated as optional diagnostic information only. Its absence is reported as unknown, not as proof that the file has no audio.
+- The decode gate keeps the element muted and does not claim that AAC frames were audibly rendered. ZERO reports audioPlaybackVerified=false. Real audible playback and A/V sync must still be checked by a person on the target iPhone and in the destination player.
+
+The browser gate checks three representative presentation points, not every encoded frame and not uninterrupted 20-minute playback. A browser can still encounter a later decoder stall, device suspension, output-route problem or AAC payload error. Passing this gate is stronger than container metadata validation, but it is not a full-duration decode or audio listening test.
+
 ## Acceptance still required
 
 1. On the actual target iPhone/iOS build, verify OPFS feature detection and a write/close/getFile/delete round-trip.
 2. Export a short MP4 and a full 20-minute MP4 while Safari remains foregrounded; record actual output size, elapsed time, memory behavior, and whether the OPFS path or memory fallback was selected.
-3. Verify that MP4 contains real video and audio samples and plays with audible sound in iPhone Safari and after sharing to Files/Photos.
+3. Verify the browser-native decode gate on the physical iPhone, then separately listen to the AAC output and check A/V sync in iPhone Safari and after sharing to Files/Photos.
 4. Verify cancellation during AudioContext activation, image/video loading, frame pacing, OPFS setup/write/finalization, and recorder stop; verify `visibilitychange`/`pagehide` interruption, storage quota exhaustion, device low-storage conditions and temporary-entry cleanup.
 
 No physical iPhone test, 20-minute export, browser quota measurement, build or automated test run is claimed by this source review. The code review adds idempotent recorder stop handling, abort-aware media/audio waits, Safari background/pagehide interruption, bounded OPFS abort cleanup, and revocation of a final Blob URL when the pipeline is cancelled or rejects the returned export.
@@ -37,6 +51,9 @@ No physical iPhone test, 20-minute export, browser quota measurement, build or a
 - W3C, *MediaStream Recording*: https://www.w3.org/TR/mediastream-recording/ — individual timeslice Blobs need not be playable; the ordered completed concatenation must be playable.
 - W3C, *ISO BMFF Byte Stream Format*: https://www.w3.org/TR/mse-byte-stream-format-isobmff/ — each media segment contains one `moof` followed by one or more `mdat` boxes.
 - WebKit, *The File System API with Origin Private File System*: https://webkit.org/blog/12257/the-file-system-access-api-with-origin-private-file-system/
+- WebKit, *New WebKit Features in Safari 15.4* (requestVideoFrameCallback): https://webkit.org/blog/12445/new-webkit-features-in-safari-15-4/
+- WebKit, *New Video Policies for iOS* (muted inline playback and user-gesture rules): https://webkit.org/blog/6784/new-video-policies-for-ios/
+- MDN, *HTMLMediaElement.audioTracks* (limited availability): https://developer.mozilla.org/en-US/docs/Web/API/HTMLMediaElement/audioTracks
 - Apple, *Safari 26.0 Release Notes* (File System WritableStream API): https://developer.apple.com/documentation/safari-release-notes/safari-26-release-notes
 - WebKit, *WebKit Features in Safari 26.0*: https://webkit.org/blog/17333/webkit-features-in-safari-26-0/
 - Can I use, *FileSystemFileHandle.createWritable*: https://caniuse.com/mdn-api_filesystemfilehandle_createwritable

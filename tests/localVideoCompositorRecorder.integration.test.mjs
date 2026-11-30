@@ -48,7 +48,7 @@ function makeMp4Fixture(audio = true) {
  const moov=mp4Box('moov',concatBytes(movieHeader,mp4Track('vide',1,start),...(audio?[mp4Track('soun',2,start+4)]:[])));
  return concatBytes(ftyp,moov,mp4Box('mdat',new Uint8Array(8)));
 }
-const tracks = []; let createdObjectUrls = 0; let recorderMode = 'success', audioCloseCount = 0, sourceStopCount = 0, keepAliveStopCount = 0, supportsMp4 = false, forceEmptyMime = false, recordedContainer = 'webm', recorderStopCount = 0, latestRecorder = null;
+const tracks = []; let createdObjectUrls = 0, revokedObjectUrls = 0; let recorderMode = 'success', audioCloseCount = 0, sourceStopCount = 0, keepAliveStopCount = 0, supportsMp4 = false, forceEmptyMime = false, recordedContainer = 'webm', recorderStopCount = 0, latestRecorder = null;
 class FakeTrack {
   constructor(kind) { this.kind = kind; this.stopped = false; tracks.push(this); }
   stop() { this.stopped = true; }
@@ -121,6 +121,31 @@ const originalCreateElement = window.document.createElement.bind(window.document
 window.document.createElement = ((tagName, options) => {
   const element = originalCreateElement(tagName, options);
   if (tagName.toLowerCase() === 'canvas') createdCanvases.push(element);
+  if (tagName.toLowerCase() === 'video') {
+    let currentTime = 0;
+    Object.defineProperties(element, {
+      readyState: { configurable: true, get: () => element.src ? 3 : 0 },
+      duration: { configurable: true, get: () => 1 },
+      videoWidth: { configurable: true, get: () => 720 },
+      videoHeight: { configurable: true, get: () => 1280 },
+      error: { configurable: true, get: () => recorderMode === 'browser-decoder-error' ? { code: 3, message: 'synthetic browser decoder failure' } : null },
+      seeking: { configurable: true, get: () => false },
+      currentTime: { configurable: true, get: () => currentTime, set: (value) => { currentTime = value; if (recorderMode !== 'browser-seek-timeout' || value < 0.4 || value > 0.6) queueMicrotask(() => element.dispatchEvent(new window.Event('seeked'))); } },
+    });
+    element.load = () => queueMicrotask(() => {
+      if (recorderMode === 'browser-decoder-error') element.dispatchEvent(new window.Event('error'));
+      else { element.dispatchEvent(new window.Event('loadedmetadata')); element.dispatchEvent(new window.Event('canplay')); }
+    });
+    element.play = async () => {};
+    element.pause = () => {};
+    element.requestVideoFrameCallback = (callback) => {
+      const time = currentTime;
+      if (recorderMode === 'browser-missing-last-frame' && time > 0.7) return 1;
+      queueMicrotask(() => callback(0, { mediaTime: time, presentedFrames: 1 }));
+      return 1;
+    };
+    element.cancelVideoFrameCallback = () => {};
+  }
   return element;
 });
 window.AudioContext = FakeAudioContext;
@@ -128,7 +153,8 @@ Object.defineProperty(window.navigator, 'userAgent', { configurable: true, value
 Object.assign(globalThis, { window, document: window.document, HTMLVideoElement: window.HTMLVideoElement, MediaRecorder: FakeMediaRecorder, MediaStream: FakeMediaStream, AudioContext: FakeAudioContext });
 Object.defineProperty(globalThis, 'navigator', { configurable: true, value: window.navigator });
 globalThis.fetch = async () => ({ ok: true, arrayBuffer: async () => new ArrayBuffer(8) });
-URL.createObjectURL = () => { createdObjectUrls++; return 'blob:zero-test'; };
+URL.createObjectURL = () => { createdObjectUrls++; return 'blob:zero-test-' + createdObjectUrls; };
+URL.revokeObjectURL = () => { revokedObjectUrls++; };
 const { renderTimelineVideo } = await import('../lib/localVideoCompositor.ts');
 const scene = { id: 'scene-1', index: 1, title: 'Testszene', location: 'Innen', timeOfDay: 'Nacht', durationSec: 1, cameraMovement: 'Statisch', characterIds: [], narrationText: 'Test', dialogueText: '', subtitleText: 'Test', soundCue: '', imagePrompt: '', videoPrompt: '', status: 'Entwurf' };
 async function render(mode, withAudio = true, extraOptions = {}) {
@@ -144,6 +170,9 @@ try {
   assert.equal(createdCanvases.at(-1)?.width, 0, 'canvas backing store must be released after recording');
   assert.equal(createdCanvases.at(-1)?.height, 0, 'canvas backing store must be released after recording');
   assert.equal(audioCloseCount, run.beforeClose + 1); assert.equal(sourceStopCount, run.beforeSourceStop + 1);
+  assert.equal(result.videoDecodeVerified, true, 'the compositor returns only after browser-native frame decode succeeds');
+  assert.equal(result.audioPlaybackVerified, false, 'a decoded video never implies audible AAC output');
+  assert.equal(result.audioTrackMetadataVerified, false, 'WebM audio is not claimed as MP4 sample-table verified');
   const keepAliveContext = new FakeAudioContext();
   const silentKeepAlive = keepAliveContext.createOscillator();
   const beforeKeepAliveStop = keepAliveStopCount;
@@ -279,7 +308,14 @@ try {
   const iphoneMp4 = await run.promise;
   assert.equal(iphoneMp4.mimeType, 'video/mp4', 'iPhone export must be based on actual MP4 container signature');
   assert.equal(iphoneMp4.hasAudioTrack, true);
-  assert.equal(iphoneMp4.audioTrackVerified, true, 'MP4 audio must be confirmed from sample tables and mdat payload');
+  assert.equal(iphoneMp4.audioTrackMetadataVerified, true, 'MP4 audio must be confirmed from sample tables and mdat payload');
+  assert.equal(iphoneMp4.audioPlaybackVerified, false, 'MP4 AAC samples are not proof of audible audio playback');
+  recordedContainer = 'mp4';
+  const urlsBeforeMp4DecoderFailure = createdObjectUrls, revokedBeforeMp4DecoderFailure = revokedObjectUrls;
+  run = await render('browser-decoder-error', false);
+  await assert.rejects(run.promise, /konnte das MP4 nicht decodieren/);
+  assert.equal(createdObjectUrls, urlsBeforeMp4DecoderFailure + 1);
+  assert.equal(revokedObjectUrls, revokedBeforeMp4DecoderFailure + 1, 'a structurally valid but undecodable MP4 never reaches preview/share');
   recordedContainer = 'mp4-no-audio';
   run = await render('success');
   await assert.rejects(run.promise, /keine Audio-Samples/);
@@ -290,6 +326,11 @@ try {
   await assert.rejects(run.promise, /mdat-Nutzdatenbox/);
   assert.equal(createdObjectUrls, urlsBeforeInvalidByteMap, 'an MP4 with sample offsets outside mdat is rejected before a shareable object URL is created');
   assert.ok(tracks.every((track) => track.stopped));
+  const urlsBeforeDecoderFailure = createdObjectUrls, revokedBeforeDecoderFailure = revokedObjectUrls;
+  run = await render('browser-decoder-error', false);
+  await assert.rejects(run.promise, /konnte das MP4 nicht decodieren/);
+  assert.equal(createdObjectUrls, urlsBeforeDecoderFailure + 1, 'a private decode URL is created for the media element');
+  assert.equal(revokedObjectUrls, revokedBeforeDecoderFailure + 1, 'a failed decode URL is revoked and never returned for sharing');
   const urlsBeforeInvalidCodec = createdObjectUrls;
   run = await render('bad-mp4-codec', false);
   await assert.rejects(run.promise, /SPS-NAL passt nicht/);
@@ -306,7 +347,9 @@ try {
   run = await render('success');
   const defaultRecorderMp4 = await run.promise;
   assert.equal(defaultRecorderMp4.mimeType, 'video/mp4');
-  assert.equal(defaultRecorderMp4.audioTrackVerified, true);
+  assert.equal(defaultRecorderMp4.videoDecodeVerified, true);
+  assert.equal(defaultRecorderMp4.audioPlaybackVerified, false);
+  assert.equal(defaultRecorderMp4.audioTrackMetadataVerified, true);
   assert.equal(defaultRecorderMp4.blob?.type, '');
   forceEmptyMime = false;
   recordedContainer = 'webm';

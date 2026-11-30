@@ -66,6 +66,12 @@ WebKit documents Safari MediaRecorder MP4 output using H.264 video and AAC audio
 
 The H.264 configuration parser checks the declared SPS/PPS framing and consistency but does not parse the full SPS/PPS syntax or slice payloads. For avc3, in-band parameter-set presence is not proven. The AAC parser checks AAC-LC AudioSpecificConfig and metadata agreement but does not decode AAC frames or inspect priming/padding acoustically. Therefore a successful structural validation is not equivalent to a decode test.
 
+## Browser decode gate boundary
+
+The compositor now runs a browser-native HTMLVideoElement check after byte/sample/codec/timeline validation. It requires loadedmetadata, canplay, nonzero video dimensions and three requestVideoFrameCallback presentation frames following seeks near the start, midpoint and end. A MediaError, seek timeout, missing frame or abort prevents the export result and revokes the internal object URL. The Blob is handed directly to URL.createObjectURL; no full-file ArrayBuffer or duplicate Blob is made. The same verified URL is returned to the UI and revoked by the component lifecycle. This is representative video decoding only, not a full 20-minute playback proof.
+
+The video element is muted during the check. HTMLMediaElement.audioTracks is optional and has limited availability, so it is only diagnostic; ZERO does not infer audio presence from its absence. MP4 AAC sample mapping/configuration and track timing are structural evidence only. audioPlaybackVerified remains false: the browser gate does not establish audible AAC output or listening quality.
+
 ## AAC priming and padding: explicit limits
 
 AAC encoder delay and tail padding are only reported as known when an `elst` media range explicitly removes them. Without that signal, the parser reports `primingMetadata: not-signalled`, leaves the exact trim values unknown, and still validates the actual encoded audio PTS boundaries against video. It does not claim that the AAC payload is sample-accurately audible from its first encoded frame.
