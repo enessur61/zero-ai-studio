@@ -18,9 +18,26 @@ interface OpfsStorage {
 async function abortWritable(writer: OpfsWritable | undefined): Promise<void> {
   if (typeof writer?.abort !== 'function') return;
   await new Promise<void>((resolve) => {
-    const finish = () => { clearTimeout(timer); resolve(); };
-    const timer = setTimeout(finish, 5_000);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const finish = () => {
+      if (timer !== undefined) clearTimeout(timer);
+      resolve();
+    };
+    timer = setTimeout(finish, 5_000);
     Promise.resolve().then(() => writer.abort!()).then(finish, finish);
+  });
+}
+
+async function removeTemporaryEntry(root: OpfsDirectory | undefined, fileName: string): Promise<void> {
+  if (!root || !fileName || typeof root.removeEntry !== 'function') return;
+  await new Promise<void>((resolve) => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const finish = () => {
+      if (timer !== undefined) clearTimeout(timer);
+      resolve();
+    };
+    timer = setTimeout(finish, 5_000);
+    Promise.resolve().then(() => root.removeEntry!(fileName)).then(finish, finish);
   });
 }
 
@@ -78,14 +95,14 @@ export async function createVideoChunkSink(mimeType: string, signal?: AbortSigna
     handle = await root.getFileHandle(fileName, { create: true });
     throwIfAborted();
     if (typeof handle.createWritable !== 'function' || typeof handle.getFile !== 'function') {
-      try { await root.removeEntry?.(fileName); } catch { /* optional OPFS cleanup */ }
+      await removeTemporaryEntry(root, fileName);
       return createMemorySink(mimeType);
     }
     writer = await handle.createWritable({ keepExistingData: false });
     throwIfAborted();
   } catch (error) {
     await abortWritable(writer);
-    if (root && fileName) { try { await root.removeEntry?.(fileName); } catch { /* discard partial OPFS output */ } }
+    await removeTemporaryEntry(root, fileName);
     if (signal?.aborted || (error instanceof DOMException && error.name === 'AbortError')) throw error;
     return createMemorySink(mimeType);
   }
@@ -100,7 +117,7 @@ export async function createVideoChunkSink(mimeType: string, signal?: AbortSigna
   const finalizeAbort = new Promise<never>((_resolve, reject) => { rejectFinalizeAbort = reject; });
   void finalizeAbort.catch(() => {});
   const cleanupEntry = async () => {
-    if (root && fileName) { try { await root.removeEntry?.(fileName); } catch { /* best-effort temporary-file cleanup */ } }
+    await removeTemporaryEntry(root, fileName);
   };
   return {
     mode: 'opfs',
