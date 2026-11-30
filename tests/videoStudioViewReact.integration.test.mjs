@@ -148,17 +148,22 @@ try {
   staleCall.options.onProgress(91, 'STALE AFTER A-B-A');
   assert.ok(!window.document.body.textContent.includes('STALE AFTER A-B-A'),
     'old A progress cannot overwrite the new A generation');
+
+  // A fresh A export starts while the old A recorder is unresolved. The old
+  // finally must not clear the new controller or its visible rendering state.
+  await clickButton((label) => label.includes('Video rendern'));
+  assert.equal(renderCalls.length, 2);
+  const currentACall = renderCalls[1];
+  assert.equal(currentACall.options.signal.aborted, false);
   await settleRender(0, makeResult('blob:stale-export-a'));
   assert.ok(revoked.includes('blob:stale-export-a'), 'late recorder output is revoked');
-  assert.ok(!window.document.body.textContent.includes('Export fertig'),
-    'late export result cannot become the current project preview');
+  assert.ok([...window.document.querySelectorAll('button')].some((button) => button.disabled && button.textContent.includes('Rendere')),
+    'old finally cannot clear the new A export rendering state');
+  await settleRender(1, makeResult('blob:accepted-a', 'share-payload-retained'));
 
   // A valid result is published, then native share remains pending across a
   // project switch. The captured Blob payload remains alive until the share
   // promise settles, while stale UI completion is suppressed.
-  await clickButton((label) => label.includes('Video rendern'));
-  assert.equal(renderCalls.length, 2);
-  await settleRender(1, makeResult('blob:accepted-a', 'share-payload-retained'));
   assert.ok(window.document.body.textContent.includes('Export fertig'));
   await clickButton((label) => label.includes('Auf dem iPhone teilen oder sichern'));
   assert.equal(shareCalls.length, 1);
@@ -172,11 +177,22 @@ try {
   assert.ok(!window.document.body.textContent.includes('Safari konnte den Teilen-Dialog nicht öffnen'),
     'stale share completion cannot publish UI state into project B');
 
-  // Explicit retry path: first share-unavailable response asks for another tap;
-  // the second real component click must pass skipNativeShare=true.
+  // A rejected render from the old project is ignored after a project switch;
+  // it cannot replace the new project's error state.
   await selectProject('project-a');
   await clickButton((label) => label.includes('Video rendern'));
-  await settleRender(2, makeResult('blob:retry-preview', 'retry-payload'));
+  assert.equal(renderCalls.length, 3);
+  const staleErrorCall = renderCalls[2];
+  await selectProject('project-b');
+  assert.equal(staleErrorCall.options.signal.aborted, true);
+  await act(async () => { staleErrorCall.pending.reject(new Error('STALE ERROR FROM PROJECT A')); await tick(); });
+  assert.ok(!window.document.body.textContent.includes('STALE ERROR FROM PROJECT A'));
+  await selectProject('project-a');
+
+  // Explicit retry path: first share-unavailable response asks for another tap;
+  // the second real component click must pass skipNativeShare=true.
+  await clickButton((label) => label.includes('Video rendern'));
+  await settleRender(3, makeResult('blob:retry-preview', 'retry-payload'));
   await clickButton((label) => label.includes('Auf dem iPhone teilen oder sichern'));
   assert.equal(shareCalls.length, 2);
   assert.equal(shareCalls[1].options.skipNativeShare, false);
@@ -193,15 +209,15 @@ try {
   // A second accepted export replaces the preview and revokes only the prior
   // component-owned URL; borrowed soundtrack URL is never revoked.
   await clickButton((label) => label.includes('Video rendern'));
-  await settleRender(3, makeResult('blob:replacement-preview', 'replacement-payload'));
+  await settleRender(4, makeResult('blob:replacement-preview', 'replacement-payload'));
   assert.ok(revoked.includes('blob:retry-preview'));
   assert.ok(!revoked.includes(soundtrackUrl));
 
   // Unmount while a renderer is pending: abort it, then reject a late result
   // by URL revocation without publishing into an unmounted tree.
   await clickButton((label) => label.includes('Video rendern'));
-  assert.equal(renderCalls.length, 5);
-  const unmountCall = renderCalls[4];
+  assert.equal(renderCalls.length, 6);
+  const unmountCall = renderCalls[5];
   await act(async () => { reactRoot.unmount(); });
   assert.equal(unmountCall.options.signal.aborted, true, 'unmount aborts in-flight audio/render work');
   await act(async () => { unmountCall.pending.resolve(makeResult('blob:late-after-unmount')); await tick(); });
