@@ -276,7 +276,9 @@ export async function renderTimelineVideo(
     else abortLifecycle(reason);
   };
   const removeLifecycleListeners = () => {
-    removeLifecycleListeners();
+    signal?.removeEventListener('abort', handleExternalAbort);
+    document.removeEventListener('visibilitychange', handleVisibilityChange);
+    window.removeEventListener('pagehide', handlePageHide);
   };
   const throwIfAborted = () => {
     if (lifecycleError) throw lifecycleError;
@@ -884,9 +886,7 @@ export async function renderTimelineVideo(
   } finally {
     window.clearTimeout(hardTimeoutId);
     if (stopTimeoutId !== undefined) window.clearTimeout(stopTimeoutId);
-    signal?.removeEventListener('abort', handleExternalAbort);
-    document.removeEventListener('visibilitychange', handleVisibilityChange);
-    window.removeEventListener('pagehide', handlePageHide);
+    removeLifecycleListeners();
     releaseRecorderBuffers();
     finalStream.getTracks().forEach((track) => { try { track.stop(); } catch { /* already ended */ } });
     if (audioCtx) await audioCtx.close().catch(() => {});
