@@ -2,15 +2,15 @@ import { apiRequest } from '../api.ts';
 import type { CreateProjectInput, ProjectService, StudioProject, UpdateProjectInput } from './types.ts';
 
 export const projectService: ProjectService = {
-  async list() {
-    const response = await apiRequest<{ projects: StudioProject[] }>('/api/projects');
+  async list(signal?: AbortSignal) {
+    const response = await apiRequest<{ projects: StudioProject[] }>('/api/projects', { signal });
     if (!Array.isArray(response.projects)) throw new Error('ZERO hat keine gültige Projektliste geliefert.');
     return response.projects;
   },
 
-  async get(projectId) {
+  async get(projectId, signal) {
     if (!projectId.trim()) throw new Error('Projekt-ID fehlt.');
-    const project = (await this.list()).find((item) => item.id === projectId);
+    const project = (await this.list(signal)).find((item) => item.id === projectId);
     if (!project) throw new Error('Projekt nicht gefunden.');
     return project;
   },
