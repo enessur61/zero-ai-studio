@@ -806,8 +806,7 @@ export async function renderTimelineVideo(
       try { source.disconnect(); } catch { /* context may be closed */ }
     });
     scheduledSources.length = 0;
-    try { audioKeepAlive?.stop(); } catch { /* already stopped or context closed */ }
-    try { audioKeepAlive?.disconnect(); } catch { /* context closed */ }
+    stopAudioKeepAlive();
   }
   let blob: Blob;
   try { blob = await stopped; }
