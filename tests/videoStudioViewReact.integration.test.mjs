@@ -879,6 +879,39 @@ function setRaceVisibilityForClearTest(value) { Object.defineProperty(window.doc
   assert.ok(!revoked.includes(combinedDownloadUrl), 'component project changes do not own download handoff');
   await act(async () => { combinedRoot.unmount(); });
 
+
+  // Actual React share/download path: pagehide fires synchronously inside
+  // setTimeout before its ID returns. The invalid ID must not become owner.
+  const reentrantRootNode = window.document.createElement('div');
+  window.document.body.appendChild(reentrantRootNode);
+  const reentrantRoot = createRoot(reentrantRootNode);
+  await act(async () => { reentrantRoot.render(renderView()); await tick(); });
+  await clickButton((label) => label.includes('Video rendern'));
+  assert.equal(renderCalls.length, 13);
+  await settleRender(12);
+  assert.equal(renderCalls[12].result.audioPlaybackVerified, false);
+  nativeShareMode = 'unavailable';
+  await clickButton((label) => label.includes('Auf dem iPhone teilen oder sichern'));
+  harness.reenterOnNextLongTimer('pagehide');
+  await clickButton((label) => label.includes('Auf dem iPhone teilen oder sichern'));
+  const reentrantDownloadUrl = anchorHandoffs.at(-1).href;
+  assert.equal(harness.getActiveLongTimer(60_000), null,
+    'synchronous pagehide invalidates the in-flight timer reservation');
+  window.dispatchEvent(new window.Event('pageshow'));
+  const reentrantCurrentTimer = harness.getActiveLongTimer(60_000);
+  assert.ok(reentrantCurrentTimer, 'pageshow creates exactly one current timer');
+  harness.advanceTime(59_999);
+  assert.ok(!revoked.includes(reentrantDownloadUrl));
+  harness.advanceTime(1);
+  reentrantCurrentTimer.callback();
+  assert.equal(revoked.filter((url) => url === reentrantDownloadUrl).length, 1);
+  assert.ok(!revoked.includes(soundtrackUrl));
+  await selectProject('project-b');
+  await selectProject('project-a');
+  assert.ok(revoked.includes(renderCalls[12].result.videoUrl));
+  assert.ok(!revoked.includes(soundtrackUrl));
+  await act(async () => { reentrantRoot.unmount(); });
+
   console.log('VideoStudioView + renderTimelineVideo React DOM integration: StrictMode, actual MediaRecorder, A→B→A abort, audio resume abort, recording unmount, late-result revocation, preview ownership, native File share, AbortError, share-unavailable, download-requested versus opened, preview ownership and borrowed audio ownership covered.');
 } finally {
   URL.revokeObjectURL = originalRevoke;

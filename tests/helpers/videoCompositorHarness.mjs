@@ -13,6 +13,7 @@ const heldFrameTimers = [];
 let holdFrameWait = false;
 let timerSequence = 0;
 let failLongTimerSchedulesRemaining = 0;
+let nextLongTimerReentryEvent = null;
 let longTimerScheduleAttempts = 0;
 const listenerAdds = new Map();
 const activeListeners = new Map();
@@ -20,6 +21,7 @@ window.setTimeout = (callback, delay = 0, ...args) => {
   const id = ++timerSequence;
   if (delay > 1000) {
     longTimerScheduleAttempts += 1;
+    if (nextLongTimerReentryEvent) { const eventType = nextLongTimerReentryEvent; nextLongTimerReentryEvent = null; window.dispatchEvent(new window.Event(eventType)); }
     if (failLongTimerSchedulesRemaining > 0) { failLongTimerSchedulesRemaining -= 1; throw new Error('synthetic timer scheduling failure'); }
   }
   if (delay > 1000) { const timer = { id, callback: null, delay, cleared: false, fired: false }; timer.callback = () => { timer.fired = true; callback(...args); }; longTimers.push(timer); return id; }
@@ -82,6 +84,7 @@ function getRemoveAttempts(target, type) { return removeAttempts.get(`${target}:
 function fireLongTimer(delay, elapsedMs = delay) { const timer = longTimers.find((item) => item.delay === delay && !item.cleared && !item.fired); assert.ok(timer, `expected active ${delay}ms timer`); assert.ok(Number.isFinite(elapsedMs) && elapsedMs >= 0, 'elapsed timer time must be finite and non-negative'); timer.cleared = true; advanceTime(elapsedMs); timer.callback(); }
 function advanceTime(ms) { assert.ok(Number.isFinite(ms) && ms >= 0); virtualNow += ms; }
 function failNextLongTimer() { failLongTimerSchedulesRemaining += 1; }
+function reenterOnNextLongTimer(eventType) { nextLongTimerReentryEvent = eventType; }
 function failNextLongTimers(count) { failLongTimerSchedulesRemaining += Math.max(0, Math.floor(count)); }
 function getLongTimerScheduleAttempts() { return longTimerScheduleAttempts; }
 function getListenerAddAttempts(target, type) { return listenerAdds.get(`${target}:${type}`) ?? 0; }
@@ -287,6 +290,7 @@ async function render(mode, withAudio = true, extraOptions = {}) {
     fireLongTimer,
     advanceTime,
     failNextLongTimer,
+    reenterOnNextLongTimer,
     failNextLongTimers,
     getLongTimerScheduleAttempts,
     getListenerAddAttempts,

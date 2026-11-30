@@ -701,6 +701,56 @@ try {
     assert.equal(fake.windowTarget.listenerCount('pagehide'), 0);
   }
 
+
+  // Synchronous callback before setTimeout returns: nested re-arm remains owner.
+  {
+    const fake = makeLifecycle();
+    const hostSetTimeout = fake.lifecycle.setTimeout;
+    let first = true;
+    fake.lifecycle.setTimeout = (callback, delayMs) => {
+      if (first) { first = false; callback(); }
+      return hostSetTimeout(callback, delayMs);
+    };
+    scheduleDownloadUrlRevocation('blob:sync-callback-before-return', 5_000, fake.lifecycle);
+    assert.equal(fake.timers.size, 1);
+    const [currentId, current] = [...fake.timers.entries()][0];
+    current.callback();
+    assert.equal(fake.timers.has(currentId), false);
+    assert.equal(revoked.filter((url) => url === 'blob:sync-callback-before-return').length, 1);
+  }
+  // Re-entrant pagehide invalidates the reservation before its ID returns.
+  {
+    const fake = makeLifecycle();
+    const hostSetTimeout = fake.lifecycle.setTimeout;
+    let first = true;
+    fake.lifecycle.setTimeout = (callback, delayMs) => {
+      if (first) { first = false; fake.windowTarget.dispatch('pagehide'); }
+      return hostSetTimeout(callback, delayMs);
+    };
+    scheduleDownloadUrlRevocation('blob:reentrant-pagehide-before-return', 5_000, fake.lifecycle);
+    assert.equal(fake.timers.size, 0);
+    fake.windowTarget.dispatch('pageshow');
+    assert.equal(fake.timers.size, 1);
+    fake.advance(4_999);
+    assert.equal(revoked.includes('blob:reentrant-pagehide-before-return'), false);
+    fake.advance(1);
+    assert.equal(revoked.filter((url) => url === 'blob:reentrant-pagehide-before-return').length, 1);
+  }
+  // A scheduler callback followed by a throw cannot resurrect its reservation.
+  {
+    const fake = makeLifecycle();
+    const hostSetTimeout = fake.lifecycle.setTimeout;
+    let first = true;
+    fake.lifecycle.setTimeout = (callback, delayMs) => {
+      if (first) { first = false; callback(); throw new Error('throw after synchronous callback'); }
+      return hostSetTimeout(callback, delayMs);
+    };
+    scheduleDownloadUrlRevocation('blob:sync-callback-then-throw', 5_000, fake.lifecycle);
+    assert.equal(fake.timers.size, 1);
+    fake.advance(5_000);
+    assert.equal(revoked.filter((url) => url === 'blob:sync-callback-then-throw').length, 1);
+  }
+
   console.log('videoDownloadLease: visible-time lease, hidden/pagehide pause, pageshow resume, stale timer and exact-once cleanup fixtures passed');
 } finally {
   URL.revokeObjectURL = originalRevoke;

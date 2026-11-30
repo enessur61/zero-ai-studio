@@ -61,17 +61,27 @@ export function scheduleDownloadUrlRevocation(
     try { URL.revokeObjectURL(url); } catch { /* browser may already have discarded it */ }
   };
 
+  // Reserve ownership before calling the host: a scheduler may re-enter
+  // lifecycle handlers or invoke the callback synchronously before returning.
+  let timerSchedulingGeneration: number | null = null;
   const arm = () => {
-    if (revoked || pageHidden || lifecycle.document?.visibilityState === 'hidden' || timerId !== null) return;
-    if (remainingMs <= 0) {
-      revokeOnce();
-      return;
-    }
+    if (revoked || pageHidden || lifecycle.document?.visibilityState === 'hidden' ||
+        timerId !== null || timerSchedulingGeneration !== null) return;
+    if (remainingMs <= 0) { revokeOnce(); return; }
     const generation = ++timerGeneration;
     const startedAt = lifecycle.now();
+    timerSchedulingGeneration = generation;
+    timerStartedAt = startedAt;
+    let scheduledId: number | null = null;
+    let callbackRan = false;
     try {
-      const scheduledId = lifecycle.setTimeout(() => {
-        if (revoked || generation !== timerGeneration || timerId !== scheduledId) return;
+      const returnedId = lifecycle.setTimeout(() => {
+        const ownsReservation = scheduledId === null
+          ? timerSchedulingGeneration === generation
+          : timerId === scheduledId;
+        if (revoked || generation !== timerGeneration || !ownsReservation) return;
+        callbackRan = true;
+        timerSchedulingGeneration = null;
         timerId = null;
         const elapsed = Math.max(0, lifecycle.now() - startedAt);
         remainingMs = Math.max(0, remainingMs - elapsed);
@@ -80,13 +90,22 @@ export function scheduleDownloadUrlRevocation(
         if (remainingMs <= 0) revokeOnce();
         else arm();
       }, remainingMs);
-      timerId = scheduledId;
+      scheduledId = returnedId;
+      if (callbackRan || revoked || generation !== timerGeneration ||
+          timerSchedulingGeneration !== generation) {
+        try { lifecycle.clearTimeout(returnedId); } catch { /* generation stays invalid */ }
+        return;
+      }
+      timerSchedulingGeneration = null;
+      timerId = returnedId;
       timerStartedAt = startedAt;
     } catch {
-      // If scheduling fails, retain the URL and retry on the next lifecycle event.
-      timerId = null;
-      timerStartedAt = null;
-      timerGeneration += 1;
+      if (generation === timerGeneration && timerSchedulingGeneration === generation) {
+        timerSchedulingGeneration = null;
+        timerId = null;
+        timerStartedAt = null;
+        timerGeneration += 1;
+      }
     }
   };
 
