@@ -307,10 +307,10 @@ gate.setMounted(true);
   // then revoke only its preview URL. The operation still owns oldVideo/blob.
   let detached = false;
   releaseVideoPreview({
-    currentSrc: '',
+    currentSrc: 'blob:old-preview',
     pause() {},
     removeAttribute(name) { if (name === 'src') detached = true; },
-    setAttribute() {}, getAttribute() { return ''; },
+    setAttribute() {}, getAttribute() { return 'blob:old-preview'; },
     load() {},
     addEventListener() {},
     removeEventListener() {},
@@ -380,10 +380,10 @@ gate.setMounted(true);
   let detachCalls = 0;
   let loadCalls = 0;
   const media = {
-    currentSrc: '',
+    currentSrc: 'blob:preview-owned',
     pause() { pauseCalls++; },
     removeAttribute(name: string) { if (name === 'src') detachCalls++; },
-    setAttribute() {}, getAttribute() { return ''; },
+    setAttribute() {}, getAttribute() { return 'blob:preview-owned'; },
     load() { loadCalls++; },
     addEventListener() {},
     removeEventListener() {},
@@ -674,4 +674,49 @@ console.log('videoShareLifecycle: delayed share resolution, project switch, unmo
   currentSrc = '';
   for (const listener of [...listeners]) listener();
   assert.deepEqual(revoked, ['blob:pagehide-preview']);
+}
+// A synchronous emptied event from load() and a late callback after a failed
+// removeEventListener are both guarded by the exact pending-operation token.
+{
+  const revoked: string[] = [];
+  const lease = new ObjectUrlLease((url) => revoked.push(url));
+  const listeners = new Set<() => void>();
+  let currentSrc = 'blob:synchronous-empty';
+  let removeCalls = 0;
+  const media = {
+    get currentSrc() { return currentSrc; }, pause() {},
+    getAttribute() { return 'blob:synchronous-empty'; }, setAttribute() {}, removeAttribute() {},
+    load() { currentSrc = ''; for (const listener of [...listeners]) listener(); },
+    addEventListener(_type: string, callback: () => void) { listeners.add(callback); },
+    removeEventListener(_type: string, callback: () => void) { removeCalls++; listeners.delete(callback); },
+  };
+  lease.adopt('blob:synchronous-empty');
+  releaseVideoPreview(media, lease, 'blob:synchronous-empty');
+  await Promise.resolve();
+  assert.deepEqual(revoked, ['blob:synchronous-empty'], 'synchronous emptied event releases exactly once');
+  assert.equal(removeCalls, 1, 'synchronous event removes its listener exactly once');
+  assert.equal(listeners.size, 0);
+}
+{
+  const revoked: string[] = [];
+  const lease = new ObjectUrlLease((url) => revoked.push(url));
+  const listeners = new Set<() => void>();
+  let currentSrc = 'blob:retained-after-listener-error';
+  const media = {
+    get currentSrc() { return currentSrc; }, pause() {},
+    getAttribute() { return 'blob:retained-after-listener-error'; },
+    setAttribute() {}, removeAttribute() {}, load() {},
+    addEventListener(_type: string, callback: () => void) { listeners.add(callback); },
+    removeEventListener() { throw new Error('detached element rejected listener removal'); },
+  };
+  lease.adopt('blob:retained-after-listener-error');
+  releaseVideoPreview(media, lease, 'blob:retained-after-listener-error');
+  await Promise.resolve();
+  const staleCallback = [...listeners][0];
+  assert.ok(staleCallback);
+  retainVideoPreview(media, lease, 'blob:retained-after-listener-error');
+  currentSrc = '';
+  staleCallback();
+  assert.deepEqual(revoked, [], 'stale callback cannot revoke a URL reacquired by the remounted preview');
+  assert.equal(lease.has('blob:retained-after-listener-error'), true);
 }
