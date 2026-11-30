@@ -94,12 +94,13 @@ export async function createVideoChunkSink(mimeType: string, signal?: AbortSigna
     throwIfAborted();
     root = await storage.getDirectory();
     throwIfAborted();
-    if (typeof root.getFileHandle !== 'function') return createMemorySink(mimeType);
+    if (typeof root.getFileHandle !== 'function') { signal?.removeEventListener('abort', cleanupPendingSetup); return createMemorySink(mimeType); }
     fileName = `zero-video-${Date.now()}-${Math.random().toString(36).slice(2)}.part`;
     handle = await root.getFileHandle(fileName, { create: true });
     throwIfAborted();
     if (typeof handle.createWritable !== 'function' || typeof handle.getFile !== 'function') {
       await removeTemporaryEntry(root, fileName);
+      signal?.removeEventListener('abort', cleanupPendingSetup);
       return createMemorySink(mimeType);
     }
     writer = await handle.createWritable({ keepExistingData: false });
