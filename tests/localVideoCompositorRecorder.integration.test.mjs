@@ -71,6 +71,8 @@ class FakeMediaRecorder {
         this.ondataavailable?.({ data: recorderMode === 'oversized' ? { size: 221 * 1024 * 1024 } : new Blob([bytes], { type: this.mimeType }) });
       }
       this.onstop?.();
+      if (recorderMode === 'late-data') queueMicrotask(() => this.ondataavailable?.({ data: new Blob(['late-data'], { type: this.mimeType }) }));
+      if (recorderMode === 'duplicate-stop') queueMicrotask(() => this.onstop?.());
     };
     if (recorderMode === 'delayed-stop') window.setTimeout(finish, 25);
     else finish();
@@ -202,6 +204,17 @@ try {
   run = await render('delayed-stop', false);
   const delayed = await run.promise;
   assert.ok(delayed.sizeBytes > 0);
+  assert.ok(tracks.every((track) => track.stopped));
+
+  // MediaRecorder's final dataavailable must precede stop. Any non-standard
+  // late data or duplicate stop event is ignored, never appended after finalize.
+  run = await render('late-data', false);
+  const lateDataResult = await run.promise;
+  assert.equal(lateDataResult.sizeBytes, 6, 'dataavailable after stop is ignored');
+  assert.ok(tracks.every((track) => track.stopped));
+  run = await render('duplicate-stop', false);
+  const duplicateStopResult = await run.promise;
+  assert.equal(duplicateStopResult.sizeBytes, 6, 'duplicate stop event does not finalize twice');
   assert.ok(tracks.every((track) => track.stopped));
 
   // If Safari changes recorder state but never dispatches stop, the 60s
