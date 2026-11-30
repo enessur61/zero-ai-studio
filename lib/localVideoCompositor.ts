@@ -868,6 +868,9 @@ export async function renderTimelineVideo(
     if (blob.size === 0) {
       throw new Error('Der Videoexport hat keine Videodaten erzeugt. Bitte erneut versuchen.');
     }
+    if (blob.size > MAX_VIDEO_EXPORT_BYTES || blob.size !== finalizedRecordedBytes) {
+      throw new Error('Die fertige Videodatei überschreitet das 220-MiB-Limit oder stimmt nicht mit der aufgezeichneten Bytezahl überein.');
+    }
     // The byte-level container signature is authoritative. Some Safari/WebView
     // builds expose an empty negotiated MIME type for the default recorder.
     const actualMimeType = await detectRecordedContainer(blob);
