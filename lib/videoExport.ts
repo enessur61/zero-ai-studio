@@ -90,26 +90,30 @@ export async function shareOrDownloadVideo({
   // this File can be shared. Older iOS versions expose navigator.share for
   // text/URLs but do not support file payloads. An absent canShare must not
   // trigger an async share failure followed by a gesture-less fake download.
-  if (!skipNativeShare && typeof File !== 'undefined'
-    && typeof shareNavigator.share === 'function'
-    && typeof shareNavigator.canShare === 'function') {
+  if (!skipNativeShare && typeof File !== 'undefined') {
     try {
-      const file = new File([blob], finalFileName, { type: actualMime });
-      if (shareNavigator.canShare({ files: [file] })) {
-        try {
-          await shareNavigator.share({ files: [file], title: safeBaseName });
-          return 'shared';
-        } catch (error) {
-          if (isShareCancelled(error)) throw error;
-          // Transient user activation may have expired while share() was pending.
-          // Ask for a second explicit tap rather than silently firing a blocked
-          // synthetic download after the share sheet rejects.
-          return 'share-unavailable';
+      // Read capability methods inside the guarded block: embedded WebKit
+      // wrappers can expose throwing getters, not just throwing functions.
+      const share = shareNavigator.share;
+      const canShare = shareNavigator.canShare;
+      if (typeof share === 'function' && typeof canShare === 'function') {
+        const file = new File([blob], finalFileName, { type: actualMime });
+        if (canShare.call(shareNavigator, { files: [file] })) {
+          try {
+            await share.call(shareNavigator, { files: [file], title: safeBaseName });
+            return 'shared';
+          } catch (error) {
+            if (isShareCancelled(error)) throw error;
+            // NotAllowedError, DataError, InvalidStateError and platform-specific
+            // failures must preserve the preview and require a second user tap.
+            return 'share-unavailable';
+          }
         }
       }
     } catch (error) {
       if (isShareCancelled(error)) throw error;
-      // File construction/canShare failures fall through synchronously.
+      // File/canShare/getter failures fall through to the direct Blob URL
+      // handoff while this original click still carries transient activation.
     }
   }
 

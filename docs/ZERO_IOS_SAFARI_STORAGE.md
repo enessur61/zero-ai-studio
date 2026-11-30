@@ -85,3 +85,8 @@ No physical iPhone test, 20-minute export, browser quota measurement, build or a
 - WebKit, *WebKit Features in Safari 26.0*: https://webkit.org/blog/17333/webkit-features-in-safari-26-0/
 - Can I use, *FileSystemFileHandle.createWritable*: https://caniuse.com/mdn-api_filesystemfilehandle_createwritable
 - Can I use, *Window.showSaveFilePicker*: https://caniuse.com/mdn-api_window_showsavefilepicker
+
+
+## Native share failure and retry semantics
+
+navigator.canShare and navigator.share are treated as fallible browser capabilities, including throwing property getters in embedded WebKit wrappers. A false/throwing canShare, unavailable File constructor, or File allocation failure falls through to the direct Blob URL path in the original activation task. A native share() rejection other than AbortError returns share-unavailable; ZERO preserves the preview and requires a second explicit tap for Safari download because the native share attempt may have consumed transient activation. AbortError alone is treated as deliberate user cancellation and does not expose an automatic download action. NotAllowedError, DataError, InvalidStateError, and implementation-specific failures are not mislabeled as cancellation. If even the immediate Blob URL handoff throws, Film Director retains the current preview and exposes the explicit retry action while showing the error. A late share completion is ignored for UI state if the component unmounted, the project changed, or a newer export replaced the original.

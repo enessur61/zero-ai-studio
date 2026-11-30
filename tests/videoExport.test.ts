@@ -93,6 +93,36 @@ try {
     canShare: () => true,
     share: async () => { immediateShareCalled = true; },
   } });
+  // Native share failures that are not cancellations preserve a retry path.
+  for (const name of ['NotAllowedError', 'DataError', 'InvalidStateError']) {
+    Object.defineProperty(globalThis, 'navigator', { configurable: true, value: {
+      canShare: () => true,
+      share: async () => { throw new DOMException('native share failed', name); },
+    } });
+    assert.equal(await shareOrDownloadVideo({ blob: mp4, mimeType: 'video/mp4', fileName: name, containerVerified: true }), 'share-unavailable',
+      name + ' must not be mistaken for user cancellation or trigger a synthetic download');
+  }
+
+  // A throwing canShare getter is equivalent to an unavailable capability.
+  Object.defineProperty(globalThis, 'navigator', { configurable: true, value: {
+    get canShare() { throw new Error('canShare getter failed'); },
+    share: async () => { throw new Error('must not be called'); },
+  } });
+  assert.equal(await shareOrDownloadVideo({ blob: mp4, mimeType: 'video/mp4', fileName: 'CanShare-Getter', containerVerified: true }), 'download-requested');
+
+  // A pending share resolves after project/UI changes; the component identity
+  // guard prevents this late result from mutating a newer export.
+  let resolveDelayedShare!: () => void;
+  let delayedShareStarted = false;
+  Object.defineProperty(globalThis, 'navigator', { configurable: true, value: {
+    canShare: () => true,
+    share: () => { delayedShareStarted = true; return new Promise<void>((resolve) => { resolveDelayedShare = resolve; }); },
+  } });
+  const delayedShare = shareOrDownloadVideo({ blob: mp4, mimeType: 'video/mp4', fileName: 'Delayed-Share', containerVerified: true });
+  assert.equal(delayedShareStarted, true, 'share is invoked synchronously in the user activation task');
+  resolveDelayedShare();
+  assert.equal(await delayedShare, 'shared');
+
   const activationPreservingShare = shareOrDownloadVideo({
     blob: mp4WithoutMime, mimeType: 'video/mp4', fileName: 'Gesture', containerVerified: true,
   });

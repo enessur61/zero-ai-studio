@@ -732,7 +732,13 @@ export function FilmDirectorView({
                     }
                   } catch (exportError) {
                     if (exportError instanceof Error && exportError.name === 'AbortError') return;
-                    if (componentMountedRef.current) setError(exportError instanceof Error ? exportError.message : 'Video konnte nicht geteilt oder heruntergeladen werden.');
+                    if (componentMountedRef.current && productionVideoRef.current === video && activeProjectIdRef.current === projectId && video?.blob) {
+                      setDownloadFallbackAvailable(true);
+                      setProductionExportMessage('Die Übergabe ist fehlgeschlagen. Die Vorschau bleibt erhalten; du kannst den Safari-Download ausdrücklich erneut versuchen.');
+                      setError(exportError instanceof Error ? exportError.message : 'Video konnte nicht geteilt oder heruntergeladen werden.');
+                    } else if (componentMountedRef.current) {
+                      setError(exportError instanceof Error ? exportError.message : 'Video konnte nicht geteilt oder heruntergeladen werden.');
+                    }
                   } finally {
                     videoShareInFlightRef.current = false;
                     if (componentMountedRef.current) setVideoShareInProgress(false);
