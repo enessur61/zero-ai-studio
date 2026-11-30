@@ -752,6 +752,54 @@ try {
   }
 
 
+
+  // revokeObjectURL and removeEventListener are hostile/re-entrant host calls.
+  // Terminal state is published before either call; nested lifecycle dispatch,
+  // nested stale callbacks and post-throw retries cannot schedule or revoke twice.
+  {
+    const fake = makeLifecycle();
+    scheduleDownloadUrlRevocation('blob:reentrant-revoke-cleanup', 5_000, fake.lifecycle);
+    const stale = [...fake.timers.values()][0].callback;
+    fake.advance(5_000, false);
+    fake.documentTarget.failRemove('visibilitychange', 2);
+    fake.windowTarget.failRemove('pageshow', 2);
+    fake.windowTarget.failRemove('pagehide', 2);
+    const original = URL.revokeObjectURL;
+    let revokeCalls = 0;
+    URL.revokeObjectURL = (url: string) => {
+      revokeCalls += 1;
+      fake.documentTarget.dispatch('visibilitychange');
+      fake.windowTarget.dispatch('pagehide');
+      fake.windowTarget.dispatch('pageshow');
+      stale();
+      assert.equal(fake.getScheduleAttempts(), 1, 'terminal re-entry cannot schedule another timer');
+      original(url);
+      throw new Error('synthetic revoke failure after internal release');
+    };
+    try {
+      stale();
+      stale();
+      assert.equal(revokeCalls, 1, 'revoking remains exactly once even when the host throws');
+      assert.equal(revoked.filter((url) => url === 'blob:reentrant-revoke-cleanup').length, 1);
+      assert.equal(fake.documentTarget.listenerCount('visibilitychange'), 1,
+        'failed removal remains registered for a later terminal retry');
+      assert.equal(fake.windowTarget.listenerCount('pageshow'), 1);
+      assert.equal(fake.windowTarget.listenerCount('pagehide'), 1);
+      const schedules = fake.getScheduleAttempts();
+      fake.documentTarget.dispatch('visibilitychange');
+      fake.windowTarget.dispatch('pagehide');
+      fake.windowTarget.dispatch('pageshow');
+      fake.documentTarget.dispatch('visibilitychange');
+      assert.equal(fake.getScheduleAttempts(), schedules, 'listener retries after revoke never arm a timer');
+      assert.equal(fake.documentTarget.listenerCount('visibilitychange'), 0);
+      assert.equal(fake.windowTarget.listenerCount('pageshow'), 0);
+      assert.equal(fake.windowTarget.listenerCount('pagehide'), 0);
+      assert.equal(revokeCalls, 1, 'cleanup retries never call revokeObjectURL again');
+    } finally {
+      URL.revokeObjectURL = original;
+    }
+  }
+
   // A lifecycle listener re-enters synchronously from the callback's
   // visibilityState read. The callback generation is already consumed, so
   // pageshow's new timer remains the sole owner when the old callback returns.

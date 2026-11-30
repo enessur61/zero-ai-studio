@@ -966,6 +966,62 @@ function setRaceVisibilityForClearTest(value) { Object.defineProperty(window.doc
   assert.ok(!revoked.includes(soundtrackUrl));
   await act(async () => { callbackRaceRoot.unmount(); });
 
+
+  // Real React share/download path: URL revocation synchronously dispatches
+  // lifecycle events and stale callbacks, then throws after its side effect.
+  const revokeRaceRootNode = window.document.createElement('div');
+  window.document.body.appendChild(revokeRaceRootNode);
+  const revokeRaceRoot = createRoot(revokeRaceRootNode);
+  await act(async () => { revokeRaceRoot.render(renderView()); await tick(); });
+  await clickButton((label) => label.includes('Video rendern'));
+  assert.equal(renderCalls.length, 15);
+  await settleRender(14);
+  assert.equal(renderCalls[14].result.audioPlaybackVerified, false);
+  nativeShareMode = 'unavailable';
+  await clickButton((label) => label.includes('Auf dem iPhone teilen oder sichern'));
+  await clickButton((label) => label.includes('Auf dem iPhone teilen oder sichern'));
+  const revokeRaceUrl = anchorHandoffs.at(-1).href;
+  const revokeRacePreview = renderCalls[14].result.videoUrl;
+  const revokeRaceTimer = harness.getActiveLongTimer(60_000);
+  assert.ok(revokeRaceTimer);
+  const revokeOriginal = URL.revokeObjectURL;
+  let targetRevokeCalls = 0;
+  URL.revokeObjectURL = (url) => {
+    if (url === revokeRaceUrl) {
+      targetRevokeCalls += 1;
+      window.document.dispatchEvent(new window.Event('visibilitychange'));
+      window.dispatchEvent(new window.Event('pagehide'));
+      window.dispatchEvent(new window.Event('pageshow'));
+      revokeRaceTimer.callback();
+      throw new Error('synthetic revoke failure after host-side release');
+    }
+    return revokeOriginal(url);
+  };
+  harness.failNextRemoveEventListener('document', 'visibilitychange', 2);
+  harness.failNextRemoveEventListener('window', 'pageshow', 2);
+  harness.failNextRemoveEventListener('window', 'pagehide', 2);
+  const revokeSchedulesBefore = harness.getLongTimerScheduleAttempts();
+  harness.advanceTime(60_000);
+  revokeRaceTimer.callback();
+  assert.equal(targetRevokeCalls, 1, 'actual download lease invokes URL revocation once');
+  assert.equal(harness.getLongTimerScheduleAttempts(), revokeSchedulesBefore,
+    'synchronous terminal lifecycle dispatch cannot create a new timer');
+  window.document.dispatchEvent(new window.Event('visibilitychange'));
+  window.dispatchEvent(new window.Event('pagehide'));
+  window.dispatchEvent(new window.Event('pageshow'));
+  window.document.dispatchEvent(new window.Event('visibilitychange'));
+  assert.equal(harness.getLongTimerScheduleAttempts(), revokeSchedulesBefore,
+    'post-revoke listener retries never schedule');
+  assert.equal(targetRevokeCalls, 1);
+  assert.ok(!revoked.includes(revokeRacePreview), 'download lease never revokes the separate React preview');
+  assert.ok(!revoked.includes(soundtrackUrl), 'download lease never revokes borrowed soundtrack');
+  URL.revokeObjectURL = revokeOriginal;
+  await selectProject('project-b');
+  await selectProject('project-a');
+  assert.ok(revoked.includes(revokeRacePreview), 'A→B→A releases the React preview independently');
+  assert.ok(!revoked.includes(soundtrackUrl));
+  await act(async () => { revokeRaceRoot.unmount(); });
+
   console.log('VideoStudioView + renderTimelineVideo React DOM integration: StrictMode, actual MediaRecorder, A→B→A abort, audio resume abort, recording unmount, late-result revocation, preview ownership, native File share, AbortError, share-unavailable, download-requested versus opened, preview ownership and borrowed audio ownership covered.');
 } finally {
   URL.revokeObjectURL = originalRevoke;

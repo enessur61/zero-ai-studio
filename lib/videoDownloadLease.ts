@@ -34,10 +34,37 @@ export function scheduleDownloadUrlRevocation(
   let revoked = false;
   let pageHidden = false;
 
+  let listenerCleanupInProgress = false;
+  let visibilityListenerRemoved = false;
+  let pageshowListenerRemoved = false;
+  let pagehideListenerRemoved = false;
   const removeListeners = () => {
-    try { lifecycle.document?.removeEventListener('visibilitychange', onVisibilityChange); } catch { /* cleanup continues */ }
-    try { lifecycle.window?.removeEventListener('pageshow', onPageShow); } catch { /* cleanup continues */ }
-    try { lifecycle.window?.removeEventListener('pagehide', onPageHide); } catch { /* cleanup continues */ }
+    // removeEventListener is host code too: it may synchronously dispatch
+    // lifecycle events. Do not recursively enter the same cleanup sequence.
+    if (listenerCleanupInProgress) return;
+    listenerCleanupInProgress = true;
+    try {
+      if (!visibilityListenerRemoved) {
+        try {
+          lifecycle.document?.removeEventListener('visibilitychange', onVisibilityChange);
+          visibilityListenerRemoved = true;
+        } catch { /* a later terminal lifecycle event retries */ }
+      }
+      if (!pageshowListenerRemoved) {
+        try {
+          lifecycle.window?.removeEventListener('pageshow', onPageShow);
+          pageshowListenerRemoved = true;
+        } catch { /* a later terminal lifecycle event retries */ }
+      }
+      if (!pagehideListenerRemoved) {
+        try {
+          lifecycle.window?.removeEventListener('pagehide', onPageHide);
+          pagehideListenerRemoved = true;
+        } catch { /* a later terminal lifecycle event retries */ }
+      }
+    } finally {
+      listenerCleanupInProgress = false;
+    }
   };
 
   const clearTimer = () => {
