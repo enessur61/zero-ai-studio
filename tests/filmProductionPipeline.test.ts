@@ -405,3 +405,13 @@ console.log('Film production pipeline tests passed: autonomous order, durable cl
     renderVideo: async () => ({ ...makeVideo(20), blob: undefined }),
   }), /nicht vollständig validiert/);
 }
+
+{
+  const project = makeProject([makeScene(1, 20)]);
+  await assert.rejects(() => runAutonomousFilmProduction({
+    createDraft: async () => ({ project }),
+    generateVoiceover: async () => ({ audioDataUrl: 'data:audio/wav;base64,AAAA' }),
+    saveProject: async (_id, scenes) => ({ ...project, scenes }),
+    renderVideo: async () => ({ ...makeVideo(20), audioTrackMetadataVerified: false }),
+  }), /nicht vollständig validiert/);
+}
