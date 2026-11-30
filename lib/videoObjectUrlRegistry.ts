@@ -53,6 +53,22 @@ export class VideoObjectUrlRegistry {
     return urls;
   }
 
+  /** Release every scene and preview reference owned by one outgoing project. */
+  releaseProject(projectId: string): string[] {
+    const revoked: string[] = [];
+    for (const [url, entry] of this.entries) {
+      let releasedProjectReference = false;
+      for (const [key, ref] of entry.scenes) {
+        if (ref.projectId === projectId) { entry.scenes.delete(key); releasedProjectReference = true; }
+      }
+      for (const [key, ref] of entry.previews) {
+        if (ref.projectId === projectId) { entry.previews.delete(key); releasedProjectReference = true; }
+      }
+      if (releasedProjectReference && this.revokeIfUnused(url)) revoked.push(url);
+    }
+    return revoked;
+  }
+
   releaseProjectRestored(projectId: string): string[] {
     const revoked: string[] = [];
     for (const [url, entry] of this.entries) {

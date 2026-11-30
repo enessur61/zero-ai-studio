@@ -10,6 +10,8 @@ import { deleteSceneVideoClip, loadSceneVideoClip, saveSceneVideoClip } from '..
 import { apiRequest } from '../lib/api.ts';
 import { projectService } from '../lib/services/projectService.ts';
 import { VideoObjectUrlRegistry } from '../lib/videoObjectUrlRegistry.ts';
+import { describeBorrowedAudioSource } from '../lib/videoStudioAudioSource.ts';
+import { isCurrentVideoStudioProjectOperation } from '../lib/videoStudioProjectLifecycle.ts';
 
 function ProceduralSceneThumbnail({ scene }: { scene: FilmScene }) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -85,6 +87,14 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
     return snapshot?.projectId || activeProjectId || projects[0]?.id || '';
   });
   const currentProject = projects.find((p) => p.id === selectedProjectId) ?? projects[0];
+  // Async callbacks read the current selection even before effect cleanup runs.
+  const activeProjectIdRef = useRef(currentProject?.id ?? '');
+  const activeProjectGenerationRef = useRef(0);
+  if (activeProjectIdRef.current !== (currentProject?.id ?? '')) {
+    activeProjectIdRef.current = currentProject?.id ?? '';
+    activeProjectGenerationRef.current += 1;
+  }
+  const wanClipProjectIdRef = useRef<string | null>(null);
 
   const [scenes, setScenes] = useState<FilmScene[]>(currentProject?.scenes ?? []);
   const [scenesOwnerProjectId, setScenesOwnerProjectId] = useState(currentProject?.id ?? '');
@@ -126,14 +136,22 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
   function replaceWanClipPreview(nextUrl: string | null, projectId?: string, sceneId?: string, kind: 'restored' | 'generated' = 'generated') {
     const previous = wanClipUrlRef.current;
     if (nextUrl?.startsWith('blob:') && projectId && sceneId) {
+      if (projectId !== '__preview__' && activeProjectIdRef.current !== projectId) {
+        objectUrlRegistry.releaseSceneReference(nextUrl, projectId, sceneId);
+        return false;
+      }
       objectUrlRegistry.register(nextUrl, { projectId, sceneId, kind });
       objectUrlRegistry.retainPreview(nextUrl, 'wan-clip-preview', projectId, kind);
+      wanClipProjectIdRef.current = projectId;
+    } else {
+      wanClipProjectIdRef.current = null;
     }
     wanClipUrlRef.current = nextUrl;
     setWanClipUrl(nextUrl);
     if (previous && previous !== nextUrl && previous.startsWith('blob:')) {
       objectUrlRegistry.releasePreview(previous, 'wan-clip-preview');
     }
+    return true;
   }
 
   const persistArchivedPlayback = (preferLastKnownPosition = false) => {
@@ -412,6 +430,17 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
     return () => window.clearTimeout(timer);
   }, [scenes, scenesOwnerProjectId, currentProject?.id, currentProject?.version, onProjectUpdated]);
 
+  // Release all outgoing project-owned URLs on A→B and A→B→A transitions.
+  useEffect(() => {
+    const projectId = currentProject?.id;
+    if (wanClipProjectIdRef.current && wanClipProjectIdRef.current !== projectId) {
+      wanClipProjectIdRef.current = null;
+      wanClipUrlRef.current = null;
+      setWanClipUrl(null);
+    }
+    return () => { if (projectId) objectUrlRegistry.releaseProject(projectId); };
+  }, [currentProject?.id, objectUrlRegistry]);
+
   useEffect(() => () => { objectUrlRegistry.releaseAll(); }, [objectUrlRegistry]);
 
   useEffect(() => {
@@ -467,32 +496,37 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
 
 
   async function restoreWanJobVideo(jobId: string, scene: FilmScene, isActive: () => boolean = () => true) {
+    const projectId = currentProject?.id ?? '__preview__';
+    const projectGeneration = activeProjectGenerationRef.current;
     const videoResponse = await fetch(`/api/video/engine/jobs/${jobId}/video`, { credentials: 'include', cache: 'no-store' });
     if (!videoResponse.ok) throw new Error('Das fertige Wan-MP4 konnte nicht geladen werden.');
     const blob = await videoResponse.blob();
     if (!blob.type.includes('video') || blob.size < 1024 || blob.size > 100 * 1024 * 1024) {
       throw new Error('Der Wan-Worker lieferte keine gültige Videodatei.');
     }
-    if (!isActive()) return;
-    const clipUrl = objectUrlRegistry.create(blob, { projectId: currentProject?.id ?? '__preview__', sceneId: scene.id, kind: 'generated' });
-    replaceWanClipPreview(clipUrl, currentProject?.id ?? '__preview__', scene.id, 'generated');
+    const stillCurrent = () => isActive() &&
+      (projectId === '__preview__' || isCurrentVideoStudioProjectOperation(projectId, activeProjectIdRef.current, projectGeneration, activeProjectGenerationRef.current));
+    if (!stillCurrent()) return;
+    const clipUrl = objectUrlRegistry.create(blob, { projectId, sceneId: scene.id, kind: 'generated' });
+    if (!replaceWanClipPreview(clipUrl, projectId, scene.id, 'generated')) return;
     setWanClipScene(scene.title);
     setScenes((previous) => previous.map((item) =>
       item.id === scene.id ? { ...item, videoUrl: clipUrl, status: 'Szenenbereit' } : item
     ));
     try {
-      const storageStatus = currentProject?.id
-        ? await saveSceneVideoClip(currentProject.id, scene.id, blob, jobId)
+      const storageStatus = projectId !== '__preview__'
+        ? await saveSceneVideoClip(projectId, scene.id, blob, jobId)
         : null;
-      if (!isActive()) return;
-      if (storageStatus?.serverPersisted && currentProject?.id) {
-        await refreshVideoHistory(currentProject.id).catch(() => undefined);
+      if (!stillCurrent()) return;
+      if (storageStatus?.serverPersisted && projectId !== '__preview__') {
+        await refreshVideoHistory(projectId).catch(() => undefined);
       }
+      if (!stillCurrent()) return;
       setWanProgress(storageStatus?.serverPersisted
         ? 'Wan-Clip wiederhergestellt · dauerhaft im ZERO-Projekt gespeichert und geräteübergreifend verfügbar.'
         : 'Wan-Clip aus dem persistenten Worker-Speicher wiederhergestellt. Der Clip bleibt über die gespeicherte Job-ID abrufbar.');
     } catch {
-      if (isActive()) setWanProgress('Wan-Clip aus dem persistenten Worker-Speicher wiederhergestellt. Die zusätzliche ZERO-Projektsynchronisierung war nicht möglich.');
+      if (stillCurrent()) setWanProgress('Wan-Clip aus dem persistenten Worker-Speicher wiederhergestellt. Die zusätzliche ZERO-Projektsynchronisierung war nicht möglich.');
     }
   }
 
@@ -692,7 +726,7 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
         scenes,
         aspectRatio,
         burnSubtitles,
-        audioUrl: selectedAudioUrl || undefined,
+        audioUrl: selectedAudioUrl ? describeBorrowedAudioSource(selectedAudioUrl).url : undefined,
         includeSceneVoiceovers: includeVoiceovers,
         onProgress: (pct, label) => setProgress({ pct, label }),
       });

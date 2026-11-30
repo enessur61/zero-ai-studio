@@ -108,4 +108,42 @@ function makeRegistry() {
   assert.deepEqual(revoked, [shared], 'final scene owner revokes the shared preview URL exactly once');
 }
 
+
+{
+  const { registry, create, revoked } = makeRegistry();
+  const aRestored = create('project-a', 'scene-a', 'restored');
+  const aGenerated = create('project-a', 'scene-b', 'generated');
+  registry.retainPreview(aGenerated, 'wan-clip-preview', 'project-a', 'generated');
+  const bRestored = create('project-b', 'scene-a', 'restored');
+  assert.deepEqual(new Set(registry.releaseProject('project-a')), new Set([aRestored, aGenerated]),
+    'A→B releases restored and generated outgoing project URLs');
+  assert.equal(registry.has(bRestored), true, 'project B ownership is unaffected by A cleanup');
+  assert.deepEqual(registry.releaseProject('project-a'), [], 'repeated A cleanup is idempotent');
+  registry.releaseProject('project-b');
+  assert.deepEqual(new Set(revoked), new Set([aRestored, aGenerated, bRestored]));
+}
+
+{
+  const { registry, create, revoked } = makeRegistry();
+  const firstA = create('project-a', 'scene-a', 'restored');
+  registry.retainPreview(firstA, 'wan-clip-preview', 'project-a', 'restored');
+  registry.releaseProject('project-a');
+  const projectB = create('project-b', 'scene-b', 'generated');
+  registry.retainPreview(projectB, 'wan-clip-preview', 'project-b', 'generated');
+  const secondA = create('project-a', 'scene-a', 'restored');
+  assert.equal(registry.has(secondA), true, 'A→B→A can register a fresh A generation');
+  assert.equal(registry.has(firstA), false, 'old A generation cannot leak into reselected A');
+  assert.deepEqual(revoked, [firstA]);
+  assert.equal(registry.has(projectB), true, 'returning to A does not release B');
+  registry.releaseProject('project-b');
+  registry.releaseProject('project-a');
+}
+
+{
+  const { registry, revoked } = makeRegistry();
+  assert.deepEqual(registry.getProjectUrls('project-a'), []);
+  assert.deepEqual(registry.releaseProject('project-a'), []);
+  assert.deepEqual(revoked, [], 'borrowed audio URLs remain outside Video Studio ownership');
+}
+
 console.log('Video object URL registry tests passed: project switch, multiple clips, preview replacement and unmount.');
