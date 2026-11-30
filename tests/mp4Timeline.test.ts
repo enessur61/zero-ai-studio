@@ -7,7 +7,7 @@ const i16=(n:number)=>{const a=new Uint8Array(2);new DataView(a.buffer).setInt16
 const box=(type:string,payload:Uint8Array)=>{const a=new Uint8Array(8+payload.length);new DataView(a.buffer).setUint32(0,a.length);a.set([...type].map(c=>c.charCodeAt(0)),4);a.set(payload,8);return a;};
 const full=(type:string,payload:Uint8Array,version=0,flags=0)=>box(type,concat(new Uint8Array([version,(flags>>16)&255,(flags>>8)&255,flags&255]),payload));
 const mvhd=(duration:number,scale=1000)=>full('mvhd',concat(u32(0),u32(0),u32(scale),u32(duration)));
-const tkhd=(id:number)=>full('tkhd',concat(u32(0),u32(0),u32(id)));
+const tkhd=(id:number,duration=0)=>full('tkhd',concat(u32(0),u32(0),u32(id),u32(0),u32(duration)));
 const mdhd=(duration:number,scale=1000)=>full('mdhd',concat(u32(0),u32(0),u32(scale),u32(duration)));
 const hdlr=(kind:'vide'|'soun')=>full('hdlr',concat(u32(0),new TextEncoder().encode(kind),new Uint8Array(4)));
 const stsd=(kind:'vide'|'soun')=>full('stsd',concat(u32(1),box(kind==='vide'?'avc1':'mp4a',new Uint8Array())));
@@ -16,7 +16,7 @@ const stts=(count:number,delta:number)=>full('stts',concat(u32(count?1:0),...(co
 function classicTrack(kind:'vide'|'soun',id:number,duration:number,elst=false){
  const tables=concat(stsd(kind),stsz(1),stts(1,duration));
  const edit=elst?box('edts',full('elst',concat(u32(1),u32(duration),i32(0),i16(1),i16(0)))):new Uint8Array();
- return box('trak',concat(tkhd(id),edit,box('mdia',concat(mdhd(duration),hdlr(kind),box('minf',box('stbl',tables))))));
+ return box('trak',concat(tkhd(id,duration),edit,box('mdia',concat(mdhd(duration),hdlr(kind),box('minf',box('stbl',tables))))));
 }
 function classic(duration=1000,audioDuration=1000,withEdit=false){
  return new Blob([box('ftyp',new Uint8Array(8)),box('moov',concat(mvhd(duration),classicTrack('vide',1,duration),classicTrack('soun',2,audioDuration,withEdit))),box('mdat',new Uint8Array(8))]);
