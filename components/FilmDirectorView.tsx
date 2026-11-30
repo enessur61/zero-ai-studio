@@ -10,7 +10,7 @@ import { apiRequest } from '../lib/api.ts';
 import { shareOrDownloadVideo } from '../lib/videoExport.ts';
 import { ObjectUrlLease } from '../lib/objectUrlLease.ts';
 import { releaseVideoPreview, retainVideoPreview } from '../lib/videoPreviewLease.ts';
-import { abortProductionOnProjectSwitch, isVideoShareAbort, isVideoShareLeaseActive, subscribeVideoShareLease, VideoShareOperationGate } from '../lib/videoShareLifecycle.ts';
+import { abortProductionOnProjectSwitch, canStartVideoProduction, clearVideoProductionController, isVideoShareAbort, isVideoShareLeaseActive, subscribeVideoShareLease, VideoShareOperationGate } from '../lib/videoShareLifecycle.ts';
 import { renderTimelineVideo, type VideoRenderResult } from '../lib/localVideoCompositor.ts';
 import { FILM_PRODUCTION_DEFAULT_DURATION_SEC, FILM_PRODUCTION_MAX_DURATION_SEC, runAutonomousFilmProduction } from '../lib/filmProductionPipeline.ts';
 import { projectService } from '../lib/services/projectService.ts';
@@ -282,7 +282,7 @@ export function FilmDirectorView({
 
   async function handleCreateFilm(e: React.FormEvent) {
     e.preventDefault();
-    if (!idea.trim() || directing || productionAbortControllerRef.current) return;
+    if (!idea.trim() || directing || !canStartVideoProduction(productionAbortControllerRef.current)) return;
     setDirecting(true);
     const abortController = new AbortController();
     productionAbortControllerRef.current = abortController;
@@ -428,7 +428,7 @@ export function FilmDirectorView({
         await prewarmedAudioContext.close().catch(() => {});
       }
       const ownsProductionSlot = productionAbortControllerRef.current === abortController;
-      if (ownsProductionSlot) productionAbortControllerRef.current = null;
+      productionAbortControllerRef.current = clearVideoProductionController(productionAbortControllerRef.current, abortController);
       if (ownsProductionSlot && productionMountedRef.current) setDirecting(false);
     }
   }

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { abortProductionOnProjectSwitch, isVideoShareAbort, isVideoShareLeaseActive, subscribeVideoShareLease, VideoShareOperationGate } from '../lib/videoShareLifecycle.ts';
+import { abortProductionOnProjectSwitch, canStartVideoProduction, clearVideoProductionController, isVideoShareAbort, isVideoShareLeaseActive, subscribeVideoShareLease, VideoShareOperationGate } from '../lib/videoShareLifecycle.ts';
 import { ObjectUrlLease } from '../lib/objectUrlLease.ts';
 import { releaseVideoPreview, retainVideoPreview } from '../lib/videoPreviewLease.ts';
 
@@ -568,4 +568,25 @@ console.log('videoShareLifecycle: delayed share resolution, project switch, unmo
   releaseVideoPreview(media, lease, 'blob:render-two');
   await Promise.resolve();
   assert.deepEqual(revoked, ['blob:render-one', 'blob:render-two']);
+}
+// Deferred production attempts are single-owner: a parallel start is rejected,
+// and an old finally cannot clear a newer controller after cancellation.
+{
+  const first = new AbortController();
+  const second = new AbortController();
+  let active: AbortController | null = null;
+  const firstRender = deferred<void>();
+  assert.equal(canStartVideoProduction(active), true);
+  if (canStartVideoProduction(active)) active = first;
+  assert.equal(canStartVideoProduction(active), false, 'a second render cannot start while the first is active');
+  first.abort(new DOMException('superseded render', 'AbortError'));
+  assert.equal(canStartVideoProduction(active), true, 'an explicitly aborted production can be superseded');
+  if (canStartVideoProduction(active)) active = second;
+  assert.equal(active, second);
+  active = clearVideoProductionController(active, first);
+  assert.equal(active, second, 'the first render finally cannot clear the second render controller');
+  firstRender.resolve();
+  await firstRender.promise;
+  active = clearVideoProductionController(active, second);
+  assert.equal(active, null, 'the owning render finally clears its own controller');
 }

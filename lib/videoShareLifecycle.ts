@@ -99,3 +99,16 @@ export function abortProductionOnProjectSwitch(
   controller.abort(new DOMException('Projekt wurde während der ZERO-Produktion gewechselt.', 'AbortError'));
   return true;
 }
+
+/** A new render may replace only an absent or already-aborted production owner. */
+export function canStartVideoProduction(active: AbortController | null): boolean {
+  return active === null || active.signal.aborted;
+}
+
+/** A stale finally block may clear only the controller instance it created. */
+export function clearVideoProductionController(
+  current: AbortController | null,
+  completed: AbortController,
+): AbortController | null {
+  return current === completed ? null : current;
+}
