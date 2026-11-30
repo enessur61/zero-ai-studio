@@ -579,6 +579,10 @@ export async function renderTimelineVideo(
   finally {
     finalStream.getTracks().forEach((track) => { try { track.stop(); } catch { /* already ended */ } });
     if (audioCtx) await audioCtx.close().catch(() => {});
+    // Release the potentially large 720p/1080p backing store on success and
+    // on every post-recording failure, including invalid container signatures.
+    canvas.width = 0;
+    canvas.height = 0;
   }
   if (renderError) throw renderError;
   if (frameIndex !== totalFrames) {
@@ -593,9 +597,6 @@ export async function renderTimelineVideo(
   if (isAppleMobileBrowser && actualMimeType !== 'video/mp4') {
     throw new Error('Safari hat keinen echten MP4-Container erzeugt. ZERO gibt diese Datei nicht als iPhone-MP4 aus; bitte iOS aktualisieren und erneut versuchen.');
   }
-  // Drop the large canvas backing store as soon as recording has completed.
-  canvas.width = 0;
-  canvas.height = 0;
   onProgress?.(100, 'Export abgeschlossen');
 
   return {
