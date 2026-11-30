@@ -14,7 +14,7 @@ assert.equal(isVideoShareAbort(new DOMException('cancelled', 'AbortError')), tru
 assert.equal(isVideoShareAbort({ name: 'AbortError' }), true, 'AbortError detection must not depend on Error inheritance');
 assert.equal(isVideoShareAbort(new Error('not cancelled')), false);
 
-const gate = new VideoShareOperationGate<{ id: string }>();
+const gate = new VideoShareOperationGate<{ id: string; blob?: Blob }>();
 const videoA = { id: 'export-A' };
 const videoB = { id: 'export-B' };
 gate.updateCurrent(videoA, 'project-A', 'project-A');

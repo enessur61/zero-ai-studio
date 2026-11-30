@@ -70,6 +70,7 @@ export function FilmDirectorView({
   const productionVideoUrlLeaseRef = useRef(new ObjectUrlLease());
 
   const productionAbortControllerRef = useRef<AbortController | null>(null);
+  const productionMountedRef = useRef(false);
   const [continuitySeries, setContinuitySeries] = useState<ContinuitySeries[]>([]);
   const [selectedSeriesId, setSelectedSeriesId] = useState('');
   const [continuityDetail, setContinuityDetail] = useState<ContinuitySeriesDetail | null>(null);
@@ -98,8 +99,10 @@ export function FilmDirectorView({
   const [savingContinuityItem, setSavingContinuityItem] = useState(false);
 
   useEffect(() => {
+    productionMountedRef.current = true;
     videoShareGateRef.current.setMounted(true);
     return () => {
+      productionMountedRef.current = false;
       videoShareGateRef.current.setMounted(false);
       productionAbortControllerRef.current?.abort();
     };
@@ -302,10 +305,15 @@ export function FilmDirectorView({
       audioActivation = undefined;
       audioKeepAlive = null;
     }
+    const isCurrentProduction = () => productionMountedRef.current && productionAbortControllerRef.current === abortController;
+    if (!isCurrentProduction()) return;
     setError(null);
     setProductionWarnings([]);
     setProductionExportMessage('');
     setDownloadFallbackAvailable(false);
+    // The pending native share owns its immutable operation.video reference.
+    // Clearing the visible preview releases only its media URL; the share gate
+    // retains the original render/Blob until navigator.share settles.
     setProductionVideo(null);
     setProductionVideoProjectId('');
     setProductionProgress({ percent: 1, label: 'ZERO startet die autonome Episode...' });
@@ -356,8 +364,10 @@ export function FilmDirectorView({
             }),
             signal,
           });
-          onProjectCreated(saved.project);
-          setActiveProjectId(saved.project.id);
+          if (isCurrentProduction() && !signal.aborted) {
+            onProjectCreated(saved.project);
+            setActiveProjectId(saved.project.id);
+          }
           return saved.project;
         },
         renderVideo: async (project, onRenderProgress, signal) => renderTimelineVideo({
@@ -371,29 +381,34 @@ export function FilmDirectorView({
           onProgress: onRenderProgress,
           signal,
         }),
-      }, (progress) => setProductionProgress({
-        percent: progress.percent,
-        label: progress.label,
-      }), abortController.signal);
+      }, (progress) => {
+        if (isCurrentProduction() && !abortController.signal.aborted) {
+          setProductionProgress({ percent: progress.percent, label: progress.label });
+        }
+      }, abortController.signal);
       if (abortController.signal.aborted) {
         if (result.video.videoUrl.startsWith('blob:')) URL.revokeObjectURL(result.video.videoUrl);
         throw new DOMException('ZERO-Produktion wurde abgebrochen.', 'AbortError');
       }
-      setProductionWarnings(result.warnings);
-      setDownloadFallbackAvailable(false);
-      setProductionVideo(result.video);
-      setProductionVideoProjectId(result.project.id);
-      setActiveProjectId(result.project.id);
-    } catch (err) {
-      if (err instanceof DOMException && err.name === 'AbortError') {
-        setError('Produktion wurde abgebrochen. Bereits gespeicherte Szenen bleiben erhalten; der unvollständige Videoexport wurde verworfen.');
-      } else {
-        setError(err instanceof Error ? err.message : 'Autonome Episode fehlgeschlagen');
+      if (isCurrentProduction() && !abortController.signal.aborted) {
+        setProductionWarnings(result.warnings);
+        setDownloadFallbackAvailable(false);
+        setProductionVideo(result.video);
+        setProductionVideoProjectId(result.project.id);
+        setActiveProjectId(result.project.id);
       }
-      setProductionProgress((current) => ({
-        ...current,
-        label: err instanceof Error ? err.message : 'Produktion wurde unterbrochen.',
-      }));
+    } catch (err) {
+      if (isCurrentProduction()) {
+        if (err instanceof DOMException && err.name === 'AbortError') {
+          setError('Produktion wurde abgebrochen. Bereits gespeicherte Szenen bleiben erhalten; der unvollständige Videoexport wurde verworfen.');
+        } else {
+          setError(err instanceof Error ? err.message : 'Autonome Episode fehlgeschlagen');
+        }
+        setProductionProgress((current) => ({
+          ...current,
+          label: err instanceof Error ? err.message : 'Produktion wurde unterbrochen.',
+        }));
+      }
     } finally {
       try { audioKeepAlive?.stop(); } catch { /* already stopped */ }
       try { audioKeepAlive?.disconnect(); } catch { /* context closed */ }
@@ -401,7 +416,7 @@ export function FilmDirectorView({
         await prewarmedAudioContext.close().catch(() => {});
       }
       if (productionAbortControllerRef.current === abortController) productionAbortControllerRef.current = null;
-      setDirecting(false);
+      if (productionMountedRef.current) setDirecting(false);
     }
   }
 
