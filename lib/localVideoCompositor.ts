@@ -283,6 +283,13 @@ export async function renderTimelineVideo(
     : (longMobileExport ? 720 : 1080);
   const fps = 24;
   const MAX_RECORDED_BYTES = 220 * 1024 * 1024;
+  let audioKeepAliveStopped = false;
+  const stopAudioKeepAlive = () => {
+    if (audioKeepAliveStopped) return;
+    audioKeepAliveStopped = true;
+    try { audioKeepAlive?.stop(); } catch { /* already stopped or context closed */ }
+    try { audioKeepAlive?.disconnect(); } catch { /* context closed */ }
+  };
 
   // Decode only the current scene and its predecessor. Loading every source
   // image/video at once can exhaust Safari memory on long iPhone timelines.
@@ -293,10 +300,11 @@ export async function renderTimelineVideo(
   canvas.width = width;
   canvas.height = height;
   const ctx = canvas.getContext('2d');
-  if (!ctx) { releaseCanvas(); throw new Error('Canvas 2D Kontext nicht verfügbar.'); }
+  if (!ctx) { stopAudioKeepAlive(); releaseCanvas(); throw new Error('Canvas 2D Kontext nicht verfügbar.'); }
   const releaseCanvas = () => { canvas.width = 0; canvas.height = 0; };
 
   if (typeof MediaRecorder === 'undefined' || typeof canvas.captureStream !== 'function') {
+    stopAudioKeepAlive();
     releaseCanvas();
     throw new Error(
       'Dein Browser unterstützt den ZERO-Videoexport nicht. Bitte öffne ZERO in Safari auf einem aktuellen iPhone oder iPad.'
@@ -305,20 +313,13 @@ export async function renderTimelineVideo(
 
   let canvasStream: MediaStream;
   try { canvasStream = canvas.captureStream(fps); }
-  catch (error) { releaseCanvas(); throw error; }
+  catch (error) { stopAudioKeepAlive(); releaseCanvas(); throw error; }
   const combinedTracks: MediaStreamTrack[] = [...canvasStream.getVideoTracks()];
 
   // Optional real audio mixing via WebAudio MediaStreamAudioDestinationNode
   let audioCtx: AudioContext | null = null;
   let hasAudioTrack = false;
   const scheduledSources: AudioBufferSourceNode[] = [];
-  let audioKeepAliveStopped = false;
-  const stopAudioKeepAlive = () => {
-    if (audioKeepAliveStopped) return;
-    audioKeepAliveStopped = true;
-    try { audioKeepAlive?.stop(); } catch { /* already stopped or context closed */ }
-    try { audioKeepAlive?.disconnect(); } catch { /* context closed */ }
-  };
 
   const hasVoiceovers = includeSceneVoiceovers && renderScenes.some((s) => Boolean(s.audioDataUrl));
   if (audioUrl || hasVoiceovers) {
@@ -384,6 +385,7 @@ export async function renderTimelineVideo(
         try { source.disconnect(); } catch { /* context may be closing */ }
       });
       scheduledSources.length = 0;
+      stopAudioKeepAlive();
       if (audioCtx) {
         await audioCtx.close().catch(() => {});
         audioCtx = null;
@@ -398,6 +400,7 @@ export async function renderTimelineVideo(
   try { finalStream = new MediaStream(combinedTracks); }
   catch (error) {
     combinedTracks.forEach((track) => { try { track.stop(); } catch { /* already stopped */ } });
+    stopAudioKeepAlive();
     if (audioCtx) await audioCtx.close().catch(() => {});
     releaseCanvas();
     throw error;
@@ -467,6 +470,7 @@ export async function renderTimelineVideo(
       mimeType = recorder.mimeType || '';
     } catch (error) {
       finalStream.getTracks().forEach((track) => track.stop());
+      stopAudioKeepAlive();
       if (audioCtx) await audioCtx.close().catch(() => {});
       releaseCanvas();
       throw new Error(
@@ -479,6 +483,7 @@ export async function renderTimelineVideo(
   // Never silently hand an iPhone user a WebM file under an MP4 workflow.
   if (isAppleMobileBrowser && mimeType && !mimeType.toLowerCase().includes('mp4')) {
     finalStream.getTracks().forEach((track) => track.stop());
+    stopAudioKeepAlive();
     if (audioCtx) await audioCtx.close().catch(() => {});
     releaseCanvas();
     throw new Error(
@@ -490,6 +495,7 @@ export async function renderTimelineVideo(
   try { chunkSink = await createVideoChunkSink(mimeType || recorder.mimeType || ''); }
   catch (error) {
     finalStream.getTracks().forEach((track) => { try { track.stop(); } catch { /* already stopped */ } });
+    stopAudioKeepAlive();
     if (audioCtx) await audioCtx.close().catch(() => {});
     releaseCanvas();
     throw error;
