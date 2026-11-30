@@ -1,3 +1,5 @@
+import { scheduleDownloadUrlRevocation } from './videoDownloadLease.ts';
+
 export interface ShareVideoOptions { blob: Blob; mimeType: string; fileName: string; containerVerified?: boolean; }
 export type VideoExportAction = 'shared' | 'downloaded';
 
@@ -15,22 +17,20 @@ function triggerBrowserDownload(blob: Blob, fileName: string): void {
     anchor.rel = 'noopener';
     anchor.style.display = 'none';
     document.body.appendChild(anchor);
+    // click() returning only confirms that the DOM activation was dispatched.
+    // It does not confirm that Safari finished, or even accepted, the download.
     anchor.click();
+  } catch (error) {
+    // No successful activation was dispatched: do not retain a large Blob URL.
+    try { URL.revokeObjectURL(objectUrl); } catch { /* browser may already have discarded it */ }
+    throw error;
   } finally {
-    try { anchor?.remove(); } catch { /* URL cleanup must still run if DOM cleanup fails */ }
-    // Revoke only after the browser has had time to begin consuming the URL.
-    let revoked = false;
-    const revokeOnce = () => {
-      if (revoked) return;
-      revoked = true;
-      try { URL.revokeObjectURL(objectUrl); } catch { /* already released by the browser */ }
-    };
-    try {
-      window.setTimeout(revokeOnce, 60_000);
-    } catch {
-      revokeOnce();
-    }
+    try { anchor?.remove(); } catch { /* detached anchor cleanup is best-effort */ }
   }
+
+  // Retain the URL after a dispatched click. Safari exposes no download-complete
+  // event; lifecycle-aware expiry avoids revoking while its page is suspended.
+  scheduleDownloadUrlRevocation(objectUrl, 60_000);
 }
 
 export async function shareOrDownloadVideo({ blob, mimeType, fileName, containerVerified = false }: ShareVideoOptions): Promise<VideoExportAction> {
@@ -60,18 +60,13 @@ export async function shareOrDownloadVideo({ blob, mimeType, fileName, container
     throw new Error(`Videodaten und MIME-Typ passen nicht zu einem unterstützten MP4-/WebM-Container (${declaredMime || detectedMime || mimeType || 'unbekannt'}).`);
   }
 
-  const safeBaseName = fileName.replace(/\.[a-z0-9]+$/i, '').replace(/[^a-z0-9-_]+/gi, '-').replace(/^-+|-+$/g, '') || 'zero-episode';
+  const safeBaseName = fileName.replace(/\\.[a-z0-9]+$/i, '').replace(/[^a-z0-9-_]+/gi, '-').replace(/^-+|-+$/g, '') || 'zero-episode';
   const finalFileName = `${safeBaseName}.${extension}`;
   const shareNavigator = navigator as Navigator & { canShare?: (data?: ShareData) => boolean; share?: (data?: ShareData) => Promise<void> };
 
-  // Safari and embedded browsers can expose Web Share but throw from canShare
-  // for unsupported file types. Treat that as a capability miss and use the
-  // download path instead of failing the user's export.
   if (typeof File !== 'undefined' && typeof shareNavigator.share === 'function') {
     try {
       const file = new File([blob], finalFileName, { type: actualMime });
-      // If canShare is absent, attempt the standards-based share call and
-      // let the browser decide. Some Safari/WebView versions omit canShare.
       const canShareFiles = typeof shareNavigator.canShare !== 'function'
         || shareNavigator.canShare({ files: [file] });
       if (canShareFiles) {
@@ -80,12 +75,12 @@ export async function shareOrDownloadVideo({ blob, mimeType, fileName, container
           return 'shared';
         } catch (error) {
           if (isShareCancelled(error)) throw error;
-          // Fall through to the browser download if native sharing is unavailable.
+          // A native share failure falls back to the browser download.
         }
       }
     } catch (error) {
       if (isShareCancelled(error)) throw error;
-      // File construction / canShare failures must not discard the rendered video.
+      // File construction / canShare failures preserve the rendered video.
     }
   }
 
