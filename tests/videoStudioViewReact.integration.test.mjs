@@ -397,8 +397,10 @@ try {
 
   // Fifteen seconds of visible time are consumed before Safari backgrounds.
   harness.advanceTime(15_000);
+  harness.failNextClearTimeout();
   window.dispatchEvent(new window.Event('pagehide'));
-  assert.ok(firstLeaseTimer.cleared, 'pagehide cancels the running handoff timer');
+  assert.equal(firstLeaseTimer.cleared, false,
+    'synthetic clearTimeout failure leaves the physical callback pending but generation-invalidated');
   Object.defineProperty(window.document, 'visibilityState', { configurable: true, value: 'hidden' });
   window.document.dispatchEvent(new window.Event('visibilitychange'));
   harness.advanceTime(90_000);
@@ -457,12 +459,26 @@ try {
   harness.advanceTime(39_999);
   assert.ok(!revoked.includes(bfcacheDownloadUrl), 'URL remains alive until the remaining active time elapses');
   harness.advanceTime(1);
+  harness.failNextRemoveEventListener('document', 'visibilitychange', 2);
+  harness.failNextRemoveEventListener('window', 'pageshow', 1);
   secondResumeTimer.callback();
+  assert.ok(harness.getRemoveAttempts('document', 'visibilitychange') >= 1,
+    'failed visibility listener removal is attempted independently');
+  assert.ok(harness.getRemoveAttempts('window', 'pageshow') >= 1,
+    'failed pageshow listener removal does not prevent other listener cleanup');
+  window.document.dispatchEvent(new window.Event('visibilitychange'));
+  window.dispatchEvent(new window.Event('pageshow'));
+  window.document.dispatchEvent(new window.Event('visibilitychange'));
+  assert.ok(harness.getRemoveAttempts('document', 'visibilitychange') >= 3,
+    'a listener left behind by repeated removal errors retries cleanup on later events');
+  assert.ok(harness.getRemoveAttempts('window', 'pagehide') >= 1,
+    'pagehide listener cleanup is attempted even when other removals throw');
   assert.equal(revoked.filter((url) => url === bfcacheDownloadUrl).length, 1,
     'repeated BFCache resumes revoke the exact temporary download URL exactly once');
   assert.ok(!revoked.includes(bfcachePreviewUrl) || revoked.filter((url) => url === bfcachePreviewUrl).length === 1,
     'component preview release remains separate and idempotent');
   assert.ok(!revoked.includes(soundtrackUrl), 'borrowed audio is never revoked by the download lease');
+  assert.equal(harness.getActiveLongTimer(40_000), null, 'failed listener cleanup cannot re-arm a revoked lease');
   if (visibilityDescriptor) Object.defineProperty(window.document, 'visibilityState', visibilityDescriptor);
   else delete window.document.visibilityState;
 

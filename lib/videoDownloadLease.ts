@@ -91,16 +91,19 @@ export function scheduleDownloadUrlRevocation(
   };
 
   function onVisibilityChange() {
+    if (revoked) { removeListeners(); return; }
     if (lifecycle.document?.visibilityState === 'hidden') clearTimer();
     else arm();
   }
 
   function onPageShow() {
+    if (revoked) { removeListeners(); return; }
     pageHidden = false;
     arm();
   }
 
   function onPageHide() {
+    if (revoked) { removeListeners(); return; }
     pageHidden = true;
     clearTimer();
   }

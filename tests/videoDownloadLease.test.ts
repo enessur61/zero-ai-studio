@@ -3,6 +3,8 @@ import { scheduleDownloadUrlRevocation, type DownloadLeaseLifecycle } from '../l
 
 class FakeTarget {
   private listeners = new Map<string, Set<() => void>>();
+  private removeFailures = new Map<string, number>();
+  private removeAttempts = new Map<string, number>();
   addEventListener(type: string, listener: EventListenerOrEventListenerObject | (() => void)) {
     const callback = typeof listener === 'function' ? listener as () => void : () => listener.handleEvent(new Event(type));
     const set = this.listeners.get(type) ?? new Set<() => void>();
@@ -10,11 +12,16 @@ class FakeTarget {
     this.listeners.set(type, set);
   }
   removeEventListener(type: string, listener: EventListenerOrEventListenerObject | (() => void)) {
+    this.removeAttempts.set(type, (this.removeAttempts.get(type) ?? 0) + 1);
+    const failures = this.removeFailures.get(type) ?? 0;
+    if (failures > 0) { this.removeFailures.set(type, failures - 1); throw new Error('synthetic removeEventListener failure'); }
     const callback = typeof listener === 'function' ? listener as () => void : () => listener.handleEvent(new Event(type));
     this.listeners.get(type)?.delete(callback);
   }
   dispatch(type: string) { for (const listener of [...(this.listeners.get(type) ?? [])]) listener(); }
   listenerCount(type: string) { return this.listeners.get(type)?.size ?? 0; }
+  failRemove(type: string, count = 1) { this.removeFailures.set(type, count); }
+  removeAttemptCount(type: string) { return this.removeAttempts.get(type) ?? 0; }
 }
 
 function makeLifecycle() {
@@ -31,7 +38,7 @@ function makeLifecycle() {
       timers.set(id, { at: now + delayMs, callback });
       return id;
     },
-    clearTimeout: (id) => { timers.delete(id); },
+    clearTimeout: (id) => { if (failNextClear) { failNextClear = false; throw new Error('synthetic clearTimeout failure'); } timers.delete(id); },
     document: documentTarget as unknown as DownloadLeaseLifecycle['document'],
     window: windowTarget as unknown as DownloadLeaseLifecycle['window'],
   };
@@ -51,13 +58,14 @@ function makeLifecycle() {
     }
   };
   let failNextSchedule = false;
+  let failNextClear = false;
   lifecycle.setTimeout = (callback, delayMs) => {
     if (failNextSchedule) { failNextSchedule = false; throw new Error('synthetic timer scheduling failure'); }
     const id = ++nextId;
     timers.set(id, { at: now + delayMs, callback });
     return id;
   };
-  return { lifecycle, documentTarget, windowTarget, advance, timers, failNextSchedule: () => { failNextSchedule = true; } };
+  return { lifecycle, documentTarget, windowTarget, advance, timers, failNextSchedule: () => { failNextSchedule = true; }, failNextClear: () => { failNextClear = true; } };
 }
 
 const originalRevoke = URL.revokeObjectURL;
@@ -208,6 +216,55 @@ try {
     assert.equal(fake.documentTarget.listenerCount('visibilitychange'), 0);
     assert.equal(fake.windowTarget.listenerCount('pagehide'), 0);
     assert.equal(fake.windowTarget.listenerCount('pageshow'), 0);
+  }
+
+  // clearTimeout throwing must still invalidate the old generation, account
+  // elapsed visible time, and allow pageshow to resume without early revoke.
+  {
+    const fake = makeLifecycle();
+    scheduleDownloadUrlRevocation('blob:clear-throws', 60_000, fake.lifecycle);
+    const old = [...fake.timers.values()][0].callback;
+    fake.advance(10_000, false);
+    fake.failNextClear();
+    fake.windowTarget.dispatch('pagehide');
+    assert.equal(fake.timers.size, 1, 'failed clearTimeout leaves only a physically pending stale callback');
+    old();
+    assert.equal(revoked.includes('blob:clear-throws'), false, 'generation invalidation blocks stale callback after clearTimeout throws');
+    fake.advance(120_000);
+    fake.windowTarget.dispatch('pageshow');
+    assert.equal([...fake.timers.values()][0].at - 130_000, 50_000,
+      'pageshow resumes the remaining active time after failed clearTimeout');
+    fake.advance(49_999);
+    assert.equal(revoked.includes('blob:clear-throws'), false);
+    fake.advance(1);
+    assert.equal(revoked.filter((url) => url === 'blob:clear-throws').length, 1);
+  }
+
+  // Every removeEventListener is attempted independently. Failed removals
+  // remain harmless after revocation and retry on subsequent lifecycle events.
+  {
+    const fake = makeLifecycle();
+    fake.documentTarget.failRemove('visibilitychange', 2);
+    fake.windowTarget.failRemove('pageshow', 1);
+    scheduleDownloadUrlRevocation('blob:remove-throws', 5_000, fake.lifecycle);
+    fake.advance(5_000);
+    assert.equal(revoked.filter((url) => url === 'blob:remove-throws').length, 1);
+    assert.equal(fake.documentTarget.removeAttemptCount('visibilitychange'), 1);
+    assert.equal(fake.windowTarget.removeAttemptCount('pageshow'), 1);
+    assert.equal(fake.windowTarget.removeAttemptCount('pagehide'), 1,
+      'pagehide removal is attempted despite failures removing other listeners');
+    assert.equal(fake.documentTarget.listenerCount('visibilitychange'), 1);
+    assert.equal(fake.windowTarget.listenerCount('pageshow'), 1);
+    fake.documentTarget.dispatch('visibilitychange');
+    fake.windowTarget.dispatch('pageshow');
+    fake.documentTarget.dispatch('visibilitychange');
+    assert.equal(fake.documentTarget.removeAttemptCount('visibilitychange'), 3,
+      'repeated removal failures are retried by residual listener callbacks');
+    assert.equal(fake.windowTarget.listenerCount('pageshow'), 0);
+    assert.equal(fake.documentTarget.listenerCount('visibilitychange'), 0);
+    assert.equal(fake.timers.size, 0, 'revoked callbacks cannot schedule another timer');
+    assert.equal(revoked.filter((url) => url === 'blob:remove-throws').length, 1,
+      'listener retries cannot double-revoke');
   }
 
   // Duplicate/late timer callbacks and repeated exports are independently idempotent.

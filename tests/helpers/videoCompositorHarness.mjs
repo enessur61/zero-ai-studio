@@ -16,7 +16,7 @@ let failNextLongTimerSchedule = false;
 window.setTimeout = (callback, delay = 0, ...args) => {
   const id = ++timerSequence;
   if (delay > 1000 && failNextLongTimerSchedule) { failNextLongTimerSchedule = false; throw new Error('synthetic timer scheduling failure'); }
-  if (delay > 1000) { longTimers.push({ id, callback: () => callback(...args), delay, cleared: false }); return id; }
+  if (delay > 1000) { const timer = { id, callback: null, delay, cleared: false, fired: false }; timer.callback = () => { timer.fired = true; callback(...args); }; longTimers.push(timer); return id; }
   if (holdFrameWait && delay > 0 && delay < 1000) { heldFrameTimers.push({ id, callback: () => callback(...args), delay, cleared: false }); return id; }
   queueMicrotask(() => callback(...args)); return id;
 };
@@ -24,10 +24,10 @@ window.clearTimeout = (id) => {
   const timer = [...longTimers, ...heldFrameTimers].find((item) => item.id === id);
   if (timer) timer.cleared = true;
 };
-function fireLongTimer(delay) { const timer = longTimers.find((item) => item.delay === delay && !item.cleared); assert.ok(timer, `expected active ${delay}ms timer`); timer.cleared = true; advanceTime(delay); timer.callback(); }
+function fireLongTimer(delay) { const timer = longTimers.find((item) => item.delay === delay && !item.cleared && !item.fired); assert.ok(timer, `expected active ${delay}ms timer`); timer.cleared = true; advanceTime(delay); timer.callback(); }
 function advanceTime(ms) { assert.ok(Number.isFinite(ms) && ms >= 0); virtualNow += ms; }
 function failNextLongTimer() { failNextLongTimerSchedule = true; }
-function getActiveLongTimer(delay) { return [...longTimers].reverse().find((item) => item.delay === delay && !item.cleared) ?? null; }
+function getActiveLongTimer(delay) { return [...longTimers].reverse().find((item) => item.delay === delay && !item.cleared && !item.fired) ?? null; }
 function concatBytes(...parts) { const out = new Uint8Array(parts.reduce((n,p)=>n+p.length,0)); let o=0; for(const p of parts){out.set(p,o);o+=p.length;} return out; }
 function mp4U32(n) { const a=new Uint8Array(4);new DataView(a.buffer).setUint32(0,n);return a; }
 function mp4Box(type,payload) { const a=new Uint8Array(8+payload.length);new DataView(a.buffer).setUint32(0,a.length);a.set([...type].map(c=>c.charCodeAt(0)),4);a.set(payload,8);return a; }
