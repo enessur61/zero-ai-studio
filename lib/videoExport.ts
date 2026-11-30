@@ -23,12 +23,22 @@ function triggerBrowserDownload(blob: Blob, fileName: string): void {
 }
 
 export async function shareOrDownloadVideo({ blob, mimeType, fileName }: ShareVideoOptions): Promise<VideoExportAction> {
-  const actualMime = (blob.type || mimeType || '').split(';')[0].trim().toLowerCase();
   const header = new Uint8Array(await blob.slice(0, 16).arrayBuffer());
   const isMp4Container = header.length >= 8 && String.fromCharCode(...header.slice(4, 8)) === 'ftyp';
   const isWebmContainer = header.length >= 4 && header[0] === 0x1a && header[1] === 0x45 && header[2] === 0xdf && header[3] === 0xa3;
-  const extension = isMp4Container && actualMime === 'video/mp4' ? 'mp4' : isWebmContainer && actualMime === 'video/webm' ? 'webm' : '';
-  if (!extension) throw new Error(`Videodaten und MIME-Typ passen nicht zu einem unterstützten MP4-/WebM-Container (${actualMime || 'unbekannt'}).`);
+  const detectedMime = isMp4Container ? 'video/mp4' : isWebmContainer ? 'video/webm' : '';
+  const declaredMime = blob.type.split(';')[0].trim().toLowerCase();
+  // Blob.type can be empty in browser-produced MediaRecorder output. In that
+  // case trust the verified container signature, never an extension guess.
+  const actualMime = declaredMime || detectedMime;
+  const extension = detectedMime === 'video/mp4' && actualMime === 'video/mp4'
+    ? 'mp4'
+    : detectedMime === 'video/webm' && actualMime === 'video/webm'
+      ? 'webm'
+      : '';
+  if (!extension || (declaredMime && declaredMime !== detectedMime)) {
+    throw new Error(`Videodaten und MIME-Typ passen nicht zu einem unterstützten MP4-/WebM-Container (${declaredMime || detectedMime || mimeType || 'unbekannt'}).`);
+  }
 
   const safeBaseName = fileName.replace(/\.[a-z0-9]+$/i, '').replace(/[^a-z0-9-_]+/gi, '-').replace(/^-+|-+$/g, '') || 'zero-episode';
   const finalFileName = `${safeBaseName}.${extension}`;
@@ -40,7 +50,11 @@ export async function shareOrDownloadVideo({ blob, mimeType, fileName }: ShareVi
   if (typeof File !== 'undefined' && typeof shareNavigator.share === 'function') {
     try {
       const file = new File([blob], finalFileName, { type: actualMime });
-      if (shareNavigator.canShare?.({ files: [file] })) {
+      // If canShare is absent, attempt the standards-based share call and
+      // let the browser decide. Some Safari/WebView versions omit canShare.
+      const canShareFiles = typeof shareNavigator.canShare !== 'function'
+        || shareNavigator.canShare({ files: [file] });
+      if (canShareFiles) {
         try {
           await shareNavigator.share({ files: [file], title: safeBaseName });
           return 'shared';
