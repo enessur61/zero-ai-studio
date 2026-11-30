@@ -393,4 +393,29 @@ gate.setMounted(true);
   assert.deepEqual(revoked, ['blob:preview-owned', 'blob:other-owner']);
 }
 
+// Simulate React StrictMode's setup -> cleanup -> setup effect replay.
+{
+  const strictGate = new VideoShareOperationGate<{ id: string }>();
+  const video = { id: 'strict-mode-preview' };
+  const observations: boolean[] = [];
+  let unsubscribe = () => {};
+  const setup = () => {
+    strictGate.setMounted(true);
+    unsubscribe = subscribeVideoShareLease(() => observations.push(isVideoShareLeaseActive()));
+  };
+  const cleanup = () => {
+    unsubscribe();
+    strictGate.setMounted(false);
+  };
+  setup();
+  cleanup();
+  setup();
+  strictGate.updateCurrent(video, 'strict-project', 'strict-project');
+  const operation = strictGate.begin(video, 'strict-project', 'strict-project');
+  assert.ok(operation, 'StrictMode effect replay leaves the remounted gate usable');
+  strictGate.finish(operation!);
+  cleanup();
+  assert.deepEqual(observations, [true, false],
+    'only the active StrictMode subscription receives lease events; cleaned-up listener is not retained');
+}
 console.log('videoShareLifecycle: delayed share resolution, project switch, unmount, retry, single-flight and stale-finally isolation passed');

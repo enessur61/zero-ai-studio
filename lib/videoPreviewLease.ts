@@ -2,16 +2,23 @@ import type { ObjectUrlLease } from './objectUrlLease.ts';
 
 export type PreviewMediaElement = Pick<HTMLVideoElement, 'pause' | 'removeAttribute' | 'load'>;
 
-/** Detach Safari's media element before releasing the Blob URL lease. Safe to call more than once. */
+/**
+ * Detach the exact preview element before releasing its Blob URL.
+ * If WebKit refuses to detach or reload the element, retain the lease rather
+ * than revoking a URL that a decoder may still reference.
+ */
 export function releaseVideoPreview(
   video: PreviewMediaElement | null,
   lease: ObjectUrlLease,
   url: string | null | undefined,
-): void {
-  if (video) {
-    try { video.pause(); } catch { /* already stopped or detached */ }
-    try { video.removeAttribute('src'); } catch { /* detached WebKit element */ }
-    try { video.load(); } catch { /* source may already be cleared */ }
+): boolean {
+  if (!url?.startsWith('blob:') || !video) return false;
+  try { video.pause(); } catch { /* pause failure does not prevent explicit source detachment */ }
+  try {
+    video.removeAttribute('src');
+    video.load();
+  } catch {
+    return false;
   }
-  try { lease.release(url); } catch { /* lease removes ownership before revocation; cleanup stays idempotent */ }
+  try { return lease.release(url); } catch { return false; }
 }

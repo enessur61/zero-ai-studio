@@ -721,6 +721,7 @@ export function FilmDirectorView({
                 </p>
               </div>
               <video
+                key={productionVideo.videoUrl}
                 ref={productionPreviewRef}
                 src={productionVideo.videoUrl}
                 controls
