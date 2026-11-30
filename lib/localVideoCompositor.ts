@@ -276,9 +276,7 @@ export async function renderTimelineVideo(
     else abortLifecycle(reason);
   };
   const removeLifecycleListeners = () => {
-    signal?.removeEventListener('abort', handleExternalAbort);
-    document.removeEventListener('visibilitychange', handleVisibilityChange);
-    window.removeEventListener('pagehide', handlePageHide);
+    removeLifecycleListeners();
   };
   const throwIfAborted = () => {
     if (lifecycleError) throw lifecycleError;
@@ -303,7 +301,8 @@ export async function renderTimelineVideo(
   document.addEventListener('visibilitychange', handleVisibilityChange);
   window.addEventListener('pagehide', handlePageHide);
   if (signal?.aborted) handleExternalAbort();
-  throwIfAborted();
+  try { throwIfAborted(); }
+  catch (error) { removeLifecycleListeners(); throw error; }
 
   const isAppleMobileBrowser =
     /iPhone|iPad|iPod/i.test(navigator.userAgent) ||
@@ -337,9 +336,10 @@ export async function renderTimelineVideo(
   canvas.width = width;
   canvas.height = height;
   const ctx = canvas.getContext('2d');
-  if (!ctx) { stopAudioKeepAlive(); releaseCanvas(); throw new Error('Canvas 2D Kontext nicht verfügbar.'); }
+  if (!ctx) { removeLifecycleListeners(); stopAudioKeepAlive(); releaseCanvas(); throw new Error('Canvas 2D Kontext nicht verfügbar.'); }
 
   if (typeof MediaRecorder === 'undefined' || typeof canvas.captureStream !== 'function') {
+    removeLifecycleListeners();
     stopAudioKeepAlive();
     releaseCanvas();
     throw new Error(
@@ -349,7 +349,7 @@ export async function renderTimelineVideo(
 
   let canvasStream: MediaStream;
   try { canvasStream = canvas.captureStream(fps); }
-  catch (error) { stopAudioKeepAlive(); releaseCanvas(); throw error; }
+  catch (error) { removeLifecycleListeners(); stopAudioKeepAlive(); releaseCanvas(); throw error; }
   const combinedTracks: MediaStreamTrack[] = [...canvasStream.getVideoTracks()];
 
   // Optional real audio mixing via WebAudio MediaStreamAudioDestinationNode
@@ -421,6 +421,7 @@ export async function renderTimelineVideo(
         try { source.disconnect(); } catch { /* context may be closing */ }
       });
       scheduledSources.length = 0;
+      removeLifecycleListeners();
       stopAudioKeepAlive();
       if (audioCtx) {
         await audioCtx.close().catch(() => {});
@@ -436,6 +437,7 @@ export async function renderTimelineVideo(
   try { finalStream = new MediaStream(combinedTracks); }
   catch (error) {
     combinedTracks.forEach((track) => { try { track.stop(); } catch { /* already stopped */ } });
+    removeLifecycleListeners();
     stopAudioKeepAlive();
     if (audioCtx) await audioCtx.close().catch(() => {});
     releaseCanvas();
@@ -506,6 +508,7 @@ export async function renderTimelineVideo(
       mimeType = recorder.mimeType || '';
     } catch (error) {
       finalStream.getTracks().forEach((track) => track.stop());
+      removeLifecycleListeners();
       stopAudioKeepAlive();
       if (audioCtx) await audioCtx.close().catch(() => {});
       releaseCanvas();
@@ -519,6 +522,7 @@ export async function renderTimelineVideo(
   // Never silently hand an iPhone user a WebM file under an MP4 workflow.
   if (isAppleMobileBrowser && mimeType && !mimeType.toLowerCase().includes('mp4')) {
     finalStream.getTracks().forEach((track) => track.stop());
+    removeLifecycleListeners();
     stopAudioKeepAlive();
     if (audioCtx) await audioCtx.close().catch(() => {});
     releaseCanvas();
@@ -528,9 +532,10 @@ export async function renderTimelineVideo(
   }
 
   let chunkSink: Awaited<ReturnType<typeof createVideoChunkSink>>;
-  try { chunkSink = await createVideoChunkSink(mimeType || recorder.mimeType || '', signal); }
+  try { chunkSink = await awaitWithAbort(createVideoChunkSink(mimeType || recorder.mimeType || '', renderSignal), renderSignal); }
   catch (error) {
     finalStream.getTracks().forEach((track) => { try { track.stop(); } catch { /* already stopped */ } });
+    removeLifecycleListeners();
     stopAudioKeepAlive();
     if (audioCtx) await audioCtx.close().catch(() => {});
     releaseCanvas();
