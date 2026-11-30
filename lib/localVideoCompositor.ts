@@ -524,19 +524,15 @@ export async function renderTimelineVideo(
     recorder.onerror = (event) => {
       const error = (event as Event & { error?: Error }).error;
       failStopped(error ?? new Error('MediaRecorder ist während des Videoexports fehlgeschlagen.'));
-      if (recorder.state === 'recording') {
-        stopRequested = true;
-        try { recorder.stop(); } catch { releaseRecorderBuffers(); }
-      } else {
-        releaseRecorderBuffers();
-      }
+      if (recorder.state === 'recording') requestRecorderStop();
+      else releaseRecorderBuffers();
     };
   });
   void stopped.catch(() => undefined);
   const requestRecorderStop = () => {
     // Recorder.stop() and its timeout are single-shot. Abort, visibility,
     // watchdog and render-finally can race on iOS lifecycle transitions.
-    if (stopRequested || stoppedSettled) return;
+    if (stopRequested) return;
     stopRequested = true;
     if (recorder.state !== 'recording') {
       failStopped(new Error('MediaRecorder war vor dem kontrollierten Stop bereits inaktiv.'));
@@ -584,6 +580,7 @@ export async function renderTimelineVideo(
 
   try {
     // Five-second recorder chunks are streamed to OPFS when Safari exposes its writable-file API.
+    throwIfAborted();
     recorder.start(rawTotal >= 600 ? 5000 : 1000);
     if (audioCtx && scheduledSources.length > 0) {
       if (audioCtx.state === 'suspended') {
