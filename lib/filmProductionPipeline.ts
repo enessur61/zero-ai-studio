@@ -45,12 +45,19 @@ export interface FilmProductionPipelineResult {
  * endpoints. A failed free provider is reported; this coordinator never
  * invents a paid fallback.
  */
+function throwIfAborted(signal?: AbortSignal): void {
+  if (signal?.aborted) throw new DOMException('ZERO-Produktion wurde abgebrochen.', 'AbortError');
+}
+
 export async function runAutonomousFilmProduction(
   services: FilmProductionPipelineServices,
   onProgress?: (progress: FilmProductionProgress) => void,
+  signal?: AbortSignal,
 ): Promise<FilmProductionPipelineResult> {
+  throwIfAborted(signal);
   onProgress?.({ percent: 3, label: 'ZERO erstellt Drehbuch und Szenenplan...', stage: 'script' });
   const draft = await services.createDraft();
+  throwIfAborted(signal);
   const project = draft.project;
   if (!project || !Array.isArray(project.scenes) || project.scenes.length === 0) {
     throw new Error('ZERO hat keinen gültigen Szenenplan geliefert.');
@@ -95,12 +102,14 @@ export async function runAutonomousFilmProduction(
     });
     try {
       const voice = await services.generateVoiceover(scene);
+      throwIfAborted(signal);
       if (!voice.audioDataUrl.startsWith('data:audio/')) {
         throw new Error('Der Sprachdienst lieferte keine gültige Audio-Data-URL.');
       }
       scenes[index] = { ...scene, audioDataUrl: voice.audioDataUrl, status: 'Szenenbereit' };
       voiceoversReady += 1;
     } catch (error) {
+      throwIfAborted(signal);
       const detail = error instanceof Error ? error.message : 'Unbekannter Sprachfehler';
       warnings.push(`Szene ${scene.index}: Voiceover nicht verfügbar – ${detail}`);
     }
@@ -129,6 +138,7 @@ export async function runAutonomousFilmProduction(
         const videoUrl = await services.generateVideoClip(scene, project.id, (label) => {
           onProgress?.({ percent: 60 + Math.round(((index + 0.5) / candidates.length) * 8), label, stage: 'video' });
         });
+        throwIfAborted(signal);
         if (videoUrl) {
           if (!videoUrl.startsWith('blob:')) throw new Error('Der Worker-Clip muss als temporäre lokale Blob-URL bereitgestellt werden.');
           temporaryClipUrls.push(videoUrl);
@@ -137,6 +147,7 @@ export async function runAutonomousFilmProduction(
           if (!clipResponse.ok) throw new Error('Der temporäre Wan-Clip konnte vor der Speicherung nicht gelesen werden.');
           const clipBlob = await clipResponse.blob();
           const savedClip = await services.saveVideoClip(project.id, scene.id, clipBlob);
+          throwIfAborted(signal);
           if (savedClip.serverPersisted !== true) {
             throw new Error('Dauerhafte Serverspeicherung des Wan-Clips wurde nicht bestätigt; ZERO verwendet den Storyboard-Schnitt.');
           }
@@ -145,6 +156,7 @@ export async function runAutonomousFilmProduction(
           warnings.push(`Szene ${scene.index}: kein KI-Videoclip verfügbar. ZERO verwendet den lokalen Storyboard-Schnitt.`);
         }
       } catch (error) {
+        throwIfAborted(signal);
         stopWanAfterFailure = true;
         const detail = error instanceof Error ? error.message : 'Unbekannter Wan-Worker-Fehler';
         warnings.push(`Szene ${scene.index}: KI-Videoclip nicht verfügbar – ${detail}. ZERO verwendet den lokalen Storyboard-Schnitt.`);
@@ -160,6 +172,7 @@ export async function runAutonomousFilmProduction(
     // Never persist browser blob: URLs: they are ephemeral and invalid after reload.
     const persistedScenes = renderScenes.map(({ videoUrl: _temporaryVideoUrl, ...scene }) => scene);
     const savedProject = await services.saveProject(project.id, persistedScenes);
+    throwIfAborted(signal);
     if (!Array.isArray(savedProject.scenes) || savedProject.scenes.length !== persistedScenes.length) {
       throw new Error('Die Serverspeicherung hat nicht alle Filmszenen bestätigt. ZERO stoppt vor dem Export, damit kein unvollständiger Film entsteht.');
     }
@@ -195,8 +208,9 @@ export async function runAutonomousFilmProduction(
     };
     let video: VideoRenderResult;
     try {
-      video = await services.renderVideo(projectForRender, reportRenderProgress);
+      video = await services.renderVideo(projectForRender, reportRenderProgress, signal);
     } catch (clipRenderError) {
+      throwIfAborted(signal);
       if (temporaryClipUrls.length === 0) throw clipRenderError;
       const detail = clipRenderError instanceof Error ? clipRenderError.message : 'KI-Clip konnte nicht dekodiert werden.';
       warnings.push(`KI-Clip-Wiedergabe fehlgeschlagen – ${detail}. ZERO rendert erneut mit lokalem Storyboard-Schnitt.`);
@@ -205,8 +219,9 @@ export async function runAutonomousFilmProduction(
         ...savedProject,
         scenes: savedProject.scenes.map(({ videoUrl: _temporaryVideoUrl, ...scene }) => scene),
       };
-      video = await services.renderVideo(storyboardProject, reportRenderProgress);
+      video = await services.renderVideo(storyboardProject, reportRenderProgress, signal);
     }
+    throwIfAborted(signal);
     if (!Number.isFinite(video.durationSec) || video.durationSec > FILM_PRODUCTION_MAX_DURATION_SEC) {
       throw new Error('Der Videoexport hat das harte 20-Minuten-Limit verletzt und wird nicht als Ergebnis freigegeben.');
     }
