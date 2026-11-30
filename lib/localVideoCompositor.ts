@@ -427,6 +427,8 @@ export async function renderTimelineVideo(
       if (recorder.state === 'recording') {
         stopRequested = true;
         try { recorder.stop(); } catch { releaseRecorderBuffers(); }
+      } else {
+        releaseRecorderBuffers();
       }
     };
   });
