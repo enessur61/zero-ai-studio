@@ -146,7 +146,7 @@ const blob=new Blob([new Uint8Array([0,0,0,8,102,116,121,112])],{type:'video/mp4
   const f=fixture('canplay-timeout');await assert.rejects(f.run(blob),/Timeout bei canplay/);assert.equal(f.revoked.length,1);
 }
 {
-  const f=fixture('late-play');await assert.rejects(f.run(blob),/video.play\\(\\) wurde nicht rechtzeitig freigegeben/);
+  const f=fixture('late-play');await assert.rejects(f.run(blob),/video.play\(\) wurde nicht rechtzeitig freigegeben/);
   const pausesAtTimeout=f.video.pauseCalls;await new Promise(resolve=>setTimeout(resolve,90));
   assert.ok(f.video.pauseCalls>pausesAtTimeout,'late native play() resolution pauses again after timeout and teardown');assert.equal(f.revoked.length,1);
 }
