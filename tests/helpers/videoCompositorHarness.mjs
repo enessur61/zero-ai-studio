@@ -55,6 +55,7 @@ window.addEventListener = (type, listener, options) => {
 let failClearTimeoutRemaining = 0;
 let clearTimeoutAttempts = 0;
 const removeFailureCounts = new Map();
+const removeReentryEvents = new Map();
 const removeAttempts = new Map();
 window.clearTimeout = (id) => {
   clearTimeoutAttempts += 1;
@@ -65,9 +66,20 @@ window.clearTimeout = (id) => {
 function failNextClearTimeout(count = 1) { failClearTimeoutRemaining += Math.max(0, Math.floor(count)); }
 function getClearTimeoutAttempts() { return clearTimeoutAttempts; }
 function failNextRemoveEventListener(target, type, count = 1) { removeFailureCounts.set(`${target}:${type}`, count); }
+function reenterOnNextRemoveEventListener(target, type, events) {
+  removeReentryEvents.set(`${target}:${type}`, [...events]);
+}
 function trackRemove(target, type, listener) {
   const key = `${target}:${type}`;
   removeAttempts.set(key, (removeAttempts.get(key) ?? 0) + 1);
+  const reentry = removeReentryEvents.get(key);
+  if (reentry) {
+    removeReentryEvents.delete(key);
+    for (const event of reentry) {
+      if (event === 'visibilitychange') window.document.dispatchEvent(new window.Event(event));
+      else window.dispatchEvent(new window.Event(event));
+    }
+  }
   const remaining = removeFailureCounts.get(key) ?? 0;
   if (remaining > 0) { removeFailureCounts.set(key, remaining - 1); throw new Error('synthetic removeEventListener failure'); }
   activeListeners.get(key)?.delete(listener);
@@ -298,6 +310,7 @@ async function render(mode, withAudio = true, extraOptions = {}) {
     failNextClearTimeout,
     getClearTimeoutAttempts,
     failNextRemoveEventListener,
+    reenterOnNextRemoveEventListener,
     getRemoveAttempts,
     getActiveLongTimer,
     installOpfsTestMode,

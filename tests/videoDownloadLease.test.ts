@@ -6,6 +6,7 @@ class FakeTarget {
   private removeFailures = new Map<string, number>();
   private removeAttempts = new Map<string, number>();
   private addAttempts = new Map<string, number>();
+  beforeRemove?: (type: string) => void;
   addEventListener(type: string, listener: EventListenerOrEventListenerObject | (() => void)) {
     this.addAttempts.set(type, (this.addAttempts.get(type) ?? 0) + 1);
     const callback = typeof listener === 'function' ? listener as () => void : () => listener.handleEvent(new Event(type));
@@ -15,6 +16,7 @@ class FakeTarget {
   }
   removeEventListener(type: string, listener: EventListenerOrEventListenerObject | (() => void)) {
     this.removeAttempts.set(type, (this.removeAttempts.get(type) ?? 0) + 1);
+    this.beforeRemove?.(type);
     const failures = this.removeFailures.get(type) ?? 0;
     if (failures > 0) { this.removeFailures.set(type, failures - 1); throw new Error('synthetic removeEventListener failure'); }
     const callback = typeof listener === 'function' ? listener as () => void : () => listener.handleEvent(new Event(type));
@@ -798,6 +800,54 @@ try {
     } finally {
       URL.revokeObjectURL = original;
     }
+  }
+
+
+  // removeEventListener itself dispatches nested lifecycle events while
+  // cleanup is in progress. Successful removals are never repeated; failures
+  // remain retryable and the terminal lease never schedules or revokes twice.
+  {
+    const fake = makeLifecycle();
+    scheduleDownloadUrlRevocation('blob:remove-reentrant-partial-success', 4_000, fake.lifecycle);
+    fake.documentTarget.failRemove('visibilitychange', 2);
+    fake.windowTarget.failRemove('pagehide', 1);
+    let nested = false;
+    fake.documentTarget.beforeRemove = (type) => {
+      if (type !== 'visibilitychange' || nested) return;
+      nested = true;
+      fake.documentTarget.dispatch('visibilitychange');
+      fake.windowTarget.dispatch('pagehide');
+      fake.windowTarget.dispatch('pageshow');
+      fake.documentTarget.dispatch('visibilitychange');
+    };
+    fake.advance(4_000);
+    assert.equal(revoked.filter((url) => url === 'blob:remove-reentrant-partial-success').length, 1);
+    assert.equal(fake.documentTarget.listenerCount('visibilitychange'), 1,
+      'failed visibility listener remains registered');
+    assert.equal(fake.windowTarget.listenerCount('pageshow'), 0,
+      'successful pageshow listener is removed exactly once');
+    assert.equal(fake.windowTarget.listenerCount('pagehide'), 1,
+      'failed pagehide listener remains registered');
+    assert.equal(fake.windowTarget.removeAttemptCount('pageshow'), 1);
+    assert.equal(fake.documentTarget.removeAttemptCount('visibilitychange'), 1);
+    assert.equal(fake.windowTarget.removeAttemptCount('pagehide'), 1);
+    const schedules = fake.getScheduleAttempts();
+    fake.windowTarget.dispatch('pageshow');
+    assert.equal(fake.documentTarget.removeAttemptCount('visibilitychange'), 2,
+      'first retry may still fail without repeating successful removals');
+    assert.equal(fake.windowTarget.removeAttemptCount('pageshow'), 1);
+    assert.equal(fake.windowTarget.removeAttemptCount('pagehide'), 2,
+      'failed pagehide removal is retried');
+    fake.documentTarget.dispatch('visibilitychange');
+    assert.equal(fake.documentTarget.removeAttemptCount('visibilitychange'), 3,
+      'visibility removal succeeds on a later retry');
+    assert.equal(fake.windowTarget.removeAttemptCount('pageshow'), 1);
+    assert.equal(fake.windowTarget.removeAttemptCount('pagehide'), 2);
+    assert.equal(fake.documentTarget.listenerCount('visibilitychange'), 0);
+    assert.equal(fake.windowTarget.listenerCount('pageshow'), 0);
+    assert.equal(fake.windowTarget.listenerCount('pagehide'), 0);
+    assert.equal(fake.getScheduleAttempts(), schedules, 'terminal retries never arm timers');
+    assert.equal(revoked.filter((url) => url === 'blob:remove-reentrant-partial-success').length, 1);
   }
 
   // A lifecycle listener re-enters synchronously from the callback's

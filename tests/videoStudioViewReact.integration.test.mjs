@@ -1029,6 +1029,66 @@ function setRaceVisibilityForClearTest(value) { Object.defineProperty(window.doc
   assert.ok(!revoked.includes(soundtrackUrl));
   await act(async () => { revokeRaceRoot.unmount(); });
 
+
+  // Actual React download: removeEventListener dispatches nested lifecycle
+  // events synchronously; mixed success/failure retains only failed listeners.
+  const removeReentryRootNode = window.document.createElement('div');
+  window.document.body.appendChild(removeReentryRootNode);
+  const removeReentryRoot = createRoot(removeReentryRootNode);
+  await act(async () => { removeReentryRoot.render(renderView()); await tick(); });
+  await clickButton((label) => label.includes('Video rendern'));
+  assert.equal(renderCalls.length, 16);
+  await settleRender(15);
+  assert.equal(renderCalls[15].result.audioPlaybackVerified, false);
+  nativeShareMode = 'unavailable';
+  await clickButton((label) => label.includes('Auf dem iPhone teilen oder sichern'));
+  await clickButton((label) => label.includes('Auf dem iPhone teilen oder sichern'));
+  const removeReentryDownloadUrl = anchorHandoffs.at(-1).href;
+  const removeReentryPreviewUrl = renderCalls[15].result.videoUrl;
+  let injectedRemoveReentry = false;
+  harness.reenterOnNextRemoveEventListener('document', 'visibilitychange',
+    ['visibilitychange', 'pagehide', 'pageshow', 'visibilitychange']);
+  harness.failNextRemoveEventListener('document', 'visibilitychange', 2);
+  harness.failNextRemoveEventListener('window', 'pagehide', 1);
+  const scheduleCountBeforeRemoveRace = harness.getLongTimerScheduleAttempts();
+  const visibilityRemoveBefore = harness.getRemoveAttempts('document', 'visibilitychange');
+  const showRemoveBefore = harness.getRemoveAttempts('window', 'pageshow');
+  const hideRemoveBefore = harness.getRemoveAttempts('window', 'pagehide');
+  harness.fireLongTimer(60_000);
+  injectedRemoveReentry = true;
+  assert.equal(revoked.filter((url) => url === removeReentryDownloadUrl).length, 1);
+  assert.equal(harness.getRemoveAttempts('window', 'pageshow') - showRemoveBefore, 1,
+    'successful pageshow listener removal is not repeated');
+  assert.equal(harness.getRemoveAttempts('document', 'visibilitychange') - visibilityRemoveBefore, 1,
+    'failed visibility removal remains pending after first attempt');
+  assert.equal(harness.getRemoveAttempts('window', 'pagehide') - hideRemoveBefore, 1,
+    'failed pagehide removal remains pending after first attempt');
+  assert.equal(harness.getActiveListenerCount('document', 'visibilitychange'), 1);
+  assert.equal(harness.getActiveListenerCount('window', 'pageshow'), 0);
+  assert.equal(harness.getActiveListenerCount('window', 'pagehide'), 1);
+  window.dispatchEvent(new window.Event('pageshow'));
+  assert.equal(harness.getRemoveAttempts('document', 'visibilitychange') - visibilityRemoveBefore, 2);
+  assert.equal(harness.getRemoveAttempts('window', 'pageshow') - showRemoveBefore, 1);
+  assert.equal(harness.getRemoveAttempts('window', 'pagehide') - hideRemoveBefore, 2);
+  window.document.dispatchEvent(new window.Event('visibilitychange'));
+  assert.equal(harness.getRemoveAttempts('document', 'visibilitychange') - visibilityRemoveBefore, 3);
+  assert.equal(harness.getRemoveAttempts('window', 'pageshow') - showRemoveBefore, 1);
+  assert.equal(harness.getRemoveAttempts('window', 'pagehide') - hideRemoveBefore, 2);
+  assert.equal(harness.getActiveListenerCount('document', 'visibilitychange'), 0);
+  assert.equal(harness.getActiveListenerCount('window', 'pageshow'), 0);
+  assert.equal(harness.getActiveListenerCount('window', 'pagehide'), 0);
+  assert.equal(harness.getLongTimerScheduleAttempts(), scheduleCountBeforeRemoveRace,
+    'nested cleanup and retries cannot schedule another timer');
+  assert.equal(revoked.filter((url) => url === removeReentryDownloadUrl).length, 1);
+  assert.ok(!revoked.includes(removeReentryPreviewUrl), 'download lease does not own React preview');
+  assert.ok(!revoked.includes(soundtrackUrl), 'borrowed audio remains untouched');
+  await selectProject('project-b');
+  await selectProject('project-a');
+  assert.ok(revoked.includes(removeReentryPreviewUrl), 'A→B→A releases preview separately');
+  assert.ok(!revoked.includes(removeReentryDownloadUrl), 'project lifecycle does not own download handoff');
+  assert.ok(!revoked.includes(soundtrackUrl));
+  await act(async () => { removeReentryRoot.unmount(); });
+
   console.log('VideoStudioView + renderTimelineVideo React DOM integration: StrictMode, actual MediaRecorder, A→B→A abort, audio resume abort, recording unmount, late-result revocation, preview ownership, native File share, AbortError, share-unavailable, download-requested versus opened, preview ownership and borrowed audio ownership covered.');
 } finally {
   URL.revokeObjectURL = originalRevoke;
