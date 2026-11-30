@@ -175,9 +175,11 @@ try {
   for (let i = 0; i < 8 && !resolveSnapshot; i++) await Promise.resolve();
   assert.equal(typeof resolveSnapshot, 'function', 'finalization reached the asynchronous File snapshot');
   const racingAbort = racing.abort();
-  resolveSnapshot(new File(['race'], 'race.part'));
   await assert.rejects(racingFinalize, (error: Error) => error.name === 'AbortError');
   await racingAbort;
+  // Resolve the abandoned browser promise afterwards; it must not resurrect
+  // a completed export or interfere with the already-cleaned temporary file.
+  resolveSnapshot(new File(['race'], 'race.part'));
   assert.equal(raceRemoved, true, 'abort/finalize race removes the temporary OPFS entry exactly through finalizer cleanup');
 
   // Abort during OPFS setup must not silently fall back to RAM or leave
