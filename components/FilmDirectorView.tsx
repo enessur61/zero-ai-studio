@@ -10,7 +10,7 @@ import { apiRequest } from '../lib/api.ts';
 import { shareOrDownloadVideo } from '../lib/videoExport.ts';
 import { ObjectUrlLease } from '../lib/objectUrlLease.ts';
 import { releaseVideoPreview } from '../lib/videoPreviewLease.ts';
-import { isVideoShareAbort, VideoShareOperationGate } from '../lib/videoShareLifecycle.ts';
+import { isVideoShareAbort, isVideoShareLeaseActive, subscribeVideoShareLease, VideoShareOperationGate } from '../lib/videoShareLifecycle.ts';
 import { renderTimelineVideo, type VideoRenderResult } from '../lib/localVideoCompositor.ts';
 import { FILM_PRODUCTION_DEFAULT_DURATION_SEC, FILM_PRODUCTION_MAX_DURATION_SEC, runAutonomousFilmProduction } from '../lib/filmProductionPipeline.ts';
 import { projectService } from '../lib/services/projectService.ts';
@@ -103,6 +103,15 @@ export function FilmDirectorView({
       videoShareGateRef.current.setMounted(false);
       productionAbortControllerRef.current?.abort();
     };
+  }, []);
+
+  // Keep the busy state truthful across Safari backgrounding and component
+  // remounts. A pending native share is never timed out or unlocked; only the
+  // original Promise settlement releases its single-flight lease.
+  useEffect(() => {
+    const syncShareLease = () => setVideoShareInProgress(isVideoShareLeaseActive());
+    syncShareLease();
+    return subscribeVideoShareLease(syncShareLease);
   }, []);
 
   useEffect(() => {

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { isVideoShareAbort, VideoShareOperationGate } from '../lib/videoShareLifecycle.ts';
+import { isVideoShareAbort, isVideoShareLeaseActive, VideoShareOperationGate } from '../lib/videoShareLifecycle.ts';
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -60,22 +60,29 @@ gate.setMounted(true);
   gate.finish(next);
 }
 
-// A stale promise from a previous mount must not unlock a newer share operation.
+// A never-settling native share keeps the global lease across unmount/remount
+// and blocks a different component instance from starting another handoff.
 {
   gate.updateCurrent(videoA, 'project-A', 'project-A');
   const oldOperation = gate.begin(videoA, 'project-A', 'project-A')!;
   const oldShare = deferred<void>();
+  const oldCompletion = oldShare.promise.finally(() => gate.finish(oldOperation));
   gate.setMounted(false);
   gate.setMounted(true);
   gate.updateCurrent(videoB, 'project-B', 'project-B');
-  const newOperation = gate.begin(videoB, 'project-B', 'project-B')!;
-  assert.ok(newOperation, 'a remounted component can begin a fresh operation');
+  const remountedGate = new VideoShareOperationGate<{ id: string }>();
+  remountedGate.setMounted(true);
+  remountedGate.updateCurrent(videoB, 'project-B', 'project-B');
+  assert.equal(remountedGate.begin(videoB, 'project-B', 'project-B'), null,
+    'a different component instance cannot overlap a native share that never settled');
+  assert.equal(isVideoShareLeaseActive(), true, 'the global lease remains visible while native share is pending');
   oldShare.resolve();
-  await oldShare.promise;
-  assert.equal(gate.finish(oldOperation), false, 'late finally cannot claim it released a newer operation');
-  assert.equal(gate.isCurrent(newOperation), true, 'new operation remains current after stale finally');
-  assert.equal(gate.finish(newOperation), true, 'only the active operation releases the single-flight slot');
-  assert.equal(gate.finish(newOperation), false, 'duplicate finish is harmless and reports no release');
+  await oldCompletion;
+  assert.equal(isVideoShareLeaseActive(), false, 'native Promise settlement releases the global lease');
+  const newOperation = remountedGate.begin(videoB, 'project-B', 'project-B');
+  assert.ok(newOperation, 'a remounted component can share after the old native Promise settles');
+  assert.equal(remountedGate.finish(newOperation!), true);
+  assert.equal(gate.finish(oldOperation), false, 'duplicate stale finally cannot release another operation');
 }
 
 // A failed handoff on the still-current preview must release its single-flight

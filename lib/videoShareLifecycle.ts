@@ -1,3 +1,22 @@
+// A native Web Share promise can outlive a React component instance. Keep a
+// module-level single-flight lease so unmount/remount cannot start a second
+// handoff while the browser still owns the first pending share operation.
+let activeShareLease: object | null = null;
+const shareLeaseListeners = new Set<() => void>();
+
+function notifyShareLeaseListeners(): void {
+  for (const listener of shareLeaseListeners) listener();
+}
+
+export function isVideoShareLeaseActive(): boolean {
+  return activeShareLease !== null;
+}
+
+export function subscribeVideoShareLease(listener: () => void): () => void {
+  shareLeaseListeners.add(listener);
+  return () => { shareLeaseListeners.delete(listener); };
+}
+
 export interface VideoShareOperation<T extends object> {
   readonly id: number;
   readonly video: T;
@@ -22,7 +41,9 @@ export class VideoShareOperationGate<T extends object> {
       this.currentVideo = null;
       this.productionProjectId = '';
       this.activeProjectId = '';
-      this.activeOperation = null;
+      // Do not release an in-flight operation here. The native share Promise
+      // may still be pending in Safari; only its eventual finally/finish may
+      // release the module-level lease. This also survives StrictMode remounts.
     }
   }
 
@@ -33,10 +54,12 @@ export class VideoShareOperationGate<T extends object> {
   }
 
   begin(video: T, productionProjectId: string, activeProjectId: string): VideoShareOperation<T> | null {
-    if (!this.mounted || this.activeOperation) return null;
+    if (!this.mounted || this.activeOperation || activeShareLease) return null;
     if (this.currentVideo !== video || this.productionProjectId !== productionProjectId || this.activeProjectId !== activeProjectId) return null;
     const operation = Object.freeze({ id: ++this.nextId, video, productionProjectId, activeProjectId });
     this.activeOperation = operation;
+    activeShareLease = operation;
+    notifyShareLeaseListeners();
     return operation;
   }
 
@@ -51,6 +74,10 @@ export class VideoShareOperationGate<T extends object> {
   finish(operation: VideoShareOperation<T>): boolean {
     if (this.activeOperation !== operation) return false;
     this.activeOperation = null;
+    if (activeShareLease === operation) {
+      activeShareLease = null;
+      notifyShareLeaseListeners();
+    }
     return true;
   }
 }
