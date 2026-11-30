@@ -9,6 +9,7 @@ import {
 import { apiRequest } from '../lib/api.ts';
 import { shareOrDownloadVideo } from '../lib/videoExport.ts';
 import { ObjectUrlLease } from '../lib/objectUrlLease.ts';
+import { releaseVideoPreview } from '../lib/videoPreviewLease.ts';
 import { renderTimelineVideo, type VideoRenderResult } from '../lib/localVideoCompositor.ts';
 import { FILM_PRODUCTION_DEFAULT_DURATION_SEC, FILM_PRODUCTION_MAX_DURATION_SEC, runAutonomousFilmProduction } from '../lib/filmProductionPipeline.ts';
 import { projectService } from '../lib/services/projectService.ts';
@@ -109,11 +110,7 @@ export function FilmDirectorView({
     return () => {
       // Detach the captured media element before releasing its URL. This drops
       // Safari's decoder/media-source reference before the Blob lease is freed.
-      if (preview) {
-        try { preview.pause(); } catch { /* already stopped */ }
-        try { preview.removeAttribute('src'); preview.load(); } catch { /* detached WebKit element */ }
-      }
-      productionVideoUrlLeaseRef.current.release(url);
+      releaseVideoPreview(preview, productionVideoUrlLeaseRef.current, url);
     };
   }, [productionVideo]);
 

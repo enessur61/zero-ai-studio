@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { shareOrDownloadVideo } from '../lib/videoExport.ts';
 const originalNavigator = globalThis.navigator, originalDocument = globalThis.document, originalWindow = globalThis.window;
 const originalCreateObjectURL = URL.createObjectURL, originalRevokeObjectURL = URL.revokeObjectURL;
+const originalFile = globalThis.File;
 let clickedDownload = '', sharedFile: File | undefined, shareAllowed = true, canShareThrows = false, createElementThrows = false;
 let shareError: Error | undefined;
 const revokedUrls: string[] = [];
@@ -132,4 +133,5 @@ try {
   Object.defineProperty(globalThis, 'document', { configurable: true, value: originalDocument });
   Object.defineProperty(globalThis, 'window', { configurable: true, value: originalWindow });
   URL.createObjectURL = originalCreateObjectURL; URL.revokeObjectURL = originalRevokeObjectURL;
+  Object.defineProperty(globalThis, 'File', { configurable: true, value: originalFile });
 }
