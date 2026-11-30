@@ -27,12 +27,21 @@ export class ObjectUrlLease {
    * Transfer ownership to another component without revoking the URL.
    * The receiving lease must adopt the URL after this call.
    */
-  transfer(url: string): boolean {
-    if (!this.owned.delete(url)) return false;
+  transfer(url: string, destination?: ObjectUrlLease): boolean {
+    if (!this.owned.has(url)) return false;
+    if (destination === this) return true;
+    // Adopt first when the receiver is known, so a ref handoff never creates
+    // a moment with no owner and never revokes the live Blob URL.
+    destination?.adopt(url);
+    this.owned.delete(url);
     const shared = sharedObjectUrlOwners.get(url);
-    if (shared) shared.owners = Math.max(0, shared.owners - 1);
-    // Keep a zero-owner registry entry as an in-flight transfer token. The
-    // receiving adopt() reuses its original revoker and increments ownership.
+    if (shared) {
+      shared.owners = Math.max(0, shared.owners - 1);
+      // A legacy transfer without a receiver intentionally relinquishes the
+      // URL to external ownership. Drop an otherwise orphaned registry entry;
+      // a later adopt() can establish a fresh owner without a stale callback.
+      if (shared.owners === 0 && !destination) sharedObjectUrlOwners.delete(url);
+    }
     return true;
   }
 

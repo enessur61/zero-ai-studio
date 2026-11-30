@@ -89,10 +89,10 @@ import { ObjectUrlLease } from '../lib/objectUrlLease.ts';
   const source = new ObjectUrlLease((url) => revoked.push(url));
   const destination = new ObjectUrlLease((url) => revoked.push('wrong:' + url));
   source.adopt('blob:transferred-between-instances');
-  assert.equal(source.transfer('blob:transferred-between-instances'), true);
+  assert.equal(source.transfer('blob:transferred-between-instances', destination), true);
   assert.equal(source.has('blob:transferred-between-instances'), false);
-  destination.adopt('blob:transferred-between-instances');
-  assert.deepEqual(revoked, [], 'transfer followed by adopt must not create a zero-owner revoke window');
+  assert.equal(destination.has('blob:transferred-between-instances'), true, 'transfer atomically adopts into the receiving lease');
+  assert.deepEqual(revoked, [], 'transfer must not create a zero-owner revoke window');
   assert.equal(destination.release('blob:transferred-between-instances'), true);
   assert.deepEqual(revoked, ['blob:transferred-between-instances'], 'the original owner revoker remains authoritative after transfer');
 }
