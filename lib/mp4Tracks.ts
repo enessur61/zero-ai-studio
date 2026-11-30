@@ -46,7 +46,7 @@ function classicSamples(d:Uint8Array,stbl:Box,mdats:Array<{start:number;end:numb
  if(!count||count>MAX_SAMPLES||r+8+count*12>sc.offset+sc.size)throw Error('MP4-stsc ungültig.');
  const map=Array.from({length:count},(_,i)=>({first:u32(d,r+8+i*12,sc.offset+sc.size),per:u32(d,r+12+i*12,sc.offset+sc.size)}));
  let ix=0,total=0;
- for(let chunk=1;chunk<=offsets.length;chunk++){let item=map[0];for(const m of map){if(m.first<=chunk)item=m;else break;}if(!item||item.first>chunk||!item.per)throw Error('MP4-stsc ungültig.');let bytes=0;for(let j=0;j<item.per&&ix<sizes.length;j++,ix++)bytes+=sizes[ix];if(bytes&&!mdats.some(m=>offsets[chunk-1]>=m.start&&offsets[chunk-1]+bytes<=m.end))throw Error('MP4 Sample-Chunk verweist nicht auf mdat-Nutzdaten.');total+=bytes;}
+ for(let chunk=1;chunk<=offsets.length;chunk++){let item=map[0];for(const m of map){if(m.first<=chunk)item=m;else break;}if(!item||item.first>chunk||!item.per)throw Error('MP4-stsc ungültig.');let bytes=0;for(let j=0;j<item.per&&ix<sizes.length;j++,ix++)bytes+=sizes[ix];if(!Number.isSafeInteger(bytes)||!Number.isSafeInteger(total+bytes))throw Error('MP4 Sample-Größe überschreitet sichere Ganzzahlgrenzen.');if(bytes&&!mdats.some(m=>offsets[chunk-1]>=m.start&&Number.isSafeInteger(offsets[chunk-1]+bytes)&&offsets[chunk-1]+bytes<=m.end))throw Error('MP4 Sample-Chunk verweist nicht auf mdat-Nutzdaten.');total+=bytes;}
  if(ix!==sizes.length)throw Error('MP4 Sample-Anzahl stimmt nicht mit stsc überein.');
  return {count:sizes.length,bytes:total};
 }
@@ -59,7 +59,7 @@ function fragmentRun(d:Uint8Array,b:Box,def:number,base:number|null,mdats:Array<
  if(base===null)throw Error('MP4-Fragment besitzt keinen eindeutig prüfbaren Basis-Offset.');
  const start=base+dataOffset;let bytes=0;
  for(let i=0;i<count;i++){if(flags&0x100)c+=4;const size=flags&0x200?u32(d,c,end):def;if(flags&0x200)c+=4;if(flags&0x400)c+=4;if(flags&0x800)c+=4;if(size<=0)throw Error('MP4-Fragment-Sample ohne nachweisbare Größe.');bytes+=size;}
- if(c>end||!mdats.some(m=>start>=m.start&&start+bytes<=m.end))throw Error('MP4-Fragment-Samples verweisen nicht auf mdat-Nutzdaten.');
+ if(c>end||!Number.isSafeInteger(bytes)||!Number.isSafeInteger(start+bytes)||!mdats.some(m=>start>=m.start&&start+bytes<=m.end))throw Error('MP4-Fragment-Samples verweisen nicht auf mdat-Nutzdaten.');
  return {count,bytes};
 }
 export async function inspectMp4Tracks(blob:Blob):Promise<Mp4TrackPresence>{
