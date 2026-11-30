@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { shareOrDownloadVideo } from '../lib/videoExport.ts';
 const originalNavigator = globalThis.navigator, originalDocument = globalThis.document, originalWindow = globalThis.window;
 const originalCreateObjectURL = URL.createObjectURL, originalRevokeObjectURL = URL.revokeObjectURL;
-let clickedDownload = '', sharedFile: File | undefined, shareAllowed = true, canShareThrows = false;
+let clickedDownload = '', sharedFile: File | undefined, shareAllowed = true, canShareThrows = false, createElementThrows = false;
 let shareError: Error | undefined;
 const revokedUrls: string[] = [];
 const scheduledTimers: Array<() => void> = [];
@@ -14,7 +14,7 @@ Object.defineProperty(globalThis, 'navigator', { configurable: true, value: {
     if (shareError) throw shareError;
   },
 } });
-Object.defineProperty(globalThis, 'document', { configurable: true, value: { createElement: () => fakeAnchor, body: { appendChild() {} } } });
+Object.defineProperty(globalThis, 'document', { configurable: true, value: { createElement: () => { if (createElementThrows) throw new Error('DOM unavailable'); return fakeAnchor; }, body: { appendChild() {} } } });
 Object.defineProperty(globalThis, 'window', { configurable: true, value: {
   setTimeout(callback: () => void, delay: number) {
     assert.equal(delay, 60_000, 'download URLs should remain alive long enough for Safari to consume them');
@@ -75,6 +75,24 @@ try {
     'every temporary download URL must eventually be revoked');
   const mislabeledWebm = new Blob([new Uint8Array([0x1a, 0x45, 0xdf, 0xa3])], { type: 'video/mp4' });
   await assert.rejects(shareOrDownloadVideo({ blob: mislabeledWebm, mimeType: 'video/mp4', fileName: 'Bad' }), /Container/);
+  // Large payloads are passed to File as Blob parts; the helper only reads
+  // the small container header and preserves the complete payload size.
+  const largeBytes = new Uint8Array(24 * 1024 * 1024);
+  largeBytes.set([0, 0, 0, 24, 102, 116, 121, 112]);
+  const largeMp4 = new Blob([largeBytes], { type: 'video/mp4' });
+  assert.equal(await shareOrDownloadVideo({ blob: largeMp4, mimeType: 'video/mp4', fileName: 'Large' }), 'shared');
+  assert.equal(sharedFile?.size, largeMp4.size, 'large file size is preserved for Web Share');
+  assert.equal(sharedFile?.type, 'video/mp4');
+
+  // A URL created before DOM setup must still be revoked if anchor creation fails.
+  shareAllowed = false;
+  createElementThrows = true;
+  const timerCountBeforeDomFailure = scheduledTimers.length;
+  await assert.rejects(shareOrDownloadVideo({ blob: mp4, mimeType: 'video/mp4', fileName: 'Dom-Failure' }), /DOM unavailable/);
+  assert.equal(scheduledTimers.length, timerCountBeforeDomFailure + 1, 'URL cleanup is scheduled even when anchor creation fails');
+  createElementThrows = false;
+  scheduledTimers.at(-1)?.();
+  assert.equal(revokedUrls.at(-1), 'blob:test');
   console.log('videoExport: container-based MIME recovery, native share, canShare-less Safari fallback, cancellation, download fallback, and object-URL revocation checks passed');
 } finally {
   Object.defineProperty(globalThis, 'navigator', { configurable: true, value: originalNavigator });
