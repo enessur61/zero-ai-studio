@@ -5,7 +5,7 @@ const { window } = dom;
 const originalSetTimeout = window.setTimeout.bind(window);
 window.setTimeout = (callback, delay = 0, ...args) => { if (delay > 1000) return 0; queueMicrotask(() => callback(...args)); return 1; };
 window.clearTimeout = () => {};
-const tracks = []; let recorderMode = 'success', audioCloseCount = 0, sourceStopCount = 0;
+const tracks = []; let recorderMode = 'success', audioCloseCount = 0, sourceStopCount = 0, supportsMp4 = false;
 class FakeTrack {
   constructor(kind) { this.kind = kind; this.stopped = false; tracks.push(this); }
   stop() { this.stopped = true; }
@@ -17,7 +17,7 @@ class FakeMediaStream {
   getAudioTracks() { return this.streamTracks.filter((track) => track.kind === 'audio'); }
 }
 class FakeMediaRecorder {
-  static isTypeSupported(type) { return type.startsWith('video/webm'); }
+  static isTypeSupported(type) { return type.startsWith(supportsMp4 ? 'video/mp4' : 'video/webm'); }
   constructor(stream, options = {}) {
     this.stream = stream;
     // Simulate a browser normalizing the requested codec MIME to its actual
@@ -98,5 +98,18 @@ try {
   assert.ok(tracks.every((track) => track.stopped)); assert.equal(audioCloseCount, run.beforeClose + 1);
   run = await render('audio-suspended'); await assert.rejects(run.promise, /Audiospur nicht starten/);
   assert.ok(tracks.every((track) => track.stopped)); assert.equal(audioCloseCount, run.beforeClose + 1);
-  console.log('renderTimelineVideo JSDOM/FakeMediaRecorder integration: valid container, empty chunks, error, early stop, suspended audio and stream/audio cleanup passed');
+
+  const originalUserAgent = window.navigator.userAgent;
+  Object.defineProperty(window.navigator, 'userAgent', { configurable: true, value: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Version/18.0 Mobile/15E148 Safari/604.1' });
+  supportsMp4 = true;
+  run = await render('success');
+  const iphoneMp4 = await run.promise;
+  assert.equal(iphoneMp4.mimeType, 'video/mp4', 'iPhone export must be based on actual MP4 container signature');
+  assert.equal(iphoneMp4.hasAudioTrack, true);
+  assert.ok(tracks.every((track) => track.stopped));
+  supportsMp4 = false;
+  run = await render('success');
+  await assert.rejects(run.promise, /Safari hat keinen MP4-Container|keinen MP4-Export/);
+  Object.defineProperty(window.navigator, 'userAgent', { configurable: true, value: originalUserAgent });
+  console.log('renderTimelineVideo JSDOM/FakeMediaRecorder integration: MP4/WebM signatures, iPhone MP4 gate, empty chunks, error, early stop, suspended audio and cleanup checks passed');
 } finally { window.setTimeout = originalSetTimeout; dom.window.close(); }
