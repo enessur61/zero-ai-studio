@@ -366,18 +366,18 @@ export async function renderTimelineVideo(
         (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       audioCtx = suppliedAudioContext ?? new AudioCtx();
       if (audioContextReady) {
-        try { await awaitWithAbort(audioContextReady, signal); }
+        try { await awaitWithAbort(audioContextReady, renderSignal); }
         catch (error) {
           if (signal?.aborted || (error instanceof DOMException && error.name === 'AbortError')) throw abortError();
           throw new Error('ZERO konnte die Audiospur nicht starten, weil Safari die Audio-Aktivierung durch die Export-Schaltfläche verweigert hat. Bitte erneut direkt auf „Film erstellen“ tippen.');
         }
       }
-      if (audioCtx.state === 'suspended') await awaitWithAbort(audioCtx.resume(), signal);
+      if (audioCtx.state === 'suspended') await awaitWithAbort(audioCtx.resume(), renderSignal);
       if (audioCtx.state !== 'running') throw new Error('ZERO konnte die Audiospur nicht starten, weil Safari den AudioContext nicht freigegeben hat. Bitte den Export erneut direkt über die ZERO-Schaltfläche beginnen.');
       const dest = audioCtx.createMediaStreamDestination();
 
       if (audioUrl) {
-        const bgBuf = await decodeAudioFromUrl(audioCtx, audioUrl, signal);
+        const bgBuf = await decodeAudioFromUrl(audioCtx, audioUrl, renderSignal);
         const bgSource = audioCtx.createBufferSource();
         bgSource.buffer = bgBuf;
         bgSource.loop = bgBuf.duration < rawTotal;
@@ -392,7 +392,7 @@ export async function renderTimelineVideo(
         let offsetSec = 0;
         for (const sc of renderScenes) {
           if (sc.audioDataUrl) {
-            const voiceBuf = await decodeAudioFromUrl(audioCtx, sc.audioDataUrl, signal);
+            const voiceBuf = await decodeAudioFromUrl(audioCtx, sc.audioDataUrl, renderSignal);
             const voiceSource = audioCtx.createBufferSource();
             voiceSource.buffer = voiceBuf;
             const vGain = audioCtx.createGain();
@@ -564,8 +564,6 @@ export async function renderTimelineVideo(
 
   let stopTimeoutId: number | undefined;
   let stoppedSettled = false;
-  const lifecycleController = new AbortController();
-  const renderSignal = lifecycleController.signal;
   let stopEventReceived = false;
   let stopRequested = false;
   let failStopped: (error: Error) => void = () => {};
@@ -637,22 +635,12 @@ export async function renderTimelineVideo(
 
   const stopForLifecycleChange = (reason: Error) => {
     if (lifecycleError) return;
-    lifecycleError = reason;
-    lifecycleController.abort(reason);
+    abortLifecycle(reason);
     if (!stoppedSettled) failStopped(reason);
     requestRecorderStop();
   };
-  const handleExternalAbort = () => stopForLifecycleChange(abortError());
-  const handleVisibilityChange = () => {
-    if (document.visibilityState === 'hidden') {
-      stopForLifecycleChange(new Error('Safari hat ZERO in den Hintergrund verschoben. Der Videoexport wurde sicher abgebrochen; bitte ZERO während des Renderns im Vordergrund geöffnet lassen.'));
-    }
-  };
-  const handlePageHide = () => stopForLifecycleChange(new Error('Safari hat die ZERO-Seite verlassen. Der unvollständige Videoexport wurde verworfen.'));
-  signal?.addEventListener('abort', handleExternalAbort, { once: true });
-  document.addEventListener('visibilitychange', handleVisibilityChange);
-  window.addEventListener('pagehide', handlePageHide);
-  if (signal?.aborted) handleExternalAbort();
+  stopRecorderForLifecycle = stopForLifecycleChange;
+  if (renderSignal.aborted) stopForLifecycleChange(lifecycleError ?? abortError());
 
   // Watchdog beyond the 20-minute timeline limit; the timeline itself is validated above.
   const hardTimeoutId = window.setTimeout(() => {
