@@ -142,7 +142,7 @@ export async function apiRequest<T>(url: string, options?: RequestInit): Promise
     return payload as T;
   } catch (error) {
     if (error instanceof Error && error.name === 'AbortError') {
-      if (callerSignal?.aborted) throw new Error('Anfrage wurde abgebrochen.');
+      if (callerSignal?.aborted) throw new DOMException('Anfrage wurde abgebrochen.', 'AbortError');
       throw new Error('ZERO hat zu lange auf den Server gewartet (3 Minuten). Bitte denselben Auftrag erneut versuchen.');
     }
     if (controller.signal.aborted && !callerSignal?.aborted) {
