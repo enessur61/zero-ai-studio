@@ -27,8 +27,28 @@ import { releaseVideoPreview } from '../lib/videoPreviewLease.ts';
     removeAttribute: () => { throw new Error('detach failed'); },
     load: () => { throw new Error('load failed'); },
   };
-  releaseVideoPreview(video, lease, 'blob:broken-preview');
-  assert.deepEqual(revoked, ['blob:broken-preview'], 'media element cleanup failures do not leak the URL lease');
+  assert.equal(releaseVideoPreview(video, lease, 'blob:broken-preview'), false);
+  assert.deepEqual(revoked, [], 'failed src detachment must retain the Blob URL while Safari may still reference it');
+  assert.equal(lease.has('blob:broken-preview'), true, 'failed decoder detachment retains ownership for a later safe retry');
+  assert.equal(releaseVideoPreview({
+    pause() {},
+    removeAttribute(name: string) { assert.equal(name, 'src'); },
+    load() {},
+  }, lease, 'blob:broken-preview'), true, 'a later successful detach releases the retained lease');
+  assert.deepEqual(revoked, ['blob:broken-preview']);
+}
+{
+  const revoked: string[] = [];
+  const lease = new ObjectUrlLease((url) => revoked.push(url));
+  lease.adopt('blob:load-failure');
+  assert.equal(releaseVideoPreview({
+    pause() {},
+    removeAttribute(name: string) { assert.equal(name, 'src'); },
+    load() { throw new Error('WebKit load teardown failed'); },
+  }, lease, 'blob:load-failure'), false);
+  assert.equal(lease.has('blob:load-failure'), true,
+    'load() failure keeps URL ownership because decoder teardown was not confirmed');
+  assert.deepEqual(revoked, []);
 }
 {
   const revoked: string[] = [];
