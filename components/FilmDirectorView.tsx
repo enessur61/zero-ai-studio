@@ -155,6 +155,8 @@ export function FilmDirectorView({
 
   const [activeProjectId, setActiveProjectId] = useState(projects[0]?.id ?? '');
   const activeProject = projects.find((p) => p.id === activeProjectId) ?? projects[0];
+  const activeProjectIdRef = useRef(activeProject?.id ?? '');
+  activeProjectIdRef.current = activeProject?.id ?? '';
 
   const [regenSceneId, setRegenSceneId] = useState<string | null>(null);
   const [regenInstruction, setRegenInstruction] = useState(
@@ -706,7 +708,7 @@ export function FilmDirectorView({
                       fileName: activeProject?.title || 'zero-episode',
                       containerVerified: true,
                     });
-                    if (componentMountedRef.current && productionVideoRef.current === video) {
+                    if (componentMountedRef.current && productionVideoRef.current === video && activeProjectIdRef.current === projectId) {
                       setProductionExportMessage(action === 'shared'
                         ? 'MP4 geteilt. Die temporäre Vorschau wurde zur Speicherfreigabe geschlossen.'
                         : 'Download gestartet. Die Vorschau wurde freigegeben; der Download-Link bleibt kurzzeitig verfügbar.');
