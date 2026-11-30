@@ -4,11 +4,13 @@ const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'http:
 const { window } = dom;
 const originalSetTimeout = window.setTimeout.bind(window);
 const longTimers = [];
+let timerSequence = 0;
 window.setTimeout = (callback, delay = 0, ...args) => {
-  if (delay > 1000) { const timer = { callback: () => callback(...args), delay, cleared: false }; longTimers.push(timer); return longTimers.length; }
-  queueMicrotask(() => callback(...args)); return 1;
+  const id = ++timerSequence;
+  if (delay > 1000) { longTimers.push({ id, callback: () => callback(...args), delay, cleared: false }); return id; }
+  queueMicrotask(() => callback(...args)); return id;
 };
-window.clearTimeout = (id) => { if (id > 0 && longTimers[id - 1]) longTimers[id - 1].cleared = true; };
+window.clearTimeout = (id) => { const timer = longTimers.find((item) => item.id === id); if (timer) timer.cleared = true; };
 function fireLongTimer(delay) { const timer = longTimers.find((item) => item.delay === delay && !item.cleared); assert.ok(timer, `expected active ${delay}ms timer`); timer.cleared = true; timer.callback(); }
 function concatBytes(...parts) { const out = new Uint8Array(parts.reduce((n,p)=>n+p.length,0)); let o=0; for(const p of parts){out.set(p,o);o+=p.length;} return out; }
 function mp4U32(n) { const a=new Uint8Array(4);new DataView(a.buffer).setUint32(0,n);return a; }
