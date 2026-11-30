@@ -879,21 +879,25 @@ try {
       fake.advance(5_000);
     };
     fake.windowTarget.failAdd('pagehide', 'after');
+    fake.windowTarget.failRemove('pagehide', 1);
     scheduleDownloadUrlRevocation('blob:add-reentrant-after-attach', 5_000, fake.lifecycle);
     assert.equal(revoked.filter((url) => url === 'blob:add-reentrant-after-attach').length, 1);
     assert.equal(fake.documentTarget.listenerCount('visibilitychange'), 0,
-      'existing listener remains removable after nested terminal cleanup');
+      'existing listener is removed during deferred terminal cleanup');
     assert.equal(fake.windowTarget.listenerCount('pageshow'), 0);
-    assert.equal(fake.windowTarget.listenerCount('pagehide'), 0,
-      'listener attached after nested terminal cleanup is removed when addEventListener returns');
+    assert.equal(fake.windowTarget.listenerCount('pagehide'), 1,
+      'failed deferred removal leaves the attached listener available for retry');
     assert.equal(fake.windowTarget.addAttemptCount('pageshow'), 1);
     assert.equal(fake.windowTarget.addAttemptCount('pagehide'), 1);
     assert.equal(fake.documentTarget.removeAttemptCount('visibilitychange'), 1);
     assert.equal(fake.windowTarget.removeAttemptCount('pageshow'), 1);
     assert.equal(fake.windowTarget.removeAttemptCount('pagehide'), 1);
     assert.equal(fake.getScheduleAttempts(), 1);
-    fake.documentTarget.dispatch('visibilitychange');
     fake.windowTarget.dispatch('pagehide');
+    assert.equal(fake.windowTarget.removeAttemptCount('pagehide'), 2,
+      'later terminal event retries the listener whose deferred removal failed');
+    assert.equal(fake.windowTarget.listenerCount('pagehide'), 0);
+    fake.documentTarget.dispatch('visibilitychange');
     fake.windowTarget.dispatch('pageshow');
     assert.equal(fake.documentTarget.addAttemptCount('visibilitychange'), 1);
     assert.equal(fake.windowTarget.addAttemptCount('pageshow'), 1);

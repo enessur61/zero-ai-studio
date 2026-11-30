@@ -1049,6 +1049,8 @@ function setRaceVisibilityForClearTest(value) { Object.defineProperty(window.doc
   harness.reenterOnNextAddEventListener('window', 'pagehide',
     ['visibilitychange', 'pagehide', 'pageshow', 'fire:60000'], 'before');
   harness.failNextAddEventListener('window', 'pagehide', 'after');
+  harness.failNextRemoveEventListener('window', 'pagehide', 1);
+  const pagehideRemoveBeforeAddRetry = harness.getRemoveAttempts('window', 'pagehide');
   await clickButton((label) => label.includes('Auf dem iPhone teilen oder sichern'));
   assert.equal(anchorHandoffs.length, handoffsBeforeAddRace + 1);
   const actualAddReentryUrl = anchorHandoffs.at(-1).href;
@@ -1057,10 +1059,14 @@ function setRaceVisibilityForClearTest(value) { Object.defineProperty(window.doc
   assert.equal(harness.getActiveListenerCount('document', 'visibilitychange'), 0,
     'previously attached listener is removed after terminal re-entry');
   assert.equal(harness.getActiveListenerCount('window', 'pageshow'), 0);
-  assert.equal(harness.getActiveListenerCount('window', 'pagehide'), 0,
-    'listener attached after terminal re-entry is removed after addEventListener returns');
+  assert.equal(harness.getActiveListenerCount('window', 'pagehide'), 1,
+    'failed deferred removal keeps the attached listener available for retry');
   assert.equal(harness.getListenerAddAttempts('window', 'pageshow'), 1);
   assert.equal(harness.getListenerAddAttempts('window', 'pagehide'), 1);
+  window.dispatchEvent(new window.Event('pagehide'));
+  assert.equal(harness.getRemoveAttempts('window', 'pagehide') - pagehideRemoveBeforeAddRetry, 2);
+  assert.equal(harness.getActiveListenerCount('window', 'pagehide'), 0,
+    'later terminal event retries and completes deferred cleanup');
   assert.ok(!revoked.includes(renderCalls[16].result.videoUrl), 'download lease leaves React preview independently owned');
   assert.ok(!revoked.includes(soundtrackUrl), 'download lease leaves borrowed soundtrack untouched');
   await selectProject('project-b');
