@@ -76,4 +76,96 @@ assert.equal(fragmentedReport.video.sampleCount,2);
 assert.equal(fragmentedReport.audio?.sampleCount,2);
 await assert.rejects(inspectMp4Timeline(fragmented(true)),/Lücke oder Überlappung/);
 await assert.rejects(inspectMp4Timeline(fragmented(false,false,250)),/beginnt nicht bei null/);
-console.log('mp4Timeline: classic stts/ctts timing, edit lists, fragment tfdt/trun defaults, discontinuity, A/V sync and 20-minute duration passed');
+
+
+function classicBFrames(offsets: number[]) {
+  const count = offsets.length;
+  const ctts = full('ctts', concat(u32(count), ...offsets.flatMap(value => [u32(1), i32(value)])), 1);
+  const duration = count * 1000;
+  const track = box('trak', concat(
+    tkhd(1, duration),
+    box('mdia', concat(mdhd(duration), hdlr('vide'), box('minf', box('stbl', concat(stsd('vide'), stsz(count), stts(count, 1000), ctts)))))
+  ));
+  return new Blob([box('ftyp', new Uint8Array(8)), box('moov', concat(mvhd(duration), track)), box('mdat', new Uint8Array(count * 4))]);
+}
+const bFrames = await inspectMp4Timeline(classicBFrames([2000, -1000, -1000, 0]));
+assert.equal(bFrames.video.presentationStartSec, 0, 'classic B-frame PTS is reconstructed from DTS plus signed ctts v1');
+assert.equal(bFrames.video.presentationEndSec, 4, 'reordered classic PTS intervals still cover the complete timeline');
+assert.equal(bFrames.video.minCompositionOffsetTicks, -1000);
+await assert.rejects(inspectMp4Timeline(classicBFrames([0, 0, 2000, 0])), /PTS-Zeitachse enthält eine Lücke/);
+
+function trunOffsets(offsets: number[], version = 1) {
+  return full('trun', concat(u32(offsets.length), ...offsets.flatMap(value => [u32(1000), version === 0 ? u32(value) : i32(value)])), version, 0x900);
+}
+function fragmentedComposition(offsets: number[], split = true, version = 1, duration = offsets.length * 1000, audioOffsets: number[] | null = null) {
+  const tracks = [fragmentTrack('vide', 1)];
+  const defaults = [trex(1)];
+  const trafs = [box('traf', concat(tfhd(1), tfdt(0), ...(split ? [trunOffsets(offsets.slice(0, 2), version), trunOffsets(offsets.slice(2), version)] : [trunOffsets(offsets, version)])))];
+  if (audioOffsets) {
+    tracks.push(fragmentTrack('soun', 2));
+    defaults.push(trex(2));
+    trafs.push(box('traf', concat(tfhd(2), tfdt(0), trunOffsets(audioOffsets, version))));
+  }
+  const init = box('moov', concat(mvhd(duration), ...tracks, box('mvex', concat(...defaults))));
+  return new Blob([box('ftyp', new Uint8Array(8)), init, box('moof', concat(...trafs)), box('mdat', new Uint8Array(32))]);
+}
+const fragmentedB = await inspectMp4Timeline(fragmentedComposition([2000, -1000, -1000, 0]));
+assert.equal(fragmentedB.video.presentationStartSec, 0, 'fragmented trun version-1 signed composition offsets reconstruct B-frame PTS');
+assert.equal(fragmentedB.video.presentationEndSec, 4);
+assert.equal(fragmentedB.video.sampleCount, 4, 'multiple trun runs preserve all final samples');
+const fragmentedUnsigned = await inspectMp4Timeline(fragmentedComposition([10], false, 0, 1000));
+assert.equal(fragmentedUnsigned.video.maxCompositionOffsetTicks, 10, 'trun version-0 composition offsets are unsigned');
+const drifted = await inspectMp4Timeline(fragmentedComposition([0, 0], false, 1, 2000, [300, 300]));
+await assert.rejects(async () => assertMp4TimelineMatches(drifted, 2, true), /PTS-Anfangs-, End- und Dauermarken/);
+await assert.rejects(inspectMp4Timeline(fragmentedComposition([0, 0, 0], false, 1, 4000)), /mvhd-Dauer/);
+const noFinalMdat = new Blob([box('ftyp', new Uint8Array(8)), box('moov', concat(mvhd(1000), fragmentTrack('vide', 1), box('mvex', trex(1)))), box('moof', box('traf', concat(tfhd(1), tfdt(0), trun())))]);
+await assert.rejects(inspectMp4Timeline(noFinalMdat), /kein abschließendes mdat/);
+
+function editList(entries: Array<{ duration: number; mediaTime: number }>) {
+  return box('edts', full('elst', concat(u32(entries.length), ...entries.flatMap(entry => [u32(entry.duration), i32(entry.mediaTime), i16(1), i16(0)]))));
+}
+function aacPrimingFixture(withEmptyDelay = false, withEditList = true) {
+  const movieDuration = 2000, audioSamples = 95, audioDecodeDuration = audioSamples * 1024;
+  const video = box('trak', concat(tkhd(1, movieDuration), box('mdia', concat(mdhd(movieDuration), hdlr('vide'), box('minf', box('stbl', concat(stsd('vide'), stsz(2), stts(2, 1000))))))));
+  const edits = !withEditList ? new Uint8Array() : withEmptyDelay
+    ? editList([{ duration: 21, mediaTime: -1 }, { duration: movieDuration - 21, mediaTime: 1024 }])
+    : editList([{ duration: movieDuration, mediaTime: 1024 }]);
+  const audio = box('trak', concat(tkhd(2, movieDuration), edits, box('mdia', concat(mdhd(audioDecodeDuration, 48000), hdlr('soun'), box('minf', box('stbl', concat(stsd('soun'), stsz(audioSamples), stts(audioSamples, 1024))))))));
+  return new Blob([box('ftyp', new Uint8Array(8)), box('moov', concat(mvhd(movieDuration), video, audio)), box('mdat', new Uint8Array(8))]);
+}
+const primed = await inspectMp4Timeline(aacPrimingFixture());
+assert.equal(primed.audio?.primingMetadata, 'edit-list', 'AAC priming is only claimed when explicitly represented by elst');
+assert.ok(Math.abs((primed.audio?.primingSec ?? 0) - 1024 / 48000) < 1e-9, 'AAC encoder delay is derived from media_time');
+assert.ok(Math.abs((primed.audio?.paddingSec ?? 0) - 256 / 48000) < 1e-9, 'AAC tail padding is derived from the edited media end');
+assertMp4TimelineMatches(primed, 2, true);
+const delayedPriming = await inspectMp4Timeline(aacPrimingFixture(true));
+assert.ok(Math.abs((delayedPriming.audio?.presentationStartSec ?? 0) - 0.021) < 0.001, 'leading empty edit is reflected in the audible presentation start');
+assert.ok((delayedPriming.avStartDeltaSec ?? 1) < 0.25, 'AAC priming delay remains within the A/V sync tolerance');
+const unsignalledAac = await inspectMp4Timeline(aacPrimingFixture(false, false));
+assert.equal(unsignalledAac.audio?.primingMetadata, 'not-signalled', 'AAC without an edit list is not assigned guessed priming/padding values');
+assert.equal(unsignalledAac.audio?.primingSec, null);
+assert.equal(unsignalledAac.audio?.paddingSec, null);
+assertMp4TimelineMatches(unsignalledAac, 2, true);
+
+function longCfrFixture() {
+  const frames = 35964, videoTicks = frames * 3003, audioSamples = 56250, audioTicks = audioSamples * 1024;
+  const video = box('trak', concat(tkhd(1, 1200000), box('mdia', concat(mdhd(videoTicks, 90000), hdlr('vide'), box('minf', box('stbl', concat(stsd('vide'), stsz(frames), stts(frames, 3003))))))));
+  const audio = box('trak', concat(tkhd(2, 1200000), box('mdia', concat(mdhd(audioTicks, 48000), hdlr('soun'), box('minf', box('stbl', concat(stsd('soun'), stsz(audioSamples), stts(audioSamples, 1024))))))));
+  return new Blob([box('ftyp', new Uint8Array(8)), box('moov', concat(mvhd(1200000), video, audio)), box('mdat', new Uint8Array(8))]);
+}
+function unsupportedTimingMarker(marker: 'cslg' | 'iTunSMPB') {
+  const sampleTableMarker = marker === 'cslg' ? box('cslg', new Uint8Array(20)) : new Uint8Array();
+  const track = box('trak', concat(tkhd(1, 1000), box('mdia', concat(mdhd(1000), hdlr('vide'), box('minf', box('stbl', concat(stsd('vide'), stsz(1), stts(1, 1000), sampleTableMarker)))))));
+  const extra = marker === 'iTunSMPB' ? box('udta', new TextEncoder().encode('iTunSMPB')) : new Uint8Array();
+  return new Blob([box('ftyp', new Uint8Array(8)), box('moov', concat(mvhd(1000), track, extra)), box('mdat', new Uint8Array(8))]);
+}
+await assert.rejects(inspectMp4Timeline(unsupportedTimingMarker('cslg')), /cslg-Kompositionstime-Shift/);
+await assert.rejects(inspectMp4Timeline(unsupportedTimingMarker('iTunSMPB')), /iTunSMPB-AAC-Priming/);
+
+const exactTwentyMinute = await inspectMp4Timeline(longCfrFixture());
+assert.ok(Math.abs(exactTwentyMinute.video.durationSec - (35964 * 3003 / 90000)) < 1e-9, '29.97-fps rational frame clock retains sub-millisecond precision at the 20-minute boundary');
+assert.ok(Math.abs((exactTwentyMinute.audio?.durationSec ?? 0) - 1200) < 1e-9, 'AAC 1024-sample clock is exact at 20 minutes');
+assertMp4TimelineMatches(exactTwentyMinute, 1200, true);
+await assert.rejects(async () => assertMp4TimelineMatches(await inspectMp4Timeline(classic(1200002, 1200002)), 1200, true), /harte 20-Minuten-Grenze/);
+
+console.log('mp4Timeline: classic/fragmented PTS, B-frame reordering, signed/unsigned CTO, edit-list AAC priming/padding, missing fragments, A/V drift and 20-minute rational clocks covered');
