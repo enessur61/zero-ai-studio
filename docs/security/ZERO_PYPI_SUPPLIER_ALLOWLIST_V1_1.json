@@ -767,7 +767,7 @@
       "environment": "release",
       "branch_ref": false,
       "notes": [
-        "Release job verifies GitHub attestations for every downloaded distribution using signer workflow, source ref and source digest before PyPA publish; exact verified subject SHA equality to the locked wheel and successful release-run logs were not captured here."
+        "Batch 54 records exact build-provenance verification for the locked pydantic wheel: the successful release-pydantic job verified downloaded distributions against repository, signer workflow, source tag and source commit; the PyPI publish attestation subject SHA-256 matches the locked wheel. The overall workflow run failed only in the separate unrelated Send tweet job; build-pydantic and release-pydantic succeeded. S6 is PASS for this exact pydantic wheel only."
       ],
       "pypi_publish_attestation": "VERIFIED",
       "decision": "ATTESTATION_VERIFIED_POLICY_HOLD",
