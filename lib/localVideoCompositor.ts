@@ -9,6 +9,7 @@ export interface VideoRenderOptions {
   burnSubtitles: boolean;
   audioUrl?: string;
   includeSceneVoiceovers?: boolean;
+  signal?: AbortSignal;
   onProgress?: (pct: number, label: string) => void;
 }
 
@@ -179,8 +180,12 @@ function drawCoverFrame(
 export async function renderTimelineVideo(
   options: VideoRenderOptions
 ): Promise<VideoRenderResult> {
-  const { scenes, aspectRatio, burnSubtitles, audioUrl, includeSceneVoiceovers = true, onProgress } =
+  const { scenes, aspectRatio, burnSubtitles, audioUrl, includeSceneVoiceovers = true, signal, onProgress } =
     options;
+  const throwIfAborted = () => {
+    if (signal?.aborted) throw new DOMException('Videoexport wurde abgebrochen.', 'AbortError');
+  };
+  throwIfAborted();
   const renderScenes = normalizeSceneDurationsForRender(scenes);
   if (!renderScenes.length) {
     throw new Error('Keine Szenen zum Rendern vorhanden.');
@@ -469,11 +474,13 @@ export async function renderTimelineVideo(
       }
     }
     for (let sIdx = 0; sIdx < renderScenes.length; sIdx++) {
+      throwIfAborted();
       const scene = renderScenes[sIdx];
       const [sceneImage, sceneVideo] = await Promise.all([
         scene.imageUrl ? loadImage(scene.imageUrl).catch(() => null) : Promise.resolve(null),
         scene.videoUrl ? loadVideo(scene.videoUrl).catch(() => null) : Promise.resolve(null),
       ]);
+      throwIfAborted();
       loadedImages[sIdx] = sceneImage;
       loadedVideos[sIdx] = sceneVideo;
       if (scene.imageUrl && !sceneImage) {
@@ -492,6 +499,7 @@ export async function renderTimelineVideo(
       const sceneFrames = Math.floor(scene.durationSec * fps);
 
       for (let f = 0; f < sceneFrames; f++) {
+        throwIfAborted();
         if (recorder.state !== 'recording') break;
         // Pace against an absolute frame budget. Sleeping a full frame AFTER
         // drawing adds render time on top of the timeline and can truncate
