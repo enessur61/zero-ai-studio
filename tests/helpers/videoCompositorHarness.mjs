@@ -12,10 +12,16 @@ const longTimers = [];
 const heldFrameTimers = [];
 let holdFrameWait = false;
 let timerSequence = 0;
-let failNextLongTimerSchedule = false;
+let failLongTimerSchedulesRemaining = 0;
+let longTimerScheduleAttempts = 0;
+const listenerAdds = new Map();
+const activeListeners = new Map();
 window.setTimeout = (callback, delay = 0, ...args) => {
   const id = ++timerSequence;
-  if (delay > 1000 && failNextLongTimerSchedule) { failNextLongTimerSchedule = false; throw new Error('synthetic timer scheduling failure'); }
+  if (delay > 1000) {
+    longTimerScheduleAttempts += 1;
+    if (failLongTimerSchedulesRemaining > 0) { failLongTimerSchedulesRemaining -= 1; throw new Error('synthetic timer scheduling failure'); }
+  }
   if (delay > 1000) { const timer = { id, callback: null, delay, cleared: false, fired: false }; timer.callback = () => { timer.fired = true; callback(...args); }; longTimers.push(timer); return id; }
   if (holdFrameWait && delay > 0 && delay < 1000) { heldFrameTimers.push({ id, callback: () => callback(...args), delay, cleared: false }); return id; }
   queueMicrotask(() => callback(...args)); return id;
@@ -25,6 +31,25 @@ const originalDocumentRemoveDescriptor = Object.getOwnPropertyDescriptor(window.
 const originalWindowRemoveDescriptor = Object.getOwnPropertyDescriptor(window, 'removeEventListener');
 const originalDocumentRemove = window.document.removeEventListener.bind(window.document);
 const originalWindowRemove = window.removeEventListener.bind(window);
+const originalDocumentAddDescriptor = Object.getOwnPropertyDescriptor(window.document, 'addEventListener');
+const originalWindowAddDescriptor = Object.getOwnPropertyDescriptor(window, 'addEventListener');
+const originalDocumentAdd = window.document.addEventListener.bind(window.document);
+const originalWindowAdd = window.addEventListener.bind(window);
+function trackAdd(target, type, listener) {
+  const key = `${target}:${type}`;
+  listenerAdds.set(key, (listenerAdds.get(key) ?? 0) + 1);
+  const listeners = activeListeners.get(key) ?? new Set();
+  listeners.add(listener);
+  activeListeners.set(key, listeners);
+}
+window.document.addEventListener = (type, listener, options) => {
+  trackAdd('document', type, listener);
+  return originalDocumentAdd(type, listener, options);
+};
+window.addEventListener = (type, listener, options) => {
+  trackAdd('window', type, listener);
+  return originalWindowAdd(type, listener, options);
+};
 let failClearTimeoutOnce = false;
 const removeFailureCounts = new Map();
 const removeAttempts = new Map();
@@ -35,24 +60,29 @@ window.clearTimeout = (id) => {
 };
 function failNextClearTimeout() { failClearTimeoutOnce = true; }
 function failNextRemoveEventListener(target, type, count = 1) { removeFailureCounts.set(`${target}:${type}`, count); }
-function trackRemove(target, type) {
+function trackRemove(target, type, listener) {
   const key = `${target}:${type}`;
   removeAttempts.set(key, (removeAttempts.get(key) ?? 0) + 1);
   const remaining = removeFailureCounts.get(key) ?? 0;
   if (remaining > 0) { removeFailureCounts.set(key, remaining - 1); throw new Error('synthetic removeEventListener failure'); }
+  activeListeners.get(key)?.delete(listener);
 }
 window.document.removeEventListener = (type, listener, options) => {
-  trackRemove('document', type);
+  trackRemove('document', type, listener);
   return originalDocumentRemove(type, listener, options);
 };
 window.removeEventListener = (type, listener, options) => {
-  trackRemove('window', type);
+  trackRemove('window', type, listener);
   return originalWindowRemove(type, listener, options);
 };
 function getRemoveAttempts(target, type) { return removeAttempts.get(`${target}:${type}`) ?? 0; }
 function fireLongTimer(delay) { const timer = longTimers.find((item) => item.delay === delay && !item.cleared && !item.fired); assert.ok(timer, `expected active ${delay}ms timer`); timer.cleared = true; advanceTime(delay); timer.callback(); }
 function advanceTime(ms) { assert.ok(Number.isFinite(ms) && ms >= 0); virtualNow += ms; }
-function failNextLongTimer() { failNextLongTimerSchedule = true; }
+function failNextLongTimer() { failLongTimerSchedulesRemaining += 1; }
+function failNextLongTimers(count) { failLongTimerSchedulesRemaining += Math.max(0, Math.floor(count)); }
+function getLongTimerScheduleAttempts() { return longTimerScheduleAttempts; }
+function getListenerAddAttempts(target, type) { return listenerAdds.get(`${target}:${type}`) ?? 0; }
+function getActiveListenerCount(target, type) { return activeListeners.get(`${target}:${type}`)?.size ?? 0; }
 function getActiveLongTimer(delay) { return [...longTimers].reverse().find((item) => item.delay === delay && !item.cleared && !item.fired) ?? null; }
 function concatBytes(...parts) { const out = new Uint8Array(parts.reduce((n,p)=>n+p.length,0)); let o=0; for(const p of parts){out.set(p,o);o+=p.length;} return out; }
 function mp4U32(n) { const a=new Uint8Array(4);new DataView(a.buffer).setUint32(0,n);return a; }
@@ -254,6 +284,10 @@ async function render(mode, withAudio = true, extraOptions = {}) {
     fireLongTimer,
     advanceTime,
     failNextLongTimer,
+    failNextLongTimers,
+    getLongTimerScheduleAttempts,
+    getListenerAddAttempts,
+    getActiveListenerCount,
     failNextClearTimeout,
     failNextRemoveEventListener,
     getRemoveAttempts,
@@ -286,6 +320,10 @@ async function render(mode, withAudio = true, extraOptions = {}) {
     close() {
       window.setTimeout = originalSetTimeout;
       window.clearTimeout = originalClearTimeout;
+      if (originalDocumentAddDescriptor) Object.defineProperty(window.document, 'addEventListener', originalDocumentAddDescriptor);
+      else delete window.document.addEventListener;
+      if (originalWindowAddDescriptor) Object.defineProperty(window, 'addEventListener', originalWindowAddDescriptor);
+      else delete window.addEventListener;
       if (originalDocumentRemoveDescriptor) Object.defineProperty(window.document, 'removeEventListener', originalDocumentRemoveDescriptor);
       else delete window.document.removeEventListener;
       if (originalWindowRemoveDescriptor) Object.defineProperty(window, 'removeEventListener', originalWindowRemoveDescriptor);
