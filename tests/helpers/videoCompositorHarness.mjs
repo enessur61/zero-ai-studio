@@ -5,6 +5,9 @@ export async function createVideoCompositorHarness({ suppliedWindow = null, fetc
 const dom = suppliedWindow ? null : new JSDOM('<!doctype html><html><body></body></html>', { url: 'http://localhost/', pretendToBeVisual: true });
 const window = suppliedWindow ?? dom.window;
 const originalSetTimeout = window.setTimeout.bind(window);
+const originalDateNow = Date.now;
+let virtualNow = 0;
+Date.now = () => virtualNow;
 const longTimers = [];
 const heldFrameTimers = [];
 let holdFrameWait = false;
@@ -20,6 +23,8 @@ window.clearTimeout = (id) => {
   if (timer) timer.cleared = true;
 };
 function fireLongTimer(delay) { const timer = longTimers.find((item) => item.delay === delay && !item.cleared); assert.ok(timer, `expected active ${delay}ms timer`); timer.cleared = true; timer.callback(); }
+function advanceTime(ms) { assert.ok(Number.isFinite(ms) && ms >= 0); virtualNow += ms; }
+function getActiveLongTimer(delay) { return [...longTimers].reverse().find((item) => item.delay === delay && !item.cleared) ?? null; }
 function concatBytes(...parts) { const out = new Uint8Array(parts.reduce((n,p)=>n+p.length,0)); let o=0; for(const p of parts){out.set(p,o);o+=p.length;} return out; }
 function mp4U32(n) { const a=new Uint8Array(4);new DataView(a.buffer).setUint32(0,n);return a; }
 function mp4Box(type,payload) { const a=new Uint8Array(8+payload.length);new DataView(a.buffer).setUint32(0,a.length);a.set([...type].map(c=>c.charCodeAt(0)),4);a.set(payload,8);return a; }
@@ -218,6 +223,8 @@ async function render(mode, withAudio = true, extraOptions = {}) {
       return { promise, beforeClose, beforeSourceStop };
     },
     fireLongTimer,
+    advanceTime,
+    getActiveLongTimer,
     installOpfsTestMode,
     get recorderMode() { return recorderMode; },
     set recorderMode(value) { recorderMode = value; },
@@ -245,6 +252,7 @@ async function render(mode, withAudio = true, extraOptions = {}) {
     set recordedContainer(value) { recordedContainer = value; },
     close() {
       window.setTimeout = originalSetTimeout;
+      Date.now = originalDateNow;
       if (originalStorageDescriptor) Object.defineProperty(window.navigator, 'storage', originalStorageDescriptor);
       else delete window.navigator.storage;
       if (dom) dom.window.close();

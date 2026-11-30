@@ -360,6 +360,82 @@ try {
     'late renderer result never becomes the new project preview');
   await act(async () => { thirdRoot.unmount(); });
 
+  // End-to-end Safari BFCache + React ownership test: start the real
+  // download fallback from a mounted VideoStudioView, pause its actual
+  // scheduleDownloadUrlRevocation lease at pagehide, and prove that only
+  // pageshow resumes the remaining active-time budget.
+  const leaseRootNode = window.document.createElement('div');
+  window.document.body.appendChild(leaseRootNode);
+  const leaseRoot = createRoot(leaseRootNode);
+  nativeShareMode = 'unavailable';
+  await act(async () => {
+    leaseRoot.render(renderView());
+    await tick();
+  });
+  await clickButton((label) => label.includes('Video rendern'));
+  assert.equal(renderCalls.length, 7);
+  await settleRender(6);
+  assert.equal(renderCalls[6].result.audioPlaybackVerified, false,
+    'BFCache/download path preserves the unverified-audio contract');
+  await clickButton((label) => label.includes('Auf dem iPhone teilen oder sichern'));
+  assert.equal(nativeShareCalls.length, 4, 'first gesture attempts native share');
+  await clickButton((label) => label.includes('Auf dem iPhone teilen oder sichern'));
+  const bfcacheDownloadUrl = anchorHandoffs.at(-1).href;
+  assert.equal(anchorHandoffs.length, clicksBeforeAbort + 3);
+  assert.match(bfcacheDownloadUrl, /^blob:/);
+  assert.ok(!revoked.includes(bfcacheDownloadUrl));
+  const bfcachePreviewUrl = renderCalls[6].result.videoUrl;
+  assert.ok(window.document.querySelector('video[src="' + bfcachePreviewUrl + '"]'));
+  const visibilityDescriptor = Object.getOwnPropertyDescriptor(window.document, 'visibilityState');
+  Object.defineProperty(window.document, 'visibilityState', { configurable: true, value: 'visible' });
+  const firstLeaseTimer = harness.getActiveLongTimer(60_000);
+  assert.ok(firstLeaseTimer, 'real shareOrDownloadVideo schedules its temporary URL lease');
+
+  // Fifteen seconds of visible time are consumed before Safari backgrounds.
+  harness.advanceTime(15_000);
+  window.dispatchEvent(new window.Event('pagehide'));
+  assert.ok(firstLeaseTimer.cleared, 'pagehide cancels the running handoff timer');
+  Object.defineProperty(window.document, 'visibilityState', { configurable: true, value: 'hidden' });
+  window.document.dispatchEvent(new window.Event('visibilitychange'));
+  harness.advanceTime(90_000);
+  assert.ok(!revoked.includes(bfcacheDownloadUrl), 'ninety seconds hidden do not consume the URL lease');
+
+  // A visibilitychange to visible alone cannot undo pagehide. Even a late
+  // callback from the cancelled timer must be rejected by the lease generation.
+  Object.defineProperty(window.document, 'visibilityState', { configurable: true, value: 'visible' });
+  window.document.dispatchEvent(new window.Event('visibilitychange'));
+  assert.equal(harness.getActiveLongTimer(60_000), null,
+    'visibilitychange alone cannot re-arm a page hidden by pagehide');
+  firstLeaseTimer.callback();
+  assert.ok(!revoked.includes(bfcacheDownloadUrl), 'stale pre-pagehide callback cannot revoke the URL');
+
+  // React changes A→B→A while Safari is in the BFCache. The preview lease is
+  // component-owned and released; the download lease remains independently held.
+  await selectProject('project-b');
+  await selectProject('project-a');
+  assert.ok(revoked.includes(bfcachePreviewUrl), 'project changes release only the component preview URL');
+  assert.ok(!revoked.includes(bfcacheDownloadUrl), 'project A→B→A does not revoke the temporary download URL');
+  assert.ok(!revoked.includes(soundtrackUrl), 'foreign soundtrack URL remains borrowed');
+
+  // BFCache restoration is the only resume signal. The lease has 45,000 ms
+  // remaining; unmounting React must not clear the browser handoff lease.
+  window.dispatchEvent(new window.Event('pageshow'));
+  const resumedLeaseTimer = harness.getActiveLongTimer(45_000);
+  assert.ok(resumedLeaseTimer, 'pageshow resumes exactly the remaining 45 seconds');
+  await act(async () => { leaseRoot.unmount(); });
+  assert.ok(!revoked.includes(bfcacheDownloadUrl), 'React unmount does not revoke a live browser download handoff');
+  harness.advanceTime(44_999);
+  assert.ok(!revoked.includes(bfcacheDownloadUrl), 'URL remains alive until the remaining active time elapses');
+  harness.advanceTime(1);
+  resumedLeaseTimer.callback();
+  assert.equal(revoked.filter((url) => url === bfcacheDownloadUrl).length, 1,
+    'resumed lease revokes the exact temporary download URL exactly once');
+  assert.ok(!revoked.includes(bfcachePreviewUrl) || revoked.filter((url) => url === bfcachePreviewUrl).length === 1,
+    'component preview release remains separate and idempotent');
+  assert.ok(!revoked.includes(soundtrackUrl), 'borrowed audio is never revoked by the download lease');
+  if (visibilityDescriptor) Object.defineProperty(window.document, 'visibilityState', visibilityDescriptor);
+  else delete window.document.visibilityState;
+
   console.log('VideoStudioView + renderTimelineVideo React DOM integration: StrictMode, actual MediaRecorder, A→B→A abort, audio resume abort, recording unmount, late-result revocation, preview ownership, native File share, AbortError, share-unavailable, download-requested versus opened, preview ownership and borrowed audio ownership covered.');
 } finally {
   URL.revokeObjectURL = originalRevoke;
