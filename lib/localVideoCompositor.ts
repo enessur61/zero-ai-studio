@@ -298,6 +298,13 @@ export async function renderTimelineVideo(
     );
   }
 
+  // Observe page lifecycle before any asynchronous audio/OPFS preparation.
+  signal?.addEventListener('abort', handleExternalAbort, { once: true });
+  document.addEventListener('visibilitychange', handleVisibilityChange);
+  window.addEventListener('pagehide', handlePageHide);
+  if (signal?.aborted) handleExternalAbort();
+  throwIfAborted();
+
   const isAppleMobileBrowser =
     /iPhone|iPad|iPod/i.test(navigator.userAgent) ||
     (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
