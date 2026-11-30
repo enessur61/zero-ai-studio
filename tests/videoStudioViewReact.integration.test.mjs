@@ -379,6 +379,7 @@ try {
     'BFCache/download path preserves the unverified-audio contract');
   await clickButton((label) => label.includes('Auf dem iPhone teilen oder sichern'));
   assert.equal(nativeShareCalls.length, 4, 'first gesture attempts native share');
+  harness.failNextLongTimer();
   await clickButton((label) => label.includes('Auf dem iPhone teilen oder sichern'));
   const bfcacheDownloadUrl = anchorHandoffs.at(-1).href;
   assert.equal(anchorHandoffs.length, clicksBeforeAbort + 3);
@@ -388,8 +389,11 @@ try {
   assert.ok(window.document.querySelector('video[src="' + bfcachePreviewUrl + '"]'));
   const visibilityDescriptor = Object.getOwnPropertyDescriptor(window.document, 'visibilityState');
   Object.defineProperty(window.document, 'visibilityState', { configurable: true, value: 'visible' });
+  assert.equal(harness.getActiveLongTimer(60_000), null,
+    'failed timer scheduling retains the temporary URL without premature revocation');
+  window.document.dispatchEvent(new window.Event('visibilitychange'));
   const firstLeaseTimer = harness.getActiveLongTimer(60_000);
-  assert.ok(firstLeaseTimer, 'real shareOrDownloadVideo schedules its temporary URL lease');
+  assert.ok(firstLeaseTimer, 'a later lifecycle event retries and schedules the real download URL lease');
 
   // Fifteen seconds of visible time are consumed before Safari backgrounds.
   harness.advanceTime(15_000);
@@ -426,14 +430,36 @@ try {
   assert.equal(harness.getActiveLongTimer(45_000), resumedLeaseTimer,
     'late callback from the pre-BFCache timer cannot replace or cancel the resumed lease');
   assert.ok(!revoked.includes(bfcacheDownloadUrl), 'stale callback after pageshow cannot revoke the active download URL');
+  // A second BFCache cycle consumes another five visible seconds, pauses
+  // again, rejects the previous generation, and resumes only on pageshow.
+  harness.advanceTime(5_000);
+  window.dispatchEvent(new window.Event('pagehide'));
+  assert.ok(resumedLeaseTimer.cleared, 'second pagehide pauses the resumed lease again');
+  Object.defineProperty(window.document, 'visibilityState', { configurable: true, value: 'hidden' });
+  window.document.dispatchEvent(new window.Event('visibilitychange'));
+  harness.advanceTime(120_000);
+  Object.defineProperty(window.document, 'visibilityState', { configurable: true, value: 'visible' });
+  window.document.dispatchEvent(new window.Event('visibilitychange'));
+  assert.equal(harness.getActiveLongTimer(40_000), null,
+    'visible event cannot resume the second pagehide without pageshow');
+  resumedLeaseTimer.callback();
+  assert.ok(!revoked.includes(bfcacheDownloadUrl), 'stale timer from first resume cannot revoke during second BFCache cycle');
+  window.dispatchEvent(new window.Event('pageshow'));
+  const secondResumeTimer = harness.getActiveLongTimer(40_000);
+  assert.ok(secondResumeTimer, 'second pageshow resumes only the 40 seconds still owed');
+  firstLeaseTimer.callback();
+  resumedLeaseTimer.callback();
+  assert.equal(harness.getActiveLongTimer(40_000), secondResumeTimer,
+    'callbacks from both earlier generations cannot disturb the second resumed timer');
+  assert.ok(!revoked.includes(bfcacheDownloadUrl));
   await act(async () => { leaseRoot.unmount(); });
   assert.ok(!revoked.includes(bfcacheDownloadUrl), 'React unmount does not revoke a live browser download handoff');
-  harness.advanceTime(44_999);
+  harness.advanceTime(39_999);
   assert.ok(!revoked.includes(bfcacheDownloadUrl), 'URL remains alive until the remaining active time elapses');
   harness.advanceTime(1);
-  resumedLeaseTimer.callback();
+  secondResumeTimer.callback();
   assert.equal(revoked.filter((url) => url === bfcacheDownloadUrl).length, 1,
-    'resumed lease revokes the exact temporary download URL exactly once');
+    'repeated BFCache resumes revoke the exact temporary download URL exactly once');
   assert.ok(!revoked.includes(bfcachePreviewUrl) || revoked.filter((url) => url === bfcachePreviewUrl).length === 1,
     'component preview release remains separate and idempotent');
   assert.ok(!revoked.includes(soundtrackUrl), 'borrowed audio is never revoked by the download lease');

@@ -14,6 +14,7 @@ class FakeTarget {
     this.listeners.get(type)?.delete(callback);
   }
   dispatch(type: string) { for (const listener of [...(this.listeners.get(type) ?? [])]) listener(); }
+  listenerCount(type: string) { return this.listeners.get(type)?.size ?? 0; }
 }
 
 function makeLifecycle() {
@@ -49,7 +50,14 @@ function makeLifecycle() {
       }
     }
   };
-  return { lifecycle, documentTarget, windowTarget, advance, timers };
+  let failNextSchedule = false;
+  lifecycle.setTimeout = (callback, delayMs) => {
+    if (failNextSchedule) { failNextSchedule = false; throw new Error('synthetic timer scheduling failure'); }
+    const id = ++nextId;
+    timers.set(id, { at: now + delayMs, callback });
+    return id;
+  };
+  return { lifecycle, documentTarget, windowTarget, advance, timers, failNextSchedule: () => { failNextSchedule = true; } };
 }
 
 const originalRevoke = URL.revokeObjectURL;
@@ -134,6 +142,72 @@ try {
     assert.equal(revoked.includes('blob:stale'), false);
     fake.advance(1);
     assert.equal(revoked.filter((url) => url === 'blob:stale').length, 1);
+  }
+
+  // Repeated BFCache cycles preserve only active visible time, and stale
+  // callbacks from every prior generation remain inert after each resume.
+  {
+    const fake = makeLifecycle();
+    scheduleDownloadUrlRevocation('blob:multi-bfcache', 60_000, fake.lifecycle);
+    const first = [...fake.timers.values()][0].callback;
+    fake.advance(8_000, false);
+    fake.windowTarget.dispatch('pagehide');
+    fake.advance(100_000);
+    fake.documentTarget.visibilityState = 'visible';
+    fake.documentTarget.dispatch('visibilitychange');
+    assert.equal(fake.timers.size, 0, 'visibilitychange cannot resume the first pagehide');
+    fake.windowTarget.dispatch('pageshow');
+    const second = [...fake.timers.values()][0].callback;
+    assert.equal([...fake.timers.values()][0].at - 108_000, 52_000);
+    fake.advance(7_000, false);
+    fake.windowTarget.dispatch('pagehide');
+    second();
+    fake.advance(200_000);
+    fake.documentTarget.visibilityState = 'hidden';
+    fake.documentTarget.dispatch('visibilitychange');
+    fake.documentTarget.visibilityState = 'visible';
+    fake.documentTarget.dispatch('visibilitychange');
+    assert.equal(fake.timers.size, 0, 'a second visibility event still cannot bypass pagehide');
+    fake.windowTarget.dispatch('pageshow');
+    const third = [...fake.timers.values()][0].callback;
+    first();
+    second();
+    assert.equal(fake.timers.size, 1, 'old callbacks cannot replace the third generation');
+    fake.advance(44_999);
+    assert.equal(revoked.includes('blob:multi-bfcache'), false);
+    fake.advance(1);
+    third();
+    assert.equal(revoked.filter((url) => url === 'blob:multi-bfcache').length, 1,
+      'two BFCache cycles consume 15 seconds and the final 45 seconds revoke once');
+    assert.equal(fake.documentTarget.listenerCount('visibilitychange'), 0);
+    assert.equal(fake.windowTarget.listenerCount('pagehide'), 0);
+    assert.equal(fake.windowTarget.listenerCount('pageshow'), 0,
+      'successful revocation removes all lifecycle listeners');
+    first();
+    second();
+    third();
+    assert.equal(revoked.filter((url) => url === 'blob:multi-bfcache').length, 1,
+      'duplicate callbacks after listener cleanup cannot revoke twice');
+  }
+
+  // A timer scheduling failure retains the URL and listeners; the next
+  // lifecycle event retries without inventing a cleanup timeout.
+  {
+    const fake = makeLifecycle();
+    fake.failNextSchedule();
+    scheduleDownloadUrlRevocation('blob:schedule-retry', 30_000, fake.lifecycle);
+    assert.equal(fake.timers.size, 0, 'failed scheduling does not create a phantom timer');
+    assert.equal(revoked.includes('blob:schedule-retry'), false, 'failed scheduling never prematurely revokes');
+    fake.advance(90_000);
+    fake.documentTarget.dispatch('visibilitychange');
+    assert.equal(fake.timers.size, 1, 'visibility event retries timer scheduling');
+    fake.advance(29_999);
+    assert.equal(revoked.includes('blob:schedule-retry'), false);
+    fake.advance(1);
+    assert.equal(revoked.filter((url) => url === 'blob:schedule-retry').length, 1);
+    assert.equal(fake.documentTarget.listenerCount('visibilitychange'), 0);
+    assert.equal(fake.windowTarget.listenerCount('pagehide'), 0);
+    assert.equal(fake.windowTarget.listenerCount('pageshow'), 0);
   }
 
   // Duplicate/late timer callbacks and repeated exports are independently idempotent.
