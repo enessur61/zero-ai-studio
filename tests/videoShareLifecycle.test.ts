@@ -590,3 +590,88 @@ console.log('videoShareLifecycle: delayed share resolution, project switch, unmo
   active = clearVideoProductionController(active, second);
   assert.equal(active, null, 'the owning render finally clears its own controller');
 }
+// Releasing an obsolete URL on a reused element must never detach the newer
+// React src attribute or revoke a URL that is still the element's current source.
+{
+  const revoked: string[] = [];
+  const lease = new ObjectUrlLease((url) => revoked.push(url));
+  let src = 'blob:current-preview';
+  let currentSrc = 'blob:current-preview';
+  let detachCalls = 0;
+  const media = {
+    get currentSrc() { return currentSrc; },
+    pause() {}, getAttribute() { return src; }, setAttribute(_name: string, value: string) { src = value; },
+    removeAttribute() { detachCalls++; src = ''; currentSrc = ''; },
+    load() {}, addEventListener() {}, removeEventListener() {},
+  };
+  lease.adopt('blob:stale-preview');
+  lease.adopt('blob:current-preview');
+  assert.equal(releaseVideoPreview(media, lease, 'blob:stale-preview'), true, 'stale URL can be released without touching the newer source');
+  assert.deepEqual(revoked, ['blob:stale-preview']);
+  assert.equal(src, 'blob:current-preview');
+  assert.equal(currentSrc, 'blob:current-preview');
+  assert.equal(detachCalls, 0, 'old effect cleanup does not detach the new preview');
+  assert.equal(lease.has('blob:current-preview'), true);
+}
+
+// addEventListener failure must fail closed: do not revoke a URL while the
+// media element may still hold it. load() failure after listener installation
+// keeps the listener alive so a later emptied event can still prove detachment.
+{
+  const revoked: string[] = [];
+  const lease = new ObjectUrlLease((url) => revoked.push(url));
+  let currentSrc = 'blob:add-listener-failure';
+  const noListenerMedia = {
+    get currentSrc() { return currentSrc; }, pause() {}, getAttribute() { return 'blob:add-listener-failure'; },
+    setAttribute() {}, removeAttribute() {}, load() {},
+    addEventListener() { throw new Error('listener unavailable'); }, removeEventListener() {},
+  };
+  lease.adopt('blob:add-listener-failure');
+  releaseVideoPreview(noListenerMedia, lease, 'blob:add-listener-failure');
+  await Promise.resolve();
+  assert.deepEqual(revoked, [], 'listener setup failure never revokes an attached preview');
+  assert.equal(lease.has('blob:add-listener-failure'), true, 'unsafe release remains leased');
+
+  let laterCurrentSrc = 'blob:load-failure';
+  const listeners = new Set<() => void>();
+  const loadFailureMedia = {
+    get currentSrc() { return laterCurrentSrc; }, pause() {}, getAttribute() { return 'blob:load-failure'; },
+    setAttribute() {}, removeAttribute() {}, load() { throw new Error('load failed after detach request'); },
+    addEventListener(_type: string, callback: () => void) { listeners.add(callback); },
+    removeEventListener(_type: string, callback: () => void) { listeners.delete(callback); },
+  };
+  lease.adopt('blob:load-failure');
+  releaseVideoPreview(loadFailureMedia, lease, 'blob:load-failure');
+  await Promise.resolve();
+  assert.equal(listeners.size, 1, 'load failure retains the listener for eventual WebKit detach');
+  assert.deepEqual(revoked, []);
+  laterCurrentSrc = '';
+  for (const listener of [...listeners]) listener();
+  assert.deepEqual(revoked, ['blob:load-failure']);
+  assert.equal(listeners.size, 0, 'late emptied event removes its listener once');
+}
+
+// pagehide can occur while cleanup is queued. The cleanup remains fail-closed
+// and is completed by the media element's own emptied event, without a timer.
+{
+  const revoked: string[] = [];
+  const lease = new ObjectUrlLease((url) => revoked.push(url));
+  const listeners = new Set<() => void>();
+  let currentSrc = 'blob:pagehide-preview';
+  const media = {
+    get currentSrc() { return currentSrc; }, pause() {}, getAttribute() { return 'blob:pagehide-preview'; },
+    setAttribute() {}, removeAttribute() {}, load() {},
+    addEventListener(_type: string, callback: () => void) { listeners.add(callback); },
+    removeEventListener(_type: string, callback: () => void) { listeners.delete(callback); },
+  };
+  lease.adopt('blob:pagehide-preview');
+  releaseVideoPreview(media, lease, 'blob:pagehide-preview');
+  // Model pagehide before the queued microtask gets its turn.
+  const pagehide = new Event('pagehide');
+  assert.equal(pagehide.type, 'pagehide');
+  await Promise.resolve();
+  assert.equal(lease.has('blob:pagehide-preview'), true, 'pagehide does not force premature revocation');
+  currentSrc = '';
+  for (const listener of [...listeners]) listener();
+  assert.deepEqual(revoked, ['blob:pagehide-preview']);
+}

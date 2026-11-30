@@ -44,9 +44,18 @@ export function releaseVideoPreview(video: PreviewMediaElement | null, lease: Ob
   if (!url?.startsWith('blob:') || !video || !lease.has(url)) return false;
   const existing = pendingDetach.get(video);
   if (existing?.has(url)) return false;
+  // The captured element may already display a newer React preview. Never
+  let listenerInstalled = false;
   const onEmptied = () => {
     if (video.currentSrc !== '') return;
-    clearPending(video, url, onEmptied);
+    if (listenerInstalled) clearPending(video, url, onEmptied);
+    else {
+      const urls = pendingDetach.get(video);
+      if (urls?.get(url) === onEmptied) {
+        urls.delete(url);
+        if (urls.size === 0) pendingDetach.delete(video);
+      }
+    }
     try { lease.release(url); } catch { /* ownership relinquished; never retry a revoke */ }
   };
   const urls = existing ?? new Map<string, () => void>();
@@ -56,13 +65,20 @@ export function releaseVideoPreview(video: PreviewMediaElement | null, lease: Ob
     if (pendingDetach.get(video)?.get(url) !== onEmptied) return;
     try {
       video.addEventListener('emptied', onEmptied);
-      try { video.pause(); } catch { /* continue detaching */ }
-      video.removeAttribute('src');
-      video.load();
+      listenerInstalled = true;
     } catch {
-      clearPending(video, url, onEmptied);
+      // Without a listener there is no safe asynchronous proof of detachment.
+      // Retain the Blob lease rather than guessing or revoking a live source.
+      const urls = pendingDetach.get(video);
+      if (urls?.get(url) === onEmptied) {
+        urls.delete(url);
+        if (urls.size === 0) pendingDetach.delete(video);
+      }
       return;
     }
+    try { video.pause(); } catch { /* continue detaching */ }
+    try { video.removeAttribute('src'); } catch { /* keep listener for a later detach event */ }
+    try { video.load(); } catch { /* keep listener; currentSrc/event still decide release */ }
     if (video.currentSrc === '') onEmptied();
   });
   return true;
