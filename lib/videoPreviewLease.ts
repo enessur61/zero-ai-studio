@@ -10,7 +10,7 @@ export type PreviewMediaElement = Pick<
 const pendingDetach = new WeakMap<PreviewMediaElement, Map<string, () => void>>();
 
 function removePendingDetach(video: PreviewMediaElement, url: string, callback: () => void): void {
-  video.removeEventListener('emptied', callback);
+  try { video.removeEventListener('emptied', callback); } catch { /* listener cleanup is best-effort on detached WebKit elements */ }
   const urls = pendingDetach.get(video);
   if (urls?.get(url) === callback) {
     urls.delete(url);
@@ -55,6 +55,7 @@ export function releaseVideoPreview(
 
   if (video.currentSrc === '') {
     removePendingDetach(video, url, onEmptied);
+    if (!lease.has(url)) return true; // emptied may have fired synchronously in load()
     try { return lease.release(url); } catch { return false; }
   }
   return false;
