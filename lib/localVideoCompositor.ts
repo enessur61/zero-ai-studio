@@ -251,7 +251,12 @@ export async function renderTimelineVideo(
         window.AudioContext ||
         (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       audioCtx = suppliedAudioContext ?? new AudioCtx();
-      if (audioContextReady) await audioContextReady;
+      if (audioContextReady) {
+        try { await audioContextReady; }
+        catch {
+          throw new Error('ZERO konnte die Audiospur nicht starten, weil Safari die Audio-Aktivierung durch die Export-Schaltfläche verweigert hat. Bitte erneut direkt auf „Film erstellen“ tippen.');
+        }
+      }
       if (audioCtx.state === 'suspended') await audioCtx.resume();
       if (audioCtx.state !== 'running') throw new Error('ZERO konnte die Audiospur nicht starten, weil Safari den AudioContext nicht freigegeben hat. Bitte den Export erneut direkt über die ZERO-Schaltfläche beginnen.');
       const dest = audioCtx.createMediaStreamDestination();
