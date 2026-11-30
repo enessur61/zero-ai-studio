@@ -240,6 +240,30 @@ try {
     assert.equal(revoked.filter((url) => url === 'blob:clear-throws').length, 1);
   }
 
+  // The same clearTimeout failure path is exercised through visibilitychange,
+  // where a visible transition may resume (unlike pagehide, which needs pageshow).
+  {
+    const fake = makeLifecycle();
+    scheduleDownloadUrlRevocation('blob:visibility-clear-throws', 60_000, fake.lifecycle);
+    const old = [...fake.timers.values()][0].callback;
+    fake.advance(20_000, false);
+    fake.documentTarget.visibilityState = 'hidden';
+    fake.failNextClear();
+    fake.documentTarget.dispatch('visibilitychange');
+    old();
+    assert.equal(revoked.includes('blob:visibility-clear-throws'), false,
+      'stale callback cannot revoke after visibilitychange clearTimeout throws');
+    fake.advance(100_000);
+    fake.documentTarget.visibilityState = 'visible';
+    fake.documentTarget.dispatch('visibilitychange');
+    assert.equal([...fake.timers.values()][0].at - 120_000, 40_000,
+      'visible transition resumes only the 40 seconds remaining after clear failure');
+    fake.advance(39_999);
+    assert.equal(revoked.includes('blob:visibility-clear-throws'), false);
+    fake.advance(1);
+    assert.equal(revoked.filter((url) => url === 'blob:visibility-clear-throws').length, 1);
+  }
+
   // Every removeEventListener is attempted independently. Failed removals
   // remain harmless after revocation and retry on subsequent lifecycle events.
   {
