@@ -11,7 +11,9 @@ import { apiRequest } from '../lib/api.ts';
 import { projectService } from '../lib/services/projectService.ts';
 import { VideoObjectUrlRegistry } from '../lib/videoObjectUrlRegistry.ts';
 import { describeBorrowedAudioSource } from '../lib/videoStudioAudioSource.ts';
-import { isCurrentVideoStudioProjectOperation } from '../lib/videoStudioProjectLifecycle.ts';
+import { isCurrentVideoStudioProjectOperation, isCurrentVideoStudioExportOperation } from '../lib/videoStudioProjectLifecycle.ts';
+import { shareOrDownloadVideo } from '../lib/videoExport.ts';
+import { VideoShareOperationGate, isVideoShareAbort } from '../lib/videoShareLifecycle.ts';
 
 function ProceduralSceneThumbnail({ scene }: { scene: FilmScene }) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -108,6 +110,14 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
   const [includeVoiceovers, setIncludeVoiceovers] = useState(true);
   const [selectedAudioUrl, setSelectedAudioUrl] = useState<string>(soundtrack?.url ?? '');
   const [rendering, setRendering] = useState(false);
+  const [shareRetryMode, setShareRetryMode] = useState(false);
+  const exportControllerRef = useRef<AbortController | null>(null);
+  const exportResultUrlRef = useRef<string | null>(null);
+  const resultProjectIdRef = useRef('');
+  const exportMountedRef = useRef(false);
+  const shareGateRef = useRef<VideoShareOperationGate<VideoRenderResult> | null>(null);
+  if (!shareGateRef.current) shareGateRef.current = new VideoShareOperationGate<VideoRenderResult>();
+  const shareGate = shareGateRef.current;
   const [progress, setProgress] = useState({ pct: 0, label: '' });
   const [result, setResult] = useState<VideoRenderResult | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -443,6 +453,43 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
     return () => { if (projectId) objectUrlRegistry.releaseProject(projectId); };
   }, [currentProject?.id, objectUrlRegistry]);
 
+  // Abort exports and release only the result URL owned by this component
+  // when the selected project changes or this view unmounts.
+  useEffect(() => {
+    exportMountedRef.current = true;
+    const projectId = currentProject?.id ?? '';
+    if (resultProjectIdRef.current && resultProjectIdRef.current !== projectId) {
+      setResult(null);
+      resultProjectIdRef.current = '';
+    }
+    // A project switch also ends the visible progress state when an export
+    // was aborted before it had produced a result Blob.
+    setShareRetryMode(false);
+    setError(null);
+    setRendering(false);
+    setProgress({ pct: 0, label: '' });
+    return () => {
+      exportMountedRef.current = false;
+      const controller = exportControllerRef.current;
+      if (controller && !controller.signal.aborted) {
+        controller.abort(new DOMException('Videoexport durch Projektwechsel oder Unmount abgebrochen.', 'AbortError'));
+      }
+      if (exportControllerRef.current === controller) exportControllerRef.current = null;
+      const ownedUrl = exportResultUrlRef.current;
+      exportResultUrlRef.current = null;
+      if (ownedUrl) {
+        try { URL.revokeObjectURL(ownedUrl); } catch { /* browser may already have discarded it */ }
+      }
+      shareGate.setMounted(false);
+    };
+  }, [currentProject?.id, shareGate]);
+
+  useEffect(() => {
+    shareGate.setMounted(true);
+    shareGate.updateCurrent(result, result ? resultProjectIdRef.current : '', currentProject?.id ?? '');
+    return () => { shareGate.setMounted(false); };
+  }, [shareGate, result, currentProject?.id]);
+
   useEffect(() => () => { objectUrlRegistry.releaseAll(); }, [objectUrlRegistry]);
 
   useEffect(() => {
@@ -691,35 +738,57 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
   }
 
   async function handleShareVideo() {
-    if (!result) return;
+    const currentResult = result;
+    const projectId = currentProject?.id ?? '';
+    if (!currentResult?.blob || !currentResult.videoDecodeVerified) {
+      setError('Der geprüfte Video-Blob ist für die erneute Übergabe nicht verfügbar. Bitte den Export erneut erstellen.');
+      return;
+    }
+    const operation = shareGate.begin(currentResult, resultProjectIdRef.current, projectId);
+    if (!operation) return;
+    const fileBaseName = (currentProject?.title || 'zero-film').replace(/[^a-z0-9-_]+/gi, '-').slice(0, 48);
     try {
-      const response = await fetch(result.videoUrl);
-      if (!response.ok) throw new Error('Der fertige Film konnte nicht geöffnet werden.');
-      const blob = await response.blob();
-      const extension = result.mimeType.includes('mp4') ? 'mp4' : 'webm';
-      const safeTitle = (currentProject?.title || 'zero-film').replace(/[^a-z0-9-_]+/gi, '-').slice(0, 48);
-      const file = new File([blob], `${safeTitle}.${extension}`, { type: result.mimeType });
-      if (navigator.share && navigator.canShare?.({ files: [file] })) {
-        await navigator.share({
-          files: [file],
-          title: currentProject?.title || 'ZERO AI STUDIO Video',
-          text: 'Erstellt mit ZERO AI STUDIO',
-        });
-        return;
+      const action = await shareOrDownloadVideo({
+        blob: currentResult.blob,
+        mimeType: currentResult.mimeType,
+        fileName: fileBaseName,
+        containerVerified: true,
+        videoDecodeVerified: currentResult.videoDecodeVerified,
+        skipNativeShare: shareRetryMode,
+      });
+      if (!shareGate.isCurrent(operation)) return;
+      if (action === 'share-unavailable') {
+        setShareRetryMode(true);
+        setError('Safari konnte den Teilen-Dialog nicht öffnen. Tippe erneut auf „Auf dem iPhone teilen oder sichern“, um den expliziten Download zu starten.');
+      } else {
+        setShareRetryMode(false);
+        setError(null);
       }
-      const link = document.createElement('a');
-      link.href = result.videoUrl;
-      link.download = file.name;
-      link.click();
-      setError('Der Teilen-Dialog wird von diesem Browser nicht unterstützt. Der Download wurde gestartet; auf dem iPhone findest du die Datei normalerweise unter „Dateien“.');
     } catch (err) {
-      if (err instanceof Error && err.name === 'AbortError') return;
+      if (!shareGate.isCurrent(operation)) return;
+      if (isVideoShareAbort(err)) return;
       setError(err instanceof Error ? err.message : 'Video konnte nicht geteilt werden.');
+    } finally {
+      shareGate.finish(operation);
     }
   }
 
   async function handleExportVideo() {
-    if (exceedsLimit || rendering || !scenes.length) return;
+    if (exceedsLimit || !scenes.length || (exportControllerRef.current && !exportControllerRef.current.signal.aborted)) return;
+    const projectId = currentProject?.id ?? '';
+    const projectGeneration = activeProjectGenerationRef.current;
+    const controller = new AbortController();
+    exportControllerRef.current = controller;
+    const isCurrent = () => isCurrentVideoStudioExportOperation(
+      projectId,
+      activeProjectIdRef.current,
+      projectGeneration,
+      activeProjectGenerationRef.current,
+      controller,
+      exportControllerRef.current,
+      exportMountedRef.current,
+    );
+    const previousResultUrl = exportResultUrlRef.current;
     setRendering(true);
     setError(null);
     setProgress({ pct: 2, label: 'Initialisiere Video-Pipeline...' });
@@ -730,13 +799,32 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
         burnSubtitles,
         audioUrl: selectedAudioUrl ? describeBorrowedAudioSource(selectedAudioUrl).url : undefined,
         includeSceneVoiceovers: includeVoiceovers,
-        onProgress: (pct, label) => setProgress({ pct, label }),
+        signal: controller.signal,
+        onProgress: (pct, label) => {
+          if (isCurrent()) setProgress({ pct, label });
+        },
       });
+      if (!isCurrent()) {
+        try { URL.revokeObjectURL(rendered.videoUrl); } catch { /* stale output is not retained */ }
+        return;
+      }
+      exportResultUrlRef.current = rendered.videoUrl;
+      resultProjectIdRef.current = projectId;
+      shareGate.updateCurrent(rendered, projectId, projectId);
       setResult(rendered);
+      setShareRetryMode(false);
+      if (previousResultUrl && previousResultUrl !== rendered.videoUrl) {
+        try { URL.revokeObjectURL(previousResultUrl); } catch { /* previous preview already released */ }
+      }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Videoexport fehlgeschlagen');
+      if (!isCurrent()) return;
+      if (!isVideoShareAbort(err)) setError(err instanceof Error ? err.message : 'Videoexport fehlgeschlagen');
     } finally {
-      setRendering(false);
+      if (exportControllerRef.current === controller) {
+        const operationStillCurrent = isCurrent();
+        exportControllerRef.current = null;
+        if (operationStillCurrent) setRendering(false);
+      }
     }
   }
 
