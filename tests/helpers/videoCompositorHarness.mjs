@@ -20,10 +20,36 @@ window.setTimeout = (callback, delay = 0, ...args) => {
   if (holdFrameWait && delay > 0 && delay < 1000) { heldFrameTimers.push({ id, callback: () => callback(...args), delay, cleared: false }); return id; }
   queueMicrotask(() => callback(...args)); return id;
 };
+const originalClearTimeout = window.clearTimeout.bind(window);
+const originalDocumentRemoveDescriptor = Object.getOwnPropertyDescriptor(window.document, 'removeEventListener');
+const originalWindowRemoveDescriptor = Object.getOwnPropertyDescriptor(window, 'removeEventListener');
+const originalDocumentRemove = window.document.removeEventListener.bind(window.document);
+const originalWindowRemove = window.removeEventListener.bind(window);
+let failClearTimeoutOnce = false;
+const removeFailureCounts = new Map();
+const removeAttempts = new Map();
 window.clearTimeout = (id) => {
+  if (failClearTimeoutOnce) { failClearTimeoutOnce = false; throw new Error('synthetic clearTimeout failure'); }
   const timer = [...longTimers, ...heldFrameTimers].find((item) => item.id === id);
   if (timer) timer.cleared = true;
 };
+function failNextClearTimeout() { failClearTimeoutOnce = true; }
+function failNextRemoveEventListener(target, type, count = 1) { removeFailureCounts.set(`${target}:${type}`, count); }
+function trackRemove(target, type) {
+  const key = `${target}:${type}`;
+  removeAttempts.set(key, (removeAttempts.get(key) ?? 0) + 1);
+  const remaining = removeFailureCounts.get(key) ?? 0;
+  if (remaining > 0) { removeFailureCounts.set(key, remaining - 1); throw new Error('synthetic removeEventListener failure'); }
+}
+window.document.removeEventListener = (type, listener, options) => {
+  trackRemove('document', type);
+  return originalDocumentRemove(type, listener, options);
+};
+window.removeEventListener = (type, listener, options) => {
+  trackRemove('window', type);
+  return originalWindowRemove(type, listener, options);
+};
+function getRemoveAttempts(target, type) { return removeAttempts.get(`${target}:${type}`) ?? 0; }
 function fireLongTimer(delay) { const timer = longTimers.find((item) => item.delay === delay && !item.cleared && !item.fired); assert.ok(timer, `expected active ${delay}ms timer`); timer.cleared = true; advanceTime(delay); timer.callback(); }
 function advanceTime(ms) { assert.ok(Number.isFinite(ms) && ms >= 0); virtualNow += ms; }
 function failNextLongTimer() { failNextLongTimerSchedule = true; }
@@ -228,6 +254,9 @@ async function render(mode, withAudio = true, extraOptions = {}) {
     fireLongTimer,
     advanceTime,
     failNextLongTimer,
+    failNextClearTimeout,
+    failNextRemoveEventListener,
+    getRemoveAttempts,
     getActiveLongTimer,
     installOpfsTestMode,
     get recorderMode() { return recorderMode; },
@@ -256,6 +285,11 @@ async function render(mode, withAudio = true, extraOptions = {}) {
     set recordedContainer(value) { recordedContainer = value; },
     close() {
       window.setTimeout = originalSetTimeout;
+      window.clearTimeout = originalClearTimeout;
+      if (originalDocumentRemoveDescriptor) Object.defineProperty(window.document, 'removeEventListener', originalDocumentRemoveDescriptor);
+      else delete window.document.removeEventListener;
+      if (originalWindowRemoveDescriptor) Object.defineProperty(window, 'removeEventListener', originalWindowRemoveDescriptor);
+      else delete window.removeEventListener;
       Date.now = originalDateNow;
       if (originalStorageDescriptor) Object.defineProperty(window.navigator, 'storage', originalStorageDescriptor);
       else delete window.navigator.storage;
