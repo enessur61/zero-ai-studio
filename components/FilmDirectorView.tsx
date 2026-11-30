@@ -585,7 +585,7 @@ export function FilmDirectorView({
               <div>
                 <h2 className="text-sm font-semibold text-white">ZERO Episode – Videoexport bereit</h2>
                 <p className="mt-1 text-xs text-slate-400">
-                  {productionVideo.durationSec}s · {productionVideo.mimeType} · {productionVideo.sizeBytes.toLocaleString('de-DE')} Bytes · {productionVideo.hasAudioTrack ? 'mit Audiospur' : 'ohne Audiospur'}
+                  {productionVideo.durationSec}s · {productionVideo.mimeType} · {productionVideo.sizeBytes.toLocaleString('de-DE')} Bytes · {productionVideo.audioTrackVerified ? (productionVideo.hasAudioTrack ? 'mit geprüfter Audiospur' : 'ohne Audiospur') : (productionVideo.hasAudioTrack ? 'Audiospur angefordert (Mux nicht geprüft)' : 'ohne Audiospur')}
                 </p>
               </div>
               <video
