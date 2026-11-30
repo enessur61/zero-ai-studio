@@ -41,8 +41,8 @@ export type UpdateProjectInput = Partial<Pick<
 >>;
 
 export interface ProjectService {
-  list(): Promise<StudioProject[]>;
-  get(projectId: string): Promise<StudioProject>;
+  list(signal?: AbortSignal): Promise<StudioProject[]>;
+  get(projectId: string, signal?: AbortSignal): Promise<StudioProject>;
   create(input: CreateProjectInput): Promise<StudioProject>;
   update(projectId: string, input: UpdateProjectInput, expectedVersion?: number): Promise<StudioProject>;
 }
