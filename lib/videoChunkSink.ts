@@ -96,12 +96,13 @@ export async function createVideoChunkSink(mimeType: string, signal?: AbortSigna
     pendingSetupCleanup ??= removeTemporaryEntry(root, fileName);
     return pendingSetupCleanup;
   };
-  signal?.addEventListener('abort', cleanupPendingSetup, { once: true });
+  const onSetupAbort = () => { void cleanupPendingSetup().catch(() => {}); };
+  signal?.addEventListener('abort', onSetupAbort, { once: true });
   try {
     throwIfAborted();
     root = await storage.getDirectory();
     throwIfAborted();
-    if (typeof root.getFileHandle !== 'function') { signal?.removeEventListener('abort', cleanupPendingSetup); return createMemorySink(mimeType); }
+    if (typeof root.getFileHandle !== 'function') { signal?.removeEventListener('abort', onSetupAbort); return createMemorySink(mimeType); }
     fileName = `zero-video-${Date.now()}-${Math.random().toString(36).slice(2)}.part`;
     handle = await root.getFileHandle(fileName, { create: true });
     throwIfAborted();

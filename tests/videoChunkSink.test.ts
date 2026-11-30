@@ -411,6 +411,32 @@ try {
   await assert.rejects(abortedWriteSink.append(new Blob(['cancel'])), (error: Error) => error.name === 'AbortError');
   await abortedWriteSink.abort();
 
+  // A rejected removeEntry is not treated as successful finalization: no
+  // OPFS snapshot is transferred when the staging entry may still exist.
+  let failedRemovalCount = 0;
+  let failedRemovalWriterAbort = 0;
+  setNavigator({ storage: { async getDirectory() {
+    return {
+      async getFileHandle() {
+        return {
+          async createWritable() {
+            return { async write() {}, async close() {}, async abort() { failedRemovalWriterAbort++; } };
+          },
+          async getFile() { return new File(['cannot-transfer'], 'cleanup-failed.part'); },
+        };
+      },
+      async removeEntry() {
+        failedRemovalCount++;
+        throw Object.assign(new Error('simulated OPFS entry removal failure'), { name: 'SecurityError' });
+      },
+    };
+  } } });
+  const failedRemovalSink = await createVideoChunkSink('video/mp4');
+  await failedRemovalSink.append(new Blob(['cannot-transfer']));
+  await assert.rejects(failedRemovalSink.finalize(), /simulated OPFS entry removal failure/);
+  assert.equal(failedRemovalCount, 1, 'failed staging removal is attempted exactly once');
+  assert.equal(failedRemovalWriterAbort, 1, 'failed staging removal still aborts the writer once');
+
   // Abort during post-snapshot staging-entry removal must still win over
   // finalize(). The snapshot is not transferred until cleanup settles.
   let finishSnapshotRemoval!: () => void;
