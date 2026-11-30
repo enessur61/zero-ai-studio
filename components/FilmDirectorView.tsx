@@ -704,13 +704,12 @@ export function FilmDirectorView({
                   try {
                     // renderTimelineVideo must hand over its original Blob. Do
                     // not fetch the preview URL into a second full-size Blob.
-                    if (!video.videoDecodeVerified || video.audioPlaybackVerified !== false || !video.blob || video.blob.size !== video.sizeBytes || video.blob.size > 220 * 1024 * 1024) throw new Error('Der geprüfte MP4-Blob fehlt oder hat keinen gültigen Safari-Decoder-/220-MiB-Nachweis. Bitte erstelle den Videoexport erneut.');
+                    if (!video.blob) throw new Error('Der geprüfte MP4-Blob ist nicht mehr verfügbar. Bitte erstelle den Videoexport erneut.');
                     const action = await shareOrDownloadVideo({
                       blob: video.blob,
                       mimeType: video.mimeType,
                       fileName: activeProject?.title || 'zero-episode',
                       containerVerified: true,
-                      videoDecodeVerified: video.videoDecodeVerified,
                     });
                     if (videoShareGateRef.current.isCurrent(operation)) {
                       if (action === 'share-unavailable') {
@@ -765,7 +764,6 @@ export function FilmDirectorView({
                           mimeType: video.mimeType,
                           fileName: activeProject?.title || 'zero-episode',
                           containerVerified: true,
-                          videoDecodeVerified: video.videoDecodeVerified,
                           skipNativeShare: true,
                         });
                         if (videoShareGateRef.current.isCurrent(operation)) {

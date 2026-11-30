@@ -158,3 +158,16 @@ const blob=new Blob([new Uint8Array([0,0,0,8,102,116,121,112])],{type:'video/mp4
   await assert.rejects(f.run(blob),/requestVideoFrameCallback nicht bereit/);assert.equal(f.revoked.length,1);
 }
 console.log('browserVideoDecode: lifecycle aborts, pagehide/visibilitychange, late and duplicate events, MediaError, seek/frame/play timeouts, exactly-once URL revocation and audio evidence boundaries fixtures added');
+
+{
+  const oversized = new Blob(['small']);
+  Object.defineProperty(oversized, 'size', { configurable: true, value: 220 * 1024 * 1024 + 1 });
+  const f = fixture();
+  await assert.rejects(f.run(oversized), /220-MiB/);
+  assert.equal(f.revoked.length, 0, 'oversized Blob is rejected before allocating an ObjectURL');
+}
+{
+  const f = fixture();
+  await assert.rejects(f.run(blob, 1201), /ungültige erwartete Dauer/);
+  assert.equal(f.revoked.length, 0, 'duration above 20 minutes is rejected before allocating an ObjectURL');
+}

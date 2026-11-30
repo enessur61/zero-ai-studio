@@ -1,4 +1,3 @@
-import { MAX_VIDEO_EXPORT_BYTES } from './videoValidation.ts';
 import type { FilmScene, StudioProject } from '../src/types/zero.ts';
 import type { VideoRenderResult } from './localVideoCompositor.ts';
 
@@ -229,11 +228,6 @@ export async function runAutonomousFilmProduction(
     }
     renderedVideo = video;
     throwIfAborted(signal);
-    if (video.videoDecodeVerified !== true || video.audioPlaybackVerified !== false ||
-        !(video.blob instanceof Blob) || video.blob.size <= 0 || video.blob.size > MAX_VIDEO_EXPORT_BYTES ||
-        video.sizeBytes !== video.blob.size || !video.videoUrl.startsWith('blob:')) {
-      throw new Error('Der Videoexport wurde nicht vollständig validiert (Blob, 220-MiB-Grenze oder Safari-Decoder-Nachweis fehlen) und wird nicht freigegeben.');
-    }
     if (!Number.isFinite(video.durationSec) || video.durationSec > FILM_PRODUCTION_MAX_DURATION_SEC) {
       throw new Error('Der Videoexport hat das harte 20-Minuten-Limit verletzt und wird nicht als Ergebnis freigegeben.');
     }
