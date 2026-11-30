@@ -1045,7 +1045,6 @@ function setRaceVisibilityForClearTest(value) { Object.defineProperty(window.doc
   await clickButton((label) => label.includes('Auf dem iPhone teilen oder sichern'));
   const removeReentryDownloadUrl = anchorHandoffs.at(-1).href;
   const removeReentryPreviewUrl = renderCalls[15].result.videoUrl;
-  let injectedRemoveReentry = false;
   harness.reenterOnNextRemoveEventListener('document', 'visibilitychange',
     ['visibilitychange', 'pagehide', 'pageshow', 'visibilitychange']);
   harness.failNextRemoveEventListener('document', 'visibilitychange', 2);
@@ -1055,7 +1054,6 @@ function setRaceVisibilityForClearTest(value) { Object.defineProperty(window.doc
   const showRemoveBefore = harness.getRemoveAttempts('window', 'pageshow');
   const hideRemoveBefore = harness.getRemoveAttempts('window', 'pagehide');
   harness.fireLongTimer(60_000);
-  injectedRemoveReentry = true;
   assert.equal(revoked.filter((url) => url === removeReentryDownloadUrl).length, 1);
   assert.equal(harness.getRemoveAttempts('window', 'pageshow') - showRemoveBefore, 1,
     'successful pageshow listener removal is not repeated');
@@ -1066,7 +1064,7 @@ function setRaceVisibilityForClearTest(value) { Object.defineProperty(window.doc
   assert.equal(harness.getActiveListenerCount('document', 'visibilitychange'), 1);
   assert.equal(harness.getActiveListenerCount('window', 'pageshow'), 0);
   assert.equal(harness.getActiveListenerCount('window', 'pagehide'), 1);
-  window.dispatchEvent(new window.Event('pageshow'));
+  window.document.dispatchEvent(new window.Event('visibilitychange'));
   assert.equal(harness.getRemoveAttempts('document', 'visibilitychange') - visibilityRemoveBefore, 2);
   assert.equal(harness.getRemoveAttempts('window', 'pageshow') - showRemoveBefore, 1);
   assert.equal(harness.getRemoveAttempts('window', 'pagehide') - hideRemoveBefore, 2);

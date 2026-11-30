@@ -832,7 +832,7 @@ try {
     assert.equal(fake.documentTarget.removeAttemptCount('visibilitychange'), 1);
     assert.equal(fake.windowTarget.removeAttemptCount('pagehide'), 1);
     const schedules = fake.getScheduleAttempts();
-    fake.windowTarget.dispatch('pageshow');
+    fake.documentTarget.dispatch('visibilitychange');
     assert.equal(fake.documentTarget.removeAttemptCount('visibilitychange'), 2,
       'first retry may still fail without repeating successful removals');
     assert.equal(fake.windowTarget.removeAttemptCount('pageshow'), 1);
