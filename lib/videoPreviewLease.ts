@@ -44,7 +44,6 @@ export function releaseVideoPreview(video: PreviewMediaElement | null, lease: Ob
   if (!url?.startsWith('blob:') || !video || !lease.has(url)) return false;
   const existing = pendingDetach.get(video);
   if (existing?.has(url)) return false;
-  let started = false;
   const onEmptied = () => {
     if (video.currentSrc !== '') return;
     clearPending(video, url, onEmptied);
@@ -55,7 +54,6 @@ export function releaseVideoPreview(video: PreviewMediaElement | null, lease: Ob
   pendingDetach.set(video, urls);
   void Promise.resolve().then(() => {
     if (pendingDetach.get(video)?.get(url) !== onEmptied) return;
-    started = true;
     try {
       video.addEventListener('emptied', onEmptied);
       try { video.pause(); } catch { /* continue detaching */ }
@@ -67,7 +65,5 @@ export function releaseVideoPreview(video: PreviewMediaElement | null, lease: Ob
     }
     if (video.currentSrc === '') onEmptied();
   });
-  // The pending token is intentionally retained until emptied or reacquired.
-  void started;
   return true;
 }

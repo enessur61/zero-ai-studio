@@ -282,7 +282,7 @@ export function FilmDirectorView({
 
   async function handleCreateFilm(e: React.FormEvent) {
     e.preventDefault();
-    if (!idea.trim() || directing || !canStartVideoProduction(productionAbortControllerRef.current)) return;
+    if (!idea.trim() || !canStartVideoProduction(productionAbortControllerRef.current)) return;
     setDirecting(true);
     const abortController = new AbortController();
     productionAbortControllerRef.current = abortController;
