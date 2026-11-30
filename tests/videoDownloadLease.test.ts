@@ -751,6 +751,43 @@ try {
     assert.equal(revoked.filter((url) => url === 'blob:sync-callback-then-throw').length, 1);
   }
 
+
+  // A lifecycle listener re-enters synchronously from the callback's
+  // visibilityState read. The callback generation is already consumed, so
+  // pageshow's new timer remains the sole owner when the old callback returns.
+  {
+    const fake = makeLifecycle();
+    scheduleDownloadUrlRevocation('blob:callback-reentrant-bfcache', 10_000, fake.lifecycle);
+    const old = [...fake.timers.values()][0].callback;
+    fake.advance(2_000, false);
+    let reentered = false;
+    Object.defineProperty(fake.documentTarget, 'visibilityState', {
+      configurable: true,
+      get() {
+        if (!reentered) {
+          reentered = true;
+          fake.windowTarget.dispatch('pagehide');
+          fake.documentTarget.visibilityState = 'visible';
+          fake.windowTarget.dispatch('pageshow');
+        }
+        return 'visible';
+      },
+      set(value) { Object.defineProperty(this, 'visibilityState', { configurable: true, writable: true, value }); },
+    });
+    old();
+    assert.equal(fake.timers.size, 1, 'pageshow timer is the only active owner');
+    const [currentId, current] = [...fake.timers.entries()][0];
+    old();
+    assert.equal(fake.timers.get(currentId), current, 'nested duplicate callback cannot replace current owner');
+    fake.advance(7_999);
+    assert.equal(revoked.includes('blob:callback-reentrant-bfcache'), false);
+    fake.advance(1);
+    assert.equal(revoked.filter((url) => url === 'blob:callback-reentrant-bfcache').length, 1);
+    assert.equal(fake.documentTarget.listenerCount('visibilitychange'), 0);
+    assert.equal(fake.windowTarget.listenerCount('pagehide'), 0);
+    assert.equal(fake.windowTarget.listenerCount('pageshow'), 0);
+  }
+
   console.log('videoDownloadLease: visible-time lease, hidden/pagehide pause, pageshow resume, stale timer and exact-once cleanup fixtures passed');
 } finally {
   URL.revokeObjectURL = originalRevoke;

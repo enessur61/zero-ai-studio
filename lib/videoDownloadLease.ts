@@ -83,10 +83,17 @@ export function scheduleDownloadUrlRevocation(
         callbackRan = true;
         timerSchedulingGeneration = null;
         timerId = null;
-        const elapsed = Math.max(0, lifecycle.now() - startedAt);
-        remainingMs = Math.max(0, remainingMs - elapsed);
         timerStartedAt = null;
-        if (lifecycle.document?.visibilityState === 'hidden') return;
+        // Consume this generation before invoking any host-observable getter.
+        // Re-entrant lifecycle handlers can now establish a newer owner, while
+        // this callback is permanently unable to arm over it on return.
+        const callbackGeneration = ++timerGeneration;
+        const elapsed = Math.max(0, lifecycle.now() - startedAt);
+        if (callbackGeneration !== timerGeneration || revoked) return;
+        remainingMs = Math.max(0, remainingMs - elapsed);
+        const hidden = lifecycle.document?.visibilityState === 'hidden';
+        if (callbackGeneration !== timerGeneration || revoked) return;
+        if (hidden) return;
         if (remainingMs <= 0) revokeOnce();
         else arm();
       }, remainingMs);

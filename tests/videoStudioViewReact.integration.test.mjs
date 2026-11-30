@@ -912,6 +912,58 @@ function setRaceVisibilityForClearTest(value) { Object.defineProperty(window.doc
   assert.ok(!revoked.includes(soundtrackUrl));
   await act(async () => { reentrantRoot.unmount(); });
 
+
+  // Actual React download: synchronous pagehide/pageshow occurs while the
+  // lease callback reads visibilityState; its old generation cannot re-arm.
+  const callbackRaceRootNode = window.document.createElement('div');
+  window.document.body.appendChild(callbackRaceRootNode);
+  const callbackRaceRoot = createRoot(callbackRaceRootNode);
+  await act(async () => { callbackRaceRoot.render(renderView()); await tick(); });
+  await clickButton((label) => label.includes('Video rendern'));
+  assert.equal(renderCalls.length, 14);
+  await settleRender(13);
+  assert.equal(renderCalls[13].result.audioPlaybackVerified, false);
+  nativeShareMode = 'unavailable';
+  await clickButton((label) => label.includes('Auf dem iPhone teilen oder sichern'));
+  await clickButton((label) => label.includes('Auf dem iPhone teilen oder sichern'));
+  const callbackRaceUrl = anchorHandoffs.at(-1).href;
+  const callbackRaceTimer = harness.getActiveLongTimer(60_000);
+  assert.ok(callbackRaceTimer);
+  const callbackVisibilityDescriptor = Object.getOwnPropertyDescriptor(window.document, 'visibilityState');
+  let callbackReentered = false;
+  Object.defineProperty(window.document, 'visibilityState', {
+    configurable: true,
+    get() {
+      if (!callbackReentered) {
+        callbackReentered = true;
+        window.dispatchEvent(new window.Event('pagehide'));
+        Object.defineProperty(window.document, 'visibilityState', { configurable: true, writable: true, value: 'visible' });
+        window.dispatchEvent(new window.Event('pageshow'));
+      }
+      return 'visible';
+    },
+  });
+  harness.advanceTime(60_000);
+  callbackRaceTimer.callback();
+  const callbackRaceCurrent = harness.getActiveLongTimer(60_000);
+  assert.ok(callbackRaceCurrent, 'reentrant pageshow owns a new lease timer');
+  callbackRaceTimer.callback();
+  assert.equal(harness.getActiveLongTimer(60_000), callbackRaceCurrent,
+    'old callback cannot replace the timer installed by nested pageshow');
+  assert.equal(revoked.filter((url) => url === callbackRaceUrl).length, 0,
+    'nested lifecycle transition does not prematurely release the download URL');
+  harness.advanceTime(60_000);
+  callbackRaceCurrent.callback();
+  assert.equal(revoked.filter((url) => url === callbackRaceUrl).length, 1);
+  if (callbackVisibilityDescriptor) Object.defineProperty(window.document, 'visibilityState', callbackVisibilityDescriptor);
+  else delete window.document.visibilityState;
+  assert.ok(!revoked.includes(soundtrackUrl));
+  await selectProject('project-b');
+  await selectProject('project-a');
+  assert.ok(revoked.includes(renderCalls[13].result.videoUrl));
+  assert.ok(!revoked.includes(soundtrackUrl));
+  await act(async () => { callbackRaceRoot.unmount(); });
+
   console.log('VideoStudioView + renderTimelineVideo React DOM integration: StrictMode, actual MediaRecorder, A→B→A abort, audio resume abort, recording unmount, late-result revocation, preview ownership, native File share, AbortError, share-unavailable, download-requested versus opened, preview ownership and borrowed audio ownership covered.');
 } finally {
   URL.revokeObjectURL = originalRevoke;
