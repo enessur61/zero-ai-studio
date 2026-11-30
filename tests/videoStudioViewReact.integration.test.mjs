@@ -236,9 +236,16 @@ try {
   assert.match(anchorHandoffs.at(-1).href, /^blob:/);
   assert.match(anchorHandoffs.at(-1).download, /\.(mp4|webm)$/);
   assert.equal(anchorHandoffs.at(-1).target, '');
+  const downloadObjectUrl = anchorHandoffs.at(-1).href;
+  assert.ok(downloadObjectUrl.startsWith('blob:'));
   assert.ok(!window.document.body.textContent.includes('Safari konnte den Teilen-Dialog nicht öffnen'));
+  assert.ok(!revoked.includes(downloadObjectUrl), 'temporary download URL remains alive during the handoff grace period');
   assert.ok(!revoked.includes(retryPreview), 'download handoff does not prematurely revoke the preview URL');
   assert.ok(!revoked.includes(soundtrackUrl), 'borrowed soundtrack URL remains externally owned');
+  harness.fireLongTimer(60_000);
+  assert.equal(revoked.filter((url) => url === downloadObjectUrl).length, 1,
+    'real download lease revokes its temporary URL exactly once after the active-time grace period');
+  assert.ok(!revoked.includes(retryPreview), 'download lease never revokes the separate preview URL');
 
   const downloadDescriptor = Object.getOwnPropertyDescriptor(window.HTMLAnchorElement.prototype, 'download');
   delete window.HTMLAnchorElement.prototype.download;
@@ -254,6 +261,12 @@ try {
     assert.equal(action, 'opened', 'legacy anchor without download support is reported as opened');
     assert.equal(anchorHandoffs.at(-1).target, '_blank');
     assert.equal(anchorHandoffs.at(-1).download, '');
+    const openedObjectUrl = anchorHandoffs.at(-1).href;
+    assert.ok(!revoked.includes(openedObjectUrl), 'opened-tab URL remains alive for its longer Safari handoff lease');
+    harness.fireLongTimer(5 * 60_000);
+    assert.equal(revoked.filter((url) => url === openedObjectUrl).length, 1,
+      'opened-tab lease revokes its own temporary URL exactly once');
+    assert.ok(!revoked.includes(retryPreview), 'opened-tab lease does not revoke the React preview URL');
   } finally {
     if (downloadDescriptor) Object.defineProperty(window.HTMLAnchorElement.prototype, 'download', downloadDescriptor);
   }
