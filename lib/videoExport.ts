@@ -7,18 +7,23 @@ function isShareCancelled(error: unknown): boolean {
 
 function triggerBrowserDownload(blob: Blob, fileName: string): void {
   const objectUrl = URL.createObjectURL(blob);
-  const anchor = document.createElement('a');
-  anchor.href = objectUrl;
-  anchor.download = fileName;
-  anchor.rel = 'noopener';
-  anchor.style.display = 'none';
+  let anchor: HTMLAnchorElement | null = null;
   try {
+    anchor = document.createElement('a');
+    anchor.href = objectUrl;
+    anchor.download = fileName;
+    anchor.rel = 'noopener';
+    anchor.style.display = 'none';
     document.body.appendChild(anchor);
     anchor.click();
   } finally {
-    anchor.remove();
+    try { anchor?.remove(); } catch { /* URL cleanup must still run if DOM cleanup fails */ }
     // Revoke only after the browser has had time to begin consuming the URL.
-    window.setTimeout(() => URL.revokeObjectURL(objectUrl), 60_000);
+    try {
+      window.setTimeout(() => URL.revokeObjectURL(objectUrl), 60_000);
+    } catch {
+      URL.revokeObjectURL(objectUrl);
+    }
   }
 }
 
