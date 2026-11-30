@@ -51,3 +51,8 @@ export class VideoShareOperationGate<T extends object> {
     if (this.activeOperation === operation) this.activeOperation = null;
   }
 }
+
+/** DOMException is not guaranteed to inherit from Error in every WebKit wrapper. */
+export function isVideoShareAbort(error: unknown): boolean {
+  return Boolean(error && typeof error === 'object' && 'name' in error && error.name === 'AbortError');
+}

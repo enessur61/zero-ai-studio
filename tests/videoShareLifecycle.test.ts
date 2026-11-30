@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { VideoShareOperationGate } from '../lib/videoShareLifecycle.ts';
+import { isVideoShareAbort, VideoShareOperationGate } from '../lib/videoShareLifecycle.ts';
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -7,6 +7,10 @@ function deferred<T>() {
   const promise = new Promise<T>((res, rej) => { resolve = res; reject = rej; });
   return { promise, resolve, reject };
 }
+
+assert.equal(isVideoShareAbort(new DOMException('cancelled', 'AbortError')), true);
+assert.equal(isVideoShareAbort({ name: 'AbortError' }), true, 'AbortError detection must not depend on Error inheritance');
+assert.equal(isVideoShareAbort(new Error('not cancelled')), false);
 
 const gate = new VideoShareOperationGate<{ id: string }>();
 const videoA = { id: 'export-A' };

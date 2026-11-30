@@ -10,7 +10,7 @@ import { apiRequest } from '../lib/api.ts';
 import { shareOrDownloadVideo } from '../lib/videoExport.ts';
 import { ObjectUrlLease } from '../lib/objectUrlLease.ts';
 import { releaseVideoPreview } from '../lib/videoPreviewLease.ts';
-import { VideoShareOperationGate } from '../lib/videoShareLifecycle.ts';
+import { isVideoShareAbort, VideoShareOperationGate } from '../lib/videoShareLifecycle.ts';
 import { renderTimelineVideo, type VideoRenderResult } from '../lib/localVideoCompositor.ts';
 import { FILM_PRODUCTION_DEFAULT_DURATION_SEC, FILM_PRODUCTION_MAX_DURATION_SEC, runAutonomousFilmProduction } from '../lib/filmProductionPipeline.ts';
 import { projectService } from '../lib/services/projectService.ts';
@@ -730,7 +730,7 @@ export function FilmDirectorView({
                       setProductionVideoProjectId((current) => current === projectId ? '' : current);
                     }
                   } catch (exportError) {
-                    if (exportError instanceof Error && exportError.name === 'AbortError') return;
+                    if (isVideoShareAbort(exportError)) return;
                     if (videoShareGateRef.current.isCurrent(operation) && video.blob) {
                       setDownloadFallbackAvailable(true);
                       setProductionExportMessage('Die Übergabe ist fehlgeschlagen. Die Vorschau bleibt erhalten; du kannst den Safari-Download ausdrücklich erneut versuchen.');
@@ -775,7 +775,7 @@ export function FilmDirectorView({
                           setProductionVideoProjectId((current) => current === projectId ? '' : current);
                         }
                       } catch (exportError) {
-                        if (exportError instanceof Error && exportError.name === 'AbortError') return;
+                        if (isVideoShareAbort(exportError)) return;
                         if (videoShareGateRef.current.isCurrent(operation)) {
                           setDownloadFallbackAvailable(true);
                           setProductionExportMessage('Der Safari-Download konnte nicht ausgelöst werden. Die Vorschau bleibt erhalten; du kannst es erneut versuchen.');
