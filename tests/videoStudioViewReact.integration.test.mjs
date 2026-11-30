@@ -943,16 +943,18 @@ function setRaceVisibilityForClearTest(value) { Object.defineProperty(window.doc
       return 'visible';
     },
   });
-  harness.advanceTime(60_000);
+  harness.advanceTime(5_000);
   callbackRaceTimer.callback();
-  const callbackRaceCurrent = harness.getActiveLongTimer(60_000);
-  assert.ok(callbackRaceCurrent, 'reentrant pageshow owns a new lease timer');
+  const callbackRaceCurrent = harness.getActiveLongTimer(55_000);
+  assert.ok(callbackRaceCurrent, 'reentrant pageshow owns the 55 seconds still remaining');
   callbackRaceTimer.callback();
-  assert.equal(harness.getActiveLongTimer(60_000), callbackRaceCurrent,
+  assert.equal(harness.getActiveLongTimer(55_000), callbackRaceCurrent,
     'old callback cannot replace the timer installed by nested pageshow');
   assert.equal(revoked.filter((url) => url === callbackRaceUrl).length, 0,
     'nested lifecycle transition does not prematurely release the download URL');
-  harness.advanceTime(60_000);
+  harness.advanceTime(54_999);
+  assert.equal(revoked.filter((url) => url === callbackRaceUrl).length, 0);
+  harness.advanceTime(1);
   callbackRaceCurrent.callback();
   assert.equal(revoked.filter((url) => url === callbackRaceUrl).length, 1);
   if (callbackVisibilityDescriptor) Object.defineProperty(window.document, 'visibilityState', callbackVisibilityDescriptor);
