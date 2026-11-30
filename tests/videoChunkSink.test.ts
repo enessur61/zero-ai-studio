@@ -6,19 +6,20 @@ function setNavigator(value: unknown) {
   Object.defineProperty(globalThis, 'navigator', { configurable: true, value });
 }
 try {
-  const writes: string[] = [];
+  const writes: Blob[] = [];
   let removed = '';
   let closed = false;
   let aborted = false;
+  let snapshot: File;
   const fileHandle = {
     async createWritable() {
       return {
-        async write(blob: Blob) { writes.push(await blob.text()); },
+        async write(blob: Blob) { writes.push(blob); },
         async close() { closed = true; },
         async abort() { aborted = true; },
       };
     },
-    async getFile() { return new Blob([writes.join('')]) as File; },
+    async getFile() { return snapshot; },
   };
   setNavigator({ storage: { async getDirectory() {
     return {
@@ -30,12 +31,39 @@ try {
   assert.equal(opfs.mode, 'opfs');
   await opfs.append(new Blob(['first']));
   await opfs.append(new Blob(['second']));
+  snapshot = new File(['firstsecond'], 'zero-video-snapshot.part');
   const streamed = await opfs.finalize();
+  assert.equal(streamed, snapshot, 'OPFS File snapshot is returned directly without an intermediate slice Blob');
   assert.equal(await streamed.text(), 'firstsecond');
-  assert.equal(streamed.type, 'video/mp4');
+  assert.equal(streamed.type, '', 'the OPFS snapshot MIME is not trusted; the MP4 signature sets the final MIME later');
   assert.equal(closed, true);
   assert.match(removed, /^zero-video-.*\.part$/);
   assert.equal(aborted, false);
+
+  // Large chunks remain Blob objects all the way into the writable sink; the
+  // sink does not call arrayBuffer(), text(), or construct a byte-array copy.
+  const largeChunk = new Blob([new Uint8Array(16 * 1024 * 1024)]);
+  let largeWritten: Blob | undefined;
+  let largeRemoved = false;
+  const largeSnapshot = new File([largeChunk], 'large.part');
+  setNavigator({ storage: { async getDirectory() {
+    return {
+      async getFileHandle() {
+        return {
+          async createWritable() {
+            return { async write(blob: Blob) { largeWritten = blob; }, async close() {}, async abort() {} };
+          },
+          async getFile() { return largeSnapshot; },
+        };
+      },
+      async removeEntry() { largeRemoved = true; },
+    };
+  } } });
+  const largeSink = await createVideoChunkSink('video/mp4');
+  await largeSink.append(largeChunk);
+  assert.equal(largeWritten, largeChunk, 'large Blob is passed directly to OPFS write');
+  assert.equal((await largeSink.finalize()).size, largeChunk.size);
+  assert.equal(largeRemoved, true);
 
   setNavigator({});
   const memory = await createVideoChunkSink('video/webm');
@@ -54,7 +82,7 @@ try {
           async createWritable() {
             return { async write() {}, async close() {}, async abort() { abortCalled = true; } };
           },
-          async getFile() { return new Blob(['unused']) as File; },
+          async getFile() { return new File(['unused'], 'unused.part'); },
         };
       },
       async removeEntry() { abortRemoved = true; },
@@ -92,7 +120,7 @@ try {
               async abort() { writerAborted = true; },
             };
           },
-          async getFile() { return new Blob(); },
+          async getFile() { return new File([], 'unused.part'); },
         };
       },
       async removeEntry() { writeRemoved = true; },
@@ -104,7 +132,28 @@ try {
   assert.equal(writerAborted, true);
   assert.equal(writeRemoved, true);
 
-  console.log('videoChunkSink: OPFS streaming, snapshot finalization, memory fallback, setup failure, write failure and abort cleanup passed');
+  let mismatchRemoved = false;
+  let mismatchAborted = false;
+  setNavigator({ storage: { async getDirectory() {
+    return {
+      async getFileHandle() {
+        return {
+          async createWritable() {
+            return { async write() {}, async close() {}, async abort() { mismatchAborted = true; } };
+          },
+          async getFile() { return new File(['short'], 'short.part'); },
+        };
+      },
+      async removeEntry() { mismatchRemoved = true; },
+    };
+  } } });
+  const mismatch = await createVideoChunkSink('video/mp4');
+  await mismatch.append(new Blob(['expected-longer']));
+  await assert.rejects(mismatch.finalize(), /unvollständige Videodatei/);
+  assert.equal(mismatchAborted, true, 'failed finalization aborts/closes the writable handle');
+  assert.equal(mismatchRemoved, true, 'failed finalization removes the temporary OPFS entry');
+
+  console.log('videoChunkSink: direct OPFS File snapshot, large Blob streaming, memory fallback, setup/write/finalize failure and abort cleanup checks passed');
 } finally {
   if (originalNavigator) Object.defineProperty(globalThis, 'navigator', originalNavigator);
   else Reflect.deleteProperty(globalThis, 'navigator');
