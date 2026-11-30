@@ -27,7 +27,8 @@ class FakeVideo extends EventTarget {
   }
   async play(){
     this.paused=false;this.onPlay?.();
-    if(this.mode==='play-timeout')return await new Promise<void>(()=>{});\n    if(this.mode==='late-play')return await new Promise<void>(resolve=>setTimeout(resolve,80));
+    if(this.mode==='play-timeout')return await new Promise<void>(()=>{});
+    if(this.mode==='late-play')return await new Promise<void>(resolve=>setTimeout(resolve,80));
     if(this.mode==='play-error')queueMicrotask(()=>{this.error={code:3,message:'decoder failed after canplay'} as MediaError;this.dispatchEvent(new Event('error'));});
     return;
   }
@@ -145,7 +146,12 @@ const blob=new Blob([new Uint8Array([0,0,0,8,102,116,121,112])],{type:'video/mp4
   const f=fixture('canplay-timeout');await assert.rejects(f.run(blob),/Timeout bei canplay/);assert.equal(f.revoked.length,1);
 }
 {
-  const f=fixture('late-play');await assert.rejects(f.run(blob),/video.play\\(\\) wurde nicht rechtzeitig freigegeben/);\n  const pausesAtTimeout=f.video.pauseCalls;await new Promise(resolve=>setTimeout(resolve,90));\n  assert.ok(f.video.pauseCalls>pausesAtTimeout,'late native play() resolution pauses again after timeout and teardown');assert.equal(f.revoked.length,1);\n}\n{\n  const f=fixture('play-timeout');await assert.rejects(f.run(blob),/video.play\(\) wurde nicht rechtzeitig freigegeben/);assert.equal(f.revoked.length,1);
+  const f=fixture('late-play');await assert.rejects(f.run(blob),/video.play\\(\\) wurde nicht rechtzeitig freigegeben/);
+  const pausesAtTimeout=f.video.pauseCalls;await new Promise(resolve=>setTimeout(resolve,90));
+  assert.ok(f.video.pauseCalls>pausesAtTimeout,'late native play() resolution pauses again after timeout and teardown');assert.equal(f.revoked.length,1);
+}
+{
+  const f=fixture('play-timeout');await assert.rejects(f.run(blob),/video.play\(\) wurde nicht rechtzeitig freigegeben/);assert.equal(f.revoked.length,1);
 }
 {
   const f=fixture();(f.video as unknown as {requestVideoFrameCallback?:unknown}).requestVideoFrameCallback=undefined;
