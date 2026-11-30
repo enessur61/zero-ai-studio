@@ -5,7 +5,7 @@ export interface Mp4TrackPresence {
   videoSampleBytes: number; audioSampleBytes: number;
 }
 interface Box { type:string; offset:number; size:number; headerSize:number }
-interface Track { id:number; kind:'vide'|'soun'; sampleCount:number; sampleBytes:number }
+interface Track { id:number; kind:'vide'|'soun'; sampleCount:number; sampleBytes:number; hasSampleDescription:boolean }
 const MAX_META=64*1024*1024, MAX_SAMPLES=5_000_000;
 function boxHeader(d:Uint8Array,o:number,available:number):Box {
   if(o+8>d.length) throw Error('MP4 enthält einen unvollständigen Box-Header.');
@@ -50,7 +50,7 @@ function classicSamples(d:Uint8Array,stbl:Box,mdats:Array<{start:number;end:numb
  if(ix!==sizes.length)throw Error('MP4 Sample-Anzahl stimmt nicht mit stsc überein.');
  return {count:sizes.length,bytes:total};
 }
-function trexDefaults(d:Uint8Array,moov:Box){const m=kids(d,moov).find(x=>x.type==='mvex'),out=new Map<number,number>();if(m)for(const t of kids(d,m).filter(x=>x.type==='trex')){const q=p(t);out.set(u32(d,q+4,t.offset+t.size),u32(d,q+12,t.offset+t.size));}return out;}
+function trexDefaults(d:Uint8Array,moov:Box){const m=kids(d,moov).find(x=>x.type==='mvex'),out=new Map<number,number>();if(m)for(const t of kids(d,m).filter(x=>x.type==='trex')){const q=p(t);out.set(u32(d,q+4,t.offset+t.size),u32(d,q+16,t.offset+t.size));}return out;}
 function tfhdInfo(d:Uint8Array,b:Box){const q=p(b),end=b.offset+b.size,flags=fullFlags(d,b),id=u32(d,q+4,end);let c=q+8,base:number|null=null,def=0;if(flags&1){base=u64(d,c,end);c+=8;}if(flags&2)c+=4;if(flags&8)c+=4;if(flags&16)def=u32(d,c,end);return {id,base,def,defaultMoof:Boolean(flags&0x020000)};}
 function fragmentRun(d:Uint8Array,b:Box,def:number,base:number|null,mdats:Array<{start:number;end:number}>){
  const q=p(b),end=b.offset+b.size,flags=fullFlags(d,b),count=u32(d,q+4,end);if(!count||count>MAX_SAMPLES)throw Error('MP4-Fragment ohne gültige Samples.');
@@ -68,9 +68,9 @@ export async function inspectMp4Tracks(blob:Blob):Promise<Mp4TrackPresence>{
  if(!ftyp||!moovBytes||!mdats.length)throw Error('MP4 unvollständig: ftyp, moov oder mdat fehlen.');
  const moov=boxHeader(moovBytes,0,moovBytes.length);if(moov.headerSize!==moovHeader)throw Error('MP4-moov Header inkonsistent.');
  const tracks:Track[]=[];
- for(const trak of kids(moovBytes,moov).filter(x=>x.type==='trak')){const a=kids(moovBytes,trak),tkhd=a.find(x=>x.type==='tkhd'),mdia=a.find(x=>x.type==='mdia');if(!tkhd||!mdia)continue;const m=kids(moovBytes,mdia),h=m.find(x=>x.type==='hdlr'),kind=h?handler(moovBytes,h):'';if(kind!=='vide'&&kind!=='soun')continue;const minf=m.find(x=>x.type==='minf'),stbl=minf?kids(moovBytes,minf).find(x=>x.type==='stbl'):undefined;const sample=stbl?classicSamples(moovBytes,stbl,mdats):{count:0,bytes:0};tracks.push({id:trackId(moovBytes,tkhd),kind,sampleCount:sample.count,sampleBytes:sample.bytes});}
+ for(const trak of kids(moovBytes,moov).filter(x=>x.type==='trak')){const a=kids(moovBytes,trak),tkhd=a.find(x=>x.type==='tkhd'),mdia=a.find(x=>x.type==='mdia');if(!tkhd||!mdia)continue;const m=kids(moovBytes,mdia),h=m.find(x=>x.type==='hdlr'),kind=h?handler(moovBytes,h):'';if(kind!=='vide'&&kind!=='soun')continue;const minf=m.find(x=>x.type==='minf'),stbl=minf?kids(moovBytes,minf).find(x=>x.type==='stbl'):undefined;const sample=stbl?classicSamples(moovBytes,stbl,mdats):{count:0,bytes:0};tracks.push({id:trackId(moovBytes,tkhd),kind,sampleCount:sample.count,sampleBytes:sample.bytes,hasSampleDescription:Boolean(stbl&&sampleDescription(moovBytes,stbl))});}
  const defaults=trexDefaults(moovBytes,moov);
- for(const moof of moofs){const data=new Uint8Array(await blob.slice(moof.offset,moof.offset+moof.size).arrayBuffer()),local=boxHeader(data,0,data.length);for(const traf of kids(data,local).filter(x=>x.type==='traf')){const parts=kids(data,traf),tf=parts.find(x=>x.type==='tfhd');if(!tf)continue;const info=tfhdInfo(data,tf),track=tracks.find(t=>t.id===info.id);if(!track)continue;const base=info.base??(info.defaultMoof?moof.offset:null);for(const trun of parts.filter(x=>x.type==='trun')){const run=fragmentRun(data,trun,info.def||defaults.get(info.id)||0,base,mdats);track.sampleCount+=run.count;track.sampleBytes+=run.bytes;}}}
+ for(const moof of moofs){const data=new Uint8Array(await blob.slice(moof.offset,moof.offset+moof.size).arrayBuffer()),local=boxHeader(data,0,data.length);for(const traf of kids(data,local).filter(x=>x.type==='traf')){const parts=kids(data,traf),tf=parts.find(x=>x.type==='tfhd');if(!tf)continue;const info=tfhdInfo(data,tf),track=tracks.find(t=>t.id===info.id);if(!track)continue;if(!track.hasSampleDescription)throw Error('MP4-Fragment-Track besitzt keine Sample-Beschreibung.');const base=info.base??(info.defaultMoof?moof.offset:null);for(const trun of parts.filter(x=>x.type==='trun')){const run=fragmentRun(data,trun,info.def||defaults.get(info.id)||0,base,mdats);track.sampleCount+=run.count;track.sampleBytes+=run.bytes;}}}
  const audio=tracks.filter(t=>t.kind==='soun'),video=tracks.filter(t=>t.kind==='vide');
  const audioSampleCount=audio.reduce((s,t)=>s+t.sampleCount,0),videoSampleCount=video.reduce((s,t)=>s+t.sampleCount,0);
  const audioSampleBytes=audio.reduce((s,t)=>s+t.sampleBytes,0),videoSampleBytes=video.reduce((s,t)=>s+t.sampleBytes,0);
