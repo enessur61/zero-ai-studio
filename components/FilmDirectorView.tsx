@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   Clapperboard,
   Film,
@@ -59,6 +59,7 @@ export function FilmDirectorView({
   const [productionWarnings, setProductionWarnings] = useState<string[]>([]);
   const [productionVideo, setProductionVideo] = useState<VideoRenderResult | null>(null);
   const [productionVideoProjectId, setProductionVideoProjectId] = useState('');
+  const productionAbortControllerRef = useRef<AbortController | null>(null);
   const [continuitySeries, setContinuitySeries] = useState<ContinuitySeries[]>([]);
   const [selectedSeriesId, setSelectedSeriesId] = useState('');
   const [continuityDetail, setContinuityDetail] = useState<ContinuitySeriesDetail | null>(null);
@@ -89,6 +90,10 @@ export function FilmDirectorView({
   useEffect(() => () => {
     if (productionVideo?.videoUrl.startsWith('blob:')) URL.revokeObjectURL(productionVideo.videoUrl);
   }, [productionVideo]);
+
+  useEffect(() => () => {
+    productionAbortControllerRef.current?.abort();
+  }, []);
 
   // A rendered episode can retain a large 20-minute Blob. Release it when the
   // user switches to another project instead of keeping the hidden export in
@@ -233,6 +238,8 @@ export function FilmDirectorView({
     e.preventDefault();
     if (!idea.trim() || directing) return;
     setDirecting(true);
+    const abortController = new AbortController();
+    productionAbortControllerRef.current = abortController;
     setError(null);
     setProductionWarnings([]);
     setProductionVideo(null);
@@ -286,28 +293,34 @@ export function FilmDirectorView({
           setActiveProjectId(saved.project.id);
           return saved.project;
         },
-        renderVideo: async (project, onRenderProgress) => renderTimelineVideo({
+        renderVideo: async (project, onRenderProgress, signal) => renderTimelineVideo({
           scenes: project.scenes,
           aspectRatio: '9:16',
           burnSubtitles: true,
           includeSceneVoiceovers: true,
           onProgress: onRenderProgress,
+          signal,
         }),
       }, (progress) => setProductionProgress({
         percent: progress.percent,
         label: progress.label,
-      }));
+      }), abortController.signal);
       setProductionWarnings(result.warnings);
       setProductionVideo(result.video);
       setProductionVideoProjectId(result.project.id);
       setActiveProjectId(result.project.id);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Autonome Episode fehlgeschlagen');
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        setError('Produktion wurde abgebrochen. Bereits gespeicherte Szenen bleiben erhalten; der unvollständige Videoexport wurde verworfen.');
+      } else {
+        setError(err instanceof Error ? err.message : 'Autonome Episode fehlgeschlagen');
+      }
       setProductionProgress((current) => ({
         ...current,
         label: err instanceof Error ? err.message : 'Produktion wurde unterbrochen.',
       }));
     } finally {
+      if (productionAbortControllerRef.current === abortController) productionAbortControllerRef.current = null;
       setDirecting(false);
     }
   }
@@ -568,6 +581,18 @@ export function FilmDirectorView({
                   style={{ width: `${productionProgress.percent}%` }}
                 />
               </div>
+              {directing && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    productionAbortControllerRef.current?.abort();
+                    setProductionProgress((current) => ({ ...current, label: 'Abbruch wird ausgeführt – ZERO gibt Recorder, Audio und Bildspeicher frei...' }));
+                  }}
+                  className="min-h-[40px] w-full rounded-lg border border-rose-400/30 bg-rose-500/10 px-3 text-xs font-medium text-rose-200"
+                >
+                  Produktion abbrechen
+                </button>
+              )}
             </div>
           )}
           {productionWarnings.length > 0 && (
