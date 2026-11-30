@@ -233,8 +233,11 @@ export async function renderTimelineVideo(
 ): Promise<VideoRenderResult> {
   const { scenes, aspectRatio, burnSubtitles, audioUrl, includeSceneVoiceovers = true, signal, audioContext: suppliedAudioContext, audioContextReady, audioKeepAlive, onProgress } =
     options;
+  let lifecycleError: Error | null = null;
+  let activeSceneLoadController: AbortController | null = null;
   const throwIfAborted = () => {
     if (signal?.aborted) throw abortError();
+    if (lifecycleError) throw lifecycleError;
   };
   throwIfAborted();
   const renderScenes = normalizeSceneDurationsForRender(scenes);
@@ -531,8 +534,15 @@ export async function renderTimelineVideo(
   });
   void stopped.catch(() => undefined);
   const requestRecorderStop = () => {
-    if (recorder.state !== 'recording') return;
+    // Recorder.stop() and its timeout are single-shot. Abort, visibility,
+    // watchdog and render-finally can race on iOS lifecycle transitions.
+    if (stopRequested || stoppedSettled) return;
     stopRequested = true;
+    if (recorder.state !== 'recording') {
+      failStopped(new Error('MediaRecorder war vor dem kontrollierten Stop bereits inaktiv.'));
+      releaseRecorderBuffers();
+      return;
+    }
     stopTimeoutId = window.setTimeout(() => {
       failStopped(new Error('MediaRecorder hat nach dem Stop-Aufruf kein stop-Event geliefert.'));
       releaseRecorderBuffers();
@@ -544,8 +554,29 @@ export async function renderTimelineVideo(
     }
   };
 
+  const stopForLifecycleChange = (reason: Error) => {
+    if (lifecycleError || stoppedSettled) return;
+    lifecycleError = reason;
+    activeSceneLoadController?.abort();
+    failStopped(reason);
+    requestRecorderStop();
+  };
+  const handleExternalAbort = () => stopForLifecycleChange(abortError());
+  const handleVisibilityChange = () => {
+    if (document.visibilityState === 'hidden') {
+      stopForLifecycleChange(new Error('Safari hat ZERO in den Hintergrund verschoben. Der Videoexport wurde sicher abgebrochen; bitte ZERO während des Renderns im Vordergrund geöffnet lassen.'));
+    }
+  };
+  const handlePageHide = () => stopForLifecycleChange(new Error('Safari hat die ZERO-Seite verlassen. Der unvollständige Videoexport wurde verworfen.'));
+  signal?.addEventListener('abort', handleExternalAbort, { once: true });
+  document.addEventListener('visibilitychange', handleVisibilityChange);
+  window.addEventListener('pagehide', handlePageHide);
+  if (signal?.aborted) handleExternalAbort();
+
   // Watchdog beyond the 20-minute timeline limit; the timeline itself is validated above.
-  const hardTimeoutId = window.setTimeout(requestRecorderStop, MAX_VIDEO_DURATION_SEC * 1000 + 120_000);
+  const hardTimeoutId = window.setTimeout(() => {
+    stopForLifecycleChange(new Error('Der Videoexport hat das 22-Minuten-Sicherheitszeitfenster überschritten und wurde abgebrochen.'));
+  }, MAX_VIDEO_DURATION_SEC * 1000 + 120_000);
 
   const totalFrames = Math.floor(rawTotal * fps);
   let frameIndex = 0;
@@ -577,10 +608,15 @@ export async function renderTimelineVideo(
     for (let sIdx = 0; sIdx < renderScenes.length; sIdx++) {
       throwIfAborted();
       const scene = renderScenes[sIdx];
+      activeSceneLoadController = new AbortController();
+      const abortSceneLoad = () => activeSceneLoadController?.abort();
+      signal?.addEventListener('abort', abortSceneLoad, { once: true });
       const [sceneImage, sceneVideo] = await Promise.all([
-        scene.imageUrl ? loadImage(scene.imageUrl).catch(() => null) : Promise.resolve(null),
-        scene.videoUrl ? loadVideo(scene.videoUrl).catch(() => null) : Promise.resolve(null),
+        scene.imageUrl ? loadImage(scene.imageUrl, activeSceneLoadController.signal).catch((error) => { if (error instanceof DOMException && error.name === 'AbortError') throw error; return null; }) : Promise.resolve(null),
+        scene.videoUrl ? loadVideo(scene.videoUrl, activeSceneLoadController.signal).catch((error) => { if (error instanceof DOMException && error.name === 'AbortError') throw error; return null; }) : Promise.resolve(null),
       ]);
+      signal?.removeEventListener('abort', abortSceneLoad);
+      activeSceneLoadController = null;
       throwIfAborted();
       loadedImages[sIdx] = sceneImage;
       loadedVideos[sIdx] = sceneVideo;
@@ -676,7 +712,7 @@ export async function renderTimelineVideo(
         const frameWorkMs = performance.now() - frameStartedAt;
         const remainingFrameMs = Math.max(0, 1000 / fps - frameWorkMs);
         if (remainingFrameMs > 0) {
-          await new Promise((resolve) => window.setTimeout(resolve, remainingFrameMs));
+          await waitForFrame(remainingFrameMs, signal);
         }
       }
       sceneVideo?.pause();
@@ -701,6 +737,11 @@ export async function renderTimelineVideo(
     renderError = error;
   } finally {
     window.clearTimeout(hardTimeoutId);
+    signal?.removeEventListener('abort', handleExternalAbort);
+    document.removeEventListener('visibilitychange', handleVisibilityChange);
+    window.removeEventListener('pagehide', handlePageHide);
+    activeSceneLoadController?.abort();
+    activeSceneLoadController = null;
     if (recorder.state === 'recording') requestRecorderStop();
     else if (!stoppedSettled && !stopRequested) {
       failStopped(new Error('MediaRecorder wurde vorzeitig beendet, bevor der Export abgeschlossen war.'));
