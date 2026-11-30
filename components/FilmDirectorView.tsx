@@ -340,6 +340,10 @@ export function FilmDirectorView({
         percent: progress.percent,
         label: progress.label,
       }), abortController.signal);
+      if (abortController.signal.aborted) {
+        if (result.video.videoUrl.startsWith('blob:')) URL.revokeObjectURL(result.video.videoUrl);
+        throw new DOMException('ZERO-Produktion wurde abgebrochen.', 'AbortError');
+      }
       setProductionWarnings(result.warnings);
       setProductionVideo(result.video);
       setProductionVideoProjectId(result.project.id);
