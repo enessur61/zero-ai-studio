@@ -711,7 +711,7 @@ export function FilmDirectorView({
                     if (componentMountedRef.current && productionVideoRef.current === video && activeProjectIdRef.current === projectId) {
                       setProductionExportMessage(action === 'shared'
                         ? 'MP4 geteilt. Die temporäre Vorschau wurde zur Speicherfreigabe geschlossen.'
-                        : 'Download gestartet. Die Vorschau wurde freigegeben; der Download-Link bleibt kurzzeitig verfügbar.');
+                        : 'Safari wurde zum Download aufgefordert. Die Vorschau wurde freigegeben; den tatsächlichen Downloadabschluss kann die Web-App nicht bestätigen.');
                       // Only clear the exact export that was shared/downloaded;
                       // a newer render or project switch must not be changed by
                       // a stale completion from an older share sheet.
