@@ -1356,6 +1356,63 @@ try {
     assert.equal(revoked.filter((url) => url === 'blob:parallel-second').length, 1);
   }
 
+  // Lease A expires synchronously while lease B is inside its own
+  // visibilitychange getter. The leases share window lifecycle events but
+  // retain independent documents, clocks, timers and URL ownership.
+  {
+    const first = makeLifecycle();
+    const second = makeLifecycle();
+    second.lifecycle.window = first.windowTarget as unknown as DownloadLeaseLifecycle['window'];
+    scheduleDownloadUrlRevocation('blob:interleaved-first', 5_000, first.lifecycle);
+    scheduleDownloadUrlRevocation('blob:interleaved-second', 8_000, second.lifecycle);
+    const firstTimer = [...first.timers.values()][0];
+    const secondTimerBefore = [...second.timers.entries()][0];
+    first.advance(5_000, false);
+    let firstFiredInsideSecondGetter = false;
+    Object.defineProperty(second.documentTarget, 'visibilityState', {
+      configurable: true,
+      get() {
+        if (!firstFiredInsideSecondGetter) {
+          firstFiredInsideSecondGetter = true;
+          first.timers.clear();
+          firstTimer.callback();
+        }
+        return 'visible';
+      },
+    });
+    second.documentTarget.dispatch('visibilitychange');
+    assert.equal(firstFiredInsideSecondGetter, true);
+    assert.equal(revoked.filter((url) => url === 'blob:interleaved-first').length, 1,
+      'first URL expires while second lease handles visibilitychange');
+    assert.equal(revoked.includes('blob:interleaved-second'), false,
+      'first expiry cannot revoke the second URL');
+    assert.equal(second.timers.size, 1, 'second lease keeps its own timer during first expiry');
+    assert.equal([...second.timers.entries()][0][0], secondTimerBefore[0],
+      'first expiry does not replace second timer');
+
+    // A failed clearTimeout leaves only a physically stale timer. The second
+    // lease must still resume once and ignore the stale and duplicate callback.
+    const [secondOldId, secondOld] = [...second.timers.entries()][0];
+    second.advance(2_000, false);
+    second.failNextClear();
+    second.windowTarget.dispatch('pagehide');
+    assert.equal(second.timers.has(secondOldId), true);
+    second.windowTarget.dispatch('pageshow');
+    assert.equal(second.timers.size, 1);
+    const secondCurrent = [...second.timers.entries()].find(([id]) => id !== secondOldId);
+    assert.ok(secondCurrent);
+    secondOld.callback();
+    secondOld.callback();
+    assert.equal(second.timers.get(secondCurrent[0]), secondCurrent[1],
+      'stale and duplicate callbacks cannot disturb the resumed second lease');
+    second.advance(5_999);
+    assert.equal(revoked.includes('blob:interleaved-second'), false);
+    second.advance(1);
+    assert.equal(revoked.filter((url) => url === 'blob:interleaved-second').length, 1);
+    secondCurrent[1].callback();
+    assert.equal(revoked.filter((url) => url === 'blob:interleaved-second').length, 1);
+  }
+
   console.log('videoDownloadLease: visible-time lease, hidden/pagehide pause, pageshow resume, stale timer and exact-once cleanup fixtures passed');
 } finally {
   URL.revokeObjectURL = originalRevoke;
