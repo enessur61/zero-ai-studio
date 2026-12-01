@@ -1222,6 +1222,7 @@ function setRaceVisibilityForClearTest(value) { Object.defineProperty(window.doc
   // Actual React download: injected Date.now synchronously re-enters pagehide
   // and pageshow while the lease reserves its initial timer. The reservation
   // is invalidated before the nested resume, leaving exactly one active timer.
+  while (harness.getActiveLongTimer(60_000)) harness.fireLongTimer(60_000);
   const clockReentryRootNode = window.document.createElement('div');
   window.document.body.appendChild(clockReentryRootNode);
   const clockReentryRoot = createRoot(clockReentryRootNode);
@@ -1232,9 +1233,11 @@ function setRaceVisibilityForClearTest(value) { Object.defineProperty(window.doc
   assert.equal(renderCalls[18].result.audioPlaybackVerified, false);
   nativeShareMode = 'unavailable';
   const dateNowOriginal = Date.now;
+  const pagehideAddsBeforeClock = harness.getListenerAddAttempts('window', 'pagehide');
   let clockDidReenter = false;
   Date.now = () => {
-    if (!clockDidReenter) {
+    if (!clockDidReenter &&
+        harness.getListenerAddAttempts('window', 'pagehide') > pagehideAddsBeforeClock) {
       clockDidReenter = true;
       window.dispatchEvent(new window.Event('pagehide'));
       window.dispatchEvent(new window.Event('pageshow'));
