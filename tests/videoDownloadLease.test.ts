@@ -1156,6 +1156,75 @@ try {
     assert.equal(revoked.filter((url) => url === 'blob:clock-reentrant-arm').length, 1);
   }
 
+
+  // A callback clock read may re-enter pagehide/pageshow and then throw.
+  // The queued resume must be drained after the read unwinds; otherwise the
+  // lease would have no timer despite the page being visible again.
+  {
+    const fake = makeLifecycle();
+    scheduleDownloadUrlRevocation('blob:callback-clock-reentrant-throw', 10_000, fake.lifecycle);
+    const old = [...fake.timers.values()][0].callback;
+    fake.advance(1_000, false);
+    const originalNow = fake.lifecycle.now;
+    let reentered = false;
+    fake.lifecycle.now = () => {
+      if (!reentered) {
+        reentered = true;
+        fake.windowTarget.dispatch('pagehide');
+        fake.windowTarget.dispatch('pageshow');
+        throw new Error('synthetic callback clock failure');
+      }
+      return originalNow();
+    };
+    old();
+    fake.lifecycle.now = originalNow;
+    assert.equal(reentered, true);
+    assert.equal(fake.timers.size, 1, 'clock failure after nested resume leaves one timer owner');
+    const [currentId, current] = [...fake.timers.entries()][0];
+    old();
+    assert.equal(fake.timers.get(currentId), current, 'stale callback cannot replace resumed timer');
+    fake.advance(8_999);
+    assert.equal(revoked.includes('blob:callback-clock-reentrant-throw'), false);
+    fake.advance(1);
+    assert.equal(revoked.filter((url) => url === 'blob:callback-clock-reentrant-throw').length, 1);
+  }
+
+  // A visibilityState getter can dispatch pageshow while its own read is in
+  // progress and then throw. The nested resume is deferred until the getter
+  // unwinds, preventing a visible lease from becoming permanently untimed.
+  {
+    const fake = makeLifecycle();
+    scheduleDownloadUrlRevocation('blob:callback-visibility-reentrant-throw', 10_000, fake.lifecycle);
+    const old = [...fake.timers.values()][0].callback;
+    fake.advance(2_000, false);
+    let getterReentered = false;
+    let getterReads = 0;
+    Object.defineProperty(fake.documentTarget, 'visibilityState', {
+      configurable: true,
+      get() {
+        getterReads += 1;
+        if (!getterReentered) {
+          getterReentered = true;
+          fake.windowTarget.dispatch('pagehide');
+          fake.windowTarget.dispatch('pageshow');
+          throw new Error('synthetic reentrant visibilityState failure');
+        }
+        return 'visible';
+      },
+    });
+    old();
+    assert.equal(getterReentered, true);
+    assert.equal(getterReads, 2, 'queued resume performs a fresh visibility read after unwinding');
+    assert.equal(fake.timers.size, 1, 'nested pageshow leaves exactly one resumed timer');
+    const [currentId, current] = [...fake.timers.entries()][0];
+    old();
+    assert.equal(fake.timers.get(currentId), current, 'completed callback cannot replace resumed owner');
+    fake.advance(7_999);
+    assert.equal(revoked.includes('blob:callback-visibility-reentrant-throw'), false);
+    fake.advance(1);
+    assert.equal(revoked.filter((url) => url === 'blob:callback-visibility-reentrant-throw').length, 1);
+  }
+
   console.log('videoDownloadLease: visible-time lease, hidden/pagehide pause, pageshow resume, stale timer and exact-once cleanup fixtures passed');
 } finally {
   URL.revokeObjectURL = originalRevoke;
