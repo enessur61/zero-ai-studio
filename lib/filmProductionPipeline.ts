@@ -1,4 +1,5 @@
 import { MAX_VIDEO_EXPORT_BYTES } from './videoValidation.ts';
+import { prepareVoiceSceneTiming } from './voiceScenePlanning.ts';
 import type { FilmScene, StudioProject } from '../src/types/zero.ts';
 import type { VideoRenderResult } from './localVideoCompositor.ts';
 
@@ -19,6 +20,8 @@ export interface FilmProductionPipelineServices {
   }>;
   generateVoiceover?(scene: FilmScene, signal?: AbortSignal): Promise<{ audioDataUrl: string; modelUsed?: string }>;
   stopVoiceoversAfterError?(error: unknown): boolean;
+  /** Optional local measurement of existing audio before the revised timeline is saved. */
+  measureVoiceDuration?(url: string, signal?: AbortSignal): Promise<number>;
   /** Returns a temporary browser object URL for a completed 5-second Wan MP4, or null when unavailable. */
   generateVideoClip?(scene: FilmScene, projectId: string, onProgress: (label: string) => void, signal?: AbortSignal): Promise<string | null>;
   /** Must confirm durable server persistence before a generated clip is used in the render. */
@@ -128,9 +131,19 @@ export async function runAutonomousFilmProduction(
     warnings.push('Kein Voiceover konnte mit einem freigegebenen kostenlosen Modell erzeugt werden. Der Videoexport wird ohne Sprecher-Audio fortgesetzt.');
   }
 
+  let plannedScenes = scenes;
+  if (services.measureVoiceDuration && scenes.some(scene => Boolean(scene.audioDataUrl))) {
+    throwIfAborted(signal);
+    onProgress?.({ percent: 60, label: 'ZERO stimmt Szenendauer und Sprecheraufnahmen ab...', stage: 'voiceover' });
+    const planned = await prepareVoiceSceneTiming(scenes, services.measureVoiceDuration, signal);
+    throwIfAborted(signal);
+    plannedScenes = planned.scenes;
+    warnings.push(...planned.warnings);
+  }
+
   // Generate no more than three Wan shots per episode. Worker-side daily and
   // concurrency gates remain authoritative; this is an additional client cap.
-  const renderScenes: FilmScene[] = scenes.map((scene) => ({ ...scene }));
+  const renderScenes: FilmScene[] = plannedScenes.map((scene) => ({ ...scene }));
   const temporaryClipUrls: string[] = [];
   let renderedVideo: VideoRenderResult | null = null;
   let preserveRenderedVideo = false;
