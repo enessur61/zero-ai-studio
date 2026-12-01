@@ -1270,6 +1270,15 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
                 playsInline
                 className="w-full rounded-xl bg-black border border-white/[0.08]"
               />
+              {result.subtitleSrt && (
+                <a
+                  href={'data:application/x-subrip;charset=utf-8,' + encodeURIComponent(result.subtitleSrt)}
+                  download="zero-untertitel.srt"
+                  className="w-full min-h-[44px] rounded-xl bg-white/[0.06] border border-white/[0.08] text-xs font-medium text-white inline-flex items-center justify-center"
+                >
+                  Untertitel (.srt) speichern · geschätzte Zeitmarken
+                </a>
+              )}
               <button
                 type="button"
                 onClick={() => void handleShareVideo()}
