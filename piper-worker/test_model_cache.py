@@ -93,13 +93,43 @@ class ModelCachePersistenceTests(unittest.TestCase):
 
 
 
+    def test_voice_loader_rejects_non_cpu_execution_provider(self):
+        class FakeSession:
+            def get_providers(self):
+                return ["AzureExecutionProvider", "CPUExecutionProvider"]
+
+        fake_voice = type("FakeVoice", (), {"session": FakeSession()})()
+        with patch.object(app, "voice", None), patch("app.download"), patch(
+            "app.PiperVoice.load", return_value=fake_voice
+        ) as load_voice:
+            with self.assertRaisesRegex(RuntimeError, "CPU-only policy violation"):
+                app.get_voice()
+            load_voice.assert_called_once_with(str(app.MODEL), use_cuda=False)
+            self.assertIsNone(app.voice)
+
+    def test_health_reports_active_cpu_provider_after_load(self):
+        class FakeSession:
+            def get_providers(self):
+                return ["CPUExecutionProvider"]
+
+        fake_voice = type("FakeVoice", (), {"session": FakeSession()})()
+        with patch.object(app, "APP_TOKEN", "zero-ci-worker-token-with-at-least-32-characters"), patch.object(app, "voice", fake_voice):
+            payload = app.health()
+
+        self.assertEqual(payload["execution_providers"], ["CPUExecutionProvider"])
+        self.assertEqual(payload["active_execution_providers"], ["CPUExecutionProvider"])
+        self.assertEqual(payload["execution_provider_policy"], "CPU_ONLY")
+
     def test_health_payload_matches_server_readiness_contract(self):
-        with patch.object(app, "APP_TOKEN", "zero-ci-worker-token-with-at-least-32-characters"):
+        with patch.object(app, "APP_TOKEN", "zero-ci-worker-token-with-at-least-32-characters"), patch.object(app, "voice", None):
             payload = app.health()
 
         self.assertEqual(payload["ok"], True)
         self.assertEqual(payload["auth_configured"], True)
         self.assertEqual(payload["engine"], "Piper ONNX CPU")
+        self.assertEqual(payload["execution_providers"], ["CPUExecutionProvider"])
+        self.assertEqual(payload["active_execution_providers"], [])
+        self.assertEqual(payload["execution_provider_policy"], "CPU_ONLY")
         self.assertEqual(payload["model_id"], "de_DE-thorsten-medium")
         self.assertEqual(payload["voice"], "de_DE-thorsten-medium")
         self.assertEqual(payload["engine_version"], "1.8.0")

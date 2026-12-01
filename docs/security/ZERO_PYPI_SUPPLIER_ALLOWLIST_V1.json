@@ -1,0 +1,833 @@
+{
+  "schema_version": "1.0.0",
+  "policy_id": "ZERO-PYPI-SUPPLIER",
+  "policy_version": "1.0.0",
+  "generated_for": "Batch 53",
+  "repository": "enessur61/zero-ai-studio",
+  "evidence_lock": {
+    "wheel_count": 44,
+    "sha256": "65c739dadb4463d7d0c358c5e630b7c7f7161b2a174c5203860a0742a5db5acd",
+    "source_snapshot": "Batch 51 CI artifact 15277152267"
+  },
+  "decision_rule": "A publisher is approved only if S1-S6 are independently evidenced for the exact locked wheel and S7 is explicitly authorized. Unknown, unavailable, branch/tag mutable, or unverified evidence fails closed.",
+  "gates": {
+    "S1_exact_wheel_attestation": "PASS for these 25 entries: verified PEP 740 bundle subject filename and SHA-256 from Batch 51/52 evidence",
+    "S2_publisher_identity": "PASS for these 25 entries: Sigstore identity, repository, workflow path, ref and environment from verified PEP 740 certificate",
+    "S3_canonical_project_repository_mapping": "NOT_VERIFIED_PER_PROJECT in Batch 53; PyPI documentation says Trusted Publishing can verify GitHub project URLs at upload time, but current project metadata/official ownership was not independently captured for every row",
+    "S4_release_workflow_and_environment": "PARTIAL; exact workflow files reviewed at refs and environment names recorded, but actual run logs/configuration and environment approval controls not independently retrieved for every package",
+    "S5_workflow_integrity_and_branch_tag_protection": "NOT_VERIFIED; branch/ruleset/tag-protection settings unavailable in the connected repository evidence; mutable refs/action dependencies are explicitly noted per package",
+    "S6_build_to_exact_wheel_provenance": "NOT_VERIFIED_FOR_ALLOWLIST; candidate SLSA/GitHub artifact attestations exist for selected projects but exact locked wheel subject digest and release-run verification evidence were not captured for approval",
+    "S7_zero_allowlist_authorization": "NOT_GRANTED"
+  },
+  "approved_publishers": [],
+  "approved_wheels": [],
+  "held_package_count": 25,
+  "packages": [
+    {
+      "name": "anyio",
+      "version": "4.16.0",
+      "repo": "agronholm/anyio",
+      "workflow": ".github/workflows/publish.yml",
+      "ref": "4.16.0",
+      "blob": "b44bbf11266b27fc5e73e6a462dd027c3e69f062",
+      "environment": "release",
+      "branch_ref": false,
+      "notes": [
+        "Workflow uses action version tags rather than immutable SHAs for checkout/setup-python/upload-artifact; no exact wheel-bound SLSA verification captured."
+      ],
+      "pypi_publish_attestation": "VERIFIED",
+      "decision": "ATTESTATION_VERIFIED_POLICY_HOLD",
+      "gates": {
+        "S1": "PASS",
+        "S2": "PASS",
+        "S3": "NOT_VERIFIED",
+        "S4": "PARTIAL",
+        "S5": "NOT_VERIFIED",
+        "S6": "NOT_VERIFIED",
+        "S7": "NOT_GRANTED"
+      },
+      "branch_or_tag_protection": "NOT_VERIFIED",
+      "exact_workflow_revision": {
+        "ref": "4.16.0",
+        "git_blob_sha1": "b44bbf11266b27fc5e73e6a462dd027c3e69f062",
+        "commit_sha_bound_by_publish_attestation": false
+      }
+    },
+    {
+      "name": "attrs",
+      "version": "26.1.0",
+      "repo": "python-attrs/attrs",
+      "workflow": ".github/workflows/pypi-package.yml",
+      "ref": "26.1.0",
+      "blob": "78d98f68088e224f44b7eed9935ffaa9de50b921",
+      "environment": "release-pypi",
+      "branch_ref": false,
+      "notes": [
+        "Build action enables GitHub build provenance; exact locked-wheel subject digest and verification result not independently captured. Separate TestPyPI and PyPI environments exist."
+      ],
+      "pypi_publish_attestation": "VERIFIED",
+      "decision": "ATTESTATION_VERIFIED_POLICY_HOLD",
+      "gates": {
+        "S1": "PASS",
+        "S2": "PASS",
+        "S3": "NOT_VERIFIED",
+        "S4": "PARTIAL",
+        "S5": "NOT_VERIFIED",
+        "S6": "NOT_VERIFIED",
+        "S7": "NOT_GRANTED"
+      },
+      "branch_or_tag_protection": "NOT_VERIFIED",
+      "exact_workflow_revision": {
+        "ref": "26.1.0",
+        "git_blob_sha1": "78d98f68088e224f44b7eed9935ffaa9de50b921",
+        "commit_sha_bound_by_publish_attestation": false
+      }
+    },
+    {
+      "name": "cattrs",
+      "version": "26.2.1",
+      "repo": "python-attrs/cattrs",
+      "workflow": ".github/workflows/pypi-package.yml",
+      "ref": "v26.2.1",
+      "blob": "5e6b3ced5534f780068b3b4f0b61efea44f17a6f",
+      "environment": "release-pypi",
+      "branch_ref": false,
+      "notes": [
+        "Separate TestPyPI and PyPI jobs; no exact wheel-bound SLSA verification captured."
+      ],
+      "pypi_publish_attestation": "VERIFIED",
+      "decision": "ATTESTATION_VERIFIED_POLICY_HOLD",
+      "gates": {
+        "S1": "PASS",
+        "S2": "PASS",
+        "S3": "NOT_VERIFIED",
+        "S4": "PARTIAL",
+        "S5": "NOT_VERIFIED",
+        "S6": "NOT_VERIFIED",
+        "S7": "NOT_GRANTED"
+      },
+      "branch_or_tag_protection": "NOT_VERIFIED",
+      "exact_workflow_revision": {
+        "ref": "v26.2.1",
+        "git_blob_sha1": "5e6b3ced5534f780068b3b4f0b61efea44f17a6f",
+        "commit_sha_bound_by_publish_attestation": false
+      }
+    },
+    {
+      "name": "click",
+      "version": "8.5.1",
+      "repo": "pallets/click",
+      "workflow": ".github/workflows/publish.yaml",
+      "ref": "8.5.1",
+      "blob": "0dc1dbc3ece33d1e9383fe9c24e12776f0642e5d",
+      "environment": "publish",
+      "branch_ref": false,
+      "notes": [
+        "PyPA publisher pinned to full commit; no exact wheel-bound SLSA verification captured."
+      ],
+      "pypi_publish_attestation": "VERIFIED",
+      "decision": "ATTESTATION_VERIFIED_POLICY_HOLD",
+      "gates": {
+        "S1": "PASS",
+        "S2": "PASS",
+        "S3": "NOT_VERIFIED",
+        "S4": "PARTIAL",
+        "S5": "NOT_VERIFIED",
+        "S6": "NOT_VERIFIED",
+        "S7": "NOT_GRANTED"
+      },
+      "branch_or_tag_protection": "NOT_VERIFIED",
+      "exact_workflow_revision": {
+        "ref": "8.5.1",
+        "git_blob_sha1": "0dc1dbc3ece33d1e9383fe9c24e12776f0642e5d",
+        "commit_sha_bound_by_publish_attestation": false
+      }
+    },
+    {
+      "name": "filelock",
+      "version": "4.3.2",
+      "repo": "tox-dev/filelock",
+      "workflow": ".github/workflows/release.yaml",
+      "ref": "4.3.2",
+      "blob": "2f19db978c5f162b8dacf5f024fe67f61a5f7c37",
+      "environment": "release",
+      "branch_ref": false,
+      "notes": [
+        "Reusable tox-dev workflow pinned to full commit; PyPA action uses version tag v1.14.3 rather than immutable SHA; no exact wheel-bound SLSA verification captured."
+      ],
+      "pypi_publish_attestation": "VERIFIED",
+      "decision": "ATTESTATION_VERIFIED_POLICY_HOLD",
+      "gates": {
+        "S1": "PASS",
+        "S2": "PASS",
+        "S3": "NOT_VERIFIED",
+        "S4": "PARTIAL",
+        "S5": "NOT_VERIFIED",
+        "S6": "NOT_VERIFIED",
+        "S7": "NOT_GRANTED"
+      },
+      "branch_or_tag_protection": "NOT_VERIFIED",
+      "exact_workflow_revision": {
+        "ref": "4.3.2",
+        "git_blob_sha1": "2f19db978c5f162b8dacf5f024fe67f61a5f7c37",
+        "commit_sha_bound_by_publish_attestation": false
+      }
+    },
+    {
+      "name": "hf-xet",
+      "version": "1.8.0",
+      "repo": "huggingface/xet-core",
+      "workflow": ".github/workflows/release.yml",
+      "ref": "main",
+      "blob": "c7a35343f025329b79b49b6e67a29e4b4ddc906e",
+      "environment": "release",
+      "branch_ref": true,
+      "notes": [
+        "Current workflow has an attest-build-provenance step for dist/* before PyPI publish; attested branch is mutable and exact release-run subject digest/log plus branch protection were not independently verified."
+      ],
+      "pypi_publish_attestation": "VERIFIED",
+      "decision": "ATTESTATION_VERIFIED_POLICY_HOLD",
+      "gates": {
+        "S1": "PASS",
+        "S2": "PASS",
+        "S3": "NOT_VERIFIED",
+        "S4": "PARTIAL",
+        "S5": "NOT_VERIFIED",
+        "S6": "NOT_VERIFIED",
+        "S7": "NOT_GRANTED"
+      },
+      "branch_or_tag_protection": "NOT_VERIFIED",
+      "exact_workflow_revision": {
+        "ref": "main",
+        "git_blob_sha1": "c7a35343f025329b79b49b6e67a29e4b4ddc906e",
+        "commit_sha_bound_by_publish_attestation": false
+      }
+    },
+    {
+      "name": "httpcore2",
+      "version": "2.16.2",
+      "repo": "pydantic/httpx2",
+      "workflow": ".github/workflows/publish.yml",
+      "ref": "v2.16.2",
+      "blob": "4691b12ffcf719f4a6a721d98add74902bc7d43e",
+      "environment": "pypi",
+      "branch_ref": false,
+      "notes": [
+        "Uses astral-sh/attest-action@v0.0.7 (mutable tag, early-stage action) plus uv publish; action generates PEP 740 publish attestations, not SLSA build provenance."
+      ],
+      "pypi_publish_attestation": "VERIFIED",
+      "decision": "ATTESTATION_VERIFIED_POLICY_HOLD",
+      "gates": {
+        "S1": "PASS",
+        "S2": "PASS",
+        "S3": "NOT_VERIFIED",
+        "S4": "PARTIAL",
+        "S5": "NOT_VERIFIED",
+        "S6": "NOT_VERIFIED",
+        "S7": "NOT_GRANTED"
+      },
+      "branch_or_tag_protection": "NOT_VERIFIED",
+      "exact_workflow_revision": {
+        "ref": "v2.16.2",
+        "git_blob_sha1": "4691b12ffcf719f4a6a721d98add74902bc7d43e",
+        "commit_sha_bound_by_publish_attestation": false
+      }
+    },
+    {
+      "name": "httpx2",
+      "version": "2.16.2",
+      "repo": "pydantic/httpx2",
+      "workflow": ".github/workflows/publish.yml",
+      "ref": "v2.16.2",
+      "blob": "4691b12ffcf719f4a6a721d98add74902bc7d43e",
+      "environment": "pypi",
+      "branch_ref": false,
+      "notes": [
+        "Same publisher/workflow as httpcore2; uses astral-sh/attest-action@v0.0.7 (mutable tag, early-stage action), no SLSA build provenance."
+      ],
+      "pypi_publish_attestation": "VERIFIED",
+      "decision": "ATTESTATION_VERIFIED_POLICY_HOLD",
+      "gates": {
+        "S1": "PASS",
+        "S2": "PASS",
+        "S3": "NOT_VERIFIED",
+        "S4": "PARTIAL",
+        "S5": "NOT_VERIFIED",
+        "S6": "NOT_VERIFIED",
+        "S7": "NOT_GRANTED"
+      },
+      "branch_or_tag_protection": "NOT_VERIFIED",
+      "exact_workflow_revision": {
+        "ref": "v2.16.2",
+        "git_blob_sha1": "4691b12ffcf719f4a6a721d98add74902bc7d43e",
+        "commit_sha_bound_by_publish_attestation": false
+      }
+    },
+    {
+      "name": "huggingface-hub",
+      "version": "2.5.0",
+      "repo": "huggingface/huggingface_hub",
+      "workflow": ".github/workflows/release.yml",
+      "ref": "main",
+      "blob": "3e6a7d39cbb2d42f1084f6846babc83a38f4104d",
+      "environment": "pypi",
+      "branch_ref": true,
+      "notes": [
+        "Current workflow documents required reviewers for pypi environment and uses a SHA-pinned PyPA action; certificate ref is mutable main and historical workflow revision/run not bound by the PEP 740 publish identity."
+      ],
+      "pypi_publish_attestation": "VERIFIED",
+      "decision": "ATTESTATION_VERIFIED_POLICY_HOLD",
+      "gates": {
+        "S1": "PASS",
+        "S2": "PASS",
+        "S3": "NOT_VERIFIED",
+        "S4": "PARTIAL",
+        "S5": "NOT_VERIFIED",
+        "S6": "NOT_VERIFIED",
+        "S7": "NOT_GRANTED"
+      },
+      "branch_or_tag_protection": "NOT_VERIFIED",
+      "exact_workflow_revision": {
+        "ref": "main",
+        "git_blob_sha1": "3e6a7d39cbb2d42f1084f6846babc83a38f4104d",
+        "commit_sha_bound_by_publish_attestation": false
+      }
+    },
+    {
+      "name": "idna",
+      "version": "3.20",
+      "repo": "kjd/idna",
+      "workflow": ".github/workflows/deploy.yml",
+      "ref": "v3.20",
+      "blob": "4debdb85d01773cafdffc7e941d5ea7eed5525fd",
+      "environment": "pypi",
+      "branch_ref": false,
+      "notes": [
+        "PyPI and TestPyPI environments separated; PyPA action and Sigstore action pinned to full SHAs; exact wheel-bound build provenance not established."
+      ],
+      "pypi_publish_attestation": "VERIFIED",
+      "decision": "ATTESTATION_VERIFIED_POLICY_HOLD",
+      "gates": {
+        "S1": "PASS",
+        "S2": "PASS",
+        "S3": "NOT_VERIFIED",
+        "S4": "PARTIAL",
+        "S5": "NOT_VERIFIED",
+        "S6": "NOT_VERIFIED",
+        "S7": "NOT_GRANTED"
+      },
+      "branch_or_tag_protection": "NOT_VERIFIED",
+      "exact_workflow_revision": {
+        "ref": "v3.20",
+        "git_blob_sha1": "4debdb85d01773cafdffc7e941d5ea7eed5525fd",
+        "commit_sha_bound_by_publish_attestation": false
+      }
+    },
+    {
+      "name": "markdown-it-py",
+      "version": "4.3.0",
+      "repo": "executablebooks/markdown-it-py",
+      "workflow": ".github/workflows/tests.yml",
+      "ref": "v4.3.0",
+      "blob": "44c350ccbd0d1f6be888abf0e03d7a9c8cdf21e2",
+      "environment": "pypi",
+      "branch_ref": false,
+      "notes": [
+        "PyPA publisher uses release/v1 tag rather than immutable SHA; other workflow actions also include version tags; no exact wheel-bound SLSA verification captured."
+      ],
+      "pypi_publish_attestation": "VERIFIED",
+      "decision": "ATTESTATION_VERIFIED_POLICY_HOLD",
+      "gates": {
+        "S1": "PASS",
+        "S2": "PASS",
+        "S3": "NOT_VERIFIED",
+        "S4": "PARTIAL",
+        "S5": "NOT_VERIFIED",
+        "S6": "NOT_VERIFIED",
+        "S7": "NOT_GRANTED"
+      },
+      "branch_or_tag_protection": "NOT_VERIFIED",
+      "exact_workflow_revision": {
+        "ref": "v4.3.0",
+        "git_blob_sha1": "44c350ccbd0d1f6be888abf0e03d7a9c8cdf21e2",
+        "commit_sha_bound_by_publish_attestation": false
+      }
+    },
+    {
+      "name": "Jinja2",
+      "version": "3.1.6",
+      "repo": "pallets/jinja",
+      "workflow": ".github/workflows/publish.yaml",
+      "ref": "3.1.6",
+      "blob": "d609abdb645b25e211cab8f50943a92f34bea20e",
+      "environment": "publish",
+      "branch_ref": false,
+      "notes": [
+        "Workflow invokes SLSA generic generator v2.0.0, but tag is not immutable and no exact locked-wheel subject verification was captured."
+      ],
+      "pypi_publish_attestation": "VERIFIED",
+      "decision": "ATTESTATION_VERIFIED_POLICY_HOLD",
+      "gates": {
+        "S1": "PASS",
+        "S2": "PASS",
+        "S3": "NOT_VERIFIED",
+        "S4": "PARTIAL",
+        "S5": "NOT_VERIFIED",
+        "S6": "NOT_VERIFIED",
+        "S7": "NOT_GRANTED"
+      },
+      "branch_or_tag_protection": "NOT_VERIFIED",
+      "exact_workflow_revision": {
+        "ref": "3.1.6",
+        "git_blob_sha1": "d609abdb645b25e211cab8f50943a92f34bea20e",
+        "commit_sha_bound_by_publish_attestation": false
+      }
+    },
+    {
+      "name": "MarkupSafe",
+      "version": "3.0.4",
+      "repo": "pallets/markupsafe",
+      "workflow": ".github/workflows/publish.yaml",
+      "ref": "3.0.4",
+      "blob": "722a88279a609b817e387dbc3b2dc8db42b821c4",
+      "environment": "publish",
+      "branch_ref": false,
+      "notes": [
+        "Builds platform wheels and publishes with PyPA action pinned to full SHA; no exact wheel-bound SLSA verification captured."
+      ],
+      "pypi_publish_attestation": "VERIFIED",
+      "decision": "ATTESTATION_VERIFIED_POLICY_HOLD",
+      "gates": {
+        "S1": "PASS",
+        "S2": "PASS",
+        "S3": "NOT_VERIFIED",
+        "S4": "PARTIAL",
+        "S5": "NOT_VERIFIED",
+        "S6": "NOT_VERIFIED",
+        "S7": "NOT_GRANTED"
+      },
+      "branch_or_tag_protection": "NOT_VERIFIED",
+      "exact_workflow_revision": {
+        "ref": "3.0.4",
+        "git_blob_sha1": "722a88279a609b817e387dbc3b2dc8db42b821c4",
+        "commit_sha_bound_by_publish_attestation": false
+      }
+    },
+    {
+      "name": "networkx",
+      "version": "3.7",
+      "repo": "networkx/networkx",
+      "workflow": ".github/workflows/release.yml",
+      "ref": "networkx-3.7",
+      "blob": "0cf5fe66e582e528ac53dfcbb164b0fbb8f04880",
+      "environment": "release",
+      "branch_ref": false,
+      "notes": [
+        "Workflow runs actions/attest-build-provenance@full-SHA for dist/networkx-* then PyPI publish; exact attestation subject match to the locked macOS ARM64 wheel was not independently verified in this batch."
+      ],
+      "pypi_publish_attestation": "VERIFIED",
+      "decision": "ATTESTATION_VERIFIED_POLICY_HOLD",
+      "gates": {
+        "S1": "PASS",
+        "S2": "PASS",
+        "S3": "NOT_VERIFIED",
+        "S4": "PARTIAL",
+        "S5": "NOT_VERIFIED",
+        "S6": "NOT_VERIFIED",
+        "S7": "NOT_GRANTED"
+      },
+      "branch_or_tag_protection": "NOT_VERIFIED",
+      "exact_workflow_revision": {
+        "ref": "networkx-3.7",
+        "git_blob_sha1": "0cf5fe66e582e528ac53dfcbb164b0fbb8f04880",
+        "commit_sha_bound_by_publish_attestation": false
+      }
+    },
+    {
+      "name": "numpy",
+      "version": "2.5.5",
+      "repo": "numpy/numpy-release",
+      "workflow": ".github/workflows/wheels.yml",
+      "ref": "maintenance/2.5.x",
+      "blob": "2c009ead9938096cc4a3cbc0a66e9a4a93fa7ca3",
+      "environment": "pypi",
+      "branch_ref": true,
+      "notes": [
+        "Workflow has distinct testpypi and pypi environments; PyPI publish is manual-dispatch gated and checks source commit is a tag, but attested workflow ref is mutable maintenance branch; branch protection and exact run/source binding not verified."
+      ],
+      "pypi_publish_attestation": "VERIFIED",
+      "decision": "ATTESTATION_VERIFIED_POLICY_HOLD",
+      "gates": {
+        "S1": "PASS",
+        "S2": "PASS",
+        "S3": "NOT_VERIFIED",
+        "S4": "PARTIAL",
+        "S5": "NOT_VERIFIED",
+        "S6": "NOT_VERIFIED",
+        "S7": "NOT_GRANTED"
+      },
+      "branch_or_tag_protection": "NOT_VERIFIED",
+      "exact_workflow_revision": {
+        "ref": "maintenance/2.5.x",
+        "git_blob_sha1": "2c009ead9938096cc4a3cbc0a66e9a4a93fa7ca3",
+        "commit_sha_bound_by_publish_attestation": false
+      }
+    },
+    {
+      "name": "packaging",
+      "version": "26.4",
+      "repo": "pypa/packaging",
+      "workflow": ".github/workflows/publish.yml",
+      "ref": "main",
+      "blob": "6e01117cbb5cbc0cda78d98cae8c4eb076b11390",
+      "environment": "pypi",
+      "branch_ref": true,
+      "notes": [
+        "Workflow requires a full commit SHA input, verifies it, and requires a tag at that commit before publish; publisher certificate still identifies mutable main workflow ref; branch protection and exact wheel SLSA subject not verified."
+      ],
+      "pypi_publish_attestation": "VERIFIED",
+      "decision": "ATTESTATION_VERIFIED_POLICY_HOLD",
+      "gates": {
+        "S1": "PASS",
+        "S2": "PASS",
+        "S3": "NOT_VERIFIED",
+        "S4": "PARTIAL",
+        "S5": "NOT_VERIFIED",
+        "S6": "NOT_VERIFIED",
+        "S7": "NOT_GRANTED"
+      },
+      "branch_or_tag_protection": "NOT_VERIFIED",
+      "exact_workflow_revision": {
+        "ref": "main",
+        "git_blob_sha1": "6e01117cbb5cbc0cda78d98cae8c4eb076b11390",
+        "commit_sha_bound_by_publish_attestation": false
+      }
+    },
+    {
+      "name": "pip",
+      "version": "25.0.1",
+      "repo": "pypa/pip",
+      "workflow": ".github/workflows/release.yml",
+      "ref": "25.0.1",
+      "blob": "60b32a5c960f4c8e75caa8eac6b4d01b064bf2b4",
+      "environment": "pypi",
+      "branch_ref": false,
+      "notes": [
+        "PyPA publish action pinned to full SHA and pypi environment used; no exact wheel-bound SLSA attestation verification captured."
+      ],
+      "pypi_publish_attestation": "VERIFIED",
+      "decision": "ATTESTATION_VERIFIED_POLICY_HOLD",
+      "gates": {
+        "S1": "PASS",
+        "S2": "PASS",
+        "S3": "NOT_VERIFIED",
+        "S4": "PARTIAL",
+        "S5": "NOT_VERIFIED",
+        "S6": "NOT_VERIFIED",
+        "S7": "NOT_GRANTED"
+      },
+      "branch_or_tag_protection": "NOT_VERIFIED",
+      "exact_workflow_revision": {
+        "ref": "25.0.1",
+        "git_blob_sha1": "60b32a5c960f4c8e75caa8eac6b4d01b064bf2b4",
+        "commit_sha_bound_by_publish_attestation": false
+      }
+    },
+    {
+      "name": "pydantic",
+      "version": "2.14.4",
+      "repo": "pydantic/pydantic",
+      "workflow": ".github/workflows/ci.yml",
+      "ref": "v2.14.4",
+      "blob": "f04f109aebd9e49ed2c952bf9d504d2d01a5b28a",
+      "environment": "release",
+      "branch_ref": false,
+      "notes": [
+        "Release job verifies GitHub attestations for every downloaded distribution using signer workflow, source ref and source digest before PyPA publish; exact verified subject SHA equality to the locked wheel and successful release-run logs were not captured here."
+      ],
+      "pypi_publish_attestation": "VERIFIED",
+      "decision": "ATTESTATION_VERIFIED_POLICY_HOLD",
+      "gates": {
+        "S1": "PASS",
+        "S2": "PASS",
+        "S3": "NOT_VERIFIED",
+        "S4": "PARTIAL",
+        "S5": "NOT_VERIFIED",
+        "S6": "NOT_VERIFIED",
+        "S7": "NOT_GRANTED"
+      },
+      "branch_or_tag_protection": "NOT_VERIFIED",
+      "exact_workflow_revision": {
+        "ref": "v2.14.4",
+        "git_blob_sha1": "f04f109aebd9e49ed2c952bf9d504d2d01a5b28a",
+        "commit_sha_bound_by_publish_attestation": false
+      }
+    },
+    {
+      "name": "sympy",
+      "version": "1.14.0",
+      "repo": "sympy/sympy",
+      "workflow": ".github/workflows/release.yml",
+      "ref": "sympy-1.14.0",
+      "blob": "2a6da6848aca418bae7e6704a27e20b29de5d113",
+      "environment": "pypi",
+      "branch_ref": false,
+      "notes": [
+        "Separate TestPyPI and PyPI publish jobs; some action refs are version tags rather than immutable SHAs; no exact wheel-bound SLSA verification captured."
+      ],
+      "pypi_publish_attestation": "VERIFIED",
+      "decision": "ATTESTATION_VERIFIED_POLICY_HOLD",
+      "gates": {
+        "S1": "PASS",
+        "S2": "PASS",
+        "S3": "NOT_VERIFIED",
+        "S4": "PARTIAL",
+        "S5": "NOT_VERIFIED",
+        "S6": "NOT_VERIFIED",
+        "S7": "NOT_GRANTED"
+      },
+      "branch_or_tag_protection": "NOT_VERIFIED",
+      "exact_workflow_revision": {
+        "ref": "sympy-1.14.0",
+        "git_blob_sha1": "2a6da6848aca418bae7e6704a27e20b29de5d113",
+        "commit_sha_bound_by_publish_attestation": false
+      }
+    },
+    {
+      "name": "tokenizers",
+      "version": "0.23.3",
+      "repo": "huggingface/tokenizers",
+      "workflow": ".github/workflows/python-release.yml",
+      "ref": "v0.23.3",
+      "blob": "d0aa739efbc6ff0b8bc1d06e4bb5e2b4c94d4c5c",
+      "environment": "release",
+      "branch_ref": false,
+      "notes": [
+        "Release uses pinned SHA actions and PyPA publish action; no exact wheel-bound SLSA verification captured."
+      ],
+      "pypi_publish_attestation": "VERIFIED",
+      "decision": "ATTESTATION_VERIFIED_POLICY_HOLD",
+      "gates": {
+        "S1": "PASS",
+        "S2": "PASS",
+        "S3": "NOT_VERIFIED",
+        "S4": "PARTIAL",
+        "S5": "NOT_VERIFIED",
+        "S6": "NOT_VERIFIED",
+        "S7": "NOT_GRANTED"
+      },
+      "branch_or_tag_protection": "NOT_VERIFIED",
+      "exact_workflow_revision": {
+        "ref": "v0.23.3",
+        "git_blob_sha1": "d0aa739efbc6ff0b8bc1d06e4bb5e2b4c94d4c5c",
+        "commit_sha_bound_by_publish_attestation": false
+      }
+    },
+    {
+      "name": "tqdm",
+      "version": "4.70.1",
+      "repo": "tqdm/tqdm",
+      "workflow": ".github/workflows/test.yml",
+      "ref": "v4.70.1",
+      "blob": "7189586a581a4b7170ea79459938d180169519dd",
+      "environment": "pypi",
+      "branch_ref": false,
+      "notes": [
+        "Uses casperdcl/deploy-pypi@v3 mutable ref. Action source installs unpinned twine/pypi-attestations/crypto dependencies and creates PEP 740 publish attestations; this is not SLSA build provenance."
+      ],
+      "pypi_publish_attestation": "VERIFIED",
+      "decision": "ATTESTATION_VERIFIED_POLICY_HOLD",
+      "gates": {
+        "S1": "PASS",
+        "S2": "PASS",
+        "S3": "NOT_VERIFIED",
+        "S4": "PARTIAL",
+        "S5": "NOT_VERIFIED",
+        "S6": "NOT_VERIFIED",
+        "S7": "NOT_GRANTED"
+      },
+      "branch_or_tag_protection": "NOT_VERIFIED",
+      "exact_workflow_revision": {
+        "ref": "v4.70.1",
+        "git_blob_sha1": "7189586a581a4b7170ea79459938d180169519dd",
+        "commit_sha_bound_by_publish_attestation": false
+      }
+    },
+    {
+      "name": "transformers",
+      "version": "5.24.1",
+      "repo": "huggingface/transformers",
+      "workflow": ".github/workflows/release.yml",
+      "ref": "v5.24.1",
+      "blob": "d2de5d30e987191d9e6e3df682f4ea5bb2fa74ef",
+      "environment": "pypi-release",
+      "branch_ref": false,
+      "notes": [
+        "Step is named Publish to TestPyPI but omits repository-url; PyPA action defaults to main PyPI, and the verified PyPI attestation corroborates actual PyPI upload. This is a misleading step label, not evidence of TestPyPI routing. No SLSA build attestation captured."
+      ],
+      "pypi_publish_attestation": "VERIFIED",
+      "decision": "ATTESTATION_VERIFIED_POLICY_HOLD",
+      "gates": {
+        "S1": "PASS",
+        "S2": "PASS",
+        "S3": "NOT_VERIFIED",
+        "S4": "PARTIAL",
+        "S5": "NOT_VERIFIED",
+        "S6": "NOT_VERIFIED",
+        "S7": "NOT_GRANTED"
+      },
+      "branch_or_tag_protection": "NOT_VERIFIED",
+      "exact_workflow_revision": {
+        "ref": "v5.24.1",
+        "git_blob_sha1": "d2de5d30e987191d9e6e3df682f4ea5bb2fa74ef",
+        "commit_sha_bound_by_publish_attestation": false
+      }
+    },
+    {
+      "name": "truststore",
+      "version": "0.10.5",
+      "repo": "sethmlarson/truststore",
+      "workflow": ".github/workflows/deploy.yml",
+      "ref": "v0.10.5",
+      "blob": "9fe9a73de46556cab89d7851e24177a335f4a837",
+      "environment": "Deploy",
+      "branch_ref": false,
+      "notes": [
+        "PyPA action pinned to full SHA; release environment named Deploy; no exact wheel-bound SLSA verification captured."
+      ],
+      "pypi_publish_attestation": "VERIFIED",
+      "decision": "ATTESTATION_VERIFIED_POLICY_HOLD",
+      "gates": {
+        "S1": "PASS",
+        "S2": "PASS",
+        "S3": "NOT_VERIFIED",
+        "S4": "PARTIAL",
+        "S5": "NOT_VERIFIED",
+        "S6": "NOT_VERIFIED",
+        "S7": "NOT_GRANTED"
+      },
+      "branch_or_tag_protection": "NOT_VERIFIED",
+      "exact_workflow_revision": {
+        "ref": "v0.10.5",
+        "git_blob_sha1": "9fe9a73de46556cab89d7851e24177a335f4a837",
+        "commit_sha_bound_by_publish_attestation": false
+      }
+    },
+    {
+      "name": "typing_extensions",
+      "version": "4.16.0",
+      "repo": "python/typing_extensions",
+      "workflow": ".github/workflows/publish.yml",
+      "ref": "4.16.0",
+      "blob": "72efb7f71b4632448613d1c4171f03ce2b41a895",
+      "environment": "publish",
+      "branch_ref": false,
+      "notes": [
+        "PyPA publish action pinned to full SHA and publish environment used; no exact wheel-bound SLSA verification captured."
+      ],
+      "pypi_publish_attestation": "VERIFIED",
+      "decision": "ATTESTATION_VERIFIED_POLICY_HOLD",
+      "gates": {
+        "S1": "PASS",
+        "S2": "PASS",
+        "S3": "NOT_VERIFIED",
+        "S4": "PARTIAL",
+        "S5": "NOT_VERIFIED",
+        "S6": "NOT_VERIFIED",
+        "S7": "NOT_GRANTED"
+      },
+      "branch_or_tag_protection": "NOT_VERIFIED",
+      "exact_workflow_revision": {
+        "ref": "4.16.0",
+        "git_blob_sha1": "72efb7f71b4632448613d1c4171f03ce2b41a895",
+        "commit_sha_bound_by_publish_attestation": false
+      }
+    },
+    {
+      "name": "typing-inspection",
+      "version": "0.4.5",
+      "repo": "pydantic/typing-inspection",
+      "workflow": ".github/workflows/ci.yml",
+      "ref": "v0.4.5",
+      "blob": "16518921fb43f809d281c42da30df1dddfc996c2",
+      "environment": "release",
+      "branch_ref": false,
+      "notes": [
+        "PyPA publish action pinned to full SHA and release environment used; no exact wheel-bound SLSA verification captured."
+      ],
+      "pypi_publish_attestation": "VERIFIED",
+      "decision": "ATTESTATION_VERIFIED_POLICY_HOLD",
+      "gates": {
+        "S1": "PASS",
+        "S2": "PASS",
+        "S3": "NOT_VERIFIED",
+        "S4": "PARTIAL",
+        "S5": "NOT_VERIFIED",
+        "S6": "NOT_VERIFIED",
+        "S7": "NOT_GRANTED"
+      },
+      "branch_or_tag_protection": "NOT_VERIFIED",
+      "exact_workflow_revision": {
+        "ref": "v0.4.5",
+        "git_blob_sha1": "16518921fb43f809d281c42da30df1dddfc996c2",
+        "commit_sha_bound_by_publish_attestation": false
+      }
+    }
+  ],
+  "excluded_critical_wheels": [
+    {
+      "name": "coremltools",
+      "version": "9.0",
+      "decision": "NO_ATTESTATION",
+      "reason": "No PyPI PEP 740 attestation for the exact locked macOS ARM64 wheel; signed release and digest listing are corroboration only."
+    },
+    {
+      "name": "torch",
+      "version": "2.7.0",
+      "decision": "NO_ATTESTATION",
+      "reason": "No exact wheel-bound PyPI provenance; signed source tag does not bind the locked wheel digest."
+    },
+    {
+      "name": "safetensors",
+      "version": "0.8.0",
+      "decision": "NO_ATTESTATION",
+      "reason": "The exact locked macOS ARM64 wheel has no attestation; attestations for other platform wheels do not transfer."
+    }
+  ],
+  "review_exceptions": {
+    "astral_attest_action": {
+      "packages": [
+        "httpcore2==2.16.2",
+        "httpx2==2.16.2"
+      ],
+      "ref": "astral-sh/attest-action@v0.0.7",
+      "action_yml_blob_sha": "8bd350d365a913aec88d4c8212761ddba4c8a99c",
+      "finding": "Mutable action ref; upstream README labels action early-stage and says it generates PEP 740 publish attestations, not build provenance."
+    },
+    "casperdcl_deploy_pypi": {
+      "packages": [
+        "tqdm==4.70.1"
+      ],
+      "ref": "casperdcl/deploy-pypi@v3",
+      "action_yml_blob_sha": "947697c2c6981f2c95a22344df0875c8c377b696",
+      "finding": "Mutable action ref; action dynamically installs unpinned publishing/crypto dependencies and generates PEP 740 publish attestations, not SLSA build provenance."
+    },
+    "transformers": {
+      "package": "transformers==5.24.1",
+      "workflow_blob_sha": "d2de5d30e987191d9e6e3df682f4ea5bb2fa74ef",
+      "finding": "Misleading TestPyPI step label; no repository-url override, so PyPA action default is main PyPI. Verified PyPI attestation corroborates actual PyPI upload."
+    },
+    "branch_based_publishers": [
+      "hf-xet==1.8.0",
+      "huggingface-hub==2.5.0",
+      "numpy==2.5.5",
+      "packaging==26.4"
+    ]
+  },
+  "disposition": "FAIL_CLOSED_EMPTY_ALLOWLIST",
+  "limitations": [
+    "This file is a policy decision artifact, not an installer or runtime allowlist consumer.",
+    "No package is approved; no model weights, tokenizers, or Core ML artifacts were downloaded or converted.",
+    "No provider or GPU calls were made."
+  ]
+}
