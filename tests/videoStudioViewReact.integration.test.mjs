@@ -1218,6 +1218,75 @@ function setRaceVisibilityForClearTest(value) { Object.defineProperty(window.doc
   assert.ok(!revoked.includes(nestedVisibilityAudio));
   await act(async () => { nestedVisibilityRoot.unmount(); });
 
+
+  // Actual React download: injected Date.now synchronously re-enters pagehide
+  // and pageshow while the lease reserves its initial timer. The reservation
+  // is invalidated before the nested resume, leaving exactly one active timer.
+  const clockReentryRootNode = window.document.createElement('div');
+  window.document.body.appendChild(clockReentryRootNode);
+  const clockReentryRoot = createRoot(clockReentryRootNode);
+  await act(async () => { clockReentryRoot.render(renderView()); await tick(); });
+  await clickButton((label) => label.includes('Video rendern'));
+  assert.equal(renderCalls.length, 19);
+  await settleRender(18);
+  assert.equal(renderCalls[18].result.audioPlaybackVerified, false);
+  nativeShareMode = 'unavailable';
+  const dateNowOriginal = Date.now;
+  let clockDidReenter = false;
+  Date.now = () => {
+    if (!clockDidReenter) {
+      clockDidReenter = true;
+      window.dispatchEvent(new window.Event('pagehide'));
+      window.dispatchEvent(new window.Event('pageshow'));
+    }
+    return dateNowOriginal();
+  };
+  try {
+    await clickButton((label) => label.includes('Auf dem iPhone teilen oder sichern'));
+  } finally {
+    Date.now = dateNowOriginal;
+  }
+  assert.equal(clockDidReenter, true);
+  await clickButton((label) => label.includes('Auf dem iPhone teilen oder sichern'));
+  const clockReentryDownload = anchorHandoffs.at(-1).href;
+  const clockReentryPreview = renderCalls[18].result.videoUrl;
+  const oldClockTimer = harness.getActiveLongTimer(60_000);
+  assert.ok(oldClockTimer);
+  const clearTimeoutOriginal = window.clearTimeout;
+  let clearDidReenter = false;
+  window.clearTimeout = (id) => {
+    if (!clearDidReenter) {
+      clearDidReenter = true;
+      window.dispatchEvent(new window.Event('pagehide'));
+      window.dispatchEvent(new window.Event('pageshow'));
+      throw new Error('synthetic reentrant clearTimeout failure');
+    }
+    return clearTimeoutOriginal(id);
+  };
+  try {
+    window.dispatchEvent(new window.Event('pagehide'));
+  } finally {
+    window.clearTimeout = clearTimeoutOriginal;
+  }
+  assert.equal(clearDidReenter, true);
+  const resumedClockTimer = harness.getActiveLongTimer(60_000);
+  assert.ok(resumedClockTimer);
+  assert.notEqual(resumedClockTimer, oldClockTimer,
+    'nested pageshow resumes with a distinct timer after clearTimeout failure');
+  oldClockTimer.callback();
+  assert.equal(harness.getActiveLongTimer(60_000), resumedClockTimer,
+    'stale callback cannot replace the timer resumed by nested pageshow');
+  harness.advanceTime(60_000);
+  resumedClockTimer.callback();
+  assert.equal(revoked.filter((url) => url === clockReentryDownload).length, 1);
+  assert.ok(!revoked.includes(clockReentryPreview), 'clock re-entry never releases the React preview');
+  assert.ok(!revoked.includes(soundtrackUrl), 'clock re-entry never releases borrowed soundtrack');
+  await selectProject('project-b');
+  await selectProject('project-a');
+  assert.ok(revoked.includes(clockReentryPreview), 'A→B→A still releases preview independently');
+  assert.ok(!revoked.includes(soundtrackUrl));
+  await act(async () => { clockReentryRoot.unmount(); });
+
   console.log('VideoStudioView + renderTimelineVideo React DOM integration: StrictMode, actual MediaRecorder, A→B→A abort, audio resume abort, recording unmount, late-result revocation, preview ownership, native File share, AbortError, share-unavailable, download-requested versus opened, preview ownership and borrowed audio ownership covered.');
 } finally {
   URL.revokeObjectURL = originalRevoke;
