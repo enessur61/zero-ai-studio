@@ -246,7 +246,7 @@ export async function runAutonomousFilmProduction(
     // cancel/unmount production. Keep URL ownership until after this gate.
     throwIfAborted(signal);
     preserveRenderedVideo = true;
-    return { project: savedProject, video, warnings, imagesReady, voiceoversReady };
+    return { project: savedProject, video, warnings: [...warnings, ...(video.mediaWarnings ?? [])], imagesReady, voiceoversReady };
   } finally {
     // Clip blobs are only needed during rendering. The final export has its own URL.
     for (const url of temporaryClipUrls) {
