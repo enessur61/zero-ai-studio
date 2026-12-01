@@ -3129,6 +3129,14 @@ app.put('/api/projects/:id', asyncRoute(async (req, res) => {
   const body = req.body && typeof req.body === 'object' && !Array.isArray(req.body)
     ? req.body as Record<string, unknown>
     : {};
+  if (body.expectedVersion !== undefined) {
+    if (typeof body.expectedVersion !== 'number' || !Number.isSafeInteger(body.expectedVersion) || body.expectedVersion < 1) {
+      return res.status(400).json({ error: 'Ungültige erwartete Projektversion.' });
+    }
+    if (body.expectedVersion !== prev.version) {
+      return res.status(409).json({ error: 'Projekt wurde zwischenzeitlich geändert. Bitte aktuelle Version prüfen.', currentVersion: prev.version });
+    }
+  }
   const nextScenes = sanitizeProjectScenes(
     Array.isArray(body.scenes) ? clampScenesToMaxDuration(body.scenes) : prev.scenes
   );
