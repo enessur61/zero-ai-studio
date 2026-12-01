@@ -1,0 +1,58 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { completeFilmVoiceovers } from '../lib/filmVoicePreparation.ts';
+import { assignMatchingProjectMedia } from '../lib/productionMedia.ts';
+import type { FilmScene } from '../src/types/zero.ts';
+const wav = 'data:audio/wav;base64,YQ==';
+const scene = (index: number, audioDataUrl?: string): FilmScene => ({
+  id: `s${index}`, index, title: `Szene ${index}`, location: 'Ort', timeOfDay: 'Tag', durationSec: 20,
+  cameraMovement: 'Statisch', characterIds: [], narrationText: `Text ${index}`, dialogueText: '', subtitleText: `Text ${index}`,
+  soundCue: '', imagePrompt: `Bild ${index}`, videoPrompt: '', status: 'Entwurf', audioDataUrl,
+});
+test('existing and uniquely matched recordings avoid redundant synthesis', async () => {
+  const input = [scene(1, wav), scene(2), scene(3)];
+  const assigned = assignMatchingProjectMedia(input, [{ type: 'audio', sourceText: 'Text 2', url: wav }, { type: 'image', sourceText: 'Bild 2', url: 'data:image/png;base64,YQ==' }]);
+  const called: number[] = [];
+  const result = await completeFilmVoiceovers(assigned.scenes, { generate: async s => { called.push(s.index); return { audioDataUrl: wav }; } });
+  assert.deepEqual(called, [3]);
+  assert.equal(result.voiceoversReady, 3);
+  assert.equal(result.scenes[1].imageUrl, 'data:image/png;base64,YQ==');
+  assert.equal(input[1].audioDataUrl, undefined);
+  assert.deepEqual(result.scenes.map(s => s.id), input.map(s => s.id));
+});
+test('all pre-existing audio and no-provider mode retain recordings', async () => {
+  const input = [scene(1, wav), scene(2, wav)];
+  const a = await completeFilmVoiceovers(input, { generate: async () => { throw Error('unexpected synthesis'); } });
+  assert.equal(a.voiceoversReady, 2);
+  assert.deepEqual(a.warnings, []);
+  const b = await completeFilmVoiceovers(input, {});
+  assert.equal(b.voiceoversReady, 2);
+  assert.ok(b.warnings[0].includes('Vorhandene Aufnahmen'));
+});
+test('provider failure preserves later existing recordings and stops further calls', async () => {
+  const called: number[] = [];
+  const result = await completeFilmVoiceovers([scene(1), scene(2, wav), scene(3)], {
+    generate: async s => { called.push(s.index); throw Error('offline'); }, stopAfterError: () => true,
+  });
+  assert.deepEqual(called, [1]);
+  assert.equal(result.voiceoversReady, 1);
+  assert.equal(result.scenes[1].audioDataUrl, wav);
+  assert.ok(result.warnings.some(w => w.includes('offline')));
+});
+test('bad response and missing text leave optional scenes silent', async () => {
+  const result = await completeFilmVoiceovers([{ ...scene(1), narrationText: '' }, scene(2)], { generate: async () => ({ audioDataUrl: 'https://invalid.example' }) });
+  assert.equal(result.voiceoversReady, 0);
+  assert.ok(result.warnings.some(w => w.includes('kein Sprechertext')));
+  assert.ok(result.warnings.some(w => w.includes('gültige Audio-Data-URL')));
+});
+test('abort during synthesis never produces a completed preparation', async () => {
+  const controller = new AbortController();
+  let calls = 0;
+  await assert.rejects(completeFilmVoiceovers([scene(1), scene(2)], { signal: controller.signal, generate: async (_s, signal) => {
+    assert.equal(signal, controller.signal); calls++; controller.abort(); return { audioDataUrl: wav };
+  } }), { name: 'AbortError' });
+  assert.equal(calls, 1);
+});
+test('provider AbortError is terminal even without an aborted external signal', async () => {
+  await assert.rejects(completeFilmVoiceovers([scene(1)], { generate: async () => { throw new DOMException('cancelled', 'AbortError'); } }), { name: 'AbortError' });
+});
