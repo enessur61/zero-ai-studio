@@ -6,7 +6,7 @@ import { assertMp4TimelineMatches, inspectMp4Timeline } from './mp4Timeline.ts';
 import { createVideoChunkSink } from './videoChunkSink.ts';
 import { verifyBrowserVideoDecode } from './browserVideoDecode.ts';
 import { MAX_VIDEO_EXPORT_BYTES, readVideoBlobRange, throwIfVideoAborted } from './videoValidation.ts';
-import { createVideoFramePlan } from './videoFramePlan.ts';
+import { createVideoFramePlan, createVideoRecordingBitrates } from './videoFramePlan.ts';
 
 export interface VideoRenderOptions {
   scenes: FilmScene[];
@@ -483,16 +483,10 @@ export async function renderTimelineVideo(
       ];
   // Long iPhone exports use 720p, reduced bitrates and five-second chunks.
   // Safari's OPFS writer keeps encoded chunks off the JS heap when available; the bounded memory fallback is not risk-free.
-  const targetVideoBitrate = rawTotal >= 900
-    ? (isAppleMobileBrowser ? 1_100_000 : 2_000_000)
-    : rawTotal >= 600
-      ? (isAppleMobileBrowser ? 1_600_000 : 2_500_000)
-      : rawTotal >= 180 ? 4_000_000 : 6_000_000;
-  const targetAudioBitrate = rawTotal >= 900 ? 96_000 : 128_000;
-  const recorderOptions: MediaRecorderOptions = {
-    videoBitsPerSecond: targetVideoBitrate,
-    ...(hasAudioTrack ? { audioBitsPerSecond: targetAudioBitrate } : {}),
-  };
+  // A bitrate hint is not a byte guarantee; the chunk sink still enforces the hard limit.
+  const recorderOptions: MediaRecorderOptions = createVideoRecordingBitrates(
+    renderDuration, isAppleMobileBrowser, hasAudioTrack, MAX_VIDEO_EXPORT_BYTES,
+  );
   // Some embedded Safari/WebView implementations expose isTypeSupported
   // but throw for individual codec strings. Probe candidates independently so
   // one broken capability query cannot abort an otherwise usable default recorder.
