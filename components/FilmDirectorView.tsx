@@ -40,6 +40,7 @@ interface FilmDirectorViewProps {
   onProjectCreated: (p: StudioProject) => void;
   onProjectUpdated: (p: StudioProject) => void;
   onOpenVideoStudio: (projectId: string) => void;
+  initialIdea?: string;
 }
 
 export function FilmDirectorView({
@@ -48,9 +49,10 @@ export function FilmDirectorView({
   onProjectCreated,
   onProjectUpdated,
   onOpenVideoStudio,
+  initialIdea,
 }: FilmDirectorViewProps) {
   const [idea, setIdea] = useState(
-    'Ein verlassener Berliner U-Bahn-Schacht sendet jede Nacht um 03:00 Uhr eine verschlüsselte Morse-Melodie.'
+    initialIdea ?? 'Ein verlassener Berliner U-Bahn-Schacht sendet jede Nacht um 03:00 Uhr eine verschlüsselte Morse-Melodie.'
   );
   const [genre, setGenre] = useState('Neo-Noir Mystery Thriller');
   const [targetDurationSec, setTargetDurationSec] = useState(FILM_PRODUCTION_DEFAULT_DURATION_SEC);
