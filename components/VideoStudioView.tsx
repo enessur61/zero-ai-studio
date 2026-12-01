@@ -746,10 +746,17 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
     );
   }
 
+  // An export is valid only for the exact inputs used to render it.
+  const exportInputs = JSON.stringify([currentProject?.id ?? '', scenes, aspectRatio, burnSubtitles, includeVoiceovers, selectedAudioUrl, soundtrack?.url, projectAudioAssets.map((asset) => asset.url)]);
+  const exportInputsRef = useRef(exportInputs);
+  exportInputsRef.current = exportInputs;
+  const resultInputsRef = useRef<string | null>(null);
+  const resultIsCurrent = resultInputsRef.current === exportInputs;
+
   async function handleShareVideo() {
     const currentResult = result;
     const projectId = currentProject?.id ?? '';
-    if (!currentResult?.blob || !currentResult.videoDecodeVerified) {
+    if (!resultIsCurrent || !currentResult?.blob || !currentResult.videoDecodeVerified) {
       setError('Der geprüfte Video-Blob ist für die erneute Übergabe nicht verfügbar. Bitte den Export erneut erstellen.');
       return;
     }
@@ -798,6 +805,7 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
       exportControllerRef.current,
       exportMountedRef.current,
     );
+    const renderedInputs = exportInputs;
     const previousResultUrl = exportResultUrlRef.current;
     setRendering(true);
     setError(null);
@@ -815,13 +823,14 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
           if (isCurrent()) setProgress({ pct, label });
         },
       });
-      if (!isCurrent()) {
+      if (!isCurrent() || exportInputsRef.current !== renderedInputs) {
         try { URL.revokeObjectURL(rendered.videoUrl); } catch { /* stale output is not retained */ }
         return;
       }
       exportResultUrlRef.current = rendered.videoUrl;
       resultProjectIdRef.current = projectId;
       shareGate.updateCurrent(rendered, projectId, projectId);
+      resultInputsRef.current = renderedInputs;
       setResult(rendered);
       setShareRetryMode(false);
       if (previousResultUrl && previousResultUrl !== rendered.videoUrl) {
@@ -1214,7 +1223,8 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
               : `Video rendern (${totalDuration}s · 0 €)`}
           </button>
 
-          {result && (
+          {result && !resultIsCurrent && <p role="status" className="text-xs text-amber-300">Produktion geändert. Bitte Video erneut rendern.</p>}
+          {result && resultIsCurrent && (
             <div className="space-y-3 pt-3 border-t border-white/[0.08]">
               <div className="flex items-center justify-between text-xs text-slate-300">
                 <span className="inline-flex items-center gap-1.5 text-emerald-400">
