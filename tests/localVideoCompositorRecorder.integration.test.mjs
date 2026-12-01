@@ -4,7 +4,10 @@ import { createVideoCompositorHarness } from './helpers/videoCompositorHarness.m
 const harness = await createVideoCompositorHarness();
 const { window } = harness;
 try {
+  const initialCarrierStarts = harness.carrierStartCount, initialCarrierStops = harness.carrierStopCount;
   let run = await harness.render('success'); const result = await run.promise;
+  assert.equal(harness.carrierStartCount, initialCarrierStarts + 1);
+  assert.equal(harness.carrierStopCount, initialCarrierStops + 1, 'continuous audio carrier is disposed on success');
   assert.ok(result.sizeBytes > 0); assert.ok(result.mimeType.startsWith('video/webm'));
   assert.ok(harness.tracks.length >= 2 && harness.tracks.every((track) => track.stopped));
   assert.equal(harness.createdCanvases.at(-1)?.width, 0, 'canvas backing store must be released after recording');
@@ -34,9 +37,11 @@ try {
     assert.ok(withMusic.mediaWarnings.some(warning => warning.includes('Sprecheraufnahme')));
     assert.ok(withMusic.mediaWarnings.some(warning => warning.includes('Szenenbild')));
     assert.equal(harness.sourceStopCount, run.beforeSourceStop + 1);
+    const silentCarrierStarts = harness.carrierStartCount;
     run = await harness.render('success', false, { scenes: [brokenScene] });
     const silent = await run.promise;
     assert.equal(silent.hasAudioTrack, false, 'all-invalid optional voiceovers must not advertise an audio track');
+    assert.equal(harness.carrierStartCount, silentCarrierStarts, 'silence alone never creates an audio track');
     assert.equal(silent.mediaWarnings.length, 2);
     assert.ok(harness.tracks.every(track => track.stopped), 'unused destination track is stopped');
     run = await harness.render('success', false, { scenes: [{ ...brokenScene, audioDataUrl: 'data:audio/valid-fixture' }] });
@@ -298,6 +303,11 @@ try {
   Object.defineProperty(window.navigator, 'userAgent', { configurable: true, value: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Version/18.0 Mobile/15E148 Safari/604.1' });
   harness.supportsMp4 = true;
   harness.recordedContainer = 'mp4';
+  const carrierStopsBeforeCodec = harness.carrierStopCount;
+  run = await harness.render('unsupported-mp4-codec', true, { requireMp4: true });
+  await assert.rejects(run.promise, /H\.264.*AAC-LC/);
+  assert.equal(harness.carrierStopCount, carrierStopsBeforeCodec + 1, 'early codec rejection releases the audio carrier');
+  assert.ok(harness.recordedFrameClockMs < 2000, 'known incompatible codecs stop before the full scene is recorded');
   run = await harness.render('success');
   const iphoneMp4 = await run.promise;
   assert.equal(iphoneMp4.mimeType, 'video/mp4', 'iPhone export must be based on actual MP4 container signature');
