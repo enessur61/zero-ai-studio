@@ -11,7 +11,7 @@ import { shareOrDownloadVideo } from '../lib/videoExport.ts';
 import { ObjectUrlLease } from '../lib/objectUrlLease.ts';
 import { releaseVideoPreview, retainVideoPreview } from '../lib/videoPreviewLease.ts';
 import { abortProductionOnProjectSwitch, canStartVideoProduction, clearVideoProductionController, isVideoShareAbort, isVideoShareLeaseActive, subscribeVideoShareLease, VideoShareOperationGate } from '../lib/videoShareLifecycle.ts';
-import { renderTimelineVideo, type VideoRenderResult } from '../lib/localVideoCompositor.ts';
+import { renderTimelineVideo, measureVideoVoiceDuration, type VideoRenderResult } from '../lib/localVideoCompositor.ts';
 import { FILM_PRODUCTION_DEFAULT_DURATION_SEC, FILM_PRODUCTION_MAX_DURATION_SEC, runAutonomousFilmProduction } from '../lib/filmProductionPipeline.ts';
 import { projectService } from '../lib/services/projectService.ts';
 import type { CharacterProfile, StudioProject } from '../types/zero.ts';
@@ -332,6 +332,7 @@ export function FilmDirectorView({
     setProductionVideoProjectId('');
     setProductionProgress({ percent: 1, label: 'ZERO startet die autonome Episode...' });
     try {
+      const voiceTimingContext = prewarmedAudioContext;
       const result = await runAutonomousFilmProduction({
         createDraft: async (signal) => {
           const draft = await apiRequest<{
@@ -353,6 +354,7 @@ export function FilmDirectorView({
           return draft;
         },
         generateVoiceover: generateVoice ? (scene, signal) => requestPiperVoiceover(scene.narrationText, signal) : undefined,
+        measureVoiceDuration: generateVoice && voiceTimingContext ? (url, signal) => measureVideoVoiceDuration(voiceTimingContext, url, signal) : undefined,
         stopVoiceoversAfterError: (error) => error instanceof PiperUnavailableError || error instanceof TypeError || (error instanceof ApiRequestError && [401, 403, 404, 429, 502, 503, 504].includes(error.status)),
         saveProject: async (projectId, scenes, signal) => {
           const currentProject = await projectService.get(projectId, signal);
