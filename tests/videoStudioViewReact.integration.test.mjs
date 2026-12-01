@@ -1147,6 +1147,10 @@ function setRaceVisibilityForClearTest(value) { Object.defineProperty(window.doc
   assert.equal(renderCalls[17].result.audioPlaybackVerified, false);
   nativeShareMode = 'unavailable';
   await clickButton((label) => label.includes('Auf dem iPhone teilen oder sichern'));
+  await clickButton((label) => label.includes('Auf dem iPhone teilen oder sichern'));
+  // Drain any earlier handoff leases so the nested fire:60000 event targets
+  // only the lease created by the re-entrant registration below.
+  while (harness.getActiveLongTimer(60_000)) harness.fireLongTimer(60_000);
   const nestedVisibilityPreview = renderCalls[17].result.videoUrl;
   const nestedVisibilityAudio = soundtrackUrl;
   const visibilityDescriptor = Object.getOwnPropertyDescriptor(window.document, 'visibilityState');
