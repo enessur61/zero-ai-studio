@@ -11,6 +11,7 @@ import { loadOptionalSceneMedia } from './optionalSceneMedia.ts';
 import { createSceneMediaPreload, remainingFrameDelayMs } from './sceneMediaPreload.ts';
 import { getRecordingMimeError } from './videoRecorderMime.ts';
 import { createContinuousAudioCarrier } from './continuousAudioCarrier.ts';
+import { buildVideoSubtitleCues, subtitleAtFrame, videoSubtitlesToSrt, type SubtitleCue } from './videoSubtitles.ts';
 import { videoAudioGains, videoAudioTiming, fitVideoVoiceTiming, startVideoAudioSource, type VideoAudioTiming } from './videoAudioMix.ts';
 import { musicGainEnvelope, scheduleMusicGain, type GainPoint } from './videoAudioEnvelope.ts';
 
@@ -40,6 +41,8 @@ export interface VideoRenderResult {
   audioPlaybackVerified: false;
   browserAudioTrackDetected: boolean | null;
   mediaWarnings?: string[];
+  /** Same estimated frame-based cues as the rendered captions. */
+  subtitleSrt?: string;
 }
 
 function abortError(message = 'Videoexport wurde abgebrochen.'): DOMException {
@@ -263,9 +266,12 @@ function drawCurrentSceneSubtitle(ctx: CanvasRenderingContext2D, width: number, 
     }
     if (current) lines.push(current);
 
-    lines.slice(-2).forEach((line, i, arr) => {
-      const y = height - 42 - (arr.length - 1 - i) * 34;
-      ctx.fillText(line, width / 2, y);
+    // Keep every line, scaling only for unusually dense cues.
+    const lineHeight = Math.min(34, height * 0.26 / Math.max(1, lines.length));
+    ctx.font = `600 ${Math.min(width > height ? 26 : 24, lineHeight * 0.8)}px "Plus Jakarta Sans", sans-serif`;
+    lines.forEach((line, i) => {
+      const y = height - 42 - (lines.length - 1 - i) * lineHeight;
+      ctx.fillText(line, width / 2, y, maxW);
     });
   }
 
@@ -401,6 +407,7 @@ export async function renderTimelineVideo(
   const sourceTimings = new Map<AudioBufferSourceNode, VideoAudioTiming>();
   let backgroundAutomation: { param: AudioParam; points: GainPoint[] } | null = null;
   const voiceSpans: VideoAudioTiming[] = [];
+  const voiceSubtitleDurations = new Map<number, number>();
 
   const hasVoiceovers = includeSceneVoiceovers && renderScenes.some((s) => Boolean(s.audioDataUrl));
   if (audioUrl || hasVoiceovers) {
@@ -463,6 +470,7 @@ export async function renderTimelineVideo(
             voiceSource.loop = voiceTiming.loop;
             sourceTimings.set(voiceSource, voiceTiming);
             voiceSpans.push(voiceTiming);
+            voiceSubtitleDurations.set(sceneIndex, voiceTiming.durationSec);
             scheduledSources.push(voiceSource);
             if (voiceTiming.truncatedSourceSec > 0.05) {
               mediaWarnings.push(`Sprecheraufnahme „${sc.title}“ bleibt trotz begrenzter Beschleunigung zu lang: ${voiceTiming.truncatedSourceSec.toFixed(1)} Sekunden Originalaudio werden gekürzt.`);
@@ -728,6 +736,7 @@ export async function renderTimelineVideo(
   }, MAX_VIDEO_DURATION_SEC * 1000 + 120_000);
 
   let frameIndex = 0;
+  let subtitleCues: SubtitleCue[][] = [];
   let renderError: unknown;
   let audioCarrier: ReturnType<typeof createContinuousAudioCarrier> | null = null;
   let playingSceneIndex = -1;
@@ -788,6 +797,7 @@ export async function renderTimelineVideo(
     throwIfAborted();
     if (audioCtx && audioDestination && hasAudioTrack) audioCarrier = createContinuousAudioCarrier(audioCtx, audioDestination);
     throwIfAborted();
+    subtitleCues = buildVideoSubtitleCues(renderScenes, framePlan, fps, voiceSubtitleDurations);
     // No asynchronous media or audio preparation after recorder.start().
     recorder.start(rawTotal >= 600 ? 5000 : 1000);
     throwIfAborted();
@@ -904,7 +914,7 @@ export async function renderTimelineVideo(
           );
         }
 
-        if (burnSubtitles) drawCurrentSceneSubtitle(ctx, width, height, scene.subtitleText || scene.narrationText);
+        if (burnSubtitles) drawCurrentSceneSubtitle(ctx, width, height, subtitleAtFrame(subtitleCues[sIdx], frameIndex));
         frameIndex++;
         if (frameIndex % 12 === 0) {
           const pct = Math.min(98, Math.round(10 + (frameIndex / totalFrames) * 88));
@@ -1026,6 +1036,7 @@ export async function renderTimelineVideo(
         audioPlaybackVerified: false,
         browserAudioTrackDetected: decoded.audioTrackDetected,
         mediaWarnings,
+        subtitleSrt: videoSubtitlesToSrt(subtitleCues, fps),
       };
     } catch (error) {
       URL.revokeObjectURL(decoded.videoUrl);
