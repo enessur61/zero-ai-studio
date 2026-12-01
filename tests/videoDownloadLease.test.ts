@@ -1368,6 +1368,8 @@ try {
     const firstTimer = [...first.timers.values()][0];
     const secondTimerBefore = [...second.timers.entries()][0];
     first.advance(5_000, false);
+    first.documentTarget.failRemove('visibilitychange', 1);
+    first.windowTarget.failRemove('pageshow', 1);
     let firstFiredInsideSecondGetter = false;
     Object.defineProperty(second.documentTarget, 'visibilityState', {
       configurable: true,
@@ -1386,6 +1388,14 @@ try {
       'first URL expires while second lease handles visibilitychange');
     assert.equal(revoked.includes('blob:interleaved-second'), false,
       'first expiry cannot revoke the second URL');
+    assert.equal(first.documentTarget.listenerCount('visibilitychange'), 1,
+      'failed removal remains retryable after first lease expiry');
+    first.documentTarget.dispatch('visibilitychange');
+    first.windowTarget.dispatch('pageshow');
+    assert.equal(first.documentTarget.listenerCount('visibilitychange'), 0,
+      'later lifecycle dispatch retries failed document listener removal');
+    assert.equal(first.windowTarget.listenerCount('pageshow'), 0,
+      'later lifecycle dispatch retries failed window listener removal');
     assert.equal(second.timers.size, 1, 'second lease keeps its own timer during first expiry');
     assert.equal([...second.timers.entries()][0][0], secondTimerBefore[0],
       'first expiry does not replace second timer');
@@ -1395,9 +1405,9 @@ try {
     const [secondOldId, secondOld] = [...second.timers.entries()][0];
     second.advance(2_000, false);
     second.failNextClear();
-    second.windowTarget.dispatch('pagehide');
+    first.windowTarget.dispatch('pagehide');
     assert.equal(second.timers.has(secondOldId), true);
-    second.windowTarget.dispatch('pageshow');
+    first.windowTarget.dispatch('pageshow');
     assert.equal(second.timers.size, 1);
     const secondCurrent = [...second.timers.entries()].find(([id]) => id !== secondOldId);
     assert.ok(secondCurrent);
