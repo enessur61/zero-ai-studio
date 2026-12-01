@@ -8,6 +8,7 @@ import { verifyBrowserVideoDecode } from './browserVideoDecode.ts';
 import { MAX_VIDEO_EXPORT_BYTES, readVideoBlobRange, throwIfVideoAborted } from './videoValidation.ts';
 import { createVideoFramePlan, createVideoRecordingBitrates } from './videoFramePlan.ts';
 import { loadOptionalSceneMedia } from './optionalSceneMedia.ts';
+import { createSceneMediaPreload, remainingFrameDelayMs } from './sceneMediaPreload.ts';
 
 export interface VideoRenderOptions {
   scenes: FilmScene[];
@@ -690,11 +691,45 @@ export async function renderTimelineVideo(
 
   let frameIndex = 0;
   let renderError: unknown;
+  let playingSceneIndex = -1;
+  const releaseImage = (image: HTMLImageElement) => { try { image.src = ''; } catch { /* detached */ } };
+  const releaseVideo = (video: HTMLVideoElement) => {
+    try { video.pause(); } catch { /* detached */ }
+    try { video.removeAttribute('src'); video.load(); } catch { /* detached */ }
+  };
+  type ScenePreload = {
+    image: ReturnType<typeof createSceneMediaPreload<HTMLImageElement>> | null;
+    video: ReturnType<typeof createSceneMediaPreload<HTMLVideoElement>> | null;
+  };
+  const preloads = new Map<number, ScenePreload>();
+  const preloadScene = (index: number) => {
+    if (index >= renderScenes.length || preloads.has(index)) return;
+    const scene = renderScenes[index];
+    const imageUrl = scene.imageUrl;
+    const videoUrl = scene.videoUrl;
+    preloads.set(index, {
+      image: imageUrl ? createSceneMediaPreload(localSignal => loadImage(imageUrl, localSignal), renderSignal, releaseImage) : null,
+      video: videoUrl ? createSceneMediaPreload(localSignal => loadVideo(videoUrl, localSignal), renderSignal, releaseVideo) : null,
+    });
+  };
 
   try {
-    // Five-second recorder chunks are streamed to OPFS when Safari exposes its writable-file API.
+    // Prepare the first scene before starting the real-time audio/recorder clock.
     throwIfAborted();
-    recorder.start(rawTotal >= 600 ? 5000 : 1000);
+    preloadScene(0);
+    const first = preloads.get(0);
+    if (first?.image || first?.video) {
+      let initialTimeout: number | undefined;
+      try {
+        await Promise.race([
+          Promise.all([first.image?.ready, first.video?.ready]),
+          new Promise<void>(resolve => { initialTimeout = window.setTimeout(resolve, 5000); }),
+        ]);
+      } finally {
+        if (initialTimeout !== undefined) window.clearTimeout(initialTimeout);
+      }
+    }
+    throwIfAborted();
     if (audioCtx && scheduledSources.length > 0) {
       if (audioCtx.state === 'suspended') {
         try {
@@ -707,6 +742,12 @@ export async function renderTimelineVideo(
       if (audioCtx.state !== 'running') {
         throw new Error('ZERO konnte die Audiospur nicht starten. Der Export wurde gestoppt, damit kein Video ohne den angeforderten Ton entsteht.');
       }
+    }
+    // No asynchronous media or audio preparation after recorder.start().
+    throwIfAborted();
+    recorder.start(rawTotal >= 600 ? 5000 : 1000);
+    const recordingStartMs = window.performance.now();
+    if (audioCtx && scheduledSources.length > 0) {
       const baseTime = audioCtx.currentTime;
       for (const src of scheduledSources) {
         const tagged = src as AudioBufferSourceNode & { _startOffset?: number; _maxDur?: number };
@@ -719,36 +760,46 @@ export async function renderTimelineVideo(
     for (let sIdx = 0; sIdx < renderScenes.length; sIdx++) {
       throwIfAborted();
       const scene = renderScenes[sIdx];
-      const [sceneImage, sceneVideo] = await Promise.all([
-        scene.imageUrl ? loadImage(scene.imageUrl, renderSignal).catch((error) => { if (error instanceof DOMException && error.name === 'AbortError') throw error; return null; }) : Promise.resolve(null),
-        scene.videoUrl ? loadVideo(scene.videoUrl, renderSignal).catch((error) => { if (error instanceof DOMException && error.name === 'AbortError') throw error; return null; }) : Promise.resolve(null),
-      ]);
-      throwIfAborted();
+      // Only the current/previous scene and one lookahead are retained.
+      // At a scene boundary the recorder and audio must never wait for I/O.
+      const preload = preloads.get(sIdx);
+      const sceneImage = preload?.image?.take() ?? null;
+      const sceneVideo = preload?.video?.take() ?? null;
+      preloads.delete(sIdx);
       loadedImages[sIdx] = sceneImage;
       loadedVideos[sIdx] = sceneVideo;
+      throwIfAborted();
+      preloadScene(sIdx + 1);
       if (scene.imageUrl && !sceneImage) {
-        mediaWarnings.push(`Szenenbild „${scene.title}“ nicht verfügbar – ZERO verwendet den lokalen Storyboard-Hintergrund.`);
+        mediaWarnings.push(`Szenenbild „${scene.title}“ nicht rechtzeitig verfügbar – ZERO verwendet den lokalen Storyboard-Hintergrund.`);
       }
       if (scene.videoUrl && !sceneVideo) {
-        mediaWarnings.push(`Szenenclip „${scene.title}“ nicht verfügbar – ZERO verwendet Bild- oder Storyboard-Schnitt.`);
+        mediaWarnings.push(`Szenenclip „${scene.title}“ nicht rechtzeitig verfügbar – ZERO verwendet Bild- oder Storyboard-Schnitt.`);
       }
-      const img = sceneVideo ?? sceneImage;
+      playingSceneIndex = sIdx;
       if (sceneVideo) {
-        sceneVideo.currentTime = 0;
-        await awaitWithAbort(sceneVideo.play(), renderSignal).catch((error) => {
-          if (signal?.aborted || (error instanceof DOMException && error.name === 'AbortError')) throw abortError();
-          throw new Error(`Der KI-Videoclip für „${scene.title}“ konnte nicht abgespielt werden.`);
-        });
+        const onVideoFailure = () => {
+          if (loadedVideos[sIdx] !== sceneVideo) return;
+          loadedVideos[sIdx] = null;
+          releaseVideo(sceneVideo);
+          mediaWarnings.push(`Szenenclip „${scene.title}“ konnte nicht abgespielt werden – ZERO verwendet Bild- oder Storyboard-Schnitt.`);
+        };
+        try {
+          sceneVideo.currentTime = 0;
+          // Safari may resolve play() late. Never block the frame/audio clock.
+          void Promise.resolve(sceneVideo.play()).then(() => {
+            if (playingSceneIndex !== sIdx || loadedVideos[sIdx] !== sceneVideo) {
+              try { sceneVideo.pause(); } catch { /* detached */ }
+            }
+          }, onVideoFailure);
+        } catch { onVideoFailure(); }
       }
       const sceneFrames = framePlan[sIdx].frameCount;
 
       for (let f = 0; f < sceneFrames; f++) {
         throwIfAborted();
         if (recorder.state !== 'recording') break;
-        // Pace against an absolute frame budget. Sleeping a full frame AFTER
-        // drawing adds render time on top of the timeline and can truncate
-        // otherwise valid exports at the render watchdog.
-        const frameStartedAt = performance.now();
+        const img = loadedVideos[sIdx] ?? loadedImages[sIdx];
         const progress = f / Math.max(1, sceneFrames - 1);
         ctx.fillStyle = '#090B10';
         ctx.fillRect(0, 0, width, height);
@@ -816,26 +867,24 @@ export async function renderTimelineVideo(
           const pct = Math.min(98, Math.round(10 + (frameIndex / totalFrames) * 88));
           onProgress?.(pct, `Rendere Szene ${sIdx + 1}/ ${renderScenes.length}...`);
         }
-        const frameWorkMs = performance.now() - frameStartedAt;
-        const remainingFrameMs = Math.max(0, 1000 / fps - frameWorkMs);
+        const remainingFrameMs = remainingFrameDelayMs(recordingStartMs, frameIndex, fps, window.performance.now());
         if (remainingFrameMs > 0) {
           await waitForFrame(remainingFrameMs, renderSignal);
         }
       }
-      sceneVideo?.pause();
+      playingSceneIndex = -1;
+      try { loadedVideos[sIdx]?.pause(); } catch { /* detached */ }
       // The previous scene is no longer needed after this scene's transition.
       // Release its decoder/source before moving further down the timeline.
       if (sIdx > 0) {
         const previousVideo = loadedVideos[sIdx - 1];
         if (previousVideo) {
-          previousVideo.pause();
-          previousVideo.removeAttribute('src');
-          previousVideo.load();
+          releaseVideo(previousVideo);
           loadedVideos[sIdx - 1] = null;
         }
         const previousImage = loadedImages[sIdx - 1];
         if (previousImage) {
-          previousImage.src = '';
+          releaseImage(previousImage);
           loadedImages[sIdx - 1] = null;
         }
       }
@@ -848,11 +897,14 @@ export async function renderTimelineVideo(
       failStopped(new Error('MediaRecorder wurde vorzeitig beendet, bevor der Export abgeschlossen war.'));
       releaseRecorderBuffers();
     }
-    loadedVideos.forEach((video) => {
-      if (!video) return;
-      video.pause(); video.removeAttribute('src'); video.load();
-    });
-    loadedImages.forEach((image) => { if (image) image.src = ''; });
+    playingSceneIndex = -1;
+    for (const preload of preloads.values()) {
+      preload.image?.dispose();
+      preload.video?.dispose();
+    }
+    preloads.clear();
+    loadedVideos.forEach((video) => { if (video) releaseVideo(video); });
+    loadedImages.forEach((image) => { if (image) releaseImage(image); });
     loadedVideos.fill(null);
     loadedImages.fill(null);
     scheduledSources.forEach((source) => {
