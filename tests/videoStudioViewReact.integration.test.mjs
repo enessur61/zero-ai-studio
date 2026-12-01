@@ -1324,8 +1324,8 @@ function setRaceVisibilityForClearTest(value) { Object.defineProperty(window.doc
   const visibilityCallbackSchedules = harness.getLongTimerScheduleAttempts();
   harness.fireLongTimer(60_000);
   assert.equal(visibilityCallbackNested, true);
-  assert.equal(visibilityCallbackReads, 2,
-    'deferred resume retries visibility only after the outer getter has unwound');
+  assert.equal(visibilityCallbackReads, 1,
+    'pageshow resumes after the getter unwinds without a recursive host read');
   assert.equal(harness.getLongTimerScheduleAttempts(), visibilityCallbackSchedules + 1,
     're-entrant callback getter installs exactly one resumed timer');
   const visibilityCallbackResumed = harness.getActiveLongTimer(60_000);
