@@ -162,39 +162,100 @@ export async function apiRequest<T>(url: string, options?: RequestInit): Promise
   }
 }
 
-/** The self-hosted German narrator. Never fall back to another provider. */
+const PIPER_MAX_RETRIES = 3;
+const PIPER_RETRY_BUDGET_MS = 30_000;
+
+function throwIfPiperAborted(signal?: AbortSignal): void {
+  if (signal?.aborted) throw new DOMException('Piper-Anfrage wurde abgebrochen.', 'AbortError');
+}
+
+function waitForPiperRetry(delayMs: number, signal: AbortSignal): Promise<void> {
+  throwIfPiperAborted(signal);
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', onAbort);
+      reject(new DOMException('Piper-Anfrage wurde abgebrochen.', 'AbortError'));
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort);
+      resolve();
+    }, delayMs);
+    signal.addEventListener('abort', onAbort, { once: true });
+    if (signal.aborted) onAbort();
+  });
+}
+
+/** The self-hosted German narrator. Recover only the same pending job; no provider fallback. */
 export async function requestPiperVoiceover(text: string, signal?: AbortSignal): Promise<{ audioDataUrl: string; modelUsed: string }> {
+  throwIfPiperAborted(signal);
   const url = '/api/audio/tts/piper';
   const body = JSON.stringify({ text: text.trim(), speed: 0.96 });
   const key = await getStableIdempotencyKey(url, body);
-  let result: unknown;
+  throwIfPiperAborted(signal);
+  const recovery = new AbortController();
+  const forwardAbort = () => recovery.abort();
+  signal?.addEventListener('abort', forwardAbort, { once: true });
+  if (signal?.aborted) forwardAbort();
+  let recoveryTimer: ReturnType<typeof setTimeout> | undefined;
+  const pendingError = () => new Error('Piper verarbeitet diesen Auftrag noch. Ein erneuter Versuch verwendet denselben Auftrag.');
   try {
-    result = await apiRequest<unknown>(url, {
-      method: 'POST',
-      headers: { 'Idempotency-Key': key },
-      body,
-      signal,
-    });
-  } catch (error) {
-    // The server explicitly confirms a released reservation. A later deliberate
-    // request may use a new key; never automatically launch another synthesis.
-    if (error instanceof ApiRequestError && error.status === 409 &&
-        error.payload && typeof error.payload === 'object' &&
-        (error.payload as { status?: unknown }).status === 'released') {
+    for (let attempt = 0; attempt <= PIPER_MAX_RETRIES; attempt++) {
+      throwIfPiperAborted(signal);
+      let result: unknown;
+      try {
+        result = await apiRequest<unknown>(url, {
+          method: 'POST',
+          headers: { 'Idempotency-Key': key },
+          body,
+          signal: recovery.signal,
+        });
+      } catch (error) {
+        throwIfPiperAborted(signal);
+        if (recovery.signal.aborted) throw pendingError();
+        // A definitive release permits a later intentional request, not a new automatic synthesis.
+        if (error instanceof ApiRequestError && error.status === 409 &&
+            error.payload && typeof error.payload === 'object' &&
+            (error.payload as { status?: unknown }).status === 'released') {
+          await clearStableIdempotencyKey(url, body);
+        }
+        throw error;
+      }
+      throwIfPiperAborted(signal);
+      if (recovery.signal.aborted) throw pendingError();
+      if (!result || typeof result !== 'object') throw new Error('Piper hat keine gültige Antwort geliefert.');
+      const payload = result as Record<string, unknown>;
+      if (payload.status === 'processing') {
+        if (attempt === PIPER_MAX_RETRIES) throw pendingError();
+        if (recoveryTimer === undefined) {
+          recoveryTimer = setTimeout(() => recovery.abort(), PIPER_RETRY_BUDGET_MS);
+        }
+        const suggestedDelay = typeof payload.retryAfterSeconds === 'number' && Number.isFinite(payload.retryAfterSeconds)
+          ? payload.retryAfterSeconds : 2;
+        const delayMs = Math.max(1000, Math.min(5000, suggestedDelay * 1000));
+        try { await waitForPiperRetry(delayMs, recovery.signal); }
+        catch (error) {
+          throwIfPiperAborted(signal);
+          if (recovery.signal.aborted) throw pendingError();
+          throw error;
+        }
+        if (recovery.signal.aborted) {
+          throwIfPiperAborted(signal);
+          throw pendingError();
+        }
+        continue;
+      }
+      if (typeof payload.audioDataUrl !== 'string' || !payload.audioDataUrl.startsWith('data:audio/wav;base64,') ||
+          payload.audioDataUrl.length <= 'data:audio/wav;base64,'.length ||
+          typeof payload.modelUsed !== 'string' || payload.costEur !== 0 || payload.paidFallback !== false) {
+        throw new Error('Piper hat kein bestätigtes kostenloses WAV-Ergebnis geliefert.');
+      }
       await clearStableIdempotencyKey(url, body);
+      return { audioDataUrl: payload.audioDataUrl, modelUsed: payload.modelUsed };
     }
-    throw error;
+    throw pendingError();
+  } finally {
+    if (recoveryTimer !== undefined) clearTimeout(recoveryTimer);
+    signal?.removeEventListener('abort', forwardAbort);
   }
-  if (!result || typeof result !== 'object') throw new Error('Piper hat keine gültige Antwort geliefert.');
-  const payload = result as Record<string, unknown>;
-  if (payload.status === 'processing') {
-    throw new Error('Piper verarbeitet diesen Auftrag noch. Ein erneuter Versuch verwendet denselben Auftrag.');
-  }
-  if (typeof payload.audioDataUrl !== 'string' || !payload.audioDataUrl.startsWith('data:audio/wav;base64,') ||
-      payload.audioDataUrl.length <= 'data:audio/wav;base64,'.length ||
-      typeof payload.modelUsed !== 'string' || payload.costEur !== 0 || payload.paidFallback !== false) {
-    throw new Error('Piper hat kein bestätigtes kostenloses WAV-Ergebnis geliefert.');
-  }
-  await clearStableIdempotencyKey(url, body);
-  return { audioDataUrl: payload.audioDataUrl, modelUsed: payload.modelUsed };
 }
