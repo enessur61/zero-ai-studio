@@ -6,7 +6,7 @@ import {
   RefreshCw,
   Volume2,
 } from 'lucide-react';
-import { apiRequest } from '../lib/api.ts';
+import { apiRequest, requestPiperVoiceover } from '../lib/api.ts';
 import { shareOrDownloadVideo } from '../lib/videoExport.ts';
 import { ObjectUrlLease } from '../lib/objectUrlLease.ts';
 import { releaseVideoPreview, retainVideoPreview } from '../lib/videoPreviewLease.ts';
@@ -328,7 +328,6 @@ export function FilmDirectorView({
     setProductionVideoProjectId('');
     setProductionProgress({ percent: 1, label: 'ZERO startet die autonome Episode...' });
     try {
-      let defaultCharacter = characters.find((item) => item.id === characterId);
       const result = await runAutonomousFilmProduction({
         createDraft: async (signal) => {
           const draft = await apiRequest<{
@@ -346,22 +345,9 @@ export function FilmDirectorView({
             }),
             signal,
           });
-          defaultCharacter = characters.find((item) => draft.project.characterIds.includes(item.id)) || defaultCharacter;
           return draft;
         },
-        generateVoiceover: async (scene, signal) => {
-          const sceneCharacter = characters.find((item) => scene.characterIds.includes(item.id)) || defaultCharacter;
-          const tts = await apiRequest<{ audioDataUrl: string; modelUsed?: string }>('/api/audio/tts', {
-            method: 'POST',
-            body: JSON.stringify({
-              text: scene.narrationText,
-              voiceName: sceneCharacter?.voiceName || 'Kore',
-              style: sceneCharacter?.voiceStyle || 'Ruhige, klare deutsche Thriller-Erzählstimme',
-            }),
-            signal,
-          });
-          return { audioDataUrl: tts.audioDataUrl, modelUsed: tts.modelUsed };
-        },
+        generateVoiceover: (scene, signal) => requestPiperVoiceover(scene.narrationText, signal),
         saveProject: async (projectId, scenes, signal) => {
           const currentProject = await projectService.get(projectId, signal);
           const saved = await apiRequest<{ project: StudioProject }>(`/api/projects/${projectId}`, {
@@ -501,7 +487,7 @@ export function FilmDirectorView({
       <div>
         <h1 className="text-2xl font-semibold text-white">ZERO FILM DIRECTOR</h1>
         <p className="text-xs text-slate-400 mt-1">
-          Autonome Episode: Drehbuch, Szenen, verfügbare Gratis-Voiceovers, Schnitt und Hochkant-Export · Standard 80 Sekunden · maximal 20 Minuten
+          Autonome Episode: Drehbuch, Szenen, deutscher Piper-Sprecher (falls verfügbar), Schnitt und Hochkant-Export · Standard 80 Sekunden · maximal 20 Minuten
         </p>
       </div>
 
