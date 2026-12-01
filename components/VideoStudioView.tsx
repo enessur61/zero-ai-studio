@@ -836,7 +836,7 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
   }
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-4 sm:space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
         <div>
           <h1 className="text-2xl font-semibold text-white">ZERO VIDEO STUDIO</h1>
@@ -859,7 +859,7 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
       </div>
 
       {/* Duration Guard Bar: 80-second social preset, 20-minute maximum */}
-      <div className="bg-[#11151E] border border-white/[0.08] rounded-2xl p-5 space-y-3">
+      <div className="bg-[#11151E] border border-white/[0.08] rounded-2xl p-3 sm:p-5 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <span className="text-sm font-medium text-white">
             Schnitt-Laufzeit (Social-Media-Standard: 80 Sekunden)
@@ -898,7 +898,7 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
         )}
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 sm:gap-6">
         {/* Scene Timeline */}
         <div className="lg:col-span-7 space-y-3">
           <div className="bg-[#11151E] border border-white/[0.08] rounded-2xl p-4 space-y-2">
@@ -935,7 +935,7 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
                 {videoRecoveryStatus === 'session-expired' && <p role="status" className="text-xs text-amber-300">Sitzung abgelaufen. Bitte erneut anmelden; danach wird die Wiedergabe beim Zurückkehren erneut geprüft. Downloads bitte anschließend erneut antippen.</p>}
                 {videoRecoveryStatus === 'missing' && <p role="status" className="text-xs text-rose-300">Dieser Clip ist nicht mehr verfügbar oder wurde gelöscht.</p>}
                 {videoRecoveryStatus === 'error' && <p role="status" className="text-xs text-amber-300">Clip-Verbindung konnte nicht geprüft werden. Tippe auf Wiedergabe, um es erneut zu versuchen.</p>}
-                <a href={wanClipUrl} download="zero-wan-shot.mp4" className="inline-flex min-h-[40px] items-center gap-2 rounded-lg bg-white/[0.08] px-3 text-xs text-white"><Download className="w-4 h-4" />Wan-MP4 herunterladen</a>
+                <a href={wanClipUrl} download="zero-wan-shot.mp4" className="inline-flex min-h-[44px] items-center gap-2 rounded-lg bg-white/[0.08] px-3 text-xs text-white"><Download className="w-4 h-4" />Wan-MP4 herunterladen</a>
                 <p className="text-[10px] text-slate-500">Safari-Download unterbrochen? Erneut antippen. ZERO liefert bytegenaue HTTP-Range-Bereiche mit ETag-Prüfung; die Fortsetzung steuert Safari. Nach erneuter Anmeldung den Download erneut starten.</p>
               </div>
             )}
@@ -1082,7 +1082,7 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
         </div>
 
         {/* Export & Player */}
-        <div className="lg:col-span-5 bg-[#11151E] border border-white/[0.08] rounded-2xl p-5 space-y-4 h-fit">
+        <div className="lg:col-span-5 bg-[#11151E] border border-white/[0.08] rounded-2xl p-3 sm:p-5 space-y-4 h-fit">
           <h2 className="text-base font-semibold text-white">Video-Export & Qualitätsprüfung</h2>
 
           <div className="grid grid-cols-2 gap-2">
@@ -1116,7 +1116,7 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
             <select
               value={selectedAudioUrl}
               onChange={(e) => setSelectedAudioUrl(e.target.value)}
-              className="w-full min-h-[42px] bg-[#090B10] border border-white/[0.1] rounded-xl px-3 text-xs text-slate-200"
+              className="w-full min-h-[44px] bg-[#090B10] border border-white/[0.1] rounded-xl px-3 text-base sm:text-xs text-slate-200"
             >
               <option value="">Ohne Musik-Spur</option>
               {soundtrack && (
@@ -1174,7 +1174,7 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
           <button
             onClick={handleExportVideo}
             disabled={rendering || exceedsLimit || !scenes.length}
-            className="w-full min-h-[46px] px-4 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] disabled:opacity-50 text-white text-sm font-medium inline-flex items-center justify-center gap-2 transition-colors"
+            className="w-full min-h-[48px] px-4 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] disabled:opacity-50 text-white text-sm font-medium inline-flex items-center justify-center gap-2 transition-colors"
           >
             {rendering ? <Loader2 className="w-4 h-4 animate-spin" /> : <Play className="w-4 h-4" />}
             {rendering
