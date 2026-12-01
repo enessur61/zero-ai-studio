@@ -3,9 +3,8 @@ import { watchProjectVideoRecovery, type ProjectVideoRecoveryState } from '../li
 import { clearProjectVideoPlaybackSnapshot, findProjectVideoPlaybackAsset, readProjectVideoPlaybackSnapshot, saveProjectVideoPlaybackSnapshot, persistProjectVideoPlaybackOnUnmount, type ProjectVideoPlaybackSnapshot, type ProjectVideoSnapshotStorage } from '../lib/projectVideoPlayback.ts';
 import { AlertTriangle, Download, Film, Loader2, Music, Play, Share2, Trash2 } from 'lucide-react';
 import { renderTimelineVideo, measureVideoVoiceDuration, type VideoRenderResult } from '../lib/localVideoCompositor.ts';
-import { prepareEditorVoiceTiming } from '../lib/editorVoiceTiming.ts';
+import { prepareEditorProduction, suggestProjectMusic, summarizeProductionMedia } from '../lib/productionMedia.ts';
 import { TimelineSaveQueue, samePersistedTimeline } from '../lib/timelineSaveQueue.ts';
-import { assignMatchingVoiceAssets } from '../lib/autoVoiceAssets.ts';
 import { drawProceduralScene } from '../lib/proceduralMotion.ts';
 import { MAX_VIDEO_DURATION_SEC } from '../server/filmLimits.ts';
 import type { FilmScene, StudioProject } from '../types/zero.ts';
@@ -97,6 +96,8 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
     return (activeProjectId && projects.some((p) => p.id === activeProjectId) ? activeProjectId : undefined) || snapshot?.projectId || projects[0]?.id || '';
   });
   const currentProject = projects.find((p) => p.id === selectedProjectId) ?? projects[0];
+  const activeAssetsRef = useRef(currentProject?.assets);
+  activeAssetsRef.current = currentProject?.assets;
   // Async callbacks read the current selection even before effect cleanup runs.
   const activeProjectIdRef = useRef(currentProject?.id ?? '');
   const activeProjectGenerationRef = useRef(0);
@@ -692,7 +693,8 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
   const projectAudioAssets = (currentProject?.assets ?? []).filter(
     (a) => a.type === 'music' || a.type === 'audio'
   );
-  const hasVoiceoverCount = scenes.filter((s) => Boolean(s.audioDataUrl)).length;
+  const mediaSummary = summarizeProductionMedia(scenes);
+  const hasVoiceoverCount = mediaSummary.voices;
 
   const totalDuration = scenes.reduce((sum, s) => sum + s.durationSec, 0);
   const exceedsLimit = totalDuration > MAX_VIDEO_DURATION_SEC;
@@ -816,39 +818,49 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
     }
   }
 
-  async function handleFitVoiceTimeline() {
+  async function handlePrepareProduction() {
     const projectId = currentProject?.id ?? '';
-    if (!projectId || scenesOwnerProjectId !== projectId || exceedsLimit || !includeVoiceovers ||
-        !scenes.some(scene => Boolean(scene.audioDataUrl)) || exportControllerRef.current) return;
+    if (!currentProject || !projectId || scenesOwnerProjectId !== projectId || exceedsLimit ||
+        !scenes.length || exportControllerRef.current) return;
     const projectGeneration = activeProjectGenerationRef.current;
     const revision = productionRevisionRef.current.revision;
+    const assets = currentProject.assets;
     const controller = new AbortController();
     exportControllerRef.current = controller;
     const operationCurrent = () => isCurrentVideoStudioExportOperation(
       projectId, activeProjectIdRef.current, projectGeneration, activeProjectGenerationRef.current,
       controller, exportControllerRef.current, exportMountedRef.current,
     );
-    const inputsCurrent = () => operationCurrent() && productionRevisionRef.current.revision === revision;
-    let context: AudioContext | null = null;
+    const inputsCurrent = () => operationCurrent() &&
+      productionRevisionRef.current.revision === revision && activeAssetsRef.current === assets;
+    const context: { current: AudioContext | null } = { current: null };
     setPlanningVoice(true);
     setError(null);
     setVoicePlanNotice([]);
     try {
-      const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-      if (!AudioCtx) throw new Error('Audiomessung wird von diesem Browser nicht unterstützt.');
-      context = new AudioCtx();
-      const measurementContext = context;
-      const plan = await prepareEditorVoiceTiming(scenes, (url, signal) => measureVideoVoiceDuration(measurementContext, url, signal), inputsCurrent, controller.signal);
+      const measure = includeVoiceovers ? (url: string, signal?: AbortSignal) => {
+        const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+        if (!AudioCtx) throw new Error('Audiomessung wird von diesem Browser nicht unterstützt.');
+        context.current ??= new AudioCtx();
+        return measureVideoVoiceDuration(context.current, url, signal);
+      } : undefined;
+      const plan = await prepareEditorProduction(scenes, assets, measure, inputsCurrent, controller.signal);
       if (!inputsCurrent()) return;
-      if (plan.scenes.some((scene, index) => scene.durationSec !== scenes[index].durationSec)) {
-        // Preserve the current media references and let the existing persistence queue save the edited timeline.
+      if (!samePersistedTimeline(plan.scenes, scenes)) {
         setScenes(previous => previous === scenes ? plan.scenes : previous);
       }
-      setVoicePlanNotice(plan.warnings.length ? plan.warnings : ['Sprecher-Timeline geprüft. Keine Zeitänderung erforderlich.']);
+      const music = suggestProjectMusic(assets, selectedAudioUrl, audioSelections.has(projectId));
+      if (music) setSelectedAudioUrl(music);
+      setVoicePlanNotice([
+        `${plan.imagesAssigned} Bilder und ${plan.voicesAssigned} Sprecheraufnahmen automatisch zugeordnet.`,
+        ...(music ? ['Eindeutiger Projekt-Soundtrack ausgewählt.'] : []),
+        ...plan.warnings,
+        'Fehlende Bilder werden lokal als Storyboard animiert. Nach bestätigter Speicherung ist der MP4-Export bereit.',
+      ]);
     } catch (err) {
-      if (inputsCurrent() && !isVideoShareAbort(err)) setError(err instanceof Error ? err.message : 'Sprecher-Timeline konnte nicht angepasst werden.');
+      if (inputsCurrent() && !isVideoShareAbort(err)) setError(err instanceof Error ? err.message : 'Produktionsvorbereitung fehlgeschlagen.');
     } finally {
-      if (context && context.state !== 'closed') await context.close().catch(() => {});
+      if (context.current && context.current.state !== 'closed') await context.current.close().catch(() => {});
       if (exportControllerRef.current === controller) {
         const stillCurrent = operationCurrent();
         exportControllerRef.current = null;
@@ -1193,6 +1205,23 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
         {/* Export & Player */}
         <div className="lg:col-span-5 bg-[#11151E] border border-white/[0.08] rounded-2xl p-3 sm:p-5 space-y-4 h-fit">
           <h2 className="text-base font-semibold text-white">Video-Export & Qualitätsprüfung</h2>
+          {currentProject && scenesOwnerProjectId === currentProject.id && (
+            <section aria-label="Produktionsübersicht" className="space-y-2 rounded-xl bg-[#090B10] border border-white/[0.08] p-3">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-xs font-semibold text-white">Produktionsübersicht</h3>
+                <span className="text-xs text-slate-400">{mediaSummary.scenes} Szenen · {mediaSummary.durationSec}s / 1200s</span>
+              </div>
+              <dl className="grid grid-cols-2 gap-2 text-xs text-slate-300">
+                <div><dt className="text-slate-500">Szenenbilder</dt><dd>{mediaSummary.images} / {mediaSummary.scenes}</dd></div>
+                <div><dt className="text-slate-500">Szenenclips</dt><dd>{mediaSummary.clips} / {mediaSummary.scenes}</dd></div>
+                <div><dt className="text-slate-500">Lokales Storyboard</dt><dd>{mediaSummary.storyboard} Szenen</dd></div>
+                <div><dt className="text-slate-500">Sprecheraufnahmen</dt><dd>{mediaSummary.voices} / {mediaSummary.scenes}{includeVoiceovers ? '' : ' · aus'}</dd></div>
+                <div><dt className="text-slate-500">Untertiteltexte</dt><dd>{mediaSummary.subtitles} / {mediaSummary.scenes}{burnSubtitles ? '' : ' · nur SRT'}</dd></div>
+                <div><dt className="text-slate-500">Soundtrack</dt><dd>{selectedAudioUrl ? 'Ausgewählt' : 'Ohne Musik'}</dd></div>
+              </dl>
+              <p className="text-[11px] text-slate-400">{timelineConfirmed ? 'Timeline bestätigt' : 'Speicherung ausstehend'} · Medienreferenzen, noch keine Decoderprüfung</p>
+            </section>
+          )}
 
           <div className="grid grid-cols-2 gap-2">
             <button
@@ -1249,22 +1278,10 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
             Szenen-Voiceover einmischen ({hasVoiceoverCount} / {scenes.length} Szenen vertont)
           </label>
 
-          <button type="button"
-            onClick={() => {
-              if (!currentProject || activeProjectIdRef.current !== currentProject.id || scenesOwnerProjectId !== currentProject.id) return;
-              const assigned = assignMatchingVoiceAssets(scenes, currentProject.assets);
-              if (assigned.assigned) setScenes(previous => previous === scenes ? assigned.scenes : previous);
-              setVoicePlanNotice([assigned.assigned ? `${assigned.assigned} eindeutige Sprecheraufnahmen zugeordnet. Passe anschließend bei Bedarf die Szenenzeit an.` : 'Keine weiteren eindeutigen Sprecheraufnahmen gefunden.']);
-            }}
-            disabled={rendering || planningVoice || !currentProject || scenesOwnerProjectId !== currentProject?.id}
-            className="w-full min-h-[44px] rounded-xl bg-white/[0.06] border border-white/[0.08] text-xs font-medium text-white disabled:opacity-50">
-            Passende Sprecheraufnahmen automatisch zuordnen
-          </button>
-
-          <button type="button" onClick={() => void handleFitVoiceTimeline()}
-            disabled={planningVoice || rendering || exceedsLimit || !includeVoiceovers || !hasVoiceoverCount || scenesOwnerProjectId !== currentProject?.id}
-            className="w-full min-h-[44px] rounded-xl bg-white/[0.06] border border-white/[0.08] text-xs font-medium text-white disabled:opacity-50">
-            {planningVoice ? 'Sprecheraufnahmen werden gemessen…' : 'Szenenzeit automatisch an Sprecher anpassen'}
+          <button type="button" onClick={() => void handlePrepareProduction()}
+            disabled={planningVoice || rendering || exceedsLimit || !scenes.length || !currentProject || scenesOwnerProjectId !== currentProject.id}
+            className="w-full min-h-[48px] rounded-xl bg-[#2563EB]/15 border border-[#2563EB]/40 text-xs font-semibold text-sky-200 disabled:opacity-50">
+            {planningVoice ? 'Medien und Szenenzeiten werden geprüft…' : 'Produktion automatisch vorbereiten'}
           </button>
           {!!voicePlanNotice.length && (
             <ul role="status" className="space-y-1 text-xs text-slate-300">
