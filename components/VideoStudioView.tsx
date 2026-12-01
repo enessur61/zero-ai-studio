@@ -453,6 +453,7 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
       if (queued) return;
       queued = true;
       saveQueueRef.current = saveQueueRef.current.then(async () => {
+        if (pendingSceneDraftsRef.current.get(projectId) !== persistedScenes) return;
         const expectedVersion = projectVersionsRef.current.get(projectId) ?? currentProject.version;
         try {
           const updated = await projectService.update(projectId, { scenes: persistedScenes }, expectedVersion);
@@ -467,7 +468,7 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
     const timer = window.setTimeout(enqueue, 350);
     return () => {
       window.clearTimeout(timer);
-      if (activeProjectIdRef.current !== projectId || !exportMountedRef.current) enqueue();
+      enqueue();
     };
   }, [scenes, scenesOwnerProjectId, currentProject?.id, currentProject?.version, onProjectUpdated]);
 
