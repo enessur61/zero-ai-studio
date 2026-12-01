@@ -4,6 +4,8 @@ import { clearProjectVideoPlaybackSnapshot, findProjectVideoPlaybackAsset, readP
 import { AlertTriangle, Download, Film, Loader2, Music, Play, Share2, Trash2 } from 'lucide-react';
 import { renderTimelineVideo, measureVideoVoiceDuration, type VideoRenderResult } from '../lib/localVideoCompositor.ts';
 import { prepareEditorVoiceTiming } from '../lib/editorVoiceTiming.ts';
+import { TimelineSaveQueue, samePersistedTimeline } from '../lib/timelineSaveQueue.ts';
+import { assignMatchingVoiceAssets } from '../lib/autoVoiceAssets.ts';
 import { drawProceduralScene } from '../lib/proceduralMotion.ts';
 import { MAX_VIDEO_DURATION_SEC } from '../server/filmLimits.ts';
 import type { FilmScene, StudioProject } from '../types/zero.ts';
@@ -106,9 +108,12 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
 
   const [scenes, setScenes] = useState<FilmScene[]>(currentProject?.scenes ?? []);
   const [scenesOwnerProjectId, setScenesOwnerProjectId] = useState(currentProject?.id ?? '');
-  const projectVersionsRef = useRef(new Map<string, number>());
-  const saveQueueRef = useRef<Promise<void>>(Promise.resolve());
-  const pendingSceneDraftsRef = useRef(new Map<string, FilmScene[]>());
+  const timelineQueueRef = useRef<TimelineSaveQueue<FilmScene, StudioProject> | null>(null);
+  if (!timelineQueueRef.current) timelineQueueRef.current = new TimelineSaveQueue<FilmScene, StudioProject>();
+  const timelineQueue = timelineQueueRef.current;
+  const [saveAttempt, setSaveAttempt] = useState(0);
+  const [, refreshSaveState] = useState(0);
+  const [timelineSaveError, setTimelineSaveError] = useState<string | null>(null);
   const objectUrlRegistryRef = useRef<VideoObjectUrlRegistry | null>(null);
   if (!objectUrlRegistryRef.current) objectUrlRegistryRef.current = new VideoObjectUrlRegistry();
   const objectUrlRegistry = objectUrlRegistryRef.current;
@@ -409,7 +414,8 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
       setScenesOwnerProjectId('');
       return () => { active = false; };
     }
-    setScenes(pendingSceneDraftsRef.current.get(currentProject.id) ?? currentProject.scenes);
+    const incoming = timelineQueue.pending(currentProject.id) ?? currentProject.scenes;
+    setScenes(previous => scenesOwnerProjectId === currentProject.id && samePersistedTimeline(previous, incoming) ? previous : incoming);
     setScenesOwnerProjectId(currentProject.id);
     Promise.all(currentProject.scenes.map(async (scene) => {
       try {
@@ -433,50 +439,39 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
       }
     });
     return () => { active = false; };
-  }, [selectedProjectId, currentProject, objectUrlRegistry]);
+  }, [selectedProjectId, currentProject, objectUrlRegistry, timelineQueue]);
 
-  // Persist timeline edits with optimistic project-version checks; never persist temporary Blob URLs.
+  // Debounce writes, retain failed drafts and never render an unconfirmed timeline.
   useEffect(() => {
     if (!currentProject || scenesOwnerProjectId !== currentProject.id) return;
     const projectId = currentProject.id;
-    const persistedScenes = scenes.map(({ videoUrl: _temporaryVideoUrl, ...scene }) => scene);
-    const serverScenes = currentProject.scenes.map(({ videoUrl: _temporaryVideoUrl, ...scene }) => scene);
-    if (persistedScenes.length === serverScenes.length && persistedScenes.every((scene, index) => {
-      const other = serverScenes[index];
-      const keys = Object.keys(scene) as (keyof typeof scene)[];
-      return keys.length === Object.keys(other).length && keys.every((key) => {
-        const left = scene[key];
-        const right = other[key];
-        return Array.isArray(left) && Array.isArray(right)
-          ? left.length === right.length && left.every((value, i) => Object.is(value, right[i]))
-          : Object.is(left, right);
-      });
-    })) return;
-    if (!projectVersionsRef.current.has(projectId)) projectVersionsRef.current.set(projectId, currentProject.version);
-    pendingSceneDraftsRef.current.set(projectId, persistedScenes);
-    let queued = false;
+    const draft = timelineQueue.stage(currentProject, scenes);
+    if (!draft) return;
+    setTimelineSaveError(null);
+    let enqueued = false;
     const enqueue = () => {
-      if (queued) return;
-      queued = true;
-      saveQueueRef.current = saveQueueRef.current.then(async () => {
-        if (pendingSceneDraftsRef.current.get(projectId) !== persistedScenes) return;
-        const expectedVersion = projectVersionsRef.current.get(projectId) ?? currentProject.version;
-        try {
-          const updated = await projectService.update(projectId, { scenes: persistedScenes }, expectedVersion);
-          projectVersionsRef.current.set(projectId, updated.version);
-          if (pendingSceneDraftsRef.current.get(projectId) === persistedScenes) pendingSceneDraftsRef.current.delete(projectId);
+      if (enqueued) return;
+      enqueued = true;
+      void timelineQueue.enqueue(draft,
+        (id, updatedScenes, version) => projectService.update(id, { scenes: updatedScenes }, version),
+        updated => {
           onProjectUpdated?.(updated);
-        } catch (saveError) {
-          if (activeProjectIdRef.current === projectId && exportMountedRef.current) setError(saveError instanceof Error ? saveError.message : 'VideoStudio-Änderungen konnten nicht dauerhaft gespeichert werden.');
-        }
-      });
+          if (exportMountedRef.current && activeProjectIdRef.current === projectId) refreshSaveState(value => value + 1);
+        },
+        saveError => {
+          if (exportMountedRef.current && activeProjectIdRef.current === projectId) {
+            setTimelineSaveError(saveError instanceof Error ? saveError.message : 'Timeline konnte nicht dauerhaft gespeichert werden.');
+          }
+        },
+      );
     };
     const timer = window.setTimeout(enqueue, 350);
     return () => {
       window.clearTimeout(timer);
       enqueue();
     };
-  }, [scenes, scenesOwnerProjectId, currentProject?.id, currentProject?.version, onProjectUpdated]);
+    // A server-version-only change must not stage the outgoing local scene array.
+  }, [scenes, scenesOwnerProjectId, currentProject?.id, timelineQueue, saveAttempt, onProjectUpdated]);
 
   // Release all outgoing project-owned URLs on A→B and A→B→A transitions.
   useEffect(() => {
@@ -505,6 +500,7 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
     setRendering(false);
     setPlanningVoice(false);
     setVoicePlanNotice([]);
+    setTimelineSaveError(null);
     setProgress({ pct: 0, label: '' });
     return () => {
       exportMountedRef.current = false;
@@ -700,6 +696,7 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
 
   const totalDuration = scenes.reduce((sum, s) => sum + s.durationSec, 0);
   const exceedsLimit = totalDuration > MAX_VIDEO_DURATION_SEC;
+  const timelineConfirmed = Boolean(currentProject && scenesOwnerProjectId === currentProject.id && timelineQueue.canExport(currentProject, scenes));
 
   async function handleImportSceneImages(files: FileList | null) {
     if (!files?.length || !scenes.length) return;
@@ -861,7 +858,7 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
   }
 
   async function handleExportVideo() {
-    if (scenesOwnerProjectId !== (currentProject?.id ?? '') || exceedsLimit || !scenes.length || (exportControllerRef.current && !exportControllerRef.current.signal.aborted)) return;
+    if (!currentProject || !timelineQueue.canExport(currentProject, scenes) || scenesOwnerProjectId !== currentProject.id || exceedsLimit || !scenes.length || (exportControllerRef.current && !exportControllerRef.current.signal.aborted)) return;
     const projectId = currentProject?.id ?? '';
     const projectGeneration = activeProjectGenerationRef.current;
     const controller = new AbortController();
@@ -1252,6 +1249,18 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
             Szenen-Voiceover einmischen ({hasVoiceoverCount} / {scenes.length} Szenen vertont)
           </label>
 
+          <button type="button"
+            onClick={() => {
+              if (!currentProject || activeProjectIdRef.current !== currentProject.id || scenesOwnerProjectId !== currentProject.id) return;
+              const assigned = assignMatchingVoiceAssets(scenes, currentProject.assets);
+              if (assigned.assigned) setScenes(previous => previous === scenes ? assigned.scenes : previous);
+              setVoicePlanNotice([assigned.assigned ? `${assigned.assigned} eindeutige Sprecheraufnahmen zugeordnet. Passe anschließend bei Bedarf die Szenenzeit an.` : 'Keine weiteren eindeutigen Sprecheraufnahmen gefunden.']);
+            }}
+            disabled={rendering || planningVoice || !currentProject || scenesOwnerProjectId !== currentProject?.id}
+            className="w-full min-h-[44px] rounded-xl bg-white/[0.06] border border-white/[0.08] text-xs font-medium text-white disabled:opacity-50">
+            Passende Sprecheraufnahmen automatisch zuordnen
+          </button>
+
           <button type="button" onClick={() => void handleFitVoiceTimeline()}
             disabled={planningVoice || rendering || exceedsLimit || !includeVoiceovers || !hasVoiceoverCount || scenesOwnerProjectId !== currentProject?.id}
             className="w-full min-h-[44px] rounded-xl bg-white/[0.06] border border-white/[0.08] text-xs font-medium text-white disabled:opacity-50">
@@ -1294,9 +1303,21 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
             </div>
           )}
 
+          {currentProject && !timelineConfirmed && (
+            <div role="status" className="space-y-2 text-xs text-amber-300">
+              <p>{timelineSaveError || 'Szenenänderungen werden gespeichert. Der MP4-Export wartet auf Bestätigung.'}</p>
+              {timelineSaveError && (
+                <button type="button" onClick={() => setSaveAttempt(value => value + 1)}
+                  disabled={rendering || planningVoice}
+                  className="w-full min-h-[44px] rounded-lg border border-amber-400/30">
+                  Speicherung erneut versuchen
+                </button>
+              )}
+            </div>
+          )}
           <button
             onClick={handleExportVideo}
-            disabled={rendering || planningVoice || exceedsLimit || !scenes.length || scenesOwnerProjectId !== currentProject?.id}
+            disabled={rendering || planningVoice || exceedsLimit || !scenes.length || !timelineConfirmed}
             className="w-full min-h-[48px] px-4 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] disabled:opacity-50 text-white text-sm font-medium inline-flex items-center justify-center gap-2 transition-colors"
           >
             {rendering ? <Loader2 className="w-4 h-4 animate-spin" /> : <Play className="w-4 h-4" />}
