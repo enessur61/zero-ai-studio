@@ -449,15 +449,7 @@ export function FilmDirectorView({
     setTtsSceneId(sceneId);
     setError(null);
     try {
-      const char = characters.find((c) => activeProject.characterIds.includes(c.id));
-      const tts = await apiRequest<{ audioDataUrl: string }>('/api/audio/tts', {
-        method: 'POST',
-        body: JSON.stringify({
-          text: narrationText,
-          voiceName: char?.voiceName || 'Kore',
-          style: char?.voiceStyle || 'Ruhige deutsche Thriller-Erzählstimme',
-        }),
-      });
+      const tts = await requestPiperVoiceover(narrationText);
       const updatedScenes = activeProject.scenes.map((s) =>
         s.id === sceneId ? { ...s, audioDataUrl: tts.audioDataUrl, status: 'Szenenbereit' as const } : s
       );
@@ -953,7 +945,7 @@ export function FilmDirectorView({
                         ) : (
                           <Volume2 className="w-3.5 h-3.5" />
                         )}
-                        Voiceover erzeugen (Free-Tier)
+                        Piper-Voiceover erzeugen / erneut abrufen
                       </button>
                     </div>
                   </div>
