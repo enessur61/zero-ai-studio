@@ -1225,6 +1225,86 @@ try {
     assert.equal(revoked.filter((url) => url === 'blob:callback-visibility-reentrant-throw').length, 1);
   }
 
+
+  // The real Date.now-backed clock may dispatch lifecycle transitions and
+  // then throw from inside a timer callback. A final pageshow must drain the
+  // queued resume only after the clock read unwinds; stale callback stays dead.
+  {
+    const fake = makeLifecycle();
+    fake.lifecycle.now = () => Date.now();
+    const initialNow = Date.now();
+    scheduleDownloadUrlRevocation('blob:date-now-callback-reentry-throw', 10_000, fake.lifecycle);
+    const old = [...fake.timers.values()][0].callback;
+    let clockNow = initialNow;
+    let reentered = false;
+    const originalDateNow = Date.now;
+    Date.now = () => {
+      if (!reentered) {
+        reentered = true;
+        fake.windowTarget.dispatch('pagehide');
+        fake.windowTarget.dispatch('pageshow');
+        throw new Error('synthetic Date.now callback failure');
+      }
+      return clockNow;
+    };
+    try {
+      old();
+      assert.equal(reentered, true);
+      assert.equal(fake.timers.size, 1, 'Date.now throw after pageshow leaves one resumed timer');
+      const [currentId, current] = [...fake.timers.entries()][0];
+      old();
+      assert.equal(fake.timers.get(currentId), current, 'stale Date.now callback cannot replace resumed timer');
+      clockNow += 10_000;
+      current.callback();
+      assert.equal(revoked.filter((url) => url === 'blob:date-now-callback-reentry-throw').length, 1,
+        'Date.now-backed lease revokes exactly once after resumed visible time');
+    } finally {
+      Date.now = originalDateNow;
+    }
+  }
+
+  // While visibilityState is being read, enforce pagehide → pageshow →
+  // pagehide and repeated visibilitychange. The final hidden transition wins:
+  // no timer may remain reserved until a later pageshow explicitly resumes.
+  {
+    const fake = makeLifecycle();
+    scheduleDownloadUrlRevocation('blob:getter-hide-show-hide-visibility-storm', 10_000, fake.lifecycle);
+    const old = [...fake.timers.values()][0].callback;
+    let getterEntered = false;
+    Object.defineProperty(fake.documentTarget, 'visibilityState', {
+      configurable: true,
+      get() {
+        if (!getterEntered) {
+          getterEntered = true;
+          fake.windowTarget.dispatch('pagehide');
+          fake.windowTarget.dispatch('pageshow');
+          fake.windowTarget.dispatch('pagehide');
+          fake.documentTarget.dispatch('visibilitychange');
+          fake.documentTarget.dispatch('visibilitychange');
+        }
+        return 'visible';
+      },
+      set(value) {
+        Object.defineProperty(this, 'visibilityState', {
+          configurable: true, enumerable: true, writable: true, value,
+        });
+      },
+    });
+    old();
+    assert.equal(getterEntered, true);
+    assert.equal(fake.timers.size, 0,
+      'final pagehide during visibility getter prevents a queued timer reservation');
+    assert.equal(revoked.includes('blob:getter-hide-show-hide-visibility-storm'), false);
+    fake.documentTarget.visibilityState = 'visible';
+    fake.windowTarget.dispatch('pageshow');
+    assert.equal(fake.timers.size, 1, 'later pageshow resumes exactly one timer');
+    const [currentId, current] = [...fake.timers.entries()][0];
+    old();
+    assert.equal(fake.timers.get(currentId), current, 'pre-hide callback cannot replace resumed timer');
+    fake.advance(10_000);
+    assert.equal(revoked.filter((url) => url === 'blob:getter-hide-show-hide-visibility-storm').length, 1);
+  }
+
   console.log('videoDownloadLease: visible-time lease, hidden/pagehide pause, pageshow resume, stale timer and exact-once cleanup fixtures passed');
 } finally {
   URL.revokeObjectURL = originalRevoke;
