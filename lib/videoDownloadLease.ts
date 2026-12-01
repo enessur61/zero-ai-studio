@@ -111,6 +111,9 @@ export function scheduleDownloadUrlRevocation(
     timerGeneration += 1;
     timerId = null;
     timerStartedAt = null;
+    // Also invalidate a reservation whose setTimeout/now host call has not
+    // returned yet; its caller will observe the generation mismatch.
+    timerSchedulingGeneration = null;
     try {
       if (ownedTimerId !== null) {
         try { lifecycle.clearTimeout(ownedTimerId); } catch { /* generation invalidates stale callback */ }
