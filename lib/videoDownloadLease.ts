@@ -53,6 +53,7 @@ export function scheduleDownloadUrlRevocation(
 
   let visibilityReadInProgress = false;
   let armRequestedWhileVisibilityRead = false;
+  let armRequestedByPageShowWhileVisibilityRead = false;
   const readVisibilityState = (): DocumentVisibilityState | null => {
     if (!lifecycle.document) return 'visible';
     // A getter may dispatch an event whose handler reads visibilityState again.
@@ -69,7 +70,13 @@ export function scheduleDownloadUrlRevocation(
       // could strand the lease with no timer and no future lifecycle event.
       if (armRequestedWhileVisibilityRead) {
         armRequestedWhileVisibilityRead = false;
-        if (!revoked && !pageHidden && timerId === null && timerSchedulingGeneration === null) arm();
+        const resumedByPageShow = armRequestedByPageShowWhileVisibilityRead;
+        armRequestedByPageShowWhileVisibilityRead = false;
+        // pageshow is itself a reliable resume signal. Avoid a second
+        // visibilityState getter call here: hostile getters may re-enter on
+        // every read, and the just-completed read may have thrown.
+        if (resumedByPageShow && !revoked && !pageHidden &&
+            timerId === null && timerSchedulingGeneration === null) arm(true);
       }
     }
   };
@@ -155,7 +162,7 @@ export function scheduleDownloadUrlRevocation(
   // Reserve ownership before calling the host: a scheduler may re-enter
   // lifecycle handlers or invoke the callback synchronously before returning.
   let timerSchedulingGeneration: number | null = null;
-  const arm = () => {
+  const arm = (visibilityAlreadyConfirmed = false) => {
     if (visibilityReadInProgress) {
       armRequestedWhileVisibilityRead = true;
       return;
@@ -165,11 +172,13 @@ export function scheduleDownloadUrlRevocation(
       return;
     }
     if (revoked || pageHidden || timerId !== null || timerSchedulingGeneration !== null) return;
-    const visibilityState = readVisibilityState();
-    // A nested getter callback may pause/resume the page. Only proceed when
-    // the final observed state is visible and no nested callback owns a timer.
-    if (revoked || pageHidden || visibilityState === null || visibilityState === 'hidden' ||
-        timerId !== null || timerSchedulingGeneration !== null) return;
+    if (!visibilityAlreadyConfirmed) {
+      const visibilityState = readVisibilityState();
+      // A nested getter callback may pause/resume the page. Only proceed when
+      // the final observed state is visible and no nested callback owns a timer.
+      if (revoked || pageHidden || visibilityState === null || visibilityState === 'hidden' ||
+          timerId !== null || timerSchedulingGeneration !== null) return;
+    }
     if (remainingMs <= 0) { revokeOnce(); return; }
     const generation = ++timerGeneration;
     // Reserve before now(): the injected host clock may synchronously dispatch
@@ -268,6 +277,11 @@ export function scheduleDownloadUrlRevocation(
   function onPageShow() {
     if (revoked) { removeListeners(); return; }
     pageHidden = false;
+    if (visibilityReadInProgress) {
+      armRequestedWhileVisibilityRead = true;
+      armRequestedByPageShowWhileVisibilityRead = true;
+      return;
+    }
     arm();
   }
 
