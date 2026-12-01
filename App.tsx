@@ -292,7 +292,7 @@ export default function App() {
   const handleAudioAssetLoaded = useCallback(() => setAudioAssetToLoad(null), []);
 
   const handleProjectUpdated = useCallback((updated: StudioProject) => {
-    setProjects((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
+    setProjects((prev) => prev.map((item) => (item.id === updated.id && updated.version >= item.version ? updated : item)));
   }, []);
 
   const activeNavLabel = NAV_ITEMS.find((n) => n.id === activeTab)?.label ?? 'ERSTELLEN';
@@ -542,6 +542,7 @@ export default function App() {
               projects={projects}
               onProjectUpdated={handleProjectUpdated}
               onUseInVideoStudio={(url, title) => {
+                videoSoundtrackLeaseRef.current.adopt(url);
                 setVideoSoundtrack({ url, title });
                 navigateTo('video');
               }}
