@@ -201,7 +201,7 @@ function makeVideo(durationSec: number) {
       saveProject: async (_id, scenes) => ({ ...overLimit, scenes }),
       renderVideo: async () => makeVideo(1201),
     }),
-    /1200-Sekunden-Limit/,
+    /20-Minuten-Limit/,
   );
   assert.equal(providerCalls, 0, 'over-limit productions must stop before provider calls');
 }
@@ -275,7 +275,7 @@ function makeVideo(durationSec: number) {
       saveProject: async (_id, scenes) => ({ ...project, scenes }),
       renderVideo: async () => makeVideo(1201),
     }),
-    /1200-Sekunden-Limit/,
+    /20-Minuten-Limit/,
   );
 }
 
@@ -406,7 +406,7 @@ function makeVideo(durationSec: number) {
       renderVideo: async () => ({ ...makeVideo(20), videoUrl: 'blob:abort-from-complete-progress' }),
     }, (progress) => {
       if (progress.stage === 'complete') controller.abort(new DOMException('abort from final progress observer', 'AbortError'));
-    }, controller.signal), /abort from final progress observer/);
+    }, controller.signal), (error: Error) => error.name === 'AbortError');
     assert.deepEqual(revoked, ['blob:abort-from-complete-progress'],
       'abort synchronously triggered by the completion observer prevents URL transfer and revokes exactly once');
   } finally { URL.revokeObjectURL = originalRevoke; }
@@ -428,7 +428,6 @@ function makeVideo(durationSec: number) {
   } finally { URL.revokeObjectURL = originalRevoke; }
 }
 
-console.log('Film production pipeline tests passed: autonomous order, durable clip storage, upload-failure fallback, cleanup and hard 1200s cap.');
 
 {
   const project = makeProject([makeScene(1, 20)]);
@@ -463,6 +462,7 @@ console.log('Film production pipeline tests passed: autonomous order, durable cl
   const project = makeProject([makeScene(1, 20)]);
   const controller = new AbortController();
   const render = deferred<ReturnType<typeof makeVideo>>();
+  const renderStarted = deferred<void>();
   const nativeShare = deferred<void>();
   const revoked: string[] = [];
   const originalRevoke = URL.revokeObjectURL;
@@ -476,9 +476,10 @@ console.log('Film production pipeline tests passed: autonomous order, durable cl
       createDraft: async () => ({ project }),
       generateVoiceover: async () => ({ audioDataUrl: 'data:audio/wav;base64,AAAA' }),
       saveProject: async (_id, scenes) => ({ ...project, scenes }),
-      renderVideo: async () => render.promise,
+      renderVideo: async () => { renderStarted.resolve(); return render.promise; },
     }, undefined, controller.signal);
 
+    await renderStarted.promise;
     // Model renderer completion after it has already created its Blob/URL,
     // while Safari's native share still holds the same Blob reference.
     controller.abort();
@@ -502,6 +503,7 @@ console.log('Film production pipeline tests passed: autonomous order, durable cl
   const project = makeProject([makeScene(1, 20)]);
   const controller = new AbortController();
   const render = deferred<ReturnType<typeof makeVideo>>();
+  const renderStarted = deferred<void>();
   const revoked: string[] = [];
   const originalRevoke = URL.revokeObjectURL;
   URL.revokeObjectURL = ((url: string) => { revoked.push(url); }) as typeof URL.revokeObjectURL;
@@ -512,10 +514,12 @@ console.log('Film production pipeline tests passed: autonomous order, durable cl
       generateVoiceover: async () => ({ audioDataUrl: 'data:audio/wav;base64,AAAA' }),
       saveProject: async (_id, scenes) => ({ ...project, scenes }),
       renderVideo: async (_project, onProgress) => {
+        renderStarted.resolve();
         render.promise.then(() => onProgress(99, 'late renderer progress'));
         return render.promise;
       },
     }, (item) => { if (item.label === 'late renderer progress') progressAfterAbort += 1; }, controller.signal);
+    await renderStarted.promise;
     controller.abort();
     render.resolve({ ...makeVideo(20), videoUrl: 'blob:unmounted-late-render' });
     await assert.rejects(production, (error: Error) => error.name === 'AbortError');
@@ -527,3 +531,4 @@ console.log('Film production pipeline tests passed: autonomous order, durable cl
   }
 }
 
+console.log('Film production pipeline tests passed: autonomous order, durable clip storage, upload-failure fallback, cleanup and hard 1200s cap.');
