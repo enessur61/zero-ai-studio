@@ -557,4 +557,24 @@ function makeVideo(durationSec: number) {
   }
 }
 
+{
+  for (const enabled of [false, true]) {
+    const project = makeProject([makeScene(1, 20), makeScene(2, 20)]);
+    let requests = 0;
+    const result = await runAutonomousFilmProduction({
+      createDraft: async () => ({ project }),
+      generateVoiceover: enabled ? async () => { requests++; throw new Error('Piper unavailable'); } : undefined,
+      stopVoiceoversAfterError: () => true,
+      saveProject: async (_id, scenes) => ({ ...project, scenes }),
+      renderVideo: async (saved) => {
+        assert.ok(saved.scenes.every(scene => !scene.audioDataUrl));
+        return { ...makeVideo(40), hasAudioTrack: false, browserAudioTrackDetected: false };
+      },
+    });
+    assert.equal(requests, enabled ? 1 : 0);
+    assert.equal(result.voiceoversReady, 0);
+    assert.equal(result.video.durationSec, 40);
+  }
+}
+
 console.log('Film production pipeline tests passed: autonomous order, durable clip storage, upload-failure fallback, cleanup and hard 1200s cap.');
