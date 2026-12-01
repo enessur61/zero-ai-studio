@@ -78,8 +78,8 @@ assert.equal(alternateGenerated.modelId, alternateModelId);
 assert.equal(alternateGenerated.text, 'ALTERNATIVE FREE MODEL');
 assert.equal(parseOpenCodeModelId('opencode-deepseek-v4.1-flash-free'), 'deepseek-v4.1-flash-free');
 assert.equal(OPENCODE_FREE_MODEL_IDS.includes('big-pickle'), true);
-// New provider models are accepted by syntax, but generation still requires
-// live metadata proving every price tier is exactly zero.
+// Syntax acceptance is not supplier approval; the live catalogue must also
+// contain an explicitly approved ZERO free-model ID.
 assert.equal(parseOpenCodeModelId('opencode-new-community-free-model'), 'new-community-free-model');
 assert.throws(() => parseOpenCodeModelId('opencode-invalid/model'), OpenCodeBridgeError);
 
@@ -88,15 +88,26 @@ const newlyPublishedFreeModel = {
   id: 'opencode/new-community-free-model',
   modelID: 'new-community-free-model',
 };
+let unapprovedGenerationAttempted = false;
 const dynamicCatalogFetcher: typeof fetch = async (input) => {
   const url = String(input);
   if (url.endsWith('/api/info')) return jsonResponse({ version: '2.4.2' });
   if (url.includes('/api/model?types=chat')) return jsonResponse({ data: [freeModel, newlyPublishedFreeModel] });
-  throw new Error('No generation request expected in discovery test.');
+  if (url.endsWith('/api/experimental/generate/text')) {
+    unapprovedGenerationAttempted = true;
+    return jsonResponse({ data: { text: 'MUST NOT BE USED' } });
+  }
+  throw new Error('Unexpected OpenCode request in allowlist test.');
 };
 const dynamicCatalogStatus = await getOpenCodeStatus(env, dynamicCatalogFetcher);
-assert.equal(dynamicCatalogStatus.availableModels.includes('new-community-free-model'), true);
-assert.equal((OPENCODE_FREE_MODEL_IDS as readonly string[]).includes('new-community-free-model'), false, 'new catalog models are not added to the preference list automatically');
+assert.deepEqual(dynamicCatalogStatus.availableModels, [OPENCODE_FREE_MODEL_ID]);
+assert.equal(dynamicCatalogStatus.availableModels.includes('new-community-free-model'), false);
+assert.equal((OPENCODE_FREE_MODEL_IDS as readonly string[]).includes('new-community-free-model'), false, 'new catalog models are not approved automatically');
+await assert.rejects(
+  () => generateOpenCodeText('Do not call an unapproved endpoint.', 'new-community-free-model', env, dynamicCatalogFetcher),
+  (error: unknown) => error instanceof OpenCodeBridgeError,
+);
+assert.equal(unapprovedGenerationAttempted, false, 'unapproved free-priced models must be rejected before the generation endpoint is called');
 
 const paidModelFetcher: typeof fetch = async (input) => {
   const url = String(input);

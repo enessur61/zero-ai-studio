@@ -1,6 +1,6 @@
 export const OPENCODE_PROVIDER_ID = 'opencode';
 export const OPENCODE_FREE_MODEL_ID = 'mimo-v2.6-flash-free';
-/** Known free models are preference-ranked only; live eligibility is determined by strict zero-price metadata below. */
+/** Explicit ZERO allowlist; every candidate must also pass live strict zero-price metadata. */
 export const OPENCODE_FREE_MODEL_IDS = [
   'mimo-v2.6-flash-free',
   'deepseek-v4.1-flash-free',
@@ -14,6 +14,7 @@ export const OPENCODE_FREE_MODEL_IDS = [
   'flint-40b-free',
   'hy4-flash-free',
 ] as const;
+const APPROVED_FREE_MODEL_ID_SET: ReadonlySet<string> = new Set(OPENCODE_FREE_MODEL_IDS);
 export const OPENCODE_BRAIN_MODEL_ID = 'opencode-mimo-v2.6-flash-free';
 
 export interface OpenCodeBridgeEnvironment {
@@ -127,7 +128,7 @@ function isSafeOpenCodeModelId(value: unknown): value is string {
 }
 
 function isStrictlyFreeModel(model: OpenCodeModelInfo | undefined): boolean {
-  if (!model || model.providerID !== OPENCODE_PROVIDER_ID || !isSafeOpenCodeModelId(model.modelID)) return false;
+  if (!model || model.providerID !== OPENCODE_PROVIDER_ID || !isSafeOpenCodeModelId(model.modelID) || !APPROVED_FREE_MODEL_ID_SET.has(model.modelID)) return false;
   if (model.enabled !== true || model.status !== 'active' || !Array.isArray(model.cost) || model.cost.length === 0) return false;
   return model.cost.every((tier) =>
     tier.input === 0 &&

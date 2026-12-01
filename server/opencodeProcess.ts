@@ -5,6 +5,31 @@ let openCodeChild: ChildProcess | null = null;
 
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
+const OPEN_CODE_CHILD_ENV_KEYS = ['PATH', 'TMPDIR', 'TMP', 'TEMP', 'LANG', 'LC_ALL', 'TZ', 'TERM', 'NO_COLOR'] as const;
+
+/**
+ * Do not pass ZERO application secrets or provider credentials to the local
+ * OpenCode process. Give it a dedicated home/config area and only runtime
+ * essentials plus its own loopback-server password.
+ */
+export function createOpenCodeChildEnvironment(
+  env: NodeJS.ProcessEnv,
+  password: string,
+  dataHome: string,
+): NodeJS.ProcessEnv {
+  const childEnv: NodeJS.ProcessEnv = {};
+  for (const key of OPEN_CODE_CHILD_ENV_KEYS) {
+    const value = env[key];
+    if (value) childEnv[key] = value;
+  }
+  childEnv.HOME = `${dataHome}/home`;
+  childEnv.OPENCODE_PASSWORD = password;
+  childEnv.OPENCODE_DISABLE_FREE_MODELS = 'false';
+  childEnv.XDG_DATA_HOME = dataHome;
+  childEnv.XDG_CONFIG_HOME = `${dataHome}/config`;
+  return childEnv;
+}
+
 /**
  * Starts the OpenCode v2 HTTP server inside the ZERO application container.
  * It binds to loopback only; ZERO's authenticated API is the only public entry.
@@ -24,17 +49,12 @@ export async function startOpenCodeServer(
 
   const dataHome = env.ZERO_DATA_DIR?.trim() || '/app/data';
   await mkdir(dataHome, { recursive: true });
+  await mkdir(`${dataHome}/home`, { recursive: true });
   await mkdir(`${dataHome}/config`, { recursive: true });
 
   let startupError = false;
   const child = spawn('opencode', ['serve', '--hostname', '127.0.0.1', '--port', '4096'], {
-    env: {
-      ...env,
-      OPENCODE_PASSWORD: password,
-      OPENCODE_DISABLE_FREE_MODELS: 'false',
-      XDG_DATA_HOME: dataHome,
-      XDG_CONFIG_HOME: `${dataHome}/config`,
-    },
+    env: createOpenCodeChildEnvironment(env, password, dataHome),
     stdio: ['ignore', 'inherit', 'inherit'],
   });
   openCodeChild = child;
