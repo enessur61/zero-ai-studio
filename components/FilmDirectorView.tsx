@@ -6,7 +6,7 @@ import {
   RefreshCw,
   Volume2,
 } from 'lucide-react';
-import { ApiRequestError, apiRequest, requestPiperVoiceover } from '../lib/api.ts';
+import { ApiRequestError, PiperUnavailableError, apiRequest, requestPiperVoiceover } from '../lib/api.ts';
 import { shareOrDownloadVideo } from '../lib/videoExport.ts';
 import { ObjectUrlLease } from '../lib/objectUrlLease.ts';
 import { releaseVideoPreview, retainVideoPreview } from '../lib/videoPreviewLease.ts';
@@ -351,7 +351,7 @@ export function FilmDirectorView({
           return draft;
         },
         generateVoiceover: generateVoice ? (scene, signal) => requestPiperVoiceover(scene.narrationText, signal) : undefined,
-        stopVoiceoversAfterError: (error) => error instanceof TypeError || (error instanceof ApiRequestError && [401, 403, 404, 429, 502, 503, 504].includes(error.status)),
+        stopVoiceoversAfterError: (error) => error instanceof PiperUnavailableError || error instanceof TypeError || (error instanceof ApiRequestError && [401, 403, 404, 429, 502, 503, 504].includes(error.status)),
         saveProject: async (projectId, scenes, signal) => {
           const currentProject = await projectService.get(projectId, signal);
           const saved = await apiRequest<{ project: StudioProject }>(`/api/projects/${projectId}`, {
