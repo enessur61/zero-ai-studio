@@ -22,10 +22,10 @@ export function clampScenesToMaxDuration<T extends { durationSec: number }>(scen
   const exactDurations = normalized.map(
     (scene) => (scene.durationSec * MAX_VIDEO_DURATION_SEC) / total
   );
-  const durations = exactDurations.map((duration) => Math.max(1, Math.floor(duration)));
+  const durations = exactDurations.map((duration) => Math.max(2, Math.floor(duration)));
   let assigned = durations.reduce((sum, duration) => sum + duration, 0);
 
-  // Enforce the hard cap if the 1-second minimum caused rounding overflow.
+  // Enforce the hard cap if the 2-second minimum caused rounding overflow.
   while (assigned > MAX_VIDEO_DURATION_SEC) {
     let candidate = -1;
     for (let index = 0; index < durations.length; index += 1) {
