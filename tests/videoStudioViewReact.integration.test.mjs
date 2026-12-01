@@ -103,7 +103,7 @@ try {
   const renderView = () => createElement(StrictMode, null, createElement(VideoStudioView, {
     projects,
     activeProjectId: 'project-a',
-    soundtrack: { url: soundtrackUrl, title: 'Borrowed track' },
+    soundtrack: { projectId: 'project-a', url: soundtrackUrl, title: 'Borrowed track' },
     exportDependencies: { render: renderVideo, share: shareOrDownloadVideo },
   }));
   const selectProject = async (id) => {
