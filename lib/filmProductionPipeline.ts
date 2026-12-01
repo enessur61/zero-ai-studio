@@ -1,5 +1,7 @@
 import { MAX_VIDEO_EXPORT_BYTES } from './videoValidation.ts';
 import { prepareVoiceSceneTiming } from './voiceScenePlanning.ts';
+import { assignMatchingProjectMedia } from './productionMedia.ts';
+import { completeFilmVoiceovers } from './filmVoicePreparation.ts';
 import type { FilmScene, StudioProject } from '../src/types/zero.ts';
 import type { VideoRenderResult } from './localVideoCompositor.ts';
 
@@ -69,6 +71,9 @@ export async function runAutonomousFilmProduction(
     throw new Error('ZERO hat keinen gültigen Szenenplan geliefert.');
   }
 
+  if (new Set(project.scenes.map(scene => scene.id)).size !== project.scenes.length || project.scenes.some(scene => !scene.id?.trim())) {
+    throw new Error('Der Szenenplan enthält ungültige oder doppelte Szenen-IDs.');
+  }
   const totalDurationSec = project.scenes.reduce((sum, scene) => {
     if (!Number.isFinite(scene.durationSec) || scene.durationSec <= 0) {
       throw new Error(`Ungültige Szenendauer in „${scene.title}“.`);
@@ -82,7 +87,8 @@ export async function runAutonomousFilmProduction(
   const warnings = (draft.imageGenerationWarnings ?? []).filter(
     (warning): warning is string => typeof warning === 'string' && warning.trim().length > 0,
   );
-  const imagesReady = project.scenes.filter((scene) => Boolean(scene.imageUrl)).length;
+  const assignedMedia = assignMatchingProjectMedia(project.scenes, project.assets ?? []);
+  let imagesReady = assignedMedia.scenes.filter((scene) => Boolean(scene.imageUrl)).length;
   if (imagesReady < project.scenes.length && warnings.length === 0) {
     warnings.push('Nicht alle Szenen besitzen ein KI-Bild. ZERO verwendet für fehlende Bilder den grafischen Storyboard-Schnitt.');
   }
@@ -93,43 +99,19 @@ export async function runAutonomousFilmProduction(
     stage: 'images',
   });
 
-  const scenes: FilmScene[] = project.scenes.map((scene) => ({ ...scene }));
-  let voiceoversReady = 0;
-  for (let index = 0; services.generateVoiceover && index < scenes.length; index += 1) {
-    const scene = scenes[index];
-    if (!scene.narrationText.trim()) {
-      warnings.push(`Szene ${scene.index}: kein Sprechertext vorhanden.`);
-      continue;
-    }
-    onProgress?.({
-      percent: 28 + Math.round(((index + 1) / scenes.length) * 32),
-      label: `ZERO erzeugt Voiceover für Szene ${scene.index}/${scenes.length}...`,
+  const preparedVoice = await completeFilmVoiceovers(assignedMedia.scenes, {
+    generate: services.generateVoiceover,
+    stopAfterError: services.stopVoiceoversAfterError,
+    signal,
+    onGenerate: (scene, index, total) => onProgress?.({
+      percent: 28 + Math.round(((index + 1) / total) * 32),
+      label: `ZERO erzeugt Voiceover für Szene ${scene.index}/${total}...`,
       stage: 'voiceover',
-    });
-    try {
-      const voice = await services.generateVoiceover(scene, signal);
-      throwIfAborted(signal);
-      if (!voice.audioDataUrl.startsWith('data:audio/')) {
-        throw new Error('Der Sprachdienst lieferte keine gültige Audio-Data-URL.');
-      }
-      scenes[index] = { ...scene, audioDataUrl: voice.audioDataUrl, status: 'Szenenbereit' };
-      voiceoversReady += 1;
-    } catch (error) {
-      throwIfAborted(signal);
-      const detail = error instanceof Error ? error.message : 'Unbekannter Sprachfehler';
-      warnings.push(`Szene ${scene.index}: Voiceover nicht verfügbar – ${detail}`);
-      if (services.stopVoiceoversAfterError?.(error)) {
-        warnings.push('Sprachdienst nicht verfügbar; weitere Sprachanfragen werden für diese Episode übersprungen.');
-        break;
-      }
-    }
-  }
-
-  if (!services.generateVoiceover) {
-    warnings.push('Automatische Sprecher-Erstellung deaktiviert.');
-  } else if (voiceoversReady === 0) {
-    warnings.push('Kein Voiceover konnte mit einem freigegebenen kostenlosen Modell erzeugt werden. Der Videoexport wird ohne Sprecher-Audio fortgesetzt.');
-  }
+    }),
+  });
+  const scenes: FilmScene[] = preparedVoice.scenes;
+  warnings.push(...preparedVoice.warnings);
+  let voiceoversReady = preparedVoice.voiceoversReady;
 
   let plannedScenes = scenes;
   if (services.measureVoiceDuration && scenes.some(scene => Boolean(scene.audioDataUrl))) {
@@ -227,6 +209,10 @@ export async function runAutonomousFilmProduction(
       if (persistedScenes[index].audioDataUrl && !savedProject.scenes[index].audioDataUrl) {
         warnings.push(`Szene ${persistedScenes[index].index}: Sprachaufnahme wurde nicht gespeichert – der Export verwendet die bestätigten Szenendaten.`);
       }
+    }
+    imagesReady = savedProject.scenes.filter(scene => Boolean(scene.imageUrl)).length;
+    if (persistedScenes.some((scene, index) => scene.imageUrl && !savedProject.scenes[index].imageUrl)) {
+      warnings.push('Einige Szenenbilder wurden nicht gespeichert. ZERO verwendet für diese Szenen den lokalen Storyboard-Schnitt.');
     }
     voiceoversReady = savedProject.scenes.filter(scene => Boolean(scene.audioDataUrl)).length;
 
