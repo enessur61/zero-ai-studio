@@ -52,6 +52,7 @@ export function scheduleDownloadUrlRevocation(
   };
 
   let visibilityReadInProgress = false;
+  let armRequestedWhileVisibilityRead = false;
   const readVisibilityState = (): DocumentVisibilityState | null => {
     if (!lifecycle.document) return 'visible';
     // A getter may dispatch an event whose handler reads visibilityState again.
@@ -60,7 +61,17 @@ export function scheduleDownloadUrlRevocation(
     visibilityReadInProgress = true;
     try { return lifecycle.document.visibilityState; }
     catch { return null; }
-    finally { visibilityReadInProgress = false; }
+    finally {
+      visibilityReadInProgress = false;
+      // A nested pageshow/visibility event can request a resume while the
+      // host getter is still executing. Drain that request only after the
+      // outer read has completed, otherwise a transient null observation
+      // could strand the lease with no timer and no future lifecycle event.
+      if (armRequestedWhileVisibilityRead) {
+        armRequestedWhileVisibilityRead = false;
+        if (!revoked && !pageHidden && timerId === null && timerSchedulingGeneration === null) arm();
+      }
+    }
   };
   let visibilityListenerRemoved = false;
   let pageshowListenerRemoved = false;
@@ -145,6 +156,10 @@ export function scheduleDownloadUrlRevocation(
   // lifecycle handlers or invoke the callback synchronously before returning.
   let timerSchedulingGeneration: number | null = null;
   const arm = () => {
+    if (visibilityReadInProgress) {
+      armRequestedWhileVisibilityRead = true;
+      return;
+    }
     if (clockReadInProgress || timerClearInProgress) {
       armRequestedWhileClockRead = true;
       return;
