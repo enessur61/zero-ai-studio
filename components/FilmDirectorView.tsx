@@ -492,9 +492,9 @@ export function FilmDirectorView({
         {/* Director Brief */}
         <form
           onSubmit={handleCreateFilm}
-          className="lg:col-span-5 bg-[#11151E] border border-white/[0.08] rounded-2xl p-5 space-y-4 h-fit"
+          className="lg:col-span-5 bg-[#11151E] border border-white/[0.08] rounded-2xl p-3 sm:p-5 space-y-4 h-fit"
         >
-          <h2 className="text-base font-semibold text-white">Neue Filmidee umsetzen</h2>
+          <div><h2 className="text-base font-semibold text-white">Film erstellen</h2><p className="mt-1 text-xs text-slate-400">Filmidee eingeben · Dauer wählen · MP4 produzieren</p></div>
 
           <div>
             <label className="text-xs text-slate-400 block mb-1.5">Filmidee / Prämisse</label>
@@ -550,7 +550,9 @@ export function FilmDirectorView({
             </select>
           </div>
 
-          <div className="rounded-xl border border-white/[0.08] bg-[#090B10] p-3 space-y-3">
+          <details className="rounded-xl border border-white/[0.08] bg-[#090B10] p-3">
+            <summary className="min-h-[44px] cursor-pointer py-3 text-sm font-medium text-slate-200">Serien &amp; Kontinuität {selectedSeriesId ? "· aktiv" : "· optional"}</summary>
+            <div className="space-y-3">
             <label className="text-xs text-slate-300 block mb-1.5">Continuity Engine · Serienkontext</label>
             <select value={selectedSeriesId} onChange={(event) => setSelectedSeriesId(event.target.value)} className="w-full min-h-[42px] bg-[#11151E] border border-white/[0.1] rounded-lg px-3 text-xs text-white">
               <option value="">Ohne Serienbindung produzieren</option>
@@ -630,7 +632,8 @@ export function FilmDirectorView({
               {continuityDetail.semanticConflicts.length > 0 && <div className="border-t border-rose-500/20 pt-3 space-y-2"><h3 className="text-xs font-semibold text-rose-300">Story-Supervisor · {continuityDetail.semanticConflicts.length} Konflikt(e)</h3>{continuityDetail.semanticConflicts.map((conflict) => <div key={conflict.id} className="rounded-lg border border-rose-500/20 bg-rose-500/[0.05] p-3 space-y-2"><p className="text-xs text-white">{conflict.message}</p><p className="text-[11px] text-slate-400">Vorschlag: {conflict.suggestion}</p>{conflict.sceneId && <button type="button" onClick={() => handleRegenerateScene(conflict.sceneId!, { conflictId: conflict.id, suggestion: conflict.suggestion, projectId: conflict.projectId })} disabled={Boolean(regenSceneId)} className="w-full min-h-[44px] rounded-lg bg-[#2563EB] text-xs text-white disabled:opacity-40">{regenSceneId === conflict.sceneId ? 'Korrigiert Szene...' : 'Diese Szene gezielt korrigieren'}</button>}</div>)}</div>}
             </div>}
             {continuityNotice && <p className="text-[11px] text-slate-400">{continuityNotice}</p>}
-          </div>
+            </div>
+          </details>
 
           <label className="flex items-center gap-2 text-xs text-slate-300 min-h-[40px] cursor-pointer">
             <input type="checkbox" checked={offlineOnly} disabled={directing} onChange={(event) => setOfflineOnly(event.target.checked)} />
@@ -668,7 +671,7 @@ export function FilmDirectorView({
             ) : (
               <Clapperboard className="w-4 h-4" />
             )}
-            {directing ? 'ZERO produziert die Episode...' : 'Episode autonom produzieren & exportieren'}
+            {directing ? 'ZERO produziert die Episode...' : 'Film produzieren (MP4)'}
           </button>
           {(directing || productionProgress.percent > 0) && (
             <div className="space-y-2 rounded-xl border border-white/[0.08] bg-[#090B10] p-3">
@@ -676,7 +679,7 @@ export function FilmDirectorView({
                 <span>{productionProgress.label || 'ZERO wartet...'}</span>
                 <span className="font-mono">{productionProgress.percent}%</span>
               </div>
-              <div className="h-2 overflow-hidden rounded-full bg-white/[0.08]">
+              <div role="progressbar" aria-label="Produktionsfortschritt" aria-valuemin={0} aria-valuemax={100} aria-valuenow={productionProgress.percent} className="h-2 overflow-hidden rounded-full bg-white/[0.08]">
                 <div
                   className="h-full rounded-full bg-[#2563EB] transition-all"
                   style={{ width: `${productionProgress.percent}%` }}
@@ -720,7 +723,7 @@ export function FilmDirectorView({
                 src={productionVideo.videoUrl}
                 controls
                 playsInline
-                className="aspect-[9/16] max-h-[520px] w-auto max-w-full rounded-xl bg-black"
+                className="mx-auto aspect-[9/16] max-h-[520px] w-auto max-w-full rounded-xl bg-black"
               />
               <button
                 type="button"
@@ -779,9 +782,9 @@ export function FilmDirectorView({
                     if (releasedOperation && videoShareGateRef.current.isMounted) setVideoShareInProgress(false);
                   }
                 }}
-                className="min-h-[42px] rounded-xl bg-[#2563EB] px-4 text-xs font-semibold text-white disabled:opacity-50"
+                className="w-full min-h-[48px] rounded-xl bg-[#2563EB] px-4 text-sm font-semibold text-white disabled:opacity-50"
               >
-                {videoShareInProgress ? 'Video wird übergeben…' : 'Video teilen / herunterladen'}
+                {videoShareInProgress ? 'Video wird übergeben…' : 'MP4 speichern / teilen'}
               </button>
               {downloadFallbackAvailable && productionVideo && productionVideoProjectId === activeProject?.id && (
                 <div className="space-y-2 rounded-xl border border-amber-400/20 bg-amber-400/[0.06] p-3">
