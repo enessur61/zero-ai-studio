@@ -747,10 +747,14 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
   }
 
   // An export is valid only for the exact inputs used to render it.
-  const exportInputs = JSON.stringify([currentProject?.id ?? '', scenes, aspectRatio, burnSubtitles, includeVoiceovers, selectedAudioUrl, soundtrack?.url, projectAudioAssets.map((asset) => asset.url)]);
-  const exportInputsRef = useRef(exportInputs);
-  exportInputsRef.current = exportInputs;
-  const resultInputsRef = useRef<string | null>(null);
+  const effectiveAudioUrl = selectedAudioUrl && (selectedAudioUrl === soundtrack?.url || projectAudioAssets.some((asset) => asset.url === selectedAudioUrl)) ? selectedAudioUrl : undefined;
+  const productionInputs = [currentProject?.id ?? '', scenesOwnerProjectId, scenes, aspectRatio, burnSubtitles, includeVoiceovers, effectiveAudioUrl] as const;
+  const productionRevisionRef = useRef({ inputs: productionInputs, revision: 0 });
+  if (productionInputs.some((input, index) => !Object.is(input, productionRevisionRef.current.inputs[index]))) {
+    productionRevisionRef.current = { inputs: productionInputs, revision: productionRevisionRef.current.revision + 1 };
+  }
+  const exportInputs = productionRevisionRef.current.revision;
+  const resultInputsRef = useRef<number | null>(null);
   const resultIsCurrent = resultInputsRef.current === exportInputs;
 
   async function handleShareVideo() {
@@ -773,7 +777,7 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
         videoDecodeVerified: currentResult.videoDecodeVerified,
         skipNativeShare: shareRetryMode,
       });
-      if (!shareGate.isCurrent(operation)) return;
+      if (!shareGate.isCurrent(operation) || resultInputsRef.current !== productionRevisionRef.current.revision) return;
       if (action === 'share-unavailable') {
         setShareRetryMode(true);
         setError('Safari konnte den Teilen-Dialog nicht öffnen. Tippe erneut auf „Auf dem iPhone teilen oder sichern“, um den expliziten Download zu starten.');
@@ -782,7 +786,7 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
         setError(null);
       }
     } catch (err) {
-      if (!shareGate.isCurrent(operation)) return;
+      if (!shareGate.isCurrent(operation) || resultInputsRef.current !== productionRevisionRef.current.revision) return;
       if (isVideoShareAbort(err)) return;
       setError(err instanceof Error ? err.message : 'Video konnte nicht geteilt werden.');
     } finally {
@@ -791,7 +795,7 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
   }
 
   async function handleExportVideo() {
-    if (exceedsLimit || !scenes.length || (exportControllerRef.current && !exportControllerRef.current.signal.aborted)) return;
+    if (scenesOwnerProjectId !== (currentProject?.id ?? '') || exceedsLimit || !scenes.length || (exportControllerRef.current && !exportControllerRef.current.signal.aborted)) return;
     const projectId = currentProject?.id ?? '';
     const projectGeneration = activeProjectGenerationRef.current;
     const controller = new AbortController();
@@ -816,14 +820,14 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
         scenes,
         aspectRatio,
         burnSubtitles,
-        audioUrl: selectedAudioUrl && (selectedAudioUrl === soundtrack?.url || projectAudioAssets.some((asset) => asset.url === selectedAudioUrl)) ? describeBorrowedAudioSource(selectedAudioUrl).url : undefined,
+        audioUrl: effectiveAudioUrl ? describeBorrowedAudioSource(effectiveAudioUrl).url : undefined,
         includeSceneVoiceovers: includeVoiceovers,
         signal: controller.signal,
         onProgress: (pct, label) => {
           if (isCurrent()) setProgress({ pct, label });
         },
       });
-      if (!isCurrent() || exportInputsRef.current !== renderedInputs) {
+      if (!isCurrent() || productionRevisionRef.current.revision !== renderedInputs) {
         try { URL.revokeObjectURL(rendered.videoUrl); } catch { /* stale output is not retained */ }
         return;
       }
