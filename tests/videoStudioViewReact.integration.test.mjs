@@ -1408,7 +1408,7 @@ function setRaceVisibilityForClearTest(value) { Object.defineProperty(window.doc
       return 'visible';
     },
   });
-  harness.fireLongTimer(60_000);
+  harness.fireLongTimer(60_000, 0);
   assert.equal(getterStormEntered, true);
   assert.equal(harness.getActiveLongTimer(60_000), null,
     'final pagehide during visibility getter leaves no reserved or active timer');
