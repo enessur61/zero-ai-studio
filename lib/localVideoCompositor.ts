@@ -163,6 +163,11 @@ async function decodeAudioFromUrl(ctx: AudioContext, url: string, signal?: Abort
   }
 }
 
+/** Measure existing audio with the same decoder used for rendering. */
+export async function measureVideoVoiceDuration(ctx: AudioContext, url: string, signal?: AbortSignal): Promise<number> {
+  return (await decodeAudioFromUrl(ctx, url, signal)).duration;
+}
+
 function drawCoverFrame(
   ctx: CanvasRenderingContext2D,
   img: HTMLImageElement | HTMLVideoElement | null,
