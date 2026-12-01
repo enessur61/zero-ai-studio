@@ -529,7 +529,7 @@ export function BrainView({
   }
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-4 sm:space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <div>
           <h1 className="text-2xl font-semibold text-white">ZERO BRAIN & Intelligence</h1>
@@ -542,7 +542,7 @@ export function BrainView({
         <div className="grid w-full grid-cols-3 items-center p-1 bg-[#11151E] border border-white/[0.08] rounded-xl sm:inline-flex sm:w-auto sm:self-start">
           <button
             onClick={() => setMode('assistant')}
-            className={`min-h-[40px] min-w-0 justify-center px-2 sm:px-3.5 py-2 text-[11px] sm:text-xs leading-tight text-center font-medium rounded-lg inline-flex items-center gap-1.5 transition-colors whitespace-normal sm:whitespace-nowrap ${
+            className={`min-h-[44px] min-w-0 justify-center px-2 sm:px-3.5 py-2 text-[11px] sm:text-xs leading-tight text-center font-medium rounded-lg inline-flex items-center gap-1.5 transition-colors whitespace-normal sm:whitespace-nowrap ${
               mode === 'assistant' ? 'bg-[#2563EB] text-white' : 'text-slate-400 hover:text-white'
             }`}
           >
@@ -551,7 +551,7 @@ export function BrainView({
           </button>
           <button
             onClick={() => setMode('web')}
-            className={`min-h-[40px] min-w-0 justify-center px-2 sm:px-3.5 py-2 text-[11px] sm:text-xs leading-tight text-center font-medium rounded-lg inline-flex items-center gap-1.5 transition-colors whitespace-normal sm:whitespace-nowrap ${
+            className={`min-h-[44px] min-w-0 justify-center px-2 sm:px-3.5 py-2 text-[11px] sm:text-xs leading-tight text-center font-medium rounded-lg inline-flex items-center gap-1.5 transition-colors whitespace-normal sm:whitespace-nowrap ${
               mode === 'web' ? 'bg-[#2563EB] text-white' : 'text-slate-400 hover:text-white'
             }`}
           >
@@ -560,7 +560,7 @@ export function BrainView({
           </button>
           <button
             onClick={() => setMode('automation')}
-            className={`min-h-[40px] min-w-0 justify-center px-2 sm:px-3.5 py-2 text-[11px] sm:text-xs leading-tight text-center font-medium rounded-lg inline-flex items-center gap-1.5 transition-colors whitespace-normal sm:whitespace-nowrap ${
+            className={`min-h-[44px] min-w-0 justify-center px-2 sm:px-3.5 py-2 text-[11px] sm:text-xs leading-tight text-center font-medium rounded-lg inline-flex items-center gap-1.5 transition-colors whitespace-normal sm:whitespace-nowrap ${
               mode === 'automation' ? 'bg-[#2563EB] text-white' : 'text-slate-400 hover:text-white'
             }`}
           >
@@ -578,7 +578,7 @@ export function BrainView({
               <select
                 value={selectedModel}
                 onChange={(e) => setSelectedModel(e.target.value)}
-                className="min-h-[40px] w-full min-w-0 max-w-full bg-[#090B10] border border-white/[0.1] rounded-lg px-3 text-xs text-slate-200 focus:outline-none focus:border-[#2563EB] sm:w-auto sm:max-w-full sm:flex-1"
+                className="min-h-[44px] w-full min-w-0 max-w-full bg-[#090B10] border border-white/[0.1] rounded-lg px-3 text-xs text-slate-200 focus:outline-none focus:border-[#2563EB] sm:w-auto sm:max-w-full sm:flex-1"
               >
                 <option value="auto">ZERO AUTO · OpenCode Free automatisch zuerst</option>
                 <option value="gemini-3.8-flash">Gemini 3.8 Flash (Free-Tier, API-Key erforderlich)</option>
@@ -643,7 +643,7 @@ export function BrainView({
               <select
                 value={selectedProjectId}
                 onChange={(e) => setSelectedProjectId(e.target.value)}
-                className="min-h-[40px] w-full min-w-0 max-w-full bg-[#090B10] border border-white/[0.1] rounded-lg px-3 text-xs text-slate-200 focus:outline-none focus:border-[#2563EB] sm:w-auto sm:max-w-full sm:flex-1"
+                className="min-h-[44px] w-full min-w-0 max-w-full bg-[#090B10] border border-white/[0.1] rounded-lg px-3 text-xs text-slate-200 focus:outline-none focus:border-[#2563EB] sm:w-auto sm:max-w-full sm:flex-1"
               >
                 <option value="">Kein Projektkontext</option>
                 {projects.map((p) => (
@@ -657,7 +657,7 @@ export function BrainView({
                 type="button"
                 onClick={() => setUseWebSearch((v) => !v)}
                 disabled={selectedModel === 'webgpu-llama-3.2-1b'}
-                className={`min-h-[40px] w-full justify-center px-3 rounded-lg border text-xs font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap sm:w-auto sm:shrink-0 ${
+                className={`min-h-[44px] w-full justify-center px-3 rounded-lg border text-xs font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap sm:w-auto sm:shrink-0 ${
                   selectedModel === 'webgpu-llama-3.2-1b'
                     ? 'bg-[#090B10] border-white/[0.1] text-slate-600 opacity-50 cursor-not-allowed'
                     : useWebSearch
@@ -673,7 +673,7 @@ export function BrainView({
             <button
               type="button"
               onClick={handleClearChat}
-              className="min-h-[40px] self-start px-3 rounded-lg text-xs text-slate-400 hover:text-white hover:bg-white/[0.05] inline-flex items-center gap-1.5 transition-colors sm:self-auto sm:shrink-0"
+              className="min-h-[44px] self-start px-3 rounded-lg text-xs text-slate-400 hover:text-white hover:bg-white/[0.05] inline-flex items-center gap-1.5 transition-colors sm:self-auto sm:shrink-0"
             >
               <Trash2 className="w-3.5 h-3.5" />
               Verlauf leeren
@@ -836,12 +836,12 @@ export function BrainView({
               value={input}
               onChange={(e) => setInput(e.target.value)}
               placeholder="Aufgabe an ZERO BRAIN stellen (z.B. Szenenplan, Drehbuch, Code, Analyse)..."
-              className="flex-1 min-h-[44px] bg-[#090B10] border border-white/[0.1] rounded-xl px-4 text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-[#2563EB]"
+              className="flex-1 min-w-0 min-h-[44px] bg-[#090B10] border border-white/[0.1] rounded-xl px-4 text-base sm:text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-[#2563EB]"
             />
             <button
               type="submit"
               disabled={chatLoading || !input.trim() || (selectedModel === 'webgpu-llama-3.2-1b' && !webgpuModelLoaded)}
-              className="min-h-[44px] px-4 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] disabled:opacity-50 text-white text-sm font-medium inline-flex items-center gap-2 transition-colors whitespace-nowrap shrink-0"
+              className="min-h-[48px] px-4 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] disabled:opacity-50 text-white text-sm font-medium inline-flex items-center gap-2 transition-colors whitespace-nowrap shrink-0"
             >
               {chatLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
               <span className="hidden sm:inline">Senden</span>
@@ -851,7 +851,7 @@ export function BrainView({
       )}
 
       {mode === 'web' && (
-        <div className="bg-[#11151E] border border-white/[0.08] rounded-2xl p-5 sm:p-6 space-y-5">
+        <div className="bg-[#11151E] border border-white/[0.08] rounded-2xl p-3 sm:p-6 space-y-4">
           <div>
             <h2 className="text-base font-semibold text-white">ZERO WEB INTELLIGENCE</h2>
             <p className="text-xs text-slate-400 mt-1">
@@ -865,12 +865,12 @@ export function BrainView({
               value={researchQuery}
               onChange={(e) => setResearchQuery(e.target.value)}
               placeholder="Recherchethema eingeben (z.B. Apple MLX Swift iOS 18 Performance oder Open-Source TTS Lizenzen)..."
-              className="flex-1 min-h-[44px] bg-[#090B10] border border-white/[0.1] rounded-xl px-4 text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-[#2563EB]"
+              className="flex-1 min-w-0 min-h-[44px] bg-[#090B10] border border-white/[0.1] rounded-xl px-4 text-base sm:text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-[#2563EB]"
             />
             <button
               type="submit"
               disabled={researchLoading || !researchQuery.trim()}
-              className="min-h-[44px] px-5 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] disabled:opacity-50 text-white text-sm font-medium inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap shrink-0"
+              className="min-h-[48px] px-5 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] disabled:opacity-50 text-white text-sm font-medium inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap shrink-0"
             >
               {researchLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Globe className="w-4 h-4" />}
               Recherchieren
@@ -920,7 +920,7 @@ export function BrainView({
       )}
 
       {mode === 'automation' && (
-        <div className="bg-[#11151E] border border-white/[0.08] rounded-2xl p-5 sm:p-6 space-y-5">
+        <div className="bg-[#11151E] border border-white/[0.08] rounded-2xl p-3 sm:p-6 space-y-4">
           <div>
             <h2 className="text-base font-semibold text-white">ZERO AUTOMATION ENGINE</h2>
             <p className="text-xs text-slate-400 mt-1">
@@ -936,7 +936,7 @@ export function BrainView({
               className="w-full bg-[#090B10] border border-white/[0.1] rounded-xl p-3.5 text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-[#2563EB]"
             />
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <label className="inline-flex items-center gap-2 text-xs text-slate-300 cursor-pointer min-h-[40px]">
+              <label className="inline-flex items-center gap-2 text-xs text-slate-300 cursor-pointer min-h-[44px]">
                 <input
                   type="checkbox"
                   checked={includeGate}
@@ -949,7 +949,7 @@ export function BrainView({
               <button
                 type="submit"
                 disabled={autoLoading || !autoGoal.trim()}
-                className="min-h-[44px] px-5 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] disabled:opacity-50 text-white text-sm font-medium inline-flex items-center gap-2 transition-colors whitespace-nowrap shrink-0"
+                className="min-h-[48px] px-5 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] disabled:opacity-50 text-white text-sm font-medium inline-flex items-center gap-2 transition-colors whitespace-nowrap shrink-0"
               >
                 {autoLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Play className="w-4 h-4" />}
                 Workflow ausführen
