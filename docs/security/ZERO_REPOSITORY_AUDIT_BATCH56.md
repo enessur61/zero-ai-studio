@@ -31,7 +31,7 @@ Der letzte PR-#124-Head vor diesem Audit war Commit \`4749421eea5b2fc2547233a050
 1. **Migration 0012:** Der statische Test prüft die Rollentrennung korrekt: Migration 0011 beschränkt das Einreichen einer Witness-Stimme auf \`WITNESS_OPERATOR\`; Migration 0012 verlangt für den unabhängigen Übergang/Verifikationsschritt \`RESULT_VERIFIER\`. Ein Witness-Operator darf seine eigene Stimme nicht verifizieren.
 2. **PostgreSQL-Workflow-Trigger:** Der Path-Filter umfasst jetzt Migrationen 0006–0012 sowie die zugehörigen statischen Migrationstests. Änderungen an späteren Trust-Migrationen können den dedizierten PostgreSQL-Workflow nicht mehr unbemerkt umgehen.
 3. **Llama-Modellkatalog:** Unbestätigte Tok/s-, RAM- und Neural-Engine-Aussagen wurden aus den 1B-/3B-Einträgen entfernt. Die Einträge kennzeichnen das iPhone als Zielgerät, geplante Fähigkeiten und die fehlende Gerätevalidierung. Der Lizenzhinweis nennt Community License, AUP und die zusätzliche Lizenzschwelle, ohne eine pauschale kommerzielle Freigabe zu behaupten.
-4. **PyPI-Matrix:** Neue Version 1.2.0 ergänzt die 16 bislang nicht klassifizierten Wheels und bindet alle 44 Lock-Einträge an exakte SHA-256-Werte. Die Freigabelisten bleiben leer.
+4. **PyPI-Matrix:** Neue Version 1.2.0 ergänzt die 16 bislang nicht klassifizierten Wheels und bindet alle 44 Lock-Einträge an exakte SHA-256-Werte. Die Freigabelisten bleiben leer. Ein neues Python-Unittest prüft Lock-Hash, 44/44-Abdeckung, Statuszahlen und leere Freigaben; die Ausführung wartet auf Folge-CI.
 
 ## Technische Prüfergebnisse
 
@@ -89,4 +89,4 @@ Die Serverpfade verlangen explizite Free-only-Freigaben: Gemini nur mit \`ZERO_G
 
 ## Nächster konkreter Schritt
 
-Die durch diesen Commit ausgelöste Folge-CI vollständig abwarten. Zuerst müssen der korrigierte Migrationstest und die dedizierte PostgreSQL-Integration für Migrationen 0005–0012 grün sein. Danach PR #124s Branch-Divergenz kontrolliert mit seiner Basis abstimmen und PR #125s CPU-only-Patch integrieren; erst dann erneut vollständige CI und iOS-/XCTest-Läufe bewerten. Kein Merge, Deployment, Produktionsmigration oder Produktionsdatenzugriff wurde ausgeführt.
+Für den aktuellen PR-#124-Head zuerst die GitHub-Actions-Läufe manuell auslösen und vollständig abwarten. Der korrigierte Migrationstest, das neue 44-Wheel-Unittest und die dedizierte PostgreSQL-Integration für Migrationen 0005–0012 müssen grün sein. Danach PR #124s Branch-Divergenz kontrolliert mit seiner Basis abstimmen und PR #125s CPU-only-Patch integrieren; erst dann erneut vollständige CI und iOS-/XCTest-Läufe bewerten. Kein Merge, Deployment, Produktionsmigration oder Produktionsdatenzugriff wurde ausgeführt.
