@@ -13,7 +13,44 @@ try {
   assert.equal(result.videoDecodeVerified, true, 'the compositor returns only after browser-native frame decode succeeds');
   assert.equal(result.audioPlaybackVerified, false, 'a decoded video never implies audible AAC output');
   assert.equal(result.audioTrackMetadataVerified, false, 'WebM audio is not claimed as MP4 sample-table verified');
-  const keepAliveContext = new FakeAudioContext();
+  // Optional scene assets may fail without discarding valid soundtrack sources.
+  const optionalMediaFetch = globalThis.fetch;
+  const optionalMediaImage = globalThis.Image;
+  try {
+    globalThis.fetch = async (input, init) => {
+      if (String(input) === 'data:audio/broken-fixture') return { ok: false, status: 404 };
+      return optionalMediaFetch(input, init);
+    };
+    globalThis.Image = class BrokenImage {
+      onload = null; onerror = null; crossOrigin = ''; _src = '';
+      set src(value) { this._src = value; if (value) queueMicrotask(() => this.onerror?.()); }
+      get src() { return this._src; }
+    };
+    const brokenScene = { ...harness.scene, audioDataUrl: 'data:audio/broken-fixture', imageUrl: 'data:image/broken-fixture' };
+    run = await harness.render('success', true, { scenes: [brokenScene] });
+    const withMusic = await run.promise;
+    assert.equal(withMusic.hasAudioTrack, true, 'valid background audio survives a broken optional voiceover');
+    assert.equal(withMusic.mediaWarnings.length, 2);
+    assert.ok(withMusic.mediaWarnings.some(warning => warning.includes('Sprecheraufnahme')));
+    assert.ok(withMusic.mediaWarnings.some(warning => warning.includes('Szenenbild')));
+    assert.equal(harness.sourceStopCount, run.beforeSourceStop + 1);
+    run = await harness.render('success', false, { scenes: [brokenScene] });
+    const silent = await run.promise;
+    assert.equal(silent.hasAudioTrack, false, 'all-invalid optional voiceovers must not advertise an audio track');
+    assert.equal(silent.mediaWarnings.length, 2);
+    assert.ok(harness.tracks.every(track => track.stopped), 'unused destination track is stopped');
+    run = await harness.render('success', false, { scenes: [{ ...brokenScene, audioDataUrl: 'data:audio/valid-fixture' }] });
+    const withNarration = await run.promise;
+    assert.equal(withNarration.hasAudioTrack, true, 'valid narration survives a broken optional image');
+    assert.equal(withNarration.mediaWarnings.length, 1);
+    assert.equal(harness.sourceStopCount, run.beforeSourceStop + 1);
+    run = await harness.render('success', false, { audioUrl: 'data:audio/broken-fixture' });
+    await assert.rejects(run.promise, /ausgewählte Audiospur/, 'explicitly selected soundtrack errors remain terminal');
+  } finally {
+    globalThis.fetch = optionalMediaFetch;
+    globalThis.Image = optionalMediaImage;
+  }
+  const keepAliveContext = new globalThis.AudioContext();
   const silentKeepAlive = keepAliveContext.createOscillator();
   const beforeKeepAliveStop = harness.keepAliveStopCount;
   run = await harness.render('success', true, { audioContext: keepAliveContext, audioKeepAlive: silentKeepAlive });
