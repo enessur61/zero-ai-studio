@@ -1535,6 +1535,89 @@ try {
     }
   }
 
+  // A permanently failing clearTimeout for lease A must not cause repeated
+  // replacement timers. Its stale physical callback retains the id barrier
+  // until it fires; lease B continues through the shared window lifecycle.
+  {
+    const a = makeLifecycle();
+    const b = makeLifecycle();
+    const sharedWindow = a.windowTarget;
+    let aRemoveAttempts = 0;
+    const aWindow = {
+      addEventListener: sharedWindow.addEventListener.bind(sharedWindow),
+      removeEventListener: () => { aRemoveAttempts += 1; throw new Error('persistent lease A removeEventListener failure'); },
+    };
+    const bWindow = {
+      addEventListener: sharedWindow.addEventListener.bind(sharedWindow),
+      removeEventListener: sharedWindow.removeEventListener.bind(sharedWindow),
+    };
+    const aDocument = {
+      visibilityState: 'visible' as DocumentVisibilityState,
+      addEventListener: a.documentTarget.addEventListener.bind(a.documentTarget),
+      removeEventListener: () => { throw new Error('persistent lease A document listener removal failure'); },
+    };
+    const bDocument = {
+      visibilityState: 'visible' as DocumentVisibilityState,
+      addEventListener: b.documentTarget.addEventListener.bind(b.documentTarget),
+      removeEventListener: b.documentTarget.removeEventListener.bind(b.documentTarget),
+    };
+    a.lifecycle.window = aWindow as unknown as DownloadLeaseLifecycle['window'];
+    a.lifecycle.document = aDocument as unknown as DownloadLeaseLifecycle['document'];
+    b.lifecycle.window = bWindow as unknown as DownloadLeaseLifecycle['window'];
+    b.lifecycle.document = bDocument as unknown as DownloadLeaseLifecycle['document'];
+    a.lifecycle.clearTimeout = () => { throw new Error('persistent lease A clearTimeout failure'); };
+    const beforeA = revoked.filter((url) => url === 'blob:persistent-host-a').length;
+    const beforeB = revoked.filter((url) => url === 'blob:persistent-host-b').length;
+    scheduleDownloadUrlRevocation('blob:persistent-host-a', 5_000, a.lifecycle);
+    scheduleDownloadUrlRevocation('blob:persistent-host-b', 5_000, b.lifecycle);
+    const staleA = [...a.timers.values()][0];
+    const originalAIds = [...a.timers.keys()];
+    sharedWindow.dispatch('pagehide');
+    assert.equal(a.timers.size, 1, 'failed clearTimeout keeps the old physical A timer');
+    assert.equal(b.timers.size, 0, 'B successfully cancels its own timer');
+    sharedWindow.dispatch('pageshow');
+    assert.equal(a.timers.size, 1, 'A does not schedule a replacement while old timer is pending');
+    assert.equal(b.timers.size, 1, 'B resumes independently despite A host failures');
+    const bResumeTimer = [...b.timers.values()][0];
+    b.advance(5_000);
+    assert.equal(revoked.filter((url) => url === 'blob:persistent-host-b').length - beforeB, 1,
+      'B reaches exact-once revocation while A retains a stale timer');
+    assert.equal(b.timers.size, 0);
+    a.advance(5_000);
+    assert.equal(a.timers.size, 1,
+      'A schedules exactly one replacement only after its stale callback retires the barrier');
+    assert.equal(a.timers.has(originalAIds[0]), false);
+    const aReplacement = [...a.timers.values()][0];
+    assert.notEqual(aReplacement, staleA);
+    const aScheduleCount = a.getScheduleAttempts();
+    sharedWindow.dispatch('pageshow');
+    sharedWindow.dispatch('visibilitychange');
+    sharedWindow.dispatch('pageshow');
+    assert.equal(a.getScheduleAttempts(), aScheduleCount,
+      'repeated visible events cannot create timers while A replacement is already owned');
+    a.advance(5_000);
+    assert.equal(revoked.filter((url) => url === 'blob:persistent-host-a').length - beforeA, 1,
+      'A eventually releases its own URL after the replacement active-time interval');
+    assert.equal(a.timers.size, 0);
+    assert.equal(b.timers.size, 0);
+    const aRemoveAttemptsBeforeRetry = aRemoveAttempts;
+    sharedWindow.dispatch('pageshow');
+    sharedWindow.dispatch('pagehide');
+    sharedWindow.dispatch('visibilitychange');
+    assert.ok(aRemoveAttempts > aRemoveAttemptsBeforeRetry,
+      'later lifecycle events retry A listener removal after permanent failures');
+    assert.equal(sharedWindow.listenerCount('pageshow'), 1,
+      'only A listener remains after B independently removes its own listener');
+    const aAttempts = a.getScheduleAttempts();
+    const bAttempts = b.getScheduleAttempts();
+    staleA.callback();
+    bResumeTimer.callback();
+    assert.equal(a.getScheduleAttempts(), aAttempts);
+    assert.equal(b.getScheduleAttempts(), bAttempts);
+    assert.equal(revoked.filter((url) => url === 'blob:persistent-host-a').length - beforeA, 1);
+    assert.equal(revoked.filter((url) => url === 'blob:persistent-host-b').length - beforeB, 1);
+  }
+
   console.log('videoDownloadLease: visible-time lease, hidden/pagehide pause, pageshow resume, stale timer and exact-once cleanup fixtures passed');
 } finally {
   URL.revokeObjectURL = originalRevoke;

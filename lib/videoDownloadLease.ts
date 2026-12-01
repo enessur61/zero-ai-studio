@@ -143,15 +143,23 @@ export function scheduleDownloadUrlRevocation(
     const ownedStartedAt = timerStartedAt;
     // Publish loss of the old owner before entering clearTimeout/now host code.
     timerGeneration += 1;
-    timerId = null;
-    timerStartedAt = null;
-    // Also invalidate a reservation whose setTimeout/now host call has not
+    // Invalidate a reservation whose setTimeout/now host call has not
     // returned yet; its caller will observe the generation mismatch.
     timerSchedulingGeneration = null;
+    timerStartedAt = null;
+    let hostTimerCleared = ownedTimerId === null;
     try {
       if (ownedTimerId !== null) {
-        try { lifecycle.clearTimeout(ownedTimerId); } catch { /* generation invalidates stale callback */ }
+        try {
+          lifecycle.clearTimeout(ownedTimerId);
+          hostTimerCleared = true;
+        } catch {
+          // Keep the old id as an ownership barrier. If the host failed to
+          // cancel it, its eventual stale callback must retire that barrier
+          // before a replacement timer can be scheduled.
+        }
       }
+      if (hostTimerCleared && timerId === ownedTimerId) timerId = null;
       if (ownedStartedAt !== null) {
         let currentTime: number;
         try { currentTime = readClock(); }
@@ -229,7 +237,18 @@ export function scheduleDownloadUrlRevocation(
         const ownsReservation = scheduledId === null
           ? timerSchedulingGeneration === generation
           : timerId === scheduledId;
-        if (revoked || generation !== timerGeneration || !ownsReservation) return;
+        if (revoked || !ownsReservation) return;
+        if (generation !== timerGeneration) {
+          // clearTimeout may fail, leaving the physical callback pending. It
+          // is stale, but still owns the id barrier until it actually fires.
+          // Retire that barrier once, then resume only if the page is active.
+          if (scheduledId !== null && timerId === scheduledId) {
+            timerId = null;
+            timerStartedAt = null;
+            if (!pageHidden) arm();
+          }
+          return;
+        }
         callbackRan = true;
         timerSchedulingGeneration = null;
         timerId = null;
@@ -258,7 +277,17 @@ export function scheduleDownloadUrlRevocation(
       scheduledId = returnedId;
       if (callbackRan || revoked || generation !== timerGeneration ||
           timerSchedulingGeneration !== generation) {
-        try { lifecycle.clearTimeout(returnedId); } catch { /* generation stays invalid */ }
+        let hostTimerCleared = true;
+        try { lifecycle.clearTimeout(returnedId); }
+        catch { hostTimerCleared = false; }
+        // pagehide may invalidate the scheduling reservation before the host
+        // returns an id. If cancelling that late id also fails, retain it as
+        // the same ownership barrier used by clearTimer().
+        if (!hostTimerCleared && !revoked && timerId === null &&
+            timerSchedulingGeneration === null) {
+          timerId = returnedId;
+          timerStartedAt = null;
+        }
         return;
       }
       timerSchedulingGeneration = null;

@@ -1701,6 +1701,126 @@ function setRaceVisibilityForClearTest(value) { Object.defineProperty(window.doc
   assert.ok(!revoked.includes(soundtrackUrl),
     'nested concurrent lease release never revokes borrowed soundtrack');
 
+  // Persistent host failures on lease A must not cancel lease B. A's
+  // clearTimeout failure leaves its original timer id as an ownership barrier;
+  // the stale callback retires it before one replacement timer is scheduled.
+  const persistentLeaseNode = window.document.createElement('div');
+  window.document.body.appendChild(persistentLeaseNode);
+  const persistentLeaseRoot = createRoot(persistentLeaseNode);
+  await act(async () => { persistentLeaseRoot.render(renderView()); await tick(); });
+  await shareOrDownloadVideo({ ...concurrentOptions, fileName: 'Persistent-Host-B' });
+  harness.advanceTime(30_000);
+  const capturedLeaseAListeners = new Set();
+  const originalWindowAddForPersistent = window.addEventListener;
+  const originalDocumentAddForPersistent = window.document.addEventListener;
+  let captureLeaseAListeners = true;
+  window.addEventListener = function(type, listener, options) {
+    if (captureLeaseAListeners && (type === 'pagehide' || type === 'pageshow')) {
+      capturedLeaseAListeners.add(listener);
+    }
+    return originalWindowAddForPersistent.call(this, type, listener, options);
+  };
+  window.document.addEventListener = function(type, listener, options) {
+    if (captureLeaseAListeners && type === 'visibilitychange') capturedLeaseAListeners.add(listener);
+    return originalDocumentAddForPersistent.call(this, type, listener, options);
+  };
+  await shareOrDownloadVideo({ ...concurrentOptions, fileName: 'Persistent-Host-A' });
+  captureLeaseAListeners = false;
+  window.addEventListener = originalWindowAddForPersistent;
+  window.document.addEventListener = originalDocumentAddForPersistent;
+  const persistentLeaseUrls = anchorHandoffs.slice(-2).map((handoff) => handoff.href);
+  assert.equal(new Set(persistentLeaseUrls).size, 2);
+  const persistentTimers = harness.longTimers.filter((timer) =>
+    timer.delay === 60_000 && !timer.cleared && !timer.fired);
+  assert.equal(persistentTimers.length, 2);
+  const [persistentTimerB, persistentTimerA] = persistentTimers;
+  const originalClearForPersistent = window.clearTimeout;
+  window.clearTimeout = (id) => {
+    if (id === persistentTimerA.id) throw new Error('persistent lease A clearTimeout failure');
+    return originalClearForPersistent.call(window, id);
+  };
+  const originalWindowRemoveForPersistent = window.removeEventListener;
+  const originalDocumentRemoveForPersistent = window.document.removeEventListener;
+  let persistentAListenerRemovalAttempts = 0;
+  window.removeEventListener = function(type, listener, options) {
+    if (capturedLeaseAListeners.has(listener)) {
+      persistentAListenerRemovalAttempts += 1;
+      throw new Error('persistent lease A window listener removal failure');
+    }
+    return originalWindowRemoveForPersistent.call(this, type, listener, options);
+  };
+  window.document.removeEventListener = function(type, listener, options) {
+    if (capturedLeaseAListeners.has(listener)) {
+      persistentAListenerRemovalAttempts += 1;
+      throw new Error('persistent lease A document listener removal failure');
+    }
+    return originalDocumentRemoveForPersistent.call(this, type, listener, options);
+  };
+  try {
+    window.dispatchEvent(new window.Event('pagehide'));
+  } finally {
+    window.clearTimeout = originalClearForPersistent;
+  }
+  assert.equal(persistentTimerA.cleared, false,
+    'A physical timer remains pending when its host clearTimeout persistently throws');
+  assert.equal(persistentTimerB.cleared, true,
+    'B successfully cancels its own timer despite A clearTimeout failure');
+  window.dispatchEvent(new window.Event('pageshow'));
+  const persistentBResumed = harness.getActiveLongTimer(30_000);
+  assert.ok(persistentBResumed,
+    'B resumes its remaining visible-time lease independently');
+  assert.equal(harness.getActiveLongTimer(60_000), persistentTimerA,
+    'A does not create a replacement while its uncancelled timer still owns the lease');
+  await act(async () => { persistentLeaseRoot.unmount(); });
+  assert.ok(!revoked.includes(persistentLeaseUrls[0]),
+    'React unmount does not revoke B download URL');
+  assert.ok(!revoked.includes(persistentLeaseUrls[1]),
+    'React unmount does not revoke A download URL');
+  const persistentRemountNode = window.document.createElement('div');
+  window.document.body.appendChild(persistentRemountNode);
+  const persistentRemountRoot = createRoot(persistentRemountNode);
+  await act(async () => { persistentRemountRoot.render(renderView()); await tick(); });
+  await act(async () => { persistentRemountRoot.unmount(); });
+  harness.fireLongTimer(60_000);
+  const persistentAReplacement = harness.getActiveLongTimer(60_000);
+  assert.ok(persistentAReplacement);
+  assert.notEqual(persistentAReplacement, persistentTimerA,
+    'A schedules one replacement only after its old physical callback retires');
+  assert.equal(harness.getActiveLongTimer(30_000), persistentBResumed,
+    'B keeps its independent resumed timer while A replaces its stale timer');
+  harness.fireLongTimer(30_000);
+  assert.equal(revoked.filter((url) => url === persistentLeaseUrls[0]).length, 1,
+    'B releases its own URL while A replacement timer is still active');
+  assert.equal(revoked.filter((url) => url === persistentLeaseUrls[1]).length, 0,
+    'B completion cannot release A URL');
+  harness.fireLongTimer(60_000);
+  assert.equal(revoked.filter((url) => url === persistentLeaseUrls[1]).length, 1,
+    'A releases its URL after the replacement active-time interval');
+  assert.ok(persistentAListenerRemovalAttempts > 0,
+    'A cleanup attempts listener removal despite permanent host failures');
+  const attemptsBeforeRetryEvents = persistentAListenerRemovalAttempts;
+  window.dispatchEvent(new window.Event('pageshow'));
+  window.dispatchEvent(new window.Event('pagehide'));
+  window.document.dispatchEvent(new window.Event('visibilitychange'));
+  assert.ok(persistentAListenerRemovalAttempts > attemptsBeforeRetryEvents,
+    'post-revoke lifecycle events retry A listener removal without creating timers');
+  window.removeEventListener = originalWindowRemoveForPersistent;
+  window.document.removeEventListener = originalDocumentRemoveForPersistent;
+  window.dispatchEvent(new window.Event('pageshow'));
+  window.dispatchEvent(new window.Event('pagehide'));
+  window.document.dispatchEvent(new window.Event('visibilitychange'));
+  assert.equal(harness.getActiveLongTimer(60_000), null,
+    'listener retry after release does not leave a timer');
+  assert.equal(harness.getActiveListenerCount('window', 'pageshow'), 0);
+  assert.equal(harness.getActiveListenerCount('window', 'pagehide'), 0);
+  assert.equal(harness.getActiveListenerCount('document', 'visibilitychange'), 0);
+  persistentTimerA.callback();
+  persistentTimerB.callback();
+  persistentAReplacement.callback();
+  assert.equal(revoked.filter((url) => persistentLeaseUrls.includes(url)).length, 2,
+    'stale and duplicate callbacks cannot revoke either persistent-host URL twice');
+  assert.ok(!revoked.includes(soundtrackUrl));
+
   console.log('VideoStudioView + renderTimelineVideo React DOM integration: StrictMode, actual MediaRecorder, A→B→A abort, audio resume abort, recording unmount, late-result revocation, preview ownership, native File share, AbortError, share-unavailable, download-requested versus opened, preview ownership and borrowed audio ownership covered.');
 } finally {
   URL.revokeObjectURL = originalRevoke;
