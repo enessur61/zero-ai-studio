@@ -10,7 +10,7 @@ import { deleteSceneVideoClip, loadSceneVideoClip, saveSceneVideoClip } from '..
 import { apiRequest } from '../lib/api.ts';
 import { projectService } from '../lib/services/projectService.ts';
 import { VideoObjectUrlRegistry } from '../lib/videoObjectUrlRegistry.ts';
-import { describeBorrowedAudioSource } from '../lib/videoStudioAudioSource.ts';
+import { describeBorrowedAudioSource, soundtrackForProject, resolveProjectAudioSelection, type ProjectSoundtrack } from '../lib/videoStudioAudioSource.ts';
 import { isCurrentVideoStudioProjectOperation, isCurrentVideoStudioExportOperation } from '../lib/videoStudioProjectLifecycle.ts';
 import { shareOrDownloadVideo } from '../lib/videoExport.ts';
 import { VideoShareOperationGate, isVideoShareAbort } from '../lib/videoShareLifecycle.ts';
@@ -76,7 +76,7 @@ function getPlaybackSnapshotStorage(): ProjectVideoSnapshotStorage | null {
 interface VideoStudioViewProps {
   projects: StudioProject[];
   activeProjectId?: string;
-  soundtrack?: { url: string; title: string } | null;
+  soundtrack?: ProjectSoundtrack | null;
   onProjectUpdated?: (project: StudioProject) => void;
   /** Internal dependency seam for deterministic React DOM lifecycle integration tests. */
   exportDependencies?: {
@@ -114,10 +114,13 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
   const [aspectRatio, setAspectRatio] = useState<'16:9' | '9:16'>('9:16');
   const [burnSubtitles, setBurnSubtitles] = useState(true);
   const [includeVoiceovers, setIncludeVoiceovers] = useState(true);
-  const [audioSelection, setAudioSelection] = useState(() => ({ projectId: currentProject?.id ?? '', url: soundtrack?.url ?? '' }));
-  const selectedAudioUrl = audioSelection.projectId === (currentProject?.id ?? '') ? audioSelection.url : '';
+  const [audioSelections, setAudioSelections] = useState<ReadonlyMap<string, string>>(() => new Map());
+  const projectSoundtrack = soundtrackForProject(currentProject?.id, soundtrack);
+  const selectedAudioUrl = resolveProjectAudioSelection(currentProject?.id, soundtrack, audioSelections, currentProject?.assets ?? []);
   function setSelectedAudioUrl(url: string) {
-    setAudioSelection({ projectId: currentProject?.id ?? '', url });
+    const projectId = currentProject?.id;
+    if (!projectId) return;
+    setAudioSelections(previous => new Map(previous).set(projectId, url));
   }
   const [rendering, setRendering] = useState(false);
   const [shareRetryMode, setShareRetryMode] = useState(false);
@@ -566,11 +569,7 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
     void restoreArchivedVideo(asset);
   }, [currentProject?.id, videoHistoryLoaded, videoHistory]);
 
-  useEffect(() => {
-    if (soundtrack?.url) {
-      setSelectedAudioUrl(soundtrack.url);
-    }
-  }, [soundtrack]);
+
 
 
 
@@ -768,7 +767,7 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
   }
 
   // An export is valid only for the exact inputs used to render it.
-  const effectiveAudioUrl = selectedAudioUrl && (selectedAudioUrl === soundtrack?.url || projectAudioAssets.some((asset) => asset.url === selectedAudioUrl)) ? selectedAudioUrl : undefined;
+  const effectiveAudioUrl = selectedAudioUrl || undefined;
   const productionInputs = [currentProject?.id ?? '', scenesOwnerProjectId, scenes, aspectRatio, burnSubtitles, includeVoiceovers, effectiveAudioUrl] as const;
   const productionRevisionRef = useRef({ inputs: productionInputs, revision: 0 });
   if (productionInputs.some((input, index) => !Object.is(input, productionRevisionRef.current.inputs[index]))) {
@@ -1185,8 +1184,8 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
               className="w-full min-h-[44px] bg-[#090B10] border border-white/[0.1] rounded-xl px-3 text-base sm:text-xs text-slate-200"
             >
               <option value="">Ohne Musik-Spur</option>
-              {soundtrack && (
-                <option value={soundtrack.url}>Music Studio: {soundtrack.title}</option>
+              {projectSoundtrack && (
+                <option value={projectSoundtrack.url}>Music Studio: {projectSoundtrack.title}</option>
               )}
               {projectAudioAssets.map((a) => (
                 <option key={a.id} value={a.url}>
