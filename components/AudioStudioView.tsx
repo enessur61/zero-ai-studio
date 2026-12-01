@@ -327,7 +327,7 @@ export function AudioStudioView({ projects, onProjectUpdated, assetToLoad, onAud
   }
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-4 sm:space-y-6">
       <div>
         <h1 className="text-2xl font-semibold text-white">ZERO AUDIO STUDIO</h1>
         <p className="text-xs text-slate-400 mt-1">
@@ -335,11 +335,11 @@ export function AudioStudioView({ projects, onProjectUpdated, assetToLoad, onAud
         </p>
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-3 sm:gap-6">
         {/* TTS */}
         <form
           onSubmit={handleGenerateTts}
-          className="bg-[#11151E] border border-white/[0.08] rounded-2xl p-5 space-y-4"
+          className="bg-[#11151E] border border-white/[0.08] rounded-2xl p-3 sm:p-5 space-y-4"
         >
           <h2 className="text-base font-semibold text-white">Text-to-Speech & Voiceover</h2>
 
@@ -348,7 +348,7 @@ export function AudioStudioView({ projects, onProjectUpdated, assetToLoad, onAud
             value={text}
             onChange={(e) => setText(e.target.value)}
             placeholder="Deutschen oder mehrsprachigen Sprechertext eingeben..."
-            className="w-full bg-[#090B10] border border-white/[0.1] rounded-xl p-3.5 text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-[#2563EB]"
+            className="w-full bg-[#090B10] border border-white/[0.1] rounded-xl p-3.5 text-base sm:text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-[#2563EB]"
           />
 
           <div className="grid grid-cols-2 gap-3">
@@ -357,7 +357,7 @@ export function AudioStudioView({ projects, onProjectUpdated, assetToLoad, onAud
               <select
                 value={voiceName}
                 onChange={(e) => setVoiceName(e.target.value as typeof voiceName)}
-                className="w-full min-h-[42px] bg-[#090B10] border border-white/[0.1] rounded-xl px-3 text-xs text-white"
+                className="w-full min-h-[44px] bg-[#090B10] border border-white/[0.1] rounded-xl px-3 text-base sm:text-xs text-white"
               >
                 <option value="Kore">Kore (Klar & Präzise)</option>
                 <option value="Charon">Charon (Tief & Ruhig)</option>
@@ -372,7 +372,7 @@ export function AudioStudioView({ projects, onProjectUpdated, assetToLoad, onAud
               <select
                 value={expressive ? 'flash' : 'lite'}
                 onChange={(e) => setExpressive(e.target.value === 'flash')}
-                className="w-full min-h-[42px] bg-[#090B10] border border-white/[0.1] rounded-xl px-3 text-xs text-white"
+                className="w-full min-h-[44px] bg-[#090B10] border border-white/[0.1] rounded-xl px-3 text-base sm:text-xs text-white"
               >
                 <option value="lite">Gemini 3.8 Flash Lite TTS (Free Tier · API-Key)</option>
                 <option value="flash">Gemini 3.8 Flash TTS Regie (Free Tier · API-Key)</option>
@@ -386,7 +386,7 @@ export function AudioStudioView({ projects, onProjectUpdated, assetToLoad, onAud
               type="text"
               value={style}
               onChange={(e) => setStyle(e.target.value)}
-              className="w-full min-h-[42px] bg-[#090B10] border border-white/[0.1] rounded-xl px-3 text-xs text-white"
+              className="w-full min-h-[44px] bg-[#090B10] border border-white/[0.1] rounded-xl px-3 text-base sm:text-xs text-white"
             />
           </div>
 
@@ -400,7 +400,7 @@ export function AudioStudioView({ projects, onProjectUpdated, assetToLoad, onAud
             <button
               type="submit"
               disabled={ttsLoading || !text.trim()}
-              className="flex-1 min-h-[44px] px-4 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] disabled:opacity-50 text-white text-sm font-medium inline-flex items-center justify-center gap-2 whitespace-nowrap"
+              className="flex-1 min-h-[48px] px-4 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] disabled:opacity-50 text-white text-sm font-medium inline-flex items-center justify-center gap-2 whitespace-nowrap"
             >
               {ttsLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Volume2 className="w-4 h-4" />}
               Gemini WAV (Free Tier · eigener API-Key)
@@ -438,7 +438,7 @@ export function AudioStudioView({ projects, onProjectUpdated, assetToLoad, onAud
                 <a
                   href={audioUrl}
                   download={`zero-voice-${audioVoiceLabel.toLowerCase().replace(/[^a-z0-9-]+/g, '-')}.wav`}
-                  className="min-h-[40px] px-3.5 rounded-xl bg-[#090B10] border border-white/[0.1] text-xs text-slate-200 inline-flex items-center gap-1.5"
+                  className="min-h-[44px] px-3.5 rounded-xl bg-[#090B10] border border-white/[0.1] text-xs text-slate-200 inline-flex items-center gap-1.5"
                 >
                   <Download className="w-3.5 h-3.5" />
                   WAV herunterladen
@@ -451,7 +451,7 @@ export function AudioStudioView({ projects, onProjectUpdated, assetToLoad, onAud
                         setTargetProjectId(e.target.value);
                         setSavedAudioMsg(null);
                       }}
-                      className="min-h-[40px] bg-[#090B10] border border-white/[0.1] rounded-xl px-2.5 text-xs text-slate-200"
+                      className="min-h-[44px] bg-[#090B10] border border-white/[0.1] rounded-xl px-2.5 text-xs text-slate-200"
                     >
                       {projects.map((p) => (
                         <option key={p.id} value={p.id}>
@@ -491,7 +491,7 @@ export function AudioStudioView({ projects, onProjectUpdated, assetToLoad, onAud
                           setSavingAudio(false);
                         }
                       }}
-                      className="min-h-[40px] px-3.5 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-xs font-medium text-white inline-flex items-center gap-1.5"
+                      className="min-h-[44px] px-3.5 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-xs font-medium text-white inline-flex items-center gap-1.5"
                     >
                       {savingAudio ? (
                         <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -513,7 +513,7 @@ export function AudioStudioView({ projects, onProjectUpdated, assetToLoad, onAud
         </form>
 
         {/* STT & Subtitles */}
-        <div className="bg-[#11151E] border border-white/[0.08] rounded-2xl p-5 space-y-4">
+        <div className="bg-[#11151E] border border-white/[0.08] rounded-2xl p-3 sm:p-5 space-y-4">
           <h2 className="text-base font-semibold text-white">
             Spracherkennung & Transkript
           </h2>
@@ -594,7 +594,7 @@ export function AudioStudioView({ projects, onProjectUpdated, assetToLoad, onAud
                   anchor.click();
                   URL.revokeObjectURL(url);
                 }}
-                className="min-h-[40px] rounded-xl bg-[#2563EB] px-3.5 text-xs font-medium text-white inline-flex items-center gap-2"
+                className="min-h-[44px] rounded-xl bg-[#2563EB] px-3.5 text-xs font-medium text-white inline-flex items-center gap-2"
               >
                 <Download className="h-3.5 w-3.5" />
                 SRT herunterladen
