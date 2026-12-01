@@ -2,7 +2,8 @@ import { useEffect, useRef, useState } from 'react';
 import { watchProjectVideoRecovery, type ProjectVideoRecoveryState } from '../lib/projectVideoRecovery.ts';
 import { clearProjectVideoPlaybackSnapshot, findProjectVideoPlaybackAsset, readProjectVideoPlaybackSnapshot, saveProjectVideoPlaybackSnapshot, persistProjectVideoPlaybackOnUnmount, type ProjectVideoPlaybackSnapshot, type ProjectVideoSnapshotStorage } from '../lib/projectVideoPlayback.ts';
 import { AlertTriangle, Download, Film, Loader2, Music, Play, Share2, Trash2 } from 'lucide-react';
-import { renderTimelineVideo, type VideoRenderResult } from '../lib/localVideoCompositor.ts';
+import { renderTimelineVideo, measureVideoVoiceDuration, type VideoRenderResult } from '../lib/localVideoCompositor.ts';
+import { prepareEditorVoiceTiming } from '../lib/editorVoiceTiming.ts';
 import { drawProceduralScene } from '../lib/proceduralMotion.ts';
 import { MAX_VIDEO_DURATION_SEC } from '../server/filmLimits.ts';
 import type { FilmScene, StudioProject } from '../types/zero.ts';
@@ -123,6 +124,8 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
     setAudioSelections(previous => new Map(previous).set(projectId, url));
   }
   const [rendering, setRendering] = useState(false);
+  const [planningVoice, setPlanningVoice] = useState(false);
+  const [voicePlanNotice, setVoicePlanNotice] = useState<string[]>([]);
   const [shareRetryMode, setShareRetryMode] = useState(false);
   const exportControllerRef = useRef<AbortController | null>(null);
   const exportResultUrlRef = useRef<string | null>(null);
@@ -500,6 +503,8 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
     setShareRetryMode(false);
     setError(null);
     setRendering(false);
+    setPlanningVoice(false);
+    setVoicePlanNotice([]);
     setProgress({ pct: 0, label: '' });
     return () => {
       exportMountedRef.current = false;
@@ -814,6 +819,47 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
     }
   }
 
+  async function handleFitVoiceTimeline() {
+    const projectId = currentProject?.id ?? '';
+    if (!projectId || scenesOwnerProjectId !== projectId || exceedsLimit || !includeVoiceovers ||
+        !scenes.some(scene => Boolean(scene.audioDataUrl)) || exportControllerRef.current) return;
+    const projectGeneration = activeProjectGenerationRef.current;
+    const revision = productionRevisionRef.current.revision;
+    const controller = new AbortController();
+    exportControllerRef.current = controller;
+    const operationCurrent = () => isCurrentVideoStudioExportOperation(
+      projectId, activeProjectIdRef.current, projectGeneration, activeProjectGenerationRef.current,
+      controller, exportControllerRef.current, exportMountedRef.current,
+    );
+    const inputsCurrent = () => operationCurrent() && productionRevisionRef.current.revision === revision;
+    let context: AudioContext | null = null;
+    setPlanningVoice(true);
+    setError(null);
+    setVoicePlanNotice([]);
+    try {
+      const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      if (!AudioCtx) throw new Error('Audiomessung wird von diesem Browser nicht unterstützt.');
+      context = new AudioCtx();
+      const measurementContext = context;
+      const plan = await prepareEditorVoiceTiming(scenes, (url, signal) => measureVideoVoiceDuration(measurementContext, url, signal), inputsCurrent, controller.signal);
+      if (!inputsCurrent()) return;
+      if (plan.scenes.some((scene, index) => scene.durationSec !== scenes[index].durationSec)) {
+        // Preserve the current media references and let the existing persistence queue save the edited timeline.
+        setScenes(previous => previous === scenes ? plan.scenes : previous);
+      }
+      setVoicePlanNotice(plan.warnings.length ? plan.warnings : ['Sprecher-Timeline geprüft. Keine Zeitänderung erforderlich.']);
+    } catch (err) {
+      if (inputsCurrent() && !isVideoShareAbort(err)) setError(err instanceof Error ? err.message : 'Sprecher-Timeline konnte nicht angepasst werden.');
+    } finally {
+      if (context && context.state !== 'closed') await context.close().catch(() => {});
+      if (exportControllerRef.current === controller) {
+        const stillCurrent = operationCurrent();
+        exportControllerRef.current = null;
+        if (stillCurrent) setPlanningVoice(false);
+      }
+    }
+  }
+
   async function handleExportVideo() {
     if (scenesOwnerProjectId !== (currentProject?.id ?? '') || exceedsLimit || !scenes.length || (exportControllerRef.current && !exportControllerRef.current.signal.aborted)) return;
     const projectId = currentProject?.id ?? '';
@@ -842,6 +888,7 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
         burnSubtitles,
         audioUrl: effectiveAudioUrl ? describeBorrowedAudioSource(effectiveAudioUrl).url : undefined,
         includeSceneVoiceovers: includeVoiceovers,
+        requireMp4: true,
         signal: controller.signal,
         onProgress: (pct, label) => {
           if (isCurrent()) setProgress({ pct, label });
@@ -1205,6 +1252,17 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
             Szenen-Voiceover einmischen ({hasVoiceoverCount} / {scenes.length} Szenen vertont)
           </label>
 
+          <button type="button" onClick={() => void handleFitVoiceTimeline()}
+            disabled={planningVoice || rendering || exceedsLimit || !includeVoiceovers || !hasVoiceoverCount || scenesOwnerProjectId !== currentProject?.id}
+            className="w-full min-h-[44px] rounded-xl bg-white/[0.06] border border-white/[0.08] text-xs font-medium text-white disabled:opacity-50">
+            {planningVoice ? 'Sprecheraufnahmen werden gemessen…' : 'Szenenzeit automatisch an Sprecher anpassen'}
+          </button>
+          {!!voicePlanNotice.length && (
+            <ul role="status" className="space-y-1 text-xs text-slate-300">
+              {voicePlanNotice.map((notice, index) => <li key={index}>{notice}</li>)}
+            </ul>
+          )}
+
           <label className="flex items-center gap-2 text-xs text-slate-300 min-h-[36px] cursor-pointer">
             <input
               type="checkbox"
@@ -1238,7 +1296,7 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
 
           <button
             onClick={handleExportVideo}
-            disabled={rendering || exceedsLimit || !scenes.length}
+            disabled={rendering || planningVoice || exceedsLimit || !scenes.length || scenesOwnerProjectId !== currentProject?.id}
             className="w-full min-h-[48px] px-4 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] disabled:opacity-50 text-white text-sm font-medium inline-flex items-center justify-center gap-2 transition-colors"
           >
             {rendering ? <Loader2 className="w-4 h-4 animate-spin" /> : <Play className="w-4 h-4" />}
