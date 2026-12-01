@@ -107,6 +107,7 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
   const [scenesOwnerProjectId, setScenesOwnerProjectId] = useState(currentProject?.id ?? '');
   const projectVersionsRef = useRef(new Map<string, number>());
   const saveQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const pendingSceneDraftsRef = useRef(new Map<string, FilmScene[]>());
   const objectUrlRegistryRef = useRef<VideoObjectUrlRegistry | null>(null);
   if (!objectUrlRegistryRef.current) objectUrlRegistryRef.current = new VideoObjectUrlRegistry();
   const objectUrlRegistry = objectUrlRegistryRef.current;
@@ -402,7 +403,7 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
       setScenesOwnerProjectId('');
       return () => { active = false; };
     }
-    setScenes(currentProject.scenes);
+    setScenes(pendingSceneDraftsRef.current.get(currentProject.id) ?? currentProject.scenes);
     setScenesOwnerProjectId(currentProject.id);
     Promise.all(currentProject.scenes.map(async (scene) => {
       try {
@@ -446,19 +447,28 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
       });
     })) return;
     if (!projectVersionsRef.current.has(projectId)) projectVersionsRef.current.set(projectId, currentProject.version);
-    const timer = window.setTimeout(() => {
+    pendingSceneDraftsRef.current.set(projectId, persistedScenes);
+    let queued = false;
+    const enqueue = () => {
+      if (queued) return;
+      queued = true;
       saveQueueRef.current = saveQueueRef.current.then(async () => {
         const expectedVersion = projectVersionsRef.current.get(projectId) ?? currentProject.version;
         try {
           const updated = await projectService.update(projectId, { scenes: persistedScenes }, expectedVersion);
           projectVersionsRef.current.set(projectId, updated.version);
+          if (pendingSceneDraftsRef.current.get(projectId) === persistedScenes) pendingSceneDraftsRef.current.delete(projectId);
           onProjectUpdated?.(updated);
         } catch (saveError) {
           if (activeProjectIdRef.current === projectId && exportMountedRef.current) setError(saveError instanceof Error ? saveError.message : 'VideoStudio-Änderungen konnten nicht dauerhaft gespeichert werden.');
         }
       });
-    }, 350);
-    return () => window.clearTimeout(timer);
+    };
+    const timer = window.setTimeout(enqueue, 350);
+    return () => {
+      window.clearTimeout(timer);
+      if (activeProjectIdRef.current !== projectId || !exportMountedRef.current) enqueue();
+    };
   }, [scenes, scenesOwnerProjectId, currentProject?.id, currentProject?.version, onProjectUpdated]);
 
   // Release all outgoing project-owned URLs on A→B and A→B→A transitions.
