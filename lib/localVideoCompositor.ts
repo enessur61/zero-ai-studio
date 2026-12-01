@@ -11,6 +11,7 @@ import { loadOptionalSceneMedia } from './optionalSceneMedia.ts';
 import { createSceneMediaPreload, remainingFrameDelayMs } from './sceneMediaPreload.ts';
 import { getRecordingMimeError } from './videoRecorderMime.ts';
 import { createContinuousAudioCarrier } from './continuousAudioCarrier.ts';
+import { videoAudioGains, videoAudioTiming, startVideoAudioSource, type VideoAudioTiming } from './videoAudioMix.ts';
 
 export interface VideoRenderOptions {
   scenes: FilmScene[];
@@ -385,6 +386,7 @@ export async function renderTimelineVideo(
   let audioDestination: MediaStreamAudioDestinationNode | null = null;
   let hasAudioTrack = false;
   const scheduledSources: AudioBufferSourceNode[] = [];
+  const sourceTimings = new Map<AudioBufferSourceNode, VideoAudioTiming>();
 
   const hasVoiceovers = includeSceneVoiceovers && renderScenes.some((s) => Boolean(s.audioDataUrl));
   if (audioUrl || hasVoiceovers) {
@@ -405,15 +407,17 @@ export async function renderTimelineVideo(
       if (audioCtx.state !== 'running') throw new Error('ZERO konnte die Audiospur nicht starten, weil Safari den AudioContext nicht freigegeben hat. Bitte den Export erneut direkt über die ZERO-Schaltfläche beginnen.');
       const dest = audioCtx.createMediaStreamDestination();
       let backgroundGain: GainNode | null = null;
-      let decodedVoiceovers = 0;
+      const voiceGains: GainNode[] = [];
 
       if (audioUrl) {
         const bgBuf = await decodeAudioFromUrl(audioCtx, audioUrl, renderSignal);
         const bgSource = audioCtx.createBufferSource();
         bgSource.buffer = bgBuf;
-        bgSource.loop = bgBuf.duration < renderDuration;
+        const timing = videoAudioTiming('music', bgBuf.duration, renderDuration);
+        bgSource.loop = timing.loop;
+        sourceTimings.set(bgSource, timing);
         const bgGain = audioCtx.createGain();
-        bgGain.gain.value = 0.85;
+        bgGain.gain.value = videoAudioGains(true, false).music;
         backgroundGain = bgGain;
         bgSource.connect(bgGain).connect(dest);
         scheduledSources.push(bgSource);
@@ -437,20 +441,24 @@ export async function renderTimelineVideo(
             const voiceSource = audioCtx.createBufferSource();
             voiceSource.buffer = voiceBuf;
             const vGain = audioCtx.createGain();
-            vGain.gain.value = 1.0;
+            vGain.gain.value = videoAudioGains(false, true).voice;
+            voiceGains.push(vGain);
             voiceSource.connect(vGain).connect(dest);
-            // Store start offset in custom property
-            (voiceSource as AudioBufferSourceNode & { _startOffset?: number })._startOffset =
-              timing.startSec;
-            (voiceSource as AudioBufferSourceNode & { _maxDur?: number })._maxDur = timing.durationSec;
+            const voiceTiming = videoAudioTiming('voice', voiceBuf.duration, renderDuration, timing.startSec, timing.durationSec);
+            voiceSource.loop = voiceTiming.loop;
+            sourceTimings.set(voiceSource, voiceTiming);
             scheduledSources.push(voiceSource);
-            decodedVoiceovers += 1;
+            if (voiceBuf.duration > voiceTiming.durationSec + 0.05) {
+              mediaWarnings.push(`Sprecheraufnahme „${sc.title}“ ist länger als ihre Szene und wird am Szenenende gekürzt.`);
+            }
             hasAudioTrack = true;
           }
         }
       }
 
-      if (backgroundGain && decodedVoiceovers > 0) backgroundGain.gain.value = 0.38;
+      const mixGains = videoAudioGains(backgroundGain !== null, voiceGains.length > 0);
+      if (backgroundGain) backgroundGain.gain.value = mixGains.music;
+      for (const voiceGain of voiceGains) voiceGain.gain.value = mixGains.voice;
       if (hasAudioTrack) {
         audioDestination = dest;
         dest.stream.getAudioTracks().forEach((t) => combinedTracks.push(t));
@@ -466,6 +474,7 @@ export async function renderTimelineVideo(
         try { source.disconnect(); } catch { /* context may be closing */ }
       });
       scheduledSources.length = 0;
+      sourceTimings.clear();
       removeLifecycleListeners();
       stopAudioKeepAlive();
       if (audioCtx) {
@@ -770,10 +779,9 @@ export async function renderTimelineVideo(
     if (audioCtx && scheduledSources.length > 0) {
       const baseTime = audioCtx.currentTime;
       for (const src of scheduledSources) {
-        const tagged = src as AudioBufferSourceNode & { _startOffset?: number; _maxDur?: number };
-        const offset = tagged._startOffset ?? 0;
-        const dur = tagged._maxDur !== undefined ? tagged._maxDur : renderDuration;
-        src.start(baseTime + offset, 0, dur);
+        const timing = sourceTimings.get(src);
+        if (!timing) throw new Error('Audio-Timeline fehlt.');
+        startVideoAudioSource(src, baseTime, timing);
       }
       stopAudioKeepAlive();
     }
@@ -932,6 +940,7 @@ export async function renderTimelineVideo(
       try { source.disconnect(); } catch { /* context may be closed */ }
     });
     scheduledSources.length = 0;
+      sourceTimings.clear();
     audioCarrier?.dispose();
     stopAudioKeepAlive();
   }
