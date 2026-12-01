@@ -9,6 +9,8 @@ import { MAX_VIDEO_EXPORT_BYTES, readVideoBlobRange, throwIfVideoAborted } from 
 import { createVideoFramePlan, createVideoRecordingBitrates } from './videoFramePlan.ts';
 import { loadOptionalSceneMedia } from './optionalSceneMedia.ts';
 import { createSceneMediaPreload, remainingFrameDelayMs } from './sceneMediaPreload.ts';
+import { getRecordingMimeError } from './videoRecorderMime.ts';
+import { createContinuousAudioCarrier } from './continuousAudioCarrier.ts';
 
 export interface VideoRenderOptions {
   scenes: FilmScene[];
@@ -16,6 +18,7 @@ export interface VideoRenderOptions {
   burnSubtitles: boolean;
   audioUrl?: string;
   includeSceneVoiceovers?: boolean;
+  requireMp4?: boolean;
   signal?: AbortSignal;
   audioContext?: AudioContext;
   audioContextReady?: Promise<void>;
@@ -379,6 +382,7 @@ export async function renderTimelineVideo(
 
   // Optional real audio mixing via WebAudio MediaStreamAudioDestinationNode
   let audioCtx: AudioContext | null = null;
+  let audioDestination: MediaStreamAudioDestinationNode | null = null;
   let hasAudioTrack = false;
   const scheduledSources: AudioBufferSourceNode[] = [];
 
@@ -448,6 +452,7 @@ export async function renderTimelineVideo(
 
       if (backgroundGain && decodedVoiceovers > 0) backgroundGain.gain.value = 0.38;
       if (hasAudioTrack) {
+        audioDestination = dest;
         dest.stream.getAudioTracks().forEach((t) => combinedTracks.push(t));
       } else {
         dest.stream.getAudioTracks().forEach((t) => { try { t.stop(); } catch { /* already stopped */ } });
@@ -485,6 +490,7 @@ export async function renderTimelineVideo(
   }
   // Safari on iPhone generally prefers MP4/H.264; Chromium browsers commonly
   // prefer WebM. Probe support instead of assuming one container is available.
+  const requireMp4 = isAppleMobileBrowser || options.requireMp4 === true;
   const preferredMimes = hasAudioTrack
     ? [
         'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
@@ -512,7 +518,7 @@ export async function renderTimelineVideo(
   const supportedMimes = typeof MediaRecorder.isTypeSupported === 'function'
     ? preferredMimes.filter((candidate) => {
         try {
-          return MediaRecorder.isTypeSupported(candidate);
+          return (!requireMp4 || candidate.startsWith('video/mp4')) && MediaRecorder.isTypeSupported(candidate);
         } catch {
           return false;
         }
@@ -554,15 +560,14 @@ export async function renderTimelineVideo(
 
   // iPhone exports must be MP4 for reliable playback and social upload.
   // Never silently hand an iPhone user a WebM file under an MP4 workflow.
-  if (isAppleMobileBrowser && mimeType && !mimeType.toLowerCase().includes('mp4')) {
+  const initialMimeError = getRecordingMimeError(mimeType, requireMp4);
+  if (initialMimeError) {
     finalStream.getTracks().forEach((track) => track.stop());
     removeLifecycleListeners();
     stopAudioKeepAlive();
     if (audioCtx) await audioCtx.close().catch(() => {});
     releaseCanvas();
-    throw new Error(
-      'Dieser Safari-Browser kann aktuell keinen MP4-Export über MediaRecorder bereitstellen. Bitte iOS aktualisieren und ZERO erneut in Safari öffnen. Es wird kein WebM-Ersatz als MP4 ausgegeben.'
-    );
+    throw new Error(initialMimeError);
   }
 
   let chunkSink: Awaited<ReturnType<typeof createVideoChunkSink>>;
@@ -583,11 +588,14 @@ export async function renderTimelineVideo(
   const releaseRecorderBuffers = () => {
     recordedBytes = 0;
     recorder.ondataavailable = null;
+    recorder.onstart = null;
     recorder.onstop = null;
     recorder.onerror = null;
   };
   recorder.ondataavailable = (ev) => {
     if (!ev.data || ev.data.size <= 0 || stoppedSettled || stopEventReceived || writeError) return;
+    const codecError = getRecordingMimeError(recorder.mimeType || '', requireMp4) ?? getRecordingMimeError(ev.data.type || '', requireMp4);
+    if (codecError) { stopForLifecycleChange(new Error(codecError)); return; }
     if (recordedBytes + ev.data.size > MAX_RECORDED_BYTES) {
       failStopped(new Error('Der Export überschreitet das sichere 220-MiB-Speicherlimit dieses Browser-Renderers. Bitte kürzere Abschnitte exportieren.'));
       requestRecorderStop();
@@ -681,6 +689,11 @@ export async function renderTimelineVideo(
     if (!stoppedSettled) failStopped(reason);
     requestRecorderStop();
   };
+  recorder.onstart = () => {
+    if (stoppedSettled || stopRequested) return;
+    const codecError = getRecordingMimeError(recorder.mimeType || '', requireMp4);
+    if (codecError) stopForLifecycleChange(new Error(codecError));
+  };
   stopRecorderForLifecycle = stopForLifecycleChange;
   if (renderSignal.aborted) stopForLifecycleChange(lifecycleError ?? abortError());
 
@@ -691,6 +704,7 @@ export async function renderTimelineVideo(
 
   let frameIndex = 0;
   let renderError: unknown;
+  let audioCarrier: ReturnType<typeof createContinuousAudioCarrier> | null = null;
   let playingSceneIndex = -1;
   const releaseImage = (image: HTMLImageElement) => { try { image.src = ''; } catch { /* detached */ } };
   const releaseVideo = (video: HTMLVideoElement) => {
@@ -743,9 +757,15 @@ export async function renderTimelineVideo(
         throw new Error('ZERO konnte die Audiospur nicht starten. Der Export wurde gestoppt, damit kein Video ohne den angeforderten Ton entsteht.');
       }
     }
-    // No asynchronous media or audio preparation after recorder.start().
+    // Keep an existing audio destination active even between short voiceovers.
+    // The muted carrier starts before the recorder and never creates an audio
+    // track when every optional audio source was unavailable.
     throwIfAborted();
+    if (audioCtx && audioDestination && hasAudioTrack) audioCarrier = createContinuousAudioCarrier(audioCtx, audioDestination);
+    throwIfAborted();
+    // No asynchronous media or audio preparation after recorder.start().
     recorder.start(rawTotal >= 600 ? 5000 : 1000);
+    throwIfAborted();
     const recordingStartMs = window.performance.now();
     if (audioCtx && scheduledSources.length > 0) {
       const baseTime = audioCtx.currentTime;
@@ -912,6 +932,7 @@ export async function renderTimelineVideo(
       try { source.disconnect(); } catch { /* context may be closed */ }
     });
     scheduledSources.length = 0;
+    audioCarrier?.dispose();
     stopAudioKeepAlive();
   }
   let blob: Blob;
@@ -941,7 +962,7 @@ export async function renderTimelineVideo(
     // builds expose an empty negotiated MIME type for the default recorder.
     const actualMimeType = await detectRecordedContainer(blob, renderSignal);
     throwIfAborted();
-    if (isAppleMobileBrowser && actualMimeType !== 'video/mp4') {
+    if (requireMp4 && actualMimeType !== 'video/mp4') {
       throw new Error('Safari hat keinen echten MP4-Container erzeugt. ZERO gibt diese Datei nicht als iPhone-MP4 aus; bitte iOS aktualisieren und erneut versuchen.');
     }
     let actualAudioTrack = hasAudioTrack;
