@@ -12,6 +12,7 @@ import { createSceneMediaPreload, remainingFrameDelayMs } from './sceneMediaPrel
 import { getRecordingMimeError } from './videoRecorderMime.ts';
 import { createContinuousAudioCarrier } from './continuousAudioCarrier.ts';
 import { videoAudioGains, videoAudioTiming, startVideoAudioSource, type VideoAudioTiming } from './videoAudioMix.ts';
+import { musicGainEnvelope, scheduleMusicGain, type GainPoint } from './videoAudioEnvelope.ts';
 
 export interface VideoRenderOptions {
   scenes: FilmScene[];
@@ -387,6 +388,8 @@ export async function renderTimelineVideo(
   let hasAudioTrack = false;
   const scheduledSources: AudioBufferSourceNode[] = [];
   const sourceTimings = new Map<AudioBufferSourceNode, VideoAudioTiming>();
+  let backgroundAutomation: { param: AudioParam; points: GainPoint[] } | null = null;
+  const voiceSpans: VideoAudioTiming[] = [];
 
   const hasVoiceovers = includeSceneVoiceovers && renderScenes.some((s) => Boolean(s.audioDataUrl));
   if (audioUrl || hasVoiceovers) {
@@ -417,7 +420,7 @@ export async function renderTimelineVideo(
         bgSource.loop = timing.loop;
         sourceTimings.set(bgSource, timing);
         const bgGain = audioCtx.createGain();
-        bgGain.gain.value = videoAudioGains(true, false).music;
+        bgGain.gain.value = 0;
         backgroundGain = bgGain;
         bgSource.connect(bgGain).connect(dest);
         scheduledSources.push(bgSource);
@@ -447,6 +450,7 @@ export async function renderTimelineVideo(
             const voiceTiming = videoAudioTiming('voice', voiceBuf.duration, renderDuration, timing.startSec, timing.durationSec);
             voiceSource.loop = voiceTiming.loop;
             sourceTimings.set(voiceSource, voiceTiming);
+            voiceSpans.push(voiceTiming);
             scheduledSources.push(voiceSource);
             if (voiceBuf.duration > voiceTiming.durationSec + 0.05) {
               mediaWarnings.push(`Sprecheraufnahme „${sc.title}“ ist länger als ihre Szene und wird am Szenenende gekürzt.`);
@@ -457,7 +461,7 @@ export async function renderTimelineVideo(
       }
 
       const mixGains = videoAudioGains(backgroundGain !== null, voiceGains.length > 0);
-      if (backgroundGain) backgroundGain.gain.value = mixGains.music;
+      if (backgroundGain) backgroundAutomation = { param: backgroundGain.gain, points: musicGainEnvelope(renderDuration, voiceSpans) };
       for (const voiceGain of voiceGains) voiceGain.gain.value = mixGains.voice;
       if (hasAudioTrack) {
         audioDestination = dest;
@@ -778,6 +782,7 @@ export async function renderTimelineVideo(
     const recordingStartMs = window.performance.now();
     if (audioCtx && scheduledSources.length > 0) {
       const baseTime = audioCtx.currentTime;
+      if (backgroundAutomation) scheduleMusicGain(backgroundAutomation.param, baseTime, backgroundAutomation.points);
       for (const src of scheduledSources) {
         const timing = sourceTimings.get(src);
         if (!timing) throw new Error('Audio-Timeline fehlt.');
