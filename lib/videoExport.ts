@@ -1,5 +1,6 @@
 import { MAX_VIDEO_EXPORT_BYTES } from './videoValidation.ts';
 import { scheduleDownloadUrlRevocation } from './videoDownloadLease.ts';
+import { createSubtitleFile } from './subtitleFile.ts';
 
 export interface ShareVideoOptions {
   blob: Blob;
@@ -15,7 +16,7 @@ function isShareCancelled(error: unknown): boolean {
   return Boolean(error && typeof error === 'object' && 'name' in error && error.name === 'AbortError');
 }
 
-function triggerBrowserDownload(blob: Blob, fileName: string): VideoExportAction {
+function triggerBrowserDownload(blob: Blob, fileName: string): 'download-requested' | 'opened' {
   const objectUrl = URL.createObjectURL(blob);
   let anchor: HTMLAnchorElement | null = null;
   let supportsDownloadAttribute = false;
@@ -48,6 +49,12 @@ function triggerBrowserDownload(blob: Blob, fileName: string): VideoExportAction
   // share/save controls. No web API confirms that the tab or download finished.
   scheduleDownloadUrlRevocation(objectUrl, supportsDownloadAttribute ? 60_000 : 5 * 60_000);
   return supportsDownloadAttribute ? 'download-requested' : 'opened';
+}
+
+/** Keep SRT downloads on the same Blob URL handoff and lifetime policy as video. */
+export function downloadVideoSubtitles(srt: string, projectTitle: string): 'download-requested' | 'opened' {
+  const { blob, fileName } = createSubtitleFile(srt, projectTitle);
+  return triggerBrowserDownload(blob, fileName);
 }
 
 export async function shareOrDownloadVideo({
