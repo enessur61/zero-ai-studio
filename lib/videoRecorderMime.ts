@@ -17,3 +17,38 @@ export function getRecordingMimeError(mimeType: string, requireMp4: boolean): st
     ? `Der Browser meldet den MP4-Codec „${unsupported.slice(0, 80)}“. ZERO benötigt H.264 (AVC) und bei Ton AAC-LC. Bitte ZERO in einem kompatiblen Safari-Browser öffnen.`
     : null;
 }
+
+/** Level 3.0 is too small for 720p/1080p. Offer dimension-appropriate AVC hints first. */
+export function videoRecorderMimeCandidates(width: number, height: number, fps: number, hasAudio: boolean, requireMp4: boolean): string[] {
+  if (![width, height, fps].every(value => Number.isFinite(value) && value > 0)) throw new RangeError('Ungültiges Videoformat.');
+  const macroblocks = Math.ceil(width / 16) * Math.ceil(height / 16);
+  const level = macroblocks <= 3600 && macroblocks * fps <= 108000 ? '1F' : '28';
+  const avc = ['avc1.42E0' + level, 'avc1.4D40' + level, 'avc1'];
+  const mp4 = [...avc.map(codec => 'video/mp4;codecs=' + codec + (hasAudio ? ',mp4a.40.2' : '')), 'video/mp4'];
+  return requireMp4 ? mp4 : [...mp4, 'video/webm;codecs=vp9' + (hasAudio ? ',opus' : ''), 'video/webm;codecs=vp8' + (hasAudio ? ',opus' : ''), 'video/webm'];
+}
+
+/** Reject a known incompatible constructor result before recording; try the remaining candidates. */
+export function chooseVideoRecorder<T extends { mimeType: string }>(
+  candidates: readonly string[],
+  probe: ((mime: string) => boolean) | undefined,
+  construct: (mime?: string) => T,
+  requireMp4: boolean,
+): { recorder: T; mimeType: string } {
+  let lastError: unknown;
+  let codecError: string | null = null;
+  for (const candidate of [...candidates, undefined]) {
+    if (candidate !== undefined) {
+      try { if (!probe?.(candidate)) continue; }
+      catch { continue; }
+    }
+    try {
+      const recorder = construct(candidate);
+      const mimeType = recorder.mimeType || candidate || '';
+      const incompatible = getRecordingMimeError(mimeType, requireMp4);
+      if (incompatible) { codecError = incompatible; continue; }
+      return { recorder, mimeType };
+    } catch (error) { lastError = error; }
+  }
+  throw new Error(codecError ?? ('ZERO konnte keinen kompatiblen Videoexport starten. ' + (lastError instanceof Error ? lastError.message : 'Bitte ZERO in Safari öffnen.')));
+}
