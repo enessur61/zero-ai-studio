@@ -297,6 +297,7 @@ try {
   const originalUserAgent = window.navigator.userAgent;
   Object.defineProperty(window.navigator, 'userAgent', { configurable: true, value: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Version/18.0 Mobile/15E148 Safari/604.1' });
   harness.supportsMp4 = true;
+  harness.recordedContainer = 'mp4';
   run = await harness.render('success');
   const iphoneMp4 = await run.promise;
   assert.equal(iphoneMp4.mimeType, 'video/mp4', 'iPhone export must be based on actual MP4 container signature');
@@ -304,6 +305,45 @@ try {
   assert.equal(iphoneMp4.audioTrackMetadataVerified, true, 'MP4 audio must be confirmed from sample tables and mdat payload');
   assert.equal(iphoneMp4.audioPlaybackVerified, false, 'MP4 AAC samples are not proof of audible audio playback');
   harness.recordedContainer = 'mp4';
+  // A real compositor call with synthetic browser/recorder media: initial
+  // image I/O precedes the recording clock, and a pending next image never
+  // delays the 80s timeline or the four narration start offsets.
+  const beforePreloadImage = globalThis.Image;
+  const syncImages = [];
+  try {
+    globalThis.Image = class ControlledImage {
+      width = 720; height = 1280; crossOrigin = ''; onload = null; onerror = null; _src = '';
+      constructor() { syncImages.push(this); }
+      set src(value) { this._src = value; }
+      get src() { return this._src; }
+    };
+    const syncScenes = Array.from({ length: 4 }, (_, index) => ({
+      ...harness.scene, id: 'sync-' + index, index: index + 1,
+      title: 'Szene ' + (index + 1), durationSec: 20,
+      narrationText: 'Deutsche Erzählerstimme für Szene ' + (index + 1),
+      audioDataUrl: 'data:audio/voice-' + index,
+      ...(index < 2 ? { imageUrl: 'data:image/scene-' + index } : {}),
+    }));
+    run = await harness.render('success', false, { scenes: syncScenes, burnSubtitles: true });
+    for (let i = 0; i < 100 && syncImages.length === 0; i++) await Promise.resolve();
+    assert.equal(syncImages.length, 1, 'first image preloads before recording');
+    assert.equal(harness.latestRecorder.state, 'inactive', 'initial image loading does not consume recorded time');
+    syncImages[0].onload?.();
+    const synced = await run.promise;
+    assert.equal(synced.mimeType, 'video/mp4');
+    assert.equal(synced.durationSec, 80);
+    assert.equal(synced.hasAudioTrack, true);
+    assert.equal(synced.audioTrackMetadataVerified, true);
+    assert.equal(synced.audioPlaybackVerified, false);
+    assert.ok(Math.abs(harness.recordedFrameClockMs - 80_000) < 0.001, 'media lookahead never extends the recording clock');
+    assert.deepEqual(harness.audioSourceStarts.map(source => source.when), [0, 20, 40, 60]);
+    assert.deepEqual(harness.audioSourceStarts.map(source => source.duration), [20, 20, 20, 20]);
+    assert.equal(syncImages.length, 2);
+    assert.equal(syncImages[1].src, '', 'pending lookahead image is cancelled at its scene boundary');
+    assert.equal(synced.mediaWarnings.length, 1);
+    assert.ok(synced.mediaWarnings[0].includes('Szene 2'));
+  } finally { globalThis.Image = beforePreloadImage; }
+
   const urlsBeforeMp4DecoderFailure = harness.createdObjectUrls, revokedBeforeMp4DecoderFailure = harness.revokedObjectUrls;
   run = await harness.render('browser-decoder-error', false);
   await assert.rejects(run.promise, /konnte das MP4 nicht decodieren/);
