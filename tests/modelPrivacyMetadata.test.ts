@@ -29,4 +29,15 @@ assert.ok(cloudflareDefinition, 'Cloudflare GLM model must exist');
 const cloudflare = enrichModelMetadata(cloudflareDefinition);
 assert.doesNotMatch(cloudflare.prerequisites ?? '', privacyNotice);
 
-console.log('Gemini free-tier privacy and billing disclosures passed.');
+for (const id of ['llama-3.2-1b-coreml', 'llama-3.2-3b-coreml']) {
+  const definition = INITIAL_MODEL_CATALOG.find((model) => model.id === id);
+  assert.ok(definition, `Llama CoreML catalog entry ${id} must exist`);
+  assert.equal(definition.hasRealAdapter, false);
+  assert.equal(definition.enabled, false);
+  assert.equal(definition.testPassed, false);
+  assert.match(definition.iosNotes, /Planungswerte, keine gemessenen Artefakt- oder Gerätewerte/);
+  const model = enrichModelMetadata(definition);
+  assert.match(model.prerequisites ?? '', /geschätzten .* GB Modellartefakt .* Planungsannahmen/);
+}
+
+console.log('Gemini free-tier disclosures and Llama unverified resource estimates passed.');

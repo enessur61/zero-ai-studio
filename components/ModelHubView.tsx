@@ -618,10 +618,10 @@ export function ModelHubView({
                   <span className="text-slate-200 truncate block">{m.license}</span>
                 </div>
                 <div>
-                  <span className="text-slate-500 block">Größe / RAM</span>
+                  <span className="text-slate-500 block">{m.adapterId === 'coreml-llama-3.2-adapter' ? 'Größe / RAM (Schätzung)' : 'Größe / RAM'}</span>
                   <span className="text-slate-200 font-mono tabular-nums">
                     {m.sizeGB > 0
-                      ? `${m.sizeGB} GB / ${m.ramRequirementGB} GB`
+                      ? `${m.sizeGB} GB / ${m.ramRequirementGB} GB${m.adapterId === 'coreml-llama-3.2-adapter' ? ' (geschätzt)' : ''}`
                       : m.executionMode === 'LOCAL ON-DEVICE'
                         ? 'Systemverwaltet'
                         : 'Cloud / Web'}

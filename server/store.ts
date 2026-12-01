@@ -81,7 +81,9 @@ export function enrichModelMetadata(def: ModelDefinition): ModelDefinition {
       def.adapterId === 'ios-piper-onnx' ||
       def.adapterId === 'ios-kokoro-mlx'
     ) {
-      prerequisites = `Swift 6 iOS Adapter (ios/ZeroCoreML) + iPhone 16 Pro Max Xcode-Build mit ${def.sizeGB} GB lokalen Modellgewichten.`;
+      prerequisites = def.adapterId === 'coreml-llama-3.2-adapter'
+        ? `Swift 6 iOS Adapter (ios/ZeroCoreML) + iPhone 16 Pro Max Xcode-Build mit geschätzten ${def.sizeGB} GB Modellartefakt und ${def.ramRequirementGB} GB RAM-Bedarf; beide Werte sind Planungsannahmen, keine gemessenen Gerätewerte.`
+        : `Swift 6 iOS Adapter (ios/ZeroCoreML) + iPhone 16 Pro Max Xcode-Build mit ${def.sizeGB} GB lokalen Modellgewichten.`;
     } else {
       prerequisites = 'Direkt in Safari / iPhone 16 Pro Max ohne Download ausführbar.';
     }
