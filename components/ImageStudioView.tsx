@@ -381,6 +381,7 @@ export function ImageStudioView({
                             body: JSON.stringify({
                               type: 'image',
                               title: activeImage.prompt.slice(0, 64),
+                              sourceText: activeImage.prompt.length <= 5000 ? activeImage.prompt : undefined,
                               url: activeImage.url,
                               modelId: activeImage.engine.startsWith('ZERO Local Canvas')
                                 ? 'zero-local-canvas'
