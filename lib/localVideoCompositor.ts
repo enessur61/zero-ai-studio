@@ -9,7 +9,7 @@ import { MAX_VIDEO_EXPORT_BYTES, readVideoBlobRange, throwIfVideoAborted } from 
 import { createVideoFramePlan, createVideoRecordingBitrates } from './videoFramePlan.ts';
 import { loadOptionalSceneMedia } from './optionalSceneMedia.ts';
 import { createSceneMediaPreload, remainingFrameDelayMs } from './sceneMediaPreload.ts';
-import { getRecordingMimeError } from './videoRecorderMime.ts';
+import { getRecordingMimeError, videoRecorderMimeCandidates, chooseVideoRecorder } from './videoRecorderMime.ts';
 import { createContinuousAudioCarrier } from './continuousAudioCarrier.ts';
 import { buildVideoSubtitleCues, subtitleAtFrame, videoSubtitlesToSrt, type SubtitleCue } from './videoSubtitles.ts';
 import { videoAudioGains, videoAudioTiming, fitVideoVoiceTiming, startVideoAudioSource, type VideoAudioTiming } from './videoAudioMix.ts';
@@ -524,83 +524,30 @@ export async function renderTimelineVideo(
   // Safari on iPhone generally prefers MP4/H.264; Chromium browsers commonly
   // prefer WebM. Probe support instead of assuming one container is available.
   const requireMp4 = isAppleMobileBrowser || options.requireMp4 === true;
-  const preferredMimes = hasAudioTrack
-    ? [
-        'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
-        'video/mp4',
-        'video/webm;codecs=vp9,opus',
-        'video/webm;codecs=vp8,opus',
-        'video/webm',
-      ]
-    : [
-        'video/mp4;codecs=avc1.42E01E',
-        'video/mp4',
-        'video/webm;codecs=vp9',
-        'video/webm;codecs=vp8',
-        'video/webm',
-      ];
+  const preferredMimes = videoRecorderMimeCandidates(width, height, fps, hasAudioTrack, requireMp4);
   // Long iPhone exports use 720p, reduced bitrates and five-second chunks.
   // Safari's OPFS writer keeps encoded chunks off the JS heap when available; the bounded memory fallback is not risk-free.
-  // A bitrate hint is not a byte guarantee; the chunk sink still enforces the hard limit.
   const recorderOptions: MediaRecorderOptions = createVideoRecordingBitrates(
     renderDuration, isAppleMobileBrowser, hasAudioTrack, MAX_VIDEO_EXPORT_BYTES,
   );
-  // Some embedded Safari/WebView implementations expose isTypeSupported
-  // but throw for individual codec strings. Probe candidates independently so
-  // one broken capability query cannot abort an otherwise usable default recorder.
-  const supportedMimes = typeof MediaRecorder.isTypeSupported === 'function'
-    ? preferredMimes.filter((candidate) => {
-        try {
-          return (!requireMp4 || candidate.startsWith('video/mp4')) && MediaRecorder.isTypeSupported(candidate);
-        } catch {
-          return false;
-        }
-      })
-    : [];
-  let recorder: MediaRecorder | null = null;
-  let mimeType = '';
-  let recorderError: unknown;
-  for (const candidate of supportedMimes) {
-    try {
-      recorder = new MediaRecorder(finalStream, {
-        mimeType: candidate,
-        ...recorderOptions,
-      });
-      // Read the recorder's negotiated MIME type, not just the requested
-      // candidate. The browser may normalize codec parameters or choose a
-      // different supported container.
-      mimeType = recorder.mimeType || candidate;
-      break;
-    } catch (error) {
-      recorderError = error;
-    }
-  }
-  if (!recorder) {
-    try {
-      recorder = new MediaRecorder(finalStream, recorderOptions);
-      mimeType = recorder.mimeType || '';
-    } catch (error) {
-      finalStream.getTracks().forEach((track) => track.stop());
-      removeLifecycleListeners();
-      stopAudioKeepAlive();
-      if (audioCtx) await audioCtx.close().catch(() => {});
-      releaseCanvas();
-      throw new Error(
-        `ZERO konnte keinen kompatiblen Videoexport starten. Aktualisiere iOS und öffne ZERO erneut. ${error instanceof Error ? error.message : recorderError instanceof Error ? recorderError.message : ''}`
-      );
-    }
-  }
-
-  // iPhone exports must be MP4 for reliable playback and social upload.
-  // Never silently hand an iPhone user a WebM file under an MP4 workflow.
-  const initialMimeError = getRecordingMimeError(mimeType, requireMp4);
-  if (initialMimeError) {
-    finalStream.getTracks().forEach((track) => track.stop());
+  let recorder: MediaRecorder;
+  let mimeType: string;
+  try {
+    const selected = chooseVideoRecorder(
+      preferredMimes,
+      candidate => typeof MediaRecorder.isTypeSupported === 'function' && MediaRecorder.isTypeSupported(candidate),
+      candidate => new MediaRecorder(finalStream, candidate ? { ...recorderOptions, mimeType: candidate } : recorderOptions),
+      requireMp4,
+    );
+    recorder = selected.recorder;
+    mimeType = selected.mimeType;
+  } catch (error) {
+    finalStream.getTracks().forEach((track) => { try { track.stop(); } catch { /* already stopped */ } });
     removeLifecycleListeners();
     stopAudioKeepAlive();
     if (audioCtx) await audioCtx.close().catch(() => {});
     releaseCanvas();
-    throw new Error(initialMimeError);
+    throw error;
   }
 
   let chunkSink: Awaited<ReturnType<typeof createVideoChunkSink>>;
