@@ -354,10 +354,11 @@ export function ImageStudioView({
               {projects.length > 0 && (
                 <div className="flex items-center gap-1.5">
                   <select
-                    value={targetProjectId || projects[0]?.id || ''}
+                    value={(projects.some((p) => p.id === targetProjectId) ? targetProjectId : '') || ''}
                     onChange={(e) => setTargetProjectId(e.target.value)}
                     className="min-h-[44px] max-w-[140px] bg-[#090B10] border border-white/[0.08] rounded-xl px-2.5 text-xs text-slate-200"
                   >
+                    <option value="">Projekt auswählen</option>
                     {projects.map((p) => (
                       <option key={p.id} value={p.id}>
                         {p.title}
@@ -368,7 +369,7 @@ export function ImageStudioView({
                     type="button"
                     disabled={savingToProject}
                     onClick={async () => {
-                      const pid = targetProjectId || projects[0]?.id;
+                      const pid = (projects.some((p) => p.id === targetProjectId) ? targetProjectId : '');
                       if (!pid || !activeImage) return;
                       setSavingToProject(true);
                       setSavedNotice(null);
