@@ -113,7 +113,11 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
   const [aspectRatio, setAspectRatio] = useState<'16:9' | '9:16'>('9:16');
   const [burnSubtitles, setBurnSubtitles] = useState(true);
   const [includeVoiceovers, setIncludeVoiceovers] = useState(true);
-  const [selectedAudioUrl, setSelectedAudioUrl] = useState<string>(soundtrack?.url ?? '');
+  const [audioSelection, setAudioSelection] = useState(() => ({ projectId: currentProject?.id ?? '', url: soundtrack?.url ?? '' }));
+  const selectedAudioUrl = audioSelection.projectId === (currentProject?.id ?? '') ? audioSelection.url : '';
+  function setSelectedAudioUrl(url: string) {
+    setAudioSelection({ projectId: currentProject?.id ?? '', url });
+  }
   const [rendering, setRendering] = useState(false);
   const [shareRetryMode, setShareRetryMode] = useState(false);
   const exportControllerRef = useRef<AbortController | null>(null);
@@ -804,7 +808,7 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
         scenes,
         aspectRatio,
         burnSubtitles,
-        audioUrl: selectedAudioUrl ? describeBorrowedAudioSource(selectedAudioUrl).url : undefined,
+        audioUrl: selectedAudioUrl && (selectedAudioUrl === soundtrack?.url || projectAudioAssets.some((asset) => asset.url === selectedAudioUrl)) ? describeBorrowedAudioSource(selectedAudioUrl).url : undefined,
         includeSceneVoiceovers: includeVoiceovers,
         signal: controller.signal,
         onProgress: (pct, label) => {
