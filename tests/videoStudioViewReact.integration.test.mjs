@@ -1347,6 +1347,103 @@ function setRaceVisibilityForClearTest(value) { Object.defineProperty(window.doc
   assert.ok(!revoked.includes(soundtrackUrl));
   await act(async () => { visibilityCallbackRoot.unmount(); });
 
+
+  // Actual React download: Date.now throws from the timer callback after
+  // pagehide/pageshow re-entry. A second callback then observes the hostile
+  // visibility getter's pagehide → pageshow → pagehide sequence and repeated
+  // visibilitychange. A later pageshow resumes one timer; React unmount must
+  // not cancel the independently owned download URL.
+  while (harness.getActiveLongTimer(60_000)) harness.fireLongTimer(60_000);
+  const dateNowUnmountNode = window.document.createElement('div');
+  window.document.body.appendChild(dateNowUnmountNode);
+  const dateNowUnmountRoot = createRoot(dateNowUnmountNode);
+  await act(async () => { dateNowUnmountRoot.render(renderView()); await tick(); });
+  await clickButton((label) => label.includes('Video rendern'));
+  assert.equal(renderCalls.length, 21);
+  await settleRender(20);
+  assert.equal(renderCalls[20].result.audioPlaybackVerified, false);
+  nativeShareMode = 'unavailable';
+  await clickButton((label) => label.includes('Auf dem iPhone teilen oder sichern'));
+  const dateNowUnmountDownload = anchorHandoffs.at(-1).href;
+  const dateNowUnmountPreview = renderCalls[20].result.videoUrl;
+  const firstLeaseTimer = harness.getActiveLongTimer(60_000);
+  assert.ok(firstLeaseTimer);
+  const dateNowHarnessClock = Date.now;
+  let dateNowReentered = false;
+  Date.now = () => {
+    if (!dateNowReentered) {
+      dateNowReentered = true;
+      window.dispatchEvent(new window.Event('pagehide'));
+      window.dispatchEvent(new window.Event('pageshow'));
+      throw new Error('synthetic Date.now timer callback failure');
+    }
+    return dateNowHarnessClock();
+  };
+  try {
+    harness.fireLongTimer(60_000);
+  } finally {
+    Date.now = dateNowHarnessClock;
+  }
+  assert.equal(dateNowReentered, true);
+  const afterDateNowResume = harness.getActiveLongTimer(60_000);
+  assert.ok(afterDateNowResume, 'Date.now throw after pageshow leaves one resumed lease timer');
+  assert.notEqual(afterDateNowResume, firstLeaseTimer);
+  firstLeaseTimer.callback();
+  assert.equal(harness.getActiveLongTimer(60_000), afterDateNowResume,
+    'stale Date.now callback cannot replace the resumed owner');
+
+  const visibilityDescriptorForStorm = Object.getOwnPropertyDescriptor(window.document, 'visibilityState');
+  let getterStormEntered = false;
+  Object.defineProperty(window.document, 'visibilityState', {
+    configurable: true,
+    get() {
+      if (!getterStormEntered) {
+        getterStormEntered = true;
+        window.dispatchEvent(new window.Event('pagehide'));
+        window.dispatchEvent(new window.Event('pageshow'));
+        window.dispatchEvent(new window.Event('pagehide'));
+        window.document.dispatchEvent(new window.Event('visibilitychange'));
+        window.document.dispatchEvent(new window.Event('visibilitychange'));
+      }
+      return 'visible';
+    },
+  });
+  harness.fireLongTimer(60_000);
+  assert.equal(getterStormEntered, true);
+  assert.equal(harness.getActiveLongTimer(60_000), null,
+    'final pagehide during visibility getter leaves no reserved or active timer');
+  assert.equal(revoked.filter((url) => url === dateNowUnmountDownload).length, 0,
+    'hidden final state does not prematurely revoke the download');
+  if (visibilityDescriptorForStorm) Object.defineProperty(window.document, 'visibilityState', visibilityDescriptorForStorm);
+  else Object.defineProperty(window.document, 'visibilityState', { configurable: true, value: 'visible' });
+  Object.defineProperty(window.document, 'visibilityState', {
+    configurable: true, enumerable: true, writable: true, value: 'visible',
+  });
+  window.dispatchEvent(new window.Event('pageshow'));
+  const afterGetterResume = harness.getActiveLongTimer(60_000);
+  assert.ok(afterGetterResume, 'later pageshow resumes the actual React download');
+  const schedulesAfterGetterResume = harness.getLongTimerScheduleAttempts();
+  window.document.dispatchEvent(new window.Event('visibilitychange'));
+  window.document.dispatchEvent(new window.Event('visibilitychange'));
+  assert.equal(harness.getActiveLongTimer(60_000), afterGetterResume,
+    'repeated visible events do not replace the active timer');
+  assert.equal(harness.getLongTimerScheduleAttempts(), schedulesAfterGetterResume,
+    'repeated visibilitychange does not reserve duplicate timers');
+  await act(async () => { dateNowUnmountRoot.unmount(); });
+  assert.ok(revoked.includes(dateNowUnmountPreview),
+    'React unmount releases its preview independently of the download lease');
+  assert.equal(revoked.filter((url) => url === dateNowUnmountDownload).length, 0,
+    'React unmount does not revoke the active download handoff');
+  assert.ok(!revoked.includes(soundtrackUrl), 'React unmount never revokes borrowed soundtrack');
+  harness.advanceTime(60_000);
+  afterGetterResume.callback();
+  assert.equal(revoked.filter((url) => url === dateNowUnmountDownload).length, 1,
+    'resumed download URL is revoked exactly once after React unmount');
+  afterGetterResume.callback();
+  assert.equal(revoked.filter((url) => url === dateNowUnmountDownload).length, 1,
+    'duplicate callback after unmount cannot revoke the URL twice');
+  assert.ok(!revoked.includes(soundtrackUrl));
+
   console.log('VideoStudioView + renderTimelineVideo React DOM integration: StrictMode, actual MediaRecorder, A→B→A abort, audio resume abort, recording unmount, late-result revocation, preview ownership, native File share, AbortError, share-unavailable, download-requested versus opened, preview ownership and borrowed audio ownership covered.');
 } finally {
   URL.revokeObjectURL = originalRevoke;
