@@ -1315,6 +1315,47 @@ try {
     assert.equal(revoked.filter((url) => url === 'blob:getter-hide-show-hide-visibility-storm').length, 1);
   }
 
+  // Two simultaneous leases own disjoint timer generations and URLs.
+  // Lifecycle storms and stale callbacks in one lease must never affect the other.
+  {
+    const first = makeLifecycle();
+    const second = makeLifecycle();
+    scheduleDownloadUrlRevocation('blob:parallel-first', 8_000, first.lifecycle);
+    scheduleDownloadUrlRevocation('blob:parallel-second', 12_000, second.lifecycle);
+    const [firstOldId, firstOld] = [...first.timers.entries()][0];
+    const [secondOldId, secondOld] = [...second.timers.entries()][0];
+    first.advance(2_000, false);
+    second.advance(3_000, false);
+    first.windowTarget.dispatch('pagehide');
+    first.windowTarget.dispatch('pageshow');
+    assert.equal(first.timers.size, 1, 'first lease resumes with one timer');
+    assert.equal(second.timers.size, 1, 'second lease retains its independent timer');
+    const [firstCurrentId, firstCurrent] = [...first.timers.entries()][0];
+    const [secondCurrentId, secondCurrent] = [...second.timers.entries()][0];
+    assert.notEqual(firstCurrentId, firstOldId);
+    assert.equal(secondCurrentId, secondOldId, 'first lifecycle cannot replace second timer');
+    firstOld.callback();
+    secondOld.callback();
+    assert.equal(first.timers.get(firstCurrentId), firstCurrent, 'stale first callback cannot replace its resumed owner');
+    assert.equal(second.timers.get(secondCurrentId), secondCurrent, 'stale second callback cannot replace its owner');
+    first.advance(5_999);
+    assert.equal(revoked.includes('blob:parallel-first'), false);
+    second.advance(8_999);
+    assert.equal(revoked.includes('blob:parallel-second'), false);
+    first.advance(1);
+    assert.equal(revoked.filter((url) => url === 'blob:parallel-first').length, 1,
+      'first lease revokes only its own URL once');
+    assert.equal(revoked.filter((url) => url === 'blob:parallel-second').length, 0,
+      'first lease expiry cannot revoke the second URL');
+    second.advance(1);
+    assert.equal(revoked.filter((url) => url === 'blob:parallel-second').length, 1,
+      'second lease independently revokes its own URL once');
+    firstCurrent.callback();
+    secondCurrent.callback();
+    assert.equal(revoked.filter((url) => url === 'blob:parallel-first').length, 1);
+    assert.equal(revoked.filter((url) => url === 'blob:parallel-second').length, 1);
+  }
+
   console.log('videoDownloadLease: visible-time lease, hidden/pagehide pause, pageshow resume, stale timer and exact-once cleanup fixtures passed');
 } finally {
   URL.revokeObjectURL = originalRevoke;
