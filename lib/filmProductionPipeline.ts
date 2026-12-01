@@ -125,54 +125,54 @@ export async function runAutonomousFilmProduction(
   // concurrency gates remain authoritative; this is an additional client cap.
   const renderScenes: FilmScene[] = scenes.map((scene) => ({ ...scene }));
   const temporaryClipUrls: string[] = [];
-  if (services.generateVideoClip) {
-    const candidates = renderScenes.slice(0, FILM_PRODUCTION_MAX_WAN_CLIPS);
-    let stopWanAfterFailure = false;
-    for (let index = 0; index < candidates.length; index += 1) {
-      if (stopWanAfterFailure) break;
-      const scene = candidates[index];
-      onProgress?.({
-        percent: 60 + Math.round(((index + 1) / candidates.length) * 8),
-        label: `ZERO generiert KI-Videoclip ${index + 1}/${candidates.length}...`,
-        stage: 'video',
-      });
-      try {
-        const videoUrl = await services.generateVideoClip(scene, project.id, (label) => {
-          onProgress?.({ percent: 60 + Math.round(((index + 0.5) / candidates.length) * 8), label, stage: 'video' });
-        }, signal);
-        if (videoUrl?.startsWith('blob:')) temporaryClipUrls.push(videoUrl);
-        throwIfAborted(signal);
-        if (videoUrl) {
-          if (!videoUrl.startsWith('blob:')) throw new Error('Der Worker-Clip muss als temporäre lokale Blob-URL bereitgestellt werden.');
-          if (!services.saveVideoClip) throw new Error('ProjectMediaService ist nicht verfügbar; der KI-Clip wird nicht ohne dauerhafte Speicherung verwendet.');
-          const clipResponse = await fetch(videoUrl, { signal });
-          if (!clipResponse.ok) throw new Error('Der temporäre Wan-Clip konnte vor der Speicherung nicht gelesen werden.');
-          const clipBlob = await clipResponse.blob();
-          const savedClip = await services.saveVideoClip(project.id, scene.id, clipBlob, signal);
-          throwIfAborted(signal);
-          if (savedClip.serverPersisted !== true) {
-            throw new Error('Dauerhafte Serverspeicherung des Wan-Clips wurde nicht bestätigt; ZERO verwendet den Storyboard-Schnitt.');
-          }
-          renderScenes[index] = { ...scene, videoUrl };
-        } else {
-          warnings.push(`Szene ${scene.index}: kein KI-Videoclip verfügbar. ZERO verwendet den lokalen Storyboard-Schnitt.`);
-        }
-      } catch (error) {
-        // Defer abort propagation until the cleanup finally below, so every
-        // temporary clip URL already created is revoked before returning.
-        stopWanAfterFailure = true;
-        const detail = error instanceof Error ? error.message : 'Unbekannter Wan-Worker-Fehler';
-        warnings.push(`Szene ${scene.index}: KI-Videoclip nicht verfügbar – ${detail}. ZERO verwendet den lokalen Storyboard-Schnitt.`);
-      }
-    }
-    if (renderScenes.length > FILM_PRODUCTION_MAX_WAN_CLIPS) {
-      warnings.push(`Wan-Limit: maximal ${FILM_PRODUCTION_MAX_WAN_CLIPS} KI-Clips pro Episode; übrige Szenen werden lokal als Storyboard geschnitten.`);
-    }
-  }
-
   let renderedVideo: VideoRenderResult | null = null;
   let preserveRenderedVideo = false;
   try {
+    if (services.generateVideoClip) {
+      const candidates = renderScenes.slice(0, FILM_PRODUCTION_MAX_WAN_CLIPS);
+      let stopWanAfterFailure = false;
+      for (let index = 0; index < candidates.length; index += 1) {
+        if (stopWanAfterFailure) break;
+        const scene = candidates[index];
+        onProgress?.({
+          percent: 60 + Math.round(((index + 1) / candidates.length) * 8),
+          label: `ZERO generiert KI-Videoclip ${index + 1}/${candidates.length}...`,
+          stage: 'video',
+        });
+        try {
+          const videoUrl = await services.generateVideoClip(scene, project.id, (label) => {
+            onProgress?.({ percent: 60 + Math.round(((index + 0.5) / candidates.length) * 8), label, stage: 'video' });
+          }, signal);
+          if (videoUrl?.startsWith('blob:')) temporaryClipUrls.push(videoUrl);
+          throwIfAborted(signal);
+          if (videoUrl) {
+            if (!videoUrl.startsWith('blob:')) throw new Error('Der Worker-Clip muss als temporäre lokale Blob-URL bereitgestellt werden.');
+            if (!services.saveVideoClip) throw new Error('ProjectMediaService ist nicht verfügbar; der KI-Clip wird nicht ohne dauerhafte Speicherung verwendet.');
+            const clipResponse = await fetch(videoUrl, { signal });
+            if (!clipResponse.ok) throw new Error('Der temporäre Wan-Clip konnte vor der Speicherung nicht gelesen werden.');
+            const clipBlob = await clipResponse.blob();
+            const savedClip = await services.saveVideoClip(project.id, scene.id, clipBlob, signal);
+            throwIfAborted(signal);
+            if (savedClip.serverPersisted !== true) {
+              throw new Error('Dauerhafte Serverspeicherung des Wan-Clips wurde nicht bestätigt; ZERO verwendet den Storyboard-Schnitt.');
+            }
+            renderScenes[index] = { ...scene, videoUrl };
+          } else {
+            warnings.push(`Szene ${scene.index}: kein KI-Videoclip verfügbar. ZERO verwendet den lokalen Storyboard-Schnitt.`);
+          }
+        } catch (error) {
+          // Defer abort propagation until the cleanup finally below, so every
+          // temporary clip URL already created is revoked before returning.
+          stopWanAfterFailure = true;
+          const detail = error instanceof Error ? error.message : 'Unbekannter Wan-Worker-Fehler';
+          warnings.push(`Szene ${scene.index}: KI-Videoclip nicht verfügbar – ${detail}. ZERO verwendet den lokalen Storyboard-Schnitt.`);
+        }
+      }
+      if (renderScenes.length > FILM_PRODUCTION_MAX_WAN_CLIPS) {
+        warnings.push(`Wan-Limit: maximal ${FILM_PRODUCTION_MAX_WAN_CLIPS} KI-Clips pro Episode; übrige Szenen werden lokal als Storyboard geschnitten.`);
+      }
+    }
+
     throwIfAborted(signal);
     onProgress?.({ percent: 69, label: 'Sichere Szenen und verfügbare Sprachaufnahmen...', stage: 'saving' });
     // Never persist browser blob: URLs: they are ephemeral and invalid after reload.
