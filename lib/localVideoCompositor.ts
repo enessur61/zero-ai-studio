@@ -339,13 +339,6 @@ export async function renderTimelineVideo(
   const framePlan = createVideoFramePlan(renderScenes.map((scene) => scene.durationSec), fps);
   const totalFrames = framePlan.reduce((sum, entry) => sum + entry.frameCount, 0);
   const renderDuration = totalFrames / fps;
-  if (!totalFrames || renderDuration > MAX_VIDEO_DURATION_SEC) {
-    removeLifecycleListeners();
-    stopAudioKeepAlive();
-    releaseCanvas();
-    throw new Error('Die gerasterte Videozeit überschreitet das 20-Minuten-Limit oder enthält keine Frames.');
-  }
-  const MAX_RECORDED_BYTES = MAX_VIDEO_EXPORT_BYTES;
   let audioKeepAliveStopped = false;
   const stopAudioKeepAlive = () => {
     if (audioKeepAliveStopped) return;
@@ -353,6 +346,13 @@ export async function renderTimelineVideo(
     try { audioKeepAlive?.stop(); } catch { /* already stopped or context closed */ }
     try { audioKeepAlive?.disconnect(); } catch { /* context closed */ }
   };
+  if (!totalFrames || renderDuration > MAX_VIDEO_DURATION_SEC) {
+    removeLifecycleListeners();
+    stopAudioKeepAlive();
+    // Canvas has not been allocated yet.
+    throw new Error('Die gerasterte Videozeit überschreitet das 20-Minuten-Limit oder enthält keine Frames.');
+  }
+  const MAX_RECORDED_BYTES = MAX_VIDEO_EXPORT_BYTES;
 
   // Decode only the current scene and its predecessor. Loading every source
   // image/video at once can exhaust Safari memory on long iPhone timelines.
