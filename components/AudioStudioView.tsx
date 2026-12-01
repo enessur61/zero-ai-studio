@@ -446,14 +446,15 @@ export function AudioStudioView({ projects, onProjectUpdated, assetToLoad, onAud
                 {projects.length > 0 && (
                   <>
                     <select
-                      value={targetProjectId || projects[0]?.id || ''}
+                      value={(projects.some((p) => p.id === targetProjectId) ? targetProjectId : '') || ''}
                       onChange={(e) => {
                         setTargetProjectId(e.target.value);
                         setSavedAudioMsg(null);
                       }}
                       className="min-h-[44px] bg-[#090B10] border border-white/[0.1] rounded-xl px-2.5 text-xs text-slate-200"
                     >
-                      {projects.map((p) => (
+                      <option value="">Projekt auswählen</option>
+                    {projects.map((p) => (
                         <option key={p.id} value={p.id}>
                           {p.title}
                         </option>
@@ -463,7 +464,7 @@ export function AudioStudioView({ projects, onProjectUpdated, assetToLoad, onAud
                       type="button"
                       disabled={savingAudio}
                       onClick={async () => {
-                        const pid = targetProjectId || projects[0]?.id;
+                        const pid = (projects.some((p) => p.id === targetProjectId) ? targetProjectId : '');
                         if (!pid || !audioUrl) return;
                         setSavingAudio(true);
                         setSavedAudioMsg(null);
