@@ -1,6 +1,6 @@
 import 'dotenv/config';
 import express from 'express';
-import { buildOfflineFilmDraft } from './server/offlineFilmDraft.ts';
+import { resolveFilmDirectorDraft, resolveFilmDirectorMode } from './server/offlineFilmDraft.ts';
 import { sendProjectVideoStream } from './server/projectVideoHttp.ts';
 import { asyncRoute } from './server/asyncRoute.ts';
 import { createRestoreHandlers } from './server/restoreHandlers.ts';
@@ -2782,7 +2782,7 @@ app.post('/api/film/direct', asyncRoute(async (req, res) => {
     const targetDurationSec = Math.min(1200, Math.max(20, Number.isFinite(rawTargetDurationSec) ? Math.round(rawTargetDurationSec) : 80));
     const sceneCount = Math.max(4, Math.min(30, Math.ceil(targetDurationSec / 40)));
     const characterId = req.body?.characterId ? String(req.body.characterId) : '';
-    const generateImages = Boolean(req.body?.generateImages);
+    const { offlineOnly, generateImages } = resolveFilmDirectorMode(req.body);
 
     if (!idea) return res.status(400).json({ error: 'Filmidee fehlt.' });
 
@@ -2800,9 +2800,10 @@ app.post('/api/film/direct', asyncRoute(async (req, res) => {
       title: string; logline: string; concept: string; story: string; screenplay: string;
       scenes: Array<{ title: string; location: string; timeOfDay: string; durationSec: number; cameraMovement: string; narrationText: string; subtitleText: string; soundCue: string; imagePrompt: string; videoPrompt: string }>;
     };
-    let parsed: FilmDirectorDraft;
-    let offlineDraftWarning = '';
-    try {
+    const { draft: parsed, warning: offlineDraftWarning } = await resolveFilmDirectorDraft(
+      { idea, genre, targetDurationSec,
+        characterDescription: [char?.consistencyPrompt, continuityContext?.promptText].filter(Boolean).join(' '),
+      }, offlineOnly, async () => {
     const modelResponse = await generateFreeFilmDirectorText({
       db,
       systemPrompt: 'Du bist ZERO FILM DIRECTOR, ein professioneller deutscher Film- und Episoden-Regisseur. Antworte ausschließlich mit einem gültigen JSON-Objekt ohne Markdown, Vorrede oder Codeblock. Erfinde keine zusätzlichen Felder. Halte jede Szene filmisch präzise und produktionstauglich.',
@@ -2840,7 +2841,7 @@ cameraMovement muss einer dieser Werte sein: Statisch, Langsamer Zoom-In, Sanfte
 Die ${sceneCount} durationSec-Werte müssen exakt ${targetDurationSec} ergeben.`,
       maxTokens: Math.min(8192, Math.max(1800, sceneCount * 240)),
     });
-    parsed = parseCloudflareJsonObject(modelResponse.text) as FilmDirectorDraft;
+    const parsed = parseCloudflareJsonObject(modelResponse.text) as FilmDirectorDraft;
     if (!Array.isArray(parsed.scenes) || parsed.scenes.length < sceneCount || !parsed.scenes.every((scene) =>
       scene && typeof scene.title === 'string' && typeof scene.location === 'string' &&
       typeof scene.timeOfDay === 'string' && typeof scene.durationSec === 'number' && Number.isFinite(scene.durationSec) &&
@@ -2850,12 +2851,8 @@ Die ${sceneCount} durationSec-Werte müssen exakt ${targetDurationSec} ergeben.`
     )) {
       throw new Error(`ZERO FILM DIRECTOR erhielt weniger als ${sceneCount} gültige Szenen. Bitte den Entwurf erneut erstellen.`);
     }
-    } catch (modelError) {
-      parsed = buildOfflineFilmDraft({ idea, genre, targetDurationSec,
-        characterDescription: [char?.consistencyPrompt, continuityContext?.promptText].filter(Boolean).join(' '),
-      });
-      offlineDraftWarning = `Offline-Filmplan verwendet: ${modelError instanceof Error ? modelError.message : 'Das kostenlose Textmodell lieferte keine gültige Antwort.'} Es wurden keine kostenpflichtigen Dienste aufgerufen.`;
-    }
+    return parsed;
+    });
 
     let mappedScenes: FilmScene[] = parsed.scenes.slice(0, sceneCount).map((s, idx) => ({
       id: `scene-${Date.now()}-${idx + 1}`,
