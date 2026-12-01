@@ -1821,6 +1821,128 @@ function setRaceVisibilityForClearTest(value) { Object.defineProperty(window.doc
     'stale and duplicate callbacks cannot revoke either persistent-host URL twice');
   assert.ok(!revoked.includes(soundtrackUrl));
 
+  // A's real setTimeout host call synchronously emits lifecycle events
+  // before returning its id. clearTimeout for that late id then fails
+  // permanently. A must retain the id barrier while B resumes independently.
+  const lateIdNode = window.document.createElement('div');
+  window.document.body.appendChild(lateIdNode);
+  const lateIdRoot = createRoot(lateIdNode);
+  await act(async () => { lateIdRoot.render(renderView()); await tick(); });
+  await shareOrDownloadVideo({ ...concurrentOptions, fileName: 'Late-Id-B' });
+  harness.advanceTime(30_000);
+  const lateLeaseAListeners = new Set();
+  const originalWindowAddLate = window.addEventListener;
+  const originalDocumentAddLate = window.document.addEventListener;
+  const originalSetTimeoutLate = window.setTimeout;
+  const originalClearTimeoutLate = window.clearTimeout;
+  let captureLateLeaseA = true;
+  let lateLeaseAId = null;
+  let emitDuringLateSetTimeout = true;
+  window.addEventListener = function(type, listener, options) {
+    if (captureLateLeaseA && (type === 'pagehide' || type === 'pageshow')) lateLeaseAListeners.add(listener);
+    return originalWindowAddLate.call(this, type, listener, options);
+  };
+  window.document.addEventListener = function(type, listener, options) {
+    if (captureLateLeaseA && type === 'visibilitychange') lateLeaseAListeners.add(listener);
+    return originalDocumentAddLate.call(this, type, listener, options);
+  };
+  window.setTimeout = function(callback, delay, ...args) {
+    if (emitDuringLateSetTimeout && delay === 60_000) {
+      emitDuringLateSetTimeout = false;
+      window.dispatchEvent(new window.Event('pagehide'));
+      window.dispatchEvent(new window.Event('pageshow'));
+      window.document.dispatchEvent(new window.Event('visibilitychange'));
+      const id = originalSetTimeoutLate.call(this, callback, delay, ...args);
+      lateLeaseAId = id;
+      window.clearTimeout = (clearId) => {
+        if (clearId === lateLeaseAId) throw new Error('persistent late-id clearTimeout failure');
+        return originalClearTimeoutLate.call(window, clearId);
+      };
+      return id;
+    }
+    return originalSetTimeoutLate.call(this, callback, delay, ...args);
+  };
+  await shareOrDownloadVideo({ ...concurrentOptions, fileName: 'Late-Id-A' });
+  captureLateLeaseA = false;
+  window.addEventListener = originalWindowAddLate;
+  window.document.addEventListener = originalDocumentAddLate;
+  window.setTimeout = originalSetTimeoutLate;
+  assert.ok(lateLeaseAId !== null);
+  const lateLeaseUrls = anchorHandoffs.slice(-2).map((handoff) => handoff.href);
+  assert.equal(new Set(lateLeaseUrls).size, 2);
+  const lateLeaseAOldTimer = harness.longTimers.find((timer) => timer.id === lateLeaseAId);
+  assert.ok(lateLeaseAOldTimer);
+  assert.equal(lateLeaseAOldTimer.cleared, false,
+    'late A timer remains physically pending after its clearTimeout host throws');
+  assert.equal(harness.getActiveLongTimer(60_000), lateLeaseAOldTimer,
+    're-entrant pageshow cannot create a competing A timer before the id returns');
+  const lateLeaseBTimer = harness.getActiveLongTimer(30_000);
+  assert.ok(lateLeaseBTimer,
+    'B resumes one independent 30-second timer during A scheduler reentrancy');
+  await act(async () => { lateIdRoot.unmount(); });
+  const lateIdRemountNode = window.document.createElement('div');
+  window.document.body.appendChild(lateIdRemountNode);
+  const lateIdRemountRoot = createRoot(lateIdRemountNode);
+  await act(async () => { lateIdRemountRoot.render(renderView()); await tick(); });
+  await act(async () => { lateIdRemountRoot.unmount(); });
+  harness.fireLongTimer(60_000);
+  const lateLeaseAReplacement = harness.getActiveLongTimer(60_000);
+  assert.ok(lateLeaseAReplacement);
+  assert.notEqual(lateLeaseAReplacement, lateLeaseAOldTimer,
+    'A replacement is scheduled only after its late-id stale callback fires');
+  assert.equal(harness.getActiveLongTimer(30_000), lateLeaseBTimer,
+    'B timer remains independently owned while A replaces its stale timer');
+  harness.fireLongTimer(30_000);
+  assert.equal(revoked.filter((url) => url === lateLeaseUrls[0]).length, 1,
+    'B releases its URL exactly once');
+  assert.equal(revoked.filter((url) => url === lateLeaseUrls[1]).length, 0,
+    'B release cannot revoke A URL');
+  const lateRemoveAttempts = { count: 0 };
+  const originalWindowRemoveLate = window.removeEventListener;
+  const originalDocumentRemoveLate = window.document.removeEventListener;
+  window.removeEventListener = function(type, listener, options) {
+    if (lateLeaseAListeners.has(listener)) {
+      lateRemoveAttempts.count += 1;
+      throw new Error('late-id A listener removal failure');
+    }
+    return originalWindowRemoveLate.call(this, type, listener, options);
+  };
+  window.document.removeEventListener = function(type, listener, options) {
+    if (lateLeaseAListeners.has(listener)) {
+      lateRemoveAttempts.count += 1;
+      throw new Error('late-id A document listener removal failure');
+    }
+    return originalDocumentRemoveLate.call(this, type, listener, options);
+  };
+  harness.fireLongTimer(60_000);
+  assert.equal(revoked.filter((url) => url === lateLeaseUrls[1]).length, 1,
+    'A releases its URL exactly once after the resumed active interval');
+  const failedLateRemovalCount = lateRemoveAttempts.count;
+  assert.ok(failedLateRemovalCount > 0,
+    'A terminal release attempts listener cleanup even when the host refuses it');
+  window.dispatchEvent(new window.Event('pageshow'));
+  window.dispatchEvent(new window.Event('pagehide'));
+  window.document.dispatchEvent(new window.Event('visibilitychange'));
+  assert.ok(lateRemoveAttempts.count > failedLateRemovalCount,
+    'later lifecycle events retry A listener removal without creating timers');
+  window.removeEventListener = originalWindowRemoveLate;
+  window.document.removeEventListener = originalDocumentRemoveLate;
+  window.clearTimeout = originalClearTimeoutLate;
+  window.dispatchEvent(new window.Event('pageshow'));
+  window.dispatchEvent(new window.Event('pagehide'));
+  window.document.dispatchEvent(new window.Event('visibilitychange'));
+  assert.equal(harness.getActiveLongTimer(60_000), null,
+    'listener retries after release do not leak a timer');
+  assert.equal(harness.getActiveListenerCount('window', 'pageshow'), 0);
+  assert.equal(harness.getActiveListenerCount('window', 'pagehide'), 0);
+  assert.equal(harness.getActiveListenerCount('document', 'visibilitychange'), 0);
+  lateLeaseAOldTimer.callback();
+  lateLeaseBTimer.callback();
+  lateLeaseAReplacement.callback();
+  assert.equal(revoked.filter((url) => lateLeaseUrls.includes(url)).length, 2,
+    'duplicate and stale callbacks cannot retry either independent URL release');
+  assert.ok(!revoked.includes(soundtrackUrl));
+
   console.log('VideoStudioView + renderTimelineVideo React DOM integration: StrictMode, actual MediaRecorder, A→B→A abort, audio resume abort, recording unmount, late-result revocation, preview ownership, native File share, AbortError, share-unavailable, download-requested versus opened, preview ownership and borrowed audio ownership covered.');
 } finally {
   URL.revokeObjectURL = originalRevoke;

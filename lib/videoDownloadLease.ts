@@ -31,6 +31,11 @@ export function scheduleDownloadUrlRevocation(
   let timerId: number | null = null;
   let timerStartedAt: number | null = null;
   let timerGeneration = 0;
+  // Distinguish a reservation that is still inside host setTimeout() from a
+  // pre-scheduler reservation. Re-entrant lifecycle events must not start a
+  // second timer before the first host call returns its id.
+  let timerSetTimeoutInProgressGeneration: number | null = null;
+  let armRequestedWhileTimerSchedule = false;
   let revoked = false;
   let pageHidden = false;
 
@@ -145,7 +150,7 @@ export function scheduleDownloadUrlRevocation(
     timerGeneration += 1;
     // Invalidate a reservation whose setTimeout/now host call has not
     // returned yet; its caller will observe the generation mismatch.
-    timerSchedulingGeneration = null;
+    if (timerSetTimeoutInProgressGeneration === null) timerSchedulingGeneration = null;
     timerStartedAt = null;
     let hostTimerCleared = ownedTimerId === null;
     try {
@@ -195,6 +200,10 @@ export function scheduleDownloadUrlRevocation(
       armRequestedWhileClockRead = true;
       return;
     }
+    if (timerSetTimeoutInProgressGeneration !== null) {
+      armRequestedWhileTimerSchedule = true;
+      return;
+    }
     if (revoked || pageHidden || timerId !== null || timerSchedulingGeneration !== null) return;
     if (!visibilityAlreadyConfirmed) {
       const visibilityState = readVisibilityState();
@@ -232,6 +241,7 @@ export function scheduleDownloadUrlRevocation(
     timerStartedAt = startedAt;
     let scheduledId: number | null = null;
     let callbackRan = false;
+    timerSetTimeoutInProgressGeneration = generation;
     try {
       const returnedId = lifecycle.setTimeout(() => {
         const ownsReservation = scheduledId === null
@@ -239,11 +249,17 @@ export function scheduleDownloadUrlRevocation(
           : timerId === scheduledId;
         if (revoked || !ownsReservation) return;
         if (generation !== timerGeneration) {
-          // clearTimeout may fail, leaving the physical callback pending. It
-          // is stale, but still owns the id barrier until it actually fires.
-          // Retire that barrier once, then resume only if the page is active.
+          // A stale callback still retires its physical owner. It may run
+          // synchronously before setTimeout returns its id, so defer any resume
+          // until that host call has unwound.
+          callbackRan = true;
           if (scheduledId !== null && timerId === scheduledId) {
             timerId = null;
+            timerStartedAt = null;
+            armRequestedWhileTimerSchedule = false;
+            if (!pageHidden) arm();
+          } else if (scheduledId === null && timerSchedulingGeneration === generation) {
+            timerSchedulingGeneration = null;
             timerStartedAt = null;
             if (!pageHidden) arm();
           }
@@ -280,26 +296,41 @@ export function scheduleDownloadUrlRevocation(
         let hostTimerCleared = true;
         try { lifecycle.clearTimeout(returnedId); }
         catch { hostTimerCleared = false; }
+        timerSetTimeoutInProgressGeneration = null;
         // pagehide may invalidate the scheduling reservation before the host
-        // returns an id. If cancelling that late id also fails, retain it as
-        // the same ownership barrier used by clearTimer().
-        if (!hostTimerCleared && !revoked && timerId === null &&
-            timerSchedulingGeneration === null) {
+        // returns an id. A pageshow during that same host call must not create
+        // a competing timer. If cancellation of the late id fails, transfer
+        // the reservation to the returned id until its stale callback fires.
+        if (timerSchedulingGeneration === generation) timerSchedulingGeneration = null;
+        if (!hostTimerCleared && !callbackRan && !revoked && timerId === null) {
           timerId = returnedId;
           timerStartedAt = null;
+        } else if ((hostTimerCleared || callbackRan) && !revoked && !pageHidden &&
+            timerId === null && timerSchedulingGeneration === null &&
+            (!callbackRan || armRequestedWhileTimerSchedule)) {
+          armRequestedWhileTimerSchedule = false;
+          arm();
+        } else if (revoked || pageHidden) {
+          armRequestedWhileTimerSchedule = false;
         }
         return;
       }
+      timerSetTimeoutInProgressGeneration = null;
       timerSchedulingGeneration = null;
       timerId = returnedId;
       timerStartedAt = startedAt;
     } catch {
-      if (generation === timerGeneration && timerSchedulingGeneration === generation) {
-        timerSchedulingGeneration = null;
+      timerSetTimeoutInProgressGeneration = null;
+      if (timerSchedulingGeneration === generation) timerSchedulingGeneration = null;
+      if (generation === timerGeneration) {
         timerId = null;
         timerStartedAt = null;
         timerGeneration += 1;
       }
+      const resumeRequested = armRequestedWhileTimerSchedule;
+      armRequestedWhileTimerSchedule = false;
+      if (resumeRequested && !revoked && !pageHidden && timerId === null &&
+          timerSchedulingGeneration === null) arm();
     }
   };
 

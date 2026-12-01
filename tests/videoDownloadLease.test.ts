@@ -53,6 +53,8 @@ function makeLifecycle() {
   const windowTarget = new FakeTarget();
   let failClearRemaining = 0;
   let clearAttempts = 0;
+  const failClearIds = new Set<number>();
+  let beforeSetTimeoutReturn: ((id: number) => void) | null = null;
   const lifecycle: DownloadLeaseLifecycle = {
     now: () => now,
     setTimeout: (callback, delayMs) => {
@@ -60,7 +62,7 @@ function makeLifecycle() {
       timers.set(id, { at: now + delayMs, callback });
       return id;
     },
-    clearTimeout: (id) => { clearAttempts += 1; if (failClearRemaining > 0) { failClearRemaining -= 1; throw new Error('synthetic clearTimeout failure'); } timers.delete(id); },
+    clearTimeout: (id) => { clearAttempts += 1; if (failClearIds.has(id) || failClearRemaining > 0) { if (failClearRemaining > 0) failClearRemaining -= 1; throw new Error('synthetic clearTimeout failure'); } timers.delete(id); },
     document: documentTarget as unknown as DownloadLeaseLifecycle['document'],
     window: windowTarget as unknown as DownloadLeaseLifecycle['window'],
   };
@@ -86,9 +88,10 @@ function makeLifecycle() {
     if (failSchedulesRemaining > 0) { failSchedulesRemaining -= 1; throw new Error('synthetic timer scheduling failure'); }
     const id = ++nextId;
     timers.set(id, { at: now + delayMs, callback });
+    beforeSetTimeoutReturn?.(id);
     return id;
   };
-  return { lifecycle, documentTarget, windowTarget, advance, timers, failNextSchedule: (count = 1) => { failSchedulesRemaining += count; }, getScheduleAttempts: () => scheduleAttempts, failNextClear: (count = 1) => { failClearRemaining += count; }, getClearAttempts: () => clearAttempts };
+  return { lifecycle, documentTarget, windowTarget, advance, timers, failClearFor: (id: number) => failClearIds.add(id), setBeforeSetTimeoutReturn: (callback: ((id: number) => void) | null) => { beforeSetTimeoutReturn = callback; }, failNextSchedule: (count = 1) => { failSchedulesRemaining += count; }, getScheduleAttempts: () => scheduleAttempts, failNextClear: (count = 1) => { failClearRemaining += count; }, getClearAttempts: () => clearAttempts };
 }
 
 const originalRevoke = URL.revokeObjectURL;
@@ -1616,6 +1619,72 @@ try {
     assert.equal(b.getScheduleAttempts(), bAttempts);
     assert.equal(revoked.filter((url) => url === 'blob:persistent-host-a').length - beforeA, 1);
     assert.equal(revoked.filter((url) => url === 'blob:persistent-host-b').length - beforeB, 1);
+  }
+
+  // setTimeout dispatches pagehide/pageshow/visibilitychange synchronously
+  // before returning its id. A's late clearTimeout always fails; its returned
+  // id remains the only owner until the stale callback retires it. B is
+  // paused/resumed independently and must never be starved or double-armed.
+  {
+    const a = makeLifecycle();
+    const b = makeLifecycle();
+    b.lifecycle.window = a.windowTarget as unknown as DownloadLeaseLifecycle['window'];
+    scheduleDownloadUrlRevocation('blob:late-id-b', 5_000, b.lifecycle);
+    let lateAId = 0;
+    a.setBeforeSetTimeoutReturn((id) => {
+      lateAId = id;
+      a.failClearFor(id);
+      a.windowTarget.dispatch('pagehide');
+      a.windowTarget.dispatch('pageshow');
+      a.documentTarget.dispatch('visibilitychange');
+      b.documentTarget.dispatch('visibilitychange');
+    });
+    const beforeA = revoked.filter((url) => url === 'blob:late-id-a').length;
+    const beforeB = revoked.filter((url) => url === 'blob:late-id-b').length;
+    scheduleDownloadUrlRevocation('blob:late-id-a', 5_000, a.lifecycle);
+    a.setBeforeSetTimeoutReturn(null);
+    assert.ok(lateAId > 0);
+    assert.equal(a.timers.size, 1, 'A keeps exactly the physical timer whose id arrived late');
+    assert.equal(a.timers.has(lateAId), true);
+    assert.equal(a.getScheduleAttempts(), 1,
+      'nested pagehide/pageshow/visibilitychange cannot schedule a competing A timer');
+    assert.equal(a.getClearAttempts(), 1,
+      'A attempts to clear its returned id exactly once after the host call unwinds');
+    assert.equal(b.getScheduleAttempts(), 2,
+      'B schedules once initially and once on the independent pageshow resume');
+    assert.equal(b.timers.size, 1,
+      'B resumes exactly one independent timer through the shared lifecycle');
+    const staleA = a.timers.get(lateAId)!;
+    const bTimer = [...b.timers.values()][0];
+    a.advance(5_000);
+    assert.equal(a.timers.size, 1,
+      'A creates one replacement only after the stale late-id callback fires');
+    const replacementA = [...a.timers.values()][0];
+    assert.notEqual(replacementA, staleA);
+    staleA.callback();
+    assert.equal(a.timers.size, 1, 'duplicate stale callback cannot create another timer');
+    assert.equal(a.getScheduleAttempts(), 2);
+    b.advance(5_000);
+    assert.equal(revoked.filter((url) => url === 'blob:late-id-b').length - beforeB, 1,
+      'B reaches exactly-once revocation independently');
+    a.advance(5_000);
+    assert.equal(revoked.filter((url) => url === 'blob:late-id-a').length - beforeA, 1,
+      'A reaches exactly-once revocation after its replacement interval');
+    const counts = [a.getScheduleAttempts(), b.getScheduleAttempts()];
+    staleA.callback();
+    replacementA.callback();
+    bTimer.callback();
+    a.windowTarget.dispatch('pagehide');
+    a.windowTarget.dispatch('pageshow');
+    a.documentTarget.dispatch('visibilitychange');
+    assert.deepEqual([a.getScheduleAttempts(), b.getScheduleAttempts()], counts,
+      'late and duplicate callbacks/events cannot re-arm released leases');
+    assert.equal(a.timers.size, 0);
+    assert.equal(b.timers.size, 0);
+    assert.equal(a.windowTarget.listenerCount('pageshow'), 0);
+    assert.equal(a.windowTarget.listenerCount('pagehide'), 0);
+    assert.equal(a.documentTarget.listenerCount('visibilitychange'), 0);
+    assert.equal(b.documentTarget.listenerCount('visibilitychange'), 0);
   }
 
   console.log('videoDownloadLease: visible-time lease, hidden/pagehide pause, pageshow resume, stale timer and exact-once cleanup fixtures passed');
