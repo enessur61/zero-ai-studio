@@ -138,7 +138,11 @@ export async function apiRequest<T>(url: string, options?: RequestInit): Promise
     }
 
     if (typeof payload === 'string') throw new Error('Der Server hat keine gültige JSON-Antwort gesendet.');
-    if (ownsIdempotencyKey && body) await clearStableIdempotencyKey(url, body);
+    // HTTP 202 is not a completed Piper synthesis. Keep the same retry key
+    // until the worker returns the final WAV or a definitive released status.
+    if (ownsIdempotencyKey && body && !(url === '/api/audio/tts/piper' && response.status === 202)) {
+      await clearStableIdempotencyKey(url, body);
+    }
     return payload as T;
   } catch (error) {
     if (error instanceof Error && error.name === 'AbortError') {
@@ -156,4 +160,41 @@ export async function apiRequest<T>(url: string, options?: RequestInit): Promise
     clearTimeout(timeoutId);
     callerSignal?.removeEventListener('abort', forwardCallerAbort);
   }
+}
+
+/** The self-hosted German narrator. Never fall back to another provider. */
+export async function requestPiperVoiceover(text: string, signal?: AbortSignal): Promise<{ audioDataUrl: string; modelUsed: string }> {
+  const url = '/api/audio/tts/piper';
+  const body = JSON.stringify({ text: text.trim(), speed: 0.96 });
+  const key = await getStableIdempotencyKey(url, body);
+  let result: unknown;
+  try {
+    result = await apiRequest<unknown>(url, {
+      method: 'POST',
+      headers: { 'Idempotency-Key': key },
+      body,
+      signal,
+    });
+  } catch (error) {
+    // The server explicitly confirms a released reservation. A later deliberate
+    // request may use a new key; never automatically launch another synthesis.
+    if (error instanceof ApiRequestError && error.status === 409 &&
+        error.payload && typeof error.payload === 'object' &&
+        (error.payload as { status?: unknown }).status === 'released') {
+      await clearStableIdempotencyKey(url, body);
+    }
+    throw error;
+  }
+  if (!result || typeof result !== 'object') throw new Error('Piper hat keine gültige Antwort geliefert.');
+  const payload = result as Record<string, unknown>;
+  if (payload.status === 'processing') {
+    throw new Error('Piper verarbeitet diesen Auftrag noch. Ein erneuter Versuch verwendet denselben Auftrag.');
+  }
+  if (typeof payload.audioDataUrl !== 'string' || !payload.audioDataUrl.startsWith('data:audio/wav;base64,') ||
+      payload.audioDataUrl.length <= 'data:audio/wav;base64,'.length ||
+      typeof payload.modelUsed !== 'string' || payload.costEur !== 0 || payload.paidFallback !== false) {
+    throw new Error('Piper hat kein bestätigtes kostenloses WAV-Ergebnis geliefert.');
+  }
+  await clearStableIdempotencyKey(url, body);
+  return { audioDataUrl: payload.audioDataUrl, modelUsed: payload.modelUsed };
 }
