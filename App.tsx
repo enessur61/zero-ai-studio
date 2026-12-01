@@ -127,7 +127,7 @@ export default function App() {
   const [roadmap, setRoadmap] = useState<DevelopmentPhase[]>([]);
   const [videoProjectId, setVideoProjectId] = useState<string | undefined>(undefined);
   const [audioAssetToLoad, setAudioAssetToLoad] = useState<ProjectAsset | null>(null);
-  const [videoSoundtrack, setVideoSoundtrack] = useState<{ url: string; title: string } | null>(
+  const [videoSoundtrack, setVideoSoundtrack] = useState<{ projectId: string; url: string; title: string } | null>(
     null
   );
   const videoSoundtrackLeaseRef = useRef(new ObjectUrlLease());
@@ -541,9 +541,11 @@ export default function App() {
             <MusicStudioView
               projects={projects}
               onProjectUpdated={handleProjectUpdated}
-              onUseInVideoStudio={(url, title) => {
+              onUseInVideoStudio={(url, title, projectId) => {
+                if (!projectId || !projects.some(project => project.id === projectId)) return;
                 videoSoundtrackLeaseRef.current.adopt(url);
-                setVideoSoundtrack({ url, title });
+                setVideoSoundtrack({ projectId, url, title });
+                setVideoProjectId(projectId);
                 navigateTo('video');
               }}
             />
