@@ -260,11 +260,12 @@ export function MusicStudioView({
                 {projects.length > 0 && (
                   <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-white/[0.06]">
                     <select
-                      value={targetProjectId || projects[0]?.id || ''}
+                      value={(projects.some((p) => p.id === targetProjectId) ? targetProjectId : '') || ''}
                       onChange={(e) => setTargetProjectId(e.target.value)}
                       className="min-h-[44px] bg-[#090B10] border border-white/[0.1] rounded-xl px-2.5 text-xs text-slate-200"
                     >
-                      {projects.map((p) => (
+                      <option value="">Projekt auswählen</option>
+                    {projects.map((p) => (
                         <option key={p.id} value={p.id}>
                           {p.title}
                         </option>
@@ -274,7 +275,7 @@ export function MusicStudioView({
                       type="button"
                       disabled={savingMusic}
                       onClick={async () => {
-                        const pid = targetProjectId || projects[0]?.id;
+                        const pid = (projects.some((p) => p.id === targetProjectId) ? targetProjectId : '');
                         if (!pid || !trackUrl) return;
                         setSavingMusic(true);
                         setSavedMusicMsg(null);
