@@ -312,7 +312,7 @@ globalThis.fetch = fetchImpl ?? defaultFetch;
 window.fetch = globalThis.fetch;
 URL.createObjectURL = () => { createdObjectUrls++; return 'blob:zero-test-' + createdObjectUrls; };
 URL.revokeObjectURL = () => { revokedObjectUrls++; };
-const { renderTimelineVideo } = await import('../lib/localVideoCompositor.ts');
+const { renderTimelineVideo } = await import('../../lib/localVideoCompositor.ts');
 const scene = { id: 'scene-1', index: 1, title: 'Testszene', location: 'Innen', timeOfDay: 'Nacht', durationSec: 1, cameraMovement: 'Statisch', characterIds: [], narrationText: 'Test', dialogueText: '', subtitleText: 'Test', soundCue: '', imagePrompt: '', videoPrompt: '', status: 'Entwurf' };
 async function render(mode, withAudio = true, extraOptions = {}) {
   recorderMode = mode; tracks.length = 0;
