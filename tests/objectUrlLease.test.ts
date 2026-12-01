@@ -151,3 +151,22 @@ import { ObjectUrlLease } from '../lib/objectUrlLease.ts';
 }
 
 console.log('Object URL lease tests passed: replacement, one-time cleanup, transfer and data URL safety.');
+
+async function testRealBlobHandoffs() {
+  {
+    const url=URL.createObjectURL(new Blob(['audio']));
+    const source=new ObjectUrlLease(), target=new ObjectUrlLease();
+    source.adopt(url); target.adopt(url); source.transfer(url); source.releaseAll();
+    assert.equal(await (await fetch(url)).text(),'audio');
+    target.releaseAll(); await assert.rejects(fetch(url));
+  }
+  {
+    const a=URL.createObjectURL(new Blob(['a'])), b=URL.createObjectURL(new Blob(['b']));
+    const owner=new ObjectUrlLease(), borrower=new ObjectUrlLease();
+    owner.adopt(a); borrower.adopt(a); owner.replace(a,b);
+    assert.equal(await (await fetch(a)).text(),'a'); borrower.releaseAll(); await assert.rejects(fetch(a));
+    assert.equal(await (await fetch(b)).text(),'b'); owner.releaseAll(); await assert.rejects(fetch(b));
+  }
+}
+await testRealBlobHandoffs();
+console.log('Real Blob handoff and replacement tests passed.');
