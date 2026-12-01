@@ -13,7 +13,7 @@ import type { StudioProject } from '../types/zero.ts';
 interface MusicStudioViewProps {
   projects: StudioProject[];
   onProjectUpdated: (p: StudioProject) => void;
-  onUseInVideoStudio: (url: string, title: string) => void;
+  onUseInVideoStudio: (url: string, title: string, projectId: string) => void;
 }
 
 async function blobUrlToDataUrl(url: string): Promise<string> {
@@ -246,9 +246,11 @@ export function MusicStudioView({
                   </a>
                   <button
                     type="button"
+                    disabled={!projects.some(project => project.id === targetProjectId)}
                     onClick={() => {
-                      objectUrlLeaseRef.current.transfer(trackUrl);
-                      onUseInVideoStudio(trackUrl, `${params.title} (${params.bpm} BPM)`);
+                      if (!projects.some(project => project.id === targetProjectId)) return;
+                      // App adopts synchronously before Music Studio unmounts and releases its lease.
+                      onUseInVideoStudio(trackUrl, `${params.title} (${params.bpm} BPM)`, targetProjectId);
                     }}
                     className="min-h-[44px] px-3.5 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-xs font-medium text-white inline-flex items-center gap-2"
                   >
