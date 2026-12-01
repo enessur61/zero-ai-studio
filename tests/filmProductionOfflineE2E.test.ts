@@ -92,6 +92,9 @@ try {
     await assert.rejects(() => runAutonomousFilmProduction({ ...baseServices, renderVideo: async () => invalid }), /Filmlänge|20-Minuten-Limit/);
     await assert.rejects(() => originalFetch(invalid.videoUrl), 'rejected export URL must be revoked');
   }
+  const silentWebm = { ...renderFixture(80), mimeType: 'video/webm', hasAudioTrack: false, audioTrackMetadataVerified: false };
+  await assert.rejects(() => runAutonomousFilmProduction({ ...baseServices, renderVideo: async () => silentWebm }), /nicht vollständig validiert/);
+  await assert.rejects(() => originalFetch(silentWebm.videoUrl), 'silent WebM must not escape the MP4-only workflow');
   assert.equal(requests.length, 4, 'only the four simulated Piper requests were made');
 } finally { globalThis.fetch = originalFetch; }
 console.log('offline film production: 80s draft, four Piper client calls, saved scenes, render handoff and duration/identity rejection passed (encoder fixture)');
