@@ -8,6 +8,7 @@ import {
 } from 'lucide-react';
 import { ApiRequestError, PiperUnavailableError, apiRequest, requestPiperVoiceover } from '../lib/api.ts';
 import { shareOrDownloadVideo } from '../lib/videoExport.ts';
+import { SubtitleDownloadButton } from './SubtitleDownloadButton.tsx';
 import { ObjectUrlLease } from '../lib/objectUrlLease.ts';
 import { releaseVideoPreview, retainVideoPreview } from '../lib/videoPreviewLease.ts';
 import { abortProductionOnProjectSwitch, canStartVideoProduction, clearVideoProductionController, isVideoShareAbort, isVideoShareLeaseActive, subscribeVideoShareLease, VideoShareOperationGate } from '../lib/videoShareLifecycle.ts';
@@ -730,13 +731,7 @@ export function FilmDirectorView({
                 className="mx-auto aspect-[9/16] max-h-[520px] w-auto max-w-full rounded-xl bg-black"
               />
               {productionVideo.subtitleSrt && (
-                <a
-                  href={'data:application/x-subrip;charset=utf-8,' + encodeURIComponent(productionVideo.subtitleSrt)}
-                  download="zero-untertitel.srt"
-                  className="w-full min-h-[44px] rounded-xl bg-white/[0.06] border border-white/[0.08] text-xs font-medium text-white inline-flex items-center justify-center"
-                >
-                  Untertitel (.srt) speichern · geschätzte Zeitmarken
-                </a>
+                <SubtitleDownloadButton key={productionVideo.videoUrl} srt={productionVideo.subtitleSrt} projectTitle={activeProject?.title || 'ZERO Film'} />
               )}
               <button
                 type="button"
