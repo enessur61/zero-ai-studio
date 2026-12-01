@@ -41,6 +41,16 @@ export function scheduleDownloadUrlRevocation(
   // visibilityState is a host getter: it may throw or synchronously dispatch
   // lifecycle events. Unknown visibility pauses progress until a later event
   // can provide a reliable state.
+  let clockReadInProgress = false;
+  let armRequestedWhileClockRead = false;
+  let timerClearInProgress = false;
+  const readClock = (): number => {
+    if (clockReadInProgress) throw new Error('re-entrant lifecycle clock read');
+    clockReadInProgress = true;
+    try { return lifecycle.now(); }
+    finally { clockReadInProgress = false; }
+  };
+
   let visibilityReadInProgress = false;
   const readVisibilityState = (): DocumentVisibilityState | null => {
     if (!lifecycle.document) return 'visible';
@@ -93,16 +103,31 @@ export function scheduleDownloadUrlRevocation(
   };
 
   const clearTimer = () => {
+    if (timerClearInProgress) return;
+    timerClearInProgress = true;
+    const ownedTimerId = timerId;
+    const ownedStartedAt = timerStartedAt;
+    // Publish loss of the old owner before entering clearTimeout/now host code.
     timerGeneration += 1;
-    if (timerId !== null) {
-      try { lifecycle.clearTimeout(timerId); } catch { /* stale callback is invalidated by generation */ }
-    }
     timerId = null;
-    if (timerStartedAt !== null) {
-      const elapsed = Math.max(0, lifecycle.now() - timerStartedAt);
-      remainingMs = Math.max(0, remainingMs - elapsed);
-    }
     timerStartedAt = null;
+    try {
+      if (ownedTimerId !== null) {
+        try { lifecycle.clearTimeout(ownedTimerId); } catch { /* generation invalidates stale callback */ }
+      }
+      if (ownedStartedAt !== null) {
+        let currentTime: number;
+        try { currentTime = readClock(); }
+        catch { currentTime = ownedStartedAt; }
+        remainingMs = Math.max(0, remainingMs - Math.max(0, currentTime - ownedStartedAt));
+      }
+    } finally {
+      timerClearInProgress = false;
+    }
+    if (armRequestedWhileClockRead) {
+      armRequestedWhileClockRead = false;
+      if (!revoked && !pageHidden && timerId === null && timerSchedulingGeneration === null) arm();
+    }
   };
 
   const revokeOnce = () => {
@@ -117,6 +142,10 @@ export function scheduleDownloadUrlRevocation(
   // lifecycle handlers or invoke the callback synchronously before returning.
   let timerSchedulingGeneration: number | null = null;
   const arm = () => {
+    if (clockReadInProgress || timerClearInProgress) {
+      armRequestedWhileClockRead = true;
+      return;
+    }
     if (revoked || pageHidden || timerId !== null || timerSchedulingGeneration !== null) return;
     const visibilityState = readVisibilityState();
     // A nested getter callback may pause/resume the page. Only proceed when
@@ -125,8 +154,30 @@ export function scheduleDownloadUrlRevocation(
         timerId !== null || timerSchedulingGeneration !== null) return;
     if (remainingMs <= 0) { revokeOnce(); return; }
     const generation = ++timerGeneration;
-    const startedAt = lifecycle.now();
+    // Reserve before now(): the injected host clock may synchronously dispatch
+    // pagehide/pageshow. Nested arm requests are queued until this read returns.
     timerSchedulingGeneration = generation;
+    let startedAt: number;
+    try { startedAt = readClock(); }
+    catch {
+      if (timerSchedulingGeneration === generation) {
+        timerSchedulingGeneration = null;
+        timerGeneration += 1;
+      }
+      if (armRequestedWhileClockRead) {
+        armRequestedWhileClockRead = false;
+        if (!revoked && !pageHidden) arm();
+      }
+      return;
+    }
+    if (revoked || pageHidden || generation !== timerGeneration ||
+        timerSchedulingGeneration !== generation) {
+      if (armRequestedWhileClockRead) {
+        armRequestedWhileClockRead = false;
+        if (!revoked && !pageHidden) arm();
+      }
+      return;
+    }
     timerStartedAt = startedAt;
     let scheduledId: number | null = null;
     let callbackRan = false;
@@ -144,9 +195,17 @@ export function scheduleDownloadUrlRevocation(
         // Re-entrant lifecycle handlers can now establish a newer owner, while
         // this callback is permanently unable to arm over it on return.
         const callbackGeneration = ++timerGeneration;
-        const elapsed = Math.max(0, lifecycle.now() - startedAt);
-        if (callbackGeneration !== timerGeneration || revoked) return;
-        remainingMs = Math.max(0, remainingMs - elapsed);
+        let callbackTime: number;
+        try { callbackTime = readClock(); }
+        catch { callbackTime = startedAt; }
+        remainingMs = Math.max(0, remainingMs - Math.max(0, callbackTime - startedAt));
+        if (callbackGeneration !== timerGeneration || revoked) {
+          if (armRequestedWhileClockRead) {
+            armRequestedWhileClockRead = false;
+            if (!revoked && !pageHidden && timerId === null && timerSchedulingGeneration === null) arm();
+          }
+          return;
+        }
         const visibilityState = readVisibilityState();
         if (callbackGeneration !== timerGeneration || revoked || visibilityState === null) return;
         if (visibilityState === 'hidden') return;

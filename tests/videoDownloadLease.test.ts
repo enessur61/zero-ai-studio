@@ -1099,6 +1099,63 @@ try {
     assert.equal(revoked.filter((url) => url === 'blob:deep-host-reentry').length, 1);
   }
 
+
+  // clearTimeout re-enters pagehide/pageshow and throws. The old timer owner
+  // is invalidated before host entry; nested resume is queued until elapsed
+  // visible time has been charged, then exactly one fresh timer is installed.
+  {
+    const fake = makeLifecycle();
+    scheduleDownloadUrlRevocation('blob:clear-timeout-reentrant-clock', 10_000, fake.lifecycle);
+    const [oldId, oldTimer] = [...fake.timers.entries()][0];
+    fake.advance(2_000, false);
+    let nested = false;
+    const originalClear = fake.lifecycle.clearTimeout;
+    fake.lifecycle.clearTimeout = (id) => {
+      if (!nested) {
+        nested = true;
+        fake.windowTarget.dispatch('pagehide');
+        fake.windowTarget.dispatch('pageshow');
+        throw new Error('synthetic reentrant clearTimeout failure');
+      }
+      originalClear(id);
+    };
+    fake.windowTarget.dispatch('pagehide');
+    assert.equal(nested, true);
+    assert.equal(fake.timers.has(oldId), true, 'failed host clear may leave the stale physical timer');
+    assert.equal(fake.timers.size, 1, 'queued pageshow resumes with one timer owner');
+    const current = [...fake.timers.entries()].find(([id]) => id !== oldId);
+    assert.ok(current);
+    oldTimer.callback();
+    assert.equal(fake.timers.get(current[0]), current[1], 'stale callback cannot replace current owner');
+    assert.equal(revoked.includes('blob:clear-timeout-reentrant-clock'), false);
+    fake.advance(7_999);
+    assert.equal(revoked.includes('blob:clear-timeout-reentrant-clock'), false);
+    fake.advance(1);
+    assert.equal(revoked.filter((url) => url === 'blob:clear-timeout-reentrant-clock').length, 1);
+  }
+
+  // now() re-enters pagehide/pageshow while arm is reserving a timer. The
+  // outer reservation must be invalidated and the nested resume queued rather
+  // than creating two physical timers or losing the visible-time budget.
+  {
+    const fake = makeLifecycle();
+    let reentered = false;
+    fake.lifecycle.now = () => {
+      if (!reentered) {
+        reentered = true;
+        fake.windowTarget.dispatch('pagehide');
+        fake.windowTarget.dispatch('pageshow');
+      }
+      return 0;
+    };
+    scheduleDownloadUrlRevocation('blob:clock-reentrant-arm', 5_000, fake.lifecycle);
+    assert.equal(reentered, true);
+    assert.equal(fake.timers.size, 1, 'clock re-entry leaves one active timer');
+    assert.equal(fake.getScheduleAttempts(), 1, 'clock re-entry cannot schedule twice');
+    fake.advance(5_000);
+    assert.equal(revoked.filter((url) => url === 'blob:clock-reentrant-arm').length, 1);
+  }
+
   console.log('videoDownloadLease: visible-time lease, hidden/pagehide pause, pageshow resume, stale timer and exact-once cleanup fixtures passed');
 } finally {
   URL.revokeObjectURL = originalRevoke;
