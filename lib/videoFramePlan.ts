@@ -42,3 +42,25 @@ export function createVideoFramePlan(
 
   return plan;
 }
+
+/** Target average bitrates with a 20% reserve for mux overhead and encoder variance. */
+export function createVideoRecordingBitrates(
+  durationSec: number,
+  isAppleMobileBrowser: boolean,
+  hasAudioTrack: boolean,
+  maxBytes: number,
+): { videoBitsPerSecond: number; audioBitsPerSecond?: number } {
+  if (!Number.isFinite(durationSec) || durationSec <= 0 || !Number.isSafeInteger(maxBytes) || maxBytes <= 0) {
+    throw new Error('Ungültiges Zeit- oder Speicherbudget für den Videoexport.');
+  }
+  const preferredVideo = durationSec >= 900
+    ? (isAppleMobileBrowser ? 1_100_000 : 2_000_000)
+    : durationSec >= 600
+      ? (isAppleMobileBrowser ? 1_600_000 : 2_500_000)
+      : durationSec >= 180 ? 4_000_000 : 6_000_000;
+  const audioBitsPerSecond = hasAudioTrack ? (durationSec >= 900 ? 96_000 : 128_000) : 0;
+  const budgetBitsPerSecond = Math.floor(maxBytes * 8 * 0.8 / durationSec);
+  const videoBitsPerSecond = Math.min(preferredVideo, budgetBitsPerSecond - audioBitsPerSecond);
+  if (videoBitsPerSecond <= 0) throw new Error('Das Speicherbudget reicht nicht für den Videoexport.');
+  return { videoBitsPerSecond, ...(hasAudioTrack ? { audioBitsPerSecond } : {}) };
+}
