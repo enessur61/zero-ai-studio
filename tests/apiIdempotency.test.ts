@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { clearStableIdempotencyKey, getStableIdempotencyKey, ApiRequestError, requestPiperVoiceover, apiRequest } from '../lib/api.ts';
+import { clearStableIdempotencyKey, getStableIdempotencyKey, ApiRequestError, PiperUnavailableError, requestPiperVoiceover, apiRequest } from '../lib/api.ts';
 
 class MemoryStorage {
   private values = new Map<string, string>();
@@ -152,3 +152,27 @@ console.log('ZERO Piper client tests passed (pending/replay, free WAV validation
   } finally { globalThis.fetch = originalFetch; globalThis.setTimeout = originalSetTimeout; }
 }
 console.log('ZERO Piper automatic recovery tests passed (same key, retry cap, caller abort, deadline).');
+
+{
+  const originalFetch = globalThis.fetch;
+  const originalSetTimeout = globalThis.setTimeout;
+  const keys: Array<string | null> = [];
+  try {
+    globalThis.setTimeout = ((fn: (...args: any[]) => void, ms?: number, ...args: any[]) =>
+      originalSetTimeout(fn, ms === 60_000 ? 20 : ms, ...args)) as typeof setTimeout;
+    globalThis.fetch = async (input, init) => {
+      assert.equal(String(input), '/api/audio/tts/piper');
+      keys.push(new Headers(init?.headers).get('Idempotency-Key'));
+      if (keys.length > 1) return Response.json({ audioDataUrl: 'data:audio/wav;base64,UklGRg==', modelUsed: 'Piper', costEur: 0, paidFallback: false });
+      return new Promise<Response>((_resolve, reject) => {
+        if (init?.signal?.aborted) reject(new DOMException('Aborted', 'AbortError'));
+        else init?.signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true });
+      });
+    };
+    await assert.rejects(() => requestPiperVoiceover('initial deadline fixture'), (error: Error) => error instanceof PiperUnavailableError);
+    assert.equal(keys.length, 1);
+    await requestPiperVoiceover('initial deadline fixture');
+    assert.ok(keys[0]);
+    assert.equal(keys[1], keys[0]);
+  } finally { globalThis.fetch = originalFetch; globalThis.setTimeout = originalSetTimeout; }
+}
