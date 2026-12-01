@@ -44,16 +44,28 @@ export function buildOfflineFilmDraft(input: OfflineFilmDraftInput): OfflineFilm
   const location = inferLocation(`${idea} ${input.genre}`);
   const character = input.characterDescription?.trim();
   const scenes = Array.from({ length: sceneCount }, (_, index): OfflineFilmDraftScene => {
-    const beat = STORY_BEATS[index % STORY_BEATS.length];
+    const beatIndex = sceneCount <= STORY_BEATS.length
+      ? Math.round(index * (STORY_BEATS.length - 1) / (sceneCount - 1))
+      : index === sceneCount - 1 ? STORY_BEATS.length - 1 : index % STORY_BEATS.length;
+    const beat = STORY_BEATS[beatIndex];
     const title = `${index + 1}. ${beat.title}`;
     const sceneIdea = `${idea} ${beat.narration}`;
+    const sceneDuration = baseDuration + (index < remainder ? 1 : 0);
+    // Keep visual/continuity prompts out of speech. Open with the actual idea
+    // instead of reading the same generic line and character prompt in every scene.
+    const ideaWords = idea.split(/\s+/);
+    const openingWordLimit = Math.max(4, Math.floor(sceneDuration * 1.6));
+    const opening = ideaWords.slice(0, openingWordLimit).join(' ');
+    const narration = index === 0
+      ? `${opening}${ideaWords.length > openingWordLimit ? '…' : /[.!?…]$/.test(opening) ? '' : '.'}`
+      : beat.narration;
     return {
       title, location,
       timeOfDay: index % 3 === 0 ? 'Nacht' : index % 3 === 1 ? 'Dämmerung' : 'Früher Morgen',
-      durationSec: baseDuration + (index < remainder ? 1 : 0),
+      durationSec: sceneDuration,
       cameraMovement: beat.camera,
-      narrationText: `${beat.narration}${character ? ` ${character}` : ''}`,
-      subtitleText: beat.narration, soundCue: beat.sound,
+      narrationText: narration,
+      subtitleText: narration, soundCue: beat.sound,
       imagePrompt: `Cinematic storyboard frame, ${sceneIdea}, ${location}, ${input.genre}, atmospheric lighting, coherent visual composition${character ? `, consistent character: ${character}` : ''}`,
       videoPrompt: `Slow cinematic ${beat.camera.toLowerCase()} movement, subtle environmental motion, ${location}, ${input.genre}, scene ${index + 1} of ${sceneCount}`,
     };
