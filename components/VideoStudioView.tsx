@@ -434,7 +434,17 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
     const projectId = currentProject.id;
     const persistedScenes = scenes.map(({ videoUrl: _temporaryVideoUrl, ...scene }) => scene);
     const serverScenes = currentProject.scenes.map(({ videoUrl: _temporaryVideoUrl, ...scene }) => scene);
-    if (JSON.stringify(persistedScenes) === JSON.stringify(serverScenes)) return;
+    if (persistedScenes.length === serverScenes.length && persistedScenes.every((scene, index) => {
+      const other = serverScenes[index];
+      const keys = Object.keys(scene) as (keyof typeof scene)[];
+      return keys.length === Object.keys(other).length && keys.every((key) => {
+        const left = scene[key];
+        const right = other[key];
+        return Array.isArray(left) && Array.isArray(right)
+          ? left.length === right.length && left.every((value, i) => Object.is(value, right[i]))
+          : Object.is(left, right);
+      });
+    })) return;
     if (!projectVersionsRef.current.has(projectId)) projectVersionsRef.current.set(projectId, currentProject.version);
     const timer = window.setTimeout(() => {
       saveQueueRef.current = saveQueueRef.current.then(async () => {
@@ -444,7 +454,7 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
           projectVersionsRef.current.set(projectId, updated.version);
           onProjectUpdated?.(updated);
         } catch (saveError) {
-          setError(saveError instanceof Error ? saveError.message : 'VideoStudio-Änderungen konnten nicht dauerhaft gespeichert werden.');
+          if (activeProjectIdRef.current === projectId && exportMountedRef.current) setError(saveError instanceof Error ? saveError.message : 'VideoStudio-Änderungen konnten nicht dauerhaft gespeichert werden.');
         }
       });
     }, 350);
