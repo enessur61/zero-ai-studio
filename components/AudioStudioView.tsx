@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Check, Download, FolderPlus, Loader2, Mic, Square, Upload, Volume2 } from 'lucide-react';
-import { apiRequest } from '../lib/api.ts';
+import { apiRequest, requestPiperVoiceover } from '../lib/api.ts';
 import { resolveAudioModelId } from '../lib/audioModelMetadata.ts';
 import {
   isNativeIOSCoreMLAvailable,
@@ -107,10 +107,7 @@ export function AudioStudioView({ projects, onProjectUpdated, assetToLoad, onAud
     setTtsLoading(true);
     setTtsError(null);
     try {
-      const data = await apiRequest<{ audioDataUrl: string; modelUsed: string }>('/api/audio/tts/piper', {
-        method: 'POST',
-        body: JSON.stringify({ text, speed: 0.96 }),
-      });
+      const data = await requestPiperVoiceover(text);
       setAudioUrl(data.audioDataUrl);
       setAudioModelId(resolveAudioModelId(data.modelUsed, 'piper-tts-de-worker'));
       setAudioVoiceLabel('Thorsten Deutsch');
