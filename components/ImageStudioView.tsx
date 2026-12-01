@@ -230,7 +230,7 @@ export function ImageStudioView({
   }
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-4 sm:space-y-6">
       <div>
         <h1 className="text-2xl font-semibold text-white">ZERO IMAGE STUDIO</h1>
         <p className="text-xs text-slate-400 mt-1">
@@ -238,11 +238,11 @@ export function ImageStudioView({
         </p>
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 sm:gap-6">
         {/* Controls */}
         <form
           onSubmit={handleGenerate}
-          className="lg:col-span-5 bg-[#11151E] border border-white/[0.08] rounded-2xl p-5 space-y-4"
+          className="lg:col-span-5 bg-[#11151E] border border-white/[0.08] rounded-2xl p-3 sm:p-5 space-y-4"
         >
           <div>
             <label className="text-xs font-medium text-slate-300 block mb-1.5">
@@ -262,7 +262,7 @@ export function ImageStudioView({
               <select
                 value={model}
                 onChange={(e) => setModel(e.target.value as 'flux' | 'turbo' | 'sana')}
-                className="w-full min-h-[42px] bg-[#090B10] border border-white/[0.1] rounded-xl px-3 text-xs text-white focus:outline-none focus:border-[#2563EB]"
+                className="w-full min-h-[44px] bg-[#090B10] border border-white/[0.1] rounded-xl px-3 text-base sm:text-xs text-white focus:outline-none focus:border-[#2563EB]"
               >
                 <option value="flux">FLUX.1 Schnell · Cloudflare Free</option>
                 <option value="turbo" disabled>SD Turbo · nicht verfügbar</option>
@@ -275,7 +275,7 @@ export function ImageStudioView({
               <select
                 value={aspectRatio}
                 onChange={(e) => setAspectRatio(e.target.value as '16:9' | '9:16' | '1:1' | '4:3')}
-                className="w-full min-h-[42px] bg-[#090B10] border border-white/[0.1] rounded-xl px-3 text-xs text-white focus:outline-none focus:border-[#2563EB]"
+                className="w-full min-h-[44px] bg-[#090B10] border border-white/[0.1] rounded-xl px-3 text-base sm:text-xs text-white focus:outline-none focus:border-[#2563EB]"
               >
                 <option value="16:9">16:9 Kino</option>
                 <option value="9:16">9:16 iPhone Vollbild</option>
@@ -292,7 +292,7 @@ export function ImageStudioView({
             <select
               value={characterId}
               onChange={(e) => setCharacterId(e.target.value)}
-              className="w-full min-h-[42px] bg-[#090B10] border border-white/[0.1] rounded-xl px-3 text-xs text-white focus:outline-none focus:border-[#2563EB]"
+              className="w-full min-h-[44px] bg-[#090B10] border border-white/[0.1] rounded-xl px-3 text-base sm:text-xs text-white focus:outline-none focus:border-[#2563EB]"
             >
               <option value="">Ohne feste Figur</option>
               {characters.map((c) => (
@@ -309,7 +309,7 @@ export function ImageStudioView({
               type="text"
               value={style}
               onChange={(e) => setStyle(e.target.value)}
-              className="w-full min-h-[42px] bg-[#090B10] border border-white/[0.1] rounded-xl px-3 text-xs text-white focus:outline-none focus:border-[#2563EB]"
+              className="w-full min-h-[44px] bg-[#090B10] border border-white/[0.1] rounded-xl px-3 text-base sm:text-xs text-white focus:outline-none focus:border-[#2563EB]"
             />
           </div>
 
@@ -325,7 +325,7 @@ export function ImageStudioView({
             <button
               type="submit"
               disabled={generating || !prompt.trim()}
-              className="flex-1 min-h-[44px] px-4 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] disabled:opacity-50 text-white text-sm font-medium inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap"
+              className="flex-1 min-h-[48px] px-4 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] disabled:opacity-50 text-white text-sm font-medium inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap"
             >
               {generating ? <Loader2 className="w-4 h-4 animate-spin" /> : <Wand2 className="w-4 h-4" />}
               {generating ? 'FLUX erstellt Bild…' : 'Bild generieren'}
@@ -340,7 +340,7 @@ export function ImageStudioView({
         </form>
 
         {/* Preview & Local Image-to-Image Tools */}
-        <div className="lg:col-span-7 bg-[#11151E] border border-white/[0.08] rounded-2xl p-5 space-y-4">
+        <div className="lg:col-span-7 bg-[#11151E] border border-white/[0.08] rounded-2xl p-3 sm:p-5 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <p className="text-xs text-slate-400">
@@ -356,7 +356,7 @@ export function ImageStudioView({
                   <select
                     value={targetProjectId || projects[0]?.id || ''}
                     onChange={(e) => setTargetProjectId(e.target.value)}
-                    className="min-h-[40px] max-w-[140px] bg-[#090B10] border border-white/[0.08] rounded-xl px-2.5 text-xs text-slate-200"
+                    className="min-h-[44px] max-w-[140px] bg-[#090B10] border border-white/[0.08] rounded-xl px-2.5 text-xs text-slate-200"
                   >
                     {projects.map((p) => (
                       <option key={p.id} value={p.id}>
@@ -397,7 +397,7 @@ export function ImageStudioView({
                         setSavingToProject(false);
                       }
                     }}
-                    className="min-h-[40px] px-3 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-xs text-white inline-flex items-center gap-1.5 whitespace-nowrap"
+                    className="min-h-[44px] px-3 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-xs text-white inline-flex items-center gap-1.5 whitespace-nowrap"
                   >
                     {savingToProject ? (
                       <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -413,7 +413,7 @@ export function ImageStudioView({
               <button
                 onClick={handleAnalyzeVision}
                 disabled={analyzing}
-                className="min-h-[40px] px-3 rounded-xl bg-white/[0.06] hover:bg-white/[0.1] border border-white/[0.08] text-xs text-white inline-flex items-center gap-1.5 whitespace-nowrap"
+                className="min-h-[44px] px-3 rounded-xl bg-white/[0.06] hover:bg-white/[0.1] border border-white/[0.08] text-xs text-white inline-flex items-center gap-1.5 whitespace-nowrap"
               >
                 {analyzing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Eye className="w-3.5 h-3.5" />}
                 Vision-Analyse
@@ -421,7 +421,7 @@ export function ImageStudioView({
               <a
                 href={activeImage.url}
                 download={`zero-image-${activeImage.id}.png`}
-                className="min-h-[40px] px-3 rounded-xl bg-white/[0.06] hover:bg-white/[0.1] border border-white/[0.08] text-xs text-white inline-flex items-center gap-1.5 whitespace-nowrap"
+                className="min-h-[44px] px-3 rounded-xl bg-white/[0.06] hover:bg-white/[0.1] border border-white/[0.08] text-xs text-white inline-flex items-center gap-1.5 whitespace-nowrap"
               >
                 <Download className="w-3.5 h-3.5" />
                 Speichern
