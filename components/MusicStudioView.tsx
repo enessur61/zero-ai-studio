@@ -118,7 +118,7 @@ export function MusicStudioView({
   }
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-4 sm:space-y-6">
       <div>
         <h1 className="text-2xl font-semibold text-white">ZERO MUSIC STUDIO</h1>
         <p className="text-xs text-slate-400 mt-1">
@@ -126,10 +126,10 @@ export function MusicStudioView({
         </p>
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 sm:gap-6">
         <form
           onSubmit={handleComposeAndRender}
-          className="lg:col-span-6 bg-[#11151E] border border-white/[0.08] rounded-2xl p-5 space-y-4"
+          className="lg:col-span-6 bg-[#11151E] border border-white/[0.08] rounded-2xl p-3 sm:p-5 space-y-4"
         >
           <div className="flex items-center gap-3">
             <img
@@ -150,7 +150,7 @@ export function MusicStudioView({
             rows={3}
             value={prompt}
             onChange={(e) => setPrompt(e.target.value)}
-            className="w-full bg-[#090B10] border border-white/[0.1] rounded-xl p-3.5 text-sm text-white focus:outline-none focus:border-[#2563EB]"
+            className="w-full bg-[#090B10] border border-white/[0.1] rounded-xl p-3.5 text-base sm:text-sm text-white focus:outline-none focus:border-[#2563EB]"
           />
 
           <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
@@ -162,7 +162,7 @@ export function MusicStudioView({
                 max={60}
                 value={durationSec}
                 onChange={(e) => setDurationSec(Math.min(60, Math.max(10, Number(e.target.value))))}
-                className="w-full min-h-[42px] bg-[#090B10] border border-white/[0.1] rounded-xl px-3 text-sm font-mono text-white"
+                className="w-full min-h-[44px] bg-[#090B10] border border-white/[0.1] rounded-xl px-3 text-base sm:text-sm font-mono text-white"
               />
             </div>
             <div>
@@ -173,7 +173,7 @@ export function MusicStudioView({
                 max={160}
                 value={params.bpm}
                 onChange={(e) => setParams({ ...params, bpm: Number(e.target.value) })}
-                className="w-full min-h-[42px] bg-[#090B10] border border-white/[0.1] rounded-xl px-3 text-sm font-mono text-white"
+                className="w-full min-h-[44px] bg-[#090B10] border border-white/[0.1] rounded-xl px-3 text-base sm:text-sm font-mono text-white"
               />
             </div>
             <div>
@@ -200,7 +200,7 @@ export function MusicStudioView({
             <button
               type="submit"
               disabled={composing || rendering}
-              className="flex-1 min-h-[44px] px-4 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] disabled:opacity-50 text-white text-sm font-medium inline-flex items-center justify-center gap-2 whitespace-nowrap"
+              className="flex-1 min-h-[48px] px-4 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] disabled:opacity-50 text-white text-sm font-medium inline-flex items-center justify-center gap-2 whitespace-nowrap"
             >
               {composing || rendering ? (
                 <Loader2 className="w-4 h-4 animate-spin" />
@@ -223,7 +223,7 @@ export function MusicStudioView({
 
         {/* Output & SFX */}
         <div className="lg:col-span-6 space-y-4">
-          <div className="bg-[#11151E] border border-white/[0.08] rounded-2xl p-5 space-y-3">
+          <div className="bg-[#11151E] border border-white/[0.08] rounded-2xl p-3 sm:p-5 space-y-3">
             <div className="flex items-center justify-between">
               <div>
                 <p className="text-xs text-slate-400">{params.mood} · {params.bpm} BPM</p>
@@ -239,7 +239,7 @@ export function MusicStudioView({
                   <a
                     href={trackUrl}
                     download={`zero-soundtrack-${params.bpm}bpm.wav`}
-                    className="min-h-[42px] px-3.5 rounded-xl bg-white/[0.06] hover:bg-white/[0.1] border border-white/[0.08] text-xs font-medium text-white inline-flex items-center gap-2"
+                    className="min-h-[44px] px-3.5 rounded-xl bg-white/[0.06] hover:bg-white/[0.1] border border-white/[0.08] text-xs font-medium text-white inline-flex items-center gap-2"
                   >
                     <Download className="w-4 h-4" />
                     WAV exportieren
@@ -250,7 +250,7 @@ export function MusicStudioView({
                       objectUrlLeaseRef.current.transfer(trackUrl);
                       onUseInVideoStudio(trackUrl, `${params.title} (${params.bpm} BPM)`);
                     }}
-                    className="min-h-[42px] px-3.5 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-xs font-medium text-white inline-flex items-center gap-2"
+                    className="min-h-[44px] px-3.5 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-xs font-medium text-white inline-flex items-center gap-2"
                   >
                     <Film className="w-4 h-4" />
                     Für Video Studio übernehmen
@@ -262,7 +262,7 @@ export function MusicStudioView({
                     <select
                       value={targetProjectId || projects[0]?.id || ''}
                       onChange={(e) => setTargetProjectId(e.target.value)}
-                      className="min-h-[40px] bg-[#090B10] border border-white/[0.1] rounded-xl px-2.5 text-xs text-slate-200"
+                      className="min-h-[44px] bg-[#090B10] border border-white/[0.1] rounded-xl px-2.5 text-xs text-slate-200"
                     >
                       {projects.map((p) => (
                         <option key={p.id} value={p.id}>
@@ -299,7 +299,7 @@ export function MusicStudioView({
                           setSavingMusic(false);
                         }
                       }}
-                      className="min-h-[40px] px-3.5 rounded-xl bg-white/[0.06] hover:bg-white/[0.1] border border-white/[0.08] text-xs font-medium text-white inline-flex items-center gap-1.5"
+                      className="min-h-[44px] px-3.5 rounded-xl bg-white/[0.06] hover:bg-white/[0.1] border border-white/[0.08] text-xs font-medium text-white inline-flex items-center gap-1.5"
                     >
                       {savingMusic ? (
                         <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -321,7 +321,7 @@ export function MusicStudioView({
             )}
           </div>
 
-          <div className="bg-[#11151E] border border-white/[0.08] rounded-2xl p-5 space-y-3">
+          <div className="bg-[#11151E] border border-white/[0.08] rounded-2xl p-3 sm:p-5 space-y-3">
             <h3 className="text-sm font-semibold text-white">Soundeffekte (On-Device SFX)</h3>
             <div className="grid grid-cols-2 gap-2.5">
               {(
