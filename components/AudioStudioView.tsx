@@ -479,7 +479,7 @@ export function AudioStudioView({ projects, onProjectUpdated, assetToLoad, onAud
                                 title: `Voiceover (${audioVoiceLabel}): ${text.slice(0, 36)}`,
                                 url: audioUrl,
                                 modelId: audioModelId,
-                                sourceText: text.slice(0, 5000),
+                                sourceText: text.length <= 5000 ? text : undefined,
                                 voiceLabel: audioVoiceLabel.slice(0, 100),
                               }),
                             }
