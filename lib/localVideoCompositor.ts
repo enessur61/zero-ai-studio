@@ -7,6 +7,7 @@ import { createVideoChunkSink } from './videoChunkSink.ts';
 import { verifyBrowserVideoDecode } from './browserVideoDecode.ts';
 import { MAX_VIDEO_EXPORT_BYTES, readVideoBlobRange, throwIfVideoAborted } from './videoValidation.ts';
 import { createVideoFramePlan, createVideoRecordingBitrates } from './videoFramePlan.ts';
+import { loadOptionalSceneMedia } from './optionalSceneMedia.ts';
 
 export interface VideoRenderOptions {
   scenes: FilmScene[];
@@ -32,6 +33,7 @@ export interface VideoRenderResult {
   videoDecodeVerified: boolean;
   audioPlaybackVerified: false;
   browserAudioTrackDetected: boolean | null;
+  mediaWarnings?: string[];
 }
 
 function abortError(message = 'Videoexport wurde abgebrochen.'): DOMException {
@@ -258,6 +260,7 @@ export async function renderTimelineVideo(
 ): Promise<VideoRenderResult> {
   const { scenes, aspectRatio, burnSubtitles, audioUrl, includeSceneVoiceovers = true, signal, audioContext: suppliedAudioContext, audioContextReady, audioKeepAlive, onProgress } =
     options;
+  const mediaWarnings: string[] = [];
   let lifecycleError: Error | null = null;
   const lifecycleController = new AbortController();
   const renderSignal = lifecycleController.signal;
@@ -396,6 +399,8 @@ export async function renderTimelineVideo(
       if (audioCtx.state === 'suspended') await awaitWithAbort(audioCtx.resume(), renderSignal);
       if (audioCtx.state !== 'running') throw new Error('ZERO konnte die Audiospur nicht starten, weil Safari den AudioContext nicht freigegeben hat. Bitte den Export erneut direkt über die ZERO-Schaltfläche beginnen.');
       const dest = audioCtx.createMediaStreamDestination();
+      let backgroundGain: GainNode | null = null;
+      let decodedVoiceovers = 0;
 
       if (audioUrl) {
         const bgBuf = await decodeAudioFromUrl(audioCtx, audioUrl, renderSignal);
@@ -403,7 +408,8 @@ export async function renderTimelineVideo(
         bgSource.buffer = bgBuf;
         bgSource.loop = bgBuf.duration < renderDuration;
         const bgGain = audioCtx.createGain();
-        bgGain.gain.value = hasVoiceovers ? 0.38 : 0.85;
+        bgGain.gain.value = 0.85;
+        backgroundGain = bgGain;
         bgSource.connect(bgGain).connect(dest);
         scheduledSources.push(bgSource);
         hasAudioTrack = true;
@@ -414,7 +420,15 @@ export async function renderTimelineVideo(
           const sc = renderScenes[sceneIndex];
           const timing = framePlan[sceneIndex];
           if (sc.audioDataUrl) {
-            const voiceBuf = await decodeAudioFromUrl(audioCtx, sc.audioDataUrl, renderSignal);
+            const voiceUrl = sc.audioDataUrl;
+            const activeAudioCtx = audioCtx;
+            const voiceBuf = await loadOptionalSceneMedia(
+              () => decodeAudioFromUrl(activeAudioCtx, voiceUrl, renderSignal),
+              renderSignal,
+              () => mediaWarnings.push(`Sprecheraufnahme „${sc.title}“ konnte nicht dekodiert werden – diese Szene bleibt ohne Sprecher-Audio.`),
+            );
+            if (!voiceBuf) continue;
+            throwIfAborted();
             const voiceSource = audioCtx.createBufferSource();
             voiceSource.buffer = voiceBuf;
             const vGain = audioCtx.createGain();
@@ -425,14 +439,18 @@ export async function renderTimelineVideo(
               timing.startSec;
             (voiceSource as AudioBufferSourceNode & { _maxDur?: number })._maxDur = timing.durationSec;
             scheduledSources.push(voiceSource);
+            decodedVoiceovers += 1;
             hasAudioTrack = true;
           }
         }
       }
 
+      if (backgroundGain && decodedVoiceovers > 0) backgroundGain.gain.value = 0.38;
       if (hasAudioTrack) {
         dest.stream.getAudioTracks().forEach((t) => combinedTracks.push(t));
       } else {
+        dest.stream.getAudioTracks().forEach((t) => { try { t.stop(); } catch { /* already stopped */ } });
+        stopAudioKeepAlive();
         await audioCtx.close();
         audioCtx = null;
       }
@@ -709,10 +727,10 @@ export async function renderTimelineVideo(
       loadedImages[sIdx] = sceneImage;
       loadedVideos[sIdx] = sceneVideo;
       if (scene.imageUrl && !sceneImage) {
-        onProgress?.(6, `Szenenbild „${scene.title}“ nicht verfügbar – ZERO verwendet den lokalen Storyboard-Hintergrund.`);
+        mediaWarnings.push(`Szenenbild „${scene.title}“ nicht verfügbar – ZERO verwendet den lokalen Storyboard-Hintergrund.`);
       }
       if (scene.videoUrl && !sceneVideo) {
-        onProgress?.(8, `Szenenclip „${scene.title}“ nicht verfügbar – ZERO verwendet Bild- oder Storyboard-Schnitt.`);
+        mediaWarnings.push(`Szenenclip „${scene.title}“ nicht verfügbar – ZERO verwendet Bild- oder Storyboard-Schnitt.`);
       }
       const img = sceneVideo ?? sceneImage;
       if (sceneVideo) {
@@ -910,6 +928,7 @@ export async function renderTimelineVideo(
         videoDecodeVerified: true,
         audioPlaybackVerified: false,
         browserAudioTrackDetected: decoded.audioTrackDetected,
+        mediaWarnings,
       };
     } catch (error) {
       URL.revokeObjectURL(decoded.videoUrl);
