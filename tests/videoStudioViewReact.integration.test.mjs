@@ -1482,7 +1482,7 @@ function setRaceVisibilityForClearTest(value) { Object.defineProperty(window.doc
   };
   const originalNowForConcurrent = Date.now;
   let clockReads = 0;
-  Date.now = () => (++clockReads === 1 ? 60_000 : 30_000);
+  Date.now = () => (++clockReads === 1 ? 90_000 : 30_000);
   const originalRemoveForConcurrent = window.removeEventListener;
   let failedPageShowRemovals = 3;
   window.removeEventListener = function(type, listener, options) {
