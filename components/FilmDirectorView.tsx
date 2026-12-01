@@ -372,6 +372,7 @@ export function FilmDirectorView({
           aspectRatio: '9:16',
           burnSubtitles: true,
           includeSceneVoiceovers: true,
+          requireMp4: true,
           audioContext: prewarmedAudioContext ?? undefined,
           audioContextReady: audioActivation,
           audioKeepAlive: audioKeepAlive ?? undefined,
