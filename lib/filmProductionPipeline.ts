@@ -179,6 +179,9 @@ export async function runAutonomousFilmProduction(
     const persistedScenes = renderScenes.map(({ videoUrl: _temporaryVideoUrl, ...scene }) => scene);
     const savedProject = await services.saveProject(project.id, persistedScenes, signal);
     throwIfAborted(signal);
+    if (!savedProject || savedProject.id !== project.id) {
+      throw new Error('Die Serverspeicherung hat ein anderes Filmprojekt bestätigt. ZERO stoppt vor dem Export.');
+    }
     if (!Array.isArray(savedProject.scenes) || savedProject.scenes.length !== persistedScenes.length) {
       throw new Error('Die Serverspeicherung hat nicht alle Filmszenen bestätigt. ZERO stoppt vor dem Export, damit kein unvollständiger Film entsteht.');
     }
@@ -192,9 +195,20 @@ export async function runAutonomousFilmProduction(
     if (savedDuration > FILM_PRODUCTION_MAX_DURATION_SEC) {
       throw new Error(`Gespeicherte Szenen überschreiten das 20-Minuten-Limit (${savedDuration}s).`);
     }
-    if (Math.abs(savedDuration - expectedDuration) > 0.001) {
+    if (!Number.isFinite(savedDuration) || Math.abs(savedDuration - expectedDuration) > 0.001) {
       throw new Error(`Die Serverspeicherung hat die Filmlänge verändert (${expectedDuration}s angefordert, ${savedDuration}s gespeichert). ZERO stoppt vor dem Export.`);
     }
+
+    if (savedProject.scenes.some((scene, index) => !Number.isFinite(scene.durationSec) || scene.durationSec <= 0 ||
+        Math.abs(scene.durationSec - persistedScenes[index].durationSec) > 0.001)) {
+      throw new Error('Die Serverspeicherung hat einzelne Szenendauern verändert. ZERO stoppt vor dem Export, damit Sprecher und Bilder synchron bleiben.');
+    }
+    for (let index = 0; index < persistedScenes.length; index++) {
+      if (persistedScenes[index].audioDataUrl && !savedProject.scenes[index].audioDataUrl) {
+        warnings.push(`Szene ${persistedScenes[index].index}: Sprachaufnahme wurde nicht gespeichert – der Export verwendet die bestätigten Szenendaten.`);
+      }
+    }
+    voiceoversReady = savedProject.scenes.filter(scene => Boolean(scene.audioDataUrl)).length;
 
     onProgress?.({ percent: 70, label: 'ZERO schneidet den finalen Hochkantfilm...', stage: 'rendering' });
     const clipsBySceneId = new Map(renderScenes.map((scene) => [scene.id, scene.videoUrl]));
@@ -237,8 +251,12 @@ export async function runAutonomousFilmProduction(
         video.sizeBytes !== video.blob.size || !video.videoUrl.startsWith('blob:')) {
       throw new Error('Der Videoexport wurde nicht vollständig validiert (Blob, 220-MiB-Grenze oder Safari-Decoder-Nachweis fehlen) und wird nicht freigegeben.');
     }
-    if (!Number.isFinite(video.durationSec) || video.durationSec > FILM_PRODUCTION_MAX_DURATION_SEC) {
+    if (!Number.isFinite(video.durationSec) || video.durationSec <= 0 || video.durationSec > FILM_PRODUCTION_MAX_DURATION_SEC) {
       throw new Error('Der Videoexport hat das harte 20-Minuten-Limit verletzt und wird nicht als Ergebnis freigegeben.');
+    }
+
+    if (Math.abs(video.durationSec - expectedDuration) > 1 / 24 + 0.001) {
+      throw new Error(`Die exportierte Filmlänge stimmt nicht mit der gespeicherten Timeline überein (${video.durationSec}s statt ${expectedDuration}s).`);
     }
 
     onProgress?.({ percent: 100, label: 'Episode erfolgreich exportiert.', stage: 'complete' });
