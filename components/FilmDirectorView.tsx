@@ -56,6 +56,7 @@ export function FilmDirectorView({
   const [targetDurationSec, setTargetDurationSec] = useState(FILM_PRODUCTION_DEFAULT_DURATION_SEC);
   const [characterId, setCharacterId] = useState(characters[0]?.id ?? '');
   const [generateImages, setGenerateImages] = useState(true);
+  const [offlineOnly, setOfflineOnly] = useState(true);
   const [directing, setDirecting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [productionProgress, setProductionProgress] = useState({ percent: 0, label: '' });
@@ -340,7 +341,8 @@ export function FilmDirectorView({
               genre,
               targetDurationSec: Math.min(FILM_PRODUCTION_MAX_DURATION_SEC, Math.max(20, targetDurationSec)),
               characterId,
-              generateImages,
+              offlineOnly,
+              generateImages: !offlineOnly && generateImages,
               ...(selectedSeriesId ? { seriesId: selectedSeriesId } : {}),
             }),
             signal,
@@ -629,9 +631,14 @@ export function FilmDirectorView({
           </div>
 
           <label className="flex items-center gap-2 text-xs text-slate-300 min-h-[40px] cursor-pointer">
+            <input type="checkbox" checked={offlineOnly} disabled={directing} onChange={(event) => setOfflineOnly(event.target.checked)} />
+            Schnellstart: lokales Storyboard ohne externe Text- und Bild-KI (deutsche Piper-Stimme, falls verfügbar)
+          </label>
+          <label className="flex items-center gap-2 text-xs text-slate-300 min-h-[40px] cursor-pointer">
             <input
               type="checkbox"
-              checked={generateImages}
+              checked={!offlineOnly && generateImages}
+              disabled={offlineOnly || directing}
               onChange={(event) => setGenerateImages(event.target.checked)}
               className="rounded bg-[#090B10] border-white/20"
             />
