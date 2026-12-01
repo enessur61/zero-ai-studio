@@ -79,3 +79,31 @@ export function buildOfflineFilmDraft(input: OfflineFilmDraftInput): OfflineFilm
     scenes,
   };
 }
+
+/** A deliberate quick start skips both external draft and image generation. */
+export function resolveFilmDirectorMode(body: { offlineOnly?: unknown; generateImages?: unknown } | null | undefined) {
+  const offlineOnly = body?.offlineOnly === true;
+  return { offlineOnly, generateImages: !offlineOnly && body?.generateImages === true };
+}
+
+/** Keep the existing free-model fallback, with a deterministic no-provider path. */
+export async function resolveFilmDirectorDraft(
+  input: OfflineFilmDraftInput,
+  offlineOnly: boolean,
+  generateModelDraft: () => Promise<OfflineFilmDraft>,
+): Promise<{ draft: OfflineFilmDraft; warning: string }> {
+  if (offlineOnly) {
+    return {
+      draft: buildOfflineFilmDraft(input),
+      warning: 'Schnellstart: lokaler Storyboard-Entwurf ohne externes Textmodell und ohne KI-Bildaufrufe.',
+    };
+  }
+  try {
+    return { draft: await generateModelDraft(), warning: '' };
+  } catch (error) {
+    return {
+      draft: buildOfflineFilmDraft(input),
+      warning: `Offline-Filmplan verwendet: ${error instanceof Error ? error.message : 'Das kostenlose Textmodell lieferte keine gültige Antwort.'} Es wurden keine kostenpflichtigen Dienste aufgerufen.`,
+    };
+  }
+}
