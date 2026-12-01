@@ -48,3 +48,22 @@ assert.deepEqual(renderSafe.map((scene) => scene.durationSec), [2, 2, 4, 8]);
 assert.equal(totalDuration(renderSafe), 16);
 
 console.log('Render normalization tests passed: invalid durations cannot corrupt frame timing.');
+
+const source = [{id:'long',durationSec:1200},...Array.from({length:29},(_,i)=>({id:String(i),durationSec:2}))];
+const result = clampScenesToMaxDuration(source);
+assert.equal(totalDuration(result),1200);
+assert.equal(totalDuration(normalizeSceneDurationsForRender(result)),1200,'renderer must not expand the clamped timeline');
+assert.ok(result.every(s=>s.durationSec>=2));
+assert.deepEqual(result.map(s=>s.id),source.map(s=>s.id));
+console.log('Uneven timeline stays at 1200 seconds after render normalization');
+for (let n=1;n<=30;n++) {
+  for (const duration of [80,1199,1200,1201,5000]) {
+    const scenes=Array.from({length:n},(_,i)=>({id:String(i),durationSec:i===0?duration:2}));
+    const clamped=clampScenesToMaxDuration(scenes);
+    assert.ok(totalDuration(clamped)<=1200);
+    assert.equal(totalDuration(normalizeSceneDurationsForRender(clamped)),totalDuration(clamped));
+    assert.deepEqual(clamped.map(s=>s.id),scenes.map(s=>s.id));
+    assert.ok(clamped.every(s=>s.durationSec>=2));
+  }
+}
+console.log('150 additional duration combinations passed');
