@@ -531,4 +531,30 @@ function makeVideo(durationSec: number) {
   }
 }
 
+{
+  const project = makeProject([makeScene(1, 20), makeScene(2, 20)]);
+  const clipUrl = URL.createObjectURL(new Blob(['clip'], { type: 'video/mp4' }));
+  const originalRevoke = URL.revokeObjectURL;
+  const revoked: string[] = [];
+  URL.revokeObjectURL = (url: string) => { revoked.push(url); originalRevoke(url); };
+  try {
+    await assert.rejects(runAutonomousFilmProduction({
+      createDraft: async () => ({ project }),
+      generateVoiceover: async () => ({ audioDataUrl: 'data:audio/wav;base64,AAAA' }),
+      generateVideoClip: async () => clipUrl,
+      saveVideoClip: async () => ({ serverPersisted: true }),
+      saveProject: async () => { throw new Error('unexpected save'); },
+      renderVideo: async () => { throw new Error('unexpected render'); },
+    }, (progress) => {
+      if (progress.stage === 'video' && progress.percent === 68) {
+        throw new Error('progress observer failed');
+      }
+    }), /progress observer failed/);
+    assert.deepEqual(revoked, [clipUrl]);
+  } finally {
+    URL.revokeObjectURL = originalRevoke;
+    if (!revoked.includes(clipUrl)) originalRevoke(clipUrl);
+  }
+}
+
 console.log('Film production pipeline tests passed: autonomous order, durable clip storage, upload-failure fallback, cleanup and hard 1200s cap.');
