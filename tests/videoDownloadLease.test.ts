@@ -1214,7 +1214,7 @@ try {
     });
     old();
     assert.equal(getterReentered, true);
-    assert.equal(getterReads, 2, 'queued resume performs a fresh visibility read after unwinding');
+    assert.equal(getterReads, 1, 'pageshow safely resumes without re-entering the failing visibility getter');
     assert.equal(fake.timers.size, 1, 'nested pageshow leaves exactly one resumed timer');
     const [currentId, current] = [...fake.timers.entries()][0];
     old();
