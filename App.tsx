@@ -460,7 +460,7 @@ export default function App() {
         </aside>
 
         {/* Active Studio Viewport */}
-        <main className="flex-1 min-w-0 p-4 sm:p-6 lg:p-8 pb-28 lg:pb-12">
+        <main className="flex-1 min-w-0 p-3 sm:p-6 lg:p-8 pb-[calc(7rem+env(safe-area-inset-bottom,0px))] lg:pb-12">
           {showIosInstallHint && (
             <section className="mb-5 rounded-2xl border border-rose-400/20 bg-[#11151E] p-4" aria-label="ZERO auf dem iPhone installieren">
               <div className="flex items-start justify-between gap-3">
@@ -599,7 +599,7 @@ export default function App() {
       </div>
 
       {/* ZERO mobile primary navigation: six clear destinations */}
-      <nav aria-label="Hauptnavigation" className="lg:hidden fixed bottom-0 left-0 right-0 z-40 min-h-[72px] pb-safe bg-[#090B10]/96 backdrop-blur-xl border-t border-white/[0.10] grid grid-cols-6 items-center px-1">
+      <nav aria-label="Hauptnavigation" className="lg:hidden fixed bottom-0 left-0 right-0 z-40 min-h-[72px] pb-[env(safe-area-inset-bottom,0px)] bg-[#090B10]/96 backdrop-blur-xl border-t border-white/[0.10] grid grid-cols-6 items-center px-1">
         {([
           { id: 'home', label: 'Übersicht', icon: LayoutGrid, active: activeTab === 'home' },
           { id: 'create', label: 'Erstellen', icon: Sparkles, active: ['create','brain','automation','director','image','video','audio','music'].includes(activeTab) },
@@ -614,7 +614,7 @@ export default function App() {
               className={`relative min-h-[60px] flex flex-col items-center justify-center gap-1 transition-colors ${item.active ? 'text-[#F43F5E]' : 'text-slate-400'}`}>
               {item.active && <span className="absolute top-0 left-1/2 -translate-x-1/2 w-9 h-[3px] rounded-full bg-[#F43F5E]" />}
               <Icon className="w-[21px] h-[21px]" strokeWidth={item.active ? 2.3 : 1.8} />
-              <span className="text-[9px] sm:text-[10px] font-medium tracking-tight whitespace-nowrap">{item.label}</span>
+              <span className="text-[10px] font-medium tracking-tight whitespace-nowrap">{item.label}</span>
             </button>
           );
         })}
@@ -627,7 +627,7 @@ export default function App() {
           onClick={() => setMobileSheetOpen(false)}
         >
           <div
-            className="w-full bg-[#11151E] border-t border-white/[0.1] rounded-t-3xl p-5 pb-safe space-y-4 max-h-[82vh] overflow-y-auto"
+            className="w-full bg-[#11151E] border-t border-white/[0.1] rounded-t-3xl p-4 pb-[calc(1rem+env(safe-area-inset-bottom,0px))] space-y-4 max-h-[82dvh] overflow-y-auto overscroll-contain"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="w-10 h-1.5 bg-white/20 rounded-full mx-auto" />
@@ -637,7 +637,7 @@ export default function App() {
                 onClick={() => setMobileSheetOpen(false)}
                 className="min-h-[44px] min-w-[44px] flex items-center justify-center text-slate-400 hover:text-white"
               >
-                <X className="w-5 h-5" />
+                <X className="w-5 h-5" aria-hidden="true" />
               </button>
             </div>
             <div className="grid grid-cols-2 gap-2.5">
