@@ -6,6 +6,10 @@ const sql = await readFile(
   'utf8',
 );
 const registry = await readFile(new URL('../server/schemaMigrations.ts', import.meta.url), 'utf8');
+const controlPlane = await readFile(
+  new URL('../db/migrations/0011_zero_trust_control_plane_closeout.sql', import.meta.url),
+  'utf8',
+);
 const integration = await readFile(
   new URL('./zeroTrustSchemaMigrations.integration.test.ts', import.meta.url),
   'utf8',
@@ -21,12 +25,16 @@ for (const table of [
   assert.match(sql, new RegExp(`BEFORE UPDATE OR DELETE ON zero_trust\\.${table}\\b`));
 }
 for (const invariant of [
-  'RESULT_VERIFIER', 'KMS_VERIFIER', 'WITNESS_OPERATOR', 'RECOVERY_OPERATOR',
+  'RESULT_VERIFIER', 'KMS_VERIFIER', 'RECOVERY_OPERATOR',
   'TRUST_POLICY_ADMIN', 'EVALUATOR_WORKLOAD', 'EVALUATION_OPERATOR',
   'verification_attestation_digest', 'attestation_digest', 'quorum_threshold',
   'recovery_approvals', 'kms_status_observations', 'receipt_verification_records',
   'evidence_verification_records', 'DEFERRABLE INITIALLY DEFERRED', 'consumed challenge requires its exact replay claim',
 ]) assert.ok(sql.includes(invariant), `migration 12 must enforce ${invariant}`);
+
+assert.ok(controlPlane.includes("v_role <> 'WITNESS_OPERATOR'"), 'migration 11 must restrict witness-vote submission to WITNESS_OPERATOR');
+assert.ok(sql.includes("v_role <> 'RESULT_VERIFIER'"), 'migration 12 must require the independent RESULT_VERIFIER for witness-vote transitions');
+assert.ok(!sql.includes('WITNESS_OPERATOR'), 'migration 12 must not let a witness operator verify their own vote');
 
 for (const bypass of [
   'UPDATE zero_trust.witness_votes SET status',
