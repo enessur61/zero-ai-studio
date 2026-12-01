@@ -934,7 +934,9 @@ try {
   {
     const fake = makeLifecycle();
     scheduleDownloadUrlRevocation('blob:callback-reentrant-bfcache', 10_000, fake.lifecycle);
-    const old = [...fake.timers.values()][0].callback;
+    const [oldId, oldTimer] = [...fake.timers.entries()][0];
+    fake.timers.delete(oldId); // invoke the captured callback as a physically fired timer
+    const old = oldTimer.callback;
     fake.advance(2_000, false);
     let reentered = false;
     Object.defineProperty(fake.documentTarget, 'visibilityState', {
@@ -1163,7 +1165,9 @@ try {
   {
     const fake = makeLifecycle();
     scheduleDownloadUrlRevocation('blob:callback-clock-reentrant-throw', 10_000, fake.lifecycle);
-    const old = [...fake.timers.values()][0].callback;
+    const [oldId, oldTimer] = [...fake.timers.entries()][0];
+    fake.timers.delete(oldId); // invoke the captured callback as a physically fired timer
+    const old = oldTimer.callback;
     fake.advance(1_000, false);
     const originalNow = fake.lifecycle.now;
     let reentered = false;
@@ -1195,7 +1199,9 @@ try {
   {
     const fake = makeLifecycle();
     scheduleDownloadUrlRevocation('blob:callback-visibility-reentrant-throw', 10_000, fake.lifecycle);
-    const old = [...fake.timers.values()][0].callback;
+    const [oldId, oldTimer] = [...fake.timers.entries()][0];
+    fake.timers.delete(oldId); // invoke the captured callback as a physically fired timer
+    const old = oldTimer.callback;
     fake.advance(2_000, false);
     let getterReentered = false;
     let getterReads = 0;
@@ -1234,7 +1240,9 @@ try {
     fake.lifecycle.now = () => Date.now();
     const initialNow = Date.now();
     scheduleDownloadUrlRevocation('blob:date-now-callback-reentry-throw', 10_000, fake.lifecycle);
-    const old = [...fake.timers.values()][0].callback;
+    const [oldId, oldTimer] = [...fake.timers.entries()][0];
+    fake.timers.delete(oldId); // invoke the captured callback as a physically fired timer
+    const old = oldTimer.callback;
     let clockNow = initialNow;
     let reentered = false;
     const originalDateNow = Date.now;
@@ -1269,7 +1277,9 @@ try {
   {
     const fake = makeLifecycle();
     scheduleDownloadUrlRevocation('blob:getter-hide-show-hide-visibility-storm', 10_000, fake.lifecycle);
-    const old = [...fake.timers.values()][0].callback;
+    const [oldId, oldTimer] = [...fake.timers.entries()][0];
+    fake.timers.delete(oldId); // invoke the captured callback as a physically fired timer
+    const old = oldTimer.callback;
     let getterEntered = false;
     Object.defineProperty(fake.documentTarget, 'visibilityState', {
       configurable: true,
