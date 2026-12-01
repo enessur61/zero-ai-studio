@@ -150,7 +150,7 @@ export interface ProjectAsset {
   title: string;
   url: string;
   modelId: string;
-  /** Original user-authored voiceover text, retained for exact project restoration. */
+  /** Complete original voiceover text or image prompt, retained for exact media matching and restoration. */
   sourceText?: string;
   /** Display label for the exact voice used to render this asset. */
   voiceLabel?: string;
