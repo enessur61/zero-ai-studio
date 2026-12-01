@@ -1289,6 +1289,64 @@ function setRaceVisibilityForClearTest(value) { Object.defineProperty(window.doc
   assert.ok(!revoked.includes(soundtrackUrl));
   await act(async () => { clockReentryRoot.unmount(); });
 
+  // Actual React download: a visibilityState getter throws after dispatching
+  // nested pagehide/pageshow from the real lease timer callback. The deferred
+  // resume must install one fresh owner rather than strand the download URL.
+  while (harness.getActiveLongTimer(60_000)) harness.fireLongTimer(60_000);
+  const visibilityCallbackRootNode = window.document.createElement('div');
+  window.document.body.appendChild(visibilityCallbackRootNode);
+  const visibilityCallbackRoot = createRoot(visibilityCallbackRootNode);
+  await act(async () => { visibilityCallbackRoot.render(renderView()); await tick(); });
+  await clickButton((label) => label.includes('Video rendern'));
+  assert.equal(renderCalls.length, 20);
+  await settleRender(19);
+  assert.equal(renderCalls[19].result.audioPlaybackVerified, false);
+  nativeShareMode = 'unavailable';
+  await clickButton((label) => label.includes('Auf dem iPhone teilen oder sichern'));
+  const visibilityCallbackDownload = anchorHandoffs.at(-1).href;
+  const visibilityCallbackPreview = renderCalls[19].result.videoUrl;
+  const visibilityDescriptor = Object.getOwnPropertyDescriptor(window.document, 'visibilityState');
+  let visibilityCallbackReads = 0;
+  let visibilityCallbackNested = false;
+  Object.defineProperty(window.document, 'visibilityState', {
+    configurable: true,
+    get() {
+      visibilityCallbackReads += 1;
+      if (!visibilityCallbackNested) {
+        visibilityCallbackNested = true;
+        window.dispatchEvent(new window.Event('pagehide'));
+        window.dispatchEvent(new window.Event('pageshow'));
+        throw new Error('synthetic callback visibilityState getter failure');
+      }
+      return 'visible';
+    },
+  });
+  const visibilityCallbackSchedules = harness.getLongTimerScheduleAttempts();
+  harness.fireLongTimer(60_000);
+  assert.equal(visibilityCallbackNested, true);
+  assert.equal(visibilityCallbackReads, 2,
+    'deferred resume retries visibility only after the outer getter has unwound');
+  assert.equal(harness.getLongTimerScheduleAttempts(), visibilityCallbackSchedules + 1,
+    're-entrant callback getter installs exactly one resumed timer');
+  const visibilityCallbackResumed = harness.getActiveLongTimer(60_000);
+  assert.ok(visibilityCallbackResumed);
+  assert.equal(revoked.includes(visibilityCallbackDownload), false,
+    'unknown callback visibility does not revoke the still-live download');
+  if (visibilityDescriptor) Object.defineProperty(window.document, 'visibilityState', visibilityDescriptor);
+  else delete window.document.visibilityState;
+  harness.advanceTime(60_000);
+  visibilityCallbackResumed.callback();
+  assert.equal(revoked.filter((url) => url === visibilityCallbackDownload).length, 1,
+    'resumed real React download lease revokes exactly once');
+  assert.ok(!revoked.includes(visibilityCallbackPreview),
+    'download lease never releases the independent React preview');
+  assert.ok(!revoked.includes(soundtrackUrl), 'download lease never releases borrowed soundtrack');
+  await selectProject('project-b');
+  await selectProject('project-a');
+  assert.ok(revoked.includes(visibilityCallbackPreview), 'A→B→A still releases preview independently');
+  assert.ok(!revoked.includes(soundtrackUrl));
+  await act(async () => { visibilityCallbackRoot.unmount(); });
+
   console.log('VideoStudioView + renderTimelineVideo React DOM integration: StrictMode, actual MediaRecorder, A→B→A abort, audio resume abort, recording unmount, late-result revocation, preview ownership, native File share, AbortError, share-unavailable, download-requested versus opened, preview ownership and borrowed audio ownership covered.');
 } finally {
   URL.revokeObjectURL = originalRevoke;
