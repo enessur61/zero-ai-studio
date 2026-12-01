@@ -245,7 +245,7 @@ export async function runAutonomousFilmProduction(
     renderedVideo = video;
     throwIfAborted(signal);
     if (video.videoDecodeVerified !== true || video.audioPlaybackVerified !== false ||
-        (video.mimeType.toLowerCase().includes('mp4') && video.audioTrackMetadataVerified !== true) ||
+        video.mimeType.toLowerCase().split(';', 1)[0].trim() !== 'video/mp4' || video.audioTrackMetadataVerified !== true ||
         (video.hasAudioTrack && video.audioTrackMetadataVerified !== true) ||
         !(video.blob instanceof Blob) || video.blob.size <= 0 || video.blob.size > MAX_VIDEO_EXPORT_BYTES ||
         video.sizeBytes !== video.blob.size || !video.videoUrl.startsWith('blob:')) {
