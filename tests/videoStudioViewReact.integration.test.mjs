@@ -1514,7 +1514,10 @@ function setRaceVisibilityForClearTest(value) { Object.defineProperty(window.doc
   assert.equal(harness.getActiveLongTimer(30_000), resumedLeaseB,
     'stale and duplicate callbacks from lease B cannot replace its resumed timer');
   window.document.dispatchEvent(new window.Event('visibilitychange'));
+  window.dispatchEvent(new window.Event('pageshow'));
   assert.equal(failedPageShowRemovals, 0);
+  assert.equal(harness.getActiveListenerCount('window', 'pageshow'), 1,
+    'retryable failed cleanup removes lease A listener while lease B remains subscribed');
   assert.ok(!revoked.includes(concurrentUrls[0]),
     'failed listener removals and lease A cleanup do not revoke lease B');
   window.removeEventListener = originalRemoveForConcurrent;
