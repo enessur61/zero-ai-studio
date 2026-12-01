@@ -37,6 +37,15 @@ export function scheduleDownloadUrlRevocation(
   let listenerCleanupInProgress = false;
   let listenerRegistrationDepth = 0;
   let listenerCleanupRequested = false;
+
+  // visibilityState is a host getter: it may throw or synchronously dispatch
+  // lifecycle events. Unknown visibility pauses progress until a later event
+  // can provide a reliable state.
+  const readVisibilityState = (): DocumentVisibilityState | null => {
+    if (!lifecycle.document) return 'visible';
+    try { return lifecycle.document.visibilityState; }
+    catch { return null; }
+  };
   let visibilityListenerRemoved = false;
   let pageshowListenerRemoved = false;
   let pagehideListenerRemoved = false;
@@ -102,7 +111,13 @@ export function scheduleDownloadUrlRevocation(
   // lifecycle handlers or invoke the callback synchronously before returning.
   let timerSchedulingGeneration: number | null = null;
   const arm = () => {
-    if (revoked || pageHidden || lifecycle.document?.visibilityState === 'hidden' ||
+    if (revoked || pageHidden || timerId !== null || timerSchedulingGeneration !== null) return;
+    const generationBeforeVisibilityRead = timerGeneration;
+    const visibilityState = readVisibilityState();
+    // A getter can synchronously run pagehide/pageshow and install a newer
+    // timer owner. The outer arm must not overwrite that transition.
+    if (revoked || pageHidden || generationBeforeVisibilityRead !== timerGeneration ||
+        visibilityState === null || visibilityState === 'hidden' ||
         timerId !== null || timerSchedulingGeneration !== null) return;
     if (remainingMs <= 0) { revokeOnce(); return; }
     const generation = ++timerGeneration;
@@ -128,9 +143,9 @@ export function scheduleDownloadUrlRevocation(
         const elapsed = Math.max(0, lifecycle.now() - startedAt);
         if (callbackGeneration !== timerGeneration || revoked) return;
         remainingMs = Math.max(0, remainingMs - elapsed);
-        const hidden = lifecycle.document?.visibilityState === 'hidden';
-        if (callbackGeneration !== timerGeneration || revoked) return;
-        if (hidden) return;
+        const visibilityState = readVisibilityState();
+        if (callbackGeneration !== timerGeneration || revoked || visibilityState === null) return;
+        if (visibilityState === 'hidden') return;
         if (remainingMs <= 0) revokeOnce();
         else arm();
       }, remainingMs);
@@ -155,7 +170,12 @@ export function scheduleDownloadUrlRevocation(
 
   function onVisibilityChange() {
     if (revoked) { removeListeners(); return; }
-    if (lifecycle.document?.visibilityState === 'hidden') clearTimer();
+    const generationBeforeVisibilityRead = timerGeneration;
+    const visibilityState = readVisibilityState();
+    if (revoked) { removeListeners(); return; }
+    // A nested lifecycle event supersedes this event's observation.
+    if (generationBeforeVisibilityRead !== timerGeneration) return;
+    if (visibilityState === null || visibilityState === 'hidden') clearTimer();
     else arm();
   }
 

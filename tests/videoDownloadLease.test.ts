@@ -964,6 +964,140 @@ try {
     assert.equal(fake.windowTarget.listenerCount('pageshow'), 0);
   }
 
+
+  // visibilityState is an untrusted host getter: a throw pauses the lease
+  // without aborting listener registration; a later reliable event resumes.
+  {
+    const fake = makeLifecycle();
+    const descriptor = Object.getOwnPropertyDescriptor(fake.documentTarget, 'visibilityState');
+    let reads = 0;
+    Object.defineProperty(fake.documentTarget, 'visibilityState', {
+      configurable: true,
+      get() {
+        reads += 1;
+        if (reads <= 2) throw new Error('synthetic visibilityState getter failure');
+        return 'visible';
+      },
+    });
+    const addsBefore = {
+      visibility: fake.documentTarget.addAttemptCount('visibilitychange'),
+      show: fake.windowTarget.addAttemptCount('pageshow'),
+      hide: fake.windowTarget.addAttemptCount('pagehide'),
+    };
+    scheduleDownloadUrlRevocation('blob:visibility-getter-throws', 5_000, fake.lifecycle);
+    assert.equal(fake.timers.size, 0, 'unknown initial visibility must not arm a timer');
+    assert.equal(fake.documentTarget.addAttemptCount('visibilitychange'), addsBefore.visibility + 1);
+    assert.equal(fake.windowTarget.addAttemptCount('pageshow'), addsBefore.show + 1);
+    assert.equal(fake.windowTarget.addAttemptCount('pagehide'), addsBefore.hide + 1);
+    fake.documentTarget.dispatch('visibilitychange');
+    assert.equal(fake.timers.size, 1, 'a later successful visibility read resumes exactly one timer');
+    assert.equal(fake.getScheduleAttempts(), 1);
+    fake.advance(4_999);
+    assert.equal(revoked.includes('blob:visibility-getter-throws'), false);
+    fake.advance(1);
+    assert.equal(revoked.filter((url) => url === 'blob:visibility-getter-throws').length, 1);
+    if (descriptor) Object.defineProperty(fake.documentTarget, 'visibilityState', descriptor);
+    else delete (fake.documentTarget as { visibilityState?: DocumentVisibilityState }).visibilityState;
+  }
+
+  // A visibility getter re-enters pagehide/pageshow while an addEventListener
+  // host callback is still on the stack. The nested pageshow owns the sole
+  // timer; the outer observation cannot install a duplicate generation.
+  {
+    const fake = makeLifecycle();
+    let nested = false;
+    Object.defineProperty(fake.documentTarget, 'visibilityState', {
+      configurable: true,
+      get() {
+        if (!nested) {
+          nested = true;
+          fake.windowTarget.dispatch('pagehide');
+          fake.windowTarget.dispatch('pageshow');
+        }
+        return 'visible';
+      },
+    });
+    fake.windowTarget.beforeAdd = (type) => {
+      if (type !== 'pagehide') return;
+      fake.documentTarget.dispatch('visibilitychange');
+      fake.windowTarget.dispatch('pageshow');
+    };
+    scheduleDownloadUrlRevocation('blob:nested-visibility-getter', 5_000, fake.lifecycle);
+    assert.equal(nested, true);
+    assert.equal(fake.windowTarget.addAttemptCount('pageshow'), 1);
+    assert.equal(fake.windowTarget.addAttemptCount('pagehide'), 1);
+    assert.equal(fake.documentTarget.addAttemptCount('visibilitychange'), 1);
+    assert.equal(fake.timers.size, 1, 'nested and outer callbacks leave one timer owner');
+    assert.equal(fake.getScheduleAttempts(), 1, 'nested visibility observations never duplicate scheduling');
+    fake.advance(5_000);
+    assert.equal(revoked.filter((url) => url === 'blob:nested-visibility-getter').length, 1);
+    assert.equal(fake.documentTarget.listenerCount('visibilitychange'), 0);
+    assert.equal(fake.windowTarget.listenerCount('pageshow'), 0);
+    assert.equal(fake.windowTarget.listenerCount('pagehide'), 0);
+  }
+
+  // Deep add/remove re-entry on the final registration: the getter first
+  // throws, then dispatches nested lifecycle transitions. Expiry happens
+  // before the host returns and attaches the final listener; repeated removal
+  // failures remain retryable without recursion or timer resurrection.
+  {
+    const fake = makeLifecycle();
+    let reads = 0;
+    let getterReentered = false;
+    Object.defineProperty(fake.documentTarget, 'visibilityState', {
+      configurable: true,
+      get() {
+        reads += 1;
+        if (reads === 1) throw new Error('first visibility read fails');
+        if (!getterReentered) {
+          getterReentered = true;
+          fake.windowTarget.dispatch('pagehide');
+          fake.windowTarget.dispatch('pageshow');
+        }
+        return 'visible';
+      },
+    });
+    const hostSetTimeout = fake.lifecycle.setTimeout;
+    let expireDuringNestedArm = true;
+    fake.lifecycle.setTimeout = (callback, delayMs) => {
+      const id = hostSetTimeout(callback, delayMs);
+      if (expireDuringNestedArm) {
+        expireDuringNestedArm = false;
+        callback();
+      }
+      return id;
+    };
+    fake.windowTarget.beforeAdd = (type) => {
+      if (type !== 'pagehide') return;
+      fake.documentTarget.dispatch('visibilitychange');
+      fake.windowTarget.dispatch('pageshow');
+    };
+    fake.windowTarget.failAdd('pagehide', 'after');
+    fake.windowTarget.failRemove('pagehide', 2);
+    const schedulesBefore = fake.getScheduleAttempts();
+    scheduleDownloadUrlRevocation('blob:deep-host-reentry', 5_000, fake.lifecycle);
+    assert.equal(revoked.filter((url) => url === 'blob:deep-host-reentry').length, 1,
+      'synchronous expiry while registering the final listener revokes once');
+    assert.equal(fake.getScheduleAttempts() - schedulesBefore, 1);
+    assert.equal(fake.documentTarget.listenerCount('visibilitychange'), 0);
+    assert.equal(fake.windowTarget.listenerCount('pageshow'), 0);
+    assert.equal(fake.windowTarget.listenerCount('pagehide'), 1,
+      'late attach after host return is retained only while removal keeps failing');
+    assert.equal(fake.windowTarget.addAttemptCount('pagehide'), 1,
+      'terminal re-entry cannot register the final listener twice');
+    const removeAttemptsBeforeRetry = fake.windowTarget.removeAttemptCount('pagehide');
+    fake.windowTarget.dispatch('pagehide');
+    assert.equal(fake.windowTarget.listenerCount('pagehide'), 1,
+      'first later cleanup retry may still fail');
+    fake.windowTarget.dispatch('pagehide');
+    assert.equal(fake.windowTarget.listenerCount('pagehide'), 0,
+      'second later cleanup retry removes the late attachment');
+    assert.equal(fake.windowTarget.removeAttemptCount('pagehide') - removeAttemptsBeforeRetry, 2);
+    assert.equal(fake.getScheduleAttempts() - schedulesBefore, 1,
+      'terminal callbacks never re-arm');
+    assert.equal(revoked.filter((url) => url === 'blob:deep-host-reentry').length, 1);
+  }
+
   console.log('videoDownloadLease: visible-time lease, hidden/pagehide pause, pageshow resume, stale timer and exact-once cleanup fixtures passed');
 } finally {
   URL.revokeObjectURL = originalRevoke;

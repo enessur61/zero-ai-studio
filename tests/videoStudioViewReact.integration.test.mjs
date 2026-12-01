@@ -1132,6 +1132,88 @@ function setRaceVisibilityForClearTest(value) { Object.defineProperty(window.doc
   assert.ok(!revoked.includes(soundtrackUrl));
   await act(async () => { removeReentryRoot.unmount(); });
 
+
+  // Actual React share/download path: visibilityState throws, then re-enters
+  // multiple lifecycle events while the final pagehide listener is registering.
+  // Timer expiry occurs before host return/late attachment; repeated removals
+  // retry without duplicate registration, timer resurrection or URL ownership leaks.
+  const nestedVisibilityRootNode = window.document.createElement('div');
+  window.document.body.appendChild(nestedVisibilityRootNode);
+  const nestedVisibilityRoot = createRoot(nestedVisibilityRootNode);
+  await act(async () => { nestedVisibilityRoot.render(renderView()); await tick(); });
+  await clickButton((label) => label.includes('Video rendern'));
+  assert.equal(renderCalls.length, 18);
+  await settleRender(17);
+  assert.equal(renderCalls[17].result.audioPlaybackVerified, false);
+  nativeShareMode = 'unavailable';
+  await clickButton((label) => label.includes('Auf dem iPhone teilen oder sichern'));
+  const nestedVisibilityPreview = renderCalls[17].result.videoUrl;
+  const nestedVisibilityAudio = soundtrackUrl;
+  const visibilityDescriptor = Object.getOwnPropertyDescriptor(window.document, 'visibilityState');
+  let visibilityReads = 0;
+  let visibilityNested = false;
+  Object.defineProperty(window.document, 'visibilityState', {
+    configurable: true,
+    get() {
+      visibilityReads += 1;
+      if (visibilityReads === 1) throw new Error('synthetic visibilityState getter failure');
+      if (!visibilityNested) {
+        visibilityNested = true;
+        window.dispatchEvent(new window.Event('pagehide'));
+        window.dispatchEvent(new window.Event('pageshow'));
+        window.document.dispatchEvent(new window.Event('visibilitychange'));
+      }
+      return 'visible';
+    },
+  });
+  const addCountsBeforeNested = {
+    visibility: harness.getListenerAddAttempts('document', 'visibilitychange'),
+    show: harness.getListenerAddAttempts('window', 'pageshow'),
+    hide: harness.getListenerAddAttempts('window', 'pagehide'),
+  };
+  const schedulesBeforeNested = harness.getLongTimerScheduleAttempts();
+  const handoffsBeforeNested = anchorHandoffs.length;
+  harness.reenterOnNextAddEventListener('window', 'pagehide',
+    ['visibilitychange', 'pagehide', 'pageshow', 'visibilitychange'], 'before');
+  harness.failNextAddEventListener('window', 'pagehide', 'after');
+  harness.failNextRemoveEventListener('window', 'pagehide', 2);
+  await clickButton((label) => label.includes('Auf dem iPhone teilen oder sichern'));
+  const nestedVisibilityDownload = anchorHandoffs.at(-1).href;
+  assert.equal(anchorHandoffs.length, handoffsBeforeNested + 1);
+  assert.equal(visibilityNested, true, 'visibility getter re-entered nested lifecycle events');
+  assert.equal(harness.getListenerAddAttempts('document', 'visibilitychange') - addCountsBeforeNested.visibility, 1);
+  assert.equal(harness.getListenerAddAttempts('window', 'pageshow') - addCountsBeforeNested.show, 1);
+  assert.equal(harness.getListenerAddAttempts('window', 'pagehide') - addCountsBeforeNested.hide, 1,
+    'late final registration is attempted only once');
+  assert.equal(revoked.filter((url) => url === nestedVisibilityDownload).length, 1,
+    'real React download URL is revoked exactly once on nested terminal expiry');
+  assert.equal(harness.getLongTimerScheduleAttempts(), schedulesBeforeNested + 1,
+    'only one lease timer is scheduled despite nested getter observations');
+  assert.equal(harness.getActiveListenerCount('document', 'visibilitychange'), 0);
+  assert.equal(harness.getActiveListenerCount('window', 'pageshow'), 0);
+  assert.equal(harness.getActiveListenerCount('window', 'pagehide'), 1,
+    'late pagehide attachment remains only while removals fail');
+  const nestedPagehideRemoveBefore = harness.getRemoveAttempts('window', 'pagehide');
+  window.dispatchEvent(new window.Event('pagehide'));
+  assert.equal(harness.getActiveListenerCount('window', 'pagehide'), 1,
+    'first terminal retry may still fail');
+  window.dispatchEvent(new window.Event('pagehide'));
+  assert.equal(harness.getActiveListenerCount('window', 'pagehide'), 0,
+    'second terminal retry removes late attachment');
+  assert.equal(harness.getRemoveAttempts('window', 'pagehide') - nestedPagehideRemoveBefore, 2);
+  assert.equal(harness.getLongTimerScheduleAttempts(), schedulesBeforeNested + 1,
+    'post-revoke retries never schedule another timer');
+  assert.equal(revoked.filter((url) => url === nestedVisibilityDownload).length, 1);
+  assert.ok(!revoked.includes(nestedVisibilityPreview), 'download lease does not own React preview');
+  assert.ok(!revoked.includes(nestedVisibilityAudio), 'borrowed soundtrack remains outside lease ownership');
+  if (visibilityDescriptor) Object.defineProperty(window.document, 'visibilityState', visibilityDescriptor);
+  else delete window.document.visibilityState;
+  await selectProject('project-b');
+  await selectProject('project-a');
+  assert.ok(revoked.includes(nestedVisibilityPreview), 'A→B→A releases preview independently');
+  assert.ok(!revoked.includes(nestedVisibilityAudio));
+  await act(async () => { nestedVisibilityRoot.unmount(); });
+
   console.log('VideoStudioView + renderTimelineVideo React DOM integration: StrictMode, actual MediaRecorder, A→B→A abort, audio resume abort, recording unmount, late-result revocation, preview ownership, native File share, AbortError, share-unavailable, download-requested versus opened, preview ownership and borrowed audio ownership covered.');
 } finally {
   URL.revokeObjectURL = originalRevoke;
