@@ -123,7 +123,7 @@ export async function apiRequest<T>(url: string, options?: RequestInit): Promise
       if (errorData.code === 'OPERATION_REPLAY' && typeof operation?.operationId === 'string') {
         try {
           const statusResponse = await fetch(`/api/zero/operations/${encodeURIComponent(operation.operationId)}`, {
-            credentials: 'same-origin', cache: 'no-store', headers: { Accept: 'application/json' },
+            credentials: 'same-origin', cache: 'no-store', headers: { Accept: 'application/json' }, signal: controller.signal,
           });
           if (statusResponse.ok) {
             const statusPayload = await statusResponse.json() as { operation?: ZeroOperationStatus };
@@ -153,7 +153,7 @@ export async function apiRequest<T>(url: string, options?: RequestInit): Promise
       throw new Error('ZERO hat zu lange auf den Server gewartet (3 Minuten). Bitte denselben Auftrag erneut versuchen.');
     }
     if (error instanceof TypeError) {
-      throw new Error('ZERO konnte den Server nicht erreichen. Prüfe deine Internetverbindung und versuche es erneut.');
+      throw new TypeError('ZERO konnte den Server nicht erreichen. Prüfe deine Internetverbindung und versuche es erneut.');
     }
     throw error;
   } finally {
@@ -162,7 +162,10 @@ export async function apiRequest<T>(url: string, options?: RequestInit): Promise
   }
 }
 
+export class PiperUnavailableError extends Error {}
+
 const PIPER_MAX_RETRIES = 3;
+const PIPER_INITIAL_BUDGET_MS = 60_000;
 const PIPER_RETRY_BUDGET_MS = 30_000;
 
 function throwIfPiperAborted(signal?: AbortSignal): void {
@@ -198,8 +201,9 @@ export async function requestPiperVoiceover(text: string, signal?: AbortSignal):
   signal?.addEventListener('abort', forwardAbort, { once: true });
   if (signal?.aborted) forwardAbort();
   let recoveryTimer: ReturnType<typeof setTimeout> | undefined;
-  const pendingError = () => new Error('Piper verarbeitet diesen Auftrag noch. Ein erneuter Versuch verwendet denselben Auftrag.');
+  const pendingError = () => new PiperUnavailableError('Piper verarbeitet diesen Auftrag noch. Ein erneuter Versuch verwendet denselben Auftrag.');
   try {
+    recoveryTimer = setTimeout(() => recovery.abort(), PIPER_INITIAL_BUDGET_MS);
     for (let attempt = 0; attempt <= PIPER_MAX_RETRIES; attempt++) {
       throwIfPiperAborted(signal);
       let result: unknown;
@@ -227,7 +231,8 @@ export async function requestPiperVoiceover(text: string, signal?: AbortSignal):
       const payload = result as Record<string, unknown>;
       if (payload.status === 'processing') {
         if (attempt === PIPER_MAX_RETRIES) throw pendingError();
-        if (recoveryTimer === undefined) {
+        if (attempt === 0) {
+          clearTimeout(recoveryTimer);
           recoveryTimer = setTimeout(() => recovery.abort(), PIPER_RETRY_BUDGET_MS);
         }
         const suggestedDelay = typeof payload.retryAfterSeconds === 'number' && Number.isFinite(payload.retryAfterSeconds)
