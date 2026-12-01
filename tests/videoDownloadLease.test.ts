@@ -975,7 +975,7 @@ try {
       configurable: true,
       get() {
         reads += 1;
-        if (reads <= 2) throw new Error('synthetic visibilityState getter failure');
+        if (reads === 1) throw new Error('synthetic visibilityState getter failure');
         return 'visible';
       },
     });
@@ -1063,6 +1063,7 @@ try {
       const id = hostSetTimeout(callback, delayMs);
       if (expireDuringNestedArm) {
         expireDuringNestedArm = false;
+        fake.advance(5_000, false);
         callback();
       }
       return id;

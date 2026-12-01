@@ -1174,7 +1174,7 @@ function setRaceVisibilityForClearTest(value) { Object.defineProperty(window.doc
   const schedulesBeforeNested = harness.getLongTimerScheduleAttempts();
   const handoffsBeforeNested = anchorHandoffs.length;
   harness.reenterOnNextAddEventListener('window', 'pagehide',
-    ['visibilitychange', 'pagehide', 'pageshow', 'visibilitychange'], 'before');
+    ['visibilitychange', 'pagehide', 'pageshow', 'visibilitychange', 'fire:60000'], 'before');
   harness.failNextAddEventListener('window', 'pagehide', 'after');
   harness.failNextRemoveEventListener('window', 'pagehide', 2);
   await clickButton((label) => label.includes('Auf dem iPhone teilen oder sichern'));
