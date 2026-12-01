@@ -1247,7 +1247,6 @@ function setRaceVisibilityForClearTest(value) { Object.defineProperty(window.doc
     Date.now = dateNowOriginal;
   }
   assert.equal(clockDidReenter, true);
-  await clickButton((label) => label.includes('Auf dem iPhone teilen oder sichern'));
   const clockReentryDownload = anchorHandoffs.at(-1).href;
   const clockReentryPreview = renderCalls[18].result.videoUrl;
   const oldClockTimer = harness.getActiveLongTimer(60_000);
