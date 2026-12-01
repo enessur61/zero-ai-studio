@@ -69,3 +69,11 @@ Persistence of OpenCode's own auth/session data depends on the hosting filesyste
 
 
 The preference order currently includes known free chat models such as MiMo, DeepSeek V4.1 Flash, Nemotron 3.5, Big Pickle, Tidepool, Seaglass, Iceman, Beam, Flint 40B and Hy4 Flash. This list does not restrict discovery: any live catalog model can be surfaced if and only if it passes the same provider, enabled/active and exact-zero input/output/cache pricing checks. A model that fails any check is rejected before generation.
+
+## Batch 56 repository audit snapshot — 2026-12-01
+
+- Full repository/Actions review: `docs/security/ZERO_REPOSITORY_AUDIT_BATCH56.md`.
+- Exact 44-wheel PyPI supplier inventory: `docs/security/ZERO_PYPI_SUPPLIER_ALLOWLIST_V1_2.json`; all approvals remain empty and fail-closed.
+- Migration 0012's witness-vote test now distinguishes `WITNESS_OPERATOR` submission from independent `RESULT_VERIFIER` verification; the PostgreSQL workflow path filter now covers migrations 0006–0012.
+- Llama UI performance/licensing copy now reflects the missing weights, signed source revision, license acceptance and real-device evidence. Both Core ML catalog entries remain disabled and untested.
+- PR #124 remains Draft, divergent and unmerged. Follow-up CI is required before any migration or release decision.
