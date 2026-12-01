@@ -1423,6 +1423,64 @@ try {
     assert.equal(revoked.filter((url) => url === 'blob:interleaved-second').length, 1);
   }
 
+  // A failed listener removal can synchronously dispatch another terminal
+  // event while cleanup is active. That nested event must request one bounded
+  // retry after the host call unwinds; URL revocation may itself re-enter and
+  // throw, but it is attempted exactly once and stale callbacks stay inert.
+  {
+    const fake = makeLifecycle();
+    scheduleDownloadUrlRevocation('blob:reentrant-revoke-throws', 1_000, fake.lifecycle);
+    const timer = [...fake.timers.values()][0];
+    let nestedVisibilityRemoval = false;
+    let nestedPageShowRemoval = false;
+    fake.documentTarget.failRemove('visibilitychange', 2);
+    fake.documentTarget.beforeRemove = (type) => {
+      if (type === 'visibilitychange' && !nestedVisibilityRemoval) {
+        nestedVisibilityRemoval = true;
+        fake.documentTarget.dispatch('visibilitychange');
+      }
+    };
+    fake.windowTarget.failRemove('pageshow', 1);
+    fake.windowTarget.beforeRemove = (type) => {
+      if (type === 'pageshow' && !nestedPageShowRemoval) {
+        nestedPageShowRemoval = true;
+        fake.windowTarget.dispatch('pageshow');
+      }
+    };
+    const previousRevoke = URL.revokeObjectURL;
+    let revokeAttempts = 0;
+    URL.revokeObjectURL = (url: string) => {
+      assert.equal(url, 'blob:reentrant-revoke-throws');
+      revokeAttempts += 1;
+      fake.windowTarget.dispatch('pagehide');
+      fake.windowTarget.dispatch('pageshow');
+      fake.documentTarget.dispatch('visibilitychange');
+      throw new Error('synthetic revokeObjectURL failure after lifecycle re-entry');
+    };
+    try {
+      fake.advance(1_000);
+      assert.equal(nestedVisibilityRemoval, true);
+      assert.equal(nestedPageShowRemoval, true);
+      assert.equal(revokeAttempts, 1, 'throwing revokeObjectURL is still attempted exactly once');
+      assert.equal(fake.documentTarget.listenerCount('visibilitychange'), 0,
+        're-entrant terminal event retries failed visibility listener removal');
+      assert.equal(fake.windowTarget.listenerCount('pageshow'), 0,
+        'bounded retry removes pageshow listener after synchronous re-entry');
+      assert.equal(fake.windowTarget.listenerCount('pagehide'), 0);
+      assert.equal(fake.timers.size, 0, 'revocation leaves no active timer');
+      const schedules = fake.getScheduleAttempts();
+      timer.callback();
+      timer.callback();
+      fake.documentTarget.dispatch('visibilitychange');
+      fake.windowTarget.dispatch('pageshow');
+      assert.equal(fake.getScheduleAttempts(), schedules,
+        'late callbacks and post-revoke events cannot create another timer');
+      assert.equal(revokeAttempts, 1, 'late callbacks cannot retry URL revocation');
+    } finally {
+      URL.revokeObjectURL = previousRevoke;
+    }
+  }
+
   console.log('videoDownloadLease: visible-time lease, hidden/pagehide pause, pageshow resume, stale timer and exact-once cleanup fixtures passed');
 } finally {
   URL.revokeObjectURL = originalRevoke;

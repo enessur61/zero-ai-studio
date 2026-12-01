@@ -35,6 +35,7 @@ export function scheduleDownloadUrlRevocation(
   let pageHidden = false;
 
   let listenerCleanupInProgress = false;
+  let listenerCleanupRetryInProgress = false;
   let listenerRegistrationDepth = 0;
   let listenerCleanupRequested = false;
 
@@ -94,7 +95,13 @@ export function scheduleDownloadUrlRevocation(
     }
     // removeEventListener is host code too: it may synchronously dispatch
     // lifecycle events. Do not recursively enter the same cleanup sequence.
-    if (listenerCleanupInProgress) return;
+    if (listenerCleanupInProgress) {
+      listenerCleanupRequested = true;
+      return;
+    }
+    // Consume a deferred retry when a fresh cleanup pass starts. A nested
+    // lifecycle event during this pass may request one further attempt.
+    listenerCleanupRequested = false;
     listenerCleanupInProgress = true;
     try {
       if (!visibilityListenerRemoved) {
@@ -117,6 +124,15 @@ export function scheduleDownloadUrlRevocation(
       }
     } finally {
       listenerCleanupInProgress = false;
+      // If a terminal event arrived while host removal was in progress, retry
+      // once after the host call unwinds. Bound this drain: a hostile host that
+      // dispatches on every failed removal must wait for the next real event.
+      if (listenerCleanupRequested && !listenerCleanupRetryInProgress) {
+        listenerCleanupRequested = false;
+        listenerCleanupRetryInProgress = true;
+        try { removeListeners(); }
+        finally { listenerCleanupRetryInProgress = false; }
+      }
     }
   };
 

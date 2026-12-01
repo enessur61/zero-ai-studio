@@ -1545,6 +1545,92 @@ function setRaceVisibilityForClearTest(value) { Object.defineProperty(window.doc
     'duplicate and stale callbacks cannot revoke either URL twice');
   assert.ok(!revoked.includes(soundtrackUrl), 'concurrent download leases never revoke borrowed audio');
 
+  // Actual React download: removeEventListener dispatches a nested terminal
+  // event and throws; URL.revokeObjectURL then dispatches lifecycle events and
+  // throws as well. Cleanup must retry after host re-entry, attempt URL release
+  // once, and remain independent of React unmount/remount.
+  while (harness.getActiveLongTimer(60_000)) harness.fireLongTimer(60_000);
+  const revokeReentryNode = window.document.createElement('div');
+  window.document.body.appendChild(revokeReentryNode);
+  const revokeReentryRoot = createRoot(revokeReentryNode);
+  await act(async () => { revokeReentryRoot.render(renderView()); await tick(); });
+  await clickButton((label) => label.includes('Video rendern'));
+  assert.equal(renderCalls.length, 22);
+  await settleRender(21);
+  assert.equal(renderCalls[21].result.audioPlaybackVerified, false);
+  nativeShareMode = 'unavailable';
+  await clickButton((label) => label.includes('Auf dem iPhone teilen oder sichern'));
+  const reentrantRevokeUrl = anchorHandoffs.at(-1).href;
+  const reentrantRevokePreview = renderCalls[21].result.videoUrl;
+  const reentrantRevokeTimer = harness.getActiveLongTimer(60_000);
+  assert.ok(reentrantRevokeTimer);
+  const originalRemoveForRevoke = window.removeEventListener;
+  let nestedRemovalDispatch = false;
+  let pageShowRemovalFailures = 1;
+  window.removeEventListener = function(type, listener, options) {
+    if (type === 'pageshow' && !nestedRemovalDispatch) {
+      nestedRemovalDispatch = true;
+      window.dispatchEvent(new window.Event('pageshow'));
+      throw new Error('synthetic reentrant removeEventListener failure');
+    }
+    if (type === 'pagehide' && pageShowRemovalFailures > 0) {
+      pageShowRemovalFailures -= 1;
+      throw new Error('synthetic pagehide listener removal failure');
+    }
+    return originalRemoveForRevoke.call(this, type, listener, options);
+  };
+  const originalRevokeForReentry = URL.revokeObjectURL;
+  let reentrantRevokeAttempts = 0;
+  URL.revokeObjectURL = (url) => {
+    if (url === reentrantRevokeUrl) {
+      reentrantRevokeAttempts += 1;
+      window.dispatchEvent(new window.Event('pagehide'));
+      window.dispatchEvent(new window.Event('pageshow'));
+      window.document.dispatchEvent(new window.Event('visibilitychange'));
+      throw new Error('synthetic URL.revokeObjectURL failure after lifecycle re-entry');
+    }
+    return originalRevokeForReentry(url);
+  };
+  try {
+    harness.advanceTime(60_000);
+    reentrantRevokeTimer.callback();
+  } finally {
+    window.removeEventListener = originalRemoveForRevoke;
+    URL.revokeObjectURL = originalRevokeForReentry;
+  }
+  assert.equal(nestedRemovalDispatch, true,
+    'listener removal host callback synchronously dispatched pageshow');
+  assert.equal(reentrantRevokeAttempts, 1,
+    'throwing URL.revokeObjectURL is attempted exactly once');
+  assert.equal(harness.getActiveLongTimer(60_000), null,
+    'revocation and nested events leave no active timer');
+  assert.equal(harness.getActiveListenerCount('document', 'visibilitychange'), 0,
+    're-entrant visibility listener cleanup completes');
+  assert.equal(harness.getActiveListenerCount('window', 'pageshow'), 0,
+    're-entrant pageshow listener cleanup completes');
+  assert.equal(harness.getActiveListenerCount('window', 'pagehide'), 0,
+    'failed pagehide removal is retried by nested terminal dispatch');
+  const schedulesAfterRevoke = harness.getLongTimerScheduleAttempts();
+  reentrantRevokeTimer.callback();
+  window.dispatchEvent(new window.Event('pageshow'));
+  window.document.dispatchEvent(new window.Event('visibilitychange'));
+  assert.equal(harness.getLongTimerScheduleAttempts(), schedulesAfterRevoke,
+    'late callbacks and post-revoke events cannot schedule another timer');
+  assert.equal(reentrantRevokeAttempts, 1,
+    'late callback cannot retry URL revocation after the host throws');
+  await act(async () => { revokeReentryRoot.unmount(); });
+  assert.ok(revoked.includes(reentrantRevokePreview),
+    'React unmount still releases the independent preview');
+  assert.ok(!revoked.includes(soundtrackUrl),
+    're-entrant download cleanup never releases borrowed soundtrack');
+  const revokeRemountNode = window.document.createElement('div');
+  window.document.body.appendChild(revokeRemountNode);
+  const revokeRemountRoot = createRoot(revokeRemountNode);
+  await act(async () => { revokeRemountRoot.render(renderView()); await tick(); });
+  await act(async () => { revokeRemountRoot.unmount(); });
+  assert.equal(reentrantRevokeAttempts, 1,
+    'React remount does not acquire or retry the prior download URL');
+
   console.log('VideoStudioView + renderTimelineVideo React DOM integration: StrictMode, actual MediaRecorder, A→B→A abort, audio resume abort, recording unmount, late-result revocation, preview ownership, native File share, AbortError, share-unavailable, download-requested versus opened, preview ownership and borrowed audio ownership covered.');
 } finally {
   URL.revokeObjectURL = originalRevoke;
