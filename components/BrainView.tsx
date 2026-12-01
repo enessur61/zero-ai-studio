@@ -34,6 +34,7 @@ interface BrainViewProps {
   projects: StudioProject[];
   initialRuns: AutomationRun[];
   initialMode?: 'assistant' | 'web' | 'automation';
+  onUseAsFilmIdea?: (idea: string) => void;
 }
 
 export function BrainView({
@@ -41,6 +42,7 @@ export function BrainView({
   projects,
   initialRuns,
   initialMode = 'assistant',
+  onUseAsFilmIdea,
 }: BrainViewProps) {
   const [mode, setMode] = useState<'assistant' | 'web' | 'automation'>(initialMode);
 
@@ -785,6 +787,9 @@ export function BrainView({
                   }`}
                 >
                   {m.content}
+                  {m.role === 'assistant' && m.content.trim() && onUseAsFilmIdea && (
+                    <button type="button" disabled={chatLoading} onClick={() => onUseAsFilmIdea(m.content)} className="mt-3 block min-h-[44px] rounded-lg border border-sky-400/30 px-3 text-xs font-medium text-sky-200 disabled:opacity-50">Als Filmidee übernehmen</button>
+                  )}
                   {m.routingSteps && m.routingSteps.length > 0 && (
                     <div className="mt-3 pt-2.5 border-t border-white/[0.08] text-[11px] text-slate-400 font-mono space-y-0.5">
                       {m.routingSteps.map((step, idx) => (
