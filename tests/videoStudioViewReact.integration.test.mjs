@@ -1444,8 +1444,9 @@ function setRaceVisibilityForClearTest(value) { Object.defineProperty(window.doc
     'duplicate callback after unmount cannot revoke the URL twice');
   assert.ok(!revoked.includes(soundtrackUrl));
 
-  // Two real Blob-download handoffs may coexist. Each lease owns its own
-  // URL and timer across lifecycle storms and React unmount/remount.
+  // Two real Blob-download handoffs may coexist. The older lease expires
+  // inside the newer lease's pagehide clearTimeout host call. Host cleanup
+  // failures, stale callbacks and React unmount/remount must remain isolated.
   const concurrentRootNode = window.document.createElement('div');
   window.document.body.appendChild(concurrentRootNode);
   const concurrentRoot = createRoot(concurrentRootNode);
@@ -1457,51 +1458,86 @@ function setRaceVisibilityForClearTest(value) { Object.defineProperty(window.doc
     videoDecodeVerified: true,
     skipNativeShare: true,
   };
-  await shareOrDownloadVideo({ ...concurrentOptions, fileName: 'Concurrent-A' });
+  // Lease B is registered first; lease A starts 30 seconds later. Thus A
+  // can expire while B is pausing, while B still has 30 seconds remaining.
   await shareOrDownloadVideo({ ...concurrentOptions, fileName: 'Concurrent-B' });
+  harness.advanceTime(30_000);
+  await shareOrDownloadVideo({ ...concurrentOptions, fileName: 'Concurrent-A' });
   const concurrentUrls = anchorHandoffs.slice(-2).map((handoff) => handoff.href);
   assert.equal(new Set(concurrentUrls).size, 2, 'two handoffs receive independent Blob URLs');
   assert.ok(concurrentUrls.every((url) => url.startsWith('blob:')));
   const concurrentTimers = harness.longTimers.filter((timer) =>
     timer.delay === 60_000 && !timer.cleared && !timer.fired);
   assert.equal(concurrentTimers.length, 2, 'two simultaneous downloads retain two independent timers');
-  const [leaseTimerA, leaseTimerB] = concurrentTimers;
-  window.dispatchEvent(new window.Event('pagehide'));
-  assert.ok(leaseTimerA.cleared && leaseTimerB.cleared,
-    'pagehide pauses both leases without revoking either URL');
+  const [leaseTimerB, leaseTimerA] = concurrentTimers;
+  const originalClearForConcurrent = window.clearTimeout;
+  let clearReentered = false;
+  window.clearTimeout = (id) => {
+    if (!clearReentered && id === leaseTimerB.id) {
+      clearReentered = true;
+      leaseTimerA.callback();
+      throw new Error('synthetic clearTimeout failure after other lease expiry');
+    }
+    return originalClearForConcurrent(id);
+  };
+  const originalNowForConcurrent = Date.now;
+  let clockReads = 0;
+  Date.now = () => (++clockReads === 1 ? 60_000 : 30_000);
+  const originalRemoveForConcurrent = window.removeEventListener;
+  let failedPageShowRemovals = 3;
+  window.removeEventListener = function(type, listener, options) {
+    if (type === 'pageshow' && failedPageShowRemovals > 0) {
+      failedPageShowRemovals -= 1;
+      throw new Error('synthetic removeEventListener failure');
+    }
+    return originalRemoveForConcurrent.call(this, type, listener, options);
+  };
+  try {
+    window.dispatchEvent(new window.Event('pagehide'));
+  } finally {
+    window.clearTimeout = originalClearForConcurrent;
+    Date.now = originalNowForConcurrent;
+  }
+  assert.equal(clearReentered, true,
+    'first lease timer expires during second lease clearTimeout');
+  assert.equal(revoked.filter((url) => url === concurrentUrls[1]).length, 1,
+    'expired lease A revokes only its own URL during lease B pagehide');
+  assert.equal(revoked.filter((url) => url === concurrentUrls[0]).length, 0,
+    'lease A expiry does not revoke lease B');
+  assert.ok(leaseTimerB.cleared === false || leaseTimerB.fired === false,
+    'failed clearTimeout may leave the old physical timer pending');
   window.dispatchEvent(new window.Event('pageshow'));
-  const resumedTimers = harness.longTimers.filter((timer) =>
-    timer.delay === 60_000 && !timer.cleared && !timer.fired);
-  assert.equal(resumedTimers.length, 2, 'pageshow independently resumes both download leases');
+  const resumedLeaseB = harness.getActiveLongTimer(30_000);
+  assert.ok(resumedLeaseB, 'lease B resumes with only its remaining active time');
+  leaseTimerB.callback();
+  leaseTimerB.callback();
+  assert.equal(harness.getActiveLongTimer(30_000), resumedLeaseB,
+    'stale and duplicate callbacks from lease B cannot replace its resumed timer');
   window.document.dispatchEvent(new window.Event('visibilitychange'));
-  window.dispatchEvent(new window.Event('pageshow'));
-  assert.equal(harness.longTimers.filter((timer) =>
-    timer.delay === 60_000 && !timer.cleared && !timer.fired).length, 2,
-    'nested/repeated lifecycle events do not duplicate either timer');
+  assert.equal(failedPageShowRemovals, 0);
+  assert.ok(!revoked.includes(concurrentUrls[0]),
+    'failed listener removals and lease A cleanup do not revoke lease B');
+  window.removeEventListener = originalRemoveForConcurrent;
+
   await act(async () => { concurrentRoot.unmount(); });
-  assert.ok(concurrentUrls.every((url) => !revoked.includes(url)),
-    'React unmount does not revoke either active download URL');
+  assert.ok(!revoked.includes(concurrentUrls[0]),
+    'React unmount does not revoke the active lease B URL');
   const remountNode = window.document.createElement('div');
   window.document.body.appendChild(remountNode);
   const remountRoot = createRoot(remountNode);
   await act(async () => { remountRoot.render(renderView()); await tick(); });
-  assert.ok(concurrentUrls.every((url) => !revoked.includes(url)),
-    'a fresh React mount does not take ownership of previous download URLs');
+  assert.ok(!revoked.includes(concurrentUrls[0]),
+    'React remount does not take ownership of prior download leases');
   await act(async () => { remountRoot.unmount(); });
-  harness.advanceTime(60_000);
-  for (const timer of resumedTimers) {
-    if (timer.cleared || timer.fired) continue;
-    timer.cleared = true;
-    timer.callback();
-  }
+  harness.advanceTime(30_000);
+  resumedLeaseB.callback();
   assert.equal(revoked.filter((url) => url === concurrentUrls[0]).length, 1,
-    'first lease revokes only its own URL exactly once');
-  assert.equal(revoked.filter((url) => url === concurrentUrls[1]).length, 1,
-    'second lease revokes only its own URL exactly once');
+    'lease B revokes only its own URL after its remaining active time');
+  resumedLeaseB.callback();
   leaseTimerA.callback();
   leaseTimerB.callback();
   assert.equal(revoked.filter((url) => concurrentUrls.includes(url)).length, 2,
-    'stale pre-resume callbacks cannot revoke either lease twice');
+    'duplicate and stale callbacks cannot revoke either URL twice');
   assert.ok(!revoked.includes(soundtrackUrl), 'concurrent download leases never revoke borrowed audio');
 
   console.log('VideoStudioView + renderTimelineVideo React DOM integration: StrictMode, actual MediaRecorder, A→B→A abort, audio resume abort, recording unmount, late-result revocation, preview ownership, native File share, AbortError, share-unavailable, download-requested versus opened, preview ownership and borrowed audio ownership covered.');
