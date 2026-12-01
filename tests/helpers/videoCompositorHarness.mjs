@@ -236,6 +236,7 @@ class FakeMediaRecorder {
     if (recorderMode === 'start-throws') throw new Error('fake-recorder-start-failure');
     this.state = 'recording';
     recorderStartFrameMs = frameClockMs;
+    if (recorderMode === 'unsupported-mp4-codec') { this.mimeType = 'video/mp4;codecs=vp9,opus'; queueMicrotask(() => this.onstart?.()); }
     if (recorderMode === 'early-stop') window.setTimeout(() => this.stop(), 0);
     if (recorderMode === 'error') window.setTimeout(() => { this.state = 'inactive'; this.onerror?.({ error: new Error('fake-recorder-error') }); this.onstop?.(); }, 0);
   }
@@ -260,14 +261,16 @@ class FakeMediaRecorder {
     else finish();
   }
 }
+const mediaDestinations = new WeakSet();
+let carrierStartCount = 0, carrierStopCount = 0;
 class FakeAudioContext {
   state = 'running'; currentTime = 0; destination = {};
   constructor() { if (recorderMode === 'audio-suspended' || recorderMode === 'audio-resume-pending') this.state = 'suspended'; }
   async decodeAudioData() { return { duration: 1 }; }
-  createMediaStreamDestination() { return { stream: new FakeMediaStream([new FakeTrack('audio')]) }; }
+  createMediaStreamDestination() { const dest = { stream: new FakeMediaStream([new FakeTrack('audio')]) }; mediaDestinations.add(dest); return dest; }
   createBufferSource() { return { connect(node) { return node; }, start(when, offset, duration) { audioSourceStarts.push({ when, offset, duration }); }, stop() { sourceStopCount += 1; } }; }
-  createOscillator() { return { connect(node) { return node; }, start() {}, stop() { keepAliveStopCount += 1; }, disconnect() {} }; }
-  createGain() { return { gain: { value: 1 }, connect(node) { return node; } }; }
+  createOscillator() { let connectedGain; const isCarrier = () => mediaDestinations.has(connectedGain?.destination); return { connect(node) { connectedGain = node; return node; }, start() { if (isCarrier()) carrierStartCount += 1; }, stop() { if (isCarrier()) carrierStopCount += 1; else keepAliveStopCount += 1; }, disconnect() {} }; }
+  createGain() { return { gain: { value: 1 }, destination: undefined, connect(node) { this.destination = node; return node; }, disconnect() {} }; }
   async close() { audioCloseCount += 1; }
   async resume() { if (recorderMode === 'audio-resume-pending') return await new Promise((resolve) => { resolveAudioResume = () => { this.state = 'running'; resolve(); }; }); if (recorderMode !== 'audio-suspended') this.state = 'running'; }
 }
@@ -387,6 +390,8 @@ async function render(mode, withAudio = true, extraOptions = {}) {
     get audioCloseCount() { return audioCloseCount; },
     get sourceStopCount() { return sourceStopCount; },
     get keepAliveStopCount() { return keepAliveStopCount; },
+    get carrierStartCount() { return carrierStartCount; },
+    get carrierStopCount() { return carrierStopCount; },
     get opfsWriterAbortCount() { return opfsWriterAbortCount; },
     get opfsEntryRemoveCount() { return opfsEntryRemoveCount; },
     get opfsGetFileCount() { return opfsGetFileCount; },
