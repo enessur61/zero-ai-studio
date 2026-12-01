@@ -362,7 +362,7 @@ export function FilmDirectorView({
             }),
             signal,
           });
-          if (isCurrentProduction() && !signal.aborted) {
+          if (isCurrentProduction() && !abortController.signal.aborted) {
             onProjectCreated(saved.project);
             activeProjectIdRef.current = saved.project.id;
             setActiveProjectId(saved.project.id);
