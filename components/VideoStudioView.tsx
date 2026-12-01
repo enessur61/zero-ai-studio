@@ -91,7 +91,7 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
   const [selectedProjectId, setSelectedProjectId] = useState(() => {
     const snapshot = playbackStorage ? readProjectVideoPlaybackSnapshot(playbackStorage) : null;
     initialPlaybackSnapshotRef.current = snapshot;
-    return snapshot?.projectId || activeProjectId || projects[0]?.id || '';
+    return (activeProjectId && projects.some((p) => p.id === activeProjectId) ? activeProjectId : undefined) || snapshot?.projectId || projects[0]?.id || '';
   });
   const currentProject = projects.find((p) => p.id === selectedProjectId) ?? projects[0];
   // Async callbacks read the current selection even before effect cleanup runs.
@@ -1052,6 +1052,34 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
                 {scene.videoUrl && <p className="text-[10px] font-semibold text-emerald-300">NEURAL CLIP BEREIT · wird im finalen Export verwendet</p>}
                 <p className="text-[10px] text-slate-500">Neue Cloud-GPU-Clips sind deaktiviert.</p>
 
+                {currentProject && scenesOwnerProjectId === currentProject.id && (
+                  <div className="space-y-2">
+                    {(['image', 'audio'] as const).map((kind) => {
+                      const assets = currentProject.assets.filter((asset) => asset.type === kind && asset.url && !asset.url.startsWith('blob:'));
+                      const field = kind === 'image' ? 'imageUrl' : 'audioDataUrl';
+                      return (
+                        <label key={kind} className="block text-xs text-slate-400">
+                          {kind === 'image' ? 'Projektbild zuordnen' : 'Projekt-Voiceover zuordnen'}
+                          <select
+                            value={assets.find((asset) => asset.url === scene[field])?.id ?? ''}
+                            disabled={rendering || !assets.length}
+                            onChange={(event) => {
+                              const asset = assets.find((item) => item.id === event.target.value);
+                              if (!asset || activeProjectIdRef.current !== currentProject.id) return;
+                              setScenes((previous) => previous.map((item) => item.id === scene.id
+                                ? { ...item, [field]: asset.url, status: (kind === 'image' ? item.audioDataUrl : item.imageUrl) ? 'Szenenbereit' : kind === 'image' ? 'Bild bereit' : 'Audio bereit' }
+                                : item));
+                            }}
+                            className="mt-1 w-full min-h-[44px] rounded-lg bg-[#090B10] border border-white/10 px-2 text-base sm:text-xs text-slate-200"
+                          >
+                            <option value="" disabled>{assets.length ? 'Medium auswählen' : 'Keine gespeicherten Medien'}</option>
+                            {assets.map((asset) => <option key={asset.id} value={asset.id}>{asset.title}</option>)}
+                          </select>
+                        </label>
+                      );
+                    })}
+                  </div>
+                )}
                 <div className="grid grid-cols-2 gap-2 pt-1">
                   <select
                     value={scene.cameraMovement}
