@@ -1481,6 +1481,60 @@ try {
     }
   }
 
+  // Lease A's revoke host call synchronously pauses/resumes lease B and
+  // causes B to expire while A is still inside URL.revokeObjectURL. A's host
+  // failure must not prevent B's independent exactly-once release.
+  {
+    const first = makeLifecycle();
+    const second = makeLifecycle();
+    second.lifecycle.window = first.windowTarget as unknown as DownloadLeaseLifecycle['window'];
+    scheduleDownloadUrlRevocation('blob:nested-owner-a', 5_000, first.lifecycle);
+    scheduleDownloadUrlRevocation('blob:nested-owner-b', 8_000, second.lifecycle);
+    const firstTimer = [...first.timers.values()][0];
+    const secondTimer = [...second.timers.values()][0];
+    second.advance(8_000, false);
+    const attempts: string[] = [];
+    const previousRevoke = URL.revokeObjectURL;
+    URL.revokeObjectURL = (url: string) => {
+      attempts.push(url);
+      if (url === 'blob:nested-owner-a') {
+        first.windowTarget.dispatch('pagehide');
+        first.windowTarget.dispatch('pageshow');
+        second.documentTarget.dispatch('visibilitychange');
+        throw new Error('synthetic owner A revoke failure after nested lifecycle events');
+      }
+    };
+    try {
+      first.advance(5_000);
+      firstTimer.callback();
+      assert.equal(attempts.filter((url) => url === 'blob:nested-owner-a').length, 1,
+        'owner A URL release is attempted exactly once even when the host throws');
+      assert.equal(attempts.filter((url) => url === 'blob:nested-owner-b').length, 1,
+        'owner B expires reentrantly and its independent URL release is attempted once');
+      assert.deepEqual(attempts, ['blob:nested-owner-a', 'blob:nested-owner-b']);
+      assert.equal(first.timers.size, 0, 'owner A leaves no active timer');
+      assert.equal(second.timers.size, 0, 'owner B leaves no active or replacement timer');
+      assert.equal(first.documentTarget.listenerCount('visibilitychange'), 0);
+      assert.equal(second.documentTarget.listenerCount('visibilitychange'), 0);
+      assert.equal(first.windowTarget.listenerCount('pageshow'), 0);
+      assert.equal(first.windowTarget.listenerCount('pagehide'), 0);
+      assert.equal(secondTimer.callback instanceof Function, true);
+      const scheduleCounts = [first.getScheduleAttempts(), second.getScheduleAttempts()];
+      firstTimer.callback();
+      firstTimer.callback();
+      secondTimer.callback();
+      secondTimer.callback();
+      first.windowTarget.dispatch('pageshow');
+      first.windowTarget.dispatch('pagehide');
+      second.documentTarget.dispatch('visibilitychange');
+      assert.deepEqual([first.getScheduleAttempts(), second.getScheduleAttempts()], scheduleCounts,
+        'late callbacks and shared lifecycle events cannot create timers after either release');
+      assert.equal(attempts.length, 2, 'duplicate callbacks cannot retry either URL release');
+    } finally {
+      URL.revokeObjectURL = previousRevoke;
+    }
+  }
+
   console.log('videoDownloadLease: visible-time lease, hidden/pagehide pause, pageshow resume, stale timer and exact-once cleanup fixtures passed');
 } finally {
   URL.revokeObjectURL = originalRevoke;

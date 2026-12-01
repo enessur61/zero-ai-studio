@@ -1631,6 +1631,76 @@ function setRaceVisibilityForClearTest(value) { Object.defineProperty(window.doc
   assert.equal(reentrantRevokeAttempts, 1,
     'React remount does not acquire or retry the prior download URL');
 
+  // Two real React-created Blob handoffs share the browser window but own
+  // separate lease timers and URLs. Revoking A dispatches pagehide/pageshow/
+  // visibilitychange synchronously; B expires inside that host callback.
+  const nestedLeaseOptions = { ...concurrentOptions, skipNativeShare: true };
+  await shareOrDownloadVideo({ ...nestedLeaseOptions, fileName: 'Nested-Lease-B' });
+  harness.advanceTime(30_000);
+  await shareOrDownloadVideo({ ...nestedLeaseOptions, fileName: 'Nested-Lease-A' });
+  const nestedLeaseUrls = anchorHandoffs.slice(-2).map((handoff) => handoff.href);
+  assert.equal(new Set(nestedLeaseUrls).size, 2);
+  const nestedLeaseTimers = harness.longTimers.filter((timer) =>
+    timer.delay === 60_000 && !timer.cleared && !timer.fired);
+  assert.equal(nestedLeaseTimers.length, 2,
+    'both concurrent React handoffs own an independent active timer');
+  const [nestedTimerB, nestedTimerA] = nestedLeaseTimers;
+  const originalNowForNested = Date.now;
+  const originalRevokeForNested = URL.revokeObjectURL;
+  const nestedRevokeAttempts = [];
+  Date.now = () => 90_000;
+  URL.revokeObjectURL = (url) => {
+    if (nestedLeaseUrls.includes(url)) {
+      nestedRevokeAttempts.push(url);
+      if (url === nestedLeaseUrls[1]) {
+        window.dispatchEvent(new window.Event('pagehide'));
+        window.dispatchEvent(new window.Event('pageshow'));
+        window.document.dispatchEvent(new window.Event('visibilitychange'));
+        throw new Error('synthetic owner A revoke failure after B re-entry');
+      }
+      return;
+    }
+    return originalRevokeForNested(url);
+  };
+  try {
+    nestedTimerA.callback();
+  } finally {
+    Date.now = originalNowForNested;
+    URL.revokeObjectURL = originalRevokeForNested;
+  }
+  assert.deepEqual(nestedRevokeAttempts, [nestedLeaseUrls[1], nestedLeaseUrls[0]],
+    'A revoke failure does not block B exact-once release during nested lifecycle events');
+  assert.equal(harness.getActiveLongTimer(60_000), null,
+    'both independent leases leave no active or replacement timer');
+  assert.equal(harness.getActiveListenerCount('document', 'visibilitychange'), 0);
+  assert.equal(harness.getActiveListenerCount('window', 'pageshow'), 0);
+  assert.equal(harness.getActiveListenerCount('window', 'pagehide'), 0);
+  const nestedSchedulesAfterRelease = harness.getLongTimerScheduleAttempts();
+  nestedTimerA.callback();
+  nestedTimerB.callback();
+  nestedTimerB.callback();
+  window.dispatchEvent(new window.Event('pageshow'));
+  window.dispatchEvent(new window.Event('pagehide'));
+  window.document.dispatchEvent(new window.Event('visibilitychange'));
+  assert.equal(harness.getLongTimerScheduleAttempts(), nestedSchedulesAfterRelease,
+    'late and duplicate callbacks cannot recreate either released lease timer');
+  assert.deepEqual(nestedRevokeAttempts, [nestedLeaseUrls[1], nestedLeaseUrls[0]],
+    'late callbacks never retry either URL release');
+  const nestedUnmountNode = window.document.createElement('div');
+  window.document.body.appendChild(nestedUnmountNode);
+  const nestedUnmountRoot = createRoot(nestedUnmountNode);
+  await act(async () => { nestedUnmountRoot.render(renderView()); await tick(); });
+  await act(async () => { nestedUnmountRoot.unmount(); });
+  const nestedRemountNode = window.document.createElement('div');
+  window.document.body.appendChild(nestedRemountNode);
+  const nestedRemountRoot = createRoot(nestedRemountNode);
+  await act(async () => { nestedRemountRoot.render(renderView()); await tick(); });
+  await act(async () => { nestedRemountRoot.unmount(); });
+  assert.deepEqual(nestedRevokeAttempts, [nestedLeaseUrls[1], nestedLeaseUrls[0]],
+    'React unmount/remount does not acquire or retry either prior download lease');
+  assert.ok(!revoked.includes(soundtrackUrl),
+    'nested concurrent lease release never revokes borrowed soundtrack');
+
   console.log('VideoStudioView + renderTimelineVideo React DOM integration: StrictMode, actual MediaRecorder, A→B→A abort, audio resume abort, recording unmount, late-result revocation, preview ownership, native File share, AbortError, share-unavailable, download-requested versus opened, preview ownership and borrowed audio ownership covered.');
 } finally {
   URL.revokeObjectURL = originalRevoke;
