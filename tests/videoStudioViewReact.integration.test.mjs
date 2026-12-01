@@ -1504,8 +1504,10 @@ function setRaceVisibilityForClearTest(value) { Object.defineProperty(window.doc
     'expired lease A revokes only its own URL during lease B pagehide');
   assert.equal(revoked.filter((url) => url === concurrentUrls[0]).length, 0,
     'lease A expiry does not revoke lease B');
-  assert.ok(leaseTimerB.cleared === false || leaseTimerB.fired === false,
-    'failed clearTimeout may leave the old physical timer pending');
+  assert.equal(leaseTimerB.cleared, false,
+    'failed clearTimeout leaves the old physical timer pending');
+  assert.equal(leaseTimerB.fired, false,
+    'the pending old timer has not fired during the failed clear');
   window.dispatchEvent(new window.Event('pageshow'));
   const resumedLeaseB = harness.getActiveLongTimer(30_000);
   assert.ok(resumedLeaseB, 'lease B resumes with only its remaining active time');
