@@ -89,10 +89,10 @@ export function HomeView({
   ];
 
   return (
-    <div className="space-y-8">
+    <div className="space-y-5 sm:space-y-8">
       {/* Hero Split */}
       <section className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
-        <div className="lg:col-span-7 bg-[#11151E] border border-white/[0.08] rounded-2xl p-6 sm:p-8 flex flex-col justify-between">
+        <div className="lg:col-span-7 bg-[#11151E] border border-white/[0.08] rounded-2xl p-4 sm:p-8 flex flex-col justify-between">
           <div>
             <p className="text-xs font-medium text-slate-400">
               ZERO CORE · iPhone 16 Pro Max Zielarchitektur · Budget 0,00 €
@@ -105,7 +105,7 @@ export function HomeView({
             </p>
           </div>
 
-          <div className="mt-8 flex flex-wrap items-center gap-3">
+          <div className="mt-5 sm:mt-8 flex flex-wrap items-center gap-2 sm:gap-3">
             <button
               onClick={() => onNavigate('create')}
               className="min-h-[44px] px-5 py-2.5 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-sm font-medium inline-flex items-center gap-2 transition-colors whitespace-nowrap shrink-0"
@@ -185,18 +185,18 @@ export function HomeView({
 
       {/* Module Shortcuts */}
       <section className="space-y-4">
-        <div className="flex items-center justify-between">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="text-lg font-semibold text-white">Produktionsmodule</h2>
           <span className="text-xs text-slate-400">Kostenlose und lokal verfügbare Werkzeuge</span>
         </div>
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+        <div className="grid grid-cols-2 lg:grid-cols-3 gap-2 sm:gap-4">
           {studioShortcuts.map((item) => {
             const Icon = item.icon;
             return (
               <button
                 key={item.tab}
                 onClick={() => onNavigate(item.tab)}
-                className="text-left bg-[#11151E] hover:bg-[#161B26] border border-white/[0.08] rounded-2xl p-5 transition-colors min-h-[44px] group"
+                className="text-left bg-[#11151E] hover:bg-[#161B26] border border-white/[0.08] rounded-2xl p-3 sm:p-5 transition-colors min-h-[44px] min-w-0 group"
               >
                 <div className="flex items-center justify-between">
                   <div className="w-9 h-9 rounded-xl bg-white/[0.05] border border-white/[0.07] flex items-center justify-center text-slate-200">
@@ -204,7 +204,7 @@ export function HomeView({
                   </div>
                   <ArrowRight className="w-4 h-4 text-slate-500 group-hover:text-white transition-colors" />
                 </div>
-                <h3 className="mt-4 text-base font-semibold text-white">{item.title}</h3>
+                <h3 className="mt-3 text-sm sm:text-base font-semibold text-white">{item.title}</h3>
                 <p className="mt-1 text-xs text-slate-400 leading-relaxed">{item.desc}</p>
               </button>
             );
