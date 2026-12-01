@@ -177,7 +177,6 @@ function drawCoverFrame(
   movement: FilmScene['cameraMovement'],
   title: string,
   subtitle: string,
-  burnSubtitles: boolean,
   alpha = 1,
   sceneIndex = 0,
   sceneLocation = '',
@@ -231,8 +230,15 @@ function drawCoverFrame(
     ctx.drawImage(img, drawX, drawY, drawW, drawH);
   }
 
+  ctx.restore();
+}
+
+/** Draw one current-scene subtitle after visual crossfades, never an outgoing subtitle. */
+function drawCurrentSceneSubtitle(ctx: CanvasRenderingContext2D, width: number, height: number, subtitle: string): void {
+  ctx.save();
+  ctx.globalAlpha = 1;
   // Subtle cinema bottom scrim for subtitle readability
-  if (burnSubtitles && subtitle) {
+  if (subtitle) {
     const scrim = ctx.createLinearGradient(0, height * 0.65, 0, height);
     scrim.addColorStop(0, 'rgba(0,0,0,0)');
     scrim.addColorStop(1, 'rgba(0,0,0,0.78)');
@@ -859,7 +865,6 @@ export async function renderTimelineVideo(
             previousScene.cameraMovement,
             previousScene.title,
             previousScene.subtitleText || previousScene.narrationText,
-            burnSubtitles,
             1 - blend,
             previousScene.index,
             previousScene.location,
@@ -875,7 +880,6 @@ export async function renderTimelineVideo(
             scene.cameraMovement,
             scene.title,
             scene.subtitleText || scene.narrationText,
-            burnSubtitles,
             blend,
             scene.index,
             scene.location,
@@ -893,7 +897,6 @@ export async function renderTimelineVideo(
             scene.cameraMovement,
             scene.title,
             scene.subtitleText || scene.narrationText,
-            burnSubtitles,
             fadeInAlpha,
             scene.index,
             scene.location,
@@ -901,6 +904,7 @@ export async function renderTimelineVideo(
           );
         }
 
+        if (burnSubtitles) drawCurrentSceneSubtitle(ctx, width, height, scene.subtitleText || scene.narrationText);
         frameIndex++;
         if (frameIndex % 12 === 0) {
           const pct = Math.min(98, Math.round(10 + (frameIndex / totalFrames) * 88));
