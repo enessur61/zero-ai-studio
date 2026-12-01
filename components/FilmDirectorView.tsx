@@ -6,7 +6,7 @@ import {
   RefreshCw,
   Volume2,
 } from 'lucide-react';
-import { apiRequest, requestPiperVoiceover } from '../lib/api.ts';
+import { ApiRequestError, apiRequest, requestPiperVoiceover } from '../lib/api.ts';
 import { shareOrDownloadVideo } from '../lib/videoExport.ts';
 import { ObjectUrlLease } from '../lib/objectUrlLease.ts';
 import { releaseVideoPreview, retainVideoPreview } from '../lib/videoPreviewLease.ts';
@@ -57,6 +57,7 @@ export function FilmDirectorView({
   const [characterId, setCharacterId] = useState(characters[0]?.id ?? '');
   const [generateImages, setGenerateImages] = useState(true);
   const [offlineOnly, setOfflineOnly] = useState(true);
+  const [generateVoice, setGenerateVoice] = useState(true);
   const [directing, setDirecting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [productionProgress, setProductionProgress] = useState({ percent: 0, label: '' });
@@ -349,7 +350,8 @@ export function FilmDirectorView({
           });
           return draft;
         },
-        generateVoiceover: (scene, signal) => requestPiperVoiceover(scene.narrationText, signal),
+        generateVoiceover: generateVoice ? (scene, signal) => requestPiperVoiceover(scene.narrationText, signal) : undefined,
+        stopVoiceoversAfterError: (error) => error instanceof ApiRequestError && [401, 403, 404, 429, 502, 503, 504].includes(error.status),
         saveProject: async (projectId, scenes, signal) => {
           const currentProject = await projectService.get(projectId, signal);
           const saved = await apiRequest<{ project: StudioProject }>(`/api/projects/${projectId}`, {
@@ -632,7 +634,7 @@ export function FilmDirectorView({
 
           <label className="flex items-center gap-2 text-xs text-slate-300 min-h-[40px] cursor-pointer">
             <input type="checkbox" checked={offlineOnly} disabled={directing} onChange={(event) => setOfflineOnly(event.target.checked)} />
-            Schnellstart: lokales Storyboard ohne externe Text- und Bild-KI (deutsche Piper-Stimme, falls verfügbar)
+            Schnellstart: lokales Storyboard ohne externe Text- und Bild-KI
           </label>
           <label className="flex items-center gap-2 text-xs text-slate-300 min-h-[40px] cursor-pointer">
             <input
@@ -643,6 +645,11 @@ export function FilmDirectorView({
               className="rounded bg-[#090B10] border-white/20"
             />
             Szenenbilder automatisch mit FLUX erzeugen (nur bei bestätigtem Cloudflare Workers Free-Plan und erfolgreichem Modelltest)
+          </label>
+
+          <label className="flex items-center gap-2 text-xs text-slate-300 min-h-[40px] cursor-pointer">
+            <input type="checkbox" checked={generateVoice} disabled={directing} onChange={(event) => setGenerateVoice(event.target.checked)} />
+            Deutsche Piper-Stimme erzeugen (optional)
           </label>
 
           {error && (
