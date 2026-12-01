@@ -41,10 +41,16 @@ export function scheduleDownloadUrlRevocation(
   // visibilityState is a host getter: it may throw or synchronously dispatch
   // lifecycle events. Unknown visibility pauses progress until a later event
   // can provide a reliable state.
+  let visibilityReadInProgress = false;
   const readVisibilityState = (): DocumentVisibilityState | null => {
     if (!lifecycle.document) return 'visible';
+    // A getter may dispatch an event whose handler reads visibilityState again.
+    // Treat that nested read as unknown instead of recursively entering host code.
+    if (visibilityReadInProgress) return null;
+    visibilityReadInProgress = true;
     try { return lifecycle.document.visibilityState; }
     catch { return null; }
+    finally { visibilityReadInProgress = false; }
   };
   let visibilityListenerRemoved = false;
   let pageshowListenerRemoved = false;
@@ -112,12 +118,10 @@ export function scheduleDownloadUrlRevocation(
   let timerSchedulingGeneration: number | null = null;
   const arm = () => {
     if (revoked || pageHidden || timerId !== null || timerSchedulingGeneration !== null) return;
-    const generationBeforeVisibilityRead = timerGeneration;
     const visibilityState = readVisibilityState();
-    // A getter can synchronously run pagehide/pageshow and install a newer
-    // timer owner. The outer arm must not overwrite that transition.
-    if (revoked || pageHidden || generationBeforeVisibilityRead !== timerGeneration ||
-        visibilityState === null || visibilityState === 'hidden' ||
+    // A nested getter callback may pause/resume the page. Only proceed when
+    // the final observed state is visible and no nested callback owns a timer.
+    if (revoked || pageHidden || visibilityState === null || visibilityState === 'hidden' ||
         timerId !== null || timerSchedulingGeneration !== null) return;
     if (remainingMs <= 0) { revokeOnce(); return; }
     const generation = ++timerGeneration;
@@ -174,7 +178,12 @@ export function scheduleDownloadUrlRevocation(
     const visibilityState = readVisibilityState();
     if (revoked) { removeListeners(); return; }
     // A nested lifecycle event supersedes this event's observation.
-    if (generationBeforeVisibilityRead !== timerGeneration) return;
+    if (generationBeforeVisibilityRead !== timerGeneration) {
+      if (visibilityState === 'hidden') clearTimer();
+      else if (visibilityState !== null && !pageHidden &&
+          timerId === null && timerSchedulingGeneration === null) arm();
+      return;
+    }
     if (visibilityState === null || visibilityState === 'hidden') clearTimer();
     else arm();
   }

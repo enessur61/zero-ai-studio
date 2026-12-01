@@ -1009,11 +1009,11 @@ try {
     Object.defineProperty(fake.documentTarget, 'visibilityState', {
       configurable: true,
       get() {
-        if (!nested) {
-          nested = true;
-          fake.windowTarget.dispatch('pagehide');
-          fake.windowTarget.dispatch('pageshow');
-        }
+        nested = true;
+        // Every getter access re-enters pagehide/pageshow. The nested read
+        // must be bounded and the outer visible observation may own one timer.
+        fake.windowTarget.dispatch('pagehide');
+        fake.windowTarget.dispatch('pageshow');
         return 'visible';
       },
     });
