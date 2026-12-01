@@ -17,7 +17,8 @@ export interface FilmProductionPipelineServices {
     project: StudioProject;
     imageGenerationWarnings?: string[];
   }>;
-  generateVoiceover(scene: FilmScene, signal?: AbortSignal): Promise<{ audioDataUrl: string; modelUsed?: string }>;
+  generateVoiceover?(scene: FilmScene, signal?: AbortSignal): Promise<{ audioDataUrl: string; modelUsed?: string }>;
+  stopVoiceoversAfterError?(error: unknown): boolean;
   /** Returns a temporary browser object URL for a completed 5-second Wan MP4, or null when unavailable. */
   generateVideoClip?(scene: FilmScene, projectId: string, onProgress: (label: string) => void, signal?: AbortSignal): Promise<string | null>;
   /** Must confirm durable server persistence before a generated clip is used in the render. */
@@ -91,7 +92,7 @@ export async function runAutonomousFilmProduction(
 
   const scenes: FilmScene[] = project.scenes.map((scene) => ({ ...scene }));
   let voiceoversReady = 0;
-  for (let index = 0; index < scenes.length; index += 1) {
+  for (let index = 0; services.generateVoiceover && index < scenes.length; index += 1) {
     const scene = scenes[index];
     if (!scene.narrationText.trim()) {
       warnings.push(`Szene ${scene.index}: kein Sprechertext vorhanden.`);
@@ -114,10 +115,16 @@ export async function runAutonomousFilmProduction(
       throwIfAborted(signal);
       const detail = error instanceof Error ? error.message : 'Unbekannter Sprachfehler';
       warnings.push(`Szene ${scene.index}: Voiceover nicht verfügbar – ${detail}`);
+      if (services.stopVoiceoversAfterError?.(error)) {
+        warnings.push('Sprachdienst nicht verfügbar; weitere Sprachanfragen werden für diese Episode übersprungen.');
+        break;
+      }
     }
   }
 
-  if (voiceoversReady === 0) {
+  if (!services.generateVoiceover) {
+    warnings.push('Automatische Sprecher-Erstellung deaktiviert.');
+  } else if (voiceoversReady === 0) {
     warnings.push('Kein Voiceover konnte mit einem freigegebenen kostenlosen Modell erzeugt werden. Der Videoexport wird ohne Sprecher-Audio fortgesetzt.');
   }
 
