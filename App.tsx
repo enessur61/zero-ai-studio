@@ -112,6 +112,7 @@ export default function App() {
   const [characters, setCharacters] = useState<CharacterProfile[]>([]);
   const [memories, setMemories] = useState<MemoryEntry[]>([]);
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
+  const [directorIdea, setDirectorIdea] = useState<string | undefined>(undefined);
   const [automationRuns, setAutomationRuns] = useState<AutomationRun[]>([]);
   const [backups, setBackups] = useState<SystemBackupMeta[]>([]);
   const [backupConfig, setBackupConfig] = useState<BackupConfigState>({
@@ -498,6 +499,10 @@ export default function App() {
               projects={projects}
               initialRuns={automationRuns}
               initialMode={activeTab === 'automation' ? 'automation' : 'assistant'}
+              onUseAsFilmIdea={(idea) => {
+                setDirectorIdea(idea);
+                navigateTo('director');
+              }}
             />
           )}
 
@@ -545,6 +550,7 @@ export default function App() {
 
           {activeTab === 'director' && (
             <FilmDirectorView
+              initialIdea={directorIdea}
               projects={projects}
               characters={characters}
               onProjectCreated={(p) => setProjects((prev) => [p, ...prev])}
