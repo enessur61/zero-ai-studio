@@ -11,7 +11,7 @@ import { loadOptionalSceneMedia } from './optionalSceneMedia.ts';
 import { createSceneMediaPreload, remainingFrameDelayMs } from './sceneMediaPreload.ts';
 import { getRecordingMimeError } from './videoRecorderMime.ts';
 import { createContinuousAudioCarrier } from './continuousAudioCarrier.ts';
-import { videoAudioGains, videoAudioTiming, startVideoAudioSource, type VideoAudioTiming } from './videoAudioMix.ts';
+import { videoAudioGains, videoAudioTiming, fitVideoVoiceTiming, startVideoAudioSource, type VideoAudioTiming } from './videoAudioMix.ts';
 import { musicGainEnvelope, scheduleMusicGain, type GainPoint } from './videoAudioEnvelope.ts';
 
 export interface VideoRenderOptions {
@@ -447,13 +447,14 @@ export async function renderTimelineVideo(
             vGain.gain.value = videoAudioGains(false, true).voice;
             voiceGains.push(vGain);
             voiceSource.connect(vGain).connect(dest);
-            const voiceTiming = videoAudioTiming('voice', voiceBuf.duration, renderDuration, timing.startSec, timing.durationSec);
+            const voiceTiming = fitVideoVoiceTiming(voiceBuf.duration, renderDuration, timing.startSec, timing.durationSec);
+            voiceSource.playbackRate.value = voiceTiming.playbackRate;
             voiceSource.loop = voiceTiming.loop;
             sourceTimings.set(voiceSource, voiceTiming);
             voiceSpans.push(voiceTiming);
             scheduledSources.push(voiceSource);
-            if (voiceBuf.duration > voiceTiming.durationSec + 0.05) {
-              mediaWarnings.push(`Sprecheraufnahme „${sc.title}“ ist länger als ihre Szene und wird am Szenenende gekürzt.`);
+            if (voiceTiming.truncatedSourceSec > 0.05) {
+              mediaWarnings.push(`Sprecheraufnahme „${sc.title}“ bleibt trotz begrenzter Beschleunigung zu lang: ${voiceTiming.truncatedSourceSec.toFixed(1)} Sekunden Originalaudio werden gekürzt.`);
             }
             hasAudioTrack = true;
           }
