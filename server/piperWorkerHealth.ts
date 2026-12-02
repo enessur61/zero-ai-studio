@@ -29,3 +29,14 @@ export function isPiperWorkerHealthPayload(value: unknown): boolean {
     health.paid_fallback === false &&
     health.commercial_use_confirmed === false;
 }
+
+/** The deployed legacy worker is valid for new jobs, not remote recovery.
+ * SQLite on an ephemeral free instance does not prove persistence across restarts.
+ */
+export function isPiperWorkerReplayHealthPayload(
+  value: unknown, env: Record<string, string | undefined> = process.env,
+): boolean {
+  return env.ZERO_PIPER_WORKER_REPLAY_PERSISTENCE_CONFIRMED === 'true' &&
+    isPiperWorkerHealthPayload(value) &&
+    (value as Record<string, unknown>).idempotency_protocol === 'sqlite-v1';
+}

@@ -31,7 +31,7 @@ import { isPiperWorkerAllowed } from './server/piperWorkerReadiness.ts';
 import { createApiAuthMiddleware } from './server/apiAuth.ts';
 import { confirmAutomationRun, createAutomationRun } from './server/automationPlan.ts';
 import { ensureProjectDeletionIdempotencySchema, isProjectDeletionIdempotentRetry, recordProjectDeletionIdempotency } from './server/projectDeletionIdempotency.ts';
-import { isPiperWorkerHealthPayload } from './server/piperWorkerHealth.ts';
+import { isPiperWorkerHealthPayload, isPiperWorkerReplayHealthPayload } from './server/piperWorkerHealth.ts';
 import { postPiperWorkerTts } from './server/piperWorkerClient.ts';
 import { createPiperTtsHandler, type PiperCachedResult } from './server/piperTtsHandler.ts';
 import { createZeroIdempotencyKey, createZeroPrincipalHash, requireZeroPrincipal, runWithZeroPrincipal } from './server/zeroPrincipalContext.ts';
@@ -1862,7 +1862,7 @@ class WorkerPayloadTooLargeError extends Error {
   }
 }
 
-async function verifyPiperWorkerHealth(worker: { baseUrl: URL; headers: Record<string, string> }): Promise<boolean> {
+async function verifyPiperWorkerHealth(worker: { baseUrl: URL; headers: Record<string, string> }, purpose?: 'replay'): Promise<boolean> {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 5000);
   try {
@@ -1875,7 +1875,7 @@ async function verifyPiperWorkerHealth(worker: { baseUrl: URL; headers: Record<s
     if (!response.ok) return false;
     const bytes = await readWorkerBodyLimited(response, 16 * 1024);
     const payload: unknown = JSON.parse(bytes.toString('utf8'));
-    return isPiperWorkerHealthPayload(payload);
+    return purpose === 'replay' ? isPiperWorkerReplayHealthPayload(payload) : isPiperWorkerHealthPayload(payload);
   } catch {
     return false;
   } finally {

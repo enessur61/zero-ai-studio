@@ -29,7 +29,7 @@ export type PiperTtsHandlerDependencies = {
   getCached: (principalId: string, reservationId: string) => Promise<PiperCachedResult | null>;
   saveCached: (principalId: string, reservationId: string, payload: PiperCachedResult) => Promise<void>;
   settle: (principalId: string, reservationId: string, outcome: 'completed' | 'released') => Promise<unknown>;
-  verifyHealth: (worker: PiperWorkerConfig) => Promise<boolean>;
+  verifyHealth: (worker: PiperWorkerConfig, purpose?: 'replay') => Promise<boolean>;
   synthesize: (input: { worker: PiperWorkerConfig; text: string; speed: number; idempotencyKey: string; signal: AbortSignal }) => Promise<globalThis.Response>;
   readBody: (response: globalThis.Response, maxBytes: number) => Promise<Buffer>;
 };
@@ -80,10 +80,9 @@ export function createPiperTtsHandler(deps: PiperTtsHandlerDependencies): Reques
         res.json(replay.payload); return;
       }
       if (replay.kind === 'processing') {
-        // Re-submit only to the same self-hosted worker with the same idempotency key.
-        // Its durable journal replays a completed WAV or reports PROCESSING/UNKNOWN;
-        // it must never perform a second inference for this key.
-        if (!worker || !(await deps.verifyHealth(worker))) {
+        // A legacy or ephemeral worker can accept the header without preserving
+        // a result. Poll only the studio cache unless replay is explicitly verified.
+        if (!worker || !(await deps.verifyHealth(worker, 'replay'))) {
           res.status(202).json({ status: 'processing', reservationId: reservation.reservationId, retryAfterSeconds: 2, costEur: 0, paidFallback: false });
           return;
         }
