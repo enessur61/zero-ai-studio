@@ -1,5 +1,5 @@
 import { renderSceneSound, resolveSceneSound, SCENE_SOUND_GAIN, SCENE_SOUND_SAMPLE_RATE, SCENE_SOUND_DURATION_SEC, type SceneSound } from './sceneSound.ts';
-import { cinematicCamera, hasActorDialogue, mouthAtFrame, speechMouthFrames } from './cinematicMotion.ts';
+import { cinematicCamera, hasActorDialogue, mouthAtFrame, speechMouthFrames, sceneTransitionAlphas } from './cinematicMotion.ts';
 import { sceneSpeechText } from './sceneSpeech.ts';
 import type { FilmScene } from '../types/zero.ts';
 import { MAX_VIDEO_DURATION_SEC, normalizeSceneDurationsForRender } from '../server/filmLimits.ts';
@@ -865,7 +865,7 @@ export async function renderTimelineVideo(
         if (sIdx > 0 && f < transitionFrames) {
           const previousScene = renderScenes[sIdx - 1];
           const previousImage = loadedVideos[sIdx - 1] ?? loadedImages[sIdx - 1];
-          const blend = (f + 1) / transitionFrames;
+          const blend = sceneTransitionAlphas((f + 1) / transitionFrames);
           drawCoverFrame(
             ctx,
             previousImage,
@@ -875,7 +875,7 @@ export async function renderTimelineVideo(
             previousScene.cameraMovement,
             previousScene.title,
             previousScene.subtitleText || sceneSpeechText(previousScene),
-            1 - blend,
+            blend.previous,
             previousScene.index,
             previousScene.location,
             previousScene.timeOfDay,
@@ -894,7 +894,7 @@ export async function renderTimelineVideo(
             scene.cameraMovement,
             scene.title,
             scene.subtitleText || sceneSpeechText(scene),
-            blend,
+            blend.current,
             scene.index,
             scene.location,
             scene.timeOfDay,

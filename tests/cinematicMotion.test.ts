@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { cinematicCamera, hasActorDialogue, mouthAtFrame, speechMouthFrames } from '../lib/cinematicMotion.ts';
+import { cinematicCamera, hasActorDialogue, mouthAtFrame, speechMouthFrames, sceneTransitionAlphas } from '../lib/cinematicMotion.ts';
 
 const pcm = (values: Float32Array[], rate = 2400) => ({ sampleRate: rate, length: values[0].length, numberOfChannels: values.length, getChannelData: (i: number) => values[i] });
 
@@ -50,4 +50,16 @@ test('camera moves smoothly with overscan and static camera remains static', () 
   assert.deepEqual(cinematicCamera('Statisch', .5), { zoom: 1, x: 0, y: 0 });
   assert.ok(cinematicCamera('Langsamer Zoom-In', 1).zoom > cinematicCamera('Langsamer Zoom-In', 0).zoom);
   assert.ok(cinematicCamera('Schwenk Rechts', 1).x > cinematicCamera('Schwenk Rechts', 0).x);
+});
+
+test('source-over transition keeps opaque outgoing scene until incoming replaces it', () => {
+  for (const progress of [0, 0.25, 0.5, 0.75, 1]) {
+    const { previous, current } = sceneTransitionAlphas(progress);
+    assert.equal(previous, 1);
+    assert.equal(current, progress);
+    const coverage = current + previous * (1 - current);
+    assert.equal(coverage, 1);
+  }
+  assert.deepEqual(sceneTransitionAlphas(NaN), { previous: 1, current: 0 });
+  assert.deepEqual(sceneTransitionAlphas(2), { previous: 1, current: 1 });
 });

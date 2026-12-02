@@ -59,3 +59,9 @@ export function cinematicCamera(movement: string, progress: number) {
   }
   return { zoom, x, y };
 }
+
+/** Source-over dissolves keep the outgoing opaque scene as the base layer. */
+export function sceneTransitionAlphas(progress: number): { previous: number; current: number } {
+  const current = Math.max(0, Math.min(1, Number.isFinite(progress) ? progress : 0));
+  return { previous: 1, current };
+}
