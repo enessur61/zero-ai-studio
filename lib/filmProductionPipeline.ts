@@ -188,6 +188,12 @@ export async function runAutonomousFilmProduction(
     onProgress?.({ percent: 69, label: 'Sichere Szenen und verfügbare Sprachaufnahmen...', stage: 'saving' });
     // Never persist browser blob: URLs: they are ephemeral and invalid after reload.
     const persistedScenes = renderScenes.map(({ videoUrl: _temporaryVideoUrl, ...scene }) => scene);
+    // Capture the intended speech before handing scenes to persistence. A
+    // returned audio URL alone does not establish that the selected recording
+    // or its matching text survived the save operation.
+    const expectedSpeech = persistedScenes.map(scene => ({
+      text: sceneSpeechText(scene), subtitle: scene.subtitleText?.trim() || '', audio: scene.audioDataUrl,
+    }));
     const savedProject = await services.saveProject(project.id, persistedScenes, signal);
     throwIfAborted(signal);
     if (!savedProject || savedProject.id !== project.id) {
@@ -215,7 +221,15 @@ export async function runAutonomousFilmProduction(
       throw new Error('Die Serverspeicherung hat einzelne Szenendauern verändert. ZERO stoppt vor dem Export, damit Sprecher und Bilder synchron bleiben.');
     }
     for (let index = 0; index < persistedScenes.length; index++) {
-      if (persistedScenes[index].audioDataUrl && !savedProject.scenes[index].audioDataUrl) {
+      const saved = savedProject.scenes[index];
+      const expected = expectedSpeech[index];
+      if (sceneSpeechText(saved) !== expected.text || (saved.subtitleText?.trim() || '') !== expected.subtitle) {
+        throw new Error(`Sprechertext oder Untertitel in „${saved.title}“ wurden bei der Speicherung verändert. ZERO stoppt vor dem Export.`);
+      }
+      if (saved.audioDataUrl && saved.audioDataUrl !== expected.audio) {
+        throw new Error(`Sprecheraufnahme in „${saved.title}“ wurde bei der Speicherung verändert. ZERO stoppt vor dem Export.`);
+      }
+      if (expected.audio && !saved.audioDataUrl) {
         warnings.push(`Szene ${persistedScenes[index].index}: Sprachaufnahme wurde nicht gespeichert – der Export verwendet die bestätigten Szenendaten.`);
       }
     }
@@ -224,7 +238,7 @@ export async function runAutonomousFilmProduction(
       warnings.push('Einige Szenenbilder wurden nicht gespeichert. ZERO verwendet für diese Szenen den lokalen Storyboard-Schnitt.');
     }
     voiceoversReady = savedProject.scenes.filter(scene => Boolean(scene.audioDataUrl)).length;
-    if (services.requireVoiceover && savedProject.scenes.some((scene, index) => persistedScenes[index].audioDataUrl && !scene.audioDataUrl)) {
+    if (services.requireVoiceover && savedProject.scenes.some((scene, index) => expectedSpeech[index].audio && !scene.audioDataUrl)) {
       throw new Error('Der Server hat die Sprecheraufnahmen nicht vollständig gespeichert.');
     }
 
