@@ -11,8 +11,8 @@ test('native AAC wins without checking CPU server', async () => {
   const choice = await chooseProductionRecorder(candidates, only(candidates[0]), construct, true, true, true, true, ready);
   assert.equal(choice.conversion, 'none');
 });
-test('AVC/Opus path wins before CPU fallback', async () => {
-  const choice = await chooseProductionRecorder(candidates, only('video/mp4;codecs=avc1,opus'), construct, true, true, true, true, ready);
+test('AVC/Opus remains local when the CPU server is not approved', async () => {
+  const choice = await chooseProductionRecorder(candidates, only('video/mp4;codecs=avc1,opus', 'video/webm;codecs=vp8,opus'), construct, true, true, true, false, ready);
   assert.equal(choice.conversion, 'opus-aac');
 });
 test('VP9/Opus fallback needs explicit approval and ready server', async () => {
@@ -24,10 +24,10 @@ test('VP9/Opus fallback needs explicit approval and ready server', async () => {
   assert.equal(choice.mimeType, 'video/webm;codecs=vp9,opus');
 });
 
-test('approved CPU fallback wins over an ambiguous MP4 hint, preferring VP8', async () => {
+test('approved CPU fallback wins over Opus remux and an ambiguous MP4 hint, preferring VP8', async () => {
   const made: Array<string | undefined> = [];
-  const probe = only('video/mp4', 'video/webm;codecs=vp8,opus', 'video/webm;codecs=vp9,opus');
-  const choice = await chooseProductionRecorder(candidates, probe, mime => { made.push(mime); return {mimeType: mime || 'video/mp4'}; }, true, true, false, true, async () => true);
+  const probe = only('video/mp4', 'video/mp4;codecs=avc1,opus', 'video/webm;codecs=vp8,opus', 'video/webm;codecs=vp9,opus');
+  const choice = await chooseProductionRecorder(candidates, probe, mime => { made.push(mime); return {mimeType: mime || 'video/mp4'}; }, true, true, true, true, async () => true);
   assert.equal(choice.conversion, 'webm-cpu');
   assert.deepEqual(made, ['video/webm;codecs=vp8,opus']);
 });

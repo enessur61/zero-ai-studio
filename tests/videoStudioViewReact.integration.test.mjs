@@ -36,6 +36,8 @@ const fetchImpl = async (input, init = {}) => {
   return { ok: true, arrayBuffer: async () => new ArrayBuffer(8) };
 };
 const harness = await createVideoCompositorHarness({ suppliedWindow: window, fetchImpl });
+harness.supportsMp4 = true;
+harness.recordedContainer = 'mp4';
 const revoked = [];
 const originalRevoke = URL.revokeObjectURL;
 URL.revokeObjectURL = (url) => { revoked.push(url); };
@@ -165,7 +167,7 @@ try {
   assert.equal(firstResult.videoDecodeVerified, true, 'actual compositor completed its browser-decoder gate');
   assert.equal(firstResult.audioPlaybackVerified, false, 'MP4/WebM metadata never claims audible playback');
   assert.ok(firstResult.sizeBytes > 0);
-  assert.equal(harness.createdCanvases.at(-1)?.width, 0, 'successful React export releases compositor canvas memory');
+  assert.equal(harness.capturedCanvases.at(-1)?.width, 0, 'successful React export releases compositor canvas memory');
   assert.ok(window.document.body.textContent.includes('Export fertig'));
 
   // Keep the actual compositor Blob alive during a pending native-share handoff
@@ -206,7 +208,7 @@ try {
   await rejectRender(1);
   assert.ok(harness.latestRecorder.state === 'inactive');
   assert.ok(harness.tracks.every((track) => track.stopped), 'A→B→A stops real fake-browser tracks');
-  assert.equal(harness.createdCanvases.at(-1)?.width, 0);
+  assert.equal(harness.capturedCanvases.at(-1)?.width, 0);
   assert.ok(!revoked.includes(soundtrackUrl), 'borrowed soundtrack URL is never revoked');
   harness.holdFrameWait = false;
 
@@ -252,7 +254,7 @@ try {
   try {
     const action = await shareOrDownloadVideo({
       blob: renderCalls[2].result.blob,
-      mimeType: 'video/webm',
+      mimeType: renderCalls[2].result.mimeType,
       fileName: 'Opened-Fallback',
       containerVerified: true,
       videoDecodeVerified: true,
@@ -260,7 +262,8 @@ try {
     });
     assert.equal(action, 'opened', 'legacy anchor without download support is reported as opened');
     assert.equal(anchorHandoffs.at(-1).target, '_blank');
-    assert.equal(anchorHandoffs.at(-1).download, '');
+    assert.equal(window.HTMLAnchorElement.prototype.download, undefined);
+    assert.equal(anchorHandoffs.at(-1).download, undefined);
     const openedObjectUrl = anchorHandoffs.at(-1).href;
     assert.ok(!revoked.includes(openedObjectUrl), 'opened-tab URL remains alive for its longer Safari handoff lease');
     harness.fireLongTimer(5 * 60_000);
@@ -271,22 +274,20 @@ try {
     if (downloadDescriptor) Object.defineProperty(window.HTMLAnchorElement.prototype, 'download', downloadDescriptor);
   }
 
-  // Unmount while AudioContext.resume() is unresolved. The real compositor has
-  // already started MediaRecorder; React unmount aborts it and releases all
-  // acquired resources without waiting for the browser promise.
+  // Unmount while AudioContext.resume() is unresolved, before starting MediaRecorder.
   harness.recorderMode = 'audio-resume-pending';
   await clickButton((label) => label.includes('Video rendern'));
   assert.equal(renderCalls.length, 4);
   const resumeExport = renderCalls[3];
-  await waitUntil(() => typeof harness.resolveAudioResume === 'function' && harness.latestRecorder?.state === 'recording',
-    'AudioContext.resume and MediaRecorder must both be pending/active');
+  const captureCountBeforeResume = harness.capturedCanvases.length;
+  await waitUntil(() => typeof harness.resolveAudioResume === 'function',
+    'AudioContext.resume must be pending before MediaRecorder starts');
   await act(async () => { reactRoot.unmount(); });
   assert.equal(resumeExport.options.signal.aborted, true);
   await rejectRender(3);
-  assert.ok(harness.latestRecorder.state === 'inactive');
+  assert.equal(harness.capturedCanvases.length, captureCountBeforeResume);
   assert.ok(harness.tracks.every((track) => track.stopped));
   harness.resolveAudioResume?.();
-  assert.ok(harness.createdCanvases.at(-1)?.width === 0);
   assert.ok(!revoked.includes(soundtrackUrl));
 
   // Independently verify unmount while a real recorder is active and waiting
@@ -314,9 +315,10 @@ try {
   await act(async () => { secondRoot.unmount(); });
   assert.equal(recordingUnmount.options.signal.aborted, true);
   await rejectRender(4);
+  harness.holdFrameWait = false;
   assert.ok(harness.latestRecorder.state === 'inactive');
   assert.ok(harness.tracks.every((track) => track.stopped));
-  assert.equal(harness.createdCanvases.at(-1)?.width, 0);
+  assert.equal(harness.capturedCanvases.at(-1)?.width, 0);
   assert.ok(!revoked.includes(soundtrackUrl));
 
   // Preserve a separate late-result handoff test: a renderer promise resolves
@@ -367,6 +369,7 @@ try {
   const leaseRootNode = window.document.createElement('div');
   window.document.body.appendChild(leaseRootNode);
   const leaseRoot = createRoot(leaseRootNode);
+  harness.recorderMode = 'success';
   nativeShareMode = 'unavailable';
   await act(async () => {
     leaseRoot.render(renderView());
@@ -1153,7 +1156,7 @@ function setRaceVisibilityForClearTest(value) { Object.defineProperty(window.doc
   while (harness.getActiveLongTimer(60_000)) harness.fireLongTimer(60_000);
   const nestedVisibilityPreview = renderCalls[17].result.videoUrl;
   const nestedVisibilityAudio = soundtrackUrl;
-  const visibilityDescriptor = Object.getOwnPropertyDescriptor(window.document, 'visibilityState');
+  const registrationVisibilityDescriptorForNestedLease = Object.getOwnPropertyDescriptor(window.document, 'visibilityState');
   let visibilityReads = 0;
   let visibilityNested = false;
   Object.defineProperty(window.document, 'visibilityState', {
@@ -1210,7 +1213,7 @@ function setRaceVisibilityForClearTest(value) { Object.defineProperty(window.doc
   assert.equal(revoked.filter((url) => url === nestedVisibilityDownload).length, 1);
   assert.ok(!revoked.includes(nestedVisibilityPreview), 'download lease does not own React preview');
   assert.ok(!revoked.includes(nestedVisibilityAudio), 'borrowed soundtrack remains outside lease ownership');
-  if (visibilityDescriptor) Object.defineProperty(window.document, 'visibilityState', visibilityDescriptor);
+  if (registrationVisibilityDescriptorForNestedLease) Object.defineProperty(window.document, 'visibilityState', registrationVisibilityDescriptorForNestedLease);
   else delete window.document.visibilityState;
   await selectProject('project-b');
   await selectProject('project-a');
@@ -1305,7 +1308,7 @@ function setRaceVisibilityForClearTest(value) { Object.defineProperty(window.doc
   await clickButton((label) => label.includes('Auf dem iPhone teilen oder sichern'));
   const visibilityCallbackDownload = anchorHandoffs.at(-1).href;
   const visibilityCallbackPreview = renderCalls[19].result.videoUrl;
-  const visibilityDescriptor = Object.getOwnPropertyDescriptor(window.document, 'visibilityState');
+  const leaseTimerVisibilityDescriptor = Object.getOwnPropertyDescriptor(window.document, 'visibilityState');
   let visibilityCallbackReads = 0;
   let visibilityCallbackNested = false;
   Object.defineProperty(window.document, 'visibilityState', {
@@ -1332,7 +1335,7 @@ function setRaceVisibilityForClearTest(value) { Object.defineProperty(window.doc
   assert.ok(visibilityCallbackResumed);
   assert.equal(revoked.includes(visibilityCallbackDownload), false,
     'unknown callback visibility does not revoke the still-live download');
-  if (visibilityDescriptor) Object.defineProperty(window.document, 'visibilityState', visibilityDescriptor);
+  if (leaseTimerVisibilityDescriptor) Object.defineProperty(window.document, 'visibilityState', leaseTimerVisibilityDescriptor);
   else delete window.document.visibilityState;
   harness.advanceTime(60_000);
   visibilityCallbackResumed.callback();
@@ -1366,8 +1369,8 @@ function setRaceVisibilityForClearTest(value) { Object.defineProperty(window.doc
   await clickButton((label) => label.includes('Auf dem iPhone teilen oder sichern'));
   const dateNowUnmountDownload = anchorHandoffs.at(-1).href;
   const dateNowUnmountPreview = renderCalls[20].result.videoUrl;
-  const firstLeaseTimer = harness.getActiveLongTimer(60_000);
-  assert.ok(firstLeaseTimer);
+  const dateNowUnmountTimer = harness.getActiveLongTimer(60_000);
+  assert.ok(dateNowUnmountTimer);
   const dateNowHarnessClock = Date.now;
   let dateNowReentered = false;
   Date.now = () => {
@@ -1387,8 +1390,8 @@ function setRaceVisibilityForClearTest(value) { Object.defineProperty(window.doc
   assert.equal(dateNowReentered, true);
   const afterDateNowResume = harness.getActiveLongTimer(60_000);
   assert.ok(afterDateNowResume, 'Date.now throw after pageshow leaves one resumed lease timer');
-  assert.notEqual(afterDateNowResume, firstLeaseTimer);
-  firstLeaseTimer.callback();
+  assert.notEqual(afterDateNowResume, dateNowUnmountTimer);
+  dateNowUnmountTimer.callback();
   assert.equal(harness.getActiveLongTimer(60_000), afterDateNowResume,
     'stale Date.now callback cannot replace the resumed owner');
 

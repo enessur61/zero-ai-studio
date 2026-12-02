@@ -91,7 +91,7 @@ export async function shareOrDownloadVideo({
     throw new Error(`Videodaten und MIME-Typ passen nicht zu einem unterstützten MP4-/WebM-Container (${declaredMime || detectedMime || mimeType || 'unbekannt'}).`);
   }
 
-  const safeBaseName = fileName.replace(/\\.[a-z0-9]+$/i, '').replace(/[^a-z0-9-_]+/gi, '-').replace(/^-+|-+$/g, '') || 'zero-episode';
+  const safeBaseName = fileName.replace(/\.[a-z0-9]+$/i, '').replace(/[^a-z0-9-_]+/gi, '-').replace(/^-+|-+$/g, '') || 'zero-episode';
   const finalFileName = `${safeBaseName}.${extension}`;
   const shareNavigator = navigator as Navigator & {
     canShare?: (data?: ShareData) => boolean;

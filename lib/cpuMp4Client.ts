@@ -29,7 +29,7 @@ export async function convertRecordedWebmOnOwnServer(blob: Blob, durationSec: nu
   return result;
 }
 
-/** Native MP4 first; Opus remux second; explicitly approved CPU fallback last. */
+/** Native AAC first, then explicitly approved CPU conversion, then local Opus remux. */
 export async function chooseProductionRecorder<T extends { mimeType: string }>(
   candidates: readonly string[], probe: (mime: string) => boolean, construct: (mime?: string) => T,
   requireMp4: boolean, hasAudio: boolean, audioDecoderAvailable: boolean,
@@ -42,18 +42,18 @@ export async function chooseProductionRecorder<T extends { mimeType: string }>(
   const explicit = candidates.filter(candidate => candidate.includes('codecs='));
   try {
     return { ...chooseVideoRecorder(explicit, probe, construct, true, { useDefault: false }), conversion: 'none' };
-  } catch { /* try the other verified format options */ }
-  if (hasAudio && audioDecoderAvailable && probe('video/mp4;codecs=avc1,opus')) {
-    try {
-      return { ...chooseVideoRecorder(['video/mp4;codecs=avc1,opus'], probe, construct, true,
-        { useDefault: false, allowOpusAudio: true }), conversion: 'opus-aac' };
-    } catch { /* only an explicitly enabled CPU path may follow */ }
-  }
+  } catch { /* try the other available format options */ }
   const webm = ['video/webm;codecs=vp8', 'video/webm;codecs=vp9'].map(mime => mime + (hasAudio ? ',opus' : ''));
   if (allowOwnServer && webm.some(mime => { try { return probe(mime); } catch { return false; } }) && await ready()) {
     // Do not fall back to a possibly wrong native recorder after CPU capture
     // construction has resized the canvas. Fail explicitly instead.
     return { ...chooseVideoRecorder(webm, probe, construct, false, { useDefault: false }), conversion: 'webm-cpu' };
+  }
+  if (hasAudio && audioDecoderAvailable && probe('video/mp4;codecs=avc1,opus')) {
+    try {
+      return { ...chooseVideoRecorder(['video/mp4;codecs=avc1,opus'], probe, construct, true,
+        { useDefault: false, allowOpusAudio: true }), conversion: 'opus-aac' };
+    } catch { /* try Safari’s generic recorder hint */ }
   }
   // Preserve Safari's generic/default MP4 fallback when the CPU path is off.
   return { ...chooseVideoRecorder(candidates.filter(candidate => !candidate.includes('codecs=')), probe, construct, true), conversion: 'none' };

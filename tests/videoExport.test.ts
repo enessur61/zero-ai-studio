@@ -88,11 +88,6 @@ try {
   await assert.rejects(shareOrDownloadVideo({ videoDecodeVerified: true, blob: mislabeledWebm, mimeType: 'video/mp4', fileName: 'Bad' }), /Container/);
   canShareThrows = false;
   shareAllowed = true;
-  let immediateShareCalled = false;
-  Object.defineProperty(globalThis, 'navigator', { configurable: true, value: {
-    canShare: () => true,
-    share: async () => { immediateShareCalled = true; },
-  } });
   // Native share failures that are not cancellations preserve a retry path.
   for (const name of ['NotAllowedError', 'DataError', 'InvalidStateError']) {
     Object.defineProperty(globalThis, 'navigator', { configurable: true, value: {
@@ -133,6 +128,11 @@ try {
   resolveDelayedShare();
   assert.equal(await delayedShare, 'shared');
 
+  let immediateShareCalled = false;
+  Object.defineProperty(globalThis, 'navigator', { configurable: true, value: {
+    canShare: () => true,
+    share: async () => { immediateShareCalled = true; },
+  } });
   const activationPreservingShare = shareOrDownloadVideo({ videoDecodeVerified: true,
     blob: mp4WithoutMime, mimeType: 'video/mp4', fileName: 'Gesture', containerVerified: true,
   });
@@ -203,15 +203,20 @@ try {
   assert.equal(clickCount, clicksBeforeLargeFileFailure + 1, 'large File allocation failure falls back to original Blob URL');
   assert.equal(fullBlobArrayBufferCalls, 0, 'large File fallback must not copy the full Blob into an ArrayBuffer');
   Object.defineProperty(globalThis, 'File', { configurable: true, value: NativeFileForLargeFailure });
+  Object.defineProperty(globalThis, 'navigator', { configurable: true, value: {
+    canShare: () => shareAllowed,
+    share: async (data: ShareData) => { sharedFile = data.files?.[0] as File | undefined; },
+  } });
 
   // A silent browser-level block cannot be observed by page JavaScript. The
   // result therefore describes only the request, never a confirmed download.
   shareAllowed = false;
   const previousClickCount = clickCount;
+  const previousDownload = clickedDownload;
   silentClickBlocked = true;
   assert.equal(await shareOrDownloadVideo({ videoDecodeVerified: true, blob: mp4, mimeType: 'video/mp4', fileName: 'Silently-Blocked', containerVerified: true }), 'download-requested');
   assert.equal(clickCount, previousClickCount + 1, 'the anchor activation was dispatched');
-  assert.equal(clickedDownload, 'Fallback.mp4', 'a silent browser-level block is not observable from script');
+  assert.equal(clickedDownload, previousDownload, 'a silent browser-level block is not observable from script');
   silentClickBlocked = false;
 
   shareAllowed = false;

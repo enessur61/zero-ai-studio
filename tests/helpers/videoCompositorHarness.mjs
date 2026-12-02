@@ -293,7 +293,11 @@ const context = new Proxy({}, {
   }, set() { return true; },
 });
 window.HTMLCanvasElement.prototype.getContext = () => context;
-window.HTMLCanvasElement.prototype.captureStream = () => new FakeMediaStream([new FakeTrack('video')]);
+const capturedCanvases = [];
+window.HTMLCanvasElement.prototype.captureStream = function () {
+  capturedCanvases.push(this);
+  return new FakeMediaStream([new FakeTrack('video')]);
+};
 const createdCanvases = [];
 const originalCreateElement = window.document.createElement.bind(window.document);
 window.document.createElement = ((tagName, options) => {
@@ -394,6 +398,7 @@ async function render(mode, withAudio = true, extraOptions = {}) {
     get tracks() { return tracks; },
     get latestRecorder() { return latestRecorder; },
     get createdCanvases() { return createdCanvases; },
+    get capturedCanvases() { return capturedCanvases; },
     get createdObjectUrls() { return createdObjectUrls; },
     get revokedObjectUrls() { return revokedObjectUrls; },
     get recorderStopCount() { return recorderStopCount; },

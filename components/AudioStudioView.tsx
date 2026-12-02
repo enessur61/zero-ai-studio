@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { Check, Download, FolderPlus, Loader2, Mic, Square, Upload, Volume2 } from 'lucide-react';
 import { apiRequest, requestPiperVoiceover } from '../lib/api.ts';
+import { synthesizeLocalNarration } from '../lib/localNarration.ts';
+import { spokenGermanText } from '../lib/sceneSpeech.ts';
 import { resolveAudioModelId } from '../lib/audioModelMetadata.ts';
 import {
   isNativeIOSCoreMLAvailable,
@@ -107,21 +109,23 @@ export function AudioStudioView({ projects, onProjectUpdated, assetToLoad, onAud
     }
   }
 
-  async function handleGeneratePiperTts() {
+  async function handleGenerateGermanWav(engine: 'local' | 'piper') {
     if (!text.trim() || ttsLoading) return;
     setTtsLoading(true);
     setTtsError(null);
     try {
-      const data = await requestPiperVoiceover(text);
+      const data = engine === 'local'
+        ? await synthesizeLocalNarration(spokenGermanText(text))
+        : await requestPiperVoiceover(text);
       setAudioUrl(data.audioDataUrl);
       setAudioSourceText(text);
-      setAudioModelId(resolveAudioModelId(data.modelUsed, 'piper-tts-de-worker'));
-      setAudioVoiceLabel('Thorsten Deutsch');
+      setAudioModelId(resolveAudioModelId(data.modelUsed, engine === 'local' ? 'espeak-ng' : 'piper-tts-de-worker'));
+      setAudioVoiceLabel(engine === 'local' ? 'eSpeak NG · Deutsch' : 'Thorsten Deutsch');
       setSavedAudioMsg(null);
     } catch (err) {
       setTtsError(err instanceof Error
         ? err.message
-        : 'Piper-WAV konnte nicht erstellt werden. Verbinde den eigenen ZERO-Worker.');
+        : 'Die WAV-Datei konnte nicht erstellt werden.');
     } finally {
       setTtsLoading(false);
     }
@@ -426,7 +430,16 @@ export function AudioStudioView({ projects, onProjectUpdated, assetToLoad, onAud
 
             <button
               type="button"
-              onClick={() => void handleGeneratePiperTts()}
+              onClick={() => void handleGenerateGermanWav('local')}
+              disabled={ttsLoading || !text.trim()}
+              className="min-h-[44px] px-3.5 rounded-xl bg-white/[0.06] hover:bg-white/[0.1] border border-white/[0.08] disabled:opacity-50 text-xs font-medium text-white"
+            >
+              Deutsch als WAV · offline (synthetisch)
+            </button>
+
+            <button
+              type="button"
+              onClick={() => void handleGenerateGermanWav('piper')}
               disabled={ttsLoading || !text.trim()}
               className="min-h-[44px] px-3.5 rounded-xl bg-teal-500/15 hover:bg-teal-500/25 border border-teal-500/30 disabled:opacity-50 text-xs font-medium text-teal-300 whitespace-nowrap"
             >
