@@ -969,7 +969,7 @@ export async function renderTimelineVideo(
     const decoded = await verifyBrowserVideoDecode(blob, renderDuration, renderSignal);
     try {
       throwIfAborted();
-      onProgress?.(100, 'Video in Safari decodiert und geprüft');
+      onProgress?.(100, 'Video im Browser decodiert und geprüft');
       throwIfAborted();
       return {
         videoUrl: decoded.videoUrl,

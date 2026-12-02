@@ -22,7 +22,7 @@ export function compareDramaturgyAnalyses(previous:DramaturgyAnalysisVersion|und
   const resolvedSubtext=[...oldSubtext].filter(x=>x&&!newSubtextSet.has(x));
   return {previousVersion:previous.version,changedCharacters,newContradictions,resolvedContradictions,newSubtext,resolvedSubtext,summary:`${changedCharacters.length} Figurenprofile verändert; ${newContradictions.length} neue und ${resolvedContradictions.length} nicht mehr gemeldete Widersprüche.`};
 }
-export function createDramaturgyAnalysisVersion(input:{seriesId:string;modelId:string;costMode:'confirmed-free-cloud'|'local';analysis:StorySupervisorAiResult;previous?:DramaturgyAnalysisVersion;source:string}):DramaturgyAnalysisVersion {
+export function createDramaturgyAnalysisVersion(input:{seriesId:string;modelId:string;costMode:DramaturgyAnalysisVersion['costMode'];analysis:StorySupervisorAiResult;previous?:DramaturgyAnalysisVersion;source:string}):DramaturgyAnalysisVersion {
   const version=(input.previous?.version??0)+1;
   const sourceFingerprint=createHash('sha256').update(input.source).digest('hex');
   return {id:randomUUID(),seriesId:input.seriesId,version,createdAt:new Date().toISOString(),modelId:input.modelId,costMode:input.costMode,sourceFingerprint,analysis:input.analysis,...(input.previous?{comparison:compareDramaturgyAnalyses(input.previous,input.analysis)}:{})};

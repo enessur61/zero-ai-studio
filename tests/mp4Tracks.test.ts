@@ -225,8 +225,10 @@ await assert.rejects(inspectMp4Tracks(fragmentedTooShortMdatFixture()),/zugehör
 function fragmentedTrailingTrunFixture(){
  const ftyp=box('ftyp',new Uint8Array(16));
  const moov=box('moov',concat(fragmentTrack('vide',1),box('mvex',trex(1))));
- const placeholder=box('moof',box('traf',concat(tfhd(1,0x020000),box('trun',concat(u32(1),u32(0),u32(1234))))));
- const moof=box('moof',box('traf',concat(tfhd(1,0x020000),box('trun',concat(u32(1),u32(placeholder.length+8),u32(1234))))));
+ const make = (offset: number) => box('moof', box('traf', concat(
+   tfhd(1, 0x020000), full('trun', concat(u32(1), u32(offset), u32(1234)), 1),
+ )));
+ const moof = make(make(0).length + 8);
  return new Blob([ftyp,moov,moof,box('mdat',new Uint8Array(4))]);
 }
 await assert.rejects(inspectMp4Tracks(fragmentedTrailingTrunFixture()),/trun.*Zusatzdaten/);
@@ -272,13 +274,11 @@ await assert.rejects(inspectMp4Tracks(fragmentedTfhdTrailingFixture()),/tfhd.*Zu
 console.log('mp4Tracks strict descriptors: multi-entry stsd and trailing tfhd bytes fail closed');
 
 
-function classicDataReferenceFixture(external=false){
+function classicDataReferenceFixture(location = new Uint8Array(), flags = 1) {
  const ftyp=box('ftyp',new Uint8Array(16));
  const entry=sampleEntryPayload('vide');
  const stsdTable=full('stsd',concat(u32(1),box('avc1',entry)));
- const reference=external
-  ? full('url ',new TextEncoder().encode('https://external.example/media'),0)
-  : full('url ',new Uint8Array(),1);
+ const reference = full('url ', location, flags);
  const dinf=box('dinf',full('dref',concat(u32(1),reference)));
  const table=concat(stsdTable,stsz([4]),stco(0),stsc(1));
  const placeholder=box('moov',box('trak',concat(tkhd(1),box('mdia',concat(hdlr('vide'),box('minf',concat(dinf,box('stbl',table))))))));
@@ -287,8 +287,11 @@ function classicDataReferenceFixture(external=false){
  const moov=box('moov',box('trak',concat(tkhd(1),box('mdia',concat(hdlr('vide'),box('minf',concat(dinf,box('stbl',finalTable))))))));
  return new Blob([ftyp,moov,box('mdat',new Uint8Array(4))]);
 }
-assert.equal((await inspectMp4Tracks(classicDataReferenceFixture(false))).hasVideoSamples,true,'self-contained url data references are accepted');
-await assert.rejects(inspectMp4Tracks(classicDataReferenceFixture(true)),/externe oder nicht unterstützte Datenreferenz/);
+assert.equal((await inspectMp4Tracks(classicDataReferenceFixture())).hasVideoSamples, true);
+assert.equal((await inspectMp4Tracks(classicDataReferenceFixture(new Uint8Array([0])))).hasVideoSamples, true);
+const externalLocation = new TextEncoder().encode('https://external.example/media');
+await assert.rejects(inspectMp4Tracks(classicDataReferenceFixture(externalLocation, 0)), /externe oder nicht unterstützte Datenreferenz/);
+await assert.rejects(inspectMp4Tracks(classicDataReferenceFixture(externalLocation, 1)), /externe oder nicht unterstützte Datenreferenz/);
 console.log('mp4Tracks data references: local self-contained url accepted; external url rejected');
 
 
@@ -321,7 +324,7 @@ await assert.rejects(inspectMp4Tracks(replaceFourcc(validClassicBytes,'avcC','fr
 await assert.rejects(inspectMp4Tracks(replaceFourcc(validClassicBytes,'esds','free')),/mp4a benötigt genau eine esds/);
 const mismatchedAvc=validClassicBytes.slice();
 const avcAt=findFourcc(mismatchedAvc,'avcC');
-mismatchedAvc[avcAt+9]=0x64; // avcC profile no longer matches SPS profile_idc
+mismatchedAvc[avcAt+5]=0x64; // avcC profile no longer matches SPS profile_idc
 await assert.rejects(inspectMp4Tracks(new Blob([mismatchedAvc])),/SPS-NAL passt nicht/);
 const mismatchedAac=validClassicBytes.slice();
 let ascAt=-1;for(let i=0;i<=mismatchedAac.length-4;i++)if(mismatchedAac[i]===5&&mismatchedAac[i+1]===2&&mismatchedAac[i+2]===0x11&&mismatchedAac[i+3]===0x90){ascAt=i;break;}
@@ -398,7 +401,7 @@ await assert.rejects(inspectMp4Tracks(new Blob([unknownFragmentTrack])),/unbekan
   finishRead();
 }
 {
-    const fragmentedSlow = fragmentedFixture();
+  const fragmentedSlow = fragmentedFixture();
   const ftypHeader = new Uint8Array(await fragmentedSlow.slice(0, 8).arrayBuffer());
   const ftypSize = new DataView(ftypHeader.buffer, ftypHeader.byteOffset).getUint32(0);
   const moovHeader = new Uint8Array(await fragmentedSlow.slice(ftypSize, ftypSize + 8).arrayBuffer());
@@ -408,23 +411,28 @@ await assert.rejects(inspectMp4Tracks(new Blob([unknownFragmentTrack])),/unbekan
   const moofSize = new DataView(moofHeader.buffer, moofHeader.byteOffset).getUint32(0);
   const nativeFragmentSlice = fragmentedSlow.slice.bind(fragmentedSlow);
   let finishFragmentRead!: () => void;
+  const { promise: fragmentReadStarted, resolve: markFragmentReadStarted } = Promise.withResolvers<void>();
   Object.defineProperty(fragmentedSlow, 'slice', { configurable: true, value: (...args: Parameters<Blob['slice']>) => {
     const part = nativeFragmentSlice(...args);
     if (args[0] === moofOffset && args[1] === moofOffset + moofSize) {
       return { arrayBuffer: () => new Promise<ArrayBuffer>((resolve) => {
         finishFragmentRead = () => { void part.arrayBuffer().then(resolve); };
+        markFragmentReadStarted();
       }) } as unknown as Blob;
     }
     return part;
   }});
   const fragmentController = new AbortController();
   const fragmentPending = inspectMp4Tracks(fragmentedSlow, fragmentController.signal);
+  await Promise.race([fragmentReadStarted, fragmentPending.then(() => {
+    throw new Error('The parser did not read the deferred moof metadata.');
+  })]);
   fragmentController.abort();
   await assert.rejects(fragmentPending, (error: Error) => error.name === 'AbortError',
     'abort while reading fragmented moof sample metadata rejects promptly');
   finishFragmentRead();
 
-const tooLarge = classicFixture();
+  const tooLarge = classicFixture();
   Object.defineProperty(tooLarge, 'size', { configurable: true, value: 220 * 1024 * 1024 + 1 });
   await assert.rejects(inspectMp4Tracks(tooLarge), /220-MiB/);
 }

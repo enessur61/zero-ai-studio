@@ -39,8 +39,9 @@ assert.equal((await inspectMp4Timeline(classic(1000,1000,false,0))).video.durati
 assert.equal((await inspectMp4Timeline(classic(1000,1000,false,1))).video.durationSec,1,'version-1 signed ctts offsets are validated');
 assertMp4TimelineMatches(await inspectMp4Timeline(classic(1200000,1200000)),1200,true);
 assert.equal((await inspectMp4Timeline(classic(1000,1000,true))).video.durationSec,1,'simple rate-1 edit list is interpreted');
-await assert.rejects(async()=>assertMp4TimelineMatches(await inspectMp4Timeline(classic(900,900)),1,true),/kürzer oder länger/);
-await assert.rejects(async()=>assertMp4TimelineMatches(await inspectMp4Timeline(classic(1000,600)),1,true),/nicht ausreichend synchron/);
+assertMp4TimelineMatches(await inspectMp4Timeline(classic(900, 900)), 1, true);
+await assert.rejects(async () => assertMp4TimelineMatches(await inspectMp4Timeline(classic(700, 700)), 1, true), /kürzer oder länger/);
+await assert.rejects(async()=>assertMp4TimelineMatches(await inspectMp4Timeline(classic(1000,600)),1,true),/PTS-Anfangs-, End- und Dauermarken/);
 await assert.rejects(inspectMp4Timeline(classic(1000,1000).slice(0,40)),/abgeschnitten|fehlt|ungültig/);
 
 const fragmentTrack=(kind:'vide'|'soun',id:number)=>box('trak',concat(tkhd(id),box('mdia',concat(mdhd(0),hdlr(kind),box('minf',box('stbl',concat(stsd(kind),stsz(0),stts(0,0))))))));
@@ -124,6 +125,29 @@ await assert.rejects(async () => assertMp4TimelineMatches(truncatedSafariFragmen
 const noFinalMdat = new Blob([box('ftyp', new Uint8Array(8)), box('moov', concat(mvhd(1000), fragmentTrack('vide', 1), box('mvex', trex(1)))), box('moof', box('traf', concat(tfhd(1), tfdt(0), trun())))]);
 await assert.rejects(inspectMp4Timeline(noFinalMdat), /kein abschließendes mdat/);
 
+function chromiumLiveVideoFixture(secondStart = 1250, headerDuration = 33) {
+  const track = box('trak', concat(
+    tkhd(1, headerDuration),
+    box('mdia', concat(mdhd(headerDuration, 30_000), hdlr('vide'),
+      box('minf', box('stbl', concat(stsd('vide'), stsz(0), stts(0, 0))))),
+    ),
+  ));
+  const moov = box('moov', concat(mvhd(0), track, box('mvex', trex(1))));
+  const fragment = (base: number, duration: number) => box('moof', box('traf', concat(
+    tfhd(1), tfdt(base, true), full('trun', concat(u32(1), u32(duration)), 1, 0x100),
+  )));
+  const media = box('mdat', new Uint8Array(4));
+  return new Blob([box('ftyp', new Uint8Array(8)), moov, fragment(0, 999), media, fragment(secondStart, 999), media]);
+}
+const chromiumLiveVideo = await inspectMp4Timeline(chromiumLiveVideoFixture());
+assert.equal(chromiumLiveVideo.video.durationTicks, 2249);
+assert.equal(chromiumLiveVideo.movieDurationSec, null);
+assert.equal((await inspectMp4Timeline(chromiumLiveVideoFixture(2908))).video.durationTicks, 3907);
+assert.equal((await inspectMp4Timeline(chromiumLiveVideoFixture(900))).video.durationTicks, 1899);
+await assert.rejects(inspectMp4Timeline(chromiumLiveVideoFixture(9000)), /Lücke oder Überlappung/);
+await assert.rejects(inspectMp4Timeline(chromiumLiveVideoFixture(1250, 900)), /tkhd-Dauer/);
+
+
 function editList(entries: Array<{ duration: number; mediaTime: number }>) {
   return box('edts', full('elst', concat(u32(entries.length), ...entries.flatMap(entry => [u32(entry.duration), i32(entry.mediaTime), i16(1), i16(0)]))));
 }
@@ -190,7 +214,7 @@ console.log('mp4Timeline: classic/fragmented PTS, B-frame reordering, signed/uns
   finishRead();
 }
 {
-    const fragmentedSlow = fragmented();
+  const fragmentedSlow = fragmented();
   const ftypHeader = new Uint8Array(await fragmentedSlow.slice(0, 8).arrayBuffer());
   const ftypSize = new DataView(ftypHeader.buffer, ftypHeader.byteOffset).getUint32(0);
   const moovHeader = new Uint8Array(await fragmentedSlow.slice(ftypSize, ftypSize + 8).arrayBuffer());
@@ -200,23 +224,28 @@ console.log('mp4Timeline: classic/fragmented PTS, B-frame reordering, signed/uns
   const moofSize = new DataView(moofHeader.buffer, moofHeader.byteOffset).getUint32(0);
   const nativeFragmentSlice = fragmentedSlow.slice.bind(fragmentedSlow);
   let finishFragmentRead!: () => void;
+  const { promise: fragmentReadStarted, resolve: markFragmentReadStarted } = Promise.withResolvers<void>();
   Object.defineProperty(fragmentedSlow, 'slice', { configurable: true, value: (...args: Parameters<Blob['slice']>) => {
     const part = nativeFragmentSlice(...args);
     if (args[0] === moofOffset && args[1] === moofOffset + moofSize) {
       return { arrayBuffer: () => new Promise<ArrayBuffer>((resolve) => {
         finishFragmentRead = () => { void part.arrayBuffer().then(resolve); };
+        markFragmentReadStarted();
       }) } as unknown as Blob;
     }
     return part;
   }});
   const fragmentController = new AbortController();
   const fragmentPending = inspectMp4Timeline(fragmentedSlow, fragmentController.signal);
+  await Promise.race([fragmentReadStarted, fragmentPending.then(() => {
+    throw new Error('The parser did not read the deferred moof metadata.');
+  })]);
   fragmentController.abort();
   await assert.rejects(fragmentPending, (error: Error) => error.name === 'AbortError',
     'abort while reading fragmented moof metadata rejects without waiting for the deferred snapshot');
   finishFragmentRead();
 
-const tooLarge = classic();
+  const tooLarge = classic();
   Object.defineProperty(tooLarge, 'size', { configurable: true, value: 220 * 1024 * 1024 + 1 });
   await assert.rejects(inspectMp4Timeline(tooLarge), /220-MiB/);
 }

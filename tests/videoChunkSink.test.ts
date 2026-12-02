@@ -1,9 +1,29 @@
 import assert from 'node:assert/strict';
 import { createVideoChunkSink } from '../lib/videoChunkSink.ts';
+import { createOpfsProbeHandle, isOpfsProbeFile } from './helpers/opfsSnapshotProbe.mjs';
 
 const originalNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
-function setNavigator(value: unknown) {
-  Object.defineProperty(globalThis, 'navigator', { configurable: true, value });
+
+function setNavigator(value: {
+  storage?: { getDirectory(): Promise<{ getFileHandle(name: string): Promise<unknown>; removeEntry(name: string): Promise<void> }> };
+}, probeSnapshotSurvivesRemoval = true) {
+  const storage = value.storage;
+  const navigator = storage ? { storage: { async getDirectory() {
+    const directory = await storage.getDirectory();
+    let probeRemoved = false;
+    return {
+      getFileHandle(name: string) {
+        return isOpfsProbeFile(name)
+          ? Promise.resolve(createOpfsProbeHandle(() => !probeRemoved || probeSnapshotSurvivesRemoval))
+          : directory.getFileHandle(name);
+      },
+      async removeEntry(name: string) {
+        if (isOpfsProbeFile(name)) probeRemoved = true;
+        else await directory.removeEntry(name);
+      },
+    };
+  } } } : value;
+  Object.defineProperty(globalThis, 'navigator', { configurable: true, value: navigator });
 }
 try {
   const writes: Blob[] = [];
@@ -72,6 +92,17 @@ try {
   const inMemory = await memory.finalize();
   assert.equal(await inMemory.text(), 'memory');
   assert.equal(inMemory.type, 'video/webm');
+
+  setNavigator({ storage: { async getDirectory() {
+    return {
+      async getFileHandle() { throw new Error('incompatible OPFS must not open the recording file'); },
+      async removeEntry() { throw new Error('incompatible OPFS must not create the recording file'); },
+    };
+  } } }, false);
+  const unreadableAfterRemoval = await createVideoChunkSink('video/mp4');
+  assert.equal(unreadableAfterRemoval.mode, 'memory');
+  await unreadableAfterRemoval.append(new Blob(['still readable']));
+  assert.equal(await (await unreadableAfterRemoval.finalize()).text(), 'still readable');
 
   let abortCalled = false;
   let abortRemoved = false;
@@ -188,12 +219,13 @@ try {
   let setupAbortCalled = false;
   let setupAbortRemoved = false;
   const setupController = new AbortController();
+  const { promise: setupStarted, resolve: markSetupStarted } = Promise.withResolvers<void>();
   setNavigator({ storage: { async getDirectory() {
     return {
       async getFileHandle() {
         return {
           async createWritable() {
-            return await new Promise((resolve) => { finishWriterSetup = resolve; });
+            return await new Promise((resolve) => { finishWriterSetup = resolve; markSetupStarted(); });
           },
           async getFile() { return new File([], 'unused.part'); },
         };
@@ -202,8 +234,9 @@ try {
     };
   } } });
   const setupPending = createVideoChunkSink('video/mp4', setupController.signal);
-  for (let i = 0; i < 12 && !finishWriterSetup; i++) await Promise.resolve();
-  assert.equal(typeof finishWriterSetup, 'function');
+  await Promise.race([setupStarted, setupPending.then(() => {
+    throw new Error('OPFS writer setup did not start.');
+  })]);
   setupController.abort();
   finishWriterSetup({ async write() {}, async close() {}, async abort() { setupAbortCalled = true; } });
   await assert.rejects(setupPending, (error: Error) => error.name === 'AbortError');

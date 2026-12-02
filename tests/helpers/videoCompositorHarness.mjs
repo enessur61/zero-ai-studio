@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { JSDOM } from 'jsdom';
+import { createOpfsProbeHandle, isOpfsProbeFile } from './opfsSnapshotProbe.mjs';
 
 export async function createVideoCompositorHarness({ suppliedWindow = null, fetchImpl = null } = {}) {
 const dom = suppliedWindow ? null : new JSDOM('<!doctype html><html><body></body></html>', { url: 'http://localhost/', pretendToBeVisual: true });
@@ -191,7 +192,8 @@ function installOpfsTestMode(mode) {
   opfsTestMode = mode; opfsWriterAbortCount = 0; opfsEntryRemoveCount = 0; opfsGetFileCount = 0; resolvePendingOpfsWrite = null; resolvePendingOpfsRemoval = null;
   if (mode === 'off') { delete window.navigator.storage; return; }
   Object.defineProperty(window.navigator, 'storage', { configurable: true, value: { async getDirectory() {
-    return { async getFileHandle() {
+    return { async getFileHandle(name) {
+      if (isOpfsProbeFile(name)) return createOpfsProbeHandle();
       return { async createWritable() { return {
         async write() {
           if (opfsTestMode === 'quota') throw Object.assign(new Error('simulated OPFS quota'), { name: 'QuotaExceededError' });
@@ -201,7 +203,8 @@ function installOpfsTestMode(mode) {
         async abort() { opfsWriterAbortCount++; },
       }; },
       async getFile() { opfsGetFileCount++; if (opfsTestMode === 'unreadable') throw Object.assign(new Error('simulated snapshot read failure'), { name: 'NotReadableError' }); return new File(['unused'], 'opfs-test.mp4'); } };
-    }, async removeEntry() {
+    }, async removeEntry(name) {
+      if (isOpfsProbeFile(name)) return;
       opfsEntryRemoveCount++;
       if (opfsTestMode === 'pending-removal') await new Promise((resolve) => { resolvePendingOpfsRemoval = resolve; });
     } };
@@ -250,7 +253,7 @@ class FakeMediaRecorder {
       if (recorderMode !== 'empty' && recorderMode !== 'error') {
         const bytes = recordedContainer === 'webm'
           ? new Uint8Array([0x1a, 0x45, 0xdf, 0xa3, 0x93, 0x42])
-          : recorderMode === 'bad-mp4-offset' ? (() => { const invalid = makeMp4Fixture(false); for (let i = 0; i < invalid.length - 4; i++) { if (String.fromCharCode(...invalid.slice(i, i + 4)) === 'stco') { new DataView(invalid.buffer, invalid.byteOffset, invalid.byteLength).setUint32(i + 12, 0xffffffff); break; } } return invalid; })() : recorderMode === 'bad-mp4-codec' ? (() => { const invalid = makeMp4Fixture(false); for (let i = 0; i < invalid.length - 4; i++) { if (String.fromCharCode(...invalid.slice(i, i + 4)) === 'avcC') { invalid[i + 9] = 0x64; break; } } return invalid; })() : makeMp4Fixture(recordedContainer !== 'mp4-no-audio');
+          : recorderMode === 'bad-mp4-offset' ? (() => { const invalid = makeMp4Fixture(false); for (let i = 0; i < invalid.length - 4; i++) { if (String.fromCharCode(...invalid.slice(i, i + 4)) === 'stco') { new DataView(invalid.buffer, invalid.byteOffset, invalid.byteLength).setUint32(i + 12, 0xffffffff); break; } } return invalid; })() : recorderMode === 'bad-mp4-codec' ? (() => { const invalid = makeMp4Fixture(false); for (let i = 0; i < invalid.length - 4; i++) { if (String.fromCharCode(...invalid.slice(i, i + 4)) === 'avcC') { invalid[i + 5] = 0x64; break; } } return invalid; })() : makeMp4Fixture(recordedContainer !== 'mp4-no-audio');
         this.ondataavailable?.({ data: recorderMode === 'oversized' ? { size: 221 * 1024 * 1024 } : new Blob([bytes], { type: this.mimeType }) });
       }
       this.onstop?.();
@@ -268,9 +271,16 @@ class FakeAudioContext {
   constructor() { if (recorderMode === 'audio-suspended' || recorderMode === 'audio-resume-pending') this.state = 'suspended'; }
   async decodeAudioData() { return { duration: 1 }; }
   createMediaStreamDestination() { const dest = { stream: new FakeMediaStream([new FakeTrack('audio')]) }; mediaDestinations.add(dest); return dest; }
-  createBufferSource() { return { connect(node) { return node; }, start(when, offset, duration) { audioSourceStarts.push({ when, offset, duration }); }, stop() { sourceStopCount += 1; } }; }
+  createBufferSource() { return { playbackRate: { value: 1 }, connect(node) { return node; }, start(when, offset, duration) { audioSourceStarts.push({ when, offset, duration }); }, stop() { sourceStopCount += 1; } }; }
   createOscillator() { let connectedGain; const isCarrier = () => mediaDestinations.has(connectedGain?.destination); return { connect(node) { connectedGain = node; return node; }, start() { if (isCarrier()) carrierStartCount += 1; }, stop() { if (isCarrier()) carrierStopCount += 1; else keepAliveStopCount += 1; }, disconnect() {} }; }
-  createGain() { return { gain: { value: 1 }, destination: undefined, connect(node) { this.destination = node; return node; }, disconnect() {} }; }
+  createGain() {
+    return {
+      gain: { value: 1, setValueAtTime() {}, linearRampToValueAtTime() {} },
+      destination: undefined,
+      connect(node) { this.destination = node; return node; },
+      disconnect() {},
+    };
+  }
   async close() { audioCloseCount += 1; }
   async resume() { if (recorderMode === 'audio-resume-pending') return await new Promise((resolve) => { resolveAudioResume = () => { this.state = 'running'; resolve(); }; }); if (recorderMode !== 'audio-suspended') this.state = 'running'; }
 }

@@ -75,6 +75,32 @@ function createMemorySink(mimeType: string): VideoChunkSink {
   };
 }
 
+// An OPFS File can refer to the entry on disk even after getFile() succeeds.
+async function supportsRemovedOpfsSnapshot(root: OpfsDirectory): Promise<boolean> {
+  if (typeof root.getFileHandle !== 'function' || typeof root.removeEntry !== 'function') return false;
+  const name = `zero-video-probe-${Date.now()}-${Math.random().toString(36).slice(2)}.tmp`;
+  let writer: OpfsWritable | undefined;
+  let entryExists = false;
+  try {
+    const handle = await root.getFileHandle(name, { create: true });
+    entryExists = true;
+    if (typeof handle.createWritable !== 'function' || typeof handle.getFile !== 'function') return false;
+    writer = await handle.createWritable();
+    await writer.write(new Blob(['1']));
+    await writer.close();
+    writer = undefined;
+    const snapshot = await handle.getFile();
+    await root.removeEntry(name);
+    entryExists = false;
+    return await snapshot.text() === '1';
+  } catch {
+    return false;
+  } finally {
+    await abortWritable(writer);
+    if (entryExists) await removeTemporaryEntry(root, name);
+  }
+}
+
 /**
  * Prefer the browser's origin-private file system when its writable-stream
  * path is actually present. OPFS is a private browser sandbox, not the user's
@@ -102,13 +128,18 @@ export async function createVideoChunkSink(mimeType: string, signal?: AbortSigna
     throwIfAborted();
     root = await storage.getDirectory();
     throwIfAborted();
-    if (typeof root.getFileHandle !== 'function') { signal?.removeEventListener('abort', onSetupAbort); return createMemorySink(mimeType); }
+    if (!(await supportsRemovedOpfsSnapshot(root)) || typeof root.getFileHandle !== 'function') {
+      throwIfAborted();
+      signal?.removeEventListener('abort', onSetupAbort);
+      return createMemorySink(mimeType);
+    }
+    throwIfAborted();
     fileName = `zero-video-${Date.now()}-${Math.random().toString(36).slice(2)}.part`;
     handle = await root.getFileHandle(fileName, { create: true });
     throwIfAborted();
     if (typeof handle.createWritable !== 'function' || typeof handle.getFile !== 'function') {
       await cleanupPendingSetup();
-      signal?.removeEventListener('abort', cleanupPendingSetup);
+      signal?.removeEventListener('abort', onSetupAbort);
       return createMemorySink(mimeType);
     }
     writer = await handle.createWritable({ keepExistingData: false });
@@ -116,12 +147,12 @@ export async function createVideoChunkSink(mimeType: string, signal?: AbortSigna
   } catch (error) {
     await abortWritable(writer);
     await cleanupPendingSetup();
-    signal?.removeEventListener('abort', cleanupPendingSetup);
+    signal?.removeEventListener('abort', onSetupAbort);
     if (signal?.aborted || (error instanceof DOMException && error.name === 'AbortError')) throw error;
     return createMemorySink(mimeType);
   }
 
-  signal?.removeEventListener('abort', cleanupPendingSetup);
+  signal?.removeEventListener('abort', onSetupAbort);
   let pendingWrite = Promise.resolve();
   let totalBytes = 0;
   let settled = false;
@@ -136,7 +167,7 @@ export async function createVideoChunkSink(mimeType: string, signal?: AbortSigna
   const finalizeAbort = new Promise<never>((_resolve, reject) => { rejectFinalizeAbort = reject; });
   void finalizeAbort.catch(() => {});
   const cleanupEntry = () => {
-    cleanupPromise ??= removeTemporaryEntry(root, fileName);
+    cleanupPromise ??= Promise.resolve().then(() => root!.removeEntry!(fileName));
     return cleanupPromise;
   };
   const abortWriterOnce = () => {
@@ -186,13 +217,13 @@ export async function createVideoChunkSink(mimeType: string, signal?: AbortSigna
           settled = true;
           // Keep the OPFS File snapshot itself. Calling slice() here creates an
           // avoidable intermediate Blob wrapper before the final named File is
-          // built for Web Share. The snapshot remains readable after unlinking
-          // its private OPFS entry; its bytes are not copied into a JS array.
+          // built for Web Share. The preflight verifies readability
+          // after unlinking the private entry.
           return file;
         } catch (error) {
           settled = true;
           await abortWriterOnce();
-          await cleanupEntry();
+          await cleanupEntry().catch(() => {});
           throw error;
         } finally {
           finalizing = false;
@@ -211,7 +242,7 @@ export async function createVideoChunkSink(mimeType: string, signal?: AbortSigna
       // pressure; cleanup must not wait for those abandoned operations.
       abortPromise = (async () => {
         await abortWriterOnce();
-        await cleanupEntry();
+        await cleanupEntry().catch(() => {});
       })();
       return abortPromise;
     },

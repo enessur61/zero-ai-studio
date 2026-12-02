@@ -235,6 +235,12 @@ function parseTrex(d: Uint8Array, moov: Box): Map<number, number> {
   }
   return result;
 }
+function hasChromiumFragmentHeader(track: InternalTrack) {
+  return track.kind === 'vide' && track.scale === 30_000 &&
+    (track.codec === 'avc1' || track.codec === 'avc3') &&
+    track.mdhdDuration > 0 && track.mdhdDuration === track.tkhdDuration;
+}
+
 function parseFragments(d: Uint8Array, moof: Box, tracks: Map<number, InternalTrack>, defaults: Map<number, number>) {
   const seen = new Set<number>();
   for (const traf of kids(d, moof).filter(x => x.type === 'traf')) {
@@ -266,7 +272,22 @@ function parseFragments(d: Uint8Array, moof: Box, tracks: Map<number, InternalTr
     if (tz.flags !== 0) throw Error('MP4-tfdt enthält nicht unterstützte Flags.');
     const base = tz.v ? u64(d, tz.q + 4, tz.end) : u32(d, tz.q + 4, tz.end);
     if (tz.q + (tz.v ? 12 : 8) !== tz.end) throw Error('MP4-tfdt besitzt unerwartete Zusatzdaten.');
-    if (base !== track.decodeEnd) throw Error(track.sampleCount ? 'MP4-fragmentierte Decode-Zeitachse enthält eine Lücke oder Überlappung.' : 'MP4-fragmentierte Decode-Zeitachse beginnt nicht bei null.');
+    if (base !== track.decodeEnd) {
+      if (!track.sampleCount) throw Error('MP4-fragmentierte Decode-Zeitachse beginnt nicht bei null.');
+      const previous = track.intervals.at(-1);
+      const gap = base - track.decodeEnd;
+      // Chromium's 30 kHz AVC muxer estimates the terminal sample at 33.3 ms.
+      // Use the next actual frame timestamp for this one sample, with the
+      // same 250 ms ceiling used for the overall presentation boundaries.
+      if (!hasChromiumFragmentHeader(track) || !previous ||
+          previous.end !== track.decodeEnd || previous.end - previous.start !== 999 ||
+          track.minOffset !== 0 || track.maxOffset !== 0 ||
+          base <= previous.start || Math.abs(gap) > track.scale / 4) {
+        throw Error('MP4-fragmentierte Decode-Zeitachse enthält eine Lücke oder Überlappung (' +
+          (gap / track.scale * 1000).toFixed(1) + ' ms bei ' + (base / track.scale).toFixed(2) + ' s).');
+      }
+      previous.end = base;
+    }
     let cursor = base, samplesInFragment = 0;
     const runs = parts.filter(x => x.type === 'trun');
     if (!runs.length) throw Error('MP4-fragmentierter Track besitzt keine trun-Samples.');
@@ -444,18 +465,27 @@ export async function inspectMp4Timeline(blob: Blob, signal?: AbortSignal): Prom
     parseFragments(moofBytes, rootsMoof[0], tracks, defaults);
   }
   throwIfVideoAborted(signal);
+  // Chromium's fragmented AVC output writes mdhd and tkhd using the
+  // same millisecond count. In streaming mode that count can cover only
+  // the initial fragments. The actual span comes from the sample timestamps.
+  const chromiumFragmentHeader = (track: InternalTrack) =>
+    moofs.length > 0 && defaults.has(track.id) && movie.scale === 1000 && hasChromiumFragmentHeader(track);
   for (const track of tracks.values()) {
     throwIfVideoAborted(signal);
     totalSamples += track.sampleCount;
     if (totalSamples > MAX_TOTAL_SAMPLES) throw Error('MP4 überschreitet das sichere Gesamtlimit für Zeitachsen-Samples.');
     if (!track.sampleCount || !track.decodeEnd) throw Error('MP4-Track enthält keine zeitlich nachweisbaren Samples.');
     const tolerance = Math.max(2, track.scale * 0.001);
-    if (track.mdhdDuration && Math.abs(track.mdhdDuration - track.decodeEnd) > tolerance) throw Error('MP4-mdhd-Dauer stimmt nicht mit der DTS-Sample-Summe überein.');
+    if (track.mdhdDuration && !chromiumFragmentHeader(track) &&
+        Math.abs(track.mdhdDuration - track.decodeEnd) > tolerance) throw Error('MP4-mdhd-Dauer stimmt nicht mit der DTS-Sample-Summe überein.');
   }
   const reports = Array.from(tracks.values()).map(track => {
     const p = presentation(track, movie.scale);
     const movieDuration = p.editDurationTicks === null ? p.durationSec : p.editDurationTicks / movie.scale;
-    if (track.tkhdDuration && Math.abs(track.tkhdDuration / movie.scale - movieDuration) > 0.25) throw Error('MP4-tkhd-Dauer stimmt nicht mit der editierten Track-Zeitachse überein.');
+    const headerDuration = track.tkhdDuration / movie.scale;
+    const initialFragmentDuration = chromiumFragmentHeader(track) && !movie.duration && headerDuration < movieDuration;
+    if (track.tkhdDuration && !initialFragmentDuration &&
+        Math.abs(headerDuration - movieDuration) > 0.25) throw Error('MP4-tkhd-Dauer stimmt nicht mit der editierten Track-Zeitachse überein.');
     return {
       id: track.id, kind: track.kind, timescale: track.scale, sampleCount: track.sampleCount,
       durationTicks: track.decodeEnd, durationSec: p.durationSec, presentationStartSec: p.startSec,

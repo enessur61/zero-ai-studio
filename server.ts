@@ -76,6 +76,7 @@ import {
 import { chooseZeroChatModel, chooseZeroMediaModel } from './server/zeroRouter.ts';
 import {
   generateOpenCodeText,
+  parseOpenCodeModelId,
   getOpenCodeStatus,
   OpenCodeBridgeError,
   listOpenCodeAuthOptions,

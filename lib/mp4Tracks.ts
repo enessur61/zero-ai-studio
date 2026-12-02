@@ -317,7 +317,9 @@ function sampleDescription(data: Uint8Array, stbl: Box, minf: Box, kind: 'vide' 
     const referenceCount = u32(data, dq + 4, de), references = boxes(data, dq + 8, de);
     if (references.length !== referenceCount || dataReferenceIndex > references.length) throw Error('MP4-data_reference_index liegt außerhalb der dref-Tabelle.');
     const reference = references[dataReferenceIndex - 1], rq = payload(reference), re = reference.offset + reference.size;
-    if (reference.type !== 'url ' || data[rq] !== 0 || fullFlags(data, reference) !== 1 || rq + 4 !== re) {
+    // Chromium writes a null terminator for its empty self-contained location.
+    const emptyLocation = rq + 4 === re || (rq + 5 === re && data[rq + 4] === 0);
+    if (reference.type !== 'url ' || data[rq] !== 0 || fullFlags(data, reference) !== 1 || !emptyLocation) {
       throw Error('MP4 verwendet eine externe oder nicht unterstützte Datenreferenz; nur self-contained mdat-Daten werden akzeptiert.');
     }
   }

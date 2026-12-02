@@ -133,6 +133,11 @@ export function FilmDirectorView({
     };
   }, [productionVideo]);
 
+  const [activeProjectId, setActiveProjectId] = useState(projects[0]?.id ?? '');
+  const activeProjectIdRef = useRef(activeProjectId);
+  const activeProject = projects.find((p) => p.id === activeProjectId) ?? projects[0];
+  videoShareGateRef.current.updateCurrent(productionVideo, productionVideoProjectId, activeProject?.id ?? '');
+
   // A rendered episode can retain a large 20-minute Blob. Release it when the
   // user switches to another project instead of keeping the hidden export in
   // React state and consuming iPhone memory.
@@ -170,11 +175,6 @@ export function FilmDirectorView({
     }).catch((err) => { if (!cancelled) setContinuityNotice(err instanceof Error ? err.message : 'Serienkontext konnte nicht geladen werden.'); }).finally(() => { if (!cancelled) setContinuityLoading(false); });
     return () => { cancelled = true; };
   }, [selectedSeriesId]);
-
-  const [activeProjectId, setActiveProjectId] = useState(projects[0]?.id ?? '');
-  const activeProjectIdRef = useRef(activeProjectId);
-  const activeProject = projects.find((p) => p.id === activeProjectId) ?? projects[0];
-  videoShareGateRef.current.updateCurrent(productionVideo, productionVideoProjectId, activeProject?.id ?? '');
 
   function handleActiveProjectSelection(nextProjectId: string) {
     const previousProjectId = activeProjectIdRef.current;
@@ -719,7 +719,7 @@ export function FilmDirectorView({
               <div>
                 <h2 className="text-sm font-semibold text-white">ZERO Episode – Videoexport bereit</h2>
                 <p className="mt-1 text-xs text-slate-400">
-                  {productionVideo.durationSec}s · {productionVideo.mimeType} · {productionVideo.sizeBytes.toLocaleString('de-DE')} Bytes · {productionVideo.videoDecodeVerified ? 'Video-Frames in Safari decodiert' : 'Video-Decodierung nicht bestätigt'} · {productionVideo.audioTrackMetadataVerified ? (productionVideo.hasAudioTrack ? 'AAC-Spur strukturell geprüft, nicht hörgetestet' : 'keine AAC-Spur') : (productionVideo.hasAudioTrack ? 'Audiospur angefordert, Mux nicht strukturell bestätigt' : 'keine Audiospur angefordert')} · Audioausgabe nicht hörgeprüft
+                  {productionVideo.durationSec}s · {productionVideo.mimeType} · {productionVideo.sizeBytes.toLocaleString('de-DE')} Bytes · {productionVideo.videoDecodeVerified ? 'Video-Frames im Browser decodiert' : 'Video-Decodierung nicht bestätigt'} · {productionVideo.audioTrackMetadataVerified ? (productionVideo.hasAudioTrack ? 'AAC-Spur strukturell geprüft, nicht hörgetestet' : 'keine AAC-Spur') : (productionVideo.hasAudioTrack ? 'Audiospur angefordert, Mux nicht strukturell bestätigt' : 'keine Audiospur angefordert')} · Audioausgabe nicht hörgeprüft
                 </p>
               </div>
               <video

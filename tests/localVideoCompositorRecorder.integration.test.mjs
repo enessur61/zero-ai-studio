@@ -71,7 +71,7 @@ try {
   assert.ok(harness.tracks.every((track) => track.stopped), 'oversized output must stop every stream track');
   run = await harness.render('error'); await assert.rejects(run.promise, /fake-recorder-error/);
   assert.ok(harness.tracks.every((track) => track.stopped)); assert.equal(harness.audioCloseCount, run.beforeClose + 1);
-  run = await harness.render('early-stop'); await assert.rejects(run.promise, /vorzeitig gestoppt/);
+  run = await harness.render('early-stop'); await assert.rejects(run.promise, /vorzeitig (?:gestoppt|beendet)/);
   assert.ok(harness.tracks.every((track) => track.stopped)); assert.equal(harness.audioCloseCount, run.beforeClose + 1);
   run = await harness.render('audio-suspended'); await assert.rejects(run.promise, /Audiospur nicht starten/);
   assert.ok(harness.tracks.every((track) => track.stopped)); assert.equal(harness.audioCloseCount, run.beforeClose + 1);
@@ -158,7 +158,7 @@ try {
   const sourceStopsBeforeSuspendedWrite = harness.sourceStopCount;
   const stopsBeforeSuspendedWrite = harness.recorderStopCount;
   run = await harness.render('success');
-  for (let i = 0; i < 20 && !harness.resolvePendingOpfsWrite; i++) await Promise.resolve();
+  await new Promise(setImmediate);
   assert.equal(typeof harness.resolvePendingOpfsWrite, 'function', 'the OPFS write is intentionally pending');
   const suspendedVisibility = Object.getOwnPropertyDescriptor(window.document, 'visibilityState');
   Object.defineProperty(window.document, 'visibilityState', { configurable: true, value: 'hidden' });
@@ -184,7 +184,7 @@ try {
   harness.installOpfsTestMode('pending-removal');
   const urlsBeforeRecorderErrorRace = harness.createdObjectUrls;
   run = await harness.render('success', false);
-  for (let i = 0; i < 30 && (!harness.opfsGetFileCount || !harness.resolvePendingOpfsRemoval); i++) await Promise.resolve();
+  await new Promise(setImmediate);
   assert.equal(harness.opfsGetFileCount, 1, 'onstop finalizer obtained the OPFS snapshot');
   assert.equal(typeof harness.resolvePendingOpfsRemoval, 'function', 'onstop finalizer is waiting for OPFS removal');
   harness.latestRecorder.onerror?.({ error: new Error('simulated recorder error during snapshot cleanup') });
@@ -216,7 +216,7 @@ try {
   const containerAbort = new AbortController();
   const urlsBeforeContainerAbort = harness.createdObjectUrls;
   run = await harness.render('container-header-pending', false, { signal: containerAbort.signal });
-  for (let i = 0; i < 30 && !resolvePendingContainerRead; i++) await Promise.resolve();
+  await new Promise(setImmediate);
   assert.equal(typeof resolvePendingContainerRead, 'function', 'container signature read is deferred');
   containerAbort.abort();
   await assert.rejects(run.promise, (error) => error.name === 'AbortError');
@@ -347,7 +347,7 @@ try {
     assert.equal(synced.audioPlaybackVerified, false);
     assert.ok(Math.abs(harness.recordedFrameClockMs - 80_000) < 0.001, 'media lookahead never extends the recording clock');
     assert.deepEqual(harness.audioSourceStarts.map(source => source.when), [0, 20, 40, 60]);
-    assert.deepEqual(harness.audioSourceStarts.map(source => source.duration), [20, 20, 20, 20]);
+    assert.deepEqual(harness.audioSourceStarts.map(source => source.duration), [1, 1, 1, 1]);
     assert.equal(syncImages.length, 2);
     assert.equal(syncImages[1].src, '', 'pending lookahead image is cancelled at its scene boundary');
     assert.equal(synced.mediaWarnings.length, 1);
