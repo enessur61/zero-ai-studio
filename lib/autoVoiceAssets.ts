@@ -1,4 +1,6 @@
-export interface AssignableVoiceScene { narrationText: string; audioDataUrl?: string; imageUrl?: string; }
+import { sceneSpeechText } from './sceneSpeech.ts';
+
+export interface AssignableVoiceScene { narrationText: string; dialogueText?: string; audioDataUrl?: string; imageUrl?: string; }
 export interface AssignableVoiceAsset { type: string; url: string; sourceText?: string; }
 
 const normalized = (text: string) => text.trim().replace(/\s+/gu, ' ');
@@ -17,7 +19,7 @@ export function assignMatchingVoiceAssets<T extends AssignableVoiceScene>(scenes
   let assigned = 0;
   const next = scenes.map(scene => {
     if (scene.audioDataUrl) return scene;
-    const urls = matches.get(normalized(scene.narrationText));
+    const urls = matches.get(normalized(sceneSpeechText(scene)));
     if (!urls || urls.size !== 1) return scene;
     assigned++;
     return { ...scene, audioDataUrl: [...urls][0], status: scene.imageUrl ? 'Szenenbereit' : 'Audio bereit' };

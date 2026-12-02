@@ -1,6 +1,9 @@
+import { sceneSpeechText } from './sceneSpeech.ts';
+
 export interface SubtitleScene {
   subtitleText?: string;
   narrationText?: string;
+  dialogueText?: string;
 }
 export interface SubtitleFrameSpan { frameCount: number; }
 export interface SubtitleCue { startFrame: number; endFrame: number; text: string; }
@@ -14,7 +17,7 @@ export function buildVideoSubtitleCues(scenes: readonly SubtitleScene[], frames:
     if (!Number.isSafeInteger(count) || count < 0 || frameStart + count > 1200 * fps) throw new RangeError('Ungültige Untertitel-Szenendauer.');
     const start = frameStart;
     frameStart += count;
-    const text = (scene.subtitleText?.trim() || scene.narrationText?.trim() || '').replace(/\s+/gu, ' ');
+    const text = (scene.subtitleText?.trim() || sceneSpeechText(scene)).replace(/\s+/gu, ' ');
     if (!text || count === 0) return [];
     const voice = voiceDurations.get(index);
     const available = typeof voice === 'number' && Number.isFinite(voice) && voice > 0 ? Math.min(count, Math.max(1, Math.ceil(voice * fps))) : count;

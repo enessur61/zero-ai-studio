@@ -8,6 +8,7 @@ import {
 } from 'lucide-react';
 import { ApiRequestError, PiperUnavailableError, apiRequest, requestPiperVoiceover } from '../lib/api.ts';
 import { synthesizeLocalNarration } from '../lib/localNarration.ts';
+import { sceneSpeechText, spokenGermanText } from '../lib/sceneSpeech.ts';
 import { shareOrDownloadVideo } from '../lib/videoExport.ts';
 import { SubtitleDownloadButton } from './SubtitleDownloadButton.tsx';
 import { ObjectUrlLease } from '../lib/objectUrlLease.ts';
@@ -63,7 +64,7 @@ export function FilmDirectorView({
   const [offlineOnly, setOfflineOnly] = useState(true);
   const [voiceMode, setVoiceMode] = useState<'local' | 'piper' | 'none'>('local');
   const generateVoice = voiceMode !== 'none';
-  const requestNarration = voiceMode === 'piper' ? requestPiperVoiceover : synthesizeLocalNarration;
+  const requestNarration = (text: string, signal?: AbortSignal) => (voiceMode === 'piper' ? requestPiperVoiceover : synthesizeLocalNarration)(spokenGermanText(text), signal);
   const [directing, setDirecting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [productionProgress, setProductionProgress] = useState({ percent: 0, label: '' });
@@ -357,7 +358,7 @@ export function FilmDirectorView({
           });
           return draft;
         },
-        generateVoiceover: generateVoice ? (scene, signal) => requestNarration(scene.narrationText, signal) : undefined,
+        generateVoiceover: generateVoice ? (scene, signal) => requestNarration(sceneSpeechText(scene), signal) : undefined,
         requireVoiceover: generateVoice,
         measureVoiceDuration: generateVoice && voiceTimingContext ? (url, signal) => measureVideoVoiceDuration(voiceTimingContext, url, signal) : undefined,
         stopVoiceoversAfterError: (error) => error instanceof PiperUnavailableError || error instanceof TypeError || (error instanceof ApiRequestError && [401, 403, 404, 429, 502, 503, 504].includes(error.status)),
@@ -665,8 +666,8 @@ export function FilmDirectorView({
             <select value={voiceMode} disabled={directing}
               onChange={(event) => setVoiceMode(event.target.value === 'piper' ? 'piper' : event.target.value === 'none' ? 'none' : 'local')}
               className="w-full min-h-[44px] bg-[#090B10] border border-white/[0.1] rounded-xl px-3 text-white">
-              <option value="local">Deutsch · lokal auf diesem Gerät</option>
-              <option value="piper">Deutsch · Piper-Server</option>
+              <option value="local">Deutsch · offline (synthetische eSpeak-Stimme)</option>
+              <option value="piper">Deutsch · natürlichere Piper-Stimme (Server muss bereit sein)</option>
               <option value="none">Ohne Sprecherstimme</option>
             </select>
           </label>
@@ -973,7 +974,7 @@ export function FilmDirectorView({
                       </button>
 
                       <button
-                        onClick={() => handleGenerateSceneVoice(sc.id, sc.narrationText)}
+                        onClick={() => handleGenerateSceneVoice(sc.id, sceneSpeechText(sc))}
                         disabled={ttsSceneId === sc.id}
                         className="min-h-[38px] px-3 rounded-lg bg-white/[0.06] hover:bg-white/[0.1] text-xs text-white inline-flex items-center gap-1.5"
                       >

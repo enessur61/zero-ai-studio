@@ -1,4 +1,5 @@
 import type { FilmScene } from '../src/types/zero.ts';
+import { sceneSpeechText } from './sceneSpeech.ts';
 
 export interface FilmVoicePreparationOptions {
   generate?: (scene: FilmScene, signal?: AbortSignal) => Promise<{ audioDataUrl: string; modelUsed?: string }>;
@@ -19,7 +20,7 @@ export async function completeFilmVoiceovers(input: readonly FilmScene[], option
     check();
     const scene = scenes[index];
     if (scene.audioDataUrl) continue;
-    if (!scene.narrationText.trim()) {
+    if (!sceneSpeechText(scene)) {
       warnings.push(`Szene ${scene.index}: kein Sprechertext vorhanden.`);
       continue;
     }

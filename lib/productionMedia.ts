@@ -1,3 +1,4 @@
+import { sceneSpeechText } from './sceneSpeech.ts';
 import { assignMatchingVoiceAssets, type AssignableVoiceAsset, type AssignableVoiceScene } from './autoVoiceAssets.ts';
 import { prepareEditorVoiceTiming } from './editorVoiceTiming.ts';
 
@@ -47,7 +48,7 @@ export function summarizeProductionMedia(scenes: readonly ProductionMediaScene[]
   const clips = scenes.filter(s => Boolean(s.videoUrl)).length;
   const storyboard = scenes.filter(s => !s.imageUrl && !s.videoUrl).length;
   const voices = scenes.filter(s => Boolean(s.audioDataUrl)).length;
-  const subtitles = scenes.filter(s => Boolean(s.subtitleText?.trim() || s.narrationText.trim())).length;
+  const subtitles = scenes.filter(s => Boolean(s.subtitleText?.trim() || sceneSpeechText(s))).length;
   return { scenes: scenes.length, images, clips, storyboard, voices, subtitles, durationSec: scenes.reduce((sum, s) => sum + s.durationSec, 0) };
 }
 

@@ -1,3 +1,4 @@
+import { sceneSpeechText } from './sceneSpeech.ts';
 import type { FilmScene } from '../types/zero.ts';
 import { MAX_VIDEO_DURATION_SEC, normalizeSceneDurationsForRender } from '../server/filmLimits.ts';
 import { drawProceduralScene } from './proceduralMotion.ts';
@@ -185,7 +186,10 @@ function drawCoverFrame(
   sceneIndex = 0,
   sceneLocation = '',
   sceneTimeOfDay = '',
-  sceneContext = ''
+  sceneContext = '',
+  durationSec = 4,
+  characterKey?: string,
+  actionContext?: string
 ): void {
   ctx.save();
   ctx.globalAlpha = alpha;
@@ -203,6 +207,9 @@ function drawCoverFrame(
       timeOfDay: sceneTimeOfDay,
       sceneContext: [subtitle, sceneContext].filter(Boolean).join(' '),
       sceneIndex,
+      durationSec,
+      characterKey,
+      actionContext,
     });
   } else {
     const sourceWidth = img instanceof HTMLVideoElement ? img.videoWidth : img.width;
@@ -839,12 +846,15 @@ export async function renderTimelineVideo(
             1,
             previousScene.cameraMovement,
             previousScene.title,
-            previousScene.subtitleText || previousScene.narrationText,
+            previousScene.subtitleText || sceneSpeechText(previousScene),
             1 - blend,
             previousScene.index,
             previousScene.location,
             previousScene.timeOfDay,
-            previousScene.imagePrompt + ' ' + previousScene.videoPrompt
+            previousScene.imagePrompt + ' ' + previousScene.videoPrompt,
+            previousScene.durationSec,
+            previousScene.characterIds?.[0],
+            previousScene.videoPrompt
           );
           drawCoverFrame(
             ctx,
@@ -854,12 +864,15 @@ export async function renderTimelineVideo(
             progress,
             scene.cameraMovement,
             scene.title,
-            scene.subtitleText || scene.narrationText,
+            scene.subtitleText || sceneSpeechText(scene),
             blend,
             scene.index,
             scene.location,
             scene.timeOfDay,
-            scene.imagePrompt + ' ' + scene.videoPrompt
+            scene.imagePrompt + ' ' + scene.videoPrompt,
+            scene.durationSec,
+            scene.characterIds?.[0],
+            scene.videoPrompt
           );
         } else {
           const fadeInAlpha = sIdx === 0 && f < 10 ? f / 10 : 1;
@@ -871,12 +884,15 @@ export async function renderTimelineVideo(
             progress,
             scene.cameraMovement,
             scene.title,
-            scene.subtitleText || scene.narrationText,
+            scene.subtitleText || sceneSpeechText(scene),
             fadeInAlpha,
             scene.index,
             scene.location,
             scene.timeOfDay,
-            scene.imagePrompt + ' ' + scene.videoPrompt
+            scene.imagePrompt + ' ' + scene.videoPrompt,
+            scene.durationSec,
+            scene.characterIds?.[0],
+            scene.videoPrompt
           );
         }
 

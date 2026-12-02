@@ -3,32 +3,49 @@ export type NarrativeAction = 'phone' | 'door' | 'walk' | 'reaction';
 
 export function resolveNarrativeAction(text: string): NarrativeAction | null {
   const value = text.toLocaleLowerCase('de-DE');
+  // Explicit actions take priority over background props and room names.
+  if (/(klinke|opens? (?:the |a )?door)/.test(value) || (/(tür|tuer|door)/.test(value) && /(öffnet|oeffnet)/.test(value))) return 'door';
+  if (/(läuft|laeuft|\bgeht\b|rennt|schleicht|\bwalk\b|walking)/.test(value)) return 'walk';
   if (/(handy|smartphone|nachricht|display|telefon|anruf|phone)/.test(value)) return 'phone';
-  if (/(tür|tuer|klinke|door)/.test(value)) return 'door';
-  if (/(läuft|laeuft|\bgeht\b|rennt|schleicht|flur|corridor|\bwalk\b|walking)/.test(value)) return 'walk';
   if (/(blickt|schaut|starrt|erschrickt|reagiert|atmet|react|looking)/.test(value)) return 'reaction';
+  if (/(tür|tuer|door)/.test(value)) return 'door';
+  if (/(flur|corridor)/.test(value)) return 'walk';
   return null;
 }
 
-export function narrativePose(action: NarrativeAction, progress: number) {
+export function narrativePose(action: NarrativeAction, progress: number, durationSec = 4) {
   const p = Math.max(0, Math.min(1, Number.isFinite(progress) ? progress : 0));
   const ease = p * p * (3 - 2 * p);
-  const gait = action === 'walk' ? Math.sin(p * Math.PI * 8) : 0;
+  const duration = Number.isFinite(durationSec) && durationSec > 0 ? Math.min(durationSec, 1200) : 4;
+  const elapsed = p * duration;
+  const gait = action === 'walk' ? Math.sin(elapsed * Math.PI * 2) : 0;
+  const reachProgress = Math.min(1, elapsed / Math.min(1.6, duration));
+  const reach = reachProgress * reachProgress * (3 - 2 * reachProgress);
+  const blinkPhase = elapsed % 3.2;
   return {
     x: action === 'walk' ? 0.32 + ease * 0.33 : action === 'door' ? 0.37 + ease * 0.11 : 0.5,
     size: action === 'walk' ? 0.34 + ease * 0.22 : action === 'reaction' ? 0.78 : 0.54,
-    bob: action === 'walk' ? Math.abs(gait) * 0.012 : Math.sin(p * Math.PI * 4) * 0.003 - (action === 'reaction' ? ease * 0.014 : 0),
+    bob: action === 'walk' ? Math.abs(gait) * 0.012 : Math.sin(elapsed * Math.PI) * 0.003 - (action === 'reaction' ? ease * 0.014 : 0),
     stride: gait * 0.11,
-    reach: action === 'phone' || action === 'door' ? ease : 0,
-    blink: action === 'reaction' && ((p > 0.31 && p < 0.35) || (p > 0.72 && p < 0.76)),
+    reach: action === 'phone' || action === 'door' ? reach : 0,
+    blink: action === 'reaction' && (blinkPhase > 1.24 && blinkPhase < 1.4),
   };
 }
 
+/** Stable stylized costume accents follow the stored character ID, not scene order. */
+export function narrativeCostumeAccent(characterKey?: string): string {
+  if (!characterKey) return '#26354a';
+  let hash = 2166136261;
+  for (const char of characterKey) hash = Math.imul(hash ^ char.charCodeAt(0), 16777619);
+  return ['#26354a', '#35303e', '#233b39', '#343947'][(hash >>> 0) % 4];
+}
+
 /** Draw a distinct, moving 2D shot instead of a text card for explicit narrative actions. */
-export function drawNarrativeAction(ctx: CanvasRenderingContext2D, width: number, height: number, progress: number, context: string): boolean {
+export function drawNarrativeAction(ctx: CanvasRenderingContext2D, width: number, height: number, progress: number, context: string, durationSec = 4, characterKey?: string): boolean {
   const action = resolveNarrativeAction(context);
   if (!action || !Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) return false;
-  const pose = narrativePose(action, progress);
+  const pose = narrativePose(action, progress, durationSec);
+  const costumeAccent = narrativeCostumeAccent(characterKey);
   const x = width * pose.x, foot = height * (0.86 - pose.bob);
   const s = Math.min(height * pose.size, width * 1.15);
   const hip = foot - s * 0.44, shoulder = foot - s * 0.76, head = foot - s * 0.89;
@@ -65,7 +82,7 @@ export function drawNarrativeAction(ctx: CanvasRenderingContext2D, width: number
     line(x - s * 0.13, shoulder, x - s * 0.18 + stride, hip - s * 0.03, '#243247', s * 0.065);
     const handX = x + s * (0.17 + (action === 'door' ? pose.reach * 0.24 : -pose.reach * 0.08));
     const handY = hip - s * (0.03 + pose.reach * 0.31);
-    line(x + s * 0.13, shoulder, handX, handY, '#26354a', s * 0.07);
+    line(x + s * 0.13, shoulder, handX, handY, costumeAccent, s * 0.07);
     ctx.fillStyle = '#c79b80'; ctx.beginPath(); ctx.arc(handX, handY, s * 0.027, 0, Math.PI * 2); ctx.fill();
     ctx.fillStyle = '#101722'; ctx.beginPath(); ctx.ellipse(x, head, s * 0.105, s * 0.14, 0, 0, Math.PI * 2); ctx.fill();
     ctx.fillStyle = '#b88e79'; ctx.beginPath(); ctx.ellipse(x + s * 0.013, head + s * 0.012, s * 0.065, s * 0.09, 0, 0, Math.PI * 2); ctx.fill();

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { drawNarrativeAction, narrativePose, resolveNarrativeAction } from '../lib/narrativeActionMotion.ts';
+import { drawNarrativeAction, narrativePose, resolveNarrativeAction, narrativeCostumeAccent } from '../lib/narrativeActionMotion.ts';
 
 test('story context selects distinct action shots instead of arbitrary motifs', () => {
   assert.equal(resolveNarrativeAction('Elias liest die Nachricht auf seinem Handy'), 'phone');
@@ -36,4 +36,24 @@ test('real drawing function changes geometry and preserves incoming alpha and ca
   operations.length = 0;
   assert.equal(drawNarrativeAction(ctx, 720, 1280, 0.1, 'Wolken'), false);
   assert.equal(operations.length, 0);
+});
+
+test('action verbs beat room and prop keywords', () => {
+  assert.equal(resolveNarrativeAction('Elias geht durch den Flur mit seinem Handy'), 'walk');
+  assert.equal(resolveNarrativeAction('Elias öffnet die Tür, das Handy leuchtet'), 'door');
+  assert.equal(resolveNarrativeAction('Elias erschrickt im Flur'), 'reaction');
+});
+test('movement phase follows elapsed seconds, not the percentage of a long scene', () => {
+  const a = narrativePose('walk', 0.125, 2);
+  const b = narrativePose('walk', 0.0125, 20);
+  assert.ok(Math.abs(a.stride - b.stride) < 1e-12);
+  assert.equal(narrativePose('phone', 0.08, 20).reach, 1);
+  assert.equal(narrativePose('reaction', 1.32 / 20, 20).blink, true);
+  assert.equal(narrativePose('walk', 0.4, NaN).stride, narrativePose('walk', 0.4).stride);
+});
+test('costume accent follows stable character identity across scenes', () => {
+  assert.equal(narrativeCostumeAccent('elias'), narrativeCostumeAccent('elias'));
+  assert.match(narrativeCostumeAccent('elias'), /^#[0-9a-f]{6}$/);
+  assert.equal(narrativeCostumeAccent(), '#26354a');
+  assert.ok(new Set(['elias', 'anna', 'mira', 'noah'].map(narrativeCostumeAccent)).size > 1);
 });

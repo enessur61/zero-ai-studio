@@ -1,3 +1,4 @@
+import { sceneSpeechText } from './sceneSpeech.ts';
 import { MAX_VIDEO_EXPORT_BYTES } from './videoValidation.ts';
 import { prepareVoiceSceneTiming } from './voiceScenePlanning.ts';
 import { assignMatchingProjectMedia } from './productionMedia.ts';
@@ -113,7 +114,7 @@ export async function runAutonomousFilmProduction(
   const scenes: FilmScene[] = preparedVoice.scenes;
   warnings.push(...preparedVoice.warnings);
   let voiceoversReady = preparedVoice.voiceoversReady;
-  if (services.requireVoiceover && (!voiceoversReady || scenes.some(scene => scene.narrationText.trim() && !scene.audioDataUrl))) {
+  if (services.requireVoiceover && (!voiceoversReady || scenes.some(scene => sceneSpeechText(scene) && !scene.audioDataUrl))) {
     const detail = preparedVoice.warnings.find(warning => warning.includes('Voiceover nicht verfügbar'));
     throw new Error(detail ?? 'Die gewählte deutsche Stimme konnte nicht für alle Szenen erzeugt werden.');
   }
