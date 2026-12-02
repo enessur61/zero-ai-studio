@@ -1,4 +1,5 @@
 import { drawNarrativeAction, resolveNarrativeAction } from './narrativeActionMotion.ts';
+import { drawNarrativeScene3d, usesNarrativeScene3d } from './narrativeScene3d.ts';
 
 export interface ProceduralSceneInput {
   ctx: CanvasRenderingContext2D;
@@ -129,6 +130,10 @@ export function drawProceduralScene(input: ProceduralSceneInput): void {
 
   // Only use the indoor actor rig for an explicitly indoor narrative shot; retain other themed fallbacks.
   const actionText = actionContext && resolveNarrativeAction(actionContext) ? actionContext : context;
+  if (usesNarrativeScene3d(actionText) && drawNarrativeScene3d(ctx, width, height, p, actionText, durationSec, location, sceneText, mouthOpen)) {
+    ctx.restore();
+    return;
+  }
   if ((theme === 'mystery' || theme === 'cinematic' || Boolean(characterKey)) && /(flur|corridor|hallway|wohnung|apartment|tür|tuer|door|zimmer|room|küche|kitchen)/i.test(context) && drawNarrativeAction(ctx, width, height, p, actionText, durationSec, characterKey, mouthOpen, location, sceneText)) {
     ctx.restore();
     return;

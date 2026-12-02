@@ -59,7 +59,7 @@ function buildProjectZeroPilot(idea: string, duration: number, character?: strin
     durationSec: base + (index < remainder ? 1 : 0), cameraMovement: shot.camera,
     narrationText: shot.narration, subtitleText: shot.narration, soundCue: shot.sound,
     imagePrompt: `${shot.action}, ${shot.location}, Nacht, dunkle blau-graue Beleuchtung, Elias im schwarzen Hoodie${character ? `, consistent character: ${character}` : ''}`,
-    videoPrompt: `${shot.action}. ${shot.camera}.${shot === PILOT_SHOTS[5] || shot === PILOT_SHOTS[6] || shot === PILOT_SHOTS[7] ? ' Tür bleibt offen.' : ''}`,
+    videoPrompt: `${shot.action}. ${shot.camera}. Renderstil: Raum 3D.${shot === PILOT_SHOTS[5] || shot === PILOT_SHOTS[6] || shot === PILOT_SHOTS[7] ? ' Tür bleibt offen.' : ''}`,
   }));
   return {
     title: 'PROJECT ZERO – DIE NACHRICHT', logline: idea,
