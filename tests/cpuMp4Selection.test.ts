@@ -23,3 +23,18 @@ test('VP9/Opus fallback needs explicit approval and ready server', async () => {
   assert.equal(choice.conversion, 'webm-cpu');
   assert.equal(choice.mimeType, 'video/webm;codecs=vp9,opus');
 });
+
+test('approved CPU fallback wins over an ambiguous MP4 hint, preferring VP8', async () => {
+  const made: Array<string | undefined> = [];
+  const probe = only('video/mp4', 'video/webm;codecs=vp8,opus', 'video/webm;codecs=vp9,opus');
+  const choice = await chooseProductionRecorder(candidates, probe, mime => { made.push(mime); return {mimeType: mime || 'video/mp4'}; }, true, true, false, true, async () => true);
+  assert.equal(choice.conversion, 'webm-cpu');
+  assert.deepEqual(made, ['video/webm;codecs=vp8,opus']);
+});
+test('generic native MP4 remains available without approved CPU fallback', async () => {
+  for (const allow of [false, true]) {
+    const choice = await chooseProductionRecorder(candidates, only('video/mp4', 'video/webm;codecs=vp8,opus'), construct, true, true, false, allow, async () => false);
+    assert.equal(choice.conversion, 'none');
+    assert.equal(choice.mimeType, 'video/mp4');
+  }
+});

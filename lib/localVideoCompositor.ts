@@ -314,10 +314,10 @@ export async function renderTimelineVideo(
   // Preserve 1080p for normal 75–90 second social videos. For long iPhone
   // exports, use a 720p profile to reduce canvas, decoder and output memory.
   const longMobileExport = isAppleMobileBrowser && rawTotal >= 600;
-  const width = aspectRatio === '9:16'
+  let width = aspectRatio === '9:16'
     ? (longMobileExport ? 720 : 1080)
     : (longMobileExport ? 1280 : 1920);
-  const height = aspectRatio === '9:16'
+  let height = aspectRatio === '9:16'
     ? (longMobileExport ? 1280 : 1920)
     : (longMobileExport ? 720 : 1080);
   const fps = 24;
@@ -345,7 +345,7 @@ export async function renderTimelineVideo(
   const loadedVideos: Array<HTMLVideoElement | null> = new Array(renderScenes.length).fill(null);
 
   const canvas = document.createElement('canvas');
-  const sceneLayer = createSceneLayerRenderer(width, height);
+  let sceneLayer = createSceneLayerRenderer(width, height);
   const releaseCanvas = () => { sceneLayer.release(); canvas.width = 0; canvas.height = 0; };
   canvas.width = width;
   canvas.height = height;
@@ -545,7 +545,29 @@ export async function renderTimelineVideo(
   let convertWebmCpu = false;
   const probe = (candidate: string) => typeof MediaRecorder.isTypeSupported === 'function' && MediaRecorder.isTypeSupported(candidate);
   const construct = (candidate?: string) => {
-    const budget = requireMp4 && candidate?.startsWith('video/webm;')
+    const cpuCapture = requireMp4 && candidate?.startsWith('video/webm;');
+    // Only the explicit CPU fallback reduces resolution. Recreate the capture
+    // track before recording so fixed-size browser tracks cannot retain 1080p.
+    if (cpuCapture && Math.min(width, height) > 720) {
+      const nextWidth = aspectRatio === '9:16' ? 720 : 1280;
+      const nextHeight = aspectRatio === '9:16' ? 1280 : 720;
+      canvas.width = nextWidth;
+      canvas.height = nextHeight;
+      const nextCapture = canvas.captureStream(fps);
+      let nextStream: MediaStream;
+      try { nextStream = new MediaStream([...nextCapture.getVideoTracks(), ...finalStream.getAudioTracks()]); }
+      catch (error) {
+        nextCapture.getTracks().forEach(track => { try { track.stop(); } catch { /* already stopped */ } });
+        throw error;
+      }
+      finalStream.getVideoTracks().forEach(track => { try { track.stop(); } catch { /* already stopped */ } });
+      finalStream = nextStream;
+      sceneLayer.release();
+      width = nextWidth;
+      height = nextHeight;
+      sceneLayer = createSceneLayerRenderer(width, height);
+    }
+    const budget = cpuCapture
       ? createVideoRecordingBitrates(renderDuration, isAppleMobileBrowser, hasAudioTrack, CPU_MP4_MAX_INPUT_BYTES)
       : recorderOptions;
     return new MediaRecorder(finalStream, candidate ? { ...budget, mimeType: candidate } : budget);

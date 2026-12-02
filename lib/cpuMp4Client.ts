@@ -35,20 +35,26 @@ export async function chooseProductionRecorder<T extends { mimeType: string }>(
   requireMp4: boolean, hasAudio: boolean, audioDecoderAvailable: boolean,
   allowOwnServer: boolean, ready: () => Promise<boolean>,
 ): Promise<{ recorder: T; mimeType: string; conversion: 'none' | 'opus-aac' | 'webm-cpu' }> {
-  const hasOpusFallback = requireMp4 && hasAudio && audioDecoderAvailable && probe('video/mp4;codecs=avc1,opus');
+  if (!requireMp4) return { ...chooseVideoRecorder(candidates, probe, construct, false), conversion: 'none' };
+  // A generic "video/mp4" recorder may disclose VP9 only in its start event.
+  // Try explicit AVC profiles first; if none works, an approved and available
+  // CPU fallback is preferable to an unproven generic MP4 hint.
+  const explicit = candidates.filter(candidate => candidate.includes('codecs='));
   try {
-    const selected = chooseVideoRecorder(hasOpusFallback ? candidates.filter(c => c.includes('mp4a')) : candidates,
-      probe, construct, requireMp4, { useDefault: !hasOpusFallback });
-    return { ...selected, conversion: 'none' };
-  } catch (nativeError) {
-    if (hasOpusFallback) {
-      try {
-        return { ...chooseVideoRecorder(['video/mp4;codecs=avc1,opus'], probe, construct, true,
-          { useDefault: false, allowOpusAudio: true }), conversion: 'opus-aac' };
-      } catch { /* only an explicitly enabled CPU path may follow */ }
-    }
-    if (!requireMp4 || !allowOwnServer || !(await ready())) throw nativeError;
-    const webm = ['video/webm;codecs=vp9', 'video/webm;codecs=vp8'].map(mime => mime + (hasAudio ? ',opus' : ''));
+    return { ...chooseVideoRecorder(explicit, probe, construct, true, { useDefault: false }), conversion: 'none' };
+  } catch { /* try the other verified format options */ }
+  if (hasAudio && audioDecoderAvailable && probe('video/mp4;codecs=avc1,opus')) {
+    try {
+      return { ...chooseVideoRecorder(['video/mp4;codecs=avc1,opus'], probe, construct, true,
+        { useDefault: false, allowOpusAudio: true }), conversion: 'opus-aac' };
+    } catch { /* only an explicitly enabled CPU path may follow */ }
+  }
+  const webm = ['video/webm;codecs=vp8', 'video/webm;codecs=vp9'].map(mime => mime + (hasAudio ? ',opus' : ''));
+  if (allowOwnServer && webm.some(mime => { try { return probe(mime); } catch { return false; } }) && await ready()) {
+    // Do not fall back to a possibly wrong native recorder after CPU capture
+    // construction has resized the canvas. Fail explicitly instead.
     return { ...chooseVideoRecorder(webm, probe, construct, false, { useDefault: false }), conversion: 'webm-cpu' };
   }
+  // Preserve Safari's generic/default MP4 fallback when the CPU path is off.
+  return { ...chooseVideoRecorder(candidates.filter(candidate => !candidate.includes('codecs=')), probe, construct, true), conversion: 'none' };
 }

@@ -666,7 +666,7 @@ export function FilmDirectorView({
 
           <label className="flex items-center gap-2 text-xs text-slate-300 min-h-[40px] cursor-pointer">
             <input type="checkbox" checked={allowOwnServerCpuMp4} disabled={directing} onChange={(event) => setAllowOwnServerCpuMp4(event.target.checked)} />
-            Bei Codec-Problemen: temporären Film an eigenen ZERO-CPU-Server senden (max. 120 s / 32 MiB, nur wenn freigegeben)
+            Bei Codec-Problemen: 720p-Ersatzexport über eigenen ZERO-CPU-Server erlauben (temporärer Filmtransfer, max. 120 s / 32 MiB, nur wenn freigegeben)
           </label>
           <label className="block space-y-1 text-xs text-slate-300">
             <span>Sprecherstimme</span>

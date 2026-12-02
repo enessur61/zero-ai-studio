@@ -21,8 +21,10 @@ const probe = JSON.parse(execFileSync('ffprobe', [
 const video = probe.streams.find(stream => stream.codec_type === 'video');
 const audio = probe.streams.find(stream => stream.codec_type === 'audio');
 assert.equal(video?.codec_name, 'h264');
-assert.equal(video.width, 1080);
-assert.equal(video.height, 1920);
+const lowResolution = process.argv[3] === '--720p';
+assert.ok(process.argv[3] === undefined || lowResolution, 'Only --720p is supported as an explicit alternate profile.');
+assert.equal(video.width, lowResolution ? 720 : 1080);
+assert.equal(video.height, lowResolution ? 1280 : 1920);
 assert.equal(audio?.codec_name, 'aac');
 assert.equal(audio.profile, 'LC');
 assert.ok(Math.abs(Number(probe.format.duration) - 80) <= 0.25);
