@@ -52,6 +52,26 @@ export function narrativeDoorStage(progress: number, durationSec: number) {
   return { contact: smooth(elapsed / contactTime), opening: smooth((elapsed - contactTime) / openTime) };
 }
 
+/** Explicit visual continuity cue, not an inference from narration about a door. */
+export function narrativeDoorOpening(action: NarrativeAction, opening: number, context: string): number {
+  if (action === 'door') return opening;
+  return /(?:^|[.!?]\s+)(?:tür|tuer) bleibt offen(?=[.!?]|$)/iu.test(context.trim()) ? 1 : 0;
+}
+
+/** Distinct reaction beats in elapsed time: recoil, scanning, or held tension. */
+export function narrativeReaction(context: string, progress: number, durationSec: number) {
+  const p = Math.max(0, Math.min(1, Number.isFinite(progress) ? progress : 0));
+  const duration = Number.isFinite(durationSec) && durationSec > 0 ? Math.min(durationSec, 1200) : 4;
+  const time = p * duration;
+  const smooth = (v: number) => { const t = Math.max(0, Math.min(1, v)); return t * t * (3 - 2 * t); };
+  const shock = /erschrickt/i.test(context);
+  const held = /erschrocken/i.test(context);
+  const search = /angespannt|sucht|scan/i.test(context);
+  const recoil = shock ? smooth(time / 0.22) * (1 - 0.82 * smooth((time - 0.35) / 1.15)) : held ? 0.36 * smooth(time / 0.65) : 0;
+  const gaze = search ? Math.sin(time * 1.8) * 0.032 : -0.035 * recoil;
+  return { lean: -0.065 * recoil + gaze, lift: recoil * 0.18, gaze, alert: recoil };
+}
+
 /** Draw a distinct, moving 2D shot instead of a text card for explicit narrative actions. */
 export function drawNarrativeAction(ctx: CanvasRenderingContext2D, width: number, height: number, progress: number, context: string, durationSec = 4, characterKey?: string, mouthOpen = 0, location = '', sceneText = ''): boolean {
   const action = resolveNarrativeAction(context);
@@ -61,7 +81,9 @@ export function drawNarrativeAction(ctx: CanvasRenderingContext2D, width: number
   const doorStage = narrativeDoorStage(progress, durationSec);
   const x = width * (action === 'door' ? 0.53 + 0.03 * doorStage.contact : pose.x), foot = height * (0.86 - pose.bob);
   const s = Math.min(height * pose.size, width * 1.15);
-  const hip = foot - s * 0.44, shoulder = foot - s * 0.76, head = foot - s * 0.89;
+  const reaction = action === 'reaction' ? narrativeReaction(context, progress, durationSec) : { lean: 0, lift: 0, gaze: 0, alert: 0 };
+  const upperX = x + s * reaction.lean, headX = upperX + s * reaction.gaze;
+  const hip = foot - s * 0.44, shoulder = foot - s * (0.76 + reaction.alert * 0.018), head = foot - s * (0.89 + reaction.alert * 0.025);
   const path = (points: Array<[number, number]>, color: string) => {
     ctx.fillStyle = color; ctx.beginPath();
     points.forEach(([px, py], i) => { if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py); });
@@ -102,7 +124,7 @@ export function drawNarrativeAction(ctx: CanvasRenderingContext2D, width: number
       for (const edge of [0.12, 0.32, 0.68, 0.88]) line(vx, vy, width * edge, height, '#253348', Math.max(1, width * 0.002));
     }
     const doorX = width * 0.68, doorY = height * 0.22, doorW = width * 0.22, doorH = height * 0.49;
-    const panelWidth = doorW * (action === 'door' ? 0.96 - doorStage.opening * 0.72 : 0.96);
+    const panelWidth = doorW * (0.96 - narrativeDoorOpening(action, doorStage.opening, context) * 0.72);
     const handleX = doorX + panelWidth * 0.83 + width * 0.008;
     const handleY = doorY + doorH * 0.55 + height * 0.004;
     if (!apartment) {
@@ -124,25 +146,25 @@ export function drawNarrativeAction(ctx: CanvasRenderingContext2D, width: number
       line(kneeX, kneeY, ankleX, ankleY, shade, s * 0.071);
       line(ankleX, ankleY, ankleX + s * 0.045, ankleY, '#0b111c', s * 0.048);
     }
-    path([[x - s * 0.14, shoulder], [x + s * 0.14, shoulder], [x + s * 0.105, hip], [x - s * 0.105, hip]], '#111a28');
-    const leftElbowX = x - s * 0.17 + stride * 0.5;
-    const leftElbowY = shoulder + s * 0.15;
-    line(x - s * 0.13, shoulder, leftElbowX, leftElbowY, '#243247', s * 0.075);
-    line(leftElbowX, leftElbowY, x - s * 0.18 + stride, hip - s * 0.03, costumeAccent, s * 0.058);
-    const restHandX = x + s * 0.17, restHandY = hip - s * 0.03;
+    path([[upperX - s * 0.14, shoulder], [upperX + s * 0.14, shoulder], [x + s * 0.105, hip], [x - s * 0.105, hip]], '#111a28');
+    const leftElbowX = upperX - s * 0.17 + stride * 0.5;
+    const leftElbowY = shoulder + s * (0.15 - reaction.lift * 0.45);
+    line(upperX - s * 0.13, shoulder, leftElbowX, leftElbowY, '#243247', s * 0.075);
+    line(leftElbowX, leftElbowY, x - s * 0.18 + stride, hip - s * (0.03 + reaction.lift), costumeAccent, s * 0.058);
+    const restHandX = x + s * (0.17 + reaction.lift * 0.25), restHandY = hip - s * (0.03 + reaction.lift);
     const handX = action === 'door' ? restHandX + (handleX - restHandX) * doorStage.contact : restHandX - s * pose.reach * 0.08;
     const handY = action === 'door' ? restHandY + (handleY - restHandY) * doorStage.contact : restHandY - s * pose.reach * 0.31;
-    const elbowX = x + s * (0.18 + pose.reach * 0.05);
-    const elbowY = shoulder + s * (0.15 - pose.reach * 0.035);
-    line(x + s * 0.13, shoulder, elbowX, elbowY, '#26354a', s * 0.075);
+    const elbowX = upperX + s * (0.18 + pose.reach * 0.05);
+    const elbowY = shoulder + s * (0.15 - pose.reach * 0.035 - reaction.lift * 0.4);
+    line(upperX + s * 0.13, shoulder, elbowX, elbowY, '#26354a', s * 0.075);
     line(elbowX, elbowY, handX, handY, costumeAccent, s * 0.058);
     ctx.fillStyle = '#c79b80'; ctx.beginPath(); ctx.arc(handX, handY, s * 0.027, 0, Math.PI * 2); ctx.fill();
-    ctx.fillStyle = '#101722'; ctx.beginPath(); ctx.ellipse(x, head, s * 0.105, s * 0.14, 0, 0, Math.PI * 2); ctx.fill();
-    ctx.fillStyle = '#b88e79'; ctx.beginPath(); ctx.ellipse(x + s * 0.013, head + s * 0.012, s * 0.065, s * 0.09, 0, 0, Math.PI * 2); ctx.fill();
-    line(x - s * 0.018, head, x + s * 0.039, head + (pose.blink ? 0 : s * 0.004), '#171e29', s * (pose.blink ? 0.005 : 0.012));
+    ctx.fillStyle = '#101722'; ctx.beginPath(); ctx.ellipse(headX, head, s * 0.105, s * 0.14, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#b88e79'; ctx.beginPath(); ctx.ellipse(headX + s * 0.013, head + s * 0.012, s * 0.065, s * 0.09, 0, 0, Math.PI * 2); ctx.fill();
+    line(headX - s * 0.018, head, headX + s * 0.039, head + (pose.blink ? 0 : s * 0.004), '#171e29', s * (pose.blink ? 0.005 : 0.012 + reaction.alert * 0.009));
     const opening = Math.max(0, Math.min(1, Number.isFinite(mouthOpen) ? mouthOpen : 0));
     ctx.fillStyle = '#422c2d'; ctx.beginPath();
-    ctx.ellipse(x + s * 0.019, head + s * 0.059, s * 0.022, s * (0.003 + opening * 0.022), 0, 0, Math.PI * 2); ctx.fill();
+    ctx.ellipse(headX + s * 0.019, head + s * 0.059, s * 0.022, s * (0.003 + Math.max(opening, reaction.alert * 0.55) * 0.022), 0, 0, Math.PI * 2); ctx.fill();
     if (action === 'phone') {
       const phoneW = s * 0.07, phoneH = s * 0.115;
       ctx.fillStyle = '#070b13'; ctx.fillRect(handX - phoneW / 2, handY - phoneH, phoneW, phoneH);

@@ -43,3 +43,15 @@ test('actual offline resolver uses no model and preserves authored pilot after m
   assert.equal(calls, 1);
   assert.deepEqual(offline.draft, fallback.draft);
 });
+
+
+test('pilot authors explicit open-door continuity after scene five, also in the shortened pilot', () => {
+  for (const duration of [20, 80]) {
+    const scenes = buildOfflineFilmDraft({...input, targetDurationSec: duration}).scenes;
+    const door = scenes.findIndex(s => resolveNarrativeAction(s.videoPrompt) === 'door');
+    assert.ok(door >= 0);
+    assert.ok(scenes.slice(0, door + 1).every(s => !s.videoPrompt.endsWith('Tür bleibt offen.')));
+    assert.ok(scenes.slice(door + 1).every(s => s.videoPrompt.endsWith('Tür bleibt offen.')));
+    assert.ok(scenes.every(s => !s.narrationText.includes('Tür bleibt offen.')));
+  }
+});

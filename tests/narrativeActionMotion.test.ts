@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { drawNarrativeAction, narrativePose, resolveNarrativeAction, narrativeCostumeAccent, narrativeDoorStage } from '../lib/narrativeActionMotion.ts';
+import { drawNarrativeAction, narrativePose, resolveNarrativeAction, narrativeCostumeAccent, narrativeDoorStage, narrativeDoorOpening, narrativeReaction } from '../lib/narrativeActionMotion.ts';
 
 test('story context selects distinct action shots instead of arbitrary motifs', () => {
   assert.equal(resolveNarrativeAction('Elias liest die Nachricht auf seinem Handy'), 'phone');
@@ -104,4 +104,26 @@ test('phone insert shows only the authored first message, not unrelated prompt t
   drawNarrativeAction(ctx, 360, 640, 0.5, 'Elias liest sein Handy', 10, 'elias', 0, 'Dunkle Wohnung', 'Nachricht: Du hast mich gestern getötet. Cinematic storyboard frame');
   assert.equal(text[0], 'NEUE NACHRICHT');
   assert.equal(text.slice(1).join(' '), 'Du hast mich gestern getötet.');
+});
+
+
+test('explicit open-door continuity does not replay the opening animation', () => {
+  assert.equal(narrativeDoorOpening('door', 0.4, 'Elias öffnet die Tür'), 0.4);
+  for (const action of ['reaction', 'phone'] as const) {
+    assert.equal(narrativeDoorOpening(action, 0, 'Elias starrt. Tür bleibt offen.'), 1);
+    assert.equal(narrativeDoorOpening(action, 0, 'Elias starrt. Tür bleibt offen. spricht'), 1);
+    assert.equal(narrativeDoorOpening(action, 1, 'Elias starrt. Tür bleibt nicht offen.'), 0);
+    assert.equal(narrativeDoorOpening(action, 1, 'Elias starrt.'), 0);
+  }
+});
+test('recoil and scanning have distinct time-based poses and recover after the shock', () => {
+  const shock = narrativeReaction('Elias erschrickt', 0.03, 10);
+  assert.ok(shock.lift > 0.15 && shock.lean < -0.05);
+  assert.ok(narrativeReaction('Elias erschrickt', 0.5, 10).lift < shock.lift / 4);
+  const search = narrativeReaction('Elias schaut angespannt', 0.03, 10);
+  assert.equal(search.lift, 0);
+  const stare = narrativeReaction('Elias starrt erschrocken', 0.03, 10);
+  assert.ok(stare.lift > 0 && stare.lift < shock.lift / 2);
+  assert.notEqual(search.gaze, narrativeReaction('Elias schaut angespannt', 0.12, 10).gaze);
+  assert.deepEqual(shock, narrativeReaction('Elias erschrickt', 0.015, 20));
 });
