@@ -29,7 +29,7 @@ export function narrativePose(action: NarrativeAction, progress: number, duratio
     bob: action === 'walk' ? Math.abs(gait) * 0.012 : Math.sin(elapsed * Math.PI) * 0.003 - (action === 'reaction' ? ease * 0.014 : 0),
     stride: gait * 0.11,
     reach: action === 'phone' || action === 'door' ? reach : 0,
-    blink: action === 'reaction' && (blinkPhase > 1.24 && blinkPhase < 1.4),
+    blink: blinkPhase > 1.24 && blinkPhase < 1.4,
   };
 }
 
@@ -149,6 +149,10 @@ export function drawNarrativeAction(ctx: CanvasRenderingContext2D, width: number
       line(ankleX, ankleY, ankleX + s * 0.045, ankleY, '#0b111c', s * 0.048);
     }
     path([[upperX - s * 0.14, shoulder], [upperX + s * 0.14, shoulder], [x + s * 0.105, hip], [x - s * 0.105, hip]], '#111a28');
+    // Hoodie seams and a kangaroo pocket keep the actor readable in low light.
+    path([[upperX - s * 0.082, hip - s * 0.12], [upperX + s * 0.082, hip - s * 0.12], [x + s * 0.066, hip - s * 0.035], [x - s * 0.066, hip - s * 0.035]], '#1c2635');
+    line(upperX - s * 0.025, shoulder + s * 0.025, upperX - s * 0.043, shoulder + s * 0.115, '#6d7785', s * 0.004);
+    line(upperX + s * 0.025, shoulder + s * 0.025, upperX + s * 0.043, shoulder + s * 0.115, '#6d7785', s * 0.004);
     const leftElbowX = upperX - s * 0.17 + stride * 0.5;
     const leftElbowY = shoulder + s * (0.15 - reaction.lift * 0.45);
     line(upperX - s * 0.13, shoulder, leftElbowX, leftElbowY, '#243247', s * 0.075);
@@ -161,9 +165,28 @@ export function drawNarrativeAction(ctx: CanvasRenderingContext2D, width: number
     line(upperX + s * 0.13, shoulder, elbowX, elbowY, '#26354a', s * 0.075);
     line(elbowX, elbowY, handX, handY, costumeAccent, s * 0.058);
     ctx.fillStyle = '#c79b80'; ctx.beginPath(); ctx.arc(handX, handY, s * 0.027, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#b88e79'; ctx.beginPath(); ctx.arc(x - s * 0.18 + stride, hip - s * (0.03 + reaction.lift), s * 0.024, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#202a38'; ctx.beginPath(); ctx.ellipse(headX, head, s * 0.111, s * 0.146, 0, 0, Math.PI * 2); ctx.fill();
     ctx.fillStyle = '#101722'; ctx.beginPath(); ctx.ellipse(headX, head, s * 0.105, s * 0.14, 0, 0, Math.PI * 2); ctx.fill();
     ctx.fillStyle = '#b88e79'; ctx.beginPath(); ctx.ellipse(headX + s * 0.013, head + s * 0.012, s * 0.065, s * 0.09, 0, 0, Math.PI * 2); ctx.fill();
-    line(headX - s * 0.018, head, headX + s * 0.039, head + (pose.blink ? 0 : s * 0.004), '#171e29', s * (pose.blink ? 0.005 : 0.012 + reaction.alert * 0.009));
+    // Distinct eyes, timed blinks and gaze changes instead of a static visor.
+    const faceX = headX + s * 0.013;
+    const eyeY = head + s * 0.002;
+    const gazeX = Math.max(-1, Math.min(1, action === 'phone' ? pose.reach * 0.9 : reaction.gaze * 25));
+    const gazeY = action === 'phone' ? pose.reach * 0.0015 : 0;
+    for (const side of [-1, 1]) {
+      const eyeX = faceX + side * s * 0.029;
+      const browY = eyeY - s * (0.022 + reaction.alert * 0.012);
+      line(eyeX - s * 0.016, browY, eyeX + s * 0.016, browY + side * reaction.alert * s * 0.004, '#46332d', s * 0.004);
+      if (pose.blink) {
+        line(eyeX - s * 0.016, eyeY, eyeX + s * 0.016, eyeY, '#29232a', s * 0.004);
+      } else {
+        ctx.fillStyle = '#dfd1c5'; ctx.beginPath(); ctx.ellipse(eyeX, eyeY, s * 0.016, s * (0.007 + reaction.alert * 0.005), 0, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = '#292b34'; ctx.beginPath(); ctx.ellipse(eyeX + s * 0.005 * gazeX, eyeY + s * gazeY, s * 0.006, s * 0.006, 0, 0, Math.PI * 2); ctx.fill();
+      }
+    }
+    line(faceX, eyeY + s * 0.012, faceX - s * 0.006, eyeY + s * 0.034, '#99715f', s * 0.003);
+    line(faceX - s * 0.006, eyeY + s * 0.034, faceX + s * 0.006, eyeY + s * 0.035, '#99715f', s * 0.003);
     const opening = Math.max(0, Math.min(1, Number.isFinite(mouthOpen) ? mouthOpen : 0));
     ctx.fillStyle = '#422c2d'; ctx.beginPath();
     ctx.ellipse(headX + s * 0.019, head + s * 0.059, s * 0.022, s * (0.003 + Math.max(opening, reaction.alert * 0.55) * 0.022), 0, 0, Math.PI * 2); ctx.fill();
