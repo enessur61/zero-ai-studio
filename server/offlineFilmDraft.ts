@@ -33,11 +33,49 @@ function inferLocation(text: string): string {
   if (/stadt|straße|hochhaus/.test(value)) return 'Nächtliche Innenstadt';
   return 'Atmosphärischer, filmischer Schauplatz';
 }
+/** Explicit title opt-in only: never replace an arbitrary authored film idea. */
+function isProjectZeroPilot(idea: string): boolean {
+  return /^PROJECT ZERO\s*[-–—:]\s*(?:STAFFEL 1\s*[-–—:]\s*)?DIE NACHRICHT[.!]?$/iu.test(idea);
+}
+
+const PILOT_SHOTS = [
+  { title: '02:13 Uhr', action: 'Elias hebt sein Handy und liest', narration: '02:13 Uhr. Elias erhält eine Nachricht: Du hast mich gestern getötet.', location: 'Dunkle Wohnung', camera: 'Langsamer Zoom-In', sound: 'Handy vibriert' },
+  { title: 'Der Absender', action: 'Elias starrt erschrocken', narration: 'Er überprüft den Absender. Die Nummer ist seine eigene.', location: 'Dunkle Wohnung', camera: 'Statisch', sound: 'Leiser Regen am Fenster' },
+  { title: 'Die Erinnerung', action: 'Elias schaut angespannt', narration: 'Er versucht sich an gestern zu erinnern. Doch die Erinnerung bricht ab.', location: 'Dunkle Wohnung', camera: 'Sanfter Zoom-Out', sound: 'Leiser Wind' },
+  { title: 'Im Flur', action: 'Elias schleicht', narration: 'Ein Geräusch kommt aus dem Flur. Elias folgt ihm, obwohl er allein sein sollte.', location: 'Dunkler Flur', camera: 'Schwenk Rechts', sound: 'Leises Klopfen' },
+  { title: 'Die Tür', action: 'Elias öffnet die Tür', narration: 'Vor der Tür hält er inne. Dann drückt er die Klinke herunter.', location: 'Dunkler Flur', camera: 'Langsamer Zoom-In', sound: 'Zweimal klopfen' },
+  { title: 'Niemand', action: 'Elias erschrickt', narration: 'Hinter der Tür ist niemand. Trotzdem hört er wieder das Geräusch.', location: 'Dunkler Flur', camera: 'Sanfter Zoom-Out', sound: 'Leiser Wind' },
+  { title: 'Der zweite Impuls', action: 'Elias hebt sein Handy und liest', narration: 'Das Handy vibriert erneut. Eine neue Nachricht erscheint auf dem Display.', location: 'Dunkler Flur', camera: 'Vertikaler Tilt', sound: 'Handy vibriert' },
+  { title: '02:14 Uhr', action: 'Elias starrt erschrocken', narration: '02:14 Uhr. Der Absender kennt ihn. Nichts ist zufällig.', location: 'Dunkler Flur', camera: 'Langsamer Zoom-In', sound: 'Stille' },
+] as const;
+
+/** Authored, deterministic pilot storyboard; no generative footage or provider calls. */
+function buildProjectZeroPilot(idea: string, duration: number, character?: string): OfflineFilmDraft {
+  const shots = duration < 40 ? [PILOT_SHOTS[0], PILOT_SHOTS[1], PILOT_SHOTS[4], PILOT_SHOTS[7]] : [...PILOT_SHOTS];
+  const base = Math.floor(duration / shots.length);
+  const remainder = duration % shots.length;
+  const scenes = shots.map((shot, index): OfflineFilmDraftScene => ({
+    title: `${index + 1}. ${shot.title}`, location: shot.location, timeOfDay: 'Nacht',
+    durationSec: base + (index < remainder ? 1 : 0), cameraMovement: shot.camera,
+    narrationText: shot.narration, subtitleText: shot.narration, soundCue: shot.sound,
+    imagePrompt: `${shot.action}, ${shot.location}, Nacht, dunkle blau-graue Beleuchtung, Elias im schwarzen Hoodie${character ? `, consistent character: ${character}` : ''}`,
+    videoPrompt: `${shot.action}. ${shot.camera}.`,
+  }));
+  return {
+    title: 'PROJECT ZERO – DIE NACHRICHT', logline: idea,
+    concept: 'Vordefinierter Offline-Mystery-Pilot mit konkreten Figurenhandlungen und Sound-Cues.',
+    story: scenes.map(scene => scene.narrationText).join(' '),
+    screenplay: scenes.map(scene => `${scene.title}\n${scene.narrationText}`).join('\n\n'),
+    scenes,
+  };
+}
+
 export function buildOfflineFilmDraft(input: OfflineFilmDraftInput): OfflineFilmDraft {
   const idea = input.idea.trim();
   if (!idea) throw new Error('Für den Offline-Filmplan fehlt die Filmidee.');
   const requested = Number.isFinite(input.targetDurationSec) ? Math.round(input.targetDurationSec) : 80;
   const duration = Math.min(1200, Math.max(20, requested));
+  if (duration <= 120 && isProjectZeroPilot(idea)) return buildProjectZeroPilot(idea, duration, input.characterDescription?.trim());
   const sceneCount = Math.max(4, Math.min(30, Math.ceil(duration / 40)));
   const baseDuration = Math.floor(duration / sceneCount);
   const remainder = duration % sceneCount;
