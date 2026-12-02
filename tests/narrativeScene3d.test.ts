@@ -31,18 +31,19 @@ test('door rotates around one hinge and the actor can reach the same moving hand
   }
   assert.ok(narrativeDoorRig3d(1).handle[2]<narrativeDoorRig3d(0).handle[2]);
 });
-test('new pilot opts into the 3D stage, existing unrelated prompts do not', () => {
-  assert.ok(draft.scenes.every(s=>usesNarrativeScene3d(s.videoPrompt)));
+test('3D remains opt-in when the pilot defaults to 2D', () => {
+  assert.ok(draft.scenes.every(s=>!usesNarrativeScene3d(s.videoPrompt)));
   assert.equal(usesNarrativeScene3d('Elias liest sein Handy.'),false);
   assert.equal(usesNarrativeScene3d('Renderstil: Raum 3D. Elias liest sein Handy.'),true);
   const c=recorder();
   assert.equal(drawNarrativeScene3d(c.ctx,720,1280,0.2,'Elias liest sein Handy.'),false);
   assert.equal(c.coordinates.length,0);
 });
-test('all eight authored scenes render finite moving projected geometry and preserve Canvas state', () => {
+test('the eight pilot shots with an explicit 3D style render finite moving projected geometry and preserve Canvas state', () => {
   for (const [i,s] of draft.scenes.entries()) {
     const c=recorder();
-    const draw=(progress:number)=>drawProceduralScene({ctx:c.ctx,width:720,height:1280,progress,title:s.title,location:s.location,timeOfDay:s.timeOfDay,sceneContext:s.imagePrompt+' '+s.videoPrompt,sceneIndex:i,durationSec:s.durationSec,actionContext:s.videoPrompt,sceneText:s.subtitleText});
+    const videoPrompt=s.videoPrompt.replace('Renderstil: Figur 2D.','Renderstil: Raum 3D.');
+    const draw=(progress:number)=>drawProceduralScene({ctx:c.ctx,width:720,height:1280,progress,title:s.title,location:s.location,timeOfDay:s.timeOfDay,sceneContext:s.imagePrompt+' '+videoPrompt,sceneIndex:i,durationSec:s.durationSec,actionContext:videoPrompt,sceneText:s.subtitleText});
     draw(.03);const first=JSON.stringify(c.coordinates);c.coordinates.length=0;draw(.32);
     assert.ok(c.coordinates.length>400);assert.notEqual(JSON.stringify(c.coordinates),first);
     assert.equal(c.depth(),0);assert.equal(c.ctx.globalAlpha,0.6);

@@ -29,6 +29,7 @@ assert.ok(Number.isFinite(getProceduralParticle(1, Number.NaN, 720, 1280).x));
 
 const alphaStack: number[] = [];
 const observedAlphas: number[] = [];
+const fillColors: unknown[] = [];
 const gradient = { addColorStop() {} };
 const mockContext = {
   globalAlpha: 0.5,
@@ -51,7 +52,7 @@ const mockContext = {
   stroke() { observedAlphas.push(this.globalAlpha); },
   ellipse() {},
   arc() {},
-  fill() {},
+  fill() { fillColors.push(this.fillStyle); },
   translate() {},
   rotate() {},
   measureText(text: string) { return { width: text.length * 10 }; },
@@ -92,6 +93,13 @@ const beforeActorLayers = observedAlphas.length;
 drawProceduralScene({ ctx: mockContext, width: 720, height: 1280, progress: 0.3,
   title: 'Elias liest eine Nachricht', location: 'Dunkler Flur', sceneContext: 'Mystery Thriller, Elias schaut auf sein Handy', sceneIndex: 0 });
 assert.ok(observedAlphas.length > beforeActorLayers);
+assert.equal(mockContext.globalAlpha, 0.5);
+assert.equal(alphaStack.length, 0);
+fillColors.length = 0;
+drawProceduralScene({ ctx: mockContext, width: 720, height: 1280, progress: 0.3,
+  title: 'Expedition auf dem Mars', location: 'Orbit einer fernen Welt', sceneContext: 'Mars, Orbit, Planet',
+  actionContext: 'Die Hauptfigur geht weiter. Renderstil: Figur 2D.', sceneIndex: 0 });
+assert.ok(fillColors.includes('#b88e79'), 'an intentional 2D scene draws the actor outside indoor locations');
 assert.equal(mockContext.globalAlpha, 0.5);
 assert.equal(alphaStack.length, 0);
 console.log('ZERO procedural motion helpers: OK');

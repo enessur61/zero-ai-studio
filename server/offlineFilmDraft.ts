@@ -14,14 +14,14 @@ export interface OfflineFilmDraft {
   scenes: OfflineFilmDraftScene[];
 }
 const STORY_BEATS = [
-  { title: 'Das ungewöhnliche Signal', narration: 'Etwas stimmt nicht. Ein kleines Detail durchbricht die vertraute Ordnung.', camera: 'Langsamer Zoom-In', sound: 'Entferntes, pulsierendes Signal' },
-  { title: 'Die erste Spur', narration: 'Die Hauptfigur folgt einer Spur, die zunächst keinen Sinn ergibt.', camera: 'Schwenk Rechts', sound: 'Leises rhythmisches Ticken' },
-  { title: 'Widerstand', narration: 'Je näher die Wahrheit rückt, desto deutlicher wird der Widerstand.', camera: 'Sanfter Zoom-Out', sound: 'Tiefe, zurückhaltende Spannung' },
-  { title: 'Ein verborgenes Muster', narration: 'Ein bislang übersehenes Muster verbindet die einzelnen Hinweise.', camera: 'Schwenk Links', sound: 'Aufsteigender, atmosphärischer Ton' },
-  { title: 'Die Entscheidung', narration: 'Jetzt muss die Hauptfigur entscheiden, welchem Hinweis sie vertraut.', camera: 'Vertikaler Tilt', sound: 'Kurze Stille, dann ein tiefer Impuls' },
-  { title: 'Die Konsequenz', narration: 'Die Entscheidung verändert den Blick auf alles, was zuvor geschehen ist.', camera: 'Langsamer Zoom-In', sound: 'Breiter filmischer Akzent' },
-  { title: 'Die letzte Wendung', narration: 'Eine letzte Entdeckung stellt die vermeintliche Lösung infrage.', camera: 'Statisch', sound: 'Unerwarteter heller Klang' },
-  { title: 'Ein neuer Anfang', narration: 'Die Antwort bleibt nicht ohne Folgen. Eine neue Geschichte beginnt.', camera: 'Sanfter Zoom-Out', sound: 'Ruhiger, offener Schlussakkord' },
+  { title: 'Das ungewöhnliche Signal', narration: 'Etwas stimmt nicht. Ein kleines Detail durchbricht die vertraute Ordnung.', action: 'Die Hauptfigur blickt sich um', camera: 'Langsamer Zoom-In', sound: 'Entferntes, pulsierendes Signal' },
+  { title: 'Die erste Spur', narration: 'Die Hauptfigur folgt einer Spur, die zunächst keinen Sinn ergibt.', action: 'Die Hauptfigur geht der Spur nach', camera: 'Schwenk Rechts', sound: 'Leises rhythmisches Ticken' },
+  { title: 'Widerstand', narration: 'Je näher die Wahrheit rückt, desto deutlicher wird der Widerstand.', action: 'Die Hauptfigur reagiert auf das Hindernis', camera: 'Sanfter Zoom-Out', sound: 'Tiefe, zurückhaltende Spannung' },
+  { title: 'Ein verborgenes Muster', narration: 'Ein bislang übersehenes Muster verbindet die einzelnen Hinweise.', action: 'Die Hauptfigur spricht über ihre Entdeckung', camera: 'Schwenk Links', sound: 'Aufsteigender, atmosphärischer Ton' },
+  { title: 'Die Entscheidung', narration: 'Jetzt muss die Hauptfigur entscheiden, welchem Hinweis sie vertraut.', action: 'Die Hauptfigur antwortet auf den Vorschlag', camera: 'Vertikaler Tilt', sound: 'Kurze Stille, dann ein tiefer Impuls' },
+  { title: 'Die Konsequenz', narration: 'Die Entscheidung verändert den Blick auf alles, was zuvor geschehen ist.', action: 'Die Hauptfigur geht weiter', camera: 'Langsamer Zoom-In', sound: 'Breiter filmischer Akzent' },
+  { title: 'Die letzte Wendung', narration: 'Eine letzte Entdeckung stellt die vermeintliche Lösung infrage.', action: 'Die Hauptfigur erschrickt über die Entdeckung', camera: 'Statisch', sound: 'Unerwarteter heller Klang' },
+  { title: 'Ein neuer Anfang', narration: 'Die Antwort bleibt nicht ohne Folgen. Eine neue Geschichte beginnt.', action: 'Die Hauptfigur blickt nach vorn', camera: 'Sanfter Zoom-Out', sound: 'Ruhiger, offener Schlussakkord' },
 ] as const;
 function inferLocation(text: string): string {
   const value = text.toLowerCase();
@@ -59,7 +59,7 @@ function buildProjectZeroPilot(idea: string, duration: number, character?: strin
     durationSec: base + (index < remainder ? 1 : 0), cameraMovement: shot.camera,
     narrationText: shot.narration, subtitleText: shot.narration, soundCue: shot.sound,
     imagePrompt: `${shot.action}, ${shot.location}, Nacht, dunkle blau-graue Beleuchtung, Elias im schwarzen Hoodie${character ? `, consistent character: ${character}` : ''}`,
-    videoPrompt: `${shot.action}. ${shot.camera}. Renderstil: Raum 3D.${shot === PILOT_SHOTS[5] || shot === PILOT_SHOTS[6] || shot === PILOT_SHOTS[7] ? ' Tür bleibt offen.' : ''}`,
+    videoPrompt: `${shot.action}. ${shot.camera}. Renderstil: Figur 2D.${shot === PILOT_SHOTS[5] || shot === PILOT_SHOTS[6] || shot === PILOT_SHOTS[7] ? ' Tür bleibt offen.' : ''}`,
   }));
   return {
     title: 'PROJECT ZERO – DIE NACHRICHT', logline: idea,
@@ -105,7 +105,7 @@ export function buildOfflineFilmDraft(input: OfflineFilmDraftInput): OfflineFilm
       narrationText: narration,
       subtitleText: narration, soundCue: beat.sound,
       imagePrompt: `Cinematic storyboard frame, ${sceneIdea}, ${location}, ${input.genre}, atmospheric lighting, coherent visual composition${character ? `, consistent character: ${character}` : ''}`,
-      videoPrompt: `Slow cinematic ${beat.camera.toLowerCase()} movement, subtle environmental motion, ${location}, ${input.genre}, scene ${index + 1} of ${sceneCount}`,
+      videoPrompt: `${beat.action}. ${beat.camera}. Renderstil: Figur 2D.`,
     };
   });
   const title = idea.split(/[.!?]/)[0].slice(0, 72) || 'ZERO Offline Film';

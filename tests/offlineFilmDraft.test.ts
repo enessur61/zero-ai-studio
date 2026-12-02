@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import { buildOfflineFilmDraft } from '../server/offlineFilmDraft.ts';
+import { resolveNarrativeAction } from '../lib/narrativeActionMotion.ts';
+import { usesNarrativeScene3d } from '../lib/narrativeScene3d.ts';
 for (const duration of [20, 80, 95, 600, 1200]) {
   const draft = buildOfflineFilmDraft({ idea: 'Ein verschlüsseltes Signal verändert eine Stadt.', genre: 'Mystery', targetDurationSec: duration });
   assert.equal(draft.scenes.reduce((sum, scene) => sum + scene.durationSec, 0), duration);
@@ -8,4 +10,14 @@ for (const duration of [20, 80, 95, 600, 1200]) {
 }
 assert.equal(buildOfflineFilmDraft({ idea: 'Ein Signal in Berlin', genre: 'Thriller', targetDurationSec: 80 }).scenes[0].location, 'Berlin – U-Bahn-Station');
 assert.throws(() => buildOfflineFilmDraft({ idea: ' ', genre: 'Drama', targetDurationSec: 80 }), /Filmidee/);
+for (const idea of ['Eine Gärtnerin entdeckt eine leuchtende Pflanze im Wald.', 'Ein Techniker findet eine Spur auf dem Mars.', 'PROJECT ZERO – DIE NACHRICHT']) {
+  const draft = buildOfflineFilmDraft({ idea, genre: 'Abenteuer', targetDurationSec: 80 });
+  const actions = draft.scenes.map(({ videoPrompt }) => {
+    assert.match(videoPrompt, /Renderstil: Figur 2D/);
+    assert.equal(usesNarrativeScene3d(videoPrompt), false);
+    return resolveNarrativeAction(videoPrompt);
+  });
+  assert.ok(actions.every(Boolean));
+  assert.ok(new Set(actions).size > 1, 'a whole episode must not reuse just one action');
+}
 console.log('offlineFilmDraft: 5 duration cases + location + blank-idea validation passed');

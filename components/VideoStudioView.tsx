@@ -40,8 +40,11 @@ function ProceduralSceneThumbnail({ scene }: { scene: FilmScene }) {
       timeOfDay: scene.timeOfDay,
       sceneContext: [scene.subtitleText, scene.narrationText, scene.imagePrompt, scene.videoPrompt].filter(Boolean).join(' '),
       sceneIndex: scene.index,
+      actionContext: scene.videoPrompt,
+      characterKey: scene.characterIds?.[0],
+      durationSec: scene.durationSec,
     });
-  }, [scene.title, scene.location, scene.timeOfDay, scene.subtitleText, scene.narrationText, scene.imagePrompt, scene.videoPrompt, scene.index]);
+  }, [scene.title, scene.location, scene.timeOfDay, scene.subtitleText, scene.narrationText, scene.imagePrompt, scene.videoPrompt, scene.index, scene.characterIds, scene.durationSec]);
 
   return (
     <div className="relative w-full h-full">

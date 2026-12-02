@@ -73,7 +73,7 @@ export function narrativeReaction(context: string, progress: number, durationSec
 }
 
 /** Draw a distinct, moving 2D shot instead of a text card for explicit narrative actions. */
-export function drawNarrativeAction(ctx: CanvasRenderingContext2D, width: number, height: number, progress: number, context: string, durationSec = 4, characterKey?: string, mouthOpen = 0, location = '', sceneText = ''): boolean {
+export function drawNarrativeAction(ctx: CanvasRenderingContext2D, width: number, height: number, progress: number, context: string, durationSec = 4, characterKey?: string, mouthOpen = 0, location = '', sceneText = '', paintBackdrop = true): boolean {
   const action = resolveNarrativeAction(context);
   if (!action || !Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) return false;
   const pose = narrativePose(action, progress, durationSec);
@@ -94,40 +94,42 @@ export function drawNarrativeAction(ctx: CanvasRenderingContext2D, width: number
   };
   ctx.save();
   try {
-    const light = ctx.createLinearGradient(0, 0, width, height);
-    light.addColorStop(0, '#131b2b'); light.addColorStop(0.55, '#26344c'); light.addColorStop(1, '#080d18');
-    ctx.fillStyle = light; ctx.fillRect(0, 0, width, height);
     const apartment = /wohnung|apartment|wohnzimmer|living room|küche|kitchen/i.test(location) && action !== 'door';
-    const vx = width * 0.52, vy = height * 0.43;
-    if (apartment) {
-      // A room is visually different from a corridor, while sharing the night palette.
-      ctx.fillStyle = '#202b3c'; ctx.fillRect(0, 0, width, height * 0.72);
-      ctx.fillStyle = '#0a101c'; ctx.fillRect(0, height * 0.72, width, height * 0.28);
-      const wx = width * 0.08, wy = height * 0.12, ww = width * 0.37, wh = height * 0.31;
-      ctx.fillStyle = '#080f20'; ctx.fillRect(wx, wy, ww, wh);
-      ctx.strokeStyle = '#4d6176'; ctx.lineWidth = Math.max(1, width * 0.006); ctx.strokeRect(wx, wy, ww, wh);
-      for (let i = 0; i < 6; i++) {
-        const bx = wx + ww * (0.03 + i * 0.16), bh = wh * (0.19 + ((i * 13) % 7) * 0.055);
-        ctx.fillStyle = '#142138'; ctx.fillRect(bx, wy + wh - bh, ww * 0.13, bh);
-        ctx.fillStyle = '#a4a37c'; ctx.fillRect(bx + ww * 0.035, wy + wh - bh * 0.65, ww * 0.025, wh * 0.025);
+    if (paintBackdrop) {
+      const light = ctx.createLinearGradient(0, 0, width, height);
+      light.addColorStop(0, '#131b2b'); light.addColorStop(0.55, '#26344c'); light.addColorStop(1, '#080d18');
+      ctx.fillStyle = light; ctx.fillRect(0, 0, width, height);
+      const vx = width * 0.52, vy = height * 0.43;
+      if (apartment) {
+        // A room is visually different from a corridor, while sharing the night palette.
+        ctx.fillStyle = '#202b3c'; ctx.fillRect(0, 0, width, height * 0.72);
+        ctx.fillStyle = '#0a101c'; ctx.fillRect(0, height * 0.72, width, height * 0.28);
+        const wx = width * 0.08, wy = height * 0.12, ww = width * 0.37, wh = height * 0.31;
+        ctx.fillStyle = '#080f20'; ctx.fillRect(wx, wy, ww, wh);
+        ctx.strokeStyle = '#4d6176'; ctx.lineWidth = Math.max(1, width * 0.006); ctx.strokeRect(wx, wy, ww, wh);
+        for (let i = 0; i < 6; i++) {
+          const bx = wx + ww * (0.03 + i * 0.16), bh = wh * (0.19 + ((i * 13) % 7) * 0.055);
+          ctx.fillStyle = '#142138'; ctx.fillRect(bx, wy + wh - bh, ww * 0.13, bh);
+          ctx.fillStyle = '#a4a37c'; ctx.fillRect(bx + ww * 0.035, wy + wh - bh * 0.65, ww * 0.025, wh * 0.025);
+        }
+        line(wx + ww / 2, wy, wx + ww / 2, wy + wh, '#4d6176', width * 0.006);
+        line(wx, wy + wh / 2, wx + ww, wy + wh / 2, '#4d6176', width * 0.006);
+        ctx.fillStyle = '#182131'; ctx.fillRect(width * 0.07, height * 0.61, width * 0.35, height * 0.17);
+        ctx.fillStyle = '#2c3748'; ctx.fillRect(width * 0.09, height * 0.6, width * 0.31, height * 0.07);
+        ctx.fillStyle = '#111a28'; ctx.fillRect(width * 0.09, height * 0.75, width * 0.025, height * 0.07);
+        ctx.fillRect(width * 0.375, height * 0.75, width * 0.025, height * 0.07);
+      } else {
+        path([[0, 0], [vx, vy], [0, height]], '#121827');
+        path([[width, 0], [vx, vy], [width, height]], '#192438');
+        path([[0, height], [vx, vy], [width, height]], '#0a101c');
+        for (const edge of [0.12, 0.32, 0.68, 0.88]) line(vx, vy, width * edge, height, '#253348', Math.max(1, width * 0.002));
       }
-      line(wx + ww / 2, wy, wx + ww / 2, wy + wh, '#4d6176', width * 0.006);
-      line(wx, wy + wh / 2, wx + ww, wy + wh / 2, '#4d6176', width * 0.006);
-      ctx.fillStyle = '#182131'; ctx.fillRect(width * 0.07, height * 0.61, width * 0.35, height * 0.17);
-      ctx.fillStyle = '#2c3748'; ctx.fillRect(width * 0.09, height * 0.6, width * 0.31, height * 0.07);
-      ctx.fillStyle = '#111a28'; ctx.fillRect(width * 0.09, height * 0.75, width * 0.025, height * 0.07);
-      ctx.fillRect(width * 0.375, height * 0.75, width * 0.025, height * 0.07);
-    } else {
-      path([[0, 0], [vx, vy], [0, height]], '#121827');
-      path([[width, 0], [vx, vy], [width, height]], '#192438');
-      path([[0, height], [vx, vy], [width, height]], '#0a101c');
-      for (const edge of [0.12, 0.32, 0.68, 0.88]) line(vx, vy, width * edge, height, '#253348', Math.max(1, width * 0.002));
     }
     const doorX = width * 0.68, doorY = height * 0.22, doorW = width * 0.22, doorH = height * 0.49;
     const panelWidth = doorW * (0.96 - narrativeDoorOpening(action, doorStage.opening, context) * 0.72);
     const handleX = doorX + panelWidth * 0.83 + width * 0.008;
     const handleY = doorY + doorH * 0.55 + height * 0.004;
-    if (!apartment) {
+    if ((paintBackdrop && !apartment) || action === 'door') {
       ctx.fillStyle = '#080d16'; ctx.fillRect(doorX, doorY, doorW, doorH);
       ctx.strokeStyle = '#53667b'; ctx.lineWidth = Math.max(1, width * 0.004); ctx.strokeRect(doorX, doorY, doorW, doorH);
       ctx.fillStyle = '#273347'; ctx.fillRect(doorX, doorY, panelWidth, doorH);
