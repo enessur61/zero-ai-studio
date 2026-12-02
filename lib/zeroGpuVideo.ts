@@ -1,0 +1,89 @@
+// Public Lightricks Space only. No account tokens, billing APIs, or fallback providers.
+const HUB = 'https://huggingface.co/api/spaces/Lightricks/LTX-2-3/runtime';
+const BASE = 'https://lightricks-ltx-2-3.hf.space';
+const API = BASE + '/gradio_api';
+const MAX_BYTES = 20 * 1024 * 1024;
+export const ZERO_GPU_VIDEO_MODEL = 'LTX 2.3 Distilled';
+export interface ZeroGpuVideoInput { prompt: string; image?: Blob; seed?: number; }
+
+export async function generateZeroGpuVideo(input: ZeroGpuVideoInput, signal?: AbortSignal, fetcher: typeof fetch = fetch): Promise<Blob> {
+  const prompt = input.prompt.trim();
+  if (!prompt || prompt.length > 2000) throw new Error('Videoprompt muss 1 bis 2000 Zeichen enthalten.');
+  if (input.image && (!['image/jpeg','image/png','image/webp'].includes(input.image.type) || input.image.size === 0 || input.image.size > 5 * 1024 * 1024)) throw new Error('Referenzbild: JPEG, PNG oder WebP bis 5 MiB.');
+  const deadline = AbortSignal.timeout(240000);
+  const active = signal ? AbortSignal.any([signal, deadline]) : deadline;
+  const request = async (url: string, init: RequestInit = {}) => {
+    active.throwIfAborted();
+    const response = await fetcher(url, { ...init, credentials: 'omit', redirect: 'error', signal: active, cache: 'no-store' });
+    active.throwIfAborted();
+    if (!response.ok) throw new Error(response.status === 429 || response.status === 402 ? 'Kostenloses ZeroGPU-Kontingent nicht verfügbar. Kein bezahlter Fallback.' : `ZeroGPU-Anfrage fehlgeschlagen (HTTP ${response.status}).`);
+    return response;
+  };
+  const runtime = await (await request(HUB)).json();
+  if (runtime?.stage !== 'RUNNING' || runtime?.hardware?.current !== 'zero-a10g' || runtime?.hardware?.requested !== 'zero-a10g') throw new Error('Öffentlicher ZeroGPU-Betrieb nicht bestätigt. Kein Auftrag gestartet.');
+  const info = await (await request(API + '/info')).json();
+  const params = info?.named_endpoints?.['/generate_video']?.parameters;
+  const expected = ['input_image','prompt','duration','enhance_prompt','seed','randomize_seed','height','width'];
+  if (!Array.isArray(params) || params.length !== expected.length || !expected.every((name, i) => params[i]?.parameter_name === name)) throw new Error('LTX-API hat sich geändert. Kein Auftrag gestartet.');
+  let image: object | null = null;
+  if (input.image) {
+    const name = input.image.type === 'image/png' ? 'reference.png' : input.image.type === 'image/webp' ? 'reference.webp' : 'reference.jpg';
+    const form = new FormData(); form.append('files', input.image, name);
+    const paths = await (await request(API + '/upload', { method: 'POST', body: form })).json();
+    if (!Array.isArray(paths) || typeof paths[0] !== 'string' || !paths[0].startsWith('/')) throw new Error('Referenzbild konnte nicht übernommen werden.');
+    image = { path: paths[0], orig_name: name, meta: { _type: 'gradio.FileData' } };
+  }
+  const seed = Number.isSafeInteger(input.seed) && input.seed! >= 0 && input.seed! <= 2147483647 ? input.seed! : 42;
+  const submitted = await (await request(API + '/call/generate_video', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ data: [image, prompt, 3, false, seed, false, 768, 512] }) })).json();
+  if (typeof submitted?.event_id !== 'string' || !/^[\w-]{1,128}$/.test(submitted.event_id)) throw new Error('ZeroGPU-Auftrag nicht bestätigt.');
+  const events = await request(API + '/call/generate_video/' + submitted.event_id);
+  const reader = events.body?.getReader();
+  if (!reader) throw new Error('ZeroGPU-Ergebnisstream fehlt.');
+  const decoder = new TextDecoder();
+  let pending = '', result: unknown;
+  try {
+    while (true) {
+      active.throwIfAborted();
+      const { done, value } = await reader.read();
+      if (done) break;
+      pending += decoder.decode(value, { stream: true });
+      if (pending.length > 256000) throw new Error('ZeroGPU-Ergebnisstream zu groß.');
+      pending = pending.replace(/\r\n/g, '\n');
+      let end: number;
+      while ((end = pending.indexOf('\n\n')) >= 0) {
+        const block = pending.slice(0, end); pending = pending.slice(end + 2);
+        const event = block.split('\n').find(line => line.startsWith('event:'))?.slice(6).trim();
+        const data = block.split('\n').filter(line => line.startsWith('data:')).map(line => line.slice(5).trimStart()).join('\n');
+        if (event === 'error') throw new Error('ZeroGPU-Auftrag fehlgeschlagen oder Kontingent erschöpft. Kein bezahlter Fallback.');
+        if (event === 'complete') { result = JSON.parse(data); break; }
+      }
+      if (result !== undefined) break;
+    }
+  } finally { void reader.cancel().catch(() => undefined); }
+  const output = Array.isArray(result) ? result[0] : null;
+  const file = output?.video ?? output;
+  if (typeof file?.url !== 'string') throw new Error('LTX hat keinen Videoclip geliefert.');
+  const url = new URL(file.url, BASE);
+  if (url.origin !== BASE || url.username || url.password || !/^\/(?:gradio_api\/)?file=/.test(url.pathname)) throw new Error('Unerwartete Videoquelle.');
+  const response = await request(url.href);
+  const length = Number(response.headers.get('content-length'));
+  if (length > MAX_BYTES) throw new Error('Videoclip überschreitet 20 MiB.');
+  const body = response.body?.getReader();
+  if (!body) throw new Error('Videodaten fehlen.');
+  const chunks: Uint8Array<ArrayBuffer>[] = [];
+  let bytes = 0;
+  try {
+    while (true) {
+      active.throwIfAborted();
+      const {done, value} = await body.read(); if (done) break;
+      bytes += value.byteLength;
+      if (bytes > MAX_BYTES) throw new Error('Videoclip überschreitet 20 MiB.');
+      chunks.push(new Uint8Array(value));
+    }
+  } finally { void body.cancel().catch(() => undefined); }
+  const clip = new Blob(chunks, { type: 'video/mp4' });
+  const header = new Uint8Array(await clip.slice(0, 8).arrayBuffer());
+  active.throwIfAborted();
+  if (clip.size < 1024 || String.fromCharCode(...header.slice(4,8)) !== 'ftyp') throw new Error('LTX lieferte keinen gültigen MP4-Dateikopf.');
+  return clip;
+}

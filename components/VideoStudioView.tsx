@@ -10,6 +10,7 @@ import { MAX_VIDEO_DURATION_SEC } from '../server/filmLimits.ts';
 import type { FilmScene, StudioProject } from '../types/zero.ts';
 import { deleteSceneVideoClip, loadSceneVideoClip, saveSceneVideoClip } from '../lib/sceneVideoStore.ts';
 import { importSceneClip } from '../lib/sceneClipImport.ts';
+import { generateZeroGpuVideo, ZERO_GPU_VIDEO_MODEL } from '../lib/zeroGpuVideo.ts';
 import { apiRequest } from '../lib/api.ts';
 import { projectService } from '../lib/services/projectService.ts';
 import { VideoObjectUrlRegistry } from '../lib/videoObjectUrlRegistry.ts';
@@ -708,8 +709,9 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
   const exceedsLimit = totalDuration > MAX_VIDEO_DURATION_SEC;
   const timelineConfirmed = Boolean(currentProject && scenesOwnerProjectId === currentProject.id && timelineQueue.canExport(currentProject, scenes));
 
-  async function handleImportSceneClip(sceneId: string, file?: File) {
-    if (!file || !currentProject || !timelineConfirmed || exportControllerRef.current || !scenes.some(scene => scene.id === sceneId)) return;
+  async function handleImportSceneClip(sceneId: string, file?: Blob, generate = false) {
+    const selectedScene = scenes.find(scene => scene.id === sceneId);
+    if ((!file && !generate) || !currentProject || !timelineConfirmed || exportControllerRef.current || !selectedScene) return;
     const projectId = currentProject.id;
     const generation = activeProjectGenerationRef.current;
     const controller = new AbortController();
@@ -718,7 +720,16 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
     setImportingClip(true);
     setError(null);
     try {
-      const asset = await importSceneClip(projectId, sceneId, file, controller.signal);
+      let clip = file;
+      if (generate) {
+        const image = selectedScene.imageUrl && /^data:image\/(?:jpeg|png|webp);base64,/i.test(selectedScene.imageUrl)
+          ? await (await fetch(selectedScene.imageUrl, { signal: controller.signal })).blob() : undefined;
+        const motion = selectedScene.videoPrompt.replace(/Renderstil:\s*Figur 2D\./gi, '');
+        const prompt = [motion, selectedScene.imagePrompt, selectedScene.location].filter(Boolean).join('. ').trim().slice(0, 2000);
+        clip = await generateZeroGpuVideo({ prompt, image }, controller.signal);
+      }
+      if (!current() || !clip) return;
+      const asset = await importSceneClip(projectId, sceneId, clip, controller.signal);
       if (!current()) return;
       const videoUrl = `/api/projects/${encodeURIComponent(projectId)}/videos/${encodeURIComponent(asset.id)}`;
       setScenes(previous => previous.map(scene => scene.id === sceneId ? { ...scene, videoUrl, status: 'Szenenbereit' } : scene));
@@ -1048,10 +1059,10 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
             <div className="flex items-center justify-between gap-2">
               <span className="text-sm font-semibold text-white">KI-Video-Engine</span>
               <span className="text-[10px] font-semibold rounded-full bg-slate-500/15 px-2 py-1 text-slate-300">
-                CLOUD-GPU GESPERRT
+                ZEROGPU · EXPERIMENTELL
               </span>
             </div>
-            <p className="text-xs text-slate-400">ZERO startet keine Cloud-GPU-Aufträge. Bereits im Projektarchiv gespeicherte Videoclips können weiterhin lokal abgespielt und in den Timeline-Export eingebunden werden.</p>
+            <p className="text-xs text-slate-400">Kostenlose öffentliche ZeroGPU-Clips können einzeln pro Szene angefordert werden. Bezahlte GPU-Aufträge und Fallbacks bleiben gesperrt. Live-Verfügbarkeit wird vor jedem Auftrag geprüft.</p>
             <p className="text-[11px] text-slate-500">Neue Szenen ohne Bild- oder Videomaterial erhalten automatisch themengesteuerte Motion Graphics aus Titel, Ort und Drehbuchtext (Weltraum, Natur, Stadt, Technik/Wissenschaft, Finanzen, Mystery oder Cinematic). Das läuft offline im Browser und ist keine fotorealistische KI-Videogenerierung. Es gibt keinen kostenpflichtigen oder GPU-basierten Fallback.</p>
             {wanBusy && <div className="text-xs text-sky-300 inline-flex items-center gap-2"><Loader2 className="w-3.5 h-3.5 animate-spin" />{wanProgress}</div>}
             {!wanBusy && wanProgress && <p className="text-xs text-emerald-300">{wanProgress}</p>}
@@ -1177,7 +1188,7 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
 
                 <p className="text-xs text-slate-300 line-clamp-2">{scene.subtitleText}</p>
                 {scene.videoUrl && <p className="text-[10px] font-semibold text-emerald-300">VIDEOCLIP ZUGEORDNET · Dekodierung beim Export noch zu prüfen</p>}
-                <p className="text-[10px] text-slate-500">Neue Cloud-GPU-Clips sind deaktiviert.</p>
+                <p className="text-[10px] text-slate-500">LTX-ZeroGPU: anonymer, kontingentbegrenzter Zugang. Live-Inferenz noch nicht abgenommen.</p>
 
                 {currentProject && scenesOwnerProjectId === currentProject.id && (
                   <div className="space-y-2">
@@ -1192,7 +1203,13 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
                         }}
                         className="mt-1 block w-full text-xs text-slate-300 file:mr-3 file:rounded-lg file:border-0 file:bg-[#2563EB] file:px-3 file:py-2 file:text-white" />
                     </label>
-                    {importingClip && <p role="status" className="text-xs text-slate-400">Szenenclip wird archiviert…</p>}
+                    <button type="button" disabled={!timelineConfirmed || importingClip || rendering || planningVoice}
+                      onClick={() => void handleImportSceneClip(scene.id, undefined, true)}
+                      className="min-h-[44px] w-full rounded-lg bg-[#2563EB] px-3 text-xs font-semibold text-white disabled:opacity-40">
+                      {ZERO_GPU_VIDEO_MODEL} · 3 s KI-Clip kostenlos anfordern
+                    </button>
+                    <p className="text-[11px] text-slate-400">Übermittelt Szenenprompt und gegebenenfalls das eingebettete Szenenbild an den öffentlichen Hugging-Face-Space. Kein Konto, keine Zahlung. Ein kurzer Clip kann im Schnitt wiederholt werden; Lippensynchronisation ist nicht bestätigt.</p>
+                    {importingClip && <p role="status" className="text-xs text-slate-400">Clip wird angefordert oder archiviert…</p>}
                     {(['image', 'audio'] as const).map((kind) => {
                       const assets = currentProject.assets.filter((asset) => asset.type === kind && asset.url && !asset.url.startsWith('blob:'));
                       const field = kind === 'image' ? 'imageUrl' : 'audioDataUrl';
