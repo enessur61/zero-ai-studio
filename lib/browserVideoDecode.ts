@@ -8,6 +8,7 @@ export interface BrowserVideoDecodeLifecycle {
   window?: EventTarget;
 }
 export interface BrowserVideoDecodeOptions {
+  videoPresentationEndSec?: number;
   timeoutMs?: number;
   createObjectUrl?: (blob: Blob) => string;
   revokeObjectUrl?: (url: string) => void;
@@ -194,7 +195,9 @@ export async function verifyBrowserVideoDecode(blob: Blob, expectedDurationSec: 
       throw new Error('Safari-MP4-Dauer (' + video.duration.toFixed(3) + ' s) weicht von der Renderdauer (' + expectedDurationSec.toFixed(3) + ' s) ab.');
     }
     const duration = video.duration;
-    const targets = [Math.min(0.05, duration / 10), duration / 2, Math.max(0, duration - Math.min(0.05, duration / 10))];
+    const videoEnd = Math.min(duration, options.videoPresentationEndSec ?? duration);
+    const tailMargin = options.videoPresentationEndSec === undefined ? 0.05 : 0.16;
+    const targets = [Math.min(0.05, videoEnd / 10), videoEnd / 2, Math.max(0, videoEnd - Math.min(tailMargin, videoEnd / 10))];
     const decodedTimes: number[] = [];
     for (let index = 0; index < targets.length; index++) {
       if (signal.aborted) throw abortReason(signal);

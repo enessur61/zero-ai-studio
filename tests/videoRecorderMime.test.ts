@@ -8,6 +8,9 @@ for (const mime of ['video/mp4;codecs=vp9,opus', 'video/mp4;codecs=avc1.42E01E,o
   assert.match(getRecordingMimeError(mime, true) ?? '', /H\.264.*AAC-LC/, mime);
   assert.notEqual(getRecordingMimeError(mime, false), null, 'MP4 validation is never relaxed');
 }
+assert.equal(getRecordingMimeError('video/mp4;codecs=avc1.42E028,opus', true, true), null,
+  'only temporary recordings on the AAC conversion path may use Opus');
+assert.match(getRecordingMimeError('video/mp4;codecs=vp9,opus', true, true) ?? '', /H\.264/);
 assert.match(getRecordingMimeError('video/webm;codecs=vp9,opus', true) ?? '', /keinen MP4-Export/);
 assert.equal(getRecordingMimeError('video/webm;codecs=vp9,opus', false), null, 'manual non-MP4 mode remains available');
 console.log('videoRecorderMime: explicit incompatible codecs, unknown Safari hints and WebM policy passed');

@@ -22,6 +22,7 @@ export interface FilmProductionPipelineServices {
   }>;
   generateVoiceover?(scene: FilmScene, signal?: AbortSignal): Promise<{ audioDataUrl: string; modelUsed?: string }>;
   stopVoiceoversAfterError?(error: unknown): boolean;
+  requireVoiceover?: boolean;
   /** Optional local measurement of existing audio before the revised timeline is saved. */
   measureVoiceDuration?(url: string, signal?: AbortSignal): Promise<number>;
   /** Returns a temporary browser object URL for a completed 5-second Wan MP4, or null when unavailable. */
@@ -112,6 +113,10 @@ export async function runAutonomousFilmProduction(
   const scenes: FilmScene[] = preparedVoice.scenes;
   warnings.push(...preparedVoice.warnings);
   let voiceoversReady = preparedVoice.voiceoversReady;
+  if (services.requireVoiceover && (!voiceoversReady || scenes.some(scene => scene.narrationText.trim() && !scene.audioDataUrl))) {
+    const detail = preparedVoice.warnings.find(warning => warning.includes('Voiceover nicht verfügbar'));
+    throw new Error(detail ?? 'Die gewählte deutsche Stimme konnte nicht für alle Szenen erzeugt werden.');
+  }
 
   let plannedScenes = scenes;
   if (services.measureVoiceDuration && scenes.some(scene => Boolean(scene.audioDataUrl))) {
@@ -215,6 +220,9 @@ export async function runAutonomousFilmProduction(
       warnings.push('Einige Szenenbilder wurden nicht gespeichert. ZERO verwendet für diese Szenen den lokalen Storyboard-Schnitt.');
     }
     voiceoversReady = savedProject.scenes.filter(scene => Boolean(scene.audioDataUrl)).length;
+    if (services.requireVoiceover && savedProject.scenes.some((scene, index) => persistedScenes[index].audioDataUrl && !scene.audioDataUrl)) {
+      throw new Error('Der Server hat die Sprecheraufnahmen nicht vollständig gespeichert.');
+    }
 
     onProgress?.({ percent: 70, label: 'ZERO schneidet den finalen Hochkantfilm...', stage: 'rendering' });
     const clipsBySceneId = new Map(renderScenes.map((scene) => [scene.id, scene.videoUrl]));
@@ -249,6 +257,7 @@ export async function runAutonomousFilmProduction(
       video = await services.renderVideo(storyboardProject, reportRenderProgress, signal);
     }
     renderedVideo = video;
+    if (services.requireVoiceover && !video.hasAudioTrack) throw new Error('Der MP4-Export enthält keine Sprecher-Tonspur.');
     throwIfAborted(signal);
     if (video.videoDecodeVerified !== true || video.audioPlaybackVerified !== false ||
         video.mimeType.toLowerCase().split(';', 1)[0].trim() !== 'video/mp4' || video.audioTrackMetadataVerified !== true ||

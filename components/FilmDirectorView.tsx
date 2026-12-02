@@ -7,6 +7,7 @@ import {
   Volume2,
 } from 'lucide-react';
 import { ApiRequestError, PiperUnavailableError, apiRequest, requestPiperVoiceover } from '../lib/api.ts';
+import { synthesizeLocalNarration } from '../lib/localNarration.ts';
 import { shareOrDownloadVideo } from '../lib/videoExport.ts';
 import { SubtitleDownloadButton } from './SubtitleDownloadButton.tsx';
 import { ObjectUrlLease } from '../lib/objectUrlLease.ts';
@@ -60,7 +61,9 @@ export function FilmDirectorView({
   const [characterId, setCharacterId] = useState(characters[0]?.id ?? '');
   const [generateImages, setGenerateImages] = useState(true);
   const [offlineOnly, setOfflineOnly] = useState(true);
-  const [generateVoice, setGenerateVoice] = useState(true);
+  const [voiceMode, setVoiceMode] = useState<'local' | 'piper' | 'none'>('local');
+  const generateVoice = voiceMode !== 'none';
+  const requestNarration = voiceMode === 'piper' ? requestPiperVoiceover : synthesizeLocalNarration;
   const [directing, setDirecting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [productionProgress, setProductionProgress] = useState({ percent: 0, label: '' });
@@ -354,7 +357,8 @@ export function FilmDirectorView({
           });
           return draft;
         },
-        generateVoiceover: generateVoice ? (scene, signal) => requestPiperVoiceover(scene.narrationText, signal) : undefined,
+        generateVoiceover: generateVoice ? (scene, signal) => requestNarration(scene.narrationText, signal) : undefined,
+        requireVoiceover: generateVoice,
         measureVoiceDuration: generateVoice && voiceTimingContext ? (url, signal) => measureVideoVoiceDuration(voiceTimingContext, url, signal) : undefined,
         stopVoiceoversAfterError: (error) => error instanceof PiperUnavailableError || error instanceof TypeError || (error instanceof ApiRequestError && [401, 403, 404, 429, 502, 503, 504].includes(error.status)),
         saveProject: async (projectId, scenes, signal) => {
@@ -381,6 +385,7 @@ export function FilmDirectorView({
           aspectRatio: '9:16',
           burnSubtitles: true,
           includeSceneVoiceovers: generateVoice,
+          requireSceneVoiceovers: generateVoice,
           requireMp4: true,
           audioContext: prewarmedAudioContext ?? undefined,
           audioContextReady: audioActivation,
@@ -459,7 +464,7 @@ export function FilmDirectorView({
     setTtsSceneId(sceneId);
     setError(null);
     try {
-      const tts = await requestPiperVoiceover(narrationText);
+      const tts = await requestNarration(narrationText);
       const updatedScenes = activeProject.scenes.map((s) =>
         s.id === sceneId ? { ...s, audioDataUrl: tts.audioDataUrl, status: 'Szenenbereit' as const } : s
       );
@@ -655,9 +660,15 @@ export function FilmDirectorView({
             Szenenbilder automatisch mit FLUX erzeugen (nur bei bestätigtem Cloudflare Workers Free-Plan und erfolgreichem Modelltest)
           </label>
 
-          <label className="flex items-center gap-2 text-xs text-slate-300 min-h-[40px] cursor-pointer">
-            <input type="checkbox" checked={generateVoice} disabled={directing} onChange={(event) => setGenerateVoice(event.target.checked)} />
-            Deutsche Piper-Stimme erzeugen (optional)
+          <label className="block space-y-1 text-xs text-slate-300">
+            <span>Sprecherstimme</span>
+            <select value={voiceMode} disabled={directing}
+              onChange={(event) => setVoiceMode(event.target.value === 'piper' ? 'piper' : event.target.value === 'none' ? 'none' : 'local')}
+              className="w-full min-h-[44px] bg-[#090B10] border border-white/[0.1] rounded-xl px-3 text-white">
+              <option value="local">Deutsch · lokal auf diesem Gerät</option>
+              <option value="piper">Deutsch · Piper-Server</option>
+              <option value="none">Ohne Sprecherstimme</option>
+            </select>
           </label>
 
           {error && (
@@ -971,7 +982,7 @@ export function FilmDirectorView({
                         ) : (
                           <Volume2 className="w-3.5 h-3.5" />
                         )}
-                        Piper-Voiceover erzeugen / erneut abrufen
+                        Sprecheraufnahme erzeugen
                       </button>
                     </div>
                   </div>

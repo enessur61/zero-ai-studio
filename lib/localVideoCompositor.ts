@@ -21,6 +21,7 @@ export interface VideoRenderOptions {
   burnSubtitles: boolean;
   audioUrl?: string;
   includeSceneVoiceovers?: boolean;
+  requireSceneVoiceovers?: boolean;
   requireMp4?: boolean;
   signal?: AbortSignal;
   audioContext?: AudioContext;
@@ -457,7 +458,10 @@ export async function renderTimelineVideo(
               renderSignal,
               () => mediaWarnings.push(`Sprecheraufnahme „${sc.title}“ konnte nicht dekodiert werden – diese Szene bleibt ohne Sprecher-Audio.`),
             );
-            if (!voiceBuf) continue;
+            if (!voiceBuf) {
+              if (options.requireSceneVoiceovers) throw new Error(`Die Sprecheraufnahme für „${sc.title}“ konnte nicht geöffnet werden.`);
+              continue;
+            }
             throwIfAborted();
             const voiceSource = audioCtx.createBufferSource();
             voiceSource.buffer = voiceBuf;
@@ -532,13 +536,25 @@ export async function renderTimelineVideo(
   );
   let recorder: MediaRecorder;
   let mimeType: string;
+  let convertOpusAudio = false;
+  const probe = (candidate: string) => typeof MediaRecorder.isTypeSupported === 'function' && MediaRecorder.isTypeSupported(candidate);
+  const construct = (candidate?: string) => new MediaRecorder(finalStream, candidate ? { ...recorderOptions, mimeType: candidate } : recorderOptions);
   try {
-    const selected = chooseVideoRecorder(
-      preferredMimes,
-      candidate => typeof MediaRecorder.isTypeSupported === 'function' && MediaRecorder.isTypeSupported(candidate),
-      candidate => new MediaRecorder(finalStream, candidate ? { ...recorderOptions, mimeType: candidate } : recorderOptions),
-      requireMp4,
-    );
+    let selected: ReturnType<typeof chooseVideoRecorder<MediaRecorder>>;
+    const hasOpusFallback = requireMp4 && hasAudioTrack && typeof AudioDecoder === 'function' &&
+      probe('video/mp4;codecs=avc1,opus');
+    try {
+      selected = chooseVideoRecorder(
+        hasOpusFallback ? preferredMimes.filter(candidate => candidate.includes('mp4a')) : preferredMimes,
+        probe, construct, requireMp4, { useDefault: !hasOpusFallback },
+      );
+    } catch (error) {
+      if (!hasOpusFallback) throw error;
+      selected = chooseVideoRecorder(['video/mp4;codecs=avc1,opus'], probe, construct, true, {
+        useDefault: false, allowOpusAudio: true,
+      });
+      convertOpusAudio = true;
+    }
     recorder = selected.recorder;
     mimeType = selected.mimeType;
   } catch (error) {
@@ -574,7 +590,7 @@ export async function renderTimelineVideo(
   };
   recorder.ondataavailable = (ev) => {
     if (!ev.data || ev.data.size <= 0 || stoppedSettled || stopEventReceived || writeError) return;
-    const codecError = getRecordingMimeError(recorder.mimeType || '', requireMp4) ?? getRecordingMimeError(ev.data.type || '', requireMp4);
+    const codecError = getRecordingMimeError(recorder.mimeType || '', requireMp4, convertOpusAudio) ?? getRecordingMimeError(ev.data.type || '', requireMp4, convertOpusAudio);
     if (codecError) { stopForLifecycleChange(new Error(codecError)); return; }
     if (recordedBytes + ev.data.size > MAX_RECORDED_BYTES) {
       failStopped(new Error('Der Export überschreitet das sichere 220-MiB-Speicherlimit dieses Browser-Renderers. Bitte kürzere Abschnitte exportieren.'));
@@ -671,7 +687,7 @@ export async function renderTimelineVideo(
   };
   recorder.onstart = () => {
     if (stoppedSettled || stopRequested) return;
-    const codecError = getRecordingMimeError(recorder.mimeType || '', requireMp4);
+    const codecError = getRecordingMimeError(recorder.mimeType || '', requireMp4, convertOpusAudio);
     if (codecError) stopForLifecycleChange(new Error(codecError));
   };
   stopRecorderForLifecycle = stopForLifecycleChange;
@@ -946,8 +962,18 @@ export async function renderTimelineVideo(
     if (requireMp4 && actualMimeType !== 'video/mp4') {
       throw new Error('Safari hat keinen echten MP4-Container erzeugt. ZERO gibt diese Datei nicht als iPhone-MP4 aus; bitte iOS aktualisieren und erneut versuchen.');
     }
+    if (convertOpusAudio) {
+      if (actualMimeType !== 'video/mp4') throw new Error('Die Zwischenaufnahme ist kein MP4.');
+      onProgress?.(98, 'ZERO wandelt die Sprecher-Tonspur lokal in AAC um...');
+      const { exportMp4WithAac } = await import('./browserAacExport.ts');
+      throwIfAborted();
+      blob = await exportMp4WithAac(blob, renderSignal);
+      throwIfAborted();
+      if (!blob.size || blob.size > MAX_VIDEO_EXPORT_BYTES) throw new Error('Der AAC-Export überschreitet das Dateilimit oder ist leer.');
+    }
     let actualAudioTrack = hasAudioTrack;
     let audioTrackMetadataVerified = false;
+    let videoPresentationEndSec: number | undefined;
     if (actualMimeType === 'video/mp4') {
       const tracks = await inspectMp4Tracks(blob, renderSignal);
       throwIfAborted();
@@ -958,15 +984,16 @@ export async function renderTimelineVideo(
         throw new Error('Die Audiospur wurde angefordert, aber Safari hat keine Audio-Samples in das fertige MP4 gemuxt. Bitte Export erneut versuchen oder Audiospur prüfen.');
       }
       actualAudioTrack = tracks.hasAudioTrack;
-      const timeline = await inspectMp4Timeline(blob, renderSignal);
+      const timeline = await inspectMp4Timeline(blob, renderSignal, { allowRecorderLeadIn: convertOpusAudio });
       throwIfAborted();
       assertMp4TimelineMatches(timeline, renderDuration, hasAudioTrack);
+      if (convertOpusAudio) videoPresentationEndSec = timeline.video.presentationEndSec;
       audioTrackMetadataVerified = true;
     }
 
     // Container/codec structure is not a decoder test. Decode actual frames
     // through Safari's media element before handing a shareable URL to the UI.
-    const decoded = await verifyBrowserVideoDecode(blob, renderDuration, renderSignal);
+    const decoded = await verifyBrowserVideoDecode(blob, renderDuration, renderSignal, { videoPresentationEndSec });
     try {
       throwIfAborted();
       onProgress?.(100, 'Video im Browser decodiert und geprüft');

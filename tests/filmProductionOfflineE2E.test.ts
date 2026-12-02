@@ -81,6 +81,17 @@ try {
     saveProject: async (_id, scenes) => ({ ...project, id: 'wrong', scenes }),
     renderVideo: async () => { throw new Error('renderer must not start'); },
   }), /anderes Filmprojekt/);
+  await assert.rejects(() => runAutonomousFilmProduction({
+    ...baseServices,
+    requireVoiceover: true,
+    generateVoiceover: async () => { throw new Error('Lokale Stimme ausgefallen'); },
+    renderVideo: async () => assert.fail('requested narration must not fall through to a silent render'),
+  }), /Lokale Stimme ausgefallen/);
+  const silentMp4 = { ...renderFixture(80), hasAudioTrack: false };
+  await assert.rejects(() => runAutonomousFilmProduction({
+    ...baseServices, requireVoiceover: true, renderVideo: async () => silentMp4,
+  }), /keine Sprecher-Tonspur/);
+  await assert.rejects(() => originalFetch(silentMp4.videoUrl), 'unexpected silent output must release its URL');
   const droppedVoice = await runAutonomousFilmProduction({ ...baseServices,
     saveProject: async (_id, scenes) => ({ ...project, scenes: scenes.map((scene, index) => index === 0 ? { ...scene, audioDataUrl: undefined } : scene) }),
   });

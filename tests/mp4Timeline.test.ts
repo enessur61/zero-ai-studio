@@ -98,14 +98,14 @@ await assert.rejects(inspectMp4Timeline(classicBFrames([0, 0, 2000, 0])), /PTS-Z
 function trunOffsets(offsets: number[], version = 1) {
   return full('trun', concat(u32(offsets.length), ...offsets.flatMap(value => [u32(1000), version === 0 ? u32(value) : i32(value)])), version, 0x900);
 }
-function fragmentedComposition(offsets: number[], split = true, version = 1, duration = offsets.length * 1000, audioOffsets: number[] | null = null) {
+function fragmentedComposition(offsets: number[], split = true, version = 1, duration = offsets.length * 1000, audioOffsets: number[] | null = null, audioStart = 0) {
   const tracks = [fragmentTrack('vide', 1)];
   const defaults = [trex(1)];
   const trafs = [box('traf', concat(tfhd(1), tfdt(0), ...(split ? [trunOffsets(offsets.slice(0, 2), version), trunOffsets(offsets.slice(2), version)] : [trunOffsets(offsets, version)])))];
   if (audioOffsets) {
     tracks.push(fragmentTrack('soun', 2));
     defaults.push(trex(2));
-    trafs.push(box('traf', concat(tfhd(2), tfdt(0), trunOffsets(audioOffsets, version))));
+    trafs.push(box('traf', concat(tfhd(2), tfdt(audioStart), trunOffsets(audioOffsets, version))));
   }
   const init = box('moov', concat(mvhd(duration), ...tracks, box('mvex', concat(...defaults))));
   return new Blob([box('ftyp', new Uint8Array(8)), init, box('moof', concat(...trafs)), box('mdat', new Uint8Array(32))]);
@@ -116,6 +116,14 @@ assert.equal(fragmentedB.video.presentationEndSec, 4);
 assert.equal(fragmentedB.video.sampleCount, 4, 'multiple trun runs preserve all final samples');
 const fragmentedUnsigned = await inspectMp4Timeline(fragmentedComposition([10], false, 0, 1000));
 assert.equal(fragmentedUnsigned.video.maxCompositionOffsetTicks, 10, 'trun version-0 composition offsets are unsigned');
+const audioLeadIn = fragmentedComposition([0, 0], false, 1, 2000, [0, 0], 59);
+await assert.rejects(inspectMp4Timeline(audioLeadIn), /beginnt nicht bei null/);
+const remuxedLeadIn = await inspectMp4Timeline(audioLeadIn, undefined, { allowRecorderLeadIn: true });
+assert.equal(remuxedLeadIn.audio?.presentationStartSec, 0.059);
+assertMp4TimelineMatches(remuxedLeadIn, 2, true);
+await assert.rejects(inspectMp4Timeline(fragmentedComposition([0, 0], false, 1, 2000, [0, 0], 121), undefined, {
+  allowRecorderLeadIn: true,
+}), /beginnt nicht bei null/);
 const drifted = await inspectMp4Timeline(fragmentedComposition([0, 0], false, 1, 2000, [300, 300]));
 await assert.rejects(async () => assertMp4TimelineMatches(drifted, 2, true), /PTS-Anfangs-, End- und Dauermarken/);
 await assert.rejects(inspectMp4Timeline(fragmentedComposition([0, 0, 0], false, 1, 4000)), /mvhd-Dauer/);

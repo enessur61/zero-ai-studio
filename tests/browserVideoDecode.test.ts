@@ -105,27 +105,27 @@ const blob=new Blob([new Uint8Array([0,0,0,8,102,116,121,112])],{type:'video/mp4
 }
 {
   const f=fixture();const controller=new AbortController();const promise=f.run(blob,1200,controller.signal);
-  controller.abort();await assert.rejects(promise,/abgebrochen/);assert.equal(f.revoked.length,1);
+  controller.abort();await assert.rejects(promise,{ name: "AbortError" });assert.equal(f.revoked.length,1);
 }
 {
   const f=fixture();const controller=new AbortController();f.video.addEventListener('loadedmetadata',()=>controller.abort(),{once:true});
-  await assert.rejects(f.run(blob,1200,controller.signal),/abgebrochen/);assert.equal(f.revoked.length,1);
+  await assert.rejects(f.run(blob,1200,controller.signal),{ name: "AbortError" });assert.equal(f.revoked.length,1);
 }
 {
   const f=fixture();const controller=new AbortController();f.video.addEventListener('canplay',()=>controller.abort(),{once:true});
-  await assert.rejects(f.run(blob,1200,controller.signal),/abgebrochen/);assert.equal(f.revoked.length,1);
+  await assert.rejects(f.run(blob,1200,controller.signal),{ name: "AbortError" });assert.equal(f.revoked.length,1);
 }
 {
   const f=fixture();const controller=new AbortController();f.video.addEventListener('seeked',()=>controller.abort(),{once:true});
-  await assert.rejects(f.run(blob,1200,controller.signal),/abgebrochen/);assert.equal(f.revoked.length,1);
+  await assert.rejects(f.run(blob,1200,controller.signal),{ name: "AbortError" });assert.equal(f.revoked.length,1);
 }
 {
   const f=fixture();const controller=new AbortController();f.video.onFrameRequest=()=>controller.abort();
-  await assert.rejects(f.run(blob,1200,controller.signal),/abgebrochen/);assert.equal(f.revoked.length,1);assert.ok(f.video.cancelledCallbacks>0,'callback registered during abort is cancelled after its ID returns');
+  await assert.rejects(f.run(blob,1200,controller.signal),{ name: "AbortError" });assert.equal(f.revoked.length,1);assert.ok(f.video.cancelledCallbacks>0,'callback registered during abort is cancelled after its ID returns');
 }
 {
   const f=fixture('play-timeout');const controller=new AbortController();f.video.onPlay=()=>controller.abort();
-  await assert.rejects(f.run(blob,1200,controller.signal),/abgebrochen/);assert.equal(f.revoked.length,1);assert.ok(f.video.pauseCalls>0);
+  await assert.rejects(f.run(blob,1200,controller.signal),{ name: "AbortError" });assert.equal(f.revoked.length,1);assert.ok(f.video.pauseCalls>0);
 }
 {
   const doc=new FakeLifecycleDocument();const win=new FakeLifecycleWindow();const f=fixture('play-timeout',undefined,{document:doc,window:win});
@@ -225,20 +225,6 @@ const blob=new Blob([new Uint8Array([0,0,0,8,102,116,121,112])],{type:'video/mp4
 }
 
 console.log('browserVideoDecode: lifecycle aborts, pagehide/visibilitychange, late and duplicate events, MediaError, seek/frame/play timeouts, exactly-once URL revocation and audio evidence boundaries fixtures added');
-
-{
-  const oversized = new Blob(['small']);
-  Object.defineProperty(oversized, 'size', { configurable: true, value: 220 * 1024 * 1024 + 1 });
-  const f = fixture();
-  await assert.rejects(f.run(oversized), /220-MiB/);
-  assert.equal(f.revoked.length, 0, 'oversized Blob is rejected before allocating an ObjectURL');
-}
-{
-  const f = fixture();
-  await assert.rejects(f.run(blob, 1201), /ungültige erwartete Dauer/);
-  assert.equal(f.revoked.length, 0, 'duration above 20 minutes is rejected before allocating an ObjectURL');
-}
- lifecycle aborts, pagehide/visibilitychange, late and duplicate events, MediaError, seek/frame/play timeouts, exactly-once URL revocation and audio evidence boundaries fixtures added');
 
 {
   const oversized = new Blob(['small']);

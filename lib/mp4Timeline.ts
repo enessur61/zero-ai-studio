@@ -241,7 +241,7 @@ function hasChromiumFragmentHeader(track: InternalTrack) {
     track.mdhdDuration > 0 && track.mdhdDuration === track.tkhdDuration;
 }
 
-function parseFragments(d: Uint8Array, moof: Box, tracks: Map<number, InternalTrack>, defaults: Map<number, number>) {
+function parseFragments(d: Uint8Array, moof: Box, tracks: Map<number, InternalTrack>, defaults: Map<number, number>, allowRecorderLeadIn: boolean) {
   const seen = new Set<number>();
   for (const traf of kids(d, moof).filter(x => x.type === 'traf')) {
     const parts = kids(d, traf), headers = parts.filter(x => x.type === 'tfhd');
@@ -272,7 +272,10 @@ function parseFragments(d: Uint8Array, moof: Box, tracks: Map<number, InternalTr
     if (tz.flags !== 0) throw Error('MP4-tfdt enthält nicht unterstützte Flags.');
     const base = tz.v ? u64(d, tz.q + 4, tz.end) : u32(d, tz.q + 4, tz.end);
     if (tz.q + (tz.v ? 12 : 8) !== tz.end) throw Error('MP4-tfdt besitzt unerwartete Zusatzdaten.');
-    if (base !== track.decodeEnd) {
+    // MediaRecorder may start its audio and canvas clocks a few milliseconds apart.
+    // The local AAC remux preserves that offset; the A/V boundary checks still apply.
+    const shortRecorderLeadIn = !track.sampleCount && allowRecorderLeadIn && base / track.scale <= 0.12;
+    if (base !== track.decodeEnd && !shortRecorderLeadIn) {
       if (!track.sampleCount) throw Error('MP4-fragmentierte Decode-Zeitachse beginnt nicht bei null.');
       const previous = track.intervals.at(-1);
       const gap = base - track.decodeEnd;
@@ -389,7 +392,7 @@ function presentation(track: InternalTrack, movieScale: number): {
     editDurationTicks: movieCursor,
   };
 }
-export async function inspectMp4Timeline(blob: Blob, signal?: AbortSignal): Promise<Mp4TimelineReport> {
+export async function inspectMp4Timeline(blob: Blob, signal?: AbortSignal, { allowRecorderLeadIn = false } = {}): Promise<Mp4TimelineReport> {
   throwIfVideoAborted(signal);
   if (blob.size > MAX_VIDEO_EXPORT_BYTES) throw Error('MP4-Zeitachse überschreitet das harte 220-MiB-Exportlimit.');
   let offset = 0, moovBytes: Uint8Array | null = null, metadataBytes = 0, waitingForMdat = false;
@@ -462,7 +465,7 @@ export async function inspectMp4Timeline(blob: Blob, signal?: AbortSignal): Prom
     throwIfVideoAborted(signal);
     const rootsMoof = parseBoxes(moofBytes, 0, moofBytes.length);
     if (rootsMoof.length !== 1 || rootsMoof[0].type !== 'moof') throw Error('MP4-moof-Struktur ist ungültig.');
-    parseFragments(moofBytes, rootsMoof[0], tracks, defaults);
+    parseFragments(moofBytes, rootsMoof[0], tracks, defaults, allowRecorderLeadIn);
   }
   throwIfVideoAborted(signal);
   // Chromium's fragmented AVC output writes mdhd and tkhd using the

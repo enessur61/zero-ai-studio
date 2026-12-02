@@ -1,5 +1,5 @@
 /** MIME hints can reject known incompatibilities early, but never prove MP4 bytes valid. */
-export function getRecordingMimeError(mimeType: string, requireMp4: boolean): string | null {
+export function getRecordingMimeError(mimeType: string, requireMp4: boolean, allowOpusAudio = false): string | null {
   const mime = mimeType.trim().toLowerCase();
   if (!mime) return null; // Some Safari versions disclose the MIME only after recording.
   const container = mime.split(';', 1)[0].trim();
@@ -12,7 +12,7 @@ export function getRecordingMimeError(mimeType: string, requireMp4: boolean): st
   const codecs = (match[1] ?? match[2]).split(',').map(codec => codec.trim()).filter(Boolean);
   // The byte-level validator accepts only AVC sample entries and AAC-LC.
   // Incomplete/omitted hints stay undecided until the final MP4 validation.
-  const unsupported = codecs.find(codec => !/^(?:avc[13](?:\.[0-9a-f]{6})?|h264|mp4a(?:\.40(?:\.2)?)?|aac)$/.test(codec));
+  const unsupported = codecs.find(codec => !(allowOpusAudio && codec === 'opus') && !/^(?:avc[13](?:\.[0-9a-f]{6})?|h264|mp4a(?:\.40(?:\.2)?)?|aac)$/.test(codec));
   return unsupported
     ? `Der Browser meldet den MP4-Codec „${unsupported.slice(0, 80)}“. ZERO benötigt H.264 (AVC) und bei Ton AAC-LC. Bitte ZERO in einem kompatiblen Safari-Browser öffnen.`
     : null;
@@ -34,10 +34,11 @@ export function chooseVideoRecorder<T extends { mimeType: string }>(
   probe: ((mime: string) => boolean) | undefined,
   construct: (mime?: string) => T,
   requireMp4: boolean,
+  options: { useDefault?: boolean; allowOpusAudio?: boolean } = {},
 ): { recorder: T; mimeType: string } {
   let lastError: unknown;
   let codecError: string | null = null;
-  for (const candidate of [...candidates, undefined]) {
+  for (const candidate of options.useDefault === false ? candidates : [...candidates, undefined]) {
     if (candidate !== undefined) {
       try { if (!probe?.(candidate)) continue; }
       catch { continue; }
@@ -45,7 +46,7 @@ export function chooseVideoRecorder<T extends { mimeType: string }>(
     try {
       const recorder = construct(candidate);
       const mimeType = recorder.mimeType || candidate || '';
-      const incompatible = getRecordingMimeError(mimeType, requireMp4);
+      const incompatible = getRecordingMimeError(mimeType, requireMp4, options.allowOpusAudio);
       if (incompatible) { codecError = incompatible; continue; }
       return { recorder, mimeType };
     } catch (error) { lastError = error; }
