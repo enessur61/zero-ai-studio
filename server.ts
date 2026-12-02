@@ -3,6 +3,7 @@ import express from 'express';
 import { cpuMp4Available } from './server/cpuMp4Export.ts';
 import { handleCpuMp4Upload } from './server/cpuMp4Http.ts';
 import { resolveFilmDirectorDraft, resolveFilmDirectorMode } from './server/offlineFilmDraft.ts';
+import { prepareDirectorTimeline, generateDirectorSceneImages } from './server/filmDirectorProduction.ts';
 import { sendProjectVideoStream } from './server/projectVideoHttp.ts';
 import { asyncRoute } from './server/asyncRoute.ts';
 import { createRestoreHandlers } from './server/restoreHandlers.ts';
@@ -2856,25 +2857,25 @@ Die ${sceneCount} durationSec-Werte müssen exakt ${targetDurationSec} ergeben.`
       maxTokens: Math.min(8192, Math.max(1800, sceneCount * 240)),
     });
     const parsed = parseCloudflareJsonObject(modelResponse.text) as FilmDirectorDraft;
-    if (!Array.isArray(parsed.scenes) || parsed.scenes.length < sceneCount || !parsed.scenes.every((scene) =>
+    if (!Array.isArray(parsed.scenes) || parsed.scenes.length !== sceneCount || !parsed.scenes.every((scene) =>
       scene && typeof scene.title === 'string' && typeof scene.location === 'string' &&
       typeof scene.timeOfDay === 'string' && typeof scene.durationSec === 'number' && Number.isFinite(scene.durationSec) &&
       typeof scene.cameraMovement === 'string' && typeof scene.narrationText === 'string' &&
       typeof scene.subtitleText === 'string' && typeof scene.soundCue === 'string' &&
       typeof scene.imagePrompt === 'string' && typeof scene.videoPrompt === 'string'
     )) {
-      throw new Error(`ZERO FILM DIRECTOR erhielt weniger als ${sceneCount} gültige Szenen. Bitte den Entwurf erneut erstellen.`);
+      throw new Error(`ZERO FILM DIRECTOR erhielt keinen vollständigen Plan mit exakt ${sceneCount} gültigen Szenen.`);
     }
     return parsed;
     });
 
-    let mappedScenes: FilmScene[] = parsed.scenes.slice(0, sceneCount).map((s, idx) => ({
+    let mappedScenes: FilmScene[] = prepareDirectorTimeline(parsed.scenes, targetDurationSec).map((s, idx) => ({
       id: `scene-${Date.now()}-${idx + 1}`,
       index: idx + 1,
       title: s.title,
       location: s.location,
       timeOfDay: s.timeOfDay,
-      durationSec: Math.max(5, Math.min(1200, Number(s.durationSec) || 14)),
+      durationSec: s.durationSec,
       cameraMovement: resolveFilmCameraMovement(s.cameraMovement, idx),
       characterIds: char ? [char.id] : [],
       narrationText: s.narrationText,
@@ -2886,12 +2887,7 @@ Die ${sceneCount} durationSec-Werte müssen exakt ${targetDurationSec} ergeben.`
       status: 'Entwurf',
     }));
 
-    // Keep the requested total duration exact across the selected scene count.
-    const baseSceneDuration = Math.floor(targetDurationSec / sceneCount);
-    const extraSceneSeconds = targetDurationSec % sceneCount;
-    mappedScenes.forEach((scene, idx) => {
-      scene.durationSec = baseSceneDuration + (idx < extraSceneSeconds ? 1 : 0);
-    });
+    // The production timeline preserves every authored scene and exact valid timings.
     mappedScenes = clampScenesToMaxDuration(mappedScenes);
 
     const imageGenerationWarnings: string[] = [];
@@ -2911,22 +2907,10 @@ Die ${sceneCount} durationSec-Werte müssen exakt ${targetDurationSec} ergeben.`
         );
         mappedScenes.forEach((scene) => { scene.status = 'Bildgenerierung nicht verfügbar'; });
       } else {
-        // Sequential requests reduce burst load on the shared Cloudflare Free Neuron allocation.
-        for (const [idx, scene] of mappedScenes.entries()) {
-          try {
-            const img = await generateFreeCloudImage({
-              prompt: scene.imagePrompt,
-              model: 'flux',
-            });
-            scene.imageUrl = img.imageDataUrl;
-            scene.status = 'Bild bereit';
-          } catch (imageError) {
-            scene.status = 'Bildgenerierung nicht verfügbar';
-            imageGenerationWarnings.push(
-              imageError instanceof Error ? imageError.message : `Szenenbild ${idx + 1} konnte nicht generiert werden.`
-            );
-          }
-        }
+        // Stop the image batch on a provider failure; keep completed images and animate the rest locally.
+        imageGenerationWarnings.push(...await generateDirectorSceneImages(
+          mappedScenes, prompt => generateFreeCloudImage({ prompt, model: 'flux' }),
+        ));
       }
     }
 

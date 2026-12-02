@@ -1,0 +1,44 @@
+/** Keep complete authored drafts, including the eight-shot PROJECT ZERO pilot. */
+export function prepareDirectorTimeline<T extends { durationSec: number }>(scenes: readonly T[], targetDurationSec: number): T[] {
+  if (!Number.isInteger(targetDurationSec) || targetDurationSec < 20 || targetDurationSec > 1200 ||
+      !scenes.length || scenes.length > 30 || scenes.length * 5 > targetDurationSec) {
+    throw new RangeError('Ungültiger Szenenplan für die gewünschte Filmlänge.');
+  }
+  const exact = scenes.every(scene => Number.isInteger(scene.durationSec) && scene.durationSec >= 5) &&
+    scenes.reduce((sum, scene) => sum + scene.durationSec, 0) === targetDurationSec;
+  const base = Math.floor(targetDurationSec / scenes.length);
+  const extra = targetDurationSec % scenes.length;
+  return scenes.map((scene, index) => ({ ...scene, durationSec: exact ? scene.durationSec : base + (index < extra ? 1 : 0) }));
+}
+
+/** One failed provider call is sufficient to continue with the local storyboard. */
+export async function generateDirectorSceneImages<T extends { imagePrompt: string; imageUrl?: string; status: string }>(
+  scenes: T[], generate: (prompt: string) => Promise<{ imageDataUrl: string }>,
+): Promise<string[]> {
+  const warnings: string[] = [];
+  let providerFailed = false;
+  for (const [index, scene] of scenes.entries()) {
+    if (scene.imageUrl) continue;
+    if (providerFailed) {
+      scene.status = 'Bildgenerierung nicht verfügbar';
+      continue;
+    }
+    const prompt = scene.imagePrompt.trim();
+    if (!prompt || prompt.length > 2048) {
+      scene.status = 'Bildgenerierung nicht verfügbar';
+      warnings.push(`Szene ${index + 1}: Bild-Prompt fehlt oder überschreitet 2.048 Zeichen. Storyboard wird verwendet.`);
+      continue;
+    }
+    try {
+      const image = await generate(prompt);
+      scene.imageUrl = image.imageDataUrl;
+      scene.status = 'Bild bereit';
+    } catch (error) {
+      scene.status = 'Bildgenerierung nicht verfügbar';
+      providerFailed = true;
+      const detail = error instanceof Error ? error.message : 'Bilddienst nicht verfügbar.';
+      warnings.push(`Szene ${index + 1}: ${detail} Weitere Bildaufrufe werden übersprungen; fehlende Bilder werden als Storyboard animiert.`);
+    }
+  }
+  return warnings;
+}
