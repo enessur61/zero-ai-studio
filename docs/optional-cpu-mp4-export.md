@@ -1,0 +1,7 @@
+# Optional own-server CPU MP4 conversion
+
+Native H.264/AAC MediaRecorder and the existing AVC/Opus-to-AAC path remain preferred. No external provider or paid fallback is introduced. If those recorder choices fail, the user may explicitly permit temporary WebM transfer to their own authenticated ZERO server. The server must explicitly enable `ZERO_CPU_MP4_EXPORT=1` and have working FFmpeg/FFprobe with libx264 and AAC-LC. The Docker runtime includes FFmpeg; other installations must already provide it. The option remains disabled by default, including in production. No change to the native 20-minute limit.
+
+The optional CPU path has a separate 120-second / 32-MiB input cap, single conversion slot per process, one video encoding thread and a 180-second encoder timeout. It requires a same-origin authenticated request. Inputs and outputs are temporarily staged and cleaned up, not added to project assets. The output must pass ZERO's actual MP4 track, timing and browser decoder gates. Audio playback is not claimed verified. Never enable on a host without a confirmed free CPU and transfer budget.
+
+Manual acceptance tests require the real recorded PROJECT ZERO pilot WebM (not a generated fixture) and FFmpeg/FFprobe. The CPU conversion and HTTP integration scripts in tests accept a source WebM and output MP4 path. The existing localPilotMp4 integration checks the resulting pilot. These media-dependent tests are not part of automated CI.

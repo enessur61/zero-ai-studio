@@ -13,7 +13,9 @@ import { MAX_VIDEO_EXPORT_BYTES, readVideoBlobRange, throwIfVideoAborted } from 
 import { createVideoFramePlan, createVideoRecordingBitrates } from './videoFramePlan.ts';
 import { loadOptionalSceneMedia } from './optionalSceneMedia.ts';
 import { createSceneMediaPreload, remainingFrameDelayMs, selectRealtimeFrame } from './sceneMediaPreload.ts';
-import { getRecordingMimeError, videoRecorderMimeCandidates, chooseVideoRecorder } from './videoRecorderMime.ts';
+import { getRecordingMimeError, videoRecorderMimeCandidates } from './videoRecorderMime.ts';
+import { chooseProductionRecorder, cpuMp4Ready, convertRecordedWebmOnOwnServer } from './cpuMp4Client.ts';
+import { CPU_MP4_MAX_INPUT_BYTES, CPU_MP4_MAX_DURATION_SEC } from './cpuMp4ExportPolicy.ts';
 import { createContinuousAudioCarrier } from './continuousAudioCarrier.ts';
 import { buildVideoSubtitleCues, subtitleAtFrame, videoSubtitlesToSrt, drawCurrentSceneSubtitle, type SubtitleCue } from './videoSubtitles.ts';
 import { videoAudioGains, videoAudioTiming, fitDecodedVoiceTiming, assertCompleteVoiceTiming, startVideoAudioSource, voiceGainEnvelope, type VideoAudioTiming } from './videoAudioMix.ts';
@@ -27,6 +29,8 @@ export interface VideoRenderOptions {
   includeSceneVoiceovers?: boolean;
   requireSceneVoiceovers?: boolean;
   requireMp4?: boolean;
+  /** Explicit opt-in: temporary WebM may be sent only to the own authenticated CPU server. */
+  allowOwnServerCpuMp4?: boolean;
   signal?: AbortSignal;
   audioContext?: AudioContext;
   audioContextReady?: Promise<void>;
@@ -538,24 +542,22 @@ export async function renderTimelineVideo(
   let recorder: MediaRecorder;
   let mimeType: string;
   let convertOpusAudio = false;
+  let convertWebmCpu = false;
   const probe = (candidate: string) => typeof MediaRecorder.isTypeSupported === 'function' && MediaRecorder.isTypeSupported(candidate);
-  const construct = (candidate?: string) => new MediaRecorder(finalStream, candidate ? { ...recorderOptions, mimeType: candidate } : recorderOptions);
+  const construct = (candidate?: string) => {
+    const budget = requireMp4 && candidate?.startsWith('video/webm;')
+      ? createVideoRecordingBitrates(renderDuration, isAppleMobileBrowser, hasAudioTrack, CPU_MP4_MAX_INPUT_BYTES)
+      : recorderOptions;
+    return new MediaRecorder(finalStream, candidate ? { ...budget, mimeType: candidate } : budget);
+  };
   try {
-    let selected: ReturnType<typeof chooseVideoRecorder<MediaRecorder>>;
-    const hasOpusFallback = requireMp4 && hasAudioTrack && typeof AudioDecoder === 'function' &&
-      probe('video/mp4;codecs=avc1,opus');
-    try {
-      selected = chooseVideoRecorder(
-        hasOpusFallback ? preferredMimes.filter(candidate => candidate.includes('mp4a')) : preferredMimes,
-        probe, construct, requireMp4, { useDefault: !hasOpusFallback },
-      );
-    } catch (error) {
-      if (!hasOpusFallback) throw error;
-      selected = chooseVideoRecorder(['video/mp4;codecs=avc1,opus'], probe, construct, true, {
-        useDefault: false, allowOpusAudio: true,
-      });
-      convertOpusAudio = true;
-    }
+    const selected = await chooseProductionRecorder(preferredMimes, probe, construct, requireMp4,
+      hasAudioTrack, typeof AudioDecoder === 'function',
+      options.allowOwnServerCpuMp4 === true && renderDuration <= CPU_MP4_MAX_DURATION_SEC,
+      () => cpuMp4Ready(renderSignal));
+    throwIfAborted();
+    convertOpusAudio = selected.conversion === 'opus-aac';
+    convertWebmCpu = selected.conversion === 'webm-cpu';
     recorder = selected.recorder;
     mimeType = selected.mimeType;
   } catch (error) {
@@ -591,9 +593,10 @@ export async function renderTimelineVideo(
   };
   recorder.ondataavailable = (ev) => {
     if (!ev.data || ev.data.size <= 0 || stoppedSettled || stopEventReceived || writeError) return;
-    const codecError = getRecordingMimeError(recorder.mimeType || '', requireMp4, convertOpusAudio) ?? getRecordingMimeError(ev.data.type || '', requireMp4, convertOpusAudio);
+    const codecError = getRecordingMimeError(recorder.mimeType || '', requireMp4 && !convertWebmCpu, convertOpusAudio) ?? getRecordingMimeError(ev.data.type || '', requireMp4 && !convertWebmCpu, convertOpusAudio);
     if (codecError) { stopForLifecycleChange(new Error(codecError)); return; }
-    if (recordedBytes + ev.data.size > MAX_RECORDED_BYTES) {
+    if (recordedBytes + ev.data.size > (convertWebmCpu ? CPU_MP4_MAX_INPUT_BYTES : MAX_RECORDED_BYTES)) {
+      if (convertWebmCpu) { stopForLifecycleChange(new Error('CPU-Konverter: WebM überschreitet 32 MiB. Bitte kürzere Folge verwenden.')); return; }
       failStopped(new Error('Der Export überschreitet das sichere 220-MiB-Speicherlimit dieses Browser-Renderers. Bitte kürzere Abschnitte exportieren.'));
       requestRecorderStop();
       return;
@@ -688,7 +691,7 @@ export async function renderTimelineVideo(
   };
   recorder.onstart = () => {
     if (stoppedSettled || stopRequested) return;
-    const codecError = getRecordingMimeError(recorder.mimeType || '', requireMp4, convertOpusAudio);
+    const codecError = getRecordingMimeError(recorder.mimeType || '', requireMp4 && !convertWebmCpu, convertOpusAudio);
     if (codecError) stopForLifecycleChange(new Error(codecError));
   };
   stopRecorderForLifecycle = stopForLifecycleChange;
@@ -989,7 +992,13 @@ export async function renderTimelineVideo(
     }
     // The byte-level container signature is authoritative. Some Safari/WebView
     // builds expose an empty negotiated MIME type for the default recorder.
-    const actualMimeType = await detectRecordedContainer(blob, renderSignal);
+    let actualMimeType = await detectRecordedContainer(blob, renderSignal);
+    if (convertWebmCpu) {
+      if (actualMimeType !== 'video/webm') throw new Error('Der CPU-Zwischenschnitt ist kein WebM.');
+      onProgress?.(98, 'ZERO konvertiert den Zwischenschnitt auf dem eigenen CPU-Server in MP4...');
+      blob = await convertRecordedWebmOnOwnServer(blob, renderDuration, hasAudioTrack, renderSignal);
+      actualMimeType = await detectRecordedContainer(blob, renderSignal);
+    }
     throwIfAborted();
     if (requireMp4 && actualMimeType !== 'video/mp4') {
       throw new Error('Safari hat keinen echten MP4-Container erzeugt. ZERO gibt diese Datei nicht als iPhone-MP4 aus; bitte iOS aktualisieren und erneut versuchen.');
@@ -1019,7 +1028,7 @@ export async function renderTimelineVideo(
       const timeline = await inspectMp4Timeline(blob, renderSignal, { allowRecorderLeadIn: convertOpusAudio });
       throwIfAborted();
       assertMp4TimelineMatches(timeline, renderDuration, hasAudioTrack);
-      if (convertOpusAudio) videoPresentationEndSec = timeline.video.presentationEndSec;
+      if (convertOpusAudio || convertWebmCpu) videoPresentationEndSec = timeline.video.presentationEndSec;
       audioTrackMetadataVerified = true;
     }
 

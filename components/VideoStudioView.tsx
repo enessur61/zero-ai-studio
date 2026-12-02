@@ -121,6 +121,7 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
   const objectUrlRegistry = objectUrlRegistryRef.current;
   const [aspectRatio, setAspectRatio] = useState<'16:9' | '9:16'>('9:16');
   const [burnSubtitles, setBurnSubtitles] = useState(true);
+  const [allowOwnServerCpuMp4, setAllowOwnServerCpuMp4] = useState(false);
   const [includeVoiceovers, setIncludeVoiceovers] = useState(true);
   const [audioSelections, setAudioSelections] = useState<ReadonlyMap<string, string>>(() => new Map());
   const projectSoundtrack = soundtrackForProject(currentProject?.id, soundtrack);
@@ -899,6 +900,7 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
         audioUrl: effectiveAudioUrl ? describeBorrowedAudioSource(effectiveAudioUrl).url : undefined,
         includeSceneVoiceovers: includeVoiceovers,
         requireMp4: true,
+        allowOwnServerCpuMp4,
         signal: controller.signal,
         onProgress: (pct, label) => {
           if (isCurrent()) setProgress({ pct, label });
@@ -1298,6 +1300,10 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
               className="rounded bg-[#090B10] border-white/20"
             />
             Deutsche Untertitel direkt in das Video einbrennen
+          </label>
+          <label className="flex items-center gap-2 text-xs text-slate-300 min-h-[36px] cursor-pointer">
+            <input type="checkbox" checked={allowOwnServerCpuMp4} disabled={rendering} onChange={(event) => setAllowOwnServerCpuMp4(event.target.checked)} />
+            Bei Codec-Problemen: temporären Film an eigenen ZERO-CPU-Server senden (max. 120 s / 32 MiB, nur wenn freigegeben)
           </label>
 
           {error && (

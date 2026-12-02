@@ -1,0 +1,25 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { chooseProductionRecorder } from '../lib/cpuMp4Client.ts';
+import { videoRecorderMimeCandidates } from '../lib/videoRecorderMime.ts';
+const candidates = videoRecorderMimeCandidates(1080, 1920, 24, true, true);
+const construct = (mime?: string) => ({ mimeType: mime || 'video/mp4;codecs=vp9,opus' });
+const ready = async () => { throw Error('unexpected status request'); };
+const only = (...values: string[]) => (mime: string) => values.includes(mime);
+
+test('native AAC wins without checking CPU server', async () => {
+  const choice = await chooseProductionRecorder(candidates, only(candidates[0]), construct, true, true, true, true, ready);
+  assert.equal(choice.conversion, 'none');
+});
+test('AVC/Opus path wins before CPU fallback', async () => {
+  const choice = await chooseProductionRecorder(candidates, only('video/mp4;codecs=avc1,opus'), construct, true, true, true, true, ready);
+  assert.equal(choice.conversion, 'opus-aac');
+});
+test('VP9/Opus fallback needs explicit approval and ready server', async () => {
+  const probe = only('video/webm;codecs=vp9,opus');
+  await assert.rejects(chooseProductionRecorder(candidates, probe, construct, true, true, false, false, ready));
+  await assert.rejects(chooseProductionRecorder(candidates, probe, construct, true, true, false, true, async () => false));
+  const choice = await chooseProductionRecorder(candidates, probe, construct, true, true, false, true, async () => true);
+  assert.equal(choice.conversion, 'webm-cpu');
+  assert.equal(choice.mimeType, 'video/webm;codecs=vp9,opus');
+});

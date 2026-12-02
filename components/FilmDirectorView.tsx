@@ -62,6 +62,7 @@ export function FilmDirectorView({
   const [characterId, setCharacterId] = useState(characters[0]?.id ?? '');
   const [generateImages, setGenerateImages] = useState(true);
   const [offlineOnly, setOfflineOnly] = useState(true);
+  const [allowOwnServerCpuMp4, setAllowOwnServerCpuMp4] = useState(false);
   const [voiceMode, setVoiceMode] = useState<'local' | 'piper' | 'none'>('local');
   const generateVoice = voiceMode !== 'none';
   const requestNarration = (text: string, signal?: AbortSignal) => (voiceMode === 'piper' ? requestPiperVoiceover : synthesizeLocalNarration)(spokenGermanText(text), signal);
@@ -389,6 +390,7 @@ export function FilmDirectorView({
           includeSceneVoiceovers: generateVoice,
           requireSceneVoiceovers: generateVoice,
           requireMp4: true,
+          allowOwnServerCpuMp4,
           audioContext: prewarmedAudioContext ?? undefined,
           audioContextReady: audioActivation,
           audioKeepAlive: audioKeepAlive ?? undefined,
@@ -662,6 +664,10 @@ export function FilmDirectorView({
             Szenenbilder automatisch mit FLUX erzeugen (nur bei bestätigtem Cloudflare Workers Free-Plan und erfolgreichem Modelltest)
           </label>
 
+          <label className="flex items-center gap-2 text-xs text-slate-300 min-h-[40px] cursor-pointer">
+            <input type="checkbox" checked={allowOwnServerCpuMp4} disabled={directing} onChange={(event) => setAllowOwnServerCpuMp4(event.target.checked)} />
+            Bei Codec-Problemen: temporären Film an eigenen ZERO-CPU-Server senden (max. 120 s / 32 MiB, nur wenn freigegeben)
+          </label>
           <label className="block space-y-1 text-xs text-slate-300">
             <span>Sprecherstimme</span>
             <select value={voiceMode} disabled={directing}

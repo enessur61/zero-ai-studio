@@ -1,5 +1,7 @@
 import 'dotenv/config';
 import express from 'express';
+import { cpuMp4Available } from './server/cpuMp4Export.ts';
+import { handleCpuMp4Upload } from './server/cpuMp4Http.ts';
 import { resolveFilmDirectorDraft, resolveFilmDirectorMode } from './server/offlineFilmDraft.ts';
 import { sendProjectVideoStream } from './server/projectVideoHttp.ts';
 import { asyncRoute } from './server/asyncRoute.ts';
@@ -325,6 +327,17 @@ app.use('/api', (req, res, next) => {
   res.locals.zeroProjectPrincipal = ZERO_ADMIN_PRINCIPAL;
   return runWithZeroPrincipal(principalId, requestIdempotencyKey, next);
 });
+
+// Optional own-server CPU conversion. Auth above; binary streaming before body parsers.
+app.get('/api/video/export/cpu/status', asyncRoute(async (_req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  if (!getZeroPrincipal(res.locals)) return res.status(401).json({ error: 'Anmeldung erforderlich.' });
+  return res.json({ available: await cpuMp4Available() });
+}));
+app.post('/api/video/export/cpu', asyncRoute(async (req, res) => {
+  const authorized = Boolean(getZeroPrincipal(res.locals)) && isSameOriginRequest(req.get('origin'), req.get('host'), req.protocol);
+  await handleCpuMp4Upload(req, res, authorized);
+}));
 
 // 18 MiB audio uploads are Base64-expanded by roughly one third before JSON parsing.
 app.use(express.json({ limit: '26mb' }));

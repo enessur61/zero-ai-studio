@@ -8,6 +8,9 @@ RUN npm run build \
 
 FROM node:22-bookworm-slim AS runtime
 WORKDIR /app
+# Optional own-server CPU MP4 path; remains disabled unless ZERO_CPU_MP4_EXPORT=1.
+RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg \
+    && rm -rf /var/lib/apt/lists/*
 RUN npm install --global --no-audit --no-fund @opencode/cli@2.4.2
 ENV NODE_ENV=production PORT=3000
 COPY --from=build --chown=node:node /app ./
