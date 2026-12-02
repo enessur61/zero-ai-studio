@@ -47,3 +47,14 @@ export function createSceneMediaPreload<T>(
 export function remainingFrameDelayMs(startMs: number, completedFrames: number, fps: number, nowMs: number): number {
   return Math.max(0, startMs + completedFrames * 1000 / fps - nowMs);
 }
+
+/** Choose the newest still-relevant slot in this scene. A delayed renderer must
+ * not replay expired frames in a synchronous burst while the audio clock advances.
+ * Keep the final slot in each scene reachable and never move the timeline backward.
+ */
+export function selectRealtimeFrame(startMs: number, nextFrame: number, lastSceneFrame: number, fps: number, nowMs: number): number {
+  const elapsedMs = nowMs - startMs;
+  if (!Number.isFinite(elapsedMs) || !Number.isFinite(fps) || fps <= 0) return nextFrame;
+  const due = Math.floor(Math.max(0, elapsedMs) * fps / 1000);
+  return Math.max(nextFrame, Math.min(lastSceneFrame, due));
+}

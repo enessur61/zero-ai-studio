@@ -12,7 +12,7 @@ import { verifyBrowserVideoDecode } from './browserVideoDecode.ts';
 import { MAX_VIDEO_EXPORT_BYTES, readVideoBlobRange, throwIfVideoAborted } from './videoValidation.ts';
 import { createVideoFramePlan, createVideoRecordingBitrates } from './videoFramePlan.ts';
 import { loadOptionalSceneMedia } from './optionalSceneMedia.ts';
-import { createSceneMediaPreload, remainingFrameDelayMs } from './sceneMediaPreload.ts';
+import { createSceneMediaPreload, remainingFrameDelayMs, selectRealtimeFrame } from './sceneMediaPreload.ts';
 import { getRecordingMimeError, videoRecorderMimeCandidates, chooseVideoRecorder } from './videoRecorderMime.ts';
 import { createContinuousAudioCarrier } from './continuousAudioCarrier.ts';
 import { buildVideoSubtitleCues, subtitleAtFrame, videoSubtitlesToSrt, type SubtitleCue } from './videoSubtitles.ts';
@@ -741,7 +741,10 @@ export async function renderTimelineVideo(
     stopForLifecycleChange(new Error('Der Videoexport hat das 22-Minuten-Sicherheitszeitfenster überschritten und wurde abgebrochen.'));
   }, MAX_VIDEO_DURATION_SEC * 1000 + 120_000);
 
+  // Timeline slots are distinct from painted and encoded frames.
   let frameIndex = 0;
+  let paintedFrames = 0;
+  let skippedFrames = 0;
   let subtitleCues: SubtitleCue[][] = [];
   let renderError: unknown;
   let audioCarrier: ReturnType<typeof createContinuousAudioCarrier> | null = null;
@@ -857,10 +860,18 @@ export async function renderTimelineVideo(
         } catch { onVideoFailure(); }
       }
       const sceneFrames = framePlan[sIdx].frameCount;
+      const lastSceneFrame = frameIndex + sceneFrames - 1;
 
       for (let f = 0; f < sceneFrames; f++) {
         throwIfAborted();
         if (recorder.state !== 'recording') break;
+        // The audio clock advances during a slow paint. Use the current timeline
+        // slot for motion and subtitles instead of replaying expired frames.
+        const selectedFrame = selectRealtimeFrame(recordingStartMs, frameIndex, lastSceneFrame, fps, window.performance.now());
+        const skipped = selectedFrame - frameIndex;
+        f += skipped;
+        frameIndex = selectedFrame;
+        skippedFrames += skipped;
         const img = loadedVideos[sIdx] ?? loadedImages[sIdx];
         const progress = f / Math.max(1, sceneFrames - 1);
         ctx.fillStyle = '#090B10';
@@ -939,14 +950,14 @@ export async function renderTimelineVideo(
 
         if (burnSubtitles) drawCurrentSceneSubtitle(ctx, width, height, subtitleAtFrame(subtitleCues[sIdx], frameIndex));
         frameIndex++;
-        if (frameIndex % 12 === 0) {
+        paintedFrames++;
+        if (frameIndex % 12 === 0 || f === sceneFrames - 1) {
           const pct = Math.min(98, Math.round(10 + (frameIndex / totalFrames) * 88));
           onProgress?.(pct, `Rendere Szene ${sIdx + 1}/ ${renderScenes.length}...`);
         }
         const remainingFrameMs = remainingFrameDelayMs(recordingStartMs, frameIndex, fps, window.performance.now());
-        if (remainingFrameMs > 0) {
-          await waitForFrame(remainingFrameMs, renderSignal);
-        }
+        // Even when overdue, yield to canvas capture and browser media tasks.
+        await waitForFrame(remainingFrameMs, renderSignal);
       }
       playingSceneIndex = -1;
       try { loadedVideos[sIdx]?.pause(); } catch { /* detached */ }
@@ -1006,8 +1017,11 @@ export async function renderTimelineVideo(
     }
     throwIfAborted();
     if (renderError) throw renderError;
-    if (frameIndex !== totalFrames) {
-      throw new Error(`Videoexport vorzeitig gestoppt: ${frameIndex} von ${totalFrames} Frames gerendert. Bitte ZERO im Vordergrund geöffnet lassen und erneut versuchen.`);
+    if (frameIndex !== totalFrames || paintedFrames + skippedFrames !== totalFrames || paintedFrames === 0) {
+      throw new Error(`Videoexport vorzeitig gestoppt: ${frameIndex} von ${totalFrames} Frames der Timeline erreicht. Bitte ZERO im Vordergrund geöffnet lassen und erneut versuchen.`);
+    }
+    if (skippedFrames > 0) {
+      mediaWarnings.push(`Bildrate: ${skippedFrames} von ${totalFrames} geplanten Bildpositionen wegen Renderverzögerungen übersprungen; Audio- und Untertitelzeitachse beibehalten.`);
     }
     if (blob.size === 0) {
       throw new Error('Der Videoexport hat keine Videodaten erzeugt. Bitte erneut versuchen.');
