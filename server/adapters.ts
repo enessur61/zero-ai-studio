@@ -72,8 +72,8 @@ export async function generateFreeCloudImage(params: {
   return {
     imageDataUrl: result.imageDataUrl,
     engine: 'Cloudflare Workers AI · FLUX.1 Schnell',
-    width: 1024,
-    height: 1024,
+    width: result.width,
+    height: result.height,
   };
 }
 
