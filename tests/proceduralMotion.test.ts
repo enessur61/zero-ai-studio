@@ -86,4 +86,12 @@ for (const sceneContext of renderContexts) {
 assert.ok(observedAlphas.length > 0, 'motion renderer should emit visual layers');
 assert.ok(observedAlphas.every((alpha) => alpha <= 0.5), 'all procedural layers must respect the incoming crossfade alpha');
 
+// The existing production renderer must route indoor narrative scenes to
+// the actor rig while retaining its normal themed fallbacks.
+const beforeActorLayers = observedAlphas.length;
+drawProceduralScene({ ctx: mockContext, width: 720, height: 1280, progress: 0.3,
+  title: 'Elias liest eine Nachricht', location: 'Dunkler Flur', sceneContext: 'Mystery Thriller, Elias schaut auf sein Handy', sceneIndex: 0 });
+assert.ok(observedAlphas.length > beforeActorLayers);
+assert.equal(mockContext.globalAlpha, 0.5);
+assert.equal(alphaStack.length, 0);
 console.log('ZERO procedural motion helpers: OK');

@@ -41,3 +41,22 @@ export function fitVideoVoiceTiming(bufferDuration: number, filmDuration: number
 export function startVideoAudioSource(source: Pick<AudioBufferSourceNode, 'start'>, baseTime: number, timing: VideoAudioTiming): void {
   source.start(baseTime + timing.offsetSec, 0, timing.sourceDurationSec ?? timing.durationSec);
 }
+
+/** Short edge fades prevent discontinuities when PCM is cut at scene boundaries.
+ * Times are playback-clock seconds, not source seconds (which may be accelerated).
+ */
+export function voiceGainEnvelope(timing: VideoAudioTiming, gain: number): Array<{ timeSec: number; gain: number }> {
+  const { offsetSec, durationSec, loop } = timing;
+  if (!Number.isFinite(offsetSec) || offsetSec < 0 || !Number.isFinite(durationSec) || durationSec <= 0 ||
+      !Number.isFinite(gain) || gain < 0 || gain > 1 || loop) throw new RangeError('Ungültige Sprecher-Automation.');
+  const end = offsetSec + durationSec;
+  if (!Number.isFinite(end) || end <= offsetSec) throw new RangeError('Ungültige Sprecher-Automation.');
+  const attackEnd = offsetSec + Math.min(0.008, durationSec / 3);
+  const releaseStart = end - Math.min(0.015, durationSec / 3);
+  return [
+    { timeSec: offsetSec, gain: 0 },
+    { timeSec: attackEnd, gain },
+    { timeSec: releaseStart, gain },
+    { timeSec: end, gain: 0 },
+  ];
+}

@@ -12,7 +12,7 @@ import { createSceneMediaPreload, remainingFrameDelayMs } from './sceneMediaPrel
 import { getRecordingMimeError, videoRecorderMimeCandidates, chooseVideoRecorder } from './videoRecorderMime.ts';
 import { createContinuousAudioCarrier } from './continuousAudioCarrier.ts';
 import { buildVideoSubtitleCues, subtitleAtFrame, videoSubtitlesToSrt, type SubtitleCue } from './videoSubtitles.ts';
-import { videoAudioGains, videoAudioTiming, fitVideoVoiceTiming, startVideoAudioSource, type VideoAudioTiming } from './videoAudioMix.ts';
+import { videoAudioGains, videoAudioTiming, fitVideoVoiceTiming, startVideoAudioSource, voiceGainEnvelope, type VideoAudioTiming } from './videoAudioMix.ts';
 import { musicGainEnvelope, scheduleMusicGain, type GainPoint } from './videoAudioEnvelope.ts';
 
 export interface VideoRenderOptions {
@@ -408,6 +408,7 @@ export async function renderTimelineVideo(
   const sourceTimings = new Map<AudioBufferSourceNode, VideoAudioTiming>();
   let backgroundAutomation: { param: AudioParam; points: GainPoint[] } | null = null;
   const voiceSpans: VideoAudioTiming[] = [];
+  const voiceAutomation: Array<{ param: AudioParam; points: GainPoint[] }> = [];
   const voiceSubtitleDurations = new Map<number, number>();
 
   const hasVoiceovers = includeSceneVoiceovers && renderScenes.some((s) => Boolean(s.audioDataUrl));
@@ -429,7 +430,7 @@ export async function renderTimelineVideo(
       if (audioCtx.state !== 'running') throw new Error('ZERO konnte die Audiospur nicht starten, weil Safari den AudioContext nicht freigegeben hat. Bitte den Export erneut direkt über die ZERO-Schaltfläche beginnen.');
       const dest = audioCtx.createMediaStreamDestination();
       let backgroundGain: GainNode | null = null;
-      const voiceGains: GainNode[] = [];
+      const voiceGains: Array<{ param: AudioParam; timing: VideoAudioTiming }> = [];
 
       if (audioUrl) {
         const bgBuf = await decodeAudioFromUrl(audioCtx, audioUrl, renderSignal);
@@ -466,10 +467,10 @@ export async function renderTimelineVideo(
             const voiceSource = audioCtx.createBufferSource();
             voiceSource.buffer = voiceBuf;
             const vGain = audioCtx.createGain();
-            vGain.gain.value = videoAudioGains(false, true).voice;
-            voiceGains.push(vGain);
+            vGain.gain.value = 0;
             voiceSource.connect(vGain).connect(dest);
             const voiceTiming = fitVideoVoiceTiming(voiceBuf.duration, renderDuration, timing.startSec, timing.durationSec);
+            voiceGains.push({ param: vGain.gain, timing: voiceTiming });
             voiceSource.playbackRate.value = voiceTiming.playbackRate;
             voiceSource.loop = voiceTiming.loop;
             sourceTimings.set(voiceSource, voiceTiming);
@@ -486,7 +487,7 @@ export async function renderTimelineVideo(
 
       const mixGains = videoAudioGains(backgroundGain !== null, voiceGains.length > 0);
       if (backgroundGain) backgroundAutomation = { param: backgroundGain.gain, points: musicGainEnvelope(renderDuration, voiceSpans) };
-      for (const voiceGain of voiceGains) voiceGain.gain.value = mixGains.voice;
+      for (const voiceGain of voiceGains) voiceAutomation.push({ param: voiceGain.param, points: voiceGainEnvelope(voiceGain.timing, mixGains.voice) });
       if (hasAudioTrack) {
         audioDestination = dest;
         dest.stream.getAudioTracks().forEach((t) => combinedTracks.push(t));
@@ -768,6 +769,7 @@ export async function renderTimelineVideo(
     if (audioCtx && scheduledSources.length > 0) {
       const baseTime = audioCtx.currentTime;
       if (backgroundAutomation) scheduleMusicGain(backgroundAutomation.param, baseTime, backgroundAutomation.points);
+      for (const voiceGain of voiceAutomation) scheduleMusicGain(voiceGain.param, baseTime, voiceGain.points);
       for (const src of scheduledSources) {
         const timing = sourceTimings.get(src);
         if (!timing) throw new Error('Audio-Timeline fehlt.');
@@ -873,7 +875,8 @@ export async function renderTimelineVideo(
             fadeInAlpha,
             scene.index,
             scene.location,
-            scene.timeOfDay
+            scene.timeOfDay,
+            scene.imagePrompt + ' ' + scene.videoPrompt
           );
         }
 

@@ -1,3 +1,5 @@
+import { drawNarrativeAction } from './narrativeActionMotion.ts';
+
 export interface ProceduralSceneInput {
   ctx: CanvasRenderingContext2D;
   width: number;
@@ -119,6 +121,12 @@ export function drawProceduralScene(input: ProceduralSceneInput): void {
   glow.addColorStop(1, palette.accent + '00');
   ctx.fillStyle = glow;
   ctx.fillRect(0, 0, width, height);
+
+  // Only use the indoor actor rig for an explicitly indoor narrative shot; retain other themed fallbacks.
+  if ((theme === 'mystery' || theme === 'cinematic') && /(flur|corridor|hallway|wohnung|apartment|tür|tuer|door|zimmer|room)/i.test(context) && drawNarrativeAction(ctx, width, height, p, context)) {
+    ctx.restore();
+    return;
+  }
 
   // The scene motif is selected from actual scene text, not a random color cycle.
   if (theme === 'space') {
