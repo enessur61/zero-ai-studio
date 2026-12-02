@@ -9,6 +9,7 @@ import { drawProceduralScene } from '../lib/proceduralMotion.ts';
 import { MAX_VIDEO_DURATION_SEC } from '../server/filmLimits.ts';
 import type { FilmScene, StudioProject } from '../types/zero.ts';
 import { deleteSceneVideoClip, loadSceneVideoClip, saveSceneVideoClip } from '../lib/sceneVideoStore.ts';
+import { importSceneClip } from '../lib/sceneClipImport.ts';
 import { apiRequest } from '../lib/api.ts';
 import { projectService } from '../lib/services/projectService.ts';
 import { VideoObjectUrlRegistry } from '../lib/videoObjectUrlRegistry.ts';
@@ -136,6 +137,7 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
   }
   const [rendering, setRendering] = useState(false);
   const [planningVoice, setPlanningVoice] = useState(false);
+  const [importingClip, setImportingClip] = useState(false);
   const [voicePlanNotice, setVoicePlanNotice] = useState<string[]>([]);
   const [shareRetryMode, setShareRetryMode] = useState(false);
   const exportControllerRef = useRef<AbortController | null>(null);
@@ -505,6 +507,7 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
     setError(null);
     setRendering(false);
     setPlanningVoice(false);
+    setImportingClip(false);
     setVoicePlanNotice([]);
     setTimelineSaveError(null);
     setProgress({ pct: 0, label: '' });
@@ -704,6 +707,33 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
   const totalDuration = scenes.reduce((sum, s) => sum + s.durationSec, 0);
   const exceedsLimit = totalDuration > MAX_VIDEO_DURATION_SEC;
   const timelineConfirmed = Boolean(currentProject && scenesOwnerProjectId === currentProject.id && timelineQueue.canExport(currentProject, scenes));
+
+  async function handleImportSceneClip(sceneId: string, file?: File) {
+    if (!file || !currentProject || !timelineConfirmed || exportControllerRef.current || !scenes.some(scene => scene.id === sceneId)) return;
+    const projectId = currentProject.id;
+    const generation = activeProjectGenerationRef.current;
+    const controller = new AbortController();
+    exportControllerRef.current = controller;
+    const current = () => isCurrentVideoStudioExportOperation(projectId, activeProjectIdRef.current, generation, activeProjectGenerationRef.current, controller, exportControllerRef.current, exportMountedRef.current);
+    setImportingClip(true);
+    setError(null);
+    try {
+      const asset = await importSceneClip(projectId, sceneId, file, controller.signal);
+      if (!current()) return;
+      const videoUrl = `/api/projects/${encodeURIComponent(projectId)}/videos/${encodeURIComponent(asset.id)}`;
+      setScenes(previous => previous.map(scene => scene.id === sceneId ? { ...scene, videoUrl, status: 'Szenenbereit' } : scene));
+      setVideoHistory(previous => [asset, ...previous.filter(item => item.id !== asset.id)]);
+      setResult(null);
+    } catch (error) {
+      if (current()) setError(error instanceof Error ? error.message : 'Szenenclip konnte nicht importiert werden.');
+    } finally {
+      if (exportControllerRef.current === controller) {
+        const stillCurrent = current();
+        exportControllerRef.current = null;
+        if (stillCurrent) setImportingClip(false);
+      }
+    }
+  }
 
   async function handleImportSceneImages(files: FileList | null) {
     if (!files?.length || !scenes.length) return;
@@ -1027,7 +1057,7 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
             {!wanBusy && wanProgress && <p className="text-xs text-emerald-300">{wanProgress}</p>}
             {wanClipUrl && (
               <div className="space-y-2">
-                <p className="text-xs text-white">Fertiger KI-Clip: {wanClipScene}</p>
+                <p className="text-xs text-white">Szenenclip: {wanClipScene}</p>
                 <video ref={archivedVideoRef} src={wanClipUrl} onLoadedMetadata={handleArchivedVideoMetadata} controls playsInline preload="metadata" className="w-full rounded-xl bg-black" />
                 {playbackResumeBlocked && <p role="status" className="text-xs text-amber-300">Safari hat die automatische Wiedergabe nicht erlaubt. Tippe im Videoplayer auf Play; die gespeicherte Position bleibt erhalten.</p>}
                 {videoRecoveryStatus === 'offline' && <p role="status" className="text-xs text-amber-300">Verbindung unterbrochen. ZERO setzt die Prüfung fort, sobald Safari wieder online ist.</p>}
@@ -1118,7 +1148,9 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
               className="bg-[#11151E] border border-white/[0.08] rounded-2xl p-4 flex flex-col sm:flex-row gap-4"
             >
               <div className="w-full sm:w-36 aspect-video rounded-xl overflow-hidden bg-[#090B10] border border-white/[0.07] shrink-0">
-                {scene.imageUrl ? (
+                {scene.videoUrl ? (
+                  <video src={scene.videoUrl} controls playsInline preload="none" className="w-full h-full object-contain" />
+                ) : scene.imageUrl ? (
                   <img
                     src={scene.imageUrl}
                     alt={scene.title}
@@ -1144,11 +1176,23 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
                 </div>
 
                 <p className="text-xs text-slate-300 line-clamp-2">{scene.subtitleText}</p>
-                {scene.videoUrl && <p className="text-[10px] font-semibold text-emerald-300">NEURAL CLIP BEREIT · wird im finalen Export verwendet</p>}
+                {scene.videoUrl && <p className="text-[10px] font-semibold text-emerald-300">VIDEOCLIP ZUGEORDNET · Dekodierung beim Export noch zu prüfen</p>}
                 <p className="text-[10px] text-slate-500">Neue Cloud-GPU-Clips sind deaktiviert.</p>
 
                 {currentProject && scenesOwnerProjectId === currentProject.id && (
                   <div className="space-y-2">
+                    <label className="block text-xs text-slate-400">
+                      Vorhandenen Videoclip zu dieser Szene hinzufügen (MP4/WebM, max. 100 MB)
+                      <input type="file" accept="video/mp4,video/webm,.mp4,.webm"
+                        disabled={!timelineConfirmed || importingClip || rendering || planningVoice}
+                        onChange={event => {
+                          const file = event.currentTarget.files?.[0];
+                          event.currentTarget.value = '';
+                          void handleImportSceneClip(scene.id, file);
+                        }}
+                        className="mt-1 block w-full text-xs text-slate-300 file:mr-3 file:rounded-lg file:border-0 file:bg-[#2563EB] file:px-3 file:py-2 file:text-white" />
+                    </label>
+                    {importingClip && <p role="status" className="text-xs text-slate-400">Szenenclip wird archiviert…</p>}
                     {(['image', 'audio'] as const).map((kind) => {
                       const assets = currentProject.assets.filter((asset) => asset.type === kind && asset.url && !asset.url.startsWith('blob:'));
                       const field = kind === 'image' ? 'imageUrl' : 'audioDataUrl';
@@ -1285,7 +1329,7 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
           </label>
 
           <button type="button" onClick={() => void handlePrepareProduction()}
-            disabled={planningVoice || rendering || exceedsLimit || !scenes.length || !currentProject || scenesOwnerProjectId !== currentProject.id}
+            disabled={importingClip || planningVoice || rendering || exceedsLimit || !scenes.length || !currentProject || scenesOwnerProjectId !== currentProject.id}
             className="w-full min-h-[48px] rounded-xl bg-[#2563EB]/15 border border-[#2563EB]/40 text-xs font-semibold text-sky-200 disabled:opacity-50">
             {planningVoice ? 'Medien und Szenenzeiten werden geprüft…' : 'Produktion automatisch vorbereiten'}
           </button>
@@ -1344,7 +1388,7 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
           )}
           <button
             onClick={handleExportVideo}
-            disabled={rendering || planningVoice || exceedsLimit || !scenes.length || !timelineConfirmed}
+            disabled={importingClip || rendering || planningVoice || exceedsLimit || !scenes.length || !timelineConfirmed}
             className="w-full min-h-[48px] px-4 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] disabled:opacity-50 text-white text-sm font-medium inline-flex items-center justify-center gap-2 transition-colors"
           >
             {rendering ? <Loader2 className="w-4 h-4 animate-spin" /> : <Play className="w-4 h-4" />}
