@@ -15,7 +15,7 @@ import { loadOptionalSceneMedia } from './optionalSceneMedia.ts';
 import { createSceneMediaPreload, remainingFrameDelayMs, selectRealtimeFrame } from './sceneMediaPreload.ts';
 import { getRecordingMimeError, videoRecorderMimeCandidates, chooseVideoRecorder } from './videoRecorderMime.ts';
 import { createContinuousAudioCarrier } from './continuousAudioCarrier.ts';
-import { buildVideoSubtitleCues, subtitleAtFrame, videoSubtitlesToSrt, type SubtitleCue } from './videoSubtitles.ts';
+import { buildVideoSubtitleCues, subtitleAtFrame, videoSubtitlesToSrt, drawCurrentSceneSubtitle, type SubtitleCue } from './videoSubtitles.ts';
 import { videoAudioGains, videoAudioTiming, fitDecodedVoiceTiming, assertCompleteVoiceTiming, startVideoAudioSource, voiceGainEnvelope, type VideoAudioTiming } from './videoAudioMix.ts';
 import { musicGainEnvelope, scheduleMusicGain, type GainPoint } from './videoAudioEnvelope.ts';
 
@@ -238,48 +238,6 @@ function drawCoverFrame(
       ctx.drawImage(img, drawX, drawY, drawW, drawH);
     } finally { ctx.restore(); }
   }
-}
-
-/** Draw one current-scene subtitle after visual crossfades, never an outgoing subtitle. */
-function drawCurrentSceneSubtitle(ctx: CanvasRenderingContext2D, width: number, height: number, subtitle: string): void {
-  ctx.save();
-  ctx.globalAlpha = 1;
-  // Subtle cinema bottom scrim for subtitle readability
-  if (subtitle) {
-    const scrim = ctx.createLinearGradient(0, height * 0.65, 0, height);
-    scrim.addColorStop(0, 'rgba(0,0,0,0)');
-    scrim.addColorStop(1, 'rgba(0,0,0,0.78)');
-    ctx.fillStyle = scrim;
-    ctx.fillRect(0, height * 0.65, width, height * 0.35);
-
-    ctx.fillStyle = '#F8FAFC';
-    ctx.font = `600 ${width > height ? 26 : 24}px "Plus Jakarta Sans", sans-serif`;
-    ctx.textAlign = 'center';
-    const maxW = width * 0.84;
-    const words = subtitle.split(' ');
-    const lines: string[] = [];
-    let current = '';
-    for (const w of words) {
-      const test = current ? `${current} ${w}` : w;
-      if (ctx.measureText(test).width > maxW && current) {
-        lines.push(current);
-        current = w;
-      } else {
-        current = test;
-      }
-    }
-    if (current) lines.push(current);
-
-    // Keep every line, scaling only for unusually dense cues.
-    const lineHeight = Math.min(34, height * 0.26 / Math.max(1, lines.length));
-    ctx.font = `600 ${Math.min(width > height ? 26 : 24, lineHeight * 0.8)}px "Plus Jakarta Sans", sans-serif`;
-    lines.forEach((line, i) => {
-      const y = height - 42 - (lines.length - 1 - i) * lineHeight;
-      ctx.fillText(line, width / 2, y, maxW);
-    });
-  }
-
-  ctx.restore();
 }
 
 export async function renderTimelineVideo(

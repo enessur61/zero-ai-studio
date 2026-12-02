@@ -64,3 +64,53 @@ function srtTimestamp(frame: number, fps: number): string {
 export function videoSubtitlesToSrt(cues: readonly (readonly SubtitleCue[])[], fps: number): string {
   return cues.flat().map((cue, i) => `${i + 1}\n${srtTimestamp(cue.startFrame, fps)} --> ${srtTimestamp(cue.endFrame, fps)}\n${cue.text}`).join('\n\n');
 }
+
+/** Readable captions in the central social-video safe area, independent of resolution. */
+export function drawCurrentSceneSubtitle(ctx: CanvasRenderingContext2D, width: number, height: number, subtitle: string): void {
+  const text = subtitle.trim().replace(/\s+/gu, ' ');
+  if (!text || !Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) return;
+  const portrait = height > width;
+  const unit = Math.min(width, height);
+  const left = width * (portrait ? 0.07 : 0.08);
+  const right = width * (portrait ? 0.19 : 0.08);
+  const padding = unit * 0.022;
+  const maxWidth = width - left - right - 2 * padding;
+  const maxHeight = height * (portrait ? 0.22 : 0.27) - 2 * padding;
+  const bottom = height * (portrait ? 0.80 : 0.90);
+  const center = (left + width - right) / 2;
+  ctx.save();
+  try {
+    ctx.globalAlpha = 1;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    let fontSize = unit * 0.05;
+    const words = text.split(' ');
+    const wrap = () => {
+      ctx.font = `700 ${fontSize}px "Plus Jakarta Sans", Arial, sans-serif`;
+      const lines: string[] = [];
+      let line = '';
+      for (const word of words) {
+        const next = line ? `${line} ${word}` : word;
+        if (line && ctx.measureText(next).width > maxWidth) { lines.push(line); line = word; }
+        else line = next;
+      }
+      if (line) lines.push(line);
+      return lines;
+    };
+    let lines = wrap();
+    // Dense legacy cues remain complete. Rewrap when reducing font size.
+    for (let pass = 0; pass < 8 && lines.length * fontSize * 1.25 > maxHeight; pass++) {
+      fontSize *= Math.min(0.9, maxHeight / (lines.length * fontSize * 1.25));
+      lines = wrap();
+    }
+    const lineHeight = Math.min(fontSize * 1.25, maxHeight / lines.length);
+    fontSize = Math.min(fontSize, lineHeight / 1.25);
+    ctx.font = `700 ${fontSize}px "Plus Jakarta Sans", Arial, sans-serif`;
+    const blockHeight = lines.length * lineHeight + 2 * padding;
+    const top = bottom - blockHeight;
+    ctx.fillStyle = 'rgba(0,0,0,0.82)';
+    ctx.fillRect(left, top, width - left - right, blockHeight);
+    ctx.fillStyle = '#F8FAFC';
+    lines.forEach((line, i) => ctx.fillText(line, center, top + padding + (i + 0.5) * lineHeight, maxWidth));
+  } finally { ctx.restore(); }
+}
