@@ -2,6 +2,7 @@ import { sceneSpeechText } from './sceneSpeech.ts';
 import { MAX_VIDEO_EXPORT_BYTES } from './videoValidation.ts';
 import { prepareVoiceSceneTiming } from './voiceScenePlanning.ts';
 import { assignMatchingProjectMedia } from './productionMedia.ts';
+import type { VoiceModelPreference } from './autoVoiceAssets.ts';
 import { completeFilmVoiceovers } from './filmVoicePreparation.ts';
 import type { FilmScene, StudioProject } from '../src/types/zero.ts';
 import type { VideoRenderResult } from './localVideoCompositor.ts';
@@ -24,6 +25,8 @@ export interface FilmProductionPipelineServices {
   generateVoiceover?(scene: FilmScene, signal?: AbortSignal): Promise<{ audioDataUrl: string; modelUsed?: string }>;
   stopVoiceoversAfterError?(error: unknown): boolean;
   requireVoiceover?: boolean;
+  /** Explicit narrator choice must not reuse recordings of a different model. */
+  preferredVoice?: VoiceModelPreference;
   /** Optional local measurement of existing audio before the revised timeline is saved. */
   measureVoiceDuration?(url: string, signal?: AbortSignal): Promise<number>;
   /** Returns a temporary browser object URL for a completed 5-second Wan MP4, or null when unavailable. */
@@ -89,7 +92,7 @@ export async function runAutonomousFilmProduction(
   const warnings = (draft.imageGenerationWarnings ?? []).filter(
     (warning): warning is string => typeof warning === 'string' && warning.trim().length > 0,
   );
-  const assignedMedia = assignMatchingProjectMedia(project.scenes, project.assets ?? []);
+  const assignedMedia = assignMatchingProjectMedia(project.scenes, project.assets ?? [], services.preferredVoice);
   let imagesReady = assignedMedia.scenes.filter((scene) => Boolean(scene.imageUrl)).length;
   if (imagesReady < project.scenes.length && warnings.length === 0) {
     warnings.push('Nicht alle Szenen besitzen ein KI-Bild. ZERO verwendet für fehlende Bilder den grafischen Storyboard-Schnitt.');

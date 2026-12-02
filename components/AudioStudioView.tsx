@@ -40,6 +40,8 @@ export function AudioStudioView({ projects, onProjectUpdated, assetToLoad, onAud
   const [expressive, setExpressive] = useState(false);
   const [ttsLoading, setTtsLoading] = useState(false);
   const [audioUrl, setAudioUrl] = useState<string | null>(null);
+  // Keep the text belonging to the current recording, not the editable draft.
+  const [audioSourceText, setAudioSourceText] = useState<string | undefined>();
   const [audioModelId, setAudioModelId] = useState('gemini-3.8-flash-lite-tts');
   const [audioVoiceLabel, setAudioVoiceLabel] = useState('Kore');
   const [ttsError, setTtsError] = useState<string | null>(null);
@@ -63,6 +65,8 @@ export function AudioStudioView({ projects, onProjectUpdated, assetToLoad, onAud
     if (!assetToLoad || assetToLoad.type !== 'audio') return;
     const match = /^Voiceover \(([^)]+)\):\s*(.*)$/.exec(assetToLoad.title);
     setAudioUrl(assetToLoad.url);
+    setAudioSourceText(assetToLoad.sourceText);
+    setAudioVoiceLabel(assetToLoad.voiceLabel || 'Unbekannte Stimme');
     setAudioModelId(assetToLoad.modelId);
     setTtsError(null);
     setSavedAudioMsg(null);
@@ -92,6 +96,7 @@ export function AudioStudioView({ projects, onProjectUpdated, assetToLoad, onAud
         body: JSON.stringify({ text, voiceName, style, expressive }),
       });
       setAudioUrl(data.audioDataUrl);
+      setAudioSourceText(text);
       setSavedAudioMsg(null);
       setAudioModelId(resolveAudioModelId(data.modelUsed, expressive ? 'gemini-3.8-flash-tts' : 'gemini-3.8-flash-lite-tts'));
       setAudioVoiceLabel(voiceName);
@@ -109,6 +114,7 @@ export function AudioStudioView({ projects, onProjectUpdated, assetToLoad, onAud
     try {
       const data = await requestPiperVoiceover(text);
       setAudioUrl(data.audioDataUrl);
+      setAudioSourceText(text);
       setAudioModelId(resolveAudioModelId(data.modelUsed, 'piper-tts-de-worker'));
       setAudioVoiceLabel('Thorsten Deutsch');
       setSavedAudioMsg(null);
@@ -147,6 +153,10 @@ export function AudioStudioView({ projects, onProjectUpdated, assetToLoad, onAud
       const res = await runNativeIOSSynthesize({ modelId, text, voiceName });
       if (res.audioDataUrl) {
         setAudioUrl(res.audioDataUrl);
+        setAudioSourceText(text);
+        setAudioModelId(modelId);
+        setAudioVoiceLabel(voiceName);
+        setSavedAudioMsg(null);
       }
     } catch (err) {
       setTtsError(err instanceof Error ? err.message : 'Nativer iOS TTS fehlgeschlagen');
@@ -476,10 +486,10 @@ export function AudioStudioView({ projects, onProjectUpdated, assetToLoad, onAud
                               method: 'POST',
                               body: JSON.stringify({
                                 type: 'audio',
-                                title: `Voiceover (${audioVoiceLabel}): ${text.slice(0, 36)}`,
+                                title: `Voiceover (${audioVoiceLabel}): ${(audioSourceText || 'Aufnahme').slice(0, 36)}`,
                                 url: audioUrl,
                                 modelId: audioModelId,
-                                sourceText: text.length <= 5000 ? text : undefined,
+                                sourceText: audioSourceText && audioSourceText.length <= 5000 ? audioSourceText : undefined,
                                 voiceLabel: audioVoiceLabel.slice(0, 100),
                               }),
                             }

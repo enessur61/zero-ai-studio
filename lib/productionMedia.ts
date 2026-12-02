@@ -1,5 +1,5 @@
 import { sceneSpeechText } from './sceneSpeech.ts';
-import { assignMatchingVoiceAssets, type AssignableVoiceAsset, type AssignableVoiceScene } from './autoVoiceAssets.ts';
+import { assignMatchingVoiceAssets, type AssignableVoiceAsset, type AssignableVoiceScene, type VoiceModelPreference } from './autoVoiceAssets.ts';
 import { prepareEditorVoiceTiming } from './editorVoiceTiming.ts';
 
 export interface ProductionMediaScene extends AssignableVoiceScene {
@@ -13,7 +13,7 @@ export interface ProductionMediaScene extends AssignableVoiceScene {
 const normalized = (text: string) => text.trim().replace(/\s+/gu, ' ');
 
 /** Only complete source prompts, never shortened asset titles, identify images. */
-export function assignMatchingProjectMedia<T extends ProductionMediaScene>(scenes: readonly T[], assets: readonly AssignableVoiceAsset[]) {
+export function assignMatchingProjectMedia<T extends ProductionMediaScene>(scenes: readonly T[], assets: readonly AssignableVoiceAsset[], preferredVoice?: VoiceModelPreference) {
   const images = new Map<string, Set<string>>();
   for (const asset of assets) {
     if (asset.type !== 'image' || !asset.sourceText || !asset.url || asset.url.startsWith('blob:')) continue;
@@ -31,7 +31,7 @@ export function assignMatchingProjectMedia<T extends ProductionMediaScene>(scene
     imagesAssigned++;
     return { ...scene, imageUrl: [...urls][0], status: scene.audioDataUrl || scene.videoUrl ? 'Szenenbereit' : 'Bild bereit' };
   });
-  const voices = assignMatchingVoiceAssets<T>(withImages, assets);
+  const voices = assignMatchingVoiceAssets<T>(withImages, assets, preferredVoice);
   return { scenes: voices.scenes, imagesAssigned, voicesAssigned: voices.assigned };
 }
 
