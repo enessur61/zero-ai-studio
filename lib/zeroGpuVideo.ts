@@ -1,15 +1,23 @@
-// Public Lightricks Space only. No account tokens, billing APIs, or fallback providers.
-const HUB = 'https://huggingface.co/api/spaces/Lightricks/LTX-2-3/runtime';
-const BASE = 'https://lightricks-ltx-2-3.hf.space';
-const API = BASE + '/gradio_api';
+// Fixed public Spaces only. No account tokens, billing APIs, or fallback providers.
+import { zeroGpuContract, zeroGpuArguments, assertShortPcmWav, type ZeroGpuModel } from './zeroGpuContracts.ts';
 const MAX_BYTES = 20 * 1024 * 1024;
 export const ZERO_GPU_VIDEO_MODEL = 'LTX 2.3 Distilled';
-export interface ZeroGpuVideoInput { prompt: string; image?: Blob; seed?: number; }
+export interface ZeroGpuVideoInput { prompt: string; image?: Blob; seed?: number; model?: ZeroGpuModel; audio?: Blob; }
 
 export async function generateZeroGpuVideo(input: ZeroGpuVideoInput, signal?: AbortSignal, fetcher: typeof fetch = fetch): Promise<Blob> {
+  const model = input.model ?? 'ltx23';
+  const contract = zeroGpuContract(model);
+  const BASE = contract.origin;
+  const API = BASE + '/gradio_api';
+  const HUB = 'https://huggingface.co/api/spaces/' + contract.space + '/runtime';
   const prompt = input.prompt.trim();
-  if (!prompt || prompt.length > 2000) throw new Error('Videoprompt muss 1 bis 2000 Zeichen enthalten.');
+  if ((!prompt && model !== 'sadtalker') || prompt.length > 2000) throw new Error('Videoprompt muss 1 bis 2000 Zeichen enthalten.');
   if (input.image && (!['image/jpeg','image/png','image/webp'].includes(input.image.type) || input.image.size === 0 || input.image.size > 5 * 1024 * 1024)) throw new Error('Referenzbild: JPEG, PNG oder WebP bis 5 MiB.');
+  signal?.throwIfAborted();
+  if (model === 'sadtalker') {
+    if (!input.image || !input.audio) throw new Error('SadTalker benötigt ein Porträt und eine eigene WAV-Sprachaufnahme.');
+    await assertShortPcmWav(input.audio);
+  } else if (input.audio) throw new Error('Dieses LTX-Demo akzeptiert keine eigene Audiodatei.');
   const deadline = AbortSignal.timeout(240000);
   const active = signal ? AbortSignal.any([signal, deadline]) : deadline;
   const request = async (url: string, init: RequestInit = {}) => {
@@ -22,21 +30,22 @@ export async function generateZeroGpuVideo(input: ZeroGpuVideoInput, signal?: Ab
   const runtime = await (await request(HUB)).json();
   if (runtime?.stage !== 'RUNNING' || runtime?.hardware?.current !== 'zero-a10g' || runtime?.hardware?.requested !== 'zero-a10g') throw new Error('Öffentlicher ZeroGPU-Betrieb nicht bestätigt. Kein Auftrag gestartet.');
   const info = await (await request(API + '/info')).json();
-  const params = info?.named_endpoints?.['/generate_video']?.parameters;
-  const expected = ['input_image','prompt','duration','enhance_prompt','seed','randomize_seed','height','width'];
+  const params = info?.named_endpoints?.[contract.endpoint]?.parameters;
+  const expected = contract.parameters;
   if (!Array.isArray(params) || params.length !== expected.length || !expected.every((name, i) => params[i]?.parameter_name === name)) throw new Error('LTX-API hat sich geändert. Kein Auftrag gestartet.');
-  let image: object | null = null;
-  if (input.image) {
-    const name = input.image.type === 'image/png' ? 'reference.png' : input.image.type === 'image/webp' ? 'reference.webp' : 'reference.jpg';
-    const form = new FormData(); form.append('files', input.image, name);
+  const upload = async (blob: Blob, name: string) => {
+    const form = new FormData(); form.append('files', blob, name);
     const paths = await (await request(API + '/upload', { method: 'POST', body: form })).json();
-    if (!Array.isArray(paths) || typeof paths[0] !== 'string' || !paths[0].startsWith('/')) throw new Error('Referenzbild konnte nicht übernommen werden.');
-    image = { path: paths[0], orig_name: name, meta: { _type: 'gradio.FileData' } };
-  }
+    if (!Array.isArray(paths) || typeof paths[0] !== 'string' || !paths[0].startsWith('/')) throw new Error('Referenzdatei konnte nicht übernommen werden.');
+    return { path: paths[0], orig_name: name, meta: { _type: 'gradio.FileData' } };
+  };
+  const image = input.image ? await upload(input.image, input.image.type === 'image/png' ? 'reference.png' : input.image.type === 'image/webp' ? 'reference.webp' : 'reference.jpg') : null;
+  const audio = input.audio ? await upload(input.audio, 'speech.wav') : null;
   const seed = Number.isSafeInteger(input.seed) && input.seed! >= 0 && input.seed! <= 2147483647 ? input.seed! : 42;
-  const submitted = await (await request(API + '/call/generate_video', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ data: [image, prompt, 3, false, seed, false, 768, 512] }) })).json();
+  const call = API + '/call' + contract.endpoint;
+  const submitted = await (await request(call, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ data: zeroGpuArguments(model, prompt, image, audio, seed) }) })).json();
   if (typeof submitted?.event_id !== 'string' || !/^[\w-]{1,128}$/.test(submitted.event_id)) throw new Error('ZeroGPU-Auftrag nicht bestätigt.');
-  const events = await request(API + '/call/generate_video/' + submitted.event_id);
+  const events = await request(call + '/' + submitted.event_id);
   const reader = events.body?.getReader();
   if (!reader) throw new Error('ZeroGPU-Ergebnisstream fehlt.');
   const decoder = new TextDecoder();
@@ -62,7 +71,7 @@ export async function generateZeroGpuVideo(input: ZeroGpuVideoInput, signal?: Ab
   } finally { void reader.cancel().catch(() => undefined); }
   const output = Array.isArray(result) ? result[0] : null;
   const file = output?.video ?? output;
-  if (typeof file?.url !== 'string') throw new Error('LTX hat keinen Videoclip geliefert.');
+  if (typeof file?.url !== 'string') throw new Error('ZeroGPU-Modell hat keinen Videoclip geliefert.');
   const url = new URL(file.url, BASE);
   if (url.origin !== BASE || url.username || url.password || !/^\/(?:gradio_api\/)?file=/.test(url.pathname)) throw new Error('Unerwartete Videoquelle.');
   const response = await request(url.href);
@@ -84,6 +93,6 @@ export async function generateZeroGpuVideo(input: ZeroGpuVideoInput, signal?: Ab
   const clip = new Blob(chunks, { type: 'video/mp4' });
   const header = new Uint8Array(await clip.slice(0, 8).arrayBuffer());
   active.throwIfAborted();
-  if (clip.size < 1024 || String.fromCharCode(...header.slice(4,8)) !== 'ftyp') throw new Error('LTX lieferte keinen gültigen MP4-Dateikopf.');
+  if (clip.size < 1024 || String.fromCharCode(...header.slice(4,8)) !== 'ftyp') throw new Error('ZeroGPU-Modell lieferte keinen gültigen MP4-Dateikopf.');
   return clip;
 }

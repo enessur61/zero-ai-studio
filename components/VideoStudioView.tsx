@@ -10,7 +10,8 @@ import { MAX_VIDEO_DURATION_SEC } from '../server/filmLimits.ts';
 import type { FilmScene, StudioProject } from '../types/zero.ts';
 import { deleteSceneVideoClip, loadSceneVideoClip, saveSceneVideoClip } from '../lib/sceneVideoStore.ts';
 import { importSceneClip } from '../lib/sceneClipImport.ts';
-import { generateZeroGpuVideo, ZERO_GPU_VIDEO_MODEL } from '../lib/zeroGpuVideo.ts';
+import { generateZeroGpuVideo } from '../lib/zeroGpuVideo.ts';
+import { generateMissingSceneClips, sceneCharacterSeed, type ZeroGpuModel } from '../lib/zeroGpuContracts.ts';
 import { apiRequest } from '../lib/api.ts';
 import { projectService } from '../lib/services/projectService.ts';
 import { VideoObjectUrlRegistry } from '../lib/videoObjectUrlRegistry.ts';
@@ -139,6 +140,8 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
   const [rendering, setRendering] = useState(false);
   const [planningVoice, setPlanningVoice] = useState(false);
   const [importingClip, setImportingClip] = useState(false);
+  const [zeroGpuModel, setZeroGpuModel] = useState<ZeroGpuModel>('ltx23');
+  const [clipNotice, setClipNotice] = useState('');
   const [voicePlanNotice, setVoicePlanNotice] = useState<string[]>([]);
   const [shareRetryMode, setShareRetryMode] = useState(false);
   const exportControllerRef = useRef<AbortController | null>(null);
@@ -509,6 +512,7 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
     setRendering(false);
     setPlanningVoice(false);
     setImportingClip(false);
+    setClipNotice('');
     setVoicePlanNotice([]);
     setTimelineSaveError(null);
     setProgress({ pct: 0, label: '' });
@@ -709,32 +713,43 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
   const exceedsLimit = totalDuration > MAX_VIDEO_DURATION_SEC;
   const timelineConfirmed = Boolean(currentProject && scenesOwnerProjectId === currentProject.id && timelineQueue.canExport(currentProject, scenes));
 
-  async function handleImportSceneClip(sceneId: string, file?: Blob, generate = false) {
+  async function handleImportSceneClip(sceneId: string | null, file?: Blob, model?: ZeroGpuModel) {
     const selectedScene = scenes.find(scene => scene.id === sceneId);
-    if ((!file && !generate) || !currentProject || !timelineConfirmed || exportControllerRef.current || !selectedScene) return;
+    if ((!file && !model) || !currentProject || !timelineConfirmed || exportControllerRef.current || (sceneId !== null && !selectedScene) || (sceneId === null && (!model || model === 'sadtalker'))) return;
     const projectId = currentProject.id;
     const generation = activeProjectGenerationRef.current;
     const controller = new AbortController();
     exportControllerRef.current = controller;
     const current = () => isCurrentVideoStudioExportOperation(projectId, activeProjectIdRef.current, generation, activeProjectGenerationRef.current, controller, exportControllerRef.current, exportMountedRef.current);
     setImportingClip(true);
+    setClipNotice('');
     setError(null);
+    let completed = 0;
     try {
-      let clip = file;
-      if (generate) {
-        const image = selectedScene.imageUrl && /^data:image\/(?:jpeg|png|webp);base64,/i.test(selectedScene.imageUrl)
-          ? await (await fetch(selectedScene.imageUrl, { signal: controller.signal })).blob() : undefined;
-        const motion = selectedScene.videoPrompt.replace(/Renderstil:\s*Figur 2D\./gi, '');
-        const prompt = [motion, selectedScene.imagePrompt, selectedScene.location].filter(Boolean).join('. ').trim().slice(0, 2000);
-        clip = await generateZeroGpuVideo({ prompt, image }, controller.signal);
-      }
-      if (!current() || !clip) return;
-      const asset = await importSceneClip(projectId, sceneId, clip, controller.signal);
-      if (!current()) return;
-      const videoUrl = `/api/projects/${encodeURIComponent(projectId)}/videos/${encodeURIComponent(asset.id)}`;
-      setScenes(previous => previous.map(scene => scene.id === sceneId ? { ...scene, videoUrl, status: 'Szenenbereit' } : scene));
-      setVideoHistory(previous => [asset, ...previous.filter(item => item.id !== asset.id)]);
-      setResult(null);
+      const process = async (scene: FilmScene) => {
+        if (!current()) throw new DOMException('Projekt gewechselt.', 'AbortError');
+        let clip = file;
+        if (model) {
+          const image = scene.imageUrl && /^data:image\/(?:jpeg|png|webp);base64,/i.test(scene.imageUrl)
+            ? await (await fetch(scene.imageUrl, { signal: controller.signal })).blob() : undefined;
+          const audio = model === 'sadtalker' && scene.audioDataUrl && /^data:audio\/(?:wav|wave|x-wav);base64,/i.test(scene.audioDataUrl)
+            ? await (await fetch(scene.audioDataUrl, { signal: controller.signal })).blob() : undefined;
+          const motion = scene.videoPrompt.replace(/Renderstil:\s*Figur 2D\./gi, '');
+          const prompt = [motion, scene.imagePrompt, scene.location, image ? 'Preserve the reference character identity, clothing and visual style.' : ''].filter(Boolean).join('. ').trim().slice(0, 2000);
+          clip = await generateZeroGpuVideo({ model, prompt, image, audio, seed: sceneCharacterSeed(scene.characterIds ?? [], scene.id) }, controller.signal);
+        }
+        if (!current() || !clip) throw new DOMException('Clip nicht mehr aktuell.', 'AbortError');
+        const asset = await importSceneClip(projectId, scene.id, clip, controller.signal);
+        if (!current()) throw new DOMException('Projekt gewechselt.', 'AbortError');
+        const videoUrl = `/api/projects/${encodeURIComponent(projectId)}/videos/${encodeURIComponent(asset.id)}`;
+        setScenes(previous => previous.map(item => item.id === scene.id ? { ...item, videoUrl, status: 'Szenenbereit' } : item));
+        setVideoHistory(previous => [asset, ...previous.filter(item => item.id !== asset.id)]);
+        setResult(null);
+        completed++;
+        setClipNotice(`${completed} Clip(s) archiviert. Decoderprüfung und Lippensynchronisation noch nicht bestätigt.`);
+      };
+      if (selectedScene) await process(selectedScene);
+      else await generateMissingSceneClips(scenes, process, controller.signal);
     } catch (error) {
       if (current()) setError(error instanceof Error ? error.message : 'Szenenclip konnte nicht importiert werden.');
     } finally {
@@ -1062,8 +1077,23 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
                 ZEROGPU · EXPERIMENTELL
               </span>
             </div>
-            <p className="text-xs text-slate-400">Kostenlose öffentliche ZeroGPU-Clips können einzeln pro Szene angefordert werden. Bezahlte GPU-Aufträge und Fallbacks bleiben gesperrt. Live-Verfügbarkeit wird vor jedem Auftrag geprüft.</p>
+            <p className="text-xs text-slate-400">Kostenlose öffentliche ZeroGPU-Clips können pro Szene oder in einem begrenzten Stapel angefordert werden. Bezahlte GPU-Aufträge und Fallbacks bleiben gesperrt. Live-Verfügbarkeit wird vor jedem Auftrag geprüft.</p>
             <p className="text-[11px] text-slate-500">Neue Szenen ohne Bild- oder Videomaterial erhalten automatisch themengesteuerte Motion Graphics aus Titel, Ort und Drehbuchtext (Weltraum, Natur, Stadt, Technik/Wissenschaft, Finanzen, Mystery oder Cinematic). Das läuft offline im Browser und ist keine fotorealistische KI-Videogenerierung. Es gibt keinen kostenpflichtigen oder GPU-basierten Fallback.</p>
+            <label className="block text-xs text-slate-400">
+              Kostenloses Videomodell
+              <select value={zeroGpuModel} disabled={importingClip || rendering || planningVoice} onChange={event => setZeroGpuModel(event.target.value as ZeroGpuModel)} className="mt-1 w-full min-h-[44px] rounded-lg bg-[#090B10] border border-white/10 px-2 text-base text-slate-200">
+                <option value="ltx23">LTX 2.3 · Text / Bild zu Video</option>
+                <option value="ltx25">LTX 2.5 · Text / Bild zu Video</option>
+                <option value="sadtalker">SadTalker · Porträt + kurze WAV</option>
+              </select>
+            </label>
+            <button type="button" disabled={!timelineConfirmed || importingClip || rendering || planningVoice || zeroGpuModel === 'sadtalker' || !scenes.some(scene => !scene.videoUrl)}
+              onClick={() => void handleImportSceneClip(null, undefined, zeroGpuModel)}
+              className="min-h-[44px] w-full rounded-lg bg-[#2563EB] px-3 text-xs font-semibold text-white disabled:opacity-40">
+              Bis zu 3 fehlende KI-Szenen nacheinander anfordern
+            </button>
+            <p className="text-[11px] text-slate-400">Übermittelt Szenenprompts und eingebettete Bilder an den ausgewählten öffentlichen Space. Nur Material verwenden, für das du die Rechte besitzt. Bei Kontingentfehler stoppt der Stapel; vorhandene Clips bleiben erhalten.</p>
+            {clipNotice && <p role="status" className="text-xs text-emerald-300">{clipNotice}</p>}
             {wanBusy && <div className="text-xs text-sky-300 inline-flex items-center gap-2"><Loader2 className="w-3.5 h-3.5 animate-spin" />{wanProgress}</div>}
             {!wanBusy && wanProgress && <p className="text-xs text-emerald-300">{wanProgress}</p>}
             {wanClipUrl && (
@@ -1188,7 +1218,7 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
 
                 <p className="text-xs text-slate-300 line-clamp-2">{scene.subtitleText}</p>
                 {scene.videoUrl && <p className="text-[10px] font-semibold text-emerald-300">VIDEOCLIP ZUGEORDNET · Dekodierung beim Export noch zu prüfen</p>}
-                <p className="text-[10px] text-slate-500">LTX-ZeroGPU: anonymer, kontingentbegrenzter Zugang. Live-Inferenz noch nicht abgenommen.</p>
+                <p className="text-[10px] text-slate-500">ZeroGPU: anonymer, kontingentbegrenzter Zugang. Live-Inferenz noch nicht abgenommen.</p>
 
                 {currentProject && scenesOwnerProjectId === currentProject.id && (
                   <div className="space-y-2">
@@ -1204,11 +1234,11 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
                         className="mt-1 block w-full text-xs text-slate-300 file:mr-3 file:rounded-lg file:border-0 file:bg-[#2563EB] file:px-3 file:py-2 file:text-white" />
                     </label>
                     <button type="button" disabled={!timelineConfirmed || importingClip || rendering || planningVoice}
-                      onClick={() => void handleImportSceneClip(scene.id, undefined, true)}
+                      onClick={() => void handleImportSceneClip(scene.id, undefined, zeroGpuModel)}
                       className="min-h-[44px] w-full rounded-lg bg-[#2563EB] px-3 text-xs font-semibold text-white disabled:opacity-40">
-                      {ZERO_GPU_VIDEO_MODEL} · 3 s KI-Clip kostenlos anfordern
+                      {zeroGpuModel === 'sadtalker' ? 'SadTalker · Sprachportrait anfordern' : '3 s KI-Clip kostenlos anfordern'}
                     </button>
-                    <p className="text-[11px] text-slate-400">Übermittelt Szenenprompt und gegebenenfalls das eingebettete Szenenbild an den öffentlichen Hugging-Face-Space. Kein Konto, keine Zahlung. Ein kurzer Clip kann im Schnitt wiederholt werden; Lippensynchronisation ist nicht bestätigt.</p>
+                    <p className="text-[11px] text-slate-400">Übermittelt Prompt, eingebettetes Bild und bei SadTalker die vollständige WAV-Sprachaufnahme an den öffentlichen Space. SadTalker benötigt ein Porträt und maximal 2 Sekunden PCM-WAV. Keine privaten Daten hochladen. Kurze Clips können im Schnitt wiederholt werden; Lippensynchronisation ist nicht bestätigt.</p>
                     {importingClip && <p role="status" className="text-xs text-slate-400">Clip wird angefordert oder archiviert…</p>}
                     {(['image', 'audio'] as const).map((kind) => {
                       const assets = currentProject.assets.filter((asset) => asset.type === kind && asset.url && !asset.url.startsWith('blob:'));
