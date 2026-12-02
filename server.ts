@@ -4,6 +4,7 @@ import { cpuMp4Available } from './server/cpuMp4Export.ts';
 import { handleCpuMp4Upload } from './server/cpuMp4Http.ts';
 import { resolveFilmDirectorDraft, resolveFilmDirectorMode } from './server/offlineFilmDraft.ts';
 import { prepareDirectorTimeline, generateDirectorSceneImages } from './server/filmDirectorProduction.ts';
+import { filmProviderReadiness, filterFilmTextModels } from './server/filmProviderReadiness.ts';
 import { sendProjectVideoStream } from './server/projectVideoHttp.ts';
 import { asyncRoute } from './server/asyncRoute.ts';
 import { createRestoreHandlers } from './server/restoreHandlers.ts';
@@ -2731,18 +2732,15 @@ async function generateFreeFilmDirectorText(params: {
     }
   }
 
-  // Cloudflare is excluded unless the operator has explicitly confirmed a
-  // Workers Free account. Gemini is selected only through ZERO's free quota gate.
-  const models = params.db.models.filter((model) =>
-    isCloudflareWorkersAiAllowed() || model.id !== 'cloudflare-glm-4.7-flash'
-  );
+  // Skip unavailable provider configurations before the verified model/quota selection.
+  const models = filterFilmTextModels(params.db.models);
   const decision = chooseZeroChatModel(
     models,
     params.db.budgetGuard,
     'gemini-3.8-flash',
   );
   if (!decision) {
-    throw new Error('ZERO findet kein aktiviertes, erfolgreich getestetes und nachweislich kostenlos freigegebenes Textmodell. Cloudflare bleibt ohne bestätigten Workers-Free-Plan gesperrt.');
+    throw new Error('ZERO findet kein konfiguriertes, aktiviertes und erfolgreich getestetes kostenlos freigegebenes Textmodell mit verfügbarem Kontingent.');
   }
 
   if (decision.modelId === 'cloudflare-glm-4.7-flash') {
@@ -2893,17 +2891,11 @@ Die ${sceneCount} durationSec-Werte müssen exakt ${targetDurationSec} ergeben.`
     const imageGenerationWarnings: string[] = [];
     if (offlineDraftWarning) imageGenerationWarnings.push(offlineDraftWarning);
     if (generateImages) {
-      const imageModel = db.models.find((item) => item.id === 'flux-1-schnell-free');
-      const imageReady = Boolean(
-        isCloudflareWorkersAiAllowed() &&
-        imageModel?.enabled &&
-        imageModel.testPassed &&
-        imageModel.status === 'FUNKTIONIERT' &&
-        imageModel.hasRealAdapter
-      );
+      const imageReady = filmProviderReadiness().cloudflare &&
+        chooseZeroMediaModel(db.models, db.budgetGuard, 'image', [], new Date(), 'flux-1-schnell-free')?.modelId === 'flux-1-schnell-free';
       if (!imageReady) {
         imageGenerationWarnings.push(
-          'FLUX-Szenenbilder sind gesperrt, solange ZERO_CLOUDFLARE_AI_ENABLED=true und ZERO_CLOUDFLARE_WORKERS_FREE_PLAN_CONFIRMED=true nicht für ein Workers-Free-Konto gesetzt ist und FLUX nicht live getestet wurde. Der Filmtext wurde trotzdem erstellt.'
+          'FLUX-Szenenbilder benötigen konfigurierte Cloudflare-Zugangsdaten, einen bestätigten Workers-Free-Plan und ein erfolgreich getestetes, aktiviertes Modell ohne kostenpflichtige Anforderungen. Der Filmtext wurde trotzdem erstellt.'
         );
         mappedScenes.forEach((scene) => { scene.status = 'Bildgenerierung nicht verfügbar'; });
       } else {
