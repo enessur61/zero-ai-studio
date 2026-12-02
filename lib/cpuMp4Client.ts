@@ -47,9 +47,14 @@ export async function chooseProductionRecorder<T extends { mimeType: string }>(
   if (allowOwnServer && webm.some(mime => { try { return probe(mime); } catch { return false; } }) && await ready()) {
     // Do not fall back to a possibly wrong native recorder after CPU capture
     // construction has resized the canvas. Fail explicitly instead.
-    return { ...chooseVideoRecorder(webm, probe, construct, false, { useDefault: false }), conversion: 'webm-cpu' };
+    return { ...chooseVideoRecorder(webm, probe, candidate => {
+      const recorder = construct(candidate);
+      const actual = (recorder.mimeType || candidate || '').split(';', 1)[0].trim().toLowerCase();
+      if (actual !== 'video/webm') throw new Error('CPU-Konvertierung benötigt einen WebM-Recorder.');
+      return recorder;
+    }, false, { useDefault: false }), conversion: 'webm-cpu' };
   }
-  if (hasAudio && audioDecoderAvailable && probe('video/mp4;codecs=avc1,opus')) {
+  if (hasAudio && audioDecoderAvailable) {
     try {
       return { ...chooseVideoRecorder(['video/mp4;codecs=avc1,opus'], probe, construct, true,
         { useDefault: false, allowOpusAudio: true }), conversion: 'opus-aac' };

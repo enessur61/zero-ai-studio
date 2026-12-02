@@ -38,3 +38,23 @@ test('generic native MP4 remains available without approved CPU fallback', async
     assert.equal(choice.mimeType, 'video/mp4');
   }
 });
+
+test('throwing AVC/Opus probe preserves generic Safari MP4 fallback', async () => {
+  const probe = (mime: string) => {
+    if (mime === 'video/mp4;codecs=avc1,opus') throw Error('codec probe unavailable');
+    return mime === 'video/mp4';
+  };
+  const choice = await chooseProductionRecorder(candidates, probe, construct, true, true, true, false, ready);
+  assert.equal(choice.conversion, 'none');
+  assert.equal(choice.mimeType, 'video/mp4');
+});
+test('CPU conversion rejects recorder reporting a non-WebM container', async () => {
+  await assert.rejects(chooseProductionRecorder(candidates, only('video/webm;codecs=vp8,opus'),
+    () => ({ mimeType: 'video/mp4;codecs=avc1,mp4a.40.2' }), true, true, false, true, async () => true), /WebM/);
+});
+test('CPU conversion can try another WebM profile after a mismatched constructor MIME', async () => {
+  const choice = await chooseProductionRecorder(candidates, only('video/webm;codecs=vp8,opus', 'video/webm;codecs=vp9,opus'),
+    mime => ({ mimeType: mime?.includes('vp8') ? 'video/mp4' : mime! }), true, true, false, true, async () => true);
+  assert.equal(choice.mimeType, 'video/webm;codecs=vp9,opus');
+  assert.equal(choice.conversion, 'webm-cpu');
+});
