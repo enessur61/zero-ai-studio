@@ -1,36 +1,10 @@
 import { registerAacEncoder } from '@mediabunny/aac-encoder';
-import { AppendOnlyStreamTarget, BlobSource, Conversion, EncodedPacketSink, EncodedVideoPacketSource, Input, MP4, Mp4OutputFormat, Output, type InputVideoTrack } from 'mediabunny';
+import { AppendOnlyStreamTarget, BlobSource, Conversion, EncodedVideoPacketSource, Input, MP4, Mp4OutputFormat, Output } from 'mediabunny';
 import { createVideoChunkSink } from './videoChunkSink.ts';
 
-registerAacEncoder();
+import { copyRecorderVideo } from './copyRecorderVideo.ts';
 
-async function copyRecorderVideo(track: InputVideoTrack, source: EncodedVideoPacketSource, signal: AbortSignal) {
-  const [decoderConfig, firstTimestamp, endTimestamp, stats] = await Promise.all([
-    track.getDecoderConfig(), track.getFirstTimestamp(), track.computeDuration(), track.computePacketStats(),
-  ]);
-  if (!decoderConfig) throw new Error('Dem Zwischenschnitt fehlt die H.264-Decoderkonfiguration.');
-  const duration = (endTimestamp - firstTimestamp) / stats.packetCount;
-  if (!(duration >= 1 / 120 && duration <= 0.25)) {
-    throw new Error('Die H.264-Aufnahme besitzt keine gültige Bildrate.');
-  }
-  const packets = new EncodedPacketSink(track);
-  let frame = 0;
-  let previousTimestamp = -Infinity;
-  for await (const packet of packets.packets()) {
-    signal.throwIfAborted();
-    // The local canvas recorder emits AVC in display order. Use even sample
-    // spacing over its measured duration to avoid GOP boundary overlaps.
-    const timestamp = firstTimestamp + frame * duration;
-    if (packet.timestamp <= previousTimestamp || Math.abs(packet.timestamp - timestamp) > 0.25) {
-      throw new Error('Die H.264-Aufnahme hat unregelmäßige Bildzeiten und konnte nicht sicher vertont werden.');
-    }
-    await source.add(packet.clone({ timestamp, duration }), frame === 0 ? { decoderConfig } : undefined);
-    previousTimestamp = packet.timestamp;
-    frame++;
-  }
-  if (frame !== stats.packetCount) throw new Error('Die H.264-Aufnahme enthält unvollständige Videoframes.');
-  source.close();
-}
+registerAacEncoder();
 
 /** Re-encode the temporary Opus track while copying the already encoded AVC track. */
 export async function exportMp4WithAac(blob: Blob, signal: AbortSignal): Promise<Blob> {
