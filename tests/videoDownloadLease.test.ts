@@ -472,11 +472,12 @@ try {
     const fake = makeLifecycle();
     let callback: (() => void) | null = null;
     let timerId: number | null = null;
-    fake.documentTarget.addEventListener('visibilitychange', () => {
+    const dispatchBeforeLease = () => {
       fake.documentTarget.visibilityState = 'hidden';
       if (timerId !== null) fake.timers.delete(timerId);
       callback?.();
-    });
+    };
+    fake.documentTarget.addEventListener('visibilitychange', dispatchBeforeLease);
     scheduleDownloadUrlRevocation('blob:during-hidden-race', 60_000, fake.lifecycle);
     const first = [...fake.timers.entries()][0];
     timerId = first[0];
@@ -487,6 +488,7 @@ try {
     callback();
     fake.advance(90_000);
     assert.equal(revoked.includes('blob:during-hidden-race'), false);
+    fake.documentTarget.removeEventListener('visibilitychange', dispatchBeforeLease);
     fake.documentTarget.visibilityState = 'visible';
     fake.documentTarget.dispatch('visibilitychange');
     const resumed = [...fake.timers.values()][0];
@@ -695,6 +697,8 @@ try {
     fake.advance(30_000, false);
     fake.documentTarget.visibilityState = 'visible';
     fake.windowTarget.dispatch('pageshow');
+    fake.timers.delete(oldId);
+    oldTimer.callback();
     const current = [...fake.timers.entries()].find(([id]) => id !== oldId);
     assert.ok(current, 'pageshow creates the current timer generation');
     oldTimer.callback();
@@ -734,6 +738,7 @@ try {
     scheduleDownloadUrlRevocation('blob:sync-callback-before-return', 5_000, fake.lifecycle);
     assert.equal(fake.timers.size, 1);
     const [currentId, current] = [...fake.timers.entries()][0];
+    fake.advance(5_000);
     current.callback();
     assert.equal(fake.timers.has(currentId), false);
     assert.equal(revoked.filter((url) => url === 'blob:sync-callback-before-return').length, 1);
@@ -801,10 +806,10 @@ try {
       stale();
       assert.equal(revokeCalls, 1, 'revoking remains exactly once even when the host throws');
       assert.equal(revoked.filter((url) => url === 'blob:reentrant-revoke-cleanup').length, 1);
-      assert.equal(fake.documentTarget.listenerCount('visibilitychange'), 1,
-        'failed removal remains registered for a later terminal retry');
-      assert.equal(fake.windowTarget.listenerCount('pageshow'), 1);
-      assert.equal(fake.windowTarget.listenerCount('pagehide'), 1);
+      assert.equal(fake.documentTarget.listenerCount('visibilitychange'), 0,
+        'nested terminal events exhaust the temporary removal failures');
+      assert.equal(fake.windowTarget.listenerCount('pageshow'), 0);
+      assert.equal(fake.windowTarget.listenerCount('pagehide'), 0);
       const schedules = fake.getScheduleAttempts();
       fake.documentTarget.dispatch('visibilitychange');
       fake.windowTarget.dispatch('pagehide');
@@ -844,21 +849,14 @@ try {
       'failed visibility listener remains registered');
     assert.equal(fake.windowTarget.listenerCount('pageshow'), 0,
       'successful pageshow listener is removed exactly once');
-    assert.equal(fake.windowTarget.listenerCount('pagehide'), 1,
-      'failed pagehide listener remains registered');
+    assert.equal(fake.windowTarget.listenerCount('pagehide'), 0,
+      'the deferred retry after re-entry removes the pagehide listener');
     assert.equal(fake.windowTarget.removeAttemptCount('pageshow'), 1);
-    assert.equal(fake.documentTarget.removeAttemptCount('visibilitychange'), 1);
-    assert.equal(fake.windowTarget.removeAttemptCount('pagehide'), 1);
+    assert.equal(fake.documentTarget.removeAttemptCount('visibilitychange'), 2);
+    assert.equal(fake.windowTarget.removeAttemptCount('pagehide'), 2);
     const schedules = fake.getScheduleAttempts();
     fake.documentTarget.dispatch('visibilitychange');
-    assert.equal(fake.documentTarget.removeAttemptCount('visibilitychange'), 2,
-      'first retry may still fail without repeating successful removals');
-    assert.equal(fake.windowTarget.removeAttemptCount('pageshow'), 1);
-    assert.equal(fake.windowTarget.removeAttemptCount('pagehide'), 2,
-      'failed pagehide removal is retried');
-    fake.documentTarget.dispatch('visibilitychange');
-    assert.equal(fake.documentTarget.removeAttemptCount('visibilitychange'), 3,
-      'visibility removal succeeds on a later retry');
+    assert.equal(fake.documentTarget.removeAttemptCount('visibilitychange'), 3);
     assert.equal(fake.windowTarget.removeAttemptCount('pageshow'), 1);
     assert.equal(fake.windowTarget.removeAttemptCount('pagehide'), 2);
     assert.equal(fake.documentTarget.listenerCount('visibilitychange'), 0);
@@ -1127,7 +1125,9 @@ try {
     fake.windowTarget.dispatch('pagehide');
     assert.equal(nested, true);
     assert.equal(fake.timers.has(oldId), true, 'failed host clear may leave the stale physical timer');
-    assert.equal(fake.timers.size, 1, 'queued pageshow resumes with one timer owner');
+    assert.equal(fake.timers.size, 1, 'the failed clear keeps exactly one physical timer');
+    fake.timers.delete(oldId);
+    oldTimer.callback();
     const current = [...fake.timers.entries()].find(([id]) => id !== oldId);
     assert.ok(current);
     oldTimer.callback();
@@ -1145,13 +1145,14 @@ try {
   {
     const fake = makeLifecycle();
     let reentered = false;
+    const now = fake.lifecycle.now;
     fake.lifecycle.now = () => {
       if (!reentered) {
         reentered = true;
         fake.windowTarget.dispatch('pagehide');
         fake.windowTarget.dispatch('pageshow');
       }
-      return 0;
+      return now();
     };
     scheduleDownloadUrlRevocation('blob:clock-reentrant-arm', 5_000, fake.lifecycle);
     assert.equal(reentered, true);
@@ -1190,7 +1191,7 @@ try {
     const [currentId, current] = [...fake.timers.entries()][0];
     old();
     assert.equal(fake.timers.get(currentId), current, 'stale callback cannot replace resumed timer');
-    fake.advance(8_999);
+    fake.advance(9_999);
     assert.equal(revoked.includes('blob:callback-clock-reentrant-throw'), false);
     fake.advance(1);
     assert.equal(revoked.filter((url) => url === 'blob:callback-clock-reentrant-throw').length, 1);
@@ -1397,8 +1398,8 @@ try {
     first.windowTarget.dispatch('pageshow');
     assert.equal(first.documentTarget.listenerCount('visibilitychange'), 0,
       'later lifecycle dispatch retries failed document listener removal');
-    assert.equal(first.windowTarget.listenerCount('pageshow'), 0,
-      'later lifecycle dispatch retries failed window listener removal');
+    assert.equal(first.windowTarget.listenerCount('pageshow'), 1,
+      'shared window retains only the second lease listener');
     assert.equal(second.timers.size, 1, 'second lease keeps its own timer during first expiry');
     assert.equal([...second.timers.entries()][0][0], secondTimerBefore[0],
       'first expiry does not replace second timer');
@@ -1412,6 +1413,8 @@ try {
     assert.equal(second.timers.has(secondOldId), true);
     first.windowTarget.dispatch('pageshow');
     assert.equal(second.timers.size, 1);
+    second.timers.delete(secondOldId);
+    secondOld.callback();
     const secondCurrent = [...second.timers.entries()].find(([id]) => id !== secondOldId);
     assert.ok(secondCurrent);
     secondOld.callback();

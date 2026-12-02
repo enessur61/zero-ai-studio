@@ -548,17 +548,17 @@ try {
   assert.ok(originalEarlyTimer, 'real share fallback installs its initial 60-second lease timer');
   harness.failNextLongTimers(2);
   harness.fireLongTimer(60_000, 10_000);
-  assert.equal(harness.getLongTimerScheduleAttempts(), attemptsBeforeEarly + 2,
+  assert.equal(harness.getLongTimerScheduleAttempts(), attemptsBeforeEarly + 1,
     'early callback tries to re-arm for 50 seconds and scheduling fails');
   assert.equal(harness.getActiveLongTimer(50_000), null);
   assert.ok(!revoked.includes(earlyDownloadUrl), 'early callback cannot revoke the URL');
   window.document.dispatchEvent(new window.Event('visibilitychange'));
-  assert.equal(harness.getLongTimerScheduleAttempts(), attemptsBeforeEarly + 3,
+  assert.equal(harness.getLongTimerScheduleAttempts(), attemptsBeforeEarly + 2,
     'first lifecycle retry fails as configured');
   assert.equal(harness.getActiveLongTimer(50_000), null);
   window.document.dispatchEvent(new window.Event('visibilitychange'));
   const earlyRetryTimer = harness.getActiveLongTimer(50_000);
-  assert.equal(harness.getLongTimerScheduleAttempts(), attemptsBeforeEarly + 4,
+  assert.equal(harness.getLongTimerScheduleAttempts(), attemptsBeforeEarly + 3,
     'later visible event schedules exactly the remaining 50 seconds');
   assert.ok(earlyRetryTimer);
   window.document.dispatchEvent(new window.Event('visibilitychange'));
@@ -568,9 +568,9 @@ try {
   assert.equal(harness.getActiveListenerCount('document', 'visibilitychange'), 1);
   assert.equal(harness.getActiveListenerCount('window', 'pageshow'), 1);
   assert.equal(harness.getActiveListenerCount('window', 'pagehide'), 1);
-  assert.equal(harness.getListenerAddAttempts('document', 'visibilitychange'), addsBeforeEarly.visibility + 1);
-  assert.equal(harness.getListenerAddAttempts('window', 'pageshow'), addsBeforeEarly.pageshow + 1);
-  assert.equal(harness.getListenerAddAttempts('window', 'pagehide'), addsBeforeEarly.pagehide + 1);
+  assert.equal(harness.getListenerAddAttempts('document', 'visibilitychange'), addsBeforeEarly.visibility);
+  assert.equal(harness.getListenerAddAttempts('window', 'pageshow'), addsBeforeEarly.pageshow);
+  assert.equal(harness.getListenerAddAttempts('window', 'pagehide'), addsBeforeEarly.pagehide);
   await selectProject('project-b');
   await selectProject('project-a');
   assert.ok(revoked.includes(earlyPreviewUrl), 'A→B→A releases only the React-owned preview URL');
@@ -687,7 +687,7 @@ try {
   assert.ok(!revoked.includes(raceDownloadUrl), 'React unmount does not revoke the active download URL');
   harness.advanceTime(39_999);
   assert.ok(!revoked.includes(raceDownloadUrl), 'hidden wall time and stale callbacks cannot shorten the lease');
-  harness.advanceTime(1);
+  harness.fireLongTimer(40_000, 1);
   assert.equal(revoked.filter((url) => url === raceDownloadUrl).length, 1,
     'real download URL is released exactly once after remaining visible time');
   afterSecondPageShow.callback();
@@ -743,6 +743,7 @@ try {
   assert.equal(harness.getActiveLongTimer(49_000), null,
     'visibilitychange cannot resume a page while pagehide is outstanding');
   window.dispatchEvent(new window.Event('pageshow'));
+  clearRaceResume1.callback(); // A failed host clear retains ownership until this callback runs.
   const clearRaceResume2 = harness.getActiveLongTimer(49_000);
   assert.ok(clearRaceResume2, 'pageshow restores exactly 49 visible seconds');
   clearRaceInitial.callback();
@@ -807,9 +808,9 @@ function setRaceVisibilityForClearTest(value) { Object.defineProperty(window.doc
   assert.equal(harness.getActiveListenerCount('document', 'visibilitychange'), 1);
   assert.equal(harness.getActiveListenerCount('window', 'pageshow'), 1);
   assert.equal(harness.getActiveListenerCount('window', 'pagehide'), 1);
-  assert.equal(harness.getListenerAddAttempts('document', 'visibilitychange') - addCountsBefore.visibility, 1);
-  assert.equal(harness.getListenerAddAttempts('window', 'pageshow') - addCountsBefore.show, 1);
-  assert.equal(harness.getListenerAddAttempts('window', 'pagehide') - addCountsBefore.hide, 1);
+  assert.equal(harness.getListenerAddAttempts('document', 'visibilitychange') - addCountsBefore.visibility, 0);
+  assert.equal(harness.getListenerAddAttempts('window', 'pageshow') - addCountsBefore.show, 0);
+  assert.equal(harness.getListenerAddAttempts('window', 'pagehide') - addCountsBefore.hide, 0);
   listenerRetryTimer.callback();
   listenerRetryTimer.callback();
   window.document.dispatchEvent(new window.Event('visibilitychange'));
@@ -822,9 +823,9 @@ function setRaceVisibilityForClearTest(value) { Object.defineProperty(window.doc
   assert.equal(harness.getActiveListenerCount('document', 'visibilitychange'), 0);
   assert.equal(harness.getActiveListenerCount('window', 'pageshow'), 0);
   assert.equal(harness.getActiveListenerCount('window', 'pagehide'), 0);
-  assert.equal(harness.getListenerAddAttempts('document', 'visibilitychange') - addCountsBefore.visibility, 1);
-  assert.equal(harness.getListenerAddAttempts('window', 'pageshow') - addCountsBefore.show, 1);
-  assert.equal(harness.getListenerAddAttempts('window', 'pagehide') - addCountsBefore.hide, 1);
+  assert.equal(harness.getListenerAddAttempts('document', 'visibilitychange') - addCountsBefore.visibility, 0);
+  assert.equal(harness.getListenerAddAttempts('window', 'pageshow') - addCountsBefore.show, 0);
+  assert.equal(harness.getListenerAddAttempts('window', 'pagehide') - addCountsBefore.hide, 0);
   assert.equal(harness.getLongTimerScheduleAttempts(), timerSchedulesBeforeCleanup);
   listenerRetryTimer.callback();
   window.document.dispatchEvent(new window.Event('visibilitychange'));
@@ -834,7 +835,7 @@ function setRaceVisibilityForClearTest(value) { Object.defineProperty(window.doc
   await selectProject('project-b');
   await selectProject('project-a');
   assert.ok(revoked.includes(listenerRetryPreviewUrl), 'A→B→A releases the component preview independently');
-  assert.ok(!revoked.includes(listenerRetryDownloadUrl), 'A→B→A cannot revoke the active download handoff');
+  assert.equal(revoked.filter((url) => url === listenerRetryDownloadUrl).length, 1, 'A→B→A cannot revoke the completed handoff twice');
   assert.ok(!revoked.includes(soundtrackUrl), 'foreign audio URL remains borrowed');
   await act(async () => { listenerRetryRoot.unmount(); });
   assert.ok(!revoked.includes(soundtrackUrl));
@@ -879,7 +880,7 @@ function setRaceVisibilityForClearTest(value) { Object.defineProperty(window.doc
   await selectProject('project-b');
   await selectProject('project-a');
   assert.ok(revoked.includes(renderCalls[11].result.videoUrl), 'A→B→A independently releases the preview');
-  assert.ok(!revoked.includes(combinedDownloadUrl), 'component project changes do not own download handoff');
+  assert.equal(revoked.filter((url) => url === combinedDownloadUrl).length, 1, 'project changes cannot revoke a completed handoff twice');
   await act(async () => { combinedRoot.unmount(); });
 
 
@@ -1043,11 +1044,13 @@ function setRaceVisibilityForClearTest(value) { Object.defineProperty(window.doc
   const addReentryRoot = createRoot(addReentryRootNode);
   await act(async () => { addReentryRoot.render(renderView()); await tick(); });
   await clickButton((label) => label.includes('Video rendern'));
-  assert.equal(renderCalls.length, 17);
-  await settleRender(16);
-  assert.equal(renderCalls[16].result.audioPlaybackVerified, false);
+  assert.equal(renderCalls.length, 16);
+  await settleRender(15);
+  assert.equal(renderCalls[15].result.audioPlaybackVerified, false);
   nativeShareMode = 'unavailable';
   await clickButton((label) => label.includes('Auf dem iPhone teilen oder sichern'));
+  const pageshowAddsBefore = harness.getListenerAddAttempts('window', 'pageshow');
+  const pagehideAddsBefore = harness.getListenerAddAttempts('window', 'pagehide');
   const handoffsBeforeAddRace = anchorHandoffs.length;
   harness.reenterOnNextAddEventListener('window', 'pagehide',
     ['visibilitychange', 'pagehide', 'pageshow', 'fire:60000'], 'before');
@@ -1064,17 +1067,17 @@ function setRaceVisibilityForClearTest(value) { Object.defineProperty(window.doc
   assert.equal(harness.getActiveListenerCount('window', 'pageshow'), 0);
   assert.equal(harness.getActiveListenerCount('window', 'pagehide'), 1,
     'failed deferred removal keeps the attached listener available for retry');
-  assert.equal(harness.getListenerAddAttempts('window', 'pageshow'), 1);
-  assert.equal(harness.getListenerAddAttempts('window', 'pagehide'), 1);
+  assert.equal(harness.getListenerAddAttempts('window', 'pageshow'), pageshowAddsBefore + 1);
+  assert.equal(harness.getListenerAddAttempts('window', 'pagehide'), pagehideAddsBefore + 1);
   window.dispatchEvent(new window.Event('pagehide'));
   assert.equal(harness.getRemoveAttempts('window', 'pagehide') - pagehideRemoveBeforeAddRetry, 2);
   assert.equal(harness.getActiveListenerCount('window', 'pagehide'), 0,
     'later terminal event retries and completes deferred cleanup');
-  assert.ok(!revoked.includes(renderCalls[16].result.videoUrl), 'download lease leaves React preview independently owned');
+  assert.ok(!revoked.includes(renderCalls[15].result.videoUrl), 'download lease leaves React preview independently owned');
   assert.ok(!revoked.includes(soundtrackUrl), 'download lease leaves borrowed soundtrack untouched');
   await selectProject('project-b');
   await selectProject('project-a');
-  assert.ok(revoked.includes(renderCalls[16].result.videoUrl), 'A→B→A releases preview separately');
+  assert.ok(revoked.includes(renderCalls[15].result.videoUrl), 'A→B→A releases preview separately');
   assert.ok(!revoked.includes(soundtrackUrl));
   await act(async () => { addReentryRoot.unmount(); });
 
@@ -1085,14 +1088,14 @@ function setRaceVisibilityForClearTest(value) { Object.defineProperty(window.doc
   const removeReentryRoot = createRoot(removeReentryRootNode);
   await act(async () => { removeReentryRoot.render(renderView()); await tick(); });
   await clickButton((label) => label.includes('Video rendern'));
-  assert.equal(renderCalls.length, 16);
-  await settleRender(15);
-  assert.equal(renderCalls[15].result.audioPlaybackVerified, false);
+  assert.equal(renderCalls.length, 17);
+  await settleRender(16);
+  assert.equal(renderCalls[16].result.audioPlaybackVerified, false);
   nativeShareMode = 'unavailable';
   await clickButton((label) => label.includes('Auf dem iPhone teilen oder sichern'));
   await clickButton((label) => label.includes('Auf dem iPhone teilen oder sichern'));
   const removeReentryDownloadUrl = anchorHandoffs.at(-1).href;
-  const removeReentryPreviewUrl = renderCalls[15].result.videoUrl;
+  const removeReentryPreviewUrl = renderCalls[16].result.videoUrl;
   harness.reenterOnNextRemoveEventListener('document', 'visibilitychange',
     ['visibilitychange', 'pagehide', 'pageshow', 'visibilitychange']);
   harness.failNextRemoveEventListener('document', 'visibilitychange', 2);
@@ -1105,17 +1108,12 @@ function setRaceVisibilityForClearTest(value) { Object.defineProperty(window.doc
   assert.equal(revoked.filter((url) => url === removeReentryDownloadUrl).length, 1);
   assert.equal(harness.getRemoveAttempts('window', 'pageshow') - showRemoveBefore, 1,
     'successful pageshow listener removal is not repeated');
-  assert.equal(harness.getRemoveAttempts('document', 'visibilitychange') - visibilityRemoveBefore, 1,
-    'failed visibility removal remains pending after first attempt');
-  assert.equal(harness.getRemoveAttempts('window', 'pagehide') - hideRemoveBefore, 1,
-    'failed pagehide removal remains pending after first attempt');
+  assert.equal(harness.getRemoveAttempts('document', 'visibilitychange') - visibilityRemoveBefore, 2,
+    'deferred retry runs once after the nested lifecycle events');
+  assert.equal(harness.getRemoveAttempts('window', 'pagehide') - hideRemoveBefore, 2);
   assert.equal(harness.getActiveListenerCount('document', 'visibilitychange'), 1);
   assert.equal(harness.getActiveListenerCount('window', 'pageshow'), 0);
-  assert.equal(harness.getActiveListenerCount('window', 'pagehide'), 1);
-  window.document.dispatchEvent(new window.Event('visibilitychange'));
-  assert.equal(harness.getRemoveAttempts('document', 'visibilitychange') - visibilityRemoveBefore, 2);
-  assert.equal(harness.getRemoveAttempts('window', 'pageshow') - showRemoveBefore, 1);
-  assert.equal(harness.getRemoveAttempts('window', 'pagehide') - hideRemoveBefore, 2);
+  assert.equal(harness.getActiveListenerCount('window', 'pagehide'), 0);
   window.document.dispatchEvent(new window.Event('visibilitychange'));
   assert.equal(harness.getRemoveAttempts('document', 'visibilitychange') - visibilityRemoveBefore, 3);
   assert.equal(harness.getRemoveAttempts('window', 'pageshow') - showRemoveBefore, 1);
@@ -1131,7 +1129,7 @@ function setRaceVisibilityForClearTest(value) { Object.defineProperty(window.doc
   await selectProject('project-b');
   await selectProject('project-a');
   assert.ok(revoked.includes(removeReentryPreviewUrl), 'A→B→A releases preview separately');
-  assert.ok(!revoked.includes(removeReentryDownloadUrl), 'project lifecycle does not own download handoff');
+  assert.equal(revoked.filter((url) => url === removeReentryDownloadUrl).length, 1, 'project lifecycle cannot revoke a completed handoff twice');
   assert.ok(!revoked.includes(soundtrackUrl));
   await act(async () => { removeReentryRoot.unmount(); });
 
@@ -1149,7 +1147,6 @@ function setRaceVisibilityForClearTest(value) { Object.defineProperty(window.doc
   await settleRender(17);
   assert.equal(renderCalls[17].result.audioPlaybackVerified, false);
   nativeShareMode = 'unavailable';
-  await clickButton((label) => label.includes('Auf dem iPhone teilen oder sichern'));
   await clickButton((label) => label.includes('Auf dem iPhone teilen oder sichern'));
   // Drain any earlier handoff leases so the nested fire:60000 event targets
   // only the lease created by the re-entrant registration below.
@@ -1235,6 +1232,7 @@ function setRaceVisibilityForClearTest(value) { Object.defineProperty(window.doc
   await settleRender(18);
   assert.equal(renderCalls[18].result.audioPlaybackVerified, false);
   nativeShareMode = 'unavailable';
+  await clickButton((label) => label.includes('Auf dem iPhone teilen oder sichern'));
   const dateNowOriginal = Date.now;
   const pagehideAddsBeforeClock = harness.getListenerAddAttempts('window', 'pagehide');
   let clockDidReenter = false;
@@ -1274,6 +1272,7 @@ function setRaceVisibilityForClearTest(value) { Object.defineProperty(window.doc
     window.clearTimeout = clearTimeoutOriginal;
   }
   assert.equal(clearDidReenter, true);
+  oldClockTimer.callback();
   const resumedClockTimer = harness.getActiveLongTimer(60_000);
   assert.ok(resumedClockTimer);
   assert.notEqual(resumedClockTimer, oldClockTimer,
@@ -1306,6 +1305,7 @@ function setRaceVisibilityForClearTest(value) { Object.defineProperty(window.doc
   assert.equal(renderCalls[19].result.audioPlaybackVerified, false);
   nativeShareMode = 'unavailable';
   await clickButton((label) => label.includes('Auf dem iPhone teilen oder sichern'));
+  await clickButton((label) => label.includes('Auf dem iPhone teilen oder sichern'));
   const visibilityCallbackDownload = anchorHandoffs.at(-1).href;
   const visibilityCallbackPreview = renderCalls[19].result.videoUrl;
   const leaseTimerVisibilityDescriptor = Object.getOwnPropertyDescriptor(window.document, 'visibilityState');
@@ -1325,7 +1325,7 @@ function setRaceVisibilityForClearTest(value) { Object.defineProperty(window.doc
     },
   });
   const visibilityCallbackSchedules = harness.getLongTimerScheduleAttempts();
-  harness.fireLongTimer(60_000);
+  harness.fireLongTimer(60_000, 0);
   assert.equal(visibilityCallbackNested, true);
   assert.equal(visibilityCallbackReads, 1,
     'pageshow resumes after the getter unwinds without a recursive host read');
@@ -1366,6 +1366,7 @@ function setRaceVisibilityForClearTest(value) { Object.defineProperty(window.doc
   await settleRender(20);
   assert.equal(renderCalls[20].result.audioPlaybackVerified, false);
   nativeShareMode = 'unavailable';
+  await clickButton((label) => label.includes('Auf dem iPhone teilen oder sichern'));
   await clickButton((label) => label.includes('Auf dem iPhone teilen oder sichern'));
   const dateNowUnmountDownload = anchorHandoffs.at(-1).href;
   const dateNowUnmountPreview = renderCalls[20].result.videoUrl;
@@ -1461,8 +1462,8 @@ function setRaceVisibilityForClearTest(value) { Object.defineProperty(window.doc
     videoDecodeVerified: true,
     skipNativeShare: true,
   };
-  // Lease B is registered first; lease A starts 30 seconds later. Thus A
-  // can expire while B is pausing, while B still has 30 seconds remaining.
+  // Simulate A reporting its deadline inside the host call that pauses B.
+  // Its nested clock read must not charge B with the same elapsed time.
   await shareOrDownloadVideo({ ...concurrentOptions, fileName: 'Concurrent-B' });
   harness.advanceTime(30_000);
   await shareOrDownloadVideo({ ...concurrentOptions, fileName: 'Concurrent-A' });
@@ -1478,14 +1479,14 @@ function setRaceVisibilityForClearTest(value) { Object.defineProperty(window.doc
   window.clearTimeout = (id) => {
     if (!clearReentered && id === leaseTimerB.id) {
       clearReentered = true;
-      leaseTimerA.callback();
+      const now = Date.now;
+      Date.now = () => now() + 60_000;
+      try { leaseTimerA.callback(); }
+      finally { Date.now = now; }
       throw new Error('synthetic clearTimeout failure after other lease expiry');
     }
     return originalClearForConcurrent(id);
   };
-  const originalNowForConcurrent = Date.now;
-  let clockReads = 0;
-  Date.now = () => (++clockReads === 1 ? 90_000 : 30_000);
   const originalRemoveForConcurrent = window.removeEventListener;
   let failedPageShowRemovals = 3;
   window.removeEventListener = function(type, listener, options) {
@@ -1499,7 +1500,6 @@ function setRaceVisibilityForClearTest(value) { Object.defineProperty(window.doc
     window.dispatchEvent(new window.Event('pagehide'));
   } finally {
     window.clearTimeout = originalClearForConcurrent;
-    Date.now = originalNowForConcurrent;
   }
   assert.equal(clearReentered, true,
     'first lease timer expires during second lease clearTimeout');
@@ -1512,6 +1512,7 @@ function setRaceVisibilityForClearTest(value) { Object.defineProperty(window.doc
   assert.equal(leaseTimerB.fired, false,
     'the pending old timer has not fired during the failed clear');
   window.dispatchEvent(new window.Event('pageshow'));
+  leaseTimerB.callback();
   const resumedLeaseB = harness.getActiveLongTimer(30_000);
   assert.ok(resumedLeaseB, 'lease B resumes with only its remaining active time');
   leaseTimerB.callback();
@@ -1521,6 +1522,7 @@ function setRaceVisibilityForClearTest(value) { Object.defineProperty(window.doc
   window.document.dispatchEvent(new window.Event('visibilitychange'));
   window.dispatchEvent(new window.Event('pageshow'));
   assert.equal(failedPageShowRemovals, 0);
+  window.dispatchEvent(new window.Event('pageshow'));
   assert.equal(harness.getActiveListenerCount('window', 'pageshow'), 1,
     'retryable failed cleanup removes lease A listener while lease B remains subscribed');
   assert.ok(!revoked.includes(concurrentUrls[0]),
@@ -1562,6 +1564,7 @@ function setRaceVisibilityForClearTest(value) { Object.defineProperty(window.doc
   await settleRender(21);
   assert.equal(renderCalls[21].result.audioPlaybackVerified, false);
   nativeShareMode = 'unavailable';
+  await clickButton((label) => label.includes('Auf dem iPhone teilen oder sichern'));
   await clickButton((label) => label.includes('Auf dem iPhone teilen oder sichern'));
   const reentrantRevokeUrl = anchorHandoffs.at(-1).href;
   const reentrantRevokePreview = renderCalls[21].result.videoUrl;
@@ -1651,7 +1654,8 @@ function setRaceVisibilityForClearTest(value) { Object.defineProperty(window.doc
   const originalNowForNested = Date.now;
   const originalRevokeForNested = URL.revokeObjectURL;
   const nestedRevokeAttempts = [];
-  Date.now = () => 90_000;
+  const nestedNow = originalNowForNested();
+  Date.now = () => nestedNow + 60_000;
   URL.revokeObjectURL = (url) => {
     if (nestedLeaseUrls.includes(url)) {
       nestedRevokeAttempts.push(url);

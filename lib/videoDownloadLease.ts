@@ -204,13 +204,13 @@ export function scheduleDownloadUrlRevocation(
       armRequestedWhileTimerSchedule = true;
       return;
     }
-    if (revoked || pageHidden || timerId !== null || timerSchedulingGeneration !== null) return;
+    if (revoked || pageHidden || (timerId !== null && remainingMs > 0) || timerSchedulingGeneration !== null) return;
     if (!visibilityAlreadyConfirmed) {
       const visibilityState = readVisibilityState();
       // A nested getter callback may pause/resume the page. Only proceed when
       // the final observed state is visible and no nested callback owns a timer.
       if (revoked || pageHidden || visibilityState === null || visibilityState === 'hidden' ||
-          timerId !== null || timerSchedulingGeneration !== null) return;
+          (timerId !== null && remainingMs > 0) || timerSchedulingGeneration !== null) return;
     }
     if (remainingMs <= 0) { revokeOnce(); return; }
     const generation = ++timerGeneration;
@@ -346,8 +346,28 @@ export function scheduleDownloadUrlRevocation(
           timerId === null && timerSchedulingGeneration === null) arm();
       return;
     }
-    if (visibilityState === null || visibilityState === 'hidden') clearTimer();
-    else arm();
+    if (visibilityState === null || visibilityState === 'hidden') {
+      clearTimer();
+      return;
+    }
+    if (pageHidden) return;
+    const startedAt = timerStartedAt;
+    if (timerId !== null && startedAt !== null && !clockReadInProgress) {
+      // A visible timer can be throttled. Reconcile an expired lease without
+      // replacing an active timer that still has time left.
+      let elapsed = 0;
+      try { elapsed = readClock() - startedAt; }
+      catch { /* the existing timer still owns cleanup */ }
+      if (!revoked && !pageHidden && generationBeforeVisibilityRead === timerGeneration && elapsed >= remainingMs) {
+        revokeOnce();
+      }
+      if (armRequestedWhileClockRead && !clockReadInProgress && !timerClearInProgress) {
+        armRequestedWhileClockRead = false;
+        arm();
+      }
+      return;
+    }
+    arm();
   }
 
   function onPageShow() {
