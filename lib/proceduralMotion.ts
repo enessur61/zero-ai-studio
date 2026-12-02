@@ -14,6 +14,7 @@ export interface ProceduralSceneInput {
   characterKey?: string;
   actionContext?: string;
   mouthOpen?: number;
+  sceneText?: string;
 }
 
 export type ProceduralSceneTheme = 'space' | 'nature' | 'city' | 'technology' | 'science' | 'finance' | 'mystery' | 'cinematic';
@@ -99,7 +100,7 @@ function wrapCanvasText(ctx: CanvasRenderingContext2D, text: string, maxWidth: n
 
 /** Deterministic, offline motion graphics: no remote assets, API keys or GPU. */
 export function drawProceduralScene(input: ProceduralSceneInput): void {
-  const { ctx, width, height, progress, title, location, timeOfDay, sceneContext, sceneIndex, durationSec, characterKey, actionContext, mouthOpen } = input;
+  const { ctx, width, height, progress, title, location, timeOfDay, sceneContext, sceneIndex, durationSec, characterKey, actionContext, mouthOpen, sceneText } = input;
   // Preserve the compositor's crossfade alpha and all caller canvas state.
   ctx.save();
   const baseAlpha = ctx.globalAlpha;
@@ -128,7 +129,7 @@ export function drawProceduralScene(input: ProceduralSceneInput): void {
 
   // Only use the indoor actor rig for an explicitly indoor narrative shot; retain other themed fallbacks.
   const actionText = actionContext && resolveNarrativeAction(actionContext) ? actionContext : context;
-  if ((theme === 'mystery' || theme === 'cinematic' || Boolean(characterKey)) && /(flur|corridor|hallway|wohnung|apartment|tür|tuer|door|zimmer|room|küche|kitchen)/i.test(context) && drawNarrativeAction(ctx, width, height, p, actionText, durationSec, characterKey, mouthOpen)) {
+  if ((theme === 'mystery' || theme === 'cinematic' || Boolean(characterKey)) && /(flur|corridor|hallway|wohnung|apartment|tür|tuer|door|zimmer|room|küche|kitchen)/i.test(context) && drawNarrativeAction(ctx, width, height, p, actionText, durationSec, characterKey, mouthOpen, location, sceneText)) {
     ctx.restore();
     return;
   }

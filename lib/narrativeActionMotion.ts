@@ -41,13 +41,25 @@ export function narrativeCostumeAccent(characterKey?: string): string {
   return ['#26354a', '#35303e', '#233b39', '#343947'][(hash >>> 0) % 4];
 }
 
+/** Door motion is staged: reach the handle, then open the panel. */
+export function narrativeDoorStage(progress: number, durationSec: number) {
+  const p = Math.max(0, Math.min(1, Number.isFinite(progress) ? progress : 0));
+  const duration = Number.isFinite(durationSec) && durationSec > 0 ? Math.min(durationSec, 1200) : 4;
+  const elapsed = p * duration;
+  const contactTime = Math.min(0.9, duration * 0.4);
+  const openTime = Math.min(1.3, duration - contactTime);
+  const smooth = (v: number) => { const t = Math.max(0, Math.min(1, v)); return t * t * (3 - 2 * t); };
+  return { contact: smooth(elapsed / contactTime), opening: smooth((elapsed - contactTime) / openTime) };
+}
+
 /** Draw a distinct, moving 2D shot instead of a text card for explicit narrative actions. */
-export function drawNarrativeAction(ctx: CanvasRenderingContext2D, width: number, height: number, progress: number, context: string, durationSec = 4, characterKey?: string, mouthOpen = 0): boolean {
+export function drawNarrativeAction(ctx: CanvasRenderingContext2D, width: number, height: number, progress: number, context: string, durationSec = 4, characterKey?: string, mouthOpen = 0, location = '', sceneText = ''): boolean {
   const action = resolveNarrativeAction(context);
   if (!action || !Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) return false;
   const pose = narrativePose(action, progress, durationSec);
   const costumeAccent = narrativeCostumeAccent(characterKey);
-  const x = width * pose.x, foot = height * (0.86 - pose.bob);
+  const doorStage = narrativeDoorStage(progress, durationSec);
+  const x = width * (action === 'door' ? 0.53 + 0.03 * doorStage.contact : pose.x), foot = height * (0.86 - pose.bob);
   const s = Math.min(height * pose.size, width * 1.15);
   const hip = foot - s * 0.44, shoulder = foot - s * 0.76, head = foot - s * 0.89;
   const path = (points: Array<[number, number]>, color: string) => {
@@ -63,17 +75,42 @@ export function drawNarrativeAction(ctx: CanvasRenderingContext2D, width: number
     const light = ctx.createLinearGradient(0, 0, width, height);
     light.addColorStop(0, '#131b2b'); light.addColorStop(0.55, '#26344c'); light.addColorStop(1, '#080d18');
     ctx.fillStyle = light; ctx.fillRect(0, 0, width, height);
+    const apartment = /wohnung|apartment|wohnzimmer|living room|küche|kitchen/i.test(location) && action !== 'door';
     const vx = width * 0.52, vy = height * 0.43;
-    path([[0, 0], [vx, vy], [0, height]], '#121827');
-    path([[width, 0], [vx, vy], [width, height]], '#192438');
-    path([[0, height], [vx, vy], [width, height]], '#0a101c');
-    for (const edge of [0.12, 0.32, 0.68, 0.88]) line(vx, vy, width * edge, height, '#253348', Math.max(1, width * 0.002));
+    if (apartment) {
+      // A room is visually different from a corridor, while sharing the night palette.
+      ctx.fillStyle = '#202b3c'; ctx.fillRect(0, 0, width, height * 0.72);
+      ctx.fillStyle = '#0a101c'; ctx.fillRect(0, height * 0.72, width, height * 0.28);
+      const wx = width * 0.08, wy = height * 0.12, ww = width * 0.37, wh = height * 0.31;
+      ctx.fillStyle = '#080f20'; ctx.fillRect(wx, wy, ww, wh);
+      ctx.strokeStyle = '#4d6176'; ctx.lineWidth = Math.max(1, width * 0.006); ctx.strokeRect(wx, wy, ww, wh);
+      for (let i = 0; i < 6; i++) {
+        const bx = wx + ww * (0.03 + i * 0.16), bh = wh * (0.19 + ((i * 13) % 7) * 0.055);
+        ctx.fillStyle = '#142138'; ctx.fillRect(bx, wy + wh - bh, ww * 0.13, bh);
+        ctx.fillStyle = '#a4a37c'; ctx.fillRect(bx + ww * 0.035, wy + wh - bh * 0.65, ww * 0.025, wh * 0.025);
+      }
+      line(wx + ww / 2, wy, wx + ww / 2, wy + wh, '#4d6176', width * 0.006);
+      line(wx, wy + wh / 2, wx + ww, wy + wh / 2, '#4d6176', width * 0.006);
+      ctx.fillStyle = '#182131'; ctx.fillRect(width * 0.07, height * 0.61, width * 0.35, height * 0.17);
+      ctx.fillStyle = '#2c3748'; ctx.fillRect(width * 0.09, height * 0.6, width * 0.31, height * 0.07);
+      ctx.fillStyle = '#111a28'; ctx.fillRect(width * 0.09, height * 0.75, width * 0.025, height * 0.07);
+      ctx.fillRect(width * 0.375, height * 0.75, width * 0.025, height * 0.07);
+    } else {
+      path([[0, 0], [vx, vy], [0, height]], '#121827');
+      path([[width, 0], [vx, vy], [width, height]], '#192438');
+      path([[0, height], [vx, vy], [width, height]], '#0a101c');
+      for (const edge of [0.12, 0.32, 0.68, 0.88]) line(vx, vy, width * edge, height, '#253348', Math.max(1, width * 0.002));
+    }
     const doorX = width * 0.68, doorY = height * 0.22, doorW = width * 0.22, doorH = height * 0.49;
-    ctx.fillStyle = '#080d16'; ctx.fillRect(doorX, doorY, doorW, doorH);
-    ctx.strokeStyle = '#53667b'; ctx.lineWidth = Math.max(1, width * 0.004); ctx.strokeRect(doorX, doorY, doorW, doorH);
-    const panelWidth = doorW * (action === 'door' ? 1 - pose.reach * 0.76 : 0.96);
-    ctx.fillStyle = '#273347'; ctx.fillRect(doorX, doorY, panelWidth, doorH);
-    ctx.fillStyle = '#a1aabc'; ctx.fillRect(doorX + panelWidth * 0.83, doorY + doorH * 0.55, width * 0.016, height * 0.008);
+    const panelWidth = doorW * (action === 'door' ? 0.96 - doorStage.opening * 0.72 : 0.96);
+    const handleX = doorX + panelWidth * 0.83 + width * 0.008;
+    const handleY = doorY + doorH * 0.55 + height * 0.004;
+    if (!apartment) {
+      ctx.fillStyle = '#080d16'; ctx.fillRect(doorX, doorY, doorW, doorH);
+      ctx.strokeStyle = '#53667b'; ctx.lineWidth = Math.max(1, width * 0.004); ctx.strokeRect(doorX, doorY, doorW, doorH);
+      ctx.fillStyle = '#273347'; ctx.fillRect(doorX, doorY, panelWidth, doorH);
+      ctx.fillStyle = '#a1aabc'; ctx.fillRect(handleX - width * 0.008, handleY - height * 0.004, width * 0.016, height * 0.008);
+    }
     // Articulated limbs: one shared actor palette and opposing gait phases.
     const stride = pose.stride * s;
     ctx.lineCap = 'round';
@@ -92,8 +129,9 @@ export function drawNarrativeAction(ctx: CanvasRenderingContext2D, width: number
     const leftElbowY = shoulder + s * 0.15;
     line(x - s * 0.13, shoulder, leftElbowX, leftElbowY, '#243247', s * 0.075);
     line(leftElbowX, leftElbowY, x - s * 0.18 + stride, hip - s * 0.03, costumeAccent, s * 0.058);
-    const handX = x + s * (0.17 + (action === 'door' ? pose.reach * 0.24 : -pose.reach * 0.08));
-    const handY = hip - s * (0.03 + pose.reach * 0.31);
+    const restHandX = x + s * 0.17, restHandY = hip - s * 0.03;
+    const handX = action === 'door' ? restHandX + (handleX - restHandX) * doorStage.contact : restHandX - s * pose.reach * 0.08;
+    const handY = action === 'door' ? restHandY + (handleY - restHandY) * doorStage.contact : restHandY - s * pose.reach * 0.31;
     const elbowX = x + s * (0.18 + pose.reach * 0.05);
     const elbowY = shoulder + s * (0.15 - pose.reach * 0.035);
     line(x + s * 0.13, shoulder, elbowX, elbowY, '#26354a', s * 0.075);
@@ -110,6 +148,29 @@ export function drawNarrativeAction(ctx: CanvasRenderingContext2D, width: number
       ctx.fillStyle = '#070b13'; ctx.fillRect(handX - phoneW / 2, handY - phoneH, phoneW, phoneH);
       ctx.fillStyle = '#80bbd5'; ctx.fillRect(handX - phoneW * 0.36, handY - phoneH * 0.9, phoneW * 0.72, phoneH * 0.76);
       ctx.fillStyle = '#e0f4ff'; ctx.fillRect(handX - phoneW * 0.25, handY - phoneH * 0.73, phoneW * 0.5, phoneH * 0.08);
+      // Display only message content actually authored in the scene, not invented dialogue.
+      const message = /Nachricht:\s*([^.!?\n]{1,100}[.!?]?)/iu.exec(sceneText)?.[1]?.trim();
+      if (message && pose.reach >= 0.95 && typeof ctx.fillText === 'function') {
+        const px = width * 0.14, py = height * 0.12, pw = width * 0.72;
+        const unit = Math.min(width, height), pad = unit * 0.038, rowHeight = unit * 0.061;
+        const max = pw - 2 * pad, rows: string[] = [];
+        ctx.font = `600 ${Math.round(unit * 0.047)}px sans-serif`;
+        let row = '';
+        for (const word of message.split(/\s+/u)) {
+          const next = row ? row + ' ' + word : word;
+          if (row && ctx.measureText(next).width > max) { rows.push(row); row = word; }
+          else row = next;
+        }
+        if (row) rows.push(row);
+        const ph = Math.max(height * 0.13, pad * 2 + unit * 0.044 + rows.length * rowHeight);
+        ctx.fillStyle = '#080f1c'; ctx.fillRect(px, py, pw, ph);
+        ctx.strokeStyle = '#65849e'; ctx.lineWidth = width * 0.003; ctx.strokeRect(px, py, pw, ph);
+        ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+        ctx.fillStyle = '#9db7cb'; ctx.font = `600 ${Math.round(unit * 0.032)}px sans-serif`;
+        ctx.fillText('NEUE NACHRICHT', px + pad, py + pad);
+        ctx.fillStyle = '#e8eef5'; ctx.font = `600 ${Math.round(unit * 0.047)}px sans-serif`;
+        rows.forEach((value, i) => ctx.fillText(value, px + pad, py + pad + unit * 0.044 + i * rowHeight, max));
+      }
     }
     return true;
   } finally { ctx.restore(); }

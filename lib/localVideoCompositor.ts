@@ -220,6 +220,7 @@ function drawCoverFrame(
       characterKey,
       actionContext,
       mouthOpen,
+      sceneText: subtitle,
     });
   } else {
     const sourceWidth = img instanceof HTMLVideoElement ? img.videoWidth : img.width;

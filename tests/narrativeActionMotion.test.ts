@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { drawNarrativeAction, narrativePose, resolveNarrativeAction, narrativeCostumeAccent } from '../lib/narrativeActionMotion.ts';
+import { drawNarrativeAction, narrativePose, resolveNarrativeAction, narrativeCostumeAccent, narrativeDoorStage } from '../lib/narrativeActionMotion.ts';
 
 test('story context selects distinct action shots instead of arbitrary motifs', () => {
   assert.equal(resolveNarrativeAction('Elias liest die Nachricht auf seinem Handy'), 'phone');
@@ -71,4 +71,37 @@ test('mouth geometry changes with actual speech cue, with closed default', () =>
   assert.ok(ellipses.at(-1)![3] > closed * 3);
   drawNarrativeAction(ctx, 720, 1280, .3, 'Elias spricht', 4, 'elias', NaN);
   assert.equal(ellipses.at(-1)![3], closed);
+});
+
+test('door does not open before handle contact, then follows the same handle', () => {
+  assert.deepEqual(narrativeDoorStage(0, 10), { contact: 0, opening: 0 });
+  assert.ok(narrativeDoorStage(0.04, 10).contact > 0);
+  assert.equal(narrativeDoorStage(0.04, 10).opening, 0);
+  assert.equal(narrativeDoorStage(0.12, 10).contact, 1);
+  assert.ok(narrativeDoorStage(0.12, 10).opening > 0);
+  assert.deepEqual(narrativeDoorStage(1, 0.3), { contact: 1, opening: 1 });
+  const rectangles: number[][] = [], circles: number[][] = [];
+  const ctx = { save() {}, restore() {}, createLinearGradient() { return { addColorStop() {} }; },
+    fillRect(...args: number[]) { rectangles.push(args); }, strokeRect() {}, beginPath() {}, moveTo() {}, lineTo() {}, closePath() {}, fill() {}, stroke() {},
+    arc(...args: number[]) { circles.push(args); }, ellipse() {},
+  } as unknown as CanvasRenderingContext2D;
+  for (const progress of [0.12, 0.3, 0.95]) {
+    rectangles.length = 0; circles.length = 0;
+    drawNarrativeAction(ctx, 360, 640, progress, 'Elias öffnet die Tür', 10);
+    const [hx, hy, hw, hh] = rectangles[3];
+    assert.ok(Math.abs(circles[0][0] - (hx + hw / 2)) < 1e-8);
+    assert.ok(Math.abs(circles[0][1] - (hy + hh / 2)) < 1e-8);
+  }
+});
+test('phone insert shows only the authored first message, not unrelated prompt text', () => {
+  const text: string[] = [];
+  const ctx = { save() {}, restore() {}, createLinearGradient() { return { addColorStop() {} }; },
+    fillRect() {}, strokeRect() {}, beginPath() {}, moveTo() {}, lineTo() {}, closePath() {}, fill() {}, stroke() {}, arc() {}, ellipse() {},
+    measureText(value: string) { return {width: value.length * 9}; }, fillText(value: string) { text.push(value); },
+  } as unknown as CanvasRenderingContext2D;
+  drawNarrativeAction(ctx, 360, 640, 0.01, 'Elias liest sein Handy', 10, 'elias', 0, 'Dunkle Wohnung', 'Nachricht: Du hast mich gestern getötet. Cinematic storyboard frame');
+  assert.deepEqual(text, []);
+  drawNarrativeAction(ctx, 360, 640, 0.5, 'Elias liest sein Handy', 10, 'elias', 0, 'Dunkle Wohnung', 'Nachricht: Du hast mich gestern getötet. Cinematic storyboard frame');
+  assert.equal(text[0], 'NEUE NACHRICHT');
+  assert.equal(text.slice(1).join(' '), 'Du hast mich gestern getötet.');
 });
