@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { renderSceneSound, resolveSceneSound, SCENE_SOUND_GAIN, SCENE_SOUND_SAMPLE_RATE, SCENE_SOUND_DURATION_SEC } from '../lib/sceneSound.ts';
+import { renderSceneSound, renderSceneSoundBed, planSceneSound, resolveSceneSound, SCENE_SOUND_GAIN, SCENE_SOUND_SAMPLE_RATE, SCENE_SOUND_DURATION_SEC } from '../lib/sceneSound.ts';
 
 test('only supported explicit sound cues create effects', () => {
   assert.equal(resolveSceneSound('Leiser Regen am Fenster'), 'rain');
@@ -23,4 +23,34 @@ test('short local accents are deterministic, non-silent, bounded and fade at edg
   }
   assert.notDeepEqual(renderSceneSound('rain'), renderSceneSound('buzz'));
   assert.ok(0.72 + 0.22 + SCENE_SOUND_GAIN < 1);
+});
+
+test('ambience loops across a whole scene but never crosses its boundary', () => {
+  for (const kind of ['rain', 'wind'] as const) {
+    const pcm = renderSceneSoundBed(kind);
+    assert.equal(pcm.length, SCENE_SOUND_SAMPLE_RATE * 4);
+    assert.deepEqual(pcm, renderSceneSoundBed(kind));
+    assert.ok(pcm.every(x => Number.isFinite(x) && Math.abs(x) <= 1));
+    const { timing, points } = planSceneSound(kind, 4, 80, 10, 10);
+    assert.deepEqual(timing, { offsetSec: 10, durationSec: 10, loop: true });
+    assert.deepEqual(points, [{timeSec:10,gain:0},{timeSec:10.25,gain:SCENE_SOUND_GAIN},{timeSec:19.6,gain:SCENE_SOUND_GAIN},{timeSec:20,gain:0}]);
+    assert.deepEqual(planSceneSound(kind, 4, 80, 79, 10).timing, {offsetSec:79,durationSec:1,loop:false});
+  }
+});
+test('knocks and phone vibration remain short single effects', () => {
+  for (const kind of ['knock', 'buzz'] as const) {
+    assert.deepEqual(renderSceneSoundBed(kind), renderSceneSound(kind));
+    const {timing,points} = planSceneSound(kind, 1.6, 80, 20, 10);
+    assert.deepEqual(timing, {offsetSec:20.2,durationSec:1.6,loop:false});
+    assert.equal(points.at(-1)?.timeSec, timing.offsetSec + timing.durationSec);
+    const short = planSceneSound(kind, 1.6, 80, 79.9, 0.2);
+    assert.ok(short.timing.offsetSec + short.timing.durationSec <= 80 + 1e-9);
+    assert.ok(short.points.every((p,i) => i===0 || p.timeSec>short.points[i-1].timeSec));
+  }
+});
+test('ambience timeline rejects invalid input and keeps the existing headroom', () => {
+  assert.throws(() => planSceneSound('rain',4,1201,0,10), RangeError);
+  assert.throws(() => planSceneSound('rain',4,80,80,10), RangeError);
+  assert.throws(() => planSceneSound('rain',0,80,0,10), RangeError);
+  assert.ok(0.72+0.22+SCENE_SOUND_GAIN<1);
 });

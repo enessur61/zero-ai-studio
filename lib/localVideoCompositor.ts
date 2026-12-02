@@ -1,4 +1,4 @@
-import { renderSceneSound, resolveSceneSound, SCENE_SOUND_GAIN, SCENE_SOUND_SAMPLE_RATE, SCENE_SOUND_DURATION_SEC, type SceneSound } from './sceneSound.ts';
+import { renderSceneSoundBed, planSceneSound, resolveSceneSound, SCENE_SOUND_SAMPLE_RATE, type SceneSound } from './sceneSound.ts';
 import { cinematicCamera, hasActorDialogue, mouthAtFrame, speechMouthFrames, sceneTransitionAlphas } from './cinematicMotion.ts';
 import { sceneSpeechText } from './sceneSpeech.ts';
 import type { FilmScene } from '../types/zero.ts';
@@ -498,6 +498,7 @@ export async function renderTimelineVideo(
 
       // Only add explicitly authored cues to an already established audio mix.
       // Reuse a maximum of four short PCM buffers and the common recorder clock.
+      // Rain/wind sustain the authored scene; knocks and buzzes are one-shot.
       if (hasAudioTrack && typeof audioCtx.createBuffer === 'function') {
         const soundBuffers = new Map<SceneSound, AudioBuffer>();
         for (let sceneIndex = 0; sceneIndex < renderScenes.length; sceneIndex++) {
@@ -505,12 +506,10 @@ export async function renderTimelineVideo(
           const kind = resolveSceneSound(renderScenes[sceneIndex].soundCue || '');
           if (!kind) continue;
           const frame = framePlan[sceneIndex];
-          const lead = Math.min(0.2, frame.durationSec / 4);
-          const duration = Math.min(SCENE_SOUND_DURATION_SEC, frame.durationSec - lead);
-          if (duration <= 0) continue;
+          if (frame.durationSec <= 0) continue;
           let buffer = soundBuffers.get(kind);
           if (!buffer) {
-            const pcm = renderSceneSound(kind);
+            const pcm = renderSceneSoundBed(kind);
             buffer = audioCtx.createBuffer(1, pcm.length, SCENE_SOUND_SAMPLE_RATE);
             buffer.getChannelData(0).set(pcm);
             soundBuffers.set(kind, buffer);
@@ -520,10 +519,11 @@ export async function renderTimelineVideo(
           const gain = audioCtx.createGain();
           gain.gain.value = 0;
           source.connect(gain).connect(dest);
-          const timing = videoAudioTiming('voice', buffer.duration, renderDuration, frame.startSec + lead, duration);
+          const { timing, points } = planSceneSound(kind, buffer.duration, renderDuration, frame.startSec, frame.durationSec);
+          source.loop = timing.loop;
           scheduledSources.push(source);
           sourceTimings.set(source, timing);
-          voiceAutomation.push({ param: gain.gain, points: voiceGainEnvelope(timing, SCENE_SOUND_GAIN) });
+          voiceAutomation.push({ param: gain.gain, points });
         }
       }
 
