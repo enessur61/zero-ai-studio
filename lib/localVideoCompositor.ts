@@ -16,7 +16,7 @@ import { createSceneMediaPreload, remainingFrameDelayMs } from './sceneMediaPrel
 import { getRecordingMimeError, videoRecorderMimeCandidates, chooseVideoRecorder } from './videoRecorderMime.ts';
 import { createContinuousAudioCarrier } from './continuousAudioCarrier.ts';
 import { buildVideoSubtitleCues, subtitleAtFrame, videoSubtitlesToSrt, type SubtitleCue } from './videoSubtitles.ts';
-import { videoAudioGains, videoAudioTiming, fitVideoVoiceTiming, startVideoAudioSource, voiceGainEnvelope, type VideoAudioTiming } from './videoAudioMix.ts';
+import { videoAudioGains, videoAudioTiming, fitDecodedVoiceTiming, assertCompleteVoiceTiming, startVideoAudioSource, voiceGainEnvelope, type VideoAudioTiming } from './videoAudioMix.ts';
 import { musicGainEnvelope, scheduleMusicGain, type GainPoint } from './videoAudioEnvelope.ts';
 
 export interface VideoRenderOptions {
@@ -469,12 +469,13 @@ export async function renderTimelineVideo(
               continue;
             }
             throwIfAborted();
+            const voiceTiming = fitDecodedVoiceTiming(voiceBuf, renderDuration, timing.startSec, timing.durationSec);
+            assertCompleteVoiceTiming(voiceTiming, options.requireSceneVoiceovers === true, sc.title);
             const voiceSource = audioCtx.createBufferSource();
             voiceSource.buffer = voiceBuf;
             const vGain = audioCtx.createGain();
             vGain.gain.value = 0;
             voiceSource.connect(vGain).connect(dest);
-            const voiceTiming = fitVideoVoiceTiming(voiceBuf.duration, renderDuration, timing.startSec, timing.durationSec);
             voiceGains.push({ param: vGain.gain, timing: voiceTiming });
             voiceSource.playbackRate.value = voiceTiming.playbackRate;
             voiceSource.loop = voiceTiming.loop;

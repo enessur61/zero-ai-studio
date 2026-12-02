@@ -60,3 +60,53 @@ export function voiceGainEnvelope(timing: VideoAudioTiming, gain: number): Array
     { timeSec: end, gain: 0 },
   ];
 }
+
+export interface DecodedVoiceSamples {
+  duration: number;
+  sampleRate?: number;
+  length?: number;
+  numberOfChannels?: number;
+  getChannelData?(channel: number): Float32Array;
+}
+
+/** Retain the natural playback rate when excess duration is only digital silence.
+ * Inspect at most two seconds at the tail, without copying PCM or touching leading speech.
+ * Preserve an 80ms quiet tail and require every channel to be quiet below -80dBFS.
+ */
+export function fitDecodedVoiceTiming(buffer: DecodedVoiceSamples, filmDuration: number, sceneStart: number, sceneDuration: number): FittedVoiceTiming & { trimmedSilenceSec: number } {
+  const original = fitVideoVoiceTiming(buffer.duration, filmDuration, sceneStart, sceneDuration);
+  const available = Math.min(sceneDuration, filmDuration - sceneStart);
+  const excess = buffer.duration - available;
+  const rate = buffer.sampleRate ?? 0, length = buffer.length ?? 0, channels = buffer.numberOfChannels ?? 0;
+  if (excess <= 0 || !Number.isInteger(rate) || rate < 1 || rate > 192000 ||
+      !Number.isSafeInteger(length) || length < 1 || Math.abs(length / rate - buffer.duration) > 1 / rate ||
+      !Number.isInteger(channels) || channels < 1 || channels > 8 || !buffer.getChannelData) {
+    return { ...original, trimmedSilenceSec: 0 };
+  }
+  const guard = Math.ceil(0.08 * rate);
+  const maxTrim = Math.min(Math.floor(excess * rate + 1e-7), Math.floor(2 * rate), length - guard - 1);
+  if (maxTrim <= 0) return { ...original, trimmedSilenceSec: 0 };
+  const maxScan = Math.min(length, maxTrim + guard);
+  let quiet = maxScan;
+  for (let channel = 0; channel < channels && quiet > guard; channel++) {
+    const pcm = buffer.getChannelData(channel);
+    if (pcm.length !== length) return { ...original, trimmedSilenceSec: 0 };
+    let count = 0;
+    while (count < quiet) {
+      const sample = pcm[length - 1 - count];
+      if (!Number.isFinite(sample) || Math.abs(sample) > 0.0001) break;
+      count++;
+    }
+    quiet = count;
+  }
+  const trimmedSilenceSec = Math.min(maxTrim, Math.max(0, quiet - guard)) / rate;
+  if (!trimmedSilenceSec) return { ...original, trimmedSilenceSec: 0 };
+  return { ...fitVideoVoiceTiming(buffer.duration - trimmedSilenceSec, filmDuration, sceneStart, sceneDuration), trimmedSilenceSec };
+}
+
+/** A required voice recording must not be silently cut to make the video fit. */
+export function assertCompleteVoiceTiming(timing: FittedVoiceTiming, required: boolean, sceneTitle: string): void {
+  if (required && timing.truncatedSourceSec > 0.000001) {
+    throw new Error(`Sprecheraufnahme „${sceneTitle}“ passt nicht vollständig in die Szene. Bitte Szenendauer verlängern oder Sprechertext kürzen; ZERO schneidet Pflicht-Sprecheraufnahmen nicht ab.`);
+  }
+}
