@@ -1,3 +1,5 @@
+import { MAX_VOICE_PLAYBACK_RATE } from './videoAudioMix.ts';
+
 export interface VoiceScene { id: string; durationSec: number; audioDataUrl?: string; }
 export interface VoiceScenePlan<T> { scenes: T[]; warnings: string[]; }
 
@@ -9,12 +11,25 @@ export function planVoiceSceneDurations<T extends VoiceScene>(scenes: readonly T
   const durations = scenes.map(s => Math.max(2, Math.round(s.durationSec)));
   const originalTotal = durations.reduce((sum,d) => sum+d,0);
   if (originalTotal > maxDuration) throw new RangeError('Szenen überschreiten das Filmlimit.');
-  const minimums = scenes.map((scene,i) => {
+  const minimumsAtRate = (rate: number) => scenes.map((scene,i) => {
     if (!scene.audioDataUrl) return 2;
     const duration = measured.get(scene.id);
     // Unmeasured audio is not a donor: its existing scene time is protected.
-    return typeof duration === 'number' && Number.isFinite(duration) && duration > 0 ? Math.max(2, Math.min(maxDuration, Math.ceil(duration))) : durations[i];
+    return typeof duration === 'number' && Number.isFinite(duration) && duration > 0 ? Math.max(2, Math.min(maxDuration, Math.ceil(duration / rate))) : durations[i];
   });
+  let minimums = minimumsAtRate(1);
+  const sum = (values: number[]) => values.reduce((total, value) => total + value, 0);
+  // Prefer natural speech. At the hard duration limit, reserve sufficient time
+  // for every recording at the lowest feasible common speed before reallocating.
+  if (sum(minimums) > maxDuration && sum(minimumsAtRate(MAX_VOICE_PLAYBACK_RATE)) <= maxDuration) {
+    let low = 1, high = MAX_VOICE_PLAYBACK_RATE;
+    for (let step = 0; step < 32; step++) {
+      const middle = (low + high) / 2;
+      if (sum(minimumsAtRate(middle)) <= maxDuration) high = middle;
+      else low = middle;
+    }
+    minimums = minimumsAtRate(high);
+  }
   const needs = durations.map((d,i) => Math.max(0,minimums[i]-d));
   const required = needs.reduce((sum,d)=>sum+d,0);
   const spare = durations.map((d,i)=>Math.max(0,d-minimums[i]));
@@ -40,7 +55,11 @@ export function planVoiceSceneDurations<T extends VoiceScene>(scenes: readonly T
   else if (durations.some((d,i)=>d!==Math.max(2,Math.round(scenes[i].durationSec)))) warnings.push('Sprecher-Timeline: verfügbare Szenenzeit neu verteilt; Filmlänge unverändert.');
   scenes.forEach((s,i)=>{
     const duration=measured.get(s.id);
-    if (s.audioDataUrl && typeof duration==='number' && Number.isFinite(duration) && duration>durations[i]) warnings.push(`Szene ${s.id}: Sprecheraufnahme passt nicht vollständig in die verfügbare Zeit; begrenzte Beschleunigung oder Kürzung beim Export erforderlich.`);
+    if (s.audioDataUrl && typeof duration==='number' && Number.isFinite(duration) && duration>durations[i]) {
+      warnings.push(duration > durations[i] * MAX_VOICE_PLAYBACK_RATE + 0.000001
+        ? `Szene ${s.id}: Sprecheraufnahme passt nicht vollständig in die verfügbare Zeit; begrenzte Beschleunigung oder Kürzung beim Export erforderlich.`
+        : `Szene ${s.id}: Sprecheraufnahme passt mit begrenzter Beschleunigung in die Szene.`);
+    }
   });
   return {scenes:scenes.map((s,i)=>({...s,durationSec:durations[i]})),warnings};
 }
