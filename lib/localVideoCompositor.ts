@@ -4,6 +4,7 @@ import { sceneSpeechText } from './sceneSpeech.ts';
 import type { FilmScene } from '../types/zero.ts';
 import { MAX_VIDEO_DURATION_SEC, normalizeSceneDurationsForRender } from '../server/filmLimits.ts';
 import { drawProceduralScene } from './proceduralMotion.ts';
+import { createSceneLayerRenderer } from './sceneLayer.ts';
 import { inspectMp4Tracks } from './mp4Tracks.ts';
 import { assertMp4TimelineMatches, inspectMp4Timeline } from './mp4Timeline.ts';
 import { createVideoChunkSink } from './videoChunkSink.ts';
@@ -176,6 +177,7 @@ export async function measureVideoVoiceDuration(ctx: AudioContext, url: string, 
 }
 
 function drawCoverFrame(
+  sceneLayer: ReturnType<typeof createSceneLayerRenderer>,
   ctx: CanvasRenderingContext2D,
   img: HTMLImageElement | HTMLVideoElement | null,
   width: number,
@@ -194,46 +196,48 @@ function drawCoverFrame(
   actionContext?: string,
   mouthOpen = 0
 ): void {
-  ctx.save();
-  ctx.globalAlpha = alpha;
   const camera = cinematicCamera(movement, progress);
 
   if (!img) {
-    if (camera.zoom !== 1) {
-      ctx.translate(width * (0.5 + camera.x), height * (0.5 + camera.y));
-      ctx.scale(camera.zoom, camera.zoom);
-      ctx.translate(-width / 2, -height / 2);
-    }
-    // Offline, deterministic motion graphics. This is a genuine animated
-    // scene render, not a claim of photorealistic generative footage.
-    drawProceduralScene({
-      ctx,
-      width,
-      height,
-      progress,
-      title,
-      location: sceneLocation,
-      timeOfDay: sceneTimeOfDay,
-      sceneContext: [subtitle, sceneContext].filter(Boolean).join(' '),
-      sceneIndex,
-      durationSec,
-      characterKey,
-      actionContext,
-      mouthOpen,
-      sceneText: subtitle,
+    sceneLayer.draw(ctx, alpha, (ctx) => {
+      if (camera.zoom !== 1) {
+        ctx.translate(width * (0.5 + camera.x), height * (0.5 + camera.y));
+        ctx.scale(camera.zoom, camera.zoom);
+        ctx.translate(-width / 2, -height / 2);
+      }
+      // Offline, deterministic motion graphics. This is a genuine animated
+      // scene render, not a claim of photorealistic generative footage.
+      drawProceduralScene({
+        ctx,
+        width,
+        height,
+        progress,
+        title,
+        location: sceneLocation,
+        timeOfDay: sceneTimeOfDay,
+        sceneContext: [subtitle, sceneContext].filter(Boolean).join(' '),
+        sceneIndex,
+        durationSec,
+        characterKey,
+        actionContext,
+        mouthOpen,
+        sceneText: subtitle,
+      });
     });
   } else {
-    const sourceWidth = img instanceof HTMLVideoElement ? img.videoWidth : img.width;
-    const sourceHeight = img instanceof HTMLVideoElement ? img.videoHeight : img.height;
-    const baseScale = Math.max(width / sourceWidth, height / sourceHeight);
-    const drawW = sourceWidth * baseScale * camera.zoom;
-    const drawH = sourceHeight * baseScale * camera.zoom;
-    const drawX = (width - drawW) / 2 + width * camera.x;
-    const drawY = (height - drawH) / 2 + height * camera.y;
-    ctx.drawImage(img, drawX, drawY, drawW, drawH);
+    ctx.save();
+    try {
+      ctx.globalAlpha = alpha;
+      const sourceWidth = img instanceof HTMLVideoElement ? img.videoWidth : img.width;
+      const sourceHeight = img instanceof HTMLVideoElement ? img.videoHeight : img.height;
+      const baseScale = Math.max(width / sourceWidth, height / sourceHeight);
+      const drawW = sourceWidth * baseScale * camera.zoom;
+      const drawH = sourceHeight * baseScale * camera.zoom;
+      const drawX = (width - drawW) / 2 + width * camera.x;
+      const drawY = (height - drawH) / 2 + height * camera.y;
+      ctx.drawImage(img, drawX, drawY, drawW, drawH);
+    } finally { ctx.restore(); }
   }
-
-  ctx.restore();
 }
 
 /** Draw one current-scene subtitle after visual crossfades, never an outgoing subtitle. */
@@ -379,7 +383,8 @@ export async function renderTimelineVideo(
   const loadedVideos: Array<HTMLVideoElement | null> = new Array(renderScenes.length).fill(null);
 
   const canvas = document.createElement('canvas');
-  const releaseCanvas = () => { canvas.width = 0; canvas.height = 0; };
+  const sceneLayer = createSceneLayerRenderer(width, height);
+  const releaseCanvas = () => { sceneLayer.release(); canvas.width = 0; canvas.height = 0; };
   canvas.width = width;
   canvas.height = height;
   const ctx = canvas.getContext('2d');
@@ -868,6 +873,7 @@ export async function renderTimelineVideo(
           const previousImage = loadedVideos[sIdx - 1] ?? loadedImages[sIdx - 1];
           const blend = sceneTransitionAlphas((f + 1) / transitionFrames);
           drawCoverFrame(
+            sceneLayer,
             ctx,
             previousImage,
             width,
@@ -887,6 +893,7 @@ export async function renderTimelineVideo(
             0
           );
           drawCoverFrame(
+            sceneLayer,
             ctx,
             img,
             width,
@@ -908,6 +915,7 @@ export async function renderTimelineVideo(
         } else {
           const fadeInAlpha = sIdx === 0 && f < 10 ? f / 10 : 1;
           drawCoverFrame(
+            sceneLayer,
             ctx,
             img,
             width,
