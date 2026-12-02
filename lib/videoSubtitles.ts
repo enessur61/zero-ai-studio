@@ -1,4 +1,4 @@
-import { sceneSpeechText } from './sceneSpeech.ts';
+import { sceneSpeechText, spokenGermanText } from './sceneSpeech.ts';
 
 export interface SubtitleScene {
   subtitleText?: string;
@@ -22,22 +22,34 @@ export function buildVideoSubtitleCues(scenes: readonly SubtitleScene[], frames:
     const voice = voiceDurations.get(index);
     const available = typeof voice === 'number' && Number.isFinite(voice) && voice > 0 ? Math.min(count, Math.max(1, Math.ceil(voice * fps))) : count;
     const pages: string[] = [];
-    let page = '';
-    let words = 0;
-    for (const word of text.split(' ')) {
-      if (page && (words >= 7 || Array.from(page + ' ' + word).length > 58)) {
-        pages.push(page);
-        page = '';
-        words = 0;
+    // Keep clock readings together, and prefer a sentence/clause boundary
+    // when the next page would otherwise begin in the middle of a phrase.
+    const tokens = text.match(/(?:[01]?\d|2[0-3]):[0-5]\d Uhr(?=$|\s|[.,!?…:;"»”’)])\S*|\S+/gu) ?? [];
+    for (let start = 0; start < tokens.length;) {
+      let end = start;
+      let words = 0;
+      let lastBoundary = start;
+      let page = '';
+      while (end < tokens.length) {
+        const token = tokens[end];
+        const next = page ? `${page} ${token}` : token;
+        const nextWords = words + token.split(' ').length;
+        if (page && (nextWords > 7 || Array.from(next).length > 58)) break;
+        page = next;
+        words = nextWords;
+        end++;
+        if (/[,.!?…:;]["»”’)]*$/u.test(token)) lastBoundary = end;
       }
-      page += (page ? ' ' : '') + word;
-      words++;
+      if (end < tokens.length && lastBoundary > start) end = lastBoundary;
+      pages.push(tokens.slice(start, end).join(' '));
+      start = end;
     }
-    if (page) pages.push(page);
     // In extreme short scenes, combine pages instead of silently losing any text.
     const cueCount = Math.min(available, pages.length);
     const grouped = Array.from({length: cueCount}, (_, i) => pages.slice(Math.floor(i * pages.length / cueCount), Math.floor((i + 1) * pages.length / cueCount)).join(' '));
-    const weights = grouped.map(value => Array.from(value).length);
+    const spokenCaptions = typeof voice === 'number' && Number.isFinite(voice) && voice > 0 &&
+      text === sceneSpeechText(scene).replace(/\s+/gu, ' ');
+    const weights = grouped.map(value => Array.from(spokenCaptions ? spokenGermanText(value) : value).length);
     const weightTotal = weights.reduce((sum, value) => sum + value, 0);
     let weightSoFar = 0;
     let boundary = 0;
