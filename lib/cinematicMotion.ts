@@ -1,0 +1,61 @@
+export interface SpeechSamples {
+  sampleRate: number;
+  length: number;
+  numberOfChannels: number;
+  getChannelData(channel: number): Float32Array;
+}
+
+/** Compact frame-aligned amplitude cues, not phoneme or speaker recognition. */
+export function speechMouthFrames(buffer: SpeechSamples, durationSec: number, playbackRate: number, fps: number): Float32Array {
+  if (!Number.isFinite(durationSec) || durationSec <= 0 || durationSec > 1200 ||
+      !Number.isFinite(playbackRate) || playbackRate <= 0 || playbackRate > 1.15 ||
+      !Number.isInteger(fps) || fps < 1 || fps > 60 ||
+      !Number.isFinite(buffer.sampleRate) || buffer.sampleRate <= 0 ||
+      !Number.isSafeInteger(buffer.length) || buffer.length < 1 ||
+      !Number.isInteger(buffer.numberOfChannels) || buffer.numberOfChannels < 1) return new Float32Array(0);
+  const channels = Array.from({ length: Math.min(2, buffer.numberOfChannels) }, (_, i) => buffer.getChannelData(i));
+  const count = Math.ceil(durationSec * fps);
+  const out = new Float32Array(count);
+  const sourcePerFrame = buffer.sampleRate * playbackRate / fps;
+  for (let frame = 0; frame < count; frame++) {
+    const from = Math.floor(frame * sourcePerFrame);
+    const to = Math.min(buffer.length, Math.ceil(Math.min((frame + 1) / fps, durationSec) * buffer.sampleRate * playbackRate));
+    if (to <= from) continue;
+    const step = Math.max(1, Math.floor((to - from) / 96));
+    let energy = 0, samples = 0;
+    for (const channel of channels) {
+      for (let i = from; i < Math.min(to, channel.length); i += step) {
+        const sample = channel[i];
+        if (Number.isFinite(sample)) { energy += sample * sample; samples++; }
+      }
+    }
+    const rms = samples ? Math.sqrt(energy / samples) : 0;
+    out[frame] = Math.max(0, Math.min(1, (rms - 0.012) * 5));
+  }
+  return out;
+}
+
+/** Only a dialogue-only scene has a known on-screen voice in the current schema. */
+export function hasActorDialogue(scene: { narrationText?: string; dialogueText?: string }): boolean {
+  return !scene.narrationText?.trim() && Boolean(scene.dialogueText?.trim());
+}
+
+export function mouthAtFrame(frames: Float32Array | undefined, frame: number): number {
+  if (!frames || !Number.isInteger(frame) || frame < 0 || frame >= frames.length) return 0;
+  return Math.max(0, Math.min(1, frames[frame] || 0));
+}
+
+/** Normalized pan with enough overscan to keep the canvas covered at every aspect ratio. */
+export function cinematicCamera(movement: string, progress: number) {
+  const p = Math.max(0, Math.min(1, Number.isFinite(progress) ? progress : 0));
+  const ease = p * p * (3 - 2 * p);
+  let zoom = 1, x = 0, y = 0;
+  switch (movement) {
+    case 'Langsamer Zoom-In': zoom = 1.02 + ease * 0.14; break;
+    case 'Sanfter Zoom-Out': zoom = 1.16 - ease * 0.14; break;
+    case 'Schwenk Links': zoom = 1.14; x = (0.5 - ease) * 0.12; break;
+    case 'Schwenk Rechts': zoom = 1.14; x = (ease - 0.5) * 0.12; break;
+    case 'Vertikaler Tilt': zoom = 1.14; y = (0.5 - ease) * 0.12; break;
+  }
+  return { zoom, x, y };
+}

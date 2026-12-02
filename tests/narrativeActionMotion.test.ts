@@ -57,3 +57,18 @@ test('costume accent follows stable character identity across scenes', () => {
   assert.equal(narrativeCostumeAccent(), '#26354a');
   assert.ok(new Set(['elias', 'anna', 'mira', 'noah'].map(narrativeCostumeAccent)).size > 1);
 });
+
+test('mouth geometry changes with actual speech cue, with closed default', () => {
+  const ellipses: number[][] = [];
+  const ctx = { save() {}, restore() {}, createLinearGradient() { return { addColorStop() {} }; },
+    fillRect() {}, strokeRect() {}, beginPath() {}, moveTo() {}, lineTo() {}, closePath() {}, fill() {}, stroke() {}, arc() {},
+    ellipse(...args: number[]) { ellipses.push(args); },
+  } as unknown as CanvasRenderingContext2D;
+  assert.equal(resolveNarrativeAction('Elias spricht'), 'speak');
+  assert.equal(drawNarrativeAction(ctx, 720, 1280, .3, 'Elias spricht'), true);
+  const closed = ellipses.at(-1)![3];
+  drawNarrativeAction(ctx, 720, 1280, .3, 'Elias spricht', 4, 'elias', .8);
+  assert.ok(ellipses.at(-1)![3] > closed * 3);
+  drawNarrativeAction(ctx, 720, 1280, .3, 'Elias spricht', 4, 'elias', NaN);
+  assert.equal(ellipses.at(-1)![3], closed);
+});

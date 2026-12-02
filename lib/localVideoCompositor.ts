@@ -1,3 +1,5 @@
+import { renderSceneSound, resolveSceneSound, SCENE_SOUND_GAIN, SCENE_SOUND_SAMPLE_RATE, SCENE_SOUND_DURATION_SEC, type SceneSound } from './sceneSound.ts';
+import { cinematicCamera, hasActorDialogue, mouthAtFrame, speechMouthFrames } from './cinematicMotion.ts';
 import { sceneSpeechText } from './sceneSpeech.ts';
 import type { FilmScene } from '../types/zero.ts';
 import { MAX_VIDEO_DURATION_SEC, normalizeSceneDurationsForRender } from '../server/filmLimits.ts';
@@ -189,12 +191,19 @@ function drawCoverFrame(
   sceneContext = '',
   durationSec = 4,
   characterKey?: string,
-  actionContext?: string
+  actionContext?: string,
+  mouthOpen = 0
 ): void {
   ctx.save();
   ctx.globalAlpha = alpha;
+  const camera = cinematicCamera(movement, progress);
 
   if (!img) {
+    if (camera.zoom !== 1) {
+      ctx.translate(width * (0.5 + camera.x), height * (0.5 + camera.y));
+      ctx.scale(camera.zoom, camera.zoom);
+      ctx.translate(-width / 2, -height / 2);
+    }
     // Offline, deterministic motion graphics. This is a genuine animated
     // scene render, not a claim of photorealistic generative footage.
     drawProceduralScene({
@@ -210,34 +219,16 @@ function drawCoverFrame(
       durationSec,
       characterKey,
       actionContext,
+      mouthOpen,
     });
   } else {
     const sourceWidth = img instanceof HTMLVideoElement ? img.videoWidth : img.width;
     const sourceHeight = img instanceof HTMLVideoElement ? img.videoHeight : img.height;
     const baseScale = Math.max(width / sourceWidth, height / sourceHeight);
-    let zoom = 1.05;
-    let panX = 0;
-    let panY = 0;
-
-    if (movement === 'Langsamer Zoom-In') {
-      zoom = 1.02 + progress * 0.14;
-    } else if (movement === 'Sanfter Zoom-Out') {
-      zoom = 1.16 - progress * 0.13;
-    } else if (movement === 'Schwenk Links') {
-      zoom = 1.12;
-      panX = (0.5 - progress) * 70;
-    } else if (movement === 'Schwenk Rechts') {
-      zoom = 1.12;
-      panX = (progress - 0.5) * 70;
-    } else if (movement === 'Vertikaler Tilt') {
-      zoom = 1.12;
-      panY = (0.5 - progress) * 50;
-    }
-
-    const drawW = sourceWidth * baseScale * zoom;
-    const drawH = sourceHeight * baseScale * zoom;
-    const drawX = (width - drawW) / 2 + panX;
-    const drawY = (height - drawH) / 2 + panY;
+    const drawW = sourceWidth * baseScale * camera.zoom;
+    const drawH = sourceHeight * baseScale * camera.zoom;
+    const drawX = (width - drawW) / 2 + width * camera.x;
+    const drawY = (height - drawH) / 2 + height * camera.y;
     ctx.drawImage(img, drawX, drawY, drawW, drawH);
   }
 
@@ -417,6 +408,7 @@ export async function renderTimelineVideo(
   const voiceSpans: VideoAudioTiming[] = [];
   const voiceAutomation: Array<{ param: AudioParam; points: GainPoint[] }> = [];
   const voiceSubtitleDurations = new Map<number, number>();
+  const voiceMouthByScene = new Map<number, Float32Array>();
 
   const hasVoiceovers = includeSceneVoiceovers && renderScenes.some((s) => Boolean(s.audioDataUrl));
   if (audioUrl || hasVoiceovers) {
@@ -483,12 +475,48 @@ export async function renderTimelineVideo(
             sourceTimings.set(voiceSource, voiceTiming);
             voiceSpans.push(voiceTiming);
             voiceSubtitleDurations.set(sceneIndex, voiceTiming.durationSec);
+            // Do not infer a speaker from narration or a multi-character scene.
+            // Read only decoded dialogue PCM, before recorder.start(), with no additional fetch.
+            if (hasActorDialogue(sc) && sc.characterIds?.length === 1 && typeof voiceBuf.getChannelData === 'function') {
+              voiceMouthByScene.set(sceneIndex, speechMouthFrames(voiceBuf, voiceTiming.durationSec, voiceTiming.playbackRate, fps));
+            }
             scheduledSources.push(voiceSource);
             if (voiceTiming.truncatedSourceSec > 0.05) {
               mediaWarnings.push(`Sprecheraufnahme „${sc.title}“ bleibt trotz begrenzter Beschleunigung zu lang: ${voiceTiming.truncatedSourceSec.toFixed(1)} Sekunden Originalaudio werden gekürzt.`);
             }
             hasAudioTrack = true;
           }
+        }
+      }
+
+      // Only add explicitly authored cues to an already established audio mix.
+      // Reuse a maximum of four short PCM buffers and the common recorder clock.
+      if (hasAudioTrack && typeof audioCtx.createBuffer === 'function') {
+        const soundBuffers = new Map<SceneSound, AudioBuffer>();
+        for (let sceneIndex = 0; sceneIndex < renderScenes.length; sceneIndex++) {
+          throwIfAborted();
+          const kind = resolveSceneSound(renderScenes[sceneIndex].soundCue || '');
+          if (!kind) continue;
+          const frame = framePlan[sceneIndex];
+          const lead = Math.min(0.2, frame.durationSec / 4);
+          const duration = Math.min(SCENE_SOUND_DURATION_SEC, frame.durationSec - lead);
+          if (duration <= 0) continue;
+          let buffer = soundBuffers.get(kind);
+          if (!buffer) {
+            const pcm = renderSceneSound(kind);
+            buffer = audioCtx.createBuffer(1, pcm.length, SCENE_SOUND_SAMPLE_RATE);
+            buffer.getChannelData(0).set(pcm);
+            soundBuffers.set(kind, buffer);
+          }
+          const source = audioCtx.createBufferSource();
+          source.buffer = buffer;
+          const gain = audioCtx.createGain();
+          gain.gain.value = 0;
+          source.connect(gain).connect(dest);
+          const timing = videoAudioTiming('voice', buffer.duration, renderDuration, frame.startSec + lead, duration);
+          scheduledSources.push(source);
+          sourceTimings.set(source, timing);
+          voiceAutomation.push({ param: gain.gain, points: voiceGainEnvelope(timing, SCENE_SOUND_GAIN) });
         }
       }
 
@@ -854,7 +882,8 @@ export async function renderTimelineVideo(
             previousScene.imagePrompt + ' ' + previousScene.videoPrompt,
             previousScene.durationSec,
             previousScene.characterIds?.[0],
-            previousScene.videoPrompt
+            voiceMouthByScene.has(sIdx - 1) ? previousScene.videoPrompt + ' spricht' : previousScene.videoPrompt,
+            0
           );
           drawCoverFrame(
             ctx,
@@ -872,7 +901,8 @@ export async function renderTimelineVideo(
             scene.imagePrompt + ' ' + scene.videoPrompt,
             scene.durationSec,
             scene.characterIds?.[0],
-            scene.videoPrompt
+            voiceMouthByScene.has(sIdx) ? scene.videoPrompt + ' spricht' : scene.videoPrompt,
+            mouthAtFrame(voiceMouthByScene.get(sIdx), f)
           );
         } else {
           const fadeInAlpha = sIdx === 0 && f < 10 ? f / 10 : 1;
@@ -892,7 +922,8 @@ export async function renderTimelineVideo(
             scene.imagePrompt + ' ' + scene.videoPrompt,
             scene.durationSec,
             scene.characterIds?.[0],
-            scene.videoPrompt
+            voiceMouthByScene.has(sIdx) ? scene.videoPrompt + ' spricht' : scene.videoPrompt,
+            mouthAtFrame(voiceMouthByScene.get(sIdx), f)
           );
         }
 
