@@ -11,12 +11,12 @@ export type PreviewMediaElement = Pick<
 const pendingDetach = new WeakMap<PreviewMediaElement, Map<string, () => void>>();
 
 function clearPending(video: PreviewMediaElement, url: string, callback: () => void): void {
-  try { video.removeEventListener('emptied', callback); } catch { /* detached WebKit element */ }
   const urls = pendingDetach.get(video);
   if (urls?.get(url) === callback) {
     urls.delete(url);
     if (urls.size === 0) pendingDetach.delete(video);
   }
+  try { video.removeEventListener('emptied', callback); } catch { /* detached WebKit element */ }
 }
 
 /** Reacquire a preview during effect setup; cancels StrictMode's simulated cleanup. */
@@ -50,11 +50,18 @@ export function releaseVideoPreview(video: PreviewMediaElement | null, lease: Ob
     if (video.getAttribute('src') !== url && video.currentSrc !== url) return lease.release(url);
   } catch { return false; }
   let listenerInstalled = false;
+  const stillPending = () => pendingDetach.get(video)?.get(url) === onEmptied;
+  const referencesUrl = () => {
+    try { return video.getAttribute('src') === url || video.currentSrc === url; }
+    catch { return true; }
+  };
+  const ownsSource = () => {
+    try { return video.getAttribute('src') === url; } catch { return false; }
+  };
   const onEmptied = () => {
     // removeEventListener can fail on detached WebKit elements. The identity
     // token prevents such a stale callback from revoking a subsequently retained URL.
-    if (pendingDetach.get(video)?.get(url) !== onEmptied) return;
-    if (video.currentSrc !== '') return;
+    if (!stillPending() || referencesUrl()) return;
     if (listenerInstalled) clearPending(video, url, onEmptied);
     else {
       const urls = pendingDetach.get(video);
@@ -63,13 +70,15 @@ export function releaseVideoPreview(video: PreviewMediaElement | null, lease: Ob
         if (urls.size === 0) pendingDetach.delete(video);
       }
     }
+    if (referencesUrl()) return;
     try { lease.release(url); } catch { /* ownership relinquished; never retry a revoke */ }
   };
   const urls = existing ?? new Map<string, () => void>();
   urls.set(url, onEmptied);
   pendingDetach.set(video, urls);
   void Promise.resolve().then(() => {
-    if (pendingDetach.get(video)?.get(url) !== onEmptied) return;
+    if (!stillPending()) return;
+    if (!referencesUrl()) { onEmptied(); return; }
     try {
       video.addEventListener('emptied', onEmptied);
       listenerInstalled = true;
@@ -83,10 +92,18 @@ export function releaseVideoPreview(video: PreviewMediaElement | null, lease: Ob
       }
       return;
     }
+    if (!stillPending()) {
+      try { video.removeEventListener('emptied', onEmptied); } catch { /* stale callback is inert */ }
+      return;
+    }
+    if (!ownsSource()) { onEmptied(); return; }
     try { video.pause(); } catch { /* continue detaching */ }
+    if (!stillPending() || !ownsSource()) { onEmptied(); return; }
     try { video.removeAttribute('src'); } catch { /* keep listener for a later detach event */ }
-    try { video.load(); } catch { /* keep listener; currentSrc/event still decide release */ }
-    if (video.currentSrc === '') onEmptied();
+    if (!stillPending()) return;
+    // Never call load() on a replacement source installed during detachment.
+    try { if (video.getAttribute('src') === null) video.load(); } catch { /* currentSrc/event still decide release */ }
+    onEmptied();
   });
   return true;
 }

@@ -1,80 +1,128 @@
 import assert from 'node:assert/strict';
 import { ObjectUrlLease } from '../lib/objectUrlLease.ts';
-import { releaseVideoPreview } from '../lib/videoPreviewLease.ts';
+import { releaseVideoPreview, retainVideoPreview } from '../lib/videoPreviewLease.ts';
 
-{
-  const revoked: string[] = [];
-  const lease = new ObjectUrlLease((url) => revoked.push(url));
-  lease.adopt('blob:film-preview');
-  const calls: string[] = [];
-  const video = {
-    pause: () => calls.push('pause'),
-    removeAttribute: (name: string) => calls.push('remove:' + name),
-    load: () => calls.push('load'),
-  };
-  releaseVideoPreview(video, lease, 'blob:film-preview');
-  assert.deepEqual(calls, ['pause', 'remove:src', 'load'], 'media decoder is detached before URL revocation');
-  assert.deepEqual(revoked, ['blob:film-preview']);
-  releaseVideoPreview(video, lease, 'blob:film-preview');
-  assert.deepEqual(revoked, ['blob:film-preview'], 'project switch plus unmount cannot revoke the same preview twice');
-}
-{
-  const revoked: string[] = [];
-  const lease = new ObjectUrlLease((url) => revoked.push(url));
-  lease.adopt('blob:broken-preview');
-  const video = {
-    pause: () => { throw new Error('pause failed'); },
-    removeAttribute: () => { throw new Error('detach failed'); },
-    load: () => { throw new Error('load failed'); },
-  };
-  assert.equal(releaseVideoPreview(video, lease, 'blob:broken-preview'), false);
-  assert.deepEqual(revoked, [], 'failed src detachment must retain the Blob URL while Safari may still reference it');
-  assert.equal(lease.has('blob:broken-preview'), true, 'failed decoder detachment retains ownership for a later safe retry');
-  assert.equal(releaseVideoPreview({
-    pause() {},
-    removeAttribute(name: string) { assert.equal(name, 'src'); },
-    load() {},
-  }, lease, 'blob:broken-preview'), true, 'a later successful detach releases the retained lease');
-  assert.deepEqual(revoked, ['blob:broken-preview']);
-}
-{
-  const revoked: string[] = [];
-  const lease = new ObjectUrlLease((url) => revoked.push(url));
-  lease.adopt('blob:load-failure');
-  assert.equal(releaseVideoPreview({
-    pause() {},
-    removeAttribute(name: string) { assert.equal(name, 'src'); },
-    load() { throw new Error('WebKit load teardown failed'); },
-  }, lease, 'blob:load-failure'), false);
-  assert.equal(lease.has('blob:load-failure'), true,
-    'load() failure keeps URL ownership because decoder teardown was not confirmed');
-  assert.deepEqual(revoked, []);
-}
-{
-  const revoked: string[] = [];
-  const lease = new ObjectUrlLease((url) => revoked.push(url));
-  releaseVideoPreview(null, lease, 'data:video/mp4;base64,AAAA');
-  assert.deepEqual(revoked, [], 'non-Blob URLs are never revoked');
-}
-{
-  class FakePreviewMedia extends EventTarget {
-    src: string;
-    pause() {}
-    removeAttribute(name: string) { if (name === 'src') this.src = ''; }
-    load() {}
-    constructor(src: string) { super(); this.src = src; }
+class FakePreviewMedia extends EventTarget {
+  src: string | null;
+  currentSrc: string;
+  calls: string[] = [];
+  failLoad = false;
+  deferDetach = false;
+  failListener = false;
+  constructor(url: string) { super(); this.src = url; this.currentSrc = url; }
+  pause() { this.calls.push('pause'); }
+  getAttribute(name: string) { assert.equal(name, 'src'); return this.src; }
+  setAttribute(name: string, value: string) { assert.equal(name, 'src'); this.src = value; }
+  removeAttribute(name: string) { assert.equal(name, 'src'); this.calls.push('remove:src'); this.src = null; }
+  load() {
+    this.calls.push('load');
+    if (this.failLoad) throw new Error('load failed');
+    if (!this.deferDetach) this.currentSrc = this.src ?? '';
   }
-  const revoked: string[] = [];
-  const lease = new ObjectUrlLease((url) => revoked.push(url));
-  const oldMedia = new FakePreviewMedia('blob:old-preview');
-  const nextMedia = new FakePreviewMedia('blob:new-preview');
-  lease.adopt(oldMedia.src);
-  lease.adopt(nextMedia.src);
-  releaseVideoPreview(oldMedia, lease, 'blob:old-preview');
-  for (const type of ['loadedmetadata', 'canplay', 'seeked']) oldMedia.dispatchEvent(new Event(type));
-  assert.equal(oldMedia.src, '', 'late media events cannot restore a detached old source');
-  assert.equal(nextMedia.src, 'blob:new-preview', 'old media events cannot detach a replacement preview element');
-  assert.deepEqual(revoked, ['blob:old-preview']);
-  assert.equal(lease.has('blob:new-preview'), true, 'replacement URL remains owned by its own keyed media element');
+  override addEventListener(...args: Parameters<EventTarget['addEventListener']>) {
+    if (this.failListener) throw new Error('listener failed');
+    super.addEventListener(...args);
+  }
+  finishDetach() { this.currentSrc = ''; this.dispatchEvent(new Event('emptied')); }
 }
-console.log('videoPreviewLease: Safari media detachment, idempotent project/unmount cleanup and revocation failure isolation fixtures passed');
+const tick = () => Promise.resolve();
+function fixture(url: string) {
+  const revoked: string[] = [];
+  const lease = new ObjectUrlLease(url => revoked.push(url));
+  const video = new FakePreviewMedia(url);
+  lease.adopt(url);
+  return { url, lease, video, revoked };
+}
+{
+  const { url, lease, video, revoked } = fixture('blob:film-preview');
+  assert.equal(releaseVideoPreview(video, lease, url), true);
+  assert.deepEqual(video.calls, []);
+  assert.deepEqual(revoked, []);
+  assert.equal(releaseVideoPreview(video, lease, url), false);
+  await tick();
+  assert.deepEqual(video.calls, ['pause', 'remove:src', 'load']);
+  assert.deepEqual(revoked, [url]);
+  assert.equal(releaseVideoPreview(video, lease, url), false);
+  video.dispatchEvent(new Event('emptied'));
+  assert.deepEqual(revoked, [url]);
+}
+{
+  const { url, lease, video, revoked } = fixture('blob:load-failure');
+  video.failLoad = true;
+  assert.equal(releaseVideoPreview(video, lease, url), true);
+  await tick();
+  assert.equal(lease.has(url), true);
+  assert.deepEqual(revoked, []);
+  video.finishDetach();
+  assert.deepEqual(revoked, [url]);
+}
+{
+  const { url, lease, video, revoked } = fixture('blob:listener-failure');
+  video.failListener = true;
+  assert.equal(releaseVideoPreview(video, lease, url), true);
+  await tick();
+  assert.deepEqual(video.calls, []);
+  assert.equal(lease.has(url), true);
+  video.failListener = false;
+  assert.equal(releaseVideoPreview(video, lease, url), true);
+  await tick();
+  assert.deepEqual(revoked, [url]);
+}
+{
+  const { url, lease, video, revoked } = fixture('blob:strict-mode');
+  releaseVideoPreview(video, lease, url);
+  assert.equal(retainVideoPreview(video, lease, url), true);
+  await tick();
+  assert.deepEqual(video.calls, []);
+  assert.deepEqual(revoked, []);
+  assert.equal(lease.has(url), true);
+  releaseVideoPreview(video, lease, url);
+  await tick();
+  assert.deepEqual(revoked, [url]);
+}
+{
+  const { url, lease, video, revoked } = fixture('blob:old-preview');
+  video.deferDetach = true;
+  releaseVideoPreview(video, lease, url);
+  await tick();
+  for (const type of ['loadedmetadata', 'canplay', 'seeked', 'emptied']) video.dispatchEvent(new Event(type));
+  assert.deepEqual(revoked, []);
+  video.finishDetach();
+  assert.deepEqual(revoked, [url]);
+}
+{
+  const { url, lease, video, revoked } = fixture('blob:old-same-element');
+  releaseVideoPreview(video, lease, url);
+  const replacement = 'blob:new-same-element';
+  assert.equal(retainVideoPreview(video, lease, replacement), true);
+  await tick();
+  assert.equal(video.src, replacement, 'queued cleanup must not detach a newer source');
+  assert.equal(video.currentSrc, replacement);
+  assert.deepEqual(revoked, [url]);
+  assert.equal(lease.has(replacement), true);
+  releaseVideoPreview(video, lease, replacement);
+  await tick();
+  assert.deepEqual(revoked, [url, replacement]);
+}
+{
+  const { url, lease, video, revoked } = fixture('blob:reacquire-during-listener');
+  const originalAdd = video.addEventListener.bind(video);
+  video.addEventListener = (...args) => {
+    retainVideoPreview(video, lease, url);
+    originalAdd(...args);
+  };
+  releaseVideoPreview(video, lease, url);
+  await tick();
+  assert.equal(video.src, url);
+  assert.deepEqual(video.calls, []);
+  assert.deepEqual(revoked, []);
+  video.addEventListener = originalAdd;
+  releaseVideoPreview(video, lease, url);
+  await tick();
+  assert.deepEqual(revoked, [url]);
+}
+{
+  const lease = new ObjectUrlLease(() => assert.fail('non-Blob URL revoked'));
+  assert.equal(releaseVideoPreview(null, lease, 'data:video/mp4;base64,AAAA'), false);
+}
+console.log('videoPreviewLease: 8 lifecycle scenarios passed');

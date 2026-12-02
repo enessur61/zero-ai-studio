@@ -310,8 +310,8 @@ gate.setMounted(true);
     currentSrc: 'blob:old-preview',
     pause() {},
     removeAttribute(name) { if (name === 'src') detached = true; },
-    setAttribute() {}, getAttribute() { return 'blob:old-preview'; },
-    load() {},
+    setAttribute() {}, getAttribute() { return detached ? null : 'blob:old-preview'; },
+    load() { this.currentSrc = ''; },
     addEventListener() {},
     removeEventListener() {},
   }, urlLease, 'blob:old-preview');
@@ -383,8 +383,8 @@ gate.setMounted(true);
     currentSrc: 'blob:preview-owned',
     pause() { pauseCalls++; },
     removeAttribute(name: string) { if (name === 'src') detachCalls++; },
-    setAttribute() {}, getAttribute() { return 'blob:preview-owned'; },
-    load() { loadCalls++; },
+    setAttribute() {}, getAttribute() { return detachCalls ? null : 'blob:preview-owned'; },
+    load() { loadCalls++; this.currentSrc = ''; },
     addEventListener() {},
     removeEventListener() {},
   };
@@ -439,17 +439,19 @@ gate.setMounted(true);
   let oldCurrentSrc = 'blob:ref-handoff-shared';
   let newCurrentSrc = 'blob:ref-handoff-shared';
   const oldListeners = new Set<() => void>();
+  let oldAttr: string | null = 'blob:ref-handoff-shared';
+  let newAttr: string | null = 'blob:ref-handoff-shared';
   const oldMedia = {
     get currentSrc() { return oldCurrentSrc; },
-    pause() {}, getAttribute() { return 'blob:ref-handoff-shared'; },
-    setAttribute() {}, removeAttribute() {}, load() {},
+    pause() {}, getAttribute() { return oldAttr; },
+    setAttribute(_name: string, value: string) { oldAttr = value; }, removeAttribute() { oldAttr = null; }, load() {},
     addEventListener(_type: string, callback: () => void) { oldListeners.add(callback); },
     removeEventListener(_type: string, callback: () => void) { oldListeners.delete(callback); },
   };
   const newMedia = {
     get currentSrc() { return newCurrentSrc; },
-    pause() {}, getAttribute() { return 'blob:ref-handoff-shared'; },
-    setAttribute() {}, removeAttribute() { newCurrentSrc = ''; }, load() {},
+    pause() {}, getAttribute() { return newAttr; },
+    setAttribute(_name: string, value: string) { newAttr = value; }, removeAttribute() { newAttr = null; }, load() { newCurrentSrc = ''; },
     addEventListener() {}, removeEventListener() {},
   };
   retainVideoPreview(oldMedia, oldLease, 'blob:ref-handoff-shared');
@@ -486,7 +488,7 @@ console.log('videoShareLifecycle: delayed share resolution, project switch, unmo
     get currentSrc() { return currentSrc; },
     pause() {},
     removeAttribute(name: string) { if (name === 'src') detachCalls++; },
-    setAttribute() {}, getAttribute() { return ''; },
+    setAttribute() {}, getAttribute() { return detachCalls ? null : 'blob:delayed-preview'; },
     load() { loadCalls++; },
     addEventListener(type: string, callback: () => void) { assert.equal(type, 'emptied'); listeners.add(callback); },
     removeEventListener(type: string, callback: () => void) { assert.equal(type, 'emptied'); listeners.delete(callback); },
@@ -567,10 +569,11 @@ console.log('videoShareLifecycle: delayed share resolution, project switch, unmo
   const lease = new ObjectUrlLease((url) => revoked.push(url));
   const listeners = new Set<() => void>();
   let currentSrc = 'blob:unmount-event';
+  let srcAttr: string | null = currentSrc;
   const media = {
     get currentSrc() { return currentSrc; },
-    pause() {}, getAttribute() { return 'blob:unmount-event'; }, setAttribute() {},
-    removeAttribute() {}, load() {},
+    pause() {}, getAttribute() { return srcAttr; }, setAttribute(_name: string, value: string) { srcAttr = value; },
+    removeAttribute() { srcAttr = null; }, load() {},
     addEventListener(_type: string, callback: () => void) { listeners.add(callback); },
     removeEventListener(_type: string, callback: () => void) { listeners.delete(callback); },
   };
@@ -676,9 +679,10 @@ console.log('videoShareLifecycle: delayed share resolution, project switch, unmo
 
   let laterCurrentSrc = 'blob:load-failure';
   const listeners = new Set<() => void>();
+  let loadFailureAttr: string | null = laterCurrentSrc;
   const loadFailureMedia = {
-    get currentSrc() { return laterCurrentSrc; }, pause() {}, getAttribute() { return 'blob:load-failure'; },
-    setAttribute() {}, removeAttribute() {}, load() { throw new Error('load failed after detach request'); },
+    get currentSrc() { return laterCurrentSrc; }, pause() {}, getAttribute() { return loadFailureAttr; },
+    setAttribute() {}, removeAttribute() { loadFailureAttr = null; }, load() { throw new Error('load failed after detach request'); },
     addEventListener(_type: string, callback: () => void) { listeners.add(callback); },
     removeEventListener(_type: string, callback: () => void) { listeners.delete(callback); },
   };
@@ -700,9 +704,10 @@ console.log('videoShareLifecycle: delayed share resolution, project switch, unmo
   const lease = new ObjectUrlLease((url) => revoked.push(url));
   const listeners = new Set<() => void>();
   let currentSrc = 'blob:pagehide-preview';
+  let srcAttr: string | null = currentSrc;
   const media = {
-    get currentSrc() { return currentSrc; }, pause() {}, getAttribute() { return 'blob:pagehide-preview'; },
-    setAttribute() {}, removeAttribute() {}, load() {},
+    get currentSrc() { return currentSrc; }, pause() {}, getAttribute() { return srcAttr; },
+    setAttribute(_name: string, value: string) { srcAttr = value; }, removeAttribute() { srcAttr = null; }, load() {},
     addEventListener(_type: string, callback: () => void) { listeners.add(callback); },
     removeEventListener(_type: string, callback: () => void) { listeners.delete(callback); },
   };
@@ -724,10 +729,11 @@ console.log('videoShareLifecycle: delayed share resolution, project switch, unmo
   const lease = new ObjectUrlLease((url) => revoked.push(url));
   const listeners = new Set<() => void>();
   let currentSrc = 'blob:synchronous-empty';
+  let srcAttr: string | null = currentSrc;
   let removeCalls = 0;
   const media = {
     get currentSrc() { return currentSrc; }, pause() {},
-    getAttribute() { return 'blob:synchronous-empty'; }, setAttribute() {}, removeAttribute() {},
+    getAttribute() { return srcAttr; }, setAttribute() {}, removeAttribute() { srcAttr = null; },
     load() { currentSrc = ''; for (const listener of [...listeners]) listener(); },
     addEventListener(_type: string, callback: () => void) { listeners.add(callback); },
     removeEventListener(_type: string, callback: () => void) { removeCalls++; listeners.delete(callback); },
