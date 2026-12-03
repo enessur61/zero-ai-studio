@@ -1,15 +1,43 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import json
+import sys
+import wave
+from array import array
 from pathlib import Path
 from typing import Any
 
-VOICE_REVISION = "cf910fb59f1d79ab3b625a63993a108751c6c25d"
-VOICE_ID = "de_DE-thorsten-medium"
-MODEL_SIZE_BYTES = 63_221_984
-MODEL_SHA256 = "fd270eb3d1ebf91d763f8a0f949b1b1bebdfefaea18c3aaf8577dd34536e064f"
-VOICE_CONFIG_SHA256 = "cf245c91668e74cb6716f38647ae3d6d9bac42965872596f65f9ab2b7d7221ed"
+VOICE_REVISION = "9beb8542b91ec176ad58adbf9f6085f96b6caa17"
+VOICE_ID = "de_DE-thorsten_cc0-medium"
+MODEL_SIZE_BYTES = 63_516_051
+MODEL_SHA256 = "3fb6d89734bba7b995e398955722a1aae8ccd237bf64ed67f5256f79300fb62f"
+VOICE_CONFIG_SHA256 = "d5909431612ff35daa899ed89c26fffa0de037a64559a9e4aecd80c7fddb9c41"
+
+
+def validate_voice_wav(payload: bytes) -> None:
+    if not 44 <= len(payload) <= 20 * 1024 * 1024:
+        raise RuntimeError("Piper WAV has an invalid size")
+    if int.from_bytes(payload[4:8], "little") + 8 != len(payload):
+        raise RuntimeError("Piper returned an incomplete WAV container")
+    with wave.open(io.BytesIO(payload), "rb") as audio:
+        if (audio.getnchannels(), audio.getsampwidth(), audio.getframerate()) != (1, 2, 22050):
+            raise RuntimeError("Piper returned unexpected PCM settings")
+        frame_count = audio.getnframes()
+        pcm = audio.readframes(frame_count)
+    if len(pcm) != frame_count * 2:
+        raise RuntimeError("Piper returned incomplete speech data")
+    samples = array("h", pcm)
+    if sys.byteorder == "big":
+        samples.byteswap()
+    active_samples = 0
+    for sample in samples:
+        if abs(sample) >= 64:
+            active_samples += 1
+            if active_samples >= 441:
+                return
+    raise RuntimeError("Piper returned silent or unusably quiet speech")
 
 
 def sha256_file(path: Path) -> str:
@@ -44,8 +72,7 @@ def validate_voice_config(path: Path) -> dict[str, Any]:
     audio = config.get("audio", {})
     espeak = config.get("espeak", {})
     inference = config.get("inference", {})
-    language = config.get("language", {})
-    if not all(isinstance(section, dict) for section in (audio, espeak, inference, language)):
+    if not all(isinstance(section, dict) for section in (audio, espeak, inference)):
         raise RuntimeError("Piper voice config sections must be JSON objects")
     expected = (
         config.get("phoneme_type") == "espeak"
@@ -55,13 +82,12 @@ def validate_voice_config(path: Path) -> dict[str, Any]:
         and config.get("default_speaker_id") == 0
         and audio.get("sample_rate") == 22050
         and espeak.get("voice") == "de"
-        and language.get("code") == "de_DE"
-        and inference.get("noise_scale") == 0.5
+        and inference.get("noise_scale") == 0.667
         and inference.get("length_scale") == 1.0
-        and inference.get("noise_w") == 0.333
+        and inference.get("noise_w") == 0.8
         and isinstance(config.get("phoneme_id_map"), dict)
         and bool(config["phoneme_id_map"])
     )
     if not expected:
-        raise RuntimeError("Piper voice config does not match the pinned rdh-based Thorsten medium metadata")
+        raise RuntimeError("Piper voice config does not match the pinned Thorsten CC0 medium metadata")
     return config

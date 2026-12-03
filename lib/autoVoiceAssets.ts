@@ -1,43 +1,51 @@
 import { sceneSpeechText } from './sceneSpeech.ts';
 
-export interface AssignableVoiceScene { narrationText: string; dialogueText?: string; audioDataUrl?: string; imageUrl?: string; videoUrl?: string; }
+export interface AssignableVoiceScene { narrationText: string; dialogueText?: string; audioDataUrl?: string; imageUrl?: string; videoUrl?: string; voiceover?: { modelId: string; sourceText: string }; }
 export interface AssignableVoiceAsset { type: string; url: string; sourceText?: string; modelId?: string; }
 
 export type VoiceModelPreference = 'local' | 'piper';
 
 const selectedModelIds: Record<VoiceModelPreference, readonly string[]> = {
   local: ['Lokale deutsche Stimme (eSpeak NG)'],
-  piper: ['Piper ONNX · de_DE-thorsten-medium (eigener ZERO-Worker)', 'piper-tts-de-worker'],
+  piper: ['Piper ONNX · de_DE-thorsten_cc0-medium (eigener ZERO-Worker)'],
 };
 
 const normalized = (text: string) => text.trim().replace(/\s+/gu, ' ');
 
 /** Only unambiguous exact text matches may fill empty voice slots. */
 export function assignMatchingVoiceAssets<T extends AssignableVoiceScene>(scenes: readonly T[], assets: readonly AssignableVoiceAsset[], preferredVoice?: VoiceModelPreference): { scenes: T[]; assigned: number } {
-  const matches = new Map<string, Set<string>>();
+  const matches = new Map<string, Map<string, AssignableVoiceAsset>>();
   for (const asset of assets) {
     if (asset.type !== 'audio' || !asset.sourceText || !asset.url || asset.url.startsWith('blob:')) continue;
     if (preferredVoice && !selectedModelIds[preferredVoice].includes(asset.modelId ?? '')) continue;
     const text = normalized(asset.sourceText);
     if (!text) continue;
-    const urls = matches.get(text) ?? new Set<string>();
-    urls.add(asset.url);
+    const urls = matches.get(text) ?? new Map<string, AssignableVoiceAsset>();
+    urls.set(asset.url, asset);
     matches.set(text, urls);
   }
   let assigned = 0;
   const next = scenes.map(scene => {
     const text = normalized(sceneSpeechText(scene));
     const urls = matches.get(text);
-    if (scene.audioDataUrl && (!preferredVoice || !text || urls?.has(scene.audioDataUrl))) return scene;
+    if (scene.audioDataUrl) {
+      if (!preferredVoice || !text || urls?.has(scene.audioDataUrl)) return scene;
+      if (scene.voiceover && selectedModelIds[preferredVoice].includes(scene.voiceover.modelId)
+          && normalized(scene.voiceover.sourceText) === text) return scene;
+    }
     if (!urls || urls.size !== 1) {
       // Explicit voice selection applies only to the production copy. Keep the
       // original recording in the project assets; never play an unproven voice.
       return preferredVoice && scene.audioDataUrl && text
-        ? { ...scene, audioDataUrl: undefined, status: scene.imageUrl || scene.videoUrl ? 'Bild bereit' : 'Entwurf' }
+        ? { ...scene, audioDataUrl: undefined, voiceover: undefined, status: scene.imageUrl || scene.videoUrl ? 'Bild bereit' : 'Entwurf' }
         : scene;
     }
     assigned++;
-    return { ...scene, audioDataUrl: [...urls][0], status: scene.imageUrl ? 'Szenenbereit' : 'Audio bereit' };
+    const [asset] = urls.values();
+    const assignedScene = { ...scene, audioDataUrl: asset.url, status: scene.imageUrl ? 'Szenenbereit' : 'Audio bereit' };
+    if (asset.modelId && asset.sourceText) assignedScene.voiceover = { modelId: asset.modelId, sourceText: asset.sourceText };
+    else delete assignedScene.voiceover;
+    return assignedScene;
   });
   return { scenes: next, assigned };
 }

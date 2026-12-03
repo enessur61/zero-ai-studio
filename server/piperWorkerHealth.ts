@@ -1,13 +1,14 @@
 export const PIPER_WORKER_HEALTH_EXPECTED = Object.freeze({
   engine: 'Piper ONNX CPU',
-  modelId: 'de_DE-thorsten-medium',
+  modelId: 'de_DE-thorsten_cc0-medium',
   engineVersion: '1.8.0',
-  modelRevision: 'cf910fb59f1d79ab3b625a63993a108751c6c25d',
-  voiceRevision: 'cf910fb59f1d79ab3b625a63993a108751c6c25d',
+  modelRevision: '9beb8542b91ec176ad58adbf9f6085f96b6caa17',
+  voiceRevision: '9beb8542b91ec176ad58adbf9f6085f96b6caa17',
   engineLicense: 'GPL-3.0-or-later',
+  voiceArtifactLicense: 'CC0-1.0',
   voiceDatasetLicense: 'CC0',
-  voiceTrainingBase: 'rdh (nl_BE, one Flemish speaker, CC0)',
-  modelSha256: 'fd270eb3d1ebf91d763f8a0f949b1b1bebdfefaea18c3aaf8577dd34536e064f',
+  voiceTrainingBase: 'Thorsten-Voice/Piper-Base (Thorsten-Voice CC0 recordings only)',
+  modelSha256: '3fb6d89734bba7b995e398955722a1aae8ccd237bf64ed67f5256f79300fb62f',
 });
 
 export function isPiperWorkerHealthPayload(value: unknown): boolean {
@@ -27,12 +28,11 @@ export function isPiperWorkerHealthPayload(value: unknown): boolean {
     health.model_sha256 === PIPER_WORKER_HEALTH_EXPECTED.modelSha256 &&
     health.cost_eur === 0 &&
     health.paid_fallback === false &&
-    health.commercial_use_confirmed === false;
+    health.voice_artifact_license === PIPER_WORKER_HEALTH_EXPECTED.voiceArtifactLicense &&
+    health.commercial_use_confirmed === true;
 }
 
-/** The deployed legacy worker is valid for new jobs, not remote recovery.
- * SQLite on an ephemeral free instance does not prove persistence across restarts.
- */
+/** Remote recovery also requires verified persistence across worker restarts. */
 export function isPiperWorkerReplayHealthPayload(
   value: unknown, env: Record<string, string | undefined> = process.env,
 ): boolean {

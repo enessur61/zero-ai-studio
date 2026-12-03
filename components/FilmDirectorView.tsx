@@ -8,6 +8,7 @@ import {
 } from 'lucide-react';
 import { ApiRequestError, PiperUnavailableError, apiRequest, requestPiperVoiceover } from '../lib/api.ts';
 import { synthesizeLocalNarration } from '../lib/localNarration.ts';
+import { suggestProjectMusic } from '../lib/productionMedia.ts';
 import { sceneSpeechText, spokenGermanText } from '../lib/sceneSpeech.ts';
 import { shareOrDownloadVideo } from '../lib/videoExport.ts';
 import { SubtitleDownloadButton } from './SubtitleDownloadButton.tsx';
@@ -18,7 +19,7 @@ import { renderTimelineVideo, measureVideoVoiceDuration, type VideoRenderResult 
 import { FILM_PRODUCTION_DEFAULT_DURATION_SEC, FILM_PRODUCTION_MAX_DURATION_SEC, runAutonomousFilmProduction } from '../lib/filmProductionPipeline.ts';
 import { projectService } from '../lib/services/projectService.ts';
 import { prepareFullSceneClips, measureGeneratedClip, findCompleteArchivedClip, ltx23ClipDuration, type ArchivedSceneClip } from '../lib/fullSceneClips.ts';
-import { checkZeroGpuAvailability, generateZeroGpuVideo, ZeroGpuProductionPausedError } from '../lib/zeroGpuVideo.ts';
+import { checkZeroGpuAvailability, generateZeroGpuVideo } from '../lib/zeroGpuVideo.ts';
 import { sceneCharacterSeed } from '../lib/zeroGpuContracts.ts';
 import { prepareDirectorClipReference } from '../lib/directorClipReference.ts';
 import { importSceneClip } from '../lib/sceneClipImport.ts';
@@ -71,9 +72,31 @@ export function FilmDirectorView({
   const [zeroGpuCheck, setZeroGpuCheck] = useState({ checking: false, message: '' });
   const zeroGpuCheckRef = useRef<AbortController | null>(null);
   const [allowOwnServerCpuMp4, setAllowOwnServerCpuMp4] = useState(false);
+  const [mixProjectMusic, setMixProjectMusic] = useState(true);
   const [voiceMode, setVoiceMode] = useState<'local' | 'piper' | 'none'>('local');
+  const [piperStatus, setPiperStatus] = useState('');
   const generateVoice = voiceMode !== 'none';
   const requestNarration = (text: string, signal?: AbortSignal) => (voiceMode === 'piper' ? requestPiperVoiceover : synthesizeLocalNarration)(spokenGermanText(text), signal);
+  useEffect(() => {
+    if (voiceMode !== 'piper') return;
+    const controller = new AbortController();
+    setPiperStatus('ZERO prüft den Piper-Worker …');
+    const messages = {
+      unconfigured: 'Der kostenlose Piper-Worker ist für dieses Studio noch nicht eingerichtet.',
+      unreachable: 'Der Piper-Worker antwortet gerade nicht.',
+      incompatible: 'Der Worker meldet nicht die von ZERO freigegebene Thorsten-CC0-Stimme.',
+      unloaded: 'Thorsten CC0 ist konfiguriert. Das Modell wird beim ersten Sprachauftrag geladen.',
+      loaded: 'Der Worker meldet Thorsten CC0 als geladen.',
+    };
+    apiRequest<{ status: keyof typeof messages }>('/api/audio/tts/piper/status', { signal: controller.signal })
+      .then(({ status }) => {
+        if (!controller.signal.aborted) setPiperStatus(messages[status] ?? 'Piper-Status unbekannt.');
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setPiperStatus('Piper-Status konnte nicht geprüft werden.');
+      });
+    return () => controller.abort();
+  }, [voiceMode]);
   const [directing, setDirecting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [pausedProduction, setPausedProduction] = useState<{ projectId: string; message: string } | null>(null);
@@ -433,7 +456,7 @@ export function FilmDirectorView({
         preserveProject: exportWithPiper,
         resumeSavedProject: Boolean(resumeProjectId),
         preferredVoice: useVoice ? finishMode ?? (voiceMode === 'none' ? undefined : voiceMode) : undefined,
-        measureVoiceDuration: generateVoice && voiceTimingContext ? (url, signal) => measureVideoVoiceDuration(voiceTimingContext, url, signal) : undefined,
+        measureVoiceDuration: useVoice && voiceTimingContext ? (url, signal) => measureVideoVoiceDuration(voiceTimingContext, url, signal) : undefined,
         stopVoiceoversAfterError: (error) => error instanceof PiperUnavailableError || error instanceof TypeError || (error instanceof ApiRequestError && [401, 403, 404, 429, 502, 503, 504].includes(error.status)),
         saveProject: async (projectId, scenes, signal) => {
           const saved = await apiRequest<{ project: StudioProject }>(`/api/projects/${projectId}`, {
@@ -490,6 +513,7 @@ export function FilmDirectorView({
           scenes: project.scenes,
           aspectRatio: '9:16',
           burnSubtitles: true,
+          audioUrl: mixProjectMusic ? suggestProjectMusic(project.assets ?? [], '', false) : undefined,
           includeSceneVoiceovers: useVoice,
           requireSceneVoiceovers: useVoice,
           requireMp4: true,
@@ -524,7 +548,7 @@ export function FilmDirectorView({
       }
     } catch (err) {
       if (isCurrentProduction()) {
-        if (clipProjectId && err instanceof ZeroGpuProductionPausedError && !abortController.signal.aborted) {
+        if (clipProjectId && err instanceof Error && err.name !== 'AbortError' && !abortController.signal.aborted) {
           setPausedProduction({ projectId: clipProjectId, message: err.message });
           setProductionProgress(current => ({ ...current, label: 'KI-Produktion pausiert · archivierte Clips bleiben erhalten' }));
           return;
@@ -583,7 +607,9 @@ export function FilmDirectorView({
     try {
       const tts = await requestNarration(narrationText);
       const updatedScenes = activeProject.scenes.map((s) =>
-        s.id === sceneId ? { ...s, audioDataUrl: tts.audioDataUrl, status: 'Szenenbereit' as const } : s
+        s.id === sceneId ? { ...s, audioDataUrl: tts.audioDataUrl,
+          voiceover: { modelId: tts.modelUsed, sourceText: narrationText },
+          status: 'Szenenbereit' as const } : s
       );
       const saved = await apiRequest<{ project: StudioProject }>(
         `/api/projects/${activeProject.id}`,
@@ -806,9 +832,14 @@ export function FilmDirectorView({
               onChange={(event) => setVoiceMode(event.target.value === 'piper' ? 'piper' : event.target.value === 'none' ? 'none' : 'local')}
               className="w-full min-h-[44px] bg-[#090B10] border border-white/[0.1] rounded-xl px-3 text-white">
               <option value="local">Deutsch · offline (synthetische eSpeak-Stimme)</option>
-              <option value="piper">Deutsch · natürlichere Piper-Stimme (Server muss bereit sein)</option>
+              <option value="piper">Deutsch · Thorsten CC0 (Piper-Worker erforderlich)</option>
               <option value="none">Ohne Sprecherstimme</option>
             </select>
+          </label>
+          {voiceMode === 'piper' && <p role="status" className="text-xs text-slate-400">{piperStatus}</p>}
+          <label className="flex items-center gap-2 text-xs text-slate-300 min-h-[40px] cursor-pointer">
+            <input type="checkbox" checked={mixProjectMusic} disabled={directing} onChange={(event) => setMixProjectMusic(event.target.checked)} />
+            Hintergrundmusik einmischen, wenn genau ein Musikstück im Projekt liegt
           </label>
 
           {error && (

@@ -21,14 +21,14 @@ const workerServer = createServer(async (req, res) => {
   if (req.url === '/health') {
     res.writeHead(workerMode === 'unhealthy' ? 503 : 200, { 'content-type': 'application/json' });
     res.end(JSON.stringify({
-      ok: true, auth_configured: true, engine: 'Piper ONNX CPU', model_id: 'de_DE-thorsten-medium',
-      voice: 'de_DE-thorsten-medium', engine_version: '1.8.0',
-      model_revision: 'cf910fb59f1d79ab3b625a63993a108751c6c25d',
-      voice_revision: 'cf910fb59f1d79ab3b625a63993a108751c6c25d',
+      ok: true, auth_configured: true, engine: 'Piper ONNX CPU', model_id: 'de_DE-thorsten_cc0-medium',
+      voice: 'de_DE-thorsten_cc0-medium', engine_version: '1.8.0',
+      model_revision: '9beb8542b91ec176ad58adbf9f6085f96b6caa17',
+      voice_revision: '9beb8542b91ec176ad58adbf9f6085f96b6caa17',
       engine_license: 'GPL-3.0-or-later', voice_dataset_license: 'CC0',
-      voice_training_base: 'rdh (nl_BE, one Flemish speaker, CC0)',
-      model_sha256: 'fd270eb3d1ebf91d763f8a0f949b1b1bebdfefaea18c3aaf8577dd34536e064f',
-      cost_eur: 0, paid_fallback: false, commercial_use_confirmed: false,
+      voice_training_base: 'Thorsten-Voice/Piper-Base (Thorsten-Voice CC0 recordings only)',
+      model_sha256: '3fb6d89734bba7b995e398955722a1aae8ccd237bf64ed67f5256f79300fb62f',
+      cost_eur: 0, paid_fallback: false, voice_artifact_license: 'CC0-1.0', commercial_use_confirmed: true,
     }));
     return;
   }

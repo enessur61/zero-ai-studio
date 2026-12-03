@@ -20,7 +20,8 @@ export async function completeFilmVoiceovers(input: readonly FilmScene[], option
     check();
     const scene = scenes[index];
     if (scene.audioDataUrl) continue;
-    if (!sceneSpeechText(scene)) {
+    const sourceText = sceneSpeechText(scene);
+    if (!sourceText) {
       warnings.push(`Szene ${scene.index}: kein Sprechertext vorhanden.`);
       continue;
     }
@@ -30,7 +31,9 @@ export async function completeFilmVoiceovers(input: readonly FilmScene[], option
       const voice = await options.generate(scene, options.signal);
       check();
       if (!voice.audioDataUrl.startsWith('data:audio/')) throw new Error('Der Sprachdienst lieferte keine gültige Audio-Data-URL.');
-      scenes[index] = { ...scene, audioDataUrl: voice.audioDataUrl, status: 'Szenenbereit' };
+      scenes[index] = { ...scene, audioDataUrl: voice.audioDataUrl,
+        voiceover: voice.modelUsed ? { modelId: voice.modelUsed, sourceText } : undefined,
+        status: 'Szenenbereit' };
     } catch (error) {
       check();
       if (error instanceof Error && error.name === 'AbortError') throw error;

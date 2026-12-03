@@ -3,19 +3,20 @@ import { test } from 'node:test';
 import { createPiperTtsHandler, type PiperTtsHandlerDependencies, type PiperCachedResult } from '../server/piperTtsHandler.ts';
 import { isPiperWorkerHealthPayload, isPiperWorkerReplayHealthPayload, PIPER_WORKER_HEALTH_EXPECTED as e } from '../server/piperWorkerHealth.ts';
 
-const legacyHealth = {
+const cc0Health = {
   ok: true, auth_configured: true, engine: e.engine, model_id: e.modelId,
   voice: e.modelId, engine_version: e.engineVersion, model_revision: e.modelRevision,
   voice_revision: e.voiceRevision, engine_license: e.engineLicense,
   voice_dataset_license: e.voiceDatasetLicense, voice_training_base: e.voiceTrainingBase,
-  model_sha256: e.modelSha256, cost_eur: 0, paid_fallback: false, commercial_use_confirmed: false,
+  model_sha256: e.modelSha256, cost_eur: 0, paid_fallback: false, voice_artifact_license: 'CC0-1.0', commercial_use_confirmed: true,
 };
-const replayHealth = { ...legacyHealth, idempotency_protocol: 'sqlite-v1' };
+const replayHealth = { ...cc0Health, idempotency_protocol: 'sqlite-v1' };
 const approved = { ZERO_PIPER_WORKER_REPLAY_PERSISTENCE_CONFIRMED: 'true' };
 
-test('current legacy health admits fresh jobs but never permits remote recovery', () => {
-  assert.equal(isPiperWorkerHealthPayload(legacyHealth), true);
-  assert.equal(isPiperWorkerReplayHealthPayload(legacyHealth, approved), false);
+test('CC0 health admits fresh jobs and remote recovery needs verified persistence', () => {
+  assert.equal(isPiperWorkerHealthPayload(cc0Health), true);
+  assert.equal(isPiperWorkerHealthPayload({ ...cc0Health, model_id: 'de_DE-thorsten-medium', voice: 'de_DE-thorsten-medium', commercial_use_confirmed: false }), false);
+  assert.equal(isPiperWorkerReplayHealthPayload(cc0Health, approved), false);
   assert.equal(isPiperWorkerReplayHealthPayload(replayHealth, {}), false);
   assert.equal(isPiperWorkerReplayHealthPayload(replayHealth, approved), true);
   assert.equal(isPiperWorkerReplayHealthPayload({...replayHealth, cost_eur: 1}, approved), false);
@@ -57,13 +58,13 @@ function harness(health: unknown, env: Record<string,string|undefined>, duplicat
   }) };
 }
 
-test('fresh request to currently deployed Piper contract remains usable', async () => {
-  const h=harness(legacyHealth, {});const r=await h.run();
+test('fresh request to a CC0 Piper worker succeeds', async () => {
+  const h=harness(cc0Health, {});const r=await h.run();
   assert.equal(r.status,200);assert.equal(h.calls.synthesis,1);
   assert.deepEqual(h.calls.purposes,['fresh']);assert.deepEqual(h.calls.settled,['completed']);
 });
-test('legacy duplicate polls without a second synthesis or quota release', async () => {
-  const h=harness(legacyHealth, approved, true);
+test('worker without replay support polls without a second synthesis or quota release', async () => {
+  const h=harness(cc0Health, approved, true);
   for(let i=0;i<3;i++){const r=await h.run();assert.equal(r.status,202);assert.equal(r.payload.status,'processing');}
   assert.equal(h.calls.synthesis,0);assert.deepEqual(h.calls.settled,[]);
   assert.deepEqual(h.calls.purposes,['replay','replay','replay']);

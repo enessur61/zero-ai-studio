@@ -62,6 +62,11 @@ export function sanitizeProjectScenes(scenes: FilmScene[]): FilmScene[] {
     if (safeScene.audioDataUrl !== undefined && !isSafeProjectAssetUrl(safeScene.audioDataUrl, 'audio')) {
       delete safeScene.audioDataUrl;
     }
+    const voice = safeScene.voiceover;
+    if (!safeScene.audioDataUrl || !voice || typeof voice.modelId !== 'string' || voice.modelId.length > 200
+        || typeof voice.sourceText !== 'string' || voice.sourceText.length > 5000) {
+      delete safeScene.voiceover;
+    }
     return safeScene;
   });
 }

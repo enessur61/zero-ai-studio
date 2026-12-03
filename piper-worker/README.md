@@ -1,16 +1,16 @@
 # ZERO German Piper TTS worker
 
-Optional CPU-only German WAV voiceovers using Piper ONNX and the pinned `de_DE-thorsten-medium` voice. No Gemini key, NVIDIA GPU, third-party speech API, paid provider fallback, or public worker port is required.
+Optional CPU-only German WAV voiceovers using Piper ONNX and the pinned `de_DE-thorsten_cc0-medium` voice. No Gemini key, NVIDIA GPU, third-party speech API, paid provider fallback, or public worker port is required.
 
 ## Engine, voice provenance and integrity
 
 - **Piper engine:** `piper-tts==1.8.0`, GPL-3.0-or-later.
-- **Voice:** immutable upstream revision `cf910fb59f1d79ab3b625a63993a108751c6c25d`.
-- **Training provenance:** the upstream Thorsten model card identifies the Thorsten-Voice dataset as CC0 and the `rdh` base (one Flemish speaker, nl_BE) as CC0.
+- **Voice:** immutable upstream revision `9beb8542b91ec176ad58adbf9f6085f96b6caa17`.
+- **Training provenance:** Thorsten Müller trained this model exclusively on his CC0 Thorsten-Voice recordings, starting from the CC0 Piper-Base checkpoint.
 - **Compatibility:** the pinned voice model card requires Piper 1.5 or higher; ZERO pins Piper 1.8.0.
-- **Integrity:** the ONNX file is checked against exact size, published MD5 and pinned SHA-256. The JSON config is checked structurally against the pinned language, sample rate, model metadata and inference defaults. The upstream model card is bundled at `voice/MODEL_CARD.md`.
+- **Integrity:** the ONNX file is checked against exact size, pinned MD5 and SHA-256. The JSON config is checked structurally against the pinned language, sample rate, model metadata and inference defaults. The upstream model card is bundled at `voice/MODEL_CARD.md`.
 
-The voice model card's provenance is recorded as supplied upstream. ZERO does not make a blanket legal determination or mark commercial use as legally cleared. Keep the engine license and exact voice model card with redistributed artifacts. This README is not legal advice.
+The publisher explicitly permits commercial use of these CC0-1.0 model artifacts. Keep the engine license and voice model card with redistributed Piper software.
 
 ## Default-deny cost gate
 

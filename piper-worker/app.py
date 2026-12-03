@@ -8,7 +8,7 @@ from fastapi import FastAPI, Header, HTTPException
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
 from piper import PiperVoice, SynthesisConfig
-from voice_assets import MODEL_SHA256, MODEL_SIZE_BYTES, VOICE_CONFIG_SHA256, VOICE_ID, VOICE_REVISION, validate_model_file, validate_voice_config
+from voice_assets import MODEL_SHA256, MODEL_SIZE_BYTES, VOICE_CONFIG_SHA256, VOICE_ID, VOICE_REVISION, validate_model_file, validate_voice_config, validate_voice_wav
 
 APP_TOKEN=os.environ.get("ZERO_TTS_WORKER_TOKEN","").strip()
 MODEL_DIR=Path(os.environ.get("PIPER_MODEL_DIR","/var/lib/zero-piper"))
@@ -16,14 +16,14 @@ MODEL_DIR.mkdir(parents=True,exist_ok=True)
 REV=VOICE_REVISION
 VOICE=VOICE_ID
 URLS={
- "model":f"https://huggingface.co/rhasspy/piper-voices/resolve/{REV}/de/de_DE/thorsten/medium/{VOICE}.onnx",
- "config":f"https://huggingface.co/rhasspy/piper-voices/resolve/{REV}/de/de_DE/thorsten/medium/{VOICE}.onnx.json",
+ "model":f"https://huggingface.co/Thorsten-Voice/Piper-Thorsten-CC0/resolve/{REV}/onnx/{VOICE}.onnx",
+ "config":f"https://huggingface.co/Thorsten-Voice/Piper-Thorsten-CC0/resolve/{REV}/onnx/{VOICE}.onnx.json",
 }
-MD5={"model":"e2fe077168bfe802e951e717dfa85873","config":"996579e89520190067e25f1699867738"}
-EXPECTED_SIZES={"model":MODEL_SIZE_BYTES,"config":5460}
+MD5={"model":"5f91968576122d8e7e149161fc435e43","config":"702a1290eafb8a9d92c30e25292809d3"}
+EXPECTED_SIZES={"model":MODEL_SIZE_BYTES,"config":5033}
 SHA256={"model":MODEL_SHA256,"config":VOICE_CONFIG_SHA256}
-NOISE_SCALE=0.5
-NOISE_W_SCALE=0.333
+NOISE_SCALE=0.667
+NOISE_W_SCALE=0.8
 MODEL=MODEL_DIR/f"{VOICE}.onnx"; CONFIG=MODEL_DIR/f"{VOICE}.onnx.json"
 app=FastAPI(title="ZERO German Piper TTS",version="1.0.0")
 voice=None
@@ -164,22 +164,21 @@ def synthesize(text:str,speed:float)->bytes:
  clean=text.strip()
  if not clean: raise ValueError("Text für die Sprachausgabe fehlt")
  if len(clean)>5000: raise ValueError("Maximal 5.000 Zeichen pro WAV-Datei")
- cfg=SynthesisConfig(volume=1.0,length_scale=1.0/min(1.25,max(0.75,speed)),noise_scale=NOISE_SCALE,noise_w_scale=NOISE_W_SCALE,normalize_audio=True)
+ cfg=SynthesisConfig(volume=0.90,length_scale=1.0/min(1.25,max(0.75,speed)),noise_scale=NOISE_SCALE,noise_w_scale=NOISE_W_SCALE,normalize_audio=True)
  buf=io.BytesIO()
  with synth_lock:
   loaded_voice=get_voice()
   with wave.open(buf,"wb") as wav:
    loaded_voice.synthesize_wav(clean,wav,syn_config=cfg)
  audio=buf.getvalue()
- if len(audio)<44 or audio[:4]!=b"RIFF" or audio[8:12]!=b"WAVE": raise RuntimeError("Piper returned invalid WAV")
- if len(audio)>20*1024*1024: raise RuntimeError("Piper WAV exceeded 20-MB limit")
+ validate_voice_wav(audio)
  return audio
 
 @app.get("/health")
 def health():
  if not token_is_configured():
   raise HTTPException(503,"TTS worker authentication is not securely configured")
- return {"ok":True,"auth_configured":True,"idempotency_protocol":"sqlite-v1","engine":"Piper ONNX CPU","model_id":VOICE,"voice":VOICE,"voice_revision":REV,"model_revision":REV,"voice_sample_rate":22050,"voice_loaded":voice is not None,"architecture":platform.machine(),"execution_providers":ONNX_PROVIDERS,"active_execution_providers":voice.session.get_providers() if voice is not None else [],"execution_provider_policy":"CPU_ONLY","engine_version":__import__("importlib.metadata",fromlist=["version"]).version("piper-tts"),"engine_license":"GPL-3.0-or-later","voice_dataset_license":"CC0","voice_training_base":"rdh (nl_BE, one Flemish speaker, CC0)","model_sha256":MODEL_SHA256,"commercial_use_confirmed":False,"model_dir":str(MODEL_DIR),"cost_eur":0,"paid_fallback":False}
+ return {"ok":True,"auth_configured":True,"idempotency_protocol":"sqlite-v1","engine":"Piper ONNX CPU","model_id":VOICE,"voice":VOICE,"voice_revision":REV,"model_revision":REV,"voice_sample_rate":22050,"voice_loaded":voice is not None,"architecture":platform.machine(),"execution_providers":ONNX_PROVIDERS,"active_execution_providers":voice.session.get_providers() if voice is not None else [],"execution_provider_policy":"CPU_ONLY","engine_version":__import__("importlib.metadata",fromlist=["version"]).version("piper-tts"),"engine_license":"GPL-3.0-or-later","voice_dataset_license":"CC0","voice_training_base":"Thorsten-Voice/Piper-Base (Thorsten-Voice CC0 recordings only)","model_sha256":MODEL_SHA256,"voice_artifact_license":"CC0-1.0","commercial_use_confirmed":True,"model_dir":str(MODEL_DIR),"cost_eur":0,"paid_fallback":False}
 
 @app.post("/tts")
 def tts(request:Request,authorization:str|None=Header(default=None),idempotency_key:str|None=Header(default=None,alias="Idempotency-Key")):
@@ -188,7 +187,7 @@ def tts(request:Request,authorization:str|None=Header(default=None),idempotency_
   raise HTTPException(400,"A valid Idempotency-Key header is required")
  clean=request.text.strip()
  if not clean: raise HTTPException(400,"Text für die Sprachausgabe fehlt")
- fingerprint=hashlib.sha256(json.dumps({"text":clean,"speed":request.speed},sort_keys=True,separators=(",",":")).encode()).hexdigest()
+ fingerprint=hashlib.sha256(json.dumps({"text":clean,"speed":request.speed,"voice_revision":REV},sort_keys=True,separators=(",",":")).encode()).hexdigest()
  try: state,cached=claim_tts_idempotency(idempotency_key,fingerprint)
  except Exception as exc: raise HTTPException(503,"Piper idempotency store is unavailable; synthesis was not started") from exc
  if state=="conflict": raise HTTPException(409,"Idempotency-Key was already used with different Piper input")

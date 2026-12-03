@@ -141,6 +141,8 @@ export interface FilmScene {
   /** Temporary browser object URL for a generated scene clip; the clip itself is stored separately. */
   videoUrl?: string;
   audioDataUrl?: string;
+  /** Model and source text of the currently attached recording. */
+  voiceover?: { modelId: string; sourceText: string };
   status: 'Entwurf' | 'Bild bereit' | 'Audio bereit' | 'Szenenbereit' | 'Bildgenerierung nicht verfügbar';
 }
 

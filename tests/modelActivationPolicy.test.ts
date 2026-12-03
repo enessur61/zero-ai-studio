@@ -151,7 +151,7 @@ assert.equal(workerPiper.enabled, false);
 assert.equal(workerPiper.testPassed, false, 'CI worker test is not production worker activation');
 assert.match(workerPiper.license, /GPL-3\.0-or-later/);
 assert.match(workerPiper.license, /CC0/);
-assert.match(workerPiper.commercialUse, /commercial_use_confirmed=false/);
+assert.match(workerPiper.commercialUse, /CC0-1\.0 für kommerzielle Nutzung/);
 const implementedWebGpuIds = new Set(WEBGPU_LOCAL_MODELS.map((entry) => entry.id));
 assert.deepEqual([...implementedWebGpuIds].sort(), ['smollm2-360m-webgpu', 'webgpu-llama-3.2-1b'].sort());
 const webGpuCatalog = INITIAL_MODEL_CATALOG.filter((model) => model.adapterId === 'webllm');

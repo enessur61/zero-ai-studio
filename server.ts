@@ -1864,7 +1864,7 @@ class WorkerPayloadTooLargeError extends Error {
   }
 }
 
-async function verifyPiperWorkerHealth(worker: { baseUrl: URL; headers: Record<string, string> }, purpose?: 'replay'): Promise<boolean> {
+async function fetchPiperWorkerHealth(worker: { baseUrl: URL; headers: Record<string, string> }): Promise<unknown> {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 5000);
   try {
@@ -1874,16 +1874,32 @@ async function verifyPiperWorkerHealth(worker: { baseUrl: URL; headers: Record<s
       signal: controller.signal,
       redirect: 'error',
     });
-    if (!response.ok) return false;
+    if (!response.ok) return null;
     const bytes = await readWorkerBodyLimited(response, 16 * 1024);
-    const payload: unknown = JSON.parse(bytes.toString('utf8'));
-    return purpose === 'replay' ? isPiperWorkerReplayHealthPayload(payload) : isPiperWorkerHealthPayload(payload);
+    return JSON.parse(bytes.toString('utf8')) as unknown;
   } catch {
-    return false;
+    return null;
   } finally {
     clearTimeout(timeout);
   }
 }
+
+async function verifyPiperWorkerHealth(worker: { baseUrl: URL; headers: Record<string, string> }, purpose?: 'replay'): Promise<boolean> {
+  const payload = await fetchPiperWorkerHealth(worker);
+  return purpose === 'replay' ? isPiperWorkerReplayHealthPayload(payload) : isPiperWorkerHealthPayload(payload);
+}
+
+app.get('/api/audio/tts/piper/status', asyncRoute(async (_req, res) => {
+  res.set('Cache-Control', 'no-store');
+  if (!getZeroPrincipal(res.locals)) return res.status(401).json({ error: 'Anmeldung erforderlich.' });
+  const worker = getPiperTtsWorkerConfig();
+  if (!worker) return res.json({ status: 'unconfigured' });
+  const health = await fetchPiperWorkerHealth(worker);
+  if (!health) return res.json({ status: 'unreachable' });
+  if (!isPiperWorkerHealthPayload(health)) return res.json({ status: 'incompatible' });
+  const { voice_loaded: loaded } = health as { voice_loaded?: boolean };
+  return res.json({ status: loaded === true ? 'loaded' : 'unloaded' });
+}));
 
 async function readWorkerBodyLimited(response: Response, maxBytes: number): Promise<Buffer> {
   const declaredLength = Number(response.headers.get('content-length') ?? 0);

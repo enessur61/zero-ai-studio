@@ -117,7 +117,7 @@ export function createPiperTtsHandler(deps: PiperTtsHandlerDependencies): Reques
           }
           const recoveredPayload: PiperCachedResult = {
             audioDataUrl: `data:audio/wav;base64,${recoveredBytes.toString('base64')}`,
-            modelUsed: 'Piper ONNX · de_DE-thorsten-medium (eigener ZERO-Worker)',
+            modelUsed: 'Piper ONNX · de_DE-thorsten_cc0-medium (eigener ZERO-Worker)',
             voice: 'Thorsten · Deutsch', costEur: 0, paidFallback: false,
             resourceReservation: reservation.reservationId,
           };
@@ -199,7 +199,7 @@ export function createPiperTtsHandler(deps: PiperTtsHandlerDependencies): Reques
       }
       const payload: PiperCachedResult = {
         audioDataUrl: `data:audio/wav;base64,${bytes.toString('base64')}`,
-        modelUsed: 'Piper ONNX · de_DE-thorsten-medium (eigener ZERO-Worker)',
+        modelUsed: 'Piper ONNX · de_DE-thorsten_cc0-medium (eigener ZERO-Worker)',
         voice: 'Thorsten · Deutsch', costEur: 0, paidFallback: false,
         resourceReservation: reservation.reservationId,
       };

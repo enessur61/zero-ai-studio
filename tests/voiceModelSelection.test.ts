@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { assignMatchingVoiceAssets } from '../lib/autoVoiceAssets.ts';
 import { completeFilmVoiceovers } from '../lib/filmVoicePreparation.ts';
 import type { FilmScene } from '../src/types/zero.ts';
-const piper = 'Piper ONNX · de_DE-thorsten-medium (eigener ZERO-Worker)';
+const piper = 'Piper ONNX · de_DE-thorsten_cc0-medium (eigener ZERO-Worker)';
 const local = 'Lokale deutsche Stimme (eSpeak NG)';
 const oldAudio = 'data:audio/wav;base64,YQ==';
 const newAudio = 'data:audio/wav;base64,Yg==';
@@ -25,6 +25,10 @@ test('unproven or wrong-model recording does not bypass selected voice generatio
   const prepared = await completeFilmVoiceovers(result.scenes, { generate: async s => { calls.push(s.narrationText); return {audioDataUrl:newAudio,modelUsed:piper}; } });
   assert.deepEqual(calls, [text]);
   assert.equal(prepared.scenes[0].audioDataUrl, newAudio);
+  const resumed = assignMatchingVoiceAssets(prepared.scenes, [], 'piper');
+  assert.equal(resumed.scenes[0].audioDataUrl, newAudio);
+  const revised = { ...resumed.scenes[0], narrationText: 'Elias legt das Handy weg.' };
+  assert.equal(assignMatchingVoiceAssets([revised], [], 'piper').scenes[0].audioDataUrl, undefined);
 });
 test('matching attached recording is kept, even with multiple valid recordings', () => {
   const result = assignMatchingVoiceAssets([scene], [asset(piper, oldAudio), asset(piper, newAudio)], 'piper');
@@ -36,7 +40,7 @@ test('ambiguous matches, foreign model and wrong script do not fill an empty sce
   for (const assets of [[asset(piper, oldAudio),asset(piper,newAudio)], [asset(local,oldAudio)], [asset(piper,oldAudio,'different')]]) {
     assert.equal(assignMatchingVoiceAssets([empty],assets,'piper').scenes[0].audioDataUrl,undefined);
   }
-  assert.equal(assignMatchingVoiceAssets([empty],[asset('piper-tts-de-worker',newAudio)],'piper').scenes[0].audioDataUrl,newAudio);
+  assert.equal(assignMatchingVoiceAssets([empty],[asset('piper-tts-de-worker',newAudio)],'piper').scenes[0].audioDataUrl,undefined);
   assert.equal(assignMatchingVoiceAssets([empty],[asset(local,oldAudio),asset(piper,newAudio)],'local').scenes[0].audioDataUrl,oldAudio);
 });
 test('default editor policy and silent non-speech scenes retain existing recordings', () => {

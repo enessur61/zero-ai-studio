@@ -16,7 +16,7 @@ const valid = {
   model_sha256: PIPER_WORKER_HEALTH_EXPECTED.modelSha256,
   cost_eur: 0,
   paid_fallback: false,
-  commercial_use_confirmed: false,
+  voice_artifact_license: 'CC0-1.0', commercial_use_confirmed: true,
   voice_loaded: false,
 };
 
@@ -30,6 +30,6 @@ assert.equal(isPiperWorkerHealthPayload({ ...valid, engine_license: 'MIT' }), fa
 assert.equal(isPiperWorkerHealthPayload({ ...valid, voice_dataset_license: 'unknown' }), false);
 assert.equal(isPiperWorkerHealthPayload({ ...valid, cost_eur: 0.01 }), false);
 assert.equal(isPiperWorkerHealthPayload({ ...valid, paid_fallback: true }), false);
-assert.equal(isPiperWorkerHealthPayload({ ...valid, commercial_use_confirmed: true }), false);
+assert.equal(isPiperWorkerHealthPayload({ ...valid, commercial_use_confirmed: false }), false);
 
 console.log('Piper worker health metadata gate tests passed.');

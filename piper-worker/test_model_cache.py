@@ -67,12 +67,12 @@ class ModelCachePersistenceTests(unittest.TestCase):
 
 
     def test_pinned_voice_revision_and_metadata_are_exact(self):
-        self.assertEqual(app.REV, "cf910fb59f1d79ab3b625a63993a108751c6c25d")
-        self.assertEqual(app.EXPECTED_SIZES, {"model": 63221984, "config": 5460})
-        self.assertEqual(app.MD5["model"], "e2fe077168bfe802e951e717dfa85873")
-        self.assertEqual(app.MD5["config"], "996579e89520190067e25f1699867738")
-        self.assertEqual(app.SHA256["model"], "fd270eb3d1ebf91d763f8a0f949b1b1bebdfefaea18c3aaf8577dd34536e064f")
-        self.assertEqual((app.NOISE_SCALE, app.NOISE_W_SCALE), (0.5, 0.333))
+        self.assertEqual(app.REV, "9beb8542b91ec176ad58adbf9f6085f96b6caa17")
+        self.assertEqual(app.EXPECTED_SIZES, {"model": 63516051, "config": 5033})
+        self.assertEqual(app.MD5["model"], "5f91968576122d8e7e149161fc435e43")
+        self.assertEqual(app.MD5["config"], "702a1290eafb8a9d92c30e25292809d3")
+        self.assertEqual(app.SHA256["model"], "3fb6d89734bba7b995e398955722a1aae8ccd237bf64ed67f5256f79300fb62f")
+        self.assertEqual((app.NOISE_SCALE, app.NOISE_W_SCALE), (0.667, 0.8))
 
     def test_download_rejects_wrong_pinned_size(self):
         with patch.dict(app.MD5, {"model": self.expected}), patch.dict(
@@ -130,18 +130,19 @@ class ModelCachePersistenceTests(unittest.TestCase):
         self.assertEqual(payload["execution_providers"], ["CPUExecutionProvider"])
         self.assertEqual(payload["active_execution_providers"], [])
         self.assertEqual(payload["execution_provider_policy"], "CPU_ONLY")
-        self.assertEqual(payload["model_id"], "de_DE-thorsten-medium")
-        self.assertEqual(payload["voice"], "de_DE-thorsten-medium")
+        self.assertEqual(payload["model_id"], "de_DE-thorsten_cc0-medium")
+        self.assertEqual(payload["voice"], "de_DE-thorsten_cc0-medium")
         self.assertEqual(payload["engine_version"], "1.8.0")
         self.assertEqual(payload["model_revision"], app.REV)
         self.assertEqual(payload["voice_revision"], app.REV)
         self.assertEqual(payload["engine_license"], "GPL-3.0-or-later")
         self.assertEqual(payload["voice_dataset_license"], "CC0")
-        self.assertEqual(payload["voice_training_base"], "rdh (nl_BE, one Flemish speaker, CC0)")
+        self.assertEqual(payload["voice_training_base"], "Thorsten-Voice/Piper-Base (Thorsten-Voice CC0 recordings only)")
         self.assertEqual(payload["model_sha256"], app.MODEL_SHA256)
         self.assertEqual(payload["cost_eur"], 0)
         self.assertEqual(payload["paid_fallback"], False)
-        self.assertEqual(payload["commercial_use_confirmed"], False)
+        self.assertEqual(payload["voice_artifact_license"], "CC0-1.0")
+        self.assertEqual(payload["commercial_use_confirmed"], True)
 
 
 if __name__ == "__main__":

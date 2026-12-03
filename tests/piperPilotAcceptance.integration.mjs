@@ -56,7 +56,7 @@ export function acceptPilotVoice(health, response) {
   assert.ok(isPiperWorkerHealthPayload(health), 'Piper health/revision does not match the studio');
   assert.equal(health.voice_loaded, true, 'Worker must have loaded the real model');
   assert.deepEqual(health.active_execution_providers, ['CPUExecutionProvider']);
-  assert.equal(response.modelUsed, 'Piper ONNX · de_DE-thorsten-medium (eigener ZERO-Worker)');
+  assert.equal(response.modelUsed, 'Piper ONNX · de_DE-thorsten_cc0-medium (eigener ZERO-Worker)');
   assert.equal(response.voice, 'Thorsten · Deutsch');
   assert.equal(response.costEur, 0);
   assert.equal(response.paidFallback, false);

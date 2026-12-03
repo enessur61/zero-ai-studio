@@ -1268,7 +1268,10 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
                               const asset = assets.find((item) => item.id === event.target.value);
                               if (!asset || activeProjectIdRef.current !== currentProject.id) return;
                               setScenes((previous) => previous.map((item) => item.id === scene.id
-                                ? { ...item, [field]: asset.url, status: (kind === 'image' ? item.audioDataUrl : item.imageUrl) ? 'Szenenbereit' : kind === 'image' ? 'Bild bereit' : 'Audio bereit' }
+                                ? { ...item, [field]: asset.url,
+                                  voiceover: kind === 'image' ? item.voiceover : asset.sourceText && asset.modelId
+                                    ? { modelId: asset.modelId, sourceText: asset.sourceText } : undefined,
+                                  status: (kind === 'image' ? item.audioDataUrl : item.imageUrl) ? 'Szenenbereit' : kind === 'image' ? 'Bild bereit' : 'Audio bereit' }
                                 : item));
                             }}
                             className="mt-1 w-full min-h-[44px] rounded-lg bg-[#090B10] border border-white/10 px-2 text-base sm:text-xs text-slate-200"

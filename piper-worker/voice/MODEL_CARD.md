@@ -1,28 +1,11 @@
-# Model card for thorsten (medium)
+# Thorsten-Voice Piper CC0
 
-- Language: de_DE (German, Germany)
-- Speakers: 1
-- Quality: medium
-- Sample rate: 22,050 Hz
+German, single speaker, medium quality, 22,050 Hz. Thorsten Müller released the model weights, JSON configuration, checkpoints and samples under CC0 1.0 Universal, including commercial use. Training uses the publisher's CC0 recordings exclusively, via the Piper-Base checkpoint.
 
-## Dataset
+- Source: https://huggingface.co/Thorsten-Voice/Piper-Thorsten-CC0/blob/9beb8542b91ec176ad58adbf9f6085f96b6caa17/README.md
+- Model: `onnx/de_DE-thorsten_cc0-medium.onnx` (63,516,051 bytes)
+- Model SHA-256: `3fb6d89734bba7b995e398955722a1aae8ccd237bf64ed67f5256f79300fb62f`
+- Config: `onnx/de_DE-thorsten_cc0-medium.onnx.json` (5,033 bytes)
+- Config SHA-256: `d5909431612ff35daa899ed89c26fffa0de037a64559a9e4aecd80c7fddb9c41`
 
-- URL: https://github.com/thorstenMueller/Thorsten-Voice
-- License: CC0
-
-## Training
-
-Fine-tuned from the rdh base model (medium quality; nl_BE, one Flemish speaker, CC0), with MRD and SDP.
-
-Default inference settings: noise_scale 0.5 and noise_w 0.333.
-
-Requires Piper 1.5 or higher.
-
-## Pin
-
-- Repository: https://huggingface.co/rhasspy/piper-voices
-- Revision: cf910fb59f1d79ab3b625a63993a108751c6c25d
-- ONNX SHA-256: fd270eb3d1ebf91d763f8a0f949b1b1bebdfefaea18c3aaf8577dd34536e064f
-- ONNX size: 63,221,984 bytes
-
-The upstream model card identifies the dataset and rdh base as CC0. This notice records provenance; it is not a legal opinion or a blanket commercial-use clearance.
+The voice license covers the pinned model artifacts. The separately distributed Piper engine uses GPL-3.0-or-later.

@@ -25,7 +25,7 @@ class OfflineArm64PiperSynthesisTests(unittest.TestCase):
         self.assertTrue(app.MODEL.is_file(), "Pinned ONNX model must be preloaded")
         self.assertTrue(app.CONFIG.is_file(), "Pinned JSON config must be preloaded")
         self.assertEqual(app.MODEL.stat().st_size, MODEL_SIZE_BYTES)
-        self.assertEqual(app.CONFIG.stat().st_size, 5460)
+        self.assertEqual(app.CONFIG.stat().st_size, 5033)
         self.assertEqual(sha256_file(app.MODEL), MODEL_SHA256)
         self.assertEqual(sha256_file(app.CONFIG), VOICE_CONFIG_SHA256)
         validate_model_file(app.MODEL)
