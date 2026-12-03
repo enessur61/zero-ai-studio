@@ -18,7 +18,7 @@ import { renderTimelineVideo, measureVideoVoiceDuration, type VideoRenderResult 
 import { FILM_PRODUCTION_DEFAULT_DURATION_SEC, FILM_PRODUCTION_MAX_DURATION_SEC, runAutonomousFilmProduction } from '../lib/filmProductionPipeline.ts';
 import { projectService } from '../lib/services/projectService.ts';
 import { prepareFullSceneClips, measureGeneratedClip, findCompleteArchivedClip, ltx23ClipDuration, type ArchivedSceneClip } from '../lib/fullSceneClips.ts';
-import { checkZeroGpuAvailability, generateZeroGpuVideo } from '../lib/zeroGpuVideo.ts';
+import { checkZeroGpuAvailability, generateZeroGpuVideo, ZeroGpuProductionPausedError } from '../lib/zeroGpuVideo.ts';
 import { sceneCharacterSeed } from '../lib/zeroGpuContracts.ts';
 import { precedingClipForContinuity, captureContinuationFrame } from '../lib/sceneClipContinuity.ts';
 import { importSceneClip } from '../lib/sceneClipImport.ts';
@@ -76,6 +76,7 @@ export function FilmDirectorView({
   const requestNarration = (text: string, signal?: AbortSignal) => (voiceMode === 'piper' ? requestPiperVoiceover : synthesizeLocalNarration)(spokenGermanText(text), signal);
   const [directing, setDirecting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [pausedProduction, setPausedProduction] = useState<{ projectId: string; message: string } | null>(null);
   const [productionProgress, setProductionProgress] = useState({ percent: 0, label: '' });
   const [productionWarnings, setProductionWarnings] = useState<string[]>([]);
   const [productionVideo, setProductionVideo] = useState<VideoRenderResult | null>(null);
@@ -168,6 +169,7 @@ export function FilmDirectorView({
   const [activeProjectId, setActiveProjectId] = useState(projects[0]?.id ?? '');
   const activeProjectIdRef = useRef(activeProjectId);
   const activeProject = projects.find((p) => p.id === activeProjectId) ?? projects[0];
+  const activePause = fullClipMode && pausedProduction?.projectId === activeProject?.id ? pausedProduction : null;
   videoShareGateRef.current.updateCurrent(productionVideo, productionVideoProjectId, activeProject?.id ?? '');
 
   // A rendered episode can retain a large 20-minute Blob. Release it when the
@@ -319,7 +321,7 @@ export function FilmDirectorView({
 
   async function handleCreateFilm(e: React.FormEvent) {
     e.preventDefault();
-    await produceFilm();
+    await produceFilm(activePause?.projectId);
   }
 
   async function produceFilm(resumeProjectId?: string) {
@@ -360,6 +362,7 @@ export function FilmDirectorView({
     const isCurrentProduction = () => productionMountedRef.current && productionAbortControllerRef.current === abortController;
     if (!isCurrentProduction()) return;
     setError(null);
+    setPausedProduction(null);
     setProductionWarnings([]);
     setProductionExportMessage('');
     setDownloadFallbackAvailable(false);
@@ -368,7 +371,8 @@ export function FilmDirectorView({
     // retains the original render/Blob until navigator.share settles.
     setProductionVideo(null);
     setProductionVideoProjectId('');
-    setProductionProgress({ percent: 1, label: 'ZERO startet die autonome Episode...' });
+    setProductionProgress({ percent: 1, label: resumeProjectId ? 'ZERO lädt die gespeicherte Episode …' : 'ZERO startet die autonome Episode …' });
+    let clipProjectId: string | undefined;
     try {
       const voiceTimingContext = prewarmedAudioContext;
       let draftVersion: number | undefined;
@@ -433,6 +437,7 @@ export function FilmDirectorView({
           return saved.project;
         },
         prepareFullClips: fullClipMode ? async (project, progress, signal) => {
+          clipProjectId = project.id;
           const { assets } = await apiRequest<{ assets: ArchivedSceneClip[] }>(`/api/projects/${encodeURIComponent(project.id)}/videos`, { signal });
           if (!Array.isArray(assets)) throw new Error('Das Clip-Archiv konnte nicht geprüft werden.');
           return prepareFullSceneClips(project.scenes, {
@@ -470,7 +475,10 @@ export function FilmDirectorView({
         }),
       }, (progress) => {
         if (isCurrentProduction() && !abortController.signal.aborted) {
-          setProductionProgress({ percent: progress.percent, label: progress.label });
+          setProductionProgress({
+            percent: progress.percent,
+            label: resumeProjectId && progress.stage === 'script' ? 'ZERO lädt die gespeicherte Episode …' : progress.label,
+          });
         }
       }, abortController.signal);
       if (abortController.signal.aborted) {
@@ -487,6 +495,11 @@ export function FilmDirectorView({
       }
     } catch (err) {
       if (isCurrentProduction()) {
+        if (clipProjectId && err instanceof ZeroGpuProductionPausedError && !abortController.signal.aborted) {
+          setPausedProduction({ projectId: clipProjectId, message: err.message });
+          setProductionProgress(current => ({ ...current, label: 'KI-Produktion pausiert · archivierte Clips bleiben erhalten' }));
+          return;
+        }
         if (err instanceof DOMException && err.name === 'AbortError') {
           setError('Produktion wurde abgebrochen. Bereits gespeicherte Szenen bleiben erhalten; der unvollständige Videoexport wurde verworfen.');
         } else {
@@ -775,19 +788,33 @@ export function FilmDirectorView({
             </div>
           )}
 
-          <button
-            type="submit"
-            disabled={directing || !idea.trim()}
-            className="w-full min-h-[46px] px-4 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] disabled:opacity-50 text-white text-sm font-medium inline-flex items-center justify-center gap-2 transition-colors"
-          >
-            {directing ? (
-              <Loader2 className="w-4 h-4 animate-spin" />
-            ) : (
-              <Clapperboard className="w-4 h-4" />
-            )}
-            {directing ? 'ZERO produziert die Episode...' : 'Film produzieren (MP4)'}
-          </button>
-          {fullClipMode && activeProject && (
+          {activePause && (
+            <p role="status" className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs text-amber-200">
+              {activePause.message} Beim Fortsetzen verwendet ZERO die vollständigen archivierten Clips wieder.
+            </p>
+          )}
+          {activePause ? (
+            <div className="space-y-2">
+              <button type="button" disabled={directing} onClick={() => void produceFilm(activePause.projectId)}
+                className="w-full min-h-[46px] rounded-xl bg-[#2563EB] px-4 text-sm font-medium text-white disabled:opacity-50">
+                „{activeProject?.title}“ fortsetzen
+              </button>
+              <button type="button" disabled={directing || !idea.trim()} onClick={() => void produceFilm()}
+                className="w-full min-h-[44px] rounded-xl border border-white/10 px-4 text-sm text-slate-300 disabled:opacity-50">
+                Neue Episode starten
+              </button>
+            </div>
+          ) : (
+            <button
+              type="submit"
+              disabled={directing || !idea.trim()}
+              className="w-full min-h-[46px] px-4 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] disabled:opacity-50 text-white text-sm font-medium inline-flex items-center justify-center gap-2 transition-colors"
+            >
+              {directing ? <Loader2 className="w-4 h-4 animate-spin" /> : <Clapperboard className="w-4 h-4" />}
+              {directing ? 'ZERO produziert die Episode...' : 'Film produzieren (MP4)'}
+            </button>
+          )}
+          {fullClipMode && activeProject && !activePause && (
             <button type="button" disabled={directing} onClick={() => void produceFilm(activeProject.id)}
               className="w-full min-h-[44px] rounded-xl border border-blue-400/40 px-4 text-sm text-blue-200 disabled:opacity-50">
               KI-Produktion für „{activeProject.title}“ fortsetzen

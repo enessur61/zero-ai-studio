@@ -4,13 +4,17 @@ const MAX_BYTES = 20 * 1024 * 1024;
 export const ZERO_GPU_VIDEO_MODEL = 'LTX 2.3 Distilled';
 export interface ZeroGpuVideoInput { prompt: string; image?: Blob; seed?: number; model?: ZeroGpuModel; audio?: Blob; durationSec?: number; }
 
+export class ZeroGpuProductionPausedError extends Error {}
+
 function zeroGpuRequest(active: AbortSignal, fetcher: typeof fetch) {
   return async (url: string, init: RequestInit = {}) => {
     active.throwIfAborted();
     const response = await fetcher(url, { ...init, credentials: 'omit', redirect: 'error', signal: active, cache: 'no-store' });
     active.throwIfAborted();
     if (!response.ok) {
-      if (init.method === 'POST' && (response.status === 429 || response.status === 402)) throw new Error('Kostenloses ZeroGPU-Kontingent nicht verfügbar. Kein bezahlter Fallback.');
+      if (init.method === 'POST' && (response.status === 429 || response.status === 402)) {
+        throw new ZeroGpuProductionPausedError('Hugging Face hat den ZeroGPU-Auftrag abgelehnt. Kostenloses Kontingent derzeit nicht verfügbar.');
+      }
       throw new Error(`ZeroGPU-Anfrage fehlgeschlagen (HTTP ${response.status}).`);
     }
     return response;
@@ -93,7 +97,7 @@ export async function generateZeroGpuVideo(input: ZeroGpuVideoInput, signal?: Ab
         const block = pending.slice(0, end); pending = pending.slice(end + 2);
         const event = block.split('\n').find(line => line.startsWith('event:'))?.slice(6).trim();
         const data = block.split('\n').filter(line => line.startsWith('data:')).map(line => line.slice(5).trimStart()).join('\n');
-        if (event === 'error') throw new Error('ZeroGPU-Auftrag fehlgeschlagen oder Kontingent erschöpft. Kein bezahlter Fallback.');
+        if (event === 'error') throw new ZeroGpuProductionPausedError('Hugging Face hat die Clip-Erzeugung abgebrochen. Der genaue Grund ist unbestätigt.');
         if (event === 'complete') { result = JSON.parse(data); break; }
       }
       if (result !== undefined) break;

@@ -45,7 +45,7 @@ test('long, invalid and missing WAVs never submit or upload',async()=>{
 });
 test('unexpected contract and unavailable quota do not fall back',async()=>{
   const m=mock('ltx25',[],{mismatch:true}); await assert.rejects(generateZeroGpuVideo({model:'ltx25',prompt:'x'},undefined,m.fetcher),/API hat sich geändert/); assert.equal(m.calls.length,2);
-  const q=mock('ltx25',['x',null,832,512,3,42,'conv',false,false,false],{failure:true}); await assert.rejects(generateZeroGpuVideo({model:'ltx25',prompt:'x'},undefined,q.fetcher),/Kein bezahlter Fallback/); assert.equal(q.calls.length,3);
+  const q=mock('ltx25',['x',null,832,512,3,42,'conv',false,false,false],{failure:true}); await assert.rejects(generateZeroGpuVideo({model:'ltx25',prompt:'x'},undefined,q.fetcher),/Kontingent derzeit nicht verfügbar/); assert.equal(q.calls.length,3);
   assert.throws(()=>zeroGpuContract('wan' as ZeroGpuModel),/Unbekannt/);
 });
 test('character seed follows sorted character IDs, not scene order',()=>{

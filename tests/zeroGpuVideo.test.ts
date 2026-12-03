@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { checkZeroGpuAvailability, generateZeroGpuVideo } from '../lib/zeroGpuVideo.ts';
+import { checkZeroGpuAvailability, generateZeroGpuVideo, ZeroGpuProductionPausedError } from '../lib/zeroGpuVideo.ts';
 const base = 'https://lightricks-ltx-2-3.hf.space';
 const names = ['input_image','prompt','duration','enhance_prompt','seed','randomize_seed','height','width'];
 const goodRuntime = {stage:'RUNNING',hardware:{current:'zero-a10g',requested:'zero-a10g'}};
 const json = (v: unknown) => new Response(JSON.stringify(v));
 const file = new Uint8Array(1024); file.set([0,0,0,32,102,116,121,112]);
-function fixture(options: {runtime?: unknown; params?: string[]; output?: unknown; status?: number; image?: boolean} = {}) {
+function fixture(options: {runtime?: unknown; params?: string[]; output?: unknown; status?: number; image?: boolean; events?: string} = {}) {
   const calls: string[] = [];
   const fetcher: typeof fetch = async (url, init) => {
     const path = String(url); calls.push(path);
@@ -19,7 +19,7 @@ function fixture(options: {runtime?: unknown; params?: string[]; output?: unknow
       assert.deepEqual(JSON.parse(String(init?.body)).data,[options.image ? {path:'/tmp/reference.jpg',orig_name:'reference.jpg',meta:{_type:'gradio.FileData'}} : null,'Move the actor',3,false,42,false,768,512]);
       return options.status ? new Response('',{status:options.status}) : json({event_id:'abc-123'});
     }
-    if (path.endsWith('/abc-123')) return new Response('event: heartbeat\r\ndata: null\r\n\r\nevent: complete\ndata: '+JSON.stringify(options.output ?? [{video:{url:base+'/gradio_api/file=/tmp/clip.mp4'}},42])+'\n\n');
+    if (path.endsWith('/abc-123')) return new Response(options.events ?? 'event: heartbeat\r\ndata: null\r\n\r\nevent: complete\ndata: '+JSON.stringify(options.output ?? [{video:{url:base+'/gradio_api/file=/tmp/clip.mp4'}},42])+'\n\n');
     assert.equal(path,base+'/gradio_api/file=/tmp/clip.mp4');
     return new Response(file);
   };
@@ -44,7 +44,13 @@ test('API signature drift does not submit a GPU job',async()=>{
   const {calls,fetcher}=fixture({params:['prompt']});await assert.rejects(generateZeroGpuVideo({prompt:'Move the actor'},undefined,fetcher),/API hat sich geändert/);assert.equal(calls.length,2);
 });
 test('quota rejection has no retry or paid fallback',async()=>{
-  for(const status of [402,429]){const {calls,fetcher}=fixture({status});await assert.rejects(generateZeroGpuVideo({prompt:'Move the actor'},undefined,fetcher),/Kein bezahlter Fallback/);assert.equal(calls.length,3);}
+  for(const status of [402,429]){const {calls,fetcher}=fixture({status});await assert.rejects(generateZeroGpuVideo({prompt:'Move the actor'},undefined,fetcher),ZeroGpuProductionPausedError);assert.equal(calls.length,3);}
+});
+test('a provider stream error pauses the job without assuming quota exhaustion', async () => {
+  const { calls, fetcher } = fixture({ events: 'event: error\ndata: null\n\n' });
+  await assert.rejects(generateZeroGpuVideo({ prompt: 'Move the actor' }, undefined, fetcher), (error: unknown) =>
+    error instanceof ZeroGpuProductionPausedError && /Grund ist unbestätigt/.test(error.message));
+  assert.equal(calls.length, 4);
 });
 test('reject result URL outside the fixed Space',async()=>{
   const {calls,fetcher}=fixture({output:[{video:{url:'https://example.com/gradio_api/file=/tmp/clip.mp4'}}]});await assert.rejects(generateZeroGpuVideo({prompt:'Move the actor'},undefined,fetcher),/Unerwartete Videoquelle/);assert.equal(calls.length,4);
