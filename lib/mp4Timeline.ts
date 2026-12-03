@@ -28,7 +28,7 @@ export interface Mp4TimelineReport {
   avEndDeltaSec: number | null;
 }
 type Box = { type: string; offset: number; size: number; header: number };
-type Interval = { start: number; end: number; fragmentEnd?: true };
+type Interval = { start: number; end: number };
 type Edit = { duration: number; mediaTime: number };
 type InternalTrack = {
   id: number; kind: 'vide' | 'soun'; scale: number; mdhdDuration: number; tkhdDuration: number;
@@ -321,32 +321,23 @@ function parseFragments(d: Uint8Array, moof: Box, tracks: Map<number, InternalTr
       if (pos !== rz.end) throw Error('MP4-trun enthält abgeschnittene oder nicht interpretierte Sample-Felder.');
     }
     if (!samplesInFragment || !Number.isSafeInteger(cursor)) throw Error('MP4-Fragment-Zeitachse ist leer oder unsicher.');
-    track.intervals[track.intervals.length - 1].fragmentEnd = true;
   }
 }
-function sortedIntervals(track: InternalTrack, requireContinuous: boolean, allowRemuxedAvcBoundary: boolean): Interval[] {
+function sortedIntervals(track: InternalTrack, requireContinuous = true): Interval[] {
   const intervals = track.intervals.slice().sort((a, b) => a.start - b.start || a.end - b.end);
   if (!intervals.length) throw Error('MP4-Track enthält keine zeitlich nachweisbaren Samples.');
   const tolerance = Math.max(1, track.scale * 0.001);
   if (requireContinuous) for (let i = 1; i < intervals.length; i++) {
-    const previous = intervals[i - 1];
-    const current = intervals[i];
-    const delta = current.start - previous.end;
-    if (Math.abs(delta) <= tolerance) continue;
-    // At a fragment boundary the local remuxer's estimated final AVC sample
-    // duration can differ from the next actual frame timestamp. Preserve all
-    // PTS values and accept a forward boundary within one 24 fps frame.
-    if (allowRemuxedAvcBoundary && previous.fragmentEnd && Math.abs(delta) <= track.scale / 24 &&
-        current.start > previous.start && current.end > previous.end) continue;
-    if (delta > 0) throw Error('MP4-PTS-Zeitachse enthält eine Lücke.');
-    throw Error('MP4-PTS-Zeitachse enthält überlappende Sample-Intervalle.');
+    const delta = intervals[i].start - intervals[i - 1].end;
+    if (delta > tolerance) throw Error('MP4-PTS-Zeitachse enthält eine Lücke.');
+    if (delta < -tolerance) throw Error('MP4-PTS-Zeitachse enthält überlappende Sample-Intervalle.');
   }
   return intervals;
 }
-function presentation(track: InternalTrack, movieScale: number, allowRemuxedAvcBoundary: boolean): {
+function presentation(track: InternalTrack, movieScale: number): {
   durationSec: number; startSec: number; endSec: number; primingSec: number | null; paddingSec: number | null; editDurationTicks: number | null;
 } {
-  const intervals = sortedIntervals(track, !track.edits, allowRemuxedAvcBoundary);
+  const intervals = sortedIntervals(track, !track.edits);
   const rawStart = intervals[0].start, rawEnd = intervals[intervals.length - 1].end;
   const tolerance = Math.max(1, track.scale * 0.001);
   if (!track.edits) {
@@ -401,10 +392,7 @@ function presentation(track: InternalTrack, movieScale: number, allowRemuxedAvcB
     editDurationTicks: movieCursor,
   };
 }
-export async function inspectMp4Timeline(blob: Blob, signal?: AbortSignal, {
-  allowRecorderLeadIn = false,
-  allowRemuxedAvcBoundary = false,
-} = {}): Promise<Mp4TimelineReport> {
+export async function inspectMp4Timeline(blob: Blob, signal?: AbortSignal, { allowRecorderLeadIn = false } = {}): Promise<Mp4TimelineReport> {
   throwIfVideoAborted(signal);
   if (blob.size > MAX_VIDEO_EXPORT_BYTES) throw Error('MP4-Zeitachse überschreitet das harte 220-MiB-Exportlimit.');
   let offset = 0, moovBytes: Uint8Array | null = null, metadataBytes = 0, waitingForMdat = false;
@@ -495,8 +483,7 @@ export async function inspectMp4Timeline(blob: Blob, signal?: AbortSignal, {
         Math.abs(track.mdhdDuration - track.decodeEnd) > tolerance) throw Error('MP4-mdhd-Dauer stimmt nicht mit der DTS-Sample-Summe überein.');
   }
   const reports = Array.from(tracks.values()).map(track => {
-    const localAvcRemux = allowRemuxedAvcBoundary && moofs.length > 0 && track.kind === 'vide' && track.codec === 'avc1';
-    const p = presentation(track, movie.scale, localAvcRemux);
+    const p = presentation(track, movie.scale);
     const movieDuration = p.editDurationTicks === null ? p.durationSec : p.editDurationTicks / movie.scale;
     const headerDuration = track.tkhdDuration / movie.scale;
     const initialFragmentDuration = chromiumFragmentHeader(track) && !movie.duration && headerDuration < movieDuration;

@@ -1065,10 +1065,7 @@ export async function renderTimelineVideo(
         throw new Error('Die Audiospur wurde angefordert, aber Safari hat keine Audio-Samples in das fertige MP4 gemuxt. Bitte Export erneut versuchen oder Audiospur prüfen.');
       }
       actualAudioTrack = tracks.hasAudioTrack;
-      const timeline = await inspectMp4Timeline(blob, renderSignal, {
-        allowRecorderLeadIn: convertOpusAudio,
-        allowRemuxedAvcBoundary: convertOpusAudio,
-      });
+      const timeline = await inspectMp4Timeline(blob, renderSignal, { allowRecorderLeadIn: convertOpusAudio });
       throwIfAborted();
       assertMp4TimelineMatches(timeline, renderDuration, hasAudioTrack);
       if (convertOpusAudio || convertWebmCpu) videoPresentationEndSec = timeline.video.presentationEndSec;

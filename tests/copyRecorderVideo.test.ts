@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { BufferSource, BufferTarget, EncodedPacketSink, EncodedVideoPacketSource, Input, MP4, Mp4OutputFormat, Output } from 'mediabunny';
 import { copyRecorderVideo } from '../lib/copyRecorderVideo.ts';
+import { inspectMp4Timeline } from '../lib/mp4Timeline.ts';
 
 // Two seconds of black AVC video. The recorder switches from 6 to 24 frames/s.
 // Its presentation clock deviates by over 250 ms from a uniform frame grid.
@@ -30,6 +31,50 @@ assert.equal(actual.length, expected.length);
 assert.ok(expected.some((time, index) => Math.abs(time - index * 2 / expected.length) > 0.25));
 actual.forEach((time, index) => assert.ok(Math.abs(time - expected[index]) < 0.0001));
 assert.ok(Math.abs(await saved.computeDuration() - await track.computeDuration()) < 0.0001);
+
+// An irregular GOP boundary: the 60 ms step just before the final
+// non-keyframe is longer than the 20 ms step into the next keyframe.
+const fixtures = [];
+for await (const packet of new EncodedPacketSink(track).packets()) {
+  fixtures.push(packet);
+  if (fixtures.length === 3) break;
+}
+assert.equal(fixtures[0].type, 'key');
+assert.equal(fixtures[2].type, 'delta');
+const boundaryTimes = [0, 0.04, 0.1, 0.12, 0.16, 0.2];
+const fixtureTarget = new BufferTarget();
+const fixtureOutput = new Output({ format: new Mp4OutputFormat({ fastStart: 'in-memory' }), target: fixtureTarget });
+const fixtureSource = new EncodedVideoPacketSource('avc');
+fixtureOutput.addVideoTrack(fixtureSource);
+const decoderConfig = await track.getDecoderConfig();
+assert.ok(decoderConfig);
+await fixtureOutput.start();
+for (const [index, time] of boundaryTimes.entries()) {
+  const duration = (boundaryTimes[index + 1] ?? 0.24) - time;
+  await fixtureSource.add(fixtures[index % 3].clone({ timestamp: time, duration }), index === 0 ? { decoderConfig } : undefined);
+}
+await fixtureOutput.finalize();
+assert.ok(fixtureTarget.buffer);
+const boundaryInput = new Input({ source: new BufferSource(fixtureTarget.buffer), formats: [MP4] });
+const boundaryVideo = await boundaryInput.getPrimaryVideoTrack();
+assert.ok(boundaryVideo);
+const remuxTarget = new BufferTarget();
+const remux = new Output({ format: new Mp4OutputFormat({ fastStart: 'fragmented', minimumFragmentDuration: 0.1 }), target: remuxTarget });
+const remuxSource = new EncodedVideoPacketSource('avc');
+remux.addVideoTrack(remuxSource);
+await remux.start();
+await copyRecorderVideo(boundaryVideo, remuxSource, new AbortController().signal);
+await remux.finalize();
+assert.ok(remuxTarget.buffer);
+const timing = await inspectMp4Timeline(new Blob([remuxTarget.buffer]));
+assert.equal(timing.video.sampleCount, 6);
+assert.equal(timing.video.presentationEndSec, 0.24);
+const remuxInput = new Input({ source: new BufferSource(remuxTarget.buffer), formats: [MP4] });
+const remuxedTrack = await remuxInput.getPrimaryVideoTrack();
+assert.ok(remuxedTrack);
+assert.deepEqual(await timestamps(new EncodedPacketSink(remuxedTrack)), [0, 0.04, 0.08, 0.12, 0.16, 0.2]);
+boundaryInput.dispose();
+remuxInput.dispose();
 result.dispose();
 input.dispose();
 console.log('Variable recorder timestamps and track end preserved.');
