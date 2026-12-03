@@ -220,8 +220,11 @@ function parseEsds(data: Uint8Array, box: Box) {
   const dc = decoderConfig.start;
   if (dc + 13 > decoderConfig.end) throw Error('MP4-DecoderConfigDescriptor ist abgeschnitten.');
   const objectType = data[dc], stream = data[dc + 1];
-  if (objectType !== 0x40 || (stream & 0xfc) !== 0x14 || (stream & 0x03) !== 0x01) {
-    throw Error('MP4-esds beschreibt keinen selbständigen MPEG-4-AAC-Audiostream.');
+  // Both registered object types can carry AAC-LC. The AudioSpecificConfig
+  // below must independently confirm LC, sample rate, and channel layout.
+  if ((objectType !== 0x40 && objectType !== 0x67) || stream !== 0x15) {
+    const hex = (byte: number) => '0x' + byte.toString(16).padStart(2, '0');
+    throw Error(`MP4-esds: AAC-LC-Audiostream nicht unterstützt (Objekttyp ${hex(objectType)}, Streamkennung ${hex(stream)}).`);
   }
   scan = dc + 13;
   let asc: ReturnType<typeof descriptor> | null = null;

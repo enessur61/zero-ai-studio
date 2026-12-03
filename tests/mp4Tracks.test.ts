@@ -318,6 +318,16 @@ function replaceFourcc(bytes:Uint8Array,from:string,to:string){
  copy.set([...to].map(c=>c.charCodeAt(0)),at);return new Blob([copy]);
 }
 const validClassicBytes=new Uint8Array(await classicFixture().arrayBuffer());
+const decoderConfigAt = findFourcc(validClassicBytes, 'esds') + 15;
+assert.deepEqual([...validClassicBytes.slice(decoderConfigAt, decoderConfigAt + 2)], [0x40, 0x15]);
+const withDecoderConfig = (objectType: number, stream: number) => {
+  const bytes = validClassicBytes.slice();
+  bytes.set([objectType, stream], decoderConfigAt);
+  return new Blob([bytes]);
+};
+assert.equal((await inspectMp4Tracks(withDecoderConfig(0x67, 0x15))).hasAudioSamples, true);
+await assert.rejects(inspectMp4Tracks(withDecoderConfig(0x66, 0x15)), /Objekttyp 0x66, Streamkennung 0x15/);
+await assert.rejects(inspectMp4Tracks(withDecoderConfig(0x67, 0x17)), /Objekttyp 0x67, Streamkennung 0x17/);
 const avc3Variant=await inspectMp4Tracks(replaceFourcc(validClassicBytes,'avc1','avc3'));
 assert.equal(avc3Variant.hasVideoSamples,true,'valid avc3 in-band-capable sample entry variant is accepted');
 await assert.rejects(inspectMp4Tracks(replaceFourcc(validClassicBytes,'avcC','free')),/avc1\/avc3 benötigt genau eine avcC/);
