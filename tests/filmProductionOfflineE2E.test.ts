@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { buildOfflineFilmDraft } from '../server/offlineFilmDraft.ts';
 import { requestPiperVoiceover } from '../lib/api.ts';
+import { sceneSpeechText } from '../lib/sceneSpeech.ts';
 import { runAutonomousFilmProduction, FILM_PRODUCTION_DEFAULT_DURATION_SEC } from '../lib/filmProductionPipeline.ts';
 import type { FilmScene, StudioProject } from '../src/types/zero.ts';
 import type { VideoRenderResult } from '../lib/localVideoCompositor.ts';
@@ -14,7 +15,8 @@ assert.equal(draft.scenes.length, 4);
 assert.equal(draft.scenes.reduce((sum, scene) => sum + scene.durationSec, 0), 80);
 assert.equal(draft.scenes[0].narrationText, idea);
 assert.ok(draft.scenes.at(-1)?.title.includes('Ein neuer Anfang'));
-assert.ok(draft.scenes.every(scene => scene.narrationText === scene.subtitleText && !scene.narrationText.includes(characterDescription) && scene.imagePrompt.includes(characterDescription)));
+assert.ok(draft.scenes.some(scene => scene.dialogueText));
+assert.ok(draft.scenes.every(scene => sceneSpeechText(scene) === scene.subtitleText && !sceneSpeechText(scene).includes(characterDescription) && scene.imagePrompt.includes(characterDescription)));
 for (const duration of [20, 80, 95, 600, 1200]) {
   const plan = buildOfflineFilmDraft({ idea, genre: 'Mystery', targetDurationSec: duration });
   assert.equal(plan.scenes.reduce((sum, scene) => sum + scene.durationSec, 0), duration);
@@ -25,7 +27,7 @@ const project: StudioProject = {
   createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z',
   scenes: draft.scenes.map((scene, index): FilmScene => ({
     ...scene, cameraMovement: scene.cameraMovement as FilmScene['cameraMovement'],
-    id: `scene-${index}`, index: index + 1, characterIds: [], dialogueText: '', status: 'Entwurf',
+    id: `scene-${index}`, index: index + 1, characterIds: [], dialogueText: scene.dialogueText ?? '', status: 'Entwurf',
   })),
 };
 const wav = { audioDataUrl: 'data:audio/wav;base64,UklGRg==', modelUsed: 'Piper fixture', costEur: 0, paidFallback: false };
@@ -46,7 +48,7 @@ try {
   const progress: string[] = [];
   const result = await runAutonomousFilmProduction({
     createDraft: async () => ({ project }),
-    generateVoiceover: (scene, signal) => requestPiperVoiceover(scene.narrationText, signal),
+    generateVoiceover: (scene, signal) => requestPiperVoiceover(sceneSpeechText(scene), signal),
     saveProject: async (id, scenes) => {
       assert.equal(id, project.id);
       assert.ok(scenes.every(scene => scene.audioDataUrl === wav.audioDataUrl));
@@ -63,7 +65,7 @@ try {
   assert.equal(result.voiceoversReady, 4);
   assert.equal(result.video.durationSec, 80);
   assert.equal(result.video.audioPlaybackVerified, false);
-  assert.deepEqual(requests, project.scenes.map(scene => scene.narrationText));
+  assert.deepEqual(requests, project.scenes.map(sceneSpeechText));
   assert.equal(progress.at(-1), 'complete');
   URL.revokeObjectURL(result.video.videoUrl);
 

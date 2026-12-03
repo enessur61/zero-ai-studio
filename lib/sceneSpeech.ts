@@ -1,8 +1,12 @@
 export interface SceneSpeech { narrationText?: string; dialogueText?: string; }
 
-/** Prefer the authored narration; dialogue-only scenes must not become silent. */
+/** Speak the authored lines in order, preserving both parts without repeating identical text. */
 export function sceneSpeechText(scene: SceneSpeech): string {
-  return scene.narrationText?.trim() || scene.dialogueText?.trim() || '';
+  const narration = scene.narrationText?.trim() ?? '';
+  const dialogue = scene.dialogueText?.trim() ?? '';
+  if (!narration || !dialogue || narration === dialogue) return narration || dialogue;
+  const boundary = /[.!?…][»”’"]?$/u.test(narration) ? ' ' : '. ';
+  return narration + boundary + dialogue;
 }
 
 const units = ['null', 'eins', 'zwei', 'drei', 'vier', 'fünf', 'sechs', 'sieben', 'acht', 'neun', 'zehn', 'elf', 'zwölf', 'dreizehn', 'vierzehn', 'fünfzehn', 'sechzehn', 'siebzehn', 'achtzehn', 'neunzehn'];

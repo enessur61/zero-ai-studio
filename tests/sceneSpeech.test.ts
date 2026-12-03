@@ -6,9 +6,11 @@ import { assignMatchingVoiceAssets } from '../lib/autoVoiceAssets.ts';
 import { buildVideoSubtitleCues } from '../lib/videoSubtitles.ts';
 import type { FilmScene } from '../src/types/zero.ts';
 
-test('dialogue-only scenes speak, without duplicating authored narration', () => {
+test('narration and dialogue speak in order, without duplicating identical lines', () => {
   assert.equal(sceneSpeechText({ narrationText: '  ', dialogueText: '  Wer bist du?  ' }), 'Wer bist du?');
-  assert.equal(sceneSpeechText({ narrationText: 'Elias wartet.', dialogueText: 'Hallo' }), 'Elias wartet.');
+  assert.equal(sceneSpeechText({ narrationText: 'Elias wartet.', dialogueText: 'Hallo' }), 'Elias wartet. Hallo');
+  assert.equal(sceneSpeechText({ narrationText: 'Elias wartet', dialogueText: 'Hallo' }), 'Elias wartet. Hallo');
+  assert.equal(sceneSpeechText({ narrationText: 'Hallo', dialogueText: ' Hallo ' }), 'Hallo');
   assert.equal(sceneSpeechText({}), '');
 });
 test('German clock reading expands naturally without changing script punctuation', () => {

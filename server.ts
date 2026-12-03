@@ -11,6 +11,7 @@ import { createRestoreHandlers } from './server/restoreHandlers.ts';
 import { createConcurrencyGate, createPostgresConcurrencyGate } from './server/concurrencyGate.ts';
 import { BackupCleanupError } from './server/versionedZipBackup.ts';
 import { isSafeProjectAssetUrl, sanitizeProjectAssets, sanitizeProjectScenes, sanitizeProjectSnapshots } from './server/safeProjectAssetUrl.ts';
+import { sceneSpeechText } from './lib/sceneSpeech.ts';
 import { clampScenesToMaxDuration, MAX_VIDEO_DURATION_SEC } from './server/filmLimits.ts';
 import { buildContinuityDirectorContext, recordFilmProductionContinuity, recordFilmSceneRevision, detectSemanticContinuityConflicts, resolveFilmCameraMovement } from './server/filmDirection.ts';
 import { validateContinuityState } from './server/continuity.ts';
@@ -2829,7 +2830,7 @@ app.post('/api/film/direct', asyncRoute(async (req, res) => {
 
     type FilmDirectorDraft = {
       title: string; logline: string; concept: string; story: string; screenplay: string;
-      scenes: Array<{ title: string; location: string; timeOfDay: string; durationSec: number; cameraMovement: string; narrationText: string; subtitleText: string; soundCue: string; imagePrompt: string; videoPrompt: string }>;
+      scenes: Array<{ title: string; location: string; timeOfDay: string; durationSec: number; cameraMovement: string; narrationText: string; dialogueText?: string; subtitleText: string; soundCue: string; imagePrompt: string; videoPrompt: string }>;
     };
     const { draft: parsed, warning: offlineDraftWarning } = await resolveFilmDirectorDraft(
       { idea, genre, targetDurationSec, fullClipMode,
@@ -2861,7 +2862,8 @@ Gib ausschließlich dieses JSON-Schema zurück:
       "durationSec": 14,
       "cameraMovement": "Statisch",
       "narrationText": "Deutsche Sprecherzeile",
-      "subtitleText": "Deutscher Untertitel/Dialog",
+      "dialogueText": "Gesprochener deutscher Dialog ohne Rollennamen oder Regieanweisungen; sonst leer",
+      "subtitleText": "Wortlaut der Sprecherzeile und des Dialogs in dieser Reihenfolge",
       "soundCue": "Musik- und Geräuschhinweis",
       "imagePrompt": "English cinematic still-image prompt with consistent character appearance",
       "videoPrompt": "English cinematic motion prompt"
@@ -2877,6 +2879,7 @@ Die ${sceneCount} durationSec-Werte müssen exakt ${targetDurationSec} ergeben.`
       scene && typeof scene.title === 'string' && typeof scene.location === 'string' &&
       typeof scene.timeOfDay === 'string' && typeof scene.durationSec === 'number' && Number.isFinite(scene.durationSec) &&
       typeof scene.cameraMovement === 'string' && typeof scene.narrationText === 'string' &&
+      (scene.dialogueText === undefined || typeof scene.dialogueText === 'string') &&
       typeof scene.subtitleText === 'string' && typeof scene.soundCue === 'string' &&
       typeof scene.imagePrompt === 'string' && typeof scene.videoPrompt === 'string'
     )) {
@@ -2895,8 +2898,8 @@ Die ${sceneCount} durationSec-Werte müssen exakt ${targetDurationSec} ergeben.`
       cameraMovement: resolveFilmCameraMovement(s.cameraMovement, idx),
       characterIds: char ? [char.id] : [],
       narrationText: s.narrationText,
-      dialogueText: '',
-      subtitleText: s.subtitleText,
+      dialogueText: s.dialogueText ?? '',
+      subtitleText: sceneSpeechText(s) || s.subtitleText,
       soundCue: s.soundCue,
       imagePrompt: char ? `${char.consistencyPrompt}. ${s.imagePrompt}` : s.imagePrompt,
       videoPrompt: s.videoPrompt,

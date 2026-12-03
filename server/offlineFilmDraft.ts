@@ -7,7 +7,7 @@ export interface OfflineFilmDraftInput {
 }
 export interface OfflineFilmDraftScene {
   title: string; location: string; timeOfDay: string; durationSec: number;
-  cameraMovement: string; narrationText: string; subtitleText: string; soundCue: string;
+  cameraMovement: string; narrationText: string; dialogueText?: string; subtitleText: string; soundCue: string;
   imagePrompt: string; videoPrompt: string;
 }
 export interface OfflineFilmDraft {
@@ -17,7 +17,7 @@ export interface OfflineFilmDraft {
 const STORY_BEATS = [
   { title: 'Das ungewöhnliche Signal', narration: 'Etwas stimmt nicht. Ein kleines Detail durchbricht die vertraute Ordnung.', action: 'Die Hauptfigur blickt sich um', camera: 'Langsamer Zoom-In', sound: 'Entferntes, pulsierendes Signal' },
   { title: 'Die erste Spur', narration: 'Die Hauptfigur folgt einer Spur, die zunächst keinen Sinn ergibt.', action: 'Die Hauptfigur geht der Spur nach', camera: 'Schwenk Rechts', sound: 'Leises rhythmisches Ticken' },
-  { title: 'Widerstand', narration: 'Je näher die Wahrheit rückt, desto deutlicher wird der Widerstand.', action: 'Die Hauptfigur reagiert auf das Hindernis', camera: 'Sanfter Zoom-Out', sound: 'Tiefe, zurückhaltende Spannung' },
+  { title: 'Widerstand', narration: 'Je näher die Wahrheit rückt, desto deutlicher wird der Widerstand.', dialogue: 'Jemand will, dass ich umkehre. Jetzt erst recht nicht.', action: 'Die Hauptfigur reagiert auf das Hindernis', camera: 'Sanfter Zoom-Out', sound: 'Tiefe, zurückhaltende Spannung' },
   { title: 'Ein verborgenes Muster', narration: 'Ein bislang übersehenes Muster verbindet die einzelnen Hinweise.', action: 'Die Hauptfigur spricht über ihre Entdeckung', camera: 'Schwenk Links', sound: 'Aufsteigender, atmosphärischer Ton' },
   { title: 'Die Entscheidung', narration: 'Jetzt muss die Hauptfigur entscheiden, welchem Hinweis sie vertraut.', action: 'Die Hauptfigur antwortet auf den Vorschlag', camera: 'Vertikaler Tilt', sound: 'Kurze Stille, dann ein tiefer Impuls' },
   { title: 'Die Konsequenz', narration: 'Die Entscheidung verändert den Blick auf alles, was zuvor geschehen ist.', action: 'Die Hauptfigur geht weiter', camera: 'Langsamer Zoom-In', sound: 'Breiter filmischer Akzent' },
@@ -99,13 +99,15 @@ export function buildOfflineFilmDraft(input: OfflineFilmDraftInput): OfflineFilm
     const narration = index === 0
       ? `${opening}${ideaWords.length > openingWordLimit ? '…' : /[.!?…]$/.test(opening) ? '' : '.'}`
       : beat.narration;
+    const dialogue = index > 0 && 'dialogue' in beat ? beat.dialogue : '';
     return {
       title, location,
       timeOfDay: index % 3 === 0 ? 'Nacht' : index % 3 === 1 ? 'Dämmerung' : 'Früher Morgen',
       durationSec: sceneDuration,
       cameraMovement: beat.camera,
-      narrationText: narration,
-      subtitleText: narration, soundCue: beat.sound,
+      narrationText: dialogue ? '' : narration,
+      dialogueText: dialogue,
+      subtitleText: dialogue || narration, soundCue: beat.sound,
       imagePrompt: `Cinematic storyboard frame, ${sceneIdea}, ${location}, ${input.genre}, atmospheric lighting, coherent visual composition${character ? `, consistent character: ${character}` : ''}`,
       videoPrompt: `${beat.action}. ${beat.camera}. Renderstil: Figur 2D.`,
     };
@@ -115,7 +117,7 @@ export function buildOfflineFilmDraft(input: OfflineFilmDraftInput): OfflineFilm
     title, logline: idea,
     concept: `Offline erstellter ${input.genre || 'filmischer'} Storyboard-Entwurf mit ${sceneCount} Szenen.`,
     story: `${idea} Die Geschichte entwickelt sich in ${sceneCount} dramaturgischen Schritten von einem ungewöhnlichen Signal bis zu einer offenen Schlusswendung.`,
-    screenplay: scenes.map((scene) => `${scene.title}\n${scene.narrationText}`).join('\n\n'),
+    screenplay: scenes.map((scene) => `${scene.title}\n${scene.subtitleText}`).join('\n\n'),
     scenes,
   };
 }
