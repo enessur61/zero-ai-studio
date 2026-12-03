@@ -17,7 +17,7 @@ import { abortProductionOnProjectSwitch, canStartVideoProduction, clearVideoProd
 import { renderTimelineVideo, measureVideoVoiceDuration, type VideoRenderResult } from '../lib/localVideoCompositor.ts';
 import { FILM_PRODUCTION_DEFAULT_DURATION_SEC, FILM_PRODUCTION_MAX_DURATION_SEC, runAutonomousFilmProduction } from '../lib/filmProductionPipeline.ts';
 import { projectService } from '../lib/services/projectService.ts';
-import { prepareFullSceneClips, measureGeneratedClip } from '../lib/fullSceneClips.ts';
+import { prepareFullSceneClips, measureGeneratedClip, findCompleteArchivedClip, ltx23ClipDuration, type ArchivedSceneClip } from '../lib/fullSceneClips.ts';
 import { generateZeroGpuVideo } from '../lib/zeroGpuVideo.ts';
 import { sceneCharacterSeed } from '../lib/zeroGpuContracts.ts';
 import { precedingClipForContinuity, captureContinuationFrame } from '../lib/sceneClipContinuity.ts';
@@ -298,8 +298,12 @@ export function FilmDirectorView({
 
   async function handleCreateFilm(e: React.FormEvent) {
     e.preventDefault();
-    if (!idea.trim() || !canStartVideoProduction(productionAbortControllerRef.current)) return;
-    if (fullClipMode && targetDurationSec > 300) { setError('Vollständiger LTX-Clip-Modus: höchstens 300 Sekunden.'); return; }
+    await produceFilm();
+  }
+
+  async function produceFilm(resumeProjectId?: string) {
+    if ((!resumeProjectId && !idea.trim()) || !canStartVideoProduction(productionAbortControllerRef.current)) return;
+    if (!resumeProjectId && fullClipMode && targetDurationSec > 300) { setError('Vollständiger LTX-Clip-Modus: höchstens 300 Sekunden.'); return; }
     setDirecting(true);
     const abortController = new AbortController();
     productionAbortControllerRef.current = abortController;
@@ -346,8 +350,18 @@ export function FilmDirectorView({
     setProductionProgress({ percent: 1, label: 'ZERO startet die autonome Episode...' });
     try {
       const voiceTimingContext = prewarmedAudioContext;
+      let draftVersion: number | undefined;
       const result = await runAutonomousFilmProduction({
         createDraft: async (signal) => {
+          if (resumeProjectId) {
+            const project = await projectService.get(resumeProjectId, signal);
+            if (project.scenes.length > 30 || project.scenes.reduce((sum, scene) => sum + scene.durationSec, 0) > 300) {
+              throw new Error('Vollständiger LTX-Clip-Modus: höchstens 30 Szenen und 300 Sekunden.');
+            }
+            project.scenes.forEach(scene => ltx23ClipDuration(scene.durationSec));
+            draftVersion = project.version;
+            return { project };
+          }
           const draft = await apiRequest<{
             project: StudioProject;
             imageGenerationWarnings?: string[];
@@ -365,6 +379,13 @@ export function FilmDirectorView({
             }),
             signal,
           });
+          signal?.throwIfAborted();
+          draftVersion = draft.project.version;
+          if (fullClipMode && isCurrentProduction()) {
+            onProjectCreated(draft.project);
+            activeProjectIdRef.current = draft.project.id;
+            setActiveProjectId(draft.project.id);
+          }
           return draft;
         },
         generateVoiceover: generateVoice ? (scene, signal) => requestNarration(sceneSpeechText(scene), signal) : undefined,
@@ -373,40 +394,44 @@ export function FilmDirectorView({
         measureVoiceDuration: generateVoice && voiceTimingContext ? (url, signal) => measureVideoVoiceDuration(voiceTimingContext, url, signal) : undefined,
         stopVoiceoversAfterError: (error) => error instanceof PiperUnavailableError || error instanceof TypeError || (error instanceof ApiRequestError && [401, 403, 404, 429, 502, 503, 504].includes(error.status)),
         saveProject: async (projectId, scenes, signal) => {
-          const currentProject = await projectService.get(projectId, signal);
           const saved = await apiRequest<{ project: StudioProject }>(`/api/projects/${projectId}`, {
             method: 'PUT',
             body: JSON.stringify({
               scenes,
               status: 'Schnittbereit',
               snapshotNote: 'ZERO autonome Episode: Szenen und verfügbare Voiceovers',
-              expectedVersion: currentProject.version,
+              expectedVersion: draftVersion,
             }),
             signal,
           });
           if (isCurrentProduction() && !abortController.signal.aborted) {
-            onProjectCreated(saved.project);
+            (fullClipMode ? onProjectUpdated : onProjectCreated)(saved.project);
             activeProjectIdRef.current = saved.project.id;
             setActiveProjectId(saved.project.id);
           }
           return saved.project;
         },
-        prepareFullClips: fullClipMode ? (project, progress, signal) => prepareFullSceneClips(project.scenes, {
-          generate: async (scene, durationSec, previous, signal) => {
-            const prior = precedingClipForContinuity(project.scenes, scene.id, project.id, previous);
-            const image = prior ? await captureContinuationFrame(prior, signal)
-              : scene.imageUrl && /^data:image\/(?:jpeg|png|webp);base64,/i.test(scene.imageUrl)
-                ? await (await fetch(scene.imageUrl, { signal })).blob() : undefined;
-            const motion = scene.videoPrompt.replace(/Renderstil:\s*Figur 2D\./gi, '');
-            const prompt = [prior ? 'Continue the reference frame naturally; preserve identity, clothes and lighting.' : image ? 'Preserve character identity and clothing from the reference.' : '', motion, scene.imagePrompt, scene.location].filter(Boolean).join('. ').trim().slice(0, 2000);
-            return generateZeroGpuVideo({ model: 'ltx23', prompt, image, durationSec, seed: sceneCharacterSeed(scene.characterIds ?? [], scene.id) }, signal);
-          },
-          measure: measureGeneratedClip,
-          archive: async (scene, blob, signal) => {
-            const asset = await importSceneClip(project.id, scene.id, blob, signal);
-            return `/api/projects/${encodeURIComponent(project.id)}/videos/${encodeURIComponent(asset.id)}`;
-          },
-        }, progress, signal) : undefined,
+        prepareFullClips: fullClipMode ? async (project, progress, signal) => {
+          const { assets } = await apiRequest<{ assets: ArchivedSceneClip[] }>(`/api/projects/${encodeURIComponent(project.id)}/videos`, { signal });
+          if (!Array.isArray(assets)) throw new Error('Das Clip-Archiv konnte nicht geprüft werden.');
+          return prepareFullSceneClips(project.scenes, {
+            findArchived: (scene, signal) => findCompleteArchivedClip(project.id, scene, assets, signal),
+            generate: async (scene, durationSec, previous, signal) => {
+              const prior = precedingClipForContinuity(project.scenes, scene.id, project.id, previous);
+              const image = prior ? await captureContinuationFrame(prior, signal)
+                : scene.imageUrl && /^data:image\/(?:jpeg|png|webp);base64,/i.test(scene.imageUrl)
+                  ? await (await fetch(scene.imageUrl, { signal })).blob() : undefined;
+              const motion = scene.videoPrompt.replace(/Renderstil:\s*Figur 2D\./gi, '');
+              const prompt = [prior ? 'Continue the reference frame naturally; preserve identity, clothes and lighting.' : image ? 'Preserve character identity and clothing from the reference.' : '', motion, scene.imagePrompt, scene.location].filter(Boolean).join('. ').trim().slice(0, 2000);
+              return generateZeroGpuVideo({ model: 'ltx23', prompt, image, durationSec, seed: sceneCharacterSeed(scene.characterIds ?? [], scene.id) }, signal);
+            },
+            measure: measureGeneratedClip,
+            archive: async (scene, blob, signal) => {
+              const asset = await importSceneClip(project.id, scene.id, blob, signal);
+              return `/api/projects/${encodeURIComponent(project.id)}/videos/${encodeURIComponent(asset.id)}`;
+            },
+          }, progress, signal);
+        } : undefined,
         renderVideo: async (project, onRenderProgress, signal) => renderTimelineVideo({
           scenes: project.scenes,
           aspectRatio: '9:16',
@@ -730,6 +755,12 @@ export function FilmDirectorView({
             )}
             {directing ? 'ZERO produziert die Episode...' : 'Film produzieren (MP4)'}
           </button>
+          {fullClipMode && activeProject && (
+            <button type="button" disabled={directing} onClick={() => void produceFilm(activeProject.id)}
+              className="w-full min-h-[44px] rounded-xl border border-blue-400/40 px-4 text-sm text-blue-200 disabled:opacity-50">
+              KI-Produktion für „{activeProject.title}“ fortsetzen
+            </button>
+          )}
           {(directing || productionProgress.percent > 0) && (
             <div className="space-y-2 rounded-xl border border-white/[0.08] bg-[#090B10] p-3">
               <div className="flex items-center justify-between gap-3 text-xs text-slate-300">

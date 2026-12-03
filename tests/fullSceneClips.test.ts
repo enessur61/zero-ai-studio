@@ -50,3 +50,61 @@ test('director timeline preserves 80 seconds within 10-second shot ceiling',asyn
   assert.throws(()=>prepareDirectorTimeline(source.slice(0,4),80,10),/Ungültiger/);
   assert.deepEqual(prepareDirectorTimeline(source.slice(0,4),80).map(s=>s.durationSec),Array(4).fill(20));
 });
+
+test('resume after a quota failure reuses completed archive writes and generates only missing scenes', async () => {
+  const saved = new Map<string, string>();
+  const requested: string[] = [];
+  let interrupted = true;
+  const services = {
+    findArchived: async (s: typeof scenes[number]) => saved.get(s.id),
+    generate: async (s: typeof scenes[number], _duration: number, previous: ReadonlyMap<string, string>) => {
+      requested.push(s.id);
+      if (s.id === 'b') {
+        assert.equal(previous.get('a'), '/archive/a');
+        if (interrupted) throw new Error('quota');
+      }
+      return blob;
+    },
+    measure: async () => 10,
+    archive: async (s: typeof scenes[number]) => {
+      const url = '/archive/' + s.id;
+      saved.set(s.id, url);
+      return url;
+    },
+  };
+  await assert.rejects(prepareFullSceneClips(scenes, services), /quota/);
+  assert.deepEqual([...saved.keys()], ['a']);
+  interrupted = false;
+  const result = await prepareFullSceneClips(scenes, services);
+  assert.deepEqual([...result.keys()], ['a', 'b']);
+  assert.deepEqual(requested, ['a', 'b', 'b']);
+  await prepareFullSceneClips(scenes, services);
+  assert.deepEqual(requested, ['a', 'b', 'b']);
+});
+
+test('archive selection validates project, scene, and duration, without using quota on read failure', async () => {
+  const { findCompleteArchivedClip } = await import('../lib/fullSceneClips.ts');
+  const ids = ['aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa','bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb','cccccccc-cccc-cccc-cccc-cccccccccccc'];
+  const assets = [
+    { id: ids[2], projectId: 'other', sceneId: 'a' },
+    { id: ids[2], projectId: 'p', sceneId: 'b' },
+    { id: ids[0], projectId: 'p', sceneId: 'a' },
+    { id: ids[1], projectId: 'p', sceneId: 'a' },
+  ];
+  const checked: string[] = [];
+  const found = await findCompleteArchivedClip('p', scenes[0], assets, undefined, async url => {
+    checked.push(url);
+    return url.endsWith(ids[0]) ? 4 : 5.2;
+  });
+  assert.deepEqual(checked, ids.slice(0, 2).map(id => '/api/projects/p/videos/' + id));
+  assert.equal(found, checked[1]);
+
+  let generated = false;
+  await assert.rejects(prepareFullSceneClips(scenes, {
+    findArchived: scene => findCompleteArchivedClip('p', scene, assets, undefined, async () => { throw new Error('Archiv nicht erreichbar'); }),
+    generate: async () => { generated = true; return blob; },
+    measure: async () => 10,
+    archive: async () => '/unused',
+  }), /Archiv nicht erreichbar/);
+  assert.equal(generated, false);
+});

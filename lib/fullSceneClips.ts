@@ -24,6 +24,7 @@ export function assertClipCoversScene(duration: number, scene: FullClipScene): v
 export async function prepareFullSceneClips<T extends FullClipScene>(
   scenes: readonly T[],
   services: {
+    findArchived?: (scene: T, signal?: AbortSignal) => Promise<string | undefined>;
     generate: (scene: T, durationSec: number, previous: ReadonlyMap<string, string>, signal?: AbortSignal) => Promise<Blob>;
     measure: (blob: Blob, signal?: AbortSignal) => Promise<number>;
     archive: (scene: T, blob: Blob, signal?: AbortSignal) => Promise<string>;
@@ -38,12 +39,16 @@ export async function prepareFullSceneClips<T extends FullClipScene>(
   const clips = new Map<string, string>();
   for (const [i, scene] of scenes.entries()) {
     signal?.throwIfAborted();
-    const blob = await services.generate(scene, durations[i], clips, signal);
+    let url = await services.findArchived?.(scene, signal);
     signal?.throwIfAborted();
-    assertClipCoversScene(await services.measure(blob, signal), scene);
-    signal?.throwIfAborted();
-    const url = await services.archive(scene, blob, signal);
-    signal?.throwIfAborted();
+    if (!url) {
+      const blob = await services.generate(scene, durations[i], clips, signal);
+      signal?.throwIfAborted();
+      assertClipCoversScene(await services.measure(blob, signal), scene);
+      signal?.throwIfAborted();
+      url = await services.archive(scene, blob, signal);
+      signal?.throwIfAborted();
+    }
     if (!url || [...clips.values()].includes(url)) throw new Error('Keine eindeutige Archivbestätigung für die KI-Szene.');
     clips.set(scene.id, url);
     onProgress?.(clips.size, scenes.length);
@@ -52,13 +57,14 @@ export async function prepareFullSceneClips<T extends FullClipScene>(
   return clips;
 }
 
+class InvalidSceneClipError extends Error {}
+
 /** Browser decodes the first frame and reads media duration before archiving.
  * This proves neither motion quality nor full clip decoding. */
-export async function measureGeneratedClip(blob: Blob, signal?: AbortSignal, createVideo = () => document.createElement('video')): Promise<number> {
+export async function measureSceneClipUrl(url: string, signal?: AbortSignal, createVideo = () => document.createElement('video')): Promise<number> {
   signal?.throwIfAborted();
   const active = signal ? AbortSignal.any([signal, AbortSignal.timeout(15000)]) : AbortSignal.timeout(15000);
   const video = createVideo();
-  const url = URL.createObjectURL(blob);
   try {
     return await new Promise<number>((resolve, reject) => {
       const finish = (error?: unknown) => {
@@ -66,11 +72,13 @@ export async function measureGeneratedClip(blob: Blob, signal?: AbortSignal, cre
         video.removeEventListener('error', failed);
         active.removeEventListener('abort', aborted);
         if (error !== undefined) reject(error);
-        else if (video.readyState < 2 || !video.videoWidth || !video.videoHeight || !Number.isFinite(video.duration) || video.duration <= 0) reject(new Error('KI-Clip enthält keine dekodierbare Videotimeline.'));
+        else if (video.readyState < 2 || !video.videoWidth || !video.videoHeight || !Number.isFinite(video.duration) || video.duration <= 0) reject(new InvalidSceneClipError('KI-Clip enthält keine dekodierbare Videotimeline.'));
         else resolve(video.duration);
       };
       const ready = () => finish();
-      const failed = () => finish(new Error('KI-Clip konnte nicht dekodiert werden.'));
+      const failed = () => finish(video.error?.code === 3
+        ? new InvalidSceneClipError('KI-Clip konnte nicht dekodiert werden.')
+        : new Error('KI-Clip konnte nicht dekodiert werden. Prüfe Verbindung und Anmeldung.'));
       const aborted = () => finish(active.reason);
       if (active.aborted) { aborted(); return; }
       video.addEventListener('loadeddata', ready, { once: true });
@@ -81,6 +89,42 @@ export async function measureGeneratedClip(blob: Blob, signal?: AbortSignal, cre
     });
   } finally {
     try { video.pause(); video.removeAttribute('src'); video.load(); } catch { /* detached */ }
-    URL.revokeObjectURL(url);
+  }
+}
+
+export async function measureGeneratedClip(blob: Blob, signal?: AbortSignal, createVideo?: () => HTMLVideoElement): Promise<number> {
+  signal?.throwIfAborted();
+  const url = URL.createObjectURL(blob);
+  try { return await measureSceneClipUrl(url, signal, createVideo); }
+  finally { URL.revokeObjectURL(url); }
+}
+
+export interface ArchivedSceneClip {
+  id: string;
+  projectId: string;
+  sceneId: string;
+}
+
+export async function findCompleteArchivedClip(
+  projectId: string,
+  scene: FullClipScene,
+  assets: readonly ArchivedSceneClip[],
+  signal?: AbortSignal,
+  measure = measureSceneClipUrl,
+): Promise<string | undefined> {
+  // The archive endpoint returns newest first. Immutable asset URLs keep the
+  // validated clip stable even if a newer one is uploaded to the scene.
+  for (const asset of assets) {
+    signal?.throwIfAborted();
+    if (asset.projectId !== projectId || asset.sceneId !== scene.id || !/^[0-9a-f-]{36}$/i.test(asset.id)) continue;
+    const url = `/api/projects/${encodeURIComponent(projectId)}/videos/${asset.id}`;
+    try {
+      const duration = await measure(url, signal);
+      signal?.throwIfAborted();
+      if (Number.isFinite(duration) && duration + 1e-6 >= scene.durationSec) return url;
+    } catch (error) {
+      signal?.throwIfAborted();
+      if (!(error instanceof InvalidSceneClipError)) throw error;
+    }
   }
 }
