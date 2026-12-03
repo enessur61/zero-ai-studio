@@ -125,7 +125,10 @@ await assert.rejects(inspectMp4Timeline(fragmentedComposition([0, 0], false, 1, 
   allowRecorderLeadIn: true,
 }), /beginnt nicht bei null/);
 const drifted = await inspectMp4Timeline(fragmentedComposition([0, 0], false, 1, 2000, [300, 300]));
-await assert.rejects(async () => assertMp4TimelineMatches(drifted, 2, true), /PTS-Anfangs-, End- und Dauermarken/);
+await assert.rejects(
+  async () => assertMp4TimelineMatches(drifted, 2, true),
+  /am Anfang 300 ms, am Ende 300 ms, bei der Dauer 0 ms/,
+);
 await assert.rejects(inspectMp4Timeline(fragmentedComposition([0, 0, 0], false, 1, 4000)), /mvhd-Dauer/);
 const truncatedSafariFragment = await inspectMp4Timeline(fragmentedComposition([0, 0, 0], false, 1, 0));
 assert.equal(truncatedSafariFragment.movieDurationSec, null, 'Safari-style zero init-header durations are treated as unspecified');

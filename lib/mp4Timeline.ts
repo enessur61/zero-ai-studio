@@ -526,7 +526,11 @@ export function assertMp4TimelineMatches(report: Mp4TimelineReport, expectedDura
     if (report.avDurationDeltaSec === null || report.avDurationDeltaSec > 0.25 ||
         report.avStartDeltaSec === null || report.avStartDeltaSec > 0.25 ||
         report.avEndDeltaSec === null || report.avEndDeltaSec > 0.25) {
-      throw Error('MP4-Audio und Video besitzen keine ausreichend synchronen PTS-Anfangs-, End- und Dauermarken.');
+      const milliseconds = (seconds: number | null) => seconds === null ? 'unbekannt' : `${Math.round(seconds * 1000)} ms`;
+      throw Error(
+        'MP4-Audio und Video besitzen keine ausreichend synchronen PTS-Anfangs-, End- und Dauermarken. ' +
+        `Abweichung am Anfang ${milliseconds(report.avStartDeltaSec)}, am Ende ${milliseconds(report.avEndDeltaSec)}, bei der Dauer ${milliseconds(report.avDurationDeltaSec)}.`
+      );
     }
   }
 }
