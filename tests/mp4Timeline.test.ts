@@ -126,6 +126,20 @@ await assert.rejects(inspectMp4Timeline(fragmentedComposition([0, 0], false, 1, 
 }), /beginnt nicht bei null/);
 const drifted = await inspectMp4Timeline(fragmentedComposition([0, 0], false, 1, 2000, [300, 300]));
 await assert.rejects(async () => assertMp4TimelineMatches(drifted, 2, true), /PTS-Anfangs-, End- und Dauermarken/);
+function remuxedAvcBoundary(offset: number) {
+  const init = box('moov', concat(mvhd(0), fragmentTrack('vide', 1), box('mvex', trex(1))));
+  const finalFragment = box('moof', box('traf', concat(tfhd(1), tfdt(1000), trunOffsets([offset]))));
+  const media = box('mdat', new Uint8Array(4));
+  return new Blob([box('ftyp', new Uint8Array(8)), init, fragment(1, 0), media, finalFragment, media]);
+}
+const allowLocalRemux = { allowRemuxedAvcBoundary: true };
+await assert.rejects(inspectMp4Timeline(remuxedAvcBoundary(-30)), /überlappende Sample/);
+assert.equal((await inspectMp4Timeline(remuxedAvcBoundary(-30), undefined, allowLocalRemux)).video.presentationEndSec, 1.97);
+assert.equal((await inspectMp4Timeline(remuxedAvcBoundary(11), undefined, allowLocalRemux)).video.presentationEndSec, 2.011);
+await assert.rejects(inspectMp4Timeline(remuxedAvcBoundary(-42), undefined, allowLocalRemux), /überlappende Sample/);
+await assert.rejects(inspectMp4Timeline(remuxedAvcBoundary(42), undefined, allowLocalRemux), /Zeitachse enthält eine Lücke/);
+await assert.rejects(inspectMp4Timeline(fragmentedComposition([0, 0], false, 1, 0, [0, -2]), undefined, allowLocalRemux), /überlappende Sample/);
+await assert.rejects(inspectMp4Timeline(fragmentedComposition([0, 2], false, 1, 0), undefined, allowLocalRemux), /Zeitachse enthält eine Lücke/);
 await assert.rejects(inspectMp4Timeline(fragmentedComposition([0, 0, 0], false, 1, 4000)), /mvhd-Dauer/);
 const truncatedSafariFragment = await inspectMp4Timeline(fragmentedComposition([0, 0, 0], false, 1, 0));
 assert.equal(truncatedSafariFragment.movieDurationSec, null, 'Safari-style zero init-header durations are treated as unspecified');
