@@ -621,4 +621,19 @@ function makeVideo(durationSec: number) {
   assert.equal(result.video.fullSceneClipsUsed, true);
 }
 
+{
+  const project = makeProject([{ ...makeScene(1, 10), audioDataUrl: 'data:audio/wav;base64,AAAA' }]);
+  const result = await runAutonomousFilmProduction({
+    createDraft: async () => ({ project }),
+    measureVoiceDuration: async () => 10.8,
+    saveProject: async (_id, scenes) => {
+      assert.equal(scenes[0].durationSec, 10, 'narration cannot make the full-clip timeline exceed the provider limit');
+      return { ...project, scenes };
+    },
+    prepareFullClips: async () => new Map([['scene-1', '/api/projects/project-test/videos/archived']]),
+    renderVideo: async () => ({ ...makeVideo(10), fullSceneClipsUsed: true }),
+  });
+  assert.equal(result.video.durationSec, 10);
+}
+
 console.log('Film production pipeline tests passed: autonomous order, durable clip storage, archive-to-render handoff, upload-failure fallback, cleanup and hard 1200s cap.');

@@ -5,9 +5,11 @@ export interface FullClipScene {
   videoUrl?: string;
 }
 
+export const MAX_LTX_SCENE_DURATION_SEC = 10;
+
 /** LTX 2.3's published duration slider accepts 1–10 seconds in 0.1s steps. */
 export function ltx23ClipDuration(seconds: number): number {
-  if (!Number.isFinite(seconds) || seconds <= 0 || seconds > 10) {
+  if (!Number.isFinite(seconds) || seconds <= 0 || seconds > MAX_LTX_SCENE_DURATION_SEC) {
     throw new Error('LTX 2.3 unterstützt hier höchstens 10 Sekunden pro Szene. Längere Szenen müssen vor der KI-Produktion geteilt werden.');
   }
   return Math.max(1, Math.ceil(seconds * 10 - 1e-8) / 10);

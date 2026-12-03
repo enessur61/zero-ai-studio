@@ -4,18 +4,21 @@ export interface VoiceScene { id: string; durationSec: number; audioDataUrl?: st
 export interface VoiceScenePlan<T> { scenes: T[]; warnings: string[]; }
 
 /** Preserve order and the original total when possible; use spare scene time before extending. */
-export function planVoiceSceneDurations<T extends VoiceScene>(scenes: readonly T[], measured: ReadonlyMap<string, number>, maxDuration = 1200): VoiceScenePlan<T> {
+export function planVoiceSceneDurations<T extends VoiceScene>(
+  scenes: readonly T[], measured: ReadonlyMap<string, number>, maxDuration = 1200, maxSceneDuration = maxDuration,
+): VoiceScenePlan<T> {
   if (!Number.isInteger(maxDuration) || maxDuration < 2 || maxDuration > 1200) throw new RangeError('Ungültiges Filmlimit.');
   const ids = new Set(scenes.map(s => s.id));
   if (ids.size !== scenes.length || scenes.some(s => !Number.isFinite(s.durationSec) || s.durationSec <= 0)) throw new RangeError('Ungültige Szenen-Timeline.');
   const durations = scenes.map(s => Math.max(2, Math.round(s.durationSec)));
   const originalTotal = durations.reduce((sum,d) => sum+d,0);
   if (originalTotal > maxDuration) throw new RangeError('Szenen überschreiten das Filmlimit.');
+  if (durations.some(duration => duration > maxSceneDuration)) throw new RangeError('Eine Szene überschreitet das gewählte Clip-Limit.');
   const minimumsAtRate = (rate: number) => scenes.map((scene,i) => {
     if (!scene.audioDataUrl) return 2;
     const duration = measured.get(scene.id);
     // Unmeasured audio is not a donor: its existing scene time is protected.
-    return typeof duration === 'number' && Number.isFinite(duration) && duration > 0 ? Math.max(2, Math.min(maxDuration, Math.ceil(duration / rate))) : durations[i];
+    return typeof duration === 'number' && Number.isFinite(duration) && duration > 0 ? Math.max(2, Math.min(maxSceneDuration, Math.ceil(duration / rate))) : durations[i];
   });
   let minimums = minimumsAtRate(1);
   const sum = (values: number[]) => values.reduce((total, value) => total + value, 0);
@@ -65,7 +68,9 @@ export function planVoiceSceneDurations<T extends VoiceScene>(scenes: readonly T
 }
 
 /** Measure sequentially to avoid retaining multiple decoded PCM buffers. */
-export async function prepareVoiceSceneTiming<T extends VoiceScene>(scenes: readonly T[], measure: (url:string, signal?:AbortSignal)=>Promise<number>, signal?:AbortSignal): Promise<VoiceScenePlan<T>> {
+export async function prepareVoiceSceneTiming<T extends VoiceScene>(
+  scenes: readonly T[], measure: (url:string, signal?:AbortSignal)=>Promise<number>, signal?:AbortSignal, maxSceneDuration?: number,
+): Promise<VoiceScenePlan<T>> {
   const measured=new Map<string,number>();
   const warnings:string[]=[];
   signal?.throwIfAborted();
@@ -84,6 +89,6 @@ export async function prepareVoiceSceneTiming<T extends VoiceScene>(scenes: read
     }
   }
   signal?.throwIfAborted();
-  const plan=planVoiceSceneDurations(scenes,measured);
+  const plan=planVoiceSceneDurations(scenes,measured,undefined,maxSceneDuration);
   return {...plan,warnings:[...warnings,...plan.warnings]};
 }

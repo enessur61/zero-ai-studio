@@ -4,6 +4,7 @@ import { prepareVoiceSceneTiming } from './voiceScenePlanning.ts';
 import { assignMatchingProjectMedia } from './productionMedia.ts';
 import type { VoiceModelPreference } from './autoVoiceAssets.ts';
 import { completeFilmVoiceovers } from './filmVoicePreparation.ts';
+import { ltx23ClipDuration, MAX_LTX_SCENE_DURATION_SEC } from './fullSceneClips.ts';
 import type { FilmScene, StudioProject } from '../src/types/zero.ts';
 import type { VideoRenderResult } from './localVideoCompositor.ts';
 
@@ -128,14 +129,16 @@ export async function runAutonomousFilmProduction(
   let plannedScenes = scenes;
   const resumePreparedTimeline = services.resumeSavedProject && project.status === 'Schnittbereit';
   const narrationChanged = scenes.some((scene, index) => scene.audioDataUrl !== project.scenes[index].audioDataUrl);
-  if (services.measureVoiceDuration && (!resumePreparedTimeline || narrationChanged) && scenes.some(scene => Boolean(scene.audioDataUrl))) {
+  const strict = Boolean(services.prepareFullClips);
+  if (services.measureVoiceDuration && (!resumePreparedTimeline || (!strict && narrationChanged)) && scenes.some(scene => Boolean(scene.audioDataUrl))) {
     throwIfAborted(signal);
     onProgress?.({ percent: 60, label: 'ZERO stimmt Szenendauer und Sprecheraufnahmen ab...', stage: 'voiceover' });
-    const planned = await prepareVoiceSceneTiming(scenes, services.measureVoiceDuration, signal);
+    const planned = await prepareVoiceSceneTiming(scenes, services.measureVoiceDuration, signal, strict ? MAX_LTX_SCENE_DURATION_SEC : undefined);
     throwIfAborted(signal);
     plannedScenes = planned.scenes;
     warnings.push(...planned.warnings);
   }
+  if (strict) plannedScenes.forEach(scene => ltx23ClipDuration(scene.durationSec));
 
   // Generate no more than three Wan shots per episode. Worker-side daily and
   // concurrency gates remain authoritative; this is an additional client cap.
@@ -250,7 +253,6 @@ export async function runAutonomousFilmProduction(
       throw new Error('Der Server hat die Sprecheraufnahmen nicht vollständig gespeichert.');
     }
 
-    const strict = Boolean(services.prepareFullClips);
     const clipsBySceneId: ReadonlyMap<string, string | undefined> = services.prepareFullClips
       ? await services.prepareFullClips(savedProject, (completed, total) => onProgress?.({
         percent: 70 + Math.round(10 * completed / Math.max(1, total)),
