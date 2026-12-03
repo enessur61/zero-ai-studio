@@ -20,7 +20,7 @@ import { projectService } from '../lib/services/projectService.ts';
 import { prepareFullSceneClips, measureGeneratedClip, findCompleteArchivedClip, ltx23ClipDuration, type ArchivedSceneClip } from '../lib/fullSceneClips.ts';
 import { checkZeroGpuAvailability, generateZeroGpuVideo, ZeroGpuProductionPausedError } from '../lib/zeroGpuVideo.ts';
 import { sceneCharacterSeed } from '../lib/zeroGpuContracts.ts';
-import { precedingClipForContinuity, captureContinuationFrame } from '../lib/sceneClipContinuity.ts';
+import { prepareDirectorClipReference } from '../lib/directorClipReference.ts';
 import { importSceneClip } from '../lib/sceneClipImport.ts';
 import type { CharacterProfile, StudioProject } from '../types/zero.ts';
 import type { CharacterKnowledge, ContinuityEvent, ContinuitySeries, SemanticContinuityConflict } from '../src/types/continuity.ts';
@@ -444,12 +444,10 @@ export function FilmDirectorView({
           return prepareFullSceneClips(project.scenes, {
             findArchived: (scene, signal) => findCompleteArchivedClip(project.id, scene, assets, signal),
             generate: async (scene, durationSec, previous, signal) => {
-              const prior = precedingClipForContinuity(project.scenes, scene.id, project.id, previous);
-              const image = prior ? await captureContinuationFrame(prior, signal)
-                : scene.imageUrl && /^data:image\/(?:jpeg|png|webp);base64,/i.test(scene.imageUrl)
-                  ? await (await fetch(scene.imageUrl, { signal })).blob() : undefined;
+              const { image, continuesShot, warning } = await prepareDirectorClipReference(project.scenes, scene, project.id, previous, characters, signal);
+              if (warning && isCurrentProduction()) setProductionWarnings(current => [...current, `${scene.title} · ${warning}`]);
               const motion = scene.videoPrompt.replace(/Renderstil:\s*Figur 2D\./gi, '');
-              const prompt = [prior ? 'Continue the reference frame naturally; preserve identity, clothes and lighting.' : image ? 'Preserve character identity and clothing from the reference.' : '', motion, scene.imagePrompt, scene.location].filter(Boolean).join('. ').trim().slice(0, 2000);
+              const prompt = [continuesShot ? 'Continue the reference frame naturally; preserve identity, clothes and lighting.' : image ? 'Preserve character identity and clothing from the reference.' : '', motion, scene.imagePrompt, scene.location].filter(Boolean).join('. ').trim().slice(0, 2000);
               return generateZeroGpuVideo({ model: 'ltx23', prompt, image, durationSec, seed: sceneCharacterSeed(scene.characterIds ?? [], scene.id) }, signal);
             },
             measure: measureGeneratedClip,
@@ -487,7 +485,7 @@ export function FilmDirectorView({
         throw new DOMException('ZERO-Produktion wurde abgebrochen.', 'AbortError');
       }
       if (isCurrentProduction() && !abortController.signal.aborted) {
-        setProductionWarnings(result.warnings);
+        setProductionWarnings(current => [...current, ...result.warnings]);
         setDownloadFallbackAvailable(false);
         setProductionVideo(result.video);
         setProductionVideoProjectId(result.project.id);
@@ -748,7 +746,7 @@ export function FilmDirectorView({
           </label>
           {fullClipMode && (
             <div className="space-y-1">
-              <p className="text-[11px] text-slate-400">Hugging Face ZeroGPU mit kostenlosem, begrenztem Kontingent. Für neue Clips werden Prompt und gegebenenfalls ein Referenzbild übermittelt. Max. 10 Sekunden pro Szene, 300 Sekunden Planungsgrenze. Bei einem Fehler bleiben archivierte Clips erhalten. Lippensynchronisation ist unbestätigt.</p>
+              <p className="text-[11px] text-slate-400">Hugging Face ZeroGPU mit begrenztem kostenlosen Kontingent. ZERO übermittelt den Prompt und gegebenenfalls ein Schnittbild, Szenenbild oder gespeichertes Figurenporträt. Verwende nur Bilder, die du dafür freigeben darfst. Max. 10 Sekunden pro Szene, 300 Sekunden pro Film. Archivierte Clips bleiben bei Fehlern erhalten.</p>
               <button type="button" onClick={handleZeroGpuCheck} disabled={directing || zeroGpuCheck.checking} className="min-h-[44px] rounded-lg border border-white/10 px-3 text-xs text-white disabled:opacity-40">ZeroGPU-Verfügbarkeit prüfen</button>
               <p role="status" className="text-[11px] text-slate-300">{zeroGpuCheck.message}</p>
             </div>

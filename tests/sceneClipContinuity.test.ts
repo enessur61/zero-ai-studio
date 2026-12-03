@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { captureContinuationFrame, precedingClipForContinuity } from '../lib/sceneClipContinuity.ts';
+import { prepareDirectorClipReference } from '../lib/directorClipReference.ts';
 const url = '/api/projects/p/videos/a';
 const a = { id: 'a', characterIds: ['elias'], location: 'Wohnung', timeOfDay: 'Nacht', videoUrl: url };
 const b = { ...a, id: 'b', videoUrl: undefined };
@@ -42,4 +43,41 @@ test('seek near end, downscale, return JPEG and release video/canvas',async()=>{
 test('decode error and abort release the borrowed source without drawing',async()=>{
   const f=fixture({error:true});await assert.rejects(captureContinuationFrame(url,undefined,f.createVideo,f.createCanvas),/dekodiert/);assert.ok(f.video.released);assert.deepEqual(f.dimensions(),[]);
   const c=new AbortController();const g=fixture({abort:c});await assert.rejects(captureContinuationFrame(url,c.signal,g.createVideo,g.createCanvas),{name:'AbortError'});assert.ok(g.video.released);assert.deepEqual(g.dimensions(),[]);
+});
+
+test('a take longer than the cut uses the final visible frame', async () => {
+  const f = fixture();
+  await captureContinuationFrame(url, undefined, f.createVideo, f.createCanvas, 1.5);
+  assert.equal(f.video.time, 1.45);
+});
+
+test('Director continues the archived cut and can reuse a saved portrait on a new shot', async () => {
+  const first = { ...a, durationSec: 1.5 };
+  const second = { ...b, durationSec: 3 };
+  const portraits = [{ id: 'elias', referenceImageUrl: 'data:image/png;base64,AAAA' }];
+  const archive = new Map([[first.id, url]]);
+  const referenceFrame = new Blob(['crop'], { type: 'image/jpeg' });
+  const capture = async (source: string, duration: number) => {
+    assert.equal(source, url);
+    assert.equal(duration, 1.5);
+    return referenceFrame;
+  };
+  const continued = await prepareDirectorClipReference([first, second], second, 'p', archive, portraits, undefined, capture);
+  assert.deepEqual(continued, { image: referenceFrame, continuesShot: true });
+
+  const cut = { ...second, location: 'Treppenhaus' };
+  const newShot = await prepareDirectorClipReference([first, cut], cut, 'p', archive, portraits, undefined, async () => assert.fail('A cut must not inherit the previous frame'));
+  assert.equal(newShot.image?.type, 'image/png');
+  assert.equal(newShot.continuesShot, false);
+
+  const explicit = { ...second, imageUrl: 'data:image/webp;base64,AAAA' };
+  const recovery = await prepareDirectorClipReference([first, explicit], explicit, 'p', archive, portraits, undefined, async () => { throw new Error('decode'); });
+  assert.equal(recovery.image?.type, 'image/webp');
+  assert.match(recovery.warning ?? '', /vorhandene Bildreferenz/);
+
+  const controller = new AbortController();
+  await assert.rejects(prepareDirectorClipReference([first, second], second, 'p', archive, portraits, controller.signal, async () => {
+    controller.abort();
+    throw new Error('decode');
+  }), { name: 'AbortError' });
 });

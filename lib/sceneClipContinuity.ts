@@ -23,7 +23,13 @@ export function precedingClipForContinuity(scenes: readonly ContinuityScene[], s
 }
 
 /** Decode a frame near the clip's end (not a guarantee of the exact last encoded frame). */
-export async function captureContinuationFrame(url: string, signal?: AbortSignal, createVideo = () => document.createElement('video'), createCanvas = () => document.createElement('canvas')): Promise<Blob> {
+export async function captureContinuationFrame(
+  url: string,
+  signal?: AbortSignal,
+  createVideo = () => document.createElement('video'),
+  createCanvas = () => document.createElement('canvas'),
+  cutDurationSec = Infinity,
+): Promise<Blob> {
   signal?.throwIfAborted();
   const deadline = AbortSignal.timeout(15000);
   const active = signal ? AbortSignal.any([signal, deadline]) : deadline;
@@ -54,7 +60,9 @@ export async function captureContinuationFrame(url: string, signal?: AbortSignal
     await wait('loadeddata', () => { video.src = url; video.load(); });
     active.throwIfAborted();
     if (!Number.isFinite(video.duration) || video.duration <= 0 || !video.videoWidth || !video.videoHeight) throw new Error('Vorheriger Szenenclip hat keine gültige Timeline.');
-    const target = Math.max(0, video.duration - Math.min(0.05, video.duration / 2));
+    const cutEnd = Math.min(video.duration, cutDurationSec);
+    if (!Number.isFinite(cutEnd) || cutEnd <= 0) throw new Error('Das Schnittende der vorherigen Szene ist ungültig.');
+    const target = cutEnd - Math.min(0.05, cutEnd / 2);
     if (Math.abs(video.currentTime - target) > 0.0001) await wait('seeked', () => { video.currentTime = target; });
     active.throwIfAborted();
     if (video.readyState < 2 || video.seeking || Math.abs(video.currentTime - target) > 0.15) throw new Error('Endbild des Szenenclips nicht verfügbar.');
