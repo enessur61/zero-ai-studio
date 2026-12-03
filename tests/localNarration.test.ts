@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { synthesizeLocalNarration } from '../lib/localNarration.ts';
 
 // Browser transport fixtures; no model downloads or provider requests.
-function pcmWav(samples = 8): ArrayBuffer {
+function pcmWav(samples = 8, silent = false): ArrayBuffer {
   const bytes = new ArrayBuffer(44 + samples * 2);
   const view = new DataView(bytes);
   view.setUint32(0, 0x52494646); view.setUint32(4, bytes.byteLength - 8, true);
@@ -12,6 +12,7 @@ function pcmWav(samples = 8): ArrayBuffer {
   view.setUint32(24, 22050, true); view.setUint32(28, 44100, true);
   view.setUint16(32, 2, true); view.setUint16(34, 16, true);
   view.setUint32(36, 0x64617461); view.setUint32(40, samples * 2, true);
+  if (!silent) for (let i = 0; i < samples; i++) view.setInt16(44 + i * 2, i % 2 ? -500 : 500, true);
   return bytes;
 }
 let payload: unknown;
@@ -62,6 +63,12 @@ test('local narration: WAV, worker failures and abort during encoding', async t 
       payload = { bytes: pcmWav(0) };
       const before = reads;
       await assert.rejects(synthesizeLocalNarration('Hallo'), /gültige WAV/);
+      assert.equal(reads, before);
+    });
+    await t.test('silent PCM is rejected even when the WAV container is valid', async () => {
+      payload = { bytes: pcmWav(8, true) };
+      const before = reads;
+      await assert.rejects(synthesizeLocalNarration('Hallo'), /stumme WAV/);
       assert.equal(reads, before);
     });
     await t.test('truncated data chunk is rejected before encoding', async () => {

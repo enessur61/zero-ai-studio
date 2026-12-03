@@ -6,6 +6,8 @@ function isNarrationWav(bytes: ArrayBuffer): boolean {
       view.getUint32(4, true) !== bytes.byteLength - 8) return false;
   let blockAlign = 0;
   let audioBytes = 0;
+  let minimum = Infinity;
+  let maximum = -Infinity;
   for (let offset = 12; offset + 8 <= bytes.byteLength;) {
     const kind = view.getUint32(offset);
     const size = view.getUint32(offset + 4, true);
@@ -23,9 +25,20 @@ function isNarrationWav(bytes: ArrayBuffer): boolean {
     } else if (kind === 0x64617461) {
       if (!size || !blockAlign || size % blockAlign) return false;
       audioBytes += size;
+      // Check the actual PCM before converting it to a Data URL. Valid RIFF
+      // metadata can accompany digital silence or a constant DC value.
+      for (let sample = start; sample < start + size && maximum - minimum < 32; sample += 2) {
+        const value = view.getInt16(sample, true);
+        minimum = Math.min(minimum, value);
+        maximum = Math.max(maximum, value);
+      }
     }
     offset = next;
-    if (offset === bytes.byteLength) return blockAlign > 0 && audioBytes > 0;
+    if (offset === bytes.byteLength) {
+      if (!blockAlign || !audioBytes) return false;
+      if (maximum - minimum < 32) throw new Error('Die lokale Stimme lieferte eine stumme WAV-Datei.');
+      return true;
+    }
   }
   return false;
 }
