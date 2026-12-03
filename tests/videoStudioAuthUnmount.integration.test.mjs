@@ -197,7 +197,7 @@ try {
   installMediaMocks(restoredVideo);
   assert.equal(restoredVideo.getAttribute('src'), '/api/projects/project-1/videos/asset-1',
     'Login restoration must select the exact archived clip from the original project.');
-  assert.match(window.document.body.textContent, /Fertiger KI-Clip: Szene eins/,
+  assert.match(window.document.body.textContent, /Szenenclip: Szene eins/,
     'Login restoration must recover the original scene label.');
   const restoredSnapshot = JSON.parse(window.sessionStorage.getItem(playbackKey));
   assert.equal(restoredSnapshot.projectId, 'project-1');
