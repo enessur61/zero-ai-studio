@@ -31,6 +31,7 @@ export interface VideoRenderOptions {
   requireSceneVoiceovers?: boolean;
   requireMp4?: boolean;
   requireFullSceneClips?: boolean;
+  preserveSceneTiming?: boolean;
   /** Explicit opt-in: temporary WebM may be sent only to the own authenticated CPU server. */
   allowOwnServerCpuMp4?: boolean;
   signal?: AbortSignal;
@@ -290,7 +291,8 @@ export async function renderTimelineVideo(
     if (signal?.aborted || renderSignal.aborted) throw abortError();
   };
   throwIfAborted();
-  const renderScenes = normalizeSceneDurationsForRender(scenes, options.requireFullSceneClips);
+  const preserveSceneTiming = options.requireFullSceneClips || options.preserveSceneTiming;
+  const renderScenes = normalizeSceneDurationsForRender(scenes, preserveSceneTiming);
   if (options.requireFullSceneClips && renderScenes.some(scene => !scene.videoUrl)) throw new Error('Vollständiger Clip-Modus benötigt einen Videoclip für jede Szene.');
   if (!renderScenes.length) {
     throw new Error('Keine Szenen zum Rendern vorhanden.');
@@ -337,7 +339,7 @@ export async function renderTimelineVideo(
     try { audioKeepAlive?.disconnect(); } catch { /* context closed */ }
   };
   if (!totalFrames || renderDuration > MAX_VIDEO_DURATION_SEC ||
-      (options.requireFullSceneClips && framePlan.some(scene => scene.frameCount === 0))) {
+      (preserveSceneTiming && framePlan.some(scene => scene.frameCount === 0))) {
     removeLifecycleListeners();
     stopAudioKeepAlive();
     // Canvas has not been allocated yet.

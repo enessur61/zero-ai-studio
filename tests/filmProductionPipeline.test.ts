@@ -636,4 +636,25 @@ function makeVideo(durationSec: number) {
   assert.equal(result.video.durationSec, 10);
 }
 
-console.log('Film production pipeline tests passed: autonomous order, durable clip storage, archive-to-render handoff, upload-failure fallback, cleanup and hard 1200s cap.');
+{
+  const project: StudioProject = {
+    ...makeProject([makeScene(1, 3.6), { ...makeScene(2, 2.6), videoUrl: 'blob:stale' }]),
+    status: 'Schnittbereit',
+  };
+  const archived = '/api/projects/project-test/videos/archived';
+  const result = await runAutonomousFilmProduction({
+    createDraft: async () => ({ project }),
+    resumeSavedProject: true,
+    generateVideoClip: async () => assert.fail('The local cut must not call a video provider'),
+    saveProject: async () => assert.fail('The unchanged project must not be rewritten'),
+    loadArchivedClips: async () => new Map([['scene-1', archived]]),
+    renderVideo: async saved => {
+      assert.deepEqual(saved.scenes.map(s => [s.durationSec, s.videoUrl]), [[3.6, archived], [2.6, undefined]]);
+      return makeVideo(148 / 24);
+    },
+  });
+  assert.ok(result.warnings.some(warning => warning.includes('1 von 2 Szenen')));
+  assert.equal(result.video.fullSceneClipsUsed, undefined);
+}
+
+console.log('Film production pipeline tests passed: autonomous order, durable clip storage, archive-to-render handoff, local mixed cut, upload-failure fallback, cleanup and hard 1200s cap.');

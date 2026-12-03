@@ -324,8 +324,9 @@ export function FilmDirectorView({
     await produceFilm(activePause?.projectId);
   }
 
-  async function produceFilm(resumeProjectId?: string) {
+  async function produceFilm(resumeProjectId?: string, localFinish = false) {
     if ((!resumeProjectId && !idea.trim()) || !canStartVideoProduction(productionAbortControllerRef.current)) return;
+    const strictClipRun = fullClipMode && !localFinish;
     if (!resumeProjectId && fullClipMode && targetDurationSec > 300) { setError('Vollständiger LTX-Clip-Modus: höchstens 300 Sekunden.'); return; }
     setDirecting(true);
     const abortController = new AbortController();
@@ -376,14 +377,21 @@ export function FilmDirectorView({
     try {
       const voiceTimingContext = prewarmedAudioContext;
       let draftVersion: number | undefined;
+      const readArchive = async (projectId: string, signal?: AbortSignal) => {
+        const { assets } = await apiRequest<{ assets: ArchivedSceneClip[] }>(`/api/projects/${encodeURIComponent(projectId)}/videos`, { signal });
+        if (!Array.isArray(assets)) throw new Error('Das Clip-Archiv konnte nicht geprüft werden.');
+        return assets;
+      };
       const result = await runAutonomousFilmProduction({
         createDraft: async (signal) => {
           if (resumeProjectId) {
             const project = await projectService.get(resumeProjectId, signal);
-            if (project.scenes.length > 30 || project.scenes.reduce((sum, scene) => sum + scene.durationSec, 0) > 300) {
-              throw new Error('Vollständiger LTX-Clip-Modus: höchstens 30 Szenen und 300 Sekunden.');
+            if (strictClipRun) {
+              if (project.scenes.length > 30 || project.scenes.reduce((sum, scene) => sum + scene.durationSec, 0) > 300) {
+                throw new Error('Vollständiger LTX-Clip-Modus: höchstens 30 Szenen und 300 Sekunden.');
+              }
+              project.scenes.forEach(scene => ltx23ClipDuration(scene.durationSec));
             }
-            project.scenes.forEach(scene => ltx23ClipDuration(scene.durationSec));
             draftVersion = project.version;
             return { project };
           }
@@ -413,10 +421,12 @@ export function FilmDirectorView({
           }
           return draft;
         },
-        generateVoiceover: generateVoice ? (scene, signal) => requestNarration(sceneSpeechText(scene), signal) : undefined,
+        generateVoiceover: generateVoice ? (scene, signal) => localFinish
+          ? synthesizeLocalNarration(spokenGermanText(sceneSpeechText(scene)), signal)
+          : requestNarration(sceneSpeechText(scene), signal) : undefined,
         requireVoiceover: generateVoice,
         resumeSavedProject: Boolean(resumeProjectId),
-        preferredVoice: voiceMode === 'none' ? undefined : voiceMode,
+        preferredVoice: localFinish && generateVoice ? 'local' : voiceMode === 'none' ? undefined : voiceMode,
         measureVoiceDuration: generateVoice && voiceTimingContext ? (url, signal) => measureVideoVoiceDuration(voiceTimingContext, url, signal) : undefined,
         stopVoiceoversAfterError: (error) => error instanceof PiperUnavailableError || error instanceof TypeError || (error instanceof ApiRequestError && [401, 403, 404, 429, 502, 503, 504].includes(error.status)),
         saveProject: async (projectId, scenes, signal) => {
@@ -431,16 +441,29 @@ export function FilmDirectorView({
             signal,
           });
           if (isCurrentProduction() && !abortController.signal.aborted) {
-            (fullClipMode ? onProjectUpdated : onProjectCreated)(saved.project);
+            (resumeProjectId || fullClipMode ? onProjectUpdated : onProjectCreated)(saved.project);
             activeProjectIdRef.current = saved.project.id;
             setActiveProjectId(saved.project.id);
           }
           return saved.project;
         },
-        prepareFullClips: fullClipMode ? async (project, progress, signal) => {
+        loadArchivedClips: localFinish ? async (project, signal) => {
+          const assets = await readArchive(project.id, signal);
+          const clips = new Map<string, string>();
+          for (const scene of project.scenes) {
+            try {
+              const url = await findCompleteArchivedClip(project.id, scene, assets, signal);
+              if (url) clips.set(scene.id, url);
+            } catch (error) {
+              signal?.throwIfAborted();
+              if (error instanceof Error && error.name === 'AbortError') throw error;
+            }
+          }
+          return clips;
+        } : undefined,
+        prepareFullClips: strictClipRun ? async (project, progress, signal) => {
           clipProjectId = project.id;
-          const { assets } = await apiRequest<{ assets: ArchivedSceneClip[] }>(`/api/projects/${encodeURIComponent(project.id)}/videos`, { signal });
-          if (!Array.isArray(assets)) throw new Error('Das Clip-Archiv konnte nicht geprüft werden.');
+          const assets = await readArchive(project.id, signal);
           return prepareFullSceneClips(project.scenes, {
             findArchived: (scene, signal) => findCompleteArchivedClip(project.id, scene, assets, signal),
             generate: async (scene, durationSec, previous, signal) => {
@@ -464,8 +487,9 @@ export function FilmDirectorView({
           includeSceneVoiceovers: generateVoice,
           requireSceneVoiceovers: generateVoice,
           requireMp4: true,
-          requireFullSceneClips: fullClipMode,
-          allowOwnServerCpuMp4,
+          requireFullSceneClips: strictClipRun,
+          preserveSceneTiming: localFinish,
+          allowOwnServerCpuMp4: !localFinish && allowOwnServerCpuMp4,
           audioContext: prewarmedAudioContext ?? undefined,
           audioContextReady: audioActivation,
           audioKeepAlive: audioKeepAlive ?? undefined,
@@ -817,6 +841,12 @@ export function FilmDirectorView({
             <button type="button" disabled={directing} onClick={() => void produceFilm(activeProject.id)}
               className="w-full min-h-[44px] rounded-xl border border-blue-400/40 px-4 text-sm text-blue-200 disabled:opacity-50">
               KI-Produktion für „{activeProject.title}“ fortsetzen
+            </button>
+          )}
+          {activeProject && (
+            <button type="button" disabled={directing} onClick={() => void produceFilm(activeProject.id, true)}
+              className="w-full min-h-[44px] rounded-xl border border-white/10 px-4 text-sm text-slate-300 disabled:opacity-50">
+              „{activeProject.title}“ mit Archiv und lokalen Animationen exportieren
             </button>
           )}
           {(directing || productionProgress.percent > 0) && (
