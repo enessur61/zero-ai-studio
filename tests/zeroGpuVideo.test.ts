@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { generateZeroGpuVideo } from '../lib/zeroGpuVideo.ts';
+import { checkZeroGpuAvailability, generateZeroGpuVideo } from '../lib/zeroGpuVideo.ts';
 const base = 'https://lightricks-ltx-2-3.hf.space';
 const names = ['input_image','prompt','duration','enhance_prompt','seed','randomize_seed','height','width'];
 const goodRuntime = {stage:'RUNNING',hardware:{current:'zero-a10g',requested:'zero-a10g'}};
@@ -51,4 +51,32 @@ test('reject result URL outside the fixed Space',async()=>{
 });
 test('abort and invalid inputs do not send a request',async()=>{
   const {calls,fetcher}=fixture();const c=new AbortController();c.abort();await assert.rejects(generateZeroGpuVideo({prompt:'Move the actor'},c.signal,fetcher),{name:'AbortError'});await assert.rejects(generateZeroGpuVideo({prompt:''},undefined,fetcher));assert.equal(calls.length,0);
+});
+
+test('availability only reads public runtime and API metadata', async () => {
+  const { calls, fetcher } = fixture();
+  await checkZeroGpuAvailability('ltx23', undefined, async (url, init) => {
+    assert.equal(init?.method ?? 'GET', 'GET');
+    assert.equal(init?.body, undefined);
+    assert.equal(init?.cache, 'no-store');
+    return fetcher(url, init);
+  });
+  assert.deepEqual(calls, ['https://huggingface.co/api/spaces/Lightricks/LTX-2-3/runtime', base + '/gradio_api/info']);
+});
+
+test('availability rejects schema drift and reports metadata throttling without claiming a quota result', async () => {
+  const { fetcher } = fixture({ params: ['prompt'] });
+  await assert.rejects(checkZeroGpuAvailability('ltx23', undefined, fetcher), /API hat sich geändert/);
+  await assert.rejects(checkZeroGpuAvailability('ltx23', undefined, async () => new Response(null, { status: 429 })), /HTTP 429/);
+});
+
+test('aborting availability after the runtime request prevents the API request', async () => {
+  const { calls, fetcher } = fixture();
+  const controller = new AbortController();
+  await assert.rejects(checkZeroGpuAvailability('ltx23', controller.signal, async (url, init) => {
+    const response = await fetcher(url, init);
+    controller.abort();
+    return response;
+  }), { name: 'AbortError' });
+  assert.equal(calls.length, 1);
 });

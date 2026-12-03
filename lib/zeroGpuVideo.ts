@@ -4,12 +4,48 @@ const MAX_BYTES = 20 * 1024 * 1024;
 export const ZERO_GPU_VIDEO_MODEL = 'LTX 2.3 Distilled';
 export interface ZeroGpuVideoInput { prompt: string; image?: Blob; seed?: number; model?: ZeroGpuModel; audio?: Blob; durationSec?: number; }
 
+function zeroGpuRequest(active: AbortSignal, fetcher: typeof fetch) {
+  return async (url: string, init: RequestInit = {}) => {
+    active.throwIfAborted();
+    const response = await fetcher(url, { ...init, credentials: 'omit', redirect: 'error', signal: active, cache: 'no-store' });
+    active.throwIfAborted();
+    if (!response.ok) {
+      if (init.method === 'POST' && (response.status === 429 || response.status === 402)) throw new Error('Kostenloses ZeroGPU-Kontingent nicht verfügbar. Kein bezahlter Fallback.');
+      throw new Error(`ZeroGPU-Anfrage fehlgeschlagen (HTTP ${response.status}).`);
+    }
+    return response;
+  };
+}
+
+async function verifyZeroGpuContract(contract: ReturnType<typeof zeroGpuContract>, request: ReturnType<typeof zeroGpuRequest>) {
+  const runtime = await (await request(`https://huggingface.co/api/spaces/${contract.space}/runtime`)).json();
+  if (runtime?.stage !== 'RUNNING' || runtime?.hardware?.current !== 'zero-a10g' || runtime?.hardware?.requested !== 'zero-a10g') throw new Error('Öffentlicher ZeroGPU-Betrieb nicht bestätigt. Kein Auftrag gestartet.');
+  const info = await (await request(contract.origin + '/gradio_api/info')).json();
+  const params = info?.named_endpoints?.[contract.endpoint]?.parameters;
+  const expected = contract.parameters;
+  if (!Array.isArray(params) || params.length !== expected.length || !expected.every((name, i) => params[i]?.parameter_name === name)) throw new Error('ZeroGPU-API hat sich geändert. Kein Auftrag gestartet.');
+}
+
+/** Reads public metadata only. Clip generation and remaining quota are unverified. */
+export async function checkZeroGpuAvailability(model: ZeroGpuModel, signal?: AbortSignal, fetcher: typeof fetch = fetch): Promise<void> {
+  const deadline = AbortSignal.timeout(10000);
+  const active = signal ? AbortSignal.any([signal, deadline]) : deadline;
+  try {
+    await verifyZeroGpuContract(zeroGpuContract(model), zeroGpuRequest(active, fetcher));
+    active.throwIfAborted();
+  } catch (error) {
+    signal?.throwIfAborted();
+    if (deadline.aborted) throw new Error('Zeitlimit bei der ZeroGPU-Prüfung erreicht.');
+    if (error instanceof TypeError || error instanceof SyntaxError) throw new Error('ZeroGPU-Status konnte im Browser nicht gelesen werden.');
+    throw error;
+  }
+}
+
 export async function generateZeroGpuVideo(input: ZeroGpuVideoInput, signal?: AbortSignal, fetcher: typeof fetch = fetch): Promise<Blob> {
   const model = input.model ?? 'ltx23';
   const contract = zeroGpuContract(model);
   const BASE = contract.origin;
   const API = BASE + '/gradio_api';
-  const HUB = 'https://huggingface.co/api/spaces/' + contract.space + '/runtime';
   const prompt = input.prompt.trim();
   // Validate the duration before any runtime check or media upload.
   if (input.durationSec !== undefined) {
@@ -25,19 +61,8 @@ export async function generateZeroGpuVideo(input: ZeroGpuVideoInput, signal?: Ab
   } else if (input.audio) throw new Error('Dieses LTX-Demo akzeptiert keine eigene Audiodatei.');
   const deadline = AbortSignal.timeout(240000);
   const active = signal ? AbortSignal.any([signal, deadline]) : deadline;
-  const request = async (url: string, init: RequestInit = {}) => {
-    active.throwIfAborted();
-    const response = await fetcher(url, { ...init, credentials: 'omit', redirect: 'error', signal: active, cache: 'no-store' });
-    active.throwIfAborted();
-    if (!response.ok) throw new Error(response.status === 429 || response.status === 402 ? 'Kostenloses ZeroGPU-Kontingent nicht verfügbar. Kein bezahlter Fallback.' : `ZeroGPU-Anfrage fehlgeschlagen (HTTP ${response.status}).`);
-    return response;
-  };
-  const runtime = await (await request(HUB)).json();
-  if (runtime?.stage !== 'RUNNING' || runtime?.hardware?.current !== 'zero-a10g' || runtime?.hardware?.requested !== 'zero-a10g') throw new Error('Öffentlicher ZeroGPU-Betrieb nicht bestätigt. Kein Auftrag gestartet.');
-  const info = await (await request(API + '/info')).json();
-  const params = info?.named_endpoints?.[contract.endpoint]?.parameters;
-  const expected = contract.parameters;
-  if (!Array.isArray(params) || params.length !== expected.length || !expected.every((name, i) => params[i]?.parameter_name === name)) throw new Error('LTX-API hat sich geändert. Kein Auftrag gestartet.');
+  const request = zeroGpuRequest(active, fetcher);
+  await verifyZeroGpuContract(contract, request);
   const upload = async (blob: Blob, name: string) => {
     const form = new FormData(); form.append('files', blob, name);
     const paths = await (await request(API + '/upload', { method: 'POST', body: form })).json();

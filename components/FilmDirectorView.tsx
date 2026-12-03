@@ -18,7 +18,7 @@ import { renderTimelineVideo, measureVideoVoiceDuration, type VideoRenderResult 
 import { FILM_PRODUCTION_DEFAULT_DURATION_SEC, FILM_PRODUCTION_MAX_DURATION_SEC, runAutonomousFilmProduction } from '../lib/filmProductionPipeline.ts';
 import { projectService } from '../lib/services/projectService.ts';
 import { prepareFullSceneClips, measureGeneratedClip, findCompleteArchivedClip, ltx23ClipDuration, type ArchivedSceneClip } from '../lib/fullSceneClips.ts';
-import { generateZeroGpuVideo } from '../lib/zeroGpuVideo.ts';
+import { checkZeroGpuAvailability, generateZeroGpuVideo } from '../lib/zeroGpuVideo.ts';
 import { sceneCharacterSeed } from '../lib/zeroGpuContracts.ts';
 import { precedingClipForContinuity, captureContinuationFrame } from '../lib/sceneClipContinuity.ts';
 import { importSceneClip } from '../lib/sceneClipImport.ts';
@@ -68,6 +68,8 @@ export function FilmDirectorView({
   const [generateImages, setGenerateImages] = useState(true);
   const [offlineOnly, setOfflineOnly] = useState(true);
   const [fullClipMode, setFullClipMode] = useState(false);
+  const [zeroGpuCheck, setZeroGpuCheck] = useState({ checking: false, message: '' });
+  const zeroGpuCheckRef = useRef<AbortController | null>(null);
   const [allowOwnServerCpuMp4, setAllowOwnServerCpuMp4] = useState(false);
   const [voiceMode, setVoiceMode] = useState<'local' | 'piper' | 'none'>('local');
   const generateVoice = voiceMode !== 'none';
@@ -121,8 +123,27 @@ export function FilmDirectorView({
       productionMountedRef.current = false;
       videoShareGateRef.current.setMounted(false);
       productionAbortControllerRef.current?.abort();
+      zeroGpuCheckRef.current?.abort();
+      zeroGpuCheckRef.current = null;
     };
   }, []);
+
+  async function handleZeroGpuCheck() {
+    if (zeroGpuCheckRef.current) return;
+    const controller = new AbortController();
+    zeroGpuCheckRef.current = controller;
+    setZeroGpuCheck({ checking: true, message: 'Prüfe ZeroGPU …' });
+    let message: string;
+    try {
+      await checkZeroGpuAvailability('ltx23', controller.signal);
+      message = 'ZeroGPU-Space erreichbar und LTX-Schnittstelle bestätigt. Kontingent und Clip-Erzeugung sind noch offen.';
+    } catch (error) {
+      message = error instanceof Error ? error.message : 'ZeroGPU-Status konnte nicht geprüft werden.';
+    }
+    if (zeroGpuCheckRef.current !== controller) return;
+    zeroGpuCheckRef.current = null;
+    setZeroGpuCheck({ checking: false, message });
+  }
 
   // Keep the busy state truthful across Safari backgrounding and component
   // remounts. A pending native share is never timed out or unlocked; only the
@@ -701,12 +722,23 @@ export function FilmDirectorView({
 
           <label className="block space-y-1 text-xs text-slate-300">
             <span>Produktionsmodus</span>
-            <select value={fullClipMode ? 'full' : 'storyboard'} disabled={directing} onChange={event => setFullClipMode(event.target.value === 'full')} className="w-full min-h-[44px] bg-[#090B10] border border-white/[0.1] rounded-xl px-3 text-white">
+            <select value={fullClipMode ? 'full' : 'storyboard'} disabled={directing} onChange={event => {
+              zeroGpuCheckRef.current?.abort();
+              zeroGpuCheckRef.current = null;
+              setZeroGpuCheck({ checking: false, message: '' });
+              setFullClipMode(event.target.value === 'full');
+            }} className="w-full min-h-[44px] bg-[#090B10] border border-white/[0.1] rounded-xl px-3 text-white">
               <option value="storyboard">Lokaler Bild-/Storyboard-Film (keine echte KI-Videogenerierung)</option>
               <option value="full">LTX 2.3 · vollständige KI-Szenenclips (experimentell)</option>
             </select>
-            {fullClipMode && <p className="text-[11px] text-slate-400">Öffentlicher Hugging-Face-ZeroGPU-Space, anonym, kostenloses Kontingent. Prompt und gegebenenfalls Bild bzw. Endbild der vorherigen Szene werden übermittelt. Max. 10 Sekunden pro Szene, 300 Sekunden Planungsgrenze. Bei fehlendem Clip oder Kontingentfehler stoppt die Produktion ohne Ersatzfilm; archivierte Clips bleiben erhalten. Keine bestätigte Lippensynchronisation.</p>}
           </label>
+          {fullClipMode && (
+            <div className="space-y-1">
+              <p className="text-[11px] text-slate-400">Hugging Face ZeroGPU mit kostenlosem, begrenztem Kontingent. Für neue Clips werden Prompt und gegebenenfalls ein Referenzbild übermittelt. Max. 10 Sekunden pro Szene, 300 Sekunden Planungsgrenze. Bei einem Fehler bleiben archivierte Clips erhalten. Lippensynchronisation ist unbestätigt.</p>
+              <button type="button" onClick={handleZeroGpuCheck} disabled={directing || zeroGpuCheck.checking} className="min-h-[44px] rounded-lg border border-white/10 px-3 text-xs text-white disabled:opacity-40">ZeroGPU-Verfügbarkeit prüfen</button>
+              <p role="status" className="text-[11px] text-slate-300">{zeroGpuCheck.message}</p>
+            </div>
+          )}
           <label className="flex items-center gap-2 text-xs text-slate-300 min-h-[40px] cursor-pointer">
             <input type="checkbox" checked={offlineOnly} disabled={directing} onChange={(event) => setOfflineOnly(event.target.checked)} />
             Drehbuch lokal erstellen (ohne externe Text- und Bild-KI)
