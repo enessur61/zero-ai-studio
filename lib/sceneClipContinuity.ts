@@ -1,0 +1,87 @@
+export interface ContinuityScene {
+  id: string;
+  characterIds?: readonly string[];
+  location?: string;
+  timeOfDay?: string;
+  videoUrl?: string;
+}
+
+/** Only adjacent shots with the same explicit cast, location and time may continue. */
+export function precedingClipForContinuity(scenes: readonly ContinuityScene[], sceneId: string, projectId: string, clips: ReadonlyMap<string, string>): string | undefined {
+  const i = scenes.findIndex(scene => scene.id === sceneId);
+  if (i < 1 || !projectId) return undefined;
+  const a = scenes[i - 1], b = scenes[i];
+  const cast = (s: ContinuityScene) => JSON.stringify([...new Set((s.characterIds ?? []).filter(id => id.trim()))].sort());
+  const normalize = (s?: string) => s?.trim().toLocaleLowerCase('de-DE') || '';
+  if (cast(a) === '[]' || cast(a) !== cast(b) || !normalize(a.location) || normalize(a.location) !== normalize(b.location) ||
+      !normalize(a.timeOfDay) || normalize(a.timeOfDay) !== normalize(b.timeOfDay)) return undefined;
+  const url = clips.get(a.id) ?? a.videoUrl;
+  const prefix = `/api/projects/${encodeURIComponent(projectId)}/videos/`;
+  if (url?.startsWith('blob:')) return url;
+  if (url?.startsWith(prefix) && /^[A-Za-z0-9_-]+$/.test(url.slice(prefix.length))) return url;
+  return undefined;
+}
+
+/** Decode a frame near the clip's end (not a guarantee of the exact last encoded frame). */
+export async function captureContinuationFrame(url: string, signal?: AbortSignal, createVideo = () => document.createElement('video'), createCanvas = () => document.createElement('canvas')): Promise<Blob> {
+  signal?.throwIfAborted();
+  const deadline = AbortSignal.timeout(15000);
+  const active = signal ? AbortSignal.any([signal, deadline]) : deadline;
+  const video = createVideo();
+  let canvas: HTMLCanvasElement | undefined;
+  function wait(event: string, action: () => void): Promise<void> {
+    return new Promise((resolve, reject) => {
+      const finish = (error?: unknown) => {
+        video.removeEventListener(event, onReady);
+        video.removeEventListener('error', onError);
+        active.removeEventListener('abort', onAbort);
+        if (error !== undefined) reject(error); else resolve();
+      };
+      const onReady = () => finish();
+      const onError = () => finish(new Error('Vorheriger Szenenclip konnte nicht dekodiert werden.'));
+      const onAbort = () => finish(active.reason);
+      if (active.aborted) { onAbort(); return; }
+      video.addEventListener(event, onReady, { once: true });
+      video.addEventListener('error', onError, { once: true });
+      active.addEventListener('abort', onAbort, { once: true });
+      try { action(); } catch (error) { finish(error); }
+    });
+  }
+  try {
+    video.muted = true;
+    video.playsInline = true;
+    video.preload = 'auto';
+    await wait('loadeddata', () => { video.src = url; video.load(); });
+    active.throwIfAborted();
+    if (!Number.isFinite(video.duration) || video.duration <= 0 || !video.videoWidth || !video.videoHeight) throw new Error('Vorheriger Szenenclip hat keine gültige Timeline.');
+    const target = Math.max(0, video.duration - Math.min(0.05, video.duration / 2));
+    if (Math.abs(video.currentTime - target) > 0.0001) await wait('seeked', () => { video.currentTime = target; });
+    active.throwIfAborted();
+    if (video.readyState < 2 || video.seeking || Math.abs(video.currentTime - target) > 0.15) throw new Error('Endbild des Szenenclips nicht verfügbar.');
+    canvas = createCanvas();
+    const scale = Math.min(1, 1280 / Math.max(video.videoWidth, video.videoHeight));
+    canvas.width = Math.max(1, Math.round(video.videoWidth * scale));
+    canvas.height = Math.max(1, Math.round(video.videoHeight * scale));
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('Endbild-Canvas nicht verfügbar.');
+    ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+    const frame = await new Promise<Blob>((resolve, reject) => {
+      const onAbort = () => reject(active.reason);
+      active.addEventListener('abort', onAbort, { once: true });
+      if (active.aborted) { active.removeEventListener('abort', onAbort); onAbort(); return; }
+      try {
+        canvas!.toBlob(blob => {
+          active.removeEventListener('abort', onAbort);
+          if (blob?.type === 'image/jpeg' && blob.size > 0 && blob.size <= 5 * 1024 * 1024) resolve(blob);
+          else reject(new Error('Endbild konnte nicht als JPEG gespeichert werden.'));
+        }, 'image/jpeg', 0.9);
+      } catch (error) { active.removeEventListener('abort', onAbort); reject(error); }
+    });
+    active.throwIfAborted();
+    return frame;
+  } finally {
+    try { video.pause(); } catch { /* detached */ }
+    try { video.removeAttribute('src'); video.load(); } catch { /* detached */ }
+    if (canvas) { canvas.width = 0; canvas.height = 0; }
+  }
+}

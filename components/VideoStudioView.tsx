@@ -11,6 +11,7 @@ import type { FilmScene, StudioProject } from '../types/zero.ts';
 import { deleteSceneVideoClip, loadSceneVideoClip, saveSceneVideoClip } from '../lib/sceneVideoStore.ts';
 import { importSceneClip } from '../lib/sceneClipImport.ts';
 import { generateZeroGpuVideo } from '../lib/zeroGpuVideo.ts';
+import { captureContinuationFrame, precedingClipForContinuity } from '../lib/sceneClipContinuity.ts';
 import { generateMissingSceneClips, sceneCharacterSeed, type ZeroGpuModel } from '../lib/zeroGpuContracts.ts';
 import { apiRequest } from '../lib/api.ts';
 import { projectService } from '../lib/services/projectService.ts';
@@ -141,6 +142,7 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
   const [planningVoice, setPlanningVoice] = useState(false);
   const [importingClip, setImportingClip] = useState(false);
   const [zeroGpuModel, setZeroGpuModel] = useState<ZeroGpuModel>('ltx23');
+  const [continueSceneClips, setContinueSceneClips] = useState(true);
   const [clipNotice, setClipNotice] = useState('');
   const [voicePlanNotice, setVoicePlanNotice] = useState<string[]>([]);
   const [shareRetryMode, setShareRetryMode] = useState(false);
@@ -725,28 +727,37 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
     setClipNotice('');
     setError(null);
     let completed = 0;
+    let continued = 0;
+    const archivedDuringBatch = new Map<string, string>();
     try {
       const process = async (scene: FilmScene) => {
         if (!current()) throw new DOMException('Projekt gewechselt.', 'AbortError');
         let clip = file;
         if (model) {
-          const image = scene.imageUrl && /^data:image\/(?:jpeg|png|webp);base64,/i.test(scene.imageUrl)
-            ? await (await fetch(scene.imageUrl, { signal: controller.signal })).blob() : undefined;
+          const previousClip = continueSceneClips && model !== 'sadtalker'
+            ? precedingClipForContinuity(scenes, scene.id, projectId, archivedDuringBatch) : undefined;
+          const image = previousClip
+            ? await captureContinuationFrame(previousClip, controller.signal)
+            : scene.imageUrl && /^data:image\/(?:jpeg|png|webp);base64,/i.test(scene.imageUrl)
+              ? await (await fetch(scene.imageUrl, { signal: controller.signal })).blob() : undefined;
+          if (!current()) throw new DOMException('Projekt gewechselt.', 'AbortError');
           const audio = model === 'sadtalker' && scene.audioDataUrl && /^data:audio\/(?:wav|wave|x-wav);base64,/i.test(scene.audioDataUrl)
             ? await (await fetch(scene.audioDataUrl, { signal: controller.signal })).blob() : undefined;
           const motion = scene.videoPrompt.replace(/Renderstil:\s*Figur 2D\./gi, '');
-          const prompt = [motion, scene.imagePrompt, scene.location, image ? 'Preserve the reference character identity, clothing and visual style.' : ''].filter(Boolean).join('. ').trim().slice(0, 2000);
+          const prompt = [previousClip ? 'Continue the motion naturally from the reference frame. Preserve character identity, clothing, location and lighting.' : image ? 'Preserve the reference character identity, clothing and visual style.' : '', motion, scene.imagePrompt, scene.location].filter(Boolean).join('. ').trim().slice(0, 2000);
           clip = await generateZeroGpuVideo({ model, prompt, image, audio, seed: sceneCharacterSeed(scene.characterIds ?? [], scene.id) }, controller.signal);
+          if (previousClip) continued++;
         }
         if (!current() || !clip) throw new DOMException('Clip nicht mehr aktuell.', 'AbortError');
         const asset = await importSceneClip(projectId, scene.id, clip, controller.signal);
         if (!current()) throw new DOMException('Projekt gewechselt.', 'AbortError');
         const videoUrl = `/api/projects/${encodeURIComponent(projectId)}/videos/${encodeURIComponent(asset.id)}`;
+        archivedDuringBatch.set(scene.id, videoUrl);
         setScenes(previous => previous.map(item => item.id === scene.id ? { ...item, videoUrl, status: 'Szenenbereit' } : item));
         setVideoHistory(previous => [asset, ...previous.filter(item => item.id !== asset.id)]);
         setResult(null);
         completed++;
-        setClipNotice(`${completed} Clip(s) archiviert. Decoderprüfung und Lippensynchronisation noch nicht bestätigt.`);
+        setClipNotice(`${completed} Clip(s) archiviert; ${continued} mit Bildreferenz aus dem vorherigen Clip. Nahtlose Bewegung und Lippensynchronisation noch nicht bestätigt.`);
       };
       if (selectedScene) await process(selectedScene);
       else await generateMissingSceneClips(scenes, process, controller.signal);
@@ -1086,6 +1097,10 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
                 <option value="ltx25">LTX 2.5 · Text / Bild zu Video</option>
                 <option value="sadtalker">SadTalker · Porträt + kurze WAV</option>
               </select>
+            </label>
+            <label className="flex items-start gap-2 text-xs text-slate-400">
+              <input type="checkbox" checked={continueSceneClips} disabled={importingClip || rendering || planningVoice || zeroGpuModel === 'sadtalker'} onChange={event => setContinueSceneClips(event.target.checked)} />
+              Bei gleicher Besetzung, gleichem Ort und gleicher Tageszeit: Bild kurz vor dem Ende des vorherigen Clips als Startreferenz an LTX übermitteln. Für bewusste Schnitte deaktivieren.
             </label>
             <button type="button" disabled={!timelineConfirmed || importingClip || rendering || planningVoice || zeroGpuModel === 'sadtalker' || !scenes.some(scene => !scene.videoUrl)}
               onClick={() => void handleImportSceneClip(null, undefined, zeroGpuModel)}
