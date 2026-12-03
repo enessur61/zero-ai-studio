@@ -39,6 +39,8 @@ export interface FilmProductionPipelineServices {
   prepareFullClips?(project: StudioProject, onProgress: (completed: number, total: number) => void, signal?: AbortSignal): Promise<ReadonlyMap<string, string>>;
   /** Optional, read-only archive for a local cut of an existing episode. */
   loadArchivedClips?(project: StudioProject, signal?: AbortSignal): Promise<ReadonlyMap<string, string>>;
+  /** Render a different soundtrack for an existing cut without writing project data. */
+  preserveProject?: boolean;
   saveProject(projectId: string, scenes: FilmScene[], signal?: AbortSignal): Promise<StudioProject>;
   renderVideo(
     project: StudioProject,
@@ -195,7 +197,11 @@ export async function runAutonomousFilmProduction(
     }
 
     throwIfAborted(signal);
-    onProgress?.({ percent: 69, label: 'Sichere Szenen und verfügbare Sprachaufnahmen...', stage: 'saving' });
+    onProgress?.({
+      percent: 69,
+      label: services.preserveProject ? 'ZERO bereitet die Tonspur für diesen Export vor …' : 'Sichere Szenen und verfügbare Sprachaufnahmen...',
+      stage: 'saving',
+    });
     // Never persist browser blob: URLs: they are ephemeral and invalid after reload.
     const persistedScenes = renderScenes.map(({ videoUrl: _temporaryVideoUrl, ...scene }) => scene);
     // Capture the intended speech before handing scenes to persistence. A
@@ -207,7 +213,8 @@ export async function runAutonomousFilmProduction(
     // A resumed cut with unchanged scene data already has a confirmed timeline.
     // Re-saving it creates another revision and can re-normalize its durations.
     const unchangedCut = resumePreparedTimeline && !narrationChanged && assignedMedia.imagesAssigned === 0;
-    const savedProject = unchangedCut ? project : await services.saveProject(project.id, persistedScenes, signal);
+    const savedProject: StudioProject = services.preserveProject ? { ...project, scenes: persistedScenes }
+      : unchangedCut ? project : await services.saveProject(project.id, persistedScenes, signal);
     throwIfAborted(signal);
     if (!savedProject || savedProject.id !== project.id) {
       throw new Error('Die Serverspeicherung hat ein anderes Filmprojekt bestätigt. ZERO stoppt vor dem Export.');
@@ -329,7 +336,7 @@ export async function runAutonomousFilmProduction(
     // cancel/unmount production. Keep URL ownership until after this gate.
     throwIfAborted(signal);
     preserveRenderedVideo = true;
-    return { project: savedProject, video, warnings: [...warnings, ...(video.mediaWarnings ?? [])], imagesReady, voiceoversReady };
+    return { project: services.preserveProject ? project : savedProject, video, warnings: [...warnings, ...(video.mediaWarnings ?? [])], imagesReady, voiceoversReady };
   } finally {
     // Clip blobs are only needed during rendering. The final export has its own URL.
     for (const url of temporaryClipUrls) {

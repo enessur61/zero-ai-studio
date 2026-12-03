@@ -324,8 +324,11 @@ export function FilmDirectorView({
     await produceFilm(activePause?.projectId);
   }
 
-  async function produceFilm(resumeProjectId?: string, localFinish = false) {
+  async function produceFilm(resumeProjectId?: string, finishMode?: 'local' | 'piper') {
     if ((!resumeProjectId && !idea.trim()) || !canStartVideoProduction(productionAbortControllerRef.current)) return;
+    const localFinish = finishMode !== undefined;
+    const exportWithPiper = finishMode === 'piper';
+    const useVoice = generateVoice || exportWithPiper;
     const strictClipRun = fullClipMode && !localFinish;
     if (!resumeProjectId && fullClipMode && targetDurationSec > 300) { setError('Vollständiger LTX-Clip-Modus: höchstens 300 Sekunden.'); return; }
     setDirecting(true);
@@ -338,7 +341,7 @@ export function FilmDirectorView({
     let audioKeepAlive: OscillatorNode | null = null;
     try {
       const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-      if (generateVoice && AudioCtx) {
+      if (useVoice && AudioCtx) {
         prewarmedAudioContext = new AudioCtx();
         audioActivation = prewarmedAudioContext.resume();
         void audioActivation.catch(() => {});
@@ -421,12 +424,15 @@ export function FilmDirectorView({
           }
           return draft;
         },
-        generateVoiceover: generateVoice ? (scene, signal) => localFinish
-          ? synthesizeLocalNarration(spokenGermanText(sceneSpeechText(scene)), signal)
-          : requestNarration(sceneSpeechText(scene), signal) : undefined,
-        requireVoiceover: generateVoice,
+        generateVoiceover: useVoice ? (scene, signal) => {
+          const text = sceneSpeechText(scene);
+          if (exportWithPiper) return requestPiperVoiceover(spokenGermanText(text), signal);
+          return localFinish ? synthesizeLocalNarration(spokenGermanText(text), signal) : requestNarration(text, signal);
+        } : undefined,
+        requireVoiceover: useVoice,
+        preserveProject: exportWithPiper,
         resumeSavedProject: Boolean(resumeProjectId),
-        preferredVoice: localFinish && generateVoice ? 'local' : voiceMode === 'none' ? undefined : voiceMode,
+        preferredVoice: useVoice ? finishMode ?? (voiceMode === 'none' ? undefined : voiceMode) : undefined,
         measureVoiceDuration: generateVoice && voiceTimingContext ? (url, signal) => measureVideoVoiceDuration(voiceTimingContext, url, signal) : undefined,
         stopVoiceoversAfterError: (error) => error instanceof PiperUnavailableError || error instanceof TypeError || (error instanceof ApiRequestError && [401, 403, 404, 429, 502, 503, 504].includes(error.status)),
         saveProject: async (projectId, scenes, signal) => {
@@ -484,8 +490,8 @@ export function FilmDirectorView({
           scenes: project.scenes,
           aspectRatio: '9:16',
           burnSubtitles: true,
-          includeSceneVoiceovers: generateVoice,
-          requireSceneVoiceovers: generateVoice,
+          includeSceneVoiceovers: useVoice,
+          requireSceneVoiceovers: useVoice,
           requireMp4: true,
           requireFullSceneClips: strictClipRun,
           preserveSceneTiming: localFinish,
@@ -844,9 +850,15 @@ export function FilmDirectorView({
             </button>
           )}
           {activeProject && (
-            <button type="button" disabled={directing} onClick={() => void produceFilm(activeProject.id, true)}
+            <button type="button" disabled={directing} onClick={() => void produceFilm(activeProject.id, 'local')}
               className="w-full min-h-[44px] rounded-xl border border-white/10 px-4 text-sm text-slate-300 disabled:opacity-50">
               „{activeProject.title}“ mit Archiv und lokalen Animationen exportieren
+            </button>
+          )}
+          {activeProject && (
+            <button type="button" disabled={directing} onClick={() => void produceFilm(activeProject.id, 'piper')}
+              className="w-full min-h-[44px] rounded-xl border border-blue-400/40 px-4 text-sm text-blue-200 disabled:opacity-50">
+              „{activeProject.title}“ mit Piper-Stimme exportieren
             </button>
           )}
           {(directing || productionProgress.percent > 0) && (

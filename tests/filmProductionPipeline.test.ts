@@ -657,4 +657,27 @@ function makeVideo(durationSec: number) {
   assert.equal(result.video.fullSceneClipsUsed, undefined);
 }
 
-console.log('Film production pipeline tests passed: autonomous order, durable clip storage, archive-to-render handoff, local mixed cut, upload-failure fallback, cleanup and hard 1200s cap.');
+{
+  const originalVoice = 'data:audio/wav;base64,AAAA';
+  const piperVoice = 'data:audio/wav;base64,BBBB';
+  const project = { ...makeProject([{ ...makeScene(1, 10), audioDataUrl: originalVoice }]), status: 'Schnittbereit' as const };
+  const archive = '/api/projects/project-test/videos/archived';
+  const result = await runAutonomousFilmProduction({
+    createDraft: async () => ({ project }),
+    preferredVoice: 'piper',
+    preserveProject: true,
+    requireVoiceover: true,
+    generateVoiceover: async () => ({ audioDataUrl: piperVoice }),
+    saveProject: async () => assert.fail('Alternate takes must not overwrite saved scene audio'),
+    loadArchivedClips: async () => new Map([['scene-1', archive]]),
+    renderVideo: async saved => {
+      assert.equal(saved.scenes[0].audioDataUrl, piperVoice);
+      assert.equal(saved.scenes[0].videoUrl, archive);
+      assert.equal(saved.scenes[0].durationSec, 10);
+      return makeVideo(10);
+    },
+  });
+  assert.equal(result.project.scenes[0].audioDataUrl, originalVoice);
+}
+
+console.log('Film production pipeline tests passed: autonomous order, durable clip storage, archive-to-render handoff, alternate narration, local mixed cut, upload-failure fallback, cleanup and hard 1200s cap.');
