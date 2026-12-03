@@ -1,3 +1,5 @@
+import { ltx23ClipDuration } from './fullSceneClips.ts';
+
 export type ZeroGpuModel = 'ltx23' | 'ltx25' | 'sadtalker';
 const contracts = {
   ltx23: { space: 'Lightricks/LTX-2-3', origin: 'https://lightricks-ltx-2-3.hf.space', endpoint: '/generate_video', parameters: ['input_image','prompt','duration','enhance_prompt','seed','randomize_seed','height','width'] },
@@ -8,9 +10,10 @@ export function zeroGpuContract(model: ZeroGpuModel) {
   if (!Object.prototype.hasOwnProperty.call(contracts, model)) throw new Error('Unbekanntes ZeroGPU-Modell.');
   return contracts[model];
 }
-export function zeroGpuArguments(model: ZeroGpuModel, prompt: string, image: object | null, audio: object | null, seed: number): unknown[] {
+export function zeroGpuArguments(model: ZeroGpuModel, prompt: string, image: object | null, audio: object | null, seed: number, durationSec?: number): unknown[] {
+  if (durationSec !== undefined && model !== 'ltx23') throw new Error('Variable Clipdauer ist nur für LTX 2.3 bestätigt.');
   switch (model) {
-    case 'ltx23': return [image,prompt,3,false,seed,false,768,512];
+    case 'ltx23': return [image,prompt,ltx23ClipDuration(durationSec ?? 3),false,seed,false,768,512];
     // Fixed duration, fast decoder, no separate prompt-enhancement request.
     case 'ltx25': return [prompt,image,832,512,3,seed,'conv',false,false,false];
     case 'sadtalker':

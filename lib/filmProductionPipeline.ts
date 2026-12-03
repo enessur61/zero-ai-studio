@@ -33,6 +33,8 @@ export interface FilmProductionPipelineServices {
   generateVideoClip?(scene: FilmScene, projectId: string, onProgress: (label: string) => void, signal?: AbortSignal): Promise<string | null>;
   /** Must confirm durable server persistence before a generated clip is used in the render. */
   saveVideoClip?(projectId: string, sceneId: string, blob: Blob, signal?: AbortSignal): Promise<{ serverPersisted: boolean }>;
+  /** Strict mode: every scene must have its own archived full-duration generated clip. */
+  prepareFullClips?(project: StudioProject, onProgress: (completed: number, total: number) => void, signal?: AbortSignal): Promise<ReadonlyMap<string, string>>;
   saveProject(projectId: string, scenes: FilmScene[], signal?: AbortSignal): Promise<StudioProject>;
   renderVideo(
     project: StudioProject,
@@ -94,7 +96,7 @@ export async function runAutonomousFilmProduction(
   );
   const assignedMedia = assignMatchingProjectMedia(project.scenes, project.assets ?? [], services.preferredVoice);
   let imagesReady = assignedMedia.scenes.filter((scene) => Boolean(scene.imageUrl)).length;
-  if (imagesReady < project.scenes.length && warnings.length === 0) {
+  if (!services.prepareFullClips && imagesReady < project.scenes.length && warnings.length === 0) {
     warnings.push('Nicht alle Szenen besitzen ein KI-Bild. ZERO verwendet für fehlende Bilder den grafischen Storyboard-Schnitt.');
   }
 
@@ -139,7 +141,7 @@ export async function runAutonomousFilmProduction(
   let renderedVideo: VideoRenderResult | null = null;
   let preserveRenderedVideo = false;
   try {
-    if (services.generateVideoClip) {
+    if (services.generateVideoClip && !services.prepareFullClips) {
       const candidates = renderScenes.slice(0, FILM_PRODUCTION_MAX_WAN_CLIPS);
       let stopWanAfterFailure = false;
       for (let index = 0; index < candidates.length; index += 1) {
@@ -234,7 +236,7 @@ export async function runAutonomousFilmProduction(
       }
     }
     imagesReady = savedProject.scenes.filter(scene => Boolean(scene.imageUrl)).length;
-    if (persistedScenes.some((scene, index) => scene.imageUrl && !savedProject.scenes[index].imageUrl)) {
+    if (!services.prepareFullClips && persistedScenes.some((scene, index) => scene.imageUrl && !savedProject.scenes[index].imageUrl)) {
       warnings.push('Einige Szenenbilder wurden nicht gespeichert. ZERO verwendet für diese Szenen den lokalen Storyboard-Schnitt.');
     }
     voiceoversReady = savedProject.scenes.filter(scene => Boolean(scene.audioDataUrl)).length;
@@ -242,8 +244,21 @@ export async function runAutonomousFilmProduction(
       throw new Error('Der Server hat die Sprecheraufnahmen nicht vollständig gespeichert.');
     }
 
-    onProgress?.({ percent: 70, label: 'ZERO schneidet den finalen Hochkantfilm...', stage: 'rendering' });
-    const clipsBySceneId = new Map(renderScenes.map((scene) => [scene.id, scene.videoUrl]));
+    const strict = Boolean(services.prepareFullClips);
+    const clipsBySceneId: ReadonlyMap<string, string | undefined> = services.prepareFullClips
+      ? await services.prepareFullClips(savedProject, (completed, total) => onProgress?.({
+        percent: 70 + Math.round(10 * completed / Math.max(1, total)),
+        label: `${completed}/${total} vollständige KI-Szenenclips archiviert`, stage: 'video',
+      }), signal)
+      : new Map(renderScenes.map(scene => [scene.id, scene.videoUrl]));
+    throwIfAborted(signal);
+    if (strict && (clipsBySceneId.size !== savedProject.scenes.length ||
+        savedProject.scenes.some(scene => !clipsBySceneId.get(scene.id)) ||
+        new Set(clipsBySceneId.values()).size !== savedProject.scenes.length)) {
+      throw new Error('KI-Clip-Abdeckung unvollständig. Kein Storyboard-Ersatzexport im vollständigen Clip-Modus.');
+    }
+    const renderStart = strict ? 80 : 70;
+    onProgress?.({ percent: renderStart, label: 'ZERO schneidet den finalen Hochkantfilm...', stage: 'rendering' });
     const projectForRender: StudioProject = {
       ...savedProject,
       scenes: savedProject.scenes.map((scene) => ({
@@ -254,7 +269,7 @@ export async function runAutonomousFilmProduction(
     const reportRenderProgress = (percent: number, label: string) => {
       if (signal?.aborted) return;
       onProgress?.({
-        percent: Math.min(98, 70 + Math.round(Math.max(0, Math.min(100, percent)) * 0.28)),
+        percent: Math.min(98, renderStart + Math.round(Math.max(0, Math.min(100, percent)) * (98 - renderStart) / 100)),
         label,
         stage: 'rendering',
       });
@@ -264,7 +279,7 @@ export async function runAutonomousFilmProduction(
       video = await services.renderVideo(projectForRender, reportRenderProgress, signal);
     } catch (clipRenderError) {
       throwIfAborted(signal);
-      if (temporaryClipUrls.length === 0) throw clipRenderError;
+      if (strict || temporaryClipUrls.length === 0) throw clipRenderError;
       const detail = clipRenderError instanceof Error ? clipRenderError.message : 'KI-Clip konnte nicht dekodiert werden.';
       warnings.push(`KI-Clip-Wiedergabe fehlgeschlagen – ${detail}. ZERO rendert erneut mit lokalem Storyboard-Schnitt.`);
       onProgress?.({ percent: 70, label: 'KI-Clip nicht kompatibel – wechsle zum lokalen Storyboard-Schnitt...', stage: 'rendering' });
@@ -275,6 +290,7 @@ export async function runAutonomousFilmProduction(
       video = await services.renderVideo(storyboardProject, reportRenderProgress, signal);
     }
     renderedVideo = video;
+    if (strict && video.fullSceneClipsUsed !== true) throw new Error('Vollständige Clip-Wiedergabe wurde vom Renderer nicht bestätigt. Kein KI-Clip-Export freigegeben.');
     if (services.requireVoiceover && !video.hasAudioTrack) throw new Error('Der MP4-Export enthält keine Sprecher-Tonspur.');
     throwIfAborted(signal);
     if (video.videoDecodeVerified !== true || video.audioPlaybackVerified !== false ||

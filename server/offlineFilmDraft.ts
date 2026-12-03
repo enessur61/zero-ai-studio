@@ -2,6 +2,7 @@ export interface OfflineFilmDraftInput {
   idea: string;
   genre: string;
   targetDurationSec: number;
+  fullClipMode?: boolean;
   characterDescription?: string;
 }
 export interface OfflineFilmDraftScene {
@@ -75,8 +76,9 @@ export function buildOfflineFilmDraft(input: OfflineFilmDraftInput): OfflineFilm
   if (!idea) throw new Error('Für den Offline-Filmplan fehlt die Filmidee.');
   const requested = Number.isFinite(input.targetDurationSec) ? Math.round(input.targetDurationSec) : 80;
   const duration = Math.min(1200, Math.max(20, requested));
-  if (duration <= 120 && isProjectZeroPilot(idea)) return buildProjectZeroPilot(idea, duration, input.characterDescription?.trim());
-  const sceneCount = Math.max(4, Math.min(30, Math.ceil(duration / 40)));
+  if (input.fullClipMode && duration > 300) throw new Error('Vollständiger LTX-Clip-Modus: maximal 300 Sekunden mit 30 Szenen.');
+  if (duration <= (input.fullClipMode ? 80 : 120) && isProjectZeroPilot(idea)) return buildProjectZeroPilot(idea, duration, input.characterDescription?.trim());
+  const sceneCount = Math.max(4, Math.min(30, Math.ceil(duration / (input.fullClipMode ? 10 : 40))));
   const baseDuration = Math.floor(duration / sceneCount);
   const remainder = duration % sceneCount;
   const location = inferLocation(`${idea} ${input.genre}`);

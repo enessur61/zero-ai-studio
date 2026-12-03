@@ -2793,7 +2793,9 @@ app.post('/api/film/direct', asyncRoute(async (req, res) => {
     const genre = String(req.body?.genre ?? 'Thriller / Neo-Noir').trim();
     const rawTargetDurationSec = Number(req.body?.targetDurationSec ?? 80);
     const targetDurationSec = Math.min(1200, Math.max(20, Number.isFinite(rawTargetDurationSec) ? Math.round(rawTargetDurationSec) : 80));
-    const sceneCount = Math.max(4, Math.min(30, Math.ceil(targetDurationSec / 40)));
+    const fullClipMode = req.body?.fullClipMode === true;
+    if (fullClipMode && targetDurationSec > 300) return res.status(400).json({ error: 'Vollständiger LTX-Clip-Modus: maximal 300 Sekunden mit 30 Szenen. Das allgemeine Exportlimit bleibt 1200 Sekunden.' });
+    const sceneCount = Math.max(4, Math.min(30, Math.ceil(targetDurationSec / (fullClipMode ? 10 : 40))));
     const characterId = req.body?.characterId ? String(req.body.characterId) : '';
     const { offlineOnly, generateImages } = resolveFilmDirectorMode(req.body);
 
@@ -2814,7 +2816,7 @@ app.post('/api/film/direct', asyncRoute(async (req, res) => {
       scenes: Array<{ title: string; location: string; timeOfDay: string; durationSec: number; cameraMovement: string; narrationText: string; subtitleText: string; soundCue: string; imagePrompt: string; videoPrompt: string }>;
     };
     const { draft: parsed, warning: offlineDraftWarning } = await resolveFilmDirectorDraft(
-      { idea, genre, targetDurationSec,
+      { idea, genre, targetDurationSec, fullClipMode,
         characterDescription: [char?.consistencyPrompt, continuityContext?.promptText].filter(Boolean).join(' '),
       }, offlineOnly, async () => {
     const modelResponse = await generateFreeFilmDirectorText({
@@ -2826,7 +2828,7 @@ Genre: ${genre}
 Ziel-Gesamtdauer: exakt ${targetDurationSec} Sekunden; niemals über 1200 Sekunden.
 ${charContext}
 ${continuityContext?.promptText ?? ''}
-Erstelle exakt ${sceneCount} Szenen, deren Dauer zusammen exakt ${targetDurationSec} Sekunden ergibt. Jede Szene muss mindestens 5 Sekunden haben. Halte die Felder kompakt, aber konkret.
+Erstelle exakt ${sceneCount} Szenen, deren Dauer zusammen exakt ${targetDurationSec} Sekunden ergibt. Jede Szene muss mindestens 5 Sekunden haben. ${fullClipMode ? 'Keine Szene darf länger als 10 Sekunden sein.' : ''} Halte die Felder kompakt, aber konkret.
 
 Gib ausschließlich dieses JSON-Schema zurück:
 {
@@ -2867,7 +2869,7 @@ Die ${sceneCount} durationSec-Werte müssen exakt ${targetDurationSec} ergeben.`
     return parsed;
     });
 
-    let mappedScenes: FilmScene[] = prepareDirectorTimeline(parsed.scenes, targetDurationSec).map((s, idx) => ({
+    let mappedScenes: FilmScene[] = prepareDirectorTimeline(parsed.scenes, targetDurationSec, fullClipMode ? 10 : 1200).map((s, idx) => ({
       id: `scene-${Date.now()}-${idx + 1}`,
       index: idx + 1,
       title: s.title,

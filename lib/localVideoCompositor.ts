@@ -20,6 +20,7 @@ import { createContinuousAudioCarrier } from './continuousAudioCarrier.ts';
 import { buildVideoSubtitleCues, subtitleAtFrame, videoSubtitlesToSrt, drawCurrentSceneSubtitle, type SubtitleCue } from './videoSubtitles.ts';
 import { videoAudioGains, videoAudioTiming, fitDecodedVoiceTiming, assertCompleteVoiceTiming, startVideoAudioSource, voiceGainEnvelope, type VideoAudioTiming } from './videoAudioMix.ts';
 import { musicGainEnvelope, scheduleMusicGain, type GainPoint } from './videoAudioEnvelope.ts';
+import { assertClipCoversScene } from './fullSceneClips.ts';
 
 export interface VideoRenderOptions {
   scenes: FilmScene[];
@@ -29,6 +30,7 @@ export interface VideoRenderOptions {
   includeSceneVoiceovers?: boolean;
   requireSceneVoiceovers?: boolean;
   requireMp4?: boolean;
+  requireFullSceneClips?: boolean;
   /** Explicit opt-in: temporary WebM may be sent only to the own authenticated CPU server. */
   allowOwnServerCpuMp4?: boolean;
   signal?: AbortSignal;
@@ -50,6 +52,8 @@ export interface VideoRenderResult {
   audioPlaybackVerified: false;
   browserAudioTrackDetected: boolean | null;
   mediaWarnings?: string[];
+  /** Full-length scene clip playback checked; does not certify motion quality or lip sync. */
+  fullSceneClipsUsed?: boolean;
   /** Same estimated frame-based cues as the rendered captions. */
   subtitleSrt?: string;
 }
@@ -287,6 +291,7 @@ export async function renderTimelineVideo(
   };
   throwIfAborted();
   const renderScenes = normalizeSceneDurationsForRender(scenes);
+  if (options.requireFullSceneClips && renderScenes.some(scene => !scene.videoUrl)) throw new Error('Vollständiger Clip-Modus benötigt einen Videoclip für jede Szene.');
   if (!renderScenes.length) {
     throw new Error('Keine Szenen zum Rendern vorhanden.');
   }
@@ -734,6 +739,7 @@ export async function renderTimelineVideo(
   let playingSceneIndex = -1;
   const releaseImage = (image: HTMLImageElement) => { try { image.src = ''; } catch { /* detached */ } };
   const releaseVideo = (video: HTMLVideoElement) => {
+    video.onerror = null;
     try { video.pause(); } catch { /* detached */ }
     try { video.removeAttribute('src'); video.load(); } catch { /* detached */ }
   };
@@ -821,6 +827,11 @@ export async function renderTimelineVideo(
       if (scene.imageUrl && !sceneImage) {
         mediaWarnings.push(`Szenenbild „${scene.title}“ nicht rechtzeitig verfügbar – ZERO verwendet den lokalen Storyboard-Hintergrund.`);
       }
+      if (options.requireFullSceneClips) {
+        if (!sceneVideo) throw new Error(`Szenenclip „${scene.title}“ konnte nicht rechtzeitig dekodiert werden. Kein Storyboard-Ersatz.`);
+        assertClipCoversScene(sceneVideo.duration, scene);
+        sceneVideo.loop = false;
+      }
       if (scene.videoUrl && !sceneVideo) {
         mediaWarnings.push(`Szenenclip „${scene.title}“ nicht rechtzeitig verfügbar – ZERO verwendet Bild- oder Storyboard-Schnitt.`);
       }
@@ -830,10 +841,12 @@ export async function renderTimelineVideo(
           if (loadedVideos[sIdx] !== sceneVideo) return;
           loadedVideos[sIdx] = null;
           releaseVideo(sceneVideo);
+          if (options.requireFullSceneClips) { stopForLifecycleChange(new Error(`Szenenclip „${scene.title}“ konnte nicht vollständig abgespielt werden.`)); return; }
           mediaWarnings.push(`Szenenclip „${scene.title}“ konnte nicht abgespielt werden – ZERO verwendet Bild- oder Storyboard-Schnitt.`);
         };
+        sceneVideo.onerror = onVideoFailure;
         try {
-          sceneVideo.currentTime = 0;
+          if (sceneVideo.currentTime !== 0) sceneVideo.currentTime = 0;
           // Safari may resolve play() late. Never block the frame/audio clock.
           void Promise.resolve(sceneVideo.play()).then(() => {
             if (playingSceneIndex !== sIdx || loadedVideos[sIdx] !== sceneVideo) {
@@ -855,6 +868,9 @@ export async function renderTimelineVideo(
         f += skipped;
         frameIndex = selectedFrame;
         skippedFrames += skipped;
+        if (options.requireFullSceneClips && (!sceneVideo || loadedVideos[sIdx] !== sceneVideo || sceneVideo.readyState < 2 || (f / fps > 0.25 && sceneVideo.currentTime + 0.25 < f / fps))) {
+          throw new Error(`Szenenclip „${scene.title}“ hat die Video-Timeline nicht eingehalten. Kein Ersatzexport.`);
+        }
         const img = loadedVideos[sIdx] ?? loadedImages[sIdx];
         const progress = f / Math.max(1, sceneFrames - 1);
         ctx.fillStyle = '#090B10';
@@ -942,6 +958,7 @@ export async function renderTimelineVideo(
         // Even when overdue, yield to canvas capture and browser media tasks.
         await waitForFrame(remainingFrameMs, renderSignal);
       }
+      if (options.requireFullSceneClips && (!sceneVideo || loadedVideos[sIdx] !== sceneVideo || sceneVideo.currentTime + 0.25 < sceneFrames / fps)) throw new Error(`Szenenclip „${scene.title}“ wurde nicht bis zum geplanten Szenenende abgespielt.`);
       playingSceneIndex = -1;
       try { loadedVideos[sIdx]?.pause(); } catch { /* detached */ }
       // The previous scene is no longer needed after this scene's transition.
@@ -1073,6 +1090,7 @@ export async function renderTimelineVideo(
         audioPlaybackVerified: false,
         browserAudioTrackDetected: decoded.audioTrackDetected,
         mediaWarnings,
+        ...(options.requireFullSceneClips ? { fullSceneClipsUsed: true } : {}),
         subtitleSrt: videoSubtitlesToSrt(subtitleCues, fps),
       };
     } catch (error) {

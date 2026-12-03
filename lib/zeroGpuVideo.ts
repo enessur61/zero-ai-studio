@@ -2,7 +2,7 @@
 import { zeroGpuContract, zeroGpuArguments, assertShortPcmWav, type ZeroGpuModel } from './zeroGpuContracts.ts';
 const MAX_BYTES = 20 * 1024 * 1024;
 export const ZERO_GPU_VIDEO_MODEL = 'LTX 2.3 Distilled';
-export interface ZeroGpuVideoInput { prompt: string; image?: Blob; seed?: number; model?: ZeroGpuModel; audio?: Blob; }
+export interface ZeroGpuVideoInput { prompt: string; image?: Blob; seed?: number; model?: ZeroGpuModel; audio?: Blob; durationSec?: number; }
 
 export async function generateZeroGpuVideo(input: ZeroGpuVideoInput, signal?: AbortSignal, fetcher: typeof fetch = fetch): Promise<Blob> {
   const model = input.model ?? 'ltx23';
@@ -11,6 +11,11 @@ export async function generateZeroGpuVideo(input: ZeroGpuVideoInput, signal?: Ab
   const API = BASE + '/gradio_api';
   const HUB = 'https://huggingface.co/api/spaces/' + contract.space + '/runtime';
   const prompt = input.prompt.trim();
+  // Validate the duration before any runtime check or media upload.
+  if (input.durationSec !== undefined) {
+    if (model !== 'ltx23') throw new Error('Variable Clipdauer ist nur für LTX 2.3 bestätigt.');
+    zeroGpuArguments(model, prompt, null, null, 42, input.durationSec);
+  }
   if ((!prompt && model !== 'sadtalker') || prompt.length > 2000) throw new Error('Videoprompt muss 1 bis 2000 Zeichen enthalten.');
   if (input.image && (!['image/jpeg','image/png','image/webp'].includes(input.image.type) || input.image.size === 0 || input.image.size > 5 * 1024 * 1024)) throw new Error('Referenzbild: JPEG, PNG oder WebP bis 5 MiB.');
   signal?.throwIfAborted();
@@ -43,7 +48,7 @@ export async function generateZeroGpuVideo(input: ZeroGpuVideoInput, signal?: Ab
   const audio = input.audio ? await upload(input.audio, 'speech.wav') : null;
   const seed = Number.isSafeInteger(input.seed) && input.seed! >= 0 && input.seed! <= 2147483647 ? input.seed! : 42;
   const call = API + '/call' + contract.endpoint;
-  const submitted = await (await request(call, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ data: zeroGpuArguments(model, prompt, image, audio, seed) }) })).json();
+  const submitted = await (await request(call, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ data: zeroGpuArguments(model, prompt, image, audio, seed, input.durationSec) }) })).json();
   if (typeof submitted?.event_id !== 'string' || !/^[\w-]{1,128}$/.test(submitted.event_id)) throw new Error('ZeroGPU-Auftrag nicht bestätigt.');
   const events = await request(call + '/' + submitted.event_id);
   const reader = events.body?.getReader();

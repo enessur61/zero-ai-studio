@@ -1,10 +1,11 @@
 /** Keep complete authored drafts, including the eight-shot PROJECT ZERO pilot. */
-export function prepareDirectorTimeline<T extends { durationSec: number }>(scenes: readonly T[], targetDurationSec: number): T[] {
-  if (!Number.isInteger(targetDurationSec) || targetDurationSec < 20 || targetDurationSec > 1200 ||
-      !scenes.length || scenes.length > 30 || scenes.length * 5 > targetDurationSec) {
+export function prepareDirectorTimeline<T extends { durationSec: number }>(scenes: readonly T[], targetDurationSec: number, maxSceneDurationSec = 1200): T[] {
+  if (!Number.isInteger(maxSceneDurationSec) || maxSceneDurationSec < 5 || maxSceneDurationSec > 1200 ||
+      !Number.isInteger(targetDurationSec) || targetDurationSec < 20 || targetDurationSec > 1200 ||
+      !scenes.length || scenes.length > 30 || scenes.length * 5 > targetDurationSec || scenes.length * maxSceneDurationSec < targetDurationSec) {
     throw new RangeError('Ungültiger Szenenplan für die gewünschte Filmlänge.');
   }
-  const exact = scenes.every(scene => Number.isInteger(scene.durationSec) && scene.durationSec >= 5) &&
+  const exact = scenes.every(scene => Number.isInteger(scene.durationSec) && scene.durationSec >= 5 && scene.durationSec <= maxSceneDurationSec) &&
     scenes.reduce((sum, scene) => sum + scene.durationSec, 0) === targetDurationSec;
   const base = Math.floor(targetDurationSec / scenes.length);
   const extra = targetDurationSec % scenes.length;

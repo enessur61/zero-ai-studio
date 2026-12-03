@@ -17,6 +17,11 @@ import { abortProductionOnProjectSwitch, canStartVideoProduction, clearVideoProd
 import { renderTimelineVideo, measureVideoVoiceDuration, type VideoRenderResult } from '../lib/localVideoCompositor.ts';
 import { FILM_PRODUCTION_DEFAULT_DURATION_SEC, FILM_PRODUCTION_MAX_DURATION_SEC, runAutonomousFilmProduction } from '../lib/filmProductionPipeline.ts';
 import { projectService } from '../lib/services/projectService.ts';
+import { prepareFullSceneClips, measureGeneratedClip } from '../lib/fullSceneClips.ts';
+import { generateZeroGpuVideo } from '../lib/zeroGpuVideo.ts';
+import { sceneCharacterSeed } from '../lib/zeroGpuContracts.ts';
+import { precedingClipForContinuity, captureContinuationFrame } from '../lib/sceneClipContinuity.ts';
+import { importSceneClip } from '../lib/sceneClipImport.ts';
 import type { CharacterProfile, StudioProject } from '../types/zero.ts';
 import type { CharacterKnowledge, ContinuityEvent, ContinuitySeries, SemanticContinuityConflict } from '../src/types/continuity.ts';
 
@@ -62,6 +67,7 @@ export function FilmDirectorView({
   const [characterId, setCharacterId] = useState(characters[0]?.id ?? '');
   const [generateImages, setGenerateImages] = useState(true);
   const [offlineOnly, setOfflineOnly] = useState(true);
+  const [fullClipMode, setFullClipMode] = useState(false);
   const [allowOwnServerCpuMp4, setAllowOwnServerCpuMp4] = useState(false);
   const [voiceMode, setVoiceMode] = useState<'local' | 'piper' | 'none'>('local');
   const generateVoice = voiceMode !== 'none';
@@ -293,6 +299,7 @@ export function FilmDirectorView({
   async function handleCreateFilm(e: React.FormEvent) {
     e.preventDefault();
     if (!idea.trim() || !canStartVideoProduction(productionAbortControllerRef.current)) return;
+    if (fullClipMode && targetDurationSec > 300) { setError('Vollständiger LTX-Clip-Modus: höchstens 300 Sekunden.'); return; }
     setDirecting(true);
     const abortController = new AbortController();
     productionAbortControllerRef.current = abortController;
@@ -352,6 +359,7 @@ export function FilmDirectorView({
               targetDurationSec: Math.min(FILM_PRODUCTION_MAX_DURATION_SEC, Math.max(20, targetDurationSec)),
               characterId,
               offlineOnly,
+              fullClipMode,
               generateImages: !offlineOnly && generateImages,
               ...(selectedSeriesId ? { seriesId: selectedSeriesId } : {}),
             }),
@@ -383,6 +391,22 @@ export function FilmDirectorView({
           }
           return saved.project;
         },
+        prepareFullClips: fullClipMode ? (project, progress, signal) => prepareFullSceneClips(project.scenes, {
+          generate: async (scene, durationSec, previous, signal) => {
+            const prior = precedingClipForContinuity(project.scenes, scene.id, project.id, previous);
+            const image = prior ? await captureContinuationFrame(prior, signal)
+              : scene.imageUrl && /^data:image\/(?:jpeg|png|webp);base64,/i.test(scene.imageUrl)
+                ? await (await fetch(scene.imageUrl, { signal })).blob() : undefined;
+            const motion = scene.videoPrompt.replace(/Renderstil:\s*Figur 2D\./gi, '');
+            const prompt = [prior ? 'Continue the reference frame naturally; preserve identity, clothes and lighting.' : image ? 'Preserve character identity and clothing from the reference.' : '', motion, scene.imagePrompt, scene.location].filter(Boolean).join('. ').trim().slice(0, 2000);
+            return generateZeroGpuVideo({ model: 'ltx23', prompt, image, durationSec, seed: sceneCharacterSeed(scene.characterIds ?? [], scene.id) }, signal);
+          },
+          measure: measureGeneratedClip,
+          archive: async (scene, blob, signal) => {
+            const asset = await importSceneClip(project.id, scene.id, blob, signal);
+            return `/api/projects/${encodeURIComponent(project.id)}/videos/${encodeURIComponent(asset.id)}`;
+          },
+        }, progress, signal) : undefined,
         renderVideo: async (project, onRenderProgress, signal) => renderTimelineVideo({
           scenes: project.scenes,
           aspectRatio: '9:16',
@@ -390,6 +414,7 @@ export function FilmDirectorView({
           includeSceneVoiceovers: generateVoice,
           requireSceneVoiceovers: generateVoice,
           requireMp4: true,
+          requireFullSceneClips: fullClipMode,
           allowOwnServerCpuMp4,
           audioContext: prewarmedAudioContext ?? undefined,
           audioContextReady: audioActivation,
@@ -649,9 +674,17 @@ export function FilmDirectorView({
             </div>
           </details>
 
+          <label className="block space-y-1 text-xs text-slate-300">
+            <span>Produktionsmodus</span>
+            <select value={fullClipMode ? 'full' : 'storyboard'} disabled={directing} onChange={event => setFullClipMode(event.target.value === 'full')} className="w-full min-h-[44px] bg-[#090B10] border border-white/[0.1] rounded-xl px-3 text-white">
+              <option value="storyboard">Lokaler Bild-/Storyboard-Film (keine echte KI-Videogenerierung)</option>
+              <option value="full">LTX 2.3 · vollständige KI-Szenenclips (experimentell)</option>
+            </select>
+            {fullClipMode && <p className="text-[11px] text-slate-400">Öffentlicher Hugging-Face-ZeroGPU-Space, anonym, kostenloses Kontingent. Prompt und gegebenenfalls Bild bzw. Endbild der vorherigen Szene werden übermittelt. Max. 10 Sekunden pro Szene, 300 Sekunden Planungsgrenze. Bei fehlendem Clip oder Kontingentfehler stoppt die Produktion ohne Ersatzfilm; archivierte Clips bleiben erhalten. Keine bestätigte Lippensynchronisation.</p>}
+          </label>
           <label className="flex items-center gap-2 text-xs text-slate-300 min-h-[40px] cursor-pointer">
             <input type="checkbox" checked={offlineOnly} disabled={directing} onChange={(event) => setOfflineOnly(event.target.checked)} />
-            Schnellstart: lokales Storyboard ohne externe Text- und Bild-KI
+            Drehbuch lokal erstellen (ohne externe Text- und Bild-KI)
           </label>
           <label className="flex items-center gap-2 text-xs text-slate-300 min-h-[40px] cursor-pointer">
             <input
@@ -736,7 +769,8 @@ export function FilmDirectorView({
           {productionVideo && productionVideoProjectId === activeProject?.id && (
             <div className="space-y-3 rounded-2xl border border-emerald-400/20 bg-[#11151E] p-4">
               <div>
-                <h2 className="text-sm font-semibold text-white">ZERO Episode – Videoexport bereit</h2>
+                <h2 className="text-sm font-semibold text-white">{productionVideo.fullSceneClipsUsed ? 'ZERO – Export mit vollständiger Szenenclip-Abdeckung' : 'ZERO – Bild-/Storyboard-Export bereit'}</h2>
+                {productionVideo.fullSceneClipsUsed && <p className="text-xs text-slate-400">Clip-Wiedergabe geprüft; Bewegungsqualität und Lippensynchronisation nicht abgenommen.</p>}
                 <p className="mt-1 text-xs text-slate-400">
                   {productionVideo.durationSec}s · {productionVideo.mimeType} · {productionVideo.sizeBytes.toLocaleString('de-DE')} Bytes · {productionVideo.videoDecodeVerified ? 'Video-Frames im Browser decodiert' : 'Video-Decodierung nicht bestätigt'} · {productionVideo.audioTrackMetadataVerified ? (productionVideo.hasAudioTrack ? 'AAC-Spur strukturell geprüft, nicht hörgetestet' : 'keine AAC-Spur') : (productionVideo.hasAudioTrack ? 'Audiospur angefordert, Mux nicht strukturell bestätigt' : 'keine Audiospur angefordert')} · Audioausgabe nicht hörgeprüft
                 </p>
