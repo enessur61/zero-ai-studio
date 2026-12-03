@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { clampScenesToMaxDuration, normalizeSceneDurationsForRender } from '../server/filmLimits.ts';
+import { createVideoFramePlan } from '../lib/videoFramePlan.ts';
 
 function totalDuration(scenes: Array<{ durationSec: number }>): number {
   return scenes.reduce((sum, scene) => sum + scene.durationSec, 0);
@@ -46,6 +47,13 @@ const renderSafe = normalizeSceneDurationsForRender([
 ]);
 assert.deepEqual(renderSafe.map((scene) => scene.durationSec), [2, 2, 4, 8]);
 assert.equal(totalDuration(renderSafe), 16);
+
+const archivedTimeline = [{ durationSec: 3.6 }, { durationSec: 2.6 }];
+const strictTimeline = normalizeSceneDurationsForRender(archivedTimeline, true);
+assert.deepEqual(strictTimeline.map(scene => scene.durationSec), [3.6, 2.6]);
+const strictFrames = createVideoFramePlan(strictTimeline.map(scene => scene.durationSec), 24);
+assert.deepEqual(strictFrames.map(scene => scene.frameCount), [86, 62]);
+assert.throws(() => normalizeSceneDurationsForRender([{ durationSec: Number.NaN }], true), /ungültige Szenendauern/);
 
 console.log('Render normalization tests passed: invalid durations cannot corrupt frame timing.');
 

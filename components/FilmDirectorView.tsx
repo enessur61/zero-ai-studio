@@ -415,6 +415,7 @@ export function FilmDirectorView({
         },
         generateVoiceover: generateVoice ? (scene, signal) => requestNarration(sceneSpeechText(scene), signal) : undefined,
         requireVoiceover: generateVoice,
+        resumeSavedProject: Boolean(resumeProjectId),
         preferredVoice: voiceMode === 'none' ? undefined : voiceMode,
         measureVoiceDuration: generateVoice && voiceTimingContext ? (url, signal) => measureVideoVoiceDuration(voiceTimingContext, url, signal) : undefined,
         stopVoiceoversAfterError: (error) => error instanceof PiperUnavailableError || error instanceof TypeError || (error instanceof ApiRequestError && [401, 403, 404, 429, 502, 503, 504].includes(error.status)),

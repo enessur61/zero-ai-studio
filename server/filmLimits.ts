@@ -60,8 +60,15 @@ export function clampScenesToMaxDuration<T extends { durationSec: number }>(scen
  * timeline. The compositor performs the separate 1200-second total-duration check.
  */
 export function normalizeSceneDurationsForRender<T extends { durationSec: number }>(
-  scenes: T[]
+  scenes: T[],
+  preserveTiming = false,
 ): T[] {
+  if (preserveTiming) {
+    if (scenes.some(({ durationSec }) => !Number.isFinite(durationSec) || durationSec <= 0)) {
+      throw new Error('Die gespeicherte KI-Clip-Timeline enthält ungültige Szenendauern.');
+    }
+    return scenes;
+  }
   return scenes.map((scene) => ({
     ...scene,
     durationSec: Math.max(

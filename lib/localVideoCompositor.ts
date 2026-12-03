@@ -290,7 +290,7 @@ export async function renderTimelineVideo(
     if (signal?.aborted || renderSignal.aborted) throw abortError();
   };
   throwIfAborted();
-  const renderScenes = normalizeSceneDurationsForRender(scenes);
+  const renderScenes = normalizeSceneDurationsForRender(scenes, options.requireFullSceneClips);
   if (options.requireFullSceneClips && renderScenes.some(scene => !scene.videoUrl)) throw new Error('Vollständiger Clip-Modus benötigt einen Videoclip für jede Szene.');
   if (!renderScenes.length) {
     throw new Error('Keine Szenen zum Rendern vorhanden.');
@@ -336,11 +336,12 @@ export async function renderTimelineVideo(
     try { audioKeepAlive?.stop(); } catch { /* already stopped or context closed */ }
     try { audioKeepAlive?.disconnect(); } catch { /* context closed */ }
   };
-  if (!totalFrames || renderDuration > MAX_VIDEO_DURATION_SEC) {
+  if (!totalFrames || renderDuration > MAX_VIDEO_DURATION_SEC ||
+      (options.requireFullSceneClips && framePlan.some(scene => scene.frameCount === 0))) {
     removeLifecycleListeners();
     stopAudioKeepAlive();
     // Canvas has not been allocated yet.
-    throw new Error('Die gerasterte Videozeit überschreitet das 20-Minuten-Limit oder enthält keine Frames.');
+    throw new Error('Die gerasterte Videozeit überschreitet das 20-Minuten-Limit oder enthält eine Szene ohne Frames.');
   }
   const MAX_RECORDED_BYTES = MAX_VIDEO_EXPORT_BYTES;
 

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { runAutonomousFilmProduction } from '../lib/filmProductionPipeline.ts';
+import { prepareFullSceneClips } from '../lib/fullSceneClips.ts';
 import type { FilmScene, StudioProject } from '../src/types/zero.ts';
 
 function deferred<T>() {
@@ -577,4 +578,47 @@ function makeVideo(durationSec: number) {
   }
 }
 
-console.log('Film production pipeline tests passed: autonomous order, durable clip storage, upload-failure fallback, cleanup and hard 1200s cap.');
+{
+  const project: StudioProject = {
+    ...makeProject([
+      { ...makeScene(1, 3.6), audioDataUrl: 'data:audio/wav;base64,AAAA' },
+      { ...makeScene(2, 2.6), audioDataUrl: 'data:audio/wav;base64,AAAB' },
+    ]),
+    status: 'Schnittbereit',
+  };
+  const archived = '/api/projects/project-test/videos/archived';
+  const newClip = '/api/projects/project-test/videos/new';
+  const stages: string[] = [];
+  const result = await runAutonomousFilmProduction({
+    createDraft: async () => ({ project }),
+    resumeSavedProject: true,
+    requireVoiceover: true,
+    generateVoiceover: async () => { throw new Error('Stored narration should be reused'); },
+    measureVoiceDuration: async () => { assert.fail('Stored narration timing should be reused'); },
+    saveProject: async () => { assert.fail('An unchanged cut should not be saved again'); },
+    prepareFullClips: (saved, progress, signal) => prepareFullSceneClips(saved.scenes, {
+      findArchived: async scene => scene.id === 'scene-1' ? archived : undefined,
+      generate: async (scene, duration, previous) => {
+        assert.equal(scene.id, 'scene-2');
+        assert.equal(duration, 2.6);
+        assert.equal(previous.get('scene-1'), archived);
+        stages.push('generate');
+        return new Blob(['mock source clip'], { type: 'video/mp4' });
+      },
+      measure: async () => 2.6,
+      archive: async () => { stages.push('archive'); return newClip; },
+    }, progress, signal),
+    renderVideo: async saved => {
+      stages.push('render');
+      assert.deepEqual(saved.scenes.map(({ id, durationSec, videoUrl }) => ({ id, durationSec, videoUrl })), [
+        { id: 'scene-1', durationSec: 3.6, videoUrl: archived },
+        { id: 'scene-2', durationSec: 2.6, videoUrl: newClip },
+      ]);
+      return { ...makeVideo(148 / 24), fullSceneClipsUsed: true };
+    },
+  });
+  assert.deepEqual(stages, ['generate', 'archive', 'render']);
+  assert.equal(result.video.fullSceneClipsUsed, true);
+}
+
+console.log('Film production pipeline tests passed: autonomous order, durable clip storage, archive-to-render handoff, upload-failure fallback, cleanup and hard 1200s cap.');

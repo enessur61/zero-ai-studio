@@ -27,6 +27,7 @@ export interface FilmProductionPipelineServices {
   requireVoiceover?: boolean;
   /** Explicit narrator choice must not reuse recordings of a different model. */
   preferredVoice?: VoiceModelPreference;
+  resumeSavedProject?: boolean;
   /** Optional local measurement of existing audio before the revised timeline is saved. */
   measureVoiceDuration?(url: string, signal?: AbortSignal): Promise<number>;
   /** Returns a temporary browser object URL for a completed 5-second Wan MP4, or null when unavailable. */
@@ -125,7 +126,9 @@ export async function runAutonomousFilmProduction(
   }
 
   let plannedScenes = scenes;
-  if (services.measureVoiceDuration && scenes.some(scene => Boolean(scene.audioDataUrl))) {
+  const resumePreparedTimeline = services.resumeSavedProject && project.status === 'Schnittbereit';
+  const narrationChanged = scenes.some((scene, index) => scene.audioDataUrl !== project.scenes[index].audioDataUrl);
+  if (services.measureVoiceDuration && (!resumePreparedTimeline || narrationChanged) && scenes.some(scene => Boolean(scene.audioDataUrl))) {
     throwIfAborted(signal);
     onProgress?.({ percent: 60, label: 'ZERO stimmt Szenendauer und Sprecheraufnahmen ab...', stage: 'voiceover' });
     const planned = await prepareVoiceSceneTiming(scenes, services.measureVoiceDuration, signal);
@@ -196,7 +199,10 @@ export async function runAutonomousFilmProduction(
     const expectedSpeech = persistedScenes.map(scene => ({
       text: sceneSpeechText(scene), subtitle: scene.subtitleText?.trim() || '', audio: scene.audioDataUrl,
     }));
-    const savedProject = await services.saveProject(project.id, persistedScenes, signal);
+    // A resumed cut with unchanged scene data already has a confirmed timeline.
+    // Re-saving it creates another revision and can re-normalize its durations.
+    const unchangedCut = resumePreparedTimeline && !narrationChanged && assignedMedia.imagesAssigned === 0;
+    const savedProject = unchangedCut ? project : await services.saveProject(project.id, persistedScenes, signal);
     throwIfAborted(signal);
     if (!savedProject || savedProject.id !== project.id) {
       throw new Error('Die Serverspeicherung hat ein anderes Filmprojekt bestätigt. ZERO stoppt vor dem Export.');
