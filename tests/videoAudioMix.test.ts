@@ -93,11 +93,24 @@ test('activity in either channel prevents trimming speech; an 80ms tail stays in
   assert.throws(() => assertCompleteVoiceTiming(active, true, 'Die Tür'), /Die Tür.*nicht vollständig/);
   assert.doesNotThrow(() => assertCompleteVoiceTiming(active, false, 'Die Tür'));
 });
-test('no inspection for a fitting recording, and missing PCM metadata uses the original fit', () => {
-  const t = fitDecodedVoiceTiming({ duration: 3, sampleRate: 16000, length: 48000, numberOfChannels: 1, getChannelData() { throw Error('unnecessary PCM access'); } }, 80, 20, 4);
+test('a fitting recording with immediate speech stays unchanged; missing PCM metadata uses the original fit', () => {
+  const t = fitDecodedVoiceTiming(decodedVoice(3, [3]), 80, 20, 4);
   assert.equal(t.playbackRate, 1);
   assert.equal(t.trimmedSilenceSec, 0);
   assert.deepEqual(fitDecodedVoiceTiming({ duration: 5 }, 80, 20, 4), { ...fitVideoVoiceTiming(5, 80, 20, 4), trimmedSilenceSec: 0 });
+});
+test('leading silence is skipped without moving the scene or accelerating the recording', () => {
+  const voice = decodedVoice(4.4, [4.4]);
+  voice.getChannelData(0).fill(0, 0, 8000);
+  const timing = fitDecodedVoiceTiming(voice, 80, 20, 4);
+  assert.equal(timing.offsetSec, 20);
+  assert.equal(timing.sourceOffsetSec, 0.48);
+  assert.equal(timing.playbackRate, 1);
+  assert.equal(timing.truncatedSourceSec, 0);
+  const starts: number[][] = [];
+  startVideoAudioSource({ start: (...args: number[]) => { starts.push(args); } }, 1, timing);
+  assert.equal(starts[0][0], 21);
+  assert.equal(starts[0][1], 0.48);
 });
 test('tail inspection is bounded and does not erase near-silent but nonzero activity', () => {
   const long = decodedVoice(10, [2]);

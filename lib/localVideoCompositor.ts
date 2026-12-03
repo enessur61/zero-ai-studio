@@ -455,7 +455,7 @@ export async function renderTimelineVideo(
             // Do not infer a speaker from narration or a multi-character scene.
             // Read only decoded dialogue PCM, before recorder.start(), with no additional fetch.
             if (hasActorDialogue(sc) && sc.characterIds?.length === 1 && typeof voiceBuf.getChannelData === 'function') {
-              voiceMouthByScene.set(sceneIndex, speechMouthFrames(voiceBuf, voiceTiming.durationSec, voiceTiming.playbackRate, fps));
+              voiceMouthByScene.set(sceneIndex, speechMouthFrames(voiceBuf, voiceTiming.durationSec, voiceTiming.playbackRate, fps, voiceTiming.sourceOffsetSec));
             }
             scheduledSources.push(voiceSource);
             if (voiceTiming.truncatedSourceSec > 0.05) {

@@ -6,7 +6,7 @@ self.onmessage = async (event: MessageEvent<string>) => {
     const { default: createSpeech } = await import(/* @vite-ignore */ scriptUrl);
     const speech = await createSpeech({
       locateFile: () => wasmUrl,
-      arguments: ['-b', '1', '-v', 'de+m3', '-s', '150', '-p', '38', '-w', 'voice.wav', '--', event.data],
+      arguments: ['-b', '1', '-v', 'de', '-s', '145', '-p', '50', '-w', 'voice.wav', '--', event.data],
     });
     const wav = speech.FS.readFile('voice.wav') as Uint8Array;
     const bytes = wav.slice().buffer;

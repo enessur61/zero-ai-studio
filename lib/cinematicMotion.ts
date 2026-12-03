@@ -6,9 +6,10 @@ export interface SpeechSamples {
 }
 
 /** Compact frame-aligned amplitude cues, not phoneme or speaker recognition. */
-export function speechMouthFrames(buffer: SpeechSamples, durationSec: number, playbackRate: number, fps: number): Float32Array {
+export function speechMouthFrames(buffer: SpeechSamples, durationSec: number, playbackRate: number, fps: number, sourceOffsetSec = 0): Float32Array {
   if (!Number.isFinite(durationSec) || durationSec <= 0 || durationSec > 1200 ||
       !Number.isFinite(playbackRate) || playbackRate <= 0 || playbackRate > 1.15 ||
+      !Number.isFinite(sourceOffsetSec) || sourceOffsetSec < 0 ||
       !Number.isInteger(fps) || fps < 1 || fps > 60 ||
       !Number.isFinite(buffer.sampleRate) || buffer.sampleRate <= 0 ||
       !Number.isSafeInteger(buffer.length) || buffer.length < 1 ||
@@ -17,9 +18,10 @@ export function speechMouthFrames(buffer: SpeechSamples, durationSec: number, pl
   const count = Math.ceil(durationSec * fps);
   const out = new Float32Array(count);
   const sourcePerFrame = buffer.sampleRate * playbackRate / fps;
+  const sourceOffset = Math.round(sourceOffsetSec * buffer.sampleRate);
   for (let frame = 0; frame < count; frame++) {
-    const from = Math.floor(frame * sourcePerFrame);
-    const to = Math.min(buffer.length, Math.ceil(Math.min((frame + 1) / fps, durationSec) * buffer.sampleRate * playbackRate));
+    const from = sourceOffset + Math.floor(frame * sourcePerFrame);
+    const to = Math.min(buffer.length, sourceOffset + Math.ceil(Math.min((frame + 1) / fps, durationSec) * buffer.sampleRate * playbackRate));
     if (to <= from) continue;
     const step = Math.max(1, Math.floor((to - from) / 96));
     let energy = 0, samples = 0;

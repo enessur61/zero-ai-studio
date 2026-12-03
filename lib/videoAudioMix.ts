@@ -3,7 +3,7 @@ export function videoAudioGains(hasMusic: boolean, hasVoice: boolean) {
   return { music: hasMusic ? (hasVoice ? 0.22 : 0.85) : 0, voice: hasVoice ? (hasMusic ? 0.72 : 0.9) : 0 };
 }
 
-export interface VideoAudioTiming { offsetSec: number; durationSec: number; loop: boolean; sourceDurationSec?: number; }
+export interface VideoAudioTiming { offsetSec: number; durationSec: number; loop: boolean; sourceDurationSec?: number; sourceOffsetSec?: number; }
 
 /** Audio follows the same frame-aligned timeline as the video. Only music loops. */
 export function videoAudioTiming(kind: 'music' | 'voice', bufferDuration: number, filmDuration: number, sceneStart = 0, sceneDuration = filmDuration): VideoAudioTiming {
@@ -39,7 +39,7 @@ export function fitVideoVoiceTiming(bufferDuration: number, filmDuration: number
 }
 
 export function startVideoAudioSource(source: Pick<AudioBufferSourceNode, 'start'>, baseTime: number, timing: VideoAudioTiming): void {
-  source.start(baseTime + timing.offsetSec, 0, timing.sourceDurationSec ?? timing.durationSec);
+  source.start(baseTime + timing.offsetSec, timing.sourceOffsetSec ?? 0, timing.sourceDurationSec ?? timing.durationSec);
 }
 
 /** Short edge fades prevent discontinuities when PCM is cut at scene boundaries.
@@ -70,27 +70,40 @@ export interface DecodedVoiceSamples {
 }
 
 /** Retain the natural playback rate when excess duration is only digital silence.
- * Inspect at most two seconds at the tail, without copying PCM or touching leading speech.
+ * Skip bounded digital silence at the start; inspect at most two seconds at the tail.
  * Preserve an 80ms quiet tail and require every channel to be quiet below -80dBFS.
  */
 export function fitDecodedVoiceTiming(buffer: DecodedVoiceSamples, filmDuration: number, sceneStart: number, sceneDuration: number): FittedVoiceTiming & { trimmedSilenceSec: number } {
   const original = fitVideoVoiceTiming(buffer.duration, filmDuration, sceneStart, sceneDuration);
   const available = Math.min(sceneDuration, filmDuration - sceneStart);
-  const excess = buffer.duration - available;
   const rate = buffer.sampleRate ?? 0, length = buffer.length ?? 0, channels = buffer.numberOfChannels ?? 0;
-  if (excess <= 0 || !Number.isInteger(rate) || rate < 1 || rate > 192000 ||
+  if (!Number.isInteger(rate) || rate < 1 || rate > 192000 ||
       !Number.isSafeInteger(length) || length < 1 || Math.abs(length / rate - buffer.duration) > 1 / rate ||
       !Number.isInteger(channels) || channels < 1 || channels > 8 || !buffer.getChannelData) {
     return { ...original, trimmedSilenceSec: 0 };
   }
+  const headGuard = Math.ceil(0.02 * rate);
+  const headScan = Math.min(Math.floor(0.75 * rate) + headGuard, length);
+  let headQuiet = headScan;
+  for (let channel = 0; channel < channels && headQuiet > headGuard; channel++) {
+    const pcm = buffer.getChannelData(channel);
+    if (pcm.length !== length) return { ...original, trimmedSilenceSec: 0 };
+    let count = 0;
+    while (count < headQuiet && Number.isFinite(pcm[count]) && Math.abs(pcm[count]) <= 0.0001) count++;
+    headQuiet = count;
+  }
+  // Only trim when an actual onset was seen within the inspected window.
+  const headTrim = headQuiet < headScan ? Math.max(0, headQuiet - headGuard) / rate : 0;
+  const fitted = headTrim ? { ...fitVideoVoiceTiming(buffer.duration - headTrim, filmDuration, sceneStart, sceneDuration), sourceOffsetSec: headTrim } : original;
+  const excess = buffer.duration - headTrim - available;
   const guard = Math.ceil(0.08 * rate);
   const maxTrim = Math.min(Math.floor(excess * rate + 1e-7), Math.floor(2 * rate), length - guard - 1);
-  if (maxTrim <= 0) return { ...original, trimmedSilenceSec: 0 };
+  if (maxTrim <= 0) return { ...fitted, trimmedSilenceSec: 0 };
   const maxScan = Math.min(length, maxTrim + guard);
   let quiet = maxScan;
   for (let channel = 0; channel < channels && quiet > guard; channel++) {
     const pcm = buffer.getChannelData(channel);
-    if (pcm.length !== length) return { ...original, trimmedSilenceSec: 0 };
+    if (pcm.length !== length) return { ...fitted, trimmedSilenceSec: 0 };
     let count = 0;
     while (count < quiet) {
       const sample = pcm[length - 1 - count];
@@ -100,8 +113,8 @@ export function fitDecodedVoiceTiming(buffer: DecodedVoiceSamples, filmDuration:
     quiet = count;
   }
   const trimmedSilenceSec = Math.min(maxTrim, Math.max(0, quiet - guard)) / rate;
-  if (!trimmedSilenceSec) return { ...original, trimmedSilenceSec: 0 };
-  return { ...fitVideoVoiceTiming(buffer.duration - trimmedSilenceSec, filmDuration, sceneStart, sceneDuration), trimmedSilenceSec };
+  if (!trimmedSilenceSec) return { ...fitted, trimmedSilenceSec: 0 };
+  return { ...fitted, ...fitVideoVoiceTiming(buffer.duration - headTrim - trimmedSilenceSec, filmDuration, sceneStart, sceneDuration), trimmedSilenceSec };
 }
 
 /** A required voice recording must not be silently cut to make the video fit. */
