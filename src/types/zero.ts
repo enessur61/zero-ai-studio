@@ -170,6 +170,7 @@ export interface ProjectAsset {
 }
 
 export interface ProjectSnapshotState {
+  productionSpecification?: import('../../lib/productionSpecification.ts').ProductionSpecification;
   title: string;
   logline: string;
   genre: string;
@@ -194,6 +195,7 @@ export interface ProjectSnapshot {
 }
 
 export interface StudioProject {
+  productionSpecification?: import('../../lib/productionSpecification.ts').ProductionSpecification;
   id: string;
   /** Server-assigned; optional only while hydrating legacy persisted projects. */
   ownerId?: string;
