@@ -12,7 +12,7 @@ import { createConcurrencyGate, createPostgresConcurrencyGate } from './server/c
 import { BackupCleanupError } from './server/versionedZipBackup.ts';
 import { isSafeProjectAssetUrl, sanitizeProjectAssets, sanitizeProjectScenes, sanitizeProjectSnapshots } from './server/safeProjectAssetUrl.ts';
 import { GEMINI_CAST_TTS_MODEL, GEMINI_CAST_VOICES, isGeminiCastVoice, readSpeechTurns, sceneSpeechText, type GeminiCastVoice } from './lib/sceneSpeech.ts';
-import { clampScenesToMaxDuration, MAX_VIDEO_DURATION_SEC } from './server/filmLimits.ts';
+import { clampScenesToMaxDuration, MAX_VIDEO_DURATION_SEC, MAX_VIDEO_SCENES } from './server/filmLimits.ts';
 import { buildContinuityDirectorContext, recordFilmProductionContinuity, recordFilmSceneRevision, detectSemanticContinuityConflicts, resolveFilmCameraMovement } from './server/filmDirection.ts';
 import { validateContinuityState } from './server/continuity.ts';
 import { createDramaturgyAnalysisVersion } from './server/dramaturgyVersions.ts';
@@ -2793,8 +2793,7 @@ app.post('/api/film/direct', asyncRoute(async (req, res) => {
     if (directorVoice !== undefined && !['device', 'local', 'piper', 'gemini', 'qwen', 'none'].includes(directorVoice)) {
       return res.status(400).json({ error: 'Unbekannte Sprecher-Einstellung.' });
     }
-    if (fullClipMode && targetDurationSec > 300) return res.status(400).json({ error: 'Vollständiger LTX-Clip-Modus: maximal 300 Sekunden mit 30 Szenen. Das allgemeine Exportlimit bleibt 1200 Sekunden.' });
-    const sceneCount = Math.max(4, Math.min(30, Math.ceil(targetDurationSec / (fullClipMode ? 10 : 40))));
+    const sceneCount = Math.max(4, Math.min(fullClipMode ? MAX_VIDEO_SCENES : 30, Math.ceil(targetDurationSec / (fullClipMode ? 10 : 40))));
     const characterId = req.body?.characterId ? String(req.body.characterId) : '';
     const { offlineOnly, generateImages } = resolveFilmDirectorMode(req.body);
 
