@@ -22,6 +22,12 @@ function variation(samples: Float32Array): number {
   return high - low;
 }
 
+/** Brief, authored speech boundaries keep replies natural without long silent gaps. */
+export function castGapSeconds(previous: FilmSpeechTurn, next: FilmSpeechTurn): number {
+  if (previous.speakerId === next.speakerId) return 0.1;
+  return /[?!…][»”’"]?$/u.test(previous.text.trim()) ? 0.22 : 0.16;
+}
+
 export async function renderFilmCast(
   turns: readonly FilmSpeechTurn[],
   assets: readonly ProjectAsset[],
@@ -39,7 +45,7 @@ export async function renderFilmCast(
     return asset.url;
   });
   const clips: Float32Array[] = [];
-  const gap = Math.round(context.sampleRate * 0.075);
+  const gaps: number[] = [];
   let length = 0;
   for (const [index, turn] of turns.entries()) {
     signal?.throwIfAborted();
@@ -57,7 +63,9 @@ export async function renderFilmCast(
     const clip = Array.from({ length: audio.numberOfChannels }, (_, channel) => audio.getChannelData(channel).subarray(from, to))
       .reduce((loudest, candidate) => variation(candidate) > variation(loudest) ? candidate : loudest);
     if (variation(clip) < 0.002) throw new Error(`Kein hörbares Sprachsignal für ${speakerLabel(turn.speakerId)}.`);
-    length += clip.length + (index ? gap : 0);
+    const gap = index ? Math.round(context.sampleRate * castGapSeconds(turns[index - 1], turn)) : 0;
+    gaps.push(gap);
+    length += clip.length + gap;
     if (length > Math.min(context.sampleRate * 90, (12 * 1024 * 1024 - 44) / 2)) throw new Error('Der Rollenmix ist länger als 90 Sekunden. Bitte die Szene teilen.');
     clips.push(clip);
   }
@@ -65,9 +73,18 @@ export async function renderFilmCast(
   const output = context.createBuffer(1, length, context.sampleRate);
   const samples = output.getChannelData(0);
   let cursor = 0;
-  for (const clip of clips) {
+  for (const [index, clip] of clips.entries()) {
+    cursor += gaps[index];
     samples.set(clip, cursor);
-    cursor += clip.length + gap;
+    // De-click each independent take at its edges, without changing its duration
+    // or altering the original recording in the project archive.
+    const fade = Math.min(Math.floor(clip.length / 4), Math.max(1, Math.round(context.sampleRate * 0.005)));
+    for (let i = 0; i < fade; i++) {
+      const gain = i / fade;
+      samples[cursor + i] *= gain;
+      samples[cursor + clip.length - 1 - i] *= gain;
+    }
+    cursor += clip.length;
   }
   const audioDataUrl = await audioFileDataUrl(audioBufferToWavBlob(output));
   signal?.throwIfAborted();
