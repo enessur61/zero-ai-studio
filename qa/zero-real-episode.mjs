@@ -28,10 +28,10 @@ try{state=JSON.parse(await readFile(statePath,'utf8'));}catch(e){if(e.code!=='EN
 if(state.episodeId!==episodeId||state.planHash!==planHash)throw Error('Checkpoint does not match exact episode');
 async function persist(){await writeFile(statePath+'.tmp',JSON.stringify(state,null,2));await rename(statePath+'.tmp',statePath);}
 const digest=bytes=>createHash('sha256').update(bytes).digest('hex');
-const validName=/^(?:s0[1-9]-(?:voice|mix)\.wav|s0[1-9]-clip\.mp4|episode\.mp4)$/;
+const validName=/^(?:s0[1-9]-(?:voice|mix)\.wav|s0[1-9]-(?:clip|raw)\.mp4|episode\.mp4)$/;
 async function save(name,bytes){if(!validName.test(name)||bytes.length===0||bytes.length>220*1024*1024)throw Error('Invalid media checkpoint');const p=dir+'/'+name;await writeFile(p+'.tmp',bytes);await rename(p+'.tmp',p);return {name,bytes:bytes.length,sha256:digest(bytes)};}
 async function load(entry){if(!entry||!validName.test(entry.name))throw Error('Invalid checkpoint entry');const bytes=await readFile(dir+'/'+entry.name);if(bytes.length!==entry.bytes||digest(bytes)!==entry.sha256)throw Error('Checkpoint integrity mismatch');return bytes;}
-for(const [id,entry] of Object.entries(state.shots)){if(!shots.some(s=>s.id===id))throw Error('Unknown shot in checkpoint');for(const kind of ['voice','mix','clip'])if(entry[kind])await load(entry[kind]);}
+for(const [id,entry] of Object.entries(state.shots)){if(!shots.some(s=>s.id===id))throw Error('Unknown shot in checkpoint');for(const kind of ['voice','mix','raw','clip'])if(entry[kind])await load(entry[kind]);}
 if(!state.shots.s01?.voice){
   const voice=await readFile('/tmp/zero-seed-voice.wav');
   state.shots.s01={...state.shots.s01,voice:await save('s01-voice.wav',voice)};
@@ -56,9 +56,9 @@ try {
     }catch(e){console.log('CPU_EXPORT_FAILED',e.message);await route.fulfill({status:500,body:'CPU conversion failed'});}
   });
   await page.exposeFunction('zeroCheckpoint',async(id,kind,encoded)=>{
-    if(!shots.some(s=>s.id===id)||!['voice','mix','clip'].includes(kind)||typeof encoded!=='string'||encoded.length>28*1024*1024)throw Error('Invalid checkpoint request');
+    if(!shots.some(s=>s.id===id)||!['voice','mix','raw','clip'].includes(kind)||typeof encoded!=='string'||encoded.length>28*1024*1024)throw Error('Invalid checkpoint request');
     const bytes=Buffer.from(encoded,'base64');
-    const name=id+'-'+kind+(kind==='clip'?'.mp4':'.wav');
+    const name=id+'-'+kind+(['clip','raw'].includes(kind)?'.mp4':'.wav');
     if(state.shots[id]?.[kind])throw Error('Never overwrite confirmed media');
     const stored=await save(name,bytes);
     state.shots[id]={...state.shots[id],[kind]:stored};
@@ -91,7 +91,7 @@ try {
         const {fitDecodedVoiceTiming,assertCompleteVoiceTiming,hasUsableVoiceSignal}=await import('/lib/videoAudioMix.ts');
         const ctx=window.zeroCtx;
         const model=shot.speaker==='elena'?'ltx25audio':'ltx23';
-        await checkZeroGpuAvailability(model);
+        if(!entry?.raw) await checkZeroGpuAvailability(model);
         const asData=async blob=>audioFileDataUrl(blob);
         const persist=async(kind,blob)=>window.zeroCheckpoint(shot.id,kind,(await asData(blob)).split(',')[1]);
         let voice=entry?.voice;
@@ -109,11 +109,15 @@ try {
         assertCompleteVoiceTiming(fit,true,shot.id);
         const seed=sceneCharacterSeed(shot.cast,shot.id);
         let clip;
-        if(model==='ltx25audio'){
+        if(entry?.raw){
+          clip=await (await fetch('/qa-media/'+entry.raw.name)).blob();
+          console.log('ZERO_EPISODE_REUSED_RAW '+shot.id);
+        }else if(model==='ltx25audio'){
           const image=await (await fetch('/assets/images/char_elena_vance_1794745336698.jpg')).blob();
           const audio=await buildAudioDrivenSceneWav(ctx,decoded,shot.durationSec,shot.durationSec);
           clip=await generateZeroGpuVideo({model,prompt:shot.prompt,image,audio,seed});
         }else clip=await generateZeroGpuVideo({model,prompt:shot.prompt,durationSec:shot.durationSec,seed});
+        if(!entry?.raw) await persist('raw',clip);
         const duration=await measureGeneratedClip(clip);
         assertClipCoversScene(duration,{id:shot.id,title:shot.id,durationSec:shot.durationSec});
         await persist('clip',clip);
