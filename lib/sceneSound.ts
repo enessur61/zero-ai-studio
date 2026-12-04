@@ -1,4 +1,6 @@
-export type SceneSound = 'rain' | 'wind' | 'knock' | 'buzz' | 'latch' | 'steps';
+import { renderAdditionalSceneSound, type AdditionalSceneSound } from './sceneSoundDesign.ts';
+
+export type SceneSound = 'rain' | 'wind' | 'knock' | 'buzz' | 'latch' | 'steps' | AdditionalSceneSound;
 export const SCENE_SOUND_SAMPLE_RATE = 16000;
 export const SCENE_SOUND_DURATION_SEC = 1.6;
 export const SCENE_SOUND_GAIN = 0.045;
@@ -6,7 +8,10 @@ export const SCENE_SOUND_GAIN = 0.045;
 export interface SceneSoundCue { kind: SceneSound; atSec?: number; }
 
 const cues: ReadonlyArray<[SceneSound, RegExp]> = [
-  ['knock', /(?:klopfen|klopft|knock)/u],
+  ['heartbeat', /(?:herzschlag|herzklopfen|heartbeat)/u],
+  ['thunder', /(?:donner|thunder)/u],
+  ['door-slam', /(?:tür\s+(?:fällt\s+zu|knallt|schlägt\s+zu)|türknall|door\s+slam)/u],
+  ['knock', /(?:(?<!herz)klopfen|klopft|knock)/u],
   ['buzz', /(?:vibrier|vibration|buzz)/u],
   ['latch', /(?:türklinke|klinke|türschloss|door latch)/u],
   ['steps', /(?:schritte|schrittgeräusch|footstep)/u],
@@ -38,6 +43,7 @@ export function resolveSceneSound(cue: string): SceneSound | null {
 /** Deterministic short sound-design accent. Not a sampled recording. */
 export function renderSceneSound(kind: SceneSound): Float32Array {
   const rate = SCENE_SOUND_SAMPLE_RATE;
+  if (kind === 'heartbeat' || kind === 'thunder' || kind === 'door-slam') return renderAdditionalSceneSound(kind, rate, SCENE_SOUND_DURATION_SEC);
   const samples = new Float32Array(rate * SCENE_SOUND_DURATION_SEC);
   let seed = 1640531527, low = 0;
   const impacts = kind === 'latch' ? [0.06, 0.16] : kind === 'steps' ? [0.12, 0.53, 0.95] : [0.12, 0.48];
