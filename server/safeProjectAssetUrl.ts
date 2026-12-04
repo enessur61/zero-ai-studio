@@ -25,6 +25,7 @@ export function isSafeProjectAssetUrl(value: unknown, type: ProjectAsset['type']
   }
 
   if (url.startsWith('/src/assets/')) return true;
+  if (type === 'image' && /^\/assets\/images\/[a-z0-9_-]+\.(?:jpe?g|png|webp)$/i.test(url)) return true;
 
   return parseBase64DataUrl(url, DATA_MIMES_BY_ASSET_TYPE[type], 12 * 1024 * 1024) !== null;
 }
