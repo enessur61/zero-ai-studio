@@ -103,3 +103,16 @@ test('bundled portrait is reusable for the first LTX shot; arbitrary URLs are no
     assert.equal(calls, 1);
   } finally { globalThis.fetch = originalFetch; }
 });
+
+test('Director does not use a previous final frame across an intentional film style switch', async () => {
+  const first = { ...a, durationSec: 10, imagePrompt: 'Anime detective', videoPrompt: 'Anime character opens the door' };
+  const switched = { ...b, durationSec: 10, imagePrompt: 'Photorealistic detective', videoPrompt: 'Photorealistic character opens the door' };
+  const same = { ...switched, imagePrompt: 'Anime detective', videoPrompt: 'Anime character walks' };
+  const archive = new Map([[first.id, url]]);
+  const frame = new Blob(['frame'], { type: 'image/jpeg' });
+  let captured = 0;
+  const capture = async () => { captured += 1; return frame; };
+  assert.deepEqual(await prepareDirectorClipReference([first, same], same, 'p', archive, [], undefined, capture), { image: frame, continuesShot: true });
+  assert.deepEqual(await prepareDirectorClipReference([first, switched], switched, 'p', archive, [], undefined, capture), { continuesShot: false });
+  assert.equal(captured, 1);
+});
