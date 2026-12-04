@@ -5,4 +5,4 @@ export const DEVICE_PIPER_MODEL_SHA256 = '3fb6d89734bba7b995e398955722a1aae8ccd2
 export const DEVICE_PIPER_MAX_TEXT = 1600;
 
 export type DevicePiperRequest = { text: string };
-export type DevicePiperResponse = { wav: ArrayBuffer } | { error: string };
+export type DevicePiperResponse = { wav: ArrayBuffer } | { error: string } | { downloadProgress: number; downloadLabel: string };
