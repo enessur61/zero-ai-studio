@@ -5,7 +5,7 @@ import { handleCpuMp4Upload } from './server/cpuMp4Http.ts';
 import { resolveFilmDirectorDraft, resolveFilmDirectorMode } from './server/offlineFilmDraft.ts';
 import { directorSceneCount, prepareDirectorTimeline, resolveDirectorShotCast, generateDirectorSceneImages } from './server/filmDirectorProduction.ts';
 import { FILM_STYLES, applyFilmStyle, sceneFilmStyles } from './lib/filmStyleIntent.ts';
-import { resolveProductionSpecification, resolveModelProductionStyles, assertSupportedProductionLanguage } from './lib/productionSpecification.ts';
+import { resolveProductionSpecification, resolveModelProductionStyles, assertSupportedProductionSpecification } from './lib/productionSpecification.ts';
 import { filmProviderReadiness, filterFilmTextModels } from './server/filmProviderReadiness.ts';
 import { sendProjectVideoStream } from './server/projectVideoHttp.ts';
 import { asyncRoute } from './server/asyncRoute.ts';
@@ -2794,7 +2794,7 @@ app.post('/api/film/direct', asyncRoute(async (req, res) => {
     const genre = String(req.body?.genre ?? 'Thriller / Neo-Noir').trim();
     const rawTargetDurationSec = Number(req.body?.targetDurationSec ?? 80);
     let specification = resolveProductionSpecification(idea, Math.min(1200, Math.max(20, Number.isFinite(rawTargetDurationSec) ? Math.round(rawTargetDurationSec) : 80)));
-    assertSupportedProductionLanguage(specification);
+    assertSupportedProductionSpecification(specification);
     const targetDurationSec = specification.durationSec;
     const fullClipMode = req.body?.fullClipMode === true;
     const directorVoice = req.body?.directorVoice;
@@ -2845,7 +2845,7 @@ app.post('/api/film/direct', asyncRoute(async (req, res) => {
 Idee: ${idea}
 Genre: ${genre}
 ${filmStyle.styles.length ? `Erkannte Produktionsästhetik: ${filmStyle.styles.join(', ')}. ${filmStyle.direction}. Setze den gewünschten Stil in den Bild- und Bewegungsprompts um. Bei mehreren Stilen beachte die ausdrücklich gewünschte Szenenzuordnung. Erfinde keine realen Aufnahmen, Bewegungsdaten oder dokumentarischen Belege.` : 'Leite den visuellen Stil aus der Filmidee ab.'}
-Ausgabeformat: ${specification.aspectRatio}. Qualitätsziel: professionelle filmische Inszenierung, kohärente Bewegung, natürliche Stimmen, konsistente Figuren und Beleuchtung. Keine erfundenen Qualitätsgarantien.
+Ausgabeformat: ${specification.aspectRatio}. Gewünschte Exportauflösung: ${specification.requestedResolution ?? 'adaptive Auflösung bis 1080p'}. Qualitätsziel: professionelle filmische Inszenierung, kohärente Bewegung, natürliche Stimmen, konsistente Figuren und Beleuchtung. Keine erfundenen Qualitätsgarantien.
 Wenn kein expliziter Stil vorgegeben ist, wähle aus diesen IDs nur passende Produktionsästhetiken: ${FILM_STYLES.map(style => style.id).join(', ')}. Ausgeschlossene IDs: ${specification.excludedStyles.join(', ') || 'keine'}. Verwende productionStyles für deine Auswahl, oder [] wenn unklar.
 Ziel-Gesamtdauer: exakt ${targetDurationSec} Sekunden; niemals über 1200 Sekunden.
 ${charContext}
