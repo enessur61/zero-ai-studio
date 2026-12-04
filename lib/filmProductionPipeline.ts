@@ -43,6 +43,7 @@ export interface FilmProductionPipelineServices {
   /** Render a different soundtrack for an existing cut without writing project data. */
   preserveProject?: boolean;
   savePartialVoiceovers?(projectId: string, scenes: FilmScene[], signal?: AbortSignal): Promise<void>;
+  saveVoiceCheckpoint?(projectId: string, scene: FilmScene, signal?: AbortSignal): Promise<void>;
   saveProject(projectId: string, scenes: FilmScene[], signal?: AbortSignal): Promise<StudioProject>;
   renderVideo(
     project: StudioProject,
@@ -118,6 +119,7 @@ export async function runAutonomousFilmProduction(
     generate: services.generateVoiceover,
     stopAfterError: services.stopVoiceoversAfterError,
     validate: services.validateVoiceover,
+    checkpoint: !services.preserveProject && services.saveVoiceCheckpoint ? (scene, activeSignal) => services.saveVoiceCheckpoint!(project.id, scene, activeSignal) : undefined,
     signal,
     onGenerate: (scene, index, total) => onProgress?.({
       percent: 28 + Math.round(((index + 1) / total) * 32),
