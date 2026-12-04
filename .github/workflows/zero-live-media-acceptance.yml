@@ -49,17 +49,26 @@ jobs:
             } catch(e) { console.log(name+'_CONTRACT_BLOCKED',e.message); }
           }
           NODE
+      - name: Install and verify actual media codecs before inference
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends ffmpeg
+          ffprobe -version | head -n 1
+          ffmpeg -hide_banner -encoders > /tmp/zero-encoders.txt
+          grep -w libx264 /tmp/zero-encoders.txt
+          grep -w aac /tmp/zero-encoders.txt
       - name: Install browser dependencies (no model weights)
         run: |
           npm ci --no-audit --no-fund
           npm install --no-save --package-lock=false --ignore-scripts playwright@1.56.1
-          npx playwright install --with-deps chromium
+          npx playwright install --with-deps chrome
       - name: Targeted clip regression tests
         run: npx tsx --test tests/fullSceneClips.test.ts
       - name: Real production adapters and one-shot MP4 acceptance
         shell: bash
         run: |
           set -euo pipefail
+          mkdir -p /tmp/zero-media-evidence
           npx vite --host 127.0.0.1 --port 4179 --strictPort > /tmp/zero-live-vite.log 2>&1 &
           SERVER_PID=$!
           trap 'kill "$SERVER_PID" 2>/dev/null || true' EXIT
@@ -74,7 +83,7 @@ jobs:
           import { execFileSync } from 'node:child_process';
           import { withCpuMp4Export, cpuMp4Available } from './server/cpuMp4Export.ts';
           const base='http://127.0.0.1:4179';
-          const browser=await chromium.launch({headless:true,args:['--no-sandbox','--disable-dev-shm-usage']});
+          const browser=await chromium.launch({channel:'chrome',headless:true,args:['--no-sandbox','--disable-dev-shm-usage']});
           try {
             const page=await browser.newPage({viewport:{width:1280,height:900},acceptDownloads:true});
             page.on('console',m=>{ if(m.text().startsWith('ZERO_LIVE_')) console.log(m.text()); });
@@ -89,11 +98,15 @@ jobs:
                 await route.fulfill({status:200,contentType:'video/mp4',headers:{'Content-Length':String(result.length)},body:result});
               }catch(e){console.log('CPU_EXPORT_FAILED',e.message);await route.fulfill({status:500,body:'CPU conversion failed'});}
             });
+            await page.exposeFunction('zeroSaveVoice',async encoded=>{
+              if(typeof encoded!=='string'||encoded.length>3*1024*1024)throw Error('QA voice too large');
+              await writeFile('/tmp/zero-media-evidence/voice.wav',Buffer.from(encoded,'base64'));
+            });
             await page.exposeFunction('zeroInspectClip',async encoded=>{
               if(typeof encoded!=='string'||encoded.length>28*1024*1024)throw Error('QA clip too large');
               const bytes=Buffer.from(encoded,'base64');
               if(bytes.length>20*1024*1024)throw Error('QA clip too large');
-              const file='/tmp/zero-original-ltx.mp4';
+              const file='/tmp/zero-media-evidence/original-ltx.mp4';
               await writeFile(file,bytes);
               try{
                 const probe=JSON.parse(execFileSync('ffprobe',['-v','error','-show_entries','stream=codec_name,codec_type,codec_tag_string,profile,pix_fmt,width,height,level:format=duration','-of','json',file],{encoding:'utf8'}));
@@ -104,6 +117,12 @@ jobs:
               }catch(e){console.log('ORIGINAL_LTX_PROBE_ERROR',e.message.slice(0,800));return null;}
             });
             await page.goto(base+'/zero-live-acceptance');
+            const capabilities=await page.evaluate(()=>{
+              const v=document.createElement('video');
+              return {avc:v.canPlayType('video/mp4; codecs="avc1.42E01E"'),aac:v.canPlayType('audio/mp4; codecs="mp4a.40.2"'),nativeMp4:MediaRecorder.isTypeSupported('video/mp4;codecs=avc1.42E01E,mp4a.40.2'),webm:MediaRecorder.isTypeSupported('video/webm;codecs=vp8,opus')};
+            });
+            console.log('PRE_INFERENCE_CODEC_SUPPORT',JSON.stringify(capabilities));
+            if(!capabilities.avc||!capabilities.aac||(!capabilities.nativeMp4&&!capabilities.webm)||!await cpuMp4Available())throw Error('QA media environment unavailable; no GPU requests made');
             await page.evaluate(async()=>{
               const {generateQwenGermanTake}=await import('/lib/zeroGpuVoice.ts');
               const {generateZeroGpuVideo,checkZeroGpuAvailability}=await import('/lib/zeroGpuVideo.ts');
@@ -121,6 +140,7 @@ jobs:
                     const text='Wer ist da? Ich habe die Nachricht gesehen.';
                     const wav=await generateQwenGermanTake(text,'Vivian');
                     const url=await audioFileDataUrl(wav);
+                    await window.zeroSaveVoice(url.slice(url.indexOf(',')+1));
                     console.log('ZERO_LIVE_QWEN_OK bytes='+wav.size);
                     const turns=[{speakerId:'elena',text,audioAssetId:'qa-take'}];
                     const mixed=await renderFilmCast(turns,[{id:'qa-take',type:'audio',url}],ctx,(u,s)=>decodeAudioFromUrl(ctx,u,s),async()=>{throw Error('Unexpected narrator');},id=>id);
@@ -160,7 +180,7 @@ jobs:
             console.log('REAL_MEDIA_RESULT',JSON.stringify(result));
             if(!result.ok)throw Error('Production stage '+result.stage+' failed: '+result.error);
             const [download]=await Promise.all([page.waitForEvent('download'),page.click('#download')]);
-            const output='/tmp/zero-acceptance.mp4';
+            const output='/tmp/zero-media-evidence/zero-acceptance.mp4';
             await download.saveAs(output);
             const probe=JSON.parse(execFileSync('ffprobe',['-v','error','-show_entries','stream=codec_name,codec_type,width,height,profile:format=duration','-of','json',output],{encoding:'utf8'}));
             const v=probe.streams.find(s=>s.codec_type==='video'),a=probe.streams.find(s=>s.codec_type==='audio');
@@ -169,3 +189,12 @@ jobs:
             console.log('REAL_MP4_FULL_DECODE_OK',JSON.stringify(probe));
           }finally{await browser.close();}
           NODE
+      - name: Preserve generated QA media even on failure
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: zero-real-media-evidence
+          path: /tmp/zero-media-evidence/
+          if-no-files-found: ignore
+          retention-days: 1
+          compression-level: 0
