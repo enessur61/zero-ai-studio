@@ -1,5 +1,5 @@
 // Fixed public Spaces only. No account tokens, billing APIs, or fallback providers.
-import { zeroGpuContract, zeroGpuArguments, assertShortPcmWav, type ZeroGpuModel } from './zeroGpuContracts.ts';
+import { zeroGpuContract, zeroGpuArguments, assertShortPcmWav, assertZeroGpuPcmWav, type ZeroGpuModel } from './zeroGpuContracts.ts';
 const MAX_BYTES = 20 * 1024 * 1024;
 export const ZERO_GPU_VIDEO_MODEL = 'LTX 2.3 Distilled';
 export interface ZeroGpuVideoInput { prompt: string; image?: Blob; seed?: number; model?: ZeroGpuModel; audio?: Blob; durationSec?: number; }
@@ -35,13 +35,27 @@ export function zeroGpuRequest(active: AbortSignal, fetcher: typeof fetch) {
   };
 }
 
-export async function verifyZeroGpuContract(contract: { space: string; origin: string; endpoint: string; parameters: readonly string[] }, request: ReturnType<typeof zeroGpuRequest>) {
+export async function verifyZeroGpuContract(contract: { space: string; origin: string; endpoint: string; parameters: readonly string[] }, request: ReturnType<typeof zeroGpuRequest>, audioContract = false) {
   const runtime = await (await request(`https://huggingface.co/api/spaces/${contract.space}/runtime`)).json();
   if (runtime?.stage !== 'RUNNING' || runtime?.hardware?.current !== 'zero-a10g' || runtime?.hardware?.requested !== 'zero-a10g') throw new Error('Öffentlicher ZeroGPU-Betrieb nicht bestätigt. Kein Auftrag gestartet.');
   const info = await (await request(contract.origin + '/gradio_api/info')).json();
-  const params = info?.named_endpoints?.[contract.endpoint]?.parameters;
   const expected = contract.parameters;
+  if (audioContract) {
+    // The documented A2V tool uses named parameters. Read their actual order from
+    // the pinned host; never upload if the endpoint or input set has drifted.
+    const candidates = ['/generate', '/ltx25_image_audio_to_video_generate'].flatMap(endpoint => {
+      const params = info?.named_endpoints?.[endpoint]?.parameters;
+      if (!Array.isArray(params)) return [];
+      const names: string[] = params.map(p => p?.parameter_name);
+      return names.length === expected.length && new Set(names).size === names.length &&
+        expected.every(name => names.includes(name)) ? [{ endpoint, names }] : [];
+    });
+    if (candidates.length !== 1) throw new Error('ZeroGPU-Audio-API hat sich geändert oder ist mehrdeutig. Kein Auftrag gestartet.');
+    return candidates[0];
+  }
+  const params = info?.named_endpoints?.[contract.endpoint]?.parameters;
   if (!Array.isArray(params) || params.length !== expected.length || !expected.every((name, i) => params[i]?.parameter_name === name)) throw new Error('ZeroGPU-API hat sich geändert. Kein Auftrag gestartet.');
+  return { endpoint: contract.endpoint, names: expected };
 }
 
 /** Reads public metadata only. Clip generation and remaining quota are unverified. */
@@ -49,7 +63,7 @@ export async function checkZeroGpuAvailability(model: ZeroGpuModel, signal?: Abo
   const deadline = AbortSignal.timeout(10000);
   const active = signal ? AbortSignal.any([signal, deadline]) : deadline;
   try {
-    await verifyZeroGpuContract(zeroGpuContract(model), zeroGpuRequest(active, fetcher));
+    await verifyZeroGpuContract(zeroGpuContract(model), zeroGpuRequest(active, fetcher), model === 'ltx25audio');
     active.throwIfAborted();
   } catch (error) {
     signal?.throwIfAborted();
@@ -103,11 +117,14 @@ export async function generateZeroGpuVideo(input: ZeroGpuVideoInput, signal?: Ab
   if (model === 'sadtalker') {
     if (!input.image || !input.audio) throw new Error('SadTalker benötigt ein Porträt und eine eigene WAV-Sprachaufnahme.');
     await assertShortPcmWav(input.audio);
+  } else if (model === 'ltx25audio') {
+    if (!input.image || !input.audio) throw new Error('LTX Audio benötigt ein Startbild und eine vollständige WAV-Spur.');
+    await assertZeroGpuPcmWav(input.audio, 15, 'LTX Audio benötigt eine hörbare PCM-WAV-Datei von 1 bis 15 Sekunden. Keine Kürzung.', true, 1);
   } else if (input.audio) throw new Error('Dieses LTX-Demo akzeptiert keine eigene Audiodatei.');
   const deadline = AbortSignal.timeout(240000);
   const active = signal ? AbortSignal.any([signal, deadline]) : deadline;
   const request = zeroGpuRequest(active, fetcher);
-  await verifyZeroGpuContract(contract, request);
+  const verified = await verifyZeroGpuContract(contract, request, model === 'ltx25audio');
   const upload = async (blob: Blob, name: string) => {
     const form = new FormData(); form.append('files', blob, name);
     const paths = await (await request(API + '/upload', { method: 'POST', body: form })).json();
@@ -117,8 +134,8 @@ export async function generateZeroGpuVideo(input: ZeroGpuVideoInput, signal?: Ab
   const image = input.image ? await upload(input.image, input.image.type === 'image/png' ? 'reference.png' : input.image.type === 'image/webp' ? 'reference.webp' : 'reference.jpg') : null;
   const audio = input.audio ? await upload(input.audio, 'speech.wav') : null;
   const seed = Number.isSafeInteger(input.seed) && input.seed! >= 0 && input.seed! <= 2147483647 ? input.seed! : 42;
-  const call = API + '/call' + contract.endpoint;
-  const submitted = await (await request(call, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ data: zeroGpuArguments(model, prompt, image, audio, seed, input.durationSec) }) })).json();
+  const call = API + '/call' + verified.endpoint;
+  const submitted = await (await request(call, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ data: zeroGpuArguments(model, prompt, image, audio, seed, input.durationSec, verified.names) }) })).json();
   if (typeof submitted?.event_id !== 'string' || !/^[\w-]{1,128}$/.test(submitted.event_id)) throw new Error('ZeroGPU-Auftrag nicht bestätigt.');
   const events = await request(call + '/' + submitted.event_id);
   const result = await readZeroGpuResult(events, active);
