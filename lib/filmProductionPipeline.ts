@@ -151,7 +151,7 @@ export async function runAutonomousFilmProduction(
   const resumePreparedTimeline = services.resumeSavedProject && project.status === 'Schnittbereit';
   const narrationChanged = scenes.some((scene, index) => scene.audioDataUrl !== project.scenes[index].audioDataUrl);
   const strict = Boolean(services.prepareFullClips);
-  if (services.measureVoiceDuration && !services.loadArchivedClips && (!resumePreparedTimeline || (!strict && narrationChanged)) && scenes.some(scene => Boolean(scene.audioDataUrl))) {
+  if (services.measureVoiceDuration && !services.loadArchivedClips && (!resumePreparedTimeline || narrationChanged) && scenes.some(scene => Boolean(scene.audioDataUrl))) {
     throwIfAborted(signal);
     onProgress?.({ percent: 60, label: 'ZERO stimmt Szenendauer und Sprecheraufnahmen ab...', stage: 'voiceover' });
     const planned = await prepareVoiceSceneTiming(scenes, services.measureVoiceDuration, signal, strict ? MAX_LTX_SCENE_DURATION_SEC : undefined);

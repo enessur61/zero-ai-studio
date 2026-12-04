@@ -1,3 +1,4 @@
+import { productionArchiveId } from '../lib/productionSignature.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import type { Pool, PoolClient, QueryResultRow } from 'pg';
 
@@ -135,6 +136,7 @@ export function createProjectVideoAssetStore(
     sceneId: string;
     principalHash: string;
     jobId?: string | null;
+    productionSignature?: string;
     contentType: 'video/mp4' | 'video/webm';
     payload: Buffer;
     isProjectActive?: () => Promise<boolean>;
@@ -147,6 +149,9 @@ export function createProjectVideoAssetStore(
     if (!isValidProjectVideoPayload(input.payload, input.contentType) || input.payload.length > limits.maxProjectVideoBytes) {
       throw new Error('Invalid or oversized project video payload.');
     }
+    const signedId = input.productionSignature
+      ? await productionArchiveId(input.projectId, input.sceneId, input.productionSignature) : undefined;
+    if (signedId && input.jobId) throw new Error('Invalid signed archive job.');
     const client = await database.connect();
     let inTransaction = false;
     try {
@@ -158,6 +163,18 @@ export function createProjectVideoAssetStore(
       // same lock as deletion. This closes the stale-read upload/delete race.
       if (input.isProjectActive && !(await input.isProjectActive())) {
         throw new ProjectVideoProjectNotFoundError();
+      }
+
+      if (signedId) {
+        const existing = await client.query<ProjectVideoRow>(
+          'SELECT * FROM zero_project_video_assets WHERE asset_id = $1 AND principal_hash = $2 AND project_id = $3 AND scene_id = $4',
+          [signedId, input.principalHash, input.projectId, input.sceneId],
+        );
+        if (existing.rows[0]) {
+          await client.query('COMMIT');
+          inTransaction = false;
+          return toAsset(existing.rows[0]);
+        }
       }
 
       if (input.jobId) {
@@ -208,7 +225,7 @@ export function createProjectVideoAssetStore(
         throw new ProjectVideoLimitError('Dieses Projekt hat das Speicherlimit von 500 MB erreicht. Bitte ältere Clips manuell löschen.');
       }
 
-      const assetId = randomUUID();
+      const assetId = signedId ?? randomUUID();
       const digest = createHash('sha256').update(input.payload).digest('hex');
       const inserted = await client.query<ProjectVideoRow>(
         `INSERT INTO zero_project_video_assets

@@ -26,6 +26,31 @@ assert.equal(isValidProjectVideoPayload('not-a-buffer', 'video/mp4'), false);
 
 assert.equal(MAX_PROJECT_VIDEO_BYTES, 100 * 1024 * 1024);
 assert.equal(MAX_PROJECT_VIDEO_STORAGE_BYTES, 500 * 1024 * 1024);
-assert.equal(MAX_PROJECT_VIDEO_COUNT, 50);
+assert.equal(MAX_PROJECT_VIDEO_COUNT, 120);
 
 console.log('ZERO project video payload and retention policy tests passed.');
+
+const { createProjectVideoAssetStore } = await import('../server/projectVideoStore.ts');
+let archived: Record<string, unknown> | undefined;
+let inserts = 0;
+const client = {
+  async query(sql: string, values: unknown[] = []) {
+    if (sql.includes('WHERE asset_id = $1 AND principal_hash')) return { rows: archived?.asset_id === values[0] ? [archived] : [] };
+    if (sql.includes('COUNT(*)')) return { rows: [{ bytes: '0', count: '0' }] };
+    if (sql.includes('INSERT INTO zero_project_video_assets')) {
+      inserts++;
+      const [asset_id, project_id, scene_id, , job_id, content_type, size_bytes, sha256] = values;
+      archived = { asset_id, project_id, scene_id, job_id, content_type, size_bytes, sha256, created_at: new Date() };
+      return { rows: [archived] };
+    }
+    return { rows: [] };
+  },
+  release() {},
+};
+const store = createProjectVideoAssetStore({ connect: async () => client } as never);
+const input = { projectId: 'project', sceneId: 'scene', principalHash: 'b'.repeat(64),
+  productionSignature: 'a'.repeat(64), contentType: 'video/mp4' as const, payload: mp4 };
+const first = await store.put(input);
+const replay = await store.put({ ...input, payload: legacyLimitMp4 });
+assert.deepEqual(replay, first);
+assert.equal(inserts, 1, 'a retried signed upload must preserve the first complete clip');

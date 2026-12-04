@@ -1,3 +1,5 @@
+import { productionArchiveId } from './productionSignature.ts';
+
 export interface FullClipScene {
   id: string;
   title: string;
@@ -27,7 +29,7 @@ export function assertClipCoversScene(duration: number, scene: FullClipScene): v
 export async function prepareFullSceneClips<T extends FullClipScene>(
   scenes: readonly T[],
   services: {
-    findArchived?: (scene: T, signal?: AbortSignal) => Promise<string | undefined>;
+    findArchived?: (scene: T, signal?: AbortSignal, previous?: ReadonlyMap<string, string>) => Promise<string | undefined>;
     generate: (scene: T, durationSec: number, previous: ReadonlyMap<string, string>, signal?: AbortSignal) => Promise<Blob>;
     measure: (blob: Blob, signal?: AbortSignal) => Promise<number>;
     archive: (scene: T, blob: Blob, signal?: AbortSignal) => Promise<string>;
@@ -42,7 +44,7 @@ export async function prepareFullSceneClips<T extends FullClipScene>(
   const clips = new Map<string, string>();
   for (const [i, scene] of scenes.entries()) {
     signal?.throwIfAborted();
-    let url = await services.findArchived?.(scene, signal);
+    let url = await services.findArchived?.(scene, signal, clips);
     signal?.throwIfAborted();
     if (!url) {
       const blob = await services.generate(scene, durations[i], clips, signal);
@@ -132,18 +134,20 @@ export async function findCompleteArchivedClip(
 ): Promise<string | undefined> {
   // The archive endpoint returns newest first. Immutable asset URLs keep the
   // validated clip stable even if a newer one is uploaded to the scene.
+  const signedId = scene.productionSignature ? await productionArchiveId(projectId, scene.id, scene.productionSignature) : undefined;
   for (const asset of assets) {
     signal?.throwIfAborted();
     if (asset.projectId !== projectId || asset.sceneId !== scene.id || !/^[0-9a-f-]{36}$/i.test(asset.id)) continue;
-    if (scene.productionSignature !== undefined && (!/^[a-f0-9]{64}$/.test(scene.productionSignature) || asset.productionSignature !== scene.productionSignature)) continue;
+    if (scene.productionSignature !== undefined && (!/^[a-f0-9]{64}$/.test(scene.productionSignature) || asset.id !== signedId)) continue;
     const url = `/api/projects/${encodeURIComponent(projectId)}/videos/${asset.id}`;
     try {
       const duration = await measure(url, signal);
       signal?.throwIfAborted();
       if (Number.isFinite(duration) && duration + 1e-6 >= scene.durationSec) return url;
+      if (signedId) throw new Error(`Signierter Archivclip „${scene.title}“ deckt die Szene nicht vollständig ab.`);
     } catch (error) {
       signal?.throwIfAborted();
-      if (!(error instanceof InvalidSceneClipError)) throw error;
+      if (signedId || !(error instanceof InvalidSceneClipError)) throw error;
     }
   }
 }

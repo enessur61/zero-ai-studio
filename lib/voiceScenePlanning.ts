@@ -89,6 +89,7 @@ export async function prepareVoiceSceneTiming<T extends VoiceScene>(
     }
   }
   signal?.throwIfAborted();
-  const plan=planVoiceSceneDurations(scenes,measured,undefined,maxSceneDuration);
+  const budget = maxSceneDuration === undefined ? undefined : scenes.reduce((sum, scene) => sum + Math.max(2, Math.round(scene.durationSec)), 0);
+  const plan=planVoiceSceneDurations(scenes,measured,budget,maxSceneDuration);
   return {...plan,warnings:[...warnings,...plan.warnings]};
 }

@@ -129,3 +129,18 @@ test('local blob read failure never recommends authentication', async () => {
   Object.defineProperty(f.video, 'error', { value: { code: 2 } });
   await assert.rejects(measureGeneratedClip(blob, undefined, f.create), /MediaError 2: lokale Mediendaten/);
 });
+
+test('strict resume only probes the matching immutable archive key', async () => {
+  const { productionArchiveId } = await import('../lib/productionSignature.ts');
+  const { findCompleteArchivedClip } = await import('../lib/fullSceneClips.ts');
+  const productionSignature = 'a'.repeat(64);
+  const scene = { ...scenes[1], productionSignature };
+  const id = await productionArchiveId('project', scene.id, productionSignature);
+  const assets = [{ id: '00000000-0000-4000-8000-000000000001', projectId: 'project', sceneId: scene.id },
+    { id, projectId: 'project', sceneId: scene.id }];
+  const probed: string[] = [];
+  const found = await findCompleteArchivedClip('project', scene, assets, undefined, async url => { probed.push(url); return 10; });
+  assert.deepEqual(probed, [found]);
+  assert.ok(found?.endsWith(id));
+  await assert.rejects(findCompleteArchivedClip('project', scene, assets, undefined, async () => 4), /deckt die Szene nicht/);
+});

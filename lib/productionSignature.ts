@@ -16,3 +16,17 @@ export async function productionSignature(input: ProductionInput): Promise<strin
   const digest = await crypto.subtle.digest('SHA-256', bytes);
   return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
 }
+
+/** Content-addressed archive key in the existing UUID column (RFC 9562 v8). */
+export async function productionArchiveId(projectId: string, sceneId: string, signature: string): Promise<string> {
+  if (!/^[a-f0-9]{64}$/.test(signature)) throw new TypeError('Ungültige Produktionssignatur.');
+  const hash = await productionSignature({ projectId, sceneId, signature });
+  const variant = ((parseInt(hash[16], 16) & 3) | 8).toString(16);
+  return `${hash.slice(0,8)}-${hash.slice(8,12)}-8${hash.slice(13,16)}-${variant}${hash.slice(17,20)}-${hash.slice(20,32)}`;
+}
+
+export async function productionMediaDigest(blob?: Blob): Promise<string | null> {
+  if (!blob) return null;
+  const digest = await crypto.subtle.digest('SHA-256', await blob.arrayBuffer());
+  return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
+}

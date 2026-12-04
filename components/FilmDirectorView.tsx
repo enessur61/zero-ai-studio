@@ -1,3 +1,4 @@
+import { productionMediaDigest, productionSignature } from '../lib/productionSignature.ts';
 import { useEffect, useRef, useState } from 'react';
 import {
   Clapperboard,
@@ -657,9 +658,7 @@ export function FilmDirectorView({
               assertCompleteVoiceTiming(fit, true, scene.title);
             }
           }
-          return prepareFullSceneClips(project.scenes, {
-            findArchived: (scene, signal) => findCompleteArchivedClip(project.id, scene, assets, signal),
-            generate: async (scene, durationSec, previous, signal) => {
+          async function prepareInput(scene: StudioProject['scenes'][number], durationSec: number, previous: ReadonlyMap<string, string>, signal?: AbortSignal) {
               const { image, continuesShot, warning } = sendClipReferences
                 ? await prepareDirectorClipReference(project.scenes, scene, project.id, previous, characters, signal)
                 : {};
@@ -673,13 +672,31 @@ export function FilmDirectorView({
                 if (!timing) throw new Error('LTX Audio: Szene fehlt in der Export-Timeline.');
                 const decoded = await decodeAudioFromUrl(voiceTimingContext, scene.audioDataUrl, signal);
                 const audio = await buildAudioDrivenSceneWav(voiceTimingContext, decoded, timing.durationSec, durationSec, signal);
-                return generateZeroGpuVideo({ model: 'ltx25audio', prompt, image, audio, seed }, signal);
+                return { model: 'ltx25audio' as const, prompt, image, audio, seed, durationSec };
               }
-              return generateZeroGpuVideo({ model: 'ltx23', prompt, image, durationSec, seed }, signal);
+              return { model: 'ltx23' as const, prompt, image, audio: undefined, durationSec, seed };
+          }
+          let prepared: { sceneId: string; signature: string; input: Awaited<ReturnType<typeof prepareInput>> } | undefined;
+          return prepareFullSceneClips(project.scenes, {
+            findArchived: async (scene, signal, previous) => {
+              const input = await prepareInput(scene, ltx23ClipDuration(scene.durationSec), previous ?? new Map(), signal);
+              const signature = await productionSignature({
+                model: input.model, prompt: input.prompt, durationSec: input.durationSec, seed: input.seed,
+                image: await productionMediaDigest(input.image), audio: await productionMediaDigest(input.audio),
+              });
+              signal?.throwIfAborted();
+              prepared = { sceneId: scene.id, signature, input };
+              return findCompleteArchivedClip(project.id, { ...scene, productionSignature: signature }, assets, signal);
+            },
+            generate: (scene, _duration, _previous, signal) => {
+              if (prepared?.sceneId !== scene.id) throw new Error('Produktionssignatur der Szene fehlt.');
+              const { input } = prepared;
+              return generateZeroGpuVideo(input.model === 'ltx25audio' ? { ...input, durationSec: undefined } : input, signal);
             },
             measure: measureGeneratedClip,
             archive: async (scene, blob, signal) => {
-              const asset = await importSceneClip(project.id, scene.id, blob, signal);
+              if (prepared?.sceneId !== scene.id) throw new Error('Produktionssignatur für die Archivierung fehlt.');
+              const asset = await importSceneClip(project.id, scene.id, blob, signal, fetch, prepared.signature);
               return `/api/projects/${encodeURIComponent(project.id)}/videos/${encodeURIComponent(asset.id)}`;
             },
           }, progress, signal);

@@ -1,5 +1,4 @@
-import { MAX_VIDEO_SCENES } from './filmLimits.ts';
-import { splitDirectorShotTiming } from './filmDirectorProduction.ts';
+import { directorSceneCount, splitDirectorShotTiming } from './filmDirectorProduction.ts';
 
 export interface OfflineFilmDraftInput {
   idea: string;
@@ -84,7 +83,7 @@ export function buildOfflineFilmDraft(input: OfflineFilmDraftInput): OfflineFilm
   const requested = Number.isFinite(input.targetDurationSec) ? Math.round(input.targetDurationSec) : 80;
   const duration = Math.min(1200, Math.max(20, requested));
   if (!input.previousEpisode && duration <= (input.fullClipMode ? 80 : 120) && isProjectZeroPilot(idea)) return buildProjectZeroPilot(idea, duration, input.characterDescription?.trim(), input.roleDialogue);
-  const sceneCount = Math.max(4, Math.min(input.fullClipMode ? MAX_VIDEO_SCENES : 30, Math.ceil(duration / (input.fullClipMode ? 10 : 40))));
+  const sceneCount = directorSceneCount(duration, Boolean(input.fullClipMode));
   const shotTiming = input.fullClipMode && duration >= 40 ? splitDirectorShotTiming(duration) : undefined;
   const baseDuration = Math.floor(duration / sceneCount);
   const remainder = duration % sceneCount;

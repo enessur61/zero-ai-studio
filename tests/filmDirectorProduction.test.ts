@@ -32,7 +32,7 @@ test('timeline respects duration and scene boundaries', () => {
   assert.throws(() => prepareDirectorTimeline(pilot, 20));
   assert.throws(() => prepareDirectorTimeline(pilot, 1201));
   assert.throws(() => prepareDirectorTimeline([], 80));
-  assert.throws(() => prepareDirectorTimeline(Array(31).fill({durationSec: 10}), 600));
+  assert.throws(() => prepareDirectorTimeline(Array(59).fill({durationSec: 10}), 600, 10));
 });
 const scene = (imagePrompt: string, imageUrl?: string) => ({ imagePrompt, imageUrl, status: 'Entwurf' });
 test('all available images are used without duplicate calls', async () => {

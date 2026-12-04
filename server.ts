@@ -3,7 +3,7 @@ import express from 'express';
 import { cpuMp4Available } from './server/cpuMp4Export.ts';
 import { handleCpuMp4Upload } from './server/cpuMp4Http.ts';
 import { resolveFilmDirectorDraft, resolveFilmDirectorMode } from './server/offlineFilmDraft.ts';
-import { prepareDirectorTimeline, resolveDirectorShotCast, generateDirectorSceneImages } from './server/filmDirectorProduction.ts';
+import { directorSceneCount, prepareDirectorTimeline, resolveDirectorShotCast, generateDirectorSceneImages } from './server/filmDirectorProduction.ts';
 import { filmProviderReadiness, filterFilmTextModels } from './server/filmProviderReadiness.ts';
 import { sendProjectVideoStream } from './server/projectVideoHttp.ts';
 import { asyncRoute } from './server/asyncRoute.ts';
@@ -2793,7 +2793,7 @@ app.post('/api/film/direct', asyncRoute(async (req, res) => {
     if (directorVoice !== undefined && !['device', 'local', 'piper', 'gemini', 'qwen', 'none'].includes(directorVoice)) {
       return res.status(400).json({ error: 'Unbekannte Sprecher-Einstellung.' });
     }
-    const sceneCount = Math.max(4, Math.min(fullClipMode ? MAX_VIDEO_SCENES : 30, Math.ceil(targetDurationSec / (fullClipMode ? 10 : 40))));
+    const sceneCount = directorSceneCount(targetDurationSec, fullClipMode);
     const characterId = req.body?.characterId ? String(req.body.characterId) : '';
     const { offlineOnly, generateImages } = resolveFilmDirectorMode(req.body);
 
@@ -3384,12 +3384,17 @@ app.put(
       return res.status(400).json({ error: 'Ungültiger Videoclip. Erlaubt sind MP4/WebM zwischen 1 KB und 100 MB.' });
     }
     const jobId = req.get('X-Zero-Wan-Job-Id')?.trim() || null;
+    const productionSignature = req.get('X-Zero-Production-Signature');
+    if (productionSignature !== undefined && (jobId || !/^[a-f0-9]{64}$/.test(productionSignature))) {
+      return res.status(400).json({ error: 'Ungültige Produktionssignatur für den Szenenclip.' });
+    }
     try {
       const asset = await getProjectVideoAssetStore().put({
         projectId: req.params.id,
         sceneId: req.params.sceneId,
         principalHash: createZeroPrincipalHash(),
         jobId,
+        productionSignature,
         contentType: contentType as 'video/mp4' | 'video/webm',
         payload: req.body,
         isProjectActive: async () => {
@@ -3397,8 +3402,10 @@ app.put(
           return Boolean(latest?.payload.projects.some((item) => item.id === req.params.id));
         },
       });
-      project.updatedAt = new Date().toISOString();
-      await saveDb(db);
+      if (!productionSignature) {
+        project.updatedAt = new Date().toISOString();
+        await saveDb(db);
+      }
       return res.json({ ok: true, serverPersisted: true, asset });
     } catch (error) {
       if (error instanceof ProjectVideoProjectNotFoundError) return res.status(404).json({ error: 'Projekt nicht gefunden.' });

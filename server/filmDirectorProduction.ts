@@ -1,5 +1,9 @@
 import { MAX_VIDEO_SCENES } from './filmLimits.ts';
 
+export function directorSceneCount(durationSec: number, fullClipMode: boolean): number {
+  return Math.max(4, Math.min(fullClipMode ? MAX_VIDEO_SCENES : 30, Math.ceil(durationSec / (fullClipMode ? 10 : 40))));
+}
+
 /** Keep complete authored drafts, including the eight-shot PROJECT ZERO pilot. */
 export function prepareDirectorTimeline<T extends { durationSec: number }>(scenes: readonly T[], targetDurationSec: number, maxSceneDurationSec = 1200): T[] {
   if (!Number.isInteger(maxSceneDurationSec) || maxSceneDurationSec < 5 || maxSceneDurationSec > 1200 ||

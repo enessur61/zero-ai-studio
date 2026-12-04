@@ -43,3 +43,11 @@ test('varied duration budgets retain every scene and respect limits',()=>{
     assert.ok(total(result.scenes)<=1200);assert.ok(result.scenes.every(s=>Number.isInteger(s.durationSec)&&s.durationSec>=2));assert.deepEqual(result.scenes.map(s=>s.id),input.map(s=>s.id));
   }
 });
+
+test('strict clip timing preserves episode duration while redistributing dialogue space', async () => {
+  const planned = await prepareVoiceSceneTiming([
+    { id: 'a', durationSec: 8, audioDataUrl: 'a' },
+    { id: 'b', durationSec: 10, audioDataUrl: 'b' },
+  ], async url => url === 'a' ? 9.5 : 6, undefined, 10);
+  assert.deepEqual(planned.scenes.map(scene => scene.durationSec), [10, 8]);
+});
