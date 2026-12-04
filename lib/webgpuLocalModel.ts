@@ -106,6 +106,8 @@ export async function restorePersistedWebGPULocalModels(
   onProgress?: (modelName: string, progress: WebGPULocalModelProgress) => void
 ): Promise<{ restored: WebGPULocalModelId[]; failures: string[] }> {
   const requested = readPersistedWebGPUModelIds();
+  // All previously requested models remain recoverable if Safari stops midway.
+  changePending(requested);
   const restored: WebGPULocalModelId[] = [];
   const failures: string[] = [];
   for (const modelId of requested) {
@@ -121,7 +123,7 @@ export async function restorePersistedWebGPULocalModels(
     }
   }
   persistWebGPUModelIds();
-  return { restored, failures };
+  return { restored: restored.filter(id => loadedModelIds.has(id)), failures };
 }
 
 export function getLoadedWebGPULocalModelIds(): WebGPULocalModelId[] {
