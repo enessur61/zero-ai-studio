@@ -1,5 +1,5 @@
 import type { FilmSpeechTurn, ProjectAsset } from '../src/types/zero.ts';
-import { CAST_VOICE_MODEL } from './sceneSpeech.ts';
+import { CAST_VOICE_MODEL, type GeminiCastVoice } from './sceneSpeech.ts';
 import { audioBufferToWavBlob } from './localAudioSynth.ts';
 import { fitVideoVoiceTiming, hasUsableVoiceSignal, voiceCaptionWindow } from './videoAudioMix.ts';
 
@@ -30,9 +30,10 @@ export async function renderFilmCast(
   narrate: (text: string, signal?: AbortSignal) => Promise<string>,
   speakerLabel: (id: string) => string,
   signal?: AbortSignal,
+  synthesizeRole?: (text: string, voice: GeminiCastVoice, signal?: AbortSignal) => Promise<string>,
 ) {
   const sources = turns.map(turn => {
-    if (!turn.audioAssetId && turn.speakerId === 'narrator') return undefined;
+    if (!turn.audioAssetId && (turn.geminiVoice ? Boolean(synthesizeRole) : turn.speakerId === 'narrator')) return undefined;
     const asset = assets.find(item => item.id === turn.audioAssetId && item.type === 'audio');
     if (!asset) throw new Error(`Aufnahme fehlt für ${speakerLabel(turn.speakerId)}: „${turn.text.slice(0, 65)}“.`);
     return asset.url;
@@ -42,7 +43,9 @@ export async function renderFilmCast(
   let length = 0;
   for (const [index, turn] of turns.entries()) {
     signal?.throwIfAborted();
-    const url = sources[index] ?? await narrate(turn.text, signal);
+    const url = sources[index] ?? (turn.geminiVoice && synthesizeRole
+      ? await synthesizeRole(turn.text, turn.geminiVoice, signal)
+      : await narrate(turn.text, signal));
     const audio = await decode(url, signal);
     if (audio.sampleRate !== context.sampleRate || audio.duration > 90 || !hasUsableVoiceSignal(audio)) {
       throw new Error(`Ungültige oder stumme Aufnahme für ${speakerLabel(turn.speakerId)}.`);

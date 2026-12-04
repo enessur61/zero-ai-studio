@@ -1,14 +1,15 @@
-import { CAST_VOICE_MODEL, castSpeechSignature, sceneSpeechText } from './sceneSpeech.ts';
+import { CAST_VOICE_MODEL, GEMINI_CAST_TTS_MODEL, castSpeechSignature, sceneSpeechText } from './sceneSpeech.ts';
 import type { FilmSpeechTurn } from '../src/types/zero.ts';
 import { DEVICE_PIPER_MODEL } from './devicePiperContract.ts';
 
 export interface AssignableVoiceScene { narrationText: string; dialogueText?: string; speechTurns?: FilmSpeechTurn[]; audioDataUrl?: string; imageUrl?: string; videoUrl?: string; voiceover?: { modelId: string; sourceText: string; castSignature?: string }; }
 export interface AssignableVoiceAsset { type: string; url: string; sourceText?: string; modelId?: string; }
 
-export type VoiceModelPreference = 'local' | 'piper';
+export type VoiceModelPreference = 'local' | 'piper' | 'gemini';
 
 const selectedModelIds: Record<VoiceModelPreference, readonly string[]> = {
   local: ['Lokale deutsche Stimme (eSpeak NG)'],
+  gemini: [GEMINI_CAST_TTS_MODEL],
   piper: ['Piper ONNX · de_DE-thorsten_cc0-medium (eigener ZERO-Worker)', DEVICE_PIPER_MODEL],
 };
 

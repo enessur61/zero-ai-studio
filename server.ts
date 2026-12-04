@@ -11,21 +11,20 @@ import { createRestoreHandlers } from './server/restoreHandlers.ts';
 import { createConcurrencyGate, createPostgresConcurrencyGate } from './server/concurrencyGate.ts';
 import { BackupCleanupError } from './server/versionedZipBackup.ts';
 import { isSafeProjectAssetUrl, sanitizeProjectAssets, sanitizeProjectScenes, sanitizeProjectSnapshots } from './server/safeProjectAssetUrl.ts';
-import { readSpeechTurns, sceneSpeechText } from './lib/sceneSpeech.ts';
+import { GEMINI_CAST_TTS_MODEL, GEMINI_CAST_VOICES, isGeminiCastVoice, readSpeechTurns, sceneSpeechText, type GeminiCastVoice } from './lib/sceneSpeech.ts';
 import { clampScenesToMaxDuration, MAX_VIDEO_DURATION_SEC } from './server/filmLimits.ts';
 import { buildContinuityDirectorContext, recordFilmProductionContinuity, recordFilmSceneRevision, detectSemanticContinuityConflicts, resolveFilmCameraMovement } from './server/filmDirection.ts';
 import { validateContinuityState } from './server/continuity.ts';
 import { createDramaturgyAnalysisVersion } from './server/dramaturgyVersions.ts';
 import { buildStorySupervisorAiPrompt, parseStorySupervisorAiResponse } from './server/storySupervisorAI.ts';
 import { emptyContinuityState } from './src/types/continuity.ts';
-import { pcmBase64ToWavDataUrl } from './server/audioUtils.ts';
 import { parseBase64DataUrl } from './server/mediaUtils.ts';
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { createProjectVideoAssetStore, ProjectVideoLimitError, ProjectVideoProjectNotFoundError, ProjectVideoStreamCapacityError, isValidProjectVideoPayload } from './server/projectVideoStore.ts';
 import path from 'node:path';
 import { checkPostgresConnection, ensurePostgresSchema, getPostgresPool, PersistentStateConflictError, readPersistentState } from './server/persistence.ts';
 import { createPostgresAuthStore } from './server/postgresAuthStore.ts';
-import { getZeroCostGuardStatus, isSameOriginRequest, setZeroCostGuardPaused } from './server/zeroCostGuard.ts';
+import { assertZeroCostProviderAllowed, getZeroCostGuardStatus, isSameOriginRequest, setZeroCostGuardPaused } from './server/zeroCostGuard.ts';
 import { ensureZeroCostResourceSchema, getZeroResourceOperationStatusWithPool, ZeroResourceOperationReplayError } from './server/zeroCostResourceGuard.ts';
 import { ensureZeroResourceSchema, ensureZeroResourceSchemaWithPool, reserveZeroResource, settleZeroResourceReservation, ZeroResourceIdempotencyError, ZeroResourceLimitError } from './server/zeroResourceGuard.ts';
 import { readinessForStage, type HealthReadinessStage } from './server/healthReadiness.ts';
@@ -44,6 +43,7 @@ import {
   assertZeroBudgetModelAllowed,
   formatGermanApiError,
   getGeminiClient,
+  synthesizeGeminiSpeech,
   isQuotaExhaustionError,
   ThinkingLevel,
   Type,
@@ -2026,9 +2026,26 @@ app.post('/api/audio/tts/piper', createPiperTtsHandler({
 }));
 
 // === ZERO AUDIO STUDIO ===
+app.get('/api/audio/tts/status', asyncRoute(async (_req, res) => {
+  res.set('Cache-Control', 'no-store');
+  if (!getZeroPrincipal(res.locals)) return res.status(401).json({ error: 'Anmeldung erforderlich.' });
+  if (!process.env.GEMINI_API_KEY) return res.json({ status: 'unconfigured' });
+  try {
+    assertZeroCostProviderAllowed({ provider: 'google-gemini-free', modelId: GEMINI_CAST_TTS_MODEL, studio: 'FILM_DIRECTOR', action: 'ROLE_TTS' }, process.env);
+    if (!process.env.DATABASE_URL || process.env.ZERO_COST_RESOURCE_GUARD_ENABLED !== 'true' ||
+        process.env.ZERO_COST_RESOURCE_GUARD_FREE_ONLY_CONFIRMED !== 'true') return res.json({ status: 'guarded' });
+  } catch {
+    return res.json({ status: 'guarded' });
+  }
+  const database = await loadDb();
+  const decision = chooseZeroMediaModel(database.models, database.budgetGuard, 'text-to-speech', [], new Date(), GEMINI_CAST_TTS_MODEL);
+  return res.json({ status: decision?.modelId === GEMINI_CAST_TTS_MODEL ? 'eligible' : 'untested-or-quota' });
+}));
+
 app.post('/api/audio/tts', asyncRoute(async (req, res) => {
+  const roleVoice = req.body?.roleVoice === true;
   const useExpressiveModel = Boolean(req.body?.expressive);
-  const preferredModelId = useExpressiveModel ? 'gemini-3.8-flash-tts' : 'gemini-3.8-flash-lite-tts';
+  const preferredModelId = !roleVoice && useExpressiveModel ? 'gemini-3.8-flash-tts' : GEMINI_CAST_TTS_MODEL;
   let modelId = preferredModelId;
   let db: Awaited<ReturnType<typeof loadDb>> | null = null;
 
@@ -2036,12 +2053,13 @@ app.post('/api/audio/tts', asyncRoute(async (req, res) => {
     const database = await loadDb();
     db = database;
     const routeDecision = chooseZeroMediaModel(database.models, database.budgetGuard, 'text-to-speech', [], new Date(), preferredModelId);
-    if (!routeDecision) {
+    if (!routeDecision || (roleVoice && routeDecision.modelId !== GEMINI_CAST_TTS_MODEL)) {
       return res.status(503).json({ error: 'ZERO CORE findet aktuell kein aktiviertes, erfolgreich getestetes und verfügbares kostenloses TTS-Modell. Bitte Modelltest und Free-Tier-Kontingent prüfen. Kein kostenpflichtiger Fallback.' });
     }
     modelId = routeDecision.modelId;
     const text = String(req.body?.text ?? '').trim();
     const voiceName = String(req.body?.voiceName ?? 'Kore');
+    if (roleVoice && !isGeminiCastVoice(voiceName)) return res.status(400).json({ error: 'Unbekannte Gemini-Rollenstimme.' });
     const style = String(req.body?.style ?? 'Ruhige, klare deutsche Erzählstimme').trim();
 
     if (!text) return res.status(400).json({ error: 'Text für Sprachausgabe fehlt.' });
@@ -2051,39 +2069,9 @@ app.post('/api/audio/tts', asyncRoute(async (req, res) => {
 
     await reserveZeroBudgetModelAllowed(modelId, 'AUDIO_TTS', database);
 
-    const ai = getGeminiClient();
-    const response = await withSingleProviderAttempt(() =>
-      ai.models.generateContent({
-        model: modelId,
-        contents: [
-          {
-            role: 'user',
-            parts: [
-              {
-                text,
-                speechMetadata: { style },
-              },
-            ],
-          },
-        ],
-        config: {
-          responseModalities: ['AUDIO'],
-          speechConfig: {
-            voiceConfig: {
-              prebuiltVoiceConfig: { voiceName },
-            },
-          },
-        },
-      })
-    );
+    const audioDataUrl = await synthesizeGeminiSpeech(modelId, text, voiceName,
+      roleVoice ? 'Natürlich, ausdrucksstark und gut verständlich auf Deutsch.' : style);
 
-    const audioPart = response.candidates?.[0]?.content?.parts?.find((part) => part.inlineData?.data);
-    const base64Audio = audioPart?.inlineData?.data;
-    if (!base64Audio) {
-      throw new Error('TTS-Modell hat keine Audiodaten zurückgegeben.');
-    }
-
-    const audioDataUrl = pcmBase64ToWavDataUrl(base64Audio, audioPart?.inlineData?.mimeType);
     await saveDb(database);
     res.json({
       audioDataUrl,
@@ -2801,8 +2789,8 @@ app.post('/api/film/direct', asyncRoute(async (req, res) => {
     const targetDurationSec = Math.min(1200, Math.max(20, Number.isFinite(rawTargetDurationSec) ? Math.round(rawTargetDurationSec) : 80));
     const fullClipMode = req.body?.fullClipMode === true;
     const directorVoice = req.body?.directorVoice;
-    const roleDialogue = req.body?.roleDialogue === true;
-    if (directorVoice !== undefined && !['device', 'local', 'piper', 'none'].includes(directorVoice)) {
+    const roleDialogue = req.body?.roleDialogue === true || directorVoice === 'gemini';
+    if (directorVoice !== undefined && !['device', 'local', 'piper', 'gemini', 'none'].includes(directorVoice)) {
       return res.status(400).json({ error: 'Unbekannte Sprecher-Einstellung.' });
     }
     if (fullClipMode && targetDurationSec > 300) return res.status(400).json({ error: 'Vollständiger LTX-Clip-Modus: maximal 300 Sekunden mit 30 Szenen. Das allgemeine Exportlimit bleibt 1200 Sekunden.' });
@@ -2903,6 +2891,15 @@ Die ${sceneCount} durationSec-Werte müssen exakt ${targetDurationSec} ergeben.`
     return parsed;
     });
 
+    const savedVoices = new Map<string, GeminiCastVoice>();
+    if (directorVoice === 'gemini') {
+      const voices = previous?.scenes.flatMap(scene => scene.speechTurns ?? []) ?? [];
+      for (const id of allowedSpeakers) {
+        const previousVoices = new Set(voices.filter(turn => turn.speakerId === id).map(turn => turn.geminiVoice).filter(isGeminiCastVoice));
+        if (previousVoices.size === 1) savedVoices.set(id, [...previousVoices][0]);
+      }
+      if (!savedVoices.has('narrator')) savedVoices.set('narrator', 'Charon');
+    }
     const reusedRoleAssets = new Map<string, ProjectAsset>();
     let reusedRoleBytes = 0;
     let mappedScenes: FilmScene[] = prepareDirectorTimeline(parsed.scenes, targetDurationSec, fullClipMode ? 10 : 1200).map((s, idx) => {
@@ -2912,18 +2909,29 @@ Die ${sceneCount} durationSec-Werte müssen exakt ${targetDurationSec} ergeben.`
         { speakerId: char.id, text: s.dialogueText },
       ]) : undefined;
       const unassigned = explicit?.every(turn => allowedSpeakers.has(turn.speakerId)) ? explicit : fallback;
-      const speechTurns = unassigned?.map(({ speakerId, text }) => {
+      const narrationOnly = directorVoice === 'gemini' && s.narrationText.trim() && !s.dialogueText?.trim()
+        ? readSpeechTurns([{ speakerId: 'narrator', text: s.narrationText }]) : undefined;
+      const speechTurns = (unassigned ?? narrationOnly)?.map(({ speakerId, text }) => {
+        let geminiVoice = savedVoices.get(speakerId);
+        if (!geminiVoice && directorVoice === 'gemini') {
+          const suggested = cast.find(character => character.id === speakerId)?.voiceName;
+          const inUse = new Set(savedVoices.values());
+          geminiVoice = isGeminiCastVoice(suggested) && !inUse.has(suggested) ? suggested :
+            GEMINI_CAST_VOICES.find(voice => !inUse.has(voice)) ?? (isGeminiCastVoice(suggested) ? suggested : 'Kore');
+          savedVoices.set(speakerId, geminiVoice);
+        }
+        const spokenTurn = { speakerId, text, ...(geminiVoice && { geminiVoice }) };
         const ids = new Set(previous?.scenes.flatMap(scene => (scene.speechTurns ?? [])
           .filter(turn => turn.speakerId === speakerId && turn.text === text && turn.audioAssetId)
           .map(turn => turn.audioAssetId)));
-        if (ids.size !== 1) return { speakerId, text };
+        if (ids.size !== 1) return spokenTurn;
         const asset = previous?.assets?.find(asset => ids.has(asset.id) && asset.type === 'audio' && isSafeProjectAssetUrl(asset.url, 'audio'));
-        if (!asset || (!reusedRoleAssets.has(asset.id) && reusedRoleBytes + asset.url.length > 4 * 1024 * 1024)) return { speakerId, text };
+        if (!asset || (!reusedRoleAssets.has(asset.id) && reusedRoleBytes + asset.url.length > 4 * 1024 * 1024)) return spokenTurn;
         if (!reusedRoleAssets.has(asset.id)) {
           reusedRoleAssets.set(asset.id, asset);
           reusedRoleBytes += asset.url.length;
         }
-        return { speakerId, text, audioAssetId: asset.id };
+        return { ...spokenTurn, audioAssetId: asset.id };
       });
       const speech = { ...s, speechTurns };
       return {

@@ -6,12 +6,13 @@ import {
   RefreshCw,
   Volume2,
 } from 'lucide-react';
-import { ApiRequestError, PiperUnavailableError, apiRequest, requestPiperVoiceover } from '../lib/api.ts';
+import { ApiRequestError, PiperUnavailableError, apiRequest, requestGeminiRoleVoice, requestPiperVoiceover } from '../lib/api.ts';
 import { synthesizeLocalNarration } from '../lib/localNarration.ts';
 import { createDevicePiperSession, synthesizeDevicePiper } from '../lib/devicePiper.ts';
 import { suggestProjectMusic } from '../lib/productionMedia.ts';
 import { audioFileDataUrl, renderFilmCast } from '../lib/filmCastAudio.ts';
-import { sceneSpeechText, spokenGermanText } from '../lib/sceneSpeech.ts';
+import { generateQwenGermanTake, type QwenGermanVoice } from '../lib/zeroGpuVoice.ts';
+import { GEMINI_CAST_TTS_MODEL, GEMINI_CAST_VOICES, isGeminiCastVoice, sceneSpeechText, spokenGermanText, type GeminiCastVoice } from '../lib/sceneSpeech.ts';
 import { shareOrDownloadVideo } from '../lib/videoExport.ts';
 import { SubtitleDownloadButton } from './SubtitleDownloadButton.tsx';
 import { ObjectUrlLease } from '../lib/objectUrlLease.ts';
@@ -38,6 +39,16 @@ interface ContinuitySeriesDetail {
   conflicts: Array<{ knowledgeId: string; eventId: string; message: string }>;
   semanticConflicts: SemanticContinuityConflict[];
   storySupervisor: { episodeCount: number; sceneCount: number; episodes: Array<{ projectId: string; title: string; sceneCount: number }>; characterArcs: Array<{ characterId: string; name: string; role: string; episodeTitles: string[]; appearanceCount: number; developmentSummary: string; knowledgeMilestones: Array<{ learnedAt: string; fact: string; factType: string }> }>; revealTimeline: Array<{ eventId: string; title: string; occurredAt: string; kind: string; characterId: string; canonicalValue: string }>; conflicts: SemanticContinuityConflict[]; dataWarnings: string[]; dramaturgyInsights: Array<{ id: string; category: 'emotion' | 'motivation' | 'contradiction'; characterName: string; episodeTitle: string; evidence: string; recommendation: string; confidence: 'heuristic' }> } | null;
+}
+
+function geminiVoiceStatusMessage(status: string) {
+  switch (status) {
+    case 'eligible': return 'Gemini Free ist für diese Produktion freigegeben. Neue Sprachzeilen werden an Google gesendet.';
+    case 'unconfigured': return 'In diesem Studio ist kein Gemini-Schlüssel für die Sprachsynthese eingerichtet.';
+    case 'guarded': return 'Gemini bleibt gesperrt, bis der kostenlose Tarif und die Kostenkontrolle freigegeben sind.';
+    case 'untested-or-quota': return 'Das Gemini-Sprachmodell ist noch nicht freigegeben, nicht erfolgreich getestet oder sein kostenloses Kontingent ist erschöpft.';
+    default: return 'Der Gemini-Stimmenstatus ist unbekannt.';
+  }
 }
 
 function getLocalDateTimeInput(value: string | Date = new Date()): string {
@@ -79,11 +90,16 @@ export function FilmDirectorView({
   const [voiceMode, setVoiceMode] = useState<NonNullable<StudioProject['directorVoice']>>('device');
   const [piperStatus, setPiperStatus] = useState('');
   const [roleDialogue, setRoleDialogue] = useState(false);
+  const [geminiVoiceStatus, setGeminiVoiceStatus] = useState('');
+  const [savingGeminiVoice, setSavingGeminiVoice] = useState(false);
+  const geminiRoleTakes = useRef(new Map<string, string>());
   const [savingRoleTake, setSavingRoleTake] = useState(false);
   const savingRoleTakeRef = useRef(false);
   const speakerLabel = (id: string) => id === 'narrator' ? 'Erzähler' : characters.find(character => character.id === id)?.name ?? id;
   const generateVoice = voiceMode !== 'none';
-  const requestNarration = (text: string, signal?: AbortSignal) => {
+  const requestNarration = async (text: string, signal?: AbortSignal) => {
+    if (voiceMode === 'gemini') return { audioDataUrl: await requestGeminiRoleVoice(spokenGermanText(text), 'Charon', signal),
+      modelUsed: GEMINI_CAST_TTS_MODEL };
     const generate = voiceMode === 'device' ? synthesizeDevicePiper : voiceMode === 'piper' ? requestPiperVoiceover : synthesizeLocalNarration;
     return generate(spokenGermanText(text), signal);
   };
@@ -105,6 +121,17 @@ export function FilmDirectorView({
       .catch(() => {
         if (!controller.signal.aborted) setPiperStatus('Piper-Status konnte nicht geprüft werden.');
       });
+    return () => controller.abort();
+  }, [voiceMode]);
+  useEffect(() => {
+    if (voiceMode !== 'gemini') return;
+    const controller = new AbortController();
+    setGeminiVoiceStatus('ZERO prüft die Freigabe für Gemini Free …');
+    apiRequest<{ status: string }>('/api/audio/tts/status', { signal: controller.signal }).then(({ status }) => {
+      if (!controller.signal.aborted) setGeminiVoiceStatus(geminiVoiceStatusMessage(status));
+    }).catch(() => {
+      if (!controller.signal.aborted) setGeminiVoiceStatus('Der Gemini-Status konnte nicht geprüft werden.');
+    });
     return () => controller.abort();
   }, [voiceMode]);
   const [directing, setDirecting] = useState(false);
@@ -360,7 +387,7 @@ export function FilmDirectorView({
   }
 
   async function produceFilm(resumeProjectId?: string, finishMode?: 'archive' | 'device') {
-    if (savingRoleTakeRef.current || (!resumeProjectId && !idea.trim()) || !canStartVideoProduction(productionAbortControllerRef.current)) return;
+    if (savingRoleTakeRef.current || savingGeminiVoice || (!resumeProjectId && !idea.trim()) || !canStartVideoProduction(productionAbortControllerRef.current)) return;
     const localFinish = finishMode !== undefined;
     const revoiceSavedCut = finishMode === 'device';
     const resumeProject = projects.find(project => project.id === resumeProjectId);
@@ -448,8 +475,27 @@ export function FilmDirectorView({
         if (!Array.isArray(assets)) throw new Error('Das Clip-Archiv konnte nicht geprüft werden.');
         return assets;
       };
+      let geminiReadiness: Promise<void> | undefined;
+      async function generateGeminiLine(text: string, voice: GeminiCastVoice, signal?: AbortSignal) {
+        const spoken = spokenGermanText(text);
+        const key = JSON.stringify([resumableProjectId, spoken, voice]);
+        const recorded = geminiRoleTakes.current.get(key);
+        if (recorded) return recorded;
+        geminiReadiness ??= apiRequest<{ status: string }>('/api/audio/tts/status', { signal }).then(({ status }) => {
+          if (status !== 'eligible') throw new Error(geminiVoiceStatusMessage(status));
+        });
+        await geminiReadiness;
+        const audio = await requestGeminiRoleVoice(spoken, voice, signal);
+        if (await measureVoiceDuration?.(audio, signal)) {
+          const cache = geminiRoleTakes.current;
+          if (cache.size >= 16) cache.delete(cache.keys().next().value!);
+          cache.set(key, audio);
+        }
+        return audio;
+      }
       async function generateNarration(text: string, signal?: AbortSignal) {
         const spoken = spokenGermanText(text);
+        if (selectedVoice === 'gemini') return { audioDataUrl: await generateGeminiLine(text, 'Charon', signal), modelUsed: GEMINI_CAST_TTS_MODEL };
         if (deviceVoice) return deviceVoice.synthesize(spoken, signal);
         return (selectedVoice === 'piper' ? requestPiperVoiceover : synthesizeLocalNarration)(spoken, signal);
       }
@@ -486,7 +532,7 @@ export function FilmDirectorView({
               offlineOnly,
               fullClipMode,
               directorVoice: selectedVoice,
-              roleDialogue: roleDialogue && useVoice,
+              roleDialogue: (roleDialogue || selectedVoice === 'gemini') && useVoice,
               generateImages: !offlineOnly && generateImages,
               ...(selectedSeriesId ? { seriesId: selectedSeriesId } : {}),
             }),
@@ -501,7 +547,7 @@ export function FilmDirectorView({
             setActiveProjectId(draft.project.id);
           }
           productionAssets = draft.project.assets ?? [];
-          if (roleDialogue && draft.project.scenes.some(scene => scene.speechTurns?.some(turn => turn.speakerId !== 'narrator' && !turn.audioAssetId))) {
+          if (roleDialogue && selectedVoice !== 'gemini' && draft.project.scenes.some(scene => scene.speechTurns?.some(turn => turn.speakerId !== 'narrator' && !turn.audioAssetId))) {
             throw new Error('Das Rollen-Drehbuch ist gespeichert. Ordne den Figuren ihre Aufnahmen zu und setze die Episode fort.');
           }
           return draft;
@@ -511,15 +557,16 @@ export function FilmDirectorView({
           if (!voiceTimingContext) throw new Error('Der Browser konnte den Rollenmix nicht aktivieren.');
           return renderFilmCast(scene.speechTurns, productionAssets, voiceTimingContext,
             (url, signal) => decodeAudioFromUrl(voiceTimingContext, url, signal),
-            async (text, signal) => (await generateNarration(text, signal)).audioDataUrl, speakerLabel, signal);
+            async (text, signal) => (await generateNarration(text, signal)).audioDataUrl, speakerLabel, signal,
+            selectedVoice === 'gemini' ? generateGeminiLine : undefined);
         } : undefined,
         requireVoiceover: useVoice,
         preserveProject: revoiceSavedCut,
         resumeSavedProject: Boolean(resumeProjectId),
-        preferredVoice: useVoice ? selectedVoice === 'local' ? 'local' : 'piper' : undefined,
+        preferredVoice: useVoice ? selectedVoice === 'local' ? 'local' : selectedVoice === 'gemini' ? 'gemini' : 'piper' : undefined,
         measureVoiceDuration: useVoice ? measureVoiceDuration : undefined,
         validateVoiceover: useVoice && measureVoiceDuration ? async (url, signal) => (await measureVoiceDuration(url, signal)) > 0 : undefined,
-        stopVoiceoversAfterError: (error) => Boolean(deviceVoice) || error instanceof PiperUnavailableError || error instanceof TypeError || (error instanceof ApiRequestError && [401, 403, 404, 429, 502, 503, 504].includes(error.status)),
+        stopVoiceoversAfterError: (error) => selectedVoice === 'gemini' || Boolean(deviceVoice) || error instanceof PiperUnavailableError || error instanceof TypeError || (error instanceof ApiRequestError && [401, 403, 404, 429, 502, 503, 504].includes(error.status)),
         saveProject: (id, scenes, signal) => persistProductionScenes(id, scenes, 'Schnittbereit', signal),
         savePartialVoiceovers: async (id, scenes, signal) => {
           const saved = await persistProductionScenes(id, scenes, 'In Produktion', signal);
@@ -659,7 +706,30 @@ export function FilmDirectorView({
     }
   }
 
-  async function saveRoleTake(sceneId: string, turnIndex: number, selected: string | File) {
+  async function saveGeminiRoleVoice(speakerId: string, voice: GeminiCastVoice) {
+    const current = activeProject;
+    if (!current || current.directorVoice !== 'gemini' || directing || savingRoleTakeRef.current) return;
+    savingRoleTakeRef.current = true;
+    setSavingGeminiVoice(true);
+    setError(null);
+    try {
+      const scenes = current.scenes.map(scene => {
+        if (!scene.speechTurns?.some(turn => turn.speakerId === speakerId && turn.geminiVoice !== voice)) return scene;
+        return { ...scene, audioDataUrl: undefined, voiceover: undefined,
+          speechTurns: scene.speechTurns.map(turn => turn.speakerId === speakerId ? { ...turn, geminiVoice: voice } : turn),
+        };
+      });
+      const updated = await projectService.update(current.id, { scenes, status: 'In Produktion' }, current.version);
+      onProjectUpdated(updated);
+    } catch (error) {
+      setError(error instanceof Error ? error.message : 'Die Rollenstimme konnte nicht gespeichert werden.');
+    } finally {
+      savingRoleTakeRef.current = false;
+      setSavingGeminiVoice(false);
+    }
+  }
+
+  async function saveRoleTake(sceneId: string, turnIndex: number, selected: string | File | { qwenVoice: QwenGermanVoice }) {
     const current = activeProject;
     const turn = current?.scenes.find(scene => scene.id === sceneId)?.speechTurns?.[turnIndex];
     if (!current || !turn || directing || savingRoleTakeRef.current) return;
@@ -670,13 +740,23 @@ export function FilmDirectorView({
       let assetId = typeof selected === 'string' ? selected : '';
       let project = current;
       if (typeof selected !== 'string') {
-        if (!selected.size || selected.size > 2 * 1024 * 1024) throw new Error('Die Rollenaufnahme muss kleiner als 2 MiB sein.');
-        const audioTypes: Record<string, string> = { wav: 'audio/wav', mp3: 'audio/mpeg', m4a: 'audio/mp4', ogg: 'audio/ogg', webm: 'audio/webm' };
-        const type = audioTypes[selected.name.split('.').at(-1)?.toLowerCase() ?? ''] ?? selected.type;
+        const qwenVoice = 'qwenVoice' in selected ? selected.qwenVoice : undefined;
+        let audio: Blob;
+        if ('qwenVoice' in selected) {
+          audio = await generateQwenGermanTake(spokenGermanText(turn.text), selected.qwenVoice);
+          if (!productionMountedRef.current) return;
+        } else {
+          if (!selected.size || selected.size > 2 * 1024 * 1024) throw new Error('Die Rollenaufnahme muss kleiner als 2 MiB sein.');
+          const audioTypes: Record<string, string> = { wav: 'audio/wav', mp3: 'audio/mpeg', m4a: 'audio/mp4', ogg: 'audio/ogg', webm: 'audio/webm' };
+          const type = audioTypes[selected.name.split('.').at(-1)?.toLowerCase() ?? ''] ?? selected.type;
+          audio = selected.slice(0, selected.size, type);
+        }
+        const label = qwenVoice ? `${speakerLabel(turn.speakerId)} · Qwen ${qwenVoice}` : speakerLabel(turn.speakerId);
         const { asset, project: updated } = await apiRequest<{ asset: ProjectAsset; project: StudioProject }>(
           `/api/projects/${encodeURIComponent(current.id)}/assets`,
-          { method: 'POST', body: JSON.stringify({ type: 'audio', title: `${speakerLabel(turn.speakerId)} · ${turn.text.slice(0, 60)}`,
-            url: await audioFileDataUrl(selected.slice(0, selected.size, type)), modelId: 'Rollenaufnahme importiert', sourceText: turn.text, voiceLabel: speakerLabel(turn.speakerId).slice(0, 100),
+          { method: 'POST', body: JSON.stringify({ type: 'audio', title: `${label} · ${turn.text.slice(0, 60)}`,
+            url: await audioFileDataUrl(audio), modelId: qwenVoice ? 'Qwen3-TTS 0.6B ZeroGPU' : 'Rollenaufnahme importiert',
+            sourceText: turn.text, voiceLabel: label.slice(0, 100),
           }) },
         );
         assetId = asset.id;
@@ -935,9 +1015,10 @@ export function FilmDirectorView({
           <label className="block space-y-1 text-xs text-slate-300">
             <span>Sprecherstimme</span>
             <select value={voiceMode} disabled={directing}
-              onChange={(event) => setVoiceMode(event.target.value === 'piper' ? 'piper' : event.target.value === 'none' ? 'none' : event.target.value === 'local' ? 'local' : 'device')}
+              onChange={(event) => setVoiceMode(event.target.value === 'piper' ? 'piper' : event.target.value === 'gemini' ? 'gemini' : event.target.value === 'none' ? 'none' : event.target.value === 'local' ? 'local' : 'device')}
               className="w-full min-h-[44px] bg-[#090B10] border border-white/[0.1] rounded-xl px-3 text-white">
               <option value="device">Deutsch · Thorsten CC0 (auf diesem Gerät)</option>
+              <option value="gemini">Deutsch · Gemini Free für Erzähler und Figuren</option>
               <option value="local">Deutsch · offline (synthetische eSpeak-Stimme)</option>
               <option value="piper">Deutsch · Thorsten CC0 (Piper-Worker erforderlich)</option>
               <option value="none">Ohne Sprecherstimme</option>
@@ -947,10 +1028,11 @@ export function FilmDirectorView({
             <p className="text-xs text-slate-400">Beim Fortsetzen bleibt die ursprünglich gewählte Sprecher-Einstellung erhalten.</p>
           )}
           <label className="flex items-center gap-2 text-xs text-slate-300 min-h-[44px]">
-            <input type="checkbox" checked={roleDialogue} disabled={directing || voiceMode === 'none'}
+            <input type="checkbox" checked={roleDialogue || voiceMode === 'gemini'} disabled={directing || voiceMode === 'none' || voiceMode === 'gemini'}
               onChange={event => setRoleDialogue(event.target.checked)} />
             Erzähler und Figuren getrennt besetzen
           </label>
+          {voiceMode === 'gemini' && <p role="status" className="text-xs text-slate-400">{geminiVoiceStatus}</p>}
           {voiceMode === 'device' && <p className="text-xs text-slate-400">Beim ersten Einsatz lädt ZERO das Sprachmodell und die Aussprache-Dateien. Der Sprechertext wird auf deinem Gerät verarbeitet.</p>}
           {voiceMode === 'piper' && <p role="status" className="text-xs text-slate-400">{piperStatus}</p>}
           <label className="flex items-center gap-2 text-xs text-slate-300 min-h-[40px] cursor-pointer">
@@ -987,7 +1069,7 @@ export function FilmDirectorView({
               className="w-full min-h-[46px] px-4 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] disabled:opacity-50 text-white text-sm font-medium inline-flex items-center justify-center gap-2 transition-colors"
             >
               {directing ? <Loader2 className="w-4 h-4 animate-spin" /> : <Clapperboard className="w-4 h-4" />}
-              {directing ? 'ZERO produziert die Episode...' : roleDialogue && voiceMode !== 'none' ? 'Rollen-Drehbuch erstellen' : 'Film produzieren (MP4)'}
+              {directing ? 'ZERO produziert die Episode...' : roleDialogue && voiceMode !== 'none' && voiceMode !== 'gemini' ? 'Rollen-Drehbuch erstellen' : 'Film produzieren (MP4)'}
             </button>
           )}
           {canResumeEpisode && !activePause && (
@@ -1275,14 +1357,36 @@ export function FilmDirectorView({
                         {sc.speechTurns?.map((turn, index) => (
                           <div key={index} className="my-2 space-y-1">
                             <p className="text-xs text-slate-200"><strong>{speakerLabel(turn.speakerId)}</strong> {turn.text}</p>
+                            {activeProject.directorVoice === 'gemini' && !turn.audioAssetId && (
+                              <select aria-label={`Gemini-Stimme für ${speakerLabel(turn.speakerId)}`} value={turn.geminiVoice ?? ''}
+                                disabled={savingRoleTake || savingGeminiVoice || directing}
+                                onChange={event => {
+                                  if (isGeminiCastVoice(event.target.value)) void saveGeminiRoleVoice(turn.speakerId, event.target.value);
+                                }}
+                                className="w-full min-h-[44px] rounded-lg bg-[#11151E] px-2 text-xs text-white">
+                                <option value="" disabled>Gemini-Stimme wählen</option>
+                                {GEMINI_CAST_VOICES.map(voice => <option key={voice} value={voice}>{voice}</option>)}
+                              </select>
+                            )}
                             <select aria-label={`Aufnahme für ${speakerLabel(turn.speakerId)}`} value={turn.audioAssetId ?? ''}
                               disabled={savingRoleTake || directing} onChange={event => void saveRoleTake(sc.id, index, event.target.value)}
                               className="w-full min-h-[44px] rounded-lg bg-[#11151E] px-2 text-xs text-white">
-                              <option value="">{turn.speakerId === 'narrator' ? 'Erzähler automatisch vertonen' : 'Rollenaufnahme auswählen'}</option>
+                              <option value="">{turn.geminiVoice ? 'Gemini-Stimme verwenden' : turn.speakerId === 'narrator' ? 'Erzähler automatisch vertonen' : 'Rollenaufnahme auswählen'}</option>
                               {(activeProject.assets ?? []).filter(asset => asset.type === 'audio').map(asset => (
                                 <option key={asset.id} value={asset.id}>{asset.title}</option>
                               ))}
                             </select>
+                            <details>
+                              <summary className="min-h-[34px] py-2 text-xs text-blue-200">Rollenzeile kostenlos mit Qwen erzeugen</summary>
+                              <p className="text-xs text-slate-400">Der Text dieser Zeile geht an den öffentlichen Hugging-Face-Space. Das kostenlose Kontingent ist begrenzt.</p>
+                              <div className="flex flex-wrap gap-2">
+                                {(['Vivian', 'Ryan'] as const).map(voice => (
+                                  <button key={voice} type="button" disabled={savingRoleTake || savingGeminiVoice || directing}
+                                    className="min-h-[44px] rounded-lg border border-white/10 px-3 text-xs text-white disabled:opacity-40"
+                                    onClick={() => void saveRoleTake(sc.id, index, { qwenVoice: voice })}>{voice}</button>
+                                ))}
+                              </div>
+                            </details>
                             <label className="block text-xs text-blue-200">Aufnahme hinzufügen
                               <input aria-label={`Datei für ${speakerLabel(turn.speakerId)}`} type="file" accept=".wav,.mp3,.m4a,.ogg,.webm,audio/wav,audio/mpeg,audio/mp4,audio/ogg,audio/webm"
                                 disabled={savingRoleTake || directing} className="block w-full text-xs text-slate-300"

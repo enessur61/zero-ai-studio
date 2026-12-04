@@ -1,4 +1,12 @@
-import type { FilmSpeechTurn } from '../src/types/zero.ts';
+import type { CharacterProfile, FilmSpeechTurn } from '../src/types/zero.ts';
+
+export const GEMINI_CAST_TTS_MODEL = 'gemini-3.8-flash-lite-tts';
+export const GEMINI_CAST_VOICES = ['Kore', 'Charon', 'Puck', 'Fenrir', 'Zephyr'] as const;
+export type GeminiCastVoice = CharacterProfile['voiceName'];
+
+export function isGeminiCastVoice(value: unknown): value is GeminiCastVoice {
+  return typeof value === 'string' && (GEMINI_CAST_VOICES as readonly string[]).includes(value);
+}
 
 export const CAST_VOICE_MODEL = 'ZERO Rollenmix';
 export interface SceneSpeech { narrationText?: string; dialogueText?: string; speechTurns?: FilmSpeechTurn[]; }
@@ -9,14 +17,17 @@ export function readSpeechTurns(value: unknown): FilmSpeechTurn[] | undefined {
   for (const turn of value) {
     if (!turn || typeof turn.speakerId !== 'string' || !/^[\w-]{1,100}$/u.test(turn.speakerId)
         || typeof turn.text !== 'string' || !turn.text.trim() || turn.text.trim().length > 420
+        || (turn.geminiVoice !== undefined && !isGeminiCastVoice(turn.geminiVoice))
         || (turn.audioAssetId !== undefined && (typeof turn.audioAssetId !== 'string' || !/^[\w-]{1,100}$/u.test(turn.audioAssetId)))) return;
-    turns.push({ speakerId: turn.speakerId, text: turn.text.trim(), ...(turn.audioAssetId && { audioAssetId: turn.audioAssetId }) });
+    turns.push({ speakerId: turn.speakerId, text: turn.text.trim(), ...(turn.audioAssetId && { audioAssetId: turn.audioAssetId }), ...(turn.geminiVoice && { geminiVoice: turn.geminiVoice }) });
   }
   return castSpeechSignature(turns.map(({ speakerId, text }) => ({ speakerId, text }))).length <= 3700 ? turns : undefined;
 }
 
 export function castSpeechSignature(turns: readonly FilmSpeechTurn[]): string {
-  return JSON.stringify(turns.map(turn => [turn.speakerId, turn.text, turn.audioAssetId ?? '']));
+  return JSON.stringify(turns.map(turn => [
+    turn.speakerId, turn.text, turn.audioAssetId ?? '', ...(turn.geminiVoice ? [turn.geminiVoice] : []),
+  ]));
 }
 
 /** Speak the authored lines in order, preserving both parts without repeating identical text. */

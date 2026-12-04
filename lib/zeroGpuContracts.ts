@@ -28,12 +28,16 @@ export function zeroGpuArguments(model: ZeroGpuModel, prompt: string, image: obj
  * The provider remains authoritative; never cut the original narration to fit.
  */
 export async function assertShortPcmWav(blob: Blob): Promise<void> {
-  const fail = () => new Error('SadTalker: vollständige PCM-WAV-Sprachaufnahme bis 2 Sekunden erforderlich (anonymes GPU-Kontingent).');
+  return assertZeroGpuPcmWav(blob, 2, 'SadTalker: vollständige PCM-WAV-Sprachaufnahme bis 2 Sekunden erforderlich (anonymes GPU-Kontingent).');
+}
+
+export async function assertZeroGpuPcmWav(blob: Blob, maxDuration: number, errorMessage: string, requireSignal = false): Promise<void> {
+  const fail = () => new Error(errorMessage);
   if (!['audio/wav','audio/wave','audio/x-wav'].includes(blob.type) || blob.size < 44 || blob.size > 2 * 1024 * 1024) throw fail();
   const v = new DataView(await blob.arrayBuffer());
   const tag = (i: number) => String.fromCharCode(...new Uint8Array(v.buffer,i,4));
   if (tag(0) !== 'RIFF' || tag(8) !== 'WAVE' || v.getUint32(4,true) + 8 !== v.byteLength) throw fail();
-  let rate = 0, align = 0, data = 0, foundFmt = false, foundData = false;
+  let rate = 0, align = 0, data = 0, dataStart = 0, foundFmt = false, foundData = false;
   let offset = 12;
   while (offset + 8 <= v.byteLength) {
     const id = tag(offset), length = v.getUint32(offset+4,true), start = offset+8;
@@ -46,11 +50,20 @@ export async function assertShortPcmWav(blob: Blob): Promise<void> {
       if (channels < 1 || channels > 2 || sampleRate < 8000 || sampleRate > 48000 || bits !== 16 || align !== channels*2 || rate !== sampleRate*align) throw fail();
     } else if (id === 'data') {
       if (foundData) throw fail();
-      foundData = true; data = length;
+      foundData = true; data = length; dataStart = start;
     }
     offset = start + length + (length % 2);
   }
-  if (offset !== v.byteLength || !foundFmt || !foundData || !data || data % align || data/rate > 2) throw fail();
+  if (offset !== v.byteLength || !foundFmt || !foundData || !data || data % align || data/rate > maxDuration) throw fail();
+  if (requireSignal) {
+    let high = -Infinity, low = Infinity;
+    for (let offset = dataStart; offset < dataStart + data && high - low < 32; offset += 2) {
+      const sample = v.getInt16(offset, true);
+      high = Math.max(high, sample);
+      low = Math.min(low, sample);
+    }
+    if (high - low < 32) throw fail();
+  }
 }
 
 /** Stable seed supports repeatability, not guaranteed facial identity. */

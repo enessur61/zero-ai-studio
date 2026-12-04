@@ -1,3 +1,4 @@
+import { GEMINI_CAST_TTS_MODEL, type GeminiCastVoice } from './sceneSpeech.ts';
 const DEFAULT_REQUEST_TIMEOUT_MS = 180_000;
 const volatileIdempotencyKeys = new Map<string, string>();
 
@@ -187,6 +188,20 @@ function waitForPiperRetry(delayMs: number, signal: AbortSignal): Promise<void> 
     signal.addEventListener('abort', onAbort, { once: true });
     if (signal.aborted) onAbort();
   });
+}
+
+export async function requestGeminiRoleVoice(text: string, voiceName: GeminiCastVoice, signal?: AbortSignal): Promise<string> {
+  const response = await apiRequest<{ audioDataUrl?: string; modelUsed?: string; voiceName?: string; costEur?: number }>('/api/audio/tts', {
+    method: 'POST',
+    body: JSON.stringify({ text, voiceName, roleVoice: true }),
+    signal,
+  });
+  signal?.throwIfAborted();
+  if (response.modelUsed !== GEMINI_CAST_TTS_MODEL || response.costEur !== 0 || response.voiceName !== voiceName ||
+      !response.audioDataUrl?.startsWith('data:audio/wav;base64,')) {
+    throw new Error('Das Studio hat keine bestätigte kostenlose WAV-Aufnahme für die gewählte Rollenstimme erhalten.');
+  }
+  return response.audioDataUrl;
 }
 
 /** The self-hosted German narrator. Recover only the same pending job; no provider fallback. */

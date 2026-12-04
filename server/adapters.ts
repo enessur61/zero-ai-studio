@@ -3,6 +3,7 @@ import {
   classifyProviderError,
   formatGermanApiError,
   getGeminiClient,
+  synthesizeGeminiSpeech,
   isExhaustedWithinCurrentDay,
   ThinkingLevel,
   withSingleProviderAttempt,
@@ -298,30 +299,13 @@ export async function runLiveModelTest(
     } else if (model.id === 'gemini-3.8-flash-lite-tts' || model.id === 'gemini-3.8-flash-tts') {
       // Validate the explicit free-only billing gate before recording any model-call allowance.
       // Client construction is local; no provider request is made here.
-      const ai = getGeminiClient();
       assertZeroBudgetModelAllowed(model.id, 'MODEL_HEALTH_TEST', db.budgetGuard, (e) =>
         recordBudgetAudit(db, e)
       );
-      const res = await withSingleProviderAttempt(
-        () =>
-          ai.models.generateContent({
-            model: model.id,
-            contents: [{ role: 'user', parts: [{ text: 'ZERO Audio Test.' }] }],
-            config: {
-              responseModalities: ['AUDIO'],
-              speechConfig: {
-                voiceConfig: { prebuiltVoiceConfig: { voiceName: 'Kore' } },
-              },
-            },
-          })
-      );
-      const audioPart = res.candidates?.[0]?.content?.parts?.find((p) => p.inlineData?.data);
-      const audioB64 = audioPart?.inlineData?.data;
-      model.testPassed = Boolean(audioB64 && audioB64.length > 100);
-      model.status = model.testPassed ? 'FUNKTIONIERT' : 'ADAPTER FEHLT';
-      model.lastTestMessage = model.testPassed
-        ? `WAV-Synthese erfolgreich (${Math.round((audioB64!.length * 0.75) / 1024)} KB Audio).`
-        : 'Keine Audiodaten empfangen.';
+      const wav = await synthesizeGeminiSpeech(model.id, 'Dies ist ein deutscher Sprachtest.', 'Kore', 'Ruhig und klar auf Deutsch.');
+      model.testPassed = true;
+      model.status = 'FUNKTIONIERT';
+      model.lastTestMessage = `WAV-Synthese erfolgreich (${Math.round((wav.length * 0.75) / 1024)} KB Audio).`;
     } else if (model.id === 'gemini-3.5-transcribe') {
       // Validate the explicit free-only billing gate before recording any model-call allowance.
       // Client construction is local; no provider request is made here.

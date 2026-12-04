@@ -1,6 +1,8 @@
 import { isZeroResourceOperationReplay, withZeroCostResourceOperation, ZeroResourceOperationReplayError, type ZeroResourceType } from './zeroCostResourceGuard.ts';
 import { createZeroIdempotencyKey, requireZeroPrincipal } from './zeroPrincipalContext.ts';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
+import { GEMINI_CAST_TTS_MODEL } from '../lib/sceneSpeech.ts';
+import { pcmBase64ToWavDataUrl } from './audioUtils.ts';
 import type { BudgetGuardState } from '../src/types/zero.ts';
 
 const ALLOWED_FREE_GEMINI_MODELS = new Set([
@@ -108,6 +110,40 @@ export function getGeminiClient(): GoogleGenAI {
     }) as typeof models.embedContent;
   }
   return sharedClient;
+}
+
+export async function synthesizeGeminiSpeech(modelId: string, text: string, voice: string, style: string): Promise<string> {
+  if (modelId !== GEMINI_CAST_TTS_MODEL && modelId !== 'gemini-3.8-flash-tts') {
+    throw new Error('Das Modell ist für kostenlose Gemini-Sprachausgabe nicht freigegeben.');
+  }
+  const client = getGeminiClient();
+  const request = {
+    model: modelId,
+    store: false,
+    input: [{ type: 'user_input' as const, content: [{ type: 'text' as const, text,
+      annotations: [{ type: 'speech_metadata' as const, style }],
+    }] }],
+    response_format: { type: 'audio' as const },
+    generation_config: { speech_config: [{ voice }] },
+  };
+  const payload = JSON.stringify(request);
+  const output = await withZeroCostResourceOperation({
+    provider: 'google-gemini-free', modelId, resourceType: 'audio', studio: 'ZERO AUDIO', action: 'GEMINI_TTS',
+    payload: request, inputBytes: Buffer.byteLength(payload), principal: requireZeroPrincipal(),
+    idempotencyKey: createZeroIdempotencyKey(`gemini.interactions.tts:${payload}`),
+  }, async () => {
+    const interaction = await client.interactions.create(request, { maxRetries: 0, timeout: 60_000 });
+    const audio = interaction.output_audio;
+    if (!audio?.data || audio.data.length > 12 * 1024 * 1024 ||
+        (audio.mime_type && !/^audio\/(?:wav|l16)(?:;|$)/i.test(audio.mime_type))) {
+      throw new Error('Gemini hat keine vollständige WAV- oder PCM-Aufnahme geliefert.');
+    }
+    const wav = pcmBase64ToWavDataUrl(audio.data, audio.mime_type, { sampleRate: audio.sample_rate, channels: audio.channels });
+    if (wav.length < 100) throw new Error('Gemini lieferte eine leere Sprachaufnahme.');
+    return wav;
+  }, process.env, undefined, undefined, classifyGeminiResourceError);
+  if (isZeroResourceOperationReplay(output)) throw new ZeroResourceOperationReplayError(output.operation);
+  return output;
 }
 
 function getTodayUtcDate(): string {

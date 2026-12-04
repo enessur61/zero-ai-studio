@@ -17,10 +17,10 @@ function pausedByProvider(payload: string): ZeroGpuProductionPausedError {
     /(?:\b(?:zerogpu|gpu)\s+quota\b.{0,30}\b(?:exceeded|exhausted)\b|\b(?:exceeded|exhausted)\b.{0,35}\b(?:zerogpu|gpu)\s+quota\b)/i.test(message);
   return new ZeroGpuProductionPausedError(quota
     ? 'Hugging Face meldet ein ausgeschöpftes ZeroGPU-Kontingent. Die Episode kann später fortgesetzt werden.'
-    : 'Hugging Face hat die Clip-Erzeugung abgebrochen. Der genaue Grund ist unbestätigt.');
+    : 'Hugging Face hat die Medienerzeugung abgebrochen. Der genaue Grund ist unbestätigt.');
 }
 
-function zeroGpuRequest(active: AbortSignal, fetcher: typeof fetch) {
+export function zeroGpuRequest(active: AbortSignal, fetcher: typeof fetch) {
   return async (url: string, init: RequestInit = {}) => {
     active.throwIfAborted();
     const response = await fetcher(url, { ...init, credentials: 'omit', redirect: 'error', signal: active, cache: 'no-store' });
@@ -35,7 +35,7 @@ function zeroGpuRequest(active: AbortSignal, fetcher: typeof fetch) {
   };
 }
 
-async function verifyZeroGpuContract(contract: ReturnType<typeof zeroGpuContract>, request: ReturnType<typeof zeroGpuRequest>) {
+export async function verifyZeroGpuContract(contract: { space: string; origin: string; endpoint: string; parameters: readonly string[] }, request: ReturnType<typeof zeroGpuRequest>) {
   const runtime = await (await request(`https://huggingface.co/api/spaces/${contract.space}/runtime`)).json();
   if (runtime?.stage !== 'RUNNING' || runtime?.hardware?.current !== 'zero-a10g' || runtime?.hardware?.requested !== 'zero-a10g') throw new Error('Öffentlicher ZeroGPU-Betrieb nicht bestätigt. Kein Auftrag gestartet.');
   const info = await (await request(contract.origin + '/gradio_api/info')).json();
@@ -57,6 +57,33 @@ export async function checkZeroGpuAvailability(model: ZeroGpuModel, signal?: Abo
     if (error instanceof TypeError || error instanceof SyntaxError) throw new Error('ZeroGPU-Status konnte im Browser nicht gelesen werden.');
     throw error;
   }
+}
+
+export async function readZeroGpuResult(events: Response, active: AbortSignal): Promise<unknown> {
+  const reader = events.body?.getReader();
+  if (!reader) throw new Error('ZeroGPU-Ergebnisstream fehlt.');
+  const decoder = new TextDecoder();
+  let pending = '', result: unknown;
+  try {
+    while (true) {
+      active.throwIfAborted();
+      const { done, value } = await reader.read();
+      if (done) break;
+      pending += decoder.decode(value, { stream: true });
+      if (pending.length > 256000) throw new Error('ZeroGPU-Ergebnisstream zu groß.');
+      pending = pending.replace(/\r\n/g, '\n');
+      let end: number;
+      while ((end = pending.indexOf('\n\n')) >= 0) {
+        const block = pending.slice(0, end); pending = pending.slice(end + 2);
+        const event = block.split('\n').find(line => line.startsWith('event:'))?.slice(6).trim();
+        const data = block.split('\n').filter(line => line.startsWith('data:')).map(line => line.slice(5).trimStart()).join('\n');
+        if (event === 'error') throw pausedByProvider(data);
+        if (event === 'complete') { result = JSON.parse(data); break; }
+      }
+      if (result !== undefined) break;
+    }
+  } finally { void reader.cancel().catch(() => undefined); }
+  return result;
 }
 
 export async function generateZeroGpuVideo(input: ZeroGpuVideoInput, signal?: AbortSignal, fetcher: typeof fetch = fetch): Promise<Blob> {
@@ -94,29 +121,7 @@ export async function generateZeroGpuVideo(input: ZeroGpuVideoInput, signal?: Ab
   const submitted = await (await request(call, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ data: zeroGpuArguments(model, prompt, image, audio, seed, input.durationSec) }) })).json();
   if (typeof submitted?.event_id !== 'string' || !/^[\w-]{1,128}$/.test(submitted.event_id)) throw new Error('ZeroGPU-Auftrag nicht bestätigt.');
   const events = await request(call + '/' + submitted.event_id);
-  const reader = events.body?.getReader();
-  if (!reader) throw new Error('ZeroGPU-Ergebnisstream fehlt.');
-  const decoder = new TextDecoder();
-  let pending = '', result: unknown;
-  try {
-    while (true) {
-      active.throwIfAborted();
-      const { done, value } = await reader.read();
-      if (done) break;
-      pending += decoder.decode(value, { stream: true });
-      if (pending.length > 256000) throw new Error('ZeroGPU-Ergebnisstream zu groß.');
-      pending = pending.replace(/\r\n/g, '\n');
-      let end: number;
-      while ((end = pending.indexOf('\n\n')) >= 0) {
-        const block = pending.slice(0, end); pending = pending.slice(end + 2);
-        const event = block.split('\n').find(line => line.startsWith('event:'))?.slice(6).trim();
-        const data = block.split('\n').filter(line => line.startsWith('data:')).map(line => line.slice(5).trimStart()).join('\n');
-        if (event === 'error') throw pausedByProvider(data);
-        if (event === 'complete') { result = JSON.parse(data); break; }
-      }
-      if (result !== undefined) break;
-    }
-  } finally { void reader.cancel().catch(() => undefined); }
+  const result = await readZeroGpuResult(events, active);
   const output = Array.isArray(result) ? result[0] : null;
   const file = output?.video ?? output;
   if (typeof file?.url !== 'string') throw new Error('ZeroGPU-Modell hat keinen Videoclip geliefert.');

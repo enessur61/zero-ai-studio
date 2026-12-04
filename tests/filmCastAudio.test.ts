@@ -20,6 +20,10 @@ test('casts never reuse a single narrator recording or an old role assignment', 
   const reassigned = { ...scene, speechTurns: turns.map(turn => ({ ...turn, audioAssetId: 'different' })) };
   assert.equal(assignMatchingVoiceAssets([reassigned], [], 'piper').scenes[0].audioDataUrl, undefined);
   assert.equal(readSpeechTurns([{ speakerId: 'bad role', text: 'Satz' }]), undefined);
+  const recast = turns.map(turn => ({ ...turn, geminiVoice: 'Kore' as const }));
+  assert.notEqual(castSpeechSignature(turns), castSpeechSignature(recast));
+  assert.deepEqual(readSpeechTurns(recast), recast);
+  assert.equal(readSpeechTurns([{ speakerId: 'narrator', text: 'Satz', geminiVoice: 'unknown' }]), undefined);
 });
 
 test('missing character takes stop the mix before the narrator is called', async () => {
@@ -60,6 +64,22 @@ test('a scene mixes a narrator and a character take in script order with a short
     assert.equal(result.modelUsed, CAST_VOICE_MODEL);
     assert.deepEqual(output!.subarray(0, 800), expected[0].getChannelData(0));
     assert.ok(output!.subarray(800, 1400).every(sample => sample === 0));
+    assert.deepEqual(output!.subarray(1400), expected[1].getChannelData(0));
+    const cloudTurns = [{ ...turns[0], geminiVoice: 'Charon' as const }, { ...turns[1], audioAssetId: undefined, geminiVoice: 'Kore' as const }];
+    const requested: unknown[] = [];
+    await renderFilmCast(cloudTurns, [], {
+      sampleRate, createBuffer: (_channels, length) => {
+        output = new Float32Array(length);
+        return { sampleRate, length, numberOfChannels: 1, getChannelData: () => output } as AudioBuffer;
+      },
+    }, async url => url === 'clip:narrator' ? expected[0] : expected[1],
+    async () => assert.fail('Ein Gemini-Dialog darf nicht zur lokalen Erzählerstimme wechseln.'), id => id, undefined,
+    async (text, voice) => {
+      requested.push([text, voice]);
+      return voice === 'Charon' ? 'clip:narrator' : 'clip:mara';
+    });
+    assert.deepEqual(requested, [['Es regnet.', 'Charon'], ['Wer ist da?', 'Kore']]);
+    assert.deepEqual(output!.subarray(0, 800), expected[0].getChannelData(0));
     assert.deepEqual(output!.subarray(1400), expected[1].getChannelData(0));
   } finally { globalThis.FileReader = original; }
 });
