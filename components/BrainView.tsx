@@ -1,3 +1,5 @@
+import type { StudioTask } from '../lib/studioSession.ts';
+import { useStudioDraft } from '../lib/useStudioDraft.ts';
 import { useEffect, useState } from 'react';
 import {
   Bot,
@@ -35,6 +37,7 @@ interface BrainViewProps {
   initialRuns: AutomationRun[];
   initialMode?: 'assistant' | 'web' | 'automation';
   onUseAsFilmIdea?: (idea: string) => void;
+  onTaskChange?: (task: StudioTask | null) => void;
 }
 
 export function BrainView({
@@ -43,6 +46,7 @@ export function BrainView({
   initialRuns,
   initialMode = 'assistant',
   onUseAsFilmIdea,
+  onTaskChange,
 }: BrainViewProps) {
   const [mode, setMode] = useState<'assistant' | 'web' | 'automation'>(initialMode);
 
@@ -52,7 +56,7 @@ export function BrainView({
 
   // Assistant state
   const [messages, setMessages] = useState<ChatMessage[]>(initialMessages);
-  const [input, setInput] = useState('');
+  const [input, setInput] = useStudioDraft<string>('brain-message', '');
   const [selectedModel, setSelectedModel] = useState<string>('auto');
   const [useWebSearch, setUseWebSearch] = useState(false);
   const [selectedProjectId, setSelectedProjectId] = useState('');
@@ -200,6 +204,9 @@ export function BrainView({
   const [autoLoading, setAutoLoading] = useState(false);
   const [autoError, setAutoError] = useState<string | null>(null);
   const [confirmingRunId, setConfirmingRunId] = useState<string | null>(null);
+  useEffect(() => {
+    onTaskChange?.(webgpuModelLoading ? { state: 'running', label: webgpuProgress?.text || 'Lokales Sprachmodell wird geladen', percent: Math.round((webgpuProgress?.progress || 0) * 100) } : chatLoading || researchLoading || autoLoading ? { state: 'running', label: chatLoading ? 'Antwort wird erstellt' : researchLoading ? 'Recherche läuft' : 'Automation läuft', percent: 0 } : null);
+  }, [onTaskChange, webgpuModelLoading, webgpuProgress, chatLoading, researchLoading, autoLoading]);
 
   async function handleNativeDiagnostics() {
     if (selectedModel !== 'apple-foundation-model' || nativeDiagnosticsLoading) return;
