@@ -1,3 +1,4 @@
+import { chooseAutomaticFilmVoice } from '../lib/intelligentModelRouter.ts';
 import { useStudioDraft } from '../lib/useStudioDraft.ts';
 import { sessionStorageOrUndefined, recoverFilmCheckpoint, saveFilmCheckpoint, type StudioTask } from '../lib/studioSession.ts';
 import { productionMediaDigest, productionSignature } from '../lib/productionSignature.ts';
@@ -106,6 +107,7 @@ export function FilmDirectorView({
   const [allowOwnServerCpuMp4, setAllowOwnServerCpuMp4] = useState(false);
   const [mixProjectMusic, setMixProjectMusic] = useStudioDraft<boolean>('film-music', true);
   const [voiceMode, setVoiceMode] = useState<NonNullable<StudioProject['directorVoice']>>('device');
+  const [autoVoice, setAutoVoice] = useState(true);
   const [piperStatus, setPiperStatus] = useState('');
   const [roleDialogue, setRoleDialogue] = useState(false);
   const [geminiVoiceStatus, setGeminiVoiceStatus] = useState('');
@@ -432,7 +434,7 @@ export function FilmDirectorView({
     const localFinish = finishMode !== undefined;
     const revoiceSavedCut = finishMode === 'device';
     const resumeProject = projects.find(project => project.id === resumeProjectId);
-    const selectedVoice = switchVoice ?? (revoiceSavedCut ? 'device' : resumeProject?.directorVoice ?? voiceMode);
+    let selectedVoice: NonNullable<StudioProject['directorVoice']> = switchVoice ?? (revoiceSavedCut ? 'device' : resumeProject?.directorVoice ?? (autoVoice ? 'device' : voiceMode));
     const localRoleFallback = Boolean(switchVoice || (!revoiceSavedCut && resumeProject?.directorLocalRoleFallback));
     const useVoice = selectedVoice !== 'none';
     const savedMode = resumeProject?.directorMode;
@@ -485,8 +487,21 @@ export function FilmDirectorView({
     setProductionProgress({ percent: 1, label: resumeProjectId ? 'ZERO lädt die gespeicherte Episode …' : 'ZERO startet die autonome Episode …' });
     let resumableProjectId: string | undefined = resumeProjectId;
     if (resumeProjectId) saveFilmCheckpoint(sessionStorageOrUndefined(), resumeProjectId);
-    const deviceVoice = selectedVoice === 'device' ? createDevicePiperSession() : undefined;
+    let deviceVoice: ReturnType<typeof createDevicePiperSession> | undefined;
     try {
+      if (!resumeProjectId && !localFinish && autoVoice) {
+        setProductionProgress({ percent: 2, label: 'ZERO AUTO prüft die kostenlose Thorsten-Stimme …' });
+        let piperStatus: unknown;
+        const probeSignal = AbortSignal.any([abortController.signal, AbortSignal.timeout(8000)]);
+        try {
+          const status = await apiRequest<{ status: string }>('/api/audio/tts/piper/status', { signal: probeSignal });
+          piperStatus = status.status;
+        } catch { abortController.signal.throwIfAborted(); }
+        const automatic = chooseAutomaticFilmVoice(piperStatus, Boolean(prewarmedAudioContext && typeof Worker !== 'undefined'));
+        if (!automatic) throw new Error('ZERO AUTO: Keine verfügbare Thorsten-Stimme. Keine kostenpflichtige oder synthetische Ersatzstimme gestartet.');
+        selectedVoice = automatic;
+      }
+      deviceVoice = selectedVoice === 'device' ? createDevicePiperSession() : undefined;
       const voiceTimingContext = prewarmedAudioContext;
       const voiceDurations = new Map<string, number>();
       const measureVoiceDuration = voiceTimingContext ? async (url: string, signal?: AbortSignal) => {
@@ -620,6 +635,7 @@ export function FilmDirectorView({
               project = switched.project;
               if (isCurrentProduction()) {
                 onProjectUpdated(project);
+                setAutoVoice(false);
                 setVoiceMode(switchVoice);
               }
             } else if (!revoiceSavedCut && ((project.directorVoice !== undefined && project.directorVoice !== selectedVoice) ||
@@ -648,6 +664,10 @@ export function FilmDirectorView({
             return { project: { ...project, scenes } };
           }
           await verifySelectedVoice(signal, autoQwenRoles);
+          if (strictClipRun) {
+            await checkZeroGpuAvailability('ltx23', signal);
+            if (sendClipReferences && sendAudioReferences) await checkZeroGpuAvailability('ltx25audio', signal);
+          }
           const draft = await apiRequest<{
             project: StudioProject;
             imageGenerationWarnings?: string[];
@@ -1238,9 +1258,10 @@ export function FilmDirectorView({
           </label>
           <label className="block space-y-1 text-xs text-slate-300">
             <span>Sprecherstimme</span>
-            <select value={voiceMode} disabled={directing}
-              onChange={(event) => setVoiceMode(event.target.value === 'piper' ? 'piper' : event.target.value === 'gemini' ? 'gemini' : event.target.value === 'qwen' ? 'qwen' : event.target.value === 'none' ? 'none' : event.target.value === 'local' ? 'local' : 'device')}
+            <select value={autoVoice ? 'auto' : voiceMode} disabled={directing}
+              onChange={(event) => { setAutoVoice(event.target.value === 'auto'); setVoiceMode(event.target.value === 'piper' ? 'piper' : event.target.value === 'gemini' ? 'gemini' : event.target.value === 'qwen' ? 'qwen' : event.target.value === 'none' ? 'none' : event.target.value === 'local' ? 'local' : 'device'); }}
               className="w-full min-h-[44px] bg-[#090B10] border border-white/[0.1] rounded-xl px-3 text-white">
+              <option value="auto">ZERO AUTO · geprüfte kostenlose Thorsten-Stimme</option>
               <option value="device">Deutsch · Thorsten CC0 (auf diesem Gerät)</option>
               <option value="gemini">Deutsch · Gemini Free für Erzähler und Figuren</option>
               <option value="qwen">Deutsch · Qwen ZeroGPU für Erzähler und Figuren (online)</option>
@@ -1259,7 +1280,8 @@ export function FilmDirectorView({
           </label>
           {voiceMode === 'qwen' && <p className="text-xs text-slate-400">Öffentlicher kostenloser ZeroGPU-Space: Sprechertexte werden übermittelt. Erzähler Ryan; Figuren Ryan oder Vivian. Fertige Aufnahmen werden archiviert. Kein lokaler Modell-Download; bei erschöpftem Kontingent Episode fortsetzen.</p>}
           {voiceMode === 'gemini' && <p role="status" className="text-xs text-slate-400">{geminiVoiceStatus}</p>}
-          {voiceMode === 'device' && <p className="text-xs text-slate-400">Beim ersten Einsatz lädt ZERO das Sprachmodell und die Aussprache-Dateien. Der Sprechertext wird auf deinem Gerät verarbeitet.</p>}
+          {autoVoice && <p className="text-xs text-slate-400">ZERO prüft den eigenen Piper-Worker und wählt sonst Thorsten auf dem Gerät. Keine öffentliche Sprach-KI ohne Rollenfreigabe. Ein lokaler Modell-Download kann erforderlich sein.</p>}
+          {!autoVoice && voiceMode === 'device' && <p className="text-xs text-slate-400">Beim ersten Einsatz lädt ZERO das Sprachmodell und die Aussprache-Dateien. Der Sprechertext wird auf deinem Gerät verarbeitet.</p>}
           {voiceMode === 'piper' && <p role="status" className="text-xs text-slate-400">{piperStatus}</p>}
           <label className="flex items-center gap-2 text-xs text-slate-300 min-h-[40px] cursor-pointer">
             <input type="checkbox" checked={mixProjectMusic} disabled={directing} onChange={(event) => setMixProjectMusic(event.target.checked)} />
