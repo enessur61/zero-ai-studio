@@ -211,7 +211,7 @@ export interface StudioProject {
   status: 'Konzept' | 'In Produktion' | 'Schnittbereit' | 'Exportiert';
   /** Production mode selected when the Director created the episode. */
   directorMode?: 'storyboard' | 'ltx-full';
-  directorVoice?: 'device' | 'local' | 'piper' | 'gemini' | 'none';
+  directorVoice?: 'device' | 'local' | 'piper' | 'gemini' | 'qwen' | 'none';
   version: number;
   createdAt: string;
   updatedAt: string;
