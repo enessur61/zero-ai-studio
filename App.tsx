@@ -1,3 +1,4 @@
+import { WEBGPU_PENDING_EVENT } from './lib/webgpuPendingModels.ts';
 import { getPendingWebGPULocalModelIds } from './lib/webgpuLocalModel.ts';
 import { Component, lazy, Suspense, useCallback, useEffect, useRef, useState, type ErrorInfo, type FormEvent, type ReactNode } from 'react';
 import {
@@ -105,6 +106,17 @@ export default function App() {
     return count ? { state: 'interrupted', label: count + ' angefangene Modellaufträge · im Model Hub fortsetzen', percent: 0 } : null;
   });
   const [brainTask, setBrainTask] = useState<StudioTask | null>(null);
+  useEffect(() => {
+    const refresh = () => {
+      const count = getPendingWebGPULocalModelIds().length;
+      setModelTask(current => current?.state === 'running' ? current : count
+        ? { state: 'interrupted', label: count + ' angefangene Modellaufträge · im Model Hub fortsetzen', percent: 0 }
+        : null);
+    };
+    window.addEventListener(WEBGPU_PENDING_EVENT, refresh);
+    window.addEventListener('pageshow', refresh);
+    return () => { window.removeEventListener(WEBGPU_PENDING_EVENT, refresh); window.removeEventListener('pageshow', refresh); };
+  }, []);
   const [mobileSheetOpen, setMobileSheetOpen] = useState(false);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
