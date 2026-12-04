@@ -211,7 +211,15 @@ export function FilmDirectorView({
     try {
       await checkZeroGpuAvailability('ltx23', controller.signal);
       if (sendClipReferences && sendAudioReferences) await checkZeroGpuAvailability('ltx25audio', controller.signal);
-      message = 'ZeroGPU-Space(s) erreichbar und ausgewählte LTX-Schnittstellen bestätigt. Kontingent und Clip-Erzeugung sind noch offen.';
+      const selectedCheckVoice = activePause ? activeProject?.directorVoice ?? voiceMode : voiceMode;
+      if (selectedCheckVoice === 'qwen' || (roleDialogue && selectedCheckVoice !== 'gemini' && selectedCheckVoice !== 'none' && !(activePause && activeProject?.directorLocalRoleFallback))) {
+        await checkQwenAvailability(controller.signal);
+      }
+      if (selectedCheckVoice === 'gemini') {
+        const { status } = await apiRequest<{ status: string }>('/api/audio/tts/status', { signal: controller.signal });
+        if (status !== 'eligible') throw new Error(geminiVoiceStatusMessage(status));
+      }
+      message = 'Ausgewählte ZeroGPU-Schnittstellen und angeforderte Cloud-Stimmfreigaben geprüft. Restkontingent und Medienerzeugung sind noch nicht bestätigt.';
     } catch (error) {
       message = error instanceof Error ? error.message : 'ZeroGPU-Status konnte nicht geprüft werden.';
     }
@@ -406,7 +414,7 @@ export function FilmDirectorView({
     const revoiceSavedCut = finishMode === 'device';
     const resumeProject = projects.find(project => project.id === resumeProjectId);
     const selectedVoice = switchVoice ?? (revoiceSavedCut ? 'device' : resumeProject?.directorVoice ?? voiceMode);
-    const localRoleFallback = Boolean(switchVoice || (!localFinish && resumeProject?.directorLocalRoleFallback));
+    const localRoleFallback = Boolean(switchVoice || (!revoiceSavedCut && resumeProject?.directorLocalRoleFallback));
     const useVoice = selectedVoice !== 'none';
     const savedMode = resumeProject?.directorMode;
     const strictClipRun = !localFinish && (savedMode ? savedMode === 'ltx-full' : fullClipMode);
