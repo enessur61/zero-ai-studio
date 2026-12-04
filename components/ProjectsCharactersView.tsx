@@ -12,7 +12,7 @@ interface ProjectsCharactersViewProps {
   onProjectDeleted: (id: string) => void;
   onProjectUpdated: (p: StudioProject) => void;
   onCharacterCreated: (c: CharacterProfile) => void;
-  onOpenDirector: () => void;
+  onOpenDirector: (projectId: string) => void;
   onLoadAudioAsset: (asset: ProjectAsset) => void;
 }
 
@@ -235,7 +235,7 @@ export function ProjectsCharactersView({
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
                     <button
-                      onClick={onOpenDirector}
+                      onClick={() => onOpenDirector(p.id)}
                       className="min-h-[38px] px-3 rounded-lg bg-[#F43F5E] text-white text-xs font-medium"
                     >
                       In Regie öffnen
