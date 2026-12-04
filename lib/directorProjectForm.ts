@@ -5,6 +5,9 @@ export interface DirectorSavedInput {
   generateImages: boolean;
   roleDialogue: boolean;
   mixProjectMusic: boolean;
+  sendClipReferences?: boolean;
+  sendAudioReferences?: boolean;
+  allowOwnServerCpuMp4?: boolean;
 }
 type Voice = 'device' | 'local' | 'piper' | 'gemini' | 'qwen' | 'none';
 interface DirectorProjectFormSource {
@@ -34,8 +37,12 @@ export function restoreDirectorProjectForm(project: DirectorProjectFormSource) {
     fullClipMode: project.directorMode === 'ltx-full',
     voiceMode: voice ?? 'device',
     autoVoice: !voice,
-    roleDialogue: saved?.roleDialogue ?? project.scenes.some(scene => scene.speechTurns?.some(turn => turn.speakerId !== 'narrator')),
+    // Legacy speech turns alone are not authorization for a new public Qwen call.
+    roleDialogue: saved?.roleDialogue ?? (voice === 'gemini' || voice === 'qwen'),
     mixProjectMusic: saved?.mixProjectMusic ?? false,
+    previousClipReferences: saved?.sendClipReferences === true,
+    previousAudioReferences: saved?.sendClipReferences === true && saved?.sendAudioReferences === true,
+    previousCpuMp4: saved?.allowOwnServerCpuMp4 === true,
   };
 }
 export function findDirectorSeries(projectId: string, series: readonly { id: string; projectIds: readonly string[]; archivedAt?: string | null }[]): string {
