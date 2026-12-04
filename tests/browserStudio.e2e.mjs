@@ -206,6 +206,7 @@ try {
 
   // Film Director: exercise the editor surface but never submit a generation request.
   await openStudio('FILM DIRECTOR', 'ZERO FILM DIRECTOR');
+  await main.locator('summary').filter({ hasText: 'Serien & Kontinuität' }).click();
   await main.getByPlaceholder('Neue Serie anlegen').fill('ZERO browser smoke only');
 
   // Projects: create a real project through the visible UI and verify it appears.
