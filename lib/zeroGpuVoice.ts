@@ -49,3 +49,79 @@ export async function generateQwenGermanTake(text: string, voice: QwenGermanVoic
   active.throwIfAborted();
   return blob;
 }
+
+export const QWEN_ROLE_MODEL = 'Qwen3-TTS 0.6B ZeroGPU';
+
+/** Stable role identifier, not a mutable display name. */
+export function qwenRoleLabel(speakerId: string, voice: QwenGermanVoice): string {
+  const label = `Qwen:${voice}:${speakerId}`;
+  if (!/^[\w-]{1,100}$/.test(speakerId) || label.length > 100) throw new Error('Ungültige Qwen-Rollen-ID.');
+  return label;
+}
+
+type RoleProject = Pick<import('../src/types/zero.ts').StudioProject, 'id' | 'version' | 'scenes' | 'assets'>;
+type RoleAsset = import('../src/types/zero.ts').ProjectAsset;
+type SpeechTurn = import('../src/types/zero.ts').FilmSpeechTurn;
+
+/** Prepare each missing character take once. Persist every successful take before requesting the next.
+ * A resumed run can recover exact takes even if the previous run stopped before saving scene bindings.
+ */
+export async function prepareQwenCast<P extends RoleProject>(
+  project: P,
+  chooseVoice: (speakerId: string) => QwenGermanVoice,
+  io: {
+    synthesize: (turn: SpeechTurn, voice: QwenGermanVoice, signal?: AbortSignal) => Promise<string>;
+    save: (asset: Pick<RoleAsset, 'type' | 'title' | 'url' | 'modelId' | 'sourceText' | 'voiceLabel'>, signal?: AbortSignal) => Promise<{ asset: RoleAsset; project: P }>;
+  },
+  signal?: AbortSignal,
+  maxNewTakes = 12,
+): Promise<P> {
+  if (!Number.isInteger(maxNewTakes) || maxNewTakes < 0 || maxNewTakes > 200) throw new Error('Ungültiges Rollenlimit.');
+  const signature = (p: RoleProject) => JSON.stringify(p.scenes.map(s => [s.id, s.speechTurns, s.narrationText, s.dialogueText]));
+  const original = signature(project);
+  let latest = project;
+  let count = 0;
+  const bindings = new Map<string, SpeechTurn[]>();
+  for (const scene of project.scenes) {
+    if (!scene.speechTurns?.length) continue;
+    const turns: SpeechTurn[] = [];
+    for (const turn of scene.speechTurns) {
+      signal?.throwIfAborted();
+      if (turn.speakerId === 'narrator' && !turn.audioAssetId) { turns.push(turn); continue; }
+      const linked = latest.assets.find(a => a.id === turn.audioAssetId && a.type === 'audio');
+      if (linked && (linked.sourceText === undefined || linked.sourceText === turn.text)) { turns.push(turn); continue; }
+      const voices = (['Vivian', 'Ryan'] as const).filter(voice => latest.assets.some(a =>
+        a.type === 'audio' && a.modelId === QWEN_ROLE_MODEL && a.voiceLabel === qwenRoleLabel(turn.speakerId, voice)));
+      if (voices.length > 1) throw new Error(`Mehrdeutige Qwen-Stimme für ${turn.speakerId}. Bitte eine Stimme zuordnen.`);
+      const voice = voices[0] ?? chooseVoice(turn.speakerId);
+      const voiceLabel = qwenRoleLabel(turn.speakerId, voice);
+      const matches = (a: RoleAsset) => a.type === 'audio' && a.modelId === QWEN_ROLE_MODEL &&
+        a.voiceLabel === voiceLabel && a.sourceText === turn.text && a.url.startsWith('data:audio/wav;base64,');
+      let take = latest.assets.find(matches);
+      if (!take) {
+        if (count >= maxNewTakes) throw new Error('Rollenaufnahmen gespeichert. Kostenloses Produktionskontingent dieses Durchlaufs erreicht; Episode fortsetzen.');
+        if (latest.assets.length >= 200) throw new Error('Projekt-Assetlimit erreicht.');
+        count++;
+        const url = await io.synthesize(turn, voice, signal);
+        signal?.throwIfAborted();
+        if (!url.startsWith('data:audio/wav;base64,') || url.length > 3 * 1024 * 1024) throw new Error('Ungültige Qwen-Sprachaufnahme.');
+        const saved = await io.save({ type: 'audio', title: `Qwen ${voice} · ${turn.text.slice(0, 60)}`, url,
+          modelId: QWEN_ROLE_MODEL, sourceText: turn.text, voiceLabel }, signal);
+        signal?.throwIfAborted();
+        if (saved.project.id !== project.id || signature(saved.project) !== original) throw new Error('Drehbuch wurde zwischenzeitlich geändert. Episode neu öffnen.');
+        take = saved.project.assets.find(a => a.id === saved.asset.id && matches(a));
+        if (!take) throw new Error('Rollenaufnahme wurde nicht im Projekt bestätigt.');
+        latest = saved.project;
+      }
+      turns.push({ ...turn, audioAssetId: take.id });
+    }
+    bindings.set(scene.id, turns);
+  }
+  signal?.throwIfAborted();
+  const scenes = latest.scenes.map(scene => {
+    const turns = bindings.get(scene.id);
+    return turns && JSON.stringify(turns) !== JSON.stringify(scene.speechTurns)
+      ? { ...scene, speechTurns: turns, audioDataUrl: undefined, voiceover: undefined } : scene;
+  });
+  return { ...latest, scenes };
+}
