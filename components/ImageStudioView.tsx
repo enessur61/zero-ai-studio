@@ -1,3 +1,4 @@
+import { detectFilmStyleIntent, FILM_STYLES } from '../lib/filmStyleIntent.ts';
 import { useStudioDraft } from '../lib/useStudioDraft.ts';
 import { useState } from 'react';
 import {
@@ -71,7 +72,7 @@ export function ImageStudioView({
   const [prompt, setPrompt] = useStudioDraft<string>('image-prompt',
     'Regnerische Berliner Straße bei Nacht, nasse Pflastersteine mit warmen Laternenreflexionen, Neo-Noir Kinostil'
   );
-  const [model, setModel] = useState<'flux' | 'turbo' | 'sana'>('flux');
+  const [model, setModel] = useState<'auto' | 'flux' | 'turbo' | 'sana'>('auto');
   const [aspectRatio, setAspectRatio] = useStudioDraft<'16:9' | '9:16' | '1:1' | '4:3'>('image-format', '16:9', value => ['16:9','9:16','1:1','4:3'].includes(value));
   const [characterId, setCharacterId] = useStudioDraft<string>('image-character', '');
   const [targetProjectId, setTargetProjectId] = useState(projects[0]?.id ?? '');
@@ -115,7 +116,7 @@ export function ImageStudioView({
       const character = characters.find((item) => item.id === characterId);
       const fullPrompt = [
         prompt.trim(),
-        style.trim(),
+        style.trim() || FILM_STYLES.filter(item => detectFilmStyleIntent(prompt).styles.includes(item.id)).map(item => item.direction).join('. '),
         character ? `Character continuity: ${character.consistencyPrompt || character.appearance || character.name}` : '',
         character ? `Face and clothing consistency: ${character.faceFeatures}; ${character.clothing}` : '',
       ].filter(Boolean).join(', ');
@@ -262,9 +263,10 @@ export function ImageStudioView({
               <label className="text-xs text-slate-400 block mb-1">Cloud-Modell</label>
               <select
                 value={model}
-                onChange={(e) => setModel(e.target.value as 'flux' | 'turbo' | 'sana')}
+                onChange={(e) => setModel(e.target.value as 'auto' | 'flux' | 'turbo' | 'sana')}
                 className="w-full min-h-[44px] bg-[#090B10] border border-white/[0.1] rounded-xl px-3 text-base sm:text-xs text-white focus:outline-none focus:border-[#2563EB]"
               >
+                <option value="auto">ZERO AUTO · verfügbarer geprüfter Bildadapter</option>
                 <option value="flux">FLUX.1 Schnell · Cloudflare Free</option>
                 <option value="turbo" disabled>SD Turbo · nicht verfügbar</option>
                 <option value="sana" disabled>Sana · nicht verfügbar</option>
