@@ -120,6 +120,7 @@ export default function App() {
   const [memories, setMemories] = useState<MemoryEntry[]>([]);
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
   const [directorIdea, setDirectorIdea] = useState<string | undefined>(undefined);
+  const [directorProjectRequest, setDirectorProjectRequest] = useState<{ projectId: string } | null>(null);
   const [automationRuns, setAutomationRuns] = useState<AutomationRun[]>([]);
   const [backups, setBackups] = useState<SystemBackupMeta[]>([]);
   const [backupConfig, setBackupConfig] = useState<BackupConfigState>({
@@ -156,6 +157,7 @@ export default function App() {
       setVisitedStudios([]);
       setActiveTab('home');
       setDirectorIdea(undefined);
+      setDirectorProjectRequest(null);
       setAuthRequired(true);
       setLoading(false);
       setAuthStatusLoading(false);
@@ -295,6 +297,7 @@ export default function App() {
       setVisitedStudios([]);
       setActiveTab('home');
       setDirectorIdea(undefined);
+      setDirectorProjectRequest(null);
       setAuthRequired(true);
       setAuthPassword('');
       setMobileSheetOpen(false);
@@ -532,6 +535,7 @@ export default function App() {
               initialRuns={automationRuns}
               initialMode={activeTab === 'automation' ? 'automation' : 'assistant'}
               onUseAsFilmIdea={(idea) => {
+                setDirectorProjectRequest(null);
                 setDirectorIdea(idea);
                 navigateTo('director');
               }}
@@ -589,6 +593,7 @@ export default function App() {
               visible={activeTab === 'director'}
               onTaskChange={setFilmTask}
               initialIdea={directorIdea}
+              openProjectRequest={directorProjectRequest}
               projects={projects}
               characters={characters}
               onProjectCreated={(p) => setProjects((prev) => [p, ...prev])}
@@ -610,7 +615,11 @@ export default function App() {
               }
               onProjectUpdated={handleProjectUpdated}
               onCharacterCreated={(c) => setCharacters((prev) => [c, ...prev])}
-              onOpenDirector={() => navigateTo('director')}
+              onOpenDirector={(projectId) => {
+                setDirectorIdea(undefined);
+                setDirectorProjectRequest({ projectId });
+                navigateTo('director');
+              }}
               onLoadAudioAsset={(asset) => {
                 setAudioAssetToLoad(asset);
                 navigateTo('audio');
