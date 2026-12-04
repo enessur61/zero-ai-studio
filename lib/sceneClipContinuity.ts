@@ -1,12 +1,16 @@
+import { sameSceneFilmStyle } from './filmStyleIntent.ts';
+
 export interface ContinuityScene {
   id: string;
   characterIds?: readonly string[];
   location?: string;
   timeOfDay?: string;
   videoUrl?: string;
+  imagePrompt?: string;
+  videoPrompt?: string;
 }
 
-/** Only adjacent shots with the same explicit cast, location and time may continue. */
+/** Only adjacent shots with the same explicit cast, location, time and visual style may continue. */
 export function precedingClipForContinuity(scenes: readonly ContinuityScene[], sceneId: string, projectId: string, clips: ReadonlyMap<string, string>): string | undefined {
   const i = scenes.findIndex(scene => scene.id === sceneId);
   if (i < 1 || !projectId) return undefined;
@@ -15,6 +19,7 @@ export function precedingClipForContinuity(scenes: readonly ContinuityScene[], s
   const normalize = (s?: string) => s?.trim().toLocaleLowerCase('de-DE') || '';
   if (cast(a) === '[]' || cast(a) !== cast(b) || !normalize(a.location) || normalize(a.location) !== normalize(b.location) ||
       !normalize(a.timeOfDay) || normalize(a.timeOfDay) !== normalize(b.timeOfDay)) return undefined;
+  if (!sameSceneFilmStyle(a, b)) return undefined;
   const url = clips.get(a.id) ?? a.videoUrl;
   const prefix = `/api/projects/${encodeURIComponent(projectId)}/videos/`;
   if (url?.startsWith('blob:')) return url;
