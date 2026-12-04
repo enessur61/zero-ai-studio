@@ -12,7 +12,8 @@ import { synthesizeLocalNarration } from '../lib/localNarration.ts';
 import { createDevicePiperSession, synthesizeDevicePiper } from '../lib/devicePiper.ts';
 import { suggestProjectMusic } from '../lib/productionMedia.ts';
 import { audioFileDataUrl, renderFilmCast } from '../lib/filmCastAudio.ts';
-import { generateQwenGermanTake, prepareQwenCast, qwenRoleLabel, QWEN_ROLE_MODEL, type QwenGermanVoice } from '../lib/zeroGpuVoice.ts';
+import { checkQwenAvailability, generateQwenGermanTake, prepareQwenCast, qwenRoleLabel, QWEN_ROLE_MODEL, type QwenGermanVoice } from '../lib/zeroGpuVoice.ts';
+import type { LocalVoiceSwitch } from '../lib/localVoiceFallback.ts';
 import { GEMINI_CAST_TTS_MODEL, GEMINI_CAST_VOICES, isGeminiCastVoice, sceneSpeechText, spokenGermanText, type GeminiCastVoice } from '../lib/sceneSpeech.ts';
 import { actorDirectionForLine, narratorDirectionForScene, type NarratorDirection } from '../lib/narratorDirection.ts';
 import { shareOrDownloadVideo } from '../lib/videoExport.ts';
@@ -399,12 +400,13 @@ export function FilmDirectorView({
     await produceFilm(activePause?.projectId);
   }
 
-  async function produceFilm(resumeProjectId?: string, finishMode?: 'archive' | 'device') {
+  async function produceFilm(resumeProjectId?: string, finishMode?: 'archive' | 'device', switchVoice?: LocalVoiceSwitch) {
     if (savingRoleTakeRef.current || savingGeminiVoice || (!resumeProjectId && !idea.trim()) || !canStartVideoProduction(productionAbortControllerRef.current)) return;
     const localFinish = finishMode !== undefined;
     const revoiceSavedCut = finishMode === 'device';
     const resumeProject = projects.find(project => project.id === resumeProjectId);
-    const selectedVoice = revoiceSavedCut ? 'device' : resumeProject?.directorVoice ?? voiceMode;
+    const selectedVoice = switchVoice ?? (revoiceSavedCut ? 'device' : resumeProject?.directorVoice ?? voiceMode);
+    const localRoleFallback = Boolean(switchVoice || (!localFinish && resumeProject?.directorLocalRoleFallback));
     const useVoice = selectedVoice !== 'none';
     const savedMode = resumeProject?.directorMode;
     const strictClipRun = !localFinish && (savedMode ? savedMode === 'ltx-full' : fullClipMode);
@@ -475,6 +477,7 @@ export function FilmDirectorView({
             snapshotNote: status === 'In Produktion' ? 'Fertige Sprecheraufnahmen vor Unterbrechung' : 'ZERO autonome Episode: Szenen und Sprecheraufnahmen' }),
           signal,
         });
+        draftVersion = project.version;
         if (isCurrentProduction() && !abortController.signal.aborted) {
           onProjectUpdated(project);
           activeProjectIdRef.current = project.id;
@@ -488,15 +491,31 @@ export function FilmDirectorView({
         return assets;
       };
       let geminiReadiness: Promise<void> | undefined;
+      function ensureGeminiReady(signal?: AbortSignal) {
+        return geminiReadiness ??= apiRequest<{ status: string }>('/api/audio/tts/status', { signal }).then(({ status }) => {
+          if (status !== 'eligible') throw new Error(geminiVoiceStatusMessage(status));
+        });
+      }
+      async function verifySelectedVoice(signal?: AbortSignal, includeQwenRoles = false) {
+        signal?.throwIfAborted();
+        if (!useVoice) return;
+        if (selectedVoice === 'gemini') await ensureGeminiReady(signal);
+        else if (selectedVoice === 'qwen' || includeQwenRoles) await checkQwenAvailability(signal);
+        if (selectedVoice === 'piper') {
+          const { status } = await apiRequest<{ status: string }>('/api/audio/tts/piper/status', { signal });
+          if (status !== 'loaded' && status !== 'unloaded') throw new Error('Piper: freigegebener Thorsten-Worker nicht verfügbar.');
+        }
+        if ((selectedVoice === 'device' || selectedVoice === 'local') && (!voiceTimingContext || typeof Worker === 'undefined')) {
+          throw new Error('Lokale Stimme: AudioContext oder Web Worker im Browser nicht verfügbar.');
+        }
+        signal?.throwIfAborted();
+      }
       async function generateGeminiLine(text: string, voice: GeminiCastVoice, signal?: AbortSignal, direction?: NarratorDirection) {
         const spoken = spokenGermanText(text);
         const key = JSON.stringify([resumableProjectId, spoken, voice, direction]);
         const recorded = geminiRoleTakes.current.get(key);
         if (recorded) return recorded;
-        geminiReadiness ??= apiRequest<{ status: string }>('/api/audio/tts/status', { signal }).then(({ status }) => {
-          if (status !== 'eligible') throw new Error(geminiVoiceStatusMessage(status));
-        });
-        await geminiReadiness;
+        await ensureGeminiReady(signal);
         const audio = await requestGeminiRoleVoice(spoken, voice, signal, direction);
         if (await measureVoiceDuration?.(audio, signal)) {
           const cache = geminiRoleTakes.current;
@@ -518,7 +537,7 @@ export function FilmDirectorView({
       // to the anonymous free Qwen Space. The separate local-draft checkbox
       // only controls text/image planning. Local-finish mode never sends new lines.
       const qwenNarrator = selectedVoice === 'qwen';
-      const autoQwenRoles = (roleDialogue || qwenNarrator) && useVoice && selectedVoice !== 'gemini' && !localFinish;
+      const autoQwenRoles = (roleDialogue || qwenNarrator) && useVoice && selectedVoice !== 'gemini' && !localFinish && !localRoleFallback;
       async function prepareDirectorRoles(project: StudioProject, signal?: AbortSignal): Promise<StudioProject> {
         if (!autoQwenRoles || !project.scenes.some(scene => scene.speechTurns?.some(turn => qwenNarrator || turn.speakerId !== 'narrator'))) return project;
         if (!voiceTimingContext) throw new Error('Der Browser konnte die Rollenaufnahmen nicht prüfen.');
@@ -556,9 +575,29 @@ export function FilmDirectorView({
       const result = await runAutonomousFilmProduction({
         createDraft: async (signal) => {
           if (resumeProjectId) {
-            const project = await projectService.get(resumeProjectId, signal);
+            let project = await projectService.get(resumeProjectId, signal);
             productionGenre = project.genre;
             resumableProjectId = project.id;
+            if (switchVoice) {
+              await verifySelectedVoice(signal);
+              const switched = await apiRequest<{ project: StudioProject }>(`/api/projects/${encodeURIComponent(project.id)}`, {
+                method: 'PUT',
+                body: JSON.stringify({ directorVoiceSwitch: switchVoice, expectedVersion: project.version,
+                  snapshotNote: 'Expliziter lokaler Stimmenwechsel für fehlende Rollenaufnahmen' }),
+                signal,
+              });
+              signal?.throwIfAborted();
+              if (switched.project.id !== project.id || switched.project.directorVoice !== switchVoice ||
+                  switched.project.directorLocalRoleFallback !== true) throw new Error('Der lokale Stimmenwechsel wurde nicht bestätigt.');
+              project = switched.project;
+              if (isCurrentProduction()) {
+                onProjectUpdated(project);
+                setVoiceMode(switchVoice);
+              }
+            } else if (!revoiceSavedCut && ((project.directorVoice !== undefined && project.directorVoice !== selectedVoice) ||
+                Boolean(project.directorLocalRoleFallback) !== localRoleFallback)) {
+              throw new Error('Die Sprecher-Einstellung wurde zwischenzeitlich geändert. Episode neu öffnen.');
+            }
             if (strictClipRun) {
               if (project.scenes.length > 120 || project.scenes.reduce((sum, scene) => sum + scene.durationSec, 0) > 1200) {
                 throw new Error('Vollständiger LTX-Clip-Modus: höchstens 120 Szenen und 1200 Sekunden.');
@@ -567,12 +606,20 @@ export function FilmDirectorView({
             }
             draftVersion = project.version;
             productionAssets = project.assets ?? [];
-            if (!revoiceSavedCut) return { project: await prepareDirectorRoles(project, signal) };
+            if (!revoiceSavedCut) {
+              // Complete archived takes need no provider readiness check.
+              if (!switchVoice && selectedVoice !== 'qwen' && project.scenes.some(scene => sceneSpeechText(scene) && !scene.audioDataUrl)) {
+                if (selectedVoice !== 'gemini' || project.scenes.some(scene => !scene.audioDataUrl && (!scene.speechTurns?.length ||
+                    scene.speechTurns.some(turn => !turn.audioAssetId)))) await verifySelectedVoice(signal);
+              }
+              return { project: await prepareDirectorRoles(project, signal) };
+            }
             const scenes = project.scenes.map(scene => scene.speechTurns?.some(turn => turn.speakerId === 'narrator' && !turn.audioAssetId)
               ? { ...scene, audioDataUrl: undefined, voiceover: undefined }
               : scene);
             return { project: { ...project, scenes } };
           }
+          await verifySelectedVoice(signal, autoQwenRoles);
           const draft = await apiRequest<{
             project: StudioProject;
             imageGenerationWarnings?: string[];
@@ -616,12 +663,13 @@ export function FilmDirectorView({
             (url, signal) => decodeAudioFromUrl(voiceTimingContext, url, signal),
             async (text, signal) => (await generateNarration(text, signal, direction)).audioDataUrl, speakerLabel, signal,
             selectedVoice === 'gemini' ? (text, voice, activeSignal, speakerId) =>
-              generateGeminiLine(text, voice, activeSignal, speakerId === 'narrator' ? direction : actorDirectionForLine(scene, text)) : undefined);
+              generateGeminiLine(text, voice, activeSignal, speakerId === 'narrator' ? direction : actorDirectionForLine(scene, text)) : undefined,
+            localRoleFallback);
         } : undefined,
         requireVoiceover: useVoice,
         preserveProject: revoiceSavedCut,
         resumeSavedProject: Boolean(resumeProjectId),
-        preferredVoice: useVoice ? selectedVoice === 'local' ? 'local' : selectedVoice === 'gemini' ? 'gemini' : selectedVoice === 'qwen' ? 'qwen' : 'piper' : undefined,
+        preferredVoice: useVoice && !localRoleFallback ? selectedVoice === 'local' ? 'local' : selectedVoice === 'gemini' ? 'gemini' : selectedVoice === 'qwen' ? 'qwen' : 'piper' : undefined,
         measureVoiceDuration: useVoice ? measureVoiceDuration : undefined,
         validateVoiceover: useVoice && measureVoiceDuration ? async (url, signal) => (await measureVoiceDuration(url, signal)) > 0 : undefined,
         stopVoiceoversAfterError: (error) => selectedVoice === 'gemini' || selectedVoice === 'qwen' || Boolean(deviceVoice) || error instanceof PiperUnavailableError || error instanceof TypeError || (error instanceof ApiRequestError && [401, 403, 404, 429, 502, 503, 504].includes(error.status)),
@@ -1223,6 +1271,17 @@ export function FilmDirectorView({
               „{activeProject.title}“ fortsetzen
             </button>
           )}
+          {canResumeEpisode && activeProject && activeProject.status !== 'Exportiert' && !activeProject.directorLocalRoleFallback &&
+            (activeProject.directorVoice === 'gemini' || activeProject.directorVoice === 'qwen' || activeProject.directorVoice === 'piper') && (
+            <div className="space-y-2 rounded-xl border border-amber-400/20 p-3">
+              <p className="text-xs text-slate-300">Sprachdienst nicht verfügbar? Setze dieselbe Episode mit einer lokalen Ersatzstimme für fehlende Rollen fort. Fertige Aufnahmen bleiben erhalten. Fehlende Figuren erhalten dieselbe lokale Stimme; keine neuen Qwen-/Gemini-Sprachaufträge. Videoclips werden weiterhin im gewählten Produktionsmodus erzeugt.</p>
+              <button type="button" disabled={directing} onClick={() => void produceFilm(activeProject.id, undefined, 'device')}
+                className="w-full min-h-[44px] rounded-lg border border-blue-400/40 text-xs text-blue-200 disabled:opacity-40">Episode mit lokalem Thorsten fortsetzen (erster Einsatz: Modell-Download)</button>
+              <button type="button" disabled={directing} onClick={() => void produceFilm(activeProject.id, undefined, 'local')}
+                className="w-full min-h-[44px] rounded-lg border border-white/10 text-xs text-slate-300 disabled:opacity-40">Episode mit einfacher lokaler eSpeak-Stimme fortsetzen</button>
+            </div>
+          )}
+          {activeProject?.directorLocalRoleFallback && <p className="text-xs text-amber-200">Lokale Ersatzstimme für fehlende Rollen aktiv. Vorhandene Aufnahmen bleiben erhalten.</p>}
           {activeProject && (
             <button type="button" disabled={directing} onClick={() => void produceFilm(activeProject.id, 'archive')}
               className="w-full min-h-[44px] rounded-xl border border-white/10 px-4 text-sm text-slate-300 disabled:opacity-50">
