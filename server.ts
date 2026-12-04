@@ -14,6 +14,7 @@ import { createConcurrencyGate, createPostgresConcurrencyGate } from './server/c
 import { BackupCleanupError } from './server/versionedZipBackup.ts';
 import { isSafeProjectAssetUrl, sanitizeProjectAssets, sanitizeProjectScenes, sanitizeProjectSnapshots } from './server/safeProjectAssetUrl.ts';
 import { GEMINI_CAST_TTS_MODEL, GEMINI_CAST_VOICES, isGeminiCastVoice, readSpeechTurns, sceneSpeechText, type GeminiCastVoice } from './lib/sceneSpeech.ts';
+import { isLocalVoiceSwitch, prepareLocalVoiceFallbackScenes } from './lib/localVoiceFallback.ts';
 import { isNarratorDirection, NARRATOR_DIRECTIONS } from './lib/narratorDirection.ts';
 import { clampScenesToMaxDuration, MAX_VIDEO_DURATION_SEC, MAX_VIDEO_SCENES } from './server/filmLimits.ts';
 import { buildContinuityDirectorContext, recordFilmProductionContinuity, recordFilmSceneRevision, detectSemanticContinuityConflicts, resolveFilmCameraMovement } from './server/filmDirection.ts';
@@ -3227,8 +3228,17 @@ app.put('/api/projects/:id', asyncRoute(async (req, res) => {
       return res.status(409).json({ error: 'Projekt wurde zwischenzeitlich geändert. Bitte aktuelle Version prüfen.', currentVersion: prev.version });
     }
   }
+  const voiceSwitch = body.directorVoiceSwitch;
+  // A local replacement is an explicit, version-checked action. It cannot
+  // be bundled with an edited scene list or silently switch a finished cut.
+  if (voiceSwitch !== undefined && (!isLocalVoiceSwitch(voiceSwitch) ||
+      body.expectedVersion !== prev.version || body.scenes !== undefined ||
+      !prev.directorMode || prev.status === 'Exportiert')) {
+    return res.status(400).json({ error: 'Lokaler Stimmenwechsel benötigt die aktuelle Episode und Projektversion.' });
+  }
   const nextScenes = sanitizeProjectScenes(
-    Array.isArray(body.scenes) ? clampScenesToMaxDuration(body.scenes) : prev.scenes
+    isLocalVoiceSwitch(voiceSwitch) ? prepareLocalVoiceFallbackScenes(prev.scenes)
+      : Array.isArray(body.scenes) ? clampScenesToMaxDuration(body.scenes) : prev.scenes
   );
   const safePreviousAssets = sanitizeProjectAssets(prev.assets);
   const safePreviousScenes = sanitizeProjectScenes(prev.scenes);
@@ -3249,6 +3259,8 @@ app.put('/api/projects/:id', asyncRoute(async (req, res) => {
     genre: prev.genre,
     targetDurationSec: prev.targetDurationSec,
     productionSpecification: prev.productionSpecification,
+    directorVoice: prev.directorVoice,
+    directorLocalRoleFallback: prev.directorLocalRoleFallback ?? false,
     concept: prev.concept,
     story: prev.story,
     screenplay: prev.screenplay,
@@ -3267,6 +3279,7 @@ app.put('/api/projects/:id', asyncRoute(async (req, res) => {
     screenplay: typeof body.screenplay === 'string' ? body.screenplay.slice(0, 30000) : prev.screenplay,
     characterIds: requestedCharacterIds,
     status: requestedStatus,
+    ...(isLocalVoiceSwitch(voiceSwitch) && { directorVoice: voiceSwitch, directorLocalRoleFallback: true }),
     scenes: nextScenes,
     assets: safePreviousAssets,
     targetDurationSec: Math.min(1200, nextTotal || prev.targetDurationSec),
@@ -3311,6 +3324,8 @@ app.post('/api/projects/:id/snapshots/:snapshotId/restore', asyncRoute(async (re
     genre: project.genre,
     targetDurationSec: project.targetDurationSec,
     productionSpecification: project.productionSpecification,
+    directorVoice: project.directorVoice,
+    directorLocalRoleFallback: project.directorLocalRoleFallback ?? false,
     concept: project.concept,
     story: project.story,
     screenplay: project.screenplay,
@@ -3340,6 +3355,8 @@ app.post('/api/projects/:id/snapshots/:snapshotId/restore', asyncRoute(async (re
     assets: sanitizeProjectAssets(snapshot.state.assets),
     targetDurationSec: restoredDuration,
     productionSpecification: snapshot.state.productionSpecification,
+    directorVoice: snapshot.state.directorVoice ?? project.directorVoice,
+    directorLocalRoleFallback: snapshot.state.directorLocalRoleFallback ?? false,
     version: nextVersion,
     updatedAt: now,
     snapshots: [safetySnapshot, ...sanitizeProjectSnapshots(project.snapshots)].slice(0, 15),
