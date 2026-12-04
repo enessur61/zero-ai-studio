@@ -23,7 +23,18 @@ env.wasm.wasmPaths = { wasm: ortWasm, mjs: ortLoader };
 
 async function loadPinned(url: string, size: number, sha256: string): Promise<ArrayBuffer> {
   const cache = await globalThis.caches?.open(cacheName).catch(() => undefined);
-  return downloadPinnedArtifact(url, size, sha256, { cache, signal: AbortSignal.timeout(90_000) });
+  let lastPercent = -1;
+  const downloadLabel = url === DEVICE_PIPER_MODEL_URL ? 'Thorsten ONNX' : 'Thorsten Aussprache · ' + url.split('.').pop();
+  return downloadPinnedArtifact(url, size, sha256, {
+    cache, signal: AbortSignal.timeout(90_000),
+    progress(received, total) {
+      const percent = Math.floor(received * 100 / total);
+      if (percent === lastPercent) return;
+      lastPercent = percent;
+      const response: DevicePiperResponse = { downloadProgress: percent, downloadLabel };
+      self.postMessage(response);
+    },
+  });
 }
 
 async function getPhonemeIds(text: string): Promise<bigint[]> {
