@@ -54,3 +54,8 @@ assert.equal(cleanSnapshots[0].state?.scenes[0].videoUrl, undefined);
 assert.deepEqual(cleanSnapshots[0].state?.assets, []);
 
 console.log('Project asset URL validation tests passed.');
+
+assert.equal(isSafeProjectAssetUrl('/assets/images/char_elena_vance_1794745336698.jpg', 'image'), true);
+assert.equal(isSafeProjectAssetUrl('/assets/images/char_elena_vance_1794745336698.jpg', 'audio'), false);
+assert.equal(isSafeProjectAssetUrl('/assets/images/../private.jpg', 'image'), false);
+assert.equal(isSafeProjectAssetUrl('/assets/images/portrait.jpg?private=1', 'image'), false);
