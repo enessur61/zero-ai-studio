@@ -6,6 +6,8 @@ export interface ProductionSpecification {
   aspectRatio: '9:16' | '16:9';
   language: 'de' | 'en' | 'tr' | 'fr' | 'es';
   quality: 'high-end';
+  qualityExplicit: boolean;
+  requestedResolution: '720p' | '1080p' | '2160p' | null;
   styles: FilmStyleId[];
   styleSource: 'explicit' | 'model' | 'unspecified';
   excludedStyles: FilmStyleId[];
@@ -31,9 +33,13 @@ export function resolveProductionSpecification(prompt: string, fallbackDuration 
     return new RegExp('(?:\\bauf\\s+|\\bin\\s+|\\bsprache\\s*:\\s*|\\blanguage\\s*:\\s*)(?:' + source + ')\\b', 'iu').test(prompt);
   }).map(([language]) => language as ProductionSpecification['language']);
   if (explicitLanguages.length > 1) throw new Error('Mehrsprachige Filmproduktion ist noch nicht zuverlässig integriert.');
+  const resolutions = ([['720p', /\b720p\b/iu], ['1080p', /\b1080p\b|\bfull[- ]?hd\b|\b(?:1080\s*[x×]\s*1920|1920\s*[x×]\s*1080)\b/iu], ['2160p', /\b(?:4k|uhd|2160p)\b/iu]] as const).filter(([, pattern]) => pattern.test(prompt));
+  if (resolutions.length > 1) throw new Error('Mehrere unterschiedliche Zielauflösungen erkannt.');
+  const requestedResolution = resolutions[0]?.[0] ?? null;
+  const qualityExplicit = /\b(?:high[- ]end|professionell(?:e|er|es|en)?|kinoqualität|cinematic quality|premium)\b/iu.test(prompt) || requestedResolution !== null;
   const styles = detectFilmStyleIntent(prompt).styles;
   const excludedStyles = detectFilmStyleIntent(prompt.replace(/(?:\bkein(?:e|en|er|es|em)?|\bohne|\bnicht(?:\s+(?:als|im|wie))?|\bnot|\bno|\bwithout)\s*/giu, '')).styles.filter(id => !styles.includes(id));
-  return { version: 1, durationSec, aspectRatio: horizontal ? '16:9' : '9:16', language: explicitLanguages[0] ?? 'de', quality: 'high-end', styles, excludedStyles, styleSource: styles.length ? 'explicit' : 'unspecified' };
+  return { version: 1, durationSec, aspectRatio: horizontal ? '16:9' : '9:16', language: explicitLanguages[0] ?? 'de', quality: 'high-end', qualityExplicit, requestedResolution, styles, excludedStyles, styleSource: styles.length ? 'explicit' : 'unspecified' };
 }
 
 /** Reuse the already authorized director text response: no second inference.
@@ -51,4 +57,15 @@ export function productionExportAspect(value: unknown): ProductionSpecification[
 
 export function assertSupportedProductionLanguage(spec: ProductionSpecification): void {
   if (spec.language !== 'de') throw new Error('Die gewünschte Sprache wurde erkannt, aber die durchgängige Film- und Sprachproduktion unterstützt derzeit nur Deutsch.');
+}
+
+/** Legacy projects retain the existing adaptive export resolution. */
+export function productionExportResolution(value: unknown): '720p' | '1080p' | undefined {
+  if (!value || typeof value !== 'object' || !('version' in value) || value.version !== 1 || !('requestedResolution' in value)) return undefined;
+  return value.requestedResolution === '720p' || value.requestedResolution === '1080p' ? value.requestedResolution : undefined;
+}
+
+export function assertSupportedProductionSpecification(spec: ProductionSpecification): void {
+  assertSupportedProductionLanguage(spec);
+  if (spec.requestedResolution === '2160p') throw new Error('4K wurde erkannt. Der bestehende MP4-Export unterstützt derzeit maximal 1080p. Keine unbemerkte Qualitätsreduzierung.');
 }
