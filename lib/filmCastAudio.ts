@@ -2,6 +2,7 @@ import type { FilmSpeechTurn, ProjectAsset } from '../src/types/zero.ts';
 import { CAST_VOICE_MODEL, type GeminiCastVoice } from './sceneSpeech.ts';
 import { audioBufferToWavBlob } from './localAudioSynth.ts';
 import { fitVideoVoiceTiming, hasUsableVoiceSignal, voiceCaptionWindow } from './videoAudioMix.ts';
+import { inspectVoiceBuffer, inspectVoicePcm } from './voicePcmQuality.ts';
 
 export function audioFileDataUrl(blob: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -46,6 +47,7 @@ export async function renderFilmCast(
   });
   const clips: Float32Array[] = [];
   const gaps: number[] = [];
+  const peakGains: number[] = [];
   let length = 0;
   for (const [index, turn] of turns.entries()) {
     signal?.throwIfAborted();
@@ -56,6 +58,7 @@ export async function renderFilmCast(
     if (audio.sampleRate !== context.sampleRate || audio.duration > 90 || !hasUsableVoiceSignal(audio)) {
       throw new Error(`Ungültige oder stumme Aufnahme für ${speakerLabel(turn.speakerId)}.`);
     }
+    inspectVoiceBuffer(audio);
     const timing = fitVideoVoiceTiming(audio.duration, audio.duration, 0, audio.duration);
     const { startSec, endSec } = voiceCaptionWindow(audio, timing);
     const from = Math.max(0, Math.floor((startSec - 0.035) * audio.sampleRate));
@@ -68,6 +71,7 @@ export async function renderFilmCast(
     length += clip.length + gap;
     if (length > Math.min(context.sampleRate * 90, (12 * 1024 * 1024 - 44) / 2)) throw new Error('Der Rollenmix ist länger als 90 Sekunden. Bitte die Szene teilen.');
     clips.push(clip);
+    peakGains.push(inspectVoicePcm([clip]).gain);
   }
   signal?.throwIfAborted();
   const output = context.createBuffer(1, length, context.sampleRate);
@@ -76,6 +80,8 @@ export async function renderFilmCast(
   for (const [index, clip] of clips.entries()) {
     cursor += gaps[index];
     samples.set(clip, cursor);
+    const peakGain = peakGains[index];
+    if (peakGain < 1) for (let i = 0; i < clip.length; i++) samples[cursor + i] *= peakGain;
     // De-click each independent take at its edges, without changing its duration
     // or altering the original recording in the project archive.
     const fade = Math.min(Math.floor(clip.length / 4), Math.max(1, Math.round(context.sampleRate * 0.005)));
