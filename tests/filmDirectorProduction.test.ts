@@ -67,3 +67,14 @@ test('invalid prompt skips only that shot and allows the next image', async () =
   assert.equal(warnings.length, 2);
   assert.equal(scenes[2].imageUrl, 'image');
 });
+
+// A reverse shot must not automatically contain the protagonist.
+test('shot cast preserves explicit on-screen character, off-screen narrator and cutaways', async () => {
+  const { resolveDirectorShotCast } = await import('../server/filmDirectorProduction.ts');
+  const allowed = new Set(['narrator', 'elias', 'mara']);
+  assert.deepEqual(resolveDirectorShotCast(['mara'], 'elias', ['mara'], allowed), ['mara']);
+  assert.deepEqual(resolveDirectorShotCast([], 'elias', ['narrator'], allowed), []);
+  assert.deepEqual(resolveDirectorShotCast(undefined, 'elias', ['narrator', 'mara'], allowed), ['elias', 'mara']);
+  assert.deepEqual(resolveDirectorShotCast(['unknown'], 'elias', ['mara'], allowed), ['elias', 'mara']);
+  assert.deepEqual(resolveDirectorShotCast(['narrator'], 'elias', ['mara'], allowed), ['elias', 'mara']);
+});
