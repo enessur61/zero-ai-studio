@@ -231,7 +231,8 @@ export function createProjectVideoAssetStore(
 
   async function list(projectId: string, principalHash: string): Promise<ProjectVideoAsset[]> {
     const result = await database.query<ProjectVideoRow>(
-      `SELECT * FROM zero_project_video_assets
+      `SELECT asset_id, project_id, scene_id, job_id, content_type, size_bytes, sha256, created_at
+       FROM zero_project_video_assets
        WHERE project_id = $1 AND principal_hash = $2
        ORDER BY created_at DESC LIMIT $3`,
       [projectId, principalHash, limits.maxProjectVideoCount],
