@@ -1,0 +1,148 @@
+name: ZERO real media acceptance (isolated free runner)
+on:
+  push:
+    branches: [qa/live-media-12d37c3]
+    paths: ['.github/workflows/zero-live-media-acceptance.yml']
+permissions:
+  contents: read
+concurrency:
+  group: zero-live-media-12d37c3
+  cancel-in-progress: false
+jobs:
+  media:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    env:
+      ZERO_CPU_MP4_EXPORT: '1'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22
+      - name: Read preview health and anonymous model metadata (no generation)
+        run: |
+          node --experimental-strip-types --input-type=module <<'NODE'
+          import { checkZeroGpuAvailability, verifyZeroGpuContract, zeroGpuRequest } from './lib/zeroGpuVideo.ts';
+          import { zeroGpuContract } from './lib/zeroGpuContracts.ts';
+          const request = async (url) => {
+            const r = await fetch(url, { credentials: 'omit', redirect: 'error', signal: AbortSignal.timeout(20000), cache: 'no-store' });
+            if (!r.ok) throw Error('HTTP '+r.status);
+            return r.json();
+          };
+          try {
+            const p=await request('https://zero-ai-studio-pr115-preview.onrender.com/api/live');
+            console.log('PREVIEW_HEALTH',JSON.stringify({ok:p.ok,app:p.app,readiness:p.readiness,maxVideoDurationSec:p.maxVideoDurationSec}));
+          } catch(e) { console.log('PREVIEW_HEALTH_UNCONFIRMED',e.message); }
+          const qwen={space:'Qwen/Qwen3-TTS',origin:'https://qwen-qwen3-tts.hf.space',endpoint:'/generate_custom_voice',parameters:['text','language','speaker','instruct','model_size']};
+          for(const [name,c] of [['Qwen',qwen],['LTX-A2V',zeroGpuContract('ltx25audio')]]) {
+            try {
+              const runtime=await request('https://huggingface.co/api/spaces/'+c.space+'/runtime');
+              console.log(name+'_RUNTIME',JSON.stringify({stage:runtime.stage,hardware:runtime.hardware}));
+              const info=await request(c.origin+'/gradio_api/info');
+              console.log(name+'_ENDPOINTS',JSON.stringify(Object.entries(info.named_endpoints??{}).map(([endpoint,v])=>({endpoint,parameters:v.parameters?.map(p=>p.parameter_name)}))));
+              if(name==='Qwen') await verifyZeroGpuContract(c,zeroGpuRequest(AbortSignal.timeout(20000),fetch));
+              else await checkZeroGpuAvailability('ltx25audio',undefined);
+              console.log(name+'_CONTRACT_OK');
+            } catch(e) { console.log(name+'_CONTRACT_BLOCKED',e.message); }
+          }
+          NODE
+      - name: Install browser dependencies (no model weights)
+        run: |
+          npm ci --no-audit --no-fund
+          npm install --no-save --package-lock=false --ignore-scripts playwright@1.56.1
+          npx playwright install --with-deps chromium
+      - name: Real production adapters and one-shot MP4 acceptance
+        shell: bash
+        run: |
+          set -euo pipefail
+          npx vite --host 127.0.0.1 --port 4179 --strictPort > /tmp/zero-live-vite.log 2>&1 &
+          SERVER_PID=$!
+          trap 'kill "$SERVER_PID" 2>/dev/null || true' EXIT
+          for i in {1..30}; do
+            if curl -fsS --max-time 2 http://127.0.0.1:4179/ > /dev/null; then break; fi
+            sleep 1
+          done
+          node --experimental-strip-types --input-type=module <<'NODE'
+          import { chromium } from 'playwright';
+          import { Readable } from 'node:stream';
+          import { readFile } from 'node:fs/promises';
+          import { execFileSync } from 'node:child_process';
+          import { withCpuMp4Export, cpuMp4Available } from './server/cpuMp4Export.ts';
+          const base='http://127.0.0.1:4179';
+          const browser=await chromium.launch({headless:true,args:['--no-sandbox','--disable-dev-shm-usage']});
+          try {
+            const page=await browser.newPage({viewport:{width:1280,height:900},acceptDownloads:true});
+            page.on('console',m=>{ if(m.text().startsWith('ZERO_LIVE_')) console.log(m.text()); });
+            page.on('pageerror',e=>console.log('BROWSER_ERROR',e.message));
+            await page.route(base+'/zero-live-acceptance',route=>route.fulfill({contentType:'text/html',body:'<!doctype html><html><body><button id="run">Run media acceptance</button></body></html>'}));
+            await page.route(base+'/api/video/export/cpu/status',async route=>route.fulfill({json:{available:await cpuMp4Available()}}));
+            await page.route(base+'/api/video/export/cpu',async route=>{
+              try {
+                const req=route.request(), bytes=req.postDataBuffer(), headers=req.headers();
+                if(!bytes) throw Error('Missing capture');
+                const result=await withCpuMp4Export(Readable.from([bytes]),Number(headers['x-zero-duration']),headers['x-zero-audio']==='1',AbortSignal.timeout(180000),async file=>readFile(file));
+                await route.fulfill({status:200,contentType:'video/mp4',headers:{'Content-Length':String(result.length)},body:result});
+              }catch(e){console.log('CPU_EXPORT_FAILED',e.message);await route.fulfill({status:500,body:'CPU conversion failed'});}
+            });
+            await page.goto(base+'/zero-live-acceptance');
+            await page.evaluate(async()=>{
+              const {generateQwenGermanTake}=await import('/lib/zeroGpuVoice.ts');
+              const {generateZeroGpuVideo,checkZeroGpuAvailability}=await import('/lib/zeroGpuVideo.ts');
+              const {buildAudioDrivenSceneWav}=await import('/lib/audioDrivenScene.ts');
+              const {renderFilmCast,audioFileDataUrl}=await import('/lib/filmCastAudio.ts');
+              const {measureGeneratedClip,assertClipCoversScene}=await import('/lib/fullSceneClips.ts');
+              const {renderTimelineVideo,decodeAudioFromUrl}=await import('/lib/localVideoCompositor.ts');
+              const {sceneCharacterSeed}=await import('/lib/zeroGpuContracts.ts');
+              window.zeroLiveResult=new Promise(resolve=>{
+                document.querySelector('#run').addEventListener('click',async()=>{
+                  let stage='voice',ctx,clipUrl,videoUrl;
+                  try{
+                    ctx=new AudioContext();
+                    await ctx.resume();
+                    const text='Wer ist da? Ich habe die Nachricht gesehen.';
+                    const wav=await generateQwenGermanTake(text,'Vivian');
+                    const url=await audioFileDataUrl(wav);
+                    console.log('ZERO_LIVE_QWEN_OK bytes='+wav.size);
+                    const turns=[{speakerId:'elena',text,audioAssetId:'qa-take'}];
+                    const mixed=await renderFilmCast(turns,[{id:'qa-take',type:'audio',url}],ctx,(u,s)=>decodeAudioFromUrl(ctx,u,s),async()=>{throw Error('Unexpected narrator');},id=>id);
+                    const decoded=await decodeAudioFromUrl(ctx,mixed.audioDataUrl);
+                    const duration=Math.max(2,Math.ceil(decoded.duration*24)/24);
+                    if(duration>10) throw Error('Speech exceeds existing scene duration limit');
+                    console.log('ZERO_LIVE_CAST_OK '+JSON.stringify({durationSec:decoded.duration,sceneDurationSec:duration}));
+                    stage='ltx';
+                    await checkZeroGpuAvailability('ltx25audio');
+                    const audio=await buildAudioDrivenSceneWav(ctx,decoded,duration,Math.ceil(duration*10)/10);
+                    const image=await (await fetch('/assets/images/char_elena_vance_1794745336698.jpg')).blob();
+                    const clip=await generateZeroGpuVideo({model:'ltx25audio',prompt:'A woman quietly speaks the supplied German dialogue, subtle natural facial movement, steady close-up, preserve the reference identity and lighting.',image,audio,seed:sceneCharacterSeed(['elena'],'qa-shot')});
+                    const clipDuration=await measureGeneratedClip(clip);
+                    assertClipCoversScene(clipDuration,{id:'qa-shot',title:'Die Nachricht',durationSec:duration});
+                    console.log('ZERO_LIVE_LTX_OK '+JSON.stringify({bytes:clip.size,clipDurationSec:clipDuration}));
+                    clipUrl=URL.createObjectURL(clip);
+                    stage='mp4';
+                    const scene={id:'qa-shot',index:1,title:'Die Nachricht',location:'Flur',timeOfDay:'Nacht',durationSec:duration,cameraMovement:'Statisch',characterIds:['elena'],narrationText:'',dialogueText:text,subtitleText:text,speechTurns:turns,videoPrompt:'Die Figur spricht.',imagePrompt:'',soundCue:'',status:'Szenenbereit',videoUrl:clipUrl,audioDataUrl:mixed.audioDataUrl};
+                    const video=await renderTimelineVideo({scenes:[scene],aspectRatio:'9:16',burnSubtitles:true,includeSceneVoiceovers:true,requireSceneVoiceovers:true,requireMp4:true,requireFullSceneClips:true,preserveSceneTiming:true,allowOwnServerCpuMp4:true,audioContext:ctx});
+                    if(!video.blob||!video.videoDecodeVerified||!video.audioTrackMetadataVerified||!video.hasAudioTrack||!video.fullSceneClipsUsed) throw Error('Incomplete production export proof');
+                    videoUrl=video.videoUrl;
+                    const link=document.createElement('a'); link.href=videoUrl;link.download='zero-acceptance.mp4';link.textContent='Download';link.id='download';document.body.append(link);
+                    resolve({ok:true,durationSec:video.durationSec,sizeBytes:video.sizeBytes,mimeType:video.mimeType,fullSceneClipsUsed:video.fullSceneClipsUsed,videoDecodeVerified:video.videoDecodeVerified,audioTrackMetadataVerified:video.audioTrackMetadataVerified,audioPlaybackVerified:video.audioPlaybackVerified});
+                  }catch(e){resolve({ok:false,stage,error:e.message??String(e)});}
+                  finally {if(clipUrl)URL.revokeObjectURL(clipUrl);if(ctx&&ctx.state!=='closed')await ctx.close().catch(()=>{});}
+                },{once:true});
+              });
+            });
+            await page.click('#run');
+            const result=await page.evaluate(()=>window.zeroLiveResult);
+            console.log('REAL_MEDIA_RESULT',JSON.stringify(result));
+            if(!result.ok)throw Error('Production stage '+result.stage+' failed: '+result.error);
+            const [download]=await Promise.all([page.waitForEvent('download'),page.click('#download')]);
+            const output='/tmp/zero-acceptance.mp4';
+            await download.saveAs(output);
+            const probe=JSON.parse(execFileSync('ffprobe',['-v','error','-show_entries','stream=codec_name,codec_type,width,height,profile:format=duration','-of','json',output],{encoding:'utf8'}));
+            const v=probe.streams.find(s=>s.codec_type==='video'),a=probe.streams.find(s=>s.codec_type==='audio');
+            if(v?.codec_name!=='h264'||a?.codec_name!=='aac'||v.height<=v.width||Math.abs(Number(probe.format.duration)-result.durationSec)>.25)throw Error('Unexpected MP4 codec/format/duration');
+            execFileSync('ffmpeg',['-nostdin','-v','error','-xerror','-i',output,'-map','0:v:0','-map','0:a:0','-f','null','-']);
+            console.log('REAL_MP4_FULL_DECODE_OK',JSON.stringify(probe));
+          }finally{await browser.close();}
+          NODE
