@@ -4,7 +4,7 @@ import { cpuMp4Available } from './server/cpuMp4Export.ts';
 import { handleCpuMp4Upload } from './server/cpuMp4Http.ts';
 import { resolveFilmDirectorDraft, resolveFilmDirectorMode } from './server/offlineFilmDraft.ts';
 import { directorSceneCount, prepareDirectorTimeline, resolveDirectorShotCast, generateDirectorSceneImages } from './server/filmDirectorProduction.ts';
-import { detectFilmStyleIntent, applyFilmStyle } from './lib/filmStyleIntent.ts';
+import { detectFilmStyleIntent, applyFilmStyle, sceneFilmStyles } from './lib/filmStyleIntent.ts';
 import { filmProviderReadiness, filterFilmTextModels } from './server/filmProviderReadiness.ts';
 import { sendProjectVideoStream } from './server/projectVideoHttp.ts';
 import { asyncRoute } from './server/asyncRoute.ts';
@@ -2967,7 +2967,13 @@ Die ${sceneCount} durationSec-Werte müssen exakt ${targetDurationSec} ergeben.`
 
     const imageGenerationWarnings: string[] = [];
     if (offlineDraftWarning) imageGenerationWarnings.push(offlineDraftWarning);
-    if (offlineDraftWarning && filmStyle.styles.length > 1) imageGenerationWarnings.push('Mehrere Produktionsstile erkannt. Der lokale Entwurf kann die Stilwechsel noch nicht zuverlässig einzelnen Szenen zuordnen.');
+    if (filmStyle.styles.length > 1) {
+      const ambiguous = mappedScenes.filter(scene => {
+        const assigned = sceneFilmStyles(scene);
+        return assigned.length !== 1 || !filmStyle.styles.includes(assigned[0]);
+      }).length;
+      if (ambiguous) imageGenerationWarnings.push(`${ambiguous} Szene(n) ohne eindeutige Zuordnung zu den gewünschten Produktionsstilen. Stilwechsel sind dort unbestätigt.`);
+    }
     if (filmStyle.styles.some(style => ['3d-cgi', 'hybrid-2d-3d', 'motion-capture', 'rotoscope', 'machinima', 'live-action', 'live-action-animation', 'puppet', 'stop-motion', 'claymation', 'photoreal-cgi', 'documentary'].includes(style))) imageGenerationWarnings.push('Die Stilsteuerung erzeugt visuelle Vorgaben. Reale Aufnahmen, editierbare 3D-Assets, physische Animation und erfasste Bewegungsdaten werden dadurch nicht bereitgestellt.');
     if (generateImages) {
       const imageReady = filmProviderReadiness().cloudflare &&
