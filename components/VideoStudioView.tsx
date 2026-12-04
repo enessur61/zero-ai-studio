@@ -1,3 +1,4 @@
+import { useStudioDraft } from '../lib/useStudioDraft.ts';
 import { useEffect, useRef, useState } from 'react';
 import { watchProjectVideoRecovery, type ProjectVideoRecoveryState } from '../lib/projectVideoRecovery.ts';
 import { clearProjectVideoPlaybackSnapshot, findProjectVideoPlaybackAsset, readProjectVideoPlaybackSnapshot, saveProjectVideoPlaybackSnapshot, persistProjectVideoPlaybackOnUnmount, type ProjectVideoPlaybackSnapshot, type ProjectVideoSnapshotStorage } from '../lib/projectVideoPlayback.ts';
@@ -126,10 +127,10 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
   const objectUrlRegistryRef = useRef<VideoObjectUrlRegistry | null>(null);
   if (!objectUrlRegistryRef.current) objectUrlRegistryRef.current = new VideoObjectUrlRegistry();
   const objectUrlRegistry = objectUrlRegistryRef.current;
-  const [aspectRatio, setAspectRatio] = useState<'16:9' | '9:16'>('9:16');
-  const [burnSubtitles, setBurnSubtitles] = useState(true);
+  const [aspectRatio, setAspectRatio] = useStudioDraft<'16:9' | '9:16'>('video-format', '9:16', value => value === '9:16' || value === '16:9');
+  const [burnSubtitles, setBurnSubtitles] = useStudioDraft<boolean>('video-subtitles', true);
   const [allowOwnServerCpuMp4, setAllowOwnServerCpuMp4] = useState(false);
-  const [includeVoiceovers, setIncludeVoiceovers] = useState(true);
+  const [includeVoiceovers, setIncludeVoiceovers] = useStudioDraft<boolean>('video-voiceovers', true);
   const [audioSelections, setAudioSelections] = useState<ReadonlyMap<string, string>>(() => new Map());
   const projectSoundtrack = soundtrackForProject(currentProject?.id, soundtrack);
   const selectedAudioUrl = resolveProjectAudioSelection(currentProject?.id, soundtrack, audioSelections, currentProject?.assets ?? []);
