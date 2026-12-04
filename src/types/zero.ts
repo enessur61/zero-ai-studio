@@ -197,6 +197,8 @@ export interface ProjectSnapshot {
 }
 
 export interface StudioProject {
+  /** Original director input, immutable after creation; legacy episodes may lack it. */
+  directorInput?: import('../../lib/directorProjectForm.ts').DirectorSavedInput;
   productionSpecification?: import('../../lib/productionSpecification.ts').ProductionSpecification;
   id: string;
   /** Server-assigned; optional only while hydrating legacy persisted projects. */
