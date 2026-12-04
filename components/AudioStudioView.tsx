@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Check, Download, FolderPlus, Loader2, Mic, Square, Upload, Volume2 } from 'lucide-react';
 import { apiRequest, requestPiperVoiceover } from '../lib/api.ts';
 import { synthesizeLocalNarration } from '../lib/localNarration.ts';
+import { synthesizeDevicePiper } from '../lib/devicePiper.ts';
 import { spokenGermanText } from '../lib/sceneSpeech.ts';
 import { resolveAudioModelId } from '../lib/audioModelMetadata.ts';
 import {
@@ -109,18 +110,17 @@ export function AudioStudioView({ projects, onProjectUpdated, assetToLoad, onAud
     }
   }
 
-  async function handleGenerateGermanWav(engine: 'local' | 'piper') {
+  async function handleGenerateGermanWav(engine: 'device' | 'local' | 'piper') {
     if (!text.trim() || ttsLoading) return;
     setTtsLoading(true);
     setTtsError(null);
     try {
-      const data = engine === 'local'
-        ? await synthesizeLocalNarration(spokenGermanText(text))
-        : await requestPiperVoiceover(text);
+      const synthesize = engine === 'device' ? synthesizeDevicePiper : engine === 'local' ? synthesizeLocalNarration : requestPiperVoiceover;
+      const data = await synthesize(spokenGermanText(text));
       setAudioUrl(data.audioDataUrl);
       setAudioSourceText(text);
       setAudioModelId(resolveAudioModelId(data.modelUsed, engine === 'local' ? 'espeak-ng' : 'piper-tts-de-worker'));
-      setAudioVoiceLabel(engine === 'local' ? 'eSpeak NG · Deutsch' : 'Thorsten Deutsch');
+      setAudioVoiceLabel(engine === 'local' ? 'eSpeak NG · Deutsch' : 'Thorsten CC0 · Deutsch');
       setSavedAudioMsg(null);
     } catch (err) {
       setTtsError(err instanceof Error
@@ -435,6 +435,15 @@ export function AudioStudioView({ projects, onProjectUpdated, assetToLoad, onAud
               className="min-h-[44px] px-3.5 rounded-xl bg-white/[0.06] hover:bg-white/[0.1] border border-white/[0.08] disabled:opacity-50 text-xs font-medium text-white"
             >
               Deutsch als WAV · offline (synthetisch)
+            </button>
+
+            <button
+              type="button"
+              onClick={() => void handleGenerateGermanWav('device')}
+              disabled={ttsLoading || !text.trim()}
+              className="min-h-[44px] px-3.5 rounded-xl bg-teal-500/15 border border-teal-500/30 disabled:opacity-50 text-xs font-medium text-teal-300"
+            >
+              Thorsten CC0 als WAV · auf diesem Gerät
             </button>
 
             <button

@@ -8,6 +8,7 @@ import {
 } from 'lucide-react';
 import { ApiRequestError, PiperUnavailableError, apiRequest, requestPiperVoiceover } from '../lib/api.ts';
 import { synthesizeLocalNarration } from '../lib/localNarration.ts';
+import { createDevicePiperSession, synthesizeDevicePiper } from '../lib/devicePiper.ts';
 import { suggestProjectMusic } from '../lib/productionMedia.ts';
 import { sceneSpeechText, spokenGermanText } from '../lib/sceneSpeech.ts';
 import { shareOrDownloadVideo } from '../lib/videoExport.ts';
@@ -73,10 +74,13 @@ export function FilmDirectorView({
   const zeroGpuCheckRef = useRef<AbortController | null>(null);
   const [allowOwnServerCpuMp4, setAllowOwnServerCpuMp4] = useState(false);
   const [mixProjectMusic, setMixProjectMusic] = useState(true);
-  const [voiceMode, setVoiceMode] = useState<'local' | 'piper' | 'none'>('local');
+  const [voiceMode, setVoiceMode] = useState<'device' | 'local' | 'piper' | 'none'>('device');
   const [piperStatus, setPiperStatus] = useState('');
   const generateVoice = voiceMode !== 'none';
-  const requestNarration = (text: string, signal?: AbortSignal) => (voiceMode === 'piper' ? requestPiperVoiceover : synthesizeLocalNarration)(spokenGermanText(text), signal);
+  const requestNarration = (text: string, signal?: AbortSignal) => {
+    const generate = voiceMode === 'device' ? synthesizeDevicePiper : voiceMode === 'piper' ? requestPiperVoiceover : synthesizeLocalNarration;
+    return generate(spokenGermanText(text), signal);
+  };
   useEffect(() => {
     if (voiceMode !== 'piper') return;
     const controller = new AbortController();
@@ -347,12 +351,14 @@ export function FilmDirectorView({
     await produceFilm(activePause?.projectId);
   }
 
-  async function produceFilm(resumeProjectId?: string, finishMode?: 'local' | 'piper') {
+  async function produceFilm(resumeProjectId?: string, finishMode?: 'archive' | 'device') {
     if ((!resumeProjectId && !idea.trim()) || !canStartVideoProduction(productionAbortControllerRef.current)) return;
     const localFinish = finishMode !== undefined;
-    const exportWithPiper = finishMode === 'piper';
-    const useVoice = generateVoice || exportWithPiper;
+    const revoiceSavedCut = finishMode === 'device';
+    const selectedVoice = revoiceSavedCut ? 'device' : voiceMode;
+    const useVoice = selectedVoice !== 'none';
     const strictClipRun = fullClipMode && !localFinish;
+    const reuseArchivedClips = Boolean(resumeProjectId) && !strictClipRun;
     if (!resumeProjectId && fullClipMode && targetDurationSec > 300) { setError('Vollständiger LTX-Clip-Modus: höchstens 300 Sekunden.'); return; }
     setDirecting(true);
     const abortController = new AbortController();
@@ -399,7 +405,8 @@ export function FilmDirectorView({
     setProductionVideo(null);
     setProductionVideoProjectId('');
     setProductionProgress({ percent: 1, label: resumeProjectId ? 'ZERO lädt die gespeicherte Episode …' : 'ZERO startet die autonome Episode …' });
-    let clipProjectId: string | undefined;
+    let resumableProjectId: string | undefined;
+    const deviceVoice = selectedVoice === 'device' ? createDevicePiperSession() : undefined;
     try {
       const voiceTimingContext = prewarmedAudioContext;
       let draftVersion: number | undefined;
@@ -412,6 +419,7 @@ export function FilmDirectorView({
         createDraft: async (signal) => {
           if (resumeProjectId) {
             const project = await projectService.get(resumeProjectId, signal);
+            resumableProjectId = project.id;
             if (strictClipRun) {
               if (project.scenes.length > 30 || project.scenes.reduce((sum, scene) => sum + scene.durationSec, 0) > 300) {
                 throw new Error('Vollständiger LTX-Clip-Modus: höchstens 30 Szenen und 300 Sekunden.');
@@ -440,24 +448,25 @@ export function FilmDirectorView({
           });
           signal?.throwIfAborted();
           draftVersion = draft.project.version;
-          if (fullClipMode && isCurrentProduction()) {
-            onProjectCreated(draft.project);
+          resumableProjectId = draft.project.id;
+          if (isCurrentProduction()) {
             activeProjectIdRef.current = draft.project.id;
+            onProjectCreated(draft.project);
             setActiveProjectId(draft.project.id);
           }
           return draft;
         },
         generateVoiceover: useVoice ? (scene, signal) => {
-          const text = sceneSpeechText(scene);
-          if (exportWithPiper) return requestPiperVoiceover(spokenGermanText(text), signal);
-          return localFinish ? synthesizeLocalNarration(spokenGermanText(text), signal) : requestNarration(text, signal);
+          const text = spokenGermanText(sceneSpeechText(scene));
+          if (deviceVoice) return deviceVoice.synthesize(text, signal);
+          return (selectedVoice === 'piper' ? requestPiperVoiceover : synthesizeLocalNarration)(text, signal);
         } : undefined,
         requireVoiceover: useVoice,
-        preserveProject: exportWithPiper,
+        preserveProject: revoiceSavedCut,
         resumeSavedProject: Boolean(resumeProjectId),
-        preferredVoice: useVoice ? finishMode ?? (voiceMode === 'none' ? undefined : voiceMode) : undefined,
+        preferredVoice: useVoice ? selectedVoice === 'local' ? 'local' : 'piper' : undefined,
         measureVoiceDuration: useVoice && voiceTimingContext ? (url, signal) => measureVideoVoiceDuration(voiceTimingContext, url, signal) : undefined,
-        stopVoiceoversAfterError: (error) => error instanceof PiperUnavailableError || error instanceof TypeError || (error instanceof ApiRequestError && [401, 403, 404, 429, 502, 503, 504].includes(error.status)),
+        stopVoiceoversAfterError: (error) => Boolean(deviceVoice) || error instanceof PiperUnavailableError || error instanceof TypeError || (error instanceof ApiRequestError && [401, 403, 404, 429, 502, 503, 504].includes(error.status)),
         saveProject: async (projectId, scenes, signal) => {
           const saved = await apiRequest<{ project: StudioProject }>(`/api/projects/${projectId}`, {
             method: 'PUT',
@@ -470,13 +479,14 @@ export function FilmDirectorView({
             signal,
           });
           if (isCurrentProduction() && !abortController.signal.aborted) {
-            (resumeProjectId || fullClipMode ? onProjectUpdated : onProjectCreated)(saved.project);
+            onProjectUpdated(saved.project);
             activeProjectIdRef.current = saved.project.id;
             setActiveProjectId(saved.project.id);
           }
           return saved.project;
         },
-        loadArchivedClips: localFinish ? async (project, signal) => {
+        loadArchivedClips: reuseArchivedClips ? async (project, signal) => {
+          deviceVoice?.dispose();
           const assets = await readArchive(project.id, signal);
           const clips = new Map<string, string>();
           for (const scene of project.scenes) {
@@ -491,7 +501,7 @@ export function FilmDirectorView({
           return clips;
         } : undefined,
         prepareFullClips: strictClipRun ? async (project, progress, signal) => {
-          clipProjectId = project.id;
+          deviceVoice?.dispose();
           const assets = await readArchive(project.id, signal);
           return prepareFullSceneClips(project.scenes, {
             findArchived: (scene, signal) => findCompleteArchivedClip(project.id, scene, assets, signal),
@@ -509,7 +519,9 @@ export function FilmDirectorView({
             },
           }, progress, signal);
         } : undefined,
-        renderVideo: async (project, onRenderProgress, signal) => renderTimelineVideo({
+        renderVideo: async (project, onRenderProgress, signal) => {
+          deviceVoice?.dispose();
+          return renderTimelineVideo({
           scenes: project.scenes,
           aspectRatio: '9:16',
           burnSubtitles: true,
@@ -518,14 +530,15 @@ export function FilmDirectorView({
           requireSceneVoiceovers: useVoice,
           requireMp4: true,
           requireFullSceneClips: strictClipRun,
-          preserveSceneTiming: localFinish,
+          preserveSceneTiming: reuseArchivedClips,
           allowOwnServerCpuMp4: !localFinish && allowOwnServerCpuMp4,
           audioContext: prewarmedAudioContext ?? undefined,
           audioContextReady: audioActivation,
           audioKeepAlive: audioKeepAlive ?? undefined,
           onProgress: onRenderProgress,
           signal,
-        }),
+          });
+        },
       }, (progress) => {
         if (isCurrentProduction() && !abortController.signal.aborted) {
           setProductionProgress({
@@ -548,9 +561,9 @@ export function FilmDirectorView({
       }
     } catch (err) {
       if (isCurrentProduction()) {
-        if (clipProjectId && err instanceof Error && err.name !== 'AbortError' && !abortController.signal.aborted) {
-          setPausedProduction({ projectId: clipProjectId, message: err.message });
-          setProductionProgress(current => ({ ...current, label: 'KI-Produktion pausiert · archivierte Clips bleiben erhalten' }));
+        if (resumableProjectId && err instanceof Error && err.name !== 'AbortError' && !abortController.signal.aborted) {
+          setPausedProduction({ projectId: resumableProjectId, message: err.message });
+          setProductionProgress(current => ({ ...current, label: 'Produktion pausiert · Episode gespeichert' }));
           return;
         }
         if (err instanceof DOMException && err.name === 'AbortError') {
@@ -564,6 +577,7 @@ export function FilmDirectorView({
         }));
       }
     } finally {
+      deviceVoice?.dispose();
       try { audioKeepAlive?.stop(); } catch { /* already stopped */ }
       try { audioKeepAlive?.disconnect(); } catch { /* context closed */ }
       if (prewarmedAudioContext && prewarmedAudioContext.state !== 'closed') {
@@ -601,7 +615,7 @@ export function FilmDirectorView({
   }
 
   async function handleGenerateSceneVoice(sceneId: string, narrationText: string) {
-    if (!activeProject || ttsSceneId || !narrationText.trim()) return;
+    if (!activeProject || !generateVoice || ttsSceneId || !narrationText.trim()) return;
     setTtsSceneId(sceneId);
     setError(null);
     try {
@@ -829,13 +843,15 @@ export function FilmDirectorView({
           <label className="block space-y-1 text-xs text-slate-300">
             <span>Sprecherstimme</span>
             <select value={voiceMode} disabled={directing}
-              onChange={(event) => setVoiceMode(event.target.value === 'piper' ? 'piper' : event.target.value === 'none' ? 'none' : 'local')}
+              onChange={(event) => setVoiceMode(event.target.value === 'piper' ? 'piper' : event.target.value === 'none' ? 'none' : event.target.value === 'local' ? 'local' : 'device')}
               className="w-full min-h-[44px] bg-[#090B10] border border-white/[0.1] rounded-xl px-3 text-white">
+              <option value="device">Deutsch · Thorsten CC0 (auf diesem Gerät)</option>
               <option value="local">Deutsch · offline (synthetische eSpeak-Stimme)</option>
               <option value="piper">Deutsch · Thorsten CC0 (Piper-Worker erforderlich)</option>
               <option value="none">Ohne Sprecherstimme</option>
             </select>
           </label>
+          {voiceMode === 'device' && <p className="text-xs text-slate-400">Beim ersten Einsatz lädt ZERO das Sprachmodell und die Aussprache-Dateien. Der Sprechertext wird auf deinem Gerät verarbeitet.</p>}
           {voiceMode === 'piper' && <p role="status" className="text-xs text-slate-400">{piperStatus}</p>}
           <label className="flex items-center gap-2 text-xs text-slate-300 min-h-[40px] cursor-pointer">
             <input type="checkbox" checked={mixProjectMusic} disabled={directing} onChange={(event) => setMixProjectMusic(event.target.checked)} />
@@ -881,15 +897,15 @@ export function FilmDirectorView({
             </button>
           )}
           {activeProject && (
-            <button type="button" disabled={directing} onClick={() => void produceFilm(activeProject.id, 'local')}
+            <button type="button" disabled={directing} onClick={() => void produceFilm(activeProject.id, 'archive')}
               className="w-full min-h-[44px] rounded-xl border border-white/10 px-4 text-sm text-slate-300 disabled:opacity-50">
               „{activeProject.title}“ mit Archiv und lokalen Animationen exportieren
             </button>
           )}
           {activeProject && (
-            <button type="button" disabled={directing} onClick={() => void produceFilm(activeProject.id, 'piper')}
+            <button type="button" disabled={directing} onClick={() => void produceFilm(activeProject.id, 'device')}
               className="w-full min-h-[44px] rounded-xl border border-blue-400/40 px-4 text-sm text-blue-200 disabled:opacity-50">
-              „{activeProject.title}“ mit Piper-Stimme exportieren
+              „{activeProject.title}“ mit Thorsten exportieren
             </button>
           )}
           {(directing || productionProgress.percent > 0) && (
@@ -1178,7 +1194,7 @@ export function FilmDirectorView({
 
                       <button
                         onClick={() => handleGenerateSceneVoice(sc.id, sceneSpeechText(sc))}
-                        disabled={ttsSceneId === sc.id}
+                        disabled={!generateVoice || ttsSceneId === sc.id}
                         className="min-h-[38px] px-3 rounded-lg bg-white/[0.06] hover:bg-white/[0.1] text-xs text-white inline-flex items-center gap-1.5"
                       >
                         {ttsSceneId === sc.id ? (

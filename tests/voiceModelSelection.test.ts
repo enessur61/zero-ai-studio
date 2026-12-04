@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { assignMatchingVoiceAssets } from '../lib/autoVoiceAssets.ts';
 import { completeFilmVoiceovers } from '../lib/filmVoicePreparation.ts';
+import { DEVICE_PIPER_MODEL } from '../lib/devicePiperContract.ts';
 import type { FilmScene } from '../src/types/zero.ts';
 const piper = 'Piper ONNX · de_DE-thorsten_cc0-medium (eigener ZERO-Worker)';
 const local = 'Lokale deutsche Stimme (eSpeak NG)';
@@ -34,6 +35,11 @@ test('matching attached recording is kept, even with multiple valid recordings',
   const result = assignMatchingVoiceAssets([scene], [asset(piper, oldAudio), asset(piper, newAudio)], 'piper');
   assert.equal(result.scenes[0], scene);
   assert.equal(result.assigned, 0);
+});
+test('natural voice selection reuses a saved local Thorsten recording only for its original text', () => {
+  const recorded = { ...scene, audioDataUrl: newAudio, voiceover: { modelId: DEVICE_PIPER_MODEL, sourceText: text } };
+  assert.equal(assignMatchingVoiceAssets([recorded], [], 'piper').scenes[0].audioDataUrl, newAudio);
+  assert.equal(assignMatchingVoiceAssets([{ ...recorded, dialogueText: 'Wer ist da?' }], [], 'piper').scenes[0].audioDataUrl, undefined);
 });
 test('ambiguous matches, foreign model and wrong script do not fill an empty scene', () => {
   const empty = {...scene, audioDataUrl:undefined};
