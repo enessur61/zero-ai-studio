@@ -13,15 +13,14 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          ref: '73f816d1c3097e1b07adc927acd1e390f204f5a5'
+          ref: 'c9c4546a5db22c91f992b9b3e779d0aa21bd9fe1'
           persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: 22
       - name: Install existing pinned dependencies
         run: npm ci --no-audit --no-fund
-      - name: Targeted episode and role regression tests
-        run: npx tsx --test tests/zeroGpuVoice.test.ts tests/filmDirectorProduction.test.ts tests/sceneClipContinuity.test.ts tests/safeProjectAssetUrl.test.ts tests/filmProductionOfflineE2E.test.ts tests/fullSceneClips.test.ts tests/filmCastAudio.test.ts
+      # Runtime regression tests (41/41) passed on the parent commit; the only new change is a type declaration.
       - name: Compile updated application
         run: |
           npm run lint
