@@ -25,6 +25,7 @@ import { FILM_PRODUCTION_DEFAULT_DURATION_SEC, FILM_PRODUCTION_MAX_DURATION_SEC,
 import { projectService } from '../lib/services/projectService.ts';
 import { prepareFullSceneClips, findCompleteArchivedClip, ltx23ClipDuration, type ArchivedSceneClip } from '../lib/fullSceneClips.ts';
 import { enhanceMotionPrompt, inspectGeneratedClip } from '../lib/clipQuality.ts';
+import { inspectVoiceBuffer } from '../lib/voicePcmQuality.ts';
 import { checkZeroGpuAvailability, generateZeroGpuVideo } from '../lib/zeroGpuVideo.ts';
 import { buildDirectorModelPrompt, routeDirectorClip } from '../lib/directorModelRouter.ts';
 import { productionExportAspect, productionExportResolution } from '../lib/productionSpecification.ts';
@@ -651,6 +652,11 @@ export function FilmDirectorView({
           deviceVoice?.dispose();
           const assets = await readArchive(project.id, signal);
           const framePlan = createVideoFramePlan(project.scenes.map(scene => scene.durationSec), 24);
+          // Validate all authored movement instructions before any new video request.
+          for (const scene of project.scenes) {
+            signal?.throwIfAborted();
+            buildDirectorModelPrompt(scene, false, false);
+          }
           // All voices have been persisted at this point. Prove that the
           // complete dialogue fits before spending quota on any new clip.
           if (useVoice) {
@@ -662,6 +668,7 @@ export function FilmDirectorView({
               if (!scene.audioDataUrl) throw new Error(`Sprecheraufnahme für „${scene.title}“ fehlt.`);
               const frame = framePlan[index];
               const decoded = await decodeAudioFromUrl(voiceTimingContext, scene.audioDataUrl, signal);
+              inspectVoiceBuffer(decoded);
               const fit = fitDecodedVoiceTiming(decoded, total, frame.startSec, frame.durationSec);
               if (!hasUsableVoiceSignal(decoded, fit)) throw new Error(`„${scene.title}“: kein hörbares Sprachsignal.`);
               assertCompleteVoiceTiming(fit, true, scene.title);
@@ -680,7 +687,7 @@ export function FilmDirectorView({
                 hasImage: Boolean(image), hasVoiceAudio: Boolean(scene.audioDataUrl && voiceTimingContext),
               });
               const referenceWarning = sendClipReferences && scene.characterIds?.length && !image ? 'Keine verwendbare Bildreferenz für sichtbare Figuren. Gesichtskonsistenz ist nicht bestätigt.' : undefined;
-              const speechWarning = useVoice && route.model !== 'ltx25audio' && hasActorDialogue(scene) && !route.warning ? 'Die Szene nutzt getrennte Sprach- und Videospuren. Lippensynchronisation ist nicht bestätigt.' : undefined;
+              const speechWarning = useVoice && route.model !== 'ltx25audio' && Boolean(scene.dialogueText?.trim() || scene.speechTurns?.some(turn => turn.speakerId !== 'narrator' && turn.text.trim())) && !route.warning ? 'Die Szene nutzt getrennte Sprach- und Videospuren. Lippensynchronisation ist nicht bestätigt.' : undefined;
               for (const detail of [promptWarning, route.warning, referenceWarning, speechWarning]) if (detail && isCurrentProduction()) {
                 const message = `${scene.title} · ${detail}`;
                 setProductionWarnings(current => current.includes(message) ? current : [...current, message]);
