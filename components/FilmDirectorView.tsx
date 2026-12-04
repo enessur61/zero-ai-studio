@@ -403,7 +403,6 @@ export function FilmDirectorView({
     const savedMode = resumeProject?.directorMode;
     const strictClipRun = !localFinish && (savedMode ? savedMode === 'ltx-full' : fullClipMode);
     const reuseArchivedClips = Boolean(resumeProjectId) && !strictClipRun;
-    if (!resumeProjectId && fullClipMode && targetDurationSec > 300) { setError('Vollständiger LTX-Clip-Modus: höchstens 300 Sekunden.'); return; }
     setDirecting(true);
     const abortController = new AbortController();
     productionAbortControllerRef.current = abortController;
@@ -553,8 +552,8 @@ export function FilmDirectorView({
             const project = await projectService.get(resumeProjectId, signal);
             resumableProjectId = project.id;
             if (strictClipRun) {
-              if (project.scenes.length > 30 || project.scenes.reduce((sum, scene) => sum + scene.durationSec, 0) > 300) {
-                throw new Error('Vollständiger LTX-Clip-Modus: höchstens 30 Szenen und 300 Sekunden.');
+              if (project.scenes.length > 120 || project.scenes.reduce((sum, scene) => sum + scene.durationSec, 0) > 1200) {
+                throw new Error('Vollständiger LTX-Clip-Modus: höchstens 120 Szenen und 1200 Sekunden.');
               }
               project.scenes.forEach(scene => ltx23ClipDuration(scene.durationSec));
             }
@@ -1058,7 +1057,7 @@ export function FilmDirectorView({
           </label>
           {(fullClipMode || activeProject?.directorMode === 'ltx-full') && (
             <div className="space-y-1">
-              <p className="text-[11px] text-slate-400">LTX erhält den Szenenprompt im öffentlichen Hugging-Face-Space. Maximal 10 Sekunden pro Szene und 300 Sekunden pro Film. Das kostenlose Kontingent ist begrenzt.</p>
+              <p className="text-[11px] text-slate-400">LTX erhält den Szenenprompt im öffentlichen Hugging-Face-Space. Maximal 10 Sekunden pro Szene und 1200 Sekunden pro Film. Das kostenlose Kontingent ist begrenzt.</p>
               <label className="flex min-h-[44px] items-center gap-2 text-xs text-slate-300">
                 <input type="checkbox" checked={sendClipReferences} disabled={directing} onChange={event => { setSendClipReferences(event.target.checked); if (!event.target.checked) setSendAudioReferences(false); }} />
                 Schnittbilder und Figurenreferenzen für diese Produktion an den öffentlichen LTX-Space übermitteln
