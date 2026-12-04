@@ -18,6 +18,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
+          ref: '61205a0139e4f579e59a66c5045db930281fb7fb'
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: 22
@@ -53,6 +54,8 @@ jobs:
           npm ci --no-audit --no-fund
           npm install --no-save --package-lock=false --ignore-scripts playwright@1.56.1
           npx playwright install --with-deps chromium
+      - name: Targeted clip regression tests
+        run: npx tsx --test tests/fullSceneClips.test.ts
       - name: Real production adapters and one-shot MP4 acceptance
         shell: bash
         run: |
@@ -67,7 +70,7 @@ jobs:
           node --experimental-strip-types --input-type=module <<'NODE'
           import { chromium } from 'playwright';
           import { Readable } from 'node:stream';
-          import { readFile } from 'node:fs/promises';
+          import { readFile, writeFile } from 'node:fs/promises';
           import { execFileSync } from 'node:child_process';
           import { withCpuMp4Export, cpuMp4Available } from './server/cpuMp4Export.ts';
           const base='http://127.0.0.1:4179';
@@ -85,6 +88,20 @@ jobs:
                 const result=await withCpuMp4Export(Readable.from([bytes]),Number(headers['x-zero-duration']),headers['x-zero-audio']==='1',AbortSignal.timeout(180000),async file=>readFile(file));
                 await route.fulfill({status:200,contentType:'video/mp4',headers:{'Content-Length':String(result.length)},body:result});
               }catch(e){console.log('CPU_EXPORT_FAILED',e.message);await route.fulfill({status:500,body:'CPU conversion failed'});}
+            });
+            await page.exposeFunction('zeroInspectClip',async encoded=>{
+              if(typeof encoded!=='string'||encoded.length>28*1024*1024)throw Error('QA clip too large');
+              const bytes=Buffer.from(encoded,'base64');
+              if(bytes.length>20*1024*1024)throw Error('QA clip too large');
+              const file='/tmp/zero-original-ltx.mp4';
+              await writeFile(file,bytes);
+              try{
+                const probe=JSON.parse(execFileSync('ffprobe',['-v','error','-show_entries','stream=codec_name,codec_type,codec_tag_string,profile,pix_fmt,width,height,level:format=duration','-of','json',file],{encoding:'utf8'}));
+                console.log('ORIGINAL_LTX_PROBE',JSON.stringify(probe));
+                execFileSync('ffmpeg',['-nostdin','-v','error','-xerror','-i',file,'-map','0:v:0','-f','null','-'],{timeout:60000});
+                console.log('ORIGINAL_LTX_VIDEO_DECODE_OK');
+                return probe;
+              }catch(e){console.log('ORIGINAL_LTX_PROBE_ERROR',e.message.slice(0,800));return null;}
             });
             await page.goto(base+'/zero-live-acceptance');
             await page.evaluate(async()=>{
@@ -116,7 +133,13 @@ jobs:
                     const audio=await buildAudioDrivenSceneWav(ctx,decoded,duration,Math.ceil(duration*10)/10);
                     const image=await (await fetch('/assets/images/char_elena_vance_1794745336698.jpg')).blob();
                     const clip=await generateZeroGpuVideo({model:'ltx25audio',prompt:'A woman quietly speaks the supplied German dialogue, subtle natural facial movement, steady close-up, preserve the reference identity and lighting.',image,audio,seed:sceneCharacterSeed(['elena'],'qa-shot')});
-                    const clipDuration=await measureGeneratedClip(clip);
+                    console.log('ZERO_LIVE_LTX_BYTES '+clip.size);
+                    const clipData=await audioFileDataUrl(clip);
+                    const probe=await window.zeroInspectClip(clipData.slice(clipData.indexOf(',')+1));
+                    const media=document.createElement('video');
+                    console.log('ZERO_LIVE_DECODER_SUPPORT '+JSON.stringify({avc:media.canPlayType('video/mp4; codecs="avc1.42E01E"'),hevc:media.canPlayType('video/mp4; codecs="hvc1"'),av1:media.canPlayType('video/mp4; codecs="av01.0.08M.08"'),mp4:media.canPlayType('video/mp4')}));
+                    if(!probe) throw Error('Original provider video failed independent FFmpeg validation');
+                    const clipDuration=await measureGeneratedClip(clip,undefined,()=>{const v=document.createElement('video');v.addEventListener('error',()=>console.log('ZERO_LIVE_NATIVE_MEDIA_ERROR '+JSON.stringify({code:v.error?.code,message:v.error?.message})),{once:true});return v;});
                     assertClipCoversScene(clipDuration,{id:'qa-shot',title:'Die Nachricht',durationSec:duration});
                     console.log('ZERO_LIVE_LTX_OK '+JSON.stringify({bytes:clip.size,clipDurationSec:clipDuration}));
                     clipUrl=URL.createObjectURL(clip);
