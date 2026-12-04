@@ -1,0 +1,27 @@
+/** Routing policy only: existing provider adapters and budget gates remain authoritative. */
+export type ZeroTextTask = 'quick' | 'reasoning' | 'creative' | 'coding' | 'web';
+export function classifyZeroTextTask(prompt: string, webSearch = false, projectContext = false): ZeroTextTask {
+  if (webSearch) return 'web';
+  if (/\b(?:programmier\w*|debug\w*|code|typescript|javascript|python|sql|repository|pull request|api|unit[- ]?test\w*)\b/iu.test(prompt)) return 'coding';
+  if (/\b(?:drehbuch|filmidee|storytelling|geschichte|roman|dialog\w*|skript|screenplay|storyboard)\b/iu.test(prompt)) return 'creative';
+  if (!projectContext && /^(?:hi|hallo|hey|moin|guten morgen|guten tag|guten abend|test|ping|danke|ok|okay|wer bist du|was kannst du)[.!?\s]*$/iu.test(prompt.trim())) return 'quick';
+  return 'reasoning';
+}
+export function rankZeroTextCandidates(ids: readonly string[], task: ZeroTextTask): string[] {
+  const high = ['gemini-3.8-flash', 'gemini-3.6-flash', 'cloudflare-glm-4.7-flash', 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite'];
+  const quick = ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-3.8-flash', 'gemini-3.6-flash', 'cloudflare-glm-4.7-flash'];
+  const order = task === 'quick' ? quick : high;
+  return ids.filter(id => task !== 'web' || id.startsWith('gemini-')).slice().sort((a,b) => {
+    const rank = (id: string) => { const i = order.indexOf(id); return i < 0 ? order.length : i; };
+    return rank(a) - rank(b);
+  });
+}
+export type AutomaticVoice = 'device' | 'piper';
+/** No unconsented public TTS and no silent eSpeak downgrade. A loaded own
+ * Piper worker avoids downloading the same voice on the phone. */
+export function chooseAutomaticFilmVoice(piperStatus: unknown, deviceRuntime: boolean): AutomaticVoice | null {
+  if (piperStatus === 'loaded') return 'piper';
+  if (deviceRuntime) return 'device';
+  if (piperStatus === 'unloaded') return 'piper';
+  return null;
+}
