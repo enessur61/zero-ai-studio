@@ -479,7 +479,7 @@ export async function renderTimelineVideo(
             voiceSubtitleWindows.set(sceneIndex, voiceCaptionWindow(fittedBuffer, voiceTiming));
             // Do not infer a speaker from narration or a multi-character scene.
             // Read only decoded dialogue PCM, before recorder.start(), with no additional fetch.
-            if (!sc.speechTurns?.length && hasActorDialogue(sc) && sc.characterIds?.length === 1 && typeof fittedBuffer.getChannelData === 'function') {
+            if (hasActorDialogue(sc) && sc.characterIds?.length === 1 && typeof fittedBuffer.getChannelData === 'function') {
               voiceMouthByScene.set(sceneIndex, speechMouthFrames(fittedBuffer, voiceTiming.durationSec, voiceTiming.playbackRate, fps, voiceTiming.sourceOffsetSec));
             }
             scheduledSources.push(voiceSource);
