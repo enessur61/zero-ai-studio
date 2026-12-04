@@ -25,6 +25,9 @@ import { prepareFullSceneClips, measureGeneratedClip, findCompleteArchivedClip, 
 import { checkZeroGpuAvailability, generateZeroGpuVideo } from '../lib/zeroGpuVideo.ts';
 import { sceneCharacterSeed } from '../lib/zeroGpuContracts.ts';
 import { prepareDirectorClipReference } from '../lib/directorClipReference.ts';
+import { buildAudioDrivenSceneWav } from '../lib/audioDrivenScene.ts';
+import { hasActorDialogue } from '../lib/cinematicMotion.ts';
+import { createVideoFramePlan } from '../lib/videoFramePlan.ts';
 import { importSceneClip } from '../lib/sceneClipImport.ts';
 import type { CharacterProfile, ProjectAsset, StudioProject } from '../types/zero.ts';
 import type { CharacterKnowledge, ContinuityEvent, ContinuitySeries, SemanticContinuityConflict } from '../src/types/continuity.ts';
@@ -83,6 +86,7 @@ export function FilmDirectorView({
   const [offlineOnly, setOfflineOnly] = useState(true);
   const [fullClipMode, setFullClipMode] = useState(false);
   const [sendClipReferences, setSendClipReferences] = useState(false);
+  const [sendAudioReferences, setSendAudioReferences] = useState(false);
   const [zeroGpuCheck, setZeroGpuCheck] = useState({ checking: false, message: '' });
   const zeroGpuCheckRef = useRef<AbortController | null>(null);
   const [allowOwnServerCpuMp4, setAllowOwnServerCpuMp4] = useState(false);
@@ -197,7 +201,8 @@ export function FilmDirectorView({
     let message: string;
     try {
       await checkZeroGpuAvailability('ltx23', controller.signal);
-      message = 'ZeroGPU-Space erreichbar und LTX-Schnittstelle bestätigt. Kontingent und Clip-Erzeugung sind noch offen.';
+      if (sendClipReferences && sendAudioReferences) await checkZeroGpuAvailability('ltx25audio', controller.signal);
+      message = 'ZeroGPU-Space(s) erreichbar und ausgewählte LTX-Schnittstellen bestätigt. Kontingent und Clip-Erzeugung sind noch offen.';
     } catch (error) {
       message = error instanceof Error ? error.message : 'ZeroGPU-Status konnte nicht geprüft werden.';
     }
@@ -630,6 +635,7 @@ export function FilmDirectorView({
         prepareFullClips: strictClipRun ? async (project, progress, signal) => {
           deviceVoice?.dispose();
           const assets = await readArchive(project.id, signal);
+          const framePlan = createVideoFramePlan(project.scenes.map(scene => scene.durationSec), 24);
           return prepareFullSceneClips(project.scenes, {
             findArchived: (scene, signal) => findCompleteArchivedClip(project.id, scene, assets, signal),
             generate: async (scene, durationSec, previous, signal) => {
@@ -639,7 +645,16 @@ export function FilmDirectorView({
               if (warning && isCurrentProduction()) setProductionWarnings(current => [...current, `${scene.title} · ${warning}`]);
               const motion = scene.videoPrompt.replace(/Renderstil:\s*Figur 2D\./gi, '');
               const prompt = [continuesShot ? 'Continue the reference frame naturally; preserve identity, clothes and lighting.' : image ? 'Preserve character identity and clothing from the reference.' : '', motion, scene.imagePrompt, scene.location].filter(Boolean).join('. ').trim().slice(0, 2000);
-              return generateZeroGpuVideo({ model: 'ltx23', prompt, image, durationSec, seed: sceneCharacterSeed(scene.characterIds ?? [], scene.id) }, signal);
+              const seed = sceneCharacterSeed(scene.characterIds ?? [], scene.id);
+              if (sendClipReferences && sendAudioReferences && useVoice && scene.characterIds?.length === 1 && hasActorDialogue(scene)) {
+                if (!image || !scene.audioDataUrl || !voiceTimingContext) throw new Error(`LTX Audio: Bildreferenz und vollständige Sprecheraufnahme für „${scene.title}“ erforderlich.`);
+                const timing = framePlan[project.scenes.findIndex(item => item.id === scene.id)];
+                if (!timing) throw new Error('LTX Audio: Szene fehlt in der Export-Timeline.');
+                const decoded = await decodeAudioFromUrl(voiceTimingContext, scene.audioDataUrl, signal);
+                const audio = await buildAudioDrivenSceneWav(voiceTimingContext, decoded, timing.durationSec, durationSec, signal);
+                return generateZeroGpuVideo({ model: 'ltx25audio', prompt, image, audio, seed }, signal);
+              }
+              return generateZeroGpuVideo({ model: 'ltx23', prompt, image, durationSec, seed }, signal);
             },
             measure: measureGeneratedClip,
             archive: async (scene, blob, signal) => {
@@ -1023,9 +1038,14 @@ export function FilmDirectorView({
             <div className="space-y-1">
               <p className="text-[11px] text-slate-400">LTX erhält den Szenenprompt im öffentlichen Hugging-Face-Space. Maximal 10 Sekunden pro Szene und 300 Sekunden pro Film. Das kostenlose Kontingent ist begrenzt.</p>
               <label className="flex min-h-[44px] items-center gap-2 text-xs text-slate-300">
-                <input type="checkbox" checked={sendClipReferences} disabled={directing} onChange={event => setSendClipReferences(event.target.checked)} />
+                <input type="checkbox" checked={sendClipReferences} disabled={directing} onChange={event => { setSendClipReferences(event.target.checked); if (!event.target.checked) setSendAudioReferences(false); }} />
                 Schnittbilder und Figurenreferenzen für diese Produktion an den öffentlichen LTX-Space übermitteln
               </label>
+              <label className="flex min-h-[44px] items-center gap-2 text-xs text-slate-300">
+                <input type="checkbox" checked={sendClipReferences && sendAudioReferences} disabled={directing || !sendClipReferences} onChange={event => setSendAudioReferences(event.target.checked)} />
+                Einzelne eindeutig sprechende Figuren mit vollständiger WAV über LTX 2.5 Audio animieren (experimenteller öffentlicher ZeroGPU-Space).
+              </label>
+              <p className="text-[11px] text-slate-400">Erzähler- und gemischte Rollenaufnahmen werden nicht als Lippenbewegung einer Figur ausgegeben. Archivclips bleiben erhalten. Keine privaten Audio-/Bilddaten übermitteln; tatsächliche Lippensynchronisation ist nicht bestätigt.</p>
               <button type="button" onClick={handleZeroGpuCheck} disabled={directing || zeroGpuCheck.checking} className="min-h-[44px] rounded-lg border border-white/10 px-3 text-xs text-white disabled:opacity-40">ZeroGPU-Verfügbarkeit prüfen</button>
               <p role="status" className="text-[11px] text-slate-300">{zeroGpuCheck.message}</p>
             </div>
