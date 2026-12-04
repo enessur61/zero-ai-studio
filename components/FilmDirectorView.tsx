@@ -1,3 +1,4 @@
+import { createVoiceCheckpoint } from '../lib/voiceCheckpoint.ts';
 import { restoreDirectorProjectForm, findDirectorSeries } from '../lib/directorProjectForm.ts';
 import { chooseAutomaticFilmVoice } from '../lib/intelligentModelRouter.ts';
 import { useStudioDraft } from '../lib/useStudioDraft.ts';
@@ -586,6 +587,7 @@ export function FilmDirectorView({
         return duration;
       } : undefined;
       let draftVersion: number | undefined;
+      let checkpointProject: StudioProject | undefined;
       async function persistProductionScenes(projectId: string, scenes: StudioProject['scenes'], status: 'In Produktion' | 'Schnittbereit', signal?: AbortSignal) {
         const { project } = await apiRequest<{ project: StudioProject }>(`/api/projects/${projectId}`, {
           method: 'PUT',
@@ -594,6 +596,7 @@ export function FilmDirectorView({
           signal,
         });
         draftVersion = project.version;
+        checkpointProject = project;
         if (isCurrentProduction() && !abortController.signal.aborted) {
           onProjectUpdated(project);
           activeProjectIdRef.current = project.id;
@@ -723,13 +726,16 @@ export function FilmDirectorView({
             }
             draftVersion = project.version;
             productionAssets = project.assets ?? [];
+            checkpointProject = project;
             if (!revoiceSavedCut) {
               // Complete archived takes need no provider readiness check.
               if (!switchVoice && selectedVoice !== 'qwen' && project.scenes.some(scene => sceneSpeechText(scene) && !scene.audioDataUrl)) {
                 if (selectedVoice !== 'gemini' || project.scenes.some(scene => !scene.audioDataUrl && (!scene.speechTurns?.length ||
                     scene.speechTurns.some(turn => !turn.audioAssetId)))) await verifySelectedVoice(signal);
               }
-              return { project: await prepareDirectorRoles(project, signal) };
+              const prepared = await prepareDirectorRoles(project, signal);
+              checkpointProject = prepared;
+              return { project: prepared };
             }
             const scenes = project.scenes.map(scene => scene.speechTurns?.some(turn => turn.speakerId === 'narrator' && !turn.audioAssetId)
               ? { ...scene, audioDataUrl: undefined, voiceover: undefined }
@@ -775,7 +781,12 @@ export function FilmDirectorView({
             setActiveProjectId(draft.project.id);
           }
           productionAssets = draft.project.assets ?? [];
-          if (autoQwenRoles) return { ...draft, project: await prepareDirectorRoles(draft.project, signal) };
+          checkpointProject = draft.project;
+          if (autoQwenRoles) {
+            const prepared = await prepareDirectorRoles(draft.project, signal);
+            checkpointProject = prepared;
+            return { ...draft, project: prepared };
+          }
           if (roleDialogue && selectedVoice !== 'gemini' && draft.project.scenes.some(scene => scene.speechTurns?.some(turn => turn.speakerId !== 'narrator' && !turn.audioAssetId))) {
             throw new Error('Das Rollen-Drehbuch ist gespeichert. Ordne den Figuren ihre Aufnahmen zu und setze die Episode fort.');
           }
@@ -800,6 +811,24 @@ export function FilmDirectorView({
         validateVoiceover: useVoice && measureVoiceDuration ? async (url, signal) => (await measureVoiceDuration(url, signal)) > 0 : undefined,
         stopVoiceoversAfterError: (error) => selectedVoice === 'gemini' || selectedVoice === 'qwen' || Boolean(deviceVoice) || error instanceof PiperUnavailableError || error instanceof TypeError || (error instanceof ApiRequestError && [401, 403, 404, 429, 502, 503, 504].includes(error.status)),
         saveProject: (id, scenes, signal) => persistProductionScenes(id, scenes, 'Schnittbereit', signal),
+        saveVoiceCheckpoint: async (id, scene, signal) => {
+          const current = checkpointProject;
+          if (!current || current.id !== id || current.status === 'Exportiert') return;
+          const original = current.scenes.find(item => item.id === scene.id);
+          const checkpoint = createVoiceCheckpoint(scene);
+          // Replacing an old take needs the normal snapshot-preserving save.
+          if (!original || original.audioDataUrl || !checkpoint) return;
+          const expectedVersion = draftVersion;
+          if (expectedVersion === undefined) throw new Error('Sprach-Checkpoint: Projektversion fehlt.');
+          const saved = await apiRequest<{ projectId: string; sceneId: string; version: number }>(`/api/projects/${encodeURIComponent(id)}/voice-checkpoint`, {
+            method: 'POST', body: JSON.stringify({ expectedVersion, checkpoint }), signal,
+          });
+          signal?.throwIfAborted();
+          if (saved.projectId !== id || saved.sceneId !== scene.id || saved.version !== expectedVersion + 1) throw new Error('Sprach-Checkpoint wurde nicht bestätigt. Keine weiteren Aufnahmen erzeugt.');
+          draftVersion = saved.version;
+          checkpointProject = { ...current, version: saved.version, status: 'In Produktion', scenes: current.scenes.map(item => item.id === scene.id ? { ...item, audioDataUrl: scene.audioDataUrl, voiceover: scene.voiceover, status: 'Szenenbereit' } : item) };
+          if (isCurrentProduction()) onProjectUpdated(checkpointProject);
+        },
         savePartialVoiceovers: async (id, scenes, signal) => {
           const saved = await persistProductionScenes(id, scenes, 'In Produktion', signal);
           if (saved.id !== id || scenes.some(scene => scene.audioDataUrl &&
