@@ -160,3 +160,59 @@ test('resume repairs a linked Qwen recording from a different role without regen
   assert.equal(scene.speechTurns![1].audioAssetId, 'wrong');
   assert.equal(result.assets.length, 2);
 });
+
+test('80-second ensemble resumes both cast and scene archives after quota interruptions', async () => {
+  const { prepareFullSceneClips } = await import('../lib/fullSceneClips.ts');
+  const { hasActorDialogue } = await import('../lib/cinematicMotion.ts');
+  const scenes = Array.from({length: 8}, (_, i): FilmScene => {
+    const speakerId = i % 2 ? 'elias' : 'mara';
+    const text = 'Gesprochene Zeile ' + (i + 1);
+    const base = {...roleScene('s' + i, text), index: i + 1, durationSec: 10, characterIds: [speakerId]};
+    return {...base, narrationText: i === 0 ? 'Der Regen wird stärker.' : '', dialogueText: text,
+      speechTurns: [...(i === 0 ? [{speakerId: 'narrator', text: 'Der Regen wird stärker.'}] : []), {speakerId, text}]};
+  });
+  assert.equal(scenes.reduce((n, s) => n + s.durationSec, 0), 80);
+  assert.equal(hasActorDialogue(scenes[0]), false);
+  assert.ok(scenes.slice(1).every(hasActorDialogue));
+  let persisted = roleProject(scenes);
+  let requests: string[] = [];
+  const io = {
+    synthesize: async (turn: NonNullable<FilmScene['speechTurns']>[number], voice: 'Vivian' | 'Ryan') => {
+      assert.equal(voice, turn.speakerId === 'mara' ? 'Vivian' : 'Ryan');
+      requests.push(turn.text); return wav;
+    },
+    save: async (input: Pick<ProjectAsset, 'type' | 'title' | 'url' | 'modelId' | 'sourceText' | 'voiceLabel'>) => {
+      const asset = {...input, id: 'take-' + requests.length, createdAt: '2026-12-04'};
+      persisted = {...persisted, assets: [...persisted.assets, asset]};
+      return {asset, project: persisted};
+    },
+  };
+  const voice = (id: string) => id === 'mara' ? 'Vivian' as const : 'Ryan' as const;
+  await assert.rejects(prepareQwenCast(persisted, voice, io, undefined, 3), /Durchlaufs/);
+  assert.equal(persisted.assets.length, 3);
+  const resumed = await prepareQwenCast(persisted, voice, io);
+  assert.equal(requests.length, 8);
+  assert.equal(new Set(requests).size, 8);
+  assert.equal(resumed.scenes[0].speechTurns![0].speakerId, 'narrator');
+  assert.equal(resumed.scenes[0].speechTurns![0].audioAssetId, undefined);
+  const clips = new Map<string,string>();
+  const requested: string[] = [];
+  let paused = true;
+  const services = {
+    findArchived: async (scene: FilmScene) => clips.get(scene.id),
+    generate: async (scene: FilmScene) => {
+      if (paused && scene.index === 4) throw Error('Free quota exhausted');
+      requested.push(scene.id); return new Blob(['transport fixture'],{type:'video/mp4'});
+    },
+    measure: async () => 10,
+    archive: async (scene: FilmScene) => {const url = '/archive/' + scene.id; clips.set(scene.id,url); return url;},
+  };
+  await assert.rejects(prepareFullSceneClips(resumed.scenes, services), /quota exhausted/);
+  assert.equal(clips.size, 3);
+  paused = false;
+  const complete = await prepareFullSceneClips(resumed.scenes, services);
+  assert.equal(complete.size, 8);
+  assert.equal(requested.length, 8);
+  assert.equal(new Set(requested).size, 8);
+  assert.equal(resumed.scenes.reduce((n,s)=>n+s.durationSec,0),80);
+});
