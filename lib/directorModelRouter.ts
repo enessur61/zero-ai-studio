@@ -1,0 +1,63 @@
+import { FILM_STYLES, sceneFilmStyles } from './filmStyleIntent.ts';
+
+/** These are adapter contracts, not evidence of live quota or visual quality.
+ * Other public demos do not have a verified full-scene timing contract. */
+export const DIRECTOR_CLIP_CAPABILITIES = {
+  ltx23: { input: 'text-or-image', maxSceneSec: 10, resolution: '512x768', availability: 'runtime-check-required' },
+  ltx25audio: { input: 'image-and-audio', maxSceneSec: 10, resolution: '512p', availability: 'runtime-check-required' },
+} as const;
+export type DirectorClipModel = keyof typeof DIRECTOR_CLIP_CAPABILITIES;
+
+interface SceneRouteInput {
+  scene: { title: string; imagePrompt?: string; videoPrompt?: string };
+  durationSec: number;
+  sendClipReferences: boolean;
+  sendAudioReferences: boolean;
+  useVoice: boolean;
+  singleActorDialogue: boolean;
+  hasCharacterDialogue: boolean;
+  hasImage: boolean;
+  hasVoiceAudio: boolean;
+}
+
+/** All detected styles can be expressed as prompt aesthetics, not native
+ * capture/rigging/engine workflows. There is no measured style ranking yet.
+ * Prefer the audio-capable adapter only for an explicitly authorized shot
+ * with one visible speaker. The caller must still verify the public contract
+ * before submission; never switch providers on quota or contract failure. */
+export function routeDirectorClip(input: SceneRouteInput): {
+  model: DirectorClipModel;
+  styles: ReturnType<typeof sceneFilmStyles>;
+  warning?: string;
+} {
+  if (!Number.isFinite(input.durationSec) || input.durationSec < 1 || input.durationSec > 10) {
+    throw new Error('Ungültige LTX-Produktionsdauer: 1 bis 10 Sekunden erforderlich.');
+  }
+  const styles = sceneFilmStyles(input.scene);
+  const wantsAudio = input.sendClipReferences && input.sendAudioReferences && input.useVoice;
+  if (wantsAudio && input.singleActorDialogue) {
+    if (!input.hasImage || !input.hasVoiceAudio) throw new Error(`LTX Audio: Bildreferenz und vollständige Sprecheraufnahme für „${input.scene.title}“ erforderlich.`);
+    return { model: 'ltx25audio', styles };
+  }
+  const warning = wantsAudio && input.hasCharacterDialogue
+    ? 'Audiogesteuerte Animation ist nur für eine einzeln sichtbare sprechende Figur bestätigt. Diese Szene erhält normalen KI-Videoclip und die separate Tonspur; Lippensynchronisation ist unbestätigt.'
+    : undefined;
+  return { model: 'ltx23', styles, ...(warning && { warning }) };
+}
+
+/** Keep the existing provider prompt ordering and preserve its complete
+ * movement instruction. A shortened supplementary reference is explicit. */
+export function buildDirectorModelPrompt(scene: { videoPrompt: string; imagePrompt: string; location: string }, image: boolean, continuesShot: boolean) {
+  const motion = scene.videoPrompt.replace(/Renderstil:\s*Figur 2D\./gi, '');
+  const reference = continuesShot ? 'Continue the reference frame naturally; preserve identity, clothes and lighting.' : image ? 'Preserve character identity and clothing from the reference.' : '';
+  const canonical = FILM_STYLES.find(style => motion.trim().startsWith(style.direction));
+  const authoredMotion = canonical ? motion.trim().slice(canonical.direction.length) : motion.trim();
+  if (!/[\p{L}\p{N}]/u.test(authoredMotion)) throw new Error('KI-Animation benötigt eine konkrete Bewegungsanweisung.');
+  const essential = [reference, motion].filter(Boolean).join('. ').trim();
+  if (essential.length > 2000) throw new Error('Bewegungsanweisung überschreitet das LTX-Promptlimit. Keine automatische Kürzung.');
+  const full = [reference, motion, scene.imagePrompt, scene.location].filter(Boolean).join('. ').trim();
+  return {
+    prompt: full.length <= 2000 ? full : full.slice(0, 2000).trimEnd(),
+    ...(full.length > 2000 && { warning: 'Zusätzliche Bild-/Ortsbeschreibung wurde wegen des LTX-Promptlimits gekürzt. Bewegungsanweisung bleibt vollständig.' }),
+  };
+}
