@@ -3,6 +3,7 @@ export interface FullClipScene {
   title: string;
   durationSec: number;
   videoUrl?: string;
+  productionSignature?: string;
 }
 
 export const MAX_LTX_SCENE_DURATION_SEC = 10;
@@ -119,6 +120,7 @@ export interface ArchivedSceneClip {
   id: string;
   projectId: string;
   sceneId: string;
+  productionSignature?: string;
 }
 
 export async function findCompleteArchivedClip(
@@ -133,6 +135,7 @@ export async function findCompleteArchivedClip(
   for (const asset of assets) {
     signal?.throwIfAborted();
     if (asset.projectId !== projectId || asset.sceneId !== scene.id || !/^[0-9a-f-]{36}$/i.test(asset.id)) continue;
+    if (scene.productionSignature !== undefined && (!/^[a-f0-9]{64}$/.test(scene.productionSignature) || asset.productionSignature !== scene.productionSignature)) continue;
     const url = `/api/projects/${encodeURIComponent(projectId)}/videos/${asset.id}`;
     try {
       const duration = await measure(url, signal);
