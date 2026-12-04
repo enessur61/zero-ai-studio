@@ -1,3 +1,4 @@
+import { downloadPinnedArtifact } from './resumablePinnedDownload.ts';
 import { env, InferenceSession, Tensor } from 'onnxruntime-web/wasm';
 import ortWasm from '../node_modules/onnxruntime-web/dist/ort-wasm-simd-threaded.wasm?url';
 import ortLoader from '../node_modules/onnxruntime-web/dist/ort-wasm-simd-threaded.mjs?url';
@@ -20,42 +21,9 @@ env.wasm.numThreads = 1;
 env.wasm.proxy = false;
 env.wasm.wasmPaths = { wasm: ortWasm, mjs: ortLoader };
 
-async function checkBytes(bytes: ArrayBuffer, size: number, sha256: string): Promise<boolean> {
-  if (bytes.byteLength !== size) return false;
-  const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
-  return Array.from(hash, b => b.toString(16).padStart(2, '0')).join('') === sha256;
-}
-
 async function loadPinned(url: string, size: number, sha256: string): Promise<ArrayBuffer> {
   const cache = await globalThis.caches?.open(cacheName).catch(() => undefined);
-  const cached = await cache?.match(url).catch(() => undefined);
-  if (cached) {
-    const bytes = await cached.arrayBuffer();
-    if (await checkBytes(bytes, size, sha256)) return bytes;
-    await cache?.delete(url).catch(() => undefined);
-  }
-  const response = await fetch(url, { credentials: 'omit', signal: AbortSignal.timeout(90_000) });
-  if (!response.ok) throw new Error('Die Thorsten-Stimme konnte nicht vollständig geladen werden. Verbindung prüfen und erneut starten.');
-  const length = Number(response.headers.get('content-length'));
-  if (length > size) throw new Error('Eine Sprachdatei überschreitet die erwartete Größe.');
-  if (!response.body) throw new Error('Die Sprachdatei wurde ohne Inhalt geliefert.');
-  const reader = response.body.getReader();
-  const bytes = new Uint8Array(size);
-  let lengthRead = 0;
-  try {
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      if (lengthRead + value.length > size) throw new Error('Eine Sprachdatei überschreitet die erwartete Größe.');
-      bytes.set(value, lengthRead);
-      lengthRead += value.length;
-    }
-  } finally { await reader.cancel().catch(() => undefined); }
-  if (lengthRead !== size || !await checkBytes(bytes.buffer, size, sha256)) {
-    throw new Error('Die Prüfsumme der Thorsten-Stimme stimmt nicht. Die Datei wurde verworfen.');
-  }
-  await cache?.put(url, new Response(bytes)).catch(() => undefined);
-  return bytes.buffer;
+  return downloadPinnedArtifact(url, size, sha256, { cache, signal: AbortSignal.timeout(90_000) });
 }
 
 async function getPhonemeIds(text: string): Promise<bigint[]> {
