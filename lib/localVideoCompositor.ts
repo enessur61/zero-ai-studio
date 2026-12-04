@@ -27,6 +27,7 @@ import { assertClipCoversScene } from './fullSceneClips.ts';
 export interface VideoRenderOptions {
   scenes: FilmScene[];
   aspectRatio: '16:9' | '9:16';
+  requestedResolution?: '720p' | '1080p';
   burnSubtitles: boolean;
   audioUrl?: string;
   includeSceneVoiceovers?: boolean;
@@ -339,12 +340,14 @@ export async function renderTimelineVideo(
   // Preserve 1080p for normal 75–90 second social videos. For long iPhone
   // exports, use a 720p profile to reduce canvas, decoder and output memory.
   const longMobileExport = isAppleMobileBrowser && rawTotal >= 600;
+  const reducedResolution = longMobileExport || options.requestedResolution === '720p';
+  if (longMobileExport && options.requestedResolution === '1080p') mediaWarnings.push('Der lange iPhone-Export verwendet zum Speicherschutz 720p statt gewünschter 1080p.');
   let width = aspectRatio === '9:16'
-    ? (longMobileExport ? 720 : 1080)
-    : (longMobileExport ? 1280 : 1920);
+    ? (reducedResolution ? 720 : 1080)
+    : (reducedResolution ? 1280 : 1920);
   let height = aspectRatio === '9:16'
-    ? (longMobileExport ? 1280 : 1920)
-    : (longMobileExport ? 720 : 1080);
+    ? (reducedResolution ? 1280 : 1920)
+    : (reducedResolution ? 720 : 1080);
   const fps = 24;
   const framePlan = createVideoFramePlan(renderScenes.map((scene) => scene.durationSec), fps);
   const totalFrames = framePlan.reduce((sum, entry) => sum + entry.frameCount, 0);
@@ -602,6 +605,7 @@ export async function renderTimelineVideo(
     // Only the explicit CPU fallback reduces resolution. Recreate the capture
     // track before recording so fixed-size browser tracks cannot retain 1080p.
     if (cpuCapture && Math.min(width, height) > 720) {
+      if (options.requestedResolution === '1080p' && !mediaWarnings.includes('Der CPU-MP4-Export verwendet 720p statt gewünschter 1080p.')) mediaWarnings.push('Der CPU-MP4-Export verwendet 720p statt gewünschter 1080p.');
       const nextWidth = aspectRatio === '9:16' ? 720 : 1280;
       const nextHeight = aspectRatio === '9:16' ? 1280 : 720;
       canvas.width = nextWidth;
