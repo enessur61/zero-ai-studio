@@ -7,9 +7,10 @@ export interface SubtitleScene {
 }
 export interface SubtitleFrameSpan { frameCount: number; }
 export interface SubtitleCue { startFrame: number; endFrame: number; text: string; }
+export interface SubtitleVoiceWindow { startSec: number; endSec: number; }
 
 /** Estimated timing only: without word timestamps, distribute text over the scheduled audio window. */
-export function buildVideoSubtitleCues(scenes: readonly SubtitleScene[], frames: readonly SubtitleFrameSpan[], fps: number, voiceDurations: ReadonlyMap<number, number> = new Map()): SubtitleCue[][] {
+export function buildVideoSubtitleCues(scenes: readonly SubtitleScene[], frames: readonly SubtitleFrameSpan[], fps: number, voiceDurations: ReadonlyMap<number, number | SubtitleVoiceWindow> = new Map()): SubtitleCue[][] {
   if (!Number.isInteger(fps) || fps <= 0 || scenes.length !== frames.length) throw new RangeError('Ungültige Untertitel-Timeline.');
   let frameStart = 0;
   return scenes.map((scene, index) => {
@@ -20,7 +21,11 @@ export function buildVideoSubtitleCues(scenes: readonly SubtitleScene[], frames:
     const text = (scene.subtitleText?.trim() || sceneSpeechText(scene)).replace(/\s+/gu, ' ');
     if (!text || count === 0) return [];
     const voice = voiceDurations.get(index);
-    const available = typeof voice === 'number' && Number.isFinite(voice) && voice > 0 ? Math.min(count, Math.max(1, Math.ceil(voice * fps))) : count;
+    const voiceEnd = typeof voice === 'number' ? voice : voice?.endSec;
+    const voiceStart = typeof voice === 'object' ? voice.startSec : 0;
+    const hasVoiceWindow = Number.isFinite(voiceStart) && voiceStart >= 0 && typeof voiceEnd === 'number' && Number.isFinite(voiceEnd) && voiceEnd > voiceStart;
+    const lead = hasVoiceWindow ? Math.min(count - 1, Math.floor(voiceStart * fps)) : 0;
+    const available = hasVoiceWindow ? Math.min(count, Math.ceil(voiceEnd * fps)) - lead : count;
     const pages: string[] = [];
     // Keep clock readings together, and prefer a sentence/clause boundary
     // when the next page would otherwise begin in the middle of a phrase.
@@ -47,7 +52,7 @@ export function buildVideoSubtitleCues(scenes: readonly SubtitleScene[], frames:
     // In extreme short scenes, combine pages instead of silently losing any text.
     const cueCount = Math.min(available, pages.length);
     const grouped = Array.from({length: cueCount}, (_, i) => pages.slice(Math.floor(i * pages.length / cueCount), Math.floor((i + 1) * pages.length / cueCount)).join(' '));
-    const spokenCaptions = typeof voice === 'number' && Number.isFinite(voice) && voice > 0 &&
+    const spokenCaptions = hasVoiceWindow &&
       text === sceneSpeechText(scene).replace(/\s+/gu, ' ');
     const weights = grouped.map(value => Array.from(spokenCaptions ? spokenGermanText(value) : value).length);
     const weightTotal = weights.reduce((sum, value) => sum + value, 0);
@@ -58,7 +63,7 @@ export function buildVideoSubtitleCues(scenes: readonly SubtitleScene[], frames:
       weightSoFar += weights[i];
       // Reserve at least one frame per remaining cue; distribute the other frames by text length.
       boundary = i + 1 === cueCount ? available : i + 1 + Math.floor((available - cueCount) * weightSoFar / weightTotal);
-      return {startFrame: start + from, endFrame: start + boundary, text: value};
+      return {startFrame: start + lead + from, endFrame: start + lead + boundary, text: value};
     });
   });
 }

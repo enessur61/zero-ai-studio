@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { fitVideoVoiceTiming, hasUsableVoiceSignal, startVideoAudioSource, videoAudioTiming, MAX_VOICE_PLAYBACK_RATE } from '../lib/videoAudioMix.ts';
+import { fitVideoVoiceTiming, hasUsableVoiceSignal, voiceCaptionWindow, startVideoAudioSource, videoAudioTiming, MAX_VOICE_PLAYBACK_RATE } from '../lib/videoAudioMix.ts';
 
 const near = (a: number, b: number) => assert.ok(Math.abs(a - b) < 1e-9, `${a} != ${b}`);
 
@@ -75,4 +75,14 @@ test('voice signal must be audible and changing within the playback window', () 
   for (let index = 1500; index < 1550; index++) pcm[index] = index % 2 ? 0.08 : -0.08;
   assert.equal(hasUsableVoiceSignal(buffer, timing), false);
   assert.equal(hasUsableVoiceSignal(buffer, { ...timing, sourceOffsetSec: 1 }), true);
+});
+
+test('caption window follows sustained PCM after quiet lead-in and excludes a quiet tail', () => {
+  const sampleRate = 1000;
+  const pcm = new Float32Array(sampleRate);
+  pcm[10] = 0.9;
+  for (let index = 250; index < 740; index++) pcm[index] = index % 2 ? 0.2 : -0.2;
+  const buffer = { sampleRate, length: pcm.length, numberOfChannels: 1, getChannelData: () => pcm } as AudioBuffer;
+  const timing = fitVideoVoiceTiming(1, 2, 0, 1);
+  assert.deepEqual(voiceCaptionWindow(buffer, timing), { startSec: 0.25, endSec: 0.74 });
 });

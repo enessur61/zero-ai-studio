@@ -93,6 +93,39 @@ export function hasUsableVoiceSignal(buffer: AudioBuffer, timing: Pick<FittedVoi
   return false;
 }
 
+/** Estimate caption edges from actual PCM, without mistaking short background noise for speech. */
+export function voiceCaptionWindow(buffer: AudioBuffer, timing: FittedVoiceTiming): { startSec: number; endSec: number } {
+  const { sampleRate, numberOfChannels } = buffer;
+  const start = Math.floor((timing.sourceOffsetSec ?? 0) * sampleRate);
+  const end = Math.min(buffer.length, start + Math.ceil(timing.sourceDurationSec * sampleRate));
+  const block = Math.max(1, Math.round(0.01 * sampleRate));
+  const limit = Math.min(60, Math.floor((end - start) / (2 * block)));
+  const channels = Array.from({ length: numberOfChannels }, (_, index) => buffer.getChannelData(index));
+
+  function firstActiveBlock(from: number, direction: 1 | -1) {
+    let sustained = 0;
+    for (let index = 0; index < limit; index++) {
+      const offset = from + direction * index * block;
+      const active = channels.some(samples => {
+        let low = Infinity;
+        let high = -Infinity;
+        for (let sample = offset; sample < offset + block; sample++) {
+          low = Math.min(low, samples[sample]);
+          high = Math.max(high, samples[sample]);
+        }
+        return high - low >= 0.008;
+      });
+      sustained = active ? sustained + 1 : 0;
+      if (sustained === 2) return index - 1;
+    }
+    return 0;
+  }
+  const elapsed = (blocks: number) => blocks * block / sampleRate / timing.playbackRate;
+  const startSec = elapsed(firstActiveBlock(start, 1));
+  const endSec = timing.durationSec - elapsed(firstActiveBlock(end - block, -1));
+  return { startSec, endSec };
+}
+
 /** Retain the natural playback rate when excess duration is only digital silence.
  * Skip bounded digital silence at the start; inspect at most two seconds at the tail.
  * Preserve an 80ms quiet tail and require every channel to be quiet below -80dBFS.

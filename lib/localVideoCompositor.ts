@@ -17,8 +17,9 @@ import { getRecordingMimeError, videoRecorderMimeCandidates } from './videoRecor
 import { chooseProductionRecorder, cpuMp4Ready, convertRecordedWebmOnOwnServer } from './cpuMp4Client.ts';
 import { CPU_MP4_MAX_INPUT_BYTES, CPU_MP4_MAX_DURATION_SEC } from './cpuMp4ExportPolicy.ts';
 import { createContinuousAudioCarrier } from './continuousAudioCarrier.ts';
+import { fitVoiceAudioBuffer } from './fitVoiceAudioBuffer.ts';
 import { buildVideoSubtitleCues, subtitleAtFrame, videoSubtitlesToSrt, drawCurrentSceneSubtitle, type SubtitleCue } from './videoSubtitles.ts';
-import { videoAudioGains, videoAudioTiming, fitDecodedVoiceTiming, hasUsableVoiceSignal, assertCompleteVoiceTiming, startVideoAudioSource, voiceGainEnvelope, type VideoAudioTiming } from './videoAudioMix.ts';
+import { videoAudioGains, videoAudioTiming, fitDecodedVoiceTiming, hasUsableVoiceSignal, voiceCaptionWindow, assertCompleteVoiceTiming, startVideoAudioSource, voiceGainEnvelope, type VideoAudioTiming } from './videoAudioMix.ts';
 import { musicGainEnvelope, scheduleMusicGain, type GainPoint } from './videoAudioEnvelope.ts';
 import { assertClipCoversScene } from './fullSceneClips.ts';
 
@@ -398,7 +399,7 @@ export async function renderTimelineVideo(
   let backgroundAutomation: { param: AudioParam; points: GainPoint[] } | null = null;
   const voiceSpans: VideoAudioTiming[] = [];
   const voiceAutomation: Array<{ param: AudioParam; points: GainPoint[] }> = [];
-  const voiceSubtitleDurations = new Map<number, number>();
+  const voiceSubtitleWindows = new Map<number, ReturnType<typeof voiceCaptionWindow>>();
   const voiceMouthByScene = new Map<number, Float32Array>();
 
   const hasVoiceovers = includeSceneVoiceovers && renderScenes.some((s) => Boolean(s.audioDataUrl));
@@ -454,16 +455,17 @@ export async function renderTimelineVideo(
               continue;
             }
             throwIfAborted();
-            const voiceTiming = fitDecodedVoiceTiming(voiceBuf, renderDuration, timing.startSec, timing.durationSec);
-            if (!hasUsableVoiceSignal(voiceBuf, voiceTiming)) {
+            const fit = fitDecodedVoiceTiming(voiceBuf, renderDuration, timing.startSec, timing.durationSec);
+            if (!hasUsableVoiceSignal(voiceBuf, fit)) {
               const warning = `Die Sprecheraufnahme für „${sc.title}“ enthält im Szenenfenster kein brauchbares Sprachsignal.`;
               if (options.requireSceneVoiceovers) throw new Error(warning);
               mediaWarnings.push(warning);
               continue;
             }
-            assertCompleteVoiceTiming(voiceTiming, options.requireSceneVoiceovers === true, sc.title);
+            assertCompleteVoiceTiming(fit, options.requireSceneVoiceovers === true, sc.title);
+            const { buffer: fittedBuffer, timing: voiceTiming } = fitVoiceAudioBuffer(audioCtx, voiceBuf, fit, renderSignal);
             const voiceSource = audioCtx.createBufferSource();
-            voiceSource.buffer = voiceBuf;
+            voiceSource.buffer = fittedBuffer;
             const vGain = audioCtx.createGain();
             vGain.gain.value = 0;
             voiceSource.connect(vGain).connect(dest);
@@ -472,11 +474,11 @@ export async function renderTimelineVideo(
             voiceSource.loop = voiceTiming.loop;
             sourceTimings.set(voiceSource, voiceTiming);
             voiceSpans.push(voiceTiming);
-            voiceSubtitleDurations.set(sceneIndex, voiceTiming.durationSec);
+            voiceSubtitleWindows.set(sceneIndex, voiceCaptionWindow(fittedBuffer, voiceTiming));
             // Do not infer a speaker from narration or a multi-character scene.
             // Read only decoded dialogue PCM, before recorder.start(), with no additional fetch.
-            if (hasActorDialogue(sc) && sc.characterIds?.length === 1 && typeof voiceBuf.getChannelData === 'function') {
-              voiceMouthByScene.set(sceneIndex, speechMouthFrames(voiceBuf, voiceTiming.durationSec, voiceTiming.playbackRate, fps, voiceTiming.sourceOffsetSec));
+            if (hasActorDialogue(sc) && sc.characterIds?.length === 1 && typeof fittedBuffer.getChannelData === 'function') {
+              voiceMouthByScene.set(sceneIndex, speechMouthFrames(fittedBuffer, voiceTiming.durationSec, voiceTiming.playbackRate, fps, voiceTiming.sourceOffsetSec));
             }
             scheduledSources.push(voiceSource);
             if (voiceTiming.truncatedSourceSec > 0.05) {
@@ -819,7 +821,7 @@ export async function renderTimelineVideo(
     throwIfAborted();
     if (audioCtx && audioDestination && hasAudioTrack) audioCarrier = createContinuousAudioCarrier(audioCtx, audioDestination);
     throwIfAborted();
-    subtitleCues = buildVideoSubtitleCues(renderScenes, framePlan, fps, voiceSubtitleDurations);
+    subtitleCues = buildVideoSubtitleCues(renderScenes, framePlan, fps, voiceSubtitleWindows);
     // No asynchronous media or audio preparation after recorder.start().
     recorder.start(rawTotal >= 600 ? 5000 : 1000);
     throwIfAborted();

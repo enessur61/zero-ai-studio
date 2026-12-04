@@ -48,3 +48,11 @@ test('varied short and long durations preserve text and boundaries',()=>{
     assert.equal(joined(cues),long);assert.equal(cues.at(-1)?.endFrame,n);assert.ok(cues.every(c=>c.endFrame>c.startFrame));
   }
 });
+
+test('captions respect a scene-local speech onset and keep the global scene offset', () => {
+  const scenes = [{}, { subtitleText: 'Eine Nachricht im Dunkeln.' }];
+  const spans = [{ frameCount: 48 }, { frameCount: 48 }];
+  const cues = buildVideoSubtitleCues(scenes, spans, 24, new Map([[1, { startSec: 0.25, endSec: 1.5 }]]));
+  assert.deepEqual(cues[1], [{ startFrame: 54, endFrame: 84, text: scenes[1].subtitleText }]);
+  assert.equal(subtitleAtFrame(cues[1], 53), '');
+});
