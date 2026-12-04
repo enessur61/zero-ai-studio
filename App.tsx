@@ -12,6 +12,7 @@ import {
   X,
 } from 'lucide-react';
 import { apiRequest } from './lib/api.ts';
+import { clearStudioSession, sessionStorageOrUndefined, recoverFilmCheckpoint, type StudioTask } from './lib/studioSession.ts';
 import { ObjectUrlLease } from './lib/objectUrlLease.ts';
 import { readProjectVideoPlaybackSnapshot, shouldOpenVideoStudioForPlaybackSnapshot } from './lib/projectVideoPlayback.ts';
 import type {
@@ -94,6 +95,12 @@ export default function App() {
       return 'home';
     }
   });
+  // Mount expensive workspaces only after their first visit. Hide them on
+  // navigation rather than destroying their active workers and drafts.
+  const [visitedStudios, setVisitedStudios] = useState<NavigationTab[]>([activeTab]);
+  const [filmTask, setFilmTask] = useState<StudioTask | null>(null);
+  const [modelTask, setModelTask] = useState<StudioTask | null>(null);
+  const [brainTask, setBrainTask] = useState<StudioTask | null>(null);
   const [mobileSheetOpen, setMobileSheetOpen] = useState(false);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -144,6 +151,9 @@ export default function App() {
 
   useEffect(() => {
     const onSessionExpired = () => {
+      clearStudioSession(sessionStorageOrUndefined());
+      setFilmTask(null); setModelTask(null); setBrainTask(null);
+      setVisitedStudios([]);
       setAuthRequired(true);
       setLoading(false);
       setAuthStatusLoading(false);
@@ -190,6 +200,8 @@ export default function App() {
       setModels(modelsRes.models);
       setBudgetGuard(auditRes.budgetGuard);
       setProjects(projRes.projects);
+      const recovered = recoverFilmCheckpoint(sessionStorageOrUndefined(), projRes.projects.map(project => project.id));
+      if (recovered) setFilmTask({ state: 'interrupted', label: 'Gespeicherte Episode kann fortgesetzt werden', percent: 0, projectId: recovered });
       setCharacters(charRes.characters);
       setMemories(memRes.memories);
       setChatMessages(brainRes.messages);
@@ -276,6 +288,9 @@ export default function App() {
     try {
       await apiRequest('/api/auth/logout', { method: 'POST' });
     } finally {
+      clearStudioSession(sessionStorageOrUndefined());
+      setFilmTask(null); setModelTask(null); setBrainTask(null);
+      setVisitedStudios([]);
       setAuthRequired(true);
       setAuthPassword('');
       setMobileSheetOpen(false);
@@ -285,6 +300,7 @@ export default function App() {
 
   function navigateTo(tab: NavigationTab) {
     setActiveTab(tab);
+    setVisitedStudios(previous => previous.includes(tab) ? previous : [...previous, tab]);
     setMobileSheetOpen(false);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }
@@ -478,6 +494,16 @@ export default function App() {
               </div>
             </section>
           )}
+          {(filmTask || modelTask || brainTask) && <section aria-label="ZERO TASK CENTER" className="mb-4 space-y-2 rounded-xl border border-white/10 bg-[#11151E] p-3">
+            <h2 className="text-xs font-semibold tracking-wider text-sky-300">ZERO TASK CENTER</h2>
+            {([{ task: filmTask, tab: 'director', title: 'Filmproduktion' }, { task: modelTask, tab: 'models', title: 'Modelle' }, { task: brainTask, tab: 'brain', title: 'ZERO Brain' }] as const).map(({task, tab, title}) => task && (
+              <div key={tab} className="space-y-1">
+                <button type="button" onClick={() => navigateTo(tab)} className="flex w-full items-center justify-between gap-2 text-left text-xs text-white"><span>{title} · {task.state === 'running' ? 'Läuft' : task.state === 'ready' ? 'Bereit' : 'Fortsetzen'}</span><span className="text-sky-300">Öffnen ›</span></button>
+                <p className="text-xs text-slate-400 break-words" role="status">{task.label}</p>
+                {task.state === 'running' && <progress className="h-1 w-full" max={100} value={task.percent > 0 ? Math.min(100, task.percent) : undefined} />}
+              </div>
+            ))}
+          </section>}
           <StudioLoadErrorBoundary>
           <Suspense fallback={<div className="flex min-h-[40vh] items-center justify-center gap-3 text-sm text-slate-400"><Loader2 className="h-5 w-5 animate-spin text-rose-400" />Studio wird geladen…</div>}>
           {activeTab === 'create' && <CreateView onNavigate={navigateTo} />}
@@ -493,8 +519,9 @@ export default function App() {
             />
           )}
 
-          {(activeTab === 'brain' || activeTab === 'automation') && (
-            <BrainView
+          {(activeTab === 'brain' || activeTab === 'automation' || visitedStudios.includes('brain') || visitedStudios.includes('automation')) && (
+            <div hidden={activeTab !== 'brain' && activeTab !== 'automation'}><BrainView
+              onTaskChange={setBrainTask}
               initialMessages={chatMessages}
               projects={projects}
               initialRuns={automationRuns}
@@ -503,17 +530,18 @@ export default function App() {
                 setDirectorIdea(idea);
                 navigateTo('director');
               }}
-            />
+            /></div>
           )}
 
-          {activeTab === 'models' && (
-            <ModelHubView
+          {(activeTab === 'models' || visitedStudios.includes('models')) && (
+            <div hidden={activeTab !== 'models'}><ModelHubView
+              onTaskChange={setModelTask}
               models={models}
               onModelUpdated={(updated) =>
                 setModels((prev) => prev.map((m) => (m.id === updated.id ? updated : m)))
               }
               onModelsReplaced={setModels}
-            />
+            /></div>
           )}
 
           {activeTab === 'image' && (
@@ -551,8 +579,10 @@ export default function App() {
             />
           )}
 
-          {activeTab === 'director' && (
-            <FilmDirectorView
+          {(activeTab === 'director' || visitedStudios.includes('director')) && (
+            <div hidden={activeTab !== 'director'}><FilmDirectorView
+              visible={activeTab === 'director'}
+              onTaskChange={setFilmTask}
               initialIdea={directorIdea}
               projects={projects}
               characters={characters}
@@ -562,7 +592,7 @@ export default function App() {
                 setVideoProjectId(pid);
                 navigateTo('video');
               }}
-            />
+            /></div>
           )}
 
           {activeTab === 'projects' && (
