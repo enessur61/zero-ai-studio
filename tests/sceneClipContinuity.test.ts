@@ -81,3 +81,25 @@ test('Director continues the archived cut and can reuse a saved portrait on a ne
     throw new Error('decode');
   }), { name: 'AbortError' });
 });
+
+test('bundled portrait is reusable for the first LTX shot; arbitrary URLs are not fetched', async () => {
+  const shot = { ...a, durationSec: 10, videoUrl: undefined };
+  const path = '/assets/images/char_elena_vance_1794745336698.jpg';
+  const originalFetch = globalThis.fetch;
+  let calls = 0;
+  try {
+    globalThis.fetch = async (input, init) => {
+      calls++;
+      assert.equal(String(input), path);
+      assert.equal(init?.redirect, 'error');
+      return new Response(new Blob(['portrait'], { type: 'image/jpeg' }));
+    };
+    const result = await prepareDirectorClipReference([shot], shot, 'p', new Map(), [{ id: 'elias', referenceImageUrl: path }]);
+    assert.equal(result.image?.type, 'image/jpeg');
+    for (const referenceImageUrl of ['https://other.invalid/image.jpg', '/api/private/image.jpg', '/assets/images/../private.jpg', path + '?query=1']) {
+      const rejected = await prepareDirectorClipReference([shot], shot, 'p', new Map(), [{ id: 'elias', referenceImageUrl }]);
+      assert.equal(rejected.image, undefined);
+    }
+    assert.equal(calls, 1);
+  } finally { globalThis.fetch = originalFetch; }
+});
