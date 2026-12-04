@@ -26,6 +26,7 @@ import { projectService } from '../lib/services/projectService.ts';
 import { prepareFullSceneClips, measureGeneratedClip, findCompleteArchivedClip, ltx23ClipDuration, type ArchivedSceneClip } from '../lib/fullSceneClips.ts';
 import { checkZeroGpuAvailability, generateZeroGpuVideo } from '../lib/zeroGpuVideo.ts';
 import { buildDirectorModelPrompt, routeDirectorClip } from '../lib/directorModelRouter.ts';
+import { productionExportAspect } from '../lib/productionSpecification.ts';
 import { sceneCharacterSeed } from '../lib/zeroGpuContracts.ts';
 import { prepareDirectorClipReference } from '../lib/directorClipReference.ts';
 import { buildAudioDrivenSceneWav } from '../lib/audioDrivenScene.ts';
@@ -722,7 +723,7 @@ export function FilmDirectorView({
           return renderTimelineVideo({
           scenes: project.scenes,
           narratorGenre: project.genre,
-          aspectRatio: '9:16',
+          aspectRatio: productionExportAspect(project.productionSpecification),
           burnSubtitles: true,
           audioUrl: mixProjectMusic ? suggestProjectMusic(project.assets ?? [], '', false) : undefined,
           includeSceneVoiceovers: useVoice,
@@ -963,7 +964,7 @@ export function FilmDirectorView({
 
             <div>
               <label className="text-xs text-slate-400 block mb-1">
-                Ziel-Dauer (20–1200s)
+                Ziel-Dauer (20–1200s, falls im Prompt nicht angegeben)
               </label>
               <input
                 type="number"
