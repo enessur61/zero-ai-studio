@@ -55,3 +55,16 @@ export function resolveDirectorShotCast(
   }
   return [...new Set([mainId, ...speakingIds].filter(valid))];
 }
+
+/** Split authored timing into balanced shots without rounding away runtime.
+ * Speech and reference assignment must be performed by the caller per shot. */
+export function splitDirectorShotTiming(durationSec: number, maxShotSec = 10): number[] {
+  if (!Number.isInteger(durationSec) || durationSec < 5 || durationSec > 1200 ||
+      !Number.isInteger(maxShotSec) || maxShotSec < 9 || maxShotSec > 10) {
+    throw new RangeError('Ungültige Animationsdauer.');
+  }
+  const count = Math.ceil(durationSec / maxShotSec);
+  const base = Math.floor(durationSec / count);
+  const extra = durationSec % count;
+  return Array.from({ length: count }, (_, index) => base + (index < extra ? 1 : 0));
+}
