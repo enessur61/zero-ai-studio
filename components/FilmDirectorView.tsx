@@ -28,6 +28,7 @@ import { prepareDirectorClipReference } from '../lib/directorClipReference.ts';
 import { buildAudioDrivenSceneWav } from '../lib/audioDrivenScene.ts';
 import { hasActorDialogue } from '../lib/cinematicMotion.ts';
 import { createVideoFramePlan } from '../lib/videoFramePlan.ts';
+import { fitDecodedVoiceTiming, hasUsableVoiceSignal, assertCompleteVoiceTiming } from '../lib/videoAudioMix.ts';
 import { importSceneClip } from '../lib/sceneClipImport.ts';
 import type { CharacterProfile, ProjectAsset, StudioProject } from '../types/zero.ts';
 import type { CharacterKnowledge, ContinuityEvent, ContinuitySeries, SemanticContinuityConflict } from '../src/types/continuity.ts';
@@ -506,10 +507,11 @@ export function FilmDirectorView({
       }
       let productionAssets: readonly ProjectAsset[] = [];
       // The roles checkbox explicitly authorizes transmitting missing character lines
-      // to the anonymous free Qwen Space. Never do this in offline or local-finish mode.
-      const autoQwenRoles = roleDialogue && useVoice && selectedVoice !== 'gemini' && !offlineOnly && !localFinish;
+      // to the anonymous free Qwen Space. The separate local-draft checkbox
+      // only controls text/image planning. Local-finish mode never sends new lines.
+      const autoQwenRoles = roleDialogue && useVoice && selectedVoice !== 'gemini' && !localFinish;
       async function prepareDirectorRoles(project: StudioProject, signal?: AbortSignal): Promise<StudioProject> {
-        if (!autoQwenRoles || !project.scenes.some(scene => scene.speechTurns?.some(turn => turn.speakerId !== 'narrator' && !turn.audioAssetId))) return project;
+        if (!autoQwenRoles || !project.scenes.some(scene => scene.speechTurns?.some(turn => turn.speakerId !== 'narrator'))) return project;
         if (!voiceTimingContext) throw new Error('Der Browser konnte die Rollenaufnahmen nicht prüfen.');
         const prepared = await prepareQwenCast(project, speakerId => {
           const character = characters.find(item => item.id === speakerId);
@@ -636,6 +638,22 @@ export function FilmDirectorView({
           deviceVoice?.dispose();
           const assets = await readArchive(project.id, signal);
           const framePlan = createVideoFramePlan(project.scenes.map(scene => scene.durationSec), 24);
+          // All voices have been persisted at this point. Prove that the
+          // complete dialogue fits before spending quota on any new clip.
+          if (useVoice) {
+            if (!voiceTimingContext) throw new Error('Sprach-Timeline kann nicht geprüft werden.');
+            const total = framePlan.reduce((sum, frame) => sum + frame.durationSec, 0);
+            for (const [index, scene] of project.scenes.entries()) {
+              signal?.throwIfAborted();
+              if (!sceneSpeechText(scene)) continue;
+              if (!scene.audioDataUrl) throw new Error(`Sprecheraufnahme für „${scene.title}“ fehlt.`);
+              const frame = framePlan[index];
+              const decoded = await decodeAudioFromUrl(voiceTimingContext, scene.audioDataUrl, signal);
+              const fit = fitDecodedVoiceTiming(decoded, total, frame.startSec, frame.durationSec);
+              if (!hasUsableVoiceSignal(decoded, fit)) throw new Error(`„${scene.title}“: kein hörbares Sprachsignal.`);
+              assertCompleteVoiceTiming(fit, true, scene.title);
+            }
+          }
           return prepareFullSceneClips(project.scenes, {
             findArchived: (scene, signal) => findCompleteArchivedClip(project.id, scene, assets, signal),
             generate: async (scene, durationSec, previous, signal) => {
@@ -1043,7 +1061,7 @@ export function FilmDirectorView({
               </label>
               <label className="flex min-h-[44px] items-center gap-2 text-xs text-slate-300">
                 <input type="checkbox" checked={sendClipReferences && sendAudioReferences} disabled={directing || !sendClipReferences} onChange={event => setSendAudioReferences(event.target.checked)} />
-                Einzelne eindeutig sprechende Figuren mit vollständiger WAV über LTX 2.5 Audio animieren (experimenteller öffentlicher ZeroGPU-Space).
+                Einzelne eindeutig sprechende Figuren mit vollständiger WAV über LTX 2.5 Audio animieren (öffentlicher ZeroGPU-Space; Einzelszene technisch erprobt).
               </label>
               <p className="text-[11px] text-slate-400">Erzähler- und gemischte Rollenaufnahmen werden nicht als Lippenbewegung einer Figur ausgegeben. Archivclips bleiben erhalten. Keine privaten Audio-/Bilddaten übermitteln; tatsächliche Lippensynchronisation ist nicht bestätigt.</p>
               <button type="button" onClick={handleZeroGpuCheck} disabled={directing || zeroGpuCheck.checking} className="min-h-[44px] rounded-lg border border-white/10 px-3 text-xs text-white disabled:opacity-40">ZeroGPU-Verfügbarkeit prüfen</button>
@@ -1087,7 +1105,7 @@ export function FilmDirectorView({
           <label className="flex items-center gap-2 text-xs text-slate-300 min-h-[44px]">
             <input type="checkbox" checked={roleDialogue || voiceMode === 'gemini'} disabled={directing || voiceMode === 'none' || voiceMode === 'gemini'}
               onChange={event => setRoleDialogue(event.target.checked)} />
-            Erzähler und Figuren getrennt besetzen (online: fehlende Figurentakes automatisch mit kostenlosem Qwen ZeroGPU)
+            Erzähler und Figuren getrennt besetzen – fehlende Figurentexte an den öffentlichen kostenlosen Qwen ZeroGPU-Space senden (auch bei lokalem Drehbuch)
           </label>
           {voiceMode === 'gemini' && <p role="status" className="text-xs text-slate-400">{geminiVoiceStatus}</p>}
           {voiceMode === 'device' && <p className="text-xs text-slate-400">Beim ersten Einsatz lädt ZERO das Sprachmodell und die Aussprache-Dateien. Der Sprechertext wird auf deinem Gerät verarbeitet.</p>}
@@ -1126,7 +1144,7 @@ export function FilmDirectorView({
               className="w-full min-h-[46px] px-4 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] disabled:opacity-50 text-white text-sm font-medium inline-flex items-center justify-center gap-2 transition-colors"
             >
               {directing ? <Loader2 className="w-4 h-4 animate-spin" /> : <Clapperboard className="w-4 h-4" />}
-              {directing ? 'ZERO produziert die Episode...' : roleDialogue && offlineOnly && voiceMode !== 'none' && voiceMode !== 'gemini' ? 'Rollen-Drehbuch erstellen' : 'Film produzieren (MP4)'}
+              {directing ? 'ZERO produziert die Episode...' : 'Film produzieren (MP4)'}
             </button>
           )}
           {canResumeEpisode && !activePause && (
