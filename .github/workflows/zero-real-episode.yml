@@ -22,13 +22,13 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          ref: '4c2f6ba27f7a76698fccb298b51b201c338f8182'
+          ref: 'a57e21e24fb8dd2cf8fe3a2185f01046dfe5ca27'
           path: qa-source
           persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: 22
-      - name: Restore exact verified recording (no regeneration)
+      - name: Restore exact verified recording, original LTX and episode checkpoint (no regeneration)
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -36,6 +36,8 @@ jobs:
           mkdir -p /tmp/zero-episode-checkpoint
           curl --fail --silent --show-error --location --max-time 60 -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" https://api.github.com/repos/enessur61/zero-ai-studio/actions/artifacts/15856563071/zip -o /tmp/zero-seed.zip
           echo 'cf5b22ef254f4b2813b9f18eecb3ca41097df852940f2179ef07301876c0732b  /tmp/zero-seed.zip' | sha256sum -c -
+          curl --fail --silent --show-error --location --max-time 60 -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" https://api.github.com/repos/enessur61/zero-ai-studio/actions/artifacts/15857244757/zip -o /tmp/zero-checkpoint.zip
+          echo 'dedb34a66a79a875262993629b5174a46b4b757f92d01627135a4c2d427d6c0d  /tmp/zero-checkpoint.zip' | sha256sum -c -
           python3 - <<'PY'
           import zipfile
           from pathlib import Path
@@ -43,6 +45,14 @@ jobs:
               match = [item for item in archive.infolist() if Path(item.filename).name == 'voice.wav']
               assert len(match) == 1 and 44 < match[0].file_size < 2*1024*1024
               Path('/tmp/zero-seed-voice.wav').write_bytes(archive.read(match[0]))
+              original = [item for item in archive.infolist() if Path(item.filename).name == 'original-ltx.mp4']
+              assert len(original) == 1 and 1024 < original[0].file_size < 20*1024*1024
+              Path('/tmp/zero-seed-original.mp4').write_bytes(archive.read(original[0]))
+          with zipfile.ZipFile('/tmp/zero-checkpoint.zip') as archive:
+              for name in ('manifest.json','s01-voice.wav','s01-mix.wav'):
+                  entries = [item for item in archive.infolist() if Path(item.filename).name == name]
+                  assert len(entries) == 1 and 0 < entries[0].file_size < 2*1024*1024
+                  Path('/tmp/zero-episode-checkpoint',name).write_bytes(archive.read(entries[0]))
           PY
       - name: Install existing browser and CPU media dependencies
         run: |
