@@ -105,6 +105,7 @@ export function FilmDirectorView({
   const requestNarration = async (text: string, signal?: AbortSignal) => {
     if (voiceMode === 'gemini') return { audioDataUrl: await requestGeminiRoleVoice(spokenGermanText(text), 'Charon', signal),
       modelUsed: GEMINI_CAST_TTS_MODEL };
+    if (voiceMode === 'qwen') return { audioDataUrl: await audioFileDataUrl(await generateQwenGermanTake(spokenGermanText(text), 'Ryan', signal)), modelUsed: QWEN_ROLE_MODEL };
     const generate = voiceMode === 'device' ? synthesizeDevicePiper : voiceMode === 'piper' ? requestPiperVoiceover : synthesizeLocalNarration;
     return generate(spokenGermanText(text), signal);
   };
@@ -502,6 +503,7 @@ export function FilmDirectorView({
       async function generateNarration(text: string, signal?: AbortSignal) {
         const spoken = spokenGermanText(text);
         if (selectedVoice === 'gemini') return { audioDataUrl: await generateGeminiLine(text, 'Charon', signal), modelUsed: GEMINI_CAST_TTS_MODEL };
+        if (selectedVoice === 'qwen') throw new Error('Die Qwen-Erzähleraufnahme muss zuerst im Rollenarchiv gespeichert werden. Episode fortsetzen.');
         if (deviceVoice) return deviceVoice.synthesize(spoken, signal);
         return (selectedVoice === 'piper' ? requestPiperVoiceover : synthesizeLocalNarration)(spoken, signal);
       }
@@ -509,11 +511,13 @@ export function FilmDirectorView({
       // The roles checkbox explicitly authorizes transmitting missing character lines
       // to the anonymous free Qwen Space. The separate local-draft checkbox
       // only controls text/image planning. Local-finish mode never sends new lines.
-      const autoQwenRoles = roleDialogue && useVoice && selectedVoice !== 'gemini' && !localFinish;
+      const qwenNarrator = selectedVoice === 'qwen';
+      const autoQwenRoles = (roleDialogue || qwenNarrator) && useVoice && selectedVoice !== 'gemini' && !localFinish;
       async function prepareDirectorRoles(project: StudioProject, signal?: AbortSignal): Promise<StudioProject> {
-        if (!autoQwenRoles || !project.scenes.some(scene => scene.speechTurns?.some(turn => turn.speakerId !== 'narrator'))) return project;
+        if (!autoQwenRoles || !project.scenes.some(scene => scene.speechTurns?.some(turn => qwenNarrator || turn.speakerId !== 'narrator'))) return project;
         if (!voiceTimingContext) throw new Error('Der Browser konnte die Rollenaufnahmen nicht prüfen.');
         const prepared = await prepareQwenCast(project, speakerId => {
+          if (speakerId === 'narrator') return 'Ryan';
           const character = characters.find(item => item.id === speakerId);
           // Map the existing persistent cast choice to one of the two supported free voices.
           return character?.voiceName === 'Kore' || character?.voiceName === 'Zephyr' ? 'Vivian' : 'Ryan';
@@ -534,7 +538,7 @@ export function FilmDirectorView({
             if (isCurrentProduction() && !abortController.signal.aborted) onProjectUpdated(saved.project);
             return saved;
           },
-        }, signal);
+        }, signal, 12, qwenNarrator);
         draftVersion = prepared.version;
         productionAssets = prepared.assets;
         if (JSON.stringify(project.scenes.map(s => s.speechTurns)) === JSON.stringify(prepared.scenes.map(s => s.speechTurns))) return prepared;
@@ -575,7 +579,7 @@ export function FilmDirectorView({
               offlineOnly,
               fullClipMode,
               directorVoice: selectedVoice,
-              roleDialogue: (roleDialogue || selectedVoice === 'gemini') && useVoice,
+              roleDialogue: (roleDialogue || selectedVoice === 'gemini' || qwenNarrator) && useVoice,
               generateImages: !offlineOnly && generateImages,
               ...(selectedSeriesId ? { seriesId: selectedSeriesId } : {}),
             }),
@@ -607,10 +611,10 @@ export function FilmDirectorView({
         requireVoiceover: useVoice,
         preserveProject: revoiceSavedCut,
         resumeSavedProject: Boolean(resumeProjectId),
-        preferredVoice: useVoice ? selectedVoice === 'local' ? 'local' : selectedVoice === 'gemini' ? 'gemini' : 'piper' : undefined,
+        preferredVoice: useVoice ? selectedVoice === 'local' ? 'local' : selectedVoice === 'gemini' ? 'gemini' : selectedVoice === 'qwen' ? 'qwen' : 'piper' : undefined,
         measureVoiceDuration: useVoice ? measureVoiceDuration : undefined,
         validateVoiceover: useVoice && measureVoiceDuration ? async (url, signal) => (await measureVoiceDuration(url, signal)) > 0 : undefined,
-        stopVoiceoversAfterError: (error) => selectedVoice === 'gemini' || Boolean(deviceVoice) || error instanceof PiperUnavailableError || error instanceof TypeError || (error instanceof ApiRequestError && [401, 403, 404, 429, 502, 503, 504].includes(error.status)),
+        stopVoiceoversAfterError: (error) => selectedVoice === 'gemini' || selectedVoice === 'qwen' || Boolean(deviceVoice) || error instanceof PiperUnavailableError || error instanceof TypeError || (error instanceof ApiRequestError && [401, 403, 404, 429, 502, 503, 504].includes(error.status)),
         saveProject: (id, scenes, signal) => persistProductionScenes(id, scenes, 'Schnittbereit', signal),
         savePartialVoiceovers: async (id, scenes, signal) => {
           const saved = await persistProductionScenes(id, scenes, 'In Produktion', signal);
@@ -1090,10 +1094,11 @@ export function FilmDirectorView({
           <label className="block space-y-1 text-xs text-slate-300">
             <span>Sprecherstimme</span>
             <select value={voiceMode} disabled={directing}
-              onChange={(event) => setVoiceMode(event.target.value === 'piper' ? 'piper' : event.target.value === 'gemini' ? 'gemini' : event.target.value === 'none' ? 'none' : event.target.value === 'local' ? 'local' : 'device')}
+              onChange={(event) => setVoiceMode(event.target.value === 'piper' ? 'piper' : event.target.value === 'gemini' ? 'gemini' : event.target.value === 'qwen' ? 'qwen' : event.target.value === 'none' ? 'none' : event.target.value === 'local' ? 'local' : 'device')}
               className="w-full min-h-[44px] bg-[#090B10] border border-white/[0.1] rounded-xl px-3 text-white">
               <option value="device">Deutsch · Thorsten CC0 (auf diesem Gerät)</option>
               <option value="gemini">Deutsch · Gemini Free für Erzähler und Figuren</option>
+              <option value="qwen">Deutsch · Qwen ZeroGPU für Erzähler und Figuren (online)</option>
               <option value="local">Deutsch · offline (synthetische eSpeak-Stimme)</option>
               <option value="piper">Deutsch · Thorsten CC0 (Piper-Worker erforderlich)</option>
               <option value="none">Ohne Sprecherstimme</option>
@@ -1103,10 +1108,11 @@ export function FilmDirectorView({
             <p className="text-xs text-slate-400">Beim Fortsetzen bleibt die ursprünglich gewählte Sprecher-Einstellung erhalten.</p>
           )}
           <label className="flex items-center gap-2 text-xs text-slate-300 min-h-[44px]">
-            <input type="checkbox" checked={roleDialogue || voiceMode === 'gemini'} disabled={directing || voiceMode === 'none' || voiceMode === 'gemini'}
+            <input type="checkbox" checked={roleDialogue || voiceMode === 'gemini' || voiceMode === 'qwen'} disabled={directing || voiceMode === 'none' || voiceMode === 'gemini' || voiceMode === 'qwen'}
               onChange={event => setRoleDialogue(event.target.checked)} />
             Erzähler und Figuren getrennt besetzen – fehlende Figurentexte an den öffentlichen kostenlosen Qwen ZeroGPU-Space senden (auch bei lokalem Drehbuch)
           </label>
+          {voiceMode === 'qwen' && <p className="text-xs text-slate-400">Öffentlicher kostenloser ZeroGPU-Space: Sprechertexte werden übermittelt. Erzähler Ryan; Figuren Ryan oder Vivian. Fertige Aufnahmen werden archiviert. Kein lokaler Modell-Download; bei erschöpftem Kontingent Episode fortsetzen.</p>}
           {voiceMode === 'gemini' && <p role="status" className="text-xs text-slate-400">{geminiVoiceStatus}</p>}
           {voiceMode === 'device' && <p className="text-xs text-slate-400">Beim ersten Einsatz lädt ZERO das Sprachmodell und die Aussprache-Dateien. Der Sprechertext wird auf deinem Gerät verarbeitet.</p>}
           {voiceMode === 'piper' && <p role="status" className="text-xs text-slate-400">{piperStatus}</p>}
