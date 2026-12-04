@@ -717,7 +717,7 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
 
   async function handleImportSceneClip(sceneId: string | null, file?: Blob, model?: ZeroGpuModel) {
     const selectedScene = scenes.find(scene => scene.id === sceneId);
-    if ((!file && !model) || !currentProject || !timelineConfirmed || exportControllerRef.current || (sceneId !== null && !selectedScene) || (sceneId === null && (!model || model === 'sadtalker'))) return;
+    if ((!file && !model) || !currentProject || !timelineConfirmed || exportControllerRef.current || (sceneId !== null && !selectedScene) || (sceneId === null && (!model || model === 'sadtalker' || model === 'ltx25audio'))) return;
     const projectId = currentProject.id;
     const generation = activeProjectGenerationRef.current;
     const controller = new AbortController();
@@ -741,7 +741,7 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
             : scene.imageUrl && /^data:image\/(?:jpeg|png|webp);base64,/i.test(scene.imageUrl)
               ? await (await fetch(scene.imageUrl, { signal: controller.signal })).blob() : undefined;
           if (!current()) throw new DOMException('Projekt gewechselt.', 'AbortError');
-          const audio = model === 'sadtalker' && scene.audioDataUrl && /^data:audio\/(?:wav|wave|x-wav);base64,/i.test(scene.audioDataUrl)
+          const audio = (model === 'sadtalker' || model === 'ltx25audio') && scene.audioDataUrl && /^data:audio\/(?:wav|wave|x-wav);base64,/i.test(scene.audioDataUrl)
             ? await (await fetch(scene.audioDataUrl, { signal: controller.signal })).blob() : undefined;
           const motion = scene.videoPrompt.replace(/Renderstil:\s*Figur 2D\./gi, '');
           const prompt = [previousClip ? 'Continue the motion naturally from the reference frame. Preserve character identity, clothing, location and lighting.' : image ? 'Preserve the reference character identity, clothing and visual style.' : '', motion, scene.imagePrompt, scene.location].filter(Boolean).join('. ').trim().slice(0, 2000);
@@ -1095,6 +1095,7 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
               <select value={zeroGpuModel} disabled={importingClip || rendering || planningVoice} onChange={event => setZeroGpuModel(event.target.value as ZeroGpuModel)} className="mt-1 w-full min-h-[44px] rounded-lg bg-[#090B10] border border-white/10 px-2 text-base text-slate-200">
                 <option value="ltx23">LTX 2.3 · Text / Bild zu Video</option>
                 <option value="ltx25">LTX 2.5 · Text / Bild zu Video</option>
+                <option value="ltx25audio">LTX 2.5 Audio · Bild + 1–15 s WAV (experimentell)</option>
                 <option value="sadtalker">SadTalker · Porträt + kurze WAV</option>
               </select>
             </label>
@@ -1102,7 +1103,7 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
               <input type="checkbox" checked={continueSceneClips} disabled={importingClip || rendering || planningVoice || zeroGpuModel === 'sadtalker'} onChange={event => setContinueSceneClips(event.target.checked)} />
               Bei gleicher Besetzung, gleichem Ort und gleicher Tageszeit: Bild kurz vor dem Ende des vorherigen Clips als Startreferenz an LTX übermitteln. Für bewusste Schnitte deaktivieren.
             </label>
-            <button type="button" disabled={!timelineConfirmed || importingClip || rendering || planningVoice || zeroGpuModel === 'sadtalker' || !scenes.some(scene => !scene.videoUrl)}
+            <button type="button" disabled={!timelineConfirmed || importingClip || rendering || planningVoice || zeroGpuModel === 'sadtalker' || zeroGpuModel === 'ltx25audio' || !scenes.some(scene => !scene.videoUrl)}
               onClick={() => void handleImportSceneClip(null, undefined, zeroGpuModel)}
               className="min-h-[44px] w-full rounded-lg bg-[#2563EB] px-3 text-xs font-semibold text-white disabled:opacity-40">
               Bis zu 3 fehlende KI-Szenen nacheinander anfordern
@@ -1251,9 +1252,9 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
                     <button type="button" disabled={!timelineConfirmed || importingClip || rendering || planningVoice}
                       onClick={() => void handleImportSceneClip(scene.id, undefined, zeroGpuModel)}
                       className="min-h-[44px] w-full rounded-lg bg-[#2563EB] px-3 text-xs font-semibold text-white disabled:opacity-40">
-                      {zeroGpuModel === 'sadtalker' ? 'SadTalker · Sprachportrait anfordern' : '3 s KI-Clip kostenlos anfordern'}
+                      {zeroGpuModel === 'sadtalker' ? 'SadTalker · Sprachportrait anfordern' : zeroGpuModel === 'ltx25audio' ? 'LTX · audiogesteuerten Clip anfordern' : '3 s KI-Clip kostenlos anfordern'}
                     </button>
-                    <p className="text-[11px] text-slate-400">Übermittelt Prompt, eingebettetes Bild und bei SadTalker die vollständige WAV-Sprachaufnahme an den öffentlichen Space. SadTalker benötigt ein Porträt und maximal 2 Sekunden PCM-WAV. Keine privaten Daten hochladen. Kurze Clips können im Schnitt wiederholt werden; Lippensynchronisation ist nicht bestätigt.</p>
+                    <p className="text-[11px] text-slate-400">Übermittelt Prompt, eingebettetes Bild und bei Audiomodellen die vollständige WAV-Sprachaufnahme an den öffentlichen Space. SadTalker: maximal 2 Sekunden PCM-WAV. LTX Audio: 1–15 Sekunden hörbare PCM-WAV, Startbild erforderlich. Bei fehlender ZeroGPU- oder API-Bestätigung wird nichts hochgeladen. Keine privaten Daten hochladen. Kurze Clips können im Schnitt wiederholt werden; Lippensynchronisation ist nicht bestätigt.</p>
                     {importingClip && <p role="status" className="text-xs text-slate-400">Clip wird angefordert oder archiviert…</p>}
                     {(['image', 'audio'] as const).map((kind) => {
                       const assets = currentProject.assets.filter((asset) => asset.type === kind && asset.url && !asset.url.startsWith('blob:'));
