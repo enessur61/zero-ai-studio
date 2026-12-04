@@ -1,3 +1,4 @@
+import { restoreDirectorProjectForm, findDirectorSeries } from '../lib/directorProjectForm.ts';
 import { chooseAutomaticFilmVoice } from '../lib/intelligentModelRouter.ts';
 import { useStudioDraft } from '../lib/useStudioDraft.ts';
 import { sessionStorageOrUndefined, recoverFilmCheckpoint, saveFilmCheckpoint, type StudioTask } from '../lib/studioSession.ts';
@@ -23,7 +24,7 @@ import { shareOrDownloadVideo } from '../lib/videoExport.ts';
 import { SubtitleDownloadButton } from './SubtitleDownloadButton.tsx';
 import { ObjectUrlLease } from '../lib/objectUrlLease.ts';
 import { releaseVideoPreview, retainVideoPreview } from '../lib/videoPreviewLease.ts';
-import { abortProductionOnProjectSwitch, canStartVideoProduction, clearVideoProductionController, isVideoShareAbort, isVideoShareLeaseActive, subscribeVideoShareLease, VideoShareOperationGate } from '../lib/videoShareLifecycle.ts';
+import { canStartVideoProduction, clearVideoProductionController, isVideoShareAbort, isVideoShareLeaseActive, subscribeVideoShareLease, VideoShareOperationGate } from '../lib/videoShareLifecycle.ts';
 import { renderTimelineVideo, decodeAudioFromUrl, inspectVideoVoiceDuration, type VideoRenderResult } from '../lib/localVideoCompositor.ts';
 import { FILM_PRODUCTION_DEFAULT_DURATION_SEC, FILM_PRODUCTION_MAX_DURATION_SEC, runAutonomousFilmProduction } from '../lib/filmProductionPipeline.ts';
 import { projectService } from '../lib/services/projectService.ts';
@@ -77,6 +78,7 @@ interface FilmDirectorViewProps {
   onProjectUpdated: (p: StudioProject) => void;
   onOpenVideoStudio: (projectId: string) => void;
   initialIdea?: string;
+  openProjectRequest?: { projectId: string } | null;
   visible?: boolean;
   onTaskChange?: (task: StudioTask | null) => void;
 }
@@ -88,6 +90,7 @@ export function FilmDirectorView({
   onProjectUpdated,
   onOpenVideoStudio,
   initialIdea,
+  openProjectRequest,
   visible = true,
   onTaskChange,
 }: FilmDirectorViewProps) {
@@ -175,6 +178,11 @@ export function FilmDirectorView({
   const productionAbortControllerRef = useRef<AbortController | null>(null);
   const productionMountedRef = useRef(false);
   const [continuitySeries, setContinuitySeries] = useState<ContinuitySeries[]>([]);
+  const [seriesListLoaded, setSeriesListLoaded] = useState(false);
+  const [pendingSeriesProjectId, setPendingSeriesProjectId] = useState('');
+  const [openedProjectNotice, setOpenedProjectNotice] = useState('');
+  const appliedOpenRequest = useRef<typeof openProjectRequest>(null);
+  const restoredInitialCheckpoint = useRef(false);
   const [selectedSeriesId, setSelectedSeriesId] = useStudioDraft<string>('film-series', '');
   const [continuityDetail, setContinuityDetail] = useState<ContinuitySeriesDetail | null>(null);
   const [continuityLoading, setContinuityLoading] = useState(false);
@@ -264,7 +272,7 @@ export function FilmDirectorView({
   const activeProject = projects.find((p) => p.id === activeProjectId) ?? projects[0];
   const activePause = pausedProduction?.projectId === activeProject?.id ? pausedProduction : null;
   // New chat-to-film ideas still reach a mounted director; never change a running job.
-  useEffect(() => { if (initialIdea && !productionAbortControllerRef.current) setIdea(initialIdea); }, [initialIdea]);
+  useEffect(() => { if (initialIdea && !openProjectRequest && !productionAbortControllerRef.current) { setIdea(initialIdea); setOpenedProjectNotice(''); } }, [initialIdea, openProjectRequest]);
   useEffect(() => { if (!visible) productionPreviewRef.current?.pause(); }, [visible]);
   useEffect(() => {
     if (!onTaskChange) return;
@@ -292,7 +300,7 @@ export function FilmDirectorView({
 
   useEffect(() => {
     let cancelled = false;
-    apiRequest<{ series: ContinuitySeries[] }>('/api/continuity/series').then((data) => { if (!cancelled) setContinuitySeries(data.series.filter((series) => !series.archivedAt)); }).catch((err) => { if (!cancelled) setContinuityNotice(err instanceof Error ? err.message : 'Serien konnten nicht geladen werden.'); });
+    apiRequest<{ series: ContinuitySeries[] }>('/api/continuity/series').then((data) => { if (!cancelled) { setContinuitySeries(data.series.filter((series) => !series.archivedAt)); setSeriesListLoaded(true); } }).catch((err) => { if (!cancelled) setContinuityNotice(err instanceof Error ? err.message : 'Serien konnten nicht geladen werden.'); });
     return () => { cancelled = true; };
   }, []);
 
@@ -317,13 +325,63 @@ export function FilmDirectorView({
   }, [selectedSeriesId]);
 
   function handleActiveProjectSelection(nextProjectId: string) {
-    const previousProjectId = activeProjectIdRef.current;
-    if (previousProjectId !== nextProjectId) {
-      abortProductionOnProjectSwitch(previousProjectId, nextProjectId, productionAbortControllerRef.current);
-      activeProjectIdRef.current = nextProjectId;
-      setActiveProjectId(nextProjectId);
+    if (productionAbortControllerRef.current || savingRoleTakeRef.current || savingGeminiVoice) {
+      setOpenedProjectNotice('Ein Auftrag läuft noch. Die aktuelle Episode bleibt geöffnet, damit kein Fortschritt verloren geht.');
+      return;
     }
+    const project = projects.find(item => item.id === nextProjectId);
+    if (!project) { setOpenedProjectNotice('Das gewählte Projekt ist nicht verfügbar. Kein anderes Projekt wurde geladen.'); return; }
+    const form = restoreDirectorProjectForm(project);
+    activeProjectIdRef.current = project.id;
+    setActiveProjectId(project.id);
+    setIdea(form.idea);
+    setGenre(form.genre);
+    setTargetDurationSec(form.targetDurationSec);
+    setCharacterId(form.characterId);
+    setOfflineOnly(form.offlineOnly);
+    setGenerateImages(form.generateImages);
+    setFullClipMode(form.fullClipMode);
+    setVoiceMode(form.voiceMode);
+    setAutoVoice(form.autoVoice);
+    setRoleDialogue(form.roleDialogue && !project.directorLocalRoleFallback);
+    setMixProjectMusic(form.mixProjectMusic);
+    // Permission to upload reference media must never leak to a different project.
+    setSendClipReferences(false);
+    setSendAudioReferences(false);
+    setAllowOwnServerCpuMp4(false);
+    zeroGpuCheckRef.current?.abort();
+    zeroGpuCheckRef.current = null;
+    setZeroGpuCheck({ checking: false, message: '' });
+    setSelectedSeriesId(findDirectorSeries(project.id, continuitySeries));
+    setPendingSeriesProjectId(seriesListLoaded ? '' : project.id);
+    setOpenedProjectNotice(form.exactPrompt
+      ? 'Gespeicherte Eingaben für „' + project.title + '“ geladen. Externe Medienfreigaben bitte erneut bestätigen.'
+      : '„' + project.title + '“ geladen. Der ursprüngliche Prompt und einzelne Optionen wurden in dieser älteren Version nicht gespeichert; die Projektprämisse und vorhandenen Einstellungen werden angezeigt. Externe Medienfreigaben bitte erneut bestätigen.');
+    setPausedProduction(project.directorMode && project.status !== 'Exportiert'
+      ? { projectId: project.id, message: 'Gespeicherte Episode geöffnet. Fortsetzen verwendet vorhandene Medien.' }
+      : null);
+    setError(null);
   }
+
+  useEffect(() => {
+    if (!pendingSeriesProjectId || !seriesListLoaded) return;
+    if (activeProjectIdRef.current === pendingSeriesProjectId) setSelectedSeriesId(findDirectorSeries(pendingSeriesProjectId, continuitySeries));
+    setPendingSeriesProjectId('');
+  }, [pendingSeriesProjectId, seriesListLoaded, continuitySeries]);
+
+  useEffect(() => {
+    if (openProjectRequest && appliedOpenRequest.current !== openProjectRequest) {
+      appliedOpenRequest.current = openProjectRequest;
+      restoredInitialCheckpoint.current = true;
+      handleActiveProjectSelection(openProjectRequest.projectId);
+    } else if (!restoredInitialCheckpoint.current) {
+      restoredInitialCheckpoint.current = true;
+      if (!initialIdea) {
+        const recovered = recoverFilmCheckpoint(sessionStorageOrUndefined(), projects.map(project => project.id));
+        if (recovered) handleActiveProjectSelection(recovered);
+      }
+    }
+  }, [openProjectRequest, projects]);
 
   const [regenSceneId, setRegenSceneId] = useState<string | null>(null);
   const [regenInstruction, setRegenInstruction] = useState(
@@ -686,6 +744,7 @@ export function FilmDirectorView({
               directorVoice: selectedVoice,
               roleDialogue: (roleDialogue || selectedVoice === 'gemini' || qwenNarrator) && useVoice,
               generateImages: !offlineOnly && generateImages,
+              mixProjectMusic,
               ...(selectedSeriesId ? { seriesId: selectedSeriesId } : {}),
             }),
             signal,
@@ -1073,6 +1132,7 @@ export function FilmDirectorView({
           className="lg:col-span-5 bg-[#11151E] border border-white/[0.08] rounded-2xl p-3 sm:p-5 space-y-4 h-fit"
         >
           <div><h2 className="text-base font-semibold text-white">Film erstellen</h2><p className="mt-1 text-xs text-slate-400">Filmidee eingeben · Dauer wählen · MP4 produzieren</p></div>
+          {openedProjectNotice && <p role="status" className="rounded-lg border border-sky-400/20 p-2 text-xs text-sky-200">{openedProjectNotice}</p>}
 
           <div>
             <label className="text-xs text-slate-400 block mb-1.5">Filmidee / Prämisse</label>
@@ -1132,7 +1192,7 @@ export function FilmDirectorView({
             <summary className="min-h-[44px] cursor-pointer py-3 text-sm font-medium text-slate-200">Serien &amp; Kontinuität {selectedSeriesId ? "· aktiv" : "· optional"}</summary>
             <div className="space-y-3">
             <label className="text-xs text-slate-300 block mb-1.5">Continuity Engine · Serienkontext</label>
-            <select value={selectedSeriesId} onChange={(event) => setSelectedSeriesId(event.target.value)} className="w-full min-h-[42px] bg-[#11151E] border border-white/[0.1] rounded-lg px-3 text-xs text-white">
+            <select value={selectedSeriesId} onChange={(event) => { setPendingSeriesProjectId(''); setSelectedSeriesId(event.target.value); }} className="w-full min-h-[42px] bg-[#11151E] border border-white/[0.1] rounded-lg px-3 text-xs text-white">
               <option value="">Ohne Serienbindung produzieren</option>
               {continuitySeries.map((series) => <option key={series.id} value={series.id}>{series.title}</option>)}
             </select>
