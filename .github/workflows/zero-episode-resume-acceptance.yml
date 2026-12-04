@@ -1,0 +1,51 @@
+name: ZERO 80-second episode and saved-media acceptance
+on:
+  push:
+    branches: [qa/live-media-12d37c3]
+    paths: ['.github/workflows/zero-episode-resume-acceptance.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  episode:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: '73f816d1c3097e1b07adc927acd1e390f204f5a5'
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22
+      - name: Install existing pinned dependencies
+        run: npm ci --no-audit --no-fund
+      - name: Targeted episode and role regression tests
+        run: npx tsx --test tests/zeroGpuVoice.test.ts tests/filmDirectorProduction.test.ts tests/sceneClipContinuity.test.ts tests/safeProjectAssetUrl.test.ts tests/filmProductionOfflineE2E.test.ts tests/fullSceneClips.test.ts tests/filmCastAudio.test.ts
+      - name: Compile updated application
+        run: |
+          npm run lint
+          npm run build
+      - name: Reuse saved Qwen and LTX media (no inference)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          curl --fail --silent --show-error --location --max-time 60 -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" https://api.github.com/repos/enessur61/zero-ai-studio/actions/artifacts/15856563071/zip -o /tmp/zero-evidence.zip
+          echo 'cf5b22ef254f4b2813b9f18eecb3ca41097df852940f2179ef07301876c0732b  /tmp/zero-evidence.zip' | sha256sum -c -
+          python3 - <<'PY'
+          import zipfile
+          from pathlib import Path
+          with zipfile.ZipFile('/tmp/zero-evidence.zip') as archive:
+              for name in ('voice.wav', 'original-ltx.mp4', 'zero-acceptance.mp4'):
+                  match = [item for item in archive.infolist() if Path(item.filename).name == name]
+                  assert len(match) == 1 and match[0].file_size <= 20*1024*1024
+                  Path('/tmp/' + name).write_bytes(archive.read(match[0]))
+          PY
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends ffmpeg
+          ffmpeg -nostdin -v error -xerror -i /tmp/voice.wav -f null -
+          ffmpeg -nostdin -v error -xerror -i /tmp/original-ltx.mp4 -map 0:v:0 -f null -
+          ffmpeg -nostdin -v error -xerror -i /tmp/zero-acceptance.mp4 -map 0:v:0 -map 0:a:0 -f null -
+          ffprobe -v error -show_entries stream=codec_name,codec_type,width,height:format=duration -of json /tmp/zero-acceptance.mp4
+          echo 'SAVED_REAL_MEDIA_REPLAY_OK; no external model generation'
