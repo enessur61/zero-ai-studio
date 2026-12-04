@@ -6,6 +6,7 @@ export interface FilmVoicePreparationOptions {
   stopAfterError?: (error: unknown) => boolean;
   validate?(url: string, signal?: AbortSignal): Promise<boolean>;
   onGenerate?: (scene: FilmScene, index: number, total: number) => void;
+  checkpoint?: (scene: FilmScene, signal?: AbortSignal) => Promise<void>;
   signal?: AbortSignal;
 }
 
@@ -51,6 +52,7 @@ export async function completeFilmVoiceovers(input: readonly FilmScene[], option
     }
     options.onGenerate?.(scene, index, scenes.length);
     check();
+    let completed = false;
     try {
       const voice = await options.generate(scene, options.signal);
       check();
@@ -65,6 +67,7 @@ export async function completeFilmVoiceovers(input: readonly FilmScene[], option
           ...(scene.speechTurns?.length && { castSignature: castSpeechSignature(scene.speechTurns) }),
         } : undefined,
         status: 'Szenenbereit' };
+      completed = true;
     } catch (error) {
       check();
       if (error instanceof Error && error.name === 'AbortError') throw error;
@@ -74,6 +77,12 @@ export async function completeFilmVoiceovers(input: readonly FilmScene[], option
         warnings.push('Sprachdienst nicht verfügbar; weitere Sprachanfragen werden für diese Episode übersprungen.');
         break;
       }
+    }
+    // Persistence errors are terminal, not provider failures. Do not spend
+    // another free request while the current recording is unconfirmed.
+    if (completed && options.checkpoint) {
+      await options.checkpoint(scenes[index], options.signal);
+      check();
     }
   }
   check();
