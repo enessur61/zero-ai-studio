@@ -75,6 +75,7 @@ export async function prepareQwenCast<P extends RoleProject>(
   },
   signal?: AbortSignal,
   maxNewTakes = 12,
+  includeNarrator = false,
 ): Promise<P> {
   if (!Number.isInteger(maxNewTakes) || maxNewTakes < 0 || maxNewTakes > 200) throw new Error('Ungültiges Rollenlimit.');
   const signature = (p: RoleProject) => JSON.stringify(p.scenes.map(s => [s.id, s.speechTurns, s.narrationText, s.dialogueText]));
@@ -87,7 +88,7 @@ export async function prepareQwenCast<P extends RoleProject>(
     const turns: SpeechTurn[] = [];
     for (const turn of scene.speechTurns) {
       signal?.throwIfAborted();
-      if (turn.speakerId === 'narrator' && !turn.audioAssetId) { turns.push(turn); continue; }
+      if (turn.speakerId === 'narrator' && !includeNarrator && !turn.audioAssetId) { turns.push(turn); continue; }
       const linked = latest.assets.find(a => a.id === turn.audioAssetId && a.type === 'audio');
       // Preserve explicit non-Qwen recordings, but never silently accept a
       // generated Qwen take belonging to another speaker or edited line.
