@@ -1,5 +1,5 @@
 export const STUDIO_SESSION_PREFIX = 'zero:studio-session:v1:';
-export type StudioTask = { state: 'running' | 'interrupted' | 'ready'; label: string; percent: number; projectId?: string };
+export type StudioTask = { state: 'running' | 'interrupted' | 'ready'; label: string; percent: number; projectId?: string; cancel?: () => void };
 type DraftValue = string | number | boolean;
 export function readStudioDraft<T extends DraftValue>(storage: Pick<Storage, 'getItem'> | undefined, key: string, fallback: T): T {
   try {
