@@ -78,9 +78,23 @@ export async function measureSceneClipUrl(url: string, signal?: AbortSignal, cre
         else resolve(video.duration);
       };
       const ready = () => finish();
-      const failed = () => finish(video.error?.code === 3
-        ? new InvalidSceneClipError('KI-Clip konnte nicht dekodiert werden.')
-        : new Error('KI-Clip konnte nicht dekodiert werden. Prüfe Verbindung und Anmeldung.'));
+      const failed = () => {
+        const code = video.error?.code;
+        // A generated Blob never depends on authentication. Unsupported media
+        // is not evidence that an archived clip is corrupt; do not regenerate
+        // it and spend quota simply because this browser lacks a decoder.
+        if (code === 4) {
+          finish(new Error('KI-Clip konnte nicht dekodiert werden (MediaError 4: Format oder Codec wird vom Browser nicht unterstützt). Keine automatische Neuerzeugung.'));
+        } else if (code === 3) {
+          finish(new InvalidSceneClipError('KI-Clip konnte nicht dekodiert werden (MediaError 3: Dekodierungsfehler).'));
+        } else if (code === 2) {
+          finish(new Error(url.startsWith('blob:')
+            ? 'KI-Clip konnte nicht dekodiert werden (MediaError 2: lokale Mediendaten nicht lesbar).'
+            : 'KI-Clip konnte nicht dekodiert werden (MediaError 2: Netzwerkfehler). Prüfe Verbindung und Anmeldung.'));
+        } else {
+          finish(new Error(`KI-Clip konnte nicht dekodiert werden (MediaError ${code ?? 'unbekannt'}).`));
+        }
+      };
       const aborted = () => finish(active.reason);
       if (active.aborted) { aborted(); return; }
       video.addEventListener('loadeddata', ready, { once: true });
