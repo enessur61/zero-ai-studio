@@ -91,3 +91,12 @@ test('thriller narration gain remains isolated from character dialogue', () => {
   assert.equal(narratorSceneGain('Thriller', { ...scene, dialogueText: 'Hallo' }), 1);
   assert.equal(narratorSceneGain('Thriller', { ...scene, title: 'Flüstern', narrationText: 'Leise.' }), 0.76);
 });
+
+test('episode numbering, story countdowns and shot limits do not change film runtime', () => {
+  assert.equal(resolve('PROJECT ZERO – Staffel 1, Folge 1: DIE NACHRICHT. Erstelle einen 80 Sekunden langen Film. „Du hast noch 60 Sekunden.“').durationSec, 80);
+  assert.equal(resolve('80 Sekunden Film. Elias hat noch 60 Sekunden. 10 Sekunden pro Szene.').durationSec, 80);
+  assert.equal(resolve('Staffel 1 Szene 2. Die Tür öffnet sich in 30 Sekunden.', 95).durationSec, 95);
+  assert.equal(resolve('80-Sekunden-Film; bei 3 Sekunden Klopfen; nach 5s Regen').durationSec, 80);
+  assert.equal(resolve('20 Minuten Film. „Nur noch 5 Minuten!“').durationSec, 1200);
+  assert.throws(() => resolve('80 Sekunden oder 90 Sekunden Film'), /Mehrere unterschiedliche/);
+});
