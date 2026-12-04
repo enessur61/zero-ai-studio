@@ -1,3 +1,6 @@
+import { classifyZeroTextTask } from '../lib/intelligentModelRouter.ts';
+import { chooseZeroChatModel } from '../server/zeroRouter.ts';
+import type { BudgetGuardState, ModelDefinition } from '../types/zero.ts';
 import type { StudioTask } from '../lib/studioSession.ts';
 import { useStudioDraft } from '../lib/useStudioDraft.ts';
 import { useEffect, useState } from 'react';
@@ -363,7 +366,18 @@ export function BrainView({
           try {
             const latestStatus = await apiRequest<NonNullable<typeof openCodeStatus>>('/api/opencode/status');
             setOpenCodeStatus(latestStatus);
-            routeToOpenCode = latestStatus.modelReady;
+            const intent = classifyZeroTextTask(promptText, false, Boolean(selectedProjectId));
+            // OpenCode handles coding; for other tasks prefer the tested normal
+            // route, using OpenCode only if no eligible server model exists.
+            if (latestStatus.modelReady) {
+              if (intent === 'coding' && !selectedProjectId) routeToOpenCode = true;
+              else if (!selectedProjectId) {
+                try {
+                  const registry = await apiRequest<{ models: ModelDefinition[]; budgetGuard: BudgetGuardState }>('/api/models');
+                  routeToOpenCode = !chooseZeroChatModel(registry.models, registry.budgetGuard, undefined, new Date(), intent);
+                } catch { routeToOpenCode = false; }
+              }
+            }
           } catch {
             // Keep the existing ZERO AUTO route if OpenCode status is unavailable.
           }
