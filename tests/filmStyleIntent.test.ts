@@ -28,3 +28,20 @@ test('style reaches both media prompts without replacing action', () => {
   assert.equal(applyFilmStyle(scene, detectFilmStyleIntent('Anime, später Realfilm')), scene);
   assert.equal(applyFilmStyle(scene, detectFilmStyleIntent('Mystery')), scene);
 });
+
+test('recognizes indirect explicit aesthetics and German negation', () => {
+  assert.deepEqual(detectFilmStyleIntent('Wie ein echter Spielfilm').styles, ['live-action']);
+  assert.deepEqual(detectFilmStyleIntent('Japanischer Zeichentrickfilm').styles, ['anime']);
+  assert.deepEqual(detectFilmStyleIntent('Handgezeichnete Animation').styles, ['cartoon']);
+  assert.deepEqual(detectFilmStyleIntent('Animierte Knetmasse').styles, ['claymation']);
+  assert.deepEqual(detectFilmStyleIntent('Nicht als Anime, sondern Realfilm').styles, ['live-action']);
+});
+test('mixed film assigns only a clearly recognized scene style', () => {
+  const intent = detectFilmStyleIntent('Anime, später Realfilm');
+  const shot = { imagePrompt: 'Anime detective', videoPrompt: 'Anime detective runs' };
+  const result = applyFilmStyle(shot, intent);
+  assert.ok(result.imagePrompt.startsWith(FILM_STYLES.find(s => s.id === 'anime')!.direction));
+  assert.deepEqual(applyFilmStyle(result, intent), result);
+  const ambiguous = { imagePrompt: 'Anime detective', videoPrompt: 'Realfilm detective runs' };
+  assert.equal(applyFilmStyle(ambiguous, intent), ambiguous);
+});
