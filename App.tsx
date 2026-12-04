@@ -12,7 +12,7 @@ import {
   X,
 } from 'lucide-react';
 import { apiRequest } from './lib/api.ts';
-import { clearStudioSession, sessionStorageOrUndefined, recoverFilmCheckpoint, type StudioTask } from './lib/studioSession.ts';
+import { clearStudioSession, sessionStorageOrUndefined, recoverFilmCheckpoint, retainVisitedStudio, shouldKeepStudioMounted, type StudioTask } from './lib/studioSession.ts';
 import { ObjectUrlLease } from './lib/objectUrlLease.ts';
 import { readProjectVideoPlaybackSnapshot, shouldOpenVideoStudioForPlaybackSnapshot } from './lib/projectVideoPlayback.ts';
 import type {
@@ -304,7 +304,7 @@ export default function App() {
 
   function navigateTo(tab: NavigationTab) {
     setActiveTab(tab);
-    setVisitedStudios(previous => previous.includes(tab) ? previous : [...previous, tab]);
+    setVisitedStudios(previous => retainVisitedStudio(previous, tab));
     setMobileSheetOpen(false);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }
@@ -524,7 +524,7 @@ export default function App() {
             />
           )}
 
-          {(activeTab === 'brain' || activeTab === 'automation' || visitedStudios.includes('brain') || visitedStudios.includes('automation')) && (
+          {shouldKeepStudioMounted(activeTab, visitedStudios, ['brain', 'automation']) && (
             <div hidden={activeTab !== 'brain' && activeTab !== 'automation'}><BrainView
               onTaskChange={setBrainTask}
               initialMessages={chatMessages}
@@ -538,7 +538,7 @@ export default function App() {
             /></div>
           )}
 
-          {(activeTab === 'models' || visitedStudios.includes('models')) && (
+          {shouldKeepStudioMounted(activeTab, visitedStudios, ['models']) && (
             <div hidden={activeTab !== 'models'}><ModelHubView
               onTaskChange={setModelTask}
               models={models}
@@ -584,7 +584,7 @@ export default function App() {
             />
           )}
 
-          {(activeTab === 'director' || visitedStudios.includes('director')) && (
+          {shouldKeepStudioMounted(activeTab, visitedStudios, ['director']) && (
             <div hidden={activeTab !== 'director'}><FilmDirectorView
               visible={activeTab === 'director'}
               onTaskChange={setFilmTask}
