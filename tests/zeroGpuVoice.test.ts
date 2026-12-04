@@ -216,3 +216,27 @@ test('80-second ensemble resumes both cast and scene archives after quota interr
   assert.equal(new Set(requested).size, 8);
   assert.equal(resumed.scenes.reduce((n,s)=>n+s.durationSec,0),80);
 });
+
+test('opted-in Qwen narration archives both narrator and character, and resumes without another inference', async () => {
+  let persisted = roleProject([roleScene('s1')]);
+  const calls: string[] = [];
+  const voice = (id: string) => id === 'narrator' ? 'Ryan' as const : 'Vivian' as const;
+  const io = {
+    synthesize: async (turn: NonNullable<FilmScene['speechTurns']>[number], v: 'Vivian' | 'Ryan') => {
+      assert.equal(v, voice(turn.speakerId)); calls.push(turn.speakerId); return wav;
+    },
+    save: async (input: Pick<ProjectAsset, 'type' | 'title' | 'url' | 'modelId' | 'sourceText' | 'voiceLabel'>) => {
+      const asset = {...input, id: 'take-' + calls.length, createdAt: '2026-12-04'};
+      persisted = {...persisted, assets: [...persisted.assets, asset]};
+      return {asset, project: persisted};
+    },
+  };
+  await assert.rejects(prepareQwenCast(persisted, voice, io, undefined, 1, true), /Durchlaufs/);
+  assert.deepEqual(calls, ['narrator']);
+  const resumed = await prepareQwenCast(persisted, voice, io, undefined, 1, true);
+  assert.deepEqual(calls, ['narrator', 'mara']);
+  assert.deepEqual(resumed.scenes[0].speechTurns!.map(t=>t.audioAssetId), ['take-1', 'take-2']);
+  const complete = await prepareQwenCast(resumed, voice, io, undefined, 0, true);
+  assert.deepEqual(calls, ['narrator', 'mara']);
+  assert.deepEqual(complete.scenes[0].speechTurns, resumed.scenes[0].speechTurns);
+});
