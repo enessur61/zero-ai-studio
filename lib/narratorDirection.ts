@@ -11,6 +11,22 @@ export const NARRATOR_DIRECTIONS = {
     style: 'Tiefe, dunkle, klare deutsche Erzählerstimme. Beginne kontrolliert, steigere Dringlichkeit und Lautstärke zum entscheidenden Satz und setze bewusste Akzente. Nicht schreien und Silben nicht verschlucken.',
     gain: 1,
   },
+  'actor-quiet': {
+    style: 'Behalte die individuelle Rollenstimme und ihre natürliche Tonlage. Sprich leise, vertraulich und verständlich. Kurze situativ passende Pausen, keine tonlosen Silben.',
+    gain: 1,
+  },
+  'actor-urgent': {
+    style: 'Behalte die individuelle Rollenstimme. Spiele die Dringlichkeit mit glaubwürdiger Spannung, wechselnder Betonung und natürlichem Tempo. Nicht schreien oder Silben verschlucken.',
+    gain: 1,
+  },
+  'actor-sad': {
+    style: 'Behalte die individuelle Rollenstimme. Spiele die Trauer zurückhaltend, mit natürlichen Pausen und gefühlvoller Betonung. Verständlich sprechen, nicht künstlich langsam.',
+    gain: 1,
+  },
+  'actor-joyful': {
+    style: 'Behalte die individuelle Rollenstimme. Spiele Freude mit lebendiger, warmer und natürlicher Betonung. Keine übertriebene oder karikierende Aussprache.',
+    gain: 1,
+  },
 } as const;
 
 export type NarratorDirection = keyof typeof NARRATOR_DIRECTIONS;
@@ -38,4 +54,14 @@ export function narratorSceneGain(genre: string | undefined, scene: NarratorScen
     : Boolean(scene.narrationText?.trim()) && !scene.dialogueText?.trim();
   const direction = narratorOnly ? narratorDirectionForScene(genre, scene) : undefined;
   return direction ? NARRATOR_DIRECTIONS[direction].gain : 1;
+}
+
+/** Actor direction never changes the assigned voice or spoken dialogue. */
+export function actorDirectionForLine(scene: Pick<NarratorScene, 'title'>, text: string): NarratorDirection | undefined {
+  const cue = scene.title + ' ' + text;
+  if (/\b(?:panik|alarm|dringend|gefahr|beeil dich|schnell weg|hilfe)\b/iu.test(cue)) return 'actor-urgent';
+  if (/flüster|heimlich|leise|sei still|nicht gehört werden/iu.test(cue)) return 'actor-quiet';
+  if (/traurig|trauer|abschied|verzweifel|es tut mir leid/iu.test(cue)) return 'actor-sad';
+  if (/freude|freu mich|wunderbar|jubel|geschafft/iu.test(cue)) return 'actor-joyful';
+  return undefined;
 }
