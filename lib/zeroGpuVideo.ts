@@ -1,3 +1,4 @@
+import { MAX_LTX_SCENE_DURATION_SEC } from './fullSceneClips.ts';
 // Fixed public Spaces only. No account tokens, billing APIs, or fallback providers.
 import { zeroGpuContract, zeroGpuArguments, assertShortPcmWav, assertZeroGpuPcmWav, type ZeroGpuModel } from './zeroGpuContracts.ts';
 import { providerStreamFailure, ZeroGpuProductionPausedError, type ZeroGpuProviderLabel } from './zeroGpuDiagnostics.ts';
@@ -122,7 +123,7 @@ export async function generateZeroGpuVideo(input: ZeroGpuVideoInput, signal?: Ab
     await assertShortPcmWav(input.audio);
   } else if (model === 'ltx25audio') {
     if (!input.image || !input.audio) throw new Error('LTX Audio benötigt ein Startbild und eine vollständige WAV-Spur.');
-    await assertZeroGpuPcmWav(input.audio, 15, 'LTX Audio benötigt eine hörbare PCM-WAV-Datei von 1 bis 15 Sekunden. Keine Kürzung.', true, 1);
+    await assertZeroGpuPcmWav(input.audio, MAX_LTX_SCENE_DURATION_SEC, 'LTX Audio benötigt eine hörbare PCM-WAV-Datei von 1 bis 10 Sekunden. Keine Kürzung.', true, 1);
   } else if (input.audio) throw new Error('Dieses LTX-Demo akzeptiert keine eigene Audiodatei.');
   const deadline = AbortSignal.timeout(240000);
   const active = signal ? AbortSignal.any([signal, deadline]) : deadline;

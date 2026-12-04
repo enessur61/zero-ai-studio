@@ -11,7 +11,7 @@ export interface ImportedSceneClip {
 }
 
 /** Use the existing authenticated project archive; never send media to an AI provider. */
-export async function importSceneClip(projectId: string, sceneId: string, file: Blob, signal?: AbortSignal, fetcher: typeof fetch = fetch, productionSignature?: string): Promise<ImportedSceneClip> {
+export async function importSceneClip(projectId: string, sceneId: string, file: Blob, signal?: AbortSignal, fetcher: typeof fetch = fetch, productionSignature?: string, source: 'import' | 'ltx' = 'import'): Promise<ImportedSceneClip> {
   if (!projectId || !sceneId || file.size < 1024 || file.size > 100 * 1024 * 1024) throw new Error('Videoclip muss zwischen 1 KB und 100 MB groß sein.');
   signal?.throwIfAborted();
   const header = new Uint8Array(await file.slice(0, 8).arrayBuffer());
@@ -22,7 +22,7 @@ export async function importSceneClip(projectId: string, sceneId: string, file: 
   if (!contentType || (file.type && file.type !== contentType && file.type !== 'application/octet-stream')) throw new Error('Nur gültige MP4- oder WebM-Dateien werden unterstützt.');
   const archiveId = productionSignature ? await productionArchiveId(projectId, sceneId, productionSignature) : undefined;
   const response = await fetcher(`/api/projects/${encodeURIComponent(projectId)}/scenes/${encodeURIComponent(sceneId)}/video`, {
-    method: 'PUT', credentials: 'same-origin', headers: { 'Content-Type': 'application/octet-stream', 'X-Zero-Video-Type': contentType, ...(productionSignature && { 'X-Zero-Production-Signature': productionSignature }) }, body: file, signal,
+    method: 'PUT', credentials: 'same-origin', headers: { 'Content-Type': 'application/octet-stream', 'X-Zero-Video-Type': contentType, 'X-Zero-Video-Source': productionSignature ? 'ltx' : source, ...(productionSignature && { 'X-Zero-Production-Signature': productionSignature }) }, body: file, signal,
   });
   signal?.throwIfAborted();
   const payload = await response.json().catch(() => null);

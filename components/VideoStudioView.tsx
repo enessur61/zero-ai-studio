@@ -750,7 +750,8 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
           if (previousClip) continued++;
         }
         if (!current() || !clip) throw new DOMException('Clip nicht mehr aktuell.', 'AbortError');
-        const asset = await importSceneClip(projectId, scene.id, clip, controller.signal);
+        const asset = await importSceneClip(projectId, scene.id, clip, controller.signal, fetch, undefined,
+          model && model !== 'sadtalker' ? 'ltx' : 'import');
         if (!current()) throw new DOMException('Projekt gewechselt.', 'AbortError');
         const videoUrl = `/api/projects/${encodeURIComponent(projectId)}/videos/${encodeURIComponent(asset.id)}`;
         archivedDuringBatch.set(scene.id, videoUrl);
@@ -1096,7 +1097,7 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
               <select value={zeroGpuModel} disabled={importingClip || rendering || planningVoice} onChange={event => setZeroGpuModel(event.target.value as ZeroGpuModel)} className="mt-1 w-full min-h-[44px] rounded-lg bg-[#090B10] border border-white/10 px-2 text-base text-slate-200">
                 <option value="ltx23">LTX 2.3 · Text / Bild zu Video</option>
                 <option value="ltx25">LTX 2.5 · Text / Bild zu Video</option>
-                <option value="ltx25audio">LTX 2.5 Audio · Bild + 1–15 s WAV (experimentell)</option>
+                <option value="ltx25audio">LTX 2.5 Audio · Bild + 1–10 s WAV (experimentell)</option>
                 <option value="sadtalker">SadTalker · Porträt + kurze WAV</option>
               </select>
             </label>
@@ -1255,7 +1256,7 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
                       className="min-h-[44px] w-full rounded-lg bg-[#2563EB] px-3 text-xs font-semibold text-white disabled:opacity-40">
                       {zeroGpuModel === 'sadtalker' ? 'SadTalker · Sprachportrait anfordern' : zeroGpuModel === 'ltx25audio' ? 'LTX · audiogesteuerten Clip anfordern' : '3 s KI-Clip kostenlos anfordern'}
                     </button>
-                    <p className="text-[11px] text-slate-400">Übermittelt Prompt, eingebettetes Bild und bei Audiomodellen die vollständige WAV-Sprachaufnahme an den öffentlichen Space. SadTalker: maximal 2 Sekunden PCM-WAV. LTX Audio: 1–15 Sekunden hörbare PCM-WAV, Startbild erforderlich. Bei fehlender ZeroGPU- oder API-Bestätigung wird nichts hochgeladen. Keine privaten Daten hochladen. Kurze Clips können im Schnitt wiederholt werden; Lippensynchronisation ist nicht bestätigt.</p>
+                    <p className="text-[11px] text-slate-400">Übermittelt Prompt, eingebettetes Bild und bei Audiomodellen die vollständige WAV-Sprachaufnahme an den öffentlichen Space. SadTalker: maximal 2 Sekunden PCM-WAV. LTX Audio: 1–10 Sekunden hörbare PCM-WAV, Startbild erforderlich. Bei fehlender ZeroGPU- oder API-Bestätigung wird nichts hochgeladen. Keine privaten Daten hochladen. Kurze Clips können im Schnitt wiederholt werden; Lippensynchronisation ist nicht bestätigt.</p>
                     {importingClip && <p role="status" className="text-xs text-slate-400">Clip wird angefordert oder archiviert…</p>}
                     {(['image', 'audio'] as const).map((kind) => {
                       const assets = currentProject.assets.filter((asset) => asset.type === kind && asset.url && !asset.url.startsWith('blob:'));

@@ -9,6 +9,7 @@ import { directorSceneCount, prepareDirectorTimeline, resolveDirectorShotCast, g
 import { FILM_STYLES, applyFilmStyle, sceneFilmStyles } from './lib/filmStyleIntent.ts';
 import { resolveProductionSpecification, resolveModelProductionStyles, assertSupportedProductionSpecification } from './lib/productionSpecification.ts';
 import { filmProviderReadiness, filterFilmTextModels } from './server/filmProviderReadiness.ts';
+import { checkProjectVideoDuration, rejectProjectVideo } from './server/projectVideoDuration.ts';
 import { sendProjectVideoStream } from './server/projectVideoHttp.ts';
 import { asyncRoute } from './server/asyncRoute.ts';
 import { createRestoreHandlers } from './server/restoreHandlers.ts';
@@ -26,7 +27,7 @@ import { buildStorySupervisorAiPrompt, parseStorySupervisorAiResponse } from './
 import { emptyContinuityState } from './src/types/continuity.ts';
 import { parseBase64DataUrl } from './server/mediaUtils.ts';
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
-import { MAX_PROJECT_VIDEO_COUNT, createProjectVideoAssetStore, ProjectVideoLimitError, ProjectVideoProjectNotFoundError, ProjectVideoStreamCapacityError, isValidProjectVideoPayload } from './server/projectVideoStore.ts';
+import { MAX_PROJECT_VIDEO_BYTES, MAX_PROJECT_VIDEO_COUNT, MAX_PROJECT_VIDEO_STORAGE_BYTES, createProjectVideoAssetStore, ProjectVideoLimitError, ProjectVideoProjectNotFoundError, ProjectVideoStreamCapacityError, isValidProjectVideoPayload } from './server/projectVideoStore.ts';
 import path from 'node:path';
 import { checkPostgresConnection, ensurePostgresSchema, getPostgresPool, PersistentStateConflictError, readPersistentState } from './server/persistence.ts';
 import { createPostgresAuthStore } from './server/postgresAuthStore.ts';
@@ -2558,7 +2559,7 @@ app.post('/api/video/engine/jobs', asyncRoute(async (req, res) => {
     return { status: payload.replayed === true ? 200 : 202, body: {
       job: { id: job.id, status: job.status, durationSec: 5, engine: 'Wan 2.1', replayed: payload.replayed === true },
       resourceReservation: reservation.reservationId,
-      maxFinalDurationSec: 1200,
+      maxFinalDurationSec: MAX_VIDEO_DURATION_SEC,
       costFallback: false,
     } };
   } catch {
@@ -3430,7 +3431,7 @@ app.get('/api/projects/:id/videos', asyncRoute(async (req, res) => {
     return res.status(404).json({ error: 'Projekt nicht gefunden.' });
   }
   const assets = await getProjectVideoAssetStore().list(req.params.id, createZeroPrincipalHash());
-  return res.json({ assets, retention: 'manual-delete', maxClipBytes: 100 * 1024 * 1024, maxProjectBytes: 500 * 1024 * 1024, maxProjectClips: MAX_PROJECT_VIDEO_COUNT });
+  return res.json({ assets, retention: 'manual-delete', maxClipBytes: MAX_PROJECT_VIDEO_BYTES, maxProjectBytes: MAX_PROJECT_VIDEO_STORAGE_BYTES, maxProjectClips: MAX_PROJECT_VIDEO_COUNT });
 }));
 
 app.get('/api/projects/:id/videos/:assetId', asyncRoute(async (req, res) => {
@@ -3478,6 +3479,12 @@ app.put(
     if (productionSignature !== undefined && (jobId || !/^[a-f0-9]{64}$/.test(productionSignature))) {
       return res.status(400).json({ error: 'Ungültige Produktionssignatur für den Szenenclip.' });
     }
+    const source = req.get('X-Zero-Video-Source');
+    if (source !== undefined && source !== 'ltx' && source !== 'import') {
+      return res.status(400).json({ error: 'Ungültige Quelle für den Szenenclip.' });
+    }
+    const check = await checkProjectVideoDuration(req.body, contentType, productionSignature ? 'ltx' : source ?? 'scene');
+    if (check.status !== 'valid') return rejectProjectVideo(res, check.status);
     try {
       const asset = await getProjectVideoAssetStore().put({
         projectId: req.params.id,
@@ -3538,6 +3545,15 @@ app.post('/api/projects/:id/assets', asyncRoute(async (req, res) => {
   if (project.assets.length >= 200) {
     return res.status(409).json({ error: 'Dieses Projekt enthält bereits 200 Assets. Bitte zuerst ältere Assets entfernen.' });
   }
+  let verifiedVideoDuration: number | undefined;
+  if (type === 'video' && /^data:/i.test(url.trim())) {
+    const video = parseBase64DataUrl(url.trim(), ['video/mp4', 'video/webm'], 12 * 1024 * 1024);
+    if (!video) return rejectProjectVideo(res, 'invalid');
+    const check = await checkProjectVideoDuration(Buffer.from(video.data, 'base64'), video.mimeType, 'import');
+    if (check.status !== 'valid') return rejectProjectVideo(res, check.status);
+    verifiedVideoDuration = check.durationSec;
+  }
+
   const sourceText = req.body?.sourceText;
   const voiceLabel = req.body?.voiceLabel;
   if (sourceText !== undefined && (typeof sourceText !== 'string' || sourceText.length > 5000)) {
@@ -3555,7 +3571,7 @@ app.post('/api/projects/:id/assets', asyncRoute(async (req, res) => {
     modelId: String(req.body?.modelId || 'zero-studio').trim().slice(0, 100),
     sourceText: typeof sourceText === 'string' ? sourceText : undefined,
     voiceLabel: typeof voiceLabel === 'string' ? voiceLabel : undefined,
-    durationSec: durationSec === undefined ? undefined : Math.min(type === 'video' ? MAX_VIDEO_DURATION_SEC : 60, durationSec),
+    durationSec: type === 'video' ? verifiedVideoDuration ?? durationSec : durationSec === undefined ? undefined : Math.min(60, durationSec),
     createdAt: new Date().toISOString(),
   };
   // Bound both current assets and their embedded snapshot copies. This keeps

@@ -49,7 +49,9 @@ export async function prepareFullSceneClips<T extends FullClipScene>(
     if (!url) {
       const blob = await services.generate(scene, durations[i], clips, signal);
       signal?.throwIfAborted();
-      assertClipCoversScene(await services.measure(blob, signal), scene);
+      const measuredDuration = await services.measure(blob, signal);
+      assertClipCoversScene(measuredDuration, scene);
+      ltx23ClipDuration(measuredDuration);
       signal?.throwIfAborted();
       url = await services.archive(scene, blob, signal);
       signal?.throwIfAborted();
@@ -143,6 +145,7 @@ export async function findCompleteArchivedClip(
     try {
       const duration = await measure(url, signal);
       signal?.throwIfAborted();
+      if (signedId) ltx23ClipDuration(duration);
       if (Number.isFinite(duration) && duration + 1e-6 >= scene.durationSec) return url;
       if (signedId) throw new Error(`Signierter Archivclip „${scene.title}“ deckt die Szene nicht vollständig ab.`);
     } catch (error) {

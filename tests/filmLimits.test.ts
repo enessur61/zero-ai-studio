@@ -27,8 +27,13 @@ assert.ok(sixteenScenes.every((scene) => scene.durationSec >= 2));
 const tooManyScenes = clampScenesToMaxDuration(
   Array.from({ length: 100 }, (_, index) => ({ id: String(index), durationSec: 50 }))
 );
-assert.equal(tooManyScenes.length, 30);
+assert.equal(tooManyScenes.length, 100);
 assert.equal(totalDuration(tooManyScenes), 1200);
+
+const extreme = clampScenesToMaxDuration([
+  { durationSec: Number.MAX_VALUE }, { durationSec: Number.MAX_VALUE / 2 },
+]);
+assert.deepEqual(extreme.map((scene) => scene.durationSec), [800, 400]);
 
 const invalidDurations = clampScenesToMaxDuration([
   { id: 'nan', durationSec: Number.NaN },

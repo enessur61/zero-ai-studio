@@ -1,3 +1,4 @@
+import { MAX_VIDEO_DURATION_SEC } from '../../server/filmLimits.ts';
 import { apiRequest } from '../api.ts';
 import type { CreateWanJobInput, WanJob, WanJobService, WanJobStatus } from './types.ts';
 
@@ -41,7 +42,7 @@ export const wanJobService: WanJobService = {
       signal,
     });
     if (response.costFallback !== false) throw new Error('Wan-Auftrag wurde nicht ausdrücklich kostenfallbackfrei bestätigt.');
-    if (response.maxFinalDurationSec !== 60) throw new Error('Wan hat das harte 60-Sekunden-Exportlimit nicht bestätigt.');
+    if (response.maxFinalDurationSec !== MAX_VIDEO_DURATION_SEC) throw new Error('Wan hat das Filmlimit von 1.200 Sekunden nicht bestätigt.');
     if (!response.job || typeof response.job !== 'object' || Array.isArray(response.job)) {
       throw new Error('Wan hat keine gültigen Auftragsdaten zurückgegeben.');
     }

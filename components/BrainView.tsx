@@ -200,7 +200,7 @@ export function BrainView({
 
   // Automation Engine state
   const [autoGoal, setAutoGoal] = useState(
-    'Analysiere das Projekt "Schatten über Mitte", prüfe alle 4 Szenen auf 60s-Limit und bereite Audio- und Export-Checkliste vor.'
+    'Analysiere das Projekt "Schatten über Mitte", prüfe die Szenendauern und die Gesamtlänge und bereite Audio- und Export-Checkliste vor.'
   );
   const [includeGate, setIncludeGate] = useState(true);
   const [runs, setRuns] = useState<AutomationRun[]>(initialRuns);

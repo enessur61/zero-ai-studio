@@ -897,7 +897,7 @@ export function SettingsView({
             <li>WebGPU Llama 3.2 1B: experimenteller lokaler Browser-Chat in Safari 26+; ca. 705 MB Erstdownload und ca. 879 MB GPU-Speicher, ohne API-Kosten.</li>
             <li>Apple Foundation Models: iOS-26+-Adapter und nativer ZERO-WKWebView-App-Host vorhanden; Apple Intelligence, signierte Installation und echter iPhone-Gerätetest sind noch erforderlich.</li>
             <li>Weitere CoreML-/MLX-Textmodelle sowie Whisper, Piper und Kokoro: Swift-Adapter-Quellcode vorhanden; Modellgewichte und vollständige native Runtime fehlen noch.</li>
-            <li>Video: lokaler Browser-Timeline-Editor mit Full-HD-Export und harter 60-Sekunden-Grenze; keine neuronale KI-Videogenerierung.</li>
+            <li>Video: lokaler Browser-Timeline-Editor mit Full-HD-Export bis 20 Minuten. LTX-Animationsclips sind auf 10 Sekunden pro Produktionsabschnitt begrenzt.</li>
           </ul>
           <div className="pt-2 border-t border-white/[0.06] text-[11px] text-slate-400 inline-flex items-start gap-2">
             <ShieldAlert className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />

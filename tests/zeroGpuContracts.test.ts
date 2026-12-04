@@ -83,7 +83,7 @@ test('LTX audio sends full WAV and portrait by verified parameter names, with no
 
 test('LTX audio blocks truncation, silence, missing references and changed schemas before upload', async () => {
   const invalid = mock('ltx25audio', []);
-  for (const audio of [wav(.5,true),wav(15.01,true),wav(3),undefined]) {
+  for (const audio of [wav(.5,true),wav(10.01,true),wav(3),undefined]) {
     await assert.rejects(generateZeroGpuVideo({ model:'ltx25audio',prompt:'Talk',image,audio },undefined,invalid.fetcher));
   }
   await assert.rejects(generateZeroGpuVideo({ model:'ltx25audio',prompt:'Talk',audio:wav(3,true) },undefined,invalid.fetcher));

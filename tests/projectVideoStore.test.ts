@@ -33,10 +33,11 @@ console.log('ZERO project video payload and retention policy tests passed.');
 const { createProjectVideoAssetStore } = await import('../server/projectVideoStore.ts');
 let archived: Record<string, unknown> | undefined;
 let inserts = 0;
+let usage = { bytes: '0', count: '0' };
 const client = {
   async query(sql: string, values: unknown[] = []) {
     if (sql.includes('WHERE asset_id = $1 AND principal_hash')) return { rows: archived?.asset_id === values[0] ? [archived] : [] };
-    if (sql.includes('COUNT(*)')) return { rows: [{ bytes: '0', count: '0' }] };
+    if (sql.includes('COUNT(*)')) return { rows: [usage] };
     if (sql.includes('INSERT INTO zero_project_video_assets')) {
       inserts++;
       const [asset_id, project_id, scene_id, , job_id, content_type, size_bytes, sha256] = values;
@@ -54,3 +55,13 @@ const first = await store.put(input);
 const replay = await store.put({ ...input, payload: legacyLimitMp4 });
 assert.deepEqual(replay, first);
 assert.equal(inserts, 1, 'a retried signed upload must preserve the first complete clip');
+
+const unsigned = { ...input, productionSignature: undefined };
+usage = { bytes: String(MAX_PROJECT_VIDEO_STORAGE_BYTES - mp4.length), count: '119' };
+await store.put(unsigned);
+assert.equal(inserts, 2, 'clip 120 fits exactly within the archive byte budget');
+usage = { bytes: '0', count: '120' };
+await assert.rejects(store.put(unsigned), /120 gespeicherten Clips/);
+usage = { bytes: String(MAX_PROJECT_VIDEO_STORAGE_BYTES - mp4.length + 1), count: '119' };
+await assert.rejects(store.put(unsigned), /Speicherlimit/);
+assert.equal(inserts, 2, 'count or byte overflow never writes an asset');

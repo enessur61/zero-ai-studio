@@ -36,7 +36,7 @@ if WAN_REQUIRE_PERSISTENT_STORAGE and not (PERSISTENT_MOUNT_CONFIGURED and MODEL
 
 WAN_GPU_ENABLED = os.environ.get("ZERO_WAN_GPU_ENABLED", "false").lower() == "true"
 WAN_GPU_COSTS_CONFIRMED = os.environ.get("ZERO_WAN_GPU_COSTS_CONFIRMED", "false").lower() == "true"
-# Up to five 60-second episodes can each use at most three 5-second Wan shots.
+# Cap Wan usage at three 5-second shots per project and fifteen jobs per day.
 # Keep the conservative default at three jobs; operators may raise it only
 # after verifying their own GPU capacity and non-billable hosting.
 WAN_MAX_DAILY_JOBS = 15
@@ -267,7 +267,7 @@ def health() -> dict[str, Any]:
         "gpu_vram_total_mb": gpu_vram_total_mb(),
         "gpu_vram_free_mb": gpu_vram_free_mb(),
         "max_shot_duration_sec": 5,
-        "max_final_duration_sec": 60,
+        "max_final_duration_sec": 1200,
         "cost_fallback": False,
         "cost_gate_open": WAN_GPU_ENABLED and WAN_GPU_COSTS_CONFIRMED and WAN_DAILY_JOB_LIMIT > 0,
         "daily_job_limit": WAN_DAILY_JOB_LIMIT,

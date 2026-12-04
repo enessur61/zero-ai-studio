@@ -24,6 +24,7 @@ test('valid WebM headers and files without a MIME label use their actual format'
     const format = file.type || 'video/mp4';
     await importSceneClip('p/1', 's/2', file, undefined, async (_, init) => {
       assert.equal(new Headers(init?.headers).get('X-Zero-Video-Type'), format);
+      assert.equal(new Headers(init?.headers).get('X-Zero-Video-Source'), 'import');
       return ok({ contentType: format });
     });
   }
@@ -45,4 +46,11 @@ test('project switch abort prevents stale upload completion and server errors ar
   const controller = new AbortController();
   await assert.rejects(importSceneClip('p/1', 's/2', clip(), controller.signal, async () => { controller.abort(); return ok(); }), {name:'AbortError'});
   await assert.rejects(importSceneClip('p/1', 's/2', clip(), undefined, async () => new Response('{"error":"Projektlimit erreicht"}', {status:413})), /Projektlimit/);
+});
+
+test('LTX clips identify their source for the server duration policy', async () => {
+  await importSceneClip('p/1', 's/2', clip(), undefined, async (_, init) => {
+    assert.equal(new Headers(init?.headers).get('X-Zero-Video-Source'), 'ltx');
+    return ok();
+  }, undefined, 'ltx');
 });

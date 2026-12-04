@@ -265,7 +265,7 @@ class WanWorkerApiSecurityTests(unittest.TestCase):
         self.assertEqual(worker.parse_daily_job_limit("invalid"), 0)
         self.assertEqual(worker.parse_daily_job_limit(""), 0)
 
-    def test_worker_health_reports_free_only_gate_and_sixty_second_cap(self) -> None:
+    def test_worker_health_reports_free_only_gate_and_film_duration_cap(self) -> None:
         worker.WAN_DAILY_JOB_LIMIT = 15
         status = worker.health()
         self.assertTrue(status["cost_gate_open"])
@@ -273,7 +273,7 @@ class WanWorkerApiSecurityTests(unittest.TestCase):
         self.assertEqual(status["daily_jobs_remaining"], 15)
         self.assertEqual(status["max_concurrent_jobs"], 1)
         self.assertEqual(status["max_shot_duration_sec"], 5)
-        self.assertEqual(status["max_final_duration_sec"], 60)
+        self.assertEqual(status["max_final_duration_sec"], 1200)
         self.assertFalse(status["cost_fallback"])
 
     def test_authenticated_completed_mp4_is_only_visible_to_owning_principal(self) -> None:

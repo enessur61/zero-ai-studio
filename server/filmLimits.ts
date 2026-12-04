@@ -19,9 +19,10 @@ export function clampScenesToMaxDuration<T extends { durationSec: number }>(scen
   const total = normalized.reduce((sum, scene) => sum + scene.durationSec, 0);
   if (total <= MAX_VIDEO_DURATION_SEC) return normalized;
 
-  const exactDurations = normalized.map(
-    (scene) => (scene.durationSec * MAX_VIDEO_DURATION_SEC) / total
-  );
+  const largest = normalized.reduce((max, scene) => Math.max(max, scene.durationSec), 0);
+  const weights = normalized.map((scene) => scene.durationSec / largest);
+  const totalWeight = weights.reduce((sum, weight) => sum + weight, 0);
+  const exactDurations = weights.map((weight) => (weight * MAX_VIDEO_DURATION_SEC) / totalWeight);
   const durations = exactDurations.map((duration) => Math.max(2, Math.floor(duration)));
   let assigned = durations.reduce((sum, duration) => sum + duration, 0);
 

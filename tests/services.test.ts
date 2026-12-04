@@ -26,7 +26,7 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     return new Response(JSON.stringify({ error: 'version conflict', code: 'PROJECT_VERSION_CONFLICT' }), { status: 409 });
   }
   if (url === '/api/projects/project-1') return new Response(JSON.stringify({ project }), { status: 200 });
-  if (url === '/api/video/engine/jobs') return new Response(JSON.stringify({ costFallback: false, maxFinalDurationSec: 60, job: {
+  if (url === '/api/video/engine/jobs') return new Response(JSON.stringify({ costFallback: false, maxFinalDurationSec: 1200, job: {
     id: '00000000-0000-4000-8000-000000000001', status: 'queued', duration_sec: 5, engine: 'Wan 2.1',
   } }), { status: 201 });
   return new Response(JSON.stringify({ error: 'not found' }), { status: 404 });
