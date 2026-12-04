@@ -1,0 +1,74 @@
+export interface ClipQualityReport {
+  duration: number;
+  width: number;
+  height: number;
+  meanFrameDifference: number;
+  nearStatic: boolean;
+}
+
+/** RGB difference across three small decoded samples. A heuristic, not proof
+ * of natural motion, facial identity, or lip sync. Intentional stillness is valid. */
+export function inspectClipSamples(frames: readonly Uint8ClampedArray[]): { meanFrameDifference: number; nearStatic: boolean } {
+  if (frames.length !== 3 || !frames[0].length || frames[0].length % 4 || frames.some(frame => frame.length !== frames[0].length)) throw new Error('Ungültige Frame-Stichprobe.');
+  let sum = 0;
+  for (let frame = 1; frame < frames.length; frame++) {
+    for (let i = 0; i < frames[0].length; i++) if (i % 4 !== 3) sum += Math.abs(frames[frame][i] - frames[frame - 1][i]);
+  }
+  const meanFrameDifference = sum / (2 * frames[0].length / 4 * 3 * 255);
+  return { meanFrameDifference, nearStatic: meanFrameDifference < 0.006 };
+}
+
+/** Check actual decoded frames at the start, middle and near the end of a new
+ * clip. Keep only tiny samples and always release the owned object URL. */
+export async function inspectGeneratedClip(blob: Blob, signal?: AbortSignal, createVideo = () => document.createElement('video'), createCanvas = () => document.createElement('canvas')): Promise<ClipQualityReport> {
+  signal?.throwIfAborted();
+  const deadline = AbortSignal.timeout(15000);
+  const active = signal ? AbortSignal.any([signal, deadline]) : deadline;
+  const video = createVideo();
+  const canvas = createCanvas();
+  const url = URL.createObjectURL(blob);
+  function wait(event: string, action: () => void): Promise<void> {
+    return new Promise((resolve, reject) => {
+      const finish = (error?: unknown) => {
+        video.removeEventListener(event, ready);
+        video.removeEventListener('error', failed);
+        active.removeEventListener('abort', aborted);
+        if (error !== undefined) reject(error); else resolve();
+      };
+      const ready = () => finish();
+      const failed = () => finish(new Error('KI-Clip: Frame konnte nicht dekodiert werden.'));
+      const aborted = () => finish(active.reason);
+      if (active.aborted) { aborted(); return; }
+      video.addEventListener(event, ready, { once: true });
+      video.addEventListener('error', failed, { once: true });
+      active.addEventListener('abort', aborted, { once: true });
+      try { action(); } catch (error) { finish(error); }
+    });
+  }
+  try {
+    video.muted = true;
+    video.playsInline = true;
+    video.preload = 'auto';
+    await wait('loadeddata', () => { video.src = url; video.load(); });
+    active.throwIfAborted();
+    const { duration, videoWidth: width, videoHeight: height } = video;
+    if (!Number.isFinite(duration) || duration <= 0 || !Number.isInteger(width) || !Number.isInteger(height) || width <= 0 || height <= 0) throw new Error('KI-Clip enthält keine gültige Videotimeline.');
+    canvas.width = canvas.height = 48;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('KI-Clip: Frameprüfung nicht verfügbar.');
+    const frames: Uint8ClampedArray[] = [];
+    for (const target of [0, duration / 2, duration - Math.min(0.05, duration / 4)]) {
+      active.throwIfAborted();
+      if (Math.abs(video.currentTime - target) > 0.001) await wait('seeked', () => { video.currentTime = target; });
+      active.throwIfAborted();
+      if (video.readyState < 2 || video.seeking || !Number.isFinite(video.currentTime) || Math.abs(video.currentTime - target) > 0.15 || video.videoWidth !== width || video.videoHeight !== height) throw new Error('KI-Clip: Frame am erwarteten Zeitpunkt nicht verfügbar.');
+      ctx.drawImage(video, 0, 0, 48, 48);
+      frames.push(ctx.getImageData(0, 0, 48, 48).data);
+    }
+    return { duration, width, height, ...inspectClipSamples(frames) };
+  } finally {
+    try { video.pause(); video.removeAttribute('src'); video.load(); } catch { /* detached */ }
+    canvas.width = canvas.height = 0;
+    URL.revokeObjectURL(url);
+  }
+}
