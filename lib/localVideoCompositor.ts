@@ -166,7 +166,7 @@ async function detectRecordedContainer(blob: Blob, signal?: AbortSignal): Promis
   return detectedMime;
 }
 
-async function decodeAudioFromUrl(ctx: AudioContext, url: string, signal?: AbortSignal): Promise<AudioBuffer> {
+export async function decodeAudioFromUrl(ctx: AudioContext, url: string, signal?: AbortSignal): Promise<AudioBuffer> {
   try {
     const res = await fetch(url, { signal });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -479,7 +479,7 @@ export async function renderTimelineVideo(
             voiceSubtitleWindows.set(sceneIndex, voiceCaptionWindow(fittedBuffer, voiceTiming));
             // Do not infer a speaker from narration or a multi-character scene.
             // Read only decoded dialogue PCM, before recorder.start(), with no additional fetch.
-            if (hasActorDialogue(sc) && sc.characterIds?.length === 1 && typeof fittedBuffer.getChannelData === 'function') {
+            if (!sc.speechTurns?.length && hasActorDialogue(sc) && sc.characterIds?.length === 1 && typeof fittedBuffer.getChannelData === 'function') {
               voiceMouthByScene.set(sceneIndex, speechMouthFrames(fittedBuffer, voiceTiming.durationSec, voiceTiming.playbackRate, fps, voiceTiming.sourceOffsetSec));
             }
             scheduledSources.push(voiceSource);

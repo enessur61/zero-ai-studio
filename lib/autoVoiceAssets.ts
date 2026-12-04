@@ -1,7 +1,8 @@
-import { sceneSpeechText } from './sceneSpeech.ts';
+import { CAST_VOICE_MODEL, castSpeechSignature, sceneSpeechText } from './sceneSpeech.ts';
+import type { FilmSpeechTurn } from '../src/types/zero.ts';
 import { DEVICE_PIPER_MODEL } from './devicePiperContract.ts';
 
-export interface AssignableVoiceScene { narrationText: string; dialogueText?: string; audioDataUrl?: string; imageUrl?: string; videoUrl?: string; voiceover?: { modelId: string; sourceText: string }; }
+export interface AssignableVoiceScene { narrationText: string; dialogueText?: string; speechTurns?: FilmSpeechTurn[]; audioDataUrl?: string; imageUrl?: string; videoUrl?: string; voiceover?: { modelId: string; sourceText: string; castSignature?: string }; }
 export interface AssignableVoiceAsset { type: string; url: string; sourceText?: string; modelId?: string; }
 
 export type VoiceModelPreference = 'local' | 'piper';
@@ -28,6 +29,12 @@ export function assignMatchingVoiceAssets<T extends AssignableVoiceScene>(scenes
   let assigned = 0;
   const next = scenes.map(scene => {
     const text = normalized(sceneSpeechText(scene));
+    if (scene.speechTurns?.length) {
+      const currentCast = scene.audioDataUrl && scene.voiceover?.modelId === CAST_VOICE_MODEL &&
+        scene.voiceover.castSignature === castSpeechSignature(scene.speechTurns) &&
+        normalized(scene.voiceover.sourceText) === text;
+      return currentCast ? scene : { ...scene, audioDataUrl: undefined, voiceover: undefined };
+    }
     const urls = matches.get(text);
     if (scene.audioDataUrl) {
       if (!preferredVoice || !text || urls?.has(scene.audioDataUrl)) return scene;

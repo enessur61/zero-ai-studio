@@ -1,5 +1,5 @@
 import type { FilmScene } from '../src/types/zero.ts';
-import { sceneSpeechText } from './sceneSpeech.ts';
+import { CAST_VOICE_MODEL, castSpeechSignature, sceneSpeechText } from './sceneSpeech.ts';
 
 export interface FilmVoicePreparationOptions {
   generate?: (scene: FilmScene, signal?: AbortSignal) => Promise<{ audioDataUrl: string; modelUsed?: string }>;
@@ -39,13 +39,16 @@ export async function completeFilmVoiceovers(input: readonly FilmScene[], option
     try {
       const voice = await options.generate(scene, options.signal);
       check();
+      if (scene.speechTurns?.length && voice.modelUsed !== CAST_VOICE_MODEL) throw new Error('Für diese Rollen sind getrennte Sprachaufnahmen erforderlich.');
       if (!voice.audioDataUrl.startsWith('data:audio/')) throw new Error('Der Sprachdienst lieferte keine gültige Audio-Data-URL.');
       if (options.validate && !await options.validate(voice.audioDataUrl, options.signal)) {
         throw new Error('Der Sprachdienst lieferte eine stumme oder beschädigte Aufnahme.');
       }
       check();
       scenes[index] = { ...scene, audioDataUrl: voice.audioDataUrl,
-        voiceover: voice.modelUsed ? { modelId: voice.modelUsed, sourceText } : undefined,
+        voiceover: voice.modelUsed ? { modelId: voice.modelUsed, sourceText,
+          ...(scene.speechTurns?.length && { castSignature: castSpeechSignature(scene.speechTurns) }),
+        } : undefined,
         status: 'Szenenbereit' };
     } catch (error) {
       check();

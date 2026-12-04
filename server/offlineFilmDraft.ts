@@ -3,12 +3,13 @@ export interface OfflineFilmDraftInput {
   genre: string;
   targetDurationSec: number;
   fullClipMode?: boolean;
+  roleDialogue?: boolean;
   characterDescription?: string;
   previousEpisode?: { title: string; ending: string };
 }
 export interface OfflineFilmDraftScene {
   title: string; location: string; timeOfDay: string; durationSec: number;
-  cameraMovement: string; narrationText: string; dialogueText?: string; subtitleText: string; soundCue: string;
+  cameraMovement: string; narrationText: string; dialogueText?: string; speechTurns?: unknown; subtitleText: string; soundCue: string;
   imagePrompt: string; videoPrompt: string;
 }
 export interface OfflineFilmDraft {
@@ -52,14 +53,16 @@ const PILOT_SHOTS = [
 ] as const;
 
 /** Authored, deterministic pilot storyboard; no generative footage or provider calls. */
-function buildProjectZeroPilot(idea: string, duration: number, character?: string): OfflineFilmDraft {
+function buildProjectZeroPilot(idea: string, duration: number, character?: string, roleDialogue = false): OfflineFilmDraft {
   const shots = duration < 40 ? [PILOT_SHOTS[0], PILOT_SHOTS[1], PILOT_SHOTS[4], PILOT_SHOTS[7]] : [...PILOT_SHOTS];
   const base = Math.floor(duration / shots.length);
   const remainder = duration % shots.length;
   const scenes = shots.map((shot, index): OfflineFilmDraftScene => ({
     title: `${index + 1}. ${shot.title}`, location: shot.location, timeOfDay: 'Nacht',
     durationSec: base + (index < remainder ? 1 : 0), cameraMovement: shot.camera,
-    narrationText: shot.narration, subtitleText: shot.narration, soundCue: shot.sound,
+    narrationText: shot.narration,
+    ...(roleDialogue && shot === PILOT_SHOTS[4] && { dialogueText: 'Hallo? Ist da jemand?' }),
+    subtitleText: shot.narration, soundCue: shot.sound,
     imagePrompt: `${shot.action}, ${shot.location}, Nacht, dunkle blau-graue Beleuchtung, Elias im schwarzen Hoodie${character ? `, consistent character: ${character}` : ''}`,
     videoPrompt: `${shot.action}. ${shot.camera}. Renderstil: Figur 2D.${shot === PILOT_SHOTS[5] || shot === PILOT_SHOTS[6] || shot === PILOT_SHOTS[7] ? ' Tür bleibt offen.' : ''}`,
   }));
@@ -78,7 +81,7 @@ export function buildOfflineFilmDraft(input: OfflineFilmDraftInput): OfflineFilm
   const requested = Number.isFinite(input.targetDurationSec) ? Math.round(input.targetDurationSec) : 80;
   const duration = Math.min(1200, Math.max(20, requested));
   if (input.fullClipMode && duration > 300) throw new Error('Vollständiger LTX-Clip-Modus: maximal 300 Sekunden mit 30 Szenen.');
-  if (!input.previousEpisode && duration <= (input.fullClipMode ? 80 : 120) && isProjectZeroPilot(idea)) return buildProjectZeroPilot(idea, duration, input.characterDescription?.trim());
+  if (!input.previousEpisode && duration <= (input.fullClipMode ? 80 : 120) && isProjectZeroPilot(idea)) return buildProjectZeroPilot(idea, duration, input.characterDescription?.trim(), input.roleDialogue);
   const sceneCount = Math.max(4, Math.min(30, Math.ceil(duration / (input.fullClipMode ? 10 : 40))));
   const baseDuration = Math.floor(duration / sceneCount);
   const remainder = duration % sceneCount;

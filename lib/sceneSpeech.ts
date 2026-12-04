@@ -1,7 +1,27 @@
-export interface SceneSpeech { narrationText?: string; dialogueText?: string; }
+import type { FilmSpeechTurn } from '../src/types/zero.ts';
+
+export const CAST_VOICE_MODEL = 'ZERO Rollenmix';
+export interface SceneSpeech { narrationText?: string; dialogueText?: string; speechTurns?: FilmSpeechTurn[]; }
+
+export function readSpeechTurns(value: unknown): FilmSpeechTurn[] | undefined {
+  if (!Array.isArray(value) || !value.length || value.length > 12) return;
+  const turns: FilmSpeechTurn[] = [];
+  for (const turn of value) {
+    if (!turn || typeof turn.speakerId !== 'string' || !/^[\w-]{1,100}$/u.test(turn.speakerId)
+        || typeof turn.text !== 'string' || !turn.text.trim() || turn.text.trim().length > 420
+        || (turn.audioAssetId !== undefined && (typeof turn.audioAssetId !== 'string' || !/^[\w-]{1,100}$/u.test(turn.audioAssetId)))) return;
+    turns.push({ speakerId: turn.speakerId, text: turn.text.trim(), ...(turn.audioAssetId && { audioAssetId: turn.audioAssetId }) });
+  }
+  return castSpeechSignature(turns.map(({ speakerId, text }) => ({ speakerId, text }))).length <= 3700 ? turns : undefined;
+}
+
+export function castSpeechSignature(turns: readonly FilmSpeechTurn[]): string {
+  return JSON.stringify(turns.map(turn => [turn.speakerId, turn.text, turn.audioAssetId ?? '']));
+}
 
 /** Speak the authored lines in order, preserving both parts without repeating identical text. */
 export function sceneSpeechText(scene: SceneSpeech): string {
+  if (scene.speechTurns?.length) return scene.speechTurns.map(turn => turn.text).join(' ');
   const narration = scene.narrationText?.trim() ?? '';
   const dialogue = scene.dialogueText?.trim() ?? '';
   if (!narration || !dialogue || narration === dialogue) return narration || dialogue;

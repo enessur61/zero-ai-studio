@@ -10,13 +10,14 @@ import { ApiRequestError, PiperUnavailableError, apiRequest, requestPiperVoiceov
 import { synthesizeLocalNarration } from '../lib/localNarration.ts';
 import { createDevicePiperSession, synthesizeDevicePiper } from '../lib/devicePiper.ts';
 import { suggestProjectMusic } from '../lib/productionMedia.ts';
+import { audioFileDataUrl, renderFilmCast } from '../lib/filmCastAudio.ts';
 import { sceneSpeechText, spokenGermanText } from '../lib/sceneSpeech.ts';
 import { shareOrDownloadVideo } from '../lib/videoExport.ts';
 import { SubtitleDownloadButton } from './SubtitleDownloadButton.tsx';
 import { ObjectUrlLease } from '../lib/objectUrlLease.ts';
 import { releaseVideoPreview, retainVideoPreview } from '../lib/videoPreviewLease.ts';
 import { abortProductionOnProjectSwitch, canStartVideoProduction, clearVideoProductionController, isVideoShareAbort, isVideoShareLeaseActive, subscribeVideoShareLease, VideoShareOperationGate } from '../lib/videoShareLifecycle.ts';
-import { renderTimelineVideo, inspectVideoVoiceDuration, type VideoRenderResult } from '../lib/localVideoCompositor.ts';
+import { renderTimelineVideo, decodeAudioFromUrl, inspectVideoVoiceDuration, type VideoRenderResult } from '../lib/localVideoCompositor.ts';
 import { FILM_PRODUCTION_DEFAULT_DURATION_SEC, FILM_PRODUCTION_MAX_DURATION_SEC, runAutonomousFilmProduction } from '../lib/filmProductionPipeline.ts';
 import { projectService } from '../lib/services/projectService.ts';
 import { prepareFullSceneClips, measureGeneratedClip, findCompleteArchivedClip, ltx23ClipDuration, type ArchivedSceneClip } from '../lib/fullSceneClips.ts';
@@ -24,7 +25,7 @@ import { checkZeroGpuAvailability, generateZeroGpuVideo } from '../lib/zeroGpuVi
 import { sceneCharacterSeed } from '../lib/zeroGpuContracts.ts';
 import { prepareDirectorClipReference } from '../lib/directorClipReference.ts';
 import { importSceneClip } from '../lib/sceneClipImport.ts';
-import type { CharacterProfile, StudioProject } from '../types/zero.ts';
+import type { CharacterProfile, ProjectAsset, StudioProject } from '../types/zero.ts';
 import type { CharacterKnowledge, ContinuityEvent, ContinuitySeries, SemanticContinuityConflict } from '../src/types/continuity.ts';
 
 interface ContinuitySeriesDetail {
@@ -77,6 +78,10 @@ export function FilmDirectorView({
   const [mixProjectMusic, setMixProjectMusic] = useState(true);
   const [voiceMode, setVoiceMode] = useState<NonNullable<StudioProject['directorVoice']>>('device');
   const [piperStatus, setPiperStatus] = useState('');
+  const [roleDialogue, setRoleDialogue] = useState(false);
+  const [savingRoleTake, setSavingRoleTake] = useState(false);
+  const savingRoleTakeRef = useRef(false);
+  const speakerLabel = (id: string) => id === 'narrator' ? 'Erzähler' : characters.find(character => character.id === id)?.name ?? id;
   const generateVoice = voiceMode !== 'none';
   const requestNarration = (text: string, signal?: AbortSignal) => {
     const generate = voiceMode === 'device' ? synthesizeDevicePiper : voiceMode === 'piper' ? requestPiperVoiceover : synthesizeLocalNarration;
@@ -355,7 +360,7 @@ export function FilmDirectorView({
   }
 
   async function produceFilm(resumeProjectId?: string, finishMode?: 'archive' | 'device') {
-    if ((!resumeProjectId && !idea.trim()) || !canStartVideoProduction(productionAbortControllerRef.current)) return;
+    if (savingRoleTakeRef.current || (!resumeProjectId && !idea.trim()) || !canStartVideoProduction(productionAbortControllerRef.current)) return;
     const localFinish = finishMode !== undefined;
     const revoiceSavedCut = finishMode === 'device';
     const resumeProject = projects.find(project => project.id === resumeProjectId);
@@ -443,6 +448,12 @@ export function FilmDirectorView({
         if (!Array.isArray(assets)) throw new Error('Das Clip-Archiv konnte nicht geprüft werden.');
         return assets;
       };
+      async function generateNarration(text: string, signal?: AbortSignal) {
+        const spoken = spokenGermanText(text);
+        if (deviceVoice) return deviceVoice.synthesize(spoken, signal);
+        return (selectedVoice === 'piper' ? requestPiperVoiceover : synthesizeLocalNarration)(spoken, signal);
+      }
+      let productionAssets: readonly ProjectAsset[] = [];
       const result = await runAutonomousFilmProduction({
         createDraft: async (signal) => {
           if (resumeProjectId) {
@@ -455,7 +466,12 @@ export function FilmDirectorView({
               project.scenes.forEach(scene => ltx23ClipDuration(scene.durationSec));
             }
             draftVersion = project.version;
-            return { project };
+            productionAssets = project.assets ?? [];
+            if (!revoiceSavedCut) return { project };
+            const scenes = project.scenes.map(scene => scene.speechTurns?.some(turn => turn.speakerId === 'narrator' && !turn.audioAssetId)
+              ? { ...scene, audioDataUrl: undefined, voiceover: undefined }
+              : scene);
+            return { project: { ...project, scenes } };
           }
           const draft = await apiRequest<{
             project: StudioProject;
@@ -470,6 +486,7 @@ export function FilmDirectorView({
               offlineOnly,
               fullClipMode,
               directorVoice: selectedVoice,
+              roleDialogue: roleDialogue && useVoice,
               generateImages: !offlineOnly && generateImages,
               ...(selectedSeriesId ? { seriesId: selectedSeriesId } : {}),
             }),
@@ -483,12 +500,18 @@ export function FilmDirectorView({
             onProjectCreated(draft.project);
             setActiveProjectId(draft.project.id);
           }
+          productionAssets = draft.project.assets ?? [];
+          if (roleDialogue && draft.project.scenes.some(scene => scene.speechTurns?.some(turn => turn.speakerId !== 'narrator' && !turn.audioAssetId))) {
+            throw new Error('Das Rollen-Drehbuch ist gespeichert. Ordne den Figuren ihre Aufnahmen zu und setze die Episode fort.');
+          }
           return draft;
         },
         generateVoiceover: useVoice ? (scene, signal) => {
-          const text = spokenGermanText(sceneSpeechText(scene));
-          if (deviceVoice) return deviceVoice.synthesize(text, signal);
-          return (selectedVoice === 'piper' ? requestPiperVoiceover : synthesizeLocalNarration)(text, signal);
+          if (!scene.speechTurns?.length) return generateNarration(sceneSpeechText(scene), signal);
+          if (!voiceTimingContext) throw new Error('Der Browser konnte den Rollenmix nicht aktivieren.');
+          return renderFilmCast(scene.speechTurns, productionAssets, voiceTimingContext,
+            (url, signal) => decodeAudioFromUrl(voiceTimingContext, url, signal),
+            async (text, signal) => (await generateNarration(text, signal)).audioDataUrl, speakerLabel, signal);
         } : undefined,
         requireVoiceover: useVoice,
         preserveProject: revoiceSavedCut,
@@ -636,8 +659,51 @@ export function FilmDirectorView({
     }
   }
 
+  async function saveRoleTake(sceneId: string, turnIndex: number, selected: string | File) {
+    const current = activeProject;
+    const turn = current?.scenes.find(scene => scene.id === sceneId)?.speechTurns?.[turnIndex];
+    if (!current || !turn || directing || savingRoleTakeRef.current) return;
+    savingRoleTakeRef.current = true;
+    setSavingRoleTake(true);
+    setError(null);
+    try {
+      let assetId = typeof selected === 'string' ? selected : '';
+      let project = current;
+      if (typeof selected !== 'string') {
+        if (!selected.size || selected.size > 2 * 1024 * 1024) throw new Error('Die Rollenaufnahme muss kleiner als 2 MiB sein.');
+        const audioTypes: Record<string, string> = { wav: 'audio/wav', mp3: 'audio/mpeg', m4a: 'audio/mp4', ogg: 'audio/ogg', webm: 'audio/webm' };
+        const type = audioTypes[selected.name.split('.').at(-1)?.toLowerCase() ?? ''] ?? selected.type;
+        const { asset, project: updated } = await apiRequest<{ asset: ProjectAsset; project: StudioProject }>(
+          `/api/projects/${encodeURIComponent(current.id)}/assets`,
+          { method: 'POST', body: JSON.stringify({ type: 'audio', title: `${speakerLabel(turn.speakerId)} · ${turn.text.slice(0, 60)}`,
+            url: await audioFileDataUrl(selected.slice(0, selected.size, type)), modelId: 'Rollenaufnahme importiert', sourceText: turn.text, voiceLabel: speakerLabel(turn.speakerId).slice(0, 100),
+          }) },
+        );
+        assetId = asset.id;
+        project = updated;
+        onProjectUpdated(updated);
+      }
+      if (assetId && !project.assets.some(asset => asset.id === assetId && asset.type === 'audio')) throw new Error('Die Rollenaufnahme ist nicht im Projekt verfügbar.');
+      const currentTurn = project.scenes.find(scene => scene.id === sceneId)?.speechTurns?.[turnIndex];
+      if (!currentTurn || currentTurn.speakerId !== turn.speakerId || currentTurn.text !== turn.text) {
+        throw new Error('Die Rollen-Zeile wurde zwischenzeitlich geändert. Bitte ordne die gespeicherte Aufnahme erneut zu.');
+      }
+      const scenes = project.scenes.map(scene => scene.id === sceneId ? {
+        ...scene, audioDataUrl: undefined, voiceover: undefined,
+        speechTurns: scene.speechTurns?.map((item, index) => index === turnIndex ? { ...item, audioAssetId: assetId || undefined } : item),
+      } : scene);
+      const updated = await projectService.update(current.id, { scenes, status: 'In Produktion' }, project.version);
+      onProjectUpdated(updated);
+    } catch (error) {
+      setError(error instanceof Error ? error.message : 'Rollenaufnahme konnte nicht zugeordnet werden.');
+    } finally {
+      savingRoleTakeRef.current = false;
+      setSavingRoleTake(false);
+    }
+  }
+
   async function handleGenerateSceneVoice(sceneId: string, narrationText: string) {
-    if (!activeProject || !generateVoice || ttsSceneId || !narrationText.trim()) return;
+    if (!activeProject || !generateVoice || ttsSceneId || !narrationText.trim() || activeProject.scenes.find(scene => scene.id === sceneId)?.speechTurns?.length) return;
     setTtsSceneId(sceneId);
     setError(null);
     try {
@@ -880,6 +946,11 @@ export function FilmDirectorView({
           {canResumeEpisode && activeProject?.directorVoice && (
             <p className="text-xs text-slate-400">Beim Fortsetzen bleibt die ursprünglich gewählte Sprecher-Einstellung erhalten.</p>
           )}
+          <label className="flex items-center gap-2 text-xs text-slate-300 min-h-[44px]">
+            <input type="checkbox" checked={roleDialogue} disabled={directing || voiceMode === 'none'}
+              onChange={event => setRoleDialogue(event.target.checked)} />
+            Erzähler und Figuren getrennt besetzen
+          </label>
           {voiceMode === 'device' && <p className="text-xs text-slate-400">Beim ersten Einsatz lädt ZERO das Sprachmodell und die Aussprache-Dateien. Der Sprechertext wird auf deinem Gerät verarbeitet.</p>}
           {voiceMode === 'piper' && <p role="status" className="text-xs text-slate-400">{piperStatus}</p>}
           <label className="flex items-center gap-2 text-xs text-slate-300 min-h-[40px] cursor-pointer">
@@ -904,7 +975,7 @@ export function FilmDirectorView({
                 className="w-full min-h-[46px] rounded-xl bg-[#2563EB] px-4 text-sm font-medium text-white disabled:opacity-50">
                 „{activeProject?.title}“ fortsetzen
               </button>
-              <button type="button" disabled={directing || !idea.trim()} onClick={() => void produceFilm()}
+              <button type="button" disabled={directing || savingRoleTake || !idea.trim()} onClick={() => void produceFilm()}
                 className="w-full min-h-[44px] rounded-xl border border-white/10 px-4 text-sm text-slate-300 disabled:opacity-50">
                 Neue Episode starten
               </button>
@@ -916,7 +987,7 @@ export function FilmDirectorView({
               className="w-full min-h-[46px] px-4 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] disabled:opacity-50 text-white text-sm font-medium inline-flex items-center justify-center gap-2 transition-colors"
             >
               {directing ? <Loader2 className="w-4 h-4 animate-spin" /> : <Clapperboard className="w-4 h-4" />}
-              {directing ? 'ZERO produziert die Episode...' : 'Film produzieren (MP4)'}
+              {directing ? 'ZERO produziert die Episode...' : roleDialogue && voiceMode !== 'none' ? 'Rollen-Drehbuch erstellen' : 'Film produzieren (MP4)'}
             </button>
           )}
           {canResumeEpisode && !activePause && (
@@ -1201,6 +1272,29 @@ export function FilmDirectorView({
                           Sound: {sc.soundCue}
                         </p>
 
+                        {sc.speechTurns?.map((turn, index) => (
+                          <div key={index} className="my-2 space-y-1">
+                            <p className="text-xs text-slate-200"><strong>{speakerLabel(turn.speakerId)}</strong> {turn.text}</p>
+                            <select aria-label={`Aufnahme für ${speakerLabel(turn.speakerId)}`} value={turn.audioAssetId ?? ''}
+                              disabled={savingRoleTake || directing} onChange={event => void saveRoleTake(sc.id, index, event.target.value)}
+                              className="w-full min-h-[44px] rounded-lg bg-[#11151E] px-2 text-xs text-white">
+                              <option value="">{turn.speakerId === 'narrator' ? 'Erzähler automatisch vertonen' : 'Rollenaufnahme auswählen'}</option>
+                              {(activeProject.assets ?? []).filter(asset => asset.type === 'audio').map(asset => (
+                                <option key={asset.id} value={asset.id}>{asset.title}</option>
+                              ))}
+                            </select>
+                            <label className="block text-xs text-blue-200">Aufnahme hinzufügen
+                              <input aria-label={`Datei für ${speakerLabel(turn.speakerId)}`} type="file" accept=".wav,.mp3,.m4a,.ogg,.webm,audio/wav,audio/mpeg,audio/mp4,audio/ogg,audio/webm"
+                                disabled={savingRoleTake || directing} className="block w-full text-xs text-slate-300"
+                                onChange={event => {
+                                  const file = event.target.files?.[0];
+                                  event.target.value = '';
+                                  if (file) void saveRoleTake(sc.id, index, file);
+                                }} />
+                            </label>
+                          </div>
+                        ))}
+
                         {sc.audioDataUrl && (
                           <audio src={sc.audioDataUrl} controls className="w-full h-8 mt-1" />
                         )}
@@ -1210,7 +1304,7 @@ export function FilmDirectorView({
                     <div className="flex flex-wrap gap-2 pt-2 border-t border-white/[0.06]">
                       <button
                         onClick={() => handleRegenerateScene(sc.id)}
-                        disabled={regenSceneId === sc.id}
+                        disabled={regenSceneId === sc.id || Boolean(sc.speechTurns?.length)}
                         className="min-h-[38px] px-3 rounded-lg bg-white/[0.06] hover:bg-white/[0.1] text-xs text-white inline-flex items-center gap-1.5"
                       >
                         {regenSceneId === sc.id ? (
@@ -1223,7 +1317,7 @@ export function FilmDirectorView({
 
                       <button
                         onClick={() => handleGenerateSceneVoice(sc.id, sceneSpeechText(sc))}
-                        disabled={!generateVoice || ttsSceneId === sc.id}
+                        disabled={!generateVoice || ttsSceneId === sc.id || Boolean(sc.speechTurns?.length)}
                         className="min-h-[38px] px-3 rounded-lg bg-white/[0.06] hover:bg-white/[0.1] text-xs text-white inline-flex items-center gap-1.5"
                       >
                         {ttsSceneId === sc.id ? (

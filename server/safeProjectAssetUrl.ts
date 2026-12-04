@@ -1,4 +1,5 @@
 import type { FilmScene, ProjectAsset, ProjectSnapshot } from '../src/types/zero.ts';
+import { CAST_VOICE_MODEL, castSpeechSignature, readSpeechTurns, sceneSpeechText } from '../lib/sceneSpeech.ts';
 import { parseBase64DataUrl } from './mediaUtils.ts';
 
 const DATA_MIMES_BY_ASSET_TYPE: Record<ProjectAsset['type'], readonly string[]> = {
@@ -62,7 +63,14 @@ export function sanitizeProjectScenes(scenes: FilmScene[]): FilmScene[] {
     if (safeScene.audioDataUrl !== undefined && !isSafeProjectAssetUrl(safeScene.audioDataUrl, 'audio')) {
       delete safeScene.audioDataUrl;
     }
+    const turns = readSpeechTurns(safeScene.speechTurns);
+    if (turns) safeScene.speechTurns = turns;
+    else delete safeScene.speechTurns;
     const voice = safeScene.voiceover;
+    if (voice?.modelId === CAST_VOICE_MODEL && (!turns || voice.castSignature !== castSpeechSignature(turns)
+        || voice.sourceText !== sceneSpeechText({ speechTurns: turns }))) {
+      delete safeScene.audioDataUrl;
+    }
     if (!safeScene.audioDataUrl || !voice || typeof voice.modelId !== 'string' || voice.modelId.length > 200
         || typeof voice.sourceText !== 'string' || voice.sourceText.length > 5000) {
       delete safeScene.voiceover;

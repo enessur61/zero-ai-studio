@@ -11,7 +11,7 @@ import { createRestoreHandlers } from './server/restoreHandlers.ts';
 import { createConcurrencyGate, createPostgresConcurrencyGate } from './server/concurrencyGate.ts';
 import { BackupCleanupError } from './server/versionedZipBackup.ts';
 import { isSafeProjectAssetUrl, sanitizeProjectAssets, sanitizeProjectScenes, sanitizeProjectSnapshots } from './server/safeProjectAssetUrl.ts';
-import { sceneSpeechText } from './lib/sceneSpeech.ts';
+import { readSpeechTurns, sceneSpeechText } from './lib/sceneSpeech.ts';
 import { clampScenesToMaxDuration, MAX_VIDEO_DURATION_SEC } from './server/filmLimits.ts';
 import { buildContinuityDirectorContext, recordFilmProductionContinuity, recordFilmSceneRevision, detectSemanticContinuityConflicts, resolveFilmCameraMovement } from './server/filmDirection.ts';
 import { validateContinuityState } from './server/continuity.ts';
@@ -2801,6 +2801,7 @@ app.post('/api/film/direct', asyncRoute(async (req, res) => {
     const targetDurationSec = Math.min(1200, Math.max(20, Number.isFinite(rawTargetDurationSec) ? Math.round(rawTargetDurationSec) : 80));
     const fullClipMode = req.body?.fullClipMode === true;
     const directorVoice = req.body?.directorVoice;
+    const roleDialogue = req.body?.roleDialogue === true;
     if (directorVoice !== undefined && !['device', 'local', 'piper', 'none'].includes(directorVoice)) {
       return res.status(400).json({ error: 'Unbekannte Sprecher-Einstellung.' });
     }
@@ -2821,6 +2822,9 @@ app.post('/api/film/direct', asyncRoute(async (req, res) => {
     if (seriesId && !continuityContext) return res.status(404).json({ error: 'Die ausgewählte Serie existiert nicht oder ist archiviert.' });
     if (continuityContext && (continuityContext.conflicts.length || continuityContext.semanticConflicts.length)) return res.status(409).json({ error: 'Die Serienkontinuität enthält Widersprüche. Bitte zuerst die Konflikte im Continuity-Bereich beheben.', code: 'CONTINUITY_CONFLICT', conflicts: continuityContext.conflicts, semanticConflicts: continuityContext.semanticConflicts });
 
+    const cast = db.characters.filter(item => item.id !== char?.id).slice(0, 15);
+    if (char) cast.unshift(char);
+    const allowedSpeakers = new Set(['narrator', ...cast.map(item => item.id)]);
     const previous = continuityContext && [...continuityContext.series.projectIds].reverse()
       .map(id => db.projects.find(project => project.id === id && project.ownerId === principal.id))
       .find(project => project && ['Schnittbereit', 'Exportiert'].includes(project.status));
@@ -2830,11 +2834,12 @@ app.post('/api/film/direct', asyncRoute(async (req, res) => {
 
     type FilmDirectorDraft = {
       title: string; logline: string; concept: string; story: string; screenplay: string;
-      scenes: Array<{ title: string; location: string; timeOfDay: string; durationSec: number; cameraMovement: string; narrationText: string; dialogueText?: string; subtitleText: string; soundCue: string; imagePrompt: string; videoPrompt: string }>;
+      scenes: Array<{ title: string; location: string; timeOfDay: string; durationSec: number; cameraMovement: string; narrationText: string; dialogueText?: string; speechTurns?: unknown; subtitleText: string; soundCue: string; imagePrompt: string; videoPrompt: string }>;
     };
     const { draft: parsed, warning: offlineDraftWarning } = await resolveFilmDirectorDraft(
       { idea, genre, targetDurationSec, fullClipMode,
         characterDescription: char?.consistencyPrompt, previousEpisode,
+        roleDialogue,
       }, offlineOnly, async () => {
     const modelResponse = await generateFreeFilmDirectorText({
       db,
@@ -2844,6 +2849,7 @@ Idee: ${idea}
 Genre: ${genre}
 Ziel-Gesamtdauer: exakt ${targetDurationSec} Sekunden; niemals über 1200 Sekunden.
 ${charContext}
+${roleDialogue ? `Nutze speechTurns in exakter Sprechreihenfolge und trage nur diese Sprecher-IDs ein: narrator (Erzähler), ${cast.map(item => `${item.id} (${item.name})`).join(', ')}. Nutze Erzähler und Figuren. Jede Zeile enthält ausschließlich ihren gesprochenen Wortlaut. Leere Liste für absichtlich sprecherfreie Szenen. Erfinde keine Audio-Referenzen.` : ''}
 ${continuityContext?.promptText ?? ''}
 ${previousEpisode ? `Bisheriges Ende aus „${previousEpisode.title}“: ${previousEpisode.ending}. Setze die Handlung fort.` : ''}
 Setze die Filmidee um. Übernimm ausdrücklich vorgegebene Dialogzeilen und Einblendungen wortgetreu. Bewahre die Reihenfolge der vorgegebenen Ereignisse, Figuren, Orte, Requisiten und verlangten Geräusche. Nutze das Seriengedächtnis zum Ergänzen freier Details, ohne klare Anweisungen aus der Filmidee zu ersetzen.
@@ -2866,6 +2872,7 @@ Gib ausschließlich dieses JSON-Schema zurück:
       "cameraMovement": "Statisch",
       "narrationText": "Deutsche Sprecherzeile",
       "dialogueText": "Gesprochener deutscher Dialog ohne Rollennamen oder Regieanweisungen; sonst leer",
+      ${roleDialogue ? '"speechTurns": [{"speakerId":"narrator","text":"Gesprochene Zeile"}],' : ''}
       "subtitleText": "Wortlaut der Sprecherzeile und des Dialogs in dieser Reihenfolge",
       "soundCue": "Ausdrückliche Tonereignisse getrennt durch Semikolon. Beispiel: Regen; bei 3s Türklinke; bei 5,5s Schritte. Zeitangaben sind relativ zum Szenenbeginn. Leer ohne Geräusch.",
       "imagePrompt": "English cinematic still-image prompt with consistent character appearance",
@@ -2888,26 +2895,56 @@ Die ${sceneCount} durationSec-Werte müssen exakt ${targetDurationSec} ergeben.`
     )) {
       throw new Error(`ZERO FILM DIRECTOR erhielt keinen vollständigen Plan mit exakt ${sceneCount} gültigen Szenen.`);
     }
+    if (roleDialogue && parsed.scenes.some(scene => {
+      if (!scene.narrationText.trim() && !scene.dialogueText?.trim() && (!Array.isArray(scene.speechTurns) || !scene.speechTurns.length)) return false;
+      const turns = readSpeechTurns(scene.speechTurns);
+      return !turns || turns.some(turn => !allowedSpeakers.has(turn.speakerId) || turn.audioAssetId);
+    })) throw new Error('Das Textmodell lieferte fehlende oder unbekannte Sprecherrollen.');
     return parsed;
     });
 
-    let mappedScenes: FilmScene[] = prepareDirectorTimeline(parsed.scenes, targetDurationSec, fullClipMode ? 10 : 1200).map((s, idx) => ({
-      id: `scene-${Date.now()}-${idx + 1}`,
-      index: idx + 1,
-      title: s.title,
-      location: s.location,
-      timeOfDay: s.timeOfDay,
-      durationSec: s.durationSec,
-      cameraMovement: resolveFilmCameraMovement(s.cameraMovement, idx),
-      characterIds: char ? [char.id] : [],
-      narrationText: s.narrationText,
-      dialogueText: s.dialogueText ?? '',
-      subtitleText: sceneSpeechText(s) || s.subtitleText,
-      soundCue: s.soundCue,
-      imagePrompt: s.imagePrompt,
-      videoPrompt: s.videoPrompt,
-      status: 'Entwurf',
-    }));
+    const reusedRoleAssets = new Map<string, ProjectAsset>();
+    let reusedRoleBytes = 0;
+    let mappedScenes: FilmScene[] = prepareDirectorTimeline(parsed.scenes, targetDurationSec, fullClipMode ? 10 : 1200).map((s, idx) => {
+      const explicit = roleDialogue ? readSpeechTurns(s.speechTurns) : undefined;
+      const fallback = roleDialogue && char && s.dialogueText?.trim() ? readSpeechTurns([
+        ...(s.narrationText.trim() ? [{ speakerId: 'narrator', text: s.narrationText }] : []),
+        { speakerId: char.id, text: s.dialogueText },
+      ]) : undefined;
+      const unassigned = explicit?.every(turn => allowedSpeakers.has(turn.speakerId)) ? explicit : fallback;
+      const speechTurns = unassigned?.map(({ speakerId, text }) => {
+        const ids = new Set(previous?.scenes.flatMap(scene => (scene.speechTurns ?? [])
+          .filter(turn => turn.speakerId === speakerId && turn.text === text && turn.audioAssetId)
+          .map(turn => turn.audioAssetId)));
+        if (ids.size !== 1) return { speakerId, text };
+        const asset = previous?.assets?.find(asset => ids.has(asset.id) && asset.type === 'audio' && isSafeProjectAssetUrl(asset.url, 'audio'));
+        if (!asset || (!reusedRoleAssets.has(asset.id) && reusedRoleBytes + asset.url.length > 4 * 1024 * 1024)) return { speakerId, text };
+        if (!reusedRoleAssets.has(asset.id)) {
+          reusedRoleAssets.set(asset.id, asset);
+          reusedRoleBytes += asset.url.length;
+        }
+        return { speakerId, text, audioAssetId: asset.id };
+      });
+      const speech = { ...s, speechTurns };
+      return {
+        id: `scene-${Date.now()}-${idx + 1}`,
+        index: idx + 1,
+        title: s.title,
+        location: s.location,
+        timeOfDay: s.timeOfDay,
+        durationSec: s.durationSec,
+        cameraMovement: resolveFilmCameraMovement(s.cameraMovement, idx),
+        characterIds: [...new Set([...(char ? [char.id] : []), ...(speechTurns ?? []).filter(turn => turn.speakerId !== 'narrator').map(turn => turn.speakerId)])],
+        narrationText: s.narrationText,
+        dialogueText: s.dialogueText ?? '',
+        ...(speechTurns && { speechTurns }),
+        subtitleText: sceneSpeechText(speech) || s.subtitleText,
+        soundCue: s.soundCue,
+        imagePrompt: s.imagePrompt,
+        videoPrompt: s.videoPrompt,
+        status: 'Entwurf',
+      };
+    });
 
     // The production timeline preserves every authored scene and exact valid timings.
     mappedScenes = clampScenesToMaxDuration(mappedScenes);
@@ -2946,7 +2983,7 @@ Die ${sceneCount} durationSec-Werte müssen exakt ${targetDurationSec} ergeben.`
       screenplay: parsed.screenplay || '',
       characterIds: char ? [char.id] : [],
       scenes: mappedScenes,
-      assets: [],
+      assets: [...reusedRoleAssets.values()],
       snapshots: [
         {
           id: `snap-${Date.now()}`,
@@ -2965,7 +3002,7 @@ Die ${sceneCount} durationSec-Werte müssen exakt ${targetDurationSec} ergeben.`
             screenplay: parsed.screenplay || '',
             characterIds: char ? [char.id] : [],
             scenes: mappedScenes,
-            assets: [],
+            assets: [...reusedRoleAssets.values()],
             status: mappedScenes.some((scene) => Boolean(scene.imageUrl)) ? 'In Produktion' : 'Konzept',
           },
         },
@@ -3010,6 +3047,7 @@ app.post('/api/film/regenerate-scene', asyncRoute(async (req, res) => {
     if (!project) return res.status(404).json({ error: 'Projekt nicht gefunden.' });
     const scene = project.scenes.find((s) => s.id === sceneId);
     if (!scene) return res.status(404).json({ error: 'Szene nicht gefunden.' });
+    if (scene.speechTurns?.length) return res.status(409).json({ error: 'Für eine bereits besetzte Rollen-Szene muss das Rollen-Drehbuch erhalten bleiben.' });
     const continuityState = validateContinuityState(db.continuity ?? emptyContinuityState());
     const linkedSeries = continuityState.series.find((item) => !item.archivedAt && item.projectIds.includes(project.id));
     const continuityContext = linkedSeries ? buildContinuityDirectorContext(continuityState, linkedSeries.id, scene.characterIds, db.characters) : null;

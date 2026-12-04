@@ -122,6 +122,13 @@ export interface CharacterProfile {
   createdAt: string;
 }
 
+export interface FilmSpeechTurn {
+  /** 'narrator' or a persistent character ID. */
+  speakerId: string;
+  text: string;
+  audioAssetId?: string;
+}
+
 export interface FilmScene {
   id: string;
   index: number;
@@ -133,6 +140,7 @@ export interface FilmScene {
   characterIds: string[];
   narrationText: string;
   dialogueText: string;
+  speechTurns?: FilmSpeechTurn[];
   subtitleText: string;
   soundCue: string;
   imagePrompt: string;
@@ -142,7 +150,7 @@ export interface FilmScene {
   videoUrl?: string;
   audioDataUrl?: string;
   /** Model and source text of the currently attached recording. */
-  voiceover?: { modelId: string; sourceText: string };
+  voiceover?: { modelId: string; sourceText: string; castSignature?: string };
   status: 'Entwurf' | 'Bild bereit' | 'Audio bereit' | 'Szenenbereit' | 'Bildgenerierung nicht verfügbar';
 }
 
