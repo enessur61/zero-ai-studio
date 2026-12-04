@@ -57,3 +57,10 @@ export function spokenGermanText(text: string): string {
   // Preserve inputs accepted by the existing local TTS length limit.
   return text.length <= 1600 && expanded.length > 1600 ? text : expanded;
 }
+
+/** Confirm role identity, linked recordings and spoken order after saving a scene.
+ * Flattened text alone cannot distinguish a reassigned speaker or recording. */
+export function sceneSpeechIdentity(scene: SceneSpeech): string {
+  if (scene.speechTurns?.length) return 'cast:' + castSpeechSignature(scene.speechTurns);
+  return 'legacy:' + JSON.stringify([scene.narrationText?.trim() ?? '', scene.dialogueText?.trim() ?? '']);
+}
