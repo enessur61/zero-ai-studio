@@ -1,3 +1,4 @@
+import { useStudioDraft } from '../lib/useStudioDraft.ts';
 import { useEffect, useRef, useState } from 'react';
 import { Check, Download, Film, FolderPlus, Loader2, Music, Sparkles, Volume2 } from 'lucide-react';
 import { apiRequest } from '../lib/api.ts';
@@ -31,10 +32,10 @@ export function MusicStudioView({
   onProjectUpdated,
   onUseInVideoStudio,
 }: MusicStudioViewProps) {
-  const [prompt, setPrompt] = useState(
+  const [prompt, setPrompt] = useStudioDraft<string>('music-prompt',
     'Dunkler Berliner Neo-Noir Thriller Soundtrack, tiefer Sub-Bass, analoger Puls, geheimnisvolle Spannung'
   );
-  const [durationSec, setDurationSec] = useState(25);
+  const [durationSec, setDurationSec] = useStudioDraft<number>('music-duration', 25, value => Number.isInteger(value) && value >= 10 && value <= 60);
   const [params, setParams] = useState<MusicParams>({
     title: 'Berlin 432 Hz Spannung',
     mood: 'Thriller / Atmosphärisch',
