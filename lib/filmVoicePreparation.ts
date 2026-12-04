@@ -4,6 +4,7 @@ import { sceneSpeechText } from './sceneSpeech.ts';
 export interface FilmVoicePreparationOptions {
   generate?: (scene: FilmScene, signal?: AbortSignal) => Promise<{ audioDataUrl: string; modelUsed?: string }>;
   stopAfterError?: (error: unknown) => boolean;
+  validate?(url: string, signal?: AbortSignal): Promise<boolean>;
   onGenerate?: (scene: FilmScene, index: number, total: number) => void;
   signal?: AbortSignal;
 }
@@ -19,7 +20,15 @@ export async function completeFilmVoiceovers(input: readonly FilmScene[], option
   for (let index = 0; options.generate && index < scenes.length; index++) {
     check();
     const scene = scenes[index];
-    if (scene.audioDataUrl) continue;
+    if (scene.audioDataUrl) {
+      if (!options.validate || await options.validate(scene.audioDataUrl, options.signal)) {
+        check();
+        continue;
+      }
+      check();
+      warnings.push(`Szene ${scene.index}: Die vorhandene Sprecheraufnahme war stumm oder beschädigt und wird neu erzeugt.`);
+      scenes[index] = { ...scene, audioDataUrl: undefined, voiceover: undefined };
+    }
     const sourceText = sceneSpeechText(scene);
     if (!sourceText) {
       warnings.push(`Szene ${scene.index}: kein Sprechertext vorhanden.`);
@@ -31,6 +40,10 @@ export async function completeFilmVoiceovers(input: readonly FilmScene[], option
       const voice = await options.generate(scene, options.signal);
       check();
       if (!voice.audioDataUrl.startsWith('data:audio/')) throw new Error('Der Sprachdienst lieferte keine gültige Audio-Data-URL.');
+      if (options.validate && !await options.validate(voice.audioDataUrl, options.signal)) {
+        throw new Error('Der Sprachdienst lieferte eine stumme oder beschädigte Aufnahme.');
+      }
+      check();
       scenes[index] = { ...scene, audioDataUrl: voice.audioDataUrl,
         voiceover: voice.modelUsed ? { modelId: voice.modelUsed, sourceText } : undefined,
         status: 'Szenenbereit' };
@@ -50,7 +63,7 @@ export async function completeFilmVoiceovers(input: readonly FilmScene[], option
   if (!options.generate) {
     warnings.push('Automatische Sprecher-Erstellung deaktiviert.' + (voiceoversReady ? ' Vorhandene Aufnahmen bleiben erhalten.' : ''));
   } else if (voiceoversReady === 0) {
-    warnings.push('Kein Voiceover konnte mit einem freigegebenen kostenlosen Modell erzeugt werden. Der Videoexport wird ohne Sprecher-Audio fortgesetzt.');
+    warnings.push('Kein Voiceover konnte mit einem freigegebenen kostenlosen Modell erzeugt werden.');
   }
   return { scenes, warnings, voiceoversReady };
 }

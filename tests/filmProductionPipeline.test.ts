@@ -683,12 +683,15 @@ function makeVideo(durationSec: number) {
 console.log('Film production pipeline tests passed: autonomous order, durable clip storage, archive-to-render handoff, alternate narration, local mixed cut, upload-failure fallback, cleanup and hard 1200s cap.');
 
 {
-  let saved = makeProject([makeScene(1, 15), makeScene(2, 15)]);
+  const rejectedTake = 'data:audio/wav;base64,AAAAAA==';
+  let saved = makeProject([makeScene(1, 15), { ...makeScene(2, 15), audioDataUrl: rejectedTake }]);
   const audioDataUrl = 'data:audio/wav;base64,AAAA';
+  const validateVoiceover = async (url: string) => url !== rejectedTake;
   const requested: number[] = [];
   await assert.rejects(runAutonomousFilmProduction({
     createDraft: async () => ({ project: saved }),
     requireVoiceover: true,
+    validateVoiceover,
     generateVoiceover: async (scene) => {
       requested.push(scene.index);
       if (scene.index === 2) throw new Error('Free-Tier-Kontingent erschöpft');
@@ -702,11 +705,12 @@ console.log('Film production pipeline tests passed: autonomous order, durable cl
     renderVideo: async () => assert.fail('Eine fehlende Pflichtaufnahme unterbindet den Export.'),
   }), /Fertige Aufnahmen sind gespeichert/);
   assert.equal(saved.scenes[0].audioDataUrl, audioDataUrl);
-  assert.equal(saved.scenes[1].audioDataUrl, undefined);
+  assert.equal(saved.scenes[1].audioDataUrl, rejectedTake);
   const result = await runAutonomousFilmProduction({
     createDraft: async () => ({ project: saved }),
     resumeSavedProject: true,
     requireVoiceover: true,
+    validateVoiceover,
     generateVoiceover: async (scene) => {
       requested.push(scene.index);
       return { audioDataUrl };

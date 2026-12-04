@@ -16,7 +16,7 @@ import { SubtitleDownloadButton } from './SubtitleDownloadButton.tsx';
 import { ObjectUrlLease } from '../lib/objectUrlLease.ts';
 import { releaseVideoPreview, retainVideoPreview } from '../lib/videoPreviewLease.ts';
 import { abortProductionOnProjectSwitch, canStartVideoProduction, clearVideoProductionController, isVideoShareAbort, isVideoShareLeaseActive, subscribeVideoShareLease, VideoShareOperationGate } from '../lib/videoShareLifecycle.ts';
-import { renderTimelineVideo, measureVideoVoiceDuration, type VideoRenderResult } from '../lib/localVideoCompositor.ts';
+import { renderTimelineVideo, inspectVideoVoiceDuration, type VideoRenderResult } from '../lib/localVideoCompositor.ts';
 import { FILM_PRODUCTION_DEFAULT_DURATION_SEC, FILM_PRODUCTION_MAX_DURATION_SEC, runAutonomousFilmProduction } from '../lib/filmProductionPipeline.ts';
 import { projectService } from '../lib/services/projectService.ts';
 import { prepareFullSceneClips, measureGeneratedClip, findCompleteArchivedClip, ltx23ClipDuration, type ArchivedSceneClip } from '../lib/fullSceneClips.ts';
@@ -414,6 +414,15 @@ export function FilmDirectorView({
     const deviceVoice = selectedVoice === 'device' ? createDevicePiperSession() : undefined;
     try {
       const voiceTimingContext = prewarmedAudioContext;
+      const voiceDurations = new Map<string, number>();
+      const measureVoiceDuration = voiceTimingContext ? async (url: string, signal?: AbortSignal) => {
+        signal?.throwIfAborted();
+        const cached = voiceDurations.get(url);
+        if (cached !== undefined) return cached;
+        const duration = await inspectVideoVoiceDuration(voiceTimingContext, url, signal);
+        voiceDurations.set(url, duration);
+        return duration;
+      } : undefined;
       let draftVersion: number | undefined;
       async function persistProductionScenes(projectId: string, scenes: StudioProject['scenes'], status: 'In Produktion' | 'Schnittbereit', signal?: AbortSignal) {
         const { project } = await apiRequest<{ project: StudioProject }>(`/api/projects/${projectId}`, {
@@ -485,7 +494,8 @@ export function FilmDirectorView({
         preserveProject: revoiceSavedCut,
         resumeSavedProject: Boolean(resumeProjectId),
         preferredVoice: useVoice ? selectedVoice === 'local' ? 'local' : 'piper' : undefined,
-        measureVoiceDuration: useVoice && voiceTimingContext ? (url, signal) => measureVideoVoiceDuration(voiceTimingContext, url, signal) : undefined,
+        measureVoiceDuration: useVoice ? measureVoiceDuration : undefined,
+        validateVoiceover: useVoice && measureVoiceDuration ? async (url, signal) => (await measureVoiceDuration(url, signal)) > 0 : undefined,
         stopVoiceoversAfterError: (error) => Boolean(deviceVoice) || error instanceof PiperUnavailableError || error instanceof TypeError || (error instanceof ApiRequestError && [401, 403, 404, 429, 502, 503, 504].includes(error.status)),
         saveProject: (id, scenes, signal) => persistProductionScenes(id, scenes, 'Schnittbereit', signal),
         savePartialVoiceovers: async (id, scenes, signal) => {

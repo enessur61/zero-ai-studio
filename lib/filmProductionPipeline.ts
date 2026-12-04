@@ -25,6 +25,7 @@ export interface FilmProductionPipelineServices {
   }>;
   generateVoiceover?(scene: FilmScene, signal?: AbortSignal): Promise<{ audioDataUrl: string; modelUsed?: string }>;
   stopVoiceoversAfterError?(error: unknown): boolean;
+  validateVoiceover?(url: string, signal?: AbortSignal): Promise<boolean>;
   requireVoiceover?: boolean;
   /** Explicit narrator choice must not reuse recordings of a different model. */
   preferredVoice?: VoiceModelPreference;
@@ -116,6 +117,7 @@ export async function runAutonomousFilmProduction(
   const preparedVoice = await completeFilmVoiceovers(assignedMedia.scenes, {
     generate: services.generateVoiceover,
     stopAfterError: services.stopVoiceoversAfterError,
+    validate: services.validateVoiceover,
     signal,
     onGenerate: (scene, index, total) => onProgress?.({
       percent: 28 + Math.round(((index + 1) / total) * 32),
@@ -132,7 +134,9 @@ export async function runAutonomousFilmProduction(
     if (!services.preserveProject && services.savePartialVoiceovers && scenes.some((scene, index) =>
       scene.audioDataUrl && scene.audioDataUrl !== project.scenes[index].audioDataUrl)) {
       try {
-        await services.savePartialVoiceovers(project.id, scenes, signal);
+        // Keep the previous scene fields when recovery did not produce a replacement.
+        const partialScenes = scenes.map((scene, index) => scene.audioDataUrl ? scene : project.scenes[index]);
+        await services.savePartialVoiceovers(project.id, partialScenes, signal);
         throwIfAborted(signal);
       } catch {
         throwIfAborted(signal);

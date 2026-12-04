@@ -180,6 +180,21 @@ async function decodeAudioFromUrl(ctx: AudioContext, url: string, signal?: Abort
   }
 }
 
+/** Zero means the embedded file is unusable, not that a remote request failed. */
+export async function inspectVideoVoiceDuration(ctx: AudioContext, url: string, signal?: AbortSignal): Promise<number> {
+  let buffer: AudioBuffer;
+  try {
+    buffer = await decodeAudioFromUrl(ctx, url, signal);
+  } catch (error) {
+    signal?.throwIfAborted();
+    if (error instanceof Error && error.name === 'AbortError') throw error;
+    if (url.startsWith('data:audio/')) return 0;
+    throw error;
+  }
+  signal?.throwIfAborted();
+  return hasUsableVoiceSignal(buffer) ? buffer.duration : 0;
+}
+
 /** Measure existing audio with the same decoder used for rendering. */
 export async function measureVideoVoiceDuration(ctx: AudioContext, url: string, signal?: AbortSignal): Promise<number> {
   return (await decodeAudioFromUrl(ctx, url, signal)).duration;

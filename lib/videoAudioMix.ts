@@ -70,7 +70,7 @@ export interface DecodedVoiceSamples {
 }
 
 /** Require a changing signal in the part of the recording the film will actually play. */
-export function hasUsableVoiceSignal(buffer: AudioBuffer, timing: FittedVoiceTiming): boolean {
+export function hasUsableVoiceSignal(buffer: AudioBuffer, timing: Pick<FittedVoiceTiming, 'sourceOffsetSec' | 'sourceDurationSec'> = { sourceDurationSec: buffer.duration }): boolean {
   const { sampleRate, length, numberOfChannels } = buffer;
   const start = Math.floor((timing.sourceOffsetSec ?? 0) * sampleRate);
   const end = Math.min(length, start + Math.ceil(timing.sourceDurationSec * sampleRate));

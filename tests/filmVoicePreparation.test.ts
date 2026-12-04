@@ -56,3 +56,30 @@ test('abort during synthesis never produces a completed preparation', async () =
 test('provider AbortError is terminal even without an aborted external signal', async () => {
   await assert.rejects(completeFilmVoiceovers([scene(1)], { generate: async () => { throw new DOMException('cancelled', 'AbortError'); } }), { name: 'AbortError' });
 });
+
+test('only bad archived audio is replaced, and a silent replacement is rejected', async () => {
+  const damaged = 'data:audio/wav;base64,AA==';
+  const checked: string[] = [];
+  const generated: number[] = [];
+  const input = [scene(1, wav), scene(2, damaged), scene(3)];
+  const result = await completeFilmVoiceovers(input, {
+    validate: async url => { checked.push(url); return url === wav; },
+    generate: async current => {
+      generated.push(current.index);
+      return { audioDataUrl: current.index === 2 ? wav : damaged };
+    },
+  });
+  assert.deepEqual(generated, [2, 3]);
+  assert.deepEqual(checked, [wav, damaged, wav, damaged]);
+  assert.equal(result.voiceoversReady, 2);
+  assert.equal(result.scenes[1].audioDataUrl, wav);
+  assert.equal(result.scenes[2].audioDataUrl, undefined);
+  assert.equal(input[1].audioDataUrl, damaged);
+});
+
+test('temporary archive access failure never triggers another provider call', async () => {
+  await assert.rejects(completeFilmVoiceovers([scene(1, '/api/projects/voice.wav')], {
+    validate: async () => { throw Error('Archiv nicht erreichbar'); },
+    generate: async () => assert.fail('Ein Erreichbarkeitsfehler ist kein beschädigter Take.'),
+  }), /Archiv nicht erreichbar/);
+});
