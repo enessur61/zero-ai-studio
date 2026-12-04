@@ -26,7 +26,7 @@ import { projectService } from '../lib/services/projectService.ts';
 import { prepareFullSceneClips, measureGeneratedClip, findCompleteArchivedClip, ltx23ClipDuration, type ArchivedSceneClip } from '../lib/fullSceneClips.ts';
 import { checkZeroGpuAvailability, generateZeroGpuVideo } from '../lib/zeroGpuVideo.ts';
 import { buildDirectorModelPrompt, routeDirectorClip } from '../lib/directorModelRouter.ts';
-import { productionExportAspect } from '../lib/productionSpecification.ts';
+import { productionExportAspect, productionExportResolution } from '../lib/productionSpecification.ts';
 import { sceneCharacterSeed } from '../lib/zeroGpuContracts.ts';
 import { prepareDirectorClipReference } from '../lib/directorClipReference.ts';
 import { buildAudioDrivenSceneWav } from '../lib/audioDrivenScene.ts';
@@ -724,6 +724,7 @@ export function FilmDirectorView({
           scenes: project.scenes,
           narratorGenre: project.genre,
           aspectRatio: productionExportAspect(project.productionSpecification),
+          requestedResolution: productionExportResolution(project.productionSpecification),
           burnSubtitles: true,
           audioUrl: mixProjectMusic ? suggestProjectMusic(project.assets ?? [], '', false) : undefined,
           includeSceneVoiceovers: useVoice,
