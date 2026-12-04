@@ -92,7 +92,7 @@ export async function prepareQwenCast<P extends RoleProject>(
       const linked = latest.assets.find(a => a.id === turn.audioAssetId && a.type === 'audio');
       // Preserve explicit non-Qwen recordings, but never silently accept a
       // generated Qwen take belonging to another speaker or edited line.
-      if (linked && linked.modelId !== QWEN_ROLE_MODEL &&
+      if (linked && linked.modelId !== QWEN_ROLE_MODEL && !linked.voiceLabel?.startsWith('Qwen:') &&
           (linked.sourceText === undefined || linked.sourceText === turn.text)) { turns.push(turn); continue; }
       if (linked && linked.modelId === QWEN_ROLE_MODEL &&
           linked.sourceText === turn.text && linked.url.startsWith('data:audio/wav;base64,') &&
