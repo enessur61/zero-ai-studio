@@ -16,6 +16,19 @@ try {
   assert.equal(result.videoDecodeVerified, true, 'the compositor returns only after browser-native frame decode succeeds');
   assert.equal(result.audioPlaybackVerified, false, 'a decoded video never implies audible AAC output');
   assert.equal(result.audioTrackMetadataVerified, false, 'WebM audio is not claimed as MP4 sample-table verified');
+  const foleyScene = { ...harness.scene, narrationText: '', subtitleText: '',
+    soundCue: 'Regen; bei 0,25s Türklinke; bei 0,6s Schritte' };
+  const foley = await harness.render('success', false, { scenes: [foleyScene] });
+  assert.equal((await foley.promise).hasAudioTrack, true);
+  assert.deepEqual(harness.audioSourceStarts.map(source => source.when), [0, 0.25, 0.6]);
+  assert.equal(harness.sourceStopCount, foley.beforeSourceStop + 3);
+  const continuous = await harness.render('success', false, { scenes: [
+    { ...foleyScene, soundCue: 'Regen' }, { ...foleyScene, id: 'continued', index: 2, soundCue: 'Regen; bei 0,25s Türklinke' },
+  ] });
+  assert.equal((await continuous.promise).hasAudioTrack, true);
+  assert.deepEqual(harness.audioSourceStarts.map(source => [source.when, source.duration]), [[0, 4], [2.25, 1.6]]);
+
+
   // Optional scene assets may fail without discarding valid soundtrack sources.
   const optionalMediaFetch = globalThis.fetch;
   const optionalMediaImage = globalThis.Image;

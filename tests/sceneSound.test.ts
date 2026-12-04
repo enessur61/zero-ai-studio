@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { renderSceneSound, renderSceneSoundBed, planSceneSound, resolveSceneSound, SCENE_SOUND_GAIN, SCENE_SOUND_SAMPLE_RATE, SCENE_SOUND_DURATION_SEC } from '../lib/sceneSound.ts';
+import { renderSceneSound, renderSceneSoundBed, planSceneSound, resolveSceneSound, resolveSceneSounds, SCENE_SOUND_GAIN, SCENE_SOUND_SAMPLE_RATE, SCENE_SOUND_DURATION_SEC } from '../lib/sceneSound.ts';
 
 test('only supported explicit sound cues create effects', () => {
   assert.equal(resolveSceneSound('Leiser Regen am Fenster'), 'rain');
@@ -12,7 +12,7 @@ test('only supported explicit sound cues create effects', () => {
   assert.equal(resolveSceneSound('Mysteriöse Atmosphäre'), null);
 });
 test('short local accents are deterministic, non-silent, bounded and fade at edges', () => {
-  for (const kind of ['rain', 'wind', 'knock', 'buzz'] as const) {
+  for (const kind of ['rain', 'wind', 'knock', 'buzz', 'latch', 'steps'] as const) {
     const pcm = renderSceneSound(kind);
     assert.equal(pcm.length, SCENE_SOUND_SAMPLE_RATE * SCENE_SOUND_DURATION_SEC);
     assert.ok(pcm.some(x => Math.abs(x) > 0.02));
@@ -53,4 +53,13 @@ test('ambience timeline rejects invalid input and keeps the existing headroom', 
   assert.throws(() => planSceneSound('rain',4,80,80,10), RangeError);
   assert.throws(() => planSceneSound('rain',0,80,0,10), RangeError);
   assert.ok(0.72+0.22+SCENE_SOUND_GAIN<1);
+});
+
+test('rain overlaps timed props while per-cue silence leaves other instructions intact', () => {
+  assert.deepEqual(resolveSceneSounds('Regen; ohne Wind; bei 3s Türklinke; bei 5,5s Schritte; bei 7s Türklinke'), [
+    { kind: 'rain' }, { kind: 'latch', atSec: 3 }, { kind: 'steps', atSec: 5.5 }, { kind: 'latch', atSec: 7 },
+  ]);
+  assert.deepEqual(planSceneSound('latch', 1.6, 80, 20, 10, 3).timing, { offsetSec: 23, durationSec: 1.6, loop: false });
+  assert.deepEqual(planSceneSound('rain', 4, 80, 20, 10, 3).timing, { offsetSec: 23, durationSec: 7, loop: true });
+  assert.throws(() => planSceneSound('steps', 1.6, 80, 20, 10, 10), RangeError);
 });

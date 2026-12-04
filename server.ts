@@ -2846,6 +2846,8 @@ Ziel-Gesamtdauer: exakt ${targetDurationSec} Sekunden; niemals über 1200 Sekund
 ${charContext}
 ${continuityContext?.promptText ?? ''}
 ${previousEpisode ? `Bisheriges Ende aus „${previousEpisode.title}“: ${previousEpisode.ending}. Setze die Handlung fort.` : ''}
+Setze die Filmidee um. Übernimm ausdrücklich vorgegebene Dialogzeilen und Einblendungen wortgetreu. Bewahre die Reihenfolge der vorgegebenen Ereignisse, Figuren, Orte, Requisiten und verlangten Geräusche. Nutze das Seriengedächtnis zum Ergänzen freier Details, ohne klare Anweisungen aus der Filmidee zu ersetzen.
+Verteile Erzählung und Dialog über den ganzen Film. Verzichte auf unbeabsichtigte Sprechpausen. Lass Erzähler und Dialog nur dort schweigen, wo Handlung, ein ausdrücklich genanntes Geräusch oder gewollte Stille die Dramaturgie tragen. Plane Regen, Wind und andere Atmosphäre unter den Stimmen; Geräusche wie Klinke, Schritte oder Klopfen können zusätzlich im selben Abschnitt vorkommen. Stimme die Textmenge auf die Szenendauer ab.
 Erstelle exakt ${sceneCount} Szenen, deren Dauer zusammen exakt ${targetDurationSec} Sekunden ergibt. Jede Szene muss mindestens 5 Sekunden haben. ${fullClipMode ? 'Keine Szene darf länger als 10 Sekunden sein.' : ''} Halte die Felder kompakt, aber konkret.
 
 Gib ausschließlich dieses JSON-Schema zurück:
@@ -2865,7 +2867,7 @@ Gib ausschließlich dieses JSON-Schema zurück:
       "narrationText": "Deutsche Sprecherzeile",
       "dialogueText": "Gesprochener deutscher Dialog ohne Rollennamen oder Regieanweisungen; sonst leer",
       "subtitleText": "Wortlaut der Sprecherzeile und des Dialogs in dieser Reihenfolge",
-      "soundCue": "Musik- und Geräuschhinweis",
+      "soundCue": "Ausdrückliche Tonereignisse getrennt durch Semikolon. Beispiel: Regen; bei 3s Türklinke; bei 5,5s Schritte. Zeitangaben sind relativ zum Szenenbeginn. Leer ohne Geräusch.",
       "imagePrompt": "English cinematic still-image prompt with consistent character appearance",
       "videoPrompt": "English cinematic motion prompt"
     }
@@ -2902,7 +2904,7 @@ Die ${sceneCount} durationSec-Werte müssen exakt ${targetDurationSec} ergeben.`
       dialogueText: s.dialogueText ?? '',
       subtitleText: sceneSpeechText(s) || s.subtitleText,
       soundCue: s.soundCue,
-      imagePrompt: char ? `${char.consistencyPrompt}. ${s.imagePrompt}` : s.imagePrompt,
+      imagePrompt: s.imagePrompt,
       videoPrompt: s.videoPrompt,
       status: 'Entwurf',
     }));

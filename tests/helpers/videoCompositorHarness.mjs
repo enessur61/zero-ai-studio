@@ -274,6 +274,10 @@ class FakeAudioContext {
     const pcm = Float32Array.from({ length: sampleRate }, (_, index) => Math.sin(index / 8) * 0.1);
     return { duration: 1, sampleRate, length: pcm.length, numberOfChannels: 1, getChannelData: () => pcm };
   }
+  createBuffer(numberOfChannels, length, sampleRate) {
+    const channels = Array.from({ length: numberOfChannels }, () => new Float32Array(length));
+    return { numberOfChannels, length, sampleRate, duration: length / sampleRate, getChannelData: (index) => channels[index] };
+  }
   createMediaStreamDestination() { const dest = { stream: new FakeMediaStream([new FakeTrack('audio')]) }; mediaDestinations.add(dest); return dest; }
   createBufferSource() { return { playbackRate: { value: 1 }, connect(node) { return node; }, start(when, offset, duration) { audioSourceStarts.push({ when, offset, duration }); }, stop() { sourceStopCount += 1; } }; }
   createOscillator() { let connectedGain; const isCarrier = () => mediaDestinations.has(connectedGain?.destination); return { connect(node) { connectedGain = node; return node; }, start() { if (isCarrier()) carrierStartCount += 1; }, stop() { if (isCarrier()) carrierStopCount += 1; else keepAliveStopCount += 1; }, disconnect() {} }; }

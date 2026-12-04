@@ -82,7 +82,12 @@ export function buildOfflineFilmDraft(input: OfflineFilmDraftInput): OfflineFilm
   const sceneCount = Math.max(4, Math.min(30, Math.ceil(duration / (input.fullClipMode ? 10 : 40))));
   const baseDuration = Math.floor(duration / sceneCount);
   const remainder = duration % sceneCount;
-  const location = inferLocation(`${idea} ${input.genre}`);
+  const instructions = idea.split(/[;\n]+/u).map(clause => clause.trim()).filter(Boolean);
+  const ambience = instructions.filter(clause =>
+    /^(?:durchgehend|die ganze Zeit|im ganzen Film) (?:leise[rsn]?[ ]+)?(?:Regen|Wind)[.!]?$/iu.test(clause),
+  );
+  const narrativeIdea = instructions.filter(clause => !ambience.includes(clause)).join('; ') || idea;
+  const location = inferLocation(`${narrativeIdea} ${input.genre}`);
   const character = input.characterDescription?.trim();
   const scenes = Array.from({ length: sceneCount }, (_, index): OfflineFilmDraftScene => {
     const beatIndex = sceneCount <= STORY_BEATS.length
@@ -90,11 +95,11 @@ export function buildOfflineFilmDraft(input: OfflineFilmDraftInput): OfflineFilm
       : index === sceneCount - 1 ? STORY_BEATS.length - 1 : index % STORY_BEATS.length;
     const beat = STORY_BEATS[beatIndex];
     const title = `${index + 1}. ${beat.title}`;
-    const sceneIdea = `${idea} ${beat.narration}`;
+    const sceneIdea = `${narrativeIdea} ${beat.narration}`;
     const sceneDuration = baseDuration + (index < remainder ? 1 : 0);
     // Keep visual/continuity prompts out of speech. Open with the actual idea
     // instead of reading the same generic line and character prompt in every scene.
-    const ideaWords = idea.split(/\s+/);
+    const ideaWords = narrativeIdea.split(/\s+/);
     const openingWordLimit = Math.max(4, Math.floor(sceneDuration * 1.6));
     const opening = ideaWords.slice(0, openingWordLimit).join(' ');
     const narration = index === 0
@@ -108,7 +113,7 @@ export function buildOfflineFilmDraft(input: OfflineFilmDraftInput): OfflineFilm
       cameraMovement: beat.camera,
       narrationText: dialogue ? '' : narration,
       dialogueText: dialogue,
-      subtitleText: dialogue || narration, soundCue: beat.sound,
+      subtitleText: dialogue || narration, soundCue: [...ambience, beat.sound].join('; '),
       imagePrompt: `Cinematic storyboard frame, ${sceneIdea}, ${location}, ${input.genre}, atmospheric lighting, coherent visual composition${character ? `, consistent character: ${character}` : ''}`,
       videoPrompt: `${beat.action}. ${beat.camera}. Renderstil: Figur 2D.`,
     };

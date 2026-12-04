@@ -1,4 +1,4 @@
-import { renderSceneSoundBed, planSceneSound, resolveSceneSound, SCENE_SOUND_SAMPLE_RATE, type SceneSound } from './sceneSound.ts';
+import { isSceneAmbience, renderSceneSoundBed, planSceneSound, resolveSceneSounds, SCENE_SOUND_SAMPLE_RATE, type SceneSound } from './sceneSound.ts';
 import { cinematicCamera, hasActorDialogue, mouthAtFrame, speechMouthFrames, sceneTransitionAlphas } from './cinematicMotion.ts';
 import { sceneSpeechText } from './sceneSpeech.ts';
 import type { FilmScene } from '../types/zero.ts';
@@ -402,8 +402,10 @@ export async function renderTimelineVideo(
   const voiceSubtitleWindows = new Map<number, ReturnType<typeof voiceCaptionWindow>>();
   const voiceMouthByScene = new Map<number, Float32Array>();
 
+  const soundCuesByScene = renderScenes.map(scene => resolveSceneSounds(scene.soundCue || ''));
+  const hasSceneSounds = soundCuesByScene.some(cues => cues.length > 0);
   const hasVoiceovers = includeSceneVoiceovers && renderScenes.some((s) => Boolean(s.audioDataUrl));
-  if (audioUrl || hasVoiceovers) {
+  if (audioUrl || hasVoiceovers || hasSceneSounds) {
     try {
       onProgress?.(8, 'Dekodiere Audiospuren...');
       const AudioCtx =
@@ -489,34 +491,52 @@ export async function renderTimelineVideo(
         }
       }
 
-      // Only add explicitly authored cues to an already established audio mix.
-      // Reuse a maximum of four short PCM buffers and the common recorder clock.
-      // Rain/wind sustain the authored scene; knocks and buzzes are one-shot.
-      if (hasAudioTrack && typeof audioCtx.createBuffer === 'function') {
+      if (hasSceneSounds) {
         const soundBuffers = new Map<SceneSound, AudioBuffer>();
-        for (let sceneIndex = 0; sceneIndex < renderScenes.length; sceneIndex++) {
+        const ambienceThroughScene = new Map<SceneSound, number>();
+        for (const [sceneIndex, cues] of soundCuesByScene.entries()) {
           throwIfAborted();
-          const kind = resolveSceneSound(renderScenes[sceneIndex].soundCue || '');
-          if (!kind) continue;
           const frame = framePlan[sceneIndex];
           if (frame.durationSec <= 0) continue;
-          let buffer = soundBuffers.get(kind);
-          if (!buffer) {
-            const pcm = renderSceneSoundBed(kind);
-            buffer = audioCtx.createBuffer(1, pcm.length, SCENE_SOUND_SAMPLE_RATE);
-            buffer.getChannelData(0).set(pcm);
-            soundBuffers.set(kind, buffer);
+          for (const { kind, atSec } of cues) {
+            if ((ambienceThroughScene.get(kind) ?? -1) >= sceneIndex) continue;
+            if (atSec !== undefined && atSec >= frame.durationSec) {
+              mediaWarnings.push(`„${renderScenes[sceneIndex].title}“: Ein Geräusch bei ${atSec}s liegt außerhalb der Szene.`);
+              continue;
+            }
+            let duration = frame.durationSec;
+            let gainDivisor = cues.length;
+            if (isSceneAmbience(kind)) {
+              let last = sceneIndex;
+              while (soundCuesByScene[last + 1]?.some(cue => cue.kind === kind && (cue.atSec ?? 0) === 0)) {
+                last++;
+                duration += framePlan[last].durationSec;
+                gainDivisor = Math.max(gainDivisor, soundCuesByScene[last].length);
+              }
+              ambienceThroughScene.set(kind, last);
+            }
+            let buffer = soundBuffers.get(kind);
+            if (!buffer) {
+              const pcm = renderSceneSoundBed(kind);
+              buffer = audioCtx.createBuffer(1, pcm.length, SCENE_SOUND_SAMPLE_RATE);
+              buffer.getChannelData(0).set(pcm);
+              soundBuffers.set(kind, buffer);
+            }
+            const source = audioCtx.createBufferSource();
+            source.buffer = buffer;
+            const gain = audioCtx.createGain();
+            gain.gain.value = 0;
+            source.connect(gain).connect(dest);
+            const { timing, points } = planSceneSound(kind, buffer.duration, renderDuration, frame.startSec, duration, atSec);
+            source.loop = timing.loop;
+            scheduledSources.push(source);
+            sourceTimings.set(source, timing);
+            voiceAutomation.push({
+              param: gain.gain,
+              points: points.map(point => ({ ...point, gain: point.gain / gainDivisor })),
+            });
+            hasAudioTrack = true;
           }
-          const source = audioCtx.createBufferSource();
-          source.buffer = buffer;
-          const gain = audioCtx.createGain();
-          gain.gain.value = 0;
-          source.connect(gain).connect(dest);
-          const { timing, points } = planSceneSound(kind, buffer.duration, renderDuration, frame.startSec, frame.durationSec);
-          source.loop = timing.loop;
-          scheduledSources.push(source);
-          sourceTimings.set(source, timing);
-          voiceAutomation.push({ param: gain.gain, points });
         }
       }
 

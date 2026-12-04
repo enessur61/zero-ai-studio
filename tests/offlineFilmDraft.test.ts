@@ -33,3 +33,11 @@ assert.match(continuation.screenplay, /unbekannte Zeugin/);
 assert.ok(continuation.scenes.every(scene => !scene.imagePrompt.includes('unbekannte Zeugin') && !sceneSpeechText(scene).includes('unbekannte Zeugin')));
 assert.notEqual(continuation.title, 'DIE NACHRICHT');
 console.log('offlineFilmDraft: 5 duration cases + location + blank-idea validation passed');
+
+const rainFilm = buildOfflineFilmDraft({
+  idea: 'Mara hört Schritte vor der Tür; durchgehend leiser Regen.',
+  genre: 'Mystery', targetDurationSec: 80,
+});
+assert.ok(rainFilm.scenes.every(scene => scene.soundCue.includes('leiser Regen')));
+assert.ok(rainFilm.scenes.every(scene => !sceneSpeechText(scene).includes('durchgehend')));
+assert.match(rainFilm.logline, /durchgehend leiser Regen/);

@@ -375,7 +375,7 @@ export function FilmDirectorView({
     let audioKeepAlive: OscillatorNode | null = null;
     try {
       const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-      if (useVoice && AudioCtx) {
+      if (AudioCtx) {
         prewarmedAudioContext = new AudioCtx();
         audioActivation = prewarmedAudioContext.resume();
         void audioActivation.catch(() => {});
