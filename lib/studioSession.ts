@@ -1,13 +1,13 @@
 export const STUDIO_SESSION_PREFIX = 'zero:studio-session:v1:';
 export type StudioTask = { state: 'running' | 'interrupted' | 'ready'; label: string; percent: number; projectId?: string; cancel?: () => void };
 type DraftValue = string | number | boolean;
-export function readStudioDraft<T extends DraftValue>(storage: Pick<Storage, 'getItem'> | undefined, key: string, fallback: T): T {
+export function readStudioDraft<T extends DraftValue>(storage: Pick<Storage, 'getItem'> | undefined, key: string, fallback: T, valid?: (value: T) => boolean): T {
   try {
     const raw = storage?.getItem(STUDIO_SESSION_PREFIX + key);
     if (!raw) return fallback;
     const value: unknown = JSON.parse(raw);
     if (typeof value !== typeof fallback || (typeof value === 'string' && value.length > 30000) || (typeof value === 'number' && !Number.isFinite(value))) return fallback;
-    return value as T;
+    return valid && !valid(value as T) ? fallback : value as T;
   } catch { return fallback; }
 }
 export function writeStudioDraft(storage: Pick<Storage, 'setItem'> | undefined, key: string, value: DraftValue): boolean {
@@ -35,4 +35,12 @@ export function saveFilmCheckpoint(storage: Pick<Storage, 'setItem'> | undefined
 export function recoverFilmCheckpoint(storage: Pick<Storage, 'getItem'> | undefined, projectIds: readonly string[]): string {
   const id = readFilmCheckpoint(storage);
   return id && projectIds.includes(id) ? id : '';
+}
+
+/** A workspace survives navigation only after an explicit first visit. */
+export function retainVisitedStudio<T extends string>(previous: T[], next: T): T[] {
+  return previous.includes(next) ? previous : [...previous, next];
+}
+export function shouldKeepStudioMounted<T extends string>(current: T, visited: readonly T[], tabs: readonly T[]): boolean {
+  return tabs.includes(current) || tabs.some(tab => visited.includes(tab));
 }
