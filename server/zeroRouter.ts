@@ -1,3 +1,4 @@
+import { rankZeroTextCandidates, type ZeroTextTask } from '../lib/intelligentModelRouter.ts';
 import type { BudgetGuardState, ModelCategory, ModelDefinition } from '../src/types/zero.ts';
 
 const ROUTABLE_GEMINI_TEXT_MODELS = [
@@ -26,6 +27,7 @@ export function chooseZeroChatModel(
   budget: BudgetGuardState,
   requestedModelId?: string,
   now = new Date(),
+  task?: ZeroTextTask,
 ): ZeroRouteDecision | null {
   const today = now.toISOString().slice(0, 10);
   const eligible = models.filter((model) => {
@@ -39,20 +41,18 @@ export function chooseZeroChatModel(
     return hasAvailableQuota(budget, model.id, today);
   });
 
-  const consideredModelIds = eligible.map((model) => model.id);
-  if (eligible.length === 0) return null;
+  const consideredModelIds = task ? rankZeroTextCandidates(eligible.map(model => model.id), task) : eligible.map(model => model.id);
+  if (consideredModelIds.length === 0) return null;
 
-  const preferred = requestedModelId
-    ? eligible.find((model) => model.id === requestedModelId)
-    : undefined;
-  const selected = preferred ?? eligible[0];
+  const preferred = requestedModelId && consideredModelIds.includes(requestedModelId) ? requestedModelId : undefined;
+  const selected = preferred ?? consideredModelIds[0];
   return {
-    modelId: selected.id,
+    modelId: selected,
     reason: preferred
       ? 'Angefordertes Modell ist aktiviert, real getestet und innerhalb des Free-Tier-Kontingents.'
       : requestedModelId
         ? 'Angefordertes Modell ist nicht sicher verfügbar; geprüftes kostenloses Ersatzmodell gewählt.'
-        : 'Bestes verfügbares, real getestetes kostenloses Textmodell nach ZERO CORE Priorität gewählt.',
+        : task ? 'Geprüftes kostenloses Textmodell nach Aufgabenklasse ' + task + ' gewählt.' : 'Bestes verfügbares, real getestetes kostenloses Textmodell nach ZERO CORE Priorität gewählt.',
     consideredModelIds,
   };
 }
