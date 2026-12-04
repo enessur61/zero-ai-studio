@@ -43,3 +43,15 @@ export async function generateDirectorSceneImages<T extends { imagePrompt: strin
   }
   return warnings;
 }
+
+/** An explicit shot cast is authoritative for visible characters. Preserve
+ * legacy drafts without that field, and never accept unknown character IDs. */
+export function resolveDirectorShotCast(
+  explicit: unknown, mainId: string | undefined, speakingIds: readonly string[], allowed: ReadonlySet<string>,
+): string[] {
+  const valid = (id: unknown): id is string => typeof id === 'string' && id !== 'narrator' && allowed.has(id);
+  if (Array.isArray(explicit) && explicit.length <= 16 && explicit.every(valid) && new Set(explicit).size === explicit.length) {
+    return [...explicit];
+  }
+  return [...new Set([mainId, ...speakingIds].filter(valid))];
+}
