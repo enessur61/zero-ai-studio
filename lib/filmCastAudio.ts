@@ -36,7 +36,7 @@ export async function renderFilmCast(
   narrate: (text: string, signal?: AbortSignal) => Promise<string>,
   speakerLabel: (id: string) => string,
   signal?: AbortSignal,
-  synthesizeRole?: (text: string, voice: GeminiCastVoice, signal?: AbortSignal) => Promise<string>,
+  synthesizeRole?: (text: string, voice: GeminiCastVoice, signal: AbortSignal | undefined, speakerId: string) => Promise<string>,
 ) {
   const sources = turns.map(turn => {
     if (!turn.audioAssetId && (turn.geminiVoice ? Boolean(synthesizeRole) : turn.speakerId === 'narrator')) return undefined;
@@ -50,7 +50,7 @@ export async function renderFilmCast(
   for (const [index, turn] of turns.entries()) {
     signal?.throwIfAborted();
     const url = sources[index] ?? (turn.geminiVoice && synthesizeRole
-      ? await synthesizeRole(turn.text, turn.geminiVoice, signal)
+      ? await synthesizeRole(turn.text, turn.geminiVoice, signal, turn.speakerId)
       : await narrate(turn.text, signal));
     const audio = await decode(url, signal);
     if (audio.sampleRate !== context.sampleRate || audio.duration > 90 || !hasUsableVoiceSignal(audio)) {

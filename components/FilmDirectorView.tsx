@@ -14,6 +14,7 @@ import { suggestProjectMusic } from '../lib/productionMedia.ts';
 import { audioFileDataUrl, renderFilmCast } from '../lib/filmCastAudio.ts';
 import { generateQwenGermanTake, prepareQwenCast, qwenRoleLabel, QWEN_ROLE_MODEL, type QwenGermanVoice } from '../lib/zeroGpuVoice.ts';
 import { GEMINI_CAST_TTS_MODEL, GEMINI_CAST_VOICES, isGeminiCastVoice, sceneSpeechText, spokenGermanText, type GeminiCastVoice } from '../lib/sceneSpeech.ts';
+import { narratorDirectionForScene, type NarratorDirection } from '../lib/narratorDirection.ts';
 import { shareOrDownloadVideo } from '../lib/videoExport.ts';
 import { SubtitleDownloadButton } from './SubtitleDownloadButton.tsx';
 import { ObjectUrlLease } from '../lib/objectUrlLease.ts';
@@ -103,8 +104,8 @@ export function FilmDirectorView({
   const savingRoleTakeRef = useRef(false);
   const speakerLabel = (id: string) => id === 'narrator' ? 'Erzähler' : characters.find(character => character.id === id)?.name ?? id;
   const generateVoice = voiceMode !== 'none';
-  const requestNarration = async (text: string, signal?: AbortSignal) => {
-    if (voiceMode === 'gemini') return { audioDataUrl: await requestGeminiRoleVoice(spokenGermanText(text), 'Charon', signal),
+  const requestNarration = async (text: string, direction?: NarratorDirection, signal?: AbortSignal) => {
+    if (voiceMode === 'gemini') return { audioDataUrl: await requestGeminiRoleVoice(spokenGermanText(text), 'Charon', signal, direction),
       modelUsed: GEMINI_CAST_TTS_MODEL };
     if (voiceMode === 'qwen') return { audioDataUrl: await audioFileDataUrl(await generateQwenGermanTake(spokenGermanText(text), 'Ryan', signal)), modelUsed: QWEN_ROLE_MODEL };
     const generate = voiceMode === 'device' ? synthesizeDevicePiper : voiceMode === 'piper' ? requestPiperVoiceover : synthesizeLocalNarration;
@@ -483,16 +484,16 @@ export function FilmDirectorView({
         return assets;
       };
       let geminiReadiness: Promise<void> | undefined;
-      async function generateGeminiLine(text: string, voice: GeminiCastVoice, signal?: AbortSignal) {
+      async function generateGeminiLine(text: string, voice: GeminiCastVoice, signal?: AbortSignal, direction?: NarratorDirection) {
         const spoken = spokenGermanText(text);
-        const key = JSON.stringify([resumableProjectId, spoken, voice]);
+        const key = JSON.stringify([resumableProjectId, spoken, voice, direction]);
         const recorded = geminiRoleTakes.current.get(key);
         if (recorded) return recorded;
         geminiReadiness ??= apiRequest<{ status: string }>('/api/audio/tts/status', { signal }).then(({ status }) => {
           if (status !== 'eligible') throw new Error(geminiVoiceStatusMessage(status));
         });
         await geminiReadiness;
-        const audio = await requestGeminiRoleVoice(spoken, voice, signal);
+        const audio = await requestGeminiRoleVoice(spoken, voice, signal, direction);
         if (await measureVoiceDuration?.(audio, signal)) {
           const cache = geminiRoleTakes.current;
           if (cache.size >= 16) cache.delete(cache.keys().next().value!);
@@ -500,14 +501,15 @@ export function FilmDirectorView({
         }
         return audio;
       }
-      async function generateNarration(text: string, signal?: AbortSignal) {
+      async function generateNarration(text: string, signal?: AbortSignal, direction?: NarratorDirection) {
         const spoken = spokenGermanText(text);
-        if (selectedVoice === 'gemini') return { audioDataUrl: await generateGeminiLine(text, 'Charon', signal), modelUsed: GEMINI_CAST_TTS_MODEL };
+        if (selectedVoice === 'gemini') return { audioDataUrl: await generateGeminiLine(text, 'Charon', signal, direction), modelUsed: GEMINI_CAST_TTS_MODEL };
         if (selectedVoice === 'qwen') throw new Error('Die Qwen-Erzähleraufnahme muss zuerst im Rollenarchiv gespeichert werden. Episode fortsetzen.');
         if (deviceVoice) return deviceVoice.synthesize(spoken, signal);
         return (selectedVoice === 'piper' ? requestPiperVoiceover : synthesizeLocalNarration)(spoken, signal);
       }
       let productionAssets: readonly ProjectAsset[] = [];
+      let productionGenre = resumeProject?.genre ?? genre;
       // The roles checkbox explicitly authorizes transmitting missing character lines
       // to the anonymous free Qwen Space. The separate local-draft checkbox
       // only controls text/image planning. Local-finish mode never sends new lines.
@@ -551,6 +553,7 @@ export function FilmDirectorView({
         createDraft: async (signal) => {
           if (resumeProjectId) {
             const project = await projectService.get(resumeProjectId, signal);
+            productionGenre = project.genre;
             resumableProjectId = project.id;
             if (strictClipRun) {
               if (project.scenes.length > 120 || project.scenes.reduce((sum, scene) => sum + scene.durationSec, 0) > 1200) {
@@ -586,6 +589,7 @@ export function FilmDirectorView({
             signal,
           });
           signal?.throwIfAborted();
+          productionGenre = draft.project.genre;
           draftVersion = draft.project.version;
           resumableProjectId = draft.project.id;
           if (isCurrentProduction()) {
@@ -601,12 +605,14 @@ export function FilmDirectorView({
           return draft;
         },
         generateVoiceover: useVoice ? (scene, signal) => {
-          if (!scene.speechTurns?.length) return generateNarration(sceneSpeechText(scene), signal);
+          const direction = narratorDirectionForScene(productionGenre, scene);
+          if (!scene.speechTurns?.length) return generateNarration(sceneSpeechText(scene), signal, scene.dialogueText?.trim() ? undefined : direction);
           if (!voiceTimingContext) throw new Error('Der Browser konnte den Rollenmix nicht aktivieren.');
           return renderFilmCast(scene.speechTurns, productionAssets, voiceTimingContext,
             (url, signal) => decodeAudioFromUrl(voiceTimingContext, url, signal),
-            async (text, signal) => (await generateNarration(text, signal)).audioDataUrl, speakerLabel, signal,
-            selectedVoice === 'gemini' ? generateGeminiLine : undefined);
+            async (text, signal) => (await generateNarration(text, signal, direction)).audioDataUrl, speakerLabel, signal,
+            selectedVoice === 'gemini' ? (text, voice, activeSignal, speakerId) =>
+              generateGeminiLine(text, voice, activeSignal, speakerId === 'narrator' ? direction : undefined) : undefined);
         } : undefined,
         requireVoiceover: useVoice,
         preserveProject: revoiceSavedCut,
@@ -705,6 +711,7 @@ export function FilmDirectorView({
           deviceVoice?.dispose();
           return renderTimelineVideo({
           scenes: project.scenes,
+          narratorGenre: project.genre,
           aspectRatio: '9:16',
           burnSubtitles: true,
           audioUrl: mixProjectMusic ? suggestProjectMusic(project.assets ?? [], '', false) : undefined,
@@ -873,11 +880,13 @@ export function FilmDirectorView({
   }
 
   async function handleGenerateSceneVoice(sceneId: string, narrationText: string) {
-    if (!activeProject || !generateVoice || ttsSceneId || !narrationText.trim() || activeProject.scenes.find(scene => scene.id === sceneId)?.speechTurns?.length) return;
+    const scene = activeProject?.scenes.find(item => item.id === sceneId);
+    if (!activeProject || !scene || !generateVoice || ttsSceneId || !narrationText.trim() || scene.speechTurns?.length) return;
     setTtsSceneId(sceneId);
     setError(null);
     try {
-      const tts = await requestNarration(narrationText);
+      const direction = scene.dialogueText?.trim() ? undefined : narratorDirectionForScene(activeProject.genre, scene);
+      const tts = await requestNarration(narrationText, direction);
       const updatedScenes = activeProject.scenes.map((s) =>
         s.id === sceneId ? { ...s, audioDataUrl: tts.audioDataUrl,
           voiceover: { modelId: tts.modelUsed, sourceText: narrationText },

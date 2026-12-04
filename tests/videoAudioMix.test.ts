@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { isNarratorDirection, narratorDirectionForScene, narratorSceneGain } from '../lib/narratorDirection.ts';
 import { test } from 'node:test';
 import { videoAudioGains, videoAudioTiming, startVideoAudioSource, fitVideoVoiceTiming, voiceGainEnvelope, fitDecodedVoiceTiming, assertCompleteVoiceTiming } from '../lib/videoAudioMix.ts';
 
@@ -140,4 +141,18 @@ test('low recording noise at both edges can be skipped to keep the original voic
   const tooShort = fitDecodedVoiceTiming(voice, 80, 20, 2.7);
   assert.ok(tooShort.truncatedSourceSec > 0);
   assert.throws(() => assertCompleteVoiceTiming(tooShort, true, '02:13 Uhr'), /nicht vollständig/);
+});
+
+test('thriller narration moves from restrained to quiet to urgent within existing mix headroom', () => {
+  const scene = { title: 'Die Spur', soundCue: '', narrationText: 'Sie legte den Schlüssel zurück.' };
+  const quiet = { ...scene, soundCue: 'Leises Klopfen' };
+  const urgent = { ...quiet, title: 'Die letzte Wendung' };
+  assert.deepEqual([scene, quiet, urgent].map(shot => narratorDirectionForScene('Neo-Noir Mystery Thriller', shot)), ['restrained', 'quiet', 'urgent']);
+  const levels = [scene, quiet, urgent].map(shot => narratorSceneGain('Thriller', shot));
+  assert.ok(levels[1] < levels[0] && levels[0] < levels[2] && levels[2] <= 1);
+  assert.equal(narratorSceneGain('Komödie', quiet), 1);
+  assert.equal(narratorSceneGain('Thriller', { ...quiet, dialogueText: 'Geh weg.' }), 1);
+  assert.equal(narratorSceneGain('Thriller', { ...quiet, speechTurns: [{ speakerId: 'narrator' }, { speakerId: 'mara' }] }), 1);
+  assert.equal(isNarratorDirection('quiet'), true);
+  assert.equal(isNarratorDirection('constructor'), false);
 });

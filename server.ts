@@ -12,6 +12,7 @@ import { createConcurrencyGate, createPostgresConcurrencyGate } from './server/c
 import { BackupCleanupError } from './server/versionedZipBackup.ts';
 import { isSafeProjectAssetUrl, sanitizeProjectAssets, sanitizeProjectScenes, sanitizeProjectSnapshots } from './server/safeProjectAssetUrl.ts';
 import { GEMINI_CAST_TTS_MODEL, GEMINI_CAST_VOICES, isGeminiCastVoice, readSpeechTurns, sceneSpeechText, type GeminiCastVoice } from './lib/sceneSpeech.ts';
+import { isNarratorDirection, NARRATOR_DIRECTIONS } from './lib/narratorDirection.ts';
 import { clampScenesToMaxDuration, MAX_VIDEO_DURATION_SEC, MAX_VIDEO_SCENES } from './server/filmLimits.ts';
 import { buildContinuityDirectorContext, recordFilmProductionContinuity, recordFilmSceneRevision, detectSemanticContinuityConflicts, resolveFilmCameraMovement } from './server/filmDirection.ts';
 import { validateContinuityState } from './server/continuity.ts';
@@ -2060,6 +2061,10 @@ app.post('/api/audio/tts', asyncRoute(async (req, res) => {
     const text = String(req.body?.text ?? '').trim();
     const voiceName = String(req.body?.voiceName ?? 'Kore');
     if (roleVoice && !isGeminiCastVoice(voiceName)) return res.status(400).json({ error: 'Unbekannte Gemini-Rollenstimme.' });
+    const narratorDirection: unknown = req.body?.narratorDirection;
+    if (narratorDirection !== undefined && (!roleVoice || !isNarratorDirection(narratorDirection))) {
+      return res.status(400).json({ error: 'Unbekannte Erzähler-Regie.' });
+    }
     const style = String(req.body?.style ?? 'Ruhige, klare deutsche Erzählstimme').trim();
 
     if (!text) return res.status(400).json({ error: 'Text für Sprachausgabe fehlt.' });
@@ -2069,8 +2074,8 @@ app.post('/api/audio/tts', asyncRoute(async (req, res) => {
 
     await reserveZeroBudgetModelAllowed(modelId, 'AUDIO_TTS', database);
 
-    const audioDataUrl = await synthesizeGeminiSpeech(modelId, text, voiceName,
-      roleVoice ? 'Natürlich, ausdrucksstark und gut verständlich auf Deutsch.' : style);
+    const roleStyle = isNarratorDirection(narratorDirection) ? NARRATOR_DIRECTIONS[narratorDirection].style : 'Natürlich, ausdrucksstark und gut verständlich auf Deutsch.';
+    const audioDataUrl = await synthesizeGeminiSpeech(modelId, text, voiceName, roleVoice ? roleStyle : style);
 
     await saveDb(database);
     res.json({

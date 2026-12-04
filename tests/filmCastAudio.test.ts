@@ -76,11 +76,11 @@ test('a scene mixes a narrator and a character take in script order with a short
       },
     }, async url => url === 'clip:narrator' ? expected[0] : expected[1],
     async () => assert.fail('Ein Gemini-Dialog darf nicht zur lokalen Erzählerstimme wechseln.'), id => id, undefined,
-    async (text, voice) => {
-      requested.push([text, voice]);
+    async (text, voice, _signal, speakerId) => {
+      requested.push([text, voice, speakerId]);
       return voice === 'Charon' ? 'clip:narrator' : 'clip:mara';
     });
-    assert.deepEqual(requested, [['Es regnet.', 'Charon'], ['Wer ist da?', 'Kore']]);
+    assert.deepEqual(requested, [['Es regnet.', 'Charon', 'narrator'], ['Wer ist da?', 'Kore', 'mara']]);
     assert.deepEqual(output!.subarray(40, 760), expected[0].getChannelData(0).subarray(40, 760));
     assert.equal(Math.abs(output![799]), 0);
     assert.equal(Math.abs(output![2080]), 0);

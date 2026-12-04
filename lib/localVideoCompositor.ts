@@ -1,6 +1,7 @@
 import { isSceneAmbience, renderSceneSoundBed, planSceneSound, resolveSceneSounds, SCENE_SOUND_SAMPLE_RATE, type SceneSound } from './sceneSound.ts';
 import { cinematicCamera, hasActorDialogue, mouthAtFrame, speechMouthFrames, sceneTransitionAlphas } from './cinematicMotion.ts';
 import { sceneSpeechText } from './sceneSpeech.ts';
+import { narratorSceneGain } from './narratorDirection.ts';
 import type { FilmScene } from '../types/zero.ts';
 import { MAX_VIDEO_DURATION_SEC, normalizeSceneDurationsForRender } from '../server/filmLimits.ts';
 import { drawProceduralScene } from './proceduralMotion.ts';
@@ -29,6 +30,7 @@ export interface VideoRenderOptions {
   burnSubtitles: boolean;
   audioUrl?: string;
   includeSceneVoiceovers?: boolean;
+  narratorGenre?: string;
   requireSceneVoiceovers?: boolean;
   requireMp4?: boolean;
   requireFullSceneClips?: boolean;
@@ -423,7 +425,7 @@ export async function renderTimelineVideo(
       if (audioCtx.state !== 'running') throw new Error('ZERO konnte die Audiospur nicht starten, weil Safari den AudioContext nicht freigegeben hat. Bitte den Export erneut direkt über die ZERO-Schaltfläche beginnen.');
       const dest = audioCtx.createMediaStreamDestination();
       let backgroundGain: GainNode | null = null;
-      const voiceGains: Array<{ param: AudioParam; timing: VideoAudioTiming }> = [];
+      const voiceGains: Array<{ param: AudioParam; timing: VideoAudioTiming; level: number }> = [];
 
       if (audioUrl) {
         const bgBuf = await decodeAudioFromUrl(audioCtx, audioUrl, renderSignal);
@@ -471,7 +473,7 @@ export async function renderTimelineVideo(
             const vGain = audioCtx.createGain();
             vGain.gain.value = 0;
             voiceSource.connect(vGain).connect(dest);
-            voiceGains.push({ param: vGain.gain, timing: voiceTiming });
+            voiceGains.push({ param: vGain.gain, timing: voiceTiming, level: narratorSceneGain(options.narratorGenre, sc) });
             voiceSource.playbackRate.value = voiceTiming.playbackRate;
             voiceSource.loop = voiceTiming.loop;
             sourceTimings.set(voiceSource, voiceTiming);
@@ -542,7 +544,7 @@ export async function renderTimelineVideo(
 
       const mixGains = videoAudioGains(backgroundGain !== null, voiceGains.length > 0);
       if (backgroundGain) backgroundAutomation = { param: backgroundGain.gain, points: musicGainEnvelope(renderDuration, voiceSpans) };
-      for (const voiceGain of voiceGains) voiceAutomation.push({ param: voiceGain.param, points: voiceGainEnvelope(voiceGain.timing, mixGains.voice) });
+      for (const voiceGain of voiceGains) voiceAutomation.push({ param: voiceGain.param, points: voiceGainEnvelope(voiceGain.timing, mixGains.voice * voiceGain.level) });
       if (hasAudioTrack) {
         audioDestination = dest;
         dest.stream.getAudioTracks().forEach((t) => combinedTracks.push(t));

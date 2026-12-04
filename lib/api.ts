@@ -1,4 +1,5 @@
 import { GEMINI_CAST_TTS_MODEL, type GeminiCastVoice } from './sceneSpeech.ts';
+import type { NarratorDirection } from './narratorDirection.ts';
 const DEFAULT_REQUEST_TIMEOUT_MS = 180_000;
 const volatileIdempotencyKeys = new Map<string, string>();
 
@@ -190,10 +191,10 @@ function waitForPiperRetry(delayMs: number, signal: AbortSignal): Promise<void> 
   });
 }
 
-export async function requestGeminiRoleVoice(text: string, voiceName: GeminiCastVoice, signal?: AbortSignal): Promise<string> {
+export async function requestGeminiRoleVoice(text: string, voiceName: GeminiCastVoice, signal?: AbortSignal, narratorDirection?: NarratorDirection): Promise<string> {
   const response = await apiRequest<{ audioDataUrl?: string; modelUsed?: string; voiceName?: string; costEur?: number }>('/api/audio/tts', {
     method: 'POST',
-    body: JSON.stringify({ text, voiceName, roleVoice: true }),
+    body: JSON.stringify({ text, voiceName, roleVoice: true, narratorDirection }),
     signal,
   });
   signal?.throwIfAborted();
