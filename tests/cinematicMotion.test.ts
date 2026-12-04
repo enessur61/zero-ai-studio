@@ -63,3 +63,14 @@ test('source-over transition keeps opaque outgoing scene until incoming replaces
   assert.deepEqual(sceneTransitionAlphas(NaN), { previous: 1, current: 0 });
   assert.deepEqual(sceneTransitionAlphas(2), { previous: 1, current: 1 });
 });
+
+test('explicit role dialogue animates only the sole visible speaking character', () => {
+  const turn = { speakerId: 'mara', text: 'Wer ist da?' };
+  const scene = { characterIds: ['mara'], narrationText: 'Stale summary', speechTurns: [turn] };
+  assert.equal(hasActorDialogue(scene), true);
+  assert.equal(hasActorDialogue({ ...scene, speechTurns: [turn, { speakerId: 'mara', text: 'Hallo?' }] }), true);
+  assert.equal(hasActorDialogue({ ...scene, speechTurns: [{ speakerId: 'narrator', text: 'Es regnet.' }, turn] }), false);
+  assert.equal(hasActorDialogue({ ...scene, characterIds: ['mara', 'elias'] }), false);
+  assert.equal(hasActorDialogue({ ...scene, characterIds: ['elias'] }), false);
+  assert.equal(hasActorDialogue({ ...scene, speechTurns: [{ ...turn, text: ' ' }] }), false);
+});
