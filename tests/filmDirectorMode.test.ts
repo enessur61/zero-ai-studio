@@ -11,7 +11,13 @@ const quick = await resolveFilmDirectorDraft(input, true, async () => { calls++;
 assert.equal(calls, 0);
 assert.equal(quick.draft.scenes.length, 4);
 assert.equal(quick.draft.scenes.reduce((sum, scene) => sum + scene.durationSec, 0), 80);
-assert.ok(quick.draft.scenes.every(scene => scene.narrationText.trim()));
+// Dialogue-only scenes are intentional: do not read a second narrator line over the dialogue.
+assert.ok(quick.draft.scenes.every(scene => scene.narrationText.trim() || scene.dialogueText?.trim()));
+assert.ok(quick.draft.scenes.some(scene => scene.narrationText.trim()));
+assert.ok(quick.draft.scenes.some(scene => !scene.narrationText.trim() && scene.dialogueText?.trim()));
+for (const scene of quick.draft.scenes) {
+  assert.equal(scene.subtitleText, scene.dialogueText || scene.narrationText);
+}
 assert.match(quick.warning, /Schnellstart/);
 const modelDraft = buildOfflineFilmDraft({ ...input, idea: 'Modellantwort' });
 const model = await resolveFilmDirectorDraft(input, false, async () => { calls++; return modelDraft; });
