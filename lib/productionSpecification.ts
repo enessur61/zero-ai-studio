@@ -16,10 +16,15 @@ export interface ProductionSpecification {
 const languages = { de: /deutsch|german/iu, en: /englisch|english/iu, tr: /türkisch|turkish/iu, fr: /französisch|french/iu, es: /spanisch|spanish/iu } as const;
 
 export function resolveProductionSpecification(prompt: string, fallbackDuration = 80): ProductionSpecification {
-  // Only numeric requests linked to a time unit; do not infer duration from
-  // timestamps, episode numbers, or technical instructions.
-  const durations = [...prompt.matchAll(/(?:^|[\s(])(\d+(?:[,.]\d+)?)\s*[- ]?\s*(sekunden?|seconds?|sec\b|s\b|minuten?|minutes?|min\b)/giu)];
-  const seconds = durations.filter(m => !/\b(?:bei|nach|ab|vor|at|after|before)\s*$/iu.test(prompt.slice(Math.max(0, m.index! - 25), m.index! + 1))).map(m => Math.round(Number(m[1].replace(',', '.')) * (/^min/i.test(m[2]) ? 60 : 1)));
+  // Dialog, countdowns and per-scene timing are not the film's runtime.
+  const instructions = prompt.replace(/„[^“]*“|“[^”]*”|"[^"\n]*"|»[^«]*«|«[^»]*»/gu, quote => ' '.repeat(quote.length));
+  const durations = [...instructions.matchAll(/(?<![\p{L}\p{N}:.,])(\d+(?:[,.]\d+)?)\s*[- ]?\s*(sekunden?|seconds?|sec|s|minuten?|minutes?|min)(?![\p{L}\p{N}])/giu)];
+  const seconds = durations.filter(match => {
+    const before = instructions.slice(Math.max(0, match.index! - 60), match.index!);
+    const after = instructions.slice(match.index! + match[0].length, match.index! + match[0].length + 60);
+    return !/\b(?:bei|nach|ab|vor|at|after|before|noch|seit|in|innerhalb\s+von|remaining|another)\s*$/iu.test(before) &&
+      !/^\s*(?:pro\s+(?:szene|clip|einstellung)|je\s+(?:szene|clip)|per\s+(?:scene|shot|clip)|verbleiben|übrig|zeit\s+bleiben)\b/iu.test(after);
+  }).map(m => Math.round(Number(m[1].replace(',', '.')) * (/^min/i.test(m[2]) ? 60 : 1)));
   const unique = [...new Set(seconds)];
   if (unique.length > 1) throw new Error('Mehrere unterschiedliche Filmlängen erkannt. Bitte eine eindeutige Gesamtdauer angeben.');
   const durationSec = unique[0] ?? Math.round(fallbackDuration);
