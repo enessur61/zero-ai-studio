@@ -126,11 +126,17 @@ export function voiceCaptionWindow(buffer: AudioBuffer, timing: FittedVoiceTimin
   return { startSec, endSec };
 }
 
-/** Retain the natural playback rate when excess duration is only digital silence.
- * Skip bounded digital silence at the start; inspect at most two seconds at the tail.
- * Preserve an 80ms quiet tail and require every channel to be quiet below -80dBFS.
- */
 export function fitDecodedVoiceTiming(buffer: DecodedVoiceSamples, filmDuration: number, sceneStart: number, sceneDuration: number): FittedVoiceTiming & { trimmedSilenceSec: number } {
+  const fit = fitVoiceWithQuietEdges(buffer, filmDuration, sceneStart, sceneDuration, 0.0001);
+  if (fit.playbackRate === 1) return fit;
+  // Recorded room tone or a TTS noise floor can mask the silence at either edge.
+  // Use the higher threshold only if the entire take then fits at natural speed.
+  const withRoomTone = fitVoiceWithQuietEdges(buffer, filmDuration, sceneStart, sceneDuration, 0.002);
+  return withRoomTone.playbackRate === 1 && withRoomTone.truncatedSourceSec === 0 ? withRoomTone : fit;
+}
+
+/** Inspect bounded quiet edges across all channels, keeping 20ms before onset and 80ms at the tail. */
+function fitVoiceWithQuietEdges(buffer: DecodedVoiceSamples, filmDuration: number, sceneStart: number, sceneDuration: number, quietPeak: number): FittedVoiceTiming & { trimmedSilenceSec: number } {
   const original = fitVideoVoiceTiming(buffer.duration, filmDuration, sceneStart, sceneDuration);
   const available = Math.min(sceneDuration, filmDuration - sceneStart);
   const rate = buffer.sampleRate ?? 0, length = buffer.length ?? 0, channels = buffer.numberOfChannels ?? 0;
@@ -146,7 +152,7 @@ export function fitDecodedVoiceTiming(buffer: DecodedVoiceSamples, filmDuration:
     const pcm = buffer.getChannelData(channel);
     if (pcm.length !== length) return { ...original, trimmedSilenceSec: 0 };
     let count = 0;
-    while (count < headQuiet && Number.isFinite(pcm[count]) && Math.abs(pcm[count]) <= 0.0001) count++;
+    while (count < headQuiet && Number.isFinite(pcm[count]) && Math.abs(pcm[count]) <= quietPeak) count++;
     headQuiet = count;
   }
   // Only trim when an actual onset was seen within the inspected window.
@@ -164,7 +170,7 @@ export function fitDecodedVoiceTiming(buffer: DecodedVoiceSamples, filmDuration:
     let count = 0;
     while (count < quiet) {
       const sample = pcm[length - 1 - count];
-      if (!Number.isFinite(sample) || Math.abs(sample) > 0.0001) break;
+      if (!Number.isFinite(sample) || Math.abs(sample) > quietPeak) break;
       count++;
     }
     quiet = count;

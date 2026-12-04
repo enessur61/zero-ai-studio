@@ -112,12 +112,32 @@ test('leading silence is skipped without moving the scene or accelerating the re
   assert.equal(starts[0][0], 21);
   assert.equal(starts[0][1], 0.48);
 });
-test('tail inspection is bounded and does not erase near-silent but nonzero activity', () => {
+test('tail inspection is bounded and does not erase non-quiet or non-finite activity', () => {
   const long = decodedVoice(10, [2]);
   assert.equal(fitDecodedVoiceTiming(long, 80, 20, 4).trimmedSilenceSec, 2);
   const quiet = decodedVoice(4.5, [3.8]);
-  quiet.getChannelData(0)[quiet.length - 1] = 0.0002;
+  quiet.getChannelData(0)[quiet.length - 1] = 0.003;
   assert.equal(fitDecodedVoiceTiming(quiet, 80, 20, 4).trimmedSilenceSec, 0);
   quiet.getChannelData(0)[quiet.length - 1] = NaN;
   assert.equal(fitDecodedVoiceTiming(quiet, 80, 20, 4).trimmedSilenceSec, 0);
+});
+
+test('low recording noise at both edges can be skipped to keep the original voice pitch', () => {
+  const voice = decodedVoice(3.2, [3.2, 3.2]);
+  for (let channel = 0; channel < voice.numberOfChannels; channel++) {
+    const pcm = voice.getChannelData(channel);
+    pcm.fill(0.001, 0, Math.round(0.4 * voice.sampleRate));
+    pcm.fill(-0.001, Math.round(2.8 * voice.sampleRate));
+  }
+  const fit = fitDecodedVoiceTiming(voice, 80, 20, 2.7);
+  assert.equal(fit.playbackRate, 1);
+  assert.equal(fit.offsetSec, 20);
+  assert.equal(fit.sourceOffsetSec, 0.38);
+  assertCompleteVoiceTiming(fit, true, '02:13 Uhr');
+
+  // A quiet spoken ending on just one channel still constrains the fit.
+  voice.getChannelData(1).fill(0.003, Math.round(2.8 * voice.sampleRate));
+  const tooShort = fitDecodedVoiceTiming(voice, 80, 20, 2.7);
+  assert.ok(tooShort.truncatedSourceSec > 0);
+  assert.throws(() => assertCompleteVoiceTiming(tooShort, true, '02:13 Uhr'), /nicht vollständig/);
 });
