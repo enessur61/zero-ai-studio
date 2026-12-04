@@ -89,7 +89,15 @@ export async function prepareQwenCast<P extends RoleProject>(
       signal?.throwIfAborted();
       if (turn.speakerId === 'narrator' && !turn.audioAssetId) { turns.push(turn); continue; }
       const linked = latest.assets.find(a => a.id === turn.audioAssetId && a.type === 'audio');
-      if (linked && (linked.sourceText === undefined || linked.sourceText === turn.text)) { turns.push(turn); continue; }
+      // Preserve explicit non-Qwen recordings, but never silently accept a
+      // generated Qwen take belonging to another speaker or edited line.
+      if (linked && linked.modelId !== QWEN_ROLE_MODEL &&
+          (linked.sourceText === undefined || linked.sourceText === turn.text)) { turns.push(turn); continue; }
+      if (linked && linked.modelId === QWEN_ROLE_MODEL &&
+          linked.sourceText === turn.text && linked.url.startsWith('data:audio/wav;base64,') &&
+          (['Vivian', 'Ryan'] as const).some(voice => linked.voiceLabel === qwenRoleLabel(turn.speakerId, voice))) {
+        turns.push(turn); continue;
+      }
       const voices = (['Vivian', 'Ryan'] as const).filter(voice => latest.assets.some(a =>
         a.type === 'audio' && a.modelId === QWEN_ROLE_MODEL && a.voiceLabel === qwenRoleLabel(turn.speakerId, voice)));
       if (voices.length > 1) throw new Error(`Mehrdeutige Qwen-Stimme für ${turn.speakerId}. Bitte eine Stimme zuordnen.`);
