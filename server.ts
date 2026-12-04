@@ -2812,6 +2812,7 @@ app.post('/api/film/direct', asyncRoute(async (req, res) => {
     const { offlineOnly, generateImages } = resolveFilmDirectorMode(req.body);
 
     if (!idea) return res.status(400).json({ error: 'Filmidee fehlt.' });
+    if (idea.length > 30000) return res.status(400).json({ error: 'Filmidee darf maximal 30.000 Zeichen enthalten.' });
 
     const char = characterId ? db.characters.find((item) => item.id === characterId) : db.characters[0];
     const charContext = char
@@ -3011,6 +3012,7 @@ Die ${sceneCount} durationSec-Werte müssen exakt ${targetDurationSec} ergeben.`
       id: `proj-${Date.now()}`,
       ownerId: principal.id,
       directorMode: fullClipMode ? 'ltx-full' : 'storyboard',
+      directorInput: { idea, characterId: char?.id ?? '', offlineOnly, generateImages, roleDialogue, mixProjectMusic: req.body?.mixProjectMusic !== false },
       productionSpecification: specification,
       ...(directorVoice !== undefined && { directorVoice }),
       title: parsed.title || 'Neuer Kurzfilm',
