@@ -1,5 +1,5 @@
 export const MAX_VIDEO_DURATION_SEC = 1200;
-export const MAX_VIDEO_SCENES = 30;
+export const MAX_VIDEO_SCENES = 120;
 
 /**
  * Normalize scene durations and guarantee that the exported film timeline
