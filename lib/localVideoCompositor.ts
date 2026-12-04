@@ -2,6 +2,7 @@ import { isSceneAmbience, renderSceneSoundBed, planSceneSound, resolveSceneSound
 import { cinematicCamera, hasActorDialogue, mouthAtFrame, speechMouthFrames, sceneTransitionAlphas } from './cinematicMotion.ts';
 import { sceneSpeechText } from './sceneSpeech.ts';
 import { narratorSceneGain } from './narratorDirection.ts';
+import { inspectVoiceBuffer } from './voicePcmQuality.ts';
 import type { FilmScene } from '../types/zero.ts';
 import { MAX_VIDEO_DURATION_SEC, normalizeSceneDurationsForRender } from '../server/filmLimits.ts';
 import { drawProceduralScene } from './proceduralMotion.ts';
@@ -471,12 +472,14 @@ export async function renderTimelineVideo(
             }
             assertCompleteVoiceTiming(fit, options.requireSceneVoiceovers === true, sc.title);
             const { buffer: fittedBuffer, timing: voiceTiming } = fitVoiceAudioBuffer(audioCtx, voiceBuf, fit, renderSignal);
+            const quality = inspectVoiceBuffer(fittedBuffer);
+            if (quality.nearFullScaleFraction > 0.005) mediaWarnings.push(`Sprecheraufnahme „${sc.title}“ enthält viele Spitzen nahe Vollaussteuerung. Bereits vorhandene Verzerrungen sind nicht automatisch reparierbar.`);
             const voiceSource = audioCtx.createBufferSource();
             voiceSource.buffer = fittedBuffer;
             const vGain = audioCtx.createGain();
             vGain.gain.value = 0;
             voiceSource.connect(vGain).connect(dest);
-            voiceGains.push({ param: vGain.gain, timing: voiceTiming, level: narratorSceneGain(options.narratorGenre, sc) });
+            voiceGains.push({ param: vGain.gain, timing: voiceTiming, level: narratorSceneGain(options.narratorGenre, sc) * quality.gain });
             voiceSource.playbackRate.value = voiceTiming.playbackRate;
             voiceSource.loop = voiceTiming.loop;
             sourceTimings.set(voiceSource, voiceTiming);
