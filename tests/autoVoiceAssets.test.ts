@@ -18,3 +18,11 @@ test('ambiguous different voices are not guessed; repeated records of same URL a
   assert.equal(assignMatchingVoiceAssets(scenes,[asset('Hallo','url1'),asset('Hallo','url2')]).assigned,0);
   assert.equal(assignMatchingVoiceAssets(scenes,[asset('Hallo'),asset('Hallo')]).assigned,1);
 });
+
+test('role-bound Qwen takes cannot fill generic narration even without a voice preference', () => {
+  const scenes = [{ narrationText: 'Hallo' }];
+  const role = { ...asset('Hallo'), modelId: 'Qwen3-TTS 0.6B ZeroGPU' };
+  assert.equal(assignMatchingVoiceAssets(scenes, [role]).assigned, 0);
+  assert.equal(assignMatchingVoiceAssets(scenes, [{ ...asset('Hallo'), voiceLabel: 'Qwen:Ryan:elias' }]).assigned, 0);
+  assert.equal(assignMatchingVoiceAssets(scenes, [role, asset('Hallo', 'generic')]).assigned, 1);
+});
