@@ -3,7 +3,7 @@ import type { FilmSpeechTurn } from '../src/types/zero.ts';
 import { DEVICE_PIPER_MODEL } from './devicePiperContract.ts';
 
 export interface AssignableVoiceScene { narrationText: string; dialogueText?: string; speechTurns?: FilmSpeechTurn[]; audioDataUrl?: string; imageUrl?: string; videoUrl?: string; voiceover?: { modelId: string; sourceText: string; castSignature?: string }; }
-export interface AssignableVoiceAsset { type: string; url: string; sourceText?: string; modelId?: string; }
+export interface AssignableVoiceAsset { type: string; url: string; sourceText?: string; modelId?: string; voiceLabel?: string; }
 
 export type VoiceModelPreference = 'local' | 'piper' | 'gemini' | 'qwen';
 
@@ -22,6 +22,8 @@ export function assignMatchingVoiceAssets<T extends AssignableVoiceScene>(scenes
   const matches = new Map<string, Map<string, AssignableVoiceAsset>>();
   for (const asset of assets) {
     if (asset.type !== 'audio' || !asset.sourceText || !asset.url || asset.url.startsWith('blob:')) continue;
+    // Role recordings must never fill a generic scene slot by text alone.
+    if (asset.modelId === 'Qwen3-TTS 0.6B ZeroGPU' || asset.voiceLabel?.startsWith('Qwen:')) continue;
     if (preferredVoice && !selectedModelIds[preferredVoice].includes(asset.modelId ?? '')) continue;
     const text = normalized(asset.sourceText);
     if (!text) continue;
