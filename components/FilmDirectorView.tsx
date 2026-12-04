@@ -23,7 +23,8 @@ import { abortProductionOnProjectSwitch, canStartVideoProduction, clearVideoProd
 import { renderTimelineVideo, decodeAudioFromUrl, inspectVideoVoiceDuration, type VideoRenderResult } from '../lib/localVideoCompositor.ts';
 import { FILM_PRODUCTION_DEFAULT_DURATION_SEC, FILM_PRODUCTION_MAX_DURATION_SEC, runAutonomousFilmProduction } from '../lib/filmProductionPipeline.ts';
 import { projectService } from '../lib/services/projectService.ts';
-import { prepareFullSceneClips, measureGeneratedClip, findCompleteArchivedClip, ltx23ClipDuration, type ArchivedSceneClip } from '../lib/fullSceneClips.ts';
+import { prepareFullSceneClips, findCompleteArchivedClip, ltx23ClipDuration, type ArchivedSceneClip } from '../lib/fullSceneClips.ts';
+import { enhanceMotionPrompt, inspectGeneratedClip } from '../lib/clipQuality.ts';
 import { checkZeroGpuAvailability, generateZeroGpuVideo } from '../lib/zeroGpuVideo.ts';
 import { buildDirectorModelPrompt, routeDirectorClip } from '../lib/directorModelRouter.ts';
 import { productionExportAspect, productionExportResolution } from '../lib/productionSpecification.ts';
@@ -678,7 +679,9 @@ export function FilmDirectorView({
                 hasCharacterDialogue: Boolean(scene.dialogueText?.trim() || scene.speechTurns?.some(turn => turn.speakerId !== 'narrator' && turn.text.trim())),
                 hasImage: Boolean(image), hasVoiceAudio: Boolean(scene.audioDataUrl && voiceTimingContext),
               });
-              for (const detail of [promptWarning, route.warning]) if (detail && isCurrentProduction()) {
+              const referenceWarning = sendClipReferences && scene.characterIds?.length && !image ? 'Keine verwendbare Bildreferenz für sichtbare Figuren. Gesichtskonsistenz ist nicht bestätigt.' : undefined;
+              const speechWarning = useVoice && route.model !== 'ltx25audio' && hasActorDialogue(scene) && !route.warning ? 'Die Szene nutzt getrennte Sprach- und Videospuren. Lippensynchronisation ist nicht bestätigt.' : undefined;
+              for (const detail of [promptWarning, route.warning, referenceWarning, speechWarning]) if (detail && isCurrentProduction()) {
                 const message = `${scene.title} · ${detail}`;
                 setProductionWarnings(current => current.includes(message) ? current : [...current, message]);
               }
@@ -696,21 +699,38 @@ export function FilmDirectorView({
           let prepared: { sceneId: string; signature: string; input: Awaited<ReturnType<typeof prepareInput>> } | undefined;
           return prepareFullSceneClips(project.scenes, {
             findArchived: async (scene, signal, previous) => {
-              const input = await prepareInput(scene, ltx23ClipDuration(scene.durationSec), previous ?? new Map(), signal);
-              const signature = await productionSignature({
-                model: input.model, prompt: input.prompt, durationSec: input.durationSec, seed: input.seed,
-                image: await productionMediaDigest(input.image), audio: await productionMediaDigest(input.audio),
+              const baseInput = await prepareInput(scene, ltx23ClipDuration(scene.durationSec), previous ?? new Map(), signal);
+              const input = { ...baseInput, prompt: enhanceMotionPrompt(baseInput.prompt, baseInput.model === 'ltx25audio', hasActorDialogue(scene)) };
+              const media = { image: await productionMediaDigest(input.image), audio: await productionMediaDigest(input.audio) };
+              const signatureFor = (prompt: string) => productionSignature({
+                model: input.model, prompt, durationSec: input.durationSec, seed: input.seed, ...media,
               });
+              const signature = await signatureFor(input.prompt);
               signal?.throwIfAborted();
               prepared = { sceneId: scene.id, signature, input };
-              return findCompleteArchivedClip(project.id, { ...scene, productionSignature: signature }, assets, signal);
+              const enhanced = await findCompleteArchivedClip(project.id, { ...scene, productionSignature: signature }, assets, signal);
+              if (enhanced || input.prompt === baseInput.prompt) return enhanced;
+              // Existing signed clips remain eligible only for the identical
+              // original input, including model, seed, duration and media.
+              const legacySignature = await signatureFor(baseInput.prompt);
+              signal?.throwIfAborted();
+              return findCompleteArchivedClip(project.id, { ...scene, productionSignature: legacySignature }, assets, signal);
             },
             generate: (scene, _duration, _previous, signal) => {
               if (prepared?.sceneId !== scene.id) throw new Error('Produktionssignatur der Szene fehlt.');
               const { input } = prepared;
               return generateZeroGpuVideo(input.model === 'ltx25audio' ? { ...input, durationSec: undefined } : input, signal);
             },
-            measure: measureGeneratedClip,
+            measure: async (blob, signal) => {
+              const quality = await inspectGeneratedClip(blob, signal);
+              signal?.throwIfAborted();
+              if (quality.nearStatic && isCurrentProduction()) {
+                const title = project.scenes.find(scene => scene.id === prepared?.sceneId)?.title ?? 'KI-Clip';
+                const message = `${title} · Die Frame-Stichprobe zeigt geringe Bildveränderung. Bewegung und Mimik sind nicht bestätigt; eine absichtlich ruhige Einstellung ist möglich.`;
+                setProductionWarnings(current => current.includes(message) ? current : [...current, message]);
+              }
+              return quality.duration;
+            },
             archive: async (scene, blob, signal) => {
               if (prepared?.sceneId !== scene.id) throw new Error('Produktionssignatur für die Archivierung fehlt.');
               const asset = await importSceneClip(project.id, scene.id, blob, signal, fetch, prepared.signature);
