@@ -11,7 +11,7 @@ import { synthesizeLocalNarration } from '../lib/localNarration.ts';
 import { createDevicePiperSession, synthesizeDevicePiper } from '../lib/devicePiper.ts';
 import { suggestProjectMusic } from '../lib/productionMedia.ts';
 import { audioFileDataUrl, renderFilmCast } from '../lib/filmCastAudio.ts';
-import { generateQwenGermanTake, type QwenGermanVoice } from '../lib/zeroGpuVoice.ts';
+import { generateQwenGermanTake, prepareQwenCast, qwenRoleLabel, QWEN_ROLE_MODEL, type QwenGermanVoice } from '../lib/zeroGpuVoice.ts';
 import { GEMINI_CAST_TTS_MODEL, GEMINI_CAST_VOICES, isGeminiCastVoice, sceneSpeechText, spokenGermanText, type GeminiCastVoice } from '../lib/sceneSpeech.ts';
 import { shareOrDownloadVideo } from '../lib/videoExport.ts';
 import { SubtitleDownloadButton } from './SubtitleDownloadButton.tsx';
@@ -500,6 +500,42 @@ export function FilmDirectorView({
         return (selectedVoice === 'piper' ? requestPiperVoiceover : synthesizeLocalNarration)(spoken, signal);
       }
       let productionAssets: readonly ProjectAsset[] = [];
+      // The roles checkbox explicitly authorizes transmitting missing character lines
+      // to the anonymous free Qwen Space. Never do this in offline or local-finish mode.
+      const autoQwenRoles = roleDialogue && useVoice && selectedVoice !== 'gemini' && !offlineOnly && !localFinish;
+      async function prepareDirectorRoles(project: StudioProject, signal?: AbortSignal): Promise<StudioProject> {
+        if (!autoQwenRoles || !project.scenes.some(scene => scene.speechTurns?.some(turn => turn.speakerId !== 'narrator' && !turn.audioAssetId))) return project;
+        if (!voiceTimingContext) throw new Error('Der Browser konnte die Rollenaufnahmen nicht prüfen.');
+        const prepared = await prepareQwenCast(project, speakerId => {
+          const character = characters.find(item => item.id === speakerId);
+          // Map the existing persistent cast choice to one of the two supported free voices.
+          return character?.voiceName === 'Kore' || character?.voiceName === 'Zephyr' ? 'Vivian' : 'Ryan';
+        }, {
+          synthesize: async (turn, voice, activeSignal) => {
+            if (isCurrentProduction()) setProductionProgress({ percent: 15, label: `ZERO erzeugt die Rollenaufnahme für ${speakerLabel(turn.speakerId)} …` });
+            const wav = await generateQwenGermanTake(spokenGermanText(turn.text), voice, activeSignal);
+            const url = await audioFileDataUrl(wav);
+            if (!(await measureVoiceDuration?.(url, activeSignal))) throw new Error('Qwen lieferte eine nicht hörbare Rollenaufnahme.');
+            return url;
+          },
+          save: async (asset, activeSignal) => {
+            const saved = await apiRequest<{ asset: ProjectAsset; project: StudioProject }>(
+              `/api/projects/${encodeURIComponent(project.id)}/assets`,
+              { method: 'POST', body: JSON.stringify(asset), signal: activeSignal });
+            draftVersion = saved.project.version;
+            productionAssets = saved.project.assets;
+            if (isCurrentProduction() && !abortController.signal.aborted) onProjectUpdated(saved.project);
+            return saved;
+          },
+        }, signal);
+        draftVersion = prepared.version;
+        productionAssets = prepared.assets;
+        if (JSON.stringify(project.scenes.map(s => s.speechTurns)) === JSON.stringify(prepared.scenes.map(s => s.speechTurns))) return prepared;
+        const saved = await persistProductionScenes(project.id, prepared.scenes, 'In Produktion', signal);
+        draftVersion = saved.version;
+        productionAssets = saved.assets;
+        return saved;
+      }
       const result = await runAutonomousFilmProduction({
         createDraft: async (signal) => {
           if (resumeProjectId) {
@@ -513,7 +549,7 @@ export function FilmDirectorView({
             }
             draftVersion = project.version;
             productionAssets = project.assets ?? [];
-            if (!revoiceSavedCut) return { project };
+            if (!revoiceSavedCut) return { project: await prepareDirectorRoles(project, signal) };
             const scenes = project.scenes.map(scene => scene.speechTurns?.some(turn => turn.speakerId === 'narrator' && !turn.audioAssetId)
               ? { ...scene, audioDataUrl: undefined, voiceover: undefined }
               : scene);
@@ -547,6 +583,7 @@ export function FilmDirectorView({
             setActiveProjectId(draft.project.id);
           }
           productionAssets = draft.project.assets ?? [];
+          if (autoQwenRoles) return { ...draft, project: await prepareDirectorRoles(draft.project, signal) };
           if (roleDialogue && selectedVoice !== 'gemini' && draft.project.scenes.some(scene => scene.speechTurns?.some(turn => turn.speakerId !== 'narrator' && !turn.audioAssetId))) {
             throw new Error('Das Rollen-Drehbuch ist gespeichert. Ordne den Figuren ihre Aufnahmen zu und setze die Episode fort.');
           }
@@ -751,11 +788,11 @@ export function FilmDirectorView({
           const type = audioTypes[selected.name.split('.').at(-1)?.toLowerCase() ?? ''] ?? selected.type;
           audio = selected.slice(0, selected.size, type);
         }
-        const label = qwenVoice ? `${speakerLabel(turn.speakerId)} · Qwen ${qwenVoice}` : speakerLabel(turn.speakerId);
+        const label = qwenVoice ? qwenRoleLabel(turn.speakerId, qwenVoice) : speakerLabel(turn.speakerId);
         const { asset, project: updated } = await apiRequest<{ asset: ProjectAsset; project: StudioProject }>(
           `/api/projects/${encodeURIComponent(current.id)}/assets`,
           { method: 'POST', body: JSON.stringify({ type: 'audio', title: `${label} · ${turn.text.slice(0, 60)}`,
-            url: await audioFileDataUrl(audio), modelId: qwenVoice ? 'Qwen3-TTS 0.6B ZeroGPU' : 'Rollenaufnahme importiert',
+            url: await audioFileDataUrl(audio), modelId: qwenVoice ? QWEN_ROLE_MODEL : 'Rollenaufnahme importiert',
             sourceText: turn.text, voiceLabel: label.slice(0, 100),
           }) },
         );
@@ -1030,7 +1067,7 @@ export function FilmDirectorView({
           <label className="flex items-center gap-2 text-xs text-slate-300 min-h-[44px]">
             <input type="checkbox" checked={roleDialogue || voiceMode === 'gemini'} disabled={directing || voiceMode === 'none' || voiceMode === 'gemini'}
               onChange={event => setRoleDialogue(event.target.checked)} />
-            Erzähler und Figuren getrennt besetzen
+            Erzähler und Figuren getrennt besetzen (online: fehlende Figurentakes automatisch mit kostenlosem Qwen ZeroGPU)
           </label>
           {voiceMode === 'gemini' && <p role="status" className="text-xs text-slate-400">{geminiVoiceStatus}</p>}
           {voiceMode === 'device' && <p className="text-xs text-slate-400">Beim ersten Einsatz lädt ZERO das Sprachmodell und die Aussprache-Dateien. Der Sprechertext wird auf deinem Gerät verarbeitet.</p>}
@@ -1069,7 +1106,7 @@ export function FilmDirectorView({
               className="w-full min-h-[46px] px-4 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] disabled:opacity-50 text-white text-sm font-medium inline-flex items-center justify-center gap-2 transition-colors"
             >
               {directing ? <Loader2 className="w-4 h-4 animate-spin" /> : <Clapperboard className="w-4 h-4" />}
-              {directing ? 'ZERO produziert die Episode...' : roleDialogue && voiceMode !== 'none' && voiceMode !== 'gemini' ? 'Rollen-Drehbuch erstellen' : 'Film produzieren (MP4)'}
+              {directing ? 'ZERO produziert die Episode...' : roleDialogue && offlineOnly && voiceMode !== 'none' && voiceMode !== 'gemini' ? 'Rollen-Drehbuch erstellen' : 'Film produzieren (MP4)'}
             </button>
           )}
           {canResumeEpisode && !activePause && (
