@@ -178,7 +178,6 @@ export function FilmDirectorView({
   const productionAbortControllerRef = useRef<AbortController | null>(null);
   const productionMountedRef = useRef(false);
   const [continuitySeries, setContinuitySeries] = useState<ContinuitySeries[]>([]);
-  const [seriesListLoaded, setSeriesListLoaded] = useState(false);
   const [pendingSeriesProjectId, setPendingSeriesProjectId] = useState('');
   const [openedProjectNotice, setOpenedProjectNotice] = useState('');
   const appliedOpenRequest = useRef<typeof openProjectRequest>(null);
@@ -272,7 +271,7 @@ export function FilmDirectorView({
   const activeProject = projects.find((p) => p.id === activeProjectId) ?? projects[0];
   const activePause = pausedProduction?.projectId === activeProject?.id ? pausedProduction : null;
   // New chat-to-film ideas still reach a mounted director; never change a running job.
-  useEffect(() => { if (initialIdea && !openProjectRequest && !productionAbortControllerRef.current) { setIdea(initialIdea); setOpenedProjectNotice(''); } }, [initialIdea, openProjectRequest]);
+  useEffect(() => { if (initialIdea && !openProjectRequest && !productionAbortControllerRef.current) { setIdea(initialIdea); setOpenedProjectNotice(''); setPausedProduction(null); } }, [initialIdea, openProjectRequest]);
   useEffect(() => { if (!visible) productionPreviewRef.current?.pause(); }, [visible]);
   useEffect(() => {
     if (!onTaskChange) return;
@@ -300,7 +299,7 @@ export function FilmDirectorView({
 
   useEffect(() => {
     let cancelled = false;
-    apiRequest<{ series: ContinuitySeries[] }>('/api/continuity/series').then((data) => { if (!cancelled) { setContinuitySeries(data.series.filter((series) => !series.archivedAt)); setSeriesListLoaded(true); } }).catch((err) => { if (!cancelled) setContinuityNotice(err instanceof Error ? err.message : 'Serien konnten nicht geladen werden.'); });
+    apiRequest<{ series: ContinuitySeries[] }>('/api/continuity/series').then((data) => { if (!cancelled) { setContinuitySeries(data.series.filter((series) => !series.archivedAt)); } }).catch((err) => { if (!cancelled) setContinuityNotice(err instanceof Error ? err.message : 'Serien konnten nicht geladen werden.'); });
     return () => { cancelled = true; };
   }, []);
 
@@ -353,10 +352,12 @@ export function FilmDirectorView({
     zeroGpuCheckRef.current = null;
     setZeroGpuCheck({ checking: false, message: '' });
     setSelectedSeriesId(findDirectorSeries(project.id, continuitySeries));
-    setPendingSeriesProjectId(seriesListLoaded ? '' : project.id);
-    setOpenedProjectNotice(form.exactPrompt
-      ? 'Gespeicherte Eingaben für „' + project.title + '“ geladen. Externe Medienfreigaben bitte erneut bestätigen.'
-      : '„' + project.title + '“ geladen. Der ursprüngliche Prompt und einzelne Optionen wurden in dieser älteren Version nicht gespeichert; die Projektprämisse und vorhandenen Einstellungen werden angezeigt. Externe Medienfreigaben bitte erneut bestätigen.');
+    setPendingSeriesProjectId(project.id);
+    const previousOptions = [form.previousClipReferences && 'Bildreferenzen', form.previousAudioReferences && 'Audio-/Lippenanimation', form.previousCpuMp4 && 'eigener CPU-MP4-Export'].filter(Boolean).join(', ');
+    setOpenedProjectNotice((form.exactPrompt
+      ? 'Gespeicherte Eingaben für „' + project.title + '“ geladen.'
+      : '„' + project.title + '“ geladen. Der ursprüngliche Prompt und einzelne Optionen wurden in dieser älteren Version nicht gespeichert; die Projektprämisse und vorhandenen Einstellungen werden angezeigt.')
+      + (previousOptions ? ' Zuvor gewählt: ' + previousOptions + '. Bitte erneut bestätigen.' : ' Externe Medienfreigaben bitte erneut bestätigen.'));
     setPausedProduction(project.directorMode && project.status !== 'Exportiert'
       ? { projectId: project.id, message: 'Gespeicherte Episode geöffnet. Fortsetzen verwendet vorhandene Medien.' }
       : null);
@@ -364,10 +365,16 @@ export function FilmDirectorView({
   }
 
   useEffect(() => {
-    if (!pendingSeriesProjectId || !seriesListLoaded) return;
-    if (activeProjectIdRef.current === pendingSeriesProjectId) setSelectedSeriesId(findDirectorSeries(pendingSeriesProjectId, continuitySeries));
-    setPendingSeriesProjectId('');
-  }, [pendingSeriesProjectId, seriesListLoaded, continuitySeries]);
+    if (!pendingSeriesProjectId) return;
+    let cancelled = false;
+    apiRequest<{ series: ContinuitySeries[] }>('/api/continuity/series').then(({ series }) => {
+      if (cancelled || activeProjectIdRef.current !== pendingSeriesProjectId) return;
+      setContinuitySeries(series.filter(item => !item.archivedAt));
+      setSelectedSeriesId(findDirectorSeries(pendingSeriesProjectId, series));
+      setPendingSeriesProjectId('');
+    }).catch(() => { if (!cancelled) { setContinuityNotice('Serienbindung konnte nicht erneut geprüft werden.'); setPendingSeriesProjectId(''); } });
+    return () => { cancelled = true; };
+  }, [pendingSeriesProjectId]);
 
   useEffect(() => {
     if (openProjectRequest && appliedOpenRequest.current !== openProjectRequest) {
@@ -493,6 +500,11 @@ export function FilmDirectorView({
     const localFinish = finishMode !== undefined;
     const revoiceSavedCut = finishMode === 'device';
     const resumeProject = projects.find(project => project.id === resumeProjectId);
+    if (resumeProject?.directorMode === 'ltx-full' && !localFinish &&
+        ((resumeProject.directorInput?.sendClipReferences && !sendClipReferences) || (resumeProject.directorInput?.sendAudioReferences && !sendAudioReferences))) {
+      setError('Für diese Episode wurden Bild-/Audioreferenzen verwendet. Bitte bestätige die ursprünglichen Medienfreigaben erneut, damit ZERO die archivierten Clips unverändert zuordnen kann.');
+      return;
+    }
     let selectedVoice: NonNullable<StudioProject['directorVoice']> = switchVoice ?? (revoiceSavedCut ? 'device' : resumeProject?.directorVoice ?? (autoVoice ? 'device' : voiceMode));
     const localRoleFallback = Boolean(switchVoice || (!revoiceSavedCut && resumeProject?.directorLocalRoleFallback));
     const useVoice = selectedVoice !== 'none';
@@ -745,6 +757,9 @@ export function FilmDirectorView({
               roleDialogue: (roleDialogue || selectedVoice === 'gemini' || qwenNarrator) && useVoice,
               generateImages: !offlineOnly && generateImages,
               mixProjectMusic,
+              sendClipReferences,
+              sendAudioReferences,
+              allowOwnServerCpuMp4,
               ...(selectedSeriesId ? { seriesId: selectedSeriesId } : {}),
             }),
             signal,
