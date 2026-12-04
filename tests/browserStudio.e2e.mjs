@@ -63,7 +63,22 @@ try {
   const sidebar = page.locator('aside');
 
   async function openStudio(label, heading) {
-    await sidebar.getByRole('button', { name: label, exact: true }).click();
+    const tools = {
+      'IMAGE STUDIO': 'Image Studio',
+      'VIDEO STUDIO': 'Video & Editor',
+      'AUDIO STUDIO': 'Audio Studio',
+      'MUSIC STUDIO': 'Music Studio',
+      'FILM DIRECTOR': 'Film Director',
+      'AUTOMATION': 'ZERO AGENTS',
+    };
+    if (tools[label]) {
+      await sidebar.getByRole('button', { name: 'ERSTELLEN', exact: true }).click();
+      await main.getByRole('heading', { name: 'Was möchtest du erstellen?', exact: true }).waitFor();
+      await main.getByRole('button', { name: new RegExp('^' + tools[label]) }).click();
+    } else {
+      const primary = { PROJECTS: 'PROJEKTE', MEMORY: 'BIBLIOTHEK' };
+      await sidebar.getByRole('button', { name: primary[label] ?? label, exact: true }).click();
+    }
     await main.getByRole('heading', { name: heading, exact: true }).waitFor();
   }
 
