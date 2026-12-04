@@ -4,6 +4,7 @@ import { cpuMp4Available } from './server/cpuMp4Export.ts';
 import { handleCpuMp4Upload } from './server/cpuMp4Http.ts';
 import { resolveFilmDirectorDraft, resolveFilmDirectorMode } from './server/offlineFilmDraft.ts';
 import { directorSceneCount, prepareDirectorTimeline, resolveDirectorShotCast, generateDirectorSceneImages } from './server/filmDirectorProduction.ts';
+import { detectFilmStyleIntent, applyFilmStyle } from './lib/filmStyleIntent.ts';
 import { filmProviderReadiness, filterFilmTextModels } from './server/filmProviderReadiness.ts';
 import { sendProjectVideoStream } from './server/projectVideoHttp.ts';
 import { asyncRoute } from './server/asyncRoute.ts';
@@ -2798,6 +2799,7 @@ app.post('/api/film/direct', asyncRoute(async (req, res) => {
     if (directorVoice !== undefined && !['device', 'local', 'piper', 'gemini', 'qwen', 'none'].includes(directorVoice)) {
       return res.status(400).json({ error: 'Unbekannte Sprecher-Einstellung.' });
     }
+    const filmStyle = detectFilmStyleIntent(idea);
     const sceneCount = directorSceneCount(targetDurationSec, fullClipMode);
     const characterId = req.body?.characterId ? String(req.body.characterId) : '';
     const { offlineOnly, generateImages } = resolveFilmDirectorMode(req.body);
@@ -2839,6 +2841,7 @@ app.post('/api/film/direct', asyncRoute(async (req, res) => {
       prompt: `Erstelle eine vollständige szenenbasierte Filmproduktion auf Deutsch.
 Idee: ${idea}
 Genre: ${genre}
+${filmStyle.styles.length ? `Erkannte Produktionsästhetik: ${filmStyle.styles.join(', ')}. ${filmStyle.direction}. Setze den gewünschten Stil in den Bild- und Bewegungsprompts um. Bei mehreren Stilen beachte die ausdrücklich gewünschte Szenenzuordnung. Erfinde keine realen Aufnahmen, Bewegungsdaten oder dokumentarischen Belege.` : 'Leite den visuellen Stil aus der Filmidee ab.'}
 Ziel-Gesamtdauer: exakt ${targetDurationSec} Sekunden; niemals über 1200 Sekunden.
 ${charContext}
 ${roleDialogue ? `Nutze speechTurns in exakter Sprechreihenfolge und trage nur diese Sprecher-IDs ein: narrator (Erzähler), ${cast.map(item => `${item.id} (${item.name})`).join(', ')}. Nutze Erzähler und Figuren. Setze bei Dialogen bevorzugt Schuss/Gegenschuss ein: eine sichtbare sprechende Figur pro Szene, eigene Szenen für Erzähler oder gemischte Dialoge. Trage in characterIds ausschließlich die tatsächlich sichtbaren Figuren ein (nicht automatisch die Hauptfigur), ausschließlich IDs aus der Besetzung. Stimmen aus dem Off dürfen fehlen. Jede Zeile enthält ausschließlich ihren gesprochenen Wortlaut. Leere Liste für absichtlich sprecherfreie Szenen. Erfinde keine Audio-Referenzen.` : ''}
@@ -2960,10 +2963,12 @@ Die ${sceneCount} durationSec-Werte müssen exakt ${targetDurationSec} ergeben.`
     });
 
     // The production timeline preserves every authored scene and exact valid timings.
-    mappedScenes = clampScenesToMaxDuration(mappedScenes);
+    mappedScenes = clampScenesToMaxDuration(mappedScenes.map(scene => applyFilmStyle(scene, filmStyle)));
 
     const imageGenerationWarnings: string[] = [];
     if (offlineDraftWarning) imageGenerationWarnings.push(offlineDraftWarning);
+    if (offlineDraftWarning && filmStyle.styles.length > 1) imageGenerationWarnings.push('Mehrere Produktionsstile erkannt. Der lokale Entwurf kann die Stilwechsel noch nicht zuverlässig einzelnen Szenen zuordnen.');
+    if (filmStyle.styles.some(style => ['3d-cgi', 'hybrid-2d-3d', 'motion-capture', 'rotoscope', 'machinima', 'live-action', 'live-action-animation', 'puppet', 'stop-motion', 'claymation', 'photoreal-cgi', 'documentary'].includes(style))) imageGenerationWarnings.push('Die Stilsteuerung erzeugt visuelle Vorgaben. Reale Aufnahmen, editierbare 3D-Assets, physische Animation und erfasste Bewegungsdaten werden dadurch nicht bereitgestellt.');
     if (generateImages) {
       const imageReady = filmProviderReadiness().cloudflare &&
         chooseZeroMediaModel(db.models, db.budgetGuard, 'image', [], new Date(), 'flux-1-schnell-free')?.modelId === 'flux-1-schnell-free';
