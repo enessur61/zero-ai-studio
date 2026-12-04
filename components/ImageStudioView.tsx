@@ -1,3 +1,4 @@
+import { useStudioDraft } from '../lib/useStudioDraft.ts';
 import { useState } from 'react';
 import {
   Check,
@@ -67,16 +68,16 @@ export function ImageStudioView({
   projects,
   onProjectUpdated,
 }: ImageStudioViewProps) {
-  const [prompt, setPrompt] = useState(
+  const [prompt, setPrompt] = useStudioDraft<string>('image-prompt',
     'Regnerische Berliner Straße bei Nacht, nasse Pflastersteine mit warmen Laternenreflexionen, Neo-Noir Kinostil'
   );
   const [model, setModel] = useState<'flux' | 'turbo' | 'sana'>('flux');
-  const [aspectRatio, setAspectRatio] = useState<'16:9' | '9:16' | '1:1' | '4:3'>('16:9');
-  const [characterId, setCharacterId] = useState('');
+  const [aspectRatio, setAspectRatio] = useStudioDraft<'16:9' | '9:16' | '1:1' | '4:3'>('image-format', '16:9', value => ['16:9','9:16','1:1','4:3'].includes(value));
+  const [characterId, setCharacterId] = useStudioDraft<string>('image-character', '');
   const [targetProjectId, setTargetProjectId] = useState(projects[0]?.id ?? '');
   const [savingToProject, setSavingToProject] = useState(false);
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
-  const [style, setStyle] = useState('Leica 35mm cinema photography, high contrast');
+  const [style, setStyle] = useStudioDraft<string>('image-style', '');
   const [error, setError] = useState<string | null>(null);
 
   const [gallery, setGallery] = useState<GeneratedImageItem[]>([
