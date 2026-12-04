@@ -63,9 +63,9 @@ test('a scene mixes a narrator and a character take in script order with a short
     assert.deepEqual(calls, ['clip:narrator', 'clip:mara']);
     assert.equal(result.modelUsed, CAST_VOICE_MODEL);
     assert.deepEqual(output!.subarray(40, 760), expected[0].getChannelData(0).subarray(40, 760));
-    assert.equal(output![799], 0);
+    assert.equal(Math.abs(output![799]), 0);
     assert.ok(output!.subarray(800, 2080).every(sample => sample === 0));
-    assert.equal(output![2080], 0);
+    assert.equal(Math.abs(output![2080]), 0);
     assert.deepEqual(output!.subarray(2120, 2840), expected[1].getChannelData(0).subarray(40, 760));
     const cloudTurns = [{ ...turns[0], geminiVoice: 'Charon' as const }, { ...turns[1], audioAssetId: undefined, geminiVoice: 'Kore' as const }];
     const requested: unknown[] = [];
@@ -82,8 +82,8 @@ test('a scene mixes a narrator and a character take in script order with a short
     });
     assert.deepEqual(requested, [['Es regnet.', 'Charon'], ['Wer ist da?', 'Kore']]);
     assert.deepEqual(output!.subarray(40, 760), expected[0].getChannelData(0).subarray(40, 760));
-    assert.equal(output![799], 0);
-    assert.equal(output![2080], 0);
+    assert.equal(Math.abs(output![799]), 0);
+    assert.equal(Math.abs(output![2080]), 0);
     assert.deepEqual(output!.subarray(2120, 2840), expected[1].getChannelData(0).subarray(40, 760));
   } finally { globalThis.FileReader = original; }
 });
