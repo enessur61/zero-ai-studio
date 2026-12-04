@@ -3,7 +3,7 @@ import type { Pool, PoolClient, QueryResultRow } from 'pg';
 
 export const MAX_PROJECT_VIDEO_BYTES = 100 * 1024 * 1024;
 export const MAX_PROJECT_VIDEO_STORAGE_BYTES = 500 * 1024 * 1024;
-export const MAX_PROJECT_VIDEO_COUNT = 50;
+export const MAX_PROJECT_VIDEO_COUNT = 120;
 export const MAX_CONCURRENT_PROJECT_VIDEO_STREAMS = 2;
 export const MAX_QUEUED_PROJECT_VIDEO_STREAMS = 8;
 export const PROJECT_VIDEO_STREAM_QUEUE_TIMEOUT_MS = 8_000;
@@ -202,7 +202,7 @@ export function createProjectVideoAssetStore(
       const usedBytes = Number(usage.rows[0]?.bytes ?? 0);
       const count = Number(usage.rows[0]?.count ?? 0);
       if (count >= limits.maxProjectVideoCount) {
-        throw new ProjectVideoLimitError('Dieses Projekt hat das Limit von 50 gespeicherten Clips erreicht. Bitte Clips manuell löschen.');
+        throw new ProjectVideoLimitError(`Dieses Projekt hat das Limit von ${limits.maxProjectVideoCount} gespeicherten Clips erreicht. Bitte Clips manuell löschen.`);
       }
       if (usedBytes + input.payload.length > limits.maxProjectStorageBytes) {
         throw new ProjectVideoLimitError('Dieses Projekt hat das Speicherlimit von 500 MB erreicht. Bitte ältere Clips manuell löschen.');
