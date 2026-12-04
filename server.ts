@@ -4,7 +4,8 @@ import { cpuMp4Available } from './server/cpuMp4Export.ts';
 import { handleCpuMp4Upload } from './server/cpuMp4Http.ts';
 import { resolveFilmDirectorDraft, resolveFilmDirectorMode } from './server/offlineFilmDraft.ts';
 import { directorSceneCount, prepareDirectorTimeline, resolveDirectorShotCast, generateDirectorSceneImages } from './server/filmDirectorProduction.ts';
-import { detectFilmStyleIntent, applyFilmStyle, sceneFilmStyles } from './lib/filmStyleIntent.ts';
+import { FILM_STYLES, applyFilmStyle, sceneFilmStyles } from './lib/filmStyleIntent.ts';
+import { resolveProductionSpecification, resolveModelProductionStyles, assertSupportedProductionLanguage } from './lib/productionSpecification.ts';
 import { filmProviderReadiness, filterFilmTextModels } from './server/filmProviderReadiness.ts';
 import { sendProjectVideoStream } from './server/projectVideoHttp.ts';
 import { asyncRoute } from './server/asyncRoute.ts';
@@ -2792,14 +2793,16 @@ app.post('/api/film/direct', asyncRoute(async (req, res) => {
     const idea = String(req.body?.idea ?? '').trim();
     const genre = String(req.body?.genre ?? 'Thriller / Neo-Noir').trim();
     const rawTargetDurationSec = Number(req.body?.targetDurationSec ?? 80);
-    const targetDurationSec = Math.min(1200, Math.max(20, Number.isFinite(rawTargetDurationSec) ? Math.round(rawTargetDurationSec) : 80));
+    let specification = resolveProductionSpecification(idea, Math.min(1200, Math.max(20, Number.isFinite(rawTargetDurationSec) ? Math.round(rawTargetDurationSec) : 80)));
+    assertSupportedProductionLanguage(specification);
+    const targetDurationSec = specification.durationSec;
     const fullClipMode = req.body?.fullClipMode === true;
     const directorVoice = req.body?.directorVoice;
     const roleDialogue = req.body?.roleDialogue === true || directorVoice === 'gemini' || directorVoice === 'qwen';
     if (directorVoice !== undefined && !['device', 'local', 'piper', 'gemini', 'qwen', 'none'].includes(directorVoice)) {
       return res.status(400).json({ error: 'Unbekannte Sprecher-Einstellung.' });
     }
-    const filmStyle = detectFilmStyleIntent(idea);
+    let filmStyle = { version: 1 as const, styles: specification.styles, direction: specification.styles.map(id => FILM_STYLES.find(style => style.id === id)!.direction).join(' ') };
     const sceneCount = directorSceneCount(targetDurationSec, fullClipMode);
     const characterId = req.body?.characterId ? String(req.body.characterId) : '';
     const { offlineOnly, generateImages } = resolveFilmDirectorMode(req.body);
@@ -2827,7 +2830,7 @@ app.post('/api/film/direct', asyncRoute(async (req, res) => {
     const previousEpisode = previous && ending ? { title: previous.title.slice(0, 200), ending: ending.slice(0, 600) } : undefined;
 
     type FilmDirectorDraft = {
-      title: string; logline: string; concept: string; story: string; screenplay: string;
+      title: string; logline: string; concept: string; story: string; screenplay: string; productionStyles?: unknown;
       scenes: Array<{ title: string; location: string; timeOfDay: string; durationSec: number; cameraMovement: string; narrationText: string; dialogueText?: string; speechTurns?: unknown; characterIds?: unknown; subtitleText: string; soundCue: string; imagePrompt: string; videoPrompt: string }>;
     };
     const { draft: parsed, warning: offlineDraftWarning } = await resolveFilmDirectorDraft(
@@ -2842,6 +2845,8 @@ app.post('/api/film/direct', asyncRoute(async (req, res) => {
 Idee: ${idea}
 Genre: ${genre}
 ${filmStyle.styles.length ? `Erkannte Produktionsästhetik: ${filmStyle.styles.join(', ')}. ${filmStyle.direction}. Setze den gewünschten Stil in den Bild- und Bewegungsprompts um. Bei mehreren Stilen beachte die ausdrücklich gewünschte Szenenzuordnung. Erfinde keine realen Aufnahmen, Bewegungsdaten oder dokumentarischen Belege.` : 'Leite den visuellen Stil aus der Filmidee ab.'}
+Ausgabeformat: ${specification.aspectRatio}. Qualitätsziel: professionelle filmische Inszenierung, kohärente Bewegung, natürliche Stimmen, konsistente Figuren und Beleuchtung. Keine erfundenen Qualitätsgarantien.
+Wenn kein expliziter Stil vorgegeben ist, wähle aus diesen IDs nur passende Produktionsästhetiken: ${FILM_STYLES.map(style => style.id).join(', ')}. Ausgeschlossene IDs: ${specification.excludedStyles.join(', ') || 'keine'}. Verwende productionStyles für deine Auswahl, oder [] wenn unklar.
 Ziel-Gesamtdauer: exakt ${targetDurationSec} Sekunden; niemals über 1200 Sekunden.
 ${charContext}
 ${roleDialogue ? `Nutze speechTurns in exakter Sprechreihenfolge und trage nur diese Sprecher-IDs ein: narrator (Erzähler), ${cast.map(item => `${item.id} (${item.name})`).join(', ')}. Nutze Erzähler und Figuren. Setze bei Dialogen bevorzugt Schuss/Gegenschuss ein: eine sichtbare sprechende Figur pro Szene, eigene Szenen für Erzähler oder gemischte Dialoge. Trage in characterIds ausschließlich die tatsächlich sichtbaren Figuren ein (nicht automatisch die Hauptfigur), ausschließlich IDs aus der Besetzung. Stimmen aus dem Off dürfen fehlen. Jede Zeile enthält ausschließlich ihren gesprochenen Wortlaut. Leere Liste für absichtlich sprecherfreie Szenen. Erfinde keine Audio-Referenzen.` : ''}
@@ -2858,6 +2863,7 @@ Gib ausschließlich dieses JSON-Schema zurück:
   "concept": "Visuelles und dramaturgisches Konzept",
   "story": "Zusammenhängende Inhaltsangabe",
   "screenplay": "Kurzes Drehbuch mit Dialog und Handlung",
+  "productionStyles": [],
   "scenes": [
     {
       "title": "Szenentitel",
@@ -2899,6 +2905,8 @@ Die ${sceneCount} durationSec-Werte müssen exakt ${targetDurationSec} ergeben.`
     return parsed;
     });
 
+    specification = resolveModelProductionStyles(specification, (parsed as FilmDirectorDraft).productionStyles);
+    filmStyle = { version: 1, styles: specification.styles, direction: specification.styles.map(id => FILM_STYLES.find(style => style.id === id)!.direction).join(' ') };
     const savedVoices = new Map<string, GeminiCastVoice>();
     if (directorVoice === 'gemini') {
       const voices = previous?.scenes.flatMap(scene => scene.speechTurns ?? []) ?? [];
@@ -2967,6 +2975,7 @@ Die ${sceneCount} durationSec-Werte müssen exakt ${targetDurationSec} ergeben.`
 
     const imageGenerationWarnings: string[] = [];
     if (offlineDraftWarning) imageGenerationWarnings.push(offlineDraftWarning);
+    if (fullClipMode && specification.aspectRatio === '16:9') imageGenerationWarnings.push('Der MP4-Export nutzt 16:9. Die vorhandenen LTX-Adapter verwenden feste Generierungsformate; native Querformat-Generierung ist nicht bestätigt.');
     if (filmStyle.styles.length > 1) {
       const ambiguous = mappedScenes.filter(scene => {
         const assigned = sceneFilmStyles(scene);
@@ -2998,6 +3007,7 @@ Die ${sceneCount} durationSec-Werte müssen exakt ${targetDurationSec} ergeben.`
       id: `proj-${Date.now()}`,
       ownerId: principal.id,
       directorMode: fullClipMode ? 'ltx-full' : 'storyboard',
+      productionSpecification: specification,
       ...(directorVoice !== undefined && { directorVoice }),
       title: parsed.title || 'Neuer Kurzfilm',
       logline: parsed.logline || idea,
@@ -3022,6 +3032,7 @@ Die ${sceneCount} durationSec-Werte müssen exakt ${targetDurationSec} ergeben.`
             logline: parsed.logline || idea,
             genre,
             targetDurationSec: totalSec,
+            productionSpecification: specification,
             concept: parsed.concept || '',
             story: parsed.story || '',
             screenplay: parsed.screenplay || '',
@@ -3237,6 +3248,7 @@ app.put('/api/projects/:id', asyncRoute(async (req, res) => {
     logline: prev.logline,
     genre: prev.genre,
     targetDurationSec: prev.targetDurationSec,
+    productionSpecification: prev.productionSpecification,
     concept: prev.concept,
     story: prev.story,
     screenplay: prev.screenplay,
@@ -3298,6 +3310,7 @@ app.post('/api/projects/:id/snapshots/:snapshotId/restore', asyncRoute(async (re
     logline: project.logline,
     genre: project.genre,
     targetDurationSec: project.targetDurationSec,
+    productionSpecification: project.productionSpecification,
     concept: project.concept,
     story: project.story,
     screenplay: project.screenplay,
@@ -3326,6 +3339,7 @@ app.post('/api/projects/:id/snapshots/:snapshotId/restore', asyncRoute(async (re
     scenes: restoredScenes,
     assets: sanitizeProjectAssets(snapshot.state.assets),
     targetDurationSec: restoredDuration,
+    productionSpecification: snapshot.state.productionSpecification,
     version: nextVersion,
     updatedAt: now,
     snapshots: [safetySnapshot, ...sanitizeProjectSnapshots(project.snapshots)].slice(0, 15),
