@@ -1,8 +1,10 @@
+import { MAX_VIDEO_SCENES } from './filmLimits.ts';
+
 /** Keep complete authored drafts, including the eight-shot PROJECT ZERO pilot. */
 export function prepareDirectorTimeline<T extends { durationSec: number }>(scenes: readonly T[], targetDurationSec: number, maxSceneDurationSec = 1200): T[] {
   if (!Number.isInteger(maxSceneDurationSec) || maxSceneDurationSec < 5 || maxSceneDurationSec > 1200 ||
       !Number.isInteger(targetDurationSec) || targetDurationSec < 20 || targetDurationSec > 1200 ||
-      !scenes.length || scenes.length > 30 || scenes.length * 5 > targetDurationSec || scenes.length * maxSceneDurationSec < targetDurationSec) {
+      !scenes.length || scenes.length > MAX_VIDEO_SCENES || scenes.length * 5 > targetDurationSec || scenes.length * maxSceneDurationSec < targetDurationSec) {
     throw new RangeError('Ungültiger Szenenplan für die gewünschte Filmlänge.');
   }
   const exact = scenes.every(scene => Number.isInteger(scene.durationSec) && scene.durationSec >= 5 && scene.durationSec <= maxSceneDurationSec) &&
