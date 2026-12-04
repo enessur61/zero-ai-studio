@@ -9,7 +9,7 @@ export interface OfflineFilmDraftInput {
 }
 export interface OfflineFilmDraftScene {
   title: string; location: string; timeOfDay: string; durationSec: number;
-  cameraMovement: string; narrationText: string; dialogueText?: string; speechTurns?: unknown; subtitleText: string; soundCue: string;
+  cameraMovement: string; narrationText: string; dialogueText?: string; speechTurns?: unknown; characterIds?: unknown; subtitleText: string; soundCue: string;
   imagePrompt: string; videoPrompt: string;
 }
 export interface OfflineFilmDraft {
