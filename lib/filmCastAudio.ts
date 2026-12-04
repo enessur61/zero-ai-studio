@@ -1,3 +1,4 @@
+import { canSynthesizeUnboundTurn } from './localVoiceFallback.ts';
 import type { FilmSpeechTurn, ProjectAsset } from '../src/types/zero.ts';
 import { CAST_VOICE_MODEL, type GeminiCastVoice } from './sceneSpeech.ts';
 import { audioBufferToWavBlob } from './localAudioSynth.ts';
@@ -38,9 +39,10 @@ export async function renderFilmCast(
   speakerLabel: (id: string) => string,
   signal?: AbortSignal,
   synthesizeRole?: (text: string, voice: GeminiCastVoice, signal: AbortSignal | undefined, speakerId: string) => Promise<string>,
+  localRoleFallback = false,
 ) {
   const sources = turns.map(turn => {
-    if (!turn.audioAssetId && (turn.geminiVoice ? Boolean(synthesizeRole) : turn.speakerId === 'narrator')) return undefined;
+    if (canSynthesizeUnboundTurn(turn, Boolean(synthesizeRole), localRoleFallback)) return undefined;
     const asset = assets.find(item => item.id === turn.audioAssetId && item.type === 'audio');
     if (!asset) throw new Error(`Aufnahme fehlt für ${speakerLabel(turn.speakerId)}: „${turn.text.slice(0, 65)}“.`);
     return asset.url;
