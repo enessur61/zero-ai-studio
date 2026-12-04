@@ -1,3 +1,6 @@
+import { MAX_VIDEO_SCENES } from './filmLimits.ts';
+import { splitDirectorShotTiming } from './filmDirectorProduction.ts';
+
 export interface OfflineFilmDraftInput {
   idea: string;
   genre: string;
@@ -80,9 +83,9 @@ export function buildOfflineFilmDraft(input: OfflineFilmDraftInput): OfflineFilm
   if (!idea) throw new Error('Für den Offline-Filmplan fehlt die Filmidee.');
   const requested = Number.isFinite(input.targetDurationSec) ? Math.round(input.targetDurationSec) : 80;
   const duration = Math.min(1200, Math.max(20, requested));
-  if (input.fullClipMode && duration > 300) throw new Error('Vollständiger LTX-Clip-Modus: maximal 300 Sekunden mit 30 Szenen.');
   if (!input.previousEpisode && duration <= (input.fullClipMode ? 80 : 120) && isProjectZeroPilot(idea)) return buildProjectZeroPilot(idea, duration, input.characterDescription?.trim(), input.roleDialogue);
-  const sceneCount = Math.max(4, Math.min(30, Math.ceil(duration / (input.fullClipMode ? 10 : 40))));
+  const sceneCount = Math.max(4, Math.min(input.fullClipMode ? MAX_VIDEO_SCENES : 30, Math.ceil(duration / (input.fullClipMode ? 10 : 40))));
+  const shotTiming = input.fullClipMode && duration >= 40 ? splitDirectorShotTiming(duration) : undefined;
   const baseDuration = Math.floor(duration / sceneCount);
   const remainder = duration % sceneCount;
   const instructions = idea.split(/[;\n]+/u).map(clause => clause.trim()).filter(Boolean);
@@ -99,7 +102,7 @@ export function buildOfflineFilmDraft(input: OfflineFilmDraftInput): OfflineFilm
     const beat = STORY_BEATS[beatIndex];
     const title = `${index + 1}. ${beat.title}`;
     const sceneIdea = `${narrativeIdea} ${beat.narration}`;
-    const sceneDuration = baseDuration + (index < remainder ? 1 : 0);
+    const sceneDuration = shotTiming?.[index] ?? (baseDuration + (index < remainder ? 1 : 0));
     // Keep visual/continuity prompts out of speech. Open with the actual idea
     // instead of reading the same generic line and character prompt in every scene.
     const ideaWords = narrativeIdea.split(/\s+/);
