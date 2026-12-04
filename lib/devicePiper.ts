@@ -1,6 +1,6 @@
 import { DEVICE_PIPER_MODEL, type DevicePiperRequest, type DevicePiperResponse } from './devicePiperContract.ts';
 
-export function createDevicePiperSession() {
+export function createDevicePiperSession(onDownloadProgress?: (label: string, percent: number) => void) {
   let worker: Worker | undefined;
   let busy = false;
   const dispose = () => { worker?.terminate(); worker = undefined; };
@@ -26,6 +26,10 @@ export function createDevicePiperSession() {
         };
         active.onerror = active.onmessageerror = () => finish(new Error('Die lokale Thorsten-Stimme konnte in diesem Browser nicht gestartet werden.'));
         active.onmessage = ({ data }: MessageEvent<DevicePiperResponse>) => {
+          if ('downloadProgress' in data) {
+            onDownloadProgress?.(data.downloadLabel, data.downloadProgress);
+            return;
+          }
           if ('wav' in data) finish(undefined, data.wav);
           else finish(new Error(data.error));
         };
