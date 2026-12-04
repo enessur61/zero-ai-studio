@@ -19,7 +19,7 @@ export function zeroGpuRequest(active: AbortSignal, fetcher: typeof fetch, provi
     active.throwIfAborted();
     if (!response.ok) {
       if (init.method === 'POST' && (response.status === 429 || response.status === 402)) {
-        throw new ZeroGpuProductionPausedError(provider + ': Hugging Face hat den Auftrag abgelehnt (HTTP ' + response.status + '). Kostenloser Auftrag nicht bestätigt; kein automatischer Neuversuch.', response.status === 402 ? 'quota' : 'busy');
+        throw new ZeroGpuProductionPausedError(provider + ': Hugging Face hat den Auftrag abgelehnt (HTTP ' + response.status + '). Kostenloser Auftrag nicht bestätigt; kein automatischer Neuversuch.', response.status === 429 ? 'busy' : 'unknown');
       }
       throw new Error(`${provider}: ZeroGPU-Anfrage fehlgeschlagen (HTTP ${response.status}).`);
     }
@@ -82,7 +82,7 @@ export async function readZeroGpuResult(events: Response, active: AbortSignal, p
       active.throwIfAborted();
       if (done) break;
       pending += decoder.decode(value, { stream: true });
-      if (pending.length > 256000) throw new Error('ZeroGPU-Ergebnisstream zu groß.');
+      if (pending.length > 256000) throw new Error(provider + ': ZeroGPU-Ergebnisstream zu groß.');
       pending = pending.replace(/\r\n/g, '\n');
       let end: number;
       while ((end = pending.indexOf('\n\n')) >= 0) {
@@ -145,7 +145,7 @@ export async function generateZeroGpuVideo(input: ZeroGpuVideoInput, signal?: Ab
   const result = await readZeroGpuResult(events, active, provider);
   const output = Array.isArray(result) ? result[0] : null;
   const file = output?.video ?? output;
-  if (typeof file?.url !== 'string') throw new Error('ZeroGPU-Modell hat keinen Videoclip geliefert.');
+  if (typeof file?.url !== 'string') throw new Error(provider + ': Das Modell hat keinen Videoclip geliefert.');
   const url = new URL(file.url, BASE);
   if (url.origin !== BASE || url.username || url.password || !/^\/(?:gradio_api\/)?file=/.test(url.pathname)) throw new Error('Unerwartete Videoquelle.');
   const response = await request(url.href);
