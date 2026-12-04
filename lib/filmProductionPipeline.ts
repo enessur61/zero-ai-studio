@@ -1,4 +1,4 @@
-import { sceneSpeechText } from './sceneSpeech.ts';
+import { sceneSpeechIdentity, sceneSpeechText } from './sceneSpeech.ts';
 import { MAX_VIDEO_EXPORT_BYTES } from './videoValidation.ts';
 import { prepareVoiceSceneTiming } from './voiceScenePlanning.ts';
 import { assignMatchingProjectMedia } from './productionMedia.ts';
@@ -225,7 +225,7 @@ export async function runAutonomousFilmProduction(
     // returned audio URL alone does not establish that the selected recording
     // or its matching text survived the save operation.
     const expectedSpeech = persistedScenes.map(scene => ({
-      text: sceneSpeechText(scene), subtitle: scene.subtitleText?.trim() || '', audio: scene.audioDataUrl,
+      text: sceneSpeechText(scene), identity: sceneSpeechIdentity(scene), subtitle: scene.subtitleText?.trim() || '', audio: scene.audioDataUrl,
     }));
     // A resumed cut with unchanged scene data already has a confirmed timeline.
     // Re-saving it creates another revision and can re-normalize its durations.
@@ -262,6 +262,9 @@ export async function runAutonomousFilmProduction(
       const expected = expectedSpeech[index];
       if (sceneSpeechText(saved) !== expected.text || (saved.subtitleText?.trim() || '') !== expected.subtitle) {
         throw new Error(`Sprechertext oder Untertitel in „${saved.title}“ wurden bei der Speicherung verändert. ZERO stoppt vor dem Export.`);
+      }
+      if (sceneSpeechIdentity(saved) !== expected.identity) {
+        throw new Error(`Sprecherrolle, Stimmenzuordnung oder Aufnahmeverknüpfung in „${saved.title}“ wurde bei der Speicherung verändert. ZERO stoppt vor dem Export.`);
       }
       if (saved.audioDataUrl && saved.audioDataUrl !== expected.audio) {
         throw new Error(`Sprecheraufnahme in „${saved.title}“ wurde bei der Speicherung verändert. ZERO stoppt vor dem Export.`);
