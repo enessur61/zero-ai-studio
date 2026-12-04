@@ -21,4 +21,15 @@ for (const idea of ['Eine Gärtnerin entdeckt eine leuchtende Pflanze im Wald.',
   assert.ok(actions.every(Boolean));
   assert.ok(new Set(actions).size > 1, 'a whole episode must not reuse just one action');
 }
+const continuation = buildOfflineFilmDraft({
+  idea: 'PROJECT ZERO – DIE NACHRICHT erreicht ein zweites Telefon.',
+  genre: 'Mystery',
+  targetDurationSec: 80,
+  fullClipMode: true,
+  previousEpisode: { title: 'Die erste Nachricht', ending: 'Am Ende ruft eine unbekannte Zeugin an.' },
+});
+assert.match(continuation.story, /Die erste Nachricht/);
+assert.match(continuation.screenplay, /unbekannte Zeugin/);
+assert.ok(continuation.scenes.every(scene => !scene.imagePrompt.includes('unbekannte Zeugin') && !sceneSpeechText(scene).includes('unbekannte Zeugin')));
+assert.notEqual(continuation.title, 'DIE NACHRICHT');
 console.log('offlineFilmDraft: 5 duration cases + location + blank-idea validation passed');

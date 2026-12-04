@@ -2750,42 +2750,31 @@ async function generateFreeFilmDirectorText(params: {
   }
 
   // Skip unavailable provider configurations before the verified model/quota selection.
-  const models = filterFilmTextModels(params.db.models);
-  const decision = chooseZeroChatModel(
-    models,
-    params.db.budgetGuard,
-    'gemini-3.8-flash',
-  );
-  if (!decision) {
-    throw new Error('ZERO findet kein konfiguriertes, aktiviertes und erfolgreich getestetes kostenlos freigegebenes Textmodell mit verfügbarem Kontingent.');
+  let models = filterFilmTextModels(params.db.models);
+  let lastError: unknown;
+  while (models.length > 0) {
+    const decision = chooseZeroChatModel(models, params.db.budgetGuard, 'gemini-3.8-flash');
+    if (!decision) break;
+    const cloudflare = decision.modelId === 'cloudflare-glm-4.7-flash';
+    // At most one attempt per provider, including a rejected quota reservation.
+    models = models.filter(model => cloudflare ? model.id.startsWith('gemini-') : model.id === 'cloudflare-glm-4.7-flash');
+    try {
+      if (cloudflare) return await generateCloudflareText({
+        systemPrompt: params.systemPrompt, prompt: params.prompt, maxTokens: params.maxTokens,
+      });
+      await reserveZeroBudgetModelAllowed(decision.modelId, 'FILM_DIRECTOR', params.db);
+      const response = await withSingleProviderAttempt(() => getGeminiClient().models.generateContent({
+        model: decision.modelId,
+        contents: [{ role: 'user', parts: [{ text: `${params.systemPrompt}\n\n${params.prompt}` }] }],
+        config: { responseMimeType: 'application/json', maxOutputTokens: params.maxTokens },
+      }));
+      const text = response.text?.trim() ?? '';
+      if (!text) throw new Error('Das kostenlose ZERO-Textmodell hat keine gültige Antwort geliefert.');
+      return { text, modelId: decision.modelId };
+    } catch (error) { lastError = error; }
   }
-
-  if (decision.modelId === 'cloudflare-glm-4.7-flash') {
-    const result = await generateCloudflareText({
-      systemPrompt: params.systemPrompt,
-      prompt: params.prompt,
-      maxTokens: params.maxTokens,
-    });
-    return result;
-  }
-
-  await reserveZeroBudgetModelAllowed(decision.modelId, 'FILM_DIRECTOR', params.db);
-  const response = await withSingleProviderAttempt(() =>
-    getGeminiClient().models.generateContent({
-      model: decision.modelId,
-      contents: [{
-        role: 'user',
-        parts: [{ text: `${params.systemPrompt}\n\n${params.prompt}` }],
-      }],
-      config: {
-        responseMimeType: 'application/json',
-        maxOutputTokens: params.maxTokens,
-      },
-    })
-  );
-  const text = response.text?.trim() ?? '';
-  if (!text) throw new Error('Das kostenlose ZERO-Textmodell hat keine gültige Antwort geliefert.');
-  return { text, modelId: decision.modelId };
+  if (lastError) throw lastError;
+  throw new Error('ZERO findet kein konfiguriertes, aktiviertes und erfolgreich getestetes kostenlos freigegebenes Textmodell mit verfügbarem Kontingent.');
 }
 
 
@@ -2811,6 +2800,10 @@ app.post('/api/film/direct', asyncRoute(async (req, res) => {
     const rawTargetDurationSec = Number(req.body?.targetDurationSec ?? 80);
     const targetDurationSec = Math.min(1200, Math.max(20, Number.isFinite(rawTargetDurationSec) ? Math.round(rawTargetDurationSec) : 80));
     const fullClipMode = req.body?.fullClipMode === true;
+    const directorVoice = req.body?.directorVoice;
+    if (directorVoice !== undefined && !['device', 'local', 'piper', 'none'].includes(directorVoice)) {
+      return res.status(400).json({ error: 'Unbekannte Sprecher-Einstellung.' });
+    }
     if (fullClipMode && targetDurationSec > 300) return res.status(400).json({ error: 'Vollständiger LTX-Clip-Modus: maximal 300 Sekunden mit 30 Szenen. Das allgemeine Exportlimit bleibt 1200 Sekunden.' });
     const sceneCount = Math.max(4, Math.min(30, Math.ceil(targetDurationSec / (fullClipMode ? 10 : 40))));
     const characterId = req.body?.characterId ? String(req.body.characterId) : '';
@@ -2828,13 +2821,20 @@ app.post('/api/film/direct', asyncRoute(async (req, res) => {
     if (seriesId && !continuityContext) return res.status(404).json({ error: 'Die ausgewählte Serie existiert nicht oder ist archiviert.' });
     if (continuityContext && (continuityContext.conflicts.length || continuityContext.semanticConflicts.length)) return res.status(409).json({ error: 'Die Serienkontinuität enthält Widersprüche. Bitte zuerst die Konflikte im Continuity-Bereich beheben.', code: 'CONTINUITY_CONFLICT', conflicts: continuityContext.conflicts, semanticConflicts: continuityContext.semanticConflicts });
 
+    const previous = continuityContext && [...continuityContext.series.projectIds].reverse()
+      .map(id => db.projects.find(project => project.id === id && project.ownerId === principal.id))
+      .find(project => project && ['Schnittbereit', 'Exportiert'].includes(project.status));
+    const lastScene = previous?.scenes.at(-1);
+    const ending = lastScene && sceneSpeechText(lastScene);
+    const previousEpisode = previous && ending ? { title: previous.title.slice(0, 200), ending: ending.slice(0, 600) } : undefined;
+
     type FilmDirectorDraft = {
       title: string; logline: string; concept: string; story: string; screenplay: string;
       scenes: Array<{ title: string; location: string; timeOfDay: string; durationSec: number; cameraMovement: string; narrationText: string; dialogueText?: string; subtitleText: string; soundCue: string; imagePrompt: string; videoPrompt: string }>;
     };
     const { draft: parsed, warning: offlineDraftWarning } = await resolveFilmDirectorDraft(
       { idea, genre, targetDurationSec, fullClipMode,
-        characterDescription: [char?.consistencyPrompt, continuityContext?.promptText].filter(Boolean).join(' '),
+        characterDescription: char?.consistencyPrompt, previousEpisode,
       }, offlineOnly, async () => {
     const modelResponse = await generateFreeFilmDirectorText({
       db,
@@ -2845,6 +2845,7 @@ Genre: ${genre}
 Ziel-Gesamtdauer: exakt ${targetDurationSec} Sekunden; niemals über 1200 Sekunden.
 ${charContext}
 ${continuityContext?.promptText ?? ''}
+${previousEpisode ? `Bisheriges Ende aus „${previousEpisode.title}“: ${previousEpisode.ending}. Setze die Handlung fort.` : ''}
 Erstelle exakt ${sceneCount} Szenen, deren Dauer zusammen exakt ${targetDurationSec} Sekunden ergibt. Jede Szene muss mindestens 5 Sekunden haben. ${fullClipMode ? 'Keine Szene darf länger als 10 Sekunden sein.' : ''} Halte die Felder kompakt, aber konkret.
 
 Gib ausschließlich dieses JSON-Schema zurück:
@@ -2932,6 +2933,8 @@ Die ${sceneCount} durationSec-Werte müssen exakt ${targetDurationSec} ergeben.`
     const newProject: StudioProject = {
       id: `proj-${Date.now()}`,
       ownerId: principal.id,
+      directorMode: fullClipMode ? 'ltx-full' : 'storyboard',
+      ...(directorVoice !== undefined && { directorVoice }),
       title: parsed.title || 'Neuer Kurzfilm',
       logline: parsed.logline || idea,
       genre,

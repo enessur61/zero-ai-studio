@@ -200,6 +200,9 @@ export interface StudioProject {
   assets: ProjectAsset[];
   snapshots: ProjectSnapshot[];
   status: 'Konzept' | 'In Produktion' | 'Schnittbereit' | 'Exportiert';
+  /** Production mode selected when the Director created the episode. */
+  directorMode?: 'storyboard' | 'ltx-full';
+  directorVoice?: 'device' | 'local' | 'piper' | 'none';
   version: number;
   createdAt: string;
   updatedAt: string;

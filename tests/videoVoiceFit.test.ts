@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { fitVideoVoiceTiming, startVideoAudioSource, videoAudioTiming, MAX_VOICE_PLAYBACK_RATE } from '../lib/videoAudioMix.ts';
+import { fitVideoVoiceTiming, hasUsableVoiceSignal, startVideoAudioSource, videoAudioTiming, MAX_VOICE_PLAYBACK_RATE } from '../lib/videoAudioMix.ts';
 
 const near = (a: number, b: number) => assert.ok(Math.abs(a - b) < 1e-9, `${a} != ${b}`);
 
@@ -60,4 +60,19 @@ test('varied scene lengths preserve bounds and playback rate', () => {
       near(t.sourceDurationSec / t.playbackRate, t.durationSec);
     }
   }
+});
+
+test('voice signal must be audible and changing within the playback window', () => {
+  const sampleRate = 1000;
+  const pcm = new Float32Array(sampleRate * 2);
+  const buffer = { sampleRate, length: pcm.length, numberOfChannels: 1, getChannelData: () => pcm } as AudioBuffer;
+  const timing = fitVideoVoiceTiming(2, 1, 0, 1);
+  assert.equal(hasUsableVoiceSignal(buffer, timing), false);
+  pcm.fill(0.5);
+  assert.equal(hasUsableVoiceSignal(buffer, timing), false);
+  pcm.fill(0);
+  pcm[4] = 0.9;
+  for (let index = 1500; index < 1550; index++) pcm[index] = index % 2 ? 0.08 : -0.08;
+  assert.equal(hasUsableVoiceSignal(buffer, timing), false);
+  assert.equal(hasUsableVoiceSignal(buffer, { ...timing, sourceOffsetSec: 1 }), true);
 });

@@ -41,6 +41,7 @@ export interface FilmProductionPipelineServices {
   loadArchivedClips?(project: StudioProject, signal?: AbortSignal): Promise<ReadonlyMap<string, string>>;
   /** Render a different soundtrack for an existing cut without writing project data. */
   preserveProject?: boolean;
+  savePartialVoiceovers?(projectId: string, scenes: FilmScene[], signal?: AbortSignal): Promise<void>;
   saveProject(projectId: string, scenes: FilmScene[], signal?: AbortSignal): Promise<StudioProject>;
   renderVideo(
     project: StudioProject,
@@ -127,7 +128,19 @@ export async function runAutonomousFilmProduction(
   let voiceoversReady = preparedVoice.voiceoversReady;
   if (services.requireVoiceover && (!voiceoversReady || scenes.some(scene => sceneSpeechText(scene) && !scene.audioDataUrl))) {
     const detail = preparedVoice.warnings.find(warning => warning.includes('Voiceover nicht verfügbar'));
-    throw new Error(detail ?? 'Die gewählte deutsche Stimme konnte nicht für alle Szenen erzeugt werden.');
+    const failure = detail ?? 'Die gewählte deutsche Stimme konnte nicht für alle Szenen erzeugt werden.';
+    if (!services.preserveProject && services.savePartialVoiceovers && scenes.some((scene, index) =>
+      scene.audioDataUrl && scene.audioDataUrl !== project.scenes[index].audioDataUrl)) {
+      try {
+        await services.savePartialVoiceovers(project.id, scenes, signal);
+        throwIfAborted(signal);
+      } catch {
+        throwIfAborted(signal);
+        throw new Error(`${failure} Fertige neue Aufnahmen konnten nicht im Projekt gesichert werden.`);
+      }
+      throw new Error(`${failure} Fertige Aufnahmen sind gespeichert und werden beim Fortsetzen wiederverwendet.`);
+    }
+    throw new Error(failure);
   }
 
   let plannedScenes = scenes;

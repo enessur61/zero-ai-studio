@@ -269,7 +269,11 @@ let carrierStartCount = 0, carrierStopCount = 0;
 class FakeAudioContext {
   state = 'running'; currentTime = 0; destination = {};
   constructor() { if (recorderMode === 'audio-suspended' || recorderMode === 'audio-resume-pending') this.state = 'suspended'; }
-  async decodeAudioData() { return { duration: 1 }; }
+  async decodeAudioData() {
+    const sampleRate = 8000;
+    const pcm = Float32Array.from({ length: sampleRate }, (_, index) => Math.sin(index / 8) * 0.1);
+    return { duration: 1, sampleRate, length: pcm.length, numberOfChannels: 1, getChannelData: () => pcm };
+  }
   createMediaStreamDestination() { const dest = { stream: new FakeMediaStream([new FakeTrack('audio')]) }; mediaDestinations.add(dest); return dest; }
   createBufferSource() { return { playbackRate: { value: 1 }, connect(node) { return node; }, start(when, offset, duration) { audioSourceStarts.push({ when, offset, duration }); }, stop() { sourceStopCount += 1; } }; }
   createOscillator() { let connectedGain; const isCarrier = () => mediaDestinations.has(connectedGain?.destination); return { connect(node) { connectedGain = node; return node; }, start() { if (isCarrier()) carrierStartCount += 1; }, stop() { if (isCarrier()) carrierStopCount += 1; else keepAliveStopCount += 1; }, disconnect() {} }; }

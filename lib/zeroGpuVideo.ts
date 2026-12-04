@@ -6,6 +6,20 @@ export interface ZeroGpuVideoInput { prompt: string; image?: Blob; seed?: number
 
 export class ZeroGpuProductionPausedError extends Error {}
 
+function pausedByProvider(payload: string): ZeroGpuProductionPausedError {
+  let message: unknown;
+  try { message = JSON.parse(payload); } catch { message = payload; }
+  if (message && typeof message === 'object') {
+    const fields = message as Record<string, unknown>;
+    message = [fields.message, fields.error, fields.detail].find(value => typeof value === 'string');
+  }
+  const quota = typeof message === 'string' &&
+    /(?:\b(?:zerogpu|gpu)\s+quota\b.{0,30}\b(?:exceeded|exhausted)\b|\b(?:exceeded|exhausted)\b.{0,35}\b(?:zerogpu|gpu)\s+quota\b)/i.test(message);
+  return new ZeroGpuProductionPausedError(quota
+    ? 'Hugging Face meldet ein ausgeschöpftes ZeroGPU-Kontingent. Die Episode kann später fortgesetzt werden.'
+    : 'Hugging Face hat die Clip-Erzeugung abgebrochen. Der genaue Grund ist unbestätigt.');
+}
+
 function zeroGpuRequest(active: AbortSignal, fetcher: typeof fetch) {
   return async (url: string, init: RequestInit = {}) => {
     active.throwIfAborted();
@@ -97,7 +111,7 @@ export async function generateZeroGpuVideo(input: ZeroGpuVideoInput, signal?: Ab
         const block = pending.slice(0, end); pending = pending.slice(end + 2);
         const event = block.split('\n').find(line => line.startsWith('event:'))?.slice(6).trim();
         const data = block.split('\n').filter(line => line.startsWith('data:')).map(line => line.slice(5).trimStart()).join('\n');
-        if (event === 'error') throw new ZeroGpuProductionPausedError('Hugging Face hat die Clip-Erzeugung abgebrochen. Der genaue Grund ist unbestätigt.');
+        if (event === 'error') throw pausedByProvider(data);
         if (event === 'complete') { result = JSON.parse(data); break; }
       }
       if (result !== undefined) break;

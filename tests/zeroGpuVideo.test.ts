@@ -52,6 +52,12 @@ test('a provider stream error pauses the job without assuming quota exhaustion',
     error instanceof ZeroGpuProductionPausedError && /Grund ist unbestätigt/.test(error.message));
   assert.equal(calls.length, 4);
 });
+test('an explicit GPU quota message pauses without retrying or relaying provider text', async () => {
+  const { calls, fetcher } = fixture({ events: 'event: error\ndata: {"message":"You have exceeded your GPU quota"}\n\n' });
+  await assert.rejects(generateZeroGpuVideo({ prompt: 'Move the actor' }, undefined, fetcher),
+    (error: unknown) => error instanceof ZeroGpuProductionPausedError && /ausgeschöpftes ZeroGPU-Kontingent/.test(error.message));
+  assert.equal(calls.length, 4);
+});
 test('reject result URL outside the fixed Space',async()=>{
   const {calls,fetcher}=fixture({output:[{video:{url:'https://example.com/gradio_api/file=/tmp/clip.mp4'}}]});await assert.rejects(generateZeroGpuVideo({prompt:'Move the actor'},undefined,fetcher),/Unerwartete Videoquelle/);assert.equal(calls.length,4);
 });

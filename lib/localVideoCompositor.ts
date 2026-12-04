@@ -18,7 +18,7 @@ import { chooseProductionRecorder, cpuMp4Ready, convertRecordedWebmOnOwnServer }
 import { CPU_MP4_MAX_INPUT_BYTES, CPU_MP4_MAX_DURATION_SEC } from './cpuMp4ExportPolicy.ts';
 import { createContinuousAudioCarrier } from './continuousAudioCarrier.ts';
 import { buildVideoSubtitleCues, subtitleAtFrame, videoSubtitlesToSrt, drawCurrentSceneSubtitle, type SubtitleCue } from './videoSubtitles.ts';
-import { videoAudioGains, videoAudioTiming, fitDecodedVoiceTiming, assertCompleteVoiceTiming, startVideoAudioSource, voiceGainEnvelope, type VideoAudioTiming } from './videoAudioMix.ts';
+import { videoAudioGains, videoAudioTiming, fitDecodedVoiceTiming, hasUsableVoiceSignal, assertCompleteVoiceTiming, startVideoAudioSource, voiceGainEnvelope, type VideoAudioTiming } from './videoAudioMix.ts';
 import { musicGainEnvelope, scheduleMusicGain, type GainPoint } from './videoAudioEnvelope.ts';
 import { assertClipCoversScene } from './fullSceneClips.ts';
 
@@ -440,6 +440,12 @@ export async function renderTimelineVideo(
             }
             throwIfAborted();
             const voiceTiming = fitDecodedVoiceTiming(voiceBuf, renderDuration, timing.startSec, timing.durationSec);
+            if (!hasUsableVoiceSignal(voiceBuf, voiceTiming)) {
+              const warning = `Die Sprecheraufnahme für „${sc.title}“ enthält im Szenenfenster kein brauchbares Sprachsignal.`;
+              if (options.requireSceneVoiceovers) throw new Error(warning);
+              mediaWarnings.push(warning);
+              continue;
+            }
             assertCompleteVoiceTiming(voiceTiming, options.requireSceneVoiceovers === true, sc.title);
             const voiceSource = audioCtx.createBufferSource();
             voiceSource.buffer = voiceBuf;

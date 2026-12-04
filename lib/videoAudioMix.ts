@@ -69,6 +69,30 @@ export interface DecodedVoiceSamples {
   getChannelData?(channel: number): Float32Array;
 }
 
+/** Require a changing signal in the part of the recording the film will actually play. */
+export function hasUsableVoiceSignal(buffer: AudioBuffer, timing: FittedVoiceTiming): boolean {
+  const { sampleRate, length, numberOfChannels } = buffer;
+  const start = Math.floor((timing.sourceOffsetSec ?? 0) * sampleRate);
+  const end = Math.min(length, start + Math.ceil(timing.sourceDurationSec * sampleRate));
+  const minimumActiveSamples = Math.ceil(0.02 * sampleRate);
+
+  for (let channel = 0; channel < numberOfChannels; channel++) {
+    const samples = buffer.getChannelData(channel);
+    let activeSamples = 0;
+    let low = Infinity;
+    let high = -Infinity;
+    for (let index = start; index < end; index++) {
+      const sample = samples[index];
+      if (Math.abs(sample) < 0.001 || !Number.isFinite(sample)) continue;
+      activeSamples++;
+      low = Math.min(low, sample);
+      high = Math.max(high, sample);
+      if (activeSamples >= minimumActiveSamples && high - low >= 0.002) return true;
+    }
+  }
+  return false;
+}
+
 /** Retain the natural playback rate when excess duration is only digital silence.
  * Skip bounded digital silence at the start; inspect at most two seconds at the tail.
  * Preserve an 80ms quiet tail and require every channel to be quiet below -80dBFS.

@@ -4,6 +4,7 @@ export interface OfflineFilmDraftInput {
   targetDurationSec: number;
   fullClipMode?: boolean;
   characterDescription?: string;
+  previousEpisode?: { title: string; ending: string };
 }
 export interface OfflineFilmDraftScene {
   title: string; location: string; timeOfDay: string; durationSec: number;
@@ -77,7 +78,7 @@ export function buildOfflineFilmDraft(input: OfflineFilmDraftInput): OfflineFilm
   const requested = Number.isFinite(input.targetDurationSec) ? Math.round(input.targetDurationSec) : 80;
   const duration = Math.min(1200, Math.max(20, requested));
   if (input.fullClipMode && duration > 300) throw new Error('Vollständiger LTX-Clip-Modus: maximal 300 Sekunden mit 30 Szenen.');
-  if (duration <= (input.fullClipMode ? 80 : 120) && isProjectZeroPilot(idea)) return buildProjectZeroPilot(idea, duration, input.characterDescription?.trim());
+  if (!input.previousEpisode && duration <= (input.fullClipMode ? 80 : 120) && isProjectZeroPilot(idea)) return buildProjectZeroPilot(idea, duration, input.characterDescription?.trim());
   const sceneCount = Math.max(4, Math.min(30, Math.ceil(duration / (input.fullClipMode ? 10 : 40))));
   const baseDuration = Math.floor(duration / sceneCount);
   const remainder = duration % sceneCount;
@@ -113,11 +114,13 @@ export function buildOfflineFilmDraft(input: OfflineFilmDraftInput): OfflineFilm
     };
   });
   const title = idea.split(/[.!?]/)[0].slice(0, 72) || 'ZERO Offline Film';
+  const previous = input.previousEpisode;
+  const recap = previous ? `Anschluss an „${previous.title}“: ${previous.ending}\n\n` : '';
   return {
     title, logline: idea,
     concept: `Offline erstellter ${input.genre || 'filmischer'} Storyboard-Entwurf mit ${sceneCount} Szenen.`,
-    story: `${idea} Die Geschichte entwickelt sich in ${sceneCount} dramaturgischen Schritten von einem ungewöhnlichen Signal bis zu einer offenen Schlusswendung.`,
-    screenplay: scenes.map((scene) => `${scene.title}\n${scene.subtitleText}`).join('\n\n'),
+    story: `${recap}${idea} Die Geschichte entwickelt sich in ${sceneCount} dramaturgischen Schritten von einem ungewöhnlichen Signal bis zu einer offenen Schlusswendung.`,
+    screenplay: recap + scenes.map((scene) => `${scene.title}\n${scene.subtitleText}`).join('\n\n'),
     scenes,
   };
 }

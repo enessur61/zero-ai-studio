@@ -70,11 +70,12 @@ export function FilmDirectorView({
   const [generateImages, setGenerateImages] = useState(true);
   const [offlineOnly, setOfflineOnly] = useState(true);
   const [fullClipMode, setFullClipMode] = useState(false);
+  const [sendClipReferences, setSendClipReferences] = useState(false);
   const [zeroGpuCheck, setZeroGpuCheck] = useState({ checking: false, message: '' });
   const zeroGpuCheckRef = useRef<AbortController | null>(null);
   const [allowOwnServerCpuMp4, setAllowOwnServerCpuMp4] = useState(false);
   const [mixProjectMusic, setMixProjectMusic] = useState(true);
-  const [voiceMode, setVoiceMode] = useState<'device' | 'local' | 'piper' | 'none'>('device');
+  const [voiceMode, setVoiceMode] = useState<NonNullable<StudioProject['directorVoice']>>('device');
   const [piperStatus, setPiperStatus] = useState('');
   const generateVoice = voiceMode !== 'none';
   const requestNarration = (text: string, signal?: AbortSignal) => {
@@ -196,7 +197,9 @@ export function FilmDirectorView({
   const [activeProjectId, setActiveProjectId] = useState(projects[0]?.id ?? '');
   const activeProjectIdRef = useRef(activeProjectId);
   const activeProject = projects.find((p) => p.id === activeProjectId) ?? projects[0];
-  const activePause = fullClipMode && pausedProduction?.projectId === activeProject?.id ? pausedProduction : null;
+  const activePause = pausedProduction?.projectId === activeProject?.id ? pausedProduction : null;
+  const canResumeEpisode = activeProject && (activeProject.directorMode === 'ltx-full' ||
+    (activeProject.directorMode === 'storyboard' && ['Konzept', 'In Produktion'].includes(activeProject.status)) || fullClipMode);
   videoShareGateRef.current.updateCurrent(productionVideo, productionVideoProjectId, activeProject?.id ?? '');
 
   // A rendered episode can retain a large 20-minute Blob. Release it when the
@@ -355,9 +358,11 @@ export function FilmDirectorView({
     if ((!resumeProjectId && !idea.trim()) || !canStartVideoProduction(productionAbortControllerRef.current)) return;
     const localFinish = finishMode !== undefined;
     const revoiceSavedCut = finishMode === 'device';
-    const selectedVoice = revoiceSavedCut ? 'device' : voiceMode;
+    const resumeProject = projects.find(project => project.id === resumeProjectId);
+    const selectedVoice = revoiceSavedCut ? 'device' : resumeProject?.directorVoice ?? voiceMode;
     const useVoice = selectedVoice !== 'none';
-    const strictClipRun = fullClipMode && !localFinish;
+    const savedMode = resumeProject?.directorMode;
+    const strictClipRun = !localFinish && (savedMode ? savedMode === 'ltx-full' : fullClipMode);
     const reuseArchivedClips = Boolean(resumeProjectId) && !strictClipRun;
     if (!resumeProjectId && fullClipMode && targetDurationSec > 300) { setError('Vollständiger LTX-Clip-Modus: höchstens 300 Sekunden.'); return; }
     setDirecting(true);
@@ -410,6 +415,20 @@ export function FilmDirectorView({
     try {
       const voiceTimingContext = prewarmedAudioContext;
       let draftVersion: number | undefined;
+      async function persistProductionScenes(projectId: string, scenes: StudioProject['scenes'], status: 'In Produktion' | 'Schnittbereit', signal?: AbortSignal) {
+        const { project } = await apiRequest<{ project: StudioProject }>(`/api/projects/${projectId}`, {
+          method: 'PUT',
+          body: JSON.stringify({ scenes, status, expectedVersion: draftVersion,
+            snapshotNote: status === 'In Produktion' ? 'Fertige Sprecheraufnahmen vor Unterbrechung' : 'ZERO autonome Episode: Szenen und Sprecheraufnahmen' }),
+          signal,
+        });
+        if (isCurrentProduction() && !abortController.signal.aborted) {
+          onProjectUpdated(project);
+          activeProjectIdRef.current = project.id;
+          setActiveProjectId(project.id);
+        }
+        return project;
+      }
       const readArchive = async (projectId: string, signal?: AbortSignal) => {
         const { assets } = await apiRequest<{ assets: ArchivedSceneClip[] }>(`/api/projects/${encodeURIComponent(projectId)}/videos`, { signal });
         if (!Array.isArray(assets)) throw new Error('Das Clip-Archiv konnte nicht geprüft werden.');
@@ -441,6 +460,7 @@ export function FilmDirectorView({
               characterId,
               offlineOnly,
               fullClipMode,
+              directorVoice: selectedVoice,
               generateImages: !offlineOnly && generateImages,
               ...(selectedSeriesId ? { seriesId: selectedSeriesId } : {}),
             }),
@@ -467,23 +487,13 @@ export function FilmDirectorView({
         preferredVoice: useVoice ? selectedVoice === 'local' ? 'local' : 'piper' : undefined,
         measureVoiceDuration: useVoice && voiceTimingContext ? (url, signal) => measureVideoVoiceDuration(voiceTimingContext, url, signal) : undefined,
         stopVoiceoversAfterError: (error) => Boolean(deviceVoice) || error instanceof PiperUnavailableError || error instanceof TypeError || (error instanceof ApiRequestError && [401, 403, 404, 429, 502, 503, 504].includes(error.status)),
-        saveProject: async (projectId, scenes, signal) => {
-          const saved = await apiRequest<{ project: StudioProject }>(`/api/projects/${projectId}`, {
-            method: 'PUT',
-            body: JSON.stringify({
-              scenes,
-              status: 'Schnittbereit',
-              snapshotNote: 'ZERO autonome Episode: Szenen und verfügbare Voiceovers',
-              expectedVersion: draftVersion,
-            }),
-            signal,
-          });
-          if (isCurrentProduction() && !abortController.signal.aborted) {
-            onProjectUpdated(saved.project);
-            activeProjectIdRef.current = saved.project.id;
-            setActiveProjectId(saved.project.id);
+        saveProject: (id, scenes, signal) => persistProductionScenes(id, scenes, 'Schnittbereit', signal),
+        savePartialVoiceovers: async (id, scenes, signal) => {
+          const saved = await persistProductionScenes(id, scenes, 'In Produktion', signal);
+          if (saved.id !== id || scenes.some(scene => scene.audioDataUrl &&
+              saved.scenes.find(item => item.id === scene.id)?.audioDataUrl !== scene.audioDataUrl)) {
+            throw new Error('Das Studio hat die Sprachaufnahmen nicht vollständig gespeichert.');
           }
-          return saved.project;
         },
         loadArchivedClips: reuseArchivedClips ? async (project, signal) => {
           deviceVoice?.dispose();
@@ -506,7 +516,9 @@ export function FilmDirectorView({
           return prepareFullSceneClips(project.scenes, {
             findArchived: (scene, signal) => findCompleteArchivedClip(project.id, scene, assets, signal),
             generate: async (scene, durationSec, previous, signal) => {
-              const { image, continuesShot, warning } = await prepareDirectorClipReference(project.scenes, scene, project.id, previous, characters, signal);
+              const { image, continuesShot, warning } = sendClipReferences
+                ? await prepareDirectorClipReference(project.scenes, scene, project.id, previous, characters, signal)
+                : {};
               if (warning && isCurrentProduction()) setProductionWarnings(current => [...current, `${scene.title} · ${warning}`]);
               const motion = scene.videoPrompt.replace(/Renderstil:\s*Figur 2D\./gi, '');
               const prompt = [continuesShot ? 'Continue the reference frame naturally; preserve identity, clothes and lighting.' : image ? 'Preserve character identity and clothing from the reference.' : '', motion, scene.imagePrompt, scene.location].filter(Boolean).join('. ').trim().slice(0, 2000);
@@ -814,9 +826,13 @@ export function FilmDirectorView({
               <option value="full">LTX 2.3 · vollständige KI-Szenenclips (experimentell)</option>
             </select>
           </label>
-          {fullClipMode && (
+          {(fullClipMode || activeProject?.directorMode === 'ltx-full') && (
             <div className="space-y-1">
-              <p className="text-[11px] text-slate-400">Hugging Face ZeroGPU mit begrenztem kostenlosen Kontingent. ZERO übermittelt den Prompt und gegebenenfalls ein Schnittbild, Szenenbild oder gespeichertes Figurenporträt. Verwende nur Bilder, die du dafür freigeben darfst. Max. 10 Sekunden pro Szene, 300 Sekunden pro Film. Archivierte Clips bleiben bei Fehlern erhalten.</p>
+              <p className="text-[11px] text-slate-400">LTX erhält den Szenenprompt im öffentlichen Hugging-Face-Space. Maximal 10 Sekunden pro Szene und 300 Sekunden pro Film. Das kostenlose Kontingent ist begrenzt.</p>
+              <label className="flex min-h-[44px] items-center gap-2 text-xs text-slate-300">
+                <input type="checkbox" checked={sendClipReferences} disabled={directing} onChange={event => setSendClipReferences(event.target.checked)} />
+                Schnittbilder und Figurenreferenzen für diese Produktion an den öffentlichen LTX-Space übermitteln
+              </label>
               <button type="button" onClick={handleZeroGpuCheck} disabled={directing || zeroGpuCheck.checking} className="min-h-[44px] rounded-lg border border-white/10 px-3 text-xs text-white disabled:opacity-40">ZeroGPU-Verfügbarkeit prüfen</button>
               <p role="status" className="text-[11px] text-slate-300">{zeroGpuCheck.message}</p>
             </div>
@@ -851,6 +867,9 @@ export function FilmDirectorView({
               <option value="none">Ohne Sprecherstimme</option>
             </select>
           </label>
+          {canResumeEpisode && activeProject?.directorVoice && (
+            <p className="text-xs text-slate-400">Beim Fortsetzen bleibt die ursprünglich gewählte Sprecher-Einstellung erhalten.</p>
+          )}
           {voiceMode === 'device' && <p className="text-xs text-slate-400">Beim ersten Einsatz lädt ZERO das Sprachmodell und die Aussprache-Dateien. Der Sprechertext wird auf deinem Gerät verarbeitet.</p>}
           {voiceMode === 'piper' && <p role="status" className="text-xs text-slate-400">{piperStatus}</p>}
           <label className="flex items-center gap-2 text-xs text-slate-300 min-h-[40px] cursor-pointer">
@@ -890,10 +909,10 @@ export function FilmDirectorView({
               {directing ? 'ZERO produziert die Episode...' : 'Film produzieren (MP4)'}
             </button>
           )}
-          {fullClipMode && activeProject && !activePause && (
+          {canResumeEpisode && !activePause && (
             <button type="button" disabled={directing} onClick={() => void produceFilm(activeProject.id)}
               className="w-full min-h-[44px] rounded-xl border border-blue-400/40 px-4 text-sm text-blue-200 disabled:opacity-50">
-              KI-Produktion für „{activeProject.title}“ fortsetzen
+              „{activeProject.title}“ fortsetzen
             </button>
           )}
           {activeProject && (
