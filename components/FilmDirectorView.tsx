@@ -14,7 +14,7 @@ import { suggestProjectMusic } from '../lib/productionMedia.ts';
 import { audioFileDataUrl, renderFilmCast } from '../lib/filmCastAudio.ts';
 import { generateQwenGermanTake, prepareQwenCast, qwenRoleLabel, QWEN_ROLE_MODEL, type QwenGermanVoice } from '../lib/zeroGpuVoice.ts';
 import { GEMINI_CAST_TTS_MODEL, GEMINI_CAST_VOICES, isGeminiCastVoice, sceneSpeechText, spokenGermanText, type GeminiCastVoice } from '../lib/sceneSpeech.ts';
-import { narratorDirectionForScene, type NarratorDirection } from '../lib/narratorDirection.ts';
+import { actorDirectionForLine, narratorDirectionForScene, type NarratorDirection } from '../lib/narratorDirection.ts';
 import { shareOrDownloadVideo } from '../lib/videoExport.ts';
 import { SubtitleDownloadButton } from './SubtitleDownloadButton.tsx';
 import { ObjectUrlLease } from '../lib/objectUrlLease.ts';
@@ -614,7 +614,7 @@ export function FilmDirectorView({
             (url, signal) => decodeAudioFromUrl(voiceTimingContext, url, signal),
             async (text, signal) => (await generateNarration(text, signal, direction)).audioDataUrl, speakerLabel, signal,
             selectedVoice === 'gemini' ? (text, voice, activeSignal, speakerId) =>
-              generateGeminiLine(text, voice, activeSignal, speakerId === 'narrator' ? direction : undefined) : undefined);
+              generateGeminiLine(text, voice, activeSignal, speakerId === 'narrator' ? direction : actorDirectionForLine(scene, text)) : undefined);
         } : undefined,
         requireVoiceover: useVoice,
         preserveProject: revoiceSavedCut,
