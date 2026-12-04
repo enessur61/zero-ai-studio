@@ -1,0 +1,70 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { buildDirectorModelPrompt, routeDirectorClip, DIRECTOR_CLIP_CAPABILITIES } from '../lib/directorModelRouter.ts';
+import { applyFilmStyle, detectFilmStyleIntent, FILM_STYLES, sceneFilmStyles, sameSceneFilmStyle } from '../lib/filmStyleIntent.ts';
+
+const base = { scene: { title: 'Shot', imagePrompt: 'detective', videoPrompt: 'runs' }, durationSec: 8,
+  sendClipReferences: false, sendAudioReferences: false, useVoice: true, singleActorDialogue: false,
+  hasCharacterDialogue: false, hasImage: false, hasVoiceAudio: false };
+for (const style of FILM_STYLES) test(`routes ${style.id} aesthetic without claiming native workflow or live availability`, () => {
+  const scene = applyFilmStyle(base.scene, { version: 1, styles: [style.id], direction: style.direction });
+  assert.deepEqual(routeDirectorClip({ ...base, scene }), { model: 'ltx23', styles: [style.id] });
+  assert.equal(DIRECTOR_CLIP_CAPABILITIES.ltx23.availability, 'runtime-check-required');
+});
+test('one authorized visible speaker uses the audio adapter without a silent fallback', () => {
+  const shot = { ...base, sendClipReferences: true, sendAudioReferences: true, singleActorDialogue: true,
+    hasCharacterDialogue: true, hasImage: true, hasVoiceAudio: true };
+  assert.equal(routeDirectorClip(shot).model, 'ltx25audio');
+  assert.throws(() => routeDirectorClip({ ...shot, hasImage: false }), /Bildreferenz/);
+  assert.throws(() => routeDirectorClip({ ...shot, hasVoiceAudio: false }), /Sprecheraufnahme/);
+  for (const consent of [{ sendClipReferences: false }, { sendAudioReferences: false }, { useVoice: false }]) {
+    assert.equal(routeDirectorClip({ ...shot, ...consent }).model, 'ltx23');
+  }
+  const mixed = routeDirectorClip({ ...shot, singleActorDialogue: false });
+  assert.equal(mixed.model, 'ltx23');
+  assert.match(mixed.warning ?? '', /Lippensynchronisation ist unbestätigt/);
+});
+test('invalid clip timing is rejected before any external work', () => {
+  for (const durationSec of [NaN, Infinity, 0, 0.99, 10.01, 1200]) assert.throws(() => routeDirectorClip({ ...base, durationSec }), /Produktionsdauer/);
+  assert.equal(routeDirectorClip({ ...base, durationSec: 10 }).model, 'ltx23');
+});
+test('canonical directions are not confused with other styles inside their own wording', () => {
+  for (const style of FILM_STYLES) {
+    const scene = { imagePrompt: style.direction + ' detective', videoPrompt: style.direction + ' walks' };
+    assert.deepEqual(sceneFilmStyles(scene), [style.id]);
+  }
+});
+test('style change blocks a continuation reference while legacy shots remain compatible', () => {
+  const anime = applyFilmStyle(base.scene, detectFilmStyleIntent('Anime'));
+  const real = applyFilmStyle(base.scene, detectFilmStyleIntent('Realfilm'));
+  assert.equal(sameSceneFilmStyle(anime, real), false);
+  assert.equal(sameSceneFilmStyle(anime, base.scene), false);
+  assert.equal(sameSceneFilmStyle(anime, anime), true);
+  assert.equal(sameSceneFilmStyle({}, {}), true);
+});
+test('short prompts preserve existing provider request ordering and remove legacy render hint', () => {
+  const scene = { videoPrompt: 'runs. Renderstil: Figur 2D.', imagePrompt: 'detective', location: 'street' };
+  assert.deepEqual(buildDirectorModelPrompt(scene, false, false), { prompt: 'runs. . detective. street' });
+  assert.match(buildDirectorModelPrompt(scene, true, true).prompt, /^Continue the reference frame naturally/);
+});
+test('quality preflight preserves motion and flags truncated supplementary context', () => {
+  const scene = { videoPrompt: 'run '.repeat(400), imagePrompt: 'image '.repeat(600), location: 'street' };
+  const built = buildDirectorModelPrompt(scene, true, false);
+  assert.ok(built.prompt.includes(scene.videoPrompt.trim()));
+  assert.ok(built.prompt.length <= 2000);
+  assert.match(built.warning ?? '', /gekürzt/);
+  assert.throws(() => buildDirectorModelPrompt({ ...scene, videoPrompt: 'x'.repeat(2001) }, false, false), /Keine automatische Kürzung/);
+  assert.throws(() => buildDirectorModelPrompt({ ...scene, videoPrompt: 'Renderstil: Figur 2D.' }, false, false), /Bewegungsanweisung/);
+});
+
+test('style direction alone is not a movement instruction', () => {
+  const styled = applyFilmStyle({ videoPrompt: '', imagePrompt: 'detective', location: 'street' }, detectFilmStyleIntent('Anime'));
+  assert.deepEqual(applyFilmStyle(styled, detectFilmStyleIntent('Anime')), styled);
+  assert.throws(() => buildDirectorModelPrompt(styled, false, false), /Bewegungsanweisung/);
+});
+test('style decoration does not silently truncate authored scene direction', () => {
+  const scene = { videoPrompt: 'run '.repeat(600) + 'jump', imagePrompt: 'detective', location: 'street' };
+  const styled = applyFilmStyle(scene, detectFilmStyleIntent('Anime'));
+  assert.ok(styled.videoPrompt.endsWith(scene.videoPrompt));
+  assert.throws(() => buildDirectorModelPrompt(styled, false, false), /Keine automatische Kürzung/);
+});

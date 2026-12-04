@@ -1,0 +1,78 @@
+export interface SpeechSamples {
+  sampleRate: number;
+  length: number;
+  numberOfChannels: number;
+  getChannelData(channel: number): Float32Array;
+}
+
+/** Compact frame-aligned amplitude cues, not phoneme or speaker recognition. */
+export function speechMouthFrames(buffer: SpeechSamples, durationSec: number, playbackRate: number, fps: number, sourceOffsetSec = 0): Float32Array {
+  if (!Number.isFinite(durationSec) || durationSec <= 0 || durationSec > 1200 ||
+      !Number.isFinite(playbackRate) || playbackRate <= 0 || playbackRate > 1.15 ||
+      !Number.isFinite(sourceOffsetSec) || sourceOffsetSec < 0 ||
+      !Number.isInteger(fps) || fps < 1 || fps > 60 ||
+      !Number.isFinite(buffer.sampleRate) || buffer.sampleRate <= 0 ||
+      !Number.isSafeInteger(buffer.length) || buffer.length < 1 ||
+      !Number.isInteger(buffer.numberOfChannels) || buffer.numberOfChannels < 1) return new Float32Array(0);
+  const channels = Array.from({ length: Math.min(2, buffer.numberOfChannels) }, (_, i) => buffer.getChannelData(i));
+  const count = Math.ceil(durationSec * fps);
+  const out = new Float32Array(count);
+  const sourcePerFrame = buffer.sampleRate * playbackRate / fps;
+  const sourceOffset = Math.round(sourceOffsetSec * buffer.sampleRate);
+  for (let frame = 0; frame < count; frame++) {
+    const from = sourceOffset + Math.floor(frame * sourcePerFrame);
+    const to = Math.min(buffer.length, sourceOffset + Math.ceil(Math.min((frame + 1) / fps, durationSec) * buffer.sampleRate * playbackRate));
+    if (to <= from) continue;
+    const step = Math.max(1, Math.floor((to - from) / 96));
+    let energy = 0, samples = 0;
+    for (const channel of channels) {
+      for (let i = from; i < Math.min(to, channel.length); i += step) {
+        const sample = channel[i];
+        if (Number.isFinite(sample)) { energy += sample * sample; samples++; }
+      }
+    }
+    const rms = samples ? Math.sqrt(energy / samples) : 0;
+    out[frame] = Math.max(0, Math.min(1, (rms - 0.012) * 5));
+  }
+  return out;
+}
+
+/** Only animate an explicitly identified sole on-screen speaker. A mixed narrator/cast
+ * recording cannot be attributed to the actor without per-turn timing metadata. */
+export function hasActorDialogue(scene: {
+  narrationText?: string; dialogueText?: string; characterIds?: readonly string[];
+  speechTurns?: readonly { speakerId: string; text: string }[];
+}): boolean {
+  if (scene.speechTurns?.length) {
+    const actor = scene.characterIds?.length === 1 ? scene.characterIds[0] : undefined;
+    return Boolean(actor && actor !== 'narrator' && scene.speechTurns.every(turn =>
+      turn.speakerId === actor && turn.text.trim()));
+  }
+  return !scene.narrationText?.trim() && Boolean(scene.dialogueText?.trim());
+}
+
+export function mouthAtFrame(frames: Float32Array | undefined, frame: number): number {
+  if (!frames || !Number.isInteger(frame) || frame < 0 || frame >= frames.length) return 0;
+  return Math.max(0, Math.min(1, frames[frame] || 0));
+}
+
+/** Normalized pan with enough overscan to keep the canvas covered at every aspect ratio. */
+export function cinematicCamera(movement: string, progress: number) {
+  const p = Math.max(0, Math.min(1, Number.isFinite(progress) ? progress : 0));
+  const ease = p * p * (3 - 2 * p);
+  let zoom = 1, x = 0, y = 0;
+  switch (movement) {
+    case 'Langsamer Zoom-In': zoom = 1.02 + ease * 0.14; break;
+    case 'Sanfter Zoom-Out': zoom = 1.16 - ease * 0.14; break;
+    case 'Schwenk Links': zoom = 1.14; x = (0.5 - ease) * 0.12; break;
+    case 'Schwenk Rechts': zoom = 1.14; x = (ease - 0.5) * 0.12; break;
+    case 'Vertikaler Tilt': zoom = 1.14; y = (0.5 - ease) * 0.12; break;
+  }
+  return { zoom, x, y };
+}
+
+/** Source-over dissolves keep the outgoing opaque scene as the base layer. */
+export function sceneTransitionAlphas(progress: number): { previous: number; current: number } {
+  const current = Math.max(0, Math.min(1, Number.isFinite(progress) ? progress : 0));
+  return { previous: 1, current };
+}

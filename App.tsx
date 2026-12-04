@@ -1,22 +1,20 @@
-import { Component, lazy, Suspense, useCallback, useEffect, useState, type ErrorInfo, type FormEvent, type ReactNode } from 'react';
+import { Component, lazy, Suspense, useCallback, useEffect, useRef, useState, type ErrorInfo, type FormEvent, type ReactNode } from 'react';
 import {
-  Brain,
-  Clapperboard,
   Cpu,
   Database,
   Film,
   FolderKanban,
   Home,
-  Image as ImageIcon,
   LayoutGrid,
   Loader2,
-  Mic,
-  Music,
   Settings,
-  Workflow,
+  Sparkles,
   X,
 } from 'lucide-react';
 import { apiRequest } from './lib/api.ts';
+import { clearStudioSession, sessionStorageOrUndefined, recoverFilmCheckpoint, retainVisitedStudio, shouldKeepStudioMounted, type StudioTask } from './lib/studioSession.ts';
+import { ObjectUrlLease } from './lib/objectUrlLease.ts';
+import { readProjectVideoPlaybackSnapshot, shouldOpenVideoStudioForPlaybackSnapshot } from './lib/projectVideoPlayback.ts';
 import type {
   AutomationRun,
   BackupConfigState,
@@ -28,10 +26,12 @@ import type {
   MemoryEntry,
   ModelDefinition,
   NavigationTab,
+  ProjectAsset,
   StudioProject,
   SystemBackupMeta,
 } from './types/zero.ts';
 const HomeView = lazy(() => import('./components/HomeView.tsx').then((module) => ({ default: module.HomeView })));
+const CreateView = lazy(() => import('./components/CreateView.tsx').then((module) => ({ default: module.CreateView })));
 const BrainView = lazy(() => import('./components/BrainView.tsx').then((module) => ({ default: module.BrainView })));
 const ModelHubView = lazy(() => import('./components/ModelHubView.tsx').then((module) => ({ default: module.ModelHubView })));
 const ImageStudioView = lazy(() => import('./components/ImageStudioView.tsx').then((module) => ({ default: module.ImageStudioView })));
@@ -79,22 +79,28 @@ interface NavItem {
 }
 
 const NAV_ITEMS: NavItem[] = [
-  { id: 'home', label: 'Home', icon: Home },
-  { id: 'brain', label: 'ZERO BRAIN', icon: Brain },
+  { id: 'home', label: 'ÜBERSICHT', icon: Home },
+  { id: 'create', label: 'ERSTELLEN', icon: Sparkles },
+  { id: 'projects', label: 'PROJEKTE', icon: FolderKanban },
   { id: 'models', label: 'MODEL HUB', icon: Cpu },
-  { id: 'image', label: 'IMAGE STUDIO', icon: ImageIcon },
-  { id: 'video', label: 'VIDEO STUDIO', icon: Film },
-  { id: 'audio', label: 'AUDIO STUDIO', icon: Mic },
-  { id: 'music', label: 'MUSIC STUDIO', icon: Music },
-  { id: 'director', label: 'FILM DIRECTOR', icon: Clapperboard },
-  { id: 'projects', label: 'PROJECTS', icon: FolderKanban },
-  { id: 'memory', label: 'MEMORY', icon: Database },
-  { id: 'automation', label: 'AUTOMATION', icon: Workflow },
-  { id: 'settings', label: 'SETTINGS', icon: Settings },
+  { id: 'memory', label: 'BIBLIOTHEK', icon: Database },
+  { id: 'settings', label: 'EINSTELLUNGEN', icon: Settings },
 ];
 
 export default function App() {
-  const [activeTab, setActiveTab] = useState<NavigationTab>('home');
+  const [activeTab, setActiveTab] = useState<NavigationTab>(() => {
+    try {
+      return shouldOpenVideoStudioForPlaybackSnapshot(readProjectVideoPlaybackSnapshot(window.sessionStorage)) ? 'video' : 'home';
+    } catch {
+      return 'home';
+    }
+  });
+  // Mount expensive workspaces only after their first visit. Hide them on
+  // navigation rather than destroying their active workers and drafts.
+  const [visitedStudios, setVisitedStudios] = useState<NavigationTab[]>([activeTab]);
+  const [filmTask, setFilmTask] = useState<StudioTask | null>(null);
+  const [modelTask, setModelTask] = useState<StudioTask | null>(null);
+  const [brainTask, setBrainTask] = useState<StudioTask | null>(null);
   const [mobileSheetOpen, setMobileSheetOpen] = useState(false);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -113,6 +119,8 @@ export default function App() {
   const [characters, setCharacters] = useState<CharacterProfile[]>([]);
   const [memories, setMemories] = useState<MemoryEntry[]>([]);
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
+  const [directorIdea, setDirectorIdea] = useState<string | undefined>(undefined);
+  const [directorProjectRequest, setDirectorProjectRequest] = useState<{ projectId: string } | null>(null);
   const [automationRuns, setAutomationRuns] = useState<AutomationRun[]>([]);
   const [backups, setBackups] = useState<SystemBackupMeta[]>([]);
   const [backupConfig, setBackupConfig] = useState<BackupConfigState>({
@@ -126,9 +134,37 @@ export default function App() {
   const [istZustand, setIstZustand] = useState<IstZustandItem[]>([]);
   const [roadmap, setRoadmap] = useState<DevelopmentPhase[]>([]);
   const [videoProjectId, setVideoProjectId] = useState<string | undefined>(undefined);
-  const [videoSoundtrack, setVideoSoundtrack] = useState<{ url: string; title: string } | null>(
+  const [audioAssetToLoad, setAudioAssetToLoad] = useState<ProjectAsset | null>(null);
+  const [videoSoundtrack, setVideoSoundtrack] = useState<{ projectId: string; url: string; title: string } | null>(
     null
   );
+  const videoSoundtrackLeaseRef = useRef(new ObjectUrlLease());
+
+  useEffect(() => {
+    const url = videoSoundtrack?.url;
+    if (!url) return;
+    videoSoundtrackLeaseRef.current.adopt(url);
+    return () => {
+      videoSoundtrackLeaseRef.current.release(url);
+    };
+  }, [videoSoundtrack?.url]);
+
+
+  useEffect(() => {
+    const onSessionExpired = () => {
+      clearStudioSession(sessionStorageOrUndefined());
+      setFilmTask(null); setModelTask(null); setBrainTask(null);
+      setVisitedStudios([]);
+      setActiveTab('home');
+      setDirectorIdea(undefined);
+      setDirectorProjectRequest(null);
+      setAuthRequired(true);
+      setLoading(false);
+      setAuthStatusLoading(false);
+    };
+    window.addEventListener('zero:session-expired', onSessionExpired);
+    return () => window.removeEventListener('zero:session-expired', onSessionExpired);
+  }, []);
 
   useEffect(() => {
     const userAgent = window.navigator.userAgent;
@@ -168,6 +204,8 @@ export default function App() {
       setModels(modelsRes.models);
       setBudgetGuard(auditRes.budgetGuard);
       setProjects(projRes.projects);
+      const recovered = recoverFilmCheckpoint(sessionStorageOrUndefined(), projRes.projects.map(project => project.id));
+      if (recovered) setFilmTask({ state: 'interrupted', label: 'Gespeicherte Episode kann fortgesetzt werden', percent: 0, projectId: recovered });
       setCharacters(charRes.characters);
       setMemories(memRes.memories);
       setChatMessages(brainRes.messages);
@@ -254,6 +292,12 @@ export default function App() {
     try {
       await apiRequest('/api/auth/logout', { method: 'POST' });
     } finally {
+      clearStudioSession(sessionStorageOrUndefined());
+      setFilmTask(null); setModelTask(null); setBrainTask(null);
+      setVisitedStudios([]);
+      setActiveTab('home');
+      setDirectorIdea(undefined);
+      setDirectorProjectRequest(null);
       setAuthRequired(true);
       setAuthPassword('');
       setMobileSheetOpen(false);
@@ -263,15 +307,18 @@ export default function App() {
 
   function navigateTo(tab: NavigationTab) {
     setActiveTab(tab);
+    setVisitedStudios(previous => retainVisitedStudio(previous, tab));
     setMobileSheetOpen(false);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }
 
-  function handleProjectUpdated(updated: StudioProject) {
-    setProjects((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
-  }
+  const handleAudioAssetLoaded = useCallback(() => setAudioAssetToLoad(null), []);
 
-  const activeNav = NAV_ITEMS.find((n) => n.id === activeTab) ?? NAV_ITEMS[0];
+  const handleProjectUpdated = useCallback((updated: StudioProject) => {
+    setProjects((prev) => prev.map((item) => (item.id === updated.id && updated.version >= item.version ? updated : item)));
+  }, []);
+
+  const activeNavLabel = NAV_ITEMS.find((n) => n.id === activeTab)?.label ?? 'ERSTELLEN';
 
   if (authStatusLoading || loading) {
     return (
@@ -349,7 +396,7 @@ export default function App() {
   return (
     <div className="min-h-screen bg-[#090B10] text-[#F1F4F9] flex flex-col">
       {/* Desktop Top Bar (3-Zone Contract) */}
-      <header className="hidden lg:flex h-14 px-6 border-b border-white/[0.08] bg-[#090B10]/95 backdrop-blur-md sticky top-0 z-30 items-center justify-between gap-8">
+      <header className="hidden lg:flex h-14 px-4 xl:px-6 border-b border-white/[0.08] bg-[#090B10]/95 backdrop-blur-md sticky top-0 z-30 items-center justify-between gap-3">
         <button
           onClick={() => navigateTo('home')}
           className="text-base font-bold tracking-tight text-white whitespace-nowrap shrink-0"
@@ -357,39 +404,23 @@ export default function App() {
           ZERO AI STUDIO
         </button>
 
-        <nav className="flex items-center gap-6 text-sm font-medium text-slate-400">
-          <button
-            onClick={() => navigateTo('brain')}
-            className={`hover:text-white transition-colors whitespace-nowrap shrink-0 ${
-              activeTab === 'brain' ? 'text-white' : ''
-            }`}
-          >
-            ZERO BRAIN
-          </button>
-          <button
-            onClick={() => navigateTo('models')}
-            className={`hover:text-white transition-colors whitespace-nowrap shrink-0 ${
-              activeTab === 'models' ? 'text-white' : ''
-            }`}
-          >
-            MODEL HUB
-          </button>
-          <button
-            onClick={() => navigateTo('director')}
-            className={`hover:text-white transition-colors whitespace-nowrap shrink-0 ${
-              activeTab === 'director' ? 'text-white' : ''
-            }`}
-          >
-            FILM DIRECTOR
-          </button>
-          <button
-            onClick={() => navigateTo('settings')}
-            className={`hover:text-white transition-colors whitespace-nowrap shrink-0 ${
-              activeTab === 'settings' ? 'text-white' : ''
-            }`}
-          >
-            BACKUP & EXPORT
-          </button>
+        <nav aria-label="Hauptnavigation" className="flex min-w-0 flex-1 items-center justify-center gap-0.5 text-[10px] font-medium text-slate-400">
+          {NAV_ITEMS.map((item) => {
+            const Icon = item.icon;
+            const active = item.id === activeTab || (item.id === 'create' && ['brain','automation','director','image','video','audio','music'].includes(activeTab));
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => navigateTo(item.id)}
+                aria-current={active ? 'page' : undefined}
+                className={`inline-flex items-center gap-1 rounded-lg px-1.5 py-2 transition-colors hover:bg-white/[0.05] hover:text-white ${active ? 'bg-white/[0.07] text-white' : ''}`}
+              >
+                <Icon className="h-3.5 w-3.5" />
+                {item.label}
+              </button>
+            );
+          })}
         </nav>
 
         <div className="shrink-0 flex items-center gap-2">
@@ -402,10 +433,10 @@ export default function App() {
             </button>
           )}
           <button
-            onClick={() => navigateTo('director')}
+            onClick={() => navigateTo('create')}
             className="min-h-[38px] px-4 py-1.5 rounded-lg bg-[#F43F5E] hover:bg-[#E11D48] text-xs font-medium text-white transition-colors whitespace-nowrap shrink-0"
           >
-            Kurzfilm starten
+            Erstellen
           </button>
         </div>
       </header>
@@ -419,7 +450,7 @@ export default function App() {
           <span className="block">ZERO AI STUDIO</span>
           <span className="block text-[9px] tracking-[0.24em] text-rose-400 font-medium">BEYOND LIMITS.</span>
         </button>
-        <span className="text-xs font-medium text-slate-400 truncate">{activeNav.label}</span>
+        <span className="text-xs font-medium text-slate-400 truncate">{activeNavLabel}</span>
         <button
           onClick={() => setMobileSheetOpen(true)}
           className="min-h-[40px] px-2.5 text-xs font-medium text-sky-400 whitespace-nowrap shrink-0"
@@ -453,7 +484,7 @@ export default function App() {
         </aside>
 
         {/* Active Studio Viewport */}
-        <main className="flex-1 min-w-0 p-4 sm:p-6 lg:p-8 pb-28 lg:pb-12">
+        <main className="flex-1 min-w-0 p-3 sm:p-6 lg:p-8 pb-[calc(7rem+env(safe-area-inset-bottom,0px))] lg:pb-12">
           {showIosInstallHint && (
             <section className="mb-5 rounded-2xl border border-rose-400/20 bg-[#11151E] p-4" aria-label="ZERO auf dem iPhone installieren">
               <div className="flex items-start justify-between gap-3">
@@ -470,8 +501,21 @@ export default function App() {
               </div>
             </section>
           )}
+          {(filmTask || modelTask || brainTask) && <section aria-label="ZERO TASK CENTER" className="mb-4 space-y-2 rounded-xl border border-white/10 bg-[#11151E] p-3">
+            <h2 className="text-xs font-semibold tracking-wider text-sky-300">ZERO TASK CENTER</h2>
+            {([{ task: filmTask, tab: 'director', title: 'Filmproduktion' }, { task: modelTask, tab: 'models', title: 'Modelle' }, { task: brainTask, tab: 'brain', title: 'ZERO Brain' }] as const).map(({task, tab, title}) => task && (
+              <div key={tab} className="space-y-1">
+                <button type="button" onClick={() => navigateTo(tab)} className="flex w-full items-center justify-between gap-2 text-left text-xs text-white"><span>{title} · {task.state === 'running' ? 'Läuft' : task.state === 'ready' ? 'Bereit' : 'Fortsetzen'}</span><span className="text-sky-300">Öffnen ›</span></button>
+                <p className="text-xs text-slate-400 break-words" role="status">{task.label}</p>
+                {task.state === 'running' && <progress className="h-1 w-full" max={100} value={task.percent > 0 ? Math.min(100, task.percent) : undefined} />}
+                {task.state === 'running' && task.cancel && <button type="button" className="text-xs text-amber-300 min-h-[36px]" onClick={task.cancel}>Produktion anhalten (gespeicherte Medien bleiben)</button>}
+              </div>
+            ))}
+          </section>}
           <StudioLoadErrorBoundary>
           <Suspense fallback={<div className="flex min-h-[40vh] items-center justify-center gap-3 text-sm text-slate-400"><Loader2 className="h-5 w-5 animate-spin text-rose-400" />Studio wird geladen…</div>}>
+          {activeTab === 'create' && <CreateView onNavigate={navigateTo} />}
+
           {activeTab === 'home' && (
             <HomeView
               models={models}
@@ -483,23 +527,30 @@ export default function App() {
             />
           )}
 
-          {(activeTab === 'brain' || activeTab === 'automation') && (
-            <BrainView
+          {shouldKeepStudioMounted(activeTab, visitedStudios, ['brain', 'automation']) && (
+            <div hidden={activeTab !== 'brain' && activeTab !== 'automation'}><BrainView
+              onTaskChange={setBrainTask}
               initialMessages={chatMessages}
               projects={projects}
               initialRuns={automationRuns}
               initialMode={activeTab === 'automation' ? 'automation' : 'assistant'}
-            />
+              onUseAsFilmIdea={(idea) => {
+                setDirectorProjectRequest(null);
+                setDirectorIdea(idea);
+                navigateTo('director');
+              }}
+            /></div>
           )}
 
-          {activeTab === 'models' && (
-            <ModelHubView
+          {shouldKeepStudioMounted(activeTab, visitedStudios, ['models']) && (
+            <div hidden={activeTab !== 'models'}><ModelHubView
+              onTaskChange={setModelTask}
               models={models}
               onModelUpdated={(updated) =>
                 setModels((prev) => prev.map((m) => (m.id === updated.id ? updated : m)))
               }
               onModelsReplaced={setModels}
-            />
+            /></div>
           )}
 
           {activeTab === 'image' && (
@@ -515,26 +566,34 @@ export default function App() {
               projects={projects}
               activeProjectId={videoProjectId}
               soundtrack={videoSoundtrack}
+              onProjectUpdated={handleProjectUpdated}
             />
           )}
 
           {activeTab === 'audio' && (
-            <AudioStudioView projects={projects} onProjectUpdated={handleProjectUpdated} />
+            <AudioStudioView projects={projects} onProjectUpdated={handleProjectUpdated} assetToLoad={audioAssetToLoad} onAudioAssetLoaded={handleAudioAssetLoaded} />
           )}
 
           {activeTab === 'music' && (
             <MusicStudioView
               projects={projects}
               onProjectUpdated={handleProjectUpdated}
-              onUseInVideoStudio={(url, title) => {
-                setVideoSoundtrack({ url, title });
+              onUseInVideoStudio={(url, title, projectId) => {
+                if (!projectId || !projects.some(project => project.id === projectId)) return;
+                videoSoundtrackLeaseRef.current.adopt(url);
+                setVideoSoundtrack({ projectId, url, title });
+                setVideoProjectId(projectId);
                 navigateTo('video');
               }}
             />
           )}
 
-          {activeTab === 'director' && (
-            <FilmDirectorView
+          {shouldKeepStudioMounted(activeTab, visitedStudios, ['director']) && (
+            <div hidden={activeTab !== 'director'}><FilmDirectorView
+              visible={activeTab === 'director'}
+              onTaskChange={setFilmTask}
+              initialIdea={directorIdea}
+              openProjectRequest={directorProjectRequest}
               projects={projects}
               characters={characters}
               onProjectCreated={(p) => setProjects((prev) => [p, ...prev])}
@@ -543,7 +602,7 @@ export default function App() {
                 setVideoProjectId(pid);
                 navigateTo('video');
               }}
-            />
+            /></div>
           )}
 
           {activeTab === 'projects' && (
@@ -556,7 +615,15 @@ export default function App() {
               }
               onProjectUpdated={handleProjectUpdated}
               onCharacterCreated={(c) => setCharacters((prev) => [c, ...prev])}
-              onOpenDirector={() => navigateTo('director')}
+              onOpenDirector={(projectId) => {
+                setDirectorIdea(undefined);
+                setDirectorProjectRequest({ projectId });
+                navigateTo('director');
+              }}
+              onLoadAudioAsset={(asset) => {
+                setAudioAssetToLoad(asset);
+                navigateTo('audio');
+              }}
             />
           )}
 
@@ -585,10 +652,10 @@ export default function App() {
       </div>
 
       {/* ZERO mobile primary navigation: six clear destinations */}
-      <nav aria-label="Hauptnavigation" className="lg:hidden fixed bottom-0 left-0 right-0 z-40 min-h-[72px] pb-safe bg-[#090B10]/96 backdrop-blur-xl border-t border-white/[0.10] grid grid-cols-6 items-center px-1">
+      <nav aria-label="Hauptnavigation" className="lg:hidden fixed bottom-0 left-0 right-0 z-40 min-h-[72px] pb-[env(safe-area-inset-bottom,0px)] bg-[#090B10]/96 backdrop-blur-xl border-t border-white/[0.10] grid grid-cols-6 items-center px-1">
         {([
           { id: 'home', label: 'Übersicht', icon: LayoutGrid, active: activeTab === 'home' },
-          { id: 'brain', label: 'Erstellen', icon: Brain, active: ['brain','automation','director','image','video','audio','music'].includes(activeTab) },
+          { id: 'create', label: 'Erstellen', icon: Sparkles, active: ['create','brain','automation','director','image','video','audio','music'].includes(activeTab) },
           { id: 'projects', label: 'Projekte', icon: Film, active: activeTab === 'projects' },
           { id: 'models', label: 'Modelle', icon: Cpu, active: activeTab === 'models' },
           { id: 'memory', label: 'Bibliothek', icon: FolderKanban, active: activeTab === 'memory' },
@@ -600,7 +667,7 @@ export default function App() {
               className={`relative min-h-[60px] flex flex-col items-center justify-center gap-1 transition-colors ${item.active ? 'text-[#F43F5E]' : 'text-slate-400'}`}>
               {item.active && <span className="absolute top-0 left-1/2 -translate-x-1/2 w-9 h-[3px] rounded-full bg-[#F43F5E]" />}
               <Icon className="w-[21px] h-[21px]" strokeWidth={item.active ? 2.3 : 1.8} />
-              <span className="text-[9px] sm:text-[10px] font-medium tracking-tight whitespace-nowrap">{item.label}</span>
+              <span className="text-[10px] font-medium tracking-tight whitespace-nowrap">{item.label}</span>
             </button>
           );
         })}
@@ -613,7 +680,7 @@ export default function App() {
           onClick={() => setMobileSheetOpen(false)}
         >
           <div
-            className="w-full bg-[#11151E] border-t border-white/[0.1] rounded-t-3xl p-5 pb-safe space-y-4 max-h-[82vh] overflow-y-auto"
+            className="w-full bg-[#11151E] border-t border-white/[0.1] rounded-t-3xl p-4 pb-[calc(1rem+env(safe-area-inset-bottom,0px))] space-y-4 max-h-[82dvh] overflow-y-auto overscroll-contain"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="w-10 h-1.5 bg-white/20 rounded-full mx-auto" />
@@ -623,7 +690,7 @@ export default function App() {
                 onClick={() => setMobileSheetOpen(false)}
                 className="min-h-[44px] min-w-[44px] flex items-center justify-center text-slate-400 hover:text-white"
               >
-                <X className="w-5 h-5" />
+                <X className="w-5 h-5" aria-hidden="true" />
               </button>
             </div>
             <div className="grid grid-cols-2 gap-2.5">

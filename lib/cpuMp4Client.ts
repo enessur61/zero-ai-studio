@@ -1,0 +1,65 @@
+import { CPU_MP4_MAX_INPUT_BYTES, cpuMp4Duration } from './cpuMp4ExportPolicy.ts';
+import { MAX_VIDEO_EXPORT_BYTES } from './videoValidation.ts';
+import { chooseVideoRecorder } from './videoRecorderMime.ts';
+
+/** Called only after explicit user opt-in and native MP4 recorder failure. */
+export async function cpuMp4Ready(signal: AbortSignal): Promise<boolean> {
+  signal.throwIfAborted();
+  try {
+    const res = await fetch('/api/video/export/cpu/status', { credentials: 'same-origin', cache: 'no-store', signal });
+    return res.ok && (await res.json()).available === true;
+  } catch { signal.throwIfAborted(); return false; }
+}
+
+export async function convertRecordedWebmOnOwnServer(blob: Blob, durationSec: number, hasAudio: boolean, signal: AbortSignal): Promise<Blob> {
+  cpuMp4Duration(durationSec);
+  signal.throwIfAborted();
+  if (!blob.size || blob.size > CPU_MP4_MAX_INPUT_BYTES) throw new Error('CPU-MP4-Eingabe überschreitet 32 MiB oder ist leer.');
+  const res = await fetch('/api/video/export/cpu', { method: 'POST', credentials: 'same-origin', signal,
+    headers: { 'Content-Type': 'application/octet-stream', 'X-Zero-Duration': String(durationSec), 'X-Zero-Audio': hasAudio ? '1' : '0' }, body: blob });
+  if (!res.ok) throw new Error(`Eigener ZERO-CPU-Konverter nicht verfügbar (HTTP ${res.status}).`);
+  const length = Number(res.headers.get('Content-Length'));
+  if (res.headers.get('Content-Type')?.split(';')[0] !== 'video/mp4' || !Number.isSafeInteger(length) || length <= 0 || length > MAX_VIDEO_EXPORT_BYTES) {
+    await res.body?.cancel().catch(() => {});
+    throw new Error('CPU-Konverter lieferte keine gültige MP4-Antwort.');
+  }
+  const result = await res.blob();
+  signal.throwIfAborted();
+  if (result.size !== length) throw new Error('CPU-MP4-Antwort ist unvollständig.');
+  return result;
+}
+
+/** Native AAC first, then explicitly approved CPU conversion, then local Opus remux. */
+export async function chooseProductionRecorder<T extends { mimeType: string }>(
+  candidates: readonly string[], probe: (mime: string) => boolean, construct: (mime?: string) => T,
+  requireMp4: boolean, hasAudio: boolean, audioDecoderAvailable: boolean,
+  allowOwnServer: boolean, ready: () => Promise<boolean>,
+): Promise<{ recorder: T; mimeType: string; conversion: 'none' | 'opus-aac' | 'webm-cpu' }> {
+  if (!requireMp4) return { ...chooseVideoRecorder(candidates, probe, construct, false), conversion: 'none' };
+  // A generic "video/mp4" recorder may disclose VP9 only in its start event.
+  // Try explicit AVC profiles first; if none works, an approved and available
+  // CPU fallback is preferable to an unproven generic MP4 hint.
+  const explicit = candidates.filter(candidate => candidate.includes('codecs='));
+  try {
+    return { ...chooseVideoRecorder(explicit, probe, construct, true, { useDefault: false }), conversion: 'none' };
+  } catch { /* try the other available format options */ }
+  const webm = ['video/webm;codecs=vp8', 'video/webm;codecs=vp9'].map(mime => mime + (hasAudio ? ',opus' : ''));
+  if (allowOwnServer && webm.some(mime => { try { return probe(mime); } catch { return false; } }) && await ready()) {
+    // Do not fall back to a possibly wrong native recorder after CPU capture
+    // construction has resized the canvas. Fail explicitly instead.
+    return { ...chooseVideoRecorder(webm, probe, candidate => {
+      const recorder = construct(candidate);
+      const actual = (recorder.mimeType || candidate || '').split(';', 1)[0].trim().toLowerCase();
+      if (actual !== 'video/webm') throw new Error('CPU-Konvertierung benötigt einen WebM-Recorder.');
+      return recorder;
+    }, false, { useDefault: false }), conversion: 'webm-cpu' };
+  }
+  if (hasAudio && audioDecoderAvailable) {
+    try {
+      return { ...chooseVideoRecorder(['video/mp4;codecs=avc1,opus'], probe, construct, true,
+        { useDefault: false, allowOpusAudio: true }), conversion: 'opus-aac' };
+    } catch { /* try Safari’s generic recorder hint */ }
+  }
+  // Preserve Safari's generic/default MP4 fallback when the CPU path is off.
+  return { ...chooseVideoRecorder(candidates.filter(candidate => !candidate.includes('codecs=')), probe, construct, true), conversion: 'none' };
+}

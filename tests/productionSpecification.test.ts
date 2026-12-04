@@ -1,0 +1,102 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { applyFilmStyle, FILM_STYLES } from '../lib/filmStyleIntent.ts';
+import { resolveProductionSpecification as resolve, resolveModelProductionStyles, productionExportAspect, productionExportResolution, assertSupportedProductionSpecification } from '../lib/productionSpecification.ts';
+import { actorDirectionForLine, isNarratorDirection, NARRATOR_DIRECTIONS, narratorDirectionForScene, narratorSceneGain } from '../lib/narratorDirection.ts';
+
+test('one prompt controls runtime, format, language, style and quality', () => {
+  const spec = resolve('Erstelle eine 90 Sekunden lange Anime-Serie in 16:9 und 1080p auf Deutsch');
+  assert.deepEqual(spec, { version: 1, durationSec: 90, aspectRatio: '16:9', language: 'de', quality: 'high-end', qualityExplicit: true, requestedResolution: '1080p', styles: ['anime'], excludedStyles: [], styleSource: 'explicit' });
+  assert.equal(productionExportAspect(spec), '16:9');
+  assert.equal(productionExportResolution(spec), '1080p');
+});
+test('fallback duration and legacy export remain stable', () => {
+  const spec = resolve('PROJECT ZERO – DIE NACHRICHT');
+  assert.equal(spec.durationSec, 80);
+  assert.equal(resolve('PROJECT ZERO – DIE NACHRICHT', 95).durationSec, 95);
+  assert.equal(resolve('02:13 Uhr').durationSec, 80);
+  assert.equal(productionExportAspect(undefined), '9:16');
+  assert.equal(productionExportResolution(undefined), undefined);
+  assert.equal(productionExportAspect({ version: 2, aspectRatio: '16:9' }), '9:16');
+  assert.equal(productionExportResolution({ version: 2, requestedResolution: '720p' }), undefined);
+});
+test('minutes, decimal minutes and scene sound cues', () => {
+  assert.equal(resolve('20 Minuten Film').durationSec, 1200);
+  assert.equal(resolve('2,5 Minuten Film; bei 3 Sekunden Klopfen').durationSec, 150);
+  assert.equal(resolve('80-Sekunden-Film; nach 5s Regen').durationSec, 80);
+  assert.equal(resolve('Bei 3 Sekunden Klopfen', 90).durationSec, 90);
+});
+test('invalid or ambiguous duration, ratio and resolution are rejected', () => {
+  for (const prompt of ['19 Sekunden', '1201 Sekunden', '80 Sekunden oder 90 Sekunden', '9:16 und 16:9', '1:1', '1080p oder 4K']) assert.throws(() => resolve(prompt));
+  assert.throws(() => resolve('', Infinity));
+  assert.throws(() => resolve('', 10));
+  assert.equal(resolve('20 Sekunden').durationSec, 20);
+});
+test('resolution and quality intent are explicit and persisted', () => {
+  assert.equal(resolve('Kinoqualität').qualityExplicit, true);
+  assert.equal(resolve('Full HD').requestedResolution, '1080p');
+  assert.equal(resolve('1080 × 1920').requestedResolution, '1080p');
+  assert.equal(productionExportResolution(resolve('720p')), '720p');
+  assert.equal(resolve('Film').qualityExplicit, false);
+  assert.equal(resolve('Film').quality, 'high-end');
+  const spec = resolve('4K');
+  assert.equal(spec.requestedResolution, '2160p');
+  assert.throws(() => assertSupportedProductionSpecification(spec), /4K/);
+});
+test('foreign languages are recognized but not silently produced in German', () => {
+  for (const [prompt, language] of [['auf Englisch', 'en'], ['auf Türkisch', 'tr'], ['in French', 'fr'], ['Sprache: Spanisch', 'es']]) {
+    const spec = resolve(prompt);
+    assert.equal(spec.language, language);
+    assert.throws(() => assertSupportedProductionSpecification(spec), /nur Deutsch/);
+  }
+  assert.doesNotThrow(() => assertSupportedProductionSpecification(resolve('auf Deutsch')));
+  assert.throws(() => resolve('auf Deutsch und auf Englisch'), /Mehrsprachige/);
+});
+test('semantic model selection accepts only known IDs and respects explicit style', () => {
+  const empty = resolve('Ein Detektiv folgt einer Spur');
+  assert.equal(empty.styleSource, 'unspecified');
+  for (const style of FILM_STYLES) {
+    const spec = resolveModelProductionStyles(empty, [style.id, style.id]);
+    assert.deepEqual(spec.styles, [style.id]);
+    assert.equal(spec.styleSource, 'model');
+    const scene = applyFilmStyle({ imagePrompt: 'detective', videoPrompt: 'walks' }, { version: 1, styles: spec.styles, direction: style.direction });
+    assert.ok(scene.videoPrompt.startsWith(style.direction));
+  }
+  for (const candidate of [null, 'anime', ['unknown'], ['anime', 1], [], Array(16).fill('anime')]) assert.equal(resolveModelProductionStyles(empty, candidate), empty);
+  const explicit = resolve('Anime');
+  assert.equal(resolveModelProductionStyles(explicit, ['cartoon']), explicit);
+});
+test('negative style instructions also constrain model inference', () => {
+  const spec = resolve('Ohne fotorealistisches CGI');
+  assert.deepEqual(spec.excludedStyles, ['photoreal-cgi']);
+  assert.equal(resolveModelProductionStyles(spec, ['photoreal-cgi']), spec);
+  assert.deepEqual(resolveModelProductionStyles(spec, ['anime']).styles, ['anime']);
+  assert.deepEqual(resolve('Kein Anime, sondern Realfilm').styles, ['live-action']);
+});
+test('actor mood is directed without imposing narrator timbre or gain', () => {
+  for (const [line, direction] of [['Hilfe!', 'actor-urgent'], ['Sei still.', 'actor-quiet'], ['Es tut mir leid.', 'actor-sad'], ['Wir haben es geschafft!', 'actor-joyful']]) {
+    const selected = actorDirectionForLine({ title: 'Dialog' }, line);
+    assert.equal(selected, direction);
+    assert.ok(isNarratorDirection(selected));
+    if (!selected) assert.fail('missing direction');
+    assert.match(NARRATOR_DIRECTIONS[selected].style, /individuelle Rollenstimme/);
+    assert.equal(NARRATOR_DIRECTIONS[selected].gain, 1);
+  }
+  assert.equal(actorDirectionForLine({ title: 'Dialog' }, 'Hallo.'), undefined);
+  assert.equal(isNarratorDirection('actor-unknown'), false);
+});
+test('thriller narration gain remains isolated from character dialogue', () => {
+  const scene = { title: 'Panik', soundCue: '', narrationText: 'Plötzlich wurde es still.' };
+  assert.equal(narratorDirectionForScene('Thriller', scene), 'urgent');
+  assert.equal(narratorSceneGain('Thriller', { ...scene, dialogueText: 'Hallo' }), 1);
+  assert.equal(narratorSceneGain('Thriller', { ...scene, title: 'Flüstern', narrationText: 'Leise.' }), 0.76);
+});
+
+test('episode numbering, story countdowns and shot limits do not change film runtime', () => {
+  assert.equal(resolve('PROJECT ZERO – Staffel 1, Folge 1: DIE NACHRICHT. Erstelle einen 80 Sekunden langen Film. „Du hast noch 60 Sekunden.“').durationSec, 80);
+  assert.equal(resolve('80 Sekunden Film. Elias hat noch 60 Sekunden. 10 Sekunden pro Szene.').durationSec, 80);
+  assert.equal(resolve('Staffel 1 Szene 2. Die Tür öffnet sich in 30 Sekunden.', 95).durationSec, 95);
+  assert.equal(resolve('80-Sekunden-Film; bei 3 Sekunden Klopfen; nach 5s Regen').durationSec, 80);
+  assert.equal(resolve('20 Minuten Film. „Nur noch 5 Minuten!“').durationSec, 1200);
+  assert.throws(() => resolve('80 Sekunden oder 90 Sekunden Film'), /Mehrere unterschiedliche/);
+});

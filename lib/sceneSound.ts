@@ -1,0 +1,118 @@
+import { renderAdditionalSceneSound, type AdditionalSceneSound } from './sceneSoundDesign.ts';
+
+export type SceneSound = 'rain' | 'wind' | 'knock' | 'buzz' | 'latch' | 'steps' | AdditionalSceneSound;
+export const SCENE_SOUND_SAMPLE_RATE = 16000;
+export const SCENE_SOUND_DURATION_SEC = 1.6;
+export const SCENE_SOUND_GAIN = 0.045;
+
+export interface SceneSoundCue { kind: SceneSound; atSec?: number; }
+
+const cues: ReadonlyArray<[SceneSound, RegExp]> = [
+  ['heartbeat', /(?:herzschlag|herzklopfen|heartbeat)/u],
+  ['thunder', /(?:donner|thunder)/u],
+  ['door-slam', /(?:tür\s+(?:fällt\s+zu|knallt|schlägt\s+zu)|türknall|door\s+slam)/u],
+  ['knock', /(?:(?<!herz)klopfen|klopft|knock)/u],
+  ['buzz', /(?:vibrier|vibration|buzz)/u],
+  ['latch', /(?:türklinke|klinke|türschloss|door latch)/u],
+  ['steps', /(?:schritte|schrittgeräusch|footstep)/u],
+  ['rain', /(?:regengeräusch|regentropfen|\bregen\b|\brain\b)/u],
+  ['wind', /(?:windgeräusch|\bwind\b|\bstorm\b)/u],
+];
+
+export const isSceneAmbience = (kind: SceneSound) => kind === 'rain' || kind === 'wind';
+
+export function resolveSceneSounds(cue: string): SceneSoundCue[] {
+  const found: SceneSoundCue[] = [];
+  for (const part of cue.toLocaleLowerCase('de-DE').split(/[;\n]+/u)) {
+    if (/\b(?:kein\w*|ohne|stille|silent|no)\b/u.test(part)) continue;
+    const timestamp = part.match(/(?:\b(?:bei|ab)\s*|@)\s*(\d+(?:[.,]\d+)?)\s*(?:sekunden?|sek|s)\b/u);
+    const atSec = timestamp ? Number(timestamp[1].replace(',', '.')) : undefined;
+    for (const [kind, pattern] of cues) {
+      if (!pattern.test(part) || found.some(item => item.kind === kind && (isSceneAmbience(kind) || item.atSec === atSec))) continue;
+      found.push({ kind, ...(atSec === undefined ? {} : { atSec }) });
+      if (found.length === 8) return found;
+    }
+  }
+  return found;
+}
+
+export function resolveSceneSound(cue: string): SceneSound | null {
+  return resolveSceneSounds(cue)[0]?.kind ?? null;
+}
+
+/** Deterministic short sound-design accent. Not a sampled recording. */
+export function renderSceneSound(kind: SceneSound): Float32Array {
+  const rate = SCENE_SOUND_SAMPLE_RATE;
+  if (kind === 'heartbeat' || kind === 'thunder' || kind === 'door-slam') return renderAdditionalSceneSound(kind, rate, SCENE_SOUND_DURATION_SEC);
+  const samples = new Float32Array(rate * SCENE_SOUND_DURATION_SEC);
+  let seed = 1640531527, low = 0;
+  const impacts = kind === 'latch' ? [0.06, 0.16] : kind === 'steps' ? [0.12, 0.53, 0.95] : [0.12, 0.48];
+  const pitch = kind === 'latch' ? 850 : kind === 'steps' ? 58 : 98;
+  const decay = kind === 'latch' ? 55 : 24;
+  for (let i = 0; i < samples.length; i++) {
+    const t = i / rate;
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    const noise = seed / 2147483648 - 1;
+    low = low * 0.94 + noise * 0.06;
+    let value = 0;
+    if (kind === 'rain') value = (noise - low) * 0.55;
+    else if (kind === 'wind') value = low * (0.65 + 0.35 * Math.sin(t * Math.PI * 1.3));
+    else if (kind === 'buzz') {
+      const pulse = t % 0.65;
+      if (pulse < 0.28) value = Math.sin(t * 2 * Math.PI * 165) * Math.sin(Math.PI * pulse / 0.28) * 0.75;
+    } else {
+      for (const onset of impacts) {
+        const age = t - onset;
+        if (age >= 0 && age < 0.25) value += ((kind === 'latch' ? noise - low : low) * 0.4 + Math.sin(age * 2 * Math.PI * pitch) * 0.6) * Math.exp(-age * decay) * Math.min(1, age * 500);
+      }
+    }
+    const fade = Math.max(0, Math.min(1, t / 0.03, (samples.length - 1 - i) / (rate * 0.06)));
+    samples[i] = Math.max(-1, Math.min(1, value * fade));
+  }
+  return samples;
+}
+
+/** Reusable periodic ambience, with the overlap blended into its loop seam.
+ * Two short buffers for rain/wind, rather than a full-length film audio allocation.
+ */
+export function renderSceneSoundBed(kind: SceneSound): Float32Array {
+  if (!isSceneAmbience(kind)) return renderSceneSound(kind);
+  const rate = SCENE_SOUND_SAMPLE_RATE;
+  const length = rate * 4, overlap = Math.round(rate * 0.2);
+  const samples = new Float32Array(length + overlap);
+  let seed = 1640531527, low = 0;
+  for (let i = 0; i < samples.length; i++) {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    const noise = seed / 2147483648 - 1;
+    low = low * 0.94 + noise * 0.06;
+    samples[i] = kind === 'rain' ? (noise - low) * 0.55
+      : low * (0.65 + 0.35 * Math.sin(i / rate * Math.PI * 1.3));
+  }
+  for (let i = 0; i < overlap; i++) {
+    const mix = i / (overlap - 1);
+    samples[i] = samples[length + i] * (1 - mix) + samples[i] * mix;
+  }
+  return samples.subarray(0, length);
+}
+
+/** Ambience lasts throughout the authored scene; object effects remain one-shot. */
+export function planSceneSound(kind: SceneSound, bufferDuration: number, filmDuration: number, sceneStart: number, sceneDuration: number, atSec?: number) {
+  if (![bufferDuration, filmDuration, sceneStart, sceneDuration].every(Number.isFinite) || bufferDuration <= 0 || filmDuration <= 0 || filmDuration > 1200 || sceneStart < 0 || sceneStart >= filmDuration || sceneDuration <= 0) throw new RangeError('Ungültige Geräusch-Timeline.');
+  const ambient = isSceneAmbience(kind);
+  const available = Math.min(sceneDuration, filmDuration - sceneStart);
+  const lead = atSec ?? (ambient ? 0 : Math.min(0.2, available / 4));
+  if (!Number.isFinite(lead) || lead < 0 || lead >= available) throw new RangeError('Geräuschzeit liegt außerhalb der Szene.');
+  const durationSec = ambient ? available - lead : Math.min(bufferDuration, SCENE_SOUND_DURATION_SEC, available - lead);
+  const offsetSec = sceneStart + lead, end = offsetSec + durationSec;
+  const attack = Math.min(ambient ? 0.25 : 0.008, durationSec / 3);
+  const release = Math.min(ambient ? 0.4 : 0.015, durationSec / 3);
+  return {
+    timing: { offsetSec, durationSec, loop: ambient && durationSec > bufferDuration },
+    points: [
+      { timeSec: offsetSec, gain: 0 },
+      { timeSec: offsetSec + attack, gain: SCENE_SOUND_GAIN },
+      { timeSec: end - release, gain: SCENE_SOUND_GAIN },
+      { timeSec: end, gain: 0 },
+    ],
+  };
+}

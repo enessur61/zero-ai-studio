@@ -1,0 +1,133 @@
+import { sceneSpeechText, spokenGermanText } from './sceneSpeech.ts';
+
+export interface SubtitleScene {
+  subtitleText?: string;
+  narrationText?: string;
+  dialogueText?: string;
+}
+export interface SubtitleFrameSpan { frameCount: number; }
+export interface SubtitleCue { startFrame: number; endFrame: number; text: string; }
+export interface SubtitleVoiceWindow { startSec: number; endSec: number; }
+
+/** Estimated timing only: without word timestamps, distribute text over the scheduled audio window. */
+export function buildVideoSubtitleCues(scenes: readonly SubtitleScene[], frames: readonly SubtitleFrameSpan[], fps: number, voiceDurations: ReadonlyMap<number, number | SubtitleVoiceWindow> = new Map()): SubtitleCue[][] {
+  if (!Number.isInteger(fps) || fps <= 0 || scenes.length !== frames.length) throw new RangeError('Ungültige Untertitel-Timeline.');
+  let frameStart = 0;
+  return scenes.map((scene, index) => {
+    const count = frames[index].frameCount;
+    if (!Number.isSafeInteger(count) || count < 0 || frameStart + count > 1200 * fps) throw new RangeError('Ungültige Untertitel-Szenendauer.');
+    const start = frameStart;
+    frameStart += count;
+    const text = (scene.subtitleText?.trim() || sceneSpeechText(scene)).replace(/\s+/gu, ' ');
+    if (!text || count === 0) return [];
+    const voice = voiceDurations.get(index);
+    const voiceEnd = typeof voice === 'number' ? voice : voice?.endSec;
+    const voiceStart = typeof voice === 'object' ? voice.startSec : 0;
+    const hasVoiceWindow = Number.isFinite(voiceStart) && voiceStart >= 0 && typeof voiceEnd === 'number' && Number.isFinite(voiceEnd) && voiceEnd > voiceStart;
+    const lead = hasVoiceWindow ? Math.min(count - 1, Math.floor(voiceStart * fps)) : 0;
+    const available = hasVoiceWindow ? Math.min(count, Math.ceil(voiceEnd * fps)) - lead : count;
+    const pages: string[] = [];
+    // Keep clock readings together, and prefer a sentence/clause boundary
+    // when the next page would otherwise begin in the middle of a phrase.
+    const tokens = text.match(/(?:[01]?\d|2[0-3]):[0-5]\d Uhr(?=$|\s|[.,!?…:;"»”’)])\S*|\S+/gu) ?? [];
+    for (let start = 0; start < tokens.length;) {
+      let end = start;
+      let words = 0;
+      let lastBoundary = start;
+      let page = '';
+      while (end < tokens.length) {
+        const token = tokens[end];
+        const next = page ? `${page} ${token}` : token;
+        const nextWords = words + token.split(' ').length;
+        if (page && (nextWords > 7 || Array.from(next).length > 58)) break;
+        page = next;
+        words = nextWords;
+        end++;
+        if (/[,.!?…:;]["»”’)]*$/u.test(token)) lastBoundary = end;
+      }
+      if (end < tokens.length && lastBoundary > start) end = lastBoundary;
+      pages.push(tokens.slice(start, end).join(' '));
+      start = end;
+    }
+    // In extreme short scenes, combine pages instead of silently losing any text.
+    const cueCount = Math.min(available, pages.length);
+    const grouped = Array.from({length: cueCount}, (_, i) => pages.slice(Math.floor(i * pages.length / cueCount), Math.floor((i + 1) * pages.length / cueCount)).join(' '));
+    const spokenCaptions = hasVoiceWindow &&
+      text === sceneSpeechText(scene).replace(/\s+/gu, ' ');
+    const weights = grouped.map(value => Array.from(spokenCaptions ? spokenGermanText(value) : value).length);
+    const weightTotal = weights.reduce((sum, value) => sum + value, 0);
+    let weightSoFar = 0;
+    let boundary = 0;
+    return grouped.map((value, i) => {
+      const from = boundary;
+      weightSoFar += weights[i];
+      // Reserve at least one frame per remaining cue; distribute the other frames by text length.
+      boundary = i + 1 === cueCount ? available : i + 1 + Math.floor((available - cueCount) * weightSoFar / weightTotal);
+      return {startFrame: start + lead + from, endFrame: start + lead + boundary, text: value};
+    });
+  });
+}
+
+export function subtitleAtFrame(cues: readonly SubtitleCue[], frame: number): string {
+  return cues.find(cue => frame >= cue.startFrame && frame < cue.endFrame)?.text ?? '';
+}
+
+function srtTimestamp(frame: number, fps: number): string {
+  const ms = Math.round(frame * 1000 / fps);
+  const pad = (n: number, digits = 2) => String(n).padStart(digits, '0');
+  return `${pad(Math.floor(ms / 3600000))}:${pad(Math.floor(ms / 60000) % 60)}:${pad(Math.floor(ms / 1000) % 60)},${pad(ms % 1000, 3)}`;
+}
+
+export function videoSubtitlesToSrt(cues: readonly (readonly SubtitleCue[])[], fps: number): string {
+  return cues.flat().map((cue, i) => `${i + 1}\n${srtTimestamp(cue.startFrame, fps)} --> ${srtTimestamp(cue.endFrame, fps)}\n${cue.text}`).join('\n\n');
+}
+
+/** Readable captions in the central social-video safe area, independent of resolution. */
+export function drawCurrentSceneSubtitle(ctx: CanvasRenderingContext2D, width: number, height: number, subtitle: string): void {
+  const text = subtitle.trim().replace(/\s+/gu, ' ');
+  if (!text || !Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) return;
+  const portrait = height > width;
+  const unit = Math.min(width, height);
+  const left = width * (portrait ? 0.07 : 0.08);
+  const right = width * (portrait ? 0.19 : 0.08);
+  const padding = unit * 0.022;
+  const maxWidth = width - left - right - 2 * padding;
+  const maxHeight = height * (portrait ? 0.22 : 0.27) - 2 * padding;
+  const bottom = height * (portrait ? 0.80 : 0.90);
+  const center = (left + width - right) / 2;
+  ctx.save();
+  try {
+    ctx.globalAlpha = 1;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    let fontSize = unit * 0.05;
+    const words = text.split(' ');
+    const wrap = () => {
+      ctx.font = `700 ${fontSize}px "Plus Jakarta Sans", Arial, sans-serif`;
+      const lines: string[] = [];
+      let line = '';
+      for (const word of words) {
+        const next = line ? `${line} ${word}` : word;
+        if (line && ctx.measureText(next).width > maxWidth) { lines.push(line); line = word; }
+        else line = next;
+      }
+      if (line) lines.push(line);
+      return lines;
+    };
+    let lines = wrap();
+    // Dense legacy cues remain complete. Rewrap when reducing font size.
+    for (let pass = 0; pass < 8 && lines.length * fontSize * 1.25 > maxHeight; pass++) {
+      fontSize *= Math.min(0.9, maxHeight / (lines.length * fontSize * 1.25));
+      lines = wrap();
+    }
+    const lineHeight = Math.min(fontSize * 1.25, maxHeight / lines.length);
+    fontSize = Math.min(fontSize, lineHeight / 1.25);
+    ctx.font = `700 ${fontSize}px "Plus Jakarta Sans", Arial, sans-serif`;
+    const blockHeight = lines.length * lineHeight + 2 * padding;
+    const top = bottom - blockHeight;
+    ctx.fillStyle = 'rgba(0,0,0,0.82)';
+    ctx.fillRect(left, top, width - left - right, blockHeight);
+    ctx.fillStyle = '#F8FAFC';
+    lines.forEach((line, i) => ctx.fillText(line, center, top + padding + (i + 0.5) * lineHeight, maxWidth));
+  } finally { ctx.restore(); }
+}

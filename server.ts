@@ -1,32 +1,59 @@
+import { classifyZeroTextTask } from './lib/intelligentModelRouter.ts';
 import 'dotenv/config';
 import express from 'express';
+import { cpuMp4Available } from './server/cpuMp4Export.ts';
+import { handleCpuMp4Upload } from './server/cpuMp4Http.ts';
+import { resolveFilmDirectorDraft, resolveFilmDirectorMode } from './server/offlineFilmDraft.ts';
+import { directorSceneCount, prepareDirectorTimeline, resolveDirectorShotCast, generateDirectorSceneImages } from './server/filmDirectorProduction.ts';
+import { FILM_STYLES, applyFilmStyle, sceneFilmStyles } from './lib/filmStyleIntent.ts';
+import { resolveProductionSpecification, resolveModelProductionStyles, assertSupportedProductionSpecification } from './lib/productionSpecification.ts';
+import { filmProviderReadiness, filterFilmTextModels } from './server/filmProviderReadiness.ts';
 import { sendProjectVideoStream } from './server/projectVideoHttp.ts';
 import { asyncRoute } from './server/asyncRoute.ts';
 import { createRestoreHandlers } from './server/restoreHandlers.ts';
 import { createConcurrencyGate, createPostgresConcurrencyGate } from './server/concurrencyGate.ts';
 import { BackupCleanupError } from './server/versionedZipBackup.ts';
 import { isSafeProjectAssetUrl, sanitizeProjectAssets, sanitizeProjectScenes, sanitizeProjectSnapshots } from './server/safeProjectAssetUrl.ts';
-import { clampScenesToMax60Seconds } from './server/filmLimits.ts';
-import { pcmBase64ToWavDataUrl } from './server/audioUtils.ts';
+import { GEMINI_CAST_TTS_MODEL, GEMINI_CAST_VOICES, isGeminiCastVoice, readSpeechTurns, sceneSpeechText, type GeminiCastVoice } from './lib/sceneSpeech.ts';
+import { isLocalVoiceSwitch, prepareLocalVoiceFallbackScenes } from './lib/localVoiceFallback.ts';
+import { isNarratorDirection, NARRATOR_DIRECTIONS } from './lib/narratorDirection.ts';
+import { clampScenesToMaxDuration, MAX_VIDEO_DURATION_SEC, MAX_VIDEO_SCENES } from './server/filmLimits.ts';
+import { buildContinuityDirectorContext, recordFilmProductionContinuity, recordFilmSceneRevision, detectSemanticContinuityConflicts, resolveFilmCameraMovement } from './server/filmDirection.ts';
+import { validateContinuityState } from './server/continuity.ts';
+import { createDramaturgyAnalysisVersion } from './server/dramaturgyVersions.ts';
+import { buildStorySupervisorAiPrompt, parseStorySupervisorAiResponse } from './server/storySupervisorAI.ts';
+import { emptyContinuityState } from './src/types/continuity.ts';
 import { parseBase64DataUrl } from './server/mediaUtils.ts';
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
-import { createProjectVideoAssetStore, ProjectVideoLimitError, ProjectVideoProjectNotFoundError, isValidProjectVideoPayload } from './server/projectVideoStore.ts';
+import { MAX_PROJECT_VIDEO_COUNT, createProjectVideoAssetStore, ProjectVideoLimitError, ProjectVideoProjectNotFoundError, ProjectVideoStreamCapacityError, isValidProjectVideoPayload } from './server/projectVideoStore.ts';
 import path from 'node:path';
-import { checkPostgresConnection, getPostgresPool, PersistentStateConflictError, readPersistentState } from './server/persistence.ts';
+import { checkPostgresConnection, ensurePostgresSchema, getPostgresPool, PersistentStateConflictError, readPersistentState } from './server/persistence.ts';
 import { createPostgresAuthStore } from './server/postgresAuthStore.ts';
-import { getZeroCostGuardStatus, isSameOriginRequest, setZeroCostGuardPaused } from './server/zeroCostGuard.ts';
-import { getZeroResourceOperationStatusWithPool, ZeroResourceOperationReplayError } from './server/zeroCostResourceGuard.ts';
+import { assertZeroCostProviderAllowed, getZeroCostGuardStatus, isSameOriginRequest, setZeroCostGuardPaused } from './server/zeroCostGuard.ts';
+import { ensureZeroCostResourceSchema, getZeroResourceOperationStatusWithPool, ZeroResourceOperationReplayError } from './server/zeroCostResourceGuard.ts';
+import { ensureZeroResourceSchema, ensureZeroResourceSchemaWithPool, reserveZeroResource, settleZeroResourceReservation, ZeroResourceIdempotencyError, ZeroResourceLimitError } from './server/zeroResourceGuard.ts';
+import { readinessForStage, type HealthReadinessStage } from './server/healthReadiness.ts';
+import { createWanWorkerStatusPayload, isWanGpuAllowed } from './server/wanWorkerReadiness.ts';
+import { isPiperWorkerAllowed } from './server/piperWorkerReadiness.ts';
+import { createApiAuthMiddleware } from './server/apiAuth.ts';
+import { confirmAutomationRun, createAutomationRun } from './server/automationPlan.ts';
+import { ensureProjectDeletionIdempotencySchema, isProjectDeletionIdempotentRetry, recordProjectDeletionIdempotency } from './server/projectDeletionIdempotency.ts';
+import { isPiperWorkerHealthPayload, isPiperWorkerReplayHealthPayload } from './server/piperWorkerHealth.ts';
+import { postPiperWorkerTts } from './server/piperWorkerClient.ts';
+import { createPiperTtsHandler, type PiperCachedResult } from './server/piperTtsHandler.ts';
 import { createZeroIdempotencyKey, createZeroPrincipalHash, requireZeroPrincipal, runWithZeroPrincipal } from './server/zeroPrincipalContext.ts';
+import { ZERO_ADMIN_PRINCIPAL, createProjectOwnershipMiddleware, getZeroPrincipal, resolveOwnedProject } from './server/projectIdentity.ts';
 import { buildSrtFromTimedWords } from './server/srt.ts';
 import {
   assertZeroBudgetModelAllowed,
   formatGermanApiError,
   getGeminiClient,
+  synthesizeGeminiSpeech,
   isQuotaExhaustionError,
   ThinkingLevel,
   Type,
   ZeroQuotaExhaustedError,
-  withTransientRetry,
+  withSingleProviderAttempt,
 } from './server/geminiClient.ts';
 import { runMemoryEmbedding } from './server/memoryEmbedding.ts';
 import {
@@ -35,6 +62,7 @@ import {
   runLiveModelTest,
 } from './server/adapters.ts';
 import { analyzeCloudflareImage, generateCloudflareText, isCloudflareWorkersAiConfigured, transcribeCloudflareAudio } from './server/cloudflareWorkersAi.ts';
+import { isCloudflareWorkersAiAllowed } from './server/cloudflareBudgetGate.ts';
 import {
   verifyCoreMLAdapterPackage,
   verifyZeroIOSRuntimeSuite,
@@ -56,6 +84,22 @@ import {
   toggleZipBackupProtection,
 } from './server/store.ts';
 import { chooseZeroChatModel, chooseZeroMediaModel } from './server/zeroRouter.ts';
+import {
+  generateOpenCodeText,
+  parseOpenCodeModelId,
+  getOpenCodeStatus,
+  OpenCodeBridgeError,
+  listOpenCodeAuthOptions,
+  startOpenCodeOAuth,
+  getOpenCodeOAuthStatus,
+  completeOpenCodeOAuth,
+} from './server/opencodeBridge.ts';
+import { startOpenCodeServer } from './server/opencodeProcess.ts';
+import { createContinuityRouter } from './src/routes/continuity.ts';
+import { isValidWanJobId, loadWanJobList, normalizeWanJobStatus } from './server/wanJobList.ts';
+import { streamWanVideoResponse } from './server/wanVideoStream.ts';
+import { ensureWanJobReservationSchemaWithPool, linkWanJobReservationWithPool, settleWanJobReservationWithPool } from './server/wanResourceReservation.ts';
+
 import { applyManualFreeQuotaReset } from './server/manualQuotaReset.ts';
 import {
   buildFullProjectZip,
@@ -63,7 +107,6 @@ import {
   verifyZipBuffer,
 } from './server/zipExporter.ts';
 import type {
-  AutomationRun,
   CharacterProfile,
   FilmScene,
   MemoryEntry,
@@ -82,8 +125,35 @@ function getProjectVideoAssetStore() {
   return projectVideoAssetStore;
 }
 
+async function getProjectVideoBackupFiles(): Promise<Record<string, Buffer>> {
+  if (!process.env.DATABASE_URL) return {};
+  const assets = await getProjectVideoAssetStore().listForBackup(createZeroPrincipalHash());
+  const manifest = assets.map(({ payload, ...asset }) => {
+    if (!/^[0-9a-f-]{36}$/i.test(asset.id) ||
+        !/^[A-Za-z0-9_-]{1,128}$/.test(asset.projectId) ||
+        !/^[A-Za-z0-9_-]{1,128}$/.test(asset.sceneId) ||
+        createHash('sha256').update(payload).digest('hex') !== asset.sha256) {
+      throw new Error('Ein gespeicherter Projektclip ist beschädigt oder hat ungültige Metadaten. ZIP-Export wurde abgebrochen.');
+    }
+    return {
+      ...asset,
+      path: `media/project-videos/${asset.id}.${asset.contentType === 'video/mp4' ? 'mp4' : 'webm'}`,
+    };
+  });
+  const files: Record<string, Buffer> = {
+    'data/project-video-manifest.json': Buffer.from(JSON.stringify({ version: 1, assets: manifest }, null, 2), 'utf8'),
+  };
+  for (let index = 0; index < assets.length; index += 1) {
+    const asset = assets[index];
+    files[manifest[index].path] = asset.payload;
+  }
+  return files;
+}
+
 async function withZeroProjectLifecycleLock<T>(projectId: string, callback: () => Promise<T>): Promise<T> {
   const client = await getPostgresPool().connect();
+  let transactionOpen = true;
+  let destroyClient = false;
   try {
     await client.query('BEGIN');
     await client.query(
@@ -92,12 +162,20 @@ async function withZeroProjectLifecycleLock<T>(projectId: string, callback: () =
     );
     const result = await callback();
     await client.query('COMMIT');
+    transactionOpen = false;
     return result;
   } catch (error) {
-    await client.query('ROLLBACK').catch(() => undefined);
+    if (transactionOpen) {
+      try {
+        await client.query('ROLLBACK');
+        transactionOpen = false;
+      } catch {
+        destroyClient = true;
+      }
+    }
     throw error;
   } finally {
-    client.release();
+    client.release(destroyClient);
   }
 }
 
@@ -137,8 +215,11 @@ async function hasValidSession(req: express.Request): Promise<boolean> {
   const cookieHeader = req.headers.cookie ?? '';
   const token = cookieHeader.split(';').map((part) => part.trim()).find((part) => part.startsWith(AUTH_COOKIE_NAME + '='))?.slice(AUTH_COOKIE_NAME.length + 1);
   if (!token) return false;
-  const [expiresAt, nonce, signature] = token.split('.');
-  if (!expiresAt || !nonce || !signature || !/^\d+$/.test(expiresAt) || Number(expiresAt) <= Date.now()) return false;
+  const tokenParts = token.split('.');
+  if (tokenParts.length !== 3) return false;
+  const [expiresAt, nonce, signature] = tokenParts;
+  if (!/^\d+$/.test(expiresAt) || Number(expiresAt) <= Date.now() ||
+      !/^[a-f0-9]{48}$/.test(nonce) || !/^[a-f0-9]{64}$/.test(signature)) return false;
   const expected = createHmac('sha256', ZERO_SESSION_SECRET).update(expiresAt + '.' + nonce).digest('hex');
   if (signature.length !== expected.length || !timingSafeEqual(Buffer.from(signature), Buffer.from(expected))) return false;
   return authStore().hasSession(tokenDigest(token));
@@ -227,35 +308,140 @@ app.use((_req, res, next) => {
   next();
 });
 
-app.use('/api', (req, res, next) => {
-  if (['/health', '/auth/status', '/auth/login', '/auth/logout'].includes(req.path)) return next();
-  const suppliedIdempotencyKey = req.get('idempotency-key')?.trim();
-  if (suppliedIdempotencyKey && (suppliedIdempotencyKey.length < 8 || suppliedIdempotencyKey.length > 200)) {
-    return res.status(400).json({ error: 'Idempotency-Key muss 8 bis 200 Zeichen lang sein.' });
-  }
-  const requestIdempotencyKey = suppliedIdempotencyKey ?? randomUUID();
+const PUBLIC_ZERO_API_PATHS = new Set(['/live', '/health', '/auth/status', '/auth/login', '/auth/logout']);
 
-  if (!IS_PRODUCTION) {
-    // Development has a distinct server-owned identity; no client principal is trusted.
-    res.locals.zeroPrincipal = 'zero-development';
-    return runWithZeroPrincipal('zero-development', requestIdempotencyKey, next);
-  }
-  if (ZERO_ADMIN_PASSWORD.length < 12 || ZERO_SESSION_SECRET.length < 32) {
-    return res.status(503).json({
-      error: 'ZERO AI STUDIO ist gesperrt: ZERO_ADMIN_PASSWORD (mind. 12 Zeichen) und ZERO_SESSION_SECRET (mind. 32 Zeichen) müssen in der Serverumgebung gesetzt werden.',
-    });
-  }
-  void hasValidSession(req).then((valid) => {
-    if (!valid) return res.status(401).json({ error: 'Anmeldung erforderlich.' });
-    // This application currently has one authenticated administrator identity.
-    // Bind quotas to that server-owned identity; never accept a principal from request data.
-    res.locals.zeroPrincipal = 'zero-admin';
-    return runWithZeroPrincipal('zero-admin', requestIdempotencyKey, next);
-  }).catch(next);
+app.use('/api', createApiAuthMiddleware({
+  isProduction: IS_PRODUCTION,
+  adminPassword: ZERO_ADMIN_PASSWORD,
+  sessionSecret: ZERO_SESSION_SECRET,
+  hasValidSession,
+  onAuthenticated: (req, res, next) => {
+    const suppliedIdempotencyKey = req.get('idempotency-key')?.trim();
+    if (suppliedIdempotencyKey && (suppliedIdempotencyKey.length < 8 || suppliedIdempotencyKey.length > 200)) {
+      res.status(400).json({ error: 'Idempotency-Key muss 8 bis 200 Zeichen lang sein.' });
+      return;
+    }
+    res.locals.zeroRequestIdempotencyKey = suppliedIdempotencyKey ?? randomUUID();
+    next();
+  },
+}));
+
+app.use('/api', (req, res, next) => {
+  if (PUBLIC_ZERO_API_PATHS.has(req.path)) return next();
+  const principalId = IS_PRODUCTION ? 'zero-admin' : 'zero-development';
+  const requestIdempotencyKey = String(res.locals.zeroRequestIdempotencyKey ?? randomUUID());
+  // The principal is server-owned and is installed only after the API auth gate succeeds.
+  res.locals.zeroPrincipal = principalId;
+  res.locals.zeroProjectPrincipal = ZERO_ADMIN_PRINCIPAL;
+  return runWithZeroPrincipal(principalId, requestIdempotencyKey, next);
 });
+
+// Optional own-server CPU conversion. Auth above; binary streaming before body parsers.
+app.get('/api/video/export/cpu/status', asyncRoute(async (_req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  if (!getZeroPrincipal(res.locals)) return res.status(401).json({ error: 'Anmeldung erforderlich.' });
+  return res.json({ available: await cpuMp4Available() });
+}));
+app.post('/api/video/export/cpu', asyncRoute(async (req, res) => {
+  const authorized = Boolean(getZeroPrincipal(res.locals)) && isSameOriginRequest(req.get('origin'), req.get('host'), req.protocol);
+  await handleCpuMp4Upload(req, res, authorized);
+}));
 
 // 18 MiB audio uploads are Base64-expanded by roughly one third before JSON parsing.
 app.use(express.json({ limit: '26mb' }));
+
+// Persistent series continuity and dramaturgy API.
+app.use('/api/continuity', createContinuityRouter({ loadDb, saveDb }));
+
+app.post('/api/continuity/series/:seriesId/analyze-dramaturgy', asyncRoute(async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const db = await loadDb();
+  const continuity = validateContinuityState(db.continuity ?? emptyContinuityState());
+  const series = continuity.series.find((item) => item.id === req.params.seriesId && !item.archivedAt);
+  if (!series) return res.status(404).json({ error: 'Serie nicht gefunden oder archiviert.' });
+  const input = buildStorySupervisorAiPrompt({ series, state: continuity, projects: db.projects ?? [], characters: db.characters ?? [] });
+  if (input.prompt.length < 80) return res.status(422).json({ error: 'Zu wenig Serienmaterial für eine belastbare dramaturgische Analyse.' });
+
+  let raw = '';
+  let modelId = '';
+  let costMode: 'confirmed-free-cloud' | 'confirmed-free-opencode' | 'blocked' = 'blocked';
+  const openCodeStatus = await getOpenCodeStatus();
+  const cloudflareFree = isCloudflareWorkersAiConfigured() && isCloudflareWorkersAiAllowed();
+  const cloudflareRoute = cloudflareFree
+    ? chooseZeroChatModel(db.models, db.budgetGuard, 'cloudflare-glm-4.7-flash')
+    : null;
+  if (openCodeStatus.modelReady) {
+    try {
+      const result = await generateOpenCodeText(
+        `${input.systemPrompt}\n\n${input.prompt}`,
+        openCodeStatus.modelId,
+      );
+      raw = result.text;
+      modelId = `opencode/${result.modelId}`;
+      costMode = 'confirmed-free-opencode';
+    } catch (error) {
+      // A failed OpenCode Free request may only fall through to the explicit
+      // Cloudflare/Gemini Free-Tier gates below; no paid model is considered.
+      console.warn('[ZERO STORY SUPERVISOR] OpenCode Free request failed; checking other explicitly free routes.', error);
+    }
+  }
+  if (costMode === 'blocked' && cloudflareRoute?.modelId === 'cloudflare-glm-4.7-flash') {
+    const result = await generateCloudflareText({
+      systemPrompt: input.systemPrompt,
+      prompt: input.prompt,
+      maxTokens: 1800,
+      enableThinking: true,
+    });
+    raw = result.text;
+    modelId = result.modelId;
+    costMode = 'confirmed-free-cloud';
+  }
+  if (costMode === 'blocked') {
+    if (process.env.ZERO_GEMINI_FREE_TIER_ONLY !== 'true') {
+      return res.status(503).json({
+        error: 'KI-Analyse sicher blockiert: Kein bestätigtes kostenloses Modell verfügbar. Cloudflare benötigt den bestätigten Workers-Free-Plan; Gemini benötigt ZERO_GEMINI_FREE_TIER_ONLY=true. Kein Provider-Aufruf und kein kostenpflichtiger Fallback.',
+        paidFallback: false,
+      });
+    }
+    const geminiModels = db.models.filter((model) => model.id.startsWith('gemini-'));
+    const route = chooseZeroChatModel(geminiModels, db.budgetGuard, 'gemini-3.8-flash');
+    if (!route) return res.status(503).json({ error: 'Kein verifiziertes Gemini-Free-Tier-Modell mit gültigem Restkontingent. Sicher gestoppt.', paidFallback: false });
+    await reserveZeroBudgetModelAllowed(route.modelId, 'STORY_SUPERVISOR_DRAMATURGY', db);
+    try {
+      const ai = getGeminiClient();
+      const response = await withSingleProviderAttempt(() => ai.models.generateContent({
+        model: route.modelId,
+        contents: input.prompt,
+        config: { systemInstruction: input.systemPrompt, responseMimeType: 'application/json', maxOutputTokens: 1800, temperature: 0.2 },
+      }));
+      raw = response.text ?? '';
+      modelId = route.modelId;
+      await saveDb(db);
+    } catch (error) {
+      if (isQuotaExhaustionError(error)) await markGeminiQuotaExhausted(route.modelId, db).catch(() => undefined);
+      await saveDb(db).catch(() => undefined);
+      throw error;
+    }
+    costMode = 'confirmed-free-cloud';
+  }
+  const analysis = parseStorySupervisorAiResponse(raw, input.validCharacterIds);
+  const latest = continuity.dramaturgyAnalyses.filter((item) => item.seriesId === series.id).sort((a,b) => b.version-a.version)[0];
+  const source = JSON.stringify({ series, projects: db.projects.filter((project) => series.projectIds.includes(project.id)), characters: db.characters, knowledge: continuity.knowledge.filter((item) => item.seriesId === series.id), relationships: continuity.relationships.filter((item) => item.seriesId === series.id), events: continuity.events.filter((item) => item.seriesId === series.id) });
+  const version = createDramaturgyAnalysisVersion({ seriesId: series.id, modelId, costMode, analysis, previous: latest, source });
+  continuity.dramaturgyAnalyses.push(version);
+  db.continuity = continuity;
+  await saveDb(db);
+  return res.json({ analysis, analysisVersion: version, modelId, costMode, paidFallback: false, generatedAt: version.createdAt });
+}));
+
+// Enforce server-owned project identity before every project-id route.
+app.use('/api/projects/:id', createProjectOwnershipMiddleware(
+  async () => (await loadDb()).projects,
+  async (projectId, principal, idempotencyKey) => {
+    if (!process.env.DATABASE_URL) return false;
+    return isProjectDeletionIdempotentRetry(projectId, principal.id, idempotencyKey);
+  },
+));
 
 app.get('/api/auth/status', asyncRoute(async (_req, res) => {
   const configured =
@@ -296,7 +482,7 @@ app.post('/api/auth/login', asyncRoute(async (req, res) => {
 app.post('/api/auth/logout', asyncRoute(async (req, res) => {
   const cookieHeader = req.headers.cookie ?? '';
   const token = cookieHeader.split(';').map((part) => part.trim()).find((part) => part.startsWith(AUTH_COOKIE_NAME + '='))?.slice(AUTH_COOKIE_NAME.length + 1);
-  if (token && IS_PRODUCTION) await authStore().deleteSession(tokenDigest(decodeURIComponent(token)));
+  if (token && IS_PRODUCTION) await authStore().deleteSession(tokenDigest(token));
   const secure = IS_PRODUCTION ? '; Secure' : '';
   res.setHeader('Set-Cookie', AUTH_COOKIE_NAME + '=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0' + secure);
   res.json({ ok: true });
@@ -318,6 +504,11 @@ function cosineSimilarity(a: number[], b: number[]): number {
 }
 
 // === SYSTEM & AUDIT ===
+app.get('/api/live', (_req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  return res.status(200).json({ ok: true, app: 'ZERO AI STUDIO', status: 'alive' });
+});
+
 app.get('/api/health', asyncRoute(async (_req, res) => {
   res.setHeader('Cache-Control', 'no-store');
   const authConfigured =
@@ -329,32 +520,45 @@ app.get('/api/health', asyncRoute(async (_req, res) => {
       ok: false,
       app: 'ZERO AI STUDIO',
       core: 'ZERO CORE',
-      maxVideoDurationSec: 60,
-      readiness: { database: 'not_checked', authentication: 'not_configured' },
+      maxVideoDurationSec: 1200,
+      readiness: readinessForStage('not_configured'),
       message: 'Produktionsanmeldung ist nicht vollständig konfiguriert.',
     });
   }
 
+  let readinessStage: HealthReadinessStage = 'database';
   try {
     await loadDb();
     if (!(await checkPostgresConnection())) {
       throw new Error('PostgreSQL-Verbindung ist nicht verfügbar.');
     }
+    readinessStage = 'authentication';
+    await authStore().ensureSchema();
+    readinessStage = 'resource_guard';
+    await ensureZeroResourceSchema();
+    await ensureProjectDeletionIdempotencySchema();
+    readinessStage = 'ready';
     return res.json({
       ok: true,
       app: 'ZERO AI STUDIO',
       core: 'ZERO CORE',
-      maxVideoDurationSec: 60,
-      readiness: { database: 'ready', authentication: 'ready' },
+      maxVideoDurationSec: 1200,
+      readiness: readinessForStage(readinessStage),
     });
-  } catch {
+  } catch (error) {
+    const safeMessage = error instanceof Error
+      ? error.message
+          .replace(/postgres(?:ql)?:\/\/[^\s"'\x60]+/gi, 'postgres://[redacted]')
+          .replace(/(password\s*[=:]\s*)[^\s,;]+/gi, '$1[redacted]')
+      : 'Unknown readiness error';
+    console.error(`[ZERO HEALTH] Readiness failed at stage ${readinessStage}: ${safeMessage}`);
     return res.status(503).json({
       ok: false,
       app: 'ZERO AI STUDIO',
       core: 'ZERO CORE',
-      maxVideoDurationSec: 60,
-      readiness: { database: 'unavailable', authentication: 'ready' },
-      message: 'Die dauerhafte Datenbank ist nicht erreichbar oder nicht konfiguriert.',
+      maxVideoDurationSec: 1200,
+      readiness: readinessForStage(readinessStage),
+      message: 'Die Datenbank oder ein erforderliches Produktionsschema ist nicht verfügbar.',
     });
   }
 }));
@@ -389,7 +593,7 @@ app.post('/api/system/gemini-connection-test', asyncRoute(async (_req, res) => {
     await reserveZeroBudgetModelAllowed(modelId, 'GEMINI_CONNECTION_DIAGNOSTIC', db);
 
     const ai = getGeminiClient();
-    const response = await withTransientRetry(() =>
+    const response = await withSingleProviderAttempt(() =>
       ai.models.generateContent({
         model: modelId,
         contents: 'Antworte ausschließlich mit: ZERO_CONNECTION_OK',
@@ -446,17 +650,23 @@ app.post('/api/system/gemini-connection-test', asyncRoute(async (_req, res) => {
 app.post('/api/system/cloudflare-connection-test', asyncRoute(async (_req, res) => {
   res.setHeader('Cache-Control', 'no-store');
   const configured = isCloudflareWorkersAiConfigured();
+  const freePlanGateOpen = isCloudflareWorkersAiAllowed();
+  const accountIdConfigured = Boolean(process.env.CLOUDFLARE_ACCOUNT_ID?.trim());
+  const apiTokenConfigured = Boolean(process.env.CLOUDFLARE_API_TOKEN?.trim());
   const modelId = '@cf/zai-org/glm-4.7-flash';
   if (!configured) {
     return res.json({
       ok: false,
-      accountIdConfigured: Boolean(process.env.CLOUDFLARE_ACCOUNT_ID?.trim()),
-      apiTokenConfigured: Boolean(process.env.CLOUDFLARE_API_TOKEN?.trim()),
+      accountIdConfigured,
+      apiTokenConfigured,
+      freePlanGateOpen,
       cloudflareConnection: 'NOT_TESTED',
       modelResponse: 'NOT_TESTED',
       modelId,
       paidFallback: false,
-      message: 'CLOUDFLARE_ACCOUNT_ID oder CLOUDFLARE_API_TOKEN fehlt in der Serverumgebung.',
+      message: !freePlanGateOpen
+        ? 'Cloudflare Workers AI ist standardmäßig gesperrt. Vor der Freigabe müssen Workers-Free-Tarif und Ausschluss kostenpflichtiger Nutzung manuell geprüft und beide ZERO-Freigaben gesetzt werden.'
+        : 'CLOUDFLARE_ACCOUNT_ID oder CLOUDFLARE_API_TOKEN fehlt in der Serverumgebung.',
     });
   }
   try {
@@ -469,6 +679,7 @@ app.post('/api/system/cloudflare-connection-test', asyncRoute(async (_req, res) 
       ok: true,
       accountIdConfigured: true,
       apiTokenConfigured: true,
+      freePlanGateOpen: true,
       cloudflareConnection: 'CONNECTED',
       modelResponse: 'RECEIVED',
       modelId: result.modelId,
@@ -481,6 +692,7 @@ app.post('/api/system/cloudflare-connection-test', asyncRoute(async (_req, res) 
       ok: false,
       accountIdConfigured: true,
       apiTokenConfigured: true,
+      freePlanGateOpen: true,
       cloudflareConnection: 'FAILED',
       modelResponse: 'NOT_RECEIVED',
       modelId,
@@ -550,8 +762,10 @@ app.post('/api/system/restore', restoreHandlers.json);
 app.get('/api/system/export-manifest', zipOperationGate.middleware, asyncRoute(async (_req, res) => {
   try {
     const db = await loadDb();
+    const mediaFiles = await getProjectVideoBackupFiles();
     const result = await buildFullProjectZip(process.cwd(), {
       'data/zero-studio-db.json': Buffer.from(JSON.stringify(db, null, 2), 'utf8'),
+      ...mediaFiles,
     });
     const verification = verifyZipBuffer(result.buffer);
     res.json({
@@ -570,8 +784,10 @@ app.get('/api/system/export-manifest', zipOperationGate.middleware, asyncRoute(a
 app.get('/api/system/export-zip', zipOperationGate.middleware, asyncRoute(async (_req, res) => {
   try {
     const db = await loadDb();
+    const mediaFiles = await getProjectVideoBackupFiles();
     const result = await buildFullProjectZip(process.cwd(), {
       'data/zero-studio-db.json': Buffer.from(JSON.stringify(db, null, 2), 'utf8'),
+      ...mediaFiles,
     });
     const verification = verifyZipBuffer(result.buffer);
     if (!verification.result.valid) {
@@ -967,6 +1183,130 @@ app.post('/api/models/:id/test', asyncRoute(async (req, res) => {
 }));
 
 // === ZERO CORE & ZERO BRAIN ===
+app.get('/api/opencode/status', asyncRoute(async (_req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  res.json(await getOpenCodeStatus());
+}));
+
+app.get('/api/opencode/auth-options', asyncRoute(async (_req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  try {
+    res.json({ integrations: await listOpenCodeAuthOptions() });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'OpenCode-Anmeldemethoden konnten nicht geladen werden.';
+    res.status(error instanceof OpenCodeBridgeError ? error.statusCode : 503).json({ error: message });
+  }
+}));
+
+app.post('/api/opencode/connect', asyncRoute(async (req, res) => {
+  try {
+    const integrationId = String(req.body?.integrationId ?? '');
+    const methodId = String(req.body?.methodId ?? '');
+    const attempt = await startOpenCodeOAuth(integrationId, methodId);
+    res.json({ attempt });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'OpenCode-Anmeldung konnte nicht gestartet werden.';
+    res.status(error instanceof OpenCodeBridgeError ? error.statusCode : 503).json({ error: message });
+  }
+}));
+
+app.get('/api/opencode/connect/:integrationId/:attemptId', asyncRoute(async (req, res) => {
+  try {
+    const status = await getOpenCodeOAuthStatus(req.params.integrationId, req.params.attemptId);
+    res.json(status);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'OpenCode-Anmeldestatus konnte nicht geladen werden.';
+    res.status(error instanceof OpenCodeBridgeError ? error.statusCode : 503).json({ error: message });
+  }
+}));
+
+app.post('/api/opencode/connect/:integrationId/:attemptId/complete', asyncRoute(async (req, res) => {
+  try {
+    await completeOpenCodeOAuth(
+      req.params.integrationId,
+      req.params.attemptId,
+      String(req.body?.code ?? ''),
+    );
+    res.status(204).end();
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'OpenCode-Anmeldung konnte nicht abgeschlossen werden.';
+    res.status(error instanceof OpenCodeBridgeError ? error.statusCode : 503).json({ error: message });
+  }
+}));
+
+app.post('/api/brain/opencode', asyncRoute(async (req, res) => {
+  const requestStartedAt = Date.now();
+  const database = await loadDb();
+  const message = String(req.body?.message ?? '').trim();
+  const projectId = req.body?.projectId ? String(req.body.projectId) : undefined;
+  const useWebSearch = Boolean(req.body?.useWebSearch);
+  if (!message) return res.status(400).json({ error: 'Nachricht darf nicht leer sein.' });
+  if (useWebSearch) return res.status(503).json({ error: 'Websuche ist für den OpenCode-Free-Pfad noch nicht verbunden. Bitte Websuche deaktivieren; es wird kein anderes Modell als Fallback gestartet.' });
+  const principal = getZeroPrincipal(res.locals);
+  if (!principal) return res.status(401).json({ error: 'Anmeldung erforderlich.' });
+  const activeProject = projectId ? resolveOwnedProject(database.projects, principal, projectId) : undefined;
+  if (projectId && !activeProject) return res.status(404).json({ error: 'Projekt nicht gefunden.' });
+  try {
+    const recentHistory = database.chatHistory.slice(-8)
+      .filter((item) => item.role === 'user' || item.role === 'assistant')
+      .map((item) => `${item.role === 'user' ? 'Nutzer' : 'ZERO BRAIN'}: ${item.content}`)
+      .join('\n\n');
+    const memories = database.memories.slice(0, 4)
+      .map((item) => `- ${item.title}: ${item.content}`)
+      .join('\n');
+    const systemInstruction = [
+      'Du bist ZERO BRAIN, der zentrale KI-Assistent von ZERO AI STUDIO.',
+      'Antworte auf Deutsch, präzise und technisch ehrlich. Laufende Kosten müssen 0 Euro bleiben.',
+      'ZERO produziert Videos mit frei wählbarer Laufzeit bis maximal 1.200 Sekunden (20 Minuten).',
+      `Aktives Projekt: ${activeProject ? `${activeProject.title} (${activeProject.scenes.length} Szenen, ${activeProject.targetDurationSec}s)` : 'Keines'}.`,
+      `Langzeitgedächtnis:\n${memories || 'Keine zusätzlichen Erinnerungen.'}`,
+    ].join('\n');
+    const prompt = [systemInstruction, recentHistory, `Nutzer: ${message}`].filter(Boolean).join('\n\n');
+    const requestedModelId = req.body?.modelId ? parseOpenCodeModelId(req.body.modelId) : undefined;
+    // In ZERO AUTO, let the bridge select the first currently verified free model;
+    // do not silently force MiMo when another allowlisted model is the available one.
+    const generated = await generateOpenCodeText(prompt, requestedModelId);
+    const now = new Date().toISOString();
+    database.chatHistory.push(
+      { id: `msg-u-${Date.now()}`, role: 'user', content: message, timestamp: now },
+      {
+        id: `msg-a-${Date.now() + 1}`,
+        role: 'assistant',
+        content: generated.text,
+        modelUsed: `${generated.modelId} (OpenCode Free)`,
+        routingSteps: [`ZERO BRAIN -> OpenCode -> ${generated.modelId}`, 'Modell-Preis-Metadaten vor dem Aufruf: Input, Output und Cache exakt 0 USD'],
+        sources: [],
+        timestamp: new Date().toISOString(),
+      }
+    );
+    if (database.chatHistory.length > 60) database.chatHistory = database.chatHistory.slice(-60);
+    await saveDb(database);
+    const result = {
+      reply: generated.text,
+      modelUsed: `${generated.modelId} (OpenCode Free)`,
+      routingSteps: [`ZERO BRAIN -> OpenCode -> ${generated.modelId}`, 'Modell-Preis-Metadaten vor dem Aufruf: Input, Output und Cache exakt 0 USD'],
+      sources: [],
+      performance: { totalMs: Date.now() - requestStartedAt, contextMode: projectId ? 'full' : 'fast' },
+      messages: database.chatHistory,
+    };
+    if (req.headers.accept?.includes('text/event-stream')) {
+      res.status(200);
+      res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-cache, no-transform');
+      res.setHeader('Connection', 'keep-alive');
+      res.write('data: ' + JSON.stringify({ type: 'start', modelUsed: result.modelUsed }) + '\n\n');
+      res.write('data: ' + JSON.stringify({ type: 'delta', text: generated.text }) + '\n\n');
+      res.write('data: ' + JSON.stringify({ type: 'done', ...result }) + '\n\n');
+      return res.end();
+    }
+    return res.json(result);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'OpenCode-Aufruf fehlgeschlagen.';
+    const statusCode = error instanceof OpenCodeBridgeError ? error.statusCode : 503;
+    return res.status(statusCode).json({ error: message });
+  }
+}));
+
 app.get('/api/brain/history', asyncRoute(async (_req, res) => {
   const db = await loadDb();
   res.json({ messages: db.chatHistory });
@@ -987,11 +1327,19 @@ app.post('/api/brain/chat', asyncRoute(async (req, res) => {
     const needsFullContext = !isSimpleRequest;
 
     if (!message) return res.status(400).json({ error: 'Nachricht darf nicht leer sein.' });
+    const principal = getZeroPrincipal(res.locals);
+    if (!principal) return res.status(401).json({ error: 'Anmeldung erforderlich.' });
+    const activeProject = projectId
+      ? resolveOwnedProject(database.projects, principal, projectId)
+      : undefined;
+    if (projectId && !activeProject) return res.status(404).json({ error: 'Projekt nicht gefunden.' });
 
     const routeDecision = chooseZeroChatModel(
       database.models,
       database.budgetGuard,
       requestedModel || undefined,
+      new Date(),
+      classifyZeroTextTask(message, useWebSearch, Boolean(projectId)),
     );
     if (!routeDecision) {
       return res.status(503).json({
@@ -1000,10 +1348,6 @@ app.post('/api/brain/chat', asyncRoute(async (req, res) => {
     }
     const selectedModel = routeDecision.modelId;
     routedModelId = selectedModel;
-
-    const activeProject = projectId
-      ? database.projects.find((p) => p.id === projectId)
-      : undefined;
 
     const availableModelsSummary = database.models
       .filter(
@@ -1021,7 +1365,7 @@ app.post('/api/brain/chat', asyncRoute(async (req, res) => {
       : '';
 
     const systemInstruction = `Du bist ZERO BRAIN, der zentrale KI-Assistent von ZERO AI STUDIO ("BEYOND LIMITS").
-Zielgerät: iPhone 16 Pro Max. Budget-Regel: strikt 0 € laufende Kosten. Maximale Videolänge: 60 Sekunden (bevorzugt 55–60s).
+Zielgerät: iPhone 16 Pro Max. Budget-Regel: strikt 0 € laufende Kosten. Maximale Videolänge: 1200 Sekunden (20 Minuten); Social-Media-Standard: 80 Sekunden im Format 9:16.
 Antworte auf Deutsch, präzise, technisch ehrlich und ohne erfundene Fähigkeiten.
 Tatsächlich aktive kostenlose Module: ${availableModelsSummary}.
 Aktives Projekt: ${activeProject ? `${activeProject.title} (${activeProject.scenes.length} Szenen, ${activeProject.targetDurationSec}s)` : 'Keines'}.
@@ -1055,7 +1399,7 @@ Langzeitgedächtnis:\n${relevantMemories}`;
         // Run search with Gemini 2.5 Flash-Lite, whose Free tier includes grounding,
         // then pass the retrieved context to the user's selected reasoning model.
         await reserveZeroBudgetModelAllowed('gemini-2.5-flash-lite', 'BRAIN_WEB_SEARCH', database);
-        const searchResponse = await withTransientRetry(() =>
+        const searchResponse = await withSingleProviderAttempt(() =>
           ai.models.generateContent({
             model: 'gemini-2.5-flash-lite',
             contents: `Recherchiere aktuelle Fakten und liefere eine knappe, belegorientierte Zusammenfassung zu dieser Anfrage:\n\n${fullPrompt}`,
@@ -1344,7 +1688,7 @@ app.post('/api/web/research', asyncRoute(async (req, res) => {
     await reserveZeroBudgetModelAllowed('gemini-2.5-flash-lite', 'WEB_RESEARCH', db);
 
     const ai = getGeminiClient();
-    const response = await withTransientRetry(() =>
+    const response = await withSingleProviderAttempt(() =>
       ai.models.generateContent({
         model: 'gemini-2.5-flash-lite',
         contents: `Recherchiere sachlich, strukturiert und auf Deutsch zu folgender Anfrage. Nenne nur belegbare Fakten aus den Suchergebnissen:\n\n${query}`,
@@ -1386,15 +1730,15 @@ app.post('/api/image/generate', asyncRoute(async (req, res) => {
   const prompt = String(req.body?.prompt ?? '').trim();
   if (!prompt) return res.status(400).json({ error: 'Bild-Prompt fehlt.' });
   if (prompt.length > 2_048) return res.status(400).json({ error: 'Der Bild-Prompt darf maximal 2.048 Zeichen lang sein.' });
-  const requestedModel = String(req.body?.model ?? 'flux');
-  if (requestedModel !== 'flux') {
+  const requestedModel = String(req.body?.model ?? 'auto');
+  if (requestedModel !== 'flux' && requestedModel !== 'auto') {
     return res.status(400).json({ error: 'Aktuell ist nur FLUX.1 Schnell als kostenloser Cloud-Bildadapter verifiziert. SD Turbo und Sana bleiben deaktiviert.' });
   }
 
   let db: Awaited<ReturnType<typeof loadDb>> | null = null;
   try {
     db = await loadDb();
-    const routeDecision = chooseZeroMediaModel(db.models, db.budgetGuard, 'image', [], new Date(), 'flux-1-schnell-free');
+    const routeDecision = chooseZeroMediaModel(db.models, db.budgetGuard, 'image', [], new Date(), requestedModel === 'flux' ? 'flux-1-schnell-free' : undefined);
     if (!routeDecision) {
       return res.status(503).json({
         error: 'FLUX ist noch nicht aktiviert. Bitte im Model Hub einen erfolgreichen Live-Test für FLUX.1 Schnell (Cloudflare Workers AI) durchführen. Kein kostenpflichtiger Fallback.',
@@ -1458,7 +1802,7 @@ app.post('/api/image/analyze', asyncRoute(async (req, res) => {
     await reserveZeroBudgetModelAllowed('gemini-3.8-flash', 'IMAGE_ANALYZE', database);
 
     const ai = getGeminiClient();
-    const response = await withTransientRetry(() =>
+    const response = await withSingleProviderAttempt(() =>
       ai.models.generateContent({
         model: 'gemini-3.8-flash',
         contents: {
@@ -1494,12 +1838,22 @@ app.post('/api/image/analyze', asyncRoute(async (req, res) => {
 }));
 
 function getPiperTtsWorkerConfig(): { baseUrl: URL; headers: Record<string, string> } | null {
+  if (!isPiperWorkerAllowed()) return null;
   const configuredUrl = process.env.ZERO_TTS_WORKER_URL?.trim();
   const token = process.env.ZERO_TTS_WORKER_TOKEN?.trim();
   if (!configuredUrl || !token) return null;
   try {
     const baseUrl = new URL(configuredUrl);
-    if (!['https:', ...(IS_PRODUCTION ? [] : ['http:'])].includes(baseUrl.protocol)) return null;
+    const internalComposeWorker =
+      IS_PRODUCTION &&
+      baseUrl.protocol === 'http:' &&
+      baseUrl.hostname === 'zero-worker' &&
+      baseUrl.port === '8000';
+    const allowedProtocol =
+      baseUrl.protocol === 'https:' ||
+      (!IS_PRODUCTION && baseUrl.protocol === 'http:') ||
+      internalComposeWorker;
+    if (!allowedProtocol || baseUrl.username || baseUrl.password || baseUrl.search || baseUrl.hash) return null;
     baseUrl.pathname = '/';
     baseUrl.search = '';
     baseUrl.hash = '';
@@ -1511,69 +1865,194 @@ function getPiperTtsWorkerConfig(): { baseUrl: URL; headers: Record<string, stri
 
 // Free, self-hosted German TTS through the optional Wan/Piper worker.
 // The voice model runs on the user's own host; no external TTS provider is contacted.
-app.post('/api/audio/tts/piper', asyncRoute(async (req, res) => {
-  const worker = getPiperTtsWorkerConfig();
-  if (!worker) {
-    return res.status(503).json({
-      error: 'Der kostenlose deutsche Piper-Sprachdienst ist noch nicht verbunden. ZERO_TTS_WORKER_URL und ZERO_TTS_WORKER_TOKEN müssen in Render gesetzt sein. iPhone-Web-Speech bleibt direkt lokal verfügbar.',
-      costEur: 0,
-      paidFallback: false,
-    });
+class WorkerPayloadTooLargeError extends Error {
+  constructor() {
+    super('Worker response exceeded the configured byte limit.');
+    this.name = 'WorkerPayloadTooLargeError';
   }
-  const text = typeof req.body?.text === 'string' ? req.body.text.trim() : '';
-  const rawSpeed = Number(req.body?.speed ?? 1);
-  const speed = Number.isFinite(rawSpeed) ? Math.min(1.25, Math.max(0.75, rawSpeed)) : 1;
-  if (!text) return res.status(400).json({ error: 'Text für Piper fehlt.' });
-  if (text.length > 5000) return res.status(400).json({ error: 'Piper unterstützt maximal 5.000 Zeichen pro WAV-Datei.' });
+}
 
+async function fetchPiperWorkerHealth(worker: { baseUrl: URL; headers: Record<string, string> }): Promise<unknown> {
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 150000);
+  const timeout = setTimeout(() => controller.abort(), 5000);
   try {
-    const response = await fetch(new URL('/tts', worker.baseUrl), {
-      method: 'POST',
-      headers: { ...worker.headers, 'Content-Type': 'application/json', Accept: 'audio/wav' },
-      body: JSON.stringify({ text, speed }),
+    const response = await fetch(new URL('/health', worker.baseUrl), {
+      method: 'GET',
+      headers: { ...worker.headers, Accept: 'application/json' },
       signal: controller.signal,
       redirect: 'error',
     });
-    if (!response.ok) {
-      const payload = await response.json().catch(() => ({})) as { detail?: unknown };
-      const detail = typeof payload.detail === 'string' ? payload.detail : 'Der Piper-Worker konnte keine Sprache erzeugen.';
-      return res.status(response.status === 400 ? 400 : 503).json({
-        error: detail.slice(0, 400),
-        costEur: 0,
-        paidFallback: false,
-      });
-    }
-    const declaredLength = Number(response.headers.get('content-length') ?? 0);
-    if (declaredLength > 20 * 1024 * 1024) return res.status(413).json({ error: 'Piper-WAV überschreitet das 20-MB-Limit.' });
-    const bytes = Buffer.from(await response.arrayBuffer());
-    if (bytes.length < 44 || bytes.length > 20 * 1024 * 1024 ||
-        bytes.subarray(0, 4).toString('ascii') !== 'RIFF' ||
-        bytes.subarray(8, 12).toString('ascii') !== 'WAVE') {
-      return res.status(502).json({ error: 'Piper lieferte keine gültige WAV-Datei.' });
-    }
-    return res.json({
-      audioDataUrl: `data:audio/wav;base64,${bytes.toString('base64')}`,
-      modelUsed: 'Piper ONNX · de_DE-thorsten-medium (eigener ZERO-Worker)',
-      voice: 'Thorsten · Deutsch',
-      costEur: 0,
-      paidFallback: false,
-    });
-  } catch (error) {
-    const message = error instanceof Error && error.name === 'AbortError'
-      ? 'Piper-Spracherzeugung dauerte länger als 150 Sekunden und wurde abgebrochen.'
-      : 'Der eigene Piper-Sprachworker ist nicht erreichbar. Kein kostenpflichtiger Fallback wurde gestartet.';
-    return res.status(503).json({ error: message, costEur: 0, paidFallback: false });
+    if (!response.ok) return null;
+    const bytes = await readWorkerBodyLimited(response, 16 * 1024);
+    return JSON.parse(bytes.toString('utf8')) as unknown;
+  } catch {
+    return null;
   } finally {
     clearTimeout(timeout);
   }
+}
+
+async function verifyPiperWorkerHealth(worker: { baseUrl: URL; headers: Record<string, string> }, purpose?: 'replay'): Promise<boolean> {
+  const payload = await fetchPiperWorkerHealth(worker);
+  return purpose === 'replay' ? isPiperWorkerReplayHealthPayload(payload) : isPiperWorkerHealthPayload(payload);
+}
+
+app.get('/api/audio/tts/piper/status', asyncRoute(async (_req, res) => {
+  res.set('Cache-Control', 'no-store');
+  if (!getZeroPrincipal(res.locals)) return res.status(401).json({ error: 'Anmeldung erforderlich.' });
+  const worker = getPiperTtsWorkerConfig();
+  if (!worker) return res.json({ status: 'unconfigured' });
+  const health = await fetchPiperWorkerHealth(worker);
+  if (!health) return res.json({ status: 'unreachable' });
+  if (!isPiperWorkerHealthPayload(health)) return res.json({ status: 'incompatible' });
+  const { voice_loaded: loaded } = health as { voice_loaded?: boolean };
+  return res.json({ status: loaded === true ? 'loaded' : 'unloaded' });
+}));
+
+async function readWorkerBodyLimited(response: Response, maxBytes: number): Promise<Buffer> {
+  const declaredLength = Number(response.headers.get('content-length') ?? 0);
+  if (Number.isFinite(declaredLength) && declaredLength > maxBytes) {
+    await response.body?.cancel().catch(() => undefined);
+    throw new WorkerPayloadTooLargeError();
+  }
+  if (!response.body) return Buffer.alloc(0);
+  const reader = response.body.getReader();
+  const chunks: Buffer[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => undefined);
+        throw new WorkerPayloadTooLargeError();
+      }
+      chunks.push(Buffer.from(value));
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return Buffer.concat(chunks, total);
+}
+
+let piperResultSchemaReady: Promise<void> | null = null;
+async function ensurePiperResultSchema(): Promise<void> {
+  if (!piperResultSchemaReady) {
+    piperResultSchemaReady = (async () => {
+      const client = await getPostgresPool().connect();
+      let transactionOpen = true;
+      let destroyClient = false;
+      try {
+        await client.query('BEGIN');
+        await client.query('SELECT pg_advisory_xact_lock(1514480207, 76)');
+        await client.query(`
+          CREATE TABLE IF NOT EXISTS zero_piper_tts_results (
+            reservation_id UUID PRIMARY KEY,
+            principal_id TEXT NOT NULL CHECK (length(btrim(principal_id)) BETWEEN 1 AND 128),
+            payload JSONB NOT NULL,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            expires_at TIMESTAMPTZ NOT NULL
+          )
+        `);
+        await client.query(`
+          CREATE INDEX IF NOT EXISTS zero_piper_tts_results_expiry_idx
+          ON zero_piper_tts_results (expires_at)
+        `);
+        await client.query('DELETE FROM zero_piper_tts_results WHERE expires_at <= NOW()');
+        await client.query('COMMIT');
+        transactionOpen = false;
+      } catch (error) {
+        if (transactionOpen) {
+          try { await client.query('ROLLBACK'); } catch { destroyClient = true; }
+        }
+        throw error;
+      } finally {
+        client.release(destroyClient);
+      }
+    })().catch((error) => {
+      piperResultSchemaReady = null;
+      throw error;
+    });
+  }
+  await piperResultSchemaReady;
+}
+
+async function getPiperCachedResult(principalId: string, reservationId: string): Promise<PiperCachedResult | null> {
+  if (!/^[0-9a-f-]{36}$/i.test(reservationId)) return null;
+  const pool = getPostgresPool();
+  await ensurePiperResultSchema();
+  const result = await pool.query<{ payload: PiperCachedResult }>(
+    `SELECT payload FROM zero_piper_tts_results
+     WHERE reservation_id = $1 AND principal_id = $2 AND expires_at > NOW()`,
+    [reservationId, principalId],
+  );
+  return result.rows[0]?.payload ?? null;
+}
+
+async function savePiperCachedResult(principalId: string, reservationId: string, payload: PiperCachedResult): Promise<void> {
+  const serialized = JSON.stringify(payload);
+  if (Buffer.byteLength(serialized, 'utf8') > 28 * 1024 * 1024) {
+    throw new Error('Piper-Ergebnis überschreitet das sichere Wiederherstellungslimit.');
+  }
+  const pool = getPostgresPool();
+  await ensurePiperResultSchema();
+  const saved = await pool.query(
+    `INSERT INTO zero_piper_tts_results (reservation_id, principal_id, payload, expires_at)
+     VALUES ($1, $2, $3::jsonb, NOW() + INTERVAL '24 hours')
+     ON CONFLICT (reservation_id) DO UPDATE
+       SET payload = EXCLUDED.payload, expires_at = EXCLUDED.expires_at
+       WHERE zero_piper_tts_results.principal_id = EXCLUDED.principal_id
+     RETURNING reservation_id`,
+    [reservationId, principalId, serialized],
+  );
+  if (saved.rowCount !== 1) {
+    throw new Error('Piper-Ergebnis konnte nicht eindeutig dem authentifizierten Auftrag zugeordnet werden.');
+  }
+}
+
+app.post('/api/audio/tts/piper', createPiperTtsHandler({
+  getPrincipal: (response) => getZeroPrincipal(response.locals),
+  getWorker: getPiperTtsWorkerConfig,
+  reserve: (input) => reserveZeroResource({ ...input, resourceId: 'piper-tts' }),
+  getCached: getPiperCachedResult,
+  saveCached: savePiperCachedResult,
+  settle: (principalId, reservationId, outcome) =>
+    settleZeroResourceReservation({ principalId, reservationId, outcome }),
+  verifyHealth: verifyPiperWorkerHealth,
+  synthesize: ({ worker, text, speed, idempotencyKey, signal }) =>
+    postPiperWorkerTts({
+      baseUrl: worker.baseUrl.toString(),
+      headers: worker.headers,
+      text,
+      speed,
+      idempotencyKey,
+      signal,
+    }),
+  readBody: readWorkerBodyLimited,
 }));
 
 // === ZERO AUDIO STUDIO ===
+app.get('/api/audio/tts/status', asyncRoute(async (_req, res) => {
+  res.set('Cache-Control', 'no-store');
+  if (!getZeroPrincipal(res.locals)) return res.status(401).json({ error: 'Anmeldung erforderlich.' });
+  if (!process.env.GEMINI_API_KEY) return res.json({ status: 'unconfigured' });
+  try {
+    assertZeroCostProviderAllowed({ provider: 'google-gemini-free', modelId: GEMINI_CAST_TTS_MODEL, studio: 'FILM_DIRECTOR', action: 'ROLE_TTS' }, process.env);
+    if (!process.env.DATABASE_URL || process.env.ZERO_COST_RESOURCE_GUARD_ENABLED !== 'true' ||
+        process.env.ZERO_COST_RESOURCE_GUARD_FREE_ONLY_CONFIRMED !== 'true') return res.json({ status: 'guarded' });
+  } catch {
+    return res.json({ status: 'guarded' });
+  }
+  const database = await loadDb();
+  const decision = chooseZeroMediaModel(database.models, database.budgetGuard, 'text-to-speech', [], new Date(), GEMINI_CAST_TTS_MODEL);
+  return res.json({ status: decision?.modelId === GEMINI_CAST_TTS_MODEL ? 'eligible' : 'untested-or-quota' });
+}));
+
 app.post('/api/audio/tts', asyncRoute(async (req, res) => {
+  const roleVoice = req.body?.roleVoice === true;
   const useExpressiveModel = Boolean(req.body?.expressive);
-  const preferredModelId = useExpressiveModel ? 'gemini-3.8-flash-tts' : 'gemini-3.8-flash-lite-tts';
+  const preferredModelId = !roleVoice && useExpressiveModel ? 'gemini-3.8-flash-tts' : GEMINI_CAST_TTS_MODEL;
   let modelId = preferredModelId;
   let db: Awaited<ReturnType<typeof loadDb>> | null = null;
 
@@ -1581,12 +2060,17 @@ app.post('/api/audio/tts', asyncRoute(async (req, res) => {
     const database = await loadDb();
     db = database;
     const routeDecision = chooseZeroMediaModel(database.models, database.budgetGuard, 'text-to-speech', [], new Date(), preferredModelId);
-    if (!routeDecision) {
+    if (!routeDecision || (roleVoice && routeDecision.modelId !== GEMINI_CAST_TTS_MODEL)) {
       return res.status(503).json({ error: 'ZERO CORE findet aktuell kein aktiviertes, erfolgreich getestetes und verfügbares kostenloses TTS-Modell. Bitte Modelltest und Free-Tier-Kontingent prüfen. Kein kostenpflichtiger Fallback.' });
     }
     modelId = routeDecision.modelId;
     const text = String(req.body?.text ?? '').trim();
     const voiceName = String(req.body?.voiceName ?? 'Kore');
+    if (roleVoice && !isGeminiCastVoice(voiceName)) return res.status(400).json({ error: 'Unbekannte Gemini-Rollenstimme.' });
+    const narratorDirection: unknown = req.body?.narratorDirection;
+    if (narratorDirection !== undefined && (!roleVoice || !isNarratorDirection(narratorDirection))) {
+      return res.status(400).json({ error: 'Unbekannte Erzähler-Regie.' });
+    }
     const style = String(req.body?.style ?? 'Ruhige, klare deutsche Erzählstimme').trim();
 
     if (!text) return res.status(400).json({ error: 'Text für Sprachausgabe fehlt.' });
@@ -1596,39 +2080,9 @@ app.post('/api/audio/tts', asyncRoute(async (req, res) => {
 
     await reserveZeroBudgetModelAllowed(modelId, 'AUDIO_TTS', database);
 
-    const ai = getGeminiClient();
-    const response = await withTransientRetry(() =>
-      ai.models.generateContent({
-        model: modelId,
-        contents: [
-          {
-            role: 'user',
-            parts: [
-              {
-                text,
-                speechMetadata: { style },
-              },
-            ],
-          },
-        ],
-        config: {
-          responseModalities: ['AUDIO'],
-          speechConfig: {
-            voiceConfig: {
-              prebuiltVoiceConfig: { voiceName },
-            },
-          },
-        },
-      })
-    );
+    const roleStyle = isNarratorDirection(narratorDirection) ? NARRATOR_DIRECTIONS[narratorDirection].style : 'Natürlich, ausdrucksstark und gut verständlich auf Deutsch.';
+    const audioDataUrl = await synthesizeGeminiSpeech(modelId, text, voiceName, roleVoice ? roleStyle : style);
 
-    const audioPart = response.candidates?.[0]?.content?.parts?.find((part) => part.inlineData?.data);
-    const base64Audio = audioPart?.inlineData?.data;
-    if (!base64Audio) {
-      throw new Error('TTS-Modell hat keine Audiodaten zurückgegeben.');
-    }
-
-    const audioDataUrl = pcmBase64ToWavDataUrl(base64Audio, audioPart?.inlineData?.mimeType);
     await saveDb(database);
     res.json({
       audioDataUrl,
@@ -1726,7 +2180,7 @@ app.post('/api/audio/transcribe', asyncRoute(async (req, res) => {
     await reserveZeroBudgetModelAllowed(selectedTranscriptionModel, 'AUDIO_TRANSCRIBE', database);
 
     const ai = getGeminiClient();
-    const response = await withTransientRetry(() =>
+    const response = await withSingleProviderAttempt(() =>
       ai.models.generateContent({
         model: selectedTranscriptionModel,
         contents: [
@@ -1869,6 +2323,17 @@ Grenzen: bpm 55-160, rootMidi 33-57, scaleIntervals 5-8 Ganzzahlen von 0 bis 11,
 // Only an explicitly configured HTTPS endpoint is contacted; no paid provider fallback is used.
 app.get('/api/video/engine/status', asyncRoute(async (_req, res) => {
   res.setHeader('Cache-Control', 'no-store');
+  if (!isWanGpuAllowed()) {
+    return res.json({
+      configured: Boolean(process.env.ZERO_VIDEO_ENGINE_URL?.trim()),
+      online: false,
+      engine: 'Wan 2.1',
+      status: 'ZERO_COST_GATE_CLOSED',
+      message: 'Cloud-GPU-Videogenerierung ist gemäß ZERO-Produktvorgabe deaktiviert. Neue Wan-Aufträge werden nicht gestartet; der lokale Storyboard-Export bleibt verfügbar.',
+      maxDurationSec: 1200,
+      costFallback: false,
+    });
+  }
   const configuredUrl = process.env.ZERO_VIDEO_ENGINE_URL?.trim();
   const token = process.env.ZERO_VIDEO_ENGINE_TOKEN?.trim();
   if (!configuredUrl || !token) {
@@ -1916,35 +2381,30 @@ app.get('/api/video/engine/status', asyncRoute(async (_req, res) => {
       redirect: 'error',
     });
     if (!response.ok) throw new Error(`Worker HTTP ${response.status}`);
-    const payload = await response.json() as { ok?: boolean; engine?: string; model?: string; cuda_available?: boolean; tts_available?: boolean; tts_voice_downloaded?: boolean };
-    const engineMatches = !payload.engine || /wan/i.test(payload.engine) || /wan/i.test(payload.model || '');
-    const online = payload.ok === true && payload.cuda_available === true && engineMatches;
+    const payload = await response.json() as {
+      ok?: unknown; engine?: unknown; model?: unknown; cuda_available?: unknown;
+      gpu_name?: unknown; gpu_vram_total_mb?: unknown; gpu_vram_free_mb?: unknown;
+      model_cache_persistent?: unknown; persistent_storage_configured?: unknown;
+      cost_gate_open?: unknown; daily_job_limit?: unknown; daily_jobs_remaining?: unknown;
+      max_concurrent_jobs?: unknown; tts_available?: unknown; tts_voice_downloaded?: unknown;
+    };
+    const readiness = createWanWorkerStatusPayload({
+      workerUrlConfigured: true,
+      workerTokenConfigured: true,
+      workerReachable: true,
+      payload,
+    });
     return res.json({
-      configured: true,
-      online,
-      gpuAvailable: payload.cuda_available === true,
+      ...readiness,
       ttsAvailable: payload.tts_available === true,
       ttsVoiceDownloaded: payload.tts_voice_downloaded === true,
-      engine: 'Wan 2.1',
-      status: online ? 'WORKER_ONLINE' : payload.cuda_available === false ? 'WORKER_GPU_UNAVAILABLE' : 'WORKER_PROTOCOL_MISMATCH',
-      message: online
-        ? 'Wan-Worker und CUDA-GPU erreichbar. Die authentifizierte Job-API für 5-Sekunden-Shots ist verbunden; finale ZERO-Exporte bleiben auf maximal 60 Sekunden begrenzt.'
-        : payload.cuda_available === false
-          ? 'Worker erreichbar, aber keine CUDA-GPU verfügbar. Wan-Inferenz ist nicht startbereit.'
-          : 'Worker erreichbar, aber die Wan-Health-Antwort entspricht nicht dem erwarteten Protokoll.',
-      maxDurationSec: 60,
-      costFallback: false,
     });
   } catch {
-    return res.json({
-      configured: true,
-      online: false,
-      engine: 'Wan 2.1',
-      status: 'WORKER_OFFLINE',
-      message: 'Wan-GPU-Worker ist derzeit nicht erreichbar. Es wird kein kostenpflichtiger Ersatzdienst verwendet.',
-      maxDurationSec: 60,
-      costFallback: false,
-    });
+    return res.json(createWanWorkerStatusPayload({
+      workerUrlConfigured: true,
+      workerTokenConfigured: true,
+      workerReachable: false,
+    }));
   } finally {
     clearTimeout(timeout);
   }
@@ -1953,12 +2413,22 @@ app.get('/api/video/engine/status', asyncRoute(async (_req, res) => {
 // Authenticated server-side proxy for the self-hosted Wan worker.
 // The browser never receives the worker URL or its bearer token.
 function getWanWorkerConfig(): { baseUrl: URL; headers: Record<string, string> } | null {
+  if (!isWanGpuAllowed()) return null;
   const configuredUrl = process.env.ZERO_VIDEO_ENGINE_URL?.trim();
   const token = process.env.ZERO_VIDEO_ENGINE_TOKEN?.trim();
   if (!configuredUrl || !token) return null;
   try {
     const baseUrl = new URL(configuredUrl);
-    if (!['https:', ...(IS_PRODUCTION ? [] : ['http:'])].includes(baseUrl.protocol)) return null;
+    const internalComposeWorker =
+      IS_PRODUCTION &&
+      baseUrl.protocol === 'http:' &&
+      baseUrl.hostname === 'wan-worker' &&
+      baseUrl.port === '8000';
+    const allowedProtocol =
+      baseUrl.protocol === 'https:' ||
+      (!IS_PRODUCTION && baseUrl.protocol === 'http:') ||
+      internalComposeWorker;
+    if (!allowedProtocol || baseUrl.username || baseUrl.password || baseUrl.search || baseUrl.hash) return null;
     baseUrl.pathname = '/';
     baseUrl.search = '';
     baseUrl.hash = '';
@@ -1972,8 +2442,8 @@ app.post('/api/video/engine/jobs', asyncRoute(async (req, res) => {
   const worker = getWanWorkerConfig();
   if (!worker) return res.status(503).json({ error: 'Wan-GPU-Worker ist nicht vollständig konfiguriert. Kein kostenpflichtiger Fallback.' });
   const rawIdempotencyKey = req.get('Idempotency-Key')?.trim() ?? '';
-  if (!rawIdempotencyKey || rawIdempotencyKey.length > 256) {
-    return res.status(400).json({ error: 'Für Wan-Aufträge ist ein stabiler Idempotency-Key erforderlich.' });
+  if (!/^[A-Za-z0-9._:-]{8,200}$/.test(rawIdempotencyKey)) {
+    return res.status(400).json({ error: 'Für Wan-Aufträge ist ein gültiger Idempotency-Key mit 8 bis 200 sicheren Zeichen erforderlich.' });
   }
   const prompt = typeof req.body?.prompt === 'string' ? req.body.prompt.trim() : '';
   const aspectRatio = req.body?.aspectRatio === '9:16' ? '9:16' : '16:9';
@@ -1990,11 +2460,46 @@ app.post('/api/video/engine/jobs', asyncRoute(async (req, res) => {
     return res.status(400).json({ error: 'ZERO-Projekt und Szene müssen für die Wiederaufnahme gültige IDs besitzen.' });
   }
 
-  const result = await withZeroProjectLifecycleLock(projectId, async () => {
+  const principalId = getZeroPrincipal(res.locals)?.id;
+  if (!principalId) return res.status(401).json({ error: 'Anmeldung erforderlich.' });
+  const workerIdempotencyKey = createZeroIdempotencyKey('wan-video');
+
+  let result: { status: number; body: Record<string, unknown> };
+  try {
+    result = await withZeroProjectLifecycleLock(projectId, async () => {
   const db = await loadDb();
   const project = db.projects.find((item) => item.id === projectId);
   if (!project) return { status: 404, body: { error: 'Projekt nicht gefunden.' } };
   if (!project.scenes.some((item) => item.id === sceneId)) return { status: 404, body: { error: 'Szene nicht gefunden.' } };
+
+  let reservation: Awaited<ReturnType<typeof reserveZeroResource>>;
+  try {
+    reservation = await reserveZeroResource({
+      principalId,
+      resourceId: 'wan-video',
+      idempotencyKey: workerIdempotencyKey,
+      units: 1,
+      requestFingerprint: createHash('sha256').update(JSON.stringify({
+        prompt, aspectRatio, projectId, sceneId, seed: seed ?? null,
+      })).digest('hex'),
+    });
+  } catch (error) {
+    const status = error instanceof ZeroResourceLimitError ? 429
+      : error instanceof ZeroResourceIdempotencyError ? 409 : 503;
+    return { status, body: { error: error instanceof Error ? error.message : 'ZERO-Ressourcenreservierung fehlgeschlagen.', costFallback: false } };
+  }
+  if (reservation.duplicate && reservation.status === 'released') {
+    return { status: 409, body: { error: 'Dieser Wan-Auftrag wurde bereits freigegeben. Bitte mit neuem Idempotency-Key erneut starten.', resourceReservation: reservation.reservationId, costFallback: false } };
+  }
+  if (reservation.duplicate && reservation.status === 'completed') {
+    // The worker may have pruned its old idempotency record after completion.
+    // Never submit again once the durable ZERO reservation is terminal.
+    return { status: 409, body: {
+      error: 'Dieser Wan-Auftrag wurde bereits abgeschlossen. Für einen neuen Auftrag muss ein neuer Idempotency-Key verwendet werden.',
+      resourceReservation: reservation.reservationId,
+      costFallback: false,
+    } };
+  }
 
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 15000);
@@ -2005,7 +2510,7 @@ app.post('/api/video/engine/jobs', asyncRoute(async (req, res) => {
         ...worker.headers,
         'Content-Type': 'application/json',
         'X-Zero-Principal-Hash': createZeroPrincipalHash(),
-        'Idempotency-Key': createZeroIdempotencyKey(),
+        'Idempotency-Key': workerIdempotencyKey,
       },
       body: JSON.stringify({
         prompt, duration_sec: 5, aspect_ratio: aspectRatio,
@@ -2019,25 +2524,56 @@ app.post('/api/video/engine/jobs', asyncRoute(async (req, res) => {
       job?: Record<string, unknown>; replayed?: boolean; detail?: unknown;
     };
     if (!response.ok) {
-      if (response.status === 409) return { status: 409, body: { error: 'Dieser Wan-Idempotency-Key wurde bereits mit anderen Eingaben verwendet.' } };
-      return { status: response.status === 429 ? 429 : 502, body: { error: 'Wan-Worker konnte den Auftrag nicht annehmen.', workerStatus: response.status } };
+      // A definitive client rejection cannot have started inference; release it.
+      // Conflicts and 5xx responses remain reserved because worker acceptance may be uncertain.
+      if (response.status >= 400 && response.status < 500 && response.status !== 408 && response.status !== 409) {
+        await settleZeroResourceReservation({ principalId, reservationId: reservation.reservationId, outcome: 'released' });
+      }
+      if (response.status === 409) return { status: 409, body: { error: 'Dieser Wan-Idempotency-Key wurde bereits mit anderen Eingaben verwendet.', resourceReservation: reservation.reservationId } };
+      return { status: response.status === 429 ? 429 : 502, body: { error: 'Wan-Worker konnte den Auftrag nicht sicher annehmen.', workerStatus: response.status, resourceReservation: reservation.reservationId, retryWithSameIdempotencyKey: true } };
     }
     const job = payload.job;
     if (!job || typeof job.id !== 'string' || !/^[0-9a-f-]{36}$/i.test(job.id) ||
-        !['queued', 'running', 'succeeded', 'failed'].includes(String(job.status))) {
-      return { status: 502, body: { error: 'Ungültige Auftragsantwort vom Wan-Worker.' } };
+        !['queued', 'running', 'cancel_requested', 'cancelled', 'succeeded', 'failed'].includes(String(job.status))) {
+      return { status: 502, body: {
+        error: 'Ungültige Auftragsantwort vom Wan-Worker.',
+        resourceReservation: reservation.reservationId,
+        retryWithSameIdempotencyKey: true,
+        costFallback: false,
+      } };
+    }
+    await linkWanJobReservationWithPool(getPostgresPool(), {
+      workerJobId: job.id,
+      reservationId: reservation.reservationId,
+      principalId,
+    });
+    if (['cancelled', 'succeeded', 'failed'].includes(String(job.status))) {
+      await settleWanJobReservationWithPool(getPostgresPool(), {
+        workerJobId: job.id,
+        principalId,
+        outcome: job.status === 'succeeded' ? 'completed' : 'released',
+      });
     }
     return { status: payload.replayed === true ? 200 : 202, body: {
       job: { id: job.id, status: job.status, durationSec: 5, engine: 'Wan 2.1', replayed: payload.replayed === true },
-      maxFinalDurationSec: 60,
+      resourceReservation: reservation.reservationId,
+      maxFinalDurationSec: 1200,
       costFallback: false,
     } };
   } catch {
-    return { status: 503, body: { error: 'Wan-Worker nicht erreichbar. Es wurde kein kostenpflichtiger Ersatzdienst gestartet.' } };
+    // The worker may have accepted the request before the connection failed.
+    // Keep the reservation live and require a retry with the same idempotency key.
+    return { status: 503, body: { error: 'Wan-Worker nicht eindeutig erreichbar. Die Ressourcenreservierung bleibt zur sicheren Wiederaufnahme bestehen.', resourceReservation: reservation.reservationId, retryWithSameIdempotencyKey: true, costFallback: false } };
   } finally {
     clearTimeout(timeout);
   }
-  });
+    });
+  } catch {
+    return res.status(503).json({
+      error: 'ZERO-Datenbank oder Ressourcenreservierung ist derzeit nicht verfügbar. Der Wan-Auftrag wurde nicht als erfolgreich bestätigt.',
+      costFallback: false,
+    });
+  }
   return res.status(result.status).json(result.body);
 }));
 
@@ -2051,16 +2587,68 @@ app.get('/api/video/engine/jobs', asyncRoute(async (req, res) => {
   try {
     const url = new URL('/jobs', worker.baseUrl);
     url.searchParams.set('project_id', projectId);
-    const response = await fetch(url, {
+    const loaded = await loadWanJobList(fetch, url, {
       headers: { ...worker.headers, 'X-Zero-Principal-Hash': createZeroPrincipalHash() },
       signal: controller.signal,
       redirect: 'error',
     });
-    const payload = await response.json().catch(() => ({})) as { jobs?: unknown };
-    if (!response.ok || !Array.isArray(payload.jobs)) return res.status(502).json({ error: 'Gespeicherte Wan-Aufträge konnten nicht geladen werden.' });
-    return res.json({ jobs: payload.jobs, costFallback: false });
+    if (loaded.kind === 'unavailable') return res.status(503).json({ error: 'Gespeicherte Wan-Aufträge sind derzeit nicht erreichbar.' });
+    if (loaded.kind !== 'ok') return res.status(502).json({ error: 'Gespeicherte Wan-Aufträge enthalten ungültige Daten.' });
+    const principalId = getZeroPrincipal(res.locals)?.id;
+    if (!principalId) return res.status(401).json({ error: 'Anmeldung erforderlich.' });
+    await Promise.all(loaded.jobs
+      .filter((job) => ['cancelled', 'succeeded', 'failed'].includes(job.status))
+      .map((job) => settleWanJobReservationWithPool(getPostgresPool(), {
+        workerJobId: job.id, principalId,
+        outcome: job.status === 'succeeded' ? 'completed' : 'released',
+      })));
+    return res.json({ jobs: loaded.jobs, costFallback: false });
   } catch {
     return res.status(503).json({ error: 'Gespeicherte Wan-Aufträge sind derzeit nicht erreichbar.' });
+  } finally {
+    clearTimeout(timeout);
+  }
+}));
+
+app.post('/api/video/engine/jobs/:id/cancel', asyncRoute(async (req, res) => {
+  const worker = getWanWorkerConfig();
+  const id = req.params.id;
+  if (!worker) return res.status(503).json({ error: 'Wan-GPU-Worker ist nicht konfiguriert.' });
+  if (!isValidWanJobId(id)) return res.status(400).json({ error: 'Ungültige Job-ID.' });
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 10000);
+  try {
+    const response = await fetch(new URL(`/jobs/${id}/cancel`, worker.baseUrl), {
+      method: 'POST',
+      headers: { ...worker.headers, 'X-Zero-Principal-Hash': createZeroPrincipalHash() },
+      signal: controller.signal,
+      redirect: 'error',
+    });
+    const payload = await response.json().catch(() => ({})) as Record<string, unknown>;
+    if (!response.ok) return res.status(response.status === 404 ? 404 : 502).json({ error: 'Wan-Abbruch konnte vom Worker nicht bestätigt werden.' });
+    if (payload.id !== id || !['cancelled', 'cancel_requested', 'succeeded', 'failed'].includes(String(payload.status))) {
+      return res.status(502).json({ error: 'Ungültige Abbruchbestätigung vom Wan-Worker.' });
+    }
+    if (['cancelled', 'succeeded', 'failed'].includes(String(payload.status))) {
+      const principalId = getZeroPrincipal(res.locals)?.id;
+      if (!principalId) return res.status(401).json({ error: 'Anmeldung erforderlich.' });
+      await settleWanJobReservationWithPool(getPostgresPool(), {
+        workerJobId: id, principalId,
+        outcome: payload.status === 'succeeded' ? 'completed' : 'released',
+      });
+    }
+    const statusCode = payload.status === 'cancel_requested' ? 202 : 200;
+    return res.status(statusCode).json({
+      job: {
+        id,
+        status: payload.status,
+        cancelled: payload.status === 'cancelled',
+        cancelRequested: payload.status === 'cancel_requested',
+        message: typeof payload.message === 'string' ? payload.message : 'Worker-Status aktualisiert.',
+      },
+    });
+  } catch {
+    return res.status(503).json({ error: 'Wan-Worker nicht erreichbar. Der Abbruch ist nicht bestätigt; bitte den Jobstatus erneut prüfen.' });
   } finally {
     clearTimeout(timeout);
   }
@@ -2070,7 +2658,7 @@ app.get('/api/video/engine/jobs/:id', asyncRoute(async (req, res) => {
   const worker = getWanWorkerConfig();
   const id = req.params.id;
   if (!worker) return res.status(503).json({ error: 'Wan-GPU-Worker ist nicht konfiguriert.' });
-  if (!/^[0-9a-f-]{36}$/i.test(id)) return res.status(400).json({ error: 'Ungültige Job-ID.' });
+  if (!isValidWanJobId(id)) return res.status(400).json({ error: 'Ungültige Job-ID.' });
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 10000);
   try {
@@ -2079,9 +2667,19 @@ app.get('/api/video/engine/jobs/:id', asyncRoute(async (req, res) => {
       signal: controller.signal,
       redirect: 'error',
     });
-    const payload = await response.json().catch(() => ({}));
+    const payload = await response.json().catch(() => null);
     if (!response.ok) return res.status(response.status === 404 ? 404 : 502).json({ error: 'Wan-Jobstatus konnte nicht geladen werden.' });
-    return res.json({ job: payload, costFallback: false });
+    const job = normalizeWanJobStatus(payload, id);
+    if (!job) return res.status(502).json({ error: 'Wan-Worker hat einen ungültigen Jobstatus zurückgegeben.' });
+    if (['cancelled', 'succeeded', 'failed'].includes(job.status)) {
+      const principalId = getZeroPrincipal(res.locals)?.id;
+      if (!principalId) return res.status(401).json({ error: 'Anmeldung erforderlich.' });
+      await settleWanJobReservationWithPool(getPostgresPool(), {
+        workerJobId: id, principalId,
+        outcome: payload.status === 'succeeded' ? 'completed' : 'released',
+      });
+    }
+    return res.json({ job, costFallback: false });
   } catch {
     return res.status(503).json({ error: 'Wan-Worker derzeit nicht erreichbar.' });
   } finally {
@@ -2093,7 +2691,7 @@ app.get('/api/video/engine/jobs/:id/video', asyncRoute(async (req, res) => {
   const worker = getWanWorkerConfig();
   const id = req.params.id;
   if (!worker) return res.status(503).json({ error: 'Wan-GPU-Worker ist nicht konfiguriert.' });
-  if (!/^[0-9a-f-]{36}$/i.test(id)) return res.status(400).json({ error: 'Ungültige Job-ID.' });
+  if (!isValidWanJobId(id)) return res.status(400).json({ error: 'Ungültige Job-ID.' });
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 120000);
   try {
@@ -2103,14 +2701,17 @@ app.get('/api/video/engine/jobs/:id/video', asyncRoute(async (req, res) => {
       redirect: 'error',
     });
     if (!response.ok) return res.status(response.status === 409 || response.status === 404 ? response.status : 502).json({ error: 'Das Wan-Video ist noch nicht verfügbar.' });
-    const length = Number(response.headers.get('content-length') ?? 0);
-    if (length > 100 * 1024 * 1024) return res.status(413).json({ error: 'Wan-Video überschreitet das 100-MB-Proxy-Limit.' });
-    const bytes = Buffer.from(await response.arrayBuffer());
-    if (bytes.length < 1024 || bytes.length > 100 * 1024 * 1024) return res.status(502).json({ error: 'Ungültige oder zu große MP4-Datei vom Wan-Worker.' });
-    res.setHeader('Content-Type', 'video/mp4');
-    res.setHeader('Content-Disposition', `attachment; filename="zero-wan-${id}.mp4"`);
-    res.setHeader('Content-Length', String(bytes.length));
-    return res.send(bytes);
+    try {
+      await streamWanVideoResponse(response, res);
+      return;
+    } catch (streamError) {
+      if (res.headersSent) {
+        res.destroy(streamError instanceof Error ? streamError : undefined);
+        return;
+      }
+      const message = streamError instanceof Error ? streamError.message : 'Ungültiger MP4-Stream vom Wan-Worker.';
+      return res.status(message.includes('100-MB') ? 413 : 502).json({ error: message });
+    }
   } catch {
     return res.status(503).json({ error: 'Wan-Video konnte nicht geladen werden.' });
   } finally {
@@ -2118,13 +2719,63 @@ app.get('/api/video/engine/jobs/:id/video', asyncRoute(async (req, res) => {
   }
 }));
 
-// === ZERO FILM DIRECTOR (<= 60s HARD CAP) ===
+// === ZERO FILM DIRECTOR (20-MINUTE HARD CAP) ===
 function requireActiveCloudflareTextModel(db: Awaited<ReturnType<typeof loadDb>>): void {
   const model = db.models.find((item) => item.id === 'cloudflare-glm-4.7-flash');
   if (!model || !model.enabled || !model.testPassed || model.status !== 'FUNKTIONIERT' || !model.hasRealAdapter) {
     throw new Error('GLM-4.7-Flash ist nicht freigegeben. Bitte das Modell im Model Hub erfolgreich live testen und aktivieren.');
   }
 }
+
+async function generateFreeFilmDirectorText(params: {
+  db: Awaited<ReturnType<typeof loadDb>>;
+  systemPrompt: string;
+  prompt: string;
+  maxTokens: number;
+}): Promise<{ text: string; modelId: string }> {
+  // OpenCode is the preferred text orchestrator. It is selected only after
+  // its exact MiMo model metadata confirms zero input/output/cache pricing.
+  const openCodeStatus = await getOpenCodeStatus();
+  if (openCodeStatus.modelReady) {
+    try {
+      const result = await generateOpenCodeText(
+        `${params.systemPrompt}\n\n${params.prompt}`
+      );
+      return { text: result.text, modelId: `opencode/${result.modelId}` };
+    } catch (error) {
+      // Only the already-gated free Cloudflare/Gemini routes may be considered next.
+      console.warn('[ZERO FILM DIRECTOR] OpenCode Free request failed; checking other explicitly free routes.', error);
+    }
+  }
+
+  // Skip unavailable provider configurations before the verified model/quota selection.
+  let models = filterFilmTextModels(params.db.models);
+  let lastError: unknown;
+  while (models.length > 0) {
+    const decision = chooseZeroChatModel(models, params.db.budgetGuard, 'gemini-3.8-flash');
+    if (!decision) break;
+    const cloudflare = decision.modelId === 'cloudflare-glm-4.7-flash';
+    // At most one attempt per provider, including a rejected quota reservation.
+    models = models.filter(model => cloudflare ? model.id.startsWith('gemini-') : model.id === 'cloudflare-glm-4.7-flash');
+    try {
+      if (cloudflare) return await generateCloudflareText({
+        systemPrompt: params.systemPrompt, prompt: params.prompt, maxTokens: params.maxTokens,
+      });
+      await reserveZeroBudgetModelAllowed(decision.modelId, 'FILM_DIRECTOR', params.db);
+      const response = await withSingleProviderAttempt(() => getGeminiClient().models.generateContent({
+        model: decision.modelId,
+        contents: [{ role: 'user', parts: [{ text: `${params.systemPrompt}\n\n${params.prompt}` }] }],
+        config: { responseMimeType: 'application/json', maxOutputTokens: params.maxTokens },
+      }));
+      const text = response.text?.trim() ?? '';
+      if (!text) throw new Error('Das kostenlose ZERO-Textmodell hat keine gültige Antwort geliefert.');
+      return { text, modelId: decision.modelId };
+    } catch (error) { lastError = error; }
+  }
+  if (lastError) throw lastError;
+  throw new Error('ZERO findet kein konfiguriertes, aktiviertes und erfolgreich getestetes kostenlos freigegebenes Textmodell mit verfügbarem Kontingent.');
+}
+
 
 function parseCloudflareJsonObject(raw: string): Record<string, unknown> {
   const cleaned = raw.trim().replace(/^\u0060\u0060\u0060(?:json)?\s*/i, '').replace(/\s*\u0060\u0060\u0060$/i, '').trim();
@@ -2139,32 +2790,76 @@ function parseCloudflareJsonObject(raw: string): Record<string, unknown> {
 }
 
 app.post('/api/film/direct', asyncRoute(async (req, res) => {
+  const principal = getZeroPrincipal(res.locals);
+  if (!principal) return res.status(401).json({ error: 'Anmeldung erforderlich.' });
   const db = await loadDb();
   try {
     const idea = String(req.body?.idea ?? '').trim();
     const genre = String(req.body?.genre ?? 'Thriller / Neo-Noir').trim();
-    const rawTargetDurationSec = Number(req.body?.targetDurationSec ?? 58);
-    const targetDurationSec = Math.min(60, Math.max(20, Number.isFinite(rawTargetDurationSec) ? Math.round(rawTargetDurationSec) : 58));
+    const rawTargetDurationSec = Number(req.body?.targetDurationSec ?? 80);
+    let specification = resolveProductionSpecification(idea, Math.min(1200, Math.max(20, Number.isFinite(rawTargetDurationSec) ? Math.round(rawTargetDurationSec) : 80)));
+    assertSupportedProductionSpecification(specification);
+    const targetDurationSec = specification.durationSec;
+    const fullClipMode = req.body?.fullClipMode === true;
+    const directorVoice = req.body?.directorVoice;
+    const roleDialogue = req.body?.roleDialogue === true || directorVoice === 'gemini' || directorVoice === 'qwen';
+    if (directorVoice !== undefined && !['device', 'local', 'piper', 'gemini', 'qwen', 'none'].includes(directorVoice)) {
+      return res.status(400).json({ error: 'Unbekannte Sprecher-Einstellung.' });
+    }
+    let filmStyle = { version: 1 as const, styles: specification.styles, direction: specification.styles.map(id => FILM_STYLES.find(style => style.id === id)!.direction).join(' ') };
+    const sceneCount = directorSceneCount(targetDurationSec, fullClipMode);
     const characterId = req.body?.characterId ? String(req.body.characterId) : '';
-    const generateImages = Boolean(req.body?.generateImages);
+    const { offlineOnly, generateImages } = resolveFilmDirectorMode(req.body);
 
     if (!idea) return res.status(400).json({ error: 'Filmidee fehlt.' });
+    if (idea.length > 30000) return res.status(400).json({ error: 'Filmidee darf maximal 30.000 Zeichen enthalten.' });
 
     const char = characterId ? db.characters.find((item) => item.id === characterId) : db.characters[0];
     const charContext = char
       ? `Hauptfigur: ${char.name} (${char.role}). Aussehen für Bildkonsistenz: ${char.consistencyPrompt}.`
       : 'Entwickle eine konsistente Hauptfigur.';
+    const continuityState = validateContinuityState(db.continuity ?? emptyContinuityState());
+    const seriesId = typeof req.body?.seriesId === 'string' ? req.body.seriesId.trim() : '';
+    const continuityContext = seriesId ? buildContinuityDirectorContext(continuityState, seriesId, char ? [char.id] : [], db.characters) : null;
+    if (seriesId && !continuityContext) return res.status(404).json({ error: 'Die ausgewählte Serie existiert nicht oder ist archiviert.' });
+    if (continuityContext && (continuityContext.conflicts.length || continuityContext.semanticConflicts.length)) return res.status(409).json({ error: 'Die Serienkontinuität enthält Widersprüche. Bitte zuerst die Konflikte im Continuity-Bereich beheben.', code: 'CONTINUITY_CONFLICT', conflicts: continuityContext.conflicts, semanticConflicts: continuityContext.semanticConflicts });
 
-    requireActiveCloudflareTextModel(db);
+    const cast = db.characters.filter(item => item.id !== char?.id).slice(0, 15);
+    if (char) cast.unshift(char);
+    const allowedSpeakers = new Set(['narrator', ...cast.map(item => item.id)]);
+    const previous = continuityContext && [...continuityContext.series.projectIds].reverse()
+      .map(id => db.projects.find(project => project.id === id && project.ownerId === principal.id))
+      .find(project => project && ['Schnittbereit', 'Exportiert'].includes(project.status));
+    const lastScene = previous?.scenes.at(-1);
+    const ending = lastScene && sceneSpeechText(lastScene);
+    const previousEpisode = previous && ending ? { title: previous.title.slice(0, 200), ending: ending.slice(0, 600) } : undefined;
 
-    const modelResponse = await generateCloudflareText({
-      systemPrompt: 'Du bist ZERO FILM DIRECTOR, ein professioneller deutscher Kurzfilm-Regisseur. Antworte ausschließlich mit einem gültigen JSON-Objekt ohne Markdown, Vorrede oder Codeblock. Erfinde keine zusätzlichen Felder. Halte jede Szene filmisch präzise und produktionstauglich.',
-      prompt: `Erstelle eine vollständige Kurzfilm-Produktion auf Deutsch.
+    type FilmDirectorDraft = {
+      title: string; logline: string; concept: string; story: string; screenplay: string; productionStyles?: unknown;
+      scenes: Array<{ title: string; location: string; timeOfDay: string; durationSec: number; cameraMovement: string; narrationText: string; dialogueText?: string; speechTurns?: unknown; characterIds?: unknown; subtitleText: string; soundCue: string; imagePrompt: string; videoPrompt: string }>;
+    };
+    const { draft: parsed, warning: offlineDraftWarning } = await resolveFilmDirectorDraft(
+      { idea, genre, targetDurationSec, fullClipMode,
+        characterDescription: char?.consistencyPrompt, previousEpisode,
+        roleDialogue,
+      }, offlineOnly, async () => {
+    const modelResponse = await generateFreeFilmDirectorText({
+      db,
+      systemPrompt: 'Du bist ZERO FILM DIRECTOR, ein professioneller deutscher Film- und Episoden-Regisseur. Antworte ausschließlich mit einem gültigen JSON-Objekt ohne Markdown, Vorrede oder Codeblock. Erfinde keine zusätzlichen Felder. Halte jede Szene filmisch präzise und produktionstauglich.',
+      prompt: `Erstelle eine vollständige szenenbasierte Filmproduktion auf Deutsch.
 Idee: ${idea}
 Genre: ${genre}
-Ziel-Gesamtdauer: exakt ${targetDurationSec} Sekunden; niemals über 60 Sekunden.
+${filmStyle.styles.length ? `Erkannte Produktionsästhetik: ${filmStyle.styles.join(', ')}. ${filmStyle.direction}. Setze den gewünschten Stil in den Bild- und Bewegungsprompts um. Bei mehreren Stilen beachte die ausdrücklich gewünschte Szenenzuordnung. Erfinde keine realen Aufnahmen, Bewegungsdaten oder dokumentarischen Belege.` : 'Leite den visuellen Stil aus der Filmidee ab.'}
+Ausgabeformat: ${specification.aspectRatio}. Gewünschte Exportauflösung: ${specification.requestedResolution ?? 'adaptive Auflösung bis 1080p'}. Qualitätsziel: professionelle filmische Inszenierung, kohärente Bewegung, natürliche Stimmen, konsistente Figuren und Beleuchtung. Keine erfundenen Qualitätsgarantien.
+Wenn kein expliziter Stil vorgegeben ist, wähle aus diesen IDs nur passende Produktionsästhetiken: ${FILM_STYLES.map(style => style.id).join(', ')}. Ausgeschlossene IDs: ${specification.excludedStyles.join(', ') || 'keine'}. Verwende productionStyles für deine Auswahl, oder [] wenn unklar.
+Ziel-Gesamtdauer: exakt ${targetDurationSec} Sekunden; niemals über 1200 Sekunden.
 ${charContext}
-Erstelle exakt 4 Szenen, deren Dauer zusammen exakt ${targetDurationSec} Sekunden ergibt. Jede Szene muss mindestens 5 Sekunden haben. Halte die Felder kompakt, aber konkret.
+${roleDialogue ? `Nutze speechTurns in exakter Sprechreihenfolge und trage nur diese Sprecher-IDs ein: narrator (Erzähler), ${cast.map(item => `${item.id} (${item.name})`).join(', ')}. Nutze Erzähler und Figuren. Setze bei Dialogen bevorzugt Schuss/Gegenschuss ein: eine sichtbare sprechende Figur pro Szene, eigene Szenen für Erzähler oder gemischte Dialoge. Trage in characterIds ausschließlich die tatsächlich sichtbaren Figuren ein (nicht automatisch die Hauptfigur), ausschließlich IDs aus der Besetzung. Stimmen aus dem Off dürfen fehlen. Jede Zeile enthält ausschließlich ihren gesprochenen Wortlaut. Leere Liste für absichtlich sprecherfreie Szenen. Erfinde keine Audio-Referenzen.` : ''}
+${continuityContext?.promptText ?? ''}
+${previousEpisode ? `Bisheriges Ende aus „${previousEpisode.title}“: ${previousEpisode.ending}. Setze die Handlung fort.` : ''}
+Setze die Filmidee um. Übernimm ausdrücklich vorgegebene Dialogzeilen und Einblendungen wortgetreu. Bewahre die Reihenfolge der vorgegebenen Ereignisse, Figuren, Orte, Requisiten und verlangten Geräusche. Nutze das Seriengedächtnis zum Ergänzen freier Details, ohne klare Anweisungen aus der Filmidee zu ersetzen.
+Verteile Erzählung und Dialog über den ganzen Film. Verzichte auf unbeabsichtigte Sprechpausen. Lass Erzähler und Dialog nur dort schweigen, wo Handlung, ein ausdrücklich genanntes Geräusch oder gewollte Stille die Dramaturgie tragen. Plane Regen, Wind und andere Atmosphäre unter den Stimmen; Geräusche wie Klinke, Schritte oder Klopfen können zusätzlich im selben Abschnitt vorkommen. Stimme die Textmenge auf die Szenendauer ab.
+Erstelle exakt ${sceneCount} Szenen, deren Dauer zusammen exakt ${targetDurationSec} Sekunden ergibt. Jede Szene muss mindestens 5 Sekunden haben. ${fullClipMode ? 'Keine Szene darf länger als 10 Sekunden sein.' : ''} Halte die Felder kompakt, aber konkret.
 
 Gib ausschließlich dieses JSON-Schema zurück:
 {
@@ -2173,6 +2868,7 @@ Gib ausschließlich dieses JSON-Schema zurück:
   "concept": "Visuelles und dramaturgisches Konzept",
   "story": "Zusammenhängende Inhaltsangabe",
   "screenplay": "Kurzes Drehbuch mit Dialog und Handlung",
+  "productionStyles": [],
   "scenes": [
     {
       "title": "Szenentitel",
@@ -2180,114 +2876,148 @@ Gib ausschließlich dieses JSON-Schema zurück:
       "timeOfDay": "Tageszeit",
       "durationSec": 14,
       "cameraMovement": "Statisch",
+      ${roleDialogue ? '"characterIds": ["tatsächlich sichtbare Figuren-ID"],' : ''}
       "narrationText": "Deutsche Sprecherzeile",
-      "subtitleText": "Deutscher Untertitel/Dialog",
-      "soundCue": "Musik- und Geräuschhinweis",
+      "dialogueText": "Gesprochener deutscher Dialog ohne Rollennamen oder Regieanweisungen; sonst leer",
+      ${roleDialogue ? '"speechTurns": [{"speakerId":"narrator","text":"Gesprochene Zeile"}],' : ''}
+      "subtitleText": "Wortlaut der Sprecherzeile und des Dialogs in dieser Reihenfolge",
+      "soundCue": "Ausdrückliche Tonereignisse getrennt durch Semikolon. Beispiel: Regen; bei 3s Türklinke; bei 5,5s Schritte. Zeitangaben sind relativ zum Szenenbeginn. Leer ohne Geräusch.",
       "imagePrompt": "English cinematic still-image prompt with consistent character appearance",
       "videoPrompt": "English cinematic motion prompt"
     }
   ]
 }
 cameraMovement muss einer dieser Werte sein: Statisch, Langsamer Zoom-In, Sanfter Zoom-Out, Schwenk Links, Schwenk Rechts, Vertikaler Tilt.
-Die vier durationSec-Werte müssen exakt ${targetDurationSec} ergeben.`,
-      maxTokens: 1800,
+Die ${sceneCount} durationSec-Werte müssen exakt ${targetDurationSec} ergeben.`,
+      maxTokens: Math.min(8192, Math.max(1800, sceneCount * 240)),
     });
-    const parsed = parseCloudflareJsonObject(modelResponse.text) as {
-      title: string;
-      logline: string;
-      concept: string;
-      story: string;
-      screenplay: string;
-      scenes: Array<{
-        title: string;
-        location: string;
-        timeOfDay: string;
-        durationSec: number;
-        cameraMovement: string;
-        narrationText: string;
-        subtitleText: string;
-        soundCue: string;
-        imagePrompt: string;
-        videoPrompt: string;
-      }>;
-    };
-    if (!Array.isArray(parsed.scenes) || parsed.scenes.length < 4) {
-      throw new Error('ZERO FILM DIRECTOR erhielt weniger als vier Szenen. Bitte den Entwurf erneut erstellen.');
+    const parsed = parseCloudflareJsonObject(modelResponse.text) as FilmDirectorDraft;
+    if (!Array.isArray(parsed.scenes) || parsed.scenes.length !== sceneCount || !parsed.scenes.every((scene) =>
+      scene && typeof scene.title === 'string' && typeof scene.location === 'string' &&
+      typeof scene.timeOfDay === 'string' && typeof scene.durationSec === 'number' && Number.isFinite(scene.durationSec) &&
+      typeof scene.cameraMovement === 'string' && typeof scene.narrationText === 'string' &&
+      (scene.dialogueText === undefined || typeof scene.dialogueText === 'string') &&
+      typeof scene.subtitleText === 'string' && typeof scene.soundCue === 'string' &&
+      typeof scene.imagePrompt === 'string' && typeof scene.videoPrompt === 'string'
+    )) {
+      throw new Error(`ZERO FILM DIRECTOR erhielt keinen vollständigen Plan mit exakt ${sceneCount} gültigen Szenen.`);
     }
-
-    const validMoves: FilmScene['cameraMovement'][] = [
-      'Statisch',
-      'Langsamer Zoom-In',
-      'Sanfter Zoom-Out',
-      'Schwenk Links',
-      'Schwenk Rechts',
-      'Vertikaler Tilt',
-    ];
-
-    let mappedScenes: FilmScene[] = parsed.scenes.slice(0, 4).map((s, idx) => ({
-      id: `scene-${Date.now()}-${idx + 1}`,
-      index: idx + 1,
-      title: s.title,
-      location: s.location,
-      timeOfDay: s.timeOfDay,
-      durationSec: Math.max(5, Math.min(20, Number(s.durationSec) || 14)),
-      cameraMovement: validMoves[idx % validMoves.length],
-      characterIds: char ? [char.id] : [],
-      narrationText: s.narrationText,
-      dialogueText: '',
-      subtitleText: s.subtitleText,
-      soundCue: s.soundCue,
-      imagePrompt: char ? `${char.consistencyPrompt}. ${s.imagePrompt}` : s.imagePrompt,
-      videoPrompt: s.videoPrompt,
-      status: 'Entwurf',
-    }));
-
-    // Keep the requested total duration exact and guarantee four valid 5–15-second scenes.
-    const baseSceneDuration = Math.floor(targetDurationSec / 4);
-    const extraSceneSeconds = targetDurationSec % 4;
-    mappedScenes.forEach((scene, idx) => {
-      scene.durationSec = baseSceneDuration + (idx < extraSceneSeconds ? 1 : 0);
+    if (roleDialogue && parsed.scenes.some(scene => {
+      if (!scene.narrationText.trim() && !scene.dialogueText?.trim() && (!Array.isArray(scene.speechTurns) || !scene.speechTurns.length)) return false;
+      const turns = readSpeechTurns(scene.speechTurns);
+      return !turns || turns.some(turn => !allowedSpeakers.has(turn.speakerId) || turn.audioAssetId);
+    })) throw new Error('Das Textmodell lieferte fehlende oder unbekannte Sprecherrollen.');
+    return parsed;
     });
-    mappedScenes = clampScenesToMax60Seconds(mappedScenes);
+
+    specification = resolveModelProductionStyles(specification, (parsed as FilmDirectorDraft).productionStyles);
+    filmStyle = { version: 1, styles: specification.styles, direction: specification.styles.map(id => FILM_STYLES.find(style => style.id === id)!.direction).join(' ') };
+    const savedVoices = new Map<string, GeminiCastVoice>();
+    if (directorVoice === 'gemini') {
+      const voices = previous?.scenes.flatMap(scene => scene.speechTurns ?? []) ?? [];
+      for (const id of allowedSpeakers) {
+        const previousVoices = new Set(voices.filter(turn => turn.speakerId === id).map(turn => turn.geminiVoice).filter(isGeminiCastVoice));
+        if (previousVoices.size === 1) savedVoices.set(id, [...previousVoices][0]);
+      }
+      if (!savedVoices.has('narrator')) savedVoices.set('narrator', 'Charon');
+    }
+    const reusedRoleAssets = new Map<string, ProjectAsset>();
+    let reusedRoleBytes = 0;
+    let mappedScenes: FilmScene[] = prepareDirectorTimeline(parsed.scenes, targetDurationSec, fullClipMode ? 10 : 1200).map((s, idx) => {
+      const explicit = roleDialogue ? readSpeechTurns(s.speechTurns) : undefined;
+      const fallback = roleDialogue && char && s.dialogueText?.trim() ? readSpeechTurns([
+        ...(s.narrationText.trim() ? [{ speakerId: 'narrator', text: s.narrationText }] : []),
+        { speakerId: char.id, text: s.dialogueText },
+      ]) : undefined;
+      const unassigned = explicit?.every(turn => allowedSpeakers.has(turn.speakerId)) ? explicit : fallback;
+      const narrationOnly = (directorVoice === 'gemini' || directorVoice === 'qwen') && s.narrationText.trim() && !s.dialogueText?.trim()
+        ? readSpeechTurns([{ speakerId: 'narrator', text: s.narrationText }]) : undefined;
+      const speechTurns = (unassigned ?? narrationOnly)?.map(({ speakerId, text }) => {
+        let geminiVoice = savedVoices.get(speakerId);
+        if (!geminiVoice && directorVoice === 'gemini') {
+          const suggested = cast.find(character => character.id === speakerId)?.voiceName;
+          const inUse = new Set(savedVoices.values());
+          geminiVoice = isGeminiCastVoice(suggested) && !inUse.has(suggested) ? suggested :
+            GEMINI_CAST_VOICES.find(voice => !inUse.has(voice)) ?? (isGeminiCastVoice(suggested) ? suggested : 'Kore');
+          savedVoices.set(speakerId, geminiVoice);
+        }
+        const spokenTurn = { speakerId, text, ...(geminiVoice && { geminiVoice }) };
+        const ids = new Set(previous?.scenes.flatMap(scene => (scene.speechTurns ?? [])
+          .filter(turn => turn.speakerId === speakerId && turn.text === text && turn.audioAssetId)
+          .map(turn => turn.audioAssetId)));
+        if (ids.size !== 1) return spokenTurn;
+        const asset = previous?.assets?.find(asset => ids.has(asset.id) && asset.type === 'audio' && isSafeProjectAssetUrl(asset.url, 'audio'));
+        if (!asset || (!reusedRoleAssets.has(asset.id) && reusedRoleBytes + asset.url.length > 4 * 1024 * 1024)) return spokenTurn;
+        if (!reusedRoleAssets.has(asset.id)) {
+          reusedRoleAssets.set(asset.id, asset);
+          reusedRoleBytes += asset.url.length;
+        }
+        return { ...spokenTurn, audioAssetId: asset.id };
+      });
+      const speech = { ...s, speechTurns };
+      return {
+        id: `scene-${Date.now()}-${idx + 1}`,
+        index: idx + 1,
+        title: s.title,
+        location: s.location,
+        timeOfDay: s.timeOfDay,
+        durationSec: s.durationSec,
+        cameraMovement: resolveFilmCameraMovement(s.cameraMovement, idx),
+        characterIds: resolveDirectorShotCast(s.characterIds, char?.id, (speechTurns ?? []).map(turn => turn.speakerId), allowedSpeakers),
+        narrationText: s.narrationText,
+        dialogueText: s.dialogueText ?? '',
+        ...(speechTurns && { speechTurns }),
+        subtitleText: sceneSpeechText(speech) || s.subtitleText,
+        soundCue: s.soundCue,
+        imagePrompt: s.imagePrompt,
+        videoPrompt: s.videoPrompt,
+        status: 'Entwurf',
+      };
+    });
+
+    // The production timeline preserves every authored scene and exact valid timings.
+    mappedScenes = clampScenesToMaxDuration(mappedScenes.map(scene => applyFilmStyle(scene, filmStyle)));
 
     const imageGenerationWarnings: string[] = [];
+    if (offlineDraftWarning) imageGenerationWarnings.push(offlineDraftWarning);
+    if (fullClipMode && specification.aspectRatio === '16:9') imageGenerationWarnings.push('Der MP4-Export nutzt 16:9. Die vorhandenen LTX-Adapter verwenden feste Generierungsformate; native Querformat-Generierung ist nicht bestätigt.');
+    if (filmStyle.styles.length > 1) {
+      const ambiguous = mappedScenes.filter(scene => {
+        const assigned = sceneFilmStyles(scene);
+        return assigned.length !== 1 || !filmStyle.styles.includes(assigned[0]);
+      }).length;
+      if (ambiguous) imageGenerationWarnings.push(`${ambiguous} Szene(n) ohne eindeutige Zuordnung zu den gewünschten Produktionsstilen. Stilwechsel sind dort unbestätigt.`);
+    }
+    if (filmStyle.styles.some(style => ['3d-cgi', 'hybrid-2d-3d', 'motion-capture', 'rotoscope', 'machinima', 'live-action', 'live-action-animation', 'puppet', 'stop-motion', 'claymation', 'photoreal-cgi', 'documentary'].includes(style))) imageGenerationWarnings.push('Die Stilsteuerung erzeugt visuelle Vorgaben. Reale Aufnahmen, editierbare 3D-Assets, physische Animation und erfasste Bewegungsdaten werden dadurch nicht bereitgestellt.');
     if (generateImages) {
-      const imageModel = db.models.find((item) => item.id === 'flux-1-schnell-free');
-      const imageReady = Boolean(
-        imageModel?.enabled &&
-        imageModel.testPassed &&
-        imageModel.status === 'FUNKTIONIERT' &&
-        imageModel.hasRealAdapter
-      );
+      const imageReady = filmProviderReadiness().cloudflare &&
+        chooseZeroMediaModel(db.models, db.budgetGuard, 'image', [], new Date(), 'flux-1-schnell-free')?.modelId === 'flux-1-schnell-free';
       if (!imageReady) {
         imageGenerationWarnings.push(
-          'FLUX-Szenenbilder sind noch nicht freigegeben. Bitte FLUX.1 Schnell im Model Hub live testen und aktivieren. Der Filmtext wurde trotzdem erstellt.'
+          'FLUX-Szenenbilder benötigen konfigurierte Cloudflare-Zugangsdaten, einen bestätigten Workers-Free-Plan und ein erfolgreich getestetes, aktiviertes Modell ohne kostenpflichtige Anforderungen. Der Filmtext wurde trotzdem erstellt.'
         );
         mappedScenes.forEach((scene) => { scene.status = 'Bildgenerierung nicht verfügbar'; });
       } else {
-        // Sequential requests reduce burst load on the shared Cloudflare Free Neuron allocation.
-        for (const [idx, scene] of mappedScenes.entries()) {
-          try {
-            const img = await generateFreeCloudImage({
-              prompt: scene.imagePrompt,
-              model: 'flux',
-            });
-            scene.imageUrl = img.imageDataUrl;
-            scene.status = 'Bild bereit';
-          } catch (imageError) {
-            scene.status = 'Bildgenerierung nicht verfügbar';
-            imageGenerationWarnings.push(
-              imageError instanceof Error ? imageError.message : `Szenenbild ${idx + 1} konnte nicht generiert werden.`
-            );
-          }
-        }
+        // Stop the image batch on a provider failure; keep completed images and animate the rest locally.
+        imageGenerationWarnings.push(...await generateDirectorSceneImages(
+          mappedScenes, prompt => generateFreeCloudImage({ prompt, model: 'flux' }),
+        ));
       }
     }
 
     const totalSec = mappedScenes.reduce((acc, s) => acc + s.durationSec, 0);
+    const episodeCastIds = [...new Set(mappedScenes.flatMap(scene => [...scene.characterIds, ...(scene.speechTurns ?? []).map(turn => turn.speakerId).filter(id => id !== 'narrator')]))];
     const now = new Date().toISOString();
     const newProject: StudioProject = {
       id: `proj-${Date.now()}`,
+      ownerId: principal.id,
+      directorMode: fullClipMode ? 'ltx-full' : 'storyboard',
+      directorInput: { idea, characterId: char?.id ?? '', offlineOnly, generateImages, roleDialogue, mixProjectMusic: req.body?.mixProjectMusic !== false,
+        sendClipReferences: fullClipMode && req.body?.sendClipReferences === true,
+        sendAudioReferences: fullClipMode && req.body?.sendClipReferences === true && req.body?.sendAudioReferences === true,
+        allowOwnServerCpuMp4: req.body?.allowOwnServerCpuMp4 === true },
+      productionSpecification: specification,
+      ...(directorVoice !== undefined && { directorVoice }),
       title: parsed.title || 'Neuer Kurzfilm',
       logline: parsed.logline || idea,
       genre,
@@ -2295,9 +3025,9 @@ Die vier durationSec-Werte müssen exakt ${targetDurationSec} ergeben.`,
       concept: parsed.concept || '',
       story: parsed.story || '',
       screenplay: parsed.screenplay || '',
-      characterIds: char ? [char.id] : [],
+      characterIds: episodeCastIds,
       scenes: mappedScenes,
-      assets: [],
+      assets: [...reusedRoleAssets.values()],
       snapshots: [
         {
           id: `snap-${Date.now()}`,
@@ -2311,12 +3041,13 @@ Die vier durationSec-Werte müssen exakt ${targetDurationSec} ergeben.`,
             logline: parsed.logline || idea,
             genre,
             targetDurationSec: totalSec,
+            productionSpecification: specification,
             concept: parsed.concept || '',
             story: parsed.story || '',
             screenplay: parsed.screenplay || '',
-            characterIds: char ? [char.id] : [],
+            characterIds: episodeCastIds,
             scenes: mappedScenes,
-            assets: [],
+            assets: [...reusedRoleAssets.values()],
             status: mappedScenes.some((scene) => Boolean(scene.imageUrl)) ? 'In Produktion' : 'Konzept',
           },
         },
@@ -2338,36 +3069,47 @@ Die vier durationSec-Werte müssen exakt ${targetDurationSec} ergeben.`,
       createdAt: now,
       updatedAt: now,
     });
+    const continuityResult = continuityContext && seriesId ? recordFilmProductionContinuity(continuityState, seriesId, newProject) : null;
+    if (continuityResult) db.continuity = continuityState;
     await saveDb(db);
     await maybeAutoCreateZipBackup(`Filmprojekt "${newProject.title}" generiert (${totalSec}s)`);
 
-    res.json({ project: newProject, imageGenerationWarnings });
+    res.json({ project: newProject, imageGenerationWarnings, ...(continuityResult ? { continuity: continuityResult } : {}) });
   } catch (err) {
     res.status(400).json({ error: formatGermanApiError(err) });
   }
 }));
 
 app.post('/api/film/regenerate-scene', asyncRoute(async (req, res) => {
+  const principal = getZeroPrincipal(res.locals);
+  if (!principal) return res.status(401).json({ error: 'Anmeldung erforderlich.' });
   const db = await loadDb();
   try {
     const projectId = String(req.body?.projectId ?? '');
     const sceneId = String(req.body?.sceneId ?? '');
     const instruction = String(req.body?.instruction ?? 'Verbessere Bildkomposition und Spannung.').trim();
-    const project = db.projects.find((p) => p.id === projectId);
+    const project = resolveOwnedProject(db.projects, principal, projectId);
     if (!project) return res.status(404).json({ error: 'Projekt nicht gefunden.' });
     const scene = project.scenes.find((s) => s.id === sceneId);
     if (!scene) return res.status(404).json({ error: 'Szene nicht gefunden.' });
+    if (scene.speechTurns?.length) return res.status(409).json({ error: 'Für eine bereits besetzte Rollen-Szene muss das Rollen-Drehbuch erhalten bleiben.' });
+    const continuityState = validateContinuityState(db.continuity ?? emptyContinuityState());
+    const linkedSeries = continuityState.series.find((item) => !item.archivedAt && item.projectIds.includes(project.id));
+    const continuityContext = linkedSeries ? buildContinuityDirectorContext(continuityState, linkedSeries.id, scene.characterIds, db.characters) : null;
+    const targetConflictId = typeof req.body?.targetConflictId === 'string' ? req.body.targetConflictId : ''; const targetedConflict = targetConflictId ? continuityContext?.semanticConflicts.find((item) => item.id === targetConflictId && item.sceneId === scene.id) : undefined; if (targetConflictId && !targetedConflict) return res.status(404).json({ error: 'Der ausgewählte Konflikt gehört nicht zu dieser Szene oder ist nicht mehr aktuell.' }); if (!targetedConflict && continuityContext && (continuityContext.conflicts.length || continuityContext.semanticConflicts.length)) return res.status(409).json({ error: 'Szenen-Neugenerierung gestoppt: Bitte einen konkreten Kontinuitätskonflikt zur gezielten Korrektur auswählen.', code: 'CONTINUITY_CONFLICT', conflicts: continuityContext.conflicts, semanticConflicts: continuityContext.semanticConflicts });
 
-    requireActiveCloudflareTextModel(db);
-    const response = await generateCloudflareText({
+    const response = await generateFreeFilmDirectorText({
+      db,
       systemPrompt: 'Du bist ZERO FILM DIRECTOR. Antworte ausschließlich mit einem gültigen JSON-Objekt ohne Markdown oder Erklärtext.',
       prompt: `Überarbeite Szene ${scene.index} (" ${scene.title}") des Kurzfilms "${project.title}" gemäß Anweisung: "${instruction}".
 Bisherige Erzählung: ${scene.narrationText}
 Bisheriger Bild-Prompt: ${scene.imagePrompt}
+${continuityContext?.promptText ?? ''}
+${targetedConflict ? '\nZIELKONFLIKT: ' + targetedConflict.message + '\nVERBINDLICHE KORREKTUR: ' + targetedConflict.suggestion : ''}
 
-Gib ausschließlich ein JSON-Objekt mit genau diesen String-Feldern zurück:
-{"title":"...","narrationText":"...","subtitleText":"...","imagePrompt":"...","soundCue":"..."}`,
-      maxTokens: 500,
+Gib ausschließlich ein JSON-Objekt mit genau diesen Feldern zurück:
+{"title":"...","narrationText":"...","subtitleText":"...","imagePrompt":"...","videoPrompt":"...","soundCue":"...","characterIds":["bestehende Figuren-IDs"]}`,
+      maxTokens: 750,
     });
     const updated = parseCloudflareJsonObject(response.text);
     const stringField = (value: unknown, fallback: string): string =>
@@ -2376,16 +3118,26 @@ Gib ausschließlich ein JSON-Objekt mit genau diesen String-Feldern zurück:
     scene.title = stringField(updated.title, scene.title);
     scene.narrationText = stringField(updated.narrationText, scene.narrationText);
     scene.subtitleText = stringField(updated.subtitleText, scene.subtitleText);
-    scene.imagePrompt = stringField(updated.imagePrompt, scene.imagePrompt);
     scene.soundCue = stringField(updated.soundCue, scene.soundCue);
+    scene.imagePrompt = stringField(updated.imagePrompt, scene.imagePrompt);
+    scene.videoPrompt = stringField(updated.videoPrompt, scene.videoPrompt);
+    if (Array.isArray(updated.characterIds) && updated.characterIds.every((id: unknown) => typeof id === 'string' && db.characters.some((character) => character.id === id))) scene.characterIds = [...new Set(updated.characterIds as string[])];
+    if (targetedConflict?.code === 'DEAD_CHARACTER_ON_SCREEN' && targetedConflict.characterId) scene.characterIds = scene.characterIds.filter((id) => id !== targetedConflict.characterId);
 
     // Text and scene direction can be revised without an unavailable cloud image provider.
     // Keep any previous image asset, but mark the scene as a draft because it no longer matches the revised prompt.
     scene.status = 'Entwurf';
     project.updatedAt = new Date().toISOString();
+    project.version = (project.version ?? 0) + 1;
+    if (linkedSeries) {
+      recordFilmSceneRevision(continuityState, linkedSeries.id, project, scene);
+      const remaining = detectSemanticContinuityConflicts(continuityState, linkedSeries.id, db.characters).filter((item) => item.id === targetConflictId);
+      if (targetedConflict && remaining.length) return res.status(422).json({ error: 'Die gezielte Korrektur hat den Kontinuitätskonflikt noch nicht behoben. Es wurde nichts gespeichert.', code: 'CONTINUITY_CORRECTION_INCOMPLETE', conflicts: remaining });
+      db.continuity = continuityState;
+    }
     await saveDb(db);
 
-    res.json({ scene, project });
+    res.json({ scene, project, ...(targetedConflict ? { resolvedConflictId: targetedConflict.id } : {}) });
   } catch (err) {
     res.status(400).json({ error: formatGermanApiError(err) });
   }
@@ -2393,8 +3145,10 @@ Gib ausschließlich ein JSON-Objekt mit genau diesen String-Feldern zurück:
 
 // === ZERO PROJECTS ===
 app.get('/api/projects', asyncRoute(async (_req, res) => {
+  const principal = getZeroPrincipal(res.locals);
+  if (!principal) return res.status(401).json({ error: 'Anmeldung erforderlich.' });
   const db = await loadDb();
-  const projects = db.projects.map((project) => ({
+  const projects = db.projects.filter((project) => project.ownerId === principal.id).map((project) => ({
     ...project,
     scenes: sanitizeProjectScenes(project.scenes),
     assets: sanitizeProjectAssets(project.assets),
@@ -2404,17 +3158,20 @@ app.get('/api/projects', asyncRoute(async (_req, res) => {
 }));
 
 app.post('/api/projects', asyncRoute(async (req, res) => {
+  const principal = getZeroPrincipal(res.locals);
+  if (!principal) return res.status(401).json({ error: 'Anmeldung erforderlich.' });
   const db = await loadDb();
   const now = new Date().toISOString();
-  const rawDuration = Number(req.body?.targetDurationSec ?? 58);
-  const clampedDuration = Math.min(60, Math.max(10, rawDuration));
+  const rawDuration = Number(req.body?.targetDurationSec ?? 80);
+  const clampedDuration = Math.min(1200, Math.max(10, Number.isFinite(rawDuration) ? rawDuration : 80));
   const scenes = Array.isArray(req.body?.scenes)
-    ? sanitizeProjectScenes(clampScenesToMax60Seconds(req.body.scenes as FilmScene[]))
+    ? sanitizeProjectScenes(clampScenesToMaxDuration(req.body.scenes as FilmScene[]))
     : [];
   const scenesDuration = scenes.reduce((sum, scene) => sum + scene.durationSec, 0);
-  const projectDuration = Math.min(60, scenesDuration || clampedDuration);
+  const projectDuration = Math.min(1200, scenesDuration || clampedDuration);
   const newProject: StudioProject = {
     id: `proj-${Date.now()}`,
+    ownerId: principal.id,
     title: String(req.body?.title || 'Unbenanntes Projekt').trim(),
     logline: String(req.body?.logline || '').trim(),
     genre: String(req.body?.genre || 'Drama / Thriller').trim(),
@@ -2471,8 +3228,25 @@ app.put('/api/projects/:id', asyncRoute(async (req, res) => {
   const body = req.body && typeof req.body === 'object' && !Array.isArray(req.body)
     ? req.body as Record<string, unknown>
     : {};
+  if (body.expectedVersion !== undefined) {
+    if (typeof body.expectedVersion !== 'number' || !Number.isSafeInteger(body.expectedVersion) || body.expectedVersion < 1) {
+      return res.status(400).json({ error: 'Ungültige erwartete Projektversion.' });
+    }
+    if (body.expectedVersion !== prev.version) {
+      return res.status(409).json({ error: 'Projekt wurde zwischenzeitlich geändert. Bitte aktuelle Version prüfen.', currentVersion: prev.version });
+    }
+  }
+  const voiceSwitch = body.directorVoiceSwitch;
+  // A local replacement is an explicit, version-checked action. It cannot
+  // be bundled with an edited scene list or silently switch a finished cut.
+  if (voiceSwitch !== undefined && (!isLocalVoiceSwitch(voiceSwitch) ||
+      body.expectedVersion !== prev.version || body.scenes !== undefined ||
+      !prev.directorMode || prev.status === 'Exportiert')) {
+    return res.status(400).json({ error: 'Lokaler Stimmenwechsel benötigt die aktuelle Episode und Projektversion.' });
+  }
   const nextScenes = sanitizeProjectScenes(
-    Array.isArray(body.scenes) ? clampScenesToMax60Seconds(body.scenes) : prev.scenes
+    isLocalVoiceSwitch(voiceSwitch) ? prepareLocalVoiceFallbackScenes(prev.scenes)
+      : Array.isArray(body.scenes) ? clampScenesToMaxDuration(body.scenes) : prev.scenes
   );
   const safePreviousAssets = sanitizeProjectAssets(prev.assets);
   const safePreviousScenes = sanitizeProjectScenes(prev.scenes);
@@ -2492,6 +3266,9 @@ app.put('/api/projects/:id', asyncRoute(async (req, res) => {
     logline: prev.logline,
     genre: prev.genre,
     targetDurationSec: prev.targetDurationSec,
+    productionSpecification: prev.productionSpecification,
+    directorVoice: prev.directorVoice,
+    directorLocalRoleFallback: prev.directorLocalRoleFallback ?? false,
     concept: prev.concept,
     story: prev.story,
     screenplay: prev.screenplay,
@@ -2510,9 +3287,10 @@ app.put('/api/projects/:id', asyncRoute(async (req, res) => {
     screenplay: typeof body.screenplay === 'string' ? body.screenplay.slice(0, 30000) : prev.screenplay,
     characterIds: requestedCharacterIds,
     status: requestedStatus,
+    ...(isLocalVoiceSwitch(voiceSwitch) && { directorVoice: voiceSwitch, directorLocalRoleFallback: true }),
     scenes: nextScenes,
     assets: safePreviousAssets,
-    targetDurationSec: Math.min(60, nextTotal || prev.targetDurationSec),
+    targetDurationSec: Math.min(1200, nextTotal || prev.targetDurationSec),
     version: nextVersion,
     updatedAt: now,
     snapshots: [
@@ -2524,7 +3302,7 @@ app.put('/api/projects/:id', asyncRoute(async (req, res) => {
           : `Sicherung vor Version ${nextVersion}`,
         createdAt: now,
         sceneCount: prev.scenes.length,
-        totalDurationSec: Math.min(60, prev.targetDurationSec),
+        totalDurationSec: Math.min(1200, prev.targetDurationSec),
         state: previousState,
       },
       ...sanitizeProjectSnapshots(prev.snapshots),
@@ -2553,6 +3331,9 @@ app.post('/api/projects/:id/snapshots/:snapshotId/restore', asyncRoute(async (re
     logline: project.logline,
     genre: project.genre,
     targetDurationSec: project.targetDurationSec,
+    productionSpecification: project.productionSpecification,
+    directorVoice: project.directorVoice,
+    directorLocalRoleFallback: project.directorLocalRoleFallback ?? false,
     concept: project.concept,
     story: project.story,
     screenplay: project.screenplay,
@@ -2561,8 +3342,8 @@ app.post('/api/projects/:id/snapshots/:snapshotId/restore', asyncRoute(async (re
     assets: sanitizeProjectAssets(project.assets),
     status: project.status,
   };
-  const restoredScenes = sanitizeProjectScenes(clampScenesToMax60Seconds(snapshot.state.scenes));
-  const restoredDuration = Math.min(60, restoredScenes.reduce((sum, scene) => sum + scene.durationSec, 0) || snapshot.state.targetDurationSec);
+  const restoredScenes = sanitizeProjectScenes(clampScenesToMaxDuration(snapshot.state.scenes));
+  const restoredDuration = Math.min(1200, restoredScenes.reduce((sum, scene) => sum + scene.durationSec, 0) || snapshot.state.targetDurationSec);
   const nextVersion = project.version + 1;
   const safetySnapshot = {
     id: `snap-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
@@ -2570,16 +3351,20 @@ app.post('/api/projects/:id/snapshots/:snapshotId/restore', asyncRoute(async (re
     note: `Sicherung vor Wiederherstellung von Version ${snapshot.version}`,
     createdAt: now,
     sceneCount: project.scenes.length,
-    totalDurationSec: Math.min(60, project.targetDurationSec),
+    totalDurationSec: Math.min(1200, project.targetDurationSec),
     state: currentState,
   };
   const restoredProject: StudioProject = {
     ...project,
     ...snapshot.state,
     id: project.id,
+    ownerId: project.ownerId,
     scenes: restoredScenes,
     assets: sanitizeProjectAssets(snapshot.state.assets),
     targetDurationSec: restoredDuration,
+    productionSpecification: snapshot.state.productionSpecification,
+    directorVoice: snapshot.state.directorVoice ?? project.directorVoice,
+    directorLocalRoleFallback: snapshot.state.directorLocalRoleFallback ?? false,
     version: nextVersion,
     updatedAt: now,
     snapshots: [safetySnapshot, ...sanitizeProjectSnapshots(project.snapshots)].slice(0, 15),
@@ -2610,7 +3395,7 @@ app.get('/api/projects/:id/videos', asyncRoute(async (req, res) => {
     return res.status(404).json({ error: 'Projekt nicht gefunden.' });
   }
   const assets = await getProjectVideoAssetStore().list(req.params.id, createZeroPrincipalHash());
-  return res.json({ assets, retention: 'manual-delete', maxClipBytes: 100 * 1024 * 1024, maxProjectBytes: 500 * 1024 * 1024, maxProjectClips: 50 });
+  return res.json({ assets, retention: 'manual-delete', maxClipBytes: 100 * 1024 * 1024, maxProjectBytes: 500 * 1024 * 1024, maxProjectClips: MAX_PROJECT_VIDEO_COUNT });
 }));
 
 app.get('/api/projects/:id/videos/:assetId', asyncRoute(async (req, res) => {
@@ -2654,12 +3439,17 @@ app.put(
       return res.status(400).json({ error: 'Ungültiger Videoclip. Erlaubt sind MP4/WebM zwischen 1 KB und 100 MB.' });
     }
     const jobId = req.get('X-Zero-Wan-Job-Id')?.trim() || null;
+    const productionSignature = req.get('X-Zero-Production-Signature');
+    if (productionSignature !== undefined && (jobId || !/^[a-f0-9]{64}$/.test(productionSignature))) {
+      return res.status(400).json({ error: 'Ungültige Produktionssignatur für den Szenenclip.' });
+    }
     try {
       const asset = await getProjectVideoAssetStore().put({
         projectId: req.params.id,
         sceneId: req.params.sceneId,
         principalHash: createZeroPrincipalHash(),
         jobId,
+        productionSignature,
         contentType: contentType as 'video/mp4' | 'video/webm',
         payload: req.body,
         isProjectActive: async () => {
@@ -2667,8 +3457,10 @@ app.put(
           return Boolean(latest?.payload.projects.some((item) => item.id === req.params.id));
         },
       });
-      project.updatedAt = new Date().toISOString();
-      await saveDb(db);
+      if (!productionSignature) {
+        project.updatedAt = new Date().toISOString();
+        await saveDb(db);
+      }
       return res.json({ ok: true, serverPersisted: true, asset });
     } catch (error) {
       if (error instanceof ProjectVideoProjectNotFoundError) return res.status(404).json({ error: 'Projekt nicht gefunden.' });
@@ -2711,6 +3503,14 @@ app.post('/api/projects/:id/assets', asyncRoute(async (req, res) => {
   if (project.assets.length >= 200) {
     return res.status(409).json({ error: 'Dieses Projekt enthält bereits 200 Assets. Bitte zuerst ältere Assets entfernen.' });
   }
+  const sourceText = req.body?.sourceText;
+  const voiceLabel = req.body?.voiceLabel;
+  if (sourceText !== undefined && (typeof sourceText !== 'string' || sourceText.length > 5000)) {
+    return res.status(400).json({ error: 'Voiceover-Text ist ungültig oder überschreitet 5.000 Zeichen.' });
+  }
+  if (voiceLabel !== undefined && (typeof voiceLabel !== 'string' || voiceLabel.length > 100)) {
+    return res.status(400).json({ error: 'Voiceover-Stimmenbezeichnung ist ungültig.' });
+  }
 
   const asset: ProjectAsset = {
     id: `asset-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
@@ -2718,9 +3518,23 @@ app.post('/api/projects/:id/assets', asyncRoute(async (req, res) => {
     title: String(req.body?.title || 'Studio Asset').trim().slice(0, 120),
     url,
     modelId: String(req.body?.modelId || 'zero-studio').trim().slice(0, 100),
-    durationSec: durationSec === undefined ? undefined : Math.min(60, durationSec),
+    sourceText: typeof sourceText === 'string' ? sourceText : undefined,
+    voiceLabel: typeof voiceLabel === 'string' ? voiceLabel : undefined,
+    durationSec: durationSec === undefined ? undefined : Math.min(type === 'video' ? MAX_VIDEO_DURATION_SEC : 60, durationSec),
     createdAt: new Date().toISOString(),
   };
+  // Bound both current assets and their embedded snapshot copies. This keeps
+  // project JSON comfortably below the ZIP single-entry ceiling in ordinary use.
+  const snapshotAssetBytes = project.snapshots.reduce((sum, snapshot) =>
+    sum + Buffer.byteLength(JSON.stringify(snapshot.state?.assets ?? []), 'utf8'), 0);
+  const currentAssetBytes = Buffer.byteLength(JSON.stringify([asset, ...project.assets]), 'utf8');
+  const MAX_PROJECT_ASSET_METADATA_BYTES = 20 * 1024 * 1024;
+  if (snapshotAssetBytes + currentAssetBytes > MAX_PROJECT_ASSET_METADATA_BYTES) {
+    return res.status(413).json({
+      error: 'Das Projekt-Assetlimit von 20 MiB (inklusive Snapshot-Kopien) wäre überschritten. Bitte ältere Medien oder Snapshots entfernen.',
+      maxBytes: MAX_PROJECT_ASSET_METADATA_BYTES,
+    });
+  }
   project.assets.unshift(asset);
   project.updatedAt = new Date().toISOString();
   await saveDb(db);
@@ -2728,14 +3542,24 @@ app.post('/api/projects/:id/assets', asyncRoute(async (req, res) => {
 }));
 
 app.delete('/api/projects/:id', asyncRoute(async (req, res) => {
+  const principal = getZeroPrincipal(res.locals);
+  if (!principal) return res.status(401).json({ error: 'Anmeldung erforderlich.' });
   const result = await withZeroProjectLifecycleLock(req.params.id, async () => {
   const db = await loadDb();
-  const projectExists = db.projects.some((project) => project.id === req.params.id);
+  const ownedProjects = db.projects.filter((project) => project.ownerId === principal.id);
+  const projectExists = ownedProjects.some((project) => project.id === req.params.id);
   if (projectExists) {
-    if (db.projects.length <= 1) {
+    if (ownedProjects.length <= 1) {
       return { status: 400, body: { error: 'Mindestens ein aktives Projekt muss erhalten bleiben.' } };
     }
-    db.projects = db.projects.filter((project) => project.id !== req.params.id);
+    if (process.env.DATABASE_URL) {
+      await recordProjectDeletionIdempotency(
+        req.params.id,
+        principal.id,
+        String(res.locals.zeroRequestIdempotencyKey ?? ''),
+      );
+    }
+    db.projects = db.projects.filter((project) => !(project.id === req.params.id && project.ownerId === principal.id));
     await saveDb(db);
   }
   // Retry-safe cleanup spans both PostgreSQL project clips and the durable GPU worker.
@@ -2764,7 +3588,7 @@ app.delete('/api/projects/:id', asyncRoute(async (req, res) => {
       clearTimeout(timeout);
     }
   }
-  const projects = db.projects.map((project) => ({
+  const projects = db.projects.filter((project) => project.ownerId === principal.id).map((project) => ({
     ...project,
     scenes: sanitizeProjectScenes(project.scenes),
     assets: sanitizeProjectAssets(project.assets),
@@ -3007,7 +3831,7 @@ app.post('/api/automation/run', asyncRoute(async (req, res) => {
     await reserveZeroBudgetModelAllowed('gemini-3.8-flash', 'AUTOMATION_PLAN', db);
 
     const ai = getGeminiClient();
-    const planRes = await withTransientRetry(() =>
+    const planRes = await withSingleProviderAttempt(() =>
       ai.models.generateContent({
         model: 'gemini-3.8-flash',
         contents: `Zerlege dieses Produktionsziel in 3 konkrete, ausführbare ZERO AI STUDIO Arbeitsschritte (nur 0 € Module): "${goal}".`,
@@ -3040,35 +3864,14 @@ app.post('/api/automation/run', asyncRoute(async (req, res) => {
       steps: Array<{ title: string; module: string; outputSummary: string }>;
     };
 
-    // This endpoint creates a plan only. It does not execute arbitrary modules,
-    // so never label generated steps as successful or the run as completed.
-    const run: AutomationRun = {
-      id: `auto-${Date.now()}`,
+    // The planner is intentionally plan-only. It never executes arbitrary modules.
+    const run = createAutomationRun({
+      id: `auto-${randomUUID()}`,
       goal,
-      status: includeExternalPublishGate ? 'pausiert_bestätigung' : 'geplant',
+      steps: parsed.steps ?? [],
+      includeExternalPublishGate,
       createdAt: new Date().toISOString(),
-      steps: (parsed.steps || []).slice(0, 4).map((st, idx) => ({
-        id: `step-${idx + 1}`,
-        title: st.title,
-        module: st.module,
-        modelId: 'gemini-3.8-flash',
-        status: 'wartend',
-        requiresConfirmation: false,
-        outputSummary: `Geplanter Arbeitsschritt – noch nicht ausgeführt. Vorschlag: ${st.outputSummary}`,
-      })),
-    };
-
-    if (includeExternalPublishGate) {
-      run.steps.push({
-        id: `step-gate`,
-        title: 'Externe Veröffentlichung / Export-Freigabe',
-        module: 'ZERO SAFETY GATE',
-        modelId: 'policy-guard',
-        status: 'bestätigung_erforderlich',
-        requiresConfirmation: true,
-        outputSummary: 'Wartet auf ausdrückliche Benutzerbestätigung (Regel 15: keine unautorisierte externe Aktion).',
-      });
-    }
+    });
 
     db.automationRuns.unshift(run);
     if (db.automationRuns.length > 20) db.automationRuns = db.automationRuns.slice(0, 20);
@@ -3085,28 +3888,24 @@ app.post('/api/automation/:id/confirm', asyncRoute(async (req, res) => {
   const run = db.automationRuns.find((r) => r.id === req.params.id);
   if (!run) return res.status(404).json({ error: 'Lauf nicht gefunden.' });
 
-  run.steps = run.steps.map((s) =>
-    s.status === 'bestätigung_erforderlich'
-      ? {
-          ...s,
-          status: 'freigegeben',
-          requiresConfirmation: false,
-          outputSummary: 'Durch Benutzer freigegeben. Die eigentliche Aktion wurde noch nicht ausgeführt.',
-        }
-      : s
-  );
-  // Approval authorizes the gated action but does not execute the plan.
-  // Keep the run open until real module executors report completion.
-  run.status = 'geplant';
-  run.finishedAt = undefined;
+  let approvedRun = run;
+  try {
+    approvedRun = confirmAutomationRun(run);
+  } catch (error) {
+    return res.status(409).json({ error: error instanceof Error ? error.message : 'Keine ausstehende Freigabe.' });
+  }
+  db.automationRuns[db.automationRuns.indexOf(run)] = approvedRun;
   await saveDb(db);
-  res.json({ run });
+  res.json({ run: approvedRun });
 }));
 
 // Convert otherwise-unhandled Express 4 async route rejections into JSON 500 responses.
 app.use((error: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
   console.error('[ZERO API] Unhandled route error:', error);
   if (res.headersSent) return;
+  if (error instanceof ProjectVideoStreamCapacityError) {
+    return res.status(503).json({ error: 'ZERO-Videostream-Kapazität ist gerade ausgelastet. Bitte gleich erneut versuchen.', code: 'PROJECT_VIDEO_STREAM_CAPACITY' });
+  }
   if (error instanceof PersistentStateConflictError) {
     return res.status(409).json({
       error: 'Der Datenstand wurde parallel geändert. Bitte neu laden und erneut versuchen.',
@@ -3132,6 +3931,27 @@ app.use('/api', (_req, res) => {
 });
 
 async function startServer() {
+  // Production traffic is not accepted until every shared PostgreSQL schema
+  // is initialized. This prevents the first API request from racing schema DDL.
+  if (IS_PRODUCTION && !process.env.DATABASE_URL) {
+    throw new Error('DATABASE_URL fehlt; ZERO kann in Produktion nicht sicher starten.');
+  }
+  if (IS_PRODUCTION && (ZERO_ADMIN_PASSWORD.length < 12 || ZERO_SESSION_SECRET.length < 32)) {
+    throw new Error('ZERO_ADMIN_PASSWORD (mind. 12 Zeichen) und ZERO_SESSION_SECRET (mind. 32 Zeichen) müssen vor dem Produktionsstart konfiguriert sein.');
+  }
+  if (process.env.DATABASE_URL) {
+    const database = getPostgresPool();
+    await database.query('SELECT 1');
+    await ensureZeroCostResourceSchema(database);
+    await ensurePostgresSchema();
+    await authStore().ensureSchema();
+    await ensureZeroResourceSchemaWithPool(database);
+    await ensureWanJobReservationSchemaWithPool(database);
+    await ensurePiperResultSchema();
+    await ensureProjectDeletionIdempotencySchema();
+    await database.query('SELECT 1');
+  }
+
   if (process.env.NODE_ENV !== 'production') {
     const vite = await import('vite');
     const viteServer = await vite.createServer({
@@ -3146,6 +3966,8 @@ async function startServer() {
       res.sendFile(path.join(distDir, 'index.html'));
     });
   }
+
+  await startOpenCodeServer();
 
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`ZERO AI STUDIO Server aktiv auf http://0.0.0.0:${PORT}`);

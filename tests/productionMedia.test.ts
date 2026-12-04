@@ -1,0 +1,82 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { assignMatchingProjectMedia, suggestProjectMusic, summarizeProductionMedia, prepareEditorProduction } from '../lib/productionMedia.ts';
+
+const scene = (id: string, durationSec = 10) => ({ id, durationSec, imagePrompt: 'Bild ' + id, narrationText: 'Stimme ' + id, subtitleText: 'Untertitel ' + id, status: 'Entwurf' });
+const asset = (type: string, sourceText: string, url: string) => ({ type, sourceText, url });
+const image = asset('image', 'Bild a', 'data:image/png;base64,YQ==');
+const voice = asset('audio', 'Stimme a', 'data:audio/wav;base64,YQ==');
+const signal = () => new AbortController().signal;
+
+test('exact full prompts and voice text assign both types in one pass', () => {
+  const input = [scene('a'), scene('b')];
+  const result = assignMatchingProjectMedia(input, [{ ...image, sourceText: ' Bild  a ' }, voice]);
+  assert.equal(result.imagesAssigned, 1);
+  assert.equal(result.voicesAssigned, 1);
+  assert.deepEqual(result.scenes[0], { ...input[0], imageUrl: image.url, audioDataUrl: voice.url, status: 'Szenenbereit' });
+  assert.equal(result.scenes[1], input[1]);
+  assert.equal(Object.hasOwn(input[0], 'imageUrl'), false);
+});
+test('short titles, partial prompts, wrong types and ambiguous images are not guessed', () => {
+  const input = [scene('a'), scene('b')];
+  const result = assignMatchingProjectMedia(input, [image, { ...image, url: 'second-image' }, asset('image', 'Bild', 'prefix'), asset('audio', 'Bild b', 'voice'), { type: 'image', url: 'old-image', title: 'Bild b' } as typeof image]);
+  assert.equal(result.imagesAssigned, 0);
+  assert.deepEqual(result.scenes, input);
+});
+test('existing media remain intact; duplicate asset entries are harmless; blob assets ignored', () => {
+  const input = [{ ...scene('a'), imageUrl: 'existing', audioDataUrl: 'voice-existing' }, scene('b'), scene('c')];
+  const result = assignMatchingProjectMedia(input, [image, voice, asset('image', 'Bild b', 'b'), asset('image', 'Bild b', 'b'), asset('image', 'Bild c', 'blob:ephemeral')]);
+  assert.equal(result.imagesAssigned, 1);
+  assert.equal(result.voicesAssigned, 0);
+  assert.equal(result.scenes[0], input[0]);
+  assert.equal(Object.hasOwn(result.scenes[2], 'imageUrl'), false);
+});
+test('unique music is proposed only in the absence of an explicit choice', () => {
+  const music = asset('music', '', 'music-a');
+  assert.equal(suggestProjectMusic([music], '', false), 'music-a');
+  assert.equal(suggestProjectMusic([music], '', true), undefined);
+  assert.equal(suggestProjectMusic([music], 'handoff', false), undefined);
+  assert.equal(suggestProjectMusic([music, { ...music, url: 'music-b' }], '', false), undefined);
+  assert.equal(suggestProjectMusic([voice, { ...music, url: 'blob:temp' }], '', false), undefined);
+});
+test('overview distinguishes storyboard fallback and media references', () => {
+  const input = [{ ...scene('a'), imageUrl: 'image', audioDataUrl: 'voice' }, { ...scene('b'), videoUrl: 'blob:clip' }, { ...scene('c'), narrationText: '', subtitleText: '' }];
+  assert.deepEqual(summarizeProductionMedia(input), { scenes: 3, images: 1, clips: 1, storyboard: 1, voices: 1, subtitles: 2, durationSec: 30 });
+});
+test('one operation assigns media before measuring voice and preserves scene order', async () => {
+  const input = [scene('a'), scene('b')];
+  const calls: string[] = [];
+  const result = await prepareEditorProduction(input, [image, voice], async url => { calls.push(url); return 14; }, () => true, signal());
+  assert.deepEqual(calls, [voice.url]);
+  assert.deepEqual(result.scenes.map(s => s.durationSec), [14, 6]);
+  assert.deepEqual(result.scenes.map(s => s.id), ['a', 'b']);
+  assert.equal(result.summary.durationSec, 20);
+  assert.equal(result.summary.images, 1);
+  assert.equal(result.summary.voices, 1);
+});
+test('silent production assigns assets without changing the timeline or decoding', async () => {
+  const result = await prepareEditorProduction([scene('a')], [image, voice], undefined, () => true, signal());
+  assert.equal(result.summary.durationSec, 10);
+  assert.equal(result.voicesAssigned, 1);
+});
+test('late measurement cannot publish to changed project or input', async () => {
+  let current = true;
+  let resolve!: (value: number) => void;
+  const deferred = new Promise<number>(done => { resolve = done; });
+  const result = prepareEditorProduction([scene('a')], [voice], () => deferred, () => current, signal());
+  current = false;
+  resolve(14);
+  await assert.rejects(result, { name: 'AbortError' });
+});
+test('decoder failure retains assigned assets and reports warning', async () => {
+  const result = await prepareEditorProduction([scene('a')], [voice], async () => { throw Error('decode failed'); }, () => true, signal());
+  assert.equal(result.voicesAssigned, 1);
+  assert.equal(result.summary.durationSec, 10);
+  assert.ok(result.warnings.some(w => w.includes('nicht ermittelbar')));
+});
+test('20 minute limit applies to preparation and measured voice lengths', async () => {
+  const result = await prepareEditorProduction([scene('a', 600), scene('b', 600)], [voice], async () => 1300, () => true, signal());
+  assert.equal(result.summary.durationSec, 1200);
+  assert.equal(result.scenes.length, 2);
+  await assert.rejects(prepareEditorProduction([scene('a', 1201)], [], undefined, () => true, signal()), RangeError);
+});

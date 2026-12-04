@@ -1,0 +1,98 @@
+const BLOCK = 1024 * 1024;
+type ArtifactCache = Pick<Cache, 'match' | 'put' | 'delete'>;
+export type DownloadProgress = (received: number, total: number) => void;
+export async function verifyPinnedBytes(bytes: ArrayBuffer, size: number, sha256: string): Promise<boolean> {
+  if (bytes.byteLength !== size) return false;
+  const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+  return Array.from(hash, b => b.toString(16).padStart(2, '0')).join('') === sha256;
+}
+
+/** Each complete MiB is persisted independently. Partial data is never exposed
+ * as a model; only the original pinned length and SHA-256 authorize use. */
+export async function downloadPinnedArtifact(url: string, size: number, sha256: string, options: {
+  cache?: ArtifactCache; fetcher?: typeof fetch; signal: AbortSignal; progress?: DownloadProgress;
+}): Promise<ArrayBuffer> {
+  if (!Number.isSafeInteger(size) || size <= 0 || size > 100 * BLOCK || !/^[a-f0-9]{64}$/.test(sha256)) throw new Error('Ungültiger Modell-Pin.');
+  const { cache, signal, progress } = options;
+  const fetcher = options.fetcher ?? fetch;
+  const count = Math.ceil(size / BLOCK);
+  const key = (i: number) => {
+    const part = new URL(url);
+    part.searchParams.set('__zero_pinned_part', `${sha256}-${size}-${i}`);
+    return part.href;
+  };
+  const removeParts = async () => {
+    for (let i = 0; i < count; i++) await cache?.delete(key(i)).catch(() => undefined);
+  };
+  signal.throwIfAborted();
+  const complete = await cache?.match(url).catch(() => undefined);
+  if (complete) {
+    const bytes = await complete.arrayBuffer();
+    if (await verifyPinnedBytes(bytes, size, sha256)) { signal.throwIfAborted(); progress?.(size, size); return bytes; }
+    await cache?.delete(url).catch(() => undefined);
+  }
+  const bytes = new Uint8Array(size);
+  let received = 0;
+  for (let i = 0; i < count; i++) {
+    signal.throwIfAborted();
+    const stored = await cache?.match(key(i)).catch(() => undefined);
+    if (!stored) break;
+    const part = new Uint8Array(await stored.arrayBuffer());
+    if (part.byteLength !== Math.min(BLOCK, size - received)) break;
+    bytes.set(part, received);
+    received += part.byteLength;
+  }
+  progress?.(received, size);
+  if (received < size) {
+    const request = (offset: number) => fetcher(url, { credentials: 'omit', signal, ...(offset ? { headers: { Range: `bytes=${offset}-` } } : {}) });
+    let response = await request(received);
+    if (received && response.status === 200) {
+      // A server ignoring Range has already returned a full body.
+      received = 0;
+      await removeParts();
+    } else if (received && (response.status !== 206 || response.headers.get('content-range') !== `bytes ${received}-${size - 1}/${size}`)) {
+      // A missing/unexposed Content-Range cannot establish the resumed offset.
+      await response.body?.cancel().catch(() => undefined);
+      if (response.status === 429 || response.status === 402) throw new Error(`Modell-Download abgelehnt (HTTP ${response.status}).`);
+      received = 0;
+      await removeParts();
+      response = await request(0);
+    }
+    signal.throwIfAborted();
+    if ((received ? response.status !== 206 : response.status !== 200) || !response.body) throw new Error(`Modell-Download fehlgeschlagen (HTTP ${response.status}).`);
+    const length = response.headers.get('content-length');
+    if (length !== null && Number(length) > size - received) { await response.body.cancel().catch(() => undefined); throw new Error('Modell-Download überschreitet die erwartete Größe.'); }
+    const reader = response.body.getReader();
+    let saved = received;
+    try {
+      while (true) {
+        signal.throwIfAborted();
+        const { value, done } = await reader.read();
+        signal.throwIfAborted();
+        if (done) break;
+        if (received + value.byteLength > size) throw new Error('Modell-Download überschreitet die erwartete Größe.');
+        bytes.set(value, received);
+        received += value.byteLength;
+        while (saved < size && received >= Math.min(size, saved + BLOCK)) {
+          const end = Math.min(size, saved + BLOCK);
+          await cache?.put(key(Math.floor(saved / BLOCK)), new Response(bytes.slice(saved, end))).catch(() => undefined);
+          saved = end;
+        }
+        progress?.(received, size);
+      }
+    } finally { void reader.cancel().catch(() => undefined); }
+  }
+  signal.throwIfAborted();
+  if (received !== size) throw new Error('Modell-Download unterbrochen. Gespeicherte Teilstücke können beim Fortsetzen verwendet werden.');
+  if (!await verifyPinnedBytes(bytes.buffer, size, sha256)) {
+    await removeParts();
+    throw new Error('Modell-Prüfsumme stimmt nicht. Teilstücke wurden verworfen.');
+  }
+  signal.throwIfAborted();
+  if (cache) {
+    try { await cache.put(url, new Response(bytes)); await removeParts(); } catch { /* Verified bytes are usable, even if the cache is full. */ }
+  }
+  signal.throwIfAborted();
+  progress?.(size, size);
+  return bytes.buffer;
+}

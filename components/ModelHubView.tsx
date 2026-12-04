@@ -1,3 +1,5 @@
+import type { StudioTask } from '../lib/studioSession.ts';
+import { useStudioDraft } from '../lib/useStudioDraft.ts';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { CheckCircle2, Loader2, Play, Power, RefreshCw, Rocket, Search } from 'lucide-react';
 import { apiRequest } from '../lib/api.ts';
@@ -33,6 +35,7 @@ interface ModelHubViewProps {
   models: ModelDefinition[];
   onModelUpdated: (updated: ModelDefinition) => void;
   onModelsReplaced?: (models: ModelDefinition[]) => void;
+  onTaskChange?: (task: StudioTask | null) => void;
 }
 
 const FREE_TIER_LABELS: Array<'ALLE' | FreeTierClassification> = [
@@ -48,8 +51,9 @@ export function ModelHubView({
   models,
   onModelUpdated,
   onModelsReplaced,
+  onTaskChange,
 }: ModelHubViewProps) {
-  const [search, setSearch] = useState('');
+  const [search, setSearch] = useStudioDraft<string>('model-search', '');
   const [execFilter, setExecFilter] = useState<'ALLE' | ExecutionMode>('ALLE');
   const [catFilter, setCatFilter] = useState<'ALLE' | ModelCategory>('ALLE');
   const [tierFilter, setTierFilter] = useState<'ALLE' | FreeTierClassification>('ALLE');
@@ -65,6 +69,9 @@ export function ModelHubView({
   const [webGpuLoading, setWebGpuLoading] = useState(false);
   const [webGpuProgress, setWebGpuProgress] = useState(0);
   const [webGpuProgressText, setWebGpuProgressText] = useState('');
+  useEffect(() => {
+    onTaskChange?.(webGpuLoading ? { state: 'running', label: webGpuProgressText || 'Lokales Modell wird vorbereitet', percent: Math.round(webGpuProgress * 100) } : null);
+  }, [onTaskChange, webGpuLoading, webGpuProgress, webGpuProgressText]);
   const [selectedWebGpuModelId, setSelectedWebGpuModelId] = useState<string>(getLoadedWebGPULocalModelId() ?? WEBGPU_LOCAL_MODEL_ID);
   const [webGpuLoaded, setWebGpuLoaded] = useState(isWebGPULocalModelLoaded(getLoadedWebGPULocalModelId() ?? WEBGPU_LOCAL_MODEL_ID));
   const [residentModelIds, setResidentModelIds] = useState<string[]>(getLoadedWebGPULocalModelIds());
@@ -618,10 +625,10 @@ export function ModelHubView({
                   <span className="text-slate-200 truncate block">{m.license}</span>
                 </div>
                 <div>
-                  <span className="text-slate-500 block">Größe / RAM</span>
+                  <span className="text-slate-500 block">{m.adapterId === 'coreml-llama-3.2-adapter' ? 'Größe / RAM (Schätzung)' : 'Größe / RAM'}</span>
                   <span className="text-slate-200 font-mono tabular-nums">
                     {m.sizeGB > 0
-                      ? `${m.sizeGB} GB / ${m.ramRequirementGB} GB`
+                      ? `${m.sizeGB} GB / ${m.ramRequirementGB} GB${m.adapterId === 'coreml-llama-3.2-adapter' ? ' (geschätzt)' : ''}`
                       : m.executionMode === 'LOCAL ON-DEVICE'
                         ? 'Systemverwaltet'
                         : 'Cloud / Web'}

@@ -1,9 +1,54 @@
+import { productionArchiveId } from '../lib/productionSignature.ts';
 import { createHash, randomUUID } from 'node:crypto';
-import type { Pool, QueryResultRow } from 'pg';
+import type { Pool, PoolClient, QueryResultRow } from 'pg';
 
 export const MAX_PROJECT_VIDEO_BYTES = 100 * 1024 * 1024;
 export const MAX_PROJECT_VIDEO_STORAGE_BYTES = 500 * 1024 * 1024;
-export const MAX_PROJECT_VIDEO_COUNT = 50;
+export const MAX_PROJECT_VIDEO_COUNT = 120;
+export const MAX_CONCURRENT_PROJECT_VIDEO_STREAMS = 2;
+export const MAX_QUEUED_PROJECT_VIDEO_STREAMS = 8;
+export const PROJECT_VIDEO_STREAM_QUEUE_TIMEOUT_MS = 8_000;
+export class ProjectVideoStreamCapacityError extends Error {
+  readonly statusCode = 503;
+  constructor(message = 'ZERO video stream capacity is temporarily busy.') {
+    super(message); this.name = 'ProjectVideoStreamCapacityError';
+  }
+}
+interface StreamWaiter { resolve: (release: () => void) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> }
+interface StreamAdmissionGate { active: number; queue: StreamWaiter[] }
+const streamAdmissionGates = new WeakMap<Pool, StreamAdmissionGate>();
+function acquireProjectVideoStreamSlot(database: Pool): Promise<() => void> {
+  let gate = streamAdmissionGates.get(database);
+  if (!gate) { gate = { active: 0, queue: [] }; streamAdmissionGates.set(database, gate); }
+  const state = gate;
+  const makeRelease = (): (() => void) => {
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      const next = state.queue.shift();
+      if (next) { clearTimeout(next.timer); next.resolve(makeRelease()); }
+      else state.active -= 1;
+    };
+  };
+  if (state.active < MAX_CONCURRENT_PROJECT_VIDEO_STREAMS) {
+    state.active += 1; return Promise.resolve(makeRelease());
+  }
+  if (state.queue.length >= MAX_QUEUED_PROJECT_VIDEO_STREAMS) {
+    return Promise.reject(new ProjectVideoStreamCapacityError());
+  }
+  return new Promise((resolve, reject) => {
+    const waiter: StreamWaiter = {
+      resolve, reject,
+      timer: setTimeout(() => {
+        const index = state.queue.indexOf(waiter);
+        if (index >= 0) state.queue.splice(index, 1);
+        reject(new ProjectVideoStreamCapacityError('ZERO video stream capacity queue timed out. Please retry shortly.'));
+      }, PROJECT_VIDEO_STREAM_QUEUE_TIMEOUT_MS),
+    };
+    state.queue.push(waiter);
+  });
+}
 
 export interface ProjectVideoAsset {
   id: string;
@@ -62,28 +107,6 @@ function toAsset(row: ProjectVideoRow): ProjectVideoAsset {
   };
 }
 
-async function ensureSchema(database: Pool): Promise<void> {
-  await database.query(`
-    CREATE TABLE IF NOT EXISTS zero_project_video_assets (
-      asset_id UUID PRIMARY KEY,
-      project_id TEXT NOT NULL CHECK (length(project_id) BETWEEN 1 AND 128),
-      scene_id TEXT NOT NULL CHECK (length(scene_id) BETWEEN 1 AND 128),
-      principal_hash CHAR(64) NOT NULL CHECK (principal_hash ~ '^[a-f0-9]{64}$'),
-      job_id UUID,
-      content_type TEXT NOT NULL CHECK (content_type IN ('video/mp4', 'video/webm')),
-      size_bytes BIGINT NOT NULL CHECK (size_bytes BETWEEN 1024 AND ${MAX_PROJECT_VIDEO_BYTES}),
-      sha256 CHAR(64) NOT NULL CHECK (sha256 ~ '^[a-f0-9]{64}$'),
-      payload BYTEA NOT NULL,
-      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-      UNIQUE (principal_hash, job_id)
-    )
-  `);
-  await database.query(`
-    CREATE INDEX IF NOT EXISTS zero_project_video_assets_project_idx
-    ON zero_project_video_assets (principal_hash, project_id, created_at DESC)
-  `);
-}
-
 export interface ProjectVideoStoreLimits {
   maxProjectVideoBytes?: number;
   maxProjectStorageBytes?: number;
@@ -107,20 +130,13 @@ export function createProjectVideoAssetStore(
     !Number.isSafeInteger(limits.maxProjectVideoCount) || limits.maxProjectVideoCount < 1 ||
     limits.maxProjectVideoCount > MAX_PROJECT_VIDEO_COUNT
   ) throw new Error('Invalid project video storage limits.');
-  let schemaReady: Promise<void> | null = null;
-  const ready = async () => {
-    if (!schemaReady) schemaReady = ensureSchema(database).catch((error) => {
-      schemaReady = null;
-      throw error;
-    });
-    await schemaReady;
-  };
 
   async function put(input: {
     projectId: string;
     sceneId: string;
     principalHash: string;
     jobId?: string | null;
+    productionSignature?: string;
     contentType: 'video/mp4' | 'video/webm';
     payload: Buffer;
     isProjectActive?: () => Promise<boolean>;
@@ -133,7 +149,9 @@ export function createProjectVideoAssetStore(
     if (!isValidProjectVideoPayload(input.payload, input.contentType) || input.payload.length > limits.maxProjectVideoBytes) {
       throw new Error('Invalid or oversized project video payload.');
     }
-    await ready();
+    const signedId = input.productionSignature
+      ? await productionArchiveId(input.projectId, input.sceneId, input.productionSignature) : undefined;
+    if (signedId && input.jobId) throw new Error('Invalid signed archive job.');
     const client = await database.connect();
     let inTransaction = false;
     try {
@@ -145,6 +163,18 @@ export function createProjectVideoAssetStore(
       // same lock as deletion. This closes the stale-read upload/delete race.
       if (input.isProjectActive && !(await input.isProjectActive())) {
         throw new ProjectVideoProjectNotFoundError();
+      }
+
+      if (signedId) {
+        const existing = await client.query<ProjectVideoRow>(
+          'SELECT * FROM zero_project_video_assets WHERE asset_id = $1 AND principal_hash = $2 AND project_id = $3 AND scene_id = $4',
+          [signedId, input.principalHash, input.projectId, input.sceneId],
+        );
+        if (existing.rows[0]) {
+          await client.query('COMMIT');
+          inTransaction = false;
+          return toAsset(existing.rows[0]);
+        }
       }
 
       if (input.jobId) {
@@ -189,13 +219,13 @@ export function createProjectVideoAssetStore(
       const usedBytes = Number(usage.rows[0]?.bytes ?? 0);
       const count = Number(usage.rows[0]?.count ?? 0);
       if (count >= limits.maxProjectVideoCount) {
-        throw new ProjectVideoLimitError('Dieses Projekt hat das Limit von 50 gespeicherten Clips erreicht. Bitte Clips manuell löschen.');
+        throw new ProjectVideoLimitError(`Dieses Projekt hat das Limit von ${limits.maxProjectVideoCount} gespeicherten Clips erreicht. Bitte Clips manuell löschen.`);
       }
       if (usedBytes + input.payload.length > limits.maxProjectStorageBytes) {
         throw new ProjectVideoLimitError('Dieses Projekt hat das Speicherlimit von 500 MB erreicht. Bitte ältere Clips manuell löschen.');
       }
 
-      const assetId = randomUUID();
+      const assetId = signedId ?? randomUUID();
       const digest = createHash('sha256').update(input.payload).digest('hex');
       const inserted = await client.query<ProjectVideoRow>(
         `INSERT INTO zero_project_video_assets
@@ -217,9 +247,9 @@ export function createProjectVideoAssetStore(
   }
 
   async function list(projectId: string, principalHash: string): Promise<ProjectVideoAsset[]> {
-    await ready();
     const result = await database.query<ProjectVideoRow>(
-      `SELECT * FROM zero_project_video_assets
+      `SELECT asset_id, project_id, scene_id, job_id, content_type, size_bytes, sha256, created_at
+       FROM zero_project_video_assets
        WHERE project_id = $1 AND principal_hash = $2
        ORDER BY created_at DESC LIMIT $3`,
       [projectId, principalHash, limits.maxProjectVideoCount],
@@ -227,11 +257,56 @@ export function createProjectVideoAssetStore(
     return result.rows.map(toAsset);
   }
 
+  /** Read principal-owned clips from one bounded PostgreSQL snapshot for a complete project backup. */
+  async function listForBackup(principalHash: string, maxTotalBytes = 128 * 1024 * 1024): Promise<Array<ProjectVideoAsset & { payload: Buffer }>> {
+    if (!/^[a-f0-9]{64}$/.test(principalHash)) throw new Error('Authenticated principal is required.');
+    if (!Number.isSafeInteger(maxTotalBytes) || maxTotalBytes < 0 || maxTotalBytes > 128 * 1024 * 1024) {
+      throw new Error('Invalid project video backup size limit.');
+    }
+    const client = await database.connect();
+    let inTransaction = false;
+    try {
+      await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
+      inTransaction = true;
+      await client.query("SET LOCAL statement_timeout = '120s'");
+      const summary = await client.query<{ count: string; bytes: string; oversized: string }>(
+        `SELECT COUNT(*)::text AS count,
+                COALESCE(SUM(size_bytes), 0)::text AS bytes,
+                COUNT(*) FILTER (WHERE size_bytes > 32 * 1024 * 1024)::text AS oversized
+         FROM zero_project_video_assets WHERE principal_hash = $1`,
+        [principalHash],
+      );
+      const row = summary.rows[0];
+      const count = Number(row?.count ?? 0);
+      const bytes = Number(row?.bytes ?? 0);
+      if (!Number.isSafeInteger(bytes) || bytes > maxTotalBytes || Number(row?.oversized ?? 0) > 0) {
+        throw new ProjectVideoLimitError(
+          'Die gespeicherten Szenenclips überschreiten das sichere ZIP-Backup-Limit (max. 32 MB je Clip und 128 MB insgesamt). Bitte Clips separat exportieren oder ältere Clips löschen.'
+        );
+      }
+      const result = await client.query<ProjectVideoRow>(
+        `SELECT * FROM zero_project_video_assets
+         WHERE principal_hash = $1 ORDER BY project_id, scene_id, created_at, asset_id`,
+        [principalHash],
+      );
+      if (result.rows.length !== count || result.rows.some((asset) => !Buffer.isBuffer(asset.payload))) {
+        throw new Error('Project video backup read was incomplete; no partial archive may be created.');
+      }
+      await client.query('COMMIT');
+      inTransaction = false;
+      return result.rows.map((asset) => ({ ...toAsset(asset), payload: asset.payload! }));
+    } catch (error) {
+      if (inTransaction) await client.query('ROLLBACK').catch(() => undefined);
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
   async function readVideo(
     query: string,
     values: unknown[],
   ): Promise<(ProjectVideoAsset & { payload: Buffer }) | null> {
-    await ready();
     const client = await database.connect();
     let inTransaction = false;
     try {
@@ -269,7 +344,6 @@ export function createProjectVideoAssetStore(
   }
 
   async function remove(assetId: string, projectId: string, principalHash: string): Promise<boolean> {
-    await ready();
     const client = await database.connect();
     let inTransaction = false;
     try {
@@ -297,7 +371,6 @@ export function createProjectVideoAssetStore(
   async function removeProject(projectId: string, principalHash: string): Promise<number> {
     if (!/^[a-f0-9]{64}$/.test(principalHash)) throw new Error('Authenticated principal is required.');
     if (!/^[A-Za-z0-9_-]{1,128}$/.test(projectId)) throw new Error('Invalid project identifier.');
-    await ready();
     const client = await database.connect();
     let inTransaction = false;
     try {
@@ -329,15 +402,14 @@ export function createProjectVideoAssetStore(
     principalHash: string,
   ): Promise<(ProjectVideoAsset & { chunksForRange: (start?: number, end?: number) => AsyncIterable<Buffer>; close: () => Promise<void> }) | null> {
     if (!/^[a-f0-9]{64}$/.test(principalHash)) throw new Error('Authenticated principal is required.');
-    await ready();
-    const client = await database.connect();
+    const releaseAdmission = await acquireProjectVideoStreamSlot(database);
+    let client: PoolClient | null = null;
     let inTransaction = false;
     try {
-      await client.query('BEGIN');
-      inTransaction = true;
+      client = await database.connect();
+      await client.query('BEGIN'); inTransaction = true;
       await client.query("SET LOCAL statement_timeout = '120s'");
-      // Keep a shared row lock for the lifetime of the stream. This prevents
-      // replacement/deletion from changing the bytes between range requests.
+      // Shared row lock preserves byte consistency until the response closes.
       const result = await client.query<ProjectVideoRow>(
         `SELECT asset_id, project_id, scene_id, job_id, content_type,
                 octet_length(payload)::text AS size_bytes, sha256, created_at
@@ -348,21 +420,17 @@ export function createProjectVideoAssetStore(
       );
       const row = result.rows[0];
       if (!row) {
-        await client.query('ROLLBACK');
-        inTransaction = false;
-        client.release();
-        return null;
+        await client.query('ROLLBACK'); inTransaction = false;
+        client.release(); client = null; releaseAdmission(); return null;
       }
       const asset = toAsset(row);
       let released = false;
       const close = async () => {
         if (released) return;
         released = true;
-        if (inTransaction) {
-          await client.query('COMMIT').catch(() => undefined);
-          inTransaction = false;
-        }
-        client.release();
+        try {
+          if (inTransaction) { await client!.query('COMMIT').catch(() => undefined); inTransaction = false; }
+        } finally { client!.release(); releaseAdmission(); }
       };
       const chunksForRange = (rangeStart = 0, rangeEnd = asset.sizeBytes - 1): AsyncIterable<Buffer> => {
         const start = Math.max(0, Math.min(asset.sizeBytes - 1, Math.floor(rangeStart)));
@@ -372,26 +440,21 @@ export function createProjectVideoAssetStore(
             const chunkBytes = 256 * 1024;
             for (let offset = start; offset <= end; offset += chunkBytes) {
               const length = Math.min(chunkBytes, end - offset + 1);
-              const chunkResult = await client.query<{ chunk: Buffer }>(
+              const chunkResult = await client!.query<{ chunk: Buffer }>(
                 'SELECT substring(payload FROM $2 FOR $3) AS chunk FROM zero_project_video_assets WHERE asset_id = $1',
                 [assetId, offset + 1, length],
               );
               const chunk = chunkResult.rows[0]?.chunk;
-              if (!Buffer.isBuffer(chunk) || chunk.length !== length) {
-                throw new Error('Project video stream returned an incomplete database chunk.');
-              }
+              if (!Buffer.isBuffer(chunk) || chunk.length !== length) throw new Error('Project video stream returned an incomplete database chunk.');
               yield chunk;
             }
-          } finally {
-            await close();
-          }
+          } finally { await close(); }
         })();
       };
       return { ...asset, chunksForRange, close };
     } catch (error) {
-      if (inTransaction) await client.query('ROLLBACK').catch(() => undefined);
-      client.release();
-      throw error;
+      if (inTransaction && client) await client.query('ROLLBACK').catch(() => undefined);
+      client?.release(); releaseAdmission(); throw error;
     }
   }
 
@@ -400,7 +463,6 @@ export function createProjectVideoAssetStore(
     sceneId: string,
     principalHash: string,
   ): Promise<(ProjectVideoAsset & { chunksForRange: (start?: number, end?: number) => AsyncIterable<Buffer>; close: () => Promise<void> }) | null> {
-    await ready();
     const lookup = await database.query<{ asset_id: string }>(
       `SELECT asset_id FROM zero_project_video_assets
        WHERE project_id = $1 AND scene_id = $2 AND principal_hash = $3
@@ -411,5 +473,5 @@ export function createProjectVideoAssetStore(
     return assetId ? openRead(assetId, projectId, principalHash) : null;
   }
 
-  return { put, list, get, getLatestForScene, openRead, openReadLatestForScene, remove, removeProject };
+  return { put, list, listForBackup, get, getLatestForScene, openRead, openReadLatestForScene, remove, removeProject };
 }

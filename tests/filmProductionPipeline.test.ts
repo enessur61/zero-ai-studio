@@ -1,0 +1,723 @@
+import assert from 'node:assert/strict';
+import { runAutonomousFilmProduction } from '../lib/filmProductionPipeline.ts';
+import { prepareFullSceneClips } from '../lib/fullSceneClips.ts';
+import type { FilmScene, StudioProject } from '../src/types/zero.ts';
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => { resolve = res; reject = rej; });
+  return { promise, resolve, reject };
+}
+
+function makeScene(index: number, durationSec: number): FilmScene {
+  return {
+    id: `scene-${index}`,
+    index,
+    title: `Szene ${index}`,
+    location: 'Berlin',
+    timeOfDay: 'Nacht',
+    durationSec,
+    cameraMovement: 'Statisch',
+    characterIds: [],
+    narrationText: `Erzähltext ${index}`,
+    dialogueText: '',
+    subtitleText: `Untertitel ${index}`,
+    soundCue: 'Tiefe Atmosphäre',
+    imagePrompt: 'Cinematic Berlin night',
+    videoPrompt: 'Slow cinematic movement',
+    status: 'Entwurf',
+    ...(index === 1 ? { imageUrl: 'data:image/jpeg;base64,AAAA' } : {}),
+  };
+}
+
+function makeProject(scenes: FilmScene[]): StudioProject {
+  return {
+    id: 'project-test',
+    title: 'ZERO Testepisode',
+    logline: 'Eine Nachricht verändert alles.',
+    genre: 'Thriller',
+    targetDurationSec: scenes.reduce((sum, scene) => sum + scene.durationSec, 0),
+    concept: 'Noir',
+    story: 'Testgeschichte',
+    screenplay: 'Testdrehbuch',
+    characterIds: [],
+    scenes,
+    assets: [],
+    snapshots: [],
+    status: 'Konzept',
+    version: 1,
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+  };
+}
+
+function makeVideo(durationSec: number) {
+  const blob = new Blob(['verified test MP4']);
+  return {
+    videoUrl: 'blob:zero-test-video',
+    mimeType: 'video/mp4',
+    blob,
+    durationSec,
+    sizeBytes: blob.size,
+    hasAudioTrack: true,
+    audioTrackMetadataVerified: true,
+    videoDecodeVerified: true,
+    audioPlaybackVerified: false as const,
+    browserAudioTrackDetected: true,
+  };
+}
+
+{
+  const events: string[] = [];
+  const progress: Array<{ percent: number; stage: string }> = [];
+  const original = makeProject([makeScene(1, 29), makeScene(2, 29)]);
+  const result = await runAutonomousFilmProduction({
+    createDraft: async () => {
+      events.push('draft');
+      return { project: original, imageGenerationWarnings: ['FLUX für eine Szene nicht verfügbar.'] };
+    },
+    generateVoiceover: async (scene) => {
+      events.push(`voice-${scene.index}`);
+      if (scene.index === 2) throw new Error('Free-Tier-Kontingent ausgeschöpft');
+      return { audioDataUrl: 'data:audio/wav;base64,AAAA', modelUsed: 'free-tts' };
+    },
+    saveProject: async (projectId, scenes) => {
+      events.push('save');
+      assert.equal(projectId, original.id);
+      assert.ok(scenes[0].audioDataUrl);
+      assert.equal(scenes[1].audioDataUrl, undefined);
+      return { ...original, scenes };
+    },
+    renderVideo: async (project, onProgress) => {
+      events.push('render');
+      assert.equal(project.scenes.length, 2);
+      onProgress(50, 'Halbzeit');
+      return makeVideo(58);
+    },
+  }, (item) => progress.push({ percent: item.percent, stage: item.stage }));
+
+  assert.deepEqual(events, ['draft', 'voice-1', 'voice-2', 'save', 'render']);
+  assert.equal(result.imagesReady, 1);
+  assert.equal(result.voiceoversReady, 1);
+  assert.equal(result.video.durationSec, 58);
+  assert.ok(result.warnings.some((warning) => warning.includes('FLUX')));
+  assert.ok(result.warnings.some((warning) => warning.includes('Kontingent ausgeschöpft')));
+  assert.equal(progress.at(-1)?.stage, 'complete');
+  assert.equal(progress.at(-1)?.percent, 100);
+}
+
+{
+  const project = makeProject([makeScene(1, 15), makeScene(2, 15), makeScene(3, 15), makeScene(4, 15)]);
+  const persisted: FilmScene[] = [];
+  let generated = 0;
+  let renderedClips = 0;
+  const result = await runAutonomousFilmProduction({
+    createDraft: async () => ({ project }),
+    generateVoiceover: async () => ({ audioDataUrl: 'data:audio/wav;base64,AAAA' }),
+    generateVideoClip: async (scene, projectId) => {
+      generated += 1;
+      assert.ok(scene.videoPrompt.length > 0);
+      assert.equal(projectId, project.id);
+      return URL.createObjectURL(new Blob(['clip']));
+    },
+    saveVideoClip: async (projectId, sceneId) => {
+      assert.equal(projectId, project.id);
+      assert.ok(project.scenes.some((scene) => scene.id === sceneId));
+      return { serverPersisted: true };
+    },
+    saveProject: async (_id, scenes) => {
+      persisted.push(...scenes);
+      assert.ok(scenes.every((scene) => !scene.videoUrl), 'temporary blob URLs must never be persisted');
+      return { ...project, scenes };
+    },
+    renderVideo: async (renderProject) => {
+      renderedClips = renderProject.scenes.filter((scene) => Boolean(scene.videoUrl)).length;
+      assert.equal(renderedClips, 3, 'at most three Wan clips are attached to one episode');
+      return makeVideo(60);
+    },
+  });
+  assert.equal(generated, 3);
+  assert.equal(renderedClips, 3);
+  assert.ok(result.warnings.some((warning) => warning.includes('maximal 3 KI-Clips')));
+  assert.ok(persisted.every((scene) => !scene.videoUrl));
+}
+
+{
+  const project = makeProject([makeScene(1, 20), makeScene(2, 20)]);
+  let rendered = false;
+  const result = await runAutonomousFilmProduction({
+    createDraft: async () => ({ project }),
+    generateVoiceover: async () => ({ audioDataUrl: 'data:audio/wav;base64,AAAA' }),
+    generateVideoClip: async () => { throw new Error('Wan-GPU ist gesperrt'); },
+    saveProject: async (_id, scenes) => ({ ...project, scenes }),
+    renderVideo: async (renderProject) => {
+      rendered = true;
+      assert.ok(renderProject.scenes.every((scene) => !scene.videoUrl));
+      return makeVideo(40);
+    },
+  });
+  assert.equal(rendered, true, 'Wan failures must fall back to local storyboard rendering');
+  assert.ok(result.warnings.some((warning) => warning.includes('Wan-GPU ist gesperrt')));
+  assert.ok(result.warnings.some((warning) => warning.includes('Storyboard-Schnitt')));
+}
+
+{
+  const project = makeProject([makeScene(1, 20), makeScene(2, 20)]);
+  let renderAttempts = 0;
+  const result = await runAutonomousFilmProduction({
+    createDraft: async () => ({ project }),
+    generateVoiceover: async () => ({ audioDataUrl: 'data:audio/wav;base64,AAAA' }),
+    generateVideoClip: async (_scene, projectId) => {
+      assert.equal(projectId, project.id);
+      return URL.createObjectURL(new Blob(['valid temporary clip']));
+    },
+    saveVideoClip: async () => ({ serverPersisted: true }),
+    saveProject: async (_id, scenes) => ({ ...project, scenes }),
+    renderVideo: async (renderProject) => {
+      renderAttempts += 1;
+      if (renderAttempts === 1) {
+        assert.ok(renderProject.scenes.some((scene) => scene.videoUrl));
+        throw new Error('Browser kann MP4-Codec nicht dekodieren');
+      }
+      assert.ok(renderProject.scenes.every((scene) => !scene.videoUrl), 'retry must use local storyboard frames only');
+      return makeVideo(40);
+    },
+  });
+  assert.equal(renderAttempts, 2);
+  assert.equal(result.video.durationSec, 40);
+  assert.ok(result.warnings.some((warning) => warning.includes('lokalem Storyboard-Schnitt')));
+}
+
+{
+  const overLimit = makeProject([makeScene(1, 601), makeScene(2, 600)]);
+  let providerCalls = 0;
+  await assert.rejects(
+    () => runAutonomousFilmProduction({
+      createDraft: async () => ({ project: overLimit }),
+      generateVoiceover: async () => {
+        providerCalls += 1;
+        return { audioDataUrl: 'data:audio/wav;base64,AAAA' };
+      },
+      saveProject: async (_id, scenes) => ({ ...overLimit, scenes }),
+      renderVideo: async () => makeVideo(1201),
+    }),
+    /20-Minuten-Limit/,
+  );
+  assert.equal(providerCalls, 0, 'over-limit productions must stop before provider calls');
+}
+
+{
+  const project = makeProject([makeScene(1, 20)]);
+  let rendered = false;
+  const result = await runAutonomousFilmProduction({
+    createDraft: async () => ({ project }),
+    generateVoiceover: async () => ({ audioDataUrl: 'https://not-audio.example/file.wav' }),
+    saveProject: async (_id, scenes) => ({ ...project, scenes }),
+    renderVideo: async () => {
+      rendered = true;
+      return makeVideo(20);
+    },
+  });
+  assert.equal(result.voiceoversReady, 0);
+  assert.ok(result.warnings.some((warning) => warning.includes('gültige Audio-Data-URL')));
+  assert.equal(rendered, true, 'a bad optional voiceover must not prevent the episode export');
+}
+
+{
+  const project = makeProject([makeScene(1, 20), makeScene(2, 20)]);
+  let rendered = false;
+  await assert.rejects(
+    () => runAutonomousFilmProduction({
+      createDraft: async () => ({ project }),
+      generateVoiceover: async () => ({ audioDataUrl: 'data:audio/wav;base64,AAAA' }),
+      saveProject: async (_id, scenes) => ({ ...project, scenes: scenes.slice(0, 1) }),
+      renderVideo: async () => { rendered = true; return makeVideo(20); },
+    }),
+    /nicht alle Filmszenen bestätigt/,
+  );
+  assert.equal(rendered, false, 'ZERO must never render a project after the server drops a scene');
+}
+
+{
+  const project = makeProject([makeScene(1, 20), makeScene(2, 20)]);
+  let rendered = false;
+  await assert.rejects(
+    () => runAutonomousFilmProduction({
+      createDraft: async () => ({ project }),
+      generateVoiceover: async () => ({ audioDataUrl: 'data:audio/wav;base64,AAAA' }),
+      saveProject: async (_id, scenes) => ({ ...project, scenes: scenes.map((scene, index) => ({ ...scene, durationSec: index === 0 ? 19 : scene.durationSec })) }),
+      renderVideo: async () => { rendered = true; return makeVideo(39); },
+    }),
+    /Filmlänge verändert/,
+  );
+  assert.equal(rendered, false, 'ZERO must never render a timeline whose persisted duration changed');
+}
+
+{
+  const project = makeProject([]);
+  await assert.rejects(
+    () => runAutonomousFilmProduction({
+      createDraft: async () => ({ project }),
+      generateVoiceover: async () => ({ audioDataUrl: 'data:audio/wav;base64,AAAA' }),
+      saveProject: async (_id, scenes) => ({ ...project, scenes }),
+      renderVideo: async () => makeVideo(0),
+    }),
+    /keinen gültigen Szenenplan/,
+  );
+}
+
+{
+  const project = makeProject([makeScene(1, 1200)]);
+  await assert.rejects(
+    () => runAutonomousFilmProduction({
+      createDraft: async () => ({ project }),
+      generateVoiceover: async () => ({ audioDataUrl: 'data:audio/wav;base64,AAAA' }),
+      saveProject: async (_id, scenes) => ({ ...project, scenes }),
+      renderVideo: async () => makeVideo(1201),
+    }),
+    /20-Minuten-Limit/,
+  );
+}
+
+
+{
+  const project = makeProject([makeScene(1, 20), makeScene(2, 20)]);
+  let generated = 0;
+  let saved = 0;
+  let renderCount = 0;
+  const revoked: string[] = [];
+  const originalRevoke = URL.revokeObjectURL;
+  URL.revokeObjectURL = ((url: string) => { revoked.push(url); }) as typeof URL.revokeObjectURL;
+  const clipUrl = URL.createObjectURL(new Blob(['one generated Wan clip']));
+  try {
+    const result = await runAutonomousFilmProduction({
+      createDraft: async () => ({ project }),
+      generateVoiceover: async () => ({ audioDataUrl: 'data:audio/wav;base64,AAAA' }),
+      generateVideoClip: async (_scene, projectId) => {
+        generated += 1;
+        assert.equal(projectId, project.id);
+        return clipUrl;
+      },
+      saveVideoClip: async (projectId, sceneId, blob) => {
+        saved += 1;
+        assert.equal(projectId, project.id);
+        assert.equal(sceneId, 'scene-1');
+        assert.ok(blob.size > 0);
+        return { serverPersisted: false };
+      },
+      saveProject: async (_id, scenes) => ({ ...project, scenes }),
+      renderVideo: async (renderProject) => {
+        renderCount += 1;
+        assert.ok(renderProject.scenes.every((scene) => !scene.videoUrl),
+          'a clip without confirmed server persistence must never enter the render');
+        return makeVideo(40);
+      },
+    });
+    assert.equal(generated, 1, 'a media upload failure must not trigger another Wan generation');
+    assert.equal(saved, 1, 'the generated clip is saved once without retrying GPU inference');
+    assert.equal(renderCount, 1, 'storyboard fallback still completes the episode');
+    assert.ok(result.warnings.some((warning) => warning.includes('Dauerhafte Serverspeicherung')));
+    assert.deepEqual(revoked, [clipUrl], 'temporary object URL is revoked after fallback rendering');
+  } finally {
+    URL.revokeObjectURL = originalRevoke;
+  }
+}
+
+{
+  const project = makeProject([makeScene(1, 20)]);
+  const controller = new AbortController();
+  const revoked: string[] = [];
+  const originalRevoke = URL.revokeObjectURL;
+  URL.revokeObjectURL = ((url: string) => { revoked.push(url); }) as typeof URL.revokeObjectURL;
+  const clipUrl = URL.createObjectURL(new Blob(['temporary clip cancelled during generation']));
+  let saved = false;
+  try {
+    await assert.rejects(() => runAutonomousFilmProduction({
+      createDraft: async () => ({ project }),
+      generateVoiceover: async () => ({ audioDataUrl: 'data:audio/wav;base64,AAAA' }),
+      generateVideoClip: async () => {
+        controller.abort();
+        return clipUrl;
+      },
+      saveProject: async (_id, scenes) => { saved = true; return { ...project, scenes }; },
+      renderVideo: async () => { throw new Error('render must not run after cancellation'); },
+    }, undefined, controller.signal), (error: Error) => error.name === 'AbortError');
+    assert.deepEqual(revoked, [clipUrl], 'a clip returned during cancellation must be revoked');
+    assert.equal(saved, false, 'cancelled production must not continue to project save');
+  } finally {
+    URL.revokeObjectURL = originalRevoke;
+  }
+}
+
+{
+  const project = makeProject([makeScene(1, 1200)]);
+  const result = await runAutonomousFilmProduction({
+    createDraft: async () => ({ project }),
+    generateVoiceover: async () => ({ audioDataUrl: 'data:audio/wav;base64,AAAA' }),
+    saveProject: async (_id, scenes) => ({ ...project, scenes }),
+    renderVideo: async () => makeVideo(1200),
+  });
+  assert.equal(result.video.durationSec, 1200, 'the exact 20-minute maximum is accepted');
+}
+
+{
+  const project = makeProject([makeScene(1, 20)]);
+  const controller = new AbortController();
+  const revoked: string[] = [];
+  const originalRevoke = URL.revokeObjectURL;
+  URL.revokeObjectURL = ((url: string) => { revoked.push(url); }) as typeof URL.revokeObjectURL;
+  try {
+    await assert.rejects(() => runAutonomousFilmProduction({
+      createDraft: async (signal) => {
+        assert.equal(signal, controller.signal, 'abort signal is propagated to the draft request');
+        return { project };
+      },
+      generateVoiceover: async (_scene, signal) => {
+        assert.equal(signal, controller.signal, 'abort signal is propagated to voice generation');
+        return { audioDataUrl: 'data:audio/wav;base64,AAAA' };
+      },
+      saveProject: async (_id, scenes, signal) => {
+        assert.equal(signal, controller.signal, 'abort signal is propagated to project persistence');
+        return { ...project, scenes };
+      },
+      renderVideo: async (_project, _progress, signal) => {
+        assert.equal(signal, controller.signal);
+        controller.abort();
+        return makeVideo(20);
+      },
+    }, undefined, controller.signal), (error: Error) => error.name === 'AbortError');
+    assert.deepEqual(revoked, ['blob:zero-test-video'], 'a completed compositor Blob URL is revoked when cancellation wins immediately after render');
+  } finally {
+    URL.revokeObjectURL = originalRevoke;
+  }
+}
+
+{
+  const project = makeProject([makeScene(1, 20)]);
+  const controller = new AbortController();
+  const revoked: string[] = [];
+  const originalRevoke = URL.revokeObjectURL;
+  URL.revokeObjectURL = ((url: string) => { revoked.push(url); }) as typeof URL.revokeObjectURL;
+  try {
+    await assert.rejects(() => runAutonomousFilmProduction({
+      createDraft: async () => ({ project }),
+      generateVoiceover: async () => ({ audioDataUrl: 'data:audio/wav;base64,AAAA' }),
+      saveProject: async (_id, scenes) => ({ ...project, scenes }),
+      renderVideo: async () => ({ ...makeVideo(20), videoUrl: 'blob:abort-from-complete-progress' }),
+    }, (progress) => {
+      if (progress.stage === 'complete') controller.abort(new DOMException('abort from final progress observer', 'AbortError'));
+    }, controller.signal), (error: Error) => error.name === 'AbortError');
+    assert.deepEqual(revoked, ['blob:abort-from-complete-progress'],
+      'abort synchronously triggered by the completion observer prevents URL transfer and revokes exactly once');
+  } finally { URL.revokeObjectURL = originalRevoke; }
+}
+{
+  const project = makeProject([makeScene(1, 20)]);
+  const revoked: string[] = [];
+  const originalRevoke = URL.revokeObjectURL;
+  URL.revokeObjectURL = ((url: string) => { revoked.push(url); }) as typeof URL.revokeObjectURL;
+  try {
+    const result = await runAutonomousFilmProduction({
+      createDraft: async () => ({ project }),
+      generateVoiceover: async () => ({ audioDataUrl: 'data:audio/wav;base64,AAAA' }),
+      saveProject: async (_id, scenes) => ({ ...project, scenes }),
+      renderVideo: async () => ({ ...makeVideo(20), videoUrl: 'blob:successful-preview-owner' }),
+    });
+    assert.equal(result.video.videoUrl, 'blob:successful-preview-owner');
+    assert.deepEqual(revoked, [], 'successful pipeline transfers preview URL ownership to the caller');
+  } finally { URL.revokeObjectURL = originalRevoke; }
+}
+
+
+{
+  const project = makeProject([makeScene(1, 20)]);
+  await assert.rejects(() => runAutonomousFilmProduction({
+    createDraft: async () => ({ project }),
+    generateVoiceover: async () => ({ audioDataUrl: 'data:audio/wav;base64,AAAA' }),
+    saveProject: async (_id, scenes) => ({ ...project, scenes }),
+    renderVideo: async () => ({ ...makeVideo(20), videoDecodeVerified: false }),
+  }), /nicht vollständig validiert/);
+}
+{
+  const project = makeProject([makeScene(1, 20)]);
+  await assert.rejects(() => runAutonomousFilmProduction({
+    createDraft: async () => ({ project }),
+    generateVoiceover: async () => ({ audioDataUrl: 'data:audio/wav;base64,AAAA' }),
+    saveProject: async (_id, scenes) => ({ ...project, scenes }),
+    renderVideo: async () => ({ ...makeVideo(20), blob: undefined }),
+  }), /nicht vollständig validiert/);
+}
+
+{
+  const project = makeProject([makeScene(1, 20)]);
+  await assert.rejects(() => runAutonomousFilmProduction({
+    createDraft: async () => ({ project }),
+    generateVoiceover: async () => ({ audioDataUrl: 'data:audio/wav;base64,AAAA' }),
+    saveProject: async (_id, scenes) => ({ ...project, scenes }),
+    renderVideo: async () => ({ ...makeVideo(20), audioTrackMetadataVerified: false }),
+  }), /nicht vollständig validiert/);
+}
+
+{
+  const project = makeProject([makeScene(1, 20)]);
+  const controller = new AbortController();
+  const render = deferred<ReturnType<typeof makeVideo>>();
+  const renderStarted = deferred<void>();
+  const nativeShare = deferred<void>();
+  const revoked: string[] = [];
+  const originalRevoke = URL.revokeObjectURL;
+  URL.revokeObjectURL = ((url: string) => { revoked.push(url); }) as typeof URL.revokeObjectURL;
+  const shareBlob = new Blob(['native-share-retained-after-render-abort'], { type: 'video/mp4' });
+  const video = { ...makeVideo(20), blob: shareBlob, videoUrl: 'blob:late-render-after-abort' };
+  const nativePayload = { blob: shareBlob };
+  const shareCompletion = nativeShare.promise;
+  try {
+    const production = runAutonomousFilmProduction({
+      createDraft: async () => ({ project }),
+      generateVoiceover: async () => ({ audioDataUrl: 'data:audio/wav;base64,AAAA' }),
+      saveProject: async (_id, scenes) => ({ ...project, scenes }),
+      renderVideo: async () => { renderStarted.resolve(); return render.promise; },
+    }, undefined, controller.signal);
+
+    await renderStarted.promise;
+    // Model renderer completion after it has already created its Blob/URL,
+    // while Safari's native share still holds the same Blob reference.
+    controller.abort();
+    render.resolve(video);
+    await assert.rejects(production, (error: Error) => error.name === 'AbortError');
+    assert.deepEqual(revoked, ['blob:late-render-after-abort'],
+      'a render that resolves after cancellation transfers no URL and is revoked exactly once');
+    assert.equal(await nativePayload.blob.text(), 'native-share-retained-after-render-abort',
+      'revoking the preview URL never invalidates a Blob retained by native share');
+    assert.equal(shareCompletion instanceof Promise, true);
+    nativeShare.resolve();
+    await shareCompletion;
+    assert.deepEqual(revoked, ['blob:late-render-after-abort'],
+      'native share settlement does not cause a second revocation of the pipeline URL');
+  } finally {
+    URL.revokeObjectURL = originalRevoke;
+  }
+}
+
+{
+  const project = makeProject([makeScene(1, 20)]);
+  const controller = new AbortController();
+  const render = deferred<ReturnType<typeof makeVideo>>();
+  const renderStarted = deferred<void>();
+  const revoked: string[] = [];
+  const originalRevoke = URL.revokeObjectURL;
+  URL.revokeObjectURL = ((url: string) => { revoked.push(url); }) as typeof URL.revokeObjectURL;
+  let progressAfterAbort = 0;
+  try {
+    const production = runAutonomousFilmProduction({
+      createDraft: async () => ({ project }),
+      generateVoiceover: async () => ({ audioDataUrl: 'data:audio/wav;base64,AAAA' }),
+      saveProject: async (_id, scenes) => ({ ...project, scenes }),
+      renderVideo: async (_project, onProgress) => {
+        renderStarted.resolve();
+        render.promise.then(() => onProgress(99, 'late renderer progress'));
+        return render.promise;
+      },
+    }, (item) => { if (item.label === 'late renderer progress') progressAfterAbort += 1; }, controller.signal);
+    await renderStarted.promise;
+    controller.abort();
+    render.resolve({ ...makeVideo(20), videoUrl: 'blob:unmounted-late-render' });
+    await assert.rejects(production, (error: Error) => error.name === 'AbortError');
+    await Promise.resolve();
+    assert.equal(progressAfterAbort, 0, 'late renderer progress is ignored after abort/unmount');
+    assert.deepEqual(revoked, ['blob:unmounted-late-render'], 'late render URL is released exactly once');
+  } finally {
+    URL.revokeObjectURL = originalRevoke;
+  }
+}
+
+{
+  const project = makeProject([makeScene(1, 20), makeScene(2, 20)]);
+  const clipUrl = URL.createObjectURL(new Blob(['clip'], { type: 'video/mp4' }));
+  const originalRevoke = URL.revokeObjectURL;
+  const revoked: string[] = [];
+  URL.revokeObjectURL = (url: string) => { revoked.push(url); originalRevoke(url); };
+  try {
+    await assert.rejects(runAutonomousFilmProduction({
+      createDraft: async () => ({ project }),
+      generateVoiceover: async () => ({ audioDataUrl: 'data:audio/wav;base64,AAAA' }),
+      generateVideoClip: async () => clipUrl,
+      saveVideoClip: async () => ({ serverPersisted: true }),
+      saveProject: async () => { throw new Error('unexpected save'); },
+      renderVideo: async () => { throw new Error('unexpected render'); },
+    }, (progress) => {
+      if (progress.stage === 'video' && progress.percent === 68) {
+        throw new Error('progress observer failed');
+      }
+    }), /progress observer failed/);
+    assert.deepEqual(revoked, [clipUrl]);
+  } finally {
+    URL.revokeObjectURL = originalRevoke;
+    if (!revoked.includes(clipUrl)) originalRevoke(clipUrl);
+  }
+}
+
+{
+  for (const enabled of [false, true]) {
+    const project = makeProject([makeScene(1, 20), makeScene(2, 20)]);
+    let requests = 0;
+    const result = await runAutonomousFilmProduction({
+      createDraft: async () => ({ project }),
+      generateVoiceover: enabled ? async () => { requests++; throw new Error('Piper unavailable'); } : undefined,
+      stopVoiceoversAfterError: () => true,
+      saveProject: async (_id, scenes) => ({ ...project, scenes }),
+      renderVideo: async (saved) => {
+        assert.ok(saved.scenes.every(scene => !scene.audioDataUrl));
+        return { ...makeVideo(40), hasAudioTrack: false, browserAudioTrackDetected: false };
+      },
+    });
+    assert.equal(requests, enabled ? 1 : 0);
+    assert.equal(result.voiceoversReady, 0);
+    assert.equal(result.video.durationSec, 40);
+  }
+}
+
+{
+  const project: StudioProject = {
+    ...makeProject([
+      { ...makeScene(1, 3.6), audioDataUrl: 'data:audio/wav;base64,AAAA' },
+      { ...makeScene(2, 2.6), audioDataUrl: 'data:audio/wav;base64,AAAB' },
+    ]),
+    status: 'Schnittbereit',
+  };
+  const archived = '/api/projects/project-test/videos/archived';
+  const newClip = '/api/projects/project-test/videos/new';
+  const stages: string[] = [];
+  const result = await runAutonomousFilmProduction({
+    createDraft: async () => ({ project }),
+    resumeSavedProject: true,
+    requireVoiceover: true,
+    generateVoiceover: async () => { throw new Error('Stored narration should be reused'); },
+    measureVoiceDuration: async () => { assert.fail('Stored narration timing should be reused'); },
+    saveProject: async () => { assert.fail('An unchanged cut should not be saved again'); },
+    prepareFullClips: (saved, progress, signal) => prepareFullSceneClips(saved.scenes, {
+      findArchived: async scene => scene.id === 'scene-1' ? archived : undefined,
+      generate: async (scene, duration, previous) => {
+        assert.equal(scene.id, 'scene-2');
+        assert.equal(duration, 2.6);
+        assert.equal(previous.get('scene-1'), archived);
+        stages.push('generate');
+        return new Blob(['mock source clip'], { type: 'video/mp4' });
+      },
+      measure: async () => 2.6,
+      archive: async () => { stages.push('archive'); return newClip; },
+    }, progress, signal),
+    renderVideo: async saved => {
+      stages.push('render');
+      assert.deepEqual(saved.scenes.map(({ id, durationSec, videoUrl }) => ({ id, durationSec, videoUrl })), [
+        { id: 'scene-1', durationSec: 3.6, videoUrl: archived },
+        { id: 'scene-2', durationSec: 2.6, videoUrl: newClip },
+      ]);
+      return { ...makeVideo(148 / 24), fullSceneClipsUsed: true };
+    },
+  });
+  assert.deepEqual(stages, ['generate', 'archive', 'render']);
+  assert.equal(result.video.fullSceneClipsUsed, true);
+}
+
+{
+  const project = makeProject([{ ...makeScene(1, 10), audioDataUrl: 'data:audio/wav;base64,AAAA' }]);
+  const result = await runAutonomousFilmProduction({
+    createDraft: async () => ({ project }),
+    measureVoiceDuration: async () => 10.8,
+    saveProject: async (_id, scenes) => {
+      assert.equal(scenes[0].durationSec, 10, 'narration cannot make the full-clip timeline exceed the provider limit');
+      return { ...project, scenes };
+    },
+    prepareFullClips: async () => new Map([['scene-1', '/api/projects/project-test/videos/archived']]),
+    renderVideo: async () => ({ ...makeVideo(10), fullSceneClipsUsed: true }),
+  });
+  assert.equal(result.video.durationSec, 10);
+}
+
+{
+  const project: StudioProject = {
+    ...makeProject([makeScene(1, 3.6), { ...makeScene(2, 2.6), videoUrl: 'blob:stale' }]),
+    status: 'Schnittbereit',
+  };
+  const archived = '/api/projects/project-test/videos/archived';
+  const result = await runAutonomousFilmProduction({
+    createDraft: async () => ({ project }),
+    resumeSavedProject: true,
+    generateVideoClip: async () => assert.fail('The local cut must not call a video provider'),
+    saveProject: async () => assert.fail('The unchanged project must not be rewritten'),
+    loadArchivedClips: async () => new Map([['scene-1', archived]]),
+    renderVideo: async saved => {
+      assert.deepEqual(saved.scenes.map(s => [s.durationSec, s.videoUrl]), [[3.6, archived], [2.6, undefined]]);
+      return makeVideo(148 / 24);
+    },
+  });
+  assert.ok(result.warnings.some(warning => warning.includes('1 von 2 Szenen')));
+  assert.equal(result.video.fullSceneClipsUsed, undefined);
+}
+
+{
+  const originalVoice = 'data:audio/wav;base64,AAAA';
+  const piperVoice = 'data:audio/wav;base64,BBBB';
+  const project = { ...makeProject([{ ...makeScene(1, 10), audioDataUrl: originalVoice }]), status: 'Schnittbereit' as const };
+  const archive = '/api/projects/project-test/videos/archived';
+  const result = await runAutonomousFilmProduction({
+    createDraft: async () => ({ project }),
+    preferredVoice: 'piper',
+    preserveProject: true,
+    requireVoiceover: true,
+    generateVoiceover: async () => ({ audioDataUrl: piperVoice }),
+    saveProject: async () => assert.fail('Alternate takes must not overwrite saved scene audio'),
+    loadArchivedClips: async () => new Map([['scene-1', archive]]),
+    renderVideo: async saved => {
+      assert.equal(saved.scenes[0].audioDataUrl, piperVoice);
+      assert.equal(saved.scenes[0].videoUrl, archive);
+      assert.equal(saved.scenes[0].durationSec, 10);
+      return makeVideo(10);
+    },
+  });
+  assert.equal(result.project.scenes[0].audioDataUrl, originalVoice);
+}
+
+console.log('Film production pipeline tests passed: autonomous order, durable clip storage, archive-to-render handoff, alternate narration, local mixed cut, upload-failure fallback, cleanup and hard 1200s cap.');
+
+{
+  const rejectedTake = 'data:audio/wav;base64,AAAAAA==';
+  let saved = makeProject([makeScene(1, 15), { ...makeScene(2, 15), audioDataUrl: rejectedTake }]);
+  const audioDataUrl = 'data:audio/wav;base64,AAAA';
+  const validateVoiceover = async (url: string) => url !== rejectedTake;
+  const requested: number[] = [];
+  await assert.rejects(runAutonomousFilmProduction({
+    createDraft: async () => ({ project: saved }),
+    requireVoiceover: true,
+    validateVoiceover,
+    generateVoiceover: async (scene) => {
+      requested.push(scene.index);
+      if (scene.index === 2) throw new Error('Free-Tier-Kontingent erschöpft');
+      return { audioDataUrl };
+    },
+    savePartialVoiceovers: async (id, scenes) => {
+      assert.equal(id, saved.id);
+      saved = { ...saved, scenes, status: 'In Produktion' };
+    },
+    saveProject: async () => assert.fail('Ein Teilergebnis ist noch kein vollständiger Schnitt.'),
+    renderVideo: async () => assert.fail('Eine fehlende Pflichtaufnahme unterbindet den Export.'),
+  }), /Fertige Aufnahmen sind gespeichert/);
+  assert.equal(saved.scenes[0].audioDataUrl, audioDataUrl);
+  assert.equal(saved.scenes[1].audioDataUrl, rejectedTake);
+  const result = await runAutonomousFilmProduction({
+    createDraft: async () => ({ project: saved }),
+    resumeSavedProject: true,
+    requireVoiceover: true,
+    validateVoiceover,
+    generateVoiceover: async (scene) => {
+      requested.push(scene.index);
+      return { audioDataUrl };
+    },
+    saveProject: async (_id, scenes) => ({ ...saved, scenes, status: 'Schnittbereit' }),
+    renderVideo: async () => makeVideo(30),
+  });
+  assert.deepEqual(requested, [1, 2, 2]);
+  assert.equal(result.voiceoversReady, 2);
+}

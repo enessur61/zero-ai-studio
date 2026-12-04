@@ -1,4 +1,5 @@
 import type { FilmScene, ProjectAsset, ProjectSnapshot } from '../src/types/zero.ts';
+import { CAST_VOICE_MODEL, castSpeechSignature, readSpeechTurns, sceneSpeechText } from '../lib/sceneSpeech.ts';
 import { parseBase64DataUrl } from './mediaUtils.ts';
 
 const DATA_MIMES_BY_ASSET_TYPE: Record<ProjectAsset['type'], readonly string[]> = {
@@ -24,6 +25,7 @@ export function isSafeProjectAssetUrl(value: unknown, type: ProjectAsset['type']
   }
 
   if (url.startsWith('/src/assets/')) return true;
+  if (type === 'image' && /^\/assets\/images\/[a-z0-9_-]+\.(?:jpe?g|png|webp)$/i.test(url)) return true;
 
   return parseBase64DataUrl(url, DATA_MIMES_BY_ASSET_TYPE[type], 12 * 1024 * 1024) !== null;
 }
@@ -41,6 +43,8 @@ export function sanitizeProjectAssets(value: unknown): ProjectAsset[] {
       typeof candidate.title === 'string' &&
       typeof candidate.modelId === 'string' &&
       typeof candidate.createdAt === 'string' &&
+      (candidate.sourceText === undefined || (typeof candidate.sourceText === 'string' && candidate.sourceText.length <= 5000)) &&
+      (candidate.voiceLabel === undefined || (typeof candidate.voiceLabel === 'string' && candidate.voiceLabel.length <= 100)) &&
       PROJECT_ASSET_TYPES.includes(candidate.type as ProjectAsset['type']) &&
       isSafeProjectAssetUrl(candidate.url, candidate.type as ProjectAsset['type']);
   }).slice(0, 200);
@@ -59,6 +63,18 @@ export function sanitizeProjectScenes(scenes: FilmScene[]): FilmScene[] {
     }
     if (safeScene.audioDataUrl !== undefined && !isSafeProjectAssetUrl(safeScene.audioDataUrl, 'audio')) {
       delete safeScene.audioDataUrl;
+    }
+    const turns = readSpeechTurns(safeScene.speechTurns);
+    if (turns) safeScene.speechTurns = turns;
+    else delete safeScene.speechTurns;
+    const voice = safeScene.voiceover;
+    if (voice?.modelId === CAST_VOICE_MODEL && (!turns || voice.castSignature !== castSpeechSignature(turns)
+        || voice.sourceText !== sceneSpeechText({ speechTurns: turns }))) {
+      delete safeScene.audioDataUrl;
+    }
+    if (!safeScene.audioDataUrl || !voice || typeof voice.modelId !== 'string' || voice.modelId.length > 200
+        || typeof voice.sourceText !== 'string' || voice.sourceText.length > 5000) {
+      delete safeScene.voiceover;
     }
     return safeScene;
   });

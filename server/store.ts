@@ -1,5 +1,9 @@
 import { isDeepStrictEqual } from 'node:util';
 import { migrateLegacyStaticAssetPaths } from './staticAssetPaths.ts';
+import { ZERO_ADMIN_PRINCIPAL_ID, migrateProjectOwnership } from './projectIdentity.ts';
+import { createZeroPrincipalHash } from './zeroPrincipalContext.ts';
+import { emptyContinuityState, type ContinuityState } from '../src/types/continuity.ts';
+import { validateContinuityState } from './continuity.ts';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import type {
@@ -39,9 +43,10 @@ export interface ZeroDatabase {
   automationRuns: AutomationRun[];
   backups: SystemBackupMeta[];
   backupConfig: BackupConfigState;
+  continuity?: ContinuityState;
   settings: {
     targetDevice: 'iPhone 16 Pro Max';
-    maxVideoDurationSec: 60;
+    maxVideoDurationSec: number;
     preferredVideoDurationSec: number;
     language: 'de-DE';
     offlineFirstPreferLocal: boolean;
@@ -53,7 +58,9 @@ const BACKUP_DIR = path.join(DATA_DIR, 'backups');
 const ZIP_BACKUP_DIR = path.resolve(process.cwd(), 'exports', 'zips');
 const DB_PATH = path.join(DATA_DIR, 'zero-studio-db.json');
 
-function enrichModelMetadata(def: ModelDefinition): ModelDefinition {
+const GEMINI_FREE_TIER_PRIVACY_NOTICE = 'Datenschutz: Google kann Inhalte aus dem kostenlosen Gemini-API-Tarif zur Verbesserung seiner Produkte verwenden. Sende keine sensiblen personenbezogenen oder vertraulichen Daten. ZERO kann den externen Abrechnungsstatus nicht selbst prüfen; für 0 € muss die Abrechnung im Google-Projekt deaktiviert und ZERO_GEMINI_FREE_TIER_ONLY=true gesetzt sein. Kein kostenpflichtiger Fallback.';
+
+export function enrichModelMetadata(def: ModelDefinition): ModelDefinition {
   let freeTierType: FreeTierClassification;
   let prerequisites = 'Keine zusätzlichen Voraussetzungen — direkt einsatzbereit.';
 
@@ -74,7 +81,9 @@ function enrichModelMetadata(def: ModelDefinition): ModelDefinition {
       def.adapterId === 'ios-piper-onnx' ||
       def.adapterId === 'ios-kokoro-mlx'
     ) {
-      prerequisites = `Swift 6 iOS Adapter (ios/ZeroCoreML) + iPhone 16 Pro Max Xcode-Build mit ${def.sizeGB} GB lokalen Modellgewichten.`;
+      prerequisites = def.adapterId === 'coreml-llama-3.2-adapter'
+        ? `Swift 6 iOS Adapter (ios/ZeroCoreML) + iPhone 16 Pro Max Xcode-Build mit geschätzten ${def.sizeGB} GB Modellartefakt und ${def.ramRequirementGB} GB RAM-Bedarf; beide Werte sind Planungsannahmen, keine gemessenen Gerätewerte.`
+        : `Swift 6 iOS Adapter (ios/ZeroCoreML) + iPhone 16 Pro Max Xcode-Build mit ${def.sizeGB} GB lokalen Modellgewichten.`;
     } else {
       prerequisites = 'Direkt in Safari / iPhone 16 Pro Max ohne Download ausführbar.';
     }
@@ -85,9 +94,15 @@ function enrichModelMetadata(def: ModelDefinition): ModelDefinition {
   ) {
     freeTierType = 'DERZEIT NICHT VERFÜGBAR';
     prerequisites = 'Sicher deaktiviert: kein verifizierter, dauerhaft kostenloser Provider verfügbar. Kein kostenpflichtiger Fallback.';
+  } else if (def.id === 'gemini-web-grounding') {
+    freeTierType = 'EINGESCHRÄNKT KOSTENLOS (FREE TIER)';
+    prerequisites = `Legacy-Zugriff auf Gemini 2.5 Flash-Lite ist für neue API-Projekte nicht garantiert; ein echter Live-Test ist erforderlich. Google Search Grounding mit Gemini 3 und neuer ist im Free-Tier nicht verfügbar. Bevorzugt ZERO_WEB_SEARCH_URL + ZERO_WEB_SEARCH_TOKEN für die private SearXNG-Websuche; optional Cloudflare GLM nur nach bestätigtem Workers-Free-Gate. Kein kostenpflichtiger Fallback. ${GEMINI_FREE_TIER_PRIVACY_NOTICE}`;
+  } else if (def.provider === 'Google GenAI Free Tier') {
+    freeTierType = 'EINGESCHRÄNKT KOSTENLOS (FREE TIER)';
+    prerequisites = `Server-seitiger GEMINI_API_KEY im Google AI Studio Free Tier und innerhalb des jeweiligen Modellkontingents. ${GEMINI_FREE_TIER_PRIVACY_NOTICE}`;
   } else if (['cloudflare-glm-4.7-flash', 'flux-1-schnell-free', 'cloudflare-whisper-large-v3-turbo', 'cloudflare-moondream-3.1-9b-a2b'].includes(def.id)) {
     freeTierType = 'EINGESCHRÄNKT KOSTENLOS (FREE TIER)';
-    prerequisites = 'CLOUDFLARE_ACCOUNT_ID + CLOUDFLARE_API_TOKEN auf dem ZERO-Server. Cloudflare Workers AI Free stellt 10.000 Neurons pro Tag für alle Modelle gemeinsam bereit; kein kostenpflichtiger Fallback.';
+    prerequisites = 'CLOUDFLARE_ACCOUNT_ID + CLOUDFLARE_API_TOKEN und beide ZERO-CLOUDFLARE-Freigaben nach manueller Prüfung des Workers-Free-Tarifs. Workers Free umfasst 10.000 Neurons pro Tag gemeinsam für alle Modelle; Workers Paid startet bei 5 USD pro Monat; zusätzlich kann Nutzung oberhalb der Freizuteilung kostenpflichtig werden. ZERO bleibt standardmäßig gesperrt und nutzt keinen kostenpflichtigen Fallback.';
   } else {
     freeTierType = 'EINGESCHRÄNKT KOSTENLOS (FREE TIER)';
     prerequisites = 'Server-seitiger GEMINI_API_KEY im kostenlosen Free-Tier Tageskontingent.';
@@ -122,7 +137,7 @@ export const IST_ZUSTAND_REPORT: IstZustandItem[] = [
   {
     area: 'Lokale On-Device Engines (iPhone 16 Pro Max)',
     status: 'neu_implementiert',
-    summary: 'Web-Audio-Synthesizer mit WAV-Export, lokaler Canvas-/MediaRecorder-Video-Kompositor (<= 60s), lokale Bildbearbeitung/Upscaling und Apple Web Speech.',
+    summary: 'Web-Audio-Synthesizer mit WAV-Export, lokaler Canvas-/MediaRecorder-Video-Kompositor (<= 20 min), lokale Bildbearbeitung/Upscaling und Apple Web Speech.',
     details: 'Diese Browserfunktionen benötigen keine externen KI-Provider. Canvas-Bildbearbeitung ist keine generative Bild-KI; der Video-Kompositor erzeugt keine KI-Videos. Die tatsächliche iPhone-Laufzeit muss auf dem Gerät getestet werden.',
   },
   {
@@ -156,7 +171,7 @@ export const DEVELOPMENT_ROADMAP: DevelopmentPhase[] = [
     phase: 3,
     title: 'ZERO MODEL HUB & Adapter-Integration',
     status: 'aktiv',
-    deliverables: ['26 katalogisierte Modelle mit Lizenz-, RAM- & iOS-Metadaten', 'Live-Testrunner; Modellfreigabe nur nach erfolgreichem Laufzeittest', 'Nicht verfügbare Provider bleiben deaktiviert'], 
+    deliverables: ['49 katalogisierte Modelle mit Lizenz-, RAM- & iOS-Metadaten', '12 explizit geprüfte Free-Cloud-Modelle; Aktivierung nur nach frischem Live-Test und allen Kosten-Gates', 'Nicht verfügbare Provider und ungetestete lokale Laufzeiten bleiben deaktiviert'], 
   },
   {
     phase: 4,
@@ -178,7 +193,7 @@ export const DEVELOPMENT_ROADMAP: DevelopmentPhase[] = [
   },
   {
     phase: 7,
-    title: 'ZERO VIDEO STUDIO (<= 60s Limit)',
+    title: 'ZERO VIDEO STUDIO (bis 20 Minuten)',
     status: 'abgeschlossen',
     deliverables: ['Lokaler Szenen-Kompositor mit harter 60,0s Grenze', 'Ken-Burns Kamerafahrten & Übergänge', 'WebM/MP4 Export inkl. Audio; kein generatives KI-Video ohne externen GPU-Worker'], 
   },
@@ -198,7 +213,7 @@ export const DEVELOPMENT_ROADMAP: DevelopmentPhase[] = [
     phase: 10,
     title: 'ZERO FILM DIRECTOR',
     status: 'abgeschlossen',
-    deliverables: ['14-stufige Kurzfilm-Pipeline (55–60s)', 'Einzel-Szenen-Regenerierung', 'Direktübergabe an Video-Export'],
+    deliverables: ['Szenenbasierte Film-Pipeline (80s Social-Standard, bis 20 Minuten)', 'Einzel-Szenen-Regenerierung', 'Direktübergabe an Video-Export'],
   },
   {
     phase: 11,
@@ -273,6 +288,7 @@ function createDefaultDatabase(): ZeroDatabase {
     projects: [
       {
         id: projectId,
+        ownerId: ZERO_ADMIN_PRINCIPAL_ID,
         title: 'Schatten über Mitte',
         logline: 'Eine Akustik-Forensikerin entdeckt in einer verregneten Berliner Nacht ein wiederkehrendes Signal in alten Tonbändern.',
         genre: 'Neo-Noir Thriller',
@@ -383,7 +399,7 @@ function createDefaultDatabase(): ZeroDatabase {
         id: 'mem-1',
         type: 'preference',
         title: 'Verbindliche 0 € Entwicklungsregel',
-        content: 'Alle Produktionen, Modell-Routings und API-Aufrufe laufen strikt mit 0 € laufenden Kosten. Maximale Videolänge beträgt ausnahmslos 60 Sekunden (Ziel 55–60s).',
+        content: 'Alle Produktionen, Modell-Routings und API-Aufrufe laufen strikt mit 0 € laufenden Kosten. Maximale Videolänge beträgt 1200 Sekunden (20 Minuten); Social-Media-Standard sind 80 Sekunden im Format 9:16.',
         tags: ['budget', 'videolimit', 'architektur'],
         createdAt: now,
         updatedAt: now,
@@ -402,7 +418,7 @@ function createDefaultDatabase(): ZeroDatabase {
         id: 'mem-3',
         type: 'project',
         title: 'Produktionsstand: Schatten über Mitte',
-        content: '4 Szenen (15s + 14s + 14s + 15s = 58s gesamt). Alle Keyframes vorhanden. Bereit für TTS-Vertonung, Musik-Mix und 60s-Videoexport.',
+        content: '4 Szenen (15s + 14s + 14s + 15s = 58s gesamt). Alle Keyframes vorhanden. Bereit für TTS-Vertonung, Musik-Mix und Videoexport.',
         tags: ['film', 'berlin', 'schnittbereit'],
         projectId,
         createdAt: now,
@@ -421,6 +437,7 @@ function createDefaultDatabase(): ZeroDatabase {
     ],
     automationRuns: [],
     backups: [],
+    continuity: emptyContinuityState(),
     backupConfig: {
       currentVersion: '1.1.0',
       autoZipOnChange: false,
@@ -431,14 +448,14 @@ function createDefaultDatabase(): ZeroDatabase {
           version: '1.1.0',
           date: now,
           summary:
-            'Vollständiger Ausbau: Open-Cloud GPT-OSS 20B & Sana integriert, Audio+Video-Mixing (<= 60s), automatisches ZIP-Backup- & Verifizierungssystem.',
+            'Vollständiger Ausbau: Open-Cloud GPT-OSS 20B & Sana integriert, Audio+Video-Mixing (bis 20 Minuten), automatisches ZIP-Backup- & Verifizierungssystem.',
         },
       ],
     },
     settings: {
       targetDevice: 'iPhone 16 Pro Max',
-      maxVideoDurationSec: 60,
-      preferredVideoDurationSec: 58,
+      maxVideoDurationSec: 1200,
+      preferredVideoDurationSec: 80,
       language: 'de-DE',
       offlineFirstPreferLocal: false,
     },
@@ -470,7 +487,11 @@ export async function loadDb(): Promise<ZeroDatabase> {
       ? JSON.stringify(createDefaultDatabase())
       : await fs.readFile(DB_PATH, 'utf8');
     const parsed = JSON.parse(raw) as ZeroDatabase;
+    const previousContinuity = parsed.continuity;
+    parsed.continuity = validateContinuityState(parsed.continuity ?? emptyContinuityState());
+    const migratedContinuityState = !isDeepStrictEqual(previousContinuity, parsed.continuity);
     const migratedStaticAssetPathCount = migrateLegacyStaticAssetPaths(parsed);
+    const migratedProjectOwnership = migrateProjectOwnership(parsed.projects);
     // Ensure new catalog models merge cleanly without wiping user test states
     const existingById = new Map(parsed.models.map((m) => [m.id, m]));
     parsed.models = INITIAL_MODEL_CATALOG.map((def) => {
@@ -623,8 +644,8 @@ export async function loadDb(): Promise<ZeroDatabase> {
       } else if (stored) {
         dbRevisions.set(parsed, stored.revision);
       }
-    } else if (migratedStaticAssetPathCount > 0) {
-      // Persist the one-time migration in local file-backed development too.
+    } else if (migratedStaticAssetPathCount > 0 || migratedProjectOwnership || migratedContinuityState) {
+      // Persist one-time migrations in local file-backed development too.
       await saveDb(parsed);
     }
     return dbCache;
@@ -641,6 +662,7 @@ export interface SaveDbOptions {
   expectedRevision?: number;
   backupFile?: { id: string; filename: string; contentType: string; payload: Buffer };
   recordAutoBackupSuccess?: boolean;
+  projectVideoRestore?: { principalHash: string; assets: Array<{ id: string; projectId: string; sceneId: string; jobId: string | null; contentType: 'video/mp4' | 'video/webm'; payload: Buffer; sha256: string; createdAt: string }> };
 }
 
 export function getDbRevision(db: ZeroDatabase): number {
@@ -662,6 +684,9 @@ export function getZipBackupRevision(backup: ZipBackupVersion): number {
 }
 
 export async function saveDb(db: ZeroDatabase, options: SaveDbOptions = {}): Promise<void> {
+  if (options.projectVideoRestore && !process.env.DATABASE_URL) {
+    throw new Error('Projektvideo-Wiederherstellung benötigt PostgreSQL; der bestehende Zustand bleibt unverändert.');
+  }
   if (process.env.DATABASE_URL) {
     // All writers share the PostgreSQL advisory transaction lock and revision check.
     const operation = persistenceSaveQueue.then(async () => {
@@ -672,9 +697,9 @@ export async function saveDb(db: ZeroDatabase, options: SaveDbOptions = {}): Pro
       try {
         const nextRevision = options.backupFile
           ? await writePersistentStateWithBackupFile(
-              db, expectedRevision, options.backupFile, options.recordAutoBackupSuccess ?? false
+              db, expectedRevision, options.backupFile, options.recordAutoBackupSuccess ?? false, options.projectVideoRestore
             )
-          : await writePersistentState(db, expectedRevision);
+          : await writePersistentState(db, expectedRevision, options.projectVideoRestore);
         dbRevisions.set(db, nextRevision);
         dbCache = db;
       } catch (error) {
@@ -813,6 +838,8 @@ export async function restoreSystemBackup(backupId: string): Promise<ZeroDatabas
   try {
     const parsed: unknown = JSON.parse(raw);
     assertRestorableDatabase(parsed);
+    migrateProjectOwnership(parsed.projects);
+    parsed.continuity = validateContinuityState(parsed.continuity ?? emptyContinuityState());
     restored = parsed;
   } catch (error) {
     throw new Error(`Wiederherstellung abgebrochen — Backup ungültig: ${error instanceof Error ? error.message : String(error)}`);
@@ -825,7 +852,7 @@ export async function restoreSystemBackup(backupId: string): Promise<ZeroDatabas
   const expectedRevision = process.env.DATABASE_URL ? getSystemBackupRevision(safetyBackup) : undefined;
   restored.backups = current.backups;
   restored.backupConfig = current.backupConfig;
-  restored.settings = { ...restored.settings, maxVideoDurationSec: 60 };
+  restored.settings = { ...restored.settings, maxVideoDurationSec: 1200 };
   restored.models = restored.models.map(enrichModelMetadata);
   await saveDb(restored, { expectedRevision });
   return restored;
@@ -978,4 +1005,5 @@ export const restoreFromVerifiedZipBackup = createVerifiedZipRestoreService({
   getZipBackupRevision,
   saveDb,
   enrichModelMetadata,
+  getRestorePrincipalHash: createZeroPrincipalHash,
 });

@@ -6,19 +6,30 @@ process.env.NODE_ENV = 'test';
 
 const originalAccount = process.env.CLOUDFLARE_ACCOUNT_ID;
 const originalToken = process.env.CLOUDFLARE_API_TOKEN;
+const originalAiEnabled = process.env.ZERO_CLOUDFLARE_AI_ENABLED;
+const originalFreePlanConfirmed = process.env.ZERO_CLOUDFLARE_WORKERS_FREE_PLAN_CONFIRMED;
 
 try {
   delete process.env.CLOUDFLARE_ACCOUNT_ID;
   delete process.env.CLOUDFLARE_API_TOKEN;
+  delete process.env.ZERO_CLOUDFLARE_AI_ENABLED;
+  delete process.env.ZERO_CLOUDFLARE_WORKERS_FREE_PLAN_CONFIRMED;
   assert.equal(isCloudflareWorkersAiConfigured(), false);
-
-  await assert.rejects(
-    () => generateCloudflareText({ prompt: 'test' }),
-    /nicht konfiguriert/,
-  );
+  await assert.rejects(() => generateCloudflareText({ prompt: 'test' }), /gesperrt/);
 
   process.env.CLOUDFLARE_ACCOUNT_ID = 'account-test';
   process.env.CLOUDFLARE_API_TOKEN = 'secret-test-token';
+  assert.equal(isCloudflareWorkersAiConfigured(), false);
+  let blockedProviderCalls = 0;
+  const blockedFetch = async () => { blockedProviderCalls += 1; return new Response('{}', { status: 200 }); };
+  await assert.rejects(() => generateCloudflareText({ prompt: 'blocked', fetchImpl: blockedFetch }), /gesperrt/);
+  await assert.rejects(() => generateCloudflareImage({ prompt: 'blocked', fetchImpl: blockedFetch }), /gesperrt/);
+  await assert.rejects(() => transcribeCloudflareAudio({ audioBase64: 'UklGRg==', fetchImpl: blockedFetch }), /gesperrt/);
+  await assert.rejects(() => analyzeCloudflareImage({ imageDataUrl: 'data:image/png;base64,AAAA', question: 'blocked', fetchImpl: blockedFetch }), /gesperrt/);
+  assert.equal(blockedProviderCalls, 0, 'Cloudflare calls must be blocked before network access');
+  process.env.ZERO_CLOUDFLARE_AI_ENABLED = 'true';
+  assert.equal(isCloudflareWorkersAiConfigured(), false);
+  process.env.ZERO_CLOUDFLARE_WORKERS_FREE_PLAN_CONFIRMED = 'true';
   assert.equal(isCloudflareWorkersAiConfigured(), true);
 
   let requestUrl = '';
@@ -61,7 +72,7 @@ try {
       imageBody = String(init?.body);
       return new Response(JSON.stringify({
         success: true,
-        result: { image: 'A'.repeat(256) },
+        result: { image: '/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/2wBDAQkJCQwLDBgNDRgyIRwhMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjL/wAARCABAAGADASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwDxqiiiu45AooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKAP/2Q==' },
         errors: [],
       }), { status: 200, headers: { 'Content-Type': 'application/json' } });
     },
@@ -73,6 +84,12 @@ try {
   });
   assert.equal(image.modelId, '@cf/black-forest-labs/flux-1-schnell');
   assert.ok(image.imageDataUrl.startsWith('data:image/jpeg;base64,'));
+  assert.equal(image.width, 96);
+  assert.equal(image.height, 64);
+  await assert.rejects(() => generateCloudflareImage({
+    prompt: 'invalid image',
+    fetchImpl: async () => new Response(JSON.stringify({ success: true, result: { image: 'A'.repeat(256) } })),
+  }), /JPEG-Bild/);
 
   let visionUrl = '';
   let visionBody = '';
@@ -250,4 +267,8 @@ try {
   else process.env.CLOUDFLARE_ACCOUNT_ID = originalAccount;
   if (originalToken === undefined) delete process.env.CLOUDFLARE_API_TOKEN;
   else process.env.CLOUDFLARE_API_TOKEN = originalToken;
+  if (originalAiEnabled === undefined) delete process.env.ZERO_CLOUDFLARE_AI_ENABLED;
+  else process.env.ZERO_CLOUDFLARE_AI_ENABLED = originalAiEnabled;
+  if (originalFreePlanConfirmed === undefined) delete process.env.ZERO_CLOUDFLARE_WORKERS_FREE_PLAN_CONFIRMED;
+  else process.env.ZERO_CLOUDFLARE_WORKERS_FREE_PLAN_CONFIRMED = originalFreePlanConfirmed;
 }
