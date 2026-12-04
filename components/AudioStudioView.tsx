@@ -1,3 +1,4 @@
+import { useStudioDraft } from '../lib/useStudioDraft.ts';
 import { useEffect, useRef, useState } from 'react';
 import { Check, Download, FolderPlus, Loader2, Mic, Square, Upload, Volume2 } from 'lucide-react';
 import { apiRequest, requestPiperVoiceover } from '../lib/api.ts';
@@ -33,13 +34,13 @@ interface AudioStudioViewProps {
 }
 
 export function AudioStudioView({ projects, onProjectUpdated, assetToLoad, onAudioAssetLoaded }: AudioStudioViewProps) {
-  const [text, setText] = useState(
+  const [text, setText] = useStudioDraft<string>('audio-text',
     'Nichts im Rauschen passiert ohne Grund. Bei exakt vierhundertdreißig Hertz löste sich die Verzerrung.'
   );
   const [voiceName, setVoiceName] = useState<'Kore' | 'Puck' | 'Charon' | 'Fenrir' | 'Zephyr'>(
     'Kore'
   );
-  const [style, setStyle] = useState('Ruhige, cinematische deutsche Thriller-Erzählstimme');
+  const [style, setStyle] = useStudioDraft<string>('audio-style', 'Ruhige, cinematische deutsche Thriller-Erzählstimme');
   const [expressive, setExpressive] = useState(false);
   const [ttsLoading, setTtsLoading] = useState(false);
   const [audioUrl, setAudioUrl] = useState<string | null>(null);
