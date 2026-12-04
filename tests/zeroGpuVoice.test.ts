@@ -240,3 +240,12 @@ test('opted-in Qwen narration archives both narrator and character, and resumes 
   assert.deepEqual(calls, ['narrator', 'mara']);
   assert.deepEqual(complete.scenes[0].speechTurns, resumed.scenes[0].speechTurns);
 });
+
+test('role labels cannot bypass role validation through missing model metadata', async () => {
+  const scene = roleScene('s1');
+  scene.speechTurns![1].audioAssetId = 'wrong';
+  const wrong: ProjectAsset = { id: 'wrong', type: 'audio', title: 'Wrong', url: wav, sourceText: 'Wer ist da?', voiceLabel: qwenRoleLabel('other', 'Ryan'), createdAt: '2026-12-04' };
+  const correct: ProjectAsset = { ...wrong, id: 'correct', modelId: QWEN_ROLE_MODEL, voiceLabel: qwenRoleLabel('mara', 'Vivian') };
+  const result = await prepareQwenCast(roleProject([scene], [wrong, correct]), () => 'Ryan', { synthesize: async () => assert.fail(), save: async () => assert.fail() }, undefined, 0);
+  assert.equal(result.scenes[0].speechTurns![1].audioAssetId, 'correct');
+});
