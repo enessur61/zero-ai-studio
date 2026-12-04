@@ -37,8 +37,17 @@ export function speechMouthFrames(buffer: SpeechSamples, durationSec: number, pl
   return out;
 }
 
-/** Only a dialogue-only scene has a known on-screen voice in the current schema. */
-export function hasActorDialogue(scene: { narrationText?: string; dialogueText?: string }): boolean {
+/** Only animate an explicitly identified sole on-screen speaker. A mixed narrator/cast
+ * recording cannot be attributed to the actor without per-turn timing metadata. */
+export function hasActorDialogue(scene: {
+  narrationText?: string; dialogueText?: string; characterIds?: readonly string[];
+  speechTurns?: readonly { speakerId: string; text: string }[];
+}): boolean {
+  if (scene.speechTurns?.length) {
+    const actor = scene.characterIds?.length === 1 ? scene.characterIds[0] : undefined;
+    return Boolean(actor && actor !== 'narrator' && scene.speechTurns.every(turn =>
+      turn.speakerId === actor && turn.text.trim()));
+  }
   return !scene.narrationText?.trim() && Boolean(scene.dialogueText?.trim());
 }
 
