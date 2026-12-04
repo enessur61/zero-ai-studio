@@ -144,3 +144,19 @@ test('other speaker and conflicting voice archives never silently replace a role
   await assert.rejects(prepareQwenCast(roleProject([roleScene('s1')], [asset('other', 'Vivian')]), () => 'Vivian', io, undefined, 0), /Durchlaufs/);
   await assert.rejects(prepareQwenCast(roleProject([roleScene('s1')], [asset('mara', 'Vivian'), asset('mara', 'Ryan')]), () => 'Vivian', io), /Mehrdeutige/);
 });
+
+test('resume repairs a linked Qwen recording from a different role without regenerating valid archived speech', async () => {
+  const scene = roleScene('s1');
+  scene.speechTurns![1].audioAssetId = 'wrong';
+  const wrong: ProjectAsset = { id: 'wrong', type: 'audio', title: 'Wrong role', url: wav, sourceText: 'Wer ist da?', modelId: QWEN_ROLE_MODEL, voiceLabel: qwenRoleLabel('other', 'Ryan'), createdAt: '2026-12-04' };
+  const correct: ProjectAsset = { ...wrong, id: 'correct', voiceLabel: qwenRoleLabel('mara', 'Vivian') };
+  const project = roleProject([scene], [wrong, correct]);
+  const result = await prepareQwenCast(project, () => 'Ryan', {
+    synthesize: async () => assert.fail('Exact saved role take must be reused'),
+    save: async () => assert.fail('No new recording is needed'),
+  }, undefined, 0);
+  assert.equal(result.scenes[0].speechTurns![1].audioAssetId, 'correct');
+  assert.equal(result.scenes[0].audioDataUrl, undefined);
+  assert.equal(scene.speechTurns![1].audioAssetId, 'wrong');
+  assert.equal(result.assets.length, 2);
+});
