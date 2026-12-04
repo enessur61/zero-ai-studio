@@ -95,7 +95,7 @@ export function FilmDirectorView({
     initialIdea ?? 'Ein verlassener Berliner U-Bahn-Schacht sendet jede Nacht um 03:00 Uhr eine verschlüsselte Morse-Melodie.'
   );
   const [genre, setGenre] = useStudioDraft<string>('film-genre', 'Neo-Noir Mystery Thriller');
-  const [targetDurationSec, setTargetDurationSec] = useStudioDraft<number>('film-duration', FILM_PRODUCTION_DEFAULT_DURATION_SEC);
+  const [targetDurationSec, setTargetDurationSec] = useStudioDraft<number>('film-duration', FILM_PRODUCTION_DEFAULT_DURATION_SEC, value => Number.isInteger(value) && value >= 20 && value <= 1200);
   const [characterId, setCharacterId] = useStudioDraft<string>('film-character', characters[0]?.id ?? '');
   const [generateImages, setGenerateImages] = useStudioDraft<boolean>('film-images', true);
   const [offlineOnly, setOfflineOnly] = useStudioDraft<boolean>('film-offline', true);
@@ -106,8 +106,8 @@ export function FilmDirectorView({
   const zeroGpuCheckRef = useRef<AbortController | null>(null);
   const [allowOwnServerCpuMp4, setAllowOwnServerCpuMp4] = useState(false);
   const [mixProjectMusic, setMixProjectMusic] = useStudioDraft<boolean>('film-music', true);
-  const [voiceMode, setVoiceMode] = useState<NonNullable<StudioProject['directorVoice']>>('device');
-  const [autoVoice, setAutoVoice] = useState(true);
+  const [voiceMode, setVoiceMode] = useStudioDraft<NonNullable<StudioProject['directorVoice']>>('film-voice', 'device', value => ['device', 'piper', 'gemini', 'qwen', 'local', 'none'].includes(value));
+  const [autoVoice, setAutoVoice] = useStudioDraft<boolean>('film-auto-voice', true);
   const [piperStatus, setPiperStatus] = useState('');
   const [roleDialogue, setRoleDialogue] = useState(false);
   const [geminiVoiceStatus, setGeminiVoiceStatus] = useState('');
@@ -268,13 +268,14 @@ export function FilmDirectorView({
   useEffect(() => { if (!visible) productionPreviewRef.current?.pause(); }, [visible]);
   useEffect(() => {
     if (!onTaskChange) return;
-    if (directing) onTaskChange({ state: 'running', ...productionProgress, projectId: activeProject?.id, cancel: () => productionAbortControllerRef.current?.abort() });
+    const controller = productionAbortControllerRef.current;
+    if (directing) onTaskChange({ state: 'running', ...productionProgress, projectId: activeProject?.id, cancel: () => { if (controller && productionAbortControllerRef.current === controller) controller.abort(); } });
     else if (activePause) onTaskChange({ state: 'interrupted', label: activePause.message, percent: productionProgress.percent, projectId: activePause.projectId });
     else if (productionVideo) onTaskChange({ state: 'ready', label: 'MP4 in Film Director speichern / teilen', percent: 100, projectId: productionVideoProjectId });
     else onTaskChange(null);
   }, [onTaskChange, directing, productionProgress, activePause, productionVideo, productionVideoProjectId, activeProject?.id]);
   const canResumeEpisode = activeProject && (activeProject.directorMode === 'ltx-full' ||
-    (activeProject.directorMode === 'storyboard' && ['Konzept', 'In Produktion'].includes(activeProject.status)) || fullClipMode);
+    (activeProject.directorMode === 'storyboard' && ['Konzept', 'In Produktion'].includes(activeProject.status)) || Boolean(activePause));
   videoShareGateRef.current.updateCurrent(productionVideo, productionVideoProjectId, activeProject?.id ?? '');
 
   // A rendered episode can retain a large 20-minute Blob. Release it when the
