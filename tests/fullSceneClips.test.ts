@@ -108,3 +108,24 @@ test('archive selection validates project, scene, and duration, without using qu
   }), /Archiv nicht erreichbar/);
   assert.equal(generated, false);
 });
+
+test('unsupported local codec is not a network or login error and does not waste archive quota', async () => {
+  const { measureSceneClipUrl, findCompleteArchivedClip } = await import('../lib/fullSceneClips.ts');
+  const f = fixture(true);
+  Object.defineProperty(f.video, 'error', { value: { code: 4 } });
+  await assert.rejects(measureGeneratedClip(blob, undefined, f.create), /MediaError 4.*Codec/);
+  assert.equal(f.video.released, true);
+  let generated = false;
+  await assert.rejects(prepareFullSceneClips(scenes, {
+    findArchived: scene => findCompleteArchivedClip('p', scene, [{ id: 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', projectId: 'p', sceneId: 'a' }], undefined, url => measureSceneClipUrl(url, undefined, f.create)),
+    generate: async () => { generated = true; return blob; },
+    measure: async () => 10,
+    archive: async () => '/unused',
+  }), /MediaError 4/);
+  assert.equal(generated, false);
+});
+test('local blob read failure never recommends authentication', async () => {
+  const f = fixture(true);
+  Object.defineProperty(f.video, 'error', { value: { code: 2 } });
+  await assert.rejects(measureGeneratedClip(blob, undefined, f.create), /MediaError 2: lokale Mediendaten/);
+});
