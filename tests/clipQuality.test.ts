@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { inspectClipSamples, inspectGeneratedClip } from '../lib/clipQuality.ts';
+import { inspectClipSamples, inspectGeneratedClip, enhanceMotionPrompt } from '../lib/clipQuality.ts';
 const frame = (value: number) => Uint8ClampedArray.from([value,value,value,255]);
 const blob = new Blob(['fixture'], { type: 'video/mp4' });
 test('static and moving samples are distinguished, alpha is ignored', () => {
@@ -53,4 +53,14 @@ test('abort during frame seek cleans up without returning quality evidence', asy
   const controller = new AbortController(), f = fixture('abort', controller);
   await assert.rejects(inspectGeneratedClip(blob, controller.signal, f.createVideo, f.createCanvas), { name: 'AbortError' });
   assert.ok(f.video.released);
+});
+test('motion guidance preserves authored cadence and stays within the adapter limit', () => {
+  const base = 'Claymation with stepped movement. The detective opens the door.';
+  const audio = enhanceMotionPrompt(base, true, true);
+  assert.ok(audio.startsWith(base));
+  assert.match(audio, /supplied speech/);
+  assert.equal(enhanceMotionPrompt(audio, true, true), audio);
+  assert.doesNotMatch(enhanceMotionPrompt(base, false, false), /supplied speech/);
+  assert.match(enhanceMotionPrompt(base, false, true), /facial expression/);
+  assert.equal(enhanceMotionPrompt('x'.repeat(1999), true, true), 'x'.repeat(1999));
 });
