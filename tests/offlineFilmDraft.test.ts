@@ -41,3 +41,31 @@ const rainFilm = buildOfflineFilmDraft({
 assert.ok(rainFilm.scenes.every(scene => scene.soundCue.includes('leiser Regen')));
 assert.ok(rainFilm.scenes.every(scene => !sceneSpeechText(scene).includes('durchgehend')));
 assert.match(rainFilm.logline, /durchgehend leiser Regen/);
+
+const authored = buildOfflineFilmDraft({
+  idea: 'Ada hebt im Wald einen roten Schlüssel auf.\nGeräusch: bei 2s Schritte\nAda betritt das Forschungslabor.\nErzähler: Niemand sollte hier sein.\nDialog: Das ist keine Übung.\nAda öffnet an der Küste den versiegelten Koffer.\nTon: bei 3s Klopfen; durchgehend leiser Regen.',
+  genre: 'Mystery', targetDurationSec: 80, fullClipMode: true,
+});
+const scenesWithActions = ['roten Schlüssel', 'Forschungslabor', 'versiegelten Koffer'].map(action => {
+  const shots = authored.scenes.filter(scene => scene.videoPrompt.includes(action));
+  assert.equal(shots.length, 1);
+  return shots[0];
+});
+assert.deepEqual(scenesWithActions.map(scene => scene.location), ['Dichter Wald', 'Modernes Forschungslabor', 'Küste am offenen Meer']);
+assert.ok(authored.scenes.indexOf(scenesWithActions[0]) < authored.scenes.indexOf(scenesWithActions[1]));
+assert.ok(authored.scenes.indexOf(scenesWithActions[1]) < authored.scenes.indexOf(scenesWithActions[2]));
+assert.equal(sceneSpeechText(scenesWithActions[1]), 'Niemand sollte hier sein. Das ist keine Übung.');
+assert.equal(scenesWithActions[1].subtitleText, 'Niemand sollte hier sein. Das ist keine Übung.');
+assert.match(scenesWithActions[0].soundCue, /bei 2s Schritte/);
+assert.match(scenesWithActions[2].soundCue, /bei 3s Klopfen/);
+assert.ok(authored.scenes.every(scene => scene.soundCue.includes('leiser Regen') && !sceneSpeechText(scene).includes('bei 2s Schritte')));
+assert.equal(authored.scenes.reduce((total, scene) => total + scene.durationSec, 0), 80);
+
+const compact = buildOfflineFilmDraft({
+  idea: 'Mila öffnet die Truhe; Mila liest die Karte; Mila dreht den Schlüssel; Mila hebt den Hebel; Mila findet den Brief; Mila schließt die Truhe',
+  genre: 'Abenteuer', targetDurationSec: 20,
+});
+assert.equal(compact.scenes.length, 4);
+for (const action of ['öffnet die Truhe', 'liest die Karte', 'dreht den Schlüssel', 'hebt den Hebel', 'findet den Brief', 'schließt die Truhe']) {
+  assert.equal(compact.scenes.filter(scene => scene.videoPrompt.includes(action)).length, 1);
+}

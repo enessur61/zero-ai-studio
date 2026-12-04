@@ -1,4 +1,5 @@
 import { directorSceneCount, splitDirectorShotTiming } from './filmDirectorProduction.ts';
+import { sceneSpeechText } from '../lib/sceneSpeech.ts';
 
 export interface OfflineFilmDraftInput {
   idea: string;
@@ -94,33 +95,60 @@ export function buildOfflineFilmDraft(input: OfflineFilmDraftInput): OfflineFilm
   const narrativeIdea = instructions.filter(clause => !ambience.includes(clause)).join('; ') || idea;
   const location = inferLocation(`${narrativeIdea} ${input.genre}`);
   const character = input.characterDescription?.trim();
+  const authoredBeats: { action: string; narration: string[]; dialogue: string[]; sounds: string[] }[] = [];
+  for (const clause of instructions.filter(item => !ambience.includes(item))) {
+    const directive = /^(Erzähler|Dialog|Geräusch|Ton):\s*(.+)$/iu.exec(clause);
+    if (!directive) {
+      authoredBeats.push({ action: clause, narration: [], dialogue: [], sounds: [] });
+    } else {
+      const current = authoredBeats.at(-1) ?? { action: '', narration: [], dialogue: [], sounds: [] };
+      if (!authoredBeats.length) authoredBeats.push(current);
+      switch (directive[1].toLowerCase()) {
+        case 'erzähler': current.narration.push(directive[2]); break;
+        case 'dialog': current.dialogue.push(directive[2]); break;
+        default: current.sounds.push(directive[2]);
+      }
+    }
+  }
+  const structuredPrompt = authoredBeats.length > 1 || authoredBeats.some(beat => beat.narration.length || beat.dialogue.length || beat.sounds.length);
   const scenes = Array.from({ length: sceneCount }, (_, index): OfflineFilmDraftScene => {
     const beatIndex = sceneCount <= STORY_BEATS.length
       ? Math.round(index * (STORY_BEATS.length - 1) / (sceneCount - 1))
       : index === sceneCount - 1 ? STORY_BEATS.length - 1 : index % STORY_BEATS.length;
     const beat = STORY_BEATS[beatIndex];
     const title = `${index + 1}. ${beat.title}`;
-    const sceneIdea = `${narrativeIdea} ${beat.narration}`;
+    // Assign each authored event once in chronological order. Group adjacent
+    // events when the requested runtime has fewer shots than events.
+    const from = Math.ceil(index * authoredBeats.length / sceneCount);
+    const to = Math.ceil((index + 1) * authoredBeats.length / sceneCount);
+    const assigned = structuredPrompt ? authoredBeats.slice(from, to) : [];
+    const action = assigned.map(part => part.action).filter(Boolean).join(' ');
+    const contextAction = structuredPrompt ? authoredBeats[Math.max(0, to - 1)]?.action : undefined;
+    const sceneLocation = inferLocation(action || contextAction || `${narrativeIdea} ${input.genre}`);
+    const sceneIdea = (action || contextAction || narrativeIdea) + ' ' + beat.narration;
     const sceneDuration = shotTiming?.[index] ?? (baseDuration + (index < remainder ? 1 : 0));
     // Keep visual/continuity prompts out of speech. Open with the actual idea
     // instead of reading the same generic line and character prompt in every scene.
-    const ideaWords = narrativeIdea.split(/\s+/);
+    const ideaWords = (structuredPrompt ? action : narrativeIdea).split(/\s+/);
     const openingWordLimit = Math.max(4, Math.floor(sceneDuration * 1.6));
     const opening = ideaWords.slice(0, openingWordLimit).join(' ');
-    const narration = index === 0
+    const narration = (structuredPrompt ? Boolean(action) : index === 0)
       ? `${opening}${ideaWords.length > openingWordLimit ? '…' : /[.!?…]$/.test(opening) ? '' : '.'}`
       : beat.narration;
-    const dialogue = index > 0 && 'dialogue' in beat ? beat.dialogue : '';
+    const authoredDialogue = assigned.flatMap(part => part.dialogue).join(' ');
+    const authoredNarration = assigned.flatMap(part => part.narration).join(' ');
+    const dialogue = authoredDialogue || (!structuredPrompt && index > 0 && 'dialogue' in beat ? beat.dialogue : '');
+    const speech = { narrationText: authoredNarration || (dialogue ? '' : narration), dialogueText: dialogue };
+    const sounds = assigned.flatMap(part => part.sounds);
     return {
-      title, location,
+      title, location: structuredPrompt ? sceneLocation : location,
       timeOfDay: index % 3 === 0 ? 'Nacht' : index % 3 === 1 ? 'Dämmerung' : 'Früher Morgen',
       durationSec: sceneDuration,
       cameraMovement: beat.camera,
-      narrationText: dialogue ? '' : narration,
-      dialogueText: dialogue,
-      subtitleText: dialogue || narration, soundCue: [...ambience, beat.sound].join('; '),
-      imagePrompt: `Cinematic storyboard frame, ${sceneIdea}, ${location}, ${input.genre}, atmospheric lighting, coherent visual composition${character ? `, consistent character: ${character}` : ''}`,
-      videoPrompt: `${beat.action}. ${beat.camera}. Renderstil: Figur 2D.`,
+      ...speech,
+      subtitleText: sceneSpeechText(speech), soundCue: [...ambience, ...(sounds.length ? sounds : [beat.sound])].join('; '),
+      imagePrompt: `Cinematic storyboard frame, ${sceneIdea}, ${structuredPrompt ? sceneLocation : location}, ${input.genre}, atmospheric lighting, coherent visual composition${character ? `, consistent character: ${character}` : ''}`,
+      videoPrompt: `${action ? action + '. ' : ''}${beat.action}. ${beat.camera}. Renderstil: Figur 2D.`,
     };
   });
   const title = idea.split(/[.!?]/)[0].slice(0, 72) || 'ZERO Offline Film';
@@ -130,7 +158,7 @@ export function buildOfflineFilmDraft(input: OfflineFilmDraftInput): OfflineFilm
     title, logline: idea,
     concept: `Offline erstellter ${input.genre || 'filmischer'} Storyboard-Entwurf mit ${sceneCount} Szenen.`,
     story: `${recap}${idea} Die Geschichte entwickelt sich in ${sceneCount} dramaturgischen Schritten von einem ungewöhnlichen Signal bis zu einer offenen Schlusswendung.`,
-    screenplay: recap + scenes.map((scene) => `${scene.title}\n${scene.subtitleText}`).join('\n\n'),
+    screenplay: recap + scenes.map((scene) => `${scene.title}\n${structuredPrompt ? scene.videoPrompt + '\n' : ''}${scene.subtitleText}`).join('\n\n'),
     scenes,
   };
 }
