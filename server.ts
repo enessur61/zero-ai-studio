@@ -1730,15 +1730,15 @@ app.post('/api/image/generate', asyncRoute(async (req, res) => {
   const prompt = String(req.body?.prompt ?? '').trim();
   if (!prompt) return res.status(400).json({ error: 'Bild-Prompt fehlt.' });
   if (prompt.length > 2_048) return res.status(400).json({ error: 'Der Bild-Prompt darf maximal 2.048 Zeichen lang sein.' });
-  const requestedModel = String(req.body?.model ?? 'flux');
-  if (requestedModel !== 'flux') {
+  const requestedModel = String(req.body?.model ?? 'auto');
+  if (requestedModel !== 'flux' && requestedModel !== 'auto') {
     return res.status(400).json({ error: 'Aktuell ist nur FLUX.1 Schnell als kostenloser Cloud-Bildadapter verifiziert. SD Turbo und Sana bleiben deaktiviert.' });
   }
 
   let db: Awaited<ReturnType<typeof loadDb>> | null = null;
   try {
     db = await loadDb();
-    const routeDecision = chooseZeroMediaModel(db.models, db.budgetGuard, 'image', [], new Date(), 'flux-1-schnell-free');
+    const routeDecision = chooseZeroMediaModel(db.models, db.budgetGuard, 'image', [], new Date(), requestedModel === 'flux' ? 'flux-1-schnell-free' : undefined);
     if (!routeDecision) {
       return res.status(503).json({
         error: 'FLUX ist noch nicht aktiviert. Bitte im Model Hub einen erfolgreichen Live-Test für FLUX.1 Schnell (Cloudflare Workers AI) durchführen. Kein kostenpflichtiger Fallback.',
