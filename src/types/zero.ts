@@ -170,6 +170,8 @@ export interface ProjectAsset {
 }
 
 export interface ProjectSnapshotState {
+  directorVoice?: StudioProject['directorVoice'];
+  directorLocalRoleFallback?: boolean;
   productionSpecification?: import('../../lib/productionSpecification.ts').ProductionSpecification;
   title: string;
   logline: string;
@@ -214,6 +216,8 @@ export interface StudioProject {
   /** Production mode selected when the Director created the episode. */
   directorMode?: 'storyboard' | 'ltx-full';
   directorVoice?: 'device' | 'local' | 'piper' | 'gemini' | 'qwen' | 'none';
+  /** Explicitly authorized local replacement for missing role takes. */
+  directorLocalRoleFallback?: boolean;
   version: number;
   createdAt: string;
   updatedAt: string;
