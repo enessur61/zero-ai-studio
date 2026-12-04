@@ -25,6 +25,7 @@ import { FILM_PRODUCTION_DEFAULT_DURATION_SEC, FILM_PRODUCTION_MAX_DURATION_SEC,
 import { projectService } from '../lib/services/projectService.ts';
 import { prepareFullSceneClips, measureGeneratedClip, findCompleteArchivedClip, ltx23ClipDuration, type ArchivedSceneClip } from '../lib/fullSceneClips.ts';
 import { checkZeroGpuAvailability, generateZeroGpuVideo } from '../lib/zeroGpuVideo.ts';
+import { buildDirectorModelPrompt, routeDirectorClip } from '../lib/directorModelRouter.ts';
 import { sceneCharacterSeed } from '../lib/zeroGpuContracts.ts';
 import { prepareDirectorClipReference } from '../lib/directorClipReference.ts';
 import { buildAudioDrivenSceneWav } from '../lib/audioDrivenScene.ts';
@@ -669,18 +670,27 @@ export function FilmDirectorView({
                 ? await prepareDirectorClipReference(project.scenes, scene, project.id, previous, characters, signal)
                 : {};
               if (warning && isCurrentProduction()) setProductionWarnings(current => [...current, `${scene.title} · ${warning}`]);
-              const motion = scene.videoPrompt.replace(/Renderstil:\s*Figur 2D\./gi, '');
-              const prompt = [continuesShot ? 'Continue the reference frame naturally; preserve identity, clothes and lighting.' : image ? 'Preserve character identity and clothing from the reference.' : '', motion, scene.imagePrompt, scene.location].filter(Boolean).join('. ').trim().slice(0, 2000);
+              const { prompt, warning: promptWarning } = buildDirectorModelPrompt(scene, Boolean(image), Boolean(continuesShot));
+              const route = routeDirectorClip({
+                scene, durationSec, sendClipReferences, sendAudioReferences, useVoice,
+                singleActorDialogue: scene.characterIds?.length === 1 && hasActorDialogue(scene),
+                hasCharacterDialogue: Boolean(scene.dialogueText?.trim() || scene.speechTurns?.some(turn => turn.speakerId !== 'narrator' && turn.text.trim())),
+                hasImage: Boolean(image), hasVoiceAudio: Boolean(scene.audioDataUrl && voiceTimingContext),
+              });
+              for (const detail of [promptWarning, route.warning]) if (detail && isCurrentProduction()) {
+                const message = `${scene.title} · ${detail}`;
+                setProductionWarnings(current => current.includes(message) ? current : [...current, message]);
+              }
               const seed = sceneCharacterSeed(scene.characterIds ?? [], scene.id);
-              if (sendClipReferences && sendAudioReferences && useVoice && scene.characterIds?.length === 1 && hasActorDialogue(scene)) {
+              if (route.model === 'ltx25audio') {
                 if (!image || !scene.audioDataUrl || !voiceTimingContext) throw new Error(`LTX Audio: Bildreferenz und vollständige Sprecheraufnahme für „${scene.title}“ erforderlich.`);
                 const timing = framePlan[project.scenes.findIndex(item => item.id === scene.id)];
                 if (!timing) throw new Error('LTX Audio: Szene fehlt in der Export-Timeline.');
                 const decoded = await decodeAudioFromUrl(voiceTimingContext, scene.audioDataUrl, signal);
                 const audio = await buildAudioDrivenSceneWav(voiceTimingContext, decoded, timing.durationSec, durationSec, signal);
-                return { model: 'ltx25audio' as const, prompt, image, audio, seed, durationSec };
+                return { model: route.model, prompt, image, audio, seed, durationSec };
               }
-              return { model: 'ltx23' as const, prompt, image, audio: undefined, durationSec, seed };
+              return { model: route.model, prompt, image, audio: undefined, durationSec, seed };
           }
           let prepared: { sceneId: string; signature: string; input: Awaited<ReturnType<typeof prepareInput>> } | undefined;
           return prepareFullSceneClips(project.scenes, {
