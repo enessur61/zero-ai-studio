@@ -154,6 +154,8 @@ export default function App() {
       clearStudioSession(sessionStorageOrUndefined());
       setFilmTask(null); setModelTask(null); setBrainTask(null);
       setVisitedStudios([]);
+      setActiveTab('home');
+      setDirectorIdea(undefined);
       setAuthRequired(true);
       setLoading(false);
       setAuthStatusLoading(false);
@@ -291,6 +293,8 @@ export default function App() {
       clearStudioSession(sessionStorageOrUndefined());
       setFilmTask(null); setModelTask(null); setBrainTask(null);
       setVisitedStudios([]);
+      setActiveTab('home');
+      setDirectorIdea(undefined);
       setAuthRequired(true);
       setAuthPassword('');
       setMobileSheetOpen(false);
@@ -501,6 +505,7 @@ export default function App() {
                 <button type="button" onClick={() => navigateTo(tab)} className="flex w-full items-center justify-between gap-2 text-left text-xs text-white"><span>{title} · {task.state === 'running' ? 'Läuft' : task.state === 'ready' ? 'Bereit' : 'Fortsetzen'}</span><span className="text-sky-300">Öffnen ›</span></button>
                 <p className="text-xs text-slate-400 break-words" role="status">{task.label}</p>
                 {task.state === 'running' && <progress className="h-1 w-full" max={100} value={task.percent > 0 ? Math.min(100, task.percent) : undefined} />}
+                {task.state === 'running' && task.cancel && <button type="button" className="text-xs text-amber-300 min-h-[36px]" onClick={task.cancel}>Produktion anhalten (gespeicherte Medien bleiben)</button>}
               </div>
             ))}
           </section>}
