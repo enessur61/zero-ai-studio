@@ -99,7 +99,7 @@ export function FilmDirectorView({
   const [characterId, setCharacterId] = useStudioDraft<string>('film-character', characters[0]?.id ?? '');
   const [generateImages, setGenerateImages] = useStudioDraft<boolean>('film-images', true);
   const [offlineOnly, setOfflineOnly] = useStudioDraft<boolean>('film-offline', true);
-  const [fullClipMode, setFullClipMode] = useStudioDraft<boolean>('film-full', false);
+  const [fullClipMode, setFullClipMode] = useStudioDraft<boolean>('film-full', true);
   const [sendClipReferences, setSendClipReferences] = useState(false);
   const [sendAudioReferences, setSendAudioReferences] = useState(false);
   const [zeroGpuCheck, setZeroGpuCheck] = useState({ checking: false, message: '' });
@@ -268,7 +268,7 @@ export function FilmDirectorView({
   useEffect(() => { if (!visible) productionPreviewRef.current?.pause(); }, [visible]);
   useEffect(() => {
     if (!onTaskChange) return;
-    if (directing) onTaskChange({ state: 'running', ...productionProgress, projectId: activeProject?.id });
+    if (directing) onTaskChange({ state: 'running', ...productionProgress, projectId: activeProject?.id, cancel: () => productionAbortControllerRef.current?.abort() });
     else if (activePause) onTaskChange({ state: 'interrupted', label: activePause.message, percent: productionProgress.percent, projectId: activePause.projectId });
     else if (productionVideo) onTaskChange({ state: 'ready', label: 'MP4 in Film Director speichern / teilen', percent: 100, projectId: productionVideoProjectId });
     else onTaskChange(null);
@@ -501,7 +501,9 @@ export function FilmDirectorView({
         if (!automatic) throw new Error('ZERO AUTO: Keine verfügbare Thorsten-Stimme. Keine kostenpflichtige oder synthetische Ersatzstimme gestartet.');
         selectedVoice = automatic;
       }
-      deviceVoice = selectedVoice === 'device' ? createDevicePiperSession() : undefined;
+      deviceVoice = selectedVoice === 'device' ? createDevicePiperSession((label, percent) => {
+        if (isCurrentProduction()) setProductionProgress(current => ({ ...current, label: label + ' · ' + percent + '% geladen' }));
+      }) : undefined;
       const voiceTimingContext = prewarmedAudioContext;
       const voiceDurations = new Map<string, number>();
       const measureVoiceDuration = voiceTimingContext ? async (url: string, signal?: AbortSignal) => {
@@ -880,7 +882,8 @@ export function FilmDirectorView({
         setProductionWarnings(current => [...current, ...result.warnings]);
         setDownloadFallbackAvailable(false);
         setProductionVideo(result.video);
-        saveFilmCheckpoint(sessionStorageOrUndefined(), '');
+        // The MP4 Blob is not persistent; retain the episode pointer for a later re-export.
+        saveFilmCheckpoint(sessionStorageOrUndefined(), result.project.id);
         setProductionVideoProjectId(result.project.id);
         activeProjectIdRef.current = result.project.id;
         setActiveProjectId(result.project.id);
@@ -1218,7 +1221,7 @@ export function FilmDirectorView({
               setFullClipMode(event.target.value === 'full');
             }} className="w-full min-h-[44px] bg-[#090B10] border border-white/[0.1] rounded-xl px-3 text-white">
               <option value="storyboard">Lokaler Bild-/Storyboard-Film (keine echte KI-Videogenerierung)</option>
-              <option value="full">LTX 2.3 · vollständige KI-Szenenclips (experimentell)</option>
+              <option value="full">ZERO AUTO · echte KI-Szenenclips (LTX, öffentlich, experimentell)</option>
             </select>
           </label>
           {(fullClipMode || activeProject?.directorMode === 'ltx-full') && (
