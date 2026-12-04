@@ -17,6 +17,21 @@ export async function completeFilmVoiceovers(input: readonly FilmScene[], option
     if (options.signal?.aborted) throw new DOMException('ZERO-Produktion wurde abgebrochen.', 'AbortError');
   };
   check();
+  // Invalidate stale cast mixes even when synthesis is disabled or stops early.
+  for (const scene of scenes) {
+    if (!scene.audioDataUrl) continue;
+    const turns = scene.speechTurns;
+    const voice = scene.voiceover;
+    if ((turns?.length && (voice?.modelId !== CAST_VOICE_MODEL ||
+        voice.castSignature !== castSpeechSignature(turns) ||
+        voice.sourceText !== sceneSpeechText(scene))) ||
+        (!turns?.length && voice && (voice.modelId === CAST_VOICE_MODEL ||
+          voice.sourceText !== sceneSpeechText(scene)))) {
+      scene.audioDataUrl = undefined;
+      scene.voiceover = undefined;
+      warnings.push(`Szene ${scene.index}: Veraltete Sprachaufnahme entfernt.`);
+    }
+  }
   for (let index = 0; options.generate && index < scenes.length; index++) {
     check();
     const scene = scenes[index];
