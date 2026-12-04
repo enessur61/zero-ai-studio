@@ -20,7 +20,7 @@ import { buildStorySupervisorAiPrompt, parseStorySupervisorAiResponse } from './
 import { emptyContinuityState } from './src/types/continuity.ts';
 import { parseBase64DataUrl } from './server/mediaUtils.ts';
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
-import { createProjectVideoAssetStore, ProjectVideoLimitError, ProjectVideoProjectNotFoundError, ProjectVideoStreamCapacityError, isValidProjectVideoPayload } from './server/projectVideoStore.ts';
+import { MAX_PROJECT_VIDEO_COUNT, createProjectVideoAssetStore, ProjectVideoLimitError, ProjectVideoProjectNotFoundError, ProjectVideoStreamCapacityError, isValidProjectVideoPayload } from './server/projectVideoStore.ts';
 import path from 'node:path';
 import { checkPostgresConnection, ensurePostgresSchema, getPostgresPool, PersistentStateConflictError, readPersistentState } from './server/persistence.ts';
 import { createPostgresAuthStore } from './server/postgresAuthStore.ts';
@@ -3341,7 +3341,7 @@ app.get('/api/projects/:id/videos', asyncRoute(async (req, res) => {
     return res.status(404).json({ error: 'Projekt nicht gefunden.' });
   }
   const assets = await getProjectVideoAssetStore().list(req.params.id, createZeroPrincipalHash());
-  return res.json({ assets, retention: 'manual-delete', maxClipBytes: 100 * 1024 * 1024, maxProjectBytes: 500 * 1024 * 1024, maxProjectClips: 50 });
+  return res.json({ assets, retention: 'manual-delete', maxClipBytes: 100 * 1024 * 1024, maxProjectBytes: 500 * 1024 * 1024, maxProjectClips: MAX_PROJECT_VIDEO_COUNT });
 }));
 
 app.get('/api/projects/:id/videos/:assetId', asyncRoute(async (req, res) => {
