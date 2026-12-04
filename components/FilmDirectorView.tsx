@@ -1,3 +1,5 @@
+import { useStudioDraft } from '../lib/useStudioDraft.ts';
+import { sessionStorageOrUndefined, recoverFilmCheckpoint, saveFilmCheckpoint, type StudioTask } from '../lib/studioSession.ts';
 import { productionMediaDigest, productionSignature } from '../lib/productionSignature.ts';
 import { useEffect, useRef, useState } from 'react';
 import {
@@ -74,6 +76,8 @@ interface FilmDirectorViewProps {
   onProjectUpdated: (p: StudioProject) => void;
   onOpenVideoStudio: (projectId: string) => void;
   initialIdea?: string;
+  visible?: boolean;
+  onTaskChange?: (task: StudioTask | null) => void;
 }
 
 export function FilmDirectorView({
@@ -83,22 +87,24 @@ export function FilmDirectorView({
   onProjectUpdated,
   onOpenVideoStudio,
   initialIdea,
+  visible = true,
+  onTaskChange,
 }: FilmDirectorViewProps) {
-  const [idea, setIdea] = useState(
+  const [idea, setIdea] = useStudioDraft<string>('film-idea',
     initialIdea ?? 'Ein verlassener Berliner U-Bahn-Schacht sendet jede Nacht um 03:00 Uhr eine verschlüsselte Morse-Melodie.'
   );
-  const [genre, setGenre] = useState('Neo-Noir Mystery Thriller');
-  const [targetDurationSec, setTargetDurationSec] = useState(FILM_PRODUCTION_DEFAULT_DURATION_SEC);
-  const [characterId, setCharacterId] = useState(characters[0]?.id ?? '');
-  const [generateImages, setGenerateImages] = useState(true);
-  const [offlineOnly, setOfflineOnly] = useState(true);
-  const [fullClipMode, setFullClipMode] = useState(false);
+  const [genre, setGenre] = useStudioDraft<string>('film-genre', 'Neo-Noir Mystery Thriller');
+  const [targetDurationSec, setTargetDurationSec] = useStudioDraft<number>('film-duration', FILM_PRODUCTION_DEFAULT_DURATION_SEC);
+  const [characterId, setCharacterId] = useStudioDraft<string>('film-character', characters[0]?.id ?? '');
+  const [generateImages, setGenerateImages] = useStudioDraft<boolean>('film-images', true);
+  const [offlineOnly, setOfflineOnly] = useStudioDraft<boolean>('film-offline', true);
+  const [fullClipMode, setFullClipMode] = useStudioDraft<boolean>('film-full', false);
   const [sendClipReferences, setSendClipReferences] = useState(false);
   const [sendAudioReferences, setSendAudioReferences] = useState(false);
   const [zeroGpuCheck, setZeroGpuCheck] = useState({ checking: false, message: '' });
   const zeroGpuCheckRef = useRef<AbortController | null>(null);
   const [allowOwnServerCpuMp4, setAllowOwnServerCpuMp4] = useState(false);
-  const [mixProjectMusic, setMixProjectMusic] = useState(true);
+  const [mixProjectMusic, setMixProjectMusic] = useStudioDraft<boolean>('film-music', true);
   const [voiceMode, setVoiceMode] = useState<NonNullable<StudioProject['directorVoice']>>('device');
   const [piperStatus, setPiperStatus] = useState('');
   const [roleDialogue, setRoleDialogue] = useState(false);
@@ -149,7 +155,10 @@ export function FilmDirectorView({
   }, [voiceMode]);
   const [directing, setDirecting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [pausedProduction, setPausedProduction] = useState<{ projectId: string; message: string } | null>(null);
+  const [pausedProduction, setPausedProduction] = useState<{ projectId: string; message: string } | null>(() => {
+    const recovered = recoverFilmCheckpoint(sessionStorageOrUndefined(), projects.map(p => p.id));
+    return recovered ? { projectId: recovered, message: 'Gespeicherte Episode gefunden. Fortsetzen, um fehlende Medien zu erzeugen.' } : null;
+  });
   const [productionProgress, setProductionProgress] = useState({ percent: 0, label: '' });
   const [productionWarnings, setProductionWarnings] = useState<string[]>([]);
   const [productionVideo, setProductionVideo] = useState<VideoRenderResult | null>(null);
@@ -164,7 +173,7 @@ export function FilmDirectorView({
   const productionAbortControllerRef = useRef<AbortController | null>(null);
   const productionMountedRef = useRef(false);
   const [continuitySeries, setContinuitySeries] = useState<ContinuitySeries[]>([]);
-  const [selectedSeriesId, setSelectedSeriesId] = useState('');
+  const [selectedSeriesId, setSelectedSeriesId] = useStudioDraft<string>('film-series', '');
   const [continuityDetail, setContinuityDetail] = useState<ContinuitySeriesDetail | null>(null);
   const [continuityLoading, setContinuityLoading] = useState(false);
   const [dramaturgyAiLoading, setDramaturgyAiLoading] = useState(false);
@@ -248,10 +257,20 @@ export function FilmDirectorView({
     };
   }, [productionVideo]);
 
-  const [activeProjectId, setActiveProjectId] = useState(projects[0]?.id ?? '');
+  const [activeProjectId, setActiveProjectId] = useState(() => recoverFilmCheckpoint(sessionStorageOrUndefined(), projects.map(p => p.id)) || projects[0]?.id || '');
   const activeProjectIdRef = useRef(activeProjectId);
   const activeProject = projects.find((p) => p.id === activeProjectId) ?? projects[0];
   const activePause = pausedProduction?.projectId === activeProject?.id ? pausedProduction : null;
+  // New chat-to-film ideas still reach a mounted director; never change a running job.
+  useEffect(() => { if (initialIdea && !productionAbortControllerRef.current) setIdea(initialIdea); }, [initialIdea]);
+  useEffect(() => { if (!visible) productionPreviewRef.current?.pause(); }, [visible]);
+  useEffect(() => {
+    if (!onTaskChange) return;
+    if (directing) onTaskChange({ state: 'running', ...productionProgress, projectId: activeProject?.id });
+    else if (activePause) onTaskChange({ state: 'interrupted', label: activePause.message, percent: productionProgress.percent, projectId: activePause.projectId });
+    else if (productionVideo) onTaskChange({ state: 'ready', label: 'MP4 in Film Director speichern / teilen', percent: 100, projectId: productionVideoProjectId });
+    else onTaskChange(null);
+  }, [onTaskChange, directing, productionProgress, activePause, productionVideo, productionVideoProjectId, activeProject?.id]);
   const canResumeEpisode = activeProject && (activeProject.directorMode === 'ltx-full' ||
     (activeProject.directorMode === 'storyboard' && ['Konzept', 'In Produktion'].includes(activeProject.status)) || fullClipMode);
   videoShareGateRef.current.updateCurrent(productionVideo, productionVideoProjectId, activeProject?.id ?? '');
@@ -464,7 +483,8 @@ export function FilmDirectorView({
     setProductionVideo(null);
     setProductionVideoProjectId('');
     setProductionProgress({ percent: 1, label: resumeProjectId ? 'ZERO lädt die gespeicherte Episode …' : 'ZERO startet die autonome Episode …' });
-    let resumableProjectId: string | undefined;
+    let resumableProjectId: string | undefined = resumeProjectId;
+    if (resumeProjectId) saveFilmCheckpoint(sessionStorageOrUndefined(), resumeProjectId);
     const deviceVoice = selectedVoice === 'device' ? createDevicePiperSession() : undefined;
     try {
       const voiceTimingContext = prewarmedAudioContext;
@@ -652,6 +672,7 @@ export function FilmDirectorView({
           draftVersion = draft.project.version;
           resumableProjectId = draft.project.id;
           if (isCurrentProduction()) {
+            saveFilmCheckpoint(sessionStorageOrUndefined(), draft.project.id);
             activeProjectIdRef.current = draft.project.id;
             onProjectCreated(draft.project);
             setActiveProjectId(draft.project.id);
@@ -839,6 +860,7 @@ export function FilmDirectorView({
         setProductionWarnings(current => [...current, ...result.warnings]);
         setDownloadFallbackAvailable(false);
         setProductionVideo(result.video);
+        saveFilmCheckpoint(sessionStorageOrUndefined(), '');
         setProductionVideoProjectId(result.project.id);
         activeProjectIdRef.current = result.project.id;
         setActiveProjectId(result.project.id);
@@ -849,6 +871,9 @@ export function FilmDirectorView({
           setPausedProduction({ projectId: resumableProjectId, message: err.message });
           setProductionProgress(current => ({ ...current, label: 'Produktion pausiert · Episode gespeichert' }));
           return;
+        }
+        if (resumableProjectId && abortController.signal.aborted) {
+          setPausedProduction({ projectId: resumableProjectId, message: 'Produktion unterbrochen. Gespeicherte Medien können wiederverwendet werden.' });
         }
         if (err instanceof DOMException && err.name === 'AbortError') {
           setError('Produktion wurde abgebrochen. Bereits gespeicherte Szenen bleiben erhalten; der unvollständige Videoexport wurde verworfen.');
