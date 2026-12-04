@@ -2789,8 +2789,8 @@ app.post('/api/film/direct', asyncRoute(async (req, res) => {
     const targetDurationSec = Math.min(1200, Math.max(20, Number.isFinite(rawTargetDurationSec) ? Math.round(rawTargetDurationSec) : 80));
     const fullClipMode = req.body?.fullClipMode === true;
     const directorVoice = req.body?.directorVoice;
-    const roleDialogue = req.body?.roleDialogue === true || directorVoice === 'gemini';
-    if (directorVoice !== undefined && !['device', 'local', 'piper', 'gemini', 'none'].includes(directorVoice)) {
+    const roleDialogue = req.body?.roleDialogue === true || directorVoice === 'gemini' || directorVoice === 'qwen';
+    if (directorVoice !== undefined && !['device', 'local', 'piper', 'gemini', 'qwen', 'none'].includes(directorVoice)) {
       return res.status(400).json({ error: 'Unbekannte Sprecher-Einstellung.' });
     }
     if (fullClipMode && targetDurationSec > 300) return res.status(400).json({ error: 'Vollständiger LTX-Clip-Modus: maximal 300 Sekunden mit 30 Szenen. Das allgemeine Exportlimit bleibt 1200 Sekunden.' });
@@ -2910,7 +2910,7 @@ Die ${sceneCount} durationSec-Werte müssen exakt ${targetDurationSec} ergeben.`
         { speakerId: char.id, text: s.dialogueText },
       ]) : undefined;
       const unassigned = explicit?.every(turn => allowedSpeakers.has(turn.speakerId)) ? explicit : fallback;
-      const narrationOnly = directorVoice === 'gemini' && s.narrationText.trim() && !s.dialogueText?.trim()
+      const narrationOnly = (directorVoice === 'gemini' || directorVoice === 'qwen') && s.narrationText.trim() && !s.dialogueText?.trim()
         ? readSpeechTurns([{ speakerId: 'narrator', text: s.narrationText }]) : undefined;
       const speechTurns = (unassigned ?? narrationOnly)?.map(({ speakerId, text }) => {
         let geminiVoice = savedVoices.get(speakerId);
