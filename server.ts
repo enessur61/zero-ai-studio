@@ -1,3 +1,4 @@
+import { applyVoiceCheckpoint } from './lib/voiceCheckpoint.ts';
 import { classifyZeroTextTask } from './lib/intelligentModelRouter.ts';
 import 'dotenv/config';
 import express from 'express';
@@ -3213,6 +3214,40 @@ app.post('/api/projects', asyncRoute(async (req, res) => {
   db.projects.unshift(newProject);
   await saveDb(db);
   res.json({ project: newProject });
+}));
+
+// A completed new take is persisted immediately, before the next provider request.
+app.post('/api/projects/:id/voice-checkpoint', asyncRoute(async (req, res) => {
+  const principal = getZeroPrincipal(res.locals);
+  if (!principal) return res.status(401).json({ error: 'Anmeldung erforderlich.' });
+  const db = await loadDb();
+  const project = resolveOwnedProject(db.projects, principal, req.params.id);
+  if (!project) return res.status(404).json({ error: 'Projekt nicht gefunden.' });
+  if (!project.directorMode || project.status === 'Exportiert' || req.body?.expectedVersion !== project.version) {
+    return res.status(409).json({ error: 'Projektversion oder Produktionsstatus hat sich geändert. Episode neu laden.', currentVersion: project.version });
+  }
+  const index = project.scenes.findIndex(scene => scene.id === req.body?.checkpoint?.sceneId);
+  if (index < 0) return res.status(404).json({ error: 'Szene nicht gefunden.' });
+  const scene = project.scenes[index];
+  let next: FilmScene;
+  try {
+    next = applyVoiceCheckpoint(scene, req.body?.checkpoint);
+    const safe = sanitizeProjectScenes([next])[0];
+    if (safe.audioDataUrl !== next.audioDataUrl || !safe.voiceover) throw new Error('Sprachaufnahme nicht speicherbar.');
+    next = safe;
+  } catch (error) {
+    return res.status(400).json({ error: error instanceof Error ? error.message : 'Ungültiger Sprach-Checkpoint.' });
+  }
+  if (scene.audioDataUrl === next.audioDataUrl && JSON.stringify(scene.voiceover) === JSON.stringify(next.voiceover)) {
+    return res.json({ projectId: project.id, sceneId: scene.id, version: project.version });
+  }
+  const scenes = project.scenes.map((item, i) => i === index ? next : item);
+  const updated: StudioProject = { ...project, scenes, status: 'In Produktion', version: project.version + 1, updatedAt: new Date().toISOString() };
+  db.projects[db.projects.indexOf(project)] = updated;
+  // Append-only completion of a previously empty take. Preserve all existing
+  // snapshots/assets; the ordinary final save remains the revision boundary.
+  await saveDb(db);
+  res.json({ projectId: project.id, sceneId: scene.id, version: updated.version });
 }));
 
 app.put('/api/projects/:id', asyncRoute(async (req, res) => {
