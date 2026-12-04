@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { renderFilmCast } from '../lib/filmCastAudio.ts';
+import { renderFilmCast, castGapSeconds } from '../lib/filmCastAudio.ts';
 import { assignMatchingVoiceAssets } from '../lib/autoVoiceAssets.ts';
 import { CAST_VOICE_MODEL, castSpeechSignature, readSpeechTurns, sceneSpeechText } from '../lib/sceneSpeech.ts';
 import type { ProjectAsset } from '../src/types/zero.ts';
@@ -46,7 +46,7 @@ test('a scene mixes a narrator and a character take in script order with a short
     onload: (() => void) | null = null;
     readAsDataURL(blob: Blob) {
       assert.equal(blob.type, 'audio/wav');
-      assert.equal(blob.size, 44 + 2200 * 2);
+      assert.equal(blob.size, 44 + 2880 * 2);
       this.onload?.();
     }
   } as unknown as typeof FileReader;
@@ -62,9 +62,11 @@ test('a scene mixes a narrator and a character take in script order with a short
     }, async text => { assert.equal(text, turns[0].text); return 'clip:narrator'; }, id => id);
     assert.deepEqual(calls, ['clip:narrator', 'clip:mara']);
     assert.equal(result.modelUsed, CAST_VOICE_MODEL);
-    assert.deepEqual(output!.subarray(0, 800), expected[0].getChannelData(0));
-    assert.ok(output!.subarray(800, 1400).every(sample => sample === 0));
-    assert.deepEqual(output!.subarray(1400), expected[1].getChannelData(0));
+    assert.deepEqual(output!.subarray(40, 760), expected[0].getChannelData(0).subarray(40, 760));
+    assert.equal(output![799], 0);
+    assert.ok(output!.subarray(800, 2080).every(sample => sample === 0));
+    assert.equal(output![2080], 0);
+    assert.deepEqual(output!.subarray(2120, 2840), expected[1].getChannelData(0).subarray(40, 760));
     const cloudTurns = [{ ...turns[0], geminiVoice: 'Charon' as const }, { ...turns[1], audioAssetId: undefined, geminiVoice: 'Kore' as const }];
     const requested: unknown[] = [];
     await renderFilmCast(cloudTurns, [], {
@@ -79,7 +81,16 @@ test('a scene mixes a narrator and a character take in script order with a short
       return voice === 'Charon' ? 'clip:narrator' : 'clip:mara';
     });
     assert.deepEqual(requested, [['Es regnet.', 'Charon'], ['Wer ist da?', 'Kore']]);
-    assert.deepEqual(output!.subarray(0, 800), expected[0].getChannelData(0));
-    assert.deepEqual(output!.subarray(1400), expected[1].getChannelData(0));
+    assert.deepEqual(output!.subarray(40, 760), expected[0].getChannelData(0).subarray(40, 760));
+    assert.equal(output![799], 0);
+    assert.equal(output![2080], 0);
+    assert.deepEqual(output!.subarray(2120, 2840), expected[1].getChannelData(0).subarray(40, 760));
   } finally { globalThis.FileReader = original; }
+});
+
+test('role transitions stay short and respect question punctuation', () => {
+  const speaker = { speakerId: 'mara', text: 'Hallo?' };
+  assert.equal(castGapSeconds(speaker, { speakerId: 'mara', text: 'Ich bin hier.' }), 0.1);
+  assert.equal(castGapSeconds(speaker, { speakerId: 'elias', text: 'Ja.' }), 0.22);
+  assert.equal(castGapSeconds({ ...speaker, text: 'Geh.' }, { speakerId: 'elias', text: 'Gut.' }), 0.16);
 });
