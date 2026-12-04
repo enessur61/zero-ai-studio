@@ -3,7 +3,7 @@ import express from 'express';
 import { cpuMp4Available } from './server/cpuMp4Export.ts';
 import { handleCpuMp4Upload } from './server/cpuMp4Http.ts';
 import { resolveFilmDirectorDraft, resolveFilmDirectorMode } from './server/offlineFilmDraft.ts';
-import { prepareDirectorTimeline, generateDirectorSceneImages } from './server/filmDirectorProduction.ts';
+import { prepareDirectorTimeline, resolveDirectorShotCast, generateDirectorSceneImages } from './server/filmDirectorProduction.ts';
 import { filmProviderReadiness, filterFilmTextModels } from './server/filmProviderReadiness.ts';
 import { sendProjectVideoStream } from './server/projectVideoHttp.ts';
 import { asyncRoute } from './server/asyncRoute.ts';
@@ -2822,7 +2822,7 @@ app.post('/api/film/direct', asyncRoute(async (req, res) => {
 
     type FilmDirectorDraft = {
       title: string; logline: string; concept: string; story: string; screenplay: string;
-      scenes: Array<{ title: string; location: string; timeOfDay: string; durationSec: number; cameraMovement: string; narrationText: string; dialogueText?: string; speechTurns?: unknown; subtitleText: string; soundCue: string; imagePrompt: string; videoPrompt: string }>;
+      scenes: Array<{ title: string; location: string; timeOfDay: string; durationSec: number; cameraMovement: string; narrationText: string; dialogueText?: string; speechTurns?: unknown; characterIds?: unknown; subtitleText: string; soundCue: string; imagePrompt: string; videoPrompt: string }>;
     };
     const { draft: parsed, warning: offlineDraftWarning } = await resolveFilmDirectorDraft(
       { idea, genre, targetDurationSec, fullClipMode,
@@ -2837,7 +2837,7 @@ Idee: ${idea}
 Genre: ${genre}
 Ziel-Gesamtdauer: exakt ${targetDurationSec} Sekunden; niemals über 1200 Sekunden.
 ${charContext}
-${roleDialogue ? `Nutze speechTurns in exakter Sprechreihenfolge und trage nur diese Sprecher-IDs ein: narrator (Erzähler), ${cast.map(item => `${item.id} (${item.name})`).join(', ')}. Nutze Erzähler und Figuren. Jede Zeile enthält ausschließlich ihren gesprochenen Wortlaut. Leere Liste für absichtlich sprecherfreie Szenen. Erfinde keine Audio-Referenzen.` : ''}
+${roleDialogue ? `Nutze speechTurns in exakter Sprechreihenfolge und trage nur diese Sprecher-IDs ein: narrator (Erzähler), ${cast.map(item => `${item.id} (${item.name})`).join(', ')}. Nutze Erzähler und Figuren. Setze bei Dialogen bevorzugt Schuss/Gegenschuss ein: eine sichtbare sprechende Figur pro Szene, eigene Szenen für Erzähler oder gemischte Dialoge. Trage in characterIds ausschließlich die tatsächlich sichtbaren Figuren ein (nicht automatisch die Hauptfigur), ausschließlich IDs aus der Besetzung. Stimmen aus dem Off dürfen fehlen. Jede Zeile enthält ausschließlich ihren gesprochenen Wortlaut. Leere Liste für absichtlich sprecherfreie Szenen. Erfinde keine Audio-Referenzen.` : ''}
 ${continuityContext?.promptText ?? ''}
 ${previousEpisode ? `Bisheriges Ende aus „${previousEpisode.title}“: ${previousEpisode.ending}. Setze die Handlung fort.` : ''}
 Setze die Filmidee um. Übernimm ausdrücklich vorgegebene Dialogzeilen und Einblendungen wortgetreu. Bewahre die Reihenfolge der vorgegebenen Ereignisse, Figuren, Orte, Requisiten und verlangten Geräusche. Nutze das Seriengedächtnis zum Ergänzen freier Details, ohne klare Anweisungen aus der Filmidee zu ersetzen.
@@ -2858,6 +2858,7 @@ Gib ausschließlich dieses JSON-Schema zurück:
       "timeOfDay": "Tageszeit",
       "durationSec": 14,
       "cameraMovement": "Statisch",
+      ${roleDialogue ? '"characterIds": ["tatsächlich sichtbare Figuren-ID"],' : ''}
       "narrationText": "Deutsche Sprecherzeile",
       "dialogueText": "Gesprochener deutscher Dialog ohne Rollennamen oder Regieanweisungen; sonst leer",
       ${roleDialogue ? '"speechTurns": [{"speakerId":"narrator","text":"Gesprochene Zeile"}],' : ''}
@@ -2942,7 +2943,7 @@ Die ${sceneCount} durationSec-Werte müssen exakt ${targetDurationSec} ergeben.`
         timeOfDay: s.timeOfDay,
         durationSec: s.durationSec,
         cameraMovement: resolveFilmCameraMovement(s.cameraMovement, idx),
-        characterIds: [...new Set([...(char ? [char.id] : []), ...(speechTurns ?? []).filter(turn => turn.speakerId !== 'narrator').map(turn => turn.speakerId)])],
+        characterIds: resolveDirectorShotCast(s.characterIds, char?.id, (speechTurns ?? []).map(turn => turn.speakerId), allowedSpeakers),
         narrationText: s.narrationText,
         dialogueText: s.dialogueText ?? '',
         ...(speechTurns && { speechTurns }),
@@ -2976,6 +2977,7 @@ Die ${sceneCount} durationSec-Werte müssen exakt ${targetDurationSec} ergeben.`
     }
 
     const totalSec = mappedScenes.reduce((acc, s) => acc + s.durationSec, 0);
+    const episodeCastIds = [...new Set(mappedScenes.flatMap(scene => [...scene.characterIds, ...(scene.speechTurns ?? []).map(turn => turn.speakerId).filter(id => id !== 'narrator')]))];
     const now = new Date().toISOString();
     const newProject: StudioProject = {
       id: `proj-${Date.now()}`,
@@ -2989,7 +2991,7 @@ Die ${sceneCount} durationSec-Werte müssen exakt ${targetDurationSec} ergeben.`
       concept: parsed.concept || '',
       story: parsed.story || '',
       screenplay: parsed.screenplay || '',
-      characterIds: char ? [char.id] : [],
+      characterIds: episodeCastIds,
       scenes: mappedScenes,
       assets: [...reusedRoleAssets.values()],
       snapshots: [
@@ -3008,7 +3010,7 @@ Die ${sceneCount} durationSec-Werte müssen exakt ${targetDurationSec} ergeben.`
             concept: parsed.concept || '',
             story: parsed.story || '',
             screenplay: parsed.screenplay || '',
-            characterIds: char ? [char.id] : [],
+            characterIds: episodeCastIds,
             scenes: mappedScenes,
             assets: [...reusedRoleAssets.values()],
             status: mappedScenes.some((scene) => Boolean(scene.imageUrl)) ? 'In Produktion' : 'Konzept',
