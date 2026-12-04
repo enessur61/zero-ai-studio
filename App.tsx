@@ -1,3 +1,4 @@
+import { getPendingWebGPULocalModelIds } from './lib/webgpuLocalModel.ts';
 import { Component, lazy, Suspense, useCallback, useEffect, useRef, useState, type ErrorInfo, type FormEvent, type ReactNode } from 'react';
 import {
   Cpu,
@@ -99,7 +100,10 @@ export default function App() {
   // navigation rather than destroying their active workers and drafts.
   const [visitedStudios, setVisitedStudios] = useState<NavigationTab[]>([activeTab]);
   const [filmTask, setFilmTask] = useState<StudioTask | null>(null);
-  const [modelTask, setModelTask] = useState<StudioTask | null>(null);
+  const [modelTask, setModelTask] = useState<StudioTask | null>(() => {
+    const count = getPendingWebGPULocalModelIds().length;
+    return count ? { state: 'interrupted', label: count + ' angefangene Modellaufträge · im Model Hub fortsetzen', percent: 0 } : null;
+  });
   const [brainTask, setBrainTask] = useState<StudioTask | null>(null);
   const [mobileSheetOpen, setMobileSheetOpen] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -204,6 +208,8 @@ export default function App() {
       setModels(modelsRes.models);
       setBudgetGuard(auditRes.budgetGuard);
       setProjects(projRes.projects);
+      const pendingModels = getPendingWebGPULocalModelIds().length;
+      if (pendingModels) setModelTask(current => current?.state === 'running' ? current : { state: 'interrupted', label: pendingModels + ' angefangene Modellaufträge · im Model Hub fortsetzen', percent: 0 });
       const recovered = recoverFilmCheckpoint(sessionStorageOrUndefined(), projRes.projects.map(project => project.id));
       if (recovered) setFilmTask({ state: 'interrupted', label: 'Gespeicherte Episode kann fortgesetzt werden', percent: 0, projectId: recovered });
       setCharacters(charRes.characters);
