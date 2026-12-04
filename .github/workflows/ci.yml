@@ -580,13 +580,30 @@ jobs:
             ['Gemini TTS', audioTts, 503],
             ['Piper TTS', audioPiper, 503],
             ['Audio transcription', audioTranscription, 503],
-            ['Music composition', musicComposition, 503],
-            ['Film Director', filmDraft, 400]
+            ['Music composition', musicComposition, 503]
           ]) {
             if (response.status !== expected) {
               throw new Error(name + ' did not fail closed without provider credentials: HTTP ' + response.status + ' ' + await response.text());
             }
           }
+
+          // The Director intentionally retains a deterministic offline storyboard
+          // when all external text providers are disabled. Check the real output,
+          // not merely HTTP success, while preserving all provider failure gates.
+          if (filmDraft.status !== 200) throw new Error('Film Director offline fallback failed: HTTP ' + filmDraft.status);
+          const offlineFilm = await filmDraft.json();
+          const offlineScenes = offlineFilm.project?.scenes;
+          if (!Array.isArray(offlineScenes) || offlineScenes.length !== 4 ||
+              offlineFilm.project.targetDurationSec !== 20 ||
+              offlineScenes.reduce((sum, scene) => sum + scene.durationSec, 0) !== 20 ||
+              offlineFilm.project.logline !== 'A safe CI-only film director smoke test' ||
+              offlineScenes.some(scene => scene.imageUrl || scene.videoUrl || scene.audioDataUrl ||
+                !(scene.narrationText?.trim() || scene.dialogueText?.trim())) ||
+              !offlineFilm.imageGenerationWarnings?.some(warning => warning.includes('Offline-Filmplan verwendet:'))) {
+            throw new Error('Film Director did not return the expected explicit provider-free storyboard');
+          }
+          const offlineCleanup = await authFetch('/api/projects/' + encodeURIComponent(offlineFilm.project.id), { method: 'DELETE' });
+          if (!offlineCleanup.ok) throw new Error('Offline film fixture cleanup failed: HTTP ' + offlineCleanup.status);
 
           const videoEngineStatusResponse = await authFetch('/api/video/engine/status');
           const videoEngineStatus = await videoEngineStatusResponse.json();
