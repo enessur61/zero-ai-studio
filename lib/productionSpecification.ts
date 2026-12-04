@@ -8,6 +8,7 @@ export interface ProductionSpecification {
   quality: 'high-end';
   styles: FilmStyleId[];
   styleSource: 'explicit' | 'model' | 'unspecified';
+  excludedStyles: FilmStyleId[];
 }
 
 const languages = { de: /deutsch|german/iu, en: /englisch|english/iu, tr: /türkisch|turkish/iu, fr: /französisch|french/iu, es: /spanisch|spanish/iu } as const;
@@ -16,7 +17,7 @@ export function resolveProductionSpecification(prompt: string, fallbackDuration 
   // Only numeric requests linked to a time unit; do not infer duration from
   // timestamps, episode numbers, or technical instructions.
   const durations = [...prompt.matchAll(/(?:^|[\s(])(\d+(?:[,.]\d+)?)\s*[- ]?\s*(sekunden?|seconds?|sec\b|s\b|minuten?|minutes?|min\b)/giu)];
-  const seconds = durations.map(m => Math.round(Number(m[1].replace(',', '.')) * (/^min/i.test(m[2]) ? 60 : 1)));
+  const seconds = durations.filter(m => !/\b(?:bei|nach|ab|vor|at|after|before)\s*$/iu.test(prompt.slice(Math.max(0, m.index! - 25), m.index! + 1))).map(m => Math.round(Number(m[1].replace(',', '.')) * (/^min/i.test(m[2]) ? 60 : 1)));
   const unique = [...new Set(seconds)];
   if (unique.length > 1) throw new Error('Mehrere unterschiedliche Filmlängen erkannt. Bitte eine eindeutige Gesamtdauer angeben.');
   const durationSec = unique[0] ?? Math.round(fallbackDuration);
@@ -31,7 +32,8 @@ export function resolveProductionSpecification(prompt: string, fallbackDuration 
   }).map(([language]) => language as ProductionSpecification['language']);
   if (explicitLanguages.length > 1) throw new Error('Mehrsprachige Filmproduktion ist noch nicht zuverlässig integriert.');
   const styles = detectFilmStyleIntent(prompt).styles;
-  return { version: 1, durationSec, aspectRatio: horizontal ? '16:9' : '9:16', language: explicitLanguages[0] ?? 'de', quality: 'high-end', styles, styleSource: styles.length ? 'explicit' : 'unspecified' };
+  const excludedStyles = detectFilmStyleIntent(prompt.replace(/(?:\bkein(?:e|en|er|es|em)?|\bohne|\bnicht(?:\s+(?:als|im|wie))?|\bnot|\bno|\bwithout)\s*/giu, '')).styles.filter(id => !styles.includes(id));
+  return { version: 1, durationSec, aspectRatio: horizontal ? '16:9' : '9:16', language: explicitLanguages[0] ?? 'de', quality: 'high-end', styles, excludedStyles, styleSource: styles.length ? 'explicit' : 'unspecified' };
 }
 
 /** Reuse the already authorized director text response: no second inference.
@@ -39,7 +41,7 @@ export function resolveProductionSpecification(prompt: string, fallbackDuration 
 export function resolveModelProductionStyles(spec: ProductionSpecification, value: unknown): ProductionSpecification {
   if (spec.styleSource === 'explicit' || !Array.isArray(value) || !value.length || value.length > FILM_STYLES.length) return spec;
   const ids = new Set<string>(FILM_STYLES.map(style => style.id));
-  if (!value.every(id => typeof id === 'string' && ids.has(id))) return spec;
+  if (!value.every(id => typeof id === 'string' && ids.has(id) && !spec.excludedStyles.includes(id as FilmStyleId))) return spec;
   return { ...spec, styles: [...new Set(value)] as FilmStyleId[], styleSource: 'model' };
 }
 
