@@ -1,0 +1,77 @@
+name: ZERO real 80-second episode production checkpoint
+on:
+  push:
+    branches: [qa/live-media-12d37c3]
+    paths: ['.github/workflows/zero-real-episode.yml']
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: zero-real-episode-80-v1
+  cancel-in-progress: false
+jobs:
+  episode:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    env:
+      ZERO_CPU_MP4_EXPORT: '1'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: '8ebee816632e1068d600b8eca2828d94e1d5f6d4'
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: '4c2f6ba27f7a76698fccb298b51b201c338f8182'
+          path: qa-source
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22
+      - name: Restore exact verified recording (no regeneration)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/zero-episode-checkpoint
+          curl --fail --silent --show-error --location --max-time 60 -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" https://api.github.com/repos/enessur61/zero-ai-studio/actions/artifacts/15856563071/zip -o /tmp/zero-seed.zip
+          echo 'cf5b22ef254f4b2813b9f18eecb3ca41097df852940f2179ef07301876c0732b  /tmp/zero-seed.zip' | sha256sum -c -
+          python3 - <<'PY'
+          import zipfile
+          from pathlib import Path
+          with zipfile.ZipFile('/tmp/zero-seed.zip') as archive:
+              match = [item for item in archive.infolist() if Path(item.filename).name == 'voice.wav']
+              assert len(match) == 1 and 44 < match[0].file_size < 2*1024*1024
+              Path('/tmp/zero-seed-voice.wav').write_bytes(archive.read(match[0]))
+          PY
+      - name: Install existing browser and CPU media dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends ffmpeg
+          npm ci --no-audit --no-fund
+          npm install --no-save --package-lock=false --ignore-scripts playwright@1.56.1
+          npx playwright install --with-deps chrome
+      - name: Run bounded real episode production (at most two new clips)
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p qa
+          cp qa-source/qa/zero-real-episode.mjs qa/zero-real-episode.mjs
+          node --check qa/zero-real-episode.mjs
+          npx vite --host 127.0.0.1 --port 4179 --strictPort > /tmp/zero-episode-vite.log 2>&1 &
+          SERVER_PID=$!
+          trap 'kill "$SERVER_PID" 2>/dev/null || true' EXIT
+          for i in {1..30}; do
+            if curl -fsS --max-time 2 http://127.0.0.1:4179/ > /dev/null; then break; fi
+            sleep 1
+          done
+          node --experimental-strip-types qa/zero-real-episode.mjs
+      - name: Keep exact episode checkpoint including raw media on failure
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: zero-episode-80-checkpoint
+          path: /tmp/zero-episode-checkpoint/
+          if-no-files-found: ignore
+          retention-days: 7
+          compression-level: 0
