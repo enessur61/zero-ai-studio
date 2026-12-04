@@ -1,3 +1,4 @@
+import { classifyZeroTextTask } from './lib/intelligentModelRouter.ts';
 import 'dotenv/config';
 import express from 'express';
 import { cpuMp4Available } from './server/cpuMp4Export.ts';
@@ -1337,6 +1338,8 @@ app.post('/api/brain/chat', asyncRoute(async (req, res) => {
       database.models,
       database.budgetGuard,
       requestedModel || undefined,
+      new Date(),
+      classifyZeroTextTask(message, useWebSearch, Boolean(projectId)),
     );
     if (!routeDecision) {
       return res.status(503).json({
