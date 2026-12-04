@@ -1,3 +1,4 @@
+import { chooseAutomaticFilmVoice } from '../lib/intelligentModelRouter.ts';
 import { useStudioDraft } from '../lib/useStudioDraft.ts';
 import { useEffect, useRef, useState } from 'react';
 import { Check, Download, FolderPlus, Loader2, Mic, Square, Upload, Volume2 } from 'lucide-react';
@@ -41,7 +42,8 @@ export function AudioStudioView({ projects, onProjectUpdated, assetToLoad, onAud
     'Kore'
   );
   const [style, setStyle] = useStudioDraft<string>('audio-style', 'Ruhige, cinematische deutsche Thriller-Erzählstimme');
-  const [expressive, setExpressive] = useState(false);
+  const [expressive, setExpressive] = useStudioDraft<boolean>('audio-expressive', false);
+  const [autoVoice, setAutoVoice] = useStudioDraft<boolean>('audio-auto-voice', true);
   const [ttsLoading, setTtsLoading] = useState(false);
   const [audioUrl, setAudioUrl] = useState<string | null>(null);
   // Keep the text belonging to the current recording, not the editable draft.
@@ -95,6 +97,23 @@ export function AudioStudioView({ projects, onProjectUpdated, assetToLoad, onAud
     setTtsLoading(true);
     setTtsError(null);
     try {
+      if (autoVoice) {
+        let piperStatus: unknown;
+        try {
+          const status = await apiRequest<{ status: string }>('/api/audio/tts/piper/status', { signal: AbortSignal.timeout(8000) });
+          piperStatus = status.status;
+        } catch { /* Local device may still work. */ }
+        const engine = chooseAutomaticFilmVoice(piperStatus, typeof Worker !== 'undefined');
+        if (!engine) throw new Error('ZERO AUTO: Keine kostenlose Thorsten-Stimme verfügbar.');
+        const synthesize = engine === 'device' ? synthesizeDevicePiper : requestPiperVoiceover;
+        const data = await synthesize(spokenGermanText(text));
+        setAudioUrl(data.audioDataUrl);
+        setAudioSourceText(text);
+        setSavedAudioMsg(null);
+        setAudioModelId(resolveAudioModelId(data.modelUsed, 'piper-tts-de-worker'));
+        setAudioVoiceLabel('Thorsten CC0 · Deutsch');
+        return;
+      }
       const data = await apiRequest<{ audioDataUrl: string; modelUsed?: string }>('/api/audio/tts', {
         method: 'POST',
         body: JSON.stringify({ text, voiceName, style, expressive }),
@@ -357,6 +376,7 @@ export function AudioStudioView({ projects, onProjectUpdated, assetToLoad, onAud
           className="bg-[#11151E] border border-white/[0.08] rounded-2xl p-3 sm:p-5 space-y-4"
         >
           <h2 className="text-base font-semibold text-white">Text-to-Speech & Voiceover</h2>
+          {autoVoice && <p className="text-xs text-slate-400">AUTO wählt den geladenen eigenen Piper-Worker oder die lokale deutsche Thorsten-Stimme. Individuelle Gemini-Stimmen, mehrsprachige Texte und Regieanweisungen benötigen die ausdrückliche Gemini-Auswahl.</p>}
 
           <textarea
             rows={4}
@@ -371,6 +391,7 @@ export function AudioStudioView({ projects, onProjectUpdated, assetToLoad, onAud
               <label className="text-xs text-slate-400 block mb-1">Stimmenprofil</label>
               <select
                 value={voiceName}
+                disabled={autoVoice || ttsLoading}
                 onChange={(e) => setVoiceName(e.target.value as typeof voiceName)}
                 className="w-full min-h-[44px] bg-[#090B10] border border-white/[0.1] rounded-xl px-3 text-base sm:text-xs text-white"
               >
@@ -385,10 +406,12 @@ export function AudioStudioView({ projects, onProjectUpdated, assetToLoad, onAud
             <div>
               <label className="text-xs text-slate-400 block mb-1">Modell</label>
               <select
-                value={expressive ? 'flash' : 'lite'}
-                onChange={(e) => setExpressive(e.target.value === 'flash')}
+                value={autoVoice ? 'auto' : expressive ? 'flash' : 'lite'}
+                disabled={ttsLoading}
+                onChange={(e) => { setAutoVoice(e.target.value === 'auto'); setExpressive(e.target.value === 'flash'); }}
                 className="w-full min-h-[44px] bg-[#090B10] border border-white/[0.1] rounded-xl px-3 text-base sm:text-xs text-white"
               >
+                <option value="auto">ZERO AUTO · deutsche Thorsten-Stimme</option>
                 <option value="lite">Gemini 3.8 Flash Lite TTS (Free Tier · API-Key)</option>
                 <option value="flash">Gemini 3.8 Flash TTS Regie (Free Tier · API-Key)</option>
               </select>
