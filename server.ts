@@ -8,7 +8,7 @@ import { resolveFilmDirectorDraft, resolveFilmDirectorMode } from './server/offl
 import { directorSceneCount, prepareDirectorTimeline, resolveDirectorShotCast, generateDirectorSceneImages } from './server/filmDirectorProduction.ts';
 import { FILM_STYLES, applyFilmStyle, sceneFilmStyles } from './lib/filmStyleIntent.ts';
 import { resolveProductionSpecification, resolveModelProductionStyles, assertSupportedProductionSpecification } from './lib/productionSpecification.ts';
-import { filmProviderReadiness, filterFilmTextModels } from './server/filmProviderReadiness.ts';
+import { filterConfiguredMediaModels, filterFilmTextModels } from './server/filmProviderReadiness.ts';
 import { checkProjectVideoDuration, rejectProjectVideo } from './server/projectVideoDuration.ts';
 import { sendProjectVideoStream } from './server/projectVideoHttp.ts';
 import { asyncRoute } from './server/asyncRoute.ts';
@@ -1343,7 +1343,7 @@ app.post('/api/brain/chat', asyncRoute(async (req, res) => {
     if (projectId && !activeProject) return res.status(404).json({ error: 'Projekt nicht gefunden.' });
 
     const routeDecision = chooseZeroChatModel(
-      database.models,
+      filterFilmTextModels(database.models),
       database.budgetGuard,
       requestedModel || undefined,
       new Date(),
@@ -1746,7 +1746,7 @@ app.post('/api/image/generate', asyncRoute(async (req, res) => {
   let db: Awaited<ReturnType<typeof loadDb>> | null = null;
   try {
     db = await loadDb();
-    const routeDecision = chooseZeroMediaModel(db.models, db.budgetGuard, 'image', [], new Date(), requestedModel === 'flux' ? 'flux-1-schnell-free' : undefined);
+    const routeDecision = chooseZeroMediaModel(filterConfiguredMediaModels(db.models), db.budgetGuard, 'image', [], new Date(), requestedModel === 'flux' ? 'flux-1-schnell-free' : undefined);
     if (!routeDecision) {
       return res.status(503).json({
         error: 'FLUX ist noch nicht aktiviert. Bitte im Model Hub einen erfolgreichen Live-Test für FLUX.1 Schnell (Cloudflare Workers AI) durchführen. Kein kostenpflichtiger Fallback.',
@@ -2053,7 +2053,7 @@ app.get('/api/audio/tts/status', asyncRoute(async (_req, res) => {
     return res.json({ status: 'guarded' });
   }
   const database = await loadDb();
-  const decision = chooseZeroMediaModel(database.models, database.budgetGuard, 'text-to-speech', [], new Date(), GEMINI_CAST_TTS_MODEL);
+  const decision = chooseZeroMediaModel(filterConfiguredMediaModels(database.models), database.budgetGuard, 'text-to-speech', [], new Date(), GEMINI_CAST_TTS_MODEL);
   return res.json({ status: decision?.modelId === GEMINI_CAST_TTS_MODEL ? 'eligible' : 'untested-or-quota' });
 }));
 
@@ -2067,8 +2067,8 @@ app.post('/api/audio/tts', asyncRoute(async (req, res) => {
   try {
     const database = await loadDb();
     db = database;
-    const routeDecision = chooseZeroMediaModel(database.models, database.budgetGuard, 'text-to-speech', [], new Date(), preferredModelId);
-    if (!routeDecision || (roleVoice && routeDecision.modelId !== GEMINI_CAST_TTS_MODEL)) {
+    const routeDecision = chooseZeroMediaModel(filterConfiguredMediaModels(database.models), database.budgetGuard, 'text-to-speech', [], new Date(), preferredModelId);
+    if (!routeDecision || routeDecision.modelId !== preferredModelId) {
       return res.status(503).json({ error: 'ZERO CORE findet aktuell kein aktiviertes, erfolgreich getestetes und verfügbares kostenloses TTS-Modell. Bitte Modelltest und Free-Tier-Kontingent prüfen. Kein kostenpflichtiger Fallback.' });
     }
     modelId = routeDecision.modelId;
@@ -2123,7 +2123,7 @@ app.post('/api/audio/transcribe', asyncRoute(async (req, res) => {
     const database = await loadDb();
     db = database;
     const routeDecision = chooseZeroMediaModel(
-      database.models,
+      filterConfiguredMediaModels(database.models),
       database.budgetGuard,
       'transcription',
       [],
@@ -2998,8 +2998,7 @@ Die ${sceneCount} durationSec-Werte müssen exakt ${targetDurationSec} ergeben.`
     }
     if (filmStyle.styles.some(style => ['3d-cgi', 'hybrid-2d-3d', 'motion-capture', 'rotoscope', 'machinima', 'live-action', 'live-action-animation', 'puppet', 'stop-motion', 'claymation', 'photoreal-cgi', 'documentary'].includes(style))) imageGenerationWarnings.push('Die Stilsteuerung erzeugt visuelle Vorgaben. Reale Aufnahmen, editierbare 3D-Assets, physische Animation und erfasste Bewegungsdaten werden dadurch nicht bereitgestellt.');
     if (generateImages) {
-      const imageReady = filmProviderReadiness().cloudflare &&
-        chooseZeroMediaModel(db.models, db.budgetGuard, 'image', [], new Date(), 'flux-1-schnell-free')?.modelId === 'flux-1-schnell-free';
+      const imageReady = chooseZeroMediaModel(filterConfiguredMediaModels(db.models), db.budgetGuard, 'image', [], new Date(), 'flux-1-schnell-free')?.modelId === 'flux-1-schnell-free';
       if (!imageReady) {
         imageGenerationWarnings.push(
           'FLUX-Szenenbilder benötigen konfigurierte Cloudflare-Zugangsdaten, einen bestätigten Workers-Free-Plan und ein erfolgreich getestetes, aktiviertes Modell ohne kostenpflichtige Anforderungen. Der Filmtext wurde trotzdem erstellt.'
