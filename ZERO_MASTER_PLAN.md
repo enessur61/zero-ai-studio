@@ -1,4 +1,4 @@
-# ZERO AI STUDIO – AUTONOMOUS MASTER EXECUTION V13
+# ZERO AI STUDIO – ZERO INFINITY MASTER PLAN V15
 
 ## 1. Projekt und Mission
 
@@ -262,3 +262,48 @@ Keine erfundenen Testergebnisse und keine Platzhalter als funktionierende System
 Ich arbeite ausschließlich über mein iPhone. Übernimm sämtliche technischen Aufgaben selbstständig. Keine Terminalaufgaben für mich und keine unnötigen Rückfragen.
 
 BEGINNE DIREKT MIT DER IMPLEMENTIERUNG.
+
+
+## 16. ZERO INFINITY V15 – verbindliche Zielarchitektur
+
+ZERO AI STUDIO bleibt der Produktname, BEYOND LIMITS der Slogan. ZERO INFINITY ist die gemeinsame technische Architektur, kein neues separates Produkt. Alle Anforderungen aus V13 bleiben verbindlich. Die 47 zusätzlichen Ideen aus OMEGA, ABSOLUTE und INFINITY werden in sechs wiederverwendbaren Kernsystemen konsolidiert, nicht als 47 Dienste, Agenten oder isolierte Engines gebaut.
+
+### 16.1 ZERO INTELLIGENCE
+- ZERO BRAIN, Meta Intelligence, Creative Council, Strategic Intelligence, Predictive Director, Director Pro: Ziel und explizite Grenzen erkennen, kreative Entscheidungen in wenigen Modellanfragen bündeln, Produktionsstrategien anhand belegter Fähigkeiten und Ressourcen vergleichen. Kamera, Brennweite, Licht, Inszenierung, Handlung, Rhythmus, Emotion, Stimme und Schnitt als zusammenhängende Regieentscheidung modellieren.
+- Audience Intelligence, Social Media Engine: Hooks, Verständlichkeit, Schnitt, Cliffhanger, Untertitel, Titel, Vorschaubilder und Plattformvarianten optimieren; echte Nutzerdaten nur mit Freigabe und nachvollziehbaren Messwerten, keine Reichweitengarantie.
+- Personal Intelligence und Emotion Engine: versionierte freiwillige Stil-/Nutzerpräferenzen sowie gemeinsame emotionale Zeitlinie; klare Nutzeranweisungen haben Vorrang. Kein ungefragtes Profiling, keine dauerhafte Speicherung externer Geheimnisse.
+
+### 16.2 ZERO COMPILER
+- Goal/Cinematic Compiler, Reality/Capability Graph und Dynamic Architecture: versionierte Zielanforderungen in einen deterministischen, validierten gerichteten azyklischen Produktionsgraphen (DAG) übersetzen. Stabile Projekt-, Szenen-, Aufgaben- und Medienidentitäten, Abhängigkeiten, Vorbedingungen, Kosten- und Berechtigungsgrenzen, Abnahmekriterien, Reihenfolge, Wiederanlauf und Fehlerzustände.
+- Incremental Computation und Smart Editor: Änderungen durch eine explizite Abhängigkeitsanalyse auf betroffene Komponenten beschränken (z. B. neue Stimme -> betroffene Sprachaufnahme, Mix, ggf. audiogesteuerter Clip, Export). Eine geplante Abhängigkeit ist kein Nachweis eines gültigen Archivtreffers. Weiterhin tatsächliche Provider-Eingaben, Signaturen, Referenzbytes und bestätigte Archivdaten prüfen; keine pauschale Invalidierung, kein Löschen gültiger Altmedien.
+- Creative Lab, Multiverse und Counterfactual Engine: alternative Storys, Kameraperspektiven und Handlungszweige zunächst ohne Mediengenerierung planen; versionierte Varianten ohne Überschreiben des Originals, nur bewusst gewählte Varianten erzeugen.
+- Erste Migration: die bestehende Film-Pipeline schrittweise kapseln, nicht ersetzen; vorhandene Produktionsspezifikation, Signaturen, Clip-Archiv, Checkpoints, Regie, Qualitätsprüfungen und Export nutzen. Ein Graph darf niemals eigenständig Provider-Aufträge autorisieren.
+
+### 16.3 ZERO CORE
+- Model Intelligence, Neural Orchestrator, Universal Runtime, Compute Intelligence, Resource Engine, Performance Optimizer: ein zentrales Capability-Register und gemeinsame Adapterverträge für lokale Ausführung, WebGPU, WASM, vorhandene Server und freigegebene kostenlose Provider. Pro Fähigkeit belegte Funktionen, Modellrevision, Quelle, Lizenz (insbesondere geplante kommerzielle Nutzung), Modalität, Größen-/Längenlimits, Gerätevoraussetzungen, Latenz, Fehlerraten, Verfügbarkeits- und Quota-Evidenz getrennt erfassen.
+- Capability Factory und Extension Protocol: neue Adapter nur nach isolierter Vertragsprüfung, Kosten-/Lizenz-/Sicherheitsfreigabe und gezieltem Test zulassen. Fehlende oder veraltete Evidenz -> nicht freigegeben. Keine automatische Installation beliebigen Codes, Ausweitung von Berechtigungen oder Änderung von Abrechnung.
+- Universal Runtime: bewährte lokale/entfernte Adapter gemeinsam koordinieren, nicht neue Infrastruktur provisionieren. Auftragsjournal und Idempotenz, Abbruch, Speichergrenzen, Backpressure, Cache-Integrität, sichere Wiederaufnahme und unbekannte Provider-Zustände beachten. Keine Garantie für fortlaufende Ausführung nach iOS-Suspendierung.
+
+### 16.4 ZERO MEMORY
+- ZERO DNA, World Engine, World Simulation, Digital Actors, Style DNA, Creative Genome, Knowledge Network, Time Machine: versionierte Figuren, Kleidung, Stimmen, Orte, Gegenstände, Ziele, Wissen, Beziehungen, Weltregeln, Stilprofile, Ereignisse und kreative Strategien. Quellen und Provenienz, konsistente IDs, Zeitleisten, referenzielle Integrität, getrennte Serien und Benutzer.
+- Alternative Handlungszweige und gezielte Wiederherstellung erhalten ursprüngliche Projekte und Medien. Kompatible Weiterentwicklung der bestehenden JSON-/Archivstruktur, keine ungenehmigten Migrationen.
+- Erfahrungen und Nutzerfeedback als überprüfbare, widerrufbare Metadaten; kein Anspruch auf neues Modelltraining, keine Persönlichkeits- oder Identitätsgarantien aus bloßen Referenzprompts.
+
+### 16.5 ZERO STUDIO
+- Universal Workspace: die vorhandenen Studios für Chat, Programmierung, Film, Serie, Bilder, Audio, Musik, Animation und Export über gemeinsame Schnittstellen verbinden. Filme und Serien bleiben die erste reale End-to-End-Abnahme; weitere kreative Anwendungsfälle (z. B. Spielekonzepte, Trailer, Mehrformat-Ausgaben) erst nach tragfähigem Kern ausbauen.
+- Director Pro, Emotion Engine, Character Animation, Sound Design, Smart Editor: Regie und Timing über alle Modalitäten abstimmen. Ziel sind echte bewegte Szenen, individuelle natürliche Stimmen, Mimik, Dialog, Lippenanimation, Musik und Effekte, kontinuierliche Erzählung, 15 Produktionsarten und sichere iPhone-Ausgabe. Visuelle Simulation und tatsächliche Produktionstechnik klar unterscheiden.
+- Global Engine: mehrsprachige Versionen nur bei nachgewiesen geeignetem Modellpfad; Übersetzung, Stimme, Untertitel und ggf. Lip Sync als gezielte Ableitungen. Keine Behauptung, bereits unterstützte deutsche Stimme sei automatisch mehrsprachig.
+
+### 16.6 ZERO EVOLUTION
+- Self-Improvement, Proof Engine, Quality Gate und Immune System: technische Integrität, Abdeckung, Timing, Modellvertrag, Speicher-/Ressourcenverbrauch und Fehlerbehandlung mit überprüfbaren Nachweisen. Getrennte Status: geplant / implementiert / lokal getestet / integrationserprobt / live bestätigt; Qualität, Lip Sync und reale Gerätetauglichkeit nicht aus technischen Mocks ableiten.
+- Adaptive Learning, Evolution Engine, Autonomous Evolution: aus realen Erfolgen, Fehlern und freigegebenem Feedback nachvollziehbar bessere Strategien ableiten. Begrenzte Korrekturversuche, eindeutige Abbruchregeln, keine automatische Wiederholung unklarer Remote-Aufträge. Keine unüberwachte Selbständerung im laufenden Produktionssystem; Verbesserungen über isolierte Entwicklungsbranches, überprüfte Tests, Commit und bestehende Freigaben.
+- Bewertungsdaten sind Beobachtungen, keine automatischen neuen Rechte. Fehlende oder veraltete Nachweise bleiben ausdrücklich offen.
+
+## 17. Abnahme und Umsetzung von V15
+
+- Nicht mehr Architektur um der Architektur willen entwerfen. Neue Abstraktionen nur, wenn sie einen konkreten Engpass beseitigen oder mindestens zwei reale Pfade sicher vereinheitlichen.
+- Erste vertikale Ausbaustufe: bestehende Episode mit Archivmaterial prüfen; Ziel -> bestätigter Szenenplan -> Rollenstimmen -> vollständige Clips -> Mix -> MP4; keine separaten GPU-Testfilme. Aktuelle Blocker (Safari, Provider-Wiederabruf, Kontingent, Ton, Export) vor optionalen Funktionen lösen. Wenn echte Gerätetests nicht möglich sind, als offen dokumentieren und unabhängige Implementierung fortsetzen.
+- Dann Goal/Production Graph, Capability-Verträge und inkrementelle Verarbeitung an bestehenden Film- und Modellpfaden nachweisbar integrieren. Bestehende Signaturen, Freigaben, Projekte, Medien und Sicherheitsmechanismen unverändert kompatibel halten.
+- Für jeden neuen Funktionspfad ein überprüfbares Akzeptanzkriterium, eine gezielte Regression und, soweit möglich, einen echten Integrationsnachweis. Messgrößen: erfolgreiche Produktionen und Wiederaufnahme, wiederverwendete Medien, doppelte Provider-Aufträge, technische Fehler, tatsächliche Dauer, Speicherverbrauch, Kosten, validierte Audio-/Videoqualität. Keine erfundenen Benchmarks.
+- ZERO AUTO MAX / WEITER: zwei bis drei zusammenhängende, substanzielle Pakete auf Grundlage des aktuellen Repository-Zustands, kein erneutes Planen des Gesamtprodukts. Erreichte Funktionalität vor kosmetischen Änderungen; ein konkreter vertikaler Nutzen pro Arbeitsblock. Begrenzte Arbeitsblöcke, kompakte Fortschrittsdatei und lokale Commits. Push nur gemäß AGENTS.md; Deployments weiterhin gesondert genehmigen.
+- Absolute Grenzen bleiben 0 € Zusatzkosten, vorhandene Infrastruktur, keine Trials, keine kostenpflichtigen Fallbacks, keine neuen Server/Datenbanken, keine neuen GitHub Actions, keine ungenehmigten Migrationen/Deployments, iPhone-first. Keine Garantie für unbegrenzte kostenlose GPU-Kontingente, native 1080p-Erzeugung oder Marktführerschaft.
