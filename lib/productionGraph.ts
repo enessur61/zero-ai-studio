@@ -1,8 +1,8 @@
-import { LTX_SCENE_MAX_SECONDS } from '../src/zero/core/mediaContracts.ts';
+import { LTX_SCENE_MAX_SECONDS, LTX_MAX_SCENES } from '../src/zero/core/mediaContracts.ts';
 /** Offline compiler for the existing film pipeline. A plan describes potential
  * dependencies only: it is not permission to call a provider or reuse a clip. */
 export const MAX_PRODUCTION_SECONDS = 1200;
-export const MAX_FULL_CLIP_SCENES = 120;
+export const MAX_FULL_CLIP_SCENES = LTX_MAX_SCENES;
 export const MAX_FULL_CLIP_SECONDS = LTX_SCENE_MAX_SECONDS;
 export type ProductionMode = 'full-clips' | 'archive-cut' | 'storyboard';
 export type ProductionNodeKind = 'image' | 'voice' | 'timing' | 'visual' | 'mix' | 'export';
