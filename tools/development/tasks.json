@@ -144,6 +144,28 @@
         "tests/productionSignature.test.ts",
         "tests/productionResumeContracts.test.ts"
       ]
+    },
+    {
+      "id": "development-tools",
+      "files": [
+        "tools/development/turbo.mjs",
+        "tools/development/cacheInputs.mjs",
+        "tools/development/workflow.mjs",
+        "tools/development/replay.mjs",
+        "tools/development/recover.mjs",
+        "tools/development/integrate.mjs",
+        "tests/developmentReplay.test.mjs",
+        "tests/developmentRecovery.test.mjs",
+        "tests/developmentWorkflow.test.mjs",
+        "tests/developmentIntegration.test.mjs"
+      ],
+      "tests": [
+        "tests/developmentReplay.test.mjs",
+        "tests/developmentRecovery.test.mjs",
+        "tests/developmentWorkflow.test.mjs",
+        "tests/developmentIntegration.test.mjs"
+      ],
+      "priority": 10
     }
   ]
 }

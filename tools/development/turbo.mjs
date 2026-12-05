@@ -55,7 +55,12 @@ schedule(jobs.keys());
 const baseSha = git('rev-parse', '--verify', '--end-of-options', base + '^{commit}').trim();
 const splitPaths = value => value.split('\0').filter(Boolean);
 const untracked = splitPaths(git('ls-files', '-z', '--others', '--exclude-standard'));
-const changed = [...new Set([...splitPaths(git('diff', '--name-only', '--no-renames', '-z', baseSha, '--')), ...untracked])].sort();
+// A repair may restore the earlier base exactly. Retain the repaired HEAD's
+// changed paths in the retry plan even when the ordinary diff is empty.
+const repairBase = mode === 'retry' && owner !== undefined
+  ? git('rev-parse', '--verify', '--end-of-options', owner + '^{commit}').trim() : undefined;
+const repairPaths = repairBase ? splitPaths(git('diff', '--name-only', '--no-renames', '-z', repairBase, '--')) : [];
+const changed = [...new Set([...splitPaths(git('diff', '--name-only', '--no-renames', '-z', baseSha, '--')), ...repairPaths, ...untracked])].sort();
 
 if (mode === 'check') {
   if (!jobs.has(owner)) throw new Error('Specify a registered owner');
@@ -96,7 +101,7 @@ if (mode === 'check') {
   const relevant = changed.filter(file => !/^(?:AGENTS\.md|ZERO_PROGRESS\.md|ZERO_MASTER_PLAN\.md|README\.md|docs\/.+\.md)$/.test(file));
   const unknown = relevant.filter(file => !fileOwners.has(file));
   const selected = affectedTasks(relevant.map(file => fileOwners.get(file)).filter(Boolean));
-  const plan = { base: baseSha, files: changed, unowned: unknown, waves: schedule(selected), full: unknown.length > 0 };
+  const plan = { base: baseSha, ...(repairBase && { repairBase }), files: changed, unowned: unknown, waves: schedule(selected), full: unknown.length > 0 };
   if (mode === 'plan') console.log(JSON.stringify(plan, null, 2));
   else await verify(plan);
 } else {
@@ -137,7 +142,14 @@ function run(binary, args, label) {
 }
 
 async function verify(plan) {
-  if (!existsSync(join(root, 'node_modules/tsx/package.json'))) throw new Error('Install lockfile dependencies with npm ci in the workspace');
+  const waves = plan.full ? [[...fullTestCommands().flat(), ...tasks.flatMap(task => task.tests)]]
+    : plan.waves.map(wave => wave.flatMap(id => jobs.get(id).tests));
+  const hasTsx = existsSync(join(root, 'node_modules/tsx/package.json'));
+  const nativeTests = new Set(['tests/developmentReplay.test.mjs', 'tests/developmentRecovery.test.mjs',
+    'tests/developmentWorkflow.test.mjs', 'tests/developmentIntegration.test.mjs']);
+  if (!hasTsx && waves.flat().some(file => !nativeTests.has(file))) {
+    throw new Error('Install lockfile dependencies with npm ci in the workspace');
+  }
   const stateDir = git('rev-parse', '--path-format=absolute', '--git-path', 'zero-development').trim();
   mkdirSync(stateDir, { recursive: true, mode: 0o700 });
   const lock = join(stateDir, 'verify.lock');
@@ -145,6 +157,7 @@ async function verify(plan) {
   const stateFile = join(stateDir, 'latest.json');
   const started = performance.now();
   function fingerprint() {
+    if (!existsSync(join(root, 'node_modules/.package-lock.json'))) return null;
     const environment = hashDevelopmentEnvironment(root);
     if (!environment) return null;
     const hash = createHash('sha256').update(environment).update(process.version).update(process.platform).update(process.arch);
@@ -155,7 +168,6 @@ async function verify(plan) {
       if (!lstatSync(path).isFile()) return null;
       hash.update(JSON.stringify(file)).update(createHash('sha256').update(readFileSync(path)).digest());
     }
-    if (!existsSync(join(root, 'node_modules/.package-lock.json'))) return null;
     return hash.update(readFileSync(join(root, 'node_modules/.package-lock.json'))).digest('hex');
   }
   const results = [];
@@ -174,8 +186,6 @@ async function verify(plan) {
       renameSync(temporary, stateFile);
       return summary;
     }
-    const waves = plan.full ? [[...fullTestCommands().flat(), ...tasks.flatMap(task => task.tests)]]
-      : plan.waves.map(wave => wave.flatMap(id => jobs.get(id).tests));
     for (const wave of waves) {
       const queue = [...new Set(wave)].filter(file => !completedTests.has(file));
       let next = 0;
@@ -186,7 +196,7 @@ async function verify(plan) {
             console.log(`REUSE ${file}`);
             results.push({ label: file, ms: 0, passed: true, reused: true });
           } else {
-            results.push(await run(process.execPath, ['--import', 'tsx', file], file));
+            results.push(await run(process.execPath, hasTsx ? ['--import', 'tsx', file] : [file], file));
           }
           completedTests.add(file);
         }

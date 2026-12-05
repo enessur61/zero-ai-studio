@@ -53,7 +53,7 @@ try {
     if (head() !== initialHead || existsSync(join(state, 'verify.lock'))) throw new Error('Verification workspace is not available');
     const before = identity(latest);
     const start = performance.now();
-    const child = spawnSync(process.execPath, ['tools/development/turbo.mjs', 'retry', base], { cwd: root, stdio: 'inherit' });
+    const child = spawnSync(process.execPath, ['tools/development/turbo.mjs', 'retry', base, ...(phase === 'after-repair' ? [initialHead] : [])], { cwd: root, stdio: 'inherit' });
     if (child.error) throw child.error;
     if (head() !== initialHead || existsSync(join(state, 'verify.lock')) || identity(latest) === before || ![0, 1].includes(child.status)) {
       save({ phase, status: 'unverified', elapsedMs: Math.round(performance.now() - start) });
