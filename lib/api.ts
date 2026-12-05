@@ -1,3 +1,4 @@
+import { assertPiperText } from '../src/zero/core/mediaContracts.ts';
 import { GEMINI_CAST_TTS_MODEL, type GeminiCastVoice } from './sceneSpeech.ts';
 import type { NarratorDirection } from './narratorDirection.ts';
 const DEFAULT_REQUEST_TIMEOUT_MS = 180_000;
@@ -208,6 +209,7 @@ export async function requestGeminiRoleVoice(text: string, voiceName: GeminiCast
 /** The self-hosted German narrator. Recover only the same pending job; no provider fallback. */
 export async function requestPiperVoiceover(text: string, signal?: AbortSignal): Promise<{ audioDataUrl: string; modelUsed: string }> {
   throwIfPiperAborted(signal);
+  assertPiperText(text, 'piper');
   const url = '/api/audio/tts/piper';
   const body = JSON.stringify({ text: text.trim(), speed: 0.96 });
   const key = await getStableIdempotencyKey(url, body);
