@@ -137,10 +137,12 @@ export async function prepareQwenCast<P extends RoleProject>(
         const journal = journaled ? await createRoleJobJournal(project.id, turn.speakerId, turn.text, voice) : undefined;
         const generateAndSave = async () => {
           signal?.throwIfAborted();
-          if (journal?.read()?.archived) throw new Error('Rollenaufnahme bereits archiviert. Episode neu öffnen.');
-          if (count >= maxNewTakes) throw new Error('Rollenaufnahmen gespeichert. Kostenloses Produktionskontingent dieses Durchlaufs erreicht; Episode fortsetzen.');
+          const pending = journal?.read();
+          if (pending?.archived) throw new Error('Rollenaufnahme bereits archiviert. Episode neu öffnen.');
+          if (pending && !pending.eventId) throw new Error('Vorheriger Sprachauftrag unbestätigt. Kein neuer Auftrag gestartet.');
+          if (!pending && count >= maxNewTakes) throw new Error('Rollenaufnahmen gespeichert. Kostenloses Produktionskontingent dieses Durchlaufs erreicht; Episode fortsetzen.');
           if (latest.assets.length >= 200) throw new Error('Projekt-Assetlimit erreicht.');
-          count++;
+          if (!pending) count++;
           const url = await io.synthesize(turn, voice, signal, journal);
           signal?.throwIfAborted();
           if (!url.startsWith('data:audio/wav;base64,') || url.length > 3 * 1024 * 1024) throw new Error('Ungültige Qwen-Sprachaufnahme.');
