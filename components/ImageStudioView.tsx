@@ -1,3 +1,4 @@
+import { useGoalHandoff, type GoalHandoff } from '../src/zero/workspace/useGoalHandoff.ts';
 import { detectFilmStyleIntent, FILM_STYLES } from '../lib/filmStyleIntent.ts';
 import { useStudioDraft } from '../lib/useStudioDraft.ts';
 import { useState } from 'react';
@@ -17,6 +18,7 @@ import { type ImageFilterPreset, processImageLocally } from '../lib/localImagePr
 import type { CharacterProfile, StudioProject } from '../types/zero.ts';
 
 interface ImageStudioViewProps {
+  goalHandoff?: GoalHandoff;
   characters: CharacterProfile[];
   projects: StudioProject[];
   onProjectUpdated: (p: StudioProject) => void;
@@ -68,6 +70,7 @@ export function ImageStudioView({
   characters,
   projects,
   onProjectUpdated,
+  goalHandoff,
 }: ImageStudioViewProps) {
   const [prompt, setPrompt] = useStudioDraft<string>('image-prompt',
     'Regnerische Berliner Straße bei Nacht, nasse Pflastersteine mit warmen Laternenreflexionen, Neo-Noir Kinostil'
@@ -105,6 +108,8 @@ export function ImageStudioView({
   const [analyzing, setAnalyzing] = useState(false);
   const [processingLocal, setProcessingLocal] = useState(false);
   const [generating, setGenerating] = useState(false);
+
+  useGoalHandoff(goalHandoff, setPrompt, !generating && !analyzing && !processingLocal && !savingToProject);
 
   async function handleGenerate(e: React.FormEvent) {
     e.preventDefault();
