@@ -1,3 +1,4 @@
+import { PIPER_WORKER_MAX_CHARS } from '../src/zero/core/mediaContracts.ts';
 import type { Request, RequestHandler, Response as ExpressResponse } from 'express';
 import { createHash } from 'node:crypto';
 import { resolvePiperReplay } from './piperWorkerClient.ts';
@@ -47,7 +48,7 @@ export function createPiperTtsHandler(deps: PiperTtsHandlerDependencies): Reques
     const rawSpeed = Number(req.body?.speed ?? 1);
     const speed = Number.isFinite(rawSpeed) ? Math.min(1.25, Math.max(0.75, rawSpeed)) : 1;
     if (!text) { res.status(400).json({ error: 'Text für Piper fehlt.' }); return; }
-    if (text.length > 5000) { res.status(400).json({ error: 'Piper unterstützt maximal 5.000 Zeichen pro WAV-Datei.' }); return; }
+    if (text.length > PIPER_WORKER_MAX_CHARS) { res.status(400).json({ error: 'Piper unterstützt maximal 5.000 Zeichen pro WAV-Datei.' }); return; }
     const suppliedKey = req.get('Idempotency-Key')?.trim();
     if (!suppliedKey || !/^[A-Za-z0-9._:-]{8,200}$/.test(suppliedKey)) {
       res.status(400).json({ error: 'Ungültiger Idempotency-Key.' }); return;
