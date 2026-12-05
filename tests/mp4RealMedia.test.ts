@@ -99,6 +99,39 @@ for (const fixture of fixtures) {
   assertMp4TimelineMatches(timeline, fixture.duration, true);
   assert.throws(() => assertMp4TimelineMatches(timeline, fixture.duration + 1, true));
   console.log('Real FFmpeg metadata passed:', fixture.name, timeline.avDurationDeltaSec);
+  if (fixture.name === 'classic 4s') {
+    // Duplicate the authentic video track with a distinct ID. This is a
+    // deliberately mutated metadata fixture, not a decodable media file.
+    const moov = ranges.find(r => r.bytes.toString('ascii', 4, 8) === 'moov' && r.bytes.readUInt32BE(0) === r.bytes.length);
+    assert.ok(moov);
+    let clonedTrack: Buffer | undefined;
+    for (let offset = 8; offset < moov.bytes.length;) {
+      const size = moov.bytes.readUInt32BE(offset);
+      assert.ok(size >= 8 && offset + size <= moov.bytes.length);
+      if (moov.bytes.toString('ascii', offset + 4, offset + 8) === 'trak') {
+        const candidate = Buffer.from(moov.bytes.subarray(offset, offset + size));
+        for (let child = 8; child < candidate.length;) {
+          const childSize = candidate.readUInt32BE(child);
+          assert.ok(childSize >= 8 && child + childSize <= candidate.length);
+          if (candidate.toString('ascii', child + 4, child + 8) === 'tkhd') {
+            const idOffset = child + 8 + (candidate[child + 8] === 1 ? 20 : 12);
+            if (candidate.readUInt32BE(idOffset) === timeline.video.id) {
+              candidate.writeUInt32BE(999, idOffset);
+              clonedTrack = candidate;
+            }
+            break;
+          }
+          child += childSize;
+        }
+      }
+      if (clonedTrack) break;
+      offset += size;
+    }
+    assert.ok(clonedTrack);
+    const ambiguousMoov = Buffer.concat([moov.bytes, clonedTrack]);
+    ambiguousMoov.writeUInt32BE(ambiguousMoov.length, 0);
+    await assert.rejects(inspectMp4Timeline(new Blob([new Uint8Array(ambiguousMoov)])), /genau einen Videotrack/);
+  }
 }
 
 // Optional full-file mode: use the same validators against actual on-disk
