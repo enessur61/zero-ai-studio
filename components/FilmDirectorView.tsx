@@ -24,7 +24,7 @@ import { suggestProjectMusic } from '../lib/productionMedia.ts';
 import { audioFileDataUrl, renderFilmCast } from '../lib/filmCastAudio.ts';
 import { checkQwenAvailability, generateQwenGermanTake, prepareQwenCast, qwenRoleLabel, QWEN_ROLE_MODEL, type QwenGermanVoice } from '../lib/zeroGpuVoice.ts';
 import type { LocalVoiceSwitch } from '../lib/localVoiceFallback.ts';
-import { GEMINI_CAST_TTS_MODEL, GEMINI_CAST_VOICES, isGeminiCastVoice, sceneSpeechText, spokenGermanText, type GeminiCastVoice } from '../lib/sceneSpeech.ts';
+import { GEMINI_CAST_TTS_MODEL, GEMINI_CAST_VOICES, isGeminiCastVoice, sceneSpeechText, spokenGermanText, spokenQwenText, type GeminiCastVoice } from '../lib/sceneSpeech.ts';
 import { actorDirectionForLine, actorMotionDirection, narratorDirectionForScene, type NarratorDirection } from '../lib/narratorDirection.ts';
 import { shareOrDownloadVideo } from '../lib/videoExport.ts';
 import { SubtitleDownloadButton } from './SubtitleDownloadButton.tsx';
@@ -133,7 +133,7 @@ export function FilmDirectorView({
   const requestNarration = async (text: string, direction?: NarratorDirection, signal?: AbortSignal) => {
     if (voiceMode === 'gemini') return { audioDataUrl: await requestGeminiRoleVoice(spokenGermanText(text), 'Charon', signal, direction),
       modelUsed: GEMINI_CAST_TTS_MODEL };
-    if (voiceMode === 'qwen') return { audioDataUrl: await audioFileDataUrl(await generateQwenGermanTake(spokenGermanText(text), 'Ryan', signal)), modelUsed: QWEN_ROLE_MODEL };
+    if (voiceMode === 'qwen') return { audioDataUrl: await audioFileDataUrl(await generateQwenGermanTake(spokenQwenText(text), 'Ryan', signal)), modelUsed: QWEN_ROLE_MODEL };
     const generate = voiceMode === 'device' ? synthesizeDevicePiper : voiceMode === 'piper' ? requestPiperVoiceover : synthesizeLocalNarration;
     return generate(spokenGermanText(text), signal);
   };
@@ -706,7 +706,7 @@ export function FilmDirectorView({
         }, {
           synthesize: async (turn, voice, activeSignal, journal) => {
             if (isCurrentProduction()) setProductionProgress({ percent: 15, label: `ZERO erzeugt die Rollenaufnahme für ${speakerLabel(turn.speakerId)} …` });
-            const wav = await generateQwenGermanTake(spokenGermanText(turn.text), voice, activeSignal, fetch, journal);
+            const wav = await generateQwenGermanTake(spokenQwenText(turn.text), voice, activeSignal, fetch, journal);
             const url = await audioFileDataUrl(wav);
             if (!(await measureVoiceDuration?.(url, activeSignal))) throw new Error('Qwen lieferte eine nicht hörbare Rollenaufnahme.');
             return url;
@@ -1226,7 +1226,7 @@ export function FilmDirectorView({
           }
           if (latest.assets.length >= 200) throw new Error('Projekt-Assetlimit erreicht.');
           const label = qwenRoleLabel(turn.speakerId, voice);
-          const audio = await generateQwenGermanTake(spokenGermanText(turn.text), voice, signal, fetch, journal);
+          const audio = await generateQwenGermanTake(spokenQwenText(turn.text), voice, signal, fetch, journal);
           const url = await audioFileDataUrl(audio);
           signal.throwIfAborted();
           const saved = await apiRequest<{ asset: ProjectAsset; project: StudioProject }>(
