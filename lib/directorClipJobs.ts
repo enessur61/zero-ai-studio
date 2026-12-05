@@ -1,3 +1,4 @@
+import { validZeroGpuResultPath } from '../src/zero/core/mediaContracts.ts';
 import type { DirectorClipModel } from './directorModelRouter.ts';
 
 type JobStore = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
@@ -36,8 +37,7 @@ export function createDirectorClipJournal(projectId: string, sceneId: string, st
     try { job = JSON.parse(raw); } catch { throw new Error('Video-Auftragscheckpoint beschädigt. Kein neuer KI-Auftrag gestartet.'); }
     if (!job || !isSignature(job.signature) || !isDirectorClipEndpoint(job.model, job.endpoint) ||
         (job.eventId !== undefined && !isZeroGpuEventId(job.eventId)) ||
-        (job.resultPath !== undefined && (!job.eventId || typeof job.resultPath !== 'string' || job.resultPath.length > 4096 ||
-          !/^\/(?:gradio_api\/)?file=/.test(job.resultPath)))) {
+        (job.resultPath !== undefined && (!job.eventId || !validZeroGpuResultPath(job.resultPath)))) {
       throw new Error('Video-Auftragscheckpoint ungültig. Kein neuer KI-Auftrag gestartet.');
     }
     return job;
@@ -61,7 +61,8 @@ export function createDirectorClipJournal(projectId: string, sceneId: string, st
     },
     result(signature: string, path: string) {
       const job = read();
-      if (!job?.eventId || job.signature !== signature || path.length > 4096 || !/^\/(?:gradio_api\/)?file=/.test(path)) {
+      if (!job?.eventId || job.signature !== signature || !validZeroGpuResultPath(path) ||
+          (job.resultPath !== undefined && job.resultPath !== path)) {
         throw new Error('Video-Auftragsergebnis kann nicht zugeordnet werden.');
       }
       save({ ...job, resultPath: path });
