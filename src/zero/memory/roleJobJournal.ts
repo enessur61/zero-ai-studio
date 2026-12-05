@@ -1,15 +1,12 @@
+import { validZeroGpuResultPath } from '../core/mediaContracts.ts';
 import { productionSignature } from '../../../lib/productionSignature.ts';
 
 type Store = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
 export interface RoleJob { eventId?: string; resultPath?: string; archived?: true; assetId?: string }
 export const validRoleEvent = (value: unknown): value is string => typeof value === 'string' && /^[\w-]{1,128}$/.test(value);
 
-/** Persist only a relative, query-free result path on the pinned Qwen host. */
-export function validRoleResultPath(value: unknown): value is string {
-  if (typeof value !== 'string' || value.length > 4096 || !/^\/(?:gradio_api\/)?file=/.test(value) || /[?#\\\x00-\x20]/u.test(value)) return false;
-  const url = new URL(value, 'https://qwen-qwen3-tts.hf.space');
-  return url.origin === 'https://qwen-qwen3-tts.hf.space' && url.pathname === value;
-}
+/** Retain the public role-journal validator name for existing callers. */
+export const validRoleResultPath = validZeroGpuResultPath;
 
 /** No dialogue or audio is stored here, only a content-addressed key and job ID.
  * A submission with unknown outcome remains blocked; never automatically POST twice. */
