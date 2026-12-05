@@ -35,7 +35,7 @@ export async function completeFilmVoiceovers(input: readonly FilmScene[], option
   }
   for (let index = 0; options.generate && index < scenes.length; index++) {
     check();
-    const scene = scenes[index];
+    let scene = scenes[index];
     if (scene.audioDataUrl) {
       if (!options.validate || await options.validate(scene.audioDataUrl, options.signal)) {
         check();
@@ -43,7 +43,8 @@ export async function completeFilmVoiceovers(input: readonly FilmScene[], option
       }
       check();
       warnings.push(`Szene ${scene.index}: Die vorhandene Sprecheraufnahme war stumm oder beschädigt und wird neu erzeugt.`);
-      scenes[index] = { ...scene, audioDataUrl: undefined, voiceover: undefined };
+      scene = { ...scene, audioDataUrl: undefined, voiceover: undefined };
+      scenes[index] = scene;
     }
     const sourceText = sceneSpeechText(scene);
     if (!sourceText) {
