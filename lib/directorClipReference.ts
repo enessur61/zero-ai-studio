@@ -20,7 +20,10 @@ export async function prepareDirectorClipReference(
 ): Promise<{ image?: Blob; continuesShot: boolean; warning?: string }> {
   signal?.throwIfAborted();
   const cast = [...new Set(scene.characterIds ?? [])];
-  const portrait = cast.length === 1 ? characters.find(character => character.id === cast[0])?.referenceImageUrl : undefined;
+  // Missing metadata is not a competing portrait; different nonempty references are.
+  const portraits = new Set(cast.length === 1 ? characters.filter(character => character.id === cast[0])
+    .map(character => character.referenceImageUrl).filter((url): url is string => Boolean(url?.trim())) : []);
+  const portrait = portraits.size === 1 ? [...portraits][0] : undefined;
   const localImage = [scene.imageUrl, portrait].find(url => url && supportedImage(url));
   const previous = scenes[scenes.findIndex(item => item.id === scene.id) - 1];
   const prior = previous && archived.has(previous.id)
@@ -38,7 +41,9 @@ export async function prepareDirectorClipReference(
       warning = 'Letztes Schnittbild nicht verfügbar. ZERO verwendet die vorhandene Bildreferenz.';
     }
   }
-  if (!localImage) return { continuesShot: false };
+  if (!localImage) return portraits.size > 1
+    ? { continuesShot: false, warning: 'Widersprüchliche Figurenreferenzen im Archiv. ZERO wählt kein beliebiges Porträt.' }
+    : { continuesShot: false };
   const response = await fetch(localImage, { signal, redirect: 'error', credentials: 'same-origin' });
   if (!response.ok) throw new Error('Die gespeicherte Bildreferenz konnte nicht geladen werden.');
   const image = await response.blob();

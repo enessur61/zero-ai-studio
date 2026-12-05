@@ -52,12 +52,15 @@ export function blockedAutomaticAssetUrls(assets: readonly AssignableVoiceAsset[
 export function assignMatchingVoiceAssets<T extends AssignableVoiceScene>(scenes: readonly T[], assets: readonly AssignableVoiceAsset[], preferredVoice?: VoiceModelPreference): { scenes: T[]; assigned: number } {
   const blocked = blockedAutomaticAssetUrls(assets, 'audio');
   const matches = new Map<string, Map<string, AssignableVoiceAsset>>();
+  const attachedIdentities = new Map<string, { text?: string; model?: string }>();
   for (const asset of assets) {
-    if (asset.type !== 'audio' || !asset.sourceText || !asset.url || asset.url.startsWith('blob:')) continue;
+    if (asset.type !== 'audio' || !asset.url || asset.url.startsWith('blob:')) continue;
     // Role recordings must never fill a generic scene slot by text alone.
     if (blocked.has(asset.url)) continue;
+    const text = asset.sourceText ? normalized(asset.sourceText) : '';
+    const identity = attachedIdentities.get(asset.url);
+    attachedIdentities.set(asset.url, { text: identity?.text ?? (text || undefined), model: identity?.model ?? (asset.modelId || undefined) });
     if (preferredVoice && !selectedModelIds[preferredVoice].includes(asset.modelId ?? '')) continue;
-    const text = normalized(asset.sourceText);
     if (!text) continue;
     const urls = matches.get(text) ?? new Map<string, AssignableVoiceAsset>();
     const previous = urls.get(asset.url);
@@ -74,8 +77,12 @@ export function assignMatchingVoiceAssets<T extends AssignableVoiceScene>(scenes
         normalized(scene.voiceover.sourceText) === text;
       return currentCast ? scene : { ...scene, audioDataUrl: undefined, voiceover: undefined };
     }
-    const stale = Boolean(scene.voiceover && (roleBound(scene.voiceover.modelId) ||
-      normalized(scene.voiceover.sourceText) !== text));
+    const attached = scene.audioDataUrl ? attachedIdentities.get(scene.audioDataUrl) : undefined;
+    // A pre-attached URL is not stronger evidence than contradictory archive metadata.
+    const stale = Boolean((scene.audioDataUrl && blocked.has(scene.audioDataUrl)) ||
+      (attached?.text !== undefined && attached.text !== text && Boolean(attached.model || scene.voiceover)) ||
+      (attached?.model && scene.voiceover && attached.model !== scene.voiceover.modelId) ||
+      (scene.voiceover && (roleBound(scene.voiceover.modelId) || normalized(scene.voiceover.sourceText) !== text)));
     const candidates = matches.get(text);
     // Contradictory attached metadata cannot be repaired by relabelling the same bytes.
     const urls = stale && scene.audioDataUrl && candidates?.has(scene.audioDataUrl)

@@ -22,10 +22,12 @@ export function rankZeroTextCandidates(ids: readonly string[], task: ZeroTextTas
 export type AutomaticVoice = 'device' | 'piper';
 /** No unconsented public TTS and no silent eSpeak downgrade. A loaded own
  * Piper worker avoids downloading the same voice on the phone. */
-export function chooseAutomaticFilmVoice(piperStatus: unknown, deviceRuntime: boolean): AutomaticVoice | null {
-  if (piperStatus === 'loaded') return 'piper';
-  if (deviceRuntime) return 'device';
-  if (piperStatus === 'unloaded') return 'piper';
+export function chooseAutomaticFilmVoice(piperStatus: unknown, deviceRuntime: boolean, text?: string): AutomaticVoice | null {
+  const workerFits = text === undefined || piperTextFits(text, 'piper');
+  const deviceFits = text === undefined || piperTextFits(text, 'device');
+  if (workerFits && piperStatus === 'loaded') return 'piper';
+  if (deviceFits && deviceRuntime) return 'device';
+  if (workerFits && piperStatus === 'unloaded') return 'piper';
   return null;
 }
 
@@ -42,7 +44,7 @@ export async function synthesizeAutomaticThorsten<T>(
   adapters: { device: (text: string) => Promise<T>; piper: (text: string) => Promise<T> },
 ): Promise<{ recording: T; engine: AutomaticVoice; switched: boolean }> {
   const workerEligible = piperTextFits(text, 'piper') ? workerStatus : undefined;
-  const engine = chooseAutomaticFilmVoice(workerEligible, deviceRuntime && piperTextFits(text, 'device'));
+  const engine = chooseAutomaticFilmVoice(workerEligible, deviceRuntime, text);
   if (!engine) throw new Error('ZERO AUTO: Keine kostenlose Thorsten-Stimme für diese Textlänge verfügbar. Keine automatische Kürzung.');
   try {
     return { recording: await adapters[engine](text), engine, switched: false };

@@ -686,7 +686,17 @@ export function FilmDirectorView({
         const spoken = spokenGermanText(text);
         if (selectedVoice === 'gemini') return { audioDataUrl: await generateGeminiLine(text, 'Charon', signal, direction), modelUsed: GEMINI_CAST_TTS_MODEL };
         if (selectedVoice === 'qwen') throw new Error('Die Qwen-Erzähleraufnahme muss zuerst im Rollenarchiv gespeichert werden. Episode fortsetzen.');
+        // AUTO checks the actual spoken text before invoking either runtime.
+        // Explicit and resumed voice selections retain their existing contract.
+        const automaticRuntime = !resumeProjectId && !localFinish && autoVoice
+          ? chooseAutomaticFilmVoice(autoPiperStatus, Boolean(deviceVoice && !usePiperAlternate), spoken)
+          : undefined;
+        if (automaticRuntime === null) throw new Error('ZERO AUTO: Keine kostenlose Thorsten-Stimme für diese Textlänge verfügbar. Keine automatische Kürzung.');
         await ensureNarrationReady(signal);
+        signal?.throwIfAborted();
+        if (automaticRuntime === 'piper' && deviceVoice && !usePiperAlternate) {
+          return requestPiperVoiceover(spoken, signal);
+        }
         if (deviceVoice && !usePiperAlternate) {
           try {
             return await deviceVoice.synthesize(spoken, signal);

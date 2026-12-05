@@ -18,12 +18,15 @@
         "lib/directorModelRouter.ts",
         "tests/directorModelRouter.test.ts",
         "src/zero/core/modelEligibility.ts",
-        "tests/zeroCapabilityKernel.test.ts"
+        "tests/zeroCapabilityKernel.test.ts",
+        "lib/intelligentModelRouter.ts"
       ],
       "tests": [
         "tests/directorModelRouter.test.ts",
         "tests/zeroCapabilityKernel.test.ts",
-        "tests/filmProviderReadiness.test.ts"
+        "tests/filmProviderReadiness.test.ts",
+        "tests/intelligentModelRouter.test.ts",
+        "tests/productionVoiceIdentity.test.ts"
       ]
     },
     {
@@ -44,11 +47,15 @@
       "id": "continuity",
       "files": [
         "src/routes/continuity.ts",
-        "tests/continuityRoutes.test.ts"
+        "tests/continuityRoutes.test.ts",
+        "lib/directorClipReference.ts",
+        "tests/directorPortraitIdentity.test.ts"
       ],
       "tests": [
         "tests/continuityRoutes.test.ts",
-        "tests/continuity.test.ts"
+        "tests/continuity.test.ts",
+        "tests/sceneClipContinuity.test.ts",
+        "tests/directorPortraitIdentity.test.ts"
       ]
     },
     {
@@ -120,12 +127,17 @@
       "priority": 20,
       "files": [
         "lib/filmVoicePreparation.ts",
-        "tests/filmVoicePreparation.test.ts"
+        "tests/filmVoicePreparation.test.ts",
+        "lib/autoVoiceAssets.ts",
+        "tests/productionVoiceIdentity.test.ts"
       ],
       "tests": [
         "tests/filmVoicePreparation.test.ts",
         "tests/voiceCheckpoint.test.ts",
-        "tests/filmCastAudio.test.ts"
+        "tests/filmCastAudio.test.ts",
+        "tests/autoVoiceAssets.test.ts",
+        "tests/voiceModelSelection.test.ts",
+        "tests/productionVoiceIdentity.test.ts"
       ]
     },
     {
