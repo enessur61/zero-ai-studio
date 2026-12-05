@@ -733,3 +733,21 @@ console.log('Film production pipeline tests passed: autonomous order, durable cl
   }), /Bild-, Bewegungs- oder Tonregie/);
   assert.equal(requested, false);
 }
+
+
+// A synchronous progress observer may cancel before the next external operation.
+for (const stage of ['script', 'video', 'saving', 'rendering'] as const) {
+  const controller = new AbortController();
+  const project = makeProject([makeScene(1, 8)]);
+  const calls: string[] = [];
+  await assert.rejects(runAutonomousFilmProduction({
+    createDraft: async () => { calls.push('script'); return { project }; },
+    generateVideoClip: async () => { calls.push('video'); return null; },
+    saveProject: async (_id, scenes) => { calls.push('saving'); return { ...project, scenes }; },
+    renderVideo: async () => { calls.push('rendering'); return makeVideo(8); },
+  }, progress => {
+    if (progress.stage === stage) controller.abort();
+  }, controller.signal), error => error instanceof Error && error.name === 'AbortError');
+  assert.deepEqual(calls, ['script', 'video', 'saving', 'rendering'].slice(0, ['script', 'video', 'saving', 'rendering'].indexOf(stage)),
+    `Aborted ${stage} must not start another external operation`);
+}
