@@ -66,9 +66,10 @@ if (mode === 'check') {
   // Read-only, bounded handoff for an existing task. No LLM, npm or provider call.
   // A full-index Git diff is reusable as a patch against the stated base, rather
   // than regenerating already written code. Never present an incomplete diff as one.
-  const task = jobs.get(owner);
-  if (!task) throw new Error('Specify a registered owner');
-  const scoped = changed.filter(file => fileOwners.get(file) === owner);
+  const owners = (owner ?? '').split(',');
+  const requested = new Set(owners);
+  if (requested.size !== owners.length || owners.some(id => !jobs.has(id))) throw new Error('Specify unique registered owners separated by commas');
+  const scoped = changed.filter(file => requested.has(fileOwners.get(file)));
   const omitted = scoped.filter(file => untracked.includes(file));
   const tracked = scoped.filter(file => !omitted.includes(file));
   const limit = 48 * 1024;
@@ -84,10 +85,11 @@ if (mode === 'check') {
       reason = 'patch-budget';
     }
   }
-  const selected = affectedTasks([owner]);
+  const selected = affectedTasks(owners);
   const tests = [...new Set(schedule(selected).flatMap(wave => wave.flatMap(id => jobs.get(id).tests)))];
-  console.log(JSON.stringify({ base: baseSha, owner, files: task.files, changed: scoped,
-    outsideTask: changed.filter(file => fileOwners.get(file) !== owner),
+  console.log(JSON.stringify({ base: baseSha, ...(owners.length === 1 ? { owner } : { owners }),
+    files: owners.flatMap(id => jobs.get(id).files), changed: scoped,
+    outsideTask: changed.filter(file => !requested.has(fileOwners.get(file))),
     missingTests: tests.filter(file => !existsSync(join(root, file))), tests,
     omitted, patch, ...(reason && { reason }) }));
 } else if (mode === 'plan' || mode === 'verify' || mode === 'retry') {

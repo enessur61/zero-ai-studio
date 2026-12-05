@@ -127,3 +127,54 @@ test('context returns an exact, scoped patch and dependent tests without install
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+
+test('one context packet reconstructs multiple owned tasks and deduplicates shared checks', () => {
+  const root = mkdtempSync(join(tmpdir(), 'zero-turbo-batch-'));
+  const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  try {
+    mkdirSync(join(root, 'tools/development'), { recursive: true });
+    mkdirSync(join(root, 'tests'));
+    for (const name of ['turbo.mjs', 'cacheInputs.mjs']) copyFileSync(new URL('./' + name, import.meta.url), join(root, 'tools/development', name));
+    const write = (file, value) => writeFileSync(join(root, file), value);
+    for (const name of ['a.js', 'b.js', 'c.js']) write(name, 'before\n');
+    write('tests/shared.test.ts', '// shared fixture\n');
+    write('tools/development/tasks.json', JSON.stringify({ tasks: [
+      { id: 'a', files: ['a.js', 'new.js'], tests: ['tests/shared.test.ts'] },
+      { id: 'b', files: ['b.js'], tests: ['tests/shared.test.ts', 'tests/b.test.ts'] },
+      { id: 'c', files: ['c.js'], tests: ['tests/c.test.ts'] },
+      { id: 'integration', files: [], after: ['a', 'b'], tests: ['tests/integration.test.ts'] },
+    ] }));
+    git('init', '-q'); git('add', '.');
+    git('-c', 'user.name=ZERO Test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'fixture');
+    const base = git('rev-parse', 'HEAD').trim();
+    const launch = owners => spawnSync(process.execPath, ['tools/development/turbo.mjs', 'context', base, owners], { cwd: root, encoding: 'utf8' });
+    const packet = owners => { const result = launch(owners); assert.equal(result.status, 0, result.stderr); return JSON.parse(result.stdout); };
+    write('a.js', 'after a\n'); write('b.js', 'after b\n'); write('c.js', 'OUTSIDE_TASK\n');
+    const single = packet('a');
+    assert.equal(single.owner, 'a'); assert.equal('owners' in single, false);
+    const result = packet('a,b');
+    assert.deepEqual(result.owners, ['a', 'b']);
+    assert.deepEqual(result.changed, ['a.js', 'b.js']);
+    assert.deepEqual(result.outsideTask, ['c.js']);
+    assert.deepEqual(result.tests, ['tests/shared.test.ts', 'tests/b.test.ts', 'tests/integration.test.ts']);
+    assert.deepEqual(result.missingTests, ['tests/b.test.ts', 'tests/integration.test.ts']);
+    assert.doesNotMatch(JSON.stringify(result), /OUTSIDE_TASK/);
+    const expected = ['a.js','b.js'].map(file => git('hash-object', file).trim());
+    git('restore', '--', 'a.js', 'b.js');
+    execFileSync('git', ['apply', '--check', '-'], { cwd: root, input: result.patch });
+    execFileSync('git', ['apply', '-'], { cwd: root, input: result.patch });
+    assert.deepEqual(['a.js','b.js'].map(file => git('hash-object', file).trim()), expected);
+    for (const invalid of ['a,a','a,unknown','a,','a, b']) assert.notEqual(launch(invalid).status, 0, invalid);
+    write('new.js', 'UNTRACKED_OWNED_CONTENT\n');
+    const partial = packet('a,b');
+    assert.equal(partial.patch, null); assert.equal(partial.reason, 'untracked-files');
+    assert.deepEqual(partial.omitted, ['new.js']);
+    rmSync(join(root, 'new.js'));
+    write('a.js', 'a'.repeat(26 * 1024)); write('b.js', 'b'.repeat(26 * 1024));
+    assert.notEqual(packet('a').patch, null); assert.notEqual(packet('b').patch, null);
+    assert.equal(packet('a,b').patch, null); assert.equal(packet('a,b').reason, 'patch-budget');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
