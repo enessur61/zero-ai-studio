@@ -1,0 +1,66 @@
+/** Offline compiler for the existing film pipeline. A plan describes potential
+ * dependencies only: it is not permission to call a provider or reuse a clip. */
+export const MAX_PRODUCTION_SECONDS = 1200;
+export const MAX_FULL_CLIP_SCENES = 120;
+export const MAX_FULL_CLIP_SECONDS = 10;
+export type ProductionMode = 'full-clips' | 'archive-cut' | 'storyboard';
+export type ProductionNodeKind = 'image' | 'voice' | 'timing' | 'visual' | 'mix' | 'export';
+export interface ProductionNode {
+  readonly id: string;
+  readonly kind: ProductionNodeKind;
+  readonly sceneId?: string;
+  readonly dependsOn: readonly string[];
+}
+export interface ProductionGraph {
+  readonly version: 1;
+  readonly mode: ProductionMode;
+  readonly durationSec: number;
+  readonly nodes: readonly ProductionNode[];
+}
+type SceneInput = { id: string; title: string; durationSec: number };
+const idFor = (scene: SceneInput, kind: 'image' | 'voice' | 'visual') => `scene:${kind}:${scene.id}`;
+
+/** Compile in dependency order, preserving authored scene order. Image and voice
+ * nodes resolve existing assets as well as missing work; they make no promise
+ * that any particular model is available. The shared timing node conservatively
+ * represents the current pipeline's global speech-duration allocation. */
+export function compileProductionGraph(scenes: readonly SceneInput[], mode: ProductionMode): ProductionGraph {
+  if (!Array.isArray(scenes) || !scenes.length) throw new Error('ZERO hat keinen gültigen Szenenplan geliefert.');
+  if (new Set(scenes.map(scene => scene.id)).size !== scenes.length || scenes.some(scene => typeof scene.id !== 'string' || !scene.id.trim())) {
+    throw new Error('Der Szenenplan enthält ungültige oder doppelte Szenen-IDs.');
+  }
+  const durationSec = scenes.reduce((sum, scene) => {
+    if (!Number.isFinite(scene.durationSec) || scene.durationSec <= 0) throw new Error(`Ungültige Szenendauer in „${scene.title}“.`);
+    return sum + scene.durationSec;
+  }, 0);
+  if (durationSec > MAX_PRODUCTION_SECONDS) throw new Error(`Produktion gestoppt: ${durationSec}s überschreiten das harte 20-Minuten-Limit.`);
+  if (mode === 'full-clips') {
+    if (scenes.length > MAX_FULL_CLIP_SCENES) throw new Error('Vollständiger LTX-Clip-Modus: höchstens 120 Szenen und 1200 Sekunden.');
+    if (scenes.some(scene => scene.durationSec > MAX_FULL_CLIP_SECONDS)) throw new Error('LTX 2.3 unterstützt hier höchstens 10 Sekunden pro Szene. Längere Szenen müssen vor der KI-Produktion geteilt werden.');
+  }
+  const nodes: ProductionNode[] = [];
+  for (const scene of scenes) {
+    nodes.push({ id: idFor(scene, 'image'), kind: 'image', sceneId: scene.id, dependsOn: [] },
+      { id: idFor(scene, 'voice'), kind: 'voice', sceneId: scene.id, dependsOn: [] });
+  }
+  nodes.push({ id: 'timing', kind: 'timing', dependsOn: scenes.map(scene => idFor(scene, 'voice')) });
+  for (const [index, scene] of scenes.entries()) {
+    nodes.push({ id: idFor(scene, 'visual'), kind: 'visual', sceneId: scene.id,
+      dependsOn: ['timing', idFor(scene, 'image'), ...(mode === 'full-clips' && index > 0 ? [idFor(scenes[index - 1], 'visual')] : [])] });
+  }
+  nodes.push({ id: 'mix', kind: 'mix', dependsOn: ['timing', ...scenes.map(scene => idFor(scene, 'voice'))] });
+  nodes.push({ id: 'export', kind: 'export', dependsOn: ['mix', ...scenes.map(scene => idFor(scene, 'visual'))] });
+  return { version: 1, mode, durationSec, nodes };
+}
+
+/** Return potential downstream impact in graph order, not an instruction to
+ * invalidate archives. Exact media signatures still decide safe reuse. */
+export function affectedProductionNodes(graph: ProductionGraph, changedIds: readonly string[]): string[] {
+  const known = new Set(graph.nodes.map(node => node.id));
+  if (changedIds.some(id => !known.has(id))) throw new Error('Unbekannter Produktionsknoten.');
+  const affected = new Set(changedIds);
+  for (const node of graph.nodes) {
+    if (node.dependsOn.some(id => affected.has(id))) affected.add(node.id);
+  }
+  return graph.nodes.filter(node => affected.has(node.id)).map(node => node.id);
+}
