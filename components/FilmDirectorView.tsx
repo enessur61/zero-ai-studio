@@ -1,3 +1,4 @@
+import { assertRequiredLipSyncPlan } from '../src/zero/compiler/lipSyncPlan.ts';
 import { useGoalHandoff, type GoalHandoff } from '../src/zero/workspace/useGoalHandoff.ts';
 import { previewSceneTextImpact } from '../lib/productionGraph.ts';
 import { createVoiceCheckpoint } from '../lib/voiceCheckpoint.ts';
@@ -909,6 +910,15 @@ export function FilmDirectorView({
           const originalIdea = project.directorInput?.idea ?? (resumeProjectId ? undefined : idea);
           const allowSeparateTrack = originalIdea !== undefined && mayUseSeparateDialogueTrack(originalIdea);
           const wantsLipSync = originalIdea !== undefined && !mayUseSeparateDialogueTrack(originalIdea);
+          assertRequiredLipSyncPlan({
+            required: wantsLipSync, sendClipReferences, sendAudioReferences, useVoice,
+            scenes: project.scenes.map(scene => ({
+              title: scene.title,
+              hasCharacterDialogue: Boolean(scene.dialogueText?.trim() || scene.speechTurns?.some(turn => turn.speakerId !== 'narrator' && turn.text.trim())),
+              singleActorDialogue: scene.characterIds?.length === 1 && hasActorDialogue(scene),
+              hasVoiceAudio: Boolean(scene.audioDataUrl && voiceTimingContext),
+            })),
+          });
           async function prepareInput(scene: StudioProject['scenes'][number], durationSec: number, previous: ReadonlyMap<string, string>, signal?: AbortSignal) {
               const { image, continuesShot, warning } = sendClipReferences
                 ? await prepareDirectorClipReference(project.scenes, scene, project.id, previous, characters, signal)
