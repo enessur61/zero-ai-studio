@@ -1,3 +1,4 @@
+import { QWEN_ROLE_MAX_CHARS } from '../src/zero/core/mediaContracts.ts';
 import { createRoleJobJournal, validRoleEvent, validRoleResultPath } from '../src/zero/memory/roleJobJournal.ts';
 import { withDirectorClipJobLock } from './directorClipJobs.ts';
 import { ZeroGpuProductionPausedError } from './zeroGpuDiagnostics.ts';
@@ -21,7 +22,7 @@ type RoleJournal = Awaited<ReturnType<typeof createRoleJobJournal>>;
 
 export async function generateQwenGermanTake(text: string, voice: QwenGermanVoice, signal?: AbortSignal, fetcher: typeof fetch = fetch, journal?: RoleJournal): Promise<Blob> {
   const spoken = text.trim();
-  if (!spoken || spoken.length > 420 || !['Vivian', 'Ryan'].includes(voice)) throw new Error('Die Qwen-Rollenaufnahme benötigt eine gültige Stimme und höchstens 420 Zeichen.');
+  if (!spoken || spoken.length > QWEN_ROLE_MAX_CHARS || !['Vivian', 'Ryan'].includes(voice)) throw new Error('Die Qwen-Rollenaufnahme benötigt eine gültige Stimme und höchstens 420 Zeichen.');
   const deadline = AbortSignal.timeout(105_000);
   const active = signal ? AbortSignal.any([signal, deadline]) : deadline;
   const request = zeroGpuRequest(active, fetcher, provider);
