@@ -35,21 +35,32 @@ export function resolveProductionSpecification(prompt: string, fallbackDuration 
   if (unique.length > 1) throw new Error('Mehrere unterschiedliche Filmlängen erkannt. Bitte eine eindeutige Gesamtdauer angeben.');
   const durationSec = unique[0] ?? Math.round(fallbackDuration);
   if (!Number.isFinite(durationSec) || durationSec < 20 || durationSec > 1200) throw new Error('Die Filmlänge muss zwischen 20 und 1200 Sekunden liegen.');
-  const vertical = /\b9\s*:\s*16\b|\bhochformat\b|\bvertical\b/iu.test(prompt);
-  const horizontal = /\b16\s*:\s*9\b|\bquerformat\b|\blandscape\b/iu.test(prompt);
+  const dimensions = [...instructions.matchAll(/\b(720|1080|1280|1920|2160|3840)\s*[x×]\s*(720|1080|1280|1920|2160|3840)\b/giu)]
+    .flatMap(([, width, height]) => {
+      const pair = [Number(width), Number(height)];
+      const shortEdge = Math.min(...pair);
+      if (Math.max(...pair) * 9 !== shortEdge * 16) return [];
+      return [{
+        aspectRatio: pair[0] > pair[1] ? '16:9' : '9:16',
+        resolution: shortEdge === 720 ? '720p' : shortEdge === 1080 ? '1080p' : '2160p',
+      }] as const;
+    });
+  const vertical = /\b9\s*:\s*16\b|\bhochformat\b|\bvertical\b/iu.test(instructions) || dimensions.some(size => size.aspectRatio === '9:16');
+  const horizontal = /\b16\s*:\s*9\b|\bquerformat\b|\blandscape\b/iu.test(instructions) || dimensions.some(size => size.aspectRatio === '16:9');
   if (vertical && horizontal) throw new Error('Mehrere unterschiedliche Ausgabeformate erkannt.');
-  if (/\b1\s*:\s*1\b|\b4\s*:\s*5\b|\b21\s*:\s*9\b/iu.test(prompt)) throw new Error('Der Film Director unterstützt derzeit 9:16 und 16:9 als Exportformat.');
+  if (/\b1\s*:\s*1\b|\b4\s*:\s*5\b|\b21\s*:\s*9\b/iu.test(instructions)) throw new Error('Der Film Director unterstützt derzeit 9:16 und 16:9 als Exportformat.');
   const explicitLanguages = Object.entries(languages).filter(([, pattern]) => {
     const source = pattern.source;
-    return new RegExp('(?:\\bauf\\s+|\\bin\\s+|\\bsprache\\s*:\\s*|\\blanguage\\s*:\\s*)(?:' + source + ')\\b', 'iu').test(prompt);
+    return new RegExp('(?:\\bauf\\s+|\\bin\\s+|\\bsprache\\s*:\\s*|\\blanguage\\s*:\\s*)(?:' + source + ')\\b', 'iu').test(instructions);
   }).map(([language]) => language as ProductionSpecification['language']);
   if (explicitLanguages.length > 1) throw new Error('Mehrsprachige Filmproduktion ist noch nicht zuverlässig integriert.');
-  const resolutions = ([['720p', /\b720p\b/iu], ['1080p', /\b1080p\b|\bfull[- ]?hd\b|\b(?:1080\s*[x×]\s*1920|1920\s*[x×]\s*1080)\b/iu], ['2160p', /\b(?:4k|uhd|2160p)\b/iu]] as const).filter(([, pattern]) => pattern.test(prompt));
+  const resolutions = ([['720p', /\b720p\b/iu], ['1080p', /\b1080p\b|\bfull[- ]?hd\b/iu], ['2160p', /\b(?:4k|uhd|2160p)\b/iu]] as const)
+    .filter(([resolution, pattern]) => pattern.test(instructions) || dimensions.some(size => size.resolution === resolution));
   if (resolutions.length > 1) throw new Error('Mehrere unterschiedliche Zielauflösungen erkannt.');
   const requestedResolution = resolutions[0]?.[0] ?? null;
-  const qualityExplicit = /\b(?:high[- ]end|professionell(?:e|er|es|en)?|kinoqualität|cinematic quality|premium)\b/iu.test(prompt) || requestedResolution !== null;
-  const styles = detectFilmStyleIntent(prompt).styles;
-  const excludedStyles = detectFilmStyleIntent(prompt.replace(/(?:\bkein(?:e|en|er|es|em)?|\bohne|\bnicht(?:\s+(?:als|im|wie))?|\bnot|\bno|\bwithout)\s*/giu, '')).styles.filter(id => !styles.includes(id));
+  const qualityExplicit = /\b(?:high[- ]end|professionell(?:e|er|es|en)?|kinoqualität|cinematic quality|premium)\b/iu.test(instructions) || requestedResolution !== null;
+  const styles = detectFilmStyleIntent(instructions).styles;
+  const excludedStyles = detectFilmStyleIntent(instructions.replace(/(?:\bkein(?:e|en|er|es|em)?|\bohne|\bnicht(?:\s+(?:als|im|wie))?|\bnot|\bno|\bwithout)\s*/giu, '')).styles.filter(id => !styles.includes(id));
   return { version: 1, durationSec, aspectRatio: horizontal ? '16:9' : '9:16', language: explicitLanguages[0] ?? 'de', quality: 'high-end', qualityExplicit, requestedResolution, styles, excludedStyles, styleSource: styles.length ? 'explicit' : 'unspecified' };
 }
 

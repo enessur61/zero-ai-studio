@@ -11,9 +11,44 @@ test('native AAC wins without checking CPU server', async () => {
   const choice = await chooseProductionRecorder(candidates, only(candidates[0]), construct, true, true, true, true, ready);
   assert.equal(choice.conversion, 'none');
 });
+
+test('optional WebM export chooses an explicit WebM profile before generic MP4', async () => {
+  const optional = videoRecorderMimeCandidates(1080, 1920, 24, true, false);
+  const webm = 'video/webm;codecs=vp8,opus';
+  const probe = only('video/mp4', webm);
+  const tried: Array<string | undefined> = [];
+  const choice = await chooseProductionRecorder(optional, probe, mime => {
+    tried.push(mime);
+    // The browser reports only a generic hint before the recorder starts.
+    return { mimeType: mime ?? '' };
+  }, false, true, false, false, ready);
+  assert.equal(choice.conversion, 'none');
+  assert.equal(choice.mimeType, webm);
+  assert.deepEqual(tried, [webm]);
+});
+
+test('optional WebM export keeps explicit native MP4 first and the generic MP4 fallback', async () => {
+  const optional = videoRecorderMimeCandidates(1080, 1920, 24, true, false);
+  const native = await chooseProductionRecorder(optional,
+    only(candidates[0], 'video/webm;codecs=vp9,opus', 'video/mp4'), construct, false, true, false, false, ready);
+  assert.equal(native.mimeType, candidates[0]);
+  const generic = await chooseProductionRecorder(optional, only('video/mp4'), construct, false, true, false, false, ready);
+  assert.equal(generic.mimeType, 'video/mp4');
+});
 test('AVC/Opus remains local when the CPU server is not approved', async () => {
   const choice = await chooseProductionRecorder(candidates, only('video/mp4;codecs=avc1,opus', 'video/webm;codecs=vp8,opus'), construct, true, true, true, false, ready);
   assert.equal(choice.conversion, 'opus-aac');
+});
+
+test('qualified AVC/Opus recorder enables local AAC conversion when generic AVC probing fails', async () => {
+  const qualified = 'video/mp4;codecs=avc1.42E028,opus';
+  const probe = only(qualified, 'video/mp4');
+  const choice = await chooseProductionRecorder(candidates, probe, construct, true, true, true, false, ready);
+  assert.equal(choice.conversion, 'opus-aac');
+  assert.equal(choice.mimeType, qualified);
+  const withoutDecoder = await chooseProductionRecorder(candidates, probe, construct, true, true, false, false, ready);
+  assert.equal(withoutDecoder.conversion, 'none');
+  assert.equal(withoutDecoder.mimeType, 'video/mp4');
 });
 test('VP9/Opus fallback needs explicit approval and ready server', async () => {
   const probe = only('video/webm;codecs=vp9,opus');

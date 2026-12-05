@@ -172,6 +172,26 @@ try {
   assert.equal(typedEvent.status, 201);
   const invalidReveal = await request(`/series/${seriesId}/events`, 'POST', { title: 'Ungültige Enthüllung', occurredAt: '2026-11-17T12:00:00.000Z', kind: 'secret_reveal', subjectCharacterId: 'character-a' });
   assert.equal(invalidReveal.status, 400, 'reveal events must include a canonical value');
+  const laterEventId = (await json(typedEvent)).event.id;
+  const impossibleKnowledge = await request(`/series/${seriesId}/knowledge`, 'POST', {
+    characterId: 'character-a', fact: 'Kennt die Tarnidentität bereits.',
+    sourceEventId: laterEventId, learnedAt: '2026-11-17T11:00:00.000Z',
+  });
+  assert.equal(impossibleKnowledge.status, 400, 'knowledge creation must reject a later source with a validation response');
+  assert.match((await json(impossibleKnowledge)).error, /nicht vor dem auslösenden Ereignis/);
+
+  const invalidRelink = await request(`/knowledge/${knowledge.id}`, 'PUT', { sourceEventId: laterEventId });
+  assert.equal(invalidRelink.status, 400, 'changing only the source must validate the retained learning date');
+  assert.equal(db.continuity!.knowledge.find(item => item.id === knowledge.id)?.sourceEventId, event.id);
+  const invalidRetime = await request(`/events/${event.id}`, 'PUT', { occurredAt: '2026-11-17T10:02:00.000Z' });
+  assert.equal(invalidRetime.status, 400, 'retiming a source must preserve its linked facts');
+  assert.equal(db.continuity!.events.find(item => item.id === event.id)?.occurredAt, '2026-11-17T10:00:00.000Z');
+  const validRelink = await request(`/knowledge/${knowledge.id}`, 'PUT', {
+    sourceEventId: laterEventId, learnedAt: '2026-11-17T12:00:00.000Z',
+  });
+  assert.equal(validRelink.status, 200, 'a consistent source and learning date can be updated together');
+  assert.equal((await json(validRelink)).knowledge.sourceEventId, laterEventId);
+
   const typedKnowledge = await request(`/series/${seriesId}/knowledge`, 'POST', { characterId: 'character-b', fact: 'Kennt die Tarnidentität', factType: 'identity', subjectCharacterId: 'character-a', canonicalValue: 'Mara Winter', learnedAt: '2026-11-17T12:01:00.000Z' });
   assert.equal(typedKnowledge.status, 201);
 

@@ -55,8 +55,14 @@ export async function chooseProductionRecorder<T extends { mimeType: string }>(
     }, false, { useDefault: false }), conversion: 'webm-cpu' };
   }
   if (hasAudio && audioDecoderAvailable) {
+    // Keep the dimension-appropriate AVC profile in the probe. Some browsers
+    // only accept a qualified AVC codec string for their Opus recorder.
+    const opusProfiles = explicit
+      .filter(mime => /^video\/mp4;codecs=avc[13](?:\.[0-9a-f]{6})?,mp4a\.40\.2$/i.test(mime))
+      .map(mime => mime.replace(/mp4a\.40\.2$/i, 'opus'));
+    const opusCandidates = [...new Set([...opusProfiles, 'video/mp4;codecs=avc1,opus'])];
     try {
-      return { ...chooseVideoRecorder(['video/mp4;codecs=avc1,opus'], probe, construct, true,
+      return { ...chooseVideoRecorder(opusCandidates, probe, construct, true,
         { useDefault: false, allowOpusAudio: true }), conversion: 'opus-aac' };
     } catch { /* try Safari’s generic recorder hint */ }
   }

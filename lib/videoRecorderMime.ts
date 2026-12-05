@@ -24,8 +24,12 @@ export function videoRecorderMimeCandidates(width: number, height: number, fps: 
   const macroblocks = Math.ceil(width / 16) * Math.ceil(height / 16);
   const level = macroblocks <= 3600 && macroblocks * fps <= 108000 ? '1F' : '28';
   const avc = ['avc1.42E0' + level, 'avc1.4D40' + level, 'avc1'];
-  const mp4 = [...avc.map(codec => 'video/mp4;codecs=' + codec + (hasAudio ? ',mp4a.40.2' : '')), 'video/mp4'];
-  return requireMp4 ? mp4 : [...mp4, 'video/webm;codecs=vp9' + (hasAudio ? ',opus' : ''), 'video/webm;codecs=vp8' + (hasAudio ? ',opus' : ''), 'video/webm'];
+  const mp4 = avc.map(codec => 'video/mp4;codecs=' + codec + (hasAudio ? ',mp4a.40.2' : ''));
+  if (requireMp4) return [...mp4, 'video/mp4'];
+  const webm = ['vp9', 'vp8'].map(codec => 'video/webm;codecs=' + codec + (hasAudio ? ',opus' : ''));
+  // A generic MP4 hint may disclose an incompatible codec only after start.
+  // When WebM is allowed, prefer an explicitly supported capture profile.
+  return [...mp4, ...webm, 'video/mp4', 'video/webm'];
 }
 
 /** Reject a known incompatible constructor result before recording; try the remaining candidates. */

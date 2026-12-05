@@ -64,14 +64,27 @@ export function buildDirectorModelPrompt(scene: { videoPrompt: string; imageProm
   };
 }
 
+const lipSyncSignals = [
+  /lippensynchron|lip[ -]?sync|mouth[ -]?sync|synchron\s+(?:zum\s+)?mund/giu,
+  /synchronisier\p{L}*\s+(?:(?:die|seine|ihre)\s+)?(?:lippen|mundbewegungen)/giu,
+  /(?:sync|synchroni[sz]\p{L}*)\s+(?:(?:the|his|her)\s+)?(?:lips|mouth movements)/giu,
+  /mundbewegungen\s+(?:(?:müssen|sollen)\s+)?(?:zur|zum|mit dem)\s+(?:gesprochenen\s+)?(?:dialog|sprache|ton)\s+(?:passen|übereinstimmen|synchron sein)/giu,
+  /mundbewegungen\s+synchron\s+(?:zur|zum|mit dem)\s+(?:gesprochenen\s+)?(?:dialog|sprache|ton)/giu,
+];
+
+const lipSyncExclusion =
+  /\b(?:ohne|kein(?:e|en)?|without|no)\s+(?:(?:jede[nsr]?|any|automatisch\p{L}*|präzis\p{L}*|exakt\p{L}*|echt\p{L}*|perfekt\p{L}*|automatic|precise|exact|perfect|real)\s+){0,2}$/iu;
+
 /** Only an optional enhancement may be replaced. A named lip-sync requirement,
  * ambiguous availability, cancellation or quota failure must stop the run. */
 export function mayUseSeparateDialogueTrack(idea: string): boolean {
-  const mentions = idea.matchAll(/lippensynchron|lip[ -]?sync|mouth[ -]?sync|synchron\s+(?:zum\s+)?mund/giu);
-  return !Array.from(mentions).some(match => {
-    const prefix = idea.slice(Math.max(0, match.index - 35), match.index);
-    return !/\b(?:ohne|kein(?:e|en)?|without|no)\s+(?:[\p{L}-]+\s+){0,2}$/iu.test(prefix);
-  });
+  for (const signal of lipSyncSignals) {
+    for (const match of idea.matchAll(signal)) {
+      // Negations of other requirements, such as "ohne Verzögerung", leave lip sync required.
+      if (!lipSyncExclusion.test(idea.slice(Math.max(0, match.index - 80), match.index))) return false;
+    }
+  }
+  return true;
 }
 
 export async function resolveDirectorAudioContract(

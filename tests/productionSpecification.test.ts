@@ -128,3 +128,22 @@ test('voice and facial direction follow emotion without changing lines or durati
   assert.ok(!prompt.includes(line));
   assert.equal(enhanceMotionPrompt('X'.repeat(1999), true, true, direction), 'X'.repeat(1999));
 });
+
+test('quoted creative content cannot override the requested output settings', () => {
+  const spec = resolve('80 Sekunden in 9:16 und Full HD auf Deutsch. Elias sagt: „Der alte Anime lief in 16:9 und 4K auf Englisch.“');
+  assert.equal(spec.aspectRatio, '9:16');
+  assert.equal(spec.requestedResolution, '1080p');
+  assert.equal(spec.language, 'de');
+  assert.deepEqual(spec.styles, []);
+  assert.deepEqual(resolve('„Kein Anime“, sagt Elias.').excludedStyles, []);
+});
+
+test('standard pixel dimensions set the format and quality together', () => {
+  assert.equal(resolve('1920 × 1080').aspectRatio, '16:9');
+  assert.equal(resolve('1080 × 1920').aspectRatio, '9:16');
+  assert.equal(resolve('1280x720').requestedResolution, '720p');
+  assert.equal(resolve('720x1280').aspectRatio, '9:16');
+  assert.equal(resolve('3840 × 2160').requestedResolution, '2160p');
+  assert.throws(() => assertSupportedProductionSpecification(resolve('2160 × 3840')), /4K/);
+  assert.throws(() => resolve('9:16 und 1920 × 1080'), /Ausgabeformate/);
+});

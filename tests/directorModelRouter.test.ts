@@ -101,3 +101,22 @@ test('quota, uncertain network status and aborted preflight do not select a repl
   await assert.rejects(resolveDirectorAudioContract(async () => { called = true; }, true, controller.signal), { name: 'AbortError' });
   assert.equal(called, false);
 });
+
+test('explicit mouth-to-dialogue synchronization locks the audio route', () => {
+  for (const prompt of [
+    'Synchronisiere die Lippen mit dem Dialog.',
+    'Synchronize mouth movements with the dialogue.',
+    'Die Mundbewegungen müssen zum gesprochenen Dialog passen.',
+    'Ohne Verzögerung lippensynchron animieren.',
+    'Without latency lip-sync the shot.',
+  ]) assert.equal(mayUseSeparateDialogueTrack(prompt), false, prompt);
+});
+
+test('direct lip sync exclusions permit a separate dialogue track', () => {
+  for (const prompt of [
+    'Dialog ohne automatische Lippensynchronisation',
+    'Dialog ohne Lippensynchronisation.',
+    'No precise lip-sync.',
+  ]) assert.equal(mayUseSeparateDialogueTrack(prompt), true, prompt);
+  assert.equal(mayUseSeparateDialogueTrack('Ohne Lippensynchronisation im Intro. Im Finale mit Lip-Sync.'), false);
+});
