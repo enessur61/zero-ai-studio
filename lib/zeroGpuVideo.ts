@@ -1,3 +1,4 @@
+import { LTX_PROMPT_MAX_CHARS } from '../src/zero/core/mediaContracts.ts';
 import { isDirectorClipEndpoint, isZeroGpuEventId, type DirectorClipJob } from './directorClipJobs.ts';
 import { MAX_LTX_SCENE_DURATION_SEC } from './fullSceneClips.ts';
 // Fixed public Spaces only. No account tokens, billing APIs, or fallback providers.
@@ -123,7 +124,7 @@ export async function generateZeroGpuVideo(input: ZeroGpuVideoInput, signal?: Ab
     if (model !== 'ltx23') throw new Error('Variable Clipdauer ist nur für LTX 2.3 bestätigt.');
     zeroGpuArguments(model, prompt, null, null, 42, input.durationSec);
   }
-  if ((!prompt && model !== 'sadtalker') || prompt.length > 2000) throw new Error('Videoprompt muss 1 bis 2000 Zeichen enthalten.');
+  if ((!prompt && model !== 'sadtalker') || prompt.length > LTX_PROMPT_MAX_CHARS) throw new Error('Videoprompt muss 1 bis 2000 Zeichen enthalten.');
   if (input.image && (!['image/jpeg','image/png','image/webp'].includes(input.image.type) || input.image.size === 0 || input.image.size > 5 * 1024 * 1024)) throw new Error('Referenzbild: JPEG, PNG oder WebP bis 5 MiB.');
   signal?.throwIfAborted();
   if (model === 'sadtalker') {
