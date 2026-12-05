@@ -1,5 +1,7 @@
 import { validZeroGpuResultPath } from '../src/zero/core/mediaContracts.ts';
 import type { DirectorClipModel } from './directorModelRouter.ts';
+import { productionArchiveId } from './productionSignature.ts';
+import type { ArchivedSceneClip } from './fullSceneClips.ts';
 
 type JobStore = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
 export type DirectorClipJob = {
@@ -77,6 +79,26 @@ export function createDirectorClipJournal(projectId: string, sceneId: string, st
       if (read()?.signature === signature) requireStorage().removeItem(key);
     },
   };
+}
+
+/** Inspect every reservation before new clip work. An unknown submission can
+ * only proceed to normal recovery if its exact archive key is present. This
+ * read-only preflight neither validates media nor clears any journal. */
+export async function assertNoUnresolvedClipReservations(
+  projectId: string, scenes: readonly { id: string; title: string }[],
+  assets: readonly ArchivedSceneClip[], signal?: AbortSignal, storage?: JobStore,
+): Promise<void> {
+  signal?.throwIfAborted();
+  for (const scene of scenes) {
+    signal?.throwIfAborted();
+    const job = createDirectorClipJournal(projectId, scene.id, storage).read();
+    if (!job || job.eventId) continue;
+    const id = await productionArchiveId(projectId, scene.id, job.signature);
+    signal?.throwIfAborted();
+    if (!assets.some(asset => asset.id === id && asset.projectId === projectId && asset.sceneId === scene.id)) {
+      throw new Error(`„${scene.title}“: Status des vorherigen Videoauftrags unbekannt. Kein neuer KI-Auftrag gestartet.`);
+    }
+  }
 }
 
 const active = new Set<string>();

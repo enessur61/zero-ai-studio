@@ -40,7 +40,7 @@ import { projectService } from '../lib/services/projectService.ts';
 import { prepareFullSceneClips, findCompleteArchivedClip, ltx23ClipDuration, type ArchivedSceneClip } from '../lib/fullSceneClips.ts';
 import { prepareMotionPrompt, inspectGeneratedClip } from '../lib/clipQuality.ts';
 import { inspectVoiceBuffer } from '../lib/voicePcmQuality.ts';
-import { createDirectorClipJournal, withDirectorClipJobLock } from '../lib/directorClipJobs.ts';
+import { assertNoUnresolvedClipReservations, createDirectorClipJournal, withDirectorClipJobLock } from '../lib/directorClipJobs.ts';
 import { checkZeroGpuAvailability, generateZeroGpuVideo, resumeDirectorZeroGpuVideo } from '../lib/zeroGpuVideo.ts';
 import { buildDirectorModelPrompt, mayUseSeparateDialogueTrack, resolveDirectorAudioContract, routeDirectorClip } from '../lib/directorModelRouter.ts';
 import { productionExportAspect, productionExportResolution } from '../lib/productionSpecification.ts';
@@ -915,6 +915,7 @@ export function FilmDirectorView({
         prepareFullClips: strictClipRun ? async (project, progress, signal) => {
           deviceVoice?.dispose();
           const assets = await readArchive(project.id, signal);
+          await assertNoUnresolvedClipReservations(project.id, project.scenes, assets, signal);
           const framePlan = createVideoFramePlan(project.scenes.map(scene => scene.durationSec), VIDEO_EXPORT_FPS);
           // Validate all authored movement instructions before any new video request.
           for (const scene of project.scenes) {

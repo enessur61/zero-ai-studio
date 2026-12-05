@@ -1,5 +1,6 @@
 import { LTX_SCENE_MAX_SECONDS, LTX_SCENE_MIN_SECONDS, LTX_MAX_SCENES } from '../src/zero/core/mediaContracts.ts';
 import { productionArchiveId } from './productionSignature.ts';
+import { VIDEO_EXPORT_FPS } from './videoFramePlan.ts';
 
 export interface FullClipScene {
   id: string;
@@ -22,6 +23,14 @@ export function ltx23ClipDuration(seconds: number): number {
     throw new Error('LTX 2.3 unterstützt hier höchstens 10 Sekunden pro Szene. Längere Szenen müssen vor der KI-Produktion geteilt werden.');
   }
   return Math.max(LTX_SCENE_MIN_SECONDS, Math.ceil(seconds * 10 - 1e-8) / 10);
+}
+
+/** Container timing may include one output frame beyond the requested cut.
+ * This is a bounded source-media allowance, never a longer LTX request or scene. */
+function assertMeasuredLtxDuration(duration: number): void {
+  if (!Number.isFinite(duration) || duration <= 0 || duration > MAX_LTX_SCENE_DURATION_SEC + 1 / VIDEO_EXPORT_FPS + 1e-6) {
+    throw new Error('KI-Clip überschreitet die zulässige Quelldauer von 10 Sekunden plus einem Exportframe oder ist ungültig.');
+  }
 }
 
 export function assertClipCoversScene(duration: number, scene: FullClipScene): void {
@@ -61,7 +70,7 @@ export async function prepareFullSceneClips<T extends FullClipScene>(
       if (result instanceof Blob) {
         const measuredDuration = await services.measure(result, signal);
         assertClipCoversScene(measuredDuration, scene);
-        ltx23ClipDuration(measuredDuration);
+        assertMeasuredLtxDuration(measuredDuration);
         signal?.throwIfAborted();
         url = await services.archive(scene, result, signal);
         archivedThisRun = true;
@@ -152,16 +161,19 @@ export async function findCompleteArchivedClip(
 ): Promise<string | undefined> {
   // The archive endpoint returns newest first. Immutable asset URLs keep the
   // validated clip stable even if a newer one is uploaded to the scene.
-  const signedId = scene.productionSignature ? await productionArchiveId(projectId, scene.id, scene.productionSignature) : undefined;
+  signal?.throwIfAborted();
+  const signedId = scene.productionSignature !== undefined ? await productionArchiveId(projectId, scene.id, scene.productionSignature) : undefined;
+  signal?.throwIfAborted();
+  if (signedId) ltx23ClipDuration(scene.durationSec);
   for (const asset of assets) {
     signal?.throwIfAborted();
     if (asset.projectId !== projectId || asset.sceneId !== scene.id || !/^[0-9a-f-]{36}$/i.test(asset.id)) continue;
-    if (scene.productionSignature !== undefined && (!/^[a-f0-9]{64}$/.test(scene.productionSignature) || asset.id !== signedId)) continue;
+    if (signedId && asset.id !== signedId) continue;
     const url = `/api/projects/${encodeURIComponent(projectId)}/videos/${asset.id}`;
     try {
       const duration = await measure(url, signal);
       signal?.throwIfAborted();
-      if (signedId) ltx23ClipDuration(duration);
+      if (signedId) assertMeasuredLtxDuration(duration);
       if (Number.isFinite(duration) && duration + 1e-6 >= scene.durationSec) return url;
       if (signedId) throw new Error(`Signierter Archivclip „${scene.title}“ deckt die Szene nicht vollständig ab.`);
     } catch (error) {

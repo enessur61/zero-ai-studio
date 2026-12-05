@@ -66,3 +66,61 @@ test('aborted prompt verification cannot authorize later archive work', async ()
     return productionSignature(prompt);
   }, controller.signal), { name: 'AbortError' });
 });
+
+test('measured media padding of one export frame is reusable without expanding the authored shot', async () => {
+  const { prepareFullSceneClips, ltx23ClipDuration } = await import('../lib/fullSceneClips.ts');
+  const scene = { id: 's', title: 'Archived shot', durationSec: 10, productionSignature: 'a'.repeat(64) };
+  const id = await productionArchiveId('p', scene.id, scene.productionSignature);
+  const assets = [{ id, projectId: 'p', sceneId: scene.id }];
+  const padded = 10.04;
+  assert.throws(() => ltx23ClipDuration(padded), /höchstens 10/);
+  assert.equal(await findCompleteArchivedClip('p', scene, assets, undefined, async () => padded), `/api/projects/p/videos/${id}`);
+  const clips = await prepareFullSceneClips([scene], {
+    generate: async (_scene, duration) => { assert.equal(duration, 10); return new Blob(['fixture']); },
+    measure: async () => padded,
+    archive: async () => `/api/projects/p/videos/${id}`,
+  });
+  assert.equal(clips.get(scene.id), `/api/projects/p/videos/${id}`);
+  assert.equal(scene.durationSec, 10);
+});
+
+test('strict clip checks reject short coverage and source padding beyond one export frame', async () => {
+  const { prepareFullSceneClips } = await import('../lib/fullSceneClips.ts');
+  const scene = { id: 's', title: 'Shot', durationSec: 10, productionSignature: 'a'.repeat(64) };
+  const id = await productionArchiveId('p', scene.id, scene.productionSignature);
+  for (const duration of [9.99, 10.05, 11, Infinity, NaN]) {
+    await assert.rejects(findCompleteArchivedClip('p', scene, [{ id, projectId: 'p', sceneId: scene.id }], undefined, async () => duration));
+    await assert.rejects(prepareFullSceneClips([scene], {
+      generate: async () => new Blob(['fixture']), measure: async () => duration,
+      archive: async () => assert.fail('invalid clip must not be archived'),
+    }));
+  }
+});
+
+test('invalid signed archive identities cannot be interpreted as missing clips', async () => {
+  const scene = { id: 's', title: 'Shot', durationSec: 10 };
+  for (const productionSignature of ['', 'bad', 'A'.repeat(64)]) {
+    await assert.rejects(findCompleteArchivedClip('p', { ...scene, productionSignature }, [], undefined, async () => assert.fail('invalid identity must not probe archive')), /Signatur/i);
+  }
+  await assert.rejects(findCompleteArchivedClip('p', { ...scene, durationSec: 10.04, productionSignature: 'a'.repeat(64) }, []), /höchstens 10/);
+});
+
+test('a later unknown clip reservation blocks missing-work preflight unless its exact archive ID exists', async () => {
+  const { createDirectorClipJournal, assertNoUnresolvedClipReservations } = await import('../lib/directorClipJobs.ts');
+  const data = new Map<string, string>();
+  const storage = { getItem: (key: string) => data.get(key) ?? null, setItem: (key: string, value: string) => { data.set(key, value); }, removeItem: (key: string) => { data.delete(key); } };
+  const scenes = [{ id: 'first', title: 'First' }, { id: 'later', title: 'Later' }];
+  const signature = 'b'.repeat(64);
+  const journal = createDirectorClipJournal('p', 'later', storage);
+  journal.begin(signature, 'ltx23', '/generate_video');
+  const id = await productionArchiveId('p', 'later', signature);
+  for (const assets of [[], [{ id, projectId: 'other', sceneId: 'later' }], [{ id, projectId: 'p', sceneId: 'first' }], [{ id: 'wrong', projectId: 'p', sceneId: 'later' }]]) {
+    await assert.rejects(assertNoUnresolvedClipReservations('p', scenes, assets, undefined, storage), /Later.*unbekannt/);
+  }
+  await assertNoUnresolvedClipReservations('p', scenes, [{ id, projectId: 'p', sceneId: 'later' }], undefined, storage);
+  assert.deepEqual(journal.read(), { signature, model: 'ltx23', endpoint: '/generate_video' }, 'metadata is not archive confirmation or permission to clear');
+  journal.accepted(signature, 'job-42');
+  await assertNoUnresolvedClipReservations('p', scenes, [], undefined, storage);
+  const controller = new AbortController(); controller.abort();
+  await assert.rejects(assertNoUnresolvedClipReservations('p', scenes, [], controller.signal, storage), { name: 'AbortError' });
+});
