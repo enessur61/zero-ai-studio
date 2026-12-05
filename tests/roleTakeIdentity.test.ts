@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { actorDirectionForLine, actorMotionDirection } from '../lib/narratorDirection.ts';
 import { QWEN_ROLE_MODEL, linkedRoleTakeMatches, matchesQwenRoleTake, findUniqueQwenRoleTake } from '../src/zero/memory/roleTakeIdentity.ts';
 
 const turn = { speakerId: 'mara', text: 'Wer ist da?', audioAssetId: 'take' };
@@ -23,4 +24,15 @@ test('manual legacy recording without source metadata remains usable but known s
   assert.equal(linkedRoleTakeMatches(manual, turn), true);
   assert.equal(linkedRoleTakeMatches({ ...manual, sourceText: 'Alt' }, turn), false);
   assert.equal(linkedRoleTakeMatches({ ...manual, sourceText: turn.text }, turn), true);
+});
+
+test('individual dialogue emotion overrides the scene mood without changing speech or voice', () => {
+  const scene = { title: 'Alarm im Flur' };
+  const line = 'Sei still. Ich muss dir etwas sagen.';
+  assert.equal(actorDirectionForLine(scene, line), 'actor-quiet');
+  assert.match(actorMotionDirection(actorDirectionForLine(scene, line)) ?? '', /restrained facial motion/);
+  assert.equal(actorDirectionForLine(scene, 'Es tut mir leid.'), 'actor-sad');
+  assert.equal(actorDirectionForLine({ title: 'Abschied' }, 'Wir haben es geschafft.'), 'actor-joyful');
+  assert.equal(actorDirectionForLine(scene, 'Ich bin hier.'), 'actor-urgent');
+  assert.equal(actorDirectionForLine({ title: 'Flur' }, 'Ich bin hier.'), undefined);
 });
