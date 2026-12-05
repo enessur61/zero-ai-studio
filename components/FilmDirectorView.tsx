@@ -28,7 +28,7 @@ import { audioFileDataUrl, renderFilmCast } from '../lib/filmCastAudio.ts';
 import { checkQwenAvailability, generateQwenGermanTake, prepareQwenCast, qwenRoleLabel, QWEN_ROLE_MODEL, type QwenGermanVoice } from '../lib/zeroGpuVoice.ts';
 import type { LocalVoiceSwitch } from '../lib/localVoiceFallback.ts';
 import { GEMINI_CAST_TTS_MODEL, GEMINI_CAST_VOICES, isGeminiCastVoice, sceneSpeechText, spokenGermanText, spokenQwenText, type GeminiCastVoice } from '../lib/sceneSpeech.ts';
-import { actorDirectionForLine, actorMotionDirection, narratorDirectionForScene, type NarratorDirection } from '../lib/narratorDirection.ts';
+import { actorDirectionForLine, actorMotionDirection, narratorDirectionForScene, narratorDirectionForLine, type NarratorDirection } from '../lib/narratorDirection.ts';
 import { shareOrDownloadVideo } from '../lib/videoExport.ts';
 import { SubtitleDownloadButton } from './SubtitleDownloadButton.tsx';
 import { ObjectUrlLease } from '../lib/objectUrlLease.ts';
@@ -841,9 +841,9 @@ export function FilmDirectorView({
           if (!voiceTimingContext) throw new Error('Der Browser konnte den Rollenmix nicht aktivieren.');
           return renderFilmCast(scene.speechTurns, productionAssets, voiceTimingContext,
             (url, signal) => decodeAudioFromUrl(voiceTimingContext, url, signal),
-            async (text, signal) => (await generateNarration(text, signal, direction)).audioDataUrl, speakerLabel, signal,
+            async (text, signal) => (await generateNarration(text, signal, narratorDirectionForLine(productionGenre, scene, text))).audioDataUrl, speakerLabel, signal,
             selectedVoice === 'gemini' ? (text, voice, activeSignal, speakerId) =>
-              generateGeminiLine(text, voice, activeSignal, speakerId === 'narrator' ? direction : actorDirectionForLine(scene, text)) : undefined,
+              generateGeminiLine(text, voice, activeSignal, speakerId === 'narrator' ? narratorDirectionForLine(productionGenre, scene, text) : actorDirectionForLine(scene, text)) : undefined,
             localRoleFallback);
         } : undefined,
         requireVoiceover: useVoice,
