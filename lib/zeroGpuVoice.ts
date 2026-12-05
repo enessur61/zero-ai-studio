@@ -98,7 +98,7 @@ export { QWEN_ROLE_MODEL };
 /** Stable role identifier, not a mutable display name. */
 export function qwenRoleLabel(speakerId: string, voice: QwenGermanVoice): string {
   const label = `Qwen:${voice}:${speakerId}`;
-  if (!/^[\w-]{1,100}$/.test(speakerId) || label.length > 100) throw new Error('Ungültige Qwen-Rollen-ID.');
+  if (!['Vivian', 'Ryan'].includes(voice) || !/^[\w-]{1,100}$/.test(speakerId) || label.length > 100) throw new Error('Ungültige Qwen-Rollen-ID.');
   return label;
 }
 
@@ -126,6 +126,32 @@ export async function prepareQwenCast<P extends RoleProject>(
   const original = signature(project);
   let latest = project;
   let count = 0;
+  const selectedVoices = new Map<string, QwenGermanVoice>();
+  function resolveVoice(assets: readonly RoleAsset[], speakerId: string): QwenGermanVoice {
+    const voices = (['Vivian', 'Ryan'] as const).filter(voice => assets.some(a =>
+      a.type === 'audio' && a.modelId === QWEN_ROLE_MODEL && a.voiceLabel === qwenRoleLabel(speakerId, voice)));
+    const selected = selectedVoices.get(speakerId);
+    if (voices.length > 1 || (selected && voices[0] && selected !== voices[0])) throw new Error(`Mehrdeutige Qwen-Stimme für ${speakerId}. Bitte eine Stimme zuordnen.`);
+    const voice = selected ?? voices[0] ?? chooseVoice(speakerId);
+    qwenRoleLabel(speakerId, voice);
+    selectedVoices.set(speakerId, voice);
+    return voice;
+  }
+  // Detect known archive conflicts and invalid missing lines across the whole
+  // episode before spending inference quota. Check newly saved assets again below.
+  for (const scene of project.scenes) {
+    for (const turn of scene.speechTurns ?? []) {
+      signal?.throwIfAborted();
+      if (turn.speakerId === 'narrator' && !includeNarrator && !turn.audioAssetId) continue;
+      const linked = project.assets.find(asset => asset.id === turn.audioAssetId && asset.type === 'audio');
+      if (linked && linkedRoleTakeMatches(linked, turn)) continue;
+      const voice = resolveVoice(project.assets, turn.speakerId);
+      if (!findUniqueQwenRoleTake(project.assets, turn, voice) &&
+          (!turn.text.trim() || turn.text.trim().length > QWEN_ROLE_MAX_CHARS)) {
+        throw new Error('Die Qwen-Rollenaufnahme benötigt eine gültige Stimme und höchstens 420 Zeichen.');
+      }
+    }
+  }
   const bindings = new Map<string, SpeechTurn[]>();
   for (const scene of project.scenes) {
     if (!scene.speechTurns?.length) continue;
@@ -136,10 +162,7 @@ export async function prepareQwenCast<P extends RoleProject>(
       const linked = latest.assets.find(a => a.id === turn.audioAssetId && a.type === 'audio');
       // Preserve matching explicit takes. Wrong role/text never enters the mix.
       if (linked && linkedRoleTakeMatches(linked, turn)) { turns.push(turn); continue; }
-      const voices = (['Vivian', 'Ryan'] as const).filter(voice => latest.assets.some(a =>
-        a.type === 'audio' && a.modelId === QWEN_ROLE_MODEL && a.voiceLabel === qwenRoleLabel(turn.speakerId, voice)));
-      if (voices.length > 1) throw new Error(`Mehrdeutige Qwen-Stimme für ${turn.speakerId}. Bitte eine Stimme zuordnen.`);
-      const voice = voices[0] ?? chooseVoice(turn.speakerId);
+      const voice = resolveVoice(latest.assets, turn.speakerId);
       const voiceLabel = qwenRoleLabel(turn.speakerId, voice);
       const matches = (a: RoleAsset) => matchesQwenRoleTake(a, turn, voice);
       let take = findUniqueQwenRoleTake(latest.assets, turn, voice);
