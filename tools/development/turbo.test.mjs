@@ -69,3 +69,61 @@ test('fingerprint invalidates environment, ignored config and installed dependen
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('context returns an exact, scoped patch and dependent tests without installed dependencies', () => {
+  const root = mkdtempSync(join(tmpdir(), 'zero-turbo-context-'));
+  const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  try {
+    mkdirSync(join(root, 'tools/development'), { recursive: true });
+    mkdirSync(join(root, 'tests'));
+    for (const name of ['turbo.mjs', 'cacheInputs.mjs']) copyFileSync(new URL('./' + name, import.meta.url), join(root, 'tools/development', name));
+    const write = (file, value) => writeFileSync(join(root, file), value);
+    write('a.js', 'export const a = 1;\n');
+    write('b.js', 'export const b = 1;\n');
+    write('tests/a.test.ts', '// fixture\n');
+    write('tools/development/tasks.json', JSON.stringify({ tasks: [
+      { id: 'a', files: ['a.js', 'new.js'], tests: ['tests/a.test.ts'] },
+      { id: 'b', files: ['b.js'], tests: ['tests/b.test.ts'] },
+      { id: 'integration', files: [], after: ['a', 'b'], tests: ['tests/integration.test.ts'] },
+    ] }));
+    git('init', '-q'); git('add', '.');
+    git('-c', 'user.name=ZERO Test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'fixture');
+    const base = git('rev-parse', 'HEAD').trim();
+    const launch = owner => spawnSync(process.execPath, ['tools/development/turbo.mjs', 'context', base, owner], { cwd: root, encoding: 'utf8' });
+    const packet = () => { const result = launch('a'); assert.equal(result.status, 0, result.stderr); return JSON.parse(result.stdout); };
+    write('a.js', 'export const a = 2;\n');
+    write('b.js', 'UNRELATED_CONTENT\n');
+    write('untracked.txt', 'PRIVATE_FIXTURE\n');
+    const result = packet();
+    assert.equal(result.base, base);
+    assert.deepEqual(result.changed, ['a.js']);
+    assert.deepEqual(result.outsideTask, ['b.js', 'untracked.txt']);
+    assert.deepEqual(result.tests, ['tests/a.test.ts', 'tests/integration.test.ts']);
+    assert.deepEqual(result.missingTests, ['tests/integration.test.ts']);
+    assert.match(result.patch, /\+export const a = 2;/);
+    assert.doesNotMatch(JSON.stringify(result), /UNRELATED_CONTENT|PRIVATE_FIXTURE/);
+    const expected = git('hash-object', 'a.js').trim();
+    git('restore', '--', 'a.js');
+    execFileSync('git', ['apply', '--check', '-'], { cwd: root, input: result.patch });
+    execFileSync('git', ['apply', '-'], { cwd: root, input: result.patch });
+    assert.equal(git('hash-object', 'a.js').trim(), expected);
+    assert.equal(launch('unknown').status, 1);
+    write('new.js', 'UNTRACKED_OWNED_CONTENT\n');
+    const partial = packet();
+    assert.equal(partial.patch, null);
+    assert.equal(partial.reason, 'untracked-files');
+    assert.deepEqual(partial.omitted, ['new.js']);
+    assert.doesNotMatch(JSON.stringify(partial), /UNTRACKED_OWNED_CONTENT/);
+    rmSync(join(root, 'new.js'));
+    write('a.js', 'x'.repeat(60 * 1024));
+    const oversized = packet();
+    assert.equal(oversized.patch, null);
+    assert.equal(oversized.reason, 'patch-budget');
+    // Do not change the strict missing-test check in plan/verify.
+    const plan = spawnSync(process.execPath, ['tools/development/turbo.mjs', 'plan', base], { cwd: root, encoding: 'utf8' });
+    assert.notEqual(plan.status, 0);
+    assert.match(plan.stderr, /Invalid test/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

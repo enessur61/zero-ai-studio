@@ -23,7 +23,7 @@ for (const task of tasks) {
     fileOwners.set(file, task.id);
   }
   for (const file of task.tests) {
-    if (!/^tests\/[\w.-]+\.(?:ts|mjs)$/.test(file) || !existsSync(join(root, file))) {
+    if (!/^tests\/[\w.-]+\.(?:ts|mjs)$/.test(file) || (mode !== 'context' && !existsSync(join(root, file)))) {
       throw new Error(`Invalid test in ${task.id}: ${file}`);
     }
   }
@@ -42,6 +42,15 @@ function schedule(ids) {
   return waves;
 }
 
+function affectedTasks(ids) {
+  const selected = new Set(ids);
+  for (let size = -1; size !== selected.size;) {
+    size = selected.size;
+    for (const task of tasks) if (task.after?.some(dep => selected.has(dep))) selected.add(task.id);
+  }
+  return selected;
+}
+
 schedule(jobs.keys());
 const baseSha = git('rev-parse', '--verify', '--end-of-options', base + '^{commit}').trim();
 const splitPaths = value => value.split('\0').filter(Boolean);
@@ -53,19 +62,43 @@ if (mode === 'check') {
   const conflicts = changed.filter(file => fileOwners.get(file) !== owner);
   console.log(JSON.stringify({ owner, changed, conflicts }));
   process.exitCode = Number(conflicts.length > 0);
+} else if (mode === 'context') {
+  // Read-only, bounded handoff for an existing task. No LLM, npm or provider call.
+  // A full-index Git diff is reusable as a patch against the stated base, rather
+  // than regenerating already written code. Never present an incomplete diff as one.
+  const task = jobs.get(owner);
+  if (!task) throw new Error('Specify a registered owner');
+  const scoped = changed.filter(file => fileOwners.get(file) === owner);
+  const omitted = scoped.filter(file => untracked.includes(file));
+  const tracked = scoped.filter(file => !omitted.includes(file));
+  const limit = 48 * 1024;
+  let patch = null;
+  let reason = omitted.length ? 'untracked-files' : undefined;
+  if (!reason) {
+    try {
+      const diff = tracked.length ? execFileSync('git', ['--literal-pathspecs', 'diff', '--no-ext-diff', '--no-textconv', '--no-color', '--no-renames', '--no-relative', '--src-prefix=a/', '--dst-prefix=b/', '--full-index', '--binary', baseSha, '--', ...tracked], { cwd: root, encoding: 'utf8', maxBuffer: limit }) : '';
+      if (Buffer.byteLength(diff) > limit) reason = 'patch-budget';
+      else patch = diff;
+    } catch (error) {
+      if (error?.code !== 'ENOBUFS') throw error;
+      reason = 'patch-budget';
+    }
+  }
+  const selected = affectedTasks([owner]);
+  const tests = [...new Set(schedule(selected).flatMap(wave => wave.flatMap(id => jobs.get(id).tests)))];
+  console.log(JSON.stringify({ base: baseSha, owner, files: task.files, changed: scoped,
+    outsideTask: changed.filter(file => fileOwners.get(file) !== owner),
+    missingTests: tests.filter(file => !existsSync(join(root, file))), tests,
+    omitted, patch, ...(reason && { reason }) }));
 } else if (mode === 'plan' || mode === 'verify' || mode === 'retry') {
   const relevant = changed.filter(file => !/^(?:AGENTS\.md|ZERO_PROGRESS\.md|ZERO_MASTER_PLAN\.md|README\.md|docs\/.+\.md)$/.test(file));
   const unknown = relevant.filter(file => !fileOwners.has(file));
-  const selected = new Set(relevant.map(file => fileOwners.get(file)).filter(Boolean));
-  for (let size = -1; size !== selected.size;) {
-    size = selected.size;
-    for (const task of tasks) if (task.after?.some(dep => selected.has(dep))) selected.add(task.id);
-  }
+  const selected = affectedTasks(relevant.map(file => fileOwners.get(file)).filter(Boolean));
   const plan = { base: baseSha, files: changed, unowned: unknown, waves: schedule(selected), full: unknown.length > 0 };
   if (mode === 'plan') console.log(JSON.stringify(plan, null, 2));
   else await verify(plan);
 } else {
-  throw new Error('Use plan, check, verify or retry');
+  throw new Error('Use plan, check, context, verify or retry');
 }
 
 function fullTestCommands() {
