@@ -83,3 +83,18 @@ test('temporary archive access failure never triggers another provider call', as
     generate: async () => assert.fail('Ein Erreichbarkeitsfehler ist kein beschädigter Take.'),
   }), /Archiv nicht erreichbar/);
 });
+
+test('rejected voice is removed from the scene passed to the generator', async () => {
+  const damaged = { ...scene(1, wav), voiceover: { modelId: 'old', sourceText: 'Text 1' } };
+  let validations = 0;
+  const result = await completeFilmVoiceovers([damaged], {
+    validate: async () => ++validations > 1,
+    generate: async current => {
+      assert.equal(current.audioDataUrl, undefined);
+      assert.equal(current.voiceover, undefined);
+      return { audioDataUrl: wav, modelUsed: 'new' };
+    },
+  });
+  assert.equal(result.scenes[0].voiceover?.modelId, 'new');
+  assert.equal(damaged.voiceover.modelId, 'old');
+});
