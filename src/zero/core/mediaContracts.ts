@@ -14,3 +14,11 @@ export function piperTextFits(text: string, runtime: 'device' | 'piper'): boolea
 export function assertPiperText(text: string, runtime: 'device' | 'piper'): void {
   if (!piperTextFits(text, runtime)) throw new Error('Thorsten benötigt zwischen 1 und ' + (runtime === 'device' ? '1.600' : '5.000') + ' Zeichen pro Aufnahme. Keine automatische Kürzung.');
 }
+
+/** Durable provider result paths are relative, canonical and credential-free.
+ * This validates only path syntax, not the result bytes or provider authority. */
+export function validZeroGpuResultPath(value: unknown): value is string {
+  if (typeof value !== 'string' || value.length > 4096 || !/^\/(?:gradio_api\/)?file=/.test(value) || /[?#\\\x00-\x20]/u.test(value)) return false;
+  const url = new URL(value, 'https://example.invalid');
+  return url.origin === 'https://example.invalid' && url.pathname === value;
+}
