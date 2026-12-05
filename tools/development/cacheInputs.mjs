@@ -37,7 +37,9 @@ export function hashDevelopmentEnvironment(root, environment = process.env) {
         let resolved;
         try { resolved = relativePath(installedRoot, realpathSync(path)); } catch { return false; }
         if (!resolved || isAbsolute(resolved) || resolved.split(sep)[0] === '..' || excluded.has(resolved.split(sep)[0])) return false;
-        hash.update(JSON.stringify([relative, target, String(stat.ctimeNs)]));
+        // Include the resolved destination: an intermediate symlink in an
+        // excluded tree can change without touching this link or its targets.
+        hash.update(JSON.stringify([relative, target, resolved, String(stat.ctimeNs)]));
       } else if (stat.isFile()) {
         hash.update(JSON.stringify([relative, String(stat.ino), String(stat.size), String(stat.ctimeNs), String(stat.mtimeNs)]));
       } else return false;

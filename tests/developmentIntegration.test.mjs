@@ -207,6 +207,17 @@ test('dependency cache cannot trust symlinks to external or excluded trees', t =
     assert.equal(hashDevelopmentEnvironment(root, {}), null, target);
   }
   rmSync(link);
+  // An excluded intermediate link can change resolution without changing
+  // the tracked .bin link or either installed target file.
+  writeFileSync(join(modules, 'pkg/other.js'), 'other');
+  const intermediate = join(modules, '.cache/redirect');
+  symlinkSync('../pkg/cli.js', intermediate);
+  symlinkSync('../.cache/redirect', link);
+  const throughCache = hashDevelopmentEnvironment(root, {})?.toString('hex');
+  rmSync(intermediate); symlinkSync('../pkg/other.js', intermediate);
+  const redirected = hashDevelopmentEnvironment(root, {})?.toString('hex');
+  assert.ok(throughCache === undefined && redirected === undefined || throughCache !== redirected);
+  rmSync(link);
   symlinkSync('pkg/../../outside.js', join(modules, 'redirect'));
   assert.equal(hashDevelopmentEnvironment(root, {}), null);
 });
