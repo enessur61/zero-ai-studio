@@ -721,3 +721,15 @@ console.log('Film production pipeline tests passed: autonomous order, durable cl
   assert.deepEqual(requested, [1, 2, 2]);
   assert.equal(result.voiceoversReady, 2);
 }
+
+{
+  const project = makeProject([makeScene(1, 8)]);
+  let requested = false;
+  await assert.rejects(runAutonomousFilmProduction({
+    createDraft: async () => ({ project }),
+    saveProject: async (_id, scenes) => ({ ...project, scenes: scenes.map(scene => ({ ...scene, videoPrompt: 'Changed by persistence' })) }),
+    prepareFullClips: async () => { requested = true; return new Map(); },
+    renderVideo: async () => assert.fail('Changed visual direction must stop before export'),
+  }), /Bild-, Bewegungs- oder Tonregie/);
+  assert.equal(requested, false);
+}
