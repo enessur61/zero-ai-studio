@@ -277,3 +277,37 @@ test('journaled Qwen requests resume accepted jobs by GET and never resubmit amb
   uncertain.begin();
   await assert.rejects(generateQwenGermanTake('Anderer Satz', 'Vivian', undefined, async () => assert.fail('no network call for unknown POST'), uncertain), /unbestätigt/);
 });
+
+test('Qwen download resumes from a completed result path without touching the result stream or POST', async () => {
+  const values = new Map<string, string>();
+  const storage = { getItem: (key: string) => values.get(key) ?? null,
+    setItem: (key: string, value: string) => { values.set(key, value); },
+    removeItem: (key: string) => { values.delete(key); } };
+  const journal = await createRoleJobJournal('episode-download', 'mara', 'Hier.', 'Vivian', storage);
+  const responses = [
+    Response.json(runtime), Response.json(info), Response.json({ event_id: 'accepted-voice' }),
+    new Response(`event: complete\ndata: ${JSON.stringify([{ url: waveUrl }])}\n\n`),
+  ];
+  await assert.rejects(generateQwenGermanTake('Hier.', 'Vivian', undefined, async input => {
+    if (responses.length) return responses.shift()!;
+    assert.equal(String(input), waveUrl);
+    throw new Error('download interrupted');
+  }, journal), /Netzwerk/);
+  assert.deepEqual(journal.read(), { eventId: 'accepted-voice', resultPath: '/gradio_api/file=/anon/example.wav' });
+  const resumed = await createRoleJobJournal('episode-download', 'mara', 'Hier.', 'Vivian', storage);
+  const pcm = Buffer.alloc(44 + 960);
+  pcm.write('RIFF', 0); pcm.writeUInt32LE(pcm.length - 8, 4); pcm.write('WAVEfmt ', 8);
+  pcm.writeUInt32LE(16, 16); pcm.writeUInt16LE(1, 20); pcm.writeUInt16LE(1, 22);
+  pcm.writeUInt32LE(24000, 24); pcm.writeUInt32LE(48000, 28); pcm.writeUInt16LE(2, 32);
+  pcm.writeUInt16LE(16, 34); pcm.write('data', 36); pcm.writeUInt32LE(960, 40);
+  pcm.writeInt16LE(100, 46);
+  let downloads = 0;
+  const wav = await generateQwenGermanTake('Hier.', 'Vivian', undefined, async (input, init) => {
+    assert.equal(String(input), waveUrl);
+    assert.notEqual(init?.method, 'POST');
+    downloads++;
+    return new Response(pcm);
+  }, resumed);
+  assert.equal(wav.size, pcm.length);
+  assert.equal(downloads, 1);
+});
