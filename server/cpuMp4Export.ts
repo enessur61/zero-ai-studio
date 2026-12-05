@@ -10,6 +10,7 @@ import { CPU_MP4_MAX_INPUT_BYTES, cpuMp4Duration } from '../lib/cpuMp4ExportPoli
 import { MAX_VIDEO_EXPORT_BYTES } from '../lib/videoValidation.ts';
 import { inspectMp4Tracks } from '../lib/mp4Tracks.ts';
 import { inspectMp4Timeline, assertMp4TimelineMatches } from '../lib/mp4Timeline.ts';
+import { supportedCpuMp4VideoGeometry, type CpuMp4VideoGeometry } from './mediaUtils.ts';
 
 const run = promisify(execFile);
 let busy = false;
@@ -52,12 +53,12 @@ export async function withCpuMp4Export<T>(input: Readable, expectedDuration: num
     } finally { await fd.close(); }
     const config = { signal, timeout: 20_000, maxBuffer: 256 * 1024, killSignal: 'SIGKILL' as const };
     const { stdout } = await run('ffprobe', ['-v', 'error', '-protocol_whitelist', 'file,pipe', '-f', 'matroska',
-      '-show_entries', 'stream=codec_type,codec_name,width,height,channels,sample_rate', '-of', 'json', source], config);
-    const streams = JSON.parse(stdout).streams as Array<{codec_type: string; codec_name: string; width?: number; height?: number; channels?: number; sample_rate?: string}>;
+      '-show_entries', 'stream=codec_type,codec_name,width,height,channels,sample_rate,sample_aspect_ratio:stream_tags=rotate:stream_side_data=rotation', '-of', 'json', source], config);
+    const streams = JSON.parse(stdout).streams as Array<CpuMp4VideoGeometry & {codec_type: string; codec_name: string; channels?: number; sample_rate?: string}>;
     const video = streams.filter(s => s.codec_type === 'video'), audio = streams.filter(s => s.codec_type === 'audio');
     if (video.length !== 1 || audio.length !== Number(expectAudio) || streams.length !== video.length + audio.length ||
       !['vp8', 'vp9'].includes(video[0].codec_name) ||
-      !['1080x1920', '1920x1080', '720x1280', '1280x720'].includes(`${video[0].width}x${video[0].height}`) ||
+      !supportedCpuMp4VideoGeometry(video[0]) ||
       audio.some(s => s.codec_name !== 'opus' || ![1, 2].includes(s.channels ?? 0) || Number(s.sample_rate) !== 48000)) {
       throw new Error('Nicht unterstützte WebM-Spuren oder Auflösung.');
     }
