@@ -33,7 +33,7 @@ import { prepareFullSceneClips, findCompleteArchivedClip, ltx23ClipDuration, typ
 import { enhanceMotionPrompt, inspectGeneratedClip } from '../lib/clipQuality.ts';
 import { inspectVoiceBuffer } from '../lib/voicePcmQuality.ts';
 import { checkZeroGpuAvailability, generateZeroGpuVideo } from '../lib/zeroGpuVideo.ts';
-import { buildDirectorModelPrompt, routeDirectorClip } from '../lib/directorModelRouter.ts';
+import { buildDirectorModelPrompt, mayUseSeparateDialogueTrack, resolveDirectorAudioContract, routeDirectorClip } from '../lib/directorModelRouter.ts';
 import { productionExportAspect, productionExportResolution } from '../lib/productionSpecification.ts';
 import { sceneCharacterSeed } from '../lib/zeroGpuContracts.ts';
 import { prepareDirectorClipReference } from '../lib/directorClipReference.ts';
@@ -743,10 +743,6 @@ export function FilmDirectorView({
             return { project: { ...project, scenes } };
           }
           await verifySelectedVoice(signal, autoQwenRoles);
-          if (strictClipRun) {
-            await checkZeroGpuAvailability('ltx23', signal);
-            if (sendClipReferences && sendAudioReferences) await checkZeroGpuAvailability('ltx25audio', signal);
-          }
           const draft = await apiRequest<{
             project: StudioProject;
             imageGenerationWarnings?: string[];
@@ -877,18 +873,25 @@ export function FilmDirectorView({
               assertCompleteVoiceTiming(fit, true, scene.title);
             }
           }
+          const originalIdea = project.directorInput?.idea ?? (resumeProjectId ? undefined : idea);
+          const allowSeparateTrack = originalIdea !== undefined && mayUseSeparateDialogueTrack(originalIdea);
+          const wantsLipSync = originalIdea !== undefined && !mayUseSeparateDialogueTrack(originalIdea);
           async function prepareInput(scene: StudioProject['scenes'][number], durationSec: number, previous: ReadonlyMap<string, string>, signal?: AbortSignal) {
               const { image, continuesShot, warning } = sendClipReferences
                 ? await prepareDirectorClipReference(project.scenes, scene, project.id, previous, characters, signal)
                 : {};
               if (warning && isCurrentProduction()) setProductionWarnings(current => [...current, `${scene.title} · ${warning}`]);
               const { prompt, warning: promptWarning } = buildDirectorModelPrompt(scene, Boolean(image), Boolean(continuesShot));
+              const hasCharacterDialogue = Boolean(scene.dialogueText?.trim() || scene.speechTurns?.some(turn => turn.speakerId !== 'narrator' && turn.text.trim()));
               const route = routeDirectorClip({
                 scene, durationSec, sendClipReferences, sendAudioReferences, useVoice,
                 singleActorDialogue: scene.characterIds?.length === 1 && hasActorDialogue(scene),
-                hasCharacterDialogue: Boolean(scene.dialogueText?.trim() || scene.speechTurns?.some(turn => turn.speakerId !== 'narrator' && turn.text.trim())),
+                hasCharacterDialogue,
                 hasImage: Boolean(image), hasVoiceAudio: Boolean(scene.audioDataUrl && voiceTimingContext),
               });
+              if (wantsLipSync && hasCharacterDialogue && route.model !== 'ltx25audio') {
+                throw new Error(`„${scene.title}“: Angeforderte Lippenanimation benötigt eine einzeln sichtbare sprechende Figur sowie freigegebene Bild- und Audioreferenzen.`);
+              }
               const referenceWarning = sendClipReferences && scene.characterIds?.length && !image ? 'Keine verwendbare Bildreferenz für sichtbare Figuren. Gesichtskonsistenz ist nicht bestätigt.' : undefined;
               const speechWarning = useVoice && route.model !== 'ltx25audio' && Boolean(scene.dialogueText?.trim() || scene.speechTurns?.some(turn => turn.speakerId !== 'narrator' && turn.text.trim())) && !route.warning ? 'Die Szene nutzt getrennte Sprach- und Videospuren. Lippensynchronisation ist nicht bestätigt.' : undefined;
               for (const detail of [promptWarning, route.warning, referenceWarning, speechWarning]) if (detail && isCurrentProduction()) {
@@ -906,25 +909,50 @@ export function FilmDirectorView({
               }
               return { model: route.model, prompt, image, audio: undefined, durationSec, seed };
           }
-          let prepared: { sceneId: string; signature: string; input: Awaited<ReturnType<typeof prepareInput>> } | undefined;
+          type ClipInput = Awaited<ReturnType<typeof prepareInput>>;
+          let prepared: { sceneId: string; signature: string; input: ClipInput } | undefined;
+          let audioContract: Awaited<ReturnType<typeof resolveDirectorAudioContract>> | undefined;
+          async function locateClip(scene: StudioProject['scenes'][number], base: ClipInput, signal?: AbortSignal) {
+            const input = { ...base, prompt: enhanceMotionPrompt(base.prompt, base.model === 'ltx25audio', hasActorDialogue(scene)) };
+            const media = { image: await productionMediaDigest(input.image), audio: await productionMediaDigest(input.audio) };
+            const signatureFor = (prompt: string) => productionSignature({
+              model: input.model, prompt, durationSec: input.durationSec, seed: input.seed, ...media,
+            });
+            const signature = await signatureFor(input.prompt);
+            signal?.throwIfAborted();
+            const enhanced = await findCompleteArchivedClip(project.id, { ...scene, productionSignature: signature }, assets, signal);
+            if (enhanced || input.prompt === base.prompt) return { archive: enhanced, input, signature };
+            // Legacy reuse still requires the identical model, prompt, reference bytes and timing.
+            const legacySignature = await signatureFor(base.prompt);
+            signal?.throwIfAborted();
+            const archive = await findCompleteArchivedClip(project.id, { ...scene, productionSignature: legacySignature }, assets, signal);
+            return { archive, input, signature };
+          }
+
           return prepareFullSceneClips(project.scenes, {
             findArchived: async (scene, signal, previous) => {
-              const baseInput = await prepareInput(scene, ltx23ClipDuration(scene.durationSec), previous ?? new Map(), signal);
-              const input = { ...baseInput, prompt: enhanceMotionPrompt(baseInput.prompt, baseInput.model === 'ltx25audio', hasActorDialogue(scene)) };
-              const media = { image: await productionMediaDigest(input.image), audio: await productionMediaDigest(input.audio) };
-              const signatureFor = (prompt: string) => productionSignature({
-                model: input.model, prompt, durationSec: input.durationSec, seed: input.seed, ...media,
-              });
-              const signature = await signatureFor(input.prompt);
+              const base = await prepareInput(scene, ltx23ClipDuration(scene.durationSec), previous ?? new Map(), signal);
+              let selected = await locateClip(scene, base, signal);
+              if (!selected.archive && base.model === 'ltx25audio') {
+                const alternate = allowSeparateTrack
+                  ? await locateClip(scene, { ...base, model: 'ltx23', audio: undefined }, signal)
+                  : undefined;
+                if (alternate) {
+                  if (!alternate.archive) {
+                    audioContract ??= await resolveDirectorAudioContract(
+                      () => checkZeroGpuAvailability('ltx25audio', signal), true, signal,
+                    );
+                  }
+                  if (alternate.archive || audioContract === 'separate-track') {
+                    selected = alternate;
+                    const message = `${scene.title} · LTX 2.3 mit separater Dialogspur. Lippensynchronisation ist unbestätigt.`;
+                    if (isCurrentProduction()) setProductionWarnings(current => current.includes(message) ? current : [...current, message]);
+                  }
+                }
+              }
               signal?.throwIfAborted();
-              prepared = { sceneId: scene.id, signature, input };
-              const enhanced = await findCompleteArchivedClip(project.id, { ...scene, productionSignature: signature }, assets, signal);
-              if (enhanced || input.prompt === baseInput.prompt) return enhanced;
-              // Existing signed clips remain eligible only for the identical
-              // original input, including model, seed, duration and media.
-              const legacySignature = await signatureFor(baseInput.prompt);
-              signal?.throwIfAborted();
-              return findCompleteArchivedClip(project.id, { ...scene, productionSignature: legacySignature }, assets, signal);
+              prepared = { sceneId: scene.id, signature: selected.signature, input: selected.input };
+              return selected.archive;
             },
             generate: (scene, _duration, _previous, signal) => {
               if (prepared?.sceneId !== scene.id) throw new Error('Produktionssignatur der Szene fehlt.');
@@ -1338,7 +1366,7 @@ export function FilmDirectorView({
               </label>
               <label className="flex min-h-[44px] items-center gap-2 text-xs text-slate-300">
                 <input type="checkbox" checked={sendClipReferences && sendAudioReferences} disabled={directing || !sendClipReferences} onChange={event => setSendAudioReferences(event.target.checked)} />
-                Einzelne eindeutig sprechende Figuren mit vollständiger WAV über LTX 2.5 Audio animieren (öffentlicher ZeroGPU-Space; Einzelszene technisch erprobt).
+                Einzelne eindeutig sprechende Figuren mit vollständiger WAV über LTX 2.5 Audio animieren (öffentlicher ZeroGPU-Space; Einzelszene technisch erprobt). Wenn nur der öffentliche Audiomodell-Vertrag ausfällt, kann ZERO einen LTX-Clip mit separatem Dialog verwenden.
               </label>
               <p className="text-[11px] text-slate-400">Erzähler- und gemischte Rollenaufnahmen werden nicht als Lippenbewegung einer Figur ausgegeben. Archivclips bleiben erhalten. Keine privaten Audio-/Bilddaten übermitteln; tatsächliche Lippensynchronisation ist nicht bestätigt.</p>
               <button type="button" onClick={handleZeroGpuCheck} disabled={directing || zeroGpuCheck.checking} className="min-h-[44px] rounded-lg border border-white/10 px-3 text-xs text-white disabled:opacity-40">ZeroGPU-Verfügbarkeit prüfen</button>

@@ -4,6 +4,9 @@ export class ZeroGpuProductionPausedError extends Error {
   constructor(message: string, readonly reason: 'quota' | 'busy' | 'unknown' = 'unknown') { super(message); }
 }
 
+/** Public runtime/contract metadata rejected the adapter before any upload or job. */
+export class ZeroGpuContractUnavailableError extends Error {}
+
 /** Only classified evidence may reach the UI; never relay raw provider data. */
 export function providerStreamFailure(payload: string, provider: ZeroGpuProviderLabel = 'ZeroGPU'): ZeroGpuProductionPausedError {
   let message: unknown;

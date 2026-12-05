@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { buildDirectorModelPrompt, routeDirectorClip, DIRECTOR_CLIP_CAPABILITIES } from '../lib/directorModelRouter.ts';
+import { checkZeroGpuAvailability } from '../lib/zeroGpuVideo.ts';
+import { ZeroGpuProductionPausedError } from '../lib/zeroGpuDiagnostics.ts';
+import { buildDirectorModelPrompt, mayUseSeparateDialogueTrack, resolveDirectorAudioContract, routeDirectorClip, DIRECTOR_CLIP_CAPABILITIES } from '../lib/directorModelRouter.ts';
 import { applyFilmStyle, detectFilmStyleIntent, FILM_STYLES, sceneFilmStyles, sameSceneFilmStyle } from '../lib/filmStyleIntent.ts';
 
 const base = { scene: { title: 'Shot', imagePrompt: 'detective', videoPrompt: 'runs' }, durationSec: 8,
@@ -67,4 +69,35 @@ test('style decoration does not silently truncate authored scene direction', () 
   const styled = applyFilmStyle(scene, detectFilmStyleIntent('Anime'));
   assert.ok(styled.videoPrompt.endsWith(scene.videoPrompt));
   assert.throws(() => buildDirectorModelPrompt(styled, false, false), /Keine automatische Kürzung/);
+});
+
+test('optional audio may use separate dialogue only on a known metadata incompatibility', async () => {
+  const calls: string[] = [];
+  const fetcher: typeof fetch = async (url, init) => {
+    calls.push(String(init?.method ?? 'GET'));
+    assert.match(String(url), /\/runtime$/);
+    return Response.json({ stage: 'SLEEPING' });
+  };
+  const check = () => checkZeroGpuAvailability('ltx25audio', undefined, fetcher);
+  assert.equal(await resolveDirectorAudioContract(check, mayUseSeparateDialogueTrack('Dialog mit warmer Stimme')), 'separate-track');
+  await assert.rejects(resolveDirectorAudioContract(check, mayUseSeparateDialogueTrack('mit präziser Lippensynchronisation')), /Kein Auftrag gestartet/);
+  assert.deepEqual(calls, ['GET', 'GET']);
+  assert.equal(mayUseSeparateDialogueTrack('Dialog ohne automatische Lippensynchronisation'), true);
+  assert.equal(await resolveDirectorAudioContract(async () => {}, true), 'audio');
+});
+
+test('quota, uncertain network status and aborted preflight do not select a replacement', async () => {
+  const quota = new ZeroGpuProductionPausedError('Kontingent erschöpft', 'quota');
+  const network = new Error('Zugriff unklar');
+  for (const error of [quota, network]) {
+    await assert.rejects(resolveDirectorAudioContract(async () => { throw error; }, true), candidate => candidate === error);
+  }
+  await assert.rejects(resolveDirectorAudioContract(
+    () => checkZeroGpuAvailability('ltx25audio', undefined, async () => new Response(null, { status: 429 })), true,
+  ), /429/);
+  const controller = new AbortController();
+  controller.abort();
+  let called = false;
+  await assert.rejects(resolveDirectorAudioContract(async () => { called = true; }, true, controller.signal), { name: 'AbortError' });
+  assert.equal(called, false);
 });

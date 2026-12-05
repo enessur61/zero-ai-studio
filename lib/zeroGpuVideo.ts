@@ -1,7 +1,7 @@
 import { MAX_LTX_SCENE_DURATION_SEC } from './fullSceneClips.ts';
 // Fixed public Spaces only. No account tokens, billing APIs, or fallback providers.
 import { zeroGpuContract, zeroGpuArguments, assertShortPcmWav, assertZeroGpuPcmWav, type ZeroGpuModel } from './zeroGpuContracts.ts';
-import { providerStreamFailure, ZeroGpuProductionPausedError, type ZeroGpuProviderLabel } from './zeroGpuDiagnostics.ts';
+import { providerStreamFailure, ZeroGpuContractUnavailableError, ZeroGpuProductionPausedError, type ZeroGpuProviderLabel } from './zeroGpuDiagnostics.ts';
 export { ZeroGpuProductionPausedError } from './zeroGpuDiagnostics.ts';
 const MAX_BYTES = 20 * 1024 * 1024;
 const providerLabels: Record<ZeroGpuModel, ZeroGpuProviderLabel> = { ltx23: 'LTX 2.3 (Video)', ltx25: 'LTX 2.5 (Video)', ltx25audio: 'LTX 2.5 Audio (Lippenanimation)', sadtalker: 'SadTalker (Porträt)' };
@@ -30,7 +30,7 @@ export function zeroGpuRequest(active: AbortSignal, fetcher: typeof fetch, provi
 
 export async function verifyZeroGpuContract(contract: { space: string; origin: string; endpoint: string; parameters: readonly string[] }, request: ReturnType<typeof zeroGpuRequest>, audioContract = false, provider: ZeroGpuProviderLabel = 'ZeroGPU') {
   const runtime = await (await request(`https://huggingface.co/api/spaces/${contract.space}/runtime`)).json();
-  if (runtime?.stage !== 'RUNNING' || runtime?.hardware?.current !== 'zero-a10g' || runtime?.hardware?.requested !== 'zero-a10g') throw new Error(provider + ': Öffentlicher ZeroGPU-Betrieb nicht bestätigt. Kein Auftrag gestartet.');
+  if (runtime?.stage !== 'RUNNING' || runtime?.hardware?.current !== 'zero-a10g' || runtime?.hardware?.requested !== 'zero-a10g') throw new ZeroGpuContractUnavailableError(provider + ': Öffentlicher ZeroGPU-Betrieb nicht bestätigt. Kein Auftrag gestartet.');
   const info = await (await request(contract.origin + '/gradio_api/info')).json();
   const expected = contract.parameters;
   if (audioContract) {
@@ -43,11 +43,11 @@ export async function verifyZeroGpuContract(contract: { space: string; origin: s
       return names.length === expected.length && new Set(names).size === names.length &&
         expected.every(name => names.includes(name)) ? [{ endpoint, names }] : [];
     });
-    if (candidates.length !== 1) throw new Error(provider + ': ZeroGPU-Audio-API hat sich geändert oder ist mehrdeutig. Kein Auftrag gestartet.');
+    if (candidates.length !== 1) throw new ZeroGpuContractUnavailableError(provider + ': ZeroGPU-Audio-API hat sich geändert oder ist mehrdeutig. Kein Auftrag gestartet.');
     return candidates[0];
   }
   const params = info?.named_endpoints?.[contract.endpoint]?.parameters;
-  if (!Array.isArray(params) || params.length !== expected.length || !expected.every((name, i) => params[i]?.parameter_name === name)) throw new Error(provider + ': ZeroGPU-API hat sich geändert. Kein Auftrag gestartet.');
+  if (!Array.isArray(params) || params.length !== expected.length || !expected.every((name, i) => params[i]?.parameter_name === name)) throw new ZeroGpuContractUnavailableError(provider + ': ZeroGPU-API hat sich geändert. Kein Auftrag gestartet.');
   return { endpoint: contract.endpoint, names: expected };
 }
 

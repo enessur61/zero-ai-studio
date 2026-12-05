@@ -1,3 +1,4 @@
+import { ZeroGpuContractUnavailableError } from './zeroGpuDiagnostics.ts';
 import { FILM_STYLES, sceneFilmStyles } from './filmStyleIntent.ts';
 
 /** These are adapter contracts, not evidence of live quota or visual quality.
@@ -60,4 +61,31 @@ export function buildDirectorModelPrompt(scene: { videoPrompt: string; imageProm
     prompt: full.length <= 2000 ? full : full.slice(0, 2000).trimEnd(),
     ...(full.length > 2000 && { warning: 'Zusätzliche Bild-/Ortsbeschreibung wurde wegen des LTX-Promptlimits gekürzt. Bewegungsanweisung bleibt vollständig.' }),
   };
+}
+
+/** Only an optional enhancement may be replaced. A named lip-sync requirement,
+ * ambiguous availability, cancellation or quota failure must stop the run. */
+export function mayUseSeparateDialogueTrack(idea: string): boolean {
+  const mentions = idea.matchAll(/lippensynchron|lip[ -]?sync|mouth[ -]?sync|synchron\s+(?:zum\s+)?mund/giu);
+  return !Array.from(mentions).some(match => {
+    const prefix = idea.slice(Math.max(0, match.index - 35), match.index);
+    return !/\b(?:ohne|kein(?:e|en)?|without|no)\s+(?:[\p{L}-]+\s+){0,2}$/iu.test(prefix);
+  });
+}
+
+export async function resolveDirectorAudioContract(
+  check: () => Promise<void>,
+  allowSeparateTrack: boolean,
+  signal?: AbortSignal,
+): Promise<'audio' | 'separate-track'> {
+  signal?.throwIfAborted();
+  try {
+    await check();
+    signal?.throwIfAborted();
+    return 'audio';
+  } catch (error) {
+    signal?.throwIfAborted();
+    if (allowSeparateTrack && error instanceof ZeroGpuContractUnavailableError) return 'separate-track';
+    throw error;
+  }
 }
