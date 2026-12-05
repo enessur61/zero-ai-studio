@@ -1,5 +1,6 @@
 /** Existing adapter input contracts, not live availability or permission. */
 export const LTX_SCENE_MAX_SECONDS = 10;
+export const MAX_VOICE_PLAYBACK_RATE = 1.15;
 export const LTX_MAX_SCENES = 120;
 export const LTX_SCENE_MIN_SECONDS = 1;
 export const LTX_PROMPT_MAX_CHARS = 2000;
