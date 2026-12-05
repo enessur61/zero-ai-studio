@@ -12,7 +12,7 @@ export function planVoiceSceneDurations<T extends VoiceScene>(
   const ids = new Set(scenes.map(s => s.id));
   if (ids.size !== scenes.length || scenes.some(s => !Number.isFinite(s.durationSec) || s.durationSec <= 0)) throw new RangeError('Ungültige Szenen-Timeline.');
   const durations = scenes.map(s => Math.max(minSceneDuration, Math.round(s.durationSec)));
-  const sceneFloors = durations.map(duration => Math.min(2, duration));
+  const sceneFloors = durations.map(duration => Math.max(minSceneDuration, Math.min(2, duration)));
   const originalTotal = durations.reduce((sum,d) => sum+d,0);
   if (originalTotal > maxDuration) throw new RangeError('Szenen überschreiten das Filmlimit.');
   if (durations.some(duration => duration > maxSceneDuration)) throw new RangeError('Eine Szene überschreitet das gewählte Clip-Limit.');
