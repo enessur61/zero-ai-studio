@@ -11,6 +11,7 @@ export type KernelTasks = Readonly<Record<TaskSource, StudioTask | null>>;
 export type KernelTaskEvent =
   | { type: 'report'; source: TaskSource; task: StudioTask | null }
   | { type: 'pending-models'; count: number }
+  | { type: 'recover-film'; projectId: string }
   | { type: 'reset' };
 function pendingModels(count: number): StudioTask | null {
   return Number.isSafeInteger(count) && count > 0
@@ -27,6 +28,11 @@ export function reduceKernelTasks(state: KernelTasks, event: KernelTaskEvent): K
     if (state.models?.state === 'running') return state;
     return { ...state, models: pendingModels(event.count) };
   }
+  if (event.type === 'recover-film') {
+    // Recovery is an observation, not an instruction to overwrite live work.
+    if (!event.projectId || state.director?.state === 'running' || state.director?.state === 'ready') return state;
+    return { ...state, director: { state: 'interrupted', label: 'Gespeicherte Episode kann fortgesetzt werden', percent: 0, projectId: event.projectId } };
+  }
   return { ...state, [event.source]: event.task };
 }
 export function taskRows(state: KernelTasks) {
@@ -37,4 +43,21 @@ export function taskRows(state: KernelTasks) {
 }
 export function taskProgress(task: StudioTask): number | undefined {
   return Number.isFinite(task.percent) && task.percent > 0 ? Math.min(100, task.percent) : undefined;
+}
+
+/** Session ownership for async reports and recovery reads. A reset invalidates
+ * all captured tickets synchronously, including callbacks held by old views. */
+export class KernelSessionEpoch {
+  private generation = 0;
+  capture(): number { return this.generation; }
+  isCurrent(ticket: number): boolean { return ticket === this.generation; }
+  invalidate(): void { this.generation++; }
+}
+export function reportOwnedTask(
+  epoch: KernelSessionEpoch, ticket: number, dispatch: (event: KernelTaskEvent) => void,
+  source: TaskSource, task: StudioTask | null,
+): boolean {
+  if (!epoch.isCurrent(ticket)) return false;
+  dispatch({ type: 'report', source, task });
+  return true;
 }
