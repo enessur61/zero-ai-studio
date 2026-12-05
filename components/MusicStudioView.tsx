@@ -77,6 +77,7 @@ export function MusicStudioView({
       objectUrlLeaseRef.current.releaseAll();
     };
   }, []);
+  useEffect(() => () => onTaskChange?.(null), [onTaskChange]);
   useEffect(() => {
     if (!visible) rootRef.current?.querySelectorAll('audio').forEach(audio => audio.pause());
   }, [visible]);
@@ -307,7 +308,7 @@ export function MusicStudioView({
                     disabled={!projects.some(project => project.id === targetProjectId)}
                     onClick={() => {
                       if (!projects.some(project => project.id === targetProjectId)) return;
-                      // App adopts synchronously before Music Studio unmounts and releases its lease.
+                      // App adopts a separate lease; the retained Music Studio keeps its own preview.
                       onUseInVideoStudio(trackUrl, `${trackParams.title} (${trackParams.bpm} BPM)`, targetProjectId);
                     }}
                     className="min-h-[44px] px-3.5 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-xs font-medium text-white inline-flex items-center gap-2"
