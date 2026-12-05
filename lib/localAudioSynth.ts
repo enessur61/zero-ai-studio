@@ -44,10 +44,15 @@ export function audioBufferToWavBlob(buffer: AudioBuffer): Blob {
   writeString(36, 'data');
   view.setUint32(40, dataSize, true);
 
+  // Cache channel views, not PCM copies; avoid a host call for every sample.
+  const channels = Array.from({ length: numChannels }, (_, channel) => buffer.getChannelData(channel));
+  if (channels.some(channel => channel.length !== numFrames)) throw new Error('Ungültige WAV-Kanaldaten.');
   let offset = 44;
   for (let i = 0; i < numFrames; i++) {
     for (let ch = 0; ch < numChannels; ch++) {
-      const sample = Math.max(-1, Math.min(1, buffer.getChannelData(ch)[i]));
+      const value = channels[ch][i];
+      if (!Number.isFinite(value)) throw new Error('WAV enthält ungültige PCM-Werte.');
+      const sample = Math.max(-1, Math.min(1, value));
       view.setInt16(offset, sample < 0 ? sample * 0x8000 : sample * 0x7fff, true);
       offset += 2;
     }
