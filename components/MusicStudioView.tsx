@@ -1,3 +1,5 @@
+import { StudioOperationLease } from '../src/zero/kernel/studioOperationLease.ts';
+import type { StudioTask } from '../lib/studioSession.ts';
 import { useGoalHandoff, type GoalHandoff } from '../src/zero/workspace/useGoalHandoff.ts';
 import { useStudioDraft } from '../lib/useStudioDraft.ts';
 import { useEffect, useRef, useState } from 'react';
@@ -14,6 +16,8 @@ import type { StudioProject } from '../types/zero.ts';
 
 interface MusicStudioViewProps {
   goalHandoff?: GoalHandoff;
+  visible?: boolean;
+  onTaskChange?: (task: StudioTask | null) => void;
   projects: StudioProject[];
   onProjectUpdated: (p: StudioProject) => void;
   onUseInVideoStudio: (url: string, title: string, projectId: string) => void;
@@ -34,6 +38,8 @@ export function MusicStudioView({
   onProjectUpdated,
   onUseInVideoStudio,
   goalHandoff,
+  visible = true,
+  onTaskChange,
 }: MusicStudioViewProps) {
   const [prompt, setPrompt] = useStudioDraft<string>('music-prompt',
     'Dunkler Berliner Neo-Noir Thriller Soundtrack, tiefer Sub-Bass, analoger Puls, geheimnisvolle Spannung'
@@ -54,19 +60,33 @@ export function MusicStudioView({
   const [composing, setComposing] = useState(false);
   const [rendering, setRendering] = useState(false);
   const [trackUrl, setTrackUrl] = useState<string | null>(null);
+  const [trackParams, setTrackParams] = useState<MusicParams | null>(null);
+  const [renderingSfx, setRenderingSfx] = useState(false);
+  const operationRef = useRef(new StudioOperationLease());
+  const rootRef = useRef<HTMLDivElement>(null);
   const [sfxUrl, setSfxUrl] = useState<{ label: string; url: string } | null>(null);
   const objectUrlLeaseRef = useRef(new ObjectUrlLease());
   const trackUrlRef = useRef<string | null>(null);
   const sfxUrlRef = useRef<string | null>(null);
 
-  useEffect(() => () => {
-    objectUrlLeaseRef.current.releaseAll();
+  useEffect(() => {
+    const operation = operationRef.current;
+    operation.mount();
+    return () => {
+      operation.dispose();
+      objectUrlLeaseRef.current.releaseAll();
+    };
   }, []);
+  useEffect(() => {
+    if (!visible) rootRef.current?.querySelectorAll('audio').forEach(audio => audio.pause());
+  }, [visible]);
 
-  function replaceTrackUrl(url: string) {
+  function replaceTrackUrl(url: string, renderedParams: MusicParams) {
     objectUrlLeaseRef.current.replace(trackUrlRef.current, url);
     trackUrlRef.current = url;
     setTrackUrl(url);
+    setTrackParams(renderedParams);
+    setSavedMusicMsg(null);
   }
 
   function replaceSfxUrl(next: { label: string; url: string }) {
@@ -80,51 +100,83 @@ export function MusicStudioView({
   const [savingMusic, setSavingMusic] = useState(false);
   const [savedMusicMsg, setSavedMusicMsg] = useState<string | null>(null);
 
-  useGoalHandoff(goalHandoff, setPrompt, !composing && !rendering && !savingMusic);
+  const busy = composing || rendering || renderingSfx || savingMusic;
+  useGoalHandoff(goalHandoff, setPrompt, !busy);
+  useEffect(() => {
+    onTaskChange?.(busy ? {
+      state: 'running', label: savingMusic ? 'Soundtrack wird gespeichert' : composing ? 'Komposition wird vorbereitet' : renderingSfx ? 'Soundeffekt wird gerendert' : 'WAV wird lokal gerendert', percent: 0,
+    } : trackUrl || sfxUrl ? { state: 'ready', label: 'Audio im Music Studio verfügbar · bei Bedarf im Projekt speichern', percent: 100 } : null);
+  }, [onTaskChange, busy, savingMusic, composing, renderingSfx, trackUrl, sfxUrl]);
+
+  async function renderTrack(token: AbortController, source: MusicParams) {
+    const operation = operationRef.current;
+    if (!operation.owns(token)) return;
+    const renderedParams = { ...source, scaleIntervals: [...source.scaleIntervals],
+      durationSec: Math.min(60, Math.max(4, source.durationSec)), bpm: Math.max(55, Math.min(160, source.bpm || 84)) };
+    const rendered = await renderMusicToWavUrl(renderedParams);
+    if (!operation.owns(token)) { URL.revokeObjectURL(rendered.url); return; }
+    replaceTrackUrl(rendered.url, renderedParams);
+  }
 
   async function handleComposeAndRender(e: React.FormEvent) {
     e.preventDefault();
-    if (composing || rendering) return;
+    const operation = operationRef.current;
+    const token = operation.begin();
+    if (!token) return;
     setError(null);
     setComposing(true);
     try {
       const data = await apiRequest<{ composition: MusicParams }>('/api/music/compose', {
         method: 'POST',
         body: JSON.stringify({ prompt, durationSec }),
+        signal: token.signal,
       });
+      if (!operation.owns(token)) return;
       setParams(data.composition);
       setComposing(false);
       setRendering(true);
-      const rendered = await renderMusicToWavUrl(data.composition);
-      replaceTrackUrl(rendered.url);
+      await renderTrack(token, data.composition);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Musikproduktion fehlgeschlagen');
+      if (operation.owns(token)) setError(err instanceof Error ? err.message : 'Musikproduktion fehlgeschlagen');
     } finally {
-      setComposing(false);
-      setRendering(false);
+      if (operation.finish(token)) { setComposing(false); setRendering(false); }
     }
   }
 
   async function handleRenderCurrentParams() {
+    const operation = operationRef.current;
+    const token = operation.begin();
+    if (!token) return;
     setRendering(true);
     setError(null);
     try {
-      const rendered = await renderMusicToWavUrl({ ...params, durationSec });
-      replaceTrackUrl(rendered.url);
+      await renderTrack(token, { ...params, durationSec });
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Synthese fehlgeschlagen');
+      if (operation.owns(token)) setError(err instanceof Error ? err.message : 'Synthese fehlgeschlagen');
     } finally {
-      setRendering(false);
+      if (operation.finish(token)) setRendering(false);
     }
   }
 
   async function handleSfx(kind: SfxKind, label: string) {
-    const res = await renderSfxToWavUrl(kind);
-    replaceSfxUrl({ label, url: res.url });
+    const operation = operationRef.current;
+    const token = operation.begin();
+    if (!token) return;
+    setRenderingSfx(true);
+    setError(null);
+    try {
+      const res = await renderSfxToWavUrl(kind);
+      if (!operation.owns(token)) { URL.revokeObjectURL(res.url); return; }
+      replaceSfxUrl({ label, url: res.url });
+    } catch (err) {
+      if (operation.owns(token)) setError(err instanceof Error ? err.message : 'Soundeffekt fehlgeschlagen');
+    } finally {
+      if (operation.finish(token)) setRenderingSfx(false);
+    }
   }
 
   return (
-    <div className="space-y-4 sm:space-y-6">
+    <div ref={rootRef} className="space-y-4 sm:space-y-6">
       <div>
         <h1 className="text-2xl font-semibold text-white">ZERO MUSIC STUDIO</h1>
         <p className="text-xs text-slate-400 mt-1">
@@ -205,7 +257,7 @@ export function MusicStudioView({
           <div className="flex flex-wrap gap-2.5">
             <button
               type="submit"
-              disabled={composing || rendering}
+              disabled={busy}
               className="flex-1 min-h-[48px] px-4 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] disabled:opacity-50 text-white text-sm font-medium inline-flex items-center justify-center gap-2 whitespace-nowrap"
             >
               {composing || rendering ? (
@@ -219,7 +271,7 @@ export function MusicStudioView({
             <button
               type="button"
               onClick={handleRenderCurrentParams}
-              disabled={rendering}
+              disabled={busy}
               className="min-h-[44px] px-4 rounded-xl bg-white/[0.06] hover:bg-white/[0.1] border border-white/[0.08] text-xs font-medium text-white whitespace-nowrap"
             >
               Direkt lokal rendern
@@ -232,19 +284,19 @@ export function MusicStudioView({
           <div className="bg-[#11151E] border border-white/[0.08] rounded-2xl p-3 sm:p-5 space-y-3">
             <div className="flex items-center justify-between">
               <div>
-                <p className="text-xs text-slate-400">{params.mood} · {params.bpm} BPM</p>
-                <h3 className="text-base font-semibold text-white">{params.title}</h3>
+                <p className="text-xs text-slate-400">{(trackParams ?? params).mood} · {(trackParams ?? params).bpm} BPM</p>
+                <h3 className="text-base font-semibold text-white">{(trackParams ?? params).title}</h3>
               </div>
               <Music className="w-5 h-5 text-slate-400" />
             </div>
 
-            {trackUrl ? (
+            {trackUrl && trackParams ? (
               <div className="space-y-3 pt-2">
                 <audio src={trackUrl} controls className="w-full" />
                 <div className="flex flex-wrap items-center gap-2">
                   <a
                     href={trackUrl}
-                    download={`zero-soundtrack-${params.bpm}bpm.wav`}
+                    download={`zero-soundtrack-${trackParams.bpm}bpm.wav`}
                     className="min-h-[44px] px-3.5 rounded-xl bg-white/[0.06] hover:bg-white/[0.1] border border-white/[0.08] text-xs font-medium text-white inline-flex items-center gap-2"
                   >
                     <Download className="w-4 h-4" />
@@ -256,7 +308,7 @@ export function MusicStudioView({
                     onClick={() => {
                       if (!projects.some(project => project.id === targetProjectId)) return;
                       // App adopts synchronously before Music Studio unmounts and releases its lease.
-                      onUseInVideoStudio(trackUrl, `${params.title} (${params.bpm} BPM)`, targetProjectId);
+                      onUseInVideoStudio(trackUrl, `${trackParams.title} (${trackParams.bpm} BPM)`, targetProjectId);
                     }}
                     className="min-h-[44px] px-3.5 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-xs font-medium text-white inline-flex items-center gap-2"
                   >
@@ -281,31 +333,39 @@ export function MusicStudioView({
                     </select>
                     <button
                       type="button"
-                      disabled={savingMusic}
+                      disabled={busy}
                       onClick={async () => {
                         const pid = (projects.some((p) => p.id === targetProjectId) ? targetProjectId : '');
-                        if (!pid || !trackUrl) return;
+                        if (!pid || !trackUrl || !trackParams) return;
+                        const operation = operationRef.current;
+                        const token = operation.begin();
+                        if (!token) return;
                         setSavingMusic(true);
                         setSavedMusicMsg(null);
                         try {
                           const dataUrl = await blobUrlToDataUrl(trackUrl);
+                          if (!operation.owns(token)) return;
                           const res = await apiRequest<{ project: StudioProject }>(
                             `/api/projects/${pid}/assets`,
                             {
                               method: 'POST',
+                              signal: token.signal,
                               body: JSON.stringify({
                                 type: 'music',
-                                title: `${params.title} (${durationSec}s · ${params.bpm} BPM)`,
+                                title: `${trackParams.title} (${trackParams.durationSec}s · ${trackParams.bpm} BPM)`,
                                 url: dataUrl,
-                                durationSec,
+                                durationSec: trackParams.durationSec,
                                 modelId: 'webaudio-procedural-synth',
                               }),
                             }
                           );
+                          if (!operation.owns(token)) return;
                           onProjectUpdated(res.project);
                           setSavedMusicMsg(`Soundtrack in "${res.project.title}" gespeichert.`);
+                        } catch (err) {
+                          if (operation.owns(token)) setError(err instanceof Error ? err.message : 'Soundtrack konnte nicht gespeichert werden.');
                         } finally {
-                          setSavingMusic(false);
+                          if (operation.finish(token)) setSavingMusic(false);
                         }
                       }}
                       className="min-h-[44px] px-3.5 rounded-xl bg-white/[0.06] hover:bg-white/[0.1] border border-white/[0.08] text-xs font-medium text-white inline-flex items-center gap-1.5"
@@ -344,6 +404,7 @@ export function MusicStudioView({
                 <button
                   key={kind}
                   onClick={() => handleSfx(kind, label)}
+                  disabled={busy}
                   className="min-h-[44px] px-3 rounded-xl bg-[#090B10] hover:bg-white/[0.06] border border-white/[0.08] text-xs font-medium text-slate-200 inline-flex items-center justify-center gap-2"
                 >
                   <Volume2 className="w-3.5 h-3.5 text-slate-400" />
@@ -355,7 +416,7 @@ export function MusicStudioView({
             {sfxUrl && (
               <div className="pt-2 border-t border-white/[0.08] space-y-2">
                 <p className="text-xs text-slate-300">Aktiver SFX: {sfxUrl.label}</p>
-                <audio src={sfxUrl.url} controls autoPlay className="w-full" />
+                <audio src={sfxUrl.url} controls className="w-full" />
               </div>
             )}
           </div>
