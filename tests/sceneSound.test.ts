@@ -72,3 +72,19 @@ test('intentional silence and ordered effects preserve separately authored onset
     { kind: 'steps', atSec: 2 }, { kind: 'thunder', atSec: 4 },
   ]);
 });
+
+
+test('silence and exclusions apply to their own clauses in written sound direction', () => {
+  assert.deepEqual(resolveSceneSounds('Regen ohne Wind und bei 3,5s Schritte. Kein Donner, dann bei 6s Türklinke'), [
+    { kind: 'rain' }, { kind: 'steps', atSec: 3.5 }, { kind: 'latch', atSec: 6 },
+  ]);
+  assert.deepEqual(resolveSceneSounds('Without rain, wind and at 2 seconds footsteps'), [
+    { kind: 'wind' }, { kind: 'steps', atSec: 2 },
+  ]);
+  assert.deepEqual(resolveSceneSounds('Without rain and wind but at 2 seconds footsteps'), [
+    { kind: 'steps', atSec: 2 },
+  ]);
+  assert.deepEqual(resolveSceneSounds('Bei 2,5s Schritte und Türklinke. Regen und kein Wind'), [
+    { kind: 'steps', atSec: 2.5 }, { kind: 'latch', atSec: 2.5 }, { kind: 'rain' },
+  ]);
+});

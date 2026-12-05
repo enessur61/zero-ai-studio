@@ -66,14 +66,18 @@ const NAV_ITEMS: NavItem[] = [
   { id: 'settings', label: 'EINSTELLUNGEN', icon: Settings },
 ];
 
+function readSavedVideoPlayback() {
+  try {
+    const storage = sessionStorageOrUndefined();
+    return storage ? readProjectVideoPlaybackSnapshot(storage) : null;
+  } catch {
+    return null;
+  }
+}
+
 export default function App() {
-  const [activeTab, setActiveTab] = useState<NavigationTab>(() => {
-    try {
-      return shouldOpenVideoStudioForPlaybackSnapshot(readProjectVideoPlaybackSnapshot(window.sessionStorage)) ? 'video' : 'home';
-    } catch {
-      return 'home';
-    }
-  });
+  const [activeTab, setActiveTab] = useState<NavigationTab>(() =>
+    shouldOpenVideoStudioForPlaybackSnapshot(readSavedVideoPlayback()) ? 'video' : 'home');
   // Mount expensive workspaces only after their first visit. Hide them on
   // navigation rather than destroying their active workers and drafts.
   const [visitedStudios, setVisitedStudios] = useState<NavigationTab[]>([activeTab]);
@@ -178,7 +182,7 @@ export default function App() {
     setShowIosInstallHint(isIos && !isStandalone);
   }, []);
 
-  const loadAllData = useCallback(async () => {
+  const loadAllData = useCallback(async (restoreVideoAfterLogin = false) => {
     const ticket = taskEpoch.current.capture();
     setLoading(true);
     setLoadError(null);
@@ -209,6 +213,13 @@ export default function App() {
       setModels(modelsRes.models);
       setBudgetGuard(auditRes.budgetGuard);
       setProjects(projRes.projects);
+      if (restoreVideoAfterLogin) {
+        const playback = readSavedVideoPlayback();
+        if (playback && projRes.projects.some(project => project.id === playback.projectId)) {
+          setActiveTab('video');
+          setVisitedStudios(previous => retainVisitedStudio(previous, 'video'));
+        }
+      }
       const pendingModels = getPendingWebGPULocalModelIds().length;
       if (pendingModels) dispatchTask({ type: 'pending-models', count: pendingModels });
       const recovered = restoreRememberedFilmProject(projRes.projects.map(project => project.id));
@@ -288,7 +299,7 @@ export default function App() {
       if (!status.authenticated) throw new Error('Anmeldung konnte nicht bestätigt werden.');
       setAuthRequired(false);
       setAuthPassword('');
-      await loadAllData();
+      await loadAllData(true);
     } catch (err) {
       setAuthError(err instanceof Error ? err.message : 'Anmeldung fehlgeschlagen.');
     } finally {

@@ -15,16 +15,22 @@ export interface ProductionSpecification {
 
 const languages = { de: /deutsch|german/iu, en: /englisch|english/iu, tr: /türkisch|turkish/iu, fr: /französisch|french/iu, es: /spanisch|spanish/iu } as const;
 
+// Keep a contiguous minutes-and-seconds phrase together before classifying it as runtime or a cue.
+const durationPattern = /(?<![\p{L}\p{N}:.,])(?<value>\d+(?:[,.]\d+)?)\s*[- ]?\s*(?:(?<minutes>minuten?|minutes?|min)(?:(?:[ \t]+(?:(?:und|and)[ \t]+)?|[ \t]*-[ \t]*)(?<extraSeconds>\d+(?:[,.]\d+)?)\s*[- ]?\s*(?:sekunden?|seconds?|sec|s))?|sekunden?|seconds?|sec|s)(?![\p{L}\p{N}])/giu;
+
 export function resolveProductionSpecification(prompt: string, fallbackDuration = 80): ProductionSpecification {
   // Dialog, countdowns and per-scene timing are not the film's runtime.
   const instructions = prompt.replace(/„[^“]*“|“[^”]*”|"[^"\n]*"|»[^«]*«|«[^»]*»/gu, quote => ' '.repeat(quote.length));
-  const durations = [...instructions.matchAll(/(?<![\p{L}\p{N}:.,])(\d+(?:[,.]\d+)?)\s*[- ]?\s*(sekunden?|seconds?|sec|s|minuten?|minutes?|min)(?![\p{L}\p{N}])/giu)];
+  const durations = [...instructions.matchAll(durationPattern)];
   const seconds = durations.filter(match => {
     const before = instructions.slice(Math.max(0, match.index! - 60), match.index!);
     const after = instructions.slice(match.index! + match[0].length, match.index! + match[0].length + 60);
     return !/\b(?:bei|nach|ab|vor|at|after|before|noch|seit|in|innerhalb\s+von|remaining|another)\s*$/iu.test(before) &&
       !/^\s*(?:pro\s+(?:szene|clip|einstellung)|je\s+(?:szene|clip)|per\s+(?:scene|shot|clip)|verbleiben|übrig|zeit\s+bleiben)\b/iu.test(after);
-  }).map(m => Math.round(Number(m[1].replace(',', '.')) * (/^min/i.test(m[2]) ? 60 : 1)));
+  }).map(match => {
+    const { value, minutes, extraSeconds = '0' } = match.groups!;
+    return Math.round(Number(value.replace(',', '.')) * (minutes ? 60 : 1) + Number(extraSeconds.replace(',', '.')));
+  });
   const unique = [...new Set(seconds)];
   if (unique.length > 1) throw new Error('Mehrere unterschiedliche Filmlängen erkannt. Bitte eine eindeutige Gesamtdauer angeben.');
   const durationSec = unique[0] ?? Math.round(fallbackDuration);

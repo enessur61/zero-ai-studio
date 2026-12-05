@@ -803,3 +803,25 @@ for (const type of ['video/webm', 'audio/mp4']) test(`MP4 render rejects contrad
     await assert.rejects(fetch(videoUrl), 'rejected render must release its owned Blob URL');
   } finally { URL.revokeObjectURL(videoUrl); }
 });
+
+test('archive cut keeps unique project clips and falls back for foreign or ambiguous claims', async () => {
+  const project = { ...makeProject([1, 2, 3, 4].map(index => makeScene(index, 2))), status: 'Schnittbereit' as const };
+  const shared = '/api/projects/project-test/videos/ambiguous';
+  const verified = '/api/projects/project-test/videos/verified';
+  const result = await runAutonomousFilmProduction({
+    createDraft: async () => ({ project }),
+    resumeSavedProject: true,
+    saveProject: async () => assert.fail('an archive cut must preserve the project'),
+    generateVideoClip: async () => assert.fail('an archive cut must not request new clips'),
+    loadArchivedClips: async () => new Map([
+      ['scene-1', '/api/projects/other/videos/foreign'], ['scene-2', shared],
+      ['scene-3', shared], ['scene-4', verified], ['unknown-scene', verified],
+    ]),
+    renderVideo: async saved => {
+      assert.deepEqual(saved.scenes.map(scene => scene.videoUrl), [undefined, undefined, undefined, verified]);
+      return makeVideo(8);
+    },
+  });
+  assert.ok(result.warnings.some(warning => warning.includes('3 von 4 Szenen')));
+  URL.revokeObjectURL(result.video.videoUrl);
+});

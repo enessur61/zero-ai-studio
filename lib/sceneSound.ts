@@ -23,14 +23,26 @@ export const isSceneAmbience = (kind: SceneSound) => kind === 'rain' || kind ===
 
 export function resolveSceneSounds(cue: string): SceneSoundCue[] {
   const found: SceneSoundCue[] = [];
-  for (const part of cue.toLocaleLowerCase('de-DE').split(/[;\n]+|\s*,?\s+\b(?:danach|dann|then)\s+|\s+(?:und|and)\s+(?=(?:bei|ab|at)\s+\d)/u)) {
-    if (/\b(?:kein\w*|ohne|stille|silent|no)\b/u.test(part)) continue;
-    const timestamp = part.match(/(?:\b(?:bei|ab|at)\s*|@)\s*(\d+(?:[.,]\d+)?)\s*(?:sekunden?|seconds?|sec|sek|s)\b/u);
-    const atSec = timestamp ? Number(timestamp[1].replace(',', '.')) : undefined;
-    for (const [kind, pattern] of cues) {
-      if (!pattern.test(part) || found.some(item => item.kind === kind && (isSceneAmbience(kind) || item.atSec === atSec))) continue;
-      found.push({ kind, ...(atSec === undefined ? {} : { atSec }) });
-      if (found.length === 8) return found;
+  const phrases = cue.toLocaleLowerCase('de-DE').split(/[;\n!?]+|\.(?!\d)|\b(?:danach|dann|then|aber|but)\s+/u);
+  for (const phrase of phrases) {
+    let atSec: number | undefined;
+    let excluded = false;
+    const parts = phrase.split(/(,(?!\d)|\s+\b(?:und|and)\s+)/u);
+    for (let index = 0; index < parts.length; index += 2) {
+      const part = parts[index];
+      // A time applies to coordinated effects until a new timestamp or phrase starts.
+      const timestamp = part.match(/(?:\b(?:bei|ab|at)\s*|@)\s*(\d+(?:[.,]\d+)?)\s*(?:sekunden?|seconds?|sec|sek|s)\b/u);
+      if (timestamp) atSec = Number(timestamp[1].replace(',', '.'));
+      if (timestamp || parts[index - 1] === ',') excluded = false;
+      if (excluded) continue;
+      const audiblePrefixEnd = part.search(/\b(?:kein\w*|ohne|stille|silent|silence|no|without)\b/u);
+      excluded = audiblePrefixEnd >= 0;
+      const audiblePart = excluded ? part.slice(0, audiblePrefixEnd) : part;
+      for (const [kind, pattern] of cues) {
+        if (!pattern.test(audiblePart) || found.some(item => item.kind === kind && (isSceneAmbience(kind) || item.atSec === atSec))) continue;
+        found.push({ kind, ...(atSec === undefined ? {} : { atSec }) });
+        if (found.length === 8) return found;
+      }
     }
   }
   return found;

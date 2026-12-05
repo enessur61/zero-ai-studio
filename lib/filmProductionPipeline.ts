@@ -321,8 +321,23 @@ export async function runAutonomousFilmProduction(
         new Set(clipsBySceneId.values()).size !== savedProject.scenes.length)) {
       throw new Error('KI-Clip-Abdeckung unvollständig. Kein Storyboard-Ersatzexport im vollständigen Clip-Modus.');
     }
+    const renderClipsBySceneId = new Map(clipsBySceneId);
     if (services.loadArchivedClips && !strict) {
-      const localCount = savedProject.scenes.filter(scene => !clipsBySceneId.get(scene.id)).length;
+      // Only a unique asset owned by this project can stand in for a scene.
+      // Keep other verified archive clips in the local cut when one is unusable.
+      renderClipsBySceneId.clear();
+      const scenesByUrl = new Map<string, string[]>();
+      for (const scene of savedProject.scenes) {
+        const url = clipsBySceneId.get(scene.id);
+        if (!url || !isProjectArchive(url)) continue;
+        const sceneIds = scenesByUrl.get(url) ?? [];
+        sceneIds.push(scene.id);
+        scenesByUrl.set(url, sceneIds);
+      }
+      for (const [url, sceneIds] of scenesByUrl) {
+        if (sceneIds.length === 1) renderClipsBySceneId.set(sceneIds[0], url);
+      }
+      const localCount = savedProject.scenes.length - renderClipsBySceneId.size;
       if (localCount) warnings.push(`${localCount} von ${savedProject.scenes.length} Szenen wurden für den lokalen Schnitt ohne Archivclip vorbereitet.`);
     }
     const renderStart = strict ? 80 : 70;
@@ -331,7 +346,7 @@ export async function runAutonomousFilmProduction(
       ...savedProject,
       scenes: savedProject.scenes.map(({ videoUrl, ...scene }) => ({
         ...scene,
-        videoUrl: clipsBySceneId.get(scene.id) ?? (services.loadArchivedClips ? undefined : videoUrl),
+        videoUrl: renderClipsBySceneId.get(scene.id) ?? (services.loadArchivedClips ? undefined : videoUrl),
       })),
     };
     const reportRenderProgress = (percent: number, label: string) => {

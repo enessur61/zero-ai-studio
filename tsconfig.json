@@ -37,6 +37,7 @@
     "dev-server.ts",
     "vite.config.ts",
     "components/**/*.tsx",
+    "src/**/*.tsx",
     "lib/**/*.ts",
     "server/**/*.ts",
     "types/**/*.ts"

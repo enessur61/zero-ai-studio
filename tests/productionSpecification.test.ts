@@ -26,6 +26,20 @@ test('minutes, decimal minutes and scene sound cues', () => {
   assert.equal(resolve('80-Sekunden-Film; nach 5s Regen').durationSec, 80);
   assert.equal(resolve('Bei 3 Sekunden Klopfen', 90).durationSec, 90);
 });
+test('one continuous minutes-and-seconds phrase sets the full runtime', () => {
+  assert.equal(resolve('Erstelle einen Film von 1 Minute und 20 Sekunden.').durationSec, 80);
+  assert.equal(resolve('Create a 2 minute 15 second anime film.').durationSec, 135);
+  assert.equal(resolve('Ein 1-Minute-20-Sekunden-Film.').durationSec, 80);
+  assert.equal(resolve('19 Minuten 60 Sekunden Film.').durationSec, 1200);
+  assert.throws(() => resolve('20 Minuten 1 Sekunde Film'), /1200/);
+  assert.throws(() => resolve('2 Minuten oder 30 Sekunden Film'), /Mehrere unterschiedliche/);
+});
+test('compound timing cues and quoted alternate durations do not affect runtime', () => {
+  assert.equal(resolve('90 Sekunden Film. Nach 1 Minute und 5 Sekunden klopft es.').durationSec, 90);
+  assert.equal(resolve('90 Sekunden Film. „1 Minute 20 Sekunden bleiben uns.“').durationSec, 90);
+  assert.equal(resolve('1 Minute 20 Sekunden pro Szene.', 95).durationSec, 95);
+  assert.equal(resolve('1 Minute und 20 Sekunden Film. 80 Sekunden Gesamtdauer.').durationSec, 80);
+});
 test('invalid or ambiguous duration, ratio and resolution are rejected', () => {
   for (const prompt of ['19 Sekunden', '1201 Sekunden', '80 Sekunden oder 90 Sekunden', '9:16 und 16:9', '1:1', '1080p oder 4K']) assert.throws(() => resolve(prompt));
   assert.throws(() => resolve('', Infinity));
