@@ -69,7 +69,7 @@ export async function renderFilmCast(
         throw new Error(`Ungültige oder stumme Aufnahme für ${speakerLabel(turn.speakerId)}.`);
       }
       inspectVoiceBuffer(audio);
-      let best: Float32Array | undefined;
+      let best: ReturnType<AudioBuffer['getChannelData']> | undefined;
       let bestEnergy = -1;
       for (let channel = 0; channel < audio.numberOfChannels; channel++) {
         const samples = audio.getChannelData(channel);
