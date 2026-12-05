@@ -1,3 +1,4 @@
+import { useGoalHandoff, type GoalHandoff } from '../src/zero/workspace/useGoalHandoff.ts';
 import { synthesizeAutomaticThorsten } from '../lib/intelligentModelRouter.ts';
 import { useStudioDraft } from '../lib/useStudioDraft.ts';
 import { useEffect, useRef, useState } from 'react';
@@ -28,13 +29,14 @@ interface SpeechRecognitionInstance {
 }
 
 interface AudioStudioViewProps {
+  goalHandoff?: GoalHandoff;
   projects: StudioProject[];
   onProjectUpdated: (p: StudioProject) => void;
   assetToLoad?: ProjectAsset | null;
   onAudioAssetLoaded?: () => void;
 }
 
-export function AudioStudioView({ projects, onProjectUpdated, assetToLoad, onAudioAssetLoaded }: AudioStudioViewProps) {
+export function AudioStudioView({ projects, onProjectUpdated, assetToLoad, onAudioAssetLoaded, goalHandoff }: AudioStudioViewProps) {
   const [text, setText] = useStudioDraft<string>('audio-text',
     'Nichts im Rauschen passiert ohne Grund. Bei exakt vierhundertdreißig Hertz löste sich die Verzerrung.'
   );
@@ -91,6 +93,8 @@ export function AudioStudioView({ projects, onProjectUpdated, assetToLoad, onAud
     }
     onAudioAssetLoaded?.();
   }, [assetToLoad, onAudioAssetLoaded]);
+
+  useGoalHandoff(goalHandoff, setText, !assetToLoad && !ttsLoading && !recording && !dictating && !transcribing && !savingAudio);
 
   async function handleGenerateTts(e: React.FormEvent) {
     e.preventDefault();
