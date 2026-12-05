@@ -1,3 +1,4 @@
+import { VIDEO_EXPORT_FPS } from './videoFramePlan.ts';
 import { assertPersistedSceneMedia, samePreparedScene, sameSceneVoice } from '../src/zero/compiler/persistedSceneContract.ts';
 import { compileProductionGraph, MAX_PRODUCTION_SECONDS } from './productionGraph.ts';
 import { sceneSpeechIdentity, sceneSpeechText } from './sceneSpeech.ts';
@@ -356,7 +357,7 @@ export async function runAutonomousFilmProduction(
       throw new Error('Der Videoexport hat das harte 20-Minuten-Limit verletzt und wird nicht als Ergebnis freigegeben.');
     }
 
-    if (Math.abs(video.durationSec - expectedDuration) > 1 / 24 + 0.001) {
+    if (Math.abs(video.durationSec - expectedDuration) > 1 / VIDEO_EXPORT_FPS + 0.001) {
       throw new Error(`Die exportierte Filmlänge stimmt nicht mit der gespeicherten Timeline überein (${video.durationSec}s statt ${expectedDuration}s).`);
     }
 
