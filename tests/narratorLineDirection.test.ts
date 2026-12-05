@@ -25,3 +25,27 @@ test('neutral narration does not inherit explicit cues from other turns', () => 
   assert.equal(narratorDirectionForLine('Dokumentarfilm', scene, 'Die Uhr zeigte zwei.'), undefined);
   assert.equal(narratorDirectionForLine('Dokumentarfilm', scene, 'Ein trauriger Abschied.'), 'narrator-sad');
 });
+
+test('non-thriller narration keeps its voice identity while responding to quiet and urgent line cues', () => {
+  const scene = { title: 'Alarm in der Stadt', soundCue: 'Verkehr', narrationText: 'Der Alarm begann.' };
+  for (const genre of ['Dokumentarfilm', 'Drama', 'Komödie', undefined]) {
+    assert.equal(narratorDirectionForLine(genre, scene, 'Ganz leise sprach sie weiter.'), 'narrator-soft');
+    assert.equal(narratorDirectionForLine(genre, scene, 'Wir brauchen dringend Hilfe.'), 'narrator-urgent');
+    assert.equal(narratorDirectionForScene(genre, scene), 'narrator-urgent');
+  }
+  assert.equal(narratorDirectionForLine('Thriller', scene, 'Ganz leise sprach sie weiter.'), 'quiet');
+  assert.equal(narratorDirectionForLine('Thriller', scene, 'Wir brauchen dringend Hilfe.'), 'urgent');
+});
+
+test('new narrator cues use the existing typed server allowlist and do not attenuate mixed cast audio', async () => {
+  const { NARRATOR_DIRECTIONS, isNarratorDirection } = await import('../lib/narratorDirection.ts');
+  for (const direction of ['narrator-soft', 'narrator-urgent'] as const) {
+    assert.ok(isNarratorDirection(direction));
+    assert.match(NARRATOR_DIRECTIONS[direction].style, /Behalte die natürliche deutsche Erzählerstimme/);
+    assert.doesNotMatch(NARRATOR_DIRECTIONS[direction].style, /dunkle|tiefe/i);
+  }
+  const scene = { title: 'Gespräch', soundCue: '', narrationText: 'Ganz leise sprach sie.' };
+  assert.equal(narratorSceneGain('Drama', scene), 0.86);
+  assert.equal(narratorSceneGain('Drama', { ...scene, dialogueText: 'Hallo!' }), 1);
+  assert.equal(narratorSceneGain('Drama', { ...scene, speechTurns: [{ speakerId: 'narrator', text: scene.narrationText }, { speakerId: 'mara', text: 'Hallo!' }] }), 1);
+});

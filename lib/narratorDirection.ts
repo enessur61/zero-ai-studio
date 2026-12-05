@@ -11,6 +11,14 @@ export const NARRATOR_DIRECTIONS = {
     style: 'Tiefe, dunkle, klare deutsche Erzählerstimme. Beginne kontrolliert, steigere Dringlichkeit und Lautstärke zum entscheidenden Satz und setze bewusste Akzente. Nicht schreien und Silben nicht verschlucken.',
     gain: 1,
   },
+  'narrator-soft': {
+    style: 'Behalte die natürliche deutsche Erzählerstimme. Sprich etwas leiser und nahbar, mit ruhiger, verständlicher Artikulation. Vermeide tonloses Flüstern und unnatürliche Pausen.',
+    gain: 0.86,
+  },
+  'narrator-urgent': {
+    style: 'Behalte die natürliche deutsche Erzählerstimme. Erzähle mit wachsender Dringlichkeit, gezielten dynamischen Akzenten und verständlicher Aussprache. Nicht schreien oder hastig Silben verschlucken.',
+    gain: 1,
+  },
   'narrator-sad': {
     style: 'Behalte die natürliche deutsche Erzählerstimme. Erzähle nachdenklich mit zurückhaltender Trauer und kurzen Pausen. Verständlich und ohne künstliche Verlangsamung.',
     gain: 0.83,
@@ -54,6 +62,8 @@ export function narratorDirectionForScene(genre: string | undefined, scene: Narr
     const emotion = actorDirectionForLine(scene, narration);
     if (emotion === 'actor-sad') return 'narrator-sad';
     if (emotion === 'actor-joyful') return 'narrator-joyful';
+    if (emotion === 'actor-quiet') return 'narrator-soft';
+    if (emotion === 'actor-urgent') return 'narrator-urgent';
     return;
   }
   if (/plötzlich|panik|enthüllung|wendepunkt|überstürzt|letzte wendung|letzte chance|alarm/i.test(action)) return 'urgent';
@@ -67,10 +77,9 @@ export function narratorDirectionForLine(genre: string | undefined, scene: Narra
   const cue = actorDirectionForLine({ title: '' }, text);
   if (cue === 'actor-sad') return 'narrator-sad';
   if (cue === 'actor-joyful') return 'narrator-joyful';
-  if (genre && /thriller|mystery|noir|horror|düster|spannung/i.test(genre)) {
-    if (cue === 'actor-quiet') return 'quiet';
-    if (cue === 'actor-urgent') return 'urgent';
-  }
+  const darkGenre = Boolean(genre && /thriller|mystery|noir|horror|düster|spannung/i.test(genre));
+  if (cue === 'actor-quiet') return darkGenre ? 'quiet' : 'narrator-soft';
+  if (cue === 'actor-urgent') return darkGenre ? 'urgent' : 'narrator-urgent';
   return narratorDirectionForScene(genre, { ...scene, narrationText: text, speechTurns: undefined });
 }
 

@@ -1,5 +1,5 @@
 import { sceneSpeechText } from './sceneSpeech.ts';
-import { assignMatchingVoiceAssets, type AssignableVoiceAsset, type AssignableVoiceScene, type VoiceModelPreference } from './autoVoiceAssets.ts';
+import { assignMatchingVoiceAssets, blockedAutomaticAssetUrls, type AssignableVoiceAsset, type AssignableVoiceScene, type VoiceModelPreference } from './autoVoiceAssets.ts';
 import { prepareEditorVoiceTiming } from './editorVoiceTiming.ts';
 
 export interface ProductionMediaScene extends AssignableVoiceScene {
@@ -14,9 +14,10 @@ const normalized = (text: string) => text.trim().replace(/\s+/gu, ' ');
 
 /** Only complete source prompts, never shortened asset titles, identify images. */
 export function assignMatchingProjectMedia<T extends ProductionMediaScene>(scenes: readonly T[], assets: readonly AssignableVoiceAsset[], preferredVoice?: VoiceModelPreference) {
+  const blocked = blockedAutomaticAssetUrls(assets, 'image');
   const images = new Map<string, Set<string>>();
   for (const asset of assets) {
-    if (asset.type !== 'image' || !asset.sourceText || !asset.url || asset.url.startsWith('blob:')) continue;
+    if (asset.type !== 'image' || !asset.sourceText || !asset.url || asset.url.startsWith('blob:') || blocked.has(asset.url)) continue;
     const prompt = normalized(asset.sourceText);
     if (!prompt) continue;
     const urls = images.get(prompt) ?? new Set<string>();
@@ -63,8 +64,10 @@ export async function prepareEditorProduction<T extends ProductionMediaScene>(
     if (!isCurrent()) throw new DOMException('Produktionsvorbereitung nicht mehr aktuell.', 'AbortError');
   };
   check();
-  const total = scenes.reduce((sum, scene) => sum + scene.durationSec, 0);
-  if (!scenes.length || scenes.some(s => !Number.isFinite(s.durationSec) || s.durationSec <= 0) || total > 1200) throw new RangeError('Ungültige Produktions-Timeline.');
+  if (!Array.isArray(scenes) || !scenes.length ||
+      Array.from(scenes).some(s => !s || typeof s.id !== 'string' || !s.id.trim() || !Number.isFinite(s.durationSec) || s.durationSec <= 0) ||
+      new Set(scenes.map(s => s.id)).size !== scenes.length ||
+      scenes.reduce((sum, scene) => sum + scene.durationSec, 0) > 1200) throw new RangeError('Ungültige Produktions-Timeline.');
   const assigned = assignMatchingProjectMedia(scenes, assets);
   const plan = measure && assigned.scenes.some(s => Boolean(s.audioDataUrl))
     ? await prepareEditorVoiceTiming(assigned.scenes, measure, isCurrent, signal)

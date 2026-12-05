@@ -80,3 +80,29 @@ test('20 minute limit applies to preparation and measured voice lengths', async 
   assert.equal(result.scenes.length, 2);
   await assert.rejects(prepareEditorProduction([scene('a', 1201)], [], undefined, () => true, signal()), RangeError);
 });
+
+test('contradictory prompts on the same archived image URL are not inferred as matching pictures', () => {
+  const input = [scene('a'), scene('b')];
+  const aliases = [image, { ...image, sourceText: 'Bild b' }];
+  assert.equal(assignMatchingProjectMedia(input, aliases).imagesAssigned, 0);
+  const replacement = { ...image, url: 'confirmed-image' };
+  const resolved = assignMatchingProjectMedia(input, [...aliases, replacement]);
+  assert.equal(resolved.imagesAssigned, 1);
+  assert.equal((resolved.scenes[0] as { imageUrl?: string }).imageUrl, replacement.url);
+  assert.equal((resolved.scenes[1] as { imageUrl?: string }).imageUrl, undefined);
+});
+
+test('existing explicit image links survive conflicting archive aliases; normalized duplicates remain usable', () => {
+  const explicit = { ...scene('a'), imageUrl: image.url };
+  assert.equal(assignMatchingProjectMedia([explicit], [image, { ...image, sourceText: 'Bild b' }]).scenes[0], explicit);
+  assert.equal(assignMatchingProjectMedia([scene('a')], [image, { ...image, sourceText: ' Bild  a ' }]).imagesAssigned, 1);
+});
+
+test('invalid editor scene identities fail before archive assignment or audio measurement', async () => {
+  let calls = 0;
+  const measure = async () => { calls++; return 3; };
+  for (const input of [[scene('a'), scene('a')], [scene('')], [scene(' ')], [scene('a'), , scene('b')]]) {
+    await assert.rejects(prepareEditorProduction(input as ReturnType<typeof scene>[], [voice], measure, () => true, signal()), RangeError);
+  }
+  assert.equal(calls, 0);
+});

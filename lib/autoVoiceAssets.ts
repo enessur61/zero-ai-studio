@@ -22,18 +22,47 @@ function roleBound(modelId?: string, voiceLabel?: string): boolean {
     modelId === 'Rollenaufnahme importiert' || Boolean(voiceLabel?.startsWith('Qwen:'));
 }
 
+/** A URL with contradictory archive provenance must not become an automatic
+ * match. Inspect all aliases before model filtering, including role-only takes.
+ * Missing legacy metadata is not evidence of a contradiction. */
+export function blockedAutomaticAssetUrls(assets: readonly AssignableVoiceAsset[], type: 'audio' | 'image'): Set<string> {
+  const blocked = new Set<string>();
+  const identities = new Map<string, { text?: string; model?: string; voice?: string }>();
+  for (const asset of assets) {
+    if (asset.type !== type || !asset.url || asset.url.startsWith('blob:') || blocked.has(asset.url)) continue;
+    if (type === 'audio' && roleBound(asset.modelId, asset.voiceLabel)) {
+      blocked.add(asset.url);
+      continue;
+    }
+    const next = { text: asset.sourceText ? normalized(asset.sourceText) || undefined : undefined,
+      model: type === 'audio' ? asset.modelId || undefined : undefined,
+      voice: type === 'audio' ? asset.voiceLabel || undefined : undefined };
+    const previous = identities.get(asset.url);
+    if (previous && (['text', 'model', 'voice'] as const).some(key =>
+      previous[key] !== undefined && next[key] !== undefined && previous[key] !== next[key])) {
+      blocked.add(asset.url);
+      continue;
+    }
+    identities.set(asset.url, { text: previous?.text ?? next.text, model: previous?.model ?? next.model, voice: previous?.voice ?? next.voice });
+  }
+  return blocked;
+}
+
 /** Only unambiguous exact text matches may fill empty voice slots. */
 export function assignMatchingVoiceAssets<T extends AssignableVoiceScene>(scenes: readonly T[], assets: readonly AssignableVoiceAsset[], preferredVoice?: VoiceModelPreference): { scenes: T[]; assigned: number } {
+  const blocked = blockedAutomaticAssetUrls(assets, 'audio');
   const matches = new Map<string, Map<string, AssignableVoiceAsset>>();
   for (const asset of assets) {
     if (asset.type !== 'audio' || !asset.sourceText || !asset.url || asset.url.startsWith('blob:')) continue;
     // Role recordings must never fill a generic scene slot by text alone.
-    if (roleBound(asset.modelId, asset.voiceLabel)) continue;
+    if (blocked.has(asset.url)) continue;
     if (preferredVoice && !selectedModelIds[preferredVoice].includes(asset.modelId ?? '')) continue;
     const text = normalized(asset.sourceText);
     if (!text) continue;
     const urls = matches.get(text) ?? new Map<string, AssignableVoiceAsset>();
-    urls.set(asset.url, asset);
+    const previous = urls.get(asset.url);
+    // Retain a directly attested model over a metadata-poor alias.
+    if (!previous || (!previous.modelId && asset.modelId)) urls.set(asset.url, asset);
     matches.set(text, urls);
   }
   let assigned = 0;
