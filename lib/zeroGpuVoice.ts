@@ -1,3 +1,4 @@
+import { QWEN_ROLE_MODEL, linkedRoleTakeMatches, matchesQwenRoleTake, findUniqueQwenRoleTake } from '../src/zero/memory/roleTakeIdentity.ts';
 import { assertZeroGpuPcmWav } from './zeroGpuContracts.ts';
 import { checkPublicZeroGpuContract, readZeroGpuResult, verifyZeroGpuContract, zeroGpuRequest } from './zeroGpuVideo.ts';
 
@@ -55,7 +56,7 @@ export async function generateQwenGermanTake(text: string, voice: QwenGermanVoic
   return blob;
 }
 
-export const QWEN_ROLE_MODEL = 'Qwen3-TTS 0.6B ZeroGPU';
+export { QWEN_ROLE_MODEL };
 
 /** Stable role identifier, not a mutable display name. */
 export function qwenRoleLabel(speakerId: string, voice: QwenGermanVoice): string {
@@ -95,23 +96,15 @@ export async function prepareQwenCast<P extends RoleProject>(
       signal?.throwIfAborted();
       if (turn.speakerId === 'narrator' && !includeNarrator && !turn.audioAssetId) { turns.push(turn); continue; }
       const linked = latest.assets.find(a => a.id === turn.audioAssetId && a.type === 'audio');
-      // Preserve explicit non-Qwen recordings, but never silently accept a
-      // generated Qwen take belonging to another speaker or edited line.
-      if (linked && linked.modelId !== QWEN_ROLE_MODEL && !linked.voiceLabel?.startsWith('Qwen:') &&
-          (linked.sourceText === undefined || linked.sourceText === turn.text)) { turns.push(turn); continue; }
-      if (linked && linked.modelId === QWEN_ROLE_MODEL &&
-          linked.sourceText === turn.text && linked.url.startsWith('data:audio/wav;base64,') &&
-          (['Vivian', 'Ryan'] as const).some(voice => linked.voiceLabel === qwenRoleLabel(turn.speakerId, voice))) {
-        turns.push(turn); continue;
-      }
+      // Preserve matching explicit takes. Wrong role/text never enters the mix.
+      if (linked && linkedRoleTakeMatches(linked, turn)) { turns.push(turn); continue; }
       const voices = (['Vivian', 'Ryan'] as const).filter(voice => latest.assets.some(a =>
         a.type === 'audio' && a.modelId === QWEN_ROLE_MODEL && a.voiceLabel === qwenRoleLabel(turn.speakerId, voice)));
       if (voices.length > 1) throw new Error(`Mehrdeutige Qwen-Stimme für ${turn.speakerId}. Bitte eine Stimme zuordnen.`);
       const voice = voices[0] ?? chooseVoice(turn.speakerId);
       const voiceLabel = qwenRoleLabel(turn.speakerId, voice);
-      const matches = (a: RoleAsset) => a.type === 'audio' && a.modelId === QWEN_ROLE_MODEL &&
-        a.voiceLabel === voiceLabel && a.sourceText === turn.text && a.url.startsWith('data:audio/wav;base64,');
-      let take = latest.assets.find(matches);
+      const matches = (a: RoleAsset) => matchesQwenRoleTake(a, turn, voice);
+      let take = findUniqueQwenRoleTake(latest.assets, turn, voice);
       if (!take) {
         if (count >= maxNewTakes) throw new Error('Rollenaufnahmen gespeichert. Kostenloses Produktionskontingent dieses Durchlaufs erreicht; Episode fortsetzen.');
         if (latest.assets.length >= 200) throw new Error('Projekt-Assetlimit erreicht.');
@@ -123,7 +116,7 @@ export async function prepareQwenCast<P extends RoleProject>(
           modelId: QWEN_ROLE_MODEL, sourceText: turn.text, voiceLabel }, signal);
         signal?.throwIfAborted();
         if (saved.project.id !== project.id || signature(saved.project) !== original) throw new Error('Drehbuch wurde zwischenzeitlich geändert. Episode neu öffnen.');
-        take = saved.project.assets.find(a => a.id === saved.asset.id && matches(a));
+        take = saved.project.assets.find(a => a.id === saved.asset.id && matches(a) && a.url === url);
         if (!take) throw new Error('Rollenaufnahme wurde nicht im Projekt bestätigt.');
         latest = saved.project;
       }
