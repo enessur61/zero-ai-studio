@@ -1,3 +1,4 @@
+import { assertPiperText } from '../src/zero/core/mediaContracts.ts';
 import { DEVICE_PIPER_MODEL, DevicePiperPreparationError, type DevicePiperRequest, type DevicePiperResponse } from './devicePiperContract.ts';
 
 export function createDevicePiperSession(onDownloadProgress?: (label: string, percent: number) => void) {
@@ -7,6 +8,7 @@ export function createDevicePiperSession(onDownloadProgress?: (label: string, pe
 
   async function synthesize(text: string, signal?: AbortSignal): Promise<{ audioDataUrl: string; modelUsed: string }> {
     signal?.throwIfAborted();
+    assertPiperText(text, 'device');
     if (busy) throw new Error('Die lokale Thorsten-Stimme verarbeitet bereits eine Aufnahme.');
     busy = true;
     try {
