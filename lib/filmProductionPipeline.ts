@@ -236,8 +236,15 @@ export async function runAutonomousFilmProduction(
     // Re-saving it creates another revision and can re-normalize its durations.
     const unchangedCut = resumePreparedTimeline && persistedScenes.length === project.scenes.length &&
       persistedScenes.every((scene, index) => samePreparedScene(project.scenes[index], scene));
+    // Keep the intended cut independent of mutable service DTOs. Copy only
+    // scene metadata and nested records; media strings remain shared values.
+    const scenesForSave = () => persistedScenes.map(scene => ({
+      ...scene, characterIds: [...scene.characterIds],
+      speechTurns: scene.speechTurns?.map(turn => ({ ...turn })),
+      voiceover: scene.voiceover ? { ...scene.voiceover } : undefined,
+    }));
     const savedProject: StudioProject = services.preserveProject ? { ...project, scenes: persistedScenes }
-      : unchangedCut ? project : await services.saveProject(project.id, persistedScenes, signal);
+      : unchangedCut ? project : await services.saveProject(project.id, scenesForSave(), signal);
     throwIfAborted(signal);
     if (!savedProject || savedProject.id !== project.id) {
       throw new Error('Die Serverspeicherung hat ein anderes Filmprojekt bestätigt. ZERO stoppt vor dem Export.');
@@ -247,7 +254,7 @@ export async function runAutonomousFilmProduction(
     }
     const savedSceneIds = savedProject.scenes.map((scene) => scene.id);
     const expectedSceneIds = persistedScenes.map((scene) => scene.id);
-    if (savedSceneIds.some((id, index) => id !== expectedSceneIds[index])) {
+    if (savedSceneIds.some((id, index) => id !== expectedSceneIds[index] || savedProject.scenes[index].index !== persistedScenes[index].index)) {
       throw new Error('Die gespeicherte Szenenreihenfolge stimmt nicht mit dem Drehbuch überein. ZERO stoppt vor dem Export.');
     }
     const savedDuration = savedProject.scenes.reduce((sum, scene) => sum + scene.durationSec, 0);
@@ -362,6 +369,10 @@ export async function runAutonomousFilmProduction(
         !(video.blob instanceof Blob) || video.blob.size <= 0 || video.blob.size > MAX_VIDEO_EXPORT_BYTES ||
         video.sizeBytes !== video.blob.size || !video.videoUrl.startsWith('blob:')) {
       throw new Error('Der Videoexport wurde nicht vollständig validiert (Blob, 220-MiB-Grenze oder Safari-Decoder-Nachweis fehlen) und wird nicht freigegeben.');
+    }
+    const blobMime = video.blob.type.split(';', 1)[0].trim().toLowerCase();
+    if (blobMime && blobMime !== 'video/mp4' && blobMime !== 'application/octet-stream') {
+      throw new Error('Der MP4-Export enthält einen widersprüchlichen Blob-MIME-Typ und wird nicht freigegeben.');
     }
     if (!Number.isFinite(video.durationSec) || video.durationSec <= 0 || video.durationSec > FILM_PRODUCTION_MAX_DURATION_SEC) {
       throw new Error('Der Videoexport hat das harte 20-Minuten-Limit verletzt und wird nicht als Ergebnis freigegeben.');

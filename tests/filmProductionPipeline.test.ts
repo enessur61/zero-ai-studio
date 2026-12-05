@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { test } from 'node:test';
 import { runAutonomousFilmProduction } from '../lib/filmProductionPipeline.ts';
 import { prepareFullSceneClips } from '../lib/fullSceneClips.ts';
 import type { FilmScene, StudioProject } from '../src/types/zero.ts';
@@ -770,3 +771,35 @@ for (const stage of ['script', 'video', 'saving', 'rendering'] as const) {
     assert.equal(rendered, false);
   }
 }
+
+// Persistence receives mutable DTOs; its response must not redefine the intended cut.
+for (const [label, mutate, expectedError] of [
+  ['index', (scenes: FilmScene[]) => { scenes[0].index = 7; }, /Szenenreihenfolge/],
+  ['duration', (scenes: FilmScene[]) => { scenes[0].durationSec = 9; }, /Filmlänge verändert/],
+  ['direction', (scenes: FilmScene[]) => { scenes[0].videoPrompt = 'Unexpected direction'; }, /Bild-, Bewegungs- oder Tonregie/],
+  ['cast', (scenes: FilmScene[]) => { scenes[0].characterIds.push('unexpected-actor'); }, /Bild-, Bewegungs- oder Tonregie/],
+] as const) test(`persisted scene ${label} cannot mutate the intended cut`, async () => {
+  const project = makeProject([makeScene(1, 8)]);
+  await assert.rejects(runAutonomousFilmProduction({
+    createDraft: async () => ({ project }),
+    saveProject: async (_id, scenes) => { mutate(scenes); return { ...project, scenes }; },
+    prepareFullClips: async () => assert.fail('Changed persisted cut must not request clips'),
+    renderVideo: async () => assert.fail('Changed persisted cut must not render'),
+  }), expectedError);
+  assert.deepEqual(project.scenes[0].characterIds, [], 'persistence input cannot mutate the original cast');
+});
+
+// A renderer declaring MP4 cannot hand off a Blob with a contradictory media type.
+for (const type of ['video/webm', 'audio/mp4']) test(`MP4 render rejects contradictory ${type} Blob`, async () => {
+  const project = makeProject([makeScene(1, 8)]);
+  const blob = new Blob(['fixture'], { type });
+  const videoUrl = URL.createObjectURL(blob);
+  try {
+    await assert.rejects(runAutonomousFilmProduction({
+      createDraft: async () => ({ project }),
+      saveProject: async (_id, scenes) => ({ ...project, scenes }),
+      renderVideo: async () => ({ ...makeVideo(8), blob, videoUrl, sizeBytes: blob.size }),
+    }), /MIME-Typ/);
+    await assert.rejects(fetch(videoUrl), 'rejected render must release its owned Blob URL');
+  } finally { URL.revokeObjectURL(videoUrl); }
+});
