@@ -1,3 +1,4 @@
+import { useGoalHandoff, type GoalHandoff } from '../src/zero/workspace/useGoalHandoff.ts';
 import { useStudioDraft } from '../lib/useStudioDraft.ts';
 import { useEffect, useRef, useState } from 'react';
 import { Check, Download, Film, FolderPlus, Loader2, Music, Sparkles, Volume2 } from 'lucide-react';
@@ -12,6 +13,7 @@ import {
 import type { StudioProject } from '../types/zero.ts';
 
 interface MusicStudioViewProps {
+  goalHandoff?: GoalHandoff;
   projects: StudioProject[];
   onProjectUpdated: (p: StudioProject) => void;
   onUseInVideoStudio: (url: string, title: string, projectId: string) => void;
@@ -31,6 +33,7 @@ export function MusicStudioView({
   projects,
   onProjectUpdated,
   onUseInVideoStudio,
+  goalHandoff,
 }: MusicStudioViewProps) {
   const [prompt, setPrompt] = useStudioDraft<string>('music-prompt',
     'Dunkler Berliner Neo-Noir Thriller Soundtrack, tiefer Sub-Bass, analoger Puls, geheimnisvolle Spannung'
@@ -76,6 +79,8 @@ export function MusicStudioView({
   const [targetProjectId, setTargetProjectId] = useState(projects[0]?.id ?? '');
   const [savingMusic, setSavingMusic] = useState(false);
   const [savedMusicMsg, setSavedMusicMsg] = useState<string | null>(null);
+
+  useGoalHandoff(goalHandoff, setPrompt, !composing && !rendering && !savingMusic);
 
   async function handleComposeAndRender(e: React.FormEvent) {
     e.preventDefault();
