@@ -704,6 +704,19 @@ export function FilmDirectorView({
       // only controls text/image planning. Local-finish mode never sends new lines.
       const qwenNarrator = selectedVoice === 'qwen';
       const autoQwenRoles = (roleDialogue || qwenNarrator) && useVoice && selectedVoice !== 'gemini' && !localFinish && !localRoleFallback;
+      function verifyLipSyncPrerequisites(project: StudioProject, phase: 'structure' | 'media') {
+        const originalIdea = project.directorInput?.idea ?? (resumeProjectId ? undefined : idea);
+        assertRequiredLipSyncPlan({
+          phase, required: originalIdea !== undefined && !mayUseSeparateDialogueTrack(originalIdea),
+          sendClipReferences, sendAudioReferences, useVoice,
+          scenes: project.scenes.map(scene => ({
+            title: scene.title,
+            hasCharacterDialogue: Boolean(scene.dialogueText?.trim() || scene.speechTurns?.some(turn => turn.speakerId !== 'narrator' && turn.text.trim())),
+            singleActorDialogue: scene.characterIds?.length === 1 && hasActorDialogue(scene),
+            hasVoiceAudio: Boolean(scene.audioDataUrl && voiceTimingContext),
+          })),
+        });
+      }
       async function prepareDirectorRoles(project: StudioProject, signal?: AbortSignal): Promise<StudioProject> {
         signal?.throwIfAborted();
         compileProductionGraph(project.scenes, strictClipRun ? 'full-clips' : reuseArchivedClips ? 'archive-cut' : 'storyboard');
@@ -776,6 +789,7 @@ export function FilmDirectorView({
             draftVersion = project.version;
             productionAssets = project.assets ?? [];
             checkpointProject = project;
+            if (strictClipRun) verifyLipSyncPrerequisites(project, 'structure');
             if (!revoiceSavedCut) {
               // Resolve existing recordings and assemble archived roles before
               // checking the narrator provider. Only a missing take needs readiness.
@@ -825,6 +839,7 @@ export function FilmDirectorView({
           }
           productionAssets = draft.project.assets ?? [];
           checkpointProject = draft.project;
+          if (strictClipRun) verifyLipSyncPrerequisites(draft.project, 'structure');
           if (autoQwenRoles) {
             const prepared = await prepareDirectorRoles(draft.project, signal);
             checkpointProject = prepared;
@@ -923,15 +938,7 @@ export function FilmDirectorView({
           const originalIdea = project.directorInput?.idea ?? (resumeProjectId ? undefined : idea);
           const allowSeparateTrack = originalIdea !== undefined && mayUseSeparateDialogueTrack(originalIdea);
           const wantsLipSync = originalIdea !== undefined && !mayUseSeparateDialogueTrack(originalIdea);
-          assertRequiredLipSyncPlan({
-            required: wantsLipSync, sendClipReferences, sendAudioReferences, useVoice,
-            scenes: project.scenes.map(scene => ({
-              title: scene.title,
-              hasCharacterDialogue: Boolean(scene.dialogueText?.trim() || scene.speechTurns?.some(turn => turn.speakerId !== 'narrator' && turn.text.trim())),
-              singleActorDialogue: scene.characterIds?.length === 1 && hasActorDialogue(scene),
-              hasVoiceAudio: Boolean(scene.audioDataUrl && voiceTimingContext),
-            })),
-          });
+          verifyLipSyncPrerequisites(project, 'media');
           async function prepareInput(scene: StudioProject['scenes'][number], durationSec: number, previous: ReadonlyMap<string, string>, signal?: AbortSignal) {
               const { image, continuesShot, warning } = sendClipReferences
                 ? await prepareDirectorClipReference(project.scenes, scene, project.id, previous, characters, signal)
