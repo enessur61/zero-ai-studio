@@ -25,8 +25,9 @@ const idFor = (scene: SceneInput, kind: 'image' | 'voice' | 'visual') => `scene:
  * that any particular model is available. The shared timing node conservatively
  * represents the current pipeline's global speech-duration allocation. */
 export function compileProductionGraph(scenes: readonly SceneInput[], mode: ProductionMode): ProductionGraph {
+  if (mode !== 'full-clips' && mode !== 'archive-cut' && mode !== 'storyboard') throw new Error('Unbekannter Produktionsmodus.');
   if (!Array.isArray(scenes) || !scenes.length) throw new Error('ZERO hat keinen gültigen Szenenplan geliefert.');
-  if (new Set(scenes.map(scene => scene.id)).size !== scenes.length || scenes.some(scene => typeof scene.id !== 'string' || !scene.id.trim())) {
+  if (scenes.some(scene => !scene || typeof scene.id !== 'string' || !scene.id.trim()) || new Set(scenes.map(scene => scene.id)).size !== scenes.length) {
     throw new Error('Der Szenenplan enthält ungültige oder doppelte Szenen-IDs.');
   }
   const durationSec = scenes.reduce((sum, scene) => {
