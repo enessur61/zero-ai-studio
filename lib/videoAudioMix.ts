@@ -1,3 +1,4 @@
+import { MAX_VOICE_PLAYBACK_RATE } from '../src/zero/core/mediaContracts.ts';
 /** Conservative gains leave headroom for normalized PCM when one voice overlaps music. */
 export function videoAudioGains(hasMusic: boolean, hasVoice: boolean) {
   return { music: hasMusic ? (hasVoice ? 0.22 : 0.85) : 0, voice: hasVoice ? (hasMusic ? 0.72 : 0.9) : 0 };
@@ -14,7 +15,7 @@ export function videoAudioTiming(kind: 'music' | 'voice', bufferDuration: number
   return { offsetSec: sceneStart, durationSec: Math.min(bufferDuration, sceneDuration, filmDuration - sceneStart), loop: false };
 }
 
-export const MAX_VOICE_PLAYBACK_RATE = 1.15;
+export { MAX_VOICE_PLAYBACK_RATE };
 
 export interface FittedVoiceTiming extends VideoAudioTiming {
   playbackRate: number;
