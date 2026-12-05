@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { musicGainEnvelope, scheduleMusicGain, type GainPoint } from '../lib/videoAudioEnvelope.ts';
+import { duckSceneSound, musicGainEnvelope, sceneSoundDialogueEnvelope, scheduleMusicGain, type GainPoint } from '../lib/videoAudioEnvelope.ts';
 
 function gainAt(points: GainPoint[], t: number): number {
   const i=points.findIndex(p=>p.timeSec>=t);
@@ -37,3 +37,11 @@ test('invalid timelines fail closed',()=>{
   assert.throws(()=>musicGainEnvelope(80,[{offsetSec:80,durationSec:1}]),RangeError);
   assert.throws(()=>musicGainEnvelope(80,[{offsetSec:0,durationSec:NaN}]),RangeError);
 });
+
+const effect = [{timeSec:5,gain:0}, {timeSec:5.1,gain:0.04}, {timeSec:8.9,gain:0.04}, {timeSec:9,gain:0}];
+const duckedEffect = duckSceneSound(effect, sceneSoundDialogueEnvelope(12, [{ offsetSec:6, durationSec:1 }]));
+assert.deepEqual(duckedEffect[0], effect[0]);
+assert.deepEqual(duckedEffect.at(-1), effect.at(-1));
+assert.equal(duckedEffect.find(point => point.timeSec === 6)?.gain, 0.04 * 0.55);
+assert.equal(duckedEffect.find(point => point.timeSec === 8.9)?.gain, 0.04);
+assert.deepEqual(duckSceneSound(effect, sceneSoundDialogueEnvelope(12, [])), effect);

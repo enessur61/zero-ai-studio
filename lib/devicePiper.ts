@@ -1,4 +1,4 @@
-import { DEVICE_PIPER_MODEL, type DevicePiperRequest, type DevicePiperResponse } from './devicePiperContract.ts';
+import { DEVICE_PIPER_MODEL, DevicePiperPreparationError, type DevicePiperRequest, type DevicePiperResponse } from './devicePiperContract.ts';
 
 export function createDevicePiperSession(onDownloadProgress?: (label: string, percent: number) => void) {
   let worker: Worker | undefined;
@@ -10,7 +10,12 @@ export function createDevicePiperSession(onDownloadProgress?: (label: string, pe
     if (busy) throw new Error('Die lokale Thorsten-Stimme verarbeitet bereits eine Aufnahme.');
     busy = true;
     try {
-      const active = worker ??= new Worker(new URL('./devicePiper.worker.ts', import.meta.url), { type: 'module' });
+      try {
+        worker ??= new Worker(new URL('./devicePiper.worker.ts', import.meta.url), { type: 'module' });
+      } catch {
+        throw new DevicePiperPreparationError('Die lokale Thorsten-Stimme konnte in diesem Browser nicht gestartet werden.');
+      }
+      const active = worker;
       const timeout = AbortSignal.timeout(150_000);
       const lifetime = signal ? AbortSignal.any([signal, timeout]) : timeout;
       const bytes = await new Promise<ArrayBuffer>((resolve, reject) => {
@@ -31,7 +36,7 @@ export function createDevicePiperSession(onDownloadProgress?: (label: string, pe
             return;
           }
           if ('wav' in data) finish(undefined, data.wav);
-          else finish(new Error(data.error));
+          else finish(data.preparationFailed ? new DevicePiperPreparationError(data.error) : new Error(data.error));
         };
         lifetime.addEventListener('abort', abort, { once: true });
         if (lifetime.aborted) abort();

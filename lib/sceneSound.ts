@@ -23,9 +23,9 @@ export const isSceneAmbience = (kind: SceneSound) => kind === 'rain' || kind ===
 
 export function resolveSceneSounds(cue: string): SceneSoundCue[] {
   const found: SceneSoundCue[] = [];
-  for (const part of cue.toLocaleLowerCase('de-DE').split(/[;\n]+/u)) {
+  for (const part of cue.toLocaleLowerCase('de-DE').split(/[;\n]+|\s*,?\s+\b(?:danach|dann|then)\s+|\s+(?:und|and)\s+(?=(?:bei|ab|at)\s+\d)/u)) {
     if (/\b(?:kein\w*|ohne|stille|silent|no)\b/u.test(part)) continue;
-    const timestamp = part.match(/(?:\b(?:bei|ab)\s*|@)\s*(\d+(?:[.,]\d+)?)\s*(?:sekunden?|sek|s)\b/u);
+    const timestamp = part.match(/(?:\b(?:bei|ab|at)\s*|@)\s*(\d+(?:[.,]\d+)?)\s*(?:sekunden?|seconds?|sec|sek|s)\b/u);
     const atSec = timestamp ? Number(timestamp[1].replace(',', '.')) : undefined;
     for (const [kind, pattern] of cues) {
       if (!pattern.test(part) || found.some(item => item.kind === kind && (isSceneAmbience(kind) || item.atSec === atSec))) continue;

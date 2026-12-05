@@ -63,3 +63,12 @@ test('rain overlaps timed props while per-cue silence leaves other instructions 
   assert.deepEqual(planSceneSound('rain', 4, 80, 20, 10, 3).timing, { offsetSec: 23, durationSec: 7, loop: true });
   assert.throws(() => planSceneSound('steps', 1.6, 80, 20, 10, 10), RangeError);
 });
+
+test('intentional silence and ordered effects preserve separately authored onsets', () => {
+  assert.deepEqual(resolveSceneSounds('Stille, dann bei 3s Schritte und bei 5s Donner'), [
+    { kind: 'steps', atSec: 3 }, { kind: 'thunder', atSec: 5 },
+  ]);
+  assert.deepEqual(resolveSceneSounds('No rain; at 2 seconds footsteps and at 4 seconds thunder'), [
+    { kind: 'steps', atSec: 2 }, { kind: 'thunder', atSec: 4 },
+  ]);
+});

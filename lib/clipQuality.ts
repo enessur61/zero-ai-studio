@@ -75,12 +75,14 @@ export async function inspectGeneratedClip(blob: Blob, signal?: AbortSignal, cre
 
 /** Enhance new clips without changing authored action or cadence. Never cut
  * the original prompt to make room for a generic quality suffix. */
-export function enhanceMotionPrompt(prompt: string, audioDriven: boolean, actorDialogue: boolean): string {
+export function enhanceMotionPrompt(prompt: string, audioDriven: boolean, actorDialogue: boolean, facialDirection?: string): string {
   const guidance = 'Maintain consistent character identity, clothing and scene geometry across frames. Follow the requested movement, camera and visual cadence.';
   const performance = audioDriven ? ' Match visible mouth movement and expression to the supplied speech; no unrelated speaking.'
     : actorDialogue ? ' Preserve the visible character and use context-appropriate facial expression; follow the authored action.' : '';
   const suffix = guidance + performance;
   if (prompt.endsWith(suffix)) return prompt;
   const enhanced = prompt + ' ' + suffix;
-  return enhanced.length <= 2000 ? enhanced : prompt;
+  if (enhanced.length > 2000) return prompt;
+  if (facialDirection && enhanced.length + 1 + facialDirection.length <= 2000) return enhanced + ' ' + facialDirection;
+  return enhanced;
 }

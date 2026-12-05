@@ -22,7 +22,7 @@ import { createContinuousAudioCarrier } from './continuousAudioCarrier.ts';
 import { fitVoiceAudioBuffer } from './fitVoiceAudioBuffer.ts';
 import { buildVideoSubtitleCues, subtitleAtFrame, videoSubtitlesToSrt, drawCurrentSceneSubtitle, type SubtitleCue } from './videoSubtitles.ts';
 import { videoAudioGains, videoAudioTiming, fitDecodedVoiceTiming, hasUsableVoiceSignal, voiceCaptionWindow, assertCompleteVoiceTiming, startVideoAudioSource, voiceGainEnvelope, type VideoAudioTiming } from './videoAudioMix.ts';
-import { musicGainEnvelope, scheduleMusicGain, type GainPoint } from './videoAudioEnvelope.ts';
+import { duckSceneSound, musicGainEnvelope, sceneSoundDialogueEnvelope, scheduleMusicGain, type GainPoint } from './videoAudioEnvelope.ts';
 import { assertClipCoversScene } from './fullSceneClips.ts';
 
 export interface VideoRenderOptions {
@@ -500,6 +500,7 @@ export async function renderTimelineVideo(
       }
 
       if (hasSceneSounds) {
+        const dialogueDuck = sceneSoundDialogueEnvelope(renderDuration, voiceSpans);
         const soundBuffers = new Map<SceneSound, AudioBuffer>();
         const ambienceThroughScene = new Map<SceneSound, number>();
         for (const [sceneIndex, cues] of soundCuesByScene.entries()) {
@@ -541,7 +542,7 @@ export async function renderTimelineVideo(
             sourceTimings.set(source, timing);
             voiceAutomation.push({
               param: gain.gain,
-              points: points.map(point => ({ ...point, gain: point.gain / gainDivisor })),
+              points: duckSceneSound(points, dialogueDuck).map(point => ({ ...point, gain: point.gain / gainDivisor })),
             });
             hasAudioTrack = true;
           }

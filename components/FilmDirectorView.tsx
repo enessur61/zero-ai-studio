@@ -1,6 +1,6 @@
 import { createVoiceCheckpoint } from '../lib/voiceCheckpoint.ts';
 import { restoreDirectorProjectForm, findDirectorSeries } from '../lib/directorProjectForm.ts';
-import { chooseAutomaticFilmVoice } from '../lib/intelligentModelRouter.ts';
+import { canRouteDevicePiperToWorker, chooseAutomaticFilmVoice } from '../lib/intelligentModelRouter.ts';
 import { useStudioDraft } from '../lib/useStudioDraft.ts';
 import { sessionStorageOrUndefined, recoverFilmCheckpoint, saveFilmCheckpoint, type StudioTask } from '../lib/studioSession.ts';
 import { productionMediaDigest, productionSignature } from '../lib/productionSignature.ts';
@@ -20,7 +20,7 @@ import { audioFileDataUrl, renderFilmCast } from '../lib/filmCastAudio.ts';
 import { checkQwenAvailability, generateQwenGermanTake, prepareQwenCast, qwenRoleLabel, QWEN_ROLE_MODEL, type QwenGermanVoice } from '../lib/zeroGpuVoice.ts';
 import type { LocalVoiceSwitch } from '../lib/localVoiceFallback.ts';
 import { GEMINI_CAST_TTS_MODEL, GEMINI_CAST_VOICES, isGeminiCastVoice, sceneSpeechText, spokenGermanText, type GeminiCastVoice } from '../lib/sceneSpeech.ts';
-import { actorDirectionForLine, narratorDirectionForScene, type NarratorDirection } from '../lib/narratorDirection.ts';
+import { actorDirectionForLine, actorMotionDirection, narratorDirectionForScene, type NarratorDirection } from '../lib/narratorDirection.ts';
 import { shareOrDownloadVideo } from '../lib/videoExport.ts';
 import { SubtitleDownloadButton } from './SubtitleDownloadButton.tsx';
 import { ObjectUrlLease } from '../lib/objectUrlLease.ts';
@@ -560,16 +560,17 @@ export function FilmDirectorView({
     let resumableProjectId: string | undefined = resumeProjectId;
     if (resumeProjectId) saveFilmCheckpoint(sessionStorageOrUndefined(), resumeProjectId);
     let deviceVoice: ReturnType<typeof createDevicePiperSession> | undefined;
+    let autoPiperStatus: unknown;
+    let usePiperAlternate = false;
     try {
       if (!resumeProjectId && !localFinish && autoVoice) {
         setProductionProgress({ percent: 2, label: 'ZERO AUTO prüft die kostenlose Thorsten-Stimme …' });
-        let piperStatus: unknown;
         const probeSignal = AbortSignal.any([abortController.signal, AbortSignal.timeout(8000)]);
         try {
           const status = await apiRequest<{ status: string }>('/api/audio/tts/piper/status', { signal: probeSignal });
-          piperStatus = status.status;
+          autoPiperStatus = status.status;
         } catch { abortController.signal.throwIfAborted(); }
-        const automatic = chooseAutomaticFilmVoice(piperStatus, Boolean(prewarmedAudioContext && typeof Worker !== 'undefined'));
+        const automatic = chooseAutomaticFilmVoice(autoPiperStatus, Boolean(prewarmedAudioContext && typeof Worker !== 'undefined'));
         if (!automatic) throw new Error('ZERO AUTO: Keine verfügbare Thorsten-Stimme. Keine kostenpflichtige oder synthetische Ersatzstimme gestartet.');
         selectedVoice = automatic;
       }
@@ -647,8 +648,18 @@ export function FilmDirectorView({
         const spoken = spokenGermanText(text);
         if (selectedVoice === 'gemini') return { audioDataUrl: await generateGeminiLine(text, 'Charon', signal, direction), modelUsed: GEMINI_CAST_TTS_MODEL };
         if (selectedVoice === 'qwen') throw new Error('Die Qwen-Erzähleraufnahme muss zuerst im Rollenarchiv gespeichert werden. Episode fortsetzen.');
-        if (deviceVoice) return deviceVoice.synthesize(spoken, signal);
-        return (selectedVoice === 'piper' ? requestPiperVoiceover : synthesizeLocalNarration)(spoken, signal);
+        if (deviceVoice && !usePiperAlternate) {
+          try {
+            return await deviceVoice.synthesize(spoken, signal);
+          } catch (error) {
+            signal?.throwIfAborted();
+            if (!canRouteDevicePiperToWorker(error, autoPiperStatus)) throw error;
+            usePiperAlternate = true;
+            const message = 'Lokale Thorsten-Stimme vor der Inferenz ausgefallen. ZERO verwendet dieselbe freigegebene Stimme auf dem eigenen Piper-Worker.';
+            if (isCurrentProduction()) setProductionWarnings(current => [...current, message]);
+          }
+        }
+        return (selectedVoice === 'piper' || usePiperAlternate ? requestPiperVoiceover : synthesizeLocalNarration)(spoken, signal);
       }
       let productionAssets: readonly ProjectAsset[] = [];
       let productionGenre = resumeProject?.genre ?? genre;
@@ -913,20 +924,24 @@ export function FilmDirectorView({
           let prepared: { sceneId: string; signature: string; input: ClipInput } | undefined;
           let audioContract: Awaited<ReturnType<typeof resolveDirectorAudioContract>> | undefined;
           async function locateClip(scene: StudioProject['scenes'][number], base: ClipInput, signal?: AbortSignal) {
-            const input = { ...base, prompt: enhanceMotionPrompt(base.prompt, base.model === 'ltx25audio', hasActorDialogue(scene)) };
+            const audioDriven = base.model === 'ltx25audio';
+            const actorDialogue = hasActorDialogue(scene);
+            const facialDirection = audioDriven ? actorMotionDirection(actorDirectionForLine(scene, sceneSpeechText(scene))) : undefined;
+            const prompt = enhanceMotionPrompt(base.prompt, audioDriven, actorDialogue, facialDirection);
+            const input = { ...base, prompt };
             const media = { image: await productionMediaDigest(input.image), audio: await productionMediaDigest(input.audio) };
             const signatureFor = (prompt: string) => productionSignature({
               model: input.model, prompt, durationSec: input.durationSec, seed: input.seed, ...media,
             });
-            const signature = await signatureFor(input.prompt);
-            signal?.throwIfAborted();
-            const enhanced = await findCompleteArchivedClip(project.id, { ...scene, productionSignature: signature }, assets, signal);
-            if (enhanced || input.prompt === base.prompt) return { archive: enhanced, input, signature };
-            // Legacy reuse still requires the identical model, prompt, reference bytes and timing.
-            const legacySignature = await signatureFor(base.prompt);
-            signal?.throwIfAborted();
-            const archive = await findCompleteArchivedClip(project.id, { ...scene, productionSignature: legacySignature }, assets, signal);
-            return { archive, input, signature };
+            const signature = await signatureFor(prompt);
+            const historicalPrompts = new Set([prompt, enhanceMotionPrompt(base.prompt, audioDriven, actorDialogue), base.prompt]);
+            for (const candidate of historicalPrompts) {
+              const lookupSignature = candidate === prompt ? signature : await signatureFor(candidate);
+              signal?.throwIfAborted();
+              const archive = await findCompleteArchivedClip(project.id, { ...scene, productionSignature: lookupSignature }, assets, signal);
+              if (archive) return { archive, input, signature };
+            }
+            return { archive: undefined, input, signature };
           }
 
           return prepareFullSceneClips(project.scenes, {

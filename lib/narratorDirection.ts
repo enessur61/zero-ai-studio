@@ -11,6 +11,14 @@ export const NARRATOR_DIRECTIONS = {
     style: 'Tiefe, dunkle, klare deutsche Erzählerstimme. Beginne kontrolliert, steigere Dringlichkeit und Lautstärke zum entscheidenden Satz und setze bewusste Akzente. Nicht schreien und Silben nicht verschlucken.',
     gain: 1,
   },
+  'narrator-sad': {
+    style: 'Behalte die natürliche deutsche Erzählerstimme. Erzähle nachdenklich mit zurückhaltender Trauer und kurzen Pausen. Verständlich und ohne künstliche Verlangsamung.',
+    gain: 0.83,
+  },
+  'narrator-joyful': {
+    style: 'Behalte die natürliche deutsche Erzählerstimme. Lass die Freude wach und warm klingen. Setze lebendige Akzente und lass den Gedanken natürlich ausklingen.',
+    gain: 0.95,
+  },
   'actor-quiet': {
     style: 'Behalte die individuelle Rollenstimme und ihre natürliche Tonlage. Sprich leise, vertraulich und verständlich. Kurze situativ passende Pausen, keine tonlosen Silben.',
     gain: 1,
@@ -38,11 +46,16 @@ export function isNarratorDirection(value: unknown): value is NarratorDirection 
 interface NarratorScene { title: string; soundCue: string; narrationText?: string; dialogueText?: string; speechTurns?: readonly { speakerId: string; text?: string }[]; }
 
 export function narratorDirectionForScene(genre: string | undefined, scene: NarratorScene): NarratorDirection | undefined {
-  if (!genre || !/thriller|mystery|noir|horror|düster|spannung/i.test(genre)) return;
   const narration = scene.speechTurns?.length
     ? scene.speechTurns.filter(turn => turn.speakerId === 'narrator').map(turn => turn.text).join(' ')
     : scene.narrationText ?? '';
   const action = `${scene.title} ${narration}`;
+  if (!genre || !/thriller|mystery|noir|horror|düster|spannung/i.test(genre)) {
+    const emotion = actorDirectionForLine(scene, narration);
+    if (emotion === 'actor-sad') return 'narrator-sad';
+    if (emotion === 'actor-joyful') return 'narrator-joyful';
+    return;
+  }
   if (/plötzlich|panik|enthüllung|wendepunkt|überstürzt|letzte wendung|letzte chance|alarm/i.test(action)) return 'urgent';
   if (/flüster|schleich|heimlich|atem an|hält inne|leise|stille|klopfen|türklinke/i.test(`${action} ${scene.soundCue}`)) return 'quiet';
   return 'restrained';
@@ -64,4 +77,15 @@ export function actorDirectionForLine(scene: Pick<NarratorScene, 'title'>, text:
   if (/traurig|trauer|abschied|verzweifel|es tut mir leid/iu.test(cue)) return 'actor-sad';
   if (/freude|freu mich|wunderbar|jubel|geschafft/iu.test(cue)) return 'actor-joyful';
   return undefined;
+}
+
+/** Send performance cues rather than dialogue text to the motion prompt. */
+export function actorMotionDirection(direction?: NarratorDirection): string | undefined {
+  switch (direction) {
+    case 'actor-quiet': return 'Keep the speaker still and close, with restrained facial motion and a deliberate gaze.';
+    case 'actor-urgent': return 'Show controlled urgency in the eyes and face without exaggerated head motion.';
+    case 'actor-sad': return 'Use restrained facial acting, one brief lowered glance and minimal head movement.';
+    case 'actor-joyful': return 'Use a natural brightening of the eyes and a gentle expression, keeping the mouth readable.';
+    default: return undefined;
+  }
 }

@@ -100,3 +100,17 @@ test('episode numbering, story countdowns and shot limits do not change film run
   assert.equal(resolve('20 Minuten Film. „Nur noch 5 Minuten!“').durationSec, 1200);
   assert.throws(() => resolve('80 Sekunden oder 90 Sekunden Film'), /Mehrere unterschiedliche/);
 });
+
+test('voice and facial direction follow emotion without changing lines or duration', async () => {
+  const { actorDirectionForLine, actorMotionDirection, narratorDirectionForScene } = await import('../lib/narratorDirection.ts');
+  const { enhanceMotionPrompt } = await import('../lib/clipQuality.ts');
+  const scene = {title: 'Der Abschied', soundCue: 'Wind', narrationText: 'Sie nahm Abschied.'};
+  assert.equal(narratorDirectionForScene('Drama', scene), 'narrator-sad');
+  assert.equal(narratorDirectionForScene('Komödie', {...scene, title:'Wir haben es geschafft', narrationText:'Jubel'}), 'narrator-joyful');
+  const line = 'Es tut mir leid.';
+  const direction = actorMotionDirection(actorDirectionForLine(scene, line));
+  const prompt = enhanceMotionPrompt('Two people say goodbye.', true, true, direction);
+  assert.match(prompt, /brief lowered glance/);
+  assert.ok(!prompt.includes(line));
+  assert.equal(enhanceMotionPrompt('X'.repeat(1999), true, true, direction), 'X'.repeat(1999));
+});

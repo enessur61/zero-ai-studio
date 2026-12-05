@@ -27,6 +27,16 @@ Stand 5. Dezember 2026. Lokaler Release-Kandidat `fix/zero-production-checkpoint
 | Rotoskopie, Motion Capture, Machinima | Visuelle Stilvorgabe | Echtes Ausgangsmaterial samt Tracking oder Engine-Workflow |
 | Dokumentarfilm | Stilvorgabe und Anweisung, synthetische Rekonstruktionen zu kennzeichnen | Nachweisbare Recherche, Quellenprüfung und dokumentarischer Schnitt |
 
+## Adaptive Smart Max · 5. Dezember 2026
+
+Basis blieb der verifizierte Remote-HEAD `3a62fcf`. Die drei Pakete verwenden die vorhandenen Projekt- und Medien-Checkpoints.
+
+- **Modellauswahl.** AUTO darf bei einem eindeutig vor der lokalen Inferenz erkannten Ausfall auf den bereits bestätigten eigenen Piper-Worker mit demselben Thorsten-CC0-Modell wechseln. Der Wechsel gilt für den laufenden Durchlauf. Vorhandene Aufnahmen bleiben erhalten. Abbruch, unklare Fehler, laufende Serveraufträge und explizit gewählte Stimmen lösen keinen Wechsel aus. Code in `devicePiper*`, `intelligentModelRouter.ts` und `FilmDirectorView.tsx`.
+- **Animation.** Neue audiogesteuerte LTX-Einstellungen erhalten eine Mimik-Anweisung aus der Dialogemotion, ohne die Dialogzeile in den Bewegungsprompt zu kopieren. Der Director prüft ältere Signaturen mit Modell, Prompt, Dauer und Referenzbytes weiter auf exakte Archivtreffer. Die freigegebenen Referenzen, Single-Speaker-Prüfung und das 10-s-Limit bleiben maßgeblich. Code in `clipQuality.ts`, `narratorDirection.ts` und `FilmDirectorView.tsx`.
+- **Sprachregie und Sounddesign.** Die vorhandene Gemini-Regie steuert jetzt auch Trauer und Freude bei Erzählertexten außerhalb des Thriller-Profils. Der Mix senkt Umgebungsgeräusche und Effekte während dekodierter Sprachabschnitte zeitlich begrenzt ab. Bewusste Stille und danach gesetzte Effektzeiten bleiben getrennt. Code in `narratorDirection.ts`, `sceneSound.ts`, `videoAudioEnvelope.ts` und `localVideoCompositor.ts`.
+
+Lokal bestanden `intelligentModelRouter`, `productionSpecification`, `directorModelRouter`, `sceneSound`, `videoAudioEnvelope`, `voiceCheckpoint`, `filmProductionOfflineE2E`, `clipQuality`, `sceneClipContinuity` sowie die Recorder-Integration mit JSDOM/FakeMediaRecorder. TypeScript, Vite-Produktionsbuild und `git diff --check` bestanden. Keine echten Provider-Aufrufe, keine neuen Filme, kein Push und kein Deployment. Praktische Stimm-, Mimik-, Lippensynchronitäts- und iPhone-Abnahme sowie vollständige automatische Modellauswahl in allen Studios bleiben offen.
+
 ## Nächster Arbeitsblock
 
 - Vor Änderungen `git status --short --branch` prüfen und den lokalen Kandidaten mit dem aktuellen Remote-HEAD vergleichen. Neue Remote-Entwicklungen in einer isolierten Arbeitskopie übernehmen. Produktivbereitstellung getrennt freigeben lassen.

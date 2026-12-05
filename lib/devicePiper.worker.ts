@@ -88,12 +88,15 @@ function encodeWav(samples: Float32Array): ArrayBuffer {
 }
 
 self.onmessage = async ({ data }: MessageEvent<DevicePiperRequest>) => {
+  let preparing = false;
   try {
     const text = data.text.trim();
     if (!text || text.length > DEVICE_PIPER_MAX_TEXT) throw new Error('Thorsten benötigt zwischen 1 und 1.600 Zeichen pro Aufnahme.');
+    preparing = true;
     session ??= loadPinned(DEVICE_PIPER_MODEL_URL, DEVICE_PIPER_MODEL_BYTES, DEVICE_PIPER_MODEL_SHA256).then(bytes => InferenceSession.create(bytes, { executionProviders: ['wasm'] }));
     const voice = await session;
     const ids = await getPhonemeIds(text);
+    preparing = false;
     const output = await voice.run({
       input: new Tensor('int64', BigInt64Array.from(ids), [1, ids.length]),
       input_lengths: new Tensor('int64', BigInt64Array.of(BigInt(ids.length)), [1]),
@@ -105,7 +108,7 @@ self.onmessage = async ({ data }: MessageEvent<DevicePiperRequest>) => {
     const response: DevicePiperResponse = { wav };
     self.postMessage(response, { transfer: [wav] });
   } catch (error) {
-    const response: DevicePiperResponse = { error: error instanceof Error ? error.message : 'Die lokale Thorsten-Stimme konnte nicht gestartet werden.' };
+    const response: DevicePiperResponse = { error: error instanceof Error ? error.message : 'Die lokale Thorsten-Stimme konnte nicht gestartet werden.', ...(preparing && { preparationFailed: true }) };
     self.postMessage(response);
   }
 };

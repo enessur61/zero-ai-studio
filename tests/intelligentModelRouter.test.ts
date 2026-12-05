@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { classifyZeroTextTask, rankZeroTextCandidates, chooseAutomaticFilmVoice } from '../lib/intelligentModelRouter.ts';
+import { DevicePiperPreparationError } from '../lib/devicePiperContract.ts';
+import { classifyZeroTextTask, rankZeroTextCandidates, chooseAutomaticFilmVoice, canRouteDevicePiperToWorker } from '../lib/intelligentModelRouter.ts';
 test('recognize chat, creative and coding intent without provider calls', () => {
   assert.equal(classifyZeroTextTask('Hallo!'), 'quick');
   assert.equal(classifyZeroTextTask('Hallo!', false, true), 'reasoning');
@@ -24,4 +25,13 @@ test('voice auto prefers ready worker then device, never invents cloud or eSpeak
   assert.equal(chooseAutomaticFilmVoice('unreachable', true), 'device');
   assert.equal(chooseAutomaticFilmVoice('unloaded', false), 'piper');
   for (const status of [undefined, 'unconfigured', 'unreachable', 'incompatible', 'paid']) assert.equal(chooseAutomaticFilmVoice(status, false), null);
+});
+
+test('same-voice worker replacement requires known local pre-inference failure and a verified worker', () => {
+  const localFailure = new DevicePiperPreparationError('Modell konnte nicht vorbereitet werden.');
+  for (const status of ['loaded', 'unloaded']) assert.equal(canRouteDevicePiperToWorker(localFailure, status), true);
+  for (const status of [undefined, 'incompatible', 'unreachable', 'paid']) assert.equal(canRouteDevicePiperToWorker(localFailure, status), false);
+  for (const error of [new Error('Inferenz fehlgeschlagen'), new DOMException('Abbruch', 'AbortError')]) {
+    assert.equal(canRouteDevicePiperToWorker(error, 'loaded'), false);
+  }
 });

@@ -1,3 +1,5 @@
+import { DevicePiperPreparationError } from './devicePiperContract.ts';
+
 /** Routing policy only: existing provider adapters and budget gates remain authoritative. */
 export type ZeroTextTask = 'quick' | 'reasoning' | 'creative' | 'coding' | 'web';
 export function classifyZeroTextTask(prompt: string, webSearch = false, projectContext = false): ZeroTextTask {
@@ -24,4 +26,8 @@ export function chooseAutomaticFilmVoice(piperStatus: unknown, deviceRuntime: bo
   if (deviceRuntime) return 'device';
   if (piperStatus === 'unloaded') return 'piper';
   return null;
+}
+
+export function canRouteDevicePiperToWorker(error: unknown, workerStatus: unknown): boolean {
+  return error instanceof DevicePiperPreparationError && (workerStatus === 'loaded' || workerStatus === 'unloaded');
 }
