@@ -1,3 +1,4 @@
+import { LTX_SCENE_MAX_SECONDS, LTX_SCENE_MIN_SECONDS } from '../src/zero/core/mediaContracts.ts';
 import { productionArchiveId } from './productionSignature.ts';
 
 export interface FullClipScene {
@@ -8,14 +9,14 @@ export interface FullClipScene {
   productionSignature?: string;
 }
 
-export const MAX_LTX_SCENE_DURATION_SEC = 10;
+export const MAX_LTX_SCENE_DURATION_SEC = LTX_SCENE_MAX_SECONDS;
 
 /** LTX 2.3's published duration slider accepts 1–10 seconds in 0.1s steps. */
 export function ltx23ClipDuration(seconds: number): number {
   if (!Number.isFinite(seconds) || seconds <= 0 || seconds > MAX_LTX_SCENE_DURATION_SEC) {
     throw new Error('LTX 2.3 unterstützt hier höchstens 10 Sekunden pro Szene. Längere Szenen müssen vor der KI-Produktion geteilt werden.');
   }
-  return Math.max(1, Math.ceil(seconds * 10 - 1e-8) / 10);
+  return Math.max(LTX_SCENE_MIN_SECONDS, Math.ceil(seconds * 10 - 1e-8) / 10);
 }
 
 export function assertClipCoversScene(duration: number, scene: FullClipScene): void {
