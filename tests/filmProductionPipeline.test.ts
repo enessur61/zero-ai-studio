@@ -751,3 +751,22 @@ for (const stage of ['script', 'video', 'saving', 'rendering'] as const) {
   assert.deepEqual(calls, ['script', 'video', 'saving', 'rendering'].slice(0, ['script', 'video', 'saving', 'rendering'].indexOf(stage)),
     `Aborted ${stage} must not start another external operation`);
 }
+
+
+{
+  const project = makeProject([makeScene(1, 8)]);
+  // A full clip cut may only consume confirmed project-archive references,
+  // not temporary blobs, external providers or another project's media.
+  for (const url of ['blob:temporary', 'https://example.invalid/clip.mp4',
+    '/api/projects/other/videos/archived', '/api/projects/project-test/videos/../archived',
+    '/api/projects/project-test/videos/archived?token=secret']) {
+    let rendered = false;
+    await assert.rejects(runAutonomousFilmProduction({
+      createDraft: async () => ({ project }),
+      saveProject: async (_id, scenes) => ({ ...project, scenes }),
+      prepareFullClips: async () => new Map([['scene-1', url]]),
+      renderVideo: async () => { rendered = true; return { ...makeVideo(8), fullSceneClipsUsed: true }; },
+    }), /KI-Clip-Abdeckung unvollständig/);
+    assert.equal(rendered, false);
+  }
+}
