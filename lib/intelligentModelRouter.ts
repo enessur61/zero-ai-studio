@@ -31,3 +31,21 @@ export function chooseAutomaticFilmVoice(piperStatus: unknown, deviceRuntime: bo
 export function canRouteDevicePiperToWorker(error: unknown, workerStatus: unknown): boolean {
   return error instanceof DevicePiperPreparationError && (workerStatus === 'loaded' || workerStatus === 'unloaded');
 }
+
+/** AUTO only: preserve the same Thorsten model across device/own-worker runtimes.
+ * A remote or ambiguous failure must never start another synthesis. */
+export async function synthesizeAutomaticThorsten<T>(
+  workerStatus: unknown,
+  deviceRuntime: boolean,
+  text: string,
+  adapters: { device: (text: string) => Promise<T>; piper: (text: string) => Promise<T> },
+): Promise<{ recording: T; engine: AutomaticVoice; switched: boolean }> {
+  const engine = chooseAutomaticFilmVoice(workerStatus, deviceRuntime);
+  if (!engine) throw new Error('ZERO AUTO: Keine kostenlose Thorsten-Stimme verfügbar.');
+  try {
+    return { recording: await adapters[engine](text), engine, switched: false };
+  } catch (error) {
+    if (engine !== 'device' || !canRouteDevicePiperToWorker(error, workerStatus)) throw error;
+    return { recording: await adapters.piper(text), engine: 'piper', switched: true };
+  }
+}
