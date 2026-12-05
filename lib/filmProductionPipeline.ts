@@ -168,6 +168,7 @@ export async function runAutonomousFilmProduction(
       const candidates = renderScenes.slice(0, FILM_PRODUCTION_MAX_WAN_CLIPS);
       let stopWanAfterFailure = false;
       for (let index = 0; index < candidates.length; index += 1) {
+        throwIfAborted(signal);
         if (stopWanAfterFailure) break;
         const scene = candidates[index];
         onProgress?.({
@@ -199,6 +200,7 @@ export async function runAutonomousFilmProduction(
         } catch (error) {
           // Defer abort propagation until the cleanup finally below, so every
           // temporary clip URL already created is revoked before returning.
+          throwIfAborted(signal);
           stopWanAfterFailure = true;
           const detail = error instanceof Error ? error.message : 'Unbekannter Wan-Worker-Fehler';
           warnings.push(`Szene ${scene.index}: KI-Videoclip nicht verfügbar – ${detail}. ZERO verwendet den lokalen Storyboard-Schnitt.`);
@@ -277,6 +279,10 @@ export async function runAutonomousFilmProduction(
     if (services.requireVoiceover && savedProject.scenes.some((scene, index) => expectedSpeech[index].audio && !scene.audioDataUrl)) {
       throw new Error('Der Server hat die Sprecheraufnahmen nicht vollständig gespeichert.');
     }
+
+    // Persistence is an external boundary: revalidate strict limits before any clip request.
+    compileProductionGraph(savedProject.scenes, productionMode);
+    if (strict) savedProject.scenes.forEach(scene => ltx23ClipDuration(scene.durationSec));
 
     const clipsBySceneId: ReadonlyMap<string, string | undefined> = services.prepareFullClips
       ? await services.prepareFullClips(savedProject, (completed, total) => onProgress?.({
