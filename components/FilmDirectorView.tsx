@@ -48,7 +48,7 @@ import { sceneCharacterSeed } from '../lib/zeroGpuContracts.ts';
 import { prepareDirectorClipReference } from '../lib/directorClipReference.ts';
 import { buildAudioDrivenSceneWav } from '../lib/audioDrivenScene.ts';
 import { hasActorDialogue } from '../lib/cinematicMotion.ts';
-import { createVideoFramePlan } from '../lib/videoFramePlan.ts';
+import { createVideoFramePlan, VIDEO_EXPORT_FPS } from '../lib/videoFramePlan.ts';
 import { fitDecodedVoiceTiming, hasUsableVoiceSignal, assertCompleteVoiceTiming } from '../lib/videoAudioMix.ts';
 import { importSceneClip } from '../lib/sceneClipImport.ts';
 import type { CharacterProfile, ProjectAsset, StudioProject } from '../types/zero.ts';
@@ -912,7 +912,7 @@ export function FilmDirectorView({
         prepareFullClips: strictClipRun ? async (project, progress, signal) => {
           deviceVoice?.dispose();
           const assets = await readArchive(project.id, signal);
-          const framePlan = createVideoFramePlan(project.scenes.map(scene => scene.durationSec), 24);
+          const framePlan = createVideoFramePlan(project.scenes.map(scene => scene.durationSec), VIDEO_EXPORT_FPS);
           // Validate all authored movement instructions before any new video request.
           for (const scene of project.scenes) {
             signal?.throwIfAborted();
