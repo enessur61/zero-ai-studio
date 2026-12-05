@@ -94,3 +94,9 @@ test('role transitions stay short and respect question punctuation', () => {
   assert.equal(castGapSeconds(speaker, { speakerId: 'elias', text: 'Ja.' }), 0.22);
   assert.equal(castGapSeconds({ ...speaker, text: 'Geh.' }, { speakerId: 'elias', text: 'Gut.' }), 0.16);
 });
+
+test('wrong archived role is rejected before narrator synthesis or decoding', async () => {
+  const wrong = { ...recorded, modelId: 'Qwen3-TTS 0.6B ZeroGPU', sourceText: turns[1].text, voiceLabel: 'Qwen:Vivian:elias', url: 'data:audio/wav;base64,YQ==' };
+  await assert.rejects(renderFilmCast(turns, [wrong], { sampleRate: 8000, createBuffer: () => assert.fail() },
+    async () => assert.fail('wrong recording must not be decoded'), async () => assert.fail('no new synthesis'), id => id), /passt nicht zur Rolle/);
+});
