@@ -1,3 +1,4 @@
+import { PIPER_DEVICE_MAX_CHARS, QWEN_ROLE_MAX_CHARS } from '../src/zero/core/mediaContracts.ts';
 import type { CharacterProfile, FilmSpeechTurn } from '../src/types/zero.ts';
 
 export const GEMINI_CAST_TTS_MODEL = 'gemini-3.8-flash-lite-tts';
@@ -16,7 +17,7 @@ export function readSpeechTurns(value: unknown): FilmSpeechTurn[] | undefined {
   const turns: FilmSpeechTurn[] = [];
   for (const turn of value) {
     if (!turn || typeof turn.speakerId !== 'string' || !/^[\w-]{1,100}$/u.test(turn.speakerId)
-        || typeof turn.text !== 'string' || !turn.text.trim() || turn.text.trim().length > 420
+        || typeof turn.text !== 'string' || !turn.text.trim() || turn.text.trim().length > QWEN_ROLE_MAX_CHARS
         || (turn.geminiVoice !== undefined && !isGeminiCastVoice(turn.geminiVoice))
         || (turn.audioAssetId !== undefined && (typeof turn.audioAssetId !== 'string' || !/^[\w-]{1,100}$/u.test(turn.audioAssetId)))) return;
     turns.push({ speakerId: turn.speakerId, text: turn.text.trim(), ...(turn.audioAssetId && { audioAssetId: turn.audioAssetId }), ...(turn.geminiVoice && { geminiVoice: turn.geminiVoice }) });
@@ -49,13 +50,17 @@ function numberWord(value: number): string {
 }
 
 /** Only explicit German clock readings are expanded; saved script/captions stay unchanged. */
-export function spokenGermanText(text: string): string {
+export function spokenGermanText(text: string, limit = PIPER_DEVICE_MAX_CHARS): string {
   const expanded = text.replace(/(?<![\d:])([01]?\d|2[0-3]):([0-5]\d)\s+Uhr\b/gu, (_match, hours: string, minutes: string) => {
     const h = Number(hours), m = Number(minutes);
     return (h === 1 ? 'ein' : numberWord(h)) + ' Uhr' + (m ? ' ' + numberWord(m) : '');
   });
-  // Preserve inputs accepted by the existing local TTS length limit.
-  return text.length <= 1600 && expanded.length > 1600 ? text : expanded;
+  // Do not turn a valid authored line into an invalid adapter request.
+  return text.length <= limit && expanded.length > limit ? text : expanded;
+}
+
+export function spokenQwenText(text: string): string {
+  return spokenGermanText(text, QWEN_ROLE_MAX_CHARS);
 }
 
 /** Confirm role identity, linked recordings and spoken order after saving a scene.
