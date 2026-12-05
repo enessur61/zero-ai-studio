@@ -110,7 +110,28 @@ jobs:
           ffprobe -version
           ./node_modules/.bin/tsx tests/projectVideoDuration.test.ts
       - run: npm run lint
-      - run: npm test
+      - name: Run npm tests and prepare isolated Chromium in parallel
+        shell: bash
+        run: |
+          set -euo pipefail
+          browser_dir="$RUNNER_TEMP/zero-playwright"
+          prepare_log="$RUNNER_TEMP/zero-playwright-prepare.log"
+          mkdir "$browser_dir"
+          # Keep npm ci's application tree unchanged; prepare only the isolated browser tools.
+          (
+            set -euo pipefail
+            npm --prefix "$browser_dir" install --no-save --package-lock=false --ignore-scripts --no-audit --no-fund --prefer-offline playwright@1.56.1
+            test "$("$browser_dir/node_modules/.bin/playwright" --version)" = 'Version 1.56.1'
+            "$browser_dir/node_modules/.bin/playwright" install chromium
+            cp tests/browserStudio.e2e.mjs "$browser_dir/browserStudio.e2e.mjs"
+          ) > "$prepare_log" 2>&1 &
+          prepare_pid=$!
+          # Both outcomes are mandatory. No OS package installation runs concurrently with the tests.
+          if npm test; then test_status=0; else test_status=$?; fi
+          if wait "$prepare_pid"; then prepare_status=0; else prepare_status=$?; fi
+          cat "$prepare_log"
+          if [ "$test_status" -ne 0 ]; then exit "$test_status"; fi
+          if [ "$prepare_status" -ne 0 ]; then exit "$prepare_status"; fi
       - name: Test persistent GPU worker job storage
         run: python3 gpu-worker/test_job_store.py
       - name: Test authenticated Wan worker API lifecycle without GPU inference
@@ -133,6 +154,7 @@ jobs:
           PIPER_MODEL_DIR: /tmp/zero-piper-cache-tests
         run: python3 piper-worker/test_local_synthesis.py
       - name: Prepare QEMU for offline ARM64 Piper synthesis
+        if: ${{ vars.ZERO_ALLOW_PIPER_MODEL_DOWNLOADS == 'true' }}
         uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1
         with:
           platforms: arm64
@@ -164,10 +186,8 @@ jobs:
           ZERO_POSTGRES_TESTS: 'true'
         run: npx tsx tests/zeroResourceGuard.integration.test.ts
       - run: npm run build
-      - name: Install free Chromium browser for UI E2E
-        run: |
-          npm install --no-save --package-lock=false --ignore-scripts playwright@1.56.1
-          npx playwright install --with-deps chromium
+      - name: Install system dependencies for isolated Chromium
+        run: '"$RUNNER_TEMP/zero-playwright/node_modules/.bin/playwright" install-deps chromium'
       - name: Production server smoke test
         shell: bash
         run: |
@@ -187,7 +207,7 @@ jobs:
             sleep 1
           done
           test -s /tmp/zero-health.json
-          ZERO_E2E_BASE_URL=http://127.0.0.1:4179 ZERO_E2E_PASSWORD=zero-ci-password-123 node tests/browserStudio.e2e.mjs
+          ZERO_E2E_BASE_URL=http://127.0.0.1:4179 ZERO_E2E_PASSWORD=zero-ci-password-123 node "$RUNNER_TEMP/zero-playwright/browserStudio.e2e.mjs"
           env "${COMMON_ENV[@]}" PORT=4180 npm start > /tmp/zero-server-b.log 2>&1 &
           SERVER_PID_B=$!
           for attempt in $(seq 1 30); do
