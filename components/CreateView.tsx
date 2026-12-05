@@ -53,7 +53,7 @@ export function CreateView({ onNavigate, onOpenGoal }: CreateViewProps) {
             {targetLabel ? targetLabel + ' öffnen' : 'Entwurf öffnen'}
           </button>
         </div>
-        <p className="text-xs leading-relaxed text-slate-400">Übernimmt den Text als neuen Entwurf im Ziel-Studio. Bei Audio nur den zu sprechenden Text eingeben. Keine Modellanfrage oder Medienproduktion ohne deinen Start im Studio.</p>
+        <p className="text-xs leading-relaxed text-slate-400">Ersetzt nur den aktuellen Eingabeentwurf im Ziel-Studio, keine gespeicherten Projekte oder Medien. Bei Audio nur den zu sprechenden Text eingeben. Keine Modellanfrage oder Medienproduktion ohne deinen Start im Studio.</p>
       </form>
 
       <section className="grid grid-cols-2 gap-2 sm:gap-3 xl:grid-cols-3">
