@@ -814,16 +814,21 @@ jobs:
 
   arm64-container:
     name: ARM64 Node and Piper container smoke tests
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
-      - name: Set up QEMU ARM64 emulation
-        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1
-        with:
-          platforms: arm64
+      - name: Verify native ARM64 runner and Docker prerequisites
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ARCH" = ARM64
+          test "$(uname -m)" = aarch64
+          docker version
+          docker buildx version
+          openssl version
       - name: Initialize Buildx
         run: |
           docker buildx create --name zero-arm64 --driver docker-container --use
