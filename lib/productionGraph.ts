@@ -27,7 +27,7 @@ const idFor = (scene: SceneInput, kind: 'image' | 'voice' | 'visual') => `scene:
 export function compileProductionGraph(scenes: readonly SceneInput[], mode: ProductionMode): ProductionGraph {
   if (mode !== 'full-clips' && mode !== 'archive-cut' && mode !== 'storyboard') throw new Error('Unbekannter Produktionsmodus.');
   if (!Array.isArray(scenes) || !scenes.length) throw new Error('ZERO hat keinen gültigen Szenenplan geliefert.');
-  if (scenes.some(scene => !scene || typeof scene.id !== 'string' || !scene.id.trim()) || new Set(scenes.map(scene => scene.id)).size !== scenes.length) {
+  if (Array.from(scenes).some(scene => !scene || typeof scene.id !== 'string' || !scene.id.trim()) || new Set(scenes.map(scene => scene.id)).size !== scenes.length) {
     throw new Error('Der Szenenplan enthält ungültige oder doppelte Szenen-IDs.');
   }
   const durationSec = scenes.reduce((sum, scene) => {
@@ -64,4 +64,20 @@ export function affectedProductionNodes(graph: ProductionGraph, changedIds: read
     if (node.dependsOn.some(id => affected.has(id))) affected.add(node.id);
   }
   return graph.nodes.filter(node => affected.has(node.id)).map(node => node.id);
+}
+
+/** Read-only editor preview. Speech edits can alter the shared timeline and
+ * audio-driven shots. Subtitle edits review export and the target visual path;
+ * downstream continuity is conservative. Actual signatures remain authoritative. */
+export function previewSceneTextImpact(
+  scenes: readonly SceneInput[], mode: ProductionMode, sceneId: string,
+  field: 'narrationText' | 'dialogueText' | 'subtitleText',
+  previous: string, replacement: string,
+): readonly ProductionNode[] {
+  const graph = compileProductionGraph(scenes, mode);
+  if (!scenes.some(scene => scene.id === sceneId)) throw new Error('Unbekannte Szene.');
+  if (previous === replacement) return [];
+  const roots = field === 'subtitleText' ? [`scene:visual:${sceneId}`] : [`scene:voice:${sceneId}`];
+  const affected = new Set(affectedProductionNodes(graph, roots));
+  return graph.nodes.filter(node => affected.has(node.id));
 }
