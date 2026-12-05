@@ -27,7 +27,7 @@ export async function completeFilmVoiceovers(input: readonly FilmScene[], option
         voice.castSignature !== castSpeechSignature(turns) ||
         voice.sourceText !== sceneSpeechText(scene))) ||
         (!turns?.length && voice && (voice.modelId === CAST_VOICE_MODEL ||
-          voice.sourceText !== sceneSpeechText(scene)))) {
+          voice.sourceText.trim().replace(/\s+/gu, ' ') !== sceneSpeechText(scene).trim().replace(/\s+/gu, ' ')))) {
       scene.audioDataUrl = undefined;
       scene.voiceover = undefined;
       warnings.push(`Szene ${scene.index}: Veraltete Sprachaufnahme entfernt.`);
