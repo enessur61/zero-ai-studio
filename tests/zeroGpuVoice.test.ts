@@ -311,3 +311,26 @@ test('Qwen download resumes from a completed result path without touching the re
   assert.equal(wav.size, pcm.length);
   assert.equal(downloads, 1);
 });
+
+test('a later ambiguous role archive blocks earlier missing voice requests', async () => {
+  const first = roleScene('s1');
+  const second = roleScene('s2', 'Ich bin hier.');
+  second.speechTurns![1].speakerId = 'elias';
+  const asset = (voice: 'Vivian' | 'Ryan'): ProjectAsset => ({
+    id: voice, type: 'audio', title: 'Take', url: wav, sourceText: 'Ich bin hier.',
+    modelId: QWEN_ROLE_MODEL, voiceLabel: qwenRoleLabel('elias', voice), createdAt: '2026-12-04',
+  });
+  await assert.rejects(prepareQwenCast(roleProject([first, second], [asset('Vivian'), asset('Ryan')]), () => 'Vivian', {
+    synthesize: async () => assert.fail('No synthesis before all role identities are checked'),
+    save: async () => assert.fail(),
+  }), /Mehrdeutige/);
+});
+
+test('a later invalid missing line stops automatic cast synthesis before submission', async () => {
+  const first = roleScene('s1');
+  const second = roleScene('s2', 'x'.repeat(421));
+  await assert.rejects(prepareQwenCast(roleProject([first, second]), () => 'Vivian', {
+    synthesize: async () => assert.fail('No synthesis before all missing lines fit the adapter'),
+    save: async () => assert.fail(),
+  }), /420 Zeichen/);
+});
