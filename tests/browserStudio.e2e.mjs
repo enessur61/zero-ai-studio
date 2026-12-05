@@ -61,6 +61,16 @@ try {
   await page.locator('main h1').filter({ hasText: 'BEYOND LIMITS' }).waitFor();
   const main = page.locator('main');
   const sidebar = page.locator('aside');
+  let studio;
+
+  // StudioPane renders a direct child of main; retained siblings use [hidden].
+  // Scope non-role locators too, so hidden descriptions, inputs and media cannot
+  // satisfy active-studio checks. Keep strict matching within the active pane.
+  async function activeStudio(heading) {
+    const pane = main.locator(':scope > div:not([hidden])').filter({ has: page.getByRole('heading', { name: heading, exact: true }) });
+    await pane.getByRole('heading', { name: heading, exact: true }).waitFor();
+    return pane;
+  }
 
   async function openStudio(label, heading) {
     const tools = {
@@ -73,29 +83,29 @@ try {
     };
     if (tools[label]) {
       await sidebar.getByRole('button', { name: 'ERSTELLEN', exact: true }).click();
-      await main.getByRole('heading', { name: 'Was möchtest du erstellen?', exact: true }).waitFor();
-      await main.getByRole('button', { name: new RegExp('^' + tools[label]) }).click();
+      const workspace = await activeStudio('Was möchtest du erstellen?');
+      await workspace.getByRole('button', { name: new RegExp('^' + tools[label]) }).click();
     } else {
       const primary = { PROJECTS: 'PROJEKTE', MEMORY: 'BIBLIOTHEK' };
       await sidebar.getByRole('button', { name: primary[label] ?? label, exact: true }).click();
     }
-    await main.getByRole('heading', { name: heading, exact: true }).waitFor();
+    studio = await activeStudio(heading);
   }
 
   // Model Hub: real browser navigation and client-side catalogue filtering.
   await openStudio('MODEL HUB', 'ZERO MODEL HUB');
-  const modelSearch = main.getByPlaceholder('Modelle durchsuchen (GPT-OSS, Qwen, FLUX, Sana, Whisper...)');
+  const modelSearch = studio.getByPlaceholder('Modelle durchsuchen (GPT-OSS, Qwen, FLUX, Sana, Whisper...)');
   await modelSearch.fill('gpt-oss');
   await modelSearch.clear();
 
   // Image Studio: process the bundled same-origin sample with the local canvas path.
   await openStudio('IMAGE STUDIO', 'ZERO IMAGE STUDIO');
-  await main.getByRole('button', { name: 'Noir Kontrast', exact: true }).click();
-  await main.getByText(/ZERO Local Canvas \(/).waitFor();
+  await studio.getByRole('button', { name: 'Noir Kontrast', exact: true }).click();
+  await studio.getByText(/ZERO Local Canvas \(/).waitFor();
 
   // Video Studio: mount the project timeline and archived-clip UI without starting a GPU job.
   await openStudio('VIDEO STUDIO', 'ZERO VIDEO STUDIO');
-  await main.getByRole('heading', { name: 'Video-Export & Qualitätsprüfung' }).waitFor();
+  await studio.getByRole('heading', { name: 'Video-Export & Qualitätsprüfung' }).waitFor();
 
   // Create a second real project first so audio can be saved to a deliberately selected project.
   await openStudio('PROJECTS', 'Projekte');
@@ -107,10 +117,10 @@ try {
   assert.ok(initialProjectIds.length > 0, 'The browser fixture needs one existing project for switch testing');
   const untouchedProjectId = initialProjectIds[0];
   const audioProjectTitle = `ZERO Audio Integration ${Date.now()}`;
-  await main.getByPlaceholder('Projekttitel').fill(audioProjectTitle);
-  await main.getByPlaceholder('Kurze Logline / Beschreibung').fill('Audio persistence and playback regression fixture; no providers.');
-  await main.getByRole('button', { name: 'Projekt speichern', exact: true }).click();
-  await main.getByRole('heading', { name: audioProjectTitle, exact: true }).waitFor();
+  await studio.getByPlaceholder('Projekttitel').fill(audioProjectTitle);
+  await studio.getByPlaceholder('Kurze Logline / Beschreibung').fill('Audio persistence and playback regression fixture; no providers.');
+  await studio.getByRole('button', { name: 'Projekt speichern', exact: true }).click();
+  await studio.getByRole('heading', { name: audioProjectTitle, exact: true }).waitFor();
   const audioProject = await page.evaluate(async (title) => {
     const response = await fetch('/api/projects');
     if (!response.ok) throw new Error('Audio project list API failed');
@@ -123,7 +133,7 @@ try {
   await openStudio('AUDIO STUDIO', 'ZERO AUDIO STUDIO');
   // Other studios may remain mounted but hidden. Scope to the visible TTS form,
   // and explicitly leave AUTO before exercising the locally fulfilled Gemini fixture.
-  const ttsForm = main.locator('form').filter({ has: page.getByRole('heading', { name: 'Text-to-Speech & Voiceover', exact: true }) });
+  const ttsForm = studio.locator('form').filter({ has: page.getByRole('heading', { name: 'Text-to-Speech & Voiceover', exact: true }) });
   const voiceover = ttsForm.getByPlaceholder('Deutschen oder mehrsprachigen Sprechertext eingeben...');
   const ttsModel = ttsForm.getByRole('combobox').filter({ has: page.locator('option[value="lite"]') });
   const voiceProfile = ttsForm.getByRole('combobox').filter({ has: page.locator('option[value="Charon"]') });
@@ -136,8 +146,8 @@ try {
   const projectTarget = ttsForm.getByRole('combobox').filter({ has: page.locator('option[value=""]', { hasText: 'Projekt auswählen' }) });
   await projectTarget.selectOption(createdAudioProjectId);
   assert.equal(await projectTarget.inputValue(), createdAudioProjectId, 'Audio target switch must select the requested project');
-  await main.getByRole('button', { name: 'In Projekt speichern', exact: true }).click();
-  const savedAudioStatus = main.getByText(/gespeichert\.$/);
+  await ttsForm.getByRole('button', { name: 'In Projekt speichern', exact: true }).click();
+  const savedAudioStatus = ttsForm.getByText(`In "${audioProjectTitle}" gespeichert.`, { exact: true });
   await savedAudioStatus.waitFor();
   const savedAudioProject = await page.evaluate(async (id) => {
     const response = await fetch('/api/projects');
@@ -152,17 +162,18 @@ try {
 
   // Switching away from the saved project must clear the old success state.
   await projectTarget.selectOption(untouchedProjectId);
+  const retryProjectTitle = await projectTarget.locator('option:checked').innerText();
   await savedAudioStatus.waitFor({ state: 'detached' });
   const failedSaveRoute = `**/api/projects/${untouchedProjectId}/assets`;
   await page.route(failedSaveRoute, async (route) => {
     await route.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ error: 'Simulierter lokaler Speicherfehler' }) });
   });
-  await main.getByRole('button', { name: 'In Projekt speichern', exact: true }).click();
-  await main.getByText('Simulierter lokaler Speicherfehler').waitFor();
+  await ttsForm.getByRole('button', { name: 'In Projekt speichern', exact: true }).click();
+  await ttsForm.getByText('Simulierter lokaler Speicherfehler', { exact: true }).waitFor();
   await page.unroute(failedSaveRoute);
-  await main.getByRole('button', { name: 'In Projekt speichern', exact: true }).click();
-  await main.getByText(/gespeichert\.$/).waitFor();
-  await main.getByText('Simulierter lokaler Speicherfehler').waitFor({ state: 'detached' });
+  await ttsForm.getByRole('button', { name: 'In Projekt speichern', exact: true }).click();
+  await ttsForm.getByText(`In "${retryProjectTitle}" gespeichert.`, { exact: true }).waitFor();
+  await ttsForm.getByText('Simulierter lokaler Speicherfehler', { exact: true }).waitFor({ state: 'detached' });
   const recoveredProject = await page.evaluate(async (id) => {
     const response = await fetch('/api/projects');
     if (!response.ok) throw new Error('Recovered project list could not be reloaded');
@@ -183,7 +194,7 @@ try {
   }
   await homeHeading.waitFor();
   await openStudio('PROJECTS', 'Projekte');
-  const persistedAudioPlayers = main.locator('audio[aria-label^="Audio abspielen: Voiceover (Charon): ZERO Browser-Test"]');
+  const persistedAudioPlayers = studio.locator('audio[aria-label^="Audio abspielen: Voiceover (Charon): ZERO Browser-Test"]');
   await persistedAudioPlayers.first().waitFor();
   assert.equal(await persistedAudioPlayers.count(), 2, 'Both saved project assets must reappear as audio players after reload');
   const playbackResult = await persistedAudioPlayers.first().evaluate(async (element) => {
@@ -199,7 +210,7 @@ try {
 
   // Restore the persisted voiceover back into Audio Studio without another TTS request.
   await persistedAudioPlayers.first().locator('xpath=..').getByRole('button', { name: 'Im Audio Studio öffnen' }).click();
-  await main.getByRole('heading', { name: 'ZERO AUDIO STUDIO', exact: true }).waitFor();
+  studio = await activeStudio('ZERO AUDIO STUDIO');
   await ttsForm.locator('audio[src^="data:audio/wav"]').waitFor();
   assert.equal(await voiceover.inputValue(), 'ZERO Browser-Test: lokale UI-Eingabe.', 'Restored audio must repopulate the complete saved voiceover text');
   assert.equal(await voiceProfile.inputValue(), 'Charon', 'Restored audio should restore its voice profile');
@@ -207,22 +218,22 @@ try {
 
   // Music Studio: render a local on-device SFX through WebAudio, not AI composition.
   await openStudio('MUSIC STUDIO', 'ZERO MUSIC STUDIO');
-  await main.getByRole('button', { name: 'Sub-Bass Impact', exact: true }).click();
-  await main.getByText('Aktiver SFX: Sub-Bass Impact').waitFor();
-  await main.locator('audio[src^="blob:"]').waitFor();
+  await studio.getByRole('button', { name: 'Sub-Bass Impact', exact: true }).click();
+  await studio.getByText('Aktiver SFX: Sub-Bass Impact').waitFor();
+  await studio.locator('audio[src^="blob:"]').waitFor();
 
   // Film Director: exercise the editor surface but never submit a generation request.
   await openStudio('FILM DIRECTOR', 'ZERO FILM DIRECTOR');
-  await main.locator('summary').filter({ hasText: 'Serien & Kontinuität' }).click();
-  await main.getByPlaceholder('Neue Serie anlegen').fill('ZERO browser smoke only');
+  await studio.locator('summary').filter({ hasText: 'Serien & Kontinuität' }).click();
+  await studio.getByPlaceholder('Neue Serie anlegen').fill('ZERO browser smoke only');
 
   // Projects: create a real project through the visible UI and verify it appears.
   await openStudio('PROJECTS', 'Projekte');
   const projectTitle = `ZERO Browser E2E ${Date.now()}`;
-  await main.getByPlaceholder('Projekttitel').fill(projectTitle);
-  await main.getByPlaceholder('Kurze Logline / Beschreibung').fill('Temporary browser E2E fixture; no provider calls.');
-  await main.getByRole('button', { name: 'Projekt speichern', exact: true }).click();
-  await main.getByRole('heading', { name: projectTitle, exact: true }).waitFor();
+  await studio.getByPlaceholder('Projekttitel').fill(projectTitle);
+  await studio.getByPlaceholder('Kurze Logline / Beschreibung').fill('Temporary browser E2E fixture; no provider calls.');
+  await studio.getByRole('button', { name: 'Projekt speichern', exact: true }).click();
+  await studio.getByRole('heading', { name: projectTitle, exact: true }).waitFor();
   const projectPayload = await page.evaluate(async (title) => {
     const response = await fetch('/api/projects');
     if (!response.ok) throw new Error('Project list API failed during browser E2E cleanup');
@@ -235,11 +246,11 @@ try {
   // Memory: create, search, and delete a real record through the visible UI.
   await openStudio('MEMORY', 'ZERO MEMORY');
   const memoryTitle = `ZERO Browser Memory ${Date.now()}`;
-  await main.getByPlaceholder('Titel (z.B. Kamera-Preset Berlin)').fill(memoryTitle);
-  await main.getByPlaceholder('Inhalt dauerhaft ablegen...').fill('zero-browser-e2e-local-search-fixture');
-  await main.getByPlaceholder('Schlagwörter (kommagetrennt)').fill('browser, ci');
-  await main.getByRole('button', { name: 'Im Gedächtnis sichern', exact: true }).click();
-  await main.getByRole('heading', { name: memoryTitle, exact: true }).waitFor();
+  await studio.getByPlaceholder('Titel (z.B. Kamera-Preset Berlin)').fill(memoryTitle);
+  await studio.getByPlaceholder('Inhalt dauerhaft ablegen...').fill('zero-browser-e2e-local-search-fixture');
+  await studio.getByPlaceholder('Schlagwörter (kommagetrennt)').fill('browser, ci');
+  await studio.getByRole('button', { name: 'Im Gedächtnis sichern', exact: true }).click();
+  await studio.getByRole('heading', { name: memoryTitle, exact: true }).waitFor();
   const memoryPayload = await page.evaluate(async (title) => {
     const response = await fetch('/api/memory');
     if (!response.ok) throw new Error('Memory list API failed during browser E2E cleanup');
@@ -248,17 +259,17 @@ try {
   }, memoryTitle);
   assert.ok(memoryPayload?.id, 'The memory created from the UI must be persisted by the API');
   createdMemoryId = memoryPayload.id;
-  await main.getByPlaceholder('Semantische Suche in allen Erinnerungen...').fill('zero-browser-e2e-local-search-fixture');
-  await main.getByRole('button', { name: 'Suchen', exact: true }).click();
-  await main.getByRole('heading', { name: memoryTitle, exact: true }).waitFor();
-  await main.getByRole('heading', { name: memoryTitle, exact: true }).locator('xpath=../..').getByRole('button', { name: 'Eintrag löschen' }).click();
-  await main.getByRole('heading', { name: memoryTitle, exact: true }).waitFor({ state: 'detached' });
+  await studio.getByPlaceholder('Semantische Suche in allen Erinnerungen...').fill('zero-browser-e2e-local-search-fixture');
+  await studio.getByRole('button', { name: 'Suchen', exact: true }).click();
+  await studio.getByRole('heading', { name: memoryTitle, exact: true }).waitFor();
+  await studio.getByRole('heading', { name: memoryTitle, exact: true }).locator('xpath=../..').getByRole('button', { name: 'Eintrag löschen' }).click();
+  await studio.getByRole('heading', { name: memoryTitle, exact: true }).waitFor({ state: 'detached' });
   createdMemoryId = null;
 
   // Automation: verify the real editor and run history load; do not start a workflow.
   await openStudio('AUTOMATION', 'ZERO BRAIN & Intelligence');
-  await main.getByRole('heading', { name: 'ZERO AUTOMATION ENGINE', exact: true }).waitFor();
-  await main.getByRole('button', { name: 'Workflow ausführen', exact: true }).waitFor();
+  await studio.getByRole('heading', { name: 'ZERO AUTOMATION ENGINE', exact: true }).waitFor();
+  await studio.getByRole('button', { name: 'Workflow ausführen', exact: true }).waitFor();
 
   assert.deepEqual(providerRequests, [], 'Browser E2E must not invoke AI providers, cloud inference, or GPU jobs');
   assert.deepEqual(pageErrors, [], 'No uncaught browser runtime errors are allowed during studio navigation');
