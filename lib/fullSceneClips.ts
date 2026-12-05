@@ -1,4 +1,4 @@
-import { LTX_SCENE_MAX_SECONDS, LTX_SCENE_MIN_SECONDS } from '../src/zero/core/mediaContracts.ts';
+import { LTX_SCENE_MAX_SECONDS, LTX_SCENE_MIN_SECONDS, LTX_MAX_SCENES } from '../src/zero/core/mediaContracts.ts';
 import { productionArchiveId } from './productionSignature.ts';
 
 export interface FullClipScene {
@@ -44,7 +44,7 @@ export async function prepareFullSceneClips<T extends FullClipScene>(
   signal?: AbortSignal,
 ): Promise<Map<string, string>> {
   signal?.throwIfAborted();
-  if (!Array.isArray(scenes) || !scenes.length || scenes.length > 120 || Array.from(scenes).some(s => !s || typeof s.id !== 'string' || !s.id.trim()) || new Set(scenes.map(s => s.id)).size !== scenes.length) throw new Error('Ungültige KI-Szenen-Timeline.');
+  if (!Array.isArray(scenes) || !scenes.length || scenes.length > LTX_MAX_SCENES || Array.from(scenes).some(s => !s || typeof s.id !== 'string' || !s.id.trim()) || new Set(scenes.map(s => s.id)).size !== scenes.length) throw new Error('Ungültige KI-Szenen-Timeline.');
   // Validate ALL durations before consuming any provider quota.
   const durations = scenes.map(scene => ltx23ClipDuration(scene.durationSec));
   const clips = new Map<string, string>();
