@@ -94,11 +94,11 @@ test('aborting availability after the runtime request prevents the API request',
   assert.equal(calls.length, 1);
 });
 
-function directorFixture() {
+function directorFixture(shouldSave = (_value: string) => true) {
   const values = new Map<string, string>();
   const storage = {
     getItem: (key: string) => values.get(key) ?? null,
-    setItem: (key: string, value: string) => { values.set(key, value); },
+    setItem: (key: string, value: string) => { if (shouldSave(value)) values.set(key, value); },
     removeItem: (key: string) => { values.delete(key); },
   };
   const makeJournal = () => createDirectorClipJournal('project-1', 'scene-1', storage);
@@ -200,4 +200,29 @@ test('a directly supplied invalid recovery path never makes a network request', 
     await assert.rejects(resumeDirectorZeroGpuVideo({ ...job, resultPath }, undefined,
       async () => assert.fail('Invalid checkpoint must not access the provider')), /Videoquelle|Videoauftrag/);
   }
+});
+
+test('Director submits no generation request if the pending reservation is lost', async () => {
+  const { checkpoint, journal } = directorFixture(() => false);
+  const methods: string[] = [];
+  const provider = fixture();
+  await assert.rejects(generateZeroGpuVideo({ prompt: 'Move the actor' }, undefined, (url, init) => {
+    methods.push(init?.method ?? 'GET');
+    return provider.fetcher(url, init);
+  }, checkpoint), /checkpoint.*nicht bestätigt/i);
+  assert.deepEqual(methods, ['GET', 'GET']);
+  assert.equal(journal.read(), undefined);
+});
+
+test('lost event checkpoint leaves the prior reservation blocking replacement', async () => {
+  const { checkpoint, makeJournal } = directorFixture(value => !JSON.parse(value).eventId);
+  const provider = fixture();
+  await assert.rejects(generateZeroGpuVideo({ prompt: 'Move the actor' }, undefined, provider.fetcher, checkpoint), /checkpoint.*nicht bestätigt/i);
+  assert.equal(provider.calls.length, 3);
+  const recovered = makeJournal().read();
+  assert.ok(recovered);
+  assert.equal(recovered.eventId, undefined);
+  const retry = fixture();
+  await assert.rejects(resumeDirectorZeroGpuVideo(recovered, undefined, retry.fetcher), /Status.*unbekannt/);
+  assert.deepEqual(retry.calls, []);
 });

@@ -54,11 +54,13 @@ test('Qwen clock expansion preserves accepted 420-character lines without trunca
 });
 
 test('export preflight rejects only missing hard requirements, before provider work', () => {
-  const available = { foreground: true, recorderAvailable: true, captureAvailable: true, canvas2dAvailable: true, audioContextAvailable: true };
+  const available = { foreground: true, recorderAvailable: true, captureAvailable: true, canvas2dAvailable: true, frameCallbackAvailable: true, audioContextAvailable: true };
   assert.doesNotThrow(() => assertExportPrerequisites(available, true));
   for (const key of ['foreground', 'recorderAvailable', 'captureAvailable', 'canvas2dAvailable'] as const) {
     assert.throws(() => assertExportPrerequisites({ ...available, [key]: false }, false));
   }
+  assert.throws(() => assertExportPrerequisites({ ...available, frameCallbackAvailable: false }, true), /Frameprüfung.*Kein neuer KI-Medienauftrag/);
+  assert.throws(() => assertExportPrerequisites({ ...available, frameCallbackAvailable: false }, false), /Frameprüfung.*Kein neuer KI-Medienauftrag/);
   assert.throws(() => assertExportPrerequisites({ ...available, audioContextAvailable: false }, true));
   assert.doesNotThrow(() => assertExportPrerequisites({ ...available, audioContextAvailable: false }, false));
 });

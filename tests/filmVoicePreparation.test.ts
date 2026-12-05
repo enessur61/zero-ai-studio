@@ -98,3 +98,20 @@ test('rejected voice is removed from the scene passed to the generator', async (
   assert.equal(result.scenes[0].voiceover?.modelId, 'new');
   assert.equal(damaged.voiceover.modelId, 'old');
 });
+
+test('malformed provider audio is never sent to validation or stored in a checkpoint', async () => {
+  const malformed = ['data:audio/wav;base64,', 'data:audio/wav;base64,==AA',
+    'data:audio/wav;base64,AAA', 'data:audio/wav;base64,AA==\n', 'data:audio/wav,plain text'];
+  const recordings = [...malformed, wav];
+  const checked: string[] = [];
+  const saved: number[] = [];
+  const result = await completeFilmVoiceovers(recordings.map((_, index) => scene(index + 1)), {
+    generate: async current => ({ audioDataUrl: recordings[current.index - 1], modelUsed: 'free voice' }),
+    validate: async url => { checked.push(url); return true; },
+    checkpoint: async current => { saved.push(current.index); },
+  });
+  assert.deepEqual(checked, [wav]);
+  assert.deepEqual(saved, [recordings.length]);
+  assert.equal(result.voiceoversReady, 1);
+  assert.equal(result.warnings.filter(warning => warning.includes('gültige Audio-Data-URL')).length, malformed.length);
+});

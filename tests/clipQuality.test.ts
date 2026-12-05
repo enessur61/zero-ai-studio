@@ -9,12 +9,13 @@ test('static and moving samples are distinguished, alpha is ignored', () => {
   assert.equal(inspectClipSamples([frame(0),frame(128),frame(255)]).nearStatic, false);
   assert.throws(() => inspectClipSamples([frame(0)]));
 });
-function fixture(mode: 'normal' | 'static' | 'error' | 'abort' | 'wrong-time' = 'normal', controller?: AbortController) {
+function fixture(mode: 'normal' | 'static' | 'error' | 'abort' | 'wrong-time' | 'shortened' = 'normal', controller?: AbortController) {
   class Video extends EventTarget {
     duration = 8; videoWidth = 512; videoHeight = 768; readyState = 2; seeking = false; src = ''; muted = false; playsInline = false; preload = ''; time = 0; released = false; paused = false;
     get currentTime() { return this.time; }
     set currentTime(t: number) {
       this.time = mode === 'wrong-time' ? 0 : t;
+      if (mode === 'shortened') this.duration = 7;
       if (mode === 'abort') controller?.abort();
       else this.dispatchEvent(new Event(mode === 'error' ? 'error' : 'seeked'));
     }
@@ -41,8 +42,8 @@ test('intentional stillness is diagnostic only', async () => {
   const f = fixture('static');
   assert.equal((await inspectGeneratedClip(blob, undefined, f.createVideo, f.createCanvas)).nearStatic, true);
 });
-test('late decode failure or wrong seek cannot be accepted', async () => {
-  for (const mode of ['error','wrong-time'] as const) {
+test('late decode failure, wrong seek or shortened timeline cannot be accepted', async () => {
+  for (const mode of ['error','wrong-time','shortened'] as const) {
     const f = fixture(mode);
     await assert.rejects(inspectGeneratedClip(blob, undefined, f.createVideo, f.createCanvas), /Frame/);
     assert.ok(f.video.released);

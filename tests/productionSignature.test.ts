@@ -21,3 +21,11 @@ test('signed archive identity changes with inputs and is scoped to project and s
   assert.notEqual(await productionArchiveId('project-b', 'shot-a', first), id);
   assert.notEqual(await productionArchiveId('project-a', 'shot-b', first), id);
 });
+
+test('sparse production arrays cannot alias an empty or differently arranged input', async () => {
+  await assert.rejects(productionSignature({ characterIds: Array<string>(1) }), /Sparse production input/);
+  const sparse = ['first', 'second', 'third'];
+  Reflect.deleteProperty(sparse, 1);
+  assert.throws(() => canonicalProductionInput(sparse), /Sparse production input/);
+  assert.equal(canonicalProductionInput(['first', null, 'third']), '["first",null,"third"]');
+});

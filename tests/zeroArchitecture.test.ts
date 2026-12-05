@@ -68,3 +68,20 @@ test('specific production assets are routed to their existing studios rather tha
   ] as const) assert.equal(suggestGoalDestination(goal), target, goal);
   assert.deepEqual(prepareWorkspaceGoal('Filmplakat', 'director'), {text:'Filmplakat', destination:'director'});
 });
+
+test('checkpoint observations preserve the active film owner’s interruption details', () => {
+  const interruption = { state: 'interrupted', label: 'Szenenclip archiviert · Provider-Auftrag wird geprüft', percent: 73, projectId: 'film-a' } as const;
+  const paused = reduceKernelTasks(createKernelTasks(), { type: 'report', source: 'director', task: interruption });
+  assert.equal(reduceKernelTasks(paused, { type: 'recover-film', projectId: 'film-a' }), paused);
+  assert.equal(reduceKernelTasks(paused, { type: 'recover-film', projectId: 'film-b' }), paused);
+  const cleared = reduceKernelTasks(paused, { type: 'report', source: 'director', task: null });
+  assert.equal(reduceKernelTasks(cleared, { type: 'recover-film', projectId: 'film-b' }).director?.projectId, 'film-b');
+});
+
+test('repeated pending-model observations preserve the current task projection', () => {
+  const initial = createKernelTasks(2);
+  assert.equal(reduceKernelTasks(initial, { type: 'pending-models', count: 2 }), initial);
+  assert.match(reduceKernelTasks(initial, { type: 'pending-models', count: 3 }).models?.label ?? '', /^3 /);
+  const ready = reduceKernelTasks(initial, { type: 'report', source: 'models', task: { state: 'ready', label: 'Modell geladen', percent: 100 } });
+  assert.equal(reduceKernelTasks(ready, { type: 'pending-models', count: 0 }), ready);
+});

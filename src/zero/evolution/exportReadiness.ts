@@ -5,6 +5,7 @@ export interface ExportPrerequisites {
   recorderAvailable: boolean;
   captureAvailable: boolean;
   canvas2dAvailable: boolean;
+  frameCallbackAvailable: boolean;
   audioContextAvailable: boolean;
 }
 export function assertExportPrerequisites(state: ExportPrerequisites, requireVoice: boolean): void {
@@ -12,6 +13,7 @@ export function assertExportPrerequisites(state: ExportPrerequisites, requireVoi
   if (!state.recorderAvailable || !state.captureAvailable || !state.canvas2dAvailable) {
     throw new Error('Lokaler Videoexport in diesem Browser nicht verfügbar. Kein neuer KI-Medienauftrag gestartet.');
   }
+  if (!state.frameCallbackAvailable) throw new Error('Die erforderliche Frameprüfung für den Filmexport ist in diesem Browser nicht verfügbar. Kein neuer KI-Medienauftrag gestartet.');
   if (requireVoice && !state.audioContextAvailable) throw new Error('Sprachprüfung und Tonmischung in diesem Browser nicht verfügbar. Kein neuer KI-Medienauftrag gestartet.');
 }
 
@@ -26,6 +28,7 @@ export function assertBrowserExportPrerequisites(requireVoice: boolean): void {
       recorderAvailable: typeof MediaRecorder === 'function',
       captureAvailable: typeof canvas.captureStream === 'function',
       canvas2dAvailable: Boolean(canvas.getContext('2d')),
+      frameCallbackAvailable: typeof document.createElement('video').requestVideoFrameCallback === 'function',
       audioContextAvailable: typeof (window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext) === 'function',
     }, requireVoice);
   } finally {

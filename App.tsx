@@ -1,5 +1,5 @@
 import { StudioPane } from './src/zero/workspace/StudioPane.tsx';
-import { createKernelTasks, reduceKernelTasks, KernelSessionEpoch, reportOwnedTask } from './src/zero/kernel/taskRegistry.ts';
+import { createKernelTasks, reduceKernelTasks, KernelSessionEpoch, reportOwnedTask, type TaskSource } from './src/zero/kernel/taskRegistry.ts';
 import { TaskCenter } from './src/zero/workspace/TaskCenter.tsx';
 import type { GoalDestination } from './src/zero/intelligence/goalRouter.ts';
 import type { GoalHandoff } from './src/zero/workspace/useGoalHandoff.ts';
@@ -119,7 +119,7 @@ export default function App() {
   const [memories, setMemories] = useState<MemoryEntry[]>([]);
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
   const [directorIdea, setDirectorIdea] = useState<string | undefined>(undefined);
-  const [directorProjectRequest, setDirectorProjectRequest] = useState<{ projectId: string } | null>(null);
+  const [directorProjectRequest, setDirectorProjectRequest] = useState<{ projectId: string; keepCurrentEpisode?: boolean } | null>(null);
   const [automationRuns, setAutomationRuns] = useState<AutomationRun[]>([]);
   const [backups, setBackups] = useState<SystemBackupMeta[]>([]);
   const [backupConfig, setBackupConfig] = useState<BackupConfigState>({
@@ -342,6 +342,15 @@ export default function App() {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }
 
+  function openTask(source: TaskSource, resumeProjectId?: string) {
+    if (source === 'director' && resumeProjectId && kernelTasks.director?.state === 'interrupted' &&
+        kernelTasks.director.projectId === resumeProjectId && projects.some(project => project.id === resumeProjectId)) {
+      setDirectorIdea(undefined);
+      setDirectorProjectRequest({ projectId: resumeProjectId, keepCurrentEpisode: true });
+    }
+    navigateTo(source);
+  }
+
   function openWorkspaceGoal(goal: { destination: GoalDestination; text: string }) {
     if ((goal.destination === 'director' || goal.destination === 'brain' || goal.destination === 'music') && kernelTasks[goal.destination]?.state === 'running') {
       setGoalNotice('Dieses Studio arbeitet noch. Dein Entwurf bleibt unter Erstellen erhalten.');
@@ -555,7 +564,7 @@ export default function App() {
               </div>
             </section>
           )}
-          <TaskCenter tasks={kernelTasks} onOpen={navigateTo} />
+          <TaskCenter tasks={kernelTasks} onOpen={openTask} />
           {goalNotice && <p role="status" className="zero-surface mb-3 p-3 text-xs text-slate-300">{goalNotice}</p>}
           {shouldKeepStudioMounted(activeTab, visitedStudios, ['create']) && (
             <StudioPane label="Workspace" hidden={activeTab !== 'create'}><CreateView onNavigate={navigateTo} onOpenGoal={openWorkspaceGoal} /></StudioPane>

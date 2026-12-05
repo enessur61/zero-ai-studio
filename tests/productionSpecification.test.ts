@@ -147,3 +147,25 @@ test('standard pixel dimensions set the format and quality together', () => {
   assert.throws(() => assertSupportedProductionSpecification(resolve('2160 × 3840')), /4K/);
   assert.throws(() => resolve('9:16 und 1920 × 1080'), /Ausgabeformate/);
 });
+
+test('compact and labeled clock runtimes control the production timeline', () => {
+  assert.equal(resolve('Anime, 1m20s, Hochformat.', 95).durationSec, 80);
+  assert.equal(resolve('Anime, 2m 15s, Hochformat.').durationSec, 135);
+  assert.equal(resolve('Dauer: 01:30, 16:9, Full HD.').durationSec, 90);
+  assert.equal(resolve('Runtime 00:01:25 in landscape.').durationSec, 85);
+  assert.equal(resolve('Filmlänge = 20:00.').durationSec, 1200);
+  assert.throws(() => resolve('Laufzeit: 20:01'), /1200/);
+  assert.throws(() => resolve('Dauer: 01:75'), /Zeitformat/);
+  assert.throws(() => resolve('1m20s oder Laufzeit: 01:35'), /Mehrere unterschiedliche/);
+});
+
+test('technical clock notation stays distinct from framing and scene cues', () => {
+  const film = resolve('Dauer: 09:16, Querformat.');
+  assert.equal(film.durationSec, 556);
+  assert.equal(film.aspectRatio, '16:9');
+  assert.equal(resolve('Elias schaut um 01:20 auf die Uhr. Hochformat.', 95).durationSec, 95);
+  assert.equal(resolve('Querformat. Elias schaut um 9:16 auf die Uhr.').aspectRatio, '16:9');
+  assert.equal(resolve('Querformat. Es ist 9:16 Uhr.').aspectRatio, '16:9');
+  assert.equal(resolve('90 Sekunden Film. Nach 1m05s klopft es. Dauer: 00:25 pro Szene.').durationSec, 90);
+  assert.equal(resolve('„Laufzeit: 06:55“, steht auf dem Plakat. 80 Sekunden Film.').durationSec, 80);
+});

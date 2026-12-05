@@ -18,19 +18,41 @@ const languages = { de: /deutsch|german/iu, en: /englisch|english/iu, tr: /türk
 // Keep a contiguous minutes-and-seconds phrase together before classifying it as runtime or a cue.
 const durationPattern = /(?<![\p{L}\p{N}:.,])(?<value>\d+(?:[,.]\d+)?)\s*[- ]?\s*(?:(?<minutes>minuten?|minutes?|min)(?:(?:[ \t]+(?:(?:und|and)[ \t]+)?|[ \t]*-[ \t]*)(?<extraSeconds>\d+(?:[,.]\d+)?)\s*[- ]?\s*(?:sekunden?|seconds?|sec|s))?|sekunden?|seconds?|sec|s)(?![\p{L}\p{N}])/giu;
 
+const compactDurationPattern = /(?<![\p{L}\p{N}:.,])(?<minutes>\d+)m[ \t]*(?<seconds>\d+)s(?![\p{L}\p{N}])/giu;
+const clockDurationPattern = /\b(?:gesamtdauer|filmlänge|laufzeit|dauer|runtime|duration)(?:[ \t]*[:=][ \t]*|[ \t]+)(?:(?<hours>\d+):)?(?<minutes>\d+):(?<seconds>\d{2})(?![\p{L}\p{N}:])/giu;
+
+function isFilmRuntime(instructions: string, match: RegExpMatchArray): boolean {
+  const offset = match.index ?? 0;
+  const before = instructions.slice(Math.max(0, offset - 60), offset);
+  const end = offset + match[0].length;
+  const after = instructions.slice(end, end + 60);
+  return !/\b(?:bei|nach|ab|vor|at|after|before|noch|seit|in|innerhalb\s+von|remaining|another)\s*$/iu.test(before) &&
+    !/\b(?:szenen?|clip|shot)[- ]$/iu.test(before) &&
+    !/^\s*(?:pro\s+(?:szene|clip|einstellung)|je\s+(?:szene|clip)|per\s+(?:scene|shot|clip)|verbleiben|übrig|zeit\s+bleiben)\b/iu.test(after);
+}
+
 export function resolveProductionSpecification(prompt: string, fallbackDuration = 80): ProductionSpecification {
-  // Dialog, countdowns and per-scene timing are not the film's runtime.
-  const instructions = prompt.replace(/„[^“]*“|“[^”]*”|"[^"\n]*"|»[^«]*«|«[^»]*»/gu, quote => ' '.repeat(quote.length));
-  const durations = [...instructions.matchAll(durationPattern)];
-  const seconds = durations.filter(match => {
-    const before = instructions.slice(Math.max(0, match.index! - 60), match.index!);
-    const after = instructions.slice(match.index! + match[0].length, match.index! + match[0].length + 60);
-    return !/\b(?:bei|nach|ab|vor|at|after|before|noch|seit|in|innerhalb\s+von|remaining|another)\s*$/iu.test(before) &&
-      !/^\s*(?:pro\s+(?:szene|clip|einstellung)|je\s+(?:szene|clip)|per\s+(?:scene|shot|clip)|verbleiben|übrig|zeit\s+bleiben)\b/iu.test(after);
-  }).map(match => {
+  const unquoted = prompt.replace(/„[^“]*“|“[^”]*”|"[^"\n]*"|»[^«]*«|«[^»]*»/gu, quote => ' '.repeat(quote.length));
+  const separatedDurations = unquoted.replace(compactDurationPattern, compact => ' '.repeat(compact.length));
+  const seconds = [...separatedDurations.matchAll(durationPattern)].filter(match => isFilmRuntime(unquoted, match)).map(match => {
     const { value, minutes, extraSeconds = '0' } = match.groups!;
     return Math.round(Number(value.replace(',', '.')) * (minutes ? 60 : 1) + Number(extraSeconds.replace(',', '.')));
   });
+  for (const match of unquoted.matchAll(compactDurationPattern)) {
+    if (isFilmRuntime(unquoted, match)) seconds.push(Number(match.groups!.minutes) * 60 + Number(match.groups!.seconds));
+  }
+  for (const match of unquoted.matchAll(clockDurationPattern)) {
+    if (!isFilmRuntime(unquoted, match)) continue;
+    const { hours, minutes, seconds: clockSeconds } = match.groups!;
+    if (Number(clockSeconds) >= 60 || (hours !== undefined && Number(minutes) >= 60)) {
+      throw new Error('Die Filmlänge im Zeitformat muss als MM:SS oder HH:MM:SS angegeben werden.');
+    }
+    seconds.push(Number(hours ?? 0) * 3600 + Number(minutes) * 60 + Number(clockSeconds));
+  }
+  // An explicitly labeled timestamp such as "Dauer: 09:16" is never an aspect ratio.
+  const instructions = unquoted
+    .replace(clockDurationPattern, clock => ' '.repeat(clock.length))
+    .replace(/\b(?:(?:um|at)\s+(?:[01]?\d|2[0-3]):[0-5]\d|(?:[01]?\d|2[0-3]):[0-5]\d\s*(?:uhr|am|pm))\b/giu, clock => ' '.repeat(clock.length));
   const unique = [...new Set(seconds)];
   if (unique.length > 1) throw new Error('Mehrere unterschiedliche Filmlängen erkannt. Bitte eine eindeutige Gesamtdauer angeben.');
   const durationSec = unique[0] ?? Math.round(fallbackDuration);

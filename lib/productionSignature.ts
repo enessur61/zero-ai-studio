@@ -6,7 +6,14 @@ export function canonicalProductionInput(value: ProductionInput): string {
     if (!Number.isFinite(value)) throw new TypeError('Non-finite production input');
     return JSON.stringify(value);
   }
-  if (Array.isArray(value)) return '[' + value.map(canonicalProductionInput).join(',') + ']';
+  if (Array.isArray(value)) {
+    const items: string[] = [];
+    for (let index = 0; index < value.length; index++) {
+      if (!Object.hasOwn(value, index)) throw new TypeError('Sparse production input');
+      items.push(canonicalProductionInput(value[index]));
+    }
+    return '[' + items.join(',') + ']';
+  }
   if (typeof value !== 'object' || Object.getPrototypeOf(value) !== Object.prototype) throw new TypeError('Invalid production input');
   const record = value as { readonly [key: string]: ProductionInput };
   return '{' + Object.keys(record).sort().map(key => JSON.stringify(key) + ':' + canonicalProductionInput(record[key])).join(',') + '}';

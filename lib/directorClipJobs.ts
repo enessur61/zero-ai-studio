@@ -44,7 +44,13 @@ export function createDirectorClipJournal(projectId: string, sceneId: string, st
   }
 
   function save(job: DirectorClipJob) {
-    requireStorage().setItem(key, JSON.stringify(job));
+    const storage = requireStorage();
+    const serialized = JSON.stringify(job);
+    try {
+      storage.setItem(key, serialized);
+      if (storage.getItem(key) === serialized) return;
+    } catch { /* Treat inaccessible storage like an unconfirmed write. */ }
+    throw new Error('Video-Auftragscheckpoint wurde nicht bestätigt. Kein automatischer Neuversuch.');
   }
 
   return {

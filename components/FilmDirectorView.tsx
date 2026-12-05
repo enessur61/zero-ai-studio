@@ -89,7 +89,7 @@ interface FilmDirectorViewProps {
   onProjectUpdated: (p: StudioProject) => void;
   onOpenVideoStudio: (projectId: string) => void;
   initialIdea?: string;
-  openProjectRequest?: { projectId: string } | null;
+  openProjectRequest?: { projectId: string; keepCurrentEpisode?: boolean } | null;
   visible?: boolean;
   onTaskChange?: (task: StudioTask | null) => void;
 }
@@ -395,8 +395,11 @@ export function FilmDirectorView({
   useEffect(() => {
     if (openProjectRequest && appliedOpenRequest.current !== openProjectRequest) {
       appliedOpenRequest.current = openProjectRequest;
+      // A task shortcut can reopen an already-loaded pause without resetting its form.
+      const keepCurrent = restoredInitialCheckpoint.current && openProjectRequest.keepCurrentEpisode &&
+        activePause?.projectId === openProjectRequest.projectId;
       restoredInitialCheckpoint.current = true;
-      handleActiveProjectSelection(openProjectRequest.projectId);
+      if (!keepCurrent) handleActiveProjectSelection(openProjectRequest.projectId);
     } else if (!restoredInitialCheckpoint.current) {
       restoredInitialCheckpoint.current = true;
       if (!initialIdea) {

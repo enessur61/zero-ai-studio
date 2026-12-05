@@ -63,6 +63,9 @@ export async function inspectGeneratedClip(blob: Blob, signal?: AbortSignal, cre
       active.throwIfAborted();
       if (Math.abs(video.currentTime - target) > 0.001) await wait('seeked', () => { video.currentTime = target; });
       active.throwIfAborted();
+      if (video.error || !Number.isFinite(video.duration) || Math.abs(video.duration - duration) > 0.001) {
+        throw new Error('KI-Clip: Videotimeline hat sich während der Frameprüfung verändert oder konnte nicht dekodiert werden.');
+      }
       if (video.readyState < 2 || video.seeking || !Number.isFinite(video.currentTime) || Math.abs(video.currentTime - target) > 0.15 || video.videoWidth !== width || video.videoHeight !== height) throw new Error('KI-Clip: Frame am erwarteten Zeitpunkt nicht verfügbar.');
       ctx.drawImage(video, 0, 0, 48, 48);
       frames.push(ctx.getImageData(0, 0, 48, 48).data);

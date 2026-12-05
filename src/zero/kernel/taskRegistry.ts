@@ -25,13 +25,15 @@ export function createKernelTasks(count = 0): KernelTasks {
 export function reduceKernelTasks(state: KernelTasks, event: KernelTaskEvent): KernelTasks {
   if (event.type === 'reset') return createKernelTasks();
   if (event.type === 'pending-models') {
-    // A recovery observation must not overwrite live model progress.
-    if (state.models?.state === 'running') return state;
-    return { ...state, models: pendingModels(event.count) };
+    if (state.models?.state === 'running' || state.models?.state === 'ready') return state;
+    const pending = pendingModels(event.count);
+    if (state.models?.label === pending?.label && state.models?.percent === pending?.percent) return state;
+    return { ...state, models: pending };
   }
   if (event.type === 'recover-film') {
-    // Recovery is an observation, not an instruction to overwrite live work.
-    if (!event.projectId || state.director?.state === 'running' || state.director?.state === 'ready') return state;
+    // The studio's interruption can carry progress and provider recovery details.
+    // A project checkpoint only fills an empty row.
+    if (!event.projectId || state.director) return state;
     return { ...state, director: { state: 'interrupted', label: 'Gespeicherte Episode kann fortgesetzt werden', percent: 0, projectId: event.projectId } };
   }
   return { ...state, [event.source]: event.task };
