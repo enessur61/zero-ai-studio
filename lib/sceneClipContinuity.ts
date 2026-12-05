@@ -64,17 +64,21 @@ export async function captureContinuationFrame(
     video.preload = 'auto';
     await wait('loadeddata', () => { video.src = url; video.load(); });
     active.throwIfAborted();
-    if (!Number.isFinite(video.duration) || video.duration <= 0 || !video.videoWidth || !video.videoHeight) throw new Error('Vorheriger Szenenclip hat keine gültige Timeline.');
-    const cutEnd = Math.min(video.duration, cutDurationSec);
+    const { duration, videoWidth: width, videoHeight: height } = video;
+    if (video.error || !Number.isFinite(duration) || duration <= 0 || !Number.isInteger(width) || !Number.isInteger(height) || width <= 0 || height <= 0) throw new Error('Vorheriger Szenenclip hat keine gültige Timeline.');
+    const cutEnd = Math.min(duration, cutDurationSec);
     if (!Number.isFinite(cutEnd) || cutEnd <= 0) throw new Error('Das Schnittende der vorherigen Szene ist ungültig.');
     const target = cutEnd - Math.min(0.05, cutEnd / 2);
     if (Math.abs(video.currentTime - target) > 0.0001) await wait('seeked', () => { video.currentTime = target; });
     active.throwIfAborted();
-    if (video.readyState < 2 || video.seeking || Math.abs(video.currentTime - target) > 0.15) throw new Error('Endbild des Szenenclips nicht verfügbar.');
+    // Same decoded-media invariants as the existing clip quality inspection.
+    if (video.error || !Number.isFinite(video.duration) || Math.abs(video.duration - duration) > 0.001 ||
+        video.readyState < 2 || video.seeking || !Number.isFinite(video.currentTime) || Math.abs(video.currentTime - target) > 0.15 ||
+        video.videoWidth !== width || video.videoHeight !== height) throw new Error('Endbild des Szenenclips nicht verfügbar.');
     canvas = createCanvas();
-    const scale = Math.min(1, 1280 / Math.max(video.videoWidth, video.videoHeight));
-    canvas.width = Math.max(1, Math.round(video.videoWidth * scale));
-    canvas.height = Math.max(1, Math.round(video.videoHeight * scale));
+    const scale = Math.min(1, 1280 / Math.max(width, height));
+    canvas.width = Math.max(1, Math.round(width * scale));
+    canvas.height = Math.max(1, Math.round(height * scale));
     const ctx = canvas.getContext('2d');
     if (!ctx) throw new Error('Endbild-Canvas nicht verfügbar.');
     ctx.drawImage(video, 0, 0, canvas.width, canvas.height);

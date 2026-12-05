@@ -49,13 +49,15 @@
         "src/routes/continuity.ts",
         "tests/continuityRoutes.test.ts",
         "lib/directorClipReference.ts",
-        "tests/directorPortraitIdentity.test.ts"
+        "tests/directorPortraitIdentity.test.ts",
+        "lib/sceneClipContinuity.ts"
       ],
       "tests": [
         "tests/continuityRoutes.test.ts",
         "tests/continuity.test.ts",
         "tests/sceneClipContinuity.test.ts",
-        "tests/directorPortraitIdentity.test.ts"
+        "tests/directorPortraitIdentity.test.ts",
+        "tests/hybridNarrationContinuity.test.ts"
       ]
     },
     {
@@ -129,7 +131,9 @@
         "lib/filmVoicePreparation.ts",
         "tests/filmVoicePreparation.test.ts",
         "lib/autoVoiceAssets.ts",
-        "tests/productionVoiceIdentity.test.ts"
+        "tests/productionVoiceIdentity.test.ts",
+        "lib/narratorDirection.ts",
+        "tests/hybridNarrationContinuity.test.ts"
       ],
       "tests": [
         "tests/filmVoicePreparation.test.ts",
@@ -137,7 +141,9 @@
         "tests/filmCastAudio.test.ts",
         "tests/autoVoiceAssets.test.ts",
         "tests/voiceModelSelection.test.ts",
-        "tests/productionVoiceIdentity.test.ts"
+        "tests/productionVoiceIdentity.test.ts",
+        "tests/narratorLineDirection.test.ts",
+        "tests/hybridNarrationContinuity.test.ts"
       ]
     },
     {

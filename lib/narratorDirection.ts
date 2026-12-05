@@ -58,7 +58,14 @@ export function narratorDirectionForScene(genre: string | undefined, scene: Narr
     ? scene.speechTurns.filter(turn => turn.speakerId === 'narrator').map(turn => turn.text).join(' ')
     : scene.narrationText ?? '';
   const action = `${scene.title} ${narration}`;
-  if (!genre || !/thriller|mystery|noir|horror|düster|spannung/i.test(genre)) {
+  const darkGenre = Boolean(genre && /thriller|mystery|noir|horror|düster|spannung/i.test(genre));
+  // One narrated passage has one performance direction. In a multi-turn
+  // scene keep the existing scene-level mix; individual takes have their own cues.
+  if (darkGenre && (!scene.speechTurns?.length || scene.speechTurns.filter(turn => turn.speakerId === 'narrator').length === 1)) {
+    const explicit = explicitNarratorDirection(darkGenre, narration);
+    if (explicit) return explicit;
+  }
+  if (!darkGenre) {
     const emotion = actorDirectionForLine(scene, narration);
     if (emotion === 'actor-sad') return 'narrator-sad';
     if (emotion === 'actor-joyful') return 'narrator-joyful';
@@ -71,16 +78,19 @@ export function narratorDirectionForScene(genre: string | undefined, scene: Narr
   return 'restrained';
 }
 
-/** Direct individual narrator takes without changing the existing scene mix
- * gain or the identity of archived recordings. Explicit line cues win. */
-export function narratorDirectionForLine(genre: string | undefined, scene: NarratorScene, text: string): NarratorDirection | undefined {
+function explicitNarratorDirection(darkGenre: boolean, text: string): NarratorDirection | undefined {
   const cue = actorDirectionForLine({ title: '' }, text);
   if (cue === 'actor-sad') return 'narrator-sad';
   if (cue === 'actor-joyful') return 'narrator-joyful';
-  const darkGenre = Boolean(genre && /thriller|mystery|noir|horror|düster|spannung/i.test(genre));
   if (cue === 'actor-quiet') return darkGenre ? 'quiet' : 'narrator-soft';
   if (cue === 'actor-urgent') return darkGenre ? 'urgent' : 'narrator-urgent';
-  return narratorDirectionForScene(genre, { ...scene, narrationText: text, speechTurns: undefined });
+}
+
+/** Direct individual narrator takes without changing the identity of archived
+ * recordings. Explicit line cues win over the scene title. */
+export function narratorDirectionForLine(genre: string | undefined, scene: NarratorScene, text: string): NarratorDirection | undefined {
+  const darkGenre = Boolean(genre && /thriller|mystery|noir|horror|düster|spannung/i.test(genre));
+  return explicitNarratorDirection(darkGenre, text) ?? narratorDirectionForScene(genre, { ...scene, narrationText: text, speechTurns: undefined });
 }
 
 export function narratorSceneGain(genre: string | undefined, scene: NarratorScene): number {
