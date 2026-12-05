@@ -1,4 +1,4 @@
-import { LTX_PROMPT_MAX_CHARS } from '../src/zero/core/mediaContracts.ts';
+import { LTX_PROMPT_MAX_CHARS, validZeroGpuResultPath } from '../src/zero/core/mediaContracts.ts';
 import { isDirectorClipEndpoint, isZeroGpuEventId, type DirectorClipJob } from './directorClipJobs.ts';
 import { MAX_LTX_SCENE_DURATION_SEC } from './fullSceneClips.ts';
 // Fixed public Spaces only. No account tokens, billing APIs, or fallback providers.
@@ -174,13 +174,16 @@ export async function resumeDirectorZeroGpuVideo(job: DirectorClipJob, signal?: 
   const base = zeroGpuContract(job.model).origin;
   const provider = providerLabels[job.model];
   const request = zeroGpuRequest(active, fetcher, provider);
-  if (job.resultPath) return downloadZeroGpuVideo(verifiedVideoUrl(job.resultPath, base), active, request);
+  if (job.resultPath !== undefined) {
+    if (!validZeroGpuResultPath(job.resultPath)) throw new Error('Unerwartete Videoquelle im Videoauftrag.');
+    return downloadZeroGpuVideo(verifiedVideoUrl(job.resultPath, base), active, request);
+  }
   return readDirectorVideoResult(base, base + '/gradio_api/call' + job.endpoint, job.eventId, active, provider, request, checkpoint);
 }
 
 function verifiedVideoUrl(raw: string, base: string): URL {
   const url = new URL(raw, base);
-  if (url.origin !== base || url.username || url.password || !/^\/(?:gradio_api\/)?file=/.test(url.pathname)) throw new Error('Unerwartete Videoquelle.');
+  if (url.origin !== base || url.username || url.password || !validZeroGpuResultPath(url.pathname)) throw new Error('Unerwartete Videoquelle.');
   return url;
 }
 
@@ -200,7 +203,7 @@ async function readDirectorVideoResult(base: string, call: string, eventId: stri
   const file = output?.video ?? output;
   if (typeof file?.url !== 'string') throw new Error(provider + ': Das Modell hat keinen Videoclip geliefert.');
   const url = verifiedVideoUrl(file.url, base);
-  if (!url.search) checkpoint?.result(url.pathname);
+  if (!url.search && !url.hash) checkpoint?.result(url.pathname);
   return downloadZeroGpuVideo(url, active, request);
 }
 
