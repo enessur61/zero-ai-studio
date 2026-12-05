@@ -1,7 +1,7 @@
 import { productionSignature } from '../../../lib/productionSignature.ts';
 
 type Store = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
-export interface RoleJob { eventId?: string; resultPath?: string; archived?: true }
+export interface RoleJob { eventId?: string; resultPath?: string; archived?: true; assetId?: string }
 export const validRoleEvent = (value: unknown): value is string => typeof value === 'string' && /^[\w-]{1,128}$/.test(value);
 
 /** Persist only a relative, query-free result path on the pinned Qwen host. */
@@ -13,8 +13,8 @@ export function validRoleResultPath(value: unknown): value is string {
 
 /** No dialogue or audio is stored here, only a content-addressed key and job ID.
  * A submission with unknown outcome remains blocked; never automatically POST twice. */
-export async function createRoleJobJournal(projectId: string, speakerId: string, text: string, voice: string, storage?: Store) {
-  const identity = await productionSignature({ projectId, speakerId, text, voice, model: 'Qwen3-TTS 0.6B ZeroGPU' });
+export async function createRoleJobJournal(projectId: string, speakerId: string, text: string, voice: string, storage?: Store, manualScope?: { sceneId: string; turnIndex: number; previousAssetId: string }) {
+  const identity = await productionSignature({ projectId, speakerId, text, voice, model: 'Qwen3-TTS 0.6B ZeroGPU', ...(manualScope && { manualScope }) });
   const key = 'zero:role-job:v1:' + identity;
   function store(): Store {
     const value = storage ?? globalThis.localStorage;
@@ -30,8 +30,9 @@ export async function createRoleJobJournal(projectId: string, speakerId: string,
         (value as { version: unknown }).version !== 1 ||
         (Object.hasOwn(value, 'eventId') && !validRoleEvent((value as RoleJob).eventId)) ||
         (Object.hasOwn(value, 'resultPath') && (!validRoleEvent((value as RoleJob).eventId) || !validRoleResultPath((value as RoleJob).resultPath))) ||
+        (Object.hasOwn(value, 'assetId') && ((value as RoleJob).archived !== true || !validRoleEvent((value as RoleJob).assetId))) ||
         (Object.hasOwn(value, 'archived') && ((value as RoleJob).archived !== true || Object.hasOwn(value, 'eventId')))) throw new Error('Sprachauftrag-Checkpoint ungültig.');
-    return { ...(Object.hasOwn(value, 'eventId') && { eventId: (value as RoleJob).eventId }), ...(Object.hasOwn(value, 'resultPath') && { resultPath: (value as RoleJob).resultPath }), ...(Object.hasOwn(value, 'archived') && { archived: true as const }) };
+    return { ...(Object.hasOwn(value, 'eventId') && { eventId: (value as RoleJob).eventId }), ...(Object.hasOwn(value, 'resultPath') && { resultPath: (value as RoleJob).resultPath }), ...(Object.hasOwn(value, 'archived') && { archived: true as const }), ...(Object.hasOwn(value, 'assetId') && { assetId: (value as RoleJob).assetId }) };
   }
   return {
     key, read,
@@ -50,9 +51,10 @@ export async function createRoleJobJournal(projectId: string, speakerId: string,
           (current.resultPath && current.resultPath !== path)) throw new Error('Sprachauftrag-Ergebnis kann nicht zugeordnet werden.');
       store().setItem(key, JSON.stringify({ version: 1, eventId: current.eventId, resultPath: path }));
     },
-    archived() {
+    archived(assetId?: string) {
+      if (assetId !== undefined && !validRoleEvent(assetId)) throw new Error('Ungültige archivierte Rollenaufnahme.');
       if (!read()?.eventId) throw new Error('Sprachauftrag ohne bestätigte Auftrags-ID kann nicht abgeschlossen werden.');
-      store().setItem(key, JSON.stringify({ version: 1, archived: true }));
+      store().setItem(key, JSON.stringify({ version: 1, archived: true, ...(assetId && { assetId }) }));
     },
     clear() { const current = read(); if (current && !current.archived) store().removeItem(key); },
   };
