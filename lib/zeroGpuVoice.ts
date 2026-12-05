@@ -1,4 +1,4 @@
-import { createRoleJobJournal, validRoleEvent } from '../src/zero/memory/roleJobJournal.ts';
+import { createRoleJobJournal, validRoleEvent, validRoleResultPath } from '../src/zero/memory/roleJobJournal.ts';
 import { withDirectorClipJobLock } from './directorClipJobs.ts';
 import { ZeroGpuProductionPausedError } from './zeroGpuDiagnostics.ts';
 import { QWEN_ROLE_MODEL, linkedRoleTakeMatches, matchesQwenRoleTake, findUniqueQwenRoleTake } from '../src/zero/memory/roleTakeIdentity.ts';
@@ -48,19 +48,28 @@ export async function generateQwenGermanTake(text: string, voice: QwenGermanVoic
     eventId = submitted.event_id;
     journal?.accepted(eventId);
   }
-  let result: unknown;
-  try {
-    result = await readZeroGpuResult(await request(endpoint + '/' + eventId), active, provider);
-  } catch (error) {
-    if (error instanceof ZeroGpuProductionPausedError && error.reason !== 'unknown') journal?.clear();
-    throw error;
+  let url: URL;
+  if (pending?.resultPath) {
+    // The provider stream may be one-shot; resume from the verified file path.
+    url = new URL(pending.resultPath, contract.origin);
+  } else {
+    let result: unknown;
+    try {
+      result = await readZeroGpuResult(await request(endpoint + '/' + eventId), active, provider);
+    } catch (error) {
+      if (error instanceof ZeroGpuProductionPausedError && error.reason !== 'unknown') journal?.clear();
+      throw error;
+    }
+    const file = Array.isArray(result) ? result[0] : null;
+    if (typeof file?.url !== 'string') throw new Error('Qwen hat keine Sprachaufnahme geliefert.');
+    url = new URL(file.url, contract.origin);
+    if (url.origin !== contract.origin || url.username || url.password || !validRoleResultPath(url.pathname)) {
+      throw new Error('Qwen hat eine unerwartete Audioquelle geliefert.');
+    }
+    // Never persist signed query parameters. For such URLs retain the event ID.
+    if (!url.search && !url.hash) journal?.result(url.pathname);
   }
-  const file = Array.isArray(result) ? result[0] : null;
-  if (typeof file?.url !== 'string') throw new Error('Qwen hat keine Sprachaufnahme geliefert.');
-  const url = new URL(file.url, contract.origin);
-  if (url.origin !== contract.origin || url.username || url.password || !/^\/(?:gradio_api\/)?file=/.test(url.pathname)) {
-    throw new Error('Qwen hat eine unerwartete Audioquelle geliefert.');
-  }
+  active.throwIfAborted();
   const response = await request(url.href);
   if (Number(response.headers.get('content-length')) > MAX_WAV_BYTES) throw new Error('Die Rollenaufnahme überschreitet 2 MiB.');
   const reader = response.body?.getReader();
