@@ -24,13 +24,14 @@ export async function readVideoBlobRange(blob: Blob, start: number, end: number,
     const onAbort = () => finish(() => {
       try { throwIfVideoAborted(signal); } catch (error) { reject(error); }
     });
-    signal.addEventListener('abort', onAbort, { once: true });
-    if (signal.aborted) { onAbort(); return; }
+    // Observe the pending read even if abort happened during slice/arrayBuffer.
     read.then(
       (buffer) => finish(() => {
         try { throwIfVideoAborted(signal); resolve(new Uint8Array(buffer)); } catch (error) { reject(error); }
       }),
       (error) => finish(() => reject(error)),
     );
+    signal.addEventListener('abort', onAbort, { once: true });
+    if (signal.aborted) onAbort();
   });
 }
