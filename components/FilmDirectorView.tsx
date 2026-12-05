@@ -5,7 +5,7 @@ import { createRoleJobJournal } from '../src/zero/memory/roleJobJournal.ts';
 import { linkedRoleTakeMatches, matchesQwenRoleTake } from '../src/zero/memory/roleTakeIdentity.ts';
 import { assertRequiredLipSyncPlan } from '../src/zero/compiler/lipSyncPlan.ts';
 import { useGoalHandoff, type GoalHandoff } from '../src/zero/workspace/useGoalHandoff.ts';
-import { previewSceneTextImpact } from '../lib/productionGraph.ts';
+import { compileProductionGraph, previewSceneTextImpact } from '../lib/productionGraph.ts';
 import { createVoiceCheckpoint } from '../lib/voiceCheckpoint.ts';
 import { restoreDirectorProjectForm, findDirectorSeries } from '../lib/directorProjectForm.ts';
 import { canRouteDevicePiperToWorker, chooseAutomaticFilmVoice } from '../lib/intelligentModelRouter.ts';
@@ -705,6 +705,8 @@ export function FilmDirectorView({
       const qwenNarrator = selectedVoice === 'qwen';
       const autoQwenRoles = (roleDialogue || qwenNarrator) && useVoice && selectedVoice !== 'gemini' && !localFinish && !localRoleFallback;
       async function prepareDirectorRoles(project: StudioProject, signal?: AbortSignal): Promise<StudioProject> {
+        signal?.throwIfAborted();
+        compileProductionGraph(project.scenes, strictClipRun ? 'full-clips' : reuseArchivedClips ? 'archive-cut' : 'storyboard');
         if (!autoQwenRoles || !project.scenes.some(scene => scene.speechTurns?.some(turn => qwenNarrator || turn.speakerId !== 'narrator'))) return project;
         if (!voiceTimingContext) throw new Error('Der Browser konnte die Rollenaufnahmen nicht prüfen.');
         const prepared = await prepareQwenCast(project, speakerId => {
