@@ -700,9 +700,9 @@ export function FilmDirectorView({
           // Map the existing persistent cast choice to one of the two supported free voices.
           return character?.voiceName === 'Kore' || character?.voiceName === 'Zephyr' ? 'Vivian' : 'Ryan';
         }, {
-          synthesize: async (turn, voice, activeSignal) => {
+          synthesize: async (turn, voice, activeSignal, journal) => {
             if (isCurrentProduction()) setProductionProgress({ percent: 15, label: `ZERO erzeugt die Rollenaufnahme für ${speakerLabel(turn.speakerId)} …` });
-            const wav = await generateQwenGermanTake(spokenGermanText(turn.text), voice, activeSignal);
+            const wav = await generateQwenGermanTake(spokenGermanText(turn.text), voice, activeSignal, fetch, journal);
             const url = await audioFileDataUrl(wav);
             if (!(await measureVoiceDuration?.(url, activeSignal))) throw new Error('Qwen lieferte eine nicht hörbare Rollenaufnahme.');
             return url;
@@ -716,7 +716,7 @@ export function FilmDirectorView({
             if (isCurrentProduction() && !abortController.signal.aborted) onProjectUpdated(saved.project);
             return saved;
           },
-        }, signal, 12, qwenNarrator);
+        }, signal, 12, qwenNarrator, true);
         draftVersion = prepared.version;
         productionAssets = prepared.assets;
         if (JSON.stringify(project.scenes.map(s => s.speechTurns)) === JSON.stringify(prepared.scenes.map(s => s.speechTurns))) return prepared;
