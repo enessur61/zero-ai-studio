@@ -5,6 +5,7 @@ export const TASK_SOURCES = [
   { id: 'director', label: 'Filmproduktion' },
   { id: 'models', label: 'Modelle' },
   { id: 'brain', label: 'ZERO Brain' },
+  { id: 'music', label: 'Musik & Sound' },
 ] as const;
 export type TaskSource = typeof TASK_SOURCES[number]['id'];
 export type KernelTasks = Readonly<Record<TaskSource, StudioTask | null>>;
@@ -19,7 +20,7 @@ function pendingModels(count: number): StudioTask | null {
     : null;
 }
 export function createKernelTasks(count = 0): KernelTasks {
-  return { director: null, models: pendingModels(count), brain: null };
+  return { director: null, models: pendingModels(count), brain: null, music: null };
 }
 export function reduceKernelTasks(state: KernelTasks, event: KernelTaskEvent): KernelTasks {
   if (event.type === 'reset') return createKernelTasks();
