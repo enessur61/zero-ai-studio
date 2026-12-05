@@ -3,6 +3,7 @@
  * archive signatures must still be checked in the actual clip path. */
 export function assertRequiredLipSyncPlan(input: {
   required: boolean;
+  phase?: 'structure' | 'media';
   sendClipReferences: boolean;
   sendAudioReferences: boolean;
   useVoice: boolean;
@@ -12,7 +13,7 @@ export function assertRequiredLipSyncPlan(input: {
   for (const scene of input.scenes) {
     if (!scene.hasCharacterDialogue) continue;
     if (!input.sendClipReferences || !input.sendAudioReferences || !input.useVoice ||
-        !scene.singleActorDialogue || !scene.hasVoiceAudio) {
+        !scene.singleActorDialogue || (input.phase !== 'structure' && !scene.hasVoiceAudio)) {
       throw new Error(`„${scene.title}“: Angeforderte Lippenanimation benötigt eine einzeln sichtbare sprechende Figur, eine vollständige Sprecheraufnahme sowie freigegebene Bild- und Audioreferenzen. Keine neuen Clips gestartet.`);
     }
   }
