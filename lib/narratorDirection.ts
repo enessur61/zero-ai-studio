@@ -71,12 +71,16 @@ export function narratorSceneGain(genre: string | undefined, scene: NarratorScen
 
 /** Actor direction never changes the assigned voice or spoken dialogue. */
 export function actorDirectionForLine(scene: Pick<NarratorScene, 'title'>, text: string): NarratorDirection | undefined {
-  const cue = scene.title + ' ' + text;
-  if (/\b(?:panik|alarm|dringend|gefahr|beeil dich|schnell weg|hilfe)\b/iu.test(cue)) return 'actor-urgent';
-  if (/flüster|heimlich|leise|sei still|nicht gehört werden/iu.test(cue)) return 'actor-quiet';
-  if (/traurig|trauer|abschied|verzweifel|es tut mir leid/iu.test(cue)) return 'actor-sad';
-  if (/freude|freu mich|wunderbar|jubel|geschafft/iu.test(cue)) return 'actor-joyful';
-  return undefined;
+  // A line's own performance cue takes precedence over the scene title.
+  // This permits a quiet reply or grief within an otherwise urgent scene.
+  const detect = (cue: string): NarratorDirection | undefined => {
+    if (/\b(?:panik|alarm|dringend|gefahr|beeil dich|schnell weg|hilfe)\b/iu.test(cue)) return 'actor-urgent';
+    if (/flüster|heimlich|leise|sei still|nicht gehört werden/iu.test(cue)) return 'actor-quiet';
+    if (/traurig|trauer|abschied|verzweifel|es tut mir leid/iu.test(cue)) return 'actor-sad';
+    if (/freude|freu mich|wunderbar|jubel|geschafft/iu.test(cue)) return 'actor-joyful';
+    return undefined;
+  };
+  return detect(text) ?? detect(scene.title);
 }
 
 /** Send performance cues rather than dialogue text to the motion prompt. */
