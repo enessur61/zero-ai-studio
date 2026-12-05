@@ -1,3 +1,5 @@
+import { createLazyReadinessCheck } from '../src/zero/core/lazyReadiness.ts';
+import { resolvePendingClipPrompt } from '../src/zero/memory/clipPromptIdentity.ts';
 import { assertBrowserExportPrerequisites } from '../src/zero/evolution/exportReadiness.ts';
 import { createRoleJobJournal } from '../src/zero/memory/roleJobJournal.ts';
 import { linkedRoleTakeMatches, matchesQwenRoleTake } from '../src/zero/memory/roleTakeIdentity.ts';
@@ -648,11 +650,11 @@ export function FilmDirectorView({
           if (status !== 'eligible') throw new Error(geminiVoiceStatusMessage(status));
         });
       }
-      async function verifySelectedVoice(signal?: AbortSignal, includeQwenRoles = false) {
+      async function verifySelectedVoice(signal?: AbortSignal) {
         signal?.throwIfAborted();
         if (!useVoice) return;
         if (selectedVoice === 'gemini') await ensureGeminiReady(signal);
-        else if (selectedVoice === 'qwen' || includeQwenRoles) await checkQwenAvailability(signal);
+        else if (selectedVoice === 'qwen') await checkQwenAvailability(signal);
         if (selectedVoice === 'piper') {
           const { status } = await apiRequest<{ status: string }>('/api/audio/tts/piper/status', { signal });
           if (status !== 'loaded' && status !== 'unloaded') throw new Error('Piper: freigegebener Thorsten-Worker nicht verfügbar.');
@@ -662,6 +664,7 @@ export function FilmDirectorView({
         }
         signal?.throwIfAborted();
       }
+      const ensureNarrationReady = createLazyReadinessCheck(verifySelectedVoice);
       async function generateGeminiLine(text: string, voice: GeminiCastVoice, signal?: AbortSignal, direction?: NarratorDirection) {
         const spoken = spokenGermanText(text);
         const key = JSON.stringify([resumableProjectId, spoken, voice, direction]);
@@ -680,6 +683,7 @@ export function FilmDirectorView({
         const spoken = spokenGermanText(text);
         if (selectedVoice === 'gemini') return { audioDataUrl: await generateGeminiLine(text, 'Charon', signal, direction), modelUsed: GEMINI_CAST_TTS_MODEL };
         if (selectedVoice === 'qwen') throw new Error('Die Qwen-Erzähleraufnahme muss zuerst im Rollenarchiv gespeichert werden. Episode fortsetzen.');
+        await ensureNarrationReady(signal);
         if (deviceVoice && !usePiperAlternate) {
           try {
             return await deviceVoice.synthesize(spoken, signal);
@@ -741,7 +745,7 @@ export function FilmDirectorView({
             productionGenre = project.genre;
             resumableProjectId = project.id;
             if (switchVoice) {
-              await verifySelectedVoice(signal);
+              await ensureNarrationReady(signal);
               const switched = await apiRequest<{ project: StudioProject }>(`/api/projects/${encodeURIComponent(project.id)}`, {
                 method: 'PUT',
                 body: JSON.stringify({ directorVoiceSwitch: switchVoice, expectedVersion: project.version,
@@ -771,11 +775,8 @@ export function FilmDirectorView({
             productionAssets = project.assets ?? [];
             checkpointProject = project;
             if (!revoiceSavedCut) {
-              // Complete archived takes need no provider readiness check.
-              if (!switchVoice && selectedVoice !== 'qwen' && project.scenes.some(scene => sceneSpeechText(scene) && !scene.audioDataUrl)) {
-                if (selectedVoice !== 'gemini' || project.scenes.some(scene => !scene.audioDataUrl && (!scene.speechTurns?.length ||
-                    scene.speechTurns.some(turn => !turn.audioAssetId)))) await verifySelectedVoice(signal);
-              }
+              // Resolve existing recordings and assemble archived roles before
+              // checking the narrator provider. Only a missing take needs readiness.
               const prepared = await prepareDirectorRoles(project, signal);
               checkpointProject = prepared;
               return { project: prepared };
@@ -785,7 +786,8 @@ export function FilmDirectorView({
               : scene);
             return { project: { ...project, scenes } };
           }
-          await verifySelectedVoice(signal, autoQwenRoles);
+          await ensureNarrationReady(signal);
+          if (autoQwenRoles && selectedVoice !== 'qwen') await checkQwenAvailability(signal);
           const draft = await apiRequest<{
             project: StudioProject;
             imageGenerationWarnings?: string[];
@@ -975,12 +977,14 @@ export function FilmDirectorView({
               model: input.model, prompt, durationSec: input.durationSec, seed: input.seed, ...media,
             });
             const signature = await signatureFor(prompt);
-            if (exactSignature !== undefined && exactSignature !== signature) {
-              throw new Error(`„${scene.title}“: Die Eingaben wurden seit dem Videoauftrag geändert. Kein neuer Auftrag gestartet.`);
+            const historicalPrompts = new Set([prompt, enhanceMotionPrompt(base.prompt, audioDriven, actorDialogue), base.prompt]);
+            if (exactSignature !== undefined) {
+              const matched = exactSignature === signature ? prompt : await resolvePendingClipPrompt(
+                [...historicalPrompts].filter(candidate => candidate !== prompt), exactSignature, signatureFor, signal);
+              if (matched === undefined) throw new Error(`„${scene.title}“: Die Eingaben wurden seit dem Videoauftrag geändert. Kein neuer Auftrag gestartet.`);
+              const archive = await findCompleteArchivedClip(project.id, { ...scene, productionSignature: exactSignature }, assets, signal);
+              return { archive, input: { ...input, prompt: matched }, signature: exactSignature };
             }
-            const historicalPrompts = exactSignature === undefined
-              ? new Set([prompt, enhanceMotionPrompt(base.prompt, audioDriven, actorDialogue), base.prompt])
-              : [prompt];
             for (const candidate of historicalPrompts) {
               const lookupSignature = candidate === prompt ? signature : await signatureFor(candidate);
               signal?.throwIfAborted();
