@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { chooseZeroChatModel, chooseZeroMediaModel } from '../server/zeroRouter.ts';
 import { assertRequiredLipSyncPlan } from '../src/zero/compiler/lipSyncPlan.ts';
 import { hasVerifiedCloudAdapter, hasLocalRuntimeEvidence, hasCurrentFreeQuota } from '../src/zero/core/modelEligibility.ts';
 import { filterConfiguredMediaModels } from '../server/filmProviderReadiness.ts';
-import { createKernelTasks, reduceKernelTasks, KernelSessionEpoch, reportOwnedTask } from '../src/zero/kernel/taskRegistry.ts';
+import { createKernelTasks, reduceKernelTasks, KernelSessionEpoch, reportOwnedTask, taskRows } from '../src/zero/kernel/taskRegistry.ts';
 import type { BudgetGuardState, ModelDefinition } from '../src/types/zero.ts';
 
 const model = {
@@ -55,7 +56,7 @@ test('session reset invalidates old studio reporters and protects live film task
   assert.equal(state.director, null);
   const current = epoch.capture();
   dispatch({ type: 'recover-film', projectId: 'confirmed-project' });
-  assert.equal(state.director?.projectId, 'confirmed-project');
+  assert.equal(taskRows(state).find(row => row.id === 'director')?.task.projectId, 'confirmed-project');
   assert.equal(reportOwnedTask(epoch, current, dispatch, 'director', null), true);
   assert.equal(state.director, null);
 });
@@ -75,4 +76,17 @@ test('optional lipsync and non-speaking shots do not impose new consent or voice
     scenes: [{ title: 'Szene', hasCharacterDialogue: true, singleActorDialogue: false, hasVoiceAudio: false }] };
   assert.doesNotThrow(() => assertRequiredLipSyncPlan(input));
   assert.doesNotThrow(() => assertRequiredLipSyncPlan({ ...input, required: true, scenes: [{ ...input.scenes[0], hasCharacterDialogue: false }] }));
+});
+
+test('actual text and media routes honor common evidence and retain task allowlists', () => {
+  const now = new Date('2026-12-05T12:00:00Z');
+  const text = { ...model, id: 'gemini-3.8-flash', category: 'Text & Reasoning' } as ModelDefinition;
+  const image = { ...model, category: 'Bildgenerierung' } as ModelDefinition;
+  const budget = { freeQuotaUsage: { [text.id]: { requestsToday: 0, dailySoftLimit: 1, exhausted: false, lastResetDate: '2026-12-05' } } } as BudgetGuardState;
+  assert.equal(chooseZeroChatModel([text], budget, undefined, now)?.modelId, text.id);
+  assert.equal(chooseZeroChatModel([{ ...text, requiresPaidKey: undefined } as unknown as ModelDefinition], budget, undefined, now), null);
+  assert.equal(chooseZeroMediaModel([image], budget, 'image', [], now)?.modelId, image.id);
+  assert.equal(chooseZeroMediaModel([{ ...image, testPassed: 'true' } as unknown as ModelDefinition], budget, 'image', [], now), null);
+  assert.equal(chooseZeroMediaModel([image], budget, 'video', [], now), null);
+  assert.equal(chooseZeroMediaModel([{ ...image, id: 'unknown-cloud-model' }], budget, 'image', [], now), null);
 });
