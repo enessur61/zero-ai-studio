@@ -12,7 +12,7 @@ import { assertMp4TimelineMatches, inspectMp4Timeline } from './mp4Timeline.ts';
 import { createVideoChunkSink } from './videoChunkSink.ts';
 import { verifyBrowserVideoDecode } from './browserVideoDecode.ts';
 import { MAX_VIDEO_EXPORT_BYTES, readVideoBlobRange, throwIfVideoAborted } from './videoValidation.ts';
-import { createVideoFramePlan, createVideoRecordingBitrates } from './videoFramePlan.ts';
+import { createVideoFramePlan, createVideoRecordingBitrates, VIDEO_EXPORT_FPS } from './videoFramePlan.ts';
 import { loadOptionalSceneMedia } from './optionalSceneMedia.ts';
 import { createSceneMediaPreload, remainingFrameDelayMs, selectRealtimeFrame } from './sceneMediaPreload.ts';
 import { getRecordingMimeError, videoRecorderMimeCandidates } from './videoRecorderMime.ts';
@@ -349,7 +349,7 @@ export async function renderTimelineVideo(
   let height = aspectRatio === '9:16'
     ? (reducedResolution ? 1280 : 1920)
     : (reducedResolution ? 720 : 1080);
-  const fps = 24;
+  const fps = VIDEO_EXPORT_FPS;
   const framePlan = createVideoFramePlan(renderScenes.map((scene) => scene.durationSec), fps);
   const totalFrames = framePlan.reduce((sum, entry) => sum + entry.frameCount, 0);
   const renderDuration = totalFrames / fps;
