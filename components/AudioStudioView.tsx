@@ -1,4 +1,4 @@
-import { chooseAutomaticFilmVoice } from '../lib/intelligentModelRouter.ts';
+import { synthesizeAutomaticThorsten } from '../lib/intelligentModelRouter.ts';
 import { useStudioDraft } from '../lib/useStudioDraft.ts';
 import { useEffect, useRef, useState } from 'react';
 import { Check, Download, FolderPlus, Loader2, Mic, Square, Upload, Volume2 } from 'lucide-react';
@@ -50,6 +50,7 @@ export function AudioStudioView({ projects, onProjectUpdated, assetToLoad, onAud
   const [audioSourceText, setAudioSourceText] = useState<string | undefined>();
   const [audioModelId, setAudioModelId] = useState('gemini-3.8-flash-lite-tts');
   const [audioVoiceLabel, setAudioVoiceLabel] = useState('Kore');
+  const [voiceRouteNotice, setVoiceRouteNotice] = useState('');
   const [ttsError, setTtsError] = useState<string | null>(null);
   const [targetProjectId, setTargetProjectId] = useState(projects[0]?.id ?? '');
   const [savingAudio, setSavingAudio] = useState(false);
@@ -96,6 +97,7 @@ export function AudioStudioView({ projects, onProjectUpdated, assetToLoad, onAud
     if (!text.trim() || ttsLoading) return;
     setTtsLoading(true);
     setTtsError(null);
+    setVoiceRouteNotice('');
     try {
       if (autoVoice) {
         let piperStatus: unknown;
@@ -103,10 +105,11 @@ export function AudioStudioView({ projects, onProjectUpdated, assetToLoad, onAud
           const status = await apiRequest<{ status: string }>('/api/audio/tts/piper/status', { signal: AbortSignal.timeout(8000) });
           piperStatus = status.status;
         } catch { /* Local device may still work. */ }
-        const engine = chooseAutomaticFilmVoice(piperStatus, typeof Worker !== 'undefined');
-        if (!engine) throw new Error('ZERO AUTO: Keine kostenlose Thorsten-Stimme verfügbar.');
-        const synthesize = engine === 'device' ? synthesizeDevicePiper : requestPiperVoiceover;
-        const data = await synthesize(spokenGermanText(text));
+        const { recording: data, engine, switched } = await synthesizeAutomaticThorsten(
+          piperStatus, typeof Worker !== 'undefined', spokenGermanText(text),
+          { device: synthesizeDevicePiper, piper: requestPiperVoiceover },
+        );
+        setVoiceRouteNotice(switched ? 'Lokale Vorbereitung fehlgeschlagen: dieselbe Thorsten-Stimme auf dem eigenen Piper-Worker.' : engine === 'device' ? 'ZERO AUTO: Thorsten lokal.' : 'ZERO AUTO: eigener Piper-Worker.');
         setAudioUrl(data.audioDataUrl);
         setAudioSourceText(text);
         setSavedAudioMsg(null);
@@ -428,6 +431,7 @@ export function AudioStudioView({ projects, onProjectUpdated, assetToLoad, onAud
             />
           </div>
 
+          {voiceRouteNotice && <p role="status" className="text-xs text-slate-300">{voiceRouteNotice}</p>}
           {ttsError && (
             <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-xs text-rose-300">
               {ttsError}
@@ -441,7 +445,7 @@ export function AudioStudioView({ projects, onProjectUpdated, assetToLoad, onAud
               className="flex-1 min-h-[48px] px-4 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] disabled:opacity-50 text-white text-sm font-medium inline-flex items-center justify-center gap-2 whitespace-nowrap"
             >
               {ttsLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Volume2 className="w-4 h-4" />}
-              Gemini WAV (Free Tier · eigener API-Key)
+              {autoVoice ? 'ZERO AUTO · deutsche WAV' : 'Gemini WAV (Free Tier · eigener API-Key)'}
             </button>
 
             <button
