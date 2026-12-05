@@ -1,3 +1,4 @@
+import { piperTextFits } from '../src/zero/core/mediaContracts.ts';
 import { DevicePiperPreparationError } from './devicePiperContract.ts';
 
 /** Routing policy only: existing provider adapters and budget gates remain authoritative. */
@@ -40,12 +41,13 @@ export async function synthesizeAutomaticThorsten<T>(
   text: string,
   adapters: { device: (text: string) => Promise<T>; piper: (text: string) => Promise<T> },
 ): Promise<{ recording: T; engine: AutomaticVoice; switched: boolean }> {
-  const engine = chooseAutomaticFilmVoice(workerStatus, deviceRuntime);
-  if (!engine) throw new Error('ZERO AUTO: Keine kostenlose Thorsten-Stimme verfügbar.');
+  const workerEligible = piperTextFits(text, 'piper') ? workerStatus : undefined;
+  const engine = chooseAutomaticFilmVoice(workerEligible, deviceRuntime && piperTextFits(text, 'device'));
+  if (!engine) throw new Error('ZERO AUTO: Keine kostenlose Thorsten-Stimme für diese Textlänge verfügbar. Keine automatische Kürzung.');
   try {
     return { recording: await adapters[engine](text), engine, switched: false };
   } catch (error) {
-    if (engine !== 'device' || !canRouteDevicePiperToWorker(error, workerStatus)) throw error;
+    if (engine !== 'device' || !canRouteDevicePiperToWorker(error, workerEligible)) throw error;
     return { recording: await adapters.piper(text), engine: 'piper', switched: true };
   }
 }
