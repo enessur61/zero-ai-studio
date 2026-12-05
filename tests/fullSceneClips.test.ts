@@ -144,3 +144,12 @@ test('strict resume only probes the matching immutable archive key', async () =>
   assert.ok(found?.endsWith(id));
   await assert.rejects(findCompleteArchivedClip('project', scene, assets, undefined, async () => 4), /deckt die Szene nicht/);
 });
+
+test('uses a clip concurrently confirmed by the archive without another upload', async () => {
+  const recovered = await prepareFullSceneClips([scenes[0]], {
+    generate: async () => ({ archive: '/api/projects/p/videos/racing-clip' }),
+    measure: async () => assert.fail('archive was already verified in the job lock'),
+    archive: async () => assert.fail('no duplicate archive write'),
+  });
+  assert.equal(recovered.get(scenes[0].id), '/api/projects/p/videos/racing-clip');
+});

@@ -30,7 +30,7 @@ export async function prepareFullSceneClips<T extends FullClipScene>(
   scenes: readonly T[],
   services: {
     findArchived?: (scene: T, signal?: AbortSignal, previous?: ReadonlyMap<string, string>) => Promise<string | undefined>;
-    generate: (scene: T, durationSec: number, previous: ReadonlyMap<string, string>, signal?: AbortSignal) => Promise<Blob>;
+    generate: (scene: T, durationSec: number, previous: ReadonlyMap<string, string>, signal?: AbortSignal) => Promise<Blob | { archive: string }>;
     measure: (blob: Blob, signal?: AbortSignal) => Promise<number>;
     archive: (scene: T, blob: Blob, signal?: AbortSignal) => Promise<string>;
   },
@@ -47,13 +47,17 @@ export async function prepareFullSceneClips<T extends FullClipScene>(
     let url = await services.findArchived?.(scene, signal, clips);
     signal?.throwIfAborted();
     if (!url) {
-      const blob = await services.generate(scene, durations[i], clips, signal);
+      const result = await services.generate(scene, durations[i], clips, signal);
       signal?.throwIfAborted();
-      const measuredDuration = await services.measure(blob, signal);
-      assertClipCoversScene(measuredDuration, scene);
-      ltx23ClipDuration(measuredDuration);
-      signal?.throwIfAborted();
-      url = await services.archive(scene, blob, signal);
+      if (result instanceof Blob) {
+        const measuredDuration = await services.measure(result, signal);
+        assertClipCoversScene(measuredDuration, scene);
+        ltx23ClipDuration(measuredDuration);
+        signal?.throwIfAborted();
+        url = await services.archive(scene, result, signal);
+      } else {
+        url = result.archive;
+      }
       signal?.throwIfAborted();
     }
     if (!url || [...clips.values()].includes(url)) throw new Error('Keine eindeutige Archivbestätigung für die KI-Szene.');

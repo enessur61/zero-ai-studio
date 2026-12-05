@@ -37,6 +37,12 @@ Basis blieb der verifizierte Remote-HEAD `3a62fcf`. Die drei Pakete verwenden di
 
 Lokal bestanden `intelligentModelRouter`, `productionSpecification`, `directorModelRouter`, `sceneSound`, `videoAudioEnvelope`, `voiceCheckpoint`, `filmProductionOfflineE2E`, `clipQuality`, `sceneClipContinuity` sowie die Recorder-Integration mit JSDOM/FakeMediaRecorder. TypeScript, Vite-Produktionsbuild und `git diff --check` bestanden. Keine echten Provider-Aufrufe, keine neuen Filme, kein Push und kein Deployment. Praktische Stimm-, Mimik-, Lippensynchronitäts- und iPhone-Abnahme sowie vollständige automatische Modellauswahl in allen Studios bleiben offen.
 
+## V13 · Auftragswiederaufnahme
+
+Remote-Kandidat erneut bei `3a62fcf` bestätigt. Film Director sichert pro Projekt und Szene die signierte Absicht vor dem LTX-POST, anschließend die bestätigte Auftrags-ID und, wenn ohne signierte Query verfügbar, den Ergebnis-Pfad. Er prüft das Archiv und liest bekannte Aufträge per GET weiter. Unklare POST-Ergebnisse und veränderte Szeneneingaben blockieren Ersatzaufträge. Browser mit Web Locks koordinieren denselben Auftrag tabübergreifend, ältere Browser innerhalb des Tabs. Ein generierter Clip wird erst nach bestätigter Archivierung aus dem Journal entfernt. Eine ausdrückliche Ablehnung vor Produktionsbeginn oder ein eindeutiges Kontingent-/Warteschlangen-Ende gibt den Eintrag für einen späteren bewussten Versuch frei. Das Task Center findet das zuletzt gespeicherte Projekt auch nach einem Tab-Neustart, sofern der Server es dem angemeldeten Nutzer liefert.
+
+Ausgeführt und bestanden: `zeroGpuVideo`, `zeroGpuContracts`, `fullSceneClips`, `directorModelRouter`, `studioSession`, `filmProductionOfflineE2E`, `voiceCheckpoint`, TypeScript und Vite-Build. Provider- und Unterbrechungstests nutzten simulierte Antworten. Keine neuen Filme, externen KI-Aufträge, CI-Läufe, Migrationen oder Deployments. Die Wiederabrufbarkeit alter Gradio-Ergebnisse auf einem echten iPhone ist offen. Der Schutz setzt erhaltenen Browserspeicher voraus und gilt für signierte Film-Director-Aufträge.
+
 ## Nächster Arbeitsblock
 
 - Vor Änderungen `git status --short --branch` prüfen und den lokalen Kandidaten mit dem aktuellen Remote-HEAD vergleichen. Neue Remote-Entwicklungen in einer isolierten Arbeitskopie übernehmen. Produktivbereitstellung getrennt freigeben lassen.

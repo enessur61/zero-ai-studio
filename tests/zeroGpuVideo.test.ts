@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { checkZeroGpuAvailability, generateZeroGpuVideo, ZeroGpuProductionPausedError } from '../lib/zeroGpuVideo.ts';
+import { checkZeroGpuAvailability, generateZeroGpuVideo, resumeDirectorZeroGpuVideo, ZeroGpuProductionPausedError } from '../lib/zeroGpuVideo.ts';
+import { createDirectorClipJournal, withDirectorClipJobLock } from '../lib/directorClipJobs.ts';
 const base = 'https://lightricks-ltx-2-3.hf.space';
 const names = ['input_image','prompt','duration','enhance_prompt','seed','randomize_seed','height','width'];
 const goodRuntime = {stage:'RUNNING',hardware:{current:'zero-a10g',requested:'zero-a10g'}};
@@ -91,4 +92,91 @@ test('aborting availability after the runtime request prevents the API request',
     return response;
   }), { name: 'AbortError' });
   assert.equal(calls.length, 1);
+});
+
+function directorFixture() {
+  const values = new Map<string, string>();
+  const storage = {
+    getItem: (key: string) => values.get(key) ?? null,
+    setItem: (key: string, value: string) => { values.set(key, value); },
+    removeItem: (key: string) => { values.delete(key); },
+  };
+  const makeJournal = () => createDirectorClipJournal('project-1', 'scene-1', storage);
+  const journal = makeJournal();
+  const signature = 'a'.repeat(64);
+  const checkpoint = {
+    begin: (endpoint: string) => journal.begin(signature, 'ltx23', endpoint),
+    accepted: (eventId: string) => journal.accepted(signature, eventId),
+    result: (path: string) => journal.result(signature, path),
+    rejected: () => journal.clear(signature),
+  };
+  return { journal, makeJournal, signature, checkpoint };
+}
+
+test('reconstructed Director recovers accepted event with GETs only after interrupted events', async () => {
+  const { checkpoint, makeJournal, signature } = directorFixture();
+  const provider = fixture();
+  await assert.rejects(generateZeroGpuVideo({ prompt: 'Move the actor' }, undefined, (url, init) => {
+    if (String(url).endsWith('/abc-123')) throw new TypeError('connection interrupted');
+    return provider.fetcher(url, init);
+  }, checkpoint), /Browserzugriff/);
+  const recovered = makeJournal().read();
+  assert.equal(recovered?.eventId, 'abc-123');
+  assert.equal(recovered?.signature, signature);
+  const resume = fixture();
+  await resumeDirectorZeroGpuVideo(recovered!, undefined, (url, init) => {
+    assert.equal(init?.method ?? 'GET', 'GET');
+    return resume.fetcher(url, init);
+  }, checkpoint);
+  assert.deepEqual(resume.calls, [base+'/gradio_api/call/generate_video/abc-123', base+'/gradio_api/file=/tmp/clip.mp4']);
+  assert.ok(makeJournal().read()?.resultPath, 'store result location until the archive confirms persistence');
+  makeJournal().clear(signature);
+  assert.equal(makeJournal().read(), undefined);
+});
+
+test('already received result survives an interrupted download without re-reading its event stream', async () => {
+  const { checkpoint, journal } = directorFixture();
+  const provider = fixture();
+  await assert.rejects(generateZeroGpuVideo({ prompt: 'Move the actor' }, undefined, (url, init) => {
+    if (String(url).includes('file=')) throw new TypeError('connection interrupted');
+    return provider.fetcher(url, init);
+  }, checkpoint), /Browserzugriff/);
+  const retry = fixture();
+  await resumeDirectorZeroGpuVideo(journal.read()!, undefined, retry.fetcher, checkpoint);
+  assert.deepEqual(retry.calls, [base+'/gradio_api/file=/tmp/clip.mp4']);
+});
+
+test('uncertain submission blocks replacement but a definitive HTTP 429 releases checkpoint', async () => {
+  const unknown = directorFixture();
+  const provider = fixture();
+  await assert.rejects(generateZeroGpuVideo({ prompt: 'Move the actor' }, undefined, (url, init) => {
+    if (init?.method === 'POST') throw new TypeError('reply lost');
+    return provider.fetcher(url, init);
+  }, unknown.checkpoint));
+  const pending = unknown.journal.read()!;
+  assert.equal(pending.eventId, undefined);
+  const next = fixture();
+  await assert.rejects(resumeDirectorZeroGpuVideo(pending, undefined, next.fetcher), /Status.*unbekannt/);
+  assert.deepEqual(next.calls, []);
+  assert.throws(() => unknown.journal.begin('b'.repeat(64), 'ltx23', '/generate_video'), /bereits vorgemerkt/);
+  const rejected = directorFixture();
+  await assert.rejects(generateZeroGpuVideo({ prompt: 'Move the actor' }, undefined, fixture({ status: 429 }).fetcher, rejected.checkpoint));
+  assert.equal(rejected.journal.read(), undefined);
+});
+
+test('tampered recovery targets and overlapping same-scene jobs fail before a provider call', async () => {
+  const f = fixture();
+  const job = { signature: 'a'.repeat(64), model: 'ltx23' as const, endpoint: '/generate_video', eventId:'existing' };
+  await assert.rejects(resumeDirectorZeroGpuVideo({ ...job, endpoint: '/unverified' }, undefined, f.fetcher));
+  await assert.rejects(resumeDirectorZeroGpuVideo({ ...job, resultPath: '//example.com/file=/out.mp4' }, undefined, f.fetcher));
+  assert.deepEqual(f.calls, []);
+  let acquired!: () => void;
+  let finish!: () => void;
+  const entered = new Promise<void>(resolve => { acquired = resolve; });
+  const first = withDirectorClipJobLock('scene', () => new Promise<void>(resolve => { finish = resolve; acquired(); }));
+  await entered;
+  try {
+    await assert.rejects(withDirectorClipJobLock('scene', async () => assert.fail('second run')), /bereits.*verarbeitet/);
+  } finally { finish(); }
+  await first;
 });

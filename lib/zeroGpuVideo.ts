@@ -1,3 +1,4 @@
+import { isDirectorClipEndpoint, isZeroGpuEventId, type DirectorClipJob } from './directorClipJobs.ts';
 import { MAX_LTX_SCENE_DURATION_SEC } from './fullSceneClips.ts';
 // Fixed public Spaces only. No account tokens, billing APIs, or fallback providers.
 import { zeroGpuContract, zeroGpuArguments, assertShortPcmWav, assertZeroGpuPcmWav, type ZeroGpuModel } from './zeroGpuContracts.ts';
@@ -20,7 +21,7 @@ export function zeroGpuRequest(active: AbortSignal, fetcher: typeof fetch, provi
     active.throwIfAborted();
     if (!response.ok) {
       if (init.method === 'POST' && (response.status === 429 || response.status === 402)) {
-        throw new ZeroGpuProductionPausedError(provider + ': Hugging Face hat den Auftrag abgelehnt (HTTP ' + response.status + '). Kostenloser Auftrag nicht bestätigt; kein automatischer Neuversuch.', response.status === 429 ? 'busy' : 'unknown');
+        throw new ZeroGpuProductionPausedError(provider + ': Hugging Face hat den Auftrag abgelehnt (HTTP ' + response.status + '). Kostenloser Auftrag nicht bestätigt; kein automatischer Neuversuch.', response.status === 429 ? 'busy' : 'unknown', true);
       }
       throw new Error(`${provider}: ZeroGPU-Anfrage fehlgeschlagen (HTTP ${response.status}).`);
     }
@@ -104,7 +105,14 @@ export async function readZeroGpuResult(events: Response, active: AbortSignal, p
   return result;
 }
 
-export async function generateZeroGpuVideo(input: ZeroGpuVideoInput, signal?: AbortSignal, fetcher: typeof fetch = fetch): Promise<Blob> {
+interface DirectorVideoCheckpoint {
+  begin(endpoint: string): void;
+  accepted(eventId: string): void;
+  result(path: string): void;
+  rejected(): void;
+}
+
+export async function generateZeroGpuVideo(input: ZeroGpuVideoInput, signal?: AbortSignal, fetcher: typeof fetch = fetch, checkpoint?: DirectorVideoCheckpoint): Promise<Blob> {
   const model = input.model ?? 'ltx23';
   const contract = zeroGpuContract(model);
   const BASE = contract.origin;
@@ -140,15 +148,62 @@ export async function generateZeroGpuVideo(input: ZeroGpuVideoInput, signal?: Ab
   const audio = input.audio ? await upload(input.audio, 'speech.wav') : null;
   const seed = Number.isSafeInteger(input.seed) && input.seed! >= 0 && input.seed! <= 2147483647 ? input.seed! : 42;
   const call = API + '/call' + verified.endpoint;
-  const submitted = await (await request(call, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ data: zeroGpuArguments(model, prompt, image, audio, seed, input.durationSec, verified.names) }) })).json();
-  if (typeof submitted?.event_id !== 'string' || !/^[\w-]{1,128}$/.test(submitted.event_id)) throw new Error('ZeroGPU-Auftrag nicht bestätigt.');
-  const events = await request(call + '/' + submitted.event_id);
-  const result = await readZeroGpuResult(events, active, provider);
+  const body = JSON.stringify({ data: zeroGpuArguments(model, prompt, image, audio, seed, input.durationSec, verified.names) });
+  active.throwIfAborted();
+  checkpoint?.begin(verified.endpoint);
+  let submitted: { event_id?: unknown };
+  try {
+    submitted = await (await request(call, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body })).json();
+  } catch (error) {
+    if (error instanceof ZeroGpuProductionPausedError && error.submissionRejected) checkpoint?.rejected();
+    throw error;
+  }
+  if (!isZeroGpuEventId(submitted?.event_id)) throw new Error('ZeroGPU-Auftrag nicht bestätigt.');
+  checkpoint?.accepted(submitted.event_id);
+  return readDirectorVideoResult(BASE, call, submitted.event_id, active, provider, request, checkpoint);
+}
+
+export async function resumeDirectorZeroGpuVideo(job: DirectorClipJob, signal?: AbortSignal,
+  fetcher: typeof fetch = fetch, checkpoint?: Pick<DirectorVideoCheckpoint, 'result' | 'rejected'>): Promise<Blob> {
+  if (!isDirectorClipEndpoint(job.model, job.endpoint) || !isZeroGpuEventId(job.eventId)) {
+    throw new Error('Status des vorherigen Videoauftrags unbekannt. Kein neuer KI-Auftrag gestartet.');
+  }
+  const deadline = AbortSignal.timeout(240000);
+  const active = signal ? AbortSignal.any([signal, deadline]) : deadline;
+  const base = zeroGpuContract(job.model).origin;
+  const provider = providerLabels[job.model];
+  const request = zeroGpuRequest(active, fetcher, provider);
+  if (job.resultPath) return downloadZeroGpuVideo(verifiedVideoUrl(job.resultPath, base), active, request);
+  return readDirectorVideoResult(base, base + '/gradio_api/call' + job.endpoint, job.eventId, active, provider, request, checkpoint);
+}
+
+function verifiedVideoUrl(raw: string, base: string): URL {
+  const url = new URL(raw, base);
+  if (url.origin !== base || url.username || url.password || !/^\/(?:gradio_api\/)?file=/.test(url.pathname)) throw new Error('Unerwartete Videoquelle.');
+  return url;
+}
+
+async function readDirectorVideoResult(base: string, call: string, eventId: string, active: AbortSignal,
+  provider: ZeroGpuProviderLabel, request: ReturnType<typeof zeroGpuRequest>,
+  checkpoint?: Pick<DirectorVideoCheckpoint, 'result' | 'rejected'>): Promise<Blob> {
+  const events = await request(call + '/' + eventId);
+  let result: unknown;
+  try {
+    result = await readZeroGpuResult(events, active, provider);
+  } catch (error) {
+    // Only an explicit terminal queue/quota event releases an accepted job.
+    if (error instanceof ZeroGpuProductionPausedError && error.reason !== 'unknown') checkpoint?.rejected();
+    throw error;
+  }
   const output = Array.isArray(result) ? result[0] : null;
   const file = output?.video ?? output;
   if (typeof file?.url !== 'string') throw new Error(provider + ': Das Modell hat keinen Videoclip geliefert.');
-  const url = new URL(file.url, BASE);
-  if (url.origin !== BASE || url.username || url.password || !/^\/(?:gradio_api\/)?file=/.test(url.pathname)) throw new Error('Unerwartete Videoquelle.');
+  const url = verifiedVideoUrl(file.url, base);
+  if (!url.search) checkpoint?.result(url.pathname);
+  return downloadZeroGpuVideo(url, active, request);
+}
+
+async function downloadZeroGpuVideo(url: URL, active: AbortSignal, request: ReturnType<typeof zeroGpuRequest>): Promise<Blob> {
   const response = await request(url.href);
   const length = Number(response.headers.get('content-length'));
   if (length > MAX_BYTES) throw new Error('Videoclip überschreitet 20 MiB.');

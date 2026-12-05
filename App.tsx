@@ -14,7 +14,7 @@ import {
   X,
 } from 'lucide-react';
 import { apiRequest } from './lib/api.ts';
-import { clearStudioSession, sessionStorageOrUndefined, recoverFilmCheckpoint, retainVisitedStudio, shouldKeepStudioMounted, type StudioTask } from './lib/studioSession.ts';
+import { clearRememberedFilmProject, clearStudioSession, sessionStorageOrUndefined, restoreRememberedFilmProject, retainVisitedStudio, shouldKeepStudioMounted, type StudioTask } from './lib/studioSession.ts';
 import { ObjectUrlLease } from './lib/objectUrlLease.ts';
 import { readProjectVideoPlaybackSnapshot, shouldOpenVideoStudioForPlaybackSnapshot } from './lib/projectVideoPlayback.ts';
 import type {
@@ -169,6 +169,7 @@ export default function App() {
   useEffect(() => {
     const onSessionExpired = () => {
       clearStudioSession(sessionStorageOrUndefined());
+      clearRememberedFilmProject();
       setFilmTask(null); setModelTask(null); setBrainTask(null);
       setVisitedStudios([]);
       setActiveTab('home');
@@ -222,7 +223,7 @@ export default function App() {
       setProjects(projRes.projects);
       const pendingModels = getPendingWebGPULocalModelIds().length;
       if (pendingModels) setModelTask(current => current?.state === 'running' ? current : { state: 'interrupted', label: pendingModels + ' angefangene Modellaufträge · im Model Hub fortsetzen', percent: 0 });
-      const recovered = recoverFilmCheckpoint(sessionStorageOrUndefined(), projRes.projects.map(project => project.id));
+      const recovered = restoreRememberedFilmProject(projRes.projects.map(project => project.id));
       if (recovered) setFilmTask({ state: 'interrupted', label: 'Gespeicherte Episode kann fortgesetzt werden', percent: 0, projectId: recovered });
       setCharacters(charRes.characters);
       setMemories(memRes.memories);
@@ -311,6 +312,7 @@ export default function App() {
       await apiRequest('/api/auth/logout', { method: 'POST' });
     } finally {
       clearStudioSession(sessionStorageOrUndefined());
+      clearRememberedFilmProject();
       setFilmTask(null); setModelTask(null); setBrainTask(null);
       setVisitedStudios([]);
       setActiveTab('home');

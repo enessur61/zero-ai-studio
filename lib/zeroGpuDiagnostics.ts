@@ -1,7 +1,7 @@
 export type ZeroGpuProviderLabel = 'ZeroGPU' | 'Qwen3-TTS (Sprache)' | 'LTX 2.3 (Video)' | 'LTX 2.5 (Video)' | 'LTX 2.5 Audio (Lippenanimation)' | 'SadTalker (Porträt)';
 
 export class ZeroGpuProductionPausedError extends Error {
-  constructor(message: string, readonly reason: 'quota' | 'busy' | 'unknown' = 'unknown') { super(message); }
+  constructor(message: string, readonly reason: 'quota' | 'busy' | 'unknown' = 'unknown', readonly submissionRejected = false) { super(message); }
 }
 
 /** Public runtime/contract metadata rejected the adapter before any upload or job. */

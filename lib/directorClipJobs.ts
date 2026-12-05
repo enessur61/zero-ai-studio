@@ -1,0 +1,89 @@
+import type { DirectorClipModel } from './directorModelRouter.ts';
+
+type JobStore = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
+export type DirectorClipJob = {
+  signature: string;
+  model: DirectorClipModel;
+  endpoint: string;
+  eventId?: string;
+  resultPath?: string;
+};
+
+const prefix = 'zero:director-clip-job:v1:';
+const isSignature = (value: unknown) => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
+export const isZeroGpuEventId = (value: unknown): value is string =>
+  typeof value === 'string' && /^[\w-]{1,128}$/.test(value);
+
+export function isDirectorClipEndpoint(model: DirectorClipModel, endpoint: string): boolean {
+  return model === 'ltx23' ? endpoint === '/generate_video'
+    : model === 'ltx25audio' && (endpoint === '/generate' || endpoint === '/ltx25_image_audio_to_video_generate');
+}
+
+export function createDirectorClipJournal(projectId: string, sceneId: string, storage?: JobStore) {
+  const key = prefix + JSON.stringify([projectId, sceneId]);
+  let store: JobStore | undefined;
+  try { store = storage ?? globalThis.localStorage; } catch { /* blocked storage */ }
+
+  function requireStorage(): JobStore {
+    if (!store) throw new Error('Der Browser kann den Videoauftrag nicht sichern. Kein neuer KI-Auftrag gestartet.');
+    return store;
+  }
+
+  function read(): DirectorClipJob | undefined {
+    const raw = requireStorage().getItem(key);
+    if (raw === null) return;
+    let job: DirectorClipJob;
+    try { job = JSON.parse(raw); } catch { throw new Error('Video-Auftragscheckpoint beschädigt. Kein neuer KI-Auftrag gestartet.'); }
+    if (!job || !isSignature(job.signature) || !isDirectorClipEndpoint(job.model, job.endpoint) ||
+        (job.eventId !== undefined && !isZeroGpuEventId(job.eventId)) ||
+        (job.resultPath !== undefined && (!job.eventId || typeof job.resultPath !== 'string' || job.resultPath.length > 4096 ||
+          !/^\/(?:gradio_api\/)?file=/.test(job.resultPath)))) {
+      throw new Error('Video-Auftragscheckpoint ungültig. Kein neuer KI-Auftrag gestartet.');
+    }
+    return job;
+  }
+
+  function save(job: DirectorClipJob) {
+    requireStorage().setItem(key, JSON.stringify(job));
+  }
+
+  return {
+    key,
+    read,
+    begin(signature: string, model: DirectorClipModel, endpoint: string) {
+      if (!isSignature(signature) || !isDirectorClipEndpoint(model, endpoint) || read()) throw new Error('Ein Videoauftrag ist bereits vorgemerkt oder ungültig.');
+      save({ signature, model, endpoint });
+    },
+    accepted(signature: string, eventId: string) {
+      const job = read();
+      if (!job || job.signature !== signature || job.eventId || !isZeroGpuEventId(eventId)) throw new Error('Video-Auftragsbestätigung kann nicht zugeordnet werden.');
+      save({ ...job, eventId });
+    },
+    result(signature: string, path: string) {
+      const job = read();
+      if (!job?.eventId || job.signature !== signature || path.length > 4096 || !/^\/(?:gradio_api\/)?file=/.test(path)) {
+        throw new Error('Video-Auftragsergebnis kann nicht zugeordnet werden.');
+      }
+      save({ ...job, resultPath: path });
+    },
+    clear(signature: string) {
+      if (read()?.signature === signature) requireStorage().removeItem(key);
+    },
+  };
+}
+
+const active = new Set<string>();
+
+/** Coordinate concurrent tabs where the browser supports Web Locks. */
+export async function withDirectorClipJobLock<T>(key: string, run: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+  signal?.throwIfAborted();
+  const locks = globalThis.navigator?.locks;
+  if (locks) return locks.request(key, { ifAvailable: true }, lock => {
+    signal?.throwIfAborted();
+    if (!lock) throw new Error('Die Szene wird bereits in einem anderen Tab verarbeitet.');
+    return run();
+  });
+  if (active.has(key)) throw new Error('Die Szene wird bereits verarbeitet.');
+  active.add(key);
+  try { return await run(); } finally { active.delete(key); }
+}

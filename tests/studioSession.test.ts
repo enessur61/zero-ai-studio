@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { STUDIO_SESSION_PREFIX, readStudioDraft, writeStudioDraft, saveFilmCheckpoint, recoverFilmCheckpoint, clearStudioSession, retainVisitedStudio, shouldKeepStudioMounted } from '../lib/studioSession.ts';
+import { STUDIO_SESSION_PREFIX, readStudioDraft, writeStudioDraft, saveFilmCheckpoint, recoverFilmCheckpoint, clearStudioSession, rememberFilmProject, restoreRememberedFilmProject, clearRememberedFilmProject, retainVisitedStudio, shouldKeepStudioMounted } from '../lib/studioSession.ts';
 function memoryStorage(): Storage {
   const items = new Map<string,string>();
   return { get length() { return items.size; }, getItem: key => items.get(key) ?? null, setItem: (key,value) => { items.set(key,value); }, removeItem: key => { items.delete(key); }, key: i => [...items.keys()][i] ?? null, clear: () => { items.clear(); } };
@@ -51,4 +51,24 @@ test('logout removes only studio session drafts and checkpoint', () => {
   assert.equal(storage.length, 1);
   assert.equal(storage.getItem('unrelated'), 'keep');
   assert.equal(recoverFilmCheckpoint(storage, ['episode-1']), '');
+});
+
+test('film pointer survives a new tab and is cleared on logout without touching job records', () => {
+  const localStorage = memoryStorage();
+  const mockWindow = { localStorage, sessionStorage: memoryStorage() };
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'window');
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: mockWindow });
+  try {
+    localStorage.setItem('zero:director-clip-job:v1:example', 'preserve');
+    rememberFilmProject('episode-1');
+    mockWindow.sessionStorage = memoryStorage();
+    assert.equal(restoreRememberedFilmProject(['episode-1']), 'episode-1');
+    assert.equal(restoreRememberedFilmProject(['episode-2']), '');
+    clearRememberedFilmProject();
+    assert.equal(restoreRememberedFilmProject(['episode-1']), '');
+    assert.equal(localStorage.getItem('zero:director-clip-job:v1:example'), 'preserve');
+  } finally {
+    if (previous) Object.defineProperty(globalThis, 'window', previous);
+    else Reflect.deleteProperty(globalThis, 'window');
+  }
 });

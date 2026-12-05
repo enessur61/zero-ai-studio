@@ -2,7 +2,7 @@ import { createVoiceCheckpoint } from '../lib/voiceCheckpoint.ts';
 import { restoreDirectorProjectForm, findDirectorSeries } from '../lib/directorProjectForm.ts';
 import { canRouteDevicePiperToWorker, chooseAutomaticFilmVoice } from '../lib/intelligentModelRouter.ts';
 import { useStudioDraft } from '../lib/useStudioDraft.ts';
-import { sessionStorageOrUndefined, recoverFilmCheckpoint, saveFilmCheckpoint, type StudioTask } from '../lib/studioSession.ts';
+import { rememberFilmProject, restoreRememberedFilmProject, type StudioTask } from '../lib/studioSession.ts';
 import { productionMediaDigest, productionSignature } from '../lib/productionSignature.ts';
 import { useEffect, useRef, useState } from 'react';
 import {
@@ -32,7 +32,8 @@ import { projectService } from '../lib/services/projectService.ts';
 import { prepareFullSceneClips, findCompleteArchivedClip, ltx23ClipDuration, type ArchivedSceneClip } from '../lib/fullSceneClips.ts';
 import { enhanceMotionPrompt, inspectGeneratedClip } from '../lib/clipQuality.ts';
 import { inspectVoiceBuffer } from '../lib/voicePcmQuality.ts';
-import { checkZeroGpuAvailability, generateZeroGpuVideo } from '../lib/zeroGpuVideo.ts';
+import { createDirectorClipJournal, withDirectorClipJobLock } from '../lib/directorClipJobs.ts';
+import { checkZeroGpuAvailability, generateZeroGpuVideo, resumeDirectorZeroGpuVideo } from '../lib/zeroGpuVideo.ts';
 import { buildDirectorModelPrompt, mayUseSeparateDialogueTrack, resolveDirectorAudioContract, routeDirectorClip } from '../lib/directorModelRouter.ts';
 import { productionExportAspect, productionExportResolution } from '../lib/productionSpecification.ts';
 import { sceneCharacterSeed } from '../lib/zeroGpuContracts.ts';
@@ -162,7 +163,7 @@ export function FilmDirectorView({
   const [directing, setDirecting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [pausedProduction, setPausedProduction] = useState<{ projectId: string; message: string } | null>(() => {
-    const recovered = recoverFilmCheckpoint(sessionStorageOrUndefined(), projects.map(p => p.id));
+    const recovered = restoreRememberedFilmProject(projects.map(p => p.id));
     return recovered ? { projectId: recovered, message: 'Gespeicherte Episode gefunden. Fortsetzen, um fehlende Medien zu erzeugen.' } : null;
   });
   const [productionProgress, setProductionProgress] = useState({ percent: 0, label: '' });
@@ -267,7 +268,7 @@ export function FilmDirectorView({
     };
   }, [productionVideo]);
 
-  const [activeProjectId, setActiveProjectId] = useState(() => recoverFilmCheckpoint(sessionStorageOrUndefined(), projects.map(p => p.id)) || projects[0]?.id || '');
+  const [activeProjectId, setActiveProjectId] = useState(() => restoreRememberedFilmProject(projects.map(p => p.id)) || projects[0]?.id || '');
   const activeProjectIdRef = useRef(activeProjectId);
   const activeProject = projects.find((p) => p.id === activeProjectId) ?? projects[0];
   const activePause = pausedProduction?.projectId === activeProject?.id ? pausedProduction : null;
@@ -385,7 +386,7 @@ export function FilmDirectorView({
     } else if (!restoredInitialCheckpoint.current) {
       restoredInitialCheckpoint.current = true;
       if (!initialIdea) {
-        const recovered = recoverFilmCheckpoint(sessionStorageOrUndefined(), projects.map(project => project.id));
+        const recovered = restoreRememberedFilmProject(projects.map(project => project.id));
         if (recovered) handleActiveProjectSelection(recovered);
       }
     }
@@ -558,7 +559,7 @@ export function FilmDirectorView({
     setProductionVideoProjectId('');
     setProductionProgress({ percent: 1, label: resumeProjectId ? 'ZERO lädt die gespeicherte Episode …' : 'ZERO startet die autonome Episode …' });
     let resumableProjectId: string | undefined = resumeProjectId;
-    if (resumeProjectId) saveFilmCheckpoint(sessionStorageOrUndefined(), resumeProjectId);
+    if (resumeProjectId) rememberFilmProject(resumeProjectId);
     let deviceVoice: ReturnType<typeof createDevicePiperSession> | undefined;
     let autoPiperStatus: unknown;
     let usePiperAlternate = false;
@@ -782,7 +783,7 @@ export function FilmDirectorView({
           draftVersion = draft.project.version;
           resumableProjectId = draft.project.id;
           if (isCurrentProduction()) {
-            saveFilmCheckpoint(sessionStorageOrUndefined(), draft.project.id);
+            rememberFilmProject(draft.project.id);
             activeProjectIdRef.current = draft.project.id;
             onProjectCreated(draft.project);
             setActiveProjectId(draft.project.id);
@@ -923,7 +924,7 @@ export function FilmDirectorView({
           type ClipInput = Awaited<ReturnType<typeof prepareInput>>;
           let prepared: { sceneId: string; signature: string; input: ClipInput } | undefined;
           let audioContract: Awaited<ReturnType<typeof resolveDirectorAudioContract>> | undefined;
-          async function locateClip(scene: StudioProject['scenes'][number], base: ClipInput, signal?: AbortSignal) {
+          async function locateClip(scene: StudioProject['scenes'][number], base: ClipInput, signal?: AbortSignal, exactSignature?: string) {
             const audioDriven = base.model === 'ltx25audio';
             const actorDialogue = hasActorDialogue(scene);
             const facialDirection = audioDriven ? actorMotionDirection(actorDirectionForLine(scene, sceneSpeechText(scene))) : undefined;
@@ -934,7 +935,12 @@ export function FilmDirectorView({
               model: input.model, prompt, durationSec: input.durationSec, seed: input.seed, ...media,
             });
             const signature = await signatureFor(prompt);
-            const historicalPrompts = new Set([prompt, enhanceMotionPrompt(base.prompt, audioDriven, actorDialogue), base.prompt]);
+            if (exactSignature !== undefined && exactSignature !== signature) {
+              throw new Error(`„${scene.title}“: Die Eingaben wurden seit dem Videoauftrag geändert. Kein neuer Auftrag gestartet.`);
+            }
+            const historicalPrompts = exactSignature === undefined
+              ? new Set([prompt, enhanceMotionPrompt(base.prompt, audioDriven, actorDialogue), base.prompt])
+              : [prompt];
             for (const candidate of historicalPrompts) {
               const lookupSignature = candidate === prompt ? signature : await signatureFor(candidate);
               signal?.throwIfAborted();
@@ -946,7 +952,22 @@ export function FilmDirectorView({
 
           return prepareFullSceneClips(project.scenes, {
             findArchived: async (scene, signal, previous) => {
+              const journal = createDirectorClipJournal(project.id, scene.id);
+              const pending = journal.read();
               const base = await prepareInput(scene, ltx23ClipDuration(scene.durationSec), previous ?? new Map(), signal);
+              if (pending) {
+                const expected = pending.model === base.model ? base
+                  : allowSeparateTrack && base.model === 'ltx25audio' && pending.model === 'ltx23'
+                    ? { ...base, model: 'ltx23' as const, audio: undefined } : undefined;
+                if (!expected) throw new Error(`„${scene.title}“: Ein früherer Videoauftrag passt nicht zur aktuellen Modellwahl. Kein neuer Auftrag gestartet.`);
+                const selection = await locateClip(scene, expected, signal, pending.signature);
+                if (selection.archive) {
+                  journal.clear(pending.signature);
+                  return selection.archive;
+                }
+                prepared = { sceneId: scene.id, signature: pending.signature, input: selection.input };
+                return undefined;
+              }
               let selected = await locateClip(scene, base, signal);
               if (!selected.archive && base.model === 'ltx25audio') {
                 const alternate = allowSeparateTrack
@@ -971,8 +992,28 @@ export function FilmDirectorView({
             },
             generate: (scene, _duration, _previous, signal) => {
               if (prepared?.sceneId !== scene.id) throw new Error('Produktionssignatur der Szene fehlt.');
-              const { input } = prepared;
-              return generateZeroGpuVideo(input.model === 'ltx25audio' ? { ...input, durationSec: undefined } : input, signal);
+              const { input, signature } = prepared;
+              const journal = createDirectorClipJournal(project.id, scene.id);
+              return withDirectorClipJobLock(journal.key, async () => {
+                const existing = journal.read();
+                const checkpoint = {
+                  begin: (endpoint: string) => journal.begin(signature, input.model, endpoint),
+                  accepted: (eventId: string) => journal.accepted(signature, eventId),
+                  result: (path: string) => journal.result(signature, path),
+                  rejected: () => journal.clear(signature),
+                };
+                if (existing) {
+                  if (existing.signature !== signature || existing.model !== input.model) {
+                    throw new Error('Ein anderer Videoauftrag für diese Szene ist noch offen.');
+                  }
+                  return resumeDirectorZeroGpuVideo(existing, signal, fetch, checkpoint);
+                }
+                // A different tab may have archived the clip after our initial read.
+                const currentAssets = await readArchive(project.id, signal);
+                const archive = await findCompleteArchivedClip(project.id, { ...scene, productionSignature: signature }, currentAssets, signal);
+                if (archive) return { archive };
+                return generateZeroGpuVideo(input.model === 'ltx25audio' ? { ...input, durationSec: undefined } : input, signal, fetch, checkpoint);
+              }, signal);
             },
             measure: async (blob, signal) => {
               const quality = await inspectGeneratedClip(blob, signal);
@@ -987,6 +1028,7 @@ export function FilmDirectorView({
             archive: async (scene, blob, signal) => {
               if (prepared?.sceneId !== scene.id) throw new Error('Produktionssignatur für die Archivierung fehlt.');
               const asset = await importSceneClip(project.id, scene.id, blob, signal, fetch, prepared.signature);
+              createDirectorClipJournal(project.id, scene.id).clear(prepared.signature);
               return `/api/projects/${encodeURIComponent(project.id)}/videos/${encodeURIComponent(asset.id)}`;
             },
           }, progress, signal);
@@ -1030,7 +1072,7 @@ export function FilmDirectorView({
         setDownloadFallbackAvailable(false);
         setProductionVideo(result.video);
         // The MP4 Blob is not persistent; retain the episode pointer for a later re-export.
-        saveFilmCheckpoint(sessionStorageOrUndefined(), result.project.id);
+        rememberFilmProject(result.project.id);
         setProductionVideoProjectId(result.project.id);
         activeProjectIdRef.current = result.project.id;
         setActiveProjectId(result.project.id);

@@ -44,3 +44,24 @@ export function retainVisitedStudio<T extends string>(previous: T[], next: T): T
 export function shouldKeepStudioMounted<T extends string>(current: T, visited: readonly T[], tabs: readonly T[]): boolean {
   return tabs.includes(current) || tabs.some(tab => visited.includes(tab));
 }
+
+function localFilmStorage(): Storage | undefined {
+  try { return typeof window === 'undefined' ? undefined : window.localStorage; } catch { return undefined; }
+}
+
+/** Persist only the existing project pointer across browser restarts. Store
+ * permission checkboxes and transient authentication data elsewhere. */
+export function rememberFilmProject(projectId: string): void {
+  saveFilmCheckpoint(localFilmStorage(), projectId);
+  saveFilmCheckpoint(sessionStorageOrUndefined(), projectId);
+}
+
+export function restoreRememberedFilmProject(projectIds: readonly string[]): string {
+  return recoverFilmCheckpoint(localFilmStorage(), projectIds) ||
+    recoverFilmCheckpoint(sessionStorageOrUndefined(), projectIds);
+}
+
+export function clearRememberedFilmProject(): void {
+  try { localFilmStorage()?.removeItem(STUDIO_SESSION_PREFIX + 'film-checkpoint'); }
+  catch { /* Browser storage is best effort. */ }
+}
