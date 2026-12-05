@@ -1,3 +1,6 @@
+import { createRoleJobJournal, validRoleEvent } from '../src/zero/memory/roleJobJournal.ts';
+import { withDirectorClipJobLock } from './directorClipJobs.ts';
+import { ZeroGpuProductionPausedError } from './zeroGpuDiagnostics.ts';
 import { QWEN_ROLE_MODEL, linkedRoleTakeMatches, matchesQwenRoleTake, findUniqueQwenRoleTake } from '../src/zero/memory/roleTakeIdentity.ts';
 import { assertZeroGpuPcmWav } from './zeroGpuContracts.ts';
 import { checkPublicZeroGpuContract, readZeroGpuResult, verifyZeroGpuContract, zeroGpuRequest } from './zeroGpuVideo.ts';
@@ -14,20 +17,44 @@ export function checkQwenAvailability(signal?: AbortSignal, fetcher: typeof fetc
 }
 export type QwenGermanVoice = 'Vivian' | 'Ryan';
 
-export async function generateQwenGermanTake(text: string, voice: QwenGermanVoice, signal?: AbortSignal, fetcher: typeof fetch = fetch): Promise<Blob> {
+type RoleJournal = Awaited<ReturnType<typeof createRoleJobJournal>>;
+
+export async function generateQwenGermanTake(text: string, voice: QwenGermanVoice, signal?: AbortSignal, fetcher: typeof fetch = fetch, journal?: RoleJournal): Promise<Blob> {
   const spoken = text.trim();
   if (!spoken || spoken.length > 420 || !['Vivian', 'Ryan'].includes(voice)) throw new Error('Die Qwen-Rollenaufnahme benötigt eine gültige Stimme und höchstens 420 Zeichen.');
   const deadline = AbortSignal.timeout(105_000);
   const active = signal ? AbortSignal.any([signal, deadline]) : deadline;
   const request = zeroGpuRequest(active, fetcher, provider);
-  await verifyZeroGpuContract(contract, request, false, provider);
   const endpoint = contract.origin + '/gradio_api/call' + contract.endpoint;
-  const submitted = await (await request(endpoint, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ data: [spoken, 'German', voice, '', '0.6B'] }),
-  })).json();
-  if (typeof submitted?.event_id !== 'string' || !/^[\w-]{1,128}$/.test(submitted.event_id)) throw new Error('Qwen hat den Sprachauftrag nicht bestätigt.');
-  const result = await readZeroGpuResult(await request(endpoint + '/' + submitted.event_id), active, provider);
+  const pending = journal?.read();
+  if (pending?.archived) throw new Error('Rollenaufnahme bereits archiviert. Episode neu öffnen.');
+  if (pending && !pending.eventId) throw new Error('Vorheriger Sprachauftrag unbestätigt. Kein neuer Auftrag gestartet.');
+  let eventId = pending?.eventId;
+  if (!eventId) {
+    await verifyZeroGpuContract(contract, request, false, provider);
+    active.throwIfAborted();
+    journal?.begin();
+    let submitted: { event_id?: unknown };
+    try {
+      submitted = await (await request(endpoint, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ data: [spoken, 'German', voice, '', '0.6B'] }),
+      })).json();
+    } catch (error) {
+      if (error instanceof ZeroGpuProductionPausedError && error.submissionRejected) journal?.clear();
+      throw error;
+    }
+    if (!validRoleEvent(submitted?.event_id)) throw new Error('Qwen hat den Sprachauftrag nicht bestätigt.');
+    eventId = submitted.event_id;
+    journal?.accepted(eventId);
+  }
+  let result: unknown;
+  try {
+    result = await readZeroGpuResult(await request(endpoint + '/' + eventId), active, provider);
+  } catch (error) {
+    if (error instanceof ZeroGpuProductionPausedError && error.reason !== 'unknown') journal?.clear();
+    throw error;
+  }
   const file = Array.isArray(result) ? result[0] : null;
   if (typeof file?.url !== 'string') throw new Error('Qwen hat keine Sprachaufnahme geliefert.');
   const url = new URL(file.url, contract.origin);
@@ -76,12 +103,13 @@ export async function prepareQwenCast<P extends RoleProject>(
   project: P,
   chooseVoice: (speakerId: string) => QwenGermanVoice,
   io: {
-    synthesize: (turn: SpeechTurn, voice: QwenGermanVoice, signal?: AbortSignal) => Promise<string>;
+    synthesize: (turn: SpeechTurn, voice: QwenGermanVoice, signal?: AbortSignal, journal?: RoleJournal) => Promise<string>;
     save: (asset: Pick<RoleAsset, 'type' | 'title' | 'url' | 'modelId' | 'sourceText' | 'voiceLabel'>, signal?: AbortSignal) => Promise<{ asset: RoleAsset; project: P }>;
   },
   signal?: AbortSignal,
   maxNewTakes = 12,
   includeNarrator = false,
+  journaled = false,
 ): Promise<P> {
   if (!Number.isInteger(maxNewTakes) || maxNewTakes < 0 || maxNewTakes > 200) throw new Error('Ungültiges Rollenlimit.');
   const signature = (p: RoleProject) => JSON.stringify(p.scenes.map(s => [s.id, s.speechTurns, s.narrationText, s.dialogueText]));
@@ -106,19 +134,27 @@ export async function prepareQwenCast<P extends RoleProject>(
       const matches = (a: RoleAsset) => matchesQwenRoleTake(a, turn, voice);
       let take = findUniqueQwenRoleTake(latest.assets, turn, voice);
       if (!take) {
-        if (count >= maxNewTakes) throw new Error('Rollenaufnahmen gespeichert. Kostenloses Produktionskontingent dieses Durchlaufs erreicht; Episode fortsetzen.');
-        if (latest.assets.length >= 200) throw new Error('Projekt-Assetlimit erreicht.');
-        count++;
-        const url = await io.synthesize(turn, voice, signal);
-        signal?.throwIfAborted();
-        if (!url.startsWith('data:audio/wav;base64,') || url.length > 3 * 1024 * 1024) throw new Error('Ungültige Qwen-Sprachaufnahme.');
-        const saved = await io.save({ type: 'audio', title: `Qwen ${voice} · ${turn.text.slice(0, 60)}`, url,
-          modelId: QWEN_ROLE_MODEL, sourceText: turn.text, voiceLabel }, signal);
-        signal?.throwIfAborted();
-        if (saved.project.id !== project.id || signature(saved.project) !== original) throw new Error('Drehbuch wurde zwischenzeitlich geändert. Episode neu öffnen.');
-        take = saved.project.assets.find(a => a.id === saved.asset.id && matches(a) && a.url === url);
-        if (!take) throw new Error('Rollenaufnahme wurde nicht im Projekt bestätigt.');
-        latest = saved.project;
+        const journal = journaled ? await createRoleJobJournal(project.id, turn.speakerId, turn.text, voice) : undefined;
+        const generateAndSave = async () => {
+          signal?.throwIfAborted();
+          if (journal?.read()?.archived) throw new Error('Rollenaufnahme bereits archiviert. Episode neu öffnen.');
+          if (count >= maxNewTakes) throw new Error('Rollenaufnahmen gespeichert. Kostenloses Produktionskontingent dieses Durchlaufs erreicht; Episode fortsetzen.');
+          if (latest.assets.length >= 200) throw new Error('Projekt-Assetlimit erreicht.');
+          count++;
+          const url = await io.synthesize(turn, voice, signal, journal);
+          signal?.throwIfAborted();
+          if (!url.startsWith('data:audio/wav;base64,') || url.length > 3 * 1024 * 1024) throw new Error('Ungültige Qwen-Sprachaufnahme.');
+          const saved = await io.save({ type: 'audio', title: `Qwen ${voice} · ${turn.text.slice(0, 60)}`, url,
+            modelId: QWEN_ROLE_MODEL, sourceText: turn.text, voiceLabel }, signal);
+          signal?.throwIfAborted();
+          if (saved.project.id !== project.id || signature(saved.project) !== original) throw new Error('Drehbuch wurde zwischenzeitlich geändert. Episode neu öffnen.');
+          const confirmed = saved.project.assets.find(a => a.id === saved.asset.id && matches(a) && a.url === url);
+          if (!confirmed) throw new Error('Rollenaufnahme wurde nicht im Projekt bestätigt.');
+          latest = saved.project;
+          journal?.archived();
+          return confirmed;
+        };
+        take = journal ? await withDirectorClipJobLock(journal.key, generateAndSave, signal) : await generateAndSave();
       }
       turns.push({ ...turn, audioAssetId: take.id });
     }
