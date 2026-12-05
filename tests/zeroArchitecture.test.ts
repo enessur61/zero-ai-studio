@@ -51,3 +51,20 @@ test('recovery only projects known pending work and progress stays bounded', () 
   assert.equal(progress(250), 100);
   assert.equal(progress(42), 42);
 });
+
+test('specific production assets are routed to their existing studios rather than the full film pipeline', () => {
+  for (const [goal, target] of [
+    ['Erstelle ein Filmplakat für meine Serie', 'image'],
+    ['Erstelle ein Thumbnail für mein Video', 'image'],
+    ['Erzeuge eine Stimme für die nächste Episode', 'audio'],
+    ['Komponiere einen Soundtrack für meinen Film', 'music'],
+    ['Erstelle Filmmusik für eine Serie', 'music'],
+    ['Erstelle eine Serie mit Musik und Stimmen', 'director'],
+    ['Erstelle einen Film mit Filmplakat und Soundtrack', 'director'],
+    ['Erstelle einen Film aus Bildern und Musik', 'director'],
+    ['Programmiere eine Funktion für Filmplakate', 'brain'],
+    ['Analysiere einen Soundtrack für einen Film', 'brain'],
+    ['Bild und Musik für einen Film', 'brain'],
+  ] as const) assert.equal(suggestGoalDestination(goal), target, goal);
+  assert.deepEqual(prepareWorkspaceGoal('Filmplakat', 'director'), {text:'Filmplakat', destination:'director'});
+});

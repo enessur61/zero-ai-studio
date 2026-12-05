@@ -38,7 +38,7 @@ import { renderTimelineVideo, decodeAudioFromUrl, inspectVideoVoiceDuration, typ
 import { FILM_PRODUCTION_DEFAULT_DURATION_SEC, FILM_PRODUCTION_MAX_DURATION_SEC, runAutonomousFilmProduction } from '../lib/filmProductionPipeline.ts';
 import { projectService } from '../lib/services/projectService.ts';
 import { prepareFullSceneClips, findCompleteArchivedClip, ltx23ClipDuration, type ArchivedSceneClip } from '../lib/fullSceneClips.ts';
-import { enhanceMotionPrompt, inspectGeneratedClip } from '../lib/clipQuality.ts';
+import { prepareMotionPrompt, inspectGeneratedClip } from '../lib/clipQuality.ts';
 import { inspectVoiceBuffer } from '../lib/voicePcmQuality.ts';
 import { createDirectorClipJournal, withDirectorClipJobLock } from '../lib/directorClipJobs.ts';
 import { checkZeroGpuAvailability, generateZeroGpuVideo, resumeDirectorZeroGpuVideo } from '../lib/zeroGpuVideo.ts';
@@ -977,16 +977,14 @@ export function FilmDirectorView({
           let audioContract: Awaited<ReturnType<typeof resolveDirectorAudioContract>> | undefined;
           async function locateClip(scene: StudioProject['scenes'][number], base: ClipInput, signal?: AbortSignal, exactSignature?: string) {
             const audioDriven = base.model === 'ltx25audio';
-            const actorDialogue = hasActorDialogue(scene);
             const facialDirection = audioDriven ? actorMotionDirection(actorDirectionForLine(scene, sceneSpeechText(scene))) : undefined;
-            const prompt = enhanceMotionPrompt(base.prompt, audioDriven, actorDialogue, facialDirection);
+            const { prompt, historicalPrompts } = prepareMotionPrompt(base.prompt, audioDriven, scene, facialDirection);
             const input = { ...base, prompt };
             const media = { image: await productionMediaDigest(input.image), audio: await productionMediaDigest(input.audio) };
             const signatureFor = (prompt: string) => productionSignature({
               model: input.model, prompt, durationSec: input.durationSec, seed: input.seed, ...media,
             });
             const signature = await signatureFor(prompt);
-            const historicalPrompts = new Set([prompt, enhanceMotionPrompt(base.prompt, audioDriven, actorDialogue), base.prompt]);
             if (exactSignature !== undefined) {
               const matched = exactSignature === signature ? prompt : await resolvePendingClipPrompt(
                 [...historicalPrompts].filter(candidate => candidate !== prompt), exactSignature, signatureFor, signal);

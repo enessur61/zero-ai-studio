@@ -1,3 +1,5 @@
+import { hasActorDialogue, legacyActorDialogueForArchive } from './cinematicMotion.ts';
+
 export interface ClipQualityReport {
   duration: number;
   width: number;
@@ -85,4 +87,19 @@ export function enhanceMotionPrompt(prompt: string, audioDriven: boolean, actorD
   if (enhanced.length > 2000) return prompt;
   if (facialDirection && enhanced.length + 1 + facialDirection.length <= 2000) return enhanced + ' ' + facialDirection;
   return enhanced;
+}
+
+/** Strict actor classification for new work; old prompt variants are only
+ * candidates for exact historical signature/asset lookup. */
+export function prepareMotionPrompt(prompt: string, audioDriven: boolean, scene: Parameters<typeof hasActorDialogue>[0], facialDirection?: string) {
+  const actor = hasActorDialogue(scene);
+  const current = enhanceMotionPrompt(prompt, audioDriven, actor, facialDirection);
+  const historical = legacyActorDialogueForArchive(scene);
+  const historicalPrompts = new Set([current, enhanceMotionPrompt(prompt, audioDriven, actor)]);
+  if (historical !== actor) {
+    historicalPrompts.add(enhanceMotionPrompt(prompt, audioDriven, historical, facialDirection));
+    historicalPrompts.add(enhanceMotionPrompt(prompt, audioDriven, historical));
+  }
+  historicalPrompts.add(prompt);
+  return { prompt: current, historicalPrompts };
 }
