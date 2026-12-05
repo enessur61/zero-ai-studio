@@ -1,3 +1,4 @@
+import { assertPersistedSceneMedia, samePreparedScene, sceneVoiceIdentity } from '../src/zero/compiler/persistedSceneContract.ts';
 import { compileProductionGraph, MAX_PRODUCTION_SECONDS } from './productionGraph.ts';
 import { sceneSpeechIdentity, sceneSpeechText } from './sceneSpeech.ts';
 import { MAX_VIDEO_EXPORT_BYTES } from './videoValidation.ts';
@@ -144,7 +145,7 @@ export async function runAutonomousFilmProduction(
 
   let plannedScenes = scenes;
   const resumePreparedTimeline = services.resumeSavedProject && project.status === 'Schnittbereit';
-  const narrationChanged = scenes.some((scene, index) => scene.audioDataUrl !== project.scenes[index].audioDataUrl);
+  const narrationChanged = scenes.some((scene, index) => sceneVoiceIdentity(scene) !== sceneVoiceIdentity(project.scenes[index]));
   const strict = Boolean(services.prepareFullClips);
   if (services.measureVoiceDuration && !services.loadArchivedClips && (!resumePreparedTimeline || narrationChanged) && scenes.some(scene => Boolean(scene.audioDataUrl))) {
     throwIfAborted(signal);
@@ -227,7 +228,8 @@ export async function runAutonomousFilmProduction(
     }));
     // A resumed cut with unchanged scene data already has a confirmed timeline.
     // Re-saving it creates another revision and can re-normalize its durations.
-    const unchangedCut = resumePreparedTimeline && !narrationChanged && assignedMedia.imagesAssigned === 0;
+    const unchangedCut = resumePreparedTimeline && persistedScenes.length === project.scenes.length &&
+      persistedScenes.every((scene, index) => samePreparedScene(project.scenes[index], scene));
     const savedProject: StudioProject = services.preserveProject ? { ...project, scenes: persistedScenes }
       : unchangedCut ? project : await services.saveProject(project.id, persistedScenes, signal);
     throwIfAborted(signal);
@@ -267,6 +269,7 @@ export async function runAutonomousFilmProduction(
       if (saved.audioDataUrl && saved.audioDataUrl !== expected.audio) {
         throw new Error(`Sprecheraufnahme in „${saved.title}“ wurde bei der Speicherung verändert. ZERO stoppt vor dem Export.`);
       }
+      assertPersistedSceneMedia(persistedScenes[index], saved, strict);
       if (expected.audio && !saved.audioDataUrl) {
         warnings.push(`Szene ${persistedScenes[index].index}: Sprachaufnahme wurde nicht gespeichert – der Export verwendet die bestätigten Szenendaten.`);
       }
