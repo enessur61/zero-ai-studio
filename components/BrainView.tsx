@@ -1,3 +1,4 @@
+import { useGoalHandoff, type GoalHandoff } from '../src/zero/workspace/useGoalHandoff.ts';
 import { classifyZeroTextTask } from '../lib/intelligentModelRouter.ts';
 import { chooseZeroChatModel } from '../server/zeroRouter.ts';
 import type { BudgetGuardState, ModelDefinition } from '../types/zero.ts';
@@ -35,6 +36,7 @@ import {
 } from '../lib/webgpuLocalModel.ts';
 
 interface BrainViewProps {
+  goalHandoff?: GoalHandoff;
   initialMessages: ChatMessage[];
   projects: StudioProject[];
   initialRuns: AutomationRun[];
@@ -50,6 +52,7 @@ export function BrainView({
   initialMode = 'assistant',
   onUseAsFilmIdea,
   onTaskChange,
+  goalHandoff,
 }: BrainViewProps) {
   const [mode, setMode] = useState<'assistant' | 'web' | 'automation'>(initialMode);
 
@@ -207,6 +210,7 @@ export function BrainView({
   const [autoLoading, setAutoLoading] = useState(false);
   const [autoError, setAutoError] = useState<string | null>(null);
   const [confirmingRunId, setConfirmingRunId] = useState<string | null>(null);
+  useGoalHandoff(goalHandoff, setInput, !chatLoading && !researchLoading && !autoLoading && !webgpuModelLoading);
   useEffect(() => {
     onTaskChange?.(webgpuModelLoading ? { state: 'running', label: webgpuProgress?.text || 'Lokales Sprachmodell wird geladen', percent: Math.round((webgpuProgress?.progress || 0) * 100) } : chatLoading || researchLoading || autoLoading ? { state: 'running', label: chatLoading ? 'Antwort wird erstellt' : researchLoading ? 'Recherche läuft' : 'Automation läuft', percent: 0 } : null);
   }, [onTaskChange, webgpuModelLoading, webgpuProgress, chatLoading, researchLoading, autoLoading]);
