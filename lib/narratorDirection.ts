@@ -61,6 +61,19 @@ export function narratorDirectionForScene(genre: string | undefined, scene: Narr
   return 'restrained';
 }
 
+/** Direct individual narrator takes without changing the existing scene mix
+ * gain or the identity of archived recordings. Explicit line cues win. */
+export function narratorDirectionForLine(genre: string | undefined, scene: NarratorScene, text: string): NarratorDirection | undefined {
+  const cue = actorDirectionForLine({ title: '' }, text);
+  if (cue === 'actor-sad') return 'narrator-sad';
+  if (cue === 'actor-joyful') return 'narrator-joyful';
+  if (genre && /thriller|mystery|noir|horror|düster|spannung/i.test(genre)) {
+    if (cue === 'actor-quiet') return 'quiet';
+    if (cue === 'actor-urgent') return 'urgent';
+  }
+  return narratorDirectionForScene(genre, { ...scene, narrationText: text, speechTurns: undefined });
+}
+
 export function narratorSceneGain(genre: string | undefined, scene: NarratorScene): number {
   const narratorOnly = scene.speechTurns?.length
     ? scene.speechTurns.every(turn => turn.speakerId === 'narrator')
