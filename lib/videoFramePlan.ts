@@ -1,3 +1,5 @@
+export const VIDEO_EXPORT_FPS = 24;
+
 export interface VideoFramePlanEntry {
   startSec: number;
   durationSec: number;
