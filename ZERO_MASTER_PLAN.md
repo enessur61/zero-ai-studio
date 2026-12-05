@@ -266,7 +266,7 @@ BEGINNE DIREKT MIT DER IMPLEMENTIERUNG.
 
 ## 16. ZERO INFINITY V15 – verbindliche Zielarchitektur
 
-ZERO AI STUDIO bleibt der Produktname, BEYOND LIMITS der Slogan. ZERO INFINITY ist die gemeinsame technische Architektur, kein neues separates Produkt. Alle Anforderungen aus V13 bleiben verbindlich. Die 47 zusätzlichen Ideen aus OMEGA, ABSOLUTE und INFINITY werden in sechs wiederverwendbaren Kernsystemen konsolidiert, nicht als 47 Dienste, Agenten oder isolierte Engines gebaut.
+ZERO AI STUDIO bleibt der Produktname, BEYOND LIMITS der Slogan. ZERO INFINITY ist die gemeinsame technische Architektur, kein neues separates Produkt. Alle Anforderungen aus V13 bleiben verbindlich. Die 47 zusätzlichen Ideen aus OMEGA, ABSOLUTE und INFINITY werden in den sechs fachlichen Kernsystemen konsolidiert; KERNEL und WORKSPACE ergänzen sie gemäß §18 als gemeinsame System- und Oberflächenschichten, nicht als 47 Dienste, Agenten oder isolierte Engines gebaut.
 
 ### 16.1 ZERO INTELLIGENCE
 - ZERO BRAIN, Meta Intelligence, Creative Council, Strategic Intelligence, Predictive Director, Director Pro: Ziel und explizite Grenzen erkennen, kreative Entscheidungen in wenigen Modellanfragen bündeln, Produktionsstrategien anhand belegter Fähigkeiten und Ressourcen vergleichen. Kamera, Brennweite, Licht, Inszenierung, Handlung, Rhythmus, Emotion, Stimme und Schnitt als zusammenhängende Regieentscheidung modellieren.
@@ -307,3 +307,57 @@ ZERO AI STUDIO bleibt der Produktname, BEYOND LIMITS der Slogan. ZERO INFINITY i
 - Für jeden neuen Funktionspfad ein überprüfbares Akzeptanzkriterium, eine gezielte Regression und, soweit möglich, einen echten Integrationsnachweis. Messgrößen: erfolgreiche Produktionen und Wiederaufnahme, wiederverwendete Medien, doppelte Provider-Aufträge, technische Fehler, tatsächliche Dauer, Speicherverbrauch, Kosten, validierte Audio-/Videoqualität. Keine erfundenen Benchmarks.
 - ZERO AUTO MAX / WEITER: zwei bis drei zusammenhängende, substanzielle Pakete auf Grundlage des aktuellen Repository-Zustands, kein erneutes Planen des Gesamtprodukts. Erreichte Funktionalität vor kosmetischen Änderungen; ein konkreter vertikaler Nutzen pro Arbeitsblock. Begrenzte Arbeitsblöcke, kompakte Fortschrittsdatei und lokale Commits. Push nur gemäß AGENTS.md; Deployments weiterhin gesondert genehmigen.
 - Absolute Grenzen bleiben 0 € Zusatzkosten, vorhandene Infrastruktur, keine Trials, keine kostenpflichtigen Fallbacks, keine neuen Server/Datenbanken, keine neuen GitHub Actions, keine ungenehmigten Migrationen/Deployments, iPhone-first. Keine Garantie für unbegrenzte kostenlose GPU-Kontingente, native 1080p-Erzeugung oder Marktführerschaft.
+
+
+## 18. ZERO INFINITY V15 · Complete Architectural Transformation (verbindlich)
+
+Ziel: ein Creative Intelligence Operating System innerhalb des bestehenden modularen Monolithen. Acht kooperierende Systeme, keine acht Server. Die sechs fachlichen Kernsysteme aus §16 bleiben vollständig verbindlich; ZERO KERNEL und ZERO WORKSPACE ergänzen die gemeinsame Steuerung und Bedienung. Alle Produktanforderungen, Freigaben, Medienverträge und Kosten-/Sicherheitsgrenzen aus §§1–17 bleiben erhalten. Keine Umbenennung ohne funktionalen Nutzen, kein Big-Bang-Rewrite.
+
+### 18.1 Systemgrenzen und Repository-Zielstruktur
+
+Die am Kandidatenstand 52d890b überprüften Einstiegspunkte sind App.tsx (React-Komposition, Auth, Navigation, Daten), components/ (lazy Studios), lib/ (Browser-Pipelines, lokale Runtime, Checkpoints, Media), server.ts (Express-Komposition und Routen), server/ (Provider, Persistence, Sicherheits- und Quota-Gates), src/types/ und src/routes/ (gemeinsame Verträge und Continuity), index.css (Basis-Design) sowie tests/ (Regressionen). Dies ist eine Prüfung relevanter Dateien, keine Behauptung einer vollständigen Tree-Inventur. Bestehende Pfade bleiben bis zur einzeln geprüften Migration gültig.
+
+| Zielmodul | Verantwortlichkeit | Vorhandene Anknüpfungspunkte |
+| --- | --- | --- |
+| src/zero/kernel/ | typisierte Ereignisse, Task-Lebenszyklus, Ressourcen-/Session-Koordination, Fehlergrenzen, Checkpoint-Verträge | App.tsx, lib/studioSession.ts, server/apiAuth.ts, server/concurrencyGate.ts, server/zeroCostGuard.ts, server/zeroResourceGuard.ts |
+| src/zero/intelligence/ | Zielverständnis, Routing-Vorschläge, Strategie und Regie | lib/intelligentModelRouter.ts, lib/directorModelRouter.ts, server/zeroRouter.ts |
+| src/zero/compiler/ | validierte DAGs, Abhängigkeiten, inkrementelle Planung, Abnahmekriterien | lib/productionGraph.ts, lib/productionSpecification.ts, lib/filmProductionPipeline.ts |
+| src/zero/core/ | Capability-Verträge, Adapterregister, Ausführung über bestehende Runtimes, Limits | lib/devicePiper.ts, lib/zeroGpuVideo.ts, server/filmProviderReadiness.ts, vorhandene Provider-Adapter |
+| src/zero/memory/ | versionierte Wissens-/Projekt-/Medienprojektionen, Signaturen, Checkpoints | lib/productionSignature.ts, lib/directorClipJobs.ts, server/persistence.ts, server/projectVideoStore.ts, src/routes/continuity.ts |
+| src/zero/studio/ | integrierte Use Cases und Workflows, bestehende Studio-Funktionen | components/*StudioView.tsx, FilmDirectorView.tsx, BrainView.tsx, vorhandene Services |
+| src/zero/evolution/ | nachvollziehbare technische Qualitätsnachweise, Fehlerisolierung, begrenzte Korrektur | lib/clipQuality.ts, lib/voicePcmQuality.ts, lib/videoExport.ts, tests/ |
+| src/zero/workspace/ | gemeinsames Design, Zieleingabe, globales Task Center, Navigation und UI-Verträge | App.tsx, components/CreateView.tsx, index.css, vorhandene mobile Navigation |
+
+Verzeichnisse erst bei echter Implementierung anlegen. Ein Zielpfad ist noch kein existierendes Modul. Keine pauschale Dateiverschiebung. Bestehende öffentliche Schnittstellen, API-Routen, Datenformate, Archivsignaturen, Session- und Migrationseigentümer kompatibel halten. Neue Verträge klein, typisiert und testbar schneiden; Legacy-Imports vorübergehend als explizite Brücke zulassen, ohne parallele Wahrheitsquellen zu schaffen.
+
+### 18.2 Abhängigkeiten und Zuständigkeit
+
+- App.tsx und server.ts sind Composition Roots. WORKSPACE stellt dar und übergibt bestätigte Ziele an STUDIO-Use-Cases; es startet keine Provider direkt. STUDIO koordiniert INTELLIGENCE, COMPILER, CORE, MEMORY und EVOLUTION über explizite Verträge.
+- INTELLIGENCE liefert Vorschläge; COMPILER liefert deterministische, validierte Pläne und potenzielle Auswirkungen. Beide sind ohne Anbieteraufruf testbar und besitzen keine Autorisierungsrechte. CORE führt nur über freigegebene Adapter und bestehende Schutzmechanismen aus. MEMORY besitzt persistierte Artefaktidentität und Checkpoints; EVOLUTION bewertet beobachtete Ergebnisse und empfiehlt begrenzte Korrekturen.
+- KERNEL stellt technische Verträge für Events, Tasks, Session und Ressourcen bereit; keine Abhängigkeit von konkreten Studio-Views, keine versteckten Netzwerkaufrufe und keine globale Speicherung von Geheimnissen. Server-seitige Authentifizierung, Eigentumsprüfung, Quota, Idempotenz und Kostensperren bleiben autoritativ; Browserstatus kann keine Freigabe erteilen.
+- Kernlogik ohne React/DOM halten, soweit der Anwendungsfall dies erlaubt. Browser- und Serveradapter getrennt; keine Node-Servermodule mit geheimen Abhängigkeiten in den Client importieren. Kein zyklischer Import zwischen Domänen. Bei jeder Migration vorhandene Aufrufer und Tests mitziehen, alte API erst nach verifizierter Ablösung entfernen.
+- Ein Ereignis ist eine Beobachtung oder ein typisierter Auftrag, keine automatische Berechtigung. Ereignisse müssen eindeutig einem Session-/Projekt-/Task-Eigentümer zuordenbar sein; spätes Ergebnis darf keine fremde oder neuere Aufgabe überschreiben. Listener und Ressourcen haben explizite Lebensdauer und Cleanup. Keine dauerhafte Ereignisprotokollierung mit privaten Prompts oder Credentials ohne notwendigen, autorisierten Zweck.
+
+### 18.3 Verbindliche Architekturprinzipien
+
+1. **Goal-Driven:** strukturierte Zielanforderungen, explizite Nutzerentscheidung vor Ausführung; mehrdeutige Ziele nicht als erzwungene Provider-Aufträge behandeln.
+2. **Event-Driven:** typisierte, lokal koordinierte Ereignisse mit Eigentümer und Lifecycle; kein externer Message Broker.
+3. **Capability-Based:** nachgewiesene Modellrevision, Quelle, Lizenz, Berechtigung, Laufzeit, Kompatibilität, Quota und Kosten; veraltete/fehlende Evidenz sperrt Ausführung.
+4. **Incremental Execution:** Abhängigkeitsanalyse und exakte Signaturen, gezielte Wiederverwendung statt pauschaler Invalidierung.
+5. **Checkpoint Recovery:** bestätigte Medien, projektbezogene Auftrags-IDs und vorhandene Integritäts-/Persistenzverträge; unbekannte Remote-Aufträge nicht automatisch wiederholen.
+6. **Self-Healing:** begrenzte, nachweisbar sichere Wiederherstellung innerhalb bestehender Freigaben; kein automatischer Wechsel zu kostenpflichtigen oder qualitativ ungeprüften Ersatzpfaden.
+7. **Local-First:** vorhandene Browser-/WASM-/WebGPU-Fähigkeiten nutzen, tatsächliche Hardwarefähigkeit prüfen, Speicher und iOS-Suspendierung beachten; Server bleibt für bestätigte Daten und Berechtigungen zuständig.
+8. **Zero-Cost Enforcement:** fail closed auf bestehenden server- und clientseitigen Kosten-/Quota-Gates, niemals Budget-/Lizenzregeln aus UI-Ereignissen ableiten.
+9. **Proof-Driven:** geplant, implementiert, getestet und live bestätigt strikt getrennt; echte Medien-/Gerätetests nicht durch Mocks ersetzen.
+10. **Universal Extension Protocol:** versionierter Adaptervertrag mit Modalitäten, Eingabe-/Ausgabegrenzen, Abbruch, Idempotenz, Wiederaufnahme, Evidenz, Lizenz und Sicherheitsprüfung. Neue Adapter nur über isolierte Vertrags- und Integrationsprüfung; keine automatische Installation oder Berechtigungserweiterung.
+
+### 18.4 ZERO WORKSPACE und ZERO KERNEL: inkrementelle Integration
+
+- Ein zentraler Zieleingang schlägt lokal ein Studio vor und erlaubt explizite Korrektur. Zieltext als überprüfbaren Entwurf übergeben, bestehende Projekt-/Medienobjekte nicht überschreiben. Keine stillen Modellanfragen oder Generierung allein durch Navigation.
+- Einheitliche Oberflächen, Fokuszustände, Touch-Ziele mindestens 44 px, 16 px Eingabeschrift für iPhone, responsive Layouts und bestehende Safe Areas. Gemeinsame Design-Tokens schrittweise in reale Komponenten integrieren. Bestehende Editor-/Studio-Features erhalten.
+- Globales Task Center projiziert tatsächliche Aufgabenstatus, Fortschritt, bestätigte Unterbrechungen und vorhandene Abbruch-/Fortsetzungsaktionen. Zuerst Film, Model Hub und Brain über gemeinsamen Reducer. Weitere Studios erst mit nachgewiesenem Task-Eigentümer, Checkpoints und Medien-Lifecycle integrieren; keine neue automatische Hintergrundausführung oder Wiederholung unbekannter Remote-Jobs.
+- Auth-/Session-Wechsel müssen neue Entwurfsübergaben und Task-Projektionen zurücksetzen. Nur bestätigte Projekte aus bestehenden Checkpoint-Pfaden wiederherstellen. Keine neuen Storage- oder Datenbankdienste.
+
+### 18.5 Verbindliche Migration bei ZERO AUTO MAX / WEITER
+
+Je Block zwei bis drei zusammenhängende Implementierungspakete entlang echter Produktionsengpässe. Reihenfolge abhängig vom aktuellen Stand: (a) gemeinsamer Ziel- und Task-Einstieg, (b) sichere Task-Lifecycle- und Fehlerisolierung für weitere Studios, (c) Capability- und Adapterverträge an mindestens zwei vorhandenen Pfaden, (d) Compiler/Memory-Inkrementalität mit exakten Medienidentitäten, (e) integrierte Film-/Serienqualität und iPhone-MP4-Abnahme, (f) Designsystem und gemeinsame Bedienung in weiteren realen Studios. Keine starre Reihenfolge, die tatsächliche Filmproduktionsblocker verdrängt. Jede Änderung muss eine bestehende Funktion verbessern, eine konkrete Doppelimplementierung beseitigen oder eine verifizierbare Sicherheits-/Qualitätslücke schließen. Dokumentiere konkrete Migration, Tests, Grenzen und nächste Schritte in ZERO_PROGRESS.md; aktualisiere AGENTS.md bei geänderten Modulregeln. Unveränderte Freigabepflichten, keine zusätzlichen Kosten oder Infrastruktur.
