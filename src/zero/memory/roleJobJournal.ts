@@ -22,7 +22,7 @@ export async function createRoleJobJournal(projectId: string, speakerId: string,
     if (!value || typeof value !== 'object' || Array.isArray(value) || !Object.hasOwn(value, 'version') ||
         (value as { version: unknown }).version !== 1 ||
         (Object.hasOwn(value, 'eventId') && !validRoleEvent((value as RoleJob).eventId)) ||
-        (Object.hasOwn(value, 'archived') && (value as RoleJob).archived !== true)) throw new Error('Sprachauftrag-Checkpoint ungültig.');
+        (Object.hasOwn(value, 'archived') && ((value as RoleJob).archived !== true || Object.hasOwn(value, 'eventId')))) throw new Error('Sprachauftrag-Checkpoint ungültig.');
     return { ...(Object.hasOwn(value, 'eventId') && { eventId: (value as RoleJob).eventId }), ...(Object.hasOwn(value, 'archived') && { archived: true as const }) };
   }
   return {
@@ -36,7 +36,10 @@ export async function createRoleJobJournal(projectId: string, speakerId: string,
       if (!current || current.archived || current.eventId || !validRoleEvent(eventId)) throw new Error('Sprachauftrag-Bestätigung ungültig.');
       store().setItem(key, JSON.stringify({ version: 1, eventId }));
     },
-    archived() { store().setItem(key, JSON.stringify({ version: 1, archived: true })); },
+    archived() {
+      if (!read()?.eventId) throw new Error('Sprachauftrag ohne bestätigte Auftrags-ID kann nicht abgeschlossen werden.');
+      store().setItem(key, JSON.stringify({ version: 1, archived: true }));
+    },
     clear() { const current = read(); if (current && !current.archived) store().removeItem(key); },
   };
 }
