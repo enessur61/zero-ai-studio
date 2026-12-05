@@ -1,3 +1,5 @@
+import { fadeGain } from './vendor/hyperframes/audioFade.ts';
+
 export interface VoiceSpan { offsetSec: number; durationSec: number; }
 export interface GainPoint { timeSec: number; gain: number; }
 
@@ -42,7 +44,7 @@ export function musicGainEnvelope(filmDuration: number, voices: readonly VoiceSp
     while (segment+1 < duck.length-1 && duck[segment+1].timeSec < timeSec) segment++;
     const a=duck[segment], b=duck[segment+1];
     const gain=a.gain+(b.gain-a.gain)*(timeSec-a.timeSec)/(b.timeSec-a.timeSec);
-    const fade=Math.min(1,timeSec/fadeIn,(filmDuration-timeSec)/fadeOut);
+    const fade=fadeGain(timeSec,filmDuration,{fadeIn,fadeOut});
     return {timeSec,gain:Math.max(0,Math.min(normal,gain*fade))};
   });
 }

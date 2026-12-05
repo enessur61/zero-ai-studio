@@ -1,4 +1,18 @@
 import { sceneSpeechText, spokenGermanText } from './sceneSpeech.ts';
+import { SOCIAL_SAFE_AREAS, type SafeArea } from './vendor/hyperframes/safeAreas.ts';
+
+// The existing export targets all three services, so use the intersection of
+// their lower guide bands. These are conservative ad guides, not live UI measurements.
+const lowerBands = Object.values<SafeArea>(SOCIAL_SAFE_AREAS).map(area => {
+  const [top, bottom, left, right] = area.clearBandsTopToBottom.at(-1)!;
+  return { top: top / area.height, bottom: bottom / area.height, left: left / area.width, right: right / area.width };
+});
+const portraitCaptionArea = {
+  top: Math.max(...lowerBands.map(band => band.top)),
+  bottom: Math.min(...lowerBands.map(band => band.bottom)),
+  left: Math.max(...lowerBands.map(band => band.left)),
+  right: Math.min(...lowerBands.map(band => band.right)),
+};
 
 export interface SubtitleScene {
   subtitleText?: string;
@@ -88,12 +102,12 @@ export function drawCurrentSceneSubtitle(ctx: CanvasRenderingContext2D, width: n
   if (!text || !Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) return;
   const portrait = height > width;
   const unit = Math.min(width, height);
-  const left = width * (portrait ? 0.07 : 0.08);
-  const right = width * (portrait ? 0.19 : 0.08);
+  const left = width * (portrait ? portraitCaptionArea.left : 0.08);
+  const right = width * (portrait ? 1 - portraitCaptionArea.right : 0.08);
   const padding = unit * 0.022;
   const maxWidth = width - left - right - 2 * padding;
-  const maxHeight = height * (portrait ? 0.22 : 0.27) - 2 * padding;
-  const bottom = height * (portrait ? 0.80 : 0.90);
+  const maxHeight = height * (portrait ? portraitCaptionArea.bottom - portraitCaptionArea.top : 0.27) - 2 * padding;
+  const bottom = height * (portrait ? portraitCaptionArea.bottom : 0.90);
   const center = (left + width - right) / 2;
   ctx.save();
   try {

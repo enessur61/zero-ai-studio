@@ -49,3 +49,21 @@ test('landscape retains a bottom caption margin; empty or invalid input draws no
   drawCurrentSceneSubtitle(c.ctx,NaN,1080,'Nicht zeichnen');
   assert.equal(c.boxes.length,1); assert.equal(c.saved(),0);
 });
+
+test('portrait captions fit the common lower safe band for TikTok, Reels and Shorts', () => {
+  for (const [width, height] of [[1080,1920],[720,1280],[1080,1440]]) {
+    for (const text of ['Eine Nachricht.', 'Donaudampfschifffahrtsgesellschaft '.repeat(60).trim()]) {
+      const c = context();
+      drawCurrentSceneSubtitle(c.ctx, width, height, text);
+      assert.equal(c.labels.map(l=>l.text).join(' '), text);
+      const [x,y,w,h] = c.boxes[0];
+      // Intersection of HyperFrames' normalized lower TikTok band and the Reels/Shorts guides.
+      assert.ok(x >= width * 80/720 - 1e-8);
+      assert.ok(x+w <= width * 520/720 + 1e-8);
+      assert.ok(y >= height * 560/1280 - 1e-8);
+      assert.ok(y+h <= height * 0.65 + 1e-8);
+      assert.ok(c.labels.every(l => l.y>y && l.y<y+h && l.fontSize>0 && l.x-l.maxWidth/2>x && l.x+l.maxWidth/2<x+w));
+      assert.equal(c.saved(), 0);
+    }
+  }
+});
