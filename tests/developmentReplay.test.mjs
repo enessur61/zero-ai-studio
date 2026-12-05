@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -59,4 +59,24 @@ test('declared path mismatch, unauthorized owner and dirty checkout fail closed'
   assert.notEqual(f.run(f.packet, true).status, 0);
   assert.equal(readFileSync(join(f.repo, 'b.txt'), 'utf8'), 'user edits\n');
   assert.equal(f.git('diff', '--cached'), '');
+});
+
+
+test('reviewed patches cannot turn owned paths into symbolic links', t => {
+  const f = fixture(t);
+  for (const path of ['a.txt', 'new.bin']) {
+    rmSync(join(f.repo, path), { force: true });
+    symlinkSync('../outside.txt', join(f.repo, path));
+    f.git('add', '--', path);
+    const patch = f.git('--literal-pathspecs', 'diff', '--cached', '--no-ext-diff', '--no-textconv', '--no-color', '--no-renames', '--no-relative', '--src-prefix=a/', '--dst-prefix=b/', '--full-index', '--binary', 'HEAD', '--', path);
+    f.git('reset', '--hard', 'HEAD');
+    const packet = { ...f.packet, changed: [path], patch };
+    for (const apply of [false, true]) {
+      const result = f.run(packet, apply);
+      assert.notEqual(result.status, 0, 'symbolic link packet must be rejected');
+      assert.match(result.stderr, /Symbolic links are not allowed in replay/);
+      assert.equal(f.git('status', '--porcelain'), '');
+      assert.equal(readFileSync(join(f.repo, 'a.txt'), 'utf8'), 'old\n');
+    }
+  }
 });

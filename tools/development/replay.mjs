@@ -16,6 +16,21 @@ const git = (args, options = {}) => execFileSync('git', args, {
   cwd: root, encoding: 'utf8', maxBuffer: 1024 * 1024, ...options,
 });
 const split = value => value.split('\0').filter(Boolean);
+
+// Adapted integration of HyperFrames scripts/check-symlinks.mjs at
+// f5b57c46a5a8514ab4d3a26066c535a6865afd0e. Copyright 2026 HeyGen, Inc.
+// SPDX-License-Identifier: Apache-2.0 (the function below).
+// License: docs/licenses/hyperframes-APACHE-2.0.txt.
+// ZERO scopes the check to changed paths in the isolated index, with no exceptions.
+/** Paths of `git ls-files -s -z` entries with the symlink mode (120000). */
+function symlinkPaths(stagedListing) {
+  return stagedListing
+    .split("\0")
+    .filter(Boolean)
+    .filter((entry) => entry.startsWith("120000 "))
+    .map((entry) => entry.slice(entry.indexOf("\t") + 1));
+}
+
 const fail = message => { throw new Error(message); };
 if (statSync(file).size > 512 * 1024) fail('Context packet exceeds size limit');
 const packet = JSON.parse(readFileSync(file, 'utf8'));
@@ -50,6 +65,8 @@ try {
   git(['read-tree', base], isolated);
   git([...applyArgs, '--cached', '-'], { ...isolated, ...patch });
   if (!matches(isolated)) fail('Patch scope or full-index Git diff mismatch');
+  const stagedListing = git(['--literal-pathspecs', 'ls-files', '-s', '-z', '--', ...packet.changed], isolated);
+  if (symlinkPaths(stagedListing).length) fail('Symbolic links are not allowed in replay');
   const tree = git(['write-tree'], isolated).trim();
   if (head() !== base) fail('HEAD changed during replay');
   let status = 'verified';
