@@ -5,7 +5,7 @@ import { prepareVoiceSceneTiming } from './voiceScenePlanning.ts';
 import { assignMatchingProjectMedia } from './productionMedia.ts';
 import type { VoiceModelPreference } from './autoVoiceAssets.ts';
 import { completeFilmVoiceovers } from './filmVoicePreparation.ts';
-import { ltx23ClipDuration, MAX_LTX_SCENE_DURATION_SEC } from './fullSceneClips.ts';
+import { ltx23ClipDuration, MAX_LTX_SCENE_DURATION_SEC, type ClipPreparationCounts } from './fullSceneClips.ts';
 import type { FilmScene, StudioProject } from '../src/types/zero.ts';
 import type { VideoRenderResult } from './localVideoCompositor.ts';
 
@@ -38,7 +38,7 @@ export interface FilmProductionPipelineServices {
   /** Must confirm durable server persistence before a generated clip is used in the render. */
   saveVideoClip?(projectId: string, sceneId: string, blob: Blob, signal?: AbortSignal): Promise<{ serverPersisted: boolean }>;
   /** Strict mode: every scene must have its own archived full-duration generated clip. */
-  prepareFullClips?(project: StudioProject, onProgress: (completed: number, total: number) => void, signal?: AbortSignal): Promise<ReadonlyMap<string, string>>;
+  prepareFullClips?(project: StudioProject, onProgress: (completed: number, total: number, counts?: ClipPreparationCounts) => void, signal?: AbortSignal): Promise<ReadonlyMap<string, string>>;
   /** Optional, read-only archive for a local cut of an existing episode. */
   loadArchivedClips?(project: StudioProject, signal?: AbortSignal): Promise<ReadonlyMap<string, string>>;
   /** Render a different soundtrack for an existing cut without writing project data. */
@@ -284,11 +284,15 @@ export async function runAutonomousFilmProduction(
     compileProductionGraph(savedProject.scenes, productionMode);
     if (strict) savedProject.scenes.forEach(scene => ltx23ClipDuration(scene.durationSec));
 
+    let clipCounts: ClipPreparationCounts | undefined;
     const clipsBySceneId: ReadonlyMap<string, string | undefined> = services.prepareFullClips
-      ? await services.prepareFullClips(savedProject, (completed, total) => onProgress?.({
-        percent: 70 + Math.round(10 * completed / Math.max(1, total)),
-        label: `${completed}/${total} vollständige KI-Szenenclips archiviert`, stage: 'video',
-      }), signal)
+      ? await services.prepareFullClips(savedProject, (completed, total, counts) => {
+        clipCounts = counts;
+        onProgress?.({
+          percent: 70 + Math.round(10 * completed / Math.max(1, total)),
+          label: `${completed}/${total} vollständige KI-Szenenclips archiviert` + (counts ? ` · ${counts.reused} wiederverwendet, ${counts.newlyArchived} neu archiviert` : ''), stage: 'video',
+        });
+      }, signal)
       : services.loadArchivedClips
         ? await services.loadArchivedClips(savedProject, signal)
         : new Map(renderScenes.map(scene => [scene.id, scene.videoUrl]));
@@ -353,7 +357,7 @@ export async function runAutonomousFilmProduction(
       throw new Error(`Die exportierte Filmlänge stimmt nicht mit der gespeicherten Timeline überein (${video.durationSec}s statt ${expectedDuration}s).`);
     }
 
-    onProgress?.({ percent: 100, label: 'Episode erfolgreich exportiert.', stage: 'complete' });
+    onProgress?.({ percent: 100, label: 'Episode erfolgreich exportiert.' + (clipCounts ? ` ${clipCounts.reused} Clips wiederverwendet, ${clipCounts.newlyArchived} neu archiviert.` : ''), stage: 'complete' });
     // The final progress observer is external code and may synchronously
     // cancel/unmount production. Keep URL ownership until after this gate.
     throwIfAborted(signal);
