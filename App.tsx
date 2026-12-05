@@ -1,6 +1,10 @@
+import { createKernelTasks, reduceKernelTasks } from './src/zero/kernel/taskRegistry.ts';
+import { TaskCenter } from './src/zero/workspace/TaskCenter.tsx';
+import type { GoalDestination } from './src/zero/intelligence/goalRouter.ts';
+import type { GoalHandoff } from './src/zero/workspace/useGoalHandoff.ts';
 import { WEBGPU_PENDING_EVENT } from './lib/webgpuPendingModels.ts';
 import { getPendingWebGPULocalModelIds } from './lib/webgpuLocalModel.ts';
-import { Component, lazy, Suspense, useCallback, useEffect, useRef, useState, type ErrorInfo, type FormEvent, type ReactNode } from 'react';
+import { Component, lazy, Suspense, useCallback, useEffect, useRef, useState, useReducer, type ErrorInfo, type FormEvent, type ReactNode } from 'react';
 import {
   Cpu,
   Database,
@@ -100,18 +104,17 @@ export default function App() {
   // Mount expensive workspaces only after their first visit. Hide them on
   // navigation rather than destroying their active workers and drafts.
   const [visitedStudios, setVisitedStudios] = useState<NavigationTab[]>([activeTab]);
-  const [filmTask, setFilmTask] = useState<StudioTask | null>(null);
-  const [modelTask, setModelTask] = useState<StudioTask | null>(() => {
-    const count = getPendingWebGPULocalModelIds().length;
-    return count ? { state: 'interrupted', label: count + ' angefangene Modellaufträge · im Model Hub fortsetzen', percent: 0 } : null;
-  });
-  const [brainTask, setBrainTask] = useState<StudioTask | null>(null);
+  const [kernelTasks, dispatchTask] = useReducer(reduceKernelTasks, undefined, () => createKernelTasks(getPendingWebGPULocalModelIds().length));
+  const setFilmTask = useCallback((task: StudioTask | null) => dispatchTask({ type: 'report', source: 'director', task }), []);
+  const setModelTask = useCallback((task: StudioTask | null) => dispatchTask({ type: 'report', source: 'models', task }), []);
+  const setBrainTask = useCallback((task: StudioTask | null) => dispatchTask({ type: 'report', source: 'brain', task }), []);
+  const [goalRequest, setGoalRequest] = useState<(GoalHandoff & { destination: GoalDestination }) | null>(null);
+  const goalSequence = useRef(0);
+  const [goalNotice, setGoalNotice] = useState('');
   useEffect(() => {
     const refresh = () => {
       const count = getPendingWebGPULocalModelIds().length;
-      setModelTask(current => current?.state === 'running' ? current : count
-        ? { state: 'interrupted', label: count + ' angefangene Modellaufträge · im Model Hub fortsetzen', percent: 0 }
-        : null);
+      dispatchTask({ type: 'pending-models', count });
     };
     window.addEventListener(WEBGPU_PENDING_EVENT, refresh);
     window.addEventListener('pageshow', refresh);
@@ -170,7 +173,10 @@ export default function App() {
     const onSessionExpired = () => {
       clearStudioSession(sessionStorageOrUndefined());
       clearRememberedFilmProject();
-      setFilmTask(null); setModelTask(null); setBrainTask(null);
+      dispatchTask({ type: 'reset' });
+      goalSequence.current++;
+      setGoalRequest(null);
+      setGoalNotice('');
       setVisitedStudios([]);
       setActiveTab('home');
       setDirectorIdea(undefined);
@@ -222,7 +228,7 @@ export default function App() {
       setBudgetGuard(auditRes.budgetGuard);
       setProjects(projRes.projects);
       const pendingModels = getPendingWebGPULocalModelIds().length;
-      if (pendingModels) setModelTask(current => current?.state === 'running' ? current : { state: 'interrupted', label: pendingModels + ' angefangene Modellaufträge · im Model Hub fortsetzen', percent: 0 });
+      if (pendingModels) dispatchTask({ type: 'pending-models', count: pendingModels });
       const recovered = restoreRememberedFilmProject(projRes.projects.map(project => project.id));
       if (recovered) setFilmTask({ state: 'interrupted', label: 'Gespeicherte Episode kann fortgesetzt werden', percent: 0, projectId: recovered });
       setCharacters(charRes.characters);
@@ -313,7 +319,10 @@ export default function App() {
     } finally {
       clearStudioSession(sessionStorageOrUndefined());
       clearRememberedFilmProject();
-      setFilmTask(null); setModelTask(null); setBrainTask(null);
+      dispatchTask({ type: 'reset' });
+      goalSequence.current++;
+      setGoalRequest(null);
+      setGoalNotice('');
       setVisitedStudios([]);
       setActiveTab('home');
       setDirectorIdea(undefined);
@@ -326,11 +335,37 @@ export default function App() {
   }
 
   function navigateTo(tab: NavigationTab) {
+    goalSequence.current++;
+    setGoalRequest(null);
+    setGoalNotice('');
     setActiveTab(tab);
     setVisitedStudios(previous => retainVisitedStudio(previous, tab));
     setMobileSheetOpen(false);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }
+
+  function openWorkspaceGoal(goal: { destination: GoalDestination; text: string }) {
+    if ((goal.destination === 'director' || goal.destination === 'brain') && kernelTasks[goal.destination]?.state === 'running') {
+      setGoalNotice('Dieses Studio arbeitet noch. Dein Entwurf bleibt unter Erstellen erhalten.');
+      return;
+    }
+    if (goal.destination === 'director') {
+      setDirectorIdea(undefined);
+      setDirectorProjectRequest(null);
+    }
+    if (goal.destination === 'audio') setAudioAssetToLoad(null);
+    navigateTo(goal.destination);
+    const id = ++goalSequence.current;
+    setGoalRequest({
+      ...goal, id,
+      complete: (completedId, accepted) => {
+        if (goalSequence.current !== completedId) return;
+        setGoalRequest(current => current?.id === completedId ? null : current);
+        setGoalNotice(accepted ? 'Entwurf übernommen. Prüfe die Studio-Einstellungen und starte bei Bedarf.' : 'Studio beschäftigt. Dein ursprünglicher Entwurf bleibt unter Erstellen erhalten.');
+      },
+    });
+  }
+  const goalFor = (destination: GoalDestination) => goalRequest?.destination === destination && activeTab === destination ? goalRequest : undefined;
 
   const handleAudioAssetLoaded = useCallback(() => setAudioAssetToLoad(null), []);
 
@@ -521,20 +556,11 @@ export default function App() {
               </div>
             </section>
           )}
-          {(filmTask || modelTask || brainTask) && <section aria-label="ZERO TASK CENTER" className="mb-4 space-y-2 rounded-xl border border-white/10 bg-[#11151E] p-3">
-            <h2 className="text-xs font-semibold tracking-wider text-sky-300">ZERO TASK CENTER</h2>
-            {([{ task: filmTask, tab: 'director', title: 'Filmproduktion' }, { task: modelTask, tab: 'models', title: 'Modelle' }, { task: brainTask, tab: 'brain', title: 'ZERO Brain' }] as const).map(({task, tab, title}) => task && (
-              <div key={tab} className="space-y-1">
-                <button type="button" onClick={() => navigateTo(tab)} className="flex w-full items-center justify-between gap-2 text-left text-xs text-white"><span>{title} · {task.state === 'running' ? 'Läuft' : task.state === 'ready' ? 'Bereit' : 'Fortsetzen'}</span><span className="text-sky-300">Öffnen ›</span></button>
-                <p className="text-xs text-slate-400 break-words" role="status">{task.label}</p>
-                {task.state === 'running' && <progress className="h-1 w-full" max={100} value={task.percent > 0 ? Math.min(100, task.percent) : undefined} />}
-                {task.state === 'running' && task.cancel && <button type="button" className="text-xs text-amber-300 min-h-[36px]" onClick={task.cancel}>Produktion anhalten (gespeicherte Medien bleiben)</button>}
-              </div>
-            ))}
-          </section>}
+          <TaskCenter tasks={kernelTasks} onOpen={navigateTo} />
+          {goalNotice && <p role="status" className="zero-surface mb-3 p-3 text-xs text-slate-300">{goalNotice}</p>}
           <StudioLoadErrorBoundary>
           <Suspense fallback={<div className="flex min-h-[40vh] items-center justify-center gap-3 text-sm text-slate-400"><Loader2 className="h-5 w-5 animate-spin text-rose-400" />Studio wird geladen…</div>}>
-          {activeTab === 'create' && <CreateView onNavigate={navigateTo} />}
+          {activeTab === 'create' && <CreateView onNavigate={navigateTo} onOpenGoal={openWorkspaceGoal} />}
 
           {activeTab === 'home' && (
             <HomeView
@@ -550,6 +576,7 @@ export default function App() {
           {shouldKeepStudioMounted(activeTab, visitedStudios, ['brain', 'automation']) && (
             <div hidden={activeTab !== 'brain' && activeTab !== 'automation'}><BrainView
               onTaskChange={setBrainTask}
+              goalHandoff={goalFor('brain')}
               initialMessages={chatMessages}
               projects={projects}
               initialRuns={automationRuns}
@@ -575,6 +602,7 @@ export default function App() {
 
           {activeTab === 'image' && (
             <ImageStudioView
+              goalHandoff={goalFor('image')}
               characters={characters}
               projects={projects}
               onProjectUpdated={handleProjectUpdated}
@@ -591,11 +619,12 @@ export default function App() {
           )}
 
           {activeTab === 'audio' && (
-            <AudioStudioView projects={projects} onProjectUpdated={handleProjectUpdated} assetToLoad={audioAssetToLoad} onAudioAssetLoaded={handleAudioAssetLoaded} />
+            <AudioStudioView goalHandoff={goalFor('audio')} projects={projects} onProjectUpdated={handleProjectUpdated} assetToLoad={audioAssetToLoad} onAudioAssetLoaded={handleAudioAssetLoaded} />
           )}
 
           {activeTab === 'music' && (
             <MusicStudioView
+              goalHandoff={goalFor('music')}
               projects={projects}
               onProjectUpdated={handleProjectUpdated}
               onUseInVideoStudio={(url, title, projectId) => {
@@ -612,6 +641,7 @@ export default function App() {
             <div hidden={activeTab !== 'director'}><FilmDirectorView
               visible={activeTab === 'director'}
               onTaskChange={setFilmTask}
+              goalHandoff={goalFor('director')}
               initialIdea={directorIdea}
               openProjectRequest={directorProjectRequest}
               projects={projects}
