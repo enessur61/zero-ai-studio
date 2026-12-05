@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { affectedProductionNodes, compileProductionGraph } from '../lib/productionGraph.ts';
+import { affectedProductionNodes, compileProductionGraph, previewSceneTextImpact } from '../lib/productionGraph.ts';
 const scene = (id: string, durationSec = 10) => ({ id, title: id, durationSec });
 
 test('compiler preserves scene order and produces a deterministic dependency-ordered graph', () => {
@@ -50,4 +50,16 @@ test('rejects unknown runtime modes and malformed scene entries', () => {
   assert.throws(() => compileProductionGraph([scene('a')], 'invalid' as never), /Unbekannter Produktionsmodus/);
   assert.throws(() => compileProductionGraph([null as never], 'full-clips'), /Szenen-IDs/);
   assert.throws(() => compileProductionGraph(Array(1).fill(undefined), 'full-clips'), /Szenen-IDs/);
+});
+
+test('editor text preview does not invalidate unrelated voice assets or request media', () => {
+  const scenes = [scene('a'), scene('b'), scene('c')];
+  const before = JSON.stringify(scenes);
+  assert.deepEqual(previewSceneTextImpact(scenes, 'full-clips', 'b', 'dialogueText', 'old', 'new').map(n => n.id),
+    ['scene:voice:b', 'timing', 'scene:visual:a', 'scene:visual:b', 'scene:visual:c', 'mix', 'export']);
+  assert.deepEqual(previewSceneTextImpact(scenes, 'storyboard', 'b', 'subtitleText', 'old', 'new').map(n => n.id), ['scene:visual:b', 'export']);
+  assert.deepEqual(previewSceneTextImpact(scenes, 'full-clips', 'b', 'narrationText', 'same', 'same'), []);
+  assert.throws(() => previewSceneTextImpact(scenes, 'full-clips', 'missing', 'dialogueText', 'old', 'new'), /Unbekannte Szene/);
+  assert.equal(JSON.stringify(scenes), before);
+  assert.throws(() => compileProductionGraph(Array(1), 'storyboard'), /Szenen-IDs/);
 });
