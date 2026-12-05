@@ -1,10 +1,11 @@
+import { StudioPane } from './src/zero/workspace/StudioPane.tsx';
 import { createKernelTasks, reduceKernelTasks, KernelSessionEpoch, reportOwnedTask } from './src/zero/kernel/taskRegistry.ts';
 import { TaskCenter } from './src/zero/workspace/TaskCenter.tsx';
 import type { GoalDestination } from './src/zero/intelligence/goalRouter.ts';
 import type { GoalHandoff } from './src/zero/workspace/useGoalHandoff.ts';
 import { WEBGPU_PENDING_EVENT } from './lib/webgpuPendingModels.ts';
 import { getPendingWebGPULocalModelIds } from './lib/webgpuLocalModel.ts';
-import { Component, lazy, Suspense, useCallback, useEffect, useRef, useState, useReducer, type ErrorInfo, type FormEvent, type ReactNode } from 'react';
+import { lazy, useCallback, useEffect, useRef, useState, useReducer, type FormEvent } from 'react';
 import {
   Cpu,
   Database,
@@ -49,34 +50,6 @@ const ProjectsCharactersView = lazy(() => import('./components/ProjectsCharacter
 const MemoryView = lazy(() => import('./components/MemoryView.tsx').then((module) => ({ default: module.MemoryView })));
 const SettingsView = lazy(() => import('./components/SettingsView.tsx').then((module) => ({ default: module.SettingsView })));
 
-
-class StudioLoadErrorBoundary extends Component<
-  { children: ReactNode },
-  { hasError: boolean }
-> {
-  state = { hasError: false };
-
-  static getDerivedStateFromError() {
-    return { hasError: true };
-  }
-
-  componentDidCatch(error: Error, info: ErrorInfo) {
-    console.error('[ZERO STUDIO] Studio konnte nicht geladen werden:', error, info.componentStack);
-  }
-
-  render() {
-    if (this.state.hasError) {
-      return (
-        <section role="alert" className="mx-auto flex min-h-[40vh] max-w-xl flex-col items-center justify-center gap-3 rounded-2xl border border-rose-400/20 bg-[#11151E] p-6 text-center">
-          <p className="text-sm font-semibold text-white">Dieser Studio-Bereich konnte nicht geladen werden.</p>
-          <p className="text-xs leading-relaxed text-slate-400">Möglicherweise ist noch eine ältere App-Version im Browser-Cache. Lade ZERO neu, um die aktuellen Dateien abzurufen.</p>
-          <button type="button" onClick={() => window.location.reload()} className="min-h-[44px] rounded-xl bg-rose-500 px-5 text-sm font-semibold text-white">ZERO neu laden</button>
-        </section>
-      );
-    }
-    return this.props.children;
-  }
-}
 
 interface NavItem {
   id: NavigationTab;
@@ -573,25 +546,23 @@ export default function App() {
           )}
           <TaskCenter tasks={kernelTasks} onOpen={navigateTo} />
           {goalNotice && <p role="status" className="zero-surface mb-3 p-3 text-xs text-slate-300">{goalNotice}</p>}
-          <StudioLoadErrorBoundary>
-          <Suspense fallback={<div className="flex min-h-[40vh] items-center justify-center gap-3 text-sm text-slate-400"><Loader2 className="h-5 w-5 animate-spin text-rose-400" />Studio wird geladen…</div>}>
           {shouldKeepStudioMounted(activeTab, visitedStudios, ['create']) && (
-            <div hidden={activeTab !== 'create'}><CreateView onNavigate={navigateTo} onOpenGoal={openWorkspaceGoal} /></div>
+            <StudioPane label="Workspace" hidden={activeTab !== 'create'}><CreateView onNavigate={navigateTo} onOpenGoal={openWorkspaceGoal} /></StudioPane>
           )}
 
           {activeTab === 'home' && (
-            <HomeView
+            <StudioPane label="Übersicht"><HomeView
               models={models}
               projects={projects}
               istZustand={istZustand}
               roadmap={roadmap}
               spentEur={budgetGuard?.totalSpentEur ?? 0}
               onNavigate={navigateTo}
-            />
+            /></StudioPane>
           )}
 
           {shouldKeepStudioMounted(activeTab, visitedStudios, ['brain', 'automation']) && (
-            <div hidden={activeTab !== 'brain' && activeTab !== 'automation'}><BrainView
+            <StudioPane label="ZERO Brain" hidden={activeTab !== 'brain' && activeTab !== 'automation'} onFailure={() => setBrainTask(null)}><BrainView
               onTaskChange={setBrainTask}
               goalHandoff={goalFor('brain')}
               initialMessages={chatMessages}
@@ -603,44 +574,44 @@ export default function App() {
                 setDirectorIdea(idea);
                 navigateTo('director');
               }}
-            /></div>
+            /></StudioPane>
           )}
 
           {shouldKeepStudioMounted(activeTab, visitedStudios, ['models']) && (
-            <div hidden={activeTab !== 'models'}><ModelHubView
+            <StudioPane label="Model Hub" hidden={activeTab !== 'models'} onFailure={() => setModelTask(null)}><ModelHubView
               onTaskChange={setModelTask}
               models={models}
               onModelUpdated={(updated) =>
                 setModels((prev) => prev.map((m) => (m.id === updated.id ? updated : m)))
               }
               onModelsReplaced={setModels}
-            /></div>
+            /></StudioPane>
           )}
 
           {activeTab === 'image' && (
-            <ImageStudioView
+            <StudioPane label="Image Studio"><ImageStudioView
               goalHandoff={goalFor('image')}
               characters={characters}
               projects={projects}
               onProjectUpdated={handleProjectUpdated}
-            />
+            /></StudioPane>
           )}
 
           {activeTab === 'video' && (
-            <VideoStudioView
+            <StudioPane label="Video Studio"><VideoStudioView
               projects={projects}
               activeProjectId={videoProjectId}
               soundtrack={videoSoundtrack}
               onProjectUpdated={handleProjectUpdated}
-            />
+            /></StudioPane>
           )}
 
           {activeTab === 'audio' && (
-            <AudioStudioView goalHandoff={goalFor('audio')} projects={projects} onProjectUpdated={handleProjectUpdated} assetToLoad={audioAssetToLoad} onAudioAssetLoaded={handleAudioAssetLoaded} />
+            <StudioPane label="Audio Studio"><AudioStudioView goalHandoff={goalFor('audio')} projects={projects} onProjectUpdated={handleProjectUpdated} assetToLoad={audioAssetToLoad} onAudioAssetLoaded={handleAudioAssetLoaded} /></StudioPane>
           )}
 
           {shouldKeepStudioMounted(activeTab, visitedStudios, ['music']) && (
-            <div hidden={activeTab !== 'music'}><MusicStudioView
+            <StudioPane label="Music Studio" hidden={activeTab !== 'music'} onFailure={() => setMusicTask(null)}><MusicStudioView
               visible={activeTab === 'music'}
               onTaskChange={setMusicTask}
               goalHandoff={goalFor('music')}
@@ -653,11 +624,11 @@ export default function App() {
                 setVideoProjectId(projectId);
                 navigateTo('video');
               }}
-            /></div>
+            /></StudioPane>
           )}
 
           {shouldKeepStudioMounted(activeTab, visitedStudios, ['director']) && (
-            <div hidden={activeTab !== 'director'}><FilmDirectorView
+            <StudioPane label="Film Director" hidden={activeTab !== 'director'} onFailure={() => setFilmTask(null)}><FilmDirectorView
               visible={activeTab === 'director'}
               onTaskChange={setFilmTask}
               goalHandoff={goalFor('director')}
@@ -671,11 +642,11 @@ export default function App() {
                 setVideoProjectId(pid);
                 navigateTo('video');
               }}
-            /></div>
+            /></StudioPane>
           )}
 
           {activeTab === 'projects' && (
-            <ProjectsCharactersView
+            <StudioPane label="Projekte"><ProjectsCharactersView
               projects={projects}
               characters={characters}
               onProjectCreated={(p) => setProjects((prev) => [p, ...prev])}
@@ -693,30 +664,28 @@ export default function App() {
                 setAudioAssetToLoad(asset);
                 navigateTo('audio');
               }}
-            />
+            /></StudioPane>
           )}
 
           {activeTab === 'memory' && (
-            <MemoryView
+            <StudioPane label="Bibliothek"><MemoryView
               memories={memories}
               onMemoryAdded={(entry) => setMemories((prev) => [entry, ...prev])}
               onMemoryDeleted={(id) =>
                 setMemories((prev) => prev.filter((item) => item.id !== id))
               }
-            />
+            /></StudioPane>
           )}
 
           {activeTab === 'settings' && budgetGuard && (
-            <SettingsView
+            <StudioPane label="Einstellungen"><SettingsView
               budgetGuard={budgetGuard}
               initialBackups={backups}
               initialBackupConfig={backupConfig}
               initialExcludedSecrets={excludedSecrets}
               onRestored={() => void loadAllData()}
-            />
+            /></StudioPane>
           )}
-          </Suspense>
-          </StudioLoadErrorBoundary>
         </main>
       </div>
 
