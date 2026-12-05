@@ -83,6 +83,7 @@ export async function runAutonomousFilmProduction(
 ): Promise<FilmProductionPipelineResult> {
   throwIfAborted(signal);
   onProgress?.({ percent: 3, label: 'ZERO erstellt Drehbuch und Szenenplan...', stage: 'script' });
+  throwIfAborted(signal);
   const draft = await services.createDraft(signal);
   throwIfAborted(signal);
   const project = draft.project;
@@ -151,6 +152,7 @@ export async function runAutonomousFilmProduction(
   if (services.measureVoiceDuration && !services.loadArchivedClips && (!resumePreparedTimeline || narrationChanged) && scenes.some(scene => Boolean(scene.audioDataUrl))) {
     throwIfAborted(signal);
     onProgress?.({ percent: 60, label: 'ZERO stimmt Szenendauer und Sprecheraufnahmen ab...', stage: 'voiceover' });
+    throwIfAborted(signal);
     const planned = await prepareVoiceSceneTiming(scenes, services.measureVoiceDuration, signal, strict ? MAX_LTX_SCENE_DURATION_SEC : undefined);
     throwIfAborted(signal);
     plannedScenes = planned.scenes;
@@ -179,6 +181,7 @@ export async function runAutonomousFilmProduction(
           stage: 'video',
         });
         try {
+          throwIfAborted(signal);
           const videoUrl = await services.generateVideoClip(scene, project.id, (label) => {
             onProgress?.({ percent: 60 + Math.round(((index + 0.5) / candidates.length) * 8), label, stage: 'video' });
           }, signal);
@@ -190,6 +193,7 @@ export async function runAutonomousFilmProduction(
             const clipResponse = await fetch(videoUrl, { signal });
             if (!clipResponse.ok) throw new Error('Der temporäre Wan-Clip konnte vor der Speicherung nicht gelesen werden.');
             const clipBlob = await clipResponse.blob();
+            throwIfAborted(signal);
             const savedClip = await services.saveVideoClip(project.id, scene.id, clipBlob, signal);
             throwIfAborted(signal);
             if (savedClip.serverPersisted !== true) {
@@ -219,6 +223,7 @@ export async function runAutonomousFilmProduction(
       label: services.preserveProject ? 'ZERO bereitet die Tonspur für diesen Export vor …' : 'Sichere Szenen und verfügbare Sprachaufnahmen...',
       stage: 'saving',
     });
+    throwIfAborted(signal);
     // Never persist browser blob: URLs: they are ephemeral and invalid after reload.
     const persistedScenes = renderScenes.map(({ videoUrl: _temporaryVideoUrl, ...scene }) => scene);
     // Capture the intended speech before handing scenes to persistence. A
@@ -329,6 +334,7 @@ export async function runAutonomousFilmProduction(
     };
     let video: VideoRenderResult;
     try {
+      throwIfAborted(signal);
       video = await services.renderVideo(projectForRender, reportRenderProgress, signal);
     } catch (clipRenderError) {
       throwIfAborted(signal);
@@ -340,6 +346,7 @@ export async function runAutonomousFilmProduction(
         ...savedProject,
         scenes: savedProject.scenes.map(({ videoUrl: _temporaryVideoUrl, ...scene }) => scene),
       };
+      throwIfAborted(signal);
       video = await services.renderVideo(storyboardProject, reportRenderProgress, signal);
     }
     renderedVideo = video;
