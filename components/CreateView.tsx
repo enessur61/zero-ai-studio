@@ -1,8 +1,12 @@
+import { useState } from 'react';
+import { useStudioDraft } from '../lib/useStudioDraft.ts';
+import { GOAL_DESTINATIONS, GOAL_MAX_LENGTH, prepareWorkspaceGoal, type GoalDestination } from '../src/zero/intelligence/goalRouter.ts';
 import { AudioLines, Brain, Clapperboard, Film, Image as ImageIcon, Music, Sparkles, Workflow } from 'lucide-react';
 import type { NavigationTab } from '../types/zero.ts';
 
 interface CreateViewProps {
   onNavigate: (tab: NavigationTab) => void;
+  onOpenGoal: (goal: { destination: GoalDestination; text: string }) => void;
 }
 
 const CREATE_TOOLS: Array<{ tab: NavigationTab; title: string; description: string; icon: typeof Sparkles }> = [
@@ -15,7 +19,11 @@ const CREATE_TOOLS: Array<{ tab: NavigationTab; title: string; description: stri
   { tab: 'automation', title: 'ZERO AGENTS', description: 'Automatisierte Arbeitsschritte planen und überwachen.', icon: Workflow },
 ];
 
-export function CreateView({ onNavigate }: CreateViewProps) {
+export function CreateView({ onNavigate, onOpenGoal }: CreateViewProps) {
+  const [goal, setGoal] = useStudioDraft<string>('workspace-goal', '');
+  const [destination, setDestination] = useState<GoalDestination | 'auto'>('auto');
+  const prepared = prepareWorkspaceGoal(goal, destination);
+  const targetLabel = GOAL_DESTINATIONS.find(item => item.id === prepared?.destination)?.label;
   return (
     <div className="mx-auto w-full max-w-5xl space-y-4 sm:space-y-6">
       <header className="space-y-2">
@@ -25,6 +33,28 @@ export function CreateView({ onNavigate }: CreateViewProps) {
           Alle Kreativwerkzeuge an einem Ort. Wähle einen Produktionsschritt; deine Projekte und Einstellungen bleiben zentral verbunden.
         </p>
       </header>
+
+      <form className="zero-surface space-y-3 p-4 sm:p-5" onSubmit={event => {
+        event.preventDefault();
+        if (prepared) onOpenGoal(prepared);
+      }}>
+        <label htmlFor="zero-workspace-goal" className="block text-base font-semibold text-white">Dein kreatives Ziel</label>
+        <textarea id="zero-workspace-goal" className="zero-field w-full resize-y p-3" rows={4} maxLength={GOAL_MAX_LENGTH} value={goal}
+          onChange={event => setGoal(event.target.value)} placeholder="Eine düstere Filmidee, ein Bild, ein Soundtrack oder eine Coding-Aufgabe …" />
+        <div className="flex flex-col gap-2 sm:flex-row sm:items-end">
+          <label className="flex-1 text-xs text-slate-400">Ziel-Studio
+            <select className="zero-field mt-1 block w-full px-3" value={destination}
+              onChange={event => setDestination(event.target.value as GoalDestination | 'auto')}>
+              <option value="auto">ZERO AUTO · lokal erkennen</option>
+              {GOAL_DESTINATIONS.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}
+            </select>
+          </label>
+          <button type="submit" disabled={!prepared} className="zero-action rounded-xl bg-rose-500 px-4 font-semibold text-white disabled:opacity-40">
+            {targetLabel ? targetLabel + ' öffnen' : 'Entwurf öffnen'}
+          </button>
+        </div>
+        <p className="text-xs leading-relaxed text-slate-400">Übernimmt den Text als neuen Entwurf im Ziel-Studio. Bei Audio nur den zu sprechenden Text eingeben. Keine Modellanfrage oder Medienproduktion ohne deinen Start im Studio.</p>
+      </form>
 
       <section className="grid grid-cols-2 gap-2 sm:gap-3 xl:grid-cols-3">
         {CREATE_TOOLS.map((tool) => {
@@ -46,7 +76,7 @@ export function CreateView({ onNavigate }: CreateViewProps) {
         })}
       </section>
 
-      <section className="rounded-2xl border border-white/[0.08] bg-[#11151E] p-4 sm:p-5">
+      <section className="zero-surface p-4 sm:p-5">
         <div className="flex items-start gap-3">
           <Sparkles className="mt-0.5 h-5 w-5 shrink-0 text-rose-300" />
           <div>
