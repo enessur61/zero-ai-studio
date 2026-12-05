@@ -125,3 +125,28 @@ test('valid actor and original prompt identity remain unchanged', () => {
     assert.deepEqual([...plan.historicalPrompts],[...new Set([current,enhanceMotionPrompt(base,audioDriven,true),base])]);
   }
 });
+
+test('48 kHz dialogue does not vanish because the frame sampling stride aliases a tone', () => {
+  const rate = 48000;
+  const samples = Float32Array.from({ length: 2000 }, (_, i) => Math.sin(i * 2 * Math.PI / 20) * 0.3);
+  assert.ok(speechMouthFrames(pcm([samples], rate), 1 / 24, 1, 24)[0] > 0.9);
+});
+
+test('silent channels do not attenuate mouth cues or hide speech on another decoded channel', () => {
+  const speech = new Float32Array(100).fill(0.12);
+  const silence = new Float32Array(100);
+  const mono = speechMouthFrames(pcm([speech]), 1 / 24, 1, 24);
+  for (const channels of [[speech, silence], [silence, silence, speech]]) {
+    assert.deepEqual(speechMouthFrames(pcm(channels), 1 / 24, 1, 24), mono);
+  }
+});
+
+test('frame energy uses the selected playback window and leaves trailing silence closed', () => {
+  const samples = new Float32Array(4800);
+  samples.fill(0.3, 2400, 3000);
+  const cues = speechMouthFrames(pcm([samples], 2400), 0.5, 1, 24, 1);
+  assert.equal(cues.length, 12);
+  assert.ok(cues[0] > 0.9);
+  assert.equal(cues[6], 0);
+  assert.equal(cues[11], 0);
+});

@@ -95,7 +95,7 @@ export function hasUsableVoiceSignal(buffer: AudioBuffer, timing: Pick<FittedVoi
 }
 
 /** Estimate caption edges from actual PCM, without mistaking short background noise for speech. */
-export function voiceCaptionWindow(buffer: AudioBuffer, timing: FittedVoiceTiming): { startSec: number; endSec: number } {
+export function voiceCaptionWindow(buffer: Pick<AudioBuffer, 'sampleRate' | 'length' | 'numberOfChannels' | 'getChannelData'>, timing: FittedVoiceTiming): { startSec: number; endSec: number } {
   const { sampleRate, numberOfChannels } = buffer;
   const start = Math.floor((timing.sourceOffsetSec ?? 0) * sampleRate);
   const end = Math.min(buffer.length, start + Math.ceil(timing.sourceDurationSec * sampleRate));

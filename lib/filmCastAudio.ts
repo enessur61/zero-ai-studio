@@ -15,14 +15,18 @@ export function audioFileDataUrl(blob: Blob): Promise<string> {
   });
 }
 
-function variation(samples: Float32Array): number {
-  let high = -Infinity, low = Infinity;
+/** Rank only channels with a usable changing signal. Capped energy prevents
+ * isolated outliers from winning over sustained speech. PCM was validated first. */
+function speechEnergy(samples: Float32Array, sampleRate: number): number {
+  let energy = 0, active = 0, high = -Infinity, low = Infinity;
   for (const sample of samples) {
-    if (!Number.isFinite(sample)) continue;
+    if (Math.abs(sample) < 0.001) continue;
+    active++;
     high = Math.max(high, sample);
     low = Math.min(low, sample);
+    energy += Math.min(1, sample * sample);
   }
-  return high - low;
+  return active >= Math.ceil(0.02 * sampleRate) && high - low >= 0.002 ? energy : -1;
 }
 
 /** Brief, authored speech boundaries keep replies natural without long silent gaps. */
@@ -53,31 +57,49 @@ export async function renderFilmCast(
   const gaps = turns.map((turn, index) => index ? Math.round(context.sampleRate * castGapSeconds(turns[index - 1], turn)) : 0);
   const peakGains: number[] = new Array(turns.length);
   let length = gaps.reduce((sum, gap) => sum + gap, 0);
-  async function prepareClip(index: number, url: string) {
+  const archivedPcm = new Map<string, { clip: Float32Array; gain: number }>();
+  async function prepareClip(index: number, url: string, linked = false) {
     signal?.throwIfAborted();
     const turn = turns[index];
-    const audio = await decode(url, signal);
-    signal?.throwIfAborted();
-    if (audio.sampleRate !== context.sampleRate || audio.duration > 90 || !hasUsableVoiceSignal(audio)) {
-      throw new Error(`Ungültige oder stumme Aufnahme für ${speakerLabel(turn.speakerId)}.`);
+    let prepared = linked ? archivedPcm.get(url) : undefined;
+    if (!prepared) {
+      const audio = await decode(url, signal);
+      signal?.throwIfAborted();
+      if (audio.sampleRate !== context.sampleRate || audio.duration > 90 || !hasUsableVoiceSignal(audio)) {
+        throw new Error(`Ungültige oder stumme Aufnahme für ${speakerLabel(turn.speakerId)}.`);
+      }
+      inspectVoiceBuffer(audio);
+      let best: Float32Array | undefined;
+      let bestEnergy = -1;
+      for (let channel = 0; channel < audio.numberOfChannels; channel++) {
+        const samples = audio.getChannelData(channel);
+        const energy = speechEnergy(samples, audio.sampleRate);
+        if (energy > bestEnergy) { best = samples; bestEnergy = energy; }
+      }
+      if (!best) throw new Error(`Kein hörbares Sprachsignal für ${speakerLabel(turn.speakerId)}.`);
+      const timing = fitVideoVoiceTiming(audio.duration, audio.duration, 0, audio.duration);
+      const selected = best;
+      const { startSec, endSec } = voiceCaptionWindow({
+        sampleRate: audio.sampleRate, length: audio.length, numberOfChannels: 1,
+        getChannelData: () => selected,
+      }, timing);
+      const from = Math.max(0, Math.floor((startSec - 0.035) * audio.sampleRate));
+      const to = Math.min(audio.length, Math.ceil((endSec + 0.045) * audio.sampleRate));
+      const clip = selected.subarray(from, to);
+      if (speechEnergy(clip, audio.sampleRate) < 0) throw new Error(`Kein hörbares Sprachsignal für ${speakerLabel(turn.speakerId)}.`);
+      prepared = { clip, gain: inspectVoicePcm([clip]).gain };
+      if (linked) archivedPcm.set(url, prepared);
     }
-    inspectVoiceBuffer(audio);
-    const timing = fitVideoVoiceTiming(audio.duration, audio.duration, 0, audio.duration);
-    const { startSec, endSec } = voiceCaptionWindow(audio, timing);
-    const from = Math.max(0, Math.floor((startSec - 0.035) * audio.sampleRate));
-    const to = Math.min(audio.length, Math.ceil((endSec + 0.045) * audio.sampleRate));
-    const clip = Array.from({ length: audio.numberOfChannels }, (_, channel) => audio.getChannelData(channel).subarray(from, to))
-      .reduce((loudest, candidate) => variation(candidate) > variation(loudest) ? candidate : loudest);
-    if (variation(clip) < 0.002) throw new Error(`Kein hörbares Sprachsignal für ${speakerLabel(turn.speakerId)}.`);
-    length += clip.length;
+    length += prepared.clip.length;
     if (length > Math.min(context.sampleRate * 90, (12 * 1024 * 1024 - 44) / 2)) throw new Error('Der Rollenmix ist länger als 90 Sekunden. Bitte die Szene teilen.');
-    clips[index] = clip;
-    peakGains[index] = inspectVoicePcm([clip]).gain;
+    clips[index] = prepared.clip;
+    peakGains[index] = prepared.gain;
   }
   // Validate and retain every linked take before requesting missing speech.
+  // Repeated exact archive links share read-only PCM within this mix only.
   // A failed archive read is not permission to synthesize a replacement.
   for (const [index, url] of sources.entries()) {
-    if (url !== undefined) await prepareClip(index, url);
+    if (url !== undefined) await prepareClip(index, url, true);
   }
   for (const [index, turn] of turns.entries()) {
     signal?.throwIfAborted();

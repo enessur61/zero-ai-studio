@@ -139,3 +139,67 @@ test('WAV serializer reads each channel once and preserves PCM16 interleaving', 
   pcm[1] = Float32Array.of(0);
   assert.throws(() => audioBufferToWavBlob(buffer), /Kanaldaten/);
 });
+
+async function captureArchivedMix(channels: Float32Array[], repetitions = 1) {
+  const sampleRate = 8000;
+  const input = { sampleRate, length: channels[0].length, numberOfChannels: channels.length,
+    duration: channels[0].length / sampleRate, getChannelData: (i: number) => channels[i] } as AudioBuffer;
+  let output: Float32Array | undefined;
+  let decodes = 0;
+  const original = globalThis.FileReader;
+  globalThis.FileReader = class {
+    result = 'data:audio/wav;base64,YQ==';
+    onload: (() => void) | null = null;
+    readAsDataURL(blob: Blob) { assert.equal(blob.type, 'audio/wav'); this.onload?.(); }
+  } as unknown as typeof FileReader;
+  try {
+    await renderFilmCast(Array.from({ length: repetitions }, () => turns[1]), [recorded], {
+      sampleRate, createBuffer: (_channels, length) => {
+        output = new Float32Array(length);
+        return { sampleRate, length, numberOfChannels: 1, getChannelData: () => output } as AudioBuffer;
+      },
+    }, async () => { decodes++; return input; }, async () => assert.fail('archived take must not synthesize'), id => id);
+    return { output: output!, decodes };
+  } finally { globalThis.FileReader = original; }
+}
+
+test('isolated full-scale impulses on an unused stereo channel never replace sustained speech', async () => {
+  const clicks = new Float32Array(800);
+  clicks[250] = -1; clicks[500] = 1;
+  const spoken = Float32Array.from({ length: 800 }, (_, i) => Math.sin(i * 0.21) * 0.15);
+  for (const channels of [[clicks, spoken], [spoken, clicks]]) {
+    const { output } = await captureArchivedMix(channels);
+    assert.deepEqual(output.subarray(40, 760), spoken.subarray(40, 760));
+  }
+  assert.equal(clicks[250], -1, 'source recording remains untouched');
+});
+
+test('channel selection favors sustained speech energy rather than a brief louder burst', async () => {
+  const burst = new Float32Array(800);
+  for (let i = 250; i < 430; i++) burst[i] = Math.sin(i * 0.33) * 0.28;
+  const spoken = Float32Array.from({ length: 800 }, (_, i) => Math.sin(i * 0.21) * 0.20);
+  const { output } = await captureArchivedMix([burst, spoken]);
+  assert.deepEqual(output.subarray(40, 760), spoken.subarray(40, 760));
+});
+
+test('repeated explicit takes reuse decoded PCM but keep each authored turn and gap', async () => {
+  const spoken = Float32Array.from({ length: 800 }, (_, i) => Math.sin(i * 0.21) * 0.15);
+  const { output, decodes } = await captureArchivedMix([spoken], 2);
+  assert.equal(decodes, 1);
+  assert.equal(output.length, 2400);
+  assert.deepEqual(output.subarray(40, 760), spoken.subarray(40, 760));
+  assert.ok(output.subarray(800, 1600).every(sample => sample === 0));
+  assert.deepEqual(output.subarray(1640, 2360), spoken.subarray(40, 760));
+});
+
+test('trimmed speech boundaries follow the selected channel, not noise on unused channels', async () => {
+  const selected = new Float32Array(8000);
+  for (let i = 1600; i < 4800; i++) selected[i] = Math.sin(i * 0.21) * 0.2;
+  const noise = new Float32Array(8000);
+  for (let i = 80; i < 400; i++) noise[i] = Math.sin(i * 0.33) * 0.1;
+  for (let i = 7440; i < 7920; i++) noise[i] = Math.sin(i * 0.33) * 0.1;
+  const mono = await captureArchivedMix([selected]);
+  const stereo = await captureArchivedMix([noise, selected]);
+  assert.ok(mono.output.length < selected.length);
+  assert.deepEqual(stereo.output, mono.output);
+});

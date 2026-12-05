@@ -11,10 +11,11 @@ export function speechMouthFrames(buffer: SpeechSamples, durationSec: number, pl
       !Number.isFinite(playbackRate) || playbackRate <= 0 || playbackRate > 1.15 ||
       !Number.isFinite(sourceOffsetSec) || sourceOffsetSec < 0 ||
       !Number.isInteger(fps) || fps < 1 || fps > 60 ||
-      !Number.isFinite(buffer.sampleRate) || buffer.sampleRate <= 0 ||
+      !Number.isFinite(buffer.sampleRate) || buffer.sampleRate <= 0 || buffer.sampleRate > 192000 ||
       !Number.isSafeInteger(buffer.length) || buffer.length < 1 ||
-      !Number.isInteger(buffer.numberOfChannels) || buffer.numberOfChannels < 1) return new Float32Array(0);
-  const channels = Array.from({ length: Math.min(2, buffer.numberOfChannels) }, (_, i) => buffer.getChannelData(i));
+      !Number.isInteger(buffer.numberOfChannels) || buffer.numberOfChannels < 1 || buffer.numberOfChannels > 8) return new Float32Array(0);
+  const channels = Array.from({ length: buffer.numberOfChannels }, (_, i) => buffer.getChannelData(i));
+  if (channels.some(channel => channel.length !== buffer.length)) return new Float32Array(0);
   const count = Math.ceil(durationSec * fps);
   const out = new Float32Array(count);
   const sourcePerFrame = buffer.sampleRate * playbackRate / fps;
@@ -23,15 +24,18 @@ export function speechMouthFrames(buffer: SpeechSamples, durationSec: number, pl
     const from = sourceOffset + Math.floor(frame * sourcePerFrame);
     const to = Math.min(buffer.length, sourceOffset + Math.ceil(Math.min((frame + 1) / fps, durationSec) * buffer.sampleRate * playbackRate));
     if (to <= from) continue;
-    const step = Math.max(1, Math.floor((to - from) / 96));
-    let energy = 0, samples = 0;
+    // Inspect the complete frame window: a fixed stride can alias PCM tones.
+    // Use the strongest channel, not an average diluted by silent channels.
+    let rms = 0;
     for (const channel of channels) {
-      for (let i = from; i < Math.min(to, channel.length); i += step) {
+      let energy = 0, samples = 0;
+      for (let i = from; i < to; i++) {
         const sample = channel[i];
         if (Number.isFinite(sample)) { energy += sample * sample; samples++; }
       }
+      if (samples) rms = Math.max(rms, Math.sqrt(energy / samples));
+      if (rms >= 0.212) break; // The mouth cue is already saturated.
     }
-    const rms = samples ? Math.sqrt(energy / samples) : 0;
     out[frame] = Math.max(0, Math.min(1, (rms - 0.012) * 5));
   }
   return out;
