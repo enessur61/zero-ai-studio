@@ -306,8 +306,11 @@ export async function runAutonomousFilmProduction(
         ? await services.loadArchivedClips(savedProject, signal)
         : new Map(renderScenes.map(scene => [scene.id, scene.videoUrl]));
     throwIfAborted(signal);
+    const archivePrefix = `/api/projects/${encodeURIComponent(savedProject.id)}/videos/`;
+    const isProjectArchive = (url: string | undefined) => typeof url === 'string' &&
+      url.startsWith(archivePrefix) && /^[a-zA-Z0-9_-]+$/.test(url.slice(archivePrefix.length));
     if (strict && (clipsBySceneId.size !== savedProject.scenes.length ||
-        savedProject.scenes.some(scene => !clipsBySceneId.get(scene.id)) ||
+        savedProject.scenes.some(scene => !isProjectArchive(clipsBySceneId.get(scene.id))) ||
         new Set(clipsBySceneId.values()).size !== savedProject.scenes.length)) {
       throw new Error('KI-Clip-Abdeckung unvollständig. Kein Storyboard-Ersatzexport im vollständigen Clip-Modus.');
     }
