@@ -10,6 +10,8 @@ export const GOAL_DESTINATIONS: ReadonlyArray<{ id: GoalDestination; label: stri
 ];
 export function suggestGoalDestination(text: string): GoalDestination {
   const value = text.normalize('NFKC').toLowerCase();
+  // A coding or analysis request about media is not itself a media production.
+  if (/\b(?:programmier\w*|debug\w*|typescript|javascript|python|repository|pull request|code|analysier\w*|recherchier\w*)\b/u.test(value)) return 'brain';
   // Prefer the complete production when it is explicitly requested.
   if (/\b(?:film\w*|drehbuch|serie\w*|episode\w*|kurzfilm\w*|video\w*)\b/u.test(value)) return 'director';
   const matches: GoalDestination[] = [];
