@@ -35,12 +35,17 @@
         "lib/cpuMp4Client.ts",
         "lib/videoRecorderMime.ts",
         "tests/cpuMp4Selection.test.ts",
-        "tests/videoRecorderMime.test.ts"
+        "tests/videoRecorderMime.test.ts",
+        "lib/audioDrivenScene.ts",
+        "lib/zeroGpuContracts.ts",
+        "tests/audioDrivenContract.test.ts"
       ],
       "tests": [
         "tests/cpuMp4Selection.test.ts",
         "tests/videoRecorderMime.test.ts",
-        "tests/localVideoCompositorRecorder.integration.test.mjs"
+        "tests/localVideoCompositorRecorder.integration.test.mjs",
+        "tests/zeroGpuContracts.test.ts",
+        "tests/audioDrivenContract.test.ts"
       ]
     },
     {
@@ -143,7 +148,8 @@
         "tests/voiceModelSelection.test.ts",
         "tests/productionVoiceIdentity.test.ts",
         "tests/narratorLineDirection.test.ts",
-        "tests/hybridNarrationContinuity.test.ts"
+        "tests/hybridNarrationContinuity.test.ts",
+        "tests/audioDrivenContract.test.ts"
       ]
     },
     {
@@ -160,7 +166,9 @@
         "tests/fullSceneClips.test.ts",
         "tests/zeroProductionRecovery.test.ts",
         "tests/productionSignature.test.ts",
-        "tests/productionResumeContracts.test.ts"
+        "tests/productionResumeContracts.test.ts",
+        "tests/zeroGpuContracts.test.ts",
+        "tests/audioDrivenContract.test.ts"
       ]
     },
     {

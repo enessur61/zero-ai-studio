@@ -64,13 +64,22 @@ export async function assertZeroGpuPcmWav(blob: Blob, maxDuration: number, error
   }
   if (offset !== v.byteLength || !foundFmt || !foundData || !data || data % align || data/rate > maxDuration || data/rate < minDuration) throw fail();
   if (requireSignal) {
-    let high = -Infinity, low = Infinity;
-    for (let offset = dataStart; offset < dataStart + data && high - low < 32; offset += 2) {
-      const sample = v.getInt16(offset, true);
-      high = Math.max(high, sample);
-      low = Math.min(low, sample);
+    // As in the decoded voice check, require changing PCM in a single channel
+    // with at least 20 ms of active samples. Interleaved DC offsets or one
+    // click must not authorize an audio-driven GPU request.
+    const minimumActiveSamples = Math.ceil(0.02 * rate / align);
+    for (let channel = 0; channel < align / 2; channel++) {
+      let high = -Infinity, low = Infinity, active = 0;
+      for (let offset = dataStart + channel * 2; offset < dataStart + data; offset += align) {
+        const sample = v.getInt16(offset, true);
+        if (Math.abs(sample) < 32) continue;
+        active++;
+        high = Math.max(high, sample);
+        low = Math.min(low, sample);
+        if (active >= minimumActiveSamples && high - low >= 64) return;
+      }
     }
-    if (high - low < 32) throw fail();
+    throw fail();
   }
 }
 

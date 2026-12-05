@@ -1,3 +1,4 @@
+import { LTX_SCENE_MAX_SECONDS, LTX_SCENE_MIN_SECONDS } from '../src/zero/core/mediaContracts.ts';
 import { audioBufferToWavBlob } from './localAudioSynth.ts';
 import { assertCompleteVoiceTiming, fitDecodedVoiceTiming, hasUsableVoiceSignal } from './videoAudioMix.ts';
 import { fitVoiceAudioBuffer } from './fitVoiceAudioBuffer.ts';
@@ -15,11 +16,11 @@ export async function buildAudioDrivenSceneWav(
   signal?: AbortSignal,
 ): Promise<Blob> {
   signal?.throwIfAborted();
-  const duration = Math.max(frameDurationSec, clipDurationSec, 1);
+  const duration = Math.max(frameDurationSec, clipDurationSec, LTX_SCENE_MIN_SECONDS);
   const rate = input.sampleRate;
   const channels = input.numberOfChannels;
   if (!Number.isFinite(frameDurationSec) || frameDurationSec <= 0 ||
-      !Number.isFinite(clipDurationSec) || clipDurationSec <= 0 || duration > 15 ||
+      !Number.isFinite(clipDurationSec) || clipDurationSec <= 0 || duration > LTX_SCENE_MAX_SECONDS ||
       !Number.isInteger(rate) || rate < 8000 || rate > 48000 ||
       !Number.isInteger(channels) || channels < 1 || channels > 2) throw new Error('LTX Audio: ungültige Szenenlänge oder PCM-Format.');
   inspectVoiceBuffer(input);
@@ -42,7 +43,7 @@ export async function buildAudioDrivenSceneWav(
     if (quality.gain < 1) for (let index = 0; index < count; index++) samples[index] *= quality.gain;
   }
   const wav = audioBufferToWavBlob(output);
-  await assertZeroGpuPcmWav(wav, 15, 'LTX Audio: vollständige hörbare Szenen-WAV fehlt.', true, 1);
+  await assertZeroGpuPcmWav(wav, LTX_SCENE_MAX_SECONDS, 'LTX Audio: vollständige hörbare Szenen-WAV fehlt.', true, LTX_SCENE_MIN_SECONDS);
   signal?.throwIfAborted();
   return wav;
 }
