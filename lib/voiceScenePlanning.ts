@@ -1,24 +1,26 @@
-import { MAX_VOICE_PLAYBACK_RATE } from './videoAudioMix.ts';
+import { LTX_SCENE_MIN_SECONDS, MAX_VOICE_PLAYBACK_RATE } from '../src/zero/core/mediaContracts.ts';
 
 export interface VoiceScene { id: string; durationSec: number; audioDataUrl?: string; }
 export interface VoiceScenePlan<T> { scenes: T[]; warnings: string[]; }
 
 /** Preserve order and the original total when possible; use spare scene time before extending. */
 export function planVoiceSceneDurations<T extends VoiceScene>(
-  scenes: readonly T[], measured: ReadonlyMap<string, number>, maxDuration = 1200, maxSceneDuration = maxDuration,
+  scenes: readonly T[], measured: ReadonlyMap<string, number>, maxDuration = 1200, maxSceneDuration = maxDuration, minSceneDuration = 2,
 ): VoiceScenePlan<T> {
-  if (!Number.isInteger(maxDuration) || maxDuration < 2 || maxDuration > 1200) throw new RangeError('Ungültiges Filmlimit.');
+  if (!Number.isInteger(minSceneDuration) || minSceneDuration < 1 || !Number.isInteger(maxSceneDuration) || maxSceneDuration < minSceneDuration || maxSceneDuration > 1200) throw new RangeError('Ungültiges Szenenlimit.');
+  if (!Number.isInteger(maxDuration) || maxDuration < minSceneDuration || maxDuration > 1200) throw new RangeError('Ungültiges Filmlimit.');
   const ids = new Set(scenes.map(s => s.id));
   if (ids.size !== scenes.length || scenes.some(s => !Number.isFinite(s.durationSec) || s.durationSec <= 0)) throw new RangeError('Ungültige Szenen-Timeline.');
-  const durations = scenes.map(s => Math.max(2, Math.round(s.durationSec)));
+  const durations = scenes.map(s => Math.max(minSceneDuration, Math.round(s.durationSec)));
+  const sceneFloors = durations.map(duration => Math.min(2, duration));
   const originalTotal = durations.reduce((sum,d) => sum+d,0);
   if (originalTotal > maxDuration) throw new RangeError('Szenen überschreiten das Filmlimit.');
   if (durations.some(duration => duration > maxSceneDuration)) throw new RangeError('Eine Szene überschreitet das gewählte Clip-Limit.');
   const minimumsAtRate = (rate: number) => scenes.map((scene,i) => {
-    if (!scene.audioDataUrl) return 2;
+    if (!scene.audioDataUrl) return sceneFloors[i];
     const duration = measured.get(scene.id);
     // Unmeasured audio is not a donor: its existing scene time is protected.
-    return typeof duration === 'number' && Number.isFinite(duration) && duration > 0 ? Math.max(2, Math.min(maxSceneDuration, Math.ceil(duration / rate))) : durations[i];
+    return typeof duration === 'number' && Number.isFinite(duration) && duration > 0 ? Math.max(sceneFloors[i], Math.min(maxSceneDuration, Math.ceil(duration / rate))) : durations[i];
   });
   let minimums = minimumsAtRate(1);
   const sum = (values: number[]) => values.reduce((total, value) => total + value, 0);
@@ -55,7 +57,7 @@ export function planVoiceSceneDurations<T extends VoiceScene>(
   const total=durations.reduce((sum,d)=>sum+d,0);
   const warnings:string[]=[];
   if (total!==originalTotal) warnings.push(`Sprecher-Timeline: Filmlänge von ${originalTotal}s auf ${total}s angepasst.`);
-  else if (durations.some((d,i)=>d!==Math.max(2,Math.round(scenes[i].durationSec)))) warnings.push('Sprecher-Timeline: verfügbare Szenenzeit neu verteilt; Filmlänge unverändert.');
+  else if (durations.some((d,i)=>d!==Math.max(minSceneDuration,Math.round(scenes[i].durationSec)))) warnings.push('Sprecher-Timeline: verfügbare Szenenzeit neu verteilt; Filmlänge unverändert.');
   scenes.forEach((s,i)=>{
     const duration=measured.get(s.id);
     if (s.audioDataUrl && typeof duration==='number' && Number.isFinite(duration) && duration>durations[i]) {
@@ -89,7 +91,8 @@ export async function prepareVoiceSceneTiming<T extends VoiceScene>(
     }
   }
   signal?.throwIfAborted();
-  const budget = maxSceneDuration === undefined ? undefined : scenes.reduce((sum, scene) => sum + Math.max(2, Math.round(scene.durationSec)), 0);
-  const plan=planVoiceSceneDurations(scenes,measured,budget,maxSceneDuration);
+  const minSceneDuration = maxSceneDuration === undefined ? 2 : LTX_SCENE_MIN_SECONDS;
+  const budget = maxSceneDuration === undefined ? undefined : scenes.reduce((sum, scene) => sum + Math.max(minSceneDuration, Math.round(scene.durationSec)), 0);
+  const plan=planVoiceSceneDurations(scenes,measured,budget,maxSceneDuration,minSceneDuration);
   return {...plan,warnings:[...warnings,...plan.warnings]};
 }
