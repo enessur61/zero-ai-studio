@@ -560,7 +560,9 @@ export default function App() {
           {goalNotice && <p role="status" className="zero-surface mb-3 p-3 text-xs text-slate-300">{goalNotice}</p>}
           <StudioLoadErrorBoundary>
           <Suspense fallback={<div className="flex min-h-[40vh] items-center justify-center gap-3 text-sm text-slate-400"><Loader2 className="h-5 w-5 animate-spin text-rose-400" />Studio wird geladen…</div>}>
-          {activeTab === 'create' && <CreateView onNavigate={navigateTo} onOpenGoal={openWorkspaceGoal} />}
+          {shouldKeepStudioMounted(activeTab, visitedStudios, ['create']) && (
+            <div hidden={activeTab !== 'create'}><CreateView onNavigate={navigateTo} onOpenGoal={openWorkspaceGoal} /></div>
+          )}
 
           {activeTab === 'home' && (
             <HomeView
