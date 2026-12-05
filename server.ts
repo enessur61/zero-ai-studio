@@ -291,6 +291,12 @@ async function markGeminiQuotaExhausted(
     await authStore().markGeminiQuotaExhausted(modelId, quota.lastResetDate ?? '');
   }
 }
+
+const geminiModelTestQuota = {
+  reserve: reserveZeroBudgetModelAllowed,
+  markExhausted: markGeminiQuotaExhausted,
+};
+
 // Baseline browser security headers. CSP starts in report-only mode so external
 // model assets and media can be audited without unexpectedly breaking the PWA.
 app.use((_req, res, next) => {
@@ -935,7 +941,7 @@ app.get('/api/models/ios-runtime', asyncRoute(async (_req, res) => {
 
 app.post('/api/models/test-all', asyncRoute(async (_req, res) => {
   const db = await loadDb();
-  const result = await runAllModelTests(db);
+  const result = await runAllModelTests(db, geminiModelTestQuota);
   await saveDb(db);
   res.json({
     testedCount: result.testedCount,
@@ -1110,7 +1116,7 @@ app.post('/api/models/registry/register', asyncRoute(async (req, res) => {
       });
       registeredModels.push(model);
     } else {
-      const tested = await runLiveModelTest(model, db);
+      const tested = await runLiveModelTest(model, db, geminiModelTestQuota);
       registeredModels.push(tested);
     }
   }
@@ -1179,7 +1185,7 @@ app.post('/api/models/:id/test', asyncRoute(async (req, res) => {
   const db = await loadDb();
   const model = db.models.find((m) => m.id === req.params.id);
   if (!model) return res.status(404).json({ error: 'Modell nicht gefunden.' });
-  const tested = await runLiveModelTest(model, db);
+  const tested = await runLiveModelTest(model, db, geminiModelTestQuota);
   await saveDb(db);
   res.json({ model: tested, budgetGuard: db.budgetGuard });
 }));

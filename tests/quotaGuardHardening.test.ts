@@ -1,8 +1,12 @@
 import assert from 'node:assert/strict';
+import { runAllModelTests, runLiveModelTest } from '../server/adapters.ts';
+import { INITIAL_MODEL_CATALOG } from '../server/modelCatalog.ts';
+import type { ZeroDatabase } from '../server/store.ts';
 import {
   assertZeroBudgetModelAllowed,
   classifyProviderError,
   formatGermanApiError,
+  getGeminiClient,
   isExhaustedWithinCurrentDay,
   isQuotaExhaustionError,
   isQuotaOrRateLimitError,
@@ -213,6 +217,54 @@ function baseBudget(): BudgetGuardState {
   assert.equal(outcome3.persistedExhausted, false);
   assert.equal(outcome3.kind, 'transient');
   assert.equal(budget3.freeQuotaUsage[EMBEDDING_MODEL].exhausted, false, 'a 503 must never lock the quota');
+}
+
+{
+  const catalogModel = INITIAL_MODEL_CATALOG.find((model) => model.id === MODEL);
+  assert.ok(catalogModel);
+  const model = structuredClone(catalogModel);
+  const db = { models: [model], budgetGuard: baseBudget() } as ZeroDatabase;
+
+  process.env.GEMINI_API_KEY = 'synthetic-test-key';
+  process.env.ZERO_GEMINI_FREE_TIER_ONLY = 'true';
+  const client = getGeminiClient();
+  const events: string[] = [];
+  client.models.generateContent = async () => {
+    events.push('provider');
+    throw new Error('429 daily quota exhausted');
+  };
+
+  let reservationAllowed = false;
+  const quota = {
+    async reserve(modelId: string, action: string, targetDb: ZeroDatabase) {
+      assert.equal(modelId, MODEL);
+      assert.equal(action, 'MODEL_HEALTH_TEST');
+      assert.equal(targetDb, db);
+      events.push('reserve');
+      if (!reservationAllowed) throw new Error('Reservation unavailable');
+      targetDb.budgetGuard.freeQuotaUsage[modelId].requestsToday++;
+    },
+    async markExhausted(modelId: string, targetDb: ZeroDatabase) {
+      assert.equal(modelId, MODEL);
+      assert.equal(targetDb, db);
+      events.push('lock');
+      targetDb.budgetGuard.freeQuotaUsage[modelId].exhausted = true;
+    },
+  };
+
+  await runLiveModelTest(model, db, quota);
+  assert.deepEqual(events, ['reserve']);
+
+  events.length = 0;
+  reservationAllowed = true;
+  await runAllModelTests(db, quota);
+  assert.deepEqual(events, ['reserve', 'provider', 'lock']);
+  assert.equal(db.budgetGuard.freeQuotaUsage[MODEL].requestsToday, 1);
+  assert.equal(model.status, 'FREE-TIER AUSGESCHÖPFT');
+
+  events.length = 0;
+  await runLiveModelTest(model, db, quota);
+  assert.deepEqual(events, []);
 }
 
 console.log('Quota guard hardening tests passed.');
