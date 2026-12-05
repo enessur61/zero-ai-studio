@@ -1,4 +1,4 @@
-import { assertPersistedSceneMedia, samePreparedScene, sceneVoiceIdentity } from '../src/zero/compiler/persistedSceneContract.ts';
+import { assertPersistedSceneMedia, samePreparedScene, sameSceneVoice } from '../src/zero/compiler/persistedSceneContract.ts';
 import { compileProductionGraph, MAX_PRODUCTION_SECONDS } from './productionGraph.ts';
 import { sceneSpeechIdentity, sceneSpeechText } from './sceneSpeech.ts';
 import { MAX_VIDEO_EXPORT_BYTES } from './videoValidation.ts';
@@ -145,7 +145,7 @@ export async function runAutonomousFilmProduction(
 
   let plannedScenes = scenes;
   const resumePreparedTimeline = services.resumeSavedProject && project.status === 'Schnittbereit';
-  const narrationChanged = scenes.some((scene, index) => sceneVoiceIdentity(scene) !== sceneVoiceIdentity(project.scenes[index]));
+  const narrationChanged = scenes.some((scene, index) => !sameSceneVoice(scene, project.scenes[index]));
   const strict = Boolean(services.prepareFullClips);
   if (services.measureVoiceDuration && !services.loadArchivedClips && (!resumePreparedTimeline || narrationChanged) && scenes.some(scene => Boolean(scene.audioDataUrl))) {
     throwIfAborted(signal);
