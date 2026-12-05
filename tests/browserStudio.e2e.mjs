@@ -121,12 +121,19 @@ try {
 
   // Audio Studio: generate a local fixture, switch project targets, and save without provider requests.
   await openStudio('AUDIO STUDIO', 'ZERO AUDIO STUDIO');
-  const voiceover = main.getByPlaceholder('Deutschen oder mehrsprachigen Sprechertext eingeben...');
+  // Other studios may remain mounted but hidden. Scope to the visible TTS form,
+  // and explicitly leave AUTO before exercising the locally fulfilled Gemini fixture.
+  const ttsForm = main.locator('form').filter({ has: page.getByRole('heading', { name: 'Text-to-Speech & Voiceover', exact: true }) });
+  const voiceover = ttsForm.getByPlaceholder('Deutschen oder mehrsprachigen Sprechertext eingeben...');
+  const ttsModel = ttsForm.getByRole('combobox').filter({ has: page.locator('option[value="lite"]') });
+  const voiceProfile = ttsForm.getByRole('combobox').filter({ has: page.locator('option[value="Charon"]') });
   await voiceover.fill('ZERO Browser-Test: lokale UI-Eingabe.');
-  await main.locator('select').first().selectOption('Charon');
-  await main.getByRole('button', { name: /Gemini WAV/ }).click();
-  await main.locator('audio[src^="data:audio/wav"]').waitFor();
-  const projectTarget = main.locator('select').nth(2);
+  await ttsModel.selectOption('lite');
+  assert.equal(await ttsModel.inputValue(), 'lite');
+  await voiceProfile.selectOption('Charon');
+  await ttsForm.getByRole('button', { name: /Gemini WAV/ }).click();
+  await ttsForm.locator('audio[src^="data:audio/wav"]').waitFor();
+  const projectTarget = ttsForm.getByRole('combobox').filter({ has: page.locator('option[value=""]', { hasText: 'Projekt auswählen' }) });
   await projectTarget.selectOption(createdAudioProjectId);
   assert.equal(await projectTarget.inputValue(), createdAudioProjectId, 'Audio target switch must select the requested project');
   await main.getByRole('button', { name: 'In Projekt speichern', exact: true }).click();
@@ -193,9 +200,9 @@ try {
   // Restore the persisted voiceover back into Audio Studio without another TTS request.
   await persistedAudioPlayers.first().locator('xpath=..').getByRole('button', { name: 'Im Audio Studio öffnen' }).click();
   await main.getByRole('heading', { name: 'ZERO AUDIO STUDIO', exact: true }).waitFor();
-  await main.locator('audio[src^="data:audio/wav"]').waitFor();
-  assert.equal(await main.locator('textarea').first().inputValue(), 'ZERO Browser-Test: lokale UI-Eingabe.', 'Restored audio must repopulate the complete saved voiceover text');
-  assert.equal(await main.locator('select').first().inputValue(), 'Charon', 'Restored audio should restore its voice profile');
+  await ttsForm.locator('audio[src^="data:audio/wav"]').waitFor();
+  assert.equal(await voiceover.inputValue(), 'ZERO Browser-Test: lokale UI-Eingabe.', 'Restored audio must repopulate the complete saved voiceover text');
+  assert.equal(await voiceProfile.inputValue(), 'Charon', 'Restored audio should restore its voice profile');
   assert.deepEqual(providerRequests, [], 'Restoring an audio asset must not call any provider');
 
   // Music Studio: render a local on-device SFX through WebAudio, not AI composition.
