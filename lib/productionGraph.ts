@@ -1,3 +1,4 @@
+import { createVideoFramePlan, VIDEO_EXPORT_FPS } from './videoFramePlan.ts';
 import { LTX_SCENE_MAX_SECONDS, LTX_MAX_SCENES } from '../src/zero/core/mediaContracts.ts';
 /** Offline compiler for the existing film pipeline. A plan describes potential
  * dependencies only: it is not permission to call a provider or reuse a clip. */
@@ -40,6 +41,9 @@ export function compileProductionGraph(scenes: readonly SceneInput[], mode: Prod
     if (scenes.length > MAX_FULL_CLIP_SCENES) throw new Error('Vollständiger LTX-Clip-Modus: höchstens 120 Szenen und 1200 Sekunden.');
     if (scenes.some(scene => scene.durationSec > MAX_FULL_CLIP_SECONDS)) throw new Error('LTX 2.3 unterstützt hier höchstens 10 Sekunden pro Szene. Längere Szenen müssen vor der KI-Produktion geteilt werden.');
   }
+  const framePlan = createVideoFramePlan(scenes.map(scene => scene.durationSec), VIDEO_EXPORT_FPS);
+  const missingFrame = framePlan.findIndex(entry => entry.frameCount <= 0);
+  if (missingFrame !== -1) throw new Error(`Szene „${scenes[missingFrame].title}“ erhält bei ${VIDEO_EXPORT_FPS} fps kein Videobild. Bitte Szenendauer verlängern.`);
   const nodes: ProductionNode[] = [];
   for (const scene of scenes) {
     nodes.push({ id: idFor(scene, 'image'), kind: 'image', sceneId: scene.id, dependsOn: [] },
