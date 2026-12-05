@@ -5,6 +5,8 @@ import { availableParallelism } from 'node:os';
 import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { hashDevelopmentEnvironment } from './cacheInputs.mjs';
+
 const root = fileURLToPath(new URL('../..', import.meta.url));
 const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 });
 const [mode = 'plan', base = 'HEAD', owner] = process.argv.slice(2);
@@ -33,6 +35,7 @@ function schedule(ids) {
   while (remaining.size) {
     const ready = [...remaining].filter(id => (jobs.get(id).after ?? []).every(dep => jobs.has(dep) && !remaining.has(dep)));
     if (!ready.length) throw new Error('Task dependency is missing or cyclic');
+    ready.sort((first, second) => (jobs.get(first).priority ?? 100) - (jobs.get(second).priority ?? 100));
     waves.push(ready);
     ready.forEach(id => remaining.delete(id));
   }
@@ -50,7 +53,7 @@ if (mode === 'check') {
   const conflicts = changed.filter(file => fileOwners.get(file) !== owner);
   console.log(JSON.stringify({ owner, changed, conflicts }));
   process.exitCode = Number(conflicts.length > 0);
-} else if (mode === 'plan' || mode === 'verify') {
+} else if (mode === 'plan' || mode === 'verify' || mode === 'retry') {
   const relevant = changed.filter(file => !/^(?:AGENTS\.md|ZERO_PROGRESS\.md|ZERO_MASTER_PLAN\.md|README\.md|docs\/.+\.md)$/.test(file));
   const unknown = relevant.filter(file => !fileOwners.has(file));
   const selected = new Set(relevant.map(file => fileOwners.get(file)).filter(Boolean));
@@ -62,7 +65,7 @@ if (mode === 'check') {
   if (mode === 'plan') console.log(JSON.stringify(plan, null, 2));
   else await verify(plan);
 } else {
-  throw new Error('Use plan, check or verify');
+  throw new Error('Use plan, check, verify or retry');
 }
 
 function fullTestCommands() {
@@ -87,14 +90,13 @@ function run(binary, args, label) {
       const ms = Math.round(performance.now() - start);
       const passed = status === 0;
       console.log(`${passed ? 'PASS' : 'FAIL'} ${label} (${ms} ms)`);
-      if (!passed) {
-        console.error(output);
-        const diagnostic = output.includes('ERR_MODULE_NOT_FOUND') ? 'Check lockfile dependencies and imports.' :
-          output.includes('AssertionError') ? 'Reproduce the listed assertion in its owning test.' :
-          'Inspect the command output before retrying.';
-        console.error(diagnostic);
-      }
-      resolve({ label, status, signal, ms, passed });
+      const failure = passed ? undefined :
+        signal ? 'interrupted' :
+          /ERR_MODULE_NOT_FOUND|Cannot find module/.test(output) ? 'dependency' :
+            /AssertionError|ERR_ASSERTION/.test(output) ? 'regression' :
+              /error TS\d+/.test(output) ? 'typescript' : 'execution';
+      if (failure) console.error(`[${failure}] ${label}\n${output}`);
+      resolve({ label, status, signal, ms, passed, failure });
     });
   });
 }
@@ -107,10 +109,10 @@ async function verify(plan) {
   mkdirSync(lock);
   const stateFile = join(stateDir, 'latest.json');
   const started = performance.now();
-  const env = createHash('sha256');
-  for (const name of Object.keys(process.env).sort()) env.update(JSON.stringify([name, process.env[name]]));
   function fingerprint() {
-    const hash = createHash('sha256').update(env.copy().digest()).update(process.version).update(process.platform).update(process.arch);
+    const environment = hashDevelopmentEnvironment(root);
+    if (!environment) return null;
+    const hash = createHash('sha256').update(environment).update(process.version).update(process.platform).update(process.arch);
     hash.update(git('rev-parse', 'HEAD')).update(git('diff', '--binary', 'HEAD', '--'));
     for (const file of splitPaths(git('ls-files', '-z', '--others', '--exclude-standard')).sort()) {
       // Symlink content cannot be fingerprinted safely through an untracked path.
@@ -127,7 +129,7 @@ async function verify(plan) {
     const key = fingerprint();
     let previous;
     try { previous = JSON.parse(readFileSync(stateFile, 'utf8')); } catch { /* start without cached tests */ }
-    const cached = process.env.ZERO_DEV_REUSE === '1' && key && previous?.key === key && Array.isArray(previous.passedTests) ? previous.passedTests : [];
+    const cached = (mode === 'retry' || process.env.ZERO_DEV_REUSE === '1') && key && previous?.key === key && Array.isArray(previous.passedTests) ? previous.passedTests : [];
     function checkpoint() {
       if (key !== fingerprint()) throw new Error('Workspace changed during verification; rerun after agent writes finish');
       const summary = { plan, key, elapsedMs: Math.round(performance.now() - started), results,
@@ -137,7 +139,8 @@ async function verify(plan) {
       renameSync(temporary, stateFile);
       return summary;
     }
-    const waves = plan.full ? [fullTestCommands().flat()] : plan.waves.map(wave => wave.flatMap(id => jobs.get(id).tests));
+    const waves = plan.full ? [[...fullTestCommands().flat(), ...tasks.flatMap(task => task.tests)]]
+      : plan.waves.map(wave => wave.flatMap(id => jobs.get(id).tests));
     for (const wave of waves) {
       const queue = [...new Set(wave)].filter(file => !completedTests.has(file));
       let next = 0;
