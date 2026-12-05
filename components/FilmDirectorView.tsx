@@ -289,10 +289,11 @@ export function FilmDirectorView({
     if (!onTaskChange) return;
     const controller = productionAbortControllerRef.current;
     if (directing) onTaskChange({ state: 'running', ...productionProgress, projectId: activeProject?.id, cancel: () => { if (controller && productionAbortControllerRef.current === controller) controller.abort(); } });
+    else if (savingRoleTake || savingGeminiVoice) onTaskChange({ state: 'running', label: savingRoleTake ? 'Rollenaufnahme wird verarbeitet und zugeordnet' : 'Rollenstimme wird gespeichert', percent: 0 });
     else if (activePause) onTaskChange({ state: 'interrupted', label: activePause.message, percent: productionProgress.percent, projectId: activePause.projectId });
     else if (productionVideo) onTaskChange({ state: 'ready', label: 'MP4 in Film Director speichern / teilen', percent: 100, projectId: productionVideoProjectId });
     else onTaskChange(null);
-  }, [onTaskChange, directing, productionProgress, activePause, productionVideo, productionVideoProjectId, activeProject?.id]);
+  }, [onTaskChange, directing, savingRoleTake, savingGeminiVoice, productionProgress, activePause, productionVideo, productionVideoProjectId, activeProject?.id]);
   const canResumeEpisode = activeProject && (activeProject.directorMode === 'ltx-full' ||
     (activeProject.directorMode === 'storyboard' && ['Konzept', 'In Produktion'].includes(activeProject.status)) || Boolean(activePause));
   videoShareGateRef.current.updateCurrent(productionVideo, productionVideoProjectId, activeProject?.id ?? '');
@@ -1261,7 +1262,7 @@ export function FilmDirectorView({
         project = updated;
         onProjectUpdated(updated);
       }
-      if (assetId && !project.assets.some(asset => linkedRoleTakeMatches(asset, { ...turn, audioAssetId: assetId }))) throw new Error('Die Rollenaufnahme ist nicht im Projekt verfügbar.');
+      if (assetId && !project.assets.some(asset => linkedRoleTakeMatches(asset, { ...turn, audioAssetId: assetId }))) throw new Error('Die Rollenaufnahme ist nicht verfügbar oder passt nicht zur Rolle und Zeile.');
       const currentTurn = project.scenes.find(scene => scene.id === sceneId)?.speechTurns?.[turnIndex];
       if (!currentTurn || currentTurn.speakerId !== turn.speakerId || currentTurn.text !== turn.text || currentTurn.audioAssetId !== turn.audioAssetId) {
         throw new Error('Die Rollen-Zeile wurde zwischenzeitlich geändert. Bitte ordne die gespeicherte Aufnahme erneut zu.');
@@ -1897,8 +1898,8 @@ export function FilmDirectorView({
                               disabled={savingRoleTake || directing} onChange={event => void saveRoleTake(sc.id, index, event.target.value)}
                               className="w-full min-h-[44px] rounded-lg bg-[#11151E] px-2 text-xs text-white">
                               <option value="">{turn.geminiVoice ? 'Gemini-Stimme verwenden' : turn.speakerId === 'narrator' ? 'Erzähler automatisch vertonen' : 'Rollenaufnahme auswählen'}</option>
-                              {(activeProject.assets ?? []).filter(asset => asset.type === 'audio').map(asset => (
-                                <option key={asset.id} value={asset.id}>{asset.title}</option>
+                              {(activeProject.assets ?? []).filter(asset => asset.type === 'audio' && (asset.id === turn.audioAssetId || linkedRoleTakeMatches(asset, { ...turn, audioAssetId: asset.id }))).map(asset => (
+                                <option key={asset.id} value={asset.id} disabled={!linkedRoleTakeMatches(asset, { ...turn, audioAssetId: asset.id })}>{asset.title}{!linkedRoleTakeMatches(asset, { ...turn, audioAssetId: asset.id }) ? ' · passt nicht mehr' : ''}</option>
                               ))}
                             </select>
                             <details>
