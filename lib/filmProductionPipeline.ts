@@ -1,3 +1,4 @@
+import { compileProductionGraph, MAX_PRODUCTION_SECONDS } from './productionGraph.ts';
 import { sceneSpeechIdentity, sceneSpeechText } from './sceneSpeech.ts';
 import { MAX_VIDEO_EXPORT_BYTES } from './videoValidation.ts';
 import { prepareVoiceSceneTiming } from './voiceScenePlanning.ts';
@@ -8,7 +9,7 @@ import { ltx23ClipDuration, MAX_LTX_SCENE_DURATION_SEC } from './fullSceneClips.
 import type { FilmScene, StudioProject } from '../src/types/zero.ts';
 import type { VideoRenderResult } from './localVideoCompositor.ts';
 
-export const FILM_PRODUCTION_MAX_DURATION_SEC = 1200;
+export const FILM_PRODUCTION_MAX_DURATION_SEC = MAX_PRODUCTION_SECONDS;
 export const FILM_PRODUCTION_DEFAULT_DURATION_SEC = 80;
 export const FILM_PRODUCTION_MAX_WAN_CLIPS = 3;
 
@@ -87,18 +88,10 @@ export async function runAutonomousFilmProduction(
     throw new Error('ZERO hat keinen gültigen Szenenplan geliefert.');
   }
 
-  if (new Set(project.scenes.map(scene => scene.id)).size !== project.scenes.length || project.scenes.some(scene => !scene.id?.trim())) {
-    throw new Error('Der Szenenplan enthält ungültige oder doppelte Szenen-IDs.');
-  }
-  const totalDurationSec = project.scenes.reduce((sum, scene) => {
-    if (!Number.isFinite(scene.durationSec) || scene.durationSec <= 0) {
-      throw new Error(`Ungültige Szenendauer in „${scene.title}“.`);
-    }
-    return sum + scene.durationSec;
-  }, 0);
-  if (totalDurationSec > FILM_PRODUCTION_MAX_DURATION_SEC) {
-    throw new Error(`Produktion gestoppt: ${totalDurationSec}s überschreiten das harte 20-Minuten-Limit.`);
-  }
+  // Compile the actual saved/drafted timeline before requesting missing voices
+  // or clips. This does not grant provider access or establish archive validity.
+  const productionMode = services.prepareFullClips ? 'full-clips' : services.loadArchivedClips ? 'archive-cut' : 'storyboard';
+  compileProductionGraph(project.scenes, productionMode);
 
   const warnings = (draft.imageGenerationWarnings ?? []).filter(
     (warning): warning is string => typeof warning === 'string' && warning.trim().length > 0,
@@ -161,6 +154,7 @@ export async function runAutonomousFilmProduction(
     plannedScenes = planned.scenes;
     warnings.push(...planned.warnings);
   }
+  compileProductionGraph(plannedScenes, productionMode);
   if (strict) plannedScenes.forEach(scene => ltx23ClipDuration(scene.durationSec));
 
   // Generate no more than three Wan shots per episode. Worker-side daily and
