@@ -499,9 +499,10 @@ export async function inspectMp4Timeline(blob: Blob, signal?: AbortSignal, { all
     };
   });
   throwIfVideoAborted(signal);
-  const v = reports.find(x => x.kind === 'vide');
+  const videoTracks = reports.filter(x => x.kind === 'vide');
   const audioTracks = reports.filter(x => x.kind === 'soun');
-  if (!v || audioTracks.length > 1) throw Error('MP4 muss genau einen Videotrack und höchstens einen Audiotrack enthalten.');
+  if (videoTracks.length !== 1 || audioTracks.length > 1) throw Error('MP4 muss genau einen Videotrack und höchstens einen Audiotrack enthalten.');
+  const v = videoTracks[0];
   const a = audioTracks[0] ?? null;
   const movieSec = movie.duration ? movie.duration / movie.scale : null;
   const longestTrackDuration = Math.max(v.durationSec, a?.durationSec ?? 0);
