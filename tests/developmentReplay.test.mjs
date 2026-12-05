@@ -1,0 +1,62 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+function fixture(t) {
+  const root = mkdtempSync(join(tmpdir(), 'zero-replay-test-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const repo = join(root, 'repo');
+  mkdirSync(join(repo, 'tools/development'), { recursive: true });
+  const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' });
+  const put = (path, value) => writeFileSync(join(repo, path), value);
+  copyFileSync(new URL('../tools/development/replay.mjs', import.meta.url), join(repo, 'tools/development/replay.mjs'));
+  git('init', '-q'); git('config', 'user.email', 'test@example.invalid'); git('config', 'user.name', 'Test');
+  put('tools/development/tasks.json', JSON.stringify({ tasks: [{ id: 'a', files: ['a.txt', 'new.bin'] }, { id: 'b', files: ['b.txt'] }] }));
+  put('a.txt', 'old\n'); put('b.txt', 'old\n'); git('add', '.'); git('commit', '-qm', 'base');
+  const base = git('rev-parse', 'HEAD').trim();
+  put('a.txt', 'new\n'); put('new.bin', Buffer.from([0, 1, 255])); git('add', '.');
+  const patch = git('--literal-pathspecs', 'diff', '--no-ext-diff', '--no-textconv', '--no-color', '--no-renames', '--no-relative', '--src-prefix=a/', '--dst-prefix=b/', '--full-index', '--binary', base, '--', 'a.txt', 'new.bin');
+  const tree = git('write-tree').trim(); git('reset', '--hard', base);
+  const packet = { base, owner: 'a', changed: ['a.txt', 'new.bin'], omitted: [], patch };
+  function run(value = packet, apply = false) {
+    const path = join(root, 'packet.json'); writeFileSync(path, JSON.stringify(value));
+    return spawnSync(process.execPath, ['tools/development/replay.mjs', path, ...(apply ? ['--apply'] : [])], { cwd: repo, encoding: 'utf8' });
+  }
+  return { git, put, run, packet, tree, repo };
+}
+
+test('isolated verification leaves checkout unchanged; apply and resume preserve exact tree', t => {
+  const f = fixture(t);
+  let r = f.run(); assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(JSON.parse(r.stdout), { status: 'verified', base: f.packet.base, tree: f.tree, changed: f.packet.changed, testsVerified: false });
+  assert.equal(f.git('status', '--porcelain'), '');
+  r = f.run(f.packet, true); assert.equal(r.status, 0, r.stderr);
+  assert.equal(JSON.parse(r.stdout).status, 'applied'); assert.equal(f.git('write-tree').trim(), f.tree);
+  assert.deepEqual(readFileSync(join(f.repo, 'new.bin')), Buffer.from([0, 1, 255]));
+  r = f.run(f.packet, true); assert.equal(r.status, 0, r.stderr);
+  assert.equal(JSON.parse(r.stdout).status, 'already-applied');
+});
+
+test('stale base, partial packet and altered blob index are rejected before checkout writes', t => {
+  const f = fixture(t);
+  for (const packet of [{ ...f.packet, base: 'bad' }, { ...f.packet, omitted: ['a.txt'] },
+    { ...f.packet, patch: f.packet.patch.replace(/(index [a-f0-9]+\.\.)[a-f0-9]+/, '$1' + '1'.repeat(40)) }]) {
+    assert.notEqual(f.run(packet, true).status, 0);
+    assert.equal(f.git('status', '--porcelain'), '');
+  }
+});
+
+test('declared path mismatch, unauthorized owner and dirty checkout fail closed', t => {
+  const f = fixture(t);
+  for (const packet of [{ ...f.packet, changed: ['a.txt'] }, { ...f.packet, owner: 'b' }, { ...f.packet, owners: ['a', 'a'] }]) {
+    assert.notEqual(f.run(packet, true).status, 0);
+    assert.equal(f.git('status', '--porcelain'), '');
+  }
+  f.put('b.txt', 'user edits\n');
+  assert.notEqual(f.run(f.packet, true).status, 0);
+  assert.equal(readFileSync(join(f.repo, 'b.txt'), 'utf8'), 'user edits\n');
+  assert.equal(f.git('diff', '--cached'), '');
+});
