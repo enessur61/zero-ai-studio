@@ -7,16 +7,19 @@ export function sceneVisualIdentity(scene: FilmScene): string {
   return JSON.stringify([scene.title, scene.location, scene.timeOfDay, scene.cameraMovement,
     scene.characterIds, scene.soundCue, scene.imagePrompt, scene.videoPrompt]);
 }
-export function sceneVoiceIdentity(scene: FilmScene): string {
+function sceneVoiceIdentity(scene: FilmScene): string {
   const voice = scene.voiceover;
-  return JSON.stringify([sceneSpeechIdentity(scene), scene.audioDataUrl ?? null,
+  return JSON.stringify([sceneSpeechIdentity(scene),
     voice?.modelId ?? null, voice?.sourceText ?? null, voice?.castSignature ?? null]);
+}
+export function sameSceneVoice(previous: FilmScene, prepared: FilmScene): boolean {
+  return previous.audioDataUrl === prepared.audioDataUrl && sceneVoiceIdentity(previous) === sceneVoiceIdentity(prepared);
 }
 export function samePreparedScene(previous: FilmScene, prepared: FilmScene): boolean {
   return previous.id === prepared.id && previous.index === prepared.index &&
     previous.durationSec === prepared.durationSec && previous.imageUrl === prepared.imageUrl &&
     previous.subtitleText === prepared.subtitleText && sceneVisualIdentity(previous) === sceneVisualIdentity(prepared) &&
-    sceneVoiceIdentity(previous) === sceneVoiceIdentity(prepared);
+    sameSceneVoice(previous, prepared);
 }
 export function assertPersistedSceneMedia(expected: FilmScene, saved: FilmScene, strict: boolean): void {
   if (sceneVisualIdentity(expected) !== sceneVisualIdentity(saved)) {
@@ -25,7 +28,7 @@ export function assertPersistedSceneMedia(expected: FilmScene, saved: FilmScene,
   if ((saved.imageUrl && saved.imageUrl !== expected.imageUrl) || (strict && expected.imageUrl && !saved.imageUrl)) {
     throw new Error(`Bildreferenz in „${saved.title}“ wurde bei der Speicherung verändert. Kein Export gestartet.`);
   }
-  if (saved.audioDataUrl && sceneVoiceIdentity(expected) !== sceneVoiceIdentity(saved)) {
+  if (saved.audioDataUrl && !sameSceneVoice(expected, saved)) {
     throw new Error(`Stimmenidentität in „${saved.title}“ wurde bei der Speicherung verändert. Kein Export gestartet.`);
   }
 }
