@@ -21,7 +21,7 @@ const unique = values => [...new Set(values)];
 const phases = ['initial', 'after-repair', 'repair'];
 const statuses = ['passed', 'failed', 'unverified', 'not-matched', 'replay-rejected', 'applied', 'verified', 'not-verified'];
 const categories = ['regression', 'typescript', 'dependency', 'execution', 'interrupted'];
-const label = v => typeof v === 'string' && /^(?:tests\/[\w.-]{1,200}\.(?:ts|mjs)|TypeScript|Production build)$/.test(v);
+const label = v => typeof v === 'string' && /^(?:tests\/[\w.-]{1,200}\.(?:ts|mjs)|tools\/development\/turbo\.test\.mjs|TypeScript|Production build)$/.test(v);
 function portableEvents(history, base) {
   if (!Array.isArray(history) || history.length > 50) fail('Invalid recovery history');
   return history.filter(e => e?.head === base && sha(e.base) && phases.includes(e.phase) && statuses.includes(e.status)).map(e => {
@@ -59,14 +59,25 @@ function registry() {
   for (const key of map.keys()) visit(key);
   return map;
 }
-function info(path) {
-  const entry = git(['--literal-pathspecs', 'ls-tree', '-z', base, '--', path]);
-  const match = /^(100644|100755) blob ([a-f0-9]{40,64})\t([^\0]+)\0$/.exec(entry);
-  if (!match || match[3] !== path) fail('Expected tracked regular file: ' + path);
-  const bytes = Number(git(['cat-file', '-s', match[2]]).trim());
-  if (!Number.isSafeInteger(bytes) || bytes < 0) fail('Invalid blob size');
-  return { path, mode: match[1], blob: match[2], bytes };
+function infos(paths) {
+  const wanted = new Set(paths);
+  const files = new Map();
+  if (!wanted.size) return files;
+  // Git's long tree listing supplies the exact blob size with the object ID.
+  // Batch only the paths needed by this task, never deferred task content.
+  const listing = git(['--literal-pathspecs', 'ls-tree', '-l', '-z', base, '--', ...wanted]);
+  for (const entry of listing.split('\0').filter(Boolean)) {
+    const match = /^(100644|100755) blob ([a-f0-9]{40}|[a-f0-9]{64}) +(\d+)\t([^\0]+)$/.exec(entry);
+    if (!match || !wanted.has(match[4]) || files.has(match[4])) fail('Expected tracked regular file in requested paths');
+    const bytes = Number(match[3]);
+    if (!Number.isSafeInteger(bytes) || bytes < 0) fail('Invalid blob size');
+    files.set(match[4], { path: match[4], mode: match[1], blob: match[2], bytes });
+  }
+  if (files.size !== wanted.size) fail('Expected tracked regular file: ' + [...wanted].filter(path => !files.has(path)).join(', '));
+  return files;
 }
+function info(path) { return infos([path]).get(path); }
+
 function ids(values, tasks) {
   if (!Array.isArray(values) || values.length !== unique(values).length || values.some(key => !tasks.has(key))) fail('Invalid task identifiers');
   return values;
@@ -102,9 +113,9 @@ if (mode === 'dispatch') {
   for (const key of ready) {
     const task = tasks.get(key);
     if (assignments.length >= Math.max(0, slots - running.size)) { deferred.push({ id: key, reason: 'capacity' }); continue; }
-    const files = unique([...task.files, ...task.tests]).map(path => {
-      if (!meta.has(path)) meta.set(path, info(path)); return meta.get(path);
-    });
+    const paths = unique([...task.files, ...task.tests]);
+    for (const [path, file] of infos(paths.filter(path => !meta.has(path)))) meta.set(path, file);
+    const files = paths.map(path => meta.get(path));
     // Each agent gets its own context: shared files still count once per assignment.
     const bytes = files.reduce((total, file) => total + file.bytes, 0);
     if (used + bytes > budget) { deferred.push({ id: key, reason: 'context-budget', bytes }); continue; }

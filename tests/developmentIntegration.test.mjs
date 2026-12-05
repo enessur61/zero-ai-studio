@@ -2,10 +2,11 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { hashDevelopmentEnvironment } from '../tools/development/cacheInputs.mjs';
 
 // Real runner, native Node tests, real npm lint/build scripts, and Git commits.
 // This small development-only repository is not an app build or an LLM benchmark.
@@ -157,4 +158,55 @@ test('benchmark complete deterministic fixture task against separate TURBO comma
   const readChecks = root => JSON.parse(readFileSync(join(root, '.git/zero-development/latest.json'), 'utf8')).results.map(r => [r.label, r.passed]).sort();
   assert.deepEqual(readChecks(f.root), readChecks(clone));
   t.diagnostic(JSON.stringify({ manualMs, integratedMs, ratio: manualMs / integratedMs, checks: readChecks(clone).length, identicalTree: true, modelCalls: 0, creditsMeasured: false }));
+});
+
+test('runner self-test is a native selectable check and appears in recovery and cache evidence', t => {
+  const f = fixture(t);
+  const path = 'tools/development/turbo.test.mjs';
+  const tasks = JSON.parse(readFileSync(join(f.root, 'tools/development/tasks.json'), 'utf8'));
+  tasks.tasks[0].tests = [path];
+  f.put(path, "import assert from 'node:assert/strict'; import { a } from '../../a.mjs'; assert.equal(a, 10);\n");
+  f.put('tools/development/tasks.json', JSON.stringify(tasks));
+  f.git('add', '.'); f.git('commit', '-qm', 'register runner self-test');
+  const base = f.git('rev-parse', 'HEAD');
+  f.put('a.mjs', 'export const a = 10;\n'); f.put('b.mjs', 'export const b = 20;\n');
+  mkdirSync(join(f.root, 'node_modules'));
+  f.put('node_modules/.package-lock.json', '{}');
+  const first = f.run('recover', [base]);
+  assert.equal(first.status, 0, first.stderr + first.stdout);
+  const checkpoint = () => JSON.parse(readFileSync(join(f.root, '.git/zero-development/latest.json'), 'utf8'));
+  assert.ok(checkpoint().passedTests.includes(path));
+  const retry = f.run('recover', [base]);
+  assert.equal(retry.status, 0, retry.stderr + retry.stdout);
+  assert.equal(checkpoint().results.find(r => r.label === path)?.reused, true);
+  f.put('a.mjs', 'export const a = 11;\n');
+  const failure = f.run('recover', [base]);
+  assert.equal(failure.status, 1, failure.stderr + failure.stdout);
+  const memory = f.ok(f.run('workflow', ['memory', f.save('self-memory.json', { version: 1, base })]));
+  assert.deepEqual(memory.events.at(-1).failures, [{ label: path, category: 'regression' }]);
+});
+
+test('dependency cache cannot trust symlinks to external or excluded trees', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'zero-cache-links-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const root = join(dir, 'repo');
+  const modules = join(root, 'node_modules');
+  mkdirSync(join(modules, '.bin'), { recursive: true });
+  mkdirSync(join(modules, 'pkg'));
+  mkdirSync(join(modules, '.cache'));
+  writeFileSync(join(modules, 'pkg/cli.js'), 'internal');
+  writeFileSync(join(modules, '.cache/cli.js'), 'excluded');
+  writeFileSync(join(root, 'outside.js'), 'external');
+  const link = join(modules, '.bin/cli');
+  symlinkSync('../pkg/cli.js', link);
+  const first = hashDevelopmentEnvironment(root, {}).toString('hex');
+  writeFileSync(join(modules, 'pkg/cli.js'), 'changed');
+  assert.notEqual(hashDevelopmentEnvironment(root, {}).toString('hex'), first);
+  for (const target of ['../../outside.js', '../.cache/cli.js', '../missing.js']) {
+    rmSync(link); symlinkSync(target, link);
+    assert.equal(hashDevelopmentEnvironment(root, {}), null, target);
+  }
+  rmSync(link);
+  symlinkSync('pkg/../../outside.js', join(modules, 'redirect'));
+  assert.equal(hashDevelopmentEnvironment(root, {}), null);
 });

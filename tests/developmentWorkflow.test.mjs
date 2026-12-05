@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -99,4 +99,28 @@ test('portable memory exports allowlisted current-head observations without sour
   assert.notEqual(f.run('dispatch', { ...request, memory: { ...memory, base: 'bad' } }, clone).status, 0);
   const cleared = { ...memory, events: [...memory.events, { ...memory.events[0], status: 'passed' }] };
   assert.deepEqual(f.ok('dispatch', { ...request, memory: cleared }, clone).assignments.map(a => a.id), ['a']);
+});
+
+test('batched Git metadata preserves exact order, sizes and modes and refuses missing or linked files', t => {
+  const f = fixture(t);
+  f.git('update-index', '--chmod=+x', 'a.mjs');
+  f.git('commit', '-qm', 'executable fixture');
+  const base = f.git('rev-parse', 'HEAD');
+  const result = f.ok('dispatch', { base, requested: ['integration'], slots: 2, contextBytes: 10000 });
+  assert.deepEqual(result.assignments[0].files.map(file => file.path), ['a.mjs', 'tests/a.test.mjs']);
+  for (const assignment of result.assignments) for (const file of assignment.files) {
+    assert.equal(file.blob, f.git('rev-parse', base + ':' + file.path));
+    assert.equal(file.bytes, Number(f.git('cat-file', '-s', file.blob)));
+    assert.equal(file.mode, file.path === 'a.mjs' ? '100755' : '100644');
+  }
+  const tasks = JSON.parse(readFileSync(join(f.root, 'tools/development/tasks.json'), 'utf8'));
+  tasks.tasks[1].files.push('missing.mjs');
+  f.put('tools/development/tasks.json', JSON.stringify(tasks));
+  f.git('add', '.'); f.git('commit', '-qm', 'missing fixture');
+  const request = { base: f.git('rev-parse', 'HEAD'), requested: ['integration'], slots: 1, contextBytes: 10000 };
+  assert.deepEqual(f.ok('dispatch', request).assignments.map(a => a.id), ['a']);
+  assert.match(f.run('dispatch', { ...request, slots: 2 }).stderr, /Expected tracked regular file/);
+  symlinkSync('a.mjs', join(f.root, 'missing.mjs'));
+  f.git('add', '.'); f.git('commit', '-qm', 'linked fixture');
+  assert.match(f.run('dispatch', { ...request, base: f.git('rev-parse', 'HEAD'), slots: 2 }).stderr, /Expected tracked regular file/);
 });

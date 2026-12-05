@@ -16,7 +16,7 @@ const head = () => git('rev-parse', 'HEAD');
 const initialHead = head();
 const clean = () => !git('status', '--porcelain=v1', '--untracked-files=all');
 const sha = value => typeof value === 'string' && /^[a-f0-9]{40,64}$/.test(value);
-const label = value => typeof value === 'string' && /^(?:tests\/[\w.-]+\.(?:ts|mjs)|TypeScript|Production build)$/.test(value);
+const label = value => typeof value === 'string' && /^(?:tests\/[\w.-]+\.(?:ts|mjs)|tools\/development\/turbo\.test\.mjs|TypeScript|Production build)$/.test(value);
 const categories = new Set(['regression', 'typescript', 'dependency', 'execution', 'interrupted']);
 const readBounded = (path, limit) => {
   if (statSync(path).size > limit) throw new Error('Recovery input exceeds size limit');

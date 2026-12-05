@@ -157,13 +157,15 @@
         "tests/developmentReplay.test.mjs",
         "tests/developmentRecovery.test.mjs",
         "tests/developmentWorkflow.test.mjs",
-        "tests/developmentIntegration.test.mjs"
+        "tests/developmentIntegration.test.mjs",
+        "tools/development/turbo.test.mjs"
       ],
       "tests": [
         "tests/developmentReplay.test.mjs",
         "tests/developmentRecovery.test.mjs",
         "tests/developmentWorkflow.test.mjs",
-        "tests/developmentIntegration.test.mjs"
+        "tests/developmentIntegration.test.mjs",
+        "tools/development/turbo.test.mjs"
       ],
       "priority": 10
     }

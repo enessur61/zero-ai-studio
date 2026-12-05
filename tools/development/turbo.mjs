@@ -13,6 +13,8 @@ const [mode = 'plan', base = 'HEAD', owner] = process.argv.slice(2);
 const tasks = JSON.parse(readFileSync(join(root, 'tools/development/tasks.json'), 'utf8')).tasks;
 const jobs = new Map(tasks.map(task => [task.id, task]));
 const fileOwners = new Map();
+const nativeTests = new Set(['tests/developmentReplay.test.mjs', 'tests/developmentRecovery.test.mjs',
+    'tests/developmentWorkflow.test.mjs', 'tests/developmentIntegration.test.mjs', 'tools/development/turbo.test.mjs']);
 
 for (const task of tasks) {
   if (!/^[a-z][a-z0-9-]*$/.test(task.id) || !task.tests.length || jobs.size !== tasks.length) {
@@ -23,7 +25,7 @@ for (const task of tasks) {
     fileOwners.set(file, task.id);
   }
   for (const file of task.tests) {
-    if (!/^tests\/[\w.-]+\.(?:ts|mjs)$/.test(file) || (mode !== 'context' && !existsSync(join(root, file)))) {
+    if ((!nativeTests.has(file) && !/^tests\/[\w.-]+\.(?:ts|mjs)$/.test(file)) || (mode !== 'context' && !existsSync(join(root, file)))) {
       throw new Error(`Invalid test in ${task.id}: ${file}`);
     }
   }
@@ -145,8 +147,6 @@ async function verify(plan) {
   const waves = plan.full ? [[...fullTestCommands().flat(), ...tasks.flatMap(task => task.tests)]]
     : plan.waves.map(wave => wave.flatMap(id => jobs.get(id).tests));
   const hasTsx = existsSync(join(root, 'node_modules/tsx/package.json'));
-  const nativeTests = new Set(['tests/developmentReplay.test.mjs', 'tests/developmentRecovery.test.mjs',
-    'tests/developmentWorkflow.test.mjs', 'tests/developmentIntegration.test.mjs']);
   if (!hasTsx && waves.flat().some(file => !nativeTests.has(file))) {
     throw new Error('Install lockfile dependencies with npm ci in the workspace');
   }
@@ -180,7 +180,7 @@ async function verify(plan) {
     function checkpoint() {
       if (key !== fingerprint()) throw new Error('Workspace changed during verification; rerun after agent writes finish');
       const summary = { plan, key, elapsedMs: Math.round(performance.now() - started), results,
-        passedTests: [...new Set([...cached, ...results.filter(result => result.passed && result.label.startsWith('tests/')).map(result => result.label)])] };
+        passedTests: [...new Set([...cached, ...results.filter(result => result.passed && (result.label.startsWith('tests/') || nativeTests.has(result.label))).map(result => result.label)])] };
       const temporary = join(stateDir, `.${basename(stateFile)}.${process.pid}`);
       writeFileSync(temporary, JSON.stringify(summary, null, 2) + '\n', { mode: 0o600 });
       renameSync(temporary, stateFile);
