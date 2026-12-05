@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { assertRequiredLipSyncPlan } from '../src/zero/compiler/lipSyncPlan.ts';
 import { hasVerifiedCloudAdapter, hasLocalRuntimeEvidence, hasCurrentFreeQuota } from '../src/zero/core/modelEligibility.ts';
 import { filterConfiguredMediaModels } from '../server/filmProviderReadiness.ts';
 import { createKernelTasks, reduceKernelTasks, KernelSessionEpoch, reportOwnedTask } from '../src/zero/kernel/taskRegistry.ts';
@@ -57,4 +58,21 @@ test('session reset invalidates old studio reporters and protects live film task
   assert.equal(state.director?.projectId, 'confirmed-project');
   assert.equal(reportOwnedTask(epoch, current, dispatch, 'director', null), true);
   assert.equal(state.director, null);
+});
+
+test('required lip sync rejects a later impossible shot before clip work begins', () => {
+  const valid = { title: 'Elias', hasCharacterDialogue: true, singleActorDialogue: true, hasVoiceAudio: true };
+  const input = { required: true, sendClipReferences: true, sendAudioReferences: true, useVoice: true, scenes: [valid] };
+  assert.doesNotThrow(() => assertRequiredLipSyncPlan(input));
+  assert.throws(() => assertRequiredLipSyncPlan({ ...input, scenes: [valid, { ...valid, title: 'Mehrpersonenszene', singleActorDialogue: false }] }), /Mehrpersonenszene/);
+  for (const patch of [{ sendClipReferences: false }, { sendAudioReferences: false }, { useVoice: false }]) {
+    assert.throws(() => assertRequiredLipSyncPlan({ ...input, ...patch }), /Keine neuen Clips/);
+  }
+  assert.throws(() => assertRequiredLipSyncPlan({ ...input, scenes: [{ ...valid, hasVoiceAudio: false }] }), /Sprecheraufnahme/);
+});
+test('optional lipsync and non-speaking shots do not impose new consent or voice requirements', () => {
+  const input = { required: false, sendClipReferences: false, sendAudioReferences: false, useVoice: false,
+    scenes: [{ title: 'Szene', hasCharacterDialogue: true, singleActorDialogue: false, hasVoiceAudio: false }] };
+  assert.doesNotThrow(() => assertRequiredLipSyncPlan(input));
+  assert.doesNotThrow(() => assertRequiredLipSyncPlan({ ...input, required: true, scenes: [{ ...input.scenes[0], hasCharacterDialogue: false }] }));
 });
