@@ -49,16 +49,15 @@ export async function renderFilmCast(
     if (!linkedRoleTakeMatches(asset, turn)) throw new Error(`Aufnahme passt nicht zur Rolle oder zum Text von ${speakerLabel(turn.speakerId)}. Bitte die passende Aufnahme zuordnen.`);
     return asset.url;
   });
-  const clips: Float32Array[] = [];
-  const gaps: number[] = [];
-  const peakGains: number[] = [];
-  let length = 0;
-  for (const [index, turn] of turns.entries()) {
+  const clips: Float32Array[] = new Array(turns.length);
+  const gaps = turns.map((turn, index) => index ? Math.round(context.sampleRate * castGapSeconds(turns[index - 1], turn)) : 0);
+  const peakGains: number[] = new Array(turns.length);
+  let length = gaps.reduce((sum, gap) => sum + gap, 0);
+  async function prepareClip(index: number, url: string) {
     signal?.throwIfAborted();
-    const url = sources[index] ?? (turn.geminiVoice && synthesizeRole
-      ? await synthesizeRole(turn.text, turn.geminiVoice, signal, turn.speakerId)
-      : await narrate(turn.text, signal));
+    const turn = turns[index];
     const audio = await decode(url, signal);
+    signal?.throwIfAborted();
     if (audio.sampleRate !== context.sampleRate || audio.duration > 90 || !hasUsableVoiceSignal(audio)) {
       throw new Error(`Ungültige oder stumme Aufnahme für ${speakerLabel(turn.speakerId)}.`);
     }
@@ -70,12 +69,23 @@ export async function renderFilmCast(
     const clip = Array.from({ length: audio.numberOfChannels }, (_, channel) => audio.getChannelData(channel).subarray(from, to))
       .reduce((loudest, candidate) => variation(candidate) > variation(loudest) ? candidate : loudest);
     if (variation(clip) < 0.002) throw new Error(`Kein hörbares Sprachsignal für ${speakerLabel(turn.speakerId)}.`);
-    const gap = index ? Math.round(context.sampleRate * castGapSeconds(turns[index - 1], turn)) : 0;
-    gaps.push(gap);
-    length += clip.length + gap;
+    length += clip.length;
     if (length > Math.min(context.sampleRate * 90, (12 * 1024 * 1024 - 44) / 2)) throw new Error('Der Rollenmix ist länger als 90 Sekunden. Bitte die Szene teilen.');
-    clips.push(clip);
-    peakGains.push(inspectVoicePcm([clip]).gain);
+    clips[index] = clip;
+    peakGains[index] = inspectVoicePcm([clip]).gain;
+  }
+  // Validate and retain every linked take before requesting missing speech.
+  // A failed archive read is not permission to synthesize a replacement.
+  for (const [index, url] of sources.entries()) {
+    if (url !== undefined) await prepareClip(index, url);
+  }
+  for (const [index, turn] of turns.entries()) {
+    signal?.throwIfAborted();
+    if (sources[index] !== undefined) continue;
+    const url = turn.geminiVoice && synthesizeRole
+      ? await synthesizeRole(turn.text, turn.geminiVoice, signal, turn.speakerId)
+      : await narrate(turn.text, signal);
+    await prepareClip(index, url);
   }
   signal?.throwIfAborted();
   const output = context.createBuffer(1, length, context.sampleRate);
