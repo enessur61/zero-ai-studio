@@ -1,0 +1,60 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { hasVerifiedCloudAdapter, hasLocalRuntimeEvidence, hasCurrentFreeQuota } from '../src/zero/core/modelEligibility.ts';
+import { filterConfiguredMediaModels } from '../server/filmProviderReadiness.ts';
+import { createKernelTasks, reduceKernelTasks, KernelSessionEpoch, reportOwnedTask } from '../src/zero/kernel/taskRegistry.ts';
+import type { BudgetGuardState, ModelDefinition } from '../src/types/zero.ts';
+
+const model = {
+  id: 'flux-1-schnell-free', enabled: true, requiresPaidKey: false, requiresExternalGpu: false,
+  costEur: 0, executionMode: 'FREE CLOUD', status: 'FUNKTIONIERT', hasRealAdapter: true, testPassed: true,
+} as ModelDefinition;
+test('cloud evidence fails closed for missing or non-boolean safety flags', () => {
+  assert.equal(hasVerifiedCloudAdapter(model), true);
+  for (const patch of [
+    { requiresPaidKey: undefined }, { requiresExternalGpu: undefined }, { enabled: 'true' },
+    { testPassed: 'true' }, { hasRealAdapter: 1 }, { costEur: '0' },
+    { freeTierType: 'GESPERRT (KOSTENPFLICHTIG)' }, { status: 'LOKAL INSTALLIERT' },
+  ]) assert.equal(hasVerifiedCloudAdapter({ ...model, ...patch } as ModelDefinition), false);
+});
+test('local runtime reports cannot certify a cloud adapter or revive a blocked model', () => {
+  const local = { ...model, executionMode: 'LOCAL ON-DEVICE', status: 'BROWSER TEST ERFORDERLICH', hasRealAdapter: false, testPassed: false } as ModelDefinition;
+  assert.equal(hasLocalRuntimeEvidence(local, [local.id]), true);
+  assert.equal(hasVerifiedCloudAdapter(local), false);
+  assert.equal(hasLocalRuntimeEvidence(local, []), false);
+  assert.equal(hasLocalRuntimeEvidence({ ...local, status: 'GESPERRT' }, [local.id]), false);
+});
+test('quota evidence must be current, complete and finite', () => {
+  const quota = { requestsToday: 0, dailySoftLimit: 1, exhausted: false, lastResetDate: '2026-12-05' };
+  const eligible = (patch: object) => hasCurrentFreeQuota({ freeQuotaUsage: { [model.id]: { ...quota, ...patch } } } as BudgetGuardState, model.id, '2026-12-05');
+  assert.equal(eligible({}), true);
+  for (const patch of [{ lastResetDate: '2026-12-04' }, { lastResetDate: '2026-12-06' }, { exhausted: 'false' }, { requestsToday: 1 }, { requestsToday: -1 }, { dailySoftLimit: Infinity }]) assert.equal(eligible(patch), false);
+});
+test('media configuration excludes unconfigured providers and unknown IDs', () => {
+  const models = ['flux-1-schnell-free', 'cloudflare-whisper-large-v3-turbo', 'gemini-3.8-flash-tts', 'gemini-3.5-transcribe', 'gemini-unknown'].map(id => ({ id }));
+  const cf = { ZERO_CLOUDFLARE_AI_ENABLED: 'true', ZERO_CLOUDFLARE_WORKERS_FREE_PLAN_CONFIRMED: 'true', CLOUDFLARE_ACCOUNT_ID: 'test', CLOUDFLARE_API_TOKEN: 'test' };
+  const gemini = { ZERO_GEMINI_FREE_TIER_ONLY: 'true', GEMINI_API_KEY: 'test' };
+  assert.deepEqual(filterConfiguredMediaModels(models, {}), []);
+  assert.deepEqual(filterConfiguredMediaModels(models, cf), models.slice(0, 2));
+  assert.deepEqual(filterConfiguredMediaModels(models, gemini), models.slice(2, 4));
+  assert.deepEqual(filterConfiguredMediaModels(models, { ...cf, ...gemini }), models.slice(0, 4));
+});
+test('session reset invalidates old studio reporters and protects live film tasks from recovery', () => {
+  const epoch = new KernelSessionEpoch();
+  const old = epoch.capture();
+  let state = createKernelTasks();
+  const dispatch = (event: Parameters<typeof reduceKernelTasks>[1]) => { state = reduceKernelTasks(state, event); };
+  assert.equal(reportOwnedTask(epoch, old, dispatch, 'director', { state: 'running', label: 'film', percent: 5 }), true);
+  const live = state;
+  dispatch({ type: 'recover-film', projectId: 'old-project' });
+  assert.equal(state, live);
+  epoch.invalidate();
+  dispatch({ type: 'reset' });
+  assert.equal(reportOwnedTask(epoch, old, dispatch, 'director', { state: 'ready', label: 'stale', percent: 100 }), false);
+  assert.equal(state.director, null);
+  const current = epoch.capture();
+  dispatch({ type: 'recover-film', projectId: 'confirmed-project' });
+  assert.equal(state.director?.projectId, 'confirmed-project');
+  assert.equal(reportOwnedTask(epoch, current, dispatch, 'director', null), true);
+  assert.equal(state.director, null);
+});
