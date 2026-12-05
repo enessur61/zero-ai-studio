@@ -110,6 +110,7 @@ export default function App() {
   const setFilmTask = useCallback((task: StudioTask | null) => { reportOwnedTask(taskEpoch.current, taskTicket, dispatchTask, 'director', task); }, [taskTicket]);
   const setModelTask = useCallback((task: StudioTask | null) => { reportOwnedTask(taskEpoch.current, taskTicket, dispatchTask, 'models', task); }, [taskTicket]);
   const setBrainTask = useCallback((task: StudioTask | null) => { reportOwnedTask(taskEpoch.current, taskTicket, dispatchTask, 'brain', task); }, [taskTicket]);
+  const setMusicTask = useCallback((task: StudioTask | null) => { reportOwnedTask(taskEpoch.current, taskTicket, dispatchTask, 'music', task); }, [taskTicket]);
   const [goalRequest, setGoalRequest] = useState<(GoalHandoff & { destination: GoalDestination }) | null>(null);
   const goalSequence = useRef(0);
   const [goalNotice, setGoalNotice] = useState('');
@@ -176,6 +177,9 @@ export default function App() {
       clearStudioSession(sessionStorageOrUndefined());
       clearRememberedFilmProject();
       taskEpoch.current.invalidate();
+      setVideoSoundtrack(null);
+      setVideoProjectId(undefined);
+      setAudioAssetToLoad(null);
       dispatchTask({ type: 'reset' });
       goalSequence.current++;
       setGoalRequest(null);
@@ -326,6 +330,9 @@ export default function App() {
       clearStudioSession(sessionStorageOrUndefined());
       clearRememberedFilmProject();
       taskEpoch.current.invalidate();
+      setVideoSoundtrack(null);
+      setVideoProjectId(undefined);
+      setAudioAssetToLoad(null);
       dispatchTask({ type: 'reset' });
       goalSequence.current++;
       setGoalRequest(null);
@@ -352,7 +359,7 @@ export default function App() {
   }
 
   function openWorkspaceGoal(goal: { destination: GoalDestination; text: string }) {
-    if ((goal.destination === 'director' || goal.destination === 'brain') && kernelTasks[goal.destination]?.state === 'running') {
+    if ((goal.destination === 'director' || goal.destination === 'brain' || goal.destination === 'music') && kernelTasks[goal.destination]?.state === 'running') {
       setGoalNotice('Dieses Studio arbeitet noch. Dein Entwurf bleibt unter Erstellen erhalten.');
       return;
     }
@@ -632,19 +639,21 @@ export default function App() {
             <AudioStudioView goalHandoff={goalFor('audio')} projects={projects} onProjectUpdated={handleProjectUpdated} assetToLoad={audioAssetToLoad} onAudioAssetLoaded={handleAudioAssetLoaded} />
           )}
 
-          {activeTab === 'music' && (
-            <MusicStudioView
+          {shouldKeepStudioMounted(activeTab, visitedStudios, ['music']) && (
+            <div hidden={activeTab !== 'music'}><MusicStudioView
+              visible={activeTab === 'music'}
+              onTaskChange={setMusicTask}
               goalHandoff={goalFor('music')}
               projects={projects}
-              onProjectUpdated={handleProjectUpdated}
+              onProjectUpdated={project => { if (taskEpoch.current.isCurrent(taskTicket)) handleProjectUpdated(project); }}
               onUseInVideoStudio={(url, title, projectId) => {
-                if (!projectId || !projects.some(project => project.id === projectId)) return;
+                if (!taskEpoch.current.isCurrent(taskTicket) || !projectId || !projects.some(project => project.id === projectId)) return;
                 videoSoundtrackLeaseRef.current.adopt(url);
                 setVideoSoundtrack({ projectId, url, title });
                 setVideoProjectId(projectId);
                 navigateTo('video');
               }}
-            />
+            /></div>
           )}
 
           {shouldKeepStudioMounted(activeTab, visitedStudios, ['director']) && (
