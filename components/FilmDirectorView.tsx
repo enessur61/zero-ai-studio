@@ -1,3 +1,4 @@
+import { useGoalHandoff, type GoalHandoff } from '../src/zero/workspace/useGoalHandoff.ts';
 import { previewSceneTextImpact } from '../lib/productionGraph.ts';
 import { createVoiceCheckpoint } from '../lib/voiceCheckpoint.ts';
 import { restoreDirectorProjectForm, findDirectorSeries } from '../lib/directorProjectForm.ts';
@@ -75,6 +76,7 @@ function getLocalDateTimeInput(value: string | Date = new Date()): string {
 }
 
 interface FilmDirectorViewProps {
+  goalHandoff?: GoalHandoff;
   projects: StudioProject[];
   characters: CharacterProfile[];
   onProjectCreated: (p: StudioProject) => void;
@@ -96,6 +98,7 @@ export function FilmDirectorView({
   openProjectRequest,
   visible = true,
   onTaskChange,
+  goalHandoff,
 }: FilmDirectorViewProps) {
   const [idea, setIdea] = useStudioDraft<string>('film-idea',
     initialIdea ?? 'Ein verlassener Berliner U-Bahn-Schacht sendet jede Nacht um 03:00 Uhr eine verschlüsselte Morse-Melodie.'
@@ -273,6 +276,7 @@ export function FilmDirectorView({
   const activeProjectIdRef = useRef(activeProjectId);
   const activeProject = projects.find((p) => p.id === activeProjectId) ?? projects[0];
   const activePause = pausedProduction?.projectId === activeProject?.id ? pausedProduction : null;
+  useGoalHandoff(goalHandoff, setIdea, !directing && !productionAbortControllerRef.current && !openProjectRequest);
   // New chat-to-film ideas still reach a mounted director; never change a running job.
   useEffect(() => { if (initialIdea && !openProjectRequest && !productionAbortControllerRef.current) { setIdea(initialIdea); setOpenedProjectNotice(''); setPausedProduction(null); } }, [initialIdea, openProjectRequest]);
   useEffect(() => { if (!visible) productionPreviewRef.current?.pause(); }, [visible]);
