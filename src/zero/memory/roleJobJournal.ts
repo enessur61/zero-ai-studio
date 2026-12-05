@@ -1,7 +1,7 @@
 import { productionSignature } from '../../../lib/productionSignature.ts';
 
 type Store = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
-export interface RoleJob { eventId?: string }
+export interface RoleJob { eventId?: string; archived?: true }
 export const validRoleEvent = (value: unknown): value is string => typeof value === 'string' && /^[\w-]{1,128}$/.test(value);
 
 /** No dialogue or audio is stored here, only a content-addressed key and job ID.
@@ -21,8 +21,9 @@ export async function createRoleJobJournal(projectId: string, speakerId: string,
     try { value = JSON.parse(raw); } catch { throw new Error('Sprachauftrag-Checkpoint beschädigt.'); }
     if (!value || typeof value !== 'object' || Array.isArray(value) || !Object.hasOwn(value, 'version') ||
         (value as { version: unknown }).version !== 1 ||
-        (Object.hasOwn(value, 'eventId') && !validRoleEvent((value as RoleJob).eventId))) throw new Error('Sprachauftrag-Checkpoint ungültig.');
-    return Object.hasOwn(value, 'eventId') ? { eventId: (value as RoleJob).eventId } : {};
+        (Object.hasOwn(value, 'eventId') && !validRoleEvent((value as RoleJob).eventId)) ||
+        (Object.hasOwn(value, 'archived') && (value as RoleJob).archived !== true)) throw new Error('Sprachauftrag-Checkpoint ungültig.');
+    return { ...(Object.hasOwn(value, 'eventId') && { eventId: (value as RoleJob).eventId }), ...(Object.hasOwn(value, 'archived') && { archived: true as const }) };
   }
   return {
     key, read,
@@ -32,9 +33,10 @@ export async function createRoleJobJournal(projectId: string, speakerId: string,
     },
     accepted(eventId: string) {
       const current = read();
-      if (!current || current.eventId || !validRoleEvent(eventId)) throw new Error('Sprachauftrag-Bestätigung ungültig.');
+      if (!current || current.archived || current.eventId || !validRoleEvent(eventId)) throw new Error('Sprachauftrag-Bestätigung ungültig.');
       store().setItem(key, JSON.stringify({ version: 1, eventId }));
     },
-    clear() { if (read()) store().removeItem(key); },
+    archived() { store().setItem(key, JSON.stringify({ version: 1, archived: true })); },
+    clear() { const current = read(); if (current && !current.archived) store().removeItem(key); },
   };
 }
