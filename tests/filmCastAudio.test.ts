@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { audioBufferToWavBlob } from '../lib/localAudioSynth.ts';
 import { renderFilmCast, castGapSeconds } from '../lib/filmCastAudio.ts';
 import { assignMatchingVoiceAssets } from '../lib/autoVoiceAssets.ts';
 import { CAST_VOICE_MODEL, castSpeechSignature, readSpeechTurns, sceneSpeechText } from '../lib/sceneSpeech.ts';
@@ -60,7 +61,7 @@ test('a scene mixes a narrator and a character take in script order with a short
       calls.push(url);
       return url === 'clip:narrator' ? expected[0] : expected[1];
     }, async text => { assert.equal(text, turns[0].text); return 'clip:narrator'; }, id => id);
-    assert.deepEqual(calls, ['clip:narrator', 'clip:mara']);
+    assert.deepEqual(calls, ['clip:mara', 'clip:narrator']);
     assert.equal(result.modelUsed, CAST_VOICE_MODEL);
     assert.deepEqual(output!.subarray(40, 760), expected[0].getChannelData(0).subarray(40, 760));
     assert.equal(Math.abs(output![799]), 0);
@@ -99,4 +100,42 @@ test('wrong archived role is rejected before narrator synthesis or decoding', as
   const wrong = { ...recorded, modelId: 'Qwen3-TTS 0.6B ZeroGPU', sourceText: turns[1].text, voiceLabel: 'Qwen:Vivian:elias', url: 'data:audio/wav;base64,YQ==' };
   await assert.rejects(renderFilmCast(turns, [wrong], { sampleRate: 8000, createBuffer: () => assert.fail() },
     async () => assert.fail('wrong recording must not be decoded'), async () => assert.fail('no new synthesis'), id => id), /passt nicht zur Rolle/);
+});
+
+
+test('a broken archived recording stops missing narrator synthesis before any new request', async () => {
+  const sampleRate = 8000;
+  const samples = new Float32Array(800);
+  const silent = { sampleRate, length: samples.length, numberOfChannels: 1, duration: 0.1, getChannelData: () => samples } as AudioBuffer;
+  const context = { sampleRate, createBuffer: () => assert.fail('No mix for invalid archive') };
+  const narrate = async () => assert.fail('No new voice request before archive validation');
+  await assert.rejects(renderFilmCast(turns, [recorded], context, async () => silent, narrate, id => id), /stumme Aufnahme/);
+  await assert.rejects(renderFilmCast(turns, [recorded], context, async () => { throw Error('Archiv offline'); }, narrate, id => id), /Archiv offline/);
+});
+
+test('cancellation during archived decoding prevents further decoding or synthesis', async () => {
+  const controller = new AbortController();
+  const context = { sampleRate: 8000, createBuffer: () => assert.fail() };
+  await assert.rejects(renderFilmCast(turns, [recorded], context, async () => {
+    controller.abort();
+    return {} as AudioBuffer;
+  }, async () => assert.fail('No new synthesis after abort'), id => id, controller.signal), { name: 'AbortError' });
+});
+
+test('WAV serializer reads each channel once and preserves PCM16 interleaving', async () => {
+  const pcm = [Float32Array.of(0, 0.5, -1), Float32Array.of(1, -0.5, 0)];
+  const calls: number[] = [];
+  const buffer = { numberOfChannels: 2, sampleRate: 24000, length: 3, getChannelData: (ch: number) => { calls.push(ch); return pcm[ch]; } } as AudioBuffer;
+  const wav = await audioBufferToWavBlob(buffer).arrayBuffer();
+  const view = new DataView(wav);
+  assert.deepEqual(calls, [0, 1]);
+  assert.equal(wav.byteLength, 56);
+  assert.equal(view.getUint16(22, true), 2);
+  assert.equal(view.getUint32(24, true), 24000);
+  assert.equal(view.getUint32(40, true), 12);
+  assert.deepEqual(Array.from({ length: 6 }, (_, index) => view.getInt16(44 + 2 * index, true)), [0, 32767, 16383, -16384, -32768, 0]);
+  pcm[1][2] = NaN;
+  assert.throws(() => audioBufferToWavBlob(buffer), /PCM-Werte/);
+  pcm[1] = Float32Array.of(0);
+  assert.throws(() => audioBufferToWavBlob(buffer), /Kanaldaten/);
 });
