@@ -17,13 +17,18 @@ const selectedModelIds: Record<VoiceModelPreference, readonly string[]> = {
 
 const normalized = (text: string) => text.trim().replace(/\s+/gu, ' ');
 
+function roleBound(modelId?: string, voiceLabel?: string): boolean {
+  return modelId === CAST_VOICE_MODEL || modelId === 'Qwen3-TTS 0.6B ZeroGPU' ||
+    modelId === 'Rollenaufnahme importiert' || Boolean(voiceLabel?.startsWith('Qwen:'));
+}
+
 /** Only unambiguous exact text matches may fill empty voice slots. */
 export function assignMatchingVoiceAssets<T extends AssignableVoiceScene>(scenes: readonly T[], assets: readonly AssignableVoiceAsset[], preferredVoice?: VoiceModelPreference): { scenes: T[]; assigned: number } {
   const matches = new Map<string, Map<string, AssignableVoiceAsset>>();
   for (const asset of assets) {
     if (asset.type !== 'audio' || !asset.sourceText || !asset.url || asset.url.startsWith('blob:')) continue;
     // Role recordings must never fill a generic scene slot by text alone.
-    if (asset.modelId === 'Qwen3-TTS 0.6B ZeroGPU' || asset.voiceLabel?.startsWith('Qwen:')) continue;
+    if (roleBound(asset.modelId, asset.voiceLabel)) continue;
     if (preferredVoice && !selectedModelIds[preferredVoice].includes(asset.modelId ?? '')) continue;
     const text = normalized(asset.sourceText);
     if (!text) continue;
@@ -40,8 +45,13 @@ export function assignMatchingVoiceAssets<T extends AssignableVoiceScene>(scenes
         normalized(scene.voiceover.sourceText) === text;
       return currentCast ? scene : { ...scene, audioDataUrl: undefined, voiceover: undefined };
     }
-    const urls = matches.get(text);
-    if (scene.audioDataUrl) {
+    const stale = Boolean(scene.voiceover && (roleBound(scene.voiceover.modelId) ||
+      normalized(scene.voiceover.sourceText) !== text));
+    const candidates = matches.get(text);
+    // Contradictory attached metadata cannot be repaired by relabelling the same bytes.
+    const urls = stale && scene.audioDataUrl && candidates?.has(scene.audioDataUrl)
+      ? new Map([...candidates].filter(([url]) => url !== scene.audioDataUrl)) : candidates;
+    if (scene.audioDataUrl && !stale) {
       if (!preferredVoice || !text || urls?.has(scene.audioDataUrl)) return scene;
       if (scene.voiceover && selectedModelIds[preferredVoice].includes(scene.voiceover.modelId)
           && normalized(scene.voiceover.sourceText) === text) return scene;
@@ -49,7 +59,7 @@ export function assignMatchingVoiceAssets<T extends AssignableVoiceScene>(scenes
     if (!urls || urls.size !== 1) {
       // Explicit voice selection applies only to the production copy. Keep the
       // original recording in the project assets; never play an unproven voice.
-      return preferredVoice && scene.audioDataUrl && text
+      return scene.audioDataUrl && (stale || (preferredVoice && text))
         ? { ...scene, audioDataUrl: undefined, voiceover: undefined, status: scene.imageUrl || scene.videoUrl ? 'Bild bereit' : 'Entwurf' }
         : scene;
     }
