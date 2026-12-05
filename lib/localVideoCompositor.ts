@@ -2,7 +2,7 @@ import { isSceneAmbience, renderSceneSoundBed, planSceneSound, resolveSceneSound
 import { cinematicCamera, hasActorDialogue, mouthAtFrame, speechMouthFrames, sceneTransitionAlphas } from './cinematicMotion.ts';
 import { sceneSpeechText } from './sceneSpeech.ts';
 import { narratorSceneGain } from './narratorDirection.ts';
-import { inspectVoiceBuffer } from './voicePcmQuality.ts';
+import { inspectVoiceBuffer, hasValidVoicePcm } from './voicePcmQuality.ts';
 import type { FilmScene } from '../types/zero.ts';
 import { MAX_VIDEO_DURATION_SEC, normalizeSceneDurationsForRender } from '../server/filmLimits.ts';
 import { drawProceduralScene } from './proceduralMotion.ts';
@@ -197,7 +197,7 @@ export async function inspectVideoVoiceDuration(ctx: AudioContext, url: string, 
     throw error;
   }
   signal?.throwIfAborted();
-  return hasUsableVoiceSignal(buffer) ? buffer.duration : 0;
+  return hasValidVoicePcm(buffer) && hasUsableVoiceSignal(buffer) ? buffer.duration : 0;
 }
 
 /** Measure existing audio with the same decoder used for rendering. */
