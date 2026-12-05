@@ -33,19 +33,25 @@ export async function completeFilmVoiceovers(input: readonly FilmScene[], option
       warnings.push(`Szene ${scene.index}: Veraltete Sprachaufnahme entfernt.`);
     }
   }
+  // Resolve every existing take before spending quota. An archive access
+  // failure is not evidence of corruption; propagate it without synthesis.
+  if (options.validate) {
+    for (let index = 0; index < scenes.length; index++) {
+      check();
+      const scene = scenes[index];
+      if (!scene.audioDataUrl) continue;
+      const usable = await options.validate(scene.audioDataUrl, options.signal);
+      check();
+      if (!usable) {
+        warnings.push(`Szene ${scene.index}: Die vorhandene Sprecheraufnahme war stumm oder beschädigt und wird nicht verwendet.`);
+        scenes[index] = { ...scene, audioDataUrl: undefined, voiceover: undefined };
+      }
+    }
+  }
   for (let index = 0; options.generate && index < scenes.length; index++) {
     check();
-    let scene = scenes[index];
-    if (scene.audioDataUrl) {
-      if (!options.validate || await options.validate(scene.audioDataUrl, options.signal)) {
-        check();
-        continue;
-      }
-      check();
-      warnings.push(`Szene ${scene.index}: Die vorhandene Sprecheraufnahme war stumm oder beschädigt und wird neu erzeugt.`);
-      scene = { ...scene, audioDataUrl: undefined, voiceover: undefined };
-      scenes[index] = scene;
-    }
+    const scene = scenes[index];
+    if (scene.audioDataUrl) continue;
     const sourceText = sceneSpeechText(scene);
     if (!sourceText) {
       warnings.push(`Szene ${scene.index}: kein Sprechertext vorhanden.`);
