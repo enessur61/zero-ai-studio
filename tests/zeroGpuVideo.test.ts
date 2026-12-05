@@ -180,3 +180,24 @@ test('tampered recovery targets and overlapping same-scene jobs fail before a pr
   } finally { finish(); }
   await first;
 });
+
+test('a confirmed video result path cannot be replaced or contain query credentials', () => {
+  const { journal, signature, checkpoint } = directorFixture();
+  checkpoint.begin('/generate_video');
+  checkpoint.accepted('abc-123');
+  for (const invalid of ['/file=clip.mp4?token=secret', '/file=clip.mp4#fragment', '/file=a/../../other', '/file=a\\other']) {
+    assert.throws(() => checkpoint.result(invalid), /zugeordnet/);
+  }
+  checkpoint.result('/gradio_api/file=/tmp/clip.mp4');
+  checkpoint.result('/gradio_api/file=/tmp/clip.mp4');
+  assert.throws(() => checkpoint.result('/gradio_api/file=/tmp/different.mp4'), /zugeordnet/);
+  assert.deepEqual(journal.read(), { signature, model: 'ltx23', endpoint: '/generate_video', eventId: 'abc-123', resultPath: '/gradio_api/file=/tmp/clip.mp4' });
+});
+
+test('a directly supplied invalid recovery path never makes a network request', async () => {
+  const job = { signature: 'a'.repeat(64), model: 'ltx23' as const, endpoint: '/generate_video', eventId: 'existing' };
+  for (const resultPath of ['/file=clip.mp4?token=secret', '/file=clip.mp4#fragment', '/file=a/../../other', base + '/file=clip.mp4', '']) {
+    await assert.rejects(resumeDirectorZeroGpuVideo({ ...job, resultPath }, undefined,
+      async () => assert.fail('Invalid checkpoint must not access the provider')), /Videoquelle|Videoauftrag/);
+  }
+});
