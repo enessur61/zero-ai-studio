@@ -358,6 +358,7 @@ export default function App() {
     const id = ++goalSequence.current;
     setGoalRequest({
       ...goal, id,
+      isCurrent: candidateId => goalSequence.current === candidateId,
       complete: (completedId, accepted) => {
         if (goalSequence.current !== completedId) return;
         setGoalRequest(current => current?.id === completedId ? null : current);
