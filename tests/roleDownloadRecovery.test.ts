@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { assertExportPrerequisites } from '../src/zero/evolution/exportReadiness.ts';
 import { createRoleJobJournal, validRoleResultPath } from '../src/zero/memory/roleJobJournal.ts';
 import { spokenQwenText } from '../lib/sceneSpeech.ts';
 const storage = () => {
@@ -50,4 +51,14 @@ test('Qwen clock expansion preserves accepted 420-character lines without trunca
   const nearLimit = 'x'.repeat(410) + ' 02:13 Uhr';
   assert.equal(nearLimit.length, 420);
   assert.equal(spokenQwenText(nearLimit), nearLimit);
+});
+
+test('export preflight rejects only missing hard requirements, before provider work', () => {
+  const available = { foreground: true, recorderAvailable: true, captureAvailable: true, canvas2dAvailable: true, audioContextAvailable: true };
+  assert.doesNotThrow(() => assertExportPrerequisites(available, true));
+  for (const key of ['foreground', 'recorderAvailable', 'captureAvailable', 'canvas2dAvailable'] as const) {
+    assert.throws(() => assertExportPrerequisites({ ...available, [key]: false }, false));
+  }
+  assert.throws(() => assertExportPrerequisites({ ...available, audioContextAvailable: false }, true));
+  assert.doesNotThrow(() => assertExportPrerequisites({ ...available, audioContextAvailable: false }, false));
 });
