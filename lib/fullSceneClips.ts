@@ -9,6 +9,11 @@ export interface FullClipScene {
   productionSignature?: string;
 }
 
+export interface ClipPreparationCounts {
+  readonly reused: number;
+  readonly newlyArchived: number;
+}
+
 export const MAX_LTX_SCENE_DURATION_SEC = LTX_SCENE_MAX_SECONDS;
 
 /** LTX 2.3's published duration slider accepts 1–10 seconds in 0.1s steps. */
@@ -35,18 +40,21 @@ export async function prepareFullSceneClips<T extends FullClipScene>(
     measure: (blob: Blob, signal?: AbortSignal) => Promise<number>;
     archive: (scene: T, blob: Blob, signal?: AbortSignal) => Promise<string>;
   },
-  onProgress?: (completed: number, total: number) => void,
+  onProgress?: (completed: number, total: number, counts: ClipPreparationCounts) => void,
   signal?: AbortSignal,
 ): Promise<Map<string, string>> {
   signal?.throwIfAborted();
-  if (!scenes.length || new Set(scenes.map(s => s.id)).size !== scenes.length) throw new Error('Ungültige KI-Szenen-Timeline.');
+  if (!Array.isArray(scenes) || !scenes.length || scenes.length > 120 || Array.from(scenes).some(s => !s || typeof s.id !== 'string' || !s.id.trim()) || new Set(scenes.map(s => s.id)).size !== scenes.length) throw new Error('Ungültige KI-Szenen-Timeline.');
   // Validate ALL durations before consuming any provider quota.
   const durations = scenes.map(scene => ltx23ClipDuration(scene.durationSec));
   const clips = new Map<string, string>();
+  const usedUrls = new Set<string>();
+  let reused = 0, newlyArchived = 0;
   for (const [i, scene] of scenes.entries()) {
     signal?.throwIfAborted();
     let url = await services.findArchived?.(scene, signal, clips);
     signal?.throwIfAborted();
+    let archivedThisRun = false;
     if (!url) {
       const result = await services.generate(scene, durations[i], clips, signal);
       signal?.throwIfAborted();
@@ -56,14 +64,17 @@ export async function prepareFullSceneClips<T extends FullClipScene>(
         ltx23ClipDuration(measuredDuration);
         signal?.throwIfAborted();
         url = await services.archive(scene, result, signal);
+        archivedThisRun = true;
       } else {
         url = result.archive;
       }
       signal?.throwIfAborted();
     }
-    if (!url || [...clips.values()].includes(url)) throw new Error('Keine eindeutige Archivbestätigung für die KI-Szene.');
+    if (!url || usedUrls.has(url)) throw new Error('Keine eindeutige Archivbestätigung für die KI-Szene.');
     clips.set(scene.id, url);
-    onProgress?.(clips.size, scenes.length);
+    usedUrls.add(url);
+    if (archivedThisRun) newlyArchived++; else reused++;
+    onProgress?.(clips.size, scenes.length, { reused, newlyArchived });
   }
   signal?.throwIfAborted();
   return clips;
