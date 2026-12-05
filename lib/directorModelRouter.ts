@@ -1,11 +1,12 @@
+import { LTX_SCENE_MIN_SECONDS, LTX_SCENE_MAX_SECONDS, LTX_PROMPT_MAX_CHARS } from '../src/zero/core/mediaContracts.ts';
 import { ZeroGpuContractUnavailableError } from './zeroGpuDiagnostics.ts';
 import { FILM_STYLES, sceneFilmStyles } from './filmStyleIntent.ts';
 
 /** These are adapter contracts, not evidence of live quota or visual quality.
  * Other public demos do not have a verified full-scene timing contract. */
 export const DIRECTOR_CLIP_CAPABILITIES = {
-  ltx23: { input: 'text-or-image', maxSceneSec: 10, resolution: '512x768', availability: 'runtime-check-required' },
-  ltx25audio: { input: 'image-and-audio', maxSceneSec: 10, resolution: '512p', availability: 'runtime-check-required' },
+  ltx23: { input: 'text-or-image', maxSceneSec: LTX_SCENE_MAX_SECONDS, resolution: '512x768', availability: 'runtime-check-required' },
+  ltx25audio: { input: 'image-and-audio', maxSceneSec: LTX_SCENE_MAX_SECONDS, resolution: '512p', availability: 'runtime-check-required' },
 } as const;
 export type DirectorClipModel = keyof typeof DIRECTOR_CLIP_CAPABILITIES;
 
@@ -31,7 +32,7 @@ export function routeDirectorClip(input: SceneRouteInput): {
   styles: ReturnType<typeof sceneFilmStyles>;
   warning?: string;
 } {
-  if (!Number.isFinite(input.durationSec) || input.durationSec < 1 || input.durationSec > 10) {
+  if (!Number.isFinite(input.durationSec) || input.durationSec < LTX_SCENE_MIN_SECONDS || input.durationSec > LTX_SCENE_MAX_SECONDS) {
     throw new Error('Ungültige LTX-Produktionsdauer: 1 bis 10 Sekunden erforderlich.');
   }
   const styles = sceneFilmStyles(input.scene);
@@ -55,11 +56,11 @@ export function buildDirectorModelPrompt(scene: { videoPrompt: string; imageProm
   const authoredMotion = canonical ? motion.trim().slice(canonical.direction.length) : motion.trim();
   if (!/[\p{L}\p{N}]/u.test(authoredMotion)) throw new Error('KI-Animation benötigt eine konkrete Bewegungsanweisung.');
   const essential = [reference, motion].filter(Boolean).join('. ').trim();
-  if (essential.length > 2000) throw new Error('Bewegungsanweisung überschreitet das LTX-Promptlimit. Keine automatische Kürzung.');
+  if (essential.length > LTX_PROMPT_MAX_CHARS) throw new Error('Bewegungsanweisung überschreitet das LTX-Promptlimit. Keine automatische Kürzung.');
   const full = [reference, motion, scene.imagePrompt, scene.location].filter(Boolean).join('. ').trim();
   return {
-    prompt: full.length <= 2000 ? full : full.slice(0, 2000).trimEnd(),
-    ...(full.length > 2000 && { warning: 'Zusätzliche Bild-/Ortsbeschreibung wurde wegen des LTX-Promptlimits gekürzt. Bewegungsanweisung bleibt vollständig.' }),
+    prompt: full.length <= LTX_PROMPT_MAX_CHARS ? full : full.slice(0, LTX_PROMPT_MAX_CHARS).trimEnd(),
+    ...(full.length > LTX_PROMPT_MAX_CHARS && { warning: 'Zusätzliche Bild-/Ortsbeschreibung wurde wegen des LTX-Promptlimits gekürzt. Bewegungsanweisung bleibt vollständig.' }),
   };
 }
 
