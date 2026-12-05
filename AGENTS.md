@@ -24,3 +24,9 @@ Apply ZERO_MASTER_PLAN.md §18 on every ZERO AUTO MAX / WEITER block. Preserve t
 - Do not claim creative quality, real production techniques, lip sync, device playback, deployment, or passing tests without supporting evidence. Avoid separate GPU test films and terminal work for the user.
 
 The shortcut applies in an instruction-aware normal project chat as well as Work and Codex. Use available authorized tools directly; neither Work nor Codex is a prerequisite. If a local checkout, build or device test is unavailable, document the limitation and continue independent implementable tasks. No automatic remote write permission or unattended execution is implied by the shortcut.
+
+## ZERO DEVELOPMENT TURBO MAX V2
+
+Use `node tools/development/turbo.mjs plan <base>` against the verified candidate to find test groups and missing ownership. Assign each package's paths in `tools/development/tasks.json` before parallel edits. From an isolated agent tree, run `node tools/development/turbo.mjs check <base> <task-id>` before handoff. The integrator reviews all diffs and owns the candidate ref. Independent tasks may run through available Work/Codex subagents. A tool finding a ready task grants no external agent access.
+
+The integrator runs `node tools/development/turbo.mjs verify <base>`. Unmapped changes select the full local test list; dependent checks run after the affected task groups. Reuse normal npm dependencies and the local TypeScript incremental cache. `ZERO_DEV_REUSE=1` opts into reusing successful tests for the same checkout fingerprint and effective environment. TypeScript and the production build still run. The latest local verification checkpoint is under Git's `zero-development` path. Use `ZERO_PROGRESS.md` for concise handoff evidence that must survive a new checkout. Read the actual failure before changing code; provider cases and physical-device acceptance require separate evidence.

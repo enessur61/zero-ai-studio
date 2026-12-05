@@ -1,0 +1,30 @@
+{
+  "tasks": [
+    {
+      "id": "prompt",
+      "files": ["lib/productionSpecification.ts", "tests/productionSpecification.test.ts"],
+      "tests": ["tests/productionSpecification.test.ts", "tests/filmStyleIntent.test.ts"]
+    },
+    {
+      "id": "routing",
+      "files": ["lib/directorModelRouter.ts", "tests/directorModelRouter.test.ts", "src/zero/core/modelEligibility.ts", "tests/zeroCapabilityKernel.test.ts"],
+      "tests": ["tests/directorModelRouter.test.ts", "tests/zeroCapabilityKernel.test.ts", "tests/filmProviderReadiness.test.ts"]
+    },
+    {
+      "id": "media",
+      "files": ["lib/cpuMp4Client.ts", "lib/videoRecorderMime.ts", "tests/cpuMp4Selection.test.ts", "tests/videoRecorderMime.test.ts"],
+      "tests": ["tests/cpuMp4Selection.test.ts", "tests/videoRecorderMime.test.ts", "tests/localVideoCompositorRecorder.integration.test.mjs"]
+    },
+    {
+      "id": "continuity",
+      "files": ["src/routes/continuity.ts", "tests/continuityRoutes.test.ts"],
+      "tests": ["tests/continuityRoutes.test.ts", "tests/continuity.test.ts"]
+    },
+    {
+      "id": "film-integration",
+      "files": [],
+      "after": ["prompt", "routing", "media", "continuity"],
+      "tests": ["tests/filmProductionPipeline.test.ts", "tests/filmProductionOfflineE2E.test.ts", "tests/productionHandoff.test.ts"]
+    }
+  ]
+}

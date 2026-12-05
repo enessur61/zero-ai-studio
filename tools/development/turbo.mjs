@@ -1,0 +1,171 @@
+import { execFileSync, spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmdirSync, writeFileSync } from 'node:fs';
+import { availableParallelism } from 'node:os';
+import { basename, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const root = fileURLToPath(new URL('../..', import.meta.url));
+const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 });
+const [mode = 'plan', base = 'HEAD', owner] = process.argv.slice(2);
+const tasks = JSON.parse(readFileSync(join(root, 'tools/development/tasks.json'), 'utf8')).tasks;
+const jobs = new Map(tasks.map(task => [task.id, task]));
+const fileOwners = new Map();
+
+for (const task of tasks) {
+  if (!/^[a-z][a-z0-9-]*$/.test(task.id) || !task.tests.length || jobs.size !== tasks.length) {
+    throw new Error('Invalid or duplicate task');
+  }
+  for (const file of task.files) {
+    if (fileOwners.has(file)) throw new Error(`Overlapping ownership for ${file}`);
+    fileOwners.set(file, task.id);
+  }
+  for (const file of task.tests) {
+    if (!/^tests\/[\w.-]+\.(?:ts|mjs)$/.test(file) || !existsSync(join(root, file))) {
+      throw new Error(`Invalid test in ${task.id}: ${file}`);
+    }
+  }
+}
+
+function schedule(ids) {
+  const remaining = new Set(ids);
+  const waves = [];
+  while (remaining.size) {
+    const ready = [...remaining].filter(id => (jobs.get(id).after ?? []).every(dep => jobs.has(dep) && !remaining.has(dep)));
+    if (!ready.length) throw new Error('Task dependency is missing or cyclic');
+    waves.push(ready);
+    ready.forEach(id => remaining.delete(id));
+  }
+  return waves;
+}
+
+schedule(jobs.keys());
+const baseSha = git('rev-parse', '--verify', '--end-of-options', base + '^{commit}').trim();
+const splitPaths = value => value.split('\0').filter(Boolean);
+const untracked = splitPaths(git('ls-files', '-z', '--others', '--exclude-standard'));
+const changed = [...new Set([...splitPaths(git('diff', '--name-only', '--no-renames', '-z', baseSha, '--')), ...untracked])].sort();
+
+if (mode === 'check') {
+  if (!jobs.has(owner)) throw new Error('Specify a registered owner');
+  const conflicts = changed.filter(file => fileOwners.get(file) !== owner);
+  console.log(JSON.stringify({ owner, changed, conflicts }));
+  process.exitCode = Number(conflicts.length > 0);
+} else if (mode === 'plan' || mode === 'verify') {
+  const relevant = changed.filter(file => !/^(?:AGENTS\.md|ZERO_PROGRESS\.md|ZERO_MASTER_PLAN\.md|README\.md|docs\/.+\.md)$/.test(file));
+  const unknown = relevant.filter(file => !fileOwners.has(file));
+  const selected = new Set(relevant.map(file => fileOwners.get(file)).filter(Boolean));
+  for (let size = -1; size !== selected.size;) {
+    size = selected.size;
+    for (const task of tasks) if (task.after?.some(dep => selected.has(dep))) selected.add(task.id);
+  }
+  const plan = { base: baseSha, files: changed, unowned: unknown, waves: schedule(selected), full: unknown.length > 0 };
+  if (mode === 'plan') console.log(JSON.stringify(plan, null, 2));
+  else await verify(plan);
+} else {
+  throw new Error('Use plan, check or verify');
+}
+
+function fullTestCommands() {
+  const { scripts } = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+  return scripts.test.replace('npm run test:video-studio-dom', scripts['test:video-studio-dom']).split(' && ').map(command => {
+    const match = /^(?:tsx |node --import tsx (?:--test )?)(tests\/[\w.-]+\.(?:mjs|ts))$/.exec(command.trim());
+    if (!match) throw new Error('The package test command changed; use npm test and update the local runner');
+    return [match[1]];
+  });
+}
+
+function run(binary, args, label) {
+  return new Promise(resolve => {
+    const start = performance.now();
+    const child = spawn(binary, args, { cwd: root, stdio: ['ignore', 'pipe', 'pipe'], timeout: 120_000 });
+    let output = '';
+    for (const stream of [child.stdout, child.stderr]) {
+      stream.on('data', data => { output = (output + data).slice(-6000); });
+    }
+    child.on('error', error => { output = String(error); });
+    child.on('close', (status, signal) => {
+      const ms = Math.round(performance.now() - start);
+      const passed = status === 0;
+      console.log(`${passed ? 'PASS' : 'FAIL'} ${label} (${ms} ms)`);
+      if (!passed) {
+        console.error(output);
+        const diagnostic = output.includes('ERR_MODULE_NOT_FOUND') ? 'Check lockfile dependencies and imports.' :
+          output.includes('AssertionError') ? 'Reproduce the listed assertion in its owning test.' :
+          'Inspect the command output before retrying.';
+        console.error(diagnostic);
+      }
+      resolve({ label, status, signal, ms, passed });
+    });
+  });
+}
+
+async function verify(plan) {
+  if (!existsSync(join(root, 'node_modules/tsx/package.json'))) throw new Error('Install lockfile dependencies with npm ci in the workspace');
+  const stateDir = git('rev-parse', '--path-format=absolute', '--git-path', 'zero-development').trim();
+  mkdirSync(stateDir, { recursive: true, mode: 0o700 });
+  const lock = join(stateDir, 'verify.lock');
+  mkdirSync(lock);
+  const stateFile = join(stateDir, 'latest.json');
+  const started = performance.now();
+  const env = createHash('sha256');
+  for (const name of Object.keys(process.env).sort()) env.update(JSON.stringify([name, process.env[name]]));
+  function fingerprint() {
+    const hash = createHash('sha256').update(env.copy().digest()).update(process.version).update(process.platform).update(process.arch);
+    hash.update(git('rev-parse', 'HEAD')).update(git('diff', '--binary', 'HEAD', '--'));
+    for (const file of splitPaths(git('ls-files', '-z', '--others', '--exclude-standard')).sort()) {
+      // Symlink content cannot be fingerprinted safely through an untracked path.
+      const path = join(root, file);
+      if (!lstatSync(path).isFile()) return null;
+      hash.update(JSON.stringify(file)).update(createHash('sha256').update(readFileSync(path)).digest());
+    }
+    if (!existsSync(join(root, 'node_modules/.package-lock.json'))) return null;
+    return hash.update(readFileSync(join(root, 'node_modules/.package-lock.json'))).digest('hex');
+  }
+  const results = [];
+  const completedTests = new Set();
+  try {
+    const key = fingerprint();
+    let previous;
+    try { previous = JSON.parse(readFileSync(stateFile, 'utf8')); } catch { /* start without cached tests */ }
+    const cached = process.env.ZERO_DEV_REUSE === '1' && key && previous?.key === key && Array.isArray(previous.passedTests) ? previous.passedTests : [];
+    function checkpoint() {
+      if (key !== fingerprint()) throw new Error('Workspace changed during verification; rerun after agent writes finish');
+      const summary = { plan, key, elapsedMs: Math.round(performance.now() - started), results,
+        passedTests: [...new Set([...cached, ...results.filter(result => result.passed && result.label.startsWith('tests/')).map(result => result.label)])] };
+      const temporary = join(stateDir, `.${basename(stateFile)}.${process.pid}`);
+      writeFileSync(temporary, JSON.stringify(summary, null, 2) + '\n', { mode: 0o600 });
+      renameSync(temporary, stateFile);
+      return summary;
+    }
+    const waves = plan.full ? [fullTestCommands().flat()] : plan.waves.map(wave => wave.flatMap(id => jobs.get(id).tests));
+    for (const wave of waves) {
+      const queue = [...new Set(wave)].filter(file => !completedTests.has(file));
+      let next = 0;
+      await Promise.all(Array.from({ length: Math.min(4, availableParallelism(), queue.length) }, async () => {
+        while (next < queue.length) {
+          const file = queue[next++];
+          if (cached.includes(file)) {
+            console.log(`REUSE ${file}`);
+            results.push({ label: file, ms: 0, passed: true, reused: true });
+          } else {
+            results.push(await run(process.execPath, ['--import', 'tsx', file], file));
+          }
+          completedTests.add(file);
+        }
+      }));
+      checkpoint();
+      if (results.some(result => !result.passed)) break;
+    }
+    if ((plan.full || plan.waves.length) && results.every(result => result.passed)) {
+      const lint = await run('npm', ['run', 'lint', '--', '--incremental', '--tsBuildInfoFile', join(stateDir, 'typescript.tsbuildinfo')], 'TypeScript');
+      results.push(lint);
+      if (lint.passed) results.push(await run('npm', ['run', 'build'], 'Production build'));
+    }
+    const summary = checkpoint();
+    console.log(JSON.stringify({ elapsedMs: summary.elapsedMs, passed: results.filter(result => result.passed).length,
+      failed: results.filter(result => !result.passed).length, reused: results.filter(result => result.reused).length }));
+    process.exitCode = Number(results.some(result => !result.passed));
+  } finally {
+    rmdirSync(lock);
+  }
+}
