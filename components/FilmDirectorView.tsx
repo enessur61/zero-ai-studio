@@ -1,3 +1,4 @@
+import { assertBrowserExportPrerequisites } from '../src/zero/evolution/exportReadiness.ts';
 import { createRoleJobJournal } from '../src/zero/memory/roleJobJournal.ts';
 import { linkedRoleTakeMatches, matchesQwenRoleTake } from '../src/zero/memory/roleTakeIdentity.ts';
 import { assertRequiredLipSyncPlan } from '../src/zero/compiler/lipSyncPlan.ts';
@@ -540,6 +541,9 @@ export function FilmDirectorView({
     const savedMode = resumeProject?.directorMode;
     const strictClipRun = !localFinish && (savedMode ? savedMode === 'ltx-full' : fullClipMode);
     const reuseArchivedClips = Boolean(resumeProjectId) && !strictClipRun;
+    // Fail before voice/clip requests and preserve the previous export preview.
+    try { assertBrowserExportPrerequisites(useVoice); }
+    catch (error) { setError(error instanceof Error ? error.message : 'Lokaler Videoexport nicht verfügbar.'); return; }
     setDirecting(true);
     const abortController = new AbortController();
     productionAbortControllerRef.current = abortController;
