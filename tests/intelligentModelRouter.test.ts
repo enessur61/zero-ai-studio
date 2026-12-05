@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { DevicePiperPreparationError } from '../lib/devicePiperContract.ts';
-import { classifyZeroTextTask, rankZeroTextCandidates, chooseAutomaticFilmVoice, canRouteDevicePiperToWorker } from '../lib/intelligentModelRouter.ts';
+import { classifyZeroTextTask, rankZeroTextCandidates, chooseAutomaticFilmVoice, canRouteDevicePiperToWorker, synthesizeAutomaticThorsten } from '../lib/intelligentModelRouter.ts';
 test('recognize chat, creative and coding intent without provider calls', () => {
   assert.equal(classifyZeroTextTask('Hallo!'), 'quick');
   assert.equal(classifyZeroTextTask('Hallo!', false, true), 'reasoning');
@@ -33,5 +33,32 @@ test('same-voice worker replacement requires known local pre-inference failure a
   for (const status of [undefined, 'incompatible', 'unreachable', 'paid']) assert.equal(canRouteDevicePiperToWorker(localFailure, status), false);
   for (const error of [new Error('Inferenz fehlgeschlagen'), new DOMException('Abbruch', 'AbortError')]) {
     assert.equal(canRouteDevicePiperToWorker(error, 'loaded'), false);
+  }
+});
+
+test('Audio AUTO uses the same voice on the worker only after a known preparation error', async () => {
+  const calls: string[] = [];
+  const result = await synthesizeAutomaticThorsten('unloaded', true, 'Hallo', {
+    device: async text => { calls.push('device:' + text); throw new DevicePiperPreparationError('runtime unavailable'); },
+    piper: async text => { calls.push('piper:' + text); return 'audio'; },
+  });
+  assert.deepEqual(result, { recording: 'audio', engine: 'piper', switched: true });
+  assert.deepEqual(calls, ['device:Hallo', 'piper:Hallo']);
+});
+
+test('Audio AUTO never retries ambiguous, aborted or remote failures or uses unavailable providers', async () => {
+  for (const [status, runtime, failure] of [
+    ['unloaded', true, new Error('inference failed')],
+    ['unloaded', true, new DOMException('Abbruch', 'AbortError')],
+    ['loaded', true, new DevicePiperPreparationError('remote failure')],
+    ['paid', true, new DevicePiperPreparationError('device failure')],
+    ['paid', false, new Error('unavailable')],
+  ] as const) {
+    let calls = 0;
+    await assert.rejects(() => synthesizeAutomaticThorsten(status, runtime, 'Hallo', {
+      device: async () => { calls++; throw failure; },
+      piper: async () => { calls++; throw failure; },
+    }));
+    assert.equal(calls, runtime ? 1 : 0);
   }
 });
