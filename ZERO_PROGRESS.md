@@ -59,3 +59,13 @@ Erste Compiler-Grundlage: `lib/productionGraph.ts` erzeugt einen deterministisch
 Verifikation: sechs Regressionstests in `tests/productionGraph.test.ts` ergänzt und im Testskript registriert. Noch nicht ausgeführt; vollständiger TypeScript-/Produktionsbuild und echte Safari-Abnahme stehen aus. Keine Provider-Aufrufe, keine Deployments oder Migrationen.
 
 Nächster WEITER-Block: gezielte Graph-/Film-Pipeline-Tests und Build, gegebenenfalls Fehler beheben; konkrete Lücke im Modellrouting und praktischer Filmproduktion beheben. Graph-Impact zunächst mit bestehendem Editor read-only verbinden, erst bei nachgewiesenen Signaturtreffern über die existierenden Archivpfade wiederverwenden. Vor optionalen Architekturarbeiten tatsächliche Produktionsblocker priorisieren. Nicht erneut einen Masterplan erstellen.
+
+## V15 · Direkte GitHub-Weiterentwicklung (5. Dezember 2026)
+
+Ausgangscommit 72c3972b4eaffb80cb0a85511dc4b90fcec8dfcb. Nutzer genehmigte direkte Commits ausschließlich auf dem Kandidatenbranch. Preview-Autodeploy war deaktiviert.
+
+- 7c5f9b4: Produktionsgraph und LTX-Dauer nach Serverspeicherung erneut prüfen, bevor weitere Clips angefordert werden. Abbruch vor Wan-Auftrag und im Fehlerpfad unmittelbar weitergeben; vorhandenes finally bleibt für URL-Cleanup zuständig.
+- ffcb7cc: unbekannte Produktionsmodi und ungültige Szeneneinträge kontrolliert ablehnen.
+- a0b0d3f: Regression für ungültige Laufzeiteingaben ergänzt.
+
+Keine lokale Testausführung, kein Build und keine physische Safari-Abnahme in diesem Block. Keine neuen Provider-Aufträge, Deployments oder Migrationen. Nächster Block: Compiler-/Pipeline-Regressionen ausführen, anschließend studioübergreifendes Modellrouting und read-only Editor-Impact integrieren. Keine automatische Medieninvalidierung.
