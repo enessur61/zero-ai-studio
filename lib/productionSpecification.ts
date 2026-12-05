@@ -21,6 +21,9 @@ const durationPattern = /(?<![\p{L}\p{N}:.,])(?<value>\d+(?:[,.]\d+)?)\s*[- ]?\s
 const compactDurationPattern = /(?<![\p{L}\p{N}:.,])(?<minutes>\d+)m[ \t]*(?<seconds>\d+)s(?![\p{L}\p{N}])/giu;
 const clockDurationPattern = /\b(?:gesamtdauer|filmlänge|laufzeit|dauer|runtime|duration)(?:[ \t]*[:=][ \t]*|[ \t]+)(?:(?<hours>\d+):)?(?<minutes>\d+):(?<seconds>\d{2})(?![\p{L}\p{N}:])/giu;
 
+// Uniform shot lists are one explicit timeline, not a series of independent runtime cues.
+const uniformScenePlanPattern = /(?<![\p{L}\p{N}:.,])(?<count>[+-]?\d+)\s+(?:szenen?|einstellungen?|clips?|shots?|scenes?)\s*(?:à|á|(?:zu|mit)\s+je(?:weils)?|je(?:weils)?|of|at)\s*(?<shotSec>[+-]?\d+(?:[,.]\d+)?)\s*[- ]?\s*(?:sekunden?|seconds?|sec|s)(?:\s+each)?(?![\p{L}\p{N}])/giu;
+
 function isFilmRuntime(instructions: string, match: RegExpMatchArray): boolean {
   const offset = match.index ?? 0;
   const before = instructions.slice(Math.max(0, offset - 60), offset);
@@ -28,17 +31,34 @@ function isFilmRuntime(instructions: string, match: RegExpMatchArray): boolean {
   const after = instructions.slice(end, end + 60);
   return !/\b(?:bei|nach|ab|vor|at|after|before|noch|seit|in|innerhalb\s+von|remaining|another)\s*$/iu.test(before) &&
     !/\b(?:szenen?|clip|shot)[- ]$/iu.test(before) &&
-    !/^\s*(?:pro\s+(?:szene|clip|einstellung)|je\s+(?:szene|clip)|per\s+(?:scene|shot|clip)|verbleiben|übrig|zeit\s+bleiben)\b/iu.test(after);
+    !/\b(?:szenen?|einstellungen?|clips?|shots?|scenes?)\s*(?:à|á|(?:zu|mit)\s+je(?:weils)?|je(?:weils)?|of|at)\s*$/iu.test(before) &&
+    !/^\s*(?:(?:pro|je(?:weils)?)\s+(?:szene|clip|einstellung)|per\s+(?:scene|shot|clip)|each\s+(?:scene|shot|clip)|verbleiben|übrig|zeit\s+bleiben)\b/iu.test(after);
 }
 
 export function resolveProductionSpecification(prompt: string, fallbackDuration = 80): ProductionSpecification {
   const unquoted = prompt.replace(/„[^“]*“|“[^”]*”|"[^"\n]*"|»[^«]*«|«[^»]*»/gu, quote => ' '.repeat(quote.length));
-  const separatedDurations = unquoted.replace(compactDurationPattern, compact => ' '.repeat(compact.length));
+  const withoutScenePlans = unquoted.replace(uniformScenePlanPattern, plan => ' '.repeat(plan.length));
+  const separatedDurations = withoutScenePlans.replace(compactDurationPattern, compact => ' '.repeat(compact.length));
   const seconds = [...separatedDurations.matchAll(durationPattern)].filter(match => isFilmRuntime(unquoted, match)).map(match => {
     const { value, minutes, extraSeconds = '0' } = match.groups!;
     return Math.round(Number(value.replace(',', '.')) * (minutes ? 60 : 1) + Number(extraSeconds.replace(',', '.')));
   });
-  for (const match of unquoted.matchAll(compactDurationPattern)) {
+  for (const match of unquoted.matchAll(uniformScenePlanPattern)) {
+    const offset = match.index ?? 0;
+    const before = unquoted.slice(Math.max(0, offset - 60), offset);
+    const after = unquoted.slice(offset + match[0].length, offset + match[0].length + 60);
+    // Partial scene groups and story cues must not redefine the full runtime.
+    if (/\b(?:davon|darunter|including|nach|vor|after|before)\s*$/iu.test(before) ||
+        /\b(?:intro|outro|vorspann|abspann)\s*[:=]\s*$/iu.test(before) ||
+        /^\s*(?:im|für\s+den|in\s+the)\s+(?:intro|outro|vorspann|abspann)\b/iu.test(after)) continue;
+    const count = Number(match.groups!.count);
+    const shotSec = Number(match.groups!.shotSec.replace(',', '.'));
+    if (!Number.isSafeInteger(count) || count <= 0 || !Number.isFinite(shotSec) || shotSec <= 0) {
+      throw new Error('Ungültiger Szenenplan: Szenenzahl und Szenenlänge müssen positiv sein.');
+    }
+    seconds.push(Math.round(count * shotSec));
+  }
+  for (const match of withoutScenePlans.matchAll(compactDurationPattern)) {
     if (isFilmRuntime(unquoted, match)) seconds.push(Number(match.groups!.minutes) * 60 + Number(match.groups!.seconds));
   }
   for (const match of unquoted.matchAll(clockDurationPattern)) {
@@ -57,6 +77,14 @@ export function resolveProductionSpecification(prompt: string, fallbackDuration 
   if (unique.length > 1) throw new Error('Mehrere unterschiedliche Filmlängen erkannt. Bitte eine eindeutige Gesamtdauer angeben.');
   const durationSec = unique[0] ?? Math.round(fallbackDuration);
   if (!Number.isFinite(durationSec) || durationSec < 20 || durationSec > 1200) throw new Error('Die Filmlänge muss zwischen 20 und 1200 Sekunden liegen.');
+  // Labeled nonstandard sizes are an explicit unsupported request, not permission to use 1080p.
+  for (const [, width, height] of instructions.matchAll(/\b(?:ausgabeauflösung|auflösung|output\s+resolution|resolution)\s*[:=]?\s*(\d{2,5})\s*[x×]\s*(\d{2,5})\b/giu)) {
+    const short = Math.min(Number(width), Number(height));
+    const long = Math.max(Number(width), Number(height));
+    if (!([720, 1080, 2160].includes(short) && long * 9 === short * 16)) {
+      throw new Error('Die angeforderte Ausgabeauflösung wird nicht unterstützt. Keine automatische Änderung.');
+    }
+  }
   const dimensions = [...instructions.matchAll(/\b(720|1080|1280|1920|2160|3840)\s*[x×]\s*(720|1080|1280|1920|2160|3840)\b/giu)]
     .flatMap(([, width, height]) => {
       const pair = [Number(width), Number(height)];
@@ -91,7 +119,7 @@ export function resolveProductionSpecification(prompt: string, fallbackDuration 
 export function resolveModelProductionStyles(spec: ProductionSpecification, value: unknown): ProductionSpecification {
   if (spec.styleSource === 'explicit' || !Array.isArray(value) || !value.length || value.length > FILM_STYLES.length) return spec;
   const ids = new Set<string>(FILM_STYLES.map(style => style.id));
-  if (!value.every(id => typeof id === 'string' && ids.has(id) && !spec.excludedStyles.includes(id as FilmStyleId))) return spec;
+  if (!Array.from(value).every(id => typeof id === 'string' && ids.has(id) && !spec.excludedStyles.includes(id as FilmStyleId))) return spec;
   return { ...spec, styles: [...new Set(value)] as FilmStyleId[], styleSource: 'model' };
 }
 

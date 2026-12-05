@@ -169,3 +169,36 @@ test('technical clock notation stays distinct from framing and scene cues', () =
   assert.equal(resolve('90 Sekunden Film. Nach 1m05s klopft es. Dauer: 00:25 pro Szene.').durationSec, 90);
   assert.equal(resolve('„Laufzeit: 06:55“, steht auf dem Plakat. 80 Sekunden Film.').durationSec, 80);
 });
+
+test('uniform scene plans determine the total runtime rather than one shot duration', () => {
+  for (const [prompt, duration] of [
+    ['Erstelle 8 Szenen à 10 Sekunden im Hochformat.', 80],
+    ['Create 12 shots of 5 seconds each in landscape.', 60],
+    ['Film in 4 Szenen mit jeweils 7,5 Sekunden.', 30],
+    ['120 Szenen zu je 10 Sekunden.', 1200],
+    ['80 Sekunden Film. 8 Szenen à 10 Sekunden.', 80],
+  ] as const) assert.equal(resolve(prompt).durationSec, duration, prompt);
+});
+test('uniform scene plans preserve the production limit and reject conflicting runtimes', () => {
+  assert.throws(() => resolve('90 Sekunden Film. 8 Szenen à 10 Sekunden.'), /Mehrere unterschiedliche/);
+  assert.throws(() => resolve('121 Szenen à 10 Sekunden.'), /1200/);
+  for (const prompt of ['0 Szenen à 10 Sekunden.', '8 Szenen à 0 Sekunden.']) assert.throws(() => resolve(prompt), /Szenenplan/);
+});
+test('partial scene timing and quoted scene plans do not redefine the full runtime', () => {
+  assert.equal(resolve('80 Sekunden Film, davon 2 Szenen à 5 Sekunden.').durationSec, 80);
+  assert.equal(resolve('90 Sekunden Film. Szenen à 10 Sekunden.').durationSec, 90);
+  assert.equal(resolve('90 Sekunden Film. 5 Sekunden je Einstellung.').durationSec, 90);
+  assert.equal(resolve('80 Sekunden Film. „8 Szenen à 5 Sekunden“, sagt Mara.').durationSec, 80);
+});
+test('explicit unsupported pixel resolutions are not silently replaced by the default', () => {
+  for (const prompt of ['Auflösung: 1080x1080', 'Ausgabeauflösung: 2560 × 1440', 'output resolution 1024x1024']) {
+    assert.throws(() => resolve(prompt), /Auflösung/i);
+  }
+  assert.equal(resolve('Auflösung: 1080x1920').requestedResolution, '1080p');
+  assert.equal(resolve('„Auflösung: 1080x1080“, steht auf dem Plakat.').requestedResolution, null);
+});
+test('sparse model style proposals are rejected rather than introducing an undefined style', () => {
+  const spec = resolve('Elias wartet.');
+  assert.equal(resolveModelProductionStyles(spec, Array(1)), spec);
+  assert.equal(resolveModelProductionStyles(spec, ['anime', , 'cartoon']), spec);
+});

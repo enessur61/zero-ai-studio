@@ -5,18 +5,25 @@ import type { BudgetGuardState, ModelDefinition } from '../../types/zero.ts';
 export function hasZeroCostModelEvidence(model: ModelDefinition): boolean {
   return model.enabled === true && model.requiresPaidKey === false &&
     model.requiresExternalGpu === false && model.costEur === 0 &&
-    model.freeTierType !== 'GESPERRT (KOSTENPFLICHTIG)' &&
-    model.freeTierType !== 'DERZEIT NICHT VERFÜGBAR' &&
-    model.freeTierType !== 'HARDWARE / SERVER ERFORDERLICH';
+    (model.freeTierType === undefined || // Legacy catalog records can omit this optional field.
+      model.freeTierType === 'DAUERHAFT KOSTENLOS (LOKAL)' ||
+      model.freeTierType === 'DAUERHAFT KOSTENLOS (OPEN CLOUD)' ||
+      model.freeTierType === 'EINGESCHRÄNKT KOSTENLOS (FREE TIER)');
 }
 export function hasVerifiedCloudAdapter(model: ModelDefinition): boolean {
   return hasZeroCostModelEvidence(model) && model.executionMode === 'FREE CLOUD' &&
+    (model.freeTierType === undefined || model.freeTierType === 'DAUERHAFT KOSTENLOS (OPEN CLOUD)' ||
+      model.freeTierType === 'EINGESCHRÄNKT KOSTENLOS (FREE TIER)') &&
     model.hasRealAdapter === true && model.testPassed === true &&
     model.status === 'FUNKTIONIERT';
 }
 export function hasLocalRuntimeEvidence(model: ModelDefinition, availableIds: readonly string[]): boolean {
   return hasZeroCostModelEvidence(model) && model.executionMode === 'LOCAL ON-DEVICE' &&
-    model.status !== 'GESPERRT' && model.status !== 'NICHT KOMPATIBEL' &&
+    (model.freeTierType === undefined || model.freeTierType === 'DAUERHAFT KOSTENLOS (LOKAL)') &&
+    // A runtime probe can confirm a pending install/test, but cannot override
+    // a known unavailable adapter or an unknown catalog status.
+    (model.status === 'FUNKTIONIERT' || model.status === 'LOKAL INSTALLIERT' ||
+      model.status === 'BROWSER TEST ERFORDERLICH' || model.status === 'INSTALLATION ERFORDERLICH') &&
     availableIds.includes(model.id);
 }
 /** Only the current confirmed UTC window is evidence of remaining quota. */

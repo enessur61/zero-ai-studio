@@ -90,3 +90,28 @@ test('actual text and media routes honor common evidence and retain task allowli
   assert.equal(chooseZeroMediaModel([image], budget, 'video', [], now), null);
   assert.equal(chooseZeroMediaModel([{ ...image, id: 'unknown-cloud-model' }], budget, 'image', [], now), null);
 });
+
+test('explicit contradictory or unknown cost classifications cannot enter automatic cloud or device routing', () => {
+  const now = new Date('2026-12-05T12:00:00Z');
+  const budget = { freeQuotaUsage: {} } as BudgetGuardState;
+  const image = { ...model, category: 'Bildgenerierung' } as ModelDefinition;
+  const local = { ...model, id: 'zero-timeline-video-60s', category: 'Videogenerierung', executionMode: 'LOCAL ON-DEVICE', status: 'BROWSER TEST ERFORDERLICH' } as ModelDefinition;
+  for (const freeTierType of ['unbekannt', null, 'DAUERHAFT KOSTENLOS (LOKAL)']) {
+    assert.equal(chooseZeroMediaModel([{ ...image, freeTierType } as ModelDefinition], budget, 'image', [], now), null);
+  }
+  for (const freeTierType of ['unbekannt', null, 'EINGESCHRÄNKT KOSTENLOS (FREE TIER)', 'DAUERHAFT KOSTENLOS (OPEN CLOUD)']) {
+    assert.equal(chooseZeroMediaModel([{ ...local, freeTierType } as ModelDefinition], budget, 'video', [local.id], now), null);
+  }
+  assert.equal(chooseZeroMediaModel([{ ...image, freeTierType: 'DAUERHAFT KOSTENLOS (OPEN CLOUD)' }], budget, 'image', [], now)?.modelId, image.id);
+  assert.equal(chooseZeroMediaModel([{ ...local, freeTierType: 'DAUERHAFT KOSTENLOS (LOKAL)' }], budget, 'video', [local.id], now)?.modelId, local.id);
+  assert.equal(chooseZeroMediaModel([local], budget, 'video', [local.id], now)?.modelId, local.id, 'legacy optional classification remains compatible');
+});
+test('device probe cannot revive unavailable adapters or unrecognized statuses', () => {
+  const local = { ...model, executionMode: 'LOCAL ON-DEVICE' } as ModelDefinition;
+  for (const status of ['ADAPTER FEHLT', 'FREE-TIER AUSGESCHÖPFT', 'RATE LIMIT', 'VORÜBERGEHEND AUSGELASTET', 'GESPERRT', 'NICHT KOMPATIBEL', 'unbekannt', undefined]) {
+    assert.equal(hasLocalRuntimeEvidence({ ...local, status } as ModelDefinition, [local.id]), false, String(status));
+  }
+  for (const status of ['FUNKTIONIERT', 'LOKAL INSTALLIERT', 'BROWSER TEST ERFORDERLICH', 'INSTALLATION ERFORDERLICH'] as const) {
+    assert.equal(hasLocalRuntimeEvidence({ ...local, status }, [local.id]), true);
+  }
+});

@@ -35,6 +35,7 @@ export function routeDirectorClip(input: SceneRouteInput): {
   if (!Number.isFinite(input.durationSec) || input.durationSec < LTX_SCENE_MIN_SECONDS || input.durationSec > LTX_SCENE_MAX_SECONDS) {
     throw new Error('Ungültige LTX-Produktionsdauer: 1 bis 10 Sekunden erforderlich.');
   }
+  if (input.singleActorDialogue && !input.hasCharacterDialogue) throw new Error('Widersprüchliche Sprecherzuordnung. Kein Videoauftrag gestartet.');
   const styles = sceneFilmStyles(input.scene);
   const wantsAudio = input.sendClipReferences && input.sendAudioReferences && input.useVoice;
   if (wantsAudio && input.singleActorDialogue) {
@@ -65,6 +66,8 @@ export function buildDirectorModelPrompt(scene: { videoPrompt: string; imageProm
 }
 
 const lipSyncSignals = [
+  /\b(?:lippen(?:bewegungen)?|mundbewegungen)\s+(?:(?:müssen|sollen|sollten)\s+)?(?:genau\s+)?(?:zur|zum|mit\s+der|mit\s+dem)\s+(?:gesprochenen\s+)?(?:stimme|dialog|sprache|ton|audio)\s+(?:passen|übereinstimmen|synchron\s+sein)/giu,
+  /\b(?:lips|lip movements|mouth movements)\s+(?:(?:must|should|need to|have to)\s+)?(?:exactly\s+)?(?:match|follow|align with)\s+(?:the\s+)?(?:spoken\s+)?(?:dialogue|dialog|voice|speech|audio)\b/giu,
   /lippensynchron|lip[ -]?sync|mouth[ -]?sync|synchron\s+(?:zum\s+)?mund/giu,
   /synchronisier\p{L}*\s+(?:(?:die|seine|ihre)\s+)?(?:lippen|mundbewegungen)/giu,
   /(?:sync|synchroni[sz]\p{L}*)\s+(?:(?:the|his|her)\s+)?(?:lips|mouth movements)/giu,

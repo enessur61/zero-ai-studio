@@ -120,3 +120,27 @@ test('direct lip sync exclusions permit a separate dialogue track', () => {
   ]) assert.equal(mayUseSeparateDialogueTrack(prompt), true, prompt);
   assert.equal(mayUseSeparateDialogueTrack('Ohne Lippensynchronisation im Intro. Im Finale mit Lip-Sync.'), false);
 });
+
+test('natural language lip-to-voice requirements prevent an optional separate-track downgrade', async () => {
+  for (const prompt of [
+    'Die Lippen sollen zur Stimme passen.',
+    'Lippenbewegungen müssen mit dem Audio übereinstimmen.',
+    'Die Mundbewegungen sollen mit der Stimme synchron sein.',
+    'Make the lips match the speech.',
+    'Mouth movements must align with the spoken dialogue.',
+    'Lip movements should exactly follow the voice.',
+  ]) {
+    assert.equal(mayUseSeparateDialogueTrack(prompt), false, prompt);
+    await assert.rejects(resolveDirectorAudioContract(
+      () => checkZeroGpuAvailability('ltx25audio', undefined, async () => Response.json({ stage: 'SLEEPING' })),
+      mayUseSeparateDialogueTrack(prompt),
+    ), /Kein Auftrag gestartet/);
+  }
+  assert.equal(mayUseSeparateDialogueTrack('Die Lippen müssen nicht zur Stimme passen.'), true);
+  assert.equal(mayUseSeparateDialogueTrack('No lips should match the speech.'), true);
+  assert.equal(mayUseSeparateDialogueTrack('Eine warme Erzählerstimme, ruhige Kamerabewegung.'), true);
+});
+test('contradictory speaker classification cannot enable an audio-driven clip', () => {
+  assert.throws(() => routeDirectorClip({ ...base, sendClipReferences: true, sendAudioReferences: true,
+    singleActorDialogue: true, hasCharacterDialogue: false, hasImage: true, hasVoiceAudio: true }), /Sprecherzuordnung/);
+});
