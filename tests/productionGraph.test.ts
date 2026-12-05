@@ -45,3 +45,9 @@ test('voice changes conservatively review global timing without invalidating unr
   const plan = compileProductionGraph([scene('a'), scene('b')], 'full-clips');
   assert.deepEqual(affectedProductionNodes(plan, ['scene:voice:b']), ['scene:voice:b', 'timing', 'scene:visual:a', 'scene:visual:b', 'mix', 'export']);
 });
+
+test('rejects unknown runtime modes and malformed scene entries', () => {
+  assert.throws(() => compileProductionGraph([scene('a')], 'invalid' as never), /Unbekannter Produktionsmodus/);
+  assert.throws(() => compileProductionGraph([null as never], 'full-clips'), /Szenen-IDs/);
+  assert.throws(() => compileProductionGraph(Array(1).fill(undefined), 'full-clips'), /Szenen-IDs/);
+});
