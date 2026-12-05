@@ -1,4 +1,4 @@
-import { createKernelTasks, reduceKernelTasks } from './src/zero/kernel/taskRegistry.ts';
+import { createKernelTasks, reduceKernelTasks, KernelSessionEpoch, reportOwnedTask } from './src/zero/kernel/taskRegistry.ts';
 import { TaskCenter } from './src/zero/workspace/TaskCenter.tsx';
 import type { GoalDestination } from './src/zero/intelligence/goalRouter.ts';
 import type { GoalHandoff } from './src/zero/workspace/useGoalHandoff.ts';
@@ -105,9 +105,11 @@ export default function App() {
   // navigation rather than destroying their active workers and drafts.
   const [visitedStudios, setVisitedStudios] = useState<NavigationTab[]>([activeTab]);
   const [kernelTasks, dispatchTask] = useReducer(reduceKernelTasks, undefined, () => createKernelTasks(getPendingWebGPULocalModelIds().length));
-  const setFilmTask = useCallback((task: StudioTask | null) => dispatchTask({ type: 'report', source: 'director', task }), []);
-  const setModelTask = useCallback((task: StudioTask | null) => dispatchTask({ type: 'report', source: 'models', task }), []);
-  const setBrainTask = useCallback((task: StudioTask | null) => dispatchTask({ type: 'report', source: 'brain', task }), []);
+  const taskEpoch = useRef(new KernelSessionEpoch());
+  const taskTicket = taskEpoch.current.capture();
+  const setFilmTask = useCallback((task: StudioTask | null) => { reportOwnedTask(taskEpoch.current, taskTicket, dispatchTask, 'director', task); }, [taskTicket]);
+  const setModelTask = useCallback((task: StudioTask | null) => { reportOwnedTask(taskEpoch.current, taskTicket, dispatchTask, 'models', task); }, [taskTicket]);
+  const setBrainTask = useCallback((task: StudioTask | null) => { reportOwnedTask(taskEpoch.current, taskTicket, dispatchTask, 'brain', task); }, [taskTicket]);
   const [goalRequest, setGoalRequest] = useState<(GoalHandoff & { destination: GoalDestination }) | null>(null);
   const goalSequence = useRef(0);
   const [goalNotice, setGoalNotice] = useState('');
@@ -173,6 +175,7 @@ export default function App() {
     const onSessionExpired = () => {
       clearStudioSession(sessionStorageOrUndefined());
       clearRememberedFilmProject();
+      taskEpoch.current.invalidate();
       dispatchTask({ type: 'reset' });
       goalSequence.current++;
       setGoalRequest(null);
@@ -199,6 +202,7 @@ export default function App() {
   }, []);
 
   const loadAllData = useCallback(async () => {
+    const ticket = taskEpoch.current.capture();
     setLoading(true);
     setLoadError(null);
     try {
@@ -224,13 +228,14 @@ export default function App() {
           >('/api/system/zip-backups'),
         ]);
 
+      if (!taskEpoch.current.isCurrent(ticket)) return;
       setModels(modelsRes.models);
       setBudgetGuard(auditRes.budgetGuard);
       setProjects(projRes.projects);
       const pendingModels = getPendingWebGPULocalModelIds().length;
       if (pendingModels) dispatchTask({ type: 'pending-models', count: pendingModels });
       const recovered = restoreRememberedFilmProject(projRes.projects.map(project => project.id));
-      if (recovered) setFilmTask({ state: 'interrupted', label: 'Gespeicherte Episode kann fortgesetzt werden', percent: 0, projectId: recovered });
+      if (recovered) dispatchTask({ type: 'recover-film', projectId: recovered });
       setCharacters(charRes.characters);
       setMemories(memRes.memories);
       setChatMessages(brainRes.messages);
@@ -247,6 +252,7 @@ export default function App() {
       });
       setExcludedSecrets(zipRes.excludedSecrets ?? []);
     } catch (err) {
+      if (!taskEpoch.current.isCurrent(ticket)) return;
       const message = err instanceof Error ? err.message : 'Backend konnte nicht geladen werden.';
       if (message.includes('401') || message.includes('Anmeldung erforderlich')) {
         setAuthRequired(true);
@@ -255,7 +261,7 @@ export default function App() {
         setLoadError(message);
       }
     } finally {
-      setLoading(false);
+      if (taskEpoch.current.isCurrent(ticket)) setLoading(false);
     }
   }, []);
 
@@ -319,6 +325,7 @@ export default function App() {
     } finally {
       clearStudioSession(sessionStorageOrUndefined());
       clearRememberedFilmProject();
+      taskEpoch.current.invalidate();
       dispatchTask({ type: 'reset' });
       goalSequence.current++;
       setGoalRequest(null);
