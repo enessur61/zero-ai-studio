@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { createRoleJobJournal } from '../src/zero/memory/roleJobJournal.ts';
 import { generateQwenGermanTake, prepareQwenCast, qwenRoleLabel, QWEN_ROLE_MODEL } from '../lib/zeroGpuVoice.ts';
 
 const origin = 'https://qwen-qwen3-tts.hf.space';
@@ -248,4 +249,31 @@ test('role labels cannot bypass role validation through missing model metadata',
   const correct: ProjectAsset = { ...wrong, id: 'correct', modelId: QWEN_ROLE_MODEL, voiceLabel: qwenRoleLabel('mara', 'Vivian') };
   const result = await prepareQwenCast(roleProject([scene], [wrong, correct]), () => 'Ryan', { synthesize: async () => assert.fail(), save: async () => assert.fail() }, undefined, 0);
   assert.equal(result.scenes[0].speechTurns![1].audioAssetId, 'correct');
+});
+
+test('journaled Qwen requests resume accepted jobs by GET and never resubmit ambiguous POSTs', async () => {
+  const values = new Map<string, string>();
+  const storage = { getItem: (key: string) => values.get(key) ?? null,
+    setItem: (key: string, value: string) => { values.set(key, value); },
+    removeItem: (key: string) => { values.delete(key); } };
+  const journal = await createRoleJobJournal('episode', 'mara', 'Hier.', 'Vivian', storage);
+  const responses = [Response.json(runtime), Response.json(info), Response.json({ event_id: 'accepted-voice' })];
+  const trace: string[] = [];
+  await assert.rejects(generateQwenGermanTake('Hier.', 'Vivian', undefined, async (input, init) => {
+    trace.push(String(input));
+    if (responses.length) return responses.shift()!;
+    throw new Error('connection interrupted after acceptance');
+  }, journal), /Netzwerk/);
+  assert.deepEqual(journal.read(), { eventId: 'accepted-voice' });
+  assert.equal(trace.filter(url => url === call).length, 1);
+  const resumed = await createRoleJobJournal('episode', 'mara', 'Hier.', 'Vivian', storage);
+  await assert.rejects(generateQwenGermanTake('Hier.', 'Vivian', undefined, async (input, init) => {
+    assert.equal(String(input), call + '/accepted-voice');
+    assert.notEqual(init?.method, 'POST');
+    return new Response('event: error\ndata: "unknown error"\n\n');
+  }, resumed), /unbestätigt/);
+  assert.deepEqual(resumed.read(), { eventId: 'accepted-voice' });
+  const uncertain = await createRoleJobJournal('episode', 'mara', 'Anderer Satz', 'Vivian', storage);
+  uncertain.begin();
+  await assert.rejects(generateQwenGermanTake('Anderer Satz', 'Vivian', undefined, async () => assert.fail('no network call for unknown POST'), uncertain), /unbestätigt/);
 });
