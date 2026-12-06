@@ -141,6 +141,8 @@
       "id": "voice",
       "priority": 20,
       "files": [
+        "lib/voiceScenePlanning.ts",
+        "tests/voiceScenePlanning.test.ts",
         "lib/filmVoicePreparation.ts",
         "tests/filmVoicePreparation.test.ts",
         "lib/autoVoiceAssets.ts",
@@ -150,6 +152,8 @@
       ],
       "tests": [
         "tests/filmVoicePreparation.test.ts",
+        "tests/voiceScenePlanning.test.ts",
+        "tests/editorVoiceTiming.test.ts",
         "tests/voiceCheckpoint.test.ts",
         "tests/filmCastAudio.test.ts",
         "tests/autoVoiceAssets.test.ts",

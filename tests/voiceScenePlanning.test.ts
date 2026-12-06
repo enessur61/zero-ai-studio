@@ -89,3 +89,35 @@ test('non-inline audio references are not cached', async () => {
   assert.equal(calls, 2);
   assert.deepEqual(result.scenes.map(s => s.durationSec), [10, 12]);
 });
+
+test('hard clip budget recovers speech time from recordings that safely fit at bounded speed', () => {
+  const input = [scene('a', 8), scene('b', 10), scene('c', 2, false)];
+  const measured = new Map([['a', 13], ['b', 10.1]]);
+  const result = planVoiceSceneDurations(input, measured, 20, 10, 1);
+  assert.deepEqual(result.scenes.map(s => s.durationSec), [9, 9, 2]);
+  assert.equal(total(result.scenes), 20);
+  assert.ok(result.warnings.some(w => w.includes('Szene a:') && w.includes('nicht vollständig')));
+  assert.ok(!result.warnings.some(w => w.includes('Szene b:') && w.includes('nicht vollständig')));
+});
+test('unavoidable shortfall allocates scarce seconds by actual recoverable speech, protecting unmeasured audio', () => {
+  const input = [scene('a', 2), scene('b', 2), scene('unknown', 4), scene('silent', 4, false)];
+  const result = planVoiceSceneDurations(input, new Map([['a', 2.31], ['b', 4.7]]), 12, 10);
+  assert.deepEqual(result.scenes.map(s => s.durationSec), [2, 4, 4, 2]);
+  assert.equal(total(result.scenes), 12);
+  assert.deepEqual(result.scenes.map(s => [s.id, s.subtitleText]), input.map(s => [s.id, s.subtitleText]));
+});
+test('infeasible timing maximizes recoverable speech within protected original coverage and clip limits', () => {
+  const rate = 1.15;
+  for (const a of [2.31, 4.1, 8.2, 20]) for (const b of [2.31, 4.7, 9.2, 20]) {
+    const input = [scene('a', 2), scene('b', 2), scene('silent', 4, false)];
+    const measured = new Map([['a', a], ['b', b]]);
+    if (Math.max(2, Math.min(6, Math.ceil(a / rate))) + Math.max(2, Math.min(6, Math.ceil(b / rate))) + 2 <= 8) continue;
+    const result = planVoiceSceneDurations(input, measured, 8, 6);
+    const [x, y, z] = result.scenes.map(s => s.durationSec);
+    const covered = (i: number, j: number) => Math.min(a, i * rate) + Math.min(b, j * rate);
+    let best = 0;
+    for (let i = 2; i <= 6; i++) for (let j = 2; j <= 6; j++) if (i + j + 2 <= 8) best = Math.max(best, covered(i, j));
+    assert.ok(Math.abs(covered(x, y) - best) < 1e-8, `${a},${b}: ${x},${y}`);
+    assert.ok(x >= 2 && y >= 2 && z >= 2 && x <= 6 && y <= 6 && x+y+z === 8);
+  }
+});

@@ -16,6 +16,28 @@ function validateTimeline(scenes: readonly VoiceScene[], maxDuration: number, ma
   return { durations, originalTotal };
 }
 
+/** Allocate whole seconds by decreasing marginal recoverable speech. Inputs are
+ * validated by the timeline planner; diminishing marginal gains make the greedy
+ * allocation optimal for total covered audio, subject to the protected floors. */
+function allocateCoverage(base: readonly number[], demand: readonly number[], caps: readonly number[], budget: number): number[] {
+  const current = [...base];
+  let remaining = budget - base.reduce((a, b) => a + b, 0);
+  while (remaining > 0) {
+    let best = -1;
+    let bestGain = 0;
+    for (let i = 0; i < demand.length; i++) {
+      if (current[i] >= caps[i]) continue;
+      const gain = Math.min(1, demand[i] - current[i]);
+      // Strict comparison preserves scene order on equal gains.
+      if (gain > bestGain) { best = i; bestGain = gain; }
+    }
+    if (best === -1) break;
+    current[best]++;
+    remaining--;
+  }
+  return current;
+}
+
 /** Preserve order and the original total when possible; use spare scene time before extending. */
 export function planVoiceSceneDurations<T extends VoiceScene>(
   scenes: readonly T[], measured: ReadonlyMap<string, number>, maxDuration = 1200, maxSceneDuration = maxDuration, minSceneDuration = 2,
@@ -32,7 +54,8 @@ export function planVoiceSceneDurations<T extends VoiceScene>(
   const sum = (values: number[]) => values.reduce((total, value) => total + value, 0);
   // Prefer natural speech. At the hard duration limit, reserve sufficient time
   // for every recording at the lowest feasible common speed before reallocating.
-  if (sum(minimums) > maxDuration && sum(minimumsAtRate(MAX_VOICE_PLAYBACK_RATE)) <= maxDuration) {
+  const fastest = sum(minimums) > maxDuration ? minimumsAtRate(MAX_VOICE_PLAYBACK_RATE) : minimums;
+  if (sum(minimums) > maxDuration && sum(fastest) <= maxDuration) {
     let low = 1, high = MAX_VOICE_PLAYBACK_RATE;
     for (let step = 0; step < 32; step++) {
       const middle = (low + high) / 2;
@@ -41,24 +64,38 @@ export function planVoiceSceneDurations<T extends VoiceScene>(
     }
     minimums = minimumsAtRate(high);
   }
-  const needs = durations.map((d,i) => Math.max(0,minimums[i]-d));
-  const required = needs.reduce((sum,d)=>sum+d,0);
-  const spare = durations.map((d,i)=>Math.max(0,d-minimums[i]));
-  const availableSpare = spare.reduce((sum,d)=>sum+d,0);
-  const allocation = Math.min(required, availableSpare + maxDuration - originalTotal);
-  let reclaimed = Math.min(allocation, availableSpare);
-  for (let i=0;i<durations.length && reclaimed>0;i++) {
-    const take = Math.min(spare[i],reclaimed);
-    durations[i]-=take;
-    reclaimed-=take;
-  }
-  if (required>0) {
-    const exact = needs.map(n=>n*allocation/required);
-    const additions=exact.map(Math.floor);
-    let remaining=allocation-additions.reduce((sum,d)=>sum+d,0);
-    const order=exact.map((d,i)=>({i,fraction:d-additions[i]})).sort((a,b)=>b.fraction-a.fraction || a.i-b.i);
-    for (const {i} of order) if (remaining>0 && additions[i]<needs[i]) { additions[i]++; remaining--; }
-    additions.forEach((d,i)=>{durations[i]+=d;});
+  if (sum(fastest) > maxDuration) {
+    // Even the maximum supported rate cannot fit every recording. Protect the
+    // original recoverable speech and unmeasured audio, then spend scarce whole
+    // seconds where they recover the most speech rather than on rounded deficits.
+    const base = durations.map((duration, i) => Math.min(duration, fastest[i]));
+    const demand = scenes.map((scene, i) => {
+      const duration = measured.get(scene.id);
+      return scene.audioDataUrl && typeof duration === 'number' && Number.isFinite(duration) && duration > 0
+        ? duration / MAX_VOICE_PLAYBACK_RATE : base[i];
+    });
+    const allocated = allocateCoverage(base, demand, fastest, maxDuration);
+    allocated.forEach((duration, i) => { durations[i] = duration; });
+  } else {
+    const needs = durations.map((d,i) => Math.max(0,minimums[i]-d));
+    const required = needs.reduce((sum,d)=>sum+d,0);
+    const spare = durations.map((d,i)=>Math.max(0,d-minimums[i]));
+    const availableSpare = spare.reduce((sum,d)=>sum+d,0);
+    const allocation = Math.min(required, availableSpare + maxDuration - originalTotal);
+    let reclaimed = Math.min(allocation, availableSpare);
+    for (let i=0;i<durations.length && reclaimed>0;i++) {
+      const take = Math.min(spare[i],reclaimed);
+      durations[i]-=take;
+      reclaimed-=take;
+    }
+    if (required>0) {
+      const exact = needs.map(n=>n*allocation/required);
+      const additions=exact.map(Math.floor);
+      let remaining=allocation-additions.reduce((sum,d)=>sum+d,0);
+      const order=exact.map((d,i)=>({i,fraction:d-additions[i]})).sort((a,b)=>b.fraction-a.fraction || a.i-b.i);
+      for (const {i} of order) if (remaining>0 && additions[i]<needs[i]) { additions[i]++; remaining--; }
+      additions.forEach((d,i)=>{durations[i]+=d;});
+    }
   }
   const total=durations.reduce((sum,d)=>sum+d,0);
   const warnings:string[]=[];
