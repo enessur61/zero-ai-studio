@@ -1,3 +1,6 @@
+import { compileSpatialStage, spatialCamera, spatialJoint, spatialSet } from './spatialStage.mjs';
+import { usesJointRig } from './proceduralMedia.mjs';
+import { resolveWalkProfile } from './animationTracks.ts';
 import { narrativeDoorOpening, narrativeDoorStage, narrativePose, narrativeReaction, resolveNarrativeAction } from './narrativeActionMotion.ts';
 
 // A compact CPU-rendered perspective stage, independent of WebGL and model downloads.
@@ -112,16 +115,20 @@ export function drawNarrativeScene3d(ctx:CanvasRenderingContext2D,width:number,h
   if(!usesNarrativeScene3d(context)||!Number.isFinite(width)||!Number.isFinite(height)||width<1||height<1)return false;
   const action=resolveNarrativeAction(context);if(!action)return false;
   const p=clamp(Number.isFinite(progress)?progress:0),duration=Number.isFinite(durationSec)&&durationSec>0?Math.min(durationSec,1200):4,t=p*duration;
-  const pose=narrativePose(action,p,duration),reaction=action==='reaction'?narrativeReaction(context,p,duration):{lean:0,lift:0,gaze:0,alert:0};
+  const spatial=compileSpatialStage(context),jointRig=usesJointRig(context);
+  const walkProfile=action==='walk'?resolveWalkProfile(context):undefined;
+  const pose=narrativePose(action,p,duration,context),reaction=action==='reaction'?narrativeReaction(context,p,duration):{lean:0,lift:0,gaze:0,alert:0};
   const apartment=/wohnung|apartment|wohnzimmer|living room|küche|kitchen/i.test(location)&&action!=='door';
   const stage=narrativeDoorStage(p,duration),opening=narrativeDoorOpening(action,stage.opening,context);
   const doorRig=narrativeDoorRig3d(opening);
-  const x=action==='walk'?-0.5+0.76*p:action==='door'?doorRig.actorX:0;
-  const z=action==='walk'?0.9-0.7*p:action==='door'?doorRig.actorZ:0;
+  const travel=walkProfile?clamp((pose.x-0.32)/0.33):p;
+  const x=action==='walk'?-0.5+0.76*travel:action==='door'?doorRig.actorX:0;
+  const z=action==='walk'?0.9-0.7*travel:action==='door'?doorRig.actorZ:0;
   const close=action==='reaction',scanning=close&&/angespannt/i.test(context);
-  const camera=narrativeCamera3d(width,height,
+  const framing=spatialCamera(spatial.framing,
     action==='door'?[-0.80+0.18*p,1.55,-2.25]:close?[-0.34+0.35*p,1.57,scanning?-1.85:-1.45]:[-0.42+0.26*p,1.55,action==='phone'?-2.65:-3.35],
-    [action==='door'?0.85:x*0.22,close?(scanning?1.37:1.51):action==='phone'?1.18:0.95,action==='door'?0.8:z]);
+    [action==='door'?0.85:x*0.22,close?(scanning?1.37:1.51):action==='phone'?1.18:0.95,action==='door'?0.8:z],x,z,action);
+  const camera=narrativeCamera3d(width,height,framing.eye,framing.target);
   const room:Face[]=[],props:Face[]=[],actor:Face[]=[];
   const wall=rgb(54,69,88),floor=rgb(42,49,60);
   face(room,[[-2.8,0,-2],[2.8,0,-2],[2.8,0,5],[-2.8,0,5]],floor,[0,-1,0]);
@@ -151,12 +158,14 @@ export function drawNarrativeScene3d(ctx:CanvasRenderingContext2D,width:number,h
     box(props,doorRig.handle,[0.15,0.044,0.045],rgb(180,184,182),doorRig.angle);
     for(let i=0;i<3;i++){box(props,[0,2.93,0.5+i*1.8],[0.48,0.06,0.29],rgb(139,171,199));}
   }
+  for(const prop of spatialSet(spatial.set,location))box(props,prop.center,prop.size,prop.color);
   // Body rig uses world coordinates rather than screen-space limb lines.
-  const gait=action==='walk'?Math.sin(t*2*Math.PI):0,bob=action==='walk'?Math.abs(gait)*0.025:Math.sin(t*Math.PI)*0.008;
+  const gait=action==='walk'?(walkProfile?pose.stride/0.11:Math.sin(t*2*Math.PI)):0,bob=action==='walk'?Math.abs(gait)*0.025:Math.sin(t*Math.PI)*0.008;
   const hip:Vec=[x,0.94+bob,z],shoulder:Vec=[x+reaction.lean*0.7,1.48+bob+reaction.alert*0.035,z-reaction.alert*0.055];
   const head=add(shoulder,[reaction.gaze*0.55,0.23,-0.015]),yaw=reaction.gaze*5+(action==='door'?-0.85*stage.contact:action==='phone'?-0.16*pose.reach:0);
   for(const side of [-1,1]){
-    const a=add(hip,[side*0.105,0,0]),knee:Vec=[x+side*0.13,0.50+bob,z+side*gait*0.11-0.025],ankle:Vec=[x+side*0.13,0.12+Math.max(0,side*gait)*0.065,z+side*gait*0.19];
+    const a=add(hip,[side*0.105,0,0]),legacyKnee:Vec=[x+side*0.13,0.50+bob,z+side*gait*0.11-0.025],ankle:Vec=[x+side*0.13,0.12+Math.max(0,side*gait)*0.065,z+side*gait*0.19];
+    const knee=jointRig?spatialJoint(a,ankle,legacyKnee,0.44,0.42):legacyKnee;
     limb(actor,a,knee,0.105,0.077,trousers);limb(actor,knee,ankle,0.077,0.061,trousers);ellipsoid(actor,add(ankle,[0,-0.055,-0.075]),[0.09,0.075,0.17],dark,0,4,8);
   }
   const torsoRings = [
@@ -179,7 +188,7 @@ export function drawNarrativeScene3d(ctx:CanvasRenderingContext2D,width:number,h
     rh=add(mul(rh,1-stage.contact),mul(doorRig.handle,stage.contact));
   }
   const re=add(mean([right,rh]),[0.11,-0.08,0.075]);
-  for(const [a,b,c] of [[left,le,lh],[right,re,rh]] as [Vec,Vec,Vec][]){limb(actor,a,b,0.09,0.072,hoodie);limb(actor,b,c,0.072,0.052,hoodie);ellipsoid(actor,c,[0.064,0.07,0.052],skin,0,4,8);}
+  for(const [a,legacy,c] of [[left,le,lh],[right,re,rh]] as [Vec,Vec,Vec][]){const b=jointRig?spatialJoint(a,c,legacy,0.30,0.28):legacy;limb(actor,a,b,0.09,0.072,hoodie);limb(actor,b,c,0.072,0.052,hoodie);ellipsoid(actor,c,[0.064,0.07,0.052],skin,0,4,8);}
   const local=(v:Vec):Vec=>add(head,[Math.cos(yaw)*v[0]+Math.sin(yaw)*v[2],v[1],-Math.sin(yaw)*v[0]+Math.cos(yaw)*v[2]]);
   // Hood is an open mesh, not a second solid sphere intersecting the face.
   const hoodVertex=(ring:number,i:number):Vec=>{const angle=2.03*ring/8,theta=i*Math.PI/10;return local([0.197*Math.sin(angle)*Math.cos(theta),0.237*Math.sin(angle)*Math.sin(theta),0.181*Math.cos(angle)]);};

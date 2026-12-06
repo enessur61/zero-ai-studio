@@ -19,7 +19,9 @@
         "tests/executiveRuntime.test.ts",
         "tests/animationTiming.test.ts",
         "tests/animationTracks.test.ts",
-        "tests/proceduralMedia.test.mjs"
+        "tests/proceduralMedia.test.mjs",
+        "tests/spatialStage.test.mjs",
+        "tests/spatialRenderer.test.mjs"
       ],
       "priority": 20
     },
@@ -80,7 +82,13 @@
         "lib/proceduralMedia.d.mts",
         "src/zero/vendor/d3-random/lcg.mjs",
         "src/zero/vendor/gl-matrix/vec2.mjs",
-        "tests/proceduralMedia.test.mjs"
+        "tests/proceduralMedia.test.mjs",
+        "lib/narrativeScene3d.ts",
+        "lib/spatialStage.mjs",
+        "lib/spatialStage.d.mts",
+        "src/zero/vendor/gl-matrix/vec3.mjs",
+        "tests/spatialStage.test.mjs",
+        "tests/spatialRenderer.test.mjs"
       ],
       "tests": [
         "tests/cpuMp4Selection.test.ts",
@@ -99,7 +107,9 @@
         "tests/narrativeActionMotion.test.ts",
         "tests/animationTracks.test.ts",
         "tests/sceneEditBoundary.test.ts",
-        "tests/proceduralMedia.test.mjs"
+        "tests/proceduralMedia.test.mjs",
+        "tests/spatialStage.test.mjs",
+        "tests/spatialRenderer.test.mjs"
       ]
     },
     {
