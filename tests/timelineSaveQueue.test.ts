@@ -49,3 +49,53 @@ test('JSON optional fields and transient URLs do not force unnecessary saves',()
   assert.equal(samePersistedTimeline([a],[{...b,characterIds:['different']}]),false);
   assert.equal(samePersistedTimeline([a],[{...b,subtitleText:'Different'}]),false);
 });
+
+const spokenScene = (durationSec: number) => ({
+  ...scene(durationSec),
+  speechTurns: [{ speaker: 'Elias', text: 'Warte.' }, { speaker: 'Narrator', text: 'Es war still.' }],
+  voiceover: { modelId: 'piper', sourceText: 'Warte. Es war still.', castSignature: undefined as string | undefined },
+});
+type SpokenScene = ReturnType<typeof spokenScene>;
+type SpokenProject = TimelineProject<SpokenScene>;
+
+test('JSON round-trip confirms nested speech and voice metadata and unlocks export', async () => {
+  const q = new TimelineSaveQueue<SpokenScene, SpokenProject>();
+  const a = { id: 'a', version: 1, scenes: [spokenScene(10)] };
+  const edits = [spokenScene(12)];
+  const draft = q.stage(a, edits)!;
+  let confirmed: SpokenProject | undefined;
+  await q.enqueue(draft, async (id, scenes, version) => JSON.parse(JSON.stringify({ id, scenes, version: version + 1 })), p => { confirmed = p; }, fail);
+  assert.ok(confirmed);
+  assert.equal(q.canExport(confirmed, edits), true);
+  assert.equal(q.hasPending('a'), false);
+});
+test('identical nested JSON content does not enqueue unnecessary project saves', () => {
+  const q = new TimelineSaveQueue<SpokenScene, SpokenProject>();
+  const a = { id: 'a', version: 1, scenes: [spokenScene(10)] };
+  assert.equal(q.stage(a, JSON.parse(JSON.stringify(a.scenes))), null);
+});
+test('nested text, cast identity and speech order changes still fail exact comparison', () => {
+  const original = spokenScene(12);
+  const copy = (): SpokenScene => JSON.parse(JSON.stringify(original));
+  const changedText = copy(); changedText.speechTurns[0].text = 'Geh.';
+  const changedCast = copy(); changedCast.voiceover.castSignature = 'different';
+  const changedOrder = copy(); changedOrder.speechTurns.reverse();
+  const changedKey = copy(); delete (changedKey.voiceover as Partial<SpokenScene['voiceover']>).sourceText;
+  for (const changed of [changedText, changedCast, changedOrder, changedKey]) {
+    assert.equal(samePersistedTimeline([original], [changed]), false);
+  }
+});
+test('different nested server content keeps the draft pending and export blocked', async () => {
+  const q = new TimelineSaveQueue<SpokenScene, SpokenProject>();
+  const a = { id: 'a', version: 1, scenes: [spokenScene(10)] };
+  const edits = [spokenScene(12)];
+  let errors = 0;
+  await q.enqueue(q.stage(a, edits)!, async (id, scenes, version) => {
+    const response: SpokenProject = JSON.parse(JSON.stringify({ id, scenes, version: version + 1 }));
+    response.scenes[0].speechTurns[0].text = 'Falscher Text';
+    return response;
+  }, fail, () => { errors++; });
+  assert.equal(errors, 1);
+  assert.equal(q.canExport(a, edits), false);
+  assert.equal(q.pending('a')?.[0].speechTurns[0].text, 'Warte.');
+});

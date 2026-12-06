@@ -11,19 +11,32 @@ export function persistedTimeline<T extends TimelineScene>(scenes: readonly T[])
   });
 }
 
-/** Compare JSON-compatible scene fields without copying large media strings. */
+/** Compare JSON-compatible nested fields without serializing media strings. */
+function sameJsonValue(left: unknown, right: unknown): boolean {
+  if (Object.is(left, right)) return true;
+  if (Array.isArray(left) || Array.isArray(right)) {
+    return Array.isArray(left) && Array.isArray(right) && left.length === right.length &&
+      left.every((value, i) => sameJsonValue(value, right[i]));
+  }
+  if (left === null || right === null || typeof left !== 'object' || typeof right !== 'object') return false;
+  const isPlain = (value: object) => Object.getPrototypeOf(value) === Object.prototype || Object.getPrototypeOf(value) === null;
+  if (!isPlain(left) || !isPlain(right)) return false;
+  return sameJsonFields(left as Record<string, unknown>, right as Record<string, unknown>);
+}
+
+function sameJsonFields(left: Record<string, unknown>, right: Record<string, unknown>, ignoreVideoUrl = false): boolean {
+  const keys = (value: Record<string, unknown>) => Object.keys(value).filter(key =>
+    (!ignoreVideoUrl || key !== 'videoUrl') && value[key] !== undefined);
+  const leftKeys = keys(left);
+  const rightKeys = keys(right);
+  return leftKeys.length === rightKeys.length && leftKeys.every(key =>
+    Object.hasOwn(right, key) && sameJsonValue(left[key], right[key]));
+}
+
+/** Ignore only the transient top-level clip URL; nested speech metadata must match by value. */
 export function samePersistedTimeline<T extends TimelineScene>(a: readonly T[], b: readonly T[]): boolean {
-  return a.length === b.length && a.every((scene, i) => {
-    const other = b[i];
-    const keys = Object.keys(scene).filter(key => key !== 'videoUrl' && scene[key as keyof T] !== undefined) as (keyof T)[];
-    const otherKeys = Object.keys(other).filter(key => key !== 'videoUrl' && other[key as keyof T] !== undefined);
-    return keys.length === otherKeys.length && keys.every(key => {
-      const left = scene[key], right = other[key];
-      return Array.isArray(left) && Array.isArray(right)
-        ? left.length === right.length && left.every((value, j) => Object.is(value, right[j]))
-        : Object.is(left, right);
-    });
-  });
+  return a.length === b.length && a.every((scene, i) =>
+    sameJsonFields(scene as unknown as Record<string, unknown>, b[i] as unknown as Record<string, unknown>, true));
 }
 
 export class TimelineSaveQueue<T extends TimelineScene, P extends TimelineProject<T>> {
