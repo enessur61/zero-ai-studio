@@ -724,3 +724,11 @@ Remote-HEAD `dc5705b` bestätigt. Lokale Geräuschregie unterstützt jetzt einde
 Musik und Geräusche verwenden die bereits für Untertitel ermittelten PCM-Ränder zur Pegelabsenkung. Der Mix berücksichtigt einen Schutzabstand von 60 ms an beiden Sprachrändern. Das verschiebt weder Aufnahmen noch Untertitel und vermeidet eine zweite PCM-Auswertung für die Tonmischung. Leise Innenpausen werden weiterhin innerhalb des zusammenhängenden Sprachfensters behandelt.
 
 Gezielte adaptive TURBO-Abnahme 18/18 in 13,736 s inklusive Szene-Geräusch, Sprachfenster, Pegelautomation, Recorder- und Film-Integration mit Fixtures, TypeScript und Vite. Praktische Hörprobe und iPhone-Abnahme stehen aus. Keine zusätzlichen Provideraufrufe, Testfilme, Pushes oder Deployments. 0 € Zusatzkosten.
+
+## TURBO · Lange Prüfungen früher starten
+
+Remote-HEAD `dc5705b` bestätigt. Innerhalb einer parallelen Testwelle startet TURBO zuerst die Suiten mit den längsten zuletzt gemessenen Laufzeiten. Im lokalen Checkpoint bleiben bis zu 1.024 Zeitwerte erhalten. Cache-Treffer überschreiben keine gemessenen Zeiten. Reihenfolge abhängiger Wellen, Prüfumfang, Cache-Fingerprints und serielle Ausführung bleiben erhalten.
+
+Ein Vergleichspaar auf demselben Checkout mit identischen 177 Prüflabels, zwei CPU-Kernen und ohne wiederverwendete Testergebnisse. Alte Reihenfolge 32,622 s, zeitbasierte Reihenfolge 29,938 s. Beide 177/177. Im zweiten Lauf starteten die zuvor langen Development-Integration- und API-Idempotenz-Suiten zuerst. Das sind 8,2 % weniger Zeit für die lokale Vollabnahme in diesem Paar. Der Wert enthält keine Implementierungs- oder Review-Zeit. Die 5–10× schnellere Gesamtentwicklung und eine Credit-Ersparnis bleiben unbewiesen.
+
+Nach zusätzlicher Absicherung gegen alte oder unvollständige Timing-Checkpoints bestand die gezielte Endabnahme 7/7 einschließlich TURBO-Selbsttests, TypeScript und Vite. 0 € Zusatzkosten, kein Push oder Deployment.

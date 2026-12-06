@@ -202,10 +202,21 @@ async function verify(plan) {
     const key = fingerprint();
     let previous;
     try { previous = JSON.parse(readFileSync(stateFile, 'utf8')); } catch { /* start without cached tests */ }
+    // Timings are scheduling hints only. They never authorize cache reuse.
+    const timings = new Map(Object.entries(previous?.testDurationsMs ?? {}).filter(
+      ([, ms]) => typeof ms === 'number' && Number.isFinite(ms) && ms > 0 && ms <= 120_000,
+    ));
+    for (const result of Array.isArray(previous?.results) ? previous.results : []) {
+      if (result?.passed && !result.reused && typeof result.label === 'string' &&
+          Number.isFinite(result.ms) && result.ms > 0 && result.ms <= 120_000) {
+        timings.set(result.label, result.ms);
+      }
+    }
     const cached = (mode === 'retry' || process.env.ZERO_DEV_REUSE === '1') && key && previous?.key === key && Array.isArray(previous.passedTests) ? previous.passedTests : [];
     function checkpoint() {
       if (key !== fingerprint()) throw new Error('Workspace changed during verification; rerun after agent writes finish');
       const summary = { plan, key, elapsedMs: Math.round(performance.now() - started), results,
+        testDurationsMs: Object.fromEntries([...timings].slice(-1024)),
         passedTests: [...new Set([...cached, ...results.filter(result => result.passed && (result.label.startsWith('tests/') || nativeTests.has(result.label))).map(result => result.label)])] };
       const temporary = join(stateDir, `.${basename(stateFile)}.${process.pid}`);
       writeFileSync(temporary, JSON.stringify(summary, null, 2) + '\n', { mode: 0o600 });
@@ -214,15 +225,20 @@ async function verify(plan) {
     }
     for (const wave of waves) {
       const queue = [...new Set(wave)].filter(file => !completedTests.has(file));
+      const capacity = Math.min(workerCapacity(), queue.length);
+      // Start known long checks early within the existing dependency wave.
+      if (capacity > 1) queue.sort((a, b) => (timings.get(b) ?? 0) - (timings.get(a) ?? 0));
       let next = 0;
-      await Promise.all(Array.from({ length: Math.min(workerCapacity(), queue.length) }, async () => {
+      await Promise.all(Array.from({ length: capacity }, async () => {
         while (next < queue.length) {
           const file = queue[next++];
           if (cached.includes(file)) {
             console.log(`REUSE ${file}`);
             results.push({ label: file, ms: 0, passed: true, reused: true });
           } else {
-            results.push(await run(process.execPath, hasTsx ? ['--import', 'tsx', file] : [file], file));
+            const result = await run(process.execPath, hasTsx ? ['--import', 'tsx', file] : [file], file);
+            results.push(result);
+            if (result.passed && result.ms > 0 && result.ms <= 120_000) timings.set(file, result.ms);
           }
           completedTests.add(file);
         }
