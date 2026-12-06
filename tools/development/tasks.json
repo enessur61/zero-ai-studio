@@ -150,11 +150,13 @@
         "src/zero/evolution/exportReadiness.ts",
         "lib/clipQuality.ts",
         "tests/roleDownloadRecovery.test.ts",
-        "tests/clipQuality.test.ts"
+        "tests/clipQuality.test.ts",
+        "tests/archivedClipReview.test.ts"
       ],
       "tests": [
         "tests/roleDownloadRecovery.test.ts",
         "tests/clipQuality.test.ts",
+        "tests/archivedClipReview.test.ts",
         "tests/browserVideoDecode.test.ts"
       ]
     },

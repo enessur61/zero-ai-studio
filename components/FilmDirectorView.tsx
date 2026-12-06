@@ -38,8 +38,8 @@ import { canStartVideoProduction, clearVideoProductionController, isVideoShareAb
 import { renderTimelineVideo, decodeAudioFromUrl, inspectVideoVoiceDuration, type VideoRenderResult } from '../lib/localVideoCompositor.ts';
 import { FILM_PRODUCTION_DEFAULT_DURATION_SEC, FILM_PRODUCTION_MAX_DURATION_SEC, runAutonomousFilmProduction } from '../lib/filmProductionPipeline.ts';
 import { projectService } from '../lib/services/projectService.ts';
-import { prepareFullSceneClips, findCompleteArchivedClip, ltx23ClipDuration, type ArchivedSceneClip } from '../lib/fullSceneClips.ts';
-import { prepareMotionPrompt, inspectGeneratedClip } from '../lib/clipQuality.ts';
+import { prepareFullSceneClips, findCompleteArchivedClip, ltx23ClipDuration, type ArchivedSceneClip, type FullClipScene } from '../lib/fullSceneClips.ts';
+import { prepareMotionPrompt, inspectGeneratedClip, inspectArchivedClipQuality } from '../lib/clipQuality.ts';
 import { inspectVoiceBuffer } from '../lib/voicePcmQuality.ts';
 import { assertNoUnresolvedClipReservations, createDirectorClipJournal, withDirectorClipJobLock } from '../lib/directorClipJobs.ts';
 import { checkZeroGpuAvailability, generateZeroGpuVideo, resumeDirectorZeroGpuVideo } from '../lib/zeroGpuVideo.ts';
@@ -648,6 +648,20 @@ export function FilmDirectorView({
         if (!Array.isArray(assets)) throw new Error('Das Clip-Archiv konnte nicht geprüft werden.');
         return assets;
       };
+      const findReviewedArchive = (projectId: string, scene: FullClipScene & { productionSignature: string }, assets: readonly ArchivedSceneClip[], signal?: AbortSignal) =>
+        findCompleteArchivedClip(projectId, scene, assets, signal, async (url, activeSignal) => {
+          const quality = await inspectArchivedClipQuality(url, scene.durationSec, activeSignal);
+          activeSignal?.throwIfAborted();
+          if (quality.duration + 1e-6 >= scene.durationSec && isCurrentProduction()) {
+            const message = !quality.motion
+              ? `${scene.title} · Bewegungsstichprobe des Archivclips nicht verfügbar. Bewegung und Mimik sind nicht bestätigt.`
+              : quality.motion.nearStatic
+                ? `${scene.title} · Die Frame-Stichprobe zeigt geringe Bildveränderung. Bewegung und Mimik sind nicht bestätigt; eine absichtlich ruhige Einstellung ist möglich.`
+                : undefined;
+            if (message) setProductionWarnings(current => current.includes(message) ? current : [...current, message]);
+          }
+          return quality.duration;
+        });
       let geminiReadiness: Promise<void> | undefined;
       function ensureGeminiReady(signal?: AbortSignal) {
         return geminiReadiness ??= apiRequest<{ status: string }>('/api/audio/tts/status', { signal }).then(({ status }) => {
@@ -1014,13 +1028,13 @@ export function FilmDirectorView({
               const matched = exactSignature === signature ? prompt : await resolvePendingClipPrompt(
                 [...historicalPrompts].filter(candidate => candidate !== prompt), exactSignature, signatureFor, signal);
               if (matched === undefined) throw new Error(`„${scene.title}“: Die Eingaben wurden seit dem Videoauftrag geändert. Kein neuer Auftrag gestartet.`);
-              const archive = await findCompleteArchivedClip(project.id, { ...scene, productionSignature: exactSignature }, assets, signal);
+              const archive = await findReviewedArchive(project.id, { ...scene, productionSignature: exactSignature }, assets, signal);
               return { archive, input: { ...input, prompt: matched }, signature: exactSignature };
             }
             for (const candidate of historicalPrompts) {
               const lookupSignature = candidate === prompt ? signature : await signatureFor(candidate);
               signal?.throwIfAborted();
-              const archive = await findCompleteArchivedClip(project.id, { ...scene, productionSignature: lookupSignature }, assets, signal);
+              const archive = await findReviewedArchive(project.id, { ...scene, productionSignature: lookupSignature }, assets, signal);
               if (archive) return { archive, input, signature };
             }
             return { archive: undefined, input, signature };
@@ -1083,7 +1097,7 @@ export function FilmDirectorView({
                 }
                 // A different tab may already have archived the result.
                 const currentAssets = await readArchive(project.id, signal);
-                const archive = await findCompleteArchivedClip(project.id, { ...scene, productionSignature: signature }, currentAssets, signal);
+                const archive = await findReviewedArchive(project.id, { ...scene, productionSignature: signature }, currentAssets, signal);
                 if (archive) {
                   if (existing) journal.clear(signature);
                   return { archive };
@@ -1107,7 +1121,7 @@ export function FilmDirectorView({
               const { signature } = prepared;
               const asset = await importSceneClip(project.id, scene.id, blob, signal, fetch, signature);
               // An idempotent upload can confirm a take already stored by another tab.
-              const archive = await findCompleteArchivedClip(project.id, { ...scene, productionSignature: signature }, [asset], signal);
+              const archive = await findReviewedArchive(project.id, { ...scene, productionSignature: signature }, [asset], signal);
               signal?.throwIfAborted();
               if (!archive) throw new Error(`„${scene.title}“: Der gespeicherte Clip konnte nicht bestätigt werden.`);
               createDirectorClipJournal(project.id, scene.id).clear(signature);

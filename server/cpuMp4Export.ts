@@ -16,17 +16,7 @@ const run = promisify(execFile);
 let busy = false;
 export class CpuMp4Unavailable extends Error {}
 
-/** No process or model is started unless the installation explicitly enables this local CPU path. */
-export async function cpuMp4Available(): Promise<boolean> {
-  if (process.env.ZERO_CPU_MP4_EXPORT !== '1') return false;
-  try {
-    const [encoders] = await Promise.all([
-      run('ffmpeg', ['-hide_banner', '-encoders'], { timeout: 5000, maxBuffer: 512 * 1024 }),
-      run('ffprobe', ['-version'], { timeout: 5000, maxBuffer: 64 * 1024 }),
-    ]);
-    return /\blibx264\b/.test(encoders.stdout) && /\baac\s/.test(encoders.stdout);
-  } catch { return false; }
-}
+export { cpuMp4Available } from './cpuMp4Toolchain.ts';
 
 /** Private, bounded temporary files; no remote URLs, model calls, database writes or shell. */
 export async function withCpuMp4Export<T>(input: Readable, expectedDuration: number, expectAudio: boolean,

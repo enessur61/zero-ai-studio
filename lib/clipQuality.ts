@@ -95,6 +95,42 @@ export async function inspectGeneratedClip(blob: Blob, signal?: AbortSignal, cre
   }
 }
 
+/** Review archived motion during the existing three-frame decode. Pixel
+ * diagnostics may be unavailable, but decoder/seek failures remain terminal.
+ * Do not change a historical signature or regenerate a static shot. */
+export async function inspectArchivedClipQuality(
+  url: string, cutDurationSec: number, signal?: AbortSignal,
+  createVideo?: () => HTMLVideoElement, createCanvas = () => document.createElement('canvas'),
+): Promise<Pick<ClipQualityReport, 'duration' | 'width' | 'height'> & { motion?: Pick<ClipQualityReport, 'meanFrameDifference' | 'nearStatic'> }> {
+  signal?.throwIfAborted();
+  if (!Number.isFinite(cutDurationSec) || cutDurationSec <= 0) throw new RangeError('Ungültige Schnittdauer.');
+  let canvas: HTMLCanvasElement | undefined;
+  let ctx: CanvasRenderingContext2D | null = null;
+  const frames: Uint8ClampedArray[] = [];
+  try {
+    try {
+      canvas = createCanvas();
+      canvas.width = canvas.height = 48;
+      ctx = canvas.getContext('2d');
+    } catch { ctx = null; }
+    const metrics = await inspectVideoFrames(url, signal, createVideo, cutDurationSec, video => {
+      if (!ctx) return;
+      try {
+        ctx.drawImage(video, 0, 0, 48, 48);
+        frames.push(ctx.getImageData(0, 0, 48, 48).data);
+      } catch { ctx = null; frames.length = 0; }
+    });
+    signal?.throwIfAborted();
+    if (ctx) {
+      try { return { ...metrics, motion: inspectClipSamples(frames) }; }
+      catch { /* diagnostic samples were unavailable */ }
+    }
+    return metrics;
+  } finally {
+    if (canvas) { try { canvas.width = canvas.height = 0; } catch { /* detached */ } }
+  }
+}
+
 /** Enhance new clips without changing authored action or cadence. Never cut
  * the original prompt to make room for a generic quality suffix. */
 export function enhanceMotionPrompt(prompt: string, audioDriven: boolean, actorDialogue: boolean, facialDirection?: string): string {
