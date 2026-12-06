@@ -68,3 +68,33 @@ test('tension release preserves quiet ending and mixed-role gain rules', () => {
   assert.equal(narratorDirectionForLine('Mystery', scene, 'Der Alarm begann.'), 'urgent');
   assert.equal(narratorDirectionForLine('Mystery', scene, 'Ganz leise sprach er.'), 'quiet');
 });
+
+test('actor takes carry an explicit tension arc into voice and facial motion without changing role identity', async () => {
+  const { actorDirectionForLine, actorMotionDirection, NARRATOR_DIRECTIONS, isNarratorDirection } = await import('../lib/narratorDirection.ts');
+  const scene = { title: 'Alarm' };
+  const rising = 'Erst ganz leise, dann laut und aufgeregt!';
+  const falling = 'Zuerst dringend Hilfe rufen, anschließend ganz leise sprechen.';
+  assert.equal(actorDirectionForLine(scene, rising), 'actor-escalating');
+  assert.equal(actorDirectionForLine(scene, falling), 'actor-release');
+  assert.equal(narratorDirectionForLine('Thriller', { ...scene, soundCue: '' }, rising), 'dark-escalating');
+  assert.equal(narratorDirectionForLine('Drama', { ...scene, soundCue: '' }, falling), 'narrator-release');
+  for (const direction of ['actor-escalating', 'actor-release'] as const) {
+    assert.ok(isNarratorDirection(direction));
+    assert.match(NARRATOR_DIRECTIONS[direction].style, /individuelle Rollenstimme/);
+    assert.equal(NARRATOR_DIRECTIONS[direction].gain, 1);
+    assert.ok(actorMotionDirection(direction));
+  }
+  assert.notEqual(actorMotionDirection('actor-escalating'), actorMotionDirection('actor-release'));
+});
+test('a sudden turn can be the explicit urgent cue without a second alarm keyword', () => {
+  const scene = { title: 'Flur', soundCue: '' };
+  assert.equal(narratorDirectionForLine('Thriller', scene, 'Ganz leise sprach sie. Plötzlich ging das Licht aus.'), 'dark-escalating');
+  assert.equal(narratorDirectionForLine('Drama', scene, 'Ganz leise sprach sie. Plötzlich ging das Licht aus.'), 'narrator-escalating');
+});
+test('quiet sudden reactions stay quiet and reported facts do not become urgent actor cues', async () => {
+  const { actorDirectionForLine } = await import('../lib/narratorDirection.ts');
+  const scene = { title: 'Flur', soundCue: '' };
+  assert.equal(actorDirectionForLine(scene, 'Laut Polizei war die Straße frei.'), undefined);
+  assert.equal(actorDirectionForLine(scene, 'Erst laut rufen, plötzlich ganz leise sprechen.'), 'actor-release');
+  assert.equal(narratorDirectionForScene('Drama', { ...scene, speechTurns: [{ speakerId: 'narrator', text: 'Der Alarm begann.' }, { speakerId: 'narrator', text: 'Dann sprach sie leise.' }] }), 'narrator-urgent');
+});

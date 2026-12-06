@@ -4,6 +4,7 @@ export type SceneSound = 'rain' | 'wind' | 'knock' | 'buzz' | 'latch' | 'steps' 
 export const SCENE_SOUND_SAMPLE_RATE = 16000;
 export const SCENE_SOUND_DURATION_SEC = 1.6;
 export const SCENE_SOUND_GAIN = 0.045;
+const MAX_SCENE_SOUND_CUES = 8;
 
 export interface SceneSoundCue { kind: SceneSound; atSec?: number; untilSec?: number; }
 
@@ -26,10 +27,10 @@ export const isSceneAmbience = (kind: SceneSound) => kind === 'rain' || kind ===
  * visible to the existing planner validation instead of being hidden by merging. */
 function addSceneSoundCue(found: SceneSoundCue[], cue: SceneSoundCue): void {
   if (found.some(item => item.kind === cue.kind && item.atSec === cue.atSec && item.untilSec === cue.untilSec)) return;
-  if (!isSceneAmbience(cue.kind)) { found.push(cue); return; }
+  if (!isSceneAmbience(cue.kind)) { if (found.length < MAX_SCENE_SOUND_CUES) found.push(cue); return; }
   const valid = (item: SceneSoundCue) => Number.isFinite(item.atSec ?? 0) &&
     (item.untilSec === undefined || Number.isFinite(item.untilSec) && item.untilSec > (item.atSec ?? 0));
-  if (!valid(cue)) { found.push(cue); return; }
+  if (!valid(cue)) { if (found.length < MAX_SCENE_SOUND_CUES) found.push(cue); return; }
   let start = cue.atSec ?? 0, end = cue.untilSec ?? Infinity;
   let first = found.length;
   let explicitStart = cue.atSec !== undefined;
@@ -44,7 +45,21 @@ function addSceneSoundCue(found: SceneSoundCue[], cue: SceneSoundCue): void {
     found.splice(i, 1);
     i = 0;
   }
+  if (found.length >= MAX_SCENE_SOUND_CUES) return;
   found.splice(first, 0, { kind: cue.kind, ...(start !== 0 || explicitStart ? { atSec: start } : {}), ...(Number.isFinite(end) ? { untilSec: end } : {}) });
+}
+
+/** Stop only already-authored active ambience. Future windows and one-shot
+ * effects are independent cues; an untimed exclusion remains clause-local. */
+function endActiveAmbience(found: SceneSoundCue[], at: number, kinds: readonly SceneSound[]): void {
+  if (!Number.isFinite(at) || at < 0) return;
+  for (let i = found.length - 1; i >= 0; i--) {
+    const item = found[i];
+    const start = item.atSec ?? 0;
+    if (!kinds.includes(item.kind) || !isSceneAmbience(item.kind) || !Number.isFinite(start) || start < 0 || start > at || (item.untilSec !== undefined && (!Number.isFinite(item.untilSec) || item.untilSec <= at))) continue;
+    if (start === at) found.splice(i, 1);
+    else found[i] = { ...item, untilSec: at };
+  }
 }
 
 export function resolveSceneSounds(cue: string): SceneSoundCue[] {
@@ -70,10 +85,16 @@ export function resolveSceneSounds(cue: string): SceneSoundCue[] {
       const audiblePrefixEnd = part.search(/\b(?:kein\w*|ohne|stille|silent|silence|no|without)\b/u);
       excluded = audiblePrefixEnd >= 0;
       const audiblePart = excluded ? part.slice(0, audiblePrefixEnd) : part;
+      if (excluded && timestamp && atSec !== undefined) {
+        const exclusion = part.slice(audiblePrefixEnd);
+        const kinds = /\b(?:stille|silent|silence)\b/u.test(exclusion)
+          ? ['rain', 'wind'] as const
+          : cues.filter(([kind, pattern]) => isSceneAmbience(kind) && pattern.test(exclusion)).map(([kind]) => kind);
+        endActiveAmbience(found, atSec, kinds);
+      }
       for (const [kind, pattern] of cues) {
         if (!pattern.test(audiblePart)) continue;
         addSceneSoundCue(found, { kind, ...(atSec === undefined ? {} : { atSec }), ...(untilSec === undefined ? {} : { untilSec }) });
-        if (found.length === 8) return found;
       }
     }
   }

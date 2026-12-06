@@ -148,6 +148,7 @@
         "lib/autoVoiceAssets.ts",
         "tests/productionVoiceIdentity.test.ts",
         "lib/narratorDirection.ts",
+        "tests/narratorLineDirection.test.ts",
         "tests/hybridNarrationContinuity.test.ts"
       ],
       "tests": [

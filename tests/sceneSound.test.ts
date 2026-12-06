@@ -109,3 +109,25 @@ test('overlapping ambience windows merge without double volume, even with a brid
   assert.deepEqual(resolveSceneSounds('Regen; Regen ab 2 s bis 4 s'), [{ kind: 'rain' }]);
   assert.deepEqual(resolveSceneSounds('Wind ab 2 s bis 4 s; Wind ab 3 s'), [{ kind: 'wind', atSec: 2 }]);
 });
+
+test('explicit timed silence ends active ambience and permits a later return', () => {
+  const result = resolveSceneSounds('Regen und Wind; Stille ab 2 s; Regen ab 5 s; Donner bei 6 s');
+  assert.deepEqual(result, [{ kind: 'rain', untilSec: 2 }, { kind: 'wind', untilSec: 2 }, { kind: 'rain', atSec: 5 }, { kind: 'thunder', atSec: 6 }]);
+  assert.deepEqual(planSceneSound('rain', 4, 80, 20, 10, result[0].atSec, result[0].untilSec).timing, { offsetSec: 20, durationSec: 2, loop: false });
+  assert.deepEqual(planSceneSound('rain', 4, 80, 20, 10, result[2].atSec, result[2].untilSec).timing, { offsetSec: 25, durationSec: 5, loop: true });
+});
+test('timed exclusion ends only named active ambience, not accents or other authored windows', () => {
+  assert.deepEqual(resolveSceneSounds('Regen und Wind; Klopfen bei 1 s; kein Regen ab 3 s; Regen ab 5 s bis 7 s'), [
+    { kind: 'rain', untilSec: 3 }, { kind: 'wind' }, { kind: 'knock', atSec: 1 }, { kind: 'rain', atSec: 5, untilSec: 7 },
+  ]);
+  assert.deepEqual(resolveSceneSounds('Wind; Wind ab 0 s ohne Regen; kein Wind ab 0 s'), []);
+  assert.deepEqual(resolveSceneSounds('Regen ab 5 s; Stille ab 2 s'), [{ kind: 'rain', atSec: 5 }]);
+  assert.deepEqual(resolveSceneSounds('Wind ab 0 s bis 2 s; Stille ab 4 s'), [{ kind: 'wind', atSec: 0, untilSec: 2 }]);
+  assert.deepEqual(resolveSceneSounds('Regen; kein Regen'), [{ kind: 'rain' }]);
+});
+test('later silence is respected even when the eight-effect cap has been reached', () => {
+  const result = resolveSceneSounds('Regen; ' + Array.from({length: 9}, (_, i) => `Klopfen bei ${i + 1} s`).join('; ') + '; Stille ab 3 s');
+  assert.equal(result.length, 8);
+  assert.deepEqual(result[0], { kind: 'rain', untilSec: 3 });
+  assert.equal(result.at(-1)?.atSec, 7);
+});

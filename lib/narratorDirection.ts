@@ -51,6 +51,14 @@ export const NARRATOR_DIRECTIONS = {
     style: 'Behalte die individuelle Rollenstimme. Spiele die Dringlichkeit mit glaubwürdiger Spannung, wechselnder Betonung und natürlichem Tempo. Nicht schreien oder Silben verschlucken.',
     gain: 1,
   },
+  'actor-escalating': {
+    style: 'Behalte die individuelle Rollenstimme. Beginne leise und kontrolliert, steigere nach dem Wendepunkt hörbar Dringlichkeit und Betonung. Verständlich bleiben, nicht schreien.',
+    gain: 1,
+  },
+  'actor-release': {
+    style: 'Behalte die individuelle Rollenstimme. Beginne angespannt und deutlich, nimm nach dem Wendepunkt Tempo und Lautstärke zurück. Ende leise und verständlich.',
+    gain: 1,
+  },
   'actor-sad': {
     style: 'Behalte die individuelle Rollenstimme. Spiele die Trauer zurückhaltend, mit natürlichen Pausen und gefühlvoller Betonung. Verständlich sprechen, nicht künstlich langsam.',
     gain: 1,
@@ -82,7 +90,7 @@ export function narratorDirectionForScene(genre: string | undefined, scene: Narr
     if (explicit) return explicit;
   }
   if (!darkGenre) {
-    const emotion = actorDirectionForLine(scene, narration);
+    const emotion = detectPerformanceCue(narration) ?? detectPerformanceCue(scene.title);
     if (emotion === 'actor-sad') return 'narrator-sad';
     if (emotion === 'actor-joyful') return 'narrator-joyful';
     if (emotion === 'actor-quiet') return 'narrator-soft';
@@ -97,15 +105,10 @@ export function narratorDirectionForScene(genre: string | undefined, scene: Narr
 function explicitNarratorDirection(darkGenre: boolean, text: string): NarratorDirection | undefined {
   // A single take can have a performance arc without splitting or changing its text.
   // Only an authored transition between opposed cues authorizes this direction.
-  const cues = text.split(/\b(?:aber|doch|dann|danach|anschließend|plötzlich)\b/iu)
-    .map(part => actorDirectionForLine({ title: '' }, part))
-    .filter((cue): cue is NarratorDirection => cue !== undefined);
-  if (cues.length >= 2) {
-    const first = cues[0], last = cues[cues.length - 1];
-    if (first === 'actor-quiet' && last === 'actor-urgent') return darkGenre ? 'dark-escalating' : 'narrator-escalating';
-    if (first === 'actor-urgent' && last === 'actor-quiet') return darkGenre ? 'dark-release' : 'narrator-release';
-  }
-  const cue = actorDirectionForLine({ title: '' }, text);
+  const arc = performanceArc(text);
+  if (arc === 'actor-escalating') return darkGenre ? 'dark-escalating' : 'narrator-escalating';
+  if (arc === 'actor-release') return darkGenre ? 'dark-release' : 'narrator-release';
+  const cue = detectPerformanceCue(text);
   if (cue === 'actor-sad') return 'narrator-sad';
   if (cue === 'actor-joyful') return 'narrator-joyful';
   if (cue === 'actor-quiet') return darkGenre ? 'quiet' : 'narrator-soft';
@@ -127,18 +130,29 @@ export function narratorSceneGain(genre: string | undefined, scene: NarratorScen
   return direction ? NARRATOR_DIRECTIONS[direction].gain : 1;
 }
 
+function detectPerformanceCue(cue: string): NarratorDirection | undefined {
+  if (/\b(?:panik|alarm|dringend|gefahr|beeil dich|schnell weg|hilfe|lauter|lautstark|aufgeregt)\b/iu.test(cue)) return 'actor-urgent';
+  if (/\blaut(?=\s*(?:[.!?,;:]|$)|\s+(?:und|rufen|sprechen|schreien)\b)|\b(?:spricht|sprach|ruft|rief|schreit|schrie)\s+laut\b/iu.test(cue)) return 'actor-urgent';
+  if (/flüster|heimlich|leise|sei still|nicht gehört werden/iu.test(cue)) return 'actor-quiet';
+  if (/traurig|trauer|abschied|verzweifel|es tut mir leid/iu.test(cue)) return 'actor-sad';
+  if (/freude|freu mich|wunderbar|jubel|geschafft/iu.test(cue)) return 'actor-joyful';
+  return undefined;
+}
+
+function performanceArc(text: string): NarratorDirection | undefined {
+  // Retain "plötzlich" as a cue in the following clause, not just a separator.
+  const cues = text.split(/\b(?:aber|doch|dann|danach|anschließend)\b|(?=\bplötzlich\b)/iu)
+    .map(part => detectPerformanceCue(part) ?? (/\bplötzlich\b/iu.test(part) ? 'actor-urgent' : undefined)).filter((cue): cue is NarratorDirection => cue !== undefined);
+  if (cues.length < 2) return undefined;
+  if (cues[0] === 'actor-quiet' && cues.at(-1) === 'actor-urgent') return 'actor-escalating';
+  if (cues[0] === 'actor-urgent' && cues.at(-1) === 'actor-quiet') return 'actor-release';
+  return undefined;
+}
+
 /** Actor direction never changes the assigned voice or spoken dialogue. */
 export function actorDirectionForLine(scene: Pick<NarratorScene, 'title'>, text: string): NarratorDirection | undefined {
   // A line's own performance cue takes precedence over the scene title.
-  // This permits a quiet reply or grief within an otherwise urgent scene.
-  const detect = (cue: string): NarratorDirection | undefined => {
-    if (/\b(?:panik|alarm|dringend|gefahr|beeil dich|schnell weg|hilfe)\b/iu.test(cue)) return 'actor-urgent';
-    if (/flüster|heimlich|leise|sei still|nicht gehört werden/iu.test(cue)) return 'actor-quiet';
-    if (/traurig|trauer|abschied|verzweifel|es tut mir leid/iu.test(cue)) return 'actor-sad';
-    if (/freude|freu mich|wunderbar|jubel|geschafft/iu.test(cue)) return 'actor-joyful';
-    return undefined;
-  };
-  return detect(text) ?? detect(scene.title);
+  return performanceArc(text) ?? detectPerformanceCue(text) ?? detectPerformanceCue(scene.title);
 }
 
 /** Send performance cues rather than dialogue text to the motion prompt. */
@@ -146,6 +160,8 @@ export function actorMotionDirection(direction?: NarratorDirection): string | un
   switch (direction) {
     case 'actor-quiet': return 'Keep the speaker still and close, with restrained facial motion and a deliberate gaze.';
     case 'actor-urgent': return 'Show controlled urgency in the eyes and face without exaggerated head motion.';
+    case 'actor-escalating': return 'Begin with restrained facial motion, then build controlled urgency in the eyes and expression without exaggeration.';
+    case 'actor-release': return 'Begin with controlled tension, then relax the gaze and facial expression while keeping the mouth readable.';
     case 'actor-sad': return 'Use restrained facial acting, one brief lowered glance and minimal head movement.';
     case 'actor-joyful': return 'Use a natural brightening of the eyes and a gentle expression, keeping the mouth readable.';
     default: return undefined;
