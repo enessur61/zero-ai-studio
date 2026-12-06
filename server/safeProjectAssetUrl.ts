@@ -1,3 +1,4 @@
+import { readCastTimeline } from '../lib/castTimeline.mjs';
 import type { FilmScene, ProjectAsset, ProjectSnapshot } from '../src/types/zero.ts';
 import { CAST_VOICE_MODEL, castSpeechSignature, readSpeechTurns, sceneSpeechText } from '../lib/sceneSpeech.ts';
 import { parseBase64DataUrl } from './mediaUtils.ts';
@@ -75,6 +76,11 @@ export function sanitizeProjectScenes(scenes: FilmScene[]): FilmScene[] {
     if (!safeScene.audioDataUrl || !voice || typeof voice.modelId !== 'string' || voice.modelId.length > 200
         || typeof voice.sourceText !== 'string' || voice.sourceText.length > 5000) {
       delete safeScene.voiceover;
+    } else if(voice.castTimeline!==undefined) {
+      const timeline=voice.modelId===CAST_VOICE_MODEL?readCastTimeline(voice.castTimeline,turns):undefined;
+      safeScene.voiceover={...voice};
+      delete safeScene.voiceover.castTimeline;
+      if(timeline)safeScene.voiceover.castTimeline=timeline;
     }
     return safeScene;
   });

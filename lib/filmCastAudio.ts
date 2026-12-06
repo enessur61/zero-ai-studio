@@ -1,3 +1,4 @@
+import { castMixSpans, castAudioDigest, readCastTimeline } from './castTimeline.mjs';
 import { mixVoiceTake } from './voicePerformance.ts';
 import type { NarratorDirection } from './narratorDirection.ts';
 import { resolveLinkedRoleTake } from '../src/zero/memory/roleTakeIdentity.ts';
@@ -115,9 +116,9 @@ export async function renderFilmCast(
   signal?.throwIfAborted();
   const output = context.createBuffer(1, length, context.sampleRate);
   const samples = output.getChannelData(0);
-  let cursor = 0;
+  const spans = castMixSpans(turns, clips.map(clip=>clip.length), gaps);
   for (const [index, clip] of clips.entries()) {
-    cursor += gaps[index];
+    const cursor = spans[index].startSample;
     mixVoiceTake(samples, cursor, clip, peakGains[index], performanceDirection?.(turns[index]));
     // De-click each independent take at its edges, without changing its duration
     // or altering the original recording in the project archive.
@@ -127,9 +128,11 @@ export async function renderFilmCast(
       samples[cursor + i] *= gain;
       samples[cursor + clip.length - 1 - i] *= gain;
     }
-    cursor += clip.length;
   }
   const audioDataUrl = await audioFileDataUrl(audioBufferToWavBlob(output));
   signal?.throwIfAborted();
-  return { audioDataUrl, modelUsed: CAST_VOICE_MODEL };
+  const audioDigest=await castAudioDigest(audioDataUrl);
+  signal?.throwIfAborted();
+  const castTimeline=readCastTimeline({version:1,sampleRate:context.sampleRate,totalSamples:length,audioDigest,spans},turns);
+  return { audioDataUrl, modelUsed: CAST_VOICE_MODEL, ...(castTimeline?{castTimeline}:{}) };
 }

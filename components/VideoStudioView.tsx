@@ -726,7 +726,7 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
       /Renderstil:\s*(?:Figur 2D|Raum 3D)\./u.test(scene.videoPrompt);
   }
 
-  function ensemblePrompt(scene:FilmScene,mode:'dialog'|'begegnung') {
+  function ensemblePrompt(scene:FilmScene,mode:'dialog'|'begegnung'|'kontakt') {
     const prompt=scene.videoPrompt.trim();
     if(/Ensemble:|Renderstil:|Körperspur(?: HD)?:|Mimikspur:|Phonemspur:/iu.test(prompt))return undefined;
     const candidate=prompt+(prompt&&!/[.!?]$/u.test(prompt)?'.':'')+' Renderstil: Raum 3D. Ensemble: '+mode+'.';
@@ -736,7 +736,7 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
     return currentProject?.directorMode==='storyboard' && !scene.videoUrl && !scene.imageUrl &&
       !currentProject.assets.some(a=>a.type==='video') && Boolean(ensemblePrompt(scene,'dialog'));
   }
-  async function enableEnsemble(scene:FilmScene,mode:'dialog'|'begegnung') {
+  async function enableEnsemble(scene:FilmScene,mode:'dialog'|'begegnung'|'kontakt') {
     if(!currentProject||!timelineConfirmed||exportControllerRef.current||rendering||planningVoice||importingClip||!canEnableEnsemble(scene))return;
     const projectId=currentProject.id,generation=activeProjectGenerationRef.current,revision=productionRevisionRef.current.revision;
     const controller=new AbortController();exportControllerRef.current=controller;
@@ -748,7 +748,7 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
       const videoPrompt=ensemblePrompt(scene,mode);
       if(!videoPrompt)return;
       setScenes(previous=>previous.map(item=>item===scene?{...item,videoPrompt}:item));
-      setResult(null);setClipNotice('Lokale Zweifiguren-Regie gewählt. Timeline-Speicherung abwarten. Gemischte Sprecheraufnahmen bleiben ohne individuelle Lippenanimation.');
+      setResult(null);setClipNotice('Lokale Zweifiguren-Regie gewählt. Timeline-Speicherung abwarten. Neue Rollenmix-Aufnahmen mit verifizierten Sprecher-Zeitdaten unterstützen individuelle Mundbewegungen.');
     }catch(error){if(current())setError(error instanceof Error?error.message:'Ensemble konnte nicht aktiviert werden.');}
     finally{if(exportControllerRef.current===controller){const stillCurrent=current();exportControllerRef.current=null;if(stillCurrent)setImportingClip(false);}}
   }
@@ -1311,6 +1311,7 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
                       <div className="flex flex-wrap gap-2">
                         <button type="button" disabled={!timelineConfirmed||importingClip||rendering||planningVoice} onClick={()=>void enableEnsemble(scene,'dialog')} className="min-h-[44px] rounded-lg bg-emerald-700 px-3 text-xs text-white disabled:opacity-40">Dialogbühne</button>
                         <button type="button" disabled={!timelineConfirmed||importingClip||rendering||planningVoice} onClick={()=>void enableEnsemble(scene,'begegnung')} className="min-h-[44px] rounded-lg bg-emerald-700 px-3 text-xs text-white disabled:opacity-40">Begegnung</button>
+                        {ensemblePrompt(scene,'kontakt')&&<button type="button" disabled={!timelineConfirmed||importingClip||rendering||planningVoice} onClick={()=>void enableEnsemble(scene,'kontakt')} className="min-h-[44px] rounded-lg bg-emerald-700 px-3 text-xs text-white disabled:opacity-40">Handkontakt</button>}
                       </div>
                       <p className="text-[10px] text-slate-400">Keine KI-Aufträge. Vorhandene Szenenmedien werden nicht ersetzt.</p>
                     </div>}

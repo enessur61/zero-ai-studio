@@ -1,3 +1,4 @@
+import { readCastTimeline, type CastTimeline } from './castTimeline.mjs';
 import { executeOrderedMediaWork } from '../src/zero/core/orderedMediaWork.ts';
 import type { FilmScene, StudioProject } from '../src/types/zero.ts';
 import { CAST_VOICE_MODEL, castSpeechSignature, sceneSpeechText } from './sceneSpeech.ts';
@@ -5,7 +6,7 @@ import { hasAudioDataUrl } from '../src/zero/core/mediaContracts.ts';
 import { createVoiceCheckpoint } from './voiceCheckpoint.ts';
 
 export interface FilmVoicePreparationOptions {
-  generate?: (scene: FilmScene, signal?: AbortSignal) => Promise<{ audioDataUrl: string; modelUsed?: string }>;
+  generate?: (scene: FilmScene, signal?: AbortSignal) => Promise<{ audioDataUrl: string; modelUsed?: string; castTimeline?: CastTimeline }>;
   /** Explicit request-local synthesis equivalence; no role or archive guessing. */
   voiceWorkKey?: (scene: FilmScene) => string | undefined;
   stopAfterError?: (error: unknown) => boolean;
@@ -109,9 +110,11 @@ export async function completeFilmVoiceovers(input: readonly FilmScene[], option
       },
       reusable: voice => Boolean(voice.modelUsed?.trim() && voice.modelUsed.length <= 200 && voice.modelUsed !== CAST_VOICE_MODEL),
       accept: async ({ scene, index }, voice) => {
+        const castTimeline=voice.modelUsed===CAST_VOICE_MODEL?readCastTimeline(voice.castTimeline,scene.speechTurns):undefined;
         scenes[index] = { ...scene, audioDataUrl: voice.audioDataUrl,
           voiceover: voice.modelUsed ? { modelId: voice.modelUsed, sourceText: sceneSpeechText(scene),
             ...(scene.speechTurns?.length && { castSignature: castSpeechSignature(scene.speechTurns) }),
+            ...(castTimeline?{castTimeline}:{}),
           } : undefined,
           status: 'Szenenbereit' };
         if (options.checkpoint) {

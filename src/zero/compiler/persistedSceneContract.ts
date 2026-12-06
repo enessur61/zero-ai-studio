@@ -1,3 +1,4 @@
+import { sameCastTimeline } from '../../../lib/castTimeline.mjs';
 import type { FilmScene, StudioProject } from '../../../src/types/zero.ts';
 import { sceneSpeechIdentity } from '../../../lib/sceneSpeech.ts';
 
@@ -13,7 +14,8 @@ function sceneVoiceIdentity(scene: FilmScene): string {
     voice?.modelId ?? null, voice?.sourceText ?? null, voice?.castSignature ?? null]);
 }
 export function sameSceneVoice(previous: FilmScene, prepared: FilmScene): boolean {
-  return previous.audioDataUrl === prepared.audioDataUrl && sceneVoiceIdentity(previous) === sceneVoiceIdentity(prepared);
+  return previous.audioDataUrl === prepared.audioDataUrl && sceneVoiceIdentity(previous) === sceneVoiceIdentity(prepared) &&
+    sameCastTimeline(previous.voiceover?.castTimeline,prepared.voiceover?.castTimeline,prepared.speechTurns);
 }
 export function samePreparedScene(previous: FilmScene, prepared: FilmScene): boolean {
   return previous.id === prepared.id && previous.index === prepared.index &&

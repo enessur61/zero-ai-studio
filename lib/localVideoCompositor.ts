@@ -6,6 +6,7 @@ import { isSceneAmbience, renderSceneSoundBed, planSceneSound, resolveSceneSound
 import { cinematicCamera, hasActorDialogue, mouthAtFrame, speechMouthFrames, sceneTransitionAlphas } from './cinematicMotion.ts';
 import { planSceneEdit } from './filmStyleIntent.ts';
 import { sceneSpeechText, castSpeechSignature, CAST_VOICE_MODEL } from './sceneSpeech.ts';
+import { castFrameVoice, verifyCastTimeline, type CastTimeline } from './castTimeline.mjs';
 import { compileEnsemble, ensembleSingleSpeaker, type EnsembleVoice } from './ensembleStage.mjs';
 import { resolveNarrativeAction } from './narrativeActionMotion.ts';
 import { narratorSceneGain, narratorDirectionForScene, type NarratorDirection } from './narratorDirection.ts';
@@ -454,10 +455,11 @@ export async function renderTimelineVideo(
   const voiceAutomation: Array<{ param: AudioParam; points: GainPoint[] }> = [];
   const voiceSubtitleWindows = new Map<number, ReturnType<typeof voiceCaptionWindow>>();
   const voiceMouthByScene = new Map<number, Float32Array>();
-  const ensembleMouthByScene = new Map<number, {speakerId:string;frames:Float32Array}>();
+  const ensembleMouthByScene = new Map<number, {speakerId?:string;frames:Float32Array;timeline?:CastTimeline;timing?:{durationSec:number;playbackRate:number;sourceOffsetSec?:number};ids?:string[]}>();
   const ensembleVoiceAt = (index:number,frame:number):EnsembleVoice|undefined => {
     const voice=ensembleMouthByScene.get(index);
-    return voice?{speakerId:voice.speakerId,amplitude:mouthAtFrame(voice.frames,frame)}:undefined;
+    if(voice?.timeline&&voice.timing&&voice.ids)return castFrameVoice(voice.timeline,voice.timing,voice.frames,frame,fps,voice.ids);
+    return voice?.speakerId?{speakerId:voice.speakerId,amplitude:mouthAtFrame(voice.frames,frame)}:undefined;
   };
   const voiceActivityByScene = new Map<number, Float32Array>();
 
@@ -551,13 +553,20 @@ export async function renderTimelineVideo(
             if (typeof fittedBuffer.getChannelData === 'function') {
               const actorDialogue = hasActorDialogue(sc) && sc.characterIds?.length === 1;
               const spoken = sceneSpeechText(sc);
-              const ensembleSpeaker = !options.requireFullSceneClips && !sc.videoUrl && !sc.imageUrl && sc.speechTurns?.length && compileEnsemble(sc.videoPrompt,sc.characterIds,resolveNarrativeAction(sc.videoPrompt))
-                ? ensembleSingleSpeaker(sc,castSpeechSignature(sc.speechTurns),spoken,CAST_VOICE_MODEL) : undefined;
+              const ensembleEligible = !options.requireFullSceneClips && !sc.videoUrl && !sc.imageUrl && sc.speechTurns?.length && compileEnsemble(sc.videoPrompt,sc.characterIds,resolveNarrativeAction(sc.videoPrompt));
+              const ensembleSpeaker = ensembleEligible && sc.speechTurns?ensembleSingleSpeaker(sc,castSpeechSignature(sc.speechTurns),spoken,CAST_VOICE_MODEL):undefined;
+              // WSOLA blends source blocks; do not pretend its output has a linear source clock.
+              const castTimeline=ensembleEligible && sc.speechTurns && sc.voiceover?.modelId===CAST_VOICE_MODEL &&
+                sc.voiceover.castSignature===castSpeechSignature(sc.speechTurns) && sc.voiceover.sourceText===spoken &&
+                fittedBuffer===voiceBuf && Math.abs(voiceTiming.offsetSec-timing.startSec)<1e-6
+                ? await verifyCastTimeline(sc.voiceover.castTimeline,sc.speechTurns,voiceUrl,voiceBuf):undefined;
+              throwIfAborted();
               const spokenCaption = Boolean(spoken.trim()) && (sc.subtitleText?.trim() || spoken).replace(/\s+/gu, ' ') === spoken.replace(/\s+/gu, ' ');
-              if (actorDialogue || ensembleSpeaker || spokenCaption) {
+              if (actorDialogue || ensembleSpeaker || castTimeline || spokenCaption) {
                 const frames = speechMouthFrames(fittedBuffer, voiceTiming.durationSec, voiceTiming.playbackRate, fps, voiceTiming.sourceOffsetSec);
                 if (actorDialogue) voiceMouthByScene.set(sceneIndex, frames);
-                if (ensembleSpeaker) ensembleMouthByScene.set(sceneIndex,{speakerId:ensembleSpeaker,frames});
+                if (castTimeline) ensembleMouthByScene.set(sceneIndex,{timeline:castTimeline,timing:voiceTiming,ids:sc.characterIds,frames});
+                else if (ensembleSpeaker) ensembleMouthByScene.set(sceneIndex,{speakerId:ensembleSpeaker,frames});
                 if (spokenCaption) voiceActivityByScene.set(sceneIndex, frames);
               }
             }

@@ -1,3 +1,4 @@
+import { readCastTimeline, sameCastTimeline } from './castTimeline.mjs';
 import { CAST_VOICE_MODEL, castSpeechSignature, sceneSpeechIdentity, sceneSpeechText } from './sceneSpeech.ts';
 import { hasAudioDataUrl } from '../src/zero/core/mediaContracts.ts';
 import type { FilmScene } from '../src/types/zero.ts';
@@ -21,13 +22,15 @@ export function applyVoiceCheckpoint(scene: FilmScene, input: unknown): FilmScen
       voice.sourceText !== text || voice.sourceText.length > 5000) throw new Error('Sprach-Checkpoint passt nicht zur gespeicherten Szene.');
   if (scene.speechTurns?.length ? voice.modelId !== CAST_VOICE_MODEL || voice.castSignature !== castSpeechSignature(scene.speechTurns)
       : voice.modelId === CAST_VOICE_MODEL || voice.castSignature !== undefined) throw new Error('Sprecherrollen im Checkpoint stimmen nicht überein.');
+  const castTimeline=voice.modelId===CAST_VOICE_MODEL?readCastTimeline(voice.castTimeline,scene.speechTurns):undefined;
+  if(voice.castTimeline!==undefined&&!castTimeline)throw new Error('Ungültige Sprecher-Zeitdaten im Checkpoint.');
   if (scene.audioDataUrl) {
     if (scene.audioDataUrl === value.audioDataUrl && scene.voiceover?.modelId === voice.modelId &&
-        scene.voiceover.sourceText === voice.sourceText && scene.voiceover.castSignature === voice.castSignature) return scene;
+        scene.voiceover.sourceText === voice.sourceText && scene.voiceover.castSignature === voice.castSignature && sameCastTimeline(scene.voiceover.castTimeline,castTimeline,scene.speechTurns)) return scene;
     throw new Error('Vorhandene Aufnahme bleibt erhalten. Ersatz nur über reguläre Projektversion.');
   }
   return { ...scene, audioDataUrl: value.audioDataUrl, voiceover: { modelId: voice.modelId, sourceText: text,
-    ...(voice.castSignature !== undefined ? { castSignature: voice.castSignature } : {}) }, status: 'Szenenbereit' };
+    ...(voice.castSignature !== undefined ? { castSignature: voice.castSignature } : {}), ...(castTimeline?{castTimeline}:{}) }, status: 'Szenenbereit' };
 }
 
 export function createVoiceCheckpoint(scene: FilmScene): VoiceCheckpoint | undefined {

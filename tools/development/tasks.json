@@ -135,7 +135,11 @@
         "lib/ensembleStage.mjs",
         "lib/ensembleStage.d.mts",
         "tests/ensembleStage.test.mjs",
-        "tests/ensembleRenderer.test.mjs"
+        "tests/ensembleRenderer.test.mjs",
+        "lib/castTimeline.mjs",
+        "lib/castTimeline.d.mts",
+        "tests/castTimeline.test.mjs",
+        "tests/castTimelinePersistence.test.mjs"
       ],
       "tests": [
         "tests/cpuMp4Selection.test.ts",
@@ -170,7 +174,9 @@
         "tests/bvhMotionImport.test.mjs",
         "tests/denseCharacterMotion.test.mjs",
         "tests/ensembleStage.test.mjs",
-        "tests/ensembleRenderer.test.mjs"
+        "tests/ensembleRenderer.test.mjs",
+        "tests/castTimeline.test.mjs",
+        "tests/castTimelinePersistence.test.mjs"
       ]
     },
     {
@@ -200,7 +206,11 @@
         "lib/dataFilm.mjs",
         "lib/dataFilm.d.mts",
         "tests/dataFilm.test.mjs",
-        "server/offlineFilmDraft.ts"
+        "server/offlineFilmDraft.ts",
+        "lib/castTimeline.mjs",
+        "lib/castTimeline.d.mts",
+        "tests/castTimeline.test.mjs",
+        "tests/castTimelinePersistence.test.mjs"
       ],
       "after": [
         "prompt",
@@ -217,7 +227,9 @@
         "tests/filmProductionPipeline.test.ts",
         "tests/filmProductionOfflineE2E.test.ts",
         "tests/productionHandoff.test.ts",
-        "tests/dataFilm.test.mjs"
+        "tests/dataFilm.test.mjs",
+        "tests/castTimeline.test.mjs",
+        "tests/castTimelinePersistence.test.mjs"
       ]
     },
     {
@@ -301,7 +313,11 @@
         "tests/productionVoiceIdentity.test.ts",
         "lib/narratorDirection.ts",
         "tests/narratorLineDirection.test.ts",
-        "tests/hybridNarrationContinuity.test.ts"
+        "tests/hybridNarrationContinuity.test.ts",
+        "lib/castTimeline.mjs",
+        "lib/castTimeline.d.mts",
+        "tests/castTimeline.test.mjs",
+        "tests/castTimelinePersistence.test.mjs"
       ],
       "tests": [
         "tests/filmVoicePreparation.test.ts",
@@ -320,7 +336,9 @@
         "tests/narratorLineDirection.test.ts",
         "tests/hybridNarrationContinuity.test.ts",
         "tests/audioDrivenContract.test.ts",
-        "tests/directorVoiceTools.test.ts"
+        "tests/directorVoiceTools.test.ts",
+        "tests/castTimeline.test.mjs",
+        "tests/castTimelinePersistence.test.mjs"
       ]
     },
     {

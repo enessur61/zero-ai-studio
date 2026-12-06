@@ -151,7 +151,7 @@ export interface FilmScene {
   videoUrl?: string;
   audioDataUrl?: string;
   /** Model and source text of the currently attached recording. */
-  voiceover?: { modelId: string; sourceText: string; castSignature?: string };
+  voiceover?: { modelId: string; sourceText: string; castSignature?: string; castTimeline?: import('../../lib/castTimeline.mjs').CastTimeline };
   status: 'Entwurf' | 'Bild bereit' | 'Audio bereit' | 'Szenenbereit' | 'Bildgenerierung nicht verfügbar';
 }
 

@@ -7,6 +7,7 @@ import { MAX_VIDEO_EXPORT_BYTES } from './videoValidation.ts';
 import { prepareVoiceSceneTiming } from './voiceScenePlanning.ts';
 import { assignMatchingProjectMedia } from './productionMedia.ts';
 import type { VoiceModelPreference } from './autoVoiceAssets.ts';
+import type { CastTimeline } from './castTimeline.mjs';
 import { prepareProductionVoiceovers } from './filmVoicePreparation.ts';
 import { ltx23ClipDuration, MAX_LTX_SCENE_DURATION_SEC, type ClipPreparationCounts } from './fullSceneClips.ts';
 import type { FilmScene, StudioProject } from '../src/types/zero.ts';
@@ -28,7 +29,7 @@ export interface FilmProductionPipelineServices {
     imageGenerationWarnings?: string[];
   }>;
   voiceWorkKey?(scene: FilmScene): string | undefined;
-  generateVoiceover?(scene: FilmScene, signal?: AbortSignal): Promise<{ audioDataUrl: string; modelUsed?: string }>;
+  generateVoiceover?(scene: FilmScene, signal?: AbortSignal): Promise<{ audioDataUrl: string; modelUsed?: string; castTimeline?: CastTimeline }>;
   stopVoiceoversAfterError?(error: unknown): boolean;
   validateVoiceover?(url: string, signal?: AbortSignal): Promise<boolean>;
   requireVoiceover?: boolean;
