@@ -1,5 +1,7 @@
 import type { FilmScene } from '../src/types/zero.ts';
 import { CAST_VOICE_MODEL, castSpeechSignature, sceneSpeechText } from './sceneSpeech.ts';
+import { hasAudioDataUrl } from '../src/zero/core/mediaContracts.ts';
+import { createVoiceCheckpoint } from './voiceCheckpoint.ts';
 
 export interface FilmVoicePreparationOptions {
   generate?: (scene: FilmScene, signal?: AbortSignal) => Promise<{ audioDataUrl: string; modelUsed?: string }>;
@@ -8,15 +10,6 @@ export interface FilmVoicePreparationOptions {
   onGenerate?: (scene: FilmScene, index: number, total: number) => void;
   checkpoint?: (scene: FilmScene, signal?: AbortSignal) => Promise<void>;
   signal?: AbortSignal;
-}
-
-/** Check the generated envelope even when browser audio decoding is unavailable. */
-function hasGeneratedAudioDataUrl(value: unknown): value is string {
-  if (typeof value !== 'string') return false;
-  const separator = value.indexOf(',');
-  const payloadLength = value.length - separator - 1;
-  return separator > 0 && payloadLength > 0 && payloadLength % 4 === 0 &&
-    /^data:audio\/[a-zA-Z0-9][a-zA-Z0-9.+-]*;base64,[A-Za-z0-9+/]+={0,2}(?![\s\S])/u.test(value);
 }
 
 /** Retain previously prepared speech and request only missing recordings. */
@@ -72,7 +65,7 @@ export async function completeFilmVoiceovers(input: readonly FilmScene[], option
     try {
       const voice = await options.generate(scene, options.signal);
       check();
-      if (!hasGeneratedAudioDataUrl(voice?.audioDataUrl)) throw new Error('Der Sprachdienst lieferte keine gültige Audio-Data-URL.');
+      if (!hasAudioDataUrl(voice?.audioDataUrl)) throw new Error('Der Sprachdienst lieferte keine gültige Audio-Data-URL.');
       if (scene.speechTurns?.length && voice.modelUsed !== CAST_VOICE_MODEL) throw new Error('Für diese Rollen sind getrennte Sprachaufnahmen erforderlich.');
       if (options.validate && !await options.validate(voice.audioDataUrl, options.signal)) {
         throw new Error('Der Sprachdienst lieferte eine stumme oder beschädigte Aufnahme.');
@@ -97,6 +90,7 @@ export async function completeFilmVoiceovers(input: readonly FilmScene[], option
     // Persistence errors are terminal, not provider failures. Do not spend
     // another free request while the current recording is unconfirmed.
     if (completed && options.checkpoint) {
+      if (!createVoiceCheckpoint(scenes[index])) throw new Error('Sprach-Checkpoint: Aufnahme ohne gültige Herkunft. Keine weitere Sprachanfrage.');
       await options.checkpoint(scenes[index], options.signal);
       check();
     }

@@ -1,4 +1,5 @@
 import { CAST_VOICE_MODEL, castSpeechSignature, sceneSpeechIdentity, sceneSpeechText } from './sceneSpeech.ts';
+import { hasAudioDataUrl } from '../src/zero/core/mediaContracts.ts';
 import type { FilmScene } from '../src/types/zero.ts';
 
 export interface VoiceCheckpoint {
@@ -15,13 +16,14 @@ export function applyVoiceCheckpoint(scene: FilmScene, input: unknown): FilmScen
   const voice = value.voiceover;
   const text = sceneSpeechText(scene);
   if (value.sceneId !== scene.id || value.speechIdentity !== sceneSpeechIdentity(scene) || !text ||
-      typeof value.audioDataUrl !== 'string' || !value.audioDataUrl.startsWith('data:audio/') ||
+      !hasAudioDataUrl(value.audioDataUrl) ||
       !voice || typeof voice.modelId !== 'string' || !voice.modelId.trim() || voice.modelId.length > 200 ||
       voice.sourceText !== text || voice.sourceText.length > 5000) throw new Error('Sprach-Checkpoint passt nicht zur gespeicherten Szene.');
   if (scene.speechTurns?.length ? voice.modelId !== CAST_VOICE_MODEL || voice.castSignature !== castSpeechSignature(scene.speechTurns)
       : voice.modelId === CAST_VOICE_MODEL || voice.castSignature !== undefined) throw new Error('Sprecherrollen im Checkpoint stimmen nicht überein.');
   if (scene.audioDataUrl) {
-    if (scene.audioDataUrl === value.audioDataUrl && JSON.stringify(scene.voiceover) === JSON.stringify(voice)) return scene;
+    if (scene.audioDataUrl === value.audioDataUrl && scene.voiceover?.modelId === voice.modelId &&
+        scene.voiceover.sourceText === voice.sourceText && scene.voiceover.castSignature === voice.castSignature) return scene;
     throw new Error('Vorhandene Aufnahme bleibt erhalten. Ersatz nur über reguläre Projektversion.');
   }
   return { ...scene, audioDataUrl: value.audioDataUrl, voiceover: { modelId: voice.modelId, sourceText: text,
@@ -30,5 +32,7 @@ export function applyVoiceCheckpoint(scene: FilmScene, input: unknown): FilmScen
 
 export function createVoiceCheckpoint(scene: FilmScene): VoiceCheckpoint | undefined {
   if (!scene.audioDataUrl || !scene.voiceover) return;
-  return { sceneId: scene.id, speechIdentity: sceneSpeechIdentity(scene), audioDataUrl: scene.audioDataUrl, voiceover: scene.voiceover };
+  const checkpoint = { sceneId: scene.id, speechIdentity: sceneSpeechIdentity(scene), audioDataUrl: scene.audioDataUrl, voiceover: scene.voiceover };
+  try { applyVoiceCheckpoint(scene, checkpoint); } catch { return undefined; }
+  return checkpoint;
 }

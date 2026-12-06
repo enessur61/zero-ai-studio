@@ -29,3 +29,13 @@ export function validZeroGpuResultPath(value: unknown): value is string {
   const url = new URL(value, 'https://example.invalid');
   return url.origin === 'https://example.invalid' && url.pathname === value;
 }
+
+/** Validate the audio data envelope only; successful decoding and audible PCM
+ * remain separate checks. Shared by generation, checkpoints and role archives. */
+export function hasAudioDataUrl(value: unknown): value is string {
+  if (typeof value !== 'string') return false;
+  const separator = value.indexOf(',');
+  const payloadLength = value.length - separator - 1;
+  return separator > 0 && payloadLength > 0 && payloadLength % 4 === 0 &&
+    /^data:audio\/[a-zA-Z0-9][a-zA-Z0-9.+-]*;base64,[A-Za-z0-9+/]+={0,2}(?![\s\S])/u.test(value);
+}

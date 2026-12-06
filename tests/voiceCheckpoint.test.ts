@@ -59,3 +59,28 @@ test('invalid or pre-existing audio is never falsely checkpointed as newly gener
   const result = await completeFilmVoiceovers([existing,scene(2)],{validate:async url=>url===wav,generate:async()=>({audioDataUrl:'data:audio/wav;base64,AA==',modelUsed:'Thorsten'}),checkpoint:async()=>{saved++;}});
   assert.equal(saved,0); assert.equal(result.voiceoversReady,1);
 });
+
+test('invalid audio envelopes cannot become durable checkpoints or be created for later restoration', () => {
+  const s = scene(1), cp = take(s);
+  for (const audioDataUrl of ['data:audio/wav;base64,', 'data:audio/wav;base64,AAA', 'data:audio/wav;base64,AA==\n', 'data:audio/wav,plain text', 'data:audio/wav;base64,==AA']) {
+    assert.throws(() => applyVoiceCheckpoint(s, { ...cp, audioDataUrl }), /Sprach-Checkpoint/);
+    assert.equal(createVoiceCheckpoint({ ...s, audioDataUrl, voiceover: cp.voiceover }), undefined);
+  }
+  assert.equal(createVoiceCheckpoint({ ...s, audioDataUrl: wav, voiceover: { ...cp.voiceover, sourceText: 'Alt' } }), undefined);
+  assert.equal(createVoiceCheckpoint({ ...s, audioDataUrl: wav, voiceover: { ...cp.voiceover, castSignature: 'wrong' } }), undefined);
+});
+test('retry of the same checkpoint ignores serialization order without replacing audio', () => {
+  const s = applyVoiceCheckpoint(scene(1), take(scene(1)));
+  const cp = take(s);
+  assert.equal(applyVoiceCheckpoint(s, { ...cp, voiceover: { sourceText: cp.voiceover.sourceText, modelId: cp.voiceover.modelId } }), s);
+  assert.throws(() => applyVoiceCheckpoint(s, { ...cp, voiceover: { ...cp.voiceover, modelId: 'other' } }), /Vorhandene Aufnahme/);
+});
+test('uncheckpointable provider audio stops before spending another synthesis request', async () => {
+  let calls = 0, saved = 0;
+  await assert.rejects(completeFilmVoiceovers([scene(1), scene(2)], {
+    generate: async () => { calls++; return { audioDataUrl: wav }; },
+    checkpoint: async () => { saved++; },
+  }), /Sprach-Checkpoint/);
+  assert.equal(calls, 1);
+  assert.equal(saved, 0);
+});

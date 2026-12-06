@@ -36,3 +36,19 @@ test('individual dialogue emotion overrides the scene mood without changing spee
   assert.equal(actorDirectionForLine(scene, 'Ich bin hier.'), 'actor-urgent');
   assert.equal(actorDirectionForLine({ title: 'Flur' }, 'Ich bin hier.'), undefined);
 });
+
+test('malformed stored audio cannot satisfy an archived role take', () => {
+  for (const url of ['data:audio/wav;base64,', 'data:audio/wav;base64,AAA', 'data:audio/wav;base64,AA==\n', 'data:audio/wav;base64,==AA']) {
+    const invalid = { ...take, url };
+    assert.equal(matchesQwenRoleTake(invalid, turn, 'Vivian'), false);
+    assert.equal(linkedRoleTakeMatches(invalid, turn), false);
+    assert.equal(linkedRoleTakeMatches({ ...invalid, modelId: 'manual', voiceLabel: undefined }, turn), false);
+  }
+});
+test('automatic reuse refuses contradictory provenance aliases even for identical bytes', () => {
+  for (const conflict of [{ ...take, voiceLabel: 'Qwen:Ryan:mara' }, { ...take, voiceLabel: 'Qwen:Vivian:elias' }, { ...take, sourceText: 'Anderer Text' }, { ...take, modelId: 'manual' }]) {
+    assert.throws(() => findUniqueQwenRoleTake([take, { ...conflict, id: 'alias' }], turn, 'Vivian'), /Widersprüchliche/);
+  }
+  const legacy = { id: 'alias', type: 'audio', url: take.url };
+  assert.equal(findUniqueQwenRoleTake([legacy, take], turn, 'Vivian'), take);
+});
