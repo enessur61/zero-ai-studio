@@ -75,18 +75,40 @@ export function startsNewShot(scene: { videoPrompt?: string }): boolean {
   return /^(?:(?:harter\s+schnitt|neue\s+einstellung|schnitt|new\s+shot|hard\s+cut)\s*:|(?:cut\s+to|schnitt\s+auf)\s+)/iu.test(motion);
 }
 
+type EditScene = Parameters<typeof sceneFilmStyles>[0] & {
+  location?: string;
+  timeOfDay?: string;
+  characterIds?: readonly string[];
+};
+
+/** A known change of set, time or visible cast is a new edit boundary.
+ * Missing legacy metadata is not evidence of a change. Match the reference
+ * selector's explicit context comparison without requiring a previous clip. */
+export function hasExplicitShotBoundary(previous: EditScene, current: EditScene): boolean {
+  const normalize = (value?: string) => value?.trim().toLocaleLowerCase('de-DE') || '';
+  for (const field of ['location', 'timeOfDay'] as const) {
+    const a = normalize(previous[field]), b = normalize(current[field]);
+    if (a && b && a !== b) return true;
+  }
+  const cast = (ids?: readonly string[]) => Array.isArray(ids) &&
+    Array.from(ids).every(id => typeof id === 'string' && id.trim() && id === id.trim())
+    ? JSON.stringify([...new Set(ids)].sort()) : undefined;
+  const a = cast(previous.characterIds), b = cast(current.characterIds);
+  return a !== undefined && b !== undefined && a !== b;
+}
+
 /** Plan visual edits without changing the authored scene or audio timeline.
  * Short scenes keep at least half their slots free of transitions. */
 export function planSceneEdit(
-  previous: Parameters<typeof sceneFilmStyles>[0] | undefined,
-  current: Parameters<typeof sceneFilmStyles>[0],
+  previous: EditScene | undefined,
+  current: EditScene,
   frameCount: number, fps: number,
 ): { transitionFrames: number; introFadeFrames: number } {
   const cut = { transitionFrames: 0, introFadeFrames: 0 };
   if (!Number.isSafeInteger(frameCount) || frameCount < 1 || !Number.isInteger(fps) || fps < 1 || fps > 60 || startsNewShot(current)) return cut;
   const limit = Math.floor(frameCount / 2);
   if (!previous) return { ...cut, introFadeFrames: Math.min(10, limit) };
-  if (!sameSceneFilmStyle(previous, current)) return cut;
+  if (hasExplicitShotBoundary(previous, current) || !sameSceneFilmStyle(previous, current)) return cut;
   return { ...cut, transitionFrames: Math.min(14, Math.max(1, Math.floor(fps * 0.55)), limit) };
 }
 

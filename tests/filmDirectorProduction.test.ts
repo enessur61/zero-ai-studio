@@ -140,3 +140,20 @@ test('incomplete metadata keeps legacy shots independent; empty responses never 
   assert.ok(scenes.every(s => !s.imageUrl && s.status === 'Bildgenerierung nicht verfügbar'));
   assert.match(warnings[0], /kein Bild/);
 });
+
+test('scene director repairs only invalid durations when valid authored shots fit the budget', () => {
+  const scenes = [8, NaN, 6, 11, 9].map((durationSec, index) => ({ durationSec, title: `Shot ${index}` }));
+  const result = prepareDirectorTimeline(scenes, 40, 10);
+  assert.deepEqual(result.map(s => s.durationSec), [8, 9, 6, 8, 9]);
+  assert.deepEqual(result.map(s => s.title), scenes.map(s => s.title));
+  assert.ok(Number.isNaN(scenes[1].durationSec));
+  assert.equal(scenes[3].durationSec, 11);
+});
+test('scene director falls back to a complete balanced timeline only when partial repair cannot fit', () => {
+  for (const [durations, target] of [[[10, 10, 10, NaN], 32], [[5, 5, 5, NaN], 38], [[10, 9, 8, 7], 40]] as const) {
+    const result = prepareDirectorTimeline(durations.map(durationSec => ({ durationSec })), target, 10);
+    assert.equal(result.reduce((sum, scene) => sum + scene.durationSec, 0), target);
+    assert.ok(result.every(scene => scene.durationSec >= 5 && scene.durationSec <= 10));
+    assert.ok(Math.max(...result.map(s => s.durationSec)) - Math.min(...result.map(s => s.durationSec)) <= 1);
+  }
+});

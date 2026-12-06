@@ -13,6 +13,7 @@
       "tests": [
         "tests/productionSpecification.test.ts",
         "tests/filmStyleIntent.test.ts",
+        "tests/sceneEditBoundary.test.ts",
         "tests/filmDirectorBatch.test.ts",
         "tests/filmDirectorExecution.test.ts"
       ],
@@ -23,6 +24,7 @@
       "files": [
         "lib/filmStyleIntent.ts",
         "tests/filmStyleIntent.test.ts",
+        "tests/sceneEditBoundary.test.ts",
         "lib/directorModelRouter.ts",
         "tests/directorModelRouter.test.ts",
         "src/zero/core/modelEligibility.ts",
@@ -31,6 +33,7 @@
       ],
       "tests": [
         "tests/filmStyleIntent.test.ts",
+        "tests/sceneEditBoundary.test.ts",
         "tests/directorModelRouter.test.ts",
         "tests/zeroCapabilityKernel.test.ts",
         "tests/filmProviderReadiness.test.ts",
