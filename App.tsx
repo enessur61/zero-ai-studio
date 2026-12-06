@@ -1,3 +1,4 @@
+import { videoExportCheckpoint } from './lib/videoExportCheckpoint.ts';
 import { StudioPane } from './src/zero/workspace/StudioPane.tsx';
 import { createKernelTasks, reduceKernelTasks, KernelSessionEpoch, reportOwnedTask, type TaskSource } from './src/zero/kernel/taskRegistry.ts';
 import { TaskCenter } from './src/zero/workspace/TaskCenter.tsx';
@@ -297,6 +298,7 @@ export default function App() {
       });
       const status = await apiRequest<{ authenticated: boolean }>('/api/auth/status');
       if (!status.authenticated) throw new Error('Anmeldung konnte nicht bestätigt werden.');
+      videoExportCheckpoint.enable();
       setAuthRequired(false);
       setAuthPassword('');
       await loadAllData(true);
@@ -308,6 +310,8 @@ export default function App() {
   }
 
   async function handleLogout() {
+    // Block queued checkpoint writes immediately; cleanup is best effort.
+    void videoExportCheckpoint.disableAndClear();
     try {
       await apiRequest('/api/auth/logout', { method: 'POST' });
     } finally {

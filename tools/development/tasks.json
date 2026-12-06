@@ -127,7 +127,8 @@
         "tests/spatialRenderer.test.mjs",
         "tests/localSceneEdit.test.mjs",
         "tests/cinematicPerformance.test.mjs",
-        "tests/localShotComposition.test.mjs"
+        "tests/localShotComposition.test.mjs",
+        "tests/videoExportCheckpoint.test.ts"
       ]
     },
     {
@@ -278,7 +279,9 @@
         "tests/productionSignature.test.ts",
         "lib/fullSceneClips.ts",
         "tests/executiveRuntime.test.ts",
-        "tests/archiveResumeIdentity.test.ts"
+        "tests/archiveResumeIdentity.test.ts",
+        "lib/videoExportCheckpoint.ts",
+        "tests/videoExportCheckpoint.test.ts"
       ],
       "tests": [
         "tests/zeroGpuVideo.test.ts",
@@ -290,7 +293,8 @@
         "tests/zeroGpuContracts.test.ts",
         "tests/audioDrivenContract.test.ts",
         "tests/archiveResumeIdentity.test.ts",
-        "tests/directorVoiceTools.test.ts"
+        "tests/directorVoiceTools.test.ts",
+        "tests/videoExportCheckpoint.test.ts"
       ]
     },
     {

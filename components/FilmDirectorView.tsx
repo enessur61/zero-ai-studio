@@ -1,3 +1,4 @@
+import { videoExportCheckpoint } from '../lib/videoExportCheckpoint.ts';
 import { createLazyReadinessCheck } from '../src/zero/core/lazyReadiness.ts';
 import { resolvePendingClipPrompt } from '../src/zero/memory/clipPromptIdentity.ts';
 import { assertBrowserExportPrerequisites } from '../src/zero/evolution/exportReadiness.ts';
@@ -35,7 +36,7 @@ import { SubtitleDownloadButton } from './SubtitleDownloadButton.tsx';
 import { ObjectUrlLease } from '../lib/objectUrlLease.ts';
 import { releaseVideoPreview, retainVideoPreview } from '../lib/videoPreviewLease.ts';
 import { shouldReleaseVideoAfterHandoff, canStartVideoProduction, clearVideoProductionController, isVideoShareAbort, isVideoShareLeaseActive, subscribeVideoShareLease, VideoShareOperationGate } from '../lib/videoShareLifecycle.ts';
-import { renderTimelineVideo, decodeAudioFromUrl, inspectVideoVoiceDuration, type VideoRenderResult } from '../lib/localVideoCompositor.ts';
+import { renderTimelineVideo, restoreTimelineVideo, decodeAudioFromUrl, inspectVideoVoiceDuration, type VideoRenderResult } from '../lib/localVideoCompositor.ts';
 import { narratorWorkIdentity } from '../lib/filmVoicePreparation.ts';
 import { FILM_PRODUCTION_DEFAULT_DURATION_SEC, FILM_PRODUCTION_MAX_DURATION_SEC, runAutonomousFilmProduction } from '../lib/filmProductionPipeline.ts';
 import { projectService } from '../lib/services/projectService.ts';
@@ -287,6 +288,8 @@ export function FilmDirectorView({
   const [activeProjectId, setActiveProjectId] = useState(() => restoreRememberedFilmProject(projects.map(p => p.id)) || projects[0]?.id || '');
   const activeProjectIdRef = useRef(activeProjectId);
   const activeProject = projects.find((p) => p.id === activeProjectId) ?? projects[0];
+  const recoveryProjectRef = useRef(activeProject);
+  recoveryProjectRef.current = activeProject;
   const activePause = pausedProduction?.projectId === activeProject?.id ? pausedProduction : null;
   useGoalHandoff(goalHandoff, setIdea, !directing && !productionAbortControllerRef.current && !openProjectRequest);
   // New chat-to-film ideas still reach a mounted director; never change a running job.
@@ -528,6 +531,48 @@ export function FilmDirectorView({
   }
   function editKnowledge(item: CharacterKnowledge) { setKnowledgeDraft({ id: item.id, characterId: item.characterId, fact: item.fact, learnedAt: localDateValue(item.learnedAt), factType: item.factType || 'fact', subjectCharacterId: item.subjectCharacterId || '', canonicalValue: item.canonicalValue || '', sourceEventId: item.sourceEventId || '' }); }
   function editEvent(item: ContinuityEvent) { setEventDraft({ id: item.id, title: item.title, description: item.description, occurredAt: localDateValue(item.occurredAt), kind: item.kind || 'fact', subjectCharacterId: item.subjectCharacterId || '', canonicalValue: item.canonicalValue || '', timeMode: item.timeMode || 'present', characterIds: item.characterIds || [] }); }
+
+  async function recoverCompletedMp4() {
+    const project = activeProject;
+    if (!project?.ownerId || productionAbortControllerRef.current || savingRoleTakeRef.current || savingGeminiVoice || isVideoShareLeaseActive()) return;
+    const controller = new AbortController();
+    productionAbortControllerRef.current = controller;
+    const current = () => productionMountedRef.current && productionAbortControllerRef.current === controller &&
+      !controller.signal.aborted && recoveryProjectRef.current?.id === project.id &&
+      recoveryProjectRef.current.ownerId === project.ownerId && recoveryProjectRef.current.version === project.version &&
+      recoveryProjectRef.current.updatedAt === project.updatedAt;
+    let recovered: VideoRenderResult | undefined;
+    let published = false;
+    setDirecting(true);
+    setError(null);
+    setProductionProgress({ percent: 5, label: 'ZERO prüft die lokale MP4-Sicherung …' });
+    try {
+      const stored = await videoExportCheckpoint.read(project, controller.signal);
+      if (!stored) throw new Error('Keine gültige lokale MP4-Sicherung für diese Projektversion vorhanden.');
+      if (!current()) return;
+      setProductionProgress({ percent: 80, label: 'ZERO prüft MP4-Spuren und Browser-Decodierung …' });
+      recovered = await restoreTimelineVideo(stored, controller.signal);
+      if (!current()) return;
+      setProductionVideo(recovered);
+      setProductionVideoProjectId(project.id);
+      setDownloadFallbackAvailable(false);
+      setPausedProduction(previous => previous?.projectId === project.id ? null : previous);
+      setProductionExportMessage('Lokale MP4-Sicherung erneut geprüft. Kein neuer KI-Auftrag oder Filmexport.');
+      setProductionProgress({ percent: 100, label: 'Gespeicherte MP4 wiederhergestellt' });
+      published = true;
+    } catch (error) {
+      if (current()) {
+        setError(error instanceof Error ? error.message : 'Lokale MP4-Sicherung nicht verfügbar.');
+        setProductionProgress({ percent: 0, label: 'Lokale MP4-Sicherung nicht wiederhergestellt' });
+      }
+    } finally {
+      if (recovered && !published) URL.revokeObjectURL(recovered.videoUrl);
+      if (productionAbortControllerRef.current === controller) {
+        productionAbortControllerRef.current = null;
+        if (productionMountedRef.current) setDirecting(false);
+      }
+    }
+  }
 
   async function handleCreateFilm(e: React.FormEvent) {
     e.preventDefault();
@@ -1173,11 +1218,27 @@ export function FilmDirectorView({
         if (result.video.videoUrl.startsWith('blob:')) URL.revokeObjectURL(result.video.videoUrl);
         throw new DOMException('ZERO-Produktion wurde abgebrochen.', 'AbortError');
       }
+      // Best-effort bounded private checkpoint. A storage failure must not
+      // discard the already validated export or start a new media request.
+      let checkpointSaved = false;
+      try {
+        if (isCurrentProduction() && !abortController.signal.aborted) {
+          setProductionProgress({ percent: 99, label: 'ZERO sichert die geprüfte MP4 lokal …' });
+          checkpointSaved = await videoExportCheckpoint.save(result.project, result.video, abortController.signal);
+        }
+      } catch { /* the existing abort/ownership gate below handles cancellation */ }
+      if (!isCurrentProduction() || abortController.signal.aborted) {
+        if (result.video.videoUrl.startsWith('blob:')) URL.revokeObjectURL(result.video.videoUrl);
+        abortController.signal.throwIfAborted();
+        return;
+      }
       if (isCurrentProduction() && !abortController.signal.aborted) {
-        setProductionWarnings(current => [...current, ...result.warnings]);
+        setProductionWarnings(current => [...current, ...result.warnings, ...(!checkpointSaved ? ['Lokale MP4-Sicherung nicht verfügbar. Bitte die fertige Datei jetzt speichern oder teilen.'] : [])]);
         setDownloadFallbackAvailable(false);
         setProductionVideo(result.video);
-        // The MP4 Blob is not persistent; retain the episode pointer for a later re-export.
+        setProductionProgress({ percent: 100, label: checkpointSaved ? 'MP4 geprüft und lokal gesichert' : 'MP4 geprüft · nur aktuelle Vorschau' });
+        setProductionExportMessage(checkpointSaved ? 'Letzte geprüfte MP4 im privaten Browserspeicher gesichert. Nach Neustart kann sie für dieselbe Projektversion erneut geprüft werden.' : '');
+        // The project pointer remains independent of the private MP4 checkpoint.
         rememberFilmProject(result.project.id);
         setProductionVideoProjectId(result.project.id);
         activeProjectIdRef.current = result.project.id;
@@ -1657,6 +1718,12 @@ export function FilmDirectorView({
               {directing ? 'ZERO produziert die Episode...' : 'Film produzieren (MP4)'}
             </button>
           )}
+          {activeProject?.ownerId && !productionVideo && (
+            <button type="button" disabled={directing || videoShareInProgress} onClick={() => void recoverCompletedMp4()}
+              className="w-full min-h-[44px] rounded-xl border border-emerald-400/40 px-4 text-sm text-emerald-200 disabled:opacity-50">
+              Letzte lokale MP4-Sicherung wiederherstellen (ohne neue Produktion)
+            </button>
+          )}
           {canResumeEpisode && !activePause && (
             <button type="button" disabled={directing} onClick={() => void produceFilm(activeProject.id)}
               className="w-full min-h-[44px] rounded-xl border border-blue-400/40 px-4 text-sm text-blue-200 disabled:opacity-50">
@@ -1865,7 +1932,7 @@ export function FilmDirectorView({
               )}
             </div>
           )}
-          {productionExportMessage && !productionVideo && (
+          {productionExportMessage && !downloadFallbackAvailable && (
             <p role="status" className="rounded-xl border border-emerald-400/20 bg-emerald-400/[0.06] p-3 text-xs text-emerald-200">{productionExportMessage}</p>
           )}
           {activeProject && (

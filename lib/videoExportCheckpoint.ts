@@ -1,0 +1,161 @@
+import { MAX_VIDEO_EXPORT_BYTES, throwIfVideoAborted } from './videoValidation.ts';
+
+const NAME = 'zero-completed-mp4-v1.bin';
+const BLOCK = 1024 * 1024;
+const MAX_HEADER = 512 * 1024;
+const PREFIX = 36;
+export interface ExportProjectIdentity { id: string; ownerId?: string; version: number; updatedAt: string }
+export interface ExportRecoveryOptions { width: number; height: number; allowRecorderLeadIn: boolean; useVideoPresentationEnd: boolean }
+interface ExportCheckpointVideo {
+  blob?: Blob; mimeType: string; sizeBytes: number; durationSec: number; hasAudioTrack: boolean;
+  audioTrackMetadataVerified: boolean; videoDecodeVerified: boolean; audioPlaybackVerified: false;
+  fullSceneClipsUsed?: boolean; subtitleSrt?: string; mp4Recovery?: ExportRecoveryOptions;
+}
+interface Manifest {
+  format: 1; project: ExportProjectIdentity; sizeBytes: number; durationSec: number;
+  hasAudioTrack: boolean; fullSceneClipsUsed: boolean; subtitleSrt: string;
+  recovery: ExportRecoveryOptions; hashes: string[];
+}
+interface CheckpointWriter { write(data: Blob): Promise<void>; close(): Promise<void>; abort(): Promise<void> }
+interface CheckpointDirectory {
+  getFileHandle(name: string, options?: { create?: boolean }): Promise<{
+    getFile(): Promise<Blob>; createWritable(options?: { keepExistingData?: boolean }): Promise<CheckpointWriter>;
+  }>;
+  removeEntry(name: string): Promise<void>;
+}
+export interface StoredMp4 { blob: Blob; manifest: Manifest }
+
+function identity(project: ExportProjectIdentity): ExportProjectIdentity | undefined {
+  if (!project.ownerId || !project.id || !Number.isSafeInteger(project.version) || project.version < 0 || !project.updatedAt) return undefined;
+  return { id: project.id, ownerId: project.ownerId, version: project.version, updatedAt: project.updatedAt };
+}
+function sameIdentity(a: ExportProjectIdentity | undefined, b: ExportProjectIdentity): boolean {
+  return Boolean(a && a.id === b.id && a.ownerId === b.ownerId && a.version === b.version && a.updatedAt === b.updatedAt);
+}
+function validRecovery(value: unknown): value is ExportRecoveryOptions {
+  if (!value || typeof value !== 'object') return false;
+  const r = value as ExportRecoveryOptions;
+  return [r.width, r.height].every(n => Number.isInteger(n) && n > 0 && n <= 4096) &&
+    typeof r.allowRecorderLeadIn === 'boolean' && typeof r.useVideoPresentationEnd === 'boolean' &&
+    (!r.allowRecorderLeadIn || r.useVideoPresentationEnd);
+}
+function validManifest(value: unknown, project: ExportProjectIdentity): value is Manifest {
+  if (!value || typeof value !== 'object') return false;
+  const m = value as Manifest;
+  return m.format === 1 && sameIdentity(m.project, project) && Number.isSafeInteger(m.sizeBytes) &&
+    m.sizeBytes > 0 && m.sizeBytes <= MAX_VIDEO_EXPORT_BYTES && Number.isFinite(m.durationSec) &&
+    m.durationSec > 0 && m.durationSec <= 1200 && typeof m.hasAudioTrack === 'boolean' &&
+    typeof m.fullSceneClipsUsed === 'boolean' && typeof m.subtitleSrt === 'string' && validRecovery(m.recovery) &&
+    Array.isArray(m.hashes) && m.hashes.length === Math.ceil(m.sizeBytes / BLOCK) &&
+    m.hashes.every(h => typeof h === 'string' && /^[a-f0-9]{64}$/.test(h));
+}
+async function chunkHash(blob: Blob, offset: number, signal?: AbortSignal): Promise<string> {
+  throwIfVideoAborted(signal);
+  const bytes = await blob.slice(offset, offset + BLOCK).arrayBuffer();
+  throwIfVideoAborted(signal);
+  const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+  throwIfVideoAborted(signal);
+  return Array.from(hash, b => b.toString(16).padStart(2, '0')).join('');
+}
+async function browserDirectory(): Promise<CheckpointDirectory | undefined> {
+  const storage = globalThis.navigator?.storage;
+  return typeof storage?.getDirectory === 'function' ? storage.getDirectory() : undefined;
+}
+
+/** One origin-private slot, atomic OPFS close, bounded reads, no network/DB.
+ * Serialize operations in this tab; logout invalidates queued work immediately.
+ * Different owners or project versions are never eligible for recovery. */
+export function createVideoExportCheckpointStore(directory = browserDirectory) {
+  let tail: Promise<unknown> = Promise.resolve();
+  let epoch = 0;
+  let enabled = true;
+  function queued<T>(run: () => Promise<T>): Promise<T> {
+    const result = tail.then(run);
+    tail = result.catch(() => undefined);
+    return result;
+  }
+  return {
+    save(project: ExportProjectIdentity, video: ExportCheckpointVideo, signal?: AbortSignal): Promise<boolean> {
+      const owner = identity(project), ticket = epoch;
+      return queued(async () => {
+        throwIfVideoAborted(signal);
+        if (!enabled || ticket !== epoch || !owner || !video.videoDecodeVerified || !video.audioTrackMetadataVerified ||
+            video.audioPlaybackVerified !== false || video.mimeType !== 'video/mp4' || !(video.blob instanceof Blob) ||
+            video.sizeBytes !== video.blob.size || video.sizeBytes <= 0 || video.sizeBytes > MAX_VIDEO_EXPORT_BYTES ||
+            !Number.isFinite(video.durationSec) || video.durationSec <= 0 || video.durationSec > 1200 ||
+            !validRecovery(video.mp4Recovery)) return false;
+        let writer: CheckpointWriter | undefined;
+        try {
+          const root = await directory();
+          if (!root || ticket !== epoch) return false;
+          const hashes: string[] = [];
+          for (let offset = 0; offset < video.sizeBytes; offset += BLOCK) hashes.push(await chunkHash(video.blob, offset, signal));
+          const manifest: Manifest = { format: 1, project: owner, sizeBytes: video.sizeBytes, durationSec: video.durationSec,
+            hasAudioTrack: video.hasAudioTrack, fullSceneClipsUsed: video.fullSceneClipsUsed === true,
+            subtitleSrt: video.subtitleSrt ?? '', recovery: video.mp4Recovery, hashes };
+          const header = new TextEncoder().encode(JSON.stringify(manifest));
+          if (header.length > MAX_HEADER || !validManifest(manifest, owner) || ticket !== epoch) return false;
+          const prefix = new Uint8Array(PREFIX); new DataView(prefix.buffer).setUint32(0, header.length);
+          prefix.set(new Uint8Array(await crypto.subtle.digest('SHA-256', header)), 4);
+          throwIfVideoAborted(signal);
+          const handle = await root.getFileHandle(NAME, { create: true });
+          writer = await handle.createWritable({ keepExistingData: false });
+          throwIfVideoAborted(signal);
+          if (ticket !== epoch) return false;
+          await writer.write(new Blob([prefix, header]));
+          throwIfVideoAborted(signal);
+          await writer.write(video.blob);
+          throwIfVideoAborted(signal);
+          if (ticket !== epoch) return false;
+          await writer.close();
+          writer = undefined;
+          throwIfVideoAborted(signal);
+          return ticket === epoch;
+        } catch {
+          throwIfVideoAborted(signal);
+          return false;
+        } finally { if (writer) await writer.abort().catch(() => undefined); }
+      });
+    },
+    read(project: ExportProjectIdentity, signal?: AbortSignal): Promise<StoredMp4 | undefined> {
+      const owner = identity(project), ticket = epoch;
+      return queued(async () => {
+        throwIfVideoAborted(signal);
+        if (!enabled || !owner || ticket !== epoch) return undefined;
+        try {
+          const root = await directory();
+          if (!root) return undefined;
+          const file = await (await root.getFileHandle(NAME)).getFile();
+          if (file.size <= PREFIX || file.size > MAX_VIDEO_EXPORT_BYTES + MAX_HEADER + PREFIX) return undefined;
+          const prefix = new Uint8Array(await file.slice(0, PREFIX).arrayBuffer());
+          const headerLength = new DataView(prefix.buffer).getUint32(0);
+          if (headerLength < 1 || headerLength > MAX_HEADER || headerLength + PREFIX >= file.size) return undefined;
+          const header = await file.slice(PREFIX, PREFIX + headerLength).arrayBuffer();
+          const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', header));
+          throwIfVideoAborted(signal);
+          if (!digest.every((byte, i) => byte === prefix[i + 4])) return undefined;
+          const manifest: unknown = JSON.parse(new TextDecoder().decode(header));
+          if (!validManifest(manifest, owner) || file.size !== PREFIX + headerLength + manifest.sizeBytes) return undefined;
+          const blob = file.slice(PREFIX + headerLength, file.size, 'video/mp4');
+          for (let i = 0; i < manifest.hashes.length; i++) {
+            if (await chunkHash(blob, i * BLOCK, signal) !== manifest.hashes[i]) return undefined;
+          }
+          throwIfVideoAborted(signal);
+          return ticket === epoch ? { blob, manifest } : undefined;
+        } catch {
+          throwIfVideoAborted(signal);
+          return undefined;
+        }
+      });
+    },
+    enable(): void { enabled = true; },
+    disableAndClear(): Promise<void> {
+      enabled = false;
+      epoch++;
+      return queued(async () => {
+        try { await (await directory())?.removeEntry(NAME); } catch { /* missing/evicted/private storage */ }
+      });
+    },
+  };
+}
+export const videoExportCheckpoint = createVideoExportCheckpointStore();

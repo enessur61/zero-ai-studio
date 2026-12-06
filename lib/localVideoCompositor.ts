@@ -1,3 +1,4 @@
+import type { ExportRecoveryOptions, StoredMp4 } from './videoExportCheckpoint.ts';
 import { paintLocalShot, singleSceneCharacterKey } from './localShotComposition.mjs';
 import { compileLocalEdit, focusedCover, localTransitionKind, drawLocalTransition, type LocalFocus } from './localSceneEdit.mjs';
 import { compileVisualEffects, drawVisualEffects, type VisualEffectPlan } from './proceduralMedia.mjs';
@@ -68,6 +69,8 @@ export interface VideoRenderResult {
   fullSceneClipsUsed?: boolean;
   /** Same estimated frame-based cues as the rendered captions. */
   subtitleSrt?: string;
+  /** Original validated recorder path, retained for revalidation after recovery. */
+  mp4Recovery?: ExportRecoveryOptions;
 }
 
 function abortError(message = 'Videoexport wurde abgebrochen.'): DOMException {
@@ -277,6 +280,33 @@ function drawCoverFrame(
       try { ctx.globalAlpha = alpha; paintMedia(ctx); }
       finally { ctx.restore(); }
     }
+  }
+}
+
+/** A saved Blob is not a trusted decoder result. Repeat the same MP4
+ * structure/timeline checks and browser frame validation without rendering. */
+export async function restoreTimelineVideo(stored: StoredMp4, signal?: AbortSignal): Promise<VideoRenderResult> {
+  const { blob, manifest } = stored;
+  const { recovery } = manifest;
+  if (blob.size !== manifest.sizeBytes || await detectRecordedContainer(blob, signal) !== 'video/mp4') throw new Error('Lokale Sicherung ist kein gültiger MP4-Container.');
+  const tracks = await inspectMp4Tracks(blob, signal);
+  if (!tracks.hasVideoTrack || !tracks.hasVideoSamples || tracks.hasAudioTrack !== manifest.hasAudioTrack ||
+      (manifest.hasAudioTrack && !tracks.hasAudioSamples)) throw new Error('Spuren der lokalen MP4-Sicherung stimmen nicht überein.');
+  const timeline = await inspectMp4Timeline(blob, signal, { allowRecorderLeadIn: recovery.allowRecorderLeadIn });
+  assertMp4TimelineMatches(timeline, manifest.durationSec, manifest.hasAudioTrack);
+  const decoded = await verifyBrowserVideoDecode(blob, manifest.durationSec, signal, {
+    videoPresentationEndSec: recovery.useVideoPresentationEnd ? timeline.video.presentationEndSec : undefined,
+  });
+  try {
+    throwIfVideoAborted(signal);
+    if (decoded.width !== recovery.width || decoded.height !== recovery.height) throw new Error('Auflösung der lokalen MP4-Sicherung stimmt nicht überein.');
+    return { videoUrl: decoded.videoUrl, mimeType: 'video/mp4', blob, durationSec: manifest.durationSec,
+      sizeBytes: blob.size, hasAudioTrack: tracks.hasAudioTrack, audioTrackMetadataVerified: true,
+      videoDecodeVerified: true, audioPlaybackVerified: false, browserAudioTrackDetected: decoded.audioTrackDetected,
+      fullSceneClipsUsed: manifest.fullSceneClipsUsed, subtitleSrt: manifest.subtitleSrt, mp4Recovery: recovery };
+  } catch (error) {
+    URL.revokeObjectURL(decoded.videoUrl);
+    throw error;
   }
 }
 
@@ -1186,6 +1216,7 @@ export async function renderTimelineVideo(
         mediaWarnings,
         ...(options.requireFullSceneClips ? { fullSceneClipsUsed: true } : {}),
         subtitleSrt: videoSubtitlesToSrt(subtitleCues, fps),
+        ...(actualMimeType === 'video/mp4' ? { mp4Recovery: { width, height, allowRecorderLeadIn: convertOpusAudio, useVideoPresentationEnd: videoPresentationEndSec !== undefined } } : {}),
       };
     } catch (error) {
       URL.revokeObjectURL(decoded.videoUrl);
