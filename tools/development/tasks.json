@@ -22,7 +22,8 @@
         "tests/proceduralMedia.test.mjs",
         "tests/spatialStage.test.mjs",
         "tests/spatialRenderer.test.mjs",
-        "tests/localSceneEdit.test.mjs"
+        "tests/localSceneEdit.test.mjs",
+        "tests/cinematicPerformance.test.mjs"
       ],
       "priority": 20
     },
@@ -93,7 +94,12 @@
         "lib/localSceneEdit.mjs",
         "lib/localSceneEdit.d.mts",
         "src/zero/vendor/d3-ease/circle.mjs",
-        "tests/localSceneEdit.test.mjs"
+        "tests/localSceneEdit.test.mjs",
+        "lib/cinematicPerformance.mjs",
+        "lib/cinematicPerformance.d.mts",
+        "src/zero/vendor/d3-interpolate/number.mjs",
+        "src/zero/vendor/three/smoothstep.mjs",
+        "tests/cinematicPerformance.test.mjs"
       ],
       "tests": [
         "tests/cpuMp4Selection.test.ts",
@@ -115,7 +121,8 @@
         "tests/proceduralMedia.test.mjs",
         "tests/spatialStage.test.mjs",
         "tests/spatialRenderer.test.mjs",
-        "tests/localSceneEdit.test.mjs"
+        "tests/localSceneEdit.test.mjs",
+        "tests/cinematicPerformance.test.mjs"
       ]
     },
     {

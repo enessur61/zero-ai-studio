@@ -1,6 +1,7 @@
 export interface VisualEffectPlan {
   effect?: string;
   look?: string;
+  post?: import('./cinematicPerformance.mjs').PostCue;
   particles: ReadonlyArray<{ x: number; y: number; speed: number; size: number; alpha: number }>;
 }
 export function usesJointRig(context: string): boolean;

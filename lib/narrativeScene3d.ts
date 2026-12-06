@@ -1,3 +1,4 @@
+import { resolveLightCue, stageLighting, shadeStageFace, speechGesture, type StageLighting } from './cinematicPerformance.mjs';
 import { compileSpatialStage, spatialCamera, spatialJoint, spatialSet } from './spatialStage.mjs';
 import { usesJointRig } from './proceduralMedia.mjs';
 import { resolveWalkProfile } from './animationTracks.ts';
@@ -84,7 +85,7 @@ export function narrativeDoorRig3d(opening:number) {
     handle:add(hinge,[Math.cos(angle)*0.9,-0.04,-Math.sin(angle)*0.9-0.055]),
     actorX:0.95-0.47*open,actorZ:1.0-0.65*open};
 }
-function paint(ctx:CanvasRenderingContext2D,camera:NarrativeCamera3d,faces:Face[],room=false) {
+function paint(ctx:CanvasRenderingContext2D,camera:NarrativeCamera3d,faces:Face[],room=false,lighting?:StageLighting) {
   // Clip against the near plane before projection. Backfaces and hidden
   // surfaces are discarded; visible faces are ordered by camera-space depth.
   const visible: Array<{points:Vec[];depth:number;color:string}>=[];
@@ -99,7 +100,8 @@ function paint(ctx:CanvasRenderingContext2D,camera:NarrativeCamera3d,faces:Face[
     if(clipped.length<3)continue;
     const depth=mean(clipped)[2],shade=0.56+0.44*Math.max(0,dot(f.normal,light));
     const fog=clamp((depth-3)/20)*0.45;
-    const color='rgb('+f.color.map((v,i)=>Math.round(v*shade*(1-fog)+[35,47,63][i]*fog)).join(',')+')';
+    const channels=lighting?shadeStageFace(f.color,room?mul(f.normal,-1):f.normal,fog,lighting):f.color.map((v,i)=>Math.round(v*shade*(1-fog)+[35,47,63][i]*fog));
+    const color='rgb('+channels.join(',')+')';
     visible.push({points:clipped,depth,color});
   }
   visible.sort((a,b)=>b.depth-a.depth);
@@ -116,6 +118,7 @@ export function drawNarrativeScene3d(ctx:CanvasRenderingContext2D,width:number,h
   const action=resolveNarrativeAction(context);if(!action)return false;
   const p=clamp(Number.isFinite(progress)?progress:0),duration=Number.isFinite(durationSec)&&durationSec>0?Math.min(durationSec,1200):4,t=p*duration;
   const spatial=compileSpatialStage(context),jointRig=usesJointRig(context);
+  const lighting=stageLighting(resolveLightCue(context),p,duration),gesture=speechGesture(context,action,mouthOpen);
   const walkProfile=action==='walk'?resolveWalkProfile(context):undefined;
   const pose=narrativePose(action,p,duration,context),reaction=action==='reaction'?narrativeReaction(context,p,duration):{lean:0,lift:0,gaze:0,alert:0};
   const apartment=/wohnung|apartment|wohnzimmer|living room|küche|kitchen/i.test(location)&&action!=='door';
@@ -181,7 +184,7 @@ export function drawNarrativeScene3d(ctx:CanvasRenderingContext2D,width:number,h
   box(actor,add(hip,[0,0.07,-0.174]),[0.17,0.10,0.025],rgb(53,61,72));
   const left=add(shoulder,[-0.22,-0.04,0]),right=add(shoulder,[0.22,-0.04,0]);
   const reach=pose.reach,lift=reaction.lift;
-  const le=add(left,[-0.05,-0.26,0.06-gait*0.09]),lh=add(le,[-0.02,-0.23+lift,-0.02-gait*0.08]);
+  const le=add(left,[-0.05-gesture*.035,-0.26+gesture*.04,0.06-gait*0.09]),lh=add(le,[-0.02-gesture*.04,-0.23+lift+gesture*.18,-0.02-gait*0.08-gesture*.13]);
   let rh=add(right,[0.04,-0.49+lift,-0.01+gait*0.1]);
   if(action==='phone')rh=add(right,[-0.10*reach,-0.48+0.43*reach,-0.32*reach]);
   if(action==='door'){
@@ -208,9 +211,9 @@ export function drawNarrativeScene3d(ctx:CanvasRenderingContext2D,width:number,h
   if(action==='phone'){const pc=add(rh,[0,0.08,-0.035]);box(actor,pc,[0.105,0.195,0.026],dark);box(actor,add(pc,[0,0,-0.017]),[0.086,0.161,0.006],phone);box(actor,add(pc,[0,0.043,-0.022]),[0.063,0.013,0.003],rgb(214,235,247));}
   ctx.save();
   try{
-    ctx.fillStyle='#192537';ctx.fillRect(0,0,width,height);paint(ctx,camera,room,true);
+    ctx.fillStyle='#192537';ctx.fillRect(0,0,width,height);paint(ctx,camera,room,true,lighting);
     const shadow=projectNarrativePoint(camera,[x,0.015,z]);if(shadow){ctx.fillStyle='rgba(0,0,0,.32)';ctx.beginPath();ctx.ellipse(shadow.x,shadow.y,width*0.105,width*0.031,0,0,Math.PI*2);ctx.fill();}
-    paint(ctx,camera,[...props,...actor]);
+    paint(ctx,camera,[...props,...actor],false,lighting);
     const vignette=ctx.createRadialGradient(width*.48,height*.44,width*.2,width*.48,height*.44,height*.65);vignette.addColorStop(0,'rgba(0,0,0,0)');vignette.addColorStop(1,'rgba(0,0,0,.38)');ctx.fillStyle=vignette;ctx.fillRect(0,0,width,height);
     const message=/Nachricht:\s*([^.!?\n]{1,100}[.!?]?)/iu.exec(sceneText)?.[1]?.trim();
     if(action==='phone'&&reach>.95&&message){const u=Math.min(width,height),left=width*.10,top=height*.10,w=width*.80,pad=u*.035;

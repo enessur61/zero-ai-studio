@@ -1,3 +1,4 @@
+import { speechGesture } from './cinematicPerformance.mjs';
 import { jointOrLegacy, usesJointRig } from './proceduralMedia.mjs';
 import { actorWalkTrack, resolveWalkProfile } from './animationTracks.ts';
 import { actorReachProgress, actorContactProgress, actorDoorProgress, actorRecoilProgress, actorRecoveryProgress } from './animationTiming.ts';
@@ -82,6 +83,7 @@ export function drawNarrativeAction(ctx: CanvasRenderingContext2D, width: number
   if (!action || !Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) return false;
   const pose = narrativePose(action, progress, durationSec, context);
   const jointRig = usesJointRig(context);
+  const gesture = speechGesture(context, action, mouthOpen);
   const costumeAccent = narrativeCostumeAccent(characterKey);
   const doorStage = narrativeDoorStage(progress, durationSec);
   const x = width * (action === 'door' ? 0.53 + 0.03 * doorStage.contact : pose.x), foot = height * (0.86 - pose.bob);
@@ -158,10 +160,12 @@ export function drawNarrativeAction(ctx: CanvasRenderingContext2D, width: number
     path([[upperX - s * 0.082, hip - s * 0.12], [upperX + s * 0.082, hip - s * 0.12], [x + s * 0.066, hip - s * 0.035], [x - s * 0.066, hip - s * 0.035]], '#1c2635');
     line(upperX - s * 0.025, shoulder + s * 0.025, upperX - s * 0.043, shoulder + s * 0.115, '#6d7785', s * 0.004);
     line(upperX + s * 0.025, shoulder + s * 0.025, upperX + s * 0.043, shoulder + s * 0.115, '#6d7785', s * 0.004);
-    const legacyLeft: [number, number] = [upperX - s * 0.17 + stride * 0.5, shoulder + s * (0.15 - reaction.lift * 0.45)];
-    const [leftElbowX, leftElbowY] = jointRig ? jointOrLegacy([upperX - s * 0.13, shoulder], [x - s * 0.18 + stride, hip - s * (0.03 + reaction.lift)], legacyLeft, s * 0.18, s * 0.18) : legacyLeft;
+    const leftHandX = x - s * (0.18 + gesture * 0.07) + stride;
+    const leftHandY = hip - s * (0.03 + reaction.lift + gesture * 0.20);
+    const legacyLeft: [number, number] = [upperX - s * (0.17 + gesture * 0.025) + stride * 0.5, shoulder + s * (0.15 - reaction.lift * 0.45 - gesture * 0.035)];
+    const [leftElbowX, leftElbowY] = jointRig ? jointOrLegacy([upperX - s * 0.13, shoulder], [leftHandX, leftHandY], legacyLeft, s * 0.18, s * 0.18) : legacyLeft;
     line(upperX - s * 0.13, shoulder, leftElbowX, leftElbowY, '#243247', s * 0.075);
-    line(leftElbowX, leftElbowY, x - s * 0.18 + stride, hip - s * (0.03 + reaction.lift), costumeAccent, s * 0.058);
+    line(leftElbowX, leftElbowY, leftHandX, leftHandY, costumeAccent, s * 0.058);
     const restHandX = x + s * (0.17 + reaction.lift * 0.25), restHandY = hip - s * (0.03 + reaction.lift);
     const handX = action === 'door' ? restHandX + (handleX - restHandX) * doorStage.contact : restHandX - s * pose.reach * 0.08;
     const handY = action === 'door' ? restHandY + (handleY - restHandY) * doorStage.contact : restHandY - s * pose.reach * 0.31;
@@ -170,7 +174,7 @@ export function drawNarrativeAction(ctx: CanvasRenderingContext2D, width: number
     line(upperX + s * 0.13, shoulder, elbowX, elbowY, '#26354a', s * 0.075);
     line(elbowX, elbowY, handX, handY, costumeAccent, s * 0.058);
     ctx.fillStyle = '#c79b80'; ctx.beginPath(); ctx.arc(handX, handY, s * 0.027, 0, Math.PI * 2); ctx.fill();
-    ctx.fillStyle = '#b88e79'; ctx.beginPath(); ctx.arc(x - s * 0.18 + stride, hip - s * (0.03 + reaction.lift), s * 0.024, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#b88e79'; ctx.beginPath(); ctx.arc(leftHandX, leftHandY, s * 0.024, 0, Math.PI * 2); ctx.fill();
     ctx.fillStyle = '#202a38'; ctx.beginPath(); ctx.ellipse(headX, head, s * 0.111, s * 0.146, 0, 0, Math.PI * 2); ctx.fill();
     ctx.fillStyle = '#101722'; ctx.beginPath(); ctx.ellipse(headX, head, s * 0.105, s * 0.14, 0, 0, Math.PI * 2); ctx.fill();
     ctx.fillStyle = '#b88e79'; ctx.beginPath(); ctx.ellipse(headX + s * 0.013, head + s * 0.012, s * 0.065, s * 0.09, 0, 0, Math.PI * 2); ctx.fill();
