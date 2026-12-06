@@ -1,3 +1,4 @@
+import { actorFaceAt } from './actorFaceTrack.mjs';
 import { speechGesture } from './cinematicPerformance.mjs';
 import { jointOrLegacy, usesJointRig } from './proceduralMedia.mjs';
 import { actorWalkTrack, resolveWalkProfile } from './animationTracks.ts';
@@ -89,7 +90,8 @@ export function drawNarrativeAction(ctx: CanvasRenderingContext2D, width: number
   const x = width * (action === 'door' ? 0.53 + 0.03 * doorStage.contact : pose.x), foot = height * (0.86 - pose.bob);
   const s = Math.min(height * pose.size, width * 1.15);
   const reaction = action === 'reaction' ? narrativeReaction(context, progress, durationSec) : { lean: 0, lift: 0, gaze: 0, alert: 0 };
-  const upperX = x + s * reaction.lean, headX = upperX + s * reaction.gaze;
+  const faceTrack = actorFaceAt(context, progress);
+  const upperX = x + s * reaction.lean, headX = upperX + s * (reaction.gaze + (faceTrack?.head ?? 0) * 0.035);
   const hip = foot - s * 0.44, shoulder = foot - s * (0.76 + reaction.alert * 0.018), head = foot - s * (0.89 + reaction.alert * 0.025);
   const path = (points: Array<[number, number]>, color: string) => {
     ctx.fillStyle = color; ctx.beginPath();
@@ -181,17 +183,18 @@ export function drawNarrativeAction(ctx: CanvasRenderingContext2D, width: number
     // Distinct eyes, timed blinks and gaze changes instead of a static visor.
     const faceX = headX + s * 0.013;
     const eyeY = head + s * 0.002;
-    const gazeX = Math.max(-1, Math.min(1, action === 'phone' ? pose.reach * 0.9 : reaction.gaze * 25));
+    const gazeX = faceTrack?.gaze ?? Math.max(-1, Math.min(1, action === 'phone' ? pose.reach * 0.9 : reaction.gaze * 25));
+    const eyeOpen = faceTrack?.eyes ?? 1;
     const gazeY = action === 'phone' ? pose.reach * 0.0015 : 0;
     for (const side of [-1, 1]) {
       const eyeX = faceX + side * s * 0.029;
-      const browY = eyeY - s * (0.022 + reaction.alert * 0.012);
+      const browY = eyeY - s * (0.022 + reaction.alert * 0.012 + (faceTrack?.brow ?? 0) * 0.008);
       line(eyeX - s * 0.016, browY, eyeX + s * 0.016, browY + side * reaction.alert * s * 0.004, '#46332d', s * 0.004);
-      if (pose.blink) {
+      if (pose.blink || eyeOpen < 0.12) {
         line(eyeX - s * 0.016, eyeY, eyeX + s * 0.016, eyeY, '#29232a', s * 0.004);
       } else {
-        ctx.fillStyle = '#dfd1c5'; ctx.beginPath(); ctx.ellipse(eyeX, eyeY, s * 0.016, s * (0.007 + reaction.alert * 0.005), 0, 0, Math.PI * 2); ctx.fill();
-        ctx.fillStyle = '#292b34'; ctx.beginPath(); ctx.ellipse(eyeX + s * 0.005 * gazeX, eyeY + s * gazeY, s * 0.006, s * 0.006, 0, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = '#dfd1c5'; ctx.beginPath(); ctx.ellipse(eyeX, eyeY, s * 0.016, s * (0.007 + reaction.alert * 0.005) * eyeOpen, 0, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = '#292b34'; ctx.beginPath(); ctx.ellipse(eyeX + s * 0.005 * gazeX, eyeY + s * gazeY, s * 0.006, s * 0.006 * eyeOpen, 0, 0, Math.PI * 2); ctx.fill();
       }
     }
     line(faceX, eyeY + s * 0.012, faceX - s * 0.006, eyeY + s * 0.034, '#99715f', s * 0.003);

@@ -111,7 +111,16 @@
         "src/zero/vendor/d3-geo/interpolate.mjs",
         "src/zero/vendor/d3-geo/math.mjs",
         "src/zero/vendor/d3-array/ticks.mjs",
-        "src/zero/vendor/natural-earth/land-110m.json"
+        "src/zero/vendor/natural-earth/land-110m.json",
+        "lib/actorFaceTrack.mjs",
+        "lib/actorFaceTrack.d.mts",
+        "lib/speechCaptionTiming.mjs",
+        "lib/speechCaptionTiming.d.mts",
+        "lib/localSceneEdit.d.mts",
+        "lib/videoSubtitles.ts",
+        "src/zero/vendor/d3-ease/sin.mjs",
+        "src/zero/vendor/d3-ease/cubic.mjs",
+        "tests/mediaFusionV2.test.mjs"
       ],
       "tests": [
         "tests/cpuMp4Selection.test.ts",
@@ -137,7 +146,11 @@
         "tests/cinematicPerformance.test.mjs",
         "tests/localShotComposition.test.mjs",
         "tests/videoExportCheckpoint.test.ts",
-        "tests/dataFilm.test.mjs"
+        "tests/dataFilm.test.mjs",
+        "tests/mediaFusionV2.test.mjs",
+        "tests/videoSubtitles.test.ts",
+        "tests/narrativeFaceMotion.test.ts",
+        "tests/narrativeScene3d.test.ts"
       ]
     },
     {

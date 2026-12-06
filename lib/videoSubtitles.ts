@@ -1,3 +1,4 @@
+import { speechCaptionBoundaries } from './speechCaptionTiming.mjs';
 import { sceneSpeechText, spokenGermanText } from './sceneSpeech.ts';
 import { SOCIAL_SAFE_AREAS, type SafeArea } from './vendor/hyperframes/safeAreas.ts';
 
@@ -24,7 +25,7 @@ export interface SubtitleCue { startFrame: number; endFrame: number; text: strin
 export interface SubtitleVoiceWindow { startSec: number; endSec: number; }
 
 /** Estimated timing only: without word timestamps, distribute text over the scheduled audio window. */
-export function buildVideoSubtitleCues(scenes: readonly SubtitleScene[], frames: readonly SubtitleFrameSpan[], fps: number, voiceDurations: ReadonlyMap<number, number | SubtitleVoiceWindow> = new Map()): SubtitleCue[][] {
+export function buildVideoSubtitleCues(scenes: readonly SubtitleScene[], frames: readonly SubtitleFrameSpan[], fps: number, voiceDurations: ReadonlyMap<number, number | SubtitleVoiceWindow> = new Map(), voiceActivity: ReadonlyMap<number, Float32Array> = new Map()): SubtitleCue[][] {
   if (!Number.isInteger(fps) || fps <= 0 || scenes.length !== frames.length) throw new RangeError('Ungültige Untertitel-Timeline.');
   let frameStart = 0;
   return scenes.map((scene, index) => {
@@ -70,13 +71,14 @@ export function buildVideoSubtitleCues(scenes: readonly SubtitleScene[], frames:
       text === sceneSpeechText(scene).replace(/\s+/gu, ' ');
     const weights = grouped.map(value => Array.from(spokenCaptions ? spokenGermanText(value) : value).length);
     const weightTotal = weights.reduce((sum, value) => sum + value, 0);
+    const audioBoundaries = spokenCaptions ? speechCaptionBoundaries(weights, available, lead, voiceActivity.get(index)) : undefined;
     let weightSoFar = 0;
     let boundary = 0;
     return grouped.map((value, i) => {
       const from = boundary;
       weightSoFar += weights[i];
       // Reserve at least one frame per remaining cue; distribute the other frames by text length.
-      boundary = i + 1 === cueCount ? available : i + 1 + Math.floor((available - cueCount) * weightSoFar / weightTotal);
+      boundary = audioBoundaries?.[i] ?? (i + 1 === cueCount ? available : i + 1 + Math.floor((available - cueCount) * weightSoFar / weightTotal));
       return {startFrame: start + lead + from, endFrame: start + lead + boundary, text: value};
     });
   });

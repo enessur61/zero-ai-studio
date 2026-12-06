@@ -448,6 +448,7 @@ export async function renderTimelineVideo(
   const voiceAutomation: Array<{ param: AudioParam; points: GainPoint[] }> = [];
   const voiceSubtitleWindows = new Map<number, ReturnType<typeof voiceCaptionWindow>>();
   const voiceMouthByScene = new Map<number, Float32Array>();
+  const voiceActivityByScene = new Map<number, Float32Array>();
 
   const soundCuesByScene = renderScenes.map(scene => resolveSceneSounds(scene.soundCue || ''));
   const hasSceneSounds = soundCuesByScene.some(cues => cues.length > 0);
@@ -536,8 +537,15 @@ export async function renderTimelineVideo(
             voiceSpans.push({ offsetSec: voiceTiming.offsetSec + duckStart, durationSec: duckEnd - duckStart });
             // Do not infer a speaker from narration or a multi-character scene.
             // Read only decoded dialogue PCM, before recorder.start(), with no additional fetch.
-            if (hasActorDialogue(sc) && sc.characterIds?.length === 1 && typeof fittedBuffer.getChannelData === 'function') {
-              voiceMouthByScene.set(sceneIndex, speechMouthFrames(fittedBuffer, voiceTiming.durationSec, voiceTiming.playbackRate, fps, voiceTiming.sourceOffsetSec));
+            if (typeof fittedBuffer.getChannelData === 'function') {
+              const actorDialogue = hasActorDialogue(sc) && sc.characterIds?.length === 1;
+              const spoken = sceneSpeechText(sc);
+              const spokenCaption = Boolean(spoken.trim()) && (sc.subtitleText?.trim() || spoken).replace(/\s+/gu, ' ') === spoken.replace(/\s+/gu, ' ');
+              if (actorDialogue || spokenCaption) {
+                const frames = speechMouthFrames(fittedBuffer, voiceTiming.durationSec, voiceTiming.playbackRate, fps, voiceTiming.sourceOffsetSec);
+                if (actorDialogue) voiceMouthByScene.set(sceneIndex, frames);
+                if (spokenCaption) voiceActivityByScene.set(sceneIndex, frames);
+              }
             }
             scheduledSources.push(voiceSource);
             if (voiceTiming.truncatedSourceSec > 0.05) {
@@ -907,7 +915,7 @@ export async function renderTimelineVideo(
     throwIfAborted();
     if (audioCtx && audioDestination && hasAudioTrack) audioCarrier = createContinuousAudioCarrier(audioCtx, audioDestination);
     throwIfAborted();
-    subtitleCues = buildVideoSubtitleCues(renderScenes, framePlan, fps, voiceSubtitleWindows);
+    subtitleCues = buildVideoSubtitleCues(renderScenes, framePlan, fps, voiceSubtitleWindows, voiceActivityByScene);
     // No asynchronous media or audio preparation after recorder.start().
     recorder.start(rawTotal >= 600 ? 5000 : 1000);
     throwIfAborted();

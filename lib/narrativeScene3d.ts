@@ -1,3 +1,4 @@
+import { actorFaceAt } from './actorFaceTrack.mjs';
 import { resolveLightCue, stageLighting, shadeStageFace, speechGesture, stageCostume, type StageLighting } from './cinematicPerformance.mjs';
 import { compileSpatialStage, spatialCamera, spatialJoint, spatialSet } from './spatialStage.mjs';
 import { usesJointRig } from './proceduralMedia.mjs';
@@ -166,7 +167,8 @@ export function drawNarrativeScene3d(ctx:CanvasRenderingContext2D,width:number,h
   // Body rig uses world coordinates rather than screen-space limb lines.
   const gait=action==='walk'?(walkProfile?pose.stride/0.11:Math.sin(t*2*Math.PI)):0,bob=action==='walk'?Math.abs(gait)*0.025:Math.sin(t*Math.PI)*0.008;
   const hip:Vec=[x,0.94+bob,z],shoulder:Vec=[x+reaction.lean*0.7,1.48+bob+reaction.alert*0.035,z-reaction.alert*0.055];
-  const head=add(shoulder,[reaction.gaze*0.55,0.23,-0.015]),yaw=reaction.gaze*5+(action==='door'?-0.85*stage.contact:action==='phone'?-0.16*pose.reach:0);
+  const faceTrack=actorFaceAt(context,p),eyeOpen=faceTrack?.eyes??1,closed=pose.blink||eyeOpen<0.12;
+  const head=add(shoulder,[reaction.gaze*0.55,0.23,-0.015]),yaw=reaction.gaze*5+(action==='door'?-0.85*stage.contact:action==='phone'?-0.16*pose.reach:0)+(faceTrack?.head??0)*0.25;
   for(const side of [-1,1]){
     const a=add(hip,[side*0.105,0,0]),legacyKnee:Vec=[x+side*0.13,0.50+bob,z+side*gait*0.11-0.025],ankle:Vec=[x+side*0.13,0.12+Math.max(0,side*gait)*0.065,z+side*gait*0.19];
     const knee=jointRig?spatialJoint(a,ankle,legacyKnee,0.44,0.42):legacyKnee;
@@ -203,9 +205,9 @@ export function drawNarrativeScene3d(ctx:CanvasRenderingContext2D,width:number,h
   }
   ellipsoid(actor,local([0,-0.013,-0.115]),[0.128,0.169,0.105],skin,yaw,10,16);
   for(const side of [-1,1]){
-    ellipsoid(actor,local([side*0.053,0.035,-0.207]),[0.027,pose.blink?0.003:0.012+reaction.alert*0.005,0.013],pose.blink?rgb(47,32,28):rgb(202,189,175),yaw,4,8);
-    if(!pose.blink)ellipsoid(actor,local([side*0.053+reaction.gaze*0.15,0.035,-0.218]),[0.010,0.010,0.006],rgb(36,36,37),yaw,4,8);
-    ellipsoid(actor,local([side*0.055,0.065+reaction.alert*0.012,-0.203]),[0.030,0.006,0.010],rgb(63,40,33),yaw,3,8);
+    ellipsoid(actor,local([side*0.053,0.035,-0.207]),[0.027,closed?0.003:(0.012+reaction.alert*0.005)*eyeOpen,0.013],closed?rgb(47,32,28):rgb(202,189,175),yaw,4,8);
+    if(!closed)ellipsoid(actor,local([side*0.053+(faceTrack?faceTrack.gaze*0.009:reaction.gaze*0.15),0.035,-0.218]),[0.010,0.010*eyeOpen,0.006],rgb(36,36,37),yaw,4,8);
+    ellipsoid(actor,local([side*0.055,0.065+reaction.alert*0.012+(faceTrack?.brow??0)*0.009,-0.203]),[0.030,0.006,0.010],rgb(63,40,33),yaw,3,8);
   }
   ellipsoid(actor,local([0,-0.018,-0.220]),[0.026,0.033,0.027],rgb(174,118,92),yaw,4,8);
   ellipsoid(actor,local([0,-0.078,-0.205]),[0.038,0.008+clamp(Math.max(mouthOpen||0,reaction.alert*0.6))*0.021,0.012],rgb(66,36,39),yaw,4,8);

@@ -1,5 +1,5 @@
 export type LocalFocus = 'links' | 'rechts' | 'oben' | 'unten' | 'mitte';
-export type LocalTransition = 'wischen links' | 'wischen rechts' | 'iris';
+export type LocalTransition = 'wischen links' | 'wischen rechts' | 'iris' | 'schwarzblende';
 export interface LocalEditPlan { focus?: LocalFocus; transition?: LocalTransition; }
 export function compileLocalEdit(text: string): LocalEditPlan | undefined;
 export function focusedCover(focus: LocalFocus | undefined, width: number, height: number, drawW: number, drawH: number, cameraX: number, cameraY: number): { x: number; y: number };
