@@ -354,3 +354,56 @@ test('SHA cache does not trust corrupt or linked entries and never overwrites th
   const linked = join(f.dir, 'linked-store'); symlinkSync(store, linked);
   assert.match(f.run('plan', '--blob-cache', linked).stderr, /Invalid blob cache/);
 });
+
+async function spellingFixture(t) {
+  const f = fixture(t);
+  copyFileSync(new URL('../tools/development/typeRepair.mjs', import.meta.url), join(f.root, 'tools/development/typeRepair.mjs'));
+  f.put('tsconfig.json', JSON.stringify({ compilerOptions: { strict: true, noEmit: true, types: [] }, files: ['a.ts', 'b.ts'] }));
+  f.put('a.ts', 'const sceneDuration = 2;\nexport const output = sceneDuraton + 1;\n');
+  f.put('b.ts', 'const settings = { volumeLevel: 1 };\nexport const result = settings.volumeLevl;\n');
+  const tasks = JSON.parse(readFileSync(join(f.root, 'tools/development/tasks.json'), 'utf8'));
+  tasks.tasks[0].files.push('a.ts'); tasks.tasks[1].files.push('b.ts');
+  f.put('tools/development/tasks.json', JSON.stringify(tasks));
+  f.git('add', '.'); f.git('commit', '-qm', 'spelling fixture');
+  const compiler = process.env.ZERO_DEV_TYPESCRIPT_PATH;
+  const run = owners => spawnSync(process.execPath, ['tools/development/typeRepair.mjs', owners], { cwd: f.root, encoding: 'utf8', env: { ...process.env, ZERO_DEV_TYPESCRIPT_PATH: compiler } });
+  return { ...f, run, compiler };
+}
+
+test('installed compiler generates a bundled reviewed spelling repair and replay clears actual diagnostics', { skip: !process.env.ZERO_DEV_TYPESCRIPT_PATH }, async t => {
+  const f = await spellingFixture(t);
+  const compiler = f.compiler;
+  const compile = () => spawnSync(process.execPath, [join(compiler, '../tsc.js'), '-p', 'tsconfig.json', '--pretty', 'false'], { cwd: f.root, encoding: 'utf8' });
+  const red = compile(); assert.notEqual(red.status, 0); assert.match(red.stdout, /TS2552/); assert.match(red.stdout, /TS2551/);
+  const result = f.run('a,b'); assert.equal(result.status, 0, result.stderr);
+  const repair = JSON.parse(result.stdout);
+  assert.deepEqual(repair.failure, { label: 'TypeScript', category: 'typescript' });
+  assert.equal(repair.diagnosticsBefore, 2); assert.equal(repair.diagnosticsAfter, 0);
+  assert.equal(repair.reviewRequired, true); assert.equal(repair.testsVerified, false);
+  assert.deepEqual(repair.packet.changed, ['a.ts', 'b.ts']);
+  assert.equal(f.git('status', '--porcelain'), '');
+  const packet = join(f.dir, 'repair.json'); writeFileSync(packet, JSON.stringify(repair.packet));
+  const replay = spawnSync(process.execPath, ['tools/development/replay.mjs', packet, '--apply'], { cwd: f.root, encoding: 'utf8' });
+  assert.equal(replay.status, 0, replay.stderr);
+  const green = compile(); assert.equal(green.status, 0, green.stdout + green.stderr);
+});
+
+test('compiler repair refuses unowned, dirty and unsupported failures without touching source', { skip: !process.env.ZERO_DEV_TYPESCRIPT_PATH }, async t => {
+  const f = await spellingFixture(t);
+  assert.match(f.run('a').stderr, /outside selected task ownership/);
+  assert.equal(f.git('status', '--porcelain'), '');
+  f.put('a.ts', 'export const value: number = "wrong";\n');
+  assert.match(f.run('a,b').stderr, /isolated clean checkout/);
+  f.git('add', '.'); f.git('commit', '-qm', 'unsupported failure');
+  assert.match(f.run('a,b').stderr, /not an allowed spelling correction/);
+  assert.equal(f.git('status', '--porcelain'), '');
+});
+
+
+test('compiler repair does not silently select or install a language engine', async t => {
+  const f = await spellingFixture(t);
+  const env = { ...process.env }; delete env.ZERO_DEV_TYPESCRIPT_PATH;
+  const result = spawnSync(process.execPath, ['tools/development/typeRepair.mjs', 'a,b'], { cwd: f.root, encoding: 'utf8', env });
+  assert.notEqual(result.status, 0); assert.match(result.stderr, /absolute installed JavaScript compiler/);
+  assert.equal(f.git('status', '--porcelain'), '');
+});
