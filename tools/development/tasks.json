@@ -61,7 +61,9 @@
         "tests/videoRecorderMime.test.ts",
         "lib/audioDrivenScene.ts",
         "lib/zeroGpuContracts.ts",
-        "tests/audioDrivenContract.test.ts"
+        "tests/audioDrivenContract.test.ts",
+        "lib/directorVoiceTools.ts",
+        "tests/directorVoiceTools.test.ts"
       ],
       "tests": [
         "tests/cpuMp4Selection.test.ts",
@@ -74,7 +76,8 @@
         "tests/videoVoiceFit.test.ts",
         "tests/videoAudioEnvelope.test.ts",
         "tests/cinematicMotion.test.ts",
-        "tests/shotEditMotion.test.ts"
+        "tests/shotEditMotion.test.ts",
+        "tests/directorVoiceTools.test.ts"
       ]
     },
     {
@@ -97,7 +100,11 @@
     },
     {
       "id": "film-integration",
-      "files": ["lib/filmProductionPipeline.ts", "src/zero/compiler/persistedSceneContract.ts", "tests/filmProductionPipeline.test.ts"],
+      "files": [
+        "lib/filmProductionPipeline.ts",
+        "src/zero/compiler/persistedSceneContract.ts",
+        "tests/filmProductionPipeline.test.ts"
+      ],
       "after": [
         "prompt",
         "routing",
@@ -207,7 +214,8 @@
         "tests/productionVoiceIdentity.test.ts",
         "tests/narratorLineDirection.test.ts",
         "tests/hybridNarrationContinuity.test.ts",
-        "tests/audioDrivenContract.test.ts"
+        "tests/audioDrivenContract.test.ts",
+        "tests/directorVoiceTools.test.ts"
       ]
     },
     {
@@ -231,7 +239,8 @@
         "tests/productionResumeContracts.test.ts",
         "tests/zeroGpuContracts.test.ts",
         "tests/audioDrivenContract.test.ts",
-        "tests/archiveResumeIdentity.test.ts"
+        "tests/archiveResumeIdentity.test.ts",
+        "tests/directorVoiceTools.test.ts"
       ]
     },
     {

@@ -4,6 +4,7 @@ import { planSceneEdit } from './filmStyleIntent.ts';
 import { sceneSpeechText } from './sceneSpeech.ts';
 import { narratorSceneGain, narratorDirectionForScene, type NarratorDirection } from './narratorDirection.ts';
 import { shapeNarratorVoiceEnvelope } from './voicePerformance.ts';
+import { createProductionVoiceDecoder } from './directorVoiceTools.ts';
 import { inspectVoiceBuffer, hasValidVoicePcm } from './voicePcmQuality.ts';
 import type { FilmScene } from '../types/zero.ts';
 import { MAX_VIDEO_DURATION_SEC, normalizeSceneDurationsForRender } from '../server/filmLimits.ts';
@@ -449,14 +450,15 @@ export async function renderTimelineVideo(
       }
 
       if (hasVoiceovers) {
+        const activeAudioCtx = audioCtx;
+        const voiceDecoder = createProductionVoiceDecoder((url, signal) => decodeAudioFromUrl(activeAudioCtx, url, signal));
         for (let sceneIndex = 0; sceneIndex < renderScenes.length; sceneIndex++) {
           const sc = renderScenes[sceneIndex];
           const timing = framePlan[sceneIndex];
           if (sc.audioDataUrl) {
             const voiceUrl = sc.audioDataUrl;
-            const activeAudioCtx = audioCtx;
             const voiceBuf = await loadOptionalSceneMedia(
-              () => decodeAudioFromUrl(activeAudioCtx, voiceUrl, renderSignal),
+              () => voiceDecoder.decode(voiceUrl, renderSignal),
               renderSignal,
               () => mediaWarnings.push(`Sprecheraufnahme „${sc.title}“ konnte nicht dekodiert werden – diese Szene bleibt ohne Sprecher-Audio.`),
             );
@@ -506,6 +508,7 @@ export async function renderTimelineVideo(
             hasAudioTrack = true;
           }
         }
+        voiceDecoder.clear();
       }
 
       if (hasSceneSounds) {

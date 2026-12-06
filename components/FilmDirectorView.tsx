@@ -41,7 +41,7 @@ import { FILM_PRODUCTION_DEFAULT_DURATION_SEC, FILM_PRODUCTION_MAX_DURATION_SEC,
 import { projectService } from '../lib/services/projectService.ts';
 import { prepareFullSceneClips, findCompleteArchivedClip, ltx23ClipDuration, type ArchivedSceneClip, type FullClipScene } from '../lib/fullSceneClips.ts';
 import { prepareMotionPrompt, inspectGeneratedClip, inspectArchivedClipQuality } from '../lib/clipQuality.ts';
-import { inspectVoiceBuffer } from '../lib/voicePcmQuality.ts';
+import { createProductionVoiceDecoder, directorAudioAllowed, reviewDirectorVoiceTimeline } from '../lib/directorVoiceTools.ts';
 import { assertNoUnresolvedClipReservations, createDirectorClipJournal, withDirectorClipJobLock } from '../lib/directorClipJobs.ts';
 import { checkZeroGpuAvailability, generateZeroGpuVideo, resumeDirectorZeroGpuVideo } from '../lib/zeroGpuVideo.ts';
 import { buildDirectorModelPrompt, directorLipSyncIntent, mayUseSeparateDialogueTrack, resolveDirectorAudioContract, routeDirectorClip } from '../lib/directorModelRouter.ts';
@@ -51,7 +51,6 @@ import { prepareDirectorClipReference } from '../lib/directorClipReference.ts';
 import { buildAudioDrivenSceneWav } from '../lib/audioDrivenScene.ts';
 import { hasActorDialogue } from '../lib/cinematicMotion.ts';
 import { createVideoFramePlan, VIDEO_EXPORT_FPS } from '../lib/videoFramePlan.ts';
-import { fitDecodedVoiceTiming, hasUsableVoiceSignal, assertCompleteVoiceTiming } from '../lib/videoAudioMix.ts';
 import { importSceneClip } from '../lib/sceneClipImport.ts';
 import type { CharacterProfile, ProjectAsset, StudioProject } from '../types/zero.ts';
 import type { CharacterKnowledge, ContinuityEvent, ContinuitySeries, SemanticContinuityConflict } from '../src/types/continuity.ts';
@@ -959,27 +958,23 @@ export function FilmDirectorView({
             signal?.throwIfAborted();
             buildDirectorModelPrompt(scene, false, false);
           }
-          // All voices have been persisted at this point. Prove that the
-          // complete dialogue fits before spending quota on any new clip.
-          if (useVoice) {
-            if (!voiceTimingContext) throw new Error('Sprach-Timeline kann nicht geprüft werden.');
-            const total = framePlan.reduce((sum, frame) => sum + frame.durationSec, 0);
-            for (const [index, scene] of project.scenes.entries()) {
-              signal?.throwIfAborted();
-              if (!sceneSpeechText(scene)) continue;
-              if (!scene.audioDataUrl) throw new Error(`Sprecheraufnahme für „${scene.title}“ fehlt.`);
-              const frame = framePlan[index];
-              const decoded = await decodeAudioFromUrl(voiceTimingContext, scene.audioDataUrl, signal);
-              inspectVoiceBuffer(decoded);
-              const fit = fitDecodedVoiceTiming(decoded, total, frame.startSec, frame.durationSec);
-              if (!hasUsableVoiceSignal(decoded, fit)) throw new Error(`„${scene.title}“: kein hörbares Sprachsignal.`);
-              assertCompleteVoiceTiming(fit, true, scene.title);
-            }
-          }
           const originalIdea = project.directorInput?.idea ?? (resumeProjectId ? undefined : idea);
           const lipSyncIntent = originalIdea === undefined ? undefined : directorLipSyncIntent(originalIdea);
           const allowSeparateTrack = lipSyncIntent !== undefined && lipSyncIntent !== 'required';
           const wantsLipSync = lipSyncIntent === 'required';
+          const voiceDecoder = voiceTimingContext
+            ? createProductionVoiceDecoder((url, activeSignal) => decodeAudioFromUrl(voiceTimingContext, url, activeSignal))
+            : undefined;
+          // Review the full voice timeline, including the selected audio-driven
+          // adapter's deterministic input limits, before starting any clip work.
+          if (useVoice) {
+            if (!voiceDecoder) throw new Error('Sprach-Timeline kann nicht geprüft werden.');
+            const audioAllowed = directorAudioAllowed({ audioAnimationExcluded: lipSyncIntent === 'excluded',
+              sendClipReferences, sendAudioReferences, useVoice });
+            await reviewDirectorVoiceTimeline(project.scenes, framePlan, voiceDecoder.decode,
+              scene => audioAllowed && scene.characterIds?.length === 1 && hasActorDialogue(scene)
+                ? ltx23ClipDuration(scene.durationSec) : undefined, signal);
+          }
           verifyLipSyncPrerequisites(project, 'media');
           async function prepareInput(scene: StudioProject['scenes'][number], durationSec: number, previous: ReadonlyMap<string, string>, signal?: AbortSignal) {
               const { image, continuesShot, warning } = sendClipReferences
@@ -1006,10 +1001,10 @@ export function FilmDirectorView({
               }
               const seed = sceneCharacterSeed(scene.characterIds ?? [], scene.id);
               if (route.model === 'ltx25audio') {
-                if (!image || !scene.audioDataUrl || !voiceTimingContext) throw new Error(`LTX Audio: Bildreferenz und vollständige Sprecheraufnahme für „${scene.title}“ erforderlich.`);
+                if (!image || !scene.audioDataUrl || !voiceTimingContext || !voiceDecoder) throw new Error(`LTX Audio: Bildreferenz und vollständige Sprecheraufnahme für „${scene.title}“ erforderlich.`);
                 const timing = framePlan[project.scenes.findIndex(item => item.id === scene.id)];
                 if (!timing) throw new Error('LTX Audio: Szene fehlt in der Export-Timeline.');
-                const decoded = await decodeAudioFromUrl(voiceTimingContext, scene.audioDataUrl, signal);
+                const decoded = await voiceDecoder.decode(scene.audioDataUrl, signal);
                 const audio = await buildAudioDrivenSceneWav(voiceTimingContext, decoded, timing.durationSec, durationSec, signal);
                 return { model: route.model, prompt, image, audio, seed, durationSec };
               }
@@ -1131,7 +1126,7 @@ export function FilmDirectorView({
               createDirectorClipJournal(project.id, scene.id).clear(signature);
               return archive;
             },
-          }, progress, signal);
+          }, progress, signal).finally(() => voiceDecoder?.clear());
         } : undefined,
         renderVideo: async (project, onRenderProgress, signal) => {
           deviceVoice?.dispose();

@@ -1,5 +1,6 @@
 import { LTX_SCENE_MIN_SECONDS, LTX_SCENE_MAX_SECONDS, LTX_PROMPT_MAX_CHARS } from '../src/zero/core/mediaContracts.ts';
 import { ZeroGpuContractUnavailableError } from './zeroGpuDiagnostics.ts';
+import { directorAudioAllowed } from './directorVoiceTools.ts';
 import { leadingFilmStyleDirections, sceneFilmStyles } from './filmStyleIntent.ts';
 
 /** These are adapter contracts, not evidence of live quota or visual quality.
@@ -38,7 +39,7 @@ export function routeDirectorClip(input: SceneRouteInput): {
   }
   if (input.singleActorDialogue && !input.hasCharacterDialogue) throw new Error('Widersprüchliche Sprecherzuordnung. Kein Videoauftrag gestartet.');
   const styles = sceneFilmStyles(input.scene);
-  const wantsAudio = !input.audioAnimationExcluded && input.sendClipReferences && input.sendAudioReferences && input.useVoice;
+  const wantsAudio = directorAudioAllowed(input);
   if (wantsAudio && input.singleActorDialogue) {
     if (!input.hasImage || !input.hasVoiceAudio) throw new Error(`LTX Audio: Bildreferenz und vollständige Sprecheraufnahme für „${input.scene.title}“ erforderlich.`);
     return { model: 'ltx25audio', styles };

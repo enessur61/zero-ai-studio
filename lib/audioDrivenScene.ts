@@ -4,6 +4,7 @@ import { assertCompleteVoiceTiming, fitDecodedVoiceTiming, hasUsableVoiceSignal 
 import { fitVoiceAudioBuffer } from './fitVoiceAudioBuffer.ts';
 import { assertZeroGpuPcmWav } from './zeroGpuContracts.ts';
 import { inspectVoiceBuffer, inspectVoicePcm } from './voicePcmQuality.ts';
+import { audioDrivenSceneFormat } from './directorVoiceTools.ts';
 
 /** Prepare the same fitted PCM used by the local film renderer, padded (never
  * cut) to cover the full planned shot. The provider receives only a WAV, not
@@ -16,21 +17,13 @@ export async function buildAudioDrivenSceneWav(
   signal?: AbortSignal,
 ): Promise<Blob> {
   signal?.throwIfAborted();
-  const duration = Math.max(frameDurationSec, clipDurationSec, LTX_SCENE_MIN_SECONDS);
-  const rate = input.sampleRate;
-  const channels = input.numberOfChannels;
-  if (!Number.isFinite(frameDurationSec) || frameDurationSec <= 0 ||
-      !Number.isFinite(clipDurationSec) || clipDurationSec <= 0 || duration > LTX_SCENE_MAX_SECONDS ||
-      !Number.isInteger(rate) || rate < 8000 || rate > 48000 ||
-      !Number.isInteger(channels) || channels < 1 || channels > 2) throw new Error('LTX Audio: ungültige Szenenlänge oder PCM-Format.');
+  const { rate, channels, length } = audioDrivenSceneFormat(input, frameDurationSec, clipDurationSec);
   inspectVoiceBuffer(input);
   const fit = fitDecodedVoiceTiming(input, frameDurationSec, 0, frameDurationSec);
   assertCompleteVoiceTiming(fit, true, 'LTX Audio');
   if (!hasUsableVoiceSignal(input, fit)) throw new Error('LTX Audio: keine hörbare Sprache.');
   const fitted = fitVoiceAudioBuffer(context, input, fit, signal);
   if (fitted.timing.playbackRate !== 1) throw new Error('LTX Audio: Zeitabgleich konnte nicht verlustfrei vorbereitet werden.');
-  const length = Math.ceil(duration * rate);
-  if (44 + length * channels * 2 > 2 * 1024 * 1024) throw new Error('LTX Audio: Szenen-WAV überschreitet 2 MiB.');
   const output = context.createBuffer(channels, length, rate);
   const start = Math.floor((fitted.timing.sourceOffsetSec ?? 0) * rate);
   const count = Math.min(fitted.buffer.length - start, Math.round(fitted.timing.sourceDurationSec * rate));
