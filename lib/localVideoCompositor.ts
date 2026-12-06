@@ -1,3 +1,4 @@
+import { compileLocalEdit, focusedCover, localTransitionKind, drawLocalTransition, type LocalFocus } from './localSceneEdit.mjs';
 import { compileVisualEffects, drawVisualEffects, type VisualEffectPlan } from './proceduralMedia.mjs';
 import { isSceneAmbience, renderSceneSoundBed, planSceneSound, resolveSceneSounds, SCENE_SOUND_SAMPLE_RATE, type SceneSound } from './sceneSound.ts';
 import { cinematicCamera, hasActorDialogue, mouthAtFrame, speechMouthFrames, sceneTransitionAlphas } from './cinematicMotion.ts';
@@ -228,7 +229,8 @@ function drawCoverFrame(
   characterKey?: string,
   actionContext?: string,
   mouthOpen = 0,
-  effects?: VisualEffectPlan
+  effects?: VisualEffectPlan,
+  focus?: LocalFocus
 ): void {
   const camera = cinematicCamera(movement, progress, actionContext);
 
@@ -269,8 +271,7 @@ function drawCoverFrame(
       const baseScale = Math.max(width / sourceWidth, height / sourceHeight);
       const drawW = sourceWidth * baseScale * camera.zoom;
       const drawH = sourceHeight * baseScale * camera.zoom;
-      const drawX = (width - drawW) / 2 + width * camera.x;
-      const drawY = (height - drawH) / 2 + height * camera.y;
+      const { x: drawX, y: drawY } = focusedCover(img instanceof HTMLVideoElement ? undefined : focus, width, height, drawW, drawH, camera.x, camera.y);
       ctx.drawImage(img, drawX, drawY, drawW, drawH);
     };
     if (effects && !(img instanceof HTMLVideoElement)) {
@@ -900,6 +901,7 @@ export async function renderTimelineVideo(
       stopAudioKeepAlive();
     }
     const visualEffectsByScene = options.requireFullSceneClips ? [] : renderScenes.map(scene => compileVisualEffects(scene.videoPrompt, scene.index));
+    const localEditsByScene = options.requireFullSceneClips ? [] : renderScenes.map(scene => compileLocalEdit(scene.videoPrompt));
     for (let sIdx = 0; sIdx < renderScenes.length; sIdx++) {
       throwIfAborted();
       const scene = renderScenes[sIdx];
@@ -991,9 +993,11 @@ export async function renderTimelineVideo(
             previousScene.characterIds?.[0],
             voiceMouthByScene.has(sIdx - 1) ? previousScene.videoPrompt + ' spricht' : previousScene.videoPrompt,
             0,
-            visualEffectsByScene[sIdx - 1]
+            visualEffectsByScene[sIdx - 1],
+            localEditsByScene[sIdx - 1]?.focus
           );
-          drawCoverFrame(
+          const mask = localTransitionKind(localEditsByScene[sIdx], options.requireFullSceneClips, previousImage instanceof HTMLVideoElement, img instanceof HTMLVideoElement);
+          drawLocalTransition(ctx, width, height, mask, blend.current, incomingAlpha => drawCoverFrame(
             sceneLayer,
             ctx,
             img,
@@ -1003,7 +1007,7 @@ export async function renderTimelineVideo(
             scene.cameraMovement,
             scene.title,
             scene.subtitleText || sceneSpeechText(scene),
-            blend.current,
+            incomingAlpha,
             scene.index,
             scene.location,
             scene.timeOfDay,
@@ -1012,8 +1016,9 @@ export async function renderTimelineVideo(
             scene.characterIds?.[0],
             voiceMouthByScene.has(sIdx) ? scene.videoPrompt + ' spricht' : scene.videoPrompt,
             mouthAtFrame(voiceMouthByScene.get(sIdx), f),
-            visualEffectsByScene[sIdx]
-          );
+            visualEffectsByScene[sIdx],
+            localEditsByScene[sIdx]?.focus
+          ));
         } else {
           const fadeInAlpha = introFadeFrames > 0 && f < introFadeFrames ? (f + 1) / introFadeFrames : 1;
           drawCoverFrame(
@@ -1035,7 +1040,8 @@ export async function renderTimelineVideo(
             scene.characterIds?.[0],
             voiceMouthByScene.has(sIdx) ? scene.videoPrompt + ' spricht' : scene.videoPrompt,
             mouthAtFrame(voiceMouthByScene.get(sIdx), f),
-            visualEffectsByScene[sIdx]
+            visualEffectsByScene[sIdx],
+            localEditsByScene[sIdx]?.focus
           );
         }
 
