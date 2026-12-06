@@ -1,3 +1,4 @@
+import { compileEnsemble } from '../lib/ensembleStage.mjs';
 import { MAX_BVH_BYTES, bvhToDenseBodyCue, canAttachBvh, attachBvhCue } from '../lib/bvhMotionImport.mjs';
 import { resolveNarrativeAction } from '../lib/narrativeActionMotion.ts';
 import { useStudioDraft } from '../lib/useStudioDraft.ts';
@@ -49,6 +50,7 @@ function ProceduralSceneThumbnail({ scene }: { scene: FilmScene }) {
       sceneIndex: scene.index,
       actionContext: scene.videoPrompt,
       characterKey: scene.characterIds?.length === 1 ? scene.characterIds[0] : undefined,
+      characterIds: scene.characterIds,
       durationSec: scene.durationSec,
     });
   }, [scene.title, scene.location, scene.timeOfDay, scene.subtitleText, scene.narrationText, scene.imagePrompt, scene.videoPrompt, scene.index, scene.characterIds, scene.durationSec]);
@@ -724,6 +726,33 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
       /Renderstil:\s*(?:Figur 2D|Raum 3D)\./u.test(scene.videoPrompt);
   }
 
+  function ensemblePrompt(scene:FilmScene,mode:'dialog'|'begegnung') {
+    const prompt=scene.videoPrompt.trim();
+    if(/Ensemble:|Renderstil:|Körperspur(?: HD)?:|Mimikspur:|Phonemspur:/iu.test(prompt))return undefined;
+    const candidate=prompt+(prompt&&!/[.!?]$/u.test(prompt)?'.':'')+' Renderstil: Raum 3D. Ensemble: '+mode+'.';
+    return compileEnsemble(candidate,scene.characterIds,resolveNarrativeAction(candidate))?candidate:undefined;
+  }
+  function canEnableEnsemble(scene:FilmScene) {
+    return currentProject?.directorMode==='storyboard' && !scene.videoUrl && !scene.imageUrl &&
+      !currentProject.assets.some(a=>a.type==='video') && Boolean(ensemblePrompt(scene,'dialog'));
+  }
+  async function enableEnsemble(scene:FilmScene,mode:'dialog'|'begegnung') {
+    if(!currentProject||!timelineConfirmed||exportControllerRef.current||rendering||planningVoice||importingClip||!canEnableEnsemble(scene))return;
+    const projectId=currentProject.id,generation=activeProjectGenerationRef.current,revision=productionRevisionRef.current.revision;
+    const controller=new AbortController();exportControllerRef.current=controller;
+    const current=()=>isCurrentVideoStudioExportOperation(projectId,activeProjectIdRef.current,generation,activeProjectGenerationRef.current,controller,exportControllerRef.current,exportMountedRef.current);
+    setImportingClip(true);setError(null);setClipNotice('');
+    try{
+      if(await loadSceneVideoClip(projectId,scene.id))throw new Error('Ensemble: vorhandener Archivclip bleibt unverändert.');
+      if(!current()||productionRevisionRef.current.revision!==revision)return;
+      const videoPrompt=ensemblePrompt(scene,mode);
+      if(!videoPrompt)return;
+      setScenes(previous=>previous.map(item=>item===scene?{...item,videoPrompt}:item));
+      setResult(null);setClipNotice('Lokale Zweifiguren-Regie gewählt. Timeline-Speicherung abwarten. Gemischte Sprecheraufnahmen bleiben ohne individuelle Lippenanimation.');
+    }catch(error){if(current())setError(error instanceof Error?error.message:'Ensemble konnte nicht aktiviert werden.');}
+    finally{if(exportControllerRef.current===controller){const stillCurrent=current();exportControllerRef.current=null;if(stillCurrent)setImportingClip(false);}}
+  }
+
   async function handleImportMotion(scene: FilmScene, file?: File) {
     if (!file || !currentProject || !timelineConfirmed || exportControllerRef.current || rendering || planningVoice || importingClip || !canImportMotion(scene)) return;
     const projectId = currentProject.id, generation = activeProjectGenerationRef.current, revision = productionRevisionRef.current.revision;
@@ -1277,6 +1306,14 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
 
                 {currentProject && scenesOwnerProjectId === currentProject.id && (
                   <div className="space-y-2">
+                    {canEnableEnsemble(scene) && <div className="space-y-1">
+                      <p className="text-xs text-slate-300">Lokale 3D-Zweifiguren-Regie (gespeicherte Besetzung)</p>
+                      <div className="flex flex-wrap gap-2">
+                        <button type="button" disabled={!timelineConfirmed||importingClip||rendering||planningVoice} onClick={()=>void enableEnsemble(scene,'dialog')} className="min-h-[44px] rounded-lg bg-emerald-700 px-3 text-xs text-white disabled:opacity-40">Dialogbühne</button>
+                        <button type="button" disabled={!timelineConfirmed||importingClip||rendering||planningVoice} onClick={()=>void enableEnsemble(scene,'begegnung')} className="min-h-[44px] rounded-lg bg-emerald-700 px-3 text-xs text-white disabled:opacity-40">Begegnung</button>
+                      </div>
+                      <p className="text-[10px] text-slate-400">Keine KI-Aufträge. Vorhandene Szenenmedien werden nicht ersetzt.</p>
+                    </div>}
                     {canImportMotion(scene) && <label className="block text-xs text-slate-300">
                       BVH-Bewegungsdaten importieren (lokale Einzelfigur, max. 512 KiB)
                       <input type="file" accept=".bvh" disabled={!timelineConfirmed || importingClip || rendering || planningVoice}

@@ -5,7 +5,9 @@ import { compileVisualEffects, drawVisualEffects, type VisualEffectPlan } from '
 import { isSceneAmbience, renderSceneSoundBed, planSceneSound, resolveSceneSounds, SCENE_SOUND_SAMPLE_RATE, type SceneSound } from './sceneSound.ts';
 import { cinematicCamera, hasActorDialogue, mouthAtFrame, speechMouthFrames, sceneTransitionAlphas } from './cinematicMotion.ts';
 import { planSceneEdit } from './filmStyleIntent.ts';
-import { sceneSpeechText } from './sceneSpeech.ts';
+import { sceneSpeechText, castSpeechSignature, CAST_VOICE_MODEL } from './sceneSpeech.ts';
+import { compileEnsemble, ensembleSingleSpeaker, type EnsembleVoice } from './ensembleStage.mjs';
+import { resolveNarrativeAction } from './narrativeActionMotion.ts';
 import { narratorSceneGain, narratorDirectionForScene, type NarratorDirection } from './narratorDirection.ts';
 import { shapeNarratorVoiceEnvelope } from './voicePerformance.ts';
 import { createProductionVoiceDecoder } from './directorVoiceTools.ts';
@@ -234,7 +236,9 @@ function drawCoverFrame(
   actionContext?: string,
   mouthOpen = 0,
   effects?: VisualEffectPlan,
-  focus?: LocalFocus
+  focus?: LocalFocus,
+  characterIds?: readonly string[],
+  ensembleVoice?: EnsembleVoice
 ): void {
   const camera = cinematicCamera(movement, progress, actionContext);
 
@@ -254,6 +258,8 @@ function drawCoverFrame(
         sceneIndex,
         durationSec,
         characterKey,
+        characterIds,
+        ensembleVoice,
         actionContext,
         mouthOpen,
         sceneText: subtitle,
@@ -448,6 +454,11 @@ export async function renderTimelineVideo(
   const voiceAutomation: Array<{ param: AudioParam; points: GainPoint[] }> = [];
   const voiceSubtitleWindows = new Map<number, ReturnType<typeof voiceCaptionWindow>>();
   const voiceMouthByScene = new Map<number, Float32Array>();
+  const ensembleMouthByScene = new Map<number, {speakerId:string;frames:Float32Array}>();
+  const ensembleVoiceAt = (index:number,frame:number):EnsembleVoice|undefined => {
+    const voice=ensembleMouthByScene.get(index);
+    return voice?{speakerId:voice.speakerId,amplitude:mouthAtFrame(voice.frames,frame)}:undefined;
+  };
   const voiceActivityByScene = new Map<number, Float32Array>();
 
   const soundCuesByScene = renderScenes.map(scene => resolveSceneSounds(scene.soundCue || ''));
@@ -540,10 +551,13 @@ export async function renderTimelineVideo(
             if (typeof fittedBuffer.getChannelData === 'function') {
               const actorDialogue = hasActorDialogue(sc) && sc.characterIds?.length === 1;
               const spoken = sceneSpeechText(sc);
+              const ensembleSpeaker = !options.requireFullSceneClips && !sc.videoUrl && !sc.imageUrl && sc.speechTurns?.length && compileEnsemble(sc.videoPrompt,sc.characterIds,resolveNarrativeAction(sc.videoPrompt))
+                ? ensembleSingleSpeaker(sc,castSpeechSignature(sc.speechTurns),spoken,CAST_VOICE_MODEL) : undefined;
               const spokenCaption = Boolean(spoken.trim()) && (sc.subtitleText?.trim() || spoken).replace(/\s+/gu, ' ') === spoken.replace(/\s+/gu, ' ');
-              if (actorDialogue || spokenCaption) {
+              if (actorDialogue || ensembleSpeaker || spokenCaption) {
                 const frames = speechMouthFrames(fittedBuffer, voiceTiming.durationSec, voiceTiming.playbackRate, fps, voiceTiming.sourceOffsetSec);
                 if (actorDialogue) voiceMouthByScene.set(sceneIndex, frames);
+                if (ensembleSpeaker) ensembleMouthByScene.set(sceneIndex,{speakerId:ensembleSpeaker,frames});
                 if (spokenCaption) voiceActivityByScene.set(sceneIndex, frames);
               }
             }
@@ -1026,7 +1040,8 @@ export async function renderTimelineVideo(
             voiceMouthByScene.has(sIdx - 1) ? previousScene.videoPrompt + ' spricht' : previousScene.videoPrompt,
             0,
             visualEffectsByScene[sIdx - 1],
-            localEditsByScene[sIdx - 1]?.focus
+            localEditsByScene[sIdx - 1]?.focus,
+            previousScene.characterIds
           );
           const mask = localTransitionKind(localEditsByScene[sIdx], options.requireFullSceneClips, previousImage instanceof HTMLVideoElement, img instanceof HTMLVideoElement);
           drawLocalTransition(ctx, width, height, mask, blend.current, incomingAlpha => drawCoverFrame(
@@ -1049,7 +1064,9 @@ export async function renderTimelineVideo(
             voiceMouthByScene.has(sIdx) ? scene.videoPrompt + ' spricht' : scene.videoPrompt,
             mouthAtFrame(voiceMouthByScene.get(sIdx), f),
             visualEffectsByScene[sIdx],
-            localEditsByScene[sIdx]?.focus
+            localEditsByScene[sIdx]?.focus,
+            scene.characterIds,
+            ensembleVoiceAt(sIdx,f)
           ));
         } else {
           const fadeInAlpha = introFadeFrames > 0 && f < introFadeFrames ? (f + 1) / introFadeFrames : 1;
@@ -1073,7 +1090,9 @@ export async function renderTimelineVideo(
             voiceMouthByScene.has(sIdx) ? scene.videoPrompt + ' spricht' : scene.videoPrompt,
             mouthAtFrame(voiceMouthByScene.get(sIdx), f),
             visualEffectsByScene[sIdx],
-            localEditsByScene[sIdx]?.focus
+            localEditsByScene[sIdx]?.focus,
+            scene.characterIds,
+            ensembleVoiceAt(sIdx,f)
           );
         }
 

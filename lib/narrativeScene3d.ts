@@ -1,3 +1,4 @@
+import { compileEnsemble, ensembleAt, ensembleCamera, ensembleAccent, type EnsembleVoice } from './ensembleStage.mjs';
 import { actorBodyAt, solveMotionLimb, actorPhonemeAt, groundContactMode, solveGroundedLimb } from './actorMotionTrack.mjs';
 import { actorFaceAt } from './actorFaceTrack.mjs';
 import { resolveLightCue, stageLighting, shadeStageFace, speechGesture, stageCostume, type StageLighting } from './cinematicPerformance.mjs';
@@ -115,13 +116,13 @@ function paint(ctx:CanvasRenderingContext2D,camera:NarrativeCamera3d,faces:Face[
 
 /** A complete moving stage, with a perspective camera, depth-ordered geometry,
  * independently jointed arms/legs, lit meshes and a hinged door. */
-export function drawNarrativeScene3d(ctx:CanvasRenderingContext2D,width:number,height:number,progress:number,context:string,durationSec=4,location='',sceneText='',mouthOpen=0,characterKey?:string):boolean {
+export function drawNarrativeScene3d(ctx:CanvasRenderingContext2D,width:number,height:number,progress:number,context:string,durationSec=4,location='',sceneText='',mouthOpen=0,characterKey?:string,characterIds?:readonly string[],ensembleVoice?:EnsembleVoice):boolean {
   if(!usesNarrativeScene3d(context)||!Number.isFinite(width)||!Number.isFinite(height)||width<1||height<1)return false;
-  const action=resolveNarrativeAction(context);if(!action)return false;
+  const resolvedAction=resolveNarrativeAction(context),ensemble=compileEnsemble(context,characterIds,resolvedAction);
+  const action=ensemble?'speak':resolvedAction;if(!action)return false;
   const p=clamp(Number.isFinite(progress)?progress:0),duration=Number.isFinite(durationSec)&&durationSec>0?Math.min(durationSec,1200):4,t=p*duration;
   const spatial=compileSpatialStage(context),jointRig=usesJointRig(context);
-  const lighting=stageLighting(resolveLightCue(context),p,duration),gesture=speechGesture(context,action,mouthOpen);
-  const costume=stageCostume(characterKey ? narrativeCostumeAccent(characterKey) : undefined);
+  const lighting=stageLighting(resolveLightCue(context),p,duration);
   const walkProfile=action==='walk'?resolveWalkProfile(context):undefined;
   const pose=narrativePose(action,p,duration,context),reaction=action==='reaction'?narrativeReaction(context,p,duration):{lean:0,lift:0,gaze:0,alert:0};
   const apartment=/wohnung|apartment|wohnzimmer|living room|küche|kitchen/i.test(location)&&action!=='door';
@@ -135,7 +136,8 @@ export function drawNarrativeScene3d(ctx:CanvasRenderingContext2D,width:number,h
     action==='door'?[-0.80+0.18*p,1.55,-2.25]:close?[-0.34+0.35*p,1.57,scanning?-1.85:-1.45]:[-0.42+0.26*p,1.55,action==='phone'?-2.65:-3.35],
     [action==='door'?0.85:x*0.22,close?(scanning?1.37:1.51):action==='phone'?1.18:0.95,action==='door'?0.8:z],x,z,action);
   const directed=directedSpatialCamera(context,framing,x,z,action,p,Boolean(spatial.framing));
-  const camera=narrativeCamera3d(width,height,directed.eye,directed.target);
+  const placements=ensembleAt(ensemble,p),groupCamera=placements.length===2?ensembleCamera(placements):directed;
+  const camera=narrativeCamera3d(width,height,groupCamera.eye,groupCamera.target);
   const room:Face[]=[],props:Face[]=[],actor:Face[]=[];
   const wall=rgb(54,69,88),floor=rgb(42,49,60);
   face(room,[[-2.8,0,-2],[2.8,0,-2],[2.8,0,5],[-2.8,0,5]],floor,[0,-1,0]);
@@ -166,19 +168,29 @@ export function drawNarrativeScene3d(ctx:CanvasRenderingContext2D,width:number,h
     for(let i=0;i<3;i++){box(props,[0,2.93,0.5+i*1.8],[0.48,0.06,0.29],rgb(139,171,199));}
   }
   for(const prop of spatialSet(spatial.set,location))box(props,prop.center,prop.size,prop.color);
-  // Body rig uses world coordinates rather than screen-space limb lines.
+  // One shared scene and depth sort. The existing body mesh is reused per
+  // actual cast member, not drawn as independent full-screen scenes.
+  const stageReach=pose.reach;
+  for(const placement of placements.length?placements:[undefined]){
+  const actorContext=placement?.context??context,actorKey=placement?.id??characterKey;
+  const actorMouth=placement?(ensembleVoice?.speakerId===placement.id?clamp(ensembleVoice.amplitude):0):mouthOpen;
+  const x=placement?.x??(action==='walk'?-0.5+0.76*travel:action==='door'?doorRig.actorX:0);
+  const z=placement?.z??(action==='walk'?0.9-0.7*travel:action==='door'?doorRig.actorZ:0);
+  const costume=stageCostume(actorKey ? (placement?ensembleAccent(actorKey):narrativeCostumeAccent(actorKey)) : undefined);
+  const gesture=speechGesture(actorContext,action,actorMouth);
   const gait=action==='walk'?(walkProfile?pose.stride/0.11:Math.sin(t*2*Math.PI)):0,bob=action==='walk'?Math.abs(gait)*0.025:Math.sin(t*Math.PI)*0.008;
-  const body=characterKey?actorBodyAt(context,p,action,mouthOpen):undefined,crouch=(body?.crouch??0)*0.18;
-  const ground=body?groundContactMode(context,action):undefined;
-  const hip:Vec=[x,0.94+bob-crouch,z],shoulder:Vec=[x+reaction.lean*0.7+(body?.lean??0)*0.18,1.48+bob+reaction.alert*0.035-crouch,z-reaction.alert*0.055];
-  const faceTrack=actorFaceAt(context,p,characterKey&&action==='speak'?mouthOpen:0),eyeOpen=faceTrack?.eyes??1,closed=pose.blink||eyeOpen<0.12;
-  const head=add(shoulder,[reaction.gaze*0.55,0.23,-0.015]),yaw=reaction.gaze*5+(action==='door'?-0.85*stage.contact:action==='phone'?-0.16*pose.reach:0)+(faceTrack?.head??0)*0.25;
+  const body=actorKey?actorBodyAt(actorContext,p,action,actorMouth):undefined,crouch=(body?.crouch??0)*0.18;
+  const ground=body?groundContactMode(actorContext,action):undefined;
+  const stanceDrop=placement?.feet?.length?0.035:0;
+  const hip:Vec=[x,0.94+bob-crouch-stanceDrop,z],shoulder:Vec=[x+reaction.lean*0.7+(body?.lean??0)*0.18,1.48+bob+reaction.alert*0.035-crouch-stanceDrop,z-reaction.alert*0.055];
+  const faceTrack=actorFaceAt(actorContext,p,actorKey&&action==='speak'?actorMouth:0),eyeOpen=faceTrack?.eyes??1,closed=pose.blink||eyeOpen<0.12;
+  const head=add(shoulder,[reaction.gaze*0.55,0.23,-0.015]),yaw=reaction.gaze*5+(action==='door'?-0.85*stage.contact:action==='phone'?-0.16*pose.reach:0)+(faceTrack?.head??0)*0.25+(placement?.yaw??0);
   for(const side of [-1,1]){
     const a=add(hip,[side*0.105,0,0]),legacyKnee:Vec=[x+side*0.13,0.50+bob,z+side*gait*0.11-0.025],baseAnkle:Vec=[x+side*0.13,0.12+Math.max(0,side*gait)*0.065,z+side*gait*0.19];
     const poleOffset=side<0?body?.leftKnee:body?.rightKnee;
     const kneePole=poleOffset?add(legacyKnee,mul(poleOffset,0.18)):legacyKnee;
     const desired=body?add(baseAnkle,mul(side<0?body.leftFoot:body.rightFoot,0.18)):baseAnkle;
-    const leg=body&&(ground?solveGroundedLimb(a,ground==='fixed'?[baseAnkle[0],0.13,baseAnkle[2]]:desired,kneePole,0.44,0.42,0.13):solveMotionLimb(a,desired,kneePole,0.44,0.42));
+    const leg=placement?solveGroundedLimb(a,placement.feet[side<0?0:1],kneePole,0.44,0.42,0.13):body&&(ground?solveGroundedLimb(a,ground==='fixed'?[baseAnkle[0],0.13,baseAnkle[2]]:desired,kneePole,0.44,0.42,0.13):solveMotionLimb(a,desired,kneePole,0.44,0.42));
     const ankle=leg?.end??baseAnkle,knee=leg?.joint??(jointRig?spatialJoint(a,ankle,legacyKnee,0.44,0.42):legacyKnee);
     limb(actor,a,knee,0.105,0.077,trousers);limb(actor,knee,ankle,0.077,0.061,trousers);ellipsoid(actor,add(ankle,[0,-0.055,-0.075]),[0.09,0.075,0.17],dark,0,4,8);
   }
@@ -219,21 +231,22 @@ export function drawNarrativeScene3d(ctx:CanvasRenderingContext2D,width:number,h
   ellipsoid(actor,local([0,-0.013,-0.115]),[0.128,0.169,0.105],skin,yaw,10,16);
   for(const side of [-1,1]){
     ellipsoid(actor,local([side*0.053,0.035,-0.207]),[0.027,closed?0.003:(0.012+reaction.alert*0.005)*eyeOpen,0.013],closed?rgb(47,32,28):rgb(202,189,175),yaw,4,8);
-    if(!closed)ellipsoid(actor,local([side*0.053+(faceTrack?faceTrack.gaze*0.009:reaction.gaze*0.15),0.035,-0.218]),[0.010,0.010*eyeOpen,0.006],rgb(36,36,37),yaw,4,8);
+    if(!closed)ellipsoid(actor,local([side*0.053+(placement?placement.gaze*.009+(faceTrack?.gaze??0)*.003:faceTrack?faceTrack.gaze*0.009:reaction.gaze*0.15),0.035,-0.218]),[0.010,0.010*eyeOpen,0.006],rgb(36,36,37),yaw,4,8);
     ellipsoid(actor,local([side*0.055,0.065+reaction.alert*0.012+(faceTrack?.brow??0)*0.009,-0.203]),[0.030,0.006,0.010],rgb(63,40,33),yaw,3,8);
   }
   ellipsoid(actor,local([0,-0.018,-0.220]),[0.026,0.033,0.027],rgb(174,118,92),yaw,4,8);
-  const phoneme=characterKey?actorPhonemeAt(context,p,mouthOpen):undefined;
-  ellipsoid(actor,local([0,-0.078,-0.205]),[0.038*(phoneme?.width??1),0.008+clamp(Math.max(phoneme?.opening??(mouthOpen||0),reaction.alert*0.6))*0.021,0.012],rgb(66,36,39),yaw,4,8);
+  const phoneme=actorKey?actorPhonemeAt(actorContext,p,actorMouth):undefined;
+  ellipsoid(actor,local([0,-0.078,-0.205]),[0.038*(phoneme?.width??1),0.008+clamp(Math.max(phoneme?.opening??(actorMouth||0),reaction.alert*0.6))*0.021,0.012],rgb(66,36,39),yaw,4,8);
   if(action==='phone'){const pc=add(rh,[0,0.08,-0.035]);box(actor,pc,[0.105,0.195,0.026],dark);box(actor,add(pc,[0,0,-0.017]),[0.086,0.161,0.006],phone);box(actor,add(pc,[0,0.043,-0.022]),[0.063,0.013,0.003],rgb(214,235,247));}
+  }
   ctx.save();
   try{
     ctx.fillStyle='#192537';ctx.fillRect(0,0,width,height);paint(ctx,camera,room,true,lighting);
-    const shadow=projectNarrativePoint(camera,[x,0.015,z]);if(shadow){ctx.fillStyle='rgba(0,0,0,.32)';ctx.beginPath();ctx.ellipse(shadow.x,shadow.y,width*0.105,width*0.031,0,0,Math.PI*2);ctx.fill();}
+    for(const point of placements.length?placements:[{x,z}]){const shadow=projectNarrativePoint(camera,[point.x,0.015,point.z]);if(shadow){ctx.fillStyle='rgba(0,0,0,.32)';ctx.beginPath();ctx.ellipse(shadow.x,shadow.y,width*0.105,width*0.031,0,0,Math.PI*2);ctx.fill();}}
     paint(ctx,camera,[...props,...actor],false,lighting);
     const vignette=ctx.createRadialGradient(width*.48,height*.44,width*.2,width*.48,height*.44,height*.65);vignette.addColorStop(0,'rgba(0,0,0,0)');vignette.addColorStop(1,'rgba(0,0,0,.38)');ctx.fillStyle=vignette;ctx.fillRect(0,0,width,height);
     const message=/Nachricht:\s*([^.!?\n]{1,100}[.!?]?)/iu.exec(sceneText)?.[1]?.trim();
-    if(action==='phone'&&reach>.95&&message){const u=Math.min(width,height),left=width*.10,top=height*.10,w=width*.80,pad=u*.035;
+    if(action==='phone'&&stageReach>.95&&message){const u=Math.min(width,height),left=width*.10,top=height*.10,w=width*.80,pad=u*.035;
       ctx.font=`700 ${u*.047}px sans-serif`;ctx.textAlign='left';ctx.textBaseline='top';const rows:string[]=[];let row='';for(const word of message.split(/\s+/u)){const next=row?row+' '+word:word;if(row&&ctx.measureText(next).width>w-2*pad){rows.push(row);row=word;}else row=next;}if(row)rows.push(row);
       const h=pad*2+u*.048+rows.length*u*.060;ctx.fillStyle='#0b1321';ctx.fillRect(left,top,w,h);ctx.strokeStyle='#7690a7';ctx.lineWidth=u*.002;ctx.strokeRect(left,top,w,h);ctx.fillStyle='#9fb7cd';ctx.font=`600 ${u*.030}px sans-serif`;ctx.fillText('NEUE NACHRICHT',left+pad,top+pad);ctx.fillStyle='#f0f3f7';ctx.font=`700 ${u*.047}px sans-serif`;rows.forEach((v,i)=>ctx.fillText(v,left+pad,top+pad+u*.048+i*u*.060,w-2*pad));}
     return true;

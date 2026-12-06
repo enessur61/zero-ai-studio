@@ -131,7 +131,11 @@
         "tests/bvhMotionImport.test.mjs",
         "lib/denseMotionTrack.mjs",
         "src/zero/vendor/d3-ease/poly.mjs",
-        "tests/denseCharacterMotion.test.mjs"
+        "tests/denseCharacterMotion.test.mjs",
+        "lib/ensembleStage.mjs",
+        "lib/ensembleStage.d.mts",
+        "tests/ensembleStage.test.mjs",
+        "tests/ensembleRenderer.test.mjs"
       ],
       "tests": [
         "tests/cpuMp4Selection.test.ts",
@@ -164,7 +168,9 @@
         "tests/narrativeScene3d.test.ts",
         "tests/advancedMotionMedia.test.mjs",
         "tests/bvhMotionImport.test.mjs",
-        "tests/denseCharacterMotion.test.mjs"
+        "tests/denseCharacterMotion.test.mjs",
+        "tests/ensembleStage.test.mjs",
+        "tests/ensembleRenderer.test.mjs"
       ]
     },
     {
@@ -245,7 +251,9 @@
         "tests/dataFilm.test.mjs",
         "tests/bvhMotionImport.test.mjs",
         "tests/videoStudioViewReact.integration.test.mjs",
-        "tests/denseCharacterMotion.test.mjs"
+        "tests/denseCharacterMotion.test.mjs",
+        "tests/ensembleStage.test.mjs",
+        "tests/ensembleRenderer.test.mjs"
       ]
     },
     {
