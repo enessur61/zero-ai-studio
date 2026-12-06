@@ -192,6 +192,7 @@
         "tools/development/typeRepair.mjs",
         "tools/development/cloudCoding.mjs",
         "tools/development/cloudBudget.mjs",
+        "tools/development/cloudExecution.mjs",
         "tools/development/workflow.mjs",
         "tools/development/replay.mjs",
         "tools/development/recover.mjs",

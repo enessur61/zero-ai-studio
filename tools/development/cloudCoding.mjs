@@ -26,7 +26,7 @@ const raw = bounded(input, 48 * 1024);
 if (digest(raw) !== reviewedDigest) fail('Reviewed disclosure digest mismatch');
 const request = JSON.parse(raw);
 const base = head();
-if (!clean() || request?.version !== 1 || request.base !== base || request.workersPlan !== 'free' || request.disclosureApproved !== true || !isInt(request.neuronBudget, 1, 1000) || !isInt(request.maxParallel, 1, 4) || !Array.isArray(request.tasks) || !isInt(request.tasks.length, 1, 8)) fail('Invalid coding request, budget, consent or checkout');
+if (!clean() || request?.version !== 1 || request.base !== base || request.workersPlan !== 'free' || request.disclosureApproved !== true || !isInt(request.neuronBudget, 1, 1000) || !isInt(request.maxParallel, 1, 4) || !isInt(request.batchSize ?? 4, 1, 4) || !Array.isArray(request.tasks) || !isInt(request.tasks.length, 1, 8)) fail('Invalid coding request, budget, consent or checkout');
 const registry = new Map(JSON.parse(git('show', 'HEAD:tools/development/tasks.json')).tasks.map(task => [task.id, task]));
 const seen = new Set(), owners = new Set();
 const tasks = request.tasks.map((task, index) => {
@@ -53,7 +53,7 @@ const makeBody = group => ({ messages: [{ role: 'system', content: system }, { r
 const groups = [];
 for (const task of tasks) {
   const last = groups.at(-1);
-  if (last && last.length < 4 && bytes(JSON.stringify(makeBody([...last, task]))) <= 6000) last.push(task);
+  if (last && last.length < (request.batchSize ?? 4) && bytes(JSON.stringify(makeBody([...last, task]))) <= 6000) last.push(task);
   else groups.push([task]);
 }
 const batches = groups.map((group, i) => {

@@ -552,3 +552,63 @@ test('ledger records over-reservation consumption and blocks further spending, e
   mkdirSync(join(f.ledger, 'cloud-neurons.lock'));
   assert.notEqual(f.run('status').status, 0);
 });
+
+function executionFixture(t) {
+  const f = budgetFixture(t);
+  for (const name of ['cloudExecution.mjs', 'cloudBudget.mjs']) copyFileSync(new URL('../tools/development/' + name, import.meta.url), join(f.root, 'tools/development', name));
+  f.git('add', '.'); f.git('commit', '-qm', 'execution engine');
+  const request = { ...f.request, base: f.git('rev-parse', 'HEAD'), batchSize: 1, neuronBudget: 600 };
+  const input = join(f.dir, 'reviewed.json'), result = join(f.dir, 'execution-result.json');
+  const raw = JSON.stringify(request); writeFileSync(input, raw);
+  const digest = execFileSync('node', ['-e', 'process.stdout.write(require("node:crypto").createHash("sha256").update(process.argv[1]).digest("hex"))', raw], { encoding: 'utf8' });
+  f.ok('init', '1000');
+  const run = (mode, ...args) => spawnSync(process.execPath, ['tools/development/cloudExecution.mjs', mode, f.ledger, 'wave', ...args], { cwd: f.root, encoding: 'utf8' });
+  const launch = () => run('launch', input, digest);
+  const reply = (ticket, responses) => writeFileSync(result, JSON.stringify({ version: 1, base: ticket.base, reviewedDigest: ticket.reviewedDigest, planDigest: ticket.planDigest, attempt: ticket.attempt, responses }));
+  const modelReply = (edits, batchId = 'b1') => ({ batchId, response: { success: true, result: { id: 'response-' + batchId, model: '@cf/qwen/qwen2.5-coder-32b-instruct', choices: [{ finish_reason: 'stop', message: { content: JSON.stringify({ edits }) } }], usage: { prompt_tokens: 120, completion_tokens: 20, neurons: 11 } } } });
+  const status = () => JSON.parse(spawnSync(process.execPath, [new URL('../tools/development/cloudBudget.mjs', import.meta.url).pathname, 'status', f.ledger], { encoding: 'utf8' }).stdout);
+  return { ...f, request, input, digest, result, run, launch, reply, modelReply, status };
+}
+
+test('execution ticket reserves once, dispatches bounded parallel work and imports only after settlement', async t => {
+  const f = executionFixture(t);
+  const started = f.launch(); assert.equal(started.status, 0, started.stderr);
+  const ticket = JSON.parse(started.stdout);
+  assert.equal(ticket.batchCount, 2); assert.equal(ticket.maxParallel, 2);
+  assert.equal(ticket.networkRequestsStarted, 0);
+  assert.ok(f.status().reserved > 0);
+  assert.notEqual(f.launch().status, 0);
+  // Exercise the generated connector program locally with a synthetic transport.
+  const { runInNewContext } = await import('node:vm');
+  let active = 0, peak = 0, calls = 0;
+  const execute = runInNewContext(ticket.connectorCode, { accountId: 'fixture', cloudflare: { request: async req => {
+    calls++; active++; peak = Math.max(peak, active);
+    await new Promise(resolve => setImmediate(resolve)); active--;
+    const id = JSON.parse(req.body.messages[1].content)[0].id;
+    return f.modelReply([{ id, replace: id === 't1' ? 'a = 3' : 'b = 4' }], 'b' + id.slice(1)).response;
+  } } });
+  const packet = await execute(); assert.equal(calls, 2); assert.equal(peak, 2);
+  writeFileSync(f.result, JSON.stringify(packet));
+  const finished = f.run('finish', f.result); assert.equal(finished.status, 0, finished.stderr);
+  const result = JSON.parse(finished.stdout);
+  assert.equal(result.budget.reserved, 0); assert.equal(result.budget.reported, 22);
+  assert.equal(result.automaticApply, false); assert.deepEqual(result.packet.changed, ['a.mjs', 'b.mjs']);
+  assert.equal(f.git('status', '--porcelain'), '');
+  assert.equal(JSON.parse(f.run('finish', f.result).stdout).budget.reported, 22);
+});
+
+test('execution reconciles partial or invalid output without resending or producing a patch', t => {
+  const f = executionFixture(t);
+  const started = f.launch(); assert.equal(started.status, 0, started.stderr);
+  const ticket = JSON.parse(started.stdout);
+  const first = f.modelReply([{ id: 't1', replace: 'a = 3' }]);
+  const second = f.modelReply([{ id: 't2', replace: 'b = 4' }], 'b2');
+  second.response.result.id = 'second-response'; second.response.result.choices[0].finish_reason = 'length';
+  f.reply(ticket, [first]);
+  const partial = f.run('finish', f.result); assert.notEqual(partial.status, 0); assert.match(partial.stderr, /Unknown consumption/);
+  assert.equal(f.status().reported, 11); assert.ok(f.status().reserved > 0);
+  f.reply(ticket, [first, second]);
+  assert.notEqual(f.run('finish', f.result).status, 0);
+  assert.equal(f.status().reported, 22); assert.equal(f.status().reserved, 0);
+  assert.notEqual(f.launch().status, 0); assert.equal(f.git('status', '--porcelain'), '');
+});
