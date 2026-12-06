@@ -53,3 +53,31 @@ assert.throws(() => createVideoFramePlan([Number.MAX_SAFE_INTEGER], 24), /Framea
 assert.throws(() => createVideoFramePlan([1, 1], Number.MAX_SAFE_INTEGER), /Frameanzahl/);
 assert.equal(createVideoFramePlan([1], Number.MAX_SAFE_INTEGER)[0].frameCount, Number.MAX_SAFE_INTEGER);
 console.log('videoFramePlan: non-finite and unsafe cumulative frame counts rejected');
+
+// Persistence tolerance alone is insufficient: moving the first boundary
+// by half a millisecond can move a full 24-fps frame into the next shot.
+import { test } from 'node:test';
+import * as frameContract from '../lib/videoFramePlan.ts';
+
+test('persisted scene boundaries must preserve the complete CFR cut, even below one millisecond', () => {
+  const expected = [5, 5];
+  const saved = [4.9995, 5.0005];
+  assert.ok(saved.every((duration, i) => Math.abs(duration - expected[i]) < 0.001));
+  assert.deepEqual(createVideoFramePlan(expected, 24).map(s => s.frameCount), [120, 120]);
+  assert.deepEqual(createVideoFramePlan(saved, 24).map(s => s.frameCount), [119, 121]);
+  assert.throws(() => frameContract.confirmPersistedVideoFramePlan(expected, saved), /Framegrenzen/);
+});
+test('unchanged frame boundaries preserve fractional timelines and the 20-minute limit', () => {
+  assert.equal(frameContract.confirmPersistedVideoFramePlan([3.6, 2.6], [3.6001, 2.5999]), 148 / 24);
+  assert.equal(frameContract.confirmPersistedVideoFramePlan(Array(120).fill(10), Array(120).fill(10)), 1200);
+  for (const [expected, saved] of [ [[], []], [[0.001, 1], [0.001, 1]], [[1, 1], [2]], [[1], [NaN]] ]) {
+    assert.throws(() => frameContract.confirmPersistedVideoFramePlan(expected, saved));
+  }
+});
+test('renderer result cannot omit or add one complete frame', () => {
+  const duration = frameContract.confirmPersistedVideoFramePlan([3.6, 2.6], [3.6, 2.6]);
+  assert.doesNotThrow(() => frameContract.assertReportedVideoFrameDuration(duration, 148 / 24));
+  for (const invalid of [147 / 24, 149 / 24, 6.2, NaN, Infinity, 0]) {
+    assert.throws(() => frameContract.assertReportedVideoFrameDuration(duration, invalid), /Filmlänge/);
+  }
+});

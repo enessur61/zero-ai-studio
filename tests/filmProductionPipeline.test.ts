@@ -839,3 +839,40 @@ test('persisted export settings cannot drift before animation or rendering', asy
     renderVideo: async () => assert.fail('output drift must block export'),
   }), /Ausgabeformat/);
 });
+
+test('sub-millisecond save drift cannot move a whole video frame before animation', async () => {
+  const project = makeProject([makeScene(1, 5), makeScene(2, 5)]);
+  await assert.rejects(runAutonomousFilmProduction({
+    createDraft: async () => ({ project }),
+    saveProject: async (_id, scenes) => ({ ...project, scenes: scenes.map((scene, i) => ({
+      ...scene, durationSec: i === 0 ? 4.9995 : 5.0005,
+    })) }),
+    prepareFullClips: async () => assert.fail('shifted frame boundary must block clip production'),
+    renderVideo: async () => assert.fail('shifted frame boundary must block export'),
+  }), /Framegrenzen/);
+});
+
+test('reported export duration must match the confirmed CFR timeline', async () => {
+  const project = makeProject([makeScene(1, 3.6), makeScene(2, 2.6)]);
+  const services = {
+    createDraft: async () => ({ project }),
+    saveProject: async (_id: string, scenes: FilmScene[]) => ({ ...project, scenes }),
+  };
+  const expected = 148 / 24;
+  for (const reported of [147 / 24, 149 / 24, 6.2]) {
+    const blob = new Blob(['renderer duration fixture']);
+    const videoUrl = URL.createObjectURL(blob);
+    try {
+      await assert.rejects(runAutonomousFilmProduction({
+        ...services,
+        renderVideo: async () => ({ ...makeVideo(reported), blob, videoUrl, sizeBytes: blob.size }),
+      }), /Filmlänge/);
+      await assert.rejects(fetch(videoUrl), 'rejected output must release the URL');
+    } finally { URL.revokeObjectURL(videoUrl); }
+  }
+  const accepted = await runAutonomousFilmProduction({
+    ...services, renderVideo: async () => makeVideo(expected),
+  });
+  assert.equal(accepted.video.durationSec, expected);
+  URL.revokeObjectURL(accepted.video.videoUrl);
+});

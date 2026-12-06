@@ -48,6 +48,27 @@ export function createVideoFramePlan(
   return plan;
 }
 
+/** A sub-millisecond persistence change can still move a complete frame
+ * across a cut. Compare the actual renderer boundaries, not only durations. */
+export function confirmPersistedVideoFramePlan(expected: readonly number[], saved: readonly number[]): number {
+  const planned = createVideoFramePlan(expected, VIDEO_EXPORT_FPS);
+  const persisted = createVideoFramePlan(saved, VIDEO_EXPORT_FPS);
+  if (!planned.length || planned.length !== persisted.length || planned.some((entry, index) =>
+    entry.frameCount <= 0 || entry.frameCount !== persisted[index].frameCount || entry.startSec !== persisted[index].startSec)) {
+    throw new Error('Die gespeicherten Framegrenzen stimmen nicht mit dem geplanten Schnitt überein. Kein Export gestartet.');
+  }
+  return planned.reduce((sum, entry) => sum + entry.frameCount, 0) / VIDEO_EXPORT_FPS;
+}
+
+/** The compositor reports its planned CFR duration, not a measured container
+ * duration. Decoder/container timing tolerances remain in the media validator. */
+export function assertReportedVideoFrameDuration(expected: number, reported: number): void {
+  if (!Number.isFinite(expected) || expected <= 0 || !Number.isFinite(reported) || reported <= 0 ||
+    Math.abs(reported - expected) > 1e-6) {
+    throw new Error(`Die exportierte Filmlänge stimmt nicht mit dem bestätigten Frameplan überein (${reported}s statt ${expected}s).`);
+  }
+}
+
 /** Target average bitrates with a 20% reserve for mux overhead and encoder variance. */
 export function createVideoRecordingBitrates(
   durationSec: number,

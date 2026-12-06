@@ -37,6 +37,8 @@
       "files": [
         "lib/cpuMp4Client.ts",
         "lib/videoRecorderMime.ts",
+        "lib/videoFramePlan.ts",
+        "tests/videoFramePlan.test.ts",
         "lib/localVideoCompositor.ts",
         "lib/cinematicMotion.ts",
         "tests/cinematicMotion.test.ts",
@@ -54,6 +56,7 @@
       "tests": [
         "tests/cpuMp4Selection.test.ts",
         "tests/videoRecorderMime.test.ts",
+        "tests/videoFramePlan.test.ts",
         "tests/localVideoCompositorRecorder.integration.test.mjs",
         "tests/zeroGpuContracts.test.ts",
         "tests/audioDrivenContract.test.ts",

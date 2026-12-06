@@ -1,5 +1,5 @@
 import { productionExportAspect, productionExportResolution } from './productionSpecification.ts';
-import { VIDEO_EXPORT_FPS } from './videoFramePlan.ts';
+import { VIDEO_EXPORT_FPS, confirmPersistedVideoFramePlan, assertReportedVideoFrameDuration } from './videoFramePlan.ts';
 import { assertPersistedSceneMedia, samePreparedScene, sameSceneVoice } from '../src/zero/compiler/persistedSceneContract.ts';
 import { compileProductionGraph, MAX_PRODUCTION_SECONDS } from './productionGraph.ts';
 import { sceneSpeechIdentity, sceneSpeechText } from './sceneSpeech.ts';
@@ -303,6 +303,9 @@ export async function runAutonomousFilmProduction(
 
     // Persistence is an external boundary: revalidate strict limits before any clip request.
     compileProductionGraph(savedProject.scenes, productionMode);
+    const confirmedFrameDuration = confirmPersistedVideoFramePlan(
+      persistedScenes.map(scene => scene.durationSec), savedProject.scenes.map(scene => scene.durationSec),
+    );
     if (strict) savedProject.scenes.forEach(scene => ltx23ClipDuration(scene.durationSec));
 
     let clipCounts: ClipPreparationCounts | undefined;
@@ -401,6 +404,8 @@ export async function runAutonomousFilmProduction(
     if (Math.abs(video.durationSec - expectedDuration) > 1 / VIDEO_EXPORT_FPS + 0.001) {
       throw new Error(`Die exportierte Filmlänge stimmt nicht mit der gespeicherten Timeline überein (${video.durationSec}s statt ${expectedDuration}s).`);
     }
+
+    assertReportedVideoFrameDuration(confirmedFrameDuration, video.durationSec);
 
     onProgress?.({ percent: 100, label: 'Episode erfolgreich exportiert.' + (clipCounts ? ` ${clipCounts.reused} Clips wiederverwendet, ${clipCounts.newlyArchived} neu archiviert.` : ''), stage: 'complete' });
     // The final progress observer is external code and may synchronously
