@@ -1,3 +1,4 @@
+import { parseDataFilmIdea } from './dataFilm.mjs';
 import { detectFilmStyleIntent, FILM_STYLES, type FilmStyleId } from './filmStyleIntent.ts';
 
 export interface ProductionSpecification {
@@ -36,6 +37,13 @@ function isFilmRuntime(instructions: string, match: RegExpMatchArray): boolean {
 }
 
 export function resolveProductionSpecification(prompt: string, fallbackDuration = 80): ProductionSpecification {
+  // Structured data/narrator lines are not natural-language export instructions.
+  const dataFilm = parseDataFilmIdea(prompt, Math.round(fallbackDuration));
+  if (dataFilm) return {
+    version: 1, durationSec: Math.round(fallbackDuration), aspectRatio: dataFilm.format,
+    language: 'de', quality: 'high-end', qualityExplicit: dataFilm.resolution !== null,
+    requestedResolution: dataFilm.resolution, styles: [], excludedStyles: [], styleSource: 'unspecified',
+  };
   const unquoted = prompt.replace(/„[^“]*“|“[^”]*”|"[^"\n]*"|»[^«]*«|«[^»]*»/gu, quote => ' '.repeat(quote.length));
   const withoutScenePlans = unquoted.replace(uniformScenePlanPattern, plan => ' '.repeat(plan.length));
   const separatedDurations = withoutScenePlans.replace(compactDurationPattern, compact => ' '.repeat(compact.length));

@@ -1,3 +1,4 @@
+import { drawDataFilmGraphic } from './dataFilmGraphics.mjs';
 import { drawNarrativeAction, resolveNarrativeAction } from './narrativeActionMotion.ts';
 import { drawNarrativeScene3d, usesNarrativeScene3d } from './narrativeScene3d.ts';
 
@@ -102,6 +103,9 @@ function wrapCanvasText(ctx: CanvasRenderingContext2D, text: string, maxWidth: n
 /** Deterministic, offline motion graphics: no remote assets, API keys or GPU. */
 export function drawProceduralScene(input: ProceduralSceneInput): void {
   const { ctx, width, height, progress, title, location, timeOfDay, sceneContext, sceneIndex, durationSec, characterKey, actionContext, mouthOpen, sceneText } = input;
+  // Authored data graphics take priority over generic illustrative motifs.
+  // The caller only invokes this path for local scenes without a media image/clip.
+  if (drawDataFilmGraphic(ctx, width, height, progress, title, actionContext)) return;
   // Preserve the compositor's crossfade alpha and all caller canvas state.
   ctx.save();
   const baseAlpha = ctx.globalAlpha;

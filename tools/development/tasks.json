@@ -24,7 +24,8 @@
         "tests/spatialRenderer.test.mjs",
         "tests/localSceneEdit.test.mjs",
         "tests/cinematicPerformance.test.mjs",
-        "tests/localShotComposition.test.mjs"
+        "tests/localShotComposition.test.mjs",
+        "tests/dataFilm.test.mjs"
       ],
       "priority": 20
     },
@@ -103,7 +104,14 @@
         "tests/cinematicPerformance.test.mjs",
         "lib/localShotComposition.mjs",
         "lib/localShotComposition.d.mts",
-        "tests/localShotComposition.test.mjs"
+        "tests/localShotComposition.test.mjs",
+        "lib/dataFilmGraphics.mjs",
+        "lib/dataFilmGraphics.d.mts",
+        "lib/proceduralMotion.ts",
+        "src/zero/vendor/d3-geo/interpolate.mjs",
+        "src/zero/vendor/d3-geo/math.mjs",
+        "src/zero/vendor/d3-array/ticks.mjs",
+        "src/zero/vendor/natural-earth/land-110m.json"
       ],
       "tests": [
         "tests/cpuMp4Selection.test.ts",
@@ -128,7 +136,8 @@
         "tests/localSceneEdit.test.mjs",
         "tests/cinematicPerformance.test.mjs",
         "tests/localShotComposition.test.mjs",
-        "tests/videoExportCheckpoint.test.ts"
+        "tests/videoExportCheckpoint.test.ts",
+        "tests/dataFilm.test.mjs"
       ]
     },
     {
@@ -154,7 +163,11 @@
       "files": [
         "lib/filmProductionPipeline.ts",
         "src/zero/compiler/persistedSceneContract.ts",
-        "tests/filmProductionPipeline.test.ts"
+        "tests/filmProductionPipeline.test.ts",
+        "lib/dataFilm.mjs",
+        "lib/dataFilm.d.mts",
+        "tests/dataFilm.test.mjs",
+        "server/offlineFilmDraft.ts"
       ],
       "after": [
         "prompt",
@@ -170,7 +183,8 @@
       "tests": [
         "tests/filmProductionPipeline.test.ts",
         "tests/filmProductionOfflineE2E.test.ts",
-        "tests/productionHandoff.test.ts"
+        "tests/productionHandoff.test.ts",
+        "tests/dataFilm.test.mjs"
       ]
     },
     {
@@ -199,7 +213,8 @@
         "tests/zeroTaskCenter.integration.test.mjs",
         "tests/zeroWorkspaceGoal.integration.test.mjs",
         "tests/videoStudioAuthUnmount.integration.test.mjs",
-        "tests/zeroStudioPane.integration.test.mjs"
+        "tests/zeroStudioPane.integration.test.mjs",
+        "tests/dataFilm.test.mjs"
       ]
     },
     {

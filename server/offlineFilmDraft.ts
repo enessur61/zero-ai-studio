@@ -1,3 +1,4 @@
+import { isDataFilmIdea, parseDataFilmIdea, graphicCue } from '../lib/dataFilm.mjs';
 import { directorSceneCount, splitDirectorShotTiming } from './filmDirectorProduction.ts';
 import { sceneSpeechText } from '../lib/sceneSpeech.ts';
 
@@ -83,6 +84,25 @@ export function buildOfflineFilmDraft(input: OfflineFilmDraftInput): OfflineFilm
   if (!idea) throw new Error('Für den Offline-Filmplan fehlt die Filmidee.');
   const requested = Number.isFinite(input.targetDurationSec) ? Math.round(input.targetDurationSec) : 80;
   const duration = Math.min(1200, Math.max(20, requested));
+  const dataFilm = parseDataFilmIdea(idea, duration);
+  if (dataFilm) {
+    if (input.fullClipMode) throw new Error('ZERO Datenfilm benötigt den lokalen Storyboard-Modus; keine KI-Clips gestartet.');
+    const scenes = dataFilm.shots.map(({ graphic, narration, durationSec }, index): OfflineFilmDraftScene => ({
+      title: graphic.kind === 'route' ? graphic.items[0].label + ' → ' + graphic.items.at(-1)!.label : 'Datendiagramm ' + (index + 1),
+      location: graphic.kind === 'route' ? 'Kartenansicht' : 'Datengrafik',
+      timeOfDay: 'Neutral', durationSec, cameraMovement: 'Statisch',
+      narrationText: narration, dialogueText: '', subtitleText: narration,
+      characterIds: [], speechTurns: narration ? [{ speakerId: 'narrator', text: narration }] : [],
+      soundCue: '', imagePrompt: '', videoPrompt: graphicCue(graphic),
+    }));
+    return {
+      title: dataFilm.title, logline: idea,
+      concept: 'Lokaler Datenfilm aus ausdrücklich vorgegebenen geografischen und numerischen Daten. Keine automatisch erfundenen Daten.',
+      story: scenes.map(scene => scene.narrationText || scene.title).join('\n'),
+      screenplay: scenes.map(scene => scene.title + '\n' + scene.videoPrompt + (scene.narrationText ? '\nErzähler: ' + scene.narrationText : '')).join('\n\n'),
+      scenes,
+    };
+  }
   if (!input.previousEpisode && duration <= (input.fullClipMode ? 80 : 120) && isProjectZeroPilot(idea)) return buildProjectZeroPilot(idea, duration, input.characterDescription?.trim(), input.roleDialogue);
   const sceneCount = directorSceneCount(duration, Boolean(input.fullClipMode));
   const shotTiming = input.fullClipMode && duration >= 40 ? splitDirectorShotTiming(duration) : undefined;
@@ -175,6 +195,9 @@ export async function resolveFilmDirectorDraft(
   offlineOnly: boolean,
   generateModelDraft: () => Promise<OfflineFilmDraft>,
 ): Promise<{ draft: OfflineFilmDraft; warning: string }> {
+  if (isDataFilmIdea(input.idea) && (!offlineOnly || input.fullClipMode)) {
+    throw new Error('ZERO Datenfilm benötigt den lokalen Storyboard-Modus ohne externe Text-, Bild- oder Video-KI.');
+  }
   if (offlineOnly) {
     return {
       draft: buildOfflineFilmDraft(input),

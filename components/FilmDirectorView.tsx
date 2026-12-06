@@ -1,3 +1,4 @@
+import { DATA_FILM_EXAMPLE, isDataFilmIdea, parseDataFilmIdea } from '../lib/dataFilm.mjs';
 import { videoExportCheckpoint } from '../lib/videoExportCheckpoint.ts';
 import { createLazyReadinessCheck } from '../src/zero/core/lazyReadiness.ts';
 import { resolvePendingClipPrompt } from '../src/zero/memory/clipPromptIdentity.ts';
@@ -581,6 +582,16 @@ export function FilmDirectorView({
 
   async function produceFilm(resumeProjectId?: string, finishMode?: 'archive' | 'device', switchVoice?: LocalVoiceSwitch) {
     if (savingRoleTakeRef.current || savingGeminiVoice || (!resumeProjectId && !idea.trim()) || !canStartVideoProduction(productionAbortControllerRef.current)) return;
+    // Validate an explicit data film before voice model preflight or draft requests.
+    let silentDataFilm = false;
+    if (!resumeProjectId && isDataFilmIdea(idea)) {
+      if (!offlineOnly || fullClipMode) {
+        setError('ZERO Datenfilm benötigt lokalen Storyboard-Schnitt und ein lokal erstelltes Drehbuch. Keine externen Modelle gestartet.');
+        return;
+      }
+      try { silentDataFilm = !parseDataFilmIdea(idea, targetDurationSec)?.shots.some(shot => shot.narration); }
+      catch (error) { setError(error instanceof Error ? error.message : 'Ungültiger ZERO Datenfilm.'); return; }
+    }
     const localFinish = finishMode !== undefined;
     const revoiceSavedCut = finishMode === 'device';
     const resumeProject = projects.find(project => project.id === resumeProjectId);
@@ -589,7 +600,7 @@ export function FilmDirectorView({
       setError('Für diese Episode wurden Bild-/Audioreferenzen verwendet. Bitte bestätige die ursprünglichen Medienfreigaben erneut, damit ZERO die archivierten Clips unverändert zuordnen kann.');
       return;
     }
-    let selectedVoice: NonNullable<StudioProject['directorVoice']> = switchVoice ?? (revoiceSavedCut ? 'device' : resumeProject?.directorVoice ?? (autoVoice ? 'device' : voiceMode));
+    let selectedVoice: NonNullable<StudioProject['directorVoice']> = silentDataFilm ? 'none' : switchVoice ?? (revoiceSavedCut ? 'device' : resumeProject?.directorVoice ?? (autoVoice ? 'device' : voiceMode));
     const localRoleFallback = Boolean(switchVoice || (!revoiceSavedCut && resumeProject?.directorLocalRoleFallback));
     const useVoice = selectedVoice !== 'none';
     const savedMode = resumeProject?.directorMode;
@@ -1639,6 +1650,17 @@ export function FilmDirectorView({
             <input type="checkbox" checked={offlineOnly} disabled={directing} onChange={(event) => setOfflineOnly(event.target.checked)} />
             Drehbuch lokal erstellen (ohne externe Text- und Bild-KI)
           </label>
+          <div className="space-y-2 rounded-xl border border-emerald-400/20 p-3">
+            <p className="text-xs text-slate-300">ZERO Datenfilm: echte Kartenrouten und Diagramme aus deinen Koordinaten und Zahlen. Lokal animiert, ohne Text-, Bild- oder Video-KI. Optional je Grafik eine Erzählerzeile; die vorhandene Stimmauswahl gilt.</p>
+            <button type="button" disabled={directing || Boolean(activePause)} onClick={() => {
+              setIdea(DATA_FILM_EXAMPLE);
+              setTargetDurationSec(20);
+              setFullClipMode(false); setOfflineOnly(true); setGenerateImages(false);
+              setSendClipReferences(false); setSendAudioReferences(false);
+              setAutoVoice(false); setVoiceMode('none'); setRoleDialogue(false);
+            }} className="w-full min-h-[44px] rounded-lg border border-emerald-400/40 px-3 text-xs text-emerald-200 disabled:opacity-40">Datenfilm-Beispiel laden (ersetzt Eingabe, ohne Stimme)</button>
+            <p className="text-[11px] text-slate-400">Kartenroute: Ort@Breite,Länge | Ort@Breite,Länge. Balkendiagramm: Name=Zahl | Name=Zahl. Dezimalpunkt; 2–8 Werte pro Grafik. Optional Format: 16:9 oder Auflösung: 1080p vor den Grafiken. Keine Navigationsberechnung oder automatischen Fakten.</p>
+          </div>
           <label className="flex items-center gap-2 text-xs text-slate-300 min-h-[40px] cursor-pointer">
             <input
               type="checkbox"
