@@ -88,3 +88,12 @@ test('silence and exclusions apply to their own clauses in written sound directi
     { kind: 'steps', atSec: 2.5 }, { kind: 'latch', atSec: 2.5 }, { kind: 'rain' },
   ]);
 });
+
+test('authored ambience ends at its explicit scene timestamp and never loops across the cut', () => {
+  const cue = resolveSceneSounds('Regen ab 2,5 s bis 5 s; dann Klopfen bei 6 s');
+  assert.deepEqual(cue, [{ kind: 'rain', atSec: 2.5, untilSec: 5 }, { kind: 'knock', atSec: 6 }]);
+  const bed = planSceneSound(cue[0].kind, 1.6, 25, 10, 8, cue[0].atSec, cue[0].untilSec);
+  assert.deepEqual(bed.timing, { offsetSec: 12.5, durationSec: 2.5, loop: true });
+  assert.deepEqual(bed.points.at(-1), { timeSec: 15, gain: 0 });
+  assert.throws(() => planSceneSound('wind', 1.6, 25, 10, 8, 6, 5), /Geräuschende/);
+});

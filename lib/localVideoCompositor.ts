@@ -22,7 +22,7 @@ import { createContinuousAudioCarrier } from './continuousAudioCarrier.ts';
 import { fitVoiceAudioBuffer } from './fitVoiceAudioBuffer.ts';
 import { buildVideoSubtitleCues, subtitleAtFrame, videoSubtitlesToSrt, drawCurrentSceneSubtitle, type SubtitleCue } from './videoSubtitles.ts';
 import { videoAudioGains, videoAudioTiming, fitDecodedVoiceTiming, hasUsableVoiceSignal, voiceCaptionWindow, assertCompleteVoiceTiming, startVideoAudioSource, voiceGainEnvelope, type VideoAudioTiming } from './videoAudioMix.ts';
-import { duckSceneSound, musicGainEnvelope, sceneSoundDialogueEnvelope, scheduleMusicGain, type GainPoint } from './videoAudioEnvelope.ts';
+import { duckSceneSound, musicGainEnvelope, sceneSoundDialogueEnvelope, scheduleMusicGain, type GainPoint, type VoiceSpan } from './videoAudioEnvelope.ts';
 import { assertClipCoversScene } from './fullSceneClips.ts';
 
 export interface VideoRenderOptions {
@@ -403,7 +403,7 @@ export async function renderTimelineVideo(
   const scheduledSources: AudioBufferSourceNode[] = [];
   const sourceTimings = new Map<AudioBufferSourceNode, VideoAudioTiming>();
   let backgroundAutomation: { param: AudioParam; points: GainPoint[] } | null = null;
-  const voiceSpans: VideoAudioTiming[] = [];
+  const voiceSpans: VoiceSpan[] = [];
   const voiceAutomation: Array<{ param: AudioParam; points: GainPoint[] }> = [];
   const voiceSubtitleWindows = new Map<number, ReturnType<typeof voiceCaptionWindow>>();
   const voiceMouthByScene = new Map<number, Float32Array>();
@@ -483,8 +483,12 @@ export async function renderTimelineVideo(
             voiceSource.playbackRate.value = voiceTiming.playbackRate;
             voiceSource.loop = voiceTiming.loop;
             sourceTimings.set(voiceSource, voiceTiming);
-            voiceSpans.push(voiceTiming);
-            voiceSubtitleWindows.set(sceneIndex, voiceCaptionWindow(fittedBuffer, voiceTiming));
+            const speechWindow = voiceCaptionWindow(fittedBuffer, voiceTiming);
+            voiceSubtitleWindows.set(sceneIndex, speechWindow);
+            // Keep a small margin around the estimated edges of quiet speech.
+            const duckStart = Math.max(0, speechWindow.startSec - 0.06);
+            const duckEnd = Math.min(voiceTiming.durationSec, speechWindow.endSec + 0.06);
+            voiceSpans.push({ offsetSec: voiceTiming.offsetSec + duckStart, durationSec: duckEnd - duckStart });
             // Do not infer a speaker from narration or a multi-character scene.
             // Read only decoded dialogue PCM, before recorder.start(), with no additional fetch.
             if (hasActorDialogue(sc) && sc.characterIds?.length === 1 && typeof fittedBuffer.getChannelData === 'function') {
@@ -507,17 +511,22 @@ export async function renderTimelineVideo(
           throwIfAborted();
           const frame = framePlan[sceneIndex];
           if (frame.durationSec <= 0) continue;
-          for (const { kind, atSec } of cues) {
+          for (const { kind, atSec, untilSec } of cues) {
             if ((ambienceThroughScene.get(kind) ?? -1) >= sceneIndex) continue;
             if (atSec !== undefined && atSec >= frame.durationSec) {
               mediaWarnings.push(`„${renderScenes[sceneIndex].title}“: Ein Geräusch bei ${atSec}s liegt außerhalb der Szene.`);
               continue;
             }
+            const defaultStart = isSceneAmbience(kind) ? 0 : Math.min(0.2, frame.durationSec / 4);
+            if (untilSec !== undefined && (!Number.isFinite(untilSec) || untilSec <= (atSec ?? defaultStart))) {
+              mediaWarnings.push(`„${renderScenes[sceneIndex].title}“: Das Geräuschende liegt vor dem Beginn.`);
+              continue;
+            }
             let duration = frame.durationSec;
             let gainDivisor = cues.length;
-            if (isSceneAmbience(kind)) {
+            if (isSceneAmbience(kind) && untilSec === undefined) {
               let last = sceneIndex;
-              while (soundCuesByScene[last + 1]?.some(cue => cue.kind === kind && (cue.atSec ?? 0) === 0)) {
+              while (soundCuesByScene[last + 1]?.some(cue => cue.kind === kind && (cue.atSec ?? 0) === 0 && cue.untilSec === undefined)) {
                 last++;
                 duration += framePlan[last].durationSec;
                 gainDivisor = Math.max(gainDivisor, soundCuesByScene[last].length);
@@ -536,7 +545,7 @@ export async function renderTimelineVideo(
             const gain = audioCtx.createGain();
             gain.gain.value = 0;
             source.connect(gain).connect(dest);
-            const { timing, points } = planSceneSound(kind, buffer.duration, renderDuration, frame.startSec, duration, atSec);
+            const { timing, points } = planSceneSound(kind, buffer.duration, renderDuration, frame.startSec, duration, atSec, untilSec);
             source.loop = timing.loop;
             scheduledSources.push(source);
             sourceTimings.set(source, timing);

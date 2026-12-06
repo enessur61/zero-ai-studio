@@ -716,3 +716,11 @@ Ausgangspunkt `d222f83893cb98ee5f14ceadf123cac1f8dfaeb7` per Fast-Forward veröf
 - Der Compiler stoppt vor der Clip-Produktion, wenn der Server nach dem Speichern Ausrichtung oder Auflösungswunsch verändert hat. Der Exporter vergleicht tatsächlich dekodierte Breite und Höhe mit der geplanten Canvas-Größe und gibt ein abweichendes Ergebnis nicht zur Vorschau oder zum Teilen frei. Der temporäre Objekt-URL wird dann freigegeben.
 - Bestehende TURBO-Aufgaben wurden um die geänderten Export- und Compilerpfade ergänzt. Die gezielte adaptive Abnahme bestand 26/26 Prüfpositionen in 15,254 s einschließlich Prompt/Modellroute, Film-Pipeline, Recorder-/React-Integration mit Fixtures, TURBO-Selbsttests, TypeScript und Vite. Alle 177 bisherigen Prüfpositionen bleiben registriert. Die iPhone-Abnahme und ein Live-KI-Film stehen separat aus.
 - Die vorhandenen MIT-Referenzen bleiben verfügbar. Für diesen Block war keine passende ausführbare OpenMontage-Komponente belegt. Bewegungsqualität und Sounddesign wurden nicht separat verändert. Keine externen Modellaufträge, Zusatzkosten oder Deployments.
+
+## WEITER · Szenenton und Dialogmix
+
+Remote-HEAD `dc5705b` bestätigt. Lokale Geräuschregie unterstützt jetzt eindeutige Zeitfenster wie „Regen ab 2,5 s bis 5 s“. Die Automation endet am vorgesehenen Zeitpunkt. Begrenzte Atmo wird über die nächste Szene nicht weitergezogen. Ungültige Endpunkte werden mit Szenenhinweis ausgelassen.
+
+Musik und Geräusche verwenden die bereits für Untertitel ermittelten PCM-Ränder zur Pegelabsenkung. Der Mix berücksichtigt einen Schutzabstand von 60 ms an beiden Sprachrändern. Das verschiebt weder Aufnahmen noch Untertitel und vermeidet eine zweite PCM-Auswertung für die Tonmischung. Leise Innenpausen werden weiterhin innerhalb des zusammenhängenden Sprachfensters behandelt.
+
+Gezielte adaptive TURBO-Abnahme 18/18 in 13,736 s inklusive Szene-Geräusch, Sprachfenster, Pegelautomation, Recorder- und Film-Integration mit Fixtures, TypeScript und Vite. Praktische Hörprobe und iPhone-Abnahme stehen aus. Keine zusätzlichen Provideraufrufe, Testfilme, Pushes oder Deployments. 0 € Zusatzkosten.

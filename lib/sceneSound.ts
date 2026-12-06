@@ -5,7 +5,7 @@ export const SCENE_SOUND_SAMPLE_RATE = 16000;
 export const SCENE_SOUND_DURATION_SEC = 1.6;
 export const SCENE_SOUND_GAIN = 0.045;
 
-export interface SceneSoundCue { kind: SceneSound; atSec?: number; }
+export interface SceneSoundCue { kind: SceneSound; atSec?: number; untilSec?: number; }
 
 const cues: ReadonlyArray<[SceneSound, RegExp]> = [
   ['heartbeat', /(?:herzschlag|herzklopfen|heartbeat)/u],
@@ -26,21 +26,27 @@ export function resolveSceneSounds(cue: string): SceneSoundCue[] {
   const phrases = cue.toLocaleLowerCase('de-DE').split(/[;\n!?]+|\.(?!\d)|\b(?:danach|dann|then|aber|but)\s+/u);
   for (const phrase of phrases) {
     let atSec: number | undefined;
+    let untilSec: number | undefined;
     let excluded = false;
     const parts = phrase.split(/(,(?!\d)|\s+\b(?:und|and)\s+)/u);
     for (let index = 0; index < parts.length; index += 2) {
       const part = parts[index];
       // A time applies to coordinated effects until a new timestamp or phrase starts.
       const timestamp = part.match(/(?:\b(?:bei|ab|at)\s*|@)\s*(\d+(?:[.,]\d+)?)\s*(?:sekunden?|seconds?|sec|sek|s)\b/u);
-      if (timestamp) atSec = Number(timestamp[1].replace(',', '.'));
+      const endTimestamp = part.match(/\b(?:bis|until)\s*(\d+(?:[.,]\d+)?)\s*(?:sekunden?|seconds?|sec|sek|s)\b/u);
+      if (timestamp) {
+        atSec = Number(timestamp[1].replace(',', '.'));
+        untilSec = undefined;
+      }
+      if (endTimestamp) untilSec = Number(endTimestamp[1].replace(',', '.'));
       if (timestamp || parts[index - 1] === ',') excluded = false;
       if (excluded) continue;
       const audiblePrefixEnd = part.search(/\b(?:kein\w*|ohne|stille|silent|silence|no|without)\b/u);
       excluded = audiblePrefixEnd >= 0;
       const audiblePart = excluded ? part.slice(0, audiblePrefixEnd) : part;
       for (const [kind, pattern] of cues) {
-        if (!pattern.test(audiblePart) || found.some(item => item.kind === kind && (isSceneAmbience(kind) || item.atSec === atSec))) continue;
-        found.push({ kind, ...(atSec === undefined ? {} : { atSec }) });
+        if (!pattern.test(audiblePart) || found.some(item => item.kind === kind && (isSceneAmbience(kind) || item.atSec === atSec && item.untilSec === untilSec))) continue;
+        found.push({ kind, ...(atSec === undefined ? {} : { atSec }), ...(untilSec === undefined ? {} : { untilSec }) });
         if (found.length === 8) return found;
       }
     }
@@ -108,13 +114,15 @@ export function renderSceneSoundBed(kind: SceneSound): Float32Array {
 }
 
 /** Ambience lasts throughout the authored scene; object effects remain one-shot. */
-export function planSceneSound(kind: SceneSound, bufferDuration: number, filmDuration: number, sceneStart: number, sceneDuration: number, atSec?: number) {
+export function planSceneSound(kind: SceneSound, bufferDuration: number, filmDuration: number, sceneStart: number, sceneDuration: number, atSec?: number, untilSec?: number) {
   if (![bufferDuration, filmDuration, sceneStart, sceneDuration].every(Number.isFinite) || bufferDuration <= 0 || filmDuration <= 0 || filmDuration > 1200 || sceneStart < 0 || sceneStart >= filmDuration || sceneDuration <= 0) throw new RangeError('Ungültige Geräusch-Timeline.');
   const ambient = isSceneAmbience(kind);
   const available = Math.min(sceneDuration, filmDuration - sceneStart);
   const lead = atSec ?? (ambient ? 0 : Math.min(0.2, available / 4));
   if (!Number.isFinite(lead) || lead < 0 || lead >= available) throw new RangeError('Geräuschzeit liegt außerhalb der Szene.');
-  const durationSec = ambient ? available - lead : Math.min(bufferDuration, SCENE_SOUND_DURATION_SEC, available - lead);
+  if (untilSec !== undefined && (!Number.isFinite(untilSec) || untilSec <= lead)) throw new RangeError('Ungültiges Geräuschende.');
+  const windowSec = Math.min(available, untilSec ?? available) - lead;
+  const durationSec = ambient ? windowSec : Math.min(bufferDuration, SCENE_SOUND_DURATION_SEC, windowSec);
   const offsetSec = sceneStart + lead, end = offsetSec + durationSec;
   const attack = Math.min(ambient ? 0.25 : 0.008, durationSec / 3);
   const release = Math.min(ambient ? 0.4 : 0.015, durationSec / 3);
