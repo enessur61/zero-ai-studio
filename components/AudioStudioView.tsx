@@ -5,7 +5,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Check, Download, FolderPlus, Loader2, Mic, Square, Upload, Volume2 } from 'lucide-react';
 import { apiRequest, requestPiperVoiceover } from '../lib/api.ts';
 import { synthesizeLocalNarration } from '../lib/localNarration.ts';
-import { synthesizeDevicePiper } from '../lib/devicePiper.ts';
+import { synthesizeDevicePiper, synthesizeCachedDevicePiper, hasVerifiedDevicePiperCache } from '../lib/devicePiper.ts';
 import { spokenGermanText } from '../lib/sceneSpeech.ts';
 import { resolveAudioModelId } from '../lib/audioModelMetadata.ts';
 import {
@@ -109,9 +109,12 @@ export function AudioStudioView({ projects, onProjectUpdated, assetToLoad, onAud
           const status = await apiRequest<{ status: string }>('/api/audio/tts/piper/status', { signal: AbortSignal.timeout(8000) });
           piperStatus = status.status;
         } catch { /* Local device may still work. */ }
+        const spoken = spokenGermanText(text);
+        const workerReady = piperStatus === 'loaded' || piperStatus === 'cached';
+        const deviceReady = !workerReady && await hasVerifiedDevicePiperCache();
         const { recording: data, engine, switched } = await synthesizeAutomaticThorsten(
-          piperStatus, typeof Worker !== 'undefined', spokenGermanText(text),
-          { device: synthesizeDevicePiper, piper: requestPiperVoiceover },
+          piperStatus, deviceReady, spoken,
+          { device: synthesizeCachedDevicePiper, piper: requestPiperVoiceover },
         );
         setVoiceRouteNotice(switched ? 'Lokale Vorbereitung fehlgeschlagen: dieselbe Thorsten-Stimme auf dem eigenen Piper-Worker.' : engine === 'device' ? 'ZERO AUTO: Thorsten lokal.' : 'ZERO AUTO: eigener Piper-Worker.');
         setAudioUrl(data.audioDataUrl);
@@ -383,7 +386,7 @@ export function AudioStudioView({ projects, onProjectUpdated, assetToLoad, onAud
           className="bg-[#11151E] border border-white/[0.08] rounded-2xl p-3 sm:p-5 space-y-4"
         >
           <h2 className="text-base font-semibold text-white">Text-to-Speech & Voiceover</h2>
-          {autoVoice && <p className="text-xs text-slate-400">AUTO wählt den geladenen eigenen Piper-Worker oder die lokale deutsche Thorsten-Stimme. Individuelle Gemini-Stimmen, mehrsprachige Texte und Regieanweisungen benötigen die ausdrückliche Gemini-Auswahl.</p>}
+          {autoVoice && <p className="text-xs text-slate-400">AUTO wählt den geprüften eigenen Piper-Worker oder den vorhandenen lokalen Thorsten-Modellcache. Keine automatischen Modell-Downloads. Individuelle Gemini-Stimmen, mehrsprachige Texte und Regieanweisungen benötigen die ausdrückliche Gemini-Auswahl.</p>}
 
           <textarea
             rows={4}

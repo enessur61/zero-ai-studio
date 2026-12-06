@@ -112,3 +112,9 @@ export function clearVideoProductionController(
 ): AbortController | null {
   return current === completed ? null : current;
 }
+/** A browser anchor click or new-tab request cannot prove the OS received a
+ * file. Retain the original validated Blob until explicit release or native
+ * share handoff. This does not claim that native share saved the file. */
+export function shouldReleaseVideoAfterHandoff(action: 'shared' | 'download-requested' | 'opened' | 'share-unavailable'): boolean {
+  return action === 'shared';
+}

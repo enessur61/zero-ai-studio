@@ -7,20 +7,68 @@ export async function verifyPinnedBytes(bytes: ArrayBuffer, size: number, sha256
   return Array.from(hash, b => b.toString(16).padStart(2, '0')).join('') === sha256;
 }
 
+function assertArtifactPin(size: number, sha256: string): void {
+  if (!Number.isSafeInteger(size) || size <= 0 || size > 100 * BLOCK || !/^[a-f0-9]{64}$/.test(sha256)) throw new Error('Ungültiger Modell-Pin.');
+}
+function artifactPartKey(url: string, size: number, sha256: string, index: number): string {
+  const part = new URL(url);
+  part.searchParams.set('__zero_pinned_part', `${sha256}-${size}-${index}`);
+  return part.href;
+}
+
+/** Read-only cache proof, including a complete set of resumable parts.
+ * Never fetch, delete, or promote bytes during production readiness. */
+export async function readCachedPinnedArtifact(url: string, size: number, sha256: string, options: {
+  cache?: Pick<Cache, 'match'>; signal: AbortSignal;
+}): Promise<ArrayBuffer | undefined> {
+  assertArtifactPin(size, sha256);
+  const { cache, signal } = options;
+  signal.throwIfAborted();
+  if (!cache) return undefined;
+  const complete = await cache.match(url);
+  signal.throwIfAborted();
+  if (complete) {
+    const bytes = await complete.arrayBuffer();
+    signal.throwIfAborted();
+    const verified = await verifyPinnedBytes(bytes, size, sha256);
+    signal.throwIfAborted();
+    if (verified) return bytes;
+  }
+  let bytes: Uint8Array<ArrayBuffer> | undefined;
+  for (let offset = 0; offset < size; offset += BLOCK) {
+    signal.throwIfAborted();
+    const stored = await cache.match(artifactPartKey(url, size, sha256, Math.floor(offset / BLOCK)));
+    signal.throwIfAborted();
+    if (!stored) return undefined;
+    const part = new Uint8Array(await stored.arrayBuffer());
+    signal.throwIfAborted();
+    if (part.byteLength !== Math.min(BLOCK, size - offset)) return undefined;
+    bytes ??= new Uint8Array(size);
+    bytes.set(part, offset);
+  }
+  signal.throwIfAborted();
+  if (!bytes) return undefined;
+  const verified = await verifyPinnedBytes(bytes.buffer, size, sha256);
+  signal.throwIfAborted();
+  return verified ? bytes.buffer : undefined;
+}
+
 /** Each complete MiB is persisted independently. Partial data is never exposed
  * as a model; only the original pinned length and SHA-256 authorize use. */
 export async function downloadPinnedArtifact(url: string, size: number, sha256: string, options: {
-  cache?: ArtifactCache; fetcher?: typeof fetch; signal: AbortSignal; progress?: DownloadProgress;
+  cache?: ArtifactCache; fetcher?: typeof fetch; signal: AbortSignal; progress?: DownloadProgress; cacheOnly?: boolean;
 }): Promise<ArrayBuffer> {
   if (!Number.isSafeInteger(size) || size <= 0 || size > 100 * BLOCK || !/^[a-f0-9]{64}$/.test(sha256)) throw new Error('Ungültiger Modell-Pin.');
   const { cache, signal, progress } = options;
+  if (options.cacheOnly) {
+    const bytes = await readCachedPinnedArtifact(url, size, sha256, { cache, signal });
+    if (!bytes) throw new Error('Geprüfter lokaler Modellcache fehlt. Kein Download gestartet.');
+    progress?.(size, size);
+    return bytes;
+  }
   const fetcher = options.fetcher ?? fetch;
   const count = Math.ceil(size / BLOCK);
-  const key = (i: number) => {
-    const part = new URL(url);
-    part.searchParams.set('__zero_pinned_part', `${sha256}-${size}-${i}`);
-    return part.href;
-  };
+  const key = (i: number) => artifactPartKey(url, size, sha256, i);
   const removeParts = async () => {
     for (let i = 0; i < count; i++) await cache?.delete(key(i)).catch(() => undefined);
   };

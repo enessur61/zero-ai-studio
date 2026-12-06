@@ -1,8 +1,29 @@
 import { devicePiperLengthScale } from './voicePerformance.ts';
 import { assertPiperText } from '../src/zero/core/mediaContracts.ts';
-import { DEVICE_PIPER_MODEL, DevicePiperPreparationError, type DevicePiperRequest, type DevicePiperResponse } from './devicePiperContract.ts';
+import { readCachedPinnedArtifact } from './resumablePinnedDownload.ts';
+import { DEVICE_PIPER_ARTIFACTS, DEVICE_PIPER_CACHE_NAME, DEVICE_PIPER_MODEL, DevicePiperPreparationError, type DevicePiperRequest, type DevicePiperResponse } from './devicePiperContract.ts';
 
-export function createDevicePiperSession(onDownloadProgress?: (label: string, percent: number) => void) {
+/** Actual cache proof, not merely browser support. Does not open/create a cache.
+ * Check one artifact at a time instead of retaining the entire model bundle. */
+export async function hasVerifiedDevicePiperCache(signal = new AbortController().signal): Promise<boolean> {
+  signal.throwIfAborted();
+  if (typeof Worker === 'undefined' || !globalThis.caches || !globalThis.crypto?.subtle) return false;
+  try {
+    const cache = { match: (url: RequestInfo | URL) => globalThis.caches.match(url, { cacheName: DEVICE_PIPER_CACHE_NAME }) };
+    for (const artifact of DEVICE_PIPER_ARTIFACTS) {
+      const bytes = await readCachedPinnedArtifact(artifact.url, artifact.size, artifact.sha256, { cache, signal });
+      signal.throwIfAborted();
+      if (!bytes) return false;
+    }
+    signal.throwIfAborted();
+    return true;
+  } catch {
+    signal.throwIfAborted();
+    return false;
+  }
+}
+
+export function createDevicePiperSession(onDownloadProgress?: (label: string, percent: number) => void, cacheOnly = false) {
   let worker: Worker | undefined;
   let busy = false;
   const dispose = () => { worker?.terminate(); worker = undefined; };
@@ -45,7 +66,7 @@ export function createDevicePiperSession(onDownloadProgress?: (label: string, pe
         lifetime.addEventListener('abort', abort, { once: true });
         if (lifetime.aborted) abort();
         else {
-          const request: DevicePiperRequest = { text, speed };
+          const request: DevicePiperRequest = { text, speed, cacheOnly };
           try { active.postMessage(request); } catch (error) { finish(error); }
         }
       });
@@ -69,6 +90,13 @@ export function createDevicePiperSession(onDownloadProgress?: (label: string, pe
 
 export async function synthesizeDevicePiper(text: string, signal?: AbortSignal) {
   const session = createDevicePiperSession();
+  try { return await session.synthesize(text, signal); }
+  finally { session.dispose(); }
+}
+
+/** AUTO must never trigger model or phonemizer downloads. */
+export async function synthesizeCachedDevicePiper(text: string, signal?: AbortSignal) {
+  const session = createDevicePiperSession(undefined, true);
   try { return await session.synthesize(text, signal); }
   finally { session.dispose(); }
 }

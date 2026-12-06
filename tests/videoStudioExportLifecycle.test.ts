@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { isCurrentVideoStudioExportOperation } from '../lib/videoStudioProjectLifecycle.ts';
-import { VideoShareOperationGate } from '../lib/videoShareLifecycle.ts';
+import { VideoShareOperationGate, shouldReleaseVideoAfterHandoff } from '../lib/videoShareLifecycle.ts';
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -76,3 +76,22 @@ function deferred<T>() {
   gate.finish(retry!);
 }
 console.log('Video Studio export lifecycle tests passed: parallel controller identity, A→B, A→B→A, audio abort, unmount, late recorder URL cleanup and retained native-share Blob.');
+
+{
+  const result = { blob: new Blob(['original verified media bytes']) };
+  const gate = new VideoShareOperationGate<typeof result>();
+  gate.setMounted(true);
+  gate.updateCurrent(result, 'A', 'A');
+  for (const action of ['download-requested', 'opened', 'share-unavailable'] as const) {
+    const operation = gate.begin(result, 'A', 'A');
+    assert.ok(operation);
+    assert.equal(shouldReleaseVideoAfterHandoff(action), false);
+    assert.equal(gate.isCurrent(operation), true);
+    assert.equal(await operation.video.blob.text(), 'original verified media bytes');
+    gate.finish(operation);
+  }
+  assert.equal(shouldReleaseVideoAfterHandoff('shared'), true);
+  const retry = gate.begin(result, 'A', 'A');
+  assert.ok(retry);
+  gate.finish(retry);
+}

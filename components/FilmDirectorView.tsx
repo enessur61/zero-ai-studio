@@ -22,7 +22,7 @@ import {
 } from 'lucide-react';
 import { ApiRequestError, PiperUnavailableError, apiRequest, requestGeminiRoleVoice, requestPiperVoiceover } from '../lib/api.ts';
 import { synthesizeLocalNarration } from '../lib/localNarration.ts';
-import { createDevicePiperSession, synthesizeDevicePiper } from '../lib/devicePiper.ts';
+import { createDevicePiperSession, synthesizeDevicePiper, hasVerifiedDevicePiperCache } from '../lib/devicePiper.ts';
 import { suggestProjectMusic } from '../lib/productionMedia.ts';
 import { audioFileDataUrl, renderFilmCast } from '../lib/filmCastAudio.ts';
 import { checkQwenAvailability, generateQwenGermanTake, prepareQwenCast, qwenRoleLabel, QWEN_ROLE_MODEL, type QwenGermanVoice } from '../lib/zeroGpuVoice.ts';
@@ -34,7 +34,7 @@ import { shareOrDownloadVideo } from '../lib/videoExport.ts';
 import { SubtitleDownloadButton } from './SubtitleDownloadButton.tsx';
 import { ObjectUrlLease } from '../lib/objectUrlLease.ts';
 import { releaseVideoPreview, retainVideoPreview } from '../lib/videoPreviewLease.ts';
-import { canStartVideoProduction, clearVideoProductionController, isVideoShareAbort, isVideoShareLeaseActive, subscribeVideoShareLease, VideoShareOperationGate } from '../lib/videoShareLifecycle.ts';
+import { shouldReleaseVideoAfterHandoff, canStartVideoProduction, clearVideoProductionController, isVideoShareAbort, isVideoShareLeaseActive, subscribeVideoShareLease, VideoShareOperationGate } from '../lib/videoShareLifecycle.ts';
 import { renderTimelineVideo, decodeAudioFromUrl, inspectVideoVoiceDuration, type VideoRenderResult } from '../lib/localVideoCompositor.ts';
 import { narratorWorkIdentity } from '../lib/filmVoicePreparation.ts';
 import { FILM_PRODUCTION_DEFAULT_DURATION_SEC, FILM_PRODUCTION_MAX_DURATION_SEC, runAutonomousFilmProduction } from '../lib/filmProductionPipeline.ts';
@@ -602,22 +602,26 @@ export function FilmDirectorView({
     if (resumeProjectId) rememberFilmProject(resumeProjectId);
     let deviceVoice: ReturnType<typeof createDevicePiperSession> | undefined;
     let autoPiperStatus: unknown;
+    let deviceCacheVerified = false;
     let usePiperAlternate = false;
     try {
-      if (!resumeProjectId && !localFinish && autoVoice) {
+      if (!resumeProjectId && !localFinish && autoVoice && useVoice) {
         setProductionProgress({ percent: 2, label: 'ZERO AUTO prüft die kostenlose Thorsten-Stimme …' });
         const probeSignal = AbortSignal.any([abortController.signal, AbortSignal.timeout(8000)]);
         try {
           const status = await apiRequest<{ status: string }>('/api/audio/tts/piper/status', { signal: probeSignal });
           autoPiperStatus = status.status;
         } catch { abortController.signal.throwIfAborted(); }
-        const automatic = chooseAutomaticFilmVoice(autoPiperStatus, Boolean(prewarmedAudioContext && typeof Worker !== 'undefined'));
-        if (!automatic) throw new Error('ZERO AUTO: Keine verfügbare Thorsten-Stimme. Keine kostenpflichtige oder synthetische Ersatzstimme gestartet.');
+        const workerReady = chooseAutomaticFilmVoice(autoPiperStatus, false) === 'piper';
+        deviceCacheVerified = !workerReady && Boolean(prewarmedAudioContext) &&
+          await hasVerifiedDevicePiperCache(abortController.signal);
+        const automatic = chooseAutomaticFilmVoice(autoPiperStatus, deviceCacheVerified);
+        if (!automatic) throw new Error('ZERO AUTO: Kein verifizierter Thorsten-Modellcache verfügbar. Keine Downloads oder Ersatzstimmen gestartet.');
         selectedVoice = automatic;
       }
       deviceVoice = selectedVoice === 'device' ? createDevicePiperSession((label, percent) => {
         if (isCurrentProduction()) setProductionProgress(current => ({ ...current, label: label + ' · ' + percent + '% geladen' }));
-      }) : undefined;
+      }, true) : undefined;
       const voiceTimingContext = prewarmedAudioContext;
       const voiceDurations = new Map<string, number>();
       const measureVoiceDuration = voiceTimingContext ? async (url: string, signal?: AbortSignal) => {
@@ -682,6 +686,10 @@ export function FilmDirectorView({
         }
         if ((selectedVoice === 'device' || selectedVoice === 'local') && (!voiceTimingContext || typeof Worker === 'undefined')) {
           throw new Error('Lokale Stimme: AudioContext oder Web Worker im Browser nicht verfügbar.');
+        }
+        if (selectedVoice === 'device' && !deviceCacheVerified) {
+          deviceCacheVerified = await hasVerifiedDevicePiperCache(signal);
+          if (!deviceCacheVerified) throw new Error('Lokaler Thorsten-Modellcache fehlt oder ist beschädigt. Kein Download gestartet.');
         }
         signal?.throwIfAborted();
       }
@@ -1609,7 +1617,7 @@ export function FilmDirectorView({
           </label>
           {voiceMode === 'qwen' && <p className="text-xs text-slate-400">Öffentlicher kostenloser ZeroGPU-Space: Sprechertexte werden übermittelt. Erzähler Ryan; Figuren Ryan oder Vivian. Fertige Aufnahmen werden archiviert. Kein lokaler Modell-Download; bei erschöpftem Kontingent Episode fortsetzen.</p>}
           {voiceMode === 'gemini' && <p role="status" className="text-xs text-slate-400">{geminiVoiceStatus}</p>}
-          {autoVoice && <p className="text-xs text-slate-400">ZERO prüft den eigenen Piper-Worker und wählt sonst Thorsten auf dem Gerät. Keine öffentliche Sprach-KI ohne Rollenfreigabe. Ein lokaler Modell-Download kann erforderlich sein.</p>}
+          {autoVoice && <p className="text-xs text-slate-400">ZERO prüft den eigenen Piper-Worker und den vorhandenen Gerätecache. Keine öffentliche Sprach-KI ohne Rollenfreigabe. Die Filmproduktion lädt keine neuen Modelle herunter.</p>}
           {!autoVoice && voiceMode === 'device' && <p className="text-xs text-slate-400">Beim ersten Einsatz lädt ZERO das Sprachmodell und die Aussprache-Dateien. Der Sprechertext wird auf deinem Gerät verarbeitet.</p>}
           {voiceMode === 'piper' && <p role="status" className="text-xs text-slate-400">{piperStatus}</p>}
           <label className="flex items-center gap-2 text-xs text-slate-300 min-h-[40px] cursor-pointer">
@@ -1660,7 +1668,7 @@ export function FilmDirectorView({
             <div className="space-y-2 rounded-xl border border-amber-400/20 p-3">
               <p className="text-xs text-slate-300">Sprachdienst nicht verfügbar? Setze dieselbe Episode mit einer lokalen Ersatzstimme für fehlende Rollen fort. Fertige Aufnahmen bleiben erhalten. Fehlende Figuren erhalten dieselbe lokale Stimme; keine neuen Qwen-/Gemini-Sprachaufträge. Videoclips werden weiterhin im gewählten Produktionsmodus erzeugt.</p>
               <button type="button" disabled={directing} onClick={() => void produceFilm(activeProject.id, undefined, 'device')}
-                className="w-full min-h-[44px] rounded-lg border border-blue-400/40 text-xs text-blue-200 disabled:opacity-40">Episode mit lokalem Thorsten fortsetzen (erster Einsatz: Modell-Download)</button>
+                className="w-full min-h-[44px] rounded-lg border border-blue-400/40 text-xs text-blue-200 disabled:opacity-40">Episode mit lokalem Thorsten fortsetzen (geprüfter Modellcache erforderlich)</button>
               <button type="button" disabled={directing} onClick={() => void produceFilm(activeProject.id, undefined, 'local')}
                 className="w-full min-h-[44px] rounded-lg border border-white/10 text-xs text-slate-300 disabled:opacity-40">Episode mit einfacher lokaler eSpeak-Stimme fortsetzen</button>
             </div>
@@ -1761,17 +1769,19 @@ export function FilmDirectorView({
                         setProductionExportMessage('Safari konnte die Datei nicht über das Teilen-Menü übergeben. Du kannst den Download in einem zweiten Schritt ausdrücklich versuchen.');
                         return;
                       }
-                      setDownloadFallbackAvailable(false);
+                      const release = shouldReleaseVideoAfterHandoff(action);
+                      setDownloadFallbackAvailable(!release);
                       setProductionExportMessage(action === 'shared'
                         ? 'MP4 an das Teilen-Menü übergeben. Die temporäre Vorschau wurde freigegeben.'
                         : action === 'opened'
-                          ? 'Safari wurde gebeten, das MP4 in einem neuen Tab zu öffnen. Dort kannst du das Video über das Teilen-Menü sichern.'
-                          : 'Safari wurde zum Download aufgefordert. Ob der Download gestartet oder abgeschlossen wurde, kann ZERO nicht feststellen. Die Vorschau wurde freigegeben.');
-                      // Only clear the exact export that was handed off;
-                      // a newer render or project switch must not be changed by
-                      // a stale completion from an older share sheet.
-                      setProductionVideo(null);
-                      setProductionVideoProjectId((current) => current === projectId ? '' : current);
+                          ? 'Safari wurde gebeten, das MP4 in einem neuen Tab zu öffnen. Die Vorschau bleibt für einen erneuten Versuch erhalten.'
+                          : 'Safari wurde zum Download aufgefordert. Der Abschluss ist unbestätigt; die geprüfte MP4 bleibt für einen erneuten Versuch erhalten.');
+                      // A dispatched anchor click is not a confirmed handoff.
+                      // Release only the exact export passed to native share.
+                      if (release) {
+                        setProductionVideo(null);
+                        setProductionVideoProjectId((current) => current === projectId ? '' : current);
+                      }
                     }
                   } catch (exportError) {
                     if (isVideoShareAbort(exportError)) {
@@ -1818,12 +1828,10 @@ export function FilmDirectorView({
                           skipNativeShare: true,
                         });
                         if (videoShareGateRef.current.isCurrent(operation)) {
-                          setDownloadFallbackAvailable(false);
+                          setDownloadFallbackAvailable(true);
                           setProductionExportMessage(action === 'opened'
-                            ? 'Safari wurde gebeten, das MP4 in einem neuen Tab zu öffnen. Nutze dort das Teilen-Menü zum Sichern.'
-                            : 'Safari wurde zum Download aufgefordert. Ob der Download gestartet oder abgeschlossen wurde, kann ZERO nicht feststellen.');
-                          setProductionVideo(null);
-                          setProductionVideoProjectId((current) => current === projectId ? '' : current);
+                            ? 'Safari wurde gebeten, das MP4 in einem neuen Tab zu öffnen. Die Vorschau bleibt erhalten.'
+                            : 'Safari wurde zum Download aufgefordert. Der Abschluss ist unbestätigt; die geprüfte MP4 bleibt erhalten.');
                         }
                       } catch (exportError) {
                         if (isVideoShareAbort(exportError)) {
@@ -1847,6 +1855,12 @@ export function FilmDirectorView({
                   >
                     {videoShareInProgress ? 'Download wird vorbereitet…' : 'Download über Safari versuchen'}
                   </button>
+                  <button type="button" disabled={videoShareInProgress} onClick={() => {
+                    setProductionVideo(null);
+                    setProductionVideoProjectId('');
+                    setDownloadFallbackAvailable(false);
+                    setProductionExportMessage('Vorschau auf deinen Wunsch freigegeben. Der Speichererfolg wurde nicht automatisch überprüft.');
+                  }} className="min-h-[40px] rounded-lg border border-white/10 px-3 text-xs text-slate-300 disabled:opacity-40">Vorschau freigeben</button>
                 </div>
               )}
             </div>

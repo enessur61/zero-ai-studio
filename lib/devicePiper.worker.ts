@@ -3,31 +3,25 @@ import { downloadPinnedArtifact } from './resumablePinnedDownload.ts';
 import { env, InferenceSession, Tensor } from 'onnxruntime-web/wasm';
 import ortWasm from '../node_modules/onnxruntime-web/dist/ort-wasm-simd-threaded.wasm?url';
 import ortLoader from '../node_modules/onnxruntime-web/dist/ort-wasm-simd-threaded.mjs?url';
-import { DEVICE_PIPER_MAX_TEXT, DEVICE_PIPER_MODEL_BYTES, DEVICE_PIPER_MODEL_SHA256, DEVICE_PIPER_MODEL_URL, type DevicePiperRequest, type DevicePiperResponse } from './devicePiperContract.ts';
+import { DEVICE_PIPER_MAX_TEXT, DEVICE_PIPER_MODEL_BYTES, DEVICE_PIPER_MODEL_SHA256, DEVICE_PIPER_MODEL_URL, DEVICE_PIPER_CACHE_NAME, phonemizerBase, phonemizerFiles, type DevicePiperRequest, type DevicePiperResponse } from './devicePiperContract.ts';
 
 const sampleRate = 22_050;
-const cacheName = 'zero-device-piper-cc0-v1';
+const cacheName = DEVICE_PIPER_CACHE_NAME;
 let session: Promise<InferenceSession> | undefined;
 let phonemizer: Promise<{ script: string; wasm: string; data: string }> | undefined;
 // End users obtain these artifacts from the publisher's immutable npm release.
 // This keeps the GPL eSpeak-linked runtime out of ZERO's distributed bundles.
-const phonemizerBase = 'https://cdn.jsdelivr.net/npm/@diffusionstudio/piper-wasm@1.0.0/build/piper_phonemize';
-const phonemizerFiles = {
-  js: [120_714, 'fef0c2fc442d24fdef5c7c7cc37d5da2314407640fe11ab1bfe347c723dff19b'],
-  wasm: [635_212, 'b777cd107a91d2bcc6a1ea46f2c26a662a7407394fe84589198aeaa83dd7a9d6'],
-  data: [18_077_249, '29f1025eb23a5b5c192cd14a6efbce4509402ff265405072ee6f7d1a09b78f8c'],
-} as const;
 
 env.wasm.numThreads = 1;
 env.wasm.proxy = false;
 env.wasm.wasmPaths = { wasm: ortWasm, mjs: ortLoader };
 
-async function loadPinned(url: string, size: number, sha256: string): Promise<ArrayBuffer> {
+async function loadPinned(url: string, size: number, sha256: string, cacheOnly: boolean): Promise<ArrayBuffer> {
   const cache = await globalThis.caches?.open(cacheName).catch(() => undefined);
   let lastPercent = -1;
   const downloadLabel = url === DEVICE_PIPER_MODEL_URL ? 'Thorsten ONNX' : 'Thorsten Aussprache · ' + url.split('.').pop();
   return downloadPinnedArtifact(url, size, sha256, {
-    cache, signal: AbortSignal.timeout(90_000),
+    cache, cacheOnly, signal: AbortSignal.timeout(90_000),
     progress(received, total) {
       const percent = Math.floor(received * 100 / total);
       if (percent === lastPercent) return;
@@ -38,11 +32,11 @@ async function loadPinned(url: string, size: number, sha256: string): Promise<Ar
   });
 }
 
-async function getPhonemeIds(text: string): Promise<bigint[]> {
+async function getPhonemeIds(text: string, cacheOnly: boolean): Promise<bigint[]> {
   const files = await (phonemizer ??= (async () => {
     const load = (extension: keyof typeof phonemizerFiles) => {
       const [size, sha256] = phonemizerFiles[extension];
-      return loadPinned(`${phonemizerBase}.${extension}`, size, sha256);
+      return loadPinned(`${phonemizerBase}.${extension}`, size, sha256, cacheOnly);
     };
     const [script, wasm, data] = await Promise.all([load('js'), load('wasm'), load('data')]);
     // The pinned package ships a classic script. Export its factory for the module worker.
@@ -95,9 +89,9 @@ self.onmessage = async ({ data }: MessageEvent<DevicePiperRequest>) => {
     if (!text || text.length > DEVICE_PIPER_MAX_TEXT) throw new Error('Thorsten benötigt zwischen 1 und 1.600 Zeichen pro Aufnahme.');
     const lengthScale = devicePiperLengthScale(data.speed);
     preparing = true;
-    session ??= loadPinned(DEVICE_PIPER_MODEL_URL, DEVICE_PIPER_MODEL_BYTES, DEVICE_PIPER_MODEL_SHA256).then(bytes => InferenceSession.create(bytes, { executionProviders: ['wasm'] }));
+    session ??= loadPinned(DEVICE_PIPER_MODEL_URL, DEVICE_PIPER_MODEL_BYTES, DEVICE_PIPER_MODEL_SHA256, data.cacheOnly === true).then(bytes => InferenceSession.create(bytes, { executionProviders: ['wasm'] }));
     const voice = await session;
-    const ids = await getPhonemeIds(text);
+    const ids = await getPhonemeIds(text, data.cacheOnly === true);
     preparing = false;
     const output = await voice.run({
       input: new Tensor('int64', BigInt64Array.from(ids), [1, ids.length]),

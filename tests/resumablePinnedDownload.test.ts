@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { downloadPinnedArtifact } from '../lib/resumablePinnedDownload.ts';
+import { downloadPinnedArtifact, readCachedPinnedArtifact } from '../lib/resumablePinnedDownload.ts';
 const block = 1024 * 1024;
 const data = new Uint8Array(block * 2 + 23).map((_, i) => i % 251);
 const hash = createHash('sha256').update(data).digest('hex');
@@ -58,4 +58,42 @@ test('missing cache is safe and complete length is mandatory', async () => {
   const actual = await downloadPinnedArtifact(url, data.length, hash, { signal: signal(), fetcher: async () => streamPart(data) });
   assert.deepEqual(new Uint8Array(actual), data);
   await assert.rejects(downloadPinnedArtifact(url, data.length, hash, { signal: signal(), fetcher: async () => streamPart(new Uint8Array(data.length + 1)) }), /Größe/);
+});
+
+test('cache-only uses fully verified artifacts, never fetches or mutates a cache', async () => {
+  const cache = memoryCache();
+  let requests = 0;
+  const fetcher = async () => { requests++; throw Error('network forbidden'); };
+  const options = { cache, signal: signal(), fetcher, cacheOnly: true };
+  await assert.rejects(downloadPinnedArtifact(url, data.length, hash, options), /Kein Download/);
+  assert.equal(cache.items.size, 0);
+  cache.items.set(url, new Response(data));
+  assert.deepEqual(new Uint8Array(await downloadPinnedArtifact(url, data.length, hash, options)), data);
+  const corrupt = data.slice(); corrupt[10] ^= 1;
+  cache.items.set(url, new Response(corrupt));
+  await assert.rejects(downloadPinnedArtifact(url, data.length, hash, options), /Kein Download/);
+  assert.deepEqual(new Uint8Array(await cache.items.get(url)!.clone().arrayBuffer()), corrupt);
+  assert.equal(requests, 0);
+});
+test('read-only proof recovers complete resumable parts but not incomplete or corrupt parts', async () => {
+  const cache = memoryCache();
+  const key = (i: number) => {
+    const part = new URL(url); part.searchParams.set('__zero_pinned_part', `${hash}-${data.length}-${i}`); return part.href;
+  };
+  for (let i=0;i<2;i++) cache.items.set(key(i),new Response(data.slice(i*block,(i+1)*block)));
+  assert.equal(await readCachedPinnedArtifact(url,data.length,hash,{cache,signal:signal()}),undefined);
+  cache.items.set(key(2),new Response(data.slice(2*block)));
+  assert.deepEqual(new Uint8Array((await readCachedPinnedArtifact(url,data.length,hash,{cache,signal:signal()}))!),data);
+  assert.equal(cache.items.size,3);
+  cache.items.set(key(2),new Response(new Uint8Array(23)));
+  assert.equal(await readCachedPinnedArtifact(url,data.length,hash,{cache,signal:signal()}),undefined);
+  assert.equal(cache.items.size,3);
+  const abort = new AbortController();abort.abort();
+  await assert.rejects(readCachedPinnedArtifact(url,data.length,hash,{cache,signal:abort.signal}),{name:'AbortError'});
+});
+
+test('cache-only proof honors an abort during a cache read and leaves all data untouched', async () => {
+  const controller = new AbortController();
+  const cache = { match: async () => { controller.abort(); return new Response(data); } };
+  await assert.rejects(readCachedPinnedArtifact(url,data.length,hash,{cache,signal:controller.signal}),{name:'AbortError'});
 });
