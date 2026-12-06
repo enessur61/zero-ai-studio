@@ -319,3 +319,38 @@ test('source transfer rejects unsafe paths, conflicting entries and symlink cach
   const linked = join(f.dir, 'linked'); symlinkSync(f.cache, linked);
   assert.match(f.run('hydrate', f.packet, join(linked, 'snapshot')).stderr, /Linked destination parent/);
 });
+
+test('SHA cache reuses verified bytes across renamed paths and independent pinned snapshots', t => {
+  const f = transferFixture(t);
+  const data = Buffer.from('same source\n');
+  const original = f.entry('old.mjs', data);
+  const store = join(f.dir, 'blobs'); mkdirSync(store);
+  f.setManifest([original]); f.setPacket({ [original.sha]: data.toString('base64') });
+  f.ok('hydrate', f.packet, join(f.dir, 'first'), '--blob-cache', store);
+  assert.deepEqual(readFileSync(join(store, original.sha)), data);
+  const next = 'b'.repeat(40);
+  writeFileSync(f.manifest, JSON.stringify({ version: 1, base: next, files: [{ ...original, path: 'renamed/new.mjs', mode: '100755' }] }));
+  assert.equal(f.ok('plan', '--blob-cache', store).missingBytes, 0);
+  f.setPacket({}, next);
+  const result = f.ok('hydrate', f.packet, join(f.dir, 'second'), '--blob-cache', store);
+  assert.equal(result.reusedFiles, 1);
+  assert.deepEqual(readFileSync(join(f.dir, 'second/renamed/new.mjs')), data);
+});
+test('SHA cache does not trust corrupt or linked entries and never overwrites them', t => {
+  const f = transferFixture(t);
+  const data = Buffer.from('source'); const file = f.entry('source.mjs', data);
+  const store = join(f.dir, 'blobs'); mkdirSync(store);
+  f.setManifest([file]); f.setPacket({ [file.sha]: data.toString('base64') });
+  const entry = join(store, file.sha);
+  writeFileSync(entry, 'tamper');
+  assert.equal(f.ok('plan', '--blob-cache', store).missingBytes, data.length);
+  const result = f.ok('hydrate', f.packet, join(f.dir, 'snapshot'), '--blob-cache', store);
+  assert.equal(result.cacheConflicts, 1);
+  assert.equal(readFileSync(entry, 'utf8'), 'tamper');
+  rmSync(entry); const outside = join(f.dir, 'outside'); writeFileSync(outside, data); symlinkSync(outside, entry);
+  assert.equal(f.ok('plan', '--blob-cache', store).missingBytes, data.length);
+  assert.equal(f.ok('hydrate', f.packet, join(f.dir, 'second'), '--blob-cache', store).cacheConflicts, 1);
+  assert.deepEqual(readFileSync(outside), data);
+  const linked = join(f.dir, 'linked-store'); symlinkSync(store, linked);
+  assert.match(f.run('plan', '--blob-cache', linked).stderr, /Invalid blob cache/);
+});

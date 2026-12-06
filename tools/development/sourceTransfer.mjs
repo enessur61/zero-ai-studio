@@ -27,19 +27,26 @@ function manifest(path) {
 function matches(f, data) {
   return data.length === f.size && createHash('sha1').update(`blob ${data.length}\0`).update(data).digest('hex') === f.sha;
 }
-function cached(m, roots) {
+function verifiedFile(path, f) {
+  try {
+    const stat = lstatSync(path);
+    if (!stat.isFile() || stat.size !== f.size || realpathSync(path) !== path) return;
+    const data = readFileSync(path);
+    if (matches(f, data)) return data;
+  } catch { /* Missing, stale or inaccessible source is not reusable. */ }
+}
+function cached(m, roots, blobCache) {
   const blobs = new Map();
   const directories = roots.map(root => realpathSync(root));
   for (const f of m.files) {
     if (blobs.has(f.sha)) continue;
+    if (blobCache) {
+      const data = verifiedFile(join(blobCache, f.sha), f);
+      if (data) { blobs.set(f.sha, data); continue; }
+    }
     for (const root of directories) {
-      const path = join(root, f.path);
-      try {
-        const stat = lstatSync(path);
-        if (!stat.isFile() || stat.size !== f.size || realpathSync(path) !== path) continue;
-        const data = readFileSync(path);
-        if (matches(f, data)) { blobs.set(f.sha, data); break; }
-      } catch { /* Missing, stale or inaccessible source is not reusable. */ }
+      const data = verifiedFile(join(root, f.path), f);
+      if (data) { blobs.set(f.sha, data); break; }
     }
   }
   return blobs;
@@ -53,7 +60,17 @@ const [mode, manifestPath, ...args] = process.argv.slice(2);
 if (!manifestPath || !['plan', 'hydrate'].includes(mode) || (mode === 'hydrate' && args.length < 2)) fail('Use sourceTransfer.mjs plan <manifest> [cache...] or hydrate <manifest> <packet> <new-directory> [cache...]');
 const m = manifest(manifestPath);
 const [packetPath, destination, ...cacheRoots] = mode === 'hydrate' ? args : [];
-const blobs = cached(m, mode === 'plan' ? args : cacheRoots);
+const roots = mode === 'plan' ? args : cacheRoots;
+let blobCache;
+const flag = roots.indexOf('--blob-cache');
+if (flag !== -1) {
+  const path = roots[flag + 1];
+  if (!path || path.startsWith('--') || roots.lastIndexOf('--blob-cache') !== flag) fail('Invalid blob cache argument');
+  blobCache = resolve(path);
+  if (!lstatSync(blobCache).isDirectory() || realpathSync(blobCache) !== blobCache) fail('Invalid blob cache directory');
+  roots.splice(flag, 2);
+}
+const blobs = cached(m, roots, blobCache);
 const summary = plan(m, blobs);
 if (mode === 'plan') console.log(JSON.stringify(summary));
 else {
@@ -75,5 +92,16 @@ else {
     mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
     writeFileSync(path, blobs.get(f.sha), { flag: 'wx', mode: f.mode === '100755' ? 0o700 : 0o600 });
   }
-  console.log(JSON.stringify({ ...summary, hydratedFiles: m.files.length, packetBlobs: Object.keys(packet.blobs).length, fullCheckout: false, testsVerified: false }));
+  // Populate only after the complete packet and snapshot have been verified.
+  // An existing corrupt entry is reported, not overwritten or followed.
+  let cachedBlobs = 0, cacheConflicts = 0;
+  if (blobCache) for (const [key, data] of blobs) {
+    const path = join(blobCache, key);
+    try { writeFileSync(path, data, { flag: 'wx', mode: 0o600 }); cachedBlobs++; }
+    catch (error) {
+      if (error?.code !== 'EEXIST') throw error;
+      if (!verifiedFile(path, { sha: key, size: data.length })) cacheConflicts++;
+    }
+  }
+  console.log(JSON.stringify({ ...summary, ...(blobCache && { cachedBlobs, cacheConflicts }), hydratedFiles: m.files.length, packetBlobs: Object.keys(packet.blobs).length, fullCheckout: false, testsVerified: false }));
 }
