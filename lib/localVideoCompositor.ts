@@ -1,6 +1,6 @@
 import type { ExportRecoveryOptions, StoredMp4 } from './videoExportCheckpoint.ts';
 import { paintLocalShot, singleSceneCharacterKey } from './localShotComposition.mjs';
-import { compileLocalEdit, focusedCover, localTransitionKind, drawLocalTransition, type LocalFocus } from './localSceneEdit.mjs';
+import { compileLocalEdit, focusedCover, localTransitionKind, localRhythmFrames, drawLocalTransition, type LocalFocus } from './localSceneEdit.mjs';
 import { compileVisualEffects, drawVisualEffects, type VisualEffectPlan } from './proceduralMedia.mjs';
 import { isSceneAmbience, renderSceneSoundBed, planSceneSound, resolveSceneSounds, SCENE_SOUND_SAMPLE_RATE, type SceneSound } from './sceneSound.ts';
 import { cinematicCamera, hasActorDialogue, mouthAtFrame, speechMouthFrames, sceneTransitionAlphas } from './cinematicMotion.ts';
@@ -978,7 +978,8 @@ export async function renderTimelineVideo(
         } catch { onVideoFailure(); }
       }
       const sceneFrames = framePlan[sIdx].frameCount;
-      const { transitionFrames, introFadeFrames } = planSceneEdit(sIdx > 0 ? renderScenes[sIdx - 1] : undefined, scene, sceneFrames, fps);
+      const { transitionFrames: baselineTransition, introFadeFrames } = planSceneEdit(sIdx > 0 ? renderScenes[sIdx - 1] : undefined, scene, sceneFrames, fps);
+      const transitionFrames = localRhythmFrames(scene.videoPrompt, baselineTransition, sceneFrames, fps, options.requireFullSceneClips, Boolean(renderScenes[sIdx - 1]?.videoUrl), Boolean(scene.videoUrl));
       const lastSceneFrame = frameIndex + sceneFrames - 1;
 
       for (let f = 0; f < sceneFrames; f++) {

@@ -120,7 +120,11 @@
         "lib/videoSubtitles.ts",
         "src/zero/vendor/d3-ease/sin.mjs",
         "src/zero/vendor/d3-ease/cubic.mjs",
-        "tests/mediaFusionV2.test.mjs"
+        "tests/mediaFusionV2.test.mjs",
+        "lib/actorMotionTrack.mjs",
+        "lib/actorMotionTrack.d.mts",
+        "src/zero/vendor/d3-ease/quad.mjs",
+        "tests/advancedMotionMedia.test.mjs"
       ],
       "tests": [
         "tests/cpuMp4Selection.test.ts",
@@ -150,7 +154,8 @@
         "tests/mediaFusionV2.test.mjs",
         "tests/videoSubtitles.test.ts",
         "tests/narrativeFaceMotion.test.ts",
-        "tests/narrativeScene3d.test.ts"
+        "tests/narrativeScene3d.test.ts",
+        "tests/advancedMotionMedia.test.mjs"
       ]
     },
     {

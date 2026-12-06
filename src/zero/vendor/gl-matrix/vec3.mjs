@@ -69,3 +69,25 @@ export function lerp(out, a, b, t) {
   out[2] = az + t * (b[2] - az);
   return out;
 }
+
+// Original gl-matrix vec3.subtract, scale, scaleAndAdd, same source revision and MIT license above.
+export function subtract(out, a, b) {
+  out[0] = a[0] - b[0];
+  out[1] = a[1] - b[1];
+  out[2] = a[2] - b[2];
+  return out;
+}
+
+export function scale(out, a, b) {
+  out[0] = a[0] * b;
+  out[1] = a[1] * b;
+  out[2] = a[2] * b;
+  return out;
+}
+
+export function scaleAndAdd(out, a, b, scale) {
+  out[0] = a[0] + b[0] * scale;
+  out[1] = a[1] + b[1] * scale;
+  out[2] = a[2] + b[2] * scale;
+  return out;
+}
