@@ -1,3 +1,4 @@
+import { paintLocalShot, singleSceneCharacterKey } from './localShotComposition.mjs';
 import { compileLocalEdit, focusedCover, localTransitionKind, drawLocalTransition, type LocalFocus } from './localSceneEdit.mjs';
 import { compileVisualEffects, drawVisualEffects, type VisualEffectPlan } from './proceduralMedia.mjs';
 import { isSceneAmbience, renderSceneSoundBed, planSceneSound, resolveSceneSounds, SCENE_SOUND_SAMPLE_RATE, type SceneSound } from './sceneSound.ts';
@@ -236,15 +237,8 @@ function drawCoverFrame(
 
   if (!img) {
     sceneLayer.draw(ctx, alpha, (ctx) => {
-      if (camera.zoom !== 1) {
-        ctx.translate(width * (0.5 + camera.x), height * (0.5 + camera.y));
-        ctx.scale(camera.zoom, camera.zoom);
-        ctx.translate(-width / 2, -height / 2);
-      }
-      // Offline, deterministic motion graphics. This is a genuine animated
-      // scene render, not a claim of photorealistic generative footage.
-      ctx.save();
-      try {
+      // Geometry follows the camera; particles and finishing stay in output space.
+      paintLocalShot(ctx, width, height, camera, ctx => {
         drawProceduralScene({
         ctx,
         width,
@@ -261,8 +255,7 @@ function drawCoverFrame(
         mouthOpen,
         sceneText: subtitle,
         });
-      } finally { ctx.restore(); }
-      drawVisualEffects(ctx, width, height, progress, durationSec, effects);
+      }, ctx => drawVisualEffects(ctx, width, height, progress, durationSec, effects));
     });
   } else {
     const paintMedia = (ctx: CanvasRenderingContext2D) => {
@@ -990,7 +983,7 @@ export async function renderTimelineVideo(
             previousScene.timeOfDay,
             previousScene.imagePrompt + ' ' + previousScene.videoPrompt,
             previousScene.durationSec,
-            previousScene.characterIds?.[0],
+            singleSceneCharacterKey(previousScene.characterIds),
             voiceMouthByScene.has(sIdx - 1) ? previousScene.videoPrompt + ' spricht' : previousScene.videoPrompt,
             0,
             visualEffectsByScene[sIdx - 1],
@@ -1013,7 +1006,7 @@ export async function renderTimelineVideo(
             scene.timeOfDay,
             scene.imagePrompt + ' ' + scene.videoPrompt,
             scene.durationSec,
-            scene.characterIds?.[0],
+            singleSceneCharacterKey(scene.characterIds),
             voiceMouthByScene.has(sIdx) ? scene.videoPrompt + ' spricht' : scene.videoPrompt,
             mouthAtFrame(voiceMouthByScene.get(sIdx), f),
             visualEffectsByScene[sIdx],
@@ -1037,7 +1030,7 @@ export async function renderTimelineVideo(
             scene.timeOfDay,
             scene.imagePrompt + ' ' + scene.videoPrompt,
             scene.durationSec,
-            scene.characterIds?.[0],
+            singleSceneCharacterKey(scene.characterIds),
             voiceMouthByScene.has(sIdx) ? scene.videoPrompt + ' spricht' : scene.videoPrompt,
             mouthAtFrame(voiceMouthByScene.get(sIdx), f),
             visualEffectsByScene[sIdx],

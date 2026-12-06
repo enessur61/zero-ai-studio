@@ -1,8 +1,8 @@
-import { resolveLightCue, stageLighting, shadeStageFace, speechGesture, type StageLighting } from './cinematicPerformance.mjs';
+import { resolveLightCue, stageLighting, shadeStageFace, speechGesture, stageCostume, type StageLighting } from './cinematicPerformance.mjs';
 import { compileSpatialStage, spatialCamera, spatialJoint, spatialSet } from './spatialStage.mjs';
 import { usesJointRig } from './proceduralMedia.mjs';
 import { resolveWalkProfile } from './animationTracks.ts';
-import { narrativeDoorOpening, narrativeDoorStage, narrativePose, narrativeReaction, resolveNarrativeAction } from './narrativeActionMotion.ts';
+import { narrativeCostumeAccent, narrativeDoorOpening, narrativeDoorStage, narrativePose, narrativeReaction, resolveNarrativeAction } from './narrativeActionMotion.ts';
 
 // A compact CPU-rendered perspective stage, independent of WebGL and model downloads.
 // This is an authored low-poly animation, not neural image/video generation.
@@ -113,12 +113,13 @@ function paint(ctx:CanvasRenderingContext2D,camera:NarrativeCamera3d,faces:Face[
 
 /** A complete moving stage, with a perspective camera, depth-ordered geometry,
  * independently jointed arms/legs, lit meshes and a hinged door. */
-export function drawNarrativeScene3d(ctx:CanvasRenderingContext2D,width:number,height:number,progress:number,context:string,durationSec=4,location='',sceneText='',mouthOpen=0):boolean {
+export function drawNarrativeScene3d(ctx:CanvasRenderingContext2D,width:number,height:number,progress:number,context:string,durationSec=4,location='',sceneText='',mouthOpen=0,characterKey?:string):boolean {
   if(!usesNarrativeScene3d(context)||!Number.isFinite(width)||!Number.isFinite(height)||width<1||height<1)return false;
   const action=resolveNarrativeAction(context);if(!action)return false;
   const p=clamp(Number.isFinite(progress)?progress:0),duration=Number.isFinite(durationSec)&&durationSec>0?Math.min(durationSec,1200):4,t=p*duration;
   const spatial=compileSpatialStage(context),jointRig=usesJointRig(context);
   const lighting=stageLighting(resolveLightCue(context),p,duration),gesture=speechGesture(context,action,mouthOpen);
+  const costume=stageCostume(characterKey ? narrativeCostumeAccent(characterKey) : undefined);
   const walkProfile=action==='walk'?resolveWalkProfile(context):undefined;
   const pose=narrativePose(action,p,duration,context),reaction=action==='reaction'?narrativeReaction(context,p,duration):{lean:0,lift:0,gaze:0,alert:0};
   const apartment=/wohnung|apartment|wohnzimmer|living room|küche|kitchen/i.test(location)&&action!=='door';
@@ -191,11 +192,11 @@ export function drawNarrativeScene3d(ctx:CanvasRenderingContext2D,width:number,h
     rh=add(mul(rh,1-stage.contact),mul(doorRig.handle,stage.contact));
   }
   const re=add(mean([right,rh]),[0.11,-0.08,0.075]);
-  for(const [a,legacy,c] of [[left,le,lh],[right,re,rh]] as [Vec,Vec,Vec][]){const b=jointRig?spatialJoint(a,c,legacy,0.30,0.28):legacy;limb(actor,a,b,0.09,0.072,hoodie);limb(actor,b,c,0.072,0.052,hoodie);ellipsoid(actor,c,[0.064,0.07,0.052],skin,0,4,8);}
+  for(const [a,legacy,c] of [[left,le,lh],[right,re,rh]] as [Vec,Vec,Vec][]){const b=jointRig?spatialJoint(a,c,legacy,0.30,0.28):legacy;limb(actor,a,b,0.09,0.072,hoodie);limb(actor,b,c,0.072,0.052,costume.sleeve);ellipsoid(actor,c,[0.064,0.07,0.052],skin,0,4,8);}
   const local=(v:Vec):Vec=>add(head,[Math.cos(yaw)*v[0]+Math.sin(yaw)*v[2],v[1],-Math.sin(yaw)*v[0]+Math.cos(yaw)*v[2]]);
   // Hood is an open mesh, not a second solid sphere intersecting the face.
   const hoodVertex=(ring:number,i:number):Vec=>{const angle=2.03*ring/8,theta=i*Math.PI/10;return local([0.197*Math.sin(angle)*Math.cos(theta),0.237*Math.sin(angle)*Math.sin(theta),0.181*Math.cos(angle)]);};
-  for(let ring=0;ring<8;ring++)for(let i=0;i<20;i++)face(actor,ring===0?[hoodVertex(0,i),hoodVertex(1,i),hoodVertex(1,i+1)]:[hoodVertex(ring,i),hoodVertex(ring+1,i),hoodVertex(ring+1,i+1),hoodVertex(ring,i+1)],rgb(27,35,48),head);
+  for(let ring=0;ring<8;ring++)for(let i=0;i<20;i++)face(actor,ring===0?[hoodVertex(0,i),hoodVertex(1,i),hoodVertex(1,i+1)]:[hoodVertex(ring,i),hoodVertex(ring+1,i),hoodVertex(ring+1,i+1),hoodVertex(ring,i+1)],costume.hood,head);
   for(let i=0;i<20;i++){
     const inner=(j:number)=>local([0.138*Math.cos(j*Math.PI/10),0.18*Math.sin(j*Math.PI/10),-0.09]);
     face(actor,[hoodVertex(8,i),hoodVertex(8,i+1),inner(i+1),inner(i)],rgb(35,44,55),head);

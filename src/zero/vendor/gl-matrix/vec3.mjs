@@ -58,3 +58,14 @@ export function cross(out, a, b) {
   out[2] = ax * by - ay * bx;
   return out;
 }
+
+// Original gl-matrix vec3.lerp, same source revision and MIT license above.
+export function lerp(out, a, b, t) {
+  let ax = a[0];
+  let ay = a[1];
+  let az = a[2];
+  out[0] = ax + t * (b[0] - ax);
+  out[1] = ay + t * (b[1] - ay);
+  out[2] = az + t * (b[2] - az);
+  return out;
+}
