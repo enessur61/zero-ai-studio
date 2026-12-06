@@ -34,6 +34,9 @@
       "files": [
         "lib/cpuMp4Client.ts",
         "lib/videoRecorderMime.ts",
+        "lib/localVideoCompositor.ts",
+        "tests/helpers/videoCompositorHarness.mjs",
+        "tests/localVideoCompositorRecorder.integration.test.mjs",
         "tests/cpuMp4Selection.test.ts",
         "tests/videoRecorderMime.test.ts",
         "lib/audioDrivenScene.ts",
@@ -67,7 +70,7 @@
     },
     {
       "id": "film-integration",
-      "files": [],
+      "files": ["lib/filmProductionPipeline.ts", "tests/filmProductionPipeline.test.ts"],
       "after": [
         "prompt",
         "routing",
@@ -178,6 +181,7 @@
       "id": "development-tools",
       "files": [
         "tools/development/turbo.mjs",
+        "tools/development/tasks.json",
         "tools/development/cacheInputs.mjs",
         "tools/development/workflow.mjs",
         "tools/development/replay.mjs",

@@ -15,6 +15,7 @@ interface SceneRouteInput {
   durationSec: number;
   sendClipReferences: boolean;
   sendAudioReferences: boolean;
+  audioAnimationExcluded?: boolean;
   useVoice: boolean;
   singleActorDialogue: boolean;
   hasCharacterDialogue: boolean;
@@ -37,7 +38,7 @@ export function routeDirectorClip(input: SceneRouteInput): {
   }
   if (input.singleActorDialogue && !input.hasCharacterDialogue) throw new Error('Widersprüchliche Sprecherzuordnung. Kein Videoauftrag gestartet.');
   const styles = sceneFilmStyles(input.scene);
-  const wantsAudio = input.sendClipReferences && input.sendAudioReferences && input.useVoice;
+  const wantsAudio = !input.audioAnimationExcluded && input.sendClipReferences && input.sendAudioReferences && input.useVoice;
   if (wantsAudio && input.singleActorDialogue) {
     if (!input.hasImage || !input.hasVoiceAudio) throw new Error(`LTX Audio: Bildreferenz und vollständige Sprecheraufnahme für „${input.scene.title}“ erforderlich.`);
     return { model: 'ltx25audio', styles };
@@ -78,16 +79,21 @@ const lipSyncSignals = [
 const lipSyncExclusion =
   /\b(?:ohne|kein(?:e|en)?|without|no)\s+(?:(?:jede[nsr]?|any|automatisch\p{L}*|präzis\p{L}*|exakt\p{L}*|echt\p{L}*|perfekt\p{L}*|automatic|precise|exact|perfect|real)\s+){0,2}$/iu;
 
-/** Only an optional enhancement may be replaced. A named lip-sync requirement,
- * ambiguous availability, cancellation or quota failure must stop the run. */
-export function mayUseSeparateDialogueTrack(idea: string): boolean {
+/** An explicit positive request takes precedence over a scoped exclusion. */
+export function directorLipSyncIntent(idea: string): 'required' | 'excluded' | 'optional' {
+  let excluded = false;
   for (const signal of lipSyncSignals) {
     for (const match of idea.matchAll(signal)) {
       // Negations of other requirements, such as "ohne Verzögerung", leave lip sync required.
-      if (!lipSyncExclusion.test(idea.slice(Math.max(0, match.index - 80), match.index))) return false;
+      if (!lipSyncExclusion.test(idea.slice(Math.max(0, match.index - 80), match.index))) return 'required';
+      excluded = true;
     }
   }
-  return true;
+  return excluded ? 'excluded' : 'optional';
+}
+
+export function mayUseSeparateDialogueTrack(idea: string): boolean {
+  return directorLipSyncIntent(idea) !== 'required';
 }
 
 export async function resolveDirectorAudioContract(

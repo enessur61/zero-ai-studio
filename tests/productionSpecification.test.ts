@@ -202,3 +202,12 @@ test('sparse model style proposals are rejected rather than introducing an undef
   assert.equal(resolveModelProductionStyles(spec, Array(1)), spec);
   assert.equal(resolveModelProductionStyles(spec, ['anime', , 'cartoon']), spec);
 });
+
+test('explicit format exclusions do not trigger ambiguity or select the excluded default', () => {
+  const spec = resolve('80 Sekunden, Querformat statt Hochformat, 720p statt 1080p.');
+  assert.equal(spec.aspectRatio, '16:9');
+  assert.equal(spec.requestedResolution, '720p');
+  assert.equal(resolve('Kein Hochformat und kein 1080p').aspectRatio, '16:9');
+  assert.equal(resolve('Kein Hochformat und kein 1080p').requestedResolution, '720p');
+  assert.throws(() => resolve('Hochformat, aber kein Hochformat'), /Ausgabeformate/);
+});

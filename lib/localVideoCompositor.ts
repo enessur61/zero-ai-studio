@@ -1132,6 +1132,9 @@ export async function renderTimelineVideo(
     const decoded = await verifyBrowserVideoDecode(blob, renderDuration, renderSignal, { videoPresentationEndSec });
     try {
       throwIfAborted();
+      if (decoded.width !== width || decoded.height !== height) {
+        throw new Error(`Der Browser meldet ${decoded.width} × ${decoded.height} statt der geplanten ${width} × ${height} Pixel.`);
+      }
       onProgress?.(100, 'Video im Browser decodiert und geprüft');
       throwIfAborted();
       return {

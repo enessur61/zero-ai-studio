@@ -302,7 +302,10 @@ const context = new Proxy({}, {
 });
 window.HTMLCanvasElement.prototype.getContext = () => context;
 const capturedCanvases = [];
+let capturedWidth = 0, capturedHeight = 0;
 window.HTMLCanvasElement.prototype.captureStream = function () {
+  capturedWidth = this.width;
+  capturedHeight = this.height;
   capturedCanvases.push(this);
   return new FakeMediaStream([new FakeTrack('video')]);
 };
@@ -316,8 +319,8 @@ window.document.createElement = ((tagName, options) => {
     Object.defineProperties(element, {
       readyState: { configurable: true, get: () => element.src ? 3 : 0 },
       duration: { configurable: true, get: () => fixtureDurationSec },
-      videoWidth: { configurable: true, get: () => 720 },
-      videoHeight: { configurable: true, get: () => 1280 },
+      videoWidth: { configurable: true, get: () => recorderMode === 'wrong-dimensions' ? capturedHeight : capturedWidth },
+      videoHeight: { configurable: true, get: () => capturedHeight },
       error: { configurable: true, get: () => recorderMode === 'browser-decoder-error' ? { code: 3, message: 'synthetic browser decoder failure' } : null },
       seeking: { configurable: true, get: () => false },
       currentTime: { configurable: true, get: () => currentTime, set: (value) => { currentTime = value; if (recorderMode !== 'browser-seek-timeout' || value < 0.4 || value > 0.6) queueMicrotask(() => element.dispatchEvent(new window.Event('seeked'))); } },

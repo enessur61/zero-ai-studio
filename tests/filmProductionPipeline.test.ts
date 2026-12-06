@@ -825,3 +825,17 @@ test('archive cut keeps unique project clips and falls back for foreign or ambig
   assert.ok(result.warnings.some(warning => warning.includes('3 von 4 Szenen')));
   URL.revokeObjectURL(result.video.videoUrl);
 });
+
+test('persisted export settings cannot drift before animation or rendering', async () => {
+  const { resolveProductionSpecification } = await import('../lib/productionSpecification.ts');
+  const project = {
+    ...makeProject([makeScene(1, 8)]),
+    productionSpecification: resolveProductionSpecification('80 Sekunden im Querformat mit 720p'),
+  };
+  await assert.rejects(runAutonomousFilmProduction({
+    createDraft: async () => ({ project }),
+    saveProject: async (_id, scenes) => ({ ...project, scenes, productionSpecification: undefined }),
+    prepareFullClips: async () => assert.fail('output drift must block animation'),
+    renderVideo: async () => assert.fail('output drift must block export'),
+  }), /Ausgabeformat/);
+});

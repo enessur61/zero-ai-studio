@@ -77,15 +77,25 @@ export function resolveProductionSpecification(prompt: string, fallbackDuration 
   if (unique.length > 1) throw new Error('Mehrere unterschiedliche Filmlängen erkannt. Bitte eine eindeutige Gesamtdauer angeben.');
   const durationSec = unique[0] ?? Math.round(fallbackDuration);
   if (!Number.isFinite(durationSec) || durationSec < 20 || durationSec > 1200) throw new Error('Die Filmlänge muss zwischen 20 und 1200 Sekunden liegen.');
+  // Mask explicitly excluded export formats before checking positive requirements.
+  const excludedFormats: string[] = [];
+  const exportInstructions = instructions.replace(
+    /\b(?:kein(?:e|en|er|es|em)?|nicht(?:\s+in)?|statt|ohne|no|not(?:\s+in)?|without|instead\s+of)\s+(hochformat|querformat|portrait|vertical|landscape|9\s*:\s*16|16\s*:\s*9|1\s*:\s*1|4\s*:\s*5|21\s*:\s*9|720p|1080p|2160p|4k|uhd|full[- ]?hd)\b/giu,
+    (match, format: string) => {
+      excludedFormats.push(format);
+      return ' '.repeat(match.length);
+    },
+  );
+  const excludedExport = excludedFormats.join(' ');
   // Labeled nonstandard sizes are an explicit unsupported request, not permission to use 1080p.
-  for (const [, width, height] of instructions.matchAll(/\b(?:ausgabeauflösung|auflösung|output\s+resolution|resolution)\s*[:=]?\s*(\d{2,5})\s*[x×]\s*(\d{2,5})\b/giu)) {
+  for (const [, width, height] of exportInstructions.matchAll(/\b(?:ausgabeauflösung|auflösung|output\s+resolution|resolution)\s*[:=]?\s*(\d{2,5})\s*[x×]\s*(\d{2,5})\b/giu)) {
     const short = Math.min(Number(width), Number(height));
     const long = Math.max(Number(width), Number(height));
     if (!([720, 1080, 2160].includes(short) && long * 9 === short * 16)) {
       throw new Error('Die angeforderte Ausgabeauflösung wird nicht unterstützt. Keine automatische Änderung.');
     }
   }
-  const dimensions = [...instructions.matchAll(/\b(720|1080|1280|1920|2160|3840)\s*[x×]\s*(720|1080|1280|1920|2160|3840)\b/giu)]
+  const dimensions = [...exportInstructions.matchAll(/\b(720|1080|1280|1920|2160|3840)\s*[x×]\s*(720|1080|1280|1920|2160|3840)\b/giu)]
     .flatMap(([, width, height]) => {
       const pair = [Number(width), Number(height)];
       const shortEdge = Math.min(...pair);
@@ -95,23 +105,34 @@ export function resolveProductionSpecification(prompt: string, fallbackDuration 
         resolution: shortEdge === 720 ? '720p' : shortEdge === 1080 ? '1080p' : '2160p',
       }] as const;
     });
-  const vertical = /\b9\s*:\s*16\b|\bhochformat\b|\bvertical\b/iu.test(instructions) || dimensions.some(size => size.aspectRatio === '9:16');
-  const horizontal = /\b16\s*:\s*9\b|\bquerformat\b|\blandscape\b/iu.test(instructions) || dimensions.some(size => size.aspectRatio === '16:9');
-  if (vertical && horizontal) throw new Error('Mehrere unterschiedliche Ausgabeformate erkannt.');
-  if (/\b1\s*:\s*1\b|\b4\s*:\s*5\b|\b21\s*:\s*9\b/iu.test(instructions)) throw new Error('Der Film Director unterstützt derzeit 9:16 und 16:9 als Exportformat.');
+  const verticalFormat = /\b9\s*:\s*16\b|\b(?:hochformat|vertical|portrait)\b/iu;
+  const horizontalFormat = /\b16\s*:\s*9\b|\b(?:querformat|landscape)\b/iu;
+  const vertical = verticalFormat.test(exportInstructions) || dimensions.some(size => size.aspectRatio === '9:16');
+  const horizontal = horizontalFormat.test(exportInstructions) || dimensions.some(size => size.aspectRatio === '16:9');
+  const excludesVertical = verticalFormat.test(excludedExport);
+  const excludesHorizontal = horizontalFormat.test(excludedExport);
+  if ((vertical && horizontal) || (vertical && excludesVertical) || (horizontal && excludesHorizontal) || (excludesVertical && excludesHorizontal)) {
+    throw new Error('Widersprüchliche Ausgabeformate erkannt.');
+  }
+  if (/\b1\s*:\s*1\b|\b4\s*:\s*5\b|\b21\s*:\s*9\b/iu.test(exportInstructions)) throw new Error('Der Film Director unterstützt derzeit 9:16 und 16:9 als Exportformat.');
   const explicitLanguages = Object.entries(languages).filter(([, pattern]) => {
     const source = pattern.source;
     return new RegExp('(?:\\bauf\\s+|\\bin\\s+|\\bsprache\\s*:\\s*|\\blanguage\\s*:\\s*)(?:' + source + ')\\b', 'iu').test(instructions);
   }).map(([language]) => language as ProductionSpecification['language']);
   if (explicitLanguages.length > 1) throw new Error('Mehrsprachige Filmproduktion ist noch nicht zuverlässig integriert.');
-  const resolutions = ([['720p', /\b720p\b/iu], ['1080p', /\b1080p\b|\bfull[- ]?hd\b/iu], ['2160p', /\b(?:4k|uhd|2160p)\b/iu]] as const)
-    .filter(([resolution, pattern]) => pattern.test(instructions) || dimensions.some(size => size.resolution === resolution));
-  if (resolutions.length > 1) throw new Error('Mehrere unterschiedliche Zielauflösungen erkannt.');
-  const requestedResolution = resolutions[0]?.[0] ?? null;
+  const resolutionOptions = [['720p', /\b720p\b/iu], ['1080p', /\b1080p\b|\bfull[- ]?hd\b/iu], ['2160p', /\b(?:4k|uhd|2160p)\b/iu]] as const;
+  const resolutions = resolutionOptions.filter(([resolution, pattern]) => pattern.test(exportInstructions) || dimensions.some(size => size.resolution === resolution));
+  if (resolutions.length > 1 || resolutions.some(([, pattern]) => pattern.test(excludedExport))) {
+    throw new Error('Widersprüchliche Zielauflösungen erkannt.');
+  }
+  const excludes720 = resolutionOptions[0][1].test(excludedExport);
+  const excludes1080 = resolutionOptions[1][1].test(excludedExport);
+  if (!resolutions.length && excludes1080 && excludes720) throw new Error('Keine unterstützte Zielauflösung verfügbar.');
+  const requestedResolution = resolutions[0]?.[0] ?? (excludes1080 ? '720p' : excludes720 ? '1080p' : null);
   const qualityExplicit = /\b(?:high[- ]end|professionell(?:e|er|es|en)?|kinoqualität|cinematic quality|premium)\b/iu.test(instructions) || requestedResolution !== null;
   const styles = detectFilmStyleIntent(instructions).styles;
   const excludedStyles = detectFilmStyleIntent(instructions.replace(/(?:\bkein(?:e|en|er|es|em)?|\bohne|\bnicht(?:\s+(?:als|im|wie))?|\bnot|\bno|\bwithout)\s*/giu, '')).styles.filter(id => !styles.includes(id));
-  return { version: 1, durationSec, aspectRatio: horizontal ? '16:9' : '9:16', language: explicitLanguages[0] ?? 'de', quality: 'high-end', qualityExplicit, requestedResolution, styles, excludedStyles, styleSource: styles.length ? 'explicit' : 'unspecified' };
+  return { version: 1, durationSec, aspectRatio: horizontal || excludesVertical ? '16:9' : '9:16', language: explicitLanguages[0] ?? 'de', quality: 'high-end', qualityExplicit, requestedResolution, styles, excludedStyles, styleSource: styles.length ? 'explicit' : 'unspecified' };
 }
 
 /** Reuse the already authorized director text response: no second inference.

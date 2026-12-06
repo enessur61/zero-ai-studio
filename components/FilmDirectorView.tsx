@@ -42,7 +42,7 @@ import { prepareMotionPrompt, inspectGeneratedClip } from '../lib/clipQuality.ts
 import { inspectVoiceBuffer } from '../lib/voicePcmQuality.ts';
 import { assertNoUnresolvedClipReservations, createDirectorClipJournal, withDirectorClipJobLock } from '../lib/directorClipJobs.ts';
 import { checkZeroGpuAvailability, generateZeroGpuVideo, resumeDirectorZeroGpuVideo } from '../lib/zeroGpuVideo.ts';
-import { buildDirectorModelPrompt, mayUseSeparateDialogueTrack, resolveDirectorAudioContract, routeDirectorClip } from '../lib/directorModelRouter.ts';
+import { buildDirectorModelPrompt, directorLipSyncIntent, mayUseSeparateDialogueTrack, resolveDirectorAudioContract, routeDirectorClip } from '../lib/directorModelRouter.ts';
 import { productionExportAspect, productionExportResolution } from '../lib/productionSpecification.ts';
 import { sceneCharacterSeed } from '../lib/zeroGpuContracts.ts';
 import { prepareDirectorClipReference } from '../lib/directorClipReference.ts';
@@ -954,8 +954,9 @@ export function FilmDirectorView({
             }
           }
           const originalIdea = project.directorInput?.idea ?? (resumeProjectId ? undefined : idea);
-          const allowSeparateTrack = originalIdea !== undefined && mayUseSeparateDialogueTrack(originalIdea);
-          const wantsLipSync = originalIdea !== undefined && !mayUseSeparateDialogueTrack(originalIdea);
+          const lipSyncIntent = originalIdea === undefined ? undefined : directorLipSyncIntent(originalIdea);
+          const allowSeparateTrack = lipSyncIntent !== undefined && lipSyncIntent !== 'required';
+          const wantsLipSync = lipSyncIntent === 'required';
           verifyLipSyncPrerequisites(project, 'media');
           async function prepareInput(scene: StudioProject['scenes'][number], durationSec: number, previous: ReadonlyMap<string, string>, signal?: AbortSignal) {
               const { image, continuesShot, warning } = sendClipReferences
@@ -966,6 +967,7 @@ export function FilmDirectorView({
               const hasCharacterDialogue = Boolean(scene.dialogueText?.trim() || scene.speechTurns?.some(turn => turn.speakerId !== 'narrator' && turn.text.trim()));
               const route = routeDirectorClip({
                 scene, durationSec, sendClipReferences, sendAudioReferences, useVoice,
+                audioAnimationExcluded: lipSyncIntent === 'excluded',
                 singleActorDialogue: scene.characterIds?.length === 1 && hasActorDialogue(scene),
                 hasCharacterDialogue,
                 hasImage: Boolean(image), hasVoiceAudio: Boolean(scene.audioDataUrl && voiceTimingContext),

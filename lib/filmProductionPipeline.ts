@@ -1,3 +1,4 @@
+import { productionExportAspect, productionExportResolution } from './productionSpecification.ts';
 import { VIDEO_EXPORT_FPS } from './videoFramePlan.ts';
 import { assertPersistedSceneMedia, samePreparedScene, sameSceneVoice } from '../src/zero/compiler/persistedSceneContract.ts';
 import { compileProductionGraph, MAX_PRODUCTION_SECONDS } from './productionGraph.ts';
@@ -249,6 +250,10 @@ export async function runAutonomousFilmProduction(
     if (!savedProject || savedProject.id !== project.id) {
       throw new Error('Die Serverspeicherung hat ein anderes Filmprojekt bestätigt. ZERO stoppt vor dem Export.');
     }
+    if (productionExportAspect(savedProject.productionSpecification) !== productionExportAspect(project.productionSpecification) ||
+        productionExportResolution(savedProject.productionSpecification) !== productionExportResolution(project.productionSpecification)) {
+      throw new Error('Das gespeicherte Ausgabeformat weicht vom geplanten Export ab. ZERO stoppt vor der Clip-Produktion.');
+    }
     if (!Array.isArray(savedProject.scenes) || savedProject.scenes.length !== persistedScenes.length) {
       throw new Error('Die Serverspeicherung hat nicht alle Filmszenen bestätigt. ZERO stoppt vor dem Export, damit kein unvollständiger Film entsteht.');
     }
@@ -341,7 +346,7 @@ export async function runAutonomousFilmProduction(
       if (localCount) warnings.push(`${localCount} von ${savedProject.scenes.length} Szenen wurden für den lokalen Schnitt ohne Archivclip vorbereitet.`);
     }
     const renderStart = strict ? 80 : 70;
-    onProgress?.({ percent: renderStart, label: 'ZERO schneidet den finalen Hochkantfilm...', stage: 'rendering' });
+    onProgress?.({ percent: renderStart, label: 'ZERO schneidet den finalen Film …', stage: 'rendering' });
     const projectForRender: StudioProject = {
       ...savedProject,
       scenes: savedProject.scenes.map(({ videoUrl, ...scene }) => ({

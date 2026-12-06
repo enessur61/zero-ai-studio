@@ -367,6 +367,11 @@ try {
     assert.ok(synced.mediaWarnings[0].includes('Szene 2'));
   } finally { globalThis.Image = beforePreloadImage; }
 
+  const revokedBeforeWrongDimensions = harness.revokedObjectUrls;
+  run = await harness.render('wrong-dimensions', false);
+  await assert.rejects(run.promise, /geplanten .* Pixel/);
+  assert.equal(harness.revokedObjectUrls, revokedBeforeWrongDimensions + 1);
+
   const urlsBeforeMp4DecoderFailure = harness.createdObjectUrls, revokedBeforeMp4DecoderFailure = harness.revokedObjectUrls;
   run = await harness.render('browser-decoder-error', false);
   await assert.rejects(run.promise, /konnte das MP4 nicht decodieren/);

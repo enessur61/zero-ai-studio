@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { checkZeroGpuAvailability } from '../lib/zeroGpuVideo.ts';
 import { ZeroGpuProductionPausedError } from '../lib/zeroGpuDiagnostics.ts';
-import { buildDirectorModelPrompt, mayUseSeparateDialogueTrack, resolveDirectorAudioContract, routeDirectorClip, DIRECTOR_CLIP_CAPABILITIES } from '../lib/directorModelRouter.ts';
+import { buildDirectorModelPrompt, directorLipSyncIntent, mayUseSeparateDialogueTrack, resolveDirectorAudioContract, routeDirectorClip, DIRECTOR_CLIP_CAPABILITIES } from '../lib/directorModelRouter.ts';
 import { applyFilmStyle, detectFilmStyleIntent, FILM_STYLES, sceneFilmStyles, sameSceneFilmStyle } from '../lib/filmStyleIntent.ts';
 
 const base = { scene: { title: 'Shot', imagePrompt: 'detective', videoPrompt: 'runs' }, durationSec: 8,
@@ -143,4 +143,14 @@ test('natural language lip-to-voice requirements prevent an optional separate-tr
 test('contradictory speaker classification cannot enable an audio-driven clip', () => {
   assert.throws(() => routeDirectorClip({ ...base, sendClipReferences: true, sendAudioReferences: true,
     singleActorDialogue: true, hasCharacterDialogue: false, hasImage: true, hasVoiceAudio: true }), /Sprecherzuordnung/);
+});
+
+test('an explicit audio animation exclusion routes a consented single-speaker shot without sending voice', () => {
+  const shot = { ...base, sendClipReferences: true, sendAudioReferences: true,
+    singleActorDialogue: true, hasCharacterDialogue: true, hasImage: true, hasVoiceAudio: true };
+  const lipSync = directorLipSyncIntent('Dialog ohne automatische Lippensynchronisation');
+  assert.equal(lipSync, 'excluded');
+  assert.equal(routeDirectorClip({ ...shot, audioAnimationExcluded: lipSync === 'excluded' }).model, 'ltx23');
+  assert.equal(directorLipSyncIntent('Ohne Lippensynchronisation im Intro. Im Finale mit Lip-Sync.'), 'required');
+  assert.equal(routeDirectorClip(shot).model, 'ltx25audio');
 });
