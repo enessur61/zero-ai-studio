@@ -1,5 +1,6 @@
 import { isSceneAmbience, renderSceneSoundBed, planSceneSound, resolveSceneSounds, SCENE_SOUND_SAMPLE_RATE, type SceneSound } from './sceneSound.ts';
 import { cinematicCamera, hasActorDialogue, mouthAtFrame, speechMouthFrames, sceneTransitionAlphas } from './cinematicMotion.ts';
+import { planSceneEdit } from './filmStyleIntent.ts';
 import { sceneSpeechText } from './sceneSpeech.ts';
 import { narratorSceneGain } from './narratorDirection.ts';
 import { inspectVoiceBuffer, hasValidVoicePcm } from './voicePcmQuality.ts';
@@ -921,6 +922,7 @@ export async function renderTimelineVideo(
         } catch { onVideoFailure(); }
       }
       const sceneFrames = framePlan[sIdx].frameCount;
+      const { transitionFrames, introFadeFrames } = planSceneEdit(sIdx > 0 ? renderScenes[sIdx - 1] : undefined, scene, sceneFrames, fps);
       const lastSceneFrame = frameIndex + sceneFrames - 1;
 
       for (let f = 0; f < sceneFrames; f++) {
@@ -941,9 +943,8 @@ export async function renderTimelineVideo(
         ctx.fillStyle = '#090B10';
         ctx.fillRect(0, 0, width, height);
 
-        // Smoothly crossfade adjacent scenes instead of flashing through black.
-        // Keep the transition short so the timeline remains exactly the requested duration.
-        const transitionFrames = Math.min(14, Math.max(1, Math.floor(fps * 0.55)));
+        // Honor the same explicit cuts and style boundaries as clip continuity.
+        // Compatible shots retain a short dissolve within the existing timeline.
         if (sIdx > 0 && f < transitionFrames) {
           const previousScene = renderScenes[sIdx - 1];
           const previousImage = loadedVideos[sIdx - 1] ?? loadedImages[sIdx - 1];
@@ -989,7 +990,7 @@ export async function renderTimelineVideo(
             mouthAtFrame(voiceMouthByScene.get(sIdx), f)
           );
         } else {
-          const fadeInAlpha = sIdx === 0 && f < 10 ? f / 10 : 1;
+          const fadeInAlpha = introFadeFrames > 0 && f < introFadeFrames ? (f + 1) / introFadeFrames : 1;
           drawCoverFrame(
             sceneLayer,
             ctx,

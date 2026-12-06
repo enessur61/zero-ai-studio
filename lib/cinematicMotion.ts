@@ -38,6 +38,18 @@ export function speechMouthFrames(buffer: SpeechSamples, durationSec: number, pl
     }
     out[frame] = Math.max(0, Math.min(1, (rms - 0.012) * 5));
   }
+  // Suppress one-frame flutter inside active speech only. Keep the first and
+  // last active frame of each run, and all silent frames, exactly aligned.
+  if (fps >= 20) {
+    let previous = out[0];
+    for (let frame = 1; frame + 1 < count; frame++) {
+      const current = out[frame], next = out[frame + 1];
+      if (previous > 0 && current > 0 && next > 0) {
+        out[frame] = 0.75 * current + 0.125 * (previous + next);
+      }
+      previous = current;
+    }
+  }
   return out;
 }
 

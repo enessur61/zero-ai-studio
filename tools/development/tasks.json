@@ -38,6 +38,9 @@
         "lib/cpuMp4Client.ts",
         "lib/videoRecorderMime.ts",
         "lib/localVideoCompositor.ts",
+        "lib/cinematicMotion.ts",
+        "tests/cinematicMotion.test.ts",
+        "tests/shotEditMotion.test.ts",
         "lib/sceneSound.ts",
         "tests/sceneSound.test.ts",
         "tests/helpers/videoCompositorHarness.mjs",
@@ -56,7 +59,9 @@
         "tests/audioDrivenContract.test.ts",
         "tests/sceneSound.test.ts",
         "tests/videoVoiceFit.test.ts",
-        "tests/videoAudioEnvelope.test.ts"
+        "tests/videoAudioEnvelope.test.ts",
+        "tests/cinematicMotion.test.ts",
+        "tests/shotEditMotion.test.ts"
       ]
     },
     {

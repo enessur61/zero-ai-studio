@@ -69,6 +69,27 @@ export function sameSceneFilmStyle(a: Parameters<typeof sceneFilmStyles>[0], b: 
   return JSON.stringify(sceneFilmStyles(a).sort()) === JSON.stringify(sceneFilmStyles(b).sort());
 }
 
+/** Opening edit commands describe a new shot, not a physical action. */
+export function startsNewShot(scene: { videoPrompt?: string }): boolean {
+  const motion = leadingFilmStyleDirections(scene.videoPrompt ?? '').rest;
+  return /^(?:(?:harter\s+schnitt|neue\s+einstellung|schnitt|new\s+shot|hard\s+cut)\s*:|(?:cut\s+to|schnitt\s+auf)\s+)/iu.test(motion);
+}
+
+/** Plan visual edits without changing the authored scene or audio timeline.
+ * Short scenes keep at least half their slots free of transitions. */
+export function planSceneEdit(
+  previous: Parameters<typeof sceneFilmStyles>[0] | undefined,
+  current: Parameters<typeof sceneFilmStyles>[0],
+  frameCount: number, fps: number,
+): { transitionFrames: number; introFadeFrames: number } {
+  const cut = { transitionFrames: 0, introFadeFrames: 0 };
+  if (!Number.isSafeInteger(frameCount) || frameCount < 1 || !Number.isInteger(fps) || fps < 1 || fps > 60 || startsNewShot(current)) return cut;
+  const limit = Math.floor(frameCount / 2);
+  if (!previous) return { ...cut, introFadeFrames: Math.min(10, limit) };
+  if (!sameSceneFilmStyle(previous, current)) return cut;
+  return { ...cut, transitionFrames: Math.min(14, Math.max(1, Math.floor(fps * 0.55)), limit) };
+}
+
 /** Apply a single requested style, or a clearly assigned style in a mixed film.
  * Do not guess the scene assignment when the director supplied ambiguous prompts. */
 export function applyFilmStyle<T extends { imagePrompt: string; videoPrompt: string }>(scene: T, intent: FilmStyleIntent): T {

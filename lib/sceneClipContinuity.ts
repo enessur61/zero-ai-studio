@@ -1,4 +1,4 @@
-import { leadingFilmStyleDirections, sameSceneFilmStyle } from './filmStyleIntent.ts';
+import { sameSceneFilmStyle, startsNewShot } from './filmStyleIntent.ts';
 
 export interface ContinuityScene {
   id: string;
@@ -8,13 +8,6 @@ export interface ContinuityScene {
   videoUrl?: string;
   imagePrompt?: string;
   videoPrompt?: string;
-}
-
-/** Only explicit opening edit commands count as cuts. Ordinary action words
- * such as cutting paper or a later cut within a shot are not commands. */
-function startsNewShot(scene: ContinuityScene): boolean {
-  const motion = leadingFilmStyleDirections(scene.videoPrompt ?? '').rest;
-  return /^(?:(?:harter\s+schnitt|neue\s+einstellung|schnitt|new\s+shot|hard\s+cut)\s*:|(?:cut\s+to|schnitt\s+auf)\s+)/iu.test(motion);
 }
 
 /** Only adjacent shots with the same explicit cast, location, time and visual style may continue. */
