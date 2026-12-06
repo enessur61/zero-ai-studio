@@ -1,3 +1,5 @@
+import { MAX_BVH_BYTES, bvhToBodyCue, canAttachBvh, attachBvhCue } from '../lib/bvhMotionImport.mjs';
+import { resolveNarrativeAction } from '../lib/narrativeActionMotion.ts';
 import { useStudioDraft } from '../lib/useStudioDraft.ts';
 import { useEffect, useRef, useState } from 'react';
 import { watchProjectVideoRecovery, type ProjectVideoRecoveryState } from '../lib/projectVideoRecovery.ts';
@@ -46,7 +48,7 @@ function ProceduralSceneThumbnail({ scene }: { scene: FilmScene }) {
       sceneContext: [scene.subtitleText, scene.narrationText, scene.imagePrompt, scene.videoPrompt].filter(Boolean).join(' '),
       sceneIndex: scene.index,
       actionContext: scene.videoPrompt,
-      characterKey: scene.characterIds?.[0],
+      characterKey: scene.characterIds?.length === 1 ? scene.characterIds[0] : undefined,
       durationSec: scene.durationSec,
     });
   }, [scene.title, scene.location, scene.timeOfDay, scene.subtitleText, scene.narrationText, scene.imagePrompt, scene.videoPrompt, scene.index, scene.characterIds, scene.durationSec]);
@@ -716,6 +718,41 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
   const exceedsLimit = totalDuration > MAX_VIDEO_DURATION_SEC;
   const timelineConfirmed = Boolean(currentProject && scenesOwnerProjectId === currentProject.id && timelineQueue.canExport(currentProject, scenes));
 
+  function canImportMotion(scene: FilmScene) {
+    const action = resolveNarrativeAction(scene.videoPrompt);
+    return canAttachBvh(scene, currentProject) && (action === 'walk' || action === 'speak' || action === 'reaction') &&
+      /Renderstil:\s*(?:Figur 2D|Raum 3D)\./u.test(scene.videoPrompt);
+  }
+
+  async function handleImportMotion(scene: FilmScene, file?: File) {
+    if (!file || !currentProject || !timelineConfirmed || exportControllerRef.current || rendering || planningVoice || importingClip || !canImportMotion(scene)) return;
+    const projectId = currentProject.id, generation = activeProjectGenerationRef.current, revision = productionRevisionRef.current.revision;
+    const controller = new AbortController();
+    exportControllerRef.current = controller;
+    const current = () => isCurrentVideoStudioExportOperation(projectId, activeProjectIdRef.current, generation, activeProjectGenerationRef.current, controller, exportControllerRef.current, exportMountedRef.current);
+    setImportingClip(true); setError(null); setClipNotice('');
+    try {
+      if (!/\.bvh$/iu.test(file.name) || !file.size || file.size > MAX_BVH_BYTES) throw new Error('BVH-Datei bis 512 KiB auswählen.');
+      // Refuse existing stored clips even while their object URLs are being restored.
+      if (await loadSceneVideoClip(projectId, scene.id)) throw new Error('BVH: vorhandener Archivclip bleibt unverändert.');
+      if (!current() || productionRevisionRef.current.revision !== revision) return;
+      const imported = bvhToBodyCue(await file.text());
+      if (!current() || productionRevisionRef.current.revision !== revision) return;
+      const videoPrompt = attachBvhCue(scene.videoPrompt, imported.cue);
+      setScenes(previous => previous.map(item => item === scene && canAttachBvh(item, currentProject) ? { ...item, videoPrompt } : item));
+      setResult(null);
+      setClipNotice(`BVH: ${imported.frames} Frames → ${imported.keyframes} Bewegungs-Keyframes. Auf Szenenlänge skaliert; keine Originaldatei hochgeladen. Timeline-Speicherung abwarten.`);
+    } catch (error) {
+      if (current()) setError(error instanceof Error ? error.message : 'BVH konnte nicht importiert werden.');
+    } finally {
+      if (exportControllerRef.current === controller) {
+        const stillCurrent = current();
+        exportControllerRef.current = null;
+        if (stillCurrent) setImportingClip(false);
+      }
+    }
+  }
+
   async function handleImportSceneClip(sceneId: string | null, file?: Blob, model?: ZeroGpuModel) {
     const selectedScene = scenes.find(scene => scene.id === sceneId);
     if ((!file && !model) || !currentProject || !timelineConfirmed || exportControllerRef.current || (sceneId !== null && !selectedScene) || (sceneId === null && (!model || model === 'sadtalker' || model === 'ltx25audio'))) return;
@@ -1240,6 +1277,16 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
 
                 {currentProject && scenesOwnerProjectId === currentProject.id && (
                   <div className="space-y-2">
+                    {canImportMotion(scene) && <label className="block text-xs text-slate-300">
+                      BVH-Bewegungsdaten importieren (lokale Einzelfigur, max. 512 KiB)
+                      <input type="file" accept=".bvh" disabled={!timelineConfirmed || importingClip || rendering || planningVoice}
+                        onChange={event => {
+                          const file = event.currentTarget.files?.[0]; event.currentTarget.value = '';
+                          void handleImportMotion(scene, file);
+                        }}
+                        className="mt-1 block w-full text-xs text-slate-300 file:mr-3 file:rounded-lg file:border-0 file:bg-emerald-700 file:px-3 file:py-2 file:text-white" />
+                      <span className="block text-[10px] text-slate-400">Nur eigene oder freigegebene Bewegungsdaten. Reduzierte Keyframes werden als Szenenregie gespeichert; bei späterer KI-Produktion können sie Teil des Prompts sein.</span>
+                    </label>}
                     <label className="block text-xs text-slate-400">
                       Vorhandenen Videoclip zu dieser Szene hinzufügen (MP4/WebM, max. 100 MB)
                       <input type="file" accept="video/mp4,video/webm,.mp4,.webm"

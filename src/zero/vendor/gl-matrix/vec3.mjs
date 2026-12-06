@@ -91,3 +91,36 @@ export function scaleAndAdd(out, a, b, scale) {
   out[2] = a[2] + b[2] * scale;
   return out;
 }
+
+// Original gl-matrix transformQuat, same source revision and license above.
+export function transformQuat(out, a, q) {
+
+  // Fast Vector Rotation using Quaternions by Robert Eisele
+  // https://raw.org/proof/vector-rotation-using-quaternions/
+
+  const qx = q[0],
+    qy = q[1],
+    qz = q[2],
+    qw = q[3];
+
+  const vx = a[0],
+    vy = a[1],
+    vz = a[2];
+
+  // t = q x v
+  let tx = qy * vz - qz * vy;
+  let ty = qz * vx - qx * vz;
+  let tz = qx * vy - qy * vx;
+
+  // t = 2t
+  tx = tx + tx;
+  ty = ty + ty;
+  tz = tz + tz;
+
+  // v + w t + q x t
+  out[0] = vx + qw * tx + qy * tz - qz * ty;
+  out[1] = vy + qw * ty + qz * tx - qx * tz;
+  out[2] = vz + qw * tz + qx * ty - qy * tx;
+
+  return out;
+}

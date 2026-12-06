@@ -124,7 +124,11 @@
         "lib/actorMotionTrack.mjs",
         "lib/actorMotionTrack.d.mts",
         "src/zero/vendor/d3-ease/quad.mjs",
-        "tests/advancedMotionMedia.test.mjs"
+        "tests/advancedMotionMedia.test.mjs",
+        "lib/bvhMotionImport.mjs",
+        "lib/bvhMotionImport.d.mts",
+        "src/zero/vendor/gl-matrix/quat.mjs",
+        "tests/bvhMotionImport.test.mjs"
       ],
       "tests": [
         "tests/cpuMp4Selection.test.ts",
@@ -155,7 +159,8 @@
         "tests/videoSubtitles.test.ts",
         "tests/narrativeFaceMotion.test.ts",
         "tests/narrativeScene3d.test.ts",
-        "tests/advancedMotionMedia.test.mjs"
+        "tests/advancedMotionMedia.test.mjs",
+        "tests/bvhMotionImport.test.mjs"
       ]
     },
     {
@@ -225,14 +230,17 @@
         "App.tsx",
         "src/zero/workspace/TaskCenter.tsx",
         "components/FilmDirectorView.tsx",
-        "tests/zeroTaskCenter.integration.test.mjs"
+        "tests/zeroTaskCenter.integration.test.mjs",
+        "components/VideoStudioView.tsx"
       ],
       "tests": [
         "tests/zeroTaskCenter.integration.test.mjs",
         "tests/zeroWorkspaceGoal.integration.test.mjs",
         "tests/videoStudioAuthUnmount.integration.test.mjs",
         "tests/zeroStudioPane.integration.test.mjs",
-        "tests/dataFilm.test.mjs"
+        "tests/dataFilm.test.mjs",
+        "tests/bvhMotionImport.test.mjs",
+        "tests/videoStudioViewReact.integration.test.mjs"
       ]
     },
     {

@@ -92,7 +92,7 @@ export function drawNarrativeAction(ctx: CanvasRenderingContext2D, width: number
   const s = Math.min(height * pose.size, width * 1.15);
   const reaction = action === 'reaction' ? narrativeReaction(context, progress, durationSec) : { lean: 0, lift: 0, gaze: 0, alert: 0 };
   const faceTrack = actorFaceAt(context, progress);
-  const body = characterKey ? actorBodyAt(context, progress, action) : undefined;
+  const body = characterKey ? actorBodyAt(context, progress, action, mouthOpen) : undefined;
   const upperX = x + s * (reaction.lean + (body?.lean ?? 0) * 0.10), headX = upperX + s * (reaction.gaze + (faceTrack?.head ?? 0) * 0.035);
   const crouch = s * (body?.crouch ?? 0) * 0.10;
   const hip = foot - s * 0.44 + crouch, shoulder = foot - s * (0.76 + reaction.alert * 0.018) + crouch, head = foot - s * (0.89 + reaction.alert * 0.025) + crouch;

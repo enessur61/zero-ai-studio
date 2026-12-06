@@ -167,7 +167,7 @@ export function drawNarrativeScene3d(ctx:CanvasRenderingContext2D,width:number,h
   for(const prop of spatialSet(spatial.set,location))box(props,prop.center,prop.size,prop.color);
   // Body rig uses world coordinates rather than screen-space limb lines.
   const gait=action==='walk'?(walkProfile?pose.stride/0.11:Math.sin(t*2*Math.PI)):0,bob=action==='walk'?Math.abs(gait)*0.025:Math.sin(t*Math.PI)*0.008;
-  const body=characterKey?actorBodyAt(context,p,action):undefined,crouch=(body?.crouch??0)*0.18;
+  const body=characterKey?actorBodyAt(context,p,action,mouthOpen):undefined,crouch=(body?.crouch??0)*0.18;
   const hip:Vec=[x,0.94+bob-crouch,z],shoulder:Vec=[x+reaction.lean*0.7+(body?.lean??0)*0.18,1.48+bob+reaction.alert*0.035-crouch,z-reaction.alert*0.055];
   const faceTrack=actorFaceAt(context,p),eyeOpen=faceTrack?.eyes??1,closed=pose.blink||eyeOpen<0.12;
   const head=add(shoulder,[reaction.gaze*0.55,0.23,-0.015]),yaw=reaction.gaze*5+(action==='door'?-0.85*stage.contact:action==='phone'?-0.16*pose.reach:0)+(faceTrack?.head??0)*0.25;
