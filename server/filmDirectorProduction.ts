@@ -18,19 +18,54 @@ export function prepareDirectorTimeline<T extends { durationSec: number }>(scene
   return scenes.map((scene, index) => ({ ...scene, durationSec: exact ? scene.durationSec : base + (index < extra ? 1 : 0) }));
 }
 
-/** One failed provider call is sufficient to continue with the local storyboard. */
-export async function generateDirectorSceneImages<T extends { imagePrompt: string; imageUrl?: string; status: string }>(
+type DirectorImageScene = {
+  imagePrompt: string;
+  imageUrl?: string;
+  status: string;
+  location?: string;
+  timeOfDay?: string;
+  cameraMovement?: string;
+  characterIds?: readonly string[];
+  videoPrompt?: string;
+  title?: string;
+};
+
+/** Only coalesce fully specified identical visual directions. Legacy scenes
+ * without shot metadata remain independent; existing images are not evidence
+ * that they were generated from their current prompts. No cross-project cache. */
+function directorImageWorkKey(scene: DirectorImageScene, prompt: string): string | undefined {
+  const context = [scene.location, scene.timeOfDay, scene.cameraMovement, scene.videoPrompt, scene.title];
+  if (!context.every(value => typeof value === 'string' && value.trim()) ||
+      !Array.isArray(scene.characterIds) || scene.characterIds.some(id => typeof id !== 'string' || !id.trim())) return undefined;
+  return JSON.stringify([prompt, ...context, scene.characterIds]);
+}
+
+/** Existing Asset Director: stop submitting on the first provider failure,
+ * while retaining provider-returned results from this run for identical later shots.
+ * Preflight the complete work list once; no extra AI call or provider choice. */
+export async function generateDirectorSceneImages<T extends DirectorImageScene>(
   scenes: T[], generate: (prompt: string) => Promise<{ imageDataUrl: string }>,
 ): Promise<string[]> {
   const warnings: string[] = [];
+  const work = scenes.flatMap((scene, index) => {
+    if (scene.imageUrl) return [];
+    const prompt = scene.imagePrompt.trim();
+    return [{ scene, index, prompt, key: directorImageWorkKey(scene, prompt) }];
+  });
+  const completed = new Map<string, string>();
   let providerFailed = false;
-  for (const [index, scene] of scenes.entries()) {
+  for (const { scene, index, prompt, key } of work) {
     if (scene.imageUrl) continue;
+    const reused = key === undefined ? undefined : completed.get(key);
+    if (reused !== undefined) {
+      scene.imageUrl = reused;
+      scene.status = 'Bild bereit';
+      continue;
+    }
     if (providerFailed) {
       scene.status = 'Bildgenerierung nicht verfügbar';
       continue;
     }
-    const prompt = scene.imagePrompt.trim();
     if (!prompt || prompt.length > 2048) {
       scene.status = 'Bildgenerierung nicht verfügbar';
       warnings.push(`Szene ${index + 1}: Bild-Prompt fehlt oder überschreitet 2.048 Zeichen. Storyboard wird verwendet.`);
@@ -38,8 +73,10 @@ export async function generateDirectorSceneImages<T extends { imagePrompt: strin
     }
     try {
       const image = await generate(prompt);
+      if (typeof image.imageDataUrl !== 'string' || !image.imageDataUrl.trim()) throw new Error('Bilddienst lieferte kein Bild.');
       scene.imageUrl = image.imageDataUrl;
       scene.status = 'Bild bereit';
+      if (key !== undefined) completed.set(key, image.imageDataUrl);
     } catch (error) {
       scene.status = 'Bildgenerierung nicht verfügbar';
       providerFailed = true;

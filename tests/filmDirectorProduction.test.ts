@@ -78,3 +78,65 @@ test('shot cast preserves explicit on-screen character, off-screen narrator and 
   assert.deepEqual(resolveDirectorShotCast(['unknown'], 'elias', ['mara'], allowed), ['elias', 'mara']);
   assert.deepEqual(resolveDirectorShotCast(['narrator'], 'elias', ['mara'], allowed), ['elias', 'mara']);
 });
+
+const shot = (overrides: Partial<{ imagePrompt: string; imageUrl: string; status: string; title: string; location: string; timeOfDay: string; cameraMovement: string; characterIds: string[]; videoPrompt: string }> = {}) => ({
+  imagePrompt: 'Flur im kalten blauen Licht', status: 'Entwurf', title: 'Flur', location: 'Haus', timeOfDay: 'Nacht',
+  cameraMovement: 'Statisch', characterIds: ['elias'], videoPrompt: 'Elias steht still', imageUrl: undefined as string | undefined, ...overrides,
+});
+
+test('120 identical fully specified shots need one image submission in the existing adapter', async () => {
+  const scenes = Array.from({ length: 120 }, () => shot());
+  let calls = 0;
+  const warnings = await generateDirectorSceneImages(scenes, async () => ({ imageDataUrl: `fixture-${++calls}` }));
+  assert.equal(calls, 1);
+  assert.ok(scenes.every(scene => scene.imageUrl === 'fixture-1' && scene.status === 'Bild bereit'));
+  assert.deepEqual(warnings, []);
+});
+
+test('all distinct scene directions are independent, including different characters, camera or movement', async () => {
+  const scenes = [shot(), shot({ title: 'Rückblick' }), shot({ location: 'Straße' }), shot({ timeOfDay: 'Tag' }),
+    shot({ cameraMovement: 'Zoom' }), shot({ characterIds: ['mara'] }), shot({ characterIds: [] }),
+    shot({ videoPrompt: 'Elias rennt' }), shot({ imagePrompt: 'Eine andere Einstellung' })];
+  let calls = 0;
+  await generateDirectorSceneImages(scenes, async () => ({ imageDataUrl: `fixture-${++calls}` }));
+  assert.equal(calls, scenes.length);
+  assert.equal(new Set(scenes.map(scene => scene.imageUrl)).size, scenes.length);
+});
+
+test('provider failure blocks all new requests but later completed matching work is reused', async () => {
+  const scenes = [shot(), shot({ imagePrompt: 'fail' }), shot({ imagePrompt: 'new' }), shot(), shot({ imageUrl: 'existing' })];
+  const calls: string[] = [];
+  const warnings = await generateDirectorSceneImages(scenes, async prompt => {
+    calls.push(prompt);
+    if (prompt === 'fail') throw Error('HTTP 429');
+    return { imageDataUrl: 'fixture' };
+  });
+  assert.deepEqual(calls, [scenes[0].imagePrompt, 'fail']);
+  assert.deepEqual(scenes.map(s => s.imageUrl), ['fixture', undefined, undefined, 'fixture', 'existing']);
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0], /HTTP 429/);
+});
+
+test('no reuse across runs or from unverified preattached images', async () => {
+  const first = [shot({ imageUrl: 'unverified-existing' }), shot(), shot()];
+  const second = [shot(), shot()];
+  let calls = 0;
+  const gen = async () => ({ imageDataUrl: `fixture-${++calls}` });
+  await generateDirectorSceneImages(first, gen);
+  await generateDirectorSceneImages(second, gen);
+  assert.deepEqual(first.map(s => s.imageUrl), ['unverified-existing', 'fixture-1', 'fixture-1']);
+  assert.deepEqual(second.map(s => s.imageUrl), ['fixture-2', 'fixture-2']);
+  assert.equal(calls, 2);
+});
+
+test('incomplete metadata keeps legacy shots independent; empty responses never enter reuse', async () => {
+  const legacy = Array.from({ length: 2 }, () => ({ imagePrompt: 'Flur', imageUrl: undefined as string | undefined, status: 'Entwurf' }));
+  let calls = 0;
+  await generateDirectorSceneImages(legacy, async () => ({ imageDataUrl: `fixture-${++calls}` }));
+  assert.equal(calls, 2);
+  const scenes = [shot(), shot()];
+  const warnings = await generateDirectorSceneImages(scenes, async () => { calls++; return { imageDataUrl: '' }; });
+  assert.equal(calls, 3);
+  assert.ok(scenes.every(s => !s.imageUrl && s.status === 'Bildgenerierung nicht verfügbar'));
+  assert.match(warnings[0], /kein Bild/);
+});
