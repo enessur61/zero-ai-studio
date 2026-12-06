@@ -1067,16 +1067,17 @@ export function FilmDirectorView({
                   result: (path: string) => journal.result(signature, path),
                   rejected: () => journal.clear(signature),
                 };
-                if (existing) {
-                  if (existing.signature !== signature || existing.model !== input.model) {
-                    throw new Error('Ein anderer Videoauftrag für diese Szene ist noch offen.');
-                  }
-                  return resumeDirectorZeroGpuVideo(existing, signal, fetch, checkpoint);
+                if (existing && (existing.signature !== signature || existing.model !== input.model)) {
+                  throw new Error('Ein anderer Videoauftrag für diese Szene ist noch offen.');
                 }
-                // A different tab may have archived the clip after our initial read.
+                // A different tab may already have archived the result.
                 const currentAssets = await readArchive(project.id, signal);
                 const archive = await findCompleteArchivedClip(project.id, { ...scene, productionSignature: signature }, currentAssets, signal);
-                if (archive) return { archive };
+                if (archive) {
+                  if (existing) journal.clear(signature);
+                  return { archive };
+                }
+                if (existing) return resumeDirectorZeroGpuVideo(existing, signal, fetch, checkpoint);
                 return generateZeroGpuVideo(input.model === 'ltx25audio' ? { ...input, durationSec: undefined } : input, signal, fetch, checkpoint);
               }, signal);
             },
@@ -1092,9 +1093,14 @@ export function FilmDirectorView({
             },
             archive: async (scene, blob, signal) => {
               if (prepared?.sceneId !== scene.id) throw new Error('Produktionssignatur für die Archivierung fehlt.');
-              const asset = await importSceneClip(project.id, scene.id, blob, signal, fetch, prepared.signature);
-              createDirectorClipJournal(project.id, scene.id).clear(prepared.signature);
-              return `/api/projects/${encodeURIComponent(project.id)}/videos/${encodeURIComponent(asset.id)}`;
+              const { signature } = prepared;
+              const asset = await importSceneClip(project.id, scene.id, blob, signal, fetch, signature);
+              // An idempotent upload can confirm a take already stored by another tab.
+              const archive = await findCompleteArchivedClip(project.id, { ...scene, productionSignature: signature }, [asset], signal);
+              signal?.throwIfAborted();
+              if (!archive) throw new Error(`„${scene.title}“: Der gespeicherte Clip konnte nicht bestätigt werden.`);
+              createDirectorClipJournal(project.id, scene.id).clear(signature);
+              return archive;
             },
           }, progress, signal);
         } : undefined,
