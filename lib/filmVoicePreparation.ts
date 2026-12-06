@@ -1,4 +1,4 @@
-import type { FilmScene } from '../src/types/zero.ts';
+import type { FilmScene, StudioProject } from '../src/types/zero.ts';
 import { CAST_VOICE_MODEL, castSpeechSignature, sceneSpeechText } from './sceneSpeech.ts';
 import { hasAudioDataUrl } from '../src/zero/core/mediaContracts.ts';
 import { createVoiceCheckpoint } from './voiceCheckpoint.ts';
@@ -9,6 +9,8 @@ export interface FilmVoicePreparationOptions {
   validate?(url: string, signal?: AbortSignal): Promise<boolean>;
   onGenerate?: (scene: FilmScene, index: number, total: number) => void;
   checkpoint?: (scene: FilmScene, signal?: AbortSignal) => Promise<void>;
+  /** Only newly assigned archive recordings in previously empty persisted slots. */
+  checkpointExisting?: (scene: FilmScene) => boolean;
   signal?: AbortSignal;
 }
 
@@ -48,6 +50,16 @@ export async function completeFilmVoiceovers(input: readonly FilmScene[], option
         warnings.push(`Szene ${scene.index}: Die vorhandene Sprecheraufnahme war stumm oder beschädigt und wird nicht verwendet.`);
         scenes[index] = { ...scene, audioDataUrl: undefined, voiceover: undefined };
       }
+    }
+  }
+  // Checkpoint verified archived takes before the first synthesis request.
+  // Legacy/non-inline audio without exact provenance remains on the normal save path.
+  if (options.validate && options.checkpoint && options.checkpointExisting) {
+    for (const scene of scenes) {
+      check();
+      if (!options.checkpointExisting(scene) || !createVoiceCheckpoint(scene)) continue;
+      await options.checkpoint(scene, options.signal);
+      check();
     }
   }
   for (let index = 0; options.generate && index < scenes.length; index++) {
@@ -103,4 +115,50 @@ export async function completeFilmVoiceovers(input: readonly FilmScene[], option
     warnings.push('Kein Voiceover konnte mit einem freigegebenen kostenlosen Modell erzeugt werden.');
   }
   return { scenes, warnings, voiceoversReady };
+}
+
+/** Coordinate durable voice preparation for the existing film pipeline. Only
+ * an explicit true from the persistence adapter acknowledges an early save.
+ * Legacy adapters and replacements retain the ordinary partial-project save. */
+export interface ProductionVoicePreparationOptions extends Omit<FilmVoicePreparationOptions, 'checkpoint' | 'checkpointExisting'> {
+  requireVoiceover?: boolean;
+  preserveProject?: boolean;
+  saveCheckpoint?: (projectId: string, scene: FilmScene, signal?: AbortSignal) => Promise<boolean | void>;
+  savePartialVoiceovers?: (projectId: string, scenes: FilmScene[], signal?: AbortSignal) => Promise<void>;
+}
+
+export async function prepareProductionVoiceovers(
+  project: Pick<StudioProject, 'id' | 'status' | 'scenes'>, input: readonly FilmScene[], options: ProductionVoicePreparationOptions,
+) {
+  const emptySlots = new Set(project.scenes.filter(scene => !scene.audioDataUrl).map(scene => scene.id));
+  const confirmed = new Set<string>();
+  const prepared = await completeFilmVoiceovers(input, {
+    ...options,
+    checkpointExisting: scene => project.status !== 'Exportiert' && emptySlots.has(scene.id),
+    checkpoint: !options.preserveProject && options.saveCheckpoint ? async (scene, signal) => {
+      if (await options.saveCheckpoint!(project.id, scene, signal) === true) confirmed.add(scene.id);
+    } : undefined,
+  });
+  const scenes = prepared.scenes;
+  if (options.requireVoiceover && (!prepared.voiceoversReady || scenes.some(scene => sceneSpeechText(scene) && !scene.audioDataUrl))) {
+    const failure = prepared.warnings.find(warning => warning.includes('Voiceover nicht verfügbar'))
+      ?? 'Die gewählte deutsche Stimme konnte nicht für alle Szenen erzeugt werden.';
+    const newTakes = scenes.filter((scene, index) => scene.audioDataUrl && scene.audioDataUrl !== project.scenes[index].audioDataUrl);
+    if (!options.preserveProject && newTakes.length) {
+      if (!newTakes.every(scene => confirmed.has(scene.id))) {
+        if (!options.savePartialVoiceovers) throw new Error(failure);
+        try {
+          const partialScenes = scenes.map((scene, index) => scene.audioDataUrl ? scene : project.scenes[index]);
+          await options.savePartialVoiceovers(project.id, partialScenes, options.signal);
+          options.signal?.throwIfAborted();
+        } catch {
+          options.signal?.throwIfAborted();
+          throw new Error(`${failure} Fertige neue Aufnahmen konnten nicht im Projekt gesichert werden.`);
+        }
+      }
+      throw new Error(`${failure} Fertige Aufnahmen sind gespeichert und werden beim Fortsetzen wiederverwendet.`);
+    }
+    throw new Error(failure);
+  }
+  return prepared;
 }

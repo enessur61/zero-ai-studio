@@ -168,6 +168,7 @@
         "tests/roleTakeIdentity.test.ts",
         "tests/voiceCheckpoint.test.ts",
         "tests/filmVoicePreparation.test.ts",
+        "tests/filmVoiceResume.test.ts",
         "lib/autoVoiceAssets.ts",
         "lib/filmCastAudio.ts",
         "tests/autoVoiceAssets.test.ts",
@@ -179,6 +180,7 @@
       ],
       "tests": [
         "tests/filmVoicePreparation.test.ts",
+        "tests/filmVoiceResume.test.ts",
         "tests/voiceScenePlanning.test.ts",
         "tests/editorVoiceTiming.test.ts",
         "tests/voiceCheckpoint.test.ts",

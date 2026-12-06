@@ -1,0 +1,138 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { completeFilmVoiceovers, prepareProductionVoiceovers } from '../lib/filmVoicePreparation.ts';
+import { applyVoiceCheckpoint, createVoiceCheckpoint } from '../lib/voiceCheckpoint.ts';
+import type { FilmScene } from '../src/types/zero.ts';
+const wav = 'data:audio/wav;base64,YQ==';
+const bad = 'data:audio/wav;base64,AA==';
+function scene(index: number, url?: string, provenance = true): FilmScene {
+  return { id: `s${index}`, index, title: `Scene ${index}`, location: 'Ort', timeOfDay: 'Tag', durationSec: 8,
+    cameraMovement: 'Statisch', characterIds: [], narrationText: `Text ${index}`, dialogueText: '', subtitleText: `Text ${index}`,
+    soundCue: '', imagePrompt: '', videoPrompt: '', status: 'Entwurf', audioDataUrl: url,
+    voiceover: url && provenance ? { modelId: 'free voice', sourceText: `Text ${index}` } : undefined };
+}
+
+test('newly assigned verified archive takes are saved before synthesis and survive a later abort', async () => {
+  const saved = [scene(1), scene(2, wav), scene(3), scene(4)];
+  const input = [scene(1, wav), saved[1], scene(3, wav), saved[3]];
+  const empty = new Set(saved.filter(s => !s.audioDataUrl).map(s => s.id));
+  const controller = new AbortController();
+  const calls: string[] = [];
+  await assert.rejects(completeFilmVoiceovers(input, {
+    signal: controller.signal,
+    validate: async () => { calls.push('validate'); return true; },
+    checkpointExisting: s => empty.has(s.id),
+    checkpoint: async s => { calls.push(`save:${s.id}`); const i = saved.findIndex(p => p.id === s.id); saved[i] = applyVoiceCheckpoint(saved[i], createVoiceCheckpoint(s)); },
+    generate: async s => { calls.push(`generate:${s.id}`); controller.abort(); return { audioDataUrl: wav, modelUsed: 'free voice' }; },
+  }), { name: 'AbortError' });
+  assert.deepEqual(calls, ['validate', 'validate', 'validate', 'save:s1', 'save:s3', 'generate:s4']);
+  assert.equal(saved[0].audioDataUrl, wav); assert.equal(saved[2].audioDataUrl, wav);
+  const missing: string[] = [];
+  const result = await completeFilmVoiceovers(saved, { generate: async s => { missing.push(s.id); return { audioDataUrl: wav, modelUsed: 'free voice' }; } });
+  assert.deepEqual(missing, ['s4']); assert.equal(result.voiceoversReady, 4);
+});
+
+test('unconfirmed checkpoint is terminal before any synthesis', async () => {
+  await assert.rejects(completeFilmVoiceovers([scene(1, wav), scene(2)], {
+    validate: async () => true, checkpointExisting: () => true,
+    checkpoint: async () => { throw Error('version conflict'); },
+    generate: async () => assert.fail('no provider calls after persistence error'),
+  }), /version conflict/);
+});
+
+test('archive access failure is terminal before any checkpoint or provider call', async () => {
+  let validations = 0;
+  await assert.rejects(completeFilmVoiceovers([scene(1, wav), scene(2, wav), scene(3)], {
+    validate: async () => { if (++validations === 2) throw Error('archive unavailable'); return true; },
+    checkpointExisting: () => true, checkpoint: async () => assert.fail('all existing validation must finish first'),
+    generate: async () => assert.fail('no provider call'),
+  }), /archive unavailable/);
+});
+
+test('legacy, damaged and non-inline takes do not receive early checkpoints', async () => {
+  const saved: string[] = [];
+  const result = await completeFilmVoiceovers([scene(1, wav, false), scene(2, bad), scene(3, '/api/projects/a/audio'), scene(4, wav)], {
+    validate: async url => url !== bad,
+    checkpointExisting: () => true, checkpoint: async s => { saved.push(s.id); },
+  });
+  assert.deepEqual(saved, ['s4']); assert.equal(result.voiceoversReady, 3);
+  assert.equal(result.scenes[1].audioDataUrl, undefined);
+});
+
+test('no validation or no explicit eligibility means no early checkpoint', async () => {
+  for (const options of [{ checkpointExisting: () => true }, { validate: async () => true }]) {
+    const result = await completeFilmVoiceovers([scene(1, wav)], { ...options, checkpoint: async () => assert.fail('no early checkpoint') });
+    assert.equal(result.voiceoversReady, 1);
+  }
+});
+
+
+// Real coordinator shared by the production pipeline; audio and persistence
+// are controlled fixtures, not a live provider or MP4 encoder.
+const project = (scenes: FilmScene[]) => ({ id: 'episode', status: 'Konzept' as const, scenes });
+test('confirmed early checkpoints avoid a redundant full partial-project save', async () => {
+  const original = project([scene(1), scene(2), scene(3)]);
+  const durable = [...original.scenes];
+  const events: string[] = [];
+  await assert.rejects(prepareProductionVoiceovers(original, [scene(1, wav), original.scenes[1], original.scenes[2]], {
+    requireVoiceover: true, validate: async () => true,
+    saveCheckpoint: async (id, current) => {
+      assert.equal(id, original.id); events.push(`save:${current.id}`);
+      const i = durable.findIndex(s => s.id === current.id);
+      durable[i] = applyVoiceCheckpoint(durable[i], createVoiceCheckpoint(current)); return true;
+    },
+    generate: async current => {
+      events.push(`generate:${current.id}`);
+      if (current.index === 3) throw Error('provider offline');
+      return { audioDataUrl: wav, modelUsed: 'free voice' };
+    },
+    savePartialVoiceovers: async () => assert.fail('already confirmed, no whole-project write'),
+  }), /Fertige Aufnahmen sind gespeichert/);
+  assert.deepEqual(events, ['save:s1', 'generate:s2', 'save:s2', 'generate:s3']);
+  assert.equal(durable[0].audioDataUrl, wav); assert.equal(durable[1].audioDataUrl, wav);
+  const requested: string[] = [];
+  const resumed = await prepareProductionVoiceovers(project(durable), durable, {
+    requireVoiceover: true, validate: async () => true,
+    generate: async current => { requested.push(current.id); return { audioDataUrl: wav, modelUsed: 'free voice' }; },
+  });
+  assert.deepEqual(requested, ['s3']); assert.equal(resumed.voiceoversReady, 3);
+});
+
+test('legacy or skipped checkpoint requires the existing whole-project save', async () => {
+  for (const confirmation of [undefined, false]) {
+    const original = project([scene(1), scene(2, bad), scene(3)]);
+    let writes = 0;
+    await assert.rejects(prepareProductionVoiceovers(original, [scene(1, wav), original.scenes[1], original.scenes[2]], {
+      requireVoiceover: true, validate: async url => url !== bad,
+      saveCheckpoint: async () => confirmation,
+      generate: async current => { if (current.index === 3) throw Error('offline'); return { audioDataUrl: wav, modelUsed: 'free voice' }; },
+      savePartialVoiceovers: async (id, scenes) => { writes++; assert.equal(id, original.id); assert.deepEqual(scenes.map(s => s.audioDataUrl), [wav, wav, undefined]); },
+    }), /Fertige Aufnahmen sind gespeichert/);
+    assert.equal(writes, 1);
+  }
+});
+
+test('no false persistence claim if fallback unavailable or unsuccessful', async () => {
+  const original = project([scene(1), scene(2)]);
+  const base = { requireVoiceover: true, validate: async () => true,
+    saveCheckpoint: async () => undefined, generate: async () => { throw Error('offline'); } };
+  await assert.rejects(prepareProductionVoiceovers(original, [scene(1, wav), scene(2)], base), error => error instanceof Error && !error.message.includes('sind gespeichert'));
+  await assert.rejects(prepareProductionVoiceovers(original, [scene(1, wav), scene(2)], { ...base, savePartialVoiceovers: async () => { throw Error('conflict'); } }), /konnten nicht im Projekt gesichert werden/);
+});
+
+test('read-only alternative cut does not persist or claim saved audio', async () => {
+  const original = project([scene(1), scene(2)]);
+  await assert.rejects(prepareProductionVoiceovers(original, [scene(1, wav), scene(2)], {
+    preserveProject: true, requireVoiceover: true, validate: async () => true,
+    saveCheckpoint: async () => assert.fail('read only'), savePartialVoiceovers: async () => assert.fail('read only'),
+    generate: async () => { throw Error('offline'); },
+  }), error => error instanceof Error && !error.message.includes('sind gespeichert'));
+});
+
+test('saved exported cut and occupied slots never receive early checkpoint', async () => {
+  const original = { ...project([scene(1), scene(2, bad)]), status: 'Exportiert' as const };
+  const result = await prepareProductionVoiceovers(original, [scene(1, wav), scene(2, wav)], {
+    validate: async () => true, saveCheckpoint: async () => assert.fail('not an empty writable slot'),
+  });
+  assert.equal(result.voiceoversReady, 2);
+});

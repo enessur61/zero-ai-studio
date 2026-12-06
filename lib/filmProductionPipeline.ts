@@ -7,7 +7,7 @@ import { MAX_VIDEO_EXPORT_BYTES } from './videoValidation.ts';
 import { prepareVoiceSceneTiming } from './voiceScenePlanning.ts';
 import { assignMatchingProjectMedia } from './productionMedia.ts';
 import type { VoiceModelPreference } from './autoVoiceAssets.ts';
-import { completeFilmVoiceovers } from './filmVoicePreparation.ts';
+import { prepareProductionVoiceovers } from './filmVoicePreparation.ts';
 import { ltx23ClipDuration, MAX_LTX_SCENE_DURATION_SEC, type ClipPreparationCounts } from './fullSceneClips.ts';
 import type { FilmScene, StudioProject } from '../src/types/zero.ts';
 import type { VideoRenderResult } from './localVideoCompositor.ts';
@@ -47,7 +47,7 @@ export interface FilmProductionPipelineServices {
   /** Render a different soundtrack for an existing cut without writing project data. */
   preserveProject?: boolean;
   savePartialVoiceovers?(projectId: string, scenes: FilmScene[], signal?: AbortSignal): Promise<void>;
-  saveVoiceCheckpoint?(projectId: string, scene: FilmScene, signal?: AbortSignal): Promise<void>;
+  saveVoiceCheckpoint?(projectId: string, scene: FilmScene, signal?: AbortSignal): Promise<boolean | void>;
   saveProject(projectId: string, scenes: FilmScene[], signal?: AbortSignal): Promise<StudioProject>;
   renderVideo(
     project: StudioProject,
@@ -113,11 +113,14 @@ export async function runAutonomousFilmProduction(
     stage: 'images',
   });
 
-  const preparedVoice = await completeFilmVoiceovers(assignedMedia.scenes, {
+  const preparedVoice = await prepareProductionVoiceovers(project, assignedMedia.scenes, {
     generate: services.generateVoiceover,
     stopAfterError: services.stopVoiceoversAfterError,
     validate: services.validateVoiceover,
-    checkpoint: !services.preserveProject && services.saveVoiceCheckpoint ? (scene, activeSignal) => services.saveVoiceCheckpoint!(project.id, scene, activeSignal) : undefined,
+    saveCheckpoint: services.saveVoiceCheckpoint ? (id, scene, activeSignal) => services.saveVoiceCheckpoint!(id, scene, activeSignal) : undefined,
+    savePartialVoiceovers: services.savePartialVoiceovers ? (id, scenes, activeSignal) => services.savePartialVoiceovers!(id, scenes, activeSignal) : undefined,
+    requireVoiceover: services.requireVoiceover,
+    preserveProject: services.preserveProject,
     signal,
     onGenerate: (scene, index, total) => onProgress?.({
       percent: 28 + Math.round(((index + 1) / total) * 32),
@@ -128,24 +131,6 @@ export async function runAutonomousFilmProduction(
   const scenes: FilmScene[] = preparedVoice.scenes;
   warnings.push(...preparedVoice.warnings);
   let voiceoversReady = preparedVoice.voiceoversReady;
-  if (services.requireVoiceover && (!voiceoversReady || scenes.some(scene => sceneSpeechText(scene) && !scene.audioDataUrl))) {
-    const detail = preparedVoice.warnings.find(warning => warning.includes('Voiceover nicht verfügbar'));
-    const failure = detail ?? 'Die gewählte deutsche Stimme konnte nicht für alle Szenen erzeugt werden.';
-    if (!services.preserveProject && services.savePartialVoiceovers && scenes.some((scene, index) =>
-      scene.audioDataUrl && scene.audioDataUrl !== project.scenes[index].audioDataUrl)) {
-      try {
-        // Keep the previous scene fields when recovery did not produce a replacement.
-        const partialScenes = scenes.map((scene, index) => scene.audioDataUrl ? scene : project.scenes[index]);
-        await services.savePartialVoiceovers(project.id, partialScenes, signal);
-        throwIfAborted(signal);
-      } catch {
-        throwIfAborted(signal);
-        throw new Error(`${failure} Fertige neue Aufnahmen konnten nicht im Projekt gesichert werden.`);
-      }
-      throw new Error(`${failure} Fertige Aufnahmen sind gespeichert und werden beim Fortsetzen wiederverwendet.`);
-    }
-    throw new Error(failure);
-  }
 
   let plannedScenes = scenes;
   const resumePreparedTimeline = services.resumeSavedProject && project.status === 'Schnittbereit';

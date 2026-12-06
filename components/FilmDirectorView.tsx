@@ -899,6 +899,7 @@ export function FilmDirectorView({
           draftVersion = saved.version;
           checkpointProject = { ...current, version: saved.version, status: 'In Produktion', scenes: current.scenes.map(item => item.id === scene.id ? { ...item, audioDataUrl: scene.audioDataUrl, voiceover: scene.voiceover, status: 'Szenenbereit' } : item) };
           if (isCurrentProduction()) onProjectUpdated(checkpointProject);
+          return true;
         },
         savePartialVoiceovers: async (id, scenes, signal) => {
           const saved = await persistProductionScenes(id, scenes, 'In Produktion', signal);
