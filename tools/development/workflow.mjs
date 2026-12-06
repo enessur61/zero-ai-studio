@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -76,7 +76,25 @@ function infos(paths) {
   if (files.size !== wanted.size) fail('Expected tracked regular file: ' + [...wanted].filter(path => !files.has(path)).join(', '));
   return files;
 }
-function info(path) { return infos([path]).get(path); }
+/** Read bounded, already validated blob IDs in one native Git process.
+ * The length-framed output is binary: source bytes may contain newlines. */
+function readBlobs(files) {
+  if (files.length === 1) return [git(['cat-file', 'blob', files[0].blob], { encoding: 'buffer' })];
+  const raw = git(['cat-file', '--batch'], {
+    input: Buffer.from(files.map(file => file.blob + '\n').join('')), encoding: 'buffer', maxBuffer: 9 * 1024 * 1024,
+  });
+  let offset = 0;
+  const sources = files.map(file => {
+    const newline = raw.indexOf(10, offset);
+    if (newline < 0 || raw.subarray(offset, newline).toString('ascii') !== `${file.blob} blob ${file.bytes}`) fail('Unexpected source blob response');
+    const start = newline + 1, end = start + file.bytes;
+    if (end >= raw.length || raw[end] !== 10) fail('Incomplete source blob response');
+    offset = end + 1;
+    return raw.subarray(start, end);
+  });
+  if (offset !== raw.length) fail('Unexpected trailing source blob data');
+  return sources;
+}
 
 function ids(values, tasks) {
   if (!Array.isArray(values) || values.length !== unique(values).length || values.some(key => !tasks.has(key))) fail('Invalid task identifiers');
@@ -128,16 +146,24 @@ if (mode === 'dispatch') {
   const owners = ids(request.owners, tasks);
   const allowed = new Set(owners.flatMap(key => tasks.get(key).files));
   if (!owners.length || !Array.isArray(request.edits) || !request.edits.length || request.edits.length > 32 || unique(request.edits.map(e => e?.path)).length !== request.edits.length) fail('Invalid edit recipe');
+  for (const edit of request.edits) {
+    if (!allowed.has(edit?.path) || !sha(edit.blob) || !Array.isArray(edit.replacements) || !edit.replacements.length || edit.replacements.length > 32) fail('Invalid edit scope');
+  }
+  const metadata = infos(request.edits.map(edit => edit.path));
+  const files = request.edits.map(edit => {
+    const file = metadata.get(edit.path);
+    if (file.blob !== edit.blob || file.bytes > 256 * 1024) fail('Stale or oversized source blob');
+    return file;
+  });
+  const sources = readBlobs(files);
   const dir = mkdtempSync(join(tmpdir(), 'zero-generate-'));
   try {
     const isolated = { env: { ...process.env, GIT_INDEX_FILE: join(dir, 'index') } };
-    git(['read-tree', base], isolated);
-    for (const edit of request.edits) {
-      if (!allowed.has(edit.path) || !sha(edit.blob) || !Array.isArray(edit.replacements) || !edit.replacements.length || edit.replacements.length > 32) fail('Invalid edit scope');
-      const file = info(edit.path);
-      if (file.blob !== edit.blob || file.bytes > 256 * 1024) fail('Stale or oversized source blob');
-      const raw = git(['cat-file', 'blob', file.blob], { encoding: 'buffer' });
-      let text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(raw);
+    if (/[\r\n]/.test(dir)) fail('Invalid temporary directory');
+    const paths = [];
+    let singleText;
+    for (const [index, edit] of request.edits.entries()) {
+      let text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(sources[index]);
       if (text.includes('\0')) fail('Binary edits are not supported');
       for (const r of edit.replacements) {
         if (typeof r?.find !== 'string' || !r.find.length || typeof r.replace !== 'string' || r.replace.includes('\0')) fail('Invalid replacement');
@@ -146,10 +172,24 @@ if (mode === 'dispatch') {
         text = text.slice(0, at) + r.replace + text.slice(at + r.find.length);
         if (Buffer.byteLength(text) > 256 * 1024) fail('Generated file exceeds limit');
       }
-      const blob = git(['hash-object', '-w', '--stdin'], { input: text }).trim();
-      if (blob === file.blob) fail('Recipe did not change file');
-      git(['update-index', '--cacheinfo', file.mode, blob, file.path], isolated);
+      if (files.length === 1) singleText = text;
+      else {
+        // Only private temporary files: no clean filters or worktree mutation.
+        const path = join(dir, 'content-' + index);
+        writeFileSync(path, text, { flag: 'wx', mode: 0o600 });
+        paths.push(path);
+      }
     }
+    // A one-file recipe retains the original no-spool fast path.
+    const blobs = files.length === 1
+      ? [git(['hash-object', '-w', '--stdin'], { input: singleText }).trim()]
+      : git(['hash-object', '-w', '--no-filters', '--stdin-paths'], { input: paths.join('\n') + '\n' }).trim().split('\n');
+    if (blobs.length !== files.length || blobs.some(blob => !sha(blob))) fail('Unexpected generated blob response');
+    if (blobs.some((blob, index) => blob === files[index].blob)) fail('Recipe did not change file');
+    git(['read-tree', base], isolated);
+    git(['update-index', '-z', '--index-info'], {
+      ...isolated, input: files.map((file, index) => `${file.mode} ${blobs[index]}\t${file.path}\0`).join(''),
+    });
     const patch = git(['diff', '--cached', '--no-ext-diff', '--no-textconv', '--no-color', '--no-renames', '--no-relative', '--src-prefix=a/', '--dst-prefix=b/', '--full-index', '--binary', base, '--'], isolated);
     if (Buffer.byteLength(patch) > 48 * 1024) fail('Patch exceeds context budget');
     if (head() !== base) fail('HEAD changed during generation');

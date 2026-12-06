@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -123,4 +123,57 @@ test('batched Git metadata preserves exact order, sizes and modes and refuses mi
   symlinkSync('a.mjs', join(f.root, 'missing.mjs'));
   f.git('add', '.'); f.git('commit', '-qm', 'linked fixture');
   assert.match(f.run('dispatch', { ...request, base: f.git('rev-parse', 'HEAD'), slots: 2 }).stderr, /Expected tracked regular file/);
+});
+
+test('bulk recipes preserve exact blob bytes and executable mode, including duplicate source blobs', t => {
+  const f = fixture(t);
+  const paths = Array.from({ length: 32 }, (_, i) => `source-${i}.mjs`);
+  const text = '\ufeff// Grüße\r\nexport const value = 1;\r\n';
+  for (const path of paths) f.put(path, text);
+  const tasks = JSON.parse(readFileSync(join(f.root, 'tools/development/tasks.json'), 'utf8'));
+  tasks.tasks[0].files.push(...paths);
+  f.put('tools/development/tasks.json', JSON.stringify(tasks));
+  chmodSync(join(f.root, paths[0]), 0o755);
+  f.git('add', '.'); f.git('commit', '-qm', 'batch');
+  const base = f.git('rev-parse', 'HEAD');
+  const source = f.git('rev-parse', base + ':' + paths[0]);
+  const edits = paths.toReversed().map((path, i) => ({ path, blob: source, replacements: [{ find: 'value = 1', replace: `value = ${i + 2}` }] }));
+  const recipe = { base, owners: ['a'], edits };
+  const packet = f.ok('generate', recipe);
+  assert.deepEqual(packet.changed, paths.toSorted());
+  assert.equal(f.git('status', '--porcelain'), '');
+  const packetPath = join(f.dir, 'bulk.json'); writeFileSync(packetPath, JSON.stringify(packet));
+  const applied = spawnSync(process.execPath, ['tools/development/replay.mjs', packetPath, '--apply'], { cwd: f.root, encoding: 'utf8' });
+  assert.equal(applied.status, 0, applied.stderr);
+  assert.equal(JSON.parse(applied.stdout).status, 'applied');
+  for (const [i, edit] of edits.entries()) {
+    assert.deepEqual(readFileSync(join(f.root, edit.path)), Buffer.from(text.replace('value = 1', `value = ${i + 2}`)));
+  }
+  assert.match(f.git('ls-files', '-s', paths[0]), /^100755 /);
+});
+
+test('a stale, binary, oversized or nonchanging file rejects the entire bulk recipe', t => {
+  const f = fixture(t);
+  f.put('b.mjs', Buffer.from([0xff, 0x00, 0x01]));
+  f.git('add', '.'); f.git('commit', '-qm', 'binary');
+  const recipe = () => ({ base: f.git('rev-parse', 'HEAD'), owners: ['a', 'b'], edits: [
+    { path: 'a.mjs', blob: f.git('rev-parse', 'HEAD:a.mjs'), replacements: [{ find: 'a = 1', replace: 'a = 42' }] },
+    { path: 'b.mjs', blob: f.git('rev-parse', 'HEAD:b.mjs'), replacements: [{ find: 'b = 2', replace: 'b = 3' }] },
+  ] });
+  const reject = (input, message) => {
+    const result = f.run('generate', input);
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, message);
+    assert.equal(result.stdout, '');
+    assert.equal(f.git('status', '--porcelain'), '');
+  };
+  reject(recipe(), /encoded data|Binary edits/);
+  const stale = recipe(); stale.edits[1].blob = '0'.repeat(40);
+  reject(stale, /Stale or oversized/);
+  f.put('b.mjs', 'b = 2\n' + 'x'.repeat(256 * 1024));
+  f.git('add', '.'); f.git('commit', '-qm', 'oversized');
+  reject(recipe(), /Stale or oversized/);
+  f.put('b.mjs', 'b = 2\n'); f.git('add', '.'); f.git('commit', '-qm', 'regular');
+  const unchanged = recipe(); unchanged.edits[1].replacements[0].replace = 'b = 2';
+  reject(unchanged, /Recipe did not change file/);
 });

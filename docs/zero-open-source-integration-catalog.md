@@ -82,3 +82,16 @@ Additional source discovery: vercel-labs/agent-skills 5a37a6329fbad3666c3207392a
 Direct reuse from [obra/superpowers](https://github.com/obra/superpowers/tree/22f0b463e7a5e579904dd6211a520321035526f7), MIT, copyright (c) 2025 Jesse Vincent, exact [license](licenses/superpowers-MIT.txt) blob abf0390320aa14406af7a520b9b0739fdda9bf08: [verification-before-completion](development/skills/verification-before-completion/SKILL.md) copied unchanged (blob 7d45333cc4a49c57a80df6c1fe2fa777a207afbc), [systematic-debugging](development/skills/systematic-debugging/SKILL.md) adapted from blob 62fc752aaef59a8bbed5d305f4cadc60f8ae07ed, only relevant diagnosis sections retained, raw environment/logging and external action examples removed. These are local text references used in the red/green and evidence workflow, not installed agent/LLM software. No new dependencies, runtime, telemetry or network operations in these skills.
 
 [GitHub Copilot Free plan](https://docs.github.com/en/copilot/get-started/plans) and [usage-based billing](https://docs.github.com/en/copilot/concepts/billing-and-usage/individuals/billing), checked 2026-12-05: free plan with limited AI-credit allowance, 2,000 monthly completions, automatic model selection; public docs distinguish free chat from paid cloud agent, and Copilot CLI consumes AI credits. Current account plan/allowance and authorization unavailable; no installed Copilot CLI, no connected coding tool. Keep blocked; do not activate trial, buy credits, enable billing or trigger cloud compute. Existing Groq/OpenRouter/OpenCode/Gemini/Workers AI/HF review remains current for this date; no redundant provider activation or new inference. No provider capacity, rate, coding quality or credit savings measured here.
+
+## V5 selective OpenMontage reuse — 6 December 2026
+
+Exact separately MIT-licensed technical references from OpenMontage `ba0f204eabf9e9e7ecbc7ad2f14a0c4988e39745` (paths under .agents/skills/manimce-best-practices) match the original [Adithya-S-K/manim_skill revision](https://github.com/Adithya-S-K/manim_skill/tree/cef045011722d285692e3381d12d4d637da56e18) under skills/manimce-best-practices. Original license and copyright retained; no modification to imported bytes. Files loaded on demand through AGENTS.md, not executed or auto-installed:
+
+| Upstream path | Original Git blob | ZERO destination |
+| --- | --- | --- |
+| rules/timing.md | 3e5eafc58ef23b2d4b7bc4e1c2f305d01601f346 | docs/development/skills/manimce/timing.md |
+| rules/camera.md | f56b7535cb026af423917110828ed5cd9aa77659 | docs/development/skills/manimce/camera.md |
+| rules/animation-groups.md | fad90057fe56d9c90fb1e50f05444ddda8e24389 | docs/development/skills/manimce/animation-groups.md |
+| LICENSE.txt | 9cb10fedee131dd19b41ecc85f5448a872cdcc7b | docs/licenses/manim-skill-MIT.txt |
+
+Application boundary: existing deterministic browser animation timing/camera/grouping planning; no Manim runtime, Python dependency, extra renderer, model or paid tool. The example scripts are not executed. OpenMontage's AGPL pipeline/registry/skills source is NOT copied. The upstream MIT source match, rather than a blanket interpretation of the AGPL repository, authorizes this narrow import. No film quality or product runtime acceptance follows from documentation reuse.
