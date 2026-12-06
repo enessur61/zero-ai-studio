@@ -1,7 +1,7 @@
 import { validZeroGpuResultPath } from '../src/zero/core/mediaContracts.ts';
 import type { DirectorClipModel } from './directorModelRouter.ts';
 import { productionArchiveId } from './productionSignature.ts';
-import type { ArchivedSceneClip } from './fullSceneClips.ts';
+import { signedArchiveIdentity, type ArchivedSceneClip } from './fullSceneClips.ts';
 
 type JobStore = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
 export type DirectorClipJob = {
@@ -95,7 +95,7 @@ export async function assertNoUnresolvedClipReservations(
     if (!job || job.eventId) continue;
     const id = await productionArchiveId(projectId, scene.id, job.signature);
     signal?.throwIfAborted();
-    if (!assets.some(asset => asset.id === id && asset.projectId === projectId && asset.sceneId === scene.id)) {
+    if (signedArchiveIdentity(assets, id, projectId, scene.id, job.signature) !== 'matching') {
       throw new Error(`„${scene.title}“: Status des vorherigen Videoauftrags unbekannt. Kein neuer KI-Auftrag gestartet.`);
     }
   }

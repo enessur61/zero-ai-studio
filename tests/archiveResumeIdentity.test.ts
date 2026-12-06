@@ -1,0 +1,87 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { findCompleteArchivedClip, measureSceneClipUrl, prepareFullSceneClips } from '../lib/fullSceneClips.ts';
+import { createDirectorClipJournal, assertNoUnresolvedClipReservations } from '../lib/directorClipJobs.ts';
+import { productionArchiveId } from '../lib/productionSignature.ts';
+
+const signature = 'a'.repeat(64);
+const scene = { id: 'later', title: 'Later', durationSec: 8, productionSignature: signature };
+const id = await productionArchiveId('p', scene.id, signature);
+const record = { id, projectId: 'p', sceneId: scene.id };
+const url = '/api/projects/p/videos/' + id;
+const conflictRecords = [{...record, productionSignature: 'b'.repeat(64)}, {...record, projectId: 'other'}, {...record, sceneId: 'first'}];
+
+test('strict archive identity conflicts block reuse and new generation in either record order', async () => {
+  for (const bad of conflictRecords) {
+    for (const assets of [[bad], [record,bad], [bad,record]]) {
+      let probes=0, generates=0;
+      await assert.rejects(prepareFullSceneClips([scene], {
+        findArchived: s => findCompleteArchivedClip('p',s,assets,undefined,async()=>{probes++;return 8;}),
+        generate: async()=>{generates++;return new Blob(['fixture']);},
+        measure:async()=>8, archive:async()=>url,
+      }), /Archividentität/);
+      assert.equal(probes,0); assert.equal(generates,0);
+    }
+  }
+});
+test('matching immutable IDs, legacy missing signature metadata and duplicate consistent records are reusable', async () => {
+  let probes=0;
+  assert.equal(await findCompleteArchivedClip('p',scene,[record,{...record,productionSignature:signature}],undefined,async()=>{probes++;return 8;}),url);
+  assert.equal(probes,1);
+  assert.equal(await findCompleteArchivedClip('p',scene,[{...record,id:'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'}],undefined,async()=>assert.fail('wrong key')),undefined);
+});
+test('unresolved later reservation requires nonconflicting exact archive metadata before earlier work', async () => {
+  const values = new Map<string,string>();
+  const storage = { getItem:(key:string)=>values.get(key)??null,setItem:(key:string,value:string)=>{values.set(key,value);},removeItem:(key:string)=>{values.delete(key);} };
+  const journal=createDirectorClipJournal('p',scene.id,storage);
+  journal.begin(signature,'ltx23','/generate_video');
+  for(const bad of conflictRecords) for(const assets of [[bad],[record,bad],[bad,record]]) {
+    await assert.rejects(assertNoUnresolvedClipReservations('p',[{id:'first',title:'First'},scene],assets,undefined,storage),/Later.*unbekannt/);
+  }
+  await assertNoUnresolvedClipReservations('p',[scene],[record],undefined,storage);
+  assert.deepEqual(journal.read(),{signature,model:'ltx23',endpoint:'/generate_video'});
+});
+function fixture(change: (video: {readyState:number;videoWidth:number;videoHeight:number;duration:number;seeking:boolean;error:{code:number}|null})=>void = ()=>{}) {
+  class Video extends EventTarget {
+    readyState=2;videoWidth=512;videoHeight=768;duration=8;seeking=false;error:{code:number}|null=null;
+    src='';muted=false;playsInline=false;preload='';released=false;
+    load(){if(this.src){change(this);this.dispatchEvent(new Event('loadeddata'));}}
+    pause(){} removeAttribute(){this.src='';this.released=true;}
+  }
+  const video=new Video();return {video,create:()=>video as unknown as HTMLVideoElement};
+}
+test('loadeddata with an existing codec or network error cannot authorize reuse or regeneration', async()=>{
+  const {productionSignature:_,...legacy}=scene;
+  for(const code of [2,4]) {
+    const f=fixture(v=>{v.error={code};});let generates=0;
+    await assert.rejects(prepareFullSceneClips([legacy],{
+      findArchived:s=>findCompleteArchivedClip('p',s,[record],undefined,u=>measureSceneClipUrl(u,undefined,f.create)),
+      generate:async()=>{generates++;return new Blob(['fixture']);},measure:async()=>8,archive:async()=>url,
+    }),new RegExp('MediaError '+code));
+    assert.equal(generates,0);assert.ok(f.video.released);
+  }
+});
+test('ambiguous loadeddata metadata does not count as corrupt archived media or trigger replacement',async()=>{
+  const {productionSignature:_,...legacy}=scene;
+  for(const change of [
+    (v:ReturnType<typeof fixture>['video'])=>{v.readyState=1;},
+    (v:ReturnType<typeof fixture>['video'])=>{v.videoWidth=NaN;},
+    (v:ReturnType<typeof fixture>['video'])=>{v.videoHeight=-1;},
+    (v:ReturnType<typeof fixture>['video'])=>{v.duration=NaN;},
+    (v:ReturnType<typeof fixture>['video'])=>{v.seeking=true;},
+  ]) {
+    const f=fixture(change);let generates=0;
+    await assert.rejects(prepareFullSceneClips([legacy],{
+      findArchived:s=>findCompleteArchivedClip('p',s,[record],undefined,u=>measureSceneClipUrl(u,undefined,f.create)),
+      generate:async()=>{generates++;return new Blob(['fixture']);},measure:async()=>8,archive:async()=>url,
+    }),/Videotimeline/);
+    assert.equal(generates,0);assert.ok(f.video.released);
+  }
+});
+test('valid decoded metadata still supports reuse and known unsigned decode error retains previous fallback', async()=>{
+  const f=fixture();assert.equal(await measureSceneClipUrl(url,undefined,f.create),8);assert.ok(f.video.released);
+  const {productionSignature:_,...legacy}=scene;
+  const invalid=fixture(v=>{v.error={code:3};});
+  assert.equal(await findCompleteArchivedClip('p',legacy,[record],undefined,u=>measureSceneClipUrl(u,undefined,invalid.create)),undefined);
+  assert.ok(invalid.video.released);
+});

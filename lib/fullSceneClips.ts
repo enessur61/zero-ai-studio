@@ -104,10 +104,14 @@ export async function measureSceneClipUrl(url: string, signal?: AbortSignal, cre
         video.removeEventListener('error', failed);
         active.removeEventListener('abort', aborted);
         if (error !== undefined) reject(error);
-        else if (video.readyState < 2 || !video.videoWidth || !video.videoHeight || !Number.isFinite(video.duration) || video.duration <= 0) reject(new InvalidSceneClipError('KI-Clip enthält keine dekodierbare Videotimeline.'));
+        else if (video.readyState < 2 || !Number.isInteger(video.readyState) || video.seeking || !Number.isInteger(video.videoWidth) || video.videoWidth <= 0 || !Number.isInteger(video.videoHeight) || video.videoHeight <= 0 || !Number.isFinite(video.duration) || video.duration <= 0) reject(new Error('KI-Clip enthält keine bestätigte Videotimeline. Keine automatische Neuerzeugung.'));
         else resolve(video.duration);
       };
-      const ready = () => finish();
+      const ready = () => {
+        if (active.aborted) aborted();
+        else if (video.error) failed();
+        else finish();
+      };
       const failed = () => {
         const code = video.error?.code;
         // A generated Blob never depends on authentication. Unsupported media
@@ -152,6 +156,19 @@ export interface ArchivedSceneClip {
   productionSignature?: string;
 }
 
+/** Exact signed IDs may have legacy metadata without an explicit signature.
+ * Contradictory rows are not missing clips and cannot authorize regeneration. */
+export function signedArchiveIdentity(assets: readonly ArchivedSceneClip[], id: string, projectId: string, sceneId: string, signature: string): 'missing' | 'matching' | 'conflict' {
+  let found = false;
+  for (const asset of assets) {
+    if (asset.id !== id) continue;
+    if (asset.projectId !== projectId || asset.sceneId !== sceneId ||
+        (asset.productionSignature !== undefined && asset.productionSignature !== signature)) return 'conflict';
+    found = true;
+  }
+  return found ? 'matching' : 'missing';
+}
+
 export async function findCompleteArchivedClip(
   projectId: string,
   scene: FullClipScene,
@@ -164,7 +181,12 @@ export async function findCompleteArchivedClip(
   signal?.throwIfAborted();
   const signedId = scene.productionSignature !== undefined ? await productionArchiveId(projectId, scene.id, scene.productionSignature) : undefined;
   signal?.throwIfAborted();
-  if (signedId) ltx23ClipDuration(scene.durationSec);
+  if (signedId) {
+    ltx23ClipDuration(scene.durationSec);
+    const identity = signedArchiveIdentity(assets, signedId, projectId, scene.id, scene.productionSignature!);
+    if (identity === 'conflict') throw new Error('Widersprüchliche Archividentität. Kein neuer KI-Auftrag gestartet.');
+    if (identity === 'missing') return;
+  }
   for (const asset of assets) {
     signal?.throwIfAborted();
     if (asset.projectId !== projectId || asset.sceneId !== scene.id || !/^[0-9a-f-]{36}$/i.test(asset.id)) continue;
