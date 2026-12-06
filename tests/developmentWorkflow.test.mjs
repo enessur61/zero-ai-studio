@@ -177,3 +177,66 @@ test('a stale, binary, oversized or nonchanging file rejects the entire bulk rec
   const unchanged = recipe(); unchanged.edits[1].replacements[0].replace = 'b = 2';
   reject(unchanged, /Recipe did not change file/);
 });
+
+function batchFixture(t, count = 32) {
+  const dir = mkdtempSync(join(tmpdir(), 'zero-dispatch-batch-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  mkdirSync(join(dir, 'tools/development'), { recursive: true });
+  mkdirSync(join(dir, 'tests'));
+  const put = (path, text) => writeFileSync(join(dir, path), text);
+  const git = (...args) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' }).trim();
+  copyFileSync(new URL('../tools/development/workflow.mjs', import.meta.url), join(dir, 'tools/development/workflow.mjs'));
+  put('tests/shared.test.mjs', '// shared\n');
+  const tasks = Array.from({ length: count }, (_, i) => {
+    const id = 'task-' + String(i).padStart(2, '0');
+    const path = id + '.mjs';
+    put(path, '// ' + 'x'.repeat(i * 3 + 10) + '\n');
+    return { id, files: [path], tests: ['tests/shared.test.mjs'], priority: i };
+  });
+  const save = () => { put('tools/development/tasks.json', JSON.stringify({ tasks })); git('add', '.'); git('commit', '-qm', 'fixture'); };
+  git('init', '-q'); git('config', 'user.email', 'test@example.invalid'); git('config', 'user.name', 'Test'); save();
+  const run = (options = {}, script = 'workflow.mjs', env = process.env) => {
+    const path = join(dir, '.git/request.json');
+    writeFileSync(path, JSON.stringify({ version: 1, base: git('rev-parse', 'HEAD'), requested: tasks.map(t => t.id), slots: count, contextBytes: 1000000, ...options }));
+    return spawnSync(process.execPath, ['tools/development/' + script, 'dispatch', path], { cwd: dir, encoding: 'utf8', env });
+  };
+  const ok = (...args) => { const result = run(...args); assert.equal(result.status, 0, result.stderr); return JSON.parse(result.stdout); };
+  return { dir, tasks, save, run, ok, git };
+}
+
+test('dispatch batches independent assignments, preserves shared context charges and replenishes budget-rejected slots', t => {
+  const f = batchFixture(t, 6);
+  const all = f.ok();
+  assert.deepEqual(all.assignments.map(a => a.id), f.tasks.map(task => task.id));
+  assert.equal(all.contextBytes, all.assignments.reduce((sum, a) => sum + a.bytes, 0));
+  for (const assignment of all.assignments) for (const file of assignment.files) {
+    assert.equal(file.blob, f.git('rev-parse', 'HEAD:' + file.path));
+    assert.equal(file.bytes, Number(f.git('cat-file', '-s', file.blob)));
+  }
+  // Oversized initial task is skipped; the remaining free slots are replenished.
+  writeFileSync(join(f.dir, f.tasks[0].files[0]), 'x'.repeat(10000)); f.save();
+  const tight = f.ok({ slots: 2, contextBytes: 200 });
+  assert.deepEqual(tight.assignments.map(a => a.id), ['task-01', 'task-02']);
+  assert.deepEqual(tight.deferred.map(a => a.reason), ['context-budget', 'capacity', 'capacity', 'capacity']);
+  assert.deepEqual(f.ok({ slots: 0 }).assignments, []);
+  assert.equal(f.git('status', '--porcelain'), '');
+});
+test('capacity-deferred invalid paths are ignored, visited invalid paths fail closed', t => {
+  const f = batchFixture(t, 4);
+  f.tasks[2].files.push('missing.mjs'); f.save();
+  assert.deepEqual(f.ok({ slots: 2 }).assignments.map(a => a.id), ['task-00', 'task-01']);
+  assert.match(f.run({ slots: 3 }).stderr, /Expected tracked regular file/);
+  symlinkSync('task-00.mjs', join(f.dir, 'missing.mjs')); f.save();
+  assert.deepEqual(f.ok({ slots: 2 }).assignments.map(a => a.id), ['task-00', 'task-01']);
+  assert.match(f.run({ slots: 3 }).stderr, /Expected tracked regular file/);
+  assert.equal(f.git('status', '--porcelain'), '');
+});
+test('metadata dispatch uses one Git tree query for a full independent wave', t => {
+  const f = batchFixture(t);
+  const trace = join(f.dir, '.git/trace.json');
+  const result = f.ok({}, 'workflow.mjs', { ...process.env, GIT_TRACE2_EVENT: trace });
+  assert.equal(result.assignments.length, 32);
+  const events = readFileSync(trace, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+  const listings = events.filter(event => event.event === 'start' && event.argv?.includes('ls-tree'));
+  assert.equal(listings.length, 1);
+});

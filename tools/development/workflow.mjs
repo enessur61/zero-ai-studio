@@ -59,21 +59,24 @@ function registry() {
   for (const key of map.keys()) visit(key);
   return map;
 }
-function infos(paths) {
+function infos(paths, deferInvalid = false) {
   const wanted = new Set(paths);
   const files = new Map();
   if (!wanted.size) return files;
   // Git's long tree listing supplies the exact blob size with the object ID.
-  // Batch only the paths needed by this task, never deferred task content.
+  // Metadata only; a dispatch window may defer validation until a task is visited.
   const listing = git(['--literal-pathspecs', 'ls-tree', '-l', '-z', base, '--', ...wanted]);
   for (const entry of listing.split('\0').filter(Boolean)) {
     const match = /^(100644|100755) blob ([a-f0-9]{40}|[a-f0-9]{64}) +(\d+)\t([^\0]+)$/.exec(entry);
-    if (!match || !wanted.has(match[4]) || files.has(match[4])) fail('Expected tracked regular file in requested paths');
+    if (!match || !wanted.has(match[4]) || files.has(match[4])) {
+      if (deferInvalid) continue;
+      fail('Expected tracked regular file in requested paths');
+    }
     const bytes = Number(match[3]);
     if (!Number.isSafeInteger(bytes) || bytes < 0) fail('Invalid blob size');
     files.set(match[4], { path: match[4], mode: match[1], blob: match[2], bytes });
   }
-  if (files.size !== wanted.size) fail('Expected tracked regular file: ' + [...wanted].filter(path => !files.has(path)).join(', '));
+  if (!deferInvalid && files.size !== wanted.size) fail('Expected tracked regular file: ' + [...wanted].filter(path => !files.has(path)).join(', '));
   return files;
 }
 /** Read bounded, already validated blob IDs in one native Git process.
@@ -128,11 +131,32 @@ if (mode === 'dispatch') {
   let used = 0;
   const assignments = [], deferred = [];
   const meta = new Map();
-  for (const key of ready) {
+  const attempted = new Set();
+  const taskPaths = key => unique([...tasks.get(key).files, ...tasks.get(key).tests]);
+  for (const [index, key] of ready.entries()) {
     const task = tasks.get(key);
     if (assignments.length >= Math.max(0, slots - running.size)) { deferred.push({ id: key, reason: 'capacity' }); continue; }
-    const paths = unique([...task.files, ...task.tests]);
-    for (const [path, file] of infos(paths.filter(path => !meta.has(path)))) meta.set(path, file);
+    const paths = taskPaths(key);
+    if (paths.some(path => !attempted.has(path))) {
+      // Batch at most the free assignment slots. A budget rejection replenishes
+      // the window on demand; tasks deferred by capacity are never validated.
+      const remainingSlots = slots - running.size - assignments.length;
+      const window = unique(ready.slice(index, index + remainingSlots).flatMap(taskPaths))
+        .filter(path => !attempted.has(path));
+      // Bound the command argument size even for unusual task registries.
+      let batch = [], bytes = 0;
+      const flush = () => {
+        for (const [path, file] of infos(batch, true)) meta.set(path, file);
+        batch.forEach(path => attempted.add(path));
+        batch = []; bytes = 0;
+      };
+      for (const path of window) {
+        if (bytes + Buffer.byteLength(path) + 1 > 64 * 1024) flush();
+        batch.push(path); bytes += Buffer.byteLength(path) + 1;
+      }
+      if (batch.length) flush();
+    }
+    if (paths.some(path => !meta.has(path))) fail('Expected tracked regular file: ' + paths.filter(path => !meta.has(path)).join(', '));
     const files = paths.map(path => meta.get(path));
     // Each agent gets its own context: shared files still count once per assignment.
     const bytes = files.reduce((total, file) => total + file.bytes, 0);
