@@ -407,3 +407,108 @@ test('compiler repair does not silently select or install a language engine', as
   assert.notEqual(result.status, 0); assert.match(result.stderr, /absolute installed JavaScript compiler/);
   assert.equal(f.git('status', '--porcelain'), '');
 });
+
+function cloudFixture(t) {
+  const f = fixture(t);
+  copyFileSync(new URL('../tools/development/cloudCoding.mjs', import.meta.url), join(f.root, 'tools/development/cloudCoding.mjs'));
+  f.git('add', '.'); f.git('commit', '-qm', 'cloud adapter');
+  const base = f.git('rev-parse', 'HEAD');
+  const request = { version: 1, base, workersPlan: 'free', disclosureApproved: true, neuronBudget: 500, maxParallel: 2, tasks: [
+    { owner: 'a', path: 'a.mjs', blob: f.git('rev-parse', 'HEAD:a.mjs'), find: 'a = 1', instruction: 'Set a to 3' },
+    { owner: 'b', path: 'b.mjs', blob: f.git('rev-parse', 'HEAD:b.mjs'), find: 'b = 2', instruction: 'Set b to 4' },
+  ] };
+  const path = join(f.dir, 'cloud-request.json'), responses = join(f.dir, 'cloud-responses.json');
+  function run(mode, value = request, result, digestOverride) {
+    const raw = JSON.stringify(value); writeFileSync(path, raw);
+    const digest = execFileSync('node', ['-e', 'process.stdout.write(require("node:crypto").createHash("sha256").update(process.argv[1]).digest("hex"))', raw], { encoding: 'utf8' });
+    if (result) writeFileSync(responses, JSON.stringify({ version: 1, base, reviewedDigest: digest, responses: result }));
+    return spawnSync(process.execPath, ['tools/development/cloudCoding.mjs', mode, path, digestOverride ?? digest, ...(result ? [responses] : [])], { cwd: f.root, encoding: 'utf8' });
+  }
+  const ok = (...args) => { const result = run(...args); assert.equal(result.status, 0, result.stderr); return JSON.parse(result.stdout); };
+  const reply = (edits = [{ id: 't1', replace: 'a = 3' }, { id: 't2', replace: 'b = 4' }]) => ({ batchId: 'b1', response: { success: true, result: { id: 'fixture-response', model: '@cf/qwen/qwen2.5-coder-32b-instruct', choices: [{ finish_reason: 'stop', message: { content: JSON.stringify({ edits }) } }], usage: { prompt_tokens: 120, completion_tokens: 40, neurons: 11 } } } });
+  return { ...f, request, run, ok, reply };
+}
+
+test('cloud coding bundles approved snippets and imports into the existing review/replay path', t => {
+  const f = cloudFixture(t);
+  const plan = f.ok('prepare');
+  assert.equal(plan.batches.length, 1);
+  assert.deepEqual(plan.batches[0].taskIds, ['t1', 't2']);
+  assert.equal(plan.networkRequestsStarted, 0);
+  assert.equal(plan.accountQuotaVerified, false);
+  assert.ok(plan.reserved <= plan.budget);
+  assert.doesNotMatch(JSON.stringify(plan.batches), /a\.mjs|b\.mjs|export const/);
+  const result = f.ok('import', f.request, [f.reply()]);
+  assert.equal(result.neuronsReported, 11);
+  assert.equal(result.reviewRequired, true);
+  assert.equal(result.testsVerified, false);
+  assert.deepEqual(result.packet.changed, ['a.mjs', 'b.mjs']);
+  assert.equal(f.git('status', '--porcelain'), '');
+  const packet = join(f.dir, 'cloud-patch.json'); writeFileSync(packet, JSON.stringify(result.packet));
+  const replay = spawnSync(process.execPath, ['tools/development/replay.mjs', packet, '--apply'], { cwd: f.root, encoding: 'utf8' });
+  assert.equal(replay.status, 0, replay.stderr);
+  assert.equal(readFileSync(join(f.root, 'a.mjs'), 'utf8'), 'export const a = 3;\n');
+  assert.equal(readFileSync(join(f.root, 'b.mjs'), 'utf8'), 'export const b = 4;\n');
+});
+
+test('cloud coding refuses unapproved disclosure, stale blobs, excess allowance and dependent tasks', t => {
+  const f = cloudFixture(t);
+  for (const [request, expected] of [
+    [{ ...f.request, disclosureApproved: false }, /consent/],
+    [{ ...f.request, workersPlan: 'paid' }, /consent/],
+    [{ ...f.request, neuronBudget: 1 }, /allowance/],
+    [{ ...f.request, tasks: [{ ...f.request.tasks[0], blob: '0'.repeat(40) }] }, /Stale/],
+    [{ ...f.request, tasks: [{ ...f.request.tasks[0], owner: 'b' }] }, /ownership/],
+  ]) { const result = f.run('prepare', request); assert.notEqual(result.status, 0); assert.match(result.stderr, expected); }
+  assert.match(f.run('prepare', f.request, undefined, '0'.repeat(64)).stderr, /digest mismatch/);
+  const registry = JSON.parse(readFileSync(join(f.root, 'tools/development/tasks.json'), 'utf8'));
+  registry.tasks[1].after = ['a']; f.put('tools/development/tasks.json', JSON.stringify(registry));
+  f.git('add', '.'); f.git('commit', '-qm', 'dependent owners');
+  assert.match(f.run('prepare', { ...f.request, base: f.git('rev-parse', 'HEAD') }).stderr, /Dependent owners/);
+  assert.equal(f.git('status', '--porcelain'), '');
+});
+
+test('cloud coding rejects truncated, wrong-model, over-budget and out-of-scope responses', t => {
+  const f = cloudFixture(t);
+  const variants = [
+    r => { r.response.result.choices[0].finish_reason = 'length'; },
+    r => { r.response.result.model = 'other'; },
+    r => { r.response.result.usage.neurons = 9999; },
+    r => { r.response.result.choices[0].message.content = '{"edits":[{"id":"t1","replace":"a = 3"},{"id":"t9","replace":"bad"}]}'; },
+    r => { r.response.result.choices[0].message.content = '{"edits":[{"id":"t1","replace":"a = 3","path":"other.mjs"},{"id":"t2","replace":"b = 4"}]}'; },
+  ];
+  for (const mutate of variants) { const response = f.reply(); mutate(response); assert.notEqual(f.run('import', f.request, [response]).status, 0); }
+  assert.notEqual(f.run('import', f.request, []).status, 0);
+  assert.equal(f.git('status', '--porcelain'), '');
+});
+
+test('cloud coding partitions larger independent waves and imports out-of-order results atomically', t => {
+  const f = cloudFixture(t);
+  const registry = JSON.parse(readFileSync(join(f.root, 'tools/development/tasks.json'), 'utf8'));
+  for (let i = 3; i <= 5; i++) {
+    const path = `extra${i}.mjs`;
+    f.put(path, `export const v = ${i};\n`);
+    registry.tasks[0].files.push(path);
+  }
+  f.put('tools/development/tasks.json', JSON.stringify(registry));
+  f.git('add', '.'); f.git('commit', '-qm', 'larger wave');
+  const base = f.git('rev-parse', 'HEAD');
+  const request = { ...f.request, base, neuronBudget: 800, tasks: [...f.request.tasks, ...[3,4,5].map(i => ({ owner: 'a', path: `extra${i}.mjs`, blob: f.git('rev-parse', `HEAD:extra${i}.mjs`), find: `v = ${i}`, instruction: `Set v to ${i+10}` }))] };
+  const plan = f.ok('prepare', request);
+  assert.deepEqual(plan.batches.map(b => b.taskIds), [['t1','t2','t3','t4'],['t5']]);
+  assert.equal(plan.maxParallel, 2);
+  assert.equal(f.ok('prepare', { ...request, maxParallel: 1 }).maxParallel, 1);
+  assert.equal(plan.batches[0].body.response_format.json_schema.properties.edits.minItems, 4);
+  const response = plan.batches.map((b, i) => {
+    const item = f.reply(b.taskIds.map(id => ({ id, replace: id === 't1' ? 'a = 3' : id === 't2' ? 'b = 4' : `v = ${Number(id.slice(1))+10}` })));
+    item.batchId = b.id; item.response.result.id = `fixture-${i}`; return item;
+  }).reverse();
+  // The helper uses the original fixture base for responses; a fresh packet is
+  // required when the wave's base has advanced.
+  const raw = JSON.stringify(request); const req = join(f.dir, 'wave.json'), replies = join(f.dir, 'wave-results.json');
+  writeFileSync(req, raw); writeFileSync(replies, JSON.stringify({ version: 1, base, reviewedDigest: plan.reviewedDigest, responses: response }));
+  const result = spawnSync(process.execPath, ['tools/development/cloudCoding.mjs', 'import', req, plan.reviewedDigest, replies], { cwd: f.root, encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(JSON.parse(result.stdout).packet.changed.length, 5);
+  assert.equal(f.git('status', '--porcelain'), '');
+});
