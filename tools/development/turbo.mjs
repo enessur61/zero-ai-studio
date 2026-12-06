@@ -11,10 +11,27 @@ const root = fileURLToPath(new URL('../..', import.meta.url));
 const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 });
 const [mode = 'plan', base = 'HEAD', owner] = process.argv.slice(2);
 const fullVerification = process.env.ZERO_DEV_FULL === '1';
-const workerLimit = Number(process.env.ZERO_DEV_WORKERS ?? 4);
-if (!Number.isInteger(workerLimit) || workerLimit < 1 || workerLimit > 4) {
-  throw new Error('ZERO_DEV_WORKERS must be an integer from 1 to 4');
+const workerOverride = process.env.ZERO_DEV_WORKERS;
+const workerLimit = workerOverride === undefined ? availableParallelism() : Number(workerOverride);
+if (!Number.isSafeInteger(workerLimit) || workerLimit < 1) {
+  throw new Error('ZERO_DEV_WORKERS must be a positive integer');
 }
+
+const MiB = 1024 ** 2;
+function workerCapacity() {
+  const available = process.availableMemory?.();
+  // Reserve space for the host and budget a separate Node process per check.
+  const memorySlots = available > 0 ? Math.max(1, Math.floor((available - 768 * MiB) / (512 * MiB))) : 1;
+  return Math.min(workerLimit, availableParallelism(), memorySlots);
+}
+
+function childEnvironment() {
+  const env = { ...process.env };
+  delete env.ZERO_DEV_FULL;
+  delete env.ZERO_DEV_WORKERS;
+  return env;
+}
+
 const tasks = JSON.parse(readFileSync(join(root, 'tools/development/tasks.json'), 'utf8')).tasks;
 const jobs = new Map(tasks.map(task => [task.id, task]));
 const fileOwners = new Map();
@@ -131,10 +148,7 @@ function fullTestCommands() {
 function run(binary, args, label) {
   return new Promise(resolve => {
     const start = performance.now();
-    const env = { ...process.env };
-    delete env.ZERO_DEV_FULL;
-    delete env.ZERO_DEV_WORKERS;
-    const child = spawn(binary, args, { cwd: root, env, stdio: ['ignore', 'pipe', 'pipe'], timeout: 120_000 });
+    const child = spawn(binary, args, { cwd: root, env: childEnvironment(), stdio: ['ignore', 'pipe', 'pipe'], timeout: 120_000 });
     let output = '';
     for (const stream of [child.stdout, child.stderr]) {
       stream.on('data', data => { output = (output + data).slice(-6000); });
@@ -170,7 +184,7 @@ async function verify(plan) {
   const started = performance.now();
   function fingerprint() {
     if (!existsSync(join(root, 'node_modules/.package-lock.json'))) return null;
-    const environment = hashDevelopmentEnvironment(root);
+    const environment = hashDevelopmentEnvironment(root, childEnvironment());
     if (!environment) return null;
     const hash = createHash('sha256').update(environment).update(process.version).update(process.platform).update(process.arch);
     hash.update(git('rev-parse', 'HEAD')).update(git('diff', '--binary', 'HEAD', '--'));
@@ -201,7 +215,7 @@ async function verify(plan) {
     for (const wave of waves) {
       const queue = [...new Set(wave)].filter(file => !completedTests.has(file));
       let next = 0;
-      await Promise.all(Array.from({ length: Math.min(workerLimit, availableParallelism(), queue.length) }, async () => {
+      await Promise.all(Array.from({ length: Math.min(workerCapacity(), queue.length) }, async () => {
         while (next < queue.length) {
           const file = queue[next++];
           if (cached.includes(file)) {
@@ -217,9 +231,16 @@ async function verify(plan) {
       if (results.some(result => !result.passed)) break;
     }
     if ((plan.full || plan.waves.length) && results.every(result => result.passed)) {
-      const lint = await run('npm', ['run', 'lint', '--', '--incremental', '--tsBuildInfoFile', join(stateDir, 'typescript.tsbuildinfo')], 'TypeScript');
-      results.push(lint);
-      if (lint.passed) results.push(await run('npm', ['run', 'build'], 'Production build'));
+      const lint = () => run('npm', ['run', 'lint', '--', '--incremental', '--tsBuildInfoFile', join(stateDir, 'typescript.tsbuildinfo')], 'TypeScript');
+      const build = () => run('npm', ['run', 'build'], 'Production build');
+      // TypeScript writes its incremental cache under Git; Vite emits to dist.
+      if (workerCapacity() >= 2 && process.availableMemory() >= 2048 * MiB) {
+        results.push(...await Promise.all([lint(), build()]));
+      } else {
+        const types = await lint();
+        results.push(types);
+        if (types.passed) results.push(await build());
+      }
     }
     const summary = checkpoint();
     console.log(JSON.stringify({ elapsedMs: summary.elapsedMs, passed: results.filter(result => result.passed).length,
