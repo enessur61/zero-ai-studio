@@ -1,7 +1,7 @@
 import { productionExportAspect, productionExportResolution } from './productionSpecification.ts';
 import { VIDEO_EXPORT_FPS, confirmPersistedVideoFramePlan, assertReportedVideoFrameDuration } from './videoFramePlan.ts';
 import { assertPersistedSceneMedia, productionProjectIdentity, samePreparedScene, sameSceneVoice } from '../src/zero/compiler/persistedSceneContract.ts';
-import { compileProductionGraph, MAX_PRODUCTION_SECONDS } from './productionGraph.ts';
+import { compileProductionGraph, resolveProductionVisuals, MAX_PRODUCTION_SECONDS } from './productionGraph.ts';
 import { sceneSpeechIdentity, sceneSpeechText } from './sceneSpeech.ts';
 import { MAX_VIDEO_EXPORT_BYTES } from './videoValidation.ts';
 import { prepareVoiceSceneTiming } from './voiceScenePlanning.ts';
@@ -297,7 +297,7 @@ export async function runAutonomousFilmProduction(
     }
 
     // Persistence is an external boundary: revalidate strict limits before any clip request.
-    compileProductionGraph(savedProject.scenes, productionMode);
+    const confirmedGraph = compileProductionGraph(savedProject.scenes, productionMode);
     const confirmedFrameDuration = confirmPersistedVideoFramePlan(
       persistedScenes.map(scene => scene.durationSec), savedProject.scenes.map(scene => scene.durationSec),
     );
@@ -316,32 +316,10 @@ export async function runAutonomousFilmProduction(
         ? await services.loadArchivedClips(savedProject, signal)
         : new Map(renderScenes.map(scene => [scene.id, scene.videoUrl]));
     throwIfAborted(signal);
-    const archivePrefix = `/api/projects/${encodeURIComponent(savedProject.id)}/videos/`;
-    const isProjectArchive = (url: string | undefined) => typeof url === 'string' &&
-      url.startsWith(archivePrefix) && /^[a-zA-Z0-9_-]+$/.test(url.slice(archivePrefix.length));
-    if (strict && (clipsBySceneId.size !== savedProject.scenes.length ||
-        savedProject.scenes.some(scene => !isProjectArchive(clipsBySceneId.get(scene.id))) ||
-        new Set(clipsBySceneId.values()).size !== savedProject.scenes.length)) {
-      throw new Error('KI-Clip-Abdeckung unvollständig. Kein Storyboard-Ersatzexport im vollständigen Clip-Modus.');
-    }
-    const renderClipsBySceneId = new Map(clipsBySceneId);
-    if (services.loadArchivedClips && !strict) {
-      // Only a unique asset owned by this project can stand in for a scene.
-      // Keep other verified archive clips in the local cut when one is unusable.
-      renderClipsBySceneId.clear();
-      const scenesByUrl = new Map<string, string[]>();
-      for (const scene of savedProject.scenes) {
-        const url = clipsBySceneId.get(scene.id);
-        if (!url || !isProjectArchive(url)) continue;
-        const sceneIds = scenesByUrl.get(url) ?? [];
-        sceneIds.push(scene.id);
-        scenesByUrl.set(url, sceneIds);
-      }
-      for (const [url, sceneIds] of scenesByUrl) {
-        if (sceneIds.length === 1) renderClipsBySceneId.set(sceneIds[0], url);
-      }
-      const localCount = savedProject.scenes.length - renderClipsBySceneId.size;
-      if (localCount) warnings.push(`${localCount} von ${savedProject.scenes.length} Szenen wurden für den lokalen Schnitt ohne Archivclip vorbereitet.`);
+    const visualPlan = resolveProductionVisuals(confirmedGraph, savedProject.id, clipsBySceneId);
+    const renderClipsBySceneId = visualPlan.clips;
+    if (services.loadArchivedClips && !strict && visualPlan.localCount) {
+      warnings.push(`${visualPlan.localCount} von ${savedProject.scenes.length} Szenen wurden für den lokalen Schnitt ohne Archivclip vorbereitet.`);
     }
     const renderStart = strict ? 80 : 70;
     onProgress?.({ percent: renderStart, label: 'ZERO schneidet den finalen Film …', stage: 'rendering' });

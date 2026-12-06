@@ -49,8 +49,23 @@ export function normalizeDirectorGroupTiming<T extends { durationSec: number }>(
       count < 1 || count > 4 || durationSec > 1200 || durationSec < count * 5 || durationSec > count * maxSceneDurationSec) {
     throw new RangeError('Ungültige Szenengruppe.');
   }
-  const exact = scenes.every(scene => Number.isInteger(scene.durationSec) && scene.durationSec >= 5 && scene.durationSec <= maxSceneDurationSec) &&
-    scenes.reduce((sum, scene) => sum + scene.durationSec, 0) === durationSec;
+  return repairDirectorTimings(scenes, durationSec, maxSceneDurationSec);
+}
+
+/** Shared Scene Director timing allocator. Callers validate their respective
+ * group or complete-film budgets before invoking it. */
+export function repairDirectorTimings<T extends { durationSec: number }>(scenes: readonly T[], durationSec: number, maxSceneDurationSec: number): T[] {
+  const count = scenes.length;
+  const valid = (duration: number) => Number.isInteger(duration) && duration >= 5 && duration <= maxSceneDurationSec;
+  const known = scenes.reduce((sum, scene) => sum + (valid(scene.durationSec) ? scene.durationSec : 0), 0);
+  const missing = scenes.filter(scene => !valid(scene.durationSec)).length;
+  if (!missing && known === durationSec) return scenes.map(scene => ({ ...scene }));
+  const remaining = durationSec - known;
+  if (missing && remaining >= missing * 5 && remaining <= missing * maxSceneDurationSec) {
+    const base = Math.floor(remaining / missing), extra = remaining % missing;
+    let repaired = 0;
+    return scenes.map(scene => ({ ...scene, durationSec: valid(scene.durationSec) ? scene.durationSec : base + Number(repaired++ < extra) }));
+  }
   const base = Math.floor(durationSec / count), remainder = durationSec % count;
-  return scenes.map((scene, index) => ({ ...scene, durationSec: exact ? scene.durationSec : base + Number(index < remainder) }));
+  return scenes.map((scene, index) => ({ ...scene, durationSec: base + Number(index < remainder) }));
 }

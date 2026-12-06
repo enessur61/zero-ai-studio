@@ -86,3 +86,32 @@ export function previewSceneTextImpact(
   const affected = new Set(affectedProductionNodes(graph, roots));
   return graph.nodes.filter(node => affected.has(node.id));
 }
+
+/** Compile the actual visual inputs in authored graph order. The caller has
+ * already checked persistence and archive signatures; this is composition,
+ * not a new decoder, authorization or permission to regenerate missing clips. */
+export function resolveProductionVisuals(graph: ProductionGraph, projectId: string,
+  clips: ReadonlyMap<string, string | undefined>): { clips: Map<string, string>; localCount: number } {
+  const visual = graph.nodes.filter(node => node.kind === 'visual');
+  const prefix = `/api/projects/${encodeURIComponent(projectId)}/videos/`;
+  const isArchive = (url: string | undefined): url is string => typeof url === 'string' &&
+    url.startsWith(prefix) && /^[a-zA-Z0-9_-]+$/.test(url.slice(prefix.length));
+  const selected = new Map<string, string>();
+  const occurrences = new Map<string, number>();
+  for (const node of visual) {
+    const url = clips.get(node.sceneId!);
+    if (isArchive(url)) occurrences.set(url, (occurrences.get(url) ?? 0) + 1);
+  }
+  for (const node of visual) {
+    const id = node.sceneId!;
+    const url = clips.get(id);
+    if (graph.mode === 'storyboard' ? typeof url === 'string' && Boolean(url) : isArchive(url) && occurrences.get(url) === 1) {
+      selected.set(id, url!);
+    }
+  }
+  const localCount = visual.length - selected.size;
+  if (graph.mode === 'full-clips' && (localCount || clips.size !== visual.length)) {
+    throw new Error('KI-Clip-Abdeckung unvollständig. Kein Storyboard-Ersatzexport im vollständigen Clip-Modus.');
+  }
+  return { clips: selected, localCount };
+}

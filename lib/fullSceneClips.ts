@@ -1,3 +1,5 @@
+import { executeOrderedMediaWork } from '../src/zero/core/orderedMediaWork.ts';
+import { compileProductionGraph } from './productionGraph.ts';
 import { inspectVideoFrames } from './clipQuality.ts';
 import { LTX_SCENE_MAX_SECONDS, LTX_SCENE_MIN_SECONDS, LTX_MAX_SCENES } from '../src/zero/core/mediaContracts.ts';
 import { productionArchiveId } from './productionSignature.ts';
@@ -55,38 +57,49 @@ export async function prepareFullSceneClips<T extends FullClipScene>(
 ): Promise<Map<string, string>> {
   signal?.throwIfAborted();
   if (!Array.isArray(scenes) || !scenes.length || scenes.length > LTX_MAX_SCENES || Array.from(scenes).some(s => !s || typeof s.id !== 'string' || !s.id.trim()) || new Set(scenes.map(s => s.id)).size !== scenes.length) throw new Error('Ungültige KI-Szenen-Timeline.');
-  // Validate ALL durations before consuming any provider quota.
-  const durations = scenes.map(scene => ltx23ClipDuration(scene.durationSec));
+  // The actual clip executor uses the same scene graph as the final cut.
+  // In particular, a scene with no output frame must not consume GPU quota.
+  const graph = compileProductionGraph(scenes, 'full-clips');
+  const byId = new Map(scenes.map(scene => [scene.id, scene]));
+  const work = graph.nodes.filter(node => node.kind === 'visual').map(node => {
+    const scene = byId.get(node.sceneId!)!;
+    return { scene, duration: ltx23ClipDuration(scene.durationSec) };
+  });
   const clips = new Map<string, string>();
   const usedUrls = new Set<string>();
   let reused = 0, newlyArchived = 0;
-  for (const [i, scene] of scenes.entries()) {
-    signal?.throwIfAborted();
-    let url = await services.findArchived?.(scene, signal, clips);
-    signal?.throwIfAborted();
-    let archivedThisRun = false;
-    if (!url) {
-      const result = await services.generate(scene, durations[i], clips, signal);
+  await executeOrderedMediaWork(work, {
+    check: () => signal?.throwIfAborted(),
+    // Clip identity is scene-bound: never coalesce different video slots.
+    execute: async ({ scene, duration }) => {
+      const existing = await services.findArchived?.(scene, signal, new Map(clips));
       signal?.throwIfAborted();
-      if (result instanceof Blob) {
+      if (existing) return { archive: existing };
+      return await services.generate(scene, duration, new Map(clips), signal);
+    },
+    // Reviewer and archive acknowledgement complete before releasing the
+    // next dependent shot. A failed write is never treated as missing work.
+    accept: async ({ scene }, result) => {
+      let url: string;
+      const archivedThisRun = result instanceof Blob;
+      if (archivedThisRun) {
         const measuredDuration = await services.measure(result, signal);
         assertClipCoversScene(measuredDuration, scene);
         assertMeasuredLtxDuration(measuredDuration);
         signal?.throwIfAborted();
         url = await services.archive(scene, result, signal);
-        archivedThisRun = true;
       } else {
         url = result.archive;
       }
       signal?.throwIfAborted();
-    }
-    if (!url || usedUrls.has(url)) throw new Error('Keine eindeutige Archivbestätigung für die KI-Szene.');
-    clips.set(scene.id, url);
-    usedUrls.add(url);
-    if (archivedThisRun) newlyArchived++; else reused++;
-    onProgress?.(clips.size, scenes.length, { reused, newlyArchived });
-  }
-  signal?.throwIfAborted();
+      if (typeof url !== 'string' || !url.trim() || usedUrls.has(url)) throw new Error('Keine eindeutige Archivbestätigung für die KI-Szene.');
+      clips.set(scene.id, url);
+      usedUrls.add(url);
+      if (archivedThisRun) newlyArchived++; else reused++;
+      onProgress?.(clips.size, scenes.length, { reused, newlyArchived });
+    },
+    onFailure: (_item, error) => { throw error; },
+  });
   return clips;
 }
 

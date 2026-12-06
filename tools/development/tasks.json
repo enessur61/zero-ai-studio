@@ -15,7 +15,8 @@
         "tests/filmStyleIntent.test.ts",
         "tests/sceneEditBoundary.test.ts",
         "tests/filmDirectorBatch.test.ts",
-        "tests/filmDirectorExecution.test.ts"
+        "tests/filmDirectorExecution.test.ts",
+        "tests/executiveRuntime.test.ts"
       ],
       "priority": 20
     },
@@ -218,11 +219,13 @@
         "tests/zeroGpuVideo.test.ts",
         "tests/productionSignature.test.ts",
         "lib/fullSceneClips.ts",
+        "tests/executiveRuntime.test.ts",
         "tests/archiveResumeIdentity.test.ts"
       ],
       "tests": [
         "tests/zeroGpuVideo.test.ts",
         "tests/fullSceneClips.test.ts",
+        "tests/executiveRuntime.test.ts",
         "tests/zeroProductionRecovery.test.ts",
         "tests/productionSignature.test.ts",
         "tests/productionResumeContracts.test.ts",

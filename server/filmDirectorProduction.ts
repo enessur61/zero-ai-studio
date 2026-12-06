@@ -1,3 +1,4 @@
+import { repairDirectorTimings } from './filmDirectorExecution.ts';
 import { executeOrderedMediaWork } from '../src/zero/core/orderedMediaWork.ts';
 import { MAX_VIDEO_SCENES } from './filmLimits.ts';
 
@@ -12,22 +13,7 @@ export function prepareDirectorTimeline<T extends { durationSec: number }>(scene
       !scenes.length || scenes.length > MAX_VIDEO_SCENES || scenes.length * 5 > targetDurationSec || scenes.length * maxSceneDurationSec < targetDurationSec) {
     throw new RangeError('Ungültiger Szenenplan für die gewünschte Filmlänge.');
   }
-  const valid = (duration: number) => Number.isInteger(duration) && duration >= 5 && duration <= maxSceneDurationSec;
-  const known = scenes.reduce((sum, scene) => sum + (valid(scene.durationSec) ? scene.durationSec : 0), 0);
-  const missing = scenes.filter(scene => !valid(scene.durationSec)).length;
-  if (!missing && known === targetDurationSec) return scenes.map(scene => ({ ...scene }));
-  // Repair only the invalid timing slots when the remaining budget permits it.
-  // If the known timings cannot coexist with the requested duration, retain
-  // the existing deterministic whole-timeline fallback.
-  const remaining = targetDurationSec - known;
-  if (missing && remaining >= missing * 5 && remaining <= missing * maxSceneDurationSec) {
-    const base = Math.floor(remaining / missing), extra = remaining % missing;
-    let repaired = 0;
-    return scenes.map(scene => ({ ...scene, durationSec: valid(scene.durationSec) ? scene.durationSec : base + (repaired++ < extra ? 1 : 0) }));
-  }
-  const base = Math.floor(targetDurationSec / scenes.length);
-  const extra = targetDurationSec % scenes.length;
-  return scenes.map((scene, index) => ({ ...scene, durationSec: base + (index < extra ? 1 : 0) }));
+  return repairDirectorTimings(scenes, targetDurationSec, maxSceneDurationSec);
 }
 
 type DirectorImageScene = {
