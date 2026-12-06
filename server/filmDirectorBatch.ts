@@ -40,7 +40,7 @@ function directorSkills(first: boolean, last: boolean, fullClips: boolean): stri
     'Regie: ' + phase + ' Nutzeranweisungen haben Vorrang.',
     fullClips
       ? `Animation: Konkrete Bewegung mit Ausgangs- und Zielzustand innerhalb der Szenendauer. Figurenaktion von Kamerabewegung trennen. Bewegungsprompt kurz halten (Adapterlimit ${LTX_PROMPT_MAX_CHARS} Zeichen inklusive Referenz und Stil).`
-      : 'Storyboard: Lesbare Komposition, Bildtiefe und gezielte Kameraführung; keine tatsächliche KI-Animation versprechen.',
+      : 'Storyboard: Lesbare Komposition, Bildtiefe und gezielte Kameraführung; keine tatsächliche KI-Animation versprechen. Bei bewegter Kamera kann videoPrompt einen eigenen Satz „Kameratempo: sanft.“, „Kameratempo: linear.“ oder „Kameratempo: dramatisch.“ enthalten (sanfter Anlauf, gleichmäßig oder kurzer Halt an beiden Enden).',
     'Schnitt & Ton: Bildwechsel motivieren, gesprochene Zeilen und Geräusche auf die Szenendauer abstimmen.',
   ].join(' ');
 }

@@ -228,7 +228,7 @@ function drawCoverFrame(
   actionContext?: string,
   mouthOpen = 0
 ): void {
-  const camera = cinematicCamera(movement, progress);
+  const camera = cinematicCamera(movement, progress, actionContext);
 
   if (!img) {
     sceneLayer.draw(ctx, alpha, (ctx) => {

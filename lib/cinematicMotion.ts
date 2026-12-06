@@ -1,3 +1,4 @@
+import { cameraMotionProgress, resolveCameraTiming } from './animationTiming.ts';
 export interface SpeechSamples {
   sampleRate: number;
   length: number;
@@ -82,9 +83,8 @@ export function mouthAtFrame(frames: Float32Array | undefined, frame: number): n
 }
 
 /** Normalized pan with enough overscan to keep the canvas covered at every aspect ratio. */
-export function cinematicCamera(movement: string, progress: number) {
-  const p = Math.max(0, Math.min(1, Number.isFinite(progress) ? progress : 0));
-  const ease = p * p * (3 - 2 * p);
+export function cinematicCamera(movement: string, progress: number, context = '') {
+  const ease = cameraMotionProgress(progress, resolveCameraTiming(movement, context));
   let zoom = 1, x = 0, y = 0;
   switch (movement) {
     case 'Langsamer Zoom-In': zoom = 1.02 + ease * 0.14; break;

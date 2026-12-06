@@ -1,3 +1,4 @@
+import { actorReachProgress, actorContactProgress, actorDoorProgress, actorRecoilProgress, actorRecoveryProgress } from './animationTiming.ts';
 /** Offline stylized actor animation. No model or external media required. */
 export type NarrativeAction = 'phone' | 'door' | 'walk' | 'reaction' | 'speak';
 
@@ -21,7 +22,7 @@ export function narrativePose(action: NarrativeAction, progress: number, duratio
   const elapsed = p * duration;
   const gait = action === 'walk' ? Math.sin(elapsed * Math.PI * 2) : 0;
   const reachProgress = Math.min(1, elapsed / Math.min(1.6, duration));
-  const reach = reachProgress * reachProgress * (3 - 2 * reachProgress);
+  const reach = actorReachProgress(reachProgress);
   const blinkPhase = elapsed % 3.2;
   return {
     x: action === 'walk' ? 0.32 + ease * 0.33 : action === 'door' ? 0.37 + ease * 0.11 : 0.5,
@@ -48,8 +49,7 @@ export function narrativeDoorStage(progress: number, durationSec: number) {
   const elapsed = p * duration;
   const contactTime = Math.min(0.9, duration * 0.4);
   const openTime = Math.min(1.3, duration - contactTime);
-  const smooth = (v: number) => { const t = Math.max(0, Math.min(1, v)); return t * t * (3 - 2 * t); };
-  return { contact: smooth(elapsed / contactTime), opening: smooth((elapsed - contactTime) / openTime) };
+  return { contact: actorContactProgress(elapsed / contactTime), opening: actorDoorProgress((elapsed - contactTime) / openTime) };
 }
 
 /** Explicit visual continuity cue, not an inference from narration about a door. */
@@ -63,11 +63,10 @@ export function narrativeReaction(context: string, progress: number, durationSec
   const p = Math.max(0, Math.min(1, Number.isFinite(progress) ? progress : 0));
   const duration = Number.isFinite(durationSec) && durationSec > 0 ? Math.min(durationSec, 1200) : 4;
   const time = p * duration;
-  const smooth = (v: number) => { const t = Math.max(0, Math.min(1, v)); return t * t * (3 - 2 * t); };
   const shock = /erschrickt/i.test(context);
   const held = /erschrocken/i.test(context);
   const search = /angespannt|sucht|scan/i.test(context);
-  const recoil = shock ? smooth(time / 0.22) * (1 - 0.82 * smooth((time - 0.35) / 1.15)) : held ? 0.36 * smooth(time / 0.65) : 0;
+  const recoil = shock ? actorRecoilProgress(time / 0.22) * (1 - 0.82 * actorRecoveryProgress((time - 0.35) / 1.15)) : held ? 0.36 * actorRecoveryProgress(time / 0.65) : 0;
   const gaze = search ? Math.sin(time * 1.8) * 0.032 : -0.035 * recoil;
   return { lean: -0.065 * recoil + gaze, lift: recoil * 0.18, gaze, alert: recoil };
 }
