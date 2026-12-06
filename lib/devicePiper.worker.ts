@@ -1,3 +1,4 @@
+import { devicePiperLengthScale } from './voicePerformance.ts';
 import { downloadPinnedArtifact } from './resumablePinnedDownload.ts';
 import { env, InferenceSession, Tensor } from 'onnxruntime-web/wasm';
 import ortWasm from '../node_modules/onnxruntime-web/dist/ort-wasm-simd-threaded.wasm?url';
@@ -92,6 +93,7 @@ self.onmessage = async ({ data }: MessageEvent<DevicePiperRequest>) => {
   try {
     const text = data.text.trim();
     if (!text || text.length > DEVICE_PIPER_MAX_TEXT) throw new Error('Thorsten benötigt zwischen 1 und 1.600 Zeichen pro Aufnahme.');
+    const lengthScale = devicePiperLengthScale(data.speed);
     preparing = true;
     session ??= loadPinned(DEVICE_PIPER_MODEL_URL, DEVICE_PIPER_MODEL_BYTES, DEVICE_PIPER_MODEL_SHA256).then(bytes => InferenceSession.create(bytes, { executionProviders: ['wasm'] }));
     const voice = await session;
@@ -100,7 +102,7 @@ self.onmessage = async ({ data }: MessageEvent<DevicePiperRequest>) => {
     const output = await voice.run({
       input: new Tensor('int64', BigInt64Array.from(ids), [1, ids.length]),
       input_lengths: new Tensor('int64', BigInt64Array.of(BigInt(ids.length)), [1]),
-      scales: new Tensor('float32', Float32Array.of(0.667, 1, 0.8), [3]),
+      scales: new Tensor('float32', Float32Array.of(0.667, lengthScale, 0.8), [3]),
     });
     const pcm = output.output?.data;
     if (!(pcm instanceof Float32Array)) throw new Error('Thorsten lieferte keinen gültigen Audiostream.');

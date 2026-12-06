@@ -28,6 +28,7 @@ import { audioFileDataUrl, renderFilmCast } from '../lib/filmCastAudio.ts';
 import { checkQwenAvailability, generateQwenGermanTake, prepareQwenCast, qwenRoleLabel, QWEN_ROLE_MODEL, type QwenGermanVoice } from '../lib/zeroGpuVoice.ts';
 import type { LocalVoiceSwitch } from '../lib/localVoiceFallback.ts';
 import { GEMINI_CAST_TTS_MODEL, GEMINI_CAST_VOICES, isGeminiCastVoice, sceneSpeechText, spokenGermanText, spokenQwenText, type GeminiCastVoice } from '../lib/sceneSpeech.ts';
+import { devicePiperPerformanceSpeed } from '../lib/voicePerformance.ts';
 import { actorDirectionForLine, actorMotionDirection, narratorDirectionForScene, narratorDirectionForLine, type NarratorDirection } from '../lib/narratorDirection.ts';
 import { shareOrDownloadVideo } from '../lib/videoExport.ts';
 import { SubtitleDownloadButton } from './SubtitleDownloadButton.tsx';
@@ -699,7 +700,7 @@ export function FilmDirectorView({
         }
         if (deviceVoice && !usePiperAlternate) {
           try {
-            return await deviceVoice.synthesize(spoken, signal);
+            return await deviceVoice.synthesize(spoken, signal, devicePiperPerformanceSpeed(direction));
           } catch (error) {
             signal?.throwIfAborted();
             if (!canRouteDevicePiperToWorker(error, autoPiperStatus)) throw error;
@@ -869,10 +870,13 @@ export function FilmDirectorView({
           if (!voiceTimingContext) throw new Error('Der Browser konnte den Rollenmix nicht aktivieren.');
           return renderFilmCast(scene.speechTurns, productionAssets, voiceTimingContext,
             (url, signal) => decodeAudioFromUrl(voiceTimingContext, url, signal),
-            async (text, signal) => (await generateNarration(text, signal, narratorDirectionForLine(productionGenre, scene, text))).audioDataUrl, speakerLabel, signal,
+            async (text, signal, speakerId) => (await generateNarration(text, signal, speakerId === 'narrator' ? narratorDirectionForLine(productionGenre, scene, text) : actorDirectionForLine(scene, text))).audioDataUrl, speakerLabel, signal,
             selectedVoice === 'gemini' ? (text, voice, activeSignal, speakerId) =>
               generateGeminiLine(text, voice, activeSignal, speakerId === 'narrator' ? narratorDirectionForLine(productionGenre, scene, text) : actorDirectionForLine(scene, text)) : undefined,
-            localRoleFallback);
+            localRoleFallback,
+            selectedVoice !== 'gemini' && (scene.speechTurns.length > 1 || scene.speechTurns.some(turn => turn.speakerId !== 'narrator'))
+              ? turn => turn.speakerId === 'narrator' ? narratorDirectionForLine(productionGenre, scene, turn.text) : actorDirectionForLine(scene, turn.text)
+              : undefined);
         } : undefined,
         requireVoiceover: useVoice,
         preserveProject: revoiceSavedCut,

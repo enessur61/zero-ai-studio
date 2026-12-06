@@ -1,3 +1,4 @@
+import { devicePiperLengthScale } from './voicePerformance.ts';
 import { assertPiperText } from '../src/zero/core/mediaContracts.ts';
 import { DEVICE_PIPER_MODEL, DevicePiperPreparationError, type DevicePiperRequest, type DevicePiperResponse } from './devicePiperContract.ts';
 
@@ -6,9 +7,10 @@ export function createDevicePiperSession(onDownloadProgress?: (label: string, pe
   let busy = false;
   const dispose = () => { worker?.terminate(); worker = undefined; };
 
-  async function synthesize(text: string, signal?: AbortSignal): Promise<{ audioDataUrl: string; modelUsed: string }> {
+  async function synthesize(text: string, signal?: AbortSignal, speed = 1): Promise<{ audioDataUrl: string; modelUsed: string }> {
     signal?.throwIfAborted();
     assertPiperText(text, 'device');
+    devicePiperLengthScale(speed);
     if (busy) throw new Error('Die lokale Thorsten-Stimme verarbeitet bereits eine Aufnahme.');
     busy = true;
     try {
@@ -43,7 +45,7 @@ export function createDevicePiperSession(onDownloadProgress?: (label: string, pe
         lifetime.addEventListener('abort', abort, { once: true });
         if (lifetime.aborted) abort();
         else {
-          const request: DevicePiperRequest = { text };
+          const request: DevicePiperRequest = { text, speed };
           try { active.postMessage(request); } catch (error) { finish(error); }
         }
       });

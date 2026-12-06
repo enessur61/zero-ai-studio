@@ -1,3 +1,5 @@
+import { mixVoiceTake } from './voicePerformance.ts';
+import type { NarratorDirection } from './narratorDirection.ts';
 import { resolveLinkedRoleTake } from '../src/zero/memory/roleTakeIdentity.ts';
 import { canSynthesizeUnboundTurn } from './localVoiceFallback.ts';
 import type { FilmSpeechTurn, ProjectAsset } from '../src/types/zero.ts';
@@ -40,11 +42,12 @@ export async function renderFilmCast(
   assets: readonly ProjectAsset[],
   context: Pick<BaseAudioContext, 'createBuffer' | 'sampleRate'>,
   decode: (url: string, signal?: AbortSignal) => Promise<AudioBuffer>,
-  narrate: (text: string, signal?: AbortSignal) => Promise<string>,
+  narrate: (text: string, signal: AbortSignal | undefined, speakerId: string) => Promise<string>,
   speakerLabel: (id: string) => string,
   signal?: AbortSignal,
   synthesizeRole?: (text: string, voice: GeminiCastVoice, signal: AbortSignal | undefined, speakerId: string) => Promise<string>,
   localRoleFallback = false,
+  performanceDirection?: (turn: FilmSpeechTurn) => NarratorDirection | undefined,
 ) {
   const sources = turns.map(turn => {
     if (canSynthesizeUnboundTurn(turn, Boolean(synthesizeRole), localRoleFallback)) return undefined;
@@ -106,7 +109,7 @@ export async function renderFilmCast(
     if (sources[index] !== undefined) continue;
     const url = turn.geminiVoice && synthesizeRole
       ? await synthesizeRole(turn.text, turn.geminiVoice, signal, turn.speakerId)
-      : await narrate(turn.text, signal);
+      : await narrate(turn.text, signal, turn.speakerId);
     await prepareClip(index, url);
   }
   signal?.throwIfAborted();
@@ -115,9 +118,7 @@ export async function renderFilmCast(
   let cursor = 0;
   for (const [index, clip] of clips.entries()) {
     cursor += gaps[index];
-    samples.set(clip, cursor);
-    const peakGain = peakGains[index];
-    if (peakGain < 1) for (let i = 0; i < clip.length; i++) samples[cursor + i] *= peakGain;
+    mixVoiceTake(samples, cursor, clip, peakGains[index], performanceDirection?.(turns[index]));
     // De-click each independent take at its edges, without changing its duration
     // or altering the original recording in the project archive.
     const fade = Math.min(Math.floor(clip.length / 4), Math.max(1, Math.round(context.sampleRate * 0.005)));

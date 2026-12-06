@@ -5,7 +5,7 @@ export const DEVICE_PIPER_MODEL_BYTES = 63_516_051;
 export const DEVICE_PIPER_MODEL_SHA256 = '3fb6d89734bba7b995e398955722a1aae8ccd237bf64ed67f5256f79300fb62f';
 export const DEVICE_PIPER_MAX_TEXT = PIPER_DEVICE_MAX_CHARS;
 
-export type DevicePiperRequest = { text: string };
+export type DevicePiperRequest = { text: string; speed?: number };
 export type DevicePiperResponse = { wav: ArrayBuffer } | { error: string; preparationFailed?: true } | { downloadProgress: number; downloadLabel: string };
 
 /** Local runtime failed before inference was attempted. */
