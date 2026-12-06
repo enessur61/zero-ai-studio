@@ -1,0 +1,187 @@
+{
+  "version": 1,
+  "skills": [
+    {
+      "id": "cursor-cli-for-agents",
+      "path": "docs/development/skills/cursor-cli-for-agents/SKILL.md",
+      "blob": "3c560387748ffb1d9960787ff2cfe93b8b086f20",
+      "tasks": [
+        "development-tools"
+      ],
+      "purposes": [
+        "implementation"
+      ],
+      "source": {
+        "repository": "cursor/plugins",
+        "commit": "ab87fbc2134ca71833bfb23e44ac4cb398960053",
+        "path": "cli-for-agent/skills/cli-for-agents/SKILL.md",
+        "blob": "3c560387748ffb1d9960787ff2cfe93b8b086f20"
+      },
+      "license": {
+        "spdx": "MIT",
+        "path": "docs/licenses/cursor-plugins-MIT.txt",
+        "blob": "ca2bba771cd39dbef6acf96b52481133983451f3"
+      }
+    },
+    {
+      "id": "cursor-verify-this",
+      "path": "docs/development/skills/cursor-verify-this/SKILL.md",
+      "blob": "54bcf49ad0cc6256a90750fdbec7e27f79eb3d39",
+      "tasks": [
+        "*"
+      ],
+      "purposes": [
+        "benchmark"
+      ],
+      "source": {
+        "repository": "cursor/plugins",
+        "commit": "ab87fbc2134ca71833bfb23e44ac4cb398960053",
+        "path": "cursor-team-kit/skills/verify-this/SKILL.md",
+        "blob": "54bcf49ad0cc6256a90750fdbec7e27f79eb3d39"
+      },
+      "license": {
+        "spdx": "MIT",
+        "path": "docs/licenses/cursor-plugins-MIT.txt",
+        "blob": "ca2bba771cd39dbef6acf96b52481133983451f3"
+      }
+    },
+    {
+      "id": "codex-define-goal",
+      "path": "docs/development/skills/codex-define-goal/SKILL.md",
+      "blob": "87f111bd700e0d993465f7ac741847b5daee57d6",
+      "tasks": [
+        "*"
+      ],
+      "purposes": [
+        "goal"
+      ],
+      "source": {
+        "repository": "openai/skills",
+        "commit": "49f948faa9258a0c61caceaf225e179651397431",
+        "path": "skills/.curated/define-goal/SKILL.md",
+        "blob": "87f111bd700e0d993465f7ac741847b5daee57d6"
+      },
+      "license": {
+        "spdx": "Apache-2.0",
+        "path": "docs/licenses/codex-define-goal-APACHE-2.0.txt",
+        "blob": "13e25df86ce06eb6488e6a6bc5c5847f5dedc352"
+      }
+    },
+    {
+      "id": "claude-webapp-testing",
+      "path": "docs/development/skills/claude-webapp-testing/SKILL.md",
+      "blob": "4726215301db64a0cc4d41fc3219c61f37a30f4a",
+      "tasks": [
+        "workspace",
+        "media",
+        "evolution",
+        "film-integration"
+      ],
+      "purposes": [
+        "browser"
+      ],
+      "source": {
+        "repository": "anthropics/skills",
+        "commit": "c82f95bc9d46711013adb11f692bcd915f559ce0",
+        "path": "skills/webapp-testing/SKILL.md",
+        "blob": "4726215301db64a0cc4d41fc3219c61f37a30f4a"
+      },
+      "license": {
+        "spdx": "Apache-2.0",
+        "path": "docs/licenses/claude-webapp-testing-APACHE-2.0.txt",
+        "blob": "4f881c52d1f72f4cfb720e339e2d35c3058d01a9"
+      }
+    },
+    {
+      "id": "manim-timing",
+      "path": "docs/development/skills/manimce/timing.md",
+      "blob": "3e5eafc58ef23b2d4b7bc4e1c2f305d01601f346",
+      "tasks": [
+        "media",
+        "film-integration"
+      ],
+      "purposes": [
+        "animation"
+      ],
+      "source": {
+        "repository": "Adithya-S-K/manim_skill",
+        "commit": "cef045011722d285692e3381d12d4d637da56e18",
+        "path": "skills/manimce-best-practices/rules/timing.md",
+        "blob": "3e5eafc58ef23b2d4b7bc4e1c2f305d01601f346"
+      },
+      "license": {
+        "spdx": "MIT",
+        "path": "docs/licenses/manim-skill-MIT.txt",
+        "blob": "9cb10fedee131dd19b41ecc85f5448a872cdcc7b"
+      }
+    },
+    {
+      "id": "manim-camera",
+      "path": "docs/development/skills/manimce/camera.md",
+      "blob": "f56b7535cb026af423917110828ed5cd9aa77659",
+      "tasks": [
+        "media",
+        "film-integration"
+      ],
+      "purposes": [
+        "animation"
+      ],
+      "source": {
+        "repository": "Adithya-S-K/manim_skill",
+        "commit": "cef045011722d285692e3381d12d4d637da56e18",
+        "path": "skills/manimce-best-practices/rules/camera.md",
+        "blob": "f56b7535cb026af423917110828ed5cd9aa77659"
+      },
+      "license": {
+        "spdx": "MIT",
+        "path": "docs/licenses/manim-skill-MIT.txt",
+        "blob": "9cb10fedee131dd19b41ecc85f5448a872cdcc7b"
+      }
+    },
+    {
+      "id": "manim-animation-groups",
+      "path": "docs/development/skills/manimce/animation-groups.md",
+      "blob": "fad90057fe56d9c90fb1e50f05444ddda8e24389",
+      "tasks": [
+        "media",
+        "film-integration"
+      ],
+      "purposes": [
+        "animation"
+      ],
+      "source": {
+        "repository": "Adithya-S-K/manim_skill",
+        "commit": "cef045011722d285692e3381d12d4d637da56e18",
+        "path": "skills/manimce-best-practices/rules/animation-groups.md",
+        "blob": "fad90057fe56d9c90fb1e50f05444ddda8e24389"
+      },
+      "license": {
+        "spdx": "MIT",
+        "path": "docs/licenses/manim-skill-MIT.txt",
+        "blob": "9cb10fedee131dd19b41ecc85f5448a872cdcc7b"
+      }
+    },
+    {
+      "id": "superpowers-verification",
+      "path": "docs/development/skills/verification-before-completion/SKILL.md",
+      "blob": "7d45333cc4a49c57a80df6c1fe2fa777a207afbc",
+      "tasks": [
+        "*"
+      ],
+      "purposes": [
+        "verification"
+      ],
+      "source": {
+        "repository": "obra/superpowers",
+        "commit": "22f0b463e7a5e579904dd6211a520321035526f7",
+        "path": "skills/verification-before-completion/SKILL.md",
+        "blob": "7d45333cc4a49c57a80df6c1fe2fa777a207afbc"
+      },
+      "license": {
+        "spdx": "MIT",
+        "path": "docs/licenses/superpowers-MIT.txt",
+        "blob": "abf0390320aa14406af7a520b9b0739fdda9bf08"
+      }
+    }
+  ]
+}

@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -33,7 +33,7 @@ function portableEvents(history, base) {
   });
 }
 const [mode, input, ...extra] = process.argv.slice(2);
-if (!input || extra.length || !['dispatch', 'generate', 'memory'].includes(mode)) fail('Use workflow.mjs dispatch|generate|memory <json-file>');
+if (!input || extra.length || !['dispatch', 'generate', 'memory', 'skills'].includes(mode)) fail('Use workflow.mjs dispatch|generate|memory|skills <json-file>');
 const request = bounded(input);
 const base = head();
 if (request?.version !== 1 || request.base !== base) fail('Request requires exact current HEAD');
@@ -219,6 +219,96 @@ if (mode === 'dispatch') {
     if (head() !== base) fail('HEAD changed during generation');
     emit({ base, owners, changed: request.edits.map(e => e.path).sort(), omitted: [], patch });
   } finally { rmSync(dir, { recursive: true, force: true }); }
+} else if (mode === 'skills') {
+  // Progressive disclosure for the existing task registry. A reviewed local
+  // catalog is reference data only; it cannot grant commands, model access,
+  // completion, or test reuse. Never read uncommitted skill content.
+  const tasks = registry();
+  const requested = ids(request.requested, tasks);
+  const purposes = ['implementation', 'debug', 'verification', 'benchmark', 'goal', 'browser', 'animation', 'skill-authoring'];
+  const purpose = request.purpose ?? 'implementation';
+  const budget = request.contextBytes;
+  if (!requested.length || !purposes.includes(purpose) || !Number.isSafeInteger(budget) || budget < 0 || budget > 64 * 1024 ||
+      (request.syntaxCheck !== undefined && typeof request.syntaxCheck !== 'boolean')) fail('Invalid skill context request');
+  const catalogPath = 'tools/development/skillCatalog.json';
+  const catalogFile = infos([catalogPath]).get(catalogPath);
+  if (catalogFile.mode !== '100644' || catalogFile.bytes > 64 * 1024) fail('Invalid skill catalog file');
+  const decode = bytes => {
+    const value = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
+    if (value.includes('\0')) fail('Binary skill content');
+    return value;
+  };
+  const catalog = JSON.parse(decode(readBlobs([catalogFile])[0]));
+  if (catalog?.version !== 1 || !Array.isArray(catalog.skills) || catalog.skills.length > 100) fail('Invalid skill catalog');
+  const seenIds = new Set(), licensesByBlob = new Map();
+  const selected = [];
+  for (const skill of catalog.skills) {
+    const source = skill?.source, license = skill?.license;
+    if (!id(skill?.id) || seenIds.has(skill.id) || !pathOK(skill.path) || !skill.path.startsWith('docs/development/skills/') || !skill.path.endsWith('.md') || !sha(skill.blob) ||
+        !source || typeof source.repository !== 'string' || !/^[\w.-]+\/[\w.-]+$/.test(source.repository) || !sha(source.commit) || !pathOK(source.path) || source.blob !== skill.blob ||
+        !license || !['MIT', 'Apache-2.0'].includes(license.spdx) || !pathOK(license.path) || !license.path.startsWith('docs/licenses/') || !sha(license.blob) ||
+        !Array.isArray(skill.tasks) || !skill.tasks.length || unique(skill.tasks).length !== skill.tasks.length ||
+        (skill.tasks.includes('*') ? skill.tasks.length !== 1 : skill.tasks.some(key => !tasks.has(key))) ||
+        !Array.isArray(skill.purposes) || !skill.purposes.length || unique(skill.purposes).length !== skill.purposes.length || skill.purposes.some(key => !purposes.includes(key))) fail('Invalid skill catalog entry');
+    seenIds.add(skill.id);
+    const licenseKey = `${license.spdx}:${license.blob}`;
+    if (licensesByBlob.has(skill.blob) && licensesByBlob.get(skill.blob) !== licenseKey) fail('Conflicting skill license');
+    licensesByBlob.set(skill.blob, licenseKey);
+    if (skill.purposes.includes(purpose) && (skill.tasks.includes('*') || requested.some(key => skill.tasks.includes(key)))) selected.push(skill);
+  }
+  const meta = infos(selected.flatMap(skill => [skill.path, skill.license.path]));
+  const checked = (path, blob) => {
+    const file = meta.get(path);
+    if (!file || file.mode !== '100644' || file.blob !== blob || file.bytes < 1 || file.bytes > 64 * 1024) fail('Skill or license pin mismatch');
+    return file;
+  };
+  let used = 0;
+  const chosen = [], deferred = [], deduplicated = [], seenBlobs = new Map();
+  for (const skill of selected) {
+    const file = checked(skill.path, skill.blob);
+    checked(skill.license.path, skill.license.blob);
+    if (seenBlobs.has(skill.blob)) { deduplicated.push({ id: skill.id, sameAs: seenBlobs.get(skill.blob) }); continue; }
+    if (used + file.bytes > budget) { deferred.push({ id: skill.id, reason: 'context-budget', bytes: file.bytes }); continue; }
+    seenBlobs.set(skill.blob, skill.id);
+    used += file.bytes;
+    chosen.push({ skill, file });
+  }
+  const contents = chosen.length ? readBlobs(chosen.map(entry => entry.file)) : [];
+  const skills = chosen.map(({ skill, file }, index) => {
+    if (contents[index].length !== file.bytes) fail('Skill content length mismatch');
+    return { id: skill.id, path: file.path, blob: file.blob, bytes: file.bytes, source: skill.source, license: skill.license, text: decode(contents[index]) };
+  });
+  const syntaxChecked = [];
+  if (request.syntaxCheck === true) {
+    const targets = skills.filter(skill => skill.path.endsWith('/SKILL.md'));
+    if (targets.length) {
+      // Exact reviewed Codex validator; optional Python/PyYAML must already
+      // exist. Execute the pinned Git object in a private temp directory,
+      // never a working-tree script or an arbitrary script from the catalog.
+      const scriptPath = 'tools/development/vendor/codex/quick_validate.py';
+      const licensePath = 'docs/licenses/codex-skill-creator-APACHE-2.0.txt';
+      const files = infos([scriptPath, licensePath]);
+      const script = files.get(scriptPath), license = files.get(licensePath);
+      if (script.mode !== '100644' || script.blob !== '0547b4041a5f58fa19892079a114a1df98286406' ||
+          license.mode !== '100644' || license.blob !== 'd645695673349e3947e8e5ae42332d0ac3164cd7') fail('Unreviewed skill validator');
+      const dir = mkdtempSync(join(tmpdir(), 'zero-skill-check-'));
+      try {
+        const scriptFile = join(dir, 'quick_validate.py');
+        writeFileSync(scriptFile, readBlobs([script])[0], { flag: 'wx', mode: 0o600 });
+        for (const skill of targets) {
+          const skillDir = join(dir, skill.id);
+          mkdirSync(skillDir, { mode: 0o700 });
+          writeFileSync(join(skillDir, 'SKILL.md'), skill.text, { flag: 'wx', mode: 0o600 });
+          try { execFileSync('python3', ['-I', '-B', scriptFile, skillDir], { cwd: dir, timeout: 5000, stdio: 'pipe' }); }
+          catch { fail('Skill syntax check failed (requires existing Python3 and PyYAML): ' + skill.id); }
+          syntaxChecked.push(skill.id);
+        }
+      } finally { rmSync(dir, { recursive: true, force: true }); }
+    }
+  }
+  if (head() !== base) fail('HEAD changed during skill selection');
+  emit({ version: 1, base, purpose, requested, skills, deferred, deduplicated, syntaxChecked, contextBytes: used,
+    referenceOnly: true, permitsExecution: false, permitsTestReuse: false, actualAgentsStarted: 0, creditsMeasured: false });
 } else {
   // Export only allowlisted metadata; do not export raw logs, source, cache keys or environment.
   const path = git(['rev-parse', '--path-format=absolute', '--git-path', 'zero-development/recovery-history.json']).trim();
