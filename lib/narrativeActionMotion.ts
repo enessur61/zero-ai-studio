@@ -1,3 +1,4 @@
+import { actorWalkTrack, resolveWalkProfile } from './animationTracks.ts';
 import { actorReachProgress, actorContactProgress, actorDoorProgress, actorRecoilProgress, actorRecoveryProgress } from './animationTiming.ts';
 /** Offline stylized actor animation. No model or external media required. */
 export type NarrativeAction = 'phone' | 'door' | 'walk' | 'reaction' | 'speak';
@@ -15,18 +16,21 @@ export function resolveNarrativeAction(text: string): NarrativeAction | null {
   return null;
 }
 
-export function narrativePose(action: NarrativeAction, progress: number, durationSec = 4) {
+export function narrativePose(action: NarrativeAction, progress: number, durationSec = 4, context = '') {
   const p = Math.max(0, Math.min(1, Number.isFinite(progress) ? progress : 0));
   const ease = p * p * (3 - 2 * p);
   const duration = Number.isFinite(durationSec) && durationSec > 0 ? Math.min(durationSec, 1200) : 4;
   const elapsed = p * duration;
-  const gait = action === 'walk' ? Math.sin(elapsed * Math.PI * 2) : 0;
+  const profile = action === 'walk' ? resolveWalkProfile(context) : undefined;
+  const track = profile ? actorWalkTrack(p, profile) : undefined;
+  const travel = track?.travel ?? ease;
+  const gait = action === 'walk' ? Math.sin(elapsed * Math.PI * 2 * (track?.cadence ?? 1)) * (track?.stride ?? 1) : 0;
   const reachProgress = Math.min(1, elapsed / Math.min(1.6, duration));
   const reach = actorReachProgress(reachProgress);
   const blinkPhase = elapsed % 3.2;
   return {
-    x: action === 'walk' ? 0.32 + ease * 0.33 : action === 'door' ? 0.37 + ease * 0.11 : 0.5,
-    size: action === 'walk' ? 0.34 + ease * 0.22 : action === 'reaction' ? 0.78 : 0.54,
+    x: action === 'walk' ? 0.32 + travel * 0.33 : action === 'door' ? 0.37 + ease * 0.11 : 0.5,
+    size: action === 'walk' ? 0.34 + travel * 0.22 : action === 'reaction' ? 0.78 : 0.54,
     bob: action === 'walk' ? Math.abs(gait) * 0.012 : Math.sin(elapsed * Math.PI) * 0.003 - (action === 'reaction' ? ease * 0.014 : 0),
     stride: gait * 0.11,
     reach: action === 'phone' || action === 'door' ? reach : 0,
@@ -75,7 +79,7 @@ export function narrativeReaction(context: string, progress: number, durationSec
 export function drawNarrativeAction(ctx: CanvasRenderingContext2D, width: number, height: number, progress: number, context: string, durationSec = 4, characterKey?: string, mouthOpen = 0, location = '', sceneText = '', paintBackdrop = true): boolean {
   const action = resolveNarrativeAction(context);
   if (!action || !Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) return false;
-  const pose = narrativePose(action, progress, durationSec);
+  const pose = narrativePose(action, progress, durationSec, context);
   const costumeAccent = narrativeCostumeAccent(characterKey);
   const doorStage = narrativeDoorStage(progress, durationSec);
   const x = width * (action === 'door' ? 0.53 + 0.03 * doorStage.contact : pose.x), foot = height * (0.86 - pose.bob);

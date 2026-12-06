@@ -956,7 +956,7 @@ export async function renderTimelineVideo(
         if (sIdx > 0 && f < transitionFrames) {
           const previousScene = renderScenes[sIdx - 1];
           const previousImage = loadedVideos[sIdx - 1] ?? loadedImages[sIdx - 1];
-          const blend = sceneTransitionAlphas((f + 1) / transitionFrames);
+          const blend = sceneTransitionAlphas((f + 1) / transitionFrames, options.requireFullSceneClips ? '' : scene.videoPrompt);
           drawCoverFrame(
             sceneLayer,
             ctx,

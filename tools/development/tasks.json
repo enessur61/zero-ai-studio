@@ -17,7 +17,8 @@
         "tests/filmDirectorBatch.test.ts",
         "tests/filmDirectorExecution.test.ts",
         "tests/executiveRuntime.test.ts",
-        "tests/animationTiming.test.ts"
+        "tests/animationTiming.test.ts",
+        "tests/animationTracks.test.ts"
       ],
       "priority": 20
     },
@@ -67,7 +68,13 @@
         "tests/directorVoiceTools.test.ts",
         "lib/animationTiming.ts",
         "src/zero/vendor/tween/easing.ts",
-        "tests/animationTiming.test.ts"
+        "tests/animationTiming.test.ts",
+        "lib/animationTracks.ts",
+        "src/zero/vendor/tween/interpolation.ts",
+        "src/zero/vendor/bezier/easing.mjs",
+        "src/zero/vendor/bezier/easing.d.mts",
+        "tests/animationTracks.test.ts",
+        "lib/narrativeActionMotion.ts"
       ],
       "tests": [
         "tests/cpuMp4Selection.test.ts",
@@ -83,7 +90,9 @@
         "tests/shotEditMotion.test.ts",
         "tests/directorVoiceTools.test.ts",
         "tests/animationTiming.test.ts",
-        "tests/narrativeActionMotion.test.ts"
+        "tests/narrativeActionMotion.test.ts",
+        "tests/animationTracks.test.ts",
+        "tests/sceneEditBoundary.test.ts"
       ]
     },
     {

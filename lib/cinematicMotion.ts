@@ -1,3 +1,4 @@
+import { directedDissolve } from './animationTracks.ts';
 import { cameraMotionProgress, resolveCameraTiming } from './animationTiming.ts';
 export interface SpeechSamples {
   sampleRate: number;
@@ -97,7 +98,7 @@ export function cinematicCamera(movement: string, progress: number, context = ''
 }
 
 /** Source-over dissolves keep the outgoing opaque scene as the base layer. */
-export function sceneTransitionAlphas(progress: number): { previous: number; current: number } {
-  const current = Math.max(0, Math.min(1, Number.isFinite(progress) ? progress : 0));
+export function sceneTransitionAlphas(progress: number, context = ''): { previous: number; current: number } {
+  const current = directedDissolve(progress, context);
   return { previous: 1, current };
 }
