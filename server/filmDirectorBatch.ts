@@ -1,4 +1,5 @@
 import { readSpeechTurns, sceneSpeechText } from '../lib/sceneSpeech.ts';
+import { normalizeDirectorGroupTiming } from './filmDirectorExecution.ts';
 import { LTX_PROMPT_MAX_CHARS, LTX_SCENE_MAX_SECONDS } from '../src/zero/core/mediaContracts.ts';
 
 /** Split large Director JSON drafts into bounded, sequential model calls.
@@ -107,7 +108,7 @@ export async function generateDirectorDraftInBatches<T extends BatchDraft>(
       throw new Error(`Unvollständiger Modellabschnitt ${offset + 1}–${offset + count}. Keine weitere Szenenanfrage.`);
     }
     if (!first) first = batch;
-    scenes.push(...batch.scenes);
+    scenes.push(...normalizeDirectorGroupTiming(batch.scenes, batchDuration, maxSceneDurationSec));
   }
   // The existing timeline compiler still validates and repairs authored scene
   // lengths against the overall duration; no extra scene or provider call.

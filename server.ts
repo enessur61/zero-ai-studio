@@ -7,6 +7,7 @@ import { handleCpuMp4Upload } from './server/cpuMp4Http.ts';
 import { resolveFilmDirectorDraft, resolveFilmDirectorMode } from './server/offlineFilmDraft.ts';
 import { directorSceneCount, prepareDirectorTimeline, resolveDirectorShotCast, generateDirectorSceneImages } from './server/filmDirectorProduction.ts';
 import { generateDirectorDraftInBatches, DIRECTOR_BATCH_MAX_TOKENS } from './server/filmDirectorBatch.ts';
+import { createFilmTextSession, type FilmTextAttempt } from './server/filmDirectorExecution.ts';
 import { FILM_STYLES, applyFilmStyle, sceneFilmStyles } from './lib/filmStyleIntent.ts';
 import { resolveProductionSpecification, resolveModelProductionStyles, assertSupportedProductionSpecification } from './lib/productionSpecification.ts';
 import { filterConfiguredMediaModels, filterFilmTextModels } from './server/filmProviderReadiness.ts';
@@ -2741,32 +2742,40 @@ async function generateFreeFilmDirectorText(params: {
   systemPrompt: string;
   prompt: string;
   maxTokens: number;
+  session?: ReturnType<typeof createFilmTextSession>;
 }): Promise<{ text: string; modelId: string }> {
-  // OpenCode is the preferred text orchestrator. It is selected only after
-  // its exact MiMo model metadata confirms zero input/output/cache pricing.
-  const openCodeStatus = await getOpenCodeStatus();
-  if (openCodeStatus.modelReady) {
-    try {
-      const result = await generateOpenCodeText(
-        `${params.systemPrompt}\n\n${params.prompt}`
-      );
-      return { text: result.text, modelId: `opencode/${result.modelId}` };
-    } catch (error) {
-      // Only the already-gated free Cloudflare/Gemini routes may be considered next.
-      console.warn('[ZERO FILM DIRECTOR] OpenCode Free request failed; checking other explicitly free routes.', error);
+  const session = params.session ?? createFilmTextSession();
+  let openCodeChecked = false;
+  return session<{ text: string; modelId: string }>(async (allowed, preferred) => {
+    const attemptOpenCode = async (): Promise<FilmTextAttempt<{ text: string; modelId: string }> | undefined> => {
+      if (openCodeChecked || !allowed.has('opencode')) return;
+      openCodeChecked = true;
+      const status = await getOpenCodeStatus();
+      if (!status.modelReady) return;
+      return { provider: 'opencode', execute: async () => {
+        const result = await generateOpenCodeText(`${params.systemPrompt}\n\n${params.prompt}`);
+        return { text: result.text, modelId: `opencode/${result.modelId}` };
+      } };
+    };
+    // Prefer the successful provider, but never bypass fresh readiness,
+    // current model selection or the authoritative reservation/adapter gates.
+    if (!preferred || preferred === 'opencode') {
+      const attempt = await attemptOpenCode();
+      if (attempt) return attempt;
     }
-  }
-
-  // Skip unavailable provider configurations before the verified model/quota selection.
-  let models = filterFilmTextModels(params.db.models);
-  let lastError: unknown;
-  while (models.length > 0) {
-    const decision = chooseZeroChatModel(models, params.db.budgetGuard, 'gemini-3.8-flash');
-    if (!decision) break;
+    const models = filterFilmTextModels(params.db.models).filter(model =>
+      allowed.has(model.id === 'cloudflare-glm-4.7-flash' ? 'cloudflare' : 'gemini'));
+    const preferredDecision = preferred && preferred !== 'opencode'
+      ? chooseZeroChatModel(models.filter(model => (model.id === 'cloudflare-glm-4.7-flash' ? 'cloudflare' : 'gemini') === preferred), params.db.budgetGuard, 'gemini-3.8-flash')
+      : null;
+    if (!preferredDecision) {
+      const attempt = await attemptOpenCode();
+      if (attempt) return attempt;
+    }
+    const decision = preferredDecision ?? chooseZeroChatModel(models, params.db.budgetGuard, 'gemini-3.8-flash');
+    if (!decision) return;
     const cloudflare = decision.modelId === 'cloudflare-glm-4.7-flash';
-    // At most one attempt per provider, including a rejected quota reservation.
-    models = models.filter(model => cloudflare ? model.id.startsWith('gemini-') : model.id === 'cloudflare-glm-4.7-flash');
-    try {
+    return { provider: cloudflare ? 'cloudflare' : 'gemini', execute: async () => {
       if (cloudflare) return await generateCloudflareText({
         systemPrompt: params.systemPrompt, prompt: params.prompt, maxTokens: params.maxTokens, enableThinking: false,
       });
@@ -2779,12 +2788,9 @@ async function generateFreeFilmDirectorText(params: {
       const text = response.text?.trim() ?? '';
       if (!text) throw new Error('Das kostenlose ZERO-Textmodell hat keine gültige Antwort geliefert.');
       return { text, modelId: decision.modelId };
-    } catch (error) { lastError = error; }
-  }
-  if (lastError) throw lastError;
-  throw new Error('ZERO findet kein konfiguriertes, aktiviertes und erfolgreich getestetes kostenlos freigegebenes Textmodell mit verfügbarem Kontingent.');
+    } };
+  });
 }
-
 
 function parseCloudflareJsonObject(raw: string): Record<string, unknown> {
   const cleaned = raw.trim().replace(/^\u0060\u0060\u0060(?:json)?\s*/i, '').replace(/\s*\u0060\u0060\u0060$/i, '').trim();
@@ -2847,13 +2853,14 @@ app.post('/api/film/direct', asyncRoute(async (req, res) => {
       title: string; logline: string; concept: string; story: string; screenplay: string; productionStyles?: unknown;
       scenes: Array<{ title: string; location: string; timeOfDay: string; durationSec: number; cameraMovement: string; narrationText: string; dialogueText?: string; speechTurns?: unknown; characterIds?: unknown; subtitleText: string; soundCue: string; imagePrompt: string; videoPrompt: string }>;
     };
+    const directorTextSession = createFilmTextSession();
     const { draft: parsed, warning: offlineDraftWarning } = await resolveFilmDirectorDraft(
       { idea, genre, targetDurationSec, fullClipMode,
         characterDescription: char?.consistencyPrompt, previousEpisode,
         roleDialogue,
       }, offlineOnly, () => generateDirectorDraftInBatches<FilmDirectorDraft>(sceneCount, targetDurationSec, fullClipMode ? 10 : 1200, async batch => {
     const modelResponse = await generateFreeFilmDirectorText({
-      db,
+      db, session: directorTextSession,
       systemPrompt: 'Du bist ZERO FILM DIRECTOR, ein professioneller deutscher Film- und Episoden-Regisseur. Antworte ausschließlich mit einem gültigen JSON-Objekt ohne Markdown, Vorrede oder Codeblock. Erfinde keine zusätzlichen Felder. Halte jede Szene filmisch präzise und produktionstauglich.',
       prompt: `Erstelle eine vollständige szenenbasierte Filmproduktion auf Deutsch.
 Idee: ${idea}
