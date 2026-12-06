@@ -1,4 +1,4 @@
-import { sameSceneFilmStyle } from './filmStyleIntent.ts';
+import { leadingFilmStyleDirections, sameSceneFilmStyle } from './filmStyleIntent.ts';
 
 export interface ContinuityScene {
   id: string;
@@ -10,16 +10,27 @@ export interface ContinuityScene {
   videoPrompt?: string;
 }
 
+/** Only explicit opening edit commands count as cuts. Ordinary action words
+ * such as cutting paper or a later cut within a shot are not commands. */
+function startsNewShot(scene: ContinuityScene): boolean {
+  const motion = leadingFilmStyleDirections(scene.videoPrompt ?? '').rest;
+  return /^(?:(?:harter\s+schnitt|neue\s+einstellung|schnitt|new\s+shot|hard\s+cut)\s*:|(?:cut\s+to|schnitt\s+auf)\s+)/iu.test(motion);
+}
+
 /** Only adjacent shots with the same explicit cast, location, time and visual style may continue. */
 export function precedingClipForContinuity(scenes: readonly ContinuityScene[], sceneId: string, projectId: string, clips: ReadonlyMap<string, string>): string | undefined {
   const i = scenes.findIndex(scene => scene.id === sceneId);
-  if (i < 1 || !projectId) return undefined;
+  if (i < 1 || !projectId || new Set(scenes.map(scene => scene.id)).size !== scenes.length) return undefined;
   const a = scenes[i - 1], b = scenes[i];
-  const cast = (s: ContinuityScene) => JSON.stringify([...new Set((s.characterIds ?? []).filter(id => id.trim()))].sort());
+  const cast = (s: ContinuityScene) => {
+    const ids = s.characterIds ?? [];
+    if (!ids.length || Array.from(ids).some(id => typeof id !== 'string' || !id.trim() || id !== id.trim())) return undefined;
+    return JSON.stringify([...new Set(ids)].sort());
+  };
   const normalize = (s?: string) => s?.trim().toLocaleLowerCase('de-DE') || '';
-  if (cast(a) === '[]' || cast(a) !== cast(b) || !normalize(a.location) || normalize(a.location) !== normalize(b.location) ||
+  if (!cast(a) || cast(a) !== cast(b) || !normalize(a.location) || normalize(a.location) !== normalize(b.location) ||
       !normalize(a.timeOfDay) || normalize(a.timeOfDay) !== normalize(b.timeOfDay)) return undefined;
-  if (!sameSceneFilmStyle(a, b)) return undefined;
+  if (startsNewShot(b) || !sameSceneFilmStyle(a, b)) return undefined;
   const url = clips.get(a.id) ?? a.videoUrl;
   const prefix = `/api/projects/${encodeURIComponent(projectId)}/videos/`;
   if (url?.startsWith('blob:')) return url;

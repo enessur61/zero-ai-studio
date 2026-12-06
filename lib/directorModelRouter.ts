@@ -1,6 +1,6 @@
 import { LTX_SCENE_MIN_SECONDS, LTX_SCENE_MAX_SECONDS, LTX_PROMPT_MAX_CHARS } from '../src/zero/core/mediaContracts.ts';
 import { ZeroGpuContractUnavailableError } from './zeroGpuDiagnostics.ts';
-import { FILM_STYLES, sceneFilmStyles } from './filmStyleIntent.ts';
+import { leadingFilmStyleDirections, sceneFilmStyles } from './filmStyleIntent.ts';
 
 /** These are adapter contracts, not evidence of live quota or visual quality.
  * Other public demos do not have a verified full-scene timing contract. */
@@ -54,8 +54,7 @@ export function routeDirectorClip(input: SceneRouteInput): {
 export function buildDirectorModelPrompt(scene: { videoPrompt: string; imagePrompt: string; location: string }, image: boolean, continuesShot: boolean) {
   const motion = scene.videoPrompt.replace(/Renderstil:\s*Figur 2D\./gi, '');
   const reference = continuesShot ? 'Continue the reference frame naturally; preserve identity, clothes and lighting.' : image ? 'Preserve character identity and clothing from the reference.' : '';
-  const canonical = FILM_STYLES.find(style => motion.trim().startsWith(style.direction));
-  const authoredMotion = canonical ? motion.trim().slice(canonical.direction.length) : motion.trim();
+  const authoredMotion = leadingFilmStyleDirections(motion).rest;
   if (!/[\p{L}\p{N}]/u.test(authoredMotion)) throw new Error('KI-Animation benötigt eine konkrete Bewegungsanweisung.');
   const essential = [reference, motion].filter(Boolean).join('. ').trim();
   if (essential.length > LTX_PROMPT_MAX_CHARS) throw new Error('Bewegungsanweisung überschreitet das LTX-Promptlimit. Keine automatische Kürzung.');
@@ -77,11 +76,18 @@ const lipSyncSignals = [
 ];
 
 const lipSyncExclusion =
-  /\b(?:ohne|kein(?:e|en)?|without|no)\s+(?:(?:jede[nsr]?|any|automatisch\p{L}*|präzis\p{L}*|exakt\p{L}*|echt\p{L}*|perfekt\p{L}*|automatic|precise|exact|perfect|real)\s+){0,2}$/iu;
+  /\b(?:ohne|kein(?:e|en)?|nicht|without|no|not|do\s+not|don['’]t)\s+(?:(?:jede[nsr]?|any|automatisch\p{L}*|präzis\p{L}*|exakt\p{L}*|echt\p{L}*|perfekt\p{L}*|automatic|precise|exact|perfect|real)\s+){0,2}$/iu;
+
+// Negative modal instructions place the negation inside the sentence rather
+// than immediately before the action. "Need not" is optional, not prohibited.
+const negativeLipSyncSignals = [
+  /\b(?:lippen(?:bewegungen)?|mundbewegungen)\s+(?:sollen|sollten|dürfen)\s+nicht\s+(?:genau\s+)?(?:zur|zum|mit\s+der|mit\s+dem)\s+(?:gesprochenen\s+)?(?:stimme|dialog|sprache|ton|audio)\s+(?:passen|übereinstimmen|synchron\s+sein)/iu,
+  /\b(?:lips|lip movements|mouth movements)\s+(?:must|should)\s+not\s+(?:exactly\s+)?(?:match|follow|align with)\s+(?:the\s+)?(?:spoken\s+)?(?:dialogue|dialog|voice|speech|audio)\b/iu,
+];
 
 /** An explicit positive request takes precedence over a scoped exclusion. */
 export function directorLipSyncIntent(idea: string): 'required' | 'excluded' | 'optional' {
-  let excluded = false;
+  let excluded = negativeLipSyncSignals.some(signal => signal.test(idea));
   for (const signal of lipSyncSignals) {
     for (const match of idea.matchAll(signal)) {
       // Negations of other requirements, such as "ohne Verzögerung", leave lip sync required.

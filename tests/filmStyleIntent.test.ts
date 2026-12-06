@@ -45,3 +45,25 @@ test('mixed film assigns only a clearly recognized scene style', () => {
   const ambiguous = { imagePrompt: 'Anime detective', videoPrompt: 'Realfilm detective runs' };
   assert.equal(applyFilmStyle(ambiguous, intent), ambiguous);
 });
+
+test('all persisted style prefixes remain identifiable without inventing motion', async () => {
+  const { sceneFilmStyles } = await import('../lib/filmStyleIntent.ts');
+  const { buildDirectorModelPrompt } = await import('../lib/directorModelRouter.ts');
+  const directions = [FILM_STYLES.find(s => s.id === 'anime')!.direction, FILM_STYLES.find(s => s.id === 'live-action')!.direction].join(' ');
+  assert.deepEqual(sceneFilmStyles({ videoPrompt: directions }), ['anime', 'live-action']);
+  assert.throws(() => buildDirectorModelPrompt({ videoPrompt: directions, imagePrompt: 'detective', location: 'street' }, false, false), /Bewegungsanweisung/);
+  const action = directions + ' Detective opens the door.';
+  assert.ok(buildDirectorModelPrompt({ videoPrompt: action, imagePrompt: 'detective', location: 'street' }, false, false).prompt.startsWith(action));
+});
+test('explicit negative animation intent disables the audio route without weakening positive requirements', async () => {
+  const { directorLipSyncIntent, routeDirectorClip } = await import('../lib/directorModelRouter.ts');
+  const shot = { scene: { title: 'Dialogue' }, durationSec: 8, sendClipReferences: true, sendAudioReferences: true, useVoice: true, singleActorDialogue: true, hasCharacterDialogue: true, hasImage: true, hasVoiceAudio: true };
+  for (const prompt of ['Nicht lippensynchron animieren.', 'Do not lip-sync this shot.', "Don't synchronize the lips.", 'Die Lippen sollen nicht zur Stimme passen.', 'Mouth movements must not match the speech.']) {
+    const intent = directorLipSyncIntent(prompt);
+    assert.equal(intent, 'excluded', prompt);
+    assert.equal(routeDirectorClip({ ...shot, audioAnimationExcluded: intent === 'excluded' }).model, 'ltx23');
+  }
+  for (const prompt of ['Nicht nur lippensynchron, sondern auch realistisch.', 'Ohne Verzögerung lippensynchron animieren.', 'Nicht lippensynchron im Intro. Im Finale mit Lip-Sync.']) assert.equal(directorLipSyncIntent(prompt), 'required', prompt);
+  assert.equal(directorLipSyncIntent('Die Lippen müssen nicht zur Stimme passen.'), 'optional');
+  assert.equal(routeDirectorClip(shot).model, 'ltx25audio');
+});

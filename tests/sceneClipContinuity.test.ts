@@ -116,3 +116,27 @@ test('Director does not use a previous final frame across an intentional film st
   assert.deepEqual(await prepareDirectorClipReference([first, switched], switched, 'p', archive, [], undefined, capture), { continuesShot: false });
   assert.equal(captured, 1);
 });
+
+test('explicit new-shot commands preserve the saved portrait instead of continuing the previous composition', async () => {
+  const { FILM_STYLES } = await import('../lib/filmStyleIntent.ts');
+  const style = FILM_STYLES.find(s => s.id === 'anime')!.direction;
+  const first = { ...a, durationSec: 5, videoPrompt: style + ' Detective turns.' };
+  const archive = new Map([[first.id, url]]);
+  const portraits = [{ id: 'elias', referenceImageUrl: 'data:image/png;base64,AAAA' }];
+  for (const command of ['Harter Schnitt: Nahaufnahme.', 'Neue Einstellung: Totale.', 'Cut to a wide shot.', 'New shot: close-up.']) {
+    const next = { ...b, durationSec: 5, videoPrompt: style + ' ' + command };
+    assert.equal(precedingClipForContinuity([first, next], next.id, 'p', archive), undefined, command);
+    const ref = await prepareDirectorClipReference([first, next], next, 'p', archive, portraits, undefined, async () => assert.fail('new shot must not borrow the previous frame'));
+    assert.equal(ref.continuesShot, false);
+    assert.equal(ref.image?.type, 'image/png');
+  }
+  const continuous = { ...b, videoPrompt: style + ' Detective cuts a piece of paper.' };
+  assert.equal(precedingClipForContinuity([first, continuous], continuous.id, 'p', archive), url);
+});
+test('continuation rejects ambiguous scene IDs and malformed cast identities', () => {
+  assert.equal(precedingClipForContinuity([a, b, { ...b }], 'b', 'p', new Map()), undefined);
+  assert.equal(precedingClipForContinuity([a, { ...a }, b], 'b', 'p', new Map()), undefined);
+  assert.equal(precedingClipForContinuity([a, { ...b, characterIds: ['elias', ''] }], 'b', 'p', new Map()), undefined);
+  assert.equal(precedingClipForContinuity([a, { ...b, characterIds: ['elias', '   '] }], 'b', 'p', new Map()), undefined);
+  assert.equal(precedingClipForContinuity([a, { ...b, characterIds: ['elias', 'elias'] }], 'b', 'p', new Map()), url);
+});

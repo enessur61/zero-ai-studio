@@ -39,14 +39,27 @@ export function detectFilmStyleIntent(prompt: string): FilmStyleIntent {
   return { version: 1, styles, direction };
 }
 
+/** Read consecutive persisted style instructions without treating their text as
+ * authored movement or accidentally reclassifying their descriptive keywords. */
+export function leadingFilmStyleDirections(prompt: string): { styles: FilmStyleId[]; rest: string } {
+  const styles = new Set<FilmStyleId>();
+  let rest = prompt.trimStart();
+  for (;;) {
+    const canonical = FILM_STYLES.find(style => rest.startsWith(style.direction));
+    if (!canonical) break;
+    styles.add(canonical.id);
+    rest = rest.slice(canonical.direction.length).trimStart();
+  }
+  return { styles: [...styles], rest };
+}
+
 /** Prefer persisted canonical directions over keywords in generated descriptions. */
 export function sceneFilmStyles(scene: { imagePrompt?: string; videoPrompt?: string }): FilmStyleId[] {
   const styles = new Set<FilmStyleId>();
   for (const prompt of [scene.imagePrompt, scene.videoPrompt]) {
     if (!prompt?.trim()) continue;
-    const canonical = FILM_STYLES.find(style => prompt.trim().startsWith(style.direction));
-    if (canonical) styles.add(canonical.id);
-    else for (const id of detectFilmStyleIntent(prompt).styles) styles.add(id);
+    const canonical = leadingFilmStyleDirections(prompt).styles;
+    for (const id of canonical.length ? canonical : detectFilmStyleIntent(prompt).styles) styles.add(id);
   }
   return [...styles];
 }
