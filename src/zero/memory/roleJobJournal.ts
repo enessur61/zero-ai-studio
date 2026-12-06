@@ -18,6 +18,13 @@ export async function createRoleJobJournal(projectId: string, speakerId: string,
     if (!value) throw new Error('Sprachauftrag kann nicht gesichert werden. Kein neuer Auftrag gestartet.');
     return value;
   }
+  function write(value: RoleJob): void {
+    const target = store();
+    const raw = JSON.stringify({ version: 1, ...value });
+    target.setItem(key, raw);
+    // Never authorize submission or advance a checkpoint on an unconfirmed write.
+    if (target.getItem(key) !== raw) throw new Error('Sprachauftrag-Checkpoint konnte nicht bestätigt werden.');
+  }
   function read(): RoleJob | undefined {
     const raw = store().getItem(key);
     if (raw === null) return;
@@ -35,23 +42,23 @@ export async function createRoleJobJournal(projectId: string, speakerId: string,
     key, read,
     begin() {
       if (read()) throw new Error('Sprachauftrag bereits vorgemerkt. Kein neuer Auftrag gestartet.');
-      store().setItem(key, JSON.stringify({ version: 1 }));
+      write({});
     },
     accepted(eventId: string) {
       const current = read();
       if (!current || current.archived || current.eventId || !validRoleEvent(eventId)) throw new Error('Sprachauftrag-Bestätigung ungültig.');
-      store().setItem(key, JSON.stringify({ version: 1, eventId }));
+      write({ eventId });
     },
     result(path: string) {
       const current = read();
       if (!current?.eventId || current.archived || !validRoleResultPath(path) ||
           (current.resultPath && current.resultPath !== path)) throw new Error('Sprachauftrag-Ergebnis kann nicht zugeordnet werden.');
-      store().setItem(key, JSON.stringify({ version: 1, eventId: current.eventId, resultPath: path }));
+      write({ eventId: current.eventId, resultPath: path });
     },
     archived(assetId?: string) {
       if (assetId !== undefined && !validRoleEvent(assetId)) throw new Error('Ungültige archivierte Rollenaufnahme.');
       if (!read()?.eventId) throw new Error('Sprachauftrag ohne bestätigte Auftrags-ID kann nicht abgeschlossen werden.');
-      store().setItem(key, JSON.stringify({ version: 1, archived: true, ...(assetId && { assetId }) }));
+      write({ archived: true, ...(assetId && { assetId }) });
     },
     clear() { const current = read(); if (current && !current.archived) store().removeItem(key); },
   };

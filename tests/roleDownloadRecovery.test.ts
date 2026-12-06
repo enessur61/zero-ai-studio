@@ -64,3 +64,35 @@ test('export preflight rejects only missing hard requirements, before provider w
   assert.throws(() => assertExportPrerequisites({ ...available, audioContextAvailable: false }, true));
   assert.doesNotThrow(() => assertExportPrerequisites({ ...available, audioContextAvailable: false }, false));
 });
+
+test('a silently dropped reservation cannot authorize a new voice submission', async () => {
+  const store = storage();
+  const journal = await createRoleJobJournal('p', 'mara', 'Hallo', 'Vivian', { ...store, setItem: () => {} });
+  assert.throws(() => journal.begin(), /Checkpoint.*bestätigt/);
+  assert.equal(journal.read(), undefined);
+});
+test('unconfirmed job, result and archive writes retain prior durable state and fail closed', async () => {
+  const store = storage();
+  let drop = false;
+  const wrapped = { ...store, setItem: (key: string, value: string) => { if (!drop) store.setItem(key, value); } };
+  const open = () => createRoleJobJournal('p', 'mara', 'Hallo', 'Vivian', wrapped);
+  const a = await open();
+  a.begin();
+  drop = true;
+  assert.throws(() => a.accepted('job'), /Checkpoint.*bestätigt/);
+  assert.deepEqual((await open()).read(), {});
+  assert.throws(() => a.begin());
+  drop = false;
+  a.accepted('job');
+  drop = true;
+  assert.throws(() => a.result('/file=take.wav'), /Checkpoint.*bestätigt/);
+  assert.deepEqual((await open()).read(), { eventId: 'job' });
+  drop = false;
+  a.result('/file=take.wav');
+  drop = true;
+  assert.throws(() => a.archived('asset-1'), /Checkpoint.*bestätigt/);
+  assert.deepEqual((await open()).read(), { eventId: 'job', resultPath: '/file=take.wav' });
+  drop = false;
+  a.archived('asset-1');
+  assert.deepEqual((await open()).read(), { archived: true, assetId: 'asset-1' });
+});

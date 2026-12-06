@@ -62,3 +62,17 @@ test('Audio AUTO never retries ambiguous, aborted or remote failures or uses una
     assert.equal(calls, runtime ? 1 : 0);
   }
 });
+
+test('German compound coding terms and explicit Git operations route to coding', () => {
+  for (const prompt of ['Prüfe meinen Quellcode', 'Erstelle Codeänderungen', 'Refaktoriere das Modul', 'Erstelle einen Git-Commit', 'Prüfe den Pull-Request']) {
+    assert.equal(classifyZeroTextTask(prompt), 'coding', prompt);
+  }
+  assert.equal(classifyZeroTextTask('Schreibe ein Drehbuch über Morsecode'), 'creative');
+  assert.equal(classifyZeroTextTask('Prüfe Quellcode', true), 'web');
+});
+test('candidate ranking removes duplicate eligible IDs without changing priority or adding providers', () => {
+  const ids = ['gemini-3.8-flash', 'custom-eligible', 'gemini-3.5-flash-lite', 'gemini-3.8-flash', 'custom-eligible', 'gemini-3.5-flash-lite'];
+  assert.deepEqual(rankZeroTextCandidates(ids, 'quick'), ['gemini-3.5-flash-lite', 'gemini-3.8-flash', 'custom-eligible']);
+  assert.deepEqual(rankZeroTextCandidates(ids, 'web'), ['gemini-3.8-flash', 'gemini-3.5-flash-lite']);
+  assert.equal(ids.length, 6);
+});
