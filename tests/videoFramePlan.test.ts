@@ -46,3 +46,10 @@ assert.throws(() => createVideoRecordingBitrates(0, true, true, maxBytes), /UngÃ
 assert.throws(() => createVideoRecordingBitrates(NaN, true, true, maxBytes), /UngÃ¼ltiges/);
 assert.throws(() => createVideoRecordingBitrates(1200, true, true, 1), /Speicherbudget reicht nicht/);
 console.log('videoRecordingBitrates: 4800 duration/profile combinations plus boundary and invalid-input cases passed');
+
+// Invalid numeric ranges must fail before returning an unusable frame plan.
+assert.throws(() => createVideoFramePlan([Number.MAX_VALUE, 0], 24), /Frameanzahl/);
+assert.throws(() => createVideoFramePlan([Number.MAX_SAFE_INTEGER], 24), /Frameanzahl/);
+assert.throws(() => createVideoFramePlan([1, 1], Number.MAX_SAFE_INTEGER), /Frameanzahl/);
+assert.equal(createVideoFramePlan([1], Number.MAX_SAFE_INTEGER)[0].frameCount, Number.MAX_SAFE_INTEGER);
+console.log('videoFramePlan: non-finite and unsafe cumulative frame counts rejected');

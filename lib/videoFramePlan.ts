@@ -33,6 +33,9 @@ export function createVideoFramePlan(
       throw new Error('Die Gesamtdauer der Videotimeline ist ungültig.');
     }
     const nextFrameBoundary = Math.floor(cumulativeSec * fps + 1e-9);
+    if (!Number.isSafeInteger(nextFrameBoundary)) {
+      throw new Error('Die Frameanzahl der Videotimeline ist ungültig.');
+    }
     const frameCount = nextFrameBoundary - previousFrameBoundary;
     plan.push({
       startSec: previousFrameBoundary / fps,
