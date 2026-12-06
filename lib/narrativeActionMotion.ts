@@ -1,4 +1,4 @@
-import { actorBodyAt, motionLimb2d, actorPhonemeAt } from './actorMotionTrack.mjs';
+import { actorBodyAt, motionLimb2d, actorPhonemeAt, groundContactMode, groundedLimb2d } from './actorMotionTrack.mjs';
 import { actorFaceAt } from './actorFaceTrack.mjs';
 import { speechGesture } from './cinematicPerformance.mjs';
 import { jointOrLegacy, usesJointRig } from './proceduralMedia.mjs';
@@ -91,8 +91,9 @@ export function drawNarrativeAction(ctx: CanvasRenderingContext2D, width: number
   const x = width * (action === 'door' ? 0.53 + 0.03 * doorStage.contact : pose.x), foot = height * (0.86 - pose.bob);
   const s = Math.min(height * pose.size, width * 1.15);
   const reaction = action === 'reaction' ? narrativeReaction(context, progress, durationSec) : { lean: 0, lift: 0, gaze: 0, alert: 0 };
-  const faceTrack = actorFaceAt(context, progress);
+  const faceTrack = actorFaceAt(context, progress, characterKey && action === 'speak' ? mouthOpen : 0);
   const body = characterKey ? actorBodyAt(context, progress, action, mouthOpen) : undefined;
+  const ground = body ? groundContactMode(context, action) : undefined;
   const upperX = x + s * (reaction.lean + (body?.lean ?? 0) * 0.10), headX = upperX + s * (reaction.gaze + (faceTrack?.head ?? 0) * 0.035);
   const crouch = s * (body?.crouch ?? 0) * 0.10;
   const hip = foot - s * 0.44 + crouch, shoulder = foot - s * (0.76 + reaction.alert * 0.018) + crouch, head = foot - s * (0.89 + reaction.alert * 0.025) + crouch;
@@ -154,7 +155,7 @@ export function drawNarrativeAction(ctx: CanvasRenderingContext2D, width: number
       let ankleX = x + side * s * 0.09 + side * stride;
       let ankleY = foot - s * 0.025 - Math.max(0, side * stride) * 0.45;
       const legacyKnee: [number, number] = [x + side * s * 0.078 + side * stride * 0.35, hip + (foot - hip) * 0.52];
-      const leg = body && motionLimb2d([x + side * s * 0.065, hip], [ankleX, ankleY], legacyKnee, side < 0 ? body.leftFoot : body.rightFoot, s * 0.10, s * 0.24, s * 0.23);
+      const leg = body && groundedLimb2d([x + side * s * 0.065, hip], [ankleX, ankleY], legacyKnee, side < 0 ? body.leftFoot : body.rightFoot, s * 0.10, s * 0.24, s * 0.23, height * 0.86 - s * 0.025, ground, side < 0 ? body.leftKnee : body.rightKnee);
       if (leg) [ankleX, ankleY] = leg.end;
       const [kneeX, kneeY] = leg?.joint ?? (jointRig ? jointOrLegacy([x + side * s * 0.065, hip], [ankleX, ankleY], legacyKnee, s * 0.24, s * 0.23) : legacyKnee);
       const shade = side < 0 ? '#121824' : '#202936';
@@ -170,7 +171,7 @@ export function drawNarrativeAction(ctx: CanvasRenderingContext2D, width: number
     let leftHandX = x - s * (0.18 + gesture * 0.07) + stride;
     let leftHandY = hip - s * (0.03 + reaction.lift + gesture * 0.20);
     const legacyLeft: [number, number] = [upperX - s * (0.17 + gesture * 0.025) + stride * 0.5, shoulder + s * (0.15 - reaction.lift * 0.45 - gesture * 0.035)];
-    const leftArm = body && motionLimb2d([upperX - s * 0.13, shoulder], [leftHandX, leftHandY], legacyLeft, body.leftHand, s * 0.20, s * 0.18, s * 0.18);
+    const leftArm = body && motionLimb2d([upperX - s * 0.13, shoulder], [leftHandX, leftHandY], legacyLeft, body.leftHand, s * 0.20, s * 0.18, s * 0.18, body.leftElbow);
     if (leftArm) [leftHandX, leftHandY] = leftArm.end;
     const [leftElbowX, leftElbowY] = leftArm?.joint ?? (jointRig ? jointOrLegacy([upperX - s * 0.13, shoulder], [leftHandX, leftHandY], legacyLeft, s * 0.18, s * 0.18) : legacyLeft);
     line(upperX - s * 0.13, shoulder, leftElbowX, leftElbowY, '#243247', s * 0.075);
@@ -179,7 +180,7 @@ export function drawNarrativeAction(ctx: CanvasRenderingContext2D, width: number
     let handX = action === 'door' ? restHandX + (handleX - restHandX) * doorStage.contact : restHandX - s * pose.reach * 0.08;
     let handY = action === 'door' ? restHandY + (handleY - restHandY) * doorStage.contact : restHandY - s * pose.reach * 0.31;
     const legacyRight: [number, number] = [upperX + s * (0.18 + pose.reach * 0.05), shoulder + s * (0.15 - pose.reach * 0.035 - reaction.lift * 0.4)];
-    const rightArm = body && motionLimb2d([upperX + s * 0.13, shoulder], [handX, handY], legacyRight, body.rightHand, s * 0.20, s * 0.18, s * 0.18);
+    const rightArm = body && motionLimb2d([upperX + s * 0.13, shoulder], [handX, handY], legacyRight, body.rightHand, s * 0.20, s * 0.18, s * 0.18, body.rightElbow);
     if (rightArm) [handX, handY] = rightArm.end;
     const [elbowX, elbowY] = rightArm?.joint ?? (jointRig ? jointOrLegacy([upperX + s * 0.13, shoulder], [handX, handY], legacyRight, s * 0.18, s * 0.18) : legacyRight);
     line(upperX + s * 0.13, shoulder, elbowX, elbowY, '#26354a', s * 0.075);

@@ -6,3 +6,5 @@ export function sampleBvh(clip:BvhClip,progress:number):{rotation:number[];posit
 export function bvhToBodyCue(text:string):{cue:string;frames:number;durationSec:number;keyframes:number};
 export function canAttachBvh(scene: {characterIds?:string[];videoUrl?:string;imageUrl?:string;videoPrompt:string},project:{directorMode?:string;assets:{type:string}[]} | undefined):boolean;
 export function attachBvhCue(prompt:string,cue:string):string;
+
+export function bvhToDenseBodyCue(text:string,maxCueChars?:number):{cue:string;frames:number;durationSec:number;keyframes:number;channels:14|26};

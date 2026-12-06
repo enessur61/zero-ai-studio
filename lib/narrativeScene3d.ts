@@ -1,7 +1,7 @@
-import { actorBodyAt, solveMotionLimb, actorPhonemeAt } from './actorMotionTrack.mjs';
+import { actorBodyAt, solveMotionLimb, actorPhonemeAt, groundContactMode, solveGroundedLimb } from './actorMotionTrack.mjs';
 import { actorFaceAt } from './actorFaceTrack.mjs';
 import { resolveLightCue, stageLighting, shadeStageFace, speechGesture, stageCostume, type StageLighting } from './cinematicPerformance.mjs';
-import { compileSpatialStage, spatialCamera, spatialJoint, spatialSet } from './spatialStage.mjs';
+import { compileSpatialStage, spatialCamera, spatialJoint, spatialSet, directedSpatialCamera } from './spatialStage.mjs';
 import { usesJointRig } from './proceduralMedia.mjs';
 import { resolveWalkProfile } from './animationTracks.ts';
 import { narrativeCostumeAccent, narrativeDoorOpening, narrativeDoorStage, narrativePose, narrativeReaction, resolveNarrativeAction } from './narrativeActionMotion.ts';
@@ -134,7 +134,8 @@ export function drawNarrativeScene3d(ctx:CanvasRenderingContext2D,width:number,h
   const framing=spatialCamera(spatial.framing,
     action==='door'?[-0.80+0.18*p,1.55,-2.25]:close?[-0.34+0.35*p,1.57,scanning?-1.85:-1.45]:[-0.42+0.26*p,1.55,action==='phone'?-2.65:-3.35],
     [action==='door'?0.85:x*0.22,close?(scanning?1.37:1.51):action==='phone'?1.18:0.95,action==='door'?0.8:z],x,z,action);
-  const camera=narrativeCamera3d(width,height,framing.eye,framing.target);
+  const directed=directedSpatialCamera(context,framing,x,z,action,p,Boolean(spatial.framing));
+  const camera=narrativeCamera3d(width,height,directed.eye,directed.target);
   const room:Face[]=[],props:Face[]=[],actor:Face[]=[];
   const wall=rgb(54,69,88),floor=rgb(42,49,60);
   face(room,[[-2.8,0,-2],[2.8,0,-2],[2.8,0,5],[-2.8,0,5]],floor,[0,-1,0]);
@@ -168,12 +169,16 @@ export function drawNarrativeScene3d(ctx:CanvasRenderingContext2D,width:number,h
   // Body rig uses world coordinates rather than screen-space limb lines.
   const gait=action==='walk'?(walkProfile?pose.stride/0.11:Math.sin(t*2*Math.PI)):0,bob=action==='walk'?Math.abs(gait)*0.025:Math.sin(t*Math.PI)*0.008;
   const body=characterKey?actorBodyAt(context,p,action,mouthOpen):undefined,crouch=(body?.crouch??0)*0.18;
+  const ground=body?groundContactMode(context,action):undefined;
   const hip:Vec=[x,0.94+bob-crouch,z],shoulder:Vec=[x+reaction.lean*0.7+(body?.lean??0)*0.18,1.48+bob+reaction.alert*0.035-crouch,z-reaction.alert*0.055];
-  const faceTrack=actorFaceAt(context,p),eyeOpen=faceTrack?.eyes??1,closed=pose.blink||eyeOpen<0.12;
+  const faceTrack=actorFaceAt(context,p,characterKey&&action==='speak'?mouthOpen:0),eyeOpen=faceTrack?.eyes??1,closed=pose.blink||eyeOpen<0.12;
   const head=add(shoulder,[reaction.gaze*0.55,0.23,-0.015]),yaw=reaction.gaze*5+(action==='door'?-0.85*stage.contact:action==='phone'?-0.16*pose.reach:0)+(faceTrack?.head??0)*0.25;
   for(const side of [-1,1]){
     const a=add(hip,[side*0.105,0,0]),legacyKnee:Vec=[x+side*0.13,0.50+bob,z+side*gait*0.11-0.025],baseAnkle:Vec=[x+side*0.13,0.12+Math.max(0,side*gait)*0.065,z+side*gait*0.19];
-    const leg=body&&solveMotionLimb(a,add(baseAnkle,mul(side<0?body.leftFoot:body.rightFoot,0.18)),legacyKnee,0.44,0.42);
+    const poleOffset=side<0?body?.leftKnee:body?.rightKnee;
+    const kneePole=poleOffset?add(legacyKnee,mul(poleOffset,0.18)):legacyKnee;
+    const desired=body?add(baseAnkle,mul(side<0?body.leftFoot:body.rightFoot,0.18)):baseAnkle;
+    const leg=body&&(ground?solveGroundedLimb(a,ground==='fixed'?[baseAnkle[0],0.13,baseAnkle[2]]:desired,kneePole,0.44,0.42,0.13):solveMotionLimb(a,desired,kneePole,0.44,0.42));
     const ankle=leg?.end??baseAnkle,knee=leg?.joint??(jointRig?spatialJoint(a,ankle,legacyKnee,0.44,0.42):legacyKnee);
     limb(actor,a,knee,0.105,0.077,trousers);limb(actor,knee,ankle,0.077,0.061,trousers);ellipsoid(actor,add(ankle,[0,-0.055,-0.075]),[0.09,0.075,0.17],dark,0,4,8);
   }
@@ -198,7 +203,8 @@ export function drawNarrativeScene3d(ctx:CanvasRenderingContext2D,width:number,h
   }
   const re=add(mean([right,rh]),[0.11,-0.08,0.075]);
   for(const [index,[a,legacy,target]] of ([[left,le,lh],[right,re,rh]] as [Vec,Vec,Vec][]).entries()){
-    const arm=body&&solveMotionLimb(a,add(target,mul(index===0?body.leftHand:body.rightHand,0.35)),legacy,0.30,0.28);
+    const poleOffset=index===0?body?.leftElbow:body?.rightElbow;
+    const arm=body&&solveMotionLimb(a,add(target,mul(index===0?body.leftHand:body.rightHand,0.35)),poleOffset?add(legacy,mul(poleOffset,0.35)):legacy,0.30,0.28);
     const c=arm?.end??target,b=arm?.joint??(jointRig?spatialJoint(a,c,legacy,0.30,0.28):legacy);
     limb(actor,a,b,0.09,0.072,hoodie);limb(actor,b,c,0.072,0.052,costume.sleeve);ellipsoid(actor,c,[0.064,0.07,0.052],skin,0,4,8);
   }

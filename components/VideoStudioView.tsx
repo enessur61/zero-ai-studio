@@ -1,4 +1,4 @@
-import { MAX_BVH_BYTES, bvhToBodyCue, canAttachBvh, attachBvhCue } from '../lib/bvhMotionImport.mjs';
+import { MAX_BVH_BYTES, bvhToDenseBodyCue, canAttachBvh, attachBvhCue } from '../lib/bvhMotionImport.mjs';
 import { resolveNarrativeAction } from '../lib/narrativeActionMotion.ts';
 import { useStudioDraft } from '../lib/useStudioDraft.ts';
 import { useEffect, useRef, useState } from 'react';
@@ -736,12 +736,12 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
       // Refuse existing stored clips even while their object URLs are being restored.
       if (await loadSceneVideoClip(projectId, scene.id)) throw new Error('BVH: vorhandener Archivclip bleibt unverändert.');
       if (!current() || productionRevisionRef.current.revision !== revision) return;
-      const imported = bvhToBodyCue(await file.text());
+      const imported = bvhToDenseBodyCue(await file.text(), 7800 - scene.videoPrompt.length - 3);
       if (!current() || productionRevisionRef.current.revision !== revision) return;
       const videoPrompt = attachBvhCue(scene.videoPrompt, imported.cue);
       setScenes(previous => previous.map(item => item === scene && canAttachBvh(item, currentProject) ? { ...item, videoPrompt } : item));
       setResult(null);
-      setClipNotice(`BVH: ${imported.frames} Frames → ${imported.keyframes} Bewegungs-Keyframes. Auf Szenenlänge skaliert; keine Originaldatei hochgeladen. Timeline-Speicherung abwarten.`);
+      setClipNotice(`BVH: ${imported.frames} Frames → ${imported.keyframes} Bewegungs-Keyframes / ${imported.channels} Kanäle. Auf Szenenlänge skaliert; keine Originaldatei hochgeladen. Timeline-Speicherung abwarten.`);
     } catch (error) {
       if (current()) setError(error instanceof Error ? error.message : 'BVH konnte nicht importiert werden.');
     } finally {
@@ -1285,7 +1285,7 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
                           void handleImportMotion(scene, file);
                         }}
                         className="mt-1 block w-full text-xs text-slate-300 file:mr-3 file:rounded-lg file:border-0 file:bg-emerald-700 file:px-3 file:py-2 file:text-white" />
-                      <span className="block text-[10px] text-slate-400">Nur eigene oder freigegebene Bewegungsdaten. Reduzierte Keyframes werden als Szenenregie gespeichert; bei späterer KI-Produktion können sie Teil des Prompts sein.</span>
+                      <span className="block text-[10px] text-slate-400">Nur eigene oder freigegebene Bewegungsdaten. Bis zu 240 kompakte Bewegungs-Keyframes werden als Szenenregie gespeichert; bei späterer KI-Produktion können sie Teil des Prompts sein.</span>
                     </label>}
                     <label className="block text-xs text-slate-400">
                       Vorhandenen Videoclip zu dieser Szene hinzufügen (MP4/WebM, max. 100 MB)

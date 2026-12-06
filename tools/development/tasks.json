@@ -128,7 +128,10 @@
         "lib/bvhMotionImport.mjs",
         "lib/bvhMotionImport.d.mts",
         "src/zero/vendor/gl-matrix/quat.mjs",
-        "tests/bvhMotionImport.test.mjs"
+        "tests/bvhMotionImport.test.mjs",
+        "lib/denseMotionTrack.mjs",
+        "src/zero/vendor/d3-ease/poly.mjs",
+        "tests/denseCharacterMotion.test.mjs"
       ],
       "tests": [
         "tests/cpuMp4Selection.test.ts",
@@ -160,7 +163,8 @@
         "tests/narrativeFaceMotion.test.ts",
         "tests/narrativeScene3d.test.ts",
         "tests/advancedMotionMedia.test.mjs",
-        "tests/bvhMotionImport.test.mjs"
+        "tests/bvhMotionImport.test.mjs",
+        "tests/denseCharacterMotion.test.mjs"
       ]
     },
     {
@@ -240,7 +244,8 @@
         "tests/zeroStudioPane.integration.test.mjs",
         "tests/dataFilm.test.mjs",
         "tests/bvhMotionImport.test.mjs",
-        "tests/videoStudioViewReact.integration.test.mjs"
+        "tests/videoStudioViewReact.integration.test.mjs",
+        "tests/denseCharacterMotion.test.mjs"
       ]
     },
     {
