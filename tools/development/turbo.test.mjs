@@ -23,7 +23,7 @@ test('plans independent work, schedules dependent tests, and rejects ownership c
       { id: 'integration', files: [], after: ['a', 'b'], tests: ['tests/spec.test.ts'] },
     ];
     const writeTasks = () => writeFileSync(join(root, 'tools/development/tasks.json'), JSON.stringify({ tasks }));
-    const launch = (...args) => spawnSync(process.execPath, ['tools/development/turbo.mjs', ...args], { cwd: root, encoding: 'utf8' });
+    const launch = (...args) => spawnSync(process.execPath, ['tools/development/turbo.mjs', ...args], { cwd: root, encoding: 'utf8', env: { ...process.env, ZERO_DEV_FULL: '0' } });
     writeTasks();
     git('init');
     git('add', '.');
@@ -33,6 +33,12 @@ test('plans independent work, schedules dependent tests, and rejects ownership c
     assert.equal(launch('check', 'HEAD', 'b').status, 1);
     writeFileSync(join(root, 'b.js'), 'modified');
     assert.deepEqual(JSON.parse(launch('plan').stdout).waves, [['a', 'b'], ['integration']]);
+    const planAll = spawnSync(process.execPath, ['tools/development/turbo.mjs', 'plan'], {
+      cwd: root, encoding: 'utf8', env: { ...process.env, ZERO_DEV_FULL: '1' },
+    });
+    const fullPlan = JSON.parse(planAll.stdout);
+    assert.equal(fullPlan.full, true);
+    assert.deepEqual(fullPlan.unowned, []);
     writeFileSync(join(root, 'unknown.js'), '');
     assert.equal(JSON.parse(launch('plan').stdout).full, true);
     tasks[1].files = ['a.js'];

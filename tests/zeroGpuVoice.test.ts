@@ -10,8 +10,8 @@ const params = ['text', 'language', 'speaker', 'instruct', 'model_size'];
 const runtime = { stage: 'RUNNING', hardware: { current: 'zero-a10g', requested: 'zero-a10g' } };
 const info = { named_endpoints: { '/generate_custom_voice': { parameters: params.map(parameter_name => ({ parameter_name })) } } };
 
-test('only the confirmed anonymous ZeroGPU runtime receives one German voice request', async () => {
-  const pcm = Buffer.alloc(44 + 960);
+function audiblePcmFixture() {
+  const pcm = Buffer.alloc(44 + 1920);
   pcm.write('RIFF', 0);
   pcm.writeUInt32LE(pcm.length - 8, 4);
   pcm.write('WAVEfmt ', 8);
@@ -24,7 +24,14 @@ test('only the confirmed anonymous ZeroGPU runtime receives one German voice req
   pcm.writeUInt16LE(16, 34);
   pcm.write('data', 36);
   pcm.writeUInt32LE(pcm.length - 44, 40);
-  pcm.writeInt16LE(100, 46);
+  for (let offset = 44; offset < pcm.length; offset += 2) {
+    pcm.writeInt16LE(offset % 4 === 0 ? 100 : -100, offset);
+  }
+  return pcm;
+}
+
+test('only the confirmed anonymous ZeroGPU runtime receives one German voice request', async () => {
+  const pcm = audiblePcmFixture();
   const responses = [
     Response.json(runtime),
     Response.json(info),
@@ -295,12 +302,7 @@ test('Qwen download resumes from a completed result path without touching the re
   }, journal), /Netzwerk/);
   assert.deepEqual(journal.read(), { eventId: 'accepted-voice', resultPath: '/gradio_api/file=/anon/example.wav' });
   const resumed = await createRoleJobJournal('episode-download', 'mara', 'Hier.', 'Vivian', storage);
-  const pcm = Buffer.alloc(44 + 960);
-  pcm.write('RIFF', 0); pcm.writeUInt32LE(pcm.length - 8, 4); pcm.write('WAVEfmt ', 8);
-  pcm.writeUInt32LE(16, 16); pcm.writeUInt16LE(1, 20); pcm.writeUInt16LE(1, 22);
-  pcm.writeUInt32LE(24000, 24); pcm.writeUInt32LE(48000, 28); pcm.writeUInt16LE(2, 32);
-  pcm.writeUInt16LE(16, 34); pcm.write('data', 36); pcm.writeUInt32LE(960, 40);
-  pcm.writeInt16LE(100, 46);
+  const pcm = audiblePcmFixture();
   let downloads = 0;
   const wav = await generateQwenGermanTake('Hier.', 'Vivian', undefined, async (input, init) => {
     assert.equal(String(input), waveUrl);

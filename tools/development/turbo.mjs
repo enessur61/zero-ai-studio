@@ -10,6 +10,11 @@ import { hashDevelopmentEnvironment } from './cacheInputs.mjs';
 const root = fileURLToPath(new URL('../..', import.meta.url));
 const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 });
 const [mode = 'plan', base = 'HEAD', owner] = process.argv.slice(2);
+const fullVerification = process.env.ZERO_DEV_FULL === '1';
+const workerLimit = Number(process.env.ZERO_DEV_WORKERS ?? 4);
+if (!Number.isInteger(workerLimit) || workerLimit < 1 || workerLimit > 4) {
+  throw new Error('ZERO_DEV_WORKERS must be an integer from 1 to 4');
+}
 const tasks = JSON.parse(readFileSync(join(root, 'tools/development/tasks.json'), 'utf8')).tasks;
 const jobs = new Map(tasks.map(task => [task.id, task]));
 const fileOwners = new Map();
@@ -68,7 +73,7 @@ function verificationPlan() {
   const relevant = changed.filter(file => !/^(?:AGENTS\.md|ZERO_PROGRESS\.md|ZERO_MASTER_PLAN\.md|README\.md|docs\/.+\.md)$/.test(file));
   const unknown = relevant.filter(file => !fileOwners.has(file));
   const selected = affectedTasks(relevant.map(file => fileOwners.get(file)).filter(Boolean));
-  return { base: baseSha, ...(repairBase && { repairBase }), files: changed, unowned: unknown, waves: schedule(selected), full: unknown.length > 0 };
+  return { base: baseSha, ...(repairBase && { repairBase }), files: changed, unowned: unknown, waves: schedule(selected), full: fullVerification || unknown.length > 0 };
 }
 
 if (mode === 'check') {
@@ -126,7 +131,10 @@ function fullTestCommands() {
 function run(binary, args, label) {
   return new Promise(resolve => {
     const start = performance.now();
-    const child = spawn(binary, args, { cwd: root, stdio: ['ignore', 'pipe', 'pipe'], timeout: 120_000 });
+    const env = { ...process.env };
+    delete env.ZERO_DEV_FULL;
+    delete env.ZERO_DEV_WORKERS;
+    const child = spawn(binary, args, { cwd: root, env, stdio: ['ignore', 'pipe', 'pipe'], timeout: 120_000 });
     let output = '';
     for (const stream of [child.stdout, child.stderr]) {
       stream.on('data', data => { output = (output + data).slice(-6000); });
@@ -193,7 +201,7 @@ async function verify(plan) {
     for (const wave of waves) {
       const queue = [...new Set(wave)].filter(file => !completedTests.has(file));
       let next = 0;
-      await Promise.all(Array.from({ length: Math.min(4, availableParallelism(), queue.length) }, async () => {
+      await Promise.all(Array.from({ length: Math.min(workerLimit, availableParallelism(), queue.length) }, async () => {
         while (next < queue.length) {
           const file = queue[next++];
           if (cached.includes(file)) {

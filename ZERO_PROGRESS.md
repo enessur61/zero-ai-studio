@@ -676,3 +676,13 @@ Der Film Director prüft vor Abschluss eines Clipauftrags den tatsächlich archi
 Der bestehende TURBO-Runner prüfte Workspace und Film-Integration mit 9/9 bestandenen Prüfpositionen in 7,931 s ohne wiederverwendete Testergebnisse. Darin enthalten sind vier React-Integrationssuiten, drei Film-Suiten, TypeScript und Vite-Produktionsbuild. Zusätzlich bestanden 20/20 Node-Prüfpositionen für Archividentität, Wiederaufnahme, Narration/Kontinuität und reale FFmpeg-MP4-Medienfixtures (80 s fragmentiert und 4 s klassisch). iPhone-Wiedergabe und vollständige Live-Produktion bleiben offen.
 
 Die vorhandenen MIT-lizenzierten ManimCE-Referenzen bleiben verfügbar. Für die Archivkorrektur war keine zusätzliche OpenMontage-Komponente nötig. Eine Codex-CLI ist vorhanden, zusätzliches kostenloses Kontingent ist nicht belegt. Der lokale Block zeigt den nutzbaren Checkout und die Dauer der gezielten Abnahme. Ein 5–10×-Faktor für die Gesamtentwicklung oder eine Credit-Ersparnis lässt sich daraus nicht ableiten. Keine Zusatzkosten oder ausgelösten Deployments.
+
+## V15 · TURBO MAX V5 – Kandidatenpush und Vollabnahme
+
+`48c444c4392ac2678509e39af9bbcc3a03b04a6a` wurde per Fast-Forward veröffentlicht und auf GitHub erneut gelesen. Vor dem Push waren die Workflow-Dateien identisch, kein Kandidaten-PR offen und alle drei Render-Dienste auf anderen Branches mit Auto-Deploy und Previews aus. Für den Commit war anschließend kein Actions-Lauf gelistet.
+
+Der TURBO-Runner bietet eine explizite Vollabnahme mit maximal vier Workern oder serieller Ausführung an. Die erste Vollabnahme deckte zwei Fehler auf. Vererbte Runner-Optionen beeinflussten verschachtelte Integrationsfixtures. Zwei Qwen-Beispiele nutzten einzelne PCM-Impulse und entsprachen daher nicht der vorhandenen Audiosignalprüfung. Die Fixtures verwenden jetzt gültige PCM-Testdaten und die Runner-Optionen bleiben auf den aufgerufenen Prozess begrenzt.
+
+Vergleich auf demselben Checkout mit demselben Patch, denselben 177 Prüflabels, warmem Entwicklungscheckout und ohne Wiederverwendung von Testergebnissen. Vier Worker 31,377 s, ein Worker 50,109 s. Beide mit 177/177, inklusive TypeScript und Vite. Das entspricht 1,60× im lokalen Prüfschritt bei einem Vergleichspaar. Die Messung schließt Programmierung und Review aus. Eine 5–10× schnellere Gesamtentwicklung und eine Credit-Ersparnis bleiben unbewiesen.
+
+Die lokale Codex-CLI wurde bestätigt. Zusätzliches kostenloses Coding-Kontingent und eine für diesen Block passende separat lizenzierte OpenMontage-Laufzeit blieben unbelegt. Die bestehenden MIT-Referenzen bleiben verfügbar. 0 € Zusatzkosten.
