@@ -1,4 +1,4 @@
-import { linkedRoleTakeMatches } from '../src/zero/memory/roleTakeIdentity.ts';
+import { resolveLinkedRoleTake } from '../src/zero/memory/roleTakeIdentity.ts';
 import { canSynthesizeUnboundTurn } from './localVoiceFallback.ts';
 import type { FilmSpeechTurn, ProjectAsset } from '../src/types/zero.ts';
 import { CAST_VOICE_MODEL, type GeminiCastVoice } from './sceneSpeech.ts';
@@ -48,9 +48,9 @@ export async function renderFilmCast(
 ) {
   const sources = turns.map(turn => {
     if (canSynthesizeUnboundTurn(turn, Boolean(synthesizeRole), localRoleFallback)) return undefined;
-    const asset = assets.find(item => item.id === turn.audioAssetId && item.type === 'audio');
-    if (!asset) throw new Error(`Aufnahme fehlt für ${speakerLabel(turn.speakerId)}: „${turn.text.slice(0, 65)}“.`);
-    if (!linkedRoleTakeMatches(asset, turn)) throw new Error(`Aufnahme passt nicht zur Rolle oder zum Text von ${speakerLabel(turn.speakerId)}. Bitte die passende Aufnahme zuordnen.`);
+    if (!assets.some(item => item.id === turn.audioAssetId && item.type === 'audio')) throw new Error(`Aufnahme fehlt für ${speakerLabel(turn.speakerId)}: „${turn.text.slice(0, 65)}“.`);
+    const asset = resolveLinkedRoleTake(assets, turn);
+    if (!asset) throw new Error(`Aufnahme passt nicht zur Rolle oder zum Text von ${speakerLabel(turn.speakerId)}. Bitte die passende Aufnahme zuordnen.`);
     return asset.url;
   });
   const clips: Float32Array[] = new Array(turns.length);

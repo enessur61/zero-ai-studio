@@ -17,9 +17,7 @@ export function findUniqueQwenRoleTake<T extends RoleTake>(assets: readonly T[],
   const matches = assets.filter(asset => matchesQwenRoleTake(asset, turn, voice));
   if (new Set(matches.map(asset => asset.url)).size > 1) throw new Error(`Mehrdeutige Rollenaufnahme für ${turn.speakerId}. Bitte eine archivierte Aufnahme zuordnen.`);
   const candidate = matches[0];
-  if (candidate && assets.some(asset => asset.url === candidate.url &&
-      (asset.type !== 'audio' || (['sourceText', 'modelId', 'voiceLabel'] as const).some(key =>
-        asset[key] !== undefined && asset[key] !== candidate[key])))) {
+  if (candidate && !resolveLinkedRoleTake(assets, { ...turn, audioAssetId: candidate.id })) {
     throw new Error(`Widersprüchliche Archivdaten für ${turn.speakerId}. Keine automatische Rollenaufnahme gewählt.`);
   }
   return candidate;
@@ -28,7 +26,29 @@ export function findUniqueQwenRoleTake<T extends RoleTake>(assets: readonly T[],
  * Known source text and generated role identity must agree before synthesis. */
 export function linkedRoleTakeMatches(asset: RoleTake, turn: RoleTurn): boolean {
   if (asset.id !== turn.audioAssetId || asset.type !== 'audio' || !asset.url || asset.url.startsWith('blob:')) return false;
-  if (asset.url.startsWith('data:') && !hasAudioDataUrl(asset.url)) return false;
+  if (asset.modelId === 'ZERO Rollenmix' || (/^data:/i.test(asset.url) && !hasAudioDataUrl(asset.url))) return false;
   return isQwenRoleTake(asset) ? matchesQwenRoleTake(asset, turn)
     : asset.sourceText === undefined || asset.sourceText === turn.text;
+}
+
+/** Resolve all records for an explicit link, including aliases of the same
+ * media. Missing metadata may be supplied by a consistent alias, but a
+ * conflicting ID, type, text, model or voice is never silently selected. */
+export function resolveLinkedRoleTake<T extends RoleTake>(assets: readonly T[], turn: RoleTurn): T | undefined {
+  if (!turn.audioAssetId) return undefined;
+  const linked = assets.filter(asset => asset.id === turn.audioAssetId);
+  const candidate = linked[0];
+  if (!candidate || linked.some(asset => asset.type !== 'audio' || asset.url !== candidate.url)) return undefined;
+  const known: Pick<RoleTake, 'sourceText' | 'modelId' | 'voiceLabel'> = {};
+  for (const asset of assets) {
+    if (asset.url !== candidate.url) continue;
+    if (asset.type !== 'audio') return undefined;
+    for (const field of ['sourceText', 'modelId', 'voiceLabel'] as const) {
+      const value = asset[field];
+      if (value === undefined) continue;
+      if (known[field] !== undefined && known[field] !== value) return undefined;
+      known[field] = value;
+    }
+  }
+  return linkedRoleTakeMatches({ ...candidate, ...known }, turn) ? candidate : undefined;
 }

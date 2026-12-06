@@ -203,3 +203,18 @@ test('trimmed speech boundaries follow the selected channel, not noise on unused
   assert.ok(mono.output.length < selected.length);
   assert.deepEqual(stereo.output, mono.output);
 });
+
+test('ambiguous linked archives stop the real cast mixer before any audio work', async () => {
+  const context = { sampleRate: 8000, createBuffer: () => assert.fail('no buffer for invalid link') };
+  const first = { ...recorded, sourceText: turns[1].text };
+  const conflicts: ProjectAsset[] = [
+    { ...first, url: 'clip:another' },
+    { ...first, id: 'alias', sourceText: 'Alter Dialog' },
+    { ...first, id: 'alias', modelId: 'Qwen3-TTS 0.6B ZeroGPU', voiceLabel: 'Qwen:Ryan:elias' },
+    { ...first, id: 'alias', type: 'music' },
+  ];
+  for (const conflict of conflicts) for (const assets of [[first, conflict], [conflict, first]]) {
+    await assert.rejects(renderFilmCast(turns, assets, context,
+      async () => assert.fail('no decode of ambiguous role'), async () => assert.fail('no synthesis for ambiguous role'), id => id), /passt nicht zur Rolle/);
+  }
+});

@@ -1,6 +1,7 @@
 import { CAST_VOICE_MODEL, GEMINI_CAST_TTS_MODEL, castSpeechSignature, sceneSpeechText } from './sceneSpeech.ts';
 import type { FilmSpeechTurn } from '../src/types/zero.ts';
 import { DEVICE_PIPER_MODEL } from './devicePiperContract.ts';
+import { hasAudioDataUrl } from '../src/zero/core/mediaContracts.ts';
 
 export interface AssignableVoiceScene { narrationText: string; dialogueText?: string; speechTurns?: FilmSpeechTurn[]; audioDataUrl?: string; imageUrl?: string; videoUrl?: string; voiceover?: { modelId: string; sourceText: string; castSignature?: string }; }
 export interface AssignableVoiceAsset { type: string; url: string; sourceText?: string; modelId?: string; voiceLabel?: string; }
@@ -16,6 +17,7 @@ const selectedModelIds: Record<VoiceModelPreference, readonly string[]> = {
 };
 
 const normalized = (text: string) => text.trim().replace(/\s+/gu, ' ');
+const invalidInlineAudio = (url: string) => /^data:/i.test(url) && !hasAudioDataUrl(url);
 
 function roleBound(modelId?: string, voiceLabel?: string): boolean {
   return modelId === CAST_VOICE_MODEL || modelId === 'Qwen3-TTS 0.6B ZeroGPU' ||
@@ -28,9 +30,10 @@ function roleBound(modelId?: string, voiceLabel?: string): boolean {
 export function blockedAutomaticAssetUrls(assets: readonly AssignableVoiceAsset[], type: 'audio' | 'image'): Set<string> {
   const blocked = new Set<string>();
   const identities = new Map<string, { text?: string; model?: string; voice?: string }>();
+  const foreignAudioUrls = type === 'audio' ? new Set(assets.filter(asset => asset.type !== 'audio').map(asset => asset.url)) : new Set<string>();
   for (const asset of assets) {
     if (asset.type !== type || !asset.url || asset.url.startsWith('blob:') || blocked.has(asset.url)) continue;
-    if (type === 'audio' && roleBound(asset.modelId, asset.voiceLabel)) {
+    if (type === 'audio' && (invalidInlineAudio(asset.url) || foreignAudioUrls.has(asset.url) || roleBound(asset.modelId, asset.voiceLabel))) {
       blocked.add(asset.url);
       continue;
     }
@@ -53,7 +56,12 @@ export function assignMatchingVoiceAssets<T extends AssignableVoiceScene>(scenes
   const blocked = blockedAutomaticAssetUrls(assets, 'audio');
   const matches = new Map<string, Map<string, AssignableVoiceAsset>>();
   const attachedIdentities = new Map<string, { text?: string; model?: string }>();
+  const aliases = new Map<string, AssignableVoiceAsset[]>();
   for (const asset of assets) {
+    if (asset.url) {
+      const records = aliases.get(asset.url) ?? [];
+      records.push(asset); aliases.set(asset.url, records);
+    }
     if (asset.type !== 'audio' || !asset.url || asset.url.startsWith('blob:')) continue;
     // Role recordings must never fill a generic scene slot by text alone.
     if (blocked.has(asset.url)) continue;
@@ -72,14 +80,19 @@ export function assignMatchingVoiceAssets<T extends AssignableVoiceScene>(scenes
   const next = scenes.map(scene => {
     const text = normalized(sceneSpeechText(scene));
     if (scene.speechTurns?.length) {
-      const currentCast = scene.audioDataUrl && scene.voiceover?.modelId === CAST_VOICE_MODEL &&
+      const currentCast = scene.audioDataUrl && !invalidInlineAudio(scene.audioDataUrl) &&
+        !(aliases.get(scene.audioDataUrl) ?? []).some(asset => asset.type !== 'audio' ||
+          (asset.sourceText !== undefined && normalized(asset.sourceText) !== text) ||
+          (asset.modelId !== undefined && asset.modelId !== CAST_VOICE_MODEL) || asset.voiceLabel?.startsWith('Qwen:')) &&
+        scene.voiceover?.modelId === CAST_VOICE_MODEL &&
         scene.voiceover.castSignature === castSpeechSignature(scene.speechTurns) &&
         normalized(scene.voiceover.sourceText) === text;
-      return currentCast ? scene : { ...scene, audioDataUrl: undefined, voiceover: undefined };
+      return currentCast || (!scene.audioDataUrl && !scene.voiceover) ? scene : { ...scene, audioDataUrl: undefined, voiceover: undefined, status: scene.imageUrl || scene.videoUrl ? 'Bild bereit' : 'Entwurf' };
     }
     const attached = scene.audioDataUrl ? attachedIdentities.get(scene.audioDataUrl) : undefined;
     // A pre-attached URL is not stronger evidence than contradictory archive metadata.
-    const stale = Boolean((scene.audioDataUrl && blocked.has(scene.audioDataUrl)) ||
+    const stale = Boolean((scene.audioDataUrl && (invalidInlineAudio(scene.audioDataUrl) || blocked.has(scene.audioDataUrl) ||
+      (aliases.get(scene.audioDataUrl) ?? []).some(asset => asset.type !== 'audio'))) ||
       (attached?.text !== undefined && attached.text !== text && Boolean(attached.model || scene.voiceover)) ||
       (attached?.model && scene.voiceover && attached.model !== scene.voiceover.modelId) ||
       (scene.voiceover && (roleBound(scene.voiceover.modelId) || normalized(scene.voiceover.sourceText) !== text)));
@@ -101,7 +114,7 @@ export function assignMatchingVoiceAssets<T extends AssignableVoiceScene>(scenes
     }
     assigned++;
     const [asset] = urls.values();
-    const assignedScene = { ...scene, audioDataUrl: asset.url, status: scene.imageUrl ? 'Szenenbereit' : 'Audio bereit' };
+    const assignedScene = { ...scene, audioDataUrl: asset.url, status: scene.imageUrl || scene.videoUrl ? 'Szenenbereit' : 'Audio bereit' };
     if (asset.modelId && asset.sourceText) assignedScene.voiceover = { modelId: asset.modelId, sourceText: asset.sourceText };
     else delete assignedScene.voiceover;
     return assignedScene;
