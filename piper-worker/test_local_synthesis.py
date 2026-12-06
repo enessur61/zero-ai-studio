@@ -27,6 +27,10 @@ try:
     import app
     from voice_assets import sha256_file, validate_model_file, validate_voice_config
 
+    # This script is invoked only by the existing explicitly download-gated CI step.
+    # Preload deliberately; production get_voice() remains cache-only.
+    app.download("model", app.MODEL, 100*1024*1024)
+    app.download("config", app.CONFIG, 1024*1024)
     first_audio = app.synthesize(
         "ZERO lokaler Piper-Test. Dies ist eine lokale deutsche Sprachsynthese.",
         1.0,

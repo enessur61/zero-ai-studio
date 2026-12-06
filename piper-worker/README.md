@@ -39,7 +39,7 @@ A local Docker host is not automatically free: verify hardware, electricity, ban
 
 ## API
 
-- `GET /health` is public and reports engine, exact model revision, integrity metadata and loaded state without downloading voice weights.
+- `GET /health` is public and reports engine, exact model revision, integrity metadata and loaded state without downloading voice weights. Authenticated `GET /health?verify_cache=true` additionally checks the local pinned cache (or the already-loaded CPU session). A compatible identity alone is not readiness. Production synthesis is cache-only; missing or invalid assets are not deleted or fetched. The existing separately authorized model-preload test is the only explicit download path in the worker tests. A legacy worker without `cache-only-v1` is not eligible for new studio synthesis.
 - `POST /tts` requires the shared bearer token and accepts JSON with `text` and `speed`; it returns WAV audio.
 - `GET /search` is authenticated and proxies only to the configured private SearXNG instance.
 - Text is limited to 5,000 characters, speed to 0.75–1.25, and WAV output to 20 MB.

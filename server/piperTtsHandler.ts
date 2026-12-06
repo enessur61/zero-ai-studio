@@ -158,7 +158,7 @@ export function createPiperTtsHandler(deps: PiperTtsHandlerDependencies): Reques
     let safeToRelease = true;
     try {
       if (!(await deps.verifyHealth(worker))) {
-        res.status(503).json({ error: 'Piper-Worker-Health, Modellrevision, Lizenz oder Kostenmetadaten stimmen nicht mit dem freigegebenen kostenlosen Worker überein. Kein kostenpflichtiger Fallback.', costEur: 0, paidFallback: false });
+        res.status(503).json({ error: 'Piper-Worker oder geprüfter lokaler Thorsten-Modellcache ist nicht verfügbar. Kein Download und kein kostenpflichtiger Fallback gestartet.', costEur: 0, paidFallback: false });
         return;
       }
       safeToRelease = false;

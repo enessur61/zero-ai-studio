@@ -39,8 +39,14 @@ test('consistent attached takes, legacy data without contradictions and exact ca
   assert.equal(assignMatchingVoiceAssets([cast],[{...correct,modelId:CAST_VOICE_MODEL}]).scenes[0],cast);
 });
 test('AUTO chooses same Thorsten runtime based on full text length, including boundaries', () => {
-  for (const n of [1,1600]) assert.equal(chooseAutomaticFilmVoice('unloaded',true,'a'.repeat(n)),'device');
-  for (const n of [1601,5000]) assert.equal(chooseAutomaticFilmVoice('unloaded',true,'a'.repeat(n)),'piper');
+  for (const n of [1,1600]) {
+    assert.equal(chooseAutomaticFilmVoice('unloaded',true,'a'.repeat(n)),'device');
+    assert.equal(chooseAutomaticFilmVoice('cached',true,'a'.repeat(n)),'piper');
+  }
+  for (const n of [1601,5000]) {
+    assert.equal(chooseAutomaticFilmVoice('unloaded',true,'a'.repeat(n)),null);
+    assert.equal(chooseAutomaticFilmVoice('cached',true,'a'.repeat(n)),'piper');
+  }
   for (const n of [0,5001]) assert.equal(chooseAutomaticFilmVoice('loaded',true,'a'.repeat(n)),null);
   assert.equal(chooseAutomaticFilmVoice('unreachable',true,'a'.repeat(1601)),null);
   assert.equal(chooseAutomaticFilmVoice('loaded',true),'piper');
@@ -52,11 +58,15 @@ test('AUTO makes no calls for oversized inputs, routes long inputs directly and 
   await assert.rejects(synthesizeAutomaticThorsten('loaded',true,'a'.repeat(5001),adapters));
   assert.deepEqual(calls,[]);
   const long='a'.repeat(1601);
-  assert.equal((await synthesizeAutomaticThorsten('unloaded',true,long,adapters)).recording,long);
+  await assert.rejects(synthesizeAutomaticThorsten('unloaded',true,long,adapters));
+  assert.deepEqual(calls,[]);
+  assert.equal((await synthesizeAutomaticThorsten('cached',true,long,adapters)).recording,long);
   assert.deepEqual(calls,['piper:1601']);
-  const short=await synthesizeAutomaticThorsten('unloaded',true,'Hallo',adapters);
-  assert.equal(short.switched,true);
-  assert.deepEqual(calls,['piper:1601','device:5','piper:5']);
+  const short=await synthesizeAutomaticThorsten('cached',true,'Hallo',adapters);
+  assert.equal(short.switched,false);
+  assert.deepEqual(calls,['piper:1601','piper:5']);
+  await assert.rejects(synthesizeAutomaticThorsten('unloaded',true,'Hallo',adapters), DevicePiperPreparationError);
+  assert.deepEqual(calls,['piper:1601','piper:5','device:5']);
   await assert.rejects(synthesizeAutomaticThorsten('unloaded',true,'Hallo',{...adapters,device:async()=>{throw new Error('inference');}}));
-  assert.deepEqual(calls,['piper:1601','device:5','piper:5']);
+  assert.deepEqual(calls,['piper:1601','piper:5','device:5']);
 });

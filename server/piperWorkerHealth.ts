@@ -40,3 +40,22 @@ export function isPiperWorkerReplayHealthPayload(
     isPiperWorkerHealthPayload(value) &&
     (value as Record<string, unknown>).idempotency_protocol === 'sqlite-v1';
 }
+
+/** A compatible identity is not proof of available weights or a safe cold load. */
+export function isPiperWorkerCacheOnlyHealthPayload(value: unknown): boolean {
+  return isPiperWorkerHealthPayload(value) &&
+    (value as Record<string, unknown>).model_download_policy === 'cache-only-v1';
+}
+
+export function isPiperWorkerReadyWithoutDownload(value: unknown): boolean {
+  if (!isPiperWorkerCacheOnlyHealthPayload(value)) return false;
+  const h = value as Record<string, unknown>;
+  return h.voice_cache_verified === true &&
+    h.execution_provider_policy === 'CPU_ONLY' &&
+    Array.isArray(h.execution_providers) && h.execution_providers.length === 1 &&
+    h.execution_providers[0] === 'CPUExecutionProvider' &&
+    Array.isArray(h.active_execution_providers) &&
+    ((h.voice_loaded === false && h.active_execution_providers.length === 0) ||
+      (h.voice_loaded === true && h.active_execution_providers.length === 1 &&
+        h.active_execution_providers[0] === 'CPUExecutionProvider'));
+}

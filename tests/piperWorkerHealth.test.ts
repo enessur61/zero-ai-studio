@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { isPiperWorkerHealthPayload, PIPER_WORKER_HEALTH_EXPECTED } from '../server/piperWorkerHealth.ts';
+import { isPiperWorkerHealthPayload, isPiperWorkerCacheOnlyHealthPayload, isPiperWorkerReadyWithoutDownload, PIPER_WORKER_HEALTH_EXPECTED } from '../server/piperWorkerHealth.ts';
 
 const valid = {
   ok: true,
@@ -33,3 +33,15 @@ assert.equal(isPiperWorkerHealthPayload({ ...valid, paid_fallback: true }), fals
 assert.equal(isPiperWorkerHealthPayload({ ...valid, commercial_use_confirmed: false }), false);
 
 console.log('Piper worker health metadata gate tests passed.');
+
+const cold = {...valid,model_download_policy:'cache-only-v1',voice_cache_verified:true,execution_provider_policy:'CPU_ONLY',execution_providers:['CPUExecutionProvider'],active_execution_providers:[]};
+assert.equal(isPiperWorkerCacheOnlyHealthPayload(valid),false);
+assert.equal(isPiperWorkerReadyWithoutDownload(valid),false);
+assert.equal(isPiperWorkerReadyWithoutDownload(cold),true);
+assert.equal(isPiperWorkerReadyWithoutDownload({...cold,voice_cache_verified:false}),false);
+assert.equal(isPiperWorkerReadyWithoutDownload({...cold,voice_loaded:true,active_execution_providers:['CPUExecutionProvider']}),true);
+assert.equal(isPiperWorkerReadyWithoutDownload({...cold,voice_loaded:true,active_execution_providers:['CUDAExecutionProvider']}),false);
+assert.equal(isPiperWorkerReadyWithoutDownload({...cold,voice_loaded:undefined}),false);
+assert.equal(isPiperWorkerReadyWithoutDownload({...cold,cost_eur:1}),false);
+assert.equal(isPiperWorkerReadyWithoutDownload({...cold,execution_providers:['CUDAExecutionProvider']}),false);
+assert.equal(isPiperWorkerReadyWithoutDownload({...cold,active_execution_providers:['CPUExecutionProvider']}),false);

@@ -149,7 +149,10 @@ export function FilmDirectorView({
       unconfigured: 'Der kostenlose Piper-Worker ist für dieses Studio noch nicht eingerichtet.',
       unreachable: 'Der Piper-Worker antwortet gerade nicht.',
       incompatible: 'Der Worker meldet nicht die von ZERO freigegebene Thorsten-CC0-Stimme.',
-      unloaded: 'Thorsten CC0 ist konfiguriert. Das Modell wird beim ersten Sprachauftrag geladen.',
+      'cache-unverified': 'Der Worker bestätigt keinen sicheren lokalen Modellcache. Keine Sprachproduktion gestartet.',
+      'cache-unavailable': 'Die geprüften Thorsten-Modelldateien fehlen oder sind nicht verwendbar. Kein Download gestartet.',
+      unloaded: 'Thorsten CC0 ist nicht geladen; der lokale Modellcache ist unbestätigt.',
+      cached: 'Thorsten CC0 ist lokal geprüft und kann ohne Download geladen werden.',
       loaded: 'Der Worker meldet Thorsten CC0 als geladen.',
     };
     apiRequest<{ status: keyof typeof messages }>('/api/audio/tts/piper/status', { signal: controller.signal })
@@ -675,7 +678,7 @@ export function FilmDirectorView({
         else if (selectedVoice === 'qwen') await checkQwenAvailability(signal);
         if (selectedVoice === 'piper') {
           const { status } = await apiRequest<{ status: string }>('/api/audio/tts/piper/status', { signal });
-          if (status !== 'loaded' && status !== 'unloaded') throw new Error('Piper: freigegebener Thorsten-Worker nicht verfügbar.');
+          if (status !== 'loaded' && status !== 'cached') throw new Error('Piper: freigegebener Thorsten-Worker oder geprüfter Modellcache nicht verfügbar. Kein Download gestartet.');
         }
         if ((selectedVoice === 'device' || selectedVoice === 'local') && (!voiceTimingContext || typeof Worker === 'undefined')) {
           throw new Error('Lokale Stimme: AudioContext oder Web Worker im Browser nicht verfügbar.');

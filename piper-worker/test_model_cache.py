@@ -99,7 +99,7 @@ class ModelCachePersistenceTests(unittest.TestCase):
                 return ["AzureExecutionProvider", "CPUExecutionProvider"]
 
         fake_voice = type("FakeVoice", (), {"session": FakeSession()})()
-        with patch.object(app, "voice", None), patch("app.download"), patch(
+        with patch.object(app, "voice", None), patch("app.require_cached_voice_assets"), patch(
             "app.PiperVoice.load", return_value=fake_voice
         ) as load_voice:
             with self.assertRaisesRegex(RuntimeError, "CPU-only policy violation"):
@@ -144,6 +144,39 @@ class ModelCachePersistenceTests(unittest.TestCase):
         self.assertEqual(payload["voice_artifact_license"], "CC0-1.0")
         self.assertEqual(payload["commercial_use_confirmed"], True)
 
+
+    def test_runtime_cache_check_is_read_only_and_never_downloads(self):
+        with patch.object(app, "MODEL", self.path), patch.object(app, "voice", None), patch("app.urllib.request.urlopen", side_effect=AssertionError("network forbidden")) as network:
+            self.assertFalse(app.cached_voice_ready())
+            with self.assertRaises(RuntimeError):
+                app.get_voice()
+            self.path.write_bytes(b"corrupt")
+            self.assertFalse(app.cached_voice_ready())
+            self.assertEqual(self.path.read_bytes(), b"corrupt")
+            network.assert_not_called()
+
+    def test_cache_verification_requires_authentication(self):
+        from fastapi import HTTPException
+        token = "zero-ci-worker-token-with-at-least-32-characters"
+        with patch.object(app, "APP_TOKEN", token), patch("app.cached_voice_ready", return_value=True) as ready:
+            self.assertIsNone(app.health()["voice_cache_verified"])
+            with self.assertRaises(HTTPException) as error:
+                app.health(True, "Bearer wrong-token")
+            self.assertEqual(error.exception.status_code, 401)
+            ready.assert_not_called()
+            self.assertTrue(app.health(True, "Bearer "+token)["voice_cache_verified"])
+            ready.assert_called_once()
+
+    def test_verified_cold_cache_can_load_without_download(self):
+        config = Path(self.temp.name) / "voice.json"
+        config.write_bytes(b"config fixture")
+        self.path.write_bytes(self.payload)
+        model, cfg = self.payload, config.read_bytes()
+        with patch.object(app, "MODEL", self.path), patch.object(app, "CONFIG", config), patch.object(app, "voice", None), patch.dict(app.EXPECTED_SIZES, {"model":len(model),"config":len(cfg)}), patch.dict(app.MD5, {"model":hashlib.md5(model).hexdigest(),"config":hashlib.md5(cfg).hexdigest()}), patch.dict(app.SHA256, {"model":hashlib.sha256(model).hexdigest(),"config":hashlib.sha256(cfg).hexdigest()}), patch("app.validate_voice_config"), patch("app.urllib.request.urlopen", side_effect=AssertionError("network forbidden")) as network:
+            self.assertTrue(app.cached_voice_ready())
+            config.write_bytes(b"broken fixture")
+            self.assertFalse(app.cached_voice_ready())
+            network.assert_not_called()
 
 if __name__ == "__main__":
     unittest.main()

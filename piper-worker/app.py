@@ -51,7 +51,7 @@ def initialize_idempotency_store(db_path:Path=IDEMPOTENCY_DB):
    try: os.chmod(private_path,0o600)
    except OSError: pass
 
-def claim_tts_idempotency(key:str,fingerprint:str,db_path:Path=IDEMPOTENCY_DB)->tuple[str,bytes|None]:
+def claim_tts_idempotency(key:str,fingerprint:str,db_path:Path=IDEMPOTENCY_DB,*,allow_new:bool=True)->tuple[str,bytes|None]:
  with idempotency_lock, sqlite3.connect(db_path,timeout=10) as db:
   db.execute("PRAGMA synchronous=FULL")
   # Serialize the read/claim pair across threads and SQLite connections.
@@ -64,6 +64,7 @@ def claim_tts_idempotency(key:str,fingerprint:str,db_path:Path=IDEMPOTENCY_DB)->
     db.execute("DELETE FROM tts_idempotency WHERE idempotency_key=? AND status='completed'",(key,))
    else:
     return (row[1],bytes(row[2]) if row[2] is not None else None)
+  if not allow_new: return ("unavailable",None)
   db.execute("INSERT INTO tts_idempotency(idempotency_key,fingerprint,status,audio,created_at,expires_at) VALUES(?,?, 'processing',NULL,?,?)",(key,fingerprint,now,now+30*86400))
   db.commit()
   return ('new',None)
@@ -148,11 +149,30 @@ def download(key:str,dest:Path,max_bytes:int):
  except Exception:
   tmp.unlink(missing_ok=True); raise
 
+def require_cached_voice_assets():
+ # Runtime synthesis never repairs or downloads model assets. Check both pins
+ # and preserve corrupt/missing files for explicitly authorized maintenance.
+ for key,path in (("model",MODEL),("config",CONFIG)):
+  if not path.is_file() or path.stat().st_size!=EXPECTED_SIZES[key] or md5(path)!=MD5[key]:
+   raise RuntimeError("Piper voice cache is missing or fails integrity verification")
+  if key=="config" and sha256(path)!=SHA256[key]:
+   raise RuntimeError("Piper voice cache is missing or fails integrity verification")
+  validate_asset(key,path)
+
+def cached_voice_ready():
+ try:
+  if voice is not None:
+   return voice.session.get_providers()==ONNX_PROVIDERS
+  require_cached_voice_assets()
+  return True
+ except (OSError,ValueError,RuntimeError):
+  return False
+
 def get_voice():
  global voice
  with voice_lock:
   if voice is None:
-   download("model",MODEL,100*1024*1024); download("config",CONFIG,1024*1024)
+   require_cached_voice_assets()
    loaded_voice=PiperVoice.load(str(MODEL), use_cuda=False)
    active_providers=loaded_voice.session.get_providers()
    if active_providers != ONNX_PROVIDERS:
@@ -175,10 +195,12 @@ def synthesize(text:str,speed:float)->bytes:
  return audio
 
 @app.get("/health")
-def health():
+def health(verify_cache:bool=False,authorization:str|None=Header(default=None)):
  if not token_is_configured():
   raise HTTPException(503,"TTS worker authentication is not securely configured")
- return {"ok":True,"auth_configured":True,"idempotency_protocol":"sqlite-v1","engine":"Piper ONNX CPU","model_id":VOICE,"voice":VOICE,"voice_revision":REV,"model_revision":REV,"voice_sample_rate":22050,"voice_loaded":voice is not None,"architecture":platform.machine(),"execution_providers":ONNX_PROVIDERS,"active_execution_providers":voice.session.get_providers() if voice is not None else [],"execution_provider_policy":"CPU_ONLY","engine_version":__import__("importlib.metadata",fromlist=["version"]).version("piper-tts"),"engine_license":"GPL-3.0-or-later","voice_dataset_license":"CC0","voice_training_base":"Thorsten-Voice/Piper-Base (Thorsten-Voice CC0 recordings only)","model_sha256":MODEL_SHA256,"voice_artifact_license":"CC0-1.0","commercial_use_confirmed":True,"model_dir":str(MODEL_DIR),"cost_eur":0,"paid_fallback":False}
+ # Hashing the 63 MB cache must not become an unauthenticated resource sink.
+ if verify_cache: auth(authorization)
+ return {"ok":True,"auth_configured":True,"model_download_policy":"cache-only-v1","voice_cache_verified":cached_voice_ready() if verify_cache else None,"idempotency_protocol":"sqlite-v1","engine":"Piper ONNX CPU","model_id":VOICE,"voice":VOICE,"voice_revision":REV,"model_revision":REV,"voice_sample_rate":22050,"voice_loaded":voice is not None,"architecture":platform.machine(),"execution_providers":ONNX_PROVIDERS,"active_execution_providers":voice.session.get_providers() if voice is not None else [],"execution_provider_policy":"CPU_ONLY","engine_version":__import__("importlib.metadata",fromlist=["version"]).version("piper-tts"),"engine_license":"GPL-3.0-or-later","voice_dataset_license":"CC0","voice_training_base":"Thorsten-Voice/Piper-Base (Thorsten-Voice CC0 recordings only)","model_sha256":MODEL_SHA256,"voice_artifact_license":"CC0-1.0","commercial_use_confirmed":True,"model_dir":str(MODEL_DIR),"cost_eur":0,"paid_fallback":False}
 
 @app.post("/tts")
 def tts(request:Request,authorization:str|None=Header(default=None),idempotency_key:str|None=Header(default=None,alias="Idempotency-Key")):
@@ -188,8 +210,9 @@ def tts(request:Request,authorization:str|None=Header(default=None),idempotency_
  clean=request.text.strip()
  if not clean: raise HTTPException(400,"Text für die Sprachausgabe fehlt")
  fingerprint=hashlib.sha256(json.dumps({"text":clean,"speed":request.speed,"voice_revision":REV},sort_keys=True,separators=(",",":")).encode()).hexdigest()
- try: state,cached=claim_tts_idempotency(idempotency_key,fingerprint)
+ try: state,cached=claim_tts_idempotency(idempotency_key,fingerprint,allow_new=cached_voice_ready())
  except Exception as exc: raise HTTPException(503,"Piper idempotency store is unavailable; synthesis was not started") from exc
+ if state=="unavailable": raise HTTPException(412,"Verified local Piper voice cache is unavailable; no download or synthesis started")
  if state=="conflict": raise HTTPException(409,"Idempotency-Key was already used with different Piper input")
  if state=="completed" and cached is not None:
   return Response(content=cached,media_type="audio/wav",headers={"Content-Length":str(len(cached)),"X-Zero-TTS-Replayed":"true","X-Zero-TTS-Model":VOICE,"X-Zero-TTS-Revision":REV,"X-Zero-TTS-Cost":"0"})

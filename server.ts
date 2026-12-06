@@ -42,7 +42,7 @@ import { isPiperWorkerAllowed } from './server/piperWorkerReadiness.ts';
 import { createApiAuthMiddleware } from './server/apiAuth.ts';
 import { confirmAutomationRun, createAutomationRun } from './server/automationPlan.ts';
 import { ensureProjectDeletionIdempotencySchema, isProjectDeletionIdempotentRetry, recordProjectDeletionIdempotency } from './server/projectDeletionIdempotency.ts';
-import { isPiperWorkerHealthPayload, isPiperWorkerReplayHealthPayload } from './server/piperWorkerHealth.ts';
+import { isPiperWorkerHealthPayload, isPiperWorkerReplayHealthPayload, isPiperWorkerCacheOnlyHealthPayload, isPiperWorkerReadyWithoutDownload } from './server/piperWorkerHealth.ts';
 import { postPiperWorkerTts } from './server/piperWorkerClient.ts';
 import { createPiperTtsHandler, type PiperCachedResult } from './server/piperTtsHandler.ts';
 import { createZeroIdempotencyKey, createZeroPrincipalHash, requireZeroPrincipal, runWithZeroPrincipal } from './server/zeroPrincipalContext.ts';
@@ -1882,11 +1882,11 @@ class WorkerPayloadTooLargeError extends Error {
   }
 }
 
-async function fetchPiperWorkerHealth(worker: { baseUrl: URL; headers: Record<string, string> }): Promise<unknown> {
+async function fetchPiperWorkerHealth(worker: { baseUrl: URL; headers: Record<string, string> }, verifyCache = true): Promise<unknown> {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 5000);
   try {
-    const response = await fetch(new URL('/health', worker.baseUrl), {
+    const response = await fetch(new URL(verifyCache ? '/health?verify_cache=true' : '/health', worker.baseUrl), {
       method: 'GET',
       headers: { ...worker.headers, Accept: 'application/json' },
       signal: controller.signal,
@@ -1903,8 +1903,8 @@ async function fetchPiperWorkerHealth(worker: { baseUrl: URL; headers: Record<st
 }
 
 async function verifyPiperWorkerHealth(worker: { baseUrl: URL; headers: Record<string, string> }, purpose?: 'replay'): Promise<boolean> {
-  const payload = await fetchPiperWorkerHealth(worker);
-  return purpose === 'replay' ? isPiperWorkerReplayHealthPayload(payload) : isPiperWorkerHealthPayload(payload);
+  const payload = await fetchPiperWorkerHealth(worker, purpose !== 'replay');
+  return purpose === 'replay' ? isPiperWorkerCacheOnlyHealthPayload(payload) && isPiperWorkerReplayHealthPayload(payload) : isPiperWorkerReadyWithoutDownload(payload);
 }
 
 app.get('/api/audio/tts/piper/status', asyncRoute(async (_req, res) => {
@@ -1915,8 +1915,10 @@ app.get('/api/audio/tts/piper/status', asyncRoute(async (_req, res) => {
   const health = await fetchPiperWorkerHealth(worker);
   if (!health) return res.json({ status: 'unreachable' });
   if (!isPiperWorkerHealthPayload(health)) return res.json({ status: 'incompatible' });
+  if (!isPiperWorkerCacheOnlyHealthPayload(health)) return res.json({ status: 'cache-unverified' });
+  if (!isPiperWorkerReadyWithoutDownload(health)) return res.json({ status: 'cache-unavailable' });
   const { voice_loaded: loaded } = health as { voice_loaded?: boolean };
-  return res.json({ status: loaded === true ? 'loaded' : 'unloaded' });
+  return res.json({ status: loaded === true ? 'loaded' : 'cached' });
 }));
 
 async function readWorkerBodyLimited(response: Response, maxBytes: number): Promise<Buffer> {

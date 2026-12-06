@@ -53,5 +53,16 @@ class PiperIdempotencyStoreTests(unittest.TestCase):
             self.assertEqual(worker.claim_tts_idempotency("local-key-0002", "c" * 64, db), ("unknown", None))
             self.assertEqual(worker.claim_tts_idempotency("local-key-0002", "d" * 64, db), ("conflict", None))
 
+    def test_unavailable_cache_cannot_claim_new_work_but_preserves_replay(self):
+        with tempfile.TemporaryDirectory() as directory:
+            db = Path(directory) / "idempotency.sqlite3"
+            worker.initialize_idempotency_store(db)
+            key, fingerprint = "local-key-cache", "a" * 64
+            self.assertEqual(worker.claim_tts_idempotency(key, fingerprint, db, allow_new=False), ("unavailable", None))
+            self.assertEqual(worker.claim_tts_idempotency(key, fingerprint, db), ("new", None))
+            self.assertEqual(worker.claim_tts_idempotency(key, fingerprint, db, allow_new=False), ("processing", None))
+            worker.complete_tts_idempotency(key, b"saved", db)
+            self.assertEqual(worker.claim_tts_idempotency(key, fingerprint, db, allow_new=False), ("completed", b"saved"))
+
 if __name__ == "__main__":
     unittest.main()

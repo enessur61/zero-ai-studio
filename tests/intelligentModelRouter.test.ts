@@ -21,29 +21,35 @@ test('task-aware ranking only uses eligible candidates and preserves input', () 
 });
 test('voice auto prefers ready worker then device, never invents cloud or eSpeak fallback', () => {
   assert.equal(chooseAutomaticFilmVoice('loaded', true), 'piper');
+  assert.equal(chooseAutomaticFilmVoice('cached', true), 'piper');
+  assert.equal(chooseAutomaticFilmVoice('cached', false), 'piper');
   assert.equal(chooseAutomaticFilmVoice('unloaded', true), 'device');
   assert.equal(chooseAutomaticFilmVoice('unreachable', true), 'device');
-  assert.equal(chooseAutomaticFilmVoice('unloaded', false), 'piper');
-  for (const status of [undefined, 'unconfigured', 'unreachable', 'incompatible', 'paid']) assert.equal(chooseAutomaticFilmVoice(status, false), null);
+  assert.equal(chooseAutomaticFilmVoice('unloaded', false), null);
+  for (const status of [undefined, 'unconfigured', 'unreachable', 'incompatible', 'paid', 'cache-unavailable', 'cache-unverified']) assert.equal(chooseAutomaticFilmVoice(status, false), null);
 });
 
 test('same-voice worker replacement requires known local pre-inference failure and a verified worker', () => {
   const localFailure = new DevicePiperPreparationError('Modell konnte nicht vorbereitet werden.');
-  for (const status of ['loaded', 'unloaded']) assert.equal(canRouteDevicePiperToWorker(localFailure, status), true);
-  for (const status of [undefined, 'incompatible', 'unreachable', 'paid']) assert.equal(canRouteDevicePiperToWorker(localFailure, status), false);
+  for (const status of ['loaded', 'cached']) assert.equal(canRouteDevicePiperToWorker(localFailure, status), true);
+  for (const status of [undefined, 'incompatible', 'unreachable', 'paid', 'unloaded', 'cache-unverified', 'cache-unavailable']) assert.equal(canRouteDevicePiperToWorker(localFailure, status), false);
   for (const error of [new Error('Inferenz fehlgeschlagen'), new DOMException('Abbruch', 'AbortError')]) {
     assert.equal(canRouteDevicePiperToWorker(error, 'loaded'), false);
   }
 });
 
-test('Audio AUTO uses the same voice on the worker only after a known preparation error', async () => {
+test('Audio AUTO uses the verified cold worker before attempting device preparation and never sends to legacy unverified worker', async () => {
   const calls: string[] = [];
-  const result = await synthesizeAutomaticThorsten('unloaded', true, 'Hallo', {
-    device: async text => { calls.push('device:' + text); throw new DevicePiperPreparationError('runtime unavailable'); },
-    piper: async text => { calls.push('piper:' + text); return 'audio'; },
-  });
-  assert.deepEqual(result, { recording: 'audio', engine: 'piper', switched: true });
-  assert.deepEqual(calls, ['device:Hallo', 'piper:Hallo']);
+  const adapters = {
+    device: async (text: string) => { calls.push('device:' + text); throw new DevicePiperPreparationError('runtime unavailable'); },
+    piper: async (text: string) => { calls.push('piper:' + text); return 'audio'; },
+  };
+  const result = await synthesizeAutomaticThorsten('cached', true, 'Hallo', adapters);
+  assert.deepEqual(result, { recording: 'audio', engine: 'piper', switched: false });
+  assert.deepEqual(calls, ['piper:Hallo']);
+  calls.length = 0;
+  await assert.rejects(() => synthesizeAutomaticThorsten('unloaded', true, 'Hallo', adapters), DevicePiperPreparationError);
+  assert.deepEqual(calls, ['device:Hallo']);
 });
 
 test('Audio AUTO never retries ambiguous, aborted or remote failures or uses unavailable providers', async () => {
@@ -51,6 +57,7 @@ test('Audio AUTO never retries ambiguous, aborted or remote failures or uses una
     ['unloaded', true, new Error('inference failed')],
     ['unloaded', true, new DOMException('Abbruch', 'AbortError')],
     ['loaded', true, new DevicePiperPreparationError('remote failure')],
+    ['cached', true, new DevicePiperPreparationError('remote failure')],
     ['paid', true, new DevicePiperPreparationError('device failure')],
     ['paid', false, new Error('unavailable')],
   ] as const) {

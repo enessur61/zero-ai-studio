@@ -20,19 +20,20 @@ export function rankZeroTextCandidates(ids: readonly string[], task: ZeroTextTas
   });
 }
 export type AutomaticVoice = 'device' | 'piper';
-/** No unconsented public TTS and no silent eSpeak downgrade. A loaded own
+/** No unconsented public TTS and no silent eSpeak downgrade. A loaded or cache-verified own
  * Piper worker avoids downloading the same voice on the phone. */
 export function chooseAutomaticFilmVoice(piperStatus: unknown, deviceRuntime: boolean, text?: string): AutomaticVoice | null {
   const workerFits = text === undefined || piperTextFits(text, 'piper');
   const deviceFits = text === undefined || piperTextFits(text, 'device');
-  if (workerFits && piperStatus === 'loaded') return 'piper';
+  if (workerFits && (piperStatus === 'loaded' || piperStatus === 'cached')) return 'piper';
   if (deviceFits && deviceRuntime) return 'device';
-  if (workerFits && piperStatus === 'unloaded') return 'piper';
+  // Legacy unloaded status did not establish the presence of model weights.
+  // Only the new authenticated cache proof or a loaded worker authorizes AUTO.
   return null;
 }
 
 export function canRouteDevicePiperToWorker(error: unknown, workerStatus: unknown): boolean {
-  return error instanceof DevicePiperPreparationError && (workerStatus === 'loaded' || workerStatus === 'unloaded');
+  return error instanceof DevicePiperPreparationError && (workerStatus === 'loaded' || workerStatus === 'cached');
 }
 
 /** AUTO only: preserve the same Thorsten model across device/own-worker runtimes.

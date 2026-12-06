@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { checkZeroGpuAvailability, generateZeroGpuVideo, resumeDirectorZeroGpuVideo, ZeroGpuProductionPausedError } from '../lib/zeroGpuVideo.ts';
+import { checkZeroGpuAvailability, generateZeroGpuVideo, resumeDirectorZeroGpuVideo, readZeroGpuResult, ZeroGpuProductionPausedError } from '../lib/zeroGpuVideo.ts';
 import { createDirectorClipJournal, withDirectorClipJobLock } from '../lib/directorClipJobs.ts';
 const base = 'https://lightricks-ltx-2-3.hf.space';
 const names = ['input_image','prompt','duration','enhance_prompt','seed','randomize_seed','height','width'];
@@ -225,4 +225,24 @@ test('lost event checkpoint leaves the prior reservation blocking replacement', 
   const retry = fixture();
   await assert.rejects(resumeDirectorZeroGpuVideo(recovered, undefined, retry.fetcher), /Status.*unbekannt/);
   assert.deepEqual(retry.calls, []);
+});
+
+test('shared result reader accepts CR-only and arbitrarily split CRLF/UTF-8 without submitting a job', async () => {
+  const active = new AbortController().signal;
+  for (const newline of ['\n','\r','\r\n']) {
+    const message = 'event: heartbeat'+newline+'data: null'+newline+newline+'event: complete'+newline+'data: ["Grüße"]'+newline+newline;
+    const bytes = new TextEncoder().encode(message);
+    for(let step=1;step<=bytes.length;step++){
+      let i=0;
+      const stream=new ReadableStream<Uint8Array>({pull(controller){if(i>=bytes.length){controller.close();return;}controller.enqueue(bytes.slice(i,i+step));i+=step;}});
+      assert.deepEqual(await readZeroGpuResult(new Response(stream),active),['Grüße']);
+    }
+  }
+});
+test('result reader bounds individual events instead of rejecting a valid batch of heartbeats', async () => {
+  const active=new AbortController().signal;
+  const many='event: heartbeat\ndata: null\n\n'.repeat(10000);
+  assert.deepEqual(await readZeroGpuResult(new Response(many+'event: complete\ndata: [42]\n\n'),active),[42]);
+  await assert.rejects(readZeroGpuResult(new Response('event: heartbeat\ndata: '+ 'x'.repeat(256001)+'\n\n'),active),/zu groß/);
+  await assert.rejects(readZeroGpuResult(new Response('event: complete\ndata: [42]'),active),/ohne Abschlussbestätigung/);
 });

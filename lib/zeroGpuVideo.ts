@@ -83,12 +83,13 @@ export async function readZeroGpuResult(events: Response, active: AbortSignal, p
       active.throwIfAborted();
       const { done, value } = await reader.read();
       active.throwIfAborted();
-      if (done) break;
-      pending += decoder.decode(value, { stream: true });
-      if (pending.length > 256000) throw new Error(provider + ': ZeroGPU-Ergebnisstream zu groß.');
-      pending = pending.replace(/\r\n/g, '\n');
+      pending += done ? decoder.decode() : decoder.decode(value, { stream: true });
+      // SSE accepts CR, LF and CRLF. Keep a trailing CR until the next chunk
+      // to avoid splitting one CRLF into two line breaks.
+      pending = pending.replace(/\r\n/g, '\n').replace(done ? /\r/g : /\r(?!$)/g, '\n');
       let end: number;
       while ((end = pending.indexOf('\n\n')) >= 0) {
+        if (end > 256000) throw new Error(provider + ': ZeroGPU-Ergebnisstream zu groß.');
         const block = pending.slice(0, end); pending = pending.slice(end + 2);
         const event = block.split('\n').find(line => line.startsWith('event:'))?.slice(6).trim();
         const data = block.split('\n').filter(line => line.startsWith('data:')).map(line => line.slice(5).trimStart()).join('\n');
@@ -99,6 +100,8 @@ export async function readZeroGpuResult(events: Response, active: AbortSignal, p
         }
       }
       if (result !== undefined) break;
+      if (pending.length > 256000) throw new Error(provider + ': ZeroGPU-Ergebnisstream zu groß.');
+      if (done) break;
     }
   } finally { void reader.cancel().catch(() => undefined); }
   active.throwIfAborted();
