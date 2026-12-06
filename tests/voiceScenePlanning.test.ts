@@ -51,3 +51,41 @@ test('strict clip timing preserves episode duration while redistributing dialogu
   ], async url => url === 'a' ? 9.5 : 6, undefined, 10);
   assert.deepEqual(planned.scenes.map(scene => scene.durationSec), [10, 8]);
 });
+
+test('invalid input is rejected before any audio decode', async () => {
+  let calls = 0;
+  const measure = async () => { calls++; return 5; };
+  await assert.rejects(prepareVoiceSceneTiming([scene('a', 10), scene('a', 10)], measure), RangeError);
+  await assert.rejects(prepareVoiceSceneTiming([scene('a', 10), scene('b', 1201)], measure), RangeError);
+  await assert.rejects(prepareVoiceSceneTiming([scene('a', 11)], measure, undefined, 10), RangeError);
+  await assert.rejects(prepareVoiceSceneTiming([scene('a', NaN)], measure), RangeError);
+  assert.equal(calls, 0);
+});
+test('identical inline recordings are measured once per planning run', async () => {
+  const first = scene('a', 10);
+  const input = [first, { ...scene('b', 10), audioDataUrl: first.audioDataUrl }];
+  let calls = 0;
+  const result = await prepareVoiceSceneTiming(input, async () => { calls++; return 11; });
+  assert.deepEqual(result.scenes.map(s => s.durationSec), [11, 11]);
+  assert.equal(calls, 1);
+  await prepareVoiceSceneTiming(input, async () => { calls++; return 10; });
+  assert.equal(calls, 2);
+});
+test('failed inline measurement is not reused for another scene', async () => {
+  const first = scene('a', 10);
+  let calls = 0;
+  const result = await prepareVoiceSceneTiming([first, { ...scene('b', 10), audioDataUrl: first.audioDataUrl }], async () => {
+    if (++calls === 1) throw Error('decode');
+    return 12;
+  });
+  assert.equal(calls, 2);
+  assert.deepEqual(result.scenes.map(s => s.durationSec), [10, 12]);
+  assert.ok(result.warnings.some(w => w.includes('Szene a: Audiodauer nicht ermittelbar')));
+});
+test('non-inline audio references are not cached', async () => {
+  const input = ['a', 'b'].map(id => ({ ...scene(id, 10), audioDataUrl: 'https://example.invalid/audio' }));
+  let calls = 0;
+  const result = await prepareVoiceSceneTiming(input, async () => ++calls === 1 ? 10 : 12);
+  assert.equal(calls, 2);
+  assert.deepEqual(result.scenes.map(s => s.durationSec), [10, 12]);
+});
