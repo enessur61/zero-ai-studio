@@ -191,6 +191,7 @@
         "tools/development/sourceTransfer.mjs",
         "tools/development/typeRepair.mjs",
         "tools/development/cloudCoding.mjs",
+        "tools/development/cloudBudget.mjs",
         "tools/development/workflow.mjs",
         "tools/development/replay.mjs",
         "tools/development/recover.mjs",

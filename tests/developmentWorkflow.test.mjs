@@ -512,3 +512,43 @@ test('cloud coding partitions larger independent waves and imports out-of-order 
   assert.equal(JSON.parse(result.stdout).packet.changed.length, 5);
   assert.equal(f.git('status', '--porcelain'), '');
 });
+
+function budgetFixture(t) {
+  const f = cloudFixture(t);
+  const ledger = join(f.dir, 'ledger'); mkdirSync(ledger);
+  const plan = join(f.dir, 'plan.json'), response = join(f.dir, 'response.json');
+  const prepared = f.ok('prepare'); writeFileSync(plan, JSON.stringify(prepared));
+  const tool = new URL('../tools/development/cloudBudget.mjs', import.meta.url).pathname;
+  const run = (mode, ...args) => spawnSync(process.execPath, [tool, mode, ledger, ...args], { encoding: 'utf8' });
+  const ok = (...args) => { const r = run(...args); assert.equal(r.status, 0, r.stderr); return JSON.parse(r.stdout); };
+  const reply = (id, neurons, success = true) => writeFileSync(response, JSON.stringify({ success, result: { id, model: prepared.model, usage: { neurons }, choices: [] } }));
+  return { ...f, ledger, plan, response, prepared, run, ok, reply };
+}
+test('daily ledger persists reservations, records invalid-output usage and deduplicates settlement', t => {
+  const f = budgetFixture(t); const reserve = f.prepared.reserved;
+  f.ok('init', String(reserve * 2));
+  assert.equal(f.ok('reserve', 'attempt-1', f.plan).reserved, reserve);
+  assert.notEqual(f.run('reserve', 'attempt-1', f.plan).status, 0);
+  assert.equal(f.ok('reserve', 'attempt-2', f.plan).remaining, 0);
+  assert.notEqual(f.run('reserve', 'attempt-3', f.plan).status, 0);
+  f.reply('response-1', 9.1234);
+  const settled = f.ok('settle', 'attempt-1', 'b1', f.response);
+  assert.equal(settled.reported, 9.124); assert.equal(settled.reserved, reserve);
+  assert.equal(f.ok('settle', 'attempt-1', 'b1', f.response).alreadySettled, true);
+  assert.notEqual(f.run('settle', 'attempt-2', 'b1', f.response).status, 0);
+  f.reply('response-2', 4, false);
+  assert.match(f.run('settle', 'attempt-2', 'b1', f.response).stderr, /reservation retained/);
+  assert.equal(f.ok('status').reserved, reserve);
+  assert.notEqual(f.run('init', '10000').status, 0);
+});
+test('ledger records over-reservation consumption and blocks further spending, even after restart', t => {
+  const f = budgetFixture(t); const reserve = f.prepared.reserved;
+  f.ok('init', String(reserve)); f.ok('reserve', 'first', f.plan);
+  f.reply('over', reserve + 1);
+  const result = f.ok('settle', 'first', 'b1', f.response);
+  assert.equal(result.exceededReservation, true); assert.equal(result.overBudget, true);
+  assert.equal(f.ok('status').reported, reserve + 1);
+  assert.notEqual(f.run('reserve', 'second', f.plan).status, 0);
+  mkdirSync(join(f.ledger, 'cloud-neurons.lock'));
+  assert.notEqual(f.run('status').status, 0);
+});
