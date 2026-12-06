@@ -87,9 +87,9 @@ try {
     if (packet?.base !== base || typeof request.tree !== 'string' || !/^[a-f0-9]{40,64}$/.test(request.tree) ||
         !Array.isArray(packet.changed) || packet.changed.some(path => typeof path !== 'string' || path.startsWith('tools/development/') || path === 'package.json' || path === 'package-lock.json')) fail('Invalid reviewed packet');
     const packetPath = write('packet.json', packet);
-    const check = call('replay', [packetPath]).value;
-    if (check.tree !== request.tree) fail('Reviewed tree mismatch');
-    const applied = call('replay', [packetPath, '--apply']).value;
+    // Replay validates the reviewed tree in its isolated index before applying.
+    // Avoid a second identical read-tree/apply/diff verification process.
+    const applied = call('replay', [packetPath, '--apply', '--expect-tree', request.tree]).value;
     if (!['applied', 'already-applied'].includes(applied.status) || applied.tree !== request.tree) fail('Unexpected replay result');
     verifyTree(request.tree);
     const { plan, tests } = planFor(packet);

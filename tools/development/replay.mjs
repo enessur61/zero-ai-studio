@@ -7,11 +7,12 @@ import { fileURLToPath } from 'node:url';
 // Consume a TURBO context packet without reconstructing code or executing tests.
 // First verify in an isolated index; only explicit --apply may stage local edits.
 const root = fileURLToPath(new URL('../..', import.meta.url));
-const [file, flag, ...rest] = process.argv.slice(2);
-if (!file || rest.length || (flag !== undefined && flag !== '--apply')) {
-  throw new Error('Use replay.mjs <context.json> [--apply]');
-}
+const [file, flag, treeFlag, expectedTree, ...rest] = process.argv.slice(2);
 const apply = flag === '--apply';
+if (!file || rest.length || (flag !== undefined && !apply) ||
+    (treeFlag !== undefined && (!apply || treeFlag !== '--expect-tree' || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(expectedTree ?? '')))) {
+  throw new Error('Use replay.mjs <context.json> [--apply [--expect-tree <sha>]]');
+}
 const git = (args, options = {}) => execFileSync('git', args, {
   cwd: root, encoding: 'utf8', maxBuffer: 1024 * 1024, ...options,
 });
@@ -68,6 +69,7 @@ try {
   const stagedListing = git(['--literal-pathspecs', 'ls-files', '-s', '-z', '--', ...packet.changed], isolated);
   if (symlinkPaths(stagedListing).length) fail('Symbolic links are not allowed in replay');
   const tree = git(['write-tree'], isolated).trim();
+  if (expectedTree !== undefined && tree !== expectedTree) fail('Reviewed tree mismatch');
   if (head() !== base) fail('HEAD changed during replay');
   let status = 'verified';
   if (apply) {

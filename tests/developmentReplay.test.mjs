@@ -21,9 +21,9 @@ function fixture(t) {
   const patch = git('--literal-pathspecs', 'diff', '--no-ext-diff', '--no-textconv', '--no-color', '--no-renames', '--no-relative', '--src-prefix=a/', '--dst-prefix=b/', '--full-index', '--binary', base, '--', 'a.txt', 'new.bin');
   const tree = git('write-tree').trim(); git('reset', '--hard', base);
   const packet = { base, owner: 'a', changed: ['a.txt', 'new.bin'], omitted: [], patch };
-  function run(value = packet, apply = false) {
+  function run(value = packet, apply = false, ...extra) {
     const path = join(root, 'packet.json'); writeFileSync(path, JSON.stringify(value));
-    return spawnSync(process.execPath, ['tools/development/replay.mjs', path, ...(apply ? ['--apply'] : [])], { cwd: repo, encoding: 'utf8' });
+    return spawnSync(process.execPath, ['tools/development/replay.mjs', path, ...(apply ? ['--apply'] : []), ...extra], { cwd: repo, encoding: 'utf8' });
   }
   return { git, put, run, packet, tree, repo };
 }
@@ -79,4 +79,23 @@ test('reviewed patches cannot turn owned paths into symbolic links', t => {
       assert.equal(readFileSync(join(f.repo, 'a.txt'), 'utf8'), 'old\n');
     }
   }
+});
+
+
+test('reviewed tree is checked before any real index or worktree mutation', t => {
+  const f = fixture(t);
+  for (const tree of ['0'.repeat(40), 'bad', f.packet.base]) {
+    const r = f.run(f.packet, true, '--expect-tree', tree);
+    assert.notEqual(r.status, 0);
+    assert.equal(f.git('status', '--porcelain'), '');
+  }
+  const result = f.run(f.packet, true, '--expect-tree', f.tree);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(JSON.parse(result.stdout).status, 'applied');
+  assert.equal(f.git('write-tree').trim(), f.tree);
+  assert.deepEqual(readFileSync(join(f.repo, 'new.bin')), Buffer.from([0, 1, 255]));
+  assert.equal(JSON.parse(f.run(f.packet, true, '--expect-tree', f.tree).stdout).status, 'already-applied');
+  const before = f.git('diff', '--cached', '--binary');
+  assert.notEqual(f.run(f.packet, true, '--expect-tree', '0'.repeat(40)).status, 0);
+  assert.equal(f.git('diff', '--cached', '--binary'), before);
 });
