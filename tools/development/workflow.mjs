@@ -33,7 +33,7 @@ function portableEvents(history, base) {
   });
 }
 const [mode, input, ...extra] = process.argv.slice(2);
-if (!input || extra.length || !['dispatch', 'generate', 'memory', 'skills'].includes(mode)) fail('Use workflow.mjs dispatch|generate|memory|skills <json-file>');
+if (!input || extra.length || !['dispatch', 'generate', 'memory', 'skills', 'qualify'].includes(mode)) fail('Use workflow.mjs dispatch|generate|memory|skills|qualify <json-file>');
 const request = bounded(input);
 const base = head();
 if (request?.version !== 1 || request.base !== base) fail('Request requires exact current HEAD');
@@ -103,7 +103,10 @@ function ids(values, tasks) {
   if (!Array.isArray(values) || values.length !== unique(values).length || values.some(key => !tasks.has(key))) fail('Invalid task identifiers');
   return values;
 }
-if (mode === 'dispatch') {
+if (mode === 'qualify') {
+  const { qualifyComponents } = await import('./qualification.mjs');
+  emit(qualifyComponents(root, request));
+} else if (mode === 'dispatch') {
   const tasks = registry();
   const requested = ids(request.requested, tasks);
   const done = new Set(ids(request.completed ?? [], tasks));
