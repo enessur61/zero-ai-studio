@@ -1,3 +1,4 @@
+import { jointOrLegacy, usesJointRig } from './proceduralMedia.mjs';
 import { actorWalkTrack, resolveWalkProfile } from './animationTracks.ts';
 import { actorReachProgress, actorContactProgress, actorDoorProgress, actorRecoilProgress, actorRecoveryProgress } from './animationTiming.ts';
 /** Offline stylized actor animation. No model or external media required. */
@@ -80,6 +81,7 @@ export function drawNarrativeAction(ctx: CanvasRenderingContext2D, width: number
   const action = resolveNarrativeAction(context);
   if (!action || !Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) return false;
   const pose = narrativePose(action, progress, durationSec, context);
+  const jointRig = usesJointRig(context);
   const costumeAccent = narrativeCostumeAccent(characterKey);
   const doorStage = narrativeDoorStage(progress, durationSec);
   const x = width * (action === 'door' ? 0.53 + 0.03 * doorStage.contact : pose.x), foot = height * (0.86 - pose.bob);
@@ -142,10 +144,10 @@ export function drawNarrativeAction(ctx: CanvasRenderingContext2D, width: number
     const stride = pose.stride * s;
     ctx.lineCap = 'round';
     for (const side of [-1, 1]) {
-      const kneeX = x + side * s * 0.078 + side * stride * 0.35;
-      const kneeY = hip + (foot - hip) * 0.52;
       const ankleX = x + side * s * 0.09 + side * stride;
       const ankleY = foot - s * 0.025 - Math.max(0, side * stride) * 0.45;
+      const legacyKnee: [number, number] = [x + side * s * 0.078 + side * stride * 0.35, hip + (foot - hip) * 0.52];
+      const [kneeX, kneeY] = jointRig ? jointOrLegacy([x + side * s * 0.065, hip], [ankleX, ankleY], legacyKnee, s * 0.24, s * 0.23) : legacyKnee;
       const shade = side < 0 ? '#121824' : '#202936';
       line(x + side * s * 0.065, hip, kneeX, kneeY, shade, s * 0.093);
       line(kneeX, kneeY, ankleX, ankleY, shade, s * 0.071);
@@ -156,15 +158,15 @@ export function drawNarrativeAction(ctx: CanvasRenderingContext2D, width: number
     path([[upperX - s * 0.082, hip - s * 0.12], [upperX + s * 0.082, hip - s * 0.12], [x + s * 0.066, hip - s * 0.035], [x - s * 0.066, hip - s * 0.035]], '#1c2635');
     line(upperX - s * 0.025, shoulder + s * 0.025, upperX - s * 0.043, shoulder + s * 0.115, '#6d7785', s * 0.004);
     line(upperX + s * 0.025, shoulder + s * 0.025, upperX + s * 0.043, shoulder + s * 0.115, '#6d7785', s * 0.004);
-    const leftElbowX = upperX - s * 0.17 + stride * 0.5;
-    const leftElbowY = shoulder + s * (0.15 - reaction.lift * 0.45);
+    const legacyLeft: [number, number] = [upperX - s * 0.17 + stride * 0.5, shoulder + s * (0.15 - reaction.lift * 0.45)];
+    const [leftElbowX, leftElbowY] = jointRig ? jointOrLegacy([upperX - s * 0.13, shoulder], [x - s * 0.18 + stride, hip - s * (0.03 + reaction.lift)], legacyLeft, s * 0.18, s * 0.18) : legacyLeft;
     line(upperX - s * 0.13, shoulder, leftElbowX, leftElbowY, '#243247', s * 0.075);
     line(leftElbowX, leftElbowY, x - s * 0.18 + stride, hip - s * (0.03 + reaction.lift), costumeAccent, s * 0.058);
     const restHandX = x + s * (0.17 + reaction.lift * 0.25), restHandY = hip - s * (0.03 + reaction.lift);
     const handX = action === 'door' ? restHandX + (handleX - restHandX) * doorStage.contact : restHandX - s * pose.reach * 0.08;
     const handY = action === 'door' ? restHandY + (handleY - restHandY) * doorStage.contact : restHandY - s * pose.reach * 0.31;
-    const elbowX = upperX + s * (0.18 + pose.reach * 0.05);
-    const elbowY = shoulder + s * (0.15 - pose.reach * 0.035 - reaction.lift * 0.4);
+    const legacyRight: [number, number] = [upperX + s * (0.18 + pose.reach * 0.05), shoulder + s * (0.15 - pose.reach * 0.035 - reaction.lift * 0.4)];
+    const [elbowX, elbowY] = jointRig ? jointOrLegacy([upperX + s * 0.13, shoulder], [handX, handY], legacyRight, s * 0.18, s * 0.18) : legacyRight;
     line(upperX + s * 0.13, shoulder, elbowX, elbowY, '#26354a', s * 0.075);
     line(elbowX, elbowY, handX, handY, costumeAccent, s * 0.058);
     ctx.fillStyle = '#c79b80'; ctx.beginPath(); ctx.arc(handX, handY, s * 0.027, 0, Math.PI * 2); ctx.fill();

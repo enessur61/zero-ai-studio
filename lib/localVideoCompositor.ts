@@ -1,3 +1,4 @@
+import { compileVisualEffects, drawVisualEffects, type VisualEffectPlan } from './proceduralMedia.mjs';
 import { isSceneAmbience, renderSceneSoundBed, planSceneSound, resolveSceneSounds, SCENE_SOUND_SAMPLE_RATE, type SceneSound } from './sceneSound.ts';
 import { cinematicCamera, hasActorDialogue, mouthAtFrame, speechMouthFrames, sceneTransitionAlphas } from './cinematicMotion.ts';
 import { planSceneEdit } from './filmStyleIntent.ts';
@@ -226,7 +227,8 @@ function drawCoverFrame(
   durationSec = 4,
   characterKey?: string,
   actionContext?: string,
-  mouthOpen = 0
+  mouthOpen = 0,
+  effects?: VisualEffectPlan
 ): void {
   const camera = cinematicCamera(movement, progress, actionContext);
 
@@ -239,7 +241,9 @@ function drawCoverFrame(
       }
       // Offline, deterministic motion graphics. This is a genuine animated
       // scene render, not a claim of photorealistic generative footage.
-      drawProceduralScene({
+      ctx.save();
+      try {
+        drawProceduralScene({
         ctx,
         width,
         height,
@@ -254,12 +258,12 @@ function drawCoverFrame(
         actionContext,
         mouthOpen,
         sceneText: subtitle,
-      });
+        });
+      } finally { ctx.restore(); }
+      drawVisualEffects(ctx, width, height, progress, durationSec, effects);
     });
   } else {
-    ctx.save();
-    try {
-      ctx.globalAlpha = alpha;
+    const paintMedia = (ctx: CanvasRenderingContext2D) => {
       const sourceWidth = img instanceof HTMLVideoElement ? img.videoWidth : img.width;
       const sourceHeight = img instanceof HTMLVideoElement ? img.videoHeight : img.height;
       const baseScale = Math.max(width / sourceWidth, height / sourceHeight);
@@ -268,7 +272,17 @@ function drawCoverFrame(
       const drawX = (width - drawW) / 2 + width * camera.x;
       const drawY = (height - drawH) / 2 + height * camera.y;
       ctx.drawImage(img, drawX, drawY, drawW, drawH);
-    } finally { ctx.restore(); }
+    };
+    if (effects && !(img instanceof HTMLVideoElement)) {
+      sceneLayer.draw(ctx, alpha, layer => {
+        paintMedia(layer);
+        drawVisualEffects(layer, width, height, progress, durationSec, effects);
+      });
+    } else {
+      ctx.save();
+      try { ctx.globalAlpha = alpha; paintMedia(ctx); }
+      finally { ctx.restore(); }
+    }
   }
 }
 
@@ -885,6 +899,7 @@ export async function renderTimelineVideo(
       }
       stopAudioKeepAlive();
     }
+    const visualEffectsByScene = options.requireFullSceneClips ? [] : renderScenes.map(scene => compileVisualEffects(scene.videoPrompt, scene.index));
     for (let sIdx = 0; sIdx < renderScenes.length; sIdx++) {
       throwIfAborted();
       const scene = renderScenes[sIdx];
@@ -975,7 +990,8 @@ export async function renderTimelineVideo(
             previousScene.durationSec,
             previousScene.characterIds?.[0],
             voiceMouthByScene.has(sIdx - 1) ? previousScene.videoPrompt + ' spricht' : previousScene.videoPrompt,
-            0
+            0,
+            visualEffectsByScene[sIdx - 1]
           );
           drawCoverFrame(
             sceneLayer,
@@ -995,7 +1011,8 @@ export async function renderTimelineVideo(
             scene.durationSec,
             scene.characterIds?.[0],
             voiceMouthByScene.has(sIdx) ? scene.videoPrompt + ' spricht' : scene.videoPrompt,
-            mouthAtFrame(voiceMouthByScene.get(sIdx), f)
+            mouthAtFrame(voiceMouthByScene.get(sIdx), f),
+            visualEffectsByScene[sIdx]
           );
         } else {
           const fadeInAlpha = introFadeFrames > 0 && f < introFadeFrames ? (f + 1) / introFadeFrames : 1;
@@ -1017,7 +1034,8 @@ export async function renderTimelineVideo(
             scene.durationSec,
             scene.characterIds?.[0],
             voiceMouthByScene.has(sIdx) ? scene.videoPrompt + ' spricht' : scene.videoPrompt,
-            mouthAtFrame(voiceMouthByScene.get(sIdx), f)
+            mouthAtFrame(voiceMouthByScene.get(sIdx), f),
+            visualEffectsByScene[sIdx]
           );
         }
 

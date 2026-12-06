@@ -1,0 +1,6 @@
+# Executable media components V8
+
+- d3-random 3.0.1 (ISC), https://github.com/d3/d3-random/blob/4a8ed7dd38cac562f924d69f475f9f058366240b/src/lcg.js, source blob fb058788c193c30dce7548d27b368c5f2a863bdb, license blob b0145150fd35f3e325d7ddec6ed3be68c457975e. Original full LCG module, added provenance/license comment only. No external dependency.
+- gl-matrix 3.4.4 (MIT), https://github.com/toji/gl-matrix/blob/accefb6ddf1897a0dc443bbc7664c90e67af6455/src/vec2.js, source blob 76b851a869adfa53cdf3899025e3098740b25e98, license blob be8c473a8940fd6e8eef64dc252af98bffbdccbb. Original distance/normalize function bodies only, added provenance/license comment. No external dependency.
+
+Both full license texts are embedded in source and distributed under public/licenses. ZERO-owned media adapter compiles explicit storyboard videoPrompt directives once per shot. Seeded particles and color look execute in the existing shot layer before subtitles, with video elements excluded. Strict full-clip mode disables all new effects. Opt-in two-bone geometry changes only joints in the existing 2D actor; endpoints and existing timing are retained, unreachable targets keep legacy joints. The existing storyboard director batch can emit these cues without extra requests. No new runtime service, model, asset download or OpenMontage AGPL code.
