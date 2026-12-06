@@ -4,11 +4,14 @@
       "id": "prompt",
       "files": [
         "lib/productionSpecification.ts",
-        "tests/productionSpecification.test.ts"
+        "tests/productionSpecification.test.ts",
+        "server/filmDirectorBatch.ts",
+        "tests/filmDirectorBatch.test.ts"
       ],
       "tests": [
         "tests/productionSpecification.test.ts",
-        "tests/filmStyleIntent.test.ts"
+        "tests/filmStyleIntent.test.ts",
+        "tests/filmDirectorBatch.test.ts"
       ],
       "priority": 20
     },

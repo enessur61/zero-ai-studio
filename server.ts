@@ -6,6 +6,7 @@ import { cpuMp4Available } from './server/cpuMp4Export.ts';
 import { handleCpuMp4Upload } from './server/cpuMp4Http.ts';
 import { resolveFilmDirectorDraft, resolveFilmDirectorMode } from './server/offlineFilmDraft.ts';
 import { directorSceneCount, prepareDirectorTimeline, resolveDirectorShotCast, generateDirectorSceneImages } from './server/filmDirectorProduction.ts';
+import { generateDirectorDraftInBatches, DIRECTOR_BATCH_MAX_TOKENS } from './server/filmDirectorBatch.ts';
 import { FILM_STYLES, applyFilmStyle, sceneFilmStyles } from './lib/filmStyleIntent.ts';
 import { resolveProductionSpecification, resolveModelProductionStyles, assertSupportedProductionSpecification } from './lib/productionSpecification.ts';
 import { filterConfiguredMediaModels, filterFilmTextModels } from './server/filmProviderReadiness.ts';
@@ -2767,7 +2768,7 @@ async function generateFreeFilmDirectorText(params: {
     models = models.filter(model => cloudflare ? model.id.startsWith('gemini-') : model.id === 'cloudflare-glm-4.7-flash');
     try {
       if (cloudflare) return await generateCloudflareText({
-        systemPrompt: params.systemPrompt, prompt: params.prompt, maxTokens: params.maxTokens,
+        systemPrompt: params.systemPrompt, prompt: params.prompt, maxTokens: params.maxTokens, enableThinking: false,
       });
       await reserveZeroBudgetModelAllowed(decision.modelId, 'FILM_DIRECTOR', params.db);
       const response = await withSingleProviderAttempt(() => getGeminiClient().models.generateContent({
@@ -2850,7 +2851,7 @@ app.post('/api/film/direct', asyncRoute(async (req, res) => {
       { idea, genre, targetDurationSec, fullClipMode,
         characterDescription: char?.consistencyPrompt, previousEpisode,
         roleDialogue,
-      }, offlineOnly, async () => {
+      }, offlineOnly, () => generateDirectorDraftInBatches<FilmDirectorDraft>(sceneCount, targetDurationSec, fullClipMode ? 10 : 1200, async batch => {
     const modelResponse = await generateFreeFilmDirectorText({
       db,
       systemPrompt: 'Du bist ZERO FILM DIRECTOR, ein professioneller deutscher Film- und Episoden-Regisseur. Antworte ausschließlich mit einem gültigen JSON-Objekt ohne Markdown, Vorrede oder Codeblock. Erfinde keine zusätzlichen Felder. Halte jede Szene filmisch präzise und produktionstauglich.',
@@ -2867,7 +2868,8 @@ ${continuityContext?.promptText ?? ''}
 ${previousEpisode ? `Bisheriges Ende aus „${previousEpisode.title}“: ${previousEpisode.ending}. Setze die Handlung fort.` : ''}
 Setze die Filmidee um. Übernimm ausdrücklich vorgegebene Dialogzeilen und Einblendungen wortgetreu. Bewahre die Reihenfolge der vorgegebenen Ereignisse, Figuren, Orte, Requisiten und verlangten Geräusche. Nutze das Seriengedächtnis zum Ergänzen freier Details, ohne klare Anweisungen aus der Filmidee zu ersetzen.
 Verteile Erzählung und Dialog über den ganzen Film. Verzichte auf unbeabsichtigte Sprechpausen. Lass Erzähler und Dialog nur dort schweigen, wo Handlung, ein ausdrücklich genanntes Geräusch oder gewollte Stille die Dramaturgie tragen. Plane Regen, Wind und andere Atmosphäre unter den Stimmen; Geräusche wie Klinke, Schritte oder Klopfen können zusätzlich im selben Abschnitt vorkommen. Stimme die Textmenge auf die Szenendauer ab.
-Erstelle exakt ${sceneCount} Szenen, deren Dauer zusammen exakt ${targetDurationSec} Sekunden ergibt. Jede Szene muss mindestens 5 Sekunden haben. ${fullClipMode ? 'Keine Szene darf länger als 10 Sekunden sein.' : ''} Halte die Felder kompakt, aber konkret.
+${batch.context}
+Erstelle ausschließlich Szenen ${batch.start} bis ${batch.start + batch.count - 1} von insgesamt ${batch.totalScenes}: exakt ${batch.count} Szenen, deren Dauer zusammen exakt ${batch.durationSec} Sekunden ergibt. Jede Szene muss mindestens 5 Sekunden haben. ${fullClipMode ? 'Keine Szene darf länger als 10 Sekunden sein.' : ''} Halte die Felder kompakt, aber konkret.
 
 Gib ausschließlich dieses JSON-Schema zurück:
 {
@@ -2896,11 +2898,11 @@ Gib ausschließlich dieses JSON-Schema zurück:
   ]
 }
 cameraMovement muss einer dieser Werte sein: Statisch, Langsamer Zoom-In, Sanfter Zoom-Out, Schwenk Links, Schwenk Rechts, Vertikaler Tilt.
-Die ${sceneCount} durationSec-Werte müssen exakt ${targetDurationSec} ergeben.`,
-      maxTokens: Math.min(8192, Math.max(1800, sceneCount * 240)),
+Die ${batch.count} durationSec-Werte dieses Abschnitts müssen exakt ${batch.durationSec} ergeben.`,
+      maxTokens: Math.min(DIRECTOR_BATCH_MAX_TOKENS, Math.max(1800, batch.count * 512)),
     });
     const parsed = parseCloudflareJsonObject(modelResponse.text) as FilmDirectorDraft;
-    if (!Array.isArray(parsed.scenes) || parsed.scenes.length !== sceneCount || !parsed.scenes.every((scene) =>
+    if (!Array.isArray(parsed.scenes) || parsed.scenes.length !== batch.count || !parsed.scenes.every((scene) =>
       scene && typeof scene.title === 'string' && typeof scene.location === 'string' &&
       typeof scene.timeOfDay === 'string' && typeof scene.durationSec === 'number' && Number.isFinite(scene.durationSec) &&
       typeof scene.cameraMovement === 'string' && typeof scene.narrationText === 'string' &&
@@ -2908,7 +2910,7 @@ Die ${sceneCount} durationSec-Werte müssen exakt ${targetDurationSec} ergeben.`
       typeof scene.subtitleText === 'string' && typeof scene.soundCue === 'string' &&
       typeof scene.imagePrompt === 'string' && typeof scene.videoPrompt === 'string'
     )) {
-      throw new Error(`ZERO FILM DIRECTOR erhielt keinen vollständigen Plan mit exakt ${sceneCount} gültigen Szenen.`);
+      throw new Error(`ZERO FILM DIRECTOR erhielt keinen vollständigen Plan mit exakt ${batch.count} gültigen Szenen im Abschnitt ab Szene ${batch.start}.`);
     }
     if (roleDialogue && parsed.scenes.some(scene => {
       if (!scene.narrationText.trim() && !scene.dialogueText?.trim() && (!Array.isArray(scene.speechTurns) || !scene.speechTurns.length)) return false;
@@ -2916,7 +2918,7 @@ Die ${sceneCount} durationSec-Werte müssen exakt ${targetDurationSec} ergeben.`
       return !turns || turns.some(turn => !allowedSpeakers.has(turn.speakerId) || turn.audioAssetId);
     })) throw new Error('Das Textmodell lieferte fehlende oder unbekannte Sprecherrollen.');
     return parsed;
-    });
+    }));
 
     specification = resolveModelProductionStyles(specification, (parsed as FilmDirectorDraft).productionStyles);
     filmStyle = { version: 1, styles: specification.styles, direction: specification.styles.map(id => FILM_STYLES.find(style => style.id === id)!.direction).join(' ') };
