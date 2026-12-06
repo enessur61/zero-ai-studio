@@ -62,7 +62,17 @@ test('reviewed task flows through dispatch, generation, replay, real runner, mem
   const review = f.save('review.json', prepared.reviewJson);
   assert.notEqual(f.run('integrate', ['apply', review, '0'.repeat(64)]).status, 0);
   assert.equal(f.git('status', '--porcelain'), '');
+  const wrongTree = JSON.stringify({ ...JSON.parse(prepared.reviewJson), tree: '0'.repeat(40) });
+  const rejectedTree = f.run('integrate', ['apply', f.save('wrong-tree.json', wrongTree), f.hash(wrongTree)]);
+  assert.notEqual(rejectedTree.status, 0);
+  assert.match(rejectedTree.stderr, /Reviewed tree mismatch/);
+  assert.equal(f.git('status', '--porcelain'), '');
   const applied = f.ok(f.run('integrate', ['apply', review, prepared.reviewSha256]));
+  assert.equal(applied.steps.filter(step => step.name === 'replay').length, 1);
+  assert.deepEqual(applied.steps.filter(step => step.name === 'turbo').map(step => step.mode), ['context-plan']);
+  const { plan, ...context } = f.ok(f.run('turbo', ['context-plan', f.base, 'a,b']));
+  assert.deepEqual(plan, f.ok(f.run('turbo', ['plan', f.base])));
+  assert.deepEqual(context, f.ok(f.run('turbo', ['context', f.base, 'a,b'])));
   assert.equal(applied.status, 'verified');
   assert.equal(applied.testsVerified, true);
   assert.equal(applied.memory.events.at(-1).status, 'passed');
@@ -220,4 +230,21 @@ test('dependency cache cannot trust symlinks to external or excluded trees', t =
   rmSync(link);
   symlinkSync('pkg/../../outside.js', join(modules, 'redirect'));
   assert.equal(hashDevelopmentEnvironment(root, {}), null);
+});
+
+
+test('combined context and plan retain global missing-test and unowned-path checks', t => {
+  const f = fixture(t);
+  f.put('a.mjs', 'export const a = 10;\n');
+  f.put('unowned.txt', 'local content\n');
+  const { plan, ...context } = f.ok(f.run('turbo', ['context-plan', f.base, 'a']));
+  assert.deepEqual(context, f.ok(f.run('turbo', ['context', f.base, 'a'])));
+  assert.deepEqual(plan, f.ok(f.run('turbo', ['plan', f.base])));
+  assert.equal(plan.full, true);
+  assert.deepEqual(context.outsideTask, ['unowned.txt']);
+  rmSync(join(f.root, 'tests/developmentRecovery.test.mjs'));
+  assert.equal(f.run('turbo', ['context', f.base, 'a']).status, 0);
+  const rejected = f.run('turbo', ['context-plan', f.base, 'a']);
+  assert.notEqual(rejected.status, 0);
+  assert.match(rejected.stderr, /Invalid test in b/);
 });

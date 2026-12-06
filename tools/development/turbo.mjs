@@ -64,12 +64,19 @@ const repairBase = mode === 'retry' && owner !== undefined
 const repairPaths = repairBase ? splitPaths(git('diff', '--name-only', '--no-renames', '-z', repairBase, '--')) : [];
 const changed = [...new Set([...splitPaths(git('diff', '--name-only', '--no-renames', '-z', baseSha, '--')), ...repairPaths, ...untracked])].sort();
 
+function verificationPlan() {
+  const relevant = changed.filter(file => !/^(?:AGENTS\.md|ZERO_PROGRESS\.md|ZERO_MASTER_PLAN\.md|README\.md|docs\/.+\.md)$/.test(file));
+  const unknown = relevant.filter(file => !fileOwners.has(file));
+  const selected = affectedTasks(relevant.map(file => fileOwners.get(file)).filter(Boolean));
+  return { base: baseSha, ...(repairBase && { repairBase }), files: changed, unowned: unknown, waves: schedule(selected), full: unknown.length > 0 };
+}
+
 if (mode === 'check') {
   if (!jobs.has(owner)) throw new Error('Specify a registered owner');
   const conflicts = changed.filter(file => fileOwners.get(file) !== owner);
   console.log(JSON.stringify({ owner, changed, conflicts }));
   process.exitCode = Number(conflicts.length > 0);
-} else if (mode === 'context') {
+} else if (mode === 'context' || mode === 'context-plan') {
   // Read-only, bounded handoff for an existing task. No LLM, npm or provider call.
   // A full-index Git diff is reusable as a patch against the stated base, rather
   // than regenerating already written code. Never present an incomplete diff as one.
@@ -98,16 +105,13 @@ if (mode === 'check') {
     files: owners.flatMap(id => jobs.get(id).files), changed: scoped,
     outsideTask: changed.filter(file => !requested.has(fileOwners.get(file))),
     missingTests: tests.filter(file => !existsSync(join(root, file))), tests,
-    omitted, patch, ...(reason && { reason }) }));
+    omitted, patch, ...(reason && { reason }), ...(mode === 'context-plan' && { plan: verificationPlan() }) }));
 } else if (mode === 'plan' || mode === 'verify' || mode === 'retry') {
-  const relevant = changed.filter(file => !/^(?:AGENTS\.md|ZERO_PROGRESS\.md|ZERO_MASTER_PLAN\.md|README\.md|docs\/.+\.md)$/.test(file));
-  const unknown = relevant.filter(file => !fileOwners.has(file));
-  const selected = affectedTasks(relevant.map(file => fileOwners.get(file)).filter(Boolean));
-  const plan = { base: baseSha, ...(repairBase && { repairBase }), files: changed, unowned: unknown, waves: schedule(selected), full: unknown.length > 0 };
+  const plan = verificationPlan();
   if (mode === 'plan') console.log(JSON.stringify(plan, null, 2));
   else await verify(plan);
 } else {
-  throw new Error('Use plan, check, context, verify or retry');
+  throw new Error('Use plan, check, context, context-plan, verify or retry');
 }
 
 function fullTestCommands() {

@@ -48,10 +48,10 @@ const memory = () => existsSync(join(state, 'recovery-history.json')) ?
 function planFor(packet) {
   const owners = packet.owners ?? [packet.owner];
   if (!Array.isArray(owners) || !owners.length || owners.some(id => typeof id !== 'string')) fail('Invalid integration owners');
-  const actual = call('turbo', ['context', base, owners.join(',')]).value;
+  const actual = call('turbo', ['context-plan', base, owners.join(',')]).value;
   if (actual.patch !== packet.patch || actual.reason || actual.outsideTask.length || actual.missingTests.length ||
       paths(actual.changed) !== paths(packet.changed)) fail('Applied changes do not match complete task context');
-  const plan = call('turbo', ['plan', base]).value;
+  const plan = actual.plan;
   if (plan.full || !plan.waves.length || paths(plan.files) !== paths(packet.changed)) fail('Integration requires an owned nonempty verification plan');
   return { plan, tests: actual.tests };
 }
