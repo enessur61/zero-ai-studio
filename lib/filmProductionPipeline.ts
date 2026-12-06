@@ -27,6 +27,7 @@ export interface FilmProductionPipelineServices {
     project: StudioProject;
     imageGenerationWarnings?: string[];
   }>;
+  voiceWorkKey?(scene: FilmScene): string | undefined;
   generateVoiceover?(scene: FilmScene, signal?: AbortSignal): Promise<{ audioDataUrl: string; modelUsed?: string }>;
   stopVoiceoversAfterError?(error: unknown): boolean;
   validateVoiceover?(url: string, signal?: AbortSignal): Promise<boolean>;
@@ -115,6 +116,7 @@ export async function runAutonomousFilmProduction(
 
   const preparedVoice = await prepareProductionVoiceovers(project, assignedMedia.scenes, {
     generate: services.generateVoiceover,
+    voiceWorkKey: services.voiceWorkKey,
     stopAfterError: services.stopVoiceoversAfterError,
     validate: services.validateVoiceover,
     saveCheckpoint: services.saveVoiceCheckpoint ? (id, scene, activeSignal) => services.saveVoiceCheckpoint!(id, scene, activeSignal) : undefined,
@@ -131,6 +133,10 @@ export async function runAutonomousFilmProduction(
   const scenes: FilmScene[] = preparedVoice.scenes;
   warnings.push(...preparedVoice.warnings);
   let voiceoversReady = preparedVoice.voiceoversReady;
+  if (preparedVoice.work.reused) {
+    onProgress?.({ percent: 60, label: `${preparedVoice.work.reused} gleichartige Erzähleraufnahmen ohne weitere Synthese zugeordnet.`, stage: 'voiceover' });
+    throwIfAborted(signal);
+  }
 
   let plannedScenes = scenes;
   const resumePreparedTimeline = services.resumeSavedProject && project.status === 'Schnittbereit';

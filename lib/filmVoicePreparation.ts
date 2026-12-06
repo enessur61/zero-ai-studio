@@ -1,3 +1,4 @@
+import { executeOrderedMediaWork } from '../src/zero/core/orderedMediaWork.ts';
 import type { FilmScene, StudioProject } from '../src/types/zero.ts';
 import { CAST_VOICE_MODEL, castSpeechSignature, sceneSpeechText } from './sceneSpeech.ts';
 import { hasAudioDataUrl } from '../src/zero/core/mediaContracts.ts';
@@ -5,6 +6,8 @@ import { createVoiceCheckpoint } from './voiceCheckpoint.ts';
 
 export interface FilmVoicePreparationOptions {
   generate?: (scene: FilmScene, signal?: AbortSignal) => Promise<{ audioDataUrl: string; modelUsed?: string }>;
+  /** Explicit request-local synthesis equivalence; no role or archive guessing. */
+  voiceWorkKey?: (scene: FilmScene) => string | undefined;
   stopAfterError?: (error: unknown) => boolean;
   validate?(url: string, signal?: AbortSignal): Promise<boolean>;
   onGenerate?: (scene: FilmScene, index: number, total: number) => void;
@@ -12,6 +15,15 @@ export interface FilmVoicePreparationOptions {
   /** Only newly assigned archive recordings in previously empty persisted slots. */
   checkpointExisting?: (scene: FilmScene) => boolean;
   signal?: AbortSignal;
+}
+
+/** Select only stable, already selected narration adapters. Device AUTO can
+ * change runtime while loading; do not merge its requests or any cast mix. */
+export function narratorWorkIdentity(voice: StudioProject['directorVoice'], direction: string | undefined,
+  options: { automaticDevice: boolean; alternate: boolean; localRoleFallback: boolean }): string | undefined {
+  if (options.localRoleFallback || options.alternate ||
+      (voice !== 'local' && voice !== 'piper' && (voice !== 'device' || options.automaticDevice))) return undefined;
+  return JSON.stringify([voice, direction ?? null]);
 }
 
 /** Retain previously prepared speech and request only missing recordings. */
@@ -62,50 +74,63 @@ export async function completeFilmVoiceovers(input: readonly FilmScene[], option
       check();
     }
   }
-  for (let index = 0; options.generate && index < scenes.length; index++) {
-    check();
-    const scene = scenes[index];
-    if (scene.audioDataUrl) continue;
-    const sourceText = sceneSpeechText(scene);
-    if (!sourceText) {
-      warnings.push(`Szene ${scene.index}: kein Sprechertext vorhanden.`);
-      continue;
-    }
-    options.onGenerate?.(scene, index, scenes.length);
-    check();
-    let completed = false;
-    try {
-      const voice = await options.generate(scene, options.signal);
-      check();
-      if (!hasAudioDataUrl(voice?.audioDataUrl)) throw new Error('Der Sprachdienst lieferte keine gültige Audio-Data-URL.');
-      if (scene.speechTurns?.length && voice.modelUsed !== CAST_VOICE_MODEL) throw new Error('Für diese Rollen sind getrennte Sprachaufnahmen erforderlich.');
-      if (options.validate && !await options.validate(voice.audioDataUrl, options.signal)) {
-        throw new Error('Der Sprachdienst lieferte eine stumme oder beschädigte Aufnahme.');
-      }
-      check();
-      scenes[index] = { ...scene, audioDataUrl: voice.audioDataUrl,
-        voiceover: voice.modelUsed ? { modelId: voice.modelUsed, sourceText,
-          ...(scene.speechTurns?.length && { castSignature: castSpeechSignature(scene.speechTurns) }),
-        } : undefined,
-        status: 'Szenenbereit' };
-      completed = true;
-    } catch (error) {
-      check();
-      if (error instanceof Error && error.name === 'AbortError') throw error;
-      const detail = error instanceof Error ? error.message : 'Unbekannter Sprachfehler';
-      warnings.push(`Szene ${scene.index}: Voiceover nicht verfügbar – ${detail}`);
-      if (options.stopAfterError?.(error)) {
-        warnings.push('Sprachdienst nicht verfügbar; weitere Sprachanfragen werden für diese Episode übersprungen.');
-        break;
-      }
-    }
-    // Persistence errors are terminal, not provider failures. Do not spend
-    // another free request while the current recording is unconfirmed.
-    if (completed && options.checkpoint) {
-      if (!createVoiceCheckpoint(scenes[index])) throw new Error('Sprach-Checkpoint: Aufnahme ohne gültige Herkunft. Keine weitere Sprachanfrage.');
-      await options.checkpoint(scenes[index], options.signal);
-      check();
-    }
+  let work = { requested: 0, accepted: 0, reused: 0, stopped: false };
+  if (options.generate) {
+    const generate = options.generate;
+    work = await executeOrderedMediaWork(scenes.map((scene, index) => ({ scene, index })), {
+      check,
+      pending: ({ index }) => !scenes[index].audioDataUrl,
+      key: ({ scene }) => {
+        // Only a freshly validated, explicitly equivalent narrator take can be
+        // reused. Role mixes have their own signature/asset identity path.
+        if (!options.validate || scene.speechTurns?.length || scene.dialogueText?.trim()) return undefined;
+        const sourceText = sceneSpeechText(scene);
+        const identity = options.voiceWorkKey?.(scene);
+        return sourceText && sourceText.length <= 5000 && identity ? JSON.stringify([sourceText, identity]) : undefined;
+      },
+      beforeRequest: ({ scene, index }) => {
+        if (!sceneSpeechText(scene)) {
+          warnings.push(`Szene ${scene.index}: kein Sprechertext vorhanden.`);
+          return false;
+        }
+        options.onGenerate?.(scene, index, scenes.length);
+        return true;
+      },
+      execute: async ({ scene }) => {
+        const voice = await generate(scene, options.signal);
+        check();
+        if (!hasAudioDataUrl(voice?.audioDataUrl)) throw new Error('Der Sprachdienst lieferte keine gültige Audio-Data-URL.');
+        if (scene.speechTurns?.length && voice.modelUsed !== CAST_VOICE_MODEL) throw new Error('Für diese Rollen sind getrennte Sprachaufnahmen erforderlich.');
+        if (options.validate && !await options.validate(voice.audioDataUrl, options.signal)) {
+          throw new Error('Der Sprachdienst lieferte eine stumme oder beschädigte Aufnahme.');
+        }
+        check();
+        return voice;
+      },
+      reusable: voice => Boolean(voice.modelUsed?.trim() && voice.modelUsed.length <= 200 && voice.modelUsed !== CAST_VOICE_MODEL),
+      accept: async ({ scene, index }, voice) => {
+        scenes[index] = { ...scene, audioDataUrl: voice.audioDataUrl,
+          voiceover: voice.modelUsed ? { modelId: voice.modelUsed, sourceText: sceneSpeechText(scene),
+            ...(scene.speechTurns?.length && { castSignature: castSpeechSignature(scene.speechTurns) }),
+          } : undefined,
+          status: 'Szenenbereit' };
+        if (options.checkpoint) {
+          if (!createVoiceCheckpoint(scenes[index])) throw new Error('Sprach-Checkpoint: Aufnahme ohne gültige Herkunft. Keine weitere Sprachanfrage.');
+          await options.checkpoint(scenes[index], options.signal);
+          check();
+        }
+      },
+      onFailure: ({ scene }, error) => {
+        if (error instanceof Error && error.name === 'AbortError') throw error;
+        const detail = error instanceof Error ? error.message : 'Unbekannter Sprachfehler';
+        warnings.push(`Szene ${scene.index}: Voiceover nicht verfügbar – ${detail}`);
+        if (options.stopAfterError?.(error)) {
+          warnings.push('Sprachdienst nicht verfügbar; weitere Sprachanfragen werden für diese Episode übersprungen.');
+          return true;
+        }
+        return false;
+      },
+    });
   }
   check();
   const voiceoversReady = scenes.filter(scene => Boolean(scene.audioDataUrl)).length;
@@ -114,7 +139,7 @@ export async function completeFilmVoiceovers(input: readonly FilmScene[], option
   } else if (voiceoversReady === 0) {
     warnings.push('Kein Voiceover konnte mit einem freigegebenen kostenlosen Modell erzeugt werden.');
   }
-  return { scenes, warnings, voiceoversReady };
+  return { scenes, warnings, voiceoversReady, work };
 }
 
 /** Coordinate durable voice preparation for the existing film pipeline. Only

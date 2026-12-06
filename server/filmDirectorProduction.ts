@@ -1,3 +1,4 @@
+import { executeOrderedMediaWork } from '../src/zero/core/orderedMediaWork.ts';
 import { MAX_VIDEO_SCENES } from './filmLimits.ts';
 
 export function directorSceneCount(durationSec: number, fullClipMode: boolean): number {
@@ -63,38 +64,29 @@ export async function generateDirectorSceneImages<T extends DirectorImageScene>(
     const prompt = scene.imagePrompt.trim();
     return [{ scene, index, prompt, key: directorImageWorkKey(scene, prompt) }];
   });
-  const completed = new Map<string, string>();
-  let providerFailed = false;
-  for (const { scene, index, prompt, key } of work) {
-    if (scene.imageUrl) continue;
-    const reused = key === undefined ? undefined : completed.get(key);
-    if (reused !== undefined) {
-      scene.imageUrl = reused;
-      scene.status = 'Bild bereit';
-      continue;
-    }
-    if (providerFailed) {
-      scene.status = 'Bildgenerierung nicht verfügbar';
-      continue;
-    }
-    if (!prompt || prompt.length > 2048) {
+  await executeOrderedMediaWork(work, {
+    key: item => item.key,
+    pending: ({ scene }) => !scene.imageUrl,
+    beforeRequest: ({ scene, index, prompt }) => {
+      if (prompt && prompt.length <= 2048) return true;
       scene.status = 'Bildgenerierung nicht verfügbar';
       warnings.push(`Szene ${index + 1}: Bild-Prompt fehlt oder überschreitet 2.048 Zeichen. Storyboard wird verwendet.`);
-      continue;
-    }
-    try {
+      return false;
+    },
+    execute: async ({ prompt }) => {
       const image = await generate(prompt);
       if (typeof image.imageDataUrl !== 'string' || !image.imageDataUrl.trim()) throw new Error('Bilddienst lieferte kein Bild.');
-      scene.imageUrl = image.imageDataUrl;
-      scene.status = 'Bild bereit';
-      if (key !== undefined) completed.set(key, image.imageDataUrl);
-    } catch (error) {
+      return image.imageDataUrl;
+    },
+    accept: ({ scene }, url) => { scene.imageUrl = url; scene.status = 'Bild bereit'; },
+    onStopped: ({ scene }) => { scene.status = 'Bildgenerierung nicht verfügbar'; },
+    onFailure: ({ scene, index }, error) => {
       scene.status = 'Bildgenerierung nicht verfügbar';
-      providerFailed = true;
       const detail = error instanceof Error ? error.message : 'Bilddienst nicht verfügbar.';
       warnings.push(`Szene ${index + 1}: ${detail} Weitere Bildaufrufe werden übersprungen; fehlende Bilder werden als Storyboard animiert.`);
-    }
-  }
+      return true;
+    },
+  });
   return warnings;
 }
 
