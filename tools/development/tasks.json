@@ -235,6 +235,7 @@
         "tests/developmentWorkflow.test.mjs",
         "tests/developmentSkills.test.mjs",
         "tests/developmentQualification.test.mjs",
+        "tests/developmentSourceTransfer.test.mjs",
         "tests/developmentIntegration.test.mjs",
         "tools/development/turbo.test.mjs"
       ],
@@ -243,6 +244,7 @@
         "tests/developmentRecovery.test.mjs",
         "tests/developmentWorkflow.test.mjs",
         "tests/developmentQualification.test.mjs",
+        "tests/developmentSourceTransfer.test.mjs",
         "tests/developmentIntegration.test.mjs",
         "tools/development/turbo.test.mjs"
       ],
