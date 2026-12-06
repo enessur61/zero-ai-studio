@@ -240,3 +240,82 @@ test('metadata dispatch uses one Git tree query for a full independent wave', t 
   const listings = events.filter(event => event.event === 'start' && event.argv?.includes('ls-tree'));
   assert.equal(listings.length, 1);
 });
+
+function transferFixture(t) {
+  const dir = mkdtempSync(join(tmpdir(), 'zero-source-transfer-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const base = 'a'.repeat(40);
+  const cache = join(dir, 'cache'); mkdirSync(cache);
+  const source = new URL('../tools/development/sourceTransfer.mjs', import.meta.url);
+  const manifest = join(dir, 'manifest.json'), packet = join(dir, 'packet.json');
+  const hash = data => execFileSync('git', ['hash-object', '--stdin'], { input: data, encoding: 'utf8' }).trim();
+  const entry = (path, data, mode = '100644') => ({ path, sha: hash(data), size: Buffer.byteLength(data), mode });
+  const setManifest = files => writeFileSync(manifest, JSON.stringify({ version: 1, base, files }));
+  const setPacket = (blobs, pinned = base) => writeFileSync(packet, JSON.stringify({ version: 1, base: pinned, blobs }));
+  const run = (mode, ...args) => spawnSync(process.execPath, [source.pathname, mode, manifest, ...args], { encoding: 'utf8' });
+  const ok = (...args) => { const result = run(...args); assert.equal(result.status, 0, result.stderr); return JSON.parse(result.stdout); };
+  return { dir, cache, manifest, packet, base, entry, setManifest, setPacket, run, ok };
+}
+
+test('pinned source transfer reuses exact local bytes and requests only missing unique blobs', t => {
+  const f = transferFixture(t);
+  const a = Buffer.from('cached\n'), b = Buffer.from([0, 255, 13, 10]);
+  const first = f.entry('a.mjs', a), second = f.entry('b.mjs', b, '100755');
+  const duplicate = f.entry('nested/b.mjs', b);
+  f.setManifest([first, second, duplicate]);
+  writeFileSync(join(f.cache, first.path), a);
+  writeFileSync(join(f.cache, second.path), Buffer.from([0, 254, 13, 10]));
+  const plan = f.ok('plan', f.cache);
+  assert.equal(plan.reusedFiles, 1);
+  assert.deepEqual(plan.missing, [second]);
+  assert.equal(plan.missingBytes, b.length);
+  f.setPacket({ [second.sha]: b.toString('base64') });
+  const destination = join(f.dir, 'snapshot');
+  const hydrated = f.ok('hydrate', f.packet, destination, f.cache);
+  assert.equal(hydrated.hydratedFiles, 3);
+  assert.equal(hydrated.fullCheckout, false);
+  assert.equal(hydrated.testsVerified, false);
+  assert.deepEqual(readFileSync(join(destination, first.path)), a);
+  assert.deepEqual(readFileSync(join(destination, second.path)), b);
+  assert.deepEqual(readFileSync(join(destination, duplicate.path)), b);
+  assert.deepEqual(readFileSync(join(f.cache, second.path)), Buffer.from([0, 254, 13, 10]));
+  assert.equal(f.ok('plan', destination).missing.length, 0);
+  assert.notEqual(f.run('hydrate', f.packet, destination, f.cache).status, 0);
+  assert.deepEqual(readFileSync(join(destination, first.path)), a);
+});
+
+test('source transfer rejects mismatched base, corrupted, unexpected or incomplete packet before writing', t => {
+  const f = transferFixture(t);
+  const data = Buffer.from('source'); const file = f.entry('source.mjs', data);
+  f.setManifest([file]);
+  const destination = join(f.dir, 'snapshot');
+  for (const [blobs, base, error] of [
+    [{ [file.sha]: data.toString('base64') }, 'b'.repeat(40), /pinned base/],
+    [{ [file.sha]: Buffer.from('tamper').toString('base64') }, f.base, /integrity/],
+    [{ [file.sha]: data.toString('base64') + '\n' }, f.base, /integrity/],
+    [{ ['c'.repeat(40)]: data.toString('base64') }, f.base, /Unexpected/],
+    [{}, f.base, /Incomplete/],
+  ]) {
+    f.setPacket(blobs, base);
+    const result = f.run('hydrate', f.packet, destination);
+    assert.notEqual(result.status, 0); assert.match(result.stderr, error);
+    assert.throws(() => readFileSync(join(destination, file.path)), { code: 'ENOENT' });
+  }
+  f.setPacket({ [file.sha]: data.toString('base64') });
+  assert.equal(f.ok('hydrate', f.packet, destination).hydratedFiles, 1);
+});
+
+test('source transfer rejects unsafe paths, conflicting entries and symlink caches', t => {
+  const f = transferFixture(t);
+  const data = Buffer.from('source'); const file = f.entry('source.mjs', data);
+  for (const files of [[{ ...file, path: '../outside' }], [{ ...file, path: '.git/config' }], [{ ...file, mode: '120000' }], [file, file], [file, { ...file, path: 'source.mjs/sub' }]]) {
+    f.setManifest(files); assert.notEqual(f.run('plan', f.cache).status, 0);
+  }
+  f.setManifest([file]);
+  const outside = join(f.dir, 'outside'); writeFileSync(outside, data);
+  symlinkSync(outside, join(f.cache, file.path));
+  assert.equal(f.ok('plan', f.cache).reusedFiles, 0);
+  f.setPacket({ [file.sha]: data.toString('base64') });
+  const linked = join(f.dir, 'linked'); symlinkSync(f.cache, linked);
+  assert.match(f.run('hydrate', f.packet, join(linked, 'snapshot')).stderr, /Linked destination parent/);
+});
