@@ -20,15 +20,18 @@ export function inspectClipSamples(frames: readonly Uint8ClampedArray[]): { mean
   return { meanFrameDifference, nearStatic: meanFrameDifference < 0.006 };
 }
 
-/** Check actual decoded frames at the start, middle and near the end of a new
- * clip. Keep only tiny samples and always release the owned object URL. */
-export async function inspectGeneratedClip(blob: Blob, signal?: AbortSignal, createVideo = () => document.createElement('video'), createCanvas = () => document.createElement('canvas')): Promise<ClipQualityReport> {
+/** Sample decoded frames within the used interval without retaining the video. */
+export async function inspectVideoFrames(
+  url: string,
+  signal?: AbortSignal,
+  createVideo = () => document.createElement('video'),
+  untilSec = Infinity,
+  sample?: (video: HTMLVideoElement) => void,
+): Promise<Pick<ClipQualityReport, 'duration' | 'width' | 'height'>> {
   signal?.throwIfAborted();
   const deadline = AbortSignal.timeout(15000);
   const active = signal ? AbortSignal.any([signal, deadline]) : deadline;
   const video = createVideo();
-  const canvas = createCanvas();
-  const url = URL.createObjectURL(blob);
   function wait(event: string, action: () => void): Promise<void> {
     return new Promise((resolve, reject) => {
       const finish = (error?: unknown) => {
@@ -38,7 +41,7 @@ export async function inspectGeneratedClip(blob: Blob, signal?: AbortSignal, cre
         if (error !== undefined) reject(error); else resolve();
       };
       const ready = () => finish();
-      const failed = () => finish(new Error('KI-Clip: Frame konnte nicht dekodiert werden.'));
+      const failed = () => finish(new Error(`KI-Clip: Frame konnte nicht dekodiert werden (MediaError ${video.error?.code ?? 'unbekannt'}).`));
       const aborted = () => finish(active.reason);
       if (active.aborted) { aborted(); return; }
       video.addEventListener(event, ready, { once: true });
@@ -55,11 +58,8 @@ export async function inspectGeneratedClip(blob: Blob, signal?: AbortSignal, cre
     active.throwIfAborted();
     const { duration, videoWidth: width, videoHeight: height } = video;
     if (!Number.isFinite(duration) || duration <= 0 || !Number.isInteger(width) || !Number.isInteger(height) || width <= 0 || height <= 0) throw new Error('KI-Clip enthält keine gültige Videotimeline.');
-    canvas.width = canvas.height = 48;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) throw new Error('KI-Clip: Frameprüfung nicht verfügbar.');
-    const frames: Uint8ClampedArray[] = [];
-    for (const target of [0, duration / 2, duration - Math.min(0.05, duration / 4)]) {
+    const end = Math.min(duration, untilSec);
+    for (const target of [0, end / 2, end - Math.min(0.05, end / 4)]) {
       active.throwIfAborted();
       if (Math.abs(video.currentTime - target) > 0.001) await wait('seeked', () => { video.currentTime = target; });
       active.throwIfAborted();
@@ -67,12 +67,29 @@ export async function inspectGeneratedClip(blob: Blob, signal?: AbortSignal, cre
         throw new Error('KI-Clip: Videotimeline hat sich während der Frameprüfung verändert oder konnte nicht dekodiert werden.');
       }
       if (video.readyState < 2 || video.seeking || !Number.isFinite(video.currentTime) || Math.abs(video.currentTime - target) > 0.15 || video.videoWidth !== width || video.videoHeight !== height) throw new Error('KI-Clip: Frame am erwarteten Zeitpunkt nicht verfügbar.');
-      ctx.drawImage(video, 0, 0, 48, 48);
-      frames.push(ctx.getImageData(0, 0, 48, 48).data);
+      sample?.(video);
     }
-    return { duration, width, height, ...inspectClipSamples(frames) };
+    return { duration, width, height };
   } finally {
     try { video.pause(); video.removeAttribute('src'); video.load(); } catch { /* detached */ }
+  }
+}
+
+export async function inspectGeneratedClip(blob: Blob, signal?: AbortSignal, createVideo?: () => HTMLVideoElement, createCanvas = () => document.createElement('canvas')): Promise<ClipQualityReport> {
+  signal?.throwIfAborted();
+  const canvas = createCanvas();
+  canvas.width = canvas.height = 48;
+  const url = URL.createObjectURL(blob);
+  try {
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('KI-Clip: Frameprüfung nicht verfügbar.');
+    const frames: Uint8ClampedArray[] = [];
+    const metrics = await inspectVideoFrames(url, signal, createVideo, undefined, video => {
+      ctx.drawImage(video, 0, 0, 48, 48);
+      frames.push(ctx.getImageData(0, 0, 48, 48).data);
+    });
+    return { ...metrics, ...inspectClipSamples(frames) };
+  } finally {
     canvas.width = canvas.height = 0;
     URL.revokeObjectURL(url);
   }

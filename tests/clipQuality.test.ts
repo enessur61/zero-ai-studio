@@ -65,3 +65,16 @@ test('motion guidance preserves authored cadence and stays within the adapter li
   assert.match(enhanceMotionPrompt(base, false, true), /facial expression/);
   assert.equal(enhanceMotionPrompt('x'.repeat(1999), true, true), 'x'.repeat(1999));
 });
+
+test('signed archive checks finish inside the authored cut and release the decoder on failure', async () => {
+  const { inspectVideoFrames } = await import('../lib/clipQuality.ts');
+  const played: number[] = [];
+  const valid = fixture();
+  const report = await inspectVideoFrames('/archive', undefined, valid.createVideo, 6, video => played.push(video.currentTime));
+  assert.equal(report.duration, 8);
+  assert.deepEqual(played, [0, 3, 5.95]);
+  assert.ok(valid.video.released);
+  const broken = fixture('wrong-time');
+  await assert.rejects(inspectVideoFrames('/archive', undefined, broken.createVideo, 6), /Frame/);
+  assert.ok(broken.video.released);
+});

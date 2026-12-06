@@ -1,3 +1,4 @@
+import { inspectVideoFrames } from './clipQuality.ts';
 import { LTX_SCENE_MAX_SECONDS, LTX_SCENE_MIN_SECONDS, LTX_MAX_SCENES } from '../src/zero/core/mediaContracts.ts';
 import { productionArchiveId } from './productionSignature.ts';
 import { VIDEO_EXPORT_FPS } from './videoFramePlan.ts';
@@ -174,7 +175,7 @@ export async function findCompleteArchivedClip(
   scene: FullClipScene,
   assets: readonly ArchivedSceneClip[],
   signal?: AbortSignal,
-  measure = measureSceneClipUrl,
+  measure?: typeof measureSceneClipUrl,
 ): Promise<string | undefined> {
   // The archive endpoint returns newest first. Immutable asset URLs keep the
   // validated clip stable even if a newer one is uploaded to the scene.
@@ -193,7 +194,11 @@ export async function findCompleteArchivedClip(
     if (signedId && asset.id !== signedId) continue;
     const url = `/api/projects/${encodeURIComponent(projectId)}/videos/${asset.id}`;
     try {
-      const duration = await measure(url, signal);
+      const duration = measure
+        ? await measure(url, signal)
+        : signedId
+          ? (await inspectVideoFrames(url, signal, undefined, scene.durationSec)).duration
+          : await measureSceneClipUrl(url, signal);
       signal?.throwIfAborted();
       if (signedId) assertMeasuredLtxDuration(duration);
       if (Number.isFinite(duration) && duration + 1e-6 >= scene.durationSec) return url;

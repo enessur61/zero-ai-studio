@@ -918,6 +918,10 @@ export function FilmDirectorView({
             } catch (error) {
               signal?.throwIfAborted();
               if (error instanceof Error && error.name === 'AbortError') throw error;
+              if (isCurrentProduction()) {
+                const detail = error instanceof Error ? error.message : 'Medienprüfung fehlgeschlagen.';
+                setProductionWarnings(current => [...current, `„${scene.title}“: Archivclip im lokalen Schnitt ausgelassen. ${detail}`]);
+              }
             }
           }
           return clips;
