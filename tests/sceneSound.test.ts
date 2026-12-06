@@ -97,3 +97,15 @@ test('authored ambience ends at its explicit scene timestamp and never loops acr
   assert.deepEqual(bed.points.at(-1), { timeSec: 15, gain: 0 });
   assert.throws(() => planSceneSound('wind', 1.6, 25, 10, 8, 6, 5), /Geräuschende/);
 });
+
+test('atmosphere can return after an authored quiet interval without extending across it', () => {
+  const cues = resolveSceneSounds('Regen ab 0 s bis 2 s; Stille; Regen ab 5 s bis 8 s; Donner bei 6 s');
+  assert.deepEqual(cues, [{ kind: 'rain', atSec: 0, untilSec: 2 }, { kind: 'rain', atSec: 5, untilSec: 8 }, { kind: 'thunder', atSec: 6 }]);
+  const rain = cues.filter(cue => cue.kind === 'rain').map(cue => planSceneSound(cue.kind, 4, 80, 20, 10, cue.atSec, cue.untilSec).timing);
+  assert.deepEqual(rain, [{ offsetSec: 20, durationSec: 2, loop: false }, { offsetSec: 25, durationSec: 3, loop: false }]);
+});
+test('overlapping ambience windows merge without double volume, even with a bridging interval', () => {
+  assert.deepEqual(resolveSceneSounds('Wind ab 0 s bis 2 s; Wind ab 5 s bis 8 s; Wind ab 1 s bis 6 s'), [{ kind: 'wind', atSec: 0, untilSec: 8 }]);
+  assert.deepEqual(resolveSceneSounds('Regen; Regen ab 2 s bis 4 s'), [{ kind: 'rain' }]);
+  assert.deepEqual(resolveSceneSounds('Wind ab 2 s bis 4 s; Wind ab 3 s'), [{ kind: 'wind', atSec: 2 }]);
+});

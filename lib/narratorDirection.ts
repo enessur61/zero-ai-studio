@@ -27,6 +27,22 @@ export const NARRATOR_DIRECTIONS = {
     style: 'Behalte die natürliche deutsche Erzählerstimme. Lass die Freude wach und warm klingen. Setze lebendige Akzente und lass den Gedanken natürlich ausklingen.',
     gain: 0.95,
   },
+  'dark-escalating': {
+    style: 'Tiefe, dunkle, klare deutsche Erzählerstimme. Beginne vertraulich und kontrolliert, steigere nach dem Wendepunkt hörbar die Dringlichkeit und Betonung. Verständlich bleiben, nicht schreien.',
+    gain: 0.94,
+  },
+  'dark-release': {
+    style: 'Tiefe, dunkle, klare deutsche Erzählerstimme. Beginne angespannt und deutlich; nimm nach dem Wendepunkt Tempo und Lautstärke zurück. Ende leise, aber verständlich.',
+    gain: 0.9,
+  },
+  'narrator-escalating': {
+    style: 'Behalte die natürliche deutsche Erzählerstimme. Beginne ruhig, steigere nach dem Wendepunkt hörbar Dringlichkeit und Betonung. Nicht schreien oder Silben verschlucken.',
+    gain: 0.94,
+  },
+  'narrator-release': {
+    style: 'Behalte die natürliche deutsche Erzählerstimme. Beginne angespannt und deutlich, nimm nach dem Wendepunkt Tempo und Lautstärke zurück und ende leise und verständlich.',
+    gain: 0.9,
+  },
   'actor-quiet': {
     style: 'Behalte die individuelle Rollenstimme und ihre natürliche Tonlage. Sprich leise, vertraulich und verständlich. Kurze situativ passende Pausen, keine tonlosen Silben.',
     gain: 1,
@@ -61,7 +77,7 @@ export function narratorDirectionForScene(genre: string | undefined, scene: Narr
   const darkGenre = Boolean(genre && /thriller|mystery|noir|horror|düster|spannung/i.test(genre));
   // One narrated passage has one performance direction. In a multi-turn
   // scene keep the existing scene-level mix; individual takes have their own cues.
-  if (darkGenre && (!scene.speechTurns?.length || scene.speechTurns.filter(turn => turn.speakerId === 'narrator').length === 1)) {
+  if (!scene.speechTurns?.length || scene.speechTurns.filter(turn => turn.speakerId === 'narrator').length === 1) {
     const explicit = explicitNarratorDirection(darkGenre, narration);
     if (explicit) return explicit;
   }
@@ -79,6 +95,16 @@ export function narratorDirectionForScene(genre: string | undefined, scene: Narr
 }
 
 function explicitNarratorDirection(darkGenre: boolean, text: string): NarratorDirection | undefined {
+  // A single take can have a performance arc without splitting or changing its text.
+  // Only an authored transition between opposed cues authorizes this direction.
+  const cues = text.split(/\b(?:aber|doch|dann|danach|anschließend|plötzlich)\b/iu)
+    .map(part => actorDirectionForLine({ title: '' }, part))
+    .filter((cue): cue is NarratorDirection => cue !== undefined);
+  if (cues.length >= 2) {
+    const first = cues[0], last = cues[cues.length - 1];
+    if (first === 'actor-quiet' && last === 'actor-urgent') return darkGenre ? 'dark-escalating' : 'narrator-escalating';
+    if (first === 'actor-urgent' && last === 'actor-quiet') return darkGenre ? 'dark-release' : 'narrator-release';
+  }
   const cue = actorDirectionForLine({ title: '' }, text);
   if (cue === 'actor-sad') return 'narrator-sad';
   if (cue === 'actor-joyful') return 'narrator-joyful';

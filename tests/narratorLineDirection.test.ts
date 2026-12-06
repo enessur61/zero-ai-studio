@@ -49,3 +49,22 @@ test('new narrator cues use the existing typed server allowlist and do not atten
   assert.equal(narratorSceneGain('Drama', { ...scene, dialogueText: 'Hallo!' }), 1);
   assert.equal(narratorSceneGain('Drama', { ...scene, speechTurns: [{ speakerId: 'narrator', text: scene.narrationText }, { speakerId: 'mara', text: 'Hallo!' }] }), 1);
 });
+
+test('one narrator passage gets a rising performance direction when tension changes explicitly', async () => {
+  const { NARRATOR_DIRECTIONS, isNarratorDirection } = await import('../lib/narratorDirection.ts');
+  const scene = { title: 'Flur', soundCue: '', narrationText: 'Ganz leise sprach er, doch plötzlich begann der Alarm.' };
+  assert.equal(narratorDirectionForLine('Thriller', scene, scene.narrationText), 'dark-escalating');
+  assert.equal(narratorDirectionForScene('Thriller', scene), 'dark-escalating');
+  assert.equal(narratorDirectionForScene('Drama', scene), 'narrator-escalating');
+  assert.ok(isNarratorDirection('dark-escalating'));
+  assert.match(NARRATOR_DIRECTIONS['dark-escalating'].style, /Tiefe, dunkle/);
+  assert.match(NARRATOR_DIRECTIONS['narrator-escalating'].style, /natürliche deutsche Erzählerstimme/);
+});
+test('tension release preserves quiet ending and mixed-role gain rules', () => {
+  const scene = { title: 'Alarm', soundCue: '', narrationText: 'Der Alarm begann, dann sprach er ganz leise.' };
+  assert.equal(narratorDirectionForScene('Mystery', scene), 'dark-release');
+  assert.equal(narratorDirectionForLine('Drama', scene, scene.narrationText), 'narrator-release');
+  assert.equal(narratorSceneGain('Mystery', { ...scene, dialogueText: 'Hallo' }), 1);
+  assert.equal(narratorDirectionForLine('Mystery', scene, 'Der Alarm begann.'), 'urgent');
+  assert.equal(narratorDirectionForLine('Mystery', scene, 'Ganz leise sprach er.'), 'quiet');
+});

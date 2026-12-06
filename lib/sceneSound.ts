@@ -21,6 +21,32 @@ const cues: ReadonlyArray<[SceneSound, RegExp]> = [
 
 export const isSceneAmbience = (kind: SceneSound) => kind === 'rain' || kind === 'wind';
 
+/** Keep separated ambience windows, but union overlapping windows so the
+ * same sound bed never plays twice at the same time. Invalid times remain
+ * visible to the existing planner validation instead of being hidden by merging. */
+function addSceneSoundCue(found: SceneSoundCue[], cue: SceneSoundCue): void {
+  if (found.some(item => item.kind === cue.kind && item.atSec === cue.atSec && item.untilSec === cue.untilSec)) return;
+  if (!isSceneAmbience(cue.kind)) { found.push(cue); return; }
+  const valid = (item: SceneSoundCue) => Number.isFinite(item.atSec ?? 0) &&
+    (item.untilSec === undefined || Number.isFinite(item.untilSec) && item.untilSec > (item.atSec ?? 0));
+  if (!valid(cue)) { found.push(cue); return; }
+  let start = cue.atSec ?? 0, end = cue.untilSec ?? Infinity;
+  let first = found.length;
+  let explicitStart = cue.atSec !== undefined;
+  // Revisit earlier windows if a later window expands the union backwards.
+  for (let i = 0; i < found.length;) {
+    const item = found[i];
+    if (item.kind !== cue.kind || !valid(item) || (item.atSec ?? 0) > end || (item.untilSec ?? Infinity) < start) { i++; continue; }
+    start = Math.min(start, item.atSec ?? 0);
+    end = Math.max(end, item.untilSec ?? Infinity);
+    explicitStart = explicitStart && item.atSec !== undefined;
+    first = Math.min(first, i);
+    found.splice(i, 1);
+    i = 0;
+  }
+  found.splice(first, 0, { kind: cue.kind, ...(start !== 0 || explicitStart ? { atSec: start } : {}), ...(Number.isFinite(end) ? { untilSec: end } : {}) });
+}
+
 export function resolveSceneSounds(cue: string): SceneSoundCue[] {
   const found: SceneSoundCue[] = [];
   const phrases = cue.toLocaleLowerCase('de-DE').split(/[;\n!?]+|\.(?!\d)|\b(?:danach|dann|then|aber|but)\s+/u);
@@ -45,8 +71,8 @@ export function resolveSceneSounds(cue: string): SceneSoundCue[] {
       excluded = audiblePrefixEnd >= 0;
       const audiblePart = excluded ? part.slice(0, audiblePrefixEnd) : part;
       for (const [kind, pattern] of cues) {
-        if (!pattern.test(audiblePart) || found.some(item => item.kind === kind && (isSceneAmbience(kind) || item.atSec === atSec && item.untilSec === untilSec))) continue;
-        found.push({ kind, ...(atSec === undefined ? {} : { atSec }), ...(untilSec === undefined ? {} : { untilSec }) });
+        if (!pattern.test(audiblePart)) continue;
+        addSceneSoundCue(found, { kind, ...(atSec === undefined ? {} : { atSec }), ...(untilSec === undefined ? {} : { untilSec }) });
         if (found.length === 8) return found;
       }
     }
