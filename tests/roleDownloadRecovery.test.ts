@@ -96,3 +96,30 @@ test('unconfirmed job, result and archive writes retain prior durable state and 
   a.archived('asset-1');
   assert.deepEqual((await open()).read(), { archived: true, assetId: 'asset-1' });
 });
+
+test('provider result must identify a nonempty file with valid percent encoding', async () => {
+  const invalid = ['/file=', '/gradio_api/file=', '/file=%20', '/file=%ZZ', '/file=/tmp/%00voice.wav', '/file=/tmp/%5cvoice.wav', '/file=/tmp/%2e%2e%2fother.wav'];
+  for (const path of invalid) assert.equal(validRoleResultPath(path), false, path);
+  for (const path of ['/file=take.wav', '/gradio_api/file=/tmp/voice%20take.wav', '/file=/tmp/%C3%A4.wav']) assert.equal(validRoleResultPath(path), true, path);
+  const store = storage();
+  const a = await createRoleJobJournal('p', 'mara', 'Hallo', 'Vivian', store);
+  a.begin(); a.accepted('job');
+  for (const path of invalid) assert.throws(() => a.result(path), /nicht zugeordnet/);
+  assert.deepEqual(a.read(), { eventId: 'job' });
+  store.setItem(a.key, JSON.stringify({ version: 1, eventId: 'job', resultPath: '/file=' }));
+  assert.throws(() => a.read(), /Checkpoint ungültig/);
+});
+test('explicit checkpoint removal must be confirmed before a retry is possible', async () => {
+  const store = storage();
+  let drop = true;
+  const wrapped = { ...store, removeItem: (key: string) => { if (!drop) store.removeItem(key); } };
+  const a = await createRoleJobJournal('p', 'mara', 'Hallo', 'Vivian', wrapped);
+  a.begin();
+  assert.throws(() => a.clear(), /Checkpoint.*bestätigt/);
+  assert.deepEqual(a.read(), {});
+  assert.throws(() => a.begin());
+  drop = false;
+  a.clear(); assert.equal(a.read(), undefined);
+  a.begin(); a.accepted('job'); a.archived('asset-1');
+  a.clear(); assert.deepEqual(a.read(), { archived: true, assetId: 'asset-1' });
+});

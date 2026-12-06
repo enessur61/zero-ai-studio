@@ -60,6 +60,12 @@ export async function createRoleJobJournal(projectId: string, speakerId: string,
       if (!read()?.eventId) throw new Error('Sprachauftrag ohne bestätigte Auftrags-ID kann nicht abgeschlossen werden.');
       write({ archived: true, ...(assetId && { assetId }) });
     },
-    clear() { const current = read(); if (current && !current.archived) store().removeItem(key); },
+    clear() {
+      const current = read();
+      if (!current || current.archived) return;
+      const target = store();
+      target.removeItem(key);
+      if (target.getItem(key) !== null) throw new Error('Sprachauftrag-Checkpoint-Löschung konnte nicht bestätigt werden.');
+    },
   };
 }

@@ -19,6 +19,13 @@ export function assertPiperText(text: string, runtime: 'device' | 'piper'): void
  * This validates only path syntax, not the result bytes or provider authority. */
 export function validZeroGpuResultPath(value: unknown): value is string {
   if (typeof value !== 'string' || value.length > 4096 || !/^\/(?:gradio_api\/)?file=/.test(value) || /[?#\\\x00-\x20]/u.test(value)) return false;
+  // Validate the file component after one decoding step as well. Encoded
+  // spaces in real filenames remain supported; empty paths, malformed escapes
+  // and decoded control/backslash or traversal segments are not file identities.
+  let file: string;
+  try { file = decodeURIComponent(value.slice(value.indexOf('file=') + 5)); }
+  catch { return false; }
+  if (!file.trim() || /[\\\x00-\x1f\x7f]/u.test(file) || file.split('/').some(part => part === '.' || part === '..')) return false;
   const url = new URL(value, 'https://example.invalid');
   return url.origin === 'https://example.invalid' && url.pathname === value;
 }
