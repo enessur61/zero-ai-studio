@@ -87,7 +87,7 @@
     },
     {
       "id": "film-integration",
-      "files": ["lib/filmProductionPipeline.ts", "tests/filmProductionPipeline.test.ts"],
+      "files": ["lib/filmProductionPipeline.ts", "src/zero/compiler/persistedSceneContract.ts", "tests/filmProductionPipeline.test.ts"],
       "after": [
         "prompt",
         "routing",

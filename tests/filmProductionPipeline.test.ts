@@ -876,3 +876,54 @@ test('reported export duration must match the confirmed CFR timeline', async () 
   assert.equal(accepted.video.durationSec, expected);
   URL.revokeObjectURL(accepted.video.videoUrl);
 });
+
+test('saved production handoff preserves original direction, cast, model and reference consent', async () => {
+  const { resolveProductionSpecification } = await import('../lib/productionSpecification.ts');
+  const project: StudioProject = {
+    ...makeProject([makeScene(1, 8)]), characterIds: ['elias'], directorMode: 'ltx-full', directorVoice: 'qwen',
+    directorInput: { idea: '20 Sekunden lippensynchron animiert.', characterId: 'elias', offlineOnly: false,
+      generateImages: true, roleDialogue: true, mixProjectMusic: false, sendClipReferences: true, sendAudioReferences: true },
+    productionSpecification: resolveProductionSpecification('20 Sekunden Anime auf Deutsch'),
+  };
+  const changes: Partial<StudioProject>[] = [
+    { genre: 'Comedy' }, { characterIds: ['mara'] }, { directorMode: 'storyboard' }, { directorVoice: 'piper' },
+    { directorLocalRoleFallback: true }, { directorInput: undefined },
+    { directorInput: { ...project.directorInput!, idea: 'Ohne Lippenanimation.' } },
+    { directorInput: { ...project.directorInput!, sendAudioReferences: false } },
+    { directorInput: { ...project.directorInput!, allowOwnServerCpuMp4: true } },
+    { productionSpecification: { ...project.productionSpecification!, styles: ['cartoon'] } },
+    { productionSpecification: { ...project.productionSpecification!, language: 'en' } },
+  ];
+  for (const change of changes) {
+    await assert.rejects(runAutonomousFilmProduction({
+      createDraft: async () => ({ project }),
+      saveProject: async (_id, scenes) => ({ ...project, ...change, scenes }),
+      prepareFullClips: async () => assert.fail('changed production contract must stop new clip work'),
+      renderVideo: async () => assert.fail('changed production contract must stop rendering'),
+    }), /Produktionsauftrag/);
+  }
+});
+
+test('production identity is captured before a persistence callback can mutate the original project', async () => {
+  const project: StudioProject = { ...makeProject([makeScene(1, 8)]), directorVoice: 'qwen' };
+  await assert.rejects(runAutonomousFilmProduction({
+    createDraft: async () => ({ project }),
+    saveProject: async (_id, scenes) => { project.directorVoice = 'piper'; return { ...project, scenes }; },
+    prepareFullClips: async () => assert.fail('mutation must stop new clip work'),
+    renderVideo: async () => assert.fail('mutation must stop rendering'),
+  }), /Produktionsauftrag/);
+});
+
+test('ordinary persistence revisions and equivalent absent optional flags remain compatible', async () => {
+  const project: StudioProject = { ...makeProject([makeScene(1, 8)]), directorInput: {
+    idea: 'Film', characterId: '', offlineOnly: true, generateImages: false, roleDialogue: false, mixProjectMusic: false,
+  } };
+  const result = await runAutonomousFilmProduction({
+    createDraft: async () => ({ project }),
+    saveProject: async (_id, scenes) => ({ ...project, scenes, version: 2, status: 'Schnittbereit', targetDurationSec: 8,
+      directorLocalRoleFallback: false, directorInput: { ...project.directorInput!, sendClipReferences: false,
+        sendAudioReferences: false, allowOwnServerCpuMp4: false } }),
+    renderVideo: async () => makeVideo(8),
+  });
+  assert.equal(result.project.version, 2);
+});

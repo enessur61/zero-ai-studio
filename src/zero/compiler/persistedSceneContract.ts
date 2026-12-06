@@ -1,4 +1,4 @@
-import type { FilmScene } from '../../../src/types/zero.ts';
+import type { FilmScene, StudioProject } from '../../../src/types/zero.ts';
 import { sceneSpeechIdentity } from '../../../lib/sceneSpeech.ts';
 
 /** Explicit visual and sound identity before any new clip work. Exclude status
@@ -31,4 +31,19 @@ export function assertPersistedSceneMedia(expected: FilmScene, saved: FilmScene,
   if (saved.audioDataUrl && !sameSceneVoice(expected, saved)) {
     throw new Error(`Stimmenidentität in „${saved.title}“ wurde bei der Speicherung verändert. Kein Export gestartet.`);
   }
+}
+
+/** Capture the immutable production brief before asynchronous service calls.
+ * Scene timing, status, version and assets legitimately change during production.
+ * Optional legacy consent flags are false unless explicitly enabled. */
+export function productionProjectIdentity(project: StudioProject): string {
+  const input = project.directorInput;
+  const spec = project.productionSpecification;
+  return JSON.stringify([project.title, project.logline, project.genre, project.characterIds,
+    project.directorMode ?? null, project.directorVoice ?? null, project.directorLocalRoleFallback === true,
+    input ? [input.idea, input.characterId, input.offlineOnly, input.generateImages, input.roleDialogue,
+      input.mixProjectMusic, input.sendClipReferences === true, input.sendAudioReferences === true,
+      input.allowOwnServerCpuMp4 === true] : null,
+    spec ? [spec.version, spec.durationSec, spec.aspectRatio, spec.language, spec.quality, spec.qualityExplicit,
+      spec.requestedResolution, spec.styles, spec.styleSource, spec.excludedStyles] : null]);
 }

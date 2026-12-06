@@ -1,6 +1,6 @@
 import { productionExportAspect, productionExportResolution } from './productionSpecification.ts';
 import { VIDEO_EXPORT_FPS, confirmPersistedVideoFramePlan, assertReportedVideoFrameDuration } from './videoFramePlan.ts';
-import { assertPersistedSceneMedia, samePreparedScene, sameSceneVoice } from '../src/zero/compiler/persistedSceneContract.ts';
+import { assertPersistedSceneMedia, productionProjectIdentity, samePreparedScene, sameSceneVoice } from '../src/zero/compiler/persistedSceneContract.ts';
 import { compileProductionGraph, MAX_PRODUCTION_SECONDS } from './productionGraph.ts';
 import { sceneSpeechIdentity, sceneSpeechText } from './sceneSpeech.ts';
 import { MAX_VIDEO_EXPORT_BYTES } from './videoValidation.ts';
@@ -96,6 +96,7 @@ export async function runAutonomousFilmProduction(
   // or clips. This does not grant provider access or establish archive validity.
   const productionMode = services.prepareFullClips ? 'full-clips' : services.loadArchivedClips ? 'archive-cut' : 'storyboard';
   compileProductionGraph(project.scenes, productionMode);
+  const expectedProjectIdentity = productionProjectIdentity(project);
 
   const warnings = (draft.imageGenerationWarnings ?? []).filter(
     (warning): warning is string => typeof warning === 'string' && warning.trim().length > 0,
@@ -253,6 +254,9 @@ export async function runAutonomousFilmProduction(
     if (productionExportAspect(savedProject.productionSpecification) !== productionExportAspect(project.productionSpecification) ||
         productionExportResolution(savedProject.productionSpecification) !== productionExportResolution(project.productionSpecification)) {
       throw new Error('Das gespeicherte Ausgabeformat weicht vom geplanten Export ab. ZERO stoppt vor der Clip-Produktion.');
+    }
+    if (productionProjectIdentity(savedProject) !== expectedProjectIdentity) {
+      throw new Error('Der gespeicherte Produktionsauftrag (Regie, Figuren, Modellwahl oder Freigaben) wurde verändert. ZERO stoppt vor der Clip-Produktion.');
     }
     if (!Array.isArray(savedProject.scenes) || savedProject.scenes.length !== persistedScenes.length) {
       throw new Error('Die Serverspeicherung hat nicht alle Filmszenen bestätigt. ZERO stoppt vor dem Export, damit kein unvollständiger Film entsteht.');
