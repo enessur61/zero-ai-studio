@@ -83,6 +83,8 @@ const roleScene = (id: string, text = 'Wer ist da?'): FilmScene => ({
   ], audioDataUrl: 'data:audio/wav;base64,b2xk', voiceover: { modelId: 'alt', sourceText: 'alt' },
 });
 const wav = 'data:audio/wav;base64,YQ==';
+// Different logical recordings must not masquerade as aliases of identical bytes.
+const takeWav = (key: string) => 'data:audio/wav;base64,' + Buffer.from(key).toString('base64');
 const roleProject = (scenes: FilmScene[], assets: ProjectAsset[] = []) => ({ id: 'episode', version: 1, scenes, assets });
 
 test('automatic character takes are archived and reused without changing the narrator', async () => {
@@ -114,7 +116,7 @@ test('a stopped cast keeps completed recordings available for the next run', asy
   let project = roleProject([roleScene('s1'), roleScene('s2', 'Ich bin hier.')]);
   let requests = 0;
   const io = {
-    synthesize: async () => { requests++; return wav; },
+    synthesize: async () => { requests++; return takeWav('take-' + requests); },
     save: async (input: Pick<ProjectAsset, 'type' | 'title' | 'url' | 'modelId' | 'sourceText' | 'voiceLabel'>) => {
       const asset = { ...input, id: 'take' + requests, createdAt: '2026-12-04' };
       project = { ...project, assets: [...project.assets, asset] };
@@ -157,7 +159,7 @@ test('resume repairs a linked Qwen recording from a different role without regen
   const scene = roleScene('s1');
   scene.speechTurns![1].audioAssetId = 'wrong';
   const wrong: ProjectAsset = { id: 'wrong', type: 'audio', title: 'Wrong role', url: wav, sourceText: 'Wer ist da?', modelId: QWEN_ROLE_MODEL, voiceLabel: qwenRoleLabel('other', 'Ryan'), createdAt: '2026-12-04' };
-  const correct: ProjectAsset = { ...wrong, id: 'correct', voiceLabel: qwenRoleLabel('mara', 'Vivian') };
+  const correct: ProjectAsset = { ...wrong, id: 'correct', url: takeWav('correct'), voiceLabel: qwenRoleLabel('mara', 'Vivian') };
   const project = roleProject([scene], [wrong, correct]);
   const result = await prepareQwenCast(project, () => 'Ryan', {
     synthesize: async () => assert.fail('Exact saved role take must be reused'),
@@ -187,7 +189,7 @@ test('80-second ensemble resumes both cast and scene archives after quota interr
   const io = {
     synthesize: async (turn: NonNullable<FilmScene['speechTurns']>[number], voice: 'Vivian' | 'Ryan') => {
       assert.equal(voice, turn.speakerId === 'mara' ? 'Vivian' : 'Ryan');
-      requests.push(turn.text); return wav;
+      requests.push(turn.text); return takeWav(turn.text);
     },
     save: async (input: Pick<ProjectAsset, 'type' | 'title' | 'url' | 'modelId' | 'sourceText' | 'voiceLabel'>) => {
       const asset = {...input, id: 'take-' + requests.length, createdAt: '2026-12-04'};
@@ -231,7 +233,7 @@ test('opted-in Qwen narration archives both narrator and character, and resumes 
   const voice = (id: string) => id === 'narrator' ? 'Ryan' as const : 'Vivian' as const;
   const io = {
     synthesize: async (turn: NonNullable<FilmScene['speechTurns']>[number], v: 'Vivian' | 'Ryan') => {
-      assert.equal(v, voice(turn.speakerId)); calls.push(turn.speakerId); return wav;
+      assert.equal(v, voice(turn.speakerId)); calls.push(turn.speakerId); return takeWav(turn.speakerId);
     },
     save: async (input: Pick<ProjectAsset, 'type' | 'title' | 'url' | 'modelId' | 'sourceText' | 'voiceLabel'>) => {
       const asset = {...input, id: 'take-' + calls.length, createdAt: '2026-12-04'};
@@ -253,7 +255,7 @@ test('role labels cannot bypass role validation through missing model metadata',
   const scene = roleScene('s1');
   scene.speechTurns![1].audioAssetId = 'wrong';
   const wrong: ProjectAsset = { id: 'wrong', type: 'audio', title: 'Wrong', url: wav, sourceText: 'Wer ist da?', voiceLabel: qwenRoleLabel('other', 'Ryan'), createdAt: '2026-12-04' };
-  const correct: ProjectAsset = { ...wrong, id: 'correct', modelId: QWEN_ROLE_MODEL, voiceLabel: qwenRoleLabel('mara', 'Vivian') };
+  const correct: ProjectAsset = { ...wrong, id: 'correct', url: takeWav('correct'), modelId: QWEN_ROLE_MODEL, voiceLabel: qwenRoleLabel('mara', 'Vivian') };
   const result = await prepareQwenCast(roleProject([scene], [wrong, correct]), () => 'Ryan', { synthesize: async () => assert.fail(), save: async () => assert.fail() }, undefined, 0);
   assert.equal(result.scenes[0].speechTurns![1].audioAssetId, 'correct');
 });

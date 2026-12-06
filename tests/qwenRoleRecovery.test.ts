@@ -1,0 +1,142 @@
+import assert from 'node:assert/strict';
+import { test, type TestContext } from 'node:test';
+import { prepareQwenCast, QWEN_ROLE_MODEL, qwenRoleLabel } from '../lib/zeroGpuVoice.ts';
+import { createRoleJobJournal } from '../src/zero/memory/roleJobJournal.ts';
+import type { FilmScene, ProjectAsset } from '../src/types/zero.ts';
+
+const wav = (text: string) => 'data:audio/wav;base64,' + Buffer.from(text).toString('base64');
+const scene = (index: number, text: string, audioAssetId?: string): FilmScene => ({
+  id: `s${index}`, index, title: `Szene ${index}`, location: 'Ort', timeOfDay: 'Nacht', durationSec: 8,
+  cameraMovement: 'Statisch', characterIds: ['mara'], narrationText: '', dialogueText: text, subtitleText: text,
+  speechTurns: [{ speakerId: 'mara', text, ...(audioAssetId && { audioAssetId }) }],
+  soundCue: '', imagePrompt: 'Flur', videoPrompt: 'Mara spricht', status: 'Entwurf',
+});
+function fixture(t: TestContext) {
+  const values = new Map<string, string>();
+  const storage = { getItem: (key: string) => values.get(key) ?? null,
+    setItem: (key: string, value: string) => { values.set(key, value); },
+    removeItem: (key: string) => { values.delete(key); } };
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: storage });
+  t.after(() => {
+    if (previous) Object.defineProperty(globalThis, 'localStorage', previous);
+    else Reflect.deleteProperty(globalThis, 'localStorage');
+  });
+  return { storage, values };
+}
+const project = (scenes: FilmScene[], assets: ProjectAsset[] = []) => ({ id: 'episode', version: 1, scenes, assets });
+const voice = () => 'Vivian' as const;
+const archived = (id: string, text: string, url = wav(text)): ProjectAsset => ({
+  id, type: 'audio', title: 'Take', url, modelId: QWEN_ROLE_MODEL, sourceText: text,
+  voiceLabel: qwenRoleLabel('mara', 'Vivian'), createdAt: '2026-12-06',
+});
+
+test('a later accepted role job is recovered and saved before earlier new synthesis, preserving the cut order', async t => {
+  const { storage } = fixture(t);
+  const later = await createRoleJobJournal('episode', 'mara', 'Zweiter Satz.', 'Vivian', storage);
+  later.begin(); later.accepted('accepted'); later.result('/gradio_api/file=/anon/example.wav');
+  let saved = project([scene(1, 'Erster Satz.'), scene(2, 'Zweiter Satz.'), scene(3, 'Zweiter Satz.')]);
+  const calls: string[] = [];
+  const result = await prepareQwenCast(saved, voice, {
+    synthesize: async (turn, selected, _signal, journal) => {
+      assert.equal(selected, 'Vivian'); assert.ok(journal);
+      if (turn.text === 'Zweiter Satz.') {
+        assert.equal(journal.read()?.eventId, 'accepted');
+        assert.equal(journal.read()?.resultPath, '/gradio_api/file=/anon/example.wav');
+        calls.push('resume');
+      } else {
+        assert.equal(journal.read(), undefined);
+        assert.equal(saved.assets[0]?.sourceText, 'Zweiter Satz.');
+        journal.begin(); journal.accepted('new'); calls.push('new');
+      }
+      return wav(turn.text);
+    },
+    save: async input => {
+      calls.push('save:' + input.sourceText);
+      const asset = { ...input, id: 'take-' + saved.assets.length, createdAt: '2026-12-06' };
+      saved = { ...saved, version: saved.version + 1, assets: [...saved.assets, asset] };
+      return { asset, project: saved };
+    },
+  }, undefined, 1, false, true);
+  assert.deepEqual(calls, ['resume', 'save:Zweiter Satz.', 'new', 'save:Erster Satz.']);
+  assert.deepEqual(result.scenes.map(s => s.speechTurns![0].audioAssetId), ['take-1', 'take-0', 'take-0']);
+  assert.deepEqual(result.scenes.map(s => s.dialogueText), ['Erster Satz.', 'Zweiter Satz.', 'Zweiter Satz.']);
+  assert.deepEqual(later.read(), { archived: true });
+});
+
+test('a later unknown or corrupt reservation blocks earlier new requests before any writes', async t => {
+  const { storage, values } = fixture(t);
+  const later = await createRoleJobJournal('episode', 'mara', 'Zweiter Satz.', 'Vivian', storage);
+  const input = project([scene(1, 'Erster Satz.'), scene(2, 'Zweiter Satz.')]);
+  const io = { synthesize: async () => assert.fail('unexpected synthesis'), save: async () => assert.fail('unexpected save') };
+  later.begin();
+  await assert.rejects(prepareQwenCast(input, voice, io, undefined, 12, false, true), /unbestätigt/);
+  values.set(later.key, '{');
+  await assert.rejects(prepareQwenCast(input, voice, io, undefined, 12, false, true), /beschädigt/);
+});
+
+test('accepted recovery can finish with zero new-take budget even when an earlier recording is missing', async t => {
+  const { storage } = fixture(t);
+  const pending = await createRoleJobJournal('episode', 'mara', 'Zweiter Satz.', 'Vivian', storage);
+  pending.begin(); pending.accepted('accepted');
+  let saved = project([scene(1, 'Erster Satz.'), scene(2, 'Zweiter Satz.')]);
+  const calls: string[] = [];
+  await assert.rejects(prepareQwenCast(saved, voice, {
+    synthesize: async (turn, _voice, _signal, journal) => {
+      calls.push(turn.text); assert.equal(journal?.read()?.eventId, 'accepted'); return wav(turn.text);
+    },
+    save: async input => {
+      const asset = { ...input, id: 'recovered', createdAt: '2026-12-06' };
+      saved = { ...saved, version: 2, assets: [asset] }; return { project: saved, asset };
+    },
+  }, undefined, 0, false, true), /Durchlaufs/);
+  assert.deepEqual(calls, ['Zweiter Satz.']);
+  assert.equal(saved.assets[0]?.id, 'recovered');
+});
+
+test('failure while recovering a later accepted job prevents fresh synthesis and leaves the job resumable', async t => {
+  const { storage } = fixture(t);
+  const pending = await createRoleJobJournal('episode', 'mara', 'Zweiter Satz.', 'Vivian', storage);
+  pending.begin(); pending.accepted('accepted');
+  const calls: string[] = [];
+  await assert.rejects(prepareQwenCast(project([scene(1, 'Erster Satz.'), scene(2, 'Zweiter Satz.')]), voice, {
+    synthesize: async turn => { calls.push(turn.text); throw Error('download interrupted'); },
+    save: async () => assert.fail('no completed recording'),
+  }, undefined, 12, false, true), /download interrupted/);
+  assert.deepEqual(calls, ['Zweiter Satz.']); assert.deepEqual(pending.read(), { eventId: 'accepted' });
+});
+
+test('exact archive reuse needs no available browser journal or provider', async t => {
+  const { storage } = fixture(t);
+  const old = await createRoleJobJournal('episode', 'mara', 'Hier.', 'Vivian', storage);
+  old.begin();
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, get() { throw Error('unavailable storage'); } });
+  const result = await prepareQwenCast(project([scene(1, 'Hier.')], [archived('known', 'Hier.')]), voice, {
+    synthesize: async () => assert.fail('archived'), save: async () => assert.fail('archived'),
+  }, undefined, 0, false, true);
+  assert.equal(result.scenes[0].speechTurns![0].audioAssetId, 'known');
+});
+
+test('contradictory explicitly linked archive alias blocks synthesis before an earlier missing turn', async () => {
+  const known = archived('known', 'Zweiter Satz.');
+  const conflict = { ...known, id: 'alias', sourceText: 'Falscher Satz.' };
+  await assert.rejects(prepareQwenCast(project([scene(1, 'Erster Satz.'), scene(2, 'Zweiter Satz.', 'known')], [known, conflict]), voice, {
+    synthesize: async () => assert.fail('ambiguous archive'), save: async () => assert.fail('ambiguous archive'),
+  }), /Widersprüchliche Archivdaten/);
+});
+
+test('invalid audio envelope is not saved and contradictory save acknowledgement does not authorize another take', async () => {
+  const input = project([scene(1, 'Erster Satz.'), scene(2, 'Zweiter Satz.')]);
+  await assert.rejects(prepareQwenCast(input, voice, {
+    synthesize: async () => 'data:audio/wav;base64,invalid', save: async () => assert.fail('invalid audio'),
+  }), /Ungültige Qwen-Sprachaufnahme/);
+  let calls = 0;
+  await assert.rejects(prepareQwenCast(input, voice, {
+    synthesize: async turn => { calls++; return wav(turn.text); },
+    save: async data => {
+      const asset = { ...data, id: 'saved', createdAt: '2026-12-06' };
+      return { asset, project: { ...input, assets: [asset, { ...asset, id: 'alias', sourceText: 'Andere Zeile' }] } };
+    },
+  }), /nicht im Projekt bestätigt/);
+  assert.equal(calls, 1);
+});
