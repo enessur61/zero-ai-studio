@@ -182,7 +182,7 @@ export function drawNarrativeScene3d(ctx:CanvasRenderingContext2D,width:number,h
   const authoredFace=/Mimikspur:/iu.test(actorContext);
   const gesture=speechGesture(actorContext,action,actorMouth);
   const gait=action==='walk'?(walkProfile?pose.stride/0.11:Math.sin(t*2*Math.PI)):0,bob=action==='walk'?Math.abs(gait)*0.025:Math.sin(t*Math.PI)*0.008;
-  const body=actorKey?actorBodyAt(actorContext,p,action,authoredBody?actorMouth:clamp(actorMouth*expression)):undefined,crouch=(body?.crouch??0)*0.18;
+  const body=actorKey?actorBodyAt(actorContext,p,action,authoredBody?actorMouth:clamp(actorMouth*expression),duration):undefined,crouch=(body?.crouch??0)*0.18;
   const ground=body?groundContactMode(actorContext,action):undefined;
   const stanceDrop=placement?.feet?.length?0.035:0;
   const hip:Vec=[x,0.94+bob-crouch-stanceDrop,z],shoulder:Vec=[x+reaction.lean*0.7+(body?.lean??0)*0.18,1.48+bob+reaction.alert*0.035-crouch-stanceDrop,z-reaction.alert*0.055];

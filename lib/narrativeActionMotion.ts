@@ -97,7 +97,7 @@ export function drawNarrativeAction(ctx: CanvasRenderingContext2D, width: number
   const authoredFace=/Mimikspur:/iu.test(context);
   const amplitude=Number.isFinite(mouthOpen)?Math.max(0,Math.min(1,mouthOpen*expression)):0;
   const faceTrack = actorFaceAt(context, progress, characterKey && action === 'speak' ? (authoredFace?mouthOpen:amplitude) : 0);
-  const body = characterKey ? actorBodyAt(context, progress, action, authoredBody?mouthOpen:amplitude) : undefined;
+  const body = characterKey ? actorBodyAt(context, progress, action, authoredBody?mouthOpen:amplitude,durationSec) : undefined;
   const ground = body ? groundContactMode(context, action) : undefined;
   const upperX = x + s * (reaction.lean + (body?.lean ?? 0) * 0.10), headX = upperX + s * (reaction.gaze + (faceTrack?.head ?? 0) * 0.035);
   const crouch = s * (body?.crouch ?? 0) * 0.10;

@@ -1,5 +1,6 @@
 import { compileEnsemble } from '../lib/ensembleStage.mjs';
 import { MAX_BVH_BYTES, bvhToDenseBodyCue, canAttachBvh, attachBvhCue } from '../lib/bvhMotionImport.mjs';
+import { appendImportedMotionTiming } from '../lib/motionPlayback.mjs';
 import { resolveNarrativeAction } from '../lib/narrativeActionMotion.ts';
 import { useStudioDraft } from '../lib/useStudioDraft.ts';
 import { useEffect, useRef, useState } from 'react';
@@ -767,12 +768,18 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
       // Refuse existing stored clips even while their object URLs are being restored.
       if (await loadSceneVideoClip(projectId, scene.id)) throw new Error('BVH: vorhandener Archivclip bleibt unverändert.');
       if (!current() || productionRevisionRef.current.revision !== revision) return;
-      const imported = bvhToDenseBodyCue(await file.text(), 7800 - scene.videoPrompt.length - 3);
+      const action = resolveNarrativeAction(scene.videoPrompt);
+      const timedMotion = action === 'speak' || action === 'reaction';
+      const imported = bvhToDenseBodyCue(await file.text(), 7800 - scene.videoPrompt.length - (timedMotion ? 40 : 3));
       if (!current() || productionRevisionRef.current.revision !== revision) return;
-      const videoPrompt = attachBvhCue(scene.videoPrompt, imported.cue);
+      const timedCue = appendImportedMotionTiming(imported.cue, imported.durationSec, action);
+      const videoPrompt = attachBvhCue(scene.videoPrompt, timedCue);
       setScenes(previous => previous.map(item => item === scene && canAttachBvh(item, currentProject) ? { ...item, videoPrompt } : item));
       setResult(null);
-      setClipNotice(`BVH: ${imported.frames} Frames → ${imported.keyframes} Bewegungs-Keyframes / ${imported.channels} Kanäle. Auf Szenenlänge skaliert; keine Originaldatei hochgeladen. Timeline-Speicherung abwarten.`);
+      const timingNotice = timedCue === imported.cue ? 'Auf Szenenlänge skaliert.'
+        : imported.durationSec > scene.durationSec ? 'Vollständige Bewegung weich auf den kürzeren Schnitt angepasst.'
+        : 'Quelltempo und weiche Zwischenposen; am Ende bleiben die importierten Körperoffsets stehen.';
+      setClipNotice(`BVH: ${imported.frames} Frames → ${imported.keyframes} Bewegungs-Keyframes / ${imported.channels} Kanäle. ${timingNotice} Keine Originaldatei hochgeladen. Timeline-Speicherung abwarten.`);
     } catch (error) {
       if (current()) setError(error instanceof Error ? error.message : 'BVH konnte nicht importiert werden.');
     } finally {
@@ -1331,7 +1338,7 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
                           void handleImportMotion(scene, file);
                         }}
                         className="mt-1 block w-full text-xs text-slate-300 file:mr-3 file:rounded-lg file:border-0 file:bg-emerald-700 file:px-3 file:py-2 file:text-white" />
-                      <span className="block text-[10px] text-slate-400">Nur eigene oder freigegebene Bewegungsdaten. Bis zu 240 kompakte Bewegungs-Keyframes werden als Szenenregie gespeichert; bei späterer KI-Produktion können sie Teil des Prompts sein.</span>
+                      <span className="block text-[10px] text-slate-400">Nur eigene oder freigegebene Bewegungsdaten. Bis zu 240 kompakte Bewegungs-Keyframes werden als Szenenregie gespeichert. Dialog/Reaktion: Originaltempo, soweit die Schnittdauer reicht, mit weichen Zwischenposen; Gehen bleibt auf die Szene skaliert. Bei späterer KI-Produktion können die Daten Teil des Prompts sein.</span>
                     </label>}
                     <label className="block text-xs text-slate-400">
                       Vorhandenen Videoclip zu dieser Szene hinzufügen (MP4/WebM, max. 100 MB)
