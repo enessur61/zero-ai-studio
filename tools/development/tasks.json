@@ -139,7 +139,8 @@
         "lib/castTimeline.mjs",
         "lib/castTimeline.d.mts",
         "tests/castTimeline.test.mjs",
-        "tests/castTimelinePersistence.test.mjs"
+        "tests/castTimelinePersistence.test.mjs",
+        "tests/castFitClock.test.mjs"
       ],
       "tests": [
         "tests/cpuMp4Selection.test.ts",
@@ -176,7 +177,8 @@
         "tests/ensembleStage.test.mjs",
         "tests/ensembleRenderer.test.mjs",
         "tests/castTimeline.test.mjs",
-        "tests/castTimelinePersistence.test.mjs"
+        "tests/castTimelinePersistence.test.mjs",
+        "tests/castFitClock.test.mjs"
       ]
     },
     {
@@ -210,7 +212,8 @@
         "lib/castTimeline.mjs",
         "lib/castTimeline.d.mts",
         "tests/castTimeline.test.mjs",
-        "tests/castTimelinePersistence.test.mjs"
+        "tests/castTimelinePersistence.test.mjs",
+        "tests/castFitClock.test.mjs"
       ],
       "after": [
         "prompt",
@@ -229,7 +232,8 @@
         "tests/productionHandoff.test.ts",
         "tests/dataFilm.test.mjs",
         "tests/castTimeline.test.mjs",
-        "tests/castTimelinePersistence.test.mjs"
+        "tests/castTimelinePersistence.test.mjs",
+        "tests/castFitClock.test.mjs"
       ]
     },
     {
@@ -317,7 +321,8 @@
         "lib/castTimeline.mjs",
         "lib/castTimeline.d.mts",
         "tests/castTimeline.test.mjs",
-        "tests/castTimelinePersistence.test.mjs"
+        "tests/castTimelinePersistence.test.mjs",
+        "tests/castFitClock.test.mjs"
       ],
       "tests": [
         "tests/filmVoicePreparation.test.ts",
@@ -338,7 +343,8 @@
         "tests/audioDrivenContract.test.ts",
         "tests/directorVoiceTools.test.ts",
         "tests/castTimeline.test.mjs",
-        "tests/castTimelinePersistence.test.mjs"
+        "tests/castTimelinePersistence.test.mjs",
+        "tests/castFitClock.test.mjs"
       ]
     },
     {

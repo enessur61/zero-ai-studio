@@ -1,3 +1,4 @@
+import { createCastFitTracker, type CastPlaybackClock, type CastTimeline } from './castTimeline.mjs';
 import type { FittedVoiceTiming } from './videoAudioMix.ts';
 
 /** Shorten slightly overlong speech using waveform-aligned overlapping blocks. */
@@ -6,7 +7,8 @@ export function fitVoiceAudioBuffer(
   buffer: AudioBuffer,
   timing: FittedVoiceTiming,
   signal?: AbortSignal,
-): { buffer: AudioBuffer; timing: FittedVoiceTiming } {
+  verifiedCast?: CastTimeline,
+): { buffer: AudioBuffer; timing: FittedVoiceTiming; castClock?: CastPlaybackClock } {
   if (timing.playbackRate <= 1) return { buffer, timing };
   const { sampleRate, numberOfChannels } = buffer;
   const start = Math.floor((timing.sourceOffsetSec ?? 0) * sampleRate);
@@ -24,10 +26,14 @@ export function fitVoiceAudioBuffer(
   const sampleStep = Math.max(1, Math.floor(sampleRate / 8000));
   const candidateStep = Math.max(1, Math.floor(sampleRate / 3000));
   const stride = (end - start) / outputLength;
+  const tracker = verifiedCast && numberOfChannels === 1
+    ? createCastFitTracker(verifiedCast, sampleRate, buffer.length, outputLength) : undefined;
 
   for (let channel = 0; channel < numberOfChannels; channel++) {
     outputChannels[channel].set(inputChannels[channel].subarray(start, start + window));
   }
+
+  tracker?.write(0, start, window, 0);
 
   for (let offset = hop; offset < outputLength; offset += hop) {
     signal?.throwIfAborted();
@@ -83,11 +89,14 @@ export function fitVoiceAudioBuffer(
       }
       destination.set(input.subarray(selected + overlap, selected + length), offset + overlap);
     }
+    tracker?.write(offset, selected, length, Math.min(hop, length));
     if (offset + length === outputLength) break;
   }
 
+  const castClock = tracker?.finish();
   return {
     buffer: output,
+    ...(castClock ? { castClock } : {}),
     timing: { ...timing, playbackRate: 1, sourceOffsetSec: 0, durationSec: output.duration, sourceDurationSec: output.duration },
   };
 }

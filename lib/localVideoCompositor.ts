@@ -6,7 +6,7 @@ import { isSceneAmbience, renderSceneSoundBed, planSceneSound, resolveSceneSound
 import { cinematicCamera, hasActorDialogue, mouthAtFrame, speechMouthFrames, sceneTransitionAlphas } from './cinematicMotion.ts';
 import { planSceneEdit } from './filmStyleIntent.ts';
 import { sceneSpeechText, castSpeechSignature, CAST_VOICE_MODEL } from './sceneSpeech.ts';
-import { castFrameVoice, verifyCastTimeline, type CastTimeline } from './castTimeline.mjs';
+import { castFrameVoice, verifyCastTimeline, type CastPlaybackClock } from './castTimeline.mjs';
 import { compileEnsemble, ensembleSingleSpeaker, type EnsembleVoice } from './ensembleStage.mjs';
 import { resolveNarrativeAction } from './narrativeActionMotion.ts';
 import { narratorSceneGain, narratorDirectionForScene, type NarratorDirection } from './narratorDirection.ts';
@@ -455,7 +455,7 @@ export async function renderTimelineVideo(
   const voiceAutomation: Array<{ param: AudioParam; points: GainPoint[] }> = [];
   const voiceSubtitleWindows = new Map<number, ReturnType<typeof voiceCaptionWindow>>();
   const voiceMouthByScene = new Map<number, Float32Array>();
-  const ensembleMouthByScene = new Map<number, {speakerId?:string;frames:Float32Array;timeline?:CastTimeline;timing?:{durationSec:number;playbackRate:number;sourceOffsetSec?:number};ids?:string[]}>();
+  const ensembleMouthByScene = new Map<number, {speakerId?:string;frames:Float32Array;timeline?:CastPlaybackClock;timing?:{durationSec:number;playbackRate:number;sourceOffsetSec?:number};ids?:string[]}>();
   const ensembleVoiceAt = (index:number,frame:number):EnsembleVoice|undefined => {
     const voice=ensembleMouthByScene.get(index);
     if(voice?.timeline&&voice.timing&&voice.ids)return castFrameVoice(voice.timeline,voice.timing,voice.frames,frame,fps,voice.ids);
@@ -527,7 +527,13 @@ export async function renderTimelineVideo(
               continue;
             }
             assertCompleteVoiceTiming(fit, options.requireSceneVoiceovers === true, sc.title);
-            const { buffer: fittedBuffer, timing: voiceTiming } = fitVoiceAudioBuffer(audioCtx, voiceBuf, fit, renderSignal);
+            const spoken = sceneSpeechText(sc);
+            const ensembleEligible = !options.requireFullSceneClips && !sc.videoUrl && !sc.imageUrl && sc.speechTurns?.length && compileEnsemble(sc.videoPrompt,sc.characterIds,resolveNarrativeAction(sc.videoPrompt));
+            const verifiedCast=ensembleEligible && sc.speechTurns && sc.voiceover?.modelId===CAST_VOICE_MODEL &&
+              sc.voiceover.castSignature===castSpeechSignature(sc.speechTurns) && sc.voiceover.sourceText===spoken
+              ? await verifyCastTimeline(sc.voiceover.castTimeline,sc.speechTurns,voiceUrl,voiceBuf):undefined;
+            throwIfAborted();
+            const { buffer: fittedBuffer, timing: voiceTiming, castClock } = fitVoiceAudioBuffer(audioCtx, voiceBuf, fit, renderSignal, verifiedCast);
             const quality = inspectVoiceBuffer(fittedBuffer);
             if (quality.nearFullScaleFraction > 0.005) mediaWarnings.push(`Sprecheraufnahme „${sc.title}“ enthält viele Spitzen nahe Vollaussteuerung. Bereits vorhandene Verzerrungen sind nicht automatisch reparierbar.`);
             const voiceSource = audioCtx.createBufferSource();
@@ -552,15 +558,11 @@ export async function renderTimelineVideo(
             // Read only decoded dialogue PCM, before recorder.start(), with no additional fetch.
             if (typeof fittedBuffer.getChannelData === 'function') {
               const actorDialogue = hasActorDialogue(sc) && sc.characterIds?.length === 1;
-              const spoken = sceneSpeechText(sc);
-              const ensembleEligible = !options.requireFullSceneClips && !sc.videoUrl && !sc.imageUrl && sc.speechTurns?.length && compileEnsemble(sc.videoPrompt,sc.characterIds,resolveNarrativeAction(sc.videoPrompt));
               const ensembleSpeaker = ensembleEligible && sc.speechTurns?ensembleSingleSpeaker(sc,castSpeechSignature(sc.speechTurns),spoken,CAST_VOICE_MODEL):undefined;
-              // WSOLA blends source blocks; do not pretend its output has a linear source clock.
-              const castTimeline=ensembleEligible && sc.speechTurns && sc.voiceover?.modelId===CAST_VOICE_MODEL &&
-                sc.voiceover.castSignature===castSpeechSignature(sc.speechTurns) && sc.voiceover.sourceText===spoken &&
-                fittedBuffer===voiceBuf && Math.abs(voiceTiming.offsetSec-timing.startSec)<1e-6
-                ? await verifyCastTimeline(sc.voiceover.castTimeline,sc.speechTurns,voiceUrl,voiceBuf):undefined;
-              throwIfAborted();
+              // Use the immutable source clock for unchanged audio, otherwise the
+              // request-local provenance of the exact selected WSOLA blocks.
+              const castTimeline=Math.abs(voiceTiming.offsetSec-timing.startSec)<1e-6
+                ? (fittedBuffer===voiceBuf?verifiedCast:castClock):undefined;
               const spokenCaption = Boolean(spoken.trim()) && (sc.subtitleText?.trim() || spoken).replace(/\s+/gu, ' ') === spoken.replace(/\s+/gu, ' ');
               if (actorDialogue || ensembleSpeaker || castTimeline || spokenCaption) {
                 const frames = speechMouthFrames(fittedBuffer, voiceTiming.durationSec, voiceTiming.playbackRate, fps, voiceTiming.sourceOffsetSec);
