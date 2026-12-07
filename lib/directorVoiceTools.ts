@@ -70,6 +70,7 @@ export async function reviewDirectorVoiceTimeline<T extends SceneSpeech & { titl
   scenes: readonly T[], framePlan: readonly VideoFramePlanEntry[],
   decode: (url: string, signal?: AbortSignal) => Promise<AudioBuffer>,
   audioClipDuration: (scene: T) => number | undefined, signal?: AbortSignal,
+  reviewAudioDriven?: (scene: T, decoded: AudioBuffer, frameDurationSec: number, clipDurationSec: number, signal?: AbortSignal) => Promise<void>,
 ): Promise<void> {
   signal?.throwIfAborted();
   if (framePlan.length !== scenes.length) throw new Error('Sprach-Timeline kann nicht geprüft werden.');
@@ -86,7 +87,10 @@ export async function reviewDirectorVoiceTimeline<T extends SceneSpeech & { titl
     if (!hasUsableVoiceSignal(decoded, fit)) throw new Error(`„${scene.title}“: kein hörbares Sprachsignal.`);
     assertCompleteVoiceTiming(fit, true, scene.title);
     const duration = audioClipDuration(scene);
-    if (duration !== undefined) audioDrivenSceneFormat(decoded, frame.durationSec, duration);
+    if (duration !== undefined) {
+      audioDrivenSceneFormat(decoded, frame.durationSec, duration);
+      await reviewAudioDriven?.(scene, decoded, frame.durationSec, duration, signal);
+    }
   }
   signal?.throwIfAborted();
 }

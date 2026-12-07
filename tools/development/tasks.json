@@ -163,7 +163,9 @@
         "tests/castAudioHandoff.test.mjs",
         "lib/castDialogueGap.mjs",
         "lib/castDialogueGap.d.mts",
-        "tests/castDialogueGap.test.mjs"
+        "tests/castDialogueGap.test.mjs",
+        "lib/mixedActorAudio.ts",
+        "tests/mixedActorAudio.test.mjs"
       ],
       "tests": [
         "tests/cpuMp4Selection.test.ts",
@@ -212,7 +214,8 @@
         "tests/castLoudness.test.mjs",
         "tests/castLoudnessIntegration.test.mjs",
         "tests/castAudioHandoff.test.mjs",
-        "tests/castDialogueGap.test.mjs"
+        "tests/castDialogueGap.test.mjs",
+        "tests/mixedActorAudio.test.mjs"
       ]
     },
     {
@@ -270,7 +273,9 @@
         "tests/castAudioHandoff.test.mjs",
         "lib/castDialogueGap.mjs",
         "lib/castDialogueGap.d.mts",
-        "tests/castDialogueGap.test.mjs"
+        "tests/castDialogueGap.test.mjs",
+        "lib/mixedActorAudio.ts",
+        "tests/mixedActorAudio.test.mjs"
       ],
       "after": [
         "prompt",
@@ -301,7 +306,8 @@
         "tests/castLoudness.test.mjs",
         "tests/castLoudnessIntegration.test.mjs",
         "tests/castAudioHandoff.test.mjs",
-        "tests/castDialogueGap.test.mjs"
+        "tests/castDialogueGap.test.mjs",
+        "tests/mixedActorAudio.test.mjs"
       ]
     },
     {
@@ -411,7 +417,9 @@
         "tests/castAudioHandoff.test.mjs",
         "lib/castDialogueGap.mjs",
         "lib/castDialogueGap.d.mts",
-        "tests/castDialogueGap.test.mjs"
+        "tests/castDialogueGap.test.mjs",
+        "lib/mixedActorAudio.ts",
+        "tests/mixedActorAudio.test.mjs"
       ],
       "tests": [
         "tests/filmVoicePreparation.test.ts",
@@ -443,7 +451,8 @@
         "tests/castLoudness.test.mjs",
         "tests/castLoudnessIntegration.test.mjs",
         "tests/castAudioHandoff.test.mjs",
-        "tests/castDialogueGap.test.mjs"
+        "tests/castDialogueGap.test.mjs",
+        "tests/mixedActorAudio.test.mjs"
       ]
     },
     {
@@ -458,7 +467,9 @@
         "tests/executiveRuntime.test.ts",
         "tests/archiveResumeIdentity.test.ts",
         "lib/videoExportCheckpoint.ts",
-        "tests/videoExportCheckpoint.test.ts"
+        "tests/videoExportCheckpoint.test.ts",
+        "lib/mixedActorAudio.ts",
+        "tests/mixedActorAudio.test.mjs"
       ],
       "tests": [
         "tests/zeroGpuVideo.test.ts",
@@ -471,7 +482,8 @@
         "tests/audioDrivenContract.test.ts",
         "tests/archiveResumeIdentity.test.ts",
         "tests/directorVoiceTools.test.ts",
-        "tests/videoExportCheckpoint.test.ts"
+        "tests/videoExportCheckpoint.test.ts",
+        "tests/mixedActorAudio.test.mjs"
       ]
     },
     {
