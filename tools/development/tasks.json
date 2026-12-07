@@ -48,7 +48,9 @@
         "lib/intelligentModelRouter.ts",
         "src/zero/intelligence/imageToolRouter.ts",
         "src/zero/intelligence/directorClipTool.ts",
-        "tests/omegaV9ProductionTools.test.mjs"
+        "tests/omegaV9ProductionTools.test.mjs",
+        "lib/localCharacterMotion.mjs",
+        "lib/localCharacterMotion.d.mts"
       ],
       "tests": [
         "tests/filmStyleIntent.test.ts",
@@ -59,7 +61,8 @@
         "tests/intelligentModelRouter.test.ts",
         "tests/productionVoiceIdentity.test.ts",
         "tests/technicalImageGrade.test.ts",
-        "tests/omegaV9ProductionTools.test.mjs"
+        "tests/omegaV9ProductionTools.test.mjs",
+        "tests/localCharacterMotion.test.mjs"
       ]
     },
     {
@@ -204,7 +207,11 @@
         "lib/motionPlayback.mjs",
         "lib/motionPlayback.d.mts",
         "src/zero/vendor/gl-matrix/hermite.mjs",
-        "tests/importedMotionPlayback.test.mjs"
+        "tests/importedMotionPlayback.test.mjs",
+        "lib/localCharacterMotion.mjs",
+        "lib/localCharacterMotion.d.mts",
+        "tests/localCharacterMotion.test.mjs",
+        "tests/localMotionArchiveStore.test.mjs"
       ],
       "tests": [
         "tests/cpuMp4Selection.test.ts",
@@ -264,7 +271,9 @@
         "tests/technicalImageGrade.test.ts",
         "tests/omegaV8ProductionTools.test.mjs",
         "tests/omegaV9ProductionTools.test.mjs",
-        "tests/importedMotionPlayback.test.mjs"
+        "tests/importedMotionPlayback.test.mjs",
+        "tests/localCharacterMotion.test.mjs",
+        "tests/localMotionArchiveStore.test.mjs"
       ]
     },
     {
@@ -402,7 +411,9 @@
         "tests/videoStudioClipReview.test.mjs",
         "tests/cutReferenceCoverage.test.mjs",
         "tests/omegaV9ProductionTools.test.mjs",
-        "tests/importedMotionPlayback.test.mjs"
+        "tests/importedMotionPlayback.test.mjs",
+        "tests/localCharacterMotion.test.mjs",
+        "tests/localMotionArchiveStore.test.mjs"
       ]
     },
     {

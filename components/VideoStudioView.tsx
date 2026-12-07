@@ -1,6 +1,7 @@
 import { compileEnsemble } from '../lib/ensembleStage.mjs';
 import { MAX_BVH_BYTES, bvhToDenseBodyCue, canAttachBvh, attachBvhCue } from '../lib/bvhMotionImport.mjs';
 import { appendImportedMotionTiming } from '../lib/motionPlayback.mjs';
+import { selectLocalCharacterMotion, canSelectLocalCharacterMotion, applyLocalCharacterMotion, assertMotionArchiveClear } from '../lib/localCharacterMotion.mjs';
 import { resolveNarrativeAction } from '../lib/narrativeActionMotion.ts';
 import { useStudioDraft } from '../lib/useStudioDraft.ts';
 import { useEffect, useRef, useState } from 'react';
@@ -13,7 +14,7 @@ import { TimelineSaveQueue, samePersistedTimeline } from '../lib/timelineSaveQue
 import { drawProceduralScene } from '../lib/proceduralMotion.ts';
 import { MAX_VIDEO_DURATION_SEC } from '../server/filmLimits.ts';
 import type { FilmScene, StudioProject } from '../types/zero.ts';
-import { deleteSceneVideoClip, loadSceneVideoClip, saveSceneVideoClip } from '../lib/sceneVideoStore.ts';
+import { deleteSceneVideoClip, loadSceneVideoClip, saveSceneVideoClip, hasLocalSceneVideoRecord } from '../lib/sceneVideoStore.ts';
 import { importSceneClip } from '../lib/sceneClipImport.ts';
 import { inspectVideoFrames } from '../lib/clipQuality.ts';
 import { reviewStudioClip, captureStudioCutReference } from '../lib/videoStudioClipReview.mjs';
@@ -756,6 +757,39 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
     finally{if(exportControllerRef.current===controller){const stillCurrent=current();exportControllerRef.current=null;if(stillCurrent)setImportingClip(false);}}
   }
 
+  async function handleAutoLocalCharacterMotion(scene: FilmScene) {
+    if (!currentProject || !timelineConfirmed || exportControllerRef.current || rendering || planningVoice || importingClip || !canImportMotion(scene)) return;
+    const snapshot = scenes;
+    const plan = selectLocalCharacterMotion(snapshot, scene.id, resolveNarrativeAction);
+    if (!plan) { setClipNotice('Keine passende freie lokale Bewegungsregie. Vorhandene Regie bleibt unverändert.'); return; }
+    const projectId = currentProject.id, generation = activeProjectGenerationRef.current, revision = productionRevisionRef.current.revision;
+    const controller = new AbortController();
+    exportControllerRef.current = controller;
+    const current = () => isCurrentVideoStudioExportOperation(projectId, activeProjectIdRef.current, generation, activeProjectGenerationRef.current, controller, exportControllerRef.current, exportMountedRef.current);
+    setImportingClip(true); setError(null); setClipNotice('');
+    try {
+      await assertMotionArchiveClear(projectId, scene.id, controller.signal, fetch, hasLocalSceneVideoRecord);
+      if (!current() || productionRevisionRef.current.revision !== revision) return;
+      if (plan.tool === 'reuse') {
+        await assertMotionArchiveClear(projectId, plan.sourceSceneId, controller.signal, fetch, hasLocalSceneVideoRecord);
+        if (!current() || productionRevisionRef.current.revision !== revision) return;
+      }
+      setScenes(previous => applyLocalCharacterMotion(previous, snapshot, scene.id, plan));
+      setResult(null);
+      const source = plan.tool === 'reuse' ? snapshot.find(item => item.id === plan.sourceSceneId) : undefined;
+      setClipNotice(source ? `Bewegungsdaten derselben Figur aus „${source.title}“ übernommen. Vorhandene Medien und Tonspur unverändert; Timeline-Speicherung abwarten.`
+        : 'Lokale prozedurale Choreografie gewählt. Keine KI-Animation oder neue Aufnahme; Timeline-Speicherung abwarten.');
+    } catch (error) {
+      if (current()) setError(error instanceof Error ? error.message : 'Lokale Bewegungsregie konnte nicht ergänzt werden.');
+    } finally {
+      if (exportControllerRef.current === controller) {
+        const stillCurrent = current();
+        exportControllerRef.current = null;
+        if (stillCurrent) setImportingClip(false);
+      }
+    }
+  }
+
   async function handleImportMotion(scene: FilmScene, file?: File) {
     if (!file || !currentProject || !timelineConfirmed || exportControllerRef.current || rendering || planningVoice || importingClip || !canImportMotion(scene)) return;
     const projectId = currentProject.id, generation = activeProjectGenerationRef.current, revision = productionRevisionRef.current.revision;
@@ -766,7 +800,7 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
     try {
       if (!/\.bvh$/iu.test(file.name) || !file.size || file.size > MAX_BVH_BYTES) throw new Error('BVH-Datei bis 512 KiB auswählen.');
       // Refuse existing stored clips even while their object URLs are being restored.
-      if (await loadSceneVideoClip(projectId, scene.id)) throw new Error('BVH: vorhandener Archivclip bleibt unverändert.');
+      await assertMotionArchiveClear(projectId, scene.id, controller.signal, fetch, hasLocalSceneVideoRecord);
       if (!current() || productionRevisionRef.current.revision !== revision) return;
       const action = resolveNarrativeAction(scene.videoPrompt);
       const timedMotion = action === 'speak' || action === 'reaction';
@@ -1330,6 +1364,13 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
                       </div>
                       <p className="text-[10px] text-slate-400">Keine KI-Aufträge. Vorhandene Szenenmedien werden nicht ersetzt.</p>
                     </div>}
+                    {canImportMotion(scene) && canSelectLocalCharacterMotion(scene, resolveNarrativeAction) &&
+                      <div className="space-y-1">
+                        <button type="button" disabled={!timelineConfirmed || importingClip || rendering || planningVoice}
+                          onClick={() => void handleAutoLocalCharacterMotion(scene)}
+                          className="min-h-[44px] rounded-lg bg-emerald-700 px-3 text-xs text-white disabled:opacity-40">Lokale Bewegung automatisch ergänzen</button>
+                        <p className="text-[10px] text-slate-400">Passende Bewegungsdaten derselben Figur im aktuellen Film oder vorhandene lokale Choreografie. Keine KI-Anfrage.</p>
+                      </div>}
                     {canImportMotion(scene) && <label className="block text-xs text-slate-300">
                       BVH-Bewegungsdaten importieren (lokale Einzelfigur, max. 512 KiB)
                       <input type="file" accept=".bvh" disabled={!timelineConfirmed || importingClip || rendering || planningVoice}
