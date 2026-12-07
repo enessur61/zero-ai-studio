@@ -73,3 +73,46 @@ test('cheap UI eligibility and sparse timeline checks reject conflicts without d
   assert.equal(canSelectLocalCharacterMotion({...target,videoPrompt:'Elias öffnet die Tür. Renderstil: Figur 2D.'},resolve),false);
   const sparse=[target];sparse.length=2;assert.equal(choose(sparse),undefined);
 });
+
+const batchOptions = (fields = {}) => ({projectId:'p',resolveAction:resolve,eligible:()=>true,isCurrent:()=>true,
+  fetcher:async()=>new Response(null,{status:404}),hasLocal:async()=>false,...fields});
+const {prepareLocalMotionBatch, applyLocalMotionBatch} = await import('../lib/localCharacterMotion.mjs');
+test('film batch uses original source for every target, checks shared source once, and preserves all other media',async()=>{
+  const snapshot=[source('source'),scene('a'),scene('b'),scene('other',{characterIds:['other']}),scene('clip',{videoUrl:'blob:clip'})];
+  const calls=[];
+  const batch=await prepareLocalMotionBatch(snapshot,batchOptions({fetcher:async url=>{calls.push(url.split('/').at(-2));return new Response(null,{status:404});}}));
+  assert.deepEqual(calls,['a','source','b','other']);
+  assert.deepEqual([batch.reused,batch.procedural,batch.skipped],[2,1,0]);
+  const result=applyLocalMotionBatch(snapshot,batch);
+  assert.equal(result[0],snapshot[0]);assert.equal(result[4],snapshot[4]);
+  for(const i of [1,2])assert.deepEqual(result[i],{...snapshot[i],videoPrompt:snapshot[i].videoPrompt+' '+cue});
+  assert.match(result[3].videoPrompt,/Choreografie: dialog/);
+  assert.equal(applyLocalMotionBatch(snapshot.slice(),batch)[1],snapshot[1]);
+});
+test('confirmed archives skip targets and sources, never replace archived clips or silently change their selected tool',async()=>{
+  const snapshot=[source('source'),scene('a'),scene('b'),scene('local',{characterIds:['other']}),scene('free',{characterIds:['free']})];
+  const calls=[];
+  const batch=await prepareLocalMotionBatch(snapshot,batchOptions({fetcher:async url=>{const id=url.split('/').at(-2);calls.push(id);return new Response(null,{status:id==='source'?200:404});},hasLocal:async(_,id)=>id==='local'}));
+  assert.deepEqual(calls,['a','source','b','local','free']);
+  assert.deepEqual([batch.skipped,batch.reused,batch.procedural],[3,0,1]);
+  const result=applyLocalMotionBatch(snapshot,batch);
+  assert.deepEqual(result.slice(0,4),snapshot.slice(0,4));assert.notEqual(result[4],snapshot[4]);
+});
+test('uncertain archive after successful earlier candidate aborts whole batch without mutating snapshot',async()=>{
+  const snapshot=[scene('a'),scene('b')];const original=structuredClone(snapshot);
+  for(const status of [401,403,429,500])await assert.rejects(prepareLocalMotionBatch(snapshot,batchOptions({fetcher:async url=>new Response(null,{status:url.includes('/b/')?status:404})})),/Archivstatus/);
+  await assert.rejects(prepareLocalMotionBatch(snapshot,batchOptions({hasLocal:async(_,id)=>id==='b'?undefined:false})),/Speicherstatus/);
+  assert.deepEqual(snapshot,original);
+});
+test('cancelled or stale project rejects before further archive reads and no batch is published',async()=>{
+  const snapshot=[scene('a'),scene('b')];let current=true,calls=0;
+  await assert.rejects(prepareLocalMotionBatch(snapshot,batchOptions({isCurrent:()=>current,hasLocal:async()=>{calls++;current=false;return false;}})),/Timeline/);assert.equal(calls,1);
+  const c=new AbortController();await assert.rejects(prepareLocalMotionBatch(snapshot,batchOptions({signal:c.signal,hasLocal:async()=>{c.abort();return false;}})),{name:'AbortError'});
+});
+test('entire 120-scene film uses sequential bounded checks, skips ineligible scene, and refuses duplicate IDs',async()=>{
+  const snapshot=Array.from({length:120},(_,i)=>scene('s'+i));let inFlight=0,peak=0,calls=0;
+  const batch=await prepareLocalMotionBatch(snapshot,batchOptions({eligible:s=>s.id!=='s5',fetcher:async()=>{calls++;peak=Math.max(peak,++inFlight);await Promise.resolve();inFlight--;return new Response(null,{status:404});}}));
+  assert.equal(batch.procedural,119);assert.equal(calls,119);assert.equal(peak,1);assert.equal(applyLocalMotionBatch(snapshot,batch)[5],snapshot[5]);
+  await assert.rejects(prepareLocalMotionBatch([snapshot[0],snapshot[0]],batchOptions({fetcher:()=>assert.fail('read')})),/ungültige Timeline/);
+  await assert.rejects(prepareLocalMotionBatch([...snapshot,scene('extra')],batchOptions()),/ungültige Timeline/);
+});

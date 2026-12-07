@@ -1,7 +1,7 @@
 import { compileEnsemble } from '../lib/ensembleStage.mjs';
 import { MAX_BVH_BYTES, bvhToDenseBodyCue, canAttachBvh, attachBvhCue } from '../lib/bvhMotionImport.mjs';
 import { appendImportedMotionTiming } from '../lib/motionPlayback.mjs';
-import { selectLocalCharacterMotion, canSelectLocalCharacterMotion, applyLocalCharacterMotion, assertMotionArchiveClear } from '../lib/localCharacterMotion.mjs';
+import { selectLocalCharacterMotion, canSelectLocalCharacterMotion, applyLocalCharacterMotion, assertMotionArchiveClear, prepareLocalMotionBatch, applyLocalMotionBatch } from '../lib/localCharacterMotion.mjs';
 import { resolveNarrativeAction } from '../lib/narrativeActionMotion.ts';
 import { useStudioDraft } from '../lib/useStudioDraft.ts';
 import { useEffect, useRef, useState } from 'react';
@@ -790,6 +790,37 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
     }
   }
 
+  async function handleAutoLocalMotionBatch() {
+    if (!currentProject || !timelineConfirmed || exportControllerRef.current || rendering || planningVoice || importingClip || wanBusy || exceedsLimit) return;
+    const snapshot = scenes;
+    const projectId = currentProject.id, generation = activeProjectGenerationRef.current, revision = productionRevisionRef.current.revision;
+    const controller = new AbortController();
+    exportControllerRef.current = controller;
+    const current = () => isCurrentVideoStudioExportOperation(projectId, activeProjectIdRef.current, generation, activeProjectGenerationRef.current, controller, exportControllerRef.current, exportMountedRef.current);
+    const unchanged = () => current() && productionRevisionRef.current.revision === revision;
+    setImportingClip(true); setError(null); setClipNotice('Lokale Bewegungsregie: prüfe Timeline und Archive…');
+    try {
+      const batch = await prepareLocalMotionBatch(snapshot, {
+        projectId, resolveAction: resolveNarrativeAction, eligible: canImportMotion, signal: controller.signal,
+        fetcher: fetch, hasLocal: hasLocalSceneVideoRecord, isCurrent: unchanged,
+      });
+      if (!unchanged()) return;
+      if (batch.edits.size) {
+        setScenes(previous => applyLocalMotionBatch(previous, batch));
+        setResult(null);
+      }
+      setClipNotice(`Lokale Filmregie: ${batch.reused} wiederverwendet, ${batch.procedural} prozedural, ${batch.skipped} durch Archive geschützt. ${batch.edits.size ? 'Timeline-Speicherung abwarten.' : 'Keine Änderung.'} Keine KI-Anfragen.`);
+    } catch (error) {
+      if (unchanged()) { setClipNotice(''); setError(error instanceof Error ? error.message : 'Lokale Filmregie abgebrochen.'); }
+    } finally {
+      if (exportControllerRef.current === controller) {
+        const stillCurrent = current();
+        exportControllerRef.current = null;
+        if (stillCurrent) setImportingClip(false);
+      }
+    }
+  }
+
   async function handleImportMotion(scene: FilmScene, file?: File) {
     if (!file || !currentProject || !timelineConfirmed || exportControllerRef.current || rendering || planningVoice || importingClip || !canImportMotion(scene)) return;
     const projectId = currentProject.id, generation = activeProjectGenerationRef.current, revision = productionRevisionRef.current.revision;
@@ -1226,6 +1257,16 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
               Bis zu 3 fehlende KI-Szenen nacheinander anfordern
             </button>
             <p className="text-[11px] text-slate-400">Übermittelt Szenenprompts und eingebettete Bilder an den ausgewählten öffentlichen Space. Nur Material verwenden, für das du die Rechte besitzt. Bei Kontingentfehler stoppt der Stapel; vorhandene Clips bleiben erhalten.</p>
+            {currentProject?.directorMode === 'storyboard' && scenes.some(scene => canImportMotion(scene) && canSelectLocalCharacterMotion(scene, resolveNarrativeAction)) && (
+              <div className="space-y-1">
+                <button type="button" disabled={!timelineConfirmed || importingClip || rendering || planningVoice || wanBusy || exceedsLimit}
+                  onClick={() => void handleAutoLocalMotionBatch()}
+                  className="min-h-[44px] w-full rounded-lg bg-emerald-700 px-3 text-xs font-semibold text-white disabled:opacity-40">
+                  Lokale Charakterbewegung für den ganzen Film ergänzen
+                </button>
+                <p className="text-[11px] text-slate-400">Bis zu 120 passende lokale Einzelfigur-Szenen; vorhandene Regie und archivierte Clips bleiben erhalten. Keine KI-Anfrage. Bei unklarem Archivstatus wird nichts geändert.</p>
+              </div>
+            )}
             {clipNotice && <p role="status" className="text-xs text-emerald-300">{clipNotice}</p>}
             {wanBusy && <div className="text-xs text-sky-300 inline-flex items-center gap-2"><Loader2 className="w-3.5 h-3.5 animate-spin" />{wanProgress}</div>}
             {!wanBusy && wanProgress && <p className="text-xs text-emerald-300">{wanProgress}</p>}
