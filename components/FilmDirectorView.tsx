@@ -44,7 +44,7 @@ import { projectService } from '../lib/services/projectService.ts';
 import { prepareFullSceneClips, findCompleteArchivedClip, ltx23ClipDuration, type ArchivedSceneClip, type FullClipScene } from '../lib/fullSceneClips.ts';
 import { prepareMotionPrompt, inspectGeneratedClip, inspectArchivedClipQuality } from '../lib/clipQuality.ts';
 import { createProductionVoiceDecoder, directorAudioAllowed, reviewDirectorVoiceTimeline } from '../lib/directorVoiceTools.ts';
-import { assertNoUnresolvedClipReservations, createDirectorClipJournal, withDirectorClipJobLock } from '../lib/directorClipJobs.ts';
+import { assertNoUnresolvedClipReservations, assertStartedClipTimeline, createDirectorClipJournal, withDirectorClipJobLock } from '../lib/directorClipJobs.ts';
 import { checkZeroGpuAvailability, generateZeroGpuVideo, resumeDirectorZeroGpuVideo } from '../lib/zeroGpuVideo.ts';
 import { buildDirectorModelPrompt, directorLipSyncIntent, mayUseSeparateDialogueTrack, resolveDirectorAudioContract, routeDirectorClip } from '../lib/directorModelRouter.ts';
 import { productionExportAspect, productionExportResolution } from '../lib/productionSpecification.ts';
@@ -682,10 +682,12 @@ export function FilmDirectorView({
       const voiceDurations = new Map<string, number>();
       const measureVoiceDuration = voiceTimingContext ? async (url: string, signal?: AbortSignal) => {
         signal?.throwIfAborted();
-        const cached = voiceDurations.get(url);
+        const inline = url.startsWith('data:');
+        const cached = inline ? voiceDurations.get(url) : undefined;
         if (cached !== undefined) return cached;
         const duration = await inspectVideoVoiceDuration(voiceTimingContext, url, signal);
-        voiceDurations.set(url, duration);
+        signal?.throwIfAborted();
+        if (inline) voiceDurations.set(url, duration);
         return duration;
       } : undefined;
       let draftVersion: number | undefined;
@@ -823,6 +825,7 @@ export function FilmDirectorView({
           // Map the existing persistent cast choice to one of the two supported free voices.
           return character?.voiceName === 'Kore' || character?.voiceName === 'Zephyr' ? 'Vivian' : 'Ryan';
         }, {
+          validateArchivedTake: measureVoiceDuration ? async (url, activeSignal) => (await measureVoiceDuration(url,activeSignal)) > 0 : undefined,
           validateCompletedMix: resumeProjectId && !switchVoice && measureVoiceDuration
             ? async (scene, activeSignal) => Boolean(scene.audioDataUrl && await measureVoiceDuration(scene.audioDataUrl,activeSignal)) : undefined,
           synthesize: async (turn, voice, activeSignal, journal) => {
@@ -854,6 +857,12 @@ export function FilmDirectorView({
         createDraft: async (signal) => {
           if (resumeProjectId) {
             let project = await projectService.get(resumeProjectId, signal);
+            // Inspect the existing clip journal/archive before role synthesis.
+            // Recheck the journal again at actual video preparation, as before.
+            const preserveClipTiming = strictClipRun
+              ? await assertNoUnresolvedClipReservations(project.id, project.scenes, await readArchive(project.id, signal), signal)
+              : false;
+            const startedTimeline = preserveClipTiming ? project.scenes.map(({id,durationSec})=>({id,durationSec})) : undefined;
             productionGenre = project.genre;
             resumableProjectId = project.id;
             if (switchVoice) {
@@ -883,6 +892,7 @@ export function FilmDirectorView({
               }
               project.scenes.forEach(scene => ltx23ClipDuration(scene.durationSec));
             }
+            if (startedTimeline) assertStartedClipTimeline(startedTimeline,project.scenes);
             draftVersion = project.version;
             productionAssets = project.assets ?? [];
             checkpointProject = project;
@@ -891,8 +901,9 @@ export function FilmDirectorView({
               // Resolve existing recordings and assemble archived roles before
               // checking the narrator provider. Only a missing take needs readiness.
               const prepared = await prepareDirectorRoles(project, signal);
+              if (startedTimeline) assertStartedClipTimeline(startedTimeline,prepared.scenes);
               checkpointProject = prepared;
-              return { project: prepared };
+              return { project: prepared, preserveClipTiming };
             }
             const scenes = project.scenes.map(scene => scene.speechTurns?.some(turn => turn.speakerId === 'narrator' && !turn.audioAssetId)
               ? { ...scene, audioDataUrl: undefined, voiceover: undefined }

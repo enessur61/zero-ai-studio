@@ -87,17 +87,30 @@ export function createDirectorClipJournal(projectId: string, sceneId: string, st
 export async function assertNoUnresolvedClipReservations(
   projectId: string, scenes: readonly { id: string; title: string }[],
   assets: readonly ArchivedSceneClip[], signal?: AbortSignal, storage?: JobStore,
-): Promise<void> {
+): Promise<boolean> {
   signal?.throwIfAborted();
+  // Conservative timing lock, not proof that the archive is reusable.
+  const sceneIds = new Set(scenes.map(scene => scene.id));
+  let started = assets.some(asset => asset.projectId === projectId && sceneIds.has(asset.sceneId));
   for (const scene of scenes) {
     signal?.throwIfAborted();
     const job = createDirectorClipJournal(projectId, scene.id, storage).read();
-    if (!job || job.eventId) continue;
+    if (!job) continue;
+    started = true;
+    if (job.eventId) continue;
     const id = await productionArchiveId(projectId, scene.id, job.signature);
     signal?.throwIfAborted();
     if (signedArchiveIdentity(assets, id, projectId, scene.id, job.signature) !== 'matching') {
       throw new Error(`„${scene.title}“: Status des vorherigen Videoauftrags unbekannt. Kein neuer KI-Auftrag gestartet.`);
     }
+  }
+  return started;
+}
+
+/** A role-binding save or voice switch must not move an already started cut. */
+export function assertStartedClipTimeline(expected: readonly {id:string;durationSec:number}[], saved: readonly {id:string;durationSec:number}[]): void {
+  if(expected.length!==saved.length||expected.some((scene,index)=>scene.id!==saved[index]?.id||scene.durationSec!==saved[index]?.durationSec)) {
+    throw new Error('Die gespeicherten Schnittgrenzen eines begonnenen KI-Films wurden verändert. Episode neu öffnen; kein neuer Videoauftrag gestartet.');
   }
 }
 

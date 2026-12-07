@@ -27,6 +27,8 @@ export interface FilmProductionPipelineServices {
   createDraft(signal?: AbortSignal): Promise<{
     project: StudioProject;
     imageGenerationWarnings?: string[];
+    /** Resume preflight found archived or reserved clip work. Keep exact saved timing. */
+    preserveClipTiming?: boolean;
   }>;
   voiceWorkKey?(scene: FilmScene): string | undefined;
   generateVoiceover?(scene: FilmScene, signal?: AbortSignal): Promise<{ audioDataUrl: string; modelUsed?: string; castTimeline?: CastTimeline }>;
@@ -143,7 +145,9 @@ export async function runAutonomousFilmProduction(
   const resumePreparedTimeline = services.resumeSavedProject && project.status === 'Schnittbereit';
   const narrationChanged = scenes.some((scene, index) => !sameSceneVoice(scene, project.scenes[index]));
   const strict = Boolean(services.prepareFullClips);
-  if (services.measureVoiceDuration && !services.loadArchivedClips && (!resumePreparedTimeline || narrationChanged) && scenes.some(scene => Boolean(scene.audioDataUrl))) {
+  const preserveClipTiming = strict && services.resumeSavedProject && draft.preserveClipTiming === true;
+  if (preserveClipTiming && narrationChanged) warnings.push('Begonnene KI-Clips: gespeicherte Schnittgrenzen bleiben erhalten. Neue Sprecheraufnahmen müssen vollständig in diese Szenen passen.');
+  if (!preserveClipTiming && services.measureVoiceDuration && !services.loadArchivedClips && (!resumePreparedTimeline || narrationChanged) && scenes.some(scene => Boolean(scene.audioDataUrl))) {
     throwIfAborted(signal);
     onProgress?.({ percent: 60, label: 'ZERO stimmt Szenendauer und Sprecheraufnahmen ab...', stage: 'voiceover' });
     throwIfAborted(signal);

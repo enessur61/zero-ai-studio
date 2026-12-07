@@ -151,7 +151,8 @@
         "lib/castActorFrames.mjs",
         "lib/castActorFrames.d.mts",
         "tests/castActorFrames.test.mjs",
-        "tests/directorProductionInputs.test.mjs"
+        "tests/directorProductionInputs.test.mjs",
+        "tests/productionResumePreflight.test.mjs"
       ],
       "tests": [
         "tests/cpuMp4Selection.test.ts",
@@ -194,7 +195,8 @@
         "tests/castPcmDecode.test.mjs",
         "tests/qwenCompletedMix.test.mjs",
         "tests/castActorFrames.test.mjs",
-        "tests/directorProductionInputs.test.mjs"
+        "tests/directorProductionInputs.test.mjs",
+        "tests/productionResumePreflight.test.mjs"
       ]
     },
     {
@@ -240,7 +242,8 @@
         "lib/castActorFrames.mjs",
         "lib/castActorFrames.d.mts",
         "tests/castActorFrames.test.mjs",
-        "tests/directorProductionInputs.test.mjs"
+        "tests/directorProductionInputs.test.mjs",
+        "tests/productionResumePreflight.test.mjs"
       ],
       "after": [
         "prompt",
@@ -265,7 +268,8 @@
         "tests/castPcmDecode.test.mjs",
         "tests/qwenCompletedMix.test.mjs",
         "tests/castActorFrames.test.mjs",
-        "tests/directorProductionInputs.test.mjs"
+        "tests/directorProductionInputs.test.mjs",
+        "tests/productionResumePreflight.test.mjs"
       ]
     },
     {
@@ -364,7 +368,8 @@
         "tests/qwenCompletedMix.test.mjs",
         "lib/castActorFrames.mjs",
         "lib/castActorFrames.d.mts",
-        "tests/castActorFrames.test.mjs"
+        "tests/castActorFrames.test.mjs",
+        "tests/productionResumePreflight.test.mjs"
       ],
       "tests": [
         "tests/filmVoicePreparation.test.ts",
@@ -390,7 +395,8 @@
         "tests/castDialogueDirection.test.mjs",
         "tests/castPcmDecode.test.mjs",
         "tests/qwenCompletedMix.test.mjs",
-        "tests/castActorFrames.test.mjs"
+        "tests/castActorFrames.test.mjs",
+        "tests/productionResumePreflight.test.mjs"
       ]
     },
     {

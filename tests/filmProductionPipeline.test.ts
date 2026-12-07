@@ -927,3 +927,21 @@ test('ordinary persistence revisions and equivalent absent optional flags remain
   });
   assert.equal(result.project.version, 2);
 });
+
+
+test('started strict clip cut keeps exact saved timing when only missing speech is completed',async()=>{
+ const project:StudioProject={...makeProject([
+  {...makeScene(1,8.25),audioDataUrl:'data:audio/wav;base64,AAAA'},
+  makeScene(2,7.75),
+ ]),status:'In Produktion'};
+ const events:string[]=[];
+ const result=await runAutonomousFilmProduction({
+  createDraft:async()=>({project,preserveClipTiming:true}),resumeSavedProject:true,requireVoiceover:true,
+  generateVoiceover:async scene=>{assert.equal(scene.id,'scene-2');events.push('voice');return {audioDataUrl:'data:audio/wav;base64,AAAB',modelUsed:'free-tts'};},
+  measureVoiceDuration:async()=>assert.fail('started cut cannot redistribute timing'),
+  saveProject:async(_id,scenes)=>{events.push('save');assert.deepEqual(scenes.map(s=>s.durationSec),[8.25,7.75]);return {...project,scenes};},
+  prepareFullClips:async saved=>{events.push('clips');assert.deepEqual(saved.scenes.map(s=>s.durationSec),[8.25,7.75]);return new Map(saved.scenes.map(s=>[s.id,'/api/projects/project-test/videos/'+s.id]));},
+  renderVideo:async()=>{events.push('render');return {...makeVideo(16),fullSceneClipsUsed:true};}
+ });
+ assert.deepEqual(events,['voice','save','clips','render']);assert.match(result.warnings.join(' '),/Schnittgrenzen bleiben erhalten/);
+});

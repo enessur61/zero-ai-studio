@@ -119,6 +119,8 @@ export async function prepareQwenCast<P extends RoleProject>(
     save: (asset: Pick<RoleAsset, 'type' | 'title' | 'url' | 'modelId' | 'sourceText' | 'voiceLabel'>, signal?: AbortSignal) => Promise<{ asset: RoleAsset; project: P }>;
     /** Resume only: keep an audible, exact already mixed scene without new role jobs. */
     validateCompletedMix?: (scene: RoleProject['scenes'][number], signal?: AbortSignal) => Promise<boolean>;
+    /** Review all reused role takes before any new synthesis, not merely their identity. */
+    validateArchivedTake?: (url: string, signal?: AbortSignal) => Promise<boolean>;
   },
   signal?: AbortSignal,
   maxNewTakes = 12,
@@ -185,12 +187,23 @@ export async function prepareQwenCast<P extends RoleProject>(
     }
     return resolved;
   }
+  const validatedInlineTakes = new Set<string>();
+  async function reviewArchivedTake(take: RoleAsset): Promise<void> {
+    signal?.throwIfAborted();
+    if (!io.validateArchivedTake) return;
+    const inline = hasAudioDataUrl(take.url);
+    if (inline && validatedInlineTakes.has(take.url)) return;
+    const usable = await io.validateArchivedTake(take.url, signal);
+    signal?.throwIfAborted();
+    if (!usable) throw new Error('Archivierte Rollenaufnahme ist stumm oder beschädigt. Keine automatische Neuerzeugung.');
+    if (inline) validatedInlineTakes.add(take.url);
+  }
   async function produceTake(turn: SpeechTurn, voice: QwenGermanVoice, journal?: RoleJournal, recoveryOnly = false) {
     const voiceLabel = qwenRoleLabel(turn.speakerId, voice);
     const generateAndSave = async () => {
       signal?.throwIfAborted();
       const existing = findUniqueQwenRoleTake(latest.assets, turn, voice);
-      if (existing) return existing;
+      if (existing) { await reviewArchivedTake(existing); return existing; }
       const pending = pendingJob(journal);
       // A recovery pass must never turn a disappeared reservation into a POST.
       if (recoveryOnly && !pending?.eventId) throw new Error('Sprachauftrag hat sich geändert. Episode neu öffnen.');
@@ -220,9 +233,11 @@ export async function prepareQwenCast<P extends RoleProject>(
     for (const turn of scene.speechTurns ?? []) {
       signal?.throwIfAborted();
       if (turn.speakerId === 'narrator' && !includeNarrator && !turn.audioAssetId) continue;
-      if (linkedTake(project.assets, turn)) continue;
+      const linked=linkedTake(project.assets, turn);
+      if (linked) { await reviewArchivedTake(linked); continue; }
       const voice = resolveVoice(project.assets, turn.speakerId);
-      if (findUniqueQwenRoleTake(project.assets, turn, voice)) continue;
+      const archived=findUniqueQwenRoleTake(project.assets, turn, voice);
+      if (archived) { await reviewArchivedTake(archived); continue; }
       if (!turn.text.trim() || turn.text.trim().length > QWEN_ROLE_MAX_CHARS) {
         throw new Error('Die Qwen-Rollenaufnahme benötigt eine gültige Stimme und höchstens 420 Zeichen.');
       }
@@ -244,9 +259,12 @@ export async function prepareQwenCast<P extends RoleProject>(
     for (const turn of scene.speechTurns) {
       signal?.throwIfAborted();
       if (turn.speakerId === 'narrator' && !includeNarrator && !turn.audioAssetId) { turns.push(turn); continue; }
-      if (linkedTake(latest.assets, turn)) { turns.push(turn); continue; }
+      const linked=linkedTake(latest.assets, turn);
+      if (linked) { await reviewArchivedTake(linked); turns.push(turn); continue; }
       const voice = resolveVoice(latest.assets, turn.speakerId);
-      const take = findUniqueQwenRoleTake(latest.assets, turn, voice) ?? await produceTake(turn, voice, await journalFor(turn, voice));
+      const archived=findUniqueQwenRoleTake(latest.assets, turn, voice);
+      if (archived) await reviewArchivedTake(archived);
+      const take = archived ?? await produceTake(turn, voice, await journalFor(turn, voice));
       turns.push({ ...turn, audioAssetId: take.id });
     }
     bindings.set(scene.id, turns);
