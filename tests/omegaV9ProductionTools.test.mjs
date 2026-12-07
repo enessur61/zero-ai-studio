@@ -39,3 +39,14 @@ test('archive failures, unknown metadata errors and cancellation are terminal, n
  let calls=0;const failed=createDirectorClipToolSelector(async()=>{calls++;throw Error('unknown quota');});for(let i=0;i<2;i++)await assert.rejects(failed(base,true,async()=>({})),/unknown quota/);assert.equal(calls,1);
  const c=new AbortController();await assert.rejects(choose(base,true,async()=>{c.abort();return {};},c.signal),{name:'AbortError'});
 });
+test('concurrent independent lookups share one in-flight metadata check and retain distinct scene inputs',async()=>{
+ let checks=0;let release;const barrier=new Promise(resolve=>{release=resolve;});
+ const choose=createDirectorClipToolSelector(async()=>{checks++;await barrier;return 'audio';});
+ const run=seed=>choose({...base,seed},true,async input=>({input}));
+ const a=run(1),b=run(2);await Promise.resolve();await Promise.resolve();await Promise.resolve();release();
+ const results=await Promise.all([a,b]);assert.equal(checks,1);assert.deepEqual(results.map(r=>r.selected.input.seed),[1,2]);assert.ok(results.every(r=>!r.downgraded));
+});
+test('unrecognized status and cancellation during metadata selection cannot authorize alternate',async()=>{
+ const malformed=createDirectorClipToolSelector(async()=> 'unverified');await assert.rejects(malformed(base,true,async()=>({})),/Unbekannter Modellstatus/);
+ const c=new AbortController();const choose=createDirectorClipToolSelector(async()=>{c.abort();return 'separate-track';});await assert.rejects(choose(base,true,async()=>({}),c.signal),{name:'AbortError'});
+});
