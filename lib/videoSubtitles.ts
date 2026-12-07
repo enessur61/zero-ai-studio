@@ -80,7 +80,7 @@ export function buildVideoSubtitleCues(scenes: readonly SubtitleScene[], frames:
       text === sceneSpeechText(scene).replace(/\s+/gu, ' ');
     const weights = grouped.map(value => Array.from(spokenCaptions ? spokenGermanText(value) : value).length);
     const weightTotal = weights.reduce((sum, value) => sum + value, 0);
-    const audioBoundaries = spokenCaptions ? speechCaptionBoundaries(weights, available, lead, voiceActivity.get(index)) : undefined;
+    const audioBoundaries = spokenCaptions ? speechCaptionBoundaries(weights, available, lead, voiceActivity.get(index), fps) : undefined;
     let weightSoFar = 0;
     let boundary = 0;
     return grouped.map((value, i) => {

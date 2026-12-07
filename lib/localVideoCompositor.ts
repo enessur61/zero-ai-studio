@@ -581,8 +581,9 @@ export async function renderTimelineVideo(
               const warning = darkNarratorRegisterWarning(narratorDirection, measureNarratorRegister(fittedBuffer, voiceTiming, renderSignal));
               if (warning) mediaWarnings.push(`Sprecheraufnahme „${sc.title}“: ${warning}`);
             }
-            const levelReview = reviewVoiceLevel(sc.soundCue, narratorOnly && !verifiedCast && !sc.voiceover?.castTimeline && sc.voiceover?.modelId !== CAST_VOICE_MODEL && (sc.speechTurns?.length ?? 0) <= 1 && fit.playbackRate === 1, narratorDirection, fittedBuffer, voiceTiming);
-            if (levelReview.status === 'budget' || levelReview.status === 'ineligible') mediaWarnings.push(`Tonregie „${sc.title}“: Pegelausgleich nicht angewendet; Aufnahme oder lokales Analysebudget ungeeignet.`);
+            const levelReview = reviewVoiceLevel(sc.soundCue, narratorOnly && !verifiedCast && !castClock && !sc.voiceover?.castTimeline && !sc.voiceover?.castSignature && sc.voiceover?.modelId !== CAST_VOICE_MODEL && (sc.speechTurns?.length ?? 0) <= 1 && fit.playbackRate === 1, narratorDirection, fittedBuffer, voiceTiming, { strict: options.requireFullSceneClips === true, reviewArc: true });
+            if (levelReview.status === 'arc' && levelReview.warning) mediaWarnings.push(`Sprecheraufnahme „${sc.title}“: ${levelReview.warning}`);
+            if (levelReview.status === 'budget' || levelReview.status === 'ineligible') mediaWarnings.push(`Tonregie „${sc.title}“: Sprachbearbeitung oder Dynamikprüfung nicht ausgeführt; Aufnahme oder lokales Analysebudget ungeeignet.`);
             voiceGains.push({ param: vGain.gain, timing: voiceTiming, level: narratorSceneGain(options.narratorGenre, sc) * quality.gain,
               peak: measureMixPeak(fittedBuffer, quality.peak),
               direction: narratorDirection, correction: levelReview.status === 'applied' ? levelReview.points : undefined });

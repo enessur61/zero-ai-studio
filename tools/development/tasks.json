@@ -179,7 +179,9 @@
         "lib/imageFocusTrack.mjs",
         "lib/imageFocusTrack.d.mts",
         "src/zero/vendor/d3-interpolate/basis.mjs",
-        "tests/imageFocusTrack.test.mjs"
+        "tests/imageFocusTrack.test.mjs",
+        "lib/vendor/hyperframes/audioSnap.ts",
+        "tests/captionPauseSnap.test.mjs"
       ],
       "tests": [
         "tests/cpuMp4Selection.test.ts",
@@ -233,7 +235,8 @@
         "tests/speechDuckSpans.test.mjs",
         "tests/masterAudioHeadroom.test.mjs",
         "tests/imageFocusTrack.test.mjs",
-        "tests/voiceLevelCorrection.test.mjs"
+        "tests/voiceLevelCorrection.test.mjs",
+        "tests/captionPauseSnap.test.mjs"
       ]
     },
     {
@@ -454,7 +457,8 @@
         "lib/vendor/hyperframes/audioLeveller.ts",
         "lib/vendor/hyperframes/audioLevelWindows.ts",
         "lib/voiceLevelCorrection.ts",
-        "tests/voiceLevelCorrection.test.mjs"
+        "tests/voiceLevelCorrection.test.mjs",
+        "tests/voiceFinishingReconciled.test.mjs"
       ],
       "tests": [
         "tests/filmVoicePreparation.test.ts",
@@ -489,7 +493,8 @@
         "tests/castDialogueGap.test.mjs",
         "tests/mixedActorAudio.test.mjs",
         "tests/narratorRegisterReview.test.mjs",
-        "tests/voiceLevelCorrection.test.mjs"
+        "tests/voiceLevelCorrection.test.mjs",
+        "tests/voiceFinishingReconciled.test.mjs"
       ]
     },
     {
