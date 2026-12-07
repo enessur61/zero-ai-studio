@@ -6,10 +6,11 @@ import { isSceneAmbience, renderSceneSoundBed, planSceneSound, resolveSceneSound
 import { cinematicCamera, hasActorDialogue, mouthAtFrame, speechMouthFrames, sceneTransitionAlphas } from './cinematicMotion.ts';
 import { planSceneEdit } from './filmStyleIntent.ts';
 import { sceneSpeechText, castSpeechSignature, CAST_VOICE_MODEL } from './sceneSpeech.ts';
+import { castCaptionWindows } from './castCaptionWindows.mjs';
 import { castFrameVoice, verifyCastTimeline, type CastPlaybackClock } from './castTimeline.mjs';
 import { compileEnsemble, ensembleSingleSpeaker, type EnsembleVoice } from './ensembleStage.mjs';
 import { resolveNarrativeAction } from './narrativeActionMotion.ts';
-import { narratorSceneGain, narratorDirectionForScene, type NarratorDirection } from './narratorDirection.ts';
+import { narratorSceneGain, narratorDirectionForScene, actorDirectionForLine, type NarratorDirection } from './narratorDirection.ts';
 import { shapeNarratorVoiceEnvelope } from './voicePerformance.ts';
 import { createProductionVoiceDecoder } from './directorVoiceTools.ts';
 import { inspectVoiceBuffer, hasValidVoicePcm } from './voicePcmQuality.ts';
@@ -455,13 +456,15 @@ export async function renderTimelineVideo(
   const voiceAutomation: Array<{ param: AudioParam; points: GainPoint[] }> = [];
   const voiceSubtitleWindows = new Map<number, ReturnType<typeof voiceCaptionWindow>>();
   const voiceMouthByScene = new Map<number, Float32Array>();
-  const ensembleMouthByScene = new Map<number, {speakerId?:string;frames:Float32Array;timeline?:CastPlaybackClock;timing?:{durationSec:number;playbackRate:number;sourceOffsetSec?:number};ids?:string[]}>();
+  const ensembleMouthByScene = new Map<number, {speakerId?:string;frames:Float32Array;timeline?:CastPlaybackClock;timing?:{durationSec:number;playbackRate:number;sourceOffsetSec?:number};ids?:string[];directions?:Array<NarratorDirection|undefined>}>();
   const ensembleVoiceAt = (index:number,frame:number):EnsembleVoice|undefined => {
     const voice=ensembleMouthByScene.get(index);
-    if(voice?.timeline&&voice.timing&&voice.ids)return castFrameVoice(voice.timeline,voice.timing,voice.frames,frame,fps,voice.ids);
+    if(voice?.timeline&&voice.timing&&voice.ids){const active=castFrameVoice(voice.timeline,voice.timing,voice.frames,frame,fps,voice.ids);
+      return active?{...active,direction:voice.directions?.[active.turnIndex]}:undefined;}
     return voice?.speakerId?{speakerId:voice.speakerId,amplitude:mouthAtFrame(voice.frames,frame)}:undefined;
   };
   const voiceActivityByScene = new Map<number, Float32Array>();
+  const castCaptionsByScene = new Map<number, SubtitleCue[]>();
 
   const soundCuesByScene = renderScenes.map(scene => resolveSceneSounds(scene.soundCue || ''));
   const hasSceneSounds = soundCuesByScene.some(cues => cues.length > 0);
@@ -567,7 +570,14 @@ export async function renderTimelineVideo(
               if (actorDialogue || ensembleSpeaker || castTimeline || spokenCaption) {
                 const frames = speechMouthFrames(fittedBuffer, voiceTiming.durationSec, voiceTiming.playbackRate, fps, voiceTiming.sourceOffsetSec);
                 if (actorDialogue) voiceMouthByScene.set(sceneIndex, frames);
-                if (castTimeline) ensembleMouthByScene.set(sceneIndex,{timeline:castTimeline,timing:voiceTiming,ids:sc.characterIds,frames});
+                if (castTimeline) {
+                  ensembleMouthByScene.set(sceneIndex,{timeline:castTimeline,timing:voiceTiming,ids:sc.characterIds,frames,
+                    directions:sc.speechTurns?.map(turn=>actorDirectionForLine(sc,turn.text))});
+                  if(spokenCaption&&sc.speechTurns&&voiceTiming.truncatedSourceSec===0){
+                    const captions=castCaptionWindows(castTimeline,voiceTiming,sc.speechTurns,timing.frameCount,fps);
+                    if(captions)castCaptionsByScene.set(sceneIndex,captions);
+                  }
+                }
                 else if (ensembleSpeaker) ensembleMouthByScene.set(sceneIndex,{speakerId:ensembleSpeaker,frames});
                 if (spokenCaption) voiceActivityByScene.set(sceneIndex, frames);
               }
@@ -940,7 +950,7 @@ export async function renderTimelineVideo(
     throwIfAborted();
     if (audioCtx && audioDestination && hasAudioTrack) audioCarrier = createContinuousAudioCarrier(audioCtx, audioDestination);
     throwIfAborted();
-    subtitleCues = buildVideoSubtitleCues(renderScenes, framePlan, fps, voiceSubtitleWindows, voiceActivityByScene);
+    subtitleCues = buildVideoSubtitleCues(renderScenes, framePlan, fps, voiceSubtitleWindows, voiceActivityByScene, castCaptionsByScene);
     // No asynchronous media or audio preparation after recorder.start().
     recorder.start(rawTotal >= 600 ? 5000 : 1000);
     throwIfAborted();

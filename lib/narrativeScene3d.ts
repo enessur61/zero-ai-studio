@@ -1,4 +1,4 @@
-import { compileEnsemble, ensembleAt, ensembleCamera, ensembleAccent, ensembleListener, ensembleHandTarget, type EnsembleVoice } from './ensembleStage.mjs';
+import { compileEnsemble, ensembleAt, ensembleCamera, ensembleAccent, ensembleListener, ensembleHandTarget, ensembleExpression, type EnsembleVoice } from './ensembleStage.mjs';
 import { actorBodyAt, solveMotionLimb, actorPhonemeAt, groundContactMode, solveGroundedLimb } from './actorMotionTrack.mjs';
 import { actorFaceAt } from './actorFaceTrack.mjs';
 import { resolveLightCue, stageLighting, shadeStageFace, speechGesture, stageCostume, type StageLighting } from './cinematicPerformance.mjs';
@@ -177,13 +177,16 @@ export function drawNarrativeScene3d(ctx:CanvasRenderingContext2D,width:number,h
   const x=placement?.x??(action==='walk'?-0.5+0.76*travel:action==='door'?doorRig.actorX:0);
   const z=placement?.z??(action==='walk'?0.9-0.7*travel:action==='door'?doorRig.actorZ:0);
   const costume=stageCostume(actorKey ? (placement?ensembleAccent(actorKey):narrativeCostumeAccent(actorKey)) : undefined);
+  const expression=placement?ensembleExpression(ensembleVoice,actorKey):1;
+  const authoredBody=/(?:Körperspur(?: HD)?|Sprechgestik):/iu.test(actorContext);
+  const authoredFace=/Mimikspur:/iu.test(actorContext);
   const gesture=speechGesture(actorContext,action,actorMouth);
   const gait=action==='walk'?(walkProfile?pose.stride/0.11:Math.sin(t*2*Math.PI)):0,bob=action==='walk'?Math.abs(gait)*0.025:Math.sin(t*Math.PI)*0.008;
-  const body=actorKey?actorBodyAt(actorContext,p,action,actorMouth):undefined,crouch=(body?.crouch??0)*0.18;
+  const body=actorKey?actorBodyAt(actorContext,p,action,authoredBody?actorMouth:clamp(actorMouth*expression)):undefined,crouch=(body?.crouch??0)*0.18;
   const ground=body?groundContactMode(actorContext,action):undefined;
   const stanceDrop=placement?.feet?.length?0.035:0;
   const hip:Vec=[x,0.94+bob-crouch-stanceDrop,z],shoulder:Vec=[x+reaction.lean*0.7+(body?.lean??0)*0.18,1.48+bob+reaction.alert*0.035-crouch-stanceDrop,z-reaction.alert*0.055];
-  const faceTrack=actorFaceAt(actorContext,p,actorKey&&action==='speak'?actorMouth:0),eyeOpen=faceTrack?.eyes??1,closed=pose.blink||eyeOpen<0.12;
+  const faceTrack=actorFaceAt(actorContext,p,actorKey&&action==='speak'?(authoredFace?actorMouth:clamp(actorMouth*expression)):0),eyeOpen=faceTrack?.eyes??1,closed=pose.blink||eyeOpen<0.12;
   const listening=placement&&placements.some(a=>a.id===ensembleVoice?.speakerId)?ensembleListener(placement,ensembleVoice,p):0;
   const head=add(shoulder,[reaction.gaze*0.55,0.23+listening,-0.015]),yaw=reaction.gaze*5+(action==='door'?-0.85*stage.contact:action==='phone'?-0.16*pose.reach:0)+(faceTrack?.head??0)*0.25+(placement?.yaw??0);
   for(const side of [-1,1]){

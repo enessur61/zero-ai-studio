@@ -140,7 +140,10 @@
         "lib/castTimeline.d.mts",
         "tests/castTimeline.test.mjs",
         "tests/castTimelinePersistence.test.mjs",
-        "tests/castFitClock.test.mjs"
+        "tests/castFitClock.test.mjs",
+        "lib/castCaptionWindows.mjs",
+        "lib/castCaptionWindows.d.mts",
+        "tests/castDialogueDirection.test.mjs"
       ],
       "tests": [
         "tests/cpuMp4Selection.test.ts",
@@ -178,7 +181,8 @@
         "tests/ensembleRenderer.test.mjs",
         "tests/castTimeline.test.mjs",
         "tests/castTimelinePersistence.test.mjs",
-        "tests/castFitClock.test.mjs"
+        "tests/castFitClock.test.mjs",
+        "tests/castDialogueDirection.test.mjs"
       ]
     },
     {
@@ -213,7 +217,10 @@
         "lib/castTimeline.d.mts",
         "tests/castTimeline.test.mjs",
         "tests/castTimelinePersistence.test.mjs",
-        "tests/castFitClock.test.mjs"
+        "tests/castFitClock.test.mjs",
+        "lib/castCaptionWindows.mjs",
+        "lib/castCaptionWindows.d.mts",
+        "tests/castDialogueDirection.test.mjs"
       ],
       "after": [
         "prompt",
@@ -233,7 +240,8 @@
         "tests/dataFilm.test.mjs",
         "tests/castTimeline.test.mjs",
         "tests/castTimelinePersistence.test.mjs",
-        "tests/castFitClock.test.mjs"
+        "tests/castFitClock.test.mjs",
+        "tests/castDialogueDirection.test.mjs"
       ]
     },
     {
@@ -322,7 +330,10 @@
         "lib/castTimeline.d.mts",
         "tests/castTimeline.test.mjs",
         "tests/castTimelinePersistence.test.mjs",
-        "tests/castFitClock.test.mjs"
+        "tests/castFitClock.test.mjs",
+        "lib/castCaptionWindows.mjs",
+        "lib/castCaptionWindows.d.mts",
+        "tests/castDialogueDirection.test.mjs"
       ],
       "tests": [
         "tests/filmVoicePreparation.test.ts",
@@ -344,7 +355,8 @@
         "tests/directorVoiceTools.test.ts",
         "tests/castTimeline.test.mjs",
         "tests/castTimelinePersistence.test.mjs",
-        "tests/castFitClock.test.mjs"
+        "tests/castFitClock.test.mjs",
+        "tests/castDialogueDirection.test.mjs"
       ]
     },
     {

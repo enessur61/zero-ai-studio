@@ -25,7 +25,7 @@ export interface SubtitleCue { startFrame: number; endFrame: number; text: strin
 export interface SubtitleVoiceWindow { startSec: number; endSec: number; }
 
 /** Estimated timing only: without word timestamps, distribute text over the scheduled audio window. */
-export function buildVideoSubtitleCues(scenes: readonly SubtitleScene[], frames: readonly SubtitleFrameSpan[], fps: number, voiceDurations: ReadonlyMap<number, number | SubtitleVoiceWindow> = new Map(), voiceActivity: ReadonlyMap<number, Float32Array> = new Map()): SubtitleCue[][] {
+export function buildVideoSubtitleCues(scenes: readonly SubtitleScene[], frames: readonly SubtitleFrameSpan[], fps: number, voiceDurations: ReadonlyMap<number, number | SubtitleVoiceWindow> = new Map(), voiceActivity: ReadonlyMap<number, Float32Array> = new Map(), castCaptions: ReadonlyMap<number, readonly SubtitleCue[]> = new Map()): SubtitleCue[][] {
   if (!Number.isInteger(fps) || fps <= 0 || scenes.length !== frames.length) throw new RangeError('Ungültige Untertitel-Timeline.');
   let frameStart = 0;
   return scenes.map((scene, index) => {
@@ -35,6 +35,15 @@ export function buildVideoSubtitleCues(scenes: readonly SubtitleScene[], frames:
     frameStart += count;
     const text = (scene.subtitleText?.trim() || sceneSpeechText(scene)).replace(/\s+/gu, ' ');
     if (!text || count === 0) return [];
+    const turns=castCaptions.get(index);
+    // Keep an explicit custom subtitle untouched. Existing pagination is
+    // reused within each actual role interval, never across role boundaries.
+    if(turns?.length && text===turns.map(turn=>turn.text).join(' ').replace(/\s+/gu,' ').trim() &&
+      turns.every((turn,i)=>Number.isInteger(turn.startFrame)&&Number.isInteger(turn.endFrame)&&turn.startFrame>=0&&turn.endFrame<=count&&
+        turn.endFrame>turn.startFrame&&(!i||turn.startFrame>=turns[i-1].endFrame))){
+      return turns.flatMap(turn=>buildVideoSubtitleCues([{subtitleText:turn.text}],[{frameCount:turn.endFrame-turn.startFrame}],fps)[0]
+        .map(cue=>({...cue,startFrame:cue.startFrame+start+turn.startFrame,endFrame:cue.endFrame+start+turn.startFrame})));
+    }
     const voice = voiceDurations.get(index);
     const voiceEnd = typeof voice === 'number' ? voice : voice?.endSec;
     const voiceStart = typeof voice === 'object' ? voice.startSec : 0;
