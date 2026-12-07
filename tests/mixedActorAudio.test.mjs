@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {mixedActorId,mixedActorRouteId,assertMixedActorArchiveMiss,reviewMixedActorAudio,buildMixedActorAudioWav} from '../lib/mixedActorAudio.ts';
+import {mixedActorId,mixedActorRouteId,assertMixedActorArchiveMiss,decodeMixedActorSource,reviewMixedActorAudio,buildMixedActorAudioWav} from '../lib/mixedActorAudio.ts';
 import {castAudioDigest} from '../lib/castTimeline.mjs';
 import {CAST_VOICE_MODEL,castSpeechSignature,sceneSpeechText} from '../lib/sceneSpeech.ts';
 import {audioBufferToWavBlob} from '../lib/localAudioSynth.ts';
@@ -105,4 +105,62 @@ test('an existing mismatching archive blocks a mixed-scene replacement even acro
   assert.throws(()=>assertMixedActorArchiveMiss('p','s',assets),/Keine automatische Neuerzeugung/);
   assert.doesNotThrow(()=>assertMixedActorArchiveMiss('p','new',assets));
   assert.doesNotThrow(()=>assertMixedActorArchiveMiss('third','s',assets));
+});
+
+
+test('different device rate decodes the hash-bound full cast at the original rate, before animation masking',async()=>{
+  const {scene,input,spans}=await fixture(),original=input.getChannelData(0).slice();
+  let ordinary=0;
+  const context={sampleRate:48000,createBuffer:buffer};
+  const decode=async()=>{ordinary++;return buffer(1,96000,48000);};
+  const source=await decodeMixedActorSource(context,scene,decode);
+  assert.equal(ordinary,0);assert.equal(source.buffer.sampleRate,rate);
+  assert.deepEqual(source.buffer.getChannelData(0),original);
+  const wav=await buildMixedActorAudioWav(context,scene,source.buffer,2,3);
+  const reference=new DataView(await wav.arrayBuffer());
+  const actor=spans[1];
+  for(let i=0;i<rate*3;i++){
+    const value=i>=actor.startSample&&i<actor.endSample?original[i]:0;
+    assert.equal(reference.getInt16(44+2*i,true),Math.trunc(value*(value<0?32768:32767)));
+  }
+  // The final playback path receives the entire mix, not the masked reference.
+  const playback=await decodeMixedActorSource(context,scene,decode);
+  assert.deepEqual(playback.buffer.getChannelData(0),original);
+  assert.deepEqual(playback.timeline.spans,spans);assert.equal(ordinary,0);
+});
+test('same-rate decoder retains the exact historical audio buffer and animation bytes',async()=>{
+  const {scene,input}=await fixture();let calls=0;
+  const context={sampleRate:rate,createBuffer:buffer};
+  const source=await decodeMixedActorSource(context,scene,async url=>{calls++;assert.equal(url,scene.audioDataUrl);return input;});
+  assert.equal(source.buffer,input);assert.equal(calls,1);
+  const before=await buildMixedActorAudioWav(context,scene,input,2,3);
+  const after=await buildMixedActorAudioWav(context,scene,source.buffer,2,3);
+  assert.deepEqual(new Uint8Array(await before.arrayBuffer()),new Uint8Array(await after.arrayBuffer()));
+});
+test('source-rate fallback rejects stale metadata, changed bytes, unsupported rates and cancellation',async()=>{
+  const {scene,input}=await fixture();let allocations=0;
+  const context={sampleRate:48000,createBuffer(...args){allocations++;return buffer(...args);}};
+  const forbidden=async()=>assert.fail('must not fall back to ambiguous resampled PCM');
+  await assert.rejects(decodeMixedActorSource(context,{...scene,voiceover:{...scene.voiceover,castSignature:'stale'}},forbidden),/bestätigter Rollenmix/);
+  const raw=Buffer.from(scene.audioDataUrl.split(',')[1],'base64');raw[44]^=1;
+  await assert.rejects(decodeMixedActorSource(context,{...scene,audioDataUrl:'data:audio/wav;base64,'+raw.toString('base64')},forbidden),/Sampletakt/);
+  assert.equal(allocations,0);
+  await assert.rejects(decodeMixedActorSource({sampleRate:48000,createBuffer(){throw Error('unsupported');}},scene,forbidden),/Sampletakt/);
+  await assert.rejects(decodeMixedActorSource({sampleRate:rate,createBuffer:buffer},scene,async()=>buffer(1,96000,48000)),/Sampletakt/);
+  await assert.rejects(decodeMixedActorSource(context,scene,forbidden,AbortSignal.abort()),{name:'AbortError'});
+  assert.equal(input.length,16000);
+});
+test('scene-aware preflight uses original rate for mixed roles without changing ordinary voice decoding',async()=>{
+  const {scene,input}=await fixture();let ordinary=0,reviewed=0;
+  const ordinaryScene={title:'Erzähler',narrationText:'Weiter.',audioDataUrl:scene.audioDataUrl};
+  const context={sampleRate:48000,createBuffer:buffer};
+  const decode=async(url,signal,s)=>{
+    assert.equal(url,s.audioDataUrl);
+    if(mixedActorRouteId(s,true))return (await decodeMixedActorSource(context,s,async()=>assert.fail('resampling forbidden'),signal)).buffer;
+    ordinary++;return input;
+  };
+  await reviewDirectorVoiceTimeline([scene,ordinaryScene],[{startSec:0,durationSec:2},{startSec:2,durationSec:2}],decode,s=>mixedActorRouteId(s,true)?2:undefined,undefined,async(s,pcm,frame,clip,signal)=>{
+    assert.equal(pcm.sampleRate,rate);await reviewMixedActorAudio(s,pcm,frame,clip,signal);reviewed++;
+  });
+  assert.equal(ordinary,1);assert.equal(reviewed,1);
 });

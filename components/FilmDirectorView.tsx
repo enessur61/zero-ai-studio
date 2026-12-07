@@ -52,7 +52,7 @@ import { productionExportAspect, productionExportResolution } from '../lib/produ
 import { sceneCharacterSeed } from '../lib/zeroGpuContracts.ts';
 import { prepareDirectorClipReference } from '../lib/directorClipReference.ts';
 import { buildAudioDrivenSceneWav } from '../lib/audioDrivenScene.ts';
-import { mixedActorRouteId, reviewMixedActorAudio, buildMixedActorAudioWav, assertMixedActorArchiveMiss } from '../lib/mixedActorAudio.ts';
+import { mixedActorRouteId, decodeMixedActorSource, reviewMixedActorAudio, buildMixedActorAudioWav, assertMixedActorArchiveMiss } from '../lib/mixedActorAudio.ts';
 import { hasActorDialogue } from '../lib/cinematicMotion.ts';
 import { createVideoFramePlan, VIDEO_EXPORT_FPS } from '../lib/videoFramePlan.ts';
 import { importSceneClip } from '../lib/sceneClipImport.ts';
@@ -1106,13 +1106,19 @@ export function FilmDirectorView({
           const voiceDecoder = voiceTimingContext
             ? createProductionVoiceDecoder((url, activeSignal) => decodeAudioFromUrl(voiceTimingContext, url, activeSignal))
             : undefined;
+          const decodeSceneVoice = async (scene: StudioProject['scenes'][number], activeSignal?: AbortSignal) => {
+            if (!voiceTimingContext || !voiceDecoder || !scene.audioDataUrl) throw new Error('Sprach-Timeline kann nicht geprüft werden.');
+            return mixedActorRouteId(scene, wantsLipSync)
+              ? (await decodeMixedActorSource(voiceTimingContext, scene, voiceDecoder.decode, activeSignal)).buffer
+              : voiceDecoder.decode(scene.audioDataUrl, activeSignal);
+          };
           // Review the full voice timeline, including the selected audio-driven
           // adapter's deterministic input limits, before starting any clip work.
           if (useVoice) {
             if (!voiceDecoder) throw new Error('Sprach-Timeline kann nicht geprüft werden.');
             const audioAllowed = directorAudioAllowed({ audioAnimationExcluded: lipSyncIntent === 'excluded',
               sendClipReferences, sendAudioReferences, useVoice });
-            await reviewDirectorVoiceTimeline(project.scenes, framePlan, voiceDecoder.decode,
+            await reviewDirectorVoiceTimeline(project.scenes, framePlan, (_url, activeSignal, scene) => decodeSceneVoice(scene, activeSignal),
               scene => audioAllowed && scene.characterIds?.length === 1 && (hasActorDialogue(scene) || Boolean(mixedActorRouteId(scene, wantsLipSync)))
                 ? ltx23ClipDuration(scene.durationSec) : undefined, signal,
               async (scene, decoded, frameDuration, clipDuration, activeSignal) => {
@@ -1150,7 +1156,7 @@ export function FilmDirectorView({
                 if (!image || !scene.audioDataUrl || !voiceTimingContext || !voiceDecoder) throw new Error(`LTX Audio: Bildreferenz und vollständige Sprecheraufnahme für „${scene.title}“ erforderlich.`);
                 const timing = framePlan[project.scenes.findIndex(item => item.id === scene.id)];
                 if (!timing) throw new Error('LTX Audio: Szene fehlt in der Export-Timeline.');
-                const decoded = await voiceDecoder.decode(scene.audioDataUrl, signal);
+                const decoded = await decodeSceneVoice(scene, signal);
                 const audio = mixedActor
                   ? await buildMixedActorAudioWav(voiceTimingContext, scene, decoded, timing.durationSec, durationSec, signal)
                   : await buildAudioDrivenSceneWav(voiceTimingContext, decoded, timing.durationSec, durationSec, signal);
@@ -1282,6 +1288,7 @@ export function FilmDirectorView({
         } : undefined,
         renderVideo: async (project, onRenderProgress, signal) => {
           deviceVoice?.dispose();
+          const renderIdea = project.directorInput?.idea ?? (resumeProjectId ? undefined : idea);
           return renderTimelineVideo({
           scenes: project.scenes,
           narratorGenre: project.genre,
@@ -1293,6 +1300,7 @@ export function FilmDirectorView({
           requireSceneVoiceovers: useVoice,
           requireMp4: true,
           requireFullSceneClips: strictClipRun,
+          requiredMixedActorLipSync: strictClipRun && renderIdea !== undefined && directorLipSyncIntent(renderIdea) === 'required',
           preserveSceneTiming: reuseArchivedClips,
           allowOwnServerCpuMp4: !localFinish && allowOwnServerCpuMp4,
           audioContext: prewarmedAudioContext ?? undefined,

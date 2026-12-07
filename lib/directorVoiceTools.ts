@@ -68,7 +68,7 @@ export function audioDrivenSceneFormat(input: Pick<AudioBuffer, 'sampleRate' | '
  * Keep per-scene timing checks even when the underlying recording is shared. */
 export async function reviewDirectorVoiceTimeline<T extends SceneSpeech & { title: string; audioDataUrl?: string }>(
   scenes: readonly T[], framePlan: readonly VideoFramePlanEntry[],
-  decode: (url: string, signal?: AbortSignal) => Promise<AudioBuffer>,
+  decode: (url: string, signal: AbortSignal | undefined, scene: T) => Promise<AudioBuffer>,
   audioClipDuration: (scene: T) => number | undefined, signal?: AbortSignal,
   reviewAudioDriven?: (scene: T, decoded: AudioBuffer, frameDurationSec: number, clipDurationSec: number, signal?: AbortSignal) => Promise<void>,
 ): Promise<void> {
@@ -80,7 +80,7 @@ export async function reviewDirectorVoiceTimeline<T extends SceneSpeech & { titl
     if (!sceneSpeechText(scene)) continue;
     if (!scene.audioDataUrl) throw new Error(`Sprecheraufnahme für „${scene.title}“ fehlt.`);
     const frame = framePlan[index];
-    const decoded = await decode(scene.audioDataUrl, signal);
+    const decoded = await decode(scene.audioDataUrl, signal, scene);
     signal?.throwIfAborted();
     inspectVoiceBuffer(decoded);
     const fit = fitDecodedVoiceTiming(decoded, total, frame.startSec, frame.durationSec);

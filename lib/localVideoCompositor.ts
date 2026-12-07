@@ -9,6 +9,7 @@ import { sceneSpeechText, castSpeechSignature, CAST_VOICE_MODEL } from './sceneS
 import { castCaptionWindows } from './castCaptionWindows.mjs';
 import { castFrameVoice, type CastPlaybackClock } from './castTimeline.mjs';
 import { decodeCastPlayback } from './castPcmDecode.mjs';
+import { decodeMixedActorSource, mixedActorRouteId } from './mixedActorAudio.ts';
 import { castActorFrames, localCastActorId } from './castActorFrames.mjs';
 import { compileEnsemble, ensembleSingleSpeaker, type EnsembleVoice } from './ensembleStage.mjs';
 import { resolveNarrativeAction } from './narrativeActionMotion.ts';
@@ -49,6 +50,8 @@ export interface VideoRenderOptions {
   requireSceneVoiceovers?: boolean;
   requireMp4?: boolean;
   requireFullSceneClips?: boolean;
+  /** Strict Director mixed actor route: keep the reference and film voice clocks identical. */
+  requiredMixedActorLipSync?: boolean;
   preserveSceneTiming?: boolean;
   /** Explicit opt-in: temporary WebM may be sent only to the own authenticated CPU server. */
   allowOwnServerCpuMp4?: boolean;
@@ -522,8 +525,11 @@ export async function renderTimelineVideo(
             const castMetadata=sc.speechTurns?.length && sc.voiceover?.modelId===CAST_VOICE_MODEL &&
               sc.voiceover.castSignature===castSpeechSignature(sc.speechTurns) && sc.voiceover.sourceText===spoken
               ? sc.voiceover.castTimeline:undefined;
+            const mixedActor = mixedActorRouteId(sc, Boolean(options.requireFullSceneClips && options.requiredMixedActorLipSync));
             const decoded = await loadOptionalSceneMedia(
-              async () => castMetadata && (localCast||spokenCaption)
+              async () => mixedActor
+                ? decodeMixedActorSource(activeAudioCtx,sc,voiceDecoder.decode,renderSignal)
+                : castMetadata && (localCast||spokenCaption)
                 ? decodeCastPlayback(activeAudioCtx,castMetadata,sc.speechTurns,voiceUrl,voiceDecoder.decode,localCast,renderSignal)
                 : {buffer:await voiceDecoder.decode(voiceUrl,renderSignal),timeline:undefined},
               renderSignal,
@@ -543,6 +549,7 @@ export async function renderTimelineVideo(
               continue;
             }
             assertCompleteVoiceTiming(fit, options.requireSceneVoiceovers === true, sc.title);
+            if (mixedActor && fit.playbackRate !== 1) throw new Error('LTX Audio: Filmton und Figurenreferenz benötigen denselben natürlichen Sprechertakt.');
             const { buffer: fittedBuffer, timing: voiceTiming, castClock } = fitVoiceAudioBuffer(audioCtx, voiceBuf, fit, renderSignal, verifiedCast);
             const quality = inspectVoiceBuffer(fittedBuffer);
             if (quality.nearFullScaleFraction > 0.005) mediaWarnings.push(`Sprecheraufnahme „${sc.title}“ enthält viele Spitzen nahe Vollaussteuerung. Bereits vorhandene Verzerrungen sind nicht automatisch reparierbar.`);
@@ -574,7 +581,7 @@ export async function renderTimelineVideo(
               const castTimeline=Math.abs(voiceTiming.offsetSec-timing.startSec)<1e-6
                 ? (fittedBuffer===voiceBuf?verifiedCast:castClock):undefined;
               // Exact turn-level captions are useful for archived real clips too.
-              // Never use the local source-rate decoder to change a neural clip's audio.
+              // Other neural routes retain the original decoder; only the explicitly required mixed actor route shares its source clock with the animation reference.
               if(castTimeline&&spokenCaption&&sc.speechTurns&&voiceTiming.truncatedSourceSec===0){
                 const captions=castCaptionWindows(castTimeline,voiceTiming,sc.speechTurns,timing.frameCount,fps);
                 if(captions)castCaptionsByScene.set(sceneIndex,captions);

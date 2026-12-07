@@ -1,4 +1,5 @@
-import { verifyCastTimeline } from './castTimeline.mjs';
+import { readCastTimeline, verifyCastTimeline } from './castTimeline.mjs';
+import { decodeVerifiedCastPcm } from './castPcmDecode.mjs';
 import { CAST_VOICE_MODEL, castSpeechSignature, sceneSpeechText, type SceneSpeech } from './sceneSpeech.ts';
 import { audioDrivenSceneFormat } from './directorVoiceTools.ts';
 import { fitDecodedVoiceTiming, assertCompleteVoiceTiming } from './videoAudioMix.ts';
@@ -30,6 +31,34 @@ export function assertMixedActorArchiveMiss(projectId: string, sceneId: string, 
   if (assets.some(asset => asset.projectId === projectId && asset.sceneId === sceneId)) {
     throw new Error('LTX Audio: vorhandener Szenenclip passt nicht zur exakten Schauspielerspur. Keine automatische Neuerzeugung.');
   }
+}
+
+/** Share the exact mixed-role source clock between preflight, animation WAV and
+ * final playback. Keep the historical decoder when the context already runs at
+ * the saved rate; otherwise use the existing hash-bound canonical PCM decoder.
+ * Device output resampling happens only at playback, not before role masking. */
+export async function decodeMixedActorSource(context: Pick<BaseAudioContext, 'createBuffer' | 'sampleRate'>, scene: MixedScene, decode: (url: string, signal?: AbortSignal) => Promise<AudioBuffer>, signal?: AbortSignal) {
+  signal?.throwIfAborted();
+  const turns = scene.speechTurns, voice = scene.voiceover, url = scene.audioDataUrl;
+  if (!mixedActorId(scene) || !turns || !url || voice?.modelId !== CAST_VOICE_MODEL ||
+      voice.castSignature !== castSpeechSignature(turns) || voice.sourceText !== sceneSpeechText(scene)) {
+    throw new Error('LTX Audio: bestätigter Rollenmix mit Erzähler und sichtbarer Figur erforderlich.');
+  }
+  const timeline = readCastTimeline(voice.castTimeline, turns);
+  if (timeline && timeline.sampleRate === context.sampleRate) {
+    const buffer = await decode(url, signal);
+    signal?.throwIfAborted();
+    const verified = await verifyCastTimeline(timeline, turns, url, buffer);
+    signal?.throwIfAborted();
+    if (verified && buffer.sampleRate === timeline.sampleRate && buffer.length === timeline.totalSamples && buffer.numberOfChannels === 1) {
+      return { buffer, timeline: verified };
+    }
+  } else if (timeline) {
+    const native = await decodeVerifiedCastPcm(context, timeline, turns, url, signal);
+    signal?.throwIfAborted();
+    if (native) return native;
+  }
+  throw new Error('LTX Audio: exakter Rollen-Sampletakt fehlt. Keine Sprecherzuordnung geraten.');
 }
 
 function audibleRange(pcm: Float32Array, start: number, end: number, rate: number): boolean {
