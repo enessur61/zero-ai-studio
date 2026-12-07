@@ -1,6 +1,7 @@
 import { sameSceneVoice } from '../src/zero/compiler/persistedSceneContract.ts';
 import { CAST_VOICE_MODEL, castSpeechSignature, sceneSpeechText } from './sceneSpeech.ts';
 import { QWEN_ROLE_MAX_CHARS, hasAudioDataUrl } from '../src/zero/core/mediaContracts.ts';
+import { readProviderMedia } from '../src/zero/core/providerStream.ts';
 import { createRoleJobJournal, validRoleEvent, validRoleResultPath } from '../src/zero/memory/roleJobJournal.ts';
 import { withDirectorClipJobLock } from './directorClipJobs.ts';
 import { providerStreamFailure, ZeroGpuProductionPausedError } from './zeroGpuDiagnostics.ts';
@@ -82,22 +83,10 @@ export async function generateQwenGermanTake(text: string, voice: QwenGermanVoic
   }
   active.throwIfAborted();
   const response = await request(url.href);
-  if (Number(response.headers.get('content-length')) > MAX_WAV_BYTES) throw new Error('Die Rollenaufnahme überschreitet 2 MiB.');
-  const reader = response.body?.getReader();
-  if (!reader) throw new Error('Qwen hat keine Audiodaten geliefert.');
-  const chunks: Uint8Array<ArrayBuffer>[] = [];
-  let size = 0;
-  try {
-    while (true) {
-      active.throwIfAborted();
-      const { done, value } = await reader.read();
-      if (done) break;
-      size += value.byteLength;
-      if (size > MAX_WAV_BYTES) throw new Error('Die Rollenaufnahme überschreitet 2 MiB.');
-      chunks.push(new Uint8Array(value));
-    }
-  } finally { void reader.cancel().catch(() => undefined); }
-  const blob = new Blob(chunks, { type: 'audio/wav' });
+  const blob = await readProviderMedia(response, active, {
+    maxBytes: MAX_WAV_BYTES, mimeType: 'audio/wav', missingMessage: 'Qwen hat keine Audiodaten geliefert.',
+    oversizeMessage: 'Die Rollenaufnahme überschreitet 2 MiB.',
+  });
   await assertZeroGpuPcmWav(blob, 45, 'Qwen hat keine vollständige hörbare PCM-WAV-Datei geliefert.', true);
   active.throwIfAborted();
   return blob;

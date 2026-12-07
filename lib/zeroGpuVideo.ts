@@ -1,4 +1,5 @@
 import { LTX_PROMPT_MAX_CHARS, validZeroGpuResultPath } from '../src/zero/core/mediaContracts.ts';
+import { readProviderChunk, readProviderMedia } from '../src/zero/core/providerStream.ts';
 import { isDirectorClipEndpoint, isZeroGpuEventId, type DirectorClipJob } from './directorClipJobs.ts';
 import { MAX_LTX_SCENE_DURATION_SEC } from './fullSceneClips.ts';
 // Fixed public Spaces only. No account tokens, billing APIs, or fallback providers.
@@ -81,7 +82,7 @@ export async function readZeroGpuResult(events: Response, active: AbortSignal, p
   try {
     while (true) {
       active.throwIfAborted();
-      const { done, value } = await reader.read();
+      const { done, value } = await readProviderChunk(reader, active);
       active.throwIfAborted();
       pending += done ? decoder.decode() : decoder.decode(value, { stream: true });
       // SSE accepts CR, LF and CRLF. Keep a trailing CR until the next chunk
@@ -212,22 +213,10 @@ async function readDirectorVideoResult(base: string, call: string, eventId: stri
 
 async function downloadZeroGpuVideo(url: URL, active: AbortSignal, request: ReturnType<typeof zeroGpuRequest>): Promise<Blob> {
   const response = await request(url.href);
-  const length = Number(response.headers.get('content-length'));
-  if (length > MAX_BYTES) throw new Error('Videoclip überschreitet 20 MiB.');
-  const body = response.body?.getReader();
-  if (!body) throw new Error('Videodaten fehlen.');
-  const chunks: Uint8Array<ArrayBuffer>[] = [];
-  let bytes = 0;
-  try {
-    while (true) {
-      active.throwIfAborted();
-      const {done, value} = await body.read(); if (done) break;
-      bytes += value.byteLength;
-      if (bytes > MAX_BYTES) throw new Error('Videoclip überschreitet 20 MiB.');
-      chunks.push(new Uint8Array(value));
-    }
-  } finally { void body.cancel().catch(() => undefined); }
-  const clip = new Blob(chunks, { type: 'video/mp4' });
+  const clip = await readProviderMedia(response, active, {
+    maxBytes: MAX_BYTES, mimeType: 'video/mp4', missingMessage: 'Videodaten fehlen.',
+    oversizeMessage: 'Videoclip überschreitet 20 MiB.',
+  });
   const header = new Uint8Array(await clip.slice(0, 8).arrayBuffer());
   active.throwIfAborted();
   if (clip.size < 1024 || String.fromCharCode(...header.slice(4,8)) !== 'ftyp') throw new Error('ZeroGPU-Modell lieferte keinen gültigen MP4-Dateikopf.');
