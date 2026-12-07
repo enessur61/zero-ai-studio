@@ -12,8 +12,10 @@ test('Piper input limits are checked before runtime selection or synthesis', asy
   assert.throws(() => assertPiperText('  ', 'piper'));
   const calls: string[] = [];
   const adapters = { device: async () => { calls.push('device'); return 'local'; }, piper: async () => { calls.push('piper'); return 'worker'; } };
-  const result = await synthesizeAutomaticThorsten('unloaded', true, 'a'.repeat(1601), adapters);
+  const result = await synthesizeAutomaticThorsten('cached', true, 'a'.repeat(1601), adapters);
   assert.deepEqual(result, { recording: 'worker', engine: 'piper', switched: false });
+  // An unloaded worker has no verified model cache; never authorize a download.
+  await assert.rejects(synthesizeAutomaticThorsten('unloaded', true, 'a'.repeat(1601), adapters));
   await assert.rejects(synthesizeAutomaticThorsten('unreachable', true, 'a'.repeat(1601), adapters));
   await assert.rejects(synthesizeAutomaticThorsten('loaded', true, 'a'.repeat(5001), adapters));
   await assert.rejects(synthesizeAutomaticThorsten('loaded', true, ' ', adapters));
