@@ -61,7 +61,8 @@
         "tests/omegaV9ProductionTools.test.mjs",
         "lib/localCharacterMotion.mjs",
         "lib/localCharacterMotion.d.mts",
-        "src/zero/intelligence/storyboardTool.ts"
+        "src/zero/intelligence/storyboardTool.ts",
+        "lib/directorMotionPrompt.ts"
       ],
       "tests": [
         "tests/filmStyleIntent.test.ts",
@@ -76,7 +77,8 @@
         "tests/localCharacterMotion.test.mjs",
         "tests/storyboardTool.test.ts",
         "tests/offlineRoleDirection.test.ts",
-        "tests/ensembleBlocking.test.mjs"
+        "tests/ensembleBlocking.test.mjs",
+        "tests/fullSceneProduction.test.mjs"
       ]
     },
     {
@@ -394,12 +396,14 @@
       "priority": 10,
       "files": [
         "src/zero/kernel/taskRegistry.ts",
-        "tests/zeroArchitecture.test.ts"
+        "tests/zeroArchitecture.test.ts",
+        "src/zero/kernel/productionLock.ts"
       ],
       "tests": [
         "tests/zeroArchitecture.test.ts",
         "tests/zeroCapabilityKernel.test.ts",
-        "tests/zeroMediaRuntime.test.ts"
+        "tests/zeroMediaRuntime.test.ts",
+        "tests/fullSceneProduction.test.mjs"
       ]
     },
     {
@@ -431,7 +435,8 @@
         "tests/omegaV9ProductionTools.test.mjs",
         "tests/importedMotionPlayback.test.mjs",
         "tests/localCharacterMotion.test.mjs",
-        "tests/localMotionArchiveStore.test.mjs"
+        "tests/localMotionArchiveStore.test.mjs",
+        "tests/fullSceneProduction.test.mjs"
       ]
     },
     {
@@ -555,7 +560,8 @@
         "tests/voiceLevelCorrection.test.mjs",
         "tests/voiceFinishingReconciled.test.mjs",
         "tests/omegaV8ProductionTools.test.mjs",
-        "tests/offlineRoleDirection.test.ts"
+        "tests/offlineRoleDirection.test.ts",
+        "tests/fullSceneProduction.test.mjs"
       ]
     },
     {
@@ -584,7 +590,9 @@
         "lib/zeroGpuResult.ts",
         "lib/zeroGpuReadiness.ts",
         "tests/zeroGpuResult.test.mjs",
-        "tests/zeroGpuReadiness.test.mjs"
+        "tests/zeroGpuReadiness.test.mjs",
+        "lib/fullSceneProduction.ts",
+        "tests/fullSceneProduction.test.mjs"
       ],
       "tests": [
         "tests/zeroGpuVideo.test.ts",
@@ -602,7 +610,8 @@
         "tests/providerStream.test.mjs",
         "tests/omegaV8ProductionTools.test.mjs",
         "tests/zeroGpuResult.test.mjs",
-        "tests/zeroGpuReadiness.test.mjs"
+        "tests/zeroGpuReadiness.test.mjs",
+        "tests/fullSceneProduction.test.mjs"
       ]
     },
     {

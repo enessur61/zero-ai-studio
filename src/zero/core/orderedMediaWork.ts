@@ -17,22 +17,25 @@ export interface OrderedMediaTools<T, R> {
   onFailure(item: T, error: unknown): boolean;
   onStopped?(item: T): void;
   check?(): void;
+  /** Optional slot ownership; must await run exactly once while holding the
+   * lock, including resolution, execution, review and durable acceptance. */
+  withItem?(item: T, run: () => Promise<void>): Promise<void>;
 }
 
 export async function executeOrderedMediaWork<T, R>(items: readonly T[], tools: OrderedMediaTools<T, R>) {
   const completed = new Map<string, R>();
   let stopped = false, requested = 0, accepted = 0, reused = 0;
-  for (const item of items) {
+  async function processItem(item: T) {
     tools.check?.();
-    if (tools.pending && !tools.pending(item)) continue;
+    if (tools.pending && !tools.pending(item)) return;
     const key = tools.key?.(item);
     if (key !== undefined && completed.has(key)) {
       await tools.accept(item, completed.get(key)!, true);
       tools.check?.();
       accepted++; reused++;
-      continue;
+      return;
     }
-    if (stopped) { tools.onStopped?.(item); continue; }
+    if (stopped) { tools.onStopped?.(item); return; }
     if (tools.resolveExisting) {
       const existing = await tools.resolveExisting(item);
       tools.check?.();
@@ -42,10 +45,10 @@ export async function executeOrderedMediaWork<T, R>(items: readonly T[], tools: 
         accepted++; reused++;
         // Unlike fresh explicitly equivalent results, an archive is not
         // automatically eligible to fill a different scene's slot.
-        continue;
+        return;
       }
     }
-    if (tools.beforeRequest && !tools.beforeRequest(item)) continue;
+    if (tools.beforeRequest && !tools.beforeRequest(item)) return;
     tools.check?.();
     let result: R;
     try {
@@ -55,7 +58,7 @@ export async function executeOrderedMediaWork<T, R>(items: readonly T[], tools: 
     } catch (error) {
       tools.check?.();
       stopped = tools.onFailure(item, error);
-      continue;
+      return;
     }
     await tools.accept(item, result, false);
     tools.check?.();
@@ -63,6 +66,12 @@ export async function executeOrderedMediaWork<T, R>(items: readonly T[], tools: 
     // Record only after successful result acceptance. Never replay a failed
     // write, unreviewed output or unknown provider job into another slot.
     if (key !== undefined && (!tools.reusable || tools.reusable(result))) completed.set(key, result);
+  }
+  for (const item of items) {
+    if (tools.withItem) {
+      tools.check?.();
+      await tools.withItem(item, () => processItem(item));
+    } else await processItem(item);
   }
   tools.check?.();
   return { requested, accepted, reused, stopped };

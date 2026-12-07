@@ -1,7 +1,8 @@
-import { LTX_SCENE_MIN_SECONDS, LTX_SCENE_MAX_SECONDS, LTX_PROMPT_MAX_CHARS } from '../src/zero/core/mediaContracts.ts';
+import { LTX_SCENE_MIN_SECONDS, LTX_SCENE_MAX_SECONDS } from '../src/zero/core/mediaContracts.ts';
 import { ZeroGpuContractUnavailableError } from './zeroGpuDiagnostics.ts';
 import { directorAudioAllowed } from './directorVoiceTools.ts';
-import { leadingFilmStyleDirections, sceneFilmStyles } from './filmStyleIntent.ts';
+import { sceneFilmStyles } from './filmStyleIntent.ts';
+export { buildDirectorModelPrompt, assertDirectorMotionPlan } from './directorMotionPrompt.ts';
 
 /** These are adapter contracts, not evidence of live quota or visual quality.
  * Other public demos do not have a verified full-scene timing contract. */
@@ -56,22 +57,6 @@ export function routeDirectorClip(input: SceneRouteInput): {
     ? 'Audiogesteuerte Animation ist nur für eine einzeln sichtbare sprechende Figur bestätigt. Diese Szene erhält normalen KI-Videoclip und die separate Tonspur; Lippensynchronisation ist unbestätigt.'
     : undefined;
   return { model: 'ltx23', styles, ...(warning && { warning }) };
-}
-
-/** Keep the existing provider prompt ordering and preserve its complete
- * movement instruction. A shortened supplementary reference is explicit. */
-export function buildDirectorModelPrompt(scene: { videoPrompt: string; imagePrompt: string; location: string }, image: boolean, continuesShot: boolean) {
-  const motion = scene.videoPrompt.replace(/Renderstil:\s*Figur 2D\./gi, '');
-  const reference = continuesShot ? 'Continue the reference frame naturally; preserve identity, clothes and lighting.' : image ? 'Preserve character identity and clothing from the reference.' : '';
-  const authoredMotion = leadingFilmStyleDirections(motion).rest;
-  if (!/[\p{L}\p{N}]/u.test(authoredMotion)) throw new Error('KI-Animation benötigt eine konkrete Bewegungsanweisung.');
-  const essential = [reference, motion].filter(Boolean).join('. ').trim();
-  if (essential.length > LTX_PROMPT_MAX_CHARS) throw new Error('Bewegungsanweisung überschreitet das LTX-Promptlimit. Keine automatische Kürzung.');
-  const full = [reference, motion, scene.imagePrompt, scene.location].filter(Boolean).join('. ').trim();
-  return {
-    prompt: full.length <= LTX_PROMPT_MAX_CHARS ? full : full.slice(0, LTX_PROMPT_MAX_CHARS).trimEnd(),
-    ...(full.length > LTX_PROMPT_MAX_CHARS && { warning: 'Zusätzliche Bild-/Ortsbeschreibung wurde wegen des LTX-Promptlimits gekürzt. Bewegungsanweisung bleibt vollständig.' }),
-  };
 }
 
 const lipSyncSignals = [
