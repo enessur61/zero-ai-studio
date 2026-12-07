@@ -8,7 +8,11 @@
         "server/filmDirectorBatch.ts",
         "server/filmDirectorExecution.ts",
         "tests/filmDirectorBatch.test.ts",
-        "tests/filmDirectorExecution.test.ts"
+        "tests/filmDirectorExecution.test.ts",
+        "lib/imageFocusTrack.mjs",
+        "lib/imageFocusTrack.d.mts",
+        "src/zero/vendor/d3-interpolate/basis.mjs",
+        "tests/imageFocusTrack.test.mjs"
       ],
       "tests": [
         "tests/productionSpecification.test.ts",
@@ -25,7 +29,8 @@
         "tests/localSceneEdit.test.mjs",
         "tests/cinematicPerformance.test.mjs",
         "tests/localShotComposition.test.mjs",
-        "tests/dataFilm.test.mjs"
+        "tests/dataFilm.test.mjs",
+        "tests/imageFocusTrack.test.mjs"
       ],
       "priority": 20
     },
@@ -170,7 +175,11 @@
         "tests/speechDuckSpans.test.mjs",
         "lib/masterAudioHeadroom.ts",
         "lib/vendor/hyperframes/audioPeak.ts",
-        "tests/masterAudioHeadroom.test.mjs"
+        "tests/masterAudioHeadroom.test.mjs",
+        "lib/imageFocusTrack.mjs",
+        "lib/imageFocusTrack.d.mts",
+        "src/zero/vendor/d3-interpolate/basis.mjs",
+        "tests/imageFocusTrack.test.mjs"
       ],
       "tests": [
         "tests/cpuMp4Selection.test.ts",
@@ -222,7 +231,8 @@
         "tests/castDialogueGap.test.mjs",
         "tests/mixedActorAudio.test.mjs",
         "tests/speechDuckSpans.test.mjs",
-        "tests/masterAudioHeadroom.test.mjs"
+        "tests/masterAudioHeadroom.test.mjs",
+        "tests/imageFocusTrack.test.mjs"
       ]
     },
     {

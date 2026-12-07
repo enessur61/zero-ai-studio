@@ -1,6 +1,7 @@
 import type { ExportRecoveryOptions, StoredMp4 } from './videoExportCheckpoint.ts';
 import { paintLocalShot, singleSceneCharacterKey } from './localShotComposition.mjs';
 import { compileLocalEdit, focusedCover, localTransitionKind, localRhythmFrames, drawLocalTransition, type LocalFocus } from './localSceneEdit.mjs';
+import { compileSceneImageFocusTrack, trackedImageCover, type ImageFocusTrack } from './imageFocusTrack.mjs';
 import { compileVisualEffects, drawVisualEffects, type VisualEffectPlan } from './proceduralMedia.mjs';
 import { isSceneAmbience, renderSceneSoundBed, planSceneSound, resolveSceneSounds, SCENE_SOUND_SAMPLE_RATE, type SceneSound } from './sceneSound.ts';
 import { cinematicCamera, hasActorDialogue, mouthAtFrame, speechMouthFrames, smoothSpeechMouthFrames, sceneTransitionAlphas } from './cinematicMotion.ts';
@@ -247,7 +248,8 @@ function drawCoverFrame(
   effects?: VisualEffectPlan,
   focus?: LocalFocus,
   characterIds?: readonly string[],
-  ensembleVoice?: EnsembleVoice
+  ensembleVoice?: EnsembleVoice,
+  imageFocusTrack?: ImageFocusTrack
 ): void {
   const camera = cinematicCamera(movement, progress, actionContext);
 
@@ -279,6 +281,11 @@ function drawCoverFrame(
     const paintMedia = (ctx: CanvasRenderingContext2D) => {
       const sourceWidth = img instanceof HTMLVideoElement ? img.videoWidth : img.width;
       const sourceHeight = img instanceof HTMLVideoElement ? img.videoHeight : img.height;
+      const tracked = trackedImageCover(imageFocusTrack, progress, width, height, sourceWidth, sourceHeight, img instanceof HTMLVideoElement);
+      if (tracked) {
+        ctx.drawImage(img, tracked.x, tracked.y, tracked.drawW, tracked.drawH);
+        return;
+      }
       const baseScale = Math.max(width / sourceWidth, height / sourceHeight);
       const drawW = sourceWidth * baseScale * camera.zoom;
       const drawH = sourceHeight * baseScale * camera.zoom;
@@ -1009,6 +1016,7 @@ export async function renderTimelineVideo(
     }
     const visualEffectsByScene = options.requireFullSceneClips ? [] : renderScenes.map(scene => compileVisualEffects(scene.videoPrompt, scene.index));
     const localEditsByScene = options.requireFullSceneClips ? [] : renderScenes.map(scene => compileLocalEdit(scene.videoPrompt));
+    const imageFocusTracksByScene = options.requireFullSceneClips ? [] : renderScenes.map(scene => compileSceneImageFocusTrack(scene));
     for (let sIdx = 0; sIdx < renderScenes.length; sIdx++) {
       throwIfAborted();
       const scene = renderScenes[sIdx];
@@ -1103,7 +1111,9 @@ export async function renderTimelineVideo(
             0,
             visualEffectsByScene[sIdx - 1],
             localEditsByScene[sIdx - 1]?.focus,
-            previousScene.characterIds
+            previousScene.characterIds,
+            undefined,
+            imageFocusTracksByScene[sIdx - 1]
           );
           const mask = localTransitionKind(localEditsByScene[sIdx], options.requireFullSceneClips, previousImage instanceof HTMLVideoElement, img instanceof HTMLVideoElement);
           drawLocalTransition(ctx, width, height, mask, blend.current, incomingAlpha => drawCoverFrame(
@@ -1128,7 +1138,8 @@ export async function renderTimelineVideo(
             visualEffectsByScene[sIdx],
             localEditsByScene[sIdx]?.focus,
             scene.characterIds,
-            ensembleVoiceAt(sIdx,f)
+            ensembleVoiceAt(sIdx,f),
+            imageFocusTracksByScene[sIdx]
           ));
         } else {
           const fadeInAlpha = introFadeFrames > 0 && f < introFadeFrames ? (f + 1) / introFadeFrames : 1;
@@ -1154,7 +1165,8 @@ export async function renderTimelineVideo(
             visualEffectsByScene[sIdx],
             localEditsByScene[sIdx]?.focus,
             scene.characterIds,
-            ensembleVoiceAt(sIdx,f)
+            ensembleVoiceAt(sIdx,f),
+            imageFocusTracksByScene[sIdx]
           );
         }
 
