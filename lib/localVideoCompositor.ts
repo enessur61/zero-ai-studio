@@ -2,6 +2,7 @@ import type { ExportRecoveryOptions, StoredMp4 } from './videoExportCheckpoint.t
 import { paintLocalShot, singleSceneCharacterKey } from './localShotComposition.mjs';
 import { compileLocalEdit, focusedCover, localTransitionKind, localRhythmFrames, drawLocalTransition, type LocalFocus } from './localSceneEdit.mjs';
 import { compileSceneImageFocusTrack, trackedImageCover, type ImageFocusTrack } from './imageFocusTrack.mjs';
+import { compileSceneCameraRhythm, type CameraRhythm } from './sceneCameraRhythm.ts';
 import { compileVisualEffects, drawVisualEffects, type VisualEffectPlan } from './proceduralMedia.mjs';
 import { isSceneAmbience, renderSceneSoundBed, planSceneSound, resolveSceneSounds, SCENE_SOUND_SAMPLE_RATE, type SceneSound } from './sceneSound.ts';
 import { cinematicCamera, hasActorDialogue, mouthAtFrame, speechMouthFrames, smoothSpeechMouthFrames, sceneTransitionAlphas } from './cinematicMotion.ts';
@@ -252,9 +253,11 @@ function drawCoverFrame(
   focus?: LocalFocus,
   characterIds?: readonly string[],
   ensembleVoice?: EnsembleVoice,
-  imageFocusTrack?: ImageFocusTrack
+  imageFocusTrack?: ImageFocusTrack,
+  cameraRhythm?: CameraRhythm
 ): void {
-  const camera = cinematicCamera(movement, progress, actionContext);
+  const cameraProgress = img && !(img instanceof HTMLVideoElement) && cameraRhythm ? cameraRhythm(progress) : progress;
+  const camera = cinematicCamera(movement, cameraProgress, actionContext);
 
   if (!img) {
     sceneLayer.draw(ctx, alpha, (ctx) => {
@@ -284,7 +287,7 @@ function drawCoverFrame(
     const paintMedia = (ctx: CanvasRenderingContext2D) => {
       const sourceWidth = img instanceof HTMLVideoElement ? img.videoWidth : img.width;
       const sourceHeight = img instanceof HTMLVideoElement ? img.videoHeight : img.height;
-      const tracked = trackedImageCover(imageFocusTrack, progress, width, height, sourceWidth, sourceHeight, img instanceof HTMLVideoElement);
+      const tracked = trackedImageCover(imageFocusTrack, cameraProgress, width, height, sourceWidth, sourceHeight, img instanceof HTMLVideoElement);
       if (tracked) {
         ctx.drawImage(img, tracked.x, tracked.y, tracked.drawW, tracked.drawH);
         return;
@@ -1014,6 +1017,7 @@ export async function renderTimelineVideo(
     throwIfAborted();
     subtitleCues = buildVideoSubtitleCues(renderScenes, framePlan, fps, voiceSubtitleWindows, voiceActivityByScene, castCaptionsByScene);
     // No asynchronous media or audio preparation after recorder.start().
+    const cameraRhythmsByScene = options.requireFullSceneClips ? [] : renderScenes.map(scene => compileSceneCameraRhythm(scene));
     recorder.start(rawTotal >= 600 ? 5000 : 1000);
     throwIfAborted();
     const recordingStartMs = window.performance.now();
@@ -1127,7 +1131,8 @@ export async function renderTimelineVideo(
             localEditsByScene[sIdx - 1]?.focus,
             previousScene.characterIds,
             undefined,
-            imageFocusTracksByScene[sIdx - 1]
+            imageFocusTracksByScene[sIdx - 1],
+            cameraRhythmsByScene[sIdx - 1]
           );
           const mask = localTransitionKind(localEditsByScene[sIdx], options.requireFullSceneClips, previousImage instanceof HTMLVideoElement, img instanceof HTMLVideoElement);
           drawLocalTransition(ctx, width, height, mask, blend.current, incomingAlpha => drawCoverFrame(
@@ -1153,7 +1158,8 @@ export async function renderTimelineVideo(
             localEditsByScene[sIdx]?.focus,
             scene.characterIds,
             ensembleVoiceAt(sIdx,f),
-            imageFocusTracksByScene[sIdx]
+            imageFocusTracksByScene[sIdx],
+            cameraRhythmsByScene[sIdx]
           ));
         } else {
           const fadeInAlpha = introFadeFrames > 0 && f < introFadeFrames ? (f + 1) / introFadeFrames : 1;
@@ -1180,7 +1186,8 @@ export async function renderTimelineVideo(
             localEditsByScene[sIdx]?.focus,
             scene.characterIds,
             ensembleVoiceAt(sIdx,f),
-            imageFocusTracksByScene[sIdx]
+            imageFocusTracksByScene[sIdx],
+            cameraRhythmsByScene[sIdx]
           );
         }
 

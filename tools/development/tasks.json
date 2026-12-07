@@ -30,7 +30,8 @@
         "tests/cinematicPerformance.test.mjs",
         "tests/localShotComposition.test.mjs",
         "tests/dataFilm.test.mjs",
-        "tests/imageFocusTrack.test.mjs"
+        "tests/imageFocusTrack.test.mjs",
+        "tests/omegaV9ProductionTools.test.mjs"
       ],
       "priority": 20
     },
@@ -45,7 +46,9 @@
         "src/zero/core/modelEligibility.ts",
         "tests/zeroCapabilityKernel.test.ts",
         "lib/intelligentModelRouter.ts",
-        "src/zero/intelligence/imageToolRouter.ts"
+        "src/zero/intelligence/imageToolRouter.ts",
+        "src/zero/intelligence/directorClipTool.ts",
+        "tests/omegaV9ProductionTools.test.mjs"
       ],
       "tests": [
         "tests/filmStyleIntent.test.ts",
@@ -55,7 +58,8 @@
         "tests/filmProviderReadiness.test.ts",
         "tests/intelligentModelRouter.test.ts",
         "tests/productionVoiceIdentity.test.ts",
-        "tests/technicalImageGrade.test.ts"
+        "tests/technicalImageGrade.test.ts",
+        "tests/omegaV9ProductionTools.test.mjs"
       ]
     },
     {
@@ -192,7 +196,11 @@
         "tests/technicalImageGrade.test.ts",
         "src/zero/intelligence/sceneStillTool.ts",
         "lib/sceneStillFinishing.ts",
-        "tests/omegaV8ProductionTools.test.mjs"
+        "tests/omegaV8ProductionTools.test.mjs",
+        "lib/sceneCameraRhythm.ts",
+        "lib/vendor/hyperframes/springEase.ts",
+        "lib/vendor/hyperframes/speedPresets.ts",
+        "tests/omegaV9ProductionTools.test.mjs"
       ],
       "tests": [
         "tests/cpuMp4Selection.test.ts",
@@ -250,7 +258,8 @@
         "tests/captionPauseSnap.test.mjs",
         "tests/localImageProcessor.test.ts",
         "tests/technicalImageGrade.test.ts",
-        "tests/omegaV8ProductionTools.test.mjs"
+        "tests/omegaV8ProductionTools.test.mjs",
+        "tests/omegaV9ProductionTools.test.mjs"
       ]
     },
     {
@@ -386,7 +395,8 @@
         "tests/ensembleStage.test.mjs",
         "tests/ensembleRenderer.test.mjs",
         "tests/videoStudioClipReview.test.mjs",
-        "tests/cutReferenceCoverage.test.mjs"
+        "tests/cutReferenceCoverage.test.mjs",
+        "tests/omegaV9ProductionTools.test.mjs"
       ]
     },
     {

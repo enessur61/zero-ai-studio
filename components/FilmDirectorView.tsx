@@ -48,6 +48,7 @@ import { createProductionVoiceDecoder, directorAudioAllowed, reviewDirectorVoice
 import { assertNoUnresolvedClipReservations, assertStartedClipTimeline, createDirectorClipJournal, withDirectorClipJobLock } from '../lib/directorClipJobs.ts';
 import { checkZeroGpuAvailability, generateZeroGpuVideo, resumeDirectorZeroGpuVideo } from '../lib/zeroGpuVideo.ts';
 import { buildDirectorModelPrompt, directorLipSyncIntent, mayUseSeparateDialogueTrack, resolveDirectorAudioContract, routeDirectorClip } from '../lib/directorModelRouter.ts';
+import { createDirectorClipToolSelector } from '../src/zero/intelligence/directorClipTool.ts';
 import { productionExportAspect, productionExportResolution } from '../lib/productionSpecification.ts';
 import { sceneCharacterSeed } from '../lib/zeroGpuContracts.ts';
 import { prepareDirectorClipReference } from '../lib/directorClipReference.ts';
@@ -1167,7 +1168,9 @@ export function FilmDirectorView({
           }
           type ClipInput = Awaited<ReturnType<typeof prepareInput>>;
           let prepared: { sceneId: string; signature: string; input: ClipInput } | undefined;
-          let audioContract: Awaited<ReturnType<typeof resolveDirectorAudioContract>> | undefined;
+          const selectClipTool = createDirectorClipToolSelector(signal => resolveDirectorAudioContract(
+            () => checkZeroGpuAvailability('ltx25audio', signal), true, signal,
+          ));
           async function locateClip(scene: StudioProject['scenes'][number], base: ClipInput, signal?: AbortSignal, exactSignature?: string) {
             const audioDriven = base.model === 'ltx25audio';
             const actor = audioDriven ? mixedActorRouteId(scene, wantsLipSync) : undefined;
@@ -1214,24 +1217,8 @@ export function FilmDirectorView({
                 prepared = { sceneId: scene.id, signature: pending.signature, input: selection.input };
                 return undefined;
               }
-              let selected = await locateClip(scene, base, signal);
-              if (!selected.archive && base.model === 'ltx25audio') {
-                const alternate = allowSeparateTrack
-                  ? await locateClip(scene, { ...base, model: 'ltx23', audio: undefined }, signal)
-                  : undefined;
-                if (alternate) {
-                  if (!alternate.archive) {
-                    audioContract ??= await resolveDirectorAudioContract(
-                      () => checkZeroGpuAvailability('ltx25audio', signal), true, signal,
-                    );
-                  }
-                  if (alternate.archive || audioContract === 'separate-track') {
-                    selected = alternate;
-                    const message = `${scene.title} · LTX 2.3 mit separater Dialogspur. Lippensynchronisation ist unbestätigt.`;
-                    recordProductionWarning(message);
-                  }
-                }
-              }
+              const { selected, downgraded } = await selectClipTool(base, allowSeparateTrack, candidate => locateClip(scene, candidate, signal), signal);
+              if (downgraded) recordProductionWarning(`${scene.title} · LTX 2.3 mit separater Dialogspur. Lippensynchronisation ist unbestätigt.`);
               signal?.throwIfAborted();
               prepared = { sceneId: scene.id, signature: selected.signature, input: selected.input };
               return selected.archive;
