@@ -1021,7 +1021,8 @@ export function FilmDirectorView({
             localRoleFallback,
             selectedVoice !== 'gemini' && (scene.speechTurns.length > 1 || scene.speechTurns.some(turn => turn.speakerId !== 'narrator'))
               ? turn => turn.speakerId === 'narrator' ? narratorDirectionForLine(productionGenre, scene, turn.text) : actorDirectionForLine(scene, turn.text)
-              : undefined, balanceNewRoleMixes && selectedVoice !== 'gemini');
+              : undefined, balanceNewRoleMixes && selectedVoice !== 'gemini',
+            balanceNewRoleMixes && selectedVoice !== 'gemini');
         } : undefined,
         voiceWorkKey: useVoice ? scene => narratorWorkIdentity(selectedVoice, narratorDirectionForScene(productionGenre, scene), {
           automaticDevice: !resumeProjectId && !localFinish && autoVoice, alternate: usePiperAlternate, localRoleFallback,

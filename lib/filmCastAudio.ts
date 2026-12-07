@@ -1,6 +1,7 @@
 import { castMixSpans, castAudioDigest, readCastTimeline } from './castTimeline.mjs';
 import { mixVoiceTake } from './voicePerformance.ts';
 import { castSpeechLevel, castRoleTrims } from './castLoudness.mjs';
+import { compactCastGapSeconds } from './castDialogueGap.mjs';
 import type { NarratorDirection } from './narratorDirection.ts';
 import { resolveLinkedRoleTake } from '../src/zero/memory/roleTakeIdentity.ts';
 import { canSynthesizeUnboundTurn } from './localVoiceFallback.ts';
@@ -51,6 +52,7 @@ export async function renderFilmCast(
   localRoleFallback = false,
   performanceDirection?: (turn: FilmSpeechTurn) => NarratorDirection | undefined,
   balanceRoles = false,
+  compactDialogue = false,
 ) {
   const sources = turns.map(turn => {
     if (canSynthesizeUnboundTurn(turn, Boolean(synthesizeRole), localRoleFallback)) return undefined;
@@ -60,7 +62,8 @@ export async function renderFilmCast(
     return asset.url;
   });
   const clips: Float32Array[] = new Array(turns.length);
-  const gaps = turns.map((turn, index) => index ? Math.round(context.sampleRate * castGapSeconds(turns[index - 1], turn)) : 0);
+  const gapSeconds = compactDialogue ? compactCastGapSeconds : castGapSeconds;
+  const gaps = turns.map((turn, index) => index ? Math.round(context.sampleRate * gapSeconds(turns[index - 1], turn)) : 0);
   const peakGains: number[] = new Array(turns.length);
   const levels: Array<number|undefined> = new Array(turns.length);
   let length = gaps.reduce((sum, gap) => sum + gap, 0);

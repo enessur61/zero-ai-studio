@@ -159,7 +159,10 @@
         "lib/castLoudness.mjs",
         "lib/castLoudness.d.mts",
         "tests/castLoudness.test.mjs",
-        "tests/castLoudnessIntegration.test.mjs"
+        "tests/castLoudnessIntegration.test.mjs",
+        "lib/castDialogueGap.mjs",
+        "lib/castDialogueGap.d.mts",
+        "tests/castDialogueGap.test.mjs"
       ],
       "tests": [
         "tests/cpuMp4Selection.test.ts",
@@ -206,7 +209,8 @@
         "tests/productionResumePreflight.test.mjs",
         "tests/directorExportResume.test.mjs",
         "tests/castLoudness.test.mjs",
-        "tests/castLoudnessIntegration.test.mjs"
+        "tests/castLoudnessIntegration.test.mjs",
+        "tests/castDialogueGap.test.mjs"
       ]
     },
     {
@@ -260,7 +264,10 @@
         "lib/castLoudness.mjs",
         "lib/castLoudness.d.mts",
         "tests/castLoudness.test.mjs",
-        "tests/castLoudnessIntegration.test.mjs"
+        "tests/castLoudnessIntegration.test.mjs",
+        "lib/castDialogueGap.mjs",
+        "lib/castDialogueGap.d.mts",
+        "tests/castDialogueGap.test.mjs"
       ],
       "after": [
         "prompt",
@@ -289,7 +296,8 @@
         "tests/productionResumePreflight.test.mjs",
         "tests/directorExportResume.test.mjs",
         "tests/castLoudness.test.mjs",
-        "tests/castLoudnessIntegration.test.mjs"
+        "tests/castLoudnessIntegration.test.mjs",
+        "tests/castDialogueGap.test.mjs"
       ]
     },
     {
@@ -393,7 +401,10 @@
         "lib/castLoudness.mjs",
         "lib/castLoudness.d.mts",
         "tests/castLoudness.test.mjs",
-        "tests/castLoudnessIntegration.test.mjs"
+        "tests/castLoudnessIntegration.test.mjs",
+        "lib/castDialogueGap.mjs",
+        "lib/castDialogueGap.d.mts",
+        "tests/castDialogueGap.test.mjs"
       ],
       "tests": [
         "tests/filmVoicePreparation.test.ts",
@@ -422,7 +433,8 @@
         "tests/castActorFrames.test.mjs",
         "tests/productionResumePreflight.test.mjs",
         "tests/castLoudness.test.mjs",
-        "tests/castLoudnessIntegration.test.mjs"
+        "tests/castLoudnessIntegration.test.mjs",
+        "tests/castDialogueGap.test.mjs"
       ]
     },
     {

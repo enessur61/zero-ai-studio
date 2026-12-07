@@ -14,9 +14,9 @@ test('real cast preparation emits a balanced WAV and unchanged sample clock with
  class Reader{readAsDataURL(blob){blob.arrayBuffer().then(bytes=>{this.result='data:audio/wav;base64,'+Buffer.from(bytes).toString('base64');this.onload();},()=>this.onerror());}}
  Object.defineProperty(globalThis,'FileReader',{configurable:true,value:Reader});
  const inputs=[a.slice(),b.slice()];
- async function render(balance){
+ async function render(balance,compact=false){
   const calls=[];
-  const mix=await renderFilmCast(turns,assets,{sampleRate,createBuffer:(_c,n)=>buffer(new Float32Array(n))},async url=>{calls.push(url);return buffer(url==='clip:a'?a:b);},async()=>assert.fail('no new role synthesis'),id=>id,undefined,undefined,false,turn=>turn.text==='Alarm!'?'actor-escalating':undefined,balance);
+  const mix=await renderFilmCast(turns,assets,{sampleRate,createBuffer:(_c,n)=>buffer(new Float32Array(n))},async url=>{calls.push(url);return buffer(url==='clip:a'?a:b);},async()=>assert.fail('no new role synthesis'),id=>id,undefined,undefined,false,turn=>turn.text==='Alarm!'?'actor-escalating':undefined,balance,compact);
   assert.deepEqual(calls,['clip:a','clip:b']);assert.ok(mix.castTimeline);
   const raw=Buffer.from(mix.audioDataUrl.split(',')[1],'base64');
   assert.equal(raw.readUInt32LE(40),mix.castTimeline.totalSamples*2);
@@ -32,6 +32,15 @@ test('real cast preparation emits a balanced WAV and unchanged sample clock with
  for(const span of spans.slice(1)){
   const index=44+2*(span.startSample+100);
   assert.ok(Math.abs(balanced.raw.readInt16LE(index))<Math.abs(legacy.raw.readInt16LE(index)));
+ }
+ const compact=await render(true,true);
+ const original=balanced.mix.castTimeline.spans,shorter=compact.mix.castTimeline.spans;
+ assert.equal(shorter[1].startSample-shorter[0].endSample,800);
+ assert.equal(shorter[2].startSample-shorter[1].endSample,480);
+ assert.equal(balanced.mix.castTimeline.totalSamples-compact.mix.castTimeline.totalSamples,800);
+ for(let i=0;i<original.length;i++){
+   assert.equal(original[i].speakerId,shorter[i].speakerId);
+   assert.deepEqual(balanced.raw.subarray(44+2*original[i].startSample,44+2*original[i].endSample),compact.raw.subarray(44+2*shorter[i].startSample,44+2*shorter[i].endSample));
  }
  assert.deepEqual(a,inputs[0]);assert.deepEqual(b,inputs[1]);
 });
