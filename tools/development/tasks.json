@@ -354,7 +354,8 @@
         "tests/roleDownloadRecovery.test.ts",
         "tests/clipQuality.test.ts",
         "tests/archivedClipReview.test.ts",
-        "tests/browserVideoDecode.test.ts"
+        "tests/browserVideoDecode.test.ts",
+        "tests/videoExportCheckpoint.test.ts"
       ]
     },
     {

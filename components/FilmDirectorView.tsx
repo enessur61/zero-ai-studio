@@ -3,7 +3,7 @@ import { videoExportCheckpoint } from '../lib/videoExportCheckpoint.ts';
 import { directorResumeIntent, recoverDirectorExport } from '../lib/directorExportResume.mjs';
 import { createLazyReadinessCheck } from '../src/zero/core/lazyReadiness.ts';
 import { resolvePendingClipPrompt } from '../src/zero/memory/clipPromptIdentity.ts';
-import { assertBrowserExportPrerequisites } from '../src/zero/evolution/exportReadiness.ts';
+import { checkDirectorRenderPrerequisites } from '../src/zero/evolution/exportReadiness.ts';
 import { createRoleJobJournal } from '../src/zero/memory/roleJobJournal.ts';
 import { linkedRoleTakeMatches, matchesQwenRoleTake } from '../src/zero/memory/roleTakeIdentity.ts';
 import { assertRequiredLipSyncPlan } from '../src/zero/compiler/lipSyncPlan.ts';
@@ -608,8 +608,10 @@ export function FilmDirectorView({
     const savedMode = resumeProject?.directorMode;
     const strictClipRun = !localFinish && (savedMode ? savedMode === 'ltx-full' : fullClipMode);
     const reuseArchivedClips = Boolean(resumeProjectId) && !strictClipRun;
-    // Fail before voice/clip requests and preserve the previous export preview.
-    try { assertBrowserExportPrerequisites(useVoice); }
+    // A strict resume may decode an existing MP4 even if new rendering is blocked.
+    const mayRecoverCompleted = Boolean(resumeProjectId && strictClipRun && !switchVoice);
+    let renderPrerequisiteError: Error | undefined;
+    try { renderPrerequisiteError = checkDirectorRenderPrerequisites(useVoice, mayRecoverCompleted); }
     catch (error) { setError(error instanceof Error ? error.message : 'Lokaler Videoexport nicht verfügbar.'); return; }
     setDirecting(true);
     const abortController = new AbortController();
@@ -621,7 +623,7 @@ export function FilmDirectorView({
     let audioKeepAlive: OscillatorNode | null = null;
     try {
       const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-      if (AudioCtx) {
+      if (AudioCtx && !renderPrerequisiteError) {
         prewarmedAudioContext = new AudioCtx();
         audioActivation = prewarmedAudioContext.resume();
         void audioActivation.catch(() => {});
@@ -647,14 +649,16 @@ export function FilmDirectorView({
     if (!isCurrentProduction()) return;
     setError(null);
     setPausedProduction(null);
-    setProductionWarnings([]);
-    setProductionExportMessage('');
-    setDownloadFallbackAvailable(false);
-    // The pending native share owns its immutable operation.video reference.
-    // Clearing the visible preview releases only its media URL; the share gate
-    // retains the original render/Blob until navigator.share settles.
-    setProductionVideo(null);
-    setProductionVideoProjectId('');
+    if (!renderPrerequisiteError) {
+      setProductionWarnings([]);
+      setProductionExportMessage('');
+      setDownloadFallbackAvailable(false);
+      // The pending native share owns its immutable operation.video reference.
+      // Clearing the visible preview releases only its media URL; the share gate
+      // retains the original render/Blob until navigator.share settles.
+      setProductionVideo(null);
+      setProductionVideoProjectId('');
+    }
     setProductionProgress({ percent: 1, label: resumeProjectId ? 'ZERO lädt die gespeicherte Episode …' : 'ZERO startet die autonome Episode …' });
     let resumableProjectId: string | undefined = resumeProjectId;
     if (resumeProjectId) rememberFilmProject(resumeProjectId);
@@ -691,10 +695,11 @@ export function FilmDirectorView({
               restore:restoreTimelineVideo,
               confirm:activeSignal=>projectService.get(resumeProjectId,activeSignal),
               release:url=>URL.revokeObjectURL(url),
-              onDecodeFailure:()=>recordProductionWarning('Lokale MP4 nicht erneut dekodierbar; ZERO setzt den normalen Archivschnitt fort.'),
+              onDecodeFailure:()=>{ if (!renderPrerequisiteError) recordProductionWarning('Lokale MP4 nicht erneut dekodierbar; ZERO setzt den normalen Archivschnitt fort.'); },
             },signal);
             if(restored){
               if(!isCurrentProduction()||signal.aborted){URL.revokeObjectURL(restored.video.videoUrl);signal.throwIfAborted();return;}
+              setDownloadFallbackAvailable(false);
               setProductionVideo(restored.video);
               setProductionWarnings(restored.warnings);
               setProductionVideoProjectId(restored.project.id);
@@ -710,6 +715,8 @@ export function FilmDirectorView({
           }
         }
       }
+      // A recovery miss is never permission to bypass the original render gate.
+      if (renderPrerequisiteError) throw new Error('Keine passende, vollständig bestätigte MP4 wiederhergestellt. ' + renderPrerequisiteError.message, { cause: renderPrerequisiteError });
       if (!resumeProjectId && !localFinish && autoVoice && useVoice) {
         setProductionProgress({ percent: 2, label: 'ZERO AUTO prüft die kostenlose Thorsten-Stimme …' });
         const probeSignal = AbortSignal.any([abortController.signal, AbortSignal.timeout(8000)]);

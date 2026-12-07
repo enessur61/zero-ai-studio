@@ -1,4 +1,4 @@
-import { MAX_VIDEO_EXPORT_BYTES, throwIfVideoAborted } from './videoValidation.ts';
+import { MAX_VIDEO_EXPORT_BYTES, readVideoBlobRange, throwIfVideoAborted } from './videoValidation.ts';
 import { readDirectorResumeMetadata, type DirectorResumeMetadata } from './directorExportResume.mjs';
 
 const NAME = 'zero-completed-mp4-v1.bin';
@@ -54,9 +54,10 @@ function validManifest(value: unknown, project: ExportProjectIdentity): value is
 }
 async function chunkHash(blob: Blob, offset: number, signal?: AbortSignal): Promise<string> {
   throwIfVideoAborted(signal);
-  const bytes = await blob.slice(offset, offset + BLOCK).arrayBuffer();
+  const bytes = await readVideoBlobRange(blob, offset, offset + BLOCK, signal);
+  if (bytes.byteLength !== Math.min(BLOCK, blob.size - offset)) throw new Error('Unvollständiger MP4-Sicherungsblock.');
   throwIfVideoAborted(signal);
-  const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+  const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes.buffer as ArrayBuffer));
   throwIfVideoAborted(signal);
   return Array.from(hash, b => b.toString(16).padStart(2, '0')).join('');
 }
@@ -72,6 +73,8 @@ export function createVideoExportCheckpointStore(directory = browserDirectory) {
   let tail: Promise<unknown> = Promise.resolve();
   let epoch = 0;
   let enabled = true;
+  // Invalidate byte reads on logout without racing any OPFS writer operation.
+  let byteReadEpoch = new AbortController();
   function queued<T>(run: () => Promise<T>): Promise<T> {
     const result = tail.then(run);
     tail = result.catch(() => undefined);
@@ -80,6 +83,7 @@ export function createVideoExportCheckpointStore(directory = browserDirectory) {
   return {
     save(project: ExportProjectIdentity, video: ExportCheckpointVideo, signal?: AbortSignal, resume?: DirectorResumeMetadata): Promise<boolean> {
       const owner = identity(project), ticket = epoch;
+      const activeRead = signal ? AbortSignal.any([signal, byteReadEpoch.signal]) : byteReadEpoch.signal;
       const directorResume = video.fullSceneClipsUsed === true ? readDirectorResumeMetadata(resume) : undefined;
       return queued(async () => {
         throwIfVideoAborted(signal);
@@ -93,7 +97,7 @@ export function createVideoExportCheckpointStore(directory = browserDirectory) {
           const root = await directory();
           if (!root || ticket !== epoch) return false;
           const hashes: string[] = [];
-          for (let offset = 0; offset < video.sizeBytes; offset += BLOCK) hashes.push(await chunkHash(video.blob, offset, signal));
+          for (let offset = 0; offset < video.sizeBytes; offset += BLOCK) hashes.push(await chunkHash(video.blob, offset, activeRead));
           const manifest: Manifest = { format: 1, project: owner, sizeBytes: video.sizeBytes, durationSec: video.durationSec,
             hasAudioTrack: video.hasAudioTrack, fullSceneClipsUsed: video.fullSceneClipsUsed === true,
             subtitleSrt: video.subtitleSrt ?? '', recovery: video.mp4Recovery, hashes,
@@ -124,6 +128,7 @@ export function createVideoExportCheckpointStore(directory = browserDirectory) {
     },
     read(project: ExportProjectIdentity, signal?: AbortSignal): Promise<StoredMp4 | undefined> {
       const owner = identity(project), ticket = epoch;
+      const activeRead = signal ? AbortSignal.any([signal, byteReadEpoch.signal]) : byteReadEpoch.signal;
       return queued(async () => {
         throwIfVideoAborted(signal);
         if (!enabled || !owner || ticket !== epoch) return undefined;
@@ -132,20 +137,22 @@ export function createVideoExportCheckpointStore(directory = browserDirectory) {
           if (!root) return undefined;
           const file = await (await root.getFileHandle(NAME)).getFile();
           if (file.size <= PREFIX || file.size > MAX_VIDEO_EXPORT_BYTES + MAX_HEADER + PREFIX) return undefined;
-          const prefix = new Uint8Array(await file.slice(0, PREFIX).arrayBuffer());
+          const prefix = await readVideoBlobRange(file, 0, PREFIX, activeRead);
+          if (prefix.byteLength !== PREFIX) return undefined;
           const headerLength = new DataView(prefix.buffer).getUint32(0);
           if (headerLength < 1 || headerLength > MAX_HEADER || headerLength + PREFIX >= file.size) return undefined;
-          const header = await file.slice(PREFIX, PREFIX + headerLength).arrayBuffer();
-          const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', header));
-          throwIfVideoAborted(signal);
+          const header = await readVideoBlobRange(file, PREFIX, PREFIX + headerLength, activeRead);
+          if (header.byteLength !== headerLength) return undefined;
+          const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', header.buffer as ArrayBuffer));
+          throwIfVideoAborted(activeRead);
           if (!digest.every((byte, i) => byte === prefix[i + 4])) return undefined;
-          const manifest: unknown = JSON.parse(new TextDecoder().decode(header));
+          const manifest: unknown = JSON.parse(new TextDecoder().decode(header.buffer as ArrayBuffer));
           if (!validManifest(manifest, owner) || file.size !== PREFIX + headerLength + manifest.sizeBytes) return undefined;
           const blob = file.slice(PREFIX + headerLength, file.size, 'video/mp4');
           for (let i = 0; i < manifest.hashes.length; i++) {
-            if (await chunkHash(blob, i * BLOCK, signal) !== manifest.hashes[i]) return undefined;
+            if (await chunkHash(blob, i * BLOCK, activeRead) !== manifest.hashes[i]) return undefined;
           }
-          throwIfVideoAborted(signal);
+          throwIfVideoAborted(activeRead);
           return ticket === epoch ? { blob, manifest } : undefined;
         } catch {
           throwIfVideoAborted(signal);
@@ -157,6 +164,8 @@ export function createVideoExportCheckpointStore(directory = browserDirectory) {
     disableAndClear(): Promise<void> {
       enabled = false;
       epoch++;
+      byteReadEpoch.abort();
+      byteReadEpoch = new AbortController();
       return queued(async () => {
         try { await (await directory())?.removeEntry(NAME); } catch { /* missing/evicted/private storage */ }
       });

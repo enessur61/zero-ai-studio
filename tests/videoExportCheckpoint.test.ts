@@ -1,6 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createVideoExportCheckpointStore } from '../lib/videoExportCheckpoint.ts';
+import { checkDirectorRenderPrerequisites } from '../src/zero/evolution/exportReadiness.ts';
+import { directorResumeIntent, recoverDirectorExport } from '../lib/directorExportResume.mjs';
 
 const project = { id: 'episode-a', ownerId: 'owner-a', version: 3, updatedAt: '2026-12-06T12:00:00Z' };
 const bytes = new Uint8Array(1024 * 1024 + 17).map((_, i) => i % 251);
@@ -89,4 +91,120 @@ test('full Director checkpoint preserves bounded intent and warnings; alternate 
  assert.equal((await store.read(project))?.manifest.directorResume,undefined);
  assert.equal(await store.save(project,video),true);
  assert.equal((await store.read(project))?.manifest.directorResume,undefined);
+});
+
+// A suspended file read may never settle until Safari resumes it. The queue
+// must stop waiting on cancellation without publishing or modifying old bytes.
+function stalledBlob(original: Blob) {
+  const blob = new Blob([original], { type: original.type });
+  let begin!: () => void;
+  let finish!: (bytes: ArrayBuffer) => void;
+  const started = new Promise<void>(resolve => { begin = resolve; });
+  const pending = new Promise<ArrayBuffer>(resolve => { finish = resolve; });
+  blob.slice = (start?, end?, type?) => {
+    const part = Blob.prototype.slice.call(blob, start, end, type);
+    part.arrayBuffer = () => { begin(); return pending; };
+    return part;
+  };
+  return { blob, started, finish };
+}
+async function bounded<T>(promise: Promise<T>): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try { return await Promise.race([promise, new Promise<never>((_, reject) => { timer = setTimeout(() => reject(Error('Checkpoint queue remained blocked')), 500); })]); }
+  finally { if (timer !== undefined) clearTimeout(timer); }
+}
+test('cancelled MP4 read frees the queue and retains the exact previous export', async () => {
+  const f = fixture(), store = createVideoExportCheckpointStore(async () => f.root);
+  assert.equal(await store.save(project, video), true);
+  const original = f.file!, stall = stalledBlob(original), controller = new AbortController();
+  f.file = stall.blob;
+  const pending = store.read(project, controller.signal);
+  await bounded(stall.started);
+  controller.abort();
+  await assert.rejects(bounded(pending), { name: 'AbortError' });
+  f.file = original;
+  const recovered = await bounded(store.read(project));
+  assert.ok(recovered); assert.deepEqual(new Uint8Array(await recovered.blob.arrayBuffer()), bytes);
+  stall.finish(new ArrayBuffer(36));
+  assert.equal(f.writes, 2);
+});
+test('logout releases a stalled MP4 verification without caller signal before clearing the slot', async () => {
+  const f = fixture(), store = createVideoExportCheckpointStore(async () => f.root);
+  assert.equal(await store.save(project, video), true);
+  const stall = stalledBlob(f.file!); f.file = stall.blob;
+  const pending = store.read(project);
+  await bounded(stall.started);
+  const clear = store.disableAndClear();
+  assert.equal(await bounded(pending), undefined);
+  await bounded(clear); assert.equal(f.file, undefined);
+  stall.finish(new ArrayBuffer(36));
+  store.enable(); assert.equal(await store.save(project, video), true);
+  assert.ok(await store.read(project));
+});
+test('cancelled export hashing leaves the last committed MP4 untouched', async () => {
+  const f = fixture(), store = createVideoExportCheckpointStore(async () => f.root);
+  assert.equal(await store.save(project, video), true);
+  const original = f.file!, stall = stalledBlob(video.blob), controller = new AbortController();
+  const pending = store.save({...project, version: 4}, {...video, blob: stall.blob}, controller.signal);
+  await bounded(stall.started);
+  controller.abort();
+  await assert.rejects(bounded(pending), {name:'AbortError'});
+  assert.equal(f.file, original); assert.equal(f.writes, 2);
+  assert.ok(await bounded(store.read(project)));
+  stall.finish(new ArrayBuffer(1024 * 1024));
+});
+
+function browserFixture(t: import('node:test').TestContext) {
+  const keys = ['document', 'window', 'MediaRecorder'] as const;
+  const previous = keys.map(key => Object.getOwnPropertyDescriptor(globalThis, key));
+  const canvas = { width: 0, height: 0, getContext: () => ({}), captureStream: undefined as (() => void) | undefined };
+  const document = { visibilityState: 'visible', createElement: (tag: string) => tag === 'canvas' ? canvas : { requestVideoFrameCallback() {} } };
+  const window = { AudioContext: undefined as (new () => object) | undefined };
+  for (const [key, value] of [['document', document], ['window', window], ['MediaRecorder', undefined]] as const) {
+    Object.defineProperty(globalThis, key, { configurable: true, value });
+  }
+  t.after(() => keys.forEach((key, i) => previous[i] ? Object.defineProperty(globalThis, key, previous[i]!) : Reflect.deleteProperty(globalThis, key)));
+  return { canvas, document, window };
+}
+test('decoder-only strict resume can recover the exact saved MP4 without requiring an encoder or audio mixer', async t => {
+  const browser = browserFixture(t);
+  const settings = { strictClipRun:true, localFinish:false, voice:'qwen', localRoleFallback:false,
+    mixProjectMusic:true, sendClipReferences:true, sendAudioReferences:true, allowOwnServerCpuMp4:false };
+  const fresh = {...project, status:'Schnittbereit', directorMode:'ltx-full', directorVoice:'qwen', directorInput:settings} as unknown as Parameters<typeof directorResumeIntent>[0];
+  const intent = directorResumeIntent(fresh, settings);
+  assert.ok(intent);
+  const f = fixture(), store = createVideoExportCheckpointStore(async () => f.root);
+  assert.equal(await store.save(fresh, video, undefined, {intent, warnings:['Lippensynchronisation unbestätigt.']}), true);
+  const blocked = checkDirectorRenderPrerequisites(true, true);
+  assert.ok(blocked instanceof Error); assert.match(blocked.message,/Kein neuer KI-Medienauftrag/);
+  assert.equal(browser.canvas.width, 0); assert.equal(browser.canvas.height, 0);
+  assert.throws(() => checkDirectorRenderPrerequisites(true, false), /Kein neuer KI-Medienauftrag/);
+  let decoded = 0, confirmed = 0;
+  const io = { read: (p: typeof fresh, signal?: AbortSignal) => store.read(p, signal),
+    // Controlled decoder boundary; actual Blob bytes and SHA-256 verified by the store.
+    restore: async (stored: NonNullable<Awaited<ReturnType<typeof store.read>>>) => {
+      decoded++; assert.deepEqual(new Uint8Array(await stored.blob.arrayBuffer()), bytes);
+      return { ...video, videoUrl:'blob:restored-fixture', browserAudioTrackDetected: null };
+    },
+    confirm: async () => {confirmed++; return fresh;}, release: () => assert.fail('must retain restored URL') };
+  const recovered = await recoverDirectorExport(fresh,intent,80,true,io);
+  assert.ok(recovered); assert.equal(recovered.video.videoUrl,'blob:restored-fixture');
+  assert.deepEqual(recovered.warnings,['Lippensynchronisation unbestätigt.']);
+  assert.equal(decoded,1); assert.equal(confirmed,1);
+  // Changed identity is a miss, not a bypass of the original render gate.
+  const miss = await recoverDirectorExport({...fresh,version:4},intent,80,true,io);
+  assert.equal(miss,undefined); assert.equal(decoded,1); assert.equal(confirmed,1);
+  assert.ok(blocked); assert.equal(f.writes,2);
+});
+test('normal production retains the hard preflight and hidden tabs cannot opt into recovery-only mode', t => {
+  const browser = browserFixture(t);
+  browser.canvas.captureStream = () => {};
+  Object.defineProperty(globalThis,'MediaRecorder',{configurable:true,value:class {}});
+  assert.equal(checkDirectorRenderPrerequisites(false,false),undefined);
+  assert.throws(()=>checkDirectorRenderPrerequisites(true,false),/Sprachprüfung/);
+  assert.match(checkDirectorRenderPrerequisites(true,true)!.message,/Sprachprüfung/);
+  browser.window.AudioContext = class {};
+  assert.equal(checkDirectorRenderPrerequisites(true,false),undefined);
+  browser.document.visibilityState='hidden';
+  assert.throws(()=>checkDirectorRenderPrerequisites(false,true),/Vordergrund/);
 });

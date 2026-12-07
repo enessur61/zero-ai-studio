@@ -35,3 +35,16 @@ export function assertBrowserExportPrerequisites(requireVoice: boolean): void {
     canvas.width = canvas.height = 0;
   }
 }
+
+/** A verified existing MP4 needs a decoder, not a recorder or audio mixer.
+ * Retain the original render failure so a recovery miss cannot authorize any
+ * new media generation. The caller must enforce it before normal production. */
+export function checkDirectorRenderPrerequisites(requireVoice: boolean, mayRecoverCompleted: boolean): Error | undefined {
+  try { assertBrowserExportPrerequisites(requireVoice); }
+  catch (error) {
+    const failure = error instanceof Error ? error : new Error('Lokaler Videoexport nicht verfügbar.');
+    if (!mayRecoverCompleted || document.visibilityState === 'hidden') throw failure;
+    return failure;
+  }
+  return undefined;
+}
