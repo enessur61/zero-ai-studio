@@ -17,6 +17,7 @@ import { narratorSceneGain, narratorDirectionForScene, actorDirectionForLine, ty
 import { shapeNarratorVoiceEnvelope } from './voicePerformance.ts';
 import { createProductionVoiceDecoder } from './directorVoiceTools.ts';
 import { inspectVoiceBuffer, hasValidVoicePcm } from './voicePcmQuality.ts';
+import { measureNarratorRegister, wantsDarkNarratorRegister, darkNarratorRegisterWarning } from './narratorRegisterReview.ts';
 import type { FilmScene } from '../types/zero.ts';
 import { MAX_VIDEO_DURATION_SEC, normalizeSceneDurationsForRender } from '../server/filmLimits.ts';
 import { drawProceduralScene } from './proceduralMotion.ts';
@@ -459,6 +460,7 @@ export async function renderTimelineVideo(
   const sourceTimings = new Map<AudioBufferSourceNode, VideoAudioTiming>();
   let backgroundAutomation: { param: AudioParam; points: GainPoint[]; peak: number } | null = null;
   const voiceSpans: VoiceSpan[] = [];
+  let narratorRegisterReviews = 0;
   const voiceAutomation: Array<{ param: AudioParam; points: GainPoint[]; peak: number }> = [];
   const voiceSubtitleWindows = new Map<number, ReturnType<typeof voiceCaptionWindow>>();
   const voiceMouthByScene = new Map<number, Float32Array>();
@@ -564,9 +566,15 @@ export async function renderTimelineVideo(
             voiceSource.connect(vGain).connect(dest);
             const narratorOnly = sc.speechTurns?.length ? sc.speechTurns.every(turn => turn.speakerId === 'narrator')
               : Boolean(sc.narrationText?.trim()) && !sc.dialogueText?.trim();
+            const narratorDirection = narratorOnly ? narratorDirectionForScene(options.narratorGenre, sc) : undefined;
+            if (narratorRegisterReviews < 3 && wantsDarkNarratorRegister(narratorDirection)) {
+              narratorRegisterReviews++;
+              const warning = darkNarratorRegisterWarning(narratorDirection, measureNarratorRegister(fittedBuffer, voiceTiming, renderSignal));
+              if (warning) mediaWarnings.push(`Sprecheraufnahme „${sc.title}“: ${warning}`);
+            }
             voiceGains.push({ param: vGain.gain, timing: voiceTiming, level: narratorSceneGain(options.narratorGenre, sc) * quality.gain,
               peak: measureMixPeak(fittedBuffer, quality.peak),
-              direction: narratorOnly ? narratorDirectionForScene(options.narratorGenre, sc) : undefined });
+              direction: narratorDirection });
             voiceSource.playbackRate.value = voiceTiming.playbackRate;
             voiceSource.loop = voiceTiming.loop;
             sourceTimings.set(voiceSource, voiceTiming);

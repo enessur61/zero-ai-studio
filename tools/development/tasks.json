@@ -426,7 +426,12 @@
         "lib/castDialogueGap.d.mts",
         "tests/castDialogueGap.test.mjs",
         "lib/mixedActorAudio.ts",
-        "tests/mixedActorAudio.test.mjs"
+        "tests/mixedActorAudio.test.mjs",
+        "lib/vendor/hyperframes/audioPitch.ts",
+        "lib/vendor/hyperframes/audioResample.ts",
+        "lib/vendor/hyperframes/audioSteps.ts",
+        "lib/narratorRegisterReview.ts",
+        "tests/narratorRegisterReview.test.mjs"
       ],
       "tests": [
         "tests/filmVoicePreparation.test.ts",
@@ -459,7 +464,8 @@
         "tests/castLoudnessIntegration.test.mjs",
         "tests/castAudioHandoff.test.mjs",
         "tests/castDialogueGap.test.mjs",
-        "tests/mixedActorAudio.test.mjs"
+        "tests/mixedActorAudio.test.mjs",
+        "tests/narratorRegisterReview.test.mjs"
       ]
     },
     {
