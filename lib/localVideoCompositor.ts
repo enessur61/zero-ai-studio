@@ -32,6 +32,8 @@ import { MAX_VIDEO_EXPORT_BYTES, readVideoBlobRange, throwIfVideoAborted } from 
 import { createVideoFramePlan, createVideoRecordingBitrates, VIDEO_EXPORT_FPS } from './videoFramePlan.ts';
 import { loadOptionalSceneMedia } from './optionalSceneMedia.ts';
 import { createSceneMediaPreload, remainingFrameDelayMs, selectRealtimeFrame } from './sceneMediaPreload.ts';
+import { gradeImagePixels } from './technicalImageGrade.ts';
+import { createSceneStillFinisher, loadFinishedSceneStill, releaseSceneStill, type SceneStill } from './sceneStillFinishing.ts';
 import { getRecordingMimeError, videoRecorderMimeCandidates } from './videoRecorderMime.ts';
 import { chooseProductionRecorder, cpuMp4Ready, convertRecordedWebmOnOwnServer } from './cpuMp4Client.ts';
 import { CPU_MP4_MAX_INPUT_BYTES, CPU_MP4_MAX_DURATION_SEC } from './cpuMp4ExportPolicy.ts';
@@ -230,7 +232,7 @@ export async function measureVideoVoiceDuration(ctx: AudioContext, url: string, 
 function drawCoverFrame(
   sceneLayer: ReturnType<typeof createSceneLayerRenderer>,
   ctx: CanvasRenderingContext2D,
-  img: HTMLImageElement | HTMLVideoElement | null,
+  img: SceneStill | HTMLVideoElement | null,
   width: number,
   height: number,
   progress: number,
@@ -435,7 +437,7 @@ export async function renderTimelineVideo(
 
   // Decode only the current scene and its predecessor. Loading every source
   // image/video at once can exhaust Safari memory on long iPhone timelines.
-  const loadedImages: Array<HTMLImageElement | null> = new Array(renderScenes.length).fill(null);
+  const loadedImages: Array<SceneStill | null> = new Array(renderScenes.length).fill(null);
   const loadedVideos: Array<HTMLVideoElement | null> = new Array(renderScenes.length).fill(null);
 
   const canvas = document.createElement('canvas');
@@ -945,24 +947,31 @@ export async function renderTimelineVideo(
   let renderError: unknown;
   let audioCarrier: ReturnType<typeof createContinuousAudioCarrier> | null = null;
   let playingSceneIndex = -1;
-  const releaseImage = (image: HTMLImageElement) => { try { image.src = ''; } catch { /* detached */ } };
+  const releaseImage = releaseSceneStill;
   const releaseVideo = (video: HTMLVideoElement) => {
     video.onerror = null;
     try { video.pause(); } catch { /* detached */ }
     try { video.removeAttribute('src'); video.load(); } catch { /* detached */ }
   };
   type ScenePreload = {
-    image: ReturnType<typeof createSceneMediaPreload<HTMLImageElement>> | null;
+    image: ReturnType<typeof createSceneMediaPreload<SceneStill>> | null;
     video: ReturnType<typeof createSceneMediaPreload<HTMLVideoElement>> | null;
   };
   const preloads = new Map<number, ScenePreload>();
+  const finishSceneStill = createSceneStillFinisher(gradeImagePixels);
   const preloadScene = (index: number) => {
     if (index >= renderScenes.length || preloads.has(index)) return;
     const scene = renderScenes[index];
     const imageUrl = scene.imageUrl;
     const videoUrl = scene.videoUrl;
     preloads.set(index, {
-      image: imageUrl ? createSceneMediaPreload(localSignal => loadImage(imageUrl, localSignal), renderSignal, releaseImage) : null,
+      image: imageUrl ? createSceneMediaPreload(localSignal => loadFinishedSceneStill(
+        scene, options.requireFullSceneClips === true, activeSignal => loadImage(imageUrl, activeSignal),
+        finishSceneStill, localSignal, status => {
+          if (status === 'budget' || status === 'unavailable') {
+            mediaWarnings.push(`„${scene.title}“: Lokale technische Farbkorrektur nicht angewendet; Originalbild bleibt erhalten (${status === 'budget' ? 'Bildgröße/Exportbudget' : 'Canvas nicht verfügbar'}).`);
+          }
+        }), renderSignal, releaseImage) : null,
       video: videoUrl ? createSceneMediaPreload(localSignal => loadVideo(videoUrl, localSignal), renderSignal, releaseVideo) : null,
     });
   };

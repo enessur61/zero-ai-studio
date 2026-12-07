@@ -189,7 +189,10 @@
         "lib/vendor/hyperframes/mediaGradeStats.ts",
         "lib/vendor/hyperframes/colorGradingCurves.ts",
         "components/ImageStudioView.tsx",
-        "tests/technicalImageGrade.test.ts"
+        "tests/technicalImageGrade.test.ts",
+        "src/zero/intelligence/sceneStillTool.ts",
+        "lib/sceneStillFinishing.ts",
+        "tests/omegaV8ProductionTools.test.mjs"
       ],
       "tests": [
         "tests/cpuMp4Selection.test.ts",
@@ -246,7 +249,8 @@
         "tests/voiceLevelCorrection.test.mjs",
         "tests/captionPauseSnap.test.mjs",
         "tests/localImageProcessor.test.ts",
-        "tests/technicalImageGrade.test.ts"
+        "tests/technicalImageGrade.test.ts",
+        "tests/omegaV8ProductionTools.test.mjs"
       ]
     },
     {
@@ -504,7 +508,8 @@
         "tests/mixedActorAudio.test.mjs",
         "tests/narratorRegisterReview.test.mjs",
         "tests/voiceLevelCorrection.test.mjs",
-        "tests/voiceFinishingReconciled.test.mjs"
+        "tests/voiceFinishingReconciled.test.mjs",
+        "tests/omegaV8ProductionTools.test.mjs"
       ]
     },
     {
@@ -540,7 +545,8 @@
         "tests/directorVoiceTools.test.ts",
         "tests/videoExportCheckpoint.test.ts",
         "tests/mixedActorAudio.test.mjs",
-        "tests/providerStream.test.mjs"
+        "tests/providerStream.test.mjs",
+        "tests/omegaV8ProductionTools.test.mjs"
       ]
     },
     {

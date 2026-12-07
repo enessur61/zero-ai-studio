@@ -6,6 +6,10 @@ export interface OrderedMediaTools<T, R> {
   key?(item: T): string | undefined;
   pending?(item: T): boolean;
   beforeRequest?(item: T): boolean;
+  /** Resolve already accepted, identity-checked media before dispatching a tool.
+   * A miss is undefined; an archive/read failure is terminal, never a miss.
+   * This callback must not submit or retry a generation job. */
+  resolveExisting?(item: T): Promise<{ result: R } | undefined>;
   execute(item: T): Promise<R>;
   /** Includes per-slot checkpointing. Failures here are terminal, not provider failures. */
   accept(item: T, result: R, reused: boolean): Promise<void> | void;
@@ -29,6 +33,18 @@ export async function executeOrderedMediaWork<T, R>(items: readonly T[], tools: 
       continue;
     }
     if (stopped) { tools.onStopped?.(item); continue; }
+    if (tools.resolveExisting) {
+      const existing = await tools.resolveExisting(item);
+      tools.check?.();
+      if (existing !== undefined) {
+        await tools.accept(item, existing.result, true);
+        tools.check?.();
+        accepted++; reused++;
+        // Unlike fresh explicitly equivalent results, an archive is not
+        // automatically eligible to fill a different scene's slot.
+        continue;
+      }
+    }
     if (tools.beforeRequest && !tools.beforeRequest(item)) continue;
     tools.check?.();
     let result: R;

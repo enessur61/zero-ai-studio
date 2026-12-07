@@ -68,15 +68,15 @@ export async function prepareFullSceneClips<T extends FullClipScene>(
   const clips = new Map<string, string>();
   const usedUrls = new Set<string>();
   let reused = 0, newlyArchived = 0;
-  await executeOrderedMediaWork(work, {
+  await executeOrderedMediaWork<(typeof work)[number], Blob | { archive: string }>(work, {
     check: () => signal?.throwIfAborted(),
     // Clip identity is scene-bound: never coalesce different video slots.
-    execute: async ({ scene, duration }) => {
+    resolveExisting: async ({ scene }) => {
       const existing = await services.findArchived?.(scene, signal, new Map(clips));
       signal?.throwIfAborted();
-      if (existing) return { archive: existing };
-      return await services.generate(scene, duration, new Map(clips), signal);
+      return existing === undefined ? undefined : { result: { archive: existing } };
     },
+    execute: async ({ scene, duration }) => services.generate(scene, duration, new Map(clips), signal),
     // Reviewer and archive acknowledgement complete before releasing the
     // next dependent shot. A failed write is never treated as missing work.
     accept: async ({ scene }, result) => {
