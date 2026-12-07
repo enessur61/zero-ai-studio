@@ -338,3 +338,29 @@ test('a later invalid missing line stops automatic cast synthesis before submiss
     save: async () => assert.fail(),
   }), /420 Zeichen/);
 });
+
+for (const [label, result, released] of [
+  ['quota', [null, 'Error: ZeroGPU quota exceeded'], true],
+  ['busy', [null, 'Error: Queue is full'], true],
+  ['unknown', [null, 'Error: CUDA failure'], false],
+  ['unclassified', [null, 'No audio'], false],
+  ['ambiguous', [null, 'Error: ZeroGPU quota exceeded', 'unexpected'], false],
+] as const) {
+  test(`Qwen completed application failure: ${label}`, async () => {
+    const values = new Map<string, string>();
+    const storage = { getItem: (key: string) => values.get(key) ?? null,
+      setItem: (key: string, value: string) => { values.set(key, value); },
+      removeItem: (key: string) => { values.delete(key); } };
+    const journal = await createRoleJobJournal('episode-error', 'mara', 'Hier.', 'Vivian', storage);
+    journal.begin();
+    journal.accepted('accepted-voice');
+    const trace: string[] = [];
+    await assert.rejects(generateQwenGermanTake('Hier.', 'Vivian', undefined, async (input, init) => {
+      assert.notEqual(init?.method, 'POST');
+      trace.push(String(input));
+      return new Response(`event: complete\ndata: ${JSON.stringify(result)}\n\n`);
+    }, journal), released ? /Kontingent|Auslastungsgrenze/ : /unbestätigt|keine Sprachaufnahme/);
+    assert.deepEqual(trace, [call + '/accepted-voice']);
+    assert.deepEqual(journal.read(), released ? undefined : { eventId: 'accepted-voice' });
+  });
+}

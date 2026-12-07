@@ -3,7 +3,7 @@ import { CAST_VOICE_MODEL, castSpeechSignature, sceneSpeechText } from './sceneS
 import { QWEN_ROLE_MAX_CHARS, hasAudioDataUrl } from '../src/zero/core/mediaContracts.ts';
 import { createRoleJobJournal, validRoleEvent, validRoleResultPath } from '../src/zero/memory/roleJobJournal.ts';
 import { withDirectorClipJobLock } from './directorClipJobs.ts';
-import { ZeroGpuProductionPausedError } from './zeroGpuDiagnostics.ts';
+import { providerStreamFailure, ZeroGpuProductionPausedError } from './zeroGpuDiagnostics.ts';
 import { QWEN_ROLE_MODEL, linkedRoleTakeMatches, matchesQwenRoleTake, findUniqueQwenRoleTake, resolveLinkedRoleTake } from '../src/zero/memory/roleTakeIdentity.ts';
 import { assertZeroGpuPcmWav } from './zeroGpuContracts.ts';
 import { checkPublicZeroGpuContract, readZeroGpuResult, verifyZeroGpuContract, zeroGpuRequest } from './zeroGpuVideo.ts';
@@ -62,6 +62,14 @@ export async function generateQwenGermanTake(text: string, voice: QwenGermanVoic
     } catch (error) {
       if (error instanceof ZeroGpuProductionPausedError && error.reason !== 'unknown') journal?.clear();
       throw error;
+    }
+    // Qwen can return an application failure in a completed Gradio event.
+    // Release only classified terminal quota/busy outcomes, never unknown jobs.
+    if (Array.isArray(result) && result.length === 2 && result[0] === null &&
+        typeof result[1] === 'string' && /^Error:\s/u.test(result[1])) {
+      const failure = providerStreamFailure(result[1], provider);
+      if (failure.reason !== 'unknown') journal?.clear();
+      throw failure;
     }
     const file = Array.isArray(result) ? result[0] : null;
     if (typeof file?.url !== 'string') throw new Error('Qwen hat keine Sprachaufnahme geliefert.');
