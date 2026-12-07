@@ -16,6 +16,7 @@ import { compileEnsemble, ensembleSingleSpeaker, type EnsembleVoice } from './en
 import { resolveNarrativeAction } from './narrativeActionMotion.ts';
 import { narratorSceneGain, narratorDirectionForScene, actorDirectionForLine, type NarratorDirection } from './narratorDirection.ts';
 import { shapeNarratorVoiceEnvelope } from './voicePerformance.ts';
+import { createVoiceLevelReviewer, applyVoiceLevelCorrection } from './voiceLevelCorrection.ts';
 import { createProductionVoiceDecoder } from './directorVoiceTools.ts';
 import { inspectVoiceBuffer, hasValidVoicePcm } from './voicePcmQuality.ts';
 import { measureNarratorRegister, wantsDarkNarratorRegister, darkNarratorRegisterWarning } from './narratorRegisterReview.ts';
@@ -468,6 +469,7 @@ export async function renderTimelineVideo(
   let backgroundAutomation: { param: AudioParam; points: GainPoint[]; peak: number } | null = null;
   const voiceSpans: VoiceSpan[] = [];
   let narratorRegisterReviews = 0;
+  const reviewVoiceLevel = createVoiceLevelReviewer(renderSignal);
   const voiceAutomation: Array<{ param: AudioParam; points: GainPoint[]; peak: number }> = [];
   const voiceSubtitleWindows = new Map<number, ReturnType<typeof voiceCaptionWindow>>();
   const voiceMouthByScene = new Map<number, Float32Array>();
@@ -504,7 +506,7 @@ export async function renderTimelineVideo(
       const measureMixPeak = createMixPeakReader(renderSignal);
       let backgroundGain: GainNode | null = null;
       let backgroundPeak = 0;
-      const voiceGains: Array<{ param: AudioParam; timing: VideoAudioTiming; level: number; peak: number; direction?: NarratorDirection }> = [];
+      const voiceGains: Array<{ param: AudioParam; timing: VideoAudioTiming; level: number; peak: number; direction?: NarratorDirection; correction?: GainPoint[] }> = [];
 
       if (audioUrl) {
         const bgBuf = await decodeAudioFromUrl(audioCtx, audioUrl, renderSignal);
@@ -579,9 +581,11 @@ export async function renderTimelineVideo(
               const warning = darkNarratorRegisterWarning(narratorDirection, measureNarratorRegister(fittedBuffer, voiceTiming, renderSignal));
               if (warning) mediaWarnings.push(`Sprecheraufnahme „${sc.title}“: ${warning}`);
             }
+            const levelReview = reviewVoiceLevel(sc.soundCue, narratorOnly && !verifiedCast && !sc.voiceover?.castTimeline && sc.voiceover?.modelId !== CAST_VOICE_MODEL && (sc.speechTurns?.length ?? 0) <= 1 && fit.playbackRate === 1, narratorDirection, fittedBuffer, voiceTiming);
+            if (levelReview.status === 'budget' || levelReview.status === 'ineligible') mediaWarnings.push(`Tonregie „${sc.title}“: Pegelausgleich nicht angewendet; Aufnahme oder lokales Analysebudget ungeeignet.`);
             voiceGains.push({ param: vGain.gain, timing: voiceTiming, level: narratorSceneGain(options.narratorGenre, sc) * quality.gain,
               peak: measureMixPeak(fittedBuffer, quality.peak),
-              direction: narratorDirection });
+              direction: narratorDirection, correction: levelReview.status === 'applied' ? levelReview.points : undefined });
             voiceSource.playbackRate.value = voiceTiming.playbackRate;
             voiceSource.loop = voiceTiming.loop;
             sourceTimings.set(voiceSource, voiceTiming);
@@ -690,7 +694,7 @@ export async function renderTimelineVideo(
       const mixGains = videoAudioGains(backgroundGain !== null, voiceGains.length > 0);
       if (backgroundGain) backgroundAutomation = { param: backgroundGain.gain, peak: backgroundPeak, points: musicGainEnvelope(renderDuration, voiceSpans) };
       for (const voiceGain of voiceGains) voiceAutomation.push({ param: voiceGain.param, peak: voiceGain.peak,
-        points: shapeNarratorVoiceEnvelope(voiceGainEnvelope(voiceGain.timing, mixGains.voice * voiceGain.level), voiceGain.direction) });
+        points: applyVoiceLevelCorrection(shapeNarratorVoiceEnvelope(voiceGainEnvelope(voiceGain.timing, mixGains.voice * voiceGain.level), voiceGain.direction), voiceGain.correction) });
       if (hasAudioTrack) {
         // Keep the existing common clock and gain curves. Only reduce the final
         // mix when peak-weighted overlapping automation exceeds the reserve.

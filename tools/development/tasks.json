@@ -232,7 +232,8 @@
         "tests/mixedActorAudio.test.mjs",
         "tests/speechDuckSpans.test.mjs",
         "tests/masterAudioHeadroom.test.mjs",
-        "tests/imageFocusTrack.test.mjs"
+        "tests/imageFocusTrack.test.mjs",
+        "tests/voiceLevelCorrection.test.mjs"
       ]
     },
     {
@@ -449,7 +450,11 @@
         "lib/vendor/hyperframes/audioResample.ts",
         "lib/vendor/hyperframes/audioSteps.ts",
         "lib/narratorRegisterReview.ts",
-        "tests/narratorRegisterReview.test.mjs"
+        "tests/narratorRegisterReview.test.mjs",
+        "lib/vendor/hyperframes/audioLeveller.ts",
+        "lib/vendor/hyperframes/audioLevelWindows.ts",
+        "lib/voiceLevelCorrection.ts",
+        "tests/voiceLevelCorrection.test.mjs"
       ],
       "tests": [
         "tests/filmVoicePreparation.test.ts",
@@ -483,7 +488,8 @@
         "tests/castAudioHandoff.test.mjs",
         "tests/castDialogueGap.test.mjs",
         "tests/mixedActorAudio.test.mjs",
-        "tests/narratorRegisterReview.test.mjs"
+        "tests/narratorRegisterReview.test.mjs",
+        "tests/voiceLevelCorrection.test.mjs"
       ]
     },
     {
