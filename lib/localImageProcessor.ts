@@ -1,9 +1,12 @@
+import { gradeImagePixels } from './technicalImageGrade.ts';
+
 export type ImageFilterPreset =
   | 'original'
   | 'noir'
   | 'warm_tungsten'
   | 'cold_berlin'
-  | 'upscale_2x';
+  | 'upscale_2x'
+  | 'technical_grade';
 
 function loadImage(src: string): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
@@ -47,6 +50,17 @@ export async function processImageLocally(
     ctx.filter = 'saturate(85%) contrast(116%) brightness(95%)';
   } else if (preset === 'upscale_2x') {
     ctx.filter = 'contrast(106%) saturate(104%)';
+  }
+
+  if (preset === 'technical_grade') {
+    try {
+      ctx.drawImage(img, 0, 0, width, height);
+      const pixels = ctx.getImageData(0, 0, width, height);
+      const changed = gradeImagePixels(pixels.data, width, height);
+      if (changed) ctx.putImageData(pixels, 0, 0);
+      return { dataUrl: canvas.toDataURL('image/png'), width, height,
+        operation: changed ? 'Lokale technische Farbkorrektur' : 'Lokale Prüfung: keine Farbkorrektur nötig' };
+    } finally { canvas.width = 0; canvas.height = 0; }
   }
 
   ctx.drawImage(img, 0, 0, width, height);

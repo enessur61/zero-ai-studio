@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { apiRequest } from '../lib/api.ts';
 import { type ImageFilterPreset, processImageLocally } from '../lib/localImageProcessor.ts';
+import { selectLocalImageTool } from '../src/zero/intelligence/imageToolRouter.ts';
 import type { CharacterProfile, StudioProject } from '../types/zero.ts';
 
 interface ImageStudioViewProps {
@@ -111,9 +112,15 @@ export function ImageStudioView({
 
   useGoalHandoff(goalHandoff, setPrompt, !generating && !analyzing && !processingLocal && !savingToProject);
 
+  const selectedLocalTool = selectLocalImageTool(prompt);
+
   async function handleGenerate(e: React.FormEvent) {
     e.preventDefault();
-    if (generating || !prompt.trim()) return;
+    if (generating || processingLocal || analyzing || savingToProject || !prompt.trim()) return;
+    if (selectedLocalTool) {
+      await handleLocalEdit(selectedLocalTool);
+      return;
+    }
     setGenerating(true);
     setError(null);
     setAnalysisText(null);
@@ -149,9 +156,10 @@ export function ImageStudioView({
   }
 
   async function handleLocalEdit(preset: ImageFilterPreset) {
-    if (!activeImage || processingLocal) return;
+    if (!activeImage || processingLocal || generating || analyzing || savingToProject) return;
     setProcessingLocal(true);
     setError(null);
+    setSavedNotice(null);
     try {
       const res = await processImageLocally(activeImage.url, preset);
       const edited: GeneratedImageItem = {
@@ -332,11 +340,11 @@ export function ImageStudioView({
           <div className="flex flex-wrap gap-2 pt-1">
             <button
               type="submit"
-              disabled={generating || !prompt.trim()}
+              disabled={generating || processingLocal || analyzing || savingToProject || !prompt.trim()}
               className="flex-1 min-h-[48px] px-4 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] disabled:opacity-50 text-white text-sm font-medium inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap"
             >
               {generating ? <Loader2 className="w-4 h-4 animate-spin" /> : <Wand2 className="w-4 h-4" />}
-              {generating ? 'FLUX erstellt Bild…' : 'Bild generieren'}
+              {processingLocal ? 'Bearbeite lokal…' : generating ? 'FLUX erstellt Bild…' : selectedLocalTool ? 'Ausgewähltes Bild lokal bearbeiten' : 'Bild generieren'}
             </button>
 
             <label className="min-h-[44px] px-3.5 rounded-xl bg-white/[0.06] hover:bg-white/[0.1] border border-white/[0.08] text-xs font-medium text-slate-200 inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap">
@@ -467,6 +475,7 @@ export function ImageStudioView({
             <div className="flex flex-wrap gap-2">
               {(
                 [
+                  ['technical_grade', 'Technische Farbkorrektur'],
                   ['noir', 'Noir Kontrast'],
                   ['cold_berlin', 'Kaltes Berlin'],
                   ['warm_tungsten', 'Warmes Wolfram'],
@@ -476,8 +485,8 @@ export function ImageStudioView({
                 <button
                   key={preset}
                   onClick={() => handleLocalEdit(preset)}
-                  disabled={processingLocal}
-                  className="min-h-[38px] px-3 py-1.5 rounded-lg bg-[#090B10] hover:bg-white/[0.08] border border-white/[0.1] text-xs text-slate-200 transition-colors whitespace-nowrap"
+                  disabled={processingLocal || generating || analyzing || savingToProject}
+                  className="min-h-[44px] px-3 py-1.5 rounded-lg bg-[#090B10] hover:bg-white/[0.08] border border-white/[0.1] text-xs text-slate-200 transition-colors whitespace-nowrap"
                 >
                   {label}
                 </button>

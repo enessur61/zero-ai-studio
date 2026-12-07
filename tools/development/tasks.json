@@ -44,7 +44,8 @@
         "tests/directorModelRouter.test.ts",
         "src/zero/core/modelEligibility.ts",
         "tests/zeroCapabilityKernel.test.ts",
-        "lib/intelligentModelRouter.ts"
+        "lib/intelligentModelRouter.ts",
+        "src/zero/intelligence/imageToolRouter.ts"
       ],
       "tests": [
         "tests/filmStyleIntent.test.ts",
@@ -53,7 +54,8 @@
         "tests/zeroCapabilityKernel.test.ts",
         "tests/filmProviderReadiness.test.ts",
         "tests/intelligentModelRouter.test.ts",
-        "tests/productionVoiceIdentity.test.ts"
+        "tests/productionVoiceIdentity.test.ts",
+        "tests/technicalImageGrade.test.ts"
       ]
     },
     {
@@ -181,7 +183,13 @@
         "src/zero/vendor/d3-interpolate/basis.mjs",
         "tests/imageFocusTrack.test.mjs",
         "lib/vendor/hyperframes/audioSnap.ts",
-        "tests/captionPauseSnap.test.mjs"
+        "tests/captionPauseSnap.test.mjs",
+        "lib/localImageProcessor.ts",
+        "lib/technicalImageGrade.ts",
+        "lib/vendor/hyperframes/mediaGradeStats.ts",
+        "lib/vendor/hyperframes/colorGradingCurves.ts",
+        "components/ImageStudioView.tsx",
+        "tests/technicalImageGrade.test.ts"
       ],
       "tests": [
         "tests/cpuMp4Selection.test.ts",
@@ -236,7 +244,9 @@
         "tests/masterAudioHeadroom.test.mjs",
         "tests/imageFocusTrack.test.mjs",
         "tests/voiceLevelCorrection.test.mjs",
-        "tests/captionPauseSnap.test.mjs"
+        "tests/captionPauseSnap.test.mjs",
+        "tests/localImageProcessor.test.ts",
+        "tests/technicalImageGrade.test.ts"
       ]
     },
     {
