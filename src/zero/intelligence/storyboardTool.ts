@@ -35,7 +35,7 @@ const actionVerbs: Record<NarrativeAction, RegExp> = {
   reaction: /(?:blickt|schaut|starrt|erschrickt|reagiert|atmet|\breacts?\b|\blooking\b)/iu,
   speak: /(?:spricht|flüstert|fluestert|sagt|antwortet|\bspeaks?\b|\bwhispers?\b|\btalking\b)/iu,
 };
-const incompatible = /Ensemble:|Rolle [12] |Körperspur(?: HD)?:|Bewegungszeit:|Choreografie:|Sprechgestik:|Bodenkontakt:|Gangart:|Mimik(?:spur)?:|Phonemspur:|Figurenbewegung:|ZERO DATENFILM|ZERO_DATA_FILM/iu;
+const incompatible = /Raumweg:|Ensemble:|Rolle [12] |Körperspur(?: HD)?:|Bewegungszeit:|Choreografie:|Sprechgestik:|Bodenkontakt:|Gangart:|Mimik(?:spur)?:|Phonemspur:|Figurenbewegung:|ZERO DATENFILM|ZERO_DATA_FILM/iu;
 
 /** A new offline or confirmed model-planned storyboard explicitly requested in a supported aesthetic can
  * use the existing CPU actor tools. Never convert an archive or a strict KI
@@ -83,14 +83,31 @@ export function prepareLocalStoryboardTools<T extends Scene>(scenes: T[], option
     let tool: Tool;
     const cues: string[] = renderCount ? [] : [`Renderstil: ${render}.`];
     if (scene.characterIds.length === 2) {
-      // Only a supported dialogue shot, with actual authored visible speakers.
-      // Off-screen narration alone cannot turn into a two-actor performance.
-      if (render !== 'Raum 3D' || (action !== 'speak' && action !== null) || !Array.isArray(scene.speechTurns) ||
-          !scene.speechTurns.length || scene.speechTurns.length > 12 || !Array.from(scene.speechTurns).every(turn => turn && typeof turn.text === 'string' && turn.text.trim() &&
-            (turn.speakerId === 'narrator' || scene.characterIds.includes(turn.speakerId))) ||
-          !scene.speechTurns.some(turn => scene.characterIds.includes(turn.speakerId))) return scene;
-      tool = 'ensemble-3d';
-      cues.push('Ensemble: dialog.');
+      // A clearly authored mutual approach is a separate executable tool.
+      // Do not infer motion from the presence of two characters alone.
+      const authored = leadingFilmStyleDirections(prompt).rest;
+      const mutualApproach = /(?:\b(?:gehen|laufen|schreiten)\s+aufeinander\s+zu\b|\b(?:walk|walks|walking|step|steps|stepping)\s+towards?\s+each\s+other\b|\b(?:approach|approaches|approaching)\s+each\s+other\b)/iu.test(authored);
+      const approach = mutualApproach &&
+        !/\b(?:not|never|without|no|doesn['’]t|don['’]t|nicht|kein(?:e|en)?|ohne)\b/iu.test(authored) &&
+        !/\b(?:handshake|hug|kiss|fight|push|grab|embrace|umarm\w*|küss\w*|kuess\w*|kämpf\w*|kaempf\w*|handschlag|schubs\w*)\b/iu.test(authored) &&
+        !/\b(?:door|tür|tuer|klinke|phone|handy|smartphone|telefon)\b/iu.test(authored) &&
+        (action === 'walk' || action === null);
+      if (render === 'Raum 3D' && approach && (!scene.speechTurns || (Array.isArray(scene.speechTurns) && scene.speechTurns.length <= 12 &&
+          Array.from(scene.speechTurns).every(turn => turn && typeof turn.text === 'string' && turn.text.trim() &&
+            (turn.speakerId === 'narrator' || scene.characterIds.includes(turn.speakerId)))))) {
+        tool = 'ensemble-3d';
+        cues.push('Ensemble: begegnung.', 'Raumweg: diagonal.');
+      } else {
+        if (mutualApproach) return scene;
+        // Only a supported dialogue shot, with actual authored visible speakers.
+        // Off-screen narration alone cannot turn into a two-actor performance.
+        if (render !== 'Raum 3D' || (action !== 'speak' && action !== null) || !Array.isArray(scene.speechTurns) ||
+            !scene.speechTurns.length || scene.speechTurns.length > 12 || !Array.from(scene.speechTurns).every(turn => turn && typeof turn.text === 'string' && turn.text.trim() &&
+              (turn.speakerId === 'narrator' || scene.characterIds.includes(turn.speakerId))) ||
+            !scene.speechTurns.some(turn => scene.characterIds.includes(turn.speakerId))) return scene;
+        tool = 'ensemble-3d';
+        cues.push('Ensemble: dialog.');
+      }
     } else {
       if (!action || !actionVerbs[action].test(prompt)) return scene;
       tool = render === 'Figur 2D' ? 'figure-2d' : 'stage-3d';

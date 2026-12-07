@@ -1,10 +1,10 @@
 type Vec3=[number,number,number];
 export interface EnsembleRole{id:string;context:string}
-export interface EnsemblePlan{mode:'dialog'|'begegnung'|'kontakt';roles:EnsembleRole[]}
-export interface EnsembleActor extends EnsembleRole{x:number;z:number;feet:[Vec3,Vec3];yaw:number;gaze:number}
+export interface EnsemblePlan{mode:'dialog'|'begegnung'|'kontakt';roles:EnsembleRole[];blocking?:'diagonal'}
+export interface EnsembleActor extends EnsembleRole{x:number;z:number;feet:[Vec3,Vec3];yaw:number;gaze:number;stride?:number}
 export interface EnsembleVoice{speakerId:string;amplitude:number;focus?:number;turnIndex?:number;turnProgress?:number;direction?:string}
 export function compileEnsemble(context:string,ids:readonly string[]|undefined,action:string|null):EnsemblePlan|undefined;
-export function ensembleAt(plan:EnsemblePlan|undefined,progress:number):EnsembleActor[];
+export function ensembleAt(plan:EnsemblePlan|undefined,progress:number,durationSec?:number):EnsembleActor[];
 export function ensembleCamera(actors:EnsembleActor[],voice?:EnsembleVoice):{eye:Vec3;target:Vec3};
 export function ensembleSingleSpeaker(scene:{characterIds?:readonly string[];speechTurns?:readonly {speakerId:string;text:string}[];audioDataUrl?:string;voiceover?:{modelId:string;castSignature?:string;sourceText:string}},signature:string,spoken:string,castModel:string):string|undefined;
 export function ensembleAccent(id:string):string;

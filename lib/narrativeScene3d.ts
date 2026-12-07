@@ -136,7 +136,7 @@ export function drawNarrativeScene3d(ctx:CanvasRenderingContext2D,width:number,h
     action==='door'?[-0.80+0.18*p,1.55,-2.25]:close?[-0.34+0.35*p,1.57,scanning?-1.85:-1.45]:[-0.42+0.26*p,1.55,action==='phone'?-2.65:-3.35],
     [action==='door'?0.85:x*0.22,close?(scanning?1.37:1.51):action==='phone'?1.18:0.95,action==='door'?0.8:z],x,z,action);
   const directed=directedSpatialCamera(context,framing,x,z,action,p,Boolean(spatial.framing));
-  const placements=ensembleAt(ensemble,p),groupCamera=placements.length===2?ensembleCamera(placements,ensembleVoice):directed;
+  const placements=ensembleAt(ensemble,p,duration),groupCamera=placements.length===2?ensembleCamera(placements,ensembleVoice):directed;
   const camera=narrativeCamera3d(width,height,groupCamera.eye,groupCamera.target);
   const room:Face[]=[],props:Face[]=[],actor:Face[]=[];
   const wall=rgb(54,69,88),floor=rgb(42,49,60);
@@ -181,7 +181,8 @@ export function drawNarrativeScene3d(ctx:CanvasRenderingContext2D,width:number,h
   const authoredBody=/(?:Körperspur(?: HD)?|Sprechgestik):/iu.test(actorContext);
   const authoredFace=/Mimikspur:/iu.test(actorContext);
   const gesture=speechGesture(actorContext,action,actorMouth);
-  const gait=action==='walk'?(walkProfile?pose.stride/0.11:Math.sin(t*2*Math.PI)):0,bob=action==='walk'?Math.abs(gait)*0.025:Math.sin(t*Math.PI)*0.008;
+  const gait=placement?.stride??(action==='walk'?(walkProfile?pose.stride/0.11:Math.sin(t*2*Math.PI)):0);
+  const bob=placement?.stride!==undefined?Math.abs(gait)*.014+Math.sin(t*Math.PI)*.004:action==='walk'?Math.abs(gait)*0.025:Math.sin(t*Math.PI)*0.008;
   const body=actorKey?actorBodyAt(actorContext,p,action,authoredBody?actorMouth:clamp(actorMouth*expression),duration):undefined,crouch=(body?.crouch??0)*0.18;
   const ground=body?groundContactMode(actorContext,action):undefined;
   const stanceDrop=placement?.feet?.length?0.035:0;

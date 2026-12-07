@@ -40,7 +40,8 @@
         "tests/offlineRoleDirection.test.ts",
         "tests/storyboardTool.test.ts",
         "tests/offlineFilmDraft.test.ts",
-        "tests/directorContinuityMemory.test.ts"
+        "tests/directorContinuityMemory.test.ts",
+        "tests/ensembleBlocking.test.mjs"
       ],
       "priority": 20
     },
@@ -74,7 +75,8 @@
         "tests/omegaV9ProductionTools.test.mjs",
         "tests/localCharacterMotion.test.mjs",
         "tests/storyboardTool.test.ts",
-        "tests/offlineRoleDirection.test.ts"
+        "tests/offlineRoleDirection.test.ts",
+        "tests/ensembleBlocking.test.mjs"
       ]
     },
     {
@@ -224,7 +226,8 @@
         "tests/localCharacterMotion.test.mjs",
         "tests/localMotionArchiveStore.test.mjs",
         "lib/narrativeActionIntent.ts",
-        "tests/storyboardTool.test.ts"
+        "tests/storyboardTool.test.ts",
+        "tests/ensembleBlocking.test.mjs"
       ],
       "tests": [
         "tests/cpuMp4Selection.test.ts",
@@ -287,7 +290,8 @@
         "tests/importedMotionPlayback.test.mjs",
         "tests/localCharacterMotion.test.mjs",
         "tests/localMotionArchiveStore.test.mjs",
-        "tests/storyboardTool.test.ts"
+        "tests/storyboardTool.test.ts",
+        "tests/ensembleBlocking.test.mjs"
       ]
     },
     {
