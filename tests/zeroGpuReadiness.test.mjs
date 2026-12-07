@@ -1,0 +1,68 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { checkPublicZeroGpuContract, readZeroGpuJson, verifyZeroGpuContract, zeroGpuRequest } from '../lib/zeroGpuReadiness.ts';
+import { ZeroGpuContractUnavailableError, ZeroGpuProductionPausedError } from '../lib/zeroGpuDiagnostics.ts';
+const contract={space:'Lightricks/LTX-2-3',origin:'https://lightricks-ltx-2-3.hf.space',endpoint:'/generate_video',parameters:['prompt','duration']};
+const runtime={stage:'RUNNING',hardware:{current:'zero-a10g',requested:'zero-a10g'}};
+const info={named_endpoints:{'/generate_video':{parameters:contract.parameters.map(parameter_name=>({parameter_name}))}}};
+const json=value=>new Response(JSON.stringify(value));
+const signal=()=>new AbortController().signal;
+const provider='LTX 2.3 (Video)';
+function fixture(runtimeValue=runtime,infoValue=info){
+  const calls=[];
+  const fetcher=async (url,init)=>{
+    calls.push(String(url));assert.equal(init.method??'GET','GET');assert.equal(init.credentials,'omit');assert.equal(init.redirect,'error');assert.equal(init.cache,'no-store');assert.equal(init.body,undefined);
+    return json(String(url).endsWith('/runtime')?runtimeValue:infoValue);
+  };
+  return {calls,fetcher};
+}
+test('readiness verifies exact anonymous public runtime and API contract with only two GETs',async()=>{
+  const f=fixture();await checkPublicZeroGpuContract(contract,provider,false,undefined,f.fetcher);
+  assert.deepEqual(f.calls,['https://huggingface.co/api/spaces/Lightricks/LTX-2-3/runtime',contract.origin+'/gradio_api/info']);
+});
+test('explicit incompatible hardware or endpoint drift is distinct from unknown metadata',async()=>{
+  for(const state of [{stage:'PAUSED'},{...runtime,hardware:{current:'a10g-small',requested:'zero-a10g'}}]){
+    const f=fixture(state);await assert.rejects(checkPublicZeroGpuContract(contract,provider,false,undefined,f.fetcher),ZeroGpuContractUnavailableError);assert.equal(f.calls.length,1);
+  }
+  for(const value of [null,{},[],{stage:'RUNNING'},{stage:'RUNNING',hardware:{current:'zero-a10g'}}]){
+    const f=fixture(value);await assert.rejects(checkPublicZeroGpuContract(contract,provider,false,undefined,f.fetcher),e=>!(e instanceof ZeroGpuContractUnavailableError)&&/unbestätigt/.test(e.message));assert.equal(f.calls.length,1);
+  }
+  const f=fixture(runtime,{named_endpoints:{}});await assert.rejects(checkPublicZeroGpuContract(contract,provider,false,undefined,f.fetcher),ZeroGpuContractUnavailableError);assert.equal(f.calls.length,2);
+});
+test('malformed endpoint metadata cannot authorize optional model downgrade',async()=>{
+  for(const value of [null,{}, {named_endpoints:[]},{named_endpoints:{'/generate_video':{parameters:null}}},{named_endpoints:{'/generate_video':{parameters:[{}]}}}]){
+    const f=fixture(runtime,value);await assert.rejects(checkPublicZeroGpuContract(contract,provider,false,undefined,f.fetcher),e=>!(e instanceof ZeroGpuContractUnavailableError)&&/unbestätigt/.test(e.message));assert.equal(f.calls.length,2);
+  }
+});
+test('audio route accepts only one matching named contract and preserves actual parameter order',async()=>{
+  const audio={...contract,endpoint:'/generate',parameters:['image','audio','prompt']};
+  const endpoint={parameters:['prompt','image','audio'].map(parameter_name=>({parameter_name}))};
+  const f=fixture(runtime,{named_endpoints:{'/generate':endpoint}});const active=signal();
+  assert.deepEqual(await verifyZeroGpuContract(audio,zeroGpuRequest(active,f.fetcher,provider),true,provider,active),{endpoint:'/generate',names:['prompt','image','audio']});
+  const ambiguous=fixture(runtime,{named_endpoints:{'/generate':endpoint,'/ltx25_image_audio_to_video_generate':endpoint}});
+  await assert.rejects(checkPublicZeroGpuContract(audio,provider,true,undefined,ambiguous.fetcher),ZeroGpuContractUnavailableError);
+});
+test('invalid JSON and oversized declared or actual metadata fail closed without provider retries',async()=>{
+  for(const body of ['{','x'.repeat(128*1024+1)]){
+    let calls=0;await assert.rejects(checkPublicZeroGpuContract(contract,provider,false,undefined,async()=>{calls++;return new Response(body);}),e=>!(e instanceof ZeroGpuContractUnavailableError)&&/nicht vollständig gelesen/.test(e.message));assert.equal(calls,1);
+  }
+  let cancelled=0;const r=new Response(new ReadableStream({cancel(){cancelled++;}}),{headers:{'content-length':'10'}});
+  await assert.rejects(readZeroGpuJson(r,signal(),provider,9),/nicht vollständig gelesen/);assert.equal(cancelled,1);
+  await assert.rejects(readZeroGpuJson(new Response(new Uint8Array([0xc3,0x28])),signal(),provider,16),/nicht vollständig gelesen/);
+});
+test('stalled JSON body is aborted and cancelled without reaching API contract or submission',async()=>{
+  const controller=new AbortController();let entered,cancelled=0,calls=0;
+  const started=new Promise(resolve=>entered=resolve);
+  const pending=checkPublicZeroGpuContract(contract,provider,false,controller.signal,async()=>{calls++;return new Response(new ReadableStream({pull(){entered();return new Promise(()=>{});},cancel(){cancelled++;}},{highWaterMark:0}));});
+  await started;controller.abort();let timer;
+  try{await assert.rejects(Promise.race([pending,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('stalled')),300);})]),{name:'AbortError'});}finally{clearTimeout(timer);}
+  assert.equal(calls,1);assert.equal(cancelled,1);
+});
+test('POST rejection classification unchanged, ambiguous acknowledgements never classify as rejection',async()=>{
+  for(const status of [402,429]){
+    const request=zeroGpuRequest(signal(),async()=>new Response(null,{status}),provider);
+    await assert.rejects(request(contract.origin,{method:'POST'}),e=>e instanceof ZeroGpuProductionPausedError&&e.submissionRejected);
+  }
+  await assert.rejects(readZeroGpuJson(new Response('broken'),signal(),provider,128*1024),e=>!(e instanceof ZeroGpuProductionPausedError));
+  assert.deepEqual(await readZeroGpuJson(json({event_id:'abc-123'}),signal(),provider,128*1024),{event_id:'abc-123'});
+});

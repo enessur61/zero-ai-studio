@@ -7,7 +7,8 @@ import { withDirectorClipJobLock } from './directorClipJobs.ts';
 import { providerStreamFailure, ZeroGpuProductionPausedError } from './zeroGpuDiagnostics.ts';
 import { QWEN_ROLE_MODEL, linkedRoleTakeMatches, matchesQwenRoleTake, findUniqueQwenRoleTake, resolveLinkedRoleTake } from '../src/zero/memory/roleTakeIdentity.ts';
 import { assertZeroGpuPcmWav } from './zeroGpuContracts.ts';
-import { checkPublicZeroGpuContract, readZeroGpuResult, verifyZeroGpuContract, zeroGpuRequest } from './zeroGpuVideo.ts';
+import { checkPublicZeroGpuContract, readZeroGpuJson, verifyZeroGpuContract, zeroGpuRequest } from './zeroGpuReadiness.ts';
+import { readZeroGpuResult } from './zeroGpuResult.ts';
 
 const contract = {
   space: 'Qwen/Qwen3-TTS', origin: 'https://qwen-qwen3-tts.hf.space',
@@ -35,15 +36,15 @@ export async function generateQwenGermanTake(text: string, voice: QwenGermanVoic
   if (pending && !pending.eventId) throw new Error('Vorheriger Sprachauftrag unbestätigt. Kein neuer Auftrag gestartet.');
   let eventId = pending?.eventId;
   if (!eventId) {
-    await verifyZeroGpuContract(contract, request, false, provider);
+    await verifyZeroGpuContract(contract, request, false, provider, active);
     active.throwIfAborted();
     journal?.begin();
     let submitted: { event_id?: unknown };
     try {
-      submitted = await (await request(endpoint, {
+      submitted = await readZeroGpuJson(await request(endpoint, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ data: [spoken, 'German', voice, '', '0.6B'] }),
-      })).json();
+      }), active, provider, 128 * 1024) as { event_id?: unknown };
     } catch (error) {
       if (error instanceof ZeroGpuProductionPausedError && error.submissionRejected) journal?.clear();
       throw error;
