@@ -74,3 +74,19 @@ test('unsupported OPFS and explicit abort are safe', async () => {
   controller.abort(); await assert.rejects(store.save(project, video, controller.signal), { name: 'AbortError' });
   await assert.rejects(store.read(project, controller.signal), { name: 'AbortError' }); assert.equal(f.writes, 0);
 });
+
+
+test('full Director checkpoint preserves bounded intent and warnings; alternate or old export cannot acquire it',async()=>{
+ const f=fixture(),store=createVideoExportCheckpointStore(async()=>f.root);
+ const intent=JSON.stringify(['director-full-clip-v1','qwen',false,true,true,true,false]);
+ const metadata={intent,warnings:['Lippensynchronisation unbestätigt.']};
+ assert.equal(await store.save(project,video,undefined,metadata),true);
+ metadata.warnings.push('later mutation');
+ assert.deepEqual((await store.read(project))?.manifest.directorResume,{intent,warnings:['Lippensynchronisation unbestätigt.']});
+ assert.equal(await store.save(project,{...video,fullSceneClipsUsed:false},undefined,metadata),true);
+ assert.equal((await store.read(project))?.manifest.directorResume,undefined);
+ assert.equal(await store.save(project,video,undefined,{intent,warnings:['x'.repeat(1501)]}),true);
+ assert.equal((await store.read(project))?.manifest.directorResume,undefined);
+ assert.equal(await store.save(project,video),true);
+ assert.equal((await store.read(project))?.manifest.directorResume,undefined);
+});

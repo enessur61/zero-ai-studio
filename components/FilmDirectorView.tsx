@@ -1,5 +1,6 @@
 import { DATA_FILM_EXAMPLE, isDataFilmIdea, parseDataFilmIdea } from '../lib/dataFilm.mjs';
 import { videoExportCheckpoint } from '../lib/videoExportCheckpoint.ts';
+import { directorResumeIntent, recoverDirectorExport } from '../lib/directorExportResume.mjs';
 import { createLazyReadinessCheck } from '../src/zero/core/lazyReadiness.ts';
 import { resolvePendingClipPrompt } from '../src/zero/memory/clipPromptIdentity.ts';
 import { assertBrowserExportPrerequisites } from '../src/zero/evolution/exportReadiness.ts';
@@ -555,6 +556,7 @@ export function FilmDirectorView({
       recovered = await restoreTimelineVideo(stored, controller.signal);
       if (!current()) return;
       setProductionVideo(recovered);
+      setProductionWarnings(stored.manifest.directorResume?.warnings ?? ['Ältere oder alternative MP4-Sicherung: frühere Produktionswarnungen sind nicht vollständig gespeichert.']);
       setProductionVideoProjectId(project.id);
       setDownloadFallbackAvailable(false);
       setPausedProduction(previous => previous?.projectId === project.id ? null : previous);
@@ -660,7 +662,53 @@ export function FilmDirectorView({
     let autoPiperStatus: unknown;
     let deviceCacheVerified = false;
     let usePiperAlternate = false;
+    // Keep an execution-local warning record, independent of async React state.
+    // The hashed MP4 checkpoint must retain both pipeline and route warnings.
+    const directorRunWarnings = new Set<string>();
+    const recordProductionWarning = (message: string) => {
+      if (!isCurrentProduction() || abortController.signal.aborted || directorRunWarnings.has(message)) return;
+      directorRunWarnings.add(message);
+      setProductionWarnings(current => current.includes(message) ? current : [...current, message]);
+    };
+    const resumeSettings = () => ({ strictClipRun, localFinish, switchVoice, voice: selectedVoice, localRoleFallback,
+      mixProjectMusic, sendClipReferences, sendAudioReferences, allowOwnServerCpuMp4 });
     try {
+      // A normal strict resume checks the already completed export before any
+      // model readiness, role synthesis, clip lookup or new rendering.
+      if (resumeProjectId && strictClipRun && !switchVoice) {
+        const signal = abortController.signal;
+        const fresh = await projectService.get(resumeProjectId, signal);
+        signal.throwIfAborted();
+        const intent = directorResumeIntent(fresh,resumeSettings());
+        if (intent) {
+          const graph = compileProductionGraph(fresh.scenes,'full-clips');
+          const duration = createVideoFramePlan(fresh.scenes.map(scene=>scene.durationSec),VIDEO_EXPORT_FPS).reduce((sum,frame)=>sum+frame.frameCount,0)/VIDEO_EXPORT_FPS;
+          if (graph.durationSec > 0) {
+            setProductionProgress({percent:5,label:'ZERO prüft die bereits fertiggestellte MP4 …'});
+            const restored = await recoverDirectorExport(fresh,intent,duration,useVoice,{
+              read:(project,activeSignal)=>videoExportCheckpoint.read(project,activeSignal),
+              restore:restoreTimelineVideo,
+              confirm:activeSignal=>projectService.get(resumeProjectId,activeSignal),
+              release:url=>URL.revokeObjectURL(url),
+              onDecodeFailure:()=>recordProductionWarning('Lokale MP4 nicht erneut dekodierbar; ZERO setzt den normalen Archivschnitt fort.'),
+            },signal);
+            if(restored){
+              if(!isCurrentProduction()||signal.aborted){URL.revokeObjectURL(restored.video.videoUrl);signal.throwIfAborted();return;}
+              setProductionVideo(restored.video);
+              setProductionWarnings(restored.warnings);
+              setProductionVideoProjectId(restored.project.id);
+              setPausedProduction(null);
+              setProductionExportMessage('Vollständige KI-MP4 erneut geprüft und wiederhergestellt. Keine neue Sprach- oder Videoerzeugung.');
+              setProductionProgress({percent:100,label:'Gespeicherte vollständige MP4 wiederhergestellt'});
+              rememberFilmProject(restored.project.id);
+              activeProjectIdRef.current=restored.project.id;
+              setActiveProjectId(restored.project.id);
+              onProjectUpdated(restored.project);
+              return;
+            }
+          }
+        }
+      }
       if (!resumeProjectId && !localFinish && autoVoice && useVoice) {
         setProductionProgress({ percent: 2, label: 'ZERO AUTO prüft die kostenlose Thorsten-Stimme …' });
         const probeSignal = AbortSignal.any([abortController.signal, AbortSignal.timeout(8000)]);
@@ -723,7 +771,7 @@ export function FilmDirectorView({
               : quality.motion.nearStatic
                 ? `${scene.title} · Die Frame-Stichprobe zeigt geringe Bildveränderung. Bewegung und Mimik sind nicht bestätigt; eine absichtlich ruhige Einstellung ist möglich.`
                 : undefined;
-            if (message) setProductionWarnings(current => current.includes(message) ? current : [...current, message]);
+            if (message) recordProductionWarning(message);
           }
           return quality.duration;
         });
@@ -789,7 +837,7 @@ export function FilmDirectorView({
             if (!canRouteDevicePiperToWorker(error, autoPiperStatus)) throw error;
             usePiperAlternate = true;
             const message = 'Lokale Thorsten-Stimme vor der Inferenz ausgefallen. ZERO verwendet dieselbe freigegebene Stimme auf dem eigenen Piper-Worker.';
-            if (isCurrentProduction()) setProductionWarnings(current => [...current, message]);
+            recordProductionWarning(message);
           }
         }
         return (selectedVoice === 'piper' || usePiperAlternate ? requestPiperVoiceover : synthesizeLocalNarration)(spoken, signal);
@@ -1022,7 +1070,7 @@ export function FilmDirectorView({
               if (error instanceof Error && error.name === 'AbortError') throw error;
               if (isCurrentProduction()) {
                 const detail = error instanceof Error ? error.message : 'Medienprüfung fehlgeschlagen.';
-                setProductionWarnings(current => [...current, `„${scene.title}“: Archivclip im lokalen Schnitt ausgelassen. ${detail}`]);
+                recordProductionWarning(`„${scene.title}“: Archivclip im lokalen Schnitt ausgelassen. ${detail}`);
               }
             }
           }
@@ -1060,7 +1108,7 @@ export function FilmDirectorView({
               const { image, continuesShot, warning } = sendClipReferences
                 ? await prepareDirectorClipReference(project.scenes, scene, project.id, previous, characters, signal)
                 : {};
-              if (warning && isCurrentProduction()) setProductionWarnings(current => [...current, `${scene.title} · ${warning}`]);
+              if (warning) recordProductionWarning(`${scene.title} · ${warning}`);
               const { prompt, warning: promptWarning } = buildDirectorModelPrompt(scene, Boolean(image), Boolean(continuesShot));
               const hasCharacterDialogue = Boolean(scene.dialogueText?.trim() || scene.speechTurns?.some(turn => turn.speakerId !== 'narrator' && turn.text.trim()));
               const route = routeDirectorClip({
@@ -1078,7 +1126,7 @@ export function FilmDirectorView({
               const speechWarning = useVoice && route.model !== 'ltx25audio' && Boolean(scene.dialogueText?.trim() || scene.speechTurns?.some(turn => turn.speakerId !== 'narrator' && turn.text.trim())) && !route.warning ? 'Die Szene nutzt getrennte Sprach- und Videospuren. Lippensynchronisation ist nicht bestätigt.' : undefined;
               for (const detail of [promptWarning, route.warning, referenceWarning, speechWarning]) if (detail && isCurrentProduction()) {
                 const message = `${scene.title} · ${detail}`;
-                setProductionWarnings(current => current.includes(message) ? current : [...current, message]);
+                recordProductionWarning(message);
               }
               const seed = sceneCharacterSeed(scene.characterIds ?? [], scene.id);
               if (route.model === 'ltx25audio') {
@@ -1152,7 +1200,7 @@ export function FilmDirectorView({
                   if (alternate.archive || audioContract === 'separate-track') {
                     selected = alternate;
                     const message = `${scene.title} · LTX 2.3 mit separater Dialogspur. Lippensynchronisation ist unbestätigt.`;
-                    if (isCurrentProduction()) setProductionWarnings(current => current.includes(message) ? current : [...current, message]);
+                    recordProductionWarning(message);
                   }
                 }
               }
@@ -1192,7 +1240,7 @@ export function FilmDirectorView({
               if (quality.nearStatic && isCurrentProduction()) {
                 const title = project.scenes.find(scene => scene.id === prepared?.sceneId)?.title ?? 'KI-Clip';
                 const message = `${title} · Die Frame-Stichprobe zeigt geringe Bildveränderung. Bewegung und Mimik sind nicht bestätigt; eine absichtlich ruhige Einstellung ist möglich.`;
-                setProductionWarnings(current => current.includes(message) ? current : [...current, message]);
+                recordProductionWarning(message);
               }
               return quality.duration;
             },
@@ -1249,7 +1297,9 @@ export function FilmDirectorView({
       try {
         if (isCurrentProduction() && !abortController.signal.aborted) {
           setProductionProgress({ percent: 99, label: 'ZERO sichert die geprüfte MP4 lokal …' });
-          checkpointSaved = await videoExportCheckpoint.save(result.project, result.video, abortController.signal);
+          const intent=directorResumeIntent(result.project,resumeSettings());
+          checkpointSaved = await videoExportCheckpoint.save(result.project, result.video, abortController.signal,
+            intent?{intent,warnings:[...new Set([...directorRunWarnings,...result.warnings])]}:undefined);
         }
       } catch { /* the existing abort/ownership gate below handles cancellation */ }
       if (!isCurrentProduction() || abortController.signal.aborted) {
@@ -1258,7 +1308,7 @@ export function FilmDirectorView({
         return;
       }
       if (isCurrentProduction() && !abortController.signal.aborted) {
-        setProductionWarnings(current => [...current, ...result.warnings, ...(!checkpointSaved ? ['Lokale MP4-Sicherung nicht verfügbar. Bitte die fertige Datei jetzt speichern oder teilen.'] : [])]);
+        setProductionWarnings([...new Set([...directorRunWarnings,...result.warnings,...(!checkpointSaved ? ['Lokale MP4-Sicherung nicht verfügbar. Bitte die fertige Datei jetzt speichern oder teilen.'] : [])])]);
         setDownloadFallbackAvailable(false);
         setProductionVideo(result.video);
         setProductionProgress({ percent: 100, label: checkpointSaved ? 'MP4 geprüft und lokal gesichert' : 'MP4 geprüft · nur aktuelle Vorschau' });

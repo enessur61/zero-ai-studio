@@ -1,4 +1,5 @@
 import { MAX_VIDEO_EXPORT_BYTES, throwIfVideoAborted } from './videoValidation.ts';
+import { readDirectorResumeMetadata, type DirectorResumeMetadata } from './directorExportResume.mjs';
 
 const NAME = 'zero-completed-mp4-v1.bin';
 const BLOCK = 1024 * 1024;
@@ -15,6 +16,7 @@ interface Manifest {
   format: 1; project: ExportProjectIdentity; sizeBytes: number; durationSec: number;
   hasAudioTrack: boolean; fullSceneClipsUsed: boolean; subtitleSrt: string;
   recovery: ExportRecoveryOptions; hashes: string[];
+  directorResume?: DirectorResumeMetadata;
 }
 interface CheckpointWriter { write(data: Blob): Promise<void>; close(): Promise<void>; abort(): Promise<void> }
 interface CheckpointDirectory {
@@ -46,6 +48,7 @@ function validManifest(value: unknown, project: ExportProjectIdentity): value is
     m.sizeBytes > 0 && m.sizeBytes <= MAX_VIDEO_EXPORT_BYTES && Number.isFinite(m.durationSec) &&
     m.durationSec > 0 && m.durationSec <= 1200 && typeof m.hasAudioTrack === 'boolean' &&
     typeof m.fullSceneClipsUsed === 'boolean' && typeof m.subtitleSrt === 'string' && validRecovery(m.recovery) &&
+    (m.directorResume === undefined || (m.fullSceneClipsUsed && Boolean(readDirectorResumeMetadata(m.directorResume)))) &&
     Array.isArray(m.hashes) && m.hashes.length === Math.ceil(m.sizeBytes / BLOCK) &&
     m.hashes.every(h => typeof h === 'string' && /^[a-f0-9]{64}$/.test(h));
 }
@@ -75,8 +78,9 @@ export function createVideoExportCheckpointStore(directory = browserDirectory) {
     return result;
   }
   return {
-    save(project: ExportProjectIdentity, video: ExportCheckpointVideo, signal?: AbortSignal): Promise<boolean> {
+    save(project: ExportProjectIdentity, video: ExportCheckpointVideo, signal?: AbortSignal, resume?: DirectorResumeMetadata): Promise<boolean> {
       const owner = identity(project), ticket = epoch;
+      const directorResume = video.fullSceneClipsUsed === true ? readDirectorResumeMetadata(resume) : undefined;
       return queued(async () => {
         throwIfVideoAborted(signal);
         if (!enabled || ticket !== epoch || !owner || !video.videoDecodeVerified || !video.audioTrackMetadataVerified ||
@@ -92,7 +96,8 @@ export function createVideoExportCheckpointStore(directory = browserDirectory) {
           for (let offset = 0; offset < video.sizeBytes; offset += BLOCK) hashes.push(await chunkHash(video.blob, offset, signal));
           const manifest: Manifest = { format: 1, project: owner, sizeBytes: video.sizeBytes, durationSec: video.durationSec,
             hasAudioTrack: video.hasAudioTrack, fullSceneClipsUsed: video.fullSceneClipsUsed === true,
-            subtitleSrt: video.subtitleSrt ?? '', recovery: video.mp4Recovery, hashes };
+            subtitleSrt: video.subtitleSrt ?? '', recovery: video.mp4Recovery, hashes,
+            ...(directorResume ? { directorResume } : {}) };
           const header = new TextEncoder().encode(JSON.stringify(manifest));
           if (header.length > MAX_HEADER || !validManifest(manifest, owner) || ticket !== epoch) return false;
           const prefix = new Uint8Array(PREFIX); new DataView(prefix.buffer).setUint32(0, header.length);

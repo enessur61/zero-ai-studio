@@ -152,7 +152,10 @@
         "lib/castActorFrames.d.mts",
         "tests/castActorFrames.test.mjs",
         "tests/directorProductionInputs.test.mjs",
-        "tests/productionResumePreflight.test.mjs"
+        "tests/productionResumePreflight.test.mjs",
+        "lib/directorExportResume.mjs",
+        "lib/directorExportResume.d.mts",
+        "tests/directorExportResume.test.mjs"
       ],
       "tests": [
         "tests/cpuMp4Selection.test.ts",
@@ -196,7 +199,8 @@
         "tests/qwenCompletedMix.test.mjs",
         "tests/castActorFrames.test.mjs",
         "tests/directorProductionInputs.test.mjs",
-        "tests/productionResumePreflight.test.mjs"
+        "tests/productionResumePreflight.test.mjs",
+        "tests/directorExportResume.test.mjs"
       ]
     },
     {
@@ -243,7 +247,10 @@
         "lib/castActorFrames.d.mts",
         "tests/castActorFrames.test.mjs",
         "tests/directorProductionInputs.test.mjs",
-        "tests/productionResumePreflight.test.mjs"
+        "tests/productionResumePreflight.test.mjs",
+        "lib/directorExportResume.mjs",
+        "lib/directorExportResume.d.mts",
+        "tests/directorExportResume.test.mjs"
       ],
       "after": [
         "prompt",
@@ -269,7 +276,8 @@
         "tests/qwenCompletedMix.test.mjs",
         "tests/castActorFrames.test.mjs",
         "tests/directorProductionInputs.test.mjs",
-        "tests/productionResumePreflight.test.mjs"
+        "tests/productionResumePreflight.test.mjs",
+        "tests/directorExportResume.test.mjs"
       ]
     },
     {
