@@ -7,7 +7,8 @@ import { cinematicCamera, hasActorDialogue, mouthAtFrame, speechMouthFrames, sce
 import { planSceneEdit } from './filmStyleIntent.ts';
 import { sceneSpeechText, castSpeechSignature, CAST_VOICE_MODEL } from './sceneSpeech.ts';
 import { castCaptionWindows } from './castCaptionWindows.mjs';
-import { castFrameVoice, verifyCastTimeline, type CastPlaybackClock } from './castTimeline.mjs';
+import { castFrameVoice, type CastPlaybackClock } from './castTimeline.mjs';
+import { decodeCastPlayback } from './castPcmDecode.mjs';
 import { compileEnsemble, ensembleSingleSpeaker, type EnsembleVoice } from './ensembleStage.mjs';
 import { resolveNarrativeAction } from './narrativeActionMotion.ts';
 import { narratorSceneGain, narratorDirectionForScene, actorDirectionForLine, type NarratorDirection } from './narratorDirection.ts';
@@ -512,16 +513,25 @@ export async function renderTimelineVideo(
           const timing = framePlan[sceneIndex];
           if (sc.audioDataUrl) {
             const voiceUrl = sc.audioDataUrl;
-            const voiceBuf = await loadOptionalSceneMedia(
-              () => voiceDecoder.decode(voiceUrl, renderSignal),
+            const spoken = sceneSpeechText(sc);
+            const ensembleEligible = Boolean(!options.requireFullSceneClips && !sc.videoUrl && !sc.imageUrl && sc.speechTurns?.length && compileEnsemble(sc.videoPrompt,sc.characterIds,resolveNarrativeAction(sc.videoPrompt)));
+            const spokenCaption = Boolean(spoken.trim()) && (sc.subtitleText?.trim() || spoken).replace(/\s+/gu, ' ') === spoken.replace(/\s+/gu, ' ');
+            const castMetadata=sc.speechTurns?.length && sc.voiceover?.modelId===CAST_VOICE_MODEL &&
+              sc.voiceover.castSignature===castSpeechSignature(sc.speechTurns) && sc.voiceover.sourceText===spoken
+              ? sc.voiceover.castTimeline:undefined;
+            const decoded = await loadOptionalSceneMedia(
+              async () => castMetadata && (ensembleEligible||spokenCaption)
+                ? decodeCastPlayback(activeAudioCtx,castMetadata,sc.speechTurns,voiceUrl,voiceDecoder.decode,ensembleEligible,renderSignal)
+                : {buffer:await voiceDecoder.decode(voiceUrl,renderSignal),timeline:undefined},
               renderSignal,
               () => mediaWarnings.push(`Sprecheraufnahme „${sc.title}“ konnte nicht dekodiert werden – diese Szene bleibt ohne Sprecher-Audio.`),
             );
-            if (!voiceBuf) {
+            if (!decoded) {
               if (options.requireSceneVoiceovers) throw new Error(`Die Sprecheraufnahme für „${sc.title}“ konnte nicht geöffnet werden.`);
               continue;
             }
             throwIfAborted();
+            const {buffer:voiceBuf,timeline:verifiedCast}=decoded;
             const fit = fitDecodedVoiceTiming(voiceBuf, renderDuration, timing.startSec, timing.durationSec);
             if (!hasUsableVoiceSignal(voiceBuf, fit)) {
               const warning = `Die Sprecheraufnahme für „${sc.title}“ enthält im Szenenfenster kein brauchbares Sprachsignal.`;
@@ -530,12 +540,6 @@ export async function renderTimelineVideo(
               continue;
             }
             assertCompleteVoiceTiming(fit, options.requireSceneVoiceovers === true, sc.title);
-            const spoken = sceneSpeechText(sc);
-            const ensembleEligible = !options.requireFullSceneClips && !sc.videoUrl && !sc.imageUrl && sc.speechTurns?.length && compileEnsemble(sc.videoPrompt,sc.characterIds,resolveNarrativeAction(sc.videoPrompt));
-            const verifiedCast=ensembleEligible && sc.speechTurns && sc.voiceover?.modelId===CAST_VOICE_MODEL &&
-              sc.voiceover.castSignature===castSpeechSignature(sc.speechTurns) && sc.voiceover.sourceText===spoken
-              ? await verifyCastTimeline(sc.voiceover.castTimeline,sc.speechTurns,voiceUrl,voiceBuf):undefined;
-            throwIfAborted();
             const { buffer: fittedBuffer, timing: voiceTiming, castClock } = fitVoiceAudioBuffer(audioCtx, voiceBuf, fit, renderSignal, verifiedCast);
             const quality = inspectVoiceBuffer(fittedBuffer);
             if (quality.nearFullScaleFraction > 0.005) mediaWarnings.push(`Sprecheraufnahme „${sc.title}“ enthält viele Spitzen nahe Vollaussteuerung. Bereits vorhandene Verzerrungen sind nicht automatisch reparierbar.`);
@@ -566,17 +570,18 @@ export async function renderTimelineVideo(
               // request-local provenance of the exact selected WSOLA blocks.
               const castTimeline=Math.abs(voiceTiming.offsetSec-timing.startSec)<1e-6
                 ? (fittedBuffer===voiceBuf?verifiedCast:castClock):undefined;
-              const spokenCaption = Boolean(spoken.trim()) && (sc.subtitleText?.trim() || spoken).replace(/\s+/gu, ' ') === spoken.replace(/\s+/gu, ' ');
-              if (actorDialogue || ensembleSpeaker || castTimeline || spokenCaption) {
+              // Exact turn-level captions are useful for archived real clips too.
+              // Never use the local source-rate decoder to change a neural clip's audio.
+              if(castTimeline&&spokenCaption&&sc.speechTurns&&voiceTiming.truncatedSourceSec===0){
+                const captions=castCaptionWindows(castTimeline,voiceTiming,sc.speechTurns,timing.frameCount,fps);
+                if(captions)castCaptionsByScene.set(sceneIndex,captions);
+              }
+              if (actorDialogue || ensembleSpeaker || (ensembleEligible&&castTimeline) || spokenCaption) {
                 const frames = speechMouthFrames(fittedBuffer, voiceTiming.durationSec, voiceTiming.playbackRate, fps, voiceTiming.sourceOffsetSec);
                 if (actorDialogue) voiceMouthByScene.set(sceneIndex, frames);
-                if (castTimeline) {
+                if (ensembleEligible&&castTimeline) {
                   ensembleMouthByScene.set(sceneIndex,{timeline:castTimeline,timing:voiceTiming,ids:sc.characterIds,frames,
                     directions:sc.speechTurns?.map(turn=>actorDirectionForLine(sc,turn.text))});
-                  if(spokenCaption&&sc.speechTurns&&voiceTiming.truncatedSourceSec===0){
-                    const captions=castCaptionWindows(castTimeline,voiceTiming,sc.speechTurns,timing.frameCount,fps);
-                    if(captions)castCaptionsByScene.set(sceneIndex,captions);
-                  }
                 }
                 else if (ensembleSpeaker) ensembleMouthByScene.set(sceneIndex,{speakerId:ensembleSpeaker,frames});
                 if (spokenCaption) voiceActivityByScene.set(sceneIndex, frames);

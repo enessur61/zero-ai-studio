@@ -143,7 +143,11 @@
         "tests/castFitClock.test.mjs",
         "lib/castCaptionWindows.mjs",
         "lib/castCaptionWindows.d.mts",
-        "tests/castDialogueDirection.test.mjs"
+        "tests/castDialogueDirection.test.mjs",
+        "lib/castPcmDecode.mjs",
+        "lib/castPcmDecode.d.mts",
+        "tests/castPcmDecode.test.mjs",
+        "tests/qwenCompletedMix.test.mjs"
       ],
       "tests": [
         "tests/cpuMp4Selection.test.ts",
@@ -182,7 +186,9 @@
         "tests/castTimeline.test.mjs",
         "tests/castTimelinePersistence.test.mjs",
         "tests/castFitClock.test.mjs",
-        "tests/castDialogueDirection.test.mjs"
+        "tests/castDialogueDirection.test.mjs",
+        "tests/castPcmDecode.test.mjs",
+        "tests/qwenCompletedMix.test.mjs"
       ]
     },
     {
@@ -220,7 +226,11 @@
         "tests/castFitClock.test.mjs",
         "lib/castCaptionWindows.mjs",
         "lib/castCaptionWindows.d.mts",
-        "tests/castDialogueDirection.test.mjs"
+        "tests/castDialogueDirection.test.mjs",
+        "lib/castPcmDecode.mjs",
+        "lib/castPcmDecode.d.mts",
+        "tests/castPcmDecode.test.mjs",
+        "tests/qwenCompletedMix.test.mjs"
       ],
       "after": [
         "prompt",
@@ -241,7 +251,9 @@
         "tests/castTimeline.test.mjs",
         "tests/castTimelinePersistence.test.mjs",
         "tests/castFitClock.test.mjs",
-        "tests/castDialogueDirection.test.mjs"
+        "tests/castDialogueDirection.test.mjs",
+        "tests/castPcmDecode.test.mjs",
+        "tests/qwenCompletedMix.test.mjs"
       ]
     },
     {
@@ -333,7 +345,11 @@
         "tests/castFitClock.test.mjs",
         "lib/castCaptionWindows.mjs",
         "lib/castCaptionWindows.d.mts",
-        "tests/castDialogueDirection.test.mjs"
+        "tests/castDialogueDirection.test.mjs",
+        "lib/castPcmDecode.mjs",
+        "lib/castPcmDecode.d.mts",
+        "tests/castPcmDecode.test.mjs",
+        "tests/qwenCompletedMix.test.mjs"
       ],
       "tests": [
         "tests/filmVoicePreparation.test.ts",
@@ -356,7 +372,9 @@
         "tests/castTimeline.test.mjs",
         "tests/castTimelinePersistence.test.mjs",
         "tests/castFitClock.test.mjs",
-        "tests/castDialogueDirection.test.mjs"
+        "tests/castDialogueDirection.test.mjs",
+        "tests/castPcmDecode.test.mjs",
+        "tests/qwenCompletedMix.test.mjs"
       ]
     },
     {

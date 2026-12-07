@@ -823,6 +823,8 @@ export function FilmDirectorView({
           // Map the existing persistent cast choice to one of the two supported free voices.
           return character?.voiceName === 'Kore' || character?.voiceName === 'Zephyr' ? 'Vivian' : 'Ryan';
         }, {
+          validateCompletedMix: resumeProjectId && !switchVoice && measureVoiceDuration
+            ? async (scene, activeSignal) => Boolean(scene.audioDataUrl && await measureVoiceDuration(scene.audioDataUrl,activeSignal)) : undefined,
           synthesize: async (turn, voice, activeSignal, journal) => {
             if (isCurrentProduction()) setProductionProgress({ percent: 15, label: `ZERO erzeugt die Rollenaufnahme für ${speakerLabel(turn.speakerId)} …` });
             const wav = await generateQwenGermanTake(spokenQwenText(turn.text), voice, activeSignal, fetch, journal);

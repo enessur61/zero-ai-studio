@@ -1,3 +1,5 @@
+import { sameSceneVoice } from '../src/zero/compiler/persistedSceneContract.ts';
+import { CAST_VOICE_MODEL, castSpeechSignature, sceneSpeechText } from './sceneSpeech.ts';
 import { QWEN_ROLE_MAX_CHARS, hasAudioDataUrl } from '../src/zero/core/mediaContracts.ts';
 import { createRoleJobJournal, validRoleEvent, validRoleResultPath } from '../src/zero/memory/roleJobJournal.ts';
 import { withDirectorClipJobLock } from './directorClipJobs.ts';
@@ -115,6 +117,8 @@ export async function prepareQwenCast<P extends RoleProject>(
   io: {
     synthesize: (turn: SpeechTurn, voice: QwenGermanVoice, signal?: AbortSignal, journal?: RoleJournal) => Promise<string>;
     save: (asset: Pick<RoleAsset, 'type' | 'title' | 'url' | 'modelId' | 'sourceText' | 'voiceLabel'>, signal?: AbortSignal) => Promise<{ asset: RoleAsset; project: P }>;
+    /** Resume only: keep an audible, exact already mixed scene without new role jobs. */
+    validateCompletedMix?: (scene: RoleProject['scenes'][number], signal?: AbortSignal) => Promise<boolean>;
   },
   signal?: AbortSignal,
   maxNewTakes = 12,
@@ -126,6 +130,23 @@ export async function prepareQwenCast<P extends RoleProject>(
   const original = signature(project);
   let latest = project;
   let count = 0;
+  // Validate completed mixes before any missing-role synthesis. A saved mix
+  // is the finished scene audio even when individual takes were not archived.
+  const retainedMixes = new Map<string, RoleProject['scenes'][number]>();
+  if(io.validateCompletedMix)for(const scene of project.scenes){
+    signal?.throwIfAborted();
+    const turns=scene.speechTurns,voice=scene.voiceover;
+    if(!turns?.length||!hasAudioDataUrl(scene.audioDataUrl)||voice?.modelId!==CAST_VOICE_MODEL||
+      voice.castSignature!==castSpeechSignature(turns)||voice.sourceText!==sceneSpeechText(scene))continue;
+    if(await io.validateCompletedMix(scene,signal))retainedMixes.set(scene.id,scene);
+    signal?.throwIfAborted();
+  }
+  function assertRetainedMixes(p: RoleProject){
+    for(const [id,scene] of retainedMixes){
+      const confirmed=p.scenes.find(item=>item.id===id);
+      if(!confirmed||!sameSceneVoice(scene,confirmed))throw new Error('Bestätigter Rollenmix wurde zwischenzeitlich verändert. Episode neu öffnen.');
+    }
+  }
   const selectedVoices = new Map<string, QwenGermanVoice>();
   function resolveVoice(assets: readonly RoleAsset[], speakerId: string): QwenGermanVoice {
     const voices = (['Vivian', 'Ryan'] as const).filter(voice => assets.some(a =>
@@ -183,6 +204,7 @@ export async function prepareQwenCast<P extends RoleProject>(
         modelId: QWEN_ROLE_MODEL, sourceText: turn.text, voiceLabel }, signal);
       signal?.throwIfAborted();
       if (saved.project.id !== project.id || signature(saved.project) !== original) throw new Error('Drehbuch wurde zwischenzeitlich geändert. Episode neu öffnen.');
+      assertRetainedMixes(saved.project);
       const confirmed = resolveLinkedRoleTake(saved.project.assets, { ...turn, audioAssetId: saved.asset.id });
       if (!confirmed || !matchesQwenRoleTake(confirmed, turn, voice) || confirmed.url !== url) throw new Error('Rollenaufnahme wurde nicht im Projekt bestätigt.');
       latest = saved.project;
@@ -193,6 +215,8 @@ export async function prepareQwenCast<P extends RoleProject>(
   }
   // Resolve known conflicts and all missing-role reservations before spending quota.
   for (const scene of project.scenes) {
+    // No missing work in an already confirmed mix; its journals are untouched.
+    if(retainedMixes.has(scene.id))continue;
     for (const turn of scene.speechTurns ?? []) {
       signal?.throwIfAborted();
       if (turn.speakerId === 'narrator' && !includeNarrator && !turn.audioAssetId) continue;
@@ -215,7 +239,7 @@ export async function prepareQwenCast<P extends RoleProject>(
   }
   const bindings = new Map<string, SpeechTurn[]>();
   for (const scene of project.scenes) {
-    if (!scene.speechTurns?.length) continue;
+    if (retainedMixes.has(scene.id)||!scene.speechTurns?.length) continue;
     const turns: SpeechTurn[] = [];
     for (const turn of scene.speechTurns) {
       signal?.throwIfAborted();
@@ -228,6 +252,7 @@ export async function prepareQwenCast<P extends RoleProject>(
     bindings.set(scene.id, turns);
   }
   signal?.throwIfAborted();
+  assertRetainedMixes(latest);
   const scenes = latest.scenes.map(scene => {
     const turns = bindings.get(scene.id);
     return turns && JSON.stringify(turns) !== JSON.stringify(scene.speechTurns)
