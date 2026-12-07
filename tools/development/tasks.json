@@ -41,7 +41,8 @@
         "tests/storyboardTool.test.ts",
         "tests/offlineFilmDraft.test.ts",
         "tests/directorContinuityMemory.test.ts",
-        "tests/ensembleBlocking.test.mjs"
+        "tests/ensembleBlocking.test.mjs",
+        "tests/directorDraftImages.test.ts"
       ],
       "priority": 20
     },
@@ -78,7 +79,8 @@
         "tests/storyboardTool.test.ts",
         "tests/offlineRoleDirection.test.ts",
         "tests/ensembleBlocking.test.mjs",
-        "tests/fullSceneProduction.test.mjs"
+        "tests/fullSceneProduction.test.mjs",
+        "tests/directorDraftImages.test.ts"
       ]
     },
     {
@@ -356,7 +358,9 @@
         "lib/castDialogueGap.d.mts",
         "tests/castDialogueGap.test.mjs",
         "lib/mixedActorAudio.ts",
-        "tests/mixedActorAudio.test.mjs"
+        "tests/mixedActorAudio.test.mjs",
+        "server/filmDirectorProduction.ts",
+        "tests/directorDraftImages.test.ts"
       ],
       "after": [
         "prompt",
@@ -388,7 +392,8 @@
         "tests/castLoudnessIntegration.test.mjs",
         "tests/castAudioHandoff.test.mjs",
         "tests/castDialogueGap.test.mjs",
-        "tests/mixedActorAudio.test.mjs"
+        "tests/mixedActorAudio.test.mjs",
+        "tests/directorDraftImages.test.ts"
       ]
     },
     {
@@ -561,7 +566,8 @@
         "tests/voiceFinishingReconciled.test.mjs",
         "tests/omegaV8ProductionTools.test.mjs",
         "tests/offlineRoleDirection.test.ts",
-        "tests/fullSceneProduction.test.mjs"
+        "tests/fullSceneProduction.test.mjs",
+        "tests/directorDraftImages.test.ts"
       ]
     },
     {

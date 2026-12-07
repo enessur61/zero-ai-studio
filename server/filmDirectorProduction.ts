@@ -1,6 +1,8 @@
 import { repairDirectorTimings } from './filmDirectorExecution.ts';
 import { executeOrderedMediaWork } from '../src/zero/core/orderedMediaWork.ts';
 import { MAX_VIDEO_SCENES } from './filmLimits.ts';
+import { compileProductionGraph } from '../lib/productionGraph.ts';
+import { assertDirectorMotionPlan } from '../lib/directorMotionPrompt.ts';
 
 export function directorSceneCount(durationSec: number, fullClipMode: boolean): number {
   return Math.max(4, Math.min(fullClipMode ? MAX_VIDEO_SCENES : 30, Math.ceil(durationSec / (fullClipMode ? 10 : 40))));
@@ -43,6 +45,7 @@ function directorImageWorkKey(scene: DirectorImageScene, prompt: string): string
  * Preflight the complete work list once; no extra AI call or provider choice. */
 export async function generateDirectorSceneImages<T extends DirectorImageScene>(
   scenes: T[], generate: (prompt: string) => Promise<{ imageDataUrl: string }>,
+  fullClipMode = false,
 ): Promise<string[]> {
   const warnings: string[] = [];
   const work = scenes.flatMap((scene, index) => {
@@ -56,7 +59,7 @@ export async function generateDirectorSceneImages<T extends DirectorImageScene>(
     beforeRequest: ({ scene, index, prompt }) => {
       if (prompt && prompt.length <= 2048) return true;
       scene.status = 'Bildgenerierung nicht verfügbar';
-      warnings.push(`Szene ${index + 1}: Bild-Prompt fehlt oder überschreitet 2.048 Zeichen. Storyboard wird verwendet.`);
+      warnings.push(`Szene ${index + 1}: Bild-Prompt fehlt oder überschreitet 2.048 Zeichen. ${fullClipMode ? 'Vollständiger KI-Clip bleibt erforderlich.' : 'Storyboard wird verwendet.'}`);
       return false;
     },
     execute: async ({ prompt }) => {
@@ -69,11 +72,48 @@ export async function generateDirectorSceneImages<T extends DirectorImageScene>(
     onFailure: ({ scene, index }, error) => {
       scene.status = 'Bildgenerierung nicht verfügbar';
       const detail = error instanceof Error ? error.message : 'Bilddienst nicht verfügbar.';
-      warnings.push(`Szene ${index + 1}: ${detail} Weitere Bildaufrufe werden übersprungen; fehlende Bilder werden als Storyboard animiert.`);
+      warnings.push(`Szene ${index + 1}: ${detail} Weitere Bildaufrufe werden übersprungen; ${fullClipMode ? 'vollständige KI-Clips bleiben erforderlich.' : 'fehlende Bilder werden als Storyboard animiert.'}`);
       return true;
     },
   });
   return warnings;
+}
+
+type DirectorDraftScene = DirectorImageScene & {
+  id: string;
+  title: string;
+  durationSec: number;
+  videoPrompt: string;
+  location: string;
+};
+
+/** Server-side gate after style/timing normalization and before image quota.
+ * Retain an invalid strict draft for editing, without requesting images or
+ * authorizing a storyboard substitute. The client revalidates before speech
+ * and clips. Readiness remains the existing caller-owned free-model policy. */
+export async function prepareDirectorDraftImages<T extends DirectorDraftScene>(
+  scenes: T[], options: {
+    fullClipMode: boolean;
+    generateImages: boolean;
+    imageReady: () => boolean;
+    generate: (prompt: string) => Promise<{ imageDataUrl: string }>;
+  },
+): Promise<string[]> {
+  if (options.fullClipMode) {
+    try {
+      compileProductionGraph(scenes, 'full-clips');
+      assertDirectorMotionPlan(scenes);
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : 'Ungültiger KI-Szenenplan.';
+      return [`KI-Produktionsplan muss korrigiert werden: ${detail} Der Entwurf bleibt erhalten; keine neuen Bildaufträge.`];
+    }
+  }
+  if (!options.generateImages || scenes.every(scene => Boolean(scene.imageUrl))) return [];
+  if (!options.imageReady()) {
+    for (const scene of scenes) if (!scene.imageUrl) scene.status = 'Bildgenerierung nicht verfügbar';
+    return ['FLUX-Szenenbilder benötigen konfigurierte Cloudflare-Zugangsdaten, einen bestätigten Workers-Free-Plan und ein erfolgreich getestetes, aktiviertes Modell ohne kostenpflichtige Anforderungen. Der Filmtext wurde trotzdem erstellt.'];
+  }
+  return generateDirectorSceneImages(scenes, options.generate, options.fullClipMode);
 }
 
 /** An explicit shot cast is authoritative for visible characters. Preserve

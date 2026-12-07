@@ -6,7 +6,7 @@ import { cpuMp4Available } from './server/cpuMp4Export.ts';
 import { handleCpuMp4Upload } from './server/cpuMp4Http.ts';
 import { resolveFilmDirectorDraft, resolveFilmDirectorMode } from './server/offlineFilmDraft.ts';
 import { isDataFilmIdea } from './lib/dataFilm.mjs';
-import { directorSceneCount, prepareDirectorTimeline, resolveDirectorShotCast, generateDirectorSceneImages } from './server/filmDirectorProduction.ts';
+import { directorSceneCount, prepareDirectorTimeline, resolveDirectorShotCast, prepareDirectorDraftImages } from './server/filmDirectorProduction.ts';
 import { prepareLocalStoryboardTools } from './src/zero/intelligence/storyboardTool.ts';
 import { generateDirectorDraftInBatches, DIRECTOR_BATCH_MAX_TOKENS } from './server/filmDirectorBatch.ts';
 import { createFilmTextSession, type FilmTextAttempt } from './server/filmDirectorExecution.ts';
@@ -3021,20 +3021,13 @@ Die ${batch.count} durationSec-Werte dieses Abschnitts müssen exakt ${batch.dur
       if (ambiguous) imageGenerationWarnings.push(`${ambiguous} Szene(n) ohne eindeutige Zuordnung zu den gewünschten Produktionsstilen. Stilwechsel sind dort unbestätigt.`);
     }
     if (filmStyle.styles.some(style => ['3d-cgi', 'hybrid-2d-3d', 'motion-capture', 'rotoscope', 'machinima', 'live-action', 'live-action-animation', 'puppet', 'stop-motion', 'claymation', 'photoreal-cgi', 'documentary'].includes(style))) imageGenerationWarnings.push('Die Stilsteuerung erzeugt visuelle Vorgaben. Reale Aufnahmen, editierbare 3D-Assets, physische Animation und erfasste Bewegungsdaten werden dadurch nicht bereitgestellt.');
-    if (generateImages) {
-      const imageReady = chooseZeroMediaModel(filterConfiguredMediaModels(db.models), db.budgetGuard, 'image', [], new Date(), 'flux-1-schnell-free')?.modelId === 'flux-1-schnell-free';
-      if (!imageReady) {
-        imageGenerationWarnings.push(
-          'FLUX-Szenenbilder benötigen konfigurierte Cloudflare-Zugangsdaten, einen bestätigten Workers-Free-Plan und ein erfolgreich getestetes, aktiviertes Modell ohne kostenpflichtige Anforderungen. Der Filmtext wurde trotzdem erstellt.'
-        );
-        mappedScenes.forEach((scene) => { scene.status = 'Bildgenerierung nicht verfügbar'; });
-      } else {
-        // Stop the image batch on a provider failure; keep completed images and animate the rest locally.
-        imageGenerationWarnings.push(...await generateDirectorSceneImages(
-          mappedScenes, prompt => generateFreeCloudImage({ prompt, model: 'flux' }),
-        ));
-      }
-    }
+    // Validate the normalized strict draft before optional image quota.
+    // The existing free-provider policy stays at the composition boundary.
+    imageGenerationWarnings.push(...await prepareDirectorDraftImages(mappedScenes, {
+      fullClipMode, generateImages,
+      imageReady: () => chooseZeroMediaModel(filterConfiguredMediaModels(db.models), db.budgetGuard, 'image', [], new Date(), 'flux-1-schnell-free')?.modelId === 'flux-1-schnell-free',
+      generate: prompt => generateFreeCloudImage({ prompt, model: 'flux' }),
+    }));
 
     const totalSec = mappedScenes.reduce((acc, s) => acc + s.durationSec, 0);
     const episodeCastIds = [...new Set(mappedScenes.flatMap(scene => [...scene.characterIds, ...(scene.speechTurns ?? []).map(turn => turn.speakerId).filter(id => id !== 'narrator')]))];
