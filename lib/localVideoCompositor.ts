@@ -37,6 +37,7 @@ import { fitVoiceAudioBuffer } from './fitVoiceAudioBuffer.ts';
 import { buildVideoSubtitleCues, subtitleAtFrame, videoSubtitlesToSrt, drawCurrentSceneSubtitle, type SubtitleCue } from './videoSubtitles.ts';
 import { videoAudioGains, videoAudioTiming, fitDecodedVoiceTiming, hasUsableVoiceSignal, voiceCaptionWindow, speechDuckSpans, assertCompleteVoiceTiming, startVideoAudioSource, voiceGainEnvelope, type VideoAudioTiming } from './videoAudioMix.ts';
 import { duckSceneSound, musicGainEnvelope, sceneSoundDialogueEnvelope, scheduleMusicGain, type GainPoint, type VoiceSpan } from './videoAudioEnvelope.ts';
+import { createMixPeakReader, masterAudioHeadroom } from './masterAudioHeadroom.ts';
 import { assertClipCoversScene } from './fullSceneClips.ts';
 
 export interface VideoRenderOptions {
@@ -456,9 +457,9 @@ export async function renderTimelineVideo(
   let hasAudioTrack = false;
   const scheduledSources: AudioBufferSourceNode[] = [];
   const sourceTimings = new Map<AudioBufferSourceNode, VideoAudioTiming>();
-  let backgroundAutomation: { param: AudioParam; points: GainPoint[] } | null = null;
+  let backgroundAutomation: { param: AudioParam; points: GainPoint[]; peak: number } | null = null;
   const voiceSpans: VoiceSpan[] = [];
-  const voiceAutomation: Array<{ param: AudioParam; points: GainPoint[] }> = [];
+  const voiceAutomation: Array<{ param: AudioParam; points: GainPoint[]; peak: number }> = [];
   const voiceSubtitleWindows = new Map<number, ReturnType<typeof voiceCaptionWindow>>();
   const voiceMouthByScene = new Map<number, Float32Array>();
   const ensembleMouthByScene = new Map<number, {speakerId?:string;frames:Float32Array;timeline?:CastPlaybackClock;timing?:{durationSec:number;playbackRate:number;sourceOffsetSec?:number};ids?:string[];directions?:Array<NarratorDirection|undefined>}>();
@@ -491,11 +492,14 @@ export async function renderTimelineVideo(
       if (audioCtx.state === 'suspended') await awaitWithAbort(audioCtx.resume(), renderSignal);
       if (audioCtx.state !== 'running') throw new Error('ZERO konnte die Audiospur nicht starten, weil Safari den AudioContext nicht freigegeben hat. Bitte den Export erneut direkt über die ZERO-Schaltfläche beginnen.');
       const dest = audioCtx.createMediaStreamDestination();
+      const measureMixPeak = createMixPeakReader(renderSignal);
       let backgroundGain: GainNode | null = null;
-      const voiceGains: Array<{ param: AudioParam; timing: VideoAudioTiming; level: number; direction?: NarratorDirection }> = [];
+      let backgroundPeak = 0;
+      const voiceGains: Array<{ param: AudioParam; timing: VideoAudioTiming; level: number; peak: number; direction?: NarratorDirection }> = [];
 
       if (audioUrl) {
         const bgBuf = await decodeAudioFromUrl(audioCtx, audioUrl, renderSignal);
+        backgroundPeak = measureMixPeak(bgBuf);
         const bgSource = audioCtx.createBufferSource();
         bgSource.buffer = bgBuf;
         const timing = videoAudioTiming('music', bgBuf.duration, renderDuration);
@@ -561,6 +565,7 @@ export async function renderTimelineVideo(
             const narratorOnly = sc.speechTurns?.length ? sc.speechTurns.every(turn => turn.speakerId === 'narrator')
               : Boolean(sc.narrationText?.trim()) && !sc.dialogueText?.trim();
             voiceGains.push({ param: vGain.gain, timing: voiceTiming, level: narratorSceneGain(options.narratorGenre, sc) * quality.gain,
+              peak: measureMixPeak(fittedBuffer, quality.peak),
               direction: narratorOnly ? narratorDirectionForScene(options.narratorGenre, sc) : undefined });
             voiceSource.playbackRate.value = voiceTiming.playbackRate;
             voiceSource.loop = voiceTiming.loop;
@@ -659,7 +664,7 @@ export async function renderTimelineVideo(
             scheduledSources.push(source);
             sourceTimings.set(source, timing);
             voiceAutomation.push({
-              param: gain.gain,
+              param: gain.gain, peak: measureMixPeak(buffer),
               points: duckSceneSound(points, dialogueDuck).map(point => ({ ...point, gain: point.gain / gainDivisor })),
             });
             hasAudioTrack = true;
@@ -668,10 +673,18 @@ export async function renderTimelineVideo(
       }
 
       const mixGains = videoAudioGains(backgroundGain !== null, voiceGains.length > 0);
-      if (backgroundGain) backgroundAutomation = { param: backgroundGain.gain, points: musicGainEnvelope(renderDuration, voiceSpans) };
-      for (const voiceGain of voiceGains) voiceAutomation.push({ param: voiceGain.param,
+      if (backgroundGain) backgroundAutomation = { param: backgroundGain.gain, peak: backgroundPeak, points: musicGainEnvelope(renderDuration, voiceSpans) };
+      for (const voiceGain of voiceGains) voiceAutomation.push({ param: voiceGain.param, peak: voiceGain.peak,
         points: shapeNarratorVoiceEnvelope(voiceGainEnvelope(voiceGain.timing, mixGains.voice * voiceGain.level), voiceGain.direction) });
       if (hasAudioTrack) {
+        // Keep the existing common clock and gain curves. Only reduce the final
+        // mix when peak-weighted overlapping automation exceeds the reserve.
+        const automation = backgroundAutomation ? [backgroundAutomation, ...voiceAutomation] : voiceAutomation;
+        const headroom = masterAudioHeadroom(automation, renderSignal);
+        if (headroom.gain < 1) {
+          for (const track of automation) track.points = track.points.map(point => ({ ...point, gain: point.gain * headroom.gain }));
+          mediaWarnings.push(`Tonmix: ${headroom.attenuationDb.toFixed(1)} dB gemeinsame Absenkung nach Spitzenpegel-Schätzung. Keine Messung des finalen AAC-True-Peaks.`);
+        }
         audioDestination = dest;
         dest.stream.getAudioTracks().forEach((t) => combinedTracks.push(t));
       } else {

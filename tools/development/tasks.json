@@ -167,7 +167,10 @@
         "lib/mixedActorAudio.ts",
         "tests/mixedActorAudio.test.mjs",
         "lib/videoAudioMix.ts",
-        "tests/speechDuckSpans.test.mjs"
+        "tests/speechDuckSpans.test.mjs",
+        "lib/masterAudioHeadroom.ts",
+        "lib/vendor/hyperframes/audioPeak.ts",
+        "tests/masterAudioHeadroom.test.mjs"
       ],
       "tests": [
         "tests/cpuMp4Selection.test.ts",
@@ -218,7 +221,8 @@
         "tests/castAudioHandoff.test.mjs",
         "tests/castDialogueGap.test.mjs",
         "tests/mixedActorAudio.test.mjs",
-        "tests/speechDuckSpans.test.mjs"
+        "tests/speechDuckSpans.test.mjs",
+        "tests/masterAudioHeadroom.test.mjs"
       ]
     },
     {
