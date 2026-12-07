@@ -1,5 +1,6 @@
 import { resolveNarrativeAction, type NarrativeAction } from '../../../lib/narrativeActionIntent.ts';
 import { compileEnsemble } from '../../../lib/ensembleStage.mjs';
+import { leadingFilmStyleDirections } from '../../../lib/filmStyleIntent.ts';
 
 interface Scene {
   id: string;
@@ -13,6 +14,8 @@ interface Scene {
 interface Options {
   fullClipMode: boolean;
   offlineOnly: boolean;
+  /** Explicitly supplied by the new-project API after a successful model draft. */
+  newModelDraft?: boolean;
   generateImages: boolean;
   styles: readonly string[];
   styleSource: string;
@@ -34,20 +37,20 @@ const actionVerbs: Record<NarrativeAction, RegExp> = {
 };
 const incompatible = /Ensemble:|Rolle [12] |Körperspur(?: HD)?:|Bewegungszeit:|Choreografie:|Sprechgestik:|Bodenkontakt:|Gangart:|Mimik(?:spur)?:|Phonemspur:|Figurenbewegung:|ZERO DATENFILM|ZERO_DATA_FILM/iu;
 
-/** A new offline storyboard explicitly requested in a supported aesthetic can
+/** A new offline or confirmed model-planned storyboard explicitly requested in a supported aesthetic can
  * use the existing CPU actor tools. Never convert an archive or a strict KI
  * clip, and never turn a model-inferred style into permission to change it. */
 export function prepareLocalStoryboardTools<T extends Scene>(scenes: T[], options: Options): {scenes: T[]; counts: Record<Tool, number>} {
   const counts: Record<Tool, number> = {'figure-2d':0,'stage-3d':0,'ensemble-3d':0};
   const unchanged = { scenes, counts };
-  if (options.fullClipMode || !options.offlineOnly || options.generateImages || options.styleSource !== 'explicit' || options.styles.length !== 1 ||
+  if (options.fullClipMode || (!options.offlineOnly && options.newModelDraft !== true) || options.generateImages || options.styleSource !== 'explicit' || options.styles.length !== 1 ||
       !Array.isArray(scenes) || !scenes.length || scenes.length > MAX_SCENES || Array.from(scenes).some(scene => !scene || typeof scene.id !== 'string' || !scene.id.trim()) ||
       new Set(scenes.map(scene => scene.id)).size !== scenes.length) return unchanged;
   const style = options.styles[0];
   if (!['cartoon','3d-cgi'].includes(style) || options.excludedStyles.includes(style)) return unchanged;
   const render = style === 'cartoon' ? 'Figur 2D' : 'Raum 3D';
   const planned = scenes.map(scene => {
-    const prompt = scene.videoPrompt;
+    let prompt = scene.videoPrompt;
     if (scene.imageUrl || scene.videoUrl || !Number.isFinite(scene.durationSec) || scene.durationSec <= 0 || scene.durationSec > 1200 ||
         typeof prompt !== 'string' || !prompt.trim() || prompt.length > MAX_PROMPT || incompatible.test(prompt) ||
         !Array.isArray(scene.characterIds) || ![1,2].includes(scene.characterIds.length) || !Array.from(scene.characterIds).every(idValid) ||
@@ -56,7 +59,27 @@ export function prepareLocalStoryboardTools<T extends Scene>(scenes: T[], option
     const renderCount = (prompt.match(/Renderstil:/giu) ?? []).length;
     const exactRender = render === 'Figur 2D' ? /(?:^|[.!?]\s+)Renderstil: Figur 2D\.(?:\s|$)/u : /(?:^|[.!?]\s+)Renderstil: Raum 3D\.(?:\s|$)/u;
     if (renderCount > 1 || (renderCount === 1 && !exactRender.test(prompt))) return scene;
-    const action = resolveNarrativeAction(prompt);
+    let action = resolveNarrativeAction(prompt);
+    // New text-model drafts use English motion descriptions. The existing
+    // renderer recognizes a smaller vocabulary. Bridge only a single
+    // unambiguous supported action on a newly authored single-actor shot;
+    // never reinterpret negative instructions or existing saved projects.
+    if (!options.offlineOnly && options.newModelDraft === true) {
+      const { styles: canonicalStyles, rest: authored } = leadingFilmStyleDirections(prompt);
+      if (canonicalStyles.some(id => id !== style)) return scene;
+      if (/\b(?:not|never|without|no|doesn['’]t|don['’]t|nicht|kein(?:e|en)?|ohne)\b/iu.test(authored)) return scene;
+      if (!action && scene.characterIds.length === 1) {
+        const aliases: readonly [RegExp, string][] = [
+          [/\bwalks\b/iu, 'Figur geht.'], [/\btalks\b/iu, 'Figur spricht.'],
+        ];
+        const matched = aliases.filter(([pattern]) => pattern.test(authored));
+        if (matched.length === 1) {
+          const trimmed = prompt.trim();
+          prompt = `${trimmed}${/[.!?]$/u.test(trimmed) ? '' : '.'} ${matched[0][1]}`;
+          action = resolveNarrativeAction(prompt);
+        }
+      }
+    }
     let tool: Tool;
     const cues: string[] = renderCount ? [] : [`Renderstil: ${render}.`];
     if (scene.characterIds.length === 2) {

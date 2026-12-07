@@ -2931,7 +2931,7 @@ Die ${batch.count} durationSec-Werte dieses Abschnitts müssen exakt ${batch.dur
       return !turns || turns.some(turn => !allowedSpeakers.has(turn.speakerId) || turn.audioAssetId);
     })) throw new Error('Das Textmodell lieferte fehlende oder unbekannte Sprecherrollen.');
     return parsed;
-    }));
+    }, { styles: specification.styles, styleSource: specification.styleSource, excludedStyles: specification.excludedStyles, generateImages }));
 
     specification = resolveModelProductionStyles(specification, (parsed as FilmDirectorDraft).productionStyles);
     filmStyle = { version: 1, styles: specification.styles, direction: specification.styles.map(id => FILM_STYLES.find(style => style.id === id)!.direction).join(' ') };
@@ -3004,7 +3004,7 @@ Die ${batch.count} durationSec-Werte dieses Abschnitts müssen exakt ${batch.dur
     const imageGenerationWarnings: string[] = [];
     if (offlineDraftWarning) imageGenerationWarnings.push(offlineDraftWarning);
     const localStoryboard = prepareLocalStoryboardTools(mappedScenes, {
-      fullClipMode, offlineOnly, generateImages, styles: specification.styles,
+      fullClipMode, offlineOnly, newModelDraft: !offlineOnly && !offlineDraftWarning, generateImages, styles: specification.styles,
       styleSource: specification.styleSource, excludedStyles: specification.excludedStyles,
     });
     mappedScenes = localStoryboard.scenes;

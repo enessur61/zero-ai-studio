@@ -15,7 +15,9 @@
         "tests/imageFocusTrack.test.mjs",
         "server/offlineRoleDirection.ts",
         "server/offlineFilmDraft.ts",
-        "tests/offlineRoleDirection.test.ts"
+        "tests/offlineRoleDirection.test.ts",
+        "server/directorContinuityMemory.ts",
+        "tests/directorContinuityMemory.test.ts"
       ],
       "tests": [
         "tests/productionSpecification.test.ts",
@@ -37,7 +39,8 @@
         "tests/omegaV9ProductionTools.test.mjs",
         "tests/offlineRoleDirection.test.ts",
         "tests/storyboardTool.test.ts",
-        "tests/offlineFilmDraft.test.ts"
+        "tests/offlineFilmDraft.test.ts",
+        "tests/directorContinuityMemory.test.ts"
       ],
       "priority": 20
     },

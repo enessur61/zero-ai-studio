@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { prepareLocalStoryboardTools } from '../src/zero/intelligence/storyboardTool.ts';
 import { compileEnsemble, ensembleAt, ensembleCamera } from '../lib/ensembleStage.mjs';
 import { resolveNarrativeAction } from '../lib/narrativeActionIntent.ts';
+import { applyFilmStyle, detectFilmStyleIntent } from '../lib/filmStyleIntent.ts';
 const options = { fullClipMode: false, offlineOnly: true, generateImages: false, styles: ['cartoon'], styleSource: 'explicit', excludedStyles: [] as string[] };
 const scene = (id: string, videoPrompt = 'Elias spricht.', fields = {}) => ({ id, videoPrompt, durationSec: 8, characterIds: ['elias'], subtitleText: 'Text', audioDataUrl: 'voice', ...fields });
 test('new explicit offline cartoon draft selects existing joint rig and dialogue choreography without changing speech or timing', () => {
@@ -69,4 +70,24 @@ test('background props and sparse timelines do not invent actor performances',()
   assert.equal(prepareLocalStoryboardTools(src,options).scenes,src);
   const sparse=[scene('a')];sparse.length=2;
   assert.equal(prepareLocalStoryboardTools(sparse,options).scenes,sparse);
+});
+
+test('new confirmed text-model storyboard uses actual local tools without changing saved fields',()=>{
+  const modelOptions={...options,offlineOnly:false,newModelDraft:true};
+  const source=[scene('a','Elias walks through a forest.'),scene('b','Elias talks quietly.'),scene('c','Elias speaks.'),scene('d','Elias does not walk.'),scene('e','Elias walks and talks.'),scene('f','Landscape.')];
+  const out=prepareLocalStoryboardTools(source,modelOptions);assert.equal(out.counts['figure-2d'],3);
+  assert.equal(resolveNarrativeAction(out.scenes[0].videoPrompt),'walk');assert.equal(resolveNarrativeAction(out.scenes[1].videoPrompt),'speak');
+  for(let i=0;i<3;i++)assert.deepEqual({...out.scenes[i],videoPrompt:source[i].videoPrompt},source[i]);
+  assert.deepEqual(out.scenes.slice(3),source.slice(3));assert.equal(prepareLocalStoryboardTools(out.scenes,modelOptions).scenes,out.scenes);
+  assert.equal(prepareLocalStoryboardTools(source,{...modelOptions,newModelDraft:false}).scenes,source);
+  for(const delta of [{fullClipMode:true},{generateImages:true},{styleSource:'model'},{styles:['anime']}])assert.equal(prepareLocalStoryboardTools(source,{...modelOptions,...delta}).scenes,source);
+});
+
+test('model-backed 3D scene honors canonical style prefix and actual ensemble compiler',()=>{
+  const style=detectFilmStyleIntent('3D-Animation');
+  const cast=['elias','mara'];const speechTurns=[{speakerId:'mara',text:'Hallo'},{speakerId:'elias',text:'Hi'}];
+  const source=[scene('a','Elias walks in the forest.'),scene('b','Elias speaks.',{characterIds:cast,speechTurns}),scene('c','Elias does not walk.')].map(s=>applyFilmStyle({...s,imagePrompt:'Actor'},style));
+  const out=prepareLocalStoryboardTools(source,{...options,offlineOnly:false,newModelDraft:true,styles:['3d-cgi']});
+  assert.equal(out.counts['stage-3d'],1);assert.equal(out.counts['ensemble-3d'],1);assert.equal(out.scenes[2],source[2]);
+  assert.equal(compileEnsemble(out.scenes[1].videoPrompt,cast,resolveNarrativeAction(out.scenes[1].videoPrompt))?.mode,'dialog');
 });
