@@ -1,5 +1,6 @@
 import { castMixSpans, castAudioDigest, readCastTimeline } from './castTimeline.mjs';
 import { mixVoiceTake } from './voicePerformance.ts';
+import { castSpeechLevel, castRoleTrims } from './castLoudness.mjs';
 import type { NarratorDirection } from './narratorDirection.ts';
 import { resolveLinkedRoleTake } from '../src/zero/memory/roleTakeIdentity.ts';
 import { canSynthesizeUnboundTurn } from './localVoiceFallback.ts';
@@ -49,6 +50,7 @@ export async function renderFilmCast(
   synthesizeRole?: (text: string, voice: GeminiCastVoice, signal: AbortSignal | undefined, speakerId: string) => Promise<string>,
   localRoleFallback = false,
   performanceDirection?: (turn: FilmSpeechTurn) => NarratorDirection | undefined,
+  balanceRoles = false,
 ) {
   const sources = turns.map(turn => {
     if (canSynthesizeUnboundTurn(turn, Boolean(synthesizeRole), localRoleFallback)) return undefined;
@@ -60,8 +62,9 @@ export async function renderFilmCast(
   const clips: Float32Array[] = new Array(turns.length);
   const gaps = turns.map((turn, index) => index ? Math.round(context.sampleRate * castGapSeconds(turns[index - 1], turn)) : 0);
   const peakGains: number[] = new Array(turns.length);
+  const levels: Array<number|undefined> = new Array(turns.length);
   let length = gaps.reduce((sum, gap) => sum + gap, 0);
-  const archivedPcm = new Map<string, { clip: Float32Array; gain: number }>();
+  const archivedPcm = new Map<string, { clip: Float32Array; gain: number; level?:number }>();
   async function prepareClip(index: number, url: string, linked = false) {
     signal?.throwIfAborted();
     const turn = turns[index];
@@ -91,13 +94,15 @@ export async function renderFilmCast(
       const to = Math.min(audio.length, Math.ceil((endSec + 0.045) * audio.sampleRate));
       const clip = selected.subarray(from, to);
       if (speechEnergy(clip, audio.sampleRate) < 0) throw new Error(`Kein hörbares Sprachsignal für ${speakerLabel(turn.speakerId)}.`);
-      prepared = { clip, gain: inspectVoicePcm([clip]).gain };
+      prepared = { clip, gain: inspectVoicePcm([clip]).gain,
+        level:balanceRoles?castSpeechLevel(clip,audio.sampleRate):undefined };
       if (linked) archivedPcm.set(url, prepared);
     }
     length += prepared.clip.length;
     if (length > Math.min(context.sampleRate * 90, (12 * 1024 * 1024 - 44) / 2)) throw new Error('Der Rollenmix ist länger als 90 Sekunden. Bitte die Szene teilen.');
     clips[index] = prepared.clip;
     peakGains[index] = prepared.gain;
+    levels[index] = prepared.level;
   }
   // Validate and retain every linked take before requesting missing speech.
   // Repeated exact archive links share read-only PCM within this mix only.
@@ -117,9 +122,11 @@ export async function renderFilmCast(
   const output = context.createBuffer(1, length, context.sampleRate);
   const samples = output.getChannelData(0);
   const spans = castMixSpans(turns, clips.map(clip=>clip.length), gaps);
+  const directions=turns.map(turn=>performanceDirection?.(turn));
+  const trims=balanceRoles?castRoleTrims(turns,levels,peakGains,directions):undefined;
   for (const [index, clip] of clips.entries()) {
     const cursor = spans[index].startSample;
-    mixVoiceTake(samples, cursor, clip, peakGains[index], performanceDirection?.(turns[index]));
+    mixVoiceTake(samples, cursor, clip, peakGains[index]*(trims?.[index]??1), directions[index]);
     // De-click each independent take at its edges, without changing its duration
     // or altering the original recording in the project archive.
     const fade = Math.min(Math.floor(clip.length / 4), Math.max(1, Math.round(context.sampleRate * 0.005)));

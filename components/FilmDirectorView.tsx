@@ -662,6 +662,7 @@ export function FilmDirectorView({
     let autoPiperStatus: unknown;
     let deviceCacheVerified = false;
     let usePiperAlternate = false;
+    let balanceNewRoleMixes = strictClipRun && !resumeProjectId;
     // Keep an execution-local warning record, independent of async React state.
     // The hashed MP4 checkpoint must retain both pipeline and route warnings.
     const directorRunWarnings = new Set<string>();
@@ -911,6 +912,8 @@ export function FilmDirectorView({
               ? await assertNoUnresolvedClipReservations(project.id, project.scenes, await readArchive(project.id, signal), signal)
               : false;
             const startedTimeline = preserveClipTiming ? project.scenes.map(({id,durationSec})=>({id,durationSec})) : undefined;
+            // Legacy audio signatures for any started cut remain reproducible.
+            balanceNewRoleMixes = strictClipRun && !preserveClipTiming && !switchVoice;
             productionGenre = project.genre;
             resumableProjectId = project.id;
             if (switchVoice) {
@@ -1018,7 +1021,7 @@ export function FilmDirectorView({
             localRoleFallback,
             selectedVoice !== 'gemini' && (scene.speechTurns.length > 1 || scene.speechTurns.some(turn => turn.speakerId !== 'narrator'))
               ? turn => turn.speakerId === 'narrator' ? narratorDirectionForLine(productionGenre, scene, turn.text) : actorDirectionForLine(scene, turn.text)
-              : undefined);
+              : undefined, balanceNewRoleMixes && selectedVoice !== 'gemini');
         } : undefined,
         voiceWorkKey: useVoice ? scene => narratorWorkIdentity(selectedVoice, narratorDirectionForScene(productionGenre, scene), {
           automaticDevice: !resumeProjectId && !localFinish && autoVoice, alternate: usePiperAlternate, localRoleFallback,
