@@ -187,3 +187,66 @@ export function assertCompleteVoiceTiming(timing: FittedVoiceTiming, required: b
     throw new Error(`Sprecheraufnahme „${sceneTitle}“ passt nicht vollständig in die Szene. Bitte Szenendauer verlängern oder Sprechertext kürzen; ZERO schneidet Pflicht-Sprecheraufnahmen nicht ab.`);
   }
 }
+
+/** Release soundtrack ducking only during proven near-silent interior pauses
+ * of the actual fitted voice PCM. This is not speech recognition or editing:
+ * preserve the old outer voice window, protect all channels and short pauses,
+ * and fall back to the original span for unsupported or ambiguous input. */
+export function speechDuckSpans(
+  buffer: Pick<AudioBuffer, 'sampleRate' | 'length' | 'numberOfChannels' | 'getChannelData'>,
+  timing: FittedVoiceTiming,
+  window: { startSec: number; endSec: number },
+  signal?: AbortSignal,
+): Array<{ offsetSec: number; durationSec: number }> {
+  signal?.throwIfAborted();
+  const margin = 0.06;
+  const begin = Math.max(0, window.startSec - margin);
+  const end = Math.min(timing.durationSec, window.endSec + margin);
+  const fallback = [{ offsetSec: timing.offsetSec + begin, durationSec: end - begin }];
+  const { sampleRate: rate, length, numberOfChannels: channels } = buffer;
+  const speed = timing.playbackRate, sourceOffset = timing.sourceOffsetSec ?? 0;
+  if (!Number.isInteger(rate) || rate < 8000 || rate > 192000 ||
+      !Number.isSafeInteger(length) || length < 1 || !Number.isInteger(channels) || channels < 1 || channels > 8 ||
+      !Number.isFinite(speed) || speed < 1 || speed > MAX_VOICE_PLAYBACK_RATE || timing.loop ||
+      !Number.isFinite(sourceOffset) || sourceOffset < 0 || !Number.isFinite(timing.sourceDurationSec) || timing.sourceDurationSec <= 0 ||
+      !Number.isFinite(begin) || !Number.isFinite(end) || end - begin < 1 ||
+      !Number.isFinite(timing.offsetSec) || timing.offsetSec < 0) return fallback;
+  const from = Math.ceil((sourceOffset + begin * speed) * rate);
+  const to = Math.floor((sourceOffset + end * speed) * rate);
+  if (from < 0 || to > length || to <= from || (to - from) * channels > 12_000_000 ||
+      to > Math.ceil((sourceOffset + timing.sourceDurationSec) * rate)) return fallback;
+  const pcm = Array.from({ length: channels }, (_, channel) => buffer.getChannelData(channel));
+  if (pcm.some(data => data.length !== length)) return fallback;
+  const quietPeak = 0.0001;
+  const minimum = Math.ceil(rate * speed); // >= 1 second on the playback clock
+  const results: typeof fallback = [];
+  let quietStart = -1, cursor = begin;
+  for (let i = from; i < to; i++) {
+    if ((i & 65535) === 0) signal?.throwIfAborted();
+    let quiet = true;
+    for (const data of pcm) {
+      const sample = data[i];
+      if (!Number.isFinite(sample)) return fallback;
+      if (Math.abs(sample) > quietPeak) quiet = false;
+    }
+    if (quiet) {
+      if (quietStart < 0) quietStart = i;
+      continue;
+    }
+    // Do not change the outer window or release on incomplete/edge pauses.
+    if (quietStart > from && i - quietStart >= minimum) {
+      const releaseFrom = Math.max(cursor, (quietStart / rate - sourceOffset) / speed + margin);
+      const duckAgain = Math.min(end, (i / rate - sourceOffset) / speed - margin);
+      if (releaseFrom > cursor && duckAgain < end && duckAgain - releaseFrom > 0.63) {
+        results.push({ offsetSec: timing.offsetSec + cursor, durationSec: releaseFrom - cursor });
+        if (results.length >= 32) return fallback;
+        cursor = duckAgain;
+      }
+    }
+    quietStart = -1;
+  }
+  signal?.throwIfAborted();
+  if (!results.length) return fallback;
+  results.push({ offsetSec: timing.offsetSec + cursor, durationSec: end - cursor });
+  return results;
+}

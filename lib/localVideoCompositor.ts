@@ -35,7 +35,7 @@ import { CPU_MP4_MAX_INPUT_BYTES, CPU_MP4_MAX_DURATION_SEC } from './cpuMp4Expor
 import { createContinuousAudioCarrier } from './continuousAudioCarrier.ts';
 import { fitVoiceAudioBuffer } from './fitVoiceAudioBuffer.ts';
 import { buildVideoSubtitleCues, subtitleAtFrame, videoSubtitlesToSrt, drawCurrentSceneSubtitle, type SubtitleCue } from './videoSubtitles.ts';
-import { videoAudioGains, videoAudioTiming, fitDecodedVoiceTiming, hasUsableVoiceSignal, voiceCaptionWindow, assertCompleteVoiceTiming, startVideoAudioSource, voiceGainEnvelope, type VideoAudioTiming } from './videoAudioMix.ts';
+import { videoAudioGains, videoAudioTiming, fitDecodedVoiceTiming, hasUsableVoiceSignal, voiceCaptionWindow, speechDuckSpans, assertCompleteVoiceTiming, startVideoAudioSource, voiceGainEnvelope, type VideoAudioTiming } from './videoAudioMix.ts';
 import { duckSceneSound, musicGainEnvelope, sceneSoundDialogueEnvelope, scheduleMusicGain, type GainPoint, type VoiceSpan } from './videoAudioEnvelope.ts';
 import { assertClipCoversScene } from './fullSceneClips.ts';
 
@@ -567,10 +567,8 @@ export async function renderTimelineVideo(
             sourceTimings.set(voiceSource, voiceTiming);
             const speechWindow = voiceCaptionWindow(fittedBuffer, voiceTiming);
             voiceSubtitleWindows.set(sceneIndex, speechWindow);
-            // Keep a small margin around the estimated edges of quiet speech.
-            const duckStart = Math.max(0, speechWindow.startSec - 0.06);
-            const duckEnd = Math.min(voiceTiming.durationSec, speechWindow.endSec + 0.06);
-            voiceSpans.push({ offsetSec: voiceTiming.offsetSec + duckStart, durationSec: duckEnd - duckStart });
+            // Recover soundtrack dynamics only from proven quiet gaps in fitted PCM.
+            if (backgroundGain || hasSceneSounds) voiceSpans.push(...speechDuckSpans(fittedBuffer, voiceTiming, speechWindow, renderSignal));
             // Do not infer a speaker from narration or a multi-character scene.
             // Read only decoded dialogue PCM, before recorder.start(), with no additional fetch.
             if (typeof fittedBuffer.getChannelData === 'function') {

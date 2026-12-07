@@ -165,7 +165,9 @@
         "lib/castDialogueGap.d.mts",
         "tests/castDialogueGap.test.mjs",
         "lib/mixedActorAudio.ts",
-        "tests/mixedActorAudio.test.mjs"
+        "tests/mixedActorAudio.test.mjs",
+        "lib/videoAudioMix.ts",
+        "tests/speechDuckSpans.test.mjs"
       ],
       "tests": [
         "tests/cpuMp4Selection.test.ts",
@@ -215,7 +217,8 @@
         "tests/castLoudnessIntegration.test.mjs",
         "tests/castAudioHandoff.test.mjs",
         "tests/castDialogueGap.test.mjs",
-        "tests/mixedActorAudio.test.mjs"
+        "tests/mixedActorAudio.test.mjs",
+        "tests/speechDuckSpans.test.mjs"
       ]
     },
     {
