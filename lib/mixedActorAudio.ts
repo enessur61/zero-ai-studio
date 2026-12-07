@@ -19,6 +19,19 @@ export function mixedActorId(scene: MixedScene): string | undefined {
   return actor;
 }
 
+/** Only an explicitly required lip-sync intent may change the old mixed-role route. */
+export function mixedActorRouteId(scene: MixedScene, required: boolean): string | undefined {
+  return required ? mixedActorId(scene) : undefined;
+}
+
+/** An archive miss after exact signature lookup must not reinterpret a saved
+ * mixed scene as permission for a replacement inference. */
+export function assertMixedActorArchiveMiss(projectId: string, sceneId: string, assets: readonly {projectId: string; sceneId: string}[]): void {
+  if (assets.some(asset => asset.projectId === projectId && asset.sceneId === sceneId)) {
+    throw new Error('LTX Audio: vorhandener Szenenclip passt nicht zur exakten Schauspielerspur. Keine automatische Neuerzeugung.');
+  }
+}
+
 function audibleRange(pcm: Float32Array, start: number, end: number, rate: number): boolean {
   let active = 0, low = Infinity, high = -Infinity;
   for (let i = start; i < end; i++) {
@@ -58,7 +71,7 @@ export async function reviewMixedActorAudio(scene: MixedScene, input: AudioBuffe
   const ranges = timeline.spans.filter(s => s.speakerId === actor).map(s => ({
     start: Math.max(start, s.startSample), end: Math.min(start + count, s.endSample),
   }));
-  if (ranges.some(s => s.end <= s.start || !audibleRange(pcm, s.start, s.end, rate))) {
+  if (!ranges.length || ranges.some(s => s.end <= s.start || !audibleRange(pcm, s.start, s.end, rate))) {
     throw new Error('LTX Audio: hörbarer vollständiger Schauspieler-Take nicht bestätigt.');
   }
   const gain = inspectVoicePcm([pcm], start, start + count).gain;

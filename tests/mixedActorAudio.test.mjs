@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {mixedActorId,reviewMixedActorAudio,buildMixedActorAudioWav} from '../lib/mixedActorAudio.ts';
+import {mixedActorId,mixedActorRouteId,assertMixedActorArchiveMiss,reviewMixedActorAudio,buildMixedActorAudioWav} from '../lib/mixedActorAudio.ts';
 import {castAudioDigest} from '../lib/castTimeline.mjs';
 import {CAST_VOICE_MODEL,castSpeechSignature,sceneSpeechText} from '../lib/sceneSpeech.ts';
 import {audioBufferToWavBlob} from '../lib/localAudioSynth.ts';
@@ -92,4 +92,17 @@ test('multiple actor turns retain their fitted film positions after ordinary lea
     const sample=reviewed.ranges.some(r=>source>=r.start&&source<r.end)?pcm[source]:0;
     assert.equal(result.getInt16(44+2*i,true),Math.trunc(sample*(sample<0?32768:32767)));
   }
+});
+
+test('optional and excluded lip sync keep the historical mixed role route; required intent opts in',async()=>{
+  const {scene}=await fixture();
+  assert.equal(mixedActorRouteId(scene,false),undefined);
+  assert.equal(mixedActorRouteId(scene,true),'elias');
+  assert.equal(mixedActorRouteId({...scene,characterIds:['elias','mara']},true),undefined);
+});
+test('an existing mismatching archive blocks a mixed-scene replacement even across signature versions',()=>{
+  const assets=[{projectId:'p',sceneId:'s',productionSignature:'old'},{projectId:'other',sceneId:'s'}];
+  assert.throws(()=>assertMixedActorArchiveMiss('p','s',assets),/Keine automatische Neuerzeugung/);
+  assert.doesNotThrow(()=>assertMixedActorArchiveMiss('p','new',assets));
+  assert.doesNotThrow(()=>assertMixedActorArchiveMiss('third','s',assets));
 });

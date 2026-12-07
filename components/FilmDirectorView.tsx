@@ -52,7 +52,7 @@ import { productionExportAspect, productionExportResolution } from '../lib/produ
 import { sceneCharacterSeed } from '../lib/zeroGpuContracts.ts';
 import { prepareDirectorClipReference } from '../lib/directorClipReference.ts';
 import { buildAudioDrivenSceneWav } from '../lib/audioDrivenScene.ts';
-import { mixedActorId, reviewMixedActorAudio, buildMixedActorAudioWav } from '../lib/mixedActorAudio.ts';
+import { mixedActorRouteId, reviewMixedActorAudio, buildMixedActorAudioWav, assertMixedActorArchiveMiss } from '../lib/mixedActorAudio.ts';
 import { hasActorDialogue } from '../lib/cinematicMotion.ts';
 import { createVideoFramePlan, VIDEO_EXPORT_FPS } from '../lib/videoFramePlan.ts';
 import { importSceneClip } from '../lib/sceneClipImport.ts';
@@ -867,7 +867,7 @@ export function FilmDirectorView({
           scenes: project.scenes.map(scene => ({
             title: scene.title,
             hasCharacterDialogue: Boolean(scene.dialogueText?.trim() || scene.speechTurns?.some(turn => turn.speakerId !== 'narrator' && turn.text.trim())),
-            singleActorDialogue: scene.characterIds?.length === 1 && (hasActorDialogue(scene) || (required && Boolean(mixedActorId(scene)))),
+            singleActorDialogue: scene.characterIds?.length === 1 && (hasActorDialogue(scene) || Boolean(mixedActorRouteId(scene, required))),
             hasVoiceAudio: Boolean(scene.audioDataUrl && voiceTimingContext),
           })),
         });
@@ -1113,10 +1113,10 @@ export function FilmDirectorView({
             const audioAllowed = directorAudioAllowed({ audioAnimationExcluded: lipSyncIntent === 'excluded',
               sendClipReferences, sendAudioReferences, useVoice });
             await reviewDirectorVoiceTimeline(project.scenes, framePlan, voiceDecoder.decode,
-              scene => audioAllowed && scene.characterIds?.length === 1 && (hasActorDialogue(scene) || (wantsLipSync && Boolean(mixedActorId(scene))))
+              scene => audioAllowed && scene.characterIds?.length === 1 && (hasActorDialogue(scene) || Boolean(mixedActorRouteId(scene, wantsLipSync)))
                 ? ltx23ClipDuration(scene.durationSec) : undefined, signal,
               async (scene, decoded, frameDuration, clipDuration, activeSignal) => {
-                if (wantsLipSync && mixedActorId(scene)) await reviewMixedActorAudio(scene, decoded, frameDuration, clipDuration, activeSignal);
+                if (mixedActorRouteId(scene, wantsLipSync)) await reviewMixedActorAudio(scene, decoded, frameDuration, clipDuration, activeSignal);
               });
           }
           verifyLipSyncPrerequisites(project, 'media');
@@ -1127,7 +1127,7 @@ export function FilmDirectorView({
               if (warning) recordProductionWarning(`${scene.title} · ${warning}`);
               const { prompt, warning: promptWarning } = buildDirectorModelPrompt(scene, Boolean(image), Boolean(continuesShot));
               const hasCharacterDialogue = Boolean(scene.dialogueText?.trim() || scene.speechTurns?.some(turn => turn.speakerId !== 'narrator' && turn.text.trim()));
-              const mixedActor = wantsLipSync ? mixedActorId(scene) : undefined;
+              const mixedActor = mixedActorRouteId(scene, wantsLipSync);
               const route = routeDirectorClip({
                 scene, durationSec, sendClipReferences, sendAudioReferences, useVoice,
                 audioAnimationExcluded: lipSyncIntent === 'excluded',
@@ -1164,7 +1164,7 @@ export function FilmDirectorView({
           let audioContract: Awaited<ReturnType<typeof resolveDirectorAudioContract>> | undefined;
           async function locateClip(scene: StudioProject['scenes'][number], base: ClipInput, signal?: AbortSignal, exactSignature?: string) {
             const audioDriven = base.model === 'ltx25audio';
-            const actor = audioDriven && wantsLipSync ? mixedActorId(scene) : undefined;
+            const actor = audioDriven ? mixedActorRouteId(scene, wantsLipSync) : undefined;
             const performanceText = actor ? scene.speechTurns!.filter(turn => turn.speakerId === actor).map(turn => turn.text).join(' ') : sceneSpeechText(scene);
             const facialDirection = audioDriven ? actorMotionDirection(actorDirectionForLine(scene, performanceText)) : undefined;
             const { prompt, historicalPrompts } = prepareMotionPrompt(base.prompt, audioDriven, scene, facialDirection);
@@ -1253,6 +1253,7 @@ export function FilmDirectorView({
                   return { archive };
                 }
                 if (existing) return resumeDirectorZeroGpuVideo(existing, signal, fetch, checkpoint);
+                if (mixedActorRouteId(scene, wantsLipSync)) assertMixedActorArchiveMiss(project.id, scene.id, currentAssets);
                 return generateZeroGpuVideo(input.model === 'ltx25audio' ? { ...input, durationSec: undefined } : input, signal, fetch, checkpoint);
               }, signal);
             },
