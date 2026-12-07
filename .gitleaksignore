@@ -1,1 +1,3 @@
 cead706feccec5a1174cf552c8127fb352ea5e6a:tests/zeroCostResourceGuard.integration.test.ts:generic-api-key:209
+# Verified public upstream Git blob identities in the immutable inventory introduction; CI #2055.
+b97931aae3d115831c1453705420cdba6535d05a:docs/development/omega-fusion-inventory.json:generic-api-key:1
