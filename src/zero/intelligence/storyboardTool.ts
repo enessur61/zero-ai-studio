@@ -1,0 +1,87 @@
+import { resolveNarrativeAction, type NarrativeAction } from '../../../lib/narrativeActionIntent.ts';
+import { compileEnsemble } from '../../../lib/ensembleStage.mjs';
+
+interface Scene {
+  id: string;
+  videoPrompt: string;
+  durationSec: number;
+  characterIds: readonly string[];
+  imageUrl?: string;
+  videoUrl?: string;
+  speechTurns?: readonly { speakerId: string; text: string }[];
+}
+interface Options {
+  fullClipMode: boolean;
+  offlineOnly: boolean;
+  generateImages: boolean;
+  styles: readonly string[];
+  styleSource: string;
+  excludedStyles: readonly string[];
+}
+type Tool = 'figure-2d' | 'stage-3d' | 'ensemble-3d';
+const MAX_PROMPT = 7800;
+const MAX_SCENES = 120;
+const idValid = (id: string) => typeof id === 'string' && /^[\w-]{1,100}$/u.test(id) && id !== 'narrator';
+// Background props alone do not authorize a new actor performance. The
+// renderer's shared resolver remains authoritative; this additional gate
+// demands an authored action verb before choosing a single-figure tool.
+const actionVerbs: Record<NarrativeAction, RegExp> = {
+  door: /(?:öffnet|oeffnet|\bopens?\b|\bopening\b)/iu,
+  walk: /(?:läuft|laeuft|\bgeht\b|rennt|schleicht|\bwalks?\b|\bwalking\b)/iu,
+  phone: /(?:hält|haelt|nimmt|schaut|blickt|liest|tippt|telefoniert|\bholds?\b|\bchecks?\b|\blooks?\b|\breads?\b|\btypes?\b|\bcalls?\b|\banswers?\b)/iu,
+  reaction: /(?:blickt|schaut|starrt|erschrickt|reagiert|atmet|\breacts?\b|\blooking\b)/iu,
+  speak: /(?:spricht|flüstert|fluestert|sagt|antwortet|\bspeaks?\b|\bwhispers?\b|\btalking\b)/iu,
+};
+const incompatible = /Ensemble:|Rolle [12] |Körperspur(?: HD)?:|Bewegungszeit:|Choreografie:|Sprechgestik:|Bodenkontakt:|Gangart:|Mimik(?:spur)?:|Phonemspur:|Figurenbewegung:|ZERO DATENFILM|ZERO_DATA_FILM/iu;
+
+/** A new offline storyboard explicitly requested in a supported aesthetic can
+ * use the existing CPU actor tools. Never convert an archive or a strict KI
+ * clip, and never turn a model-inferred style into permission to change it. */
+export function prepareLocalStoryboardTools<T extends Scene>(scenes: T[], options: Options): {scenes: T[]; counts: Record<Tool, number>} {
+  const counts: Record<Tool, number> = {'figure-2d':0,'stage-3d':0,'ensemble-3d':0};
+  const unchanged = { scenes, counts };
+  if (options.fullClipMode || !options.offlineOnly || options.generateImages || options.styleSource !== 'explicit' || options.styles.length !== 1 ||
+      !Array.isArray(scenes) || !scenes.length || scenes.length > MAX_SCENES || Array.from(scenes).some(scene => !scene || typeof scene.id !== 'string' || !scene.id.trim()) ||
+      new Set(scenes.map(scene => scene.id)).size !== scenes.length) return unchanged;
+  const style = options.styles[0];
+  if (!['cartoon','3d-cgi'].includes(style) || options.excludedStyles.includes(style)) return unchanged;
+  const render = style === 'cartoon' ? 'Figur 2D' : 'Raum 3D';
+  const planned = scenes.map(scene => {
+    const prompt = scene.videoPrompt;
+    if (scene.imageUrl || scene.videoUrl || !Number.isFinite(scene.durationSec) || scene.durationSec <= 0 || scene.durationSec > 1200 ||
+        typeof prompt !== 'string' || !prompt.trim() || prompt.length > MAX_PROMPT || incompatible.test(prompt) ||
+        !Array.isArray(scene.characterIds) || ![1,2].includes(scene.characterIds.length) || !Array.from(scene.characterIds).every(idValid) ||
+        new Set(scene.characterIds).size !== scene.characterIds.length) return scene;
+    // Existing authored/contradictory render choices are never overwritten.
+    const renderCount = (prompt.match(/Renderstil:/giu) ?? []).length;
+    const exactRender = render === 'Figur 2D' ? /(?:^|[.!?]\s+)Renderstil: Figur 2D\.(?:\s|$)/u : /(?:^|[.!?]\s+)Renderstil: Raum 3D\.(?:\s|$)/u;
+    if (renderCount > 1 || (renderCount === 1 && !exactRender.test(prompt))) return scene;
+    const action = resolveNarrativeAction(prompt);
+    let tool: Tool;
+    const cues: string[] = renderCount ? [] : [`Renderstil: ${render}.`];
+    if (scene.characterIds.length === 2) {
+      // Only a supported dialogue shot, with actual authored visible speakers.
+      // Off-screen narration alone cannot turn into a two-actor performance.
+      if (render !== 'Raum 3D' || (action !== 'speak' && action !== null) || !Array.isArray(scene.speechTurns) ||
+          !scene.speechTurns.length || scene.speechTurns.length > 12 || !Array.from(scene.speechTurns).every(turn => turn && typeof turn.text === 'string' && turn.text.trim() &&
+            (turn.speakerId === 'narrator' || scene.characterIds.includes(turn.speakerId))) ||
+          !scene.speechTurns.some(turn => scene.characterIds.includes(turn.speakerId))) return scene;
+      tool = 'ensemble-3d';
+      cues.push('Ensemble: dialog.');
+    } else {
+      if (!action || !actionVerbs[action].test(prompt)) return scene;
+      tool = render === 'Figur 2D' ? 'figure-2d' : 'stage-3d';
+      // Existing prop-contact actions keep their specific renderer behavior.
+      if (action === 'walk' || action === 'speak' || action === 'reaction') {
+        cues.push('Figurenbewegung: Gelenke.', action === 'speak' ? 'Choreografie: dialog.' : 'Choreografie: ruhig.');
+      }
+    }
+    if (!cues.length) return scene;
+    const prefix = prompt.trim();
+    const videoPrompt = `${prefix}${/[.!?]$/u.test(prefix) ? '' : '.'} ${cues.join(' ')}`;
+    if (videoPrompt.length > MAX_PROMPT || (tool === 'ensemble-3d' && !compileEnsemble(videoPrompt, scene.characterIds, resolveNarrativeAction(videoPrompt)))) return scene;
+    counts[tool]++;
+    return { ...scene, videoPrompt };
+  });
+  return { scenes: Object.values(counts).some(Boolean) ? planned : scenes, counts };
+}

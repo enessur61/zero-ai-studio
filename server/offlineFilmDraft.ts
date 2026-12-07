@@ -1,6 +1,7 @@
 import { isDataFilmIdea, parseDataFilmIdea, graphicCue } from '../lib/dataFilm.mjs';
 import { directorSceneCount, splitDirectorShotTiming } from './filmDirectorProduction.ts';
 import { sceneSpeechText } from '../lib/sceneSpeech.ts';
+import { createOfflineRoleDirection, emptyOfflineRoleBeat, resolveOfflineRoleScene, type OfflineCastMember } from './offlineRoleDirection.ts';
 
 export interface OfflineFilmDraftInput {
   idea: string;
@@ -8,6 +9,8 @@ export interface OfflineFilmDraftInput {
   targetDurationSec: number;
   fullClipMode?: boolean;
   roleDialogue?: boolean;
+  /** Explicit local storyboard cast; no provider/model-derived identities. */
+  roleCast?: readonly OfflineCastMember[];
   characterDescription?: string;
   previousEpisode?: { title: string; ending: string };
 }
@@ -115,22 +118,28 @@ export function buildOfflineFilmDraft(input: OfflineFilmDraftInput): OfflineFilm
   const narrativeIdea = instructions.filter(clause => !ambience.includes(clause)).join('; ') || idea;
   const location = inferLocation(`${narrativeIdea} ${input.genre}`);
   const character = input.characterDescription?.trim();
-  const authoredBeats: { action: string; narration: string[]; dialogue: string[]; sounds: string[] }[] = [];
+  const createBeat = (action = '') => ({ action, narration: [] as string[], dialogue: [] as string[], sounds: [] as string[], roles: emptyOfflineRoleBeat() });
+  const authoredBeats: ReturnType<typeof createBeat>[] = [];
+  const parseRoleDirective = input.roleCast === undefined ? undefined : createOfflineRoleDirection(input.roleCast, input.roleDialogue === true && !input.fullClipMode);
   for (const clause of instructions.filter(item => !ambience.includes(item))) {
+    const current = authoredBeats.at(-1) ?? createBeat();
+    if (parseRoleDirective?.(clause, current.roles)) {
+      if (!authoredBeats.length) authoredBeats.push(current);
+      continue;
+    }
     const directive = /^(Erzähler|Dialog|Geräusch|Ton):\s*(.+)$/iu.exec(clause);
     if (!directive) {
-      authoredBeats.push({ action: clause, narration: [], dialogue: [], sounds: [] });
+      authoredBeats.push(createBeat(clause));
     } else {
-      const current = authoredBeats.at(-1) ?? { action: '', narration: [], dialogue: [], sounds: [] };
       if (!authoredBeats.length) authoredBeats.push(current);
       switch (directive[1].toLowerCase()) {
-        case 'erzähler': current.narration.push(directive[2]); break;
-        case 'dialog': current.dialogue.push(directive[2]); break;
+        case 'erzähler': current.narration.push(directive[2]); current.roles.ordered.push({speakerId:'narrator',text:directive[2]}); break;
+        case 'dialog': current.dialogue.push(directive[2]); current.roles.ordered.push({speakerId:null,text:directive[2]}); break;
         default: current.sounds.push(directive[2]);
       }
     }
   }
-  const structuredPrompt = authoredBeats.length > 1 || authoredBeats.some(beat => beat.narration.length || beat.dialogue.length || beat.sounds.length);
+  const structuredPrompt = authoredBeats.length > 1 || authoredBeats.some(beat => beat.narration.length || beat.dialogue.length || beat.sounds.length || beat.roles.named || beat.roles.visible !== undefined);
   const scenes = Array.from({ length: sceneCount }, (_, index): OfflineFilmDraftScene => {
     const beatIndex = sceneCount <= STORY_BEATS.length
       ? Math.round(index * (STORY_BEATS.length - 1) / (sceneCount - 1))
@@ -158,17 +167,23 @@ export function buildOfflineFilmDraft(input: OfflineFilmDraftInput): OfflineFilm
     const authoredDialogue = assigned.flatMap(part => part.dialogue).join(' ');
     const authoredNarration = assigned.flatMap(part => part.narration).join(' ');
     const dialogue = authoredDialogue || (!structuredPrompt && index > 0 && 'dialogue' in beat ? beat.dialogue : '');
-    const speech = { narrationText: authoredNarration || (dialogue ? '' : narration), dialogueText: dialogue };
+    const roleScene = resolveOfflineRoleScene(assigned.map(part => part.roles));
+    const speech = roleScene?.kind === 'dialogue'
+      ? { narrationText: roleScene.narrationText, dialogueText: roleScene.dialogueText, speechTurns: roleScene.speechTurns }
+      : { narrationText: authoredNarration || (dialogue ? '' : narration), dialogueText: dialogue };
     const sounds = assigned.flatMap(part => part.sounds);
     return {
       title, location: structuredPrompt ? sceneLocation : location,
       timeOfDay: index % 3 === 0 ? 'Nacht' : index % 3 === 1 ? 'Dämmerung' : 'Früher Morgen',
       durationSec: sceneDuration,
       cameraMovement: beat.camera,
+      ...(roleScene && { characterIds: roleScene.characterIds }),
       ...speech,
       subtitleText: sceneSpeechText(speech), soundCue: [...ambience, ...(sounds.length ? sounds : [beat.sound])].join('; '),
       imagePrompt: `Cinematic storyboard frame, ${sceneIdea}, ${structuredPrompt ? sceneLocation : location}, ${input.genre}, atmospheric lighting, coherent visual composition${character ? `, consistent character: ${character}` : ''}`,
-      videoPrompt: `${action ? action + '. ' : ''}${beat.action}. ${beat.camera}. Renderstil: Figur 2D.`,
+      videoPrompt: roleScene?.kind === 'dialogue'
+        ? `${action ? action + '. ' : ''}${roleScene.visibleSpeech ? 'Eine sichtbare Figur spricht. ' : ''}${beat.camera}. Renderstil: Figur 2D.`
+        : `${action ? action + '. ' : ''}${beat.action}. ${beat.camera}. Renderstil: Figur 2D.`,
     };
   });
   const title = idea.split(/[.!?]/)[0].slice(0, 72) || 'ZERO Offline Film';

@@ -7,6 +7,7 @@ import { handleCpuMp4Upload } from './server/cpuMp4Http.ts';
 import { resolveFilmDirectorDraft, resolveFilmDirectorMode } from './server/offlineFilmDraft.ts';
 import { isDataFilmIdea } from './lib/dataFilm.mjs';
 import { directorSceneCount, prepareDirectorTimeline, resolveDirectorShotCast, generateDirectorSceneImages } from './server/filmDirectorProduction.ts';
+import { prepareLocalStoryboardTools } from './src/zero/intelligence/storyboardTool.ts';
 import { generateDirectorDraftInBatches, DIRECTOR_BATCH_MAX_TOKENS } from './server/filmDirectorBatch.ts';
 import { createFilmTextSession, type FilmTextAttempt } from './server/filmDirectorExecution.ts';
 import { FILM_STYLES, applyFilmStyle, sceneFilmStyles } from './lib/filmStyleIntent.ts';
@@ -2862,6 +2863,7 @@ app.post('/api/film/direct', asyncRoute(async (req, res) => {
       { idea, genre, targetDurationSec, fullClipMode,
         characterDescription: char?.consistencyPrompt, previousEpisode,
         roleDialogue,
+        roleCast: offlineOnly && !fullClipMode ? cast.map(({ id, name }) => ({ id, name })) : undefined,
       }, offlineOnly, () => generateDirectorDraftInBatches<FilmDirectorDraft>(sceneCount, targetDurationSec, fullClipMode ? 10 : 1200, async batch => {
     const modelResponse = await generateFreeFilmDirectorText({
       db, session: directorTextSession,
@@ -3001,6 +3003,15 @@ Die ${batch.count} durationSec-Werte dieses Abschnitts müssen exakt ${batch.dur
 
     const imageGenerationWarnings: string[] = [];
     if (offlineDraftWarning) imageGenerationWarnings.push(offlineDraftWarning);
+    const localStoryboard = prepareLocalStoryboardTools(mappedScenes, {
+      fullClipMode, offlineOnly, generateImages, styles: specification.styles,
+      styleSource: specification.styleSource, excludedStyles: specification.excludedStyles,
+    });
+    mappedScenes = localStoryboard.scenes;
+    const localTools = localStoryboard.counts;
+    if (Object.values(localTools).some(Boolean)) imageGenerationWarnings.push(
+      `Lokale Figurenregie: ${localTools['figure-2d']} 2D-, ${localTools['stage-3d']} 3D- und ${localTools['ensemble-3d']} Zweifiguren-Szene(n) vorbereitet. Prozedurale Browser-Animation, keine neuronale Videogenerierung.`,
+    );
     if (fullClipMode && specification.aspectRatio === '16:9') imageGenerationWarnings.push('Der MP4-Export nutzt 16:9. Die vorhandenen LTX-Adapter verwenden feste Generierungsformate; native Querformat-Generierung ist nicht bestätigt.');
     if (filmStyle.styles.length > 1) {
       const ambiguous = mappedScenes.filter(scene => {
