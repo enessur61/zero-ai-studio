@@ -177,7 +177,7 @@ export function drawNarrativeScene3d(ctx:CanvasRenderingContext2D,width:number,h
   const x=placement?.x??(action==='walk'?-0.5+0.76*travel:action==='door'?doorRig.actorX:0);
   const z=placement?.z??(action==='walk'?0.9-0.7*travel:action==='door'?doorRig.actorZ:0);
   const costume=stageCostume(actorKey ? (placement?ensembleAccent(actorKey):narrativeCostumeAccent(actorKey)) : undefined);
-  const expression=placement?ensembleExpression(ensembleVoice,actorKey):1;
+  const expression=placement||action==='speak'?ensembleExpression(ensembleVoice,actorKey):1;
   const authoredBody=/(?:Körperspur(?: HD)?|Sprechgestik):/iu.test(actorContext);
   const authoredFace=/Mimikspur:/iu.test(actorContext);
   const gesture=speechGesture(actorContext,action,actorMouth);

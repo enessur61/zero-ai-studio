@@ -147,7 +147,10 @@
         "lib/castPcmDecode.mjs",
         "lib/castPcmDecode.d.mts",
         "tests/castPcmDecode.test.mjs",
-        "tests/qwenCompletedMix.test.mjs"
+        "tests/qwenCompletedMix.test.mjs",
+        "lib/castActorFrames.mjs",
+        "lib/castActorFrames.d.mts",
+        "tests/castActorFrames.test.mjs"
       ],
       "tests": [
         "tests/cpuMp4Selection.test.ts",
@@ -188,7 +191,8 @@
         "tests/castFitClock.test.mjs",
         "tests/castDialogueDirection.test.mjs",
         "tests/castPcmDecode.test.mjs",
-        "tests/qwenCompletedMix.test.mjs"
+        "tests/qwenCompletedMix.test.mjs",
+        "tests/castActorFrames.test.mjs"
       ]
     },
     {
@@ -230,7 +234,10 @@
         "lib/castPcmDecode.mjs",
         "lib/castPcmDecode.d.mts",
         "tests/castPcmDecode.test.mjs",
-        "tests/qwenCompletedMix.test.mjs"
+        "tests/qwenCompletedMix.test.mjs",
+        "lib/castActorFrames.mjs",
+        "lib/castActorFrames.d.mts",
+        "tests/castActorFrames.test.mjs"
       ],
       "after": [
         "prompt",
@@ -253,7 +260,8 @@
         "tests/castFitClock.test.mjs",
         "tests/castDialogueDirection.test.mjs",
         "tests/castPcmDecode.test.mjs",
-        "tests/qwenCompletedMix.test.mjs"
+        "tests/qwenCompletedMix.test.mjs",
+        "tests/castActorFrames.test.mjs"
       ]
     },
     {
@@ -349,7 +357,10 @@
         "lib/castPcmDecode.mjs",
         "lib/castPcmDecode.d.mts",
         "tests/castPcmDecode.test.mjs",
-        "tests/qwenCompletedMix.test.mjs"
+        "tests/qwenCompletedMix.test.mjs",
+        "lib/castActorFrames.mjs",
+        "lib/castActorFrames.d.mts",
+        "tests/castActorFrames.test.mjs"
       ],
       "tests": [
         "tests/filmVoicePreparation.test.ts",
@@ -374,7 +385,8 @@
         "tests/castFitClock.test.mjs",
         "tests/castDialogueDirection.test.mjs",
         "tests/castPcmDecode.test.mjs",
-        "tests/qwenCompletedMix.test.mjs"
+        "tests/qwenCompletedMix.test.mjs",
+        "tests/castActorFrames.test.mjs"
       ]
     },
     {

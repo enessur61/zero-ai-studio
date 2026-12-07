@@ -3,12 +3,13 @@ import { paintLocalShot, singleSceneCharacterKey } from './localShotComposition.
 import { compileLocalEdit, focusedCover, localTransitionKind, localRhythmFrames, drawLocalTransition, type LocalFocus } from './localSceneEdit.mjs';
 import { compileVisualEffects, drawVisualEffects, type VisualEffectPlan } from './proceduralMedia.mjs';
 import { isSceneAmbience, renderSceneSoundBed, planSceneSound, resolveSceneSounds, SCENE_SOUND_SAMPLE_RATE, type SceneSound } from './sceneSound.ts';
-import { cinematicCamera, hasActorDialogue, mouthAtFrame, speechMouthFrames, sceneTransitionAlphas } from './cinematicMotion.ts';
+import { cinematicCamera, hasActorDialogue, mouthAtFrame, speechMouthFrames, smoothSpeechMouthFrames, sceneTransitionAlphas } from './cinematicMotion.ts';
 import { planSceneEdit } from './filmStyleIntent.ts';
 import { sceneSpeechText, castSpeechSignature, CAST_VOICE_MODEL } from './sceneSpeech.ts';
 import { castCaptionWindows } from './castCaptionWindows.mjs';
 import { castFrameVoice, type CastPlaybackClock } from './castTimeline.mjs';
 import { decodeCastPlayback } from './castPcmDecode.mjs';
+import { castActorFrames, localCastActorId } from './castActorFrames.mjs';
 import { compileEnsemble, ensembleSingleSpeaker, type EnsembleVoice } from './ensembleStage.mjs';
 import { resolveNarrativeAction } from './narrativeActionMotion.ts';
 import { narratorSceneGain, narratorDirectionForScene, actorDirectionForLine, type NarratorDirection } from './narratorDirection.ts';
@@ -515,13 +516,15 @@ export async function renderTimelineVideo(
             const voiceUrl = sc.audioDataUrl;
             const spoken = sceneSpeechText(sc);
             const ensembleEligible = Boolean(!options.requireFullSceneClips && !sc.videoUrl && !sc.imageUrl && sc.speechTurns?.length && compileEnsemble(sc.videoPrompt,sc.characterIds,resolveNarrativeAction(sc.videoPrompt)));
+            const singleCastActor=localCastActorId(sc,resolveNarrativeAction(sc.videoPrompt),options.requireFullSceneClips);
+            const localCast=ensembleEligible||Boolean(singleCastActor);
             const spokenCaption = Boolean(spoken.trim()) && (sc.subtitleText?.trim() || spoken).replace(/\s+/gu, ' ') === spoken.replace(/\s+/gu, ' ');
             const castMetadata=sc.speechTurns?.length && sc.voiceover?.modelId===CAST_VOICE_MODEL &&
               sc.voiceover.castSignature===castSpeechSignature(sc.speechTurns) && sc.voiceover.sourceText===spoken
               ? sc.voiceover.castTimeline:undefined;
             const decoded = await loadOptionalSceneMedia(
-              async () => castMetadata && (ensembleEligible||spokenCaption)
-                ? decodeCastPlayback(activeAudioCtx,castMetadata,sc.speechTurns,voiceUrl,voiceDecoder.decode,ensembleEligible,renderSignal)
+              async () => castMetadata && (localCast||spokenCaption)
+                ? decodeCastPlayback(activeAudioCtx,castMetadata,sc.speechTurns,voiceUrl,voiceDecoder.decode,localCast,renderSignal)
                 : {buffer:await voiceDecoder.decode(voiceUrl,renderSignal),timeline:undefined},
               renderSignal,
               () => mediaWarnings.push(`Sprecheraufnahme „${sc.title}“ konnte nicht dekodiert werden – diese Szene bleibt ohne Sprecher-Audio.`),
@@ -576,11 +579,18 @@ export async function renderTimelineVideo(
                 const captions=castCaptionWindows(castTimeline,voiceTiming,sc.speechTurns,timing.frameCount,fps);
                 if(captions)castCaptionsByScene.set(sceneIndex,captions);
               }
-              if (actorDialogue || ensembleSpeaker || (ensembleEligible&&castTimeline) || spokenCaption) {
-                const frames = speechMouthFrames(fittedBuffer, voiceTiming.durationSec, voiceTiming.playbackRate, fps, voiceTiming.sourceOffsetSec);
-                if (actorDialogue) voiceMouthByScene.set(sceneIndex, frames);
-                if (ensembleEligible&&castTimeline) {
-                  ensembleMouthByScene.set(sceneIndex,{timeline:castTimeline,timing:voiceTiming,ids:sc.characterIds,frames,
+              if (actorDialogue || ensembleSpeaker || (localCast&&castTimeline) || spokenCaption) {
+                const exactRolePath=Boolean(localCast&&castTimeline);
+                const frames = speechMouthFrames(fittedBuffer, voiceTiming.durationSec, voiceTiming.playbackRate, fps, voiceTiming.sourceOffsetSec,!exactRolePath);
+                const roleFrames=exactRolePath&&castTimeline
+                  ? castActorFrames(castTimeline,voiceTiming,frames,fps,sc.characterIds??[],fittedBuffer):undefined;
+                // Preserve the legacy caption/activity envelope and sole-speaker
+                // fallback. The role track has its own same-turn smoothing.
+                if(exactRolePath)smoothSpeechMouthFrames(frames,fps);
+                if (singleCastActor&&roleFrames) voiceMouthByScene.set(sceneIndex,roleFrames);
+                else if (actorDialogue) voiceMouthByScene.set(sceneIndex, frames);
+                if (castTimeline&&(ensembleEligible||(singleCastActor&&roleFrames))) {
+                  ensembleMouthByScene.set(sceneIndex,{timeline:castTimeline,timing:voiceTiming,ids:sc.characterIds,frames:roleFrames??frames,
                     directions:sc.speechTurns?.map(turn=>actorDirectionForLine(sc,turn.text))});
                 }
                 else if (ensembleSpeaker) ensembleMouthByScene.set(sceneIndex,{speakerId:ensembleSpeaker,frames});

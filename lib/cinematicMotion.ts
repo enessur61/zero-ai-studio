@@ -8,7 +8,7 @@ export interface SpeechSamples {
 }
 
 /** Compact frame-aligned amplitude cues, not phoneme or speaker recognition. */
-export function speechMouthFrames(buffer: SpeechSamples, durationSec: number, playbackRate: number, fps: number, sourceOffsetSec = 0): Float32Array {
+export function speechMouthFrames(buffer: SpeechSamples, durationSec: number, playbackRate: number, fps: number, sourceOffsetSec = 0, smooth = true): Float32Array {
   if (!Number.isFinite(durationSec) || durationSec <= 0 || durationSec > 1200 ||
       !Number.isFinite(playbackRate) || playbackRate <= 0 || playbackRate > 1.15 ||
       !Number.isFinite(sourceOffsetSec) || sourceOffsetSec < 0 ||
@@ -40,11 +40,17 @@ export function speechMouthFrames(buffer: SpeechSamples, durationSec: number, pl
     }
     out[frame] = Math.max(0, Math.min(1, (rms - 0.012) * 5));
   }
+  if (smooth) smoothSpeechMouthFrames(out, fps);
+  return out;
+}
+
+/** In-place legacy smoothing; verified role envelopes are filtered first. */
+export function smoothSpeechMouthFrames(out: Float32Array, fps: number): void {
   // Suppress one-frame flutter inside active speech only. Keep the first and
   // last active frame of each run, and all silent frames, exactly aligned.
   if (fps >= 20) {
     let previous = out[0];
-    for (let frame = 1; frame + 1 < count; frame++) {
+    for (let frame = 1; frame + 1 < out.length; frame++) {
       const current = out[frame], next = out[frame + 1];
       if (previous > 0 && current > 0 && next > 0) {
         out[frame] = 0.75 * current + 0.125 * (previous + next);
@@ -52,7 +58,6 @@ export function speechMouthFrames(buffer: SpeechSamples, durationSec: number, pl
       previous = current;
     }
   }
-  return out;
 }
 
 interface ActorDialogueScene {

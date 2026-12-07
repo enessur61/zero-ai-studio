@@ -1,5 +1,6 @@
 import { actorBodyAt, motionLimb2d, actorPhonemeAt, groundContactMode, groundedLimb2d } from './actorMotionTrack.mjs';
 import { actorFaceAt } from './actorFaceTrack.mjs';
+import { ensembleExpression, type EnsembleVoice } from './ensembleStage.mjs';
 import { speechGesture } from './cinematicPerformance.mjs';
 import { jointOrLegacy, usesJointRig } from './proceduralMedia.mjs';
 import { actorWalkTrack, resolveWalkProfile } from './animationTracks.ts';
@@ -80,7 +81,7 @@ export function narrativeReaction(context: string, progress: number, durationSec
 }
 
 /** Draw a distinct, moving 2D shot instead of a text card for explicit narrative actions. */
-export function drawNarrativeAction(ctx: CanvasRenderingContext2D, width: number, height: number, progress: number, context: string, durationSec = 4, characterKey?: string, mouthOpen = 0, location = '', sceneText = '', paintBackdrop = true): boolean {
+export function drawNarrativeAction(ctx: CanvasRenderingContext2D, width: number, height: number, progress: number, context: string, durationSec = 4, characterKey?: string, mouthOpen = 0, location = '', sceneText = '', paintBackdrop = true, speakerPerformance?: EnsembleVoice): boolean {
   const action = resolveNarrativeAction(context);
   if (!action || !Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) return false;
   const pose = narrativePose(action, progress, durationSec, context);
@@ -91,8 +92,12 @@ export function drawNarrativeAction(ctx: CanvasRenderingContext2D, width: number
   const x = width * (action === 'door' ? 0.53 + 0.03 * doorStage.contact : pose.x), foot = height * (0.86 - pose.bob);
   const s = Math.min(height * pose.size, width * 1.15);
   const reaction = action === 'reaction' ? narrativeReaction(context, progress, durationSec) : { lean: 0, lift: 0, gaze: 0, alert: 0 };
-  const faceTrack = actorFaceAt(context, progress, characterKey && action === 'speak' ? mouthOpen : 0);
-  const body = characterKey ? actorBodyAt(context, progress, action, mouthOpen) : undefined;
+  const expression=action==='speak'?ensembleExpression(speakerPerformance,characterKey):1;
+  const authoredBody=/(?:Körperspur(?: HD)?|Sprechgestik):/iu.test(context);
+  const authoredFace=/Mimikspur:/iu.test(context);
+  const amplitude=Number.isFinite(mouthOpen)?Math.max(0,Math.min(1,mouthOpen*expression)):0;
+  const faceTrack = actorFaceAt(context, progress, characterKey && action === 'speak' ? (authoredFace?mouthOpen:amplitude) : 0);
+  const body = characterKey ? actorBodyAt(context, progress, action, authoredBody?mouthOpen:amplitude) : undefined;
   const ground = body ? groundContactMode(context, action) : undefined;
   const upperX = x + s * (reaction.lean + (body?.lean ?? 0) * 0.10), headX = upperX + s * (reaction.gaze + (faceTrack?.head ?? 0) * 0.035);
   const crouch = s * (body?.crouch ?? 0) * 0.10;

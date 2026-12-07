@@ -144,7 +144,7 @@ export function drawProceduralScene(input: ProceduralSceneInput): void {
   const actor2d = /Renderstil:\s*Figur 2D\./i.test(actionText);
   const indoor = /(flur|corridor|hallway|wohnung|apartment|tür|tuer|door|zimmer|room|küche|kitchen)/i.test(context);
   if (indoor && (actor2d || theme === 'mystery' || theme === 'cinematic' || Boolean(characterKey)) &&
-      drawNarrativeAction(ctx, width, height, p, actionText, durationSec, characterKey, mouthOpen, location, sceneText)) {
+      drawNarrativeAction(ctx, width, height, p, actionText, durationSec, characterKey, mouthOpen, location, sceneText, true, ensembleVoice)) {
     ctx.restore();
     return;
   }
@@ -249,7 +249,7 @@ export function drawProceduralScene(input: ProceduralSceneInput): void {
   shade.addColorStop(0, 'rgba(2,5,12,0.02)'); shade.addColorStop(1, 'rgba(2,5,12,0.91)');
   ctx.fillStyle = shade; ctx.fillRect(0, height * 0.38, width, height * 0.62);
 
-  if (actor2d && drawNarrativeAction(ctx, width, height, p, actionText, durationSec, characterKey, mouthOpen, location, sceneText, false)) {
+  if (actor2d && drawNarrativeAction(ctx, width, height, p, actionText, durationSec, characterKey, mouthOpen, location, sceneText, false, ensembleVoice)) {
     ctx.restore();
     return;
   }
