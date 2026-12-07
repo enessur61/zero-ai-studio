@@ -73,11 +73,31 @@ export function createDevicePiperSession(onDownloadProgress?: (label: string, pe
       signal?.throwIfAborted();
       const audioDataUrl = await new Promise<string>((resolve, reject) => {
         const reader = new FileReader();
-        reader.onerror = () => reject(new Error('Die lokale WAV-Aufnahme konnte nicht gelesen werden.'));
-        reader.onload = () => resolve(String(reader.result));
-        reader.readAsDataURL(new Blob([bytes], { type: 'audio/wav' }));
+        let settled = false;
+        const finish = (error?: unknown, result?: string) => {
+          if (settled) return;
+          settled = true;
+          lifetime.removeEventListener('abort', abortRead);
+          reader.onload = reader.onerror = reader.onabort = null;
+          if (error || !result) reject(error ?? new Error('Die lokale WAV-Aufnahme konnte nicht gelesen werden.'));
+          else resolve(result);
+        };
+        const abortRead = () => {
+          finish(signal?.aborted ? signal.reason : new Error('Thorsten benötigte zu lange für diese Aufnahme.'));
+          try { reader.abort(); } catch { /* read already stopped */ }
+        };
+        reader.onerror = () => finish(new Error('Die lokale WAV-Aufnahme konnte nicht gelesen werden.'));
+        reader.onabort = () => finish(new DOMException('Spracherzeugung abgebrochen.', 'AbortError'));
+        reader.onload = () => finish(undefined, typeof reader.result === 'string' && reader.result.startsWith('data:audio/wav;base64,') && reader.result.length > 'data:audio/wav;base64,'.length ? reader.result : undefined);
+        lifetime.addEventListener('abort', abortRead, { once: true });
+        if (lifetime.aborted) abortRead();
+        else {
+          try { reader.readAsDataURL(new Blob([bytes], { type: 'audio/wav' })); }
+          catch (error) { finish(error); }
+        }
       });
       signal?.throwIfAborted();
+      if (timeout.aborted) throw new Error('Thorsten benötigte zu lange für diese Aufnahme.');
       return { audioDataUrl, modelUsed: DEVICE_PIPER_MODEL };
     } catch (error) {
       dispose();
