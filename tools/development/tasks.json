@@ -160,6 +160,7 @@
         "lib/castLoudness.d.mts",
         "tests/castLoudness.test.mjs",
         "tests/castLoudnessIntegration.test.mjs",
+        "tests/castAudioHandoff.test.mjs",
         "lib/castDialogueGap.mjs",
         "lib/castDialogueGap.d.mts",
         "tests/castDialogueGap.test.mjs"
@@ -210,6 +211,7 @@
         "tests/directorExportResume.test.mjs",
         "tests/castLoudness.test.mjs",
         "tests/castLoudnessIntegration.test.mjs",
+        "tests/castAudioHandoff.test.mjs",
         "tests/castDialogueGap.test.mjs"
       ]
     },
@@ -265,6 +267,7 @@
         "lib/castLoudness.d.mts",
         "tests/castLoudness.test.mjs",
         "tests/castLoudnessIntegration.test.mjs",
+        "tests/castAudioHandoff.test.mjs",
         "lib/castDialogueGap.mjs",
         "lib/castDialogueGap.d.mts",
         "tests/castDialogueGap.test.mjs"
@@ -297,6 +300,7 @@
         "tests/directorExportResume.test.mjs",
         "tests/castLoudness.test.mjs",
         "tests/castLoudnessIntegration.test.mjs",
+        "tests/castAudioHandoff.test.mjs",
         "tests/castDialogueGap.test.mjs"
       ]
     },
@@ -403,6 +407,7 @@
         "lib/castLoudness.d.mts",
         "tests/castLoudness.test.mjs",
         "tests/castLoudnessIntegration.test.mjs",
+        "tests/castAudioHandoff.test.mjs",
         "lib/castDialogueGap.mjs",
         "lib/castDialogueGap.d.mts",
         "tests/castDialogueGap.test.mjs"
@@ -436,6 +441,7 @@
         "tests/productionResumePreflight.test.mjs",
         "tests/castLoudness.test.mjs",
         "tests/castLoudnessIntegration.test.mjs",
+        "tests/castAudioHandoff.test.mjs",
         "tests/castDialogueGap.test.mjs"
       ]
     },

@@ -1,4 +1,5 @@
 import { castMixSpans, castAudioDigest, readCastTimeline } from './castTimeline.mjs';
+import { hasAudioDataUrl } from '../src/zero/core/mediaContracts.ts';
 import { mixVoiceTake } from './voicePerformance.ts';
 import { castSpeechLevel, castRoleTrims } from './castLoudness.mjs';
 import { compactCastGapSeconds } from './castDialogueGap.mjs';
@@ -11,13 +12,39 @@ import { audioBufferToWavBlob } from './localAudioSynth.ts';
 import { fitVideoVoiceTiming, hasUsableVoiceSignal, voiceCaptionWindow } from './videoAudioMix.ts';
 import { inspectVoiceBuffer, inspectVoicePcm } from './voicePcmQuality.ts';
 
-export function audioFileDataUrl(blob: Blob): Promise<string> {
-  return new Promise((resolve, reject) => {
+/** Bound the final audio handoff as well as synthesis. Cancellation is not
+ * permission to discard an accepted provider job or regenerate its take. */
+export async function audioFileDataUrl(blob: Blob, signal?: AbortSignal): Promise<string> {
+  signal?.throwIfAborted();
+  const deadline = AbortSignal.timeout(30_000);
+  const active = signal ? AbortSignal.any([signal, deadline]) : deadline;
+  const result = await new Promise<string>((resolve, reject) => {
     const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result));
-    reader.onerror = () => reject(new Error('Die Sprachaufnahme konnte nicht gelesen werden.'));
-    reader.readAsDataURL(blob);
+    let settled = false;
+    const finish = (error?: unknown, value?: string) => {
+      if (settled) return;
+      settled = true;
+      active.removeEventListener('abort', aborted);
+      reader.onload = reader.onerror = reader.onabort = null;
+      if (error || !value) reject(error ?? new Error('Die Sprachaufnahme konnte nicht gelesen werden.'));
+      else resolve(value);
+    };
+    const aborted = () => {
+      finish(signal?.aborted ? signal.reason : new Error('Zeitlimit beim Lesen der Sprachaufnahme erreicht.'));
+      try { reader.abort(); } catch { /* read already stopped */ }
+    };
+    reader.onload = () => finish(undefined, typeof reader.result === 'string' && hasAudioDataUrl(reader.result) ? reader.result : undefined);
+    reader.onerror = () => finish(new Error('Die Sprachaufnahme konnte nicht gelesen werden.'));
+    reader.onabort = () => finish(new DOMException('Spracherzeugung abgebrochen.', 'AbortError'));
+    active.addEventListener('abort', aborted, { once: true });
+    if (active.aborted) aborted();
+    else {
+      try { reader.readAsDataURL(blob); } catch (error) { finish(error); }
+    }
   });
+  signal?.throwIfAborted();
+  if (deadline.aborted) throw new Error('Zeitlimit beim Lesen der Sprachaufnahme erreicht.');
+  return result;
 }
 
 /** Rank only channels with a usable changing signal. Capped energy prevents
@@ -139,7 +166,7 @@ export async function renderFilmCast(
       samples[cursor + clip.length - 1 - i] *= gain;
     }
   }
-  const audioDataUrl = await audioFileDataUrl(audioBufferToWavBlob(output));
+  const audioDataUrl = await audioFileDataUrl(audioBufferToWavBlob(output), signal);
   signal?.throwIfAborted();
   const audioDigest=await castAudioDigest(audioDataUrl);
   signal?.throwIfAborted();

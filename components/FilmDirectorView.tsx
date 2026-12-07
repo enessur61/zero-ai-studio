@@ -140,7 +140,7 @@ export function FilmDirectorView({
   const requestNarration = async (text: string, direction?: NarratorDirection, signal?: AbortSignal) => {
     if (voiceMode === 'gemini') return { audioDataUrl: await requestGeminiRoleVoice(spokenGermanText(text), 'Charon', signal, direction),
       modelUsed: GEMINI_CAST_TTS_MODEL };
-    if (voiceMode === 'qwen') return { audioDataUrl: await audioFileDataUrl(await generateQwenGermanTake(spokenQwenText(text), 'Ryan', signal)), modelUsed: QWEN_ROLE_MODEL };
+    if (voiceMode === 'qwen') return { audioDataUrl: await audioFileDataUrl(await generateQwenGermanTake(spokenQwenText(text), 'Ryan', signal), signal), modelUsed: QWEN_ROLE_MODEL };
     const generate = voiceMode === 'device' ? synthesizeDevicePiper : voiceMode === 'piper' ? requestPiperVoiceover : synthesizeLocalNarration;
     return generate(spokenGermanText(text), signal);
   };
@@ -880,7 +880,7 @@ export function FilmDirectorView({
           synthesize: async (turn, voice, activeSignal, journal) => {
             if (isCurrentProduction()) setProductionProgress({ percent: 15, label: `ZERO erzeugt die Rollenaufnahme für ${speakerLabel(turn.speakerId)} …` });
             const wav = await generateQwenGermanTake(spokenQwenText(turn.text), voice, activeSignal, fetch, journal);
-            const url = await audioFileDataUrl(wav);
+            const url = await audioFileDataUrl(wav, activeSignal);
             if (!(await measureVoiceDuration?.(url, activeSignal))) throw new Error('Qwen lieferte eine nicht hörbare Rollenaufnahme.');
             return url;
           },
@@ -1438,7 +1438,7 @@ export function FilmDirectorView({
           if (latest.assets.length >= 200) throw new Error('Projekt-Assetlimit erreicht.');
           const label = qwenRoleLabel(turn.speakerId, voice);
           const audio = await generateQwenGermanTake(spokenQwenText(turn.text), voice, signal, fetch, journal);
-          const url = await audioFileDataUrl(audio);
+          const url = await audioFileDataUrl(audio, signal);
           signal.throwIfAborted();
           const saved = await apiRequest<{ asset: ProjectAsset; project: StudioProject }>(
             `/api/projects/${encodeURIComponent(current.id)}/assets`,
@@ -1460,7 +1460,7 @@ export function FilmDirectorView({
         const type = audioTypes[selected.name.split('.').at(-1)?.toLowerCase() ?? ''] ?? selected.type;
         const audio = selected.slice(0, selected.size, type);
         const label = speakerLabel(turn.speakerId);
-        const url = await audioFileDataUrl(audio);
+        const url = await audioFileDataUrl(audio, signal);
         signal.throwIfAborted();
         const { asset, project: updated } = await apiRequest<{ asset: ProjectAsset; project: StudioProject }>(
           `/api/projects/${encodeURIComponent(current.id)}/assets`,
