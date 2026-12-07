@@ -22,6 +22,8 @@ interface SceneRouteInput {
   hasCharacterDialogue: boolean;
   hasImage: boolean;
   hasVoiceAudio: boolean;
+  /** True only when the persisted film intent permits a separate dialogue track. */
+  allowSeparateTrackWithoutImage?: boolean;
 }
 
 /** All detected styles can be expressed as prompt aesthetics, not native
@@ -41,6 +43,12 @@ export function routeDirectorClip(input: SceneRouteInput): {
   const styles = sceneFilmStyles(input.scene);
   const wantsAudio = directorAudioAllowed(input);
   if (wantsAudio && input.singleActorDialogue) {
+    // A missing image is a local input limitation, not a failed GPU job.
+    // The existing separate-track route is eligible only with an explicitly
+    // permitted downgrade and a complete voice. Never guess lip-sync intent.
+    if (!input.hasImage && input.hasVoiceAudio && input.allowSeparateTrackWithoutImage === true) {
+      return { model: 'ltx23', styles, warning: 'Keine geeignete Bildreferenz für audiogesteuerte Animation. LTX 2.3 erzeugt den KI-Clip mit separater Dialogspur; Lippensynchronisation ist unbestätigt.' };
+    }
     if (!input.hasImage || !input.hasVoiceAudio) throw new Error(`LTX Audio: Bildreferenz und vollständige Sprecheraufnahme für „${input.scene.title}“ erforderlich.`);
     return { model: 'ltx25audio', styles };
   }

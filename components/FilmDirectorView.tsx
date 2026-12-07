@@ -1058,6 +1058,7 @@ export function FilmDirectorView({
                 singleActorDialogue: scene.characterIds?.length === 1 && hasActorDialogue(scene),
                 hasCharacterDialogue,
                 hasImage: Boolean(image), hasVoiceAudio: Boolean(scene.audioDataUrl && voiceTimingContext),
+                allowSeparateTrackWithoutImage: allowSeparateTrack,
               });
               if (wantsLipSync && hasCharacterDialogue && route.model !== 'ltx25audio') {
                 throw new Error(`„${scene.title}“: Angeforderte Lippenanimation benötigt eine einzeln sichtbare sprechende Figur sowie freigegebene Bild- und Audioreferenzen.`);

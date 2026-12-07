@@ -17,6 +17,7 @@ export async function prepareDirectorClipReference(
   signal?: AbortSignal,
   capture = (url: string, duration: number, signal?: AbortSignal) =>
     captureContinuationFrame(url, signal, undefined, undefined, duration),
+  fetcher: typeof fetch = fetch,
 ): Promise<{ image?: Blob; continuesShot: boolean; warning?: string }> {
   signal?.throwIfAborted();
   const cast = [...new Set(scene.characterIds ?? [])];
@@ -24,7 +25,7 @@ export async function prepareDirectorClipReference(
   const portraits = new Set(cast.length === 1 ? characters.filter(character => character.id === cast[0])
     .map(character => character.referenceImageUrl).filter((url): url is string => Boolean(url?.trim())) : []);
   const portrait = portraits.size === 1 ? [...portraits][0] : undefined;
-  const localImage = [scene.imageUrl, portrait].find(url => url && supportedImage(url));
+  let localImage = [scene.imageUrl, portrait].find(url => url && supportedImage(url));
   const previous = scenes[scenes.findIndex(item => item.id === scene.id) - 1];
   const prior = previous && archived.has(previous.id)
     ? precedingClipForContinuity(scenes, scene.id, projectId, archived)
@@ -37,14 +38,23 @@ export async function prepareDirectorClipReference(
       return { image, continuesShot: true };
     } catch (error) {
       signal?.throwIfAborted();
-      if (!localImage) throw error;
-      warning = 'Letztes Schnittbild nicht verfügbar. ZERO verwendet die vorhandene Bildreferenz.';
+      if (!localImage) {
+        // Only a prior clip that passed the exact existing continuity check
+        // may authorize its own saved image as a last-resort local reference.
+        // Do not change successful historical input selection/signatures.
+        const priorImage = previous.imageUrl;
+        if (!priorImage || !supportedImage(priorImage)) throw error;
+        localImage = priorImage;
+        warning = 'Letztes Schnittbild nicht verfügbar. ZERO verwendet die gespeicherte Bildreferenz der passenden Vorgängerszene; exakte Bildfortsetzung ist unbestätigt.';
+      } else {
+        warning = 'Letztes Schnittbild nicht verfügbar. ZERO verwendet die vorhandene Bildreferenz.';
+      }
     }
   }
   if (!localImage) return portraits.size > 1
     ? { continuesShot: false, warning: 'Widersprüchliche Figurenreferenzen im Archiv. ZERO wählt kein beliebiges Porträt.' }
     : { continuesShot: false };
-  const response = await fetch(localImage, { signal, redirect: 'error', credentials: 'same-origin' });
+  const response = await fetcher(localImage, { signal, redirect: 'error', credentials: 'same-origin' });
   if (!response.ok) throw new Error('Die gespeicherte Bildreferenz konnte nicht geladen werden.');
   const image = await response.blob();
   signal?.throwIfAborted();

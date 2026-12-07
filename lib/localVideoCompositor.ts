@@ -589,8 +589,8 @@ export async function renderTimelineVideo(
                 if(exactRolePath)smoothSpeechMouthFrames(frames,fps);
                 if (singleCastActor&&roleFrames) voiceMouthByScene.set(sceneIndex,roleFrames);
                 else if (actorDialogue) voiceMouthByScene.set(sceneIndex, frames);
-                if (castTimeline&&(ensembleEligible||(singleCastActor&&roleFrames))) {
-                  ensembleMouthByScene.set(sceneIndex,{timeline:castTimeline,timing:voiceTiming,ids:sc.characterIds,frames:roleFrames??frames,
+                if (castTimeline&&roleFrames&&localCast) {
+                  ensembleMouthByScene.set(sceneIndex,{timeline:castTimeline,timing:voiceTiming,ids:sc.characterIds,frames:roleFrames,
                     directions:sc.speechTurns?.map(turn=>actorDirectionForLine(sc,turn.text))});
                 }
                 else if (ensembleSpeaker) ensembleMouthByScene.set(sceneIndex,{speakerId:ensembleSpeaker,frames});

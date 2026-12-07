@@ -150,7 +150,8 @@
         "tests/qwenCompletedMix.test.mjs",
         "lib/castActorFrames.mjs",
         "lib/castActorFrames.d.mts",
-        "tests/castActorFrames.test.mjs"
+        "tests/castActorFrames.test.mjs",
+        "tests/directorProductionInputs.test.mjs"
       ],
       "tests": [
         "tests/cpuMp4Selection.test.ts",
@@ -192,7 +193,8 @@
         "tests/castDialogueDirection.test.mjs",
         "tests/castPcmDecode.test.mjs",
         "tests/qwenCompletedMix.test.mjs",
-        "tests/castActorFrames.test.mjs"
+        "tests/castActorFrames.test.mjs",
+        "tests/directorProductionInputs.test.mjs"
       ]
     },
     {
@@ -237,7 +239,8 @@
         "tests/qwenCompletedMix.test.mjs",
         "lib/castActorFrames.mjs",
         "lib/castActorFrames.d.mts",
-        "tests/castActorFrames.test.mjs"
+        "tests/castActorFrames.test.mjs",
+        "tests/directorProductionInputs.test.mjs"
       ],
       "after": [
         "prompt",
@@ -261,7 +264,8 @@
         "tests/castDialogueDirection.test.mjs",
         "tests/castPcmDecode.test.mjs",
         "tests/qwenCompletedMix.test.mjs",
-        "tests/castActorFrames.test.mjs"
+        "tests/castActorFrames.test.mjs",
+        "tests/directorProductionInputs.test.mjs"
       ]
     },
     {
