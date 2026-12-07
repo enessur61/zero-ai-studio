@@ -243,14 +243,17 @@
         "lib/directorClipReference.ts",
         "tests/directorPortraitIdentity.test.ts",
         "lib/sceneClipContinuity.ts",
-        "tests/sceneClipContinuity.test.ts"
+        "tests/sceneClipContinuity.test.ts",
+        "tests/cutReferenceCoverage.test.mjs"
       ],
       "tests": [
         "tests/continuityRoutes.test.ts",
         "tests/continuity.test.ts",
         "tests/sceneClipContinuity.test.ts",
         "tests/directorPortraitIdentity.test.ts",
-        "tests/hybridNarrationContinuity.test.ts"
+        "tests/hybridNarrationContinuity.test.ts",
+        "tests/cutReferenceCoverage.test.mjs",
+        "tests/videoStudioClipReview.test.mjs"
       ]
     },
     {
@@ -348,7 +351,10 @@
         "src/zero/workspace/TaskCenter.tsx",
         "components/FilmDirectorView.tsx",
         "tests/zeroTaskCenter.integration.test.mjs",
-        "components/VideoStudioView.tsx"
+        "components/VideoStudioView.tsx",
+        "lib/videoStudioClipReview.mjs",
+        "lib/videoStudioClipReview.d.mts",
+        "tests/videoStudioClipReview.test.mjs"
       ],
       "tests": [
         "tests/zeroTaskCenter.integration.test.mjs",
@@ -360,7 +366,9 @@
         "tests/videoStudioViewReact.integration.test.mjs",
         "tests/denseCharacterMotion.test.mjs",
         "tests/ensembleStage.test.mjs",
-        "tests/ensembleRenderer.test.mjs"
+        "tests/ensembleRenderer.test.mjs",
+        "tests/videoStudioClipReview.test.mjs",
+        "tests/cutReferenceCoverage.test.mjs"
       ]
     },
     {

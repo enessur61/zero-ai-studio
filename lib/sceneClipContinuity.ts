@@ -38,6 +38,7 @@ export async function captureContinuationFrame(
   createVideo = () => document.createElement('video'),
   createCanvas = () => document.createElement('canvas'),
   cutDurationSec = Infinity,
+  requireCoverage = false,
 ): Promise<Blob> {
   signal?.throwIfAborted();
   const deadline = AbortSignal.timeout(15000);
@@ -70,6 +71,7 @@ export async function captureContinuationFrame(
     active.throwIfAborted();
     const { duration, videoWidth: width, videoHeight: height } = video;
     if (video.error || !Number.isFinite(duration) || duration <= 0 || !Number.isInteger(width) || !Number.isInteger(height) || width <= 0 || height <= 0) throw new Error('Vorheriger Szenenclip hat keine gültige Timeline.');
+    if (requireCoverage && (!Number.isFinite(cutDurationSec) || cutDurationSec <= 0 || duration + 1e-6 < cutDurationSec)) throw new Error('Vorheriger Szenenclip deckt den Schnitt nicht ab. Bildfortsetzung deaktivieren oder passenden Clip wählen.');
     const cutEnd = Math.min(duration, cutDurationSec);
     if (!Number.isFinite(cutEnd) || cutEnd <= 0) throw new Error('Das Schnittende der vorherigen Szene ist ungültig.');
     const target = cutEnd - Math.min(0.05, cutEnd / 2);

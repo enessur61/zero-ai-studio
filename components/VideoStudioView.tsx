@@ -14,6 +14,8 @@ import { MAX_VIDEO_DURATION_SEC } from '../server/filmLimits.ts';
 import type { FilmScene, StudioProject } from '../types/zero.ts';
 import { deleteSceneVideoClip, loadSceneVideoClip, saveSceneVideoClip } from '../lib/sceneVideoStore.ts';
 import { importSceneClip } from '../lib/sceneClipImport.ts';
+import { inspectVideoFrames } from '../lib/clipQuality.ts';
+import { reviewStudioClip, captureStudioCutReference } from '../lib/videoStudioClipReview.mjs';
 import { generateZeroGpuVideo } from '../lib/zeroGpuVideo.ts';
 import { captureContinuationFrame, precedingClipForContinuity } from '../lib/sceneClipContinuity.ts';
 import { generateMissingSceneClips, sceneCharacterSeed, type ZeroGpuModel } from '../lib/zeroGpuContracts.ts';
@@ -795,16 +797,18 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
     setError(null);
     let completed = 0;
     let continued = 0;
+    let shortClips = 0;
     const archivedDuringBatch = new Map<string, string>();
     try {
       const process = async (scene: FilmScene) => {
         if (!current()) throw new DOMException('Projekt gewechselt.', 'AbortError');
         let clip = file;
+        let continuedShot = false;
         if (model) {
           const previousClip = continueSceneClips && model !== 'sadtalker'
             ? precedingClipForContinuity(scenes, scene.id, projectId, archivedDuringBatch) : undefined;
           const image = previousClip
-            ? await captureContinuationFrame(previousClip, controller.signal)
+            ? await captureStudioCutReference(scenes, scene.id, previousClip, controller.signal, captureContinuationFrame)
             : scene.imageUrl && /^data:image\/(?:jpeg|png|webp);base64,/i.test(scene.imageUrl)
               ? await (await fetch(scene.imageUrl, { signal: controller.signal })).blob() : undefined;
           if (!current()) throw new DOMException('Projekt gewechselt.', 'AbortError');
@@ -813,9 +817,11 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
           const motion = scene.videoPrompt.replace(/Renderstil:\s*Figur 2D\./gi, '');
           const prompt = [previousClip ? 'Continue the motion naturally from the reference frame. Preserve character identity, clothing, location and lighting.' : image ? 'Preserve the reference character identity, clothing and visual style.' : '', motion, scene.imagePrompt, scene.location].filter(Boolean).join('. ').trim().slice(0, 2000);
           clip = await generateZeroGpuVideo({ model, prompt, image, audio, seed: sceneCharacterSeed(scene.characterIds ?? [], scene.id) }, controller.signal);
-          if (previousClip) continued++;
+          continuedShot = Boolean(previousClip);
         }
         if (!current() || !clip) throw new DOMException('Clip nicht mehr aktuell.', 'AbortError');
+        const review = await reviewStudioClip(clip, scene.durationSec, controller.signal, inspectVideoFrames);
+        if (!current()) throw new DOMException('Clip nicht mehr aktuell.', 'AbortError');
         const asset = await importSceneClip(projectId, scene.id, clip, controller.signal, fetch, undefined,
           model && model !== 'sadtalker' ? 'ltx' : 'import');
         if (!current()) throw new DOMException('Projekt gewechselt.', 'AbortError');
@@ -825,7 +831,9 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
         setVideoHistory(previous => [asset, ...previous.filter(item => item.id !== asset.id)]);
         setResult(null);
         completed++;
-        setClipNotice(`${completed} Clip(s) archiviert; ${continued} mit Bildreferenz aus dem vorherigen Clip. Nahtlose Bewegung und Lippensynchronisation noch nicht bestätigt.`);
+        if (continuedShot) continued++;
+        if (review.short) shortClips++;
+        setClipNotice(`${completed} Clip(s) mit Frame-Stichprobe archiviert; ${continued} mit Bildreferenz vom vorherigen Schnittende.${shortClips ? ` ${shortClips} Clip(s) kürzer als ihre Szene; lokale Wiederholung möglich, keine vollständigen Szenenclips.` : ''} Nahtlose Bewegung und Lippensynchronisation noch nicht bestätigt.`);
       };
       if (selectedScene) await process(selectedScene);
       else await generateMissingSceneClips(scenes, process, controller.signal);
