@@ -69,7 +69,9 @@
         "lib/localCharacterMotion.mjs",
         "lib/localCharacterMotion.d.mts",
         "src/zero/intelligence/storyboardTool.ts",
-        "lib/directorMotionPrompt.ts"
+        "lib/directorMotionPrompt.ts",
+        "src/zero/intelligence/filmMediaRouter.ts",
+        "tests/filmMediaRouter.test.mjs"
       ],
       "tests": [
         "tests/filmStyleIntent.test.ts",
@@ -87,7 +89,8 @@
         "tests/ensembleBlocking.test.mjs",
         "tests/fullSceneProduction.test.mjs",
         "tests/directorDraftImages.test.ts",
-        "tests/spatialInteraction.integration.test.mjs"
+        "tests/spatialInteraction.integration.test.mjs",
+        "tests/filmMediaRouter.test.mjs"
       ]
     },
     {
@@ -453,7 +456,8 @@
         "tests/importedMotionPlayback.test.mjs",
         "tests/localCharacterMotion.test.mjs",
         "tests/localMotionArchiveStore.test.mjs",
-        "tests/fullSceneProduction.test.mjs"
+        "tests/fullSceneProduction.test.mjs",
+        "tests/filmMediaRouter.test.mjs"
       ]
     },
     {
