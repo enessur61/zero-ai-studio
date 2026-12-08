@@ -43,18 +43,21 @@ const incompatible = /Raumweg:|Ensemble:|Rolle [12] |Körperspur(?: HD)?:|Bewegu
 export function prepareLocalStoryboardTools<T extends Scene>(scenes: T[], options: Options): {scenes: T[]; counts: Record<Tool, number>} {
   const counts: Record<Tool, number> = {'figure-2d':0,'stage-3d':0,'ensemble-3d':0};
   const unchanged = { scenes, counts };
-  if (options.fullClipMode || (!options.offlineOnly && options.newModelDraft !== true) || options.generateImages || options.styleSource !== 'explicit' || options.styles.length !== 1 ||
+  if (options.fullClipMode || (!options.offlineOnly && options.newModelDraft !== true) || options.generateImages || options.styleSource !== 'explicit' || !options.styles.length ||
       !Array.isArray(scenes) || !scenes.length || scenes.length > MAX_SCENES || Array.from(scenes).some(scene => !scene || typeof scene.id !== 'string' || !scene.id.trim()) ||
       new Set(scenes.map(scene => scene.id)).size !== scenes.length) return unchanged;
-  const style = options.styles[0];
-  if (!['cartoon','3d-cgi'].includes(style) || options.excludedStyles.includes(style)) return unchanged;
-  const render = style === 'cartoon' ? 'Figur 2D' : 'Raum 3D';
+  const allowedStyles = options.styles.filter(style => ['cartoon', '3d-cgi'].includes(style) && !options.excludedStyles.includes(style));
+  if (!allowedStyles.length) return unchanged;
   const planned = scenes.map(scene => {
     let prompt = scene.videoPrompt;
     if (scene.imageUrl || scene.videoUrl || !Number.isFinite(scene.durationSec) || scene.durationSec <= 0 || scene.durationSec > 1200 ||
         typeof prompt !== 'string' || !prompt.trim() || prompt.length > MAX_PROMPT || incompatible.test(prompt) ||
         !Array.isArray(scene.characterIds) || ![1,2].includes(scene.characterIds.length) || !Array.from(scene.characterIds).every(idValid) ||
         new Set(scene.characterIds).size !== scene.characterIds.length) return scene;
+    const { styles: canonicalStyles, rest: authored } = leadingFilmStyleDirections(prompt);
+    const style = options.styles.length === 1 ? options.styles[0] : canonicalStyles.length === 1 ? canonicalStyles[0] : undefined;
+    if (!style || !allowedStyles.includes(style) || canonicalStyles.some(id => id !== style)) return scene;
+    const render = style === 'cartoon' ? 'Figur 2D' : 'Raum 3D';
     // Existing authored/contradictory render choices are never overwritten.
     const renderCount = (prompt.match(/Renderstil:/giu) ?? []).length;
     const exactRender = render === 'Figur 2D' ? /(?:^|[.!?]\s+)Renderstil: Figur 2D\.(?:\s|$)/u : /(?:^|[.!?]\s+)Renderstil: Raum 3D\.(?:\s|$)/u;
@@ -65,8 +68,6 @@ export function prepareLocalStoryboardTools<T extends Scene>(scenes: T[], option
     // unambiguous supported action on a newly authored single-actor shot;
     // never reinterpret negative instructions or existing saved projects.
     if (!options.offlineOnly && options.newModelDraft === true) {
-      const { styles: canonicalStyles, rest: authored } = leadingFilmStyleDirections(prompt);
-      if (canonicalStyles.some(id => id !== style)) return scene;
       if (/\b(?:not|never|without|no|doesn['’]t|don['’]t|nicht|kein(?:e|en)?|ohne)\b/iu.test(authored)) return scene;
       if (!action && scene.characterIds.length === 1) {
         const aliases: readonly [RegExp, string][] = [
@@ -85,7 +86,6 @@ export function prepareLocalStoryboardTools<T extends Scene>(scenes: T[], option
     if (scene.characterIds.length === 2) {
       // A clearly authored mutual approach is a separate executable tool.
       // Do not infer motion from the presence of two characters alone.
-      const authored = leadingFilmStyleDirections(prompt).rest;
       const mutualApproach = /(?:\b(?:gehen|laufen|schreiten)\s+aufeinander\s+zu\b|\b(?:walk|walks|walking|step|steps|stepping)\s+towards?\s+each\s+other\b|\b(?:approach|approaches|approaching)\s+each\s+other\b)/iu.test(authored);
       const approach = mutualApproach &&
         !/\b(?:not|never|without|no|doesn['’]t|don['’]t|nicht|kein(?:e|en)?|ohne)\b/iu.test(authored) &&

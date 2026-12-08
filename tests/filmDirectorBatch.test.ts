@@ -96,7 +96,7 @@ test('handoff uses previous accepted shot and real spoken roles, not redundant l
     const value = draft(batch.start, batch.count, batch.durationSec);
     if (batch.start === 1) {
       Object.assign(value.scenes[3], {
-        characterIds: ['elias'], cameraMovement: 'Schwenk Rechts', imagePrompt: 'Black hoodie, blue platform light',
+        characterIds: ['elias'], cameraMovement: 'Schwenk Rechts', productionStyle: 'anime', imagePrompt: 'Black hoodie, blue platform light',
         speechTurns: [{speakerId:'narrator',text:'Die Uhr steht still.'}, {speakerId:'elias',text:'Wer ist da?',audioAssetId:'private_take',geminiVoice:'Charon'}],
         narrationText: 'LEGACY_DUPLICATE', dialogueText: 'LEGACY_DIALOGUE',
       });
@@ -106,6 +106,7 @@ test('handoff uses previous accepted shot and real spoken roles, not redundant l
       assert.equal(handoff.previous.title, 'Szene 4');
       assert.deepEqual(handoff.previous.characterIds, ['elias']);
       assert.equal(handoff.previous.cameraMovement, 'Schwenk Rechts');
+      assert.equal(handoff.previous.productionStyle, 'anime');
       assert.equal(handoff.previous.imagePrompt, 'Black hoodie, blue platform light');
       assert.deepEqual(handoff.previous.speechTurns, [{speakerId:'narrator',text:'Die Uhr steht still.'}, {speakerId:'elias',text:'Wer ist da?'}]);
       assert.doesNotMatch(batch.context, /LEGACY_DUPLICATE|LEGACY_DIALOGUE|private_take|Charon/);

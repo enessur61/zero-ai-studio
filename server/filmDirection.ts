@@ -4,8 +4,9 @@ import type { CharacterProfile, FilmScene, StudioProject } from '../src/types/ze
 import { createSceneVersion, eventKnowledgeConflicts } from './continuity.ts';
 
 const CAMERA_MOVEMENTS: readonly FilmScene['cameraMovement'][] = ['Statisch', 'Langsamer Zoom-In', 'Sanfter Zoom-Out', 'Schwenk Links', 'Schwenk Rechts', 'Vertikaler Tilt'];
-export function resolveFilmCameraMovement(value: unknown, sceneIndex: number): FilmScene['cameraMovement'] {
+export function resolveFilmCameraMovement(value: unknown, sceneIndex: number, styleDefault?: FilmScene['cameraMovement']): FilmScene['cameraMovement'] {
   if (typeof value === 'string' && CAMERA_MOVEMENTS.includes(value as FilmScene['cameraMovement'])) return value as FilmScene['cameraMovement'];
+  if (styleDefault) return styleDefault;
   const safeIndex = Number.isSafeInteger(sceneIndex) ? sceneIndex : 0;
   const fallbackIndex = ((safeIndex % CAMERA_MOVEMENTS.length) + CAMERA_MOVEMENTS.length) % CAMERA_MOVEMENTS.length;
   return CAMERA_MOVEMENTS[fallbackIndex];

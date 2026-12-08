@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { detectFilmStyleIntent, applyFilmStyle, FILM_STYLES } from '../lib/filmStyleIntent.ts';
+import { detectFilmStyleIntent, applyFilmStyle, filmStyleDraftPolicy, FILM_STYLES, sceneFilmStyles } from '../lib/filmStyleIntent.ts';
+import { resolveFilmCameraMovement } from '../server/filmDirection.ts';
 const cases = [
   ['Realfilm', 'live-action'], ['Fotorealistisches CGI', 'photoreal-cgi'], ['Anime-Serie', 'anime'],
   ['Zeichentrick', 'cartoon'], ['3D-Animation / CGI', '3d-cgi'], ['2D/3D-Hybrid-Animation', 'hybrid-2d-3d'],
@@ -44,6 +45,29 @@ test('mixed film assigns only a clearly recognized scene style', () => {
   assert.deepEqual(applyFilmStyle(result, intent), result);
   const ambiguous = { imagePrompt: 'Anime detective', videoPrompt: 'Realfilm detective runs' };
   assert.equal(applyFilmStyle(ambiguous, intent), ambiguous);
+});
+
+test('all fifteen production styles reach both media prompts and have camera fallbacks', () => {
+  const allStyles = FILM_STYLES.map(style => style.id);
+  const all = { version: 1 as const, styles: allStyles, direction: '' };
+  const draft = { imagePrompt: 'Night train', videoPrompt: 'Train passes the signal.' };
+  for (const id of allStyles) {
+    const policy = filmStyleDraftPolicy(id);
+    const planned = applyFilmStyle(draft, all, id);
+    assert.deepEqual(sceneFilmStyles(planned), [id]);
+    assert.ok(planned.videoPrompt.endsWith(draft.videoPrompt), id);
+    assert.ok(planned.imagePrompt.endsWith(draft.imagePrompt), id);
+    assert.equal(resolveFilmCameraMovement('unsupported', 3, policy.camera), policy.camera, id);
+    assert.equal(resolveFilmCameraMovement('Statisch', 3, policy.camera), 'Statisch', id);
+    assert.ok(policy.blocking && policy.narration, id);
+  }
+  const pair = { ...all, styles: ['anime', 'live-action'] as typeof allStyles };
+  assert.equal(applyFilmStyle(draft, pair, 'claymation'), draft);
+  assert.equal(applyFilmStyle(draft, pair, ['anime']), draft);
+  const contradicting = { ...draft, imagePrompt: 'Anime scene' };
+  assert.deepEqual(sceneFilmStyles(applyFilmStyle(contradicting, pair, 'live-action')), ['anime']);
+  const ambiguous = { imagePrompt: 'Anime scene', videoPrompt: 'Live-Action character walks.' };
+  assert.equal(applyFilmStyle(ambiguous, pair, 'anime'), ambiguous);
 });
 
 test('all persisted style prefixes remain identifiable without inventing motion', async () => {

@@ -1,3 +1,5 @@
+import type { FilmScene } from '../src/types/zero.ts';
+
 /** Offline style recognition. Describes visual intent, not provider capabilities. */
 export const FILM_STYLES = [
   { id: 'live-action-animation', pattern: /\b(?:live[- ]action[- ]animation[- ]hybrid|realfilm[- ]animations?[- ]hybrid|live[- ]action\s+(?:mit|with)\s+animation)\b/giu, direction: 'Photographic environments with deliberately integrated animated characters; match lighting and contact shadows.' },
@@ -18,6 +20,33 @@ export const FILM_STYLES = [
 ] as const;
 export type FilmStyleId = typeof FILM_STYLES[number]['id'];
 export interface FilmStyleIntent { version: 1; styles: FilmStyleId[]; direction: string; }
+
+type DraftStylePolicy = { camera: FilmScene['cameraMovement']; blocking: string; narration: string };
+const draftStylePolicies = {
+  'live-action': { camera: 'Langsamer Zoom-In', blocking: 'Motivierter Objektivwechsel, natürliche Lichtquellen und Reaktionen im Gegenschuss.', narration: 'Gesprächsnah mit Atempausen am Sinnwechsel.' },
+  'photoreal-cgi': { camera: 'Sanfter Zoom-Out', blocking: 'Materialdetails im Nahbild, Kontaktlicht und nachvollziehbare räumliche Tiefe.', narration: 'Ruhige, konkrete Beschreibung sichtbarer Details.' },
+  anime: { camera: 'Vertikaler Tilt', blocking: 'Lesbare Silhouetten, markante Blickachsen und gehaltene Reaktionsbilder.', narration: 'Kontraste zwischen leiser Reaktion und klaren emotionalen Akzenten.' },
+  cartoon: { camera: 'Schwenk Rechts', blocking: 'Breite Silhouetten, deutliches Ausholen und genügend Zeit für die Pointe.', narration: 'Leicht, rhythmisch und mit einer Pause vor der Pointe.' },
+  '3d-cgi': { camera: 'Schwenk Links', blocking: 'Räumliche Staffelung, glaubhafte Bodenkontakte und klare Posenschlüssel.', narration: 'Deutliche Betonung an Handlungswechseln.' },
+  'hybrid-2d-3d': { camera: 'Sanfter Zoom-Out', blocking: 'Grafische Vordergrundebenen an stabilen Perspektivachsen im Raum verankern.', narration: 'Der Handlung folgen, Übergänge mit ruhiger Stimme verbinden.' },
+  'stop-motion': { camera: 'Statisch', blocking: 'Fixierte Tischkamera, steife Einzelposen und kleine Sprünge im Bewegungsrhythmus.', narration: 'Kurze Abschnitte mit Freiraum für Objektgeräusche.' },
+  claymation: { camera: 'Langsamer Zoom-In', blocking: 'Weiches Modelllicht, Miniaturmaßstab und deutlich sichtbare Verformung der Knetformen.', narration: 'Warm und verspielt mit sparsamen Akzenten.' },
+  puppet: { camera: 'Statisch', blocking: 'Bühnenbild, klare Gelenkachsen und sichtbarer Schwerpunkt bei jeder Bewegung.', narration: 'Bühnenklar, mit Pausen für die Figurenreaktion.' },
+  'live-action-animation': { camera: 'Schwenk Rechts', blocking: 'Gemeinsame Blickachsen, Kontaktpunkte und passende Schatten für beide Ebenen.', narration: 'Einheitlicher Ton über den Wechsel der visuellen Ebenen.' },
+  rotoscope: { camera: 'Statisch', blocking: 'Stabile Konturen, realistische Gewichtsverlagerung und ruhiger Bildausschnitt.', narration: 'Beobachtend, mit Betonung der Bewegungspausen.' },
+  'motion-capture': { camera: 'Sanfter Zoom-Out', blocking: 'Ganzkörper und Füße im Bild lassen, kontinuierliche natürliche Bewegung zeigen.', narration: 'Zurückhaltend, Körperaktion und Dialog Raum geben.' },
+  documentary: { camera: 'Statisch', blocking: 'Beobachtende Einstellungen mit natürlichem Licht und deutlich gekennzeichneten Rekonstruktionen.', narration: 'Sachlich und verständlich, Unsicherheit ausdrücklich benennen.' },
+  machinima: { camera: 'Schwenk Links', blocking: 'Konsistente virtuelle Sichtachse, klarer räumlicher Überblick und lesbare Spielwelt.', narration: 'Kurze Sätze und präzise Hinweise auf Handlungsorte.' },
+  experimental: { camera: 'Vertikaler Tilt', blocking: 'Bildmotive bewusst wiederholen und Achswechsel an dramaturgische Wendepunkte binden.', narration: 'Gezielte Kontraste aus Pause, Rhythmus und Wiederholung.' },
+} satisfies Record<FilmStyleId, DraftStylePolicy>;
+
+export function isFilmStyleId(value: unknown): value is FilmStyleId {
+  return typeof value === 'string' && Object.hasOwn(draftStylePolicies, value);
+}
+
+export function filmStyleDraftPolicy(style: FilmStyleId): DraftStylePolicy {
+  return draftStylePolicies[style];
+}
 
 export function detectFilmStyleIntent(prompt: string): FilmStyleIntent {
   const hits: { id: FilmStyleId; index: number; end: number }[] = [];
@@ -112,12 +141,24 @@ export function planSceneEdit(
   return { ...cut, transitionFrames: Math.min(14, Math.max(1, Math.floor(fps * 0.55)), limit) };
 }
 
-/** Apply a single requested style, or a clearly assigned style in a mixed film.
- * Do not guess the scene assignment when the director supplied ambiguous prompts. */
-export function applyFilmStyle<T extends { imagePrompt: string; videoPrompt: string }>(scene: T, intent: FilmStyleIntent): T {
-  const assigned = intent.styles.length > 1 ? sceneFilmStyles(scene) : intent.styles;
-  if (assigned.length !== 1 || !intent.styles.includes(assigned[0])) return scene;
-  const direction = FILM_STYLES.find(style => style.id === assigned[0])!.direction;
+/** A model's structured assignment can disambiguate a shot whose prompts
+ * do not already assign a style. Conflicting explicit directions stay visible. */
+export function resolveDraftSceneFilmStyle(
+  scene: Parameters<typeof sceneFilmStyles>[0], intent: FilmStyleIntent, modelStyle: unknown,
+): FilmStyleId | undefined {
+  if (intent.styles.length <= 1) return intent.styles[0];
+  const described = sceneFilmStyles(scene);
+  if (!described.length && isFilmStyleId(modelStyle) && intent.styles.includes(modelStyle)) return modelStyle;
+  return described.length === 1 && intent.styles.includes(described[0]) ? described[0] : undefined;
+}
+
+/** Store the existing canonical style in both media prompts for old readers. */
+export function applyFilmStyle<T extends { imagePrompt: string; videoPrompt: string }>(
+  scene: T, intent: FilmStyleIntent, modelStyle?: unknown,
+): T {
+  const assigned = resolveDraftSceneFilmStyle(scene, intent, modelStyle);
+  if (!assigned) return scene;
+  const direction = FILM_STYLES.find(style => style.id === assigned)!.direction;
   const decorate = (value: string) => {
     const prefix = direction + ' ';
     const cleaned = value.replace(/Renderstil:\s*Figur 2D\./gi, '').trim();

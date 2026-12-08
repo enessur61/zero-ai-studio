@@ -4,6 +4,7 @@ import { normalizeDirectorGroupTiming } from './filmDirectorExecution.ts';
 import { focusedStoryboardGuidance, serializeDirectorHandoff, type DirectorToolProfile } from './directorContinuityMemory.ts';
 import { LTX_PROMPT_MAX_CHARS, LTX_SCENE_MAX_SECONDS } from '../src/zero/core/mediaContracts.ts';
 import { assertDirectorMotionPlan } from '../lib/directorMotionPrompt.ts';
+import { isFilmStyleId } from '../lib/filmStyleIntent.ts';
 
 /** Split large Director JSON drafts into bounded, sequential model calls.
  * The caller supplies the existing free-provider router and validates each scene.
@@ -15,7 +16,7 @@ interface BatchScene {
   title: string; location: string; timeOfDay: string; durationSec: number;
   narrationText: string; dialogueText?: string; speechTurns?: unknown;
   imagePrompt: string; videoPrompt: string;
-  cameraMovement?: string; characterIds?: unknown;
+  cameraMovement?: string; characterIds?: unknown; productionStyle?: unknown;
 }
 interface BatchDraft {
   title: string; logline: string; concept: string; story: string; screenplay: string;
@@ -65,6 +66,7 @@ function previousShotContext(scene: BatchScene) {
     title: contextText(scene.title, 120), location: contextText(scene.location, 120), timeOfDay: contextText(scene.timeOfDay, 60),
     imagePrompt: contextText(scene.imagePrompt, 300), videoPrompt: contextText(scene.videoPrompt, 360),
     ...(typeof scene.cameraMovement === 'string' && { cameraMovement: contextText(scene.cameraMovement, 60) }),
+    ...(isFilmStyleId(scene.productionStyle) && { productionStyle: scene.productionStyle }),
     ...(ids !== undefined && { characterIds: ids }),
     ...(turns ? { speechTurns: turns.slice(-3).map(turn => ({ speakerId: turn.speakerId, text: contextText(turn.text, 100) })) }
       : { narrationText: contextText(scene.narrationText, 350), dialogueText: contextText(scene.dialogueText ?? '', 250) }),

@@ -91,3 +91,20 @@ test('model-backed 3D scene honors canonical style prefix and actual ensemble co
   assert.equal(out.counts['stage-3d'],1);assert.equal(out.counts['ensemble-3d'],1);assert.equal(out.scenes[2],source[2]);
   assert.equal(compileEnsemble(out.scenes[1].videoPrompt,cast,resolveNarrativeAction(out.scenes[1].videoPrompt))?.mode,'dialog');
 });
+
+test('an explicitly mixed draft dispatches the existing 2D and 3D tools shot by shot', () => {
+  const mixed = detectFilmStyleIntent('Zeichentrick und 3D-Animation');
+  const cast = ['elias', 'mara'];
+  const turns = [{ speakerId: 'mara', text: 'Hallo' }, { speakerId: 'elias', text: 'Komm rein.' }];
+  const source = [
+    applyFilmStyle({ ...scene('2d', 'Elias geht.'), imagePrompt: 'Elias at the station' }, mixed, 'cartoon'),
+    applyFilmStyle({ ...scene('3d', 'Elias spricht.', { characterIds: cast, speechTurns: turns }), imagePrompt: 'Two actors' }, mixed, '3d-cgi'),
+    { ...scene('unknown'), imagePrompt: 'Elias' },
+  ];
+  const planned = prepareLocalStoryboardTools(source, { ...options, styles: mixed.styles });
+  assert.deepEqual(planned.counts, { 'figure-2d': 1, 'stage-3d': 0, 'ensemble-3d': 1 });
+  assert.match(planned.scenes[0].videoPrompt, /Renderstil: Figur 2D\./);
+  assert.equal(compileEnsemble(planned.scenes[1].videoPrompt, cast, 'speak')?.mode, 'dialog');
+  assert.equal(planned.scenes[2], source[2]);
+  assert.deepEqual(planned.scenes.map(s => s.durationSec), source.map(s => s.durationSec));
+});

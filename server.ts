@@ -12,7 +12,7 @@ import { assertRequiredLipSyncPlan, describeDirectorSpeechShot } from './src/zer
 import { prepareLocalStoryboardTools } from './src/zero/intelligence/storyboardTool.ts';
 import { generateDirectorDraftInBatches, DIRECTOR_BATCH_MAX_TOKENS } from './server/filmDirectorBatch.ts';
 import { createFilmTextSession, type FilmTextAttempt } from './server/filmDirectorExecution.ts';
-import { FILM_STYLES, applyFilmStyle, sceneFilmStyles } from './lib/filmStyleIntent.ts';
+import { FILM_STYLES, applyFilmStyle, filmStyleDraftPolicy, resolveDraftSceneFilmStyle, sceneFilmStyles } from './lib/filmStyleIntent.ts';
 import { resolveProductionSpecification, resolveModelProductionStyles, assertSupportedProductionSpecification } from './lib/productionSpecification.ts';
 import { filterConfiguredMediaModels, filterFilmTextModels } from './server/filmProviderReadiness.ts';
 import { checkProjectVideoDuration, rejectProjectVideo } from './server/projectVideoDuration.ts';
@@ -2932,8 +2932,12 @@ app.post('/api/film/direct', asyncRoute(async (req, res) => {
 
     type FilmDirectorDraft = {
       title: string; logline: string; concept: string; story: string; screenplay: string; productionStyles?: unknown;
-      scenes: Array<{ title: string; location: string; timeOfDay: string; durationSec: number; cameraMovement: string; narrationText: string; dialogueText?: string; speechTurns?: unknown; characterIds?: unknown; subtitleText: string; soundCue: string; imagePrompt: string; videoPrompt: string }>;
+      scenes: Array<{ title: string; location: string; timeOfDay: string; durationSec: number; cameraMovement: string; productionStyle?: unknown; narrationText: string; dialogueText?: string; speechTurns?: unknown; characterIds?: unknown; subtitleText: string; soundCue: string; imagePrompt: string; videoPrompt: string }>;
     };
+    const styleGuidance = filmStyle.styles.map(style => {
+      const policy = filmStyleDraftPolicy(style);
+      return `${style}: ${policy.blocking} Kamera falls passend: ${policy.camera}. Sprachregie: ${policy.narration}`;
+    }).join('\n');
     const directorTextSession = createFilmTextSession();
     const { draft: parsed, warning: offlineDraftWarning } = await resolveFilmDirectorDraft(
       { idea, genre, targetDurationSec, fullClipMode,
@@ -2948,8 +2952,10 @@ app.post('/api/film/direct', asyncRoute(async (req, res) => {
 Idee: ${idea}
 Genre: ${genre}
 ${filmStyle.styles.length ? `Erkannte Produktionsästhetik: ${filmStyle.styles.join(', ')}. ${filmStyle.direction}. Setze den gewünschten Stil in den Bild- und Bewegungsprompts um. Bei mehreren Stilen beachte die ausdrücklich gewünschte Szenenzuordnung. Erfinde keine realen Aufnahmen, Bewegungsdaten oder dokumentarischen Belege.` : 'Leite den visuellen Stil aus der Filmidee ab.'}
+${styleGuidance}
 Ausgabeformat: ${specification.aspectRatio}. Gewünschte Exportauflösung: ${specification.requestedResolution ?? 'adaptive Auflösung bis 1080p'}. Qualitätsziel: professionelle filmische Inszenierung, kohärente Bewegung, natürliche Stimmen, konsistente Figuren und Beleuchtung. Keine erfundenen Qualitätsgarantien.
 Wenn kein expliziter Stil vorgegeben ist, wähle aus diesen IDs nur passende Produktionsästhetiken: ${FILM_STYLES.map(style => style.id).join(', ')}. Ausgeschlossene IDs: ${specification.excludedStyles.join(', ') || 'keine'}. Verwende productionStyles für deine Auswahl, oder [] wenn unklar.
+Weise jeder Szene in productionStyle genau eine der für den Film gewählten IDs zu, oder null falls unklar. Gib bei einem ausdrücklich gewünschten Stilwechsel für jede Szene die passende ID und dazu konsistente Bild- und Bewegungsanweisungen an.
 Ziel-Gesamtdauer: exakt ${targetDurationSec} Sekunden; niemals über 1200 Sekunden.
 ${charContext}
 ${roleDialogue ? `Nutze speechTurns in exakter Sprechreihenfolge und trage nur diese Sprecher-IDs ein: narrator (Erzähler), ${cast.map(item => `${item.id} (${item.name})`).join(', ')}. Nutze Erzähler und Figuren. Setze bei Dialogen bevorzugt Schuss/Gegenschuss ein: eine sichtbare sprechende Figur pro Szene. Antworten weiterer Rollen aus dem Off dürfen im selben Bild liegen, ohne diese Rollen in characterIds einzutragen. Wechsel der sichtbaren Sprecher als eigene Gegenschüsse planen. Trage in characterIds ausschließlich die tatsächlich sichtbaren Figuren ein (nicht automatisch die Hauptfigur), ausschließlich IDs aus der Besetzung. Stimmen aus dem Off dürfen fehlen. Jede Zeile enthält ausschließlich ihren gesprochenen Wortlaut. Leere Liste für absichtlich sprecherfreie Szenen. Erfinde keine Audio-Referenzen.` : ''}
@@ -2975,6 +2981,7 @@ Gib ausschließlich dieses JSON-Schema zurück:
       "timeOfDay": "Tageszeit",
       "durationSec": 14,
       "cameraMovement": "Statisch",
+      "productionStyle": null,
       ${roleDialogue ? '"characterIds": ["tatsächlich sichtbare Figuren-ID"],' : ''}
       "narrationText": "Deutsche Sprecherzeile",
       "dialogueText": "Gesprochener deutscher Dialog ohne Rollennamen oder Regieanweisungen; sonst leer",
@@ -3052,6 +3059,10 @@ Die ${batch.count} durationSec-Werte dieses Abschnitts müssen exakt ${batch.dur
         return { ...spokenTurn, audioAssetId: asset.id };
       });
       const speech = { ...s, speechTurns };
+      const modelShotStyle = 'productionStyle' in s ? s.productionStyle : undefined;
+      const shotStyle = resolveDraftSceneFilmStyle(s, filmStyle, modelShotStyle);
+      const styleDefaults = shotStyle ? filmStyleDraftPolicy(shotStyle) : undefined;
+      const styled = applyFilmStyle({ imagePrompt: s.imagePrompt, videoPrompt: s.videoPrompt }, filmStyle, modelShotStyle);
       return {
         id: `scene-${Date.now()}-${idx + 1}`,
         index: idx + 1,
@@ -3059,21 +3070,20 @@ Die ${batch.count} durationSec-Werte dieses Abschnitts müssen exakt ${batch.dur
         location: s.location,
         timeOfDay: s.timeOfDay,
         durationSec: s.durationSec,
-        cameraMovement: resolveFilmCameraMovement(s.cameraMovement, idx),
+        cameraMovement: resolveFilmCameraMovement(s.cameraMovement, idx, styleDefaults?.camera),
         characterIds: resolveDirectorShotCast(s.characterIds, char?.id, (speechTurns ?? []).map(turn => turn.speakerId), allowedSpeakers),
         narrationText: s.narrationText,
         dialogueText: s.dialogueText ?? '',
         ...(speechTurns && { speechTurns }),
         subtitleText: sceneSpeechText(speech) || s.subtitleText,
         soundCue: s.soundCue,
-        imagePrompt: s.imagePrompt,
-        videoPrompt: s.videoPrompt,
+        ...styled,
         status: 'Entwurf',
       };
     });
 
     // The production timeline preserves every authored scene and exact valid timings.
-    mappedScenes = clampScenesToMaxDuration(mappedScenes.map(scene => applyFilmStyle(scene, filmStyle)));
+    mappedScenes = clampScenesToMaxDuration(mappedScenes);
 
     const imageGenerationWarnings: string[] = [];
     if (castPlan?.shared.length) imageGenerationWarnings.push('Gemini-Rollenstimmen: Der verfügbare Stimmenkatalog oder die gespeicherten Rollenbindungen erlauben keine vollständig unterschiedlichen Stimmen für diese Besetzung. Gemeinsame Stimmen: ' + castPlan.shared.map(ids => ids.map(directorRoleLabel).join(' / ')).join('; ') + '.');
