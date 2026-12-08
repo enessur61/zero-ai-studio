@@ -455,6 +455,8 @@
       "priority": 10,
       "files": [
         "src/zero/evolution/exportReadiness.ts",
+        "lib/browserVideoDecode.ts",
+        "tests/browserVideoDecode.test.ts",
         "lib/clipQuality.ts",
         "tests/roleDownloadRecovery.test.ts",
         "tests/clipQuality.test.ts",
@@ -576,6 +578,7 @@
         "tests/executiveRuntime.test.ts",
         "tests/archiveResumeIdentity.test.ts",
         "lib/videoExportCheckpoint.ts",
+        "lib/videoValidation.ts",
         "tests/videoExportCheckpoint.test.ts",
         "lib/mixedActorAudio.ts",
         "tests/mixedActorAudio.test.mjs",

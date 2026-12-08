@@ -128,6 +128,60 @@ test('cancelled MP4 read frees the queue and retains the exact previous export',
   stall.finish(new ArrayBuffer(36));
   assert.equal(f.writes, 2);
 });
+test('cancellation while opening the OPFS directory frees the queue and stops a late read', async () => {
+  const f = fixture();
+  const opening = Promise.withResolvers<typeof f.root>();
+  const started = Promise.withResolvers<void>();
+  let stall = false;
+  const store = createVideoExportCheckpointStore(async () => {
+    if (!stall) return f.root;
+    started.resolve();
+    return opening.promise;
+  });
+  assert.equal(await store.save(project, video), true);
+  const original = f.file;
+  stall = true;
+  const controller = new AbortController();
+  const pending = store.read(project, controller.signal);
+  await bounded(started.promise);
+  controller.abort();
+  await assert.rejects(bounded(pending), { name: 'AbortError' });
+  stall = false;
+  assert.ok(await bounded(store.read(project)));
+  let lateLookups = 0;
+  opening.resolve({ ...f.root, async getFileHandle() { lateLookups++; throw Error('late directory used'); } });
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.equal(lateLookups, 0);
+  assert.equal(f.file, original);
+});
+test('logout releases a stalled OPFS snapshot before removing the checkpoint', async () => {
+  const f = fixture();
+  const opening = Promise.withResolvers<Blob>();
+  const started = Promise.withResolvers<void>();
+  let stall = false;
+  const store = createVideoExportCheckpointStore(async () => ({
+    ...f.root,
+    async getFileHandle(name, options) {
+      const handle = await f.root.getFileHandle(name, options);
+      if (!stall) return handle;
+      return { ...handle, async getFile() { started.resolve(); return opening.promise; } };
+    },
+  }));
+  assert.equal(await store.save(project, video), true);
+  const original = f.file!;
+  stall = true;
+  const pending = store.read(project);
+  await bounded(started.promise);
+  const clear = store.disableAndClear();
+  assert.equal(await bounded(pending), undefined);
+  await bounded(clear);
+  assert.equal(f.file, undefined);
+  opening.resolve(original);
+  stall = false;
+  store.enable();
+  assert.equal(await store.save(project, video), true);
+  assert.ok(await store.read(project));
+});
 test('logout releases a stalled MP4 verification without caller signal before clearing the slot', async () => {
   const f = fixture(), store = createVideoExportCheckpointStore(async () => f.root);
   assert.equal(await store.save(project, video), true);

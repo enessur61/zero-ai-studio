@@ -175,9 +175,13 @@ export async function verifyBrowserVideoDecode(blob: Blob, expectedDurationSec: 
     const abortMediaGate = () => mediaGate.abort(abortReason(signal));
     signal.addEventListener('abort', abortMediaGate, { once: true });
     try {
+      if (signal.aborted) throw abortReason(signal);
+      // Check the readiness states after attaching the source. A synchronous
+      // load failure cannot leave readiness promises waiting on a detached video.
+      video.src = videoUrl;
+      video.load();
       const metadataReady = waitForMediaCondition(video, () => video!.readyState >= 1, 'loadedmetadata', timeoutMs, mediaGate.signal);
       const canPlayReady = waitForMediaCondition(video, () => video!.readyState >= 3, 'canplay', timeoutMs, mediaGate.signal);
-      video.src = videoUrl; video.load();
       try { await Promise.all([metadataReady, canPlayReady]); }
       catch (error) {
         if (!mediaGate.signal.aborted) mediaGate.abort(error instanceof Error ? error : new Error('Safari-Metadatenprüfung fehlgeschlagen.'));
@@ -203,16 +207,26 @@ export async function verifyBrowserVideoDecode(blob: Blob, expectedDurationSec: 
       if (signal.aborted) throw abortReason(signal);
       const target = targets[index];
       if (index > 0 || Math.abs(video.currentTime - target) > 0.02) {
-        const seeked = waitForMediaCondition(video, () => !video!.seeking && Math.abs(video!.currentTime - target) <= 0.15, 'seeked', timeoutMs, signal);
-        video.currentTime = target; await seeked;
+        video.currentTime = target;
+        await waitForMediaCondition(video, () => !video!.seeking && Math.abs(video!.currentTime - target) <= 0.15, 'seeked', timeoutMs, signal);
       }
       if (signal.aborted) throw abortReason(signal);
       if (video.error) throw mediaError(video);
+      const probe = new AbortController();
+      const abortProbe = () => probe.abort(abortReason(signal));
+      signal.addEventListener('abort', abortProbe, { once: true });
+      if (signal.aborted) abortProbe();
       try {
-        await playMutedVideo(video, timeoutMs, signal);
-        const mediaTime = await waitForDecodedFrame(video, target, timeoutMs, signal, index === 2 ? 0.25 : 0.9);
+        // The last frame may be presented before the native play promise
+        // resolves. Subscribe first and require both pieces of evidence.
+        const frame = waitForDecodedFrame(video, target, timeoutMs, probe.signal, index === 2 ? 0.25 : 0.9);
+        const [mediaTime] = await Promise.all([frame, playMutedVideo(video, timeoutMs, probe.signal)]);
         decodedTimes.push(mediaTime);
-      } finally { try { video.pause(); } catch { /* best effort */ } }
+      } finally {
+        signal.removeEventListener('abort', abortProbe);
+        probe.abort();
+        try { video.pause(); } catch { /* best effort */ }
+      }
     }
     if (signal.aborted) throw abortReason(signal);
     if (decodedTimes.length !== 3) throw new Error('Safari hat nicht alle drei erforderlichen Videoframes decodiert.');

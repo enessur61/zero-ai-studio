@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { verifyBrowserVideoDecode } from '../lib/browserVideoDecode.ts';
-type Mode = 'success'|'decoder-error'|'seek-timeout'|'missing-last-frame'|'audio-only-decode-failure'|'canplay-timeout'|'play-timeout'|'late-play'|'play-error'|'late-frame'|'duplicate-frame'|'late-seeked'|'late-post-success-events';
+type Mode = 'success'|'decoder-error'|'seek-timeout'|'missing-last-frame'|'audio-only-decode-failure'|'canplay-timeout'|'play-timeout'|'late-play'|'play-error'|'late-frame'|'duplicate-frame'|'late-seeked'|'late-post-success-events'|'last-frame-before-play-resolves'|'first-seek-timeout'|'load-throws';
 class FakeLifecycleDocument extends EventTarget { visibilityState = 'visible'; }
 class FakeLifecycleWindow extends EventTarget {}
 class FakeVideo extends EventTarget {
@@ -8,10 +8,12 @@ class FakeVideo extends EventTarget {
   paused=true; seeking=false; muted=false; defaultMuted=false; playsInline=false; autoplay=false; controls=false; preload='';
   src=''; current=0; mode:Mode; audioTracks?:{length:number}; loadCalls=0; pauseCalls=0; callbackId=0; cancelledCallbacks=0;
   onPlay?:()=>void; onFrameRequest?:()=>void;
+  pendingTailFrame?:()=>void;
   constructor(mode:Mode,audioTracks?:{length:number}) { super(); this.mode=mode; this.audioTracks=audioTracks; }
   get currentTime(){return this.current;}
   set currentTime(value:number) {
     this.current=value; this.seeking=true;
+    if(this.mode==='first-seek-timeout'&&value<0.1)return;
     if(this.mode==='seek-timeout'&&value>100&&value<1100)return;
     if(this.mode==='late-seeked'&&value>100&&value<1100){setTimeout(()=>{this.seeking=false;this.dispatchEvent(new Event('seeked'));},80);return;}
     queueMicrotask(()=>{this.seeking=false;this.dispatchEvent(new Event('seeked'));});
@@ -19,6 +21,7 @@ class FakeVideo extends EventTarget {
   setAttribute(){} removeAttribute(name:string){if(name==='src')this.src='';}
   load(){
     this.loadCalls++; if(!this.src){this.readyState=0;return;}
+    if(this.mode==='load-throws')throw new Error('test media source rejected synchronously');
     queueMicrotask(()=>{
       if(this.mode==='decoder-error'){this.error={code:3,message:'synthetic decoder failure'} as MediaError;this.dispatchEvent(new Event('error'));return;}
       this.readyState=1;this.dispatchEvent(new Event('loadedmetadata'));
@@ -35,6 +38,8 @@ class FakeVideo extends EventTarget {
   }
   async play(){
     this.paused=false;this.onPlay?.();
+    this.pendingTailFrame?.();
+    this.pendingTailFrame=undefined;
     if(this.mode==='play-timeout')return await new Promise<void>(()=>{});
     if(this.mode==='late-play')return await new Promise<void>(resolve=>setTimeout(resolve,80));
     if(this.mode==='play-error')queueMicrotask(()=>{this.error={code:3,message:'decoder failed after canplay'} as MediaError;this.dispatchEvent(new Event('error'));});
@@ -46,6 +51,10 @@ class FakeVideo extends EventTarget {
     if(this.mode==='missing-last-frame'&&this.current>1199.9)return id;
     if(this.mode==='audio-only-decode-failure'&&this.current>100&&this.current<1100)return id;
     const invoke=()=>callback(0,{mediaTime:this.current,presentedFrames:id});
+    if(this.mode==='last-frame-before-play-resolves'&&this.current>1199.9){
+      this.pendingTailFrame=invoke;
+      return id;
+    }
     if(this.mode==='late-frame')setTimeout(invoke,80);
     else queueMicrotask(()=>{invoke();if(this.mode==='duplicate-frame')invoke();});
     return id;
@@ -78,6 +87,24 @@ const blob=new Blob([new Uint8Array([0,0,0,8,102,116,121,112])],{type:'video/mp4
 }
 {
   const f=fixture('seek-timeout');await assert.rejects(f.run(blob),/Timeout bei seeked/);assert.equal(f.revoked.length,1);
+}
+{
+  const f=fixture('first-seek-timeout');let playCalls=0;f.video.onPlay=()=>{playCalls++;};
+  await assert.rejects(f.run(blob),/Timeout bei seeked/);
+  assert.equal(playCalls,0,'the pre-seek position does not satisfy the first seek');
+  assert.equal(f.revoked.length,1);
+}
+{
+  const f=fixture('last-frame-before-play-resolves');
+  const result=await f.run(blob);
+  assert.deepEqual(result.checkedTimesSec,[0.05,600,1199.95]);
+  assert.equal(f.revoked.length,0);
+}
+{
+  const f=fixture('load-throws');
+  await assert.rejects(f.run(blob),/test media source rejected synchronously/);
+  assert.equal(f.revoked.length,1);
+  assert.equal(f.video.src,'');
 }
 {
   const f=fixture('late-seeked');await assert.rejects(f.run(blob),/Timeout bei seeked/);assert.equal(f.revoked.length,1);

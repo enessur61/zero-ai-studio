@@ -1,4 +1,4 @@
-import { MAX_VIDEO_EXPORT_BYTES, readVideoBlobRange, throwIfVideoAborted } from './videoValidation.ts';
+import { awaitVideoRead, MAX_VIDEO_EXPORT_BYTES, readVideoBlobRange, throwIfVideoAborted } from './videoValidation.ts';
 import { readDirectorResumeMetadata, type DirectorResumeMetadata } from './directorExportResume.mjs';
 
 const NAME = 'zero-completed-mp4-v1.bin';
@@ -57,7 +57,7 @@ async function chunkHash(blob: Blob, offset: number, signal?: AbortSignal): Prom
   const bytes = await readVideoBlobRange(blob, offset, offset + BLOCK, signal);
   if (bytes.byteLength !== Math.min(BLOCK, blob.size - offset)) throw new Error('Unvollständiger MP4-Sicherungsblock.');
   throwIfVideoAborted(signal);
-  const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes.buffer as ArrayBuffer));
+  const hash = new Uint8Array(await awaitVideoRead(() => crypto.subtle.digest('SHA-256', bytes.buffer as ArrayBuffer), signal));
   throwIfVideoAborted(signal);
   return Array.from(hash, b => b.toString(16).padStart(2, '0')).join('');
 }
@@ -73,8 +73,8 @@ export function createVideoExportCheckpointStore(directory = browserDirectory) {
   let tail: Promise<unknown> = Promise.resolve();
   let epoch = 0;
   let enabled = true;
-  // Invalidate byte reads on logout without racing any OPFS writer operation.
-  let byteReadEpoch = new AbortController();
+  // Invalidate read-only waits on logout while keeping OPFS writes serialized.
+  let readEpoch = new AbortController();
   function queued<T>(run: () => Promise<T>): Promise<T> {
     const result = tail.then(run);
     tail = result.catch(() => undefined);
@@ -83,7 +83,7 @@ export function createVideoExportCheckpointStore(directory = browserDirectory) {
   return {
     save(project: ExportProjectIdentity, video: ExportCheckpointVideo, signal?: AbortSignal, resume?: DirectorResumeMetadata): Promise<boolean> {
       const owner = identity(project), ticket = epoch;
-      const activeRead = signal ? AbortSignal.any([signal, byteReadEpoch.signal]) : byteReadEpoch.signal;
+      const activeRead = signal ? AbortSignal.any([signal, readEpoch.signal]) : readEpoch.signal;
       const directorResume = video.fullSceneClipsUsed === true ? readDirectorResumeMetadata(resume) : undefined;
       return queued(async () => {
         throwIfVideoAborted(signal);
@@ -94,7 +94,7 @@ export function createVideoExportCheckpointStore(directory = browserDirectory) {
             !validRecovery(video.mp4Recovery)) return false;
         let writer: CheckpointWriter | undefined;
         try {
-          const root = await directory();
+          const root = await awaitVideoRead(directory, activeRead);
           if (!root || ticket !== epoch) return false;
           const hashes: string[] = [];
           for (let offset = 0; offset < video.sizeBytes; offset += BLOCK) hashes.push(await chunkHash(video.blob, offset, activeRead));
@@ -105,7 +105,7 @@ export function createVideoExportCheckpointStore(directory = browserDirectory) {
           const header = new TextEncoder().encode(JSON.stringify(manifest));
           if (header.length > MAX_HEADER || !validManifest(manifest, owner) || ticket !== epoch) return false;
           const prefix = new Uint8Array(PREFIX); new DataView(prefix.buffer).setUint32(0, header.length);
-          prefix.set(new Uint8Array(await crypto.subtle.digest('SHA-256', header)), 4);
+          prefix.set(new Uint8Array(await awaitVideoRead(() => crypto.subtle.digest('SHA-256', header), activeRead)), 4);
           throwIfVideoAborted(signal);
           const handle = await root.getFileHandle(NAME, { create: true });
           writer = await handle.createWritable({ keepExistingData: false });
@@ -128,14 +128,15 @@ export function createVideoExportCheckpointStore(directory = browserDirectory) {
     },
     read(project: ExportProjectIdentity, signal?: AbortSignal): Promise<StoredMp4 | undefined> {
       const owner = identity(project), ticket = epoch;
-      const activeRead = signal ? AbortSignal.any([signal, byteReadEpoch.signal]) : byteReadEpoch.signal;
+      const activeRead = signal ? AbortSignal.any([signal, readEpoch.signal]) : readEpoch.signal;
       return queued(async () => {
         throwIfVideoAborted(signal);
         if (!enabled || !owner || ticket !== epoch) return undefined;
         try {
-          const root = await directory();
+          const root = await awaitVideoRead(directory, activeRead);
           if (!root) return undefined;
-          const file = await (await root.getFileHandle(NAME)).getFile();
+          const handle = await awaitVideoRead(() => root.getFileHandle(NAME), activeRead);
+          const file = await awaitVideoRead(() => handle.getFile(), activeRead);
           if (file.size <= PREFIX || file.size > MAX_VIDEO_EXPORT_BYTES + MAX_HEADER + PREFIX) return undefined;
           const prefix = await readVideoBlobRange(file, 0, PREFIX, activeRead);
           if (prefix.byteLength !== PREFIX) return undefined;
@@ -143,7 +144,7 @@ export function createVideoExportCheckpointStore(directory = browserDirectory) {
           if (headerLength < 1 || headerLength > MAX_HEADER || headerLength + PREFIX >= file.size) return undefined;
           const header = await readVideoBlobRange(file, PREFIX, PREFIX + headerLength, activeRead);
           if (header.byteLength !== headerLength) return undefined;
-          const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', header.buffer as ArrayBuffer));
+          const digest = new Uint8Array(await awaitVideoRead(() => crypto.subtle.digest('SHA-256', header.buffer as ArrayBuffer), activeRead));
           throwIfVideoAborted(activeRead);
           if (!digest.every((byte, i) => byte === prefix[i + 4])) return undefined;
           const manifest: unknown = JSON.parse(new TextDecoder().decode(header.buffer as ArrayBuffer));
@@ -164,8 +165,8 @@ export function createVideoExportCheckpointStore(directory = browserDirectory) {
     disableAndClear(): Promise<void> {
       enabled = false;
       epoch++;
-      byteReadEpoch.abort();
-      byteReadEpoch = new AbortController();
+      readEpoch.abort();
+      readEpoch = new AbortController();
       return queued(async () => {
         try { await (await directory())?.removeEntry(NAME); } catch { /* missing/evicted/private storage */ }
       });
