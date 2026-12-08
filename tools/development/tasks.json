@@ -458,7 +458,8 @@
         "tests/localCharacterMotion.test.mjs",
         "tests/localMotionArchiveStore.test.mjs",
         "tests/fullSceneProduction.test.mjs",
-        "tests/filmMediaRouter.test.mjs"
+        "tests/filmMediaRouter.test.mjs",
+        "tests/geminiRoleArchive.test.mjs"
       ]
     },
     {
@@ -546,7 +547,9 @@
         "tests/voiceLevelCorrection.test.mjs",
         "tests/voiceFinishingReconciled.test.mjs",
         "src/zero/memory/directorCastVoices.ts",
-        "tests/directorCastVoices.test.mjs"
+        "tests/directorCastVoices.test.mjs",
+        "src/zero/memory/geminiRoleArchive.ts",
+        "tests/geminiRoleArchive.test.mjs"
       ],
       "tests": [
         "tests/filmVoicePreparation.test.ts",
@@ -587,7 +590,8 @@
         "tests/offlineRoleDirection.test.ts",
         "tests/fullSceneProduction.test.mjs",
         "tests/directorDraftImages.test.ts",
-        "tests/directorCastVoices.test.mjs"
+        "tests/directorCastVoices.test.mjs",
+        "tests/geminiRoleArchive.test.mjs"
       ]
     },
     {

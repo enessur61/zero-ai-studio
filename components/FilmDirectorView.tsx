@@ -50,6 +50,7 @@ import { checkZeroGpuAvailability, generateZeroGpuVideo, resumeDirectorZeroGpuVi
 import { buildDirectorModelPrompt, assertDirectorMotionPlan, directorLipSyncIntent, mayUseSeparateDialogueTrack, resolveDirectorAudioContract, routeDirectorClip } from '../lib/directorModelRouter.ts';
 import { createDirectorClipToolSelector } from '../src/zero/intelligence/directorClipTool.ts';
 import { preflightNewDirectorMedia, selectAutomaticCloudCast } from '../src/zero/intelligence/filmMediaRouter.ts';
+import { archiveGeminiRoleTake } from '../src/zero/memory/geminiRoleArchive.ts';
 import { productionExportAspect, productionExportResolution } from '../lib/productionSpecification.ts';
 import { sceneCharacterSeed } from '../lib/zeroGpuContracts.ts';
 import { prepareDirectorClipReference } from '../lib/directorClipReference.ts';
@@ -136,7 +137,6 @@ export function FilmDirectorView({
   const [autoCloudCastConsent, setAutoCloudCastConsent] = useState(false);
   const [geminiVoiceStatus, setGeminiVoiceStatus] = useState('');
   const [savingGeminiVoice, setSavingGeminiVoice] = useState(false);
-  const geminiRoleTakes = useRef(new Map<string, string>());
   const [savingRoleTake, setSavingRoleTake] = useState(false);
   const savingRoleTakeRef = useRef(false);
   const manualTakeAbortRef = useRef<AbortController | null>(null);
@@ -856,19 +856,29 @@ export function FilmDirectorView({
         signal?.throwIfAborted();
       }
       const ensureNarrationReady = createLazyReadinessCheck(verifySelectedVoice);
-      async function generateGeminiLine(text: string, voice: GeminiCastVoice, signal?: AbortSignal, direction?: NarratorDirection) {
+      async function generateGeminiLine(text: string, voice: GeminiCastVoice, signal?: AbortSignal, direction?: NarratorDirection, speakerId = 'narrator') {
+        const projectId = resumableProjectId;
+        if (!projectId || !checkpointProject || !measureVoiceDuration) throw new Error('Gemini-Rollenaufnahme benötigt ein gespeichertes Projekt und Audioprüfung.');
         const spoken = spokenGermanText(text);
-        const key = JSON.stringify([resumableProjectId, spoken, voice, direction]);
-        const recorded = geminiRoleTakes.current.get(key);
-        if (recorded) return recorded;
-        await ensureGeminiReady(signal);
-        const audio = await requestGeminiRoleVoice(spoken, voice, signal, direction);
-        if (await measureVoiceDuration?.(audio, signal)) {
-          const cache = geminiRoleTakes.current;
-          if (cache.size >= 16) cache.delete(cache.keys().next().value!);
-          cache.set(key, audio);
-        }
-        return audio;
+        return archiveGeminiRoleTake<StudioProject>({ projectId, speakerId, text, spoken, voice, direction }, {
+          current: () => {
+            if (!checkpointProject || checkpointProject.id !== projectId || checkpointProject.version !== draftVersion) throw new Error('Sprach-Checkpoint ist nicht aktuell. Episode neu öffnen.');
+            return checkpointProject;
+          },
+          refresh: activeSignal => projectService.get(projectId, activeSignal),
+          ready: ensureGeminiReady,
+          synthesize: activeSignal => requestGeminiRoleVoice(spoken, voice, activeSignal, direction),
+          validate: async (url, activeSignal) => (await measureVoiceDuration(url, activeSignal)) > 0,
+          save: (asset, activeSignal) => apiRequest<{ asset: ProjectAsset; project: StudioProject }>(
+            '/api/projects/' + encodeURIComponent(projectId) + '/assets',
+            { method: 'POST', body: JSON.stringify(asset), signal: activeSignal }),
+          accept: project => {
+            checkpointProject = project;
+            productionAssets = project.assets;
+            draftVersion = project.version;
+            if (isCurrentProduction() && !abortController.signal.aborted) onProjectUpdated(project);
+          },
+        }, !localFinish && !localRoleFallback, signal);
       }
       async function generateNarration(text: string, signal?: AbortSignal, direction?: NarratorDirection) {
         const spoken = spokenGermanText(text);
@@ -1074,7 +1084,7 @@ export function FilmDirectorView({
             (url, signal) => decodeAudioFromUrl(voiceTimingContext, url, signal),
             async (text, signal, speakerId) => (await generateNarration(text, signal, speakerId === 'narrator' ? narratorDirectionForLine(productionGenre, scene, text) : actorDirectionForLine(scene, text))).audioDataUrl, speakerLabel, signal,
             selectedVoice === 'gemini' ? (text, voice, activeSignal, speakerId) =>
-              generateGeminiLine(text, voice, activeSignal, speakerId === 'narrator' ? narratorDirectionForLine(productionGenre, scene, text) : actorDirectionForLine(scene, text)) : undefined,
+              generateGeminiLine(text, voice, activeSignal, speakerId === 'narrator' ? narratorDirectionForLine(productionGenre, scene, text) : actorDirectionForLine(scene, text), speakerId) : undefined,
             localRoleFallback,
             selectedVoice !== 'gemini' && (scene.speechTurns.length > 1 || scene.speechTurns.some(turn => turn.speakerId !== 'narrator'))
               ? turn => turn.speakerId === 'narrator' ? narratorDirectionForLine(productionGenre, scene, turn.text) : actorDirectionForLine(scene, turn.text)
