@@ -1317,11 +1317,13 @@ export function FilmDirectorView({
           }
           verifyLipSyncPrerequisites(project, 'media');
           async function prepareInput(scene: StudioProject['scenes'][number], durationSec: number, previous: ReadonlyMap<string, string>, signal?: AbortSignal) {
-              const { image, continuesShot, warning, referenceCharacterNames } = sendClipReferences
+              const { image, continuesShot, warning, referenceCharacterNames, referenceCharacterTraits } = sendClipReferences
                 ? await prepareDirectorClipReference(project.scenes, scene, project.id, previous, characters, signal)
                 : {};
               if (warning) recordProductionWarning(`${scene.title} · ${warning}`);
-              const { prompt, warning: promptWarning } = buildDirectorModelPrompt(scene, Boolean(image), Boolean(continuesShot), referenceCharacterNames);
+              const { prompt, warning: promptWarning } = buildDirectorModelPrompt(
+                scene, Boolean(image), Boolean(continuesShot), referenceCharacterNames, referenceCharacterTraits,
+              );
               const speechShot = describeDirectorSpeechShot(scene, wantsLipSync);
               const hasCharacterDialogue = speechShot.hasCharacterDialogue;
               const mixedActor = mixedActorRouteId(scene, wantsLipSync);

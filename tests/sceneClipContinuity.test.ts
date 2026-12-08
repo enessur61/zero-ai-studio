@@ -139,8 +139,8 @@ test('multi-character references follow scene cast order and are labeled in the 
   const fetched: string[] = [];
   let composed: Blob[] = [];
   const result = await prepareDirectorClipReference([scene], scene, 'p', new Map(), [
-    { id: 'mara', name: 'Mara', referenceImageUrl: 'data:image/png;base64,AAAA' },
-    { id: 'elias', name: 'Elias', referenceImageUrl: 'data:image/png;base64,BBBB' },
+    { id: 'mara', name: 'Mara', appearance: 'Schwarze Locken', clothing: 'Grüner Mantel', referenceImageUrl: 'data:image/png;base64,AAAA' },
+    { id: 'elias', name: 'Elias', appearance: 'Kurzes dunkles Haar', clothing: 'Dunkle Jacke', referenceImageUrl: 'data:image/png;base64,BBBB' },
   ], undefined, undefined, async input => {
     fetched.push(String(input));
     return new Response(new Blob([String(input)], { type: 'image/png' }));
@@ -151,13 +151,15 @@ test('multi-character references follow scene cast order and are labeled in the 
   assert.deepEqual(fetched, ['data:image/png;base64,BBBB', 'data:image/png;base64,AAAA']);
   assert.deepEqual(await Promise.all(composed.map(image => image.text())), fetched);
   assert.deepEqual(result.referenceCharacterNames, ['Elias', 'Mara']);
+  assert.deepEqual(result.referenceCharacterTraits, ['Kurzes dunkles Haar; Dunkle Jacke', 'Schwarze Locken; Grüner Mantel']);
   assert.equal(result.image?.type, 'image/jpeg');
   assert.equal(result.continuesShot, false);
 
   const { buildDirectorModelPrompt } = await import('../lib/directorMotionPrompt.ts');
-  const prompt = buildDirectorModelPrompt(scene, true, false, result.referenceCharacterNames).prompt;
+  const prompt = buildDirectorModelPrompt(scene, true, false, result.referenceCharacterNames, result.referenceCharacterTraits).prompt;
   assert.ok(prompt.indexOf('Elias') < prompt.indexOf('Mara'));
   assert.match(prompt, /Figur 1 \(Elias\).+Figur 2 \(Mara\)/);
+  assert.match(prompt, /Figur 1: Kurzes dunkles Haar; Dunkle Jacke/);
   assert.match(prompt, /Keep each identity and clothing distinct/);
 
   const partial = await prepareDirectorClipReference([scene], scene, 'p', new Map(), [

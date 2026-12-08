@@ -8,11 +8,16 @@ export function buildDirectorModelPrompt(
   image: boolean,
   continuesShot: boolean,
   referenceCharacterNames: readonly string[] = [],
+  referenceCharacterTraits: readonly string[] = [],
 ) {
   const motion = scene.videoPrompt.replace(/Renderstil:\s*Figur 2D\./gi, '');
-  const castReference = referenceCharacterNames.length
-    ? `Reference portraits are ordered left-to-right, top-to-bottom: ${referenceCharacterNames.map((name, index) => `Figur ${index + 1} (${name})`).join(', ')}. Keep each identity and clothing distinct.`
-    : '';
+  const castReference = referenceCharacterNames.length ? [
+    `Reference portraits are ordered left-to-right, top-to-bottom: ${referenceCharacterNames.map((name, index) => `Figur ${index + 1} (${name})`).join(', ')}`,
+    referenceCharacterTraits.some(Boolean)
+      ? `Preserve these stored visual traits by portrait order: ${referenceCharacterTraits.map((traits, index) => traits ? `Figur ${index + 1}: ${traits}` : '').filter(Boolean).join('; ')}`
+      : '',
+    'Keep each identity and clothing distinct.',
+  ].filter(Boolean).join('. ') : '';
   const reference = continuesShot ? 'Continue the reference frame naturally; preserve identity, clothes and lighting.'
     : image ? ['Preserve character identity and clothing from the reference.', castReference].filter(Boolean).join(' ') : '';
   const authoredMotion = leadingFilmStyleDirections(motion).rest;

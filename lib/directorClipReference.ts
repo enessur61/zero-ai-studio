@@ -13,6 +13,21 @@ const MAX_ENSEMBLE_REFERENCES = 4;
 const REFERENCE_CELL_SIZE = 384;
 const invalidReference = 'Die gespeicherte Bildreferenz besitzt kein unterstütztes Format oder überschreitet 5 MiB.';
 
+function profileText(value: string | undefined, limit: number): string | undefined {
+  if (!value) return undefined;
+  const text = value.replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!text || /(?:data:|blob:|https?:\/\/|\/api\/projects\/|\/assets\/images\/)/iu.test(text)) return undefined;
+  return text.slice(0, limit);
+}
+
+function referenceIdentity(profile: { name?: string; appearance?: string; clothing?: string } | undefined) {
+  return {
+    name: profileText(profile?.name, 40),
+    appearance: profileText(profile?.appearance, 90),
+    clothing: profileText(profile?.clothing, 90),
+  };
+}
+
 export async function composeCharacterReferenceSheet(
   images: readonly Blob[],
   signal?: AbortSignal,
@@ -71,23 +86,26 @@ export async function prepareDirectorClipReference(
   scene: DirectorReferenceScene,
   projectId: string,
   archived: ReadonlyMap<string, string>,
-  characters: readonly (Pick<CharacterProfile, 'id' | 'referenceImageUrl'> & Partial<Pick<CharacterProfile, 'name'>>)[],
+  characters: readonly (Pick<CharacterProfile, 'id' | 'referenceImageUrl'> &
+    Partial<Pick<CharacterProfile, 'name' | 'appearance' | 'clothing'>>)[],
   signal?: AbortSignal,
   capture = (url: string, duration: number, signal?: AbortSignal) =>
     captureContinuationFrame(url, signal, undefined, undefined, duration),
   fetcher: typeof fetch = fetch,
   composeSheet = composeCharacterReferenceSheet,
-): Promise<{ image?: Blob; continuesShot: boolean; warning?: string; referenceCharacterNames?: string[] }> {
+): Promise<{ image?: Blob; continuesShot: boolean; warning?: string; referenceCharacterNames?: string[]; referenceCharacterTraits?: string[] }> {
   signal?.throwIfAborted();
   const cast = [...new Set(scene.characterIds ?? [])];
   // Missing metadata is not a competing portrait; different nonempty references are.
-  const portraits = new Set(cast.length === 1 ? characters.filter(character => character.id === cast[0])
-    .map(character => character.referenceImageUrl).filter((url): url is string => Boolean(url?.trim())) : []);
+  const soloProfiles = cast.length === 1 ? characters.filter(character => character.id === cast[0]) : [];
+  const portraits = new Set(soloProfiles.map(character => character.referenceImageUrl).filter((url): url is string => Boolean(url?.trim())));
   const portrait = portraits.size === 1 ? [...portraits][0] : undefined;
+  const soloProfile = soloProfiles.length === 1 && portrait ? referenceIdentity(soloProfiles[0]) : undefined;
   const ensemblePortraits = cast.length > 1 ? cast.flatMap(id => {
     const matches = characters.filter(character => character.id === id && character.referenceImageUrl?.trim());
     const urls = new Set(matches.map(character => character.referenceImageUrl));
-    return urls.size === 1 && supportedImage([...urls][0]) ? [{ id, name: matches[0].name, url: [...urls][0] }] : [];
+    return urls.size === 1 && supportedImage([...urls][0])
+      ? [{ ...referenceIdentity(matches.length === 1 ? matches[0] : undefined), url: [...urls][0] }] : [];
   }) : [];
   let localImage = [scene.imageUrl, portrait].find(url => url && supportedImage(url));
   const previous = scenes[scenes.findIndex(item => item.id === scene.id) - 1];
@@ -132,6 +150,7 @@ export async function prepareDirectorClipReference(
   const active = signal ? AbortSignal.any([signal, deadline]) : deadline;
   const selected = localImage;
   const selectedPortraits = selected ? [] : ensemblePortraits;
+  const referencePortraits = selected ? selected === portrait && soloProfile ? [soloProfile] : [] : selectedPortraits;
   if (selectedPortraits.length > MAX_ENSEMBLE_REFERENCES) {
     return { continuesShot: false, warning: 'Mehr als vier Figurenporträts verfügbar. ZERO wählt keine Teilmenge als Referenz.' };
   }
@@ -164,11 +183,12 @@ export async function prepareDirectorClipReference(
       : undefined;
     return {
       image, continuesShot: false, warning: [warning, incompleteCastWarning].filter(Boolean).join(' ') || undefined,
-      ...(!selected && selectedPortraits.length > 0 && {
-        referenceCharacterNames: selectedPortraits.map((item, index) => {
-          const name = item.name?.replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 40);
-          return name || `Figur ${index + 1}`;
+      ...(referencePortraits.length > 0 && {
+        referenceCharacterNames: referencePortraits.map((item, index) => {
+          return item.name || `Figur ${index + 1}`;
         }),
+        referenceCharacterTraits: referencePortraits.map(item =>
+          [item.appearance, item.clothing].filter(Boolean).join('; ')),
       }),
     };
   } catch (error) {
