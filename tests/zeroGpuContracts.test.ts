@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import { generateZeroGpuVideo } from '../lib/zeroGpuVideo.ts';
 import { buildAudioDrivenSceneWav } from '../lib/audioDrivenScene.ts';
 import { assertShortPcmWav, generateMissingSceneClips, sceneCharacterSeed, zeroGpuContract, type ZeroGpuModel } from '../lib/zeroGpuContracts.ts';
+import { zeroGpuQuotaRequirement } from '../lib/zeroGpuQuotaPolicy.ts';
 const file = new Uint8Array(1024); file.set([0,0,0,32,102,116,121,112]);
 const image = new Blob(['image fixture'], {type:'image/jpeg'});
 function wav(seconds: number, audible = false) {
@@ -15,7 +16,7 @@ function wav(seconds: number, audible = false) {
 function mock(model: ZeroGpuModel, expected: unknown[], options: { mismatch?: boolean; failure?: boolean; names?: string[]; endpoint?: string; ambiguous?: boolean } = {}) {
   const c = zeroGpuContract(model), calls: string[] = [], uploads: string[] = [];
   const endpoint = options.endpoint ?? c.endpoint;
-  const fetcher: typeof fetch = async (url, init) => {
+  const providerFetch: typeof fetch = async (url, init) => {
     const path = String(url); calls.push(path);
     assert.equal(init?.credentials,'omit'); assert.equal(init?.redirect,'error');
     assert.equal(new Headers(init?.headers).get('authorization'),null);
@@ -25,10 +26,45 @@ function mock(model: ZeroGpuModel, expected: unknown[], options: { mismatch?: bo
       const signature = { parameters: (options.mismatch ? ['wrong'] : options.names ?? c.parameters).map(parameter_name=>({parameter_name})) };
       return Response.json({ named_endpoints: { [endpoint]: signature, ...(options.ambiguous && { '/ltx25_image_audio_to_video_generate': signature }) } });
     }
-    if (path.endsWith('/upload')) { const f=(init?.body as FormData).get('files') as File; uploads.push(f.name); return Response.json(['/tmp/'+f.name]); }
+    if (path.endsWith('/upload')) {
+      const body = init?.body instanceof Uint8Array ? Buffer.from(init.body).toString('latin1') : '';
+      const filename = /filename="([^"]+)"/u.exec(body)?.[1];
+      assert.ok(filename);
+      uploads.push(filename);
+      return Response.json(['/tmp/'+filename]);
+    }
     if (path.endsWith('/call'+endpoint)) { assert.deepEqual(JSON.parse(String(init?.body)).data,expected); return options.failure ? new Response('',{status:429}) : Response.json({event_id:'one'}); }
     if (path.endsWith('/call'+endpoint+'/one')) return new Response('event: complete\ndata: '+JSON.stringify([{video:{url:c.origin+'/gradio_api/file=/tmp/clip.mp4'}}])+'\n\n');
     assert.equal(path,c.origin+'/gradio_api/file=/tmp/clip.mp4'); return new Response(file);
+  };
+  const fetcher: typeof fetch = async (url, init) => {
+    const path = String(url);
+    if (path.startsWith('/api/zero-gpu/quota?')) {
+      assert.equal(init?.credentials,'same-origin'); assert.equal(init?.redirect,'error');
+      assert.equal(new Headers(init?.headers).get('authorization'),null);
+      assert.equal(new URL(path,'http://localhost').searchParams.get('model'),model);
+      const requiredGpuSeconds = zeroGpuQuotaRequirement(model);
+      assert.ok(requiredGpuSeconds !== undefined);
+      return Response.json({status:'available',model,requiredGpuSeconds,remainingGpuSeconds:3600,
+        accountType:'free',overquotaUsed:0,resetAt:null,reason:'available'});
+    }
+    if (path === '/api/zero-gpu/provider') {
+      assert.equal(init?.credentials,'same-origin');
+      assert.equal(new Headers(init?.headers).get('authorization'),null);
+      const proxy = JSON.parse(String(init?.body)) as {
+        target: string; method: string; contentType: string | null; bodyBase64: string | null;
+      };
+      return providerFetch(proxy.target, {
+        method: proxy.method,
+        headers: proxy.contentType ? { 'content-type': proxy.contentType } : undefined,
+        body: proxy.bodyBase64 ? Buffer.from(proxy.bodyBase64, 'base64') : undefined,
+        credentials: 'omit',
+        redirect: 'error',
+        signal: init?.signal,
+        cache: 'no-store',
+      });
+    }
+    return providerFetch(url,init);
   };
   return {fetcher,calls,uploads};
 }
@@ -51,7 +87,7 @@ test('long, invalid and missing WAVs never submit or upload',async()=>{
 });
 test('unexpected contract and unavailable quota do not fall back',async()=>{
   const m=mock('ltx25',[],{mismatch:true}); await assert.rejects(generateZeroGpuVideo({model:'ltx25',prompt:'x'},undefined,m.fetcher),/API hat sich geändert/); assert.equal(m.calls.length,2);
-  const q=mock('ltx25',['x',null,832,512,3,42,'conv',false,false,false],{failure:true}); await assert.rejects(generateZeroGpuVideo({model:'ltx25',prompt:'x'},undefined,q.fetcher),/HTTP 429.*kein automatischer Neuversuch/); assert.equal(q.calls.length,4);
+  const q=mock('ltx25',['x',null,832,512,3,42,'conv',false,false,false],{failure:true}); await assert.rejects(generateZeroGpuVideo({model:'ltx25',prompt:'x'},undefined,q.fetcher),/HTTP 429.*kein automatischer Neuversuch/); assert.equal(q.calls.length,3);
   assert.throws(()=>zeroGpuContract('wan' as ZeroGpuModel),/Unbekannt/);
 });
 test('character seed follows sorted character IDs, not scene order',()=>{
@@ -78,7 +114,7 @@ test('LTX audio sends full WAV and portrait by verified parameter names, with no
   const result = await generateZeroGpuVideo({ model:'ltx25audio', prompt:'A woman speaks', image, audio:wav(4,true), seed:73 },undefined,m.fetcher);
   assert.equal(result.size,1024);
   assert.deepEqual(m.uploads,['reference.jpg','speech.wav']);
-  assert.ok(m.calls[5].endsWith('/call/ltx25_image_audio_to_video_generate'));
+  assert.ok(m.calls.some(path=>path.endsWith('/call/ltx25_image_audio_to_video_generate')));
 });
 
 test('LTX audio blocks truncation, silence, missing references and changed schemas before upload', async () => {
