@@ -45,3 +45,16 @@ test('abort and project version change after a request do not authorize reuse of
   const f=fixture(),c=new AbortController();f.io.synthesize=async()=>{c.abort();return wav;};await assert.rejects(archiveGeminiRoleTake(input,f.io,true,c.signal),{name:'AbortError'});assert.deepEqual(f.trace,['ready']);assert.equal(f.data.size,1);
   const g=fixture(),save=g.io.save;g.io.save=async a=>{const r=await save(a);return {...r,project:{...r.project,version:2}};};await assert.rejects(archiveGeminiRoleTake(input,g.io,true),/geändert/);assert.ok(!g.trace.includes('accept'));
 });
+test('returned WAV survives a failed save on the same page without repeating synthesis',async()=>{
+  const f=fixture(),save=f.io.save;f.io.pendingAudio=new Map();f.io.save=async()=>{throw Error('offline before save');};
+  await assert.rejects(archiveGeminiRoleTake(input,f.io,true),/offline before save/);
+  assert.equal(f.io.pendingAudio.size,1);f.io.save=save;
+  assert.equal(await archiveGeminiRoleTake(input,f.io,true),wav);
+  assert.equal(f.trace.filter(x=>x==='synth').length,1);assert.equal(f.io.pendingAudio.size,0);
+});
+test('returned WAV after cancellation can be saved later but never bypasses read-only mode',async()=>{
+  const f=fixture(),c=new AbortController();f.io.pendingAudio=new Map();f.io.synthesize=async()=>{f.trace.push('synth');c.abort();return wav;};
+  await assert.rejects(archiveGeminiRoleTake(input,f.io,true,c.signal),{name:'AbortError'});
+  assert.equal(f.io.pendingAudio.size,1);await assert.rejects(archiveGeminiRoleTake(input,f.io,false),/freigegeben/);
+  assert.equal(await archiveGeminiRoleTake(input,f.io,true),wav);assert.equal(f.trace.filter(x=>x==='synth').length,1);
+});

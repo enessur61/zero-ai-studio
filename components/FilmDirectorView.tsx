@@ -137,6 +137,7 @@ export function FilmDirectorView({
   const [autoCloudCastConsent, setAutoCloudCastConsent] = useState(false);
   const [geminiVoiceStatus, setGeminiVoiceStatus] = useState('');
   const [savingGeminiVoice, setSavingGeminiVoice] = useState(false);
+  const geminiPendingRoleTakes = useRef(new Map<string, string>());
   const [savingRoleTake, setSavingRoleTake] = useState(false);
   const savingRoleTakeRef = useRef(false);
   const manualTakeAbortRef = useRef<AbortController | null>(null);
@@ -878,6 +879,7 @@ export function FilmDirectorView({
             draftVersion = project.version;
             if (isCurrentProduction() && !abortController.signal.aborted) onProjectUpdated(project);
           },
+          pendingAudio: geminiPendingRoleTakes.current,
         }, !localFinish && !localRoleFallback, signal);
       }
       async function generateNarration(text: string, signal?: AbortSignal, direction?: NarratorDirection) {

@@ -21,6 +21,7 @@ interface IO<P extends Project> {
   save(asset: NewTake, signal?: AbortSignal): Promise<{ project: P; asset: Take }>;
   accept(project: P): void;
   storage?: Store;
+  pendingAudio?: Map<string, string>;
 }
 
 /** No raw text or recording in the reservation; exact speaker, authored and
@@ -77,23 +78,37 @@ export async function archiveGeminiRoleTake<P extends Project>(input: Input, io:
     }
     check(); assertProject(initial);
     const prior = matchingTake(initial.assets,label,input.text);
-    if (prior) return reviewed(prior);
+    if (prior) { const url = await reviewed(prior); io.pendingAudio?.delete(key); return url; }
     if (!allowSynthesis||initial.status==='Exportiert') throw new Error('Keine passende archivierte Gemini-Rollenaufnahme. Keine neue Synthese freigegeben.');
     const store = io.storage ?? globalThis.localStorage;
     if (!store) throw new Error('Sprachauftrag kann nicht gesichert werden.');
+    let url: string;
     if (store.getItem(key)!==null) {
       const refreshed = await io.refresh(signal); check(); assertProject(refreshed);
       const recovered = matchingTake(refreshed.assets,label,input.text);
-      if (!recovered) throw new Error('Vorheriger Gemini-Sprachauftrag unbestätigt oder Aufnahme fehlt. Kein automatischer Neuversuch.');
-      const url = await reviewed(recovered); io.accept(refreshed); return url;
+      if (recovered) {
+        const result = await reviewed(recovered); io.accept(refreshed); io.pendingAudio?.delete(key); return result;
+      }
+      const returned = io.pendingAudio?.get(key);
+      if (!returned || refreshed.status==='Exportiert') throw new Error('Vorheriger Gemini-Sprachauftrag unbestätigt oder Aufnahme fehlt. Kein automatischer Neuversuch.');
+      assertCapacity(refreshed);
+      url = returned;
+    } else {
+      assertCapacity(initial);
+      await io.ready(signal); check();
+      if (store.getItem(key)!==null) throw new Error('Sprachauftrag bereits vorgemerkt.');
+      store.setItem(key,'reserved');
+      if (store.getItem(key)!=='reserved') throw new Error('Sprachauftrag-Checkpoint nicht bestätigt.');
+      check();
+      url = await io.synthesize(signal);
+      // A returned WAV can be saved again without invoking the provider.
+      // Keep at most four bounded results in the current page, never in localStorage.
+      if (validWav(url) && io.pendingAudio) {
+        if (io.pendingAudio.size >= 4) io.pendingAudio.delete(io.pendingAudio.keys().next().value!);
+        io.pendingAudio.set(key,url);
+      }
+      check();
     }
-    assertCapacity(initial);
-    await io.ready(signal); check();
-    if (store.getItem(key)!==null) throw new Error('Sprachauftrag bereits vorgemerkt.');
-    store.setItem(key,'reserved');
-    if (store.getItem(key)!=='reserved') throw new Error('Sprachauftrag-Checkpoint nicht bestätigt.');
-    check();
-    const url = await io.synthesize(signal); check();
     if (!validWav(url)||!await io.validate(url,signal)) throw new Error('Gemini lieferte keine gültige hörbare Rollenaufnahme.');
     check();
     const saved = await io.save({type:'audio',title:'Gemini '+input.voice+' · '+input.text.slice(0,60),url,modelId:MODEL,sourceText:input.text,voiceLabel:label},signal);
@@ -101,6 +116,7 @@ export async function archiveGeminiRoleTake<P extends Project>(input: Input, io:
     const confirmed = matchingTake(saved.project.assets,label,input.text);
     if (!confirmed||confirmed.id!==saved.asset.id||confirmed.url!==url) throw new Error('Gemini-Rollenaufnahme nicht im Projekt bestätigt.');
     io.accept(saved.project);
+    io.pendingAudio?.delete(key);
     // Retain the tombstone even after save: a missing/deleted archive is not
     // permission to issue the same request again after reload.
     return url;
