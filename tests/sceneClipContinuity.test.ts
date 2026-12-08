@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { captureContinuationFrame, precedingClipForContinuity } from '../lib/sceneClipContinuity.ts';
-import { composeCharacterReferenceSheet, prepareDirectorClipReference } from '../lib/directorClipReference.ts';
+import { composeCharacterReferenceSheet, prepareDirectorClipReference, wasUnreferencedEnsembleCut } from '../lib/directorClipReference.ts';
 import { assertDirectorMotionPlan, buildDirectorModelPrompt } from '../lib/directorMotionPrompt.ts';
 import { LTX_PROMPT_MAX_CHARS } from '../src/zero/core/mediaContracts.ts';
 const url = '/api/projects/p/videos/a';
@@ -200,6 +200,21 @@ test('no portrait for an ensemble reports unconfirmed continuity without fetchin
   assert.equal(result.image, undefined);
   assert.equal(result.continuesShot, false);
   assert.match(result.warning ?? '', /Kontinuität.*unbestätigt/u);
+});
+
+test('legacy text-only ensemble eligibility excludes archived continuations and explicit images', () => {
+  const prior = { ...a, characterIds: ['elias', 'mara'], durationSec: 4 };
+  const scene = { ...b, characterIds: prior.characterIds, durationSec: 4 };
+  const archive = new Map([[prior.id, url]]);
+  assert.equal(wasUnreferencedEnsembleCut([prior, scene], scene, 'p', new Map()), true,
+    'a scene video URL alone never authorized a continuation');
+  assert.equal(wasUnreferencedEnsembleCut([prior, scene], scene, 'p', archive), false);
+  const newShot = { ...scene, location: 'Treppenhaus' };
+  assert.equal(wasUnreferencedEnsembleCut([prior, newShot], newShot, 'p', archive), true);
+  const explicit = { ...newShot, imageUrl: 'data:image/png;base64,AAAA' };
+  assert.equal(wasUnreferencedEnsembleCut([prior, explicit], explicit, 'p', archive), false);
+  const solo = { ...newShot, characterIds: ['elias'] };
+  assert.equal(wasUnreferencedEnsembleCut([prior, solo], solo, 'p', archive), false);
 });
 
 test('contact sheet bounds, centers and releases decoded portrait resources', async () => {

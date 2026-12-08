@@ -571,6 +571,8 @@
       "files": [
         "lib/directorClipJobs.ts",
         "lib/productionSignature.ts",
+        "src/zero/memory/clipPromptIdentity.ts",
+        "tests/productionResumeContracts.test.ts",
         "tests/zeroGpuVideo.test.ts",
         "tests/zeroGpuVoice.test.ts",
         "tests/productionSignature.test.ts",

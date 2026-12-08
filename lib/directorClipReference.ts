@@ -14,6 +14,22 @@ const REFERENCE_CELL_SIZE = 384;
 const invalidReference = 'Die gespeicherte Bildreferenz besitzt kein unterstütztes Format oder überschreitet 5 MiB.';
 const incompleteCastReference = 'Nicht für jede Figur ist ein eindeutiges gespeichertes Porträt verfügbar; Kontinuität der übrigen Figuren ist unbestätigt.';
 
+function archivedContinuation(scenes: readonly DirectorReferenceScene[], scene: DirectorReferenceScene, projectId: string, archived: ReadonlyMap<string, string>) {
+  const previous = scenes[scenes.findIndex(item => item.id === scene.id) - 1];
+  if (!previous || !archived.has(previous.id)) return undefined;
+  const url = precedingClipForContinuity(scenes, scene.id, projectId, archived);
+  return url ? { previous, url } : undefined;
+}
+
+/** Before ensemble references, a multi-actor cut without an explicit image
+ * or a verified predecessor used text-only video. Used only for exact lookup. */
+export function wasUnreferencedEnsembleCut(
+  scenes: readonly DirectorReferenceScene[], scene: DirectorReferenceScene, projectId: string, archived: ReadonlyMap<string, string>,
+): boolean {
+  return new Set(scene.characterIds ?? []).size > 1 &&
+    !(scene.imageUrl && supportedImage(scene.imageUrl)) && !archivedContinuation(scenes, scene, projectId, archived);
+}
+
 function profileText(value: string | undefined, limit: number): string | undefined {
   if (!value) return undefined;
   const text = value.replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim();
@@ -108,14 +124,12 @@ export async function prepareDirectorClipReference(
       ? [{ ...referenceIdentity(matches.length === 1 ? matches[0] : undefined), url: [...urls][0] }] : [];
   }) : [];
   let localImage = [scene.imageUrl, portrait].find(url => url && supportedImage(url));
-  const previous = scenes[scenes.findIndex(item => item.id === scene.id) - 1];
-  const prior = previous && archived.has(previous.id)
-    ? precedingClipForContinuity(scenes, scene.id, projectId, archived)
-    : undefined;
+  const continuation = archivedContinuation(scenes, scene, projectId, archived);
   let warning: string | undefined;
-  if (prior) {
+  if (continuation) {
+    const { previous, url } = continuation;
     try {
-      const image = await capture(prior, previous.durationSec, signal);
+      const image = await capture(url, previous.durationSec, signal);
       signal?.throwIfAborted();
       return { image, continuesShot: true };
     } catch (error) {

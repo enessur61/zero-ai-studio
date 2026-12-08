@@ -2,7 +2,7 @@ import { DATA_FILM_EXAMPLE, isDataFilmIdea, parseDataFilmIdea } from '../lib/dat
 import { videoExportCheckpoint } from '../lib/videoExportCheckpoint.ts';
 import { directorResumeIntent, recoverDirectorExport } from '../lib/directorExportResume.mjs';
 import { createLazyReadinessCheck } from '../src/zero/core/lazyReadiness.ts';
-import { resolvePendingClipPrompt } from '../src/zero/memory/clipPromptIdentity.ts';
+import { prepareDirectorClipIdentity } from '../src/zero/memory/clipPromptIdentity.ts';
 import { checkDirectorRenderPrerequisites } from '../src/zero/evolution/exportReadiness.ts';
 import { createRoleJobJournal } from '../src/zero/memory/roleJobJournal.ts';
 import { linkedRoleTakeMatches, matchesQwenRoleTake } from '../src/zero/memory/roleTakeIdentity.ts';
@@ -14,7 +14,6 @@ import { restoreDirectorProjectForm, findDirectorSeries } from '../lib/directorP
 import { canRouteDevicePiperToWorker, chooseAutomaticFilmVoice, resolveCachedThorstenRuntime } from '../lib/intelligentModelRouter.ts';
 import { useStudioDraft } from '../lib/useStudioDraft.ts';
 import { rememberFilmProject, restoreRememberedFilmProject, type StudioTask } from '../lib/studioSession.ts';
-import { productionMediaDigest, productionSignature } from '../lib/productionSignature.ts';
 import { useEffect, useImperativeHandle, useReducer, useRef, useState, type Ref } from 'react';
 import {
   Clapperboard,
@@ -55,7 +54,7 @@ import { productionExportAspect, productionExportResolution, resolveProductionSp
 import { appendFilmProgress, emptyFilmProgress, matchingWorkspaceSeries, prepareWorkspaceFilmRun, prepareWorkspaceFilmResume, assertNewWorkspaceEpisode, reduceFilmProgress, type FilmProgressEvent, type WorkspaceFilmRun, type WorkspaceFilmRequest, type WorkspaceFilmStart } from '../src/zero/workspace/workspaceFilmRun.ts';
 import { buildInfinityProductionPlan } from '../src/zero/compiler/infinityProductionPlan.ts';
 import { sceneCharacterSeed } from '../lib/zeroGpuContracts.ts';
-import { prepareDirectorClipReference } from '../lib/directorClipReference.ts';
+import { prepareDirectorClipReference, wasUnreferencedEnsembleCut } from '../lib/directorClipReference.ts';
 import { buildAudioDrivenSceneWav } from '../lib/audioDrivenScene.ts';
 import { mixedActorRouteId, decodeMixedActorSource, reviewMixedActorAudio, buildMixedActorAudioWav, assertMixedActorArchiveMiss } from '../lib/mixedActorAudio.ts';
 import { createVideoFramePlan, VIDEO_EXPORT_FPS } from '../lib/videoFramePlan.ts';
@@ -1306,10 +1305,9 @@ export function FilmDirectorView({
               });
           }
           verifyLipSyncPrerequisites(project, 'media');
-          async function prepareInput(scene: StudioProject['scenes'][number], durationSec: number, previous: ReadonlyMap<string, string>, signal?: AbortSignal) {
-              const { image, continuesShot, warning, referenceCharacterNames, referenceCharacterTraits } = sendClipReferences
-                ? await prepareDirectorClipReference(project.scenes, scene, project.id, previous, characters, signal)
-                : {};
+          type ClipReference = Partial<Awaited<ReturnType<typeof prepareDirectorClipReference>>>;
+          async function prepareInput(scene: StudioProject['scenes'][number], durationSec: number, reference: ClipReference, signal?: AbortSignal) {
+              const { image, continuesShot, warning, referenceCharacterNames, referenceCharacterTraits } = reference;
               if (warning) recordProductionWarning(`${scene.title} · ${warning}`);
               const { prompt, warning: promptWarning } = buildDirectorModelPrompt(
                 scene, Boolean(image), Boolean(continuesShot), referenceCharacterNames, referenceCharacterTraits,
@@ -1353,7 +1351,7 @@ export function FilmDirectorView({
               return { model: route.model, prompt, image, audio: undefined, durationSec, seed };
           }
           type ClipInput = Awaited<ReturnType<typeof prepareInput>>;
-          let prepared: { sceneId: string; signature: string; input: ClipInput } | undefined;
+          let prepared: { sceneId: string; signature: string; input: ClipInput; resumeOnly?: boolean } | undefined;
           const selectClipTool = createDirectorClipToolSelector(async signal => {
             signal?.throwIfAborted();
             // The selector still checks both exact archives first. Each actual
@@ -1362,7 +1360,7 @@ export function FilmDirectorView({
               () => checkZeroGpuAvailability('ltx25audio', signal), true, signal,
             );
           });
-          async function locateClip(scene: StudioProject['scenes'][number], base: ClipInput, lookupArchive: (signatures: readonly string[]) => Promise<string | undefined>, signal?: AbortSignal, exactSignature?: string) {
+          function identifyClip(scene: StudioProject['scenes'][number], base: ClipInput, signal?: AbortSignal) {
             const audioDriven = base.model === 'ltx25audio';
             const actor = audioDriven ? mixedActorRouteId(scene, wantsLipSync) : undefined;
             const performanceText = actor ? scene.speechTurns!.filter(turn => turn.speakerId === actor).map(turn => turn.text).join(' ') : sceneSpeechText(scene);
@@ -1373,26 +1371,7 @@ export function FilmDirectorView({
             const direction = uniqueSavedDirections.length === 1 ? uniqueSavedDirections[0] : actorDirectionForLine(scene, performanceText);
             const facialDirection = audioDriven ? actorMotionDirection(direction) : undefined;
             const { prompt, historicalPrompts } = prepareMotionPrompt(base.prompt, audioDriven, scene, facialDirection);
-            const input = { ...base, prompt };
-            const media = { image: await productionMediaDigest(input.image), audio: await productionMediaDigest(input.audio) };
-            const signatureFor = (prompt: string) => productionSignature({
-              model: input.model, prompt, durationSec: input.durationSec, seed: input.seed, ...media,
-            });
-            const signature = await signatureFor(prompt);
-            if (exactSignature !== undefined) {
-              const matched = exactSignature === signature ? prompt : await resolvePendingClipPrompt(
-                [...historicalPrompts].filter(candidate => candidate !== prompt), exactSignature, signatureFor, signal);
-              if (matched === undefined) throw new Error(`„${scene.title}“: Die Eingaben wurden seit dem Videoauftrag geändert. Kein neuer Auftrag gestartet.`);
-              const archive = await lookupArchive([exactSignature]);
-              return { archive, input: { ...input, prompt: matched }, signature: exactSignature };
-            }
-            const signatures: string[] = [];
-            for (const candidate of historicalPrompts) {
-              signal?.throwIfAborted();
-              signatures.push(candidate === prompt ? signature : await signatureFor(candidate));
-            }
-            const archive = await lookupArchive(signatures);
-            return { archive, input, signature };
+            return prepareDirectorClipIdentity(base, prompt, historicalPrompts, signal);
           }
 
           return prepareFullSceneClips(project.scenes, {
@@ -1403,21 +1382,85 @@ export function FilmDirectorView({
                 (candidate, records) => findReviewedArchive(project.id, { ...scene, productionSignature: candidate }, records, signal), signal);
               const journal = createDirectorClipJournal(project.id, scene.id);
               const pending = journal.read();
-              const base = await prepareInput(scene, ltx23ClipDuration(scene.durationSec), previous ?? new Map(), signal);
+              const prior = previous ?? new Map<string, string>();
+              const durationSec = ltx23ClipDuration(scene.durationSec);
+              const savedSceneClip = assets.some(asset => asset.projectId === project.id && asset.sceneId === scene.id);
+              const mayRecoverUnreferencedCast = (pending?.model === 'ltx23' || (!pending && savedSceneClip)) &&
+                sendClipReferences && (!wantsLipSync || !describeDirectorSpeechShot(scene, true).hasCharacterDialogue) &&
+                wasUnreferencedEnsembleCut(project.scenes, scene, project.id, prior);
+              // Older ensemble cuts did not have a contact sheet. Use that
+              // exact input only to verify an existing archive or reservation.
+              const identifyLegacy = () => identifyClip(scene, {
+                model: 'ltx23',
+                prompt: buildDirectorModelPrompt(scene, false, false).prompt,
+                seed: sceneCharacterSeed(scene.characterIds ?? [], scene.id),
+                durationSec,
+                image: undefined,
+                audio: undefined,
+              }, signal);
+              const reportLegacy = (archived: boolean) => {
+                const source = archived ? 'Bestehender KI-Clip' : 'Gespeicherter KI-Auftrag';
+                recordProductionWarning(`${scene.title} · ${source} ohne Figurenporträt-Referenz. Gesichtskonsistenz ist nicht bestätigt.`);
+              };
+              const findLegacyArchive = async () => {
+                const legacy = await identifyLegacy();
+                const archive = await lookupArchive(await legacy.archiveSignatures());
+                if (archive) reportLegacy(true);
+                return archive;
+              };
+              if (pending && mayRecoverUnreferencedCast) {
+                const legacy = await identifyLegacy();
+                const input = await legacy.exactInput(pending.signature);
+                if (input) {
+                  const archive = await lookupArchive([pending.signature]);
+                  reportLegacy(Boolean(archive));
+                  if (archive) {
+                    journal.clear(pending.signature);
+                    return archive;
+                  }
+                  prepared = { sceneId: scene.id, signature: pending.signature, input, resumeOnly: true };
+                  return undefined;
+                }
+              }
+              let reference: ClipReference = {};
+              if (sendClipReferences) {
+                try {
+                  reference = await prepareDirectorClipReference(project.scenes, scene, project.id, prior, characters, signal);
+                } catch (error) {
+                  signal?.throwIfAborted();
+                  if (!pending && mayRecoverUnreferencedCast) {
+                    const archive = await findLegacyArchive();
+                    if (archive) return archive;
+                  }
+                  throw error;
+                }
+              }
+              const base = await prepareInput(scene, durationSec, reference, signal);
               if (pending) {
                 const expected = pending.model === base.model ? base
                   : allowSeparateTrack && base.model === 'ltx25audio' && pending.model === 'ltx23'
                     ? { ...base, model: 'ltx23' as const, audio: undefined } : undefined;
                 if (!expected) throw new Error(`„${scene.title}“: Ein früherer Videoauftrag passt nicht zur aktuellen Modellwahl. Kein neuer Auftrag gestartet.`);
-                const selection = await locateClip(scene, expected, lookupArchive, signal, pending.signature);
-                if (selection.archive) {
+                const expectedIdentity = await identifyClip(scene, expected, signal);
+                const input = await expectedIdentity.exactInput(pending.signature);
+                if (!input) throw new Error(`„${scene.title}“: Die Eingaben wurden seit dem Videoauftrag geändert. Kein neuer Auftrag gestartet.`);
+                const archive = await lookupArchive([pending.signature]);
+                if (archive) {
                   journal.clear(pending.signature);
-                  return selection.archive;
+                  return archive;
                 }
-                prepared = { sceneId: scene.id, signature: pending.signature, input: selection.input };
+                prepared = { sceneId: scene.id, signature: pending.signature, input, resumeOnly: true };
                 return undefined;
               }
-              const { selected, downgraded } = await selectClipTool(base, allowSeparateTrack, candidate => locateClip(scene, candidate, lookupArchive, signal), signal);
+              const { selected, downgraded } = await selectClipTool(base, allowSeparateTrack, async candidate => {
+                const { input, signature, archiveSignatures } = await identifyClip(scene, candidate, signal);
+                const archive = await lookupArchive(await archiveSignatures());
+                if (!archive && candidate.model === 'ltx23' && candidate.image && mayRecoverUnreferencedCast) {
+                  const previousArchive = await findLegacyArchive();
+                  if (previousArchive) return { input, signature, archive: previousArchive };
+                }
+                return { input, signature, archive };
+              }, signal);
               if (downgraded) recordProductionWarning(`${scene.title} · LTX 2.3 mit separater Dialogspur. Lippensynchronisation ist unbestätigt.`);
               signal?.throwIfAborted();
               prepared = { sceneId: scene.id, signature: selected.signature, input: selected.input };
@@ -1425,7 +1468,7 @@ export function FilmDirectorView({
             },
             generate: async (scene, _duration, _previous, signal) => {
               if (prepared?.sceneId !== scene.id) throw new Error('Produktionssignatur der Szene fehlt.');
-              const { input, signature } = prepared;
+              const { input, signature, resumeOnly } = prepared;
               const journal = createDirectorClipJournal(project.id, scene.id);
               const existing = journal.read();
               const checkpoint = {
@@ -1443,6 +1486,9 @@ export function FilmDirectorView({
               if (archive) {
                 if (existing) journal.clear(signature);
                 return { archive };
+              }
+              if (resumeOnly && !existing) {
+                throw new Error(`„${scene.title}“: Gespeicherter Videoauftrag nicht mehr vorhanden. Kein neuer Auftrag gestartet.`);
               }
               if (isCurrentProduction()) setProductionProgress(current => ({ ...current, stage: 'video', label: `${existing ? 'Fortsetzen' : 'Erzeugen'}: ${scene.title} · ${input.model}` }));
               if (existing) return resumeDirectorZeroGpuVideo(existing, signal, fetch, checkpoint);

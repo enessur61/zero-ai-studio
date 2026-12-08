@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createLazyReadinessCheck } from '../src/zero/core/lazyReadiness.ts';
-import { resolvePendingClipPrompt } from '../src/zero/memory/clipPromptIdentity.ts';
+import { prepareDirectorClipIdentity, resolvePendingClipPrompt } from '../src/zero/memory/clipPromptIdentity.ts';
 import { productionSignature, productionArchiveId } from '../lib/productionSignature.ts';
 import { findCompleteArchivedClip } from '../lib/fullSceneClips.ts';
+import { buildDirectorModelPrompt } from '../lib/directorMotionPrompt.ts';
+import { prepareMotionPrompt } from '../lib/clipQuality.ts';
+import { sceneCharacterSeed } from '../lib/zeroGpuContracts.ts';
 
 test('archive-only work does not check the narrator provider; missing work shares one readiness check', async () => {
   let checks = 0;
@@ -65,6 +68,43 @@ test('aborted prompt verification cannot authorize later archive work', async ()
     controller.abort();
     return productionSignature(prompt);
   }, controller.signal), { name: 'AbortError' });
+});
+
+test('pre-ensemble video reservations and archives require the exact unreferenced media identity', async () => {
+  const scene = {
+    id: 'ensemble', title: 'Ensemble', durationSec: 8, characterIds: ['elias', 'mara'],
+    videoPrompt: 'Elias und Mara wenden sich dem Fenster zu.', imagePrompt: 'Abendlicht', location: 'Wohnung',
+  };
+  const model = 'ltx23';
+  const seed = sceneCharacterSeed(scene.characterIds, scene.id);
+  const prompt = buildDirectorModelPrompt(scene, false, false).prompt;
+  const previous = await productionSignature({
+    model, prompt: 'Elias und Mara wenden sich dem Fenster zu.. Abendlicht. Wohnung',
+    durationSec: scene.durationSec, seed, image: null, audio: null,
+  });
+  const variants = prepareMotionPrompt(prompt, false, { ...scene, narrationText: '', dialogueText: '' });
+  const unreferenced = await prepareDirectorClipIdentity({ model, prompt, seed, durationSec: scene.durationSec },
+    variants.prompt, variants.historicalPrompts);
+  assert.deepEqual(await unreferenced.exactInput(previous), { model, prompt, seed, durationSec: scene.durationSec });
+  assert.ok((await unreferenced.archiveSignatures()).includes(previous));
+  const id = await productionArchiveId('episode', scene.id, previous);
+  const assets = [{ id, projectId: 'episode', sceneId: scene.id, productionSignature: previous }];
+  const reusable = await findCompleteArchivedClip('episode', { ...scene, productionSignature: previous }, assets, undefined, async () => 8);
+  assert.equal(reusable, '/api/projects/episode/videos/' + id);
+  assert.equal(await findCompleteArchivedClip('different-episode', { ...scene, productionSignature: previous },
+    assets, undefined, async () => assert.fail('foreign archive must not be decoded')), undefined);
+
+  for (const change of [{ image: new Blob(['contact sheet'], { type: 'image/jpeg' }) }, { seed: seed + 1 },
+    { durationSec: 9 }, { model: 'ltx25audio' }]) {
+    const changed = await prepareDirectorClipIdentity({ model, prompt, seed, durationSec: scene.durationSec, ...change },
+      variants.prompt, variants.historicalPrompts);
+    assert.equal(await changed.exactInput(previous), undefined);
+  }
+  const cancelled = new AbortController();
+  const identity = await prepareDirectorClipIdentity({ model, prompt, seed, durationSec: scene.durationSec },
+    variants.prompt, variants.historicalPrompts, cancelled.signal);
+  cancelled.abort();
+  await assert.rejects(identity.exactInput(previous), { name: 'AbortError' });
 });
 
 test('measured media padding of one export frame is reusable without expanding the authored shot', async () => {
