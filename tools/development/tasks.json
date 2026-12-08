@@ -239,7 +239,9 @@
         "lib/narrativeActionIntent.ts",
         "tests/storyboardTool.test.ts",
         "tests/ensembleBlocking.test.mjs",
-        "tests/spatialInteraction.integration.test.mjs"
+        "tests/spatialInteraction.integration.test.mjs",
+        "qa/zero-episode-assemble.mjs",
+        "tests/episodeCheckpointAssembly.test.mjs"
       ],
       "tests": [
         "tests/cpuMp4Selection.test.ts",
@@ -304,7 +306,8 @@
         "tests/localMotionArchiveStore.test.mjs",
         "tests/storyboardTool.test.ts",
         "tests/ensembleBlocking.test.mjs",
-        "tests/spatialInteraction.integration.test.mjs"
+        "tests/spatialInteraction.integration.test.mjs",
+        "tests/episodeCheckpointAssembly.test.mjs"
       ]
     },
     {
