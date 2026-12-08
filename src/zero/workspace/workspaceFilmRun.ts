@@ -1,0 +1,127 @@
+/** Immutable, single-run input to the existing Director. This module never starts
+ * a provider, persists permissions, or marks a production stage as completed. */
+export interface WorkspaceFilmRun {
+  idea: string; genre: string; targetDurationSec: number; characterId: string;
+  offlineOnly: boolean; generateImages: boolean; fullClipMode: boolean;
+  sendClipReferences: boolean; sendAudioReferences: boolean;
+  allowOwnServerCpuMp4: boolean; mixProjectMusic: boolean;
+  voiceMode: 'device' | 'piper' | 'gemini' | 'qwen' | 'local' | 'none'; autoVoice: boolean; roleDialogue: boolean;
+  autoCloudCastConsent: boolean; selectedSeriesId: string; seriesTitle?: string;
+}
+export type WorkspaceFilmRequest = {kind:'new';idea:string}|{kind:'resume';projectId:string};
+export type WorkspaceFilmStart = (request:WorkspaceFilmRequest) => void;
+export interface WorkspaceSavedFilm {
+  id:string; ownerId?:string; genre:string; targetDurationSec:number;
+  directorMode?:'storyboard'|'ltx-full'; directorVoice?:WorkspaceFilmRun['voiceMode'];
+  directorLocalRoleFallback?:boolean;
+  directorInput?: {idea:string;characterId:string;offlineOnly:boolean;generateImages:boolean;roleDialogue:boolean;mixProjectMusic:boolean;sendClipReferences?:boolean;sendAudioReferences?:boolean;allowOwnServerCpuMp4?:boolean};
+}
+const VOICES = new Set(['device','piper','gemini','qwen','local','none']);
+/** The global resume button may reauthorize only the original saved media
+ * contract. It cannot change a provider, restore consent automatically, create
+ * another draft or invent missing legacy input. Existing journals still own
+ * all actual recovery and eligibility checks. */
+export function prepareWorkspaceFilmResume(project:WorkspaceSavedFilm, allowOriginalMedia:boolean):WorkspaceFilmRun {
+  const saved=project.directorInput;
+  const mode=project.directorMode, voice=project.directorVoice;
+  if(!project.id||!project.ownerId||!saved||typeof saved.idea!=='string'||!saved.idea.trim()||saved.idea.length>30000||
+      typeof project.genre!=='string'||!project.genre.trim()||!Number.isSafeInteger(project.targetDurationSec)||project.targetDurationSec<20||project.targetDurationSec>1200||
+      (mode!=='storyboard'&&mode!=='ltx-full')||!voice||!VOICES.has(voice)||typeof saved.characterId!=='string'||
+      [saved.offlineOnly,saved.generateImages,saved.roleDialogue,saved.mixProjectMusic].some(value=>typeof value!=='boolean')||
+      [saved.sendClipReferences,saved.sendAudioReferences,saved.allowOwnServerCpuMp4].some(value=>value!==undefined&&typeof value!=='boolean')||
+      (saved.sendAudioReferences&&!saved.sendClipReferences)) {
+    throw Error('Gespeicherter Produktionsvertrag fehlt oder ist ungültig. Öffne die Episode zur manuellen Wiederherstellung. Kein neuer Auftrag gestartet.');
+  }
+  const publicMedia=mode==='ltx-full'||!saved.offlineOnly||voice==='qwen'||voice==='gemini'||voice==='piper'||saved.roleDialogue||saved.sendClipReferences||saved.sendAudioReferences||saved.allowOwnServerCpuMp4;
+  if(publicMedia&&!allowOriginalMedia)throw Error('Für die gespeicherte Episode ist eine erneute ausdrückliche Medienfreigabe erforderlich.');
+  return {idea:saved.idea,genre:project.genre,targetDurationSec:project.targetDurationSec,characterId:saved.characterId,
+    offlineOnly:saved.offlineOnly,generateImages:saved.generateImages,fullClipMode:mode==='ltx-full',
+    sendClipReferences:saved.sendClipReferences===true,sendAudioReferences:saved.sendAudioReferences===true,
+    allowOwnServerCpuMp4:saved.allowOwnServerCpuMp4===true,mixProjectMusic:saved.mixProjectMusic,
+    voiceMode:voice,autoVoice:false,roleDialogue:saved.roleDialogue&&!project.directorLocalRoleFallback,
+    autoCloudCastConsent:false,selectedSeriesId:''};
+}
+/** An inexpensive UI eligibility check; a click still revalidates the project. */
+export function canResumeWorkspaceFilm(project:WorkspaceSavedFilm|undefined):boolean {
+  if(!project)return false;
+  try {prepareWorkspaceFilmResume(project,true);return true;}catch{return false;}
+}
+export interface FilmProgressEvent { percent: number; label: string; stage?: string }
+export interface FilmProgressState { progress: FilmProgressEvent; events: FilmProgressEvent[] }
+export type FilmProgressAction = { type: 'reset' } | { type: 'report'; update: FilmProgressEvent | ((previous: FilmProgressEvent) => FilmProgressEvent) };
+export const emptyFilmProgress = (): FilmProgressState => ({ progress: { percent: 0, label: '' }, events: [] });
+
+function normalized(text: string) { return text.normalize('NFKC').trim().replace(/\s+/gu, ' ').toLocaleLowerCase('de'); }
+function explicitSeriesTitle(idea: string): string | undefined {
+  const lines = idea.split(/\r?\n/u).map(line => line.trim()).filter(Boolean);
+  const named = lines.find(line => /^serie\s*:/iu.test(line))?.replace(/^serie\s*:\s*/iu, '').trim();
+  const heading = lines.length > 1 && /^(?:staffel|folge|episode|season)\s+\d/iu.test(lines[1]) && !/^(?:erstelle|produziere|generiere|mach)\b/iu.test(lines[0]) ? lines[0] : undefined;
+  const title = named || heading;
+  return title && title.length <= 160 ? title : undefined;
+}
+function inferredGenre(idea: string) {
+  const kinds: Array<[RegExp,string]> = [[/\bmystery\b|geheimnis|rätsel/iu,'Mystery'],[/thriller|spannung/iu,'Thriller'],[/horror|grusel/iu,'Horror'],[/science[- ]fiction|\bsci[- ]fi\b|zukunft/iu,'Science-Fiction'],[/komödie|comedy/iu,'Komödie'],[/romantik|liebesfilm/iu,'Romantik'],[/dokumentar|doku\b/iu,'Dokumentation'],[/fantasy|magie/iu,'Fantasy'],[/action/iu,'Action']];
+  return kinds.filter(([pattern]) => pattern.test(idea)).map(([,label]) => label).slice(0,3).join(' / ') || 'Filmisch';
+}
+export function prepareWorkspaceFilmRun(idea: string, durationSec: number, options: { dataFilm: boolean; dataNarration: boolean; allowPublicMedia: boolean; characters: readonly {id:string;name:string}[] }): WorkspaceFilmRun {
+  const text = idea.trim();
+  if (!text || text.length > 30000 || !Number.isSafeInteger(durationSec) || durationSec < 20 || durationSec > 1200) throw new Error('Filmauftrag oder Filmlänge ungültig.');
+  if (!options.dataFilm && /(?:\b(?:nur|ausschließlich|rein)\s+(?:lokal|offline)\b|\b(?:ohne|keine?)\s+(?:externe[nr]?\s+(?:KI|Modelle|Dienste)|Cloud(?:[- ](?:KI|Dienste|Modelle))?))/iu.test(text)) throw new Error('Rein lokale Filmproduktion verlangt einen lokalen Produktionspfad. Keine externen Modelle gestartet.');
+  if (!options.dataFilm && !options.allowPublicMedia) throw new Error('Kostenlose öffentliche Filmproduktion benötigt deine ausdrückliche Medienfreigabe.');
+  const online = !options.dataFilm && options.allowPublicMedia;
+  const silent = options.dataFilm ? !options.dataNarration : /\b(?:ohne\s+(?:sprecher(?:stimme)?|erzähler(?:stimme)?|voiceover|sprache)|stummfilm)\b/iu.test(text) && !/\b(?:mit\s+(?:sprecher|erzähler|dialog)|mehrstimmen)/iu.test(text);
+  const folded = normalized(text);
+  // Match a known named character only; never carry a stale selected character.
+  const matched = options.characters.filter(item => {
+    const name=normalized(item.name); if (!name || name.length < 2) return false;
+    return new RegExp('(?:^|[^\\p{L}\\p{N}])'+name.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')+'(?:$|[^\\p{L}\\p{N}])','u').test(folded);
+  });
+  return { idea:text, genre:inferredGenre(text), targetDurationSec:durationSec, characterId: matched.length === 1 ? matched[0].id : '',
+    offlineOnly:!online, generateImages:online, fullClipMode:online, sendClipReferences:online, sendAudioReferences:online && !silent,
+    allowOwnServerCpuMp4:false, mixProjectMusic:!options.dataFilm, voiceMode:silent?'none':'device', autoVoice:!silent, roleDialogue:online&&!silent,
+    autoCloudCastConsent:online&&!silent, selectedSeriesId:'', seriesTitle:options.dataFilm?undefined:explicitSeriesTitle(text) };
+}
+function numberedEpisodeKey(idea: string): string | undefined {
+  const title=explicitSeriesTitle(idea);
+  if (!title) return undefined;
+  const header=idea.split(/\r?\n/u).slice(0,4).join(' ');
+  const number=header.match(/\b(?:staffel|season)\s+(\d+)\s*[,;·–-]?\s*(?:folge|episode)\s+(\d+)\b/iu);
+  if (!number) return undefined;
+  const season=Number(number[1]),episode=Number(number[2]);
+  if (!Number.isSafeInteger(season)||!Number.isSafeInteger(episode)||season<1||episode<1) return undefined;
+  return JSON.stringify([normalized(title),season,episode]);
+}
+/** Local duplicate preflight, using only existing server-returned projects.
+ * It is not a cross-device reservation or authority to repeat unknown jobs. */
+export function assertNewWorkspaceEpisode(idea:string, projects:readonly {directorInput?:{idea?:string}}[]):void {
+  const exact=idea.trim(), key=numberedEpisodeKey(exact);
+  if (!exact) return;
+  for (const project of projects) {
+    const previous=project.directorInput?.idea;
+    if (typeof previous !== 'string'||!previous.trim()) continue;
+    if (previous.trim()===exact || (key!==undefined&&numberedEpisodeKey(previous)===key)) {
+      throw new Error('Diese Episode oder dieser Filmauftrag ist bereits gespeichert. Öffne das vorhandene Projekt zum Fortsetzen oder Bearbeiten. Kein neuer Auftrag gestartet.');
+    }
+  }
+}
+export function matchingWorkspaceSeries<T extends {id:string;title:string;archivedAt?:string|null}>(title:string, series:readonly T[]): T|undefined {
+  const key=normalized(title);
+  if (!key) throw Error('Serientitel fehlt.');
+  const matches=series.filter(item=>!item.archivedAt&&normalized(item.title)===key);
+  if(matches.length>1)throw Error('Mehrere gleichnamige Serien gefunden. Keine automatische Serienzuordnung.');
+  return matches[0];
+}
+/** Only actual reports enter the bounded log. Frequent updates with identical
+ * labels coalesce; changes of phase or label are preserved. No fake percentage. */
+export function appendFilmProgress(events: readonly FilmProgressEvent[], event: FilmProgressEvent): FilmProgressEvent[] {
+  if (!event.label.trim() || !Number.isFinite(event.percent)) return [...events];
+  const current={...event,percent:Math.min(100,Math.max(0,event.percent)),label:event.label.slice(0,1000)};
+  const last=events.at(-1);
+  if(last?.label===current.label&&last.stage===current.stage) return [...events.slice(0,-1),current];
+  return [...events.slice(-59),current];
+}
+export function reduceFilmProgress(state: FilmProgressState, action: FilmProgressAction): FilmProgressState {
+  if(action.type==='reset')return emptyFilmProgress();
+  const progress=typeof action.update==='function'?action.update(state.progress):action.update;
+  return {progress,events:appendFilmProgress(state.events,progress)};
+}

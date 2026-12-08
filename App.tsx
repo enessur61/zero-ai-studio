@@ -4,6 +4,7 @@ import { createKernelTasks, reduceKernelTasks, KernelSessionEpoch, reportOwnedTa
 import { TaskCenter } from './src/zero/workspace/TaskCenter.tsx';
 import type { GoalDestination } from './src/zero/intelligence/goalRouter.ts';
 import type { GoalHandoff } from './src/zero/workspace/useGoalHandoff.ts';
+import { canResumeWorkspaceFilm, type WorkspaceFilmStart } from './src/zero/workspace/workspaceFilmRun.ts';
 import { WEBGPU_PENDING_EVENT } from './lib/webgpuPendingModels.ts';
 import { getPendingWebGPULocalModelIds } from './lib/webgpuLocalModel.ts';
 import { lazy, useCallback, useEffect, useRef, useState, useReducer, type FormEvent } from 'react';
@@ -22,6 +23,7 @@ import {
 import { apiRequest } from './lib/api.ts';
 import { clearRememberedFilmProject, clearStudioSession, sessionStorageOrUndefined, restoreRememberedFilmProject, retainVisitedStudio, shouldKeepStudioMounted, type StudioTask } from './lib/studioSession.ts';
 import { ObjectUrlLease } from './lib/objectUrlLease.ts';
+import { filmProgressStorage, readFilmProgressObservation, saveFilmProgressObservation } from './lib/filmProgressCheckpoint.ts';
 import { readProjectVideoPlaybackSnapshot, shouldOpenVideoStudioForPlaybackSnapshot } from './lib/projectVideoPlayback.ts';
 import type {
   AutomationRun,
@@ -85,13 +87,20 @@ export default function App() {
   const [kernelTasks, dispatchTask] = useReducer(reduceKernelTasks, undefined, () => createKernelTasks(getPendingWebGPULocalModelIds().length));
   const taskEpoch = useRef(new KernelSessionEpoch());
   const taskTicket = taskEpoch.current.capture();
-  const setFilmTask = useCallback((task: StudioTask | null) => { reportOwnedTask(taskEpoch.current, taskTicket, dispatchTask, 'director', task); }, [taskTicket]);
+  const setFilmTask = useCallback((task: StudioTask | null) => {
+    if (!reportOwnedTask(taskEpoch.current, taskTicket, dispatchTask, 'director', task)) return;
+    if (task?.checkpoint && task.history?.length && task.checkpoint.projectId === task.projectId) {
+      saveFilmProgressObservation(filmProgressStorage(), task.checkpoint, task.history);
+    }
+  }, [taskTicket]);
   const setModelTask = useCallback((task: StudioTask | null) => { reportOwnedTask(taskEpoch.current, taskTicket, dispatchTask, 'models', task); }, [taskTicket]);
   const setBrainTask = useCallback((task: StudioTask | null) => { reportOwnedTask(taskEpoch.current, taskTicket, dispatchTask, 'brain', task); }, [taskTicket]);
   const setMusicTask = useCallback((task: StudioTask | null) => { reportOwnedTask(taskEpoch.current, taskTicket, dispatchTask, 'music', task); }, [taskTicket]);
   const [goalRequest, setGoalRequest] = useState<(GoalHandoff & { destination: GoalDestination }) | null>(null);
   const goalSequence = useRef(0);
   const [goalNotice, setGoalNotice] = useState('');
+  const workspaceFilmStartRef = useRef<WorkspaceFilmStart | null>(null);
+  const [workspaceFilmReady, setWorkspaceFilmReady] = useState(false);
   useEffect(() => {
     const refresh = () => {
       const count = getPendingWebGPULocalModelIds().length;
@@ -224,7 +233,11 @@ export default function App() {
       const pendingModels = getPendingWebGPULocalModelIds().length;
       if (pendingModels) dispatchTask({ type: 'pending-models', count: pendingModels });
       const recovered = restoreRememberedFilmProject(projRes.projects.map(project => project.id));
-      if (recovered) dispatchTask({ type: 'recover-film', projectId: recovered });
+      if (recovered) {
+        const project = projRes.projects.find(item => item.id === recovered);
+        const history = project?.ownerId ? readFilmProgressObservation(filmProgressStorage(), { projectId: recovered, ownerId: project.ownerId }) : [];
+        dispatchTask({ type: 'recover-film', projectId: recovered, history });
+      }
       setCharacters(charRes.characters);
       setMemories(memRes.memories);
       setChatMessages(brainRes.messages);
@@ -353,6 +366,49 @@ export default function App() {
       setDirectorProjectRequest({ projectId: resumeProjectId, keepCurrentEpisode: true });
     }
     navigateTo(source);
+  }
+
+  function startWorkspaceFilm(text: string) {
+    if (!workspaceFilmStartRef.current || !workspaceFilmReady) {
+      setGoalNotice('Die Film-Engine ist noch nicht bereit. Kein Auftrag gestartet.');
+      return;
+    }
+    if (kernelTasks.director?.state === 'running') {
+      setGoalNotice('Eine Filmproduktion läuft bereits. Kein zweiter Auftrag gestartet.');
+      return;
+    }
+    try {
+      // Direct call within the original click: Safari AudioContext activation
+      // must not be deferred to a React effect or a lazy navigation.
+      workspaceFilmStartRef.current({ kind: 'new', idea: text });
+      goalSequence.current++;
+      setGoalRequest(null);
+      setDirectorIdea(undefined);
+      setDirectorProjectRequest(null);
+      setGoalNotice('ZERO INFINITY hat den Filmauftrag übernommen. Aktuelle Schritte im Task Center.');
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    } catch (error) {
+      setGoalNotice(error instanceof Error ? error.message : 'Filmauftrag konnte nicht gestartet werden.');
+    }
+  }
+
+  function resumeWorkspaceFilm(projectId: string) {
+    const project = projects.find(item => item.id === projectId);
+    if (!workspaceFilmStartRef.current || !workspaceFilmReady || kernelTasks.director?.state !== 'interrupted' || kernelTasks.director.projectId !== projectId || !canResumeWorkspaceFilm(project)) {
+      setGoalNotice('Die Episode ist nicht zum direkten Fortsetzen bereit. Kein neuer Auftrag gestartet.');
+      return;
+    }
+    try {
+      workspaceFilmStartRef.current({ kind: 'resume', projectId });
+      setVisitedStudios(previous => retainVisitedStudio(previous, 'director'));
+      goalSequence.current++;
+      setGoalRequest(null);
+      setDirectorIdea(undefined);
+      setDirectorProjectRequest(null);
+      setGoalNotice('ZERO setzt die gespeicherte Episode fort. Aktuelle Schritte im Task Center.');
+    } catch (error) {
+      setGoalNotice(error instanceof Error ? error.message : 'Episode konnte nicht fortgesetzt werden.');
+    }
   }
 
   function openWorkspaceGoal(goal: { destination: GoalDestination; text: string }) {
@@ -568,10 +624,12 @@ export default function App() {
               </div>
             </section>
           )}
-          <TaskCenter tasks={kernelTasks} onOpen={openTask} />
+          <TaskCenter tasks={kernelTasks} onOpen={openTask}
+            onResumeDirector={resumeWorkspaceFilm}
+            directResumeReady={workspaceFilmReady && canResumeWorkspaceFilm(projects.find(project => project.id === kernelTasks.director?.projectId))} />
           {goalNotice && <p role="status" className="zero-surface mb-3 p-3 text-xs text-slate-300">{goalNotice}</p>}
           {shouldKeepStudioMounted(activeTab, visitedStudios, ['create']) && (
-            <StudioPane label="Workspace" hidden={activeTab !== 'create'}><CreateView onNavigate={navigateTo} onOpenGoal={openWorkspaceGoal} /></StudioPane>
+            <StudioPane label="Workspace" hidden={activeTab !== 'create'}><CreateView onNavigate={navigateTo} onOpenGoal={openWorkspaceGoal} onStartFilm={startWorkspaceFilm} filmReady={workspaceFilmReady} filmBusy={kernelTasks.director?.state === 'running'} /></StudioPane>
           )}
 
           {activeTab === 'home' && (
@@ -651,8 +709,10 @@ export default function App() {
             /></StudioPane>
           )}
 
-          {shouldKeepStudioMounted(activeTab, visitedStudios, ['director']) && (
-            <StudioPane label="Film Director" hidden={activeTab !== 'director'} onFailure={() => setFilmTask(null)}><FilmDirectorView
+          {(shouldKeepStudioMounted(activeTab, visitedStudios, ['director', 'create']) || Boolean(kernelTasks.director?.projectId)) && (
+            <StudioPane label="Film Director" hidden={activeTab !== 'director'} onFailure={() => { setFilmTask(null); setWorkspaceFilmReady(false); setGoalNotice('Film-Engine konnte nicht geladen werden. Öffne Film Director zur Wiederherstellung; kein Auftrag gestartet.'); }}><FilmDirectorView
+              workspaceFilmStartRef={workspaceFilmStartRef}
+              onWorkspaceReady={setWorkspaceFilmReady}
               visible={activeTab === 'director'}
               onTaskChange={setFilmTask}
               goalHandoff={goalFor('director')}

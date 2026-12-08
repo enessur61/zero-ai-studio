@@ -15,7 +15,7 @@ import { canRouteDevicePiperToWorker, chooseAutomaticFilmVoice, resolveCachedTho
 import { useStudioDraft } from '../lib/useStudioDraft.ts';
 import { rememberFilmProject, restoreRememberedFilmProject, type StudioTask } from '../lib/studioSession.ts';
 import { productionMediaDigest, productionSignature } from '../lib/productionSignature.ts';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useImperativeHandle, useReducer, useRef, useState, type Ref } from 'react';
 import {
   Clapperboard,
   Film,
@@ -51,7 +51,8 @@ import { buildDirectorModelPrompt, assertDirectorMotionPlan, directorLipSyncInte
 import { createDirectorClipToolSelector } from '../src/zero/intelligence/directorClipTool.ts';
 import { preflightNewDirectorMedia, selectAutomaticCloudCast } from '../src/zero/intelligence/filmMediaRouter.ts';
 import { archiveGeminiRoleTake } from '../src/zero/memory/geminiRoleArchive.ts';
-import { productionExportAspect, productionExportResolution } from '../lib/productionSpecification.ts';
+import { productionExportAspect, productionExportResolution, resolveProductionSpecification, assertSupportedProductionSpecification } from '../lib/productionSpecification.ts';
+import { appendFilmProgress, emptyFilmProgress, matchingWorkspaceSeries, prepareWorkspaceFilmRun, prepareWorkspaceFilmResume, assertNewWorkspaceEpisode, reduceFilmProgress, type FilmProgressEvent, type WorkspaceFilmRun, type WorkspaceFilmRequest, type WorkspaceFilmStart } from '../src/zero/workspace/workspaceFilmRun.ts';
 import { sceneCharacterSeed } from '../lib/zeroGpuContracts.ts';
 import { prepareDirectorClipReference } from '../lib/directorClipReference.ts';
 import { buildAudioDrivenSceneWav } from '../lib/audioDrivenScene.ts';
@@ -90,6 +91,8 @@ function getLocalDateTimeInput(value: string | Date = new Date()): string {
 
 interface FilmDirectorViewProps {
   goalHandoff?: GoalHandoff;
+  workspaceFilmStartRef?: Ref<WorkspaceFilmStart>;
+  onWorkspaceReady?: (ready: boolean) => void;
   projects: StudioProject[];
   characters: CharacterProfile[];
   onProjectCreated: (p: StudioProject) => void;
@@ -112,6 +115,8 @@ export function FilmDirectorView({
   visible = true,
   onTaskChange,
   goalHandoff,
+  workspaceFilmStartRef,
+  onWorkspaceReady,
 }: FilmDirectorViewProps) {
   const [idea, setIdea] = useStudioDraft<string>('film-idea',
     initialIdea ?? 'Ein verlassener Berliner U-Bahn-Schacht sendet jede Nacht um 03:00 Uhr eine verschlüsselte Morse-Melodie.'
@@ -189,7 +194,12 @@ export function FilmDirectorView({
     const recovered = restoreRememberedFilmProject(projects.map(p => p.id));
     return recovered ? { projectId: recovered, message: 'Gespeicherte Episode gefunden. Fortsetzen, um fehlende Medien zu erzeugen.' } : null;
   });
-  const [productionProgress, setProductionProgress] = useState({ percent: 0, label: '' });
+  const [{ progress: productionProgress, events: productionEvents }, dispatchFilmProgress] = useReducer(reduceFilmProgress, undefined, emptyFilmProgress);
+  function setProductionProgress(update: FilmProgressEvent | ((previous: FilmProgressEvent) => FilmProgressEvent)) {
+    dispatchFilmProgress({ type: 'report', update });
+  }
+  const [workspaceRun, setWorkspaceRun] = useState(false);
+  const [workspaceProjectId, setWorkspaceProjectId] = useState('');
   const [productionWarnings, setProductionWarnings] = useState<string[]>([]);
   const [productionVideo, setProductionVideo] = useState<VideoRenderResult | null>(null);
   const [productionVideoProjectId, setProductionVideoProjectId] = useState('');
@@ -311,18 +321,25 @@ export function FilmDirectorView({
   recoveryProjectRef.current = activeProject;
   const activePause = pausedProduction?.projectId === activeProject?.id ? pausedProduction : null;
   useGoalHandoff(goalHandoff, setIdea, !directing && !productionAbortControllerRef.current && !openProjectRequest);
+  useImperativeHandle(workspaceFilmStartRef, () => startWorkspaceFilm);
+  useEffect(() => {
+    onWorkspaceReady?.(true);
+    return () => onWorkspaceReady?.(false);
+  }, [onWorkspaceReady]);
   // New chat-to-film ideas still reach a mounted director; never change a running job.
   useEffect(() => { if (initialIdea && !openProjectRequest && !productionAbortControllerRef.current) { setIdea(initialIdea); setOpenedProjectNotice(''); setPausedProduction(null); } }, [initialIdea, openProjectRequest]);
   useEffect(() => { if (!visible) productionPreviewRef.current?.pause(); }, [visible]);
   useEffect(() => {
     if (!onTaskChange) return;
     const controller = productionAbortControllerRef.current;
-    if (directing) onTaskChange({ state: 'running', ...productionProgress, projectId: activeProject?.id, cancel: () => { if (controller && productionAbortControllerRef.current === controller) controller.abort(); } });
+    const checkpoint = workspaceRun && workspaceProjectId === activeProject?.id && activeProject?.ownerId ? { projectId: workspaceProjectId, ownerId: activeProject.ownerId } : undefined;
+    if (directing) onTaskChange({ state: 'running', ...productionProgress, history: productionEvents, checkpoint, projectId: workspaceRun ? workspaceProjectId || undefined : activeProject?.id, cancel: () => { if (controller && productionAbortControllerRef.current === controller) controller.abort(); } });
     else if (savingRoleTake || savingGeminiVoice) onTaskChange({ state: 'running', label: savingRoleTake ? 'Rollenaufnahme wird verarbeitet und zugeordnet' : 'Rollenstimme wird gespeichert', percent: 0 });
-    else if (activePause) onTaskChange({ state: 'interrupted', label: activePause.message, percent: productionProgress.percent, projectId: activePause.projectId });
-    else if (productionVideo) onTaskChange({ state: 'ready', label: 'MP4 in Film Director speichern / teilen', percent: 100, projectId: productionVideoProjectId });
+    else if (workspaceRun && error) onTaskChange({ state: 'interrupted', label: error, percent: productionProgress.percent, projectId: workspaceProjectId || undefined, checkpoint, history: appendFilmProgress(productionEvents, { percent: productionProgress.percent, label: error, stage: 'interrupted' }) });
+    else if (activePause) onTaskChange({ state: 'interrupted', label: activePause.message, percent: productionProgress.percent, projectId: activePause.projectId, checkpoint, history: appendFilmProgress(productionEvents, { percent: productionProgress.percent, label: activePause.message, stage: 'interrupted' }) });
+    else if (productionVideo) onTaskChange({ state: 'ready', label: 'MP4 in Film Director speichern / teilen', percent: 100, projectId: productionVideoProjectId, checkpoint, history: productionEvents });
     else onTaskChange(null);
-  }, [onTaskChange, directing, savingRoleTake, savingGeminiVoice, productionProgress, activePause, productionVideo, productionVideoProjectId, activeProject?.id]);
+  }, [onTaskChange, directing, savingRoleTake, savingGeminiVoice, productionProgress, productionEvents, workspaceRun, workspaceProjectId, error, activePause, productionVideo, productionVideoProjectId, activeProject?.id, activeProject?.ownerId]);
   const canResumeEpisode = activeProject && (activeProject.directorMode === 'ltx-full' ||
     (activeProject.directorMode === 'storyboard' && ['Konzept', 'In Produktion'].includes(activeProject.status)) || Boolean(activePause));
   videoShareGateRef.current.updateCurrent(productionVideo, productionVideoProjectId, activeProject?.id ?? '');
@@ -372,6 +389,9 @@ export function FilmDirectorView({
     }
     const project = projects.find(item => item.id === nextProjectId);
     if (!project) { setOpenedProjectNotice('Das gewählte Projekt ist nicht verfügbar. Kein anderes Projekt wurde geladen.'); return; }
+    setWorkspaceRun(false);
+    setWorkspaceProjectId('');
+    dispatchFilmProgress({ type: 'reset' });
     const form = restoreDirectorProjectForm(project);
     activeProjectIdRef.current = project.id;
     setActiveProjectId(project.id);
@@ -565,7 +585,10 @@ export function FilmDirectorView({
     let published = false;
     setDirecting(true);
     setError(null);
-    setProductionProgress({ percent: 5, label: 'ZERO prüft die lokale MP4-Sicherung …' });
+    setWorkspaceRun(false);
+    setWorkspaceProjectId('');
+    dispatchFilmProgress({ type: 'reset' });
+    setProductionProgress({ percent: 5, label: 'ZERO prüft die lokale MP4-Sicherung …', stage: 'preflight' });
     try {
       const stored = await videoExportCheckpoint.read(project, controller.signal);
       if (!stored) throw new Error('Keine gültige lokale MP4-Sicherung für diese Projektversion vorhanden.');
@@ -595,13 +618,65 @@ export function FilmDirectorView({
     }
   }
 
+  function startWorkspaceFilm(request: WorkspaceFilmRequest) {
+    if (!productionMountedRef.current || directing || savingRoleTakeRef.current || savingGeminiVoice || !canStartVideoProduction(productionAbortControllerRef.current)) {
+      throw new Error('Filmproduktion ist noch beschäftigt. Kein zweiter Auftrag gestartet.');
+    }
+    if (request.kind === 'resume') {
+      const project = projects.find(item => item.id === request.projectId);
+      if (!project) throw Error('Gespeicherte Episode ist nicht verfügbar. Kein Auftrag gestartet.');
+      const plan = prepareWorkspaceFilmResume(project, true);
+      // Do not restore saved consent into persistent form controls. The direct
+      // click authorizes exactly this resume, and produceFilm owns the lock.
+      activeProjectIdRef.current = project.id;
+      setActiveProjectId(project.id);
+      setOpenedProjectNotice('');
+      void produceFilm(project.id, undefined, undefined, false, plan).catch(error => {
+        if (productionMountedRef.current) setError(error instanceof Error ? error.message : 'Fortsetzen fehlgeschlagen.');
+      });
+      return;
+    }
+    const text = request.idea;
+    const specification = resolveProductionSpecification(text, FILM_PRODUCTION_DEFAULT_DURATION_SEC);
+    assertSupportedProductionSpecification(specification);
+    const dataFilm = isDataFilmIdea(text);
+    const plan = prepareWorkspaceFilmRun(text, specification.durationSec, { dataFilm,
+      dataNarration: dataFilm && Boolean(parseDataFilmIdea(text, specification.durationSec)?.shots.some(shot => shot.narration)),
+      // This callback is reachable only from the explicitly disclosed Start CTA.
+      allowPublicMedia: true, characters });
+    assertNewWorkspaceEpisode(plan.idea, projects);
+    setIdea(plan.idea); setGenre(plan.genre); setTargetDurationSec(plan.targetDurationSec);
+    setCharacterId(plan.characterId); setOfflineOnly(plan.offlineOnly); setGenerateImages(plan.generateImages);
+    setFullClipMode(plan.fullClipMode); setAutoVoice(plan.autoVoice); setVoiceMode(plan.voiceMode);
+    // Run-specific permissions are passed immutably, never stored in the form.
+    setRoleDialogue(false); setAutoCloudCastConsent(false); setSendClipReferences(false); setSendAudioReferences(false); setAllowOwnServerCpuMp4(false);
+    setMixProjectMusic(plan.mixProjectMusic); setSelectedSeriesId(''); setPendingSeriesProjectId('');
+    setPausedProduction(null); setOpenedProjectNotice('');
+    // No await or effect before produceFilm: it owns the existing Safari audio activation.
+    void produceFilm(undefined, undefined, undefined, false, plan).catch(error => {
+      if (productionMountedRef.current) setError(error instanceof Error ? error.message : 'Filmauftrag fehlgeschlagen.');
+    });
+  }
+
+  const manualFilmInput = { idea, genre, targetDurationSec, characterId, offlineOnly, generateImages, fullClipMode,
+    sendClipReferences, sendAudioReferences, allowOwnServerCpuMp4, mixProjectMusic, voiceMode, autoVoice,
+    roleDialogue, autoCloudCastConsent, selectedSeriesId };
+
   async function handleCreateFilm(e: React.FormEvent) {
     e.preventDefault();
     await produceFilm(activePause?.projectId);
   }
 
-  async function produceFilm(resumeProjectId?: string, finishMode?: 'archive' | 'device', switchVoice?: LocalVoiceSwitch, autoThorstenSwitch = false) {
+  async function produceFilm(resumeProjectId?: string, finishMode?: 'archive' | 'device', switchVoice?: LocalVoiceSwitch, autoThorstenSwitch = false, workspace?: WorkspaceFilmRun) {
+    const input = workspace ?? manualFilmInput;
+    const { idea, genre, targetDurationSec, characterId, offlineOnly, generateImages, fullClipMode,
+      sendClipReferences, sendAudioReferences, allowOwnServerCpuMp4, mixProjectMusic, voiceMode, autoVoice, roleDialogue, autoCloudCastConsent } = input;
+    let selectedSeriesId = input.selectedSeriesId;
     if (savingRoleTakeRef.current || savingGeminiVoice || (!resumeProjectId && !idea.trim()) || !canStartVideoProduction(productionAbortControllerRef.current)) return;
+    setWorkspaceRun(Boolean(workspace));
+    setWorkspaceProjectId(workspace && resumeProjectId ? resumeProjectId : '');
+    dispatchFilmProgress({ type: 'reset' });
+    setError(null);
     // Validate an explicit data film before voice model preflight or draft requests.
     let silentDataFilm = false;
     if (!resumeProjectId && isDataFilmIdea(idea)) {
@@ -677,7 +752,7 @@ export function FilmDirectorView({
       setProductionVideo(null);
       setProductionVideoProjectId('');
     }
-    setProductionProgress({ percent: 1, label: resumeProjectId ? 'ZERO lädt die gespeicherte Episode …' : 'ZERO startet die autonome Episode …' });
+    setProductionProgress({ percent: 1, label: resumeProjectId ? 'ZERO lädt die gespeicherte Episode …' : 'ZERO startet die autonome Episode …', stage: 'preflight' });
     let resumableProjectId: string | undefined = resumeProjectId;
     if (resumeProjectId) rememberFilmProject(resumeProjectId);
     let deviceVoice: ReturnType<typeof createDevicePiperSession> | undefined;
@@ -773,6 +848,7 @@ export function FilmDirectorView({
         }, abortController.signal);
         // The existing draft request persists the selected concrete provider.
         if (automatic) selectedVoice = automatic;
+        if (workspace) setProductionProgress({ percent: 2, label: 'Sprachroute gewählt: ' + ({ device:'Thorsten Gerätecache', piper:'Thorsten Piper', gemini:'Gemini Free', qwen:'Qwen ZeroGPU', local:'eSpeak lokal', none:'ohne Stimme' } as const)[selectedVoice] + ' · Verfügbarkeit geprüft, Synthese ausstehend', stage: 'preflight' });
       }
       deviceVoice = selectedVoice === 'device' ? createDevicePiperSession((label, percent) => {
         if (isCurrentProduction()) setProductionProgress(current => ({ ...current, label: label + ' · ' + percent + '% geladen' }));
@@ -1031,6 +1107,21 @@ export function FilmDirectorView({
           }
           await ensureNarrationReady(signal);
           if (autoQwenRoles && selectedVoice !== 'qwen') await checkQwenAvailability(signal);
+          if (workspace?.seriesTitle) {
+            setProductionProgress({ percent: 3, label: 'ZERO prüft die Serienkontinuität: ' + workspace.seriesTitle, stage: 'script' });
+            const { series } = await apiRequest<{ series: ContinuitySeries[] }>('/api/continuity/series', { signal });
+            if (!Array.isArray(series)) throw new Error('Serienarchiv nicht bestätigt. Keine Episode erzeugt.');
+            let matched = matchingWorkspaceSeries(workspace.seriesTitle, series);
+            if (!matched) {
+              const created = await apiRequest<{ series: ContinuitySeries }>('/api/continuity/series', { method: 'POST', body: JSON.stringify({ title: workspace.seriesTitle, logline: idea.trim(), genre, bible: '', projectIds: [] }), signal });
+              signal?.throwIfAborted();
+              matched = matchingWorkspaceSeries(workspace.seriesTitle, [created.series]);
+              if (!matched?.id) throw new Error('Neue Serie wurde nicht bestätigt. Kein Filmauftrag gestartet.');
+            }
+            signal?.throwIfAborted();
+            selectedSeriesId = matched.id;
+            if (isCurrentProduction()) { setContinuitySeries([...series.filter(item => !item.archivedAt && item.id !== matched!.id), matched]); setSelectedSeriesId(matched.id); }
+          }
           const draft = await apiRequest<{
             project: StudioProject;
             imageGenerationWarnings?: string[];
@@ -1041,6 +1132,7 @@ export function FilmDirectorView({
               genre,
               targetDurationSec: Math.min(FILM_PRODUCTION_MAX_DURATION_SEC, Math.max(20, targetDurationSec)),
               characterId,
+              ...(workspace ? { automaticCharacter: true } : {}),
               offlineOnly,
               fullClipMode,
               directorVoice: selectedVoice,
@@ -1060,6 +1152,8 @@ export function FilmDirectorView({
           resumableProjectId = draft.project.id;
           if (isCurrentProduction()) {
             rememberFilmProject(draft.project.id);
+            if (workspace) setWorkspaceProjectId(draft.project.id);
+            setProductionProgress({ percent: 10, label: `${draft.project.scenes.length} Szenen geplant · Episode gespeichert`, stage: 'script' });
             activeProjectIdRef.current = draft.project.id;
             onProjectCreated(draft.project);
             setActiveProjectId(draft.project.id);
@@ -1317,6 +1411,7 @@ export function FilmDirectorView({
                 if (existing) journal.clear(signature);
                 return { archive };
               }
+              if (isCurrentProduction()) setProductionProgress(current => ({ ...current, stage: 'video', label: `${existing ? 'Fortsetzen' : 'Erzeugen'}: ${scene.title} · ${input.model}` }));
               if (existing) return resumeDirectorZeroGpuVideo(existing, signal, fetch, checkpoint);
               if (mixedActorRouteId(scene, wantsLipSync)) assertMixedActorArchiveMiss(project.id, scene.id, currentAssets);
               return generateZeroGpuVideo(input.model === 'ltx25audio' ? { ...input, durationSec: undefined } : input, signal, fetch, checkpoint);
@@ -1371,8 +1466,9 @@ export function FilmDirectorView({
       }, (progress) => {
         if (isCurrentProduction() && !abortController.signal.aborted) {
           setProductionProgress({
-            percent: progress.percent,
-            label: resumeProjectId && progress.stage === 'script' ? 'ZERO lädt die gespeicherte Episode …' : progress.label,
+            percent: progress.stage === 'complete' ? 98 : progress.percent,
+            stage: progress.stage === 'complete' ? 'saving' : progress.stage,
+            label: progress.stage === 'complete' ? 'Film gerendert · ZERO prüft und sichert das Ergebnis …' : resumeProjectId && progress.stage === 'script' ? 'ZERO lädt die gespeicherte Episode …' : progress.label,
           });
         }
       }, abortController.signal);
@@ -1385,7 +1481,7 @@ export function FilmDirectorView({
       let checkpointSaved = false;
       try {
         if (isCurrentProduction() && !abortController.signal.aborted) {
-          setProductionProgress({ percent: 99, label: 'ZERO sichert die geprüfte MP4 lokal …' });
+          setProductionProgress({ percent: 99, label: 'ZERO sichert die geprüfte MP4 lokal …', stage: 'saving' });
           const intent=directorResumeIntent(result.project,resumeSettings());
           checkpointSaved = await videoExportCheckpoint.save(result.project, result.video, abortController.signal,
             intent?{intent,warnings:[...new Set([...directorRunWarnings,...result.warnings])]}:undefined);
@@ -1400,7 +1496,7 @@ export function FilmDirectorView({
         setProductionWarnings([...new Set([...directorRunWarnings,...result.warnings,...(!checkpointSaved ? ['Lokale MP4-Sicherung nicht verfügbar. Bitte die fertige Datei jetzt speichern oder teilen.'] : [])])]);
         setDownloadFallbackAvailable(false);
         setProductionVideo(result.video);
-        setProductionProgress({ percent: 100, label: checkpointSaved ? 'MP4 geprüft und lokal gesichert' : 'MP4 geprüft · nur aktuelle Vorschau' });
+        setProductionProgress({ percent: 100, label: checkpointSaved ? 'MP4 geprüft und lokal gesichert' : 'MP4 geprüft · nur aktuelle Vorschau', stage: 'complete' });
         setProductionExportMessage(checkpointSaved ? 'Letzte geprüfte MP4 im privaten Browserspeicher gesichert. Nach Neustart kann sie für dieselbe Projektversion erneut geprüft werden.' : '');
         // The project pointer remains independent of the private MP4 checkpoint.
         rememberFilmProject(result.project.id);

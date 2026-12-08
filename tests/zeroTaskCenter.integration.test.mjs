@@ -24,6 +24,7 @@ test('Task Center opens the paused episode and preserves edits when it is alread
   });
   const projects = [project('a', 'Aktuelle Episode'), project('b', 'Gespeicherte Episode')];
   let cancelled = 0;
+  const directResumes = [];
   const taskOpens = [];
   function Harness() {
     const [request, setRequest] = useState({ projectId: 'a' });
@@ -35,6 +36,7 @@ test('Task Center opens the paused episode and preserves edits when it is alread
           brain: null,
           music: null,
         },
+        directResumeReady: true, onResumeDirector: id => directResumes.push(id),
         onOpen: (source, id) => {
           taskOpens.push([source, id]);
           if (id) setRequest({ projectId: id, keepCurrentEpisode: true });
@@ -54,6 +56,9 @@ test('Task Center opens the paused episode and preserves edits when it is alread
     assert.match(document.querySelector('section[aria-label="ZERO TASK CENTER"]').textContent, /34 %/);
     await act(async () => button('Auftrag anhalten').click());
     assert.equal(cancelled, 1);
+    await act(async () => button('Episode direkt fortsetzen').click());
+    assert.deepEqual(directResumes, ['b']);
+    assert.deepEqual(taskOpens, []);
     await act(async () => button('Modelle · Läuft').click());
     assert.deepEqual(taskOpens, [['models', undefined]]);
     await act(async () => button('Episode öffnen').click());

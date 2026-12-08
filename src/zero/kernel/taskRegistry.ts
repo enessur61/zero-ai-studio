@@ -12,7 +12,7 @@ export type KernelTasks = Readonly<Record<TaskSource, StudioTask | null>>;
 export type KernelTaskEvent =
   | { type: 'report'; source: TaskSource; task: StudioTask | null }
   | { type: 'pending-models'; count: number }
-  | { type: 'recover-film'; projectId: string }
+  | { type: 'recover-film'; projectId: string; history?: StudioTask['history'] }
   | { type: 'reset' };
 function pendingModels(count: number): StudioTask | null {
   return Number.isSafeInteger(count) && count > 0
@@ -34,7 +34,12 @@ export function reduceKernelTasks(state: KernelTasks, event: KernelTaskEvent): K
     // The studio's interruption can carry progress and provider recovery details.
     // A project checkpoint only fills an empty row.
     if (!event.projectId || state.director) return state;
-    return { ...state, director: { state: 'interrupted', label: 'Gespeicherte Episode kann fortgesetzt werden', percent: 0, projectId: event.projectId } };
+    return { ...state, director: { state: 'interrupted', label: 'Gespeicherte Episode kann fortgesetzt werden', percent: 0, projectId: event.projectId, ...(event.history?.length ? { history: event.history } : {}) } };
+  }
+  if (event.source === 'director' && event.task?.state === 'interrupted' && event.task.projectId &&
+      event.task.projectId === state.director?.projectId && state.director.state === 'interrupted' &&
+      !event.task.history?.some(item => item.stage !== 'interrupted') && state.director.history?.length) {
+    return { ...state, director: { ...event.task, history: state.director.history } };
   }
   return { ...state, [event.source]: event.task };
 }

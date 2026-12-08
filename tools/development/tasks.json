@@ -444,6 +444,14 @@
       "id": "workspace",
       "priority": 10,
       "files": [
+        "components/CreateView.tsx",
+        "src/zero/workspace/workspaceFilmRun.ts",
+        "tests/workspaceFilmRun.test.mjs",
+        "lib/filmProgressCheckpoint.ts",
+        "tests/filmProgressCheckpoint.test.mjs",
+        "lib/studioSession.ts",
+        "src/zero/intelligence/goalRouter.ts",
+        "tests/zeroWorkspaceGoal.integration.test.mjs",
         "App.tsx",
         "src/zero/workspace/TaskCenter.tsx",
         "components/FilmDirectorView.tsx",
@@ -456,6 +464,8 @@
       "tests": [
         "tests/zeroTaskCenter.integration.test.mjs",
         "tests/zeroWorkspaceGoal.integration.test.mjs",
+        "tests/workspaceFilmRun.test.mjs",
+        "tests/filmProgressCheckpoint.test.mjs",
         "tests/videoStudioAuthUnmount.integration.test.mjs",
         "tests/zeroStudioPane.integration.test.mjs",
         "tests/dataFilm.test.mjs",

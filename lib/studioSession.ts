@@ -1,5 +1,6 @@
+import { clearFilmProgressObservation } from './filmProgressCheckpoint.ts';
 export const STUDIO_SESSION_PREFIX = 'zero:studio-session:v1:';
-export type StudioTask = { state: 'running' | 'interrupted' | 'ready'; label: string; percent: number; projectId?: string; cancel?: () => void };
+export type StudioTask = { state: 'running' | 'interrupted' | 'ready'; label: string; percent: number; projectId?: string; cancel?: () => void; history?: readonly { percent: number; label: string; stage?: string }[]; checkpoint?: { projectId: string; ownerId: string } };
 type DraftValue = string | number | boolean;
 export function readStudioDraft<T extends DraftValue>(storage: Pick<Storage, 'getItem'> | undefined, key: string, fallback: T, valid?: (value: T) => boolean): T {
   try {
@@ -62,6 +63,7 @@ export function restoreRememberedFilmProject(projectIds: readonly string[]): str
 }
 
 export function clearRememberedFilmProject(): void {
+  clearFilmProgressObservation(localFilmStorage());
   try { localFilmStorage()?.removeItem(STUDIO_SESSION_PREFIX + 'film-checkpoint'); }
   catch { /* Browser storage is best effort. */ }
 }

@@ -7,6 +7,9 @@ import type { NavigationTab } from '../types/zero.ts';
 interface CreateViewProps {
   onNavigate: (tab: NavigationTab) => void;
   onOpenGoal: (goal: { destination: GoalDestination; text: string }) => void;
+  onStartFilm?: (text: string) => void;
+  filmReady?: boolean;
+  filmBusy?: boolean;
 }
 
 const CREATE_TOOLS: Array<{ tab: NavigationTab; title: string; description: string; icon: typeof Sparkles }> = [
@@ -19,11 +22,12 @@ const CREATE_TOOLS: Array<{ tab: NavigationTab; title: string; description: stri
   { tab: 'automation', title: 'ZERO AGENTS', description: 'Automatisierte Arbeitsschritte planen und überwachen.', icon: Workflow },
 ];
 
-export function CreateView({ onNavigate, onOpenGoal }: CreateViewProps) {
+export function CreateView({ onNavigate, onOpenGoal, onStartFilm, filmReady = false, filmBusy = false }: CreateViewProps) {
   const [goal, setGoal] = useStudioDraft<string>('workspace-goal', '');
   const [destination, setDestination] = useState<GoalDestination | 'auto'>('auto');
   const prepared = prepareWorkspaceGoal(goal, destination);
   const targetLabel = GOAL_DESTINATIONS.find(item => item.id === prepared?.destination)?.label;
+  const autoFilm = Boolean(onStartFilm && destination === 'auto' && prepared?.destination === 'director');
   return (
     <div className="mx-auto w-full max-w-5xl space-y-4 sm:space-y-6">
       <header className="space-y-2">
@@ -36,7 +40,10 @@ export function CreateView({ onNavigate, onOpenGoal }: CreateViewProps) {
 
       <form className="zero-surface space-y-3 p-4 sm:p-5" onSubmit={event => {
         event.preventDefault();
-        if (prepared) onOpenGoal(prepared);
+        if (!prepared) return;
+        if (autoFilm) {
+          if (filmReady && !filmBusy) onStartFilm?.(prepared.text);
+        } else onOpenGoal(prepared);
       }}>
         <label htmlFor="zero-workspace-goal" className="block text-base font-semibold text-white">Dein kreatives Ziel</label>
         <textarea id="zero-workspace-goal" className="zero-field w-full resize-y p-3" rows={4} maxLength={GOAL_MAX_LENGTH} value={goal}
@@ -45,15 +52,15 @@ export function CreateView({ onNavigate, onOpenGoal }: CreateViewProps) {
           <label className="flex-1 text-xs text-slate-400">Ziel-Studio
             <select className="zero-field mt-1 block w-full px-3" value={destination}
               onChange={event => setDestination(event.target.value as GoalDestination | 'auto')}>
-              <option value="auto">ZERO AUTO · lokal erkennen</option>
+              <option value="auto">ZERO INFINITY · automatisch erkennen</option>
               {GOAL_DESTINATIONS.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}
             </select>
           </label>
-          <button type="submit" disabled={!prepared} className="zero-action rounded-xl bg-rose-500 px-4 font-semibold text-white disabled:opacity-40">
-            {targetLabel ? targetLabel + ' öffnen' : 'Entwurf öffnen'}
+          <button type="submit" disabled={!prepared || (autoFilm && (!filmReady || filmBusy))} className="zero-action rounded-xl bg-rose-500 px-4 font-semibold text-white disabled:opacity-40">
+            {autoFilm ? filmBusy ? 'Filmproduktion läuft …' : !filmReady ? 'ZERO Film-Engine lädt …' : 'Film produzieren · kostenlose KI freigeben' : targetLabel ? targetLabel + ' öffnen' : 'Entwurf öffnen'}
           </button>
         </div>
-        <p className="text-xs leading-relaxed text-slate-400">Ersetzt nur den aktuellen Eingabeentwurf im Ziel-Studio, keine gespeicherten Projekte oder Medien. Bei Audio nur den zu sprechenden Text eingeben. Keine Modellanfrage oder Medienproduktion ohne deinen Start im Studio.</p>
+        {autoFilm ? <p className="text-xs leading-relaxed text-slate-400">Der Start bestätigt eine neue Filmproduktion mit den bestehenden 0-€-Modellen. Du erlaubst damit für diesen Auftrag die Übermittlung nicht-privater Prompts, Sprechertexte und Bild-/Audioreferenzen (einschließlich Serienreferenzen) an die freigegebenen kostenlosen Text-, Bild-, Qwen-/Gemini- und öffentlichen LTX-Schnittstellen. Keine privaten Daten eingeben. Keine Modellgewichts-Downloads, kein bezahlter Ersatzexport. Der Task Center zeigt die tatsächlichen Schritte hier an. Bei strukturierten Datenfilmen bleibt die Produktion lokal.</p> : <p className="text-xs leading-relaxed text-slate-400">Ersetzt nur den aktuellen Eingabeentwurf im Ziel-Studio, keine gespeicherten Projekte oder Medien. Bei Audio nur den zu sprechenden Text eingeben. Keine Modellanfrage oder Medienproduktion ohne deinen Start im Studio.</p>}
       </form>
 
       <section className="grid grid-cols-2 gap-2 sm:gap-3 xl:grid-cols-3">

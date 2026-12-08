@@ -2838,7 +2838,7 @@ app.post('/api/film/direct', asyncRoute(async (req, res) => {
     if (idea.length > 30000) return res.status(400).json({ error: 'Filmidee darf maximal 30.000 Zeichen enthalten.' });
     if (isDataFilmIdea(idea) && (!offlineOnly || fullClipMode || generateImages)) return res.status(400).json({ error: 'ZERO Datenfilm benötigt den lokalen Storyboard-Modus ohne externe Text-, Bild- oder Video-KI.' });
 
-    const char = characterId ? db.characters.find((item) => item.id === characterId) : db.characters[0];
+    const char = characterId ? db.characters.find((item) => item.id === characterId) : req.body?.automaticCharacter === true ? undefined : db.characters[0];
     const charContext = char
       ? `Hauptfigur: ${char.name} (${char.role}). Aussehen für Bildkonsistenz: ${char.consistencyPrompt}.`
       : 'Entwickle eine konsistente Hauptfigur.';

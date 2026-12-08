@@ -50,3 +50,33 @@ test('workspace draft handoff consumes one live request, rejects busy and stale 
     }
   }
 });
+
+
+test('central AUTO film CTA invokes the actual starter during the click and does not navigate; manual modes retain draft handoff', async () => {
+  const dom = new JSDOM('<!doctype html><div id="root"></div>', { url: 'http://localhost/' });
+  const previous = {window:globalThis.window,document:globalThis.document,IS_REACT_ACT_ENVIRONMENT:globalThis.IS_REACT_ACT_ENVIRONMENT};
+  Object.assign(globalThis,{window:dom.window,document:dom.window.document,IS_REACT_ACT_ENVIRONMENT:true});
+  const {createElement,act}=await import('react');
+  const {createRoot}=await import('react-dom/client');
+  const {CreateView}=await import('../components/CreateView.tsx');
+  const {TaskCenter}=await import('../src/zero/workspace/TaskCenter.tsx');
+  const root=createRoot(document.getElementById('root'));
+  const starts=[],opens=[],nav=[];
+  const prompt='Erstelle eine 80 Sekunden lange Film-Episode';
+  dom.window.sessionStorage.setItem('zero:studio-session:v1:workspace-goal',JSON.stringify(prompt));
+  const render=async(ready,busy=false)=>act(async()=>root.render(createElement(CreateView,{onNavigate:v=>nav.push(v),onOpenGoal:v=>opens.push(v),onStartFilm:v=>starts.push(v),filmReady:ready,filmBusy:busy})));
+  const submit=()=>document.querySelector('form button[type=submit]');
+  try {
+    await render(false);assert.equal(submit().disabled,true);
+    await render(true,true);assert.equal(submit().disabled,true);
+    await render(true,false);assert.equal(submit().disabled,false);
+    assert.match(submit().textContent,/Film produzieren/);
+    await act(async()=>{submit().click();assert.deepEqual(starts,[prompt]);});
+    assert.deepEqual(opens,[]);assert.deepEqual(nav,[]);
+    const select=document.querySelector('form select');
+    await act(async()=>{select.value='director';select.dispatchEvent(new dom.window.Event('change',{bubbles:true}));});
+    await act(async()=>submit().click());assert.deepEqual(opens,[{text:prompt,destination:'director'}]);assert.equal(starts.length,1);
+    await act(async()=>root.render(createElement(TaskCenter,{tasks:{director:{state:'running',percent:25,label:'Szenen gespeichert',history:[{percent:2,label:'Modell geprüft'},{percent:25,label:'Szenen gespeichert'}]},models:null,brain:null,music:null},onOpen(){}})));
+    assert.match(document.querySelector('[aria-label="Tatsächlich gemeldete Produktionsschritte"]').textContent,/Modell geprüft.*Szenen gespeichert/s);
+  } finally {await act(async()=>root.unmount());dom.window.close();for(const [key,value] of Object.entries(previous)){if(value===undefined)delete globalThis[key];else globalThis[key]=value;}}
+});

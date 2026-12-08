@@ -1,6 +1,6 @@
 /** Local intent suggestion. It never grants access to models or starts a job. */
 export type GoalDestination = 'director' | 'image' | 'audio' | 'music' | 'brain';
-export const GOAL_MAX_LENGTH = 1600;
+export const GOAL_MAX_LENGTH = 30000;
 export const GOAL_DESTINATIONS: ReadonlyArray<{ id: GoalDestination; label: string }> = [
   { id: 'director', label: 'Film & Serie' },
   { id: 'image', label: 'Bild' },
