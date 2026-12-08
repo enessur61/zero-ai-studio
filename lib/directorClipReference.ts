@@ -100,7 +100,6 @@ export async function prepareDirectorClipReference(
   const soloProfiles = cast.length === 1 ? characters.filter(character => character.id === cast[0]) : [];
   const portraits = new Set(soloProfiles.map(character => character.referenceImageUrl).filter((url): url is string => Boolean(url?.trim())));
   const portrait = portraits.size === 1 ? [...portraits][0] : undefined;
-  const soloProfile = soloProfiles.length === 1 && portrait ? referenceIdentity(soloProfiles[0]) : undefined;
   const ensemblePortraits = cast.length > 1 ? cast.flatMap(id => {
     const matches = characters.filter(character => character.id === id && character.referenceImageUrl?.trim());
     const urls = new Set(matches.map(character => character.referenceImageUrl));
@@ -150,7 +149,6 @@ export async function prepareDirectorClipReference(
   const active = signal ? AbortSignal.any([signal, deadline]) : deadline;
   const selected = localImage;
   const selectedPortraits = selected ? [] : ensemblePortraits;
-  const referencePortraits = selected ? selected === portrait && soloProfile ? [soloProfile] : [] : selectedPortraits;
   if (selectedPortraits.length > MAX_ENSEMBLE_REFERENCES) {
     return { continuesShot: false, warning: 'Mehr als vier Figurenporträts verfügbar. ZERO wählt keine Teilmenge als Referenz.' };
   }
@@ -183,11 +181,11 @@ export async function prepareDirectorClipReference(
       : undefined;
     return {
       image, continuesShot: false, warning: [warning, incompleteCastWarning].filter(Boolean).join(' ') || undefined,
-      ...(referencePortraits.length > 0 && {
-        referenceCharacterNames: referencePortraits.map((item, index) => {
+      ...(selectedPortraits.length > 0 && {
+        referenceCharacterNames: selectedPortraits.map((item, index) => {
           return item.name || `Figur ${index + 1}`;
         }),
-        referenceCharacterTraits: referencePortraits.map(item =>
+        referenceCharacterTraits: selectedPortraits.map(item =>
           [item.appearance, item.clothing].filter(Boolean).join('; ')),
       }),
     };
