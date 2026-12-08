@@ -4,6 +4,8 @@ import { JSDOM } from 'jsdom';
 
 test('Task Center opens the paused episode and preserves edits when it is already open', async () => {
   const dom = new JSDOM('<!doctype html><div id="root"></div>', { url: 'http://localhost/' });
+  // Model selection must stay isolated even when the browser cannot render.
+  dom.window.HTMLCanvasElement.prototype.getContext = () => null;
   const globals = { window: dom.window, document: dom.window.document, IS_REACT_ACT_ENVIRONMENT: true };
   const initialGlobals = Object.fromEntries(Object.keys(globals).map(key => [key, globalThis[key]]));
   Object.assign(globalThis, globals);
@@ -26,6 +28,7 @@ test('Task Center opens the paused episode and preserves edits when it is alread
   let cancelled = 0;
   const directResumes = [];
   const taskOpens = [];
+  const workspaceFilmStartRef = { current: null };
   function Harness() {
     const [request, setRequest] = useState({ projectId: 'a' });
     return createElement('main', null,
@@ -43,12 +46,16 @@ test('Task Center opens the paused episode and preserves edits when it is alread
         },
       }),
       createElement(FilmDirectorView, {
-        projects, characters: [], openProjectRequest: request, onProjectCreated() {}, onProjectUpdated() {}, onOpenVideoStudio() {},
+        projects, characters: [], openProjectRequest: request, workspaceFilmStartRef,
+        onProjectCreated() {}, onProjectUpdated() {}, onOpenVideoStudio() {},
       }),
     );
   }
   const root = createRoot(document.getElementById('root'));
   const button = text => [...document.querySelectorAll('button')].find(item => item.textContent.includes(text));
+  const control = (text, selector) => [...document.querySelectorAll('label')]
+    .find(label => label.textContent.includes(text)).querySelector(selector);
+  const checkbox = text => control(text, 'input[type=checkbox]');
   const idea = () => document.querySelector('form textarea');
   try {
     await act(async () => root.render(createElement(Harness)));
@@ -70,6 +77,29 @@ test('Task Center opens the paused episode and preserves edits when it is alread
     await act(async () => button('Episode öffnen').click());
     assert.equal(idea().value, 'Lokale Änderung');
     assert.deepEqual(taskOpens, [['models', undefined], ['director', 'b'], ['director', 'b']]);
+    const uploadPermissions = [
+      'Schnittbilder und Figurenreferenzen',
+      'Einzelne eindeutig sprechende Figuren',
+      'Erzähler und Figuren getrennt besetzen',
+      'Für eine neue Episode alle Sprechertexte',
+    ];
+    const localScript = 'Drehbuch lokal erstellen';
+    const cpuExport = '720p-Ersatzexport';
+    await act(async () => {
+      for (const [label, value] of [['Produktionsmodus', 'full'], ['Sprecherstimme', 'auto']]) {
+        const select = control(label, 'select');
+        select.value = value;
+        select.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
+      }
+    });
+    await act(async () => checkbox(cpuExport).click());
+    const filmIdea = 'Erstelle einen 80 Sekunden langen Film mit Erzähler und Dialog.';
+    await act(async () => workspaceFilmStartRef.current({ kind: 'new', idea: filmIdea }));
+    assert.match(document.body.textContent, /Lokaler Videoexport in diesem Browser nicht verfügbar/);
+    assert.equal(idea().value, 'Lokale Änderung');
+    for (const permission of uploadPermissions) assert.equal(checkbox(permission).checked, false, permission);
+    assert.equal(checkbox(localScript).checked, true);
+    assert.equal(checkbox(cpuExport).checked, true);
     assert.deepEqual(unexpectedRequests, []);
   } finally {
     await act(async () => root.unmount());

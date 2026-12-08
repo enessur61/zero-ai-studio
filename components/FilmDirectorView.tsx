@@ -647,17 +647,7 @@ export function FilmDirectorView({
       // This callback is reachable only from the explicitly disclosed Start CTA.
       allowPublicMedia: true, characters });
     assertNewWorkspaceEpisode(plan.idea, projects);
-    setIdea(plan.idea); setGenre(plan.genre); setTargetDurationSec(plan.targetDurationSec);
-    setCharacterId(plan.characterId); setOfflineOnly(plan.offlineOnly); setGenerateImages(plan.generateImages);
-    setFullClipMode(plan.fullClipMode); setAutoVoice(plan.autoVoice); setVoiceMode(plan.voiceMode);
-    // Run-specific permissions come from the immutable Workspace plan and are
-    // not written back into the persistent form controls.
-    setRoleDialogue(plan.roleDialogue);
-    setAutoCloudCastConsent(plan.autoCloudCastConsent);
-    setSendClipReferences(plan.sendClipReferences);
-    setSendAudioReferences(plan.sendAudioReferences);
-    setAllowOwnServerCpuMp4(plan.allowOwnServerCpuMp4);
-    setMixProjectMusic(plan.mixProjectMusic); setSelectedSeriesId(''); setPendingSeriesProjectId('');
+    // Keep the manual draft and media permissions separate from this run.
     setPausedProduction(null); setOpenedProjectNotice('');
     // No await or effect before produceFilm: it owns the existing Safari audio activation.
     void produceFilm(undefined, undefined, undefined, false, plan).catch(error => {
@@ -804,7 +794,7 @@ export function FilmDirectorView({
           const graph = compileProductionGraph(fresh.scenes,'full-clips');
           const duration = createVideoFramePlan(fresh.scenes.map(scene=>scene.durationSec),VIDEO_EXPORT_FPS).reduce((sum,frame)=>sum+frame.frameCount,0)/VIDEO_EXPORT_FPS;
           if (graph.durationSec > 0) {
-            setProductionProgress({percent:5,label:'ZERO prüft die bereits fertiggestellte MP4 …'});
+            setProductionProgress({ percent: 5, label: 'ZERO prüft die bereits fertiggestellte MP4 …', stage: 'preflight' });
             const restored = await recoverDirectorExport(fresh,intent,duration,useVoice,{
               read:(project,activeSignal)=>videoExportCheckpoint.read(project,activeSignal),
               restore:restoreTimelineVideo,
@@ -820,7 +810,7 @@ export function FilmDirectorView({
               setProductionVideoProjectId(restored.project.id);
               setPausedProduction(null);
               setProductionExportMessage('Vollständige KI-MP4 erneut geprüft und wiederhergestellt. Keine neue Sprach- oder Videoerzeugung.');
-              setProductionProgress({percent:100,label:'Gespeicherte vollständige MP4 wiederhergestellt'});
+              setProductionProgress({ percent: 100, label: 'Gespeicherte vollständige MP4 wiederhergestellt', stage: 'complete' });
               rememberFilmProject(restored.project.id);
               activeProjectIdRef.current=restored.project.id;
               setActiveProjectId(restored.project.id);
@@ -838,7 +828,7 @@ export function FilmDirectorView({
         switchVoice = selectedVoice;
       } else if (!resumeProjectId && !localFinish) {
         const allowCloudCast = autoVoice && useVoice && autoCloudCastConsent;
-        setAutoCloudCastConsent(false);
+        if (!workspace) setAutoCloudCastConsent(false);
         setProductionProgress({ percent: 2, label: 'ZERO prüft die erforderlichen kostenlosen Produktionsschnittstellen …' });
         const automatic = await preflightNewDirectorMedia({
           strictClips: strictClipRun,
@@ -1140,7 +1130,7 @@ export function FilmDirectorView({
             }
             signal?.throwIfAborted();
             selectedSeriesId = matched.id;
-            if (isCurrentProduction()) { setContinuitySeries([...series.filter(item => !item.archivedAt && item.id !== matched!.id), matched]); setSelectedSeriesId(matched.id); }
+            if (isCurrentProduction()) setContinuitySeries([...series.filter(item => !item.archivedAt && item.id !== matched!.id), matched]);
           }
           const draft = await apiRequest<{
             project: StudioProject;
