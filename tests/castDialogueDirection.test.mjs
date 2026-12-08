@@ -38,6 +38,11 @@ test('directed expression follows the turn, not inferred feelings or another act
  assert.equal(ensembleExpression({...voice,direction:'unknown'},'a'),1);
  assert.equal(ensembleListener({id:'a'},voice,.5),0);
  assert.ok(Math.abs(ensembleListener({id:'b'},voice,.5))>0);
+ const listener={id:'b'},quiet={...voice,turnProgress:.25,direction:'actor-quiet'},urgent={...voice,turnProgress:.25,direction:'actor-urgent'};
+ assert.ok(Math.abs(ensembleListener(listener,urgent,.5))>Math.abs(ensembleListener(listener,quiet,.5)));
+ assert.ok(Math.abs(ensembleListener(listener,{...voice,direction:'actor-sad'},.5))<.04);
+ assert.ok(Math.abs(ensembleListener(listener,{...voice,direction:'actor-urgent'},.5))<=.068);
+ assert.equal(ensembleListener(listener,{...voice,focus:0,direction:'actor-urgent'},.5),0);
  for(let i=0;i<=100;i++){const f=ensembleExpression({...voice,turnProgress:i/100},'a');assert.ok(f>=.55&&f<=1.35);}
 });
 test('existing subtitle and SRT builders share turn windows and preserve custom text',()=>{

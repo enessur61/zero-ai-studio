@@ -91,9 +91,46 @@ test('a scene mixes a narrator and a character take in script order with a short
 
 test('role transitions stay short and respect question punctuation', () => {
   const speaker = { speakerId: 'mara', text: 'Hallo?' };
-  assert.equal(castGapSeconds(speaker, { speakerId: 'mara', text: 'Ich bin hier.' }), 0.1);
+  assert.equal(castGapSeconds(speaker, { speakerId: 'mara', text: 'Ich bin hier.' }), 0.12);
   assert.equal(castGapSeconds(speaker, { speakerId: 'elias', text: 'Ja.' }), 0.22);
   assert.equal(castGapSeconds({ ...speaker, text: 'Geh.' }, { speakerId: 'elias', text: 'Gut.' }), 0.16);
+  assert.equal(castGapSeconds({ ...speaker, text: 'Warte…' }, { speakerId: 'elias', text: 'Ja.' }, 'actor-quiet'), 0.25);
+  assert.equal(castGapSeconds({ ...speaker, text: 'Warte?' }, { speakerId: 'elias', text: 'Ja.' }, 'actor-urgent'), 0.2);
+});
+
+test('authored emotion shapes both cast mix profiles and their persisted speaker clocks', async () => {
+  const sampleRate = 8000, turns = [
+    { speakerId: 'mara', text: 'Bleib.', geminiVoice: 'Kore' as const, performance: 'actor-quiet' as const },
+    { speakerId: 'elias', text: 'Warte?', geminiVoice: 'Charon' as const },
+  ];
+  const clips = new Map(turns.map(turn => [turn.speakerId, Float32Array.from({ length: 800 }, (_, i) => Math.sin(i * 0.2) * 0.2)]));
+  const original = globalThis.FileReader;
+  globalThis.FileReader = class {
+    result = 'data:audio/wav;base64,YQ==';
+    onload: (() => void) | null = null;
+    readAsDataURL(blob: Blob) {
+      this.onload?.();
+    }
+  } as unknown as typeof FileReader;
+  try {
+    for (const [compact, expectedLength, expectedGap] of [[false, 3120, 1520], [true, 2640, 1040]] as const) {
+      let output: Float32Array | undefined;
+      const result = await renderFilmCast(turns, [], {
+        sampleRate, createBuffer: (_channels, length) => {
+          output = new Float32Array(length);
+          return { sampleRate, length, numberOfChannels: 1, getChannelData: () => output } as AudioBuffer;
+        },
+      }, async url => {
+        const speakerId = url.slice('clip:'.length);
+        const samples = clips.get(speakerId)!;
+        return { sampleRate, length: samples.length, numberOfChannels: 1, duration: 0.1, getChannelData: () => samples } as AudioBuffer;
+      }, async () => assert.fail('Explizite Rollen verwenden keinen freien Sprecher-Fallback.'), id => id, undefined,
+      async (_text, _voice, _signal, speakerId) => `clip:${speakerId}`, false,
+      undefined, false, compact);
+      assert.equal(output?.length, expectedLength);
+      assert.equal(result.castTimeline?.spans[1].startSample, 800 + expectedGap);
+    }
+  } finally { globalThis.FileReader = original; }
 });
 
 test('wrong archived role is rejected before narrator synthesis or decoding', async () => {
@@ -186,10 +223,10 @@ test('repeated explicit takes reuse decoded PCM but keep each authored turn and 
   const spoken = Float32Array.from({ length: 800 }, (_, i) => Math.sin(i * 0.21) * 0.15);
   const { output, decodes } = await captureArchivedMix([spoken], 2);
   assert.equal(decodes, 1);
-  assert.equal(output.length, 2400);
+  assert.equal(output.length, 2560);
   assert.deepEqual(output.subarray(40, 760), spoken.subarray(40, 760));
-  assert.ok(output.subarray(800, 1600).every(sample => sample === 0));
-  assert.deepEqual(output.subarray(1640, 2360), spoken.subarray(40, 760));
+  assert.ok(output.subarray(800, 1760).every(sample => sample === 0));
+  assert.deepEqual(output.subarray(1800, 2520), spoken.subarray(40, 760));
 });
 
 test('trimmed speech boundaries follow the selected channel, not noise on unused channels', async () => {

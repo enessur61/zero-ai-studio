@@ -122,15 +122,15 @@ test('real cast mixer emits PCM WAV with actor dynamics and original role timing
   } }, async () => { decodes++; return buffer; }, async () => assert.fail('archive reused'), id => id, undefined, undefined, false,
   turn => turn.text === 'Leise.' ? 'actor-quiet' : 'actor-urgent');
   assert.equal(decodes, 1);
-  assert.equal(output!.length, 2400);
+  assert.equal(output!.length, 2640);
   assert.ok(Math.abs(output![100] - 0.4) < 1e-6);
-  assert.equal(output![1700], 0.5);
-  assert.ok(output!.subarray(800, 1600).every(v => v === 0));
+  assert.equal(output![2440], 0.5);
+  assert.ok(output!.subarray(800, 1840).every(v => v === 0));
   assert.deepEqual(source, original);
-  assert.equal(wav?.size, 44 + 2400 * 2);
+  assert.equal(wav?.size, 44 + 2640 * 2);
   const pcm = new DataView(await wav!.arrayBuffer());
-  assert.equal(pcm.getUint32(40, true), 4800);
-  assert.ok(pcm.getInt16(44 + 100 * 2, true) < pcm.getInt16(44 + 1700 * 2, true));
+  assert.equal(pcm.getUint32(40, true), 5280);
+  assert.ok(pcm.getInt16(44 + 100 * 2, true) < pcm.getInt16(44 + 2440 * 2, true));
 });
 
 test('role fallback receives exact speaker identity, no narrator direction guessed from another role', async t => {

@@ -2,7 +2,7 @@ import { castMixSpans, castAudioDigest, readCastTimeline } from './castTimeline.
 import { hasAudioDataUrl } from '../src/zero/core/mediaContracts.ts';
 import { mixVoiceTake } from './voicePerformance.ts';
 import { castSpeechLevel, castRoleTrims } from './castLoudness.mjs';
-import { compactCastGapSeconds } from './castDialogueGap.mjs';
+import { compactCastGapSeconds, directedCastGapSeconds } from './castDialogueGap.mjs';
 import type { NarratorDirection } from './narratorDirection.ts';
 import { resolveLinkedRoleTake } from '../src/zero/memory/roleTakeIdentity.ts';
 import { canSynthesizeUnboundTurn } from './localVoiceFallback.ts';
@@ -61,10 +61,9 @@ function speechEnergy(samples: Float32Array, sampleRate: number): number {
   return active >= Math.ceil(0.02 * sampleRate) && high - low >= 0.002 ? energy : -1;
 }
 
-/** Brief, authored speech boundaries keep replies natural without long silent gaps. */
-export function castGapSeconds(previous: FilmSpeechTurn, next: FilmSpeechTurn): number {
-  if (previous.speakerId === next.speakerId) return 0.1;
-  return /[?!…][»”’"]?$/u.test(previous.text.trim()) ? 0.22 : 0.16;
+/** Punctuation and authored performance cues shape brief, bounded speech gaps. */
+export function castGapSeconds(previous: FilmSpeechTurn, next: FilmSpeechTurn, direction?: NarratorDirection): number {
+  return directedCastGapSeconds(previous, next, direction);
 }
 
 export async function renderFilmCast(
@@ -89,8 +88,12 @@ export async function renderFilmCast(
     return asset.url;
   });
   const clips: Float32Array[] = new Array(turns.length);
-  const gapSeconds = compactDialogue ? compactCastGapSeconds : castGapSeconds;
-  const gaps = turns.map((turn, index) => index ? Math.round(context.sampleRate * gapSeconds(turns[index - 1], turn)) : 0);
+  const directions = turns.map(turn => turn.performance ?? performanceDirection?.(turn));
+  const gaps = turns.map((turn, index) => index
+    ? Math.round(context.sampleRate * (compactDialogue
+      ? compactCastGapSeconds(turns[index - 1], turn, directions[index - 1])
+      : castGapSeconds(turns[index - 1], turn, directions[index - 1])))
+    : 0);
   const peakGains: number[] = new Array(turns.length);
   const levels: Array<number|undefined> = new Array(turns.length);
   let length = gaps.reduce((sum, gap) => sum + gap, 0);
@@ -152,7 +155,6 @@ export async function renderFilmCast(
   const output = context.createBuffer(1, length, context.sampleRate);
   const samples = output.getChannelData(0);
   const spans = castMixSpans(turns, clips.map(clip=>clip.length), gaps);
-  const directions=turns.map(turn=>performanceDirection?.(turn));
   const trims=balanceRoles?castRoleTrims(turns,levels,peakGains,directions):undefined;
   for (const [index, clip] of clips.entries()) {
     const cursor = spans[index].startSample;
