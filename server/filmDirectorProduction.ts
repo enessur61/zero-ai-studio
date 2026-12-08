@@ -96,6 +96,7 @@ export async function prepareDirectorDraftImages<T extends DirectorDraftScene>(
     fullClipMode: boolean;
     generateImages: boolean;
     imageReady: () => boolean;
+    reviewStructure?: () => void;
     generate: (prompt: string) => Promise<{ imageDataUrl: string }>;
   },
 ): Promise<string[]> {
@@ -103,6 +104,7 @@ export async function prepareDirectorDraftImages<T extends DirectorDraftScene>(
     try {
       compileProductionGraph(scenes, 'full-clips');
       assertDirectorMotionPlan(scenes);
+      options.reviewStructure?.();
     } catch (error) {
       const detail = error instanceof Error ? error.message : 'Ungültiger KI-Szenenplan.';
       return [`KI-Produktionsplan muss korrigiert werden: ${detail} Der Entwurf bleibt erhalten; keine neuen Bildaufträge.`];

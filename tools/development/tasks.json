@@ -71,7 +71,9 @@
         "src/zero/intelligence/storyboardTool.ts",
         "lib/directorMotionPrompt.ts",
         "src/zero/intelligence/filmMediaRouter.ts",
-        "tests/filmMediaRouter.test.mjs"
+        "tests/filmMediaRouter.test.mjs",
+        "src/zero/compiler/lipSyncPlan.ts",
+        "tests/directorSpeechShot.test.mjs"
       ],
       "tests": [
         "tests/filmStyleIntent.test.ts",
@@ -90,7 +92,8 @@
         "tests/fullSceneProduction.test.mjs",
         "tests/directorDraftImages.test.ts",
         "tests/spatialInteraction.integration.test.mjs",
-        "tests/filmMediaRouter.test.mjs"
+        "tests/filmMediaRouter.test.mjs",
+        "tests/directorSpeechShot.test.mjs"
       ]
     },
     {
@@ -316,7 +319,8 @@
         "tests/spatialInteraction.integration.test.mjs",
         "tests/episodeCheckpointAssembly.test.mjs",
         "tests/actorReferenceTrack.test.mjs",
-        "tests/dialogueVisemes.test.mjs"
+        "tests/dialogueVisemes.test.mjs",
+        "tests/directorSpeechShot.test.mjs"
       ]
     },
     {
@@ -417,7 +421,8 @@
         "tests/mixedActorAudio.test.mjs",
         "tests/directorDraftImages.test.ts",
         "tests/actorReferenceTrack.test.mjs",
-        "tests/dialogueVisemes.test.mjs"
+        "tests/dialogueVisemes.test.mjs",
+        "tests/directorSpeechShot.test.mjs"
       ]
     },
     {
@@ -601,7 +606,8 @@
         "tests/directorCastVoices.test.mjs",
         "tests/geminiRoleArchive.test.mjs",
         "tests/actorReferenceTrack.test.mjs",
-        "tests/dialogueVisemes.test.mjs"
+        "tests/dialogueVisemes.test.mjs",
+        "tests/directorSpeechShot.test.mjs"
       ]
     },
     {

@@ -6,7 +6,7 @@ import { resolvePendingClipPrompt } from '../src/zero/memory/clipPromptIdentity.
 import { checkDirectorRenderPrerequisites } from '../src/zero/evolution/exportReadiness.ts';
 import { createRoleJobJournal } from '../src/zero/memory/roleJobJournal.ts';
 import { linkedRoleTakeMatches, matchesQwenRoleTake } from '../src/zero/memory/roleTakeIdentity.ts';
-import { assertRequiredLipSyncPlan } from '../src/zero/compiler/lipSyncPlan.ts';
+import { assertRequiredLipSyncPlan, describeDirectorSpeechShot, requiredNewDirectorVideoContracts, reviewNewDirectorVideoContracts, type RequiredVideoContract } from '../src/zero/compiler/lipSyncPlan.ts';
 import { useGoalHandoff, type GoalHandoff } from '../src/zero/workspace/useGoalHandoff.ts';
 import { compileProductionGraph, previewSceneTextImpact } from '../lib/productionGraph.ts';
 import { createVoiceCheckpoint } from '../lib/voiceCheckpoint.ts';
@@ -56,7 +56,6 @@ import { sceneCharacterSeed } from '../lib/zeroGpuContracts.ts';
 import { prepareDirectorClipReference } from '../lib/directorClipReference.ts';
 import { buildAudioDrivenSceneWav } from '../lib/audioDrivenScene.ts';
 import { mixedActorRouteId, decodeMixedActorSource, reviewMixedActorAudio, buildMixedActorAudioWav, assertMixedActorArchiveMiss } from '../lib/mixedActorAudio.ts';
-import { hasActorDialogue } from '../lib/cinematicMotion.ts';
 import { createVideoFramePlan, VIDEO_EXPORT_FPS } from '../lib/videoFramePlan.ts';
 import { importSceneClip } from '../lib/sceneClipImport.ts';
 import type { CharacterProfile, ProjectAsset, StudioProject } from '../types/zero.ts';
@@ -689,6 +688,7 @@ export function FilmDirectorView({
     // Keep an execution-local warning record, independent of async React state.
     // The hashed MP4 checkpoint must retain both pipeline and route warnings.
     const directorRunWarnings = new Set<string>();
+    const verifiedNewVideoContracts = new Set<RequiredVideoContract>();
     const recordProductionWarning = (message: string) => {
       if (!isCurrentProduction() || abortController.signal.aborted || directorRunWarnings.has(message)) return;
       directorRunWarnings.add(message);
@@ -766,7 +766,7 @@ export function FilmDirectorView({
           automaticVoice: autoVoice && useVoice,
           allowCloudCast,
         }, {
-          video: signal => checkZeroGpuAvailability('ltx23', signal),
+          video: signal => reviewNewDirectorVideoContracts(['ltx23'], checkZeroGpuAvailability, verifiedNewVideoContracts, signal),
           thorsten: resolveThorsten,
           gemini: probeAutomaticGeminiStatus,
           qwen: checkQwenAvailability,
@@ -926,8 +926,7 @@ export function FilmDirectorView({
           sendClipReferences, sendAudioReferences, useVoice,
           scenes: project.scenes.map(scene => ({
             title: scene.title,
-            hasCharacterDialogue: Boolean(scene.dialogueText?.trim() || scene.speechTurns?.some(turn => turn.speakerId !== 'narrator' && turn.text.trim())),
-            singleActorDialogue: scene.characterIds?.length === 1 && (hasActorDialogue(scene) || Boolean(mixedActorRouteId(scene, required))),
+            ...describeDirectorSpeechShot(scene, required),
             hasVoiceAudio: Boolean(scene.audioDataUrl && voiceTimingContext),
           })),
         });
@@ -1067,7 +1066,16 @@ export function FilmDirectorView({
           }
           productionAssets = draft.project.assets ?? [];
           checkpointProject = draft.project;
-          if (strictClipRun) verifyLipSyncPrerequisites(draft.project, 'structure');
+          if (strictClipRun) {
+            verifyLipSyncPrerequisites(draft.project, 'structure');
+            // New project only: no clip request has started. Check the concrete
+            // mandatory adapter set before spending any speech quota. A resume
+            // still follows exact archive and pending-job recovery first.
+            const intent = directorLipSyncIntent(draft.project.directorInput?.idea ?? idea);
+            const audioAllowed = directorAudioAllowed({ audioAnimationExcluded: intent === 'excluded', sendClipReferences, sendAudioReferences, useVoice });
+            const needed = requiredNewDirectorVideoContracts(draft.project.scenes, intent === 'required', audioAllowed);
+            await reviewNewDirectorVideoContracts(needed, checkZeroGpuAvailability, verifiedNewVideoContracts, signal);
+          }
           if (autoQwenRoles) {
             const prepared = await prepareDirectorRoles(draft.project, signal);
             checkpointProject = prepared;
@@ -1176,7 +1184,7 @@ export function FilmDirectorView({
             const audioAllowed = directorAudioAllowed({ audioAnimationExcluded: lipSyncIntent === 'excluded',
               sendClipReferences, sendAudioReferences, useVoice });
             await reviewDirectorVoiceTimeline(project.scenes, framePlan, (_url, activeSignal, scene) => decodeSceneVoice(scene, activeSignal),
-              scene => audioAllowed && scene.characterIds?.length === 1 && (hasActorDialogue(scene) || Boolean(mixedActorRouteId(scene, wantsLipSync)))
+              scene => audioAllowed && describeDirectorSpeechShot(scene, wantsLipSync).singleActorDialogue
                 ? ltx23ClipDuration(scene.durationSec) : undefined, signal,
               async (scene, decoded, frameDuration, clipDuration, activeSignal) => {
                 if (mixedActorRouteId(scene, wantsLipSync)) await reviewMixedActorAudio(scene, decoded, frameDuration, clipDuration, activeSignal);
@@ -1189,12 +1197,13 @@ export function FilmDirectorView({
                 : {};
               if (warning) recordProductionWarning(`${scene.title} · ${warning}`);
               const { prompt, warning: promptWarning } = buildDirectorModelPrompt(scene, Boolean(image), Boolean(continuesShot));
-              const hasCharacterDialogue = Boolean(scene.dialogueText?.trim() || scene.speechTurns?.some(turn => turn.speakerId !== 'narrator' && turn.text.trim()));
+              const speechShot = describeDirectorSpeechShot(scene, wantsLipSync);
+              const hasCharacterDialogue = speechShot.hasCharacterDialogue;
               const mixedActor = mixedActorRouteId(scene, wantsLipSync);
               const route = routeDirectorClip({
                 scene, durationSec, sendClipReferences, sendAudioReferences, useVoice,
                 audioAnimationExcluded: lipSyncIntent === 'excluded',
-                singleActorDialogue: scene.characterIds?.length === 1 && (hasActorDialogue(scene) || Boolean(mixedActor)),
+                singleActorDialogue: speechShot.singleActorDialogue,
                 hasCharacterDialogue,
                 hasImage: Boolean(image), hasVoiceAudio: Boolean(scene.audioDataUrl && voiceTimingContext),
                 allowSeparateTrackWithoutImage: allowSeparateTrack,
@@ -1203,7 +1212,11 @@ export function FilmDirectorView({
                 throw new Error(`„${scene.title}“: Angeforderte Lippenanimation benötigt eine einzeln sichtbare sprechende Figur sowie freigegebene Bild- und Audioreferenzen.`);
               }
               const referenceWarning = sendClipReferences && scene.characterIds?.length && !image ? 'Keine verwendbare Bildreferenz für sichtbare Figuren. Gesichtskonsistenz ist nicht bestätigt.' : undefined;
-              const speechWarning = useVoice && route.model !== 'ltx25audio' && Boolean(scene.dialogueText?.trim() || scene.speechTurns?.some(turn => turn.speakerId !== 'narrator' && turn.text.trim())) && !route.warning ? 'Die Szene nutzt getrennte Sprach- und Videospuren. Lippensynchronisation ist nicht bestätigt.' : undefined;
+              const speechWarning = useVoice && route.model !== 'ltx25audio' && !route.warning
+                ? wantsLipSync && speechShot.offscreenOnly
+                  ? 'Geplanter Off-Dialog: keine sichtbare Sprecherrolle zugeordnet. Vollständige Tonspur bleibt erhalten; tatsächliche Bildbesetzung ist unbestätigt.'
+                  : hasCharacterDialogue ? 'Die Szene nutzt getrennte Sprach- und Videospuren. Lippensynchronisation ist nicht bestätigt.' : undefined
+                : undefined;
               for (const detail of [promptWarning, route.warning, referenceWarning, speechWarning]) if (detail && isCurrentProduction()) {
                 const message = `${scene.title} · ${detail}`;
                 recordProductionWarning(message);

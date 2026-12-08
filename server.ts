@@ -7,6 +7,8 @@ import { handleCpuMp4Upload } from './server/cpuMp4Http.ts';
 import { resolveFilmDirectorDraft, resolveFilmDirectorMode } from './server/offlineFilmDraft.ts';
 import { isDataFilmIdea } from './lib/dataFilm.mjs';
 import { directorSceneCount, prepareDirectorTimeline, resolveDirectorShotCast, prepareDirectorDraftImages } from './server/filmDirectorProduction.ts';
+import { directorLipSyncIntent } from './lib/directorModelRouter.ts';
+import { assertRequiredLipSyncPlan, describeDirectorSpeechShot } from './src/zero/compiler/lipSyncPlan.ts';
 import { prepareLocalStoryboardTools } from './src/zero/intelligence/storyboardTool.ts';
 import { generateDirectorDraftInBatches, DIRECTOR_BATCH_MAX_TOKENS } from './server/filmDirectorBatch.ts';
 import { createFilmTextSession, type FilmTextAttempt } from './server/filmDirectorExecution.ts';
@@ -3027,6 +3029,15 @@ Die ${batch.count} durationSec-Werte dieses Abschnitts müssen exakt ${batch.dur
     // The existing free-provider policy stays at the composition boundary.
     imageGenerationWarnings.push(...await prepareDirectorDraftImages(mappedScenes, {
       fullClipMode, generateImages,
+      reviewStructure: () => {
+        const required = directorLipSyncIntent(idea) === 'required';
+        assertRequiredLipSyncPlan({ required, phase: 'structure',
+          sendClipReferences: req.body?.sendClipReferences === true,
+          sendAudioReferences: req.body?.sendAudioReferences === true,
+          useVoice: directorVoice !== 'none',
+          scenes: mappedScenes.map(scene => ({ title: scene.title, ...describeDirectorSpeechShot(scene, required), hasVoiceAudio: false })),
+        });
+      },
       imageReady: () => chooseZeroMediaModel(filterConfiguredMediaModels(db.models), db.budgetGuard, 'image', [], new Date(), 'flux-1-schnell-free')?.modelId === 'flux-1-schnell-free',
       generate: prompt => generateFreeCloudImage({ prompt, model: 'flux' }),
     }));
