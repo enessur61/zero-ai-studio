@@ -24,15 +24,15 @@ test('optional absent image routes to existing free text-to-video adapter, requi
 });
 test('failed end-frame uses only the matching previous local image, not another GPU request',async()=>{
  const urls=[];
- const fetcher=async(url,init)=>{urls.push(url);assert.equal(init.credentials,'same-origin');assert.equal(init.redirect,'error');return {ok:true,blob:async()=>({type:'image/png',size:3})};};
+ const fetcher=async(url,init)=>{urls.push(url);assert.equal(init.credentials,'same-origin');assert.equal(init.redirect,'error');return new Response(Uint8Array.from(atob(url.split(',')[1]),c=>c.charCodeAt(0)),{headers:{'content-type':'image/png'}});};
  const result=await prepareDirectorClipReference([prior,current],current,'p',archived,[],undefined,failCapture,fetcher);
- assert.deepEqual(urls,[imageA]);assert.equal(result.image.type,'image/png');assert.equal(result.continuesShot,false);assert.match(result.warning,/Vorgängerszene/);
+ assert.deepEqual(urls,[imageA]);assert.equal(result.image.type,'image/png');assert.deepEqual(new Uint8Array(await result.image.arrayBuffer()),new Uint8Array([0,0,0]));assert.equal(result.continuesShot,false);assert.match(result.warning,/Vorgängerszene/);
  const own={...current,imageUrl:imageB};
  await prepareDirectorClipReference([prior,own],own,'p',archived,[],undefined,failCapture,fetcher);
  assert.equal(urls.at(-1),imageB);
  await prepareDirectorClipReference([prior,current],current,'p',archived,[{id:'elias',referenceImageUrl:imageB}],undefined,failCapture,fetcher);
  assert.equal(urls.at(-1),imageB);
- const stable=await prepareDirectorClipReference([prior,current],current,'p',archived,[],undefined,async()=>({type:'image/jpeg',size:5}),fetcher);
+ const stable=await prepareDirectorClipReference([prior,current],current,'p',archived,[],undefined,async()=>new Blob([new Uint8Array(5)],{type:'image/jpeg'}),fetcher);
  assert.equal(stable.continuesShot,true);assert.equal(urls.length,3);
 });
 test('different shot, cast, place, time, style or project cannot inherit an old reference',async()=>{
@@ -48,7 +48,17 @@ test('different shot, cast, place, time, style or project cannot inherit an old 
 });
 test('saved reference stays subject to size, format and read-failure gates',async()=>{
  for(const blob of [{type:'image/png',size:0},{type:'image/png',size:5*1024*1024+1},{type:'text/html',size:3}]){
-  await assert.rejects(prepareDirectorClipReference([prior,current],current,'p',archived,[],undefined,failCapture,async()=>({ok:true,blob:async()=>blob})),/Format|5 MiB/);
+  await assert.rejects(prepareDirectorClipReference([prior,current],current,'p',archived,[],undefined,failCapture,async()=>new Response(new Uint8Array(blob.size),{headers:{'content-type':blob.type}})),/Format|5 MiB/);
  }
- await assert.rejects(prepareDirectorClipReference([prior,current],current,'p',archived,[],undefined,failCapture,async()=>({ok:false})),/nicht geladen/);
+ await assert.rejects(prepareDirectorClipReference([prior,current],current,'p',archived,[],undefined,failCapture,async()=>new Response(null,{status:404})),/nicht geladen/);
+});
+test('reference streaming rejects declared oversize and cancels an oversized chunked response',async()=>{
+ let cancelled=0;
+ const limit=5*1024*1024;
+ for(const declared of [true,false]){
+  const body=new ReadableStream({pull(controller){controller.enqueue(new Uint8Array(limit+1));},cancel(){cancelled++;}});
+  const headers={'content-type':'image/png',...(declared?{'content-length':String(limit+1)}:{})};
+  await assert.rejects(prepareDirectorClipReference([prior,current],current,'p',archived,[],undefined,failCapture,async()=>new Response(body,{headers})),/Format|5 MiB/);
+ }
+ assert.equal(cancelled,2);
 });
