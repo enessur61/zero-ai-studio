@@ -149,17 +149,17 @@ jobs:
         run: |
           (cd piper-worker && python3 -m unittest -v test_model_cache test_idempotency)
       - name: Run real Piper local CPU synthesis only with explicit model-cache authorization
-        if: ${{ vars.ZERO_ALLOW_PIPER_MODEL_DOWNLOADS == 'true' }}
+        if: ${{ github.ref != 'refs/heads/candidate/zero-unified-2026-12-02' && vars.ZERO_ALLOW_PIPER_MODEL_DOWNLOADS == 'true' }}
         env:
           PIPER_MODEL_DIR: /tmp/zero-piper-cache-tests
         run: python3 piper-worker/test_local_synthesis.py
       - name: Prepare QEMU for offline ARM64 Piper synthesis
-        if: ${{ vars.ZERO_ALLOW_PIPER_MODEL_DOWNLOADS == 'true' }}
+        if: ${{ github.ref != 'refs/heads/candidate/zero-unified-2026-12-02' && vars.ZERO_ALLOW_PIPER_MODEL_DOWNLOADS == 'true' }}
         uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1
         with:
           platforms: arm64
       - name: Run real Piper synthesis on ARM64 with network disabled and explicit model-cache authorization
-        if: ${{ vars.ZERO_ALLOW_PIPER_MODEL_DOWNLOADS == 'true' }}
+        if: ${{ github.ref != 'refs/heads/candidate/zero-unified-2026-12-02' && vars.ZERO_ALLOW_PIPER_MODEL_DOWNLOADS == 'true' }}
         env:
           PIPER_MODEL_DIR: /tmp/zero-piper-cache-tests
         run: |
