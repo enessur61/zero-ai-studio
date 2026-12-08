@@ -40,8 +40,14 @@ test('existing device session sends one bounded tempo per new take, defaults sta
     await session.synthesize('Alarm!', undefined, devicePiperPerformanceSpeed('urgent'));
     await session.synthesize('Neutral.');
     assert.equal(workers, 1);
-    assert.deepEqual(requests, [{ text: 'Leise.', speed: 0.94 }, { text: 'Alarm!', speed: 1.05 }, { text: 'Neutral.', speed: 1 }]);
+    assert.deepEqual(requests, [{ text: 'Leise.', speed: 0.94, cacheOnly: false }, { text: 'Alarm!', speed: 1.05, cacheOnly: false }, { text: 'Neutral.', speed: 1, cacheOnly: false }]);
   } finally { session.dispose(); }
+  const cachedSession = createDevicePiperSession(undefined, true);
+  try {
+    await cachedSession.synthesize('Archiv.', undefined, devicePiperPerformanceSpeed('quiet'));
+    assert.equal(workers, 2);
+    assert.deepEqual(requests.slice(3), [{ text: 'Archiv.', speed: 0.94, cacheOnly: true }]);
+  } finally { cachedSession.dispose(); }
 });
 
 test('role mix shapes actual PCM without changing sample count, gaps or archived source', () => {
