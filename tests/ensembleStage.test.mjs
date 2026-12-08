@@ -44,3 +44,58 @@ test('speaker assignment requires exact persisted cast metadata, mixed dialogue 
  assert.equal(ensembleSingleSpeaker(scene,'sig','other',model),undefined);
  assert.equal(ensembleSingleSpeaker(scene,'sig','Hallo','other'),undefined);
 });
+
+test('spatial contact intent requires an authored mutual approach and no conflicting action',async()=>{
+ const {selectEnsembleSpatialInteraction}=await import('../lib/ensembleStage.mjs');
+ assert.equal(selectEnsembleSpatialInteraction('They walk toward each other and touch hands.',true),'handkontakt');
+ assert.equal(selectEnsembleSpatialInteraction('Sie gehen aufeinander zu und berühren sich an den Händen.',true),'handkontakt');
+ assert.equal(selectEnsembleSpatialInteraction('They step back from each other.',false),'trennung');
+ assert.equal(selectEnsembleSpatialInteraction('Sie treten voneinander zurück.',false),'trennung');
+ assert.equal(selectEnsembleSpatialInteraction('They talk.',false),undefined);
+ for(const [text,approach] of [['They touch hands.',false],['They do not touch hands.',true],['They touch hands and hug.',true],['They step back from each other.',true],['They step back from each other and touch hands.',false]])assert.equal(selectEnsembleSpatialInteraction(text,approach),null);
+});
+test('contact sequence has planted feet before reaching, shared palm targets and a timed release',async()=>{
+ const {ensembleHandTarget}=await import('../lib/ensembleStage.mjs');
+ const plan=compileEnsemble('Renderstil: Raum 3D. Ensemble: kontakt. Raumweg: handkontakt.',ids,'walk');
+ assert.equal(plan.blocking,'handkontakt');
+ const start=ensembleAt(plan,0,8),end=ensembleAt(plan,1,8),feet=actors=>actors.map(a=>a.feet);
+ assert.ok(start[1].x-start[0].x>end[1].x-end[0].x);
+ for(const duration of [5,8,20,1200]){
+  const clock=Math.min(6,duration);
+  for(let f=0;f<=240;f++){
+   const phase=f/240,p=phase*clock/duration,actors=ensembleAt(plan,p,duration);
+   for(const a of actors){
+    assert.ok(a.feet.some(foot=>near(foot[1],.13)));assert.ok(a.feet.every(foot=>foot[1]>=.13-1e-8));
+    assert.ok(a.feet[1][0]>a.feet[0][0]);
+    if(phase>.5)assert.deepEqual(a.feet,end.find(b=>b.id===a.id).feet);
+    const sign=a.x<0?-1:1,arm=sign<0?1:0,shoulder=[a.x-sign*.22,1.405,a.z],ordinary=[a.x-sign*.18,.95,a.z];
+    const target=ensembleHandTarget(plan,a,arm,p,shoulder,ordinary,duration);
+    if(phase<.52||phase>.93)assert.equal(target,undefined);
+    if(phase>.64&&phase<.80)assert.ok(target.every((v,i)=>near(v,[sign*.064,1.14,.06][i])));
+    if(target)assert.ok(distance(shoulder,target)<.58);
+    assert.equal(ensembleHandTarget(plan,a,1-arm,p,shoulder,ordinary,duration),undefined);
+   }
+  }
+  assert.deepEqual(feet(ensembleAt(plan,1,duration)),feet(end));
+ }
+});
+test('reverse spatial sequence starts at previous approach end, holds final stance and never crosses',()=>{
+ const approach=compileEnsemble(base+' Raumweg: diagonal.',ids,'walk'),reverse=compileEnsemble(base+' Raumweg: trennung.',ids,'walk');
+ assert.equal(reverse.blocking,'trennung');
+ const feet=actors=>actors.map(a=>a.feet);
+ assert.deepEqual(feet(ensembleAt(reverse,0,8)),feet(ensembleAt(approach,1,8)));
+ assert.deepEqual(feet(ensembleAt(reverse,1,8)),feet(ensembleAt(approach,0,8)));
+ for(let f=0;f<=240;f++){
+  const time=f/240*4.5,a=ensembleAt(reverse,time/8,8),b=ensembleAt(reverse,time/20,20);
+  assert.ok(a[1].x-a[0].x>=1.29);assert.ok(a.every(x=>x.feet.some(foot=>near(foot[1],.13))));
+  for(let i=0;i<2;i++)for(let j=0;j<2;j++)assert.ok(a[i].feet[j].every((v,k)=>near(v,b[i].feet[j][k])));
+ }
+ assert.deepEqual(ensembleAt(reverse,.5,20),ensembleAt(reverse,1,20));
+});
+test('legacy contact remains held and invalid new route combinations are not reinterpreted',async()=>{
+ const {ensembleHandTarget}=await import('../lib/ensembleStage.mjs');
+ const old=compileEnsemble('Renderstil: Raum 3D. Ensemble: kontakt.',ids,'walk');
+ const a=ensembleAt(old,1)[0],start=[-.43,1.405,.15],target=[-.4,.95,.15];
+ assert.deepEqual(ensembleHandTarget(old,a,1,1,start,target,20),[-.064,1.14,.06]);
+ for(const s of [base+' Raumweg: handkontakt.',base+' Raumweg: trennung. Raumweg: diagonal.',base+' Raumweg: trennung. Gangart: vorsichtig.','Renderstil: Raum 3D. Ensemble: kontakt. Raumweg: handkontakt. Rolle 1 Choreografie: ruhig.'])assert.equal(compileEnsemble(s,ids,'walk'),undefined);
+});

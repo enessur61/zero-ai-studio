@@ -222,7 +222,7 @@ export function drawNarrativeScene3d(ctx:CanvasRenderingContext2D,width:number,h
   for(const [index,[a,legacy,target]] of ([[left,le,lh],[right,re,rh]] as [Vec,Vec,Vec][]).entries()){
     const poleOffset=index===0?body?.leftElbow:body?.rightElbow;
     const ordinary=body?add(target,mul(index===0?body.leftHand:body.rightHand,0.35)):target;
-    const contact=ensembleHandTarget(ensemble,placement,index,p,a,ordinary);
+    const contact=ensembleHandTarget(ensemble,placement,index,p,a,ordinary,duration);
     const arm=(body||contact)&&solveMotionLimb(a,contact??ordinary,poleOffset?add(legacy,mul(poleOffset,0.35)):legacy,0.30,0.28);
     const c=arm?.end??target,b=arm?.joint??(jointRig?spatialJoint(a,c,legacy,0.30,0.28):legacy);
     limb(actor,a,b,0.09,0.072,hoodie);limb(actor,b,c,0.072,0.052,costume.sleeve);ellipsoid(actor,c,[0.064,0.07,0.052],skin,0,4,8);

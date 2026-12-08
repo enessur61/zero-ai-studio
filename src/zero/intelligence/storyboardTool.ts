@@ -1,5 +1,5 @@
 import { resolveNarrativeAction, type NarrativeAction } from '../../../lib/narrativeActionIntent.ts';
-import { compileEnsemble } from '../../../lib/ensembleStage.mjs';
+import { compileEnsemble, selectEnsembleSpatialInteraction } from '../../../lib/ensembleStage.mjs';
 import { leadingFilmStyleDirections } from '../../../lib/filmStyleIntent.ts';
 
 interface Scene {
@@ -92,9 +92,15 @@ export function prepareLocalStoryboardTools<T extends Scene>(scenes: T[], option
         !/\b(?:handshake|hug|kiss|fight|push|grab|embrace|umarm\w*|küss\w*|kuess\w*|kämpf\w*|kaempf\w*|handschlag|schubs\w*)\b/iu.test(authored) &&
         !/\b(?:door|tür|tuer|klinke|phone|handy|smartphone|telefon)\b/iu.test(authored) &&
         (action === 'walk' || action === null);
-      if (render === 'Raum 3D' && approach && (!scene.speechTurns || (Array.isArray(scene.speechTurns) && scene.speechTurns.length <= 12 &&
-          Array.from(scene.speechTurns).every(turn => turn && typeof turn.text === 'string' && turn.text.trim() &&
-            (turn.speakerId === 'narrator' || scene.characterIds.includes(turn.speakerId)))))) {
+      const interaction = selectEnsembleSpatialInteraction(authored, mutualApproach);
+      const validTurns = !scene.speechTurns || (Array.isArray(scene.speechTurns) && scene.speechTurns.length <= 12 &&
+        Array.from(scene.speechTurns).every(turn => turn && typeof turn.text === 'string' && turn.text.trim() &&
+          (turn.speakerId === 'narrator' || scene.characterIds.includes(turn.speakerId))));
+      if (interaction !== undefined) {
+        if (!interaction || render !== 'Raum 3D' || !validTurns || (action !== 'walk' && action !== 'speak' && action !== null)) return scene;
+        tool = 'ensemble-3d';
+        cues.push(interaction === 'handkontakt' ? 'Ensemble: kontakt.' : 'Ensemble: begegnung.', `Raumweg: ${interaction}.`);
+      } else if (render === 'Raum 3D' && approach && validTurns) {
         tool = 'ensemble-3d';
         cues.push('Ensemble: begegnung.', 'Raumweg: diagonal.');
       } else {
