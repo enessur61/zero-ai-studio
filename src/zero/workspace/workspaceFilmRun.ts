@@ -1,3 +1,5 @@
+import { requiresFilmSpeech } from '../intelligence/filmMediaRouter.ts';
+
 /** Immutable, single-run input to the existing Director. This module never starts
  * a provider, persists permissions, or marks a production stage as completed. */
 export interface WorkspaceFilmRun {
@@ -69,7 +71,7 @@ export function prepareWorkspaceFilmRun(idea: string, durationSec: number, optio
   if (!options.dataFilm && /(?:\b(?:nur|ausschließlich|rein)\s+(?:lokal|offline)\b|\b(?:ohne|keine?)\s+(?:externe[nr]?\s+(?:KI|Modelle|Dienste)|Cloud(?:[- ](?:KI|Dienste|Modelle))?))/iu.test(text)) throw new Error('Rein lokale Filmproduktion verlangt einen lokalen Produktionspfad. Keine externen Modelle gestartet.');
   if (!options.dataFilm && !options.allowPublicMedia) throw new Error('Kostenlose öffentliche Filmproduktion benötigt deine ausdrückliche Medienfreigabe.');
   const online = !options.dataFilm && options.allowPublicMedia;
-  const silent = options.dataFilm ? !options.dataNarration : /\b(?:ohne\s+(?:sprecher(?:stimme)?|erzähler(?:stimme)?|voiceover|sprache)|stummfilm)\b/iu.test(text) && !/\b(?:mit\s+(?:sprecher|erzähler|dialog)|mehrstimmen)/iu.test(text);
+  const silent = options.dataFilm ? !options.dataNarration : !requiresFilmSpeech(text);
   const folded = normalized(text);
   // Match a known named character only; never carry a stale selected character.
   const matched = options.characters.filter(item => {

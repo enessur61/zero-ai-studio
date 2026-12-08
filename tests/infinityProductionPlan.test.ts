@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { buildInfinityProductionPlan } from '../src/zero/compiler/infinityProductionPlan.ts';
+import { prepareWorkspaceFilmRun } from '../src/zero/workspace/workspaceFilmRun.ts';
 
 test('one universal prompt becomes a bounded production plan before provider work', () => {
   const plan = buildInfinityProductionPlan(
@@ -35,6 +36,24 @@ test('public plans require consent and local data films remain offline', () => {
   assert.equal(local.publicMediaConsentRequired, false);
   assert.equal(local.strictClips, false);
   assert.ok(!local.stages.includes('images'));
+  assert.ok(!local.stages.includes('voice'));
+  const narrated = buildInfinityProductionPlan(
+    'ZERO DATENFILM\nTitel: Reise\nKartenroute: Stuttgart@48.78,9.18 | Berlin@52.52,13.405\nErzähler: Wir reisen nach Norden.',
+    [],
+    false,
+  );
+  assert.ok(narrated.stages.includes('voice'));
+});
+
+test('compiler plan and one-prompt workspace agree on default and explicit-silence narration', () => {
+  const options = { dataFilm: false, dataNarration: false, allowPublicMedia: true, characters: [] };
+  for (const prompt of ['Ein kurzer Mysteryfilm über einen Fund im Wald.', 'Ein Stummfilm ohne Sprecherstimme.']) {
+    const plan = buildInfinityProductionPlan(prompt, [], true);
+    const run = prepareWorkspaceFilmRun(prompt, plan.durationSec, options);
+    assert.equal(plan.stages.includes('voice'), run.autoVoice);
+  }
+  const silent = buildInfinityProductionPlan('Ein Stummfilm ohne Sprecherstimme.', [], true);
+  assert.ok(!silent.stages.includes('voice'));
 });
 
 test('unsupported language and 4K specifications stop before media work', () => {

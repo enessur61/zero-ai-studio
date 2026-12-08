@@ -3,6 +3,15 @@
  * Never call this when resuming an existing signed project. */
 export type DirectorAutomaticVoice = 'device' | 'piper' | 'gemini' | 'qwen';
 type Signal = AbortSignal | undefined;
+
+/** Match the workspace's default narration policy for a one-prompt film.
+ * Only an explicit silent-film instruction suppresses speech. */
+export function requiresFilmSpeech(prompt: string): boolean {
+  const explicitlySilent = /\b(?:ohne\s+(?:sprecher(?:stimme)?|erzähler(?:stimme)?|voiceover|sprache)|stummfilm)\b/iu.test(prompt);
+  const explicitlySpoken = /\b(?:mit\s+(?:sprecher|erzähler|dialog)|mehrstimmen|mehrere[nr]?\s+stimmen)\b/iu.test(prompt);
+  return !explicitlySilent || explicitlySpoken;
+}
+
 export interface NewDirectorMediaIntent {
   strictClips: boolean;
   audioAnimationPossible: boolean;

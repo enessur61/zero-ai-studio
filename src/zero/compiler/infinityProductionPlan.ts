@@ -1,5 +1,6 @@
 import { resolveProductionSpecification, assertSupportedProductionSpecification, productionExportResolution, type ProductionSpecification } from '../../../lib/productionSpecification.ts';
-import { isDataFilmIdea } from '../../../lib/dataFilm.mjs';
+import { isDataFilmIdea, parseDataFilmIdea } from '../../../lib/dataFilm.mjs';
+import { requiresFilmSpeech } from '../intelligence/filmMediaRouter.ts';
 
 export type InfinityMediaStage =
   | 'script'
@@ -79,12 +80,16 @@ export function buildInfinityProductionPlan(
   assertSupportedProductionSpecification(specification);
   const offlineOnly = isDataFilmIdea(text) || /(?:\b(?:nur|ausschließlich|rein)\s+(?:lokal|offline)\b|\bohne\s+(?:externe[nr]?\s+(?:KI|Modelle|Dienste)|cloud)\b)/iu.test(text);
   if (!offlineOnly && !publicMediaConsent) throw new Error('Die öffentliche oder freie Filmproduktion benötigt eine ausdrückliche Medienfreigabe.');
+  const dataFilm = parseDataFilmIdea(text, specification.durationSec);
+  const speechRequired = dataFilm
+    ? dataFilm.shots.some(shot => Boolean(shot.narration.trim()))
+    : requiresFilmSpeech(text);
   const resolution = productionExportResolution(specification) ?? '1080p';
   const language = specification.language;
   const speaking = inferSpeakingCharacters(text, characters);
   const stages: InfinityMediaStage[] = ['script', 'characters'];
   if (!offlineOnly) stages.push('images');
-  if (/\b(?:sprache|voice|dialog|erzähler|sprecher|stimme|narration)\b/iu.test(text) || speaking.length) stages.push('voice');
+  if (speechRequired) stages.push('voice');
   if (!offlineOnly) stages.push('animation');
   stages.push('sound', 'music', 'subtitles', 'quality', 'export');
   return {

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { preflightNewDirectorMedia, selectAutomaticCloudCast } from '../src/zero/intelligence/filmMediaRouter.ts';
+import { preflightNewDirectorMedia, requiresFilmSpeech, selectAutomaticCloudCast } from '../src/zero/intelligence/filmMediaRouter.ts';
 const base = { strictClips:true, audioAnimationPossible:false, automaticVoice:true, allowCloudCast:false };
 function fixture(overrides = {}) {
   const calls = [];
@@ -48,6 +48,12 @@ test('explicit and silent voice settings are not automatically changed',async()=
   assert.deepEqual(f.calls,['video']);
   const g=fixture();assert.equal(await preflightNewDirectorMedia({...base,strictClips:false,automaticVoice:false},g.probes),undefined);
   assert.deepEqual(g.calls,[]);
+});
+test('speech is the default unless an explicit silent request wins',()=>{
+  assert.equal(requiresFilmSpeech('Erstelle einen Mysteryfilm über eine Nachtfahrt.'),true);
+  assert.equal(requiresFilmSpeech('Film ohne Sprecherstimme.'),false);
+  assert.equal(requiresFilmSpeech('Stummfilm mit Dialog.'),true);
+  assert.equal(requiresFilmSpeech('Stummfilm mit mehreren Stimmen.'),true);
 });
 test('cancellation before and between metadata probes never chooses another model',async()=>{
   const already=fixture();await assert.rejects(preflightNewDirectorMedia(base,already.probes,AbortSignal.abort()),{name:'AbortError'});assert.deepEqual(already.calls,[]);

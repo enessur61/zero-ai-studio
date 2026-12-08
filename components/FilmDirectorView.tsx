@@ -1020,6 +1020,9 @@ export function FilmDirectorView({
         compileProductionGraph(project.scenes, strictClipRun ? 'full-clips' : reuseArchivedClips ? 'archive-cut' : 'storyboard');
         if (!autoQwenRoles || !project.scenes.some(scene => scene.speechTurns?.some(turn => qwenNarrator || turn.speakerId !== 'narrator'))) return project;
         if (!voiceTimingContext) throw new Error('Der Browser konnte die Rollenaufnahmen nicht prüfen.');
+        if (isCurrentProduction()) setProductionProgress(current => ({
+          ...current, stage: 'voiceover', label: 'ZERO prüft gespeicherte Rollenaufnahmen und setzt nur fehlende Zeilen fort …',
+        }));
         const prepared = await prepareQwenCast(project, speakerId => {
           if (speakerId === 'narrator') return 'Ryan';
           const character = characters.find(item => item.id === speakerId);
@@ -1033,7 +1036,9 @@ export function FilmDirectorView({
           validateCompletedMix: resumeProjectId && !switchVoice && measureVoiceDuration
             ? async (scene, activeSignal) => Boolean(scene.audioDataUrl && await measureVoiceDuration(scene.audioDataUrl,activeSignal)) : undefined,
           synthesize: async (turn, voice, activeSignal, journal) => {
-            if (isCurrentProduction()) setProductionProgress({ percent: 15, label: `ZERO erzeugt die Rollenaufnahme für ${speakerLabel(turn.speakerId)} …` });
+            if (isCurrentProduction()) setProductionProgress(current => ({
+              ...current, stage: 'voiceover', label: `ZERO erzeugt die Rollenaufnahme für ${speakerLabel(turn.speakerId)} …`,
+            }));
             const wav = await generateQwenGermanTake(spokenQwenText(turn.text), voice, activeSignal, fetch, journal, turn.performance);
             const url = await audioFileDataUrl(wav, activeSignal);
             if (!(await measureVoiceDuration?.(url, activeSignal))) throw new Error('Qwen lieferte eine nicht hörbare Rollenaufnahme.');

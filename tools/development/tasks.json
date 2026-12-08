@@ -23,6 +23,7 @@
       ],
       "tests": [
         "tests/productionSpecification.test.ts",
+        "tests/infinityProductionPlan.test.ts",
         "tests/filmStyleIntent.test.ts",
         "tests/sceneEditBoundary.test.ts",
         "tests/filmDirectorBatch.test.ts",
@@ -593,7 +594,6 @@
         "server.ts",
         "tests/zeroGpuResult.test.mjs",
         "tests/zeroGpuReadiness.test.mjs",
-        "tests/zeroGpuVoice.test.ts",
         "lib/fullSceneProduction.ts",
         "tests/fullSceneProduction.test.mjs",
         "tests/zeroGpuContracts.test.ts"
@@ -607,6 +607,7 @@
         "tests/productionResumeContracts.test.ts",
         "tests/zeroGpuContracts.test.ts",
         "tests/audioDrivenContract.test.ts",
+        "tests/zeroGpuVoice.test.ts",
         "tests/archiveResumeIdentity.test.ts",
         "tests/directorVoiceTools.test.ts",
         "tests/videoExportCheckpoint.test.ts",
