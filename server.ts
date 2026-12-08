@@ -3302,11 +3302,18 @@ app.put('/api/projects/:id', asyncRoute(async (req, res) => {
       !prev.directorMode || prev.status === 'Exportiert')) {
     return res.status(400).json({ error: 'Lokaler Stimmenwechsel benötigt die aktuelle Episode und Projektversion.' });
   }
+  const safePreviousAssets = sanitizeProjectAssets(prev.assets);
+  let fallbackScenes = prev.scenes;
+  if (isLocalVoiceSwitch(voiceSwitch)) {
+    try { fallbackScenes = prepareLocalVoiceFallbackScenes(prev.scenes, safePreviousAssets); }
+    catch {
+      return res.status(409).json({ error: 'Mehrdeutige oder widersprüchliche Rollenarchive. Bitte passende Aufnahme zuordnen; kein Stimmenwechsel gespeichert.' });
+    }
+  }
   const nextScenes = sanitizeProjectScenes(
-    isLocalVoiceSwitch(voiceSwitch) ? prepareLocalVoiceFallbackScenes(prev.scenes)
+    isLocalVoiceSwitch(voiceSwitch) ? fallbackScenes
       : Array.isArray(body.scenes) ? clampScenesToMaxDuration(body.scenes) : prev.scenes
   );
-  const safePreviousAssets = sanitizeProjectAssets(prev.assets);
   const safePreviousScenes = sanitizeProjectScenes(prev.scenes);
   const nextTotal = nextScenes.reduce((s, sc) => s + sc.durationSec, 0);
   const nextVersion = prev.version + 1;

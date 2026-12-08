@@ -54,3 +54,22 @@ export async function synthesizeAutomaticThorsten<T>(
     return { recording: await adapters.piper(text), engine: 'piper', switched: true };
   }
 }
+
+/** Read-only availability checks shared by new films and explicitly authorized
+ * Thorsten recovery. A probe timeout is not permission to download or synthesize. */
+export async function resolveCachedThorstenRuntime(probes: {
+  worker: (signal?: AbortSignal) => Promise<unknown>;
+  device: (signal?: AbortSignal) => Promise<boolean>;
+}, signal?: AbortSignal): Promise<{ engine: AutomaticVoice | null; workerStatus: unknown }> {
+  signal?.throwIfAborted();
+  let workerStatus: unknown;
+  try { workerStatus = await probes.worker(signal); }
+  catch { signal?.throwIfAborted(); }
+  signal?.throwIfAborted();
+  if (chooseAutomaticFilmVoice(workerStatus, false) === 'piper') return { engine: 'piper', workerStatus };
+  let device = false;
+  try { device = await probes.device(signal); }
+  catch { signal?.throwIfAborted(); }
+  signal?.throwIfAborted();
+  return { engine: chooseAutomaticFilmVoice(workerStatus, device === true), workerStatus };
+}

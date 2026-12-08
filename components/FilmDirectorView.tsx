@@ -11,7 +11,7 @@ import { useGoalHandoff, type GoalHandoff } from '../src/zero/workspace/useGoalH
 import { compileProductionGraph, previewSceneTextImpact } from '../lib/productionGraph.ts';
 import { createVoiceCheckpoint } from '../lib/voiceCheckpoint.ts';
 import { restoreDirectorProjectForm, findDirectorSeries } from '../lib/directorProjectForm.ts';
-import { canRouteDevicePiperToWorker, chooseAutomaticFilmVoice } from '../lib/intelligentModelRouter.ts';
+import { canRouteDevicePiperToWorker, chooseAutomaticFilmVoice, resolveCachedThorstenRuntime } from '../lib/intelligentModelRouter.ts';
 import { useStudioDraft } from '../lib/useStudioDraft.ts';
 import { rememberFilmProject, restoreRememberedFilmProject, type StudioTask } from '../lib/studioSession.ts';
 import { productionMediaDigest, productionSignature } from '../lib/productionSignature.ts';
@@ -29,7 +29,7 @@ import { createDevicePiperSession, synthesizeDevicePiper, hasVerifiedDevicePiper
 import { suggestProjectMusic } from '../lib/productionMedia.ts';
 import { audioFileDataUrl, renderFilmCast } from '../lib/filmCastAudio.ts';
 import { checkQwenAvailability, generateQwenGermanTake, prepareQwenCast, qwenRoleLabel, QWEN_ROLE_MODEL, type QwenGermanVoice } from '../lib/zeroGpuVoice.ts';
-import type { LocalVoiceSwitch } from '../lib/localVoiceFallback.ts';
+import { prepareLocalVoiceFallbackScenes, type LocalVoiceSwitch } from '../lib/localVoiceFallback.ts';
 import { GEMINI_CAST_TTS_MODEL, GEMINI_CAST_VOICES, isGeminiCastVoice, sceneSpeechText, spokenGermanText, spokenQwenText, type GeminiCastVoice } from '../lib/sceneSpeech.ts';
 import { devicePiperPerformanceSpeed } from '../lib/voicePerformance.ts';
 import { actorDirectionForLine, actorMotionDirection, narratorDirectionForScene, narratorDirectionForLine, type NarratorDirection } from '../lib/narratorDirection.ts';
@@ -584,7 +584,7 @@ export function FilmDirectorView({
     await produceFilm(activePause?.projectId);
   }
 
-  async function produceFilm(resumeProjectId?: string, finishMode?: 'archive' | 'device', switchVoice?: LocalVoiceSwitch) {
+  async function produceFilm(resumeProjectId?: string, finishMode?: 'archive' | 'device', switchVoice?: LocalVoiceSwitch, autoThorstenSwitch = false) {
     if (savingRoleTakeRef.current || savingGeminiVoice || (!resumeProjectId && !idea.trim()) || !canStartVideoProduction(productionAbortControllerRef.current)) return;
     // Validate an explicit data film before voice model preflight or draft requests.
     let silentDataFilm = false;
@@ -605,7 +605,7 @@ export function FilmDirectorView({
       return;
     }
     let selectedVoice: NonNullable<StudioProject['directorVoice']> = silentDataFilm ? 'none' : switchVoice ?? (revoiceSavedCut ? 'device' : resumeProject?.directorVoice ?? (autoVoice ? 'device' : voiceMode));
-    const localRoleFallback = Boolean(switchVoice || (!revoiceSavedCut && resumeProject?.directorLocalRoleFallback));
+    const localRoleFallback = Boolean(switchVoice || revoiceSavedCut || resumeProject?.directorLocalRoleFallback);
     const useVoice = selectedVoice !== 'none';
     const savedMode = resumeProject?.directorMode;
     const strictClipRun = !localFinish && (savedMode ? savedMode === 'ltx-full' : fullClipMode);
@@ -677,6 +677,19 @@ export function FilmDirectorView({
       directorRunWarnings.add(message);
       setProductionWarnings(current => current.includes(message) ? current : [...current, message]);
     };
+    async function resolveThorsten(signal?: AbortSignal) {
+      const result = await resolveCachedThorstenRuntime({
+        worker: async activeSignal => (await apiRequest<{ status: string }>('/api/audio/tts/piper/status', {
+          signal: activeSignal ? AbortSignal.any([activeSignal, AbortSignal.timeout(8000)]) : AbortSignal.timeout(8000),
+        })).status,
+        device: activeSignal => Boolean(prewarmedAudioContext && typeof Worker !== 'undefined')
+          ? hasVerifiedDevicePiperCache(activeSignal) : Promise.resolve(false),
+      }, signal);
+      autoPiperStatus = result.workerStatus;
+      deviceCacheVerified = result.engine === 'device';
+      if (!result.engine) throw new Error('ZERO AUTO: Weder der eigene Piper-Worker noch der Gerätecache sind ohne Download verifiziert. Fertige Medien bleiben erhalten.');
+      return result.engine;
+    }
     const resumeSettings = () => ({ strictClipRun, localFinish, switchVoice, voice: selectedVoice, localRoleFallback,
       mixProjectMusic, sendClipReferences, sendAudioReferences, allowOwnServerCpuMp4 });
     try {
@@ -719,19 +732,11 @@ export function FilmDirectorView({
       }
       // A recovery miss is never permission to bypass the original render gate.
       if (renderPrerequisiteError) throw new Error('Keine passende, vollständig bestätigte MP4 wiederhergestellt. ' + renderPrerequisiteError.message, { cause: renderPrerequisiteError });
-      if (!resumeProjectId && !localFinish && autoVoice && useVoice) {
+      if (autoThorstenSwitch || (!resumeProjectId && !localFinish && autoVoice && useVoice)) {
         setProductionProgress({ percent: 2, label: 'ZERO AUTO prüft die kostenlose Thorsten-Stimme …' });
-        const probeSignal = AbortSignal.any([abortController.signal, AbortSignal.timeout(8000)]);
-        try {
-          const status = await apiRequest<{ status: string }>('/api/audio/tts/piper/status', { signal: probeSignal });
-          autoPiperStatus = status.status;
-        } catch { abortController.signal.throwIfAborted(); }
-        const workerReady = chooseAutomaticFilmVoice(autoPiperStatus, false) === 'piper';
-        deviceCacheVerified = !workerReady && Boolean(prewarmedAudioContext) &&
-          await hasVerifiedDevicePiperCache(abortController.signal);
-        const automatic = chooseAutomaticFilmVoice(autoPiperStatus, deviceCacheVerified);
-        if (!automatic) throw new Error('ZERO AUTO: Kein verifizierter Thorsten-Modellcache verfügbar. Keine Downloads oder Ersatzstimmen gestartet.');
-        selectedVoice = automatic;
+        selectedVoice = await resolveThorsten(abortController.signal);
+        // Persist only the actually selected, explicitly authorized runtime.
+        if (autoThorstenSwitch) switchVoice = selectedVoice;
       }
       deviceVoice = selectedVoice === 'device' ? createDevicePiperSession((label, percent) => {
         if (isCurrentProduction()) setProductionProgress(current => ({ ...current, label: label + ' · ' + percent + '% geladen' }));
@@ -800,10 +805,16 @@ export function FilmDirectorView({
           const { status } = await apiRequest<{ status: string }>('/api/audio/tts/piper/status', { signal });
           if (status !== 'loaded' && status !== 'cached') throw new Error('Piper: freigegebener Thorsten-Worker oder geprüfter Modellcache nicht verfügbar. Kein Download gestartet.');
         }
-        if ((selectedVoice === 'device' || selectedVoice === 'local') && (!voiceTimingContext || typeof Worker === 'undefined')) {
+        // The archive export's explicit Thorsten AUTO choice permits the same
+        // voice on the own worker. Probe only if a missing take needs synthesis.
+        if (revoiceSavedCut && selectedVoice === 'device' && !deviceCacheVerified && !usePiperAlternate) {
+          usePiperAlternate = await resolveThorsten(signal) === 'piper';
+          if (usePiperAlternate) recordProductionWarning('Thorsten AUTO: eigener cache-geprüfter Piper-Worker statt Gerätecache.');
+        }
+        if (((selectedVoice === 'device' && !usePiperAlternate) || selectedVoice === 'local') && (!voiceTimingContext || typeof Worker === 'undefined')) {
           throw new Error('Lokale Stimme: AudioContext oder Web Worker im Browser nicht verfügbar.');
         }
-        if (selectedVoice === 'device' && !deviceCacheVerified) {
+        if (selectedVoice === 'device' && !usePiperAlternate && !deviceCacheVerified) {
           deviceCacheVerified = await hasVerifiedDevicePiperCache(signal);
           if (!deviceCacheVerified) throw new Error('Lokaler Thorsten-Modellcache fehlt oder ist beschädigt. Kein Download gestartet.');
         }
@@ -967,9 +978,9 @@ export function FilmDirectorView({
               checkpointProject = prepared;
               return { project: prepared, preserveClipTiming };
             }
-            const scenes = project.scenes.map(scene => scene.speechTurns?.some(turn => turn.speakerId === 'narrator' && !turn.audioAssetId)
-              ? { ...scene, audioDataUrl: undefined, voiceover: undefined }
-              : scene);
+            // Read-only export copy: retain finished casts and bind exact role
+            // archives before filling missing speech with the authorized Thorsten.
+            const scenes = prepareLocalVoiceFallbackScenes(project.scenes, project.assets ?? []);
             return { project: { ...project, scenes } };
           }
           await ensureNarrationReady(signal);
@@ -1041,7 +1052,7 @@ export function FilmDirectorView({
         requireVoiceover: useVoice,
         preserveProject: revoiceSavedCut,
         resumeSavedProject: Boolean(resumeProjectId),
-        preferredVoice: useVoice && !localRoleFallback ? selectedVoice === 'local' ? 'local' : selectedVoice === 'gemini' ? 'gemini' : selectedVoice === 'qwen' ? 'qwen' : 'piper' : undefined,
+        preferredVoice: useVoice && (!localRoleFallback || revoiceSavedCut) ? selectedVoice === 'local' ? 'local' : selectedVoice === 'gemini' ? 'gemini' : selectedVoice === 'qwen' ? 'qwen' : 'piper' : undefined,
         measureVoiceDuration: useVoice ? measureVoiceDuration : undefined,
         validateVoiceover: useVoice && measureVoiceDuration ? async (url, signal) => (await measureVoiceDuration(url, signal)) > 0 : undefined,
         stopVoiceoversAfterError: (error) => selectedVoice === 'gemini' || selectedVoice === 'qwen' || Boolean(deviceVoice) || error instanceof PiperUnavailableError || error instanceof TypeError || (error instanceof ApiRequestError && [401, 403, 404, 429, 502, 503, 504].includes(error.status)),
@@ -1783,7 +1794,7 @@ export function FilmDirectorView({
           {voiceMode === 'qwen' && <p className="text-xs text-slate-400">Öffentlicher kostenloser ZeroGPU-Space: Sprechertexte werden übermittelt. Erzähler Ryan; Figuren Ryan oder Vivian. Fertige Aufnahmen werden archiviert. Kein lokaler Modell-Download; bei erschöpftem Kontingent Episode fortsetzen.</p>}
           {voiceMode === 'gemini' && <p role="status" className="text-xs text-slate-400">{geminiVoiceStatus}</p>}
           {autoVoice && <p className="text-xs text-slate-400">ZERO prüft den eigenen Piper-Worker und den vorhandenen Gerätecache. Keine öffentliche Sprach-KI ohne Rollenfreigabe. Die Filmproduktion lädt keine neuen Modelle herunter.</p>}
-          {!autoVoice && voiceMode === 'device' && <p className="text-xs text-slate-400">Beim ersten Einsatz lädt ZERO das Sprachmodell und die Aussprache-Dateien. Der Sprechertext wird auf deinem Gerät verarbeitet.</p>}
+          {!autoVoice && voiceMode === 'device' && <p className="text-xs text-slate-400">Die Filmproduktion nutzt ausschließlich den geprüften Gerätecache; sie startet keine Modell-Downloads. Separate manuelle Sprachproben können eine Modellinstallation erfordern.</p>}
           {voiceMode === 'piper' && <p role="status" className="text-xs text-slate-400">{piperStatus}</p>}
           <label className="flex items-center gap-2 text-xs text-slate-300 min-h-[40px] cursor-pointer">
             <input type="checkbox" checked={mixProjectMusic} disabled={directing} onChange={(event) => setMixProjectMusic(event.target.checked)} />
@@ -1834,10 +1845,12 @@ export function FilmDirectorView({
               „{activeProject.title}“ fortsetzen
             </button>
           )}
-          {canResumeEpisode && activeProject && activeProject.status !== 'Exportiert' && !activeProject.directorLocalRoleFallback &&
-            (activeProject.directorVoice === 'gemini' || activeProject.directorVoice === 'qwen' || activeProject.directorVoice === 'piper') && (
+          {canResumeEpisode && activeProject && activeProject.status !== 'Exportiert' &&
+            (activeProject.directorLocalRoleFallback || activeProject.directorVoice === 'gemini' || activeProject.directorVoice === 'qwen' || activeProject.directorVoice === 'piper' || activeProject.directorVoice === 'device') && (
             <div className="space-y-2 rounded-xl border border-amber-400/20 p-3">
-              <p className="text-xs text-slate-300">Sprachdienst nicht verfügbar? Setze dieselbe Episode mit einer lokalen Ersatzstimme für fehlende Rollen fort. Fertige Aufnahmen bleiben erhalten. Fehlende Figuren erhalten dieselbe lokale Stimme; keine neuen Qwen-/Gemini-Sprachaufträge. Videoclips werden weiterhin im gewählten Produktionsmodus erzeugt.</p>
+              <p className="text-xs text-slate-300">Sprachdienst nicht verfügbar? Setze dieselbe Episode mit einer Ersatzstimme für fehlende Rollen fort. Fertige Aufnahmen bleiben erhalten. Fehlende Figuren erhalten dieselbe Stimme; keine neuen Qwen-/Gemini-Sprachaufträge. Thorsten AUTO darf fehlende Sprechertexte an den eigenen ZERO-Piper-Worker senden oder den geprüften Gerätecache nutzen. Keine Modell-Downloads.</p>
+              <button type="button" disabled={directing} onClick={() => void produceFilm(activeProject.id, undefined, 'device', true)}
+                className="w-full min-h-[44px] rounded-lg border border-emerald-400/40 text-xs text-emerald-200 disabled:opacity-40">Episode mit Thorsten AUTO fortsetzen (eigener Worker oder Gerätecache)</button>
               <button type="button" disabled={directing} onClick={() => void produceFilm(activeProject.id, undefined, 'device')}
                 className="w-full min-h-[44px] rounded-lg border border-blue-400/40 text-xs text-blue-200 disabled:opacity-40">Episode mit lokalem Thorsten fortsetzen (geprüfter Modellcache erforderlich)</button>
               <button type="button" disabled={directing} onClick={() => void produceFilm(activeProject.id, undefined, 'local')}
@@ -1854,7 +1867,7 @@ export function FilmDirectorView({
           {activeProject && (
             <button type="button" disabled={directing} onClick={() => void produceFilm(activeProject.id, 'device')}
               className="w-full min-h-[44px] rounded-xl border border-blue-400/40 px-4 text-sm text-blue-200 disabled:opacity-50">
-              „{activeProject.title}“ mit Thorsten exportieren
+              „{activeProject.title}“ mit Thorsten AUTO exportieren (eigener Worker oder Gerätecache)
             </button>
           )}
           {(directing || productionProgress.percent > 0) && (
