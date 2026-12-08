@@ -1217,7 +1217,7 @@ export function FilmDirectorView({
                 const audio = mixedActor
                   ? await buildMixedActorAudioWav(voiceTimingContext, scene, decoded, timing.durationSec, durationSec, signal)
                   : await buildAudioDrivenSceneWav(voiceTimingContext, decoded, timing.durationSec, durationSec, signal);
-                if (mixedActor) recordProductionWarning(`${scene.title} · LTX erhält nur die zeitlich zugeordnete Figurenstimme; der Erzähler bleibt in der vollständigen Filmtonspur. Tatsächliche Lippensynchronisation ist unbestätigt.`);
+                if (mixedActor) recordProductionWarning(`${scene.title} · LTX erhält nur die zeitlich zugeordnete Stimme der sichtbaren Figur; Erzähler und andere Off-Stimmen bleiben in der vollständigen Filmtonspur. Tatsächliche Lippensynchronisation ist unbestätigt.`);
                 return { model: route.model, prompt, image, audio, seed, durationSec };
               }
               return { model: route.model, prompt, image, audio: undefined, durationSec, seed };

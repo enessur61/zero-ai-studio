@@ -1,6 +1,7 @@
 import { compileEnsemble, ensembleAt, ensembleCamera, ensembleAccent, ensembleListener, ensembleHandTarget, ensembleExpression, type EnsembleVoice } from './ensembleStage.mjs';
 import { actorBodyAt, solveMotionLimb, actorPhonemeAt, groundContactMode, solveGroundedLimb } from './actorMotionTrack.mjs';
 import { actorFaceAt } from './actorFaceTrack.mjs';
+import { automaticDialogueMouth } from './dialogueVisemes.ts';
 import { resolveLightCue, stageLighting, shadeStageFace, speechGesture, stageCostume, type StageLighting } from './cinematicPerformance.mjs';
 import { compileSpatialStage, spatialCamera, spatialJoint, spatialSet, directedSpatialCamera } from './spatialStage.mjs';
 import { usesJointRig } from './proceduralMedia.mjs';
@@ -242,8 +243,9 @@ export function drawNarrativeScene3d(ctx:CanvasRenderingContext2D,width:number,h
     ellipsoid(actor,local([side*0.055,0.065+reaction.alert*0.012+(faceTrack?.brow??0)*0.009,-0.203]),[0.030,0.006,0.010],rgb(63,40,33),yaw,3,8);
   }
   ellipsoid(actor,local([0,-0.018,-0.220]),[0.026,0.033,0.027],rgb(174,118,92),yaw,4,8);
-  const phoneme=actorKey?actorPhonemeAt(actorContext,p,actorMouth):undefined;
-  ellipsoid(actor,local([0,-0.078,-0.205]),[0.038*(phoneme?.width??1),0.008+clamp(Math.max(phoneme?.opening??(actorMouth||0),reaction.alert*0.6))*0.021,0.012],rgb(66,36,39),yaw,4,8);
+  const automatic=automaticDialogueMouth(actorKey,action,actorContext,ensembleVoice);
+  const phoneme=(actorKey?actorPhonemeAt(actorContext,p,actorMouth):undefined)??automatic;
+  ellipsoid(actor,local([0,-0.078,-0.205]),[0.038*(phoneme?.width??1),0.008+clamp(automatic?automatic.opening:Math.max(phoneme?.opening??(actorMouth||0),reaction.alert*0.6))*0.021,0.012],rgb(66,36,39),yaw,4,8);
   if(action==='phone'){const pc=add(rh,[0,0.08,-0.035]);box(actor,pc,[0.105,0.195,0.026],dark);box(actor,add(pc,[0,0,-0.017]),[0.086,0.161,0.006],phone);box(actor,add(pc,[0,0.043,-0.022]),[0.063,0.013,0.003],rgb(214,235,247));}
   }
   ctx.save();

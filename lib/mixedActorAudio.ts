@@ -1,4 +1,5 @@
 import { readCastTimeline, verifyCastTimeline } from './castTimeline.mjs';
+import { mixedVisibleActor, actorReferenceRanges, writeActorReferenceTrack } from './actorReferenceTrack.ts';
 import { decodeVerifiedCastPcm } from './castPcmDecode.mjs';
 import { CAST_VOICE_MODEL, castSpeechSignature, sceneSpeechText, type SceneSpeech } from './sceneSpeech.ts';
 import { audioDrivenSceneFormat } from './directorVoiceTools.ts';
@@ -12,12 +13,7 @@ type MixedScene = SceneSpeech & { characterIds?: readonly string[]; audioDataUrl
 /** A new, explicitly required neural lip-sync route only. Keep the existing
  * sole-actor and optional separate-track paths/signatures unchanged. */
 export function mixedActorId(scene: MixedScene): string | undefined {
-  const actor = scene.characterIds?.length === 1 ? scene.characterIds[0] : undefined;
-  const turns = scene.speechTurns;
-  if (!actor || actor === 'narrator' || !/^[\w-]{1,100}$/u.test(actor) || !turns?.length || turns.length > 12 ||
-      turns.some(t => !t.text.trim() || (t.speakerId !== actor && t.speakerId !== 'narrator')) ||
-      !turns.some(t => t.speakerId === actor) || !turns.some(t => t.speakerId === 'narrator')) return undefined;
-  return actor;
+  return mixedVisibleActor(scene);
 }
 
 /** Only an explicitly required lip-sync intent may change the old mixed-role route. */
@@ -61,18 +57,6 @@ export async function decodeMixedActorSource(context: Pick<BaseAudioContext, 'cr
   throw new Error('LTX Audio: exakter Rollen-Sampletakt fehlt. Keine Sprecherzuordnung geraten.');
 }
 
-function audibleRange(pcm: Float32Array, start: number, end: number, rate: number): boolean {
-  let active = 0, low = Infinity, high = -Infinity;
-  for (let i = start; i < end; i++) {
-    const sample = pcm[i];
-    if (Math.abs(sample) < 0.001) continue;
-    active++;
-    low = Math.min(low, sample); high = Math.max(high, sample);
-    if (active >= Math.ceil(0.02 * rate) && high - low >= 0.002) return true;
-  }
-  return false;
-}
-
 /** Check actual archived mix identity and source sample clock before any clip
  * request. Never assign resampled or time-stretched samples to a speaker by
  * approximation. The original film audio and cast metadata remain immutable. */
@@ -97,12 +81,7 @@ export async function reviewMixedActorAudio(scene: MixedScene, input: AudioBuffe
   const count = Math.min(input.length - start, Math.round(fit.sourceDurationSec * rate));
   if (count < 1 || count > length) throw new Error('LTX Audio: vollständiger Rollenmix passt nicht in den Clip.');
   const pcm = input.getChannelData(0);
-  const ranges = timeline.spans.filter(s => s.speakerId === actor).map(s => ({
-    start: Math.max(start, s.startSample), end: Math.min(start + count, s.endSample),
-  }));
-  if (!ranges.length || ranges.some(s => s.end <= s.start || !audibleRange(pcm, s.start, s.end, rate))) {
-    throw new Error('LTX Audio: hörbarer vollständiger Schauspieler-Take nicht bestätigt.');
-  }
+  const ranges = actorReferenceRanges(actor, timeline.spans, pcm, rate, start, count);
   const gain = inspectVoicePcm([pcm], start, start + count).gain;
   signal?.throwIfAborted();
   return { rate, length, start, ranges, gain };
@@ -118,12 +97,6 @@ export async function buildMixedActorAudioWav(context: Pick<BaseAudioContext, 'c
   if (output.sampleRate !== rate || output.length !== length || output.numberOfChannels !== 1) throw new Error('LTX Audio: Ausgabe-Sampletakt stimmt nicht überein.');
   const pcm = input.getChannelData(0), target = output.getChannelData(0);
   if (target.length !== length) throw new Error('LTX Audio: ungültiger Ausgabepuffer.');
-  for (const range of ranges) {
-    signal?.throwIfAborted();
-    const offset = range.start - start;
-    target.set(pcm.subarray(range.start, range.end), offset);
-    if (gain < 1) for (let i = offset; i < offset + range.end - range.start; i++) target[i] *= gain;
-  }
-  signal?.throwIfAborted();
+  writeActorReferenceTrack(pcm, target, start, ranges, gain, signal);
   return audioBufferToWavBlob(output);
 }

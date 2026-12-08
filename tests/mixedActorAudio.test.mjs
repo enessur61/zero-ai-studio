@@ -24,10 +24,11 @@ async function fixture(silentActor=false){
   scene.voiceover={modelId:CAST_VOICE_MODEL,sourceText:sceneSpeechText(scene),castSignature:castSpeechSignature(turns),castTimeline:{version:1,sampleRate:rate,totalSamples:input.length,audioDigest:await castAudioDigest(audioDataUrl),spans}};
   return {scene,input,spans};
 }
-test('new route is limited to one visible actor plus narrator with explicit role turns',async()=>{
+test('new route is limited to one visible actor plus off-screen roles with explicit role turns',async()=>{
   const {scene}=await fixture();
   assert.equal(mixedActorId(scene),'elias');
-  for(const bad of [{...scene,characterIds:['elias','mara']},{...scene,characterIds:['narrator']},{...scene,speechTurns:scene.speechTurns.filter(t=>t.speakerId==='narrator')},{...scene,speechTurns:scene.speechTurns.filter(t=>t.speakerId==='elias')},{...scene,speechTurns:[...scene.speechTurns,{speakerId:'mara',text:'Nein.'}]},{...scene,speechTurns:undefined}])assert.equal(mixedActorId(bad),undefined);
+  assert.equal(mixedActorId({...scene,speechTurns:[...scene.speechTurns,{speakerId:'mara',text:'Nein.'}]}),'elias');
+  for(const bad of [{...scene,characterIds:['elias','mara']},{...scene,characterIds:['narrator']},{...scene,speechTurns:scene.speechTurns.filter(t=>t.speakerId==='narrator')},{...scene,speechTurns:scene.speechTurns.filter(t=>t.speakerId==='elias')},{...scene,speechTurns:[...scene.speechTurns,{speakerId:'bad id',text:'Nein.'}]},{...scene,speechTurns:undefined}])assert.equal(mixedActorId(bad),undefined);
 });
 test('actual PCM16 animation WAV retains exact actor clock, silences narrator and pads clip; source is immutable',async()=>{
   const {scene,input,spans}=await fixture(),original=input.getChannelData(0).slice();

@@ -1,5 +1,6 @@
 import { actorBodyAt, motionLimb2d, actorPhonemeAt, groundContactMode, groundedLimb2d } from './actorMotionTrack.mjs';
 import { actorFaceAt } from './actorFaceTrack.mjs';
+import { automaticDialogueMouth } from './dialogueVisemes.ts';
 import { ensembleExpression, type EnsembleVoice } from './ensembleStage.mjs';
 import { speechGesture } from './cinematicPerformance.mjs';
 import { jointOrLegacy, usesJointRig } from './proceduralMedia.mjs';
@@ -202,9 +203,10 @@ export function drawNarrativeAction(ctx: CanvasRenderingContext2D, width: number
     line(faceX, eyeY + s * 0.012, faceX - s * 0.006, eyeY + s * 0.034, '#99715f', s * 0.003);
     line(faceX - s * 0.006, eyeY + s * 0.034, faceX + s * 0.006, eyeY + s * 0.035, '#99715f', s * 0.003);
     const opening = Math.max(0, Math.min(1, Number.isFinite(mouthOpen) ? mouthOpen : 0));
-    const phoneme = characterKey ? actorPhonemeAt(context, progress, opening) : undefined;
+    const automatic = automaticDialogueMouth(characterKey, action, context, speakerPerformance);
+    const phoneme = (characterKey ? actorPhonemeAt(context, progress, opening) : undefined) ?? automatic;
     ctx.fillStyle = '#422c2d'; ctx.beginPath();
-    ctx.ellipse(headX + s * 0.019, head + s * 0.059, s * 0.022 * (phoneme?.width ?? 1), s * (0.003 + Math.max(phoneme?.opening ?? opening, reaction.alert * 0.55) * 0.022), 0, 0, Math.PI * 2); ctx.fill();
+    ctx.ellipse(headX + s * 0.019, head + s * 0.059, s * 0.022 * (phoneme?.width ?? 1), s * (0.003 + (automatic ? automatic.opening : Math.max(phoneme?.opening ?? opening, reaction.alert * 0.55)) * 0.022), 0, 0, Math.PI * 2); ctx.fill();
     if (action === 'phone') {
       const phoneW = s * 0.07, phoneH = s * 0.115;
       ctx.fillStyle = '#070b13'; ctx.fillRect(handX - phoneW / 2, handY - phoneH, phoneW, phoneH);
