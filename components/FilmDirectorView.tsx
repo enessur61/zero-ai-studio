@@ -49,7 +49,7 @@ import { assertNoUnresolvedClipReservations, assertStartedClipTimeline, createDi
 import { checkZeroGpuAvailability, generateZeroGpuVideo, resumeDirectorZeroGpuVideo } from '../lib/zeroGpuVideo.ts';
 import { buildDirectorModelPrompt, assertDirectorMotionPlan, directorLipSyncIntent, mayUseSeparateDialogueTrack, resolveDirectorAudioContract, routeDirectorClip } from '../lib/directorModelRouter.ts';
 import { createDirectorClipToolSelector } from '../src/zero/intelligence/directorClipTool.ts';
-import { preflightNewDirectorMedia, selectAutomaticCloudCast } from '../src/zero/intelligence/filmMediaRouter.ts';
+import { preflightNewDirectorMedia, selectAutomaticCloudCast, reviewNewFilmVideoRoutes, type OptionalAudioRoute } from '../src/zero/intelligence/filmMediaRouter.ts';
 import { archiveGeminiRoleTake } from '../src/zero/memory/geminiRoleArchive.ts';
 import { productionExportAspect, productionExportResolution, resolveProductionSpecification, assertSupportedProductionSpecification } from '../lib/productionSpecification.ts';
 import { appendFilmProgress, emptyFilmProgress, matchingWorkspaceSeries, prepareWorkspaceFilmRun, prepareWorkspaceFilmResume, assertNewWorkspaceEpisode, reduceFilmProgress, type FilmProgressEvent, type WorkspaceFilmRun, type WorkspaceFilmRequest, type WorkspaceFilmStart } from '../src/zero/workspace/workspaceFilmRun.ts';
@@ -764,6 +764,7 @@ export function FilmDirectorView({
     // The hashed MP4 checkpoint must retain both pipeline and route warnings.
     const directorRunWarnings = new Set<string>();
     const verifiedNewVideoContracts = new Set<RequiredVideoContract>();
+    let optionalAudioRoute: OptionalAudioRoute | undefined;
     const recordProductionWarning = (message: string) => {
       if (!isCurrentProduction() || abortController.signal.aborted || directorRunWarnings.has(message)) return;
       directorRunWarnings.add(message);
@@ -1050,6 +1051,10 @@ export function FilmDirectorView({
         createDraft: async (signal) => {
           if (resumeProjectId) {
             let project = await projectService.get(resumeProjectId, signal);
+            signal?.throwIfAborted();
+            // Role synthesis occurs inside createDraft, before the outer film
+            // pipeline compiles its graph. Validate that same plan here first.
+            compileProductionGraph(project.scenes, strictClipRun ? 'full-clips' : reuseArchivedClips ? 'archive-cut' : 'storyboard');
             // Inspect the existing clip journal/archive before role synthesis.
             // Recheck the journal again at actual video preparation, as before.
             const preserveClipTiming = strictClipRun
@@ -1160,15 +1165,26 @@ export function FilmDirectorView({
           }
           productionAssets = draft.project.assets ?? [];
           checkpointProject = draft.project;
+          // Reject invalid frame/timeline plans before preparing any role takes.
+          compileProductionGraph(draft.project.scenes, strictClipRun ? 'full-clips' : 'storyboard');
           if (strictClipRun) {
             verifyLipSyncPrerequisites(draft.project, 'structure');
-            // New project only: no clip request has started. Check the concrete
-            // mandatory adapter set before spending any speech quota. A resume
-            // still follows exact archive and pending-job recovery first.
+            // New project only: check mandatory and optional video routes
+            // before spending speech quota. Resumes retain archive-first recovery.
             const intent = directorLipSyncIntent(draft.project.directorInput?.idea ?? idea);
             const audioAllowed = directorAudioAllowed({ audioAnimationExcluded: intent === 'excluded', sendClipReferences, sendAudioReferences, useVoice });
             const needed = requiredNewDirectorVideoContracts(draft.project.scenes, intent === 'required', audioAllowed);
-            await reviewNewDirectorVideoContracts(needed, checkZeroGpuAvailability, verifiedNewVideoContracts, signal);
+            const optionalAudio = intent === 'optional' && audioAllowed &&
+              draft.project.scenes.some(scene => describeDirectorSpeechShot(scene, false).singleActorDialogue);
+            setProductionProgress(current => ({ ...current, stage: 'preflight', label: 'ZERO prüft die Video-Modellverträge des gespeicherten Szenenplans …' }));
+            const review = (models: readonly RequiredVideoContract[], activeSignal?: AbortSignal) =>
+              reviewNewDirectorVideoContracts(models, checkZeroGpuAvailability, verifiedNewVideoContracts, activeSignal);
+            optionalAudioRoute = await reviewNewFilmVideoRoutes({ required: needed, optionalAudio }, {
+              review,
+              optionalAudio: activeSignal => resolveDirectorAudioContract(() => review(['ltx25audio'], activeSignal), true, activeSignal),
+            }, signal);
+            if (isCurrentProduction()) setProductionProgress(current => ({ ...current, stage: 'preflight',
+              label: 'Video-Modellverträge geprüft · konkrete Eingaben, Kontingent und Erzeugung noch offen' }));
           }
           if (autoQwenRoles) {
             const prepared = await prepareDirectorRoles(draft.project, signal);
@@ -1331,9 +1347,14 @@ export function FilmDirectorView({
           }
           type ClipInput = Awaited<ReturnType<typeof prepareInput>>;
           let prepared: { sceneId: string; signature: string; input: ClipInput } | undefined;
-          const selectClipTool = createDirectorClipToolSelector(signal => resolveDirectorAudioContract(
-            () => checkZeroGpuAvailability('ltx25audio', signal), true, signal,
-          ));
+          const selectClipTool = createDirectorClipToolSelector(async signal => {
+            signal?.throwIfAborted();
+            // The selector still checks both exact archives first. Each actual
+            // provider submission performs its own fresh runtime verification.
+            return optionalAudioRoute ?? resolveDirectorAudioContract(
+              () => checkZeroGpuAvailability('ltx25audio', signal), true, signal,
+            );
+          });
           async function locateClip(scene: StudioProject['scenes'][number], base: ClipInput, lookupArchive: (signatures: readonly string[]) => Promise<string | undefined>, signal?: AbortSignal, exactSignature?: string) {
             const audioDriven = base.model === 'ltx25audio';
             const actor = audioDriven ? mixedActorRouteId(scene, wantsLipSync) : undefined;

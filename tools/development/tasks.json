@@ -72,6 +72,7 @@
         "lib/directorMotionPrompt.ts",
         "src/zero/intelligence/filmMediaRouter.ts",
         "tests/filmMediaRouter.test.mjs",
+        "tests/newFilmVideoRoutes.test.mjs",
         "src/zero/compiler/lipSyncPlan.ts",
         "tests/directorSpeechShot.test.mjs"
       ],
@@ -93,6 +94,7 @@
         "tests/directorDraftImages.test.ts",
         "tests/spatialInteraction.integration.test.mjs",
         "tests/filmMediaRouter.test.mjs",
+        "tests/newFilmVideoRoutes.test.mjs",
         "tests/directorSpeechShot.test.mjs"
       ]
     },
@@ -482,6 +484,7 @@
         "tests/localMotionArchiveStore.test.mjs",
         "tests/fullSceneProduction.test.mjs",
         "tests/filmMediaRouter.test.mjs",
+        "tests/newFilmVideoRoutes.test.mjs",
         "tests/geminiRoleArchive.test.mjs"
       ]
     },

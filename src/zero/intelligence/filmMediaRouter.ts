@@ -60,3 +60,36 @@ export async function preflightNewDirectorMedia(intent: NewDirectorMediaIntent, 
   if (engine !== 'device' && engine !== 'piper') throw new Error('ZERO AUTO: Kein verifizierter Thorsten-Cache.');
   return engine;
 }
+
+export type NewFilmVideoModel = 'ltx23' | 'ltx25audio';
+export type OptionalAudioRoute = 'audio' | 'separate-track';
+
+/** New saved draft only. Review the compiler's mandatory contracts and, if
+ * optional single-speaker shots exist, verify a usable adapter before speech
+ * synthesis. The caller owns contract classification, positive metadata
+ * deduplication and the explicit separate-track permission. This observation
+ * is request-local; actual reference inputs, archive identity, quota and
+ * provider submission gates remain authoritative. Never run on resume. */
+export async function reviewNewFilmVideoRoutes(
+  plan: { required: readonly NewFilmVideoModel[]; optionalAudio: boolean },
+  probes: {
+    review: (models: readonly NewFilmVideoModel[], signal?: AbortSignal) => Promise<void>;
+    optionalAudio: (signal?: AbortSignal) => Promise<OptionalAudioRoute>;
+  },
+  signal?: AbortSignal,
+): Promise<OptionalAudioRoute | undefined> {
+  signal?.throwIfAborted();
+  const required = [...new Set(plan.required)];
+  if (required.some(model => model !== 'ltx23' && model !== 'ltx25audio')) throw new Error('Unbekannter Video-Modellvertrag. Kein Auftrag gestartet.');
+  if (required.length) await probes.review(required, signal);
+  signal?.throwIfAborted();
+  if (!plan.optionalAudio) return undefined;
+  // Required audio has already passed the same contract; do not probe again.
+  if (required.includes('ltx25audio')) return 'audio';
+  const route = await probes.optionalAudio(signal);
+  signal?.throwIfAborted();
+  if (route !== 'audio' && route !== 'separate-track') throw new Error('Unbekannter Modellstatus. Kein Auftrag gestartet.');
+  if (route === 'separate-track' && !required.includes('ltx23')) await probes.review(['ltx23'], signal);
+  signal?.throwIfAborted();
+  return route;
+}
