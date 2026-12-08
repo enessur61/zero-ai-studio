@@ -66,3 +66,38 @@ test('POST rejection classification unchanged, ambiguous acknowledgements never 
   await assert.rejects(readZeroGpuJson(new Response('broken'),signal(),provider,128*1024),e=>!(e instanceof ZeroGpuProductionPausedError));
   assert.deepEqual(await readZeroGpuJson(json({event_id:'abc-123'}),signal(),provider,128*1024),{event_id:'abc-123'});
 });
+
+async function within(promise) {
+  let timer;
+  try { return await Promise.race([promise,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('request stalled')),300);})]); }
+  finally {clearTimeout(timer);}
+}
+const tick=()=>new Promise(resolve=>setImmediate(resolve));
+
+test('aborted provider fetch settles before response headers and cancels late response without retry',async()=>{
+  const controller=new AbortController();let deliver,calls=0,cancelled=0;
+  const request=zeroGpuRequest(controller.signal,()=>{calls++;return new Promise(resolve=>{deliver=resolve;});},provider);
+  const pending=request(contract.origin,{method:'POST'});
+  controller.abort(new DOMException('expired','TimeoutError'));
+  await assert.rejects(within(pending),e=>e.name==='TimeoutError'&&!(e instanceof ZeroGpuProductionPausedError));
+  assert.equal(calls,1);
+  deliver(new Response(new ReadableStream({cancel(){cancelled++;}}),{status:429}));
+  await tick();assert.equal(cancelled,1);assert.equal(calls,1);
+});
+test('late rejection after cancellation is observed; an already aborted request never starts',async()=>{
+  let fail,calls=0;const controller=new AbortController();
+  const request=zeroGpuRequest(controller.signal,()=>{calls++;return new Promise((_,reject)=>{fail=reject;});},provider);
+  const pending=request(contract.origin);controller.abort();
+  await assert.rejects(within(pending),{name:'AbortError'});fail(Error('late network failure'));await tick();
+  await assert.rejects(request(contract.origin,{method:'POST'}),{name:'AbortError'});assert.equal(calls,1);
+});
+test('shared bounded media reader cancels a declared oversized or already-aborted body before reading',async()=>{
+  const {readProviderMedia}=await import('../src/zero/core/providerStream.ts');
+  const options={maxBytes:8,mimeType:'video/mp4',missingMessage:'missing',oversizeMessage:'oversized'};
+  for(const aborted of [false,true]){
+    let cancelled=0,reads=0;const stream=new ReadableStream({pull(){reads++;},cancel(){cancelled++;}},{highWaterMark:0});
+    const response=new Response(stream,{headers:{'content-length':'9'}});
+    await assert.rejects(readProviderMedia(response,aborted?AbortSignal.abort():signal(),options),aborted?{name:'AbortError'}:/oversized/);
+    assert.equal(cancelled,1);assert.equal(reads,0);
+  }
+});

@@ -1,11 +1,15 @@
 import { captureContinuationFrame, precedingClipForContinuity, type ContinuityScene } from './sceneClipContinuity.ts';
 import type { CharacterProfile } from '../types/zero.ts';
+import { awaitProviderResponse, discardProviderResponse, readProviderMedia } from '../src/zero/core/providerStream.ts';
 
 type DirectorReferenceScene = ContinuityScene & { durationSec: number; imageUrl?: string };
 const embeddedImage = /^data:image\/(?:jpeg|png|webp);base64,/i;
 // Same-origin bundled images only; never fetch arbitrary remote or API URLs as references.
 const bundledImage = /^\/assets\/images\/[a-z0-9_-]+\.(?:jpe?g|png|webp)$/i;
 const supportedImage = (url: string) => embeddedImage.test(url) || bundledImage.test(url);
+const REFERENCE_MAX_BYTES = 5 * 1024 * 1024;
+const REFERENCE_TIMEOUT_MS = 15000;
+const invalidReference = 'Die gespeicherte Bildreferenz besitzt kein unterstütztes Format oder überschreitet 5 MiB.';
 
 /** Reuse the frame that is visible at the cut, or an existing local reference. */
 export async function prepareDirectorClipReference(
@@ -54,10 +58,33 @@ export async function prepareDirectorClipReference(
   if (!localImage) return portraits.size > 1
     ? { continuesShot: false, warning: 'Widersprüchliche Figurenreferenzen im Archiv. ZERO wählt kein beliebiges Porträt.' }
     : { continuesShot: false };
-  const response = await fetcher(localImage, { signal, redirect: 'error', credentials: 'same-origin' });
-  if (!response.ok) throw new Error('Die gespeicherte Bildreferenz konnte nicht geladen werden.');
-  const image = await response.blob();
-  signal?.throwIfAborted();
-  if (!['image/jpeg', 'image/png', 'image/webp'].includes(image.type) || !image.size || image.size > 5 * 1024 * 1024) throw new Error('Die gespeicherte Bildreferenz besitzt kein unterstütztes Format oder überschreitet 5 MiB.');
-  return { image, continuesShot: false, warning };
+  // Bound both the response wait and the streamed payload before any upload.
+  // Preserve the exact bytes/MIME of valid historical references; no conversion,
+  // alternate portrait selection, retry or new provider call is performed here.
+  const deadline = AbortSignal.timeout(REFERENCE_TIMEOUT_MS);
+  const active = signal ? AbortSignal.any([signal, deadline]) : deadline;
+  const selected = localImage;
+  try {
+    const response = await awaitProviderResponse(() => fetcher(selected, { signal: active, redirect: 'error', credentials: 'same-origin' }), active);
+    if (active.aborted) { discardProviderResponse(response); active.throwIfAborted(); }
+    if (!response.ok) {
+      discardProviderResponse(response);
+      throw new Error('Die gespeicherte Bildreferenz konnte nicht geladen werden.');
+    }
+    const mimeType = response.headers.get('content-type')?.toLowerCase().trim() ?? '';
+    if (!['image/jpeg', 'image/png', 'image/webp'].includes(mimeType)) {
+      discardProviderResponse(response);
+      throw new Error(invalidReference);
+    }
+    const image = await readProviderMedia(response, active, {
+      maxBytes: REFERENCE_MAX_BYTES, mimeType, missingMessage: invalidReference, oversizeMessage: invalidReference,
+    });
+    active.throwIfAborted();
+    if (!image.size) throw new Error(invalidReference);
+    return { image, continuesShot: false, warning };
+  } catch (error) {
+    signal?.throwIfAborted();
+    if (deadline.aborted) throw new Error('Zeitlimit beim Laden der gespeicherten Bildreferenz erreicht. Kein neuer KI-Auftrag gestartet.', { cause: error });
+    throw error;
+  }
 }

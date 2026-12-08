@@ -29,3 +29,46 @@ test('validated previous cut remains authoritative over ambiguous portrait recor
   });
   assert.deepEqual(result,{image:frame,continuesShot:true});
 });
+
+const bundled = '/assets/images/elias.png';
+const referenceShot = {...shot,imageUrl:bundled};
+const readReference = (fetcher: typeof fetch, signal?: AbortSignal) => prepareDirectorClipReference([referenceShot],referenceShot,'p',new Map(),[],signal,undefined,fetcher);
+async function within<T>(promise: Promise<T>): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try { return await Promise.race([promise,new Promise<never>((_,reject)=>{timer=setTimeout(()=>reject(Error('reference stalled')),300);})]); }
+  finally {clearTimeout(timer);}
+}
+
+test('streamed reference preserves historical byte identity and MIME with one same-origin read',async()=>{
+  const chunks=[new Uint8Array([0,1,2]),new Uint8Array([253,254,255])];let calls=0;
+  const result=await readReference(async(url,init)=>{
+    calls++;assert.equal(url,bundled);assert.equal(init?.credentials,'same-origin');assert.equal(init?.redirect,'error');
+    return new Response(new ReadableStream({start(c){for(const chunk of chunks)c.enqueue(chunk);c.close();}}),{headers:{'content-type':'image/png'}});
+  });
+  assert.equal(calls,1);assert.equal(result.image?.type,'image/png');assert.equal(result.continuesShot,false);
+  assert.deepEqual(new Uint8Array(await result.image!.arrayBuffer()),new Uint8Array([0,1,2,253,254,255]));
+});
+test('invalid MIME, HTTP failure and declared oversize release the reference without reading the body',async()=>{
+  for(const [status,headers] of [[200,{'content-type':'text/html'}],[403,{'content-type':'image/png'}],[200,{'content-type':'image/png','content-length':String(5*1024*1024+1)}]] as const){
+    let cancelled=0,reads=0,calls=0;
+    await assert.rejects(readReference(async()=>{calls++;return new Response(new ReadableStream({pull(){reads++;},cancel(){cancelled++;}},{highWaterMark:0}),{status,headers});}),/Bildreferenz/);
+    assert.equal(calls,1);assert.equal(reads,0);assert.equal(cancelled,1);
+  }
+});
+test('actual image overflow stops after 5 MiB; empty body is not an eligible reference',async()=>{
+  let cancelled=0,reads=0;
+  await assert.rejects(readReference(async()=>new Response(new ReadableStream({pull(c){reads++;c.enqueue(new Uint8Array(reads===1?5*1024*1024:1));},cancel(){cancelled++;}},{highWaterMark:0}),{headers:{'content-type':'image/png'}})),/5 MiB/);
+  assert.equal(reads,2);assert.equal(cancelled,1);
+  await assert.rejects(readReference(async()=>new Response(new Uint8Array(0),{headers:{'content-type':'image/png'}})),/Bildreferenz/);
+});
+test('abort during reference fetch or body read returns no image and never retries',async()=>{
+  for(const phase of ['headers','body']){
+    const controller=new AbortController();let deliver:(r:Response)=>void=()=>{},entered:()=>void=()=>{},calls=0,cancelled=0;
+    const started=new Promise<void>(resolve=>{entered=resolve;});
+    const response=new Response(new ReadableStream({pull(){entered();return new Promise(()=>{});},cancel(){cancelled++;}},{highWaterMark:0}),{headers:{'content-type':'image/png'}});
+    const pending=readReference(()=>{calls++;return phase==='headers'?new Promise(resolve=>{deliver=resolve;entered();}):Promise.resolve(response);},controller.signal);
+    await within(started);controller.abort();await assert.rejects(within(pending),{name:'AbortError'});
+    if(phase==='headers')deliver(response);
+    await new Promise(resolve=>setImmediate(resolve));assert.equal(cancelled,1);assert.equal(calls,1);
+  }
+});

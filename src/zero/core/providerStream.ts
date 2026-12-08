@@ -1,3 +1,39 @@
+/** Release a response that has not been handed to a body reader. Cancellation
+ * is best effort; never wait for the remote stream to acknowledge it. */
+export function discardProviderResponse(response: Response): void {
+  void response.body?.cancel().catch(() => undefined);
+}
+
+/** A browser may leave fetch pending even after its AbortSignal is cancelled.
+ * Start exactly one request. A late response is discarded and a late failure
+ * is observed. Aborting is NOT evidence that a POST was rejected remotely. */
+export async function awaitProviderResponse(start: () => Promise<Response>, signal: AbortSignal): Promise<Response> {
+  signal.throwIfAborted();
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    function finish(complete: () => void) {
+      if (settled) return;
+      settled = true;
+      signal.removeEventListener('abort', onAbort);
+      complete();
+    }
+    function onAbort() { finish(() => reject(signal.reason)); }
+    signal.addEventListener('abort', onAbort, { once: true });
+    if (signal.aborted) { onAbort(); return; }
+    let pending: Promise<Response>;
+    try { pending = start(); }
+    catch (error) { finish(() => reject(error)); return; }
+    pending.then(response => {
+      if (settled || signal.aborted) {
+        discardProviderResponse(response);
+        onAbort();
+        return;
+      }
+      finish(() => resolve(response));
+    }, error => finish(() => reject(error)));
+  });
+}
+
 /** Read a provider stream even when the browser does not settle a pending
  * reader.read() after abort. The caller retains ownership of reader.cancel().
  * Observe late success/rejection without letting it publish cancelled media. */
@@ -29,8 +65,14 @@ export async function readProviderChunk<T>(reader: Pick<ReadableStreamDefaultRea
 export async function readProviderMedia(response: Response, signal: AbortSignal, options: {
   maxBytes: number; mimeType: string; missingMessage: string; oversizeMessage: string;
 }): Promise<Blob> {
-  signal.throwIfAborted();
-  if (Number(response.headers.get('content-length')) > options.maxBytes) throw new Error(options.oversizeMessage);
+  if (signal.aborted) {
+    discardProviderResponse(response);
+    signal.throwIfAborted();
+  }
+  if (Number(response.headers.get('content-length')) > options.maxBytes) {
+    discardProviderResponse(response);
+    throw new Error(options.oversizeMessage);
+  }
   const reader = response.body?.getReader();
   if (!reader) throw new Error(options.missingMessage);
   const chunks: Uint8Array<ArrayBuffer>[] = [];

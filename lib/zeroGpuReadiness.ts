@@ -1,4 +1,4 @@
-import { readProviderMedia } from '../src/zero/core/providerStream.ts';
+import { awaitProviderResponse, discardProviderResponse, readProviderMedia } from '../src/zero/core/providerStream.ts';
 import { ZeroGpuContractUnavailableError, ZeroGpuProductionPausedError, type ZeroGpuProviderLabel } from './zeroGpuDiagnostics.ts';
 
 // Public metadata and job acknowledgement bodies are not media. A malformed
@@ -6,9 +6,9 @@ import { ZeroGpuContractUnavailableError, ZeroGpuProductionPausedError, type Zer
 // should be called or that an existing submission can be repeated.
 export async function readZeroGpuJson(response: Response, active: AbortSignal, provider: ZeroGpuProviderLabel, maxBytes: number): Promise<unknown> {
   const message = provider + ': ZeroGPU-Metadaten oder Auftragsbestätigung konnten nicht vollständig gelesen werden. Kein automatischer Neuversuch.';
-  active.throwIfAborted();
+  if (active.aborted) { discardProviderResponse(response); active.throwIfAborted(); }
   if (Number(response.headers.get('content-length')) > maxBytes) {
-    void response.body?.cancel().catch(() => undefined);
+    discardProviderResponse(response);
     throw new Error(message);
   }
   try {
@@ -26,14 +26,14 @@ export function zeroGpuRequest(active: AbortSignal, fetcher: typeof fetch, provi
   return async (url: string, init: RequestInit = {}) => {
     active.throwIfAborted();
     let response: Response;
-    try { response = await fetcher(url, { ...init, credentials: 'omit', redirect: 'error', signal: active, cache: 'no-store' }); }
+    try { response = await awaitProviderResponse(() => fetcher(url, { ...init, credentials: 'omit', redirect: 'error', signal: active, cache: 'no-store' }), active); }
     catch (error) {
       active.throwIfAborted();
       throw new Error(provider + ': Netzwerk-/Browserzugriff fehlgeschlagen; kein automatischer Neuversuch.', { cause: error });
     }
-    active.throwIfAborted();
+    if (active.aborted) { discardProviderResponse(response); active.throwIfAborted(); }
     if (!response.ok) {
-      void response.body?.cancel().catch(() => undefined);
+      discardProviderResponse(response);
       if (init.method === 'POST' && (response.status === 429 || response.status === 402)) {
         throw new ZeroGpuProductionPausedError(provider + ': Hugging Face hat den Auftrag abgelehnt (HTTP ' + response.status + '). Kostenloser Auftrag nicht bestätigt; kein automatischer Neuversuch.', response.status === 429 ? 'busy' : 'unknown', true);
       }
