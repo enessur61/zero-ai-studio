@@ -331,7 +331,8 @@
         "tests/directorPortraitIdentity.test.ts",
         "tests/hybridNarrationContinuity.test.ts",
         "tests/cutReferenceCoverage.test.mjs",
-        "tests/videoStudioClipReview.test.mjs"
+        "tests/videoStudioClipReview.test.mjs",
+        "tests/directorCastVoices.test.mjs"
       ]
     },
     {
@@ -543,7 +544,9 @@
         "lib/vendor/hyperframes/audioLevelWindows.ts",
         "lib/voiceLevelCorrection.ts",
         "tests/voiceLevelCorrection.test.mjs",
-        "tests/voiceFinishingReconciled.test.mjs"
+        "tests/voiceFinishingReconciled.test.mjs",
+        "src/zero/memory/directorCastVoices.ts",
+        "tests/directorCastVoices.test.mjs"
       ],
       "tests": [
         "tests/filmVoicePreparation.test.ts",
@@ -583,7 +586,8 @@
         "tests/omegaV8ProductionTools.test.mjs",
         "tests/offlineRoleDirection.test.ts",
         "tests/fullSceneProduction.test.mjs",
-        "tests/directorDraftImages.test.ts"
+        "tests/directorDraftImages.test.ts",
+        "tests/directorCastVoices.test.mjs"
       ]
     },
     {
