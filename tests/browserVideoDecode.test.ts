@@ -82,6 +82,19 @@ const blob=new Blob([new Uint8Array([0,0,0,8,102,116,121,112])],{type:'video/mp4
   assert.equal(result.audioTrackDetected,true);assert.equal(result.audioPlaybackVerified,false);
 }
 {
+  const video = new FakeVideo('success');
+  const result = await verifyBrowserVideoDecode(blob, 1200, undefined, {
+    videoPresentationStartSec: 0.18,
+    videoPresentationEndSec: 1199.8,
+    createObjectUrl: () => 'blob:picture-interval',
+    createVideoElement: () => video as unknown as HTMLVideoElement,
+  });
+  assert.equal(result.decodedFrames, 3);
+  assert.ok(result.checkedTimesSec[0] > 0.18, 'first probe follows the leading audio-only range');
+  assert.ok(result.checkedTimesSec[2] < 1199.8, 'final probe precedes the trailing audio-only range');
+  assert.equal(result.durationSec, 1200, 'the audio-inclusive movie duration is retained');
+}
+{
   const f=fixture('decoder-error');await assert.rejects(f.run(blob),/konnte das MP4 nicht decodieren/);
   assert.equal(f.revoked.length,1);assert.equal(f.video.src,'');
 }

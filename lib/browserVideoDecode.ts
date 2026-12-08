@@ -8,6 +8,7 @@ export interface BrowserVideoDecodeLifecycle {
   window?: EventTarget;
 }
 export interface BrowserVideoDecodeOptions {
+  videoPresentationStartSec?: number;
   videoPresentationEndSec?: number;
   timeoutMs?: number;
   createObjectUrl?: (blob: Blob) => string;
@@ -199,9 +200,16 @@ export async function verifyBrowserVideoDecode(blob: Blob, expectedDurationSec: 
       throw new Error('Safari-MP4-Dauer (' + video.duration.toFixed(3) + ' s) weicht von der Renderdauer (' + expectedDurationSec.toFixed(3) + ' s) ab.');
     }
     const duration = video.duration;
+    const videoStart = Math.max(0, options.videoPresentationStartSec ?? 0);
     const videoEnd = Math.min(duration, options.videoPresentationEndSec ?? duration);
+    const videoSpan = videoEnd - videoStart;
+    if (!Number.isFinite(videoSpan) || videoSpan <= 0) throw new Error('Das MP4 besitzt kein gültiges Intervall für die Bildprüfung.');
     const tailMargin = options.videoPresentationEndSec === undefined ? 0.05 : 0.16;
-    const targets = [Math.min(0.05, videoEnd / 10), videoEnd / 2, Math.max(0, videoEnd - Math.min(tailMargin, videoEnd / 10))];
+    const targets = [
+      videoStart + Math.min(0.05, videoSpan / 10),
+      videoStart + videoSpan / 2,
+      videoEnd - Math.min(tailMargin, videoSpan / 10),
+    ];
     const decodedTimes: number[] = [];
     for (let index = 0; index < targets.length; index++) {
       if (signal.aborted) throw abortReason(signal);

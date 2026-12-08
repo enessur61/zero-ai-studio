@@ -177,11 +177,13 @@ function mp4Track(kind,id,offset,durationTicks) {
 }
 function makeMp4Fixture(audio = true) {
  const durationTicks = Math.round(fixtureDurationSec * 1000);
+ const audioDurationTicks = durationTicks + (recordedContainer === 'mp4-audio-tail' ? 200 : 0);
+ const movieDurationTicks = audio ? Math.max(durationTicks, audioDurationTicks) : durationTicks;
  const ftyp=mp4Box('ftyp',new Uint8Array(16));
- const movieHeader=mp4Full('mvhd',concatBytes(mp4U32(0),mp4U32(0),mp4U32(1000),mp4U32(durationTicks)));
- const placeholder=mp4Box('moov',concatBytes(movieHeader,mp4Track('vide',1,0,durationTicks),...(audio?[mp4Track('soun',2,0,durationTicks)]:[])));
+ const movieHeader=mp4Full('mvhd',concatBytes(mp4U32(0),mp4U32(0),mp4U32(1000),mp4U32(movieDurationTicks)));
+ const placeholder=mp4Box('moov',concatBytes(movieHeader,mp4Track('vide',1,0,durationTicks),...(audio?[mp4Track('soun',2,0,audioDurationTicks)]:[])));
  const start=ftyp.length+placeholder.length+8;
- const moov=mp4Box('moov',concatBytes(movieHeader,mp4Track('vide',1,start,durationTicks),...(audio?[mp4Track('soun',2,start+4,durationTicks)]:[])));
+ const moov=mp4Box('moov',concatBytes(movieHeader,mp4Track('vide',1,start,durationTicks),...(audio?[mp4Track('soun',2,start+4,audioDurationTicks)]:[])));
  return concatBytes(ftyp,moov,mp4Box('mdat',new Uint8Array(8)));
 }
 let resolveAudioResume = null;
@@ -316,14 +318,20 @@ window.document.createElement = ((tagName, options) => {
   if (tagName.toLowerCase() === 'canvas') createdCanvases.push(element);
   if (tagName.toLowerCase() === 'video') {
     let currentTime = 0;
+    let seekPastVideoEnd = false;
     Object.defineProperties(element, {
       readyState: { configurable: true, get: () => element.src ? 3 : 0 },
-      duration: { configurable: true, get: () => fixtureDurationSec },
+      duration: { configurable: true, get: () => fixtureDurationSec + (recordedContainer === 'mp4-audio-tail' ? 0.2 : 0) },
       videoWidth: { configurable: true, get: () => recorderMode === 'wrong-dimensions' ? capturedHeight : capturedWidth },
       videoHeight: { configurable: true, get: () => capturedHeight },
-      error: { configurable: true, get: () => recorderMode === 'browser-decoder-error' ? { code: 3, message: 'synthetic browser decoder failure' } : null },
+      error: { configurable: true, get: () => seekPastVideoEnd ? { code: 3, message: 'fixture seek reached the audio-only tail' }
+        : recorderMode === 'browser-decoder-error' ? { code: 3, message: 'synthetic browser decoder failure' } : null },
       seeking: { configurable: true, get: () => false },
-      currentTime: { configurable: true, get: () => currentTime, set: (value) => { currentTime = value; if (recorderMode !== 'browser-seek-timeout' || value < 0.4 || value > 0.6) queueMicrotask(() => element.dispatchEvent(new window.Event('seeked'))); } },
+      currentTime: { configurable: true, get: () => currentTime, set: (value) => {
+        currentTime = value;
+        seekPastVideoEnd = recordedContainer === 'mp4-audio-tail' && value >= fixtureDurationSec;
+        if (recorderMode !== 'browser-seek-timeout' || value < 0.4 || value > 0.6) queueMicrotask(() => element.dispatchEvent(new window.Event('seeked')));
+      } },
     });
     element.load = () => queueMicrotask(() => {
       if (recorderMode === 'browser-decoder-error') element.dispatchEvent(new window.Event('error'));

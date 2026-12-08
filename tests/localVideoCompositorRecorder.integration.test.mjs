@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { createVideoCompositorHarness } from './helpers/videoCompositorHarness.mjs';
+import { createVideoExportCheckpointStore } from '../lib/videoExportCheckpoint.ts';
 
 const harness = await createVideoCompositorHarness();
 const { window } = harness;
@@ -334,6 +335,7 @@ try {
   const beforePreloadImage = globalThis.Image;
   const syncImages = [];
   try {
+    harness.recordedContainer = 'mp4-audio-tail';
     globalThis.Image = class ControlledImage {
       width = 720; height = 1280; crossOrigin = ''; onload = null; onerror = null; _src = '';
       constructor() { syncImages.push(this); }
@@ -344,10 +346,13 @@ try {
       ...harness.scene, id: 'sync-' + index, index: index + 1,
       title: 'Szene ' + (index + 1), durationSec: 20,
       narrationText: 'Deutsche Erzählerstimme für Szene ' + (index + 1),
+      subtitleText: 'Deutsche Erzählerstimme für Szene ' + (index + 1),
       audioDataUrl: 'data:audio/voice-' + index,
       ...(index < 2 ? { imageUrl: 'data:image/scene-' + index } : {}),
     }));
-    run = await harness.render('success', false, { scenes: syncScenes, burnSubtitles: true });
+    run = await harness.render('success', false, {
+      scenes: syncScenes, aspectRatio: '16:9', requestedResolution: '1080p', burnSubtitles: true,
+    });
     for (let i = 0; i < 100 && syncImages.length === 0; i++) await Promise.resolve();
     assert.equal(syncImages.length, 1, 'first image preloads before recording');
     assert.equal(harness.latestRecorder.state, 'inactive', 'initial image loading does not consume recorded time');
@@ -358,6 +363,9 @@ try {
     assert.equal(synced.hasAudioTrack, true);
     assert.equal(synced.audioTrackMetadataVerified, true);
     assert.equal(synced.audioPlaybackVerified, false);
+    assert.equal(synced.mp4Recovery.width, 1920);
+    assert.equal(synced.mp4Recovery.height, 1080);
+    assert.match(synced.subtitleSrt, /00:01:00,000 --> 00:01:01,000\nDeutsche Erzählerstimme für Szene 4/);
     assert.ok(Math.abs(harness.recordedFrameClockMs - 80_000) < 0.001, 'media lookahead never extends the recording clock');
     assert.deepEqual(harness.audioSourceStarts.map(source => source.when), [0, 20, 40, 60]);
     assert.deepEqual(harness.audioSourceStarts.map(source => source.duration), [1, 1, 1, 1]);
@@ -365,7 +373,53 @@ try {
     assert.equal(syncImages[1].src, '', 'pending lookahead image is cancelled at its scene boundary');
     assert.equal(synced.mediaWarnings.length, 1);
     assert.ok(synced.mediaWarnings[0].includes('Szene 2'));
-  } finally { globalThis.Image = beforePreloadImage; }
+
+    // Both freshly rendered and older V1 checkpoints need the video's
+    // presentation endpoint even if there is 200 ms of trailing AAC.
+    let checkpointBlob;
+    const checkpointDirectory = async () => ({
+      async getFileHandle() {
+        return {
+          async getFile() { return checkpointBlob; },
+          async createWritable() {
+            const parts = [];
+            return { async write(blob) { parts.push(blob); }, async close() { checkpointBlob = new Blob(parts); }, async abort() {} };
+          },
+        };
+      },
+      async removeEntry() { checkpointBlob = undefined; },
+    });
+    const identity = { id: 'episode', ownerId: 'owner', version: 1, updatedAt: '2026-12-08T00:00:00Z' };
+    const store = createVideoExportCheckpointStore(checkpointDirectory);
+    assert.equal(await store.save(identity, { ...synced, mp4Recovery: { ...synced.mp4Recovery, useVideoPresentationEnd: false } }), true);
+    const stored = await createVideoExportCheckpointStore(checkpointDirectory).read(identity);
+    assert.ok(stored);
+    const { restoreTimelineVideo } = await import('../lib/localVideoCompositor.ts');
+    const recovered = await restoreTimelineVideo(stored);
+    assert.equal(recovered.durationSec, 80);
+    assert.equal(recovered.hasAudioTrack, true);
+    assert.equal(recovered.videoDecodeVerified, true);
+    assert.equal(recovered.subtitleSrt, synced.subtitleSrt);
+    assert.deepEqual(new Uint8Array(await recovered.blob.arrayBuffer()), new Uint8Array(await synced.blob.arrayBuffer()));
+  } finally {
+    globalThis.Image = beforePreloadImage;
+    harness.recordedContainer = 'mp4';
+  }
+
+  const maxDurationScenes = Array.from({ length: 120 }, (_, index) => ({
+    ...harness.scene, id: 'long-' + index, index: index + 1, durationSec: 10,
+    subtitleText: 'Untertitel ' + (index + 1), narrationText: '',
+  }));
+  run = await harness.render('success', true, {
+    scenes: maxDurationScenes, aspectRatio: '9:16', requestedResolution: '1080p', burnSubtitles: true,
+  });
+  const longExport = await run.promise;
+  assert.equal(longExport.durationSec, 1200);
+  assert.equal(longExport.hasAudioTrack, true);
+  assert.equal(longExport.mp4Recovery.width, 720);
+  assert.equal(longExport.mp4Recovery.height, 1280);
+  assert.ok(longExport.mediaWarnings.some(warning => warning.includes('720p statt gewünschter 1080p')));
+  assert.match(longExport.subtitleSrt, /120\n00:19:50,000 --> 00:20:00,000\nUntertitel 120$/);
 
   const revokedBeforeWrongDimensions = harness.revokedObjectUrls;
   run = await harness.render('wrong-dimensions', false);
@@ -411,7 +465,9 @@ try {
   assert.equal(defaultRecorderMp4.videoDecodeVerified, true);
   assert.equal(defaultRecorderMp4.audioPlaybackVerified, false);
   assert.equal(defaultRecorderMp4.audioTrackMetadataVerified, true);
-  assert.equal(defaultRecorderMp4.blob?.type, '');
+  assert.equal(defaultRecorderMp4.blob?.type, 'video/mp4');
+  assert.equal(defaultRecorderMp4.mp4Recovery.width, 1080);
+  assert.equal(defaultRecorderMp4.mp4Recovery.height, 1920);
   harness.forceEmptyMime = false;
   harness.recordedContainer = 'webm';
   Object.defineProperty(window.navigator, 'userAgent', { configurable: true, value: originalUserAgent });

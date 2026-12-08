@@ -324,7 +324,8 @@ export async function restoreTimelineVideo(stored: StoredMp4, signal?: AbortSign
   const timeline = await inspectMp4Timeline(blob, signal, { allowRecorderLeadIn: recovery.allowRecorderLeadIn });
   assertMp4TimelineMatches(timeline, manifest.durationSec, manifest.hasAudioTrack);
   const decoded = await verifyBrowserVideoDecode(blob, manifest.durationSec, signal, {
-    videoPresentationEndSec: recovery.useVideoPresentationEnd ? timeline.video.presentationEndSec : undefined,
+    videoPresentationStartSec: timeline.video.presentationStartSec,
+    videoPresentationEndSec: timeline.video.presentationEndSec,
   });
   try {
     throwIfVideoAborted(signal);
@@ -1018,8 +1019,11 @@ export async function renderTimelineVideo(
     if (audioCtx && audioDestination && hasAudioTrack) audioCarrier = createContinuousAudioCarrier(audioCtx, audioDestination);
     throwIfAborted();
     subtitleCues = buildVideoSubtitleCues(renderScenes, framePlan, fps, voiceSubtitleWindows, voiceActivityByScene, castCaptionsByScene);
-    // No asynchronous media or audio preparation after recorder.start().
+    // Compile visual plans before starting the capture/audio clocks.
     const cameraRhythmsByScene = options.requireFullSceneClips ? [] : renderScenes.map(scene => compileSceneCameraRhythm(scene));
+    const visualEffectsByScene = options.requireFullSceneClips ? [] : renderScenes.map(scene => compileVisualEffects(scene.videoPrompt, scene.index));
+    const localEditsByScene = options.requireFullSceneClips ? [] : renderScenes.map(scene => compileLocalEdit(scene.videoPrompt));
+    const imageFocusTracksByScene = options.requireFullSceneClips ? [] : renderScenes.map(scene => compileSceneImageFocusTrack(scene));
     recorder.start(rawTotal >= 600 ? 5000 : 1000);
     throwIfAborted();
     const recordingStartMs = window.performance.now();
@@ -1034,9 +1038,6 @@ export async function renderTimelineVideo(
       }
       stopAudioKeepAlive();
     }
-    const visualEffectsByScene = options.requireFullSceneClips ? [] : renderScenes.map(scene => compileVisualEffects(scene.videoPrompt, scene.index));
-    const localEditsByScene = options.requireFullSceneClips ? [] : renderScenes.map(scene => compileLocalEdit(scene.videoPrompt));
-    const imageFocusTracksByScene = options.requireFullSceneClips ? [] : renderScenes.map(scene => compileSceneImageFocusTrack(scene));
     for (let sIdx = 0; sIdx < renderScenes.length; sIdx++) {
       throwIfAborted();
       const scene = renderScenes[sIdx];
@@ -1299,6 +1300,7 @@ export async function renderTimelineVideo(
     }
     let actualAudioTrack = hasAudioTrack;
     let audioTrackMetadataVerified = false;
+    let videoPresentationStartSec: number | undefined;
     let videoPresentationEndSec: number | undefined;
     if (actualMimeType === 'video/mp4') {
       const tracks = await inspectMp4Tracks(blob, renderSignal);
@@ -1313,13 +1315,19 @@ export async function renderTimelineVideo(
       const timeline = await inspectMp4Timeline(blob, renderSignal, { allowRecorderLeadIn: convertOpusAudio });
       throwIfAborted();
       assertMp4TimelineMatches(timeline, renderDuration, hasAudioTrack);
-      if (convertOpusAudio || convertWebmCpu) videoPresentationEndSec = timeline.video.presentationEndSec;
+      videoPresentationStartSec = timeline.video.presentationStartSec;
+      videoPresentationEndSec = timeline.video.presentationEndSec;
       audioTrackMetadataVerified = true;
     }
 
     // Container/codec structure is not a decoder test. Decode actual frames
     // through Safari's media element before handing a shareable URL to the UI.
-    const decoded = await verifyBrowserVideoDecode(blob, renderDuration, renderSignal, { videoPresentationEndSec });
+    // A recorder may omit a MIME type. Keep the validated type on the Blob
+    // itself so Safari's decoder and download fallback receive typed media.
+    if (blob.type !== actualMimeType) blob = blob.slice(0, blob.size, actualMimeType);
+    const decoded = await verifyBrowserVideoDecode(blob, renderDuration, renderSignal, {
+      videoPresentationStartSec, videoPresentationEndSec,
+    });
     try {
       throwIfAborted();
       if (decoded.width !== width || decoded.height !== height) {
