@@ -12,6 +12,7 @@ const REFERENCE_TIMEOUT_MS = 15000;
 const MAX_ENSEMBLE_REFERENCES = 4;
 const REFERENCE_CELL_SIZE = 384;
 const invalidReference = 'Die gespeicherte Bildreferenz besitzt kein unterstütztes Format oder überschreitet 5 MiB.';
+const incompleteCastReference = 'Nicht für jede Figur ist ein eindeutiges gespeichertes Porträt verfügbar; Kontinuität der übrigen Figuren ist unbestätigt.';
 
 function profileText(value: string | undefined, limit: number): string | undefined {
   if (!value) return undefined;
@@ -137,11 +138,11 @@ export async function prepareDirectorClipReference(
       }
     }
   }
-  if (!localImage && !ensemblePortraits.length) return portraits.size > 1
-    ? { continuesShot: false, warning: 'Widersprüchliche Figurenreferenzen im Archiv. ZERO wählt kein beliebiges Porträt.' }
-    : cast.length > MAX_ENSEMBLE_REFERENCES && ensemblePortraits.length > MAX_ENSEMBLE_REFERENCES
-      ? { continuesShot: false, warning: 'Mehr als vier Figurenporträts verfügbar. ZERO wählt keine Teilmenge als Referenz.' }
-      : { continuesShot: false };
+  if (!localImage && !ensemblePortraits.length) {
+    if (portraits.size > 1) return { continuesShot: false, warning: 'Widersprüchliche Figurenreferenzen im Archiv. ZERO wählt kein beliebiges Porträt.' };
+    if (cast.length > 1) return { continuesShot: false, warning: incompleteCastReference };
+    return { continuesShot: false };
+  }
   // Bound both the response wait and the streamed payload before any upload.
   // Preserve the exact bytes/MIME of valid historical references; no conversion,
   // alternate portrait selection, retry or new provider call is performed here.
@@ -177,7 +178,7 @@ export async function prepareDirectorClipReference(
     active.throwIfAborted();
     if (!image.size) throw new Error(invalidReference);
     const incompleteCastWarning = !selected && selectedPortraits.length < cast.length
-      ? 'Nicht für jede Figur ist ein eindeutiges gespeichertes Porträt verfügbar; Kontinuität der übrigen Figuren ist unbestätigt.'
+      ? incompleteCastReference
       : undefined;
     return {
       image, continuesShot: false, warning: [warning, incompleteCastWarning].filter(Boolean).join(' ') || undefined,

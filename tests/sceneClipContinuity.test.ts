@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { captureContinuationFrame, precedingClipForContinuity } from '../lib/sceneClipContinuity.ts';
 import { composeCharacterReferenceSheet, prepareDirectorClipReference } from '../lib/directorClipReference.ts';
+import { assertDirectorMotionPlan, buildDirectorModelPrompt } from '../lib/directorMotionPrompt.ts';
+import { LTX_PROMPT_MAX_CHARS } from '../src/zero/core/mediaContracts.ts';
 const url = '/api/projects/p/videos/a';
 const a = { id: 'a', characterIds: ['elias'], location: 'Wohnung', timeOfDay: 'Nacht', videoUrl: url };
 const b = { ...a, id: 'b', videoUrl: undefined };
@@ -155,18 +157,49 @@ test('multi-character references follow scene cast order and are labeled in the 
   assert.equal(result.image?.type, 'image/jpeg');
   assert.equal(result.continuesShot, false);
 
-  const { buildDirectorModelPrompt } = await import('../lib/directorMotionPrompt.ts');
-  const prompt = buildDirectorModelPrompt(scene, true, false, result.referenceCharacterNames, result.referenceCharacterTraits).prompt;
-  assert.ok(prompt.indexOf('Elias') < prompt.indexOf('Mara'));
-  assert.match(prompt, /Figur 1 \(Elias\).+Figur 2 \(Mara\)/);
-  assert.match(prompt, /Figur 1: Kurzes dunkles Haar; Dunkle Jacke/);
-  assert.match(prompt, /Keep each identity and clothing distinct/);
+  const prompt = buildDirectorModelPrompt({ ...scene, imagePrompt: '' }, true, false, result.referenceCharacterNames, result.referenceCharacterTraits);
+  assert.deepEqual(prompt, {
+    prompt: 'Preserve character identity and clothing from the reference. Reference portraits are ordered left-to-right, top-to-bottom: Figur 1 (Elias), Figur 2 (Mara). Preserve these stored visual traits by portrait order: Figur 1: Kurzes dunkles Haar; Dunkle Jacke; Figur 2: Schwarze Locken; Grüner Mantel. Keep each identity and clothing distinct.. Both characters exchange a glance.. Wohnung',
+  });
 
   const partial = await prepareDirectorClipReference([scene], scene, 'p', new Map(), [
     { id: 'elias', name: 'Elias', referenceImageUrl: 'data:image/png;base64,BBBB' },
   ], undefined, undefined, async () => new Response(new Blob(['portrait'], { type: 'image/png' })), async () => assert.fail('A single portrait is reused without a sheet'));
   assert.match(partial.warning ?? '', /Nicht für jede Figur/);
   assert.deepEqual(partial.referenceCharacterNames, ['Elias']);
+});
+
+test('Director keeps the full movement and only complete reference metadata when the ensemble exceeds the prompt budget', () => {
+  const firstTrait = 'Kurzes dunkles Haar; Dunkle Jacke';
+  const reference = 'Preserve character identity and clothing from the reference. Reference portraits are ordered left-to-right, top-to-bottom: Figur 1 (Elias), Figur 2 (Mara). Preserve these stored visual traits by portrait order: Figur 1: ' + firstTrait + '. Keep each identity and clothing distinct.';
+  const videoPrompt = 'Aufstehen, umdrehen, zum Fenster gehen. '.repeat(60)
+    .slice(0, LTX_PROMPT_MAX_CHARS - reference.length - 3) + '!';
+  const scene = { videoPrompt, imagePrompt: 'Dämmerung', location: 'Wohnung' };
+  assert.doesNotThrow(() => assertDirectorMotionPlan([scene]));
+  const result = buildDirectorModelPrompt(scene, true, false, ['Elias', 'Mara'], [firstTrait, 'Schwarze Locken; Grüner Mantel']);
+  assert.equal(result.prompt, reference + '. ' + videoPrompt);
+  assert.equal(result.prompt.length, LTX_PROMPT_MAX_CHARS);
+  assert.match(result.warning ?? '', /Figurenmerkmale.*Bild-\/Ortsbeschreibung/u);
+
+  const baseReference = 'Preserve character identity and clothing from the reference.';
+  const nearLimit = { ...scene, imagePrompt: '', location: '',
+    videoPrompt: 'Bewegt sich langsam. '.repeat(110).slice(0, LTX_PROMPT_MAX_CHARS - baseReference.length - 3) + '!' };
+  const minimal = buildDirectorModelPrompt(nearLimit, true, false, ['Elias', 'Mara'], [firstTrait, 'Grüner Mantel']);
+  assert.equal(minimal.prompt, baseReference + '. ' + nearLimit.videoPrompt);
+  assert.match(minimal.warning ?? '', /Beschriftungen der Bildreferenz/u);
+  assert.throws(() => buildDirectorModelPrompt({ ...nearLimit, videoPrompt: nearLimit.videoPrompt + 'A' }, true, false), /Bewegungsanweisung überschreitet/u);
+});
+
+test('no portrait for an ensemble reports unconfirmed continuity without fetching ambiguous or unsupported portraits', async () => {
+  const scene = { ...a, characterIds: ['elias', 'mara'], durationSec: 4, videoUrl: undefined };
+  const result = await prepareDirectorClipReference([scene], scene, 'p', new Map(), [
+    { id: 'elias', referenceImageUrl: 'data:image/png;base64,AAAA' },
+    { id: 'elias', referenceImageUrl: 'data:image/png;base64,BBBB' },
+    { id: 'mara', referenceImageUrl: 'https://other.invalid/image.jpg' },
+  ], undefined, undefined, async () => assert.fail('No portrait has a supported unambiguous binding'));
+  assert.equal(result.image, undefined);
+  assert.equal(result.continuesShot, false);
+  assert.match(result.warning ?? '', /Kontinuität.*unbestätigt/u);
 });
 
 test('contact sheet bounds, centers and releases decoded portrait resources', async () => {

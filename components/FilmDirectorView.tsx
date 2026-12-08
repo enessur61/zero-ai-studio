@@ -1338,7 +1338,7 @@ export function FilmDirectorView({
               if (wantsLipSync && hasCharacterDialogue && route.model !== 'ltx25audio') {
                 throw new Error(`„${scene.title}“: Angeforderte Lippenanimation benötigt eine einzeln sichtbare sprechende Figur sowie freigegebene Bild- und Audioreferenzen.`);
               }
-              const referenceWarning = sendClipReferences && scene.characterIds?.length && !image ? 'Keine verwendbare Bildreferenz für sichtbare Figuren. Gesichtskonsistenz ist nicht bestätigt.' : undefined;
+              const referenceWarning = sendClipReferences && scene.characterIds?.length && !image && !warning ? 'Keine verwendbare Bildreferenz für sichtbare Figuren. Gesichtskonsistenz ist nicht bestätigt.' : undefined;
               const speechWarning = useVoice && route.model !== 'ltx25audio' && !route.warning
                 ? wantsLipSync && speechShot.offscreenOnly
                   ? 'Geplanter Off-Dialog: keine sichtbare Sprecherrolle zugeordnet. Vollständige Tonspur bleibt erhalten; tatsächliche Bildbesetzung ist unbestätigt.'
