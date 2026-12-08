@@ -41,7 +41,9 @@ function fixture(t) {
   const base = git('rev-parse', 'HEAD');
   // Let temporary npm scripts resolve the parent checkout's installed compiler.
   const env = { ...process.env, PATH: fileURLToPath(new URL('../node_modules/.bin', import.meta.url)) + delimiter + (process.env.PATH ?? '') };
-  const run = (tool, args, cwd = root) => spawnSync(process.execPath, ['tools/development/' + tool + '.mjs', ...args], { cwd, encoding: 'utf8', env });
+  const run = (tool, args, cwd = root, extraEnv) => spawnSync(process.execPath, ['tools/development/' + tool + '.mjs', ...args], {
+    cwd, encoding: 'utf8', env: { ...env, ...extraEnv },
+  });
   const save = (name, value) => { const path = join(dir, name); writeFileSync(path, typeof value === 'string' ? value : JSON.stringify(value)); return path; };
   const ok = result => { assert.equal(result.status, 0, result.stderr + result.stdout); return JSON.parse(result.stdout); };
   const hash = value => createHash('sha256').update(value).digest('hex');
@@ -213,6 +215,41 @@ test('runner self-test is a native selectable check and appears in recovery and 
   assert.equal(failure.status, 1, failure.stderr + failure.stdout);
   const memory = f.ok(f.run('workflow', ['memory', f.save('self-memory.json', { version: 1, base })]));
   assert.deepEqual(memory.events.at(-1).failures, [{ label: path, category: 'regression' }]);
+});
+
+test('SIGTERM drains active checks and retry resumes the exact incomplete wave', { skip: process.platform === 'win32' }, t => {
+  const f = fixture(t);
+  f.put('tests/developmentRecovery.test.mjs', [
+    "import assert from 'node:assert/strict';",
+    "import { setTimeout } from 'node:timers/promises';",
+    "import { b } from '../b.mjs';",
+    'assert.equal(b, 20);',
+    "process.kill(process.ppid, 'SIGTERM');",
+    'await setTimeout(100);',
+  ].join('\n'));
+  f.git('add', '.');
+  f.git('commit', '-qm', 'register interrupted fixture');
+  const base = f.git('rev-parse', 'HEAD');
+  f.put('a.mjs', 'export const a = 10;\n');
+  f.put('b.mjs', 'export const b = 20;\n');
+  mkdirSync(join(f.root, 'node_modules'));
+  f.put('node_modules/.package-lock.json', '{}');
+  const verify = mode => f.run('turbo', [mode, base], f.root, { ZERO_DEV_WORKERS: '1' });
+  const checkpoint = () => JSON.parse(readFileSync(join(f.root, '.git/zero-development/latest.json'), 'utf8'));
+
+  const interrupted = verify('verify');
+  assert.equal(interrupted.status, 143, interrupted.stderr + interrupted.stdout);
+  assert.equal(checkpoint().interruption, 'SIGTERM');
+  assert.deepEqual(checkpoint().passedTests, ['tests/developmentReplay.test.mjs', 'tests/developmentRecovery.test.mjs']);
+  assert.doesNotMatch(interrupted.stdout, /developmentWorkflow|TypeScript|Production build/);
+
+  const retried = verify('retry');
+  assert.equal(retried.status, 0, retried.stderr + retried.stdout);
+  assert.equal(checkpoint().interruption, undefined);
+  assert.deepEqual(checkpoint().results.filter(check => check.reused).map(check => check.label),
+    ['tests/developmentReplay.test.mjs', 'tests/developmentRecovery.test.mjs']);
+  assert.match(retried.stdout, /PASS tests\/developmentWorkflow\.test\.mjs/);
+  assert.match(retried.stdout, /PASS Production build/);
 });
 
 test('dependency cache cannot trust symlinks to external or excluded trees', t => {

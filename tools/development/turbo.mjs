@@ -1,7 +1,7 @@
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmdirSync, writeFileSync } from 'node:fs';
-import { availableParallelism } from 'node:os';
+import { availableParallelism, constants } from 'node:os';
 import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -203,6 +203,14 @@ async function verify(plan) {
   mkdirSync(lock);
   const stateFile = join(stateDir, 'latest.json');
   const started = performance.now();
+  let interruption;
+  const stop = signal => {
+    if (interruption) return;
+    interruption = signal;
+    console.error(`Verification interrupted by ${signal}. Waiting for active checks before saving the checkpoint.`);
+  };
+  process.on('SIGINT', stop);
+  process.on('SIGTERM', stop);
   function fingerprint() {
     if (!existsSync(join(root, 'node_modules/.package-lock.json'))) return null;
     const environment = hashDevelopmentEnvironment(root, childEnvironment());
@@ -237,6 +245,7 @@ async function verify(plan) {
     function checkpoint() {
       if (key !== fingerprint()) throw new Error('Workspace changed during verification; rerun after agent writes finish');
       const summary = { plan, key, elapsedMs: Math.round(performance.now() - started), results,
+        ...(interruption && { interruption }),
         testDurationsMs: Object.fromEntries([...timings].slice(-1024)),
         passedTests: [...new Set([...cached, ...results.filter(result => result.passed && (result.label.startsWith('tests/') || nativeTests.has(result.label))).map(result => result.label)])] };
       const temporary = join(stateDir, `.${basename(stateFile)}.${process.pid}`);
@@ -253,7 +262,7 @@ async function verify(plan) {
       let next = 0;
       let executed = false;
       await Promise.all(Array.from({ length: capacity }, async () => {
-        while (next < queue.length) {
+        while (!interruption && next < queue.length) {
           const file = queue[next++];
           if (cached.has(file)) {
             console.log(`REUSE ${file}`);
@@ -267,10 +276,11 @@ async function verify(plan) {
           completedTests.add(file);
         }
       }));
+      if (interruption) break;
       if (executed) checkpoint();
       if (results.some(result => !result.passed)) break;
     }
-    if ((plan.full || plan.waves.length) && results.every(result => result.passed)) {
+    if (!interruption && (plan.full || plan.waves.length) && results.every(result => result.passed)) {
       const lint = () => run('npm', ['run', 'lint', '--', '--incremental', '--tsBuildInfoFile', join(stateDir, 'typescript.tsbuildinfo')], 'TypeScript');
       const build = () => run('npm', ['run', 'build'], 'Production build');
       // TypeScript writes its incremental cache under Git; Vite emits to dist.
@@ -279,14 +289,17 @@ async function verify(plan) {
       } else {
         const types = await lint();
         results.push(types);
-        if (types.passed) results.push(await build());
+        if (types.passed && !interruption) results.push(await build());
       }
     }
     const summary = checkpoint();
     console.log(JSON.stringify({ elapsedMs: summary.elapsedMs, passed: results.filter(result => result.passed).length,
-      failed: results.filter(result => !result.passed).length, reused: results.filter(result => result.reused).length }));
-    process.exitCode = Number(results.some(result => !result.passed));
+      failed: results.filter(result => !result.passed).length, reused: results.filter(result => result.reused).length,
+      ...(interruption && { interruption }) }));
+    process.exitCode = interruption ? 128 + constants.signals[interruption] : Number(results.some(result => !result.passed));
   } finally {
+    process.off('SIGINT', stop);
+    process.off('SIGTERM', stop);
     rmdirSync(lock);
   }
 }
