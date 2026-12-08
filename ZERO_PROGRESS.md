@@ -1470,3 +1470,5 @@ Local Node 22.16.0 targeted test: existing localVoiceFallback.test.ts expanded t
 - `npm run lint` bestand. `npm run build` bestand mit Vite 8.3.8; 1944 Module wurden transformiert. Ein abschließender vollständiger `npm run ci:verify` wurde in dieser Laufzeitumgebung bei bereits laufenden umfangreichen JSDOM-/Testketten vom Host mit `143` beendet; vor dem Abbruch traten keine neuen roten Assertionfehler in den betroffenen ZeroGPU-, Workspace-, Lip-Sync-, MP4- und Pipeline-Suiten auf. `npm test` wurde ebenfalls separat vom Host mit `143` beendet, deshalb sind verbleibende Suiteergebnisse außerhalb der gezielten Läufe nicht als bestanden gemeldet.
 - Keine Live-Inferenz, kein Modellgewicht-Download, keine kostenpflichtigen Provideraufrufe, keine CI-Ausführung, kein Deployment, kein Remote-Commit/Push.
 - Offen bleiben reale Provider-/Quotenantworten, hörbare Mehrstimmen, echte neuronale Bewegung/Lippensynchronität, vollständige neue Episode und physische iPhone-MP4-Abnahme.
+
+- Lokaler Implementierungs-Checkpoint: `ec639faf` auf dem Candidate-Branch. Kein Remote-Commit/Push oder CI-Trigger; der Commit enthält `[skip ci] [skip render]`.
