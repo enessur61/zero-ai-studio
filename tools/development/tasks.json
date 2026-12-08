@@ -17,7 +17,11 @@
         "server/offlineFilmDraft.ts",
         "tests/offlineRoleDirection.test.ts",
         "server/directorContinuityMemory.ts",
-        "tests/directorContinuityMemory.test.ts"
+        "tests/directorContinuityMemory.test.ts",
+        "src/zero/memory/directorCastAnchors.mjs",
+        "src/zero/memory/directorCastAnchors.d.mts",
+        "tests/directorCastAnchors.test.mjs",
+        "tests/directorCastAnchorsIntegration.test.mjs"
       ],
       "tests": [
         "tests/productionSpecification.test.ts",
@@ -41,6 +45,8 @@
         "tests/storyboardTool.test.ts",
         "tests/offlineFilmDraft.test.ts",
         "tests/directorContinuityMemory.test.ts",
+        "tests/directorCastAnchors.test.mjs",
+        "tests/directorCastAnchorsIntegration.test.mjs",
         "tests/ensembleBlocking.test.mjs",
         "tests/directorDraftImages.test.ts"
       ],

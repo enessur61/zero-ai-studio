@@ -1,4 +1,6 @@
 import { readSpeechTurns, sceneSpeechText } from '../lib/sceneSpeech.ts';
+import { leadingFilmStyleDirections } from '../lib/filmStyleIntent.ts';
+import { directorCastAnchors } from '../src/zero/memory/directorCastAnchors.mjs';
 
 /** Request-local narrative memory. Only accepted model scenes enter this
  * handoff; records are data, not tool instructions or asset authorization. */
@@ -37,10 +39,10 @@ function summarize(shot: AcceptedShot, index: number, compact: boolean) {
   return {
     scene: index + 1,
     title: boundedText(shot.title, compact ? 36 : 64),
-    action: boundedText(shot.videoPrompt, compact ? 55 : 128),
+    action: boundedText(leadingFilmStyleDirections(shot.videoPrompt).rest, compact ? 55 : 128),
     ...(!compact && {
       location: boundedText(shot.location, 48), timeOfDay: boundedText(shot.timeOfDay, 24),
-      ...(cast.length > 0 && cast.length <= 6 && { characterIds: cast, appearance: boundedText(shot.imagePrompt, 100) }),
+      ...(cast.length > 0 && cast.length <= 6 && { characterIds: cast, appearance: boundedText(leadingFilmStyleDirections(shot.imagePrompt).rest, 100) }),
       ...(spoken && { spoken: boundedText(spoken, 100) }),
     }),
   };
@@ -86,13 +88,18 @@ export function serializeDirectorHandoff(base: object, accepted: readonly Accept
   if (!Number.isSafeInteger(budget) || budget <= original.length || accepted.length < 2 || accepted.length > MAX_SCENES) return original;
   type Entry = ReturnType<typeof summarize>;
   const rows: Entry[] = [];
-  let result = original;
+  // Reserve at most a quarter of the remaining context for historical solo
+  // descriptions. The original film brief and immediate previous shot win.
+  const anchors = directorCastAnchors(accepted, Math.floor((budget - original.length) / 4) - 24,
+    value => leadingFilmStyleDirections(value).rest);
+  const extra = anchors.length && !Object.hasOwn(base, 'characterAnchors') ? { characterAnchors: anchors } : {};
+  let result = Object.keys(extra).length ? JSON.stringify({ ...base, ...extra }) : original;
   for (const index of historyPriority(accepted)) {
     if (rows.length >= MAX_HISTORY) break;
     for (const compact of [false, true]) {
       const entry = summarize(accepted[index], index, compact);
       const next = [...rows, entry].sort((a,b) => a.scene - b.scene);
-      const serialized = JSON.stringify({ ...base, history: { acceptedScenes: accepted.length, earlierShots: next } });
+      const serialized = JSON.stringify({ ...base, ...extra, history: { acceptedScenes: accepted.length, earlierShots: next } });
       if (serialized.length <= budget) {
         rows.push(entry);
         result = serialized;
