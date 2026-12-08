@@ -49,3 +49,32 @@ test('cancellation after decode cannot publish an export or leak its URL',async(
  await assert.rejects(recoverDirectorExport(project,intent,80,true,f.io,controller.signal),{name:'AbortError'});
  assert.deepEqual(f.calls,['read','release:blob:restored']);
 });
+test('in-place project revision changes during decoding cannot publish stale MP4',async()=>{
+ const mutable={...project};
+ const f=fixture({read:async()=>({manifest:{...manifest,project:{...mutable}}}),restore:async()=>{mutable.version++;return video;},confirm:async()=>mutable});
+ await assert.rejects(recoverDirectorExport(mutable,intent,80,true,f.io),/verändert/);
+ assert.deepEqual(f.calls,['release:blob:restored']);
+});
+test('in-place project revision changes during checkpoint read must stop before decoding',async()=>{
+ const mutable={...project};
+ const f=fixture({read:async()=>{mutable.version++;return {manifest:{...manifest,project:{...mutable}}};},confirm:async()=>mutable});
+ await assert.rejects(recoverDirectorExport(mutable,intent,80,true,f.io),/verändert/);
+ assert.deepEqual(f.calls,[]);
+});
+test('verified checkpoint warnings survive changes to the adapter-owned metadata during decoding',async()=>{
+ const stored={manifest:{...manifest,directorResume:{intent,warnings:[...warnings]}}};
+ const f=fixture({read:async()=>stored,restore:async()=>{stored.manifest.directorResume.warnings.length=0;return video;}});
+ const result=await recoverDirectorExport(project,intent,80,true,f.io);
+ assert.deepEqual(result.warnings,warnings);
+});
+test('invalid non-string restored URL fails with the media contract error',async()=>{
+ const f=fixture({restore:async()=>({...video,videoUrl:123})});
+ await assert.rejects(recoverDirectorExport(project,intent,80,true,f.io),/vollständigen Filmschnitt/);
+ assert.deepEqual(f.calls,['read']);
+});
+test('decode failure after a project revision change cannot trigger fallback',async()=>{
+ const mutable={...project};
+ const f=fixture({read:async()=>({manifest:{...manifest,project:{...mutable}}}),restore:async()=>{mutable.version++;throw Error('codec');}});
+ await assert.rejects(recoverDirectorExport(mutable,intent,80,true,f.io),/verändert/);
+ assert.deepEqual(f.calls,[]);
+});
