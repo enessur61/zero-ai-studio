@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { actorDirectionForLine, actorMotionDirection } from '../lib/narratorDirection.ts';
-import { QWEN_ROLE_MODEL, linkedRoleTakeMatches, matchesQwenRoleTake, findUniqueQwenRoleTake } from '../src/zero/memory/roleTakeIdentity.ts';
+import { QWEN_ROLE_MODEL, linkedRoleTakeMatches, matchesQwenRoleTake, findUniqueQwenRoleTake, qwenVoiceForRole } from '../src/zero/memory/roleTakeIdentity.ts';
 
 const turn = { speakerId: 'mara', text: 'Wer ist da?', audioAssetId: 'take' };
 const take = { id: 'take', type: 'audio', modelId: QWEN_ROLE_MODEL, sourceText: turn.text, voiceLabel: 'Qwen:Vivian:mara', url: 'data:audio/wav;base64,YQ==' };
@@ -35,6 +35,14 @@ test('individual dialogue emotion overrides the scene mood without changing spee
   assert.equal(actorDirectionForLine({ title: 'Abschied' }, 'Wir haben es geschafft.'), 'actor-joyful');
   assert.equal(actorDirectionForLine(scene, 'Ich bin hier.'), 'actor-urgent');
   assert.equal(actorDirectionForLine({ title: 'Flur' }, 'Ich bin hier.'), undefined);
+});
+test('emotional Qwen takes preserve speaker voice while making performance part of archive identity', () => {
+  const directed = { ...take, voiceLabel: 'Qwen:Vivian:mara:actor-sad' };
+  assert.equal(qwenVoiceForRole(directed, 'mara'), 'Vivian');
+  assert.equal(matchesQwenRoleTake(directed, { ...turn, performance: 'actor-sad' }, 'Vivian'), true);
+  assert.equal(matchesQwenRoleTake(directed, turn, 'Vivian'), false);
+  assert.equal(matchesQwenRoleTake(directed, { ...turn, performance: 'actor-joyful' }, 'Vivian'), false);
+  assert.equal(qwenVoiceForRole({ ...directed, voiceLabel: 'Qwen:Vivian:mara:invalid-style' }, 'mara'), undefined);
 });
 
 test('malformed stored audio cannot satisfy an archived role take', () => {

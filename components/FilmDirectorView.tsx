@@ -1026,12 +1026,15 @@ export function FilmDirectorView({
           // Map the existing persistent cast choice to one of the two supported free voices.
           return character?.voiceName === 'Kore' || character?.voiceName === 'Zephyr' ? 'Vivian' : 'Ryan';
         }, {
+          performanceForTurn: (scene, turn) => turn.speakerId === 'narrator'
+            ? narratorDirectionForLine(project.genre, scene, turn.text)
+            : actorDirectionForLine(scene, turn.text),
           validateArchivedTake: measureVoiceDuration ? async (url, activeSignal) => (await measureVoiceDuration(url,activeSignal)) > 0 : undefined,
           validateCompletedMix: resumeProjectId && !switchVoice && measureVoiceDuration
             ? async (scene, activeSignal) => Boolean(scene.audioDataUrl && await measureVoiceDuration(scene.audioDataUrl,activeSignal)) : undefined,
           synthesize: async (turn, voice, activeSignal, journal) => {
             if (isCurrentProduction()) setProductionProgress({ percent: 15, label: `ZERO erzeugt die Rollenaufnahme für ${speakerLabel(turn.speakerId)} …` });
-            const wav = await generateQwenGermanTake(spokenQwenText(turn.text), voice, activeSignal, fetch, journal);
+            const wav = await generateQwenGermanTake(spokenQwenText(turn.text), voice, activeSignal, fetch, journal, turn.performance);
             const url = await audioFileDataUrl(wav, activeSignal);
             if (!(await measureVoiceDuration?.(url, activeSignal))) throw new Error('Qwen lieferte eine nicht hörbare Rollenaufnahme.');
             return url;
@@ -1366,7 +1369,12 @@ export function FilmDirectorView({
             const audioDriven = base.model === 'ltx25audio';
             const actor = audioDriven ? mixedActorRouteId(scene, wantsLipSync) : undefined;
             const performanceText = actor ? scene.speechTurns!.filter(turn => turn.speakerId === actor).map(turn => turn.text).join(' ') : sceneSpeechText(scene);
-            const facialDirection = audioDriven ? actorMotionDirection(actorDirectionForLine(scene, performanceText)) : undefined;
+            const savedDirections = actor
+              ? scene.speechTurns!.filter(turn => turn.speakerId === actor).map(turn => turn.performance).filter((value): value is NarratorDirection => Boolean(value))
+              : [];
+            const uniqueSavedDirections = [...new Set(savedDirections)];
+            const direction = uniqueSavedDirections.length === 1 ? uniqueSavedDirections[0] : actorDirectionForLine(scene, performanceText);
+            const facialDirection = audioDriven ? actorMotionDirection(direction) : undefined;
             const { prompt, historicalPrompts } = prepareMotionPrompt(base.prompt, audioDriven, scene, facialDirection);
             const input = { ...base, prompt };
             const media = { image: await productionMediaDigest(input.image), audio: await productionMediaDigest(input.audio) };
@@ -1630,7 +1638,7 @@ export function FilmDirectorView({
       if (typeof selected !== 'string' && 'qwenVoice' in selected) {
         const voice = selected.qwenVoice;
         const journal = await createRoleJobJournal(current.id, turn.speakerId, turn.text, voice, undefined,
-          { sceneId, turnIndex, previousAssetId: turn.audioAssetId ?? '' });
+          { sceneId, turnIndex, previousAssetId: turn.audioAssetId ?? '' }, turn.performance);
         const saved = await withDirectorClipJobLock(journal.key, async () => {
           signal.throwIfAborted();
           const pending = journal.read();
@@ -1638,15 +1646,17 @@ export function FilmDirectorView({
           signal.throwIfAborted();
           const latestTurn = latest.scenes.find(scene => scene.id === sceneId)?.speechTurns?.[turnIndex];
           if (!latestTurn || latestTurn.text !== turn.text || latestTurn.speakerId !== turn.speakerId ||
-              latestTurn.audioAssetId !== turn.audioAssetId) throw new Error('Rollen-Zeile wurde geändert. Episode neu öffnen.');
+              latestTurn.audioAssetId !== turn.audioAssetId || latestTurn.performance !== turn.performance) {
+            throw new Error('Rollen-Zeile wurde geändert. Episode neu öffnen.');
+          }
           if (pending?.archived) {
             const asset = latest.assets.find(asset => asset.id === pending.assetId && matchesQwenRoleTake(asset, turn, voice));
             if (!asset) throw new Error('Archivierte Rollenaufnahme nicht bestätigt. Kein neuer Auftrag gestartet.');
             return { asset, project: latest };
           }
           if (latest.assets.length >= 200) throw new Error('Projekt-Assetlimit erreicht.');
-          const label = qwenRoleLabel(turn.speakerId, voice);
-          const audio = await generateQwenGermanTake(spokenQwenText(turn.text), voice, signal, fetch, journal);
+          const label = qwenRoleLabel(turn.speakerId, voice, turn.performance);
+          const audio = await generateQwenGermanTake(spokenQwenText(turn.text), voice, signal, fetch, journal, turn.performance);
           const url = await audioFileDataUrl(audio, signal);
           signal.throwIfAborted();
           const saved = await apiRequest<{ asset: ProjectAsset; project: StudioProject }>(

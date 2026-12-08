@@ -627,7 +627,7 @@ export async function renderTimelineVideo(
                 else if (actorDialogue) voiceMouthByScene.set(sceneIndex, frames);
                 if (castTimeline&&roleFrames&&localCast) {
                   ensembleMouthByScene.set(sceneIndex,{timeline:castTimeline,timing:voiceTiming,ids:sc.characterIds,frames:roleFrames,
-                    directions:sc.speechTurns?.map(turn=>actorDirectionForLine(sc,turn.text)),
+                    directions:sc.speechTurns?.map(turn=>turn.performance??actorDirectionForLine(sc,turn.text)),
                     visemes:sc.speechTurns?.map(turn=>compileDialogueVisemes(turn.text))});
                 }
                 else if (ensembleSpeaker) ensembleMouthByScene.set(sceneIndex,{speakerId:ensembleSpeaker,frames});

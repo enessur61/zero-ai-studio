@@ -37,6 +37,8 @@ import { parseBase64DataUrl } from './server/mediaUtils.ts';
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { MAX_PROJECT_VIDEO_BYTES, MAX_PROJECT_VIDEO_COUNT, MAX_PROJECT_VIDEO_STORAGE_BYTES, createProjectVideoAssetStore, ProjectVideoLimitError, ProjectVideoProjectNotFoundError, ProjectVideoStreamCapacityError, isValidProjectVideoPayload } from './server/projectVideoStore.ts';
 import path from 'node:path';
+import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 import { checkPostgresConnection, ensurePostgresSchema, getPostgresPool, PersistentStateConflictError, readPersistentState } from './server/persistence.ts';
 import { createPostgresAuthStore } from './server/postgresAuthStore.ts';
 import { assertZeroCostProviderAllowed, getZeroCostGuardStatus, isSameOriginRequest, setZeroCostGuardPaused } from './server/zeroCostGuard.ts';
@@ -46,6 +48,7 @@ import { readinessForStage, type HealthReadinessStage } from './server/healthRea
 import { createWanWorkerStatusPayload, isWanGpuAllowed } from './server/wanWorkerReadiness.ts';
 import { isPiperWorkerAllowed } from './server/piperWorkerReadiness.ts';
 import { createApiAuthMiddleware } from './server/apiAuth.ts';
+import { checkZeroGpuQuota, proxyZeroGpuProviderRequest, ZeroGpuProxyError, type ZeroGpuProxyInput } from './server/zeroGpuQuota.ts';
 import { confirmAutomationRun, createAutomationRun } from './server/automationPlan.ts';
 import { ensureProjectDeletionIdempotencySchema, isProjectDeletionIdempotentRetry, recordProjectDeletionIdempotency } from './server/projectDeletionIdempotency.ts';
 import { isPiperWorkerHealthPayload, isPiperWorkerReplayHealthPayload, isPiperWorkerCacheOnlyHealthPayload, isPiperWorkerReadyWithoutDownload } from './server/piperWorkerHealth.ts';
@@ -365,6 +368,74 @@ app.post('/api/video/export/cpu', asyncRoute(async (req, res) => {
 
 // 18 MiB audio uploads are Base64-expanded by roughly one third before JSON parsing.
 app.use(express.json({ limit: '26mb' }));
+
+app.get('/api/zero-gpu/quota', asyncRoute(async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const model = typeof req.query.model === 'string' ? req.query.model : '';
+  return res.json(await checkZeroGpuQuota(model));
+}));
+
+app.post('/api/zero-gpu/provider', asyncRoute(async (req, res) => {
+  if (!isSameOriginRequest(req.get('origin'), req.get('host'), req.protocol)) {
+    return res.status(403).json({ error: 'ZeroGPU-Anfrage muss von diesem Ursprung stammen.' });
+  }
+  const body: unknown = req.body;
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    return res.status(400).json({ error: 'Ungültige ZeroGPU-Anfrage.' });
+  }
+  const fields = body as Record<string, unknown>;
+  if (typeof fields.model !== 'string' || typeof fields.target !== 'string' ||
+      (fields.method !== 'GET' && fields.method !== 'POST') ||
+      (fields.contentType !== null && typeof fields.contentType !== 'string') ||
+      (fields.bodyBase64 !== null && typeof fields.bodyBase64 !== 'string')) {
+    return res.status(400).json({ error: 'Ungültige ZeroGPU-Anfrage.' });
+  }
+  const input: ZeroGpuProxyInput = {
+    model: fields.model,
+    target: fields.target,
+    method: fields.method,
+    contentType: fields.contentType,
+    bodyBase64: fields.bodyBase64,
+  };
+  const controller = new AbortController();
+  req.once('aborted', () => controller.abort());
+  res.once('close', () => {
+    if (!res.writableEnded) controller.abort();
+  });
+  let upstream: Response;
+  try {
+    upstream = await proxyZeroGpuProviderRequest(input, fetch, process.env, controller.signal);
+  } catch (error) {
+    if (error instanceof ZeroGpuProxyError) {
+      return res.status(error.status).json({ error: error.message });
+    }
+    throw error;
+  }
+  res.status(upstream.status);
+  res.setHeader('Cache-Control', 'no-store');
+  res.setHeader('X-Accel-Buffering', 'no');
+  const contentType = upstream.headers.get('content-type');
+  if (contentType) res.setHeader('Content-Type', contentType);
+  if (!upstream.body) return res.end();
+  const reader = upstream.body.getReader();
+  const stream = Readable.from((async function* () {
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) return;
+        yield value;
+      }
+    } finally {
+      if (controller.signal.aborted) await reader.cancel().catch(() => undefined);
+      reader.releaseLock();
+    }
+  })());
+  try {
+    await pipeline(stream, res);
+  } catch (error) {
+    if (!controller.signal.aborted) throw error;
+  }
+}));
 
 // Persistent series continuity and dramaturgy API.
 app.use('/api/continuity', createContinuityRouter({ loadDb, saveDb }));

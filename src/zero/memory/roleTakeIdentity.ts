@@ -1,16 +1,23 @@
 import { hasAudioDataUrl } from '../core/mediaContracts.ts';
+import { isNarratorDirection, type NarratorDirection } from '../../../lib/narratorDirection.ts';
 
 /** Role identity is independent of provider availability and audio decoding. */
 export const QWEN_ROLE_MODEL = 'Qwen3-TTS 0.6B ZeroGPU';
-type RoleTurn = { speakerId: string; text: string; audioAssetId?: string };
+type RoleTurn = { speakerId: string; text: string; audioAssetId?: string; performance?: NarratorDirection };
 type RoleTake = { id: string; type: string; url: string; modelId?: string; sourceText?: string; voiceLabel?: string };
+export function qwenVoiceForRole(asset: RoleTake, speakerId: string): 'Vivian' | 'Ryan' | undefined {
+  const match = asset.voiceLabel?.match(/^Qwen:(Vivian|Ryan):([\w-]{1,100})(?::([\w-]{1,40}))?$/u);
+  if (!match || match[2] !== speakerId || (match[3] && !isNarratorDirection(match[3]))) return;
+  return match[1] as 'Vivian' | 'Ryan';
+}
 export function isQwenRoleTake(asset: RoleTake): boolean {
   return asset.modelId === QWEN_ROLE_MODEL || Boolean(asset.voiceLabel?.startsWith('Qwen:'));
 }
 export function matchesQwenRoleTake(asset: RoleTake, turn: RoleTurn, voice?: 'Vivian' | 'Ryan'): boolean {
   return asset.type === 'audio' && asset.modelId === QWEN_ROLE_MODEL &&
     asset.sourceText === turn.text && hasAudioDataUrl(asset.url) && asset.url.startsWith('data:audio/wav;base64,') &&
-    (voice ? [voice] : ['Vivian', 'Ryan']).some(candidate => asset.voiceLabel === `Qwen:${candidate}:${turn.speakerId}`);
+    (voice ? [voice] : ['Vivian', 'Ryan']).some(candidate =>
+      asset.voiceLabel === `Qwen:${candidate}:${turn.speakerId}${turn.performance ? `:${turn.performance}` : ''}`);
 }
 /** Do not guess among distinct takes; identical stored media may have multiple IDs. */
 export function findUniqueQwenRoleTake<T extends RoleTake>(assets: readonly T[], turn: RoleTurn, voice: 'Vivian' | 'Ryan'): T | undefined {

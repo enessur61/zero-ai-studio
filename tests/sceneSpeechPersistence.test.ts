@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { sceneSpeechIdentity, sceneSpeechText } from '../lib/sceneSpeech.ts';
+import { castSpeechSignature, readSpeechTurns, sceneSpeechIdentity, sceneSpeechText } from '../lib/sceneSpeech.ts';
 
 const original = { speechTurns: [{ speakerId: 'narrator', text: 'Es war dunkel.' }, { speakerId: 'mara', text: 'Wer ist da?', geminiVoice: 'Kore' as const, audioAssetId: 'take-1' }] };
 test('role identity rejects reassigned speakers, voices and recordings even if spoken text matches', () => {
@@ -12,6 +12,14 @@ test('role identity rejects reassigned speakers, voices and recordings even if s
 });
 test('unchanged persisted casts have the same identity', () => {
   assert.equal(sceneSpeechIdentity(JSON.parse(JSON.stringify(original))), sceneSpeechIdentity(original));
+});
+test('emotional performance is validated and persisted in role-take identity', () => {
+  const directed = readSpeechTurns([{ speakerId: 'mara', text: 'Ich bin hier.', performance: 'actor-sad' }]);
+  assert.deepEqual(directed?.[0], { speakerId: 'mara', text: 'Ich bin hier.', performance: 'actor-sad' });
+  assert.notEqual(castSpeechSignature(directed!), castSpeechSignature(readSpeechTurns([
+    { speakerId: 'mara', text: 'Ich bin hier.', performance: 'actor-joyful' },
+  ])!));
+  assert.equal(readSpeechTurns([{ speakerId: 'mara', text: 'Ich bin hier.', performance: 'unreviewed' }]), undefined);
 });
 test('speaker turn order and boundaries cannot be lost', () => {
   const split = { speechTurns: [{ speakerId: 'narrator', text: 'Es war' }, { speakerId: 'narrator', text: 'dunkel.' }, original.speechTurns[1]] };

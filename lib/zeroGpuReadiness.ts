@@ -1,5 +1,6 @@
 import { awaitProviderResponse, discardProviderResponse, readProviderMedia } from '../src/zero/core/providerStream.ts';
 import { ZeroGpuContractUnavailableError, ZeroGpuProductionPausedError, type ZeroGpuProviderLabel } from './zeroGpuDiagnostics.ts';
+import { zeroGpuQuotaRequirement, type ZeroGpuQuotaModel } from './zeroGpuQuotaPolicy.ts';
 
 // Public metadata and job acknowledgement bodies are not media. A malformed
 // or truncated response is uncertainty, never proof that a different model
@@ -40,6 +41,44 @@ export function zeroGpuRequest(active: AbortSignal, fetcher: typeof fetch, provi
       throw new Error(`${provider}: ZeroGPU-Anfrage fehlgeschlagen (HTTP ${response.status}).`);
     }
     return response;
+  };
+}
+
+function encodeBase64(bytes: Uint8Array): string {
+  let binary = '';
+  const chunkSize = 0x8000;
+  for (let offset = 0; offset < bytes.length; offset += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(offset, offset + chunkSize));
+  }
+  return btoa(binary);
+}
+
+export function zeroGpuServerFetcher(model: ZeroGpuQuotaModel, fetcher: typeof fetch): typeof fetch {
+  return async (target, init = {}) => {
+    const headers = new Headers(init.headers);
+    if (headers.has('authorization')) throw new Error('ZeroGPU-Zugangsdaten dürfen nicht vom Browser übergeben werden.');
+    const method = (init.method ?? 'GET').toUpperCase();
+    const request = new Request(String(target), {
+      method,
+      headers,
+      ...(init.body === undefined || init.body === null ? {} : { body: init.body }),
+    });
+    const payload = {
+      model,
+      target: String(target),
+      method,
+      contentType: method === 'POST' ? request.headers.get('content-type') : null,
+      bodyBase64: method === 'POST' ? encodeBase64(new Uint8Array(await request.arrayBuffer())) : null,
+    };
+    return fetcher('/api/zero-gpu/provider', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(payload),
+      redirect: 'error',
+      signal: init.signal,
+      cache: 'no-store',
+    });
   };
 }
 
@@ -87,48 +126,46 @@ export async function verifyZeroGpuContract(contract: Contract, request: ReturnT
 }
 
 export interface ZeroGpuQuotaSnapshot {
-  status: 'available' | 'exhausted' | 'unknown';
-  remaining: number | null;
+  status: 'available' | 'blocked' | 'unknown';
+  model: ZeroGpuQuotaModel;
+  requiredGpuSeconds: number | null;
+  remainingGpuSeconds: number | null;
+  accountType: 'free' | 'pro-or-team' | 'enterprise' | 'unknown';
+  overquotaUsed: number | null;
   resetAt: string | null;
+  reason: string;
 }
 
-export function parseZeroGpuQuotaHeaders(headers: Headers): ZeroGpuQuotaSnapshot {
-  const remaining = [
-    'x-zerogpu-quota-remaining',
-    'x-ratelimit-remaining',
-    'ratelimit-remaining',
-  ].map(name => headers.get(name)).find(value => value !== null);
-  const reset = [
-    'x-zerogpu-quota-reset',
-    'x-ratelimit-reset',
-    'ratelimit-reset',
-  ].map(name => headers.get(name)).find(value => value !== null);
-  const resetAt = reset && /^\d+$/.test(reset)
-    ? new Date(Number(reset) * 1000).toISOString()
-    : reset?.trim() || null;
-  if (remaining === undefined) return { status: 'unknown', remaining: null, resetAt };
-  const value = Number(remaining);
-  if (!Number.isSafeInteger(value) || value < 0) return { status: 'unknown', remaining: null, resetAt };
-  return { status: value > 0 ? 'available' : 'exhausted', remaining: value, resetAt };
+function isZeroGpuQuotaSnapshot(value: unknown, model: ZeroGpuQuotaModel, required: number | undefined): value is ZeroGpuQuotaSnapshot {
+  const snapshot = record(value);
+  return required !== undefined &&
+    snapshot?.model === model &&
+    snapshot.requiredGpuSeconds === required &&
+    (snapshot.status === 'available' || snapshot.status === 'blocked' || snapshot.status === 'unknown') &&
+    typeof snapshot.reason === 'string' &&
+    (snapshot.remainingGpuSeconds === null ||
+      (typeof snapshot.remainingGpuSeconds === 'number' && Number.isFinite(snapshot.remainingGpuSeconds) && snapshot.remainingGpuSeconds >= 0)) &&
+    ['free', 'pro-or-team', 'enterprise', 'unknown'].includes(String(snapshot.accountType)) &&
+    (snapshot.overquotaUsed === null ||
+      (typeof snapshot.overquotaUsed === 'number' && Number.isFinite(snapshot.overquotaUsed) && snapshot.overquotaUsed >= 0)) &&
+    (snapshot.resetAt === null || (typeof snapshot.resetAt === 'string' && Number.isFinite(Date.parse(snapshot.resetAt))));
 }
 
-/** Only explicit response evidence may authorize the next GPU submission.
- * Missing headers are unknown and fail closed; this helper never estimates
- * account quotas or authorizes a paid fallback.
- */
-export async function checkPublicZeroGpuRemainingQuota(
-  contract: Contract,
+export async function checkServerZeroGpuQuota(
+  model: ZeroGpuQuotaModel,
   provider: ZeroGpuProviderLabel,
   active: AbortSignal,
   fetcher: typeof fetch,
 ): Promise<ZeroGpuQuotaSnapshot> {
   active.throwIfAborted();
+  const required = zeroGpuQuotaRequirement(model);
+  if (required === undefined) throw new Error(provider + ': ZeroGPU-Kontingent für dieses Modell ist nicht verifiziert. Kein Auftrag gestartet.');
   let response: Response;
   try {
     response = await awaitProviderResponse(
-      () => fetcher(`https://huggingface.co/api/spaces/${contract.space}/runtime`, {
+      () => fetcher('/api/zero-gpu/quota?model=' + encodeURIComponent(model), {
         method: 'GET',
-        credentials: 'omit',
+        credentials: 'same-origin',
         redirect: 'error',
         signal: active,
         cache: 'no-store',
@@ -151,12 +188,17 @@ export async function checkPublicZeroGpuRemainingQuota(
     discardProviderResponse(response);
     throw new Error(provider + ': ZeroGPU-Restkontingent konnte nicht geprüft werden. Kein Auftrag gestartet.');
   }
-  const snapshot = parseZeroGpuQuotaHeaders(response.headers);
-  discardProviderResponse(response);
-  if (snapshot.status === 'exhausted') {
-    throw new ZeroGpuProductionPausedError(provider + ': ZeroGPU-Restkontingent ist erschöpft. Kein Auftrag gestartet.', 'quota', false);
+  const raw = await readZeroGpuJson(response, active, provider, 16 * 1024);
+  if (!isZeroGpuQuotaSnapshot(raw, model, required)) {
+    throw new Error(provider + ': ZeroGPU-Restkontingent ist nicht verifizierbar. Kein Auftrag gestartet.');
   }
-  if (snapshot.status !== 'available') {
+  const snapshot = raw;
+  if (snapshot.status === 'blocked') {
+    throw new ZeroGpuProductionPausedError(provider + ': Konto oder Kontingent ist für eine garantiert kostenlose Ausführung nicht ausreichend. Kein Auftrag gestartet.', 'quota', false);
+  }
+  if (snapshot.status !== 'available' || snapshot.accountType !== 'free' ||
+      snapshot.overquotaUsed !== null && snapshot.overquotaUsed > 0 ||
+      snapshot.remainingGpuSeconds === null || snapshot.remainingGpuSeconds < required) {
     throw new Error(provider + ': ZeroGPU-Restkontingent ist nicht verifizierbar. Kein Auftrag gestartet.');
   }
   return snapshot;

@@ -2,12 +2,12 @@ import { LTX_PROMPT_MAX_CHARS, validZeroGpuResultPath } from '../src/zero/core/m
 import { readProviderMedia } from '../src/zero/core/providerStream.ts';
 import { isDirectorClipEndpoint, isZeroGpuEventId, type DirectorClipJob } from './directorClipJobs.ts';
 import { MAX_LTX_SCENE_DURATION_SEC } from './fullSceneClips.ts';
-// Fixed public Spaces only. No account tokens, billing APIs, or fallback providers.
+// Fixed public Spaces only. Credentials and quota checks stay on the ZERO server.
 import { zeroGpuContract, zeroGpuArguments, assertShortPcmWav, assertZeroGpuPcmWav, type ZeroGpuModel } from './zeroGpuContracts.ts';
 import { ZeroGpuProductionPausedError, type ZeroGpuProviderLabel } from './zeroGpuDiagnostics.ts';
-import { checkPublicZeroGpuContract, readZeroGpuJson, verifyZeroGpuContract, checkPublicZeroGpuRemainingQuota, zeroGpuRequest } from './zeroGpuReadiness.ts';
+import { checkPublicZeroGpuContract, readZeroGpuJson, verifyZeroGpuContract, checkServerZeroGpuQuota, zeroGpuRequest, zeroGpuServerFetcher } from './zeroGpuReadiness.ts';
 import { readZeroGpuResult } from './zeroGpuResult.ts';
-export { checkPublicZeroGpuContract, verifyZeroGpuContract, checkPublicZeroGpuRemainingQuota, zeroGpuRequest } from './zeroGpuReadiness.ts';
+export { checkPublicZeroGpuContract, verifyZeroGpuContract, checkServerZeroGpuQuota, zeroGpuRequest } from './zeroGpuReadiness.ts';
 export { readZeroGpuResult } from './zeroGpuResult.ts';
 export { ZeroGpuProductionPausedError } from './zeroGpuDiagnostics.ts';
 const MAX_BYTES = 20 * 1024 * 1024;
@@ -51,9 +51,9 @@ export async function generateZeroGpuVideo(input: ZeroGpuVideoInput, signal?: Ab
   const deadline = AbortSignal.timeout(240000);
   const active = signal ? AbortSignal.any([signal, deadline]) : deadline;
   const provider = providerLabels[model];
-  const request = zeroGpuRequest(active, fetcher, provider);
+  const request = zeroGpuRequest(active, zeroGpuServerFetcher(model, fetcher), provider);
   const verified = await verifyZeroGpuContract(contract, request, model === 'ltx25audio', provider, active);
-  await checkPublicZeroGpuRemainingQuota(contract, provider, active, fetcher);
+  await checkServerZeroGpuQuota(model, provider, active, fetcher);
   const upload = async (blob: Blob, name: string) => {
     const form = new FormData(); form.append('files', blob, name);
     const paths = await readZeroGpuJson(await request(API + '/upload', { method: 'POST', body: form }), active, provider, 128 * 1024);
@@ -88,7 +88,7 @@ export async function resumeDirectorZeroGpuVideo(job: DirectorClipJob, signal?: 
   const active = signal ? AbortSignal.any([signal, deadline]) : deadline;
   const base = zeroGpuContract(job.model).origin;
   const provider = providerLabels[job.model];
-  const request = zeroGpuRequest(active, fetcher, provider);
+  const request = zeroGpuRequest(active, zeroGpuServerFetcher(job.model, fetcher), provider);
   if (job.resultPath !== undefined) {
     if (!validZeroGpuResultPath(job.resultPath)) throw new Error('Unerwartete Videoquelle im Videoauftrag.');
     return downloadZeroGpuVideo(verifiedVideoUrl(job.resultPath, base), active, request);

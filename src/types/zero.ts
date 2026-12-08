@@ -128,6 +128,7 @@ export interface FilmSpeechTurn {
   text: string;
   audioAssetId?: string;
   geminiVoice?: CharacterProfile['voiceName'];
+  performance?: import('../../lib/narratorDirection.ts').NarratorDirection;
 }
 
 export interface FilmScene {

@@ -7,15 +7,20 @@ const names = ['input_image','prompt','duration','enhance_prompt','seed','random
 const goodRuntime = {stage:'RUNNING',hardware:{current:'zero-a10g',requested:'zero-a10g'}};
 const json = (v: unknown) => new Response(JSON.stringify(v));
 const file = new Uint8Array(1024); file.set([0,0,0,32,102,116,121,112]);
-function fixture(options: {runtime?: unknown; params?: string[]; output?: unknown; status?: number; image?: boolean; events?: string} = {}) {
+const quota = {status:'available',model:'ltx23',requiredGpuSeconds:75,remainingGpuSeconds:300,accountType:'free',overquotaUsed:0,resetAt:null,reason:'available'};
+function fixture(options: {runtime?: unknown; params?: string[]; output?: unknown; status?: number; image?: boolean; events?: string; quota?: unknown} = {}) {
   const calls: string[] = [];
-  const fetcher: typeof fetch = async (url, init) => {
+  const providerFetch: typeof fetch = async (url, init) => {
     const path = String(url); calls.push(path);
     assert.equal(init?.credentials,'omit'); assert.equal(init?.redirect,'error');
     assert.equal(new Headers(init?.headers).get('authorization'),null);
     if (path.endsWith('/runtime')) return new Response(JSON.stringify(options.runtime ?? goodRuntime),{headers:{'x-ratelimit-remaining':'10'}});
     if (path.endsWith('/info')) return json({named_endpoints:{'/generate_video':{parameters:(options.params ?? names).map(parameter_name=>({parameter_name}))}}});
-    if (path.endsWith('/upload')) { assert.ok(init?.body instanceof FormData); return json(['/tmp/reference.jpg']); }
+    if (path.endsWith('/upload')) {
+      assert.ok(init?.body instanceof Uint8Array);
+      assert.match(new Headers(init?.headers).get('content-type') ?? '',/^multipart\/form-data;\s*boundary=/);
+      return json(['/tmp/reference.jpg']);
+    }
     if (path.endsWith('/call/generate_video')) {
       assert.deepEqual(JSON.parse(String(init?.body)).data,[options.image ? {path:'/tmp/reference.jpg',orig_name:'reference.jpg',meta:{_type:'gradio.FileData'}} : null,'Move the actor',3,false,42,false,768,512]);
       return options.status ? new Response('',{status:options.status}) : json({event_id:'abc-123'});
@@ -24,17 +29,61 @@ function fixture(options: {runtime?: unknown; params?: string[]; output?: unknow
     assert.equal(path,base+'/gradio_api/file=/tmp/clip.mp4');
     return new Response(file);
   };
+  const fetcher: typeof fetch = async (url, init) => {
+    const path = String(url);
+    if (path.startsWith('/api/zero-gpu/quota?')) {
+      assert.equal(init?.credentials,'same-origin');
+      return Response.json(options.quota ?? quota);
+    }
+    if (path === '/api/zero-gpu/provider') {
+      assert.equal(init?.credentials,'same-origin');
+      assert.equal(new Headers(init?.headers).get('authorization'),null);
+      const proxy = JSON.parse(String(init?.body)) as {
+        target: string; method: string; contentType: string | null; bodyBase64: string | null;
+      };
+      return providerFetch(proxy.target, {
+        method: proxy.method,
+        headers: proxy.contentType ? { 'content-type': proxy.contentType } : undefined,
+        body: proxy.bodyBase64 ? Buffer.from(proxy.bodyBase64, 'base64') : undefined,
+        credentials: 'omit',
+        redirect: 'error',
+        cache: 'no-store',
+        signal: init?.signal,
+      });
+    }
+    return providerFetch(url, init);
+  };
   return {calls,fetcher};
 }
-test('anonymous official Space contract submits once and returns MP4 container bytes',async()=>{
+function interruptProviderRequest(provider: ReturnType<typeof fixture>, matches: (target: string, method: string) => boolean): typeof fetch {
+  return async (url, init) => {
+    if (String(url) === '/api/zero-gpu/provider') {
+      const request = JSON.parse(String(init?.body)) as {target: string; method: string};
+      if (matches(request.target, request.method)) throw new TypeError('connection interrupted');
+    }
+    return provider.fetcher(url, init);
+  };
+}
+test('authenticated official Space contract submits once and returns MP4 container bytes',async()=>{
   const {calls,fetcher}=fixture();
   const clip=await generateZeroGpuVideo({prompt:'Move the actor'},undefined,fetcher);
-  assert.equal(clip.type,'video/mp4');assert.equal(clip.size,1024);assert.equal(calls.length,6);
+  assert.equal(clip.type,'video/mp4');assert.equal(clip.size,1024);assert.equal(calls.length,5);
 });
 test('reference image uses the Gradio upload contract before prediction',async()=>{
   const {calls,fetcher}=fixture({image:true});
   await generateZeroGpuVideo({prompt:'Move the actor',image:new Blob(['image fixture'],{type:'image/jpeg'})},undefined,fetcher);
-  assert.ok(calls[3].endsWith('/upload'));assert.equal(calls.length,7);
+  assert.ok(calls[2].endsWith('/upload'));assert.equal(calls.length,6);
+});
+test('insufficient or paid quota evidence prevents upload and GPU submission',async()=>{
+  for(const snapshot of [
+    {...quota,status:'blocked',reason:'insufficient_quota',remainingGpuSeconds:74},
+    {...quota,status:'blocked',reason:'paid_account',accountType:'pro-or-team'},
+  ]){
+    const {calls,fetcher}=fixture({image:true,quota:snapshot});
+    await assert.rejects(generateZeroGpuVideo({prompt:'Move the actor',image:new Blob(['image fixture'],{type:'image/jpeg'})},undefined,fetcher),ZeroGpuProductionPausedError);
+    assert.equal(calls.length,2);
+    assert.equal(calls.some(path=>path.endsWith('/upload')||path.includes('/call/')),false);
+  }
 });
 test('runtime must confirm both requested and current ZeroGPU hardware',async()=>{
   for(const runtime of [{stage:'PAUSED',hardware:goodRuntime.hardware},{stage:'RUNNING',hardware:{current:'a10g-small',requested:'zero-a10g'}},{stage:'RUNNING',hardware:{current:'zero-a10g',requested:'a10g-small'}}]){
@@ -45,22 +94,22 @@ test('API signature drift does not submit a GPU job',async()=>{
   const {calls,fetcher}=fixture({params:['prompt']});await assert.rejects(generateZeroGpuVideo({prompt:'Move the actor'},undefined,fetcher),/API hat sich geändert/);assert.equal(calls.length,2);
 });
 test('quota rejection has no retry or paid fallback',async()=>{
-  for(const status of [402,429]){const {calls,fetcher}=fixture({status});await assert.rejects(generateZeroGpuVideo({prompt:'Move the actor'},undefined,fetcher),ZeroGpuProductionPausedError);assert.equal(calls.length,4);}
+  for(const status of [402,429]){const {calls,fetcher}=fixture({status});await assert.rejects(generateZeroGpuVideo({prompt:'Move the actor'},undefined,fetcher),ZeroGpuProductionPausedError);assert.equal(calls.length,3);}
 });
 test('a provider stream error pauses the job without assuming quota exhaustion', async () => {
   const { calls, fetcher } = fixture({ events: 'event: error\ndata: null\n\n' });
   await assert.rejects(generateZeroGpuVideo({ prompt: 'Move the actor' }, undefined, fetcher), (error: unknown) =>
     error instanceof ZeroGpuProductionPausedError && /Grund ist unbestätigt/.test(error.message));
-  assert.equal(calls.length, 5);
+  assert.equal(calls.length, 4);
 });
 test('an explicit GPU quota message pauses without retrying or relaying provider text', async () => {
   const { calls, fetcher } = fixture({ events: 'event: error\ndata: {"message":"You have exceeded your GPU quota"}\n\n' });
   await assert.rejects(generateZeroGpuVideo({ prompt: 'Move the actor' }, undefined, fetcher),
     (error: unknown) => error instanceof ZeroGpuProductionPausedError && /ausgeschöpftes ZeroGPU-Kontingent/.test(error.message));
-  assert.equal(calls.length, 5);
+  assert.equal(calls.length, 4);
 });
 test('reject result URL outside the fixed Space',async()=>{
-  const {calls,fetcher}=fixture({output:[{video:{url:'https://example.com/gradio_api/file=/tmp/clip.mp4'}}]});await assert.rejects(generateZeroGpuVideo({prompt:'Move the actor'},undefined,fetcher),/Unerwartete Videoquelle/);assert.equal(calls.length,5);
+  const {calls,fetcher}=fixture({output:[{video:{url:'https://example.com/gradio_api/file=/tmp/clip.mp4'}}]});await assert.rejects(generateZeroGpuVideo({prompt:'Move the actor'},undefined,fetcher),/Unerwartete Videoquelle/);assert.equal(calls.length,4);
 });
 test('abort and invalid inputs do not send a request',async()=>{
   const {calls,fetcher}=fixture();const c=new AbortController();c.abort();await assert.rejects(generateZeroGpuVideo({prompt:'Move the actor'},c.signal,fetcher),{name:'AbortError'});await assert.rejects(generateZeroGpuVideo({prompt:''},undefined,fetcher));assert.equal(calls.length,0);
@@ -116,16 +165,15 @@ function directorFixture(shouldSave = (_value: string) => true) {
 test('reconstructed Director recovers accepted event with GETs only after interrupted events', async () => {
   const { checkpoint, makeJournal, signature } = directorFixture();
   const provider = fixture();
-  await assert.rejects(generateZeroGpuVideo({ prompt: 'Move the actor' }, undefined, (url, init) => {
-    if (String(url).endsWith('/abc-123')) throw new TypeError('connection interrupted');
-    return provider.fetcher(url, init);
-  }, checkpoint), /Browserzugriff/);
+  await assert.rejects(generateZeroGpuVideo({ prompt: 'Move the actor' }, undefined,
+    interruptProviderRequest(provider, target => target.endsWith('/abc-123')), checkpoint), /Browserzugriff/);
   const recovered = makeJournal().read();
   assert.equal(recovered?.eventId, 'abc-123');
   assert.equal(recovered?.signature, signature);
   const resume = fixture();
   await resumeDirectorZeroGpuVideo(recovered!, undefined, (url, init) => {
-    assert.equal(init?.method ?? 'GET', 'GET');
+    const request = JSON.parse(String(init?.body)) as {method: string};
+    assert.equal(request.method, 'GET');
     return resume.fetcher(url, init);
   }, checkpoint);
   assert.deepEqual(resume.calls, [base+'/gradio_api/call/generate_video/abc-123', base+'/gradio_api/file=/tmp/clip.mp4']);
@@ -137,10 +185,8 @@ test('reconstructed Director recovers accepted event with GETs only after interr
 test('already received result survives an interrupted download without re-reading its event stream', async () => {
   const { checkpoint, journal } = directorFixture();
   const provider = fixture();
-  await assert.rejects(generateZeroGpuVideo({ prompt: 'Move the actor' }, undefined, (url, init) => {
-    if (String(url).includes('file=')) throw new TypeError('connection interrupted');
-    return provider.fetcher(url, init);
-  }, checkpoint), /Browserzugriff/);
+  await assert.rejects(generateZeroGpuVideo({ prompt: 'Move the actor' }, undefined,
+    interruptProviderRequest(provider, target => target.includes('file=')), checkpoint), /Browserzugriff/);
   const retry = fixture();
   await resumeDirectorZeroGpuVideo(journal.read()!, undefined, retry.fetcher, checkpoint);
   assert.deepEqual(retry.calls, [base+'/gradio_api/file=/tmp/clip.mp4']);
@@ -149,10 +195,8 @@ test('already received result survives an interrupted download without re-readin
 test('uncertain submission blocks replacement but a definitive HTTP 429 releases checkpoint', async () => {
   const unknown = directorFixture();
   const provider = fixture();
-  await assert.rejects(generateZeroGpuVideo({ prompt: 'Move the actor' }, undefined, (url, init) => {
-    if (init?.method === 'POST') throw new TypeError('reply lost');
-    return provider.fetcher(url, init);
-  }, unknown.checkpoint));
+  await assert.rejects(generateZeroGpuVideo({ prompt: 'Move the actor' }, undefined,
+    interruptProviderRequest(provider, (_target, method) => method === 'POST'), unknown.checkpoint));
   const pending = unknown.journal.read()!;
   assert.equal(pending.eventId, undefined);
   const next = fixture();
@@ -207,10 +251,12 @@ test('Director submits no generation request if the pending reservation is lost'
   const methods: string[] = [];
   const provider = fixture();
   await assert.rejects(generateZeroGpuVideo({ prompt: 'Move the actor' }, undefined, (url, init) => {
-    methods.push(init?.method ?? 'GET');
+    if (String(url) === '/api/zero-gpu/provider') {
+      methods.push((JSON.parse(String(init?.body)) as {method: string}).method);
+    }
     return provider.fetcher(url, init);
   }, checkpoint), /checkpoint.*nicht bestätigt/i);
-  assert.deepEqual(methods, ['GET', 'GET', 'GET']);
+  assert.deepEqual(methods, ['GET', 'GET']);
   assert.equal(journal.read(), undefined);
 });
 
@@ -218,7 +264,7 @@ test('lost event checkpoint leaves the prior reservation blocking replacement', 
   const { checkpoint, makeJournal } = directorFixture(value => !JSON.parse(value).eventId);
   const provider = fixture();
   await assert.rejects(generateZeroGpuVideo({ prompt: 'Move the actor' }, undefined, provider.fetcher, checkpoint), /checkpoint.*nicht bestätigt/i);
-  assert.equal(provider.calls.length, 4);
+  assert.equal(provider.calls.length, 3);
   const recovered = makeJournal().read();
   assert.ok(recovered);
   assert.equal(recovered.eventId, undefined);

@@ -1,7 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { checkPublicZeroGpuContract, readZeroGpuJson, verifyZeroGpuContract, zeroGpuRequest, parseZeroGpuQuotaHeaders, checkPublicZeroGpuRemainingQuota } from '../lib/zeroGpuReadiness.ts';
+import { checkPublicZeroGpuContract, checkServerZeroGpuQuota, readZeroGpuJson, verifyZeroGpuContract, zeroGpuRequest, zeroGpuServerFetcher } from '../lib/zeroGpuReadiness.ts';
 import { ZeroGpuContractUnavailableError, ZeroGpuProductionPausedError } from '../lib/zeroGpuDiagnostics.ts';
+import { checkZeroGpuQuota, proxyZeroGpuProviderRequest, ZeroGpuProxyError } from '../server/zeroGpuQuota.ts';
 const contract={space:'Lightricks/LTX-2-3',origin:'https://lightricks-ltx-2-3.hf.space',endpoint:'/generate_video',parameters:['prompt','duration']};
 const runtime={stage:'RUNNING',hardware:{current:'zero-a10g',requested:'zero-a10g'}};
 const info={named_endpoints:{'/generate_video':{parameters:contract.parameters.map(parameter_name=>({parameter_name}))}}};
@@ -92,25 +93,131 @@ test('late rejection after cancellation is observed; an already aborted request 
   await assert.rejects(request(contract.origin,{method:'POST'}),{name:'AbortError'});assert.equal(calls,1);
 });
 
-test('quota headers distinguish available, exhausted and unknown ZeroGPU state',()=>{
-  assert.deepEqual(parseZeroGpuQuotaHeaders(new Headers({'x-ratelimit-remaining':'7','x-ratelimit-reset':'2000000000'})),{
-    status:'available',remaining:7,resetAt:'2033-05-18T03:33:20.000Z',
-  });
-  assert.deepEqual(parseZeroGpuQuotaHeaders(new Headers({'x-zerogpu-quota-remaining':'0'})),{
-    status:'exhausted',remaining:0,resetAt:null,
-  });
-  assert.deepEqual(parseZeroGpuQuotaHeaders(new Headers()),{status:'unknown',remaining:null,resetAt:null});
-  assert.deepEqual(parseZeroGpuQuotaHeaders(new Headers({'x-ratelimit-remaining':'-1'})),{status:'unknown',remaining:null,resetAt:null});
+const quotaPayload = (overrides = {}) => ({
+  base: 300, current: 300, resetsAt: '2030-01-02T03:04:05.000Z', overquotaUsed: 0, ...overrides,
+});
+const allowedQuota = (model = 'ltx23', overrides = {}) => ({
+  status: 'available', model, requiredGpuSeconds: 75, remainingGpuSeconds: 300,
+  accountType: 'free', overquotaUsed: 0, resetAt: '2030-01-02T03:04:05.000Z', reason: 'available', ...overrides,
 });
 
-test('public ZeroGPU quota check fails closed before submission',async()=>{
-  const active=new AbortController().signal;
-  const available=await checkPublicZeroGpuRemainingQuota(contract,provider,active,async()=>new Response(null,{
-    status:200,headers:{'x-ratelimit-remaining':'5'},
-  }));
-  assert.deepEqual(available,{status:'available',remaining:5,resetAt:null});
-  await assert.rejects(checkPublicZeroGpuRemainingQuota(contract,provider,active,async()=>new Response(null,{status:429})),e=>e instanceof ZeroGpuProductionPausedError&&e.reason==='quota');
-  await assert.rejects(checkPublicZeroGpuRemainingQuota(contract,provider,active,async()=>new Response(null,{status:200})),/Restkontingent ist nicht verifizierbar/);
+test('authenticated ZeroGPU quota uses the official Hugging Face response contract', async () => {
+  let request;
+  const result = await checkZeroGpuQuota('ltx23', async (url, init) => {
+    request = { url: String(url), init };
+    return Response.json(quotaPayload());
+  }, { HF_TOKEN: 'synthetic-token' });
+  assert.equal(request.url, 'https://huggingface.co/api/spaces/zero-gpu/quota');
+  assert.equal(new Headers(request.init.headers).get('authorization'), 'Bearer synthetic-token');
+  assert.equal(request.init.redirect, 'error');
+  assert.deepEqual(result, {
+    status: 'available', model: 'ltx23', requiredGpuSeconds: 75, remainingGpuSeconds: 300,
+    accountType: 'free', overquotaUsed: 0, resetAt: '2030-01-02T03:04:05.000Z', reason: 'available',
+  });
+});
+
+test('missing or conflicting Hugging Face credentials and malformed quota fail closed', async () => {
+  let calls = 0;
+  assert.equal((await checkZeroGpuQuota('ltx23', async () => { calls++; return Response.json(quotaPayload()); }, {})).reason, 'credentials_missing');
+  assert.equal((await checkZeroGpuQuota('ltx23', async () => { calls++; return Response.json(quotaPayload()); },
+    { HF_TOKEN: 'one', HUGGINGFACE_HUB_TOKEN: 'two' })).reason, 'credential_conflict');
+  assert.equal(calls, 0);
+  for (const response of [
+    new Response(JSON.stringify({ base: 300, current: 300 }), { status: 401 }),
+    Response.json(quotaPayload({ current: 301 })),
+    Response.json(quotaPayload({ resetsAt: 'not-a-date' })),
+  ]) {
+    assert.equal((await checkZeroGpuQuota('ltx23', async () => response, { HF_TOKEN: 'test-token' })).status, 'unknown');
+  }
+});
+
+test('only known free quota, with sufficient remaining GPU-seconds and no overquota use, is allowed', async () => {
+  const read = value => checkZeroGpuQuota('ltx23', async () => Response.json(value), { HF_TOKEN: 'test-token' });
+  assert.equal((await read(quotaPayload({ current: 74 }))).reason, 'insufficient_quota');
+  assert.equal((await read(quotaPayload({ base: 2400, current: 2400 }))).reason, 'paid_account');
+  assert.equal((await read(quotaPayload({ base: 3600, current: 3600 }))).reason, 'paid_account');
+  assert.equal((await read(quotaPayload({ overquotaUsed: 1 }))).reason, 'paid_overquota');
+  assert.equal((await checkZeroGpuQuota('unreviewed-model', async () => assert.fail('unsupported model must not call HF'),
+    { HF_TOKEN: 'test-token' })).reason, 'unsupported_model');
+});
+
+test('authenticated provider proxy binds quota and inference to the same server token', async () => {
+  const requests = [];
+  const fetcher = async (url, init) => {
+    requests.push({ url: String(url), authorization: new Headers(init.headers).get('authorization') });
+    if (String(url).endsWith('/quota')) return Response.json(quotaPayload());
+    return Response.json({ event_id: 'accepted-1' });
+  };
+  const response = await proxyZeroGpuProviderRequest({
+    model: 'ltx23',
+    target: 'https://lightricks-ltx-2-3.hf.space/gradio_api/call/generate_video',
+    method: 'POST',
+    contentType: 'application/json',
+    bodyBase64: 'e30=',
+  }, fetcher, { HF_TOKEN: 'synthetic-token' });
+  assert.equal(response.status, 200);
+  assert.deepEqual(requests.map(request => request.url), [
+    'https://huggingface.co/api/spaces/zero-gpu/quota',
+    'https://lightricks-ltx-2-3.hf.space/gradio_api/call/generate_video',
+  ]);
+  assert.ok(requests.every(request => request.authorization === 'Bearer synthetic-token'));
+
+  let providerCalls = 0;
+  await assert.rejects(proxyZeroGpuProviderRequest({
+    model: 'ltx23',
+    target: 'https://lightricks-ltx-2-3.hf.space/gradio_api/call/generate_video',
+    method: 'POST',
+    contentType: 'application/json',
+    bodyBase64: 'e30=',
+  }, async url => {
+    if (String(url).endsWith('/quota')) return Response.json(quotaPayload({ base: 2400, current: 2400 }));
+    providerCalls++;
+    return Response.json({});
+  }, { HF_TOKEN: 'synthetic-token' }), error => error instanceof ZeroGpuProxyError && error.status === 403);
+  assert.equal(providerCalls, 0);
+});
+
+test('client quota gate trusts only the authenticated same-origin JSON snapshot', async () => {
+  const active = signal();
+  const snapshot = allowedQuota();
+  const available = await checkServerZeroGpuQuota('ltx23', provider, active, async (url, init) => {
+    assert.equal(url, '/api/zero-gpu/quota?model=ltx23');
+    assert.equal(init.credentials, 'same-origin');
+    return Response.json(snapshot, { headers: { 'x-ratelimit-remaining': '0' } });
+  });
+  assert.equal(available.status, 'available');
+  await assert.rejects(checkServerZeroGpuQuota('ltx23', provider, active, async () =>
+    Response.json({ ...snapshot, status: 'blocked', reason: 'paid_account', accountType: 'pro-or-team' })),
+  error => error instanceof ZeroGpuProductionPausedError && error.reason === 'quota');
+  await assert.rejects(checkServerZeroGpuQuota('ltx23', provider, active, async () =>
+    Response.json({ ...snapshot, status: 'available', accountType: 'unknown' })), /nicht verifizierbar/);
+  await assert.rejects(checkServerZeroGpuQuota('ltx23', provider, active, async () =>
+    Response.json({ status: 'available', remainingGpuSeconds: 300 }, { headers: { 'x-ratelimit-remaining': '300' } })),
+  /nicht verifizierbar/);
+});
+
+test('provider browser requests are tunneled without forwarding client credentials', async () => {
+  let forwarded;
+  const proxyFetch = zeroGpuServerFetcher('qwen3tts', async (url, init) => {
+    forwarded = { url, init, body: JSON.parse(String(init.body)) };
+    return new Response('ok');
+  });
+  const response = await proxyFetch('https://qwen-qwen3-tts.hf.space/gradio_api/call/generate_custom_voice', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ data: ['line'] }),
+  });
+  assert.equal(await response.text(), 'ok');
+  assert.equal(forwarded.url, '/api/zero-gpu/provider');
+  assert.equal(forwarded.init.credentials, 'same-origin');
+  assert.equal(new Headers(forwarded.init.headers).has('authorization'), false);
+  assert.equal(forwarded.body.model, 'qwen3tts');
+  assert.equal(forwarded.body.method, 'POST');
+  assert.deepEqual(JSON.parse(Buffer.from(forwarded.body.bodyBase64, 'base64').toString()), { data: ['line'] });
+});
+
+test('public runtime and generic rate-limit headers cannot replace personal quota JSON', async () => {
+  await assert.rejects(checkServerZeroGpuQuota('ltx23', provider, signal(), async () =>
+    Response.json({ remaining: 300 }, { headers: { 'x-zerogpu-quota-remaining': '300', 'x-ratelimit-remaining': '300' } })),
+  /nicht verifizierbar/);
 });
 test('shared bounded media reader cancels a declared oversized or already-aborted body before reading',async()=>{
   const {readProviderMedia}=await import('../src/zero/core/providerStream.ts');

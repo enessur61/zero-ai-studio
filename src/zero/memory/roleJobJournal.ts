@@ -1,5 +1,6 @@
 import { validZeroGpuResultPath } from '../core/mediaContracts.ts';
 import { productionSignature } from '../../../lib/productionSignature.ts';
+import type { NarratorDirection } from '../../../lib/narratorDirection.ts';
 
 type Store = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
 export interface RoleJob { eventId?: string; resultPath?: string; archived?: true; assetId?: string }
@@ -10,8 +11,8 @@ export const validRoleResultPath = validZeroGpuResultPath;
 
 /** No dialogue or audio is stored here, only a content-addressed key and job ID.
  * A submission with unknown outcome remains blocked; never automatically POST twice. */
-export async function createRoleJobJournal(projectId: string, speakerId: string, text: string, voice: string, storage?: Store, manualScope?: { sceneId: string; turnIndex: number; previousAssetId: string }) {
-  const identity = await productionSignature({ projectId, speakerId, text, voice, model: 'Qwen3-TTS 0.6B ZeroGPU', ...(manualScope && { manualScope }) });
+export async function createRoleJobJournal(projectId: string, speakerId: string, text: string, voice: string, storage?: Store, manualScope?: { sceneId: string; turnIndex: number; previousAssetId: string }, performance?: NarratorDirection) {
+  const identity = await productionSignature({ projectId, speakerId, text, voice, model: 'Qwen3-TTS 0.6B ZeroGPU', ...(performance && { performance }), ...(manualScope && { manualScope }) });
   const key = 'zero:role-job:v1:' + identity;
   function store(): Store {
     const value = storage ?? globalThis.localStorage;

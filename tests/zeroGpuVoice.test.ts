@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createRoleJobJournal } from '../src/zero/memory/roleJobJournal.ts';
-import { generateQwenGermanTake, prepareQwenCast, qwenRoleLabel, QWEN_ROLE_MODEL } from '../lib/zeroGpuVoice.ts';
+import { generateQwenGermanTake as generateQwenGermanTakeImpl, prepareQwenCast, qwenRoleLabel, QWEN_ROLE_MODEL } from '../lib/zeroGpuVoice.ts';
+import type { NarratorDirection } from '../lib/narratorDirection.ts';
 
 const origin = 'https://qwen-qwen3-tts.hf.space';
 const call = origin + '/gradio_api/call/generate_custom_voice';
@@ -9,6 +10,41 @@ const waveUrl = origin + '/gradio_api/file=/anon/example.wav';
 const params = ['text', 'language', 'speaker', 'instruct', 'model_size'];
 const runtime = { stage: 'RUNNING', hardware: { current: 'zero-a10g', requested: 'zero-a10g' } };
 const info = { named_endpoints: { '/generate_custom_voice': { parameters: params.map(parameter_name => ({ parameter_name })) } } };
+const quota = {status:'available',model:'qwen3tts',requiredGpuSeconds:60,remainingGpuSeconds:300,accountType:'free',overquotaUsed:0,resetAt:null,reason:'available'};
+
+async function generateQwenGermanTake(
+  text: string,
+  voice: 'Vivian' | 'Ryan',
+  signal?: AbortSignal,
+  fetcher: typeof fetch = fetch,
+  journal?: Parameters<typeof generateQwenGermanTakeImpl>[4],
+  performance?: NarratorDirection,
+  quotaSnapshot: unknown = quota,
+): ReturnType<typeof generateQwenGermanTakeImpl> {
+  const proxiedFetch: typeof fetch = async (input, init = {}) => {
+    const url = String(input);
+    if (url.startsWith('/api/zero-gpu/quota?')) return Response.json(quotaSnapshot);
+    if (url === '/api/zero-gpu/provider') {
+      assert.equal(init.credentials, 'same-origin');
+      assert.equal(new Headers(init.headers).get('authorization'), null);
+      const proxy = JSON.parse(String(init.body)) as {
+        model: string; target: string; method: string; contentType: string | null; bodyBase64: string | null;
+      };
+      assert.equal(proxy.model, 'qwen3tts');
+      return fetcher(proxy.target, {
+        method: proxy.method,
+        headers: proxy.contentType ? { 'content-type': proxy.contentType } : undefined,
+        body: proxy.bodyBase64 ? Buffer.from(proxy.bodyBase64, 'base64') : undefined,
+        credentials: 'omit',
+        redirect: 'error',
+        cache: 'no-store',
+        signal: init.signal,
+      });
+    }
+    return fetcher(input, init);
+  };
+  return generateQwenGermanTakeImpl(text, voice, signal, proxiedFetch, journal, performance);
+}
 
 function audiblePcmFixture() {
   const pcm = Buffer.alloc(44 + 1920);
@@ -58,6 +94,21 @@ test('only the confirmed anonymous ZeroGPU runtime receives one German voice req
   ]);
 });
 
+test('emotional direction is sent as Qwen style instruction without changing voice or dialogue', async () => {
+  const responses = [
+    Response.json(runtime), Response.json(info), Response.json({ event_id: 'job-directed' }),
+    new Response(`event: complete\ndata: ${JSON.stringify([{ url: waveUrl }])}\n\n`),
+    new Response(audiblePcmFixture()),
+  ];
+  await generateQwenGermanTake('Ich vermisse dich.', 'Vivian', undefined, async (_input, init) => {
+    if (init?.method === 'POST') {
+      const request = JSON.parse(String(init.body));
+      assert.deepEqual(request.data, ['Ich vermisse dich.', 'German', 'Vivian', 'Behalte die individuelle Rollenstimme. Spiele die Trauer zurückhaltend, mit natürlichen Pausen und gefühlvoller Betonung. Verständlich sprechen, nicht künstlich langsam.', '0.6B']);
+    }
+    return responses.shift()!;
+  }, undefined, 'actor-sad');
+});
+
 test('metered hardware and a third-party WAV URL are both rejected', async () => {
   let count = 0;
   await assert.rejects(generateQwenGermanTake('Hier.', 'Vivian', undefined, async () => {
@@ -73,6 +124,19 @@ test('metered hardware and a third-party WAV URL are both rejected', async () =>
   assert.equal(responses.length, 0);
 });
 
+test('Qwen does not submit when server quota evidence is paid or insufficient', async () => {
+  const responses = [Response.json(runtime), Response.json(info)];
+  const trace: string[] = [];
+  await assert.rejects(generateQwenGermanTake('Hier.', 'Vivian', undefined, async input => {
+    trace.push(String(input));
+    return responses.shift()!;
+  }, undefined, undefined, { ...quota, status: 'blocked', reason: 'paid_account', accountType: 'pro-or-team' }),
+  /Konto oder Kontingent/);
+  assert.deepEqual(trace, [
+    'https://huggingface.co/api/spaces/Qwen/Qwen3-TTS/runtime',
+    origin + '/gradio_api/info',
+  ]);
+});
 
 import type { FilmScene, ProjectAsset } from '../src/types/zero.ts';
 const roleScene = (id: string, text = 'Wer ist da?'): FilmScene => ({
@@ -110,6 +174,35 @@ test('automatic character takes are archived and reused without changing the nar
     save: async () => assert.fail(),
   });
   assert.equal(resumed.scenes[0].speechTurns?.[1].audioAssetId, 'take1');
+});
+
+test('automatic cast production persists line emotion with a stable assigned voice and reusable take', async () => {
+  let project = roleProject([roleScene('s1')]);
+  let calls = 0;
+  const directed = await prepareQwenCast(project, () => 'Vivian', {
+    performanceForTurn: (_scene, turn) => turn.speakerId === 'narrator' ? 'narrator-sad' : 'actor-sad',
+    synthesize: async turn => {
+      calls++;
+      assert.equal(turn.performance, 'actor-sad');
+      return wav;
+    },
+    save: async input => {
+      const asset = { ...input, id: 'directed-take', createdAt: '2026-12-08' };
+      project = { ...project, assets: [...project.assets, asset] };
+      return { asset, project };
+    },
+  });
+  assert.equal(directed.scenes[0].speechTurns?.[0].performance, 'narrator-sad');
+  assert.equal(directed.scenes[0].speechTurns?.[1].performance, 'actor-sad');
+  assert.equal(directed.scenes[0].speechTurns?.[1].audioAssetId, 'directed-take');
+  assert.equal(directed.assets[0].voiceLabel, 'Qwen:Vivian:mara:actor-sad');
+  const resumed = await prepareQwenCast(directed, () => 'Ryan', {
+    performanceForTurn: (_scene, turn) => turn.speakerId === 'narrator' ? 'narrator-sad' : 'actor-sad',
+    synthesize: async () => assert.fail('Directed archived take must be reused.'),
+    save: async () => assert.fail(),
+  });
+  assert.equal(calls, 1);
+  assert.equal(resumed.scenes[0].speechTurns?.[1].audioAssetId, 'directed-take');
 });
 
 test('a stopped cast keeps completed recordings available for the next run', async () => {

@@ -1,5 +1,6 @@
 import { PIPER_DEVICE_MAX_CHARS, QWEN_ROLE_MAX_CHARS } from '../src/zero/core/mediaContracts.ts';
 import type { CharacterProfile, FilmSpeechTurn } from '../src/types/zero.ts';
+import { isNarratorDirection } from './narratorDirection.ts';
 
 export const GEMINI_CAST_TTS_MODEL = 'gemini-3.8-flash-lite-tts';
 export const GEMINI_CAST_VOICES = ['Kore', 'Charon', 'Puck', 'Fenrir', 'Zephyr'] as const;
@@ -19,8 +20,9 @@ export function readSpeechTurns(value: unknown): FilmSpeechTurn[] | undefined {
     if (!turn || typeof turn.speakerId !== 'string' || !/^[\w-]{1,100}$/u.test(turn.speakerId)
         || typeof turn.text !== 'string' || !turn.text.trim() || turn.text.trim().length > QWEN_ROLE_MAX_CHARS
         || (turn.geminiVoice !== undefined && !isGeminiCastVoice(turn.geminiVoice))
+        || (turn.performance !== undefined && !isNarratorDirection(turn.performance))
         || (turn.audioAssetId !== undefined && (typeof turn.audioAssetId !== 'string' || !/^[\w-]{1,100}$/u.test(turn.audioAssetId)))) return;
-    turns.push({ speakerId: turn.speakerId, text: turn.text.trim(), ...(turn.audioAssetId && { audioAssetId: turn.audioAssetId }), ...(turn.geminiVoice && { geminiVoice: turn.geminiVoice }) });
+    turns.push({ speakerId: turn.speakerId, text: turn.text.trim(), ...(turn.audioAssetId && { audioAssetId: turn.audioAssetId }), ...(turn.geminiVoice && { geminiVoice: turn.geminiVoice }), ...(turn.performance && { performance: turn.performance }) });
   }
   return castSpeechSignature(turns.map(({ speakerId, text }) => ({ speakerId, text }))).length <= 3700 ? turns : undefined;
 }
@@ -28,6 +30,7 @@ export function readSpeechTurns(value: unknown): FilmSpeechTurn[] | undefined {
 export function castSpeechSignature(turns: readonly FilmSpeechTurn[]): string {
   return JSON.stringify(turns.map(turn => [
     turn.speakerId, turn.text, turn.audioAssetId ?? '', ...(turn.geminiVoice ? [turn.geminiVoice] : []),
+    ...(turn.performance ? [`performance:${turn.performance}`] : []),
   ]));
 }
 
