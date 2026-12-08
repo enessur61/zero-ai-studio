@@ -19,7 +19,7 @@ function mock(model: ZeroGpuModel, expected: unknown[], options: { mismatch?: bo
     const path = String(url); calls.push(path);
     assert.equal(init?.credentials,'omit'); assert.equal(init?.redirect,'error');
     assert.equal(new Headers(init?.headers).get('authorization'),null);
-    if (path.endsWith('/runtime')) { assert.equal(path,'https://huggingface.co/api/spaces/'+c.space+'/runtime'); return Response.json({stage:'RUNNING',hardware:{current:'zero-a10g',requested:'zero-a10g'}}); }
+    if (path.endsWith('/runtime')) { assert.equal(path,'https://huggingface.co/api/spaces/'+c.space+'/runtime'); return new Response(JSON.stringify({stage:'RUNNING',hardware:{current:'zero-a10g',requested:'zero-a10g'}}),{headers:{'x-ratelimit-remaining':'10'}}); }
     assert.ok(path.startsWith(c.origin + '/'));
     if (path.endsWith('/info')) {
       const signature = { parameters: (options.mismatch ? ['wrong'] : options.names ?? c.parameters).map(parameter_name=>({parameter_name})) };
@@ -51,7 +51,7 @@ test('long, invalid and missing WAVs never submit or upload',async()=>{
 });
 test('unexpected contract and unavailable quota do not fall back',async()=>{
   const m=mock('ltx25',[],{mismatch:true}); await assert.rejects(generateZeroGpuVideo({model:'ltx25',prompt:'x'},undefined,m.fetcher),/API hat sich geändert/); assert.equal(m.calls.length,2);
-  const q=mock('ltx25',['x',null,832,512,3,42,'conv',false,false,false],{failure:true}); await assert.rejects(generateZeroGpuVideo({model:'ltx25',prompt:'x'},undefined,q.fetcher),/HTTP 429.*kein automatischer Neuversuch/); assert.equal(q.calls.length,3);
+  const q=mock('ltx25',['x',null,832,512,3,42,'conv',false,false,false],{failure:true}); await assert.rejects(generateZeroGpuVideo({model:'ltx25',prompt:'x'},undefined,q.fetcher),/HTTP 429.*kein automatischer Neuversuch/); assert.equal(q.calls.length,4);
   assert.throws(()=>zeroGpuContract('wan' as ZeroGpuModel),/Unbekannt/);
 });
 test('character seed follows sorted character IDs, not scene order',()=>{
@@ -78,7 +78,7 @@ test('LTX audio sends full WAV and portrait by verified parameter names, with no
   const result = await generateZeroGpuVideo({ model:'ltx25audio', prompt:'A woman speaks', image, audio:wav(4,true), seed:73 },undefined,m.fetcher);
   assert.equal(result.size,1024);
   assert.deepEqual(m.uploads,['reference.jpg','speech.wav']);
-  assert.ok(m.calls[4].endsWith('/call/ltx25_image_audio_to_video_generate'));
+  assert.ok(m.calls[5].endsWith('/call/ltx25_image_audio_to_video_generate'));
 });
 
 test('LTX audio blocks truncation, silence, missing references and changed schemas before upload', async () => {

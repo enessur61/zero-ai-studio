@@ -86,6 +86,82 @@ export async function verifyZeroGpuContract(contract: Contract, request: ReturnT
   return { endpoint: contract.endpoint, names: expected };
 }
 
+export interface ZeroGpuQuotaSnapshot {
+  status: 'available' | 'exhausted' | 'unknown';
+  remaining: number | null;
+  resetAt: string | null;
+}
+
+export function parseZeroGpuQuotaHeaders(headers: Headers): ZeroGpuQuotaSnapshot {
+  const remaining = [
+    'x-zerogpu-quota-remaining',
+    'x-ratelimit-remaining',
+    'ratelimit-remaining',
+  ].map(name => headers.get(name)).find(value => value !== null);
+  const reset = [
+    'x-zerogpu-quota-reset',
+    'x-ratelimit-reset',
+    'ratelimit-reset',
+  ].map(name => headers.get(name)).find(value => value !== null);
+  const resetAt = reset && /^\d+$/.test(reset)
+    ? new Date(Number(reset) * 1000).toISOString()
+    : reset?.trim() || null;
+  if (remaining === undefined) return { status: 'unknown', remaining: null, resetAt };
+  const value = Number(remaining);
+  if (!Number.isSafeInteger(value) || value < 0) return { status: 'unknown', remaining: null, resetAt };
+  return { status: value > 0 ? 'available' : 'exhausted', remaining: value, resetAt };
+}
+
+/** Only explicit response evidence may authorize the next GPU submission.
+ * Missing headers are unknown and fail closed; this helper never estimates
+ * account quotas or authorizes a paid fallback.
+ */
+export async function checkPublicZeroGpuRemainingQuota(
+  contract: Contract,
+  provider: ZeroGpuProviderLabel,
+  active: AbortSignal,
+  fetcher: typeof fetch,
+): Promise<ZeroGpuQuotaSnapshot> {
+  active.throwIfAborted();
+  let response: Response;
+  try {
+    response = await awaitProviderResponse(
+      () => fetcher(`https://huggingface.co/api/spaces/${contract.space}/runtime`, {
+        method: 'GET',
+        credentials: 'omit',
+        redirect: 'error',
+        signal: active,
+        cache: 'no-store',
+      }),
+      active,
+    );
+  } catch (error) {
+    active.throwIfAborted();
+    throw new Error(provider + ': ZeroGPU-Restkontingent konnte nicht geprüft werden. Kein Auftrag gestartet.', { cause: error });
+  }
+  if (active.aborted) {
+    discardProviderResponse(response);
+    active.throwIfAborted();
+  }
+  if (response.status === 429) {
+    discardProviderResponse(response);
+    throw new ZeroGpuProductionPausedError(provider + ': ZeroGPU meldet ausgeschöpftes Kontingent. Kein automatischer Neuversuch.', 'quota', false);
+  }
+  if (!response.ok) {
+    discardProviderResponse(response);
+    throw new Error(provider + ': ZeroGPU-Restkontingent konnte nicht geprüft werden. Kein Auftrag gestartet.');
+  }
+  const snapshot = parseZeroGpuQuotaHeaders(response.headers);
+  discardProviderResponse(response);
+  if (snapshot.status === 'exhausted') {
+    throw new ZeroGpuProductionPausedError(provider + ': ZeroGPU-Restkontingent ist erschöpft. Kein Auftrag gestartet.', 'quota', false);
+  }
+  if (snapshot.status !== 'available') {
+    throw new Error(provider + ': ZeroGPU-Restkontingent ist nicht verifizierbar. Kein Auftrag gestartet.');
+  }
+  return snapshot;
+}
+
 /** Metadata-only readiness shared by video and voice; never spends GPU quota. */
 export async function checkPublicZeroGpuContract(contract: Contract, provider: ZeroGpuProviderLabel, audioContract: boolean, signal?: AbortSignal, fetcher: typeof fetch = fetch): Promise<void> {
   const deadline = AbortSignal.timeout(10000);

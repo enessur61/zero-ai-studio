@@ -5,9 +5,9 @@ import { MAX_LTX_SCENE_DURATION_SEC } from './fullSceneClips.ts';
 // Fixed public Spaces only. No account tokens, billing APIs, or fallback providers.
 import { zeroGpuContract, zeroGpuArguments, assertShortPcmWav, assertZeroGpuPcmWav, type ZeroGpuModel } from './zeroGpuContracts.ts';
 import { ZeroGpuProductionPausedError, type ZeroGpuProviderLabel } from './zeroGpuDiagnostics.ts';
-import { checkPublicZeroGpuContract, readZeroGpuJson, verifyZeroGpuContract, zeroGpuRequest } from './zeroGpuReadiness.ts';
+import { checkPublicZeroGpuContract, readZeroGpuJson, verifyZeroGpuContract, checkPublicZeroGpuRemainingQuota, zeroGpuRequest } from './zeroGpuReadiness.ts';
 import { readZeroGpuResult } from './zeroGpuResult.ts';
-export { checkPublicZeroGpuContract, verifyZeroGpuContract, zeroGpuRequest } from './zeroGpuReadiness.ts';
+export { checkPublicZeroGpuContract, verifyZeroGpuContract, checkPublicZeroGpuRemainingQuota, zeroGpuRequest } from './zeroGpuReadiness.ts';
 export { readZeroGpuResult } from './zeroGpuResult.ts';
 export { ZeroGpuProductionPausedError } from './zeroGpuDiagnostics.ts';
 const MAX_BYTES = 20 * 1024 * 1024;
@@ -53,6 +53,7 @@ export async function generateZeroGpuVideo(input: ZeroGpuVideoInput, signal?: Ab
   const provider = providerLabels[model];
   const request = zeroGpuRequest(active, fetcher, provider);
   const verified = await verifyZeroGpuContract(contract, request, model === 'ltx25audio', provider, active);
+  await checkPublicZeroGpuRemainingQuota(contract, provider, active, fetcher);
   const upload = async (blob: Blob, name: string) => {
     const form = new FormData(); form.append('files', blob, name);
     const paths = await readZeroGpuJson(await request(API + '/upload', { method: 'POST', body: form }), active, provider, 128 * 1024);

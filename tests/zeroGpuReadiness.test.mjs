@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { checkPublicZeroGpuContract, readZeroGpuJson, verifyZeroGpuContract, zeroGpuRequest } from '../lib/zeroGpuReadiness.ts';
+import { checkPublicZeroGpuContract, readZeroGpuJson, verifyZeroGpuContract, zeroGpuRequest, parseZeroGpuQuotaHeaders, checkPublicZeroGpuRemainingQuota } from '../lib/zeroGpuReadiness.ts';
 import { ZeroGpuContractUnavailableError, ZeroGpuProductionPausedError } from '../lib/zeroGpuDiagnostics.ts';
 const contract={space:'Lightricks/LTX-2-3',origin:'https://lightricks-ltx-2-3.hf.space',endpoint:'/generate_video',parameters:['prompt','duration']};
 const runtime={stage:'RUNNING',hardware:{current:'zero-a10g',requested:'zero-a10g'}};
@@ -90,6 +90,27 @@ test('late rejection after cancellation is observed; an already aborted request 
   const pending=request(contract.origin);controller.abort();
   await assert.rejects(within(pending),{name:'AbortError'});fail(Error('late network failure'));await tick();
   await assert.rejects(request(contract.origin,{method:'POST'}),{name:'AbortError'});assert.equal(calls,1);
+});
+
+test('quota headers distinguish available, exhausted and unknown ZeroGPU state',()=>{
+  assert.deepEqual(parseZeroGpuQuotaHeaders(new Headers({'x-ratelimit-remaining':'7','x-ratelimit-reset':'2000000000'})),{
+    status:'available',remaining:7,resetAt:'2033-05-18T03:33:20.000Z',
+  });
+  assert.deepEqual(parseZeroGpuQuotaHeaders(new Headers({'x-zerogpu-quota-remaining':'0'})),{
+    status:'exhausted',remaining:0,resetAt:null,
+  });
+  assert.deepEqual(parseZeroGpuQuotaHeaders(new Headers()),{status:'unknown',remaining:null,resetAt:null});
+  assert.deepEqual(parseZeroGpuQuotaHeaders(new Headers({'x-ratelimit-remaining':'-1'})),{status:'unknown',remaining:null,resetAt:null});
+});
+
+test('public ZeroGPU quota check fails closed before submission',async()=>{
+  const active=new AbortController().signal;
+  const available=await checkPublicZeroGpuRemainingQuota(contract,provider,active,async()=>new Response(null,{
+    status:200,headers:{'x-ratelimit-remaining':'5'},
+  }));
+  assert.deepEqual(available,{status:'available',remaining:5,resetAt:null});
+  await assert.rejects(checkPublicZeroGpuRemainingQuota(contract,provider,active,async()=>new Response(null,{status:429})),e=>e instanceof ZeroGpuProductionPausedError&&e.reason==='quota');
+  await assert.rejects(checkPublicZeroGpuRemainingQuota(contract,provider,active,async()=>new Response(null,{status:200})),/Restkontingent ist nicht verifizierbar/);
 });
 test('shared bounded media reader cancels a declared oversized or already-aborted body before reading',async()=>{
   const {readProviderMedia}=await import('../src/zero/core/providerStream.ts');

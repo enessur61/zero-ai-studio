@@ -53,6 +53,7 @@ import { preflightNewDirectorMedia, selectAutomaticCloudCast, reviewNewFilmVideo
 import { archiveGeminiRoleTake } from '../src/zero/memory/geminiRoleArchive.ts';
 import { productionExportAspect, productionExportResolution, resolveProductionSpecification, assertSupportedProductionSpecification } from '../lib/productionSpecification.ts';
 import { appendFilmProgress, emptyFilmProgress, matchingWorkspaceSeries, prepareWorkspaceFilmRun, prepareWorkspaceFilmResume, assertNewWorkspaceEpisode, reduceFilmProgress, type FilmProgressEvent, type WorkspaceFilmRun, type WorkspaceFilmRequest, type WorkspaceFilmStart } from '../src/zero/workspace/workspaceFilmRun.ts';
+import { buildInfinityProductionPlan } from '../src/zero/compiler/infinityProductionPlan.ts';
 import { sceneCharacterSeed } from '../lib/zeroGpuContracts.ts';
 import { prepareDirectorClipReference } from '../lib/directorClipReference.ts';
 import { buildAudioDrivenSceneWav } from '../lib/audioDrivenScene.ts';
@@ -637,10 +638,11 @@ export function FilmDirectorView({
       return;
     }
     const text = request.idea;
+    const infinityPlan = buildInfinityProductionPlan(text, characters, true);
     const specification = resolveProductionSpecification(text, FILM_PRODUCTION_DEFAULT_DURATION_SEC);
     assertSupportedProductionSpecification(specification);
-    const dataFilm = isDataFilmIdea(text);
-    const plan = prepareWorkspaceFilmRun(text, specification.durationSec, { dataFilm,
+    const dataFilm = isDataFilmIdea(text) && infinityPlan.offlineOnly;
+    const plan = prepareWorkspaceFilmRun(text, infinityPlan.durationSec, { dataFilm,
       dataNarration: dataFilm && Boolean(parseDataFilmIdea(text, specification.durationSec)?.shots.some(shot => shot.narration)),
       // This callback is reachable only from the explicitly disclosed Start CTA.
       allowPublicMedia: true, characters });
@@ -648,8 +650,13 @@ export function FilmDirectorView({
     setIdea(plan.idea); setGenre(plan.genre); setTargetDurationSec(plan.targetDurationSec);
     setCharacterId(plan.characterId); setOfflineOnly(plan.offlineOnly); setGenerateImages(plan.generateImages);
     setFullClipMode(plan.fullClipMode); setAutoVoice(plan.autoVoice); setVoiceMode(plan.voiceMode);
-    // Run-specific permissions are passed immutably, never stored in the form.
-    setRoleDialogue(false); setAutoCloudCastConsent(false); setSendClipReferences(false); setSendAudioReferences(false); setAllowOwnServerCpuMp4(false);
+    // Run-specific permissions come from the immutable Workspace plan and are
+    // not written back into the persistent form controls.
+    setRoleDialogue(plan.roleDialogue);
+    setAutoCloudCastConsent(plan.autoCloudCastConsent);
+    setSendClipReferences(plan.sendClipReferences);
+    setSendAudioReferences(plan.sendAudioReferences);
+    setAllowOwnServerCpuMp4(plan.allowOwnServerCpuMp4);
     setMixProjectMusic(plan.mixProjectMusic); setSelectedSeriesId(''); setPendingSeriesProjectId('');
     setPausedProduction(null); setOpenedProjectNotice('');
     // No await or effect before produceFilm: it owns the existing Safari audio activation.
