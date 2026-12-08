@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { captureContinuationFrame, precedingClipForContinuity } from '../lib/sceneClipContinuity.ts';
-import { prepareDirectorClipReference } from '../lib/directorClipReference.ts';
+import { composeCharacterReferenceSheet, prepareDirectorClipReference } from '../lib/directorClipReference.ts';
 const url = '/api/projects/p/videos/a';
 const a = { id: 'a', characterIds: ['elias'], location: 'Wohnung', timeOfDay: 'Nacht', videoUrl: url };
 const b = { ...a, id: 'b', videoUrl: undefined };
@@ -133,6 +133,73 @@ test('explicit new-shot commands preserve the saved portrait instead of continui
   const continuous = { ...b, videoPrompt: style + ' Detective cuts a piece of paper.' };
   assert.equal(precedingClipForContinuity([first, continuous], continuous.id, 'p', archive), url);
 });
+
+test('multi-character references follow scene cast order and are labeled in the model prompt', async () => {
+  const scene = { ...a, id: 'ensemble', characterIds: ['elias', 'mara'], durationSec: 4, videoUrl: undefined, videoPrompt: 'Both characters exchange a glance.' };
+  const fetched: string[] = [];
+  let composed: Blob[] = [];
+  const result = await prepareDirectorClipReference([scene], scene, 'p', new Map(), [
+    { id: 'mara', name: 'Mara', referenceImageUrl: 'data:image/png;base64,AAAA' },
+    { id: 'elias', name: 'Elias', referenceImageUrl: 'data:image/png;base64,BBBB' },
+  ], undefined, undefined, async input => {
+    fetched.push(String(input));
+    return new Response(new Blob([String(input)], { type: 'image/png' }));
+  }, async images => {
+    composed = [...images];
+    return new Blob(['sheet'], { type: 'image/jpeg' });
+  });
+  assert.deepEqual(fetched, ['data:image/png;base64,BBBB', 'data:image/png;base64,AAAA']);
+  assert.deepEqual(await Promise.all(composed.map(image => image.text())), fetched);
+  assert.deepEqual(result.referenceCharacterNames, ['Elias', 'Mara']);
+  assert.equal(result.image?.type, 'image/jpeg');
+  assert.equal(result.continuesShot, false);
+
+  const { buildDirectorModelPrompt } = await import('../lib/directorMotionPrompt.ts');
+  const prompt = buildDirectorModelPrompt(scene, true, false, result.referenceCharacterNames).prompt;
+  assert.ok(prompt.indexOf('Elias') < prompt.indexOf('Mara'));
+  assert.match(prompt, /Figur 1 \(Elias\).+Figur 2 \(Mara\)/);
+  assert.match(prompt, /Keep each identity and clothing distinct/);
+
+  const partial = await prepareDirectorClipReference([scene], scene, 'p', new Map(), [
+    { id: 'elias', name: 'Elias', referenceImageUrl: 'data:image/png;base64,BBBB' },
+  ], undefined, undefined, async () => new Response(new Blob(['portrait'], { type: 'image/png' })), async () => assert.fail('A single portrait is reused without a sheet'));
+  assert.match(partial.warning ?? '', /Nicht für jede Figur/);
+  assert.deepEqual(partial.referenceCharacterNames, ['Elias']);
+});
+
+test('contact sheet bounds, centers and releases decoded portrait resources', async () => {
+  const calls: Array<{ image: ImageBitmap; x: number; y: number; width: number; height: number }> = [];
+  const closed: ImageBitmap[] = [];
+  const canvas = {
+    width: 0, height: 0,
+    getContext() {
+      return {
+        fillStyle: '',
+        fillRect() {},
+        drawImage(image: ImageBitmap, x: number, y: number, width: number, height: number) {
+          calls.push({ image, x, y, width, height });
+        },
+      };
+    },
+    toBlob(callback: (blob: Blob | null) => void, type: string) {
+      callback(new Blob(['sheet'], { type }));
+    },
+  };
+  const result = await composeCharacterReferenceSheet([new Blob(['one']), new Blob(['two']), new Blob(['three'])], undefined,
+    async image => {
+      const width = await image.text() === 'one' ? 100 : 200;
+      const bitmap = { width, height: 200, close() { closed.push(bitmap as unknown as ImageBitmap); } } as ImageBitmap;
+      return bitmap;
+    },
+    () => canvas as unknown as HTMLCanvasElement);
+  assert.equal(result.type, 'image/jpeg');
+  assert.equal(calls.length, 3);
+  assert.deepEqual(calls.map(({ x, y }) => [x, y]), [[96, 0], [384, 0], [0, 384]]);
+  assert.deepEqual([canvas.width, canvas.height], [0, 0], 'the temporary canvas is released after encoding');
+  assert.equal(closed.length, 3);
+  await assert.rejects(composeCharacterReferenceSheet([new Blob(['one'])]), /Ungültige Anzahl/);
+});
+
 test('continuation rejects ambiguous scene IDs and malformed cast identities', () => {
   assert.equal(precedingClipForContinuity([a, b, { ...b }], 'b', 'p', new Map()), undefined);
   assert.equal(precedingClipForContinuity([a, { ...a }, b], 'b', 'p', new Map()), undefined);
