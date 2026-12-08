@@ -29,14 +29,19 @@ function childEnvironment() {
   const env = { ...process.env };
   delete env.ZERO_DEV_FULL;
   delete env.ZERO_DEV_WORKERS;
+  delete env.ZERO_DEV_REUSE;
+  delete env.NODE_TEST_CONTEXT;
   return env;
 }
 
 const tasks = JSON.parse(readFileSync(join(root, 'tools/development/tasks.json'), 'utf8')).tasks;
 const jobs = new Map(tasks.map(task => [task.id, task]));
 const fileOwners = new Map();
-const nativeTests = new Set(['tests/developmentReplay.test.mjs', 'tests/developmentRecovery.test.mjs',
-    'tests/developmentWorkflow.test.mjs', 'tests/developmentIntegration.test.mjs', 'tools/development/turbo.test.mjs']);
+const nativeTests = new Set([
+  'tests/developmentReplay.test.mjs', 'tests/developmentRecovery.test.mjs', 'tests/developmentWorkflow.test.mjs',
+  'tests/developmentQualification.test.mjs', 'tests/developmentSourceTransfer.test.mjs',
+  'tests/developmentIntegration.test.mjs', 'tools/development/turbo.test.mjs',
+]);
 
 for (const task of tasks) {
   if (!/^[a-z][a-z0-9-]*$/.test(task.id) || !task.tests.length || jobs.size !== tasks.length) {
@@ -136,13 +141,28 @@ if (mode === 'check') {
   throw new Error('Use plan, check, context, context-plan, verify or retry');
 }
 
-function fullTestCommands() {
+function applicationTestCommands(full) {
   const { scripts } = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
-  return scripts.test.replace('npm run test:video-studio-dom', scripts['test:video-studio-dom']).split(' && ').map(command => {
-    const match = /^(?:tsx |node --import tsx (?:--test )?)(tests\/[\w.-]+\.(?:mjs|ts))$/.exec(command.trim());
-    if (!match) throw new Error('The package test command changed; use npm test and update the local runner');
-    return [match[1]];
-  });
+  const commands = new Map();
+  const configured = scripts?.test?.replace('npm run test:video-studio-dom', scripts['test:video-studio-dom']);
+  if (!configured && !full) return commands;
+  for (const command of (configured ?? '').split(' && ')) {
+    const match = /^(tsx|node --import tsx(?: --test)?|node --test) (.+)$/.exec(command.trim());
+    const files = match?.[2].split(' ') ?? [];
+    if (!match || files.some(file => !/^tests\/[\w.-]+\.(?:mjs|ts)$/.test(file)) || (files.length > 1 && !match[1].endsWith('--test'))) {
+      if (full) throw new Error('The package test command changed; use npm test and update the local runner');
+      continue;
+    }
+    const launcher = match[1];
+    const flags = launcher === 'node --test' ? ['--test'] : ['--import', 'tsx'];
+    if (launcher === 'node --import tsx --test') flags.push('--test');
+    for (const file of files) {
+      const previous = commands.get(file);
+      if (previous && previous.join(' ') !== flags.join(' ')) throw new Error(`Conflicting test launchers for ${file}`);
+      commands.set(file, flags);
+    }
+  }
+  return commands;
 }
 
 function run(binary, args, label) {
@@ -170,10 +190,11 @@ function run(binary, args, label) {
 }
 
 async function verify(plan) {
-  const waves = plan.full ? [[...fullTestCommands().flat(), ...tasks.flatMap(task => task.tests)]]
+  const commands = applicationTestCommands(plan.full);
+  const waves = plan.full ? [[...commands.keys(), ...tasks.flatMap(task => task.tests)]]
     : plan.waves.map(wave => wave.flatMap(id => jobs.get(id).tests));
-  const hasTsx = existsSync(join(root, 'node_modules/tsx/package.json'));
-  if (!hasTsx && waves.flat().some(file => !nativeTests.has(file))) {
+  const flagsFor = file => commands.get(file) ?? (nativeTests.has(file) ? [] : ['--import', 'tsx']);
+  if (waves.some(wave => wave.some(file => flagsFor(file).includes('tsx'))) && !existsSync(join(root, 'node_modules/tsx/package.json'))) {
     throw new Error('Install lockfile dependencies with npm ci in the workspace');
   }
   const stateDir = git('rev-parse', '--path-format=absolute', '--git-path', 'zero-development').trim();
@@ -212,7 +233,7 @@ async function verify(plan) {
         timings.set(result.label, result.ms);
       }
     }
-    const cached = (mode === 'retry' || process.env.ZERO_DEV_REUSE === '1') && key && previous?.key === key && Array.isArray(previous.passedTests) ? previous.passedTests : [];
+    const cached = new Set((mode === 'retry' || process.env.ZERO_DEV_REUSE === '1') && key && previous?.key === key && Array.isArray(previous.passedTests) ? previous.passedTests : []);
     function checkpoint() {
       if (key !== fingerprint()) throw new Error('Workspace changed during verification; rerun after agent writes finish');
       const summary = { plan, key, elapsedMs: Math.round(performance.now() - started), results,
@@ -225,25 +246,28 @@ async function verify(plan) {
     }
     for (const wave of waves) {
       const queue = [...new Set(wave)].filter(file => !completedTests.has(file));
+      if (queue.length === 0) continue;
       const capacity = Math.min(workerCapacity(), queue.length);
       // Start known long checks early within the existing dependency wave.
       if (capacity > 1) queue.sort((a, b) => (timings.get(b) ?? 0) - (timings.get(a) ?? 0));
       let next = 0;
+      let executed = false;
       await Promise.all(Array.from({ length: capacity }, async () => {
         while (next < queue.length) {
           const file = queue[next++];
-          if (cached.includes(file)) {
+          if (cached.has(file)) {
             console.log(`REUSE ${file}`);
             results.push({ label: file, ms: 0, passed: true, reused: true });
           } else {
-            const result = await run(process.execPath, hasTsx ? ['--import', 'tsx', file] : [file], file);
+            executed = true;
+            const result = await run(process.execPath, [...flagsFor(file), file], file);
             results.push(result);
             if (result.passed && result.ms > 0 && result.ms <= 120_000) timings.set(file, result.ms);
           }
           completedTests.add(file);
         }
       }));
-      checkpoint();
+      if (executed) checkpoint();
       if (results.some(result => !result.passed)) break;
     }
     if ((plan.full || plan.waves.length) && results.every(result => result.passed)) {

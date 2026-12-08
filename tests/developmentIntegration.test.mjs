@@ -107,6 +107,25 @@ test('real failed assertion is repaired once using the existing recovery runner 
   assert.equal(f.git('diff', '--name-only'), '');
 });
 
+test('full verification honors native package tests without loading tsx', t => {
+  const f = fixture(t);
+  f.put('a.mjs', 'export const a = 10;\n');
+  f.put('b.mjs', 'export const b = 20;\n');
+  const nativeTests = ['tests/native-first.test.mjs', 'tests/native-second.test.mjs'];
+  for (const file of nativeTests) {
+    f.put(file, "import assert from 'node:assert/strict'; assert.ok(process.env.NODE_TEST_CONTEXT);\n");
+  }
+  const pkg = JSON.parse(readFileSync(join(f.root, 'package.json'), 'utf8'));
+  pkg.scripts.test = `node --test ${nativeTests.join(' ')}`;
+  f.put('package.json', JSON.stringify(pkg));
+
+  const result = f.run('turbo', ['verify', f.base]);
+  assert.equal(result.status, 0, result.stderr + result.stdout);
+  const checkpoint = JSON.parse(readFileSync(join(f.root, '.git/zero-development/latest.json'), 'utf8'));
+  assert.equal(checkpoint.plan.full, true);
+  assert.deepEqual(checkpoint.results.filter(check => nativeTests.includes(check.label) && check.passed).map(check => check.label).sort(), nativeTests);
+});
+
 test('dirty and stale receipts fail before overwriting local work; missing tsx still blocks application tests', t => {
   const f = fixture(t);
   const prepared = f.prepare(); const review = f.save('review.json', prepared.reviewJson);
