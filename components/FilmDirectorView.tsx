@@ -1597,7 +1597,7 @@ export function FilmDirectorView({
         return;
       }
       if (isCurrentProduction() && !abortController.signal.aborted) {
-        setProductionWarnings([...new Set([...directorRunWarnings,...result.warnings,...(!checkpointSaved ? ['Lokale MP4-Sicherung nicht verfügbar. Bitte die fertige Datei jetzt speichern oder teilen.'] : [])])]);
+        setProductionWarnings([...new Set([...directorRunWarnings,...result.warnings,...(!checkpointSaved ? ['Dieser Export wurde nicht im privaten Browserspeicher gesichert. Bitte die fertige Datei jetzt speichern oder teilen.'] : [])])]);
         setDownloadFallbackAvailable(false);
         setProductionVideo(result.video);
         setProductionProgress({ percent: 100, label: checkpointSaved ? 'MP4 geprüft und lokal gesichert' : 'MP4 geprüft · nur aktuelle Vorschau', stage: 'complete' });

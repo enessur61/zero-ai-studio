@@ -52,6 +52,37 @@ function validManifest(value: unknown, project: ExportProjectIdentity): value is
     Array.isArray(m.hashes) && m.hashes.length === Math.ceil(m.sizeBytes / BLOCK) &&
     m.hashes.every(h => typeof h === 'string' && /^[a-f0-9]{64}$/.test(h));
 }
+
+/** Validate the small manifest before opening any media ranges. A missing or
+ * corrupt entry is replaceable. An unreadable entry must not be overwritten. */
+async function readCheckpointManifest(root: CheckpointDirectory, owner: ExportProjectIdentity, signal: AbortSignal) {
+  let file: Blob;
+  try {
+    const handle = await awaitVideoRead(() => root.getFileHandle(NAME), signal);
+    file = await awaitVideoRead(() => handle.getFile(), signal);
+  } catch (error) {
+    throwIfVideoAborted(signal);
+    if (error && typeof error === 'object' && 'name' in error && error.name === 'NotFoundError') return undefined;
+    throw error;
+  }
+  if (file.size <= PREFIX || file.size > MAX_VIDEO_EXPORT_BYTES + MAX_HEADER + PREFIX) return undefined;
+  const prefix = await readVideoBlobRange(file, 0, PREFIX, signal);
+  if (prefix.byteLength !== PREFIX) return undefined;
+  const headerLength = new DataView(prefix.buffer).getUint32(0);
+  const mediaOffset = PREFIX + headerLength;
+  if (headerLength < 1 || headerLength > MAX_HEADER || mediaOffset >= file.size) return undefined;
+  const header = await readVideoBlobRange(file, PREFIX, mediaOffset, signal);
+  if (header.byteLength !== headerLength) return undefined;
+  const digest = new Uint8Array(await awaitVideoRead(() => crypto.subtle.digest('SHA-256', header.buffer as ArrayBuffer), signal));
+  throwIfVideoAborted(signal);
+  if (!digest.every((byte, i) => byte === prefix[i + 4])) return undefined;
+  let manifest: unknown;
+  try { manifest = JSON.parse(new TextDecoder().decode(header.buffer as ArrayBuffer)); }
+  catch { return undefined; }
+  if (!validManifest(manifest, owner) || file.size !== mediaOffset + manifest.sizeBytes) return undefined;
+  return { file, manifest, mediaOffset };
+}
+
 async function chunkHash(blob: Blob, offset: number, signal?: AbortSignal): Promise<string> {
   throwIfVideoAborted(signal);
   const bytes = await readVideoBlobRange(blob, offset, offset + BLOCK, signal);
@@ -96,6 +127,12 @@ export function createVideoExportCheckpointStore(directory = browserDirectory) {
         try {
           const root = await awaitVideoRead(directory, activeRead);
           if (!root || ticket !== epoch) return false;
+          if (!directorResume) {
+            const previous = await readCheckpointManifest(root, owner, activeRead);
+            // Keep the normal resume target for this revision. Manual exports
+            // still retain their validated Blob for the current share/download.
+            if (previous?.manifest.directorResume) return false;
+          }
           const hashes: string[] = [];
           for (let offset = 0; offset < video.sizeBytes; offset += BLOCK) hashes.push(await chunkHash(video.blob, offset, activeRead));
           const manifest: Manifest = { format: 1, project: owner, sizeBytes: video.sizeBytes, durationSec: video.durationSec,
@@ -135,21 +172,10 @@ export function createVideoExportCheckpointStore(directory = browserDirectory) {
         try {
           const root = await awaitVideoRead(directory, activeRead);
           if (!root) return undefined;
-          const handle = await awaitVideoRead(() => root.getFileHandle(NAME), activeRead);
-          const file = await awaitVideoRead(() => handle.getFile(), activeRead);
-          if (file.size <= PREFIX || file.size > MAX_VIDEO_EXPORT_BYTES + MAX_HEADER + PREFIX) return undefined;
-          const prefix = await readVideoBlobRange(file, 0, PREFIX, activeRead);
-          if (prefix.byteLength !== PREFIX) return undefined;
-          const headerLength = new DataView(prefix.buffer).getUint32(0);
-          if (headerLength < 1 || headerLength > MAX_HEADER || headerLength + PREFIX >= file.size) return undefined;
-          const header = await readVideoBlobRange(file, PREFIX, PREFIX + headerLength, activeRead);
-          if (header.byteLength !== headerLength) return undefined;
-          const digest = new Uint8Array(await awaitVideoRead(() => crypto.subtle.digest('SHA-256', header.buffer as ArrayBuffer), activeRead));
-          throwIfVideoAborted(activeRead);
-          if (!digest.every((byte, i) => byte === prefix[i + 4])) return undefined;
-          const manifest: unknown = JSON.parse(new TextDecoder().decode(header.buffer as ArrayBuffer));
-          if (!validManifest(manifest, owner) || file.size !== PREFIX + headerLength + manifest.sizeBytes) return undefined;
-          const blob = file.slice(PREFIX + headerLength, file.size, 'video/mp4');
+          const checkpoint = await readCheckpointManifest(root, owner, activeRead);
+          if (!checkpoint) return undefined;
+          const { file, manifest, mediaOffset } = checkpoint;
+          const blob = file.slice(mediaOffset, file.size, 'video/mp4');
           for (let i = 0; i < manifest.hashes.length; i++) {
             if (await chunkHash(blob, i * BLOCK, activeRead) !== manifest.hashes[i]) return undefined;
           }

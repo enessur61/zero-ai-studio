@@ -10,13 +10,19 @@ const video = { blob: new Blob([bytes], { type: 'video/mp4' }), sizeBytes: bytes
   hasAudioTrack: true, audioTrackMetadataVerified: true, videoDecodeVerified: true, audioPlaybackVerified: false as const,
   fullSceneClipsUsed: true, subtitleSrt: '1\n00:00:00,000 --> 00:00:01,000\nHallo\n',
   mp4Recovery: { width: 1080, height: 1920, allowRecorderLeadIn: false, useVideoPresentationEnd: false } };
+const strictResume = {
+  intent: JSON.stringify(['director-full-clip-v1', 'qwen', false, true, true, true, false]),
+  warnings: ['Lippensynchronisation unbestätigt.'],
+};
+const alternateBlob = new Blob(['alternate test payload'], { type: 'video/mp4' });
+const alternateVideo = { ...video, blob: alternateBlob, sizeBytes: alternateBlob.size, fullSceneClipsUsed: false };
 function fixture() {
   let file: Blob | undefined;
   let failWrite = false, writes = 0, aborts = 0;
   const root = {
     async getFileHandle(_name: string, options?: { create?: boolean }) {
-      if (!file && !options?.create) throw Error('missing');
-      return { async getFile() { if (!file) throw Error('missing'); return file; }, async createWritable() {
+      if (!file && !options?.create) throw new DOMException('missing', 'NotFoundError');
+      return { async getFile() { if (!file) throw new DOMException('missing', 'NotFoundError'); return file; }, async createWritable() {
         const parts: Blob[] = [];
         return { async write(blob: Blob) { writes++; if (failWrite) throw Error('quota'); parts.push(blob); },
           async close() { file = new Blob(parts); }, async abort() { aborts++; } };
@@ -78,19 +84,71 @@ test('unsupported OPFS and explicit abort are safe', async () => {
 });
 
 
-test('full Director checkpoint preserves bounded intent and warnings; alternate or old export cannot acquire it',async()=>{
- const f=fixture(),store=createVideoExportCheckpointStore(async()=>f.root);
- const intent=JSON.stringify(['director-full-clip-v1','qwen',false,true,true,true,false]);
- const metadata={intent,warnings:['Lippensynchronisation unbestätigt.']};
- assert.equal(await store.save(project,video,undefined,metadata),true);
- metadata.warnings.push('later mutation');
- assert.deepEqual((await store.read(project))?.manifest.directorResume,{intent,warnings:['Lippensynchronisation unbestätigt.']});
- assert.equal(await store.save(project,{...video,fullSceneClipsUsed:false},undefined,metadata),true);
- assert.equal((await store.read(project))?.manifest.directorResume,undefined);
- assert.equal(await store.save(project,video,undefined,{intent,warnings:['x'.repeat(1501)]}),true);
- assert.equal((await store.read(project))?.manifest.directorResume,undefined);
- assert.equal(await store.save(project,video),true);
- assert.equal((await store.read(project))?.manifest.directorResume,undefined);
+test('alternate or untagged exports cannot replace the regular Director checkpoint for the same revision', async () => {
+  const f = fixture(), store = createVideoExportCheckpointStore(async () => f.root);
+  const metadata = { ...strictResume, warnings: [...strictResume.warnings] };
+  assert.equal(await store.save(project, video, undefined, metadata), true);
+  const original = f.file!;
+  metadata.warnings.push('later mutation');
+
+  assert.equal(await store.save(project, alternateVideo), false);
+  assert.equal(await store.save(project, alternateVideo, undefined, metadata), false);
+  assert.equal(await store.save(project, video, undefined, { ...metadata, warnings: ['x'.repeat(1501)] }), false);
+  assert.equal(await store.save(project, video), false);
+  const unavailableRead = createVideoExportCheckpointStore(async () => ({
+    ...f.root,
+    async getFileHandle(name, options) {
+      if (!options?.create) throw new DOMException('temporary read failure', 'NotReadableError');
+      return f.root.getFileHandle(name, options);
+    },
+  }));
+  assert.equal(await unavailableRead.save(project, alternateVideo), false);
+  assert.equal(f.file, original);
+  assert.equal(f.writes, 2);
+
+  const afterReload = createVideoExportCheckpointStore(async () => f.root);
+  const restored = await afterReload.read(project);
+  assert.deepEqual(restored?.manifest.directorResume, strictResume);
+  assert.deepEqual(new Uint8Array(await restored!.blob.arrayBuffer()), bytes);
+});
+
+test('same-slot protection reads only the prefix and manifest and allows a regular replacement', async () => {
+  const f = fixture(), store = createVideoExportCheckpointStore(async () => f.root);
+  assert.equal(await store.save(project, video, undefined, strictResume), true);
+  const original = f.file!;
+  const headerLength = new DataView(await original.slice(0, 4).arrayBuffer()).getUint32(0);
+  const tracked = new Blob([original]);
+  const ranges: Array<[number | undefined, number | undefined]> = [];
+  tracked.slice = (start?, end?, type?) => {
+    ranges.push([start, end]);
+    return Blob.prototype.slice.call(tracked, start, end, type);
+  };
+  f.file = tracked;
+  assert.equal(await store.save(project, alternateVideo), false);
+  assert.deepEqual(ranges, [[0, 36], [36, 36 + headerLength]]);
+  const replacement = { ...alternateVideo, fullSceneClipsUsed: true };
+  assert.equal(await store.save(project, replacement, undefined, strictResume), true);
+  assert.equal((await store.read(project))?.blob.size, replacement.sizeBytes);
+});
+
+test('the last-export slot still accepts another project or revision and replaces a corrupt header', async () => {
+  for (const other of [{ ...project, id: 'episode-b' }, { ...project, version: 4 }]) {
+    const f = fixture(), store = createVideoExportCheckpointStore(async () => f.root);
+    assert.equal(await store.save(project, video, undefined, strictResume), true);
+    assert.equal(await store.save(other, alternateVideo), true);
+    assert.equal(await store.read(project), undefined);
+    assert.equal((await store.read(other))?.blob.size, alternateVideo.sizeBytes);
+  }
+  const f = fixture(), store = createVideoExportCheckpointStore(async () => f.root);
+  assert.equal(await store.save(project, video, undefined, strictResume), true);
+  const stored = f.file!;
+  const digestByte = new Uint8Array(await stored.slice(4, 5).arrayBuffer());
+  digestByte[0] ^= 1;
+  f.file = new Blob([stored.slice(0, 4), digestByte, stored.slice(5)]);
+  assert.equal(await store.save(project, alternateVideo), true);
+  const restored = await store.read(project);
+  assert.equal(restored?.blob.size, alternateVideo.sizeBytes);
+  assert.equal(restored?.manifest.directorResume, undefined);
 });
 
 test('storyboard checkpoint keeps its resume tag and cannot label an all-clip export', async () => {
@@ -100,8 +158,8 @@ test('storyboard checkpoint keeps its resume tag and cannot label an all-clip ex
   const restored = await store.read(project);
   assert.equal(restored?.manifest.fullSceneClipsUsed, false);
   assert.deepEqual(restored?.manifest.directorResume, metadata);
-  assert.equal(await store.save(project, video, undefined, metadata), true);
-  assert.equal((await store.read(project))?.manifest.directorResume, undefined);
+  assert.equal(await store.save(project, video, undefined, metadata), false);
+  assert.deepEqual((await store.read(project))?.manifest.directorResume, metadata);
 });
 
 // A suspended file read may never settle until Safari resumes it. The queue
@@ -124,6 +182,22 @@ async function bounded<T>(promise: Promise<T>): Promise<T> {
   try { return await Promise.race([promise, new Promise<never>((_, reject) => { timer = setTimeout(() => reject(Error('Checkpoint queue remained blocked')), 500); })]); }
   finally { if (timer !== undefined) clearTimeout(timer); }
 }
+test('cancellation during the alternate save header check cannot overwrite the regular export', async () => {
+  const f = fixture(), store = createVideoExportCheckpointStore(async () => f.root);
+  assert.equal(await store.save(project, video, undefined, strictResume), true);
+  const original = f.file!;
+  const stall = stalledBlob(original), controller = new AbortController();
+  f.file = stall.blob;
+  const pending = store.save(project, alternateVideo, controller.signal);
+  await bounded(stall.started);
+  controller.abort();
+  await assert.rejects(bounded(pending), { name: 'AbortError' });
+  f.file = original;
+  assert.deepEqual((await bounded(store.read(project)))?.manifest.directorResume, strictResume);
+  stall.finish(new ArrayBuffer(36));
+  assert.equal(f.file, original);
+  assert.equal(f.writes, 2);
+});
 test('cancelled MP4 read frees the queue and retains the exact previous export', async () => {
   const f = fixture(), store = createVideoExportCheckpointStore(async () => f.root);
   assert.equal(await store.save(project, video), true);

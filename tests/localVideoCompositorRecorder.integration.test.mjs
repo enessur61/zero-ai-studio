@@ -426,7 +426,8 @@ try {
     // presentation endpoint even if there is 200 ms of trailing AAC.
     let checkpointBlob;
     const checkpointDirectory = async () => ({
-      async getFileHandle() {
+      async getFileHandle(_name, options) {
+        if (!checkpointBlob && !options?.create) throw new DOMException('missing checkpoint', 'NotFoundError');
         return {
           async getFile() { return checkpointBlob; },
           async createWritable() {
