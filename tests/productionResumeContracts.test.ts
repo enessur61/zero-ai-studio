@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createLazyReadinessCheck } from '../src/zero/core/lazyReadiness.ts';
 import { prepareDirectorClipIdentity, resolvePendingClipPrompt } from '../src/zero/memory/clipPromptIdentity.ts';
-import { productionSignature, productionArchiveId } from '../lib/productionSignature.ts';
+import { productionSignature, productionArchiveId, productionMediaDigest } from '../lib/productionSignature.ts';
 import { findCompleteArchivedClip } from '../lib/fullSceneClips.ts';
 import { buildDirectorModelPrompt } from '../lib/directorMotionPrompt.ts';
 import { prepareMotionPrompt } from '../lib/clipQuality.ts';
@@ -163,4 +163,49 @@ test('a later unknown clip reservation blocks missing-work preflight unless its 
   await assertNoUnresolvedClipReservations('p', scenes, [], undefined, storage);
   const controller = new AbortController(); controller.abort();
   await assert.rejects(assertNoUnresolvedClipReservations('p', scenes, [], controller.signal, storage), { name: 'AbortError' });
+});
+
+test('cancelling clip identity during a stalled reference read releases the production without hashing later audio', async () => {
+  const controller = new AbortController();
+  const image = new Blob(['image']);
+  const audio = new Blob(['audio']);
+  let entered!: () => void, deliver!: (bytes: ArrayBuffer) => void;
+  const started = new Promise<void>(resolve => { entered = resolve; });
+  image.arrayBuffer = () => new Promise(resolve => { deliver = resolve; entered(); });
+  audio.arrayBuffer = async () => assert.fail('cancelled identity must not read audio');
+  const pending = prepareDirectorClipIdentity({ model: 'ltx25audio', prompt: 'old', durationSec: 8, seed: 2, image, audio }, 'new', new Set(['old']), controller.signal);
+  await started;
+  controller.abort();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await assert.rejects(Promise.race([pending, new Promise<never>((_, reject) => { timer = setTimeout(() => reject(Error('identity stalled')), 500); })]), { name: 'AbortError' });
+  } finally { clearTimeout(timer); deliver(new Uint8Array([1]).buffer); }
+});
+
+test('clip identity snapshots reference bytes and authored variants before the first asynchronous read', async () => {
+  const original = new Blob(['original']);
+  const originalBytes = await original.arrayBuffer();
+  const changed = new Blob(['changed']);
+  let entered!: () => void, deliver!: (bytes: ArrayBuffer) => void;
+  const started = new Promise<void>(resolve => { entered = resolve; });
+  original.arrayBuffer = () => new Promise(resolve => { deliver = resolve; entered(); });
+  const base = { model: 'ltx23', prompt: 'old', durationSec: 8, seed: 42, image: original };
+  const historical = new Set(['old']);
+  const pending = prepareDirectorClipIdentity(base, 'new', historical);
+  await started;
+  base.image = changed; base.seed = 99; base.durationSec = 9;
+  historical.clear(); historical.add('unreviewed');
+  deliver(originalBytes);
+  const identity = await pending;
+  const expected = await prepareDirectorClipIdentity({ model: 'ltx23', prompt: 'old', durationSec: 8, seed: 42, image: new Blob(['original']) }, 'new', new Set(['old']));
+  assert.equal(identity.input.image, original);
+  assert.equal(identity.input.seed, 42);
+  assert.equal(identity.input.durationSec, 8);
+  assert.equal(identity.signature, expected.signature);
+  assert.deepEqual(await identity.archiveSignatures(), await expected.archiveSignatures());
+  assert.equal((await identity.exactInput((await expected.archiveSignatures())[1]))?.prompt, 'old');
+  assert.ok(Object.isFrozen(identity.input));
+  const unreviewed = await productionSignature({ model: 'ltx23', prompt: 'unreviewed', durationSec: 8, seed: 42,
+    image: await productionMediaDigest(new Blob(['original'])), audio: null });
+  assert.equal(await identity.exactInput(unreviewed), undefined);
 });
