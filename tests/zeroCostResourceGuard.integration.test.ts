@@ -294,10 +294,10 @@ try {
   const legacyInput = { ...base, resourceType: 'video' as const, idempotencyKey: 'legacy-cloudflare-key', payload: { prompt: 'old' } };
   const old = await reserveZeroCostResourceOperationWithPool(poolA, legacyInput, rateEnv, migrationNow);
   await finishZeroCostResourceOperationWithPool(poolA, old.operation.operationId, old.leaseToken!, old.operation.leaseGeneration!, 'UNKNOWN', migrationNow);
-  const replay = await reserveZeroCostResourceOperationWithPool(poolB, { ...legacyInput, idempotencyKey: 'scoped-cloudflare-key', legacyIdempotencyKey: legacyInput.idempotencyKey }, rateEnv, migrationNow);
-  assert.equal(replay.operation.operationId, old.operation.operationId);
-  assert.equal(replay.operation.status, 'UNKNOWN');
-  assert.equal(replay.leaseToken, null);
+  const legacyReplay = await reserveZeroCostResourceOperationWithPool(poolB, { ...legacyInput, idempotencyKey: 'scoped-cloudflare-key', legacyIdempotencyKey: legacyInput.idempotencyKey }, rateEnv, migrationNow);
+  assert.equal(legacyReplay.operation.operationId, old.operation.operationId);
+  assert.equal(legacyReplay.operation.status, 'UNKNOWN');
+  assert.equal(legacyReplay.leaseToken, null);
   await assert.rejects(() => reserveZeroCostResourceOperationWithPool(poolB, { ...legacyInput, idempotencyKey: 'scoped-cloudflare-key-other', legacyIdempotencyKey: legacyInput.idempotencyKey, payload: { prompt: 'changed' } }, rateEnv, migrationNow), code('IDEMPOTENCY_CONFLICT'));
   const newEnv = { ...rateEnv, ZERO_RESOURCE_VIDEO_PER_MINUTE_LIMIT: '1000' };
   const scopedA = await reserveZeroCostResourceOperationWithPool(poolA, { ...legacyInput, idempotencyKey: 'scope-a-new-key', legacyIdempotencyKey: 'absent-parent-key', payload: { prompt: 'a' } }, newEnv, migrationNow);
