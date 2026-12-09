@@ -68,16 +68,27 @@ export async function resolvePendingClipPrompt(
   return undefined;
 }
 
-/** Search a current cut identity first, then its precisely reconstructed
- * historical duration. A historical archive is only reusable after the caller
- * reviews its full current frame coverage. A failed review is not an archive
- * miss, and the historical input is never returned as a fresh work request. */
 interface CutIdentity<T> {
   input: T;
   signature: string;
   archiveSignatures(): Promise<readonly string[]>;
   exactInput(signature: string): Promise<T | undefined>;
 }
+
+/** Reconstruct text-only inputs solely for archive and pending-job lookup. */
+export function unreferencedDirectorCutInputs<M extends string>(
+  { model, prompt, seed }: { model: M; prompt: string; seed: number },
+  { requestSec, legacyRequestSec }: { requestSec: number; legacyRequestSec: number },
+) {
+  const current = { model, prompt, seed, durationSec: requestSec, image: undefined, audio: undefined };
+  const historical = async () => legacyRequestSec === requestSec ? undefined : { ...current, durationSec: legacyRequestSec };
+  return { current, historical };
+}
+
+/** Search a current cut identity first, then its precisely reconstructed
+ * historical duration. A historical archive is only reusable after the caller
+ * reviews its full current frame coverage. A failed review is not an archive
+ * miss, and the historical input is never returned as a fresh work request. */
 export async function locateDirectorCutIdentity<T>(
   current: T, identify: (input: T) => Promise<CutIdentity<T>>,
   lookup: (signatures: readonly string[]) => Promise<string | undefined>,

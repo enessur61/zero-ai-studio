@@ -2,7 +2,7 @@ import { DATA_FILM_EXAMPLE, isDataFilmIdea, parseDataFilmIdea } from '../lib/dat
 import { videoExportCheckpoint } from '../lib/videoExportCheckpoint.ts';
 import { directorResumeIntent, recoverDirectorExport } from '../lib/directorExportResume.mjs';
 import { createLazyReadinessCheck } from '../src/zero/core/lazyReadiness.ts';
-import { prepareDirectorClipIdentity, locateDirectorCutIdentity, resolveDirectorPendingCut } from '../src/zero/memory/clipPromptIdentity.ts';
+import { prepareDirectorClipIdentity, locateDirectorCutIdentity, resolveDirectorPendingCut, unreferencedDirectorCutInputs } from '../src/zero/memory/clipPromptIdentity.ts';
 import { checkDirectorRenderPrerequisites } from '../src/zero/evolution/exportReadiness.ts';
 import { createRoleJobJournal } from '../src/zero/memory/roleJobJournal.ts';
 import { linkedRoleTakeMatches, matchesQwenRoleTake } from '../src/zero/memory/roleTakeIdentity.ts';
@@ -1415,37 +1415,40 @@ export function FilmDirectorView({
               const journal = createDirectorClipJournal(project.id, scene.id);
               const pending = journal.read();
               const prior = previous ?? new Map<string, string>();
-              const { requestSec: durationSec, legacyRequestSec } = cutFor(scene);
+              const cut = cutFor(scene);
+              const { requestSec: durationSec, legacyRequestSec } = cut;
               const savedSceneClip = assets.some(asset => asset.projectId === project.id && asset.sceneId === scene.id);
               const mayRecoverUnreferencedCast = (pending?.model === 'ltx23' || (!pending && savedSceneClip)) &&
                 sendClipReferences && (!wantsLipSync || !describeDirectorSpeechShot(scene, true).hasCharacterDialogue) &&
                 wasUnreferencedEnsembleCut(project.scenes, scene, project.id, prior);
-              // Older ensemble cuts did not have a contact sheet. Use that
-              // exact input only to verify an existing archive or reservation.
-              const identifyLegacy = () => identifyClip(scene, {
-                model: 'ltx23',
+              // An ensemble cut may predate its portrait sheet or the new
+              // frame coverage rule. Check both lengths for existing work.
+              const unreferencedInputs = () => unreferencedDirectorCutInputs({
+                model: 'ltx23' as const,
                 prompt: buildDirectorModelPrompt(scene, false, false).prompt,
                 seed: sceneCharacterSeed(scene.characterIds ?? [], scene.id),
-                durationSec: legacyRequestSec,
-                image: undefined,
-                audio: undefined,
-              }, signal);
-              const reportLegacy = (archived: boolean) => {
+              }, cut);
+              const identify = (candidate: ClipInput) => identifyClip(scene, candidate, signal);
+              const reportUnreferenced = (archived: boolean) => {
                 const source = archived ? 'Bestehender KI-Clip' : 'Gespeicherter KI-Auftrag';
                 recordProductionWarning(`${scene.title} · ${source} ohne Figurenporträt-Referenz. Gesichtskonsistenz ist nicht bestätigt.`);
               };
-              const findLegacyArchive = async () => {
-                const legacy = await identifyLegacy();
-                const archive = await lookupArchive(await legacy.archiveSignatures());
-                if (archive) reportLegacy(true);
+              const findUnreferencedArchive = async () => {
+                const { current, historical } = unreferencedInputs();
+                const { archive } = await locateDirectorCutIdentity<ClipInput>(
+                  current, identify, lookupArchive, historical, signal,
+                );
+                if (archive) reportUnreferenced(true);
                 return archive;
               };
               if (pending && mayRecoverUnreferencedCast) {
-                const legacy = await identifyLegacy();
-                const input = await legacy.exactInput(pending.signature);
+                const { current, historical } = unreferencedInputs();
+                const input = await resolveDirectorPendingCut<ClipInput>(
+                  pending.signature, current, identify, historical, signal,
+                );
                 if (input) {
                   const archive = await lookupArchive([pending.signature]);
-                  reportLegacy(Boolean(archive));
+                  reportUnreferenced(Boolean(archive));
                   if (archive) {
                     journal.clear(pending.signature);
                     return archive;
@@ -1461,7 +1464,7 @@ export function FilmDirectorView({
                 } catch (error) {
                   signal?.throwIfAborted();
                   if (!pending && mayRecoverUnreferencedCast) {
-                    const archive = await findLegacyArchive();
+                    const archive = await findUnreferencedArchive();
                     if (archive) return archive;
                   }
                   throw error;
@@ -1478,7 +1481,6 @@ export function FilmDirectorView({
                 historicalBase ??= prepareInput(scene, legacyRequestSec, reference, signal);
                 return forModel(await historicalBase, model);
               };
-              const identify = (candidate: ClipInput) => identifyClip(scene, candidate, signal);
               if (pending) {
                 const expected = forModel(base, pending.model);
                 if (!expected) throw new Error(`„${scene.title}“: Ein früherer Videoauftrag passt nicht zur aktuellen Modellwahl. Kein neuer Auftrag gestartet.`);
@@ -1495,7 +1497,7 @@ export function FilmDirectorView({
               const { selected, downgraded } = await selectClipTool(base, allowSeparateTrack, async candidate => {
                 const located = await locateDirectorCutIdentity(candidate, identify, lookupArchive, () => historicalFor(candidate.model), signal);
                 if (!located.archive && candidate.model === 'ltx23' && candidate.image && mayRecoverUnreferencedCast) {
-                  const previousArchive = await findLegacyArchive();
+                  const previousArchive = await findUnreferencedArchive();
                   if (previousArchive) return { ...located, archive: previousArchive };
                 }
                 return located;

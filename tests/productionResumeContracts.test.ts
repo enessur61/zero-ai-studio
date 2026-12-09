@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createLazyReadinessCheck } from '../src/zero/core/lazyReadiness.ts';
-import { prepareDirectorClipIdentity, resolvePendingClipPrompt, locateDirectorCutIdentity, resolveDirectorPendingCut } from '../src/zero/memory/clipPromptIdentity.ts';
+import { prepareDirectorClipIdentity, resolvePendingClipPrompt, locateDirectorCutIdentity, resolveDirectorPendingCut, unreferencedDirectorCutInputs } from '../src/zero/memory/clipPromptIdentity.ts';
 import { productionSignature, productionArchiveId, productionMediaDigest } from '../lib/productionSignature.ts';
 import { findCompleteArchivedClip, ltxSceneCut, createSceneArchiveLookup } from '../lib/fullSceneClips.ts';
 import { buildDirectorModelPrompt } from '../lib/directorMotionPrompt.ts';
@@ -105,6 +105,33 @@ test('pre-ensemble video reservations and archives require the exact unreference
     variants.prompt, variants.historicalPrompts, cancelled.signal);
   cancelled.abort();
   await assert.rejects(identity.exactInput(previous), { name: 'AbortError' });
+});
+
+test('a later portrait does not hide signed unreferenced ensemble cuts at either frame-plan duration', async () => {
+  const cut = ltxSceneCut(1.1, 27 / 24);
+  const base = { model: 'ltx23', prompt: 'Elias und Mara wenden sich zum Fenster.', seed: 42 };
+  const { current, historical } = unreferencedDirectorCutInputs(base, cut);
+  const identify = <T extends typeof base & { durationSec: number; image?: Blob }>(input: T) =>
+    prepareDirectorClipIdentity(input, input.prompt, new Set<string>());
+  for (const durationSec of [1.2, 1.1]) {
+    const saved = await identify({ ...base, durationSec });
+    const withPortrait = await identify({ ...base, durationSec, image: new Blob(['portrait']) });
+    assert.equal(await withPortrait.exactInput(saved.signature), undefined);
+    const resumed = await resolveDirectorPendingCut(saved.signature, current, identify, historical);
+    assert.equal(resumed?.durationSec, durationSec);
+    assert.equal(resumed.image, undefined);
+    const id = await productionArchiveId('episode', 'ensemble', saved.signature);
+    const assets = [{ id, projectId: 'episode', sceneId: 'ensemble', productionSignature: saved.signature }];
+    const lookup = createSceneArchiveLookup(assets, async () => assets,
+      (signature, records) => findCompleteArchivedClip('episode',
+        { id: 'ensemble', title: 'Ensemble', durationSec: cut.requiredDurationSec, productionSignature: signature },
+        records, undefined, async () => 1.2));
+    const result = await locateDirectorCutIdentity(current, identify, lookup, historical);
+    assert.equal(result.archive, '/api/projects/episode/videos/' + id);
+    assert.equal(result.input.durationSec, durationSec);
+  }
+  const equalCuts = unreferencedDirectorCutInputs(base, ltxSceneCut(8, 8));
+  assert.equal(await equalCuts.historical(), undefined);
 });
 
 test('measured media padding of one export frame is reusable without expanding the authored shot', async () => {
