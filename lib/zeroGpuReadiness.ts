@@ -1,6 +1,6 @@
 import { awaitProviderResponse, discardProviderResponse, readProviderMedia } from '../src/zero/core/providerStream.ts';
 import { ZeroGpuContractUnavailableError, ZeroGpuProductionPausedError, type ZeroGpuProviderLabel } from './zeroGpuDiagnostics.ts';
-import { zeroGpuQuotaRequirement, type ZeroGpuQuotaModel } from './zeroGpuQuotaPolicy.ts';
+import { zeroGpuQuotaRequirement, ZERO_GPU_PRE_SUBMISSION_REJECTION_HEADER, type ZeroGpuQuotaModel } from './zeroGpuQuotaPolicy.ts';
 
 // Public metadata and job acknowledgement bodies are not media. A malformed
 // or truncated response is uncertainty, never proof that a different model
@@ -30,6 +30,7 @@ export function zeroGpuRequest(active: AbortSignal, fetcher: typeof fetch, provi
     try { response = await awaitProviderResponse(() => fetcher(url, { ...init, credentials: 'omit', redirect: 'error', signal: active, cache: 'no-store' }), active); }
     catch (error) {
       active.throwIfAborted();
+      if (error instanceof ZeroGpuProductionPausedError && error.submissionRejected) throw error;
       throw new Error(provider + ': Netzwerk-/Browserzugriff fehlgeschlagen; kein automatischer Neuversuch.', { cause: error });
     }
     if (active.aborted) { discardProviderResponse(response); active.throwIfAborted(); }
@@ -54,7 +55,8 @@ function encodeBase64(bytes: Uint8Array): string {
 }
 
 export function zeroGpuServerFetcher(model: ZeroGpuQuotaModel, fetcher: typeof fetch): typeof fetch {
-  return async (target, init = {}) => {
+  return async (target, init: RequestInit = {}) => {
+    init.signal?.throwIfAborted();
     const headers = new Headers(init.headers);
     if (headers.has('authorization')) throw new Error('ZeroGPU-Zugangsdaten dürfen nicht vom Browser übergeben werden.');
     const method = (init.method ?? 'GET').toUpperCase();
@@ -70,7 +72,8 @@ export function zeroGpuServerFetcher(model: ZeroGpuQuotaModel, fetcher: typeof f
       contentType: method === 'POST' ? request.headers.get('content-type') : null,
       bodyBase64: method === 'POST' ? encodeBase64(new Uint8Array(await request.arrayBuffer())) : null,
     };
-    return fetcher('/api/zero-gpu/provider', {
+    init.signal?.throwIfAborted();
+    const response = await fetcher('/api/zero-gpu/provider', {
       method: 'POST',
       credentials: 'same-origin',
       headers: { 'content-type': 'application/json' },
@@ -79,6 +82,22 @@ export function zeroGpuServerFetcher(model: ZeroGpuQuotaModel, fetcher: typeof f
       signal: init.signal,
       cache: 'no-store',
     });
+    if (init.signal?.aborted) { discardProviderResponse(response); init.signal.throwIfAborted(); }
+    // This marker is authoritative only on the same-origin proxy response for
+    // a generation POST. Unknown upstream failures keep their journals intact.
+    const rejection = response.headers.get(ZERO_GPU_PRE_SUBMISSION_REJECTION_HEADER);
+    if (method === 'POST' && /^\/gradio_api\/call\/[A-Za-z0-9_]+$/.test(new URL(request.url).pathname) &&
+        ((response.status === 403 && rejection === 'quota') ||
+         ((response.status === 403 || response.status === 503) && rejection === 'unverified'))) {
+      discardProviderResponse(response);
+      throw new ZeroGpuProductionPausedError(
+        rejection === 'quota'
+          ? 'ZERO hat den Auftrag vor der Übermittlung durch die kostenlose Kontingentprüfung gesperrt. Episode kann nach erneuter Prüfung fortgesetzt werden.'
+          : 'ZERO konnte das kostenlose Kontingent vor der Übermittlung nicht verifizieren. Kein Auftrag gestartet.',
+        rejection === 'quota' ? 'quota' : 'unknown', true,
+      );
+    }
+    return response;
   };
 }
 

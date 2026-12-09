@@ -457,3 +457,30 @@ for (const [label, result, released] of [
     assert.deepEqual(journal.read(), released ? undefined : { eventId: 'accepted-voice' });
   });
 }
+
+test('server-side quota pause releases only a never-submitted role and permits one later explicit take', async () => {
+  const values = new Map<string, string>();
+  const storage = { getItem: (key: string) => values.get(key) ?? null, setItem: (key: string, value: string) => { values.set(key, value); }, removeItem: (key: string) => { values.delete(key); } };
+  const journal = await createRoleJobJournal('episode-quota-race', 'mara', 'Hier.', 'Vivian', storage);
+  let attempts = 0;
+  const responses = [Response.json(runtime), Response.json(info)];
+  await assert.rejects(generateQwenGermanTake('Hier.', 'Vivian', undefined, async (input, init) => {
+    if (init?.method === 'POST') {
+      attempts++;
+      assert.equal(String(input), call);
+      return new Response(null, { status: 403, headers: { 'x-zero-gpu-pre-submission-rejection': 'unverified' } });
+    }
+    return responses.shift()!;
+  }, journal), /Kontingent/);
+  assert.equal(attempts, 1);
+  assert.equal(journal.read(), undefined);
+  const resumed = await createRoleJobJournal('episode-quota-race', 'mara', 'Hier.', 'Vivian', storage);
+  const next = [Response.json(runtime), Response.json(info), Response.json({ event_id: 'after-reset' }), new Response(`event: complete\ndata: ${JSON.stringify([{ url: waveUrl }])}\n\n`), new Response(audiblePcmFixture())];
+  const result = await generateQwenGermanTake('Hier.', 'Vivian', undefined, async (_input, init) => {
+    if (init?.method === 'POST') attempts++;
+    return next.shift()!;
+  }, resumed);
+  assert.equal(result.size, audiblePcmFixture().length);
+  assert.equal(attempts, 2);
+  assert.equal(resumed.read()?.eventId, 'after-reset');
+});

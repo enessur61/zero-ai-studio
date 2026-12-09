@@ -292,3 +292,33 @@ test('result reader bounds individual events instead of rejecting a valid batch 
   await assert.rejects(readZeroGpuResult(new Response('event: heartbeat\ndata: '+ 'x'.repeat(256001)+'\n\n'),active),/zu groß/);
   await assert.rejects(readZeroGpuResult(new Response('event: complete\ndata: [42]'),active),/ohne Abschlussbestätigung/);
 });
+
+test('server quota rejection releases the never-submitted clip journal for an explicit later resume', async () => {
+  const director = directorFixture();
+  const blocked = fixture();
+  let callsToSubmission = 0;
+  await assert.rejects(generateZeroGpuVideo({ prompt: 'Move the actor' }, undefined, async (url, init) => {
+    if (String(url) === '/api/zero-gpu/provider') {
+      const request = JSON.parse(String(init?.body)) as { target: string; method: string };
+      if (request.method === 'POST' && request.target.endsWith('/call/generate_video')) {
+        callsToSubmission++;
+        return new Response(null, { status: 403, headers: { 'x-zero-gpu-pre-submission-rejection': 'quota' } });
+      }
+    }
+    return blocked.fetcher(url, init);
+  }, director.checkpoint), (e: unknown) => e instanceof ZeroGpuProductionPausedError && e.reason === 'quota' && e.submissionRejected);
+  assert.equal(callsToSubmission, 1);
+  assert.equal(blocked.calls.length, 2);
+  assert.equal(director.makeJournal().read(), undefined);
+  const next = fixture();
+  await generateZeroGpuVideo({ prompt: 'Move the actor' }, undefined, next.fetcher, director.checkpoint);
+  assert.equal(next.calls.filter(url => url.endsWith('/call/generate_video')).length, 1);
+  assert.equal(director.makeJournal().read()?.eventId, 'abc-123');
+});
+
+test('unmarked provider 403 keeps the uncertain clip journal blocked', async () => {
+  const director = directorFixture();
+  await assert.rejects(generateZeroGpuVideo({ prompt: 'Move the actor' }, undefined, fixture({ status: 403 }).fetcher, director.checkpoint), /HTTP 403/);
+  assert.ok(director.makeJournal().read());
+  assert.equal(director.makeJournal().read()?.eventId, undefined);
+});
