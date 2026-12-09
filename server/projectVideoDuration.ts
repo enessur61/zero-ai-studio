@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import type { Response } from 'express';
-import { MAX_LTX_SCENE_DURATION_SEC } from '../lib/fullSceneClips.ts';
+import { MAX_LTX_SCENE_DURATION_SEC, MAX_LTX_SOURCE_DURATION_SEC } from '../lib/fullSceneProduction.ts';
 import { isValidProjectVideoPayload } from './projectVideoStore.ts';
 
 const execFileAsync = promisify(execFile);
@@ -78,7 +78,7 @@ export async function checkProjectVideoDuration(
   source: ProjectVideoSource,
 ): Promise<DurationCheck> {
   if (!isValidProjectVideoPayload(payload, contentType)) return { status: 'invalid' };
-  const maxDuration = source === 'ltx' ? MAX_LTX_SCENE_DURATION_SEC : Infinity;
+  const maxDuration = source === 'ltx' ? MAX_LTX_SOURCE_DURATION_SEC : Infinity;
   if (activeProbes >= MAX_CONCURRENT_PROBES) return { status: 'busy' };
   activeProbes++;
 
@@ -126,7 +126,7 @@ export function rejectProjectVideo(res: Response, status: Exclude<DurationCheck[
   }
   return res.status(422).json({
     error: status === 'too-long'
-      ? `LTX-Animationsclips dürfen höchstens ${MAX_LTX_SCENE_DURATION_SEC} Sekunden lang sein.`
+      ? `LTX-Quellclip überschreitet ${MAX_LTX_SCENE_DURATION_SEC} Sekunden plus einen Exportframe. Die geplante Szene bleibt auf ${MAX_LTX_SCENE_DURATION_SEC} Sekunden begrenzt.`
       : 'Die Dauer des Videos konnte nicht bestätigt werden.',
   });
 }

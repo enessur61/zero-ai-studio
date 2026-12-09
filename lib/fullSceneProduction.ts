@@ -17,6 +17,9 @@ export interface ClipPreparationCounts {
 }
 
 export const MAX_LTX_SCENE_DURATION_SEC = LTX_SCENE_MAX_SECONDS;
+// The requested cut remains capped at 10s; decoded source media may include
+// one extra export frame. Share the same boundary with server archive probing.
+export const MAX_LTX_SOURCE_DURATION_SEC = MAX_LTX_SCENE_DURATION_SEC + 1 / VIDEO_EXPORT_FPS + 1e-6;
 
 /** LTX 2.3's published duration slider accepts 1–10 seconds in 0.1s steps. */
 export function ltx23ClipDuration(seconds: number): number {
@@ -41,7 +44,7 @@ export function ltxSceneCut(durationSec: number, frameDurationSec: number) {
 /** Container timing may include one output frame beyond the requested cut.
  * This is a bounded source-media allowance, never a longer LTX request or scene. */
 export function assertMeasuredLtxDuration(duration: number): void {
-  if (!Number.isFinite(duration) || duration <= 0 || duration > MAX_LTX_SCENE_DURATION_SEC + 1 / VIDEO_EXPORT_FPS + 1e-6) {
+  if (!Number.isFinite(duration) || duration <= 0 || duration > MAX_LTX_SOURCE_DURATION_SEC) {
     throw new Error('KI-Clip überschreitet die zulässige Quelldauer von 10 Sekunden plus einem Exportframe oder ist ungültig.');
   }
 }
