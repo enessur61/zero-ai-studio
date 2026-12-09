@@ -589,6 +589,8 @@
         "tests/archiveResumeIdentity.test.ts",
         "lib/videoExportCheckpoint.ts",
         "lib/videoValidation.ts",
+        "lib/sceneClipImport.ts",
+        "tests/sceneClipImport.test.ts",
         "tests/videoExportCheckpoint.test.ts",
         "lib/mixedActorAudio.ts",
         "tests/mixedActorAudio.test.mjs",
@@ -629,7 +631,8 @@
         "tests/omegaV8ProductionTools.test.mjs",
         "tests/zeroGpuResult.test.mjs",
         "tests/zeroGpuReadiness.test.mjs",
-        "tests/fullSceneProduction.test.mjs"
+        "tests/fullSceneProduction.test.mjs",
+        "tests/sceneClipImport.test.ts"
       ]
     },
     {
