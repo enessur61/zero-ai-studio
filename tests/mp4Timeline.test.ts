@@ -120,10 +120,19 @@ const audioLeadIn = fragmentedComposition([0, 0], false, 1, 2000, [0, 0], 59);
 await assert.rejects(inspectMp4Timeline(audioLeadIn), /beginnt nicht bei null/);
 const remuxedLeadIn = await inspectMp4Timeline(audioLeadIn, undefined, { allowRecorderLeadIn: true });
 assert.equal(remuxedLeadIn.audio?.presentationStartSec, 0.059);
+assert.equal(remuxedLeadIn.audio?.durationTicks, 2000, 'recorder lead-in is not counted as decoded samples');
 assertMp4TimelineMatches(remuxedLeadIn, 2, true);
-await assert.rejects(inspectMp4Timeline(fragmentedComposition([0, 0], false, 1, 2000, [0, 0], 121), undefined, {
+const shortRecorderDelay = await inspectMp4Timeline(fragmentedComposition([0, 0], false, 1, 2000, [0, 0], 200), undefined, {
   allowRecorderLeadIn: true,
-}), /beginnt nicht bei null/);
+});
+assert.equal(shortRecorderDelay.avStartDeltaSec, 0.2);
+assertMp4TimelineMatches(shortRecorderDelay, 2, true);
+await assert.rejects(inspectMp4Timeline(fragmentedComposition([0, 0], false, 1, 2000, [0, 0], 251), undefined, {
+  allowRecorderLeadIn: true,
+}), /Audio startet bei 251.0 ms \(zulässig: 250 ms\)/);
+await assert.rejects(inspectMp4Timeline(fragmented(true), undefined, {
+  allowRecorderLeadIn: true,
+}), /Lücke oder Überlappung/);
 const drifted = await inspectMp4Timeline(fragmentedComposition([0, 0], false, 1, 2000, [300, 300]));
 await assert.rejects(
   async () => assertMp4TimelineMatches(drifted, 2, true),

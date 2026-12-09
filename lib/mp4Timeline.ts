@@ -32,13 +32,14 @@ type Interval = { start: number; end: number };
 type Edit = { duration: number; mediaTime: number };
 type InternalTrack = {
   id: number; kind: 'vide' | 'soun'; scale: number; mdhdDuration: number; tkhdDuration: number;
-  codec: string | null; sampleCount: number; decodeEnd: number; intervals: Interval[];
+  codec: string | null; sampleCount: number; decodeStart: number; decodeEnd: number; intervals: Interval[];
   minOffset: number; maxOffset: number; edits: Edit[] | null;
 };
 const MAX_META = 64 * 1024 * 1024;
 const MAX_TRACK_SAMPLES = 250_000;
 const MAX_TOTAL_SAMPLES = 500_000;
 const MAX_EDITS = 1000;
+const MAX_RECORDER_LEAD_IN_SEC = 0.25;
 const u32 = (d: Uint8Array, o: number, e: number): number => {
   if (o < 0 || o + 4 > e) throw Error('MP4-Zeitfeld abgeschnitten.');
   return new DataView(d.buffer, d.byteOffset, d.byteLength).getUint32(o);
@@ -176,6 +177,7 @@ function appendInterval(track: InternalTrack, dts: number, duration: number, off
   const pts = dts + offset, end = pts + duration, decodeEnd = dts + duration;
   if (!Number.isSafeInteger(pts) || !Number.isSafeInteger(end) || !Number.isSafeInteger(decodeEnd) || duration <= 0) throw Error('MP4-Sample-Zeitintervall ist ungültig.');
   if (track.sampleCount >= MAX_TRACK_SAMPLES) throw Error('MP4-Track überschreitet das sichere 250.000-Sample-Zeitachsenlimit.');
+  if (!track.sampleCount) track.decodeStart = dts;
   track.intervals.push({ start: pts, end });
   track.sampleCount++;
   track.minOffset = Math.min(track.minOffset, offset);
@@ -273,10 +275,16 @@ function parseFragments(d: Uint8Array, moof: Box, tracks: Map<number, InternalTr
     const base = tz.v ? u64(d, tz.q + 4, tz.end) : u32(d, tz.q + 4, tz.end);
     if (tz.q + (tz.v ? 12 : 8) !== tz.end) throw Error('MP4-tfdt besitzt unerwartete Zusatzdaten.');
     // MediaRecorder may start its audio and canvas clocks a few milliseconds apart.
-    // The local AAC remux preserves that offset; the A/V boundary checks still apply.
-    const shortRecorderLeadIn = !track.sampleCount && allowRecorderLeadIn && base / track.scale <= 0.12;
+    // Both native MP4 and local AAC remux can preserve that offset. The
+    // presentation timeline and inter-fragment continuity checks still apply.
+    const shortRecorderLeadIn = !track.sampleCount && allowRecorderLeadIn && base / track.scale <= MAX_RECORDER_LEAD_IN_SEC;
     if (base !== track.decodeEnd && !shortRecorderLeadIn) {
-      if (!track.sampleCount) throw Error('MP4-fragmentierte Decode-Zeitachse beginnt nicht bei null.');
+      if (!track.sampleCount) {
+        const trackName = track.kind === 'soun' ? 'Audio' : 'Video';
+        const delayMs = (base / track.scale * 1000).toFixed(1);
+        const limitMs = allowRecorderLeadIn ? MAX_RECORDER_LEAD_IN_SEC * 1000 : 0;
+        throw Error(`MP4-fragmentierte Decode-Zeitachse beginnt nicht bei null. ${trackName} startet bei ${delayMs} ms (zulässig: ${limitMs} ms).`);
+      }
       const previous = track.intervals.at(-1);
       const gap = base - track.decodeEnd;
       // Chromium's 30 kHz AVC muxer estimates the terminal sample at 33.3 ms.
@@ -455,7 +463,7 @@ export async function inspectMp4Timeline(blob: Blob, signal?: AbortSignal, { all
     if (tracks.has(tk.id)) throw Error('MP4-Track-ID ist doppelt.');
     const track: InternalTrack = {
       id: tk.id, kind, scale: media.scale, mdhdDuration: media.duration, tkhdDuration: tk.duration,
-      codec, sampleCount: 0, decodeEnd: 0, intervals: [], minOffset: Number.POSITIVE_INFINITY, maxOffset: Number.NEGATIVE_INFINITY, edits: parseEdits(moovBytes, trak),
+      codec, sampleCount: 0, decodeStart: 0, decodeEnd: 0, intervals: [], minOffset: Number.POSITIVE_INFINITY, maxOffset: Number.NEGATIVE_INFINITY, edits: parseEdits(moovBytes, trak),
     };
     parseClassicSamples(moovBytes, track, stbl, sampleCountFromSizes(moovBytes, stbl));
     tracks.set(track.id, track);
@@ -479,7 +487,9 @@ export async function inspectMp4Timeline(blob: Blob, signal?: AbortSignal, { all
     if (totalSamples > MAX_TOTAL_SAMPLES) throw Error('MP4 überschreitet das sichere Gesamtlimit für Zeitachsen-Samples.');
     if (!track.sampleCount || !track.decodeEnd) throw Error('MP4-Track enthält keine zeitlich nachweisbaren Samples.');
     const tolerance = Math.max(2, track.scale * 0.001);
+    const decodeDuration = track.decodeEnd - track.decodeStart;
     if (track.mdhdDuration && !chromiumFragmentHeader(track) &&
+        Math.abs(track.mdhdDuration - decodeDuration) > tolerance &&
         Math.abs(track.mdhdDuration - track.decodeEnd) > tolerance) throw Error('MP4-mdhd-Dauer stimmt nicht mit der DTS-Sample-Summe überein.');
   }
   const reports = Array.from(tracks.values()).map(track => {
@@ -491,7 +501,7 @@ export async function inspectMp4Timeline(blob: Blob, signal?: AbortSignal, { all
         Math.abs(headerDuration - movieDuration) > 0.25) throw Error('MP4-tkhd-Dauer stimmt nicht mit der editierten Track-Zeitachse überein.');
     return {
       id: track.id, kind: track.kind, timescale: track.scale, sampleCount: track.sampleCount,
-      durationTicks: track.decodeEnd, durationSec: p.durationSec, presentationStartSec: p.startSec,
+      durationTicks: track.decodeEnd - track.decodeStart, durationSec: p.durationSec, presentationStartSec: p.startSec,
       presentationEndSec: p.endSec, codec: track.codec,
       primingSec: p.primingSec, paddingSec: p.paddingSec,
       primingMetadata: track.kind !== 'soun' || track.codec !== 'mp4a' ? 'not-applicable' as const : track.edits ? 'edit-list' as const : 'not-signalled' as const,

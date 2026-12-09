@@ -35,6 +35,8 @@ try {
     run = await harness.render('audio-clock-slow', true, { requireMp4: true, burnSubtitles: true });
     const withAudioClock = await run.promise;
     assert.equal(withAudioClock.audioTrackMetadataVerified, true);
+    assert.equal(withAudioClock.mp4Recovery.allowRecorderLeadIn, true,
+      'locally recorded native MP4 uses the same bounded timeline validation when restored');
     assert.equal(withAudioClock.durationSec, 2);
     assert.match(withAudioClock.subtitleSrt, /00:00:02,000/);
     assert.ok(harness.recordedFrameClockMs > 2020 && harness.recordedFrameClockMs < 2100,
@@ -440,7 +442,10 @@ try {
     });
     const identity = { id: 'episode', ownerId: 'owner', version: 1, updatedAt: '2026-12-08T00:00:00Z' };
     const store = createVideoExportCheckpointStore(checkpointDirectory);
-    assert.equal(await store.save(identity, { ...synced, mp4Recovery: { ...synced.mp4Recovery, useVideoPresentationEnd: false } }), true);
+    assert.equal(await store.save(identity, synced), true);
+    assert.equal((await store.read(identity)).manifest.recovery.allowRecorderLeadIn, true);
+    const legacyRecovery = { ...synced.mp4Recovery, allowRecorderLeadIn: false, useVideoPresentationEnd: false };
+    assert.equal(await store.save(identity, { ...synced, mp4Recovery: legacyRecovery }), true);
     const stored = await createVideoExportCheckpointStore(checkpointDirectory).read(identity);
     assert.ok(stored);
     const { restoreTimelineVideo } = await import('../lib/localVideoCompositor.ts');

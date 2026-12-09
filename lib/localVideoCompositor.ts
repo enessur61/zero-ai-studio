@@ -1320,6 +1320,7 @@ export async function renderTimelineVideo(
     let audioTrackMetadataVerified = false;
     let videoPresentationStartSec: number | undefined;
     let videoPresentationEndSec: number | undefined;
+    const allowRecorderLeadIn = !convertWebmCpu;
     if (actualMimeType === 'video/mp4') {
       const tracks = await inspectMp4Tracks(blob, renderSignal);
       throwIfAborted();
@@ -1330,7 +1331,7 @@ export async function renderTimelineVideo(
         throw new Error('Die Audiospur wurde angefordert, aber Safari hat keine Audio-Samples in das fertige MP4 gemuxt. Bitte Export erneut versuchen oder Audiospur prüfen.');
       }
       actualAudioTrack = tracks.hasAudioTrack;
-      const timeline = await inspectMp4Timeline(blob, renderSignal, { allowRecorderLeadIn: convertOpusAudio });
+      const timeline = await inspectMp4Timeline(blob, renderSignal, { allowRecorderLeadIn });
       throwIfAborted();
       assertMp4TimelineMatches(timeline, renderDuration, hasAudioTrack);
       videoPresentationStartSec = timeline.video.presentationStartSec;
@@ -1367,7 +1368,7 @@ export async function renderTimelineVideo(
         mediaWarnings,
         ...(options.requireFullSceneClips ? { fullSceneClipsUsed: true } : {}),
         subtitleSrt: videoSubtitlesToSrt(subtitleCues, fps),
-        ...(actualMimeType === 'video/mp4' ? { mp4Recovery: { width, height, allowRecorderLeadIn: convertOpusAudio, useVideoPresentationEnd: videoPresentationEndSec !== undefined } } : {}),
+        ...(actualMimeType === 'video/mp4' ? { mp4Recovery: { width, height, allowRecorderLeadIn, useVideoPresentationEnd: videoPresentationEndSec !== undefined } } : {}),
       };
     } catch (error) {
       URL.revokeObjectURL(decoded.videoUrl);
