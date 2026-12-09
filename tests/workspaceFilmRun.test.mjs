@@ -6,6 +6,35 @@ const opts={dataFilm:false,dataNarration:false,allowPublicMedia:true,characters}
 const prompt='PROJECT ZERO – DER FEHLENDE TAG\nStaffel 1, Folge 1: „DER ANRUF AUS DER ZUKUNFT“\n80 Sekunden Mystery-Episode. Elias und Mara führen emotionale Dialoge.';
 test('new workspace film has strict real clips, automatic cast, explicit online route and no CPU quality downgrade',()=>{const p=prepareWorkspaceFilmRun(prompt,80,opts);assert.equal(p.idea,prompt);assert.equal(p.genre,'Mystery / Science-Fiction');assert.equal(p.targetDurationSec,80);assert.equal(p.seriesTitle,'PROJECT ZERO – DER FEHLENDE TAG');assert.equal(p.fullClipMode,true);assert.equal(p.autoVoice,true);assert.equal(p.roleDialogue,true);assert.equal(p.autoCloudCastConsent,true);assert.equal(p.sendAudioReferences,true);assert.equal(p.sendClipReferences,true);assert.equal(p.generateImages,true);assert.equal(p.allowOwnServerCpuMp4,false);assert.equal(p.characterId,'');assert.equal(p.selectedSeriesId,'');});
 test('public film cannot be launched without explicit consent',()=>assert.throws(()=>prepareWorkspaceFilmRun(prompt,80,{...opts,allowPublicMedia:false}),/ausdrückliche/));
+test('explicit local storyboards use only the offline draft, local renderer and one bundled voice', () => {
+  for (const [idea, voice] of [
+    ['Lokales Storyboard: eine Reise in die Berge mit Erzähler', 'local'],
+    ['Erstelle einen lokalen Storyboardfilm als Stummfilm', 'none'],
+    ['Ein Film als Storyboard, ohne externe KI und ohne Sprecherstimme', 'none'],
+    ['Storyboard lokal, ohne Lippensynchronisation, keine echte neuronale Animation', 'local'],
+  ]) {
+    for (const allowPublicMedia of [false, true]) {
+      const run = prepareWorkspaceFilmRun(idea, 80, { ...opts, allowPublicMedia });
+      assert.equal(run.idea, idea);
+      assert.equal(run.offlineOnly, true);
+      assert.equal(run.voiceMode, voice);
+      for (const key of ['generateImages', 'fullClipMode', 'sendClipReferences', 'sendAudioReferences',
+        'allowOwnServerCpuMp4', 'mixProjectMusic', 'autoVoice', 'roleDialogue', 'autoCloudCastConsent']) {
+        assert.equal(run[key], false, key);
+      }
+    }
+  }
+});
+test('local storyboards reject incompatible requirements and never fall back to public media', () => {
+  for (const requirement of [
+    'neuronale Charakteranimation', 'echte KI-Videoclips', 'Lippenbewegungen sollen zur Stimme passen',
+    'eine natürliche deutsche Stimme', 'emotionales Voiceover', 'zwei getrennte Rollenstimmen', 'Mehrstimmen',
+    'gesprochene Dialoge', 'LTX verwenden',
+  ]) {
+    assert.throws(() => prepareWorkspaceFilmRun('Lokales Storyboard, mit ' + requirement, 80, opts), /Kein Filmauftrag gestartet/);
+  }
+  assert.throws(() => prepareWorkspaceFilmRun('Film ohne ein lokales Storyboard, ausschließlich lokal', 80, opts), /Keine externen Modelle/);
+});
 test('structured local data film never grants cloud, video or audio reference permission',()=>{for(const dataNarration of [false,true]){const p=prepareWorkspaceFilmRun('Datenfilm: Karte',20,{...opts,dataFilm:true,dataNarration});assert.equal(p.offlineOnly,true);assert.equal(p.fullClipMode,false);assert.equal(p.generateImages,false);assert.equal(p.sendClipReferences,false);assert.equal(p.sendAudioReferences,false);assert.equal(p.autoCloudCastConsent,false);assert.equal(p.voiceMode,dataNarration?'device':'none');assert.equal(p.autoVoice,dataNarration);}});
 test('character match is exact and ignores stale characters',()=>{assert.equal(prepareWorkspaceFilmRun('Film über Elias',80,opts).characterId,'e');assert.equal(prepareWorkspaceFilmRun('Film über Eliasen',80,opts).characterId,'');assert.equal(prepareWorkspaceFilmRun('Film ohne Namen',80,opts).characterId,'');assert.equal(prepareWorkspaceFilmRun('Film über A+B',80,{...opts,characters:[{id:'x',name:'A+B'}]}).characterId,'x');});
 test('series selection is explicit and never guessed from arbitrary story text',()=>{assert.equal(prepareWorkspaceFilmRun('Erstelle einen Film\nFolge 1',80,opts).seriesTitle,undefined);assert.equal(prepareWorkspaceFilmRun('Serie: Test\nEine neue Geschichte',80,opts).seriesTitle,'Test');assert.equal(prepareWorkspaceFilmRun('Film über eine Serie',80,opts).seriesTitle,undefined);});

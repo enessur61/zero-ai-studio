@@ -8,10 +8,33 @@ export const GOAL_DESTINATIONS: ReadonlyArray<{ id: GoalDestination; label: stri
   { id: 'music', label: 'Musik & Sound' },
   { id: 'brain', label: 'Chat & Coding' },
 ];
+
+const storyboardWord = String.raw`storyboard(?:[- ]?(?:film|schnitt))?`;
+const localStoryboard = new RegExp(String.raw`\b(?:(?:lokal\p{L}*|offline)[ -]+${storyboardWord}|${storyboardWord}\s+(?:rein\s+)?(?:lokal|offline))\b`, 'giu');
+const storyboard = new RegExp(String.raw`\b${storyboardWord}\b`, 'giu');
+const localOnly = /\b(?:(?:nur|ausschließlich|rein)\s+(?:lokal|offline)|(?:ohne|kein\p{L}*)\s+(?:externe\p{L}*\s+(?:KI|Modelle|Dienste)|Cloud(?:[- ](?:KI|Dienste|Modelle))?))\b/iu;
+const filmInstructionExclusion = /\b(?:ohne|kein\p{L}*|nicht|without|no|not)\s+(?:(?:ein\p{L}*|echt\p{L}*|lokal\p{L}*|offline|any|real)\s+){0,2}$/iu;
+
+/** Match explicit wording unless the immediately preceding phrase excludes it. */
+export function hasPositiveFilmInstruction(text: string, wording: RegExp): boolean {
+  for (const match of text.matchAll(wording)) {
+    if (!filmInstructionExclusion.test(text.slice(Math.max(0, match.index - 80), match.index))) return true;
+  }
+  return false;
+}
+
+export function detectLocalFilmIntent(prompt: string): 'storyboard' | 'local-only' | undefined {
+  const text = prompt.normalize('NFKC');
+  const requiresLocal = localOnly.test(text);
+  if (hasPositiveFilmInstruction(text, localStoryboard) || (requiresLocal && hasPositiveFilmInstruction(text, storyboard))) return 'storyboard';
+  return requiresLocal ? 'local-only' : undefined;
+}
+
 export function suggestGoalDestination(text: string): GoalDestination {
   const value = text.normalize('NFKC').toLowerCase();
   // A coding or analysis request about media is not itself a media production.
   if (/\b(?:programmier\w*|debug\w*|typescript|javascript|python|repository|pull request|code|analysier\w*|recherchier\w*)\b/u.test(value)) return 'brain';
+  if (detectLocalFilmIntent(value) === 'storyboard') return 'director';
   const mediaTargets = (input: string): GoalDestination[] => {
     const matches: GoalDestination[] = [];
     if (/\b(?:bild\w*|foto\w*|illustration\w*|porträt\w*|poster\w*|plakat\w*|thumbnail\w*|vorschaubild\w*)\b/u.test(input)) matches.push('image');

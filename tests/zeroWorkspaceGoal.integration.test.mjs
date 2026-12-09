@@ -73,9 +73,22 @@ test('central AUTO film CTA invokes the actual starter during the click and does
     assert.match(submit().textContent,/Film produzieren/);
     await act(async()=>{submit().click();assert.deepEqual(starts,[prompt]);});
     assert.deepEqual(opens,[]);assert.deepEqual(nav,[]);
+    const edit = text => act(async () => {
+      const textarea = document.querySelector('form textarea');
+      Object.getOwnPropertyDescriptor(dom.window.HTMLTextAreaElement.prototype, 'value').set.call(textarea, text);
+      textarea.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+    });
+    const localPrompt = 'Lokales Storyboard: Reise nach Norden.';
+    await edit(localPrompt);
+    assert.match(submit().textContent, /Lokales Storyboard produzieren/);
+    assert.match(document.querySelector('form').textContent, /Keine Übermittlung an externe KI-Dienste/);
+    await act(async () => submit().click());
+    assert.deepEqual(starts, [prompt, localPrompt]);
+    assert.deepEqual(nav, []);
+    await edit(prompt);
     const select=document.querySelector('form select');
     await act(async()=>{select.value='director';select.dispatchEvent(new dom.window.Event('change',{bubbles:true}));});
-    await act(async()=>submit().click());assert.deepEqual(opens,[{text:prompt,destination:'director'}]);assert.equal(starts.length,1);
+    await act(async()=>submit().click());assert.deepEqual(opens,[{text:prompt,destination:'director'}]);assert.equal(starts.length,2);
     await act(async()=>root.render(createElement(TaskCenter,{tasks:{director:{state:'running',percent:25,label:'Szenen gespeichert',history:[{percent:2,label:'Modell geprüft'},{percent:25,label:'Szenen gespeichert'}]},models:null,brain:null,music:null},onOpen(){}})));
     assert.match(document.querySelector('[aria-label="Tatsächlich gemeldete Produktionsschritte"]').textContent,/Modell geprüft.*Szenen gespeichert/s);
   } finally {await act(async()=>root.unmount());dom.window.close();for(const [key,value] of Object.entries(previous)){if(value===undefined)delete globalThis[key];else globalThis[key]=value;}}

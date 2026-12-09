@@ -1,4 +1,6 @@
+import { directorLipSyncIntent } from '../../../lib/directorModelRouter.ts';
 import { requiresFilmSpeech } from '../intelligence/filmMediaRouter.ts';
+import { detectLocalFilmIntent, hasPositiveFilmInstruction } from '../intelligence/goalRouter.ts';
 import { numberedSeriesEpisodeKey, readSeriesTitle } from '../memory/seriesEpisode.ts';
 
 /** Immutable, single-run input to the existing Director. This module never starts
@@ -59,12 +61,24 @@ function inferredGenre(idea: string) {
   const kinds: Array<[RegExp,string]> = [[/\bmystery\b|geheimnis|rätsel/iu,'Mystery'],[/thriller|spannung/iu,'Thriller'],[/horror|grusel/iu,'Horror'],[/science[- ]fiction|\bsci[- ]fi\b|zukunft/iu,'Science-Fiction'],[/komödie|comedy/iu,'Komödie'],[/romantik|liebesfilm/iu,'Romantik'],[/dokumentar|doku\b/iu,'Dokumentation'],[/fantasy|magie/iu,'Fantasy'],[/action/iu,'Action']];
   return kinds.filter(([pattern]) => pattern.test(idea)).map(([,label]) => label).slice(0,3).join(' / ') || 'Filmisch';
 }
+const unsupportedStoryboardMedia = [
+  /\b(?:neural\p{L}*|neuronal\p{L}*|echt\p{L}*\s+KI[- ])(?:\s+(?:KI[- ]?)?)?(?:Charakteranimation|Figurenanimation|Videoanimation|Animation|Bewegung|Mimik|Video(?:clips?)?)\b/giu,
+  /\b(?:natürlich\p{L}*|menschlich\p{L}*|realistisch\p{L}*|authentisch\p{L}*|emotional\p{L}*)\s+(?:deutsch\p{L}*\s+)?(?:Stimmen?|Sprachsynthese|Rollenstimmen?|Sprecher(?:stimmen?)?|Erzähler(?:stimmen?)?|Voiceover)\b/giu,
+  /\b(?:Mehrstimm\p{L}*|Stimmklon\p{L}*|Voice[- ]Cloning|Rollendialog\p{L}*|(?:mehrer\p{L}*|verschieden\p{L}*|zwei|drei|vier)\s+(?:(?:eigen\p{L}*|deutsch\p{L}*|unterschiedlich\p{L}*|getrennt\p{L}*)\s+){0,2}(?:Stimmen|Rollenstimmen|Sprecher\p{L}*)|gesprochen\p{L}*\s+Dialog\p{L}*)\b/giu,
+  /\b(?:LTX|ZeroGPU|Qwen|Gemini|Piper)\b/giu,
+];
+
 export function prepareWorkspaceFilmRun(idea: string, durationSec: number, options: { dataFilm: boolean; dataNarration: boolean; allowPublicMedia: boolean; characters: readonly {id:string;name:string}[] }): WorkspaceFilmRun {
   const text = idea.trim();
   if (!text || text.length > 30000 || !Number.isSafeInteger(durationSec) || durationSec < 20 || durationSec > 1200) throw new Error('Filmauftrag oder Filmlänge ungültig.');
-  if (!options.dataFilm && /(?:\b(?:nur|ausschließlich|rein)\s+(?:lokal|offline)\b|\b(?:ohne|keine?)\s+(?:externe[nr]?\s+(?:KI|Modelle|Dienste)|Cloud(?:[- ](?:KI|Dienste|Modelle))?))/iu.test(text)) throw new Error('Rein lokale Filmproduktion verlangt einen lokalen Produktionspfad. Keine externen Modelle gestartet.');
-  if (!options.dataFilm && !options.allowPublicMedia) throw new Error('Kostenlose öffentliche Filmproduktion benötigt deine ausdrückliche Medienfreigabe.');
-  const online = !options.dataFilm && options.allowPublicMedia;
+  const localIntent = options.dataFilm ? undefined : detectLocalFilmIntent(text);
+  const localStoryboard = localIntent === 'storyboard';
+  if (localIntent === 'local-only') throw new Error('Für einen Film ohne externe KI bitte ausdrücklich ein lokales Storyboard angeben. Keine externen Modelle gestartet.');
+  if (localStoryboard && (directorLipSyncIntent(text) === 'required' || unsupportedStoryboardMedia.some(wording => hasPositiveFilmInstruction(text, wording)))) {
+    throw new Error('Das lokale Storyboard unterstützt gezeichnete Szenen und höchstens eine synthetische eSpeak-Erzählerstimme. Die angeforderte Animation, Lippenbewegung oder Stimme ist hier nicht verfügbar. Kein Filmauftrag gestartet.');
+  }
+  const online = !options.dataFilm && !localStoryboard;
+  if (online && !options.allowPublicMedia) throw new Error('Kostenlose öffentliche Filmproduktion benötigt deine ausdrückliche Medienfreigabe.');
   const silent = options.dataFilm ? !options.dataNarration : !requiresFilmSpeech(text);
   const folded = normalized(text);
   // Match a known named character only; never carry a stale selected character.
@@ -74,7 +88,7 @@ export function prepareWorkspaceFilmRun(idea: string, durationSec: number, optio
   });
   return { idea:text, genre:inferredGenre(text), targetDurationSec:durationSec, characterId: matched.length === 1 ? matched[0].id : '',
     offlineOnly:!online, generateImages:online, fullClipMode:online, sendClipReferences:online, sendAudioReferences:online && !silent,
-    allowOwnServerCpuMp4:false, mixProjectMusic:!options.dataFilm, voiceMode:silent?'none':'device', autoVoice:!silent, roleDialogue:online&&!silent,
+    allowOwnServerCpuMp4:false, mixProjectMusic:online, voiceMode:silent?'none':localStoryboard?'local':'device', autoVoice:!localStoryboard&&!silent, roleDialogue:online&&!silent,
     autoCloudCastConsent:online&&!silent, selectedSeriesId:'', seriesTitle:options.dataFilm?undefined:readSeriesTitle(text) };
 }
 /** Local duplicate preflight, using only existing server-returned projects.

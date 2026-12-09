@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { buildInfinityProductionPlan } from '../src/zero/compiler/infinityProductionPlan.ts';
 import { prepareWorkspaceFilmRun } from '../src/zero/workspace/workspaceFilmRun.ts';
+import { preflightNewDirectorMedia } from '../src/zero/intelligence/filmMediaRouter.ts';
+import { resolveFilmDirectorDraft } from '../server/offlineFilmDraft.ts';
 
 test('one universal prompt becomes a bounded production plan before provider work', () => {
   const plan = buildInfinityProductionPlan(
@@ -54,6 +56,36 @@ test('compiler plan and one-prompt workspace agree on default and explicit-silen
   }
   const silent = buildInfinityProductionPlan('Ein Stummfilm ohne Sprecherstimme.', [], true);
   assert.ok(!silent.stages.includes('voice'));
+});
+
+test('local storyboard plan reaches the real offline draft without probing models', async () => {
+  const prompt = 'Lokales Storyboard: eine 80 Sekunden lange Reise nach Norden.';
+  const compiled = buildInfinityProductionPlan(prompt);
+  assert.equal(compiled.offlineOnly, true);
+  assert.equal(compiled.publicMediaConsentRequired, false);
+  assert.equal(compiled.strictClips, false);
+  assert.ok(compiled.stages.includes('voice'));
+  const run = prepareWorkspaceFilmRun(prompt, compiled.durationSec, {
+    dataFilm: false, dataNarration: false, allowPublicMedia: false, characters: [],
+  });
+  assert.equal(run.voiceMode, 'local');
+  const external = async (): Promise<never> => assert.fail('a local storyboard must not check or call providers');
+  const route = await preflightNewDirectorMedia({
+    strictClips: run.fullClipMode,
+    audioAnimationPossible: run.sendAudioReferences,
+    automaticVoice: run.autoVoice,
+    allowCloudCast: run.autoCloudCastConsent,
+  }, { video: external, thorsten: external, gemini: external, qwen: external });
+  assert.equal(route, undefined);
+  const { draft } = await resolveFilmDirectorDraft({
+    idea: run.idea,
+    genre: run.genre,
+    targetDurationSec: run.targetDurationSec,
+    fullClipMode: run.fullClipMode,
+    roleDialogue: run.roleDialogue,
+  }, run.offlineOnly, external);
+  assert.equal(draft.scenes.reduce((seconds, scene) => seconds + scene.durationSec, 0), 80);
+  assert.ok(draft.scenes.every(scene => scene.subtitleText && !('videoUrl' in scene)));
 });
 
 test('unsupported language and 4K specifications stop before media work', () => {

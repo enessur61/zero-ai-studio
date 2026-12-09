@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useStudioDraft } from '../lib/useStudioDraft.ts';
-import { GOAL_DESTINATIONS, GOAL_MAX_LENGTH, prepareWorkspaceGoal, type GoalDestination } from '../src/zero/intelligence/goalRouter.ts';
+import { detectLocalFilmIntent, GOAL_DESTINATIONS, GOAL_MAX_LENGTH, prepareWorkspaceGoal, type GoalDestination } from '../src/zero/intelligence/goalRouter.ts';
 import { AudioLines, Brain, Clapperboard, Film, Image as ImageIcon, Music, Sparkles, Workflow } from 'lucide-react';
 import type { NavigationTab } from '../types/zero.ts';
 
@@ -28,6 +28,9 @@ export function CreateView({ onNavigate, onOpenGoal, onStartFilm, filmReady = fa
   const prepared = prepareWorkspaceGoal(goal, destination);
   const targetLabel = GOAL_DESTINATIONS.find(item => item.id === prepared?.destination)?.label;
   const autoFilm = Boolean(onStartFilm && destination === 'auto' && prepared?.destination === 'director');
+  const localFilmIntent = autoFilm && prepared ? detectLocalFilmIntent(prepared.text) : undefined;
+  const filmAction = localFilmIntent === 'storyboard' ? 'Lokales Storyboard produzieren'
+    : localFilmIntent === 'local-only' ? 'Filmauftrag prüfen' : 'Film produzieren · kostenlose KI freigeben';
   return (
     <div className="mx-auto w-full max-w-5xl space-y-4 sm:space-y-6">
       <header className="space-y-2">
@@ -57,10 +60,15 @@ export function CreateView({ onNavigate, onOpenGoal, onStartFilm, filmReady = fa
             </select>
           </label>
           <button type="submit" disabled={!prepared || (autoFilm && (!filmReady || filmBusy))} className="zero-action rounded-xl bg-rose-500 px-4 font-semibold text-white disabled:opacity-40">
-            {autoFilm ? filmBusy ? 'Filmproduktion läuft …' : !filmReady ? 'ZERO Film-Engine lädt …' : 'Film produzieren · kostenlose KI freigeben' : targetLabel ? targetLabel + ' öffnen' : 'Entwurf öffnen'}
+            {autoFilm ? filmBusy ? 'Filmproduktion läuft …' : !filmReady ? 'ZERO Film-Engine lädt …' : filmAction : targetLabel ? targetLabel + ' öffnen' : 'Entwurf öffnen'}
           </button>
         </div>
-        {autoFilm ? <p className="text-xs leading-relaxed text-slate-400">Der Start bestätigt eine neue Filmproduktion mit den bestehenden 0-€-Modellen. Du erlaubst damit für diesen Auftrag die Übermittlung nicht-privater Prompts, Sprechertexte und Bild-/Audioreferenzen (einschließlich Serienreferenzen) an die freigegebenen kostenlosen Text-, Bild-, Qwen-/Gemini- und öffentlichen LTX-Schnittstellen. Keine privaten Daten eingeben. Keine Modellgewichts-Downloads, kein bezahlter Ersatzexport. Der Task Center zeigt die tatsächlichen Schritte hier an. Bei strukturierten Datenfilmen bleibt die Produktion lokal.</p> : <p className="text-xs leading-relaxed text-slate-400">Ersetzt nur den aktuellen Eingabeentwurf im Ziel-Studio, keine gespeicherten Projekte oder Medien. Bei Audio nur den zu sprechenden Text eingeben. Keine Modellanfrage oder Medienproduktion ohne deinen Start im Studio.</p>}
+        <p className="text-xs leading-relaxed text-slate-400">
+          {!autoFilm ? 'Ersetzt nur den aktuellen Eingabeentwurf im Ziel-Studio, keine gespeicherten Projekte oder Medien. Bei Audio nur den zu sprechenden Text eingeben. Keine Modellanfrage oder Medienproduktion ohne deinen Start im Studio.'
+            : localFilmIntent === 'storyboard' ? 'ZERO speichert das Projekt in deiner ZERO-Instanz. Der Browser rendert das Storyboard als MP4 und nutzt für die Erzählerstimme bei Bedarf synthetisches eSpeak. Keine Übermittlung an externe KI-Dienste.'
+              : localFilmIntent === 'local-only' ? 'Für eine Filmproduktion ohne externe KI gib ausdrücklich „lokales Storyboard“ an.'
+                : 'Der Start bestätigt eine neue Filmproduktion mit den bestehenden 0-€-Modellen. Du erlaubst damit für diesen Auftrag die Übermittlung nicht-privater Prompts, Sprechertexte und Bild-/Audioreferenzen (einschließlich Serienreferenzen) an die freigegebenen kostenlosen Text-, Bild-, Qwen-/Gemini- und öffentlichen LTX-Schnittstellen. Keine privaten Daten eingeben. Keine Modellgewichts-Downloads, kein bezahlter Ersatzexport. Der Task Center zeigt die tatsächlichen Schritte hier an. Bei strukturierten Datenfilmen bleibt die Produktion lokal.'}
+        </p>
       </form>
 
       <section className="grid grid-cols-2 gap-2 sm:gap-3 xl:grid-cols-3">

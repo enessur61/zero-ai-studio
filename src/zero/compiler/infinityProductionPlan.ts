@@ -1,6 +1,7 @@
 import { resolveProductionSpecification, assertSupportedProductionSpecification, productionExportResolution, type ProductionSpecification } from '../../../lib/productionSpecification.ts';
 import { isDataFilmIdea, parseDataFilmIdea } from '../../../lib/dataFilm.mjs';
 import { requiresFilmSpeech } from '../intelligence/filmMediaRouter.ts';
+import { detectLocalFilmIntent } from '../intelligence/goalRouter.ts';
 
 export type InfinityMediaStage =
   | 'script'
@@ -78,7 +79,7 @@ export function buildInfinityProductionPlan(
   if (!text || text.length > 30000) throw new Error('Der vollständige Produktionsauftrag muss 1 bis 30000 Zeichen enthalten.');
   const specification = resolveProductionSpecification(text, 80);
   assertSupportedProductionSpecification(specification);
-  const offlineOnly = isDataFilmIdea(text) || /(?:\b(?:nur|ausschließlich|rein)\s+(?:lokal|offline)\b|\bohne\s+(?:externe[nr]?\s+(?:KI|Modelle|Dienste)|cloud)\b)/iu.test(text);
+  const offlineOnly = isDataFilmIdea(text) || detectLocalFilmIntent(text) !== undefined;
   if (!offlineOnly && !publicMediaConsent) throw new Error('Die öffentliche oder freie Filmproduktion benötigt eine ausdrückliche Medienfreigabe.');
   const dataFilm = parseDataFilmIdea(text, specification.durationSec);
   const speechRequired = dataFilm
