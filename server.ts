@@ -8,6 +8,7 @@ import { resolveFilmDirectorDraft, resolveFilmDirectorMode } from './server/offl
 import { isDataFilmIdea } from './lib/dataFilm.mjs';
 import { directorSceneCount, prepareDirectorTimeline, resolveDirectorShotCast, prepareDirectorDraftImages } from './server/filmDirectorProduction.ts';
 import { directorLipSyncIntent } from './lib/directorModelRouter.ts';
+import { applyDirectorCameraDirection } from './lib/directorMotionPrompt.ts';
 import { assertRequiredLipSyncPlan, describeDirectorSpeechShot } from './src/zero/compiler/lipSyncPlan.ts';
 import { prepareLocalStoryboardTools } from './src/zero/intelligence/storyboardTool.ts';
 import { generateDirectorDraftInBatches, DIRECTOR_BATCH_MAX_TOKENS } from './server/filmDirectorBatch.ts';
@@ -3069,7 +3070,9 @@ Die ${batch.count} durationSec-Werte dieses Abschnitts müssen exakt ${batch.dur
       const modelShotStyle = 'productionStyle' in s ? s.productionStyle : undefined;
       const shotStyle = resolveDraftSceneFilmStyle(s, filmStyle, modelShotStyle);
       const styleDefaults = shotStyle ? filmStyleDraftPolicy(shotStyle) : undefined;
+      const cameraMovement = resolveFilmCameraMovement(s.cameraMovement, idx, styleDefaults?.camera);
       const styled = applyFilmStyle({ imagePrompt: s.imagePrompt, videoPrompt: s.videoPrompt }, filmStyle, modelShotStyle);
+      const videoPrompt = fullClipMode ? applyDirectorCameraDirection(styled.videoPrompt, cameraMovement) : styled.videoPrompt;
       return {
         id: `scene-${Date.now()}-${idx + 1}`,
         index: idx + 1,
@@ -3077,7 +3080,7 @@ Die ${batch.count} durationSec-Werte dieses Abschnitts müssen exakt ${batch.dur
         location: s.location,
         timeOfDay: s.timeOfDay,
         durationSec: s.durationSec,
-        cameraMovement: resolveFilmCameraMovement(s.cameraMovement, idx, styleDefaults?.camera),
+        cameraMovement,
         characterIds: resolveDirectorShotCast(s.characterIds, char?.id, (speechTurns ?? []).map(turn => turn.speakerId), allowedSpeakers),
         narrationText: s.narrationText,
         dialogueText: s.dialogueText ?? '',
@@ -3085,6 +3088,7 @@ Die ${batch.count} durationSec-Werte dieses Abschnitts müssen exakt ${batch.dur
         subtitleText: sceneSpeechText(speech) || s.subtitleText,
         soundCue: s.soundCue,
         ...styled,
+        videoPrompt,
         status: 'Entwurf',
       };
     });

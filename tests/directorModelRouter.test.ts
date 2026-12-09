@@ -4,10 +4,33 @@ import { checkZeroGpuAvailability } from '../lib/zeroGpuVideo.ts';
 import { ZeroGpuProductionPausedError } from '../lib/zeroGpuDiagnostics.ts';
 import { buildDirectorModelPrompt, directorLipSyncIntent, mayUseSeparateDialogueTrack, resolveDirectorAudioContract, routeDirectorClip, DIRECTOR_CLIP_CAPABILITIES } from '../lib/directorModelRouter.ts';
 import { applyFilmStyle, detectFilmStyleIntent, FILM_STYLES, sceneFilmStyles, sameSceneFilmStyle } from '../lib/filmStyleIntent.ts';
+import { applyDirectorCameraDirection } from '../lib/directorMotionPrompt.ts';
 
 const base = { scene: { title: 'Shot', imagePrompt: 'detective', videoPrompt: 'runs' }, durationSec: 8,
   sendClipReferences: false, sendAudioReferences: false, useVoice: true, singleActorDialogue: false,
   hasCharacterDialogue: false, hasImage: false, hasVoiceAudio: false };
+
+test('new strict drafts store camera direction in the signed motion sent to the neural adapter', () => {
+  const action = 'The detective closes the door.';
+  const directions = [
+    ['Statisch', /holds its framing/], ['Langsamer Zoom-In', /slowly zooms in/],
+    ['Sanfter Zoom-Out', /gently zooms out/], ['Schwenk Links', /pans smoothly left/],
+    ['Schwenk Rechts', /pans smoothly right/], ['Vertikaler Tilt', /tilts smoothly/],
+  ] as const;
+  for (const [camera, expected] of directions) {
+    const videoPrompt = applyDirectorCameraDirection(action, camera);
+    assert.ok(videoPrompt.startsWith(action));
+    assert.match(buildDirectorModelPrompt({ ...base.scene, videoPrompt, location: 'station' }, true, true).prompt, expected);
+    assert.equal(applyDirectorCameraDirection(videoPrompt, camera), videoPrompt);
+  }
+  const authored = 'The detective closes the door. The camera pans left.';
+  assert.equal(applyDirectorCameraDirection(authored, 'Schwenk Rechts'), authored);
+  const long = 'The detective closes the door. '.repeat(62).trimEnd();
+  assert.equal(applyDirectorCameraDirection(long, 'Schwenk Links'), long);
+  const styleOnly = FILM_STYLES.find(style => style.id === 'cartoon')!.direction;
+  assert.equal(applyDirectorCameraDirection(styleOnly, 'Statisch'), styleOnly);
+  assert.throws(() => buildDirectorModelPrompt({ ...base.scene, videoPrompt: styleOnly, location: '' }, false, false), /Bewegungsanweisung/);
+});
 for (const style of FILM_STYLES) test(`routes ${style.id} aesthetic without claiming native workflow or live availability`, () => {
   const scene = applyFilmStyle(base.scene, { version: 1, styles: [style.id], direction: style.direction });
   assert.deepEqual(routeDirectorClip({ ...base, scene }), { model: 'ltx23', styles: [style.id] });

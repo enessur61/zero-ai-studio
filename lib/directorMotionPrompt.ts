@@ -1,5 +1,31 @@
 import { LTX_PROMPT_MAX_CHARS } from '../src/zero/core/mediaContracts.ts';
+import type { FilmScene } from '../src/types/zero.ts';
 import { leadingFilmStyleDirections } from './filmStyleIntent.ts';
+
+const continuationReference = 'Continue the reference frame naturally; preserve identity, clothes and lighting.';
+const imageReference = 'Preserve character identity and clothing from the reference.';
+const cameraDirections = {
+  Statisch: 'The camera holds its framing throughout the shot.',
+  'Langsamer Zoom-In': 'The camera slowly zooms in while keeping the main subject in frame.',
+  'Sanfter Zoom-Out': 'The camera gently zooms out to reveal the surrounding space.',
+  'Schwenk Links': 'The camera pans smoothly left on its existing axis.',
+  'Schwenk Rechts': 'The camera pans smoothly right on its existing axis.',
+  'Vertikaler Tilt': 'The camera tilts smoothly along the vertical axis.',
+} satisfies Record<FilmScene['cameraMovement'], string>;
+const authoredCamera = /\b(?:camera|kamera\p{L}*|zoom\p{L}*|schwenk\p{L}*|tilt\p{L}*|dolly|handheld|rack\s+focus|pan(?:s|ning)?\s+(?:left|right)|static\s+(?:frame|shot)|locked[- ]off)\b/iu;
+const stripLocalRenderCue = (prompt: string) => prompt.replace(/Renderstil:\s*Figur 2D\./gi, '');
+
+/** Only for unsaved strict drafts. Storing the composed motion preserves exact
+ * signed inputs on later runs. Existing camera direction and full motion win. */
+export function applyDirectorCameraDirection(videoPrompt: string, camera: FilmScene['cameraMovement']): string {
+  const { rest } = leadingFilmStyleDirections(stripLocalRenderCue(videoPrompt));
+  if (!/[\p{L}\p{N}]/u.test(rest) || authoredCamera.test(rest)) return videoPrompt;
+  const motion = videoPrompt.trimEnd();
+  const composed = motion + (/[.!?]$/u.test(motion) ? ' ' : '. ') + cameraDirections[camera];
+  // The continuity frame needs the longest fixed reference instruction.
+  return continuationReference.length + 2 + stripLocalRenderCue(composed).trimEnd().length <= LTX_PROMPT_MAX_CHARS
+    ? composed : videoPrompt;
+}
 
 function buildCastReference(available: number, names: readonly string[], traits: readonly string[]) {
   const order = `Reference portraits are ordered left-to-right, top-to-bottom: ${names.map((name, index) => `Figur ${index + 1} (${name})`).join(', ')}`;
@@ -35,9 +61,8 @@ export function buildDirectorModelPrompt(
   referenceCharacterNames: readonly string[] = [],
   referenceCharacterTraits: readonly string[] = [],
 ) {
-  const motion = scene.videoPrompt.replace(/Renderstil:\s*Figur 2D\./gi, '');
-  const baseReference = continuesShot ? 'Continue the reference frame naturally; preserve identity, clothes and lighting.'
-    : image ? 'Preserve character identity and clothing from the reference.' : '';
+  const motion = stripLocalRenderCue(scene.videoPrompt);
+  const baseReference = continuesShot ? continuationReference : image ? imageReference : '';
   const authoredMotion = leadingFilmStyleDirections(motion).rest;
   if (!/[\p{L}\p{N}]/u.test(authoredMotion)) throw new Error('KI-Animation benötigt eine konkrete Bewegungsanweisung.');
   const required = [baseReference, motion].filter(Boolean).join('. ').trim();
