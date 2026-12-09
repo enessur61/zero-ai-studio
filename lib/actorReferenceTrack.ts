@@ -1,10 +1,10 @@
 /** One visible actor can be animated from an isolated role track even when
  * other roles speak off screen. This is not a multi-face neural adapter. */
 export function mixedVisibleActor(scene: { characterIds?: readonly string[]; speechTurns?: readonly { speakerId: string; text: string }[] }): string | undefined {
-  const id = scene.characterIds?.length === 1 ? scene.characterIds[0] : undefined;
+  const id = Array.isArray(scene.characterIds) && scene.characterIds.length === 1 ? scene.characterIds[0] : undefined;
   const turns = scene.speechTurns;
-  if (!id || id === 'narrator' || !/^[\w-]{1,100}$/u.test(id) || !turns?.length || turns.length > 12 ||
-      turns.some(t => !t || typeof t.speakerId !== 'string' || !/^[\w-]{1,100}$/u.test(t.speakerId) || typeof t.text !== 'string' || !t.text.trim())) return undefined;
+  if (typeof id !== 'string' || id === 'narrator' || !/^[\w-]{1,100}$/u.test(id) || !Array.isArray(turns) || !turns.length || turns.length > 12 ||
+      Array.from(turns).some(t => !t || typeof t.speakerId !== 'string' || !/^[\w-]{1,100}$/u.test(t.speakerId) || typeof t.text !== 'string' || !t.text.trim())) return undefined;
   return turns.some(t => t.speakerId === id) && turns.some(t => t.speakerId !== id) ? id : undefined;
 }
 

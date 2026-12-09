@@ -50,3 +50,21 @@ test('malformed explicit roles never grant an off-screen exception or silently d
   assert.throws(()=>plan([scene]),/Lippenanimation/);
  }
 });
+
+test('non-array character assignments never authorize a single visible speaker', () => {
+  for (const characterIds of ['a', {0:'a',length:1}]) {
+    const scene = {title:'Malformed cast',characterIds,dialogueText:'Hallo.',speechTurns:[turn('a')]};
+    assert.equal(describeDirectorSpeechShot(scene,true).singleActorDialogue,false);
+    assert.throws(()=>plan([scene]),/Lippenanimation/);
+  }
+});
+
+test('sparse cast and speech arrays cannot be interpreted as valid assignments', () => {
+  const sparseTurns = {title:'Missing turn',characterIds:['actor'],dialogueText:'Hallo.',speechTurns:Array(1)};
+  const sparseCast = {...off,characterIds:Array(1)};
+  for (const scene of [sparseTurns,sparseCast]) {
+    assert.equal(describeDirectorSpeechShot(scene,true).singleActorDialogue,false);
+    assert.equal(describeDirectorSpeechShot(scene,true).offscreenOnly,false);
+    assert.throws(()=>plan([scene]),/Lippenanimation/);
+  }
+});

@@ -30,13 +30,13 @@ const roleId = (id: unknown): id is string => typeof id === 'string' && /^[\w-]{
  * Optional/excluded historical routes retain their existing model selection. */
 export function describeDirectorSpeechShot(scene: SpeechShot, required: boolean) {
   const ids = scene.characterIds, turns = scene.speechTurns;
-  const actor = ids?.length === 1 && roleId(ids[0]) && ids[0] !== 'narrator' ? ids[0] : undefined;
-  const validTurns = Array.isArray(turns) && turns.length > 0 && turns.length <= 12 && turns.every(t => t && roleId(t.speakerId) && typeof t.text === 'string' && t.text.trim());
+  const actor = Array.isArray(ids) && ids.length === 1 && roleId(ids[0]) && ids[0] !== 'narrator' ? ids[0] : undefined;
+  const validTurns = Array.isArray(turns) && turns.length > 0 && turns.length <= 12 && Array.from(turns).every(t => t && roleId(t.speakerId) && typeof t.text === 'string' && t.text.trim());
   // Malformed explicit role metadata must not become an off-screen exemption.
   const invalidTurns = turns !== undefined && (!Array.isArray(turns) || (turns.length > 0 && !validTurns));
   const hasDialogue = Boolean(scene.dialogueText?.trim() || (Array.isArray(turns) && turns.some(t => t?.speakerId !== 'narrator' && typeof t?.text === 'string' && t.text.trim())) || (required && invalidTurns));
   const soleActor = Boolean(actor && (turns?.length ? validTurns && turns.every(t => t.speakerId === actor) : !scene.narrationText?.trim() && scene.dialogueText?.trim()));
-  const knownCast = Array.isArray(ids) && ids.length <= 16 && ids.every(id => roleId(id) && id !== 'narrator') && new Set(ids).size === ids.length;
+  const knownCast = Array.isArray(ids) && ids.length <= 16 && Array.from(ids).every(id => roleId(id) && id !== 'narrator') && new Set(ids).size === ids.length;
   const offscreenOnly = Boolean(knownCast && validTurns && turns!.some(t => t.speakerId !== 'narrator') && turns!.every(t => !ids!.includes(t.speakerId)));
   return {
     hasCharacterDialogue: hasDialogue && !(required && offscreenOnly),
