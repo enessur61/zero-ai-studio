@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { checkPublicZeroGpuContract, checkServerZeroGpuQuota, readZeroGpuJson, verifyZeroGpuContract, zeroGpuRequest, zeroGpuServerFetcher } from '../lib/zeroGpuReadiness.ts';
+import { checkEarlyZeroGpuQuota, checkPublicZeroGpuContract, checkServerZeroGpuQuota, readZeroGpuJson, verifyZeroGpuContract, zeroGpuRequest, zeroGpuServerFetcher } from '../lib/zeroGpuReadiness.ts';
 import { ZeroGpuContractUnavailableError, ZeroGpuProductionPausedError } from '../lib/zeroGpuDiagnostics.ts';
 import { checkZeroGpuQuota, proxyZeroGpuProviderRequest, ZeroGpuProxyError } from '../server/zeroGpuQuota.ts';
 const contract={space:'Lightricks/LTX-2-3',origin:'https://lightricks-ltx-2-3.hf.space',endpoint:'/generate_video',parameters:['prompt','duration']};
@@ -194,6 +194,26 @@ test('client quota gate trusts only the authenticated same-origin JSON snapshot'
   await assert.rejects(checkServerZeroGpuQuota('ltx23', provider, active, async () =>
     Response.json({ status: 'available', remainingGpuSeconds: 300 }, { headers: { 'x-ratelimit-remaining': '300' } })),
   /nicht verifizierbar/);
+});
+
+test('new-film Qwen and audio quota observations use read-only same-origin requests and fail closed', async () => {
+  const calls=[];
+  const read=(model, result, active=signal())=>checkEarlyZeroGpuQuota(model,active,async (url,init)=>{
+    calls.push(url);
+    assert.equal(init.method,'GET');
+    assert.equal(init.credentials,'same-origin');
+    assert.equal(init.redirect,'error');
+    assert.equal(init.cache,'no-store');
+    assert.equal(init.body,undefined);
+    return Response.json(result);
+  });
+  await read('qwen3tts',allowedQuota('qwen3tts',{requiredGpuSeconds:60}));
+  const audio=allowedQuota('ltx25audio',{requiredGpuSeconds:92});
+  await assert.rejects(read('ltx25audio',{...audio,status:'blocked',reason:'insufficient_quota',remainingGpuSeconds:91}),
+    error=>error instanceof ZeroGpuProductionPausedError && error.reason==='quota');
+  await assert.rejects(read('ltx25audio',{...audio,status:'unknown',reason:'credentials_missing',remainingGpuSeconds:null}),/nicht verifizierbar/);
+  await assert.rejects(read('ltx25audio',audio,AbortSignal.abort()),{name:'AbortError'});
+  assert.deepEqual(calls,['/api/zero-gpu/quota?model=qwen3tts','/api/zero-gpu/quota?model=ltx25audio','/api/zero-gpu/quota?model=ltx25audio']);
 });
 
 test('provider browser requests are tunneled without forwarding client credentials', async () => {

@@ -204,6 +204,20 @@ export async function checkServerZeroGpuQuota(
   return snapshot;
 }
 
+/** An authenticated, read-only observation for early routing. The execution
+ * adapter and server must still check again before uploading or submitting. */
+export async function checkEarlyZeroGpuQuota(model: ZeroGpuQuotaModel, signal?: AbortSignal, fetcher: typeof fetch = fetch): Promise<void> {
+  const deadline = AbortSignal.timeout(10_000);
+  const active = signal ? AbortSignal.any([signal, deadline]) : deadline;
+  try {
+    await checkServerZeroGpuQuota(model, 'ZeroGPU', active, fetcher);
+  } catch (error) {
+    signal?.throwIfAborted();
+    if (deadline.aborted) throw new Error('Zeitlimit bei der Prüfung des kostenlosen ZeroGPU-Kontingents. Kein Auftrag gestartet.', { cause: error });
+    throw error;
+  }
+}
+
 /** Metadata-only readiness shared by video and voice; never spends GPU quota. */
 export async function checkPublicZeroGpuContract(contract: Contract, provider: ZeroGpuProviderLabel, audioContract: boolean, signal?: AbortSignal, fetcher: typeof fetch = fetch): Promise<void> {
   const deadline = AbortSignal.timeout(10000);

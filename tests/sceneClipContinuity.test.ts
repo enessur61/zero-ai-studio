@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { captureContinuationFrame, precedingClipForContinuity } from '../lib/sceneClipContinuity.ts';
-import { composeCharacterReferenceSheet, prepareDirectorClipReference, wasUnreferencedEnsembleCut } from '../lib/directorClipReference.ts';
+import { canPlanDirectorSpeechReference, composeCharacterReferenceSheet, prepareDirectorClipReference, wasUnreferencedEnsembleCut } from '../lib/directorClipReference.ts';
 import { assertDirectorMotionPlan, buildDirectorModelPrompt } from '../lib/directorMotionPrompt.ts';
 import { LTX_PROMPT_MAX_CHARS } from '../src/zero/core/mediaContracts.ts';
 const url = '/api/projects/p/videos/a';
@@ -215,6 +215,24 @@ test('legacy text-only ensemble eligibility excludes archived continuations and 
   assert.equal(wasUnreferencedEnsembleCut([prior, explicit], explicit, 'p', archive), false);
   const solo = { ...newShot, characterIds: ['elias'] };
   assert.equal(wasUnreferencedEnsembleCut([prior, solo], solo, 'p', archive), false);
+});
+
+test('new solo speech planning requires a usable local reference or a compatible planned predecessor', () => {
+  const scene = { ...b, durationSec: 4 };
+  const preceding = { ...a, durationSec: 4, videoUrl: undefined };
+  assert.equal(canPlanDirectorSpeechReference([scene], scene, []), false);
+  assert.equal(canPlanDirectorSpeechReference([preceding, scene], scene, []), true);
+  const cut = { ...scene, videoPrompt: 'Harter Schnitt: Nahaufnahme.' };
+  assert.equal(canPlanDirectorSpeechReference([preceding, cut], cut, []), false);
+  const portrait = { id: 'elias', referenceImageUrl: 'data:image/png;base64,AAAA' };
+  assert.equal(canPlanDirectorSpeechReference([cut], cut, [portrait]), true);
+  assert.equal(canPlanDirectorSpeechReference([cut], cut, [portrait, { ...portrait, referenceImageUrl: 'data:image/png;base64,BBBB' }]), false);
+  const external = { ...cut, imageUrl: 'https://other.invalid/image.jpg' };
+  assert.equal(canPlanDirectorSpeechReference([external], external, []), false);
+  const explicit = { ...cut, imageUrl: '/assets/images/known.jpg' };
+  assert.equal(canPlanDirectorSpeechReference([explicit], explicit, []), true);
+  const ensemble = { ...explicit, characterIds: ['elias','mara'] };
+  assert.equal(canPlanDirectorSpeechReference([ensemble], ensemble, []), false);
 });
 
 test('contact sheet bounds, centers and releases decoded portrait resources', async () => {

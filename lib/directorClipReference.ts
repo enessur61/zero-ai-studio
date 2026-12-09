@@ -1,4 +1,4 @@
-import { captureContinuationFrame, precedingClipForContinuity, type ContinuityScene } from './sceneClipContinuity.ts';
+import { captureContinuationFrame, precedingClipForContinuity, precedingContinuityScene, type ContinuityScene } from './sceneClipContinuity.ts';
 import type { CharacterProfile } from '../types/zero.ts';
 import { awaitProviderResponse, discardProviderResponse, readProviderMedia } from '../src/zero/core/providerStream.ts';
 
@@ -13,6 +13,27 @@ const MAX_ENSEMBLE_REFERENCES = 4;
 const REFERENCE_CELL_SIZE = 384;
 const invalidReference = 'Die gespeicherte Bildreferenz besitzt kein unterstütztes Format oder überschreitet 5 MiB.';
 const incompleteCastReference = 'Nicht für jede Figur ist ein eindeutiges gespeichertes Porträt verfügbar; Kontinuität der übrigen Figuren ist unbestätigt.';
+
+type CharacterPortrait = Pick<CharacterProfile, 'id' | 'referenceImageUrl'>;
+
+function soloPortraitOptions(cast: readonly string[], characters: readonly CharacterPortrait[]) {
+  const profiles = cast.length === 1 ? characters.filter(character => character.id === cast[0]) : [];
+  // Missing metadata is not a competing portrait; different nonempty references are.
+  return new Set(profiles.map(character => character.referenceImageUrl).filter((url): url is string => Boolean(url?.trim())));
+}
+
+/** Before speech synthesis, a solo shot needs a supported saved reference or
+ * a shot that can supply a prior cut frame. This does not read media or prove
+ * the image matches the actor. Actual decode and upload authorization remain mandatory. */
+export function canPlanDirectorSpeechReference(
+  scenes: readonly DirectorReferenceScene[], scene: DirectorReferenceScene, characters: readonly CharacterPortrait[],
+): boolean {
+  const cast = [...new Set(scene.characterIds ?? [])];
+  if (cast.length !== 1) return false;
+  if (scene.imageUrl && supportedImage(scene.imageUrl)) return true;
+  const portraits = soloPortraitOptions(cast, characters);
+  return (portraits.size === 1 && supportedImage([...portraits][0])) || Boolean(precedingContinuityScene(scenes, scene.id));
+}
 
 function archivedContinuation(scenes: readonly DirectorReferenceScene[], scene: DirectorReferenceScene, projectId: string, archived: ReadonlyMap<string, string>) {
   const previous = scenes[scenes.findIndex(item => item.id === scene.id) - 1];
@@ -103,7 +124,7 @@ export async function prepareDirectorClipReference(
   scene: DirectorReferenceScene,
   projectId: string,
   archived: ReadonlyMap<string, string>,
-  characters: readonly (Pick<CharacterProfile, 'id' | 'referenceImageUrl'> &
+  characters: readonly (CharacterPortrait &
     Partial<Pick<CharacterProfile, 'name' | 'appearance' | 'clothing'>>)[],
   signal?: AbortSignal,
   capture = (url: string, duration: number, signal?: AbortSignal) =>
@@ -113,9 +134,7 @@ export async function prepareDirectorClipReference(
 ): Promise<{ image?: Blob; continuesShot: boolean; warning?: string; referenceCharacterNames?: string[]; referenceCharacterTraits?: string[] }> {
   signal?.throwIfAborted();
   const cast = [...new Set(scene.characterIds ?? [])];
-  // Missing metadata is not a competing portrait; different nonempty references are.
-  const soloProfiles = cast.length === 1 ? characters.filter(character => character.id === cast[0]) : [];
-  const portraits = new Set(soloProfiles.map(character => character.referenceImageUrl).filter((url): url is string => Boolean(url?.trim())));
+  const portraits = soloPortraitOptions(cast, characters);
   const portrait = portraits.size === 1 ? [...portraits][0] : undefined;
   const ensemblePortraits = cast.length > 1 ? cast.flatMap(id => {
     const matches = characters.filter(character => character.id === id && character.referenceImageUrl?.trim());

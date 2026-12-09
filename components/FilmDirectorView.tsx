@@ -48,13 +48,14 @@ import { assertNoUnresolvedClipReservations, assertStartedClipTimeline, createDi
 import { checkZeroGpuAvailability, generateZeroGpuVideo, resumeDirectorZeroGpuVideo } from '../lib/zeroGpuVideo.ts';
 import { buildDirectorModelPrompt, assertDirectorMotionPlan, directorLipSyncIntent, mayUseSeparateDialogueTrack, resolveDirectorAudioContract, routeDirectorClip } from '../lib/directorModelRouter.ts';
 import { createDirectorClipToolSelector } from '../src/zero/intelligence/directorClipTool.ts';
-import { preflightNewDirectorMedia, selectAutomaticCloudCast, reviewNewFilmVideoRoutes, type OptionalAudioRoute } from '../src/zero/intelligence/filmMediaRouter.ts';
+import { createNewFilmQuotaProbe, planNewFilmSpeakerRoutes, preflightNewDirectorMedia, selectAutomaticCloudCast, reviewNewFilmVideoRoutes, type OptionalAudioRoute } from '../src/zero/intelligence/filmMediaRouter.ts';
+import { checkEarlyZeroGpuQuota } from '../lib/zeroGpuReadiness.ts';
 import { archiveGeminiRoleTake } from '../src/zero/memory/geminiRoleArchive.ts';
 import { productionExportAspect, productionExportResolution, resolveProductionSpecification, assertSupportedProductionSpecification } from '../lib/productionSpecification.ts';
 import { appendFilmProgress, emptyFilmProgress, matchingWorkspaceSeries, prepareWorkspaceFilmRun, prepareWorkspaceFilmResume, assertNewWorkspaceEpisode, reduceFilmProgress, type FilmProgressEvent, type WorkspaceFilmRun, type WorkspaceFilmRequest, type WorkspaceFilmStart } from '../src/zero/workspace/workspaceFilmRun.ts';
 import { buildInfinityProductionPlan } from '../src/zero/compiler/infinityProductionPlan.ts';
 import { sceneCharacterSeed } from '../lib/zeroGpuContracts.ts';
-import { prepareDirectorClipReference, wasUnreferencedEnsembleCut } from '../lib/directorClipReference.ts';
+import { canPlanDirectorSpeechReference, prepareDirectorClipReference, wasUnreferencedEnsembleCut } from '../lib/directorClipReference.ts';
 import { buildAudioDrivenSceneWav } from '../lib/audioDrivenScene.ts';
 import { mixedActorRouteId, decodeMixedActorSource, reviewMixedActorAudio, buildMixedActorAudioWav, assertMixedActorArchiveMiss } from '../lib/mixedActorAudio.ts';
 import { createVideoFramePlan, VIDEO_EXPORT_FPS } from '../lib/videoFramePlan.ts';
@@ -264,6 +265,11 @@ export function FilmDirectorView({
     return status;
   }
 
+  async function checkQwenFreeRoute(signal?: AbortSignal) {
+    await checkQwenAvailability(signal);
+    await checkEarlyZeroGpuQuota('qwen3tts', signal);
+  }
+
   async function handleZeroGpuCheck() {
     if (zeroGpuCheckRef.current) return;
     const controller = new AbortController();
@@ -272,20 +278,24 @@ export function FilmDirectorView({
     let message: string;
     try {
       await checkZeroGpuAvailability('ltx23', controller.signal);
-      if (sendClipReferences && sendAudioReferences) await checkZeroGpuAvailability('ltx25audio', controller.signal);
+      await checkEarlyZeroGpuQuota('ltx23', controller.signal);
+      if (sendClipReferences && sendAudioReferences) {
+        await checkZeroGpuAvailability('ltx25audio', controller.signal);
+        await checkEarlyZeroGpuQuota('ltx25audio', controller.signal);
+      }
       const selectedCheckVoice = activePause ? activeProject?.directorVoice ?? voiceMode : voiceMode;
       if (!activePause && autoVoice && autoCloudCastConsent) {
-        await selectAutomaticCloudCast({ gemini: probeAutomaticGeminiStatus, qwen: checkQwenAvailability }, controller.signal);
+        await selectAutomaticCloudCast({ gemini: probeAutomaticGeminiStatus, qwen: checkQwenFreeRoute }, controller.signal);
       } else {
         if (selectedCheckVoice === 'qwen' || (roleDialogue && selectedCheckVoice !== 'gemini' && selectedCheckVoice !== 'none' && !(activePause && activeProject?.directorLocalRoleFallback))) {
-          await checkQwenAvailability(controller.signal);
+          await checkQwenFreeRoute(controller.signal);
         }
         if (selectedCheckVoice === 'gemini') {
           const { status } = await apiRequest<{ status: string }>('/api/audio/tts/status', { signal: controller.signal });
           if (status !== 'eligible') throw new Error(geminiVoiceStatusMessage(status));
         }
       }
-      message = 'Ausgewählte ZeroGPU-Schnittstellen und angeforderte Cloud-Stimmfreigaben geprüft. Restkontingent und Medienerzeugung sind noch nicht bestätigt.';
+      message = 'Ausgewählte ZeroGPU-Schnittstellen, aktuelles ZeroGPU-Freikontingent und angeforderte Cloud-Stimmfreigaben geprüft. Medienerzeugung ausstehend.';
     } catch (error) {
       message = error instanceof Error ? error.message : 'ZeroGPU-Status konnte nicht geprüft werden.';
     }
@@ -760,6 +770,13 @@ export function FilmDirectorView({
     // The hashed MP4 checkpoint must retain both pipeline and route warnings.
     const directorRunWarnings = new Set<string>();
     const verifiedNewVideoContracts = new Set<RequiredVideoContract>();
+    const verifyNewQuota = createNewFilmQuotaProbe(checkEarlyZeroGpuQuota);
+    const verifyNewQwen = createLazyReadinessCheck(checkQwenFreeRoute);
+    const reviewNewVideo = (models: readonly RequiredVideoContract[], signal?: AbortSignal) =>
+      reviewNewDirectorVideoContracts(models, async (model, active) => {
+        await checkZeroGpuAvailability(model, active);
+        await verifyNewQuota(model, active);
+      }, verifiedNewVideoContracts, signal);
     let optionalAudioRoute: OptionalAudioRoute | undefined;
     const recordProductionWarning = (message: string) => {
       if (!isCurrentProduction() || abortController.signal.aborted || directorRunWarnings.has(message)) return;
@@ -838,10 +855,11 @@ export function FilmDirectorView({
           automaticVoice: autoVoice && useVoice,
           allowCloudCast,
         }, {
-          video: signal => reviewNewDirectorVideoContracts(['ltx23'], checkZeroGpuAvailability, verifiedNewVideoContracts, signal),
+          video: signal => reviewNewVideo(['ltx23'], signal),
+          videoQuotaFloor: verifyNewQuota,
           thorsten: resolveThorsten,
           gemini: probeAutomaticGeminiStatus,
-          qwen: checkQwenAvailability,
+          qwen: verifyNewQwen,
         }, abortController.signal);
         // The existing draft request persists the selected concrete provider.
         if (automatic) selectedVoice = automatic;
@@ -909,7 +927,7 @@ export function FilmDirectorView({
         signal?.throwIfAborted();
         if (!useVoice) return;
         if (selectedVoice === 'gemini') await ensureGeminiReady(signal);
-        else if (selectedVoice === 'qwen') await checkQwenAvailability(signal);
+        else if (selectedVoice === 'qwen') await (resumeProjectId ? checkQwenAvailability : verifyNewQwen)(signal);
         if (selectedVoice === 'piper') {
           const { status } = await apiRequest<{ status: string }>('/api/audio/tts/piper/status', { signal });
           if (status !== 'loaded' && status !== 'cached') throw new Error('Piper: freigegebener Thorsten-Worker oder geprüfter Modellcache nicht verfügbar. Kein Download gestartet.');
@@ -1115,7 +1133,7 @@ export function FilmDirectorView({
             return { project: { ...project, scenes } };
           }
           await ensureNarrationReady(signal);
-          if (autoQwenRoles && selectedVoice !== 'qwen') await checkQwenAvailability(signal);
+          if (autoQwenRoles && selectedVoice !== 'qwen') await verifyNewQwen(signal);
           if (workspace?.seriesTitle) {
             setProductionProgress({ percent: 3, label: 'ZERO prüft die Serienkontinuität: ' + workspace.seriesTitle, stage: 'script' });
             const { series } = await apiRequest<{ series: ContinuitySeries[] }>('/api/continuity/series', { signal });
@@ -1178,17 +1196,17 @@ export function FilmDirectorView({
             const intent = directorLipSyncIntent(draft.project.directorInput?.idea ?? idea);
             const audioAllowed = directorAudioAllowed({ audioAnimationExcluded: intent === 'excluded', sendClipReferences, sendAudioReferences, useVoice });
             const needed = requiredNewDirectorVideoContracts(draft.project.scenes, intent === 'required', audioAllowed);
-            const optionalAudio = intent === 'optional' && audioAllowed &&
-              draft.project.scenes.some(scene => describeDirectorSpeechShot(scene, false).singleActorDialogue);
+            const speakers = audioAllowed ? draft.project.scenes
+              .filter(scene => describeDirectorSpeechShot(scene, intent === 'required').singleActorDialogue)
+              .map(scene => ({ title: scene.title, hasReference: canPlanDirectorSpeechReference(draft.project.scenes, scene, characters) })) : [];
+            const routePlan = planNewFilmSpeakerRoutes({ required: needed, lipSync: intent, audioAllowed, speakers });
             setProductionProgress(current => ({ ...current, stage: 'preflight', label: 'ZERO prüft die Video-Modellverträge des gespeicherten Szenenplans …' }));
-            const review = (models: readonly RequiredVideoContract[], activeSignal?: AbortSignal) =>
-              reviewNewDirectorVideoContracts(models, checkZeroGpuAvailability, verifiedNewVideoContracts, activeSignal);
-            optionalAudioRoute = await reviewNewFilmVideoRoutes({ required: needed, optionalAudio }, {
-              review,
-              optionalAudio: activeSignal => resolveDirectorAudioContract(() => review(['ltx25audio'], activeSignal), true, activeSignal),
+            optionalAudioRoute = await reviewNewFilmVideoRoutes(routePlan, {
+              review: reviewNewVideo,
+              optionalAudio: activeSignal => resolveDirectorAudioContract(() => reviewNewVideo(['ltx25audio'], activeSignal), true, activeSignal),
             }, signal);
             if (isCurrentProduction()) setProductionProgress(current => ({ ...current, stage: 'preflight',
-              label: 'Video-Modellverträge geprüft · konkrete Eingaben, Kontingent und Erzeugung noch offen' }));
+              label: 'Video-Schnittstellen und aktuelles Freikontingent geprüft · Eingabeprüfung und Erzeugung ausstehend' }));
           }
           if (autoQwenRoles) {
             const prepared = await prepareDirectorRoles(draft.project, signal);
@@ -2037,7 +2055,7 @@ export function FilmDirectorView({
                   onChange={event => setAutoCloudCastConsent(event.target.checked)} />
                 Für eine neue Episode alle Sprechertexte (auch Erzähler) zur automatischen Mehrstimmenwahl an Gemini Free oder den öffentlichen Qwen ZeroGPU-Space übermitteln.
               </label>
-              <p className="text-xs text-slate-400">Nur vor der ersten Synthese: ZERO prüft Gemini Free und alternativ Qwen. Bei fehlender Schnittstelle keine Ein-Stimmen-Ersetzung. Ohne diese zusätzliche Freigabe bleibt AUTO bei geprüftem Thorsten-Cache; die separate Figurentext-Freigabe gilt unverändert. Restkontingent und Sprachqualität sind nicht durch Metadaten bestätigt. Keine Modell-Downloads.</p>
+              <p className="text-xs text-slate-400">Vor der ersten Synthese prüft ZERO Gemini Free und alternativ Qwen mit aktuellem ZeroGPU-Freikontingent. Bei fehlender Eignung bleibt die Mehrstimmenproduktion pausiert. Ohne zusätzliche Freigabe nutzt AUTO den geprüften Thorsten-Cache. Die separate Figurentext-Freigabe gilt weiterhin.</p>
             </div>
           )}
           {!autoVoice && voiceMode === 'device' && <p className="text-xs text-slate-400">Die Filmproduktion nutzt ausschließlich den geprüften Gerätecache; sie startet keine Modell-Downloads. Separate manuelle Sprachproben können eine Modellinstallation erfordern.</p>}

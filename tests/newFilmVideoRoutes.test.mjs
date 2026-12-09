@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { reviewNewFilmVideoRoutes } from '../src/zero/intelligence/filmMediaRouter.ts';
+import { planNewFilmSpeakerRoutes, reviewNewFilmVideoRoutes } from '../src/zero/intelligence/filmMediaRouter.ts';
 const fixture = (route='audio', overrides={}) => {
   const calls=[];
   return {calls,probes:{review:async(models)=>{calls.push([...models]);},optionalAudio:async()=>{calls.push('optional');return route;},...overrides}};
@@ -39,4 +39,25 @@ test('cancellation before and after each probe cannot authorize a route',async()
     await assert.rejects(reviewNewFilmVideoRoutes({required:phase==='required'?['ltx23']:[],optionalAudio:true},probes,c.signal),{name:'AbortError'});
     assert.deepEqual(calls,phase==='required'?[['ltx23']]:phase==='optional'?['optional']:['optional',['ltx23']]);
   }
+});
+
+test('only optional single-speaker shots with a planned reference probe an audio route',async()=>{
+  const without={title:'Erster Dialog',hasReference:false};
+  const withPortrait={title:'Späterer Dialog',hasReference:true};
+  const f=fixture();
+  const plan=planNewFilmSpeakerRoutes({required:[],lipSync:'optional',audioAllowed:true,speakers:[without]});
+  assert.deepEqual(plan,{required:['ltx23'],optionalAudio:false});
+  await reviewNewFilmVideoRoutes(plan,f.probes);
+  assert.deepEqual(f.calls,[['ltx23']]);
+  assert.deepEqual(planNewFilmSpeakerRoutes({required:[],lipSync:'optional',audioAllowed:true,speakers:[without,withPortrait]}),
+    {required:['ltx23'],optionalAudio:true});
+  assert.deepEqual(planNewFilmSpeakerRoutes({required:['ltx23'],lipSync:'excluded',audioAllowed:false,speakers:[withPortrait]}),
+    {required:['ltx23'],optionalAudio:false});
+});
+
+test('required lip sync without a planned reference stops before any role or provider probe',()=>{
+  const base={required:['ltx25audio'],lipSync:'required',audioAllowed:true};
+  assert.throws(()=>planNewFilmSpeakerRoutes({...base,speakers:[{title:'Erster Dialog',hasReference:false}]}),/Erster Dialog.*Keine Rollenaufnahme/);
+  assert.deepEqual(planNewFilmSpeakerRoutes({...base,speakers:[{title:'Dialog',hasReference:true}]}),
+    {required:['ltx25audio'],optionalAudio:false});
 });
