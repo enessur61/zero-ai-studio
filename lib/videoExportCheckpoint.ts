@@ -48,7 +48,7 @@ function validManifest(value: unknown, project: ExportProjectIdentity): value is
     m.sizeBytes > 0 && m.sizeBytes <= MAX_VIDEO_EXPORT_BYTES && Number.isFinite(m.durationSec) &&
     m.durationSec > 0 && m.durationSec <= 1200 && typeof m.hasAudioTrack === 'boolean' &&
     typeof m.fullSceneClipsUsed === 'boolean' && typeof m.subtitleSrt === 'string' && validRecovery(m.recovery) &&
-    (m.directorResume === undefined || (m.fullSceneClipsUsed && Boolean(readDirectorResumeMetadata(m.directorResume)))) &&
+    (m.directorResume === undefined || Boolean(readDirectorResumeMetadata(m.directorResume, m.fullSceneClipsUsed))) &&
     Array.isArray(m.hashes) && m.hashes.length === Math.ceil(m.sizeBytes / BLOCK) &&
     m.hashes.every(h => typeof h === 'string' && /^[a-f0-9]{64}$/.test(h));
 }
@@ -84,7 +84,7 @@ export function createVideoExportCheckpointStore(directory = browserDirectory) {
     save(project: ExportProjectIdentity, video: ExportCheckpointVideo, signal?: AbortSignal, resume?: DirectorResumeMetadata): Promise<boolean> {
       const owner = identity(project), ticket = epoch;
       const activeRead = signal ? AbortSignal.any([signal, readEpoch.signal]) : readEpoch.signal;
-      const directorResume = video.fullSceneClipsUsed === true ? readDirectorResumeMetadata(resume) : undefined;
+      const directorResume = readDirectorResumeMetadata(resume, video.fullSceneClipsUsed === true);
       return queued(async () => {
         throwIfVideoAborted(signal);
         if (!enabled || ticket !== epoch || !owner || !video.videoDecodeVerified || !video.audioTrackMetadataVerified ||

@@ -707,8 +707,8 @@ export function FilmDirectorView({
     const savedMode = resumeProject?.directorMode;
     const strictClipRun = !localFinish && (savedMode ? savedMode === 'ltx-full' : fullClipMode);
     const reuseArchivedClips = Boolean(resumeProjectId) && !strictClipRun;
-    // A strict resume may decode an existing MP4 even if new rendering is blocked.
-    const mayRecoverCompleted = Boolean(resumeProjectId && strictClipRun && !switchVoice);
+    // A normal resume may decode an existing MP4 even if new rendering is blocked.
+    const mayRecoverCompleted = Boolean(resumeProjectId && !localFinish && !switchVoice && (strictClipRun || savedMode === 'storyboard'));
     let renderPrerequisiteError: Error | undefined;
     try { renderPrerequisiteError = checkDirectorRenderPrerequisites(useVoice, mayRecoverCompleted); }
     catch (error) { setError(error instanceof Error ? error.message : 'Lokaler Videoexport nicht verfügbar.'); return; }
@@ -748,7 +748,7 @@ export function FilmDirectorView({
     if (!isCurrentProduction()) return;
     setError(null);
     setPausedProduction(null);
-    if (!renderPrerequisiteError) {
+    const clearProductionPreview = () => {
       setProductionWarnings([]);
       setProductionExportMessage('');
       setDownloadFallbackAvailable(false);
@@ -757,7 +757,8 @@ export function FilmDirectorView({
       // retains the original render/Blob until navigator.share settles.
       setProductionVideo(null);
       setProductionVideoProjectId('');
-    }
+    };
+    if (!mayRecoverCompleted && !renderPrerequisiteError) clearProductionPreview();
     setProductionProgress({ percent: 1, label: resumeProjectId ? 'ZERO lädt die gespeicherte Episode …' : 'ZERO startet die autonome Episode …', stage: 'preflight' });
     let resumableProjectId: string | undefined = resumeProjectId;
     if (resumeProjectId) rememberFilmProject(resumeProjectId);
@@ -799,15 +800,15 @@ export function FilmDirectorView({
     const resumeSettings = () => ({ strictClipRun, localFinish, switchVoice, voice: selectedVoice, localRoleFallback,
       mixProjectMusic, sendClipReferences, sendAudioReferences, allowOwnServerCpuMp4 });
     try {
-      // A normal strict resume checks the already completed export before any
+      // A normal resume checks the already completed export before any
       // model readiness, role synthesis, clip lookup or new rendering.
-      if (resumeProjectId && strictClipRun && !switchVoice) {
+      if (resumeProjectId && mayRecoverCompleted) {
         const signal = abortController.signal;
         const fresh = await projectService.get(resumeProjectId, signal);
         signal.throwIfAborted();
         const intent = directorResumeIntent(fresh,resumeSettings());
         if (intent) {
-          const graph = compileProductionGraph(fresh.scenes,'full-clips');
+          const graph = compileProductionGraph(fresh.scenes, strictClipRun ? 'full-clips' : 'storyboard');
           const duration = createVideoFramePlan(fresh.scenes.map(scene=>scene.durationSec),VIDEO_EXPORT_FPS).reduce((sum,frame)=>sum+frame.frameCount,0)/VIDEO_EXPORT_FPS;
           if (graph.durationSec > 0) {
             setProductionProgress({ percent: 5, label: 'ZERO prüft die bereits fertiggestellte MP4 …', stage: 'preflight' });
@@ -825,7 +826,9 @@ export function FilmDirectorView({
               setProductionWarnings(restored.warnings);
               setProductionVideoProjectId(restored.project.id);
               setPausedProduction(null);
-              setProductionExportMessage('Vollständige KI-MP4 erneut geprüft und wiederhergestellt. Keine neue Sprach- oder Videoerzeugung.');
+              setProductionExportMessage(strictClipRun
+                ? 'Vollständige KI-MP4 erneut geprüft und wiederhergestellt. Keine neue Sprach- oder Videoerzeugung.'
+                : 'Storyboard-MP4 erneut geprüft und wiederhergestellt. Die vorhandene Datei wurde übernommen.');
               setProductionProgress({ percent: 100, label: 'Gespeicherte vollständige MP4 wiederhergestellt', stage: 'complete' });
               rememberFilmProject(restored.project.id);
               activeProjectIdRef.current=restored.project.id;
@@ -838,6 +841,10 @@ export function FilmDirectorView({
       }
       // A recovery miss is never permission to bypass the original render gate.
       if (renderPrerequisiteError) throw new Error('Keine passende, vollständig bestätigte MP4 wiederhergestellt. ' + renderPrerequisiteError.message, { cause: renderPrerequisiteError });
+      if (mayRecoverCompleted) {
+        clearProductionPreview();
+        if (directorRunWarnings.size) setProductionWarnings([...directorRunWarnings]);
+      }
       if (autoThorstenSwitch) {
         setProductionProgress({ percent: 2, label: 'ZERO AUTO prüft die kostenlose Thorsten-Stimme …' });
         selectedVoice = await resolveThorsten(abortController.signal);

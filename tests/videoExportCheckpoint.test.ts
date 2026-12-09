@@ -93,6 +93,17 @@ test('full Director checkpoint preserves bounded intent and warnings; alternate 
  assert.equal((await store.read(project))?.manifest.directorResume,undefined);
 });
 
+test('storyboard checkpoint keeps its resume tag and cannot label an all-clip export', async () => {
+  const f = fixture(), store = createVideoExportCheckpointStore(async () => f.root);
+  const metadata = { intent: JSON.stringify(['director-storyboard-v1', 'local', false, false, false, false, false]), warnings: [] };
+  assert.equal(await store.save(project, { ...video, fullSceneClipsUsed: undefined }, undefined, metadata), true);
+  const restored = await store.read(project);
+  assert.equal(restored?.manifest.fullSceneClipsUsed, false);
+  assert.deepEqual(restored?.manifest.directorResume, metadata);
+  assert.equal(await store.save(project, video, undefined, metadata), true);
+  assert.equal((await store.read(project))?.manifest.directorResume, undefined);
+});
+
 // A suspended file read may never settle until Safari resumes it. The queue
 // must stop waiting on cancellation without publishing or modifying old bytes.
 function stalledBlob(original: Blob) {

@@ -7,7 +7,7 @@ const settings={strictClipRun:true,localFinish:false,voice:'qwen',localRoleFallb
 const intent=directorResumeIntent(project,settings),warnings=['Lippensynchronisation unbestätigt.'];
 const manifest={project,fullSceneClipsUsed:true,hasAudioTrack:true,durationSec:80,directorResume:{intent,warnings}};
 const video={videoUrl:'blob:restored',durationSec:80,fullSceneClipsUsed:true,videoDecodeVerified:true,audioTrackMetadataVerified:true,hasAudioTrack:true,mimeType:'video/mp4'};
-test('only canonical strict exports carry automatic resume intent',()=>{
+test('canonical strict exports retain the original automatic resume intent',()=>{
  assert.ok(intent);assert.deepEqual(readDirectorResumeMetadata({intent,warnings}),{intent,warnings});
  for(const change of [{localFinish:true},{switchVoice:'device'},{strictClipRun:false},{voice:'piper'},{localRoleFallback:true},{mixProjectMusic:false},{sendClipReferences:false},{sendAudioReferences:false},{allowOwnServerCpuMp4:true}])
   assert.equal(directorResumeIntent(project,{...settings,...change}),undefined);
@@ -15,6 +15,27 @@ test('only canonical strict exports carry automatic resume intent',()=>{
   assert.equal(directorResumeIntent({...project,...change},settings),undefined);
  assert.equal(readDirectorResumeMetadata({intent,warnings:['x'.repeat(1501)]}),undefined);
  assert.equal(readDirectorResumeMetadata({intent:'unknown',warnings:[]}),undefined);
+});
+test('normal storyboard exports have their own intent and recover without a clip or render job',async()=>{
+ const localSettings={...settings,strictClipRun:false,voice:'local',mixProjectMusic:false,sendClipReferences:false,sendAudioReferences:false};
+ const storyboard={...project,directorMode:'storyboard',directorVoice:'local',directorInput:localSettings};
+ const localIntent=directorResumeIntent(storyboard,localSettings);
+ assert.equal(localIntent,JSON.stringify(['director-storyboard-v1','local',false,false,false,false,false]));
+ for(const change of [{localFinish:true},{switchVoice:'device'},{strictClipRun:true}])
+  assert.equal(directorResumeIntent(storyboard,{...localSettings,...change}),undefined);
+ const localManifest={...manifest,project:storyboard,fullSceneClipsUsed:false,directorResume:{intent:localIntent,warnings:[]}};
+ assert.equal(matchesDirectorResume({...localManifest,fullSceneClipsUsed:true},storyboard,localIntent,80,true),false);
+ assert.equal(matchesDirectorResume({...localManifest,directorResume:undefined},storyboard,localIntent,80,true),false);
+ assert.equal(matchesDirectorResume(localManifest,storyboard,intent,80,true),false);
+ const restored={...video,fullSceneClipsUsed:false};
+ const f=fixture();
+ Object.assign(f.io,{
+  read:async()=>{f.calls.push('read');return {manifest:localManifest};},
+  restore:async()=>{f.calls.push('decode');return restored;},
+  confirm:async()=>{f.calls.push('confirm');return storyboard;},
+ });
+ assert.equal((await recoverDirectorExport(storyboard,localIntent,80,true,f.io)).video,restored);
+ assert.deepEqual(f.calls,['read','decode','confirm']);
 });
 test('old, alternate, incomplete, silent, wrong-duration and stale checkpoints cannot auto resume',()=>{
  assert.equal(matchesDirectorResume(manifest,project,intent,80,true),true);
