@@ -63,3 +63,109 @@ test('decode errors and cancellation are terminal and clean up resources', async
   await assert.rejects(inspectArchivedClipQuality('/archive/aborted', 6, controller.signal, aborted.createVideo, aborted.createCanvas), { name: 'AbortError' });
   assert.ok(aborted.video.released); assert.equal(aborted.canvas.width, 0);
 });
+
+// Read-only recovery path for immutable archive IDs. The fake decoder below
+// deliberately rejects remote URLs; the existing three frame checks remain.
+import { acquireProjectVideoDecodeSource, MAX_LOCAL_ARCHIVE_DECODE_BYTES } from '../lib/projectVideoDecodeSource.ts';
+import { probeProjectVideoAccess } from '../lib/projectVideoRecovery.ts';
+const archiveUrl = '/api/projects/project-1/videos/10000000-0000-8000-8000-000000000001';
+const archiveBytes = new Uint8Array(2048);
+archiveBytes.set(new TextEncoder().encode('ftyp'), 4);
+const archiveHash = Buffer.from(await crypto.subtle.digest('SHA-256', archiveBytes)).toString('hex');
+const archiveHeaders = { 'content-type': 'video/mp4', 'content-length': String(archiveBytes.length), etag: `"${archiveHash}"` };
+function archiveResponse(headers: HeadersInit = archiveHeaders, bytes = archiveBytes, status = 200) {
+  return new Response(bytes, { status, headers });
+}
+
+test('one authenticated full-file read creates an exact verified local media URL and releases it', async () => {
+  let requests = 0;
+  const source = await acquireProjectVideoDecodeSource(archiveUrl, undefined, async (input, init) => {
+    requests++;
+    assert.equal(String(input), `${archiveUrl}?download=1`);
+    assert.equal(init?.credentials, 'same-origin');
+    assert.equal(init?.redirect, 'error');
+    assert.equal(init?.cache, 'no-store');
+    assert.equal(new Headers(init?.headers).get('range'), null);
+    return archiveResponse();
+  });
+  assert.equal(requests, 1);
+  assert.match(source.url, /^blob:/);
+  assert.deepEqual(new Uint8Array(await (await fetch(source.url)).arrayBuffer()), archiveBytes);
+  source.release(); source.release();
+  await assert.rejects(fetch(source.url));
+});
+
+test('untrusted URLs are not fetched and large archives keep native bounded streaming', async () => {
+  for (const url of ['https://other.invalid' + archiveUrl, archiveUrl + '?x=1', '/api/projects/p/videos/not-an-asset']) {
+    const source = await acquireProjectVideoDecodeSource(url, undefined, async () => { throw Error('unexpected network read'); });
+    assert.equal(source.url, url); source.release();
+  }
+  let cancelled = false;
+  const response = new Response(new ReadableStream({ cancel() { cancelled = true; } }), {
+    headers: { ...archiveHeaders, 'content-length': String(MAX_LOCAL_ARCHIVE_DECODE_BYTES + 1) },
+  });
+  const large = await acquireProjectVideoDecodeSource(archiveUrl, undefined, async () => response);
+  assert.equal(large.url, archiveUrl);
+  assert.equal(cancelled, true);
+});
+
+test('partial, unavailable, malformed and corrupted archives fail closed', async () => {
+  for (const status of [206, 401, 403, 404, 503]) {
+    await assert.rejects(acquireProjectVideoDecodeSource(archiveUrl, undefined, async () => archiveResponse(archiveHeaders, archiveBytes, status)), new RegExp(`HTTP ${status}`));
+  }
+  await assert.rejects(acquireProjectVideoDecodeSource(archiveUrl, undefined, async () => archiveResponse({ ...archiveHeaders, 'content-type': 'text/html' })), /Dateimetadaten/);
+  await assert.rejects(acquireProjectVideoDecodeSource(archiveUrl, undefined, async () => archiveResponse({ ...archiveHeaders, 'content-length': '4096' })), /unvollständiger/);
+  await assert.rejects(acquireProjectVideoDecodeSource(archiveUrl, undefined, async () => archiveResponse({ ...archiveHeaders, 'content-length': '1024' })), /Dateigröße/);
+  await assert.rejects(acquireProjectVideoDecodeSource(archiveUrl, undefined, async () => archiveResponse({ ...archiveHeaders, etag: '"' + 'a'.repeat(64) + '"' })), /Prüfsumme/);
+});
+
+test('abort of a pending archive read discards a late response without creating a local URL', async () => {
+  const controller = new AbortController();
+  let complete!: (value: Response) => void;
+  const pending = acquireProjectVideoDecodeSource(archiveUrl, controller.signal, () => new Promise(resolve => { complete = resolve; }));
+  controller.abort();
+  await assert.rejects(pending, { name: 'AbortError' });
+  let cancelled = false;
+  complete(new Response(new ReadableStream({ cancel() { cancelled = true; } }), { headers: archiveHeaders }));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(cancelled, true);
+});
+
+test('signed archive quality checks decode all three local frames and revoke the temporary URL', async () => {
+  const originalFetch = globalThis.fetch;
+  const f = fixture('moving');
+  const localUrls: string[] = [];
+  const nativeLoad = f.video.load.bind(f.video);
+  f.video.load = () => {
+    if (f.video.src) {
+      assert.match(f.video.src, /^blob:/);
+      localUrls.push(f.video.src);
+    }
+    nativeLoad();
+  };
+  globalThis.fetch = async (input, init) => {
+    assert.equal(String(input), `${archiveUrl}?download=1`);
+    assert.equal(init?.credentials, 'same-origin');
+    return archiveResponse();
+  };
+  try {
+    const report = await inspectArchivedClipQuality(archiveUrl, 6, undefined, f.createVideo, f.createCanvas);
+    assert.equal(report.duration, 10);
+    assert.deepEqual(f.samples, [0, 3, 5.95]);
+    assert.equal(localUrls.length, 1);
+    assert.ok(f.video.released);
+    await assert.rejects(originalFetch(localUrls[0]));
+  } finally { globalThis.fetch = originalFetch; }
+});
+
+test('verified local media checks authentication without redundant byte-range requests', async () => {
+  let requests = 0;
+  const status = await probeProjectVideoAccess('blob:local-media', async (input) => {
+    requests++;
+    assert.equal(String(input), '/api/auth/status');
+    return new Response(JSON.stringify({ authenticated: true }));
+  }, undefined, false);
+  assert.equal(status, 'ready');
+  assert.equal(requests, 1);
+  assert.equal(await probeProjectVideoAccess('blob:local-media', async () => new Response(null, { status: 401 }), undefined, false), 'session-expired');
+});

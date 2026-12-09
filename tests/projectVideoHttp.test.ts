@@ -34,12 +34,16 @@ assert.deepEqual(parseProjectVideoRange('bytes=0-1,3-4', bytes.length, undefined
 
 const app = express();
 let aborted = false;
+let payloadReads = 0;
+let closedHead = false;
 app.get('/clip', (req, res) => {
   const streamAsset = {
     ...asset,
+    close: async () => { if (req.method === 'HEAD') closedHead = true; },
     chunksForRange: (start = 0, end = bytes.length - 1) => (async function* () {
       try {
         for (let offset = start; offset <= end; offset += 64 * 1024) {
+          payloadReads++;
           yield bytes.subarray(offset, Math.min(end + 1, offset + 64 * 1024));
         }
       } finally {
@@ -55,6 +59,17 @@ const address = server.address();
 if (!address || typeof address === 'string') throw new Error('Test HTTP server did not bind a TCP port.');
 const baseUrl = `http://127.0.0.1:${address.port}`;
 try {
+  const head = await fetch(`${baseUrl}/clip`, {
+    method: 'HEAD', headers: { Range: 'bytes=0-1' },
+  });
+  assert.equal(head.status, 200);
+  assert.equal(head.headers.get('content-length'), String(bytes.length));
+  assert.equal(head.headers.get('content-range'), null);
+  assert.equal(head.headers.get('etag'), `"${asset.sha256}"`);
+  assert.equal((await head.arrayBuffer()).byteLength, 0);
+  assert.equal(payloadReads, 0, 'metadata probes must not request database payload chunks');
+  assert.equal(closedHead, true, 'metadata probes must release the archive read lease');
+
   const range = await fetch(`${baseUrl}/clip`, { headers: { Range: 'bytes=100-199' } });
   assert.equal(range.status, 206);
   assert.equal(range.headers.get('accept-ranges'), 'bytes');

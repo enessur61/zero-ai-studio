@@ -115,14 +115,25 @@ test('unsupported local codec is not a network or login error and does not waste
   Object.defineProperty(f.video, 'error', { value: { code: 4 } });
   await assert.rejects(measureGeneratedClip(blob, undefined, f.create), /MediaError 4.*Codec/);
   assert.equal(f.video.released, true);
-  let generated = false;
-  await assert.rejects(prepareFullSceneClips(scenes, {
-    findArchived: scene => findCompleteArchivedClip('p', scene, [{ id: 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', projectId: 'p', sceneId: 'a' }], undefined, url => measureSceneClipUrl(url, undefined, f.create)),
-    generate: async () => { generated = true; return blob; },
-    measure: async () => 10,
-    archive: async () => '/unused',
-  }), /MediaError 4/);
-  assert.equal(generated, false);
+  const bytes = new Uint8Array(1024);
+  bytes.set(new TextEncoder().encode('ftyp'), 4);
+  const digest = Buffer.from(await crypto.subtle.digest('SHA-256', bytes)).toString('hex');
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (input, init) => {
+    assert.equal(String(input), '/api/projects/p/videos/aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa?download=1');
+    assert.equal(init?.credentials, 'same-origin');
+    return new Response(bytes, { headers: { 'content-type': 'video/mp4', 'content-length': '1024', etag: `"${digest}"` } });
+  };
+  try {
+    let generated = false;
+    await assert.rejects(prepareFullSceneClips(scenes, {
+      findArchived: scene => findCompleteArchivedClip('p', scene, [{ id: 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', projectId: 'p', sceneId: 'a' }], undefined, url => measureSceneClipUrl(url, undefined, f.create)),
+      generate: async () => { generated = true; return blob; },
+      measure: async () => 10,
+      archive: async () => '/unused',
+    }), /MediaError 4/);
+    assert.equal(generated, false);
+  } finally { globalThis.fetch = originalFetch; }
 });
 test('local blob read failure never recommends authentication', async () => {
   const f = fixture(true);

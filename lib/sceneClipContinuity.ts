@@ -1,3 +1,4 @@
+import { acquireProjectVideoDecodeSource } from './projectVideoDecodeSource.ts';
 import { sameSceneFilmStyle, startsNewShot } from './filmStyleIntent.ts';
 
 export interface ContinuityScene {
@@ -48,9 +49,11 @@ export async function captureContinuationFrame(
   requireCoverage = false,
 ): Promise<Blob> {
   signal?.throwIfAborted();
+  const source = await acquireProjectVideoDecodeSource(url, signal);
   const deadline = AbortSignal.timeout(15000);
   const active = signal ? AbortSignal.any([signal, deadline]) : deadline;
-  const video = createVideo();
+  let video: HTMLVideoElement;
+  try { video = createVideo(); } catch (error) { source.release(); throw error; }
   let canvas: HTMLCanvasElement | undefined;
   function wait(event: string, action: () => void): Promise<void> {
     return new Promise((resolve, reject) => {
@@ -74,7 +77,7 @@ export async function captureContinuationFrame(
     video.muted = true;
     video.playsInline = true;
     video.preload = 'auto';
-    await wait('loadeddata', () => { video.src = url; video.load(); });
+    await wait('loadeddata', () => { video.src = source.url; video.load(); });
     active.throwIfAborted();
     const { duration, videoWidth: width, videoHeight: height } = video;
     if (video.error || !Number.isFinite(duration) || duration <= 0 || !Number.isInteger(width) || !Number.isInteger(height) || width <= 0 || height <= 0) throw new Error('Vorheriger Szenenclip hat keine gültige Timeline.');
@@ -112,6 +115,7 @@ export async function captureContinuationFrame(
   } finally {
     try { video.pause(); } catch { /* detached */ }
     try { video.removeAttribute('src'); video.load(); } catch { /* detached */ }
+    source.release();
     if (canvas) { canvas.width = 0; canvas.height = 0; }
   }
 }

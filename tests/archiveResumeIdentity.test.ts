@@ -1,4 +1,4 @@
-import { test } from 'node:test';
+import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { findCompleteArchivedClip, measureSceneClipUrl, prepareFullSceneClips } from '../lib/fullSceneClips.ts';
 import { createDirectorClipJournal, assertNoUnresolvedClipReservations } from '../lib/directorClipJobs.ts';
@@ -9,6 +9,25 @@ const scene = { id: 'later', title: 'Later', durationSec: 8, productionSignature
 const id = await productionArchiveId('p', scene.id, signature);
 const record = { id, projectId: 'p', sceneId: scene.id };
 const url = '/api/projects/p/videos/' + id;
+// The production reader now obtains immutable archives as complete, verified
+// files. Keep decoder fault tests independent from transport, but exercise
+// the same authenticated download and Blob handoff used by the real reader.
+const originalFetch = globalThis.fetch;
+const payload = new Uint8Array(2048);
+payload.set(new TextEncoder().encode('ftyp'), 4);
+const hash = Buffer.from(await crypto.subtle.digest('SHA-256', payload)).toString('hex');
+before(() => {
+  globalThis.fetch = async (input, init) => {
+    assert.equal(String(input), `${url}?download=1`);
+    assert.equal(init?.credentials, 'same-origin');
+    assert.equal(new Headers(init?.headers).get('range'), null);
+    return new Response(payload, { headers: {
+      'content-type': 'video/mp4', 'content-length': String(payload.length), etag: `"${hash}"`,
+    } });
+  };
+});
+after(() => { globalThis.fetch = originalFetch; });
+
 const conflictRecords = [{...record, productionSignature: 'b'.repeat(64)}, {...record, projectId: 'other'}, {...record, sceneId: 'first'}];
 
 test('strict archive identity conflicts block reuse and new generation in either record order', async () => {
@@ -45,7 +64,7 @@ function fixture(change: (video: {readyState:number;videoWidth:number;videoHeigh
   class Video extends EventTarget {
     readyState=2;videoWidth=512;videoHeight=768;duration=8;seeking=false;error:{code:number}|null=null;
     src='';muted=false;playsInline=false;preload='';released=false;
-    load(){if(this.src){change(this);this.dispatchEvent(new Event('loadeddata'));}}
+    load(){if(this.src){assert.match(this.src, /^blob:/);change(this);this.dispatchEvent(new Event('loadeddata'));}}
     pause(){} removeAttribute(){this.src='';this.released=true;}
   }
   const video=new Video();return {video,create:()=>video as unknown as HTMLVideoElement};

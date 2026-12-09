@@ -15,6 +15,7 @@ export async function probeProjectVideoAccess(
   url: string,
   fetcher: RecoveryFetch = fetch,
   signal?: AbortSignal,
+  verifyRange = true,
 ): Promise<ProjectVideoRecoveryState> {
   try {
     const auth = await fetcher('/api/auth/status', {
@@ -25,6 +26,7 @@ export async function probeProjectVideoAccess(
     if (!auth.ok) return 'error';
     const authPayload = await auth.json() as { authenticated?: unknown };
     if (authPayload.authenticated !== true) return 'session-expired';
+    if (!verifyRange) return 'ready';
 
     const response = await fetcher(url, {
       method: 'GET', credentials: 'same-origin', cache: 'no-store',
@@ -58,6 +60,8 @@ export interface ProjectVideoRecoveryOptions {
   documentTarget?: Pick<EventTarget, 'addEventListener' | 'removeEventListener'>;
   mediaTarget?: Pick<EventTarget, 'addEventListener' | 'removeEventListener'>;
   isVisible?: () => boolean;
+  /** Already downloaded immutable media does not depend on range requests. */
+  localSource?: boolean;
   probeTimeoutMs?: number;
   maxRetries?: number;
   retryBaseDelayMs?: number;
@@ -104,7 +108,7 @@ export function watchProjectVideoRecovery(options: ProjectVideoRecoveryOptions):
     activeController = controller;
     const timeout = setTimeout(() => controller.abort(), timeoutMs);
     try {
-      const state = await probeProjectVideoAccess(options.url, options.fetcher, controller.signal);
+      const state = await probeProjectVideoAccess(options.url, options.fetcher, controller.signal, !options.localSource);
       if (disposed) return;
       options.onState(state);
       if (state === 'offline' || state === 'error') {

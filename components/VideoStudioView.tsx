@@ -1,3 +1,4 @@
+import { acquireProjectVideoDecodeSource, ProjectVideoReadError, type ProjectVideoDecodeSource } from '../lib/projectVideoDecodeSource.ts';
 import { compileEnsemble } from '../lib/ensembleStage.mjs';
 import { MAX_BVH_BYTES, bvhToDenseBodyCue, canAttachBvh, attachBvhCue } from '../lib/bvhMotionImport.mjs';
 import { appendImportedMotionTiming } from '../lib/motionPlayback.mjs';
@@ -170,6 +171,8 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
   const [wanClipUrl, setWanClipUrl] = useState<string | null>(null);
   const wanClipUrlRef = useRef<string | null>(null);
   const archivedVideoRef = useRef<HTMLVideoElement | null>(null);
+  const localArchivePreviewRef = useRef<string | null>(null);
+  const restoreControllerRef = useRef<AbortController | null>(null);
   const shouldResumeArchivedVideoRef = useRef(false);
   const recoveringArchivedVideoRef = useRef(false);
   const sessionExpiredDuringPlaybackRef = useRef(false);
@@ -182,6 +185,7 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
   const [wanClipScene, setWanClipScene] = useState('');
   const [videoHistory, setVideoHistory] = useState<ProjectVideoHistoryItem[]>([]);
   const [videoHistoryLoaded, setVideoHistoryLoaded] = useState(false);
+  const [videoHistoryLimit, setVideoHistoryLimit] = useState(120);
   const [wanJobHistory, setWanJobHistory] = useState<WanJobHistoryItem[]>([]);
   const [cancellingWanJobId, setCancellingWanJobId] = useState<string | null>(null);
   const [videoHistoryError, setVideoHistoryError] = useState('');
@@ -189,9 +193,12 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
 
   function replaceWanClipPreview(nextUrl: string | null, projectId?: string, sceneId?: string, kind: 'restored' | 'generated' = 'generated') {
     const previous = wanClipUrlRef.current;
-    if (nextUrl?.startsWith('blob:') && projectId && sceneId) {
+    if (kind !== 'restored') restoreControllerRef.current?.abort();
+    if (kind !== 'restored' || nextUrl !== localArchivePreviewRef.current) localArchivePreviewRef.current = null;
+    if (nextUrl?.startsWith('blob:') && projectId) {
       if (projectId !== '__preview__' && activeProjectIdRef.current !== projectId) {
-        objectUrlRegistry.releaseSceneReference(nextUrl, projectId, sceneId);
+        if (sceneId) objectUrlRegistry.releaseSceneReference(nextUrl, projectId, sceneId);
+        else objectUrlRegistry.releaseTemporary(nextUrl);
         return false;
       }
       objectUrlRegistry.register(nextUrl, { projectId, sceneId, kind });
@@ -252,19 +259,25 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
   // Save the last known position before Safari suspends the media element or an
   // authentication gate unmounts this view. The marker contains no credentials.
   useEffect(() => {
-    if (!wanClipUrl?.startsWith('/api/projects/')) {
+    const localArchive = !!wanClipUrl && wanClipUrl === localArchivePreviewRef.current;
+    if (!wanClipUrl || (!localArchive && !wanClipUrl.startsWith('/api/projects/'))) {
       setVideoRecoveryStatus('ready');
       return;
     }
     const video = archivedVideoRef.current;
-    const savePosition = (preferLastKnownPosition = false) => persistArchivedPlayback(preferLastKnownPosition);
+    const snapshot = playbackSnapshotRef.current;
+    const savePosition = (preferLastKnownPosition = false) => {
+      if (playbackSnapshotRef.current === snapshot) persistArchivedPlayback(preferLastKnownPosition);
+    };
     const onPlay = () => {
+      if (playbackSnapshotRef.current !== snapshot) return;
       sessionExpiredDuringPlaybackRef.current = false;
       setPlaybackResumeBlocked(false);
       shouldResumeArchivedVideoRef.current = true;
       savePosition();
     };
     const onPause = () => {
+      if (playbackSnapshotRef.current !== snapshot) return;
       if (!sessionExpiredDuringPlaybackRef.current && !recoveringArchivedVideoRef.current && document.visibilityState !== 'hidden') {
         shouldResumeArchivedVideoRef.current = false;
       }
@@ -280,9 +293,11 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
     window.addEventListener('pagehide', onPageHide);
     const stopRecovery = watchProjectVideoRecovery({
       url: wanClipUrl,
+      localSource: localArchive,
       mediaTarget: video ?? undefined,
       getMediaErrorCode: () => video?.error?.code ?? null,
       onState: (state) => {
+        if (playbackSnapshotRef.current !== snapshot) return;
         setVideoRecoveryStatus(state);
         if (state === 'session-expired') {
           sessionExpiredDuringPlaybackRef.current = true;
@@ -291,12 +306,21 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
         }
       },
       onMediaFailure: (failure) => {
+        if (playbackSnapshotRef.current !== snapshot) return;
         savePosition(true);
         if (failure === 'decode') setWanProgress('Safari konnte den Videostream nicht decodieren. ZERO startet keine endlosen Netzwerk-Wiederholungen.');
         if (failure === 'unsupported') setWanProgress('Dieses Videoformat wird von diesem Safari-Decoder nicht unterstützt.');
       },
       onResume: () => {
-        if (!video) return;
+        if (!video || playbackSnapshotRef.current !== snapshot) return;
+        // A verified local file needs no reload after focus/network recovery.
+        // Even a server-backed video should not reset while it is healthy.
+        if (localArchive || (!video.error && video.readyState >= 2)) {
+          if (!video.error && shouldResumeArchivedVideoRef.current && video.paused && !video.ended) {
+            void video.play().catch(() => setPlaybackResumeBlocked(true));
+          }
+          return;
+        }
         const position = archivedPlaybackPositionRef.current;
         restorePositionOnMetadataRef.current = position;
         recoveringArchivedVideoRef.current = true;
@@ -306,7 +330,7 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
     return () => {
       // Auth-gate unmount may follow Safari resetting currentTime. Keep the
       // last known position on that path instead of persisting the media reset.
-      if (playbackStorage) {
+      if (playbackStorage && playbackSnapshotRef.current === snapshot) {
         persistProjectVideoPlaybackOnUnmount(playbackStorage, playbackSnapshotRef.current,
           video?.currentTime ?? Number.NaN, archivedPlaybackPositionRef.current,
           sessionExpiredDuringPlaybackRef.current, shouldResumeArchivedVideoRef.current);
@@ -322,12 +346,17 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
 
 
   async function refreshVideoHistory(projectId: string) {
+    const generation = activeProjectGenerationRef.current;
     const response = await fetch(`/api/projects/${encodeURIComponent(projectId)}/videos`, {
       credentials: 'same-origin', cache: 'no-store',
     });
     if (!response.ok) throw new Error('ZERO Clip-Historie konnte nicht geladen werden.');
-    const payload = await response.json() as { assets?: ProjectVideoHistoryItem[] };
-    setVideoHistory(Array.isArray(payload.assets) ? payload.assets : []);
+    const payload = await response.json() as { assets?: ProjectVideoHistoryItem[]; maxProjectClips?: number };
+    if (!Array.isArray(payload.assets)) throw new Error('Clip-Historie konnte nicht bestätigt werden.');
+    if (!isCurrentVideoStudioProjectOperation(projectId, activeProjectIdRef.current, generation, activeProjectGenerationRef.current)) return;
+    setVideoHistory(payload.assets);
+    if (Number.isSafeInteger(payload.maxProjectClips) && payload.maxProjectClips! > 0) setVideoHistoryLimit(payload.maxProjectClips!);
+    setVideoHistoryError('');
     setVideoHistoryLoaded(true);
   }
 
@@ -359,41 +388,77 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
   }
 
   async function restoreArchivedVideo(asset: ProjectVideoHistoryItem) {
-    if (!currentProject?.id) return;
-    // Keep the archived clip server-backed: Safari/iOS can request byte ranges
-    // directly and does not need a second full-size Blob in browser memory.
-    const clipUrl = `/api/projects/${encodeURIComponent(currentProject.id)}/videos/${encodeURIComponent(asset.id)}`;
-    const pending = pendingPlaybackRestoreRef.current;
-    sessionExpiredDuringPlaybackRef.current = false;
-    setPlaybackResumeBlocked(false);
-    if (pending?.projectId === currentProject.id && pending.assetId === asset.id) {
-      archivedPlaybackPositionRef.current = pending.currentTime;
-      shouldResumeArchivedVideoRef.current = pending.shouldPlay;
-      restorePositionOnMetadataRef.current = pending.currentTime;
-    } else {
-      archivedPlaybackPositionRef.current = 0;
-      shouldResumeArchivedVideoRef.current = false;
-      restorePositionOnMetadataRef.current = null;
+    const projectId = currentProject?.id;
+    if (!projectId || asset.projectId !== projectId) return;
+    const generation = activeProjectGenerationRef.current;
+    restoreControllerRef.current?.abort();
+    const controller = new AbortController();
+    restoreControllerRef.current = controller;
+    const clipUrl = `/api/projects/${encodeURIComponent(projectId)}/videos/${encodeURIComponent(asset.id)}`;
+    const previousSnapshot = playbackSnapshotRef.current;
+    const pending = pendingPlaybackRestoreRef.current ?? (previousSnapshot ? {
+      ...previousSnapshot, currentTime: archivedPlaybackPositionRef.current,
+      shouldPlay: shouldResumeArchivedVideoRef.current,
+    } : null);
+    let source: ProjectVideoDecodeSource | undefined;
+    let previewOwnsSource = false;
+    setVideoHistoryError('');
+    setWanProgress('Gespeicherter Clip wird geladen ...');
+    try {
+      source = await acquireProjectVideoDecodeSource(clipUrl, controller.signal);
+      if (controller.signal.aborted || !isCurrentVideoStudioProjectOperation(projectId, activeProjectIdRef.current, generation, activeProjectGenerationRef.current)) {
+        return;
+      }
+      sessionExpiredDuringPlaybackRef.current = false;
+      setPlaybackResumeBlocked(false);
+      setVideoRecoveryStatus('ready');
+      if (pending?.projectId === projectId && pending.assetId === asset.id) {
+        archivedPlaybackPositionRef.current = pending.currentTime;
+        shouldResumeArchivedVideoRef.current = pending.shouldPlay;
+        restorePositionOnMetadataRef.current = pending.currentTime;
+      } else {
+        archivedPlaybackPositionRef.current = 0;
+        shouldResumeArchivedVideoRef.current = false;
+        restorePositionOnMetadataRef.current = null;
+      }
+      const snapshot: ProjectVideoPlaybackSnapshot = {
+        projectId, assetId: asset.id, sceneId: asset.sceneId,
+        currentTime: archivedPlaybackPositionRef.current,
+        shouldPlay: shouldResumeArchivedVideoRef.current, savedAt: Date.now(),
+      };
+      playbackSnapshotRef.current = snapshot;
+      try { if (playbackStorage) saveProjectVideoPlaybackSnapshot(playbackStorage, snapshot); } catch { /* playback remains available with a volatile marker */ }
+      // The registry owns only the active preview Blob. Timeline references
+      // remain durable archive URLs, never ephemeral browser URLs.
+      if (source.url.startsWith('blob:')) {
+        objectUrlRegistry.register(source.url, { projectId, kind: 'restored' });
+        localArchivePreviewRef.current = source.url;
+      }
+      if (!replaceWanClipPreview(source.url, projectId, undefined, 'restored')) return;
+      previewOwnsSource = true;
+      const scene = currentProject.scenes.find((item) => item.id === asset.sceneId);
+      setWanClipScene(scene?.title ?? 'Gespeicherter Clip');
+      pendingPlaybackRestoreRef.current = null;
+      setScenes(previous => previous.map(item =>
+        item.id === asset.sceneId ? { ...item, videoUrl: clipUrl, status: 'Szenenbereit' } : item
+      ));
+      setWanProgress('Clip aus der dauerhaften ZERO-Projektablage wiederhergestellt.');
+    } catch (error) {
+      if (!controller.signal.aborted && isCurrentVideoStudioProjectOperation(projectId, activeProjectIdRef.current, generation, activeProjectGenerationRef.current)) {
+        if (error instanceof ProjectVideoReadError && (error.status === 401 || error.status === 403)) {
+          window.dispatchEvent(new Event('zero:session-expired'));
+        }
+        throw error;
+      }
+    } finally {
+      if (!previewOwnsSource) source?.release();
+      if (restoreControllerRef.current === controller) restoreControllerRef.current = null;
     }
-    const snapshot: ProjectVideoPlaybackSnapshot = {
-      projectId: currentProject.id, assetId: asset.id, sceneId: asset.sceneId,
-      currentTime: archivedPlaybackPositionRef.current,
-      shouldPlay: shouldResumeArchivedVideoRef.current, savedAt: Date.now(),
-    };
-    playbackSnapshotRef.current = snapshot;
-    if (playbackStorage) saveProjectVideoPlaybackSnapshot(playbackStorage, snapshot);
-    replaceWanClipPreview(clipUrl, currentProject.id, asset.sceneId, 'restored');
-    const scene = currentProject.scenes.find((item) => item.id === asset.sceneId);
-    setWanClipScene(scene?.title ?? 'Gespeicherter Clip');
-    pendingPlaybackRestoreRef.current = null;
-    setScenes((previous) => previous.map((item) =>
-      item.id === asset.sceneId ? { ...item, videoUrl: clipUrl, status: 'Szenenbereit' } : item
-    ));
-    setWanProgress('Clip aus der dauerhaften ZERO-Projektablage wiederhergestellt.');
   }
 
   async function deleteArchivedVideo(asset: ProjectVideoHistoryItem) {
     if (!currentProject?.id || deletingClipId) return;
+    restoreControllerRef.current?.abort();
     setDeletingClipId(asset.id);
     try {
       const response = await fetch(
@@ -504,7 +569,10 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
       wanClipUrlRef.current = null;
       setWanClipUrl(null);
     }
-    return () => { if (projectId) objectUrlRegistry.releaseProject(projectId); };
+    return () => {
+      restoreControllerRef.current?.abort();
+      if (projectId) objectUrlRegistry.releaseProject(projectId);
+    };
   }, [currentProject?.id, objectUrlRegistry]);
 
   // Abort exports and release only the result URL owned by this component
@@ -563,9 +631,11 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
       credentials: 'same-origin', cache: 'no-store',
     }).then(async (response) => {
       if (!response.ok) throw new Error('ZERO Clip-Historie konnte nicht geladen werden.');
-      const payload = await response.json() as { assets?: ProjectVideoHistoryItem[] };
+      const payload = await response.json() as { assets?: ProjectVideoHistoryItem[]; maxProjectClips?: number };
+      if (!Array.isArray(payload.assets)) throw new Error('Clip-Historie konnte nicht bestätigt werden.');
       if (active) {
-        setVideoHistory(Array.isArray(payload.assets) ? payload.assets : []);
+        setVideoHistory(payload.assets);
+        if (Number.isSafeInteger(payload.maxProjectClips) && payload.maxProjectClips! > 0) setVideoHistoryLimit(payload.maxProjectClips!);
         setVideoHistoryLoaded(true);
       }
     }).catch((historyError) => {
@@ -592,7 +662,7 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
       playbackSnapshotRef.current = null;
       return;
     }
-    void restoreArchivedVideo(asset);
+    void restoreArchivedVideo(asset).catch(error => setVideoHistoryError(error instanceof Error ? error.message : 'Clip konnte nicht wiederhergestellt werden.'));
   }, [currentProject?.id, videoHistoryLoaded, videoHistory]);
 
 
@@ -1290,10 +1360,11 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
                 <h3 className="text-sm font-semibold text-white">ZERO Clip-Historie</h3>
                 <p className="text-[11px] text-slate-400">Dauerhaft in PostgreSQL gespeichert · keine automatische Löschung · max. 100 MB pro Clip / 500 MB pro Projekt</p>
               </div>
-              <span className="text-xs font-mono text-slate-300">{videoHistory.length}/50</span>
+              <span className="text-xs font-mono text-slate-300">{videoHistoryLoaded ? videoHistory.length : '–'}/{videoHistoryLimit}</span>
             </div>
             {videoHistoryError && <p className="text-xs text-amber-300">{videoHistoryError}</p>}
-            {!videoHistory.length && !videoHistoryError && (
+            {!videoHistoryLoaded && !videoHistoryError && <p role="status" className="text-xs text-slate-400">Clip-Historie wird geladen …</p>}
+            {videoHistoryLoaded && !videoHistory.length && !videoHistoryError && (
               <p className="text-xs text-slate-500">Noch keine Clips in der ZERO-Projektablage.</p>
             )}
             {videoHistory.map((asset) => {

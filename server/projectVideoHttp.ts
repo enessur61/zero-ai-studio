@@ -48,8 +48,9 @@ export function sendProjectVideoStream(
   const idleTimeoutMs = timeouts.idleTimeoutMs ?? 30_000;
   const maxLifetimeMs = timeouts.maxLifetimeMs ?? 600_000;
   const etag = `"${asset.sha256}"`;
+  const isHead = req.method === 'HEAD';
   const range = parseProjectVideoRange(
-    req.headers.range,
+    isHead ? undefined : req.headers.range,
     asset.sizeBytes,
     typeof req.headers['if-range'] === 'string' ? req.headers['if-range'] : undefined,
     etag,
@@ -69,6 +70,10 @@ export function sendProjectVideoStream(
   }
   const length = range.end - range.start + 1;
   res.setHeader('Content-Length', String(length));
+  if (isHead) {
+    void asset.close();
+    return res.end();
+  }
   if (range.kind === 'partial') {
     res.status(206);
     res.setHeader('Content-Range', `bytes ${range.start}-${range.end}/${asset.sizeBytes}`);

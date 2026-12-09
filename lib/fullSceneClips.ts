@@ -1,3 +1,4 @@
+import { acquireProjectVideoDecodeSource } from './projectVideoDecodeSource.ts';
 import { inspectVideoFrames } from './clipQuality.ts';
 import { productionArchiveId } from './productionSignature.ts';
 import { assertMeasuredLtxDuration, ltx23ClipDuration, type FullClipScene } from './fullSceneProduction.ts';
@@ -9,8 +10,10 @@ class InvalidSceneClipError extends Error {}
  * This proves neither motion quality nor full clip decoding. */
 export async function measureSceneClipUrl(url: string, signal?: AbortSignal, createVideo = () => document.createElement('video')): Promise<number> {
   signal?.throwIfAborted();
+  const source = await acquireProjectVideoDecodeSource(url, signal);
   const active = signal ? AbortSignal.any([signal, AbortSignal.timeout(15000)]) : AbortSignal.timeout(15000);
-  const video = createVideo();
+  let video: HTMLVideoElement;
+  try { video = createVideo(); } catch (error) { source.release(); throw error; }
   try {
     return await new Promise<number>((resolve, reject) => {
       const finish = (error?: unknown) => {
@@ -36,7 +39,7 @@ export async function measureSceneClipUrl(url: string, signal?: AbortSignal, cre
         } else if (code === 3) {
           finish(new InvalidSceneClipError('KI-Clip konnte nicht dekodiert werden (MediaError 3: Dekodierungsfehler).'));
         } else if (code === 2) {
-          finish(new Error(url.startsWith('blob:')
+          finish(new Error(source.url.startsWith('blob:')
             ? 'KI-Clip konnte nicht dekodiert werden (MediaError 2: lokale Mediendaten nicht lesbar).'
             : 'KI-Clip konnte nicht dekodiert werden (MediaError 2: Netzwerkfehler). Prüfe Verbindung und Anmeldung.'));
         } else {
@@ -48,11 +51,12 @@ export async function measureSceneClipUrl(url: string, signal?: AbortSignal, cre
       video.addEventListener('loadeddata', ready, { once: true });
       video.addEventListener('error', failed, { once: true });
       active.addEventListener('abort', aborted, { once: true });
-      try { video.muted = true; video.playsInline = true; video.preload = 'auto'; video.src = url; video.load(); }
+      try { video.muted = true; video.playsInline = true; video.preload = 'auto'; video.src = source.url; video.load(); }
       catch (error) { finish(error); }
     });
   } finally {
     try { video.pause(); video.removeAttribute('src'); video.load(); } catch { /* detached */ }
+    source.release();
   }
 }
 

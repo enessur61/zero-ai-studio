@@ -1,3 +1,4 @@
+import { acquireProjectVideoDecodeSource } from './projectVideoDecodeSource.ts';
 import { hasActorDialogue, legacyActorDialogueForArchive } from './cinematicMotion.ts';
 import { actorDirectionForLine, actorMotionDirection, isNarratorDirection } from './narratorDirection.ts';
 import { CAST_VOICE_MODEL, castSpeechSignature, sceneSpeechText, type SceneSpeech } from './sceneSpeech.ts';
@@ -31,9 +32,11 @@ export async function inspectVideoFrames(
   sample?: (video: HTMLVideoElement) => void,
 ): Promise<Pick<ClipQualityReport, 'duration' | 'width' | 'height'>> {
   signal?.throwIfAborted();
+  const source = await acquireProjectVideoDecodeSource(url, signal);
   const deadline = AbortSignal.timeout(15000);
   const active = signal ? AbortSignal.any([signal, deadline]) : deadline;
-  const video = createVideo();
+  let video: HTMLVideoElement;
+  try { video = createVideo(); } catch (error) { source.release(); throw error; }
   function wait(event: string, action: () => void): Promise<void> {
     return new Promise((resolve, reject) => {
       const finish = (error?: unknown) => {
@@ -56,7 +59,7 @@ export async function inspectVideoFrames(
     video.muted = true;
     video.playsInline = true;
     video.preload = 'auto';
-    await wait('loadeddata', () => { video.src = url; video.load(); });
+    await wait('loadeddata', () => { video.src = source.url; video.load(); });
     active.throwIfAborted();
     const { duration, videoWidth: width, videoHeight: height } = video;
     if (!Number.isFinite(duration) || duration <= 0 || !Number.isInteger(width) || !Number.isInteger(height) || width <= 0 || height <= 0) throw new Error('KI-Clip enthält keine gültige Videotimeline.');
@@ -74,6 +77,7 @@ export async function inspectVideoFrames(
     return { duration, width, height };
   } finally {
     try { video.pause(); video.removeAttribute('src'); video.load(); } catch { /* detached */ }
+    source.release();
   }
 }
 

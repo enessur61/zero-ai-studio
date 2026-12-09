@@ -1,3 +1,4 @@
+import { acquireProjectVideoDecodeSource, isImmutableProjectVideoArchive, type ProjectVideoDecodeSource } from './projectVideoDecodeSource.ts';
 import type { ExportRecoveryOptions, StoredMp4 } from './videoExportCheckpoint.ts';
 import { paintLocalShot, singleSceneCharacterKey } from './localShotComposition.mjs';
 import { compileLocalEdit, focusedCover, localTransitionKind, localRhythmFrames, drawLocalTransition, type LocalFocus } from './localSceneEdit.mjs';
@@ -132,9 +133,12 @@ function loadImage(src: string, signal?: AbortSignal): Promise<HTMLImageElement>
   });
 }
 
-function loadVideo(src: string, signal?: AbortSignal): Promise<HTMLVideoElement> {
+const videoDecodeSources = new WeakMap<HTMLVideoElement, ProjectVideoDecodeSource>();
+async function loadVideo(src: string, signal?: AbortSignal): Promise<HTMLVideoElement> {
+  const source = await acquireProjectVideoDecodeSource(src, signal);
   return new Promise((resolve, reject) => {
-    const video = document.createElement('video');
+    let video: HTMLVideoElement;
+    try { video = document.createElement('video'); } catch (error) { source.release(); reject(error); return; }
     const cleanup = () => {
       video.onloadeddata = null;
       video.onerror = null;
@@ -142,9 +146,8 @@ function loadVideo(src: string, signal?: AbortSignal): Promise<HTMLVideoElement>
     };
     const onAbort = () => {
       cleanup();
-      video.pause();
-      video.removeAttribute('src');
-      video.load();
+      try { video.pause(); video.removeAttribute('src'); video.load(); } catch { /* detached */ }
+      source.release();
       reject(signal?.reason instanceof Error ? signal.reason : abortError());
     };
     video.crossOrigin = 'anonymous';
@@ -152,12 +155,12 @@ function loadVideo(src: string, signal?: AbortSignal): Promise<HTMLVideoElement>
     video.playsInline = true;
     video.loop = true; // A 5-second Wan shot fills its full scene duration without freezing.
     video.preload = 'auto';
-    video.onloadeddata = () => { cleanup(); resolve(video); };
-    video.onerror = () => { cleanup(); reject(new Error('Ein generierter Szenenclip konnte nicht geladen werden.')); };
+    video.onloadeddata = () => { cleanup(); videoDecodeSources.set(video, source); resolve(video); };
+    video.onerror = () => { cleanup(); source.release(); reject(new Error('Ein generierter Szenenclip konnte nicht geladen werden.')); };
     if (signal?.aborted) { onAbort(); return; }
     signal?.addEventListener('abort', onAbort, { once: true });
-    video.src = src;
-    video.load();
+    try { video.src = source.url; video.load(); }
+    catch (error) { cleanup(); source.release(); reject(error); }
   });
 }
 
@@ -963,6 +966,8 @@ export async function renderTimelineVideo(
     video.onerror = null;
     try { video.pause(); } catch { /* detached */ }
     try { video.removeAttribute('src'); video.load(); } catch { /* detached */ }
+    videoDecodeSources.get(video)?.release();
+    videoDecodeSources.delete(video);
   };
   type ScenePreload = {
     image: ReturnType<typeof createSceneMediaPreload<SceneStill>> | null;
@@ -997,7 +1002,7 @@ export async function renderTimelineVideo(
       try {
         await Promise.race([
           Promise.all([first.image?.ready, first.video?.ready]),
-          new Promise<void>(resolve => { initialTimeout = window.setTimeout(resolve, 5000); }),
+          new Promise<void>(resolve => { initialTimeout = window.setTimeout(resolve, options.requireFullSceneClips && isImmutableProjectVideoArchive(renderScenes[0]?.videoUrl ?? '') ? 75_000 : 5000); }),
         ]);
       } finally {
         if (initialTimeout !== undefined) window.clearTimeout(initialTimeout);
