@@ -39,3 +39,40 @@ test('24-fps frame boundaries remain cumulative at the 20-minute limit', () => {
   assert.equal(frames.reduce((n, s) => n + s.frameCount, 0), 28800);
   assert.ok(frames.every(s => s.frameCount === 240));
 });
+
+test('fractional 80-second cut with fitting speech retains authored durations and every output frame', async () => {
+  const durations = [8.6, 8.6, 8.6, 8.6, 8.6, 9.3, 9.3, 9.3, 9.1];
+  const input = durations.map((duration, i) => scene('shot-' + i, duration, 'take-' + i));
+  const prepared = await prepareVoiceSceneTiming(input, async () => 6, undefined, LTX_SCENE_MAX_SECONDS);
+  assert.deepEqual(prepared.scenes, input);
+  assert.equal(createVideoFramePlan(prepared.scenes.map(s => s.durationSec), VIDEO_EXPORT_FPS).reduce((n, s) => n + s.frameCount, 0), 1920);
+});
+
+test('fractional dialogue reallocation uses output frames instead of rounding every scene to a whole second', async () => {
+  const input = [scene('a', 8.25, 'a'), scene('b', 9.25, 'b'), scene('cutaway', 2.5)];
+  const prepared = await prepareVoiceSceneTiming(input, async url => url === 'a' ? 9.5 : 6, undefined, LTX_SCENE_MAX_SECONDS);
+  assert.deepEqual(prepared.scenes.map(s => s.durationSec), [9.5, 8, 2.5]);
+  assert.equal(createVideoFramePlan(prepared.scenes.map(s => s.durationSec), VIDEO_EXPORT_FPS).reduce((n, s) => n + s.frameCount, 0), 480);
+  assert.deepEqual(input.map(s => s.durationSec), [8.25, 9.25, 2.5]);
+});
+
+test('fractional excess over the clip or episode limit fails before audio decoding', async () => {
+  let calls = 0;
+  const measure = async () => { calls++; return 1; };
+  await assert.rejects(prepareVoiceSceneTiming([scene('over', 10.01, 'take')], measure, undefined, 10), RangeError);
+  await assert.rejects(prepareVoiceSceneTiming([scene('over', 1200.01, 'take')], measure), RangeError);
+  assert.equal(calls, 0);
+});
+
+
+test('off-grid redistribution preserves the episode frame budget and unmeasured voice coverage', async () => {
+  const input = [scene('a', 8.21, 'a'), scene('b', 9.22, 'b'), scene('unknown', 2.53, 'unknown')];
+  const original = createVideoFramePlan(input.map(s => s.durationSec), VIDEO_EXPORT_FPS);
+  const prepared = await prepareVoiceSceneTiming(input, async url => url === 'a' ? 9.5 : url === 'b' ? 6 : NaN, undefined, LTX_SCENE_MAX_SECONDS);
+  const frames = createVideoFramePlan(prepared.scenes.map(s => s.durationSec), VIDEO_EXPORT_FPS);
+  assert.equal(frames[0].frameCount, 228);
+  assert.equal(frames[2].frameCount, original[2].frameCount);
+  assert.equal(frames.reduce((sum, s) => sum + s.frameCount, 0), original.reduce((sum, s) => sum + s.frameCount, 0));
+  assert.ok(Math.abs(prepared.scenes.reduce((sum, s) => sum + s.durationSec, 0) - 19.96) < 1e-9);
+  assert.ok(prepared.scenes.every(s => s.durationSec >= 1 && s.durationSec <= 10));
+});
