@@ -945,3 +945,52 @@ test('started strict clip cut keeps exact saved timing when only missing speech 
  });
  assert.deepEqual(events,['voice','save','clips','render']);assert.match(result.warnings.join(' '),/Schnittgrenzen bleiben erhalten/);
 });
+
+test('persistence cannot rewrite an accepted cast clock through shared nested scene metadata', async () => {
+  const { CAST_VOICE_MODEL, castSpeechSignature, sceneSpeechText } = await import('../lib/sceneSpeech.ts');
+  const scene = makeScene(1, 8);
+  scene.speechTurns = [{ speakerId: 'mara', text: 'Hallo.' }, { speakerId: 'elias', text: 'Guten Abend.' }];
+  scene.characterIds = ['mara', 'elias'];
+  scene.audioDataUrl = 'data:audio/wav;base64,YQ==';
+  scene.voiceover = { modelId: CAST_VOICE_MODEL, sourceText: sceneSpeechText(scene), castSignature: castSpeechSignature(scene.speechTurns),
+    castTimeline: { version: 1, sampleRate: 8000, totalSamples: 6400, audioDigest: 'a'.repeat(64), spans: [
+      { speakerId: 'mara', startSample: 0, endSample: 3000 }, { speakerId: 'elias', startSample: 3200, endSample: 6400 },
+    ] } };
+  const project = makeProject([scene]);
+  let clipRequests = 0, renders = 0;
+  await assert.rejects(runAutonomousFilmProduction({
+    createDraft: async () => ({ project }),
+    saveProject: async (_id, scenes) => {
+      scenes[0].voiceover!.castTimeline!.spans[0].endSample = 3100;
+      return { ...project, scenes };
+    },
+    prepareFullClips: async () => { clipRequests++; return new Map([[scene.id, '/api/projects/project-test/videos/existing']]); },
+    renderVideo: async () => { renders++; return { ...makeVideo(8), fullSceneClipsUsed: true }; },
+  }), /Stimmenidentit/);
+  assert.equal(clipRequests, 0);
+  assert.equal(renders, 0);
+  assert.equal(scene.voiceover.castTimeline!.spans[0].endSample, 3000, 'original speaker boundary must remain unchanged');
+});
+
+test('saved production cannot change the confirmed project ID or known owner, even through in-place mutation', async () => {
+  for (const change of [{ id: 'foreign-project' }, { ownerId: 'foreign-owner' }, { ownerId: undefined }]) {
+    const project = { ...makeProject([makeScene(1, 8)]), ownerId: 'owner-a' };
+    let renders = 0;
+    await assert.rejects(runAutonomousFilmProduction({
+      createDraft: async () => ({ project }),
+      saveProject: async (_id, scenes) => { Object.assign(project, change); return { ...project, scenes }; },
+      renderVideo: async () => { renders++; return makeVideo(8); },
+    }), /anderes Filmprojekt|Eigent.mer/);
+    assert.equal(renders, 0);
+  }
+});
+
+test('legacy project without owner can receive its server-assigned owner during persistence', async () => {
+  const project = makeProject([makeScene(1, 8)]);
+  const result = await runAutonomousFilmProduction({
+    createDraft: async () => ({ project }),
+    saveProject: async (_id, scenes) => ({ ...project, scenes, ownerId: 'assigned-owner' }),
+    renderVideo: async () => makeVideo(8),
+  });
+  assert.equal(result.project.ownerId, 'assigned-owner');
+});
