@@ -1,10 +1,13 @@
+import { resolveAuthoredSceneTimings } from '../lib/authoredScenePlan.ts';
 import { repairDirectorTimings } from './filmDirectorExecution.ts';
 import { executeOrderedMediaWork } from '../src/zero/core/orderedMediaWork.ts';
 import { MAX_VIDEO_SCENES } from './filmLimits.ts';
 import { compileProductionGraph } from '../lib/productionGraph.ts';
 import { assertDirectorMotionPlan } from '../lib/directorMotionPrompt.ts';
 
-export function directorSceneCount(durationSec: number, fullClipMode: boolean): number {
+export function directorSceneCount(durationSec: number, fullClipMode: boolean, idea = ''): number {
+  const authored = resolveAuthoredSceneTimings(idea, durationSec, fullClipMode ? 10 : 1200);
+  if (authored) return authored.length;
   return Math.max(4, Math.min(fullClipMode ? MAX_VIDEO_SCENES : 30, Math.ceil(durationSec / (fullClipMode ? 10 : 40))));
 }
 

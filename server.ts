@@ -1,3 +1,5 @@
+import { assertAuthoredFilmPlan, resolveAuthoredSceneTimings } from './lib/authoredScenePlan.ts';
+import { compileAuthoredDialogueDraft } from './server/authoredFilmDraft.ts';
 import { applyVoiceCheckpoint } from './lib/voiceCheckpoint.ts';
 import { classifyZeroTextTask } from './lib/intelligentModelRouter.ts';
 import 'dotenv/config';
@@ -44,7 +46,7 @@ import { pipeline } from 'node:stream/promises';
 import { checkPostgresConnection, ensurePostgresSchema, getPostgresPool, PersistentStateConflictError, readPersistentState } from './server/persistence.ts';
 import { createPostgresAuthStore } from './server/postgresAuthStore.ts';
 import { assertZeroCostProviderAllowed, getZeroCostGuardStatus, isSameOriginRequest, setZeroCostGuardPaused } from './server/zeroCostGuard.ts';
-import { ensureZeroCostResourceSchema, getZeroResourceOperationStatusWithPool, ZeroResourceOperationReplayError } from './server/zeroCostResourceGuard.ts';
+import { ensureZeroCostResourceSchema, getZeroResourceOperationStatusWithPool, ZeroResourceOperationReplayError, ZeroResourceGuardError } from './server/zeroCostResourceGuard.ts';
 import { ensureZeroResourceSchema, ensureZeroResourceSchemaWithPool, reserveZeroResource, settleZeroResourceReservation, ZeroResourceIdempotencyError, ZeroResourceLimitError } from './server/zeroResourceGuard.ts';
 import { readinessForStage, type HealthReadinessStage } from './server/healthReadiness.ts';
 import { createWanWorkerStatusPayload, isWanGpuAllowed } from './server/wanWorkerReadiness.ts';
@@ -2174,10 +2176,9 @@ app.post('/api/audio/tts', asyncRoute(async (req, res) => {
       return res.status(400).json({ error: 'Der Text ist zu lang. Bitte maximal 5.000 Zeichen verwenden.' });
     }
 
-    await reserveZeroBudgetModelAllowed(modelId, 'AUDIO_TTS', database);
-
     const roleStyle = isNarratorDirection(narratorDirection) ? NARRATOR_DIRECTIONS[narratorDirection].style : 'Natürlich, ausdrucksstark und gut verständlich auf Deutsch.';
-    const audioDataUrl = await synthesizeGeminiSpeech(modelId, text, voiceName, roleVoice ? roleStyle : style);
+    const audioDataUrl = await synthesizeGeminiSpeech(modelId, text, voiceName, roleVoice ? roleStyle : style,
+      () => reserveZeroBudgetModelAllowed(modelId, 'AUDIO_TTS', database));
 
     await saveDb(database);
     res.json({
@@ -2187,6 +2188,13 @@ app.post('/api/audio/tts', asyncRoute(async (req, res) => {
       costEur: 0,
     });
   } catch (err) {
+    // This typed rejection is thrown by admission, before the provider callback.
+    // Preserve its proof across the HTTP boundary; never infer it from a 429 text.
+    if (err instanceof ZeroResourceGuardError && err.code === 'RATE_LIMITED') {
+      res.setHeader('Retry-After', '61');
+      return res.status(429).json({ error: err.message, code: 'ZERO_RESOURCE_RATE_LIMITED', providerStarted: false, retryAfterSeconds: 61 });
+    }
+    if (err instanceof ZeroResourceOperationReplayError) throw err;
     if (db && isQuotaExhaustionError(err) && db.budgetGuard.freeQuotaUsage[modelId]) {
       await markGeminiQuotaExhausted(modelId, db);
       try {
@@ -2910,7 +2918,8 @@ app.post('/api/film/direct', asyncRoute(async (req, res) => {
       return res.status(400).json({ error: 'Unbekannte Sprecher-Einstellung.' });
     }
     let filmStyle = { version: 1 as const, styles: specification.styles, direction: specification.styles.map(id => FILM_STYLES.find(style => style.id === id)!.direction).join(' ') };
-    const sceneCount = directorSceneCount(targetDurationSec, fullClipMode);
+    const sceneCount = directorSceneCount(targetDurationSec, fullClipMode, idea);
+    const authoredTimings = resolveAuthoredSceneTimings(idea, targetDurationSec, fullClipMode ? 10 : 1200);
     const characterId = req.body?.characterId ? String(req.body.characterId) : '';
     const { offlineOnly, generateImages } = resolveFilmDirectorMode(req.body);
 
@@ -2937,8 +2946,13 @@ app.post('/api/film/direct', asyncRoute(async (req, res) => {
 
     const seriesHistory = episode?.history ?? [];
     const seriesCast = episode ? planSeriesProductionCast(db.characters, seriesHistory, char, idea) : undefined;
-    const cast = seriesCast?.cast ?? db.characters.filter(item => item.id !== char?.id).slice(0, 15);
+    const cast = [...(seriesCast?.cast ?? db.characters.filter(item => item.id !== char?.id).slice(0, 15))];
     if (char && !seriesCast) cast.unshift(char);
+    const authored = fullClipMode && roleDialogue && !offlineOnly && !series
+      ? compileAuthoredDialogueDraft({ idea, durationSec: targetDurationSec, fullClipMode, cast,
+          allowNewCast: req.body?.automaticCharacter === true && !characterId }) : undefined;
+    const addedCharacters = authored?.added ?? [];
+    cast.push(...addedCharacters);
     const allowedSpeakers = new Set(['narrator', ...cast.map(item => item.id)]);
     const previous = seriesHistory[0];
     const lastScene = previous?.scenes.at(-1);
@@ -2954,7 +2968,9 @@ app.post('/api/film/direct', asyncRoute(async (req, res) => {
       return `${style}: ${policy.blocking} Kamera falls passend: ${policy.camera}. Sprachregie: ${policy.narration}`;
     }).join('\n');
     const directorTextSession = createFilmTextSession();
-    const { draft: parsed, warning: offlineDraftWarning } = await resolveFilmDirectorDraft(
+    const { draft: parsed, warning: offlineDraftWarning } = authored
+      ? { draft: authored.draft, warning: 'Ausdr\u00fccklicher Szenen- und Dialogplan ohne zus\u00e4tzliche Textinferenz \u00fcbernommen.' }
+      : await resolveFilmDirectorDraft(
       { idea, genre, targetDurationSec, fullClipMode,
         characterDescription: char?.consistencyPrompt, previousEpisode,
         roleDialogue,
@@ -3036,6 +3052,7 @@ Die ${batch.count} durationSec-Werte dieses Abschnitts müssen exakt ${batch.dur
     specification = resolveModelProductionStyles(specification, (parsed as FilmDirectorDraft).productionStyles);
     filmStyle = { version: 1, styles: specification.styles, direction: specification.styles.map(id => FILM_STYLES.find(style => style.id === id)!.direction).join(' ') };
     const normalizedDirectorScenes = prepareDirectorTimeline(parsed.scenes, targetDurationSec, fullClipMode ? 10 : 1200);
+    if (authoredTimings && normalizedDirectorScenes.length !== authoredTimings.length) throw new Error('Ausdrueckliche Szenenanzahl nicht bestaetigt.');
     const directorSpeech = normalizedDirectorScenes.map(s => {
       const explicit = roleDialogue ? readSpeechTurns(s.speechTurns) : undefined;
       const fallback = roleDialogue && char && s.dialogueText?.trim() ? readSpeechTurns([
@@ -3104,6 +3121,7 @@ Die ${batch.count} durationSec-Werte dieses Abschnitts müssen exakt ${batch.dur
 
     // The production timeline preserves every authored scene and exact valid timings.
     mappedScenes = clampScenesToMaxDuration(mappedScenes);
+    assertAuthoredFilmPlan(idea, mappedScenes, targetDurationSec, fullClipMode ? 10 : 1200, authored?.roleIds);
 
     const imageGenerationWarnings: string[] = [];
     if (castPlan?.shared.length) imageGenerationWarnings.push('Gemini-Rollenstimmen: Der verfügbare Stimmenkatalog oder die gespeicherten Rollenbindungen erlauben keine vollständig unterschiedlichen Stimmen für diese Besetzung. Gemeinsame Stimmen: ' + castPlan.shared.map(ids => ids.map(directorRoleLabel).join(' / ')).join('; ') + '.');
@@ -3128,8 +3146,9 @@ Die ${batch.count} durationSec-Werte dieses Abschnitts müssen exakt ${batch.dur
     if (filmStyle.styles.some(style => ['3d-cgi', 'hybrid-2d-3d', 'motion-capture', 'rotoscope', 'machinima', 'live-action', 'live-action-animation', 'puppet', 'stop-motion', 'claymation', 'photoreal-cgi', 'documentary'].includes(style))) imageGenerationWarnings.push('Die Stilsteuerung erzeugt visuelle Vorgaben. Reale Aufnahmen, editierbare 3D-Assets, physische Animation und erfasste Bewegungsdaten werden dadurch nicht bereitgestellt.');
     // Validate the normalized strict draft before optional image quota.
     // The existing free-provider policy stays at the composition boundary.
+    const deferredSceneImages = fullClipMode && generateImages && req.body?.sendClipReferences === true;
     imageGenerationWarnings.push(...await prepareDirectorDraftImages(mappedScenes, {
-      fullClipMode, generateImages,
+      fullClipMode, generateImages: generateImages && !deferredSceneImages,
       reviewStructure: () => {
         const required = directorLipSyncIntent(idea) === 'required';
         assertRequiredLipSyncPlan({ required, phase: 'structure',
@@ -3150,7 +3169,7 @@ Die ${batch.count} durationSec-Werte dieses Abschnitts müssen exakt ${batch.dur
       id: `proj-${Date.now()}`,
       ownerId: principal.id,
       directorMode: fullClipMode ? 'ltx-full' : 'storyboard',
-      directorInput: { idea, characterId: char?.id ?? '', offlineOnly, generateImages, roleDialogue, mixProjectMusic: req.body?.mixProjectMusic !== false,
+      directorInput: { idea, characterId: char?.id ?? '', offlineOnly, generateImages, mediaAdmissionVersion: 1, ...(deferredSceneImages && { deferredSceneImages: true as const }), roleDialogue, mixProjectMusic: req.body?.mixProjectMusic !== false,
         sendClipReferences: fullClipMode && req.body?.sendClipReferences === true,
         sendAudioReferences: fullClipMode && req.body?.sendClipReferences === true && req.body?.sendAudioReferences === true,
         allowOwnServerCpuMp4: req.body?.allowOwnServerCpuMp4 === true },
@@ -3196,6 +3215,7 @@ Die ${batch.count} durationSec-Werte dieses Abschnitts müssen exakt ${batch.dur
       updatedAt: now,
     };
 
+    db.characters.unshift(...addedCharacters);
     db.projects.unshift(newProject);
     db.memories.unshift({
       id: `mem-${Date.now()}`,
@@ -3212,7 +3232,7 @@ Die ${batch.count} durationSec-Werte dieses Abschnitts müssen exakt ${batch.dur
     await saveDb(db);
     await maybeAutoCreateZipBackup(`Filmprojekt "${newProject.title}" generiert (${totalSec}s)`);
 
-    res.json({ project: newProject, imageGenerationWarnings, ...(continuityResult ? { continuity: continuityResult } : {}) });
+    res.json({ project: newProject, imageGenerationWarnings, ...(addedCharacters.length && { addedCharacters }), ...(continuityResult ? { continuity: continuityResult } : {}) });
   } catch (err) {
     res.status(400).json({ error: formatGermanApiError(err) });
   } finally {
@@ -3353,6 +3373,63 @@ app.post('/api/projects', asyncRoute(async (req, res) => {
   db.projects.unshift(newProject);
   await saveDb(db);
   res.json({ project: newProject });
+}));
+
+// New strict drafts have a server-owned marker; legacy incomplete images are
+// never silently regenerated. One scene per request, one durable checkpoint.
+app.post('/api/projects/:id/scenes/:sceneId/image', asyncRoute(async (req, res) => {
+  const principal = getZeroPrincipal(res.locals);
+  if (!principal) return res.status(401).json({ error: 'Anmeldung erforderlich.' });
+  const db = await loadDb();
+  const project = resolveOwnedProject(db.projects, principal, req.params.id);
+  if (!project) return res.status(404).json({ error: 'Projekt nicht gefunden.' });
+  const saved = project.directorInput;
+  if (project.directorMode !== 'ltx-full' || project.status === 'Exportiert' || !saved?.deferredSceneImages ||
+      saved.offlineOnly || !saved.generateImages || !saved.sendClipReferences || req.body?.allowOriginalMedia !== true ||
+      req.body?.expectedVersion !== project.version) {
+    return res.status(409).json({ error: 'Kein aktueller freigegebener Szenenbildauftrag. Episode neu laden.' });
+  }
+  const scene = project.scenes.find(item => item.id === req.params.sceneId);
+  if (!scene) return res.status(404).json({ error: 'Szene nicht gefunden.' });
+  if (scene.imageUrl) return res.json({ project });
+  try {
+    assertAuthoredFilmPlan(saved.idea, project.scenes, project.targetDurationSec, 10);
+    const required = directorLipSyncIntent(saved.idea) === 'required';
+    const structureWarnings = await prepareDirectorDraftImages(project.scenes, {
+      fullClipMode: true, generateImages: false,
+      reviewStructure: () => assertRequiredLipSyncPlan({ required, phase: 'structure',
+        sendClipReferences: saved.sendClipReferences === true, sendAudioReferences: saved.sendAudioReferences === true,
+        useVoice: project.directorVoice !== 'none',
+        scenes: project.scenes.map(item => ({ title: item.title, ...describeDirectorSpeechShot(item, required), hasVoiceAudio: false })),
+      }), imageReady: () => false, generate: async () => { throw new Error('Unzulaessiger Bildauftrag.'); },
+    });
+    if (structureWarnings.length) throw new Error(structureWarnings.join(' '));
+    if ((await getProjectVideoAssetStore().list(project.id, createZeroPrincipalHash())).length) {
+      throw new Error('Bereits gestarteter Videoschnitt bleibt unveraendert. Keine neuen Bildreferenzen.');
+    }
+    if (chooseZeroMediaModel(filterConfiguredMediaModels(db.models), db.budgetGuard, 'image', [], new Date(), 'flux-1-schnell-free')?.modelId !== 'flux-1-schnell-free') {
+      throw new Error('FLUX ist nicht erfolgreich getestet, aktiviert oder kostenlos freigegeben.');
+    }
+    const prompt = scene.imagePrompt.trim();
+    if (!prompt || prompt.length > 2048) throw new Error('Szenenbild-Prompt fehlt oder ist zu lang.');
+    // Stable server-derived scene identity even after a browser reload. The
+    // resource guard separately fences changes to the exact provider payload.
+    const key = 'director-image:' + createHash('sha256').update(JSON.stringify([project.id, scene.id])).digest('hex');
+    const image = await runWithZeroPrincipal(principal.id, key, () => generateFreeCloudImage({ prompt, model: 'flux' }));
+    if (!isSafeProjectAssetUrl(image.imageDataUrl, 'image')) throw new Error('Szenenbild nicht dauerhaft speicherbar.');
+    const updated: StudioProject = { ...project, status: 'In Produktion', version: project.version + 1,
+      updatedAt: new Date().toISOString(), scenes: project.scenes.map(item => item.id === scene.id ? { ...item, imageUrl: image.imageDataUrl, status: 'Bild bereit' } : item) };
+    db.projects[db.projects.indexOf(project)] = updated;
+    await saveDb(db);
+    res.json({ project: updated });
+  } catch (error) {
+    if (error instanceof ZeroResourceGuardError && error.code === 'RATE_LIMITED') {
+      res.setHeader('Retry-After', '61');
+      return res.status(429).json({ error: error.message, code: 'ZERO_RESOURCE_RATE_LIMITED', providerStarted: false, retryAfterSeconds: 61 });
+    }
+    if (error instanceof ZeroResourceOperationReplayError || error instanceof PersistentStateConflictError) throw error;
+    return res.status(400).json({ error: formatGermanApiError(error) });
+  }
 }));
 
 // A completed new take is persisted immediately, before the next provider request.

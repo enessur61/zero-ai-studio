@@ -721,6 +721,7 @@ export default function App() {
               projects={projects}
               characters={characters}
               onProjectCreated={(p) => setProjects((prev) => [p, ...prev])}
+              onCharactersCreated={profiles => setCharacters(prev => [...profiles, ...prev.filter(character => !profiles.some(item => item.id === character.id))])}
               onProjectUpdated={handleProjectUpdated}
               onOpenVideoStudio={(pid) => {
                 setVideoProjectId(pid);

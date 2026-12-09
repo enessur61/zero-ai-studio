@@ -53,3 +53,12 @@ export function createZeroPrincipalHash(): string {
   if (!context?.principal) throw new Error('Authenticated ZERO principal context is required.');
   return createHash('sha256').update(context.principal).digest('hex');
 }
+
+/** Cloudflare calls in one authenticated request can be different operations.
+ * Include the old unscoped key as a read-only replay fence for earlier releases. */
+export function cloudflareOperationKeys(modelId: string, action: string, url: string, body: string) {
+  return {
+    idempotencyKey: createZeroIdempotencyKey(JSON.stringify(['cloudflare', modelId, action, url, body])),
+    legacyIdempotencyKey: createZeroIdempotencyKey(),
+  };
+}

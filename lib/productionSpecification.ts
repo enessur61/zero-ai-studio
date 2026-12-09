@@ -1,3 +1,4 @@
+import { authoredSceneTotal, maskNumberedSceneHeaders } from './authoredScenePlan.ts';
 import { parseDataFilmIdea } from './dataFilm.mjs';
 import { detectFilmStyleIntent, FILM_STYLES, type FilmStyleId } from './filmStyleIntent.ts';
 
@@ -45,12 +46,14 @@ export function resolveProductionSpecification(prompt: string, fallbackDuration 
     requestedResolution: dataFilm.resolution, styles: [], excludedStyles: [], styleSource: 'unspecified',
   };
   const unquoted = prompt.replace(/„[^“]*“|“[^”]*”|"[^"\n]*"|»[^«]*«|«[^»]*»/gu, quote => ' '.repeat(quote.length));
-  const withoutScenePlans = unquoted.replace(uniformScenePlanPattern, plan => ' '.repeat(plan.length));
+  const numberedTotal = authoredSceneTotal(unquoted);
+  const withoutScenePlans = maskNumberedSceneHeaders(unquoted).replace(uniformScenePlanPattern, plan => ' '.repeat(plan.length));
   const separatedDurations = withoutScenePlans.replace(compactDurationPattern, compact => ' '.repeat(compact.length));
   const seconds = [...separatedDurations.matchAll(durationPattern)].filter(match => isFilmRuntime(unquoted, match)).map(match => {
     const { value, minutes, extraSeconds = '0' } = match.groups!;
     return Math.round(Number(value.replace(',', '.')) * (minutes ? 60 : 1) + Number(extraSeconds.replace(',', '.')));
   });
+  if (numberedTotal !== undefined) seconds.push(numberedTotal);
   for (const match of unquoted.matchAll(uniformScenePlanPattern)) {
     const offset = match.index ?? 0;
     const before = unquoted.slice(Math.max(0, offset - 60), offset);

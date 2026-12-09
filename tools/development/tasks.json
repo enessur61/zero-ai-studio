@@ -19,7 +19,10 @@
         "tests/directorCastAnchors.test.mjs",
         "tests/directorCastAnchorsIntegration.test.mjs",
         "src/zero/compiler/infinityProductionPlan.ts",
-        "tests/infinityProductionPlan.test.ts"
+        "tests/infinityProductionPlan.test.ts",
+        "lib/authoredScenePlan.ts",
+        "server/authoredFilmDraft.ts",
+        "tests/authoredFilmDraft.test.ts"
       ],
       "tests": [
         "tests/productionSpecification.test.ts",
@@ -46,7 +49,8 @@
         "tests/directorCastAnchors.test.mjs",
         "tests/directorCastAnchorsIntegration.test.mjs",
         "tests/ensembleBlocking.test.mjs",
-        "tests/directorDraftImages.test.ts"
+        "tests/directorDraftImages.test.ts",
+        "tests/authoredFilmDraft.test.ts"
       ],
       "priority": 20
     },
@@ -355,7 +359,9 @@
         "lib/dataFilm.d.mts",
         "tests/dataFilm.test.mjs",
         "server/filmDirectorProduction.ts",
-        "tests/directorDraftImages.test.ts"
+        "tests/directorDraftImages.test.ts",
+        "lib/deferredDirectorImages.ts",
+        "tests/deferredDirectorImages.test.ts"
       ],
       "after": [
         "prompt",
@@ -392,7 +398,8 @@
         "tests/directorDraftImages.test.ts",
         "tests/actorReferenceTrack.test.mjs",
         "tests/dialogueVisemes.test.mjs",
-        "tests/directorSpeechShot.test.mjs"
+        "tests/directorSpeechShot.test.mjs",
+        "tests/deferredDirectorImages.test.ts"
       ]
     },
     {

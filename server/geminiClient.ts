@@ -112,7 +112,7 @@ export function getGeminiClient(): GoogleGenAI {
   return sharedClient;
 }
 
-export async function synthesizeGeminiSpeech(modelId: string, text: string, voice: string, style: string): Promise<string> {
+export async function synthesizeGeminiSpeech(modelId: string, text: string, voice: string, style: string, reserveModelQuota?: () => Promise<void>): Promise<string> {
   if (modelId !== GEMINI_CAST_TTS_MODEL && modelId !== 'gemini-3.8-flash-tts') {
     throw new Error('Das Modell ist für kostenlose Gemini-Sprachausgabe nicht freigegeben.');
   }
@@ -132,6 +132,9 @@ export async function synthesizeGeminiSpeech(modelId: string, text: string, voic
     payload: request, inputBytes: Buffer.byteLength(payload), principal: requireZeroPrincipal(),
     idempotencyKey: createZeroIdempotencyKey(`gemini.interactions.tts:${payload}`),
   }, async () => {
+    // The local resource admission has succeeded. Reserve the model quota only
+    // now, so a denied minute-window attempt cannot consume it.
+    await reserveModelQuota?.();
     const interaction = await client.interactions.create(request, { maxRetries: 0, timeout: 60_000 });
     const audio = interaction.output_audio;
     if (!audio?.data || audio.data.length > 12 * 1024 * 1024 ||

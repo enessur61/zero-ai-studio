@@ -1,3 +1,5 @@
+import { prepareDeferredDirectorImages } from '../lib/deferredDirectorImages.ts';
+import { assertAuthoredFilmPlan } from '../lib/authoredScenePlan.ts';
 import { DATA_FILM_EXAMPLE, isDataFilmIdea, parseDataFilmIdea } from '../lib/dataFilm.mjs';
 import { videoExportCheckpoint } from '../lib/videoExportCheckpoint.ts';
 import { directorResumeIntent, recoverDirectorExport } from '../lib/directorExportResume.mjs';
@@ -97,6 +99,7 @@ interface FilmDirectorViewProps {
   projects: StudioProject[];
   characters: CharacterProfile[];
   onProjectCreated: (p: StudioProject) => void;
+  onCharactersCreated?: (profiles: CharacterProfile[]) => void;
   onProjectUpdated: (p: StudioProject) => void;
   onOpenVideoStudio: (projectId: string) => void;
   initialIdea?: string;
@@ -109,6 +112,7 @@ export function FilmDirectorView({
   projects,
   characters,
   onProjectCreated,
+  onCharactersCreated,
   onProjectUpdated,
   onOpenVideoStudio,
   initialIdea,
@@ -675,6 +679,8 @@ export function FilmDirectorView({
 
   async function produceFilm(resumeProjectId?: string, finishMode?: 'archive' | 'device', switchVoice?: LocalVoiceSwitch, autoThorstenSwitch = false, workspace?: WorkspaceFilmRun) {
     const input = workspace ?? manualFilmInput;
+    let productionCharacters = characters;
+    const productionSpeakerLabel = (id: string) => id === 'narrator' ? 'Erz\u00e4hler' : productionCharacters.find(character => character.id === id)?.name ?? id;
     const { idea, genre, targetDurationSec, characterId, offlineOnly, generateImages, fullClipMode,
       sendClipReferences, sendAudioReferences, allowOwnServerCpuMp4, mixProjectMusic, voiceMode, autoVoice, roleDialogue, autoCloudCastConsent } = input;
     let selectedSeriesId = input.selectedSeriesId;
@@ -972,7 +978,10 @@ export function FilmDirectorView({
           },
           refresh: activeSignal => projectService.get(projectId, activeSignal),
           ready: ensureGeminiReady,
-          synthesize: activeSignal => requestGeminiRoleVoice(spoken, voice, activeSignal, direction),
+          synthesize: (activeSignal, requestKey) => requestGeminiRoleVoice(spoken, voice, activeSignal, direction, checkpointProject?.directorInput?.mediaAdmissionVersion === 1 ? requestKey : undefined),
+          onDeferred: delay => {
+            if (isCurrentProduction()) setProductionProgress(current => ({ ...current, stage: 'voiceover', label: `ZERO wartet auf das kostenlose Sprach-Minutenlimit (${Math.ceil(delay / 1000)} s). Gespeicherte Aufnahmen bleiben erhalten.` }));
+          },
           validate: async (url, activeSignal) => (await measureVoiceDuration(url, activeSignal)) > 0,
           save: (asset, activeSignal) => apiRequest<{ asset: ProjectAsset; project: StudioProject }>(
             '/api/projects/' + encodeURIComponent(projectId) + '/assets',
@@ -1045,7 +1054,7 @@ export function FilmDirectorView({
         }));
         const prepared = await prepareQwenCast(project, speakerId => {
           if (speakerId === 'narrator') return 'Ryan';
-          const character = characters.find(item => item.id === speakerId);
+          const character = productionCharacters.find(item => item.id === speakerId);
           // Map the existing persistent cast choice to one of the two supported free voices.
           return character?.voiceName === 'Kore' || character?.voiceName === 'Zephyr' ? 'Vivian' : 'Ryan';
         }, {
@@ -1057,7 +1066,7 @@ export function FilmDirectorView({
             ? async (scene, activeSignal) => Boolean(scene.audioDataUrl && await measureVoiceDuration(scene.audioDataUrl,activeSignal)) : undefined,
           synthesize: async (turn, voice, activeSignal, journal) => {
             if (isCurrentProduction()) setProductionProgress(current => ({
-              ...current, stage: 'voiceover', label: `ZERO erzeugt die Rollenaufnahme für ${speakerLabel(turn.speakerId)} …`,
+              ...current, stage: 'voiceover', label: `ZERO erzeugt die Rollenaufnahme für ${productionSpeakerLabel(turn.speakerId)} …`,
             }));
             const wav = await generateQwenGermanTake(spokenQwenText(turn.text), voice, activeSignal, fetch, journal, turn.performance);
             const url = await audioFileDataUrl(wav, activeSignal);
@@ -1082,12 +1091,28 @@ export function FilmDirectorView({
         productionAssets = saved.assets;
         return saved;
       }
+      async function prepareSavedSceneImages(project: StudioProject, signal?: AbortSignal) {
+        if (!strictClipRun || !project.directorInput?.deferredSceneImages || project.scenes.every(scene => Boolean(scene.imageUrl))) return project;
+        if (!generateImages || !sendClipReferences || !project.directorInput.generateImages) throw new Error('Urspruengliche Bildfreigabe fehlt. Keine neuen Medien.');
+        return prepareDeferredDirectorImages(project, {
+          request: async (current, sceneId, activeSignal) => (await apiRequest<{ project: StudioProject }>(
+            `/api/projects/${encodeURIComponent(current.id)}/scenes/${encodeURIComponent(sceneId)}/image`, {
+              method: 'POST', body: JSON.stringify({ expectedVersion: current.version, allowOriginalMedia: true }), signal: activeSignal,
+            })).project,
+          refresh: (id, activeSignal) => projectService.get(id, activeSignal),
+          accept: saved => { checkpointProject = saved; draftVersion = saved.version; productionAssets = saved.assets;
+            if (isCurrentProduction()) onProjectUpdated(saved); },
+          progress: (done, total, wait) => { if (isCurrentProduction()) setProductionProgress({ percent: 10 + Math.round(15 * done / total), stage: 'images',
+            label: wait ? `ZERO wartet auf das Bild-Minutenlimit (${Math.ceil(wait / 1000)} s) · ${done}/${total} gespeichert` : `ZERO Szenenbilder · ${done}/${total} gespeichert` }); },
+        }, signal);
+      }
       const result = await runAutonomousFilmProduction({
         createDraft: async (signal) => {
           if (resumeProjectId) {
             let project = await projectService.get(resumeProjectId, signal);
             signal?.throwIfAborted();
             if (workspaceResumeIdentity && workspace) assertWorkspaceFilmResumeUnchanged(project, workspaceResumeIdentity, workspace);
+            if (strictClipRun && project.directorInput?.idea) assertAuthoredFilmPlan(project.directorInput.idea, project.scenes, project.targetDurationSec, 10);
             // Role synthesis occurs inside createDraft, before the outer film
             // pipeline compiles its graph. Validate that same plan here first.
             compileProductionGraph(project.scenes, strictClipRun ? 'full-clips' : reuseArchivedClips ? 'archive-cut' : 'storyboard');
@@ -1133,6 +1158,7 @@ export function FilmDirectorView({
             productionAssets = project.assets ?? [];
             checkpointProject = project;
             if (strictClipRun) verifyLipSyncPrerequisites(project, 'structure');
+            if (!preserveClipTiming && !localFinish) project = await prepareSavedSceneImages(project, signal);
             if (!revoiceSavedCut) {
               // Resolve existing recordings and assemble archived roles before
               // checking the narrator provider. Only a missing take needs readiness.
@@ -1166,6 +1192,7 @@ export function FilmDirectorView({
           const draft = await apiRequest<{
             project: StudioProject;
             imageGenerationWarnings?: string[];
+            addedCharacters?: CharacterProfile[];
           }>('/api/film/direct', {
             method: 'POST',
             body: JSON.stringify({
@@ -1188,6 +1215,10 @@ export function FilmDirectorView({
             signal,
           });
           signal?.throwIfAborted();
+          if (draft.addedCharacters?.length) {
+            productionCharacters = [...characters.filter(character => !draft.addedCharacters!.some(item => item.id === character.id)), ...draft.addedCharacters];
+            if (isCurrentProduction()) onCharactersCreated?.(draft.addedCharacters);
+          }
           productionGenre = draft.project.genre;
           draftVersion = draft.project.version;
           resumableProjectId = draft.project.id;
@@ -1201,10 +1232,12 @@ export function FilmDirectorView({
           }
           productionAssets = draft.project.assets ?? [];
           checkpointProject = draft.project;
+          if (strictClipRun && draft.project.directorInput?.idea) assertAuthoredFilmPlan(draft.project.directorInput.idea, draft.project.scenes, draft.project.targetDurationSec, 10);
           // Reject invalid frame/timeline plans before preparing any role takes.
           compileProductionGraph(draft.project.scenes, strictClipRun ? 'full-clips' : 'storyboard');
           if (strictClipRun) {
             verifyLipSyncPrerequisites(draft.project, 'structure');
+            draft.project = await prepareSavedSceneImages(draft.project, signal);
             // New project only: check mandatory and optional video routes
             // before spending speech quota. Resumes retain archive-first recovery.
             const intent = directorLipSyncIntent(draft.project.directorInput?.idea ?? idea);
@@ -1212,7 +1245,7 @@ export function FilmDirectorView({
             const needed = requiredNewDirectorVideoContracts(draft.project.scenes, intent === 'required', audioAllowed);
             const speakers = audioAllowed ? draft.project.scenes
               .filter(scene => describeDirectorSpeechShot(scene, intent === 'required').singleActorDialogue)
-              .map(scene => ({ title: scene.title, hasReference: canPlanDirectorSpeechReference(draft.project.scenes, scene, characters) })) : [];
+              .map(scene => ({ title: scene.title, hasReference: canPlanDirectorSpeechReference(draft.project.scenes, scene, productionCharacters) })) : [];
             const routePlan = planNewFilmSpeakerRoutes({ required: needed, lipSync: intent, audioAllowed, speakers });
             setProductionProgress(current => ({ ...current, stage: 'preflight', label: 'ZERO prüft die Video-Modellverträge des gespeicherten Szenenplans …' }));
             optionalAudioRoute = await reviewNewFilmVideoRoutes(routePlan, {
@@ -1238,7 +1271,7 @@ export function FilmDirectorView({
           if (!voiceTimingContext) throw new Error('Der Browser konnte den Rollenmix nicht aktivieren.');
           return renderFilmCast(scene.speechTurns, productionAssets, voiceTimingContext,
             (url, signal) => decodeAudioFromUrl(voiceTimingContext, url, signal),
-            async (text, signal, speakerId) => (await generateNarration(text, signal, speakerId === 'narrator' ? narratorDirectionForLine(productionGenre, scene, text) : actorDirectionForLine(scene, text))).audioDataUrl, speakerLabel, signal,
+            async (text, signal, speakerId) => (await generateNarration(text, signal, speakerId === 'narrator' ? narratorDirectionForLine(productionGenre, scene, text) : actorDirectionForLine(scene, text))).audioDataUrl, productionSpeakerLabel, signal,
             selectedVoice === 'gemini' ? (text, voice, activeSignal, speakerId) =>
               generateGeminiLine(text, voice, activeSignal, speakerId === 'narrator' ? narratorDirectionForLine(productionGenre, scene, text) : actorDirectionForLine(scene, text), speakerId) : undefined,
             localRoleFallback,
@@ -1460,7 +1493,7 @@ export function FilmDirectorView({
               let reference: ClipReference = {};
               if (sendClipReferences) {
                 try {
-                  reference = await prepareDirectorClipReference(project.scenes, scene, project.id, prior, characters, signal);
+                  reference = await prepareDirectorClipReference(project.scenes, scene, project.id, prior, productionCharacters, signal);
                 } catch (error) {
                   signal?.throwIfAborted();
                   if (!pending && mayRecoverUnreferencedCast) {

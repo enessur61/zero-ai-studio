@@ -3,6 +3,10 @@ export interface DirectorSavedInput {
   characterId: string;
   offlineOnly: boolean;
   generateImages: boolean;
+  /** New strict productions save their draft before requesting scene images. */
+  deferredSceneImages?: true;
+  /** Stable role-scoped admission keys for new projects only. */
+  mediaAdmissionVersion?: 1;
   roleDialogue: boolean;
   mixProjectMusic: boolean;
   sendClipReferences?: boolean;

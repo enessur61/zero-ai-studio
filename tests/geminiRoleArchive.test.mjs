@@ -58,3 +58,32 @@ test('returned WAV after cancellation can be saved later but never bypasses read
   assert.equal(f.io.pendingAudio.size,1);await assert.rejects(archiveGeminiRoleTake(input,f.io,false),/freigegeben/);
   assert.equal(await archiveGeminiRoleTake(input,f.io,true),wav);assert.equal(f.trace.filter(x=>x==='synth').length,1);
 });
+
+import {ApiRequestError} from '../lib/api.ts';
+const minuteRejection=()=>new ApiRequestError('rate',429,{code:'ZERO_RESOURCE_RATE_LIMITED',providerStarted:false,retryAfterSeconds:61});
+test('definitive local minute rejection waits once, uses same key, and saves only the accepted take',async()=>{
+  const f=fixture(),keys=[];let now=100000;
+  f.io.now=()=>now;f.io.wait=async ms=>{assert.equal(ms,61000);now+=ms;};
+  f.io.synthesize=async(_signal,key)=>{keys.push(key);if(keys.length===1)throw minuteRejection();return wav;};
+  assert.equal(await archiveGeminiRoleTake(input,f.io,true),wav);
+  assert.equal(keys.length,2);assert.equal(keys[0],keys[1]);assert.match(keys[0],/^zero-gemini-role-[0-9a-f]{64}$/);
+  assert.equal(f.remote().assets.length,1);
+});
+test('a second pre-admission rejection stops with durable deferral and resumes the same key later',async()=>{
+  const f=fixture(),keys=[];let now=100000;f.io.now=()=>now;f.io.wait=async ms=>{now+=ms;};
+  f.io.synthesize=async(_signal,key)=>{keys.push(key);throw minuteRejection();};
+  await assert.rejects(archiveGeminiRoleTake(input,f.io,true),/rate/);assert.equal(keys.length,2);assert.match([...f.data.values()][0],/^deferred:/);
+  now+=61000;f.io.synthesize=async(_signal,key)=>{keys.push(key);return wav;};
+  assert.equal(await archiveGeminiRoleTake(input,f.io,true),wav);assert.equal(new Set(keys).size,1);assert.equal(f.remote().assets.length,1);
+});
+test('cancellation during the minute wait preserves the safe deferral without a second call',async()=>{
+  const f=fixture(),c=new AbortController();let calls=0;f.io.now=()=>100000;
+  f.io.synthesize=async()=>{calls++;throw minuteRejection();};f.io.wait=async()=>{c.abort();};
+  await assert.rejects(archiveGeminiRoleTake(input,f.io,true,c.signal),{name:'AbortError'});assert.equal(calls,1);assert.match([...f.data.values()][0],/^deferred:/);
+});
+test('provider 429, ambiguous response and replay metadata never grant pre-admission retry',async()=>{
+  for(const payload of [{},{code:'ZERO_RESOURCE_RATE_LIMITED',providerStarted:true,retryAfterSeconds:1},{code:'ZERO_RESOURCE_RATE_LIMITED',providerStarted:false,retryAfterSeconds:61,operation:{status:'UNKNOWN'}}]){
+    const f=fixture();let calls=0;f.io.synthesize=async()=>{calls++;throw new ApiRequestError('provider rate',429,payload);};f.io.wait=async()=>{assert.fail('unexpected wait');};
+    await assert.rejects(archiveGeminiRoleTake(input,f.io,true),/provider rate/);await assert.rejects(archiveGeminiRoleTake(input,f.io,true),/unbest/);assert.equal(calls,1);
+  }
+});

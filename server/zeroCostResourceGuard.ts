@@ -52,6 +52,8 @@ export interface ZeroResourceOperationInput {
   action: string;
   payload: unknown;
   idempotencyKey: string;
+  /** Optional server-derived replay fence from an older adapter version. */
+  legacyIdempotencyKey?: string;
   /** Server-owned authenticated identity; never populate from request JSON. */
   principal: string;
   units?: number;
@@ -201,6 +203,9 @@ export function validateZeroResourceOperation(input: ZeroResourceOperationInput,
   if (typeof input.idempotencyKey !== 'string' || input.idempotencyKey.length < 8 || input.idempotencyKey.length > 200) {
     throw new ZeroResourceGuardError('Ein stabiler Idempotenzschlüssel mit 8 bis 200 Zeichen ist erforderlich.', 'INVALID_IDEMPOTENCY_KEY');
   }
+  if (input.legacyIdempotencyKey !== undefined && (typeof input.legacyIdempotencyKey !== 'string' || input.legacyIdempotencyKey.length < 8 || input.legacyIdempotencyKey.length > 200)) {
+    throw new ZeroResourceGuardError('Ungueltiger historischer Idempotenzschluessel.', 'INVALID_IDEMPOTENCY_KEY');
+  }
   try {
     // The cost guard owns the single canonical provider allowlist and free-tier gates.
     assertZeroCostProviderAllowed({
@@ -341,6 +346,7 @@ export async function reserveZeroCostResourceOperationWithPool(
   const units = input.units ?? 1;
   const principalHash = digest(input.principal.trim());
   const idempotencyHash = digest(input.idempotencyKey);
+  const replayHashes = [...new Set([idempotencyHash, digest(input.legacyIdempotencyKey ?? input.idempotencyKey)])];
   const payloadHash = digest(canonicalJson(input.payload ?? null));
   const requestFingerprint = getZeroResourceRequestFingerprint(input);
   const operationId = randomUUID();
@@ -371,8 +377,9 @@ export async function reserveZeroCostResourceOperationWithPool(
     const prior = await client.query<{ operation_id: string; status: ZeroOperationStatus; request_fingerprint: string; day_utc: string; resource_type: ZeroResourceType; reserved_units: number; lease_generation: number | null }>(`
       SELECT o.operation_id, o.status, o.request_fingerprint, o.day_utc::text, o.resource_type, o.reserved_units, l.lease_generation
       FROM zero_cost_operations o LEFT JOIN zero_cost_active_leases l ON l.operation_id = o.operation_id
-      WHERE o.principal_hash = $1 AND o.idempotency_hash = $2 FOR UPDATE OF o
-    `, [principalHash, idempotencyHash]);
+      WHERE o.principal_hash = $1 AND o.idempotency_hash = ANY($2::text[]) FOR UPDATE OF o
+    `, [principalHash, replayHashes]);
+    if (prior.rows.length > 1) throw new ZeroResourceGuardError('Mehrdeutige historische Auftragsreservierung. Kein neuer Provider-Aufruf.', 'IDEMPOTENCY_CONFLICT');
     if (prior.rows[0]) {
       const existing = prior.rows[0];
       if (existing.request_fingerprint.trim() !== requestFingerprint) {

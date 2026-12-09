@@ -1,3 +1,4 @@
+import { zeroPreAdmissionDelay, waitZeroAdmission } from '../../../lib/api.ts';
 import { productionSignature } from '../../../lib/productionSignature.ts';
 import { hasAudioDataUrl } from '../core/mediaContracts.ts';
 import { withDirectorClipJobLock } from '../kernel/productionLock.ts';
@@ -16,7 +17,11 @@ interface IO<P extends Project> {
   current(): P;
   refresh(signal?: AbortSignal): Promise<P>;
   ready(signal?: AbortSignal): Promise<void>;
-  synthesize(signal?: AbortSignal): Promise<string>;
+  synthesize(signal?: AbortSignal, idempotencyKey?: string): Promise<string>;
+  onDeferred?(delayMs: number): void;
+  /** Testable, abortable local waiting; no external scheduler. */
+  wait?(delayMs: number, signal?: AbortSignal): Promise<void>;
+  now?(): number;
   validate(url: string, signal?: AbortSignal): Promise<boolean>;
   save(asset: NewTake, signal?: AbortSignal): Promise<{ project: P; asset: Take }>;
   accept(project: P): void;
@@ -58,6 +63,13 @@ function assertCapacity(project: Project) {
   }
 }
 
+function deferredUntil(state: string | null): number | undefined {
+  if (!state?.startsWith('deferred:')) return undefined;
+  const time = Number(state.slice('deferred:'.length));
+  return Number.isSafeInteger(time) && time > 0 ? time : undefined;
+}
+
+
 /** Reuse durable exact recordings, not React memory. A lost response or failed
  * save is not proof of a rejected synthesis; its reservation is never retried
  * automatically. Same-browser coordination only; server quota gates still apply. */
@@ -82,32 +94,67 @@ export async function archiveGeminiRoleTake<P extends Project>(input: Input, io:
     if (!allowSynthesis||initial.status==='Exportiert') throw new Error('Keine passende archivierte Gemini-Rollenaufnahme. Keine neue Synthese freigegeben.');
     const store = io.storage ?? globalThis.localStorage;
     if (!store) throw new Error('Sprachauftrag kann nicht gesichert werden.');
-    let url: string;
-    if (store.getItem(key)!==null) {
+    let url: string | undefined;
+    let state = store.getItem(key);
+    const now = io.now ?? Date.now;
+    const write = (value: string) => {
+      store.setItem(key, value);
+      if (store.getItem(key) !== value) throw new Error('Sprachauftrag-Checkpoint nicht best\u00e4tigt.');
+    };
+    const refresh = async () => {
       const refreshed = await io.refresh(signal); check(); assertProject(refreshed);
+      if (refreshed.status === 'Exportiert') throw new Error('Exportiertes Projekt bleibt unver\u00e4ndert.');
+      return refreshed;
+    };
+    if (state !== null) {
+      const refreshed = await refresh();
       const recovered = matchingTake(refreshed.assets,label,input.text);
       if (recovered) {
         const result = await reviewed(recovered); io.accept(refreshed); io.pendingAudio?.delete(key); return result;
       }
-      const returned = io.pendingAudio?.get(key);
-      if (!returned || refreshed.status==='Exportiert') throw new Error('Vorheriger Gemini-Sprachauftrag unbestätigt oder Aufnahme fehlt. Kein automatischer Neuversuch.');
+      url = io.pendingAudio?.get(key);
+      if (!url && deferredUntil(state) === undefined) throw new Error('Vorheriger Gemini-Sprachauftrag unbest\u00e4tigt oder Aufnahme fehlt. Kein automatischer Neuversuch.');
       assertCapacity(refreshed);
-      url = returned;
-    } else {
-      assertCapacity(initial);
-      await io.ready(signal); check();
-      if (store.getItem(key)!==null) throw new Error('Sprachauftrag bereits vorgemerkt.');
-      store.setItem(key,'reserved');
-      if (store.getItem(key)!=='reserved') throw new Error('Sprachauftrag-Checkpoint nicht bestätigt.');
-      check();
-      url = await io.synthesize(signal);
-      // A returned WAV can be saved again without invoking the provider.
-      // Keep at most four bounded results in the current page, never in localStorage.
-      if (validWav(url) && io.pendingAudio) {
-        if (io.pendingAudio.size >= 4) io.pendingAudio.delete(io.pendingAudio.keys().next().value!);
-        io.pendingAudio.set(key,url);
+      if (!url) io.accept(refreshed);
+    }
+    if (url === undefined) {
+      // A new role-specific key is stable across page reloads. Legacy reserved
+      // tombstones remain blocked; never guess their original request key.
+      const requestKey = 'zero-gemini-role-' + label.slice('GeminiRole:v1:'.length);
+      for (let attempt = 0; ; attempt++) {
+        const due = deferredUntil(state);
+        if (due !== undefined) {
+          const delay = Math.max(0, due - now());
+          if (delay > 61_000) throw new Error('Gemini-Wartezeit nicht plausibel. Episode erneut pr\u00fcfen.');
+          if (delay) { io.onDeferred?.(delay); await (io.wait ?? waitZeroAdmission)(delay, signal); }
+          check();
+          const refreshed = await refresh();
+          const recovered = matchingTake(refreshed.assets,label,input.text);
+          if (recovered) { const result = await reviewed(recovered); io.accept(refreshed); return result; }
+          assertCapacity(refreshed); io.accept(refreshed);
+        } else assertCapacity(initial);
+        await io.ready(signal); check();
+        if (store.getItem(key) !== state) throw new Error('Sprachauftrag bereits vorgemerkt.');
+        write('reserved');
+        check();
+        try {
+          url = await io.synthesize(signal, requestKey);
+        } catch (error) {
+          const delay = zeroPreAdmissionDelay(error);
+          if (delay === undefined) throw error; // timeout/unknown/replay remains reserved
+          state = 'deferred:' + (now() + delay);
+          write(state); // store definitive non-admission before waiting or returning
+          check();
+          if (attempt >= 1) throw error; // bounded: at most one automatic re-admission
+          continue;
+        }
+        if (validWav(url) && io.pendingAudio) {
+          if (io.pendingAudio.size >= 4) io.pendingAudio.delete(io.pendingAudio.keys().next().value!);
+          io.pendingAudio.set(key,url);
+        }
+        check();
+        break;
       }
-      check();
     }
     if (!validWav(url)||!await io.validate(url,signal)) throw new Error('Gemini lieferte keine gültige hörbare Rollenaufnahme.');
     check();

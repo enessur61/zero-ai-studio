@@ -192,10 +192,35 @@ function waitForPiperRetry(delayMs: number, signal: AbortSignal): Promise<void> 
   });
 }
 
-export async function requestGeminiRoleVoice(text: string, voiceName: GeminiCastVoice, signal?: AbortSignal, narratorDirection?: NarratorDirection): Promise<string> {
+/** Only an authenticated ZERO route with the explicit admission contract can
+ * attest that it rejected before invoking a provider. Provider 429s and transport failures
+ * are not interchangeable with this proof. */
+export function zeroPreAdmissionDelay(error: unknown): number | undefined {
+  if (!(error instanceof ApiRequestError) || error.status !== 429 || error.code !== 'ZERO_RESOURCE_RATE_LIMITED' ||
+      !error.payload || typeof error.payload !== 'object') return undefined;
+  const data = error.payload as Record<string, unknown>;
+  if (data.providerStarted !== false || data.operation !== undefined || !Number.isSafeInteger(data.retryAfterSeconds) ||
+      Number(data.retryAfterSeconds) < 1 || Number(data.retryAfterSeconds) > 61) return undefined;
+  return Number(data.retryAfterSeconds) * 1000;
+}
+
+export function waitZeroAdmission(delayMs: number, signal?: AbortSignal): Promise<void> {
+  signal?.throwIfAborted();
+  if (delayMs <= 0) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    const abort = () => { clearTimeout(timer); signal?.removeEventListener('abort', abort); reject(signal?.reason ?? new DOMException('Aborted', 'AbortError')); };
+    const timer = setTimeout(() => { signal?.removeEventListener('abort', abort); resolve(); }, delayMs);
+    signal?.addEventListener('abort', abort, { once: true });
+    if (signal?.aborted) abort();
+  });
+}
+
+
+export async function requestGeminiRoleVoice(text: string, voiceName: GeminiCastVoice, signal?: AbortSignal, narratorDirection?: NarratorDirection, idempotencyKey?: string): Promise<string> {
   const response = await apiRequest<{ audioDataUrl?: string; modelUsed?: string; voiceName?: string; costEur?: number }>('/api/audio/tts', {
     method: 'POST',
     body: JSON.stringify({ text, voiceName, roleVoice: true, narratorDirection }),
+    ...(idempotencyKey && { headers: { 'Idempotency-Key': idempotencyKey } }),
     signal,
   });
   signal?.throwIfAborted();

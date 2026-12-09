@@ -288,6 +288,24 @@ try {
   await finishZeroCostResourceOperationWithPool(poolA, rateOne.operation.operationId, rateOne.leaseToken!, rateOne.operation.leaseGeneration!, 'SUCCEEDED');
   await finishZeroCostResourceOperationWithPool(poolB, rateTwo.operation.operationId, rateTwo.leaseToken!, rateTwo.operation.leaseGeneration!, 'SUCCEEDED');
 
+  // Legacy unscoped Cloudflare reservations must fence the new scoped adapter.
+  // New requests with different scopes must not collide with each other.
+  const migrationNow = new Date(rateNow.getTime() + 120_000);
+  const legacyInput = { ...base, resourceType: 'video' as const, idempotencyKey: 'legacy-cloudflare-key', payload: { prompt: 'old' } };
+  const old = await reserveZeroCostResourceOperationWithPool(poolA, legacyInput, rateEnv, migrationNow);
+  await finishZeroCostResourceOperationWithPool(poolA, old.operation.operationId, old.leaseToken!, old.operation.leaseGeneration!, 'UNKNOWN', migrationNow);
+  const replay = await reserveZeroCostResourceOperationWithPool(poolB, { ...legacyInput, idempotencyKey: 'scoped-cloudflare-key', legacyIdempotencyKey: legacyInput.idempotencyKey }, rateEnv, migrationNow);
+  assert.equal(replay.operation.operationId, old.operation.operationId);
+  assert.equal(replay.operation.status, 'UNKNOWN');
+  assert.equal(replay.leaseToken, null);
+  await assert.rejects(() => reserveZeroCostResourceOperationWithPool(poolB, { ...legacyInput, idempotencyKey: 'scoped-cloudflare-key-other', legacyIdempotencyKey: legacyInput.idempotencyKey, payload: { prompt: 'changed' } }, rateEnv, migrationNow), code('IDEMPOTENCY_CONFLICT'));
+  const newEnv = { ...rateEnv, ZERO_RESOURCE_VIDEO_PER_MINUTE_LIMIT: '1000' };
+  const scopedA = await reserveZeroCostResourceOperationWithPool(poolA, { ...legacyInput, idempotencyKey: 'scope-a-new-key', legacyIdempotencyKey: 'absent-parent-key', payload: { prompt: 'a' } }, newEnv, migrationNow);
+  const scopedB = await reserveZeroCostResourceOperationWithPool(poolB, { ...legacyInput, idempotencyKey: 'scope-b-new-key', legacyIdempotencyKey: 'absent-parent-key', payload: { prompt: 'b' } }, newEnv, migrationNow);
+  assert.notEqual(scopedA.operation.operationId, scopedB.operation.operationId);
+  await finishZeroCostResourceOperationWithPool(poolA, scopedA.operation.operationId, scopedA.leaseToken!, scopedA.operation.leaseGeneration!, 'SUCCEEDED');
+  await finishZeroCostResourceOperationWithPool(poolB, scopedB.operation.operationId, scopedB.leaseToken!, scopedB.operation.leaseGeneration!, 'SUCCEEDED');
+
   console.log('ZERO resource PostgreSQL 16.16 integration passed: exact PostgreSQL 16.16 version, PR #98/#100 shared budget/audit/lock/pause, cross-guard atomicity, resource quotas, idempotency, leases, UNKNOWN handling, cross-pool concurrency and rollback.');
 } finally {
   await poolA.end(); await poolB.end();

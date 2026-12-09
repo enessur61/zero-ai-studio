@@ -1,3 +1,4 @@
+import { isProductionControlLine, resolveAuthoredSceneTimings, assertAuthoredFilmPlan } from '../lib/authoredScenePlan.ts';
 import { isDataFilmIdea, parseDataFilmIdea, graphicCue } from '../lib/dataFilm.mjs';
 import { directorSceneCount, splitDirectorShotTiming } from './filmDirectorProduction.ts';
 import { sceneSpeechText } from '../lib/sceneSpeech.ts';
@@ -35,7 +36,8 @@ const STORY_BEATS = [
 ] as const;
 function inferLocation(text: string): string {
   const value = text.toLowerCase();
-  if (/berlin|u-bahn|metro|bahnhof/.test(value)) return 'Berlin – U-Bahn-Station';
+  if (/berlin|u-bahn|metro/.test(value)) return 'Berlin – U-Bahn-Station';
+  if (/bahnhof/.test(value)) return /reg(?:e|n)/.test(value) ? 'Regnerischer Bahnhof' : 'Bahnhof';
   if (/wald|forst|bäume/.test(value)) return 'Dichter Wald';
   if (/meer|ozean|küste|strand/.test(value)) return 'Küste am offenen Meer';
   if (/raum|planet|galax|orbit|weltraum/.test(value)) return 'Orbit einer fernen Welt';
@@ -107,21 +109,23 @@ export function buildOfflineFilmDraft(input: OfflineFilmDraftInput): OfflineFilm
     };
   }
   if (!input.previousEpisode && duration <= (input.fullClipMode ? 80 : 120) && isProjectZeroPilot(idea)) return buildProjectZeroPilot(idea, duration, input.characterDescription?.trim(), input.roleDialogue);
-  const sceneCount = directorSceneCount(duration, Boolean(input.fullClipMode));
-  const shotTiming = input.fullClipMode && duration >= 40 ? splitDirectorShotTiming(duration) : undefined;
+  const sceneCount = directorSceneCount(duration, Boolean(input.fullClipMode), idea);
+  const authoredTiming = resolveAuthoredSceneTimings(idea, duration, input.fullClipMode ? 10 : 1200);
+  const shotTiming = authoredTiming ?? (input.fullClipMode && duration >= 40 ? splitDirectorShotTiming(duration) : undefined);
   const baseDuration = Math.floor(duration / sceneCount);
   const remainder = duration % sceneCount;
   const instructions = idea.split(/[;\n]+/u).map(clause => clause.trim()).filter(Boolean);
   const ambience = instructions.filter(clause =>
     /^(?:durchgehend|die ganze Zeit|im ganzen Film) (?:leise[rsn]?[ ]+)?(?:Regen|Wind)[.!]?$/iu.test(clause),
   );
-  const narrativeIdea = instructions.filter(clause => !ambience.includes(clause)).join('; ') || idea;
+  const creative = instructions.filter(clause => !ambience.includes(clause) && !isProductionControlLine(clause));
+  const narrativeIdea = creative.join('; ') || 'Filmische Handlung';
   const location = inferLocation(`${narrativeIdea} ${input.genre}`);
   const character = input.characterDescription?.trim();
   const createBeat = (action = '') => ({ action, narration: [] as string[], dialogue: [] as string[], sounds: [] as string[], roles: emptyOfflineRoleBeat() });
   const authoredBeats: ReturnType<typeof createBeat>[] = [];
   const parseRoleDirective = input.roleCast === undefined ? undefined : createOfflineRoleDirection(input.roleCast, input.roleDialogue === true && !input.fullClipMode);
-  for (const clause of instructions.filter(item => !ambience.includes(item))) {
+  for (const clause of creative) {
     const current = authoredBeats.at(-1) ?? createBeat();
     if (parseRoleDirective?.(clause, current.roles)) {
       if (!authoredBeats.length) authoredBeats.push(current);
@@ -142,7 +146,7 @@ export function buildOfflineFilmDraft(input: OfflineFilmDraftInput): OfflineFilm
   const structuredPrompt = authoredBeats.length > 1 || authoredBeats.some(beat => beat.narration.length || beat.dialogue.length || beat.sounds.length || beat.roles.named || beat.roles.visible !== undefined);
   const scenes = Array.from({ length: sceneCount }, (_, index): OfflineFilmDraftScene => {
     const beatIndex = sceneCount <= STORY_BEATS.length
-      ? Math.round(index * (STORY_BEATS.length - 1) / (sceneCount - 1))
+      ? Math.round(index * (STORY_BEATS.length - 1) / Math.max(1, sceneCount - 1))
       : index === sceneCount - 1 ? STORY_BEATS.length - 1 : index % STORY_BEATS.length;
     const beat = STORY_BEATS[beatIndex];
     const title = `${index + 1}. ${beat.title}`;
@@ -220,8 +224,13 @@ export async function resolveFilmDirectorDraft(
     };
   }
   try {
-    return { draft: await generateModelDraft(), warning: '' };
+    const draft = await generateModelDraft();
+    assertAuthoredFilmPlan(input.idea, draft.scenes as Parameters<typeof assertAuthoredFilmPlan>[1], input.targetDurationSec, input.fullClipMode ? 10 : 1200);
+    return { draft, warning: '' };
   } catch (error) {
+    if (input.fullClipMode && !isProjectZeroPilot(input.idea.trim())) {
+      throw new Error(`KI-Drehbuch nicht best\u00e4tigt: ${error instanceof Error ? error.message : 'Textmodell nicht verf\u00fcgbar'}. Kein Offline-Ersatzdrehbuch f\u00fcr echte KI-Produktion; keine Medienauftr\u00e4ge gestartet.`);
+    }
     return {
       draft: buildOfflineFilmDraft(input),
       warning: `Offline-Filmplan verwendet: ${error instanceof Error ? error.message : 'Das kostenlose Textmodell lieferte keine gültige Antwort.'} Es wurden keine kostenpflichtigen Dienste aufgerufen.`,
