@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {prepareWorkspaceFilmRun,matchingWorkspaceSeries,assertNewWorkspaceEpisode,prepareWorkspaceFilmResume,canResumeWorkspaceFilm,appendFilmProgress,reduceFilmProgress,emptyFilmProgress} from '../src/zero/workspace/workspaceFilmRun.ts';
+import {prepareWorkspaceFilmRun,matchingWorkspaceSeries,assertNewWorkspaceEpisode,prepareWorkspaceFilmResume,assertWorkspaceFilmResumeUnchanged,canResumeWorkspaceFilm,appendFilmProgress,reduceFilmProgress,emptyFilmProgress} from '../src/zero/workspace/workspaceFilmRun.ts';
 const characters=[{id:'e',name:'Elias'},{id:'m',name:'Mara'},{id:'old',name:'Elena Vance'}];
 const opts={dataFilm:false,dataNarration:false,allowPublicMedia:true,characters};
 const prompt='PROJECT ZERO – DER FEHLENDE TAG\nStaffel 1, Folge 1: „DER ANRUF AUS DER ZUKUNFT“\n80 Sekunden Mystery-Episode. Elias und Mara führen emotionale Dialoge.';
@@ -59,6 +59,18 @@ test('split headers and compact season notation target the same saved episode', 
 
 const savedEpisode={id:'episode-a',ownerId:'owner-a',genre:'Mystery',targetDurationSec:80,directorMode:'ltx-full',directorVoice:'qwen',directorInput:{idea:prompt,characterId:'e',offlineOnly:false,generateImages:true,roleDialogue:true,mixProjectMusic:true,sendClipReferences:true,sendAudioReferences:true,allowOwnServerCpuMp4:false}};
 test('direct resume uses original exact provider and settings, no automatic recasting',()=>{const p=prepareWorkspaceFilmResume(savedEpisode,true);assert.equal(p.idea,prompt);assert.equal(p.voiceMode,'qwen');assert.equal(p.characterId,'e');assert.equal(p.autoVoice,false);assert.equal(p.autoCloudCastConsent,false);assert.equal(p.roleDialogue,true);assert.equal(p.fullClipMode,true);assert.equal(p.sendAudioReferences,true);assert.equal(p.sendClipReferences,true);assert.equal(p.allowOwnServerCpuMp4,false);assert.equal(p.seriesTitle,undefined);});
+test('fresh storage may advance an episode but cannot change the confirmed Workspace run', () => {
+  const confirmed = prepareWorkspaceFilmResume(savedEpisode, true);
+  const recheck = change => assertWorkspaceFilmResumeUnchanged({ ...savedEpisode, ...change }, savedEpisode, confirmed);
+  assert.doesNotThrow(() => recheck({ version: 4, scenes: [{ id: 'existing-scene' }] }));
+  for (const change of [
+    { ownerId: 'owner-b' }, { id: 'episode-b' }, { directorMode: 'storyboard' }, { directorVoice: 'gemini' },
+    { directorLocalRoleFallback: true },
+    { directorInput: { ...savedEpisode.directorInput, sendAudioReferences: false } },
+    { directorInput: { ...savedEpisode.directorInput, allowOwnServerCpuMp4: true } },
+    { directorInput: { ...savedEpisode.directorInput, idea: 'Neuer Auftrag' } },
+  ]) assert.throws(() => recheck(change), /Produktionsvertrag wurde geändert/);
+});
 test('resume cannot silently reactivate external routes or saved CPU transfer',()=>{for(const project of [savedEpisode,{...savedEpisode,directorMode:'storyboard',directorVoice:'local',directorInput:{...savedEpisode.directorInput,offlineOnly:true,roleDialogue:false,sendClipReferences:false,sendAudioReferences:false,allowOwnServerCpuMp4:true}}])assert.throws(()=>prepareWorkspaceFilmResume(project,false),/Medienfreigabe/);});
 test('strict local silent storyboard can resume without external permissions',()=>{const project={...savedEpisode,directorMode:'storyboard',directorVoice:'none',directorInput:{...savedEpisode.directorInput,offlineOnly:true,generateImages:false,roleDialogue:false,sendClipReferences:false,sendAudioReferences:false}};const p=prepareWorkspaceFilmResume(project,false);assert.equal(p.fullClipMode,false);assert.equal(p.voiceMode,'none');assert.equal(p.autoCloudCastConsent,false);assert.equal(p.sendClipReferences,false);});
 test('legacy or malformed saved contracts are never silently reconstructed',()=>{for(const project of [{...savedEpisode,ownerId:undefined},{...savedEpisode,directorInput:undefined},{...savedEpisode,directorVoice:undefined},{...savedEpisode,directorMode:undefined},{...savedEpisode,targetDurationSec:1201},{...savedEpisode,directorInput:{...savedEpisode.directorInput,idea:' '}},{...savedEpisode,directorInput:{...savedEpisode.directorInput,sendClipReferences:false}},{...savedEpisode,directorInput:{...savedEpisode.directorInput,roleDialogue:'true'}}]){assert.equal(canResumeWorkspaceFilm(project),false);assert.throws(()=>prepareWorkspaceFilmResume(project,true),/Produktionsvertrag/);}assert.equal(canResumeWorkspaceFilm(undefined),false);});

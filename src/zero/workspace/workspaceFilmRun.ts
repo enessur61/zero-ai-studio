@@ -46,6 +46,20 @@ export function prepareWorkspaceFilmResume(project:WorkspaceSavedFilm, allowOrig
     voiceMode:voice,autoVoice:false,roleDialogue:saved.roleDialogue&&!project.directorLocalRoleFallback,
     autoCloudCastConsent:false,selectedSeriesId:''};
 }
+/** A new project revision can advance an episode, but it cannot broaden or
+ * replace the production settings confirmed on the Workspace button. */
+export function assertWorkspaceFilmResumeUnchanged(
+  project: WorkspaceSavedFilm,
+  identity: Pick<WorkspaceSavedFilm, 'id' | 'ownerId' | 'directorLocalRoleFallback'>,
+  confirmed: WorkspaceFilmRun,
+): void {
+  const current = prepareWorkspaceFilmResume(project, true);
+  if (project.id !== identity.id || project.ownerId !== identity.ownerId ||
+      Boolean(project.directorLocalRoleFallback) !== Boolean(identity.directorLocalRoleFallback) ||
+      (Object.keys(current) as (keyof WorkspaceFilmRun)[]).some(key => current[key] !== confirmed[key])) {
+    throw new Error('Der gespeicherte Produktionsvertrag wurde geändert. Öffne die Episode erneut und bestätige die aktuellen Einstellungen.');
+  }
+}
 /** An inexpensive UI eligibility check; a click still revalidates the project. */
 export function canResumeWorkspaceFilm(project:WorkspaceSavedFilm|undefined):boolean {
   if(!project)return false;

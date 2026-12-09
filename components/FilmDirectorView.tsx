@@ -52,7 +52,7 @@ import { createNewFilmQuotaProbe, planNewFilmSpeakerRoutes, preflightNewDirector
 import { checkEarlyZeroGpuQuota } from '../lib/zeroGpuReadiness.ts';
 import { archiveGeminiRoleTake } from '../src/zero/memory/geminiRoleArchive.ts';
 import { productionExportAspect, productionExportResolution, resolveProductionSpecification, assertSupportedProductionSpecification } from '../lib/productionSpecification.ts';
-import { appendFilmProgress, emptyFilmProgress, matchingWorkspaceSeries, prepareWorkspaceFilmRun, prepareWorkspaceFilmResume, assertNewWorkspaceEpisode, reduceFilmProgress, type FilmProgressEvent, type WorkspaceFilmRun, type WorkspaceFilmRequest, type WorkspaceFilmStart } from '../src/zero/workspace/workspaceFilmRun.ts';
+import { appendFilmProgress, emptyFilmProgress, matchingWorkspaceSeries, prepareWorkspaceFilmRun, prepareWorkspaceFilmResume, assertNewWorkspaceEpisode, assertWorkspaceFilmResumeUnchanged, reduceFilmProgress, type FilmProgressEvent, type WorkspaceFilmRun, type WorkspaceFilmRequest, type WorkspaceFilmStart } from '../src/zero/workspace/workspaceFilmRun.ts';
 import { buildInfinityProductionPlan } from '../src/zero/compiler/infinityProductionPlan.ts';
 import { sceneCharacterSeed } from '../lib/zeroGpuContracts.ts';
 import { canPlanDirectorSpeechReference, prepareDirectorClipReference, wasUnreferencedEnsembleCut } from '../lib/directorClipReference.ts';
@@ -696,6 +696,11 @@ export function FilmDirectorView({
     const localFinish = finishMode !== undefined;
     const revoiceSavedCut = finishMode === 'device';
     const resumeProject = projects.find(project => project.id === resumeProjectId);
+    const workspaceResumeIdentity = workspace && resumeProject ? {
+      id: resumeProject.id,
+      ownerId: resumeProject.ownerId,
+      directorLocalRoleFallback: resumeProject.directorLocalRoleFallback,
+    } : undefined;
     if (resumeProject?.directorMode === 'ltx-full' && !localFinish &&
         ((resumeProject.directorInput?.sendClipReferences && !sendClipReferences) || (resumeProject.directorInput?.sendAudioReferences && !sendAudioReferences))) {
       setError('Für diese Episode wurden Bild-/Audioreferenzen verwendet. Bitte bestätige die ursprünglichen Medienfreigaben erneut, damit ZERO die archivierten Clips unverändert zuordnen kann.');
@@ -806,6 +811,7 @@ export function FilmDirectorView({
         const signal = abortController.signal;
         const fresh = await projectService.get(resumeProjectId, signal);
         signal.throwIfAborted();
+        if (workspaceResumeIdentity && workspace) assertWorkspaceFilmResumeUnchanged(fresh, workspaceResumeIdentity, workspace);
         const intent = directorResumeIntent(fresh,resumeSettings());
         if (intent) {
           const graph = compileProductionGraph(fresh.scenes, strictClipRun ? 'full-clips' : 'storyboard');
@@ -1081,6 +1087,7 @@ export function FilmDirectorView({
           if (resumeProjectId) {
             let project = await projectService.get(resumeProjectId, signal);
             signal?.throwIfAborted();
+            if (workspaceResumeIdentity && workspace) assertWorkspaceFilmResumeUnchanged(project, workspaceResumeIdentity, workspace);
             // Role synthesis occurs inside createDraft, before the outer film
             // pipeline compiles its graph. Validate that same plan here first.
             compileProductionGraph(project.scenes, strictClipRun ? 'full-clips' : reuseArchivedClips ? 'archive-cut' : 'storyboard');
