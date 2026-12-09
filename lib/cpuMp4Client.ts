@@ -1,13 +1,23 @@
 import { CPU_MP4_MAX_INPUT_BYTES, cpuMp4Duration } from './cpuMp4ExportPolicy.ts';
 import { MAX_VIDEO_EXPORT_BYTES } from './videoValidation.ts';
 import { chooseVideoRecorder } from './videoRecorderMime.ts';
+import { awaitProviderResponse, discardProviderResponse, readProviderMedia } from '../src/zero/core/providerStream.ts';
+
+const CPU_MP4_STATUS_MAX_BYTES = 16 * 1024;
 
 /** Called only after explicit user opt-in and native MP4 recorder failure. */
 export async function cpuMp4Ready(signal: AbortSignal): Promise<boolean> {
   signal.throwIfAborted();
   try {
-    const res = await fetch('/api/video/export/cpu/status', { credentials: 'same-origin', cache: 'no-store', signal });
-    return res.ok && (await res.json()).available === true;
+    const res = await awaitProviderResponse(() => fetch('/api/video/export/cpu/status', { credentials: 'same-origin', cache: 'no-store', signal }), signal);
+    if (!res.ok) { discardProviderResponse(res); return false; }
+    const body = await readProviderMedia(res, signal, {
+      maxBytes: CPU_MP4_STATUS_MAX_BYTES, mimeType: 'application/json',
+      missingMessage: 'CPU-Konverterstatus fehlt.', oversizeMessage: 'CPU-Konverterstatus ist zu groß.',
+    });
+    const status = JSON.parse(await body.text());
+    signal.throwIfAborted();
+    return status?.available === true;
   } catch { signal.throwIfAborted(); return false; }
 }
 
@@ -15,15 +25,24 @@ export async function convertRecordedWebmOnOwnServer(blob: Blob, durationSec: nu
   cpuMp4Duration(durationSec);
   signal.throwIfAborted();
   if (!blob.size || blob.size > CPU_MP4_MAX_INPUT_BYTES) throw new Error('CPU-MP4-Eingabe überschreitet 32 MiB oder ist leer.');
-  const res = await fetch('/api/video/export/cpu', { method: 'POST', credentials: 'same-origin', signal,
-    headers: { 'Content-Type': 'application/octet-stream', 'X-Zero-Duration': String(durationSec), 'X-Zero-Audio': hasAudio ? '1' : '0' }, body: blob });
-  if (!res.ok) throw new Error(`Eigener ZERO-CPU-Konverter nicht verfügbar (HTTP ${res.status}).`);
-  const length = Number(res.headers.get('Content-Length'));
-  if (res.headers.get('Content-Type')?.split(';')[0] !== 'video/mp4' || !Number.isSafeInteger(length) || length <= 0 || length > MAX_VIDEO_EXPORT_BYTES) {
-    await res.body?.cancel().catch(() => {});
+  const res = await awaitProviderResponse(() => fetch('/api/video/export/cpu', { method: 'POST', credentials: 'same-origin', signal,
+    headers: { 'Content-Type': 'application/octet-stream', 'X-Zero-Duration': String(durationSec), 'X-Zero-Audio': hasAudio ? '1' : '0' }, body: blob }), signal);
+  if (!res.ok) {
+    discardProviderResponse(res);
+    throw new Error(`Eigener ZERO-CPU-Konverter nicht verfügbar (HTTP ${res.status}).`);
+  }
+  const declaredLength = res.headers.get('Content-Length') ?? '';
+  const length = Number(declaredLength);
+  if (res.headers.get('Content-Type')?.split(';')[0] !== 'video/mp4' || !/^\d+$/.test(declaredLength) || !Number.isSafeInteger(length) || length <= 0 || length > MAX_VIDEO_EXPORT_BYTES) {
+    discardProviderResponse(res);
     throw new Error('CPU-Konverter lieferte keine gültige MP4-Antwort.');
   }
-  const result = await res.blob();
+  // Enforce the advertised byte count during streaming, not after an
+  // unbounded response.blob() allocation. Never retry a cancelled POST.
+  const result = await readProviderMedia(res, signal, {
+    maxBytes: length, mimeType: 'video/mp4',
+    missingMessage: 'CPU-MP4-Antwort ist unvollständig.', oversizeMessage: 'CPU-MP4-Antwort überschreitet die angekündigte Größe.',
+  });
   signal.throwIfAborted();
   if (result.size !== length) throw new Error('CPU-MP4-Antwort ist unvollständig.');
   return result;
