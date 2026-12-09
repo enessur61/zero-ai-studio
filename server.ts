@@ -28,7 +28,7 @@ import { actorDirectionForLine, narratorDirectionForLine, isNarratorDirection, N
 import { planDirectorCastVoices, previousDirectorRoleAssetIds } from './src/zero/memory/directorCastVoices.ts';
 import { isQwenRoleTake, resolveLinkedRoleTake } from './src/zero/memory/roleTakeIdentity.ts';
 import { clampScenesToMaxDuration, MAX_VIDEO_DURATION_SEC, MAX_VIDEO_SCENES } from './server/filmLimits.ts';
-import { buildContinuityDirectorContext, recordFilmProductionContinuity, recordFilmSceneRevision, detectSemanticContinuityConflicts, resolveFilmCameraMovement } from './server/filmDirection.ts';
+import { buildContinuityDirectorContext, createDirectorEpisodeReservations, planDirectorSeriesEpisode, recordFilmProductionContinuity, recordFilmSceneRevision, detectSemanticContinuityConflicts, resolveFilmCameraMovement } from './server/filmDirection.ts';
 import { validateContinuityState } from './server/continuity.ts';
 import { createDramaturgyAnalysisVersion } from './server/dramaturgyVersions.ts';
 import { buildStorySupervisorAiPrompt, parseStorySupervisorAiResponse } from './server/storySupervisorAI.ts';
@@ -2883,10 +2883,12 @@ function parseCloudflareJsonObject(raw: string): Record<string, unknown> {
   return parsed as Record<string, unknown>;
 }
 
+const reserveDirectorEpisode = createDirectorEpisodeReservations();
 app.post('/api/film/direct', asyncRoute(async (req, res) => {
   const principal = getZeroPrincipal(res.locals);
   if (!principal) return res.status(401).json({ error: 'Anmeldung erforderlich.' });
   const db = await loadDb();
+  let releaseEpisode: (() => void) | undefined;
   try {
     const idea = String(req.body?.idea ?? '').trim();
     const genre = String(req.body?.genre ?? 'Thriller / Neo-Noir').trim();
@@ -2915,19 +2917,24 @@ app.post('/api/film/direct', asyncRoute(async (req, res) => {
       : 'Entwickle eine konsistente Hauptfigur.';
     const continuityState = validateContinuityState(db.continuity ?? emptyContinuityState());
     const seriesId = typeof req.body?.seriesId === 'string' ? req.body.seriesId.trim() : '';
-    const continuityContext = seriesId ? buildContinuityDirectorContext(continuityState, seriesId, char ? [char.id] : [], db.characters) : null;
-    if (seriesId && !continuityContext) return res.status(404).json({ error: 'Die ausgewählte Serie existiert nicht oder ist archiviert.' });
+    const series = seriesId ? continuityState.series.find(item => item.id === seriesId && !item.archivedAt) : undefined;
+    if (seriesId && !series) return res.status(404).json({ error: 'Die ausgewählte Serie existiert nicht oder ist archiviert.' });
+    const episode = series ? planDirectorSeriesEpisode(continuityState, series, db.projects, principal.id, idea) : undefined;
+    if (episode?.duplicate) return res.status(409).json({ error: 'Diese Episode ist bereits gespeichert. Öffne das vorhandene Projekt zum Fortsetzen.', code: 'DUPLICATE_SERIES_EPISODE', projectId: episode.duplicate.id });
+    if (episode?.target) {
+      releaseEpisode = reserveDirectorEpisode(principal.id, seriesId, episode.target);
+      if (!releaseEpisode) return res.status(409).json({ error: 'Diese Episode wird bereits vorbereitet. Kein weiterer Auftrag gestartet.', code: 'SERIES_EPISODE_IN_PROGRESS' });
+    }
+    const continuityContext = episode ? buildContinuityDirectorContext(episode.state, seriesId, char ? [char.id] : [], db.characters) : null;
     if (continuityContext && (continuityContext.conflicts.length || continuityContext.semanticConflicts.length)) return res.status(409).json({ error: 'Die Serienkontinuität enthält Widersprüche. Bitte zuerst die Konflikte im Continuity-Bereich beheben.', code: 'CONTINUITY_CONFLICT', conflicts: continuityContext.conflicts, semanticConflicts: continuityContext.semanticConflicts });
 
     const cast = db.characters.filter(item => item.id !== char?.id).slice(0, 15);
     if (char) cast.unshift(char);
     const allowedSpeakers = new Set(['narrator', ...cast.map(item => item.id)]);
-    const seriesHistory = continuityContext ? [...continuityContext.series.projectIds].reverse()
-      .map(id => db.projects.find(project => project.id === id && project.ownerId === principal.id))
-      .filter((project): project is StudioProject => project !== undefined && ['Schnittbereit', 'Exportiert'].includes(project.status)) : [];
+    const seriesHistory = episode?.history ?? [];
     const previous = seriesHistory[0];
     const lastScene = previous?.scenes.at(-1);
-    const ending = lastScene && sceneSpeechText(lastScene);
+    const ending = lastScene && (sceneSpeechText(lastScene) || lastScene.videoPrompt || lastScene.title);
     const previousEpisode = previous && ending ? { title: previous.title.slice(0, 200), ending: ending.slice(0, 600) } : undefined;
 
     type FilmDirectorDraft = {
@@ -3195,6 +3202,8 @@ Die ${batch.count} durationSec-Werte dieses Abschnitts müssen exakt ${batch.dur
     res.json({ project: newProject, imageGenerationWarnings, ...(continuityResult ? { continuity: continuityResult } : {}) });
   } catch (err) {
     res.status(400).json({ error: formatGermanApiError(err) });
+  } finally {
+    releaseEpisode?.();
   }
 }));
 

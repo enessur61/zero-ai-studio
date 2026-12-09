@@ -321,6 +321,9 @@
     {
       "id": "continuity",
       "files": [
+        "server/filmDirection.ts",
+        "src/zero/memory/seriesEpisode.ts",
+        "tests/filmDirection.test.ts",
         "src/routes/continuity.ts",
         "tests/continuityRoutes.test.ts",
         "lib/directorClipReference.ts",
@@ -330,6 +333,7 @@
         "tests/cutReferenceCoverage.test.mjs"
       ],
       "tests": [
+        "tests/filmDirection.test.ts",
         "tests/continuityRoutes.test.ts",
         "tests/continuity.test.ts",
         "tests/sceneClipContinuity.test.ts",

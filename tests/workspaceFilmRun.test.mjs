@@ -19,6 +19,14 @@ test('live log is bounded and ignores invalid events',()=>{let e=[];for(let i=0;
 test('explicit local-only requirements never trigger public media',()=>{for(const text of ['Film ausschließlich lokal','Film ohne externe KI','Film ohne Cloud','Film nur offline'])assert.throws(()=>prepareWorkspaceFilmRun(text,80,opts),/Keine externen Modelle/);});
 test('narration is preserved when only dialogue is excluded',()=>{const p=prepareWorkspaceFilmRun('Film ohne Dialoge mit Erzähler',80,opts);assert.equal(p.voiceMode,'device');assert.equal(p.autoVoice,true);});
 test('duplicate exact film or explicitly numbered episode is rejected before launch',()=>{const projects=[{directorInput:{idea:prompt}}];assert.throws(()=>assertNewWorkspaceEpisode(prompt,projects),/bereits gespeichert/);assert.throws(()=>assertNewWorkspaceEpisode(prompt.replace('DER ANRUF AUS DER ZUKUNFT','ANDERER TITEL'),projects),/bereits gespeichert/);assert.doesNotThrow(()=>assertNewWorkspaceEpisode(prompt.replace('Folge 1','Folge 2'),projects));assert.doesNotThrow(()=>assertNewWorkspaceEpisode(prompt.replace('PROJECT ZERO','PROJECT ANDERS'),projects));assert.doesNotThrow(()=>assertNewWorkspaceEpisode('Film ohne Serie',[{}]));});
+test('split headers and compact season notation target the same saved episode', () => {
+  const saved = [{ directorInput: { idea: 'Serie: Projekt Null\nStaffel 02\nFolge 003: Auftakt' } }];
+  const reformatted = 'Projekt Null\n\nS02E03: Neuer Titel';
+  assert.equal(prepareWorkspaceFilmRun(reformatted, 80, opts).seriesTitle, 'Projekt Null');
+  assert.throws(() => assertNewWorkspaceEpisode(reformatted, saved), /bereits gespeichert/);
+  assert.doesNotThrow(() => assertNewWorkspaceEpisode('Serie: Projekt Null\nDie Figur erwähnt Staffel 2, Folge 3.', saved));
+  assert.doesNotThrow(() => assertNewWorkspaceEpisode('Projekt Null\nS03E03: Neue Staffel', saved));
+});
 
 const savedEpisode={id:'episode-a',ownerId:'owner-a',genre:'Mystery',targetDurationSec:80,directorMode:'ltx-full',directorVoice:'qwen',directorInput:{idea:prompt,characterId:'e',offlineOnly:false,generateImages:true,roleDialogue:true,mixProjectMusic:true,sendClipReferences:true,sendAudioReferences:true,allowOwnServerCpuMp4:false}};
 test('direct resume uses original exact provider and settings, no automatic recasting',()=>{const p=prepareWorkspaceFilmResume(savedEpisode,true);assert.equal(p.idea,prompt);assert.equal(p.voiceMode,'qwen');assert.equal(p.characterId,'e');assert.equal(p.autoVoice,false);assert.equal(p.autoCloudCastConsent,false);assert.equal(p.roleDialogue,true);assert.equal(p.fullClipMode,true);assert.equal(p.sendAudioReferences,true);assert.equal(p.sendClipReferences,true);assert.equal(p.allowOwnServerCpuMp4,false);assert.equal(p.seriesTitle,undefined);});

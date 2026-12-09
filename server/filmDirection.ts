@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { CharacterKnowledge, ContinuityEvent, ContinuityState, ContinuitySeries, SceneVersion, SemanticContinuityConflict } from '../src/types/continuity.ts';
 import type { CharacterProfile, FilmScene, StudioProject } from '../src/types/zero.ts';
 import { createSceneVersion, eventKnowledgeConflicts } from './continuity.ts';
+import { compareSeriesEpisodes, readSeriesEpisodeNumber, type SeriesEpisodeNumber } from '../src/zero/memory/seriesEpisode.ts';
 
 const CAMERA_MOVEMENTS: readonly FilmScene['cameraMovement'][] = ['Statisch', 'Langsamer Zoom-In', 'Sanfter Zoom-Out', 'Schwenk Links', 'Schwenk Rechts', 'Vertikaler Tilt'];
 export function resolveFilmCameraMovement(value: unknown, sceneIndex: number, styleDefault?: FilmScene['cameraMovement']): FilmScene['cameraMovement'] {
@@ -101,6 +102,63 @@ export interface ContinuityDirectorContext {
   semanticConflicts: SemanticContinuityConflict[];
   promptText: string;
 }
+
+/** Project links are insertion ordered while numbered series are plot ordered.
+ * Apply the projection only to this draft's memory; persisted canon is unchanged. */
+export function planDirectorSeriesEpisode(
+  state: ContinuityState, series: ContinuitySeries, projects: StudioProject[], ownerId: string, idea: string,
+) {
+  const target = readSeriesEpisodeNumber(idea);
+  const byId = new Map(projects.map(project => [project.id, project]));
+  const links = [...new Set(series.projectIds)].reverse();
+  const excludedProjects = new Set(links.filter(id => byId.get(id)?.ownerId !== ownerId));
+  const linked = links.flatMap(id => {
+    const project = byId.get(id);
+    if (!project || excludedProjects.has(id)) return [];
+    return [{ project, number: readSeriesEpisodeNumber(project.directorInput?.idea ?? '') }];
+  });
+  const complete = ({ project }: typeof linked[number]) => project.status === 'Schnittbereit' || project.status === 'Exportiert';
+  const duplicate = target && linked.find(({ number }) => number && compareSeriesEpisodes(number, target) === 0)?.project;
+  if (target) {
+    for (const { project, number } of linked) {
+      if (number && compareSeriesEpisodes(number, target) >= 0) excludedProjects.add(project.id);
+    }
+  }
+  const excludedScenes = new Set([...excludedProjects].flatMap(id => byId.get(id)?.scenes.map(scene => scene.id) ?? []));
+  if (excludedProjects.size) {
+    for (const version of state.sceneVersions) {
+      if (version.seriesId === series.id && excludedProjects.has(version.projectId)) excludedScenes.add(version.sceneId);
+    }
+  }
+  const hiddenEvents = new Set(excludedScenes.size
+    ? state.events.filter(event => event.seriesId === series.id && event.sceneId && excludedScenes.has(event.sceneId)).map(event => event.id)
+    : []);
+  const projectedState = hiddenEvents.size ? {
+    ...state,
+    events: state.events.filter(event => event.seriesId !== series.id || !hiddenEvents.has(event.id)),
+    knowledge: state.knowledge.filter(fact => fact.seriesId !== series.id || !fact.sourceEventId || !hiddenEvents.has(fact.sourceEventId)),
+  } : state;
+  const history = target
+    ? linked.filter((entry): entry is typeof entry & { number: SeriesEpisodeNumber } =>
+      Boolean(entry.number && compareSeriesEpisodes(entry.number, target) < 0 && complete(entry)))
+      .sort((a, b) => compareSeriesEpisodes(b.number, a.number))
+    : linked.filter(complete);
+  return { target, duplicate, state: projectedState, history: history.map(({ project }) => project) };
+}
+
+/** One numbered episode may be drafted at a time in this server process.
+ * Persistent state still uses the existing revision check across processes. */
+export function createDirectorEpisodeReservations() {
+  const active = new Map<string, symbol>();
+  return (ownerId: string, seriesId: string, { season, episode }: SeriesEpisodeNumber): (() => void) | undefined => {
+    const key = JSON.stringify([ownerId, seriesId, season, episode]);
+    if (active.has(key)) return undefined;
+    const token = Symbol();
+    active.set(key, token);
+    return () => { if (active.get(key) === token) active.delete(key); };
+  };
+}
+
 export function buildContinuityDirectorContext(state: ContinuityState, seriesId: string, characterIds: string[] = [], characters: CharacterProfile[] = []): ContinuityDirectorContext | null {
   const series = state.series.find((item) => item.id === seriesId && !item.archivedAt);
   if (!series) return null;

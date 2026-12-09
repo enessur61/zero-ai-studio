@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { buildContinuityDirectorContext, detectSemanticContinuityConflicts, recordFilmProductionContinuity, recordFilmSceneRevision, resolveFilmCameraMovement } from '../server/filmDirection.ts';
+import { buildContinuityDirectorContext, createDirectorEpisodeReservations, detectSemanticContinuityConflicts, planDirectorSeriesEpisode, recordFilmProductionContinuity, recordFilmSceneRevision, resolveFilmCameraMovement } from '../server/filmDirection.ts';
 import { emptyContinuityState } from '../src/types/continuity.ts';
 import type { FilmScene, StudioProject } from '../src/types/zero.ts';
 
@@ -36,6 +36,55 @@ console.log('Film direction tests passed: valid AI camera movements are preserve
   assert.equal(buildContinuityDirectorContext(broken, 'series-b')?.conflicts.length, 1);
 }
 console.log('Continuity-aware film direction tests passed: canon context, event/knowledge conflicts, production timeline and append-only scene versions.');
+{
+  const state = emptyContinuityState();
+  const series = {
+    id: 'series-order', title: 'Projekt Null', logline: '', genre: '', bible: 'Die Uhr ist kanonisch.',
+    projectIds: ['future', 'earlier', 'foreign', 'previous', 'unfinished', 'old'], createdAt: '', updatedAt: '',
+  };
+  state.series.push(series);
+  const episode = (id: string, header?: string, status: StudioProject['status'] = 'Schnittbereit', ownerId = 'owner') => ({
+    id, ownerId, status,
+    directorInput: { idea: header ? `Projekt Null\n${header}` : 'Archiv ohne Episodennummer' },
+    scenes: [{ id: `scene-${id}` }],
+  } as StudioProject);
+  const projects = [
+    episode('previous', 'Staffel 2\nFolge 3'), episode('earlier', 'Season 1, Episode 8'),
+    episode('foreign', 'S02E04', 'Exportiert', 'andere-person'), episode('future', 'S03E01'),
+    episode('unfinished', 'S02E02', 'Konzept'), episode('old'), episode('unlinked', 'S02E04'),
+  ];
+  const event = (id: string, sceneId?: string) => ({
+    id, seriesId: series.id, title: id, description: '', occurredAt: '2026-02-01T00:00:00Z',
+    sceneId, characterIds: [], createdAt: '', updatedAt: '',
+  });
+  state.events.push(event('previous-event', 'scene-previous'), event('future-event', 'scene-future'), event('historical-future-event', 'retired-future-scene'), event('foreign-event', 'scene-foreign'), event('manual-canon'));
+  state.sceneVersions.push({ id: 'v', seriesId: series.id, projectId: 'future', sceneId: 'retired-future-scene', version: 1, snapshot: {}, note: '', createdAt: '' });
+  state.knowledge.push({ id: 'future-knowledge', seriesId: series.id, characterId: 'character', fact: 'Ein späteres Geheimnis', sourceEventId: 'future-event', learnedAt: '2026-02-01T00:00:00Z', createdAt: '', updatedAt: '' });
+
+  const plan = planDirectorSeriesEpisode(state, series, projects, 'owner', 'Serie: Projekt Null\nStaffel 2, Folge 4');
+  assert.equal(plan.duplicate, undefined);
+  assert.deepEqual(plan.history.map(p => p.id), ['previous', 'earlier']);
+  const context = buildContinuityDirectorContext(plan.state, series.id);
+  assert.match(context!.promptText, /previous-event/);
+  assert.match(context!.promptText, /manual-canon/);
+  assert.doesNotMatch(context!.promptText, /future-event|foreign-event|späteres Geheimnis/);
+  assert.equal(state.events.length, 5);
+  assert.equal(state.knowledge.length, 1);
+  assert.equal(planDirectorSeriesEpisode(state, series, projects, 'owner', 'Staffel 2, Folge 2').duplicate?.id, 'unfinished');
+  assert.equal(planDirectorSeriesEpisode(state, series, projects, 'owner', 'Neue Folge ohne Nummer').history[0]?.id, 'old');
+
+  const reserve = createDirectorEpisodeReservations();
+  const number = { season: 2, episode: 4 };
+  const release = reserve('owner', series.id, number)!;
+  assert.equal(reserve('owner', series.id, number), undefined);
+  assert.equal(typeof reserve('anderer-owner', series.id, number), 'function');
+  release();
+  const releaseNext = reserve('owner', series.id, number)!;
+  assert.equal(typeof releaseNext, 'function');
+  release();
+  assert.equal(reserve('owner', series.id, number), undefined);
+  releaseNext();
+}
 {
   const state = emptyContinuityState();
   state.series.push({ id: 'semantic', title: 'Semantic', logline: '', genre: '', bible: '', projectIds: ['project-a'], createdAt: '', updatedAt: '' });

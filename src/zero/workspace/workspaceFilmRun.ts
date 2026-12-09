@@ -1,4 +1,5 @@
 import { requiresFilmSpeech } from '../intelligence/filmMediaRouter.ts';
+import { numberedSeriesEpisodeKey, readSeriesTitle } from '../memory/seriesEpisode.ts';
 
 /** Immutable, single-run input to the existing Director. This module never starts
  * a provider, persists permissions, or marks a production stage as completed. */
@@ -54,13 +55,6 @@ export type FilmProgressAction = { type: 'reset' } | { type: 'report'; update: F
 export const emptyFilmProgress = (): FilmProgressState => ({ progress: { percent: 0, label: '' }, events: [] });
 
 function normalized(text: string) { return text.normalize('NFKC').trim().replace(/\s+/gu, ' ').toLocaleLowerCase('de'); }
-function explicitSeriesTitle(idea: string): string | undefined {
-  const lines = idea.split(/\r?\n/u).map(line => line.trim()).filter(Boolean);
-  const named = lines.find(line => /^serie\s*:/iu.test(line))?.replace(/^serie\s*:\s*/iu, '').trim();
-  const heading = lines.length > 1 && /^(?:staffel|folge|episode|season)\s+\d/iu.test(lines[1]) && !/^(?:erstelle|produziere|generiere|mach)\b/iu.test(lines[0]) ? lines[0] : undefined;
-  const title = named || heading;
-  return title && title.length <= 160 ? title : undefined;
-}
 function inferredGenre(idea: string) {
   const kinds: Array<[RegExp,string]> = [[/\bmystery\b|geheimnis|rätsel/iu,'Mystery'],[/thriller|spannung/iu,'Thriller'],[/horror|grusel/iu,'Horror'],[/science[- ]fiction|\bsci[- ]fi\b|zukunft/iu,'Science-Fiction'],[/komödie|comedy/iu,'Komödie'],[/romantik|liebesfilm/iu,'Romantik'],[/dokumentar|doku\b/iu,'Dokumentation'],[/fantasy|magie/iu,'Fantasy'],[/action/iu,'Action']];
   return kinds.filter(([pattern]) => pattern.test(idea)).map(([,label]) => label).slice(0,3).join(' / ') || 'Filmisch';
@@ -81,27 +75,17 @@ export function prepareWorkspaceFilmRun(idea: string, durationSec: number, optio
   return { idea:text, genre:inferredGenre(text), targetDurationSec:durationSec, characterId: matched.length === 1 ? matched[0].id : '',
     offlineOnly:!online, generateImages:online, fullClipMode:online, sendClipReferences:online, sendAudioReferences:online && !silent,
     allowOwnServerCpuMp4:false, mixProjectMusic:!options.dataFilm, voiceMode:silent?'none':'device', autoVoice:!silent, roleDialogue:online&&!silent,
-    autoCloudCastConsent:online&&!silent, selectedSeriesId:'', seriesTitle:options.dataFilm?undefined:explicitSeriesTitle(text) };
-}
-function numberedEpisodeKey(idea: string): string | undefined {
-  const title=explicitSeriesTitle(idea);
-  if (!title) return undefined;
-  const header=idea.split(/\r?\n/u).slice(0,4).join(' ');
-  const number=header.match(/\b(?:staffel|season)\s+(\d+)\s*[,;·–-]?\s*(?:folge|episode)\s+(\d+)\b/iu);
-  if (!number) return undefined;
-  const season=Number(number[1]),episode=Number(number[2]);
-  if (!Number.isSafeInteger(season)||!Number.isSafeInteger(episode)||season<1||episode<1) return undefined;
-  return JSON.stringify([normalized(title),season,episode]);
+    autoCloudCastConsent:online&&!silent, selectedSeriesId:'', seriesTitle:options.dataFilm?undefined:readSeriesTitle(text) };
 }
 /** Local duplicate preflight, using only existing server-returned projects.
  * It is not a cross-device reservation or authority to repeat unknown jobs. */
 export function assertNewWorkspaceEpisode(idea:string, projects:readonly {directorInput?:{idea?:string}}[]):void {
-  const exact=idea.trim(), key=numberedEpisodeKey(exact);
+  const exact=idea.trim(), key=numberedSeriesEpisodeKey(exact);
   if (!exact) return;
   for (const project of projects) {
     const previous=project.directorInput?.idea;
     if (typeof previous !== 'string'||!previous.trim()) continue;
-    if (previous.trim()===exact || (key!==undefined&&numberedEpisodeKey(previous)===key)) {
+    if (previous.trim()===exact || (key!==undefined&&numberedSeriesEpisodeKey(previous)===key)) {
       throw new Error('Diese Episode oder dieser Filmauftrag ist bereits gespeichert. Öffne das vorhandene Projekt zum Fortsetzen oder Bearbeiten. Kein neuer Auftrag gestartet.');
     }
   }
