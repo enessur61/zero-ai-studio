@@ -44,3 +44,13 @@ test('malformed optional timestamps cannot alter archived audio or acquire narra
  assert.equal(sanitizeProjectScenes([legacy])[0].audioDataUrl,audioDataUrl);
  assert.ok(createVoiceCheckpoint(legacy));
 });
+
+test('resume does not silently equate corrupted speaker timing with legacy audio',async()=>{
+ const {scenes:[ready]}=await completeFilmVoiceovers([scene],{generate:async()=>({audioDataUrl,modelUsed:CAST_VOICE_MODEL,castTimeline})});
+ const malformed={...ready,voiceover:{...ready.voiceover,castTimeline:{...castTimeline,totalSamples:3361}}};
+ const legacy={...ready,voiceover:{...ready.voiceover,castTimeline:undefined}};
+ assert.equal(sameSceneVoice(malformed,legacy),false);
+ assert.throws(()=>assertPersistedSceneMedia(malformed,legacy,true),/Stimmenidentit/);
+ assert.throws(()=>applyVoiceCheckpoint(malformed,createVoiceCheckpoint(legacy)),/Vorhandene Aufnahme/);
+ assert.equal(malformed.audioDataUrl,audioDataUrl);
+});
