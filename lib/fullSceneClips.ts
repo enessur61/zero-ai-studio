@@ -1,7 +1,7 @@
 import { inspectVideoFrames } from './clipQuality.ts';
 import { productionArchiveId } from './productionSignature.ts';
 import { assertMeasuredLtxDuration, ltx23ClipDuration, type FullClipScene } from './fullSceneProduction.ts';
-export { MAX_LTX_SCENE_DURATION_SEC, ltx23ClipDuration, assertClipCoversScene, prepareFullSceneClips, createSceneArchiveLookup, type FullClipScene, type ClipPreparationCounts } from './fullSceneProduction.ts';
+export { MAX_LTX_SCENE_DURATION_SEC, ltx23ClipDuration, ltxSceneCut, assertClipCoversScene, prepareFullSceneClips, createSceneArchiveLookup, type FullClipScene, type ClipPreparationCounts } from './fullSceneProduction.ts';
 
 class InvalidSceneClipError extends Error {}
 

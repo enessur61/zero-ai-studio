@@ -1061,7 +1061,7 @@ export async function renderTimelineVideo(
       }
       if (options.requireFullSceneClips) {
         if (!sceneVideo) throw new Error(`Szenenclip „${scene.title}“ konnte nicht rechtzeitig dekodiert werden. Kein Storyboard-Ersatz.`);
-        assertClipCoversScene(sceneVideo.duration, scene);
+        assertClipCoversScene(sceneVideo.duration, { ...scene, durationSec: Math.max(scene.durationSec, framePlan[sIdx].durationSec) });
         sceneVideo.loop = false;
       }
       if (scene.videoUrl && !sceneVideo) {

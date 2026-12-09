@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { prepareFullSceneClips, createSceneArchiveLookup } from '../lib/fullSceneProduction.ts';
+import { prepareFullSceneClips, createSceneArchiveLookup, ltxSceneCut } from '../lib/fullSceneProduction.ts';
 import { withDirectorClipJobLock } from '../src/zero/kernel/productionLock.ts';
 import { compileProductionGraph, resolveProductionVisuals } from '../lib/productionGraph.ts';
 import { executeOrderedMediaWork } from '../src/zero/core/orderedMediaWork.ts';
@@ -125,4 +125,80 @@ test('complete strict draft motion preflight accepts authored movement and rejec
     assert.throws(()=>assertDirectorMotionPlan([valid,{...valid,videoPrompt}]),/Bewegungsanweisung/);
   }
   const c=new AbortController();c.abort();assert.throws(()=>assertDirectorMotionPlan([valid],c.signal),{name:'AbortError'});
+});
+
+test('fractional cut requests cover the actual cumulative CFR duration without changing authored scenes', async () => {
+  const list = [scene('a', 1.04), scene('b', 1.1)];
+  const original = JSON.stringify(list), requested = [];
+  const clips = await prepareFullSceneClips(list, {
+    generate: async (s, seconds) => { requested.push([s.id, seconds]); return clip; },
+    measure: async () => 1.2,
+    archive: async s => url(s.id),
+  });
+  assert.deepEqual(requested, [['a', 1.1], ['b', 1.2]]);
+  assert.equal(clips.size, 2);
+  assert.equal(JSON.stringify(list), original);
+});
+
+test('a generated clip that fits the authored seconds but not the rendered frames cannot be archived', async () => {
+  const list = [scene('a', 1.04), scene('b', 1.1), scene('c', 1)];
+  const requests = [], writes = [];
+  await assert.rejects(prepareFullSceneClips(list, {
+    generate: async s => { requests.push(s.id); return clip; },
+    measure: async () => 1.1,
+    archive: async s => { writes.push(s.id); return url(s.id); },
+  }), /nicht vollständig/);
+  assert.deepEqual(requests, ['a', 'b']);
+  assert.deepEqual(writes, ['a']);
+});
+
+
+test('80-second fractional production combines exact legacy archives and only missing frame-covering requests', async () => {
+  const {createVideoFramePlan,VIDEO_EXPORT_FPS}=await import('../lib/videoFramePlan.ts');
+  const {prepareDirectorClipIdentity,locateDirectorCutIdentity}=await import('../src/zero/memory/clipPromptIdentity.ts');
+  const {productionArchiveId}=await import('../lib/productionSignature.ts');
+  const {findCompleteArchivedClip}=await import('../lib/fullSceneClips.ts');
+  const list=[8.6,8.6,8.6,8.6,8.6,9.3,9.3,9.3,9.1].map((d,i)=>scene('shot-'+i,d));
+  const frames=createVideoFramePlan(list.map(s=>s.durationSec),VIDEO_EXPORT_FPS);
+  assert.equal(frames.reduce((sum,f)=>sum+f.frameCount,0),1920);
+  const cuts=new Map(list.map((s,i)=>[s.id,ltxSceneCut(s.durationSec,frames[i].durationSec)]));
+  assert.ok([...cuts.values()].some(c=>c.requestSec!==c.legacyRequestSec));
+  const records=[],durations=new Map(),prepared=new Map(),requests=[];
+  const input=(s,seconds)=>({model:'ltx23',prompt:s.title,durationSec:seconds,seed:42});
+  const identify=x=>prepareDirectorClipIdentity(x,x.prompt,new Set());
+  async function save(s,signature,seconds){
+    const id=await productionArchiveId('p',s.id,signature);
+    records.push({id,projectId:'p',sceneId:s.id,productionSignature:signature});
+    durations.set(url(id),seconds);
+    return url(id);
+  }
+  for(const [i,s] of list.entries())if(i%2===0){
+    const cut=cuts.get(s.id),legacy=await identify(input(s,cut.legacyRequestSec));
+    await save(s,legacy.signature,cut.requiredDurationSec);
+  }
+  const services={
+    findArchived:async s=>{
+      const cut=cuts.get(s.id);
+      const lookup=signatures=>createSceneArchiveLookup(records,async()=>records,async(signature,assets)=>
+        findCompleteArchivedClip('p',{...s,durationSec:cut.requiredDurationSec,productionSignature:signature},assets,undefined,async u=>durations.get(u)))(signatures);
+      const selected=await locateDirectorCutIdentity(input(s,cut.requestSec),identify,lookup,async()=>cut.requestSec!==cut.legacyRequestSec?input(s,cut.legacyRequestSec):undefined);
+      prepared.set(s.id,selected);
+      return selected.archive;
+    },
+    generate:async(s,seconds)=>{
+      assert.equal(seconds,prepared.get(s.id).input.durationSec);
+      requests.push(s.id);
+      return new Blob([String(seconds)],{type:'video/mp4'});
+    },
+    measure:async b=>Number(await b.text()),
+    archive:async(s,b)=>save(s,prepared.get(s.id).signature,Number(await b.text())),
+  };
+  const before=JSON.stringify(list);
+  const result=await prepareFullSceneClips(list,services);
+  assert.deepEqual([...result.keys()],list.map(s=>s.id));
+  assert.deepEqual(requests,['shot-1','shot-3','shot-5','shot-7']);
+  assert.equal(records.length,9);
+  assert.equal(JSON.stringify(list),before);
+  const resumed=await prepareFullSceneClips(list,{...services,generate:async()=>assert.fail('complete archive must be reused')});
+  assert.deepEqual([...resumed],[...result]);
 });

@@ -67,3 +67,62 @@ export async function resolvePendingClipPrompt(
   }
   return undefined;
 }
+
+/** Search a current cut identity first, then its precisely reconstructed
+ * historical duration. A historical archive is only reusable after the caller
+ * reviews its full current frame coverage. A failed review is not an archive
+ * miss, and the historical input is never returned as a fresh work request. */
+interface CutIdentity<T> {
+  input: T;
+  signature: string;
+  archiveSignatures(): Promise<readonly string[]>;
+  exactInput(signature: string): Promise<T | undefined>;
+}
+export async function locateDirectorCutIdentity<T>(
+  current: T, identify: (input: T) => Promise<CutIdentity<T>>,
+  lookup: (signatures: readonly string[]) => Promise<string | undefined>,
+  historical: () => Promise<T | undefined>, signal?: AbortSignal,
+): Promise<{input: T; signature: string; archive?: string}> {
+  signal?.throwIfAborted();
+  const preferred = await identify(current);
+  signal?.throwIfAborted();
+  const signatures = await preferred.archiveSignatures();
+  signal?.throwIfAborted();
+  const archive = await lookup(signatures);
+  signal?.throwIfAborted();
+  if (archive !== undefined) return {input: preferred.input, signature: preferred.signature, archive};
+  const old = await historical();
+  signal?.throwIfAborted();
+  if (old !== undefined) {
+    const prior = await identify(old);
+    signal?.throwIfAborted();
+    const signatures = await prior.archiveSignatures();
+    signal?.throwIfAborted();
+    const saved = await lookup(signatures);
+    signal?.throwIfAborted();
+    if (saved !== undefined) return {input: prior.input, signature: prior.signature, archive: saved};
+  }
+  return {input: preferred.input, signature: preferred.signature};
+}
+
+/** Pending jobs may retain their original duration and audio bytes. A match
+ * grants only exact recovery; a miss must never authorize a replacement. */
+export async function resolveDirectorPendingCut<T>(
+  signature: string, current: T, identify: (input: T) => Promise<CutIdentity<T>>,
+  historical: () => Promise<T | undefined>, signal?: AbortSignal,
+): Promise<T | undefined> {
+  signal?.throwIfAborted();
+  const preferred = await identify(current);
+  signal?.throwIfAborted();
+  const exact = await preferred.exactInput(signature);
+  signal?.throwIfAborted();
+  if (exact !== undefined) return exact;
+  const old = await historical();
+  signal?.throwIfAborted();
+  if (old === undefined) return undefined;
+  const prior = await identify(old);
+  signal?.throwIfAborted();
+  const recovered = await prior.exactInput(signature);
+  signal?.throwIfAborted();
+  return recovered;
+}

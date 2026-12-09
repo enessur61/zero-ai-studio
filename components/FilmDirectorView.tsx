@@ -2,7 +2,7 @@ import { DATA_FILM_EXAMPLE, isDataFilmIdea, parseDataFilmIdea } from '../lib/dat
 import { videoExportCheckpoint } from '../lib/videoExportCheckpoint.ts';
 import { directorResumeIntent, recoverDirectorExport } from '../lib/directorExportResume.mjs';
 import { createLazyReadinessCheck } from '../src/zero/core/lazyReadiness.ts';
-import { prepareDirectorClipIdentity } from '../src/zero/memory/clipPromptIdentity.ts';
+import { prepareDirectorClipIdentity, locateDirectorCutIdentity, resolveDirectorPendingCut } from '../src/zero/memory/clipPromptIdentity.ts';
 import { checkDirectorRenderPrerequisites } from '../src/zero/evolution/exportReadiness.ts';
 import { createRoleJobJournal } from '../src/zero/memory/roleJobJournal.ts';
 import { linkedRoleTakeMatches, matchesQwenRoleTake } from '../src/zero/memory/roleTakeIdentity.ts';
@@ -41,7 +41,7 @@ import { renderTimelineVideo, restoreTimelineVideo, decodeAudioFromUrl, inspectV
 import { narratorWorkIdentity } from '../lib/filmVoicePreparation.ts';
 import { FILM_PRODUCTION_DEFAULT_DURATION_SEC, FILM_PRODUCTION_MAX_DURATION_SEC, runAutonomousFilmProduction } from '../lib/filmProductionPipeline.ts';
 import { projectService } from '../lib/services/projectService.ts';
-import { prepareFullSceneClips, createSceneArchiveLookup, findCompleteArchivedClip, ltx23ClipDuration, type ArchivedSceneClip, type FullClipScene } from '../lib/fullSceneClips.ts';
+import { prepareFullSceneClips, createSceneArchiveLookup, findCompleteArchivedClip, ltx23ClipDuration, ltxSceneCut, type ArchivedSceneClip, type FullClipScene } from '../lib/fullSceneClips.ts';
 import { prepareMotionPrompt, inspectGeneratedClip, inspectArchivedClipQuality } from '../lib/clipQuality.ts';
 import { createProductionVoiceDecoder, directorAudioAllowed, reviewDirectorVoiceTimeline } from '../lib/directorVoiceTools.ts';
 import { assertNoUnresolvedClipReservations, assertStartedClipTimeline, createDirectorClipJournal, withDirectorClipJobLock } from '../lib/directorClipJobs.ts';
@@ -1294,6 +1294,13 @@ export function FilmDirectorView({
           const assets = await readArchive(project.id, signal);
           await assertNoUnresolvedClipReservations(project.id, project.scenes, assets, signal);
           const framePlan = createVideoFramePlan(project.scenes.map(scene => scene.durationSec), VIDEO_EXPORT_FPS);
+          const cuts = new Map(project.scenes.map((scene, index) => [scene.id, ltxSceneCut(scene.durationSec, framePlan[index].durationSec)]));
+          const cutFor = (scene: {id: string}) => {
+            const cut = cuts.get(scene.id);
+            if (!cut) throw new Error('KI-Szene fehlt im bestätigten Frameplan.');
+            return cut;
+          };
+          const reviewScene = <T extends FullClipScene>(scene: T): T => ({ ...scene, durationSec: cutFor(scene).requiredDurationSec });
           // Revalidate all authored movement instructions after persistence.
           assertDirectorMotionPlan(project.scenes, signal);
           const originalIdea = project.directorInput?.idea ?? (resumeProjectId ? undefined : idea);
@@ -1317,7 +1324,7 @@ export function FilmDirectorView({
               sendClipReferences, sendAudioReferences, useVoice });
             await reviewDirectorVoiceTimeline(project.scenes, framePlan, (_url, activeSignal, scene) => decodeSceneVoice(scene, activeSignal),
               scene => audioAllowed && describeDirectorSpeechShot(scene, wantsLipSync).singleActorDialogue
-                ? ltx23ClipDuration(scene.durationSec) : undefined, signal,
+                ? cutFor(scene).requestSec : undefined, signal,
               async (scene, decoded, frameDuration, clipDuration, activeSignal) => {
                 if (mixedActorRouteId(scene, wantsLipSync)) await reviewMixedActorAudio(scene, decoded, frameDuration, clipDuration, activeSignal);
               });
@@ -1397,11 +1404,11 @@ export function FilmDirectorView({
             findArchived: async (scene, signal, previous) => {
               prepared = undefined;
               const lookupArchive = createSceneArchiveLookup(assets, () => readArchive(project.id, signal),
-                (candidate, records) => findReviewedArchive(project.id, { ...scene, productionSignature: candidate }, records, signal), signal);
+                (candidate, records) => findReviewedArchive(project.id, { ...reviewScene(scene), productionSignature: candidate }, records, signal), signal);
               const journal = createDirectorClipJournal(project.id, scene.id);
               const pending = journal.read();
               const prior = previous ?? new Map<string, string>();
-              const durationSec = ltx23ClipDuration(scene.durationSec);
+              const { requestSec: durationSec, legacyRequestSec } = cutFor(scene);
               const savedSceneClip = assets.some(asset => asset.projectId === project.id && asset.sceneId === scene.id);
               const mayRecoverUnreferencedCast = (pending?.model === 'ltx23' || (!pending && savedSceneClip)) &&
                 sendClipReferences && (!wantsLipSync || !describeDirectorSpeechShot(scene, true).hasCharacterDialogue) &&
@@ -1412,7 +1419,7 @@ export function FilmDirectorView({
                 model: 'ltx23',
                 prompt: buildDirectorModelPrompt(scene, false, false).prompt,
                 seed: sceneCharacterSeed(scene.characterIds ?? [], scene.id),
-                durationSec,
+                durationSec: legacyRequestSec,
                 image: undefined,
                 audio: undefined,
               }, signal);
@@ -1454,13 +1461,21 @@ export function FilmDirectorView({
                 }
               }
               const base = await prepareInput(scene, durationSec, reference, signal);
+              let historicalBase: Promise<ClipInput> | undefined;
+              const forModel = (input: ClipInput, model: ClipInput['model']): ClipInput | undefined =>
+                input.model === model ? input
+                  : allowSeparateTrack && input.model === 'ltx25audio' && model === 'ltx23'
+                    ? { ...input, model: 'ltx23', audio: undefined } : undefined;
+              const historicalFor = async (model: ClipInput['model']) => {
+                if (legacyRequestSec === durationSec) return undefined;
+                historicalBase ??= prepareInput(scene, legacyRequestSec, reference, signal);
+                return forModel(await historicalBase, model);
+              };
+              const identify = (candidate: ClipInput) => identifyClip(scene, candidate, signal);
               if (pending) {
-                const expected = pending.model === base.model ? base
-                  : allowSeparateTrack && base.model === 'ltx25audio' && pending.model === 'ltx23'
-                    ? { ...base, model: 'ltx23' as const, audio: undefined } : undefined;
+                const expected = forModel(base, pending.model);
                 if (!expected) throw new Error(`„${scene.title}“: Ein früherer Videoauftrag passt nicht zur aktuellen Modellwahl. Kein neuer Auftrag gestartet.`);
-                const expectedIdentity = await identifyClip(scene, expected, signal);
-                const input = await expectedIdentity.exactInput(pending.signature);
+                const input = await resolveDirectorPendingCut(pending.signature, expected, identify, () => historicalFor(pending.model), signal);
                 if (!input) throw new Error(`„${scene.title}“: Die Eingaben wurden seit dem Videoauftrag geändert. Kein neuer Auftrag gestartet.`);
                 const archive = await lookupArchive([pending.signature]);
                 if (archive) {
@@ -1471,13 +1486,12 @@ export function FilmDirectorView({
                 return undefined;
               }
               const { selected, downgraded } = await selectClipTool(base, allowSeparateTrack, async candidate => {
-                const { input, signature, archiveSignatures } = await identifyClip(scene, candidate, signal);
-                const archive = await lookupArchive(await archiveSignatures());
-                if (!archive && candidate.model === 'ltx23' && candidate.image && mayRecoverUnreferencedCast) {
+                const located = await locateDirectorCutIdentity(candidate, identify, lookupArchive, () => historicalFor(candidate.model), signal);
+                if (!located.archive && candidate.model === 'ltx23' && candidate.image && mayRecoverUnreferencedCast) {
                   const previousArchive = await findLegacyArchive();
-                  if (previousArchive) return { input, signature, archive: previousArchive };
+                  if (previousArchive) return { ...located, archive: previousArchive };
                 }
-                return { input, signature, archive };
+                return located;
               }, signal);
               if (downgraded) recordProductionWarning(`${scene.title} · LTX 2.3 mit separater Dialogspur. Lippensynchronisation ist unbestätigt.`);
               signal?.throwIfAborted();
@@ -1500,7 +1514,7 @@ export function FilmDirectorView({
               }
               // A different tab may already have archived the result.
               const currentAssets = await readArchive(project.id, signal);
-              const archive = await findReviewedArchive(project.id, { ...scene, productionSignature: signature }, currentAssets, signal);
+              const archive = await findReviewedArchive(project.id, { ...reviewScene(scene), productionSignature: signature }, currentAssets, signal);
               if (archive) {
                 if (existing) journal.clear(signature);
                 return { archive };
@@ -1528,7 +1542,7 @@ export function FilmDirectorView({
               const { signature } = prepared;
               const asset = await importSceneClip(project.id, scene.id, blob, signal, fetch, signature);
               // An idempotent upload can confirm a take already stored by another tab.
-              const archive = await findReviewedArchive(project.id, { ...scene, productionSignature: signature }, [asset], signal);
+              const archive = await findReviewedArchive(project.id, { ...reviewScene(scene), productionSignature: signature }, [asset], signal);
               signal?.throwIfAborted();
               if (!archive) throw new Error(`„${scene.title}“: Der gespeicherte Clip konnte nicht bestätigt werden.`);
               createDirectorClipJournal(project.id, scene.id).clear(signature);
