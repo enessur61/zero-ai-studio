@@ -262,3 +262,63 @@ test('normal production retains the hard preflight and hidden tabs cannot opt in
   browser.document.visibilityState='hidden';
   assert.throws(()=>checkDirectorRenderPrerequisites(false,true),/Vordergrund/);
 });
+
+test('queued save cannot acquire verification flags supplied only after submission', async () => {
+  const f = fixture(), store = createVideoExportCheckpointStore(async () => f.root);
+  const unverified = { ...video, videoDecodeVerified: false };
+  const pending = store.save(project, unverified);
+  unverified.videoDecodeVerified = true;
+  assert.equal(await pending, false);
+  assert.equal(f.writes, 0);
+});
+
+test('MP4 checkpoint retains the verified Blob and metadata across asynchronous header writes', async () => {
+  const f = fixture();
+  const start = Promise.withResolvers<void>(), finish = Promise.withResolvers<void>();
+  let first = true;
+  const store = createVideoExportCheckpointStore(async () => ({
+    ...f.root,
+    async getFileHandle(name, options) {
+      const handle = await f.root.getFileHandle(name, options);
+      return { ...handle, async createWritable() {
+        const writer = await handle.createWritable();
+        return { ...writer, async write(part: Blob) {
+          if (first) { first = false; start.resolve(); await finish.promise; }
+          await writer.write(part);
+        } };
+      } };
+    },
+  }));
+  const supplied = { ...video, mp4Recovery: { ...video.mp4Recovery } };
+  const pending = store.save(project, supplied);
+  await bounded(start.promise);
+  supplied.blob = new Blob([new Uint8Array(bytes.length)], { type: 'video/mp4' });
+  supplied.durationSec = 20;
+  supplied.mp4Recovery.width = 640;
+  finish.resolve();
+  assert.equal(await bounded(pending), true);
+  const recovered = await store.read(project);
+  assert.ok(recovered, 'hashes and stored bytes must describe the same verified MP4');
+  assert.deepEqual(new Uint8Array(await recovered.blob.arrayBuffer()), bytes);
+  assert.equal(recovered.manifest.durationSec, 80);
+  assert.equal(recovered.manifest.recovery.width, 1080);
+});
+
+test('queued save keeps recovery dimensions and duration from the original verified export', async () => {
+  const f = fixture();
+  const start = Promise.withResolvers<void>(), finish = Promise.withResolvers<typeof f.root>();
+  const store = createVideoExportCheckpointStore(async () => { start.resolve(); return finish.promise; });
+  const supplied = { ...video, mp4Recovery: { ...video.mp4Recovery } };
+  const pending = store.save(project, supplied);
+  await bounded(start.promise);
+  supplied.durationSec = 20;
+  supplied.mp4Recovery.width = 640;
+  supplied.subtitleSrt = 'changed';
+  finish.resolve(f.root);
+  assert.equal(await bounded(pending), true);
+  const recovered = await store.read(project);
+  assert.ok(recovered);
+  assert.equal(recovered.manifest.durationSec, 80);
+  assert.equal(recovered.manifest.recovery.width, 1080);
+  assert.equal(recovered.manifest.subtitleSrt, video.subtitleSrt);
+});
