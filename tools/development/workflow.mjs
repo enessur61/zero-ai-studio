@@ -6,7 +6,11 @@ import { fileURLToPath } from 'node:url';
 
 // A portable, read-only coordination interface. No provider calls or test-cache imports.
 const root = fileURLToPath(new URL('../..', import.meta.url));
-const git = (args, options = {}) => execFileSync('git', args, { cwd: root, encoding: 'utf8', maxBuffer: 8 * 1024 * 1024, ...options });
+const git = (args, options = {}) => execFileSync('git', args, {
+  cwd: root, encoding: 'utf8', maxBuffer: 8 * 1024 * 1024,
+  stdio: [options.input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'],
+  ...options,
+});
 const fail = message => { throw new Error(message); };
 const head = () => git(['rev-parse', 'HEAD']).trim();
 const sha = value => typeof value === 'string' && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(value);

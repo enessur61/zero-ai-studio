@@ -8,7 +8,8 @@ import { fileURLToPath } from 'node:url';
 import { hashDevelopmentEnvironment } from './cacheInputs.mjs';
 
 const root = fileURLToPath(new URL('../..', import.meta.url));
-const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 });
+const gitStdio = ['ignore', 'pipe', 'pipe'];
+const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8', stdio: gitStdio, maxBuffer: 32 * 1024 * 1024 });
 const [mode = 'plan', base = 'HEAD', owner] = process.argv.slice(2);
 const fullVerification = process.env.ZERO_DEV_FULL === '1';
 const workerOverride = process.env.ZERO_DEV_WORKERS;
@@ -118,7 +119,7 @@ if (mode === 'check') {
   let reason = omitted.length ? 'untracked-files' : undefined;
   if (!reason) {
     try {
-      const diff = tracked.length ? execFileSync('git', ['--literal-pathspecs', 'diff', '--no-ext-diff', '--no-textconv', '--no-color', '--no-renames', '--no-relative', '--src-prefix=a/', '--dst-prefix=b/', '--full-index', '--binary', baseSha, '--', ...tracked], { cwd: root, encoding: 'utf8', maxBuffer: limit }) : '';
+      const diff = tracked.length ? execFileSync('git', ['--literal-pathspecs', 'diff', '--no-ext-diff', '--no-textconv', '--no-color', '--no-renames', '--no-relative', '--src-prefix=a/', '--dst-prefix=b/', '--full-index', '--binary', baseSha, '--', ...tracked], { cwd: root, encoding: 'utf8', stdio: gitStdio, maxBuffer: limit }) : '';
       if (Buffer.byteLength(diff) > limit) reason = 'patch-budget';
       else patch = diff;
     } catch (error) {
