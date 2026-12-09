@@ -269,7 +269,18 @@ class FakeMediaRecorder {
 const mediaDestinations = new WeakSet();
 let carrierStartCount = 0, carrierStopCount = 0;
 class FakeAudioContext {
-  state = 'running'; currentTime = 0; destination = {};
+  audioState = 'running'; destination = {};
+  get state() {
+    if (recorderMode === 'audio-interrupted-during-recording' && latestRecorder?.state === 'recording' &&
+        frameClockMs - recorderStartFrameMs >= 125) return 'interrupted';
+    return this.audioState;
+  }
+  set state(value) { this.audioState = value; }
+  get currentTime() {
+    if (recorderMode === 'audio-clock-frozen') return 0;
+    const elapsed = Math.max(0, frameClockMs - recorderStartFrameMs) / 1000;
+    return elapsed * (recorderMode === 'audio-clock-slow' ? 0.98 : 1);
+  }
   constructor() { if (recorderMode === 'audio-suspended' || recorderMode === 'audio-resume-pending') this.state = 'suspended'; }
   async decodeAudioData() {
     const sampleRate = 8000;

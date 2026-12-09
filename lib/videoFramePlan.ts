@@ -1,4 +1,32 @@
 export const VIDEO_EXPORT_FPS = 24;
+const MAX_RECORDING_CLOCK_DRIFT_MS = 250;
+
+/** Audio, picture and captions share the scheduled mix's live clock. The
+ * recorder's wall clock still bounds how far that mix may lag or run ahead. */
+export function createVideoFrameClock(
+  readWallTimeMs: () => number,
+  audio?: Pick<AudioContext, 'currentTime' | 'state'>,
+) {
+  const startMs = readWallTimeMs();
+  if (!audio) return { startMs, audioBaseTime: undefined, nowMs: readWallTimeMs };
+
+  const audioBaseTime = audio.currentTime;
+  let latestAudioTime = audioBaseTime;
+  const nowMs = () => {
+    if (audio.state !== 'running') throw new Error('Audiowiedergabe wurde während des Exports unterbrochen. Der unvollständige Export wird verworfen.');
+    const audioTime = audio.currentTime;
+    const wallElapsed = readWallTimeMs() - startMs;
+    const audioElapsed = (audioTime - audioBaseTime) * 1000;
+    if (!Number.isFinite(audioElapsed) || !Number.isFinite(wallElapsed) || audioTime < latestAudioTime ||
+        Math.abs(wallElapsed - audioElapsed) > MAX_RECORDING_CLOCK_DRIFT_MS) {
+      throw new Error('Audio- und Aufnahmezeit sind während des Exports auseinandergelaufen. Der unsynchrone Export wird verworfen.');
+    }
+    latestAudioTime = audioTime;
+    return startMs + audioElapsed;
+  };
+  nowMs();
+  return { startMs, audioBaseTime, nowMs };
+}
 
 export interface VideoFramePlanEntry {
   startSec: number;

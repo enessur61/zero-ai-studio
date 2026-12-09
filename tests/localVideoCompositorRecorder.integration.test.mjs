@@ -17,6 +17,33 @@ try {
   assert.equal(result.videoDecodeVerified, true, 'the compositor returns only after browser-native frame decode succeeds');
   assert.equal(result.audioPlaybackVerified, false, 'a decoded video never implies audible AAC output');
   assert.equal(result.audioTrackMetadataVerified, false, 'WebM audio is not claimed as MP4 sample-table verified');
+
+  harness.supportsMp4 = true;
+  harness.recordedContainer = 'mp4';
+  try {
+    const beforeAudioClockFailures = harness.createdObjectUrls;
+    for (const [mode, error] of [
+      ['audio-interrupted-during-recording', /Audiowiedergabe wurde während des Exports unterbrochen/],
+      ['audio-clock-frozen', /Audio- und Aufnahmezeit sind.*auseinandergelaufen/],
+    ]) {
+      run = await harness.render(mode, true, { requireMp4: true });
+      await assert.rejects(run.promise, error);
+      assert.ok(harness.recordedFrameClockMs < 1000, 'audio faults stop capture before finishing a misleading file');
+      assert.ok(harness.tracks.every(track => track.stopped));
+      assert.equal(harness.createdObjectUrls, beforeAudioClockFailures);
+    }
+    run = await harness.render('audio-clock-slow', true, { requireMp4: true, burnSubtitles: true });
+    const withAudioClock = await run.promise;
+    assert.equal(withAudioClock.audioTrackMetadataVerified, true);
+    assert.equal(withAudioClock.durationSec, 2);
+    assert.match(withAudioClock.subtitleSrt, /00:00:02,000/);
+    assert.ok(harness.recordedFrameClockMs > 2020 && harness.recordedFrameClockMs < 2100,
+      'picture pacing follows the running audio clock while the planned SRT is unchanged');
+  } finally {
+    harness.supportsMp4 = false;
+    harness.recordedContainer = 'webm';
+  }
+
   const foleyScene = { ...harness.scene, narrationText: '', subtitleText: '',
     soundCue: 'Regen; bei 0,25s Türklinke; bei 0,6s Schritte' };
   const foley = await harness.render('success', false, { scenes: [foleyScene] });

@@ -31,7 +31,7 @@ import { assertMp4TimelineMatches, inspectMp4Timeline } from './mp4Timeline.ts';
 import { createVideoChunkSink } from './videoChunkSink.ts';
 import { verifyBrowserVideoDecode } from './browserVideoDecode.ts';
 import { MAX_VIDEO_EXPORT_BYTES, readVideoBlobRange, throwIfVideoAborted } from './videoValidation.ts';
-import { createVideoFramePlan, createVideoRecordingBitrates, VIDEO_EXPORT_FPS } from './videoFramePlan.ts';
+import { createVideoFrameClock, createVideoFramePlan, createVideoRecordingBitrates, VIDEO_EXPORT_FPS } from './videoFramePlan.ts';
 import { loadOptionalSceneMedia } from './optionalSceneMedia.ts';
 import { createSceneMediaPreload, remainingFrameDelayMs, selectRealtimeFrame } from './sceneMediaPreload.ts';
 import { gradeImagePixels } from './technicalImageGrade.ts';
@@ -1031,9 +1031,10 @@ export async function renderTimelineVideo(
     const imageFocusTracksByScene = options.requireFullSceneClips ? [] : renderScenes.map(scene => compileSceneImageFocusTrack(scene));
     recorder.start(rawTotal >= 600 ? 5000 : 1000);
     throwIfAborted();
-    const recordingStartMs = window.performance.now();
-    if (audioCtx && scheduledSources.length > 0) {
-      const baseTime = audioCtx.currentTime;
+    const activeAudio = scheduledSources.length > 0 ? audioCtx ?? undefined : undefined;
+    const { audioBaseTime, startMs, nowMs } = createVideoFrameClock(() => window.performance.now(), activeAudio);
+    if (audioBaseTime !== undefined) {
+      const baseTime = audioBaseTime;
       if (backgroundAutomation) scheduleMusicGain(backgroundAutomation.param, baseTime, backgroundAutomation.points);
       for (const voiceGain of voiceAutomation) scheduleMusicGain(voiceGain.param, baseTime, voiceGain.points);
       for (const src of scheduledSources) {
@@ -1097,7 +1098,7 @@ export async function renderTimelineVideo(
         if (recorder.state !== 'recording') break;
         // The audio clock advances during a slow paint. Use the current timeline
         // slot for motion and subtitles instead of replaying expired frames.
-        const selectedFrame = selectRealtimeFrame(recordingStartMs, frameIndex, lastSceneFrame, fps, window.performance.now());
+        const selectedFrame = selectRealtimeFrame(startMs, frameIndex, lastSceneFrame, fps, nowMs());
         const skipped = selectedFrame - frameIndex;
         f += skipped;
         frameIndex = selectedFrame;
@@ -1206,9 +1207,16 @@ export async function renderTimelineVideo(
           const pct = Math.min(98, Math.round(10 + (frameIndex / totalFrames) * 88));
           onProgress?.(pct, `Rendere Szene ${sIdx + 1}/ ${renderScenes.length}...`);
         }
-        const remainingFrameMs = remainingFrameDelayMs(recordingStartMs, frameIndex, fps, window.performance.now());
+        let remainingFrameMs = remainingFrameDelayMs(startMs, frameIndex, fps, nowMs());
         // Even when overdue, yield to canvas capture and browser media tasks.
         await waitForFrame(remainingFrameMs, renderSignal);
+        if (activeAudio) {
+          // A timer can wake before the next audio render quantum. Keep this
+          // visual slot until that clock advances instead of painting ahead.
+          while ((remainingFrameMs = remainingFrameDelayMs(startMs, frameIndex, fps, nowMs())) > 0.5) {
+            await waitForFrame(Math.max(1, remainingFrameMs), renderSignal);
+          }
+        }
       }
       if (options.requireFullSceneClips && (!sceneVideo || loadedVideos[sIdx] !== sceneVideo || sceneVideo.currentTime + 0.25 < sceneFrames / fps)) throw new Error(`Szenenclip „${scene.title}“ wurde nicht bis zum geplanten Szenenende abgespielt.`);
       playingSceneIndex = -1;
