@@ -1,8 +1,45 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { serializeDirectorHandoff, focusedStoryboardGuidance } from '../server/directorContinuityMemory.ts';
+import { serializeDirectorHandoff, focusedStoryboardGuidance, planSeriesProductionCast } from '../server/directorContinuityMemory.ts';
+import type { CharacterProfile, StudioProject } from '../src/types/zero.ts';
 const scene = (i: number, patch = {}) => ({title:`Scene ${i}`,location:'Station',timeOfDay:'Night',videoPrompt:`A clue ${i} is found`,imagePrompt:'Dark coat and red scarf',narrationText:`Clue ${i}`,characterIds:['elias'], ...patch});
 const base = {title:'Film', story:'Original brief', previous:{title:'Scene 120'}};
+const profile = (id: string, patch: Partial<CharacterProfile> = {}) => ({
+  id, name: id, appearance: '', faceFeatures: '', clothing: '', ...patch,
+} as CharacterProfile);
+const episode = (...scenes: ReturnType<typeof scene>[]) => ({ scenes: scenes as StudioProject['scenes'] });
+
+test('series continuation retains earlier visible identities outside the default roster', () => {
+  const cast = Array.from({ length: 16 }, (_, index) => profile(`extra-${index}`));
+  const known = profile('returning', { name: 'Alma Vogel', appearance: 'Grau melierte Locken', faceFeatures: 'Linke Narbe', clothing: 'Grüner Mantel' });
+  const newcomer = profile('arrival', { name: 'Max Vogel', clothing: 'Blaues Hemd' });
+  const result = planSeriesProductionCast([...cast, known, newcomer], [
+    episode(scene(1, { characterIds: [known.id], imagePrompt: 'Weißer Schal am Bahnsteig' }),
+      scene(2, { characterIds: [known.id, 'absent-profile'], imagePrompt: 'Beide in grauer Einsatzkleidung' })),
+    episode(scene(1, { characterIds: [known.id], imagePrompt: 'Alter Mantel aus Folge 1' })),
+  ], undefined, 'Alma Vogel begrüßt Max Vogel. Sie hat einen neuen roten Schal.');
+  assert.deepEqual(result.cast.slice(0, 2).map(item => item.id), ['returning', 'arrival']);
+  assert.equal(result.cast.length, 15);
+  assert.match(result.context, /Grau melierte Locken|Linke Narbe/);
+  assert.match(result.context, /Grüner Mantel/);
+  assert.match(result.context, /"lastSoloImage":"Weißer Schal am Bahnsteig"/);
+  assert.match(result.context, /Filmidee haben Vorrang/);
+  assert.doesNotMatch(result.context, /Einsatzkleidung|Alter Mantel|absent-profile/);
+});
+
+test('series cast context respects exact name boundaries and excludes media addresses under a bounded budget', () => {
+  const known = profile('a', { name: 'A+B', clothing: 'https://private.example/costume', faceFeatures: 'Erkennbare Narbe' });
+  const others = Array.from({ length: 16 }, (_, index) => profile(`person-${index}`, { appearance: '"😀'.repeat(150), clothing: '\u0001'.repeat(100) }));
+  const input = [episode(scene(1, { characterIds: [known.id], imagePrompt: 'blob:private-saved-image' }),
+    ...others.map(item => scene(2, { characterIds: [item.id] })))];
+  const result = planSeriesProductionCast([known, ...others], input, known, 'A+BX ist eine andere Figur');
+  const data = result.context.slice(result.context.indexOf('['));
+  assert.ok(data.length <= 1600);
+  assert.deepEqual(JSON.parse(data)[0], { characterId: 'a', name: 'A+B', face: 'Erkennbare Narbe' });
+  assert.doesNotMatch(result.context, /private/);
+  assert.equal(planSeriesProductionCast([...others, known], [], undefined, 'A+BX erscheint').cast.some(item => item.id === known.id), false);
+  assert.equal(planSeriesProductionCast([...others, known], [], undefined, '(A+B) erscheint').cast[0]?.id, known.id);
+});
 test('120-scene memory preserves opening, recent past, recurring cast and chronological order without duplicating previous',()=>{
   const shots=Array.from({length:120},(_,i)=>scene(i+1,i===47?{characterIds:['mara']}:{}));
   const result=serializeDirectorHandoff(base,shots,4000); const obj=JSON.parse(result);

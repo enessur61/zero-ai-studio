@@ -27,6 +27,13 @@ function description(shot, clean) {
   return /(?:data:|blob:|https?:\/\/|\/api\/projects\/|\/assets\/images\/)/iu.test(text) ? '' : text;
 }
 
+export function directorSoloAppearance(shot, clean) {
+  const characterId = soloId(shot);
+  if (!characterId) return undefined;
+  const imageDescription = description(shot, clean);
+  return imageDescription ? { characterId, imageDescription } : undefined;
+}
+
 /** Keep one latest usable solo description per distinct character. The last
  * shot already has its own full handoff; avoid spending context on it again.
  * Do not ascribe ensemble descriptions or an older outfit to a newer shot. */

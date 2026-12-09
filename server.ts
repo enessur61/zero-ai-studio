@@ -12,6 +12,7 @@ import { applyDirectorCameraDirection } from './lib/directorMotionPrompt.ts';
 import { assertRequiredLipSyncPlan, describeDirectorSpeechShot } from './src/zero/compiler/lipSyncPlan.ts';
 import { prepareLocalStoryboardTools } from './src/zero/intelligence/storyboardTool.ts';
 import { generateDirectorDraftInBatches, DIRECTOR_BATCH_MAX_TOKENS } from './server/filmDirectorBatch.ts';
+import { planSeriesProductionCast } from './server/directorContinuityMemory.ts';
 import { createFilmTextSession, type FilmTextAttempt } from './server/filmDirectorExecution.ts';
 import { FILM_STYLES, applyFilmStyle, filmStyleDraftPolicy, resolveDraftSceneFilmStyle, sceneFilmStyles } from './lib/filmStyleIntent.ts';
 import { resolveProductionSpecification, resolveModelProductionStyles, assertSupportedProductionSpecification } from './lib/productionSpecification.ts';
@@ -2929,10 +2930,11 @@ app.post('/api/film/direct', asyncRoute(async (req, res) => {
     const continuityContext = episode ? buildContinuityDirectorContext(episode.state, seriesId, char ? [char.id] : [], db.characters) : null;
     if (continuityContext && (continuityContext.conflicts.length || continuityContext.semanticConflicts.length)) return res.status(409).json({ error: 'Die Serienkontinuität enthält Widersprüche. Bitte zuerst die Konflikte im Continuity-Bereich beheben.', code: 'CONTINUITY_CONFLICT', conflicts: continuityContext.conflicts, semanticConflicts: continuityContext.semanticConflicts });
 
-    const cast = db.characters.filter(item => item.id !== char?.id).slice(0, 15);
-    if (char) cast.unshift(char);
-    const allowedSpeakers = new Set(['narrator', ...cast.map(item => item.id)]);
     const seriesHistory = episode?.history ?? [];
+    const seriesCast = episode ? planSeriesProductionCast(db.characters, seriesHistory, char, idea) : undefined;
+    const cast = seriesCast?.cast ?? db.characters.filter(item => item.id !== char?.id).slice(0, 15);
+    if (char && !seriesCast) cast.unshift(char);
+    const allowedSpeakers = new Set(['narrator', ...cast.map(item => item.id)]);
     const previous = seriesHistory[0];
     const lastScene = previous?.scenes.at(-1);
     const ending = lastScene && (sceneSpeechText(lastScene) || lastScene.videoPrompt || lastScene.title);
@@ -2966,6 +2968,8 @@ Wenn kein expliziter Stil vorgegeben ist, wähle aus diesen IDs nur passende Pro
 Weise jeder Szene in productionStyle genau eine der für den Film gewählten IDs zu, oder null falls unklar. Gib bei einem ausdrücklich gewünschten Stilwechsel für jede Szene die passende ID und dazu konsistente Bild- und Bewegungsanweisungen an.
 Ziel-Gesamtdauer: exakt ${targetDurationSec} Sekunden; niemals über 1200 Sekunden.
 ${charContext}
+${seriesCast?.context ?? ''}
+${seriesCast && !roleDialogue ? `Auch in stummen Szenen oder mit reinem Voiceover: Nutze characterIds nur für tatsächlich sichtbare Figuren aus ${cast.map(item => `${item.id} (${item.name})`).join(', ') || 'der vorgegebenen Besetzung'}. Lasse die Liste leer, wenn keine gespeicherte Figur sichtbar ist.` : ''}
 ${roleDialogue ? `Nutze speechTurns in exakter Sprechreihenfolge und trage nur diese Sprecher-IDs ein: narrator (Erzähler), ${cast.map(item => `${item.id} (${item.name})`).join(', ')}. Nutze Erzähler und Figuren. Setze bei Dialogen bevorzugt Schuss/Gegenschuss ein: eine sichtbare sprechende Figur pro Szene. Antworten weiterer Rollen aus dem Off dürfen im selben Bild liegen, ohne diese Rollen in characterIds einzutragen. Wechsel der sichtbaren Sprecher als eigene Gegenschüsse planen. Trage in characterIds ausschließlich die tatsächlich sichtbaren Figuren ein (nicht automatisch die Hauptfigur), ausschließlich IDs aus der Besetzung. Stimmen aus dem Off dürfen fehlen. Jede Zeile enthält ausschließlich ihren gesprochenen Wortlaut. Leere Liste für absichtlich sprecherfreie Szenen. Erfinde keine Audio-Referenzen.` : ''}
 ${continuityContext?.promptText ?? ''}
 ${previousEpisode ? `Bisheriges Ende aus „${previousEpisode.title}“: ${previousEpisode.ending}. Setze die Handlung fort.` : ''}
@@ -2990,7 +2994,7 @@ Gib ausschließlich dieses JSON-Schema zurück:
       "durationSec": 14,
       "cameraMovement": "Statisch",
       "productionStyle": null,
-      ${roleDialogue ? '"characterIds": ["tatsächlich sichtbare Figuren-ID"],' : ''}
+      ${roleDialogue || seriesCast ? '"characterIds": ["tatsächlich sichtbare Figuren-ID"],' : ''}
       "narrationText": "Deutsche Sprecherzeile",
       "dialogueText": "Gesprochener deutscher Dialog ohne Rollennamen oder Regieanweisungen; sonst leer",
       ${roleDialogue ? '"speechTurns": [{"speakerId":"narrator","text":"Gesprochene Zeile"}],' : ''}

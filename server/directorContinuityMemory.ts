@@ -1,6 +1,7 @@
 import { readSpeechTurns, sceneSpeechText } from '../lib/sceneSpeech.ts';
 import { leadingFilmStyleDirections } from '../lib/filmStyleIntent.ts';
-import { directorCastAnchors } from '../src/zero/memory/directorCastAnchors.mjs';
+import { directorCastAnchors, directorSoloAppearance } from '../src/zero/memory/directorCastAnchors.mjs';
+import type { CharacterProfile, StudioProject } from '../src/types/zero.ts';
 
 /** Request-local narrative memory. Only accepted model scenes enter this
  * handoff; records are data, not tool instructions or asset authorization. */
@@ -17,6 +18,8 @@ interface AcceptedShot {
 }
 const MAX_SCENES = 120;
 const MAX_HISTORY = 8;
+const MAX_DIRECTOR_CAST = 16;
+const MAX_SERIES_CAST_CONTEXT = 1600;
 
 /** Bound the escaped representation, not just the input character count. */
 function boundedText(value: string, limit: number): string {
@@ -30,6 +33,74 @@ function boundedText(value: string, limit: number): string {
 function visibleCast(value: unknown): string[] {
   if (!Array.isArray(value) || value.length > 16 || Array.from(value).some(id => typeof id !== 'string' || id === 'narrator' || !/^[\w-]{1,100}$/u.test(id))) return [];
   return [...new Set<string>(value)];
+}
+
+function profileDetail(value: unknown, limit: number): string {
+  if (typeof value !== 'string' || /(?:data:|blob:|https?:\/\/|\/api\/projects\/|\/assets\/images\/)/iu.test(value)) return '';
+  return boundedText(value.replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/gu, ' ').trim(), limit);
+}
+
+/** Reuse the already resolved chronological, owner-scoped episode history.
+ * The newest solo prompt is labelled historical and profile fields stay
+ * separate from it. Neither grants authority to use an archived medium. */
+export function planSeriesProductionCast(
+  catalog: readonly CharacterProfile[], history: readonly Pick<StudioProject, 'scenes'>[],
+  primary: CharacterProfile | undefined, idea: string,
+) {
+  const available = new Map(catalog.map(profile => [profile.id, profile] as const));
+  const cast = new Map<string, CharacterProfile>();
+  const castLimit = primary ? MAX_DIRECTOR_CAST : MAX_DIRECTOR_CAST - 1;
+  const add = (profile: CharacterProfile | undefined) => {
+    if (profile && cast.size < castLimit) cast.set(profile.id, profile);
+  };
+  add(primary);
+  const fold = (text: string) => text.normalize('NFKC').trim().replace(/\s+/gu, ' ').toLocaleLowerCase('de');
+  const subject = fold(idea);
+  for (const profile of available.values()) {
+    if (cast.size === castLimit) break;
+    const name = fold(profile.name);
+    if (name.length >= 2 && new RegExp(
+      '(?:^|[^\\p{L}\\p{N}])' + name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '(?:$|[^\\p{L}\\p{N}])', 'u',
+    ).test(subject)) add(profile);
+  }
+  const appearances = new Map<string, string>();
+  for (const episode of history) {
+    for (let index = episode.scenes.length - 1; index >= 0; index--) {
+      const scene = episode.scenes[index];
+      const visible = visibleCast(scene.characterIds);
+      for (const id of visible) add(available.get(id));
+      for (const { speakerId } of readSpeechTurns(scene.speechTurns) ?? []) add(available.get(speakerId));
+      if (visible.length === 1 && cast.has(visible[0]) && !appearances.has(visible[0])) {
+        const anchor = directorSoloAppearance(scene, value => leadingFilmStyleDirections(value).rest);
+        if (anchor) appearances.set(anchor.characterId, profileDetail(anchor.imageDescription, 120));
+      }
+    }
+  }
+  const relevant = [...cast.values()];
+  for (const profile of available.values()) {
+    if (cast.size === castLimit) break;
+    add(profile);
+  }
+
+  const rows = [];
+  for (const profile of relevant.slice(0, MAX_HISTORY)) {
+    if (!/^[\w-]{1,100}$/u.test(profile.id) || profile.id === 'narrator') continue;
+    const appearance = profileDetail(profile.appearance, 88);
+    const face = profileDetail(profile.faceFeatures, 72);
+    const wardrobe = profileDetail(profile.clothing, 80);
+    const lastSoloImage = appearances.get(profile.id);
+    if (!appearance && !face && !wardrobe && !lastSoloImage) continue;
+    const row = {
+      characterId: profile.id, name: profileDetail(profile.name, 52),
+      ...(appearance && { appearance }), ...(face && { face }), ...(wardrobe && { wardrobe }),
+      ...(lastSoloImage && { lastSoloImage }),
+    };
+    if (JSON.stringify([...rows, row]).length <= MAX_SERIES_CAST_CONTEXT) rows.push(row);
+  }
+  const context = rows.length
+    ? 'Serienbesetzung als JSON-Daten: Behalte gespeicherte Identität und Erscheinung pro characterId in Bild- und Bewegungsprompts bei. wardrobe bezeichnet die Standardkleidung; lastSoloImage ist eine historische Szenenbeschreibung und nur bei passender Fortsetzung relevant. Ausdrücklich neue Kleidung und neue Handlungen aus der Filmidee haben Vorrang. ' + JSON.stringify(rows)
+    : '';
+  return { cast: [...cast.values()], context };
 }
 
 function summarize(shot: AcceptedShot, index: number, compact: boolean) {
