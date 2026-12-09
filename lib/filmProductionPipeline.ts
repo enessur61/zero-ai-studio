@@ -101,6 +101,8 @@ export async function runAutonomousFilmProduction(
   const productionMode = services.prepareFullClips ? 'full-clips' : services.loadArchivedClips ? 'archive-cut' : 'storyboard';
   compileProductionGraph(project.scenes, productionMode);
   const expectedProjectIdentity = productionProjectIdentity(project);
+  const expectedProjectId = project.id;
+  const expectedOwnerId = project.ownerId;
 
   const warnings = (draft.imageGenerationWarnings ?? []).filter(
     (warning): warning is string => typeof warning === 'string' && warning.trim().length > 0,
@@ -239,13 +241,18 @@ export async function runAutonomousFilmProduction(
     const scenesForSave = () => persistedScenes.map(scene => ({
       ...scene, characterIds: [...scene.characterIds],
       speechTurns: scene.speechTurns?.map(turn => ({ ...turn })),
-      voiceover: scene.voiceover ? { ...scene.voiceover } : undefined,
+      // Cast clocks contain mutable nested sample spans. Copy the metadata,
+      // not the potentially large immutable audio URL, across the save boundary.
+      voiceover: scene.voiceover ? structuredClone(scene.voiceover) : undefined,
     }));
     const savedProject: StudioProject = services.preserveProject ? { ...project, scenes: persistedScenes }
-      : unchangedCut ? project : await services.saveProject(project.id, scenesForSave(), signal);
+      : unchangedCut ? project : await services.saveProject(expectedProjectId, scenesForSave(), signal);
     throwIfAborted(signal);
-    if (!savedProject || savedProject.id !== project.id) {
+    if (!savedProject || savedProject.id !== expectedProjectId) {
       throw new Error('Die Serverspeicherung hat ein anderes Filmprojekt bestätigt. ZERO stoppt vor dem Export.');
+    }
+    if (expectedOwnerId !== undefined && savedProject.ownerId !== expectedOwnerId) {
+      throw new Error('Die Serverspeicherung hat den Eigentümer des Filmprojekts verändert. ZERO stoppt vor dem Export.');
     }
     if (productionExportAspect(savedProject.productionSpecification) !== productionExportAspect(project.productionSpecification) ||
         productionExportResolution(savedProject.productionSpecification) !== productionExportResolution(project.productionSpecification)) {

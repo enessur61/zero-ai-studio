@@ -7,8 +7,10 @@ export function throwIfVideoAborted(signal?: AbortSignal): void {
   throw new DOMException('Video-Prüfung wurde abgebrochen.', 'AbortError');
 }
 
-/** Release the caller after cancellation, even when the browser's read cannot be stopped. */
-export async function awaitVideoRead<T>(startRead: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+/** Release the caller after cancellation, even when the browser's read cannot be stopped.
+ * An optional disposer releases native media handles which arrive after ownership
+ * has already been relinquished. Ordinary reads need no disposer. */
+export async function awaitVideoRead<T>(startRead: () => Promise<T>, signal?: AbortSignal, releaseLate?: (value: T) => void): Promise<T> {
   throwIfVideoAborted(signal);
   const read = startRead();
   if (!signal) return read;
@@ -24,11 +26,16 @@ export async function awaitVideoRead<T>(startRead: () => Promise<T>, signal?: Ab
     const onAbort = () => finish(() => {
       try { throwIfVideoAborted(signal); } catch (error) { reject(error); }
     });
+    const discard = (value: T) => { try { releaseLate?.(value); } catch { /* cancelled native handle */ } };
     // Observe the pending read even if cancellation occurred during startup.
     read.then(
-      (value) => finish(() => {
-        try { throwIfVideoAborted(signal); resolve(value); } catch (error) { reject(error); }
-      }),
+      (value) => {
+        if (settled) { discard(value); return; }
+        finish(() => {
+          try { throwIfVideoAborted(signal); resolve(value); }
+          catch (error) { discard(value); reject(error); }
+        });
+      },
       (error) => finish(() => reject(error)),
     );
     signal.addEventListener('abort', onAbort, { once: true });

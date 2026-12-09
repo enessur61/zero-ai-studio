@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { chooseProductionRecorder } from '../lib/cpuMp4Client.ts';
+import { chooseProductionRecorder, cpuMp4Ready, convertRecordedWebmOnOwnServer } from '../lib/cpuMp4Client.ts';
 import { videoRecorderMimeCandidates } from '../lib/videoRecorderMime.ts';
 const candidates = videoRecorderMimeCandidates(1080, 1920, 24, true, true);
 const construct = (mime?: string) => ({ mimeType: mime || 'video/mp4;codecs=vp9,opus' });
@@ -92,4 +92,94 @@ test('CPU conversion can try another WebM profile after a mismatched constructor
     mime => ({ mimeType: mime?.includes('vp8') ? 'video/mp4' : mime! }), true, true, false, true, async () => true);
   assert.equal(choice.mimeType, 'video/webm;codecs=vp9,opus');
   assert.equal(choice.conversion, 'webm-cpu');
+});
+
+// CPU fallback transport must retain the same bounded cancellation behavior
+// as the existing production media readers, even if a browser never settles
+// its fetch or stream after cancellation.
+async function within<T>(promise: Promise<T>): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try { return await Promise.race([promise, new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(Error('CPU transport stalled')), 350);
+  })]); } finally { clearTimeout(timer); }
+}
+const webmInput = new Blob([new Uint8Array([0x1a, 0x45, 0xdf, 0xa3])], { type: 'video/webm' });
+function mp4Response(body: BodyInit, length: number) {
+  return new Response(body, { headers: { 'Content-Type': 'video/mp4', 'Content-Length': String(length) } });
+}
+
+test('CPU conversion abort releases a pending request and discards a late response without retry', async () => {
+  const originalFetch = globalThis.fetch;
+  let finish!: (response: Response) => void, calls = 0, cancelled = 0;
+  const controller = new AbortController();
+  try {
+    globalThis.fetch = (() => { calls++; return new Promise<Response>(resolve => { finish = resolve; }); }) as typeof fetch;
+    const pending = convertRecordedWebmOnOwnServer(webmInput, 80, true, controller.signal);
+    controller.abort(new DOMException('cancel export', 'AbortError'));
+    await assert.rejects(within(pending), { name: 'AbortError' });
+    finish(mp4Response(new ReadableStream({ cancel() { cancelled++; } }), 4));
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(calls, 1); assert.equal(cancelled, 1);
+  } finally { globalThis.fetch = originalFetch; }
+});
+
+test('CPU conversion rejects a stream exceeding the declared size without waiting for EOF', async () => {
+  const originalFetch = globalThis.fetch;
+  let cancelled = 0;
+  try {
+    globalThis.fetch = (async () => mp4Response(new ReadableStream({
+      start(stream) { stream.enqueue(new Uint8Array(5)); },
+      pull() { return new Promise<void>(() => {}); }, cancel() { cancelled++; },
+    }), 4)) as typeof fetch;
+    await assert.rejects(within(convertRecordedWebmOnOwnServer(webmInput, 80, true, new AbortController().signal)), /Größe|unvollständig/);
+    assert.equal(cancelled, 1);
+  } finally { globalThis.fetch = originalFetch; }
+});
+
+test('CPU conversion abort releases a stalled response body', async () => {
+  const originalFetch = globalThis.fetch;
+  let start!: () => void, cancelled = 0;
+  const entered = new Promise<void>(resolve => { start = resolve; });
+  const controller = new AbortController();
+  try {
+    globalThis.fetch = (async () => mp4Response(new ReadableStream({
+      pull() { start(); return new Promise<void>(() => {}); }, cancel() { cancelled++; },
+    }, { highWaterMark: 0 }), 4)) as typeof fetch;
+    const pending = convertRecordedWebmOnOwnServer(webmInput, 80, true, controller.signal);
+    await within(entered); controller.abort(new DOMException('cancel body', 'AbortError'));
+    await assert.rejects(within(pending), { name: 'AbortError' });
+    assert.equal(cancelled, 1);
+  } finally { globalThis.fetch = originalFetch; }
+});
+
+test('CPU status does not block the recorder after cancellation and discards an oversized body', async () => {
+  const originalFetch = globalThis.fetch;
+  let start!: () => void, cancelled = 0;
+  const entered = new Promise<void>(resolve => { start = resolve; });
+  const controller = new AbortController();
+  try {
+    globalThis.fetch = (async () => new Response(new ReadableStream({
+      pull() { start(); return new Promise<void>(() => {}); }, cancel() { cancelled++; },
+    }, { highWaterMark: 0 }))) as typeof fetch;
+    const pending = cpuMp4Ready(controller.signal);
+    await within(entered); controller.abort(new DOMException('cancel status', 'AbortError'));
+    await assert.rejects(within(pending), { name: 'AbortError' });
+    assert.equal(cancelled, 1);
+    globalThis.fetch = (async () => new Response(' '.repeat(16 * 1024 + 1) + '{"available":true}')) as typeof fetch;
+    assert.equal(await cpuMp4Ready(new AbortController().signal), false);
+  } finally { globalThis.fetch = originalFetch; }
+});
+
+test('CPU conversion accepts exact bytes but rejects truncated responses and invalid content lengths', async () => {
+  const originalFetch = globalThis.fetch;
+  const signal = new AbortController().signal;
+  try {
+    globalThis.fetch = (async () => mp4Response(new Uint8Array([1, 2, 3, 4]), 4)) as typeof fetch;
+    const blob = await convertRecordedWebmOnOwnServer(webmInput, 80, true, signal);
+    assert.equal(blob.type, 'video/mp4'); assert.deepEqual(new Uint8Array(await blob.arrayBuffer()), new Uint8Array([1, 2, 3, 4]));
+    globalThis.fetch = (async () => mp4Response(new Uint8Array([1, 2]), 4)) as typeof fetch;
+    await assert.rejects(convertRecordedWebmOnOwnServer(webmInput, 80, true, signal), /unvollständig/);
+    globalThis.fetch = (async () => new Response(new Uint8Array([1, 2, 3, 4]), { headers: { 'Content-Type': 'video/mp4', 'Content-Length': '4e0' } })) as typeof fetch;
+    await assert.rejects(convertRecordedWebmOnOwnServer(webmInput, 80, true, signal), /MP4-Antwort/);
+  } finally { globalThis.fetch = originalFetch; }
 });

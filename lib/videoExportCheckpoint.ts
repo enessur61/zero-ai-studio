@@ -112,7 +112,11 @@ export function createVideoExportCheckpointStore(directory = browserDirectory) {
     return result;
   }
   return {
-    save(project: ExportProjectIdentity, video: ExportCheckpointVideo, signal?: AbortSignal, resume?: DirectorResumeMetadata): Promise<boolean> {
+    save(project: ExportProjectIdentity, input: ExportCheckpointVideo, signal?: AbortSignal, resume?: DirectorResumeMetadata): Promise<boolean> {
+      // Capture the verified result at submission. The immutable Blob itself
+      // is shared, but callers must not swap it or its proof/metadata while
+      // hashing or writing the checkpoint asynchronously.
+      const video: ExportCheckpointVideo = { ...input, mp4Recovery: input.mp4Recovery ? { ...input.mp4Recovery } : undefined };
       const owner = identity(project), ticket = epoch;
       const activeRead = signal ? AbortSignal.any([signal, readEpoch.signal]) : readEpoch.signal;
       const directorResume = readDirectorResumeMetadata(resume, video.fullSceneClipsUsed === true);

@@ -50,7 +50,7 @@ import { readinessForStage, type HealthReadinessStage } from './server/healthRea
 import { createWanWorkerStatusPayload, isWanGpuAllowed } from './server/wanWorkerReadiness.ts';
 import { isPiperWorkerAllowed } from './server/piperWorkerReadiness.ts';
 import { createApiAuthMiddleware } from './server/apiAuth.ts';
-import { checkZeroGpuQuota, proxyZeroGpuProviderRequest, ZeroGpuProxyError, type ZeroGpuProxyInput } from './server/zeroGpuQuota.ts';
+import { checkZeroGpuQuota, proxyZeroGpuProviderRequest, ZeroGpuProxyError, serializeZeroGpuProxyError, type ZeroGpuProxyInput } from './server/zeroGpuQuota.ts';
 import { confirmAutomationRun, createAutomationRun } from './server/automationPlan.ts';
 import { ensureProjectDeletionIdempotencySchema, isProjectDeletionIdempotentRetry, recordProjectDeletionIdempotency } from './server/projectDeletionIdempotency.ts';
 import { isPiperWorkerHealthPayload, isPiperWorkerReplayHealthPayload, isPiperWorkerCacheOnlyHealthPayload, isPiperWorkerReadyWithoutDownload } from './server/piperWorkerHealth.ts';
@@ -408,11 +408,16 @@ app.post('/api/zero-gpu/provider', asyncRoute(async (req, res) => {
   try {
     upstream = await proxyZeroGpuProviderRequest(input, fetch, process.env, controller.signal);
   } catch (error) {
+    if (controller.signal.aborted) return;
     if (error instanceof ZeroGpuProxyError) {
-      return res.status(error.status).json({ error: error.message });
+      const failure = serializeZeroGpuProxyError(error);
+      res.set(failure.headers);
+      return res.status(failure.status).json(failure.body);
     }
     throw error;
   }
+  // Only explicitly allowlisted upstream headers are forwarded. In particular,
+  // the local non-submission marker must never be supplied by a provider.
   res.status(upstream.status);
   res.setHeader('Cache-Control', 'no-store');
   res.setHeader('X-Accel-Buffering', 'no');

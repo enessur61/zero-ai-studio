@@ -249,3 +249,91 @@ test('shared bounded media reader cancels a declared oversized or already-aborte
     assert.equal(cancelled,1);assert.equal(reads,0);
   }
 });
+
+test('last server quota refusal is definitive before submission, not an unknown provider job', async () => {
+  const { serializeZeroGpuProxyError } = await import('../server/zeroGpuQuota.ts');
+  const { ZERO_GPU_PRE_SUBMISSION_REJECTION_HEADER } = await import('../lib/zeroGpuQuotaPolicy.ts');
+  for (const [payload, expected] of [[quotaPayload({ current: 74 }), 'quota'], [quotaPayload({ current: 301 }), 'unverified']]) {
+    let submissions = 0;
+    const fetcher = async url => {
+      if (String(url).endsWith('/quota')) return Response.json(payload);
+      submissions++;
+      return Response.json({ event_id: 'never-submit' });
+    };
+    await assert.rejects(proxyZeroGpuProviderRequest({ model: 'ltx23', target: contract.origin + '/gradio_api/call/generate_video', method: 'POST', contentType: 'application/json', bodyBase64: 'e30=' }, fetcher, { HF_TOKEN: 'synthetic-token' }), error => {
+      assert.ok(error instanceof ZeroGpuProxyError);
+      const failure = serializeZeroGpuProxyError(error);
+      assert.equal(failure.status, 403);
+      assert.equal(failure.headers[ZERO_GPU_PRE_SUBMISSION_REJECTION_HEADER], expected);
+      return true;
+    });
+    assert.equal(submissions, 0);
+  }
+  assert.equal(serializeZeroGpuProxyError(new ZeroGpuProxyError(403, 'Unreviewed refusal')).headers[ZERO_GPU_PRE_SUBMISSION_REJECTION_HEADER], undefined);
+});
+
+test('only the same-origin proxy can release an unsent job using its quota refusal marker', async () => {
+  const header = 'x-zero-gpu-pre-submission-rejection';
+  const target = contract.origin + '/gradio_api/call/generate_video';
+  for (const [status, marker, reason] of [[403, 'quota', 'quota'], [403, 'unverified', 'unknown'], [503, 'unverified', 'unknown']]) {
+    const proxy = zeroGpuServerFetcher('ltx23', async url => {
+      assert.equal(url, '/api/zero-gpu/provider');
+      return new Response(null, { status, headers: { [header]: marker } });
+    });
+    await assert.rejects(zeroGpuRequest(signal(), proxy, provider)(target, { method: 'POST', body: '{}' }), e => e instanceof ZeroGpuProductionPausedError && e.submissionRejected && e.reason === reason);
+  }
+  for (const [status, marker] of [[403, undefined], [403, 'unknown'], [502, 'quota']]) {
+    const proxy = zeroGpuServerFetcher('ltx23', async () => new Response(null, { status, headers: marker ? { [header]: marker } : {} }));
+    await assert.rejects(zeroGpuRequest(signal(), proxy, provider)(target, { method: 'POST', body: '{}' }), e => !(e instanceof ZeroGpuProductionPausedError) && e.message.includes('HTTP'));
+  }
+  await assert.rejects(zeroGpuRequest(signal(), async () => new Response(null, { status: 403, headers: { [header]: 'quota' } }), provider)(target, { method: 'POST' }), e => !(e instanceof ZeroGpuProductionPausedError));
+  const proxy = zeroGpuServerFetcher('ltx23', async () => new Response(null, { status: 403, headers: { [header]: 'quota' } }));
+  await assert.rejects(zeroGpuRequest(signal(), proxy, provider)(contract.origin + '/gradio_api/upload', { method: 'POST', body: '{}' }), e => !(e instanceof ZeroGpuProductionPausedError));
+});
+
+test('aborting the final quota observation cannot submit an unconfirmed GPU job later', async () => {
+  const controller = new AbortController();
+  let deliver, entered, submissions = 0, discarded = 0;
+  const started = new Promise(resolve => entered = resolve);
+  const pending = proxyZeroGpuProviderRequest({ model: 'ltx23', target: contract.origin + '/gradio_api/call/generate_video', method: 'POST', contentType: 'application/json', bodyBase64: 'e30=' }, async url => {
+    if (String(url).endsWith('/quota')) { entered(); return new Promise(resolve => deliver = resolve); }
+    submissions++; return Response.json({ event_id: 'must-not-start' });
+  }, { HF_TOKEN: 'synthetic-token' }, controller.signal);
+  await started;
+  controller.abort();
+  try { await assert.rejects(within(pending), { name: 'AbortError' }); }
+  finally { deliver(new Response(new ReadableStream({ cancel() { discarded++; } }))); }
+  await tick();
+  assert.equal(submissions, 0);
+  assert.equal(discarded, 1);
+});
+
+test('browser and server proxy agree on a real pre-submission refusal and the next explicit attempt', async () => {
+  const { serializeZeroGpuProxyError } = await import('../server/zeroGpuQuota.ts');
+  let quota = 74, observations = 0, submissions = 0;
+  const upstream = async url => {
+    if (String(url).endsWith('/quota')) { observations++; return Response.json(quotaPayload({ current: quota })); }
+    submissions++;
+    return Response.json({ event_id: 'accepted-after-reset' });
+  };
+  const proxy = zeroGpuServerFetcher('ltx23', async (url, init) => {
+    assert.equal(url, '/api/zero-gpu/provider');
+    try {
+      return await proxyZeroGpuProviderRequest(JSON.parse(init.body), upstream, { HF_TOKEN: 'synthetic-token' }, init.signal);
+    } catch (error) {
+      if (!(error instanceof ZeroGpuProxyError)) throw error;
+      const failure = serializeZeroGpuProxyError(error);
+      return Response.json(failure.body, { status: failure.status, headers: failure.headers });
+    }
+  });
+  const request = zeroGpuRequest(signal(), proxy, provider);
+  const target = contract.origin + '/gradio_api/call/generate_video';
+  await assert.rejects(request(target, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' }), e => e instanceof ZeroGpuProductionPausedError && e.submissionRejected && e.reason === 'quota');
+  assert.equal(submissions, 0);
+  assert.equal(observations, 1);
+  quota = 300;
+  const accepted = await request(target, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+  assert.deepEqual(await accepted.json(), { event_id: 'accepted-after-reset' });
+  assert.equal(submissions, 1);
+  assert.equal(observations, 2);
+});

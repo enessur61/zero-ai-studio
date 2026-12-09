@@ -1,4 +1,5 @@
-import { zeroGpuQuotaRequirement } from '../lib/zeroGpuQuotaPolicy.ts';
+import { zeroGpuQuotaRequirement, ZERO_GPU_PRE_SUBMISSION_REJECTION_HEADER, type ZeroGpuPreSubmissionRejection } from '../lib/zeroGpuQuotaPolicy.ts';
+import { awaitProviderResponse, discardProviderResponse, readProviderChunk } from '../src/zero/core/providerStream.ts';
 
 const QUOTA_URL = 'https://huggingface.co/api/spaces/zero-gpu/quota';
 const MAX_RESPONSE_BYTES = 16 * 1024;
@@ -49,10 +50,10 @@ function result(
   };
 }
 
-async function readBoundedJson(response: Response): Promise<Record<string, unknown> | undefined> {
+async function readBoundedJson(response: Response, signal: AbortSignal): Promise<Record<string, unknown> | undefined> {
   const declaredSize = response.headers.get('content-length');
   if (declaredSize !== null && (!/^\d+$/.test(declaredSize) || Number(declaredSize) > MAX_RESPONSE_BYTES)) {
-    await response.body?.cancel();
+    discardProviderResponse(response);
     return undefined;
   }
   const reader = response.body?.getReader();
@@ -61,11 +62,10 @@ async function readBoundedJson(response: Response): Promise<Record<string, unkno
   let total = 0;
   try {
     while (true) {
-      const { done, value } = await reader.read();
+      const { done, value } = await readProviderChunk(reader, signal);
       if (done) break;
       total += value.byteLength;
       if (total > MAX_RESPONSE_BYTES) {
-        await reader.cancel();
         return undefined;
       }
       chunks.push(value);
@@ -73,6 +73,7 @@ async function readBoundedJson(response: Response): Promise<Record<string, unkno
   } catch {
     return undefined;
   } finally {
+    void reader.cancel().catch(() => undefined);
     reader.releaseLock();
   }
   try {
@@ -104,7 +105,18 @@ function serverToken(env: NodeJS.ProcessEnv): ServerToken {
 }
 
 export class ZeroGpuProxyError extends Error {
-  constructor(readonly status: number, message: string) { super(message); }
+  constructor(readonly status: number, message: string, readonly preSubmissionRejection?: ZeroGpuPreSubmissionRejection) { super(message); }
+}
+
+/** Only a locally established non-submission is marked. Never copy this
+ * header from a provider response or classify an ambiguous network failure. */
+export function serializeZeroGpuProxyError(error: ZeroGpuProxyError) {
+  const headers: Record<string, string> = { 'Cache-Control': 'no-store' };
+  if ((error.status === 403 && error.preSubmissionRejection === 'quota') ||
+      ((error.status === 403 || error.status === 503) && error.preSubmissionRejection === 'unverified')) {
+    headers[ZERO_GPU_PRE_SUBMISSION_REJECTION_HEADER] = error.preSubmissionRejection;
+  }
+  return { status: error.status, headers, body: { error: error.message } };
 }
 
 export interface ZeroGpuProxyInput {
@@ -144,6 +156,7 @@ export async function proxyZeroGpuProviderRequest(
   env: NodeJS.ProcessEnv = process.env,
   signal?: AbortSignal,
 ): Promise<Response> {
+  signal?.throwIfAborted();
   if (!Object.hasOwn(PROVIDERS, input.model)) throw new ZeroGpuProxyError(400, 'Unbekanntes ZeroGPU-Modell.');
   const model = input.model as keyof typeof PROVIDERS;
   let target: URL;
@@ -172,15 +185,18 @@ export async function proxyZeroGpuProviderRequest(
     throw new ZeroGpuProxyError(400, 'GET-Anfragen dürfen keinen Auftragsinhalt enthalten.');
   }
 
+  const submitting = isGpuSubmission(model, target, input.method);
   const credential = serverToken(env);
-  if ('reason' in credential) throw new ZeroGpuProxyError(503, 'Serverseitige Hugging-Face-Zugangsdaten fehlen oder sind widersprüchlich.');
-  if (isGpuSubmission(model, target, input.method)) {
-    const quota = await checkZeroGpuQuota(model, fetcher, env);
+  if ('reason' in credential) throw new ZeroGpuProxyError(503, 'Serverseitige Hugging-Face-Zugangsdaten fehlen oder sind widersprüchlich.', submitting ? 'unverified' : undefined);
+  if (submitting) {
+    const quota = await checkZeroGpuQuota(model, fetcher, env, signal);
+    signal?.throwIfAborted();
     if (quota.status !== 'available') {
-      throw new ZeroGpuProxyError(403, 'ZeroGPU-Auftrag durch die kostenlose Kontingentprüfung gesperrt.');
+      throw new ZeroGpuProxyError(403, 'ZeroGPU-Auftrag durch die kostenlose Kontingentprüfung gesperrt.', quota.status === 'blocked' ? 'quota' : 'unverified');
     }
   }
 
+  signal?.throwIfAborted();
   try {
     return await fetcher(target.href, {
       method: input.method,
@@ -203,7 +219,9 @@ export async function checkZeroGpuQuota(
   model: string,
   fetcher: typeof fetch = fetch,
   env: NodeJS.ProcessEnv = process.env,
+  signal?: AbortSignal,
 ): Promise<ZeroGpuQuotaResult> {
+  signal?.throwIfAborted();
   const requiredGpuSeconds = zeroGpuQuotaRequirement(model);
   if (requiredGpuSeconds === undefined) {
     return result('blocked', model, null, 'unsupported_model');
@@ -213,28 +231,38 @@ export async function checkZeroGpuQuota(
     return result('unknown', model, requiredGpuSeconds, credential.reason ?? 'credentials_missing');
   }
 
+  const deadline = AbortSignal.timeout(10_000);
+  const active = signal ? AbortSignal.any([signal, deadline]) : deadline;
   let response: Response;
   try {
-    response = await fetcher(QUOTA_URL, {
+    response = await awaitProviderResponse(() => fetcher(QUOTA_URL, {
       method: 'GET',
       headers: { authorization: `Bearer ${credential.token}`, accept: 'application/json' },
       redirect: 'error',
       cache: 'no-store',
-      signal: AbortSignal.timeout(10_000),
-    });
+      signal: active,
+    }), active);
   } catch {
+    signal?.throwIfAborted();
+    return result('unknown', model, requiredGpuSeconds, 'provider_unavailable');
+  }
+  if (active.aborted) {
+    discardProviderResponse(response);
+    signal?.throwIfAborted();
     return result('unknown', model, requiredGpuSeconds, 'provider_unavailable');
   }
   if (response.status === 401 || response.status === 403) {
-    await response.body?.cancel();
+    discardProviderResponse(response);
     return result('unknown', model, requiredGpuSeconds, 'provider_auth');
   }
   if (!response.ok) {
-    await response.body?.cancel();
+    discardProviderResponse(response);
     return result('unknown', model, requiredGpuSeconds, 'provider_unavailable');
   }
 
-  const payload = await readBoundedJson(response);
+  const payload = await readBoundedJson(response, active);
+  signal?.throwIfAborted();
+  if (active.aborted) return result('unknown', model, requiredGpuSeconds, 'provider_unavailable');
   const base = payload?.base;
   const remaining = payload?.current;
   const rawOverquota = payload?.overquotaUsed;

@@ -350,6 +350,7 @@
         "lib/filmProductionPipeline.ts",
         "src/zero/compiler/persistedSceneContract.ts",
         "tests/filmProductionPipeline.test.ts",
+        "tests/productionTimelineIntegration.test.ts",
         "lib/dataFilm.mjs",
         "lib/dataFilm.d.mts",
         "tests/dataFilm.test.mjs",
@@ -369,6 +370,7 @@
       ],
       "tests": [
         "tests/filmProductionPipeline.test.ts",
+        "tests/productionTimelineIntegration.test.ts",
         "tests/filmProductionOfflineE2E.test.ts",
         "tests/productionHandoff.test.ts",
         "tests/dataFilm.test.mjs",
@@ -480,6 +482,7 @@
       "files": [
         "lib/voiceScenePlanning.ts",
         "tests/voiceScenePlanning.test.ts",
+        "tests/voiceSceneBudget.test.ts",
         "lib/filmVoicePreparation.ts",
         "src/zero/core/orderedMediaWork.ts",
         "lib/voiceCheckpoint.ts",
@@ -529,6 +532,7 @@
         "tests/orderedMediaWork.test.ts",
         "tests/filmDirectorProduction.test.ts",
         "tests/voiceScenePlanning.test.ts",
+        "tests/voiceSceneBudget.test.ts",
         "tests/editorVoiceTiming.test.ts",
         "tests/voiceCheckpoint.test.ts",
         "tests/roleTakeIdentity.test.ts",
@@ -586,6 +590,8 @@
         "tests/archiveResumeIdentity.test.ts",
         "lib/videoExportCheckpoint.ts",
         "lib/videoValidation.ts",
+        "lib/sceneClipImport.ts",
+        "tests/sceneClipImport.test.ts",
         "tests/videoExportCheckpoint.test.ts",
         "lib/mixedActorAudio.ts",
         "tests/mixedActorAudio.test.mjs",
@@ -627,7 +633,8 @@
         "tests/omegaV8ProductionTools.test.mjs",
         "tests/zeroGpuResult.test.mjs",
         "tests/zeroGpuReadiness.test.mjs",
-        "tests/fullSceneProduction.test.mjs"
+        "tests/fullSceneProduction.test.mjs",
+        "tests/sceneClipImport.test.ts"
       ]
     },
     {

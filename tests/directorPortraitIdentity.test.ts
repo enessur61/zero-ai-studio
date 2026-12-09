@@ -72,3 +72,61 @@ test('abort during reference fetch or body read returns no image and never retri
     await new Promise(resolve=>setImmediate(resolve));assert.equal(cancelled,1);assert.equal(calls,1);
   }
 });
+
+test('cancelling a stalled portrait decode releases earlier and late bitmaps exactly once', async () => {
+  const { composeCharacterReferenceSheet } = await import('../lib/directorClipReference.ts');
+  const controller = new AbortController();
+  const closed: string[] = [];
+  const bitmap = (id: string) => ({ width: 64, height: 64, close: () => { closed.push(id); } }) as ImageBitmap;
+  let entered!: () => void, deliver!: (value: ImageBitmap) => void;
+  const started = new Promise<void>(resolve => { entered = resolve; });
+  const late = new Promise<ImageBitmap>(resolve => { deliver = resolve; });
+  let calls = 0;
+  const pending = composeCharacterReferenceSheet([new Blob(['a']), new Blob(['b'])], controller.signal,
+    async () => { if (++calls === 1) return bitmap('first'); entered(); return late; },
+    () => assert.fail('cancelled decode must not create a canvas'));
+  await within(started);
+  controller.abort();
+  await assert.rejects(within(pending), { name: 'AbortError' });
+  assert.deepEqual(closed, ['first']);
+  deliver(bitmap('late'));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(closed, ['first', 'late']);
+  assert.equal(calls, 2);
+});
+
+test('cancelling a stalled JPEG encoder releases all portrait resources without waiting for its callback', async () => {
+  const { composeCharacterReferenceSheet } = await import('../lib/directorClipReference.ts');
+  const controller = new AbortController();
+  let closed = 0, entered!: () => void, deliver!: (blob: Blob) => void;
+  const started = new Promise<void>(resolve => { entered = resolve; });
+  const canvas = { width: 0, height: 0, getContext: () => ({ fillRect() {}, drawImage() {} }),
+    toBlob(callback: (blob: Blob) => void) { deliver = callback; entered(); } };
+  const pending = composeCharacterReferenceSheet([new Blob(['a']), new Blob(['b'])], controller.signal,
+    async () => ({ width: 64, height: 64, close() { closed++; } }) as ImageBitmap,
+    () => canvas as unknown as HTMLCanvasElement);
+  await within(started);
+  controller.abort();
+  await assert.rejects(within(pending), { name: 'AbortError' });
+  assert.equal(closed, 2);
+  assert.deepEqual([canvas.width, canvas.height], [0, 0]);
+  deliver(new Blob(['late'], { type: 'image/jpeg' }));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(closed, 2);
+});
+
+test('the Director rejects a cancelled ensemble composition before any reference can be published', async () => {
+  const controller = new AbortController();
+  const ensemble = { ...shot, characterIds: ['elias', 'mara'] };
+  const profiles = [{ id: 'elias', referenceImageUrl: portrait }, { id: 'mara', referenceImageUrl: different }];
+  let entered!: () => void, deliver!: (blob: Blob) => void;
+  const started = new Promise<void>(resolve => { entered = resolve; });
+  const pending = prepareDirectorClipReference([ensemble], ensemble, 'p', new Map(), profiles, controller.signal,
+    undefined, async () => new Response(new Blob(['portrait'], { type: 'image/png' })),
+    async () => new Promise<Blob>(resolve => { deliver = resolve; entered(); }));
+  await within(started);
+  controller.abort();
+  await assert.rejects(within(pending), { name: 'AbortError' });
+  deliver(new Blob(['late'], { type: 'image/jpeg' }));
+  await new Promise(resolve => setImmediate(resolve));
+});

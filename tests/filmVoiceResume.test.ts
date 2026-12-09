@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { completeFilmVoiceovers, prepareProductionVoiceovers } from '../lib/filmVoicePreparation.ts';
 import { applyVoiceCheckpoint, createVoiceCheckpoint } from '../lib/voiceCheckpoint.ts';
+import { CAST_VOICE_MODEL } from '../lib/sceneSpeech.ts';
+import type { CastTimeline } from '../lib/castTimeline.mjs';
 import type { FilmScene } from '../src/types/zero.ts';
 const wav = 'data:audio/wav;base64,YQ==';
 const bad = 'data:audio/wav;base64,AA==';
@@ -135,4 +137,55 @@ test('saved exported cut and occupied slots never receive early checkpoint', asy
     validate: async () => true, saveCheckpoint: async () => assert.fail('not an empty writable slot'),
   });
   assert.equal(result.voiceoversReady, 2);
+});
+
+const castTurns = [{ speakerId: 'narrator', text: 'Es regnet.' }, { speakerId: 'mara', text: 'Wer ist da?' }];
+const castTiming: CastTimeline = { version: 1, sampleRate: 8000, totalSamples: 2880, audioDigest: 'a'.repeat(64),
+  spans: [{ speakerId: 'narrator', startSample: 0, endSample: 800 }, { speakerId: 'mara', startSample: 2080, endSample: 2880 }] };
+const castScene = (index: number): FilmScene => ({ ...scene(index), narrationText: '', dialogueText: 'Es regnet. Wer ist da?',
+  speechTurns: castTurns, characterIds: ['mara'] });
+
+test('new malformed cast timing is terminal before checkpoint or later synthesis', async () => {
+  const original = project([castScene(1), castScene(2)]);
+  const events: string[] = [];
+  await assert.rejects(prepareProductionVoiceovers(original, original.scenes, {
+    requireVoiceover: true, validate: async () => true,
+    generate: async current => {
+      events.push(`generate:${current.id}`);
+      return { audioDataUrl: wav, modelUsed: CAST_VOICE_MODEL,
+        castTimeline: current.index === 1 ? { ...castTiming, totalSamples: 2881 } : castTiming };
+    },
+    saveCheckpoint: async (_id, current) => {
+      events.push(`save:${current.id}`);
+      applyVoiceCheckpoint(original.scenes[current.index - 1], createVoiceCheckpoint(current));
+      return true;
+    },
+    stopAfterError: () => { events.push('provider-failure'); return false; },
+    savePartialVoiceovers: async () => { events.push('partial-save'); },
+  }), /Ungültige Sprecher-Zeitdaten/);
+  assert.deepEqual(events, ['generate:s1']);
+  assert.ok(original.scenes.every(current => !current.audioDataUrl && !current.voiceover));
+});
+
+test('valid cast timing and legacy absence retain durable preparation and resume', async () => {
+  const original = project([castScene(1), castScene(2)]);
+  let durable = [...original.scenes];
+  const result = await prepareProductionVoiceovers(original, original.scenes, {
+    requireVoiceover: true, validate: async () => true,
+    generate: async current => ({ audioDataUrl: wav, modelUsed: CAST_VOICE_MODEL,
+      ...(current.index === 1 ? { castTimeline: castTiming } : {}) }),
+    saveCheckpoint: async (_id, current) => {
+      durable = durable.map(saved => saved.id === current.id ? applyVoiceCheckpoint(saved, createVoiceCheckpoint(current)) : saved);
+      return true;
+    },
+  });
+  assert.equal(result.voiceoversReady, 2);
+  assert.deepEqual(durable[0].voiceover?.castTimeline, castTiming);
+  assert.equal(durable[1].voiceover?.castTimeline, undefined);
+  const resumed = await prepareProductionVoiceovers(project(durable), durable, {
+    requireVoiceover: true, validate: async () => true,
+    generate: async () => assert.fail('confirmed cast recordings must not be synthesized again'),
+  });
+  assert.equal(resumed.voiceoversReady, 2);
+  assert.deepEqual(resumed.work, { requested: 0, accepted: 0, reused: 0, stopped: false });
 });

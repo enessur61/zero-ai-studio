@@ -48,3 +48,21 @@ test('exact URL digest rejects altered audio and wrong decoded duration',async()
  assert.equal(await verifyCastTimeline(bound,turns,'data:audio/wav;base64,Yg==',decoded),undefined);
  assert.equal(await verifyCastTimeline(bound,turns,url,{...decoded,duration:.7}),undefined);
 });
+
+test('corrupt speaker timing never equals a missing or another corrupt timeline',()=>{
+ const invalid={...timeline,totalSamples:3681};
+ assert.equal(sameCastTimeline(undefined,undefined,turns),true);
+ assert.equal(sameCastTimeline(invalid,undefined,turns),false);
+ assert.equal(sameCastTimeline(undefined,invalid,turns),false);
+ assert.equal(sameCastTimeline(invalid,invalid,turns),false);
+ assert.equal(sameCastTimeline(null,undefined,turns),false);
+});
+
+test('decoded audio must have a positive duration and a usable sample clock',async()=>{
+ const url='data:audio/wav;base64,YQ==',digest=await castAudioDigest(url);
+ assert.ok(digest);
+ const oneTurn=[{speakerId:'elias'}],short={version:1,sampleRate:8000,totalSamples:1,audioDigest:digest,spans:[{speakerId:'elias',startSample:0,endSample:1}]};
+ for(const duration of [0,-1/8000])assert.equal(await verifyCastTimeline(short,oneTurn,url,{duration,sampleRate:8000,numberOfChannels:1}),undefined);
+ assert.equal(await verifyCastTimeline({...timeline,audioDigest:digest},turns,url,{duration:12,sampleRate:0.1,numberOfChannels:1}),undefined);
+ assert.deepEqual(await verifyCastTimeline({...timeline,audioDigest:digest},turns,url,{duration:.46,sampleRate:48000,numberOfChannels:1}),{...timeline,audioDigest:digest});
+});

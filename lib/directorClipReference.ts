@@ -1,6 +1,7 @@
 import { captureContinuationFrame, precedingClipForContinuity, precedingContinuityScene, type ContinuityScene } from './sceneClipContinuity.ts';
 import type { CharacterProfile } from '../types/zero.ts';
 import { awaitProviderResponse, discardProviderResponse, readProviderMedia } from '../src/zero/core/providerStream.ts';
+import { awaitVideoRead } from './videoValidation.ts';
 
 type DirectorReferenceScene = ContinuityScene & { durationSec: number; imageUrl?: string };
 const embeddedImage = /^data:image\/(?:jpeg|png|webp);base64,/i;
@@ -73,14 +74,18 @@ export async function composeCharacterReferenceSheet(
   createCanvas: () => HTMLCanvasElement = () => document.createElement('canvas'),
 ): Promise<Blob> {
   if (images.length < 2 || images.length > MAX_ENSEMBLE_REFERENCES) throw new RangeError('Ungültige Anzahl an Figurenreferenzen.');
+  const deadline = AbortSignal.timeout(REFERENCE_TIMEOUT_MS);
+  const active = signal ? AbortSignal.any([signal, deadline]) : deadline;
   const bitmaps: ImageBitmap[] = [];
   let canvas: HTMLCanvasElement | undefined;
   try {
     for (const image of images) {
-      signal?.throwIfAborted();
-      bitmaps.push(await createBitmap(image));
+      active.throwIfAborted();
+      // A native decoder may remain pending after a project switch.
+      // Close any late native bitmap even though this production has ended.
+      bitmaps.push(await awaitVideoRead(() => createBitmap(image), active, bitmap => bitmap.close()));
     }
-    signal?.throwIfAborted();
+    active.throwIfAborted();
     const columns = Math.ceil(Math.sqrt(bitmaps.length));
     const rows = Math.ceil(bitmaps.length / columns);
     canvas = createCanvas();
@@ -101,19 +106,19 @@ export async function composeCharacterReferenceSheet(
       const y = Math.floor(index / columns) * REFERENCE_CELL_SIZE + Math.floor((REFERENCE_CELL_SIZE - height) / 2);
       context.drawImage(bitmap, x, y, width, height);
     });
-    const result = await new Promise<Blob>((resolve, reject) => {
-      signal?.throwIfAborted();
+    const result = await awaitVideoRead(() => new Promise<Blob>((resolve, reject) => {
+      active.throwIfAborted();
       try {
         canvas!.toBlob(blob => {
           if (blob?.type === 'image/jpeg' && blob.size > 0 && blob.size <= REFERENCE_MAX_BYTES) resolve(blob);
           else reject(new Error(invalidReference));
         }, 'image/jpeg', 0.88);
       } catch (error) { reject(error); }
-    });
-    signal?.throwIfAborted();
+    }), active);
+    active.throwIfAborted();
     return result;
   } finally {
-    for (const bitmap of bitmaps) bitmap.close();
+    for (const bitmap of bitmaps) { try { bitmap.close(); } catch { /* detached */ } }
     if (canvas) canvas.width = canvas.height = 0;
   }
 }
@@ -207,7 +212,7 @@ export async function prepareDirectorClipReference(
     }
     const image = selected || references.length === 1
       ? references[0]
-      : await composeSheet(references, active);
+      : await awaitVideoRead(() => composeSheet(references, active), active);
     active.throwIfAborted();
     if (!image.size) throw new Error(invalidReference);
     const incompleteCastWarning = !selected && selectedPortraits.length < cast.length

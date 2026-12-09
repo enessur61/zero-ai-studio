@@ -1,7 +1,7 @@
 import { executeOrderedMediaWork } from '../src/zero/core/orderedMediaWork.ts';
 import { compileProductionGraph } from './productionGraph.ts';
 import { LTX_SCENE_MAX_SECONDS, LTX_SCENE_MIN_SECONDS, LTX_MAX_SCENES } from '../src/zero/core/mediaContracts.ts';
-import { VIDEO_EXPORT_FPS } from './videoFramePlan.ts';
+import { createVideoFramePlan, VIDEO_EXPORT_FPS } from './videoFramePlan.ts';
 
 export interface FullClipScene {
   id: string;
@@ -24,6 +24,18 @@ export function ltx23ClipDuration(seconds: number): number {
     throw new Error('LTX 2.3 unterstützt hier höchstens 10 Sekunden pro Szene. Längere Szenen müssen vor der KI-Produktion geteilt werden.');
   }
   return Math.max(LTX_SCENE_MIN_SECONDS, Math.ceil(seconds * 10 - 1e-8) / 10);
+}
+
+/** New requests and media review must cover both the authored cut and the
+ * cumulative CFR frames. Keep the old slider duration for exact recovery of
+ * already signed clips and pending jobs, never as a new generation target. */
+export function ltxSceneCut(durationSec: number, frameDurationSec: number) {
+  const legacyRequestSec = ltx23ClipDuration(durationSec);
+  if (!Number.isFinite(frameDurationSec) || frameDurationSec <= 0 || frameDurationSec > MAX_LTX_SCENE_DURATION_SEC) {
+    throw new Error('Ungültige Framegrenze für den KI-Szenenclip.');
+  }
+  const requiredDurationSec = Math.max(durationSec, frameDurationSec);
+  return { requiredDurationSec, requestSec: ltx23ClipDuration(requiredDurationSec), legacyRequestSec };
 }
 
 /** Container timing may include one output frame beyond the requested cut.
@@ -61,11 +73,9 @@ export async function prepareFullSceneClips<T extends FullClipScene>(
   // The actual clip executor uses the same scene graph as the final cut.
   // In particular, a scene with no output frame must not consume GPU quota.
   const graph = compileProductionGraph(scenes, 'full-clips');
-  const byId = new Map(scenes.map(scene => [scene.id, scene]));
-  const work = graph.nodes.filter(node => node.kind === 'visual').map(node => {
-    const scene = byId.get(node.sceneId!)!;
-    return { scene, duration: ltx23ClipDuration(scene.durationSec) };
-  });
+  const frames = createVideoFramePlan(scenes.map(scene => scene.durationSec), VIDEO_EXPORT_FPS);
+  const byId = new Map(scenes.map((scene, index) => [scene.id, { scene, cut: ltxSceneCut(scene.durationSec, frames[index].durationSec) }]));
+  const work = graph.nodes.filter(node => node.kind === 'visual').map(node => byId.get(node.sceneId!)!);
   const clips = new Map<string, string>();
   const usedUrls = new Set<string>();
   let reused = 0, newlyArchived = 0;
@@ -78,15 +88,15 @@ export async function prepareFullSceneClips<T extends FullClipScene>(
       signal?.throwIfAborted();
       return existing === undefined ? undefined : { result: { archive: existing } };
     },
-    execute: async ({ scene, duration }) => services.generate(scene, duration, new Map(clips), signal),
+    execute: async ({ scene, cut }) => services.generate(scene, cut.requestSec, new Map(clips), signal),
     // Reviewer and archive acknowledgement complete before releasing the
     // next dependent shot. A failed write is never treated as missing work.
-    accept: async ({ scene }, result) => {
+    accept: async ({ scene, cut }, result) => {
       let url: string;
       const archivedThisRun = result instanceof Blob;
       if (archivedThisRun) {
         const measuredDuration = await services.measure(result, signal);
-        assertClipCoversScene(measuredDuration, scene);
+        assertClipCoversScene(measuredDuration, { ...scene, durationSec: cut.requiredDurationSec });
         assertMeasuredLtxDuration(measuredDuration);
         signal?.throwIfAborted();
         url = await services.archive(scene, result, signal);

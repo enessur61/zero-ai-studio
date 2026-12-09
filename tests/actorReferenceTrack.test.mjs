@@ -48,3 +48,14 @@ test('invalid output or abort never mutates source; ranges must fit before writi
  assert.throws(()=>writeActorReferenceTrack(pcm,pcm.subarray(0),0,ranges,1),/Ausgabepuffer/);
  assert.throws(()=>writeActorReferenceTrack(pcm,new Float32Array(pcm.length),0,ranges,1,AbortSignal.abort()),{name:'AbortError'});assert.deepEqual(pcm,before);
 });
+
+test('malformed runtime cast arrays never select an actor or throw a generic array-method error', () => {
+ for (const bad of [{...scene,characterIds:'a',speechTurns:[{speakerId:'a',text:'Hi'},{speakerId:'other',text:'Bye'}]},{...scene,characterIds:{0:'elias',length:1}},{...scene,speechTurns:'bad'},{...scene,speechTurns:{0:turns[0],length:1}}]) {
+  assert.equal(mixedVisibleActor(bad),undefined);
+ }
+});
+
+test('a missing turn between visible and off-screen speakers cannot establish a mixed actor route', () => {
+ const incomplete = [turns[0],,turns[1]];
+ assert.equal(mixedVisibleActor({...scene,speechTurns:incomplete}),undefined);
+});

@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createLazyReadinessCheck } from '../src/zero/core/lazyReadiness.ts';
-import { prepareDirectorClipIdentity, resolvePendingClipPrompt } from '../src/zero/memory/clipPromptIdentity.ts';
-import { productionSignature, productionArchiveId } from '../lib/productionSignature.ts';
-import { findCompleteArchivedClip } from '../lib/fullSceneClips.ts';
+import { prepareDirectorClipIdentity, resolvePendingClipPrompt, locateDirectorCutIdentity, resolveDirectorPendingCut } from '../src/zero/memory/clipPromptIdentity.ts';
+import { productionSignature, productionArchiveId, productionMediaDigest } from '../lib/productionSignature.ts';
+import { findCompleteArchivedClip, ltxSceneCut, createSceneArchiveLookup } from '../lib/fullSceneClips.ts';
 import { buildDirectorModelPrompt } from '../lib/directorMotionPrompt.ts';
 import { prepareMotionPrompt } from '../lib/clipQuality.ts';
 import { sceneCharacterSeed } from '../lib/zeroGpuContracts.ts';
@@ -163,4 +163,90 @@ test('a later unknown clip reservation blocks missing-work preflight unless its 
   await assertNoUnresolvedClipReservations('p', scenes, [], undefined, storage);
   const controller = new AbortController(); controller.abort();
   await assert.rejects(assertNoUnresolvedClipReservations('p', scenes, [], controller.signal, storage), { name: 'AbortError' });
+});
+
+test('cancelling clip identity during a stalled reference read releases the production without hashing later audio', async () => {
+  const controller = new AbortController();
+  const image = new Blob(['image']);
+  const audio = new Blob(['audio']);
+  let entered!: () => void, deliver!: (bytes: ArrayBuffer) => void;
+  const started = new Promise<void>(resolve => { entered = resolve; });
+  image.arrayBuffer = () => new Promise(resolve => { deliver = resolve; entered(); });
+  audio.arrayBuffer = async () => assert.fail('cancelled identity must not read audio');
+  const pending = prepareDirectorClipIdentity({ model: 'ltx25audio', prompt: 'old', durationSec: 8, seed: 2, image, audio }, 'new', new Set(['old']), controller.signal);
+  await started;
+  controller.abort();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await assert.rejects(Promise.race([pending, new Promise<never>((_, reject) => { timer = setTimeout(() => reject(Error('identity stalled')), 500); })]), { name: 'AbortError' });
+  } finally { clearTimeout(timer); deliver(new Uint8Array([1]).buffer); }
+});
+
+test('clip identity snapshots reference bytes and authored variants before the first asynchronous read', async () => {
+  const original = new Blob(['original']);
+  const originalBytes = await original.arrayBuffer();
+  const changed = new Blob(['changed']);
+  let entered!: () => void, deliver!: (bytes: ArrayBuffer) => void;
+  const started = new Promise<void>(resolve => { entered = resolve; });
+  original.arrayBuffer = () => new Promise(resolve => { deliver = resolve; entered(); });
+  const base = { model: 'ltx23', prompt: 'old', durationSec: 8, seed: 42, image: original };
+  const historical = new Set(['old']);
+  const pending = prepareDirectorClipIdentity(base, 'new', historical);
+  await started;
+  base.image = changed; base.seed = 99; base.durationSec = 9;
+  historical.clear(); historical.add('unreviewed');
+  deliver(originalBytes);
+  const identity = await pending;
+  const expected = await prepareDirectorClipIdentity({ model: 'ltx23', prompt: 'old', durationSec: 8, seed: 42, image: new Blob(['original']) }, 'new', new Set(['old']));
+  assert.equal(identity.input.image, original);
+  assert.equal(identity.input.seed, 42);
+  assert.equal(identity.input.durationSec, 8);
+  assert.equal(identity.signature, expected.signature);
+  assert.deepEqual(await identity.archiveSignatures(), await expected.archiveSignatures());
+  assert.equal((await identity.exactInput((await expected.archiveSignatures())[1]))?.prompt, 'old');
+  assert.ok(Object.isFrozen(identity.input));
+  const unreviewed = await productionSignature({ model: 'ltx23', prompt: 'unreviewed', durationSec: 8, seed: 42,
+    image: await productionMediaDigest(new Blob(['original'])), audio: null });
+  assert.equal(await identity.exactInput(unreviewed), undefined);
+});
+
+
+test('expanded CFR cut recovers the exact legacy audio/prompt archive and never submits old duration on a miss', async () => {
+  const cut = ltxSceneCut(1.1, 27 / 24);
+  assert.deepEqual(cut, {requiredDurationSec: 1.125, requestSec: 1.2, legacyRequestSec: 1.1});
+  const image = new Blob(['portrait']);
+  // Distinct immutable WAV fixtures exercise actual media digests, including
+  // the old padding bytes. No provider or decoder is invoked.
+  const old = {model:'ltx25audio', prompt:'old', durationSec:cut.legacyRequestSec, seed:42, image, audio:new Blob(['old wav'])};
+  const current = {...old, durationSec:cut.requestSec, audio:new Blob(['new padded wav'])};
+  const identify = (input: typeof current) => prepareDirectorClipIdentity(input,'current',new Set(['old']));
+  const prior = await identify(old), preferred = await identify(current);
+  const legacySignature = (await prior.archiveSignatures())[1];
+  const archived = {id:await productionArchiveId('p','shot',legacySignature), projectId:'p', sceneId:'shot', productionSignature:legacySignature};
+  let probes = 0, refreshes = 0, historical = 0;
+  const lookup = createSceneArchiveLookup([],async()=>{refreshes++;return [archived]},async (signature,assets)=>
+    findCompleteArchivedClip('p',{id:'shot',title:'Dialog',durationSec:cut.requiredDurationSec,productionSignature:signature},assets,undefined,async()=>{probes++;return 1.2}));
+  const found = await locateDirectorCutIdentity(current,identify,lookup,async()=>{historical++;return old});
+  assert.equal(found.archive,`/api/projects/p/videos/${archived.id}`);
+  assert.equal(found.input.durationSec,1.1); assert.equal(found.input.audio,old.audio);
+  assert.equal(probes,1); assert.equal(refreshes,1); assert.equal(historical,1);
+  const miss = await locateDirectorCutIdentity(current,identify,async()=>undefined,async()=>old);
+  assert.equal(miss.archive,undefined); assert.equal(miss.signature,preferred.signature);
+  assert.equal(miss.input.durationSec,1.2); assert.equal(miss.input.audio,current.audio);
+  const recovered=await resolveDirectorPendingCut(legacySignature,current,identify,async()=>old);
+  assert.equal(recovered?.durationSec,1.1);assert.equal(recovered?.prompt,'old');assert.equal(recovered?.audio,old.audio);
+  assert.equal(await resolveDirectorPendingCut('f'.repeat(64),current,identify,async()=>old),undefined);
+  assert.equal((await resolveDirectorPendingCut(preferred.signature,current,identify,async()=>assert.fail('no historical lookup after match')))?.durationSec,1.2);
+});
+
+test('short or uncertain historical archive and cancellation cannot become fresh video work', async () => {
+  const cut=ltxSceneCut(1.1,1.125),current={model:'ltx23',prompt:'shot',durationSec:cut.requestSec,seed:1},old={...current,durationSec:cut.legacyRequestSec};
+  const identify=(input:typeof current)=>prepareDirectorClipIdentity(input,input.prompt,new Set());
+  const prior=await identify(old),record={id:await productionArchiveId('p','s',prior.signature),projectId:'p',sceneId:'s',productionSignature:prior.signature};
+  const lookup=(signatures:readonly string[])=>createSceneArchiveLookup([record],async()=>[record],async(signature,assets)=>
+    findCompleteArchivedClip('p',{id:'s',title:'short archive',durationSec:cut.requiredDurationSec,productionSignature:signature},assets,undefined,async()=>1.1))(signatures);
+  await assert.rejects(locateDirectorCutIdentity(current,identify,lookup,async()=>old),/deckt die Szene nicht/);
+  await assert.rejects(locateDirectorCutIdentity(current,identify,async()=>{throw Error('archive read failed')},async()=>assert.fail('cannot interpret read failure as miss')),/archive read failed/);
+  const controller=new AbortController();
+  await assert.rejects(locateDirectorCutIdentity(current,identify,async()=>{controller.abort();return undefined},async()=>assert.fail('no history after abort'),controller.signal),{name:'AbortError'});
 });
