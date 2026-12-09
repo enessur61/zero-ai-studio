@@ -28,6 +28,15 @@ test('resume preserves a validated complete mix and only generates genuinely mis
  assert.equal(p.scenes[1].speechTurns[0].audioAssetId,'take-0');
  assert.equal(p.assets[0].modelId,QWEN_ROLE_MODEL);
 });
+test('new inferred tone does not alter the signature of a validated historical mix',async()=>{
+ const f=fixture([ready,pending]);
+ f.io.performanceForTurn=(_scene,turn)=>turn.text==='Hallo.'?'actor-quiet':'actor-urgent';
+ const p=await prepareQwenCast(f.project,()=> 'Vivian',f.io);
+ assert.deepEqual(f.trace,['validate:s1','synthesize:Komm.','save:Komm.']);
+ assert.equal(p.scenes[0],ready);
+ assert.equal(p.scenes[1].speechTurns[0].performance,'actor-urgent');
+ assert.equal(p.assets[0].voiceLabel,'Qwen:Vivian:mara:actor-urgent');
+});
 test('without an explicit resume validator or with invalid audio the original missing-role path remains',async()=>{
  for(const mode of ['absent','invalid','stale']){
   const input=mode==='stale'?{...ready,voiceover:{...ready.voiceover,castSignature:'stale'}}:ready;

@@ -117,6 +117,48 @@ test('exact archive reuse needs no available browser journal or provider', async
   assert.equal(result.scenes[0].speechTurns![0].audioAssetId, 'known');
 });
 
+test('archive and accepted reservation retain the original performance identity', async t => {
+  const { storage } = fixture(t);
+  const pending = await createRoleJobJournal('episode', 'mara', 'Komm.', 'Vivian', storage);
+  pending.begin();
+  pending.accepted('accepted');
+  let saved = project([
+    scene(1, 'Hier.', 'linked'), scene(2, 'Warte.'), scene(3, 'Komm.'),
+  ], [archived('linked', 'Hier.'), archived('unlinked', 'Warte.')]);
+  const calls: string[] = [];
+  const output = await prepareQwenCast(saved, voice, {
+    performanceForTurn: () => 'actor-quiet',
+    synthesize: async (turn, _voice, _signal, journal) => {
+      assert.equal(turn.performance, undefined);
+      assert.equal(journal?.read()?.eventId, 'accepted');
+      calls.push(turn.text);
+      return wav(turn.text);
+    },
+    save: async input => {
+      const asset = { ...input, id: 'recovered', createdAt: '2026-12-06' };
+      saved = { ...saved, version: 2, assets: [...saved.assets, asset] };
+      return { project: saved, asset };
+    },
+  }, undefined, 0, false, true);
+  assert.deepEqual(calls, ['Komm.']);
+  assert.equal(output.scenes[0].speechTurns![0].audioAssetId, 'linked');
+  assert.equal(output.scenes[1].speechTurns![0].audioAssetId, 'unlinked');
+  assert.equal(output.scenes[2].speechTurns![0].audioAssetId, 'recovered');
+  assert.ok(output.scenes.every(item => item.speechTurns![0].performance === undefined));
+  assert.equal(output.assets.at(-1)?.voiceLabel, 'Qwen:Vivian:mara');
+});
+
+test('an unconfirmed historical reservation blocks a directed replacement', async t => {
+  const { storage } = fixture(t);
+  const pending = await createRoleJobJournal('episode', 'mara', 'Komm.', 'Vivian', storage);
+  pending.begin();
+  await assert.rejects(prepareQwenCast(project([scene(1, 'Komm.')]), voice, {
+    performanceForTurn: () => 'actor-quiet',
+    synthesize: async () => assert.fail('historical job is unconfirmed'),
+    save: async () => assert.fail('historical job is unconfirmed'),
+  }, undefined, 12, false, true), /unbestätigt/);
+});
+
 test('contradictory explicitly linked archive alias blocks synthesis before an earlier missing turn', async () => {
   const known = archived('known', 'Zweiter Satz.');
   const conflict = { ...known, id: 'alias', sourceText: 'Falscher Satz.' };

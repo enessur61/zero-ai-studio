@@ -136,21 +136,17 @@ export async function prepareQwenCast<P extends RoleProject>(
   const signature = (p: RoleProject) => JSON.stringify(p.scenes.map(s => [s.id, s.speechTurns, s.narrationText, s.dialogueText]));
   const original = signature(project);
   const performanceForTurn = io.performanceForTurn;
-  const directedScenes = project.scenes.map(scene => {
-    if (!scene.speechTurns?.length || !performanceForTurn) return scene;
-    const speechTurns = scene.speechTurns.map(turn => {
-      const performance = turn.performance ?? performanceForTurn(scene, turn);
-      if (performance && !Object.hasOwn(NARRATOR_DIRECTIONS, performance)) throw new Error('Ungültige emotionale Sprachregie.');
-      return performance && !turn.performance ? { ...turn, performance } : turn;
-    });
-    return speechTurns.some((turn, index) => turn !== scene.speechTurns![index]) ? { ...scene, speechTurns } : scene;
-  });
+  function applyInferredPerformance(scene: RoleProject['scenes'][number], turn: SpeechTurn): SpeechTurn {
+    const performance = turn.performance ?? performanceForTurn?.(scene, turn);
+    if (performance && !Object.hasOwn(NARRATOR_DIRECTIONS, performance)) throw new Error('Ungültige emotionale Sprachregie.');
+    return performance && !turn.performance ? { ...turn, performance } : turn;
+  }
   let latest = project;
   let count = 0;
-  // Validate completed mixes before any missing-role synthesis. A saved mix
-  // is the finished scene audio even when individual takes were not archived.
+  // Validate the persisted signature before deriving new performance cues.
+  // A saved mix may predate automatic directions or individual take archives.
   const retainedMixes = new Map<string, RoleProject['scenes'][number]>();
-  if(io.validateCompletedMix)for(const scene of directedScenes){
+  if(io.validateCompletedMix)for(const scene of project.scenes){
     signal?.throwIfAborted();
     const turns=scene.speechTurns,voice=scene.voiceover;
     if(!turns?.length||!hasAudioDataUrl(scene.audioDataUrl)||voice?.modelId!==CAST_VOICE_MODEL||
@@ -242,23 +238,51 @@ export async function prepareQwenCast<P extends RoleProject>(
     return journal ? await withDirectorClipJobLock(journal.key, generateAndSave, signal) : await generateAndSave();
   }
   // Resolve known conflicts and all missing-role reservations before spending quota.
-  for (const scene of directedScenes) {
+  const plannedTurns = new Map<string, SpeechTurn[]>();
+  for (const scene of project.scenes) {
     // No missing work in an already confirmed mix; its journals are untouched.
-    if(retainedMixes.has(scene.id))continue;
-    for (const turn of scene.speechTurns ?? []) {
+    if (retainedMixes.has(scene.id) || !scene.speechTurns?.length) continue;
+    const turns: SpeechTurn[] = [];
+    for (const savedTurn of scene.speechTurns) {
       signal?.throwIfAborted();
-      if (turn.speakerId === 'narrator' && !includeNarrator && !turn.audioAssetId) continue;
-      const linked=linkedTake(project.assets, turn);
-      if (linked) { await reviewArchivedTake(linked); continue; }
+      if (savedTurn.speakerId === 'narrator' && !includeNarrator && !savedTurn.audioAssetId) {
+        turns.push(applyInferredPerformance(scene, savedTurn));
+        continue;
+      }
+      let turn = savedTurn;
+      let archived = linkedTake(project.assets, turn);
+      if (archived) {
+        await reviewArchivedTake(archived);
+        turns.push(turn);
+        continue;
+      }
       const voice = resolveVoice(project.assets, turn.speakerId);
-      const archived=findUniqueQwenRoleTake(project.assets, turn, voice);
+      archived = findUniqueQwenRoleTake(project.assets, turn, voice);
+      let journal: RoleJournal | undefined;
+      if (!archived) {
+        const directed = applyInferredPerformance(scene, turn);
+        if (directed !== turn) {
+          archived = linkedTake(project.assets, directed) ?? findUniqueQwenRoleTake(project.assets, directed, voice);
+          if (archived) {
+            turn = directed;
+          } else {
+            // An undirected reservation uses a different key from the inferred one.
+            // Check it before scheduling a differently directed request for the same line.
+            const previousJournal = await journalFor(turn, voice);
+            if (pendingJob(previousJournal)) journal = previousJournal;
+            else turn = directed;
+          }
+        }
+      }
+      turns.push(turn);
       if (archived) { await reviewArchivedTake(archived); continue; }
       if (!turn.text.trim() || turn.text.trim().length > QWEN_ROLE_MAX_CHARS) {
         throw new Error('Die Qwen-Rollenaufnahme benötigt eine gültige Stimme und höchstens 420 Zeichen.');
       }
-      const journal = await journalFor(turn, voice);
+      journal ??= await journalFor(turn, voice);
       if (journal && pendingJob(journal)?.eventId) recover.set(jobKey(turn, voice), { turn, voice, journal });
     }
+    plannedTurns.set(scene.id, turns);
   }
   // Recover already accepted jobs first, even if an earlier scene needs a new take.
   // Bind the original scene/turn order only after this recovery pass.
@@ -268,10 +292,9 @@ export async function prepareQwenCast<P extends RoleProject>(
     await produceTake(turn, voice, journal, true);
   }
   const bindings = new Map<string, SpeechTurn[]>();
-  for (const scene of directedScenes) {
-    if (retainedMixes.has(scene.id)||!scene.speechTurns?.length) continue;
+  for (const [sceneId, planned] of plannedTurns) {
     const turns: SpeechTurn[] = [];
-    for (const turn of scene.speechTurns) {
+    for (const turn of planned) {
       signal?.throwIfAborted();
       if (turn.speakerId === 'narrator' && !includeNarrator && !turn.audioAssetId) { turns.push(turn); continue; }
       const linked=linkedTake(latest.assets, turn);
@@ -282,14 +305,12 @@ export async function prepareQwenCast<P extends RoleProject>(
       const take = archived ?? await produceTake(turn, voice, await journalFor(turn, voice));
       turns.push({ ...turn, audioAssetId: take.id });
     }
-    bindings.set(scene.id, turns);
+    bindings.set(sceneId, turns);
   }
   signal?.throwIfAborted();
   assertRetainedMixes(latest);
   const scenes = latest.scenes.map(scene => {
-    const turns = bindings.get(scene.id);
-    const directed = directedScenes.find(candidate => candidate.id === scene.id)?.speechTurns;
-    const speechTurns = turns ?? directed;
+    const speechTurns = bindings.get(scene.id);
     return speechTurns && JSON.stringify(speechTurns) !== JSON.stringify(scene.speechTurns)
       ? { ...scene, speechTurns, audioDataUrl: undefined, voiceover: undefined } : scene;
   });
