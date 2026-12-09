@@ -111,6 +111,9 @@ export async function completeFilmVoiceovers(input: readonly FilmScene[], option
       reusable: voice => Boolean(voice.modelUsed?.trim() && voice.modelUsed.length <= 200 && voice.modelUsed !== CAST_VOICE_MODEL),
       accept: async ({ scene, index }, voice) => {
         const castTimeline=voice.modelUsed===CAST_VOICE_MODEL?readCastTimeline(voice.castTimeline,scene.speechTurns):undefined;
+        // Keep legacy absence distinct from invalid supplied timing before a
+        // checkpoint can mistake the new take for an accepted legacy recording.
+        if (voice.castTimeline !== undefined && !castTimeline) throw new Error('Ungültige Sprecher-Zeitdaten in der neuen Sprachaufnahme. Keine weitere Sprachanfrage.');
         scenes[index] = { ...scene, audioDataUrl: voice.audioDataUrl,
           voiceover: voice.modelUsed ? { modelId: voice.modelUsed, sourceText: sceneSpeechText(scene),
             ...(scene.speechTurns?.length && { castSignature: castSpeechSignature(scene.speechTurns) }),
