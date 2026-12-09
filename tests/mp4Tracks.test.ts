@@ -326,6 +326,9 @@ const withDecoderConfig = (objectType: number, stream: number) => {
   return new Blob([bytes]);
 };
 assert.equal((await inspectMp4Tracks(withDecoderConfig(0x67, 0x15))).hasAudioSamples, true);
+assert.equal((await inspectMp4Tracks(withDecoderConfig(0x40, 0x14))).hasAudioSamples, true);
+await assert.rejects(inspectMp4Tracks(withDecoderConfig(0x40, 0x10)), /Objekttyp 0x40, Streamkennung 0x10/);
+await assert.rejects(inspectMp4Tracks(withDecoderConfig(0x40, 0x16)), /Objekttyp 0x40, Streamkennung 0x16/);
 await assert.rejects(inspectMp4Tracks(withDecoderConfig(0x66, 0x15)), /Objekttyp 0x66, Streamkennung 0x15/);
 await assert.rejects(inspectMp4Tracks(withDecoderConfig(0x67, 0x17)), /Objekttyp 0x67, Streamkennung 0x17/);
 const avc3Variant=await inspectMp4Tracks(replaceFourcc(validClassicBytes,'avc1','avc3'));
@@ -337,6 +340,7 @@ const avcAt=findFourcc(mismatchedAvc,'avcC');
 mismatchedAvc[avcAt+5]=0x64; // avcC profile no longer matches SPS profile_idc
 await assert.rejects(inspectMp4Tracks(new Blob([mismatchedAvc])),/SPS-NAL passt nicht/);
 const mismatchedAac=validClassicBytes.slice();
+mismatchedAac[decoderConfigAt+1]=0x14;
 let ascAt=-1;for(let i=0;i<=mismatchedAac.length-4;i++)if(mismatchedAac[i]===5&&mismatchedAac[i+1]===2&&mismatchedAac[i+2]===0x11&&mismatchedAac[i+3]===0x90){ascAt=i;break;}
 assert.notEqual(ascAt,-1,'AAC AudioSpecificConfig fixture exists');
 mismatchedAac[ascAt+2]=0x12;mismatchedAac[ascAt+3]=0x10; // change AAC sampling frequency to 44.1 kHz, sample entry remains 48 kHz

@@ -222,7 +222,10 @@ function parseEsds(data: Uint8Array, box: Box) {
   const objectType = data[dc], stream = data[dc + 1];
   // Both registered object types can carry AAC-LC. The AudioSpecificConfig
   // below must independently confirm LC, sample rate, and channel layout.
-  if ((objectType !== 0x40 && objectType !== 0x67) || stream !== 0x15) {
+  // Some browser recordings clear the reserved low bit of MPEG-4 audio's
+  // stream byte. 0x14 still identifies downstream audio (stream type 5).
+  const downstreamAudio = stream === 0x15 || (objectType === 0x40 && stream === 0x14);
+  if ((objectType !== 0x40 && objectType !== 0x67) || !downstreamAudio) {
     const hex = (byte: number) => '0x' + byte.toString(16).padStart(2, '0');
     throw Error(`MP4-esds: AAC-LC-Audiostream nicht unterstützt (Objekttyp ${hex(objectType)}, Streamkennung ${hex(stream)}).`);
   }
