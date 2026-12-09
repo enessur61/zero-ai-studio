@@ -29,6 +29,27 @@ try {
   assert.equal((await continuous.promise).hasAudioTrack, true);
   assert.deepEqual(harness.audioSourceStarts.map(source => [source.when, source.duration]), [[0, 4], [2.25, 1.6]]);
 
+  const spatialContext = new globalThis.AudioContext();
+  const panners = [];
+  spatialContext.createStereoPanner = () => {
+    const node = { pan: { value: 0 }, connect(destination) { this.destination = destination; } };
+    panners.push(node);
+    return node;
+  };
+  const positionedScenes = [
+    { ...foleyScene, soundCue: 'Regen [links]' },
+    { ...foleyScene, id: 'continued', index: 2, soundCue: 'Regen [links]; bei 0,25s Türklinke [rechts]' },
+    { ...foleyScene, id: 'repositioned', index: 3, soundCue: 'Regen [rechts]' },
+  ];
+  const spatial = await harness.render('success', false, { scenes: positionedScenes, audioContext: spatialContext });
+  assert.equal((await spatial.promise).hasAudioTrack, true);
+  assert.deepEqual(harness.audioSourceStarts.map(source => [source.when, source.duration]), [[0, 4], [2.25, 1.6], [4, 2]]);
+  assert.deepEqual(panners.map(node => node.pan.value), [-0.65, 0.65, 0.65]);
+  assert.ok(panners.every(node => node.destination?.stream.getAudioTracks().length === 1), 'panned effects reach the recorder destination');
+
+  const spatialFallback = await harness.render('success', false, { scenes: [{ ...foleyScene, soundCue: 'Türklinke [rechts]' }] });
+  assert.equal((await spatialFallback.promise).hasAudioTrack, true, 'the same effect remains audible without StereoPannerNode');
+  assert.deepEqual(harness.audioSourceStarts.map(source => source.when), [0.2]);
 
   // Optional scene assets may fail without discarding valid soundtrack sources.
   const optionalMediaFetch = globalThis.fetch;

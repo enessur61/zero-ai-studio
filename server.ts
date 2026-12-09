@@ -2987,7 +2987,7 @@ Gib ausschließlich dieses JSON-Schema zurück:
       "dialogueText": "Gesprochener deutscher Dialog ohne Rollennamen oder Regieanweisungen; sonst leer",
       ${roleDialogue ? '"speechTurns": [{"speakerId":"narrator","text":"Gesprochene Zeile"}],' : ''}
       "subtitleText": "Wortlaut der Sprecherzeile und des Dialogs in dieser Reihenfolge",
-      "soundCue": "Ausdrückliche Tonereignisse getrennt durch Semikolon. Beispiel: Regen; bei 3s Türklinke; bei 5,5s Schritte. Zeitangaben sind relativ zum Szenenbeginn. Leer ohne Geräusch.",
+      "soundCue": "Tonereignisse mit Semikolon trennen. Beispiel: Regen; bei 3s Türklinke [links]; bei 5,5s Schritte. Relative Szenenzeit. [links] oder [rechts] nur bei eindeutig hörbarer Richtung. Leer ohne Geräusch.",
       "imagePrompt": "English cinematic still-image prompt with consistent character appearance",
       "videoPrompt": "English cinematic motion prompt"
     }

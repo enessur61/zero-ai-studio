@@ -4,7 +4,7 @@ import { compileLocalEdit, focusedCover, localTransitionKind, localRhythmFrames,
 import { compileSceneImageFocusTrack, trackedImageCover, type ImageFocusTrack } from './imageFocusTrack.mjs';
 import { compileSceneCameraRhythm, type CameraRhythm } from './sceneCameraRhythm.ts';
 import { compileVisualEffects, drawVisualEffects, type VisualEffectPlan } from './proceduralMedia.mjs';
-import { isSceneAmbience, renderSceneSoundBed, planSceneSound, resolveSceneSounds, SCENE_SOUND_SAMPLE_RATE, type SceneSound } from './sceneSound.ts';
+import { connectSceneSoundGain, isSceneAmbience, renderSceneSoundBed, planSceneSound, resolveSceneSounds, SCENE_SOUND_SAMPLE_RATE, type SceneSound, type SceneSoundCue } from './sceneSound.ts';
 import { cinematicCamera, hasActorDialogue, mouthAtFrame, speechMouthFrames, smoothSpeechMouthFrames, sceneTransitionAlphas } from './cinematicMotion.ts';
 import { planSceneEdit } from './filmStyleIntent.ts';
 import { sceneSpeechText, castSpeechSignature, CAST_VOICE_MODEL } from './sceneSpeech.ts';
@@ -648,13 +648,14 @@ export async function renderTimelineVideo(
       if (hasSceneSounds) {
         const dialogueDuck = sceneSoundDialogueEnvelope(renderDuration, voiceSpans);
         const soundBuffers = new Map<SceneSound, AudioBuffer>();
-        const ambienceThroughScene = new Map<SceneSound, number>();
+        const continuedAmbience = new Set<SceneSoundCue>();
         for (const [sceneIndex, cues] of soundCuesByScene.entries()) {
           throwIfAborted();
           const frame = framePlan[sceneIndex];
           if (frame.durationSec <= 0) continue;
-          for (const { kind, atSec, untilSec } of cues) {
-            if ((ambienceThroughScene.get(kind) ?? -1) >= sceneIndex) continue;
+          for (const cue of cues) {
+            if (continuedAmbience.has(cue)) continue;
+            const { kind, atSec, untilSec, pan } = cue;
             if (atSec !== undefined && atSec >= frame.durationSec) {
               mediaWarnings.push(`„${renderScenes[sceneIndex].title}“: Ein Geräusch bei ${atSec}s liegt außerhalb der Szene.`);
               continue;
@@ -668,12 +669,15 @@ export async function renderTimelineVideo(
             let gainDivisor = cues.length;
             if (isSceneAmbience(kind) && untilSec === undefined) {
               let last = sceneIndex;
-              while (soundCuesByScene[last + 1]?.some(cue => cue.kind === kind && (cue.atSec ?? 0) === 0 && cue.untilSec === undefined)) {
+              while (last + 1 < soundCuesByScene.length) {
+                const next = soundCuesByScene[last + 1].find(candidate => candidate.kind === kind &&
+                  candidate.pan === pan && (candidate.atSec ?? 0) === 0 && candidate.untilSec === undefined);
+                if (!next) break;
                 last++;
+                continuedAmbience.add(next);
                 duration += framePlan[last].durationSec;
                 gainDivisor = Math.max(gainDivisor, soundCuesByScene[last].length);
               }
-              ambienceThroughScene.set(kind, last);
             }
             let buffer = soundBuffers.get(kind);
             if (!buffer) {
@@ -686,7 +690,8 @@ export async function renderTimelineVideo(
             source.buffer = buffer;
             const gain = audioCtx.createGain();
             gain.gain.value = 0;
-            source.connect(gain).connect(dest);
+            source.connect(gain);
+            connectSceneSoundGain(audioCtx, gain, dest, pan);
             const { timing, points } = planSceneSound(kind, buffer.duration, renderDuration, frame.startSec, duration, atSec, untilSec);
             source.loop = timing.loop;
             scheduledSources.push(source);

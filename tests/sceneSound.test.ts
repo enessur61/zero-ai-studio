@@ -116,6 +116,27 @@ test('explicit timed silence ends active ambience and permits a later return', (
   assert.deepEqual(planSceneSound('rain', 4, 80, 20, 10, result[0].atSec, result[0].untilSec).timing, { offsetSec: 20, durationSec: 2, loop: false });
   assert.deepEqual(planSceneSound('rain', 4, 80, 20, 10, result[2].atSec, result[2].untilSec).timing, { offsetSec: 25, durationSec: 5, loop: true });
 });
+
+test('spatial directions bind to their own audible event and preserve the scene clock', () => {
+  assert.deepEqual(resolveSceneSounds('Regen; bei 3s Türklinke [links] und Schritte [rechts]; kein Donner [rechts]'), [
+    { kind: 'rain' }, { kind: 'latch', atSec: 3, pan: -0.65 }, { kind: 'steps', atSec: 3, pan: 0.65 },
+  ]);
+  assert.deepEqual(resolveSceneSounds('at 2s knock [LEFT], at 4s footsteps [right]'), [
+    { kind: 'knock', atSec: 2, pan: -0.65 }, { kind: 'steps', atSec: 4, pan: 0.65 },
+  ]);
+  assert.deepEqual(resolveSceneSounds('Wind [links] [rechts]; Kamera links, Regen [mitte]'), [
+    { kind: 'wind' }, { kind: 'rain' },
+  ]);
+});
+
+test('separated spatial beds retain their direction and overlapping positions stay a single bed', () => {
+  assert.deepEqual(resolveSceneSounds('Regen ab 0s bis 2s [links]; Regen ab 5s bis 8s [rechts]'), [
+    { kind: 'rain', atSec: 0, untilSec: 2, pan: -0.65 }, { kind: 'rain', atSec: 5, untilSec: 8, pan: 0.65 },
+  ]);
+  assert.deepEqual(resolveSceneSounds('Regen [links]; Regen ab 2s bis 4s [links]'), [{ kind: 'rain', pan: -0.65 }]);
+  assert.deepEqual(resolveSceneSounds('Regen [links]; Regen ab 2s bis 4s [rechts]'), [{ kind: 'rain' }]);
+  assert.deepEqual(resolveSceneSounds('Wind [rechts]; ohne Wind ab 2s'), [{ kind: 'wind', untilSec: 2, pan: 0.65 }]);
+});
 test('timed exclusion ends only named active ambience, not accents or other authored windows', () => {
   assert.deepEqual(resolveSceneSounds('Regen und Wind; Klopfen bei 1 s; kein Regen ab 3 s; Regen ab 5 s bis 7 s'), [
     { kind: 'rain', untilSec: 3 }, { kind: 'wind' }, { kind: 'knock', atSec: 1 }, { kind: 'rain', atSec: 5, untilSec: 7 },

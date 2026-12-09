@@ -6,7 +6,26 @@ export const SCENE_SOUND_DURATION_SEC = 1.6;
 export const SCENE_SOUND_GAIN = 0.045;
 const MAX_SCENE_SOUND_CUES = 8;
 
-export interface SceneSoundCue { kind: SceneSound; atSec?: number; untilSec?: number; }
+export interface SceneSoundCue { kind: SceneSound; atSec?: number; untilSec?: number; pan?: -0.65 | 0.65; }
+
+/** Effects use mono source buffers. The stereo panner's equal-power gains
+ * stay below unity, preserving the existing per-channel peak estimate. */
+export function connectSceneSoundGain(context: Pick<BaseAudioContext, 'createStereoPanner'>, gain: GainNode, destination: AudioNode, pan: SceneSoundCue['pan']): void {
+  if (pan === undefined || typeof context.createStereoPanner !== 'function') {
+    gain.connect(destination);
+    return;
+  }
+  const panner = context.createStereoPanner();
+  panner.pan.value = pan;
+  gain.connect(panner).connect(destination);
+}
+
+function authoredPan(clause: string): SceneSoundCue['pan'] {
+  const directions = new Set(Array.from(clause.matchAll(/\[(links|rechts|mitte|left|right|center|centre)\]/gu), ([, label]) =>
+    label === 'links' || label === 'left' ? -0.65 : label === 'rechts' || label === 'right' ? 0.65 : 0));
+  if (directions.size !== 1) return undefined;
+  return directions.has(-0.65) ? -0.65 : directions.has(0.65) ? 0.65 : undefined;
+}
 
 const cues: ReadonlyArray<[SceneSound, RegExp]> = [
   ['heartbeat', /(?:herzschlag|herzklopfen|heartbeat)/u],
@@ -26,12 +45,13 @@ export const isSceneAmbience = (kind: SceneSound) => kind === 'rain' || kind ===
  * same sound bed never plays twice at the same time. Invalid times remain
  * visible to the existing planner validation instead of being hidden by merging. */
 function addSceneSoundCue(found: SceneSoundCue[], cue: SceneSoundCue): void {
-  if (found.some(item => item.kind === cue.kind && item.atSec === cue.atSec && item.untilSec === cue.untilSec)) return;
+  if (found.some(item => item.kind === cue.kind && item.atSec === cue.atSec && item.untilSec === cue.untilSec && item.pan === cue.pan)) return;
   if (!isSceneAmbience(cue.kind)) { if (found.length < MAX_SCENE_SOUND_CUES) found.push(cue); return; }
   const valid = (item: SceneSoundCue) => Number.isFinite(item.atSec ?? 0) &&
     (item.untilSec === undefined || Number.isFinite(item.untilSec) && item.untilSec > (item.atSec ?? 0));
   if (!valid(cue)) { if (found.length < MAX_SCENE_SOUND_CUES) found.push(cue); return; }
   let start = cue.atSec ?? 0, end = cue.untilSec ?? Infinity;
+  let pan = cue.pan;
   let first = found.length;
   let explicitStart = cue.atSec !== undefined;
   // Revisit earlier windows if a later window expands the union backwards.
@@ -41,12 +61,20 @@ function addSceneSoundCue(found: SceneSoundCue[], cue: SceneSoundCue): void {
     start = Math.min(start, item.atSec ?? 0);
     end = Math.max(end, item.untilSec ?? Infinity);
     explicitStart = explicitStart && item.atSec !== undefined;
+    // Overlapping directions keep a single centered bed. Separated windows
+    // keep their own positions instead of doubling the same correlated PCM.
+    if (item.pan !== pan) pan = undefined;
     first = Math.min(first, i);
     found.splice(i, 1);
     i = 0;
   }
   if (found.length >= MAX_SCENE_SOUND_CUES) return;
-  found.splice(first, 0, { kind: cue.kind, ...(start !== 0 || explicitStart ? { atSec: start } : {}), ...(Number.isFinite(end) ? { untilSec: end } : {}) });
+  found.splice(first, 0, {
+    kind: cue.kind,
+    ...(start !== 0 || explicitStart ? { atSec: start } : {}),
+    ...(Number.isFinite(end) ? { untilSec: end } : {}),
+    ...(pan === undefined ? {} : { pan }),
+  });
 }
 
 /** Stop only already-authored active ambience. Future windows and one-shot
@@ -92,9 +120,10 @@ export function resolveSceneSounds(cue: string): SceneSoundCue[] {
           : cues.filter(([kind, pattern]) => isSceneAmbience(kind) && pattern.test(exclusion)).map(([kind]) => kind);
         endActiveAmbience(found, atSec, kinds);
       }
+      const pan = authoredPan(audiblePart);
       for (const [kind, pattern] of cues) {
         if (!pattern.test(audiblePart)) continue;
-        addSceneSoundCue(found, { kind, ...(atSec === undefined ? {} : { atSec }), ...(untilSec === undefined ? {} : { untilSec }) });
+        addSceneSoundCue(found, { kind, ...(atSec === undefined ? {} : { atSec }), ...(untilSec === undefined ? {} : { untilSec }), ...(pan === undefined ? {} : { pan }) });
       }
     }
   }
