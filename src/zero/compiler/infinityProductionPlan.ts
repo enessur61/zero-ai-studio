@@ -2,6 +2,7 @@ import { resolveProductionSpecification, assertSupportedProductionSpecification,
 import { isDataFilmIdea, parseDataFilmIdea } from '../../../lib/dataFilm.mjs';
 import { requiresFilmSpeech } from '../intelligence/filmMediaRouter.ts';
 import { detectLocalFilmIntent } from '../intelligence/goalRouter.ts';
+import { readSeriesTitle } from '../memory/seriesEpisode.ts';
 
 export type InfinityMediaStage =
   | 'script'
@@ -38,18 +39,6 @@ export interface InfinityProductionPlan {
   styles: ProductionSpecification['styles'];
   styleSource: ProductionSpecification['styleSource'];
   duplicateProviderRequestsBlocked: true;
-}
-
-function explicitSeriesTitle(prompt: string): string | null {
-  const lines = prompt.split(/\r?\n/u).map(line => line.trim()).filter(Boolean);
-  const named = lines.find(line => /^serie\s*:/iu.test(line))?.replace(/^serie\s*:\s*/iu, '').trim();
-  if (named && named.length <= 160) return named;
-  if (lines.length > 1 && /^(?:staffel|folge|episode|season)\s+\d/iu.test(lines[1] ?? '') &&
-      !/^(?:erstelle|produziere|generiere|mach)\b/iu.test(lines[0] ?? '')) {
-    const title = lines[0];
-    return title.length <= 160 ? title : null;
-  }
-  return null;
 }
 
 function normalize(name: string): string {
@@ -106,7 +95,7 @@ export function buildInfinityProductionPlan(
     offlineOnly,
     publicMediaConsentRequired: !offlineOnly,
     strictClips: !offlineOnly,
-    seriesTitle: explicitSeriesTitle(text),
+    seriesTitle: readSeriesTitle(text) ?? null,
     styles: specification.styles,
     styleSource: specification.styleSource,
     duplicateProviderRequestsBlocked: true,

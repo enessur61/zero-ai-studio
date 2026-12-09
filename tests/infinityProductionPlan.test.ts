@@ -16,6 +16,7 @@ test('one universal prompt becomes a bounded production plan before provider wor
   assert.equal(plan.resolution, '1080p');
   assert.equal(plan.language, 'de');
   assert.equal(plan.seriesTitle, 'Die Zukunft');
+  assert.equal(buildInfinityProductionPlan('Die Zukunft\nS01E02\n80 Sekunden Film', [], true).seriesTitle, 'Die Zukunft');
   assert.deepEqual(plan.characters.map(character => character.id), ['elias', 'mara']);
   assert.equal(plan.strictClips, true);
   assert.equal(plan.styleSource, 'explicit');
