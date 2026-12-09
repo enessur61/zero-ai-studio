@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { enhanceMotionPrompt, prepareMotionPrompt } from '../lib/clipQuality.ts';
+import { enhanceMotionPrompt, prepareDirectorPerformancePrompt, prepareMotionPrompt } from '../lib/clipQuality.ts';
 import { productionSignature } from '../lib/productionSignature.ts';
+import { CAST_VOICE_MODEL, castSpeechSignature, sceneSpeechText } from '../lib/sceneSpeech.ts';
 import { resolvePendingClipPrompt } from '../src/zero/memory/clipPromptIdentity.ts';
 import { cinematicCamera, hasActorDialogue, legacyActorDialogueForArchive, mouthAtFrame, speechMouthFrames, sceneTransitionAlphas } from '../lib/cinematicMotion.ts';
 
@@ -124,6 +125,25 @@ test('valid actor and original prompt identity remain unchanged', () => {
     assert.equal(plan.prompt,current);
     assert.deepEqual([...plan.historicalPrompts],[...new Set([current,enhanceMotionPrompt(base,audioDriven,true),base])]);
   }
+});
+
+test('recorded sole speaker performance steers facial motion and keeps the exact historical signature', async () => {
+  const prompt = 'Mara answers.';
+  const speechTurns = [{ speakerId: 'mara', text: 'Schnell weg!', performance: 'actor-sad' as const }];
+  const shot = { title: 'Der Bahnsteig', characterIds: ['mara'], speechTurns };
+  const scene = { ...shot, voiceover: {
+    modelId: CAST_VOICE_MODEL, sourceText: sceneSpeechText(shot), castSignature: castSpeechSignature(speechTurns),
+  } };
+  const historical = prepareDirectorPerformancePrompt(prompt, true, shot);
+  const planned = prepareDirectorPerformancePrompt(prompt, true, scene);
+  assert.match(historical.prompt, /controlled urgency/);
+  assert.match(planned.prompt, /lowered glance/);
+  assert.doesNotMatch(planned.prompt, /Schnell/);
+  const signature = (candidate: string) => productionSignature({ model: 'ltx25audio', prompt: candidate, seed: 42 });
+  assert.equal(await resolvePendingClipPrompt([...planned.historicalPrompts], await signature(historical.prompt), signature), historical.prompt);
+  assert.equal(await resolvePendingClipPrompt([...planned.historicalPrompts], await signature('wrong clip'), signature), undefined);
+  assert.equal(prepareDirectorPerformancePrompt(prompt, true, { ...scene, voiceover: { ...scene.voiceover, castSignature: 'stale' } }).prompt, historical.prompt);
+  assert.equal(prepareDirectorPerformancePrompt(prompt, true, { ...scene, characterIds: ['innocent'] }).prompt, historical.prompt);
 });
 
 test('48 kHz dialogue does not vanish because the frame sampling stride aliases a tone', () => {

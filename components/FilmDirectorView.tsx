@@ -31,7 +31,7 @@ import { checkQwenAvailability, generateQwenGermanTake, prepareQwenCast, qwenRol
 import { prepareLocalVoiceFallbackScenes, type LocalVoiceSwitch } from '../lib/localVoiceFallback.ts';
 import { GEMINI_CAST_TTS_MODEL, GEMINI_CAST_VOICES, isGeminiCastVoice, sceneSpeechText, spokenGermanText, spokenQwenText, type GeminiCastVoice } from '../lib/sceneSpeech.ts';
 import { devicePiperPerformanceSpeed } from '../lib/voicePerformance.ts';
-import { actorDirectionForLine, actorMotionDirection, narratorDirectionForScene, narratorDirectionForLine, type NarratorDirection } from '../lib/narratorDirection.ts';
+import { actorDirectionForLine, narratorDirectionForScene, narratorDirectionForLine, type NarratorDirection } from '../lib/narratorDirection.ts';
 import { shareOrDownloadVideo } from '../lib/videoExport.ts';
 import { SubtitleDownloadButton } from './SubtitleDownloadButton.tsx';
 import { ObjectUrlLease } from '../lib/objectUrlLease.ts';
@@ -42,7 +42,7 @@ import { narratorWorkIdentity } from '../lib/filmVoicePreparation.ts';
 import { FILM_PRODUCTION_DEFAULT_DURATION_SEC, FILM_PRODUCTION_MAX_DURATION_SEC, runAutonomousFilmProduction } from '../lib/filmProductionPipeline.ts';
 import { projectService } from '../lib/services/projectService.ts';
 import { prepareFullSceneClips, createSceneArchiveLookup, findCompleteArchivedClip, ltx23ClipDuration, type ArchivedSceneClip, type FullClipScene } from '../lib/fullSceneClips.ts';
-import { prepareMotionPrompt, inspectGeneratedClip, inspectArchivedClipQuality } from '../lib/clipQuality.ts';
+import { prepareDirectorPerformancePrompt, inspectGeneratedClip, inspectArchivedClipQuality } from '../lib/clipQuality.ts';
 import { createProductionVoiceDecoder, directorAudioAllowed, reviewDirectorVoiceTimeline } from '../lib/directorVoiceTools.ts';
 import { assertNoUnresolvedClipReservations, assertStartedClipTimeline, createDirectorClipJournal, withDirectorClipJobLock } from '../lib/directorClipJobs.ts';
 import { checkZeroGpuAvailability, generateZeroGpuVideo, resumeDirectorZeroGpuVideo } from '../lib/zeroGpuVideo.ts';
@@ -1381,14 +1381,7 @@ export function FilmDirectorView({
           function identifyClip(scene: StudioProject['scenes'][number], base: ClipInput, signal?: AbortSignal) {
             const audioDriven = base.model === 'ltx25audio';
             const actor = audioDriven ? mixedActorRouteId(scene, wantsLipSync) : undefined;
-            const performanceText = actor ? scene.speechTurns!.filter(turn => turn.speakerId === actor).map(turn => turn.text).join(' ') : sceneSpeechText(scene);
-            const savedDirections = actor
-              ? scene.speechTurns!.filter(turn => turn.speakerId === actor).map(turn => turn.performance).filter((value): value is NarratorDirection => Boolean(value))
-              : [];
-            const uniqueSavedDirections = [...new Set(savedDirections)];
-            const direction = uniqueSavedDirections.length === 1 ? uniqueSavedDirections[0] : actorDirectionForLine(scene, performanceText);
-            const facialDirection = audioDriven ? actorMotionDirection(direction) : undefined;
-            const { prompt, historicalPrompts } = prepareMotionPrompt(base.prompt, audioDriven, scene, facialDirection);
+            const { prompt, historicalPrompts } = prepareDirectorPerformancePrompt(base.prompt, audioDriven, scene, actor);
             return prepareDirectorClipIdentity(base, prompt, historicalPrompts, signal);
           }
 

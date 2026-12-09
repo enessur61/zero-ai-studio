@@ -1,4 +1,6 @@
 import { hasActorDialogue, legacyActorDialogueForArchive } from './cinematicMotion.ts';
+import { actorDirectionForLine, actorMotionDirection, isNarratorDirection } from './narratorDirection.ts';
+import { CAST_VOICE_MODEL, castSpeechSignature, sceneSpeechText, type SceneSpeech } from './sceneSpeech.ts';
 
 export interface ClipQualityReport {
   duration: number;
@@ -158,4 +160,35 @@ export function prepareMotionPrompt(prompt: string, audioDriven: boolean, scene:
   }
   historicalPrompts.add(prompt);
   return { prompt: current, historicalPrompts };
+}
+
+type PerformanceScene = SceneSpeech & {
+  title: string;
+  characterIds?: readonly string[];
+  voiceover?: { modelId: string; sourceText: string; castSignature?: string };
+};
+
+/** Match neural facial direction to the one visible speaker's recorded cast.
+ * Earlier text-derived directions remain eligible only for exact signed reuse. */
+export function prepareDirectorPerformancePrompt(
+  prompt: string, audioDriven: boolean, scene: PerformanceScene, mixedActor?: string,
+) {
+  if (!audioDriven) return prepareMotionPrompt(prompt, false, scene);
+  const turns = scene.speechTurns ?? [];
+  const mixedTurns = mixedActor ? turns.filter(turn => turn.speakerId === mixedActor) : [];
+  const mixedDirections = [...new Set(mixedTurns.map(turn => turn.performance).filter(isNarratorDirection))];
+  const legacy = actorMotionDirection(mixedDirections.length === 1 ? mixedDirections[0] :
+    actorDirectionForLine(scene, mixedActor ? mixedTurns.map(turn => turn.text).join(' ') : sceneSpeechText(scene)));
+  const voice = scene.voiceover;
+  const soleActor = scene.characterIds?.length === 1 ? scene.characterIds[0] : undefined;
+  const saved = turns[0]?.performance;
+  const hasExactActorPerformance = !mixedActor && soleActor && soleActor !== 'narrator' && isNarratorDirection(saved) &&
+    turns.every(turn => turn.speakerId === soleActor && turn.performance === saved) &&
+    voice?.modelId === CAST_VOICE_MODEL && voice.sourceText === sceneSpeechText(scene) && voice.castSignature === castSpeechSignature(turns);
+  const direction = hasExactActorPerformance ? actorMotionDirection(saved) ?? legacy : legacy;
+  const current = prepareMotionPrompt(prompt, true, scene, direction);
+  if (direction !== legacy) {
+    for (const candidate of prepareMotionPrompt(prompt, true, scene, legacy).historicalPrompts) current.historicalPrompts.add(candidate);
+  }
+  return current;
 }
