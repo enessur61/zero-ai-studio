@@ -1,9 +1,10 @@
 import { createHash } from 'node:crypto';
-import type { AutomationArtifact, AutomationRun, AutomationStep, MemoryEntry, StudioProject, StudioWorkflowKind } from '../../types/zero.ts';
+import type { AutomationArtifact, AutomationRun, AutomationStep, MemoryEntry, StudioDelivery, StudioDeliverySummary, StudioProject, StudioWorkflowKind, StudioWorkspaceTask } from '../../types/zero.ts';
 import { compileStudioWorkflow, isStudioWorkflowKind, studioWorkflowLabels } from '../compiler/projectReviewWorkflow.ts';
 import { executeStudioTool, studioToolAcceptsArtifact, StudioToolFailure } from '../intelligence/studioToolEngine.ts';
 
-import { projectResearchQuery } from '../memory/lexicalSearch.ts';
+import { projectResearchBatchQuery, projectResearchQuery } from '../memory/lexicalSearch.ts';
+import { projectKnowledge } from '../memory/knowledgeAccess.ts';
 
 type ReviewState = {
   automationRuns: AutomationRun[];
@@ -34,8 +35,408 @@ export function hasVerifiedAdaptiveSceneSound(run: AutomationRun): boolean {
   return Boolean(source && review?.checkpointDigest === source.checkpointDigest && confirmedSceneSound(run, source));
 }
 
+const assetModules = { subtitles: 'video.subtitles', sfx: 'audio.scene-sfx' } as const;
+function productionAssetDigest(run: AutomationRun, stepId: string, artifact: AutomationArtifact): string {
+  const { ownerId, projectId, projectVersion, projectUpdatedAt } = run.execution!;
+  return createHash('sha256').update(JSON.stringify([
+    'studio-assets-v1', run.id, ownerId, projectId, projectVersion, projectUpdatedAt,
+    stepId, artifact.format, artifact.text,
+  ])).digest('hex');
+}
+
+function confirmedProductionAsset(run: AutomationRun, step: AutomationStep): boolean {
+  if (!Object.hasOwn(assetModules, step.id)) return false;
+  const module = assetModules[step.id as keyof typeof assetModules];
+  return step.module === module && studioToolAcceptsArtifact(module, step.artifact) &&
+    step.checkpointDigest === productionAssetDigest(run, step.id, step.artifact);
+}
+
+function productionPackageDigest(run: AutomationRun): string | undefined {
+  const assets = Object.keys(assetModules).map(id => run.steps.find(step => step.id === id));
+  if (assets.some(step => !step || step.status !== 'erfolgreich' || !confirmedProductionAsset(run, step))) return undefined;
+  return createHash('sha256').update(JSON.stringify(['studio-assets-v1/verified', ...assets.map(step => step!.checkpointDigest)])).digest('hex');
+}
+
+export function hasVerifiedStudioAssets(run: AutomationRun): boolean {
+  if (run.status !== 'abgeschlossen' || run.execution?.kind !== 'studio-assets-v1' ||
+      run.execution.sharedKnowledge !== undefined || run.execution.query !== undefined ||
+      run.execution.recoveryVersion !== undefined || run.execution.knowledgeDigest !== undefined) return false;
+  const workflow = compileStudioWorkflow('studio-assets-v1');
+  if (run.steps.length !== workflow.length || !workflow.every((contract, index) => {
+    const step = run.steps[index];
+    return step?.id === contract.id && step.module === contract.module && step.modelId === 'repository' &&
+      step.status === 'erfolgreich' && !step.requiresConfirmation && step.recoveryAttempts === undefined && step.failureCode === undefined &&
+      (Object.hasOwn(assetModules, step.id) ? confirmedProductionAsset(run, step) : step.artifact === undefined);
+  })) return false;
+  const digest = productionPackageDigest(run);
+  return Boolean(digest && run.steps.find(step => step.id === 'verify')?.checkpointDigest === digest);
+}
+
+/** The API must never expose incomplete, invalid or superseded production packages. */
+export function presentStudioAssets(run: AutomationRun, project: StudioProject | null | undefined): AutomationRun {
+  if (run.execution?.kind !== 'studio-assets-v1') return run;
+  const current = project && project.ownerId === run.execution.ownerId && project.id === run.execution.projectId &&
+    project.version === run.execution.projectVersion && project.updatedAt === run.execution.projectUpdatedAt;
+  if (current && hasVerifiedStudioAssets(run)) return run;
+  const invalid = run.status === 'abgeschlossen';
+  return {
+    ...run, ...(invalid && { status: 'fehler' as const }),
+    steps: run.steps.map(step => ({ ...step, artifact: undefined,
+      ...(invalid && step.id === 'verify' && { status: 'fehler' as const,
+        failureCode: current ? 'invalid-checkpoint' as const : 'stale-input' as const,
+        outputSummary: 'Produktionspaket nicht mehr freigegeben. Neuer Auftrag erforderlich.' }),
+    })),
+  };
+}
+
+const MAX_RESEARCH_CORPUS_ENTRIES = 512;
+const MAX_RESEARCH_CORPUS_BYTES = 2 * 1024 * 1024;
+
+export type ProjectResearchScope = {
+  ownerId: string; projectId: string; projectVersion: number; projectUpdatedAt: string;
+  digest: string; visible: ReadonlyMap<string, number>;
+};
+
+/** Server-only, conservative cache identity. Include every currently accessible
+ * source, not just hits: new matches, links, conflicts, edits and revocations
+ * must invalidate earlier reports (including empty results). Hash canonical
+ * arrays, not JSONB object key order. Embeddings/history never enter the digest. */
+export function projectResearchScope(project: StudioProject, projects: readonly StudioProject[],
+  memories: readonly MemoryEntry[], ownerId: string): ProjectResearchScope | undefined {
+  if (project.ownerId !== ownerId || !projects.some(item => item.id === project.id && item.ownerId === ownerId &&
+      item.version === project.version && item.updatedAt === project.updatedAt)) return undefined;
+  const visible = new Map<string, number>();
+  const hash = createHash('sha256').update(JSON.stringify(['project-research-batch-v1/corpus',
+    ownerId, project.id, project.version, project.updatedAt]));
+  const bounded = (value: unknown, limit: number) => typeof value === 'string' && value.length <= limit;
+  const optional = (value: unknown, limit: number) => value === undefined || bounded(value, limit);
+  const stringList = (value: unknown, limit: number, size: number) => Array.isArray(value) &&
+    value.length <= limit && value.every(item => bounded(item, size));
+  try {
+    const entries = projectKnowledge(memories, projects, ownerId, project.id);
+    if (entries.length > MAX_RESEARCH_CORPUS_ENTRIES) return undefined;
+    entries.sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+    let bytes = 0;
+    for (const entry of entries) {
+      const version = entry.version ?? 1;
+      if (!entry.id || !bounded(entry.id, 128) || visible.has(entry.id) || !Number.isSafeInteger(version) || version < 1 ||
+          !bounded(entry.title, 160) || !bounded(entry.content, 6000) || !bounded(entry.type, 64) ||
+          !stringList(entry.tags, 12, 40) || !optional(entry.topic, 120) || !optional(entry.updatedAt, 64) ||
+          !optional(entry.ownerId, 128) || !optional(entry.projectId, 128) ||
+          (entry.relatedIds !== undefined && !stringList(entry.relatedIds, 8, 128)) ||
+          (entry.sharedProjectIds !== undefined && !stringList(entry.sharedProjectIds, 8, 128)) ||
+          (entry.source !== undefined && (!entry.source || !bounded(entry.source.label, 160) || !optional(entry.source.url, 1000)))) return undefined;
+      const row = JSON.stringify([entry.id, version, entry.ownerId, entry.projectId, entry.type, entry.title, entry.content,
+        entry.tags, entry.topic, entry.updatedAt, entry.relatedIds ?? [], entry.sharedProjectIds ?? [], entry.source?.label, entry.source?.url]);
+      bytes += Buffer.byteLength(row, 'utf8') + 1;
+      if (bytes > MAX_RESEARCH_CORPUS_BYTES) return undefined;
+      hash.update(row).update('\n');
+      visible.set(entry.id, version);
+    }
+  } catch { return undefined; }
+  return { ownerId, projectId: project.id, projectVersion: project.version, projectUpdatedAt: project.updatedAt,
+    digest: hash.digest('hex'), visible };
+}
+
+function researchScopeMatches(execution: NonNullable<AutomationRun['execution']>, scope: ProjectResearchScope | undefined) {
+  return Boolean(scope && scope.ownerId === execution.ownerId && scope.projectId === execution.projectId &&
+    scope.projectVersion === execution.projectVersion && scope.projectUpdatedAt === execution.projectUpdatedAt &&
+    scope.digest === execution.knowledgeDigest && /^[a-f0-9]{64}$/u.test(scope.digest));
+}
+
+function researchBatchDigest(run: AutomationRun, artifact: AutomationArtifact): string {
+  const { ownerId, projectId, projectVersion, projectUpdatedAt, query, knowledgeDigest } = run.execution!;
+  return createHash('sha256').update(JSON.stringify(['project-research-batch-v1/report', run.id, ownerId,
+    projectId, projectVersion, projectUpdatedAt, query, knowledgeDigest, artifact.text,
+    artifact.memoryRefs!.map(ref => [ref.id, ref.version])])).digest('hex');
+}
+
+function confirmedResearchBatch(run: AutomationRun, step: AutomationStep, scope: ProjectResearchScope | undefined) {
+  return Boolean(scope && step.id === 'research' && step.module === 'memory.research-batch' &&
+    step.status === 'erfolgreich' && studioToolAcceptsArtifact('memory.research-batch', step.artifact) &&
+    step.artifact.memoryRefs?.every(ref => scope.visible.get(ref.id) === ref.version) &&
+    step.checkpointDigest === researchBatchDigest(run, step.artifact));
+}
+
+/** Only the authenticated report endpoint may return a confirmed batch. */
+export function currentResearchBatchArtifact(run: AutomationRun, scope: ProjectResearchScope | undefined): AutomationArtifact | undefined {
+  const execution = run.execution;
+  if (run.status !== 'abgeschlossen' || execution?.kind !== 'project-research-batch-v1' ||
+      !execution.query || projectResearchBatchQuery(execution.query) !== execution.query ||
+      execution.sharedKnowledge !== undefined || execution.recoveryVersion !== undefined || !researchScopeMatches(execution, scope)) return undefined;
+  const workflow = compileStudioWorkflow('project-research-batch-v1');
+  if (run.steps.length !== workflow.length || !workflow.every((contract, index) => {
+    const step = run.steps[index];
+    return step?.id === contract.id && step.module === contract.module && step.modelId === 'repository' &&
+      step.status === 'erfolgreich' && !step.requiresConfirmation && step.recoveryAttempts === undefined &&
+      step.failureCode === undefined;
+  })) return undefined;
+  const [research, verify] = run.steps;
+  if (!confirmedResearchBatch(run, research, scope) || verify.artifact !== undefined || verify.checkpointDigest !== research.checkpointDigest) return undefined;
+  return research.artifact;
+}
+
+/** Project list, submission and cancellation responses only advertise a fresh
+ * report; never expose text, source IDs or internal corpus/checkpoint hashes. */
+export function presentResearchBatch(run: AutomationRun, scope?: ProjectResearchScope): AutomationRun {
+  if (run.execution?.kind !== 'project-research-batch-v1') return run;
+  const ready = Boolean(currentResearchBatchArtifact(run, scope));
+  const invalid = run.status === 'abgeschlossen' && !ready;
+  const { knowledgeDigest: _digest, ...execution } = run.execution;
+  return {
+    ...run, execution, ...(invalid && { status: 'fehler' as const }),
+    steps: run.steps.map(({ artifact: _artifact, checkpointDigest: _checkpoint, ...step }) => ({ ...step,
+      ...(ready && step.id === 'research' && { artifact: { format: 'txt' as const, text: '' } }),
+      ...(invalid && step.id === 'verify' && { status: 'fehler' as const,
+        failureCode: researchScopeMatches(run.execution!, scope) ? 'invalid-checkpoint' as const : 'stale-input' as const,
+        outputSummary: 'Recherchequellen geändert, widerrufen oder ungültig. Neuer Auftrag erforderlich.' }),
+    })),
+  };
+}
+
 export function isPendingProjectReview(run: AutomationRun): boolean {
   return isStudioWorkflowKind(run.execution?.kind) && (run.status === 'geplant' || run.status === 'läuft');
+}
+
+/** Resolve only current, owned, completed, verified results. This does not
+ * execute a workflow or grant rights to modify a project. */
+export function verifiedStudioDelivery(run: AutomationRun, project: StudioProject | undefined | null,
+  ownerId: string, scope?: ProjectResearchScope): StudioDelivery | undefined {
+  const execution = run.execution;
+  if (!execution || run.status !== 'abgeschlossen' || !project || !ownerId ||
+      project.ownerId !== ownerId || execution.ownerId !== ownerId || project.id !== execution.projectId ||
+      project.version !== execution.projectVersion || project.updatedAt !== execution.projectUpdatedAt ||
+      typeof run.id !== 'string' || !run.id.trim() || run.id.length > 128 ||
+      typeof project.id !== 'string' || !project.id.trim() || project.id.length > 128 ||
+      !Number.isSafeInteger(project.version) || project.version < 1 || typeof project.updatedAt !== 'string' ||
+      project.updatedAt.length > 64 || !Number.isFinite(Date.parse(project.updatedAt)) || typeof project.title !== 'string') return undefined;
+  let artifacts: (AutomationArtifact | undefined)[];
+  const kind = execution.kind;
+  if (kind === 'studio-assets-v1' && hasVerifiedStudioAssets(run)) {
+    artifacts = ['subtitles', 'sfx'].map(id => run.steps.find(step => step.id === id)?.artifact);
+  } else if (kind === 'scene-sfx-v1' && hasVerifiedAdaptiveSceneSound(run) &&
+      execution.sharedKnowledge === undefined && execution.query === undefined && execution.knowledgeDigest === undefined) {
+    const workflow = compileStudioWorkflow(kind);
+    if (run.steps.length !== workflow.length || !workflow.every((contract, index) => {
+      const step = run.steps[index];
+      return step?.id === contract.id && step.module === contract.module && step.modelId === 'repository' &&
+        step.status === 'erfolgreich' && !step.requiresConfirmation && step.failureCode === undefined &&
+        (step.id === 'sfx' ? step.recoveryAttempts === undefined || step.recoveryAttempts === 1 :
+          step.artifact === undefined && step.recoveryAttempts === undefined);
+    })) return undefined;
+    artifacts = [run.steps.find(step => step.id === 'sfx')?.artifact];
+  } else if (kind === 'project-research-batch-v1') {
+    artifacts = [currentResearchBatchArtifact(run, scope)];
+  } else return undefined;
+  if (artifacts.some(artifact => !artifact)) return undefined;
+  const files: StudioDelivery['files'] = [];
+  for (const artifact of artifacts) {
+    if (!artifact) return undefined;
+    const bytes = Buffer.from(artifact.text, artifact.format === 'wav' ? 'base64' : 'utf8');
+    if (!bytes.length || bytes.length > (artifact.format === 'wav' ? 54 * 1024 : 48 * 1024) ||
+        (artifact.format === 'wav' && bytes.toString('base64') !== artifact.text)) return undefined;
+    files.push({ format: artifact.format, text: artifact.text, byteLength: bytes.length,
+      sha256: createHash('sha256').update(bytes).digest('hex') });
+  }
+  return { runId: run.id, projectId: project.id, projectVersion: project.version,
+    projectUpdatedAt: project.updatedAt, projectTitle: project.title.slice(0, 120), kind, files };
+}
+
+/** Adaptive WAVs are not transferable before the final verifier, including
+ * a manual recovery which retained a prior source checkpoint. */
+export function presentAdaptiveSceneSound(run: AutomationRun, project: StudioProject | null | undefined): AutomationRun {
+  if (run.execution?.kind !== 'scene-sfx-v1' || run.execution.recoveryVersion === undefined) return run;
+  if (project && verifiedStudioDelivery(run, project, run.execution.ownerId)) return run;
+  const completed = run.status === 'abgeschlossen';
+  return { ...run, ...(completed && { status: 'fehler' as const }), steps: run.steps.map(step => ({
+    ...step, artifact: undefined,
+    ...(completed && step.id === 'verify' && { status: 'fehler' as const, failureCode: 'invalid-checkpoint' as const,
+      outputSummary: 'Gespeicherte WAV nicht mehr vollständig bestätigt. Neuer Auftrag erforderlich.' }),
+  })) };
+}
+
+/** No content, memory references, owner IDs, internal checkpoint hashes or
+ * query text in the overview. At most the existing 20 retained run slots. */
+export function listVerifiedStudioDeliveries(state: ReviewState, ownerId: string): StudioDeliverySummary[] {
+  const scopes = new Map<string, ProjectResearchScope | undefined>();
+  const summaries: StudioDeliverySummary[] = [];
+  for (const run of state.automationRuns.filter(item => item.execution?.ownerId === ownerId && item.status === 'abgeschlossen').slice(0, 20)) {
+    const execution = run.execution!;
+    const project = state.projects.find(item => item.id === execution.projectId && item.ownerId === ownerId);
+    if (!project || project.version !== execution.projectVersion || project.updatedAt !== execution.projectUpdatedAt) continue;
+    if (execution.kind === 'project-research-batch-v1' && !scopes.has(project.id)) {
+      scopes.set(project.id, projectResearchScope(project, state.projects, state.memories, ownerId));
+    }
+    const delivery = verifiedStudioDelivery(run, project, ownerId, scopes.get(project.id));
+    if (delivery) summaries.push({ ...delivery, files: delivery.files.map(({ format, byteLength, sha256 }) => ({ format, byteLength, sha256 })) });
+  }
+  return summaries;
+}
+
+/** Only the three bounded, locally executable delivery contracts participate.
+ * Legacy plans, provider calls, permission gates and arbitrary tool IDs are not
+ * recovery contracts. New attempts never overwrite the terminal original. */
+function workspaceContract(run: AutomationRun) {
+  const execution = run.execution;
+  const id = (value: unknown) => typeof value === 'string' && value.length > 0 && value.length <= 128 && !/[\u0000-\u001f\u007f]/u.test(value);
+  if (!execution || execution.sharedKnowledge !== undefined ||
+      !id(run.id) || !id(execution.projectId) || !id(execution.ownerId) ||
+      !Number.isSafeInteger(execution.projectVersion) || execution.projectVersion < 1 ||
+      typeof execution.projectUpdatedAt !== 'string' || execution.projectUpdatedAt.length > 64 || !Number.isFinite(Date.parse(execution.projectUpdatedAt)) ||
+      !['studio-assets-v1', 'scene-sfx-v1', 'project-research-batch-v1'].includes(execution.kind) ||
+      (execution.kind === 'scene-sfx-v1' ? execution.recoveryVersion !== 1 : execution.recoveryVersion !== undefined) ||
+      (execution.kind === 'project-research-batch-v1'
+        ? !execution.query || projectResearchBatchQuery(execution.query) !== execution.query ||
+          typeof execution.knowledgeDigest !== 'string' || !/^[a-f0-9]{64}$/u.test(execution.knowledgeDigest)
+        : execution.query !== undefined || execution.knowledgeDigest !== undefined)) return undefined;
+  const workflow = compileStudioWorkflow(execution.kind);
+  if ((run.recoverySourceId !== undefined && (!id(run.recoverySourceId) || run.recoverySourceId === run.id ||
+        run.recoverySuccessorId !== undefined || !Number.isSafeInteger(run.recoveryRetainedSteps) ||
+        run.recoveryRetainedSteps! < 0 || run.recoveryRetainedSteps! >= workflow.length)) ||
+      (run.recoverySourceId === undefined && run.recoveryRetainedSteps !== undefined) ||
+      (run.recoverySuccessorId !== undefined && (!id(run.recoverySuccessorId) || run.recoverySuccessorId === run.id))) return undefined;
+  if (!Array.isArray(run.steps) || run.steps.length !== workflow.length || !workflow.every((contract, index) => {
+    const step = run.steps[index];
+    const artifact = step?.artifact;
+    return step?.id === contract.id && step.module === contract.module && step.modelId === 'repository' &&
+      (artifact === undefined || (artifact && typeof artifact.text === 'string' && artifact.text.length <= 72 * 1024 &&
+        (artifact.memoryRefs === undefined || Array.isArray(artifact.memoryRefs) && artifact.memoryRefs.length <= 20))) &&
+      step.requiresConfirmation === false && ['wartend', 'erfolgreich', 'fehler', 'abgebrochen'].includes(step.status) &&
+      (step.recoveryAttempts === undefined || (execution.kind === 'scene-sfx-v1' && step.id === 'sfx' && step.recoveryAttempts === 1));
+  })) return undefined;
+  return workflow;
+}
+
+function workspaceRevision(run: AutomationRun): string {
+  // JSONB may reorder object keys, so bind canonical field arrays. This is a
+  // stale-view token, not a credential or a new source authorization.
+  return createHash('sha256').update(JSON.stringify(['workspace-control-v1', run.id, run.status,
+    run.createdAt, run.finishedAt, run.recoverySourceId, run.recoverySuccessorId, run.recoveryRetainedSteps,
+    run.execution?.ownerId, run.execution?.projectId, run.execution?.projectVersion, run.execution?.projectUpdatedAt,
+    run.execution?.kind, run.execution?.query, run.execution?.knowledgeDigest, run.execution?.recoveryVersion,
+    run.steps.map(step => [step.id, step.module, step.modelId, step.status, step.requiresConfirmation,
+      step.checkpointDigest, step.recoveryAttempts, step.failureCode, step.artifact?.format, step.artifact?.text,
+      Array.isArray(step.artifact?.memoryRefs) ? step.artifact.memoryRefs.slice(0, 21).map(ref => [ref?.id, ref?.version]) : step.artifact?.memoryRefs])])).digest('hex');
+}
+
+function workspaceProject(state: ReviewState, run: AutomationRun, ownerId: string): StudioProject | undefined {
+  return run.execution?.ownerId === ownerId ? state.projects.find(project => project.ownerId === ownerId &&
+    project.id === run.execution?.projectId) : undefined;
+}
+
+function currentWorkspaceInput(run: AutomationRun, project: StudioProject, scope?: ProjectResearchScope) {
+  const execution = run.execution!;
+  return project.version === execution.projectVersion && project.updatedAt === execution.projectUpdatedAt &&
+    (execution.kind !== 'project-research-batch-v1' || researchScopeMatches(execution, scope));
+}
+
+function sameWorkspaceRequest(a: AutomationRun, b: AutomationRun) {
+  const x = a.execution, y = b.execution;
+  return Boolean(x && y && x.ownerId === y.ownerId && x.projectId === y.projectId && x.projectVersion === y.projectVersion &&
+    x.projectUpdatedAt === y.projectUpdatedAt && x.kind === y.kind && x.query === y.query && x.knowledgeDigest === y.knowledgeDigest &&
+    x.sharedKnowledge === undefined && y.sharedKnowledge === undefined);
+}
+
+/** Retain only dependency-closed, validated successful checkpoints. A failed
+ * joint quality check cannot identify the offending input, so conservatively
+ * reset both of its media inputs. A known damaged checkpoint resets only its
+ * branch and dependent steps. Never retry a stale or unavailable input. */
+function workspaceRecoveryPlan(state: ReviewState, run: AutomationRun, project: StudioProject, scope?: ProjectResearchScope) {
+  const workflow = workspaceContract(run);
+  if (!workflow || !currentWorkspaceInput(run, project, scope) || !['fehler', 'abgebrochen'].includes(run.status) ||
+      !run.finishedAt || run.recoverySourceId !== undefined || run.recoverySuccessorId !== undefined ||
+      run.steps.some(step => step.status === 'wartend' || step.failureCode === 'stale-input' || step.failureCode === 'unavailable') ||
+      !run.steps.some(step => step.status === 'fehler' || step.status === 'abgebrochen') ||
+      state.automationRuns.filter(isPendingProjectReview).length >= MAX_PENDING ||
+      state.automationRuns.some(other => other !== run && sameWorkspaceRequest(run, other) &&
+        (isPendingProjectReview(other) || (workspaceContract(other) && verifiedStudioDelivery(other, project, project.ownerId!, scope))))) return undefined;
+  const kind = run.execution!.kind;
+  const resetQualityInputs = run.steps.some(step => step.id === 'verify' && step.status === 'fehler' && step.failureCode === 'quality');
+  const retained = new Set<string>();
+  for (const [index, contract] of workflow.entries()) {
+    const step = run.steps[index];
+    if (step.status !== 'erfolgreich' || step.failureCode !== undefined || contract.id === 'verify' ||
+        !contract.dependsOn.every(id => retained.has(id))) continue;
+    const valid = kind === 'project-research-batch-v1'
+      ? !resetQualityInputs && confirmedResearchBatch(run, step, scope)
+      : Object.hasOwn(assetModules, step.id)
+        ? !resetQualityInputs && (kind === 'studio-assets-v1' ? confirmedProductionAsset(run, step) : confirmedSceneSound(run, step))
+        : step.artifact === undefined && step.checkpointDigest === undefined;
+    if (valid) retained.add(step.id);
+  }
+  return { workflow, retained };
+}
+
+/** Bounded metadata only. Explicit refresh does not run a tool or poll. */
+export function listStudioWorkspaceTasks(state: ReviewState, ownerId: string): StudioWorkspaceTask[] {
+  const result: StudioWorkspaceTask[] = [];
+  const scopes = new Map<string, ProjectResearchScope | undefined>();
+  for (const run of state.automationRuns.filter(item => item.execution?.ownerId === ownerId).slice(0, 20)) {
+    const workflow = workspaceContract(run), project = workspaceProject(state, run, ownerId);
+    if (!workflow || !project || !['geplant', 'läuft', 'abgeschlossen', 'fehler', 'abgebrochen'].includes(run.status)) continue;
+    const execution = run.execution!;
+    if (execution.kind === 'project-research-batch-v1' && !scopes.has(project.id)) {
+      scopes.set(project.id, projectResearchScope(project, state.projects, state.memories, ownerId));
+    }
+    const scope = scopes.get(project.id);
+    const current = currentWorkspaceInput(run, project, scope);
+    const recovery = workspaceRecoveryPlan(state, run, project, scope);
+    result.push({ runId: run.id, projectId: project.id, projectTitle: project.title.slice(0, 120),
+      projectVersion: execution.projectVersion, projectUpdatedAt: execution.projectUpdatedAt,
+      kind: execution.kind as StudioWorkspaceTask['kind'], status: run.status as StudioWorkspaceTask['status'],
+      revision: workspaceRevision(run), current,
+      completedSteps: run.steps.filter(step => step.status === 'erfolgreich').length, totalSteps: workflow.length,
+      canCancel: isPendingProjectReview(run),
+      canResume: isPendingProjectReview(run) && current,
+      ...(recovery && { recovery: { retainedSteps: recovery.retained.size, remainingSteps: workflow.length - recovery.retained.size } }),
+      ...(run.recoverySourceId && { recoverySourceId: run.recoverySourceId, recoveryRetainedSteps: run.recoveryRetainedSteps }),
+      ...(run.recoverySuccessorId && { recoverySuccessorId: run.recoverySuccessorId }),
+    });
+  }
+  return result;
+}
+
+/** Server-authoritative mutation, applied with the existing optimistic DB
+ * revision. Caller supplies a fresh server-created ID, never a tool name. */
+export function controlStudioWorkspaceTask(state: ReviewState, ownerId: string, runId: string, revision: string,
+  action: 'cancel' | 'retry' | 'resume', nextId: string, now: string): { automationRuns: AutomationRun[]; runId: string } | undefined {
+  const run = state.automationRuns.find(item => item.id === runId && item.execution?.ownerId === ownerId);
+  if (!run || !workspaceContract(run) || workspaceRevision(run) !== revision) return undefined;
+  const project = workspaceProject(state, run, ownerId);
+  if (!project) return undefined;
+  if (action === 'cancel') {
+    const cancelled = cancelStudioRun(run, ownerId, now);
+    return cancelled && { automationRuns: state.automationRuns.map(item => item === run ? cancelled : item), runId };
+  }
+  const scope = run.execution!.kind === 'project-research-batch-v1' ? projectResearchScope(project, state.projects, state.memories, ownerId) : undefined;
+  if (action === 'resume') return isPendingProjectReview(run) && currentWorkspaceInput(run, project, scope)
+    ? { automationRuns: state.automationRuns, runId } : undefined;
+  if (action !== 'retry' || !nextId || nextId.length > 128 || state.automationRuns.some(item => item.id === nextId)) return undefined;
+  const plan = workspaceRecoveryPlan(state, run, project, scope);
+  if (!plan) return undefined;
+  const kind = run.execution!.kind;
+  const next: AutomationRun = {
+    id: nextId, goal: run.goal, status: 'geplant', createdAt: now, execution: { ...run.execution! },
+    recoverySourceId: run.id, recoveryRetainedSteps: plan.retained.size,
+    steps: plan.workflow.map((contract, index) => {
+      const previous = run.steps[index];
+      const base = { id: contract.id, title: contract.title, module: contract.module, modelId: 'repository', requiresConfirmation: false };
+      if (!plan.retained.has(contract.id)) return { ...base, status: 'wartend', outputSummary: 'Wartet auf ausdrücklich freigegebene Wiederaufnahme.',
+        // Do not replenish a consumed automatic WAV repair budget.
+        ...(previous.recoveryAttempts === 1 && { recoveryAttempts: 1 as const }) };
+      return { ...base, status: 'erfolgreich', outputSummary: 'Bestätigter Prüfpunkt aus dem vorherigen Auftrag übernommen.',
+        ...(previous.artifact && { artifact: structuredClone(previous.artifact) }),
+        ...(previous.recoveryAttempts === 1 && { recoveryAttempts: 1 as const }) };
+    }),
+  };
+  for (const step of next.steps) if (step.artifact) {
+    step.checkpointDigest = kind === 'studio-assets-v1' ? productionAssetDigest(next, step.id, step.artifact)
+      : kind === 'scene-sfx-v1' ? sceneSoundDigest(next, step.artifact) : researchBatchDigest(next, step.artifact);
+  }
+  // The predecessor remains terminal; mark its one allowed successor even if
+  // a later retention pass removes that successor from the visible list.
+  return { runId: next.id, automationRuns: appendAutomationRun(state.automationRuns.map(item => item === run ?
+    { ...run, recoverySuccessorId: next.id } : item), next) };
 }
 
 export function appendAutomationRun(runs: readonly AutomationRun[], run: AutomationRun): AutomationRun[] {
@@ -48,23 +449,38 @@ export function appendAutomationRun(runs: readonly AutomationRun[], run: Automat
 export function prepareProjectReview(
   runs: readonly AutomationRun[], project: StudioProject, ownerId: string, id: string, now: string,
   kind: StudioWorkflowKind = 'project-review-v1', sharedProject?: StudioProject, query?: string, adaptive = true,
+  researchScope?: ProjectResearchScope,
 ): AutomationRun | undefined {
   if (project.ownerId !== ownerId || !isStudioWorkflowKind(kind) || (sharedProject &&
       (sharedProject.ownerId !== ownerId || sharedProject.id === project.id || kind !== 'film-delivery-v1'))) return undefined;
-  const confirmedQuery = projectResearchQuery(query);
-  if ((kind === 'project-research-v1') !== Boolean(confirmedQuery) || (query !== undefined && !confirmedQuery)) return undefined;
+  const batch = kind === 'project-research-batch-v1';
+  const confirmedQuery = batch ? projectResearchBatchQuery(query) : projectResearchQuery(query);
+  if ((batch || kind === 'project-research-v1') !== Boolean(confirmedQuery) || (query !== undefined && !confirmedQuery)) return undefined;
+  if (batch && (!researchScope || researchScope.ownerId !== ownerId || researchScope.projectId !== project.id ||
+      researchScope.projectVersion !== project.version || researchScope.projectUpdatedAt !== project.updatedAt ||
+      !/^[a-f0-9]{64}$/u.test(researchScope.digest))) return undefined;
+  const knowledgeDigest = batch ? researchScope!.digest : undefined;
   const sharedKnowledge = sharedProject && {
     projectId: sharedProject.id, version: sharedProject.version, updatedAt: sharedProject.updatedAt,
   };
   const sameRequest = (run: AutomationRun) => run.execution?.ownerId === ownerId && run.execution.projectId === project.id &&
     run.execution.projectVersion === project.version && run.execution.projectUpdatedAt === project.updatedAt &&
-    run.execution.kind === kind && run.execution.query === confirmedQuery && run.execution.sharedKnowledge?.projectId === sharedKnowledge?.projectId &&
+    run.execution.kind === kind && run.execution.query === confirmedQuery && run.execution.knowledgeDigest === knowledgeDigest &&
+    run.execution.sharedKnowledge?.projectId === sharedKnowledge?.projectId &&
     run.execution.sharedKnowledge?.version === sharedKnowledge?.version &&
     run.execution.sharedKnowledge?.updatedAt === sharedKnowledge?.updatedAt;
   const existing = runs.find(run => isPendingProjectReview(run) && sameRequest(run));
   if (existing) return existing;
   if (adaptive && kind === 'scene-sfx-v1') {
-    const reusable = runs.find(run => sameRequest(run) && hasVerifiedAdaptiveSceneSound(run));
+    const reusable = runs.find(run => sameRequest(run) && verifiedStudioDelivery(run, project, ownerId));
+    if (reusable) return reusable;
+  }
+  if (adaptive && kind === 'studio-assets-v1') {
+    const reusable = runs.find(run => sameRequest(run) && verifiedStudioDelivery(run, project, ownerId));
+    if (reusable) return reusable;
+  }
+  if (adaptive && batch) {
+    const reusable = runs.find(run => sameRequest(run) && currentResearchBatchArtifact(run, researchScope));
     if (reusable) return reusable;
   }
   if (runs.filter(isPendingProjectReview).length >= MAX_PENDING) return undefined;
@@ -77,6 +493,7 @@ export function prepareProjectReview(
       kind, ownerId, projectId: project.id,
       ...(sharedKnowledge && { sharedKnowledge }),
       ...(confirmedQuery && { query: confirmedQuery }),
+      ...(knowledgeDigest && { knowledgeDigest }),
       projectVersion: project.version, projectUpdatedAt: project.updatedAt,
       ...(adaptive && kind === 'scene-sfx-v1' && { recoveryVersion: 1 }),
     },
@@ -92,6 +509,7 @@ export async function advanceProjectReview(state: ReviewState, now: string): Pro
   const run = state.automationRuns.filter(isPendingProjectReview).at(-1);
   if (!run?.execution) return undefined;
   const submitted = run.execution;
+  const batch = submitted.kind === 'project-research-batch-v1';
   const project = state.projects.find(candidate => candidate.id === submitted.projectId &&
     candidate.ownerId === submitted.ownerId && candidate.version === submitted.projectVersion &&
     candidate.updatedAt === submitted.projectUpdatedAt);
@@ -101,7 +519,8 @@ export async function advanceProjectReview(state: ReviewState, now: string): Pro
     candidate.version === grant.version && candidate.updatedAt === grant.updatedAt);
   const closeWithFailure = (reason: string, failureCode: AutomationStep['failureCode']): AutomationRun => ({
     ...run, status: 'fehler', finishedAt: now,
-    steps: run.steps.map(step => step.status === 'erfolgreich' || step.status === 'fehler' ? step :
+    steps: run.steps.map(step => batch ? { ...step, status: 'fehler', artifact: undefined, checkpointDigest: undefined,
+      outputSummary: reason, failureCode } : step.status === 'erfolgreich' || step.status === 'fehler' ? step :
       { ...step, status: 'fehler', outputSummary: reason, failureCode }),
   });
   if (grant && (submitted.kind !== 'film-delivery-v1' || !sharedProject)) {
@@ -110,6 +529,11 @@ export async function advanceProjectReview(state: ReviewState, now: string): Pro
   if (submitted.kind === 'project-research-v1' && (!submitted.query || projectResearchQuery(submitted.query) !== submitted.query)) {
     return closeWithFailure('Der freigegebene Suchbegriff ist ungültig.', 'invalid-checkpoint');
   }
+  if (batch && (!submitted.query || projectResearchBatchQuery(submitted.query) !== submitted.query ||
+      !submitted.knowledgeDigest || !/^[a-f0-9]{64}$/u.test(submitted.knowledgeDigest))) {
+    return closeWithFailure('Kombinierter Rechercheprüfpunkt ist ungültig.', 'invalid-checkpoint');
+  }
+  if (!batch && submitted.knowledgeDigest !== undefined) return closeWithFailure('Unbekannter Wissensprüfpunkt.', 'invalid-checkpoint');
   const adaptive = submitted.kind === 'scene-sfx-v1' && submitted.recoveryVersion === 1;
   if (submitted.recoveryVersion !== undefined && !adaptive) {
     return closeWithFailure('Die gespeicherte Wiederaufnahmeversion ist unbekannt.', 'invalid-checkpoint');
@@ -126,6 +550,16 @@ export async function advanceProjectReview(state: ReviewState, now: string): Pro
     });
   if (!validSteps) return closeWithFailure('Gespeicherter Prüfablauf ist ungültig.', 'invalid-checkpoint');
   if (!project) return closeWithFailure('Die bestätigte Projektversion ist nicht mehr verfügbar.', 'stale-input');
+  const researchScope = batch ? projectResearchScope(project, state.projects, state.memories, submitted.ownerId) : undefined;
+  if (batch && !researchScopeMatches(submitted, researchScope)) {
+    return closeWithFailure('Freigegebener Wissensstand geändert oder nicht mehr verfügbar.', 'stale-input');
+  }
+  if (batch && run.steps.some(step => step.modelId !== 'repository' || step.failureCode !== undefined ||
+      (step.id === 'research' && step.status === 'erfolgreich' && !confirmedResearchBatch(run, step, researchScope)) ||
+      (step.status === 'wartend' && step.checkpointDigest !== undefined) ||
+      (step.id === 'verify' && step.status === 'erfolgreich'))) {
+    return closeWithFailure('Rechercheprüfpunkt beschädigt.', 'invalid-checkpoint');
+  }
 
   const completed = new Set(run.steps.filter(step => step.status === 'erfolgreich').map(step => step.id));
   if (workflow.some(step => completed.has(step.id) && step.dependsOn.some(id => !completed.has(id)))) {
@@ -145,6 +579,11 @@ export async function advanceProjectReview(state: ReviewState, now: string): Pro
       recoveryAttempts: 1, outputSummary: 'WAV-Prüfpunkt beschädigt. Einmalige lokale Neuerstellung eingeplant.',
     } : step) };
   }
+  const productionPackage = submitted.kind === 'studio-assets-v1';
+  if (productionPackage && (submitted.query !== undefined || run.steps.some(step =>
+      step.status === 'erfolgreich' && Object.hasOwn(assetModules, step.id) && !confirmedProductionAsset(run, step)))) {
+    return closeWithFailure('Produktionspaket enthält einen ungültigen Prüfpunkt.', 'invalid-checkpoint');
+  }
   const ready = workflow.filter(step => !completed.has(step.id) &&
     step.dependsOn.every(id => completed.has(id))).slice(0, WAVE_SIZE);
   if (!ready.length) return closeWithFailure('Für den Prüfablauf ist kein ausführbarer Schritt verfügbar.', 'invalid-checkpoint');
@@ -162,9 +601,24 @@ export async function advanceProjectReview(state: ReviewState, now: string): Pro
         principalId: submitted.ownerId, project, sharedProject, memories: state.memories, projects: state.projects,
         query: submitted.query, dependencies,
       });
-      const checkpointDigest = adaptive && step.id === 'sfx' && result.artifact
-        ? sceneSoundDigest(run, result.artifact)
-        : step.id === 'verify' ? sfx?.checkpointDigest : undefined;
+      if (productionPackage && Object.hasOwn(assetModules, step.id) && !result.artifact) {
+        throw new StudioToolFailure('unavailable', 'Für das Produktionspaket fehlt ein benötigtes Ergebnis.');
+      }
+      if (batch && step.id === 'research' && !studioToolAcceptsArtifact('memory.research-batch', result.artifact)) {
+        throw new StudioToolFailure('quality', 'Recherchebericht fehlt.');
+      }
+      const checkpointDigest = batch
+        ? step.id === 'research' && result.artifact ? researchBatchDigest(run, result.artifact)
+          : step.id === 'verify' ? run.steps.find(saved => saved.id === 'research')?.checkpointDigest : undefined
+        : productionPackage
+        ? result.artifact ? productionAssetDigest(run, step.id, result.artifact)
+          : step.id === 'verify' ? productionPackageDigest(run) : undefined
+        : adaptive && step.id === 'sfx' && result.artifact
+          ? sceneSoundDigest(run, result.artifact)
+          : step.id === 'verify' ? sfx?.checkpointDigest : undefined;
+      if ((productionPackage || batch) && step.id === 'verify' && !checkpointDigest) {
+        throw new StudioToolFailure('quality', 'Produktionspaket konnte nicht gebunden werden.');
+      }
       return { id: step.id, status: 'erfolgreich' as const, outputSummary: result.summary, durationMs: elapsed(),
         ...(checkpointDigest && { checkpointDigest }),
         ...(result.artifact && { artifact: result.artifact }) };
@@ -179,6 +633,8 @@ export async function advanceProjectReview(state: ReviewState, now: string): Pro
 
   const steps = run.steps.map(step => ({ ...step, ...outcomes.find(outcome => outcome.id === step.id) }));
   if (steps.some(step => step.status === 'fehler')) {
+    if (batch) return closeWithFailure('Kombinierte Recherche konnte nicht bestätigt werden.',
+      steps.find(step => step.status === 'fehler')?.failureCode ?? 'execution');
     return { ...run, steps: steps.map(step => step.status === 'wartend' ?
       { ...step, status: 'fehler', outputSummary: 'Prüfablauf nach einem Fehler beendet.' } : step),
       status: 'fehler', finishedAt: now };
@@ -192,8 +648,9 @@ export function cancelStudioRun(run: AutomationRun, principalId: string, now: st
   if (!isPendingProjectReview(run) || run.execution?.ownerId !== principalId) return undefined;
   return {
     ...run, status: 'abgebrochen', finishedAt: now,
-    steps: run.steps.map(step => step.status === 'wartend' || step.status === 'läuft' ?
-      { ...step, status: 'abgebrochen', outputSummary: 'Auftrag abgebrochen.' } : step),
+    steps: run.steps.map(step => run.execution?.kind === 'project-research-batch-v1' ?
+      { ...step, status: 'abgebrochen', artifact: undefined, checkpointDigest: undefined, outputSummary: 'Auftrag abgebrochen.' } :
+      step.status === 'wartend' || step.status === 'läuft' ? { ...step, status: 'abgebrochen', outputSummary: 'Auftrag abgebrochen.' } : step),
   };
 }
 

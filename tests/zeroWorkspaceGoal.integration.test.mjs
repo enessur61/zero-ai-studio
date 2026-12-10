@@ -130,3 +130,56 @@ test('workspace starts an approved film or transfers a draft to the selected stu
     assert.match(document.querySelector('[aria-label="Tatsächlich gemeldete Produktionsschritte"]').textContent,/Modell geprüft.*Szenen gespeichert/s);
   } finally {await act(async()=>root.unmount());dom.window.close();for(const [key,value] of Object.entries(previous)){if(value===undefined)delete globalThis[key];else globalThis[key]=value;}}
 });
+
+test('project preflight submits a canonical research batch only after explicit valid input', async () => {
+  const dom = new JSDOM('<!doctype html><div id="root"></div>', { url: 'http://localhost/' });
+  const previous = { window: globalThis.window, document: globalThis.document, IS_REACT_ACT_ENVIRONMENT: globalThis.IS_REACT_ACT_ENVIRONMENT };
+  Object.assign(globalThis, { window: dom.window, document: dom.window.document, IS_REACT_ACT_ENVIRONMENT: true });
+  const { createElement, act } = await import('react');
+  const { createRoot } = await import('react-dom/client');
+  const { ProjectPreflight } = await import('../src/zero/workspace/ProjectPreflight.tsx');
+  const root = createRoot(document.getElementById('root'));
+  const project = { id: 'one', title: 'Projekt Nord', version: 3, scenes: [], assets: [] };
+  const other = { ...project, id: 'two' };
+  const submissions = [];
+  const render = (scheduling = false) => act(async () => root.render(createElement(ProjectPreflight, {
+    projects: [project, other], scheduling, onSchedule: (...args) => submissions.push(args),
+  })));
+  const changeSelect = (select, value) => act(async () => {
+    select.value = value;
+    select.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
+  });
+  const edit = text => act(async () => {
+    const area = document.querySelector('textarea');
+    Object.getOwnPropertyDescriptor(dom.window.HTMLTextAreaElement.prototype, 'value').set.call(area, text);
+    area.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+  });
+  const submit = () => [...document.querySelectorAll('button')].find(button => button.textContent.includes('Studioablauf starten'));
+  try {
+    await render();
+    await changeSelect(document.querySelector('#zero-agent-review-project'), project.id);
+    const workflow = [...document.querySelectorAll('select')].find(select => select.id !== 'zero-agent-review-project');
+    await changeSelect(workflow, 'project-research-batch-v1');
+    assert.equal(submit().disabled, true);
+    await edit('Zug\nzug');
+    assert.equal(submit().disabled, true);
+    await edit('A\nB\nC\nD\nE');
+    assert.equal(submit().disabled, true);
+    await edit('  Zug  \nRegen   im Norden');
+    assert.equal(submit().disabled, false);
+    assert.equal(submissions.length, 0);
+    await render(true);
+    assert.equal(submit().disabled, true);
+    await render();
+    await act(async () => submit().click());
+    assert.deepEqual(submissions, [[project, 'project-research-batch-v1', undefined, '["Zug","Regen im Norden"]']]);
+    await changeSelect(document.querySelector('#zero-agent-review-project'), other.id);
+    assert.equal(document.querySelector('textarea').value, '');
+    assert.equal(submit().disabled, true);
+    assert.equal(submissions.length, 1);
+  } finally {
+    await act(async () => root.unmount());
+    dom.window.close();
+    for (const [key, value] of Object.entries(previous)) { if (value === undefined) delete globalThis[key]; else globalThis[key] = value; }
+  }
+});

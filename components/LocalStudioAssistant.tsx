@@ -1,8 +1,8 @@
-import { LocalArtifactPicker, ShareLocalArtifact, useStudioFusion } from '../src/zero/workspace/StudioFusion.tsx';
+import { LocalArtifactPicker, ShareLocalArtifact, ShareLocalArtifactBatch, useStudioFusion } from '../src/zero/workspace/StudioFusion.tsx';
 import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
-import { StudioOperationLease } from '../src/zero/kernel/studioOperationLease.ts';
-import { LOCAL_COMMAND_EXAMPLES, LOCAL_COMMAND_LIMIT } from '../src/zero/intelligence/localStudioCommand.ts';
-import { executeLocalStudioCommand, LOCAL_IMAGE_LIMIT, type LocalStudioOutcome, type LocalStudioProgress } from '../src/zero/studio/localStudioAssistant.ts';
+import { StudioOperationLease, watchStudioBackground } from '../src/zero/kernel/studioOperationLease.ts';
+import { LOCAL_COMMAND_EXAMPLES, LOCAL_COMMAND_LIMIT, LOCAL_TEXT_WORKFLOW_EXAMPLE, LOCAL_RESEARCH_SET_EXAMPLE, LOCAL_PACKAGE_EXAMPLE } from '../src/zero/intelligence/localStudioCommand.ts';
+import { executeLocalStudioCommand, verifyLocalStudioPackage, LOCAL_IMAGE_LIMIT, type LocalStudioOutcome, type LocalStudioProgress } from '../src/zero/studio/localStudioAssistant.ts';
 import { readTextFiles, type TextSource } from '../src/zero/studio/localTextWorkbench.ts';
 import { MAX_STUDIO_AUDIO_BYTES } from '../lib/localAudioEditor.ts';
 import { triggerBrowserDownload } from '../lib/videoExport.ts';
@@ -55,6 +55,8 @@ export function LocalStudioAssistant({ initialCommand = '' }: { initialCommand?:
     if (!token) return;
     tokenRef.current = token; setBusy(true); setCancelling(false); invalidate();
     reportTask?.({ state: 'running', label: 'Lokaler Auftrag · Eingabe prüfen', percent: 0, cancel: () => requestCancel(token) });
+    const stopWatching = watchStudioBackground(() => requestCancel(token));
+    token.signal.addEventListener('abort', stopWatching, { once: true });
     try {
       await work(token);
       if (owner.owns(token)) reportTask?.({ state: 'ready', label: 'Lokale Ausführung abgeschlossen · Ergebnisse im Studio', percent: 100 });
@@ -62,6 +64,8 @@ export function LocalStudioAssistant({ initialCommand = '' }: { initialCommand?:
     catch (error) {
       if (owner.owns(token)) { setProblem(message(error)); reportTask?.({ state: 'interrupted', label: 'Lokaler Auftrag nicht abgeschlossen · Eingabe im Studio prüfen', percent: 0 }); }
     } finally {
+      stopWatching();
+      token.signal.removeEventListener('abort', stopWatching);
       if (owner.finish(token)) {
         if (token.signal.aborted) { setOutcome(undefined); setProgress(undefined); setNotice('Lokaler Auftrag abgebrochen.'); reportTask?.({ state: 'interrupted', label: 'Lokaler Auftrag abgebrochen', percent: 0 }); }
         tokenRef.current = null; setBusy(false); setCancelling(false);
@@ -107,6 +111,21 @@ export function LocalStudioAssistant({ initialCommand = '' }: { initialCommand?:
       if (lease.current.owns(token)) { setOutcome(result); setProgress(undefined); }
     });
   }
+  async function importPackage(event: ChangeEvent<HTMLInputElement>) {
+    const selected = Array.from(event.target.files ?? []);
+    event.target.value = '';
+    if (!selected.length || busy) return;
+    await runOperation(async token => {
+      const result = await verifyLocalStudioPackage(selected, {
+        signal: token.signal,
+        onProgress: next => { if (lease.current.owns(token)) {
+          setProgress(next);
+          reportTask?.({ state: 'running', label: next.current, percent: 0, cancel: () => requestCancel(token) });
+        } },
+      });
+      if (lease.current.owns(token)) { setOutcome(result); setProgress(undefined); }
+    });
+  }
   function clear() {
     if (busy) return;
     setSources([]); setAudio(undefined); setImage(undefined); setCommand(''); invalidate();
@@ -114,7 +133,8 @@ export function LocalStudioAssistant({ initialCommand = '' }: { initialCommand?:
   return <section aria-label="ZERO lokaler Assistent" className="zero-surface space-y-4 p-4 sm:p-5">
     <header className="space-y-1">
       <h2 className="text-base font-semibold text-white">ZERO LOCAL INTELLIGENCE</h2>
-      <p className="text-xs leading-relaxed text-slate-400">Ein Befehl, mehrere lokale Werkzeuge. Regelbasierte Ausführung ohne Modellanfragen, Websuche, Server-Speicherung oder Zugriff auf Projektgedächtnis. Nur hier ausgewählte Dateien werden verarbeitet. Entwürfe im Arbeitsspeicher sind nicht dauerhaft; sichere fertige Dateien vor dem Moduswechsel.</p>
+      <p className="text-xs leading-relaxed text-slate-400">Regelbasierte Werkzeuge für ausdrücklich ausgewählte Dateien. Keine KI-Inferenz, Websuche, Server-Speicherung oder Projektgedächtnis. Ein Paket verbindet mehrere Studioaufträge und gibt erst nach vollständiger Prüfung Dateien mit SHA-256-Nachweis aus.</p>
+      <p className="text-xs leading-relaxed text-slate-400">Musik kann direkt im Audio-Zielformat ausgegeben werden. Gespeicherte Pakete lassen sich ohne Neuproduktion prüfen; nur Text-Auftragsstände erlauben die Wiederaufnahme einer Ausführung. Lokale Entwürfe vor dem Moduswechsel sichern.</p>
     </header>
     <div className="grid gap-3 sm:grid-cols-3">
       <label className="min-w-0 text-xs text-slate-300">Text / Code (1–8 Dateien)
@@ -135,7 +155,7 @@ export function LocalStudioAssistant({ initialCommand = '' }: { initialCommand?:
       <LocalArtifactPicker kind="image" disabled={busy} onSelect={entry => { invalidate(); setImage(new File([entry.blob], entry.name, { type: entry.blob.type })); }} />
     </div>
     <div className="flex flex-wrap gap-2" aria-label="Lokale Befehlsbeispiele">
-      {LOCAL_COMMAND_EXAMPLES.map(example => <button key={example} type="button" className={button} disabled={busy} onClick={() => updateCommand(example)}>{example.split('\n')[0]}{example.includes('\n') ? ' …' : ''}</button>)}
+      {[...LOCAL_COMMAND_EXAMPLES, LOCAL_TEXT_WORKFLOW_EXAMPLE, LOCAL_RESEARCH_SET_EXAMPLE, LOCAL_PACKAGE_EXAMPLE].map(example => <button key={example} type="button" className={button} disabled={busy} onClick={() => updateCommand(example)}>{example === LOCAL_PACKAGE_EXAMPLE ? 'Paket: Musik + Audio' : example.split('\n')[0]}{example.includes('\n') ? ' …' : ''}</button>)}
     </div>
     <form className="space-y-2" onSubmit={event => void submit(event)}>
       <label className="block text-xs text-slate-300" htmlFor="zero-local-command">Lokaler Auftrag</label>
@@ -146,6 +166,10 @@ export function LocalStudioAssistant({ initialCommand = '' }: { initialCommand?:
         <button type="button" disabled={busy} className={button} onClick={clear}>Lokale Daten leeren</button>
       </div>
     </form>
+    <label className="block text-xs text-slate-300">Gespeichertes Paket erneut prüfen (Nachweis und alle Dateien auswählen)
+      <input aria-label="Gespeichertes lokales Paket" type="file" multiple disabled={busy} onChange={event => void importPackage(event)} className="mt-1 block w-full min-w-0 text-xs" />
+      <span className="block text-slate-400">Prüft die vorhandenen Dateien, startet keine Produktion und gibt Medien nicht automatisch frei.</span>
+    </label>
     {busy && <div role="status" className="text-sm text-slate-300">
       {cancelling ? 'Abbruch angefordert. Laufender Browser-Schritt wird beendet; sein Ergebnis wird verworfen.' : progress?.current ?? 'Lokale Eingabe wird gelesen …'}
       {progress?.completed.map(label => <div key={label} className="mt-1 text-xs text-emerald-300">✓ {label}</div>)}
@@ -155,6 +179,7 @@ export function LocalStudioAssistant({ initialCommand = '' }: { initialCommand?:
     {outcome && <section aria-label="Lokales Auftragsergebnis" className="space-y-3 rounded-xl border border-white/10 p-3">
       <p role="status" className="text-sm text-emerald-300">{outcome.summary}</p>
       <div className="space-y-1 text-xs text-slate-300">{outcome.completed.map(label => <div key={label}>✓ {label}</div>)}</div>
+      <ShareLocalArtifactBatch files={outcome.files} disabled={busy} />
       {outcome.files.map(file => <div key={file.fileName} className="space-y-2 border-t border-white/10 pt-2">
         <p className="break-all text-xs text-slate-300">{file.fileName} · {file.blob.size.toLocaleString('de-DE')} Bytes</p>
         {file.preview !== undefined && <pre className="max-h-60 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-black/20 p-2 text-xs text-slate-200">{file.preview}{file.blob.size > new TextEncoder().encode(file.preview).length ? '\n… Vorschau gekürzt; Download vollständig.' : ''}</pre>}

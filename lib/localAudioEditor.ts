@@ -44,6 +44,7 @@ export interface StudioAudioResult {
   frames: number;
   appliedGainDb: number;
   gainLimited: boolean;
+  quality?: StudioAudioQualityReport;
 }
 
 function invalidWav(): Error { return new Error('Nur vollständige PCM16-WAV-Dateien (Mono/Stereo, 8–48 kHz, bis 60 Sekunden) werden lokal unterstützt.'); }
@@ -196,4 +197,108 @@ export async function renderStudioAudioEdit(source: StudioPcmAudio, edit: Studio
   const stats = analyzeStudioAudio({ frames, sampleRate, channels: output });
   return { blob, stats: { ...stats, ...verified, clippedSamples: 0 }, sampleRate, channels, frames,
     appliedGainDb: audioGainToDb(gain), gainLimited: gain < desiredGain - 1e-8 };
+}
+
+// A measured technical preparation profile, not declipping, denoising or
+// restoration of speech. Keep independent channels unless mono is requested.
+export const STUDIO_DC_LIMIT = .01;
+export const STUDIO_MONO_RETENTION_LIMIT = .1;
+export interface StudioAudioQuality {
+  peak: number;
+  dc: readonly number[];
+  acRms: number;
+  monoRetention: number;
+  clippedSamples: number;
+}
+export interface StudioAudioQualityReport {
+  before: StudioAudioQuality;
+  after: StudioAudioQuality;
+  repairs: readonly ('dc' | 'headroom' | 'container' | 'rate' | 'mono')[];
+  reused: boolean;
+}
+export function inspectStudioAudioQuality(source: StudioPcmAudio): StudioAudioQuality {
+  assertPcm(source);
+  const sums = source.channels.map(() => 0), squares = source.channels.map(() => 0);
+  let peak = 0, clippedSamples = 0, monoSquares = 0;
+  const count = source.channels.length;
+  for (let i = 0; i < source.frames; i++) {
+    let mixed = 0;
+    for (let ch = 0; ch < count; ch++) {
+      const sample = source.channels[ch][i];
+      if (!Number.isFinite(sample) || Math.abs(sample) > 1) throw invalidWav();
+      sums[ch] += sample; squares[ch] += sample * sample; mixed += sample / count;
+      peak = Math.max(peak, Math.abs(sample));
+      if (sample <= -1 || sample >= 32767 / 32768) clippedSamples++;
+    }
+    monoSquares += mixed * mixed;
+  }
+  const dc = sums.map(sum => sum / source.frames);
+  const acRms = Math.sqrt(squares.reduce((sum, square, ch) => sum + Math.max(0, square / source.frames - dc[ch] ** 2), 0) / count);
+  const monoMean = dc.reduce((sum, mean) => sum + mean, 0) / count;
+  const monoRms = Math.sqrt(Math.max(0, monoSquares / source.frames - monoMean ** 2));
+  return { peak, dc, acRms, monoRetention: acRms > 0 ? Math.min(1, monoRms / acRms) : 0, clippedSamples };
+}
+
+/** Full-file, opt-in quality copy. Refuse missing signal or saturated samples:
+ * attenuation cannot recover clipped waveforms. DC mean removal is bounded,
+ * and no unrequested amplification, channel substitution or phase flip occurs.
+ * Existing PCM encoder/resampler and canonical signal check remain authoritative. */
+export async function prepareStudioQualityAudio(blob: Blob, options: { mono?: boolean; exportRate?: StudioAudioExportRate } = {}, signal?: AbortSignal): Promise<StudioAudioResult & { quality: StudioAudioQualityReport }> {
+  signal?.throwIfAborted();
+  if ((options.mono !== undefined && typeof options.mono !== 'boolean') ||
+      (options.exportRate !== undefined && !STUDIO_AUDIO_EXPORT_RATES.includes(options.exportRate))) throw new Error('Ungültiges Qualitätsprofil.');
+  const source = await readStudioPcmWav(blob);
+  signal?.throwIfAborted();
+  const before = inspectStudioAudioQuality(source);
+  if (before.clippedSamples) throw new Error('Vollpegel-Samples erkannt. Abgeschnittene Spitzen lassen sich nicht zuverlässig rekonstruieren.');
+  if (before.acRms < .001) throw new Error('Kein ausreichendes wechselndes Audiosignal für eine Qualitätskopie.');
+  const mono = options.mono === true && source.channels.length === 2;
+  if (mono && before.monoRetention < STUDIO_MONO_RETENTION_LIMIT) throw new Error('Mono-Mix würde das Signal weitgehend auslöschen. Stereo beibehalten; keine automatische Phasenkorrektur.');
+  const sampleRate = options.exportRate ?? source.sampleRate;
+  const channels = mono || source.channels.length === 1 ? 1 : 2;
+  const frames = Math.floor(source.frames * (sampleRate / source.sampleRate));
+  const repairs: StudioAudioQualityReport['repairs'][number][] = [];
+  const needsDc = before.dc.some(mean => Math.abs(mean) >= STUDIO_DC_LIMIT);
+  if (needsDc) repairs.push('dc');
+  if (before.peak > PEAK_CEILING + 1 / 32768) repairs.push('headroom');
+  if (sampleRate !== source.sampleRate) repairs.push('rate');
+  if (mono) repairs.push('mono');
+  // The canonical checker also validates every channel's real signal. A valid
+  // noncanonical RIFF (e.g. padded metadata) can be re-encoded as plain PCM.
+  const canonical = blob.type === 'audio/wav' ? blob : blob.slice(0, blob.size, 'audio/wav');
+  const header = new Uint8Array(await canonical.slice(0, 44).arrayBuffer());
+  const tag = (offset: number, name: string) => [...name].every((char, i) => header[offset + i] === char.charCodeAt(0));
+  const canonicalLayout = canonical.size === 44 + source.frames * source.channels.length * 2 && tag(12, 'fmt ') && tag(36, 'data');
+  if (!canonicalLayout) repairs.push('container');
+  signal?.throwIfAborted();
+  if (!repairs.length) {
+    const checked = await inspectGeneratedStudioWav(canonical, { frames, channels, sampleRate });
+    signal?.throwIfAborted();
+    return { blob: canonical, stats: { ...analyzeStudioAudio(source), ...checked }, sampleRate, channels, frames,
+      appliedGainDb: 0, gainLimited: false, quality: { before, after: before, repairs, reused: true } };
+  }
+
+  let corrected = source, preGain = 1;
+  if (needsDc) {
+    const centered = source.channels.map((channel, ch) => Float32Array.from(channel, sample => sample - before.dc[ch]));
+    let peak = 0;
+    for (const channel of centered) for (const sample of channel) peak = Math.max(peak, Math.abs(sample));
+    // renderStudioAudioEdit requires finite, unit-range inputs. Scale all
+    // channels equally before its existing peak guard rather than clip them.
+    preGain = Math.min(1, 1 / peak);
+    if (preGain < 1) for (const channel of centered) for (let i = 0; i < channel.length; i++) channel[i] *= preGain;
+    corrected = { ...source, channels: centered };
+  }
+  signal?.throwIfAborted();
+  const rendered = await renderStudioAudioEdit(corrected, { ...defaultStudioAudioEdit(corrected), mono, exportRate: options.exportRate }, signal);
+  const decoded = await readStudioPcmWav(rendered.blob);
+  signal?.throwIfAborted();
+  const after = inspectStudioAudioQuality(decoded);
+  if (decoded.frames !== frames || decoded.sampleRate !== sampleRate || decoded.channels.length !== channels || after.clippedSamples ||
+      after.peak > PEAK_CEILING + 1 / 32768 || after.acRms < .001 || after.dc.some(mean => Math.abs(mean) >= STUDIO_DC_LIMIT + 2 / 32768)) {
+    throw new Error('Qualitätskopie hat die erneute Signal- oder Formatprüfung nicht bestanden. Original bleibt erhalten.');
+  }
+  if ((rendered.gainLimited || preGain < 1) && !repairs.includes('headroom')) repairs.push('headroom');
+  return { ...rendered, appliedGainDb: rendered.appliedGainDb + audioGainToDb(preGain), gainLimited: rendered.gainLimited || preGain < 1,
+    quality: { before, after, repairs, reused: false } };
 }

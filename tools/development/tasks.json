@@ -229,6 +229,7 @@
         "tests/captionPauseSnap.test.mjs",
         "lib/localImageProcessor.ts",
         "lib/localImageExport.ts",
+        "lib/localModelTypeSuite.ts",
         "tests/localImageProcessor.test.ts",
         "lib/technicalImageGrade.ts",
         "lib/vendor/hyperframes/mediaGradeStats.ts",

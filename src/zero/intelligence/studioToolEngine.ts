@@ -2,11 +2,11 @@ import { compileProductionGraph } from '../../../lib/productionGraph.ts';
 import { readSpeechTurns, sceneSpeechText } from '../../../lib/sceneSpeech.ts';
 import { isSceneAmbience, planSceneSound, renderSceneSound, resolveSceneSounds, SCENE_SOUND_DURATION_SEC, SCENE_SOUND_SAMPLE_RATE } from '../../../lib/sceneSound.ts';
 import { createVideoFramePlan, VIDEO_EXPORT_FPS } from '../../../lib/videoFramePlan.ts';
-import { buildVideoSubtitleCues, videoSubtitlesToSrt } from '../../../lib/videoSubtitles.ts';
+import { buildVideoSubtitleCues, videoSubtitlesToSrt, inspectStudioSrt } from '../../../lib/videoSubtitles.ts';
 import { audioBufferToWavBlob } from '../../../lib/localAudioSynth.ts';
-import { assertZeroGpuPcmWav } from '../../../lib/zeroGpuContracts.ts';
+import { inspectGeneratedStudioWav } from '../../../lib/studioWavQuality.ts';
 import { projectKnowledge, ownsKnowledge } from '../memory/knowledgeAccess.ts';
-import { projectResearchQuery, researchProjectMemory } from '../memory/lexicalSearch.ts';
+import { MAX_RESEARCH_BATCH_REFS, RESEARCH_BATCH_HEADER, projectResearchBatchQuery, projectResearchQuery, researchProjectBatch, researchProjectMemory } from '../memory/lexicalSearch.ts';
 import type { AutomationArtifact, MemoryEntry, StudioProject } from '../../types/zero.ts';
 
 export interface StudioToolContext {
@@ -125,6 +125,20 @@ const tools = {
     return { summary: 'Berechtigtes Projektwissen durchsucht. Der Bericht enthält belegte Ausschnitte.',
       artifact: { format: 'txt', ...report } };
   }, ({ query }) => Boolean(projectResearchQuery(query)), 'txt'),
+  'memory.research-batch': localTool(({ project, principalId, projects = [project], memories, query }) => {
+    const confirmed = projectResearchBatchQuery(query);
+    if (!confirmed) throw new StudioToolFailure('unavailable', 'Kombinierter Suchauftrag fehlt.');
+    const report = researchProjectBatch(projectKnowledge(memories, projects, principalId, project.id), confirmed);
+    return { summary: 'Kombinierte Projektrecherche ausgeführt. Quellenprüfung folgt.', artifact: { format: 'txt', ...report } };
+  }, ({ query }) => Boolean(projectResearchBatchQuery(query)), 'txt'),
+  'evolution.research-check': localTool(({ project, principalId, projects = [project], memories, dependencies }) => {
+    const artifact = dependencies?.get('research');
+    const visible = new Map(projectKnowledge(memories, projects, principalId, project.id).map(entry => [entry.id, entry.version ?? 1]));
+    if (!studioToolAcceptsArtifact('memory.research-batch', artifact) || !artifact.memoryRefs?.every(ref => visible.get(ref.id) === ref.version)) {
+      throw new StudioToolFailure('quality', 'Recherchequellen konnten nicht bestätigt werden.');
+    }
+    return { summary: 'Versionierte Quellen und Freigaben geprüft. Keine externe Recherche oder KI-Inferenz.' };
+  }),
   'audio.scene-sfx': localTool(async ({ project }) => {
     // Reuse the production compositor's authored cue parser and deterministic PCM source.
     for (const scene of project.scenes) {
@@ -149,11 +163,24 @@ const tools = {
     }
     const bytes = Uint8Array.from(atob(artifact.text), char => char.charCodeAt(0));
     try {
-      await assertZeroGpuPcmWav(new Blob([bytes], { type: 'audio/wav' }), 2, 'WAV-Signal konnte nicht bestätigt werden.', true);
+      if (btoa(String.fromCharCode(...bytes)) !== artifact.text) throw new Error('Nicht kanonische WAV-Kodierung.');
+      await inspectGeneratedStudioWav(new Blob([bytes], { type: 'audio/wav' }), {
+        frames: SCENE_SOUND_SAMPLE_RATE * SCENE_SOUND_DURATION_SEC, channels: 1, sampleRate: SCENE_SOUND_SAMPLE_RATE,
+      });
     } catch (error) {
       throw new StudioToolFailure('quality', 'WAV-Signal konnte nicht bestätigt werden.', error);
     }
     return { summary: 'WAV-Container, PCM-Zeitgrenze und hörbares Signal geprüft.' };
+  }),
+  'evolution.assets-check': localTool(async input => {
+    const subtitles = input.dependencies?.get('subtitles');
+    const expected = await executeStudioTool('video.subtitles', input);
+    if (!studioToolAcceptsArtifact('video.subtitles', subtitles) || !expected.artifact ||
+        subtitles.text !== expected.artifact.text) {
+      throw new StudioToolFailure('quality', 'SRT stimmt nicht mit dem bestätigten Szenenplan überein.');
+    }
+    await executeStudioTool('evolution.wav-check', input);
+    return { summary: 'SRT-Entwurf und WAV-Einzelgeräusch gemeinsam geprüft. Kein fertiger Film oder Sprachmix.' };
   }),
   'evolution.review': localTool(() =>
     ({ summary: 'Szenenplan, Medieneinträge und Projektwissen geprüft. Wiedergabe und Export brauchen eine eigene Abnahme.' })),
@@ -170,19 +197,24 @@ export function isStudioTool(id: unknown): id is StudioToolId {
 export function validStudioArtifact(artifact: unknown): artifact is AutomationArtifact {
   if (!artifact || typeof artifact !== 'object') return false;
   const { text, format, memoryRefs } = artifact as Partial<AutomationArtifact>;
-  if (memoryRefs !== undefined && (format !== 'txt' || !Array.isArray(memoryRefs) || memoryRefs.length > 5 ||
-      memoryRefs.some(ref => !ref || typeof ref.id !== 'string' || ref.id.length > 128 ||
-        !Number.isSafeInteger(ref.version) || ref.version < 1))) return false;
   if (typeof text !== 'string') return false;
+  const batch = format === 'txt' && text.startsWith(RESEARCH_BATCH_HEADER);
+  if (batch && !Array.isArray(memoryRefs)) return false;
+  if (memoryRefs !== undefined && (format !== 'txt' || !Array.isArray(memoryRefs) || memoryRefs.length > (batch ? MAX_RESEARCH_BATCH_REFS : 5) ||
+      Array.from(memoryRefs).some(ref => !ref || typeof ref.id !== 'string' || ref.id.length > 128 ||
+        !Number.isSafeInteger(ref.version) || ref.version < 1))) return false;
+  if (batch && (memoryRefs!.some(ref => !ref.id) || new Set(memoryRefs!.map(ref => ref.id)).size !== memoryRefs!.length)) return false;
   if (format === 'wav') return text.length <= 72 * 1024 && text.startsWith('UklGR') &&
     text.length % 4 === 0 && /^[A-Za-z0-9+/]+={0,2}$/u.test(text);
   if (text.length > MAX_ARTIFACT_BYTES || new TextEncoder().encode(text).length > MAX_ARTIFACT_BYTES) return false;
-  if (format === 'txt') return text.startsWith('Lokale Projektrecherche\n\nSuchbegriff: ');
-  return format === 'srt' && /^1\r?\n\d{2}:\d{2}:\d{2},\d{3} --> /u.test(text);
+  if (format === 'txt') return batch || text.startsWith('Lokale Projektrecherche\n\nSuchbegriff: ');
+  if (format !== 'srt') return false;
+  try { inspectStudioSrt(text); return true; } catch { return false; }
 }
 
 export function studioToolAcceptsArtifact(id: StudioToolId, artifact: unknown): artifact is AutomationArtifact {
-  return validStudioArtifact(artifact) && isStudioTool(id) && tools[id].artifactFormat === artifact.format;
+  return validStudioArtifact(artifact) && isStudioTool(id) && tools[id].artifactFormat === artifact.format &&
+    (artifact.format !== 'txt' || (id === 'memory.research-batch') === artifact.text.startsWith(RESEARCH_BATCH_HEADER));
 }
 
 /** Durable dispatch admits only known, replay-safe tools at zero cost. */

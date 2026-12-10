@@ -1,4 +1,5 @@
 import type { AutomationArtifact, ChatMessage, MemoryEntry, MemoryRevision, MemoryType, StudioProject } from '../../types/zero.ts';
+import { RESEARCH_BATCH_HEADER } from './lexicalSearch.ts';
 
 const legacyOwner = 'admin:primary';
 const memoryTypes = new Set<MemoryType>([
@@ -99,7 +100,7 @@ export function reviseKnowledge(entry: MemoryEntry, patch: Pick<MemoryEntry,
 }
 
 export function isCurrentKnowledgeReport(artifact: AutomationArtifact | undefined, visible: ReadonlyMap<string, number>): boolean {
-  return artifact?.format === 'txt' && Array.isArray(artifact.memoryRefs) &&
+  return artifact?.format === 'txt' && typeof artifact.text === 'string' && !artifact.text.startsWith(RESEARCH_BATCH_HEADER) && Array.isArray(artifact.memoryRefs) &&
     artifact.memoryRefs.length <= 5 && artifact.memoryRefs.every(ref => ref && visible.get(ref.id) === ref.version);
 }
 

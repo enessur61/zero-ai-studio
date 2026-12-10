@@ -1,9 +1,17 @@
+import { useEffect, useRef, useState } from 'react';
+import type { AutomationArtifact, StudioDeliverySummary, StudioWorkspaceTask } from '../../types/zero.ts';
+import { apiRequest } from '../../../lib/api.ts';
+import { triggerBrowserDownload } from '../../../lib/videoExport.ts';
+import { StudioOperationLease, watchStudioBackground } from '../kernel/studioOperationLease.ts';
+import { materializeStudioDelivery, readStudioDeliveryList, readStudioWorkspaceTasks, type LocalArtifactShelf } from '../studio/localArtifactShelf.ts';
+import { useStudioFusion } from './StudioFusion.tsx';
 import type { KernelTasks, TaskSource } from '../kernel/taskRegistry.ts';
 import { taskProgress, taskRows } from '../kernel/taskRegistry.ts';
 
 export function TaskCenter({ tasks, onOpen, onResumeDirector, directResumeReady = false }: { tasks: KernelTasks; onOpen: (source: TaskSource, resumeProjectId?: string) => void; onResumeDirector?: (projectId:string) => void; directResumeReady?: boolean }) {
   const rows = taskRows(tasks);
-  if (!rows.length) return null;
+  const shelf = useStudioFusion()?.shelf;
+  if (!rows.length && !shelf) return null;
   return (
     <section aria-label="ZERO TASK CENTER" className="zero-surface mb-4 space-y-3 p-3 sm:p-4">
       <header className="flex items-center justify-between gap-2">
@@ -41,6 +49,134 @@ export function TaskCenter({ tasks, onOpen, onResumeDirector, directResumeReady 
           </div>
         );
       })}
+      {shelf && <PersistentDeliveryPanel shelf={shelf} />}
     </section>
   );
+}
+
+const deliveryButton = 'zero-action min-h-[44px] rounded-lg border border-white/10 px-3 text-xs text-slate-200 disabled:opacity-50';
+const deliveryNames: Record<StudioDeliverySummary['kind'], string> = {
+  'studio-assets-v1': 'Produktionspaket', 'scene-sfx-v1': 'Szenengeräusch', 'project-research-batch-v1': 'Kombinierte Recherche',
+};
+
+/** Explicit refresh only: no idle polling, no implicit generation, no report
+ * content retained in React state. Every file action revalidates on the server. */
+function PersistentDeliveryPanel({ shelf }: { shelf: LocalArtifactShelf }) {
+  const [results, setResults] = useState<StudioDeliverySummary[] | null>(null);
+  const [tasks, setTasks] = useState<StudioWorkspaceTask[] | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState('');
+  const lease = useRef(new StudioOperationLease()).current;
+  useEffect(() => {
+    lease.mount(); setResults(null); setTasks(null); setBusy(false); setNotice('');
+    return () => lease.dispose();
+  }, [lease, shelf]);
+
+  async function perform(action: (token: AbortController, current: () => boolean) => Promise<void>) {
+    if (!shelf.isOpen()) return;
+    const token = lease.begin();
+    if (!token) return;
+    const current = () => lease.owns(token) && shelf.isOpen();
+    const unwatch = watchStudioBackground(() => token.abort());
+    token.signal.addEventListener('abort', unwatch, { once: true });
+    setBusy(true); setNotice('');
+    try { await action(token, current); }
+    catch (error) {
+      if (current()) {
+        setResults(null); setTasks(null);
+        setNotice(error instanceof Error ? error.message : 'Resultat konnte nicht bestätigt werden.');
+      }
+    } finally {
+      unwatch(); token.signal.removeEventListener('abort', unwatch);
+      if (lease.finish(token) && shelf.isOpen()) {
+        setBusy(false);
+        if (token.signal.aborted) { setResults(null); setTasks(null); setNotice('Anfrage unterbrochen. Aktuellen Auftragsstand erneut abrufen.'); }
+      }
+    }
+  }
+  function refresh() {
+    void perform(async (token, current) => {
+      const response = await apiRequest<{ deliveries: unknown }>('/api/automation/deliveries', { cache: 'no-store', signal: token.signal });
+      const list = readStudioDeliveryList(response.deliveries);
+      if (current()) setResults(list);
+    });
+  }
+  function refreshTasks() {
+    void perform(async (token, current) => {
+      const response = await apiRequest<{ tasks: unknown }>('/api/automation/workspace', { cache: 'no-store', signal: token.signal });
+      const list = readStudioWorkspaceTasks(response.tasks);
+      if (current()) setTasks(list);
+    });
+  }
+  function control(task: StudioWorkspaceTask, action: 'cancel' | 'retry' | 'resume') {
+    if (action === 'cancel' ? !task.canCancel : action === 'resume' ? !task.canResume : !task.recovery) return;
+    void perform(async (token, current) => {
+      const response = await apiRequest<{ runId: unknown; tasks: unknown }>(`/api/automation/${encodeURIComponent(task.runId)}/control`, {
+        method: 'POST', cache: 'no-store', signal: token.signal,
+        body: JSON.stringify({ action, revision: task.revision, confirmed: true }),
+      });
+      const list = readStudioWorkspaceTasks(response.tasks);
+      const changed = list.find(item => item.runId === response.runId);
+      if (!changed || (action === 'cancel' ? changed.runId !== task.runId || changed.status !== 'abgebrochen'
+        : action === 'resume' ? changed.runId !== task.runId : changed.recoverySourceId !== task.runId || changed.runId === task.runId)) throw new Error('Auftragsantwort konnte nicht bestätigt werden. Bitte aktualisieren.');
+      if (current()) {
+        setTasks(list); setResults(null);
+        setNotice(action === 'retry' ? 'Wiederaufnahme eingeplant. Der ursprüngliche Auftrag bleibt erhalten. Status ausdrücklich aktualisieren.' : action === 'resume' ? 'Gespeicherte Ausführung angefordert. Aktuellen Status ausdrücklich aktualisieren.' : 'Lokaler Auftrag abgebrochen. Keine Teilresultate freigegeben.');
+      }
+    });
+  }
+  function deliver(result: StudioDeliverySummary, format: AutomationArtifact['format'], mode: 'download' | 'share' | 'prepare') {
+    void perform(async (token, current) => {
+      const response = await apiRequest<{ delivery: unknown }>(`/api/automation/${encodeURIComponent(result.runId)}/delivery`, { cache: 'no-store', signal: token.signal });
+      if (!current()) return;
+      const files = await materializeStudioDelivery(result, response.delivery, token.signal);
+      const file = files.find(item => item.format === format);
+      if (!file) throw new Error('Bestätigte Datei fehlt.');
+      if (!current()) return;
+      if (mode !== 'download') {
+        if (format !== 'wav') throw new Error('Nur WAV-Medien können lokal freigegeben werden.');
+        const published = mode === 'prepare' ? await shelf.prepareDeliveryAudio(file, token.signal)
+          : await shelf.publish({ source: 'brain', name: file.name, blob: file.blob, deliveryOrigin: file.origin }, token.signal);
+        if (current()) setNotice(mode === 'prepare' ? published.reused ? 'Vorhandene 48-kHz-Mono-Kopie wiederverwendet.'
+          : '48-kHz-Mono-Kopie lokal bereit. Original bleibt unverändert. Im Zielstudio ausdrücklich übernehmen.'
+          : published.reused ? 'Bestätigte Medienkopie wiederverwendet.' : 'WAV mit Projektherkunft lokal freigegeben. Im Zielstudio ausdrücklich übernehmen.');
+      } else {
+        triggerBrowserDownload(file.blob, file.name);
+        if (current()) setNotice('Dateiübergabe angefordert.');
+      }
+    });
+  }
+  return <details className="space-y-2 border-t border-white/10 pt-2" aria-label="Gespeicherte Produktionsresultate">
+    <summary className="cursor-pointer text-xs font-medium text-slate-200">Persistente Aufträge und Produktionsresultate {results ? `· ${results.length} Resultate` : ''}</summary>
+    <p className="text-xs text-slate-400">Lokale SRT-/WAV-Pakete, adaptive Szenengeräusche und kombinierte Recherche. Status nur auf ausdrücklichen Abruf; keine Hintergrundabfragen. Ein Folgeauftrag übernimmt gültige Schritte, ohne den ursprünglichen Auftrag zu überschreiben.</p>
+    <button type="button" className={deliveryButton} disabled={busy} onClick={refreshTasks}>{tasks ? 'Aufträge aktualisieren' : 'Aufträge abrufen'}</button>
+    {tasks?.length === 0 && <p className="text-xs text-slate-400">Keine lokalen Aufträge in dieser Übersicht.</p>}
+    {tasks?.map(task => <div key={task.runId} className="space-y-1 rounded-lg border border-white/10 p-2">
+      <p className="break-words text-xs font-medium text-slate-200">{deliveryNames[task.kind]} · {task.projectTitle} · Version {task.projectVersion}</p>
+      <p className="text-xs text-slate-400">{task.status} · {task.completedSteps}/{task.totalSteps} Schritte als erfolgreich gespeichert{task.current ? '' : ' · Quellenstand geändert'}</p>
+      {task.recoverySourceId && <p className="text-xs text-slate-300">Folgeauftrag · {task.recoveryRetainedSteps} Prüfpunkte übernommen</p>}
+      {task.recoverySuccessorId && <p className="text-xs text-slate-400">Wiederaufnahme bereits angefordert.</p>}
+      {task.canResume && <button type="button" className={deliveryButton} disabled={busy} onClick={() => control(task, 'resume')}>Gespeicherten Ablauf fortsetzen</button>}
+      {task.canCancel && <button type="button" className={deliveryButton} disabled={busy} onClick={() => control(task, 'cancel')}>Persistenten Auftrag anhalten</button>}
+      {task.recovery && <div className="space-y-1">
+        <p className="text-xs text-slate-400">{task.recovery.retainedSteps} Prüfpunkte übernehmen · {task.recovery.remainingSteps} Schritte ausführen. Einmaliger lokaler Folgeauftrag.</p>
+        <button type="button" className={deliveryButton} disabled={busy} onClick={() => control(task, 'retry')}>Fehlende Schritte erneut starten</button>
+      </div>}
+    </div>)}
+    <p className="text-xs text-slate-400">Nur bestätigte Resultate der aktuellen Projektversion. Jeder Abruf prüft Projekt, Datei und gegebenenfalls Wissensfreigaben erneut. Keine Neuproduktion.</p>
+    <button type="button" className={deliveryButton} disabled={busy} onClick={refresh}>{results ? 'Resultate aktualisieren' : 'Resultate abrufen'}</button>
+    {busy && <p role="status" className="text-xs text-slate-400">Resultate werden geprüft …</p>}
+    {results?.length === 0 && <p className="text-xs text-slate-400">Keine aktuell bestätigten Resultate vorhanden.</p>}
+    {results?.map(result => <div key={result.runId} className="space-y-1 rounded-lg border border-white/10 p-2">
+      <p className="break-words text-xs font-medium text-slate-200">{deliveryNames[result.kind]} · {result.projectTitle} · Version {result.projectVersion}</p>
+      <p className="break-words text-xs text-slate-400">{result.files.map(file => `${file.format.toUpperCase()} ${(file.byteLength / 1024).toFixed(1)} KiB`).join(' · ')}</p>
+      <div className="flex flex-wrap gap-2">
+        {result.files.map(file => <button key={file.format} type="button" className={deliveryButton} disabled={busy} onClick={() => deliver(result, file.format, 'download')}>{file.format.toUpperCase()} speichern</button>)}
+        {result.files.some(file => file.format === 'wav') && <button type="button" className={deliveryButton} disabled={busy} onClick={() => deliver(result, 'wav', 'share')}>WAV lokal für Studios freigeben</button>}
+        {result.files.some(file => file.format === 'wav') && <button type="button" className={deliveryButton} disabled={busy} onClick={() => deliver(result, 'wav', 'prepare')}>48-kHz-Mono-Kopie vorbereiten</button>}
+      </div>
+    </div>)}
+    <p className="text-xs text-slate-400">Freigegebene WAVs sind lokale Arbeitskopien mit Herkunftsnachweis, keine automatisch gespeicherten Projektmedien. Die 48-kHz-Mono-Variante ist eine lokal geprüfte Qualitätskopie mit eigenem Dateihash. Gleichspannungsanteil und Spitzenpegelreserve werden geprüft; abgeschnittene Spitzen oder starke Mono-Auslöschung sperren die Kopie. Recherchetexte werden nur zum Download angefordert.</p>
+    {notice && <p role="status" className="break-words text-xs text-slate-300">{notice}</p>}
+  </details>;
 }

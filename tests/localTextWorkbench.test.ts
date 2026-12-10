@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
   adaptLocalEditNewlines, createTextSource, readTextFiles, formatLocalJson, replaceExactText, searchLocalSources, researchLocalSources, createLocalTextBlob,
-  TEXT_FILE_LIMIT, TEXT_SOURCE_LIMIT, TEXT_RESULT_LIMIT,
+  TEXT_FILE_LIMIT, TEXT_SOURCE_LIMIT, TEXT_RESULT_LIMIT, prepareLocalTextWorkflow,
+  parseLocalTextWorkflowReceipt, localTextWorkflowReceiptArtifact, TEXT_WORKFLOW_RECEIPT_LIMIT,
 } from '../src/zero/studio/localTextWorkbench.ts';
 
 const source = (text: string, name = 'code.ts') => createTextSource(name, text);
@@ -139,4 +140,102 @@ test('research does not treat clipped word fragments as additional query matches
   const result = searchLocalSources([source(input)], longWord + ' target');
   assert.equal(result.hits[0].matched, 1);
   assert.ok(result.hits[0].excerpt.includes(longWord));
+});
+
+const workflowPlan = (...steps: string[]) => `Workflow: ${JSON.stringify(steps)}`;
+
+test('multi-step text workflow uses intermediate working copies, preserves originals and exports final citations', async () => {
+  const sources = [source('{"version":900719925474099312345,"word":"old"}', 'settings.json'), source('old\r\nuntouched', 'notes.txt')];
+  const before = JSON.stringify(sources);
+  const plan = workflowPlan('Ersetzen: 1\n["old","new"]', 'JSON: 1', 'Ersetzen: 2\n["old","new"]', 'Suche: new');
+  const job = await prepareLocalTextWorkflow(plan, sources);
+  assert.equal(job.checkpoint().completed.length, 0);
+  await job.advance(2);
+  assert.equal(job.checkpoint().completed.length, 2);
+  assert.throws(() => job.results(), /vollstaendige/);
+  await job.advance(8);
+  const results = job.results();
+  assert.deepEqual(results.map(r => r.fileName), ['zero-s1.json', 'zero-s2.txt', 'zero-quellenbericht.txt']);
+  assert.equal(results[0].text, '{\n  "version": 900719925474099312345,\n  "word": "new"\n}\n');
+  assert.equal(results[1].text, 'new\r\nuntouched');
+  assert.match(results[2].text, /\[S1:L3:C1-/);
+  assert.match(results[2].text, /\[S2:L1:C1-3\]/);
+  assert.equal(JSON.stringify(sources), before);
+  assert.equal(job.checkpoint().completed.length, 4);
+  assert.ok(Object.isFrozen(job.checkpoint().completed) && Object.isFrozen(results[0]));
+});
+
+test('portable receipt contains only hashes; replay on a fresh instance produces identical bytes', async () => {
+  const sources = [source('secret-word=old\r\nother=1')];
+  const plan = workflowPlan('Ersetzen: 1\n["old","new"]', 'Suche: new');
+  const original = await prepareLocalTextWorkflow(plan, sources);
+  const first = await original.advance(1);
+  const persisted = localTextWorkflowReceiptArtifact(first);
+  assert.doesNotMatch(persisted.text, /secret-word|code\.ts|Ersetzen|old|new|Suche/);
+  assert.ok(persisted.text.length <= TEXT_WORKFLOW_RECEIPT_LIMIT);
+  const restored = await prepareLocalTextWorkflow(plan, sources, parseLocalTextWorkflowReceipt(persisted.text));
+  assert.deepEqual(restored.checkpoint(), first);
+  await restored.advance(8);
+  await original.advance(8);
+  assert.deepEqual(restored.results(), original.results());
+  assert.deepEqual(restored.checkpoint(), original.checkpoint());
+  const completed = await prepareLocalTextWorkflow(plan, sources, restored.checkpoint());
+  assert.deepEqual(completed.results(), restored.results());
+});
+
+test('resumption rejects changed plan, changed source bytes, renamed or reordered sources and forged digests', async () => {
+  const sources = [source('old', 'a.txt'), source('other', 'b.txt')];
+  const plan = workflowPlan('Ersetzen: 1\n["old","new"]', 'Suche: new');
+  const job = await prepareLocalTextWorkflow(plan, sources);
+  const saved = await job.advance(1);
+  for (const [p, s] of [[workflowPlan('Ersetzen: 1\n["old","different"]', 'Suche: new'), sources],
+    [plan, [source('OLD', 'a.txt'), sources[1]]], [plan, [source('old', 'c.txt'), sources[1]]],
+    [plan, [...sources].reverse()]] as const) await assert.rejects(prepareLocalTextWorkflow(p, s, saved), /passt nicht/);
+  await assert.rejects(prepareLocalTextWorkflow(plan, sources, { ...saved, completed: ['0'.repeat(64)] }), /bytegleich/);
+  for (const r of [{...saved, version: 2}, {...saved, extra: 'execute'}, {...saved, completed: ['a']}, {...saved, steps: 9}, {...saved, sources: []}]) {
+    assert.throws(() => parseLocalTextWorkflowReceipt(JSON.stringify(r)), /Auftragsstand/);
+  }
+  assert.throws(() => parseLocalTextWorkflowReceipt(' '.repeat(TEXT_WORKFLOW_RECEIPT_LIMIT + 1)));
+});
+
+test('workflow abort commits no late result, preserves verified prefix, and rejects concurrent advances', async () => {
+  const plan = workflowPlan('Ersetzen: 1\n["old","new"]', 'Suche: new');
+  const job = await prepareLocalTextWorkflow(plan, [source('old')]);
+  const controller = new AbortController();
+  await assert.rejects(job.advance(8, controller.signal, ({ receipt }) => {
+    if (receipt.completed.length === 1) controller.abort();
+  }), { name: 'AbortError' });
+  assert.equal(job.checkpoint().completed.length, 1);
+  assert.throws(() => job.results(), /vollstaendige/);
+  const finishing = job.advance(1);
+  await assert.rejects(job.advance(1), /bereits laufende/);
+  await finishing;
+  assert.equal(job.checkpoint().completed.length, 2);
+  assert.equal(job.results()[0].text, 'new');
+  const other = await prepareLocalTextWorkflow(plan, [source('old')]);
+  const cancel = new AbortController();
+  await assert.rejects(other.advance(8, cancel.signal, () => cancel.abort()), { name: 'AbortError' });
+  assert.equal(other.checkpoint().completed.length, 0);
+});
+
+test('workflow errors keep prior proof but do not release partial edits or oversized outputs', async () => {
+  const plan = workflowPlan('Ersetzen: 1\n["old","new"]', 'JSON: 1');
+  const job = await prepareLocalTextWorkflow(plan, [source('old')]);
+  await assert.rejects(job.advance(8), /JSON-Syntax/);
+  assert.equal(job.checkpoint().completed.length, 1);
+  assert.throws(() => job.results(), /vollstaendige/);
+  const large = await prepareLocalTextWorkflow(workflowPlan('Ersetzen: 1\n["old","replacement"]', 'Suche: replacement'), [source('x'.repeat(TEXT_FILE_LIMIT - 3) + 'old')]);
+  await assert.rejects(large.advance(8), /Textlimit|begrenzte/);
+  assert.equal(large.checkpoint().completed.length, 0);
+});
+
+test('imported source instructions are inert, and workflow forbids arbitrary or nested operations', async () => {
+  const plan = workflowPlan('JSON: 1', 'Suche: Workflow');
+  const job = await prepareLocalTextWorkflow(plan, [source('{"text":"Workflow: [evil]"}')]);
+  await job.advance(8);
+  assert.match(job.results()[1].text, /Workflow: \[evil\]/);
+  for (const invalid of [workflowPlan('JSON: 1', 'Musik: 8 s calm'), workflowPlan('JSON: 1', plan), workflowPlan('Suche: x', 'JSON: 1'), workflowPlan('JSON: 1'), workflowPlan(...Array(9).fill('JSON: 1'))]) {
+    await assert.rejects(prepareLocalTextWorkflow(invalid, [source('{}')]), /nicht unterstuetzt|nicht unterst.tzt/);
+  }
+  await assert.rejects(prepareLocalTextWorkflow(workflowPlan('JSON: 2', 'Suche: x'), [source('{}')]), /Quelle fehlt/);
 });

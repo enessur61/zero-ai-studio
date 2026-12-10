@@ -107,6 +107,32 @@ export function videoSubtitlesToSrt(cues: readonly (readonly SubtitleCue[])[], f
   return cues.flat().map((cue, i) => `${i + 1}\n${srtTimestamp(cue.startFrame, fps)} --> ${srtTimestamp(cue.endFrame, fps)}\n${cue.text}`).join('\n\n');
 }
 
+/** Strict structure for ZERO-generated UTF-8 SRT artifacts. Times remain
+ * estimates, not word alignment or evidence of actual spoken dialogue. */
+export function inspectStudioSrt(text: string): { cues: number; endMs: number } {
+  const fail = () => new Error('SRT-Nummerierung, Zeitachse oder Text ungültig.');
+  if (typeof text !== 'string' || !text || text.length > 48 * 1024 || new TextEncoder().encode(text).length > 48 * 1024 ||
+      /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(text)) throw fail();
+  const normalized = text.replace(/\r\n/gu, '\n');
+  if (normalized.includes('\r')) throw fail();
+  const blocks = normalized.replace(/\n$/u, '').split('\n\n');
+  let endMs = 0;
+  const timestamp = (value: string) => {
+    const match = /^(\d{2}):([0-5]\d):([0-5]\d),(\d{3})$/u.exec(value);
+    if (!match) throw fail();
+    return ((Number(match[1]) * 60 + Number(match[2])) * 60 + Number(match[3])) * 1000 + Number(match[4]);
+  };
+  for (const [index, block] of blocks.entries()) {
+    const [number, timing, ...lines] = block.split('\n');
+    const match = /^(\d{2}:\d{2}:\d{2},\d{3}) --> (\d{2}:\d{2}:\d{2},\d{3})$/u.exec(timing ?? '');
+    if (number !== String(index + 1) || !match || lines.length !== 1 || !lines[0].trim()) throw fail();
+    const start = timestamp(match[1]), end = timestamp(match[2]);
+    if (start < endMs || end <= start || end > 1200_000) throw fail();
+    endMs = end;
+  }
+  return { cues: blocks.length, endMs };
+}
+
 /** Readable captions in the central social-video safe area, independent of resolution. */
 export function drawCurrentSceneSubtitle(ctx: CanvasRenderingContext2D, width: number, height: number, subtitle: string): void {
   const text = subtitle.trim().replace(/\s+/gu, ' ');

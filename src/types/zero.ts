@@ -264,7 +264,7 @@ export interface ChatMessage {
 }
 
 export type StudioWorkflowKind = 'project-review-v1' | 'film-delivery-v1' | 'speech-review-v1' |
-  'project-research-v1' | 'scene-sfx-v1';
+  'project-research-v1' | 'scene-sfx-v1' | 'studio-assets-v1' | 'project-research-batch-v1';
 
 export interface AutomationArtifact {
   format: 'srt' | 'txt' | 'wav';
@@ -294,6 +294,10 @@ export interface AutomationRun {
   steps: AutomationStep[];
   createdAt: string;
   finishedAt?: string;
+  /** A manually authorized recovery is a new bounded run, never a reset of the old one. */
+  recoverySourceId?: string;
+  recoverySuccessorId?: string;
+  recoveryRetainedSteps?: number;
   execution?: {
     kind: StudioWorkflowKind;
     ownerId: string;
@@ -302,8 +306,47 @@ export interface AutomationRun {
     projectUpdatedAt: string;
     recoveryVersion?: 1;
     query?: string;
+    /** Versioned digest of the complete currently authorized research corpus. */
+    knowledgeDigest?: string;
     sharedKnowledge?: { projectId: string; version: number; updatedAt: string };
   };
+}
+
+/** Read-only delivery of already completed scheduler results. A listing is
+ * metadata, never permission to bypass the fresh authenticated file request. */
+export interface StudioDeliveryOrigin {
+  runId: string;
+  projectId: string;
+  projectVersion: number;
+  projectUpdatedAt: string;
+  projectTitle: string;
+}
+export interface StudioDeliveryFileInfo {
+  format: AutomationArtifact['format'];
+  byteLength: number;
+  sha256: string;
+}
+export interface StudioDeliverySummary extends StudioDeliveryOrigin {
+  kind: 'studio-assets-v1' | 'scene-sfx-v1' | 'project-research-batch-v1';
+  files: StudioDeliveryFileInfo[];
+}
+export interface StudioDelivery extends Omit<StudioDeliverySummary, 'files'> {
+  files: Array<StudioDeliveryFileInfo & { text: string }>;
+}
+
+export interface StudioWorkspaceTask extends StudioDeliveryOrigin {
+  kind: StudioDeliverySummary['kind'];
+  status: 'geplant' | 'läuft' | 'abgeschlossen' | 'fehler' | 'abgebrochen';
+  revision: string;
+  current: boolean;
+  completedSteps: number;
+  totalSteps: number;
+  canCancel: boolean;
+  canResume: boolean;
+  recovery?: { retainedSteps: number; remainingSteps: number };
+  recoverySourceId?: string;
+  recoverySuccessorId?: string;
+  recoveryRetainedSteps?: number;
 }
 
 export interface SystemBackupMeta {

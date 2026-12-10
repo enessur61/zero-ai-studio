@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { audioBufferToWavBlob } from '../lib/localAudioSynth.ts';
 import { analyzeStudioAudio, defaultStudioAudioEdit, embeddedStudioWav, isEmbeddedStudioWav,
-  readStudioPcmWav, renderStudioAudioEdit, type StudioPcmAudio } from '../lib/localAudioEditor.ts';
+  readStudioPcmWav, renderStudioAudioEdit, prepareStudioQualityAudio, inspectStudioAudioQuality, type StudioPcmAudio } from '../lib/localAudioEditor.ts';
 import { isSafeProjectAssetUrl } from '../server/safeProjectAssetUrl.ts';
 
 const rate = 16000, frames = rate * 2;
@@ -133,4 +133,61 @@ test('invalid edits and unverifiable output are rejected rather than exported', 
   await assert.rejects(renderStudioAudioEdit({ ...pcm, channels: [broken] }, initial));
   const stereo = await readStudioPcmWav(wav([tone(220), tone(220).map(v => -v)]));
   await assert.rejects(renderStudioAudioEdit(stereo, { ...initial, mono: true }));
+});
+
+
+test('quality copy removes measured DC and excess peaks without changing source duration or bytes', async () => {
+  const original = wav([tone(220, .4).map(value => value + .22), tone(440, .94)]);
+  const bytes = Buffer.from(await original.arrayBuffer());
+  const repaired = await prepareStudioQualityAudio(original);
+  assert.equal(repaired.quality.reused, false);
+  assert.ok(repaired.quality.repairs.includes('dc') && repaired.quality.repairs.includes('headroom'));
+  assert.ok(repaired.quality.before.dc[0] > .21);
+  assert.ok(repaired.quality.before.peak > .93);
+  assert.ok(repaired.quality.after.dc.every(mean => Math.abs(mean) < .0001));
+  assert.ok(repaired.quality.after.peak <= db(-1) + 1 / 32768);
+  const decoded = await readStudioPcmWav(repaired.blob);
+  assert.equal(decoded.frames, frames); assert.equal(decoded.channels.length, 2);
+  assert.deepEqual(inspectStudioAudioQuality(decoded), repaired.quality.after);
+  assert.deepEqual(Buffer.from(await original.arrayBuffer()), bytes);
+  const again = await prepareStudioQualityAudio(repaired.blob);
+  assert.equal(again.quality.reused, true); assert.equal(again.blob, repaired.blob);
+});
+
+test('quality copy preserves compliant WAV bytes; valid extra RIFF metadata is canonicalized without inventing samples', async () => {
+  const original = wav([tone(220)]);
+  const ready = await prepareStudioQualityAudio(original);
+  assert.equal(ready.blob, original); assert.equal(ready.quality.reused, true); assert.deepEqual(ready.quality.repairs, []);
+  const raw = Buffer.from(await original.arrayBuffer());
+  const junk = Buffer.alloc(12); junk.write('JUNK'); junk.writeUInt32LE(3, 4); junk.write('abc', 8);
+  const tagged = Buffer.concat([raw.subarray(0, 12), junk, raw.subarray(12)]); tagged.writeUInt32LE(tagged.length - 8, 4);
+  const metadata = new Blob([tagged], { type: 'audio/wav' });
+  const result = await prepareStudioQualityAudio(metadata);
+  assert.deepEqual(result.quality.repairs, ['container']); assert.equal(result.blob.size, original.size);
+  const before = await readStudioPcmWav(metadata), after = await readStudioPcmWav(result.blob);
+  assert.equal(after.frames, before.frames);
+  assert.ok(after.channels[0].every((sample, i) => Math.abs(sample - before.channels[0][i]) <= 1 / 32768));
+  assert.deepEqual(Buffer.from(await metadata.arrayBuffer()), tagged);
+  await assert.rejects(prepareStudioQualityAudio(new Blob([tagged.subarray(0, tagged.length - 1)], { type: 'audio/wav' })), /PCM16/);
+});
+
+test('quality profile refuses hard clipping, DC-only or nearly cancelling mono; stereo remains available', async () => {
+  const left = tone(220, .4), right = left.map(value => -value * .99);
+  const opposite = wav([left, right]);
+  assert.ok(inspectStudioAudioQuality(await readStudioPcmWav(opposite)).monoRetention < .01);
+  await assert.rejects(prepareStudioQualityAudio(opposite, { mono: true, exportRate: 48000 }), /auslöschen/);
+  assert.equal((await prepareStudioQualityAudio(opposite)).blob, opposite);
+  const clipped = wav([tone(220).map((value, i) => i === 100 ? 1 : value)]);
+  await assert.rejects(prepareStudioQualityAudio(clipped), /nicht zuverlässig rekonstruieren/);
+  await assert.rejects(prepareStudioQualityAudio(wav([new Float32Array(frames).fill(.25)])), /wechselndes Audiosignal/);
+});
+
+test('quality copy uses existing bounded resampling, refuses abort, retains exact target geometry and avoids unnecessary boosting', async () => {
+  const source = wav([tone(220, .2).map(value => value + .14), tone(220, .3).map(value => value - .13)]);
+  const result = await prepareStudioQualityAudio(source, { mono: true, exportRate: 48000 });
+  assert.equal(result.sampleRate, 48000); assert.equal(result.frames, frames * 3); assert.equal(result.channels, 1);
+  assert.ok(result.quality.repairs.includes('mono') && result.quality.repairs.includes('rate') && result.quality.repairs.includes('dc'));
+  assert.ok(result.quality.after.peak < .3); assert.ok(Math.abs(result.quality.after.dc[0]) < .001);
+  const cancel = new AbortController(); const pending = prepareStudioQualityAudio(source, { mono: true, exportRate: 48000 }, cancel.signal);
+  cancel.abort(); await assert.rejects(pending, { name: 'AbortError' });
 });

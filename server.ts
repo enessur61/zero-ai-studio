@@ -56,9 +56,9 @@ import { isPiperWorkerAllowed } from './server/piperWorkerReadiness.ts';
 import { createApiAuthMiddleware } from './server/apiAuth.ts';
 import { checkZeroGpuQuota, proxyZeroGpuProviderRequest, ZeroGpuProxyError, serializeZeroGpuProxyError, type ZeroGpuProxyInput } from './server/zeroGpuQuota.ts';
 import { confirmAutomationRun, createAutomationRun } from './server/automationPlan.ts';
-import { appendAutomationRun, cancelStudioRun, createProjectReviewScheduler, hasVerifiedAdaptiveSceneSound, isPendingProjectReview, prepareProjectReview } from './src/zero/kernel/projectReviewScheduler.ts';
+import { appendAutomationRun, cancelStudioRun, createProjectReviewScheduler, isPendingProjectReview, prepareProjectReview, presentStudioAssets, projectResearchScope, currentResearchBatchArtifact, presentResearchBatch, listVerifiedStudioDeliveries, verifiedStudioDelivery, listStudioWorkspaceTasks, controlStudioWorkspaceTask, presentAdaptiveSceneSound, type ProjectResearchScope } from './src/zero/kernel/projectReviewScheduler.ts';
 import { isStudioWorkflowKind } from './src/zero/compiler/projectReviewWorkflow.ts';
-import { knowledgeTopicConflicts, projectResearchQuery, rankKnowledge, researchProjectMemory } from './src/zero/memory/lexicalSearch.ts';
+import { knowledgeTopicConflicts, projectResearchBatchQuery, projectResearchQuery, rankKnowledge, researchProjectMemory } from './src/zero/memory/lexicalSearch.ts';
 import { isCurrentKnowledgeReport, knowledgeVersion, knowledgeView, ownsKnowledge, projectKnowledge, readKnowledgeInput, reusableBrainHistory, reviseKnowledge } from './src/zero/memory/knowledgeAccess.ts';
 import { ensureProjectDeletionIdempotencySchema, isProjectDeletionIdempotentRetry, recordProjectDeletionIdempotency } from './server/projectDeletionIdempotency.ts';
 import { isPiperWorkerHealthPayload, isPiperWorkerReplayHealthPayload, isPiperWorkerCacheOnlyHealthPayload, isPiperWorkerReadyWithoutDownload } from './server/piperWorkerHealth.ts';
@@ -4152,13 +4152,21 @@ app.get('/api/automation', asyncRoute(async (_req, res) => {
     : principal.role === 'admin');
   if (process.env.DATABASE_URL && runs.some(isPendingProjectReview)) wakeProjectReviews();
   res.set('Cache-Control', 'no-store');
+  const researchScopes = new Map<string, ProjectResearchScope | undefined>();
   res.json({ runs: runs.map(run => {
-    if (run.execution?.kind === 'scene-sfx-v1' && run.execution.recoveryVersion !== undefined &&
-        run.status === 'abgeschlossen' && !hasVerifiedAdaptiveSceneSound(run)) {
-      return { ...run, status: 'fehler', steps: run.steps.map(step => step.artifact?.format === 'wav'
-        ? { ...step, status: 'fehler', artifact: undefined, failureCode: 'invalid-checkpoint',
-            outputSummary: 'Gespeicherte WAV konnte nicht bestätigt werden. Neuer Auftrag erforderlich.' }
-        : step) };
+    if (run.execution?.kind === 'project-research-batch-v1') {
+      const projectId = run.execution.projectId;
+      if (run.status === 'abgeschlossen' && !researchScopes.has(projectId)) {
+        const project = resolveOwnedProject(db.projects, principal, projectId);
+        researchScopes.set(projectId, project ? projectResearchScope(project, db.projects, db.memories, principal.id) : undefined);
+      }
+      return presentResearchBatch(run, researchScopes.get(projectId));
+    }
+    if (run.execution?.kind === 'studio-assets-v1') {
+      return presentStudioAssets(run, resolveOwnedProject(db.projects, principal, run.execution.projectId));
+    }
+    if (run.execution?.kind === 'scene-sfx-v1' && run.execution.recoveryVersion !== undefined) {
+      return presentAdaptiveSceneSound(run, resolveOwnedProject(db.projects, principal, run.execution.projectId));
     }
     if (!run.execution || !run.steps.some(step => step.artifact?.format === 'txt')) return run;
     const visible = new Map(projectKnowledge(db.memories, db.projects, principal.id, run.execution.projectId)
@@ -4174,14 +4182,80 @@ app.get('/api/automation', asyncRoute(async (_req, res) => {
   }) });
 }));
 
+// A lightweight, read-only view for the Task Center. A download must still
+// pass the current project/knowledge and checkpoint gates at request time.
+app.get('/api/automation/workspace', asyncRoute(async (_req, res) => {
+  res.set('Cache-Control', 'no-store');
+  const principal = getZeroPrincipal(res.locals);
+  if (!principal) return res.status(401).json({ error: 'Anmeldung erforderlich.' });
+  const db = await loadDb();
+  res.json({ tasks: listStudioWorkspaceTasks(db, principal.id) });
+}));
+
+app.post('/api/automation/:id/control', asyncRoute(async (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  const principal = getZeroPrincipal(res.locals);
+  if (!principal) return res.status(401).json({ error: 'Anmeldung erforderlich.' });
+  if (!process.env.DATABASE_URL) return res.status(503).json({ error: 'Dauerhafte Studioaufträge benötigen PostgreSQL.' });
+  const { action, revision, confirmed } = req.body ?? {};
+  if ((action !== 'cancel' && action !== 'retry' && action !== 'resume') || typeof revision !== 'string' ||
+      !/^[a-f0-9]{64}$/u.test(revision) || confirmed !== true) {
+    return res.status(400).json({ error: 'Ausdrückliche Auftragsaktion und aktueller Prüfstand erforderlich.' });
+  }
+  const db = await loadDb();
+  const run = db.automationRuns.find(item => item.id === req.params.id && item.execution?.ownerId === principal.id);
+  if (!run?.execution || !resolveOwnedProject(db.projects, principal, run.execution.projectId)) {
+    return res.status(404).json({ error: 'Auftrag nicht gefunden.' });
+  }
+  const controlled = controlStudioWorkspaceTask(db, principal.id, run.id, revision, action,
+    `review-${randomUUID()}`, new Date().toISOString());
+  if (!controlled) return res.status(409).json({ error: 'Auftragsstand geändert oder Wiederaufnahme nicht freigegeben. Bitte aktualisieren.' });
+  if (controlled.automationRuns !== db.automationRuns) {
+    db.automationRuns = controlled.automationRuns;
+    await saveDb(db);
+  }
+  if (action === 'retry' || action === 'resume') wakeProjectReviews();
+  res.status(action === 'cancel' ? 200 : 202).json({ runId: controlled.runId, tasks: listStudioWorkspaceTasks(db, principal.id) });
+}));
+
+app.get('/api/automation/deliveries', asyncRoute(async (_req, res) => {
+  res.set('Cache-Control', 'no-store');
+  const principal = getZeroPrincipal(res.locals);
+  if (!principal) return res.status(401).json({ error: 'Anmeldung erforderlich.' });
+  const db = await loadDb();
+  res.json({ deliveries: listVerifiedStudioDeliveries(db, principal.id) });
+}));
+
+app.get('/api/automation/:id/delivery', asyncRoute(async (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  const principal = getZeroPrincipal(res.locals);
+  if (!principal) return res.status(401).json({ error: 'Anmeldung erforderlich.' });
+  const db = await loadDb();
+  const run = db.automationRuns.find(item => item.id === req.params.id && item.execution?.ownerId === principal.id);
+  const project = run?.execution && resolveOwnedProject(db.projects, principal, run.execution.projectId);
+  if (!run?.execution || !project) return res.status(404).json({ error: 'Produktionsresultat nicht gefunden.' });
+  const scope = run.execution.kind === 'project-research-batch-v1'
+    ? projectResearchScope(project, db.projects, db.memories, principal.id) : undefined;
+  const delivery = verifiedStudioDelivery(run, project, principal.id, scope);
+  if (!delivery) return res.status(409).json({ error: 'Resultat ist nicht mehr vollständig bestätigt. Bitte aktualisieren.' });
+  res.json({ delivery });
+}));
+
 app.get('/api/automation/:id/knowledge-report', asyncRoute(async (req, res) => {
   const principal = getZeroPrincipal(res.locals);
   if (!principal) return res.status(401).json({ error: 'Anmeldung erforderlich.' });
   const db = await loadDb();
   const run = db.automationRuns.find(item => item.id === req.params.id && item.execution?.ownerId === principal.id &&
-    item.execution.kind === 'project-research-v1' && item.status === 'abgeschlossen');
-  if (!run?.execution || !resolveOwnedProject(db.projects, principal, run.execution.projectId)) {
+    (item.execution.kind === 'project-research-v1' || item.execution.kind === 'project-research-batch-v1') && item.status === 'abgeschlossen');
+  const project = run?.execution && resolveOwnedProject(db.projects, principal, run.execution.projectId);
+  if (!run?.execution || !project) {
     return res.status(404).json({ error: 'Recherchebericht nicht gefunden.' });
+  }
+  if (run.execution.kind === 'project-research-batch-v1') {
+    const artifact = currentResearchBatchArtifact(run, projectResearchScope(project, db.projects, db.memories, principal.id));
+    if (!artifact) return res.status(409).json({ error: 'Recherchequellen geändert, widerrufen oder ungültig. Neuer Auftrag erforderlich.' });
+    res.set('Cache-Control', 'no-store');
+    return res.json({ artifact });
   }
   const visible = new Map(projectKnowledge(db.memories, db.projects, principal.id, run.execution.projectId)
     .map(entry => [entry.id, knowledgeVersion(entry)]));
@@ -4206,12 +4280,19 @@ app.post('/api/automation/project-review', asyncRoute(async (req, res) => {
   const kind = req.body?.workflow === undefined ? 'project-review-v1' : req.body.workflow;
   if (!isStudioWorkflowKind(kind)) return res.status(400).json({ error: 'Studioablauf ist unbekannt.' });
   const adaptive = req.body?.adaptive;
-  if (adaptive !== undefined && (kind !== 'scene-sfx-v1' || typeof adaptive !== 'boolean')) {
-    return res.status(400).json({ error: 'Die adaptive Strategie ist nur für Szenengeräusche wählbar.' });
+  const batch = kind === 'project-research-batch-v1';
+  if (adaptive !== undefined && ((!batch && kind !== 'scene-sfx-v1' && kind !== 'studio-assets-v1') || typeof adaptive !== 'boolean')) {
+    return res.status(400).json({ error: 'Die adaptive Strategie ist nur für Szenengeräusche, Produktionspakete und kombinierte Recherche wählbar.' });
   }
-  const query = projectResearchQuery(req.body?.query);
-  if ((kind === 'project-research-v1' && !query) || (kind !== 'project-research-v1' && req.body?.query !== undefined)) {
-    return res.status(400).json({ error: 'Die lokale Projektrecherche benötigt einen Suchbegriff mit höchstens 200 Zeichen.' });
+  const query = batch ? projectResearchBatchQuery(req.body?.query) : projectResearchQuery(req.body?.query);
+  const requiresQuery = batch || kind === 'project-research-v1';
+  if ((requiresQuery && !query) || (!requiresQuery && req.body?.query !== undefined)) {
+    return res.status(400).json({ error: batch ? 'Kombinierte Recherche benötigt 1–4 verschiedene Suchbegriffe mit jeweils höchstens 200 Zeichen.'
+      : 'Die lokale Projektrecherche benötigt einen Suchbegriff mit höchstens 200 Zeichen.' });
+  }
+  const researchScope = batch ? projectResearchScope(project, db.projects, db.memories, principal.id) : undefined;
+  if (batch && !researchScope) {
+    return res.status(409).json({ error: 'Freigegebener Wissensbestand ist ungültig oder überschreitet die lokale Recherchegrenze.' });
   }
   const grant = req.body?.sharedKnowledge;
   let sharedProject: StudioProject | undefined;
@@ -4227,14 +4308,15 @@ app.post('/api/automation/project-review', asyncRoute(async (req, res) => {
     sharedProject = source;
   }
   const run = prepareProjectReview(db.automationRuns, project, principal.id, `review-${randomUUID()}`,
-    new Date().toISOString(), kind, sharedProject, query, adaptive !== false);
+    new Date().toISOString(), kind, sharedProject, query, adaptive !== false, researchScope);
   if (!run) return res.status(429).json({ error: 'Die Warteschlange für Studioaufträge ist voll.' });
   if (!db.automationRuns.includes(run)) {
     db.automationRuns = appendAutomationRun(db.automationRuns, run);
     await saveDb(db);
   }
-  wakeProjectReviews();
-  res.status(202).json({ run });
+  if (isPendingProjectReview(run)) wakeProjectReviews();
+  res.set('Cache-Control', 'no-store');
+  res.status(202).json({ run: presentResearchBatch(presentStudioAssets(presentAdaptiveSceneSound(run, project), project), researchScope) });
 }));
 
 app.post('/api/automation/:id/cancel', asyncRoute(async (req, res) => {
@@ -4247,12 +4329,13 @@ app.post('/api/automation/:id/cancel', asyncRoute(async (req, res) => {
       (run.execution.sharedKnowledge && !resolveOwnedProject(db.projects, principal, run.execution.sharedKnowledge.projectId))) {
     return res.status(404).json({ error: 'Lauf nicht gefunden.' });
   }
-  if (run.status === 'abgebrochen') return res.json({ run });
+  res.set('Cache-Control', 'no-store');
+  if (run.status === 'abgebrochen') return res.json({ run: presentResearchBatch(presentStudioAssets(presentAdaptiveSceneSound(run, undefined), undefined)) });
   const cancelled = cancelStudioRun(run, principal.id, new Date().toISOString());
   if (!cancelled) return res.status(409).json({ error: 'Der Lauf ist bereits abgeschlossen.' });
   db.automationRuns = db.automationRuns.map(item => item === run ? cancelled : item);
   await saveDb(db);
-  res.json({ run: cancelled });
+  res.json({ run: presentResearchBatch(presentStudioAssets(presentAdaptiveSceneSound(cancelled, undefined), undefined)) });
 }));
 
 app.post('/api/automation/run', asyncRoute(async (req, res) => {

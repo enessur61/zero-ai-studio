@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { compileProductionGraph } from '../../../lib/productionGraph.ts';
 import type { StudioProject, StudioWorkflowKind } from '../../types/zero.ts';
-import { projectResearchQuery } from '../memory/lexicalSearch.ts';
+import { encodeProjectResearchBatch, projectResearchQuery } from '../memory/lexicalSearch.ts';
 import { isStudioWorkflowKind, studioWorkflowLabels } from '../compiler/projectReviewWorkflow.ts';
 
 function reviewProject(project: StudioProject) {
@@ -29,7 +29,9 @@ export function ProjectPreflight({ projects, onSchedule, scheduling }: {
   const [workflow, setWorkflow] = useState<StudioWorkflowKind>('project-review-v1');
   const [sharedId, setSharedId] = useState('');
   const [research, setResearch] = useState('');
-  const query = workflow === 'project-research-v1' ? projectResearchQuery(research) : undefined;
+  const batch = workflow === 'project-research-batch-v1';
+  const query = batch ? encodeProjectResearchBatch(research.split(/\r?\n/u).filter(line => line.trim()))
+    : workflow === 'project-research-v1' ? projectResearchQuery(research) : undefined;
   const [sharedConsent, setSharedConsent] = useState(false);
   const sharedProject = workflow === 'film-delivery-v1' && sharedId !== projectId ?
     projects.find(item => item.id === sharedId) : undefined;
@@ -86,8 +88,14 @@ export function ProjectPreflight({ projects, onSchedule, scheduling }: {
             <input className="zero-field ml-2 min-h-[44px] px-3" maxLength={200} value={research}
               onChange={event => setResearch(event.target.value)} />
           </label>}
+          {batch && <label className="block space-y-1 text-xs text-slate-300">
+            1–4 verschiedene Suchfragen (je eine Zeile, maximal 200 Zeichen)
+            <textarea className="zero-field block min-h-[88px] w-full px-3 py-2 text-base" maxLength={803} rows={4}
+              value={research} onChange={event => setResearch(event.target.value)} />
+            <span className="block text-slate-400">Nur aktuell freigegebene Projektnotizen. Identische geprüfte Berichte werden bei unverändertem Wissensstand wiederverwendet.</span>
+          </label>}
           <button type="button" disabled={scheduling || (Boolean(sharedProject) && !sharedConsent) ||
-              (workflow === 'project-research-v1' && !query)}
+              ((batch || workflow === 'project-research-v1') && !query)}
             onClick={() => onSchedule(project, workflow, sharedConsent ? sharedProject : undefined, query)}
             className="zero-action rounded-lg bg-blue-700 px-4 text-sm text-white disabled:opacity-50">
             Studioablauf starten

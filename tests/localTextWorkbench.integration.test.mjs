@@ -47,6 +47,26 @@ test('workspace local tools produce a preview only on explicit execution and dis
     assert.match(preview().textContent, /\[S1:L1:C1-/);
     await type(panel.querySelector('input:not([type=file])'), 'unmatched');
     assert.equal(preview(), null);
+    await selectMode('workflow');
+    await type(panel.querySelector('[aria-label="Lokaler Workflow-Plan"]'), 'Workflow: ["JSON: 1","Suche: zero"]');
+    assert.equal(panel.querySelectorAll('[aria-label="Workflow-Schritte"] li').length, 2);
+    assert.equal(button('Arbeitskopie speichern'), undefined);
+    assert.equal(button('Auftragsstand speichern'), undefined);
+    const runAndSettle = async (label, count) => {
+      await act(async () => button(label).click());
+      for (let i = 0; i < 100 && (!panel.textContent.includes(count) || button('Auftragsstand speichern')?.disabled !== false); i++) {
+        await act(async () => new Promise(resolve => setTimeout(resolve, 5)));
+      }
+      assert.ok(panel.textContent.includes(count));
+      assert.equal(button('Auftragsstand speichern')?.disabled, false);
+    };
+    await runAndSettle('Naechsten Workflow-Schritt', '1/2 verifizierte Schritte');
+    assert.ok(button('Auftragsstand speichern'));
+    assert.equal(button('Arbeitskopie speichern'), undefined);
+    await runAndSettle('Workflow vollstaendig ausfuehren', '2/2 verifizierte Schritte');
+    assert.equal(Array.from(panel.querySelectorAll('button')).filter(item => item.textContent.includes('Arbeitskopie speichern')).length, 2);
+    assert.match(panel.textContent, /zero-s1.json/);
+    assert.match(panel.textContent, /\[S1:L2:C/);
     await act(async () => button('Lokale Daten leeren').click());
     assert.equal(panel.querySelector('select'), null);
     assert.equal(preview(), null);

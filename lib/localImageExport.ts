@@ -98,7 +98,7 @@ export function imageDownloadExtension(url: string): string {
   return 'png';
 }
 
-function decodeRaster(url: string): Promise<HTMLImageElement> {
+export function decodeRaster(url: string): Promise<HTMLImageElement> {
   // Only embedded raster media or existing same-origin studio templates. No
   // remote URL fetch, SVG, script, object URL or provider fallback.
   if (!STATIC_IMAGE.test(url)) inspectRasterDataUrl(url);
