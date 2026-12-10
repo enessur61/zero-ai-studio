@@ -55,6 +55,7 @@ import { isPiperWorkerAllowed } from './server/piperWorkerReadiness.ts';
 import { createApiAuthMiddleware } from './server/apiAuth.ts';
 import { checkZeroGpuQuota, proxyZeroGpuProviderRequest, ZeroGpuProxyError, serializeZeroGpuProxyError, type ZeroGpuProxyInput } from './server/zeroGpuQuota.ts';
 import { confirmAutomationRun, createAutomationRun } from './server/automationPlan.ts';
+import { appendAutomationRun, createProjectReviewScheduler, isPendingProjectReview, prepareProjectReview } from './src/zero/kernel/projectReviewScheduler.ts';
 import { ensureProjectDeletionIdempotencySchema, isProjectDeletionIdempotentRetry, recordProjectDeletionIdempotency } from './server/projectDeletionIdempotency.ts';
 import { isPiperWorkerHealthPayload, isPiperWorkerReplayHealthPayload, isPiperWorkerCacheOnlyHealthPayload, isPiperWorkerReadyWithoutDownload } from './server/piperWorkerHealth.ts';
 import { postPiperWorkerTts } from './server/piperWorkerClient.ts';
@@ -4090,9 +4091,42 @@ app.delete('/api/memory/:id', asyncRoute(async (req, res) => {
 }));
 
 // === ZERO AUTOMATION ENGINE ===
+const wakeProjectReviews = createProjectReviewScheduler({
+  load: loadDb,
+  save: saveDb,
+  isConflict: error => error instanceof PersistentStateConflictError,
+  onError: () => console.warn('[ZERO KERNEL] Projektprüfungen warten auf erneute Ausführung.'),
+});
+
 app.get('/api/automation', asyncRoute(async (_req, res) => {
+  const principal = getZeroPrincipal(res.locals);
+  if (!principal) return res.status(401).json({ error: 'Anmeldung erforderlich.' });
   const db = await loadDb();
-  res.json({ runs: db.automationRuns });
+  const runs = db.automationRuns.filter(run => run.execution
+    ? run.execution.ownerId === principal.id && resolveOwnedProject(db.projects, principal, run.execution.projectId)
+    : principal.role === 'admin');
+  if (process.env.DATABASE_URL && runs.some(isPendingProjectReview)) wakeProjectReviews();
+  res.json({ runs });
+}));
+
+app.post('/api/automation/project-review', asyncRoute(async (req, res) => {
+  const principal = getZeroPrincipal(res.locals);
+  if (!principal) return res.status(401).json({ error: 'Anmeldung erforderlich.' });
+  if (!process.env.DATABASE_URL) return res.status(503).json({ error: 'Dauerhafte Projektprüfung benötigt die vorhandene PostgreSQL-Persistenz.' });
+  const db = await loadDb();
+  const project = resolveOwnedProject(db.projects, principal, req.body?.projectId);
+  if (!project) return res.status(404).json({ error: 'Projekt nicht gefunden.' });
+  if (project.version !== req.body?.projectVersion || project.updatedAt !== req.body?.projectUpdatedAt) {
+    return res.status(409).json({ error: 'Projektversion geändert. Bitte neu laden.' });
+  }
+  const run = prepareProjectReview(db.automationRuns, project, principal.id, `review-${randomUUID()}`, new Date().toISOString());
+  if (!run) return res.status(429).json({ error: 'Die Warteschlange für Projektprüfungen ist voll.' });
+  if (!db.automationRuns.includes(run)) {
+    db.automationRuns = appendAutomationRun(db.automationRuns, run);
+    await saveDb(db);
+  }
+  wakeProjectReviews();
+  res.status(202).json({ run });
 }));
 
 app.post('/api/automation/run', asyncRoute(async (req, res) => {
@@ -4147,8 +4181,7 @@ app.post('/api/automation/run', asyncRoute(async (req, res) => {
       createdAt: new Date().toISOString(),
     });
 
-    db.automationRuns.unshift(run);
-    if (db.automationRuns.length > 20) db.automationRuns = db.automationRuns.slice(0, 20);
+    db.automationRuns = appendAutomationRun(db.automationRuns, run);
     await saveDb(db);
 
     res.json({ run });
@@ -4158,8 +4191,9 @@ app.post('/api/automation/run', asyncRoute(async (req, res) => {
 }));
 
 app.post('/api/automation/:id/confirm', asyncRoute(async (req, res) => {
+  if (getZeroPrincipal(res.locals)?.role !== 'admin') return res.status(403).json({ error: 'Freigabe erfordert einen Administrator.' });
   const db = await loadDb();
-  const run = db.automationRuns.find((r) => r.id === req.params.id);
+  const run = db.automationRuns.find(r => !r.execution && r.id === req.params.id);
   if (!run) return res.status(404).json({ error: 'Lauf nicht gefunden.' });
 
   let approvedRun = run;
@@ -4215,8 +4249,10 @@ async function startServer() {
   }
   // Validate protected deployments even when DATABASE_URL is missing.
   await assertStartupDatabaseTarget(process.env, async () => {
-    const result = await getPostgresPool().query('SELECT current_database() AS database_name');
-    return result.rows[0]?.database_name;
+    const result = await getPostgresPool().query(
+      'SELECT current_database() AS database, current_user AS role, current_schema() AS schema',
+    );
+    return result.rows[0];
   });
   if (process.env.DATABASE_URL) {
     const database = getPostgresPool();
@@ -4247,6 +4283,7 @@ async function startServer() {
   }
 
   await startOpenCodeServer();
+  if (process.env.DATABASE_URL) wakeProjectReviews();
 
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`ZERO AI STUDIO Server aktiv auf http://0.0.0.0:${PORT}`);

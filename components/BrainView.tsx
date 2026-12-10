@@ -210,6 +210,7 @@ export function BrainView({
   const [runs, setRuns] = useState<AutomationRun[]>(initialRuns);
   const [autoLoading, setAutoLoading] = useState(false);
   const [autoError, setAutoError] = useState<string | null>(null);
+  const [reviewScheduling, setReviewScheduling] = useState(false);
   const [confirmingRunId, setConfirmingRunId] = useState<string | null>(null);
   const goalHandoffAvailable = !chatLoading && !researchLoading && !autoLoading && !webgpuModelLoading;
   useGoalHandoff(goalHandoff, setInput, goalHandoffAvailable);
@@ -539,6 +540,43 @@ export function BrainView({
       setAutoError(err instanceof Error ? err.message : 'Automatisierung fehlgeschlagen');
     } finally {
       setAutoLoading(false);
+    }
+  }
+
+  const pendingReview = runs.some(run => run.execution && (run.status === 'geplant' || run.status === 'läuft'));
+  useEffect(() => {
+    if (mode !== 'automation' || !pendingReview) return;
+    const controller = new AbortController();
+    let timeout: ReturnType<typeof setTimeout>;
+    async function refresh() {
+      try {
+        const { runs: latest } = await apiRequest<{ runs: AutomationRun[] }>('/api/automation', { signal: controller.signal });
+        if (controller.signal.aborted) return;
+        const byId = new Map(latest.map(run => [run.id, run]));
+        setRuns(current => current.map(run => run.execution ? byId.get(run.id) ?? run : run));
+        timeout = setTimeout(refresh, 2000);
+      } catch {
+        if (!controller.signal.aborted) timeout = setTimeout(refresh, 5000);
+      }
+    }
+    timeout = setTimeout(refresh, 800);
+    return () => { controller.abort(); clearTimeout(timeout); };
+  }, [mode, pendingReview]);
+
+  async function handleScheduleReview(project: StudioProject) {
+    if (reviewScheduling) return;
+    setReviewScheduling(true);
+    setAutoError(null);
+    try {
+      const { run } = await apiRequest<{ run: AutomationRun }>('/api/automation/project-review', {
+        method: 'POST',
+        body: JSON.stringify({ projectId: project.id, projectVersion: project.version, projectUpdatedAt: project.updatedAt }),
+      });
+      setRuns(current => [run, ...current.filter(item => item.id !== run.id)]);
+    } catch (error) {
+      setAutoError(getAutomationActionError(error, 'Projektprüfung konnte nicht gestartet werden.'));
+    } finally {
+      setReviewScheduling(false);
     }
   }
 
@@ -992,7 +1030,7 @@ export function BrainView({
             </div>
           </form>
 
-          <ProjectPreflight projects={projects} />
+          <ProjectPreflight projects={projects} scheduling={reviewScheduling} onSchedule={project => void handleScheduleReview(project)} />
 
           {autoError && (
             <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-xs text-rose-300">

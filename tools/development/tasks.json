@@ -430,6 +430,9 @@
         "components/CreateView.tsx",
         "components/BrainView.tsx",
         "src/zero/workspace/ProjectPreflight.tsx",
+        "src/zero/kernel/projectReviewScheduler.ts",
+        "src/zero/compiler/projectReviewWorkflow.ts",
+        "tests/automationPlan.test.ts",
         "src/zero/workspace/workspaceFilmRun.ts",
         "tests/workspaceFilmRun.test.mjs",
         "lib/filmProgressCheckpoint.ts",
@@ -450,6 +453,7 @@
       "tests": [
         "tests/zeroTaskCenter.integration.test.mjs",
         "tests/zeroWorkspaceGoal.integration.test.mjs",
+        "tests/automationPlan.test.ts",
         "tests/zeroArchitecture.test.ts",
         "tests/workspaceFilmRun.test.mjs",
         "tests/filmProgressCheckpoint.test.mjs",

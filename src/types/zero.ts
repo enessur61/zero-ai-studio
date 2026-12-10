@@ -254,6 +254,13 @@ export interface AutomationRun {
   steps: AutomationStep[];
   createdAt: string;
   finishedAt?: string;
+  execution?: {
+    kind: 'project-review-v1';
+    ownerId: string;
+    projectId: string;
+    projectVersion: number;
+    projectUpdatedAt: string;
+  };
 }
 
 export interface SystemBackupMeta {

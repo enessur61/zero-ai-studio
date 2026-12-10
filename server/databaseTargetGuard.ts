@@ -11,6 +11,11 @@ function isPreviewName(value: string | undefined): boolean {
   return !!value && /(?:^|[-.])preview(?:[-.]|$)/i.test(value);
 }
 
+function isPreview(env: DatabaseTargetEnvironment): boolean {
+  return env.ZERO_DEPLOYMENT_ROLE === 'preview' || isPreviewName(env.RENDER_SERVICE_NAME) ||
+    isPreviewName(env.RENDER_EXTERNAL_HOSTNAME) || env.IS_PULL_REQUEST === 'true';
+}
+
 export function databaseTargetPolicy(env: DatabaseTargetEnvironment): string | undefined {
   const role = env.ZERO_DEPLOYMENT_ROLE;
   if (role !== undefined && role !== 'production' && role !== 'preview') {
@@ -18,12 +23,10 @@ export function databaseTargetPolicy(env: DatabaseTargetEnvironment): string | u
   }
   // A Render preview cannot opt out by declaring itself production. Explicit
   // role is also supported for environments without Render service metadata.
-  const detectedPreview = isPreviewName(env.RENDER_SERVICE_NAME) ||
-    isPreviewName(env.RENDER_EXTERNAL_HOSTNAME);
-  if (detectedPreview && role === 'production') {
+  const preview = isPreview(env);
+  if (preview && role === 'production') {
     throw new Error('ZERO-Datenbankziel: Preview darf nicht als Produktion konfiguriert sein.');
   }
-  const preview = detectedPreview || role === 'preview';
   const expected = configuredName(env.ZERO_DB_EXPECTED_NAME);
   if ((preview || role === 'production' || env.ZERO_DB_EXPECTED_NAME !== undefined) && !expected) {
     throw new Error('ZERO-Datenbankziel: bestaetigter Datenbankname fehlt oder ist ungueltig.');
@@ -33,13 +36,16 @@ export function databaseTargetPolicy(env: DatabaseTargetEnvironment): string | u
     if (!protectedName || protectedName === expected) {
       throw new Error('ZERO-Datenbankziel: getrennte Produktionsdatenbank nicht bestaetigt.');
     }
+    if (!configuredName(env.ZERO_DB_EXPECTED_ROLE) || !configuredName(env.ZERO_DB_EXPECTED_SCHEMA)) {
+      throw new Error('ZERO-Datenbankziel: bestaetigte Preview-Rolle oder Schema fehlt.');
+    }
   }
   return expected;
 }
 
 export async function assertStartupDatabaseTarget(
   env: DatabaseTargetEnvironment,
-  readActualName: () => Promise<unknown>,
+  readIdentity: () => Promise<{ database: unknown; role: unknown; schema: unknown } | undefined>,
 ): Promise<void> {
   const expected = databaseTargetPolicy(env);
   // Preserve legacy non-preview deployments until their operator opts in.
@@ -47,14 +53,18 @@ export async function assertStartupDatabaseTarget(
   if (!env.DATABASE_URL?.trim()) {
     throw new Error('ZERO-Datenbankziel: DATABASE_URL fehlt.');
   }
-  let actual: unknown;
+  let actual: Awaited<ReturnType<typeof readIdentity>>;
   try {
-    actual = await readActualName();
+    actual = await readIdentity();
   } catch {
     // Never echo connection strings, user names or driver error details.
     throw new Error('ZERO-Datenbankziel: Identitaet konnte nicht geprueft werden.');
   }
-  if (actual !== expected) {
+  if (actual?.database !== expected) {
     throw new Error('ZERO-Datenbankziel: Verbindung zeigt nicht auf die bestaetigte Datenbank.');
+  }
+  if (isPreview(env) &&
+      (actual.role !== env.ZERO_DB_EXPECTED_ROLE || actual.schema !== env.ZERO_DB_EXPECTED_SCHEMA)) {
+    throw new Error('ZERO-Datenbankziel: Preview-Rolle oder Schema stimmt nicht ueberein.');
   }
 }

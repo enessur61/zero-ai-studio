@@ -43,14 +43,17 @@ const previewEnv = {
   DATABASE_URL: 'postgresql://test.invalid/zero_preview',
   ZERO_DB_EXPECTED_NAME: 'zero_preview',
   ZERO_PREVIEW_PRODUCTION_DB_NAME: 'zero_main',
+  ZERO_DB_EXPECTED_ROLE: 'zero_preview_writer',
+  ZERO_DB_EXPECTED_SCHEMA: 'public',
 };
+const previewIdentity = { database: 'zero_preview', role: 'zero_preview_writer', schema: 'public' };
 
 test('legacy main startup remains compatible; explicit binding requires a valid name', async () => {
   assert.equal(databaseTargetPolicy({ RENDER_SERVICE_NAME: 'zero-ai-studio' }), undefined);
   await assertStartupDatabaseTarget({}, async () => { throw new Error('unexpected query'); });
   assert.throws(() => databaseTargetPolicy({ ZERO_DEPLOYMENT_ROLE: 'production' }), /Datenbankname/);
   assert.throws(() => databaseTargetPolicy({ ZERO_DB_EXPECTED_NAME: 'postgres://secret' }), /Datenbankname/);
-  await assertStartupDatabaseTarget({ ZERO_DEPLOYMENT_ROLE: 'production', ZERO_DB_EXPECTED_NAME: 'zero_main', DATABASE_URL: 'postgresql://test.invalid/zero_main' }, async () => 'zero_main');
+  await assertStartupDatabaseTarget({ ZERO_DEPLOYMENT_ROLE: 'production', ZERO_DB_EXPECTED_NAME: 'zero_main', DATABASE_URL: 'postgresql://test.invalid/zero_main' }, async () => ({ ...previewIdentity, database: 'zero_main' }));
 });
 
 test('preview cannot start with missing, equal or invalid database identities', async () => {
@@ -61,11 +64,13 @@ test('preview cannot start with missing, equal or invalid database identities', 
     { IS_PULL_REQUEST: 'true', ZERO_DEPLOYMENT_ROLE: 'production' },
     { ...previewEnv, ZERO_PREVIEW_PRODUCTION_DB_NAME: 'zero_preview' },
     { ...previewEnv, ZERO_PREVIEW_PRODUCTION_DB_NAME: '' },
+    { ...previewEnv, ZERO_DB_EXPECTED_ROLE: undefined },
+    { ...previewEnv, ZERO_DB_EXPECTED_SCHEMA: 'https://secret' },
     { ...previewEnv, ZERO_DEPLOYMENT_ROLE: 'production' },
     { ...previewEnv, ZERO_DEPLOYMENT_ROLE: 'unknown' },
   ]) {
     let queries = 0;
-    await assert.rejects(assertStartupDatabaseTarget(env, async () => { queries++; return 'zero_preview'; }), /ZERO-Datenbankziel/);
+    await assert.rejects(assertStartupDatabaseTarget(env, async () => { queries++; return previewIdentity; }), /ZERO-Datenbankziel/);
     assert.equal(queries, 0);
   }
 });
@@ -76,15 +81,18 @@ test('a configured preview can never fall back to local-file storage', async () 
       assert.fail('database connection attempted');
     }), /DATABASE_URL fehlt/);
   }
-  await assertStartupDatabaseTarget({ ...previewEnv, RENDER_SERVICE_NAME: 'branch-name', IS_PULL_REQUEST: 'true' }, async () => 'zero_preview');
+  await assertStartupDatabaseTarget({ ...previewEnv, RENDER_SERVICE_NAME: 'branch-name', IS_PULL_REQUEST: 'true' }, async () => previewIdentity);
 });
 
 test('actual PostgreSQL identity is checked before accepting the target', async () => {
   let queries = 0;
-  await assertStartupDatabaseTarget(previewEnv, async () => { queries++; return 'zero_preview'; });
+  await assertStartupDatabaseTarget(previewEnv, async () => { queries++; return previewIdentity; });
   assert.equal(queries, 1);
   for (const actual of ['zero_main', 'ZERO_PREVIEW', undefined, null]) {
-    await assert.rejects(assertStartupDatabaseTarget(previewEnv, async () => actual), /nicht auf die bestaetigte Datenbank/);
+    await assert.rejects(assertStartupDatabaseTarget(previewEnv, async () => ({ ...previewIdentity, database: actual })), /nicht auf die bestaetigte Datenbank/);
+  }
+  for (const change of [{ role: 'zero_main_writer' }, { schema: 'unexpected' }, { schema: null }]) {
+    await assert.rejects(assertStartupDatabaseTarget(previewEnv, async () => ({ ...previewIdentity, ...change })), /Rolle oder Schema/);
   }
 });
 
@@ -99,7 +107,7 @@ test('server invokes the identity fence before schema initialization or listenin
   const boot = source.slice(source.indexOf('async function startServer()'));
   const guard = boot.indexOf('await assertStartupDatabaseTarget(');
   assert.ok(guard >= 0);
-  assert.ok(boot.indexOf("SELECT current_database() AS database_name") > guard);
+  assert.ok(boot.indexOf("SELECT current_database() AS database") > guard);
   assert.ok(boot.indexOf('if (process.env.DATABASE_URL)') > guard);
   for (const later of ['await ensureZeroCostResourceSchema', 'await ensurePostgresSchema', 'await authStore().ensureSchema', 'app.listen(']) {
     assert.ok(boot.indexOf(later) > guard, later);

@@ -18,7 +18,11 @@ function reviewProject(project: StudioProject) {
   }
 }
 
-export function ProjectPreflight({ projects }: { projects: readonly StudioProject[] }) {
+export function ProjectPreflight({ projects, onSchedule, scheduling }: {
+  projects: readonly StudioProject[];
+  onSchedule?: (project: StudioProject) => void;
+  scheduling?: boolean;
+}) {
   const [projectId, setProjectId] = useState('');
   const [review, setReview] = useState<{ project: StudioProject; result: ReturnType<typeof reviewProject> }>();
   const project = projects.find(item => item.id === projectId);
@@ -39,6 +43,11 @@ export function ProjectPreflight({ projects }: { projects: readonly StudioProjec
         <button type="submit" disabled={!project} className="zero-action rounded-lg bg-slate-700 px-4 text-sm text-white disabled:opacity-50">
           Szenenplan prüfen
         </button>
+        {onSchedule && <button type="button" disabled={!project || scheduling}
+          onClick={() => { if (project) onSchedule(project); }}
+          className="zero-action rounded-lg bg-blue-700 px-4 text-sm text-white disabled:opacity-50">
+          Dauerhafte Prüfung starten
+        </button>}
       </div>
       {result && (
         <div role="status" className="space-y-1 text-xs leading-relaxed text-slate-300">
