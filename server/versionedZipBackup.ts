@@ -25,6 +25,7 @@ export interface VersionedZipBackupDependencies {
   getDbRevision: (db: ZeroDatabase) => number;
   saveDb: (db: ZeroDatabase, options?: SaveDbOptions) => Promise<void>;
   deleteBackupFile: (id: string) => Promise<void>;
+  getProjectVideoBackupFiles: (snapshot: ZeroDatabase) => Promise<Record<string, Buffer>>;
   buildFullProjectZip: (rootDir: string, extraFiles: Record<string, Buffer>) => Promise<ZipExportResult>;
   verifyZipBuffer: (buffer: Buffer) => {
     result: { valid: boolean; errors: string[]; missingCoreFiles: string[] };
@@ -86,7 +87,12 @@ export function createVersionedZipBackupService(dependencies: VersionedZipBackup
       backupSnapshot.backupConfig.changelogHistory = backupSnapshot.backupConfig.changelogHistory.slice(0, 40);
     }
 
+    // Include the same principal-owned media snapshot as the direct export.
+    // A media read/size/revision failure must prevent publication, including
+    // the mandatory safety backup before a destructive restore.
+    const mediaFiles = await dependencies.getProjectVideoBackupFiles(current);
     const zipRes = await dependencies.buildFullProjectZip(dependencies.rootDir(), {
+      ...mediaFiles,
       'data/zero-studio-db.json': Buffer.from(JSON.stringify(backupSnapshot, null, 2), 'utf8'),
     });
     const verification = dependencies.verifyZipBuffer(zipRes.buffer);

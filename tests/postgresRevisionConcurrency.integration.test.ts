@@ -30,6 +30,7 @@ import { ensureWanJobReservationSchemaWithPool, linkWanJobReservationWithPool, s
 import {
   createPostgresStateStore,
   PersistentStateConflictError,
+  ProjectVideoSnapshotConflictError,
   withPersistentAutoBackupLease,
   acquirePersistentZipOperationLease,
   readBackupFile,
@@ -1303,9 +1304,12 @@ try {
     id: asset.id, projectId: asset.projectId, sceneId: asset.sceneId, jobId: asset.jobId,
     contentType: asset.contentType, payload: asset.payload, sha256: asset.sha256, createdAt: asset.createdAt,
   }));
+  const expectedBeforeVideoRestore = (
+    await projectVideoStoreB.listForBackup(videoPrincipal, undefined, initialRevision)
+  ).map(({ payload: _payload, ...metadata }) => metadata);
   const restoredRevision = await storeA.write(
     { value: 'restored-with-video' }, initialRevision, undefined, false,
-    { principalHash: videoPrincipal, assets: restoreAssets },
+    { principalHash: videoPrincipal, assets: restoreAssets, expectedAssets: expectedBeforeVideoRestore },
   );
   assert.equal(restoredRevision, initialRevision + 1,
     'video restore must advance the actual persisted revision, not assume a fresh database');
@@ -1314,10 +1318,13 @@ try {
     mp4Payload,
     'video rows and JSONB revision become visible together through another pool',
   );
+  const expectedRestoredVideos = (
+    await projectVideoStoreB.listForBackup(videoPrincipal, undefined, restoredRevision)
+  ).map(({ payload: _payload, ...metadata }) => metadata);
   await assert.rejects(
     () => storeA.write(
       { value: 'must-not-commit' }, restoredRevision - 1, undefined, false,
-      { principalHash: videoPrincipal, assets: [] },
+      { principalHash: videoPrincipal, assets: [], expectedAssets: expectedRestoredVideos },
     ),
     (error) => error instanceof PersistentStateConflictError,
     'revision conflict must roll back the video replacement too',
@@ -1329,7 +1336,11 @@ try {
   await assert.rejects(
     () => storeA.write(
       { value: 'bad-video-digest' }, restoredRevision, undefined, false,
-      { principalHash: videoPrincipal, assets: [{ ...restoreAssets[0], sha256: '0'.repeat(64) }] },
+      {
+        principalHash: videoPrincipal,
+        assets: [{ ...restoreAssets[0], sha256: '0'.repeat(64) }],
+        expectedAssets: expectedRestoredVideos,
+      },
     ),
     /Projektvideo-Backup enthält ungültige oder beschädigte Daten/,
     'invalid media digest must abort the transaction before replacing state or clips',
@@ -1340,7 +1351,7 @@ try {
   );
   const emptyManifestRevision = await storeA.write(
     { value: 'restore-empty-manifest' }, restoredRevision, undefined, false,
-    { principalHash: videoPrincipal, assets: [] },
+    { principalHash: videoPrincipal, assets: [], expectedAssets: expectedRestoredVideos },
   );
   assert.equal(
     (await projectVideoStoreB.list('project-video-integration', videoPrincipal)).length,
@@ -1684,7 +1695,7 @@ try {
     createSafetyBackup: async (source) => {
       safetyBackupCalls += 1;
       assert.equal(source.id, sourceRecord.id);
-      const beforeSafetyBackup = await storeA.read();
+      const beforeSafetyBackup = await storeA.read<ZeroDatabase>();
       assert.ok(beforeSafetyBackup);
       const safetyArchive = await buildFullProjectZip(process.cwd(), {
         'data/zero-studio-db.json': Buffer.from(JSON.stringify(beforeSafetyBackup.payload), 'utf8'),
@@ -1761,7 +1772,7 @@ try {
 
   try {
     await safetyBackupCommitted;
-    const stateAfterSafetyBackup = await storeB.read();
+    const stateAfterSafetyBackup = await storeB.read<ZeroDatabase>();
     assert.ok(stateAfterSafetyBackup);
     assert.equal(stateAfterSafetyBackup.revision, liveRevision + 1, 'safety backup must commit before restore proceeds');
     const safetyBlob = await poolB.query<{ payload: Buffer }>(
@@ -1852,6 +1863,10 @@ try {
   // End-to-end ZIP video restore: use actual ZIP bytes, the production verifier,
   // the production restore orchestration, and PostgreSQL state/video stores on
   // two independent pools. Every malformed archive must leave both stores intact.
+  // Finish the earlier low-level video fixture before replacing its JSONB project
+  // state: a complete safety manifest must refer to the current fixture's projects.
+  assert.equal(await projectVideoStoreB.removeProject('project-video-integration', videoPrincipal), 1);
+  assert.deepEqual(await projectVideoStoreB.listForBackup(videoPrincipal), []);
   const restoreProjectId = 'restore-video-project';
   const restoreSceneId = 'restore-video-scene';
   const makeVideoRestoreDb = (title: string): ZeroDatabase => ({
@@ -1942,17 +1957,32 @@ try {
     const safetyRevisions = new WeakMap<ZipBackupVersion, number>();
     const service = createVerifiedZipRestoreService({
       getZipBackupFilePath: async (requestedId) => {
-        assert.equal(requestedId, zipId);
-        return { record, buffer: archiveBuffer };
+        if (requestedId === zipId) return { record, buffer: archiveBuffer };
+        const state = await storeB.read();
+        assert.ok(state);
+        const safetyRecord = (state.payload as ZeroDatabase).backupConfig.zipBackups
+          .find((backup) => backup.id === requestedId);
+        assert.ok(safetyRecord, 'the safety ZIP metadata must be persisted before it is read back');
+        const buffer = await readBackupFile(requestedId, MAX_ZIP_ARCHIVE_BYTES, poolB);
+        assert.ok(buffer, 'the safety ZIP bytes must be read back from PostgreSQL');
+        return { record: safetyRecord, buffer };
       },
       verifyZipBuffer,
       assertRestorableDatabase,
       createSafetyBackup: async () => {
-        const before = await storeB.read();
+        const before = await storeB.read<ZeroDatabase>();
         assert.ok(before);
-        const safetyZip = await buildFullProjectZip(process.cwd(), {
+        const safetyAssets = await projectVideoStoreB.listForBackup(videoPrincipal, undefined, before.revision);
+        const safetyManifest = safetyAssets.map(({ payload: _payload, ...metadata }) => ({
+          ...metadata,
+          path: `media/project-videos/${metadata.id}.${metadata.contentType === 'video/mp4' ? 'mp4' : 'webm'}`,
+        }));
+        const safetyFiles: Record<string, Buffer> = {
           'data/zero-studio-db.json': Buffer.from(JSON.stringify(before.payload)),
-        });
+          'data/project-video-manifest.json': Buffer.from(JSON.stringify({ version: 1, assets: safetyManifest })),
+        };
+        safetyAssets.forEach((asset, index) => { safetyFiles[safetyManifest[index].path] = asset.payload; });
+        const safetyZip = await buildFullProjectZip(process.cwd(), safetyFiles);
         const safetyRecord = {
           id: `${zipId}-safety`,
           version: '1.2.6',
@@ -2185,7 +2215,7 @@ try {
     'video-restore-revision-conflict',
     conflictFixture.archive,
     async (safetyRevision) => {
-      const concurrentDbState = await storeB.read();
+      const concurrentDbState = await storeB.read<ZeroDatabase>();
       assert.ok(concurrentDbState);
       const concurrentDb = {
         ...concurrentDbState.payload,
@@ -2218,10 +2248,69 @@ try {
     'revision conflict must not partially replace the existing clip set',
   );
 
+  // Clip uploads use their own table and do not increment the JSONB revision.
+  // A second pool adding a clip after the persisted safety snapshot must still
+  // stop the restore before either state or the complete principal clip set is replaced.
+  const mediaConflictFixture = await makeVideoArchiveFixture('media-snapshot-conflict');
+  const concurrentUploadPayload = Buffer.alloc(3072, 0x54);
+  concurrentUploadPayload.write('ftyp', 4, 'ascii');
+  let stateAfterConcurrentUpload: Awaited<ReturnType<typeof storeA.read>> | null = null;
+  let clipsAfterConcurrentUpload: Awaited<ReturnType<typeof projectVideoStoreB.listForBackup>> | null = null;
+  let concurrentUploadId: string | null = null;
+  const mediaConflictRestore = createVideoRestoreService(
+    'video-restore-media-snapshot-conflict',
+    mediaConflictFixture.archive,
+    async (safetyRevision) => {
+      const stateAfterSafety = await storeB.read();
+      assert.ok(stateAfterSafety);
+      assert.equal(stateAfterSafety.revision, safetyRevision);
+      const uploaded = await projectVideoStoreB.put({
+        projectId: restoreProjectId,
+        sceneId: restoreSceneId,
+        principalHash: videoPrincipal,
+        jobId: randomUUID(),
+        contentType: 'video/mp4',
+        payload: concurrentUploadPayload,
+      });
+      concurrentUploadId = uploaded.id;
+      stateAfterConcurrentUpload = await storeB.read();
+      assert.deepEqual(stateAfterConcurrentUpload, stateAfterSafety,
+        'a concurrent media upload must leave the app-state revision and JSONB unchanged');
+      clipsAfterConcurrentUpload = await projectVideoStoreB.listForBackup(videoPrincipal, undefined, safetyRevision);
+      assert.deepEqual(
+        clipsAfterConcurrentUpload.map((asset) => asset.id).sort(),
+        [conflictOldVideoId, uploaded.id].sort(),
+        'the media race must add a durable clip without removing the pre-safety clip',
+      );
+    },
+  );
+  await assert.rejects(
+    () => mediaConflictRestore.service('video-restore-media-snapshot-conflict'),
+    (error) => {
+      assert.ok(error instanceof ProjectVideoSnapshotConflictError);
+      assert.equal(error.statusCode, 409);
+      assert.equal(error.code, 'PROJECT_VIDEO_SNAPSHOT_CONFLICT');
+      return true;
+    },
+    'media changes after safety must reject restore even when its app-state revision is still current',
+  );
+  assert.ok(stateAfterConcurrentUpload);
+  assert.ok(clipsAfterConcurrentUpload);
+  assert.ok(concurrentUploadId);
+  assert.deepEqual(await storeA.read(), stateAfterConcurrentUpload,
+    'the media conflict must roll back JSONB replacement and preserve the committed safety metadata');
+  assert.deepEqual(await projectVideoStoreB.listForBackup(videoPrincipal), clipsAfterConcurrentUpload,
+    'the media conflict must preserve every original and concurrent clip, including payload bytes');
+  assert.deepEqual(
+    (await projectVideoStoreB.get(concurrentUploadId, restoreProjectId, videoPrincipal))?.payload,
+    concurrentUploadPayload,
+    'the newly uploaded clip must remain readable after the rejected restore',
+  );
+
   // The successful restore-race fixture above left its safety ZIP blob behind;
   // this next fixture replaces the metadata state, so remove that test-only blob first.
   await poolB.query(
-    "DELETE FROM zero_backup_files WHERE id IN ('verified-restore-safety', 'valid-video-zip-safety', 'video-restore-revision-conflict-safety')"
+    "DELETE FROM zero_backup_files WHERE id IN ('verified-restore-safety', 'valid-video-zip-safety', 'video-restore-revision-conflict-safety', 'video-restore-media-snapshot-conflict-safety')"
   );
 
   // The exact production ZIP-backup service is run against this isolated schema.
@@ -2236,6 +2325,7 @@ try {
   const backupRevisions = new WeakMap<ZeroDatabase, number>();
   const backupRecordRevisions = new WeakMap<ZipBackupVersion, number>();
   const productionZipBackup = createVersionedZipBackupService({
+    getProjectVideoBackupFiles: async () => ({}), // This state/retention fixture has no media export.
     loadDb: async () => {
       const state = await storeA.read();
       assert.ok(state);
@@ -2276,6 +2366,7 @@ try {
   const malformedVersionDb = makeRestoreDb('malformed-version-fixture');
   malformedVersionDb.backupConfig.currentVersion = '1.2';
   const malformedVersionService = createVersionedZipBackupService({
+    getProjectVideoBackupFiles: async () => { throw new Error('Malformed version must fail before media reads'); },
     loadDb: async () => malformedVersionDb,
     getDbRevision: () => 0,
     saveDb: async () => { throw new Error('Malformed version must not be persisted'); },
@@ -2533,6 +2624,7 @@ try {
     const restartBackupRevisions = new WeakMap<ZeroDatabase, number>();
     const restartBackupRecordRevisions = new WeakMap<ZipBackupVersion, number>();
     const restartBackupService = createVersionedZipBackupService({
+      getProjectVideoBackupFiles: async () => ({}), // Legacy state-only restart fixture.
       loadDb: async () => {
         const state = await restartStore.read();
         assert.ok(state);
@@ -2664,6 +2756,7 @@ try {
   }
   const failedCleanupId = legacyBackups[8].id;
   const cleanupFailureService = createVersionedZipBackupService({
+    getProjectVideoBackupFiles: async () => ({}), // Retention cleanup is isolated from media.
     loadDb: async () => {
       const state = await storeA.read();
       assert.ok(state);

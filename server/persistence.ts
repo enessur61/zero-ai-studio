@@ -11,6 +11,63 @@ export interface VersionedPersistentState<T> {
   revision: number;
 }
 
+export type ProjectVideoBackupEntry = {
+  id: string;
+  projectId: string;
+  sceneId: string;
+  jobId: string | null;
+  contentType: 'video/mp4' | 'video/webm';
+  sizeBytes: number;
+  sha256: string;
+  createdAt: string;
+};
+export type RestoredProjectVideo = Omit<ProjectVideoBackupEntry, 'sizeBytes'> & { payload: Buffer };
+export type ProjectVideoRestoreOptions = {
+  principalHash: string;
+  assets: RestoredProjectVideo[];
+  // The actual, verified safety ZIP defines which current clips may be replaced.
+  expectedAssets: ProjectVideoBackupEntry[];
+};
+
+export class ProjectVideoSnapshotConflictError extends Error {
+  readonly statusCode = 409;
+  readonly code = 'PROJECT_VIDEO_SNAPSHOT_CONFLICT';
+  constructor() {
+    super('Seit dem Sicherheitsbackup wurden Projektclips geändert. Die Wiederherstellung wurde abgebrochen; der vorhandene Datenstand bleibt erhalten. Bitte erneut laden und wiederholen.');
+    this.name = 'ProjectVideoSnapshotConflictError';
+  }
+}
+
+function canonicalVideoSnapshot(assets: ProjectVideoBackupEntry[]): string {
+  if (!Array.isArray(assets) || assets.length > 10_000) {
+    throw new Error('Verifizierter Medienstand des Sicherheitsbackups fehlt oder ist ungültig.');
+  }
+  const seen = new Set<string>();
+  const normalized = assets.map((asset) => {
+    if (!asset || typeof asset !== 'object' ||
+        typeof asset.id !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(asset.id) ||
+        typeof asset.projectId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(asset.projectId) ||
+        typeof asset.sceneId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(asset.sceneId) ||
+        !(asset.jobId === null || (typeof asset.jobId === 'string' && /^[0-9a-f-]{36}$/i.test(asset.jobId))) ||
+        !['video/mp4', 'video/webm'].includes(asset.contentType) ||
+        !Number.isSafeInteger(asset.sizeBytes) || asset.sizeBytes < 1024 ||
+        typeof asset.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(asset.sha256) ||
+        typeof asset.createdAt !== 'string' || !Number.isFinite(Date.parse(asset.createdAt)) ||
+        seen.has(asset.id.toLowerCase())) {
+      throw new Error('Ungültige Metadaten im Medienstand des Sicherheitsbackups.');
+    }
+    seen.add(asset.id.toLowerCase());
+    return {
+      id: asset.id.toLowerCase(), projectId: asset.projectId, sceneId: asset.sceneId,
+      jobId: asset.jobId?.toLowerCase() ?? null, contentType: asset.contentType,
+      sizeBytes: asset.sizeBytes, sha256: asset.sha256,
+      createdAt: new Date(asset.createdAt).toISOString(),
+    };
+  });
+  normalized.sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+  return JSON.stringify(normalized);
+}
+
 export class PersistentStateConflictError extends Error {
   readonly expectedRevision: number;
   readonly actualRevision: number | null;
@@ -110,7 +167,7 @@ export function createPostgresStateStore(database: Pool) {
     expectedRevision: number,
     backupFile?: { id: string; filename: string; contentType: string; payload: Buffer },
     recordAutoBackupSuccess = false,
-    projectVideoRestore?: { principalHash: string; assets: Array<{ id: string; projectId: string; sceneId: string; jobId: string | null; contentType: 'video/mp4' | 'video/webm'; payload: Buffer; sha256: string; createdAt: string }> }
+    projectVideoRestore?: ProjectVideoRestoreOptions
   ): Promise<number> {
     await ensureSchema();
     if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 0) {
@@ -122,6 +179,7 @@ export function createPostgresStateStore(database: Pool) {
     try {
       await client.query('BEGIN');
       transactionStarted = true;
+      if (projectVideoRestore) await client.query("SET LOCAL lock_timeout = '5s'");
       // Every primary-state mutation shares this database-wide transaction lock.
       await client.query('SELECT pg_advisory_xact_lock(1514480207, 1)');
 
@@ -129,6 +187,34 @@ export function createPostgresStateStore(database: Pool) {
         "SELECT revision FROM zero_app_state WHERE id = 'primary' FOR UPDATE"
       );
       const currentRevision = current.rows[0] ? Number(current.rows[0].revision) : null;
+      if (currentRevision === null ? expectedRevision !== 0 : currentRevision !== expectedRevision) {
+        throw new PersistentStateConflictError(expectedRevision, currentRevision);
+      }
+
+      if (projectVideoRestore) {
+        const { principalHash, expectedAssets } = projectVideoRestore;
+        if (!/^[a-f0-9]{64}$/.test(principalHash)) throw new Error('Ungültige Projektvideo-Wiederherstellung.');
+        const expected = canonicalVideoSnapshot(expectedAssets);
+        // App revisions do not advance for every clip mutation. Fence the entire
+        // principal's media set against the saved safety ZIP while excluding all
+        // media writers until the JSONB + clip replacement commits or rolls back.
+        await client.query('LOCK TABLE zero_project_video_assets IN SHARE ROW EXCLUSIVE MODE');
+        const currentVideos = await client.query<{
+          asset_id: string; project_id: string; scene_id: string; job_id: string | null;
+          content_type: 'video/mp4' | 'video/webm'; size_bytes: string; sha256: string;
+          created_at: Date | string;
+        }>(
+          `SELECT asset_id, project_id, scene_id, job_id, content_type, size_bytes, sha256, created_at
+           FROM zero_project_video_assets WHERE principal_hash = $1 ORDER BY asset_id`,
+          [principalHash],
+        );
+        const actual = canonicalVideoSnapshot(currentVideos.rows.map((row) => ({
+          id: row.asset_id, projectId: row.project_id, sceneId: row.scene_id, jobId: row.job_id,
+          contentType: row.content_type, sizeBytes: Number(row.size_bytes), sha256: row.sha256,
+          createdAt: new Date(row.created_at).toISOString(),
+        })));
+        if (actual !== expected) throw new ProjectVideoSnapshotConflictError();
+      }
       let nextRevision: number;
 
       if (currentRevision === null) {
@@ -176,7 +262,7 @@ export function createPostgresStateStore(database: Pool) {
       // Project clips are replaced in the SAME transaction as the restored JSONB state.
       if (projectVideoRestore) {
         const { principalHash, assets } = projectVideoRestore;
-        if (!/^[a-f0-9]{64}$/.test(principalHash) || assets.length > 10_000) {
+        if (!/^[a-f0-9]{64}$/.test(principalHash) || !Array.isArray(assets) || assets.length > 10_000) {
           throw new Error('Ungültige Projektvideo-Wiederherstellung.');
         }
         const seen = new Set<string>();
@@ -195,18 +281,18 @@ export function createPostgresStateStore(database: Pool) {
               !['video/mp4', 'video/webm'].includes(asset.contentType) ||
               !Buffer.isBuffer(asset.payload) || asset.payload.length < 1024 ||
               asset.payload.length > 100 * 1024 * 1024 || !validMagic ||
-              digest !== asset.sha256 || seen.has(asset.id) ||
-              (asset.jobId !== null && seenJobs.has(asset.jobId)) ||
+              digest !== asset.sha256 || seen.has(asset.id.toLowerCase()) ||
+              (asset.jobId !== null && seenJobs.has(asset.jobId.toLowerCase())) ||
               !Number.isFinite(Date.parse(asset.createdAt))) {
             throw new Error('Projektvideo-Backup enthält ungültige oder beschädigte Daten.');
           }
-          seen.add(asset.id);
-          if (asset.jobId) seenJobs.add(asset.jobId);
+          seen.add(asset.id.toLowerCase());
+          if (asset.jobId) seenJobs.add(asset.jobId.toLowerCase());
           totalBytes += asset.payload.length;
           const usage = projectUsage.get(asset.projectId) ?? { count: 0, bytes: 0 };
           usage.count += 1; usage.bytes += asset.payload.length;
           projectUsage.set(asset.projectId, usage);
-          if (totalBytes > 128 * 1024 * 1024 || usage.count > 50 || usage.bytes > 500 * 1024 * 1024) {
+          if (totalBytes > 128 * 1024 * 1024 || usage.count > 120 || usage.bytes > 500 * 1024 * 1024) {
             throw new Error('Projektvideo-Backup überschreitet die Wiederherstellungsgrenzen.');
           }
         }
@@ -428,7 +514,7 @@ export async function readPersistentState<T>(): Promise<VersionedPersistentState
   return getStateStore().read<T>();
 }
 
-export async function writePersistentState<T>(payload: T, expectedRevision: number, projectVideoRestore?: { principalHash: string; assets: Array<{ id: string; projectId: string; sceneId: string; jobId: string | null; contentType: 'video/mp4' | 'video/webm'; payload: Buffer; sha256: string; createdAt: string }> }): Promise<number> {
+export async function writePersistentState<T>(payload: T, expectedRevision: number, projectVideoRestore?: ProjectVideoRestoreOptions): Promise<number> {
   return getStateStore().write(payload, expectedRevision, undefined, false, projectVideoRestore);
 }
 
@@ -437,7 +523,7 @@ export async function writePersistentStateWithBackupFile<T>(
   expectedRevision: number,
   backupFile: { id: string; filename: string; contentType: string; payload: Buffer },
   recordAutoBackupSuccess = false,
-  projectVideoRestore?: { principalHash: string; assets: Array<{ id: string; projectId: string; sceneId: string; jobId: string | null; contentType: 'video/mp4' | 'video/webm'; payload: Buffer; sha256: string; createdAt: string }> }
+  projectVideoRestore?: ProjectVideoRestoreOptions
 ): Promise<number> {
   return getStateStore().write(payload, expectedRevision, backupFile, recordAutoBackupSuccess, projectVideoRestore);
 }

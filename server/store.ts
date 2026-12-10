@@ -24,8 +24,10 @@ import type {
 } from '../src/types/zero.ts';
 import { INITIAL_MODEL_CATALOG } from './modelCatalog.ts';
 import { BackupCleanupError, createVersionedZipBackupService } from './versionedZipBackup.ts';
-import { createVerifiedZipRestoreService } from './verifiedZipRestore.ts';
-import { acquirePersistentAutoBackupLease, acquirePersistentZipOperationLease, deleteBackupFile, inspectPersistentBackupConsistency, PersistentStateConflictError, readBackupFile, readPersistentState, withPersistentAutoBackupLease, writePersistentState, writePersistentStateWithBackupFile } from './persistence.ts';
+import { createVerifiedZipRestoreService, validateProjectVideoBackup } from './verifiedZipRestore.ts';
+import { createProjectVideoAssetStore } from './projectVideoStore.ts';
+import { acquirePersistentAutoBackupLease, acquirePersistentZipOperationLease, deleteBackupFile, getPostgresPool, inspectPersistentBackupConsistency, PersistentStateConflictError, readBackupFile, readPersistentState, withPersistentAutoBackupLease, writePersistentState, writePersistentStateWithBackupFile } from './persistence.ts';
+import type { ProjectVideoRestoreOptions } from './persistence.ts';
 import {
   buildFullProjectZip,
   EXCLUDED_SECRETS_DOC,
@@ -662,7 +664,7 @@ export interface SaveDbOptions {
   expectedRevision?: number;
   backupFile?: { id: string; filename: string; contentType: string; payload: Buffer };
   recordAutoBackupSuccess?: boolean;
-  projectVideoRestore?: { principalHash: string; assets: Array<{ id: string; projectId: string; sceneId: string; jobId: string | null; contentType: 'video/mp4' | 'video/webm'; payload: Buffer; sha256: string; createdAt: string }> };
+  projectVideoRestore?: ProjectVideoRestoreOptions;
 }
 
 export function getDbRevision(db: ZeroDatabase): number {
@@ -858,11 +860,35 @@ export async function restoreSystemBackup(backupId: string): Promise<ZeroDatabas
   return restored;
 }
 
+/** Shared by direct, versioned, automatic and pre-restore ZIP exports. Never
+ * silently omit PostgreSQL clips when their bounded snapshot cannot be read. */
+export async function getProjectVideoBackupFiles(snapshot: ZeroDatabase): Promise<Record<string, Buffer>> {
+  if (!process.env.DATABASE_URL) return {};
+  const assets = await createProjectVideoAssetStore(getPostgresPool()).listForBackup(
+    createZeroPrincipalHash(), undefined, getDbRevision(snapshot),
+  );
+  const manifest = assets.map(({ payload: _payload, ...asset }) => ({
+    ...asset,
+    path: `media/project-videos/${asset.id}.${asset.contentType === 'video/mp4' ? 'mp4' : 'webm'}`,
+  }));
+  const files: Record<string, Buffer> = {
+    'data/project-video-manifest.json': Buffer.from(JSON.stringify({ version: 1, assets: manifest }, null, 2), 'utf8'),
+  };
+  for (let index = 0; index < assets.length; index += 1) {
+    files[manifest[index].path] = assets[index].payload;
+  }
+  // An intact ZIP is insufficient: every clip must also satisfy the same
+  // project/scene, metadata and byte limits used by the restore path.
+  validateProjectVideoBackup(snapshot, new Map(Object.entries(files)));
+  return files;
+}
+
 export const createVersionedZipBackup = createVersionedZipBackupService({
   loadDb,
   getDbRevision,
   saveDb,
   deleteBackupFile,
+  getProjectVideoBackupFiles,
   buildFullProjectZip,
   verifyZipBuffer,
   excludedSecrets: EXCLUDED_SECRETS_DOC,

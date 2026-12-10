@@ -1,6 +1,7 @@
 import { productionArchiveId } from '../lib/productionSignature.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import type { Pool, PoolClient, QueryResultRow } from 'pg';
+import { PersistentStateConflictError } from './persistence.ts';
 
 export const MAX_PROJECT_VIDEO_BYTES = 100 * 1024 * 1024;
 export const MAX_PROJECT_VIDEO_STORAGE_BYTES = 500 * 1024 * 1024;
@@ -158,6 +159,10 @@ export function createProjectVideoAssetStore(
       await client.query('BEGIN');
       inTransaction = true;
       await client.query("SET LOCAL statement_timeout = '120s'");
+      // Take the writer lock before any row lock or authoritative state read.
+      // A restore holds SHARE ROW EXCLUSIVE through its safety comparison and
+      // replacement; waiting uploads must re-check the state after it commits.
+      await client.query('LOCK TABLE zero_project_video_assets IN ROW EXCLUSIVE MODE');
       await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`zero-project-video:${input.principalHash}:${input.projectId}`]);
       // Re-check the authoritative PostgreSQL project state while holding the
       // same lock as deletion. This closes the stale-read upload/delete race.
@@ -257,11 +262,16 @@ export function createProjectVideoAssetStore(
     return result.rows.map(toAsset);
   }
 
-  /** Read principal-owned clips from one bounded PostgreSQL snapshot for a complete project backup. */
-  async function listForBackup(principalHash: string, maxTotalBytes = 128 * 1024 * 1024): Promise<Array<ProjectVideoAsset & { payload: Buffer }>> {
+  /** Read principal-owned clips from one bounded PostgreSQL snapshot. When
+   * exporting app state too, require its revision in this same snapshot so
+   * project metadata and media cannot come from different committed states. */
+  async function listForBackup(principalHash: string, maxTotalBytes = 128 * 1024 * 1024, expectedStateRevision?: number): Promise<Array<ProjectVideoAsset & { payload: Buffer }>> {
     if (!/^[a-f0-9]{64}$/.test(principalHash)) throw new Error('Authenticated principal is required.');
     if (!Number.isSafeInteger(maxTotalBytes) || maxTotalBytes < 0 || maxTotalBytes > 128 * 1024 * 1024) {
       throw new Error('Invalid project video backup size limit.');
+    }
+    if (expectedStateRevision !== undefined && (!Number.isSafeInteger(expectedStateRevision) || expectedStateRevision < 1)) {
+      throw new Error('Invalid project video backup state revision.');
     }
     const client = await database.connect();
     let inTransaction = false;
@@ -269,6 +279,13 @@ export function createProjectVideoAssetStore(
       await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
       inTransaction = true;
       await client.query("SET LOCAL statement_timeout = '120s'");
+      if (expectedStateRevision !== undefined) {
+        const state = await client.query<{ revision: string }>(
+          "SELECT revision FROM zero_app_state WHERE id = 'primary'",
+        );
+        const revision = state.rows[0] ? Number(state.rows[0].revision) : null;
+        if (revision !== expectedStateRevision) throw new PersistentStateConflictError(expectedStateRevision, revision);
+      }
       const summary = await client.query<{ count: string; bytes: string; oversized: string }>(
         `SELECT COUNT(*)::text AS count,
                 COALESCE(SUM(size_bytes), 0)::text AS bytes,
@@ -350,6 +367,7 @@ export function createProjectVideoAssetStore(
       await client.query('BEGIN');
       inTransaction = true;
       await client.query("SET LOCAL statement_timeout = '120s'");
+      await client.query('LOCK TABLE zero_project_video_assets IN ROW EXCLUSIVE MODE');
       await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
         `zero-project-video:${principalHash}:${projectId}`,
       ]);
@@ -377,6 +395,7 @@ export function createProjectVideoAssetStore(
       await client.query('BEGIN');
       inTransaction = true;
       await client.query("SET LOCAL statement_timeout = '120s'");
+      await client.query('LOCK TABLE zero_project_video_assets IN ROW EXCLUSIVE MODE');
       await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
         `zero-project-video:${principalHash}:${projectId}`,
       ]);

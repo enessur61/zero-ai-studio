@@ -1,6 +1,6 @@
 import type { RequestHandler } from 'express';
 import { asyncRoute } from './asyncRoute.ts';
-import { PersistentStateConflictError } from './persistence.ts';
+import { PersistentStateConflictError, ProjectVideoSnapshotConflictError } from './persistence.ts';
 
 type RestoreServices = {
   restoreSystemBackup: (backupId: string) => Promise<{ projects: unknown[]; memories: unknown[] }>;
@@ -12,6 +12,10 @@ type RestoreServices = {
 };
 
 function restoreError(res: Parameters<RequestHandler>[1], error: unknown): void {
+  if (error instanceof ProjectVideoSnapshotConflictError) {
+    res.status(409).json({ error: error.message, code: 'PROJECT_VIDEO_SNAPSHOT_CONFLICT' });
+    return;
+  }
   if (error instanceof PersistentStateConflictError) {
     res.status(409).json({
       error: error.message,

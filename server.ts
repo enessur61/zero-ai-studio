@@ -94,6 +94,7 @@ import {
   createVersionedZipBackup,
   deleteUnprotectedZipBackup,
   DEVELOPMENT_ROADMAP,
+  getProjectVideoBackupFiles,
   getZipBackupFilePath,
   IST_ZUSTAND_REPORT,
   inspectZipBackupConsistency,
@@ -145,31 +146,6 @@ let projectVideoAssetStore: ReturnType<typeof createProjectVideoAssetStore> | nu
 function getProjectVideoAssetStore() {
   if (!projectVideoAssetStore) projectVideoAssetStore = createProjectVideoAssetStore(getPostgresPool());
   return projectVideoAssetStore;
-}
-
-async function getProjectVideoBackupFiles(): Promise<Record<string, Buffer>> {
-  if (!process.env.DATABASE_URL) return {};
-  const assets = await getProjectVideoAssetStore().listForBackup(createZeroPrincipalHash());
-  const manifest = assets.map(({ payload, ...asset }) => {
-    if (!/^[0-9a-f-]{36}$/i.test(asset.id) ||
-        !/^[A-Za-z0-9_-]{1,128}$/.test(asset.projectId) ||
-        !/^[A-Za-z0-9_-]{1,128}$/.test(asset.sceneId) ||
-        createHash('sha256').update(payload).digest('hex') !== asset.sha256) {
-      throw new Error('Ein gespeicherter Projektclip ist beschädigt oder hat ungültige Metadaten. ZIP-Export wurde abgebrochen.');
-    }
-    return {
-      ...asset,
-      path: `media/project-videos/${asset.id}.${asset.contentType === 'video/mp4' ? 'mp4' : 'webm'}`,
-    };
-  });
-  const files: Record<string, Buffer> = {
-    'data/project-video-manifest.json': Buffer.from(JSON.stringify({ version: 1, assets: manifest }, null, 2), 'utf8'),
-  };
-  for (let index = 0; index < assets.length; index += 1) {
-    const asset = assets[index];
-    files[manifest[index].path] = asset.payload;
-  }
-  return files;
 }
 
 async function withZeroProjectLifecycleLock<T>(projectId: string, callback: () => Promise<T>): Promise<T> {
@@ -849,7 +825,7 @@ app.post('/api/system/restore', restoreHandlers.json);
 app.get('/api/system/export-manifest', zipOperationGate.middleware, asyncRoute(async (_req, res) => {
   try {
     const db = await loadDb();
-    const mediaFiles = await getProjectVideoBackupFiles();
+    const mediaFiles = await getProjectVideoBackupFiles(db);
     const result = await buildFullProjectZip(process.cwd(), {
       'data/zero-studio-db.json': Buffer.from(JSON.stringify(db, null, 2), 'utf8'),
       ...mediaFiles,
@@ -871,7 +847,7 @@ app.get('/api/system/export-manifest', zipOperationGate.middleware, asyncRoute(a
 app.get('/api/system/export-zip', zipOperationGate.middleware, asyncRoute(async (_req, res) => {
   try {
     const db = await loadDb();
-    const mediaFiles = await getProjectVideoBackupFiles();
+    const mediaFiles = await getProjectVideoBackupFiles(db);
     const result = await buildFullProjectZip(process.cwd(), {
       'data/zero-studio-db.json': Buffer.from(JSON.stringify(db, null, 2), 'utf8'),
       ...mediaFiles,
@@ -3752,7 +3728,8 @@ app.put(
         payload: req.body,
         isProjectActive: async () => {
           const latest = await readPersistentState<ZeroDatabase>();
-          return Boolean(latest?.payload.projects.some((item) => item.id === req.params.id));
+          return Boolean(latest?.payload.projects.some((item) => item.id === req.params.id &&
+            item.scenes.some((scene) => scene.id === req.params.sceneId)));
         },
       });
       if (!productionSignature) {
