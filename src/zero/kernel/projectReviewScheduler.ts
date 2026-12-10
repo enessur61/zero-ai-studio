@@ -1,5 +1,6 @@
-import type { AutomationRun, MemoryEntry, StudioProject } from '../../types/zero.ts';
-import { executeProjectReviewStep, projectReviewWorkflow } from '../compiler/projectReviewWorkflow.ts';
+import type { AutomationRun, MemoryEntry, StudioProject, StudioWorkflowKind } from '../../types/zero.ts';
+import { compileStudioWorkflow, isStudioWorkflowKind, studioWorkflowLabels } from '../compiler/projectReviewWorkflow.ts';
+import { executeStudioTool, validStudioArtifact } from '../intelligence/studioToolEngine.ts';
 
 type ReviewState = {
   automationRuns: AutomationRun[];
@@ -11,7 +12,7 @@ const MAX_PENDING = 8;
 const WAVE_SIZE = 2;
 
 export function isPendingProjectReview(run: AutomationRun): boolean {
-  return run.execution?.kind === 'project-review-v1' && (run.status === 'geplant' || run.status === 'läuft');
+  return isStudioWorkflowKind(run.execution?.kind) && (run.status === 'geplant' || run.status === 'läuft');
 }
 
 export function appendAutomationRun(runs: readonly AutomationRun[], run: AutomationRun): AutomationRun[] {
@@ -23,23 +24,32 @@ export function appendAutomationRun(runs: readonly AutomationRun[], run: Automat
 
 export function prepareProjectReview(
   runs: readonly AutomationRun[], project: StudioProject, ownerId: string, id: string, now: string,
+  kind: StudioWorkflowKind = 'project-review-v1', sharedProject?: StudioProject,
 ): AutomationRun | undefined {
-  if (project.ownerId !== ownerId) return undefined;
+  if (project.ownerId !== ownerId || !isStudioWorkflowKind(kind) || (sharedProject &&
+      (sharedProject.ownerId !== ownerId || sharedProject.id === project.id || kind !== 'film-delivery-v1'))) return undefined;
+  const sharedKnowledge = sharedProject && {
+    projectId: sharedProject.id, version: sharedProject.version, updatedAt: sharedProject.updatedAt,
+  };
   const existing = runs.find(run => isPendingProjectReview(run) &&
     run.execution?.ownerId === ownerId && run.execution.projectId === project.id &&
-    run.execution.projectVersion === project.version && run.execution.projectUpdatedAt === project.updatedAt);
+    run.execution.projectVersion === project.version && run.execution.projectUpdatedAt === project.updatedAt &&
+    run.execution.kind === kind && run.execution.sharedKnowledge?.projectId === sharedKnowledge?.projectId &&
+    run.execution.sharedKnowledge?.version === sharedKnowledge?.version &&
+    run.execution.sharedKnowledge?.updatedAt === sharedKnowledge?.updatedAt);
   if (existing) return existing;
   if (runs.filter(isPendingProjectReview).length >= MAX_PENDING) return undefined;
   return {
     id,
-    goal: `Projektprüfung · ${project.title.slice(0, 120)} · Version ${project.version}`,
+    goal: `${studioWorkflowLabels[kind]} · ${project.title.slice(0, 120)} · Version ${project.version}`,
     status: 'geplant',
     createdAt: now,
     execution: {
-      kind: 'project-review-v1', ownerId, projectId: project.id,
+      kind, ownerId, projectId: project.id,
+      ...(sharedKnowledge && { sharedKnowledge }),
       projectVersion: project.version, projectUpdatedAt: project.updatedAt,
     },
-    steps: projectReviewWorkflow.map(step => ({
+    steps: compileStudioWorkflow(kind, Boolean(sharedKnowledge)).map(step => ({
       id: step.id, title: step.title, module: step.module,
       modelId: 'repository', status: 'wartend', requiresConfirmation: false,
       outputSummary: 'Wartet auf Ausführung.',
@@ -54,31 +64,45 @@ export async function advanceProjectReview(state: ReviewState, now: string): Pro
   const project = state.projects.find(candidate => candidate.id === submitted.projectId &&
     candidate.ownerId === submitted.ownerId && candidate.version === submitted.projectVersion &&
     candidate.updatedAt === submitted.projectUpdatedAt);
+  const grant = submitted.sharedKnowledge;
+  const sharedProject = grant && state.projects.find(candidate => candidate.id === grant.projectId &&
+    candidate.id !== submitted.projectId && candidate.ownerId === submitted.ownerId &&
+    candidate.version === grant.version && candidate.updatedAt === grant.updatedAt);
   const closeWithFailure = (reason: string): AutomationRun => ({
     ...run, status: 'fehler', finishedAt: now,
     steps: run.steps.map(step => step.status === 'erfolgreich' || step.status === 'fehler' ? step :
       { ...step, status: 'fehler', outputSummary: reason }),
   });
-  const validSteps = run.steps.length === projectReviewWorkflow.length &&
-    projectReviewWorkflow.every((contract, index) => {
+  if (grant && (submitted.kind !== 'film-delivery-v1' || !sharedProject)) {
+    return closeWithFailure('Der freigegebene Wissensstand ist nicht mehr verfügbar.');
+  }
+  const workflow = compileStudioWorkflow(submitted.kind, Boolean(grant));
+  const validSteps = run.steps.length === workflow.length &&
+    workflow.every((contract, index) => {
       const step = run.steps[index];
       return step?.id === contract.id && step.module === contract.module && !step.requiresConfirmation &&
-        (step.status === 'wartend' || step.status === 'erfolgreich');
+        (step.status === 'wartend' || step.status === 'erfolgreich') &&
+        (step.artifact === undefined || (step.status === 'erfolgreich' && contract.module === 'video.subtitles' &&
+          validStudioArtifact(step.artifact)));
     });
   if (!validSteps) return closeWithFailure('Gespeicherter Prüfablauf ist ungültig.');
   if (!project) return closeWithFailure('Die bestätigte Projektversion ist nicht mehr verfügbar.');
 
   const completed = new Set(run.steps.filter(step => step.status === 'erfolgreich').map(step => step.id));
-  if (projectReviewWorkflow.some(step => completed.has(step.id) && step.dependsOn.some(id => !completed.has(id)))) {
+  if (workflow.some(step => completed.has(step.id) && step.dependsOn.some(id => !completed.has(id)))) {
     return closeWithFailure('Gespeicherte Prüfergebnisse verletzen die Abhängigkeiten.');
   }
-  const ready = projectReviewWorkflow.filter(step => !completed.has(step.id) &&
+  const ready = workflow.filter(step => !completed.has(step.id) &&
     step.dependsOn.every(id => completed.has(id))).slice(0, WAVE_SIZE);
   if (!ready.length) return closeWithFailure('Für den Prüfablauf ist kein ausführbarer Schritt verfügbar.');
 
   const outcomes = await Promise.all(ready.map(async step => {
     try {
-      return { id: step.id, status: 'erfolgreich' as const, outputSummary: executeProjectReviewStep(step.id, project, state.memories) };
+      const result = await executeStudioTool(step.module, {
+        principalId: submitted.ownerId, project, sharedProject, memories: state.memories,
+      });
+      return { id: step.id, status: 'erfolgreich' as const, outputSummary: result.summary,
+        ...(result.artifact && { artifact: result.artifact }) };
     } catch {
       return { id: step.id, status: 'fehler' as const, outputSummary: 'Der gespeicherte Projektstand konnte in diesem Schritt nicht geprüft werden.' };
     }
@@ -93,6 +117,15 @@ export async function advanceProjectReview(state: ReviewState, now: string): Pro
   return steps.every(step => step.status === 'erfolgreich')
     ? { ...run, steps, status: 'abgeschlossen', finishedAt: now }
     : { ...run, steps, status: 'läuft' };
+}
+
+export function cancelStudioRun(run: AutomationRun, principalId: string, now: string): AutomationRun | undefined {
+  if (!isPendingProjectReview(run) || run.execution?.ownerId !== principalId) return undefined;
+  return {
+    ...run, status: 'abgebrochen', finishedAt: now,
+    steps: run.steps.map(step => step.status === 'wartend' || step.status === 'läuft' ?
+      { ...step, status: 'abgebrochen', outputSummary: 'Auftrag abgebrochen.' } : step),
+  };
 }
 
 /** Run only replay-safe, read-only steps. Save one bounded wave at a time
@@ -111,7 +144,7 @@ export function createProjectReviewScheduler<T extends ReviewState>(store: {
       do {
         wakeRequested = false;
         let conflicts = 0;
-        for (let wave = 0; wave < MAX_PENDING * projectReviewWorkflow.length; wave++) {
+        for (let wave = 0; wave < MAX_PENDING * 8; wave++) {
           const state = await store.load();
           const advanced = await advanceProjectReview(state, new Date().toISOString());
           if (!advanced) break;

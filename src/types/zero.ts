@@ -236,30 +236,39 @@ export interface ChatMessage {
   timestamp: string;
 }
 
+export type StudioWorkflowKind = 'project-review-v1' | 'film-delivery-v1' | 'speech-review-v1';
+
+export interface AutomationArtifact {
+  format: 'srt';
+  text: string;
+}
+
 export interface AutomationStep {
   id: string;
   title: string;
   module: string;
   modelId: string;
-  status: 'wartend' | 'läuft' | 'erfolgreich' | 'bestätigung_erforderlich' | 'freigegeben' | 'fehler';
+  status: 'wartend' | 'läuft' | 'erfolgreich' | 'bestätigung_erforderlich' | 'freigegeben' | 'fehler' | 'abgebrochen';
   requiresConfirmation: boolean;
   outputSummary?: string;
+  artifact?: AutomationArtifact;
   durationMs?: number;
 }
 
 export interface AutomationRun {
   id: string;
   goal: string;
-  status: 'geplant' | 'läuft' | 'pausiert_bestätigung' | 'abgeschlossen' | 'fehler';
+  status: 'geplant' | 'läuft' | 'pausiert_bestätigung' | 'abgeschlossen' | 'fehler' | 'abgebrochen';
   steps: AutomationStep[];
   createdAt: string;
   finishedAt?: string;
   execution?: {
-    kind: 'project-review-v1';
+    kind: StudioWorkflowKind;
     ownerId: string;
     projectId: string;
     projectVersion: number;
     projectUpdatedAt: string;
+    sharedKnowledge?: { projectId: string; version: number; updatedAt: string };
   };
 }
 

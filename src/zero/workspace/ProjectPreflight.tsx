@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { compileProductionGraph } from '../../../lib/productionGraph.ts';
-import type { StudioProject } from '../../types/zero.ts';
+import type { StudioProject, StudioWorkflowKind } from '../../types/zero.ts';
+import { isStudioWorkflowKind, studioWorkflowLabels } from '../compiler/projectReviewWorkflow.ts';
 
 function reviewProject(project: StudioProject) {
   const mode = project.directorMode === 'ltx-full' ? 'full-clips'
@@ -20,10 +21,15 @@ function reviewProject(project: StudioProject) {
 
 export function ProjectPreflight({ projects, onSchedule, scheduling }: {
   projects: readonly StudioProject[];
-  onSchedule?: (project: StudioProject) => void;
+  onSchedule?: (project: StudioProject, workflow: StudioWorkflowKind, sharedProject?: StudioProject) => void;
   scheduling?: boolean;
 }) {
   const [projectId, setProjectId] = useState('');
+  const [workflow, setWorkflow] = useState<StudioWorkflowKind>('project-review-v1');
+  const [sharedId, setSharedId] = useState('');
+  const [sharedConsent, setSharedConsent] = useState(false);
+  const sharedProject = workflow === 'film-delivery-v1' && sharedId !== projectId ?
+    projects.find(item => item.id === sharedId) : undefined;
   const [review, setReview] = useState<{ project: StudioProject; result: ReturnType<typeof reviewProject> }>();
   const project = projects.find(item => item.id === projectId);
   const result = project && review?.project === project ? review.result : undefined;
@@ -35,7 +41,7 @@ export function ProjectPreflight({ projects, onSchedule, scheduling }: {
     }}>
       <label htmlFor="zero-agent-review-project" className="block text-sm font-medium text-slate-200">Projekt lokal prüfen</label>
       <div className="flex flex-col gap-2 sm:flex-row">
-        <select id="zero-agent-review-project" value={projectId} onChange={event => setProjectId(event.target.value)}
+        <select id="zero-agent-review-project" value={projectId} onChange={event => { setProjectId(event.target.value); setSharedId(''); setSharedConsent(false); }}
           className="zero-field min-h-[44px] min-w-0 flex-1 px-3">
           <option value="">Projekt wählen</option>
           {projects.map(item => <option key={item.id} value={item.id}>{item.title}</option>)}
@@ -43,12 +49,42 @@ export function ProjectPreflight({ projects, onSchedule, scheduling }: {
         <button type="submit" disabled={!project} className="zero-action rounded-lg bg-slate-700 px-4 text-sm text-white disabled:opacity-50">
           Szenenplan prüfen
         </button>
-        {onSchedule && <button type="button" disabled={!project || scheduling}
-          onClick={() => { if (project) onSchedule(project); }}
-          className="zero-action rounded-lg bg-blue-700 px-4 text-sm text-white disabled:opacity-50">
-          Dauerhafte Prüfung starten
-        </button>}
       </div>
+      {onSchedule && project && (
+        <div className="space-y-2">
+          <label className="block text-xs text-slate-300">
+            Studioablauf
+            <select className="zero-field ml-2 min-h-[44px] px-3" value={workflow}
+              onChange={event => {
+                if (isStudioWorkflowKind(event.target.value)) setWorkflow(event.target.value);
+                setSharedId(''); setSharedConsent(false);
+              }}>
+              {Object.entries(studioWorkflowLabels).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+            </select>
+          </label>
+          {workflow === 'film-delivery-v1' && projects.some(item => item.id !== project.id) && (
+            <div className="space-y-2">
+              <label className="block text-xs text-slate-300">
+                Optionales Wissensprojekt
+                <select className="zero-field ml-2 min-h-[44px] px-3" value={sharedId}
+                  onChange={event => { setSharedId(event.target.value); setSharedConsent(false); }}>
+                  <option value="">Kein zusätzliches Wissen</option>
+                  {projects.filter(item => item.id !== project.id).map(item => <option key={item.id} value={item.id}>{item.title}</option>)}
+                </select>
+              </label>
+              {sharedProject && <label className="flex items-center gap-2 text-xs text-slate-300">
+                <input type="checkbox" checked={sharedConsent} onChange={event => setSharedConsent(event.target.checked)} />
+                Wissensmetadaten aus diesem Projekt für diesen Lauf freigeben
+              </label>}
+            </div>
+          )}
+          <button type="button" disabled={scheduling || (Boolean(sharedProject) && !sharedConsent)}
+            onClick={() => onSchedule(project, workflow, sharedConsent ? sharedProject : undefined)}
+            className="zero-action rounded-lg bg-blue-700 px-4 text-sm text-white disabled:opacity-50">
+            Studioablauf starten
+          </button>
+        </div>
+      )}
       {result && (
         <div role="status" className="space-y-1 text-xs leading-relaxed text-slate-300">
           {result.graph ? (

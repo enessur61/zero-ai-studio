@@ -1,36 +1,55 @@
-import { compileProductionGraph } from '../../../lib/productionGraph.ts';
-import type { MemoryEntry, StudioProject } from '../../types/zero.ts';
+import { isStudioTool, type StudioToolId } from '../intelligence/studioToolEngine.ts';
+import type { StudioWorkflowKind } from '../../types/zero.ts';
 
-const steps = [
-  { id: 'timeline', title: 'Szenenplan prüfen', module: 'video.timeline', dependsOn: [] },
-  { id: 'media', title: 'Medienbestand zusammenfassen', module: 'studio.media', dependsOn: [] },
-  { id: 'memory', title: 'Projektwissen zählen', module: 'memory.project', dependsOn: [] },
-  { id: 'review', title: 'Prüfbericht abschließen', module: 'evolution.review', dependsOn: ['timeline', 'media', 'memory'] },
-] as const;
+type StudioStep = { id: string; title: string; module: StudioToolId; dependsOn: readonly string[] };
 
-export const projectReviewWorkflow = steps;
-export type ProjectReviewStep = typeof steps[number]['id'];
+const timeline = { id: 'timeline', title: 'Szenenplan prüfen', module: 'video.timeline', dependsOn: [] } as const;
+const media = { id: 'media', title: 'Medienbestand zusammenfassen', module: 'studio.media', dependsOn: [] } as const;
+const memory = { id: 'memory', title: 'Projektwissen zählen', module: 'memory.project', dependsOn: [] } as const;
+const speech = { id: 'speech', title: 'Sprachregie prüfen', module: 'audio.speech', dependsOn: [] } as const;
+const shared = { id: 'shared', title: 'Freigegebenes Projektwissen prüfen', module: 'memory.shared', dependsOn: [] } as const;
+const sound = { id: 'sound', title: 'Geräuscheinsatz prüfen', module: 'music.sound-cues', dependsOn: ['timeline'] } as const;
+const subtitles = { id: 'subtitles', title: 'SRT-Entwurf erstellen', module: 'video.subtitles', dependsOn: ['timeline', 'speech'] } as const;
 
-export function executeProjectReviewStep(
-  id: ProjectReviewStep, project: StudioProject, memories: readonly MemoryEntry[],
-): string {
-  switch (id) {
-    case 'timeline': {
-      const mode = project.directorMode === 'ltx-full' ? 'full-clips'
-        : project.directorMode === 'storyboard' ? 'storyboard' : 'archive-cut';
-      const graph = compileProductionGraph(project.scenes, mode);
-      return `Szenenplan gültig · ${graph.durationSec.toFixed(2)} s · ${graph.nodes.length} Produktionsschritte.`;
+export const studioWorkflowLabels = {
+  'project-review-v1': 'Projektprüfung',
+  'film-delivery-v1': 'Filmübergabe und SRT',
+  'speech-review-v1': 'Sprachregie',
+} satisfies Record<StudioWorkflowKind, string>;
+
+export function isStudioWorkflowKind(value: unknown): value is StudioWorkflowKind {
+  return typeof value === 'string' && Object.hasOwn(studioWorkflowLabels, value);
+}
+
+/** Validate the graph before accepting a persisted step or scheduling a tool. */
+export function compileStudioSteps(steps: readonly StudioStep[]): readonly StudioStep[] {
+  const resolved = new Set<string>();
+  for (const step of steps) {
+    if (!step.id || resolved.has(step.id) || !isStudioTool(step.module) || !step.dependsOn.every(id => resolved.has(id))) {
+      throw new Error('Ungültiger Werkzeuggraph.');
     }
-    case 'media': {
-      const counts = { image: 0, audio: 0, music: 0, video: 0 };
-      for (const asset of project.assets) {
-        if (Object.hasOwn(counts, asset.type)) counts[asset.type as keyof typeof counts]++;
-      }
-      return `Medieneinträge · Bilder ${counts.image} · Audio ${counts.audio} · Musik ${counts.music} · Video ${counts.video}.`;
-    }
-    case 'memory':
-      return `${memories.filter(entry => entry.projectId === project.id).length} Wissenseinträge zu diesem Projekt.`;
-    case 'review':
-      return 'Szenenplan, Medieneinträge und Projektwissen geprüft. Wiedergabe und Export brauchen eine eigene Abnahme.';
+    resolved.add(step.id);
   }
+  return steps;
+}
+
+/** One deterministic selection per supported Studio request. User and model
+ * text never selects a runtime tool ID or defines executable arguments. */
+export function compileStudioWorkflow(kind: StudioWorkflowKind, includeSharedKnowledge = false): readonly StudioStep[] {
+  if (!isStudioWorkflowKind(kind)) throw new Error('Unbekannter Studioablauf.');
+  if (kind === 'project-review-v1') return compileStudioSteps([
+    timeline, media, memory,
+    { id: 'review', title: 'Prüfbericht abschließen', module: 'evolution.review', dependsOn: ['timeline', 'media', 'memory'] },
+  ]);
+  if (kind === 'speech-review-v1') return compileStudioSteps([
+    timeline, speech, memory, sound,
+    { id: 'review', title: 'Sprachbericht abschließen', module: 'evolution.delivery', dependsOn: ['speech', 'memory', 'sound'] },
+  ]);
+  return compileStudioSteps([
+    timeline, media, speech, memory, ...(includeSharedKnowledge ? [shared] : []), sound, subtitles,
+    {
+      id: 'review', title: 'Übergabe prüfen', module: 'evolution.delivery',
+      dependsOn: ['media', 'memory', 'sound', 'subtitles', ...(includeSharedKnowledge ? ['shared'] : [])],
+    },
+  ]);
 }

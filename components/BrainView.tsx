@@ -27,7 +27,8 @@ import {
   runNativeIOSDiagnostics,
   type CoreMLBridgeResponse,
 } from '../lib/iosCoreMLBridge.ts';
-import type { AutomationRun, ChatMessage, StudioProject } from '../types/zero.ts';
+import type { AutomationRun, ChatMessage, StudioProject, StudioWorkflowKind } from '../types/zero.ts';
+import { downloadVideoSubtitles } from '../lib/videoExport.ts';
 import {
   generateWebGPULocalChat,
   isWebGPULocalModelLoaded,
@@ -211,6 +212,7 @@ export function BrainView({
   const [autoLoading, setAutoLoading] = useState(false);
   const [autoError, setAutoError] = useState<string | null>(null);
   const [reviewScheduling, setReviewScheduling] = useState(false);
+  const [cancellingRunId, setCancellingRunId] = useState<string | null>(null);
   const [confirmingRunId, setConfirmingRunId] = useState<string | null>(null);
   const goalHandoffAvailable = !chatLoading && !researchLoading && !autoLoading && !webgpuModelLoading;
   useGoalHandoff(goalHandoff, setInput, goalHandoffAvailable);
@@ -548,35 +550,56 @@ export function BrainView({
     if (mode !== 'automation' || !pendingReview) return;
     const controller = new AbortController();
     let timeout: ReturnType<typeof setTimeout>;
+    let failures = 0;
     async function refresh() {
       try {
         const { runs: latest } = await apiRequest<{ runs: AutomationRun[] }>('/api/automation', { signal: controller.signal });
         if (controller.signal.aborted) return;
         const byId = new Map(latest.map(run => [run.id, run]));
-        setRuns(current => current.map(run => run.execution ? byId.get(run.id) ?? run : run));
+        setRuns(current => current.map(run => run.execution && run.status !== 'abgebrochen' ? byId.get(run.id) ?? run : run));
+        failures = 0;
         timeout = setTimeout(refresh, 2000);
       } catch {
-        if (!controller.signal.aborted) timeout = setTimeout(refresh, 5000);
+        if (!controller.signal.aborted && ++failures < 3) timeout = setTimeout(refresh, 5000);
       }
     }
     timeout = setTimeout(refresh, 800);
     return () => { controller.abort(); clearTimeout(timeout); };
   }, [mode, pendingReview]);
 
-  async function handleScheduleReview(project: StudioProject) {
+  async function handleScheduleReview(project: StudioProject, workflow: StudioWorkflowKind, sharedProject?: StudioProject) {
     if (reviewScheduling) return;
     setReviewScheduling(true);
     setAutoError(null);
     try {
       const { run } = await apiRequest<{ run: AutomationRun }>('/api/automation/project-review', {
         method: 'POST',
-        body: JSON.stringify({ projectId: project.id, projectVersion: project.version, projectUpdatedAt: project.updatedAt }),
+        body: JSON.stringify({
+          projectId: project.id, projectVersion: project.version, projectUpdatedAt: project.updatedAt, workflow,
+          ...(sharedProject && { sharedKnowledge: {
+            authorized: true, projectId: sharedProject.id, version: sharedProject.version, updatedAt: sharedProject.updatedAt,
+          } }),
+        }),
       });
       setRuns(current => [run, ...current.filter(item => item.id !== run.id)]);
     } catch (error) {
       setAutoError(getAutomationActionError(error, 'Projektprüfung konnte nicht gestartet werden.'));
     } finally {
       setReviewScheduling(false);
+    }
+  }
+
+  async function handleCancelReview(runId: string) {
+    if (cancellingRunId) return;
+    setCancellingRunId(runId);
+    setAutoError(null);
+    try {
+      const { run } = await apiRequest<{ run: AutomationRun }>(`/api/automation/${runId}/cancel`, { method: 'POST' });
+      setRuns(current => current.map(item => item.id === runId ? run : item));
+    } catch (error) {
+      setAutoError(getAutomationActionError(error, 'Studioauftrag konnte nicht abgebrochen werden.'));
+    } finally {
+      setCancellingRunId(null);
     }
   }
 
@@ -1030,7 +1053,8 @@ export function BrainView({
             </div>
           </form>
 
-          <ProjectPreflight projects={projects} scheduling={reviewScheduling} onSchedule={project => void handleScheduleReview(project)} />
+          <ProjectPreflight projects={projects} scheduling={reviewScheduling}
+            onSchedule={(project, workflow, source) => void handleScheduleReview(project, workflow, source)} />
 
           {autoError && (
             <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-xs text-rose-300">
@@ -1056,6 +1080,11 @@ export function BrainView({
                         ? 'WARTET AUF FREIGABE'
                         : run.status.toUpperCase()}
                     </span>
+                    {run.execution && (run.status === 'geplant' || run.status === 'läuft') &&
+                      <button type="button" disabled={Boolean(cancellingRunId)} onClick={() => void handleCancelReview(run.id)}
+                        className="zero-action rounded-lg bg-slate-700 px-3 text-xs text-white disabled:opacity-50">
+                        Auftrag abbrechen
+                      </button>}
                   </div>
                   <div className="space-y-2">
                     {run.steps.map((st) => (
@@ -1068,6 +1097,10 @@ export function BrainView({
                             {st.title} <span className="text-slate-500">· {st.module}</span>
                           </p>
                           <p className="text-slate-400 mt-0.5">{st.outputSummary}</p>
+                          {run.status === 'abgeschlossen' && run.execution?.kind === 'film-delivery-v1' &&
+                            st.module === 'video.subtitles' && st.artifact?.format === 'srt' &&
+                            <button type="button" className="zero-action mt-2 rounded-lg bg-slate-700 px-3 text-xs text-white"
+                              onClick={() => downloadVideoSubtitles(st.artifact!.text, run.goal)}>SRT-Entwurf speichern</button>}
                         </div>
                         {st.status === 'bestätigung_erforderlich' ? (
                           <button
@@ -1088,7 +1121,7 @@ export function BrainView({
                             {st.status === 'erfolgreich' ? 'ERFOLGREICH' :
                               st.status === 'fehler' ? 'FEHLER' :
                               st.status === 'freigegeben' ? 'FREIGEGEBEN · WARTET AUF AUSFÜHRUNG' :
-                              st.status === 'läuft' ? 'LÄUFT' : 'WARTEND'}
+                              st.status === 'läuft' ? 'LÄUFT' : st.status === 'abgebrochen' ? 'ABGEBROCHEN' : 'WARTEND'}
                           </span>
                         )}
                       </div>

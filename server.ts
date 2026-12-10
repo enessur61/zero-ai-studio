@@ -55,7 +55,8 @@ import { isPiperWorkerAllowed } from './server/piperWorkerReadiness.ts';
 import { createApiAuthMiddleware } from './server/apiAuth.ts';
 import { checkZeroGpuQuota, proxyZeroGpuProviderRequest, ZeroGpuProxyError, serializeZeroGpuProxyError, type ZeroGpuProxyInput } from './server/zeroGpuQuota.ts';
 import { confirmAutomationRun, createAutomationRun } from './server/automationPlan.ts';
-import { appendAutomationRun, createProjectReviewScheduler, isPendingProjectReview, prepareProjectReview } from './src/zero/kernel/projectReviewScheduler.ts';
+import { appendAutomationRun, cancelStudioRun, createProjectReviewScheduler, isPendingProjectReview, prepareProjectReview } from './src/zero/kernel/projectReviewScheduler.ts';
+import { isStudioWorkflowKind } from './src/zero/compiler/projectReviewWorkflow.ts';
 import { ensureProjectDeletionIdempotencySchema, isProjectDeletionIdempotentRetry, recordProjectDeletionIdempotency } from './server/projectDeletionIdempotency.ts';
 import { isPiperWorkerHealthPayload, isPiperWorkerReplayHealthPayload, isPiperWorkerCacheOnlyHealthPayload, isPiperWorkerReadyWithoutDownload } from './server/piperWorkerHealth.ts';
 import { postPiperWorkerTts } from './server/piperWorkerClient.ts';
@@ -4103,7 +4104,8 @@ app.get('/api/automation', asyncRoute(async (_req, res) => {
   if (!principal) return res.status(401).json({ error: 'Anmeldung erforderlich.' });
   const db = await loadDb();
   const runs = db.automationRuns.filter(run => run.execution
-    ? run.execution.ownerId === principal.id && resolveOwnedProject(db.projects, principal, run.execution.projectId)
+    ? run.execution.ownerId === principal.id && resolveOwnedProject(db.projects, principal, run.execution.projectId) &&
+      (!run.execution.sharedKnowledge || resolveOwnedProject(db.projects, principal, run.execution.sharedKnowledge.projectId))
     : principal.role === 'admin');
   if (process.env.DATABASE_URL && runs.some(isPendingProjectReview)) wakeProjectReviews();
   res.json({ runs });
@@ -4119,14 +4121,48 @@ app.post('/api/automation/project-review', asyncRoute(async (req, res) => {
   if (project.version !== req.body?.projectVersion || project.updatedAt !== req.body?.projectUpdatedAt) {
     return res.status(409).json({ error: 'Projektversion geändert. Bitte neu laden.' });
   }
-  const run = prepareProjectReview(db.automationRuns, project, principal.id, `review-${randomUUID()}`, new Date().toISOString());
-  if (!run) return res.status(429).json({ error: 'Die Warteschlange für Projektprüfungen ist voll.' });
+  const kind = req.body?.workflow === undefined ? 'project-review-v1' : req.body.workflow;
+  if (!isStudioWorkflowKind(kind)) return res.status(400).json({ error: 'Studioablauf ist unbekannt.' });
+  const grant = req.body?.sharedKnowledge;
+  let sharedProject: StudioProject | undefined;
+  if (grant !== undefined) {
+    if (kind !== 'film-delivery-v1' || grant?.authorized !== true || grant.projectId === project.id) {
+      return res.status(400).json({ error: 'Ausdrückliche Freigabe für ein separates Quellprojekt fehlt.' });
+    }
+    const source = resolveOwnedProject(db.projects, principal, grant.projectId);
+    if (!source) return res.status(404).json({ error: 'Quellprojekt nicht gefunden.' });
+    if (source.version !== grant.version || source.updatedAt !== grant.updatedAt) {
+      return res.status(409).json({ error: 'Freigegebener Wissensstand hat sich geändert. Bitte neu laden.' });
+    }
+    sharedProject = source;
+  }
+  const run = prepareProjectReview(db.automationRuns, project, principal.id, `review-${randomUUID()}`,
+    new Date().toISOString(), kind, sharedProject);
+  if (!run) return res.status(429).json({ error: 'Die Warteschlange für Studioaufträge ist voll.' });
   if (!db.automationRuns.includes(run)) {
     db.automationRuns = appendAutomationRun(db.automationRuns, run);
     await saveDb(db);
   }
   wakeProjectReviews();
   res.status(202).json({ run });
+}));
+
+app.post('/api/automation/:id/cancel', asyncRoute(async (req, res) => {
+  const principal = getZeroPrincipal(res.locals);
+  if (!principal) return res.status(401).json({ error: 'Anmeldung erforderlich.' });
+  if (!process.env.DATABASE_URL) return res.status(503).json({ error: 'Dauerhafte Studioaufträge benötigen PostgreSQL.' });
+  const db = await loadDb();
+  const run = db.automationRuns.find(item => item.id === req.params.id && item.execution?.ownerId === principal.id);
+  if (!run?.execution || !resolveOwnedProject(db.projects, principal, run.execution.projectId) ||
+      (run.execution.sharedKnowledge && !resolveOwnedProject(db.projects, principal, run.execution.sharedKnowledge.projectId))) {
+    return res.status(404).json({ error: 'Lauf nicht gefunden.' });
+  }
+  if (run.status === 'abgebrochen') return res.json({ run });
+  const cancelled = cancelStudioRun(run, principal.id, new Date().toISOString());
+  if (!cancelled) return res.status(409).json({ error: 'Der Lauf ist bereits abgeschlossen.' });
+  db.automationRuns = db.automationRuns.map(item => item === run ? cancelled : item);
+  await saveDb(db);
+  res.json({ run: cancelled });
 }));
 
 app.post('/api/automation/run', asyncRoute(async (req, res) => {

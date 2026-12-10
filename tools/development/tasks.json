@@ -432,6 +432,7 @@
         "src/zero/workspace/ProjectPreflight.tsx",
         "src/zero/kernel/projectReviewScheduler.ts",
         "src/zero/compiler/projectReviewWorkflow.ts",
+        "src/zero/intelligence/studioToolEngine.ts",
         "tests/automationPlan.test.ts",
         "src/zero/workspace/workspaceFilmRun.ts",
         "tests/workspaceFilmRun.test.mjs",

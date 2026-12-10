@@ -2,7 +2,9 @@ import assert from 'node:assert/strict';
 import { confirmAutomationRun, createAutomationRun } from '../server/automationPlan.ts';
 import { test } from 'node:test';
 import type { FilmScene, MemoryEntry, StudioProject } from '../src/types/zero.ts';
-import { advanceProjectReview, appendAutomationRun, createProjectReviewScheduler, prepareProjectReview } from '../src/zero/kernel/projectReviewScheduler.ts';
+import { advanceProjectReview, appendAutomationRun, cancelStudioRun, createProjectReviewScheduler, prepareProjectReview } from '../src/zero/kernel/projectReviewScheduler.ts';
+import { compileStudioSteps } from '../src/zero/compiler/projectReviewWorkflow.ts';
+import { executeStudioTool, isStudioTool, type StudioToolId } from '../src/zero/intelligence/studioToolEngine.ts';
 
 const reviewTime = '2026-12-10T10:00:00Z';
 const reviewProject = {
@@ -137,4 +139,78 @@ test('scheduler reloads a conflicting revision and coalesces concurrent wake req
   const retained = appendAutomationRun([ ...otherRuns, submitted ], otherRuns[0]);
   assert.equal(retained.length, 20);
   assert.ok(retained.includes(submitted));
+});
+
+test('film delivery executes registered tools and saves an SRT that resumes with its exact text', async () => {
+  const film = { ...reviewProject, scenes: [{
+    ...reviewProject.scenes[0], soundCue: 'Regen', speechTurns: [{ speakerId: 'mara', text: 'Der letzte Zug wartet.' }],
+  }] };
+  const shared = { ...reviewProject, id: 'notes', title: 'Freigegeben' };
+  const unrelated = { ...reviewProject, id: 'foreign', ownerId: 'user:foreign' };
+  assert.equal(prepareProjectReview([], film, 'admin:primary', 'invalid', reviewTime, 'film-delivery-v1', unrelated), undefined);
+  const submitted = prepareProjectReview([], film, 'admin:primary', 'film', reviewTime, 'film-delivery-v1', shared)!;
+  const withoutGrant = prepareProjectReview([submitted], film, 'admin:primary', 'no-share', reviewTime, 'film-delivery-v1')!;
+  assert.notEqual(withoutGrant.id, submitted.id);
+  assert.ok(withoutGrant.steps.every(step => step.module !== 'memory.shared'));
+  const state = {
+    automationRuns: [submitted], projects: [film, shared, unrelated],
+    memories: [
+      ...reviewMemory,
+      { projectId: 'notes', type: 'production', title: 'Private Ganztextnotiz', content: 'Geheimes Detail' } as MemoryEntry,
+      { projectId: 'foreign', type: 'production', title: 'Fremder Eintrag' } as MemoryEntry,
+    ],
+  };
+  let advanced = submitted;
+  for (let i = 0; i < 5 && advanced.status !== 'abgeschlossen'; i++) {
+    state.automationRuns = JSON.parse(JSON.stringify([advanced]));
+    advanced = (await advanceProjectReview(state, reviewTime))!;
+  }
+  assert.equal(advanced.status, 'abgeschlossen');
+  assert.match(advanced.steps.find(step => step.id === 'sound')?.outputSummary ?? '', /1 erkannte Einsätze/);
+  assert.match(advanced.steps.find(step => step.id === 'speech')?.outputSummary ?? '', /1 zugeordnete Rollen/);
+  assert.equal(advanced.steps.find(step => step.id === 'shared')?.outputSummary, 'Freigegebener Kontext · Wissenseinträge 1 · Wissensarten 1.');
+  assert.equal(advanced.steps.find(step => step.id === 'subtitles')?.artifact?.text,
+    '1\n00:00:00,000 --> 00:00:08,000\nDer letzte Zug wartet.');
+  assert.doesNotMatch(JSON.stringify(advanced), /Geheimes Detail|Fremder Eintrag|Private Ganztextnotiz/);
+  const changedSource = { ...shared, version: shared.version + 1 };
+  const stale = await advanceProjectReview({ ...state, automationRuns: [submitted], projects: [film, changedSource] }, reviewTime);
+  assert.equal(stale?.status, 'fehler');
+  assert.ok(stale?.steps.every(step => step.artifact === undefined));
+});
+
+test('studio dispatcher rejects unregistered and unavailable tools, cyclic graphs and foreign projects', async () => {
+  const input = { principalId: 'admin:primary', project: reviewProject, memories: [] };
+  assert.equal(isStudioTool('__proto__'), false);
+  await assert.rejects(executeStudioTool('remote.publish' as StudioToolId, input), /gesperrt/);
+  await assert.rejects(executeStudioTool('memory.shared', input), /gesperrt/);
+  await assert.rejects(executeStudioTool('video.timeline', { ...input, principalId: 'other' }), /gesperrt/);
+  assert.throws(() => compileStudioSteps([{ id: 'cycle', title: 'Zyklus', module: 'video.timeline', dependsOn: ['cycle'] }]), /Werkzeuggraph/);
+  const speech = prepareProjectReview([], reviewProject, 'admin:primary', 'speech', reviewTime, 'speech-review-v1')!;
+  assert.ok(speech.steps.some(step => step.module === 'audio.speech'));
+  assert.ok(speech.steps.every(step => step.module !== 'video.subtitles'));
+});
+
+test('cancelled durable run remains cancelled when an older wave loses the save revision', async () => {
+  const submitted = prepareProjectReview([], reviewProject, 'admin:primary', 'cancel', reviewTime, 'film-delivery-v1')!;
+  let durable = { automationRuns: [submitted], projects: [reviewProject], memories: reviewMemory };
+  const cancellation = cancelStudioRun(submitted, 'admin:primary', reviewTime)!;
+  assert.equal(cancelStudioRun(submitted, 'other', reviewTime), undefined);
+  const conflict = new Error('stale wave');
+  let loadCount = 0;
+  let observed!: () => void;
+  let failed!: (error: unknown) => void;
+  const done = new Promise<void>((resolve, reject) => { observed = resolve; failed = reject; });
+  createProjectReviewScheduler({
+    load: async () => {
+      if (++loadCount === 2) observed();
+      return structuredClone(durable);
+    },
+    save: async () => { durable = { ...durable, automationRuns: [cancellation] }; throw conflict; },
+    isConflict: error => error === conflict,
+    onError: failed,
+  })();
+  await done;
+  assert.equal(durable.automationRuns[0].status, 'abgebrochen');
+  assert.ok(durable.automationRuns[0].steps.every(step => step.status === 'abgebrochen'));
+  assert.equal(await advanceProjectReview(durable, reviewTime), undefined);
 });

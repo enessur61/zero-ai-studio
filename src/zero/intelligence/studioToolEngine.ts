@@ -1,0 +1,136 @@
+import { compileProductionGraph } from '../../../lib/productionGraph.ts';
+import { readSpeechTurns, sceneSpeechText } from '../../../lib/sceneSpeech.ts';
+import { planSceneSound, resolveSceneSounds, SCENE_SOUND_DURATION_SEC } from '../../../lib/sceneSound.ts';
+import { createVideoFramePlan, VIDEO_EXPORT_FPS } from '../../../lib/videoFramePlan.ts';
+import { buildVideoSubtitleCues, videoSubtitlesToSrt } from '../../../lib/videoSubtitles.ts';
+import type { AutomationArtifact, MemoryEntry, StudioProject } from '../../types/zero.ts';
+
+export interface StudioToolContext {
+  principalId: string;
+  project: StudioProject;
+  memories: readonly MemoryEntry[];
+  sharedProject?: StudioProject;
+}
+
+type ToolResult = { summary: string; artifact?: AutomationArtifact };
+type Tool = {
+  costEur: 0;
+  execution: 'local-read';
+  available(input: StudioToolContext): boolean;
+  run(input: StudioToolContext): ToolResult | Promise<ToolResult>;
+};
+
+function localTool(run: Tool['run'], available: Tool['available'] = () => true): Tool {
+  return { costEur: 0, execution: 'local-read', run, available };
+}
+
+const MAX_ARTIFACT_BYTES = 48 * 1024;
+
+const tools = {
+  'video.timeline': localTool(({ project }) => {
+    const mode = project.directorMode === 'ltx-full' ? 'full-clips'
+      : project.directorMode === 'storyboard' ? 'storyboard' : 'archive-cut';
+    const graph = compileProductionGraph(project.scenes, mode);
+    return { summary: `Szenenplan gültig · ${graph.durationSec.toFixed(2)} s · ${graph.nodes.length} Produktionsschritte.` };
+  }),
+  'studio.media': localTool(({ project }) => {
+    const counts = { image: 0, audio: 0, music: 0, video: 0 };
+    for (const asset of project.assets) {
+      if (Object.hasOwn(counts, asset.type)) counts[asset.type as keyof typeof counts]++;
+    }
+    return { summary: `Medieneinträge · Bilder ${counts.image} · Audio ${counts.audio} · Musik ${counts.music} · Video ${counts.video}.` };
+  }),
+  'memory.project': localTool(({ project, memories }) =>
+    ({ summary: `${memories.filter(entry => entry.projectId === project.id).length} Wissenseinträge zu diesem Projekt.` })),
+  'memory.shared': localTool(({ sharedProject, memories }) => {
+    const approved = memories.filter(entry => entry.projectId === sharedProject?.id);
+    const types = new Set(approved.map(entry => entry.type));
+    return { summary: `Freigegebener Kontext · Wissenseinträge ${approved.length} · Wissensarten ${types.size}.` };
+  }, ({ sharedProject }) => Boolean(sharedProject)),
+  'audio.speech': localTool(({ project }) => {
+    let scenes = 0;
+    let takes = 0;
+    let turns = 0;
+    const actors = new Set<string>();
+    for (const scene of project.scenes) {
+      if (sceneSpeechText(scene)) {
+        scenes++;
+        if (scene.audioDataUrl) takes++;
+      }
+      for (const turn of readSpeechTurns(scene.speechTurns) ?? []) {
+        turns++;
+        if (turn.speakerId) actors.add(turn.speakerId);
+      }
+    }
+    return { summary: `Sprachregie · ${scenes} Sprechszenen · ${takes} mit Tonreferenz · ${turns} Sprecherwechsel · ${actors.size} zugeordnete Rollen.` };
+  }),
+  'music.sound-cues': localTool(({ project }) => {
+    const frames = createVideoFramePlan(project.scenes.map(scene => scene.durationSec), VIDEO_EXPORT_FPS);
+    const total = frames.reduce((sum, frame) => sum + frame.frameCount, 0) / VIDEO_EXPORT_FPS;
+    let clips = 0;
+    for (const [index, scene] of project.scenes.entries()) {
+      const frame = frames[index];
+      for (const cue of resolveSceneSounds(scene.soundCue ?? '')) {
+        planSceneSound(cue.kind, SCENE_SOUND_DURATION_SEC, total,
+          frame.startSec, frame.durationSec, cue.atSec, cue.untilSec);
+        clips++;
+      }
+    }
+    return { summary: `Geräuschregie · ${clips} erkannte Einsätze auf dem Szenenschnitt geprüft.` };
+  }),
+  'video.subtitles': localTool(({ project }) => {
+    const frames = createVideoFramePlan(project.scenes.map(scene => scene.durationSec), VIDEO_EXPORT_FPS);
+    const cues = buildVideoSubtitleCues(project.scenes, frames, VIDEO_EXPORT_FPS);
+    let count = 0;
+    for (const [index, scene] of cues.entries()) {
+      const first = Math.round(frames[index].startSec * VIDEO_EXPORT_FPS);
+      const end = first + frames[index].frameCount;
+      let previousEnd = first;
+      for (const cue of scene) {
+        if (!Number.isSafeInteger(cue.startFrame) || !Number.isSafeInteger(cue.endFrame) ||
+            cue.startFrame < previousEnd || cue.endFrame <= cue.startFrame || cue.endFrame > end) {
+          throw new Error('Untertitel liegen außerhalb des bestätigten Szenenschnitts.');
+        }
+        previousEnd = cue.endFrame;
+        count++;
+      }
+    }
+    if (!count) return { summary: 'Keine Untertiteltexte in der Projektversion.' };
+    return {
+      summary: `${count} Untertitelabschnitte als SRT. Die Zeitmarken folgen dem Szenenschnitt und sind geschätzt.`,
+      artifact: { format: 'srt', text: videoSubtitlesToSrt(cues, VIDEO_EXPORT_FPS) },
+    };
+  }),
+  'evolution.review': localTool(() =>
+    ({ summary: 'Szenenplan, Medieneinträge und Projektwissen geprüft. Wiedergabe und Export brauchen eine eigene Abnahme.' })),
+  'evolution.delivery': localTool(() =>
+    ({ summary: 'Übergabeprüfung abgeschlossen. Bild- und Tonwiedergabe sowie fertigen Filmexport separat abnehmen.' })),
+} satisfies Record<string, Tool>;
+
+export type StudioToolId = keyof typeof tools;
+
+export function isStudioTool(id: unknown): id is StudioToolId {
+  return typeof id === 'string' && Object.hasOwn(tools, id);
+}
+
+export function validStudioArtifact(artifact: unknown): artifact is AutomationArtifact {
+  if (!artifact || typeof artifact !== 'object') return false;
+  const { text, format } = artifact as Partial<AutomationArtifact>;
+  return format === 'srt' && typeof text === 'string' && text.length <= MAX_ARTIFACT_BYTES &&
+    /^1\r?\n\d{2}:\d{2}:\d{2},\d{3} --> /u.test(text) &&
+    new TextEncoder().encode(text).length <= MAX_ARTIFACT_BYTES;
+}
+
+/** Durable dispatch admits only known, replay-safe tools at zero cost. */
+export async function executeStudioTool(id: StudioToolId, input: StudioToolContext): Promise<ToolResult> {
+  const tool = isStudioTool(id) ? tools[id] : undefined;
+  if (!tool || tool.costEur !== 0 || tool.execution !== 'local-read' || input.project.ownerId !== input.principalId ||
+      (input.sharedProject && input.sharedProject.ownerId !== input.principalId) || !tool.available(input)) {
+    throw new Error('Das lokale Werkzeug ist für diesen Auftrag gesperrt.');
+  }
+  const result = await tool.run(input);
+  if (!result.summary.trim() || result.summary.length > 500 || (result.artifact !== undefined && !validStudioArtifact(result.artifact))) {
+    throw new Error('Werkzeugergebnis konnte nicht bestätigt werden.');
+  }
+  return result;
+}
