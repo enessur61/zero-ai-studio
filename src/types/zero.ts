@@ -236,10 +236,11 @@ export interface ChatMessage {
   timestamp: string;
 }
 
-export type StudioWorkflowKind = 'project-review-v1' | 'film-delivery-v1' | 'speech-review-v1';
+export type StudioWorkflowKind = 'project-review-v1' | 'film-delivery-v1' | 'speech-review-v1' |
+  'project-research-v1' | 'scene-sfx-v1';
 
 export interface AutomationArtifact {
-  format: 'srt';
+  format: 'srt' | 'txt' | 'wav';
   text: string;
 }
 
@@ -268,6 +269,7 @@ export interface AutomationRun {
     projectId: string;
     projectVersion: number;
     projectUpdatedAt: string;
+    query?: string;
     sharedKnowledge?: { projectId: string; version: number; updatedAt: string };
   };
 }

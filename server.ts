@@ -57,6 +57,7 @@ import { checkZeroGpuQuota, proxyZeroGpuProviderRequest, ZeroGpuProxyError, seri
 import { confirmAutomationRun, createAutomationRun } from './server/automationPlan.ts';
 import { appendAutomationRun, cancelStudioRun, createProjectReviewScheduler, isPendingProjectReview, prepareProjectReview } from './src/zero/kernel/projectReviewScheduler.ts';
 import { isStudioWorkflowKind } from './src/zero/compiler/projectReviewWorkflow.ts';
+import { lexicalMemoryScore, projectResearchQuery } from './src/zero/memory/lexicalSearch.ts';
 import { ensureProjectDeletionIdempotencySchema, isProjectDeletionIdempotentRetry, recordProjectDeletionIdempotency } from './server/projectDeletionIdempotency.ts';
 import { isPiperWorkerHealthPayload, isPiperWorkerReplayHealthPayload, isPiperWorkerCacheOnlyHealthPayload, isPiperWorkerReadyWithoutDownload } from './server/piperWorkerHealth.ts';
 import { postPiperWorkerTts } from './server/piperWorkerClient.ts';
@@ -4068,8 +4069,7 @@ app.post('/api/memory/search', asyncRoute(async (req, res) => {
 
   const terms = query.toLowerCase().split(/\s+/).filter(Boolean);
   const scored = db.memories.map((m) => {
-    const haystack = `${m.title} ${m.content} ${m.tags.join(' ')}`.toLowerCase();
-    const lexicalHits = terms.filter((t) => haystack.includes(t)).length / Math.max(1, terms.length);
+    const lexicalHits = lexicalMemoryScore(m, terms);
     const vectorScore = queryVec && m.embedding ? Math.max(0, cosineSimilarity(queryVec, m.embedding)) : 0;
     const score = queryVec && m.embedding ? vectorScore * 0.7 + lexicalHits * 0.3 : lexicalHits;
     return { memory: m, score: Number(score.toFixed(3)) };
@@ -4123,6 +4123,10 @@ app.post('/api/automation/project-review', asyncRoute(async (req, res) => {
   }
   const kind = req.body?.workflow === undefined ? 'project-review-v1' : req.body.workflow;
   if (!isStudioWorkflowKind(kind)) return res.status(400).json({ error: 'Studioablauf ist unbekannt.' });
+  const query = projectResearchQuery(req.body?.query);
+  if ((kind === 'project-research-v1' && !query) || (kind !== 'project-research-v1' && req.body?.query !== undefined)) {
+    return res.status(400).json({ error: 'Die lokale Projektrecherche benötigt einen Suchbegriff mit höchstens 200 Zeichen.' });
+  }
   const grant = req.body?.sharedKnowledge;
   let sharedProject: StudioProject | undefined;
   if (grant !== undefined) {
@@ -4137,7 +4141,7 @@ app.post('/api/automation/project-review', asyncRoute(async (req, res) => {
     sharedProject = source;
   }
   const run = prepareProjectReview(db.automationRuns, project, principal.id, `review-${randomUUID()}`,
-    new Date().toISOString(), kind, sharedProject);
+    new Date().toISOString(), kind, sharedProject, query);
   if (!run) return res.status(429).json({ error: 'Die Warteschlange für Studioaufträge ist voll.' });
   if (!db.automationRuns.includes(run)) {
     db.automationRuns = appendAutomationRun(db.automationRuns, run);

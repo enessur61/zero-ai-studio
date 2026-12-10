@@ -1,8 +1,11 @@
 import { compileProductionGraph } from '../../../lib/productionGraph.ts';
 import { readSpeechTurns, sceneSpeechText } from '../../../lib/sceneSpeech.ts';
-import { planSceneSound, resolveSceneSounds, SCENE_SOUND_DURATION_SEC } from '../../../lib/sceneSound.ts';
+import { isSceneAmbience, planSceneSound, renderSceneSound, resolveSceneSounds, SCENE_SOUND_DURATION_SEC, SCENE_SOUND_SAMPLE_RATE } from '../../../lib/sceneSound.ts';
 import { createVideoFramePlan, VIDEO_EXPORT_FPS } from '../../../lib/videoFramePlan.ts';
 import { buildVideoSubtitleCues, videoSubtitlesToSrt } from '../../../lib/videoSubtitles.ts';
+import { audioBufferToWavBlob } from '../../../lib/localAudioSynth.ts';
+import { assertZeroGpuPcmWav } from '../../../lib/zeroGpuContracts.ts';
+import { projectResearchQuery, researchProjectMemory } from '../memory/lexicalSearch.ts';
 import type { AutomationArtifact, MemoryEntry, StudioProject } from '../../types/zero.ts';
 
 export interface StudioToolContext {
@@ -10,18 +13,23 @@ export interface StudioToolContext {
   project: StudioProject;
   memories: readonly MemoryEntry[];
   sharedProject?: StudioProject;
+  query?: string;
+  dependencies?: ReadonlyMap<string, AutomationArtifact>;
 }
 
 type ToolResult = { summary: string; artifact?: AutomationArtifact };
 type Tool = {
   costEur: 0;
   execution: 'local-read';
+  artifactFormat?: AutomationArtifact['format'];
   available(input: StudioToolContext): boolean;
   run(input: StudioToolContext): ToolResult | Promise<ToolResult>;
 };
 
-function localTool(run: Tool['run'], available: Tool['available'] = () => true): Tool {
-  return { costEur: 0, execution: 'local-read', run, available };
+function localTool(
+  run: Tool['run'], available: Tool['available'] = () => true, artifactFormat?: Tool['artifactFormat'],
+): Tool {
+  return { costEur: 0, execution: 'local-read', run, available, artifactFormat };
 }
 
 const MAX_ARTIFACT_BYTES = 48 * 1024;
@@ -100,6 +108,36 @@ const tools = {
       summary: `${count} Untertitelabschnitte als SRT. Die Zeitmarken folgen dem Szenenschnitt und sind geschätzt.`,
       artifact: { format: 'srt', text: videoSubtitlesToSrt(cues, VIDEO_EXPORT_FPS) },
     };
+  }, undefined, 'srt'),
+  'memory.research': localTool(({ project, memories, query }) => {
+    const confirmed = projectResearchQuery(query);
+    if (!confirmed) throw new Error('Suchbegriff für das Projekt fehlt.');
+    return { summary: 'Lokale Notizen durchsucht. Trefferbericht enthält Quellkennungen.',
+      artifact: { format: 'txt', text: researchProjectMemory(memories, project.id, confirmed) } };
+  }, ({ query }) => Boolean(projectResearchQuery(query)), 'txt'),
+  'audio.scene-sfx': localTool(async ({ project }) => {
+    // Reuse the production compositor's authored cue parser and deterministic PCM source.
+    for (const scene of project.scenes) {
+      const cue = resolveSceneSounds(scene.soundCue ?? '').find(item => !isSceneAmbience(item.kind));
+      if (!cue) continue;
+      const samples = renderSceneSound(cue.kind);
+      const wav = audioBufferToWavBlob({
+        length: samples.length, sampleRate: SCENE_SOUND_SAMPLE_RATE, numberOfChannels: 1,
+        getChannelData: () => samples,
+      });
+      const bytes = new Uint8Array(await wav.arrayBuffer());
+      const text = btoa(String.fromCharCode(...bytes));
+      return { summary: `Erstes Einzelgeräusch „${cue.kind}“ als eigenständige WAV-Datei gerendert.`,
+        artifact: { format: 'wav', text } };
+    }
+    throw new Error('Die bestätigte Projektversion enthält kein Einzelgeräusch.');
+  }, undefined, 'wav'),
+  'evolution.wav-check': localTool(async ({ dependencies }) => {
+    const artifact = dependencies?.get('sfx');
+    if (!artifact || artifact.format !== 'wav' || !validStudioArtifact(artifact)) throw new Error('WAV-Ergebnis fehlt.');
+    const bytes = Uint8Array.from(atob(artifact.text), char => char.charCodeAt(0));
+    await assertZeroGpuPcmWav(new Blob([bytes], { type: 'audio/wav' }), 2, 'WAV-Signal konnte nicht bestätigt werden.', true);
+    return { summary: 'WAV-Container, PCM-Zeitgrenze und hörbares Signal geprüft.' };
   }),
   'evolution.review': localTool(() =>
     ({ summary: 'Szenenplan, Medieneinträge und Projektwissen geprüft. Wiedergabe und Export brauchen eine eigene Abnahme.' })),
@@ -116,9 +154,16 @@ export function isStudioTool(id: unknown): id is StudioToolId {
 export function validStudioArtifact(artifact: unknown): artifact is AutomationArtifact {
   if (!artifact || typeof artifact !== 'object') return false;
   const { text, format } = artifact as Partial<AutomationArtifact>;
-  return format === 'srt' && typeof text === 'string' && text.length <= MAX_ARTIFACT_BYTES &&
-    /^1\r?\n\d{2}:\d{2}:\d{2},\d{3} --> /u.test(text) &&
-    new TextEncoder().encode(text).length <= MAX_ARTIFACT_BYTES;
+  if (typeof text !== 'string') return false;
+  if (format === 'wav') return text.length <= 72 * 1024 && text.startsWith('UklGR') &&
+    text.length % 4 === 0 && /^[A-Za-z0-9+/]+={0,2}$/u.test(text);
+  if (text.length > MAX_ARTIFACT_BYTES || new TextEncoder().encode(text).length > MAX_ARTIFACT_BYTES) return false;
+  if (format === 'txt') return text.startsWith('Lokale Projektrecherche\n\nSuchbegriff: ');
+  return format === 'srt' && /^1\r?\n\d{2}:\d{2}:\d{2},\d{3} --> /u.test(text);
+}
+
+export function studioToolAcceptsArtifact(id: StudioToolId, artifact: unknown): artifact is AutomationArtifact {
+  return validStudioArtifact(artifact) && isStudioTool(id) && tools[id].artifactFormat === artifact.format;
 }
 
 /** Durable dispatch admits only known, replay-safe tools at zero cost. */
@@ -129,7 +174,7 @@ export async function executeStudioTool(id: StudioToolId, input: StudioToolConte
     throw new Error('Das lokale Werkzeug ist für diesen Auftrag gesperrt.');
   }
   const result = await tool.run(input);
-  if (!result.summary.trim() || result.summary.length > 500 || (result.artifact !== undefined && !validStudioArtifact(result.artifact))) {
+  if (!result.summary.trim() || result.summary.length > 500 || (result.artifact !== undefined && !studioToolAcceptsArtifact(id, result.artifact))) {
     throw new Error('Werkzeugergebnis konnte nicht bestätigt werden.');
   }
   return result;

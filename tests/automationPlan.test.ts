@@ -214,3 +214,44 @@ test('cancelled durable run remains cancelled when an older wave loses the save 
   assert.ok(durable.automationRuns[0].steps.every(step => step.status === 'abgebrochen'));
   assert.equal(await advanceProjectReview(durable, reviewTime), undefined);
 });
+
+test('scene cue workflow renders real PCM, then verifies the saved artifact after a restart', async () => {
+  const film = { ...reviewProject, scenes: [{ ...reviewProject.scenes[0], soundCue: 'Regen. Schritte.' }] };
+  const submit = prepareProjectReview([], film, 'admin:primary', 'sfx', reviewTime, 'scene-sfx-v1')!;
+  const state = { automationRuns: [submit], projects: [film], memories: [] };
+  for (let i = 0; i < 3; i++) state.automationRuns = [(await advanceProjectReview(state, reviewTime))!];
+  const saved = state.automationRuns[0];
+  const artifact = saved.steps.find(step => step.id === 'sfx')?.artifact;
+  assert.equal(artifact?.format, 'wav');
+  const bytes = Buffer.from(artifact!.text, 'base64');
+  assert.equal(bytes.toString('ascii', 0, 4), 'RIFF');
+  assert.equal(bytes.readUInt32LE(24), 16000);
+  assert.equal(bytes.readUInt32LE(40), 51200);
+  assert.ok(bytes.subarray(44).some(value => value !== 0));
+  assert.equal(saved.steps.find(step => step.id === 'verify')?.status, 'wartend');
+  const restarted = (await advanceProjectReview(JSON.parse(JSON.stringify(state)), reviewTime))!;
+  assert.equal(restarted.status, 'abgeschlossen');
+  assert.match(restarted.steps.at(-1)?.outputSummary ?? '', /PCM-Zeitgrenze/);
+  const tampered = JSON.parse(JSON.stringify(state));
+  const silent = Buffer.from(bytes);
+  silent.fill(0, 44);
+  tampered.automationRuns[0].steps.find((step: { id: string }) => step.id === 'sfx').artifact.text = silent.toString('base64');
+  assert.equal((await advanceProjectReview(tampered, reviewTime))?.status, 'fehler');
+});
+
+test('project research persists only grounded excerpts of the owned project and binds the exact search', async () => {
+  const owned = { id: 'm1', projectId: reviewProject.id, title: 'Filmmotiv', content: 'Der Zug wartet im Regen.', tags: [] } as unknown as MemoryEntry;
+  const foreign = { ...owned, id: 'm2', projectId: 'other', title: 'Fremder Zug' };
+  const unscoped = { ...owned, id: 'm3', projectId: undefined, title: 'Globale Zugnotiz' };
+  const first = prepareProjectReview([], reviewProject, 'admin:primary', 'search', reviewTime, 'project-research-v1', undefined, '  Zug  ')!;
+  assert.equal(first.execution?.query, 'Zug');
+  assert.equal(prepareProjectReview([first], reviewProject, 'admin:primary', 'again', reviewTime, 'project-research-v1', undefined, 'Zug'), first);
+  const other = prepareProjectReview([first], reviewProject, 'admin:primary', 'other', reviewTime, 'project-research-v1', undefined, 'Regen')!;
+  assert.notEqual(other.id, first.id);
+  assert.equal(prepareProjectReview([], reviewProject, 'admin:primary', 'invalid', reviewTime, 'project-research-v1', undefined, '...'), undefined);
+  const done = (await advanceProjectReview({ automationRuns: [first], projects: [reviewProject], memories: [owned, foreign, unscoped] }, reviewTime))!;
+  assert.equal(done.status, 'abgeschlossen');
+  assert.equal(done.steps[0].artifact?.format, 'txt');
+  assert.match(done.steps[0].artifact?.text ?? '', /Filmmotiv \[m1\]\nDer Zug wartet im Regen/);
+  assert.doesNotMatch(done.steps[0].artifact?.text ?? '', /Fremder Zug|Globale Zugnotiz/);
+});

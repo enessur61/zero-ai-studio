@@ -1,6 +1,8 @@
-import type { AutomationRun, MemoryEntry, StudioProject, StudioWorkflowKind } from '../../types/zero.ts';
+import type { AutomationArtifact, AutomationRun, MemoryEntry, StudioProject, StudioWorkflowKind } from '../../types/zero.ts';
 import { compileStudioWorkflow, isStudioWorkflowKind, studioWorkflowLabels } from '../compiler/projectReviewWorkflow.ts';
-import { executeStudioTool, validStudioArtifact } from '../intelligence/studioToolEngine.ts';
+import { executeStudioTool, studioToolAcceptsArtifact } from '../intelligence/studioToolEngine.ts';
+
+import { projectResearchQuery } from '../memory/lexicalSearch.ts';
 
 type ReviewState = {
   automationRuns: AutomationRun[];
@@ -24,17 +26,19 @@ export function appendAutomationRun(runs: readonly AutomationRun[], run: Automat
 
 export function prepareProjectReview(
   runs: readonly AutomationRun[], project: StudioProject, ownerId: string, id: string, now: string,
-  kind: StudioWorkflowKind = 'project-review-v1', sharedProject?: StudioProject,
+  kind: StudioWorkflowKind = 'project-review-v1', sharedProject?: StudioProject, query?: string,
 ): AutomationRun | undefined {
   if (project.ownerId !== ownerId || !isStudioWorkflowKind(kind) || (sharedProject &&
       (sharedProject.ownerId !== ownerId || sharedProject.id === project.id || kind !== 'film-delivery-v1'))) return undefined;
+  const confirmedQuery = projectResearchQuery(query);
+  if ((kind === 'project-research-v1') !== Boolean(confirmedQuery) || (query !== undefined && !confirmedQuery)) return undefined;
   const sharedKnowledge = sharedProject && {
     projectId: sharedProject.id, version: sharedProject.version, updatedAt: sharedProject.updatedAt,
   };
   const existing = runs.find(run => isPendingProjectReview(run) &&
     run.execution?.ownerId === ownerId && run.execution.projectId === project.id &&
     run.execution.projectVersion === project.version && run.execution.projectUpdatedAt === project.updatedAt &&
-    run.execution.kind === kind && run.execution.sharedKnowledge?.projectId === sharedKnowledge?.projectId &&
+    run.execution.kind === kind && run.execution.query === confirmedQuery && run.execution.sharedKnowledge?.projectId === sharedKnowledge?.projectId &&
     run.execution.sharedKnowledge?.version === sharedKnowledge?.version &&
     run.execution.sharedKnowledge?.updatedAt === sharedKnowledge?.updatedAt);
   if (existing) return existing;
@@ -47,6 +51,7 @@ export function prepareProjectReview(
     execution: {
       kind, ownerId, projectId: project.id,
       ...(sharedKnowledge && { sharedKnowledge }),
+      ...(confirmedQuery && { query: confirmedQuery }),
       projectVersion: project.version, projectUpdatedAt: project.updatedAt,
     },
     steps: compileStudioWorkflow(kind, Boolean(sharedKnowledge)).map(step => ({
@@ -76,14 +81,16 @@ export async function advanceProjectReview(state: ReviewState, now: string): Pro
   if (grant && (submitted.kind !== 'film-delivery-v1' || !sharedProject)) {
     return closeWithFailure('Der freigegebene Wissensstand ist nicht mehr verfügbar.');
   }
+  if (submitted.kind === 'project-research-v1' && (!submitted.query || projectResearchQuery(submitted.query) !== submitted.query)) {
+    return closeWithFailure('Der freigegebene Suchbegriff ist ungültig.');
+  }
   const workflow = compileStudioWorkflow(submitted.kind, Boolean(grant));
   const validSteps = run.steps.length === workflow.length &&
     workflow.every((contract, index) => {
       const step = run.steps[index];
       return step?.id === contract.id && step.module === contract.module && !step.requiresConfirmation &&
         (step.status === 'wartend' || step.status === 'erfolgreich') &&
-        (step.artifact === undefined || (step.status === 'erfolgreich' && contract.module === 'video.subtitles' &&
-          validStudioArtifact(step.artifact)));
+        (step.artifact === undefined || (step.status === 'erfolgreich' && studioToolAcceptsArtifact(contract.module, step.artifact)));
     });
   if (!validSteps) return closeWithFailure('Gespeicherter Prüfablauf ist ungültig.');
   if (!project) return closeWithFailure('Die bestätigte Projektversion ist nicht mehr verfügbar.');
@@ -98,8 +105,14 @@ export async function advanceProjectReview(state: ReviewState, now: string): Pro
 
   const outcomes = await Promise.all(ready.map(async step => {
     try {
+      const dependencies = new Map<string, AutomationArtifact>();
+      for (const id of step.dependsOn) {
+        const artifact = run.steps.find(saved => saved.id === id)?.artifact;
+        if (artifact) dependencies.set(id, artifact);
+      }
       const result = await executeStudioTool(step.module, {
         principalId: submitted.ownerId, project, sharedProject, memories: state.memories,
+        query: submitted.query, dependencies,
       });
       return { id: step.id, status: 'erfolgreich' as const, outputSummary: result.summary,
         ...(result.artifact && { artifact: result.artifact }) };

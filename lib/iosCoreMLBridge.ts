@@ -175,7 +175,8 @@ export async function runNativeIOSTranscribe(params: {
 }
 
 export async function runNativeIOSDiagnostics(
-  modelId: string
+  modelId: string,
+  timeoutMs?: number,
 ): Promise<CoreMLBridgeResponse> {
   return dispatchBridgeAction(
     {
@@ -183,7 +184,8 @@ export async function runNativeIOSDiagnostics(
       modelId,
     },
     undefined,
-    `WKWebView Bridge im Browser nicht aktiv — Fallback auf serverseitige Swift 6 Adapter-Prüfung für "${modelId}".`
+    `WKWebView Bridge im Browser nicht aktiv — Fallback auf serverseitige Swift 6 Adapter-Prüfung für "${modelId}".`,
+    timeoutMs,
   );
 }
 

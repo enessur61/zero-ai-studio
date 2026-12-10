@@ -15,6 +15,8 @@ export const studioWorkflowLabels = {
   'project-review-v1': 'Projektprüfung',
   'film-delivery-v1': 'Filmübergabe und SRT',
   'speech-review-v1': 'Sprachregie',
+  'project-research-v1': 'Lokale Projektrecherche',
+  'scene-sfx-v1': 'Szenengeräusch als WAV',
 } satisfies Record<StudioWorkflowKind, string>;
 
 export function isStudioWorkflowKind(value: unknown): value is StudioWorkflowKind {
@@ -37,6 +39,14 @@ export function compileStudioSteps(steps: readonly StudioStep[]): readonly Studi
  * text never selects a runtime tool ID or defines executable arguments. */
 export function compileStudioWorkflow(kind: StudioWorkflowKind, includeSharedKnowledge = false): readonly StudioStep[] {
   if (!isStudioWorkflowKind(kind)) throw new Error('Unbekannter Studioablauf.');
+  if (kind === 'project-research-v1') return compileStudioSteps([
+    { id: 'research', title: 'Projektwissen durchsuchen', module: 'memory.research', dependsOn: [] },
+  ]);
+  if (kind === 'scene-sfx-v1') return compileStudioSteps([
+    timeline, sound,
+    { id: 'sfx', title: 'Einzelgeräusch als WAV rendern', module: 'audio.scene-sfx', dependsOn: ['sound'] },
+    { id: 'verify', title: 'WAV-Signal prüfen', module: 'evolution.wav-check', dependsOn: ['sfx'] },
+  ]);
   if (kind === 'project-review-v1') return compileStudioSteps([
     timeline, media, memory,
     { id: 'review', title: 'Prüfbericht abschließen', module: 'evolution.review', dependsOn: ['timeline', 'media', 'memory'] },

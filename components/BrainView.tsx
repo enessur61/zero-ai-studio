@@ -1,8 +1,5 @@
 import { ProjectPreflight } from '../src/zero/workspace/ProjectPreflight.tsx';
 import { useGoalHandoff, type GoalHandoff } from '../src/zero/workspace/useGoalHandoff.ts';
-import { classifyZeroTextTask } from '../lib/intelligentModelRouter.ts';
-import { chooseZeroChatModel } from '../server/zeroRouter.ts';
-import type { BudgetGuardState, ModelDefinition } from '../types/zero.ts';
 import type { StudioTask } from '../lib/studioSession.ts';
 import { useStudioDraft } from '../lib/useStudioDraft.ts';
 import { useEffect, useState } from 'react';
@@ -20,22 +17,35 @@ import {
 } from 'lucide-react';
 import { apiRequest } from '../lib/api.ts';
 import { getAutomationActionError } from '../lib/automationActionError.ts';
-import { shouldUseZeroLocalFallback } from '../lib/zeroLocalFallback.ts';
+import { chooseAutomaticChatRuntime } from '../lib/zeroChatRuntime.ts';
 import {
   type NativeIOSTextModelId,
+  isNativeIOSCoreMLAvailable,
   runNativeCoreMLPrompt,
   runNativeIOSDiagnostics,
   type CoreMLBridgeResponse,
 } from '../lib/iosCoreMLBridge.ts';
-import type { AutomationRun, ChatMessage, StudioProject, StudioWorkflowKind } from '../types/zero.ts';
-import { downloadVideoSubtitles } from '../lib/videoExport.ts';
+import type { AutomationArtifact, AutomationRun, ChatMessage, StudioProject, StudioWorkflowKind } from '../types/zero.ts';
+import { downloadVideoSubtitles, triggerBrowserDownload } from '../lib/videoExport.ts';
+import { validStudioArtifact } from '../src/zero/intelligence/studioToolEngine.ts';
 import {
   generateWebGPULocalChat,
   isWebGPULocalModelLoaded,
   loadWebGPULocalModel,
   unloadWebGPULocalModel,
+  WEBGPU_LOCAL_MODEL_ID,
   type WebGPULocalModelProgress,
 } from '../lib/webgpuLocalModel.ts';
+
+function saveStudioArtifact(artifact: AutomationArtifact, title: string) {
+  if (!validStudioArtifact(artifact)) throw new Error('Das gespeicherte Werkzeugergebnis ist ungültig.');
+  if (artifact.format === 'srt') return downloadVideoSubtitles(artifact.text, title);
+  if (artifact.format === 'wav') {
+    const bytes = Uint8Array.from(atob(artifact.text), char => char.charCodeAt(0));
+    return triggerBrowserDownload(new Blob([bytes], { type: 'audio/wav' }), 'zero-szenengeraeusch.wav');
+  }
+  return triggerBrowserDownload(new Blob([artifact.text], { type: 'text/plain;charset=utf-8' }), 'zero-projektrecherche.txt');
+}
 
 interface BrainViewProps {
   goalHandoff?: GoalHandoff;
@@ -292,8 +302,23 @@ export function BrainView({
     ]);
     setChatLoading(true);
     try {
-      if (selectedModel === 'webgpu-llama-3.2-1b') {
-        if (!isWebGPULocalModelLoaded()) {
+      const route = selectedModel === 'auto' ? await chooseAutomaticChatRuntime({
+        prompt: promptText, webSearch: useWebSearch, projectContext: Boolean(selectedProjectId),
+        loadedWebGpu: () => isWebGPULocalModelLoaded(WEBGPU_LOCAL_MODEL_ID),
+        probeNative: () => isNativeIOSCoreMLAvailable()
+          ? runNativeIOSDiagnostics('apple-foundation-model', 2500) : Promise.resolve(undefined),
+        probeCoding: async () => {
+          const status = await apiRequest<NonNullable<typeof openCodeStatus>>('/api/opencode/status', {
+            signal: AbortSignal.timeout(3500),
+          });
+          setOpenCodeStatus(status);
+          return status.modelReady === true;
+        },
+      }) : undefined;
+      const effectiveModel = route === 'webgpu' ? 'webgpu-llama-3.2-1b'
+        : route === 'apple-native' ? 'apple-foundation-model' : selectedModel;
+      if (effectiveModel === 'webgpu-llama-3.2-1b') {
+        if (!isWebGPULocalModelLoaded(WEBGPU_LOCAL_MODEL_ID)) {
           throw new Error('Bitte zuerst das lokale Llama-Modell laden. Der erste Download umfasst etwa 705 MB.');
         }
         const history = messages
@@ -316,7 +341,8 @@ export function BrainView({
         setWebgpuAssistantDraft('');
         const reply = await generateWebGPULocalChat(localMessages, (token) => {
           setWebgpuAssistantDraft((previous) => previous + token);
-        });
+        }, WEBGPU_LOCAL_MODEL_ID);
+        if (!reply.trim()) throw new Error('Das lokale Modell hat keinen Antworttext geliefert.');
         setMessages((prev) => [
           ...prev.filter((message) => message.id !== pendingId),
           { id: pendingId, role: 'user', content: promptText, timestamp: pendingTimestamp },
@@ -331,19 +357,20 @@ export function BrainView({
         ]);
         setWebgpuAssistantDraft('');
       } else if (
-        selectedModel === 'llama-3.2-1b-coreml' ||
-        selectedModel === 'llama-3.2-3b-coreml' ||
-        selectedModel === 'qwen-2.5-3b-coreml' ||
-        selectedModel === 'gemma-3-4b-it' ||
-        selectedModel === 'deepseek-r1-distill-1.5b' ||
-        selectedModel === 'apple-foundation-model'
+        effectiveModel === 'llama-3.2-1b-coreml' ||
+        effectiveModel === 'llama-3.2-3b-coreml' ||
+        effectiveModel === 'qwen-2.5-3b-coreml' ||
+        effectiveModel === 'gemma-3-4b-it' ||
+        effectiveModel === 'deepseek-r1-distill-1.5b' ||
+        effectiveModel === 'apple-foundation-model'
       ) {
         const res = await runNativeCoreMLPrompt({
-          modelId: selectedModel,
+          modelId: effectiveModel,
           prompt: promptText,
         });
         const responseText = res.text ?? '';
-        if (selectedModel === 'apple-foundation-model' && responseText.trim()) {
+        if (!responseText.trim()) throw new Error('Die native Laufzeit hat keinen Antworttext geliefert.');
+        if (selectedModel === 'apple-foundation-model') {
           await apiRequest<{ model: { id: string } }>('/api/models/native/activate', {
             method: 'POST',
             body: JSON.stringify({ probeResponse: responseText.slice(0, 1000) }),
@@ -357,9 +384,9 @@ export function BrainView({
             id: `msg-a-${Date.now() + 1}`,
             role: 'assistant',
             content: responseText,
-            modelUsed: selectedModel,
+            modelUsed: effectiveModel,
             routingSteps: [
-              `ZERO CORE -> native iOS (${selectedModel} · On-Device · 0,00 €)`,
+              `ZERO CORE -> native iOS (${effectiveModel} · On-Device · 0,00 €)`,
             ],
             timestamp: new Date().toISOString(),
           },
@@ -368,30 +395,7 @@ export function BrainView({
       } else {
         setInput('');
         setWebgpuAssistantDraft('');
-        // ZERO AUTO refreshes the free OpenCode readiness check on send.
-        // When a verified free OpenCode model is ready, use it automatically;
-        // users never need to select or activate an OpenCode model per message.
-        let routeToOpenCode = selectedModel.startsWith('opencode-');
-        if (selectedModel === 'auto' && !useWebSearch) {
-          try {
-            const latestStatus = await apiRequest<NonNullable<typeof openCodeStatus>>('/api/opencode/status');
-            setOpenCodeStatus(latestStatus);
-            const intent = classifyZeroTextTask(promptText, false, Boolean(selectedProjectId));
-            // OpenCode handles coding; for other tasks prefer the tested normal
-            // route, using OpenCode only if no eligible server model exists.
-            if (latestStatus.modelReady) {
-              if (intent === 'coding' && !selectedProjectId) routeToOpenCode = true;
-              else if (!selectedProjectId) {
-                try {
-                  const registry = await apiRequest<{ models: ModelDefinition[]; budgetGuard: BudgetGuardState }>('/api/models');
-                  routeToOpenCode = !chooseZeroChatModel(registry.models, registry.budgetGuard, undefined, new Date(), intent);
-                } catch { routeToOpenCode = false; }
-              }
-            }
-          } catch {
-            // Keep the existing ZERO AUTO route if OpenCode status is unavailable.
-          }
-        }
+        const routeToOpenCode = route === 'opencode' || selectedModel.startsWith('opencode-');
         const response = await fetch(
           routeToOpenCode ? '/api/brain/opencode' : '/api/brain/chat',
           {
@@ -411,47 +415,6 @@ export function BrainView({
         );
         if (!response.ok) {
           const payload = await response.json().catch(() => null);
-          if (shouldUseZeroLocalFallback({
-            responseStatus: response.status,
-            selectedModelId: selectedModel,
-            localWebGPUModelLoaded: isWebGPULocalModelLoaded(),
-            requiresServerContext: useWebSearch || Boolean(selectedProjectId),
-          })) {
-            const history = messages
-              .filter((message) => message.role === 'user' || message.role === 'assistant')
-              .slice(-8)
-              .map((message) => ({
-                role: message.role as 'user' | 'assistant',
-                content: message.content,
-              }));
-            const localMessages = [
-              {
-                role: 'system' as const,
-                content: 'Du bist ZERO BRAIN, ein lokaler Assistent. Antworte standardmäßig auf Deutsch, klar und hilfreich. Du hast keinen Webzugriff und darfst keine aktuellen Informationen erfinden. Weise bei komplexen Aufgaben ehrlich auf mögliche Grenzen hin.',
-              },
-              ...history,
-              { role: 'user' as const, content: promptText },
-            ];
-            setInput('');
-            setWebgpuAssistantDraft('');
-            const reply = await generateWebGPULocalChat(localMessages, (token) => {
-              setWebgpuAssistantDraft((previous) => previous + token);
-            });
-            setMessages((previous) => [
-              ...previous.filter((message) => message.id !== pendingId),
-              { id: pendingId, role: 'user', content: promptText, timestamp: pendingTimestamp },
-              {
-                id: `msg-local-fallback-${Date.now()}`,
-                role: 'assistant',
-                content: reply,
-                modelUsed: 'Lokales WebGPU-Modell',
-                routingSteps: ['ZERO CORE -> kostenloser lokaler WebGPU-Fallback · 0,00 €'],
-                timestamp: new Date().toISOString(),
-              },
-            ]);
-            setWebgpuAssistantDraft('');
-            return;
-          }
           throw new Error(payload?.error || 'ZERO-Fehler (HTTP ' + response.status + ')');
         }
         if (!response.body) throw new Error('ZERO-Streaming wird von diesem Browser nicht unterstützt.');
@@ -567,7 +530,7 @@ export function BrainView({
     return () => { controller.abort(); clearTimeout(timeout); };
   }, [mode, pendingReview]);
 
-  async function handleScheduleReview(project: StudioProject, workflow: StudioWorkflowKind, sharedProject?: StudioProject) {
+  async function handleScheduleReview(project: StudioProject, workflow: StudioWorkflowKind, sharedProject?: StudioProject, query?: string) {
     if (reviewScheduling) return;
     setReviewScheduling(true);
     setAutoError(null);
@@ -576,6 +539,7 @@ export function BrainView({
         method: 'POST',
         body: JSON.stringify({
           projectId: project.id, projectVersion: project.version, projectUpdatedAt: project.updatedAt, workflow,
+          ...(query && { query }),
           ...(sharedProject && { sharedKnowledge: {
             authorized: true, projectId: sharedProject.id, version: sharedProject.version, updatedAt: sharedProject.updatedAt,
           } }),
@@ -671,7 +635,7 @@ export function BrainView({
                 onChange={(e) => setSelectedModel(e.target.value)}
                 className="min-h-[44px] w-full min-w-0 max-w-full bg-[#090B10] border border-white/[0.1] rounded-lg px-3 text-xs text-slate-200 focus:outline-none focus:border-[#2563EB] sm:w-auto sm:max-w-full sm:flex-1"
               >
-                <option value="auto">ZERO AUTO · OpenCode Free automatisch zuerst</option>
+                <option value="auto">ZERO AUTO · Laufzeit und Modell nach Aufgabe</option>
                 <option value="gemini-3.8-flash">Gemini 3.8 Flash (Free-Tier, API-Key erforderlich)</option>
                 <option value="gemini-3.1-flash-lite">Gemini 3.1 Flash Lite (Schnell · 0 €)</option>
                 <option value="gemini-3.6-flash">Gemini 3.6 Flash (Free-Tier)</option>
@@ -1054,7 +1018,7 @@ export function BrainView({
           </form>
 
           <ProjectPreflight projects={projects} scheduling={reviewScheduling}
-            onSchedule={(project, workflow, source) => void handleScheduleReview(project, workflow, source)} />
+            onSchedule={(project, workflow, source, query) => void handleScheduleReview(project, workflow, source, query)} />
 
           {autoError && (
             <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-xs text-rose-300">
@@ -1097,10 +1061,14 @@ export function BrainView({
                             {st.title} <span className="text-slate-500">· {st.module}</span>
                           </p>
                           <p className="text-slate-400 mt-0.5">{st.outputSummary}</p>
-                          {run.status === 'abgeschlossen' && run.execution?.kind === 'film-delivery-v1' &&
-                            st.module === 'video.subtitles' && st.artifact?.format === 'srt' &&
+                          {run.status === 'abgeschlossen' && run.execution && st.status === 'erfolgreich' && st.artifact &&
                             <button type="button" className="zero-action mt-2 rounded-lg bg-slate-700 px-3 text-xs text-white"
-                              onClick={() => downloadVideoSubtitles(st.artifact!.text, run.goal)}>SRT-Entwurf speichern</button>}
+                              onClick={() => {
+                                try { saveStudioArtifact(st.artifact!, run.goal); }
+                                catch (error) { setAutoError(getAutomationActionError(error, 'Ergebnis konnte nicht gespeichert werden.')); }
+                              }}>
+                              {{ srt: 'SRT-Entwurf speichern', wav: 'WAV-Geräusch speichern', txt: 'Recherchebericht speichern' }[st.artifact.format]}
+                            </button>}
                         </div>
                         {st.status === 'bestätigung_erforderlich' ? (
                           <button

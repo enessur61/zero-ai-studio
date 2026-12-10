@@ -16,7 +16,7 @@ function isShareCancelled(error: unknown): boolean {
   return Boolean(error && typeof error === 'object' && 'name' in error && error.name === 'AbortError');
 }
 
-function triggerBrowserDownload(blob: Blob, fileName: string): 'download-requested' | 'opened' {
+export function triggerBrowserDownload(blob: Blob, fileName: string): 'download-requested' | 'opened' {
   const objectUrl = URL.createObjectURL(blob);
   let anchor: HTMLAnchorElement | null = null;
   let supportsDownloadAttribute = false;

@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { compileProductionGraph } from '../../../lib/productionGraph.ts';
 import type { StudioProject, StudioWorkflowKind } from '../../types/zero.ts';
+import { projectResearchQuery } from '../memory/lexicalSearch.ts';
 import { isStudioWorkflowKind, studioWorkflowLabels } from '../compiler/projectReviewWorkflow.ts';
 
 function reviewProject(project: StudioProject) {
@@ -21,12 +22,14 @@ function reviewProject(project: StudioProject) {
 
 export function ProjectPreflight({ projects, onSchedule, scheduling }: {
   projects: readonly StudioProject[];
-  onSchedule?: (project: StudioProject, workflow: StudioWorkflowKind, sharedProject?: StudioProject) => void;
+  onSchedule?: (project: StudioProject, workflow: StudioWorkflowKind, sharedProject?: StudioProject, query?: string) => void;
   scheduling?: boolean;
 }) {
   const [projectId, setProjectId] = useState('');
   const [workflow, setWorkflow] = useState<StudioWorkflowKind>('project-review-v1');
   const [sharedId, setSharedId] = useState('');
+  const [research, setResearch] = useState('');
+  const query = workflow === 'project-research-v1' ? projectResearchQuery(research) : undefined;
   const [sharedConsent, setSharedConsent] = useState(false);
   const sharedProject = workflow === 'film-delivery-v1' && sharedId !== projectId ?
     projects.find(item => item.id === sharedId) : undefined;
@@ -41,7 +44,7 @@ export function ProjectPreflight({ projects, onSchedule, scheduling }: {
     }}>
       <label htmlFor="zero-agent-review-project" className="block text-sm font-medium text-slate-200">Projekt lokal prüfen</label>
       <div className="flex flex-col gap-2 sm:flex-row">
-        <select id="zero-agent-review-project" value={projectId} onChange={event => { setProjectId(event.target.value); setSharedId(''); setSharedConsent(false); }}
+        <select id="zero-agent-review-project" value={projectId} onChange={event => { setProjectId(event.target.value); setSharedId(''); setSharedConsent(false); setResearch(''); }}
           className="zero-field min-h-[44px] min-w-0 flex-1 px-3">
           <option value="">Projekt wählen</option>
           {projects.map(item => <option key={item.id} value={item.id}>{item.title}</option>)}
@@ -57,7 +60,7 @@ export function ProjectPreflight({ projects, onSchedule, scheduling }: {
             <select className="zero-field ml-2 min-h-[44px] px-3" value={workflow}
               onChange={event => {
                 if (isStudioWorkflowKind(event.target.value)) setWorkflow(event.target.value);
-                setSharedId(''); setSharedConsent(false);
+                setSharedId(''); setSharedConsent(false); setResearch('');
               }}>
               {Object.entries(studioWorkflowLabels).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
             </select>
@@ -78,8 +81,14 @@ export function ProjectPreflight({ projects, onSchedule, scheduling }: {
               </label>}
             </div>
           )}
-          <button type="button" disabled={scheduling || (Boolean(sharedProject) && !sharedConsent)}
-            onClick={() => onSchedule(project, workflow, sharedConsent ? sharedProject : undefined)}
+          {workflow === 'project-research-v1' && <label className="block text-xs text-slate-300">
+            Suchbegriff im Projektwissen
+            <input className="zero-field ml-2 min-h-[44px] px-3" maxLength={200} value={research}
+              onChange={event => setResearch(event.target.value)} />
+          </label>}
+          <button type="button" disabled={scheduling || (Boolean(sharedProject) && !sharedConsent) ||
+              (workflow === 'project-research-v1' && !query)}
+            onClick={() => onSchedule(project, workflow, sharedConsent ? sharedProject : undefined, query)}
             className="zero-action rounded-lg bg-blue-700 px-4 text-sm text-white disabled:opacity-50">
             Studioablauf starten
           </button>
