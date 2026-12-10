@@ -98,12 +98,12 @@ try {
   await Promise.all([storeA.ensureSchema(), storeB.ensureSchema()]);
 
   // Principal-bound durable video assets use versioned PostgreSQL schema and
-  // binary storage. The shared database ledger now also contains ZERO Trust v5-v12.
+  // binary storage. The shared database ledger now also contains ZERO Trust v5-v13.
   // Exercise >8 MB payloads across independent DB pools.
   await ensureZeroCostResourceSchema(poolA);
   await ensureZeroCostResourceSchema(poolB);
   const migrationVersions = await poolA.query('SELECT version, name, checksum FROM zero_schema_migrations ORDER BY version');
-  assert.deepEqual(migrationVersions.rows.map((row) => Number(row.version)), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
+  assert.deepEqual(migrationVersions.rows.map((row) => Number(row.version)), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13],
     'project video archive and ZERO Trust schemas are reconciled through the versioned migration chain');
   for (const migration of ZERO_SCHEMA_MIGRATIONS) {
     const row = migrationVersions.rows.find(item => Number(item.version) === migration.version);
@@ -201,7 +201,7 @@ try {
   try {
     await ensureZeroCostResourceSchema(freshPool);
     const freshVersions = await freshPool.query('SELECT version FROM zero_schema_migrations ORDER BY version');
-    assert.deepEqual(freshVersions.rows.map((row) => Number(row.version)), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+    assert.deepEqual(freshVersions.rows.map((row) => Number(row.version)), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]);
     const freshPrincipalChecks = await freshPool.query<{ conname: string; convalidated: boolean; definition: string }>(
       `SELECT conname, convalidated, pg_get_constraintdef(oid, false) AS definition
        FROM pg_constraint
