@@ -57,7 +57,7 @@ import { productionExportAspect, productionExportResolution, resolveProductionSp
 import { appendFilmProgress, emptyFilmProgress, matchingWorkspaceSeries, prepareWorkspaceFilmRun, prepareWorkspaceFilmResume, assertNewWorkspaceEpisode, assertWorkspaceFilmResumeUnchanged, reduceFilmProgress, type FilmProgressEvent, type WorkspaceFilmRun, type WorkspaceFilmRequest, type WorkspaceFilmStart } from '../src/zero/workspace/workspaceFilmRun.ts';
 import { buildInfinityProductionPlan } from '../src/zero/compiler/infinityProductionPlan.ts';
 import { sceneCharacterSeed } from '../lib/zeroGpuContracts.ts';
-import { canPlanDirectorSpeechReference, prepareDirectorClipReference, wasUnreferencedEnsembleCut } from '../lib/directorClipReference.ts';
+import { canPlanDirectorSpeechReference, captureDirectorCastCutReference, prepareDirectorClipReference, wasUnreferencedEnsembleCut } from '../lib/directorClipReference.ts';
 import { buildAudioDrivenSceneWav } from '../lib/audioDrivenScene.ts';
 import { mixedActorRouteId, decodeMixedActorSource, reviewMixedActorAudio, buildMixedActorAudioWav, assertMixedActorArchiveMiss } from '../lib/mixedActorAudio.ts';
 import { createVideoFramePlan, VIDEO_EXPORT_FPS } from '../lib/videoFramePlan.ts';
@@ -1398,13 +1398,12 @@ export function FilmDirectorView({
               if (wantsLipSync && hasCharacterDialogue && route.model !== 'ltx25audio') {
                 throw new Error(`„${scene.title}“: Angeforderte Lippenanimation benötigt eine einzeln sichtbare sprechende Figur sowie freigegebene Bild- und Audioreferenzen.`);
               }
-              const referenceWarning = sendClipReferences && scene.characterIds?.length && !image && !warning ? 'Keine verwendbare Bildreferenz für sichtbare Figuren. Gesichtskonsistenz ist nicht bestätigt.' : undefined;
               const speechWarning = useVoice && route.model !== 'ltx25audio' && !route.warning
                 ? wantsLipSync && speechShot.offscreenOnly
                   ? 'Geplanter Off-Dialog: keine sichtbare Sprecherrolle zugeordnet. Vollständige Tonspur bleibt erhalten; tatsächliche Bildbesetzung ist unbestätigt.'
                   : hasCharacterDialogue ? 'Die Szene nutzt getrennte Sprach- und Videospuren. Lippensynchronisation ist nicht bestätigt.' : undefined
                 : undefined;
-              for (const detail of [promptWarning, route.warning, referenceWarning, speechWarning]) if (detail && isCurrentProduction()) {
+              for (const detail of [promptWarning, route.warning, speechWarning]) if (detail && isCurrentProduction()) {
                 const message = `${scene.title} · ${detail}`;
                 recordProductionWarning(message);
               }
@@ -1514,10 +1513,25 @@ export function FilmDirectorView({
                 historicalBase ??= prepareInput(scene, legacyRequestSec, reference, signal);
                 return forModel(await historicalBase, model);
               };
+              let castCutImage: Promise<Blob | undefined> | undefined;
+              const withCastCut = async (candidate: ClipInput | undefined): Promise<ClipInput | undefined> => {
+                if (!sendClipReferences || !candidate || candidate.image || candidate.model !== 'ltx23') return undefined;
+                castCutImage ??= captureDirectorCastCutReference(project.scenes, scene.id, project.id, prior, signal);
+                const image = await castCutImage;
+                if (!image) return undefined;
+                const { prompt, warning } = buildDirectorModelPrompt(scene, true, false);
+                if (warning) recordProductionWarning(`${scene.title} · ${warning}`);
+                return { ...candidate, image, prompt };
+              };
               if (pending) {
                 const expected = forModel(base, pending.model);
                 if (!expected) throw new Error(`„${scene.title}“: Ein früherer Videoauftrag passt nicht zur aktuellen Modellwahl. Kein neuer Auftrag gestartet.`);
-                const input = await resolveDirectorPendingCut(pending.signature, expected, identify, () => historicalFor(pending.model), signal);
+                let input = await resolveDirectorPendingCut(pending.signature, expected, identify, () => historicalFor(pending.model), signal);
+                if (!input) {
+                  const anchored = await withCastCut(expected);
+                  if (anchored) input = await resolveDirectorPendingCut(pending.signature, anchored, identify,
+                    async () => withCastCut(await historicalFor(pending.model)), signal);
+                }
                 if (!input) throw new Error(`„${scene.title}“: Die Eingaben wurden seit dem Videoauftrag geändert. Kein neuer Auftrag gestartet.`);
                 const archive = await lookupArchive([pending.signature]);
                 if (archive) {
@@ -1532,6 +1546,11 @@ export function FilmDirectorView({
                 if (!located.archive && candidate.model === 'ltx23' && candidate.image && mayRecoverUnreferencedCast) {
                   const previousArchive = await findUnreferencedArchive();
                   if (previousArchive) return { ...located, archive: previousArchive };
+                }
+                if (!located.archive) {
+                  const anchored = await withCastCut(candidate);
+                  if (anchored) return locateDirectorCutIdentity(anchored, identify, lookupArchive,
+                    async () => withCastCut(await historicalFor(candidate.model)), signal);
                 }
                 return located;
               }, signal);
@@ -1566,6 +1585,10 @@ export function FilmDirectorView({
               }
               if (isCurrentProduction()) setProductionProgress(current => ({ ...current, stage: 'video', label: `${existing ? 'Fortsetzen' : 'Erzeugen'}: ${scene.title} · ${input.model}` }));
               if (existing) return resumeDirectorZeroGpuVideo(existing, signal, fetch, checkpoint);
+              if (!input.image && scene.characterIds?.length && isCurrentProduction()) {
+                const reason = sendClipReferences ? 'Keine verwendbare Bildreferenz' : 'Keine Freigabe für Bildreferenzen';
+                recordProductionWarning(`${scene.title} · ${reason}. Gesichter und Kleidung können zwischen Szenen wechseln.`);
+              }
               if (mixedActorRouteId(scene, wantsLipSync)) assertMixedActorArchiveMiss(project.id, scene.id, currentAssets);
               return generateZeroGpuVideo(input.model === 'ltx25audio' ? { ...input, durationSec: undefined } : input, signal, fetch, checkpoint);
             },
@@ -2039,7 +2062,7 @@ export function FilmDirectorView({
               <p className="text-[11px] text-slate-400">LTX erhält den Szenenprompt im öffentlichen Hugging-Face-Space. Maximal 10 Sekunden pro Szene und 1200 Sekunden pro Film. Das kostenlose Kontingent ist begrenzt.</p>
               <label className="flex min-h-[44px] items-center gap-2 text-xs text-slate-300">
                 <input type="checkbox" checked={sendClipReferences} disabled={directing} onChange={event => { setSendClipReferences(event.target.checked); if (!event.target.checked) setSendAudioReferences(false); }} />
-                Schnittbilder und Figurenreferenzen für diese Produktion an den öffentlichen LTX-Space übermitteln
+                Schnittbilder und Figurenreferenzen für diese Produktion an den öffentlichen LTX-Space übermitteln, damit wiederkehrende Figuren visuell verankert werden können
               </label>
               <label className="flex min-h-[44px] items-center gap-2 text-xs text-slate-300">
                 <input type="checkbox" checked={sendClipReferences && sendAudioReferences} disabled={directing || !sendClipReferences} onChange={event => setSendAudioReferences(event.target.checked)} />

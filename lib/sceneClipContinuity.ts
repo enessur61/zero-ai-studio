@@ -11,28 +11,49 @@ export interface ContinuityScene {
   videoPrompt?: string;
 }
 
+function castIdentity(scene: ContinuityScene): string | undefined {
+  const ids = scene.characterIds ?? [];
+  if (!ids.length || Array.from(ids).some(id => typeof id !== 'string' || !id.trim() || id !== id.trim())) return undefined;
+  return JSON.stringify([...new Set(ids)].sort());
+}
+
 /** Only adjacent shots with the same explicit cast, location, time and visual style may continue. */
 export function precedingContinuityScene<T extends ContinuityScene>(scenes: readonly T[], sceneId: string): T | undefined {
   const i = scenes.findIndex(scene => scene.id === sceneId);
   if (i < 1 || new Set(scenes.map(scene => scene.id)).size !== scenes.length) return undefined;
   const a = scenes[i - 1], b = scenes[i];
-  const cast = (s: ContinuityScene) => {
-    const ids = s.characterIds ?? [];
-    if (!ids.length || Array.from(ids).some(id => typeof id !== 'string' || !id.trim() || id !== id.trim())) return undefined;
-    return JSON.stringify([...new Set(ids)].sort());
-  };
+  const cast = castIdentity(a);
   const normalize = (s?: string) => s?.trim().toLocaleLowerCase('de-DE') || '';
-  if (!cast(a) || cast(a) !== cast(b) || !normalize(a.location) || normalize(a.location) !== normalize(b.location) ||
+  if (!cast || cast !== castIdentity(b) || !normalize(a.location) || normalize(a.location) !== normalize(b.location) ||
       !normalize(a.timeOfDay) || normalize(a.timeOfDay) !== normalize(b.timeOfDay)) return undefined;
   if (startsNewShot(b) || !sameSceneFilmStyle(a, b)) return undefined;
   return a;
+}
+
+/** A new shot can reuse the same cast as a visual reference without following the previous camera. */
+export function precedingReviewedCastFrame<T extends ContinuityScene>(
+  scenes: readonly T[], sceneId: string, projectId: string, clips: ReadonlyMap<string, string>,
+): { scene: T; url: string } | undefined {
+  const index = scenes.findIndex(scene => scene.id === sceneId);
+  if (!projectId || index < 1 || new Set(scenes.map(scene => scene.id)).size !== scenes.length) return undefined;
+  const current = scenes[index], cast = castIdentity(current);
+  if (!cast) return undefined;
+  for (let i = index - 1; i >= 0; i--) {
+    const scene = scenes[i];
+    if (cast !== castIdentity(scene) || !sameSceneFilmStyle(scene, current)) continue;
+    const url = projectContinuityUrl(clips.get(scene.id), projectId);
+    if (url) return { scene, url };
+  }
 }
 
 export function precedingClipForContinuity(scenes: readonly ContinuityScene[], sceneId: string, projectId: string, clips: ReadonlyMap<string, string>): string | undefined {
   if (!projectId) return undefined;
   const a = precedingContinuityScene(scenes, sceneId);
   if (!a) return undefined;
-  const url = clips.get(a.id) ?? a.videoUrl;
+  return projectContinuityUrl(clips.get(a.id) ?? a.videoUrl, projectId);
+}
+
+function projectContinuityUrl(url: string | undefined, projectId: string): string | undefined {
   const prefix = `/api/projects/${encodeURIComponent(projectId)}/videos/`;
   if (url?.startsWith('blob:')) return url;
   if (url?.startsWith(prefix) && /^[A-Za-z0-9_-]+$/.test(url.slice(prefix.length))) return url;

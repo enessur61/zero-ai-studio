@@ -1,4 +1,4 @@
-import { captureContinuationFrame, precedingClipForContinuity, precedingContinuityScene, type ContinuityScene } from './sceneClipContinuity.ts';
+import { captureContinuationFrame, precedingClipForContinuity, precedingContinuityScene, precedingReviewedCastFrame, type ContinuityScene } from './sceneClipContinuity.ts';
 import type { CharacterProfile } from '../types/zero.ts';
 import { awaitProviderResponse, discardProviderResponse, readProviderMedia } from '../src/zero/core/providerStream.ts';
 import { awaitVideoRead } from './videoValidation.ts';
@@ -41,6 +41,20 @@ function archivedContinuation(scenes: readonly DirectorReferenceScene[], scene: 
   if (!previous || !archived.has(previous.id)) return undefined;
   const url = precedingClipForContinuity(scenes, scene.id, projectId, archived);
   return url ? { previous, url } : undefined;
+}
+
+/** Consider a reviewed shot only when the normal reference selection has no image. */
+export async function captureDirectorCastCutReference(
+  scenes: readonly DirectorReferenceScene[], sceneId: string, projectId: string, reviewed: ReadonlyMap<string, string>,
+  signal?: AbortSignal, capture = (url: string, duration: number, activeSignal?: AbortSignal) =>
+    captureContinuationFrame(url, activeSignal, undefined, undefined, duration, true),
+): Promise<Blob | undefined> {
+  signal?.throwIfAborted();
+  const reference = precedingReviewedCastFrame(scenes, sceneId, projectId, reviewed);
+  if (!reference) return undefined;
+  const image = await capture(reference.url, reference.scene.durationSec, signal);
+  signal?.throwIfAborted();
+  return image;
 }
 
 /** Before ensemble references, a multi-actor cut without an explicit image

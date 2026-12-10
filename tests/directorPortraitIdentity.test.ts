@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { prepareDirectorClipReference } from '../lib/directorClipReference.ts';
+import { captureDirectorCastCutReference, prepareDirectorClipReference } from '../lib/directorClipReference.ts';
 const shot = {id:'a',durationSec:5,characterIds:['elias'],location:'Flur',timeOfDay:'Nacht'};
 const portrait = 'data:image/png;base64,AAAA';
 const different = 'data:image/webp;base64,AAAA';
@@ -28,6 +28,33 @@ test('validated previous cut remains authoritative over ambiguous portrait recor
     assert.equal(url,'/api/projects/p/videos/a');assert.equal(duration,5);return frame;
   });
   assert.deepEqual(result,{image:frame,continuesShot:true});
+});
+
+test('a different shot can use a reviewed frame of exactly the same cast as an identity anchor', async () => {
+  const first = { ...shot, characterIds: ['elias', 'mara'] };
+  const otherCast = { ...shot, id: 'b' };
+  const wrongProject = { ...first, id: 'c' };
+  const next = { ...first, id: 'd', characterIds: ['mara', 'elias'], location: 'Bahnsteig', timeOfDay: 'Morgen' };
+  const reviewed = new Map([
+    ['a', '/api/projects/p/videos/a'],
+    ['b', '/api/projects/p/videos/b'],
+    ['c', '/api/projects/other/videos/c'],
+  ]);
+  const timeline = [first, otherCast, wrongProject, next];
+  const frame = new Blob(['frame'], { type: 'image/jpeg' });
+  const signal = new AbortController().signal;
+  assert.equal(await captureDirectorCastCutReference(timeline, next.id, 'p', reviewed, signal, async (url, duration, activeSignal) => {
+    assert.equal(url, '/api/projects/p/videos/a');
+    assert.equal(duration, first.durationSec);
+    assert.equal(activeSignal, signal);
+    return frame;
+  }), frame);
+  reviewed.delete('a');
+  assert.equal(await captureDirectorCastCutReference(timeline, next.id, 'p', reviewed, signal,
+    async () => assert.fail('an unrelated cast or a foreign archive cannot provide the image')), undefined);
+  const unreviewed = [{ ...first, videoUrl: '/api/projects/p/videos/a' }, next];
+  assert.equal(await captureDirectorCastCutReference(unreviewed, next.id, 'p', new Map(), signal,
+    async () => assert.fail('scene metadata is not a reviewed clip')), undefined);
 });
 
 const bundled = '/assets/images/elias.png';
