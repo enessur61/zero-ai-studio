@@ -9,6 +9,7 @@ import { MAX_LOCAL_MONTAGE_BYTES } from '../../../lib/montageWebm.ts';
 import { hasUsableVoiceSignal } from '../../../lib/videoAudioMix.ts';
 import { compileMontageDirection, type MontageDirection } from '../../../lib/montageDirection.ts';
 import { CAMERA_RHYTHMS, type CameraRhythmName } from '../../../lib/sceneCameraRhythm.ts';
+import { readStudioDraft, writeStudioDraft } from '../../../lib/studioSession.ts';
 
 export const MAX_MONTAGE_SHOTS = 12;
 export const MAX_MONTAGE_SECONDS = 60;
@@ -24,6 +25,7 @@ export interface MontageDraft {
   format: 'mp4' | 'browser';
 }
 export type MontageProject = Pick<StudioProject, 'id' | 'version' | 'updatedAt' | 'assets'>;
+type OwnedMontageProject = MontageProject & Pick<StudioProject, 'ownerId'>;
 export type MontageMedia = Pick<ProjectAsset, 'id' | 'title' | 'type' | 'url'>;
 /** Deliberately not a ProjectAsset: no model ID, persistence or archive identity. */
 export type MontageLocalMedia = Readonly<MontageMedia & { type: 'image' | 'audio'; origin: 'local-fusion'; bytes: number }>;
@@ -73,6 +75,31 @@ export function isMontageSoundtrack(asset: MontageMedia): boolean {
 export function defaultMontageDraft(project: MontageProject): MontageDraft {
   return { projectId: project.id, projectVersion: project.version, projectUpdatedAt: project.updatedAt,
     shots: [], soundtrackId: '', aspectRatio: '9:16', resolution: '720p', burnSubtitles: true, format: 'mp4' };
+}
+
+const MONTAGE_CHECKPOINT_KEY = 'montage-checkpoint';
+
+/** Only the edit is stored. The compiler rejects missing, ambiguous or
+ * session-only sources. Decoder and export proof must be obtained again. */
+export function saveMontageDraft(storage: Pick<Storage, 'setItem'> | undefined, project: OwnedMontageProject, draft: MontageDraft): boolean {
+  if (!project.ownerId) return false;
+  const saved = compileProjectMontage(project, draft).draft;
+  const payload = JSON.stringify({ version: 1, ownerId: project.ownerId, draft: saved });
+  return payload.length <= 30_000 && writeStudioDraft(storage, MONTAGE_CHECKPOINT_KEY, payload);
+}
+
+export function restoreMontageDraft(storage: Pick<Storage, 'getItem'> | undefined, project: OwnedMontageProject): MontageDraft | undefined {
+  const stored = readStudioDraft(storage, MONTAGE_CHECKPOINT_KEY, '');
+  if (!project.ownerId || !stored) return undefined;
+  try {
+    const checkpoint = JSON.parse(stored);
+    if (checkpoint?.version !== 1 || checkpoint.ownerId !== project.ownerId) return undefined;
+    return compileProjectMontage(project, checkpoint.draft).draft;
+  } catch { return undefined; }
+}
+
+export function clearMontageDraft(storage: Pick<Storage, 'getItem' | 'setItem'> | undefined, project: OwnedMontageProject): boolean {
+  return Boolean(restoreMontageDraft(storage, project) && writeStudioDraft(storage, MONTAGE_CHECKPOINT_KEY, ''));
 }
 export function moveMontageShot(shots: readonly MontageShot[], index: number, direction: -1 | 1): MontageShot[] {
   if (!Number.isInteger(index) || index < 0 || index >= shots.length || ![-1, 1].includes(direction)) throw new Error('Ungültige Schnittposition.');

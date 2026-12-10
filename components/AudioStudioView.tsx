@@ -1,12 +1,13 @@
 import { LocalAudioEditor } from './LocalAudioEditor.tsx';
 import { useGoalHandoff, type GoalHandoff } from '../src/zero/workspace/useGoalHandoff.ts';
-import { synthesizeAutomaticThorsten } from '../lib/intelligentModelRouter.ts';
+import { synthesizeLocalFirstThorsten } from '../lib/intelligentModelRouter.ts';
+import { watchStudioBackground } from '../src/zero/kernel/studioOperationLease.ts';
 import { useStudioDraft } from '../lib/useStudioDraft.ts';
 import { useEffect, useRef, useState } from 'react';
 import { Check, Download, FolderPlus, Loader2, Mic, Square, Upload, Volume2 } from 'lucide-react';
 import { apiRequest, requestPiperVoiceover } from '../lib/api.ts';
 import { synthesizeLocalNarration } from '../lib/localNarration.ts';
-import { synthesizeDevicePiper, synthesizeCachedDevicePiper, hasVerifiedDevicePiperCache } from '../lib/devicePiper.ts';
+import { synthesizeDevicePiper, synthesizeCachedDevicePiper, supportsCachedDevicePiper } from '../lib/devicePiper.ts';
 import { spokenGermanText } from '../lib/sceneSpeech.ts';
 import { resolveAudioModelId } from '../lib/audioModelMetadata.ts';
 import {
@@ -70,6 +71,12 @@ export function AudioStudioView({ projects, onProjectUpdated, assetToLoad, onAud
   const recognitionRef = useRef<SpeechRecognitionInstance | null>(null);
   const chunksRef = useRef<BlobPart[]>([]);
   const nativeIOSActive = isNativeIOSCoreMLAvailable();
+  const autoVoiceOperation = useRef<AbortController | null>(null);
+
+  useEffect(() => () => {
+    autoVoiceOperation.current?.abort();
+    autoVoiceOperation.current = null;
+  }, []);
 
   useEffect(() => {
     if (!assetToLoad || assetToLoad.type !== 'audio') return;
@@ -99,24 +106,25 @@ export function AudioStudioView({ projects, onProjectUpdated, assetToLoad, onAud
 
   async function handleGenerateTts(e: React.FormEvent) {
     e.preventDefault();
-    if (!text.trim() || ttsLoading) return;
+    if (!text.trim() || ttsLoading || autoVoiceOperation.current) return;
+    const operation = autoVoice ? new AbortController() : null;
+    if (operation) autoVoiceOperation.current = operation;
+    const stopWatching = operation && watchStudioBackground(() => operation.abort());
     setTtsLoading(true);
     setTtsError(null);
     setVoiceRouteNotice('');
     try {
-      if (autoVoice) {
-        let piperStatus: unknown;
-        try {
-          const status = await apiRequest<{ status: string }>('/api/audio/tts/piper/status', { signal: AbortSignal.timeout(8000) });
-          piperStatus = status.status;
-        } catch { /* Local device may still work. */ }
+      if (operation) {
         const spoken = spokenGermanText(text);
-        const workerReady = piperStatus === 'loaded' || piperStatus === 'cached';
-        const deviceReady = !workerReady && await hasVerifiedDevicePiperCache();
-        const { recording: data, engine, switched } = await synthesizeAutomaticThorsten(
-          piperStatus, deviceReady, spoken,
-          { device: synthesizeCachedDevicePiper, piper: requestPiperVoiceover },
-        );
+        const { recording: data, engine, switched } = await synthesizeLocalFirstThorsten(spoken, {
+          deviceAvailable: supportsCachedDevicePiper,
+          device: synthesizeCachedDevicePiper,
+          piper: requestPiperVoiceover,
+          workerStatus: async signal => (await apiRequest<{ status: string }>('/api/audio/tts/piper/status', {
+            signal: AbortSignal.any([signal ?? operation.signal, AbortSignal.timeout(8000)]),
+          })).status,
+        }, operation.signal);
+        operation.signal.throwIfAborted();
         setVoiceRouteNotice(switched ? 'Lokale Vorbereitung fehlgeschlagen: dieselbe Thorsten-Stimme auf dem eigenen Piper-Worker.' : engine === 'device' ? 'ZERO AUTO: Thorsten lokal.' : 'ZERO AUTO: eigener Piper-Worker.');
         setAudioUrl(data.audioDataUrl);
         setAudioSourceText(text);
@@ -135,9 +143,16 @@ export function AudioStudioView({ projects, onProjectUpdated, assetToLoad, onAud
       setAudioModelId(resolveAudioModelId(data.modelUsed, expressive ? 'gemini-3.8-flash-tts' : 'gemini-3.8-flash-lite-tts'));
       setAudioVoiceLabel(voiceName);
     } catch (err) {
-      setTtsError(err instanceof Error ? err.message : 'TTS fehlgeschlagen');
+      if (!operation || autoVoiceOperation.current === operation) {
+        setTtsError(operation?.signal.aborted ? 'Aufnahme unterbrochen. Der Text bleibt erhalten. Erneut starten, um den vorhandenen Auftrag abzurufen oder lokal neu zu beginnen.'
+          : err instanceof Error ? err.message : 'TTS fehlgeschlagen');
+      }
     } finally {
-      setTtsLoading(false);
+      stopWatching?.();
+      if (!operation || autoVoiceOperation.current === operation) {
+        autoVoiceOperation.current = null;
+        setTtsLoading(false);
+      }
     }
   }
 
@@ -387,7 +402,7 @@ export function AudioStudioView({ projects, onProjectUpdated, assetToLoad, onAud
           className="bg-[#11151E] border border-white/[0.08] rounded-2xl p-3 sm:p-5 space-y-4"
         >
           <h2 className="text-base font-semibold text-white">Text-to-Speech & Voiceover</h2>
-          {autoVoice && <p className="text-xs text-slate-400">AUTO wählt den geprüften eigenen Piper-Worker oder den vorhandenen lokalen Thorsten-Modellcache. Keine automatischen Modell-Downloads. Individuelle Gemini-Stimmen, mehrsprachige Texte und Regieanweisungen benötigen die ausdrückliche Gemini-Auswahl.</p>}
+          {autoVoice && <p className="text-xs text-slate-400">AUTO bevorzugt die vorhandene lokale Thorsten-Stimme. Falls deren Vorbereitung scheitert, kommt nur der bestätigte eigene Piper-Worker mit derselben Stimme infrage. Individuelle Gemini-Stimmen, mehrsprachige Texte und Regieanweisungen benötigen die ausdrückliche Gemini-Auswahl.</p>}
 
           <textarea
             rows={4}

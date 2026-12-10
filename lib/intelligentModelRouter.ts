@@ -55,6 +55,34 @@ export async function synthesizeAutomaticThorsten<T>(
   }
 }
 
+/** The device adapter verifies the pinned cache during preparation. Only an
+ * explicit failure before inference can permit the same voice on the worker. */
+export async function synthesizeLocalFirstThorsten<T>(text: string, adapters: {
+  deviceAvailable: () => boolean;
+  device: (text: string, signal?: AbortSignal) => Promise<T>;
+  workerStatus: (signal?: AbortSignal) => Promise<unknown>;
+  piper: (text: string, signal?: AbortSignal) => Promise<T>;
+}, signal?: AbortSignal): Promise<{ recording: T; engine: AutomaticVoice; switched: boolean }> {
+  signal?.throwIfAborted();
+  if (!piperTextFits(text, 'piper')) throw new Error('Thorsten benötigt zwischen 1 und 5.000 Zeichen pro Aufnahme.');
+  let preparationFailed = false;
+  if (piperTextFits(text, 'device') && adapters.deviceAvailable()) {
+    try {
+      const recording = await adapters.device(text, signal);
+      signal?.throwIfAborted();
+      return { recording, engine: 'device', switched: false };
+    } catch (error) {
+      signal?.throwIfAborted();
+      if (!(error instanceof DevicePiperPreparationError)) throw error;
+      preparationFailed = true;
+    }
+  }
+  const status = await adapters.workerStatus(signal);
+  signal?.throwIfAborted();
+  if (chooseAutomaticFilmVoice(status, false) !== 'piper') throw new Error('ZERO AUTO: Keine bestätigte kostenlose Thorsten-Laufzeit für diese Aufnahme.');
+  return { recording: await adapters.piper(text, signal), engine: 'piper', switched: preparationFailed };
+}
+
 /** Read-only availability checks shared by new films and explicitly authorized
  * Thorsten recovery. A probe timeout is not permission to download or synthesize. */
 export async function resolveCachedThorstenRuntime(probes: {

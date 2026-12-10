@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { DevicePiperPreparationError } from '../lib/devicePiperContract.ts';
-import { classifyZeroTextTask, rankZeroTextCandidates, chooseAutomaticFilmVoice, canRouteDevicePiperToWorker, synthesizeAutomaticThorsten } from '../lib/intelligentModelRouter.ts';
+import { classifyZeroTextTask, rankZeroTextCandidates, chooseAutomaticFilmVoice, canRouteDevicePiperToWorker, synthesizeAutomaticThorsten, synthesizeLocalFirstThorsten } from '../lib/intelligentModelRouter.ts';
 test('recognize chat, creative and coding intent without provider calls', () => {
   assert.equal(classifyZeroTextTask('Hallo!'), 'quick');
   assert.equal(classifyZeroTextTask('Hallo!', false, true), 'reasoning');
@@ -82,4 +82,28 @@ test('candidate ranking removes duplicate eligible IDs without changing priority
   assert.deepEqual(rankZeroTextCandidates(ids, 'quick'), ['gemini-3.5-flash-lite', 'gemini-3.8-flash', 'custom-eligible']);
   assert.deepEqual(rankZeroTextCandidates(ids, 'web'), ['gemini-3.8-flash', 'gemini-3.5-flash-lite']);
   assert.equal(ids.length, 6);
+});
+
+test('Audio AUTO uses local cache preparation first and probes only a permitted equivalent fallback', async () => {
+  const calls: string[] = [];
+  const adapters = {
+    deviceAvailable: () => true,
+    device: async () => { calls.push('device'); return 'local'; },
+    workerStatus: async () => { calls.push('status'); return 'cached'; },
+    piper: async () => { calls.push('worker'); return 'worker'; },
+  };
+  assert.deepEqual(await synthesizeLocalFirstThorsten('Hallo', adapters), { recording: 'local', engine: 'device', switched: false });
+  assert.deepEqual(calls.splice(0), ['device']);
+  const unavailable = async () => { calls.push('device'); throw new DevicePiperPreparationError('cache missing'); };
+  assert.deepEqual(await synthesizeLocalFirstThorsten('Hallo', { ...adapters, device: unavailable }), { recording: 'worker', engine: 'piper', switched: true });
+  assert.deepEqual(calls.splice(0), ['device', 'status', 'worker']);
+  await synthesizeLocalFirstThorsten('x'.repeat(1601), adapters);
+  assert.deepEqual(calls.splice(0), ['status', 'worker']);
+  await assert.rejects(synthesizeLocalFirstThorsten('x'.repeat(5001), adapters), /5\.000/);
+  await assert.rejects(synthesizeLocalFirstThorsten('Hallo', { ...adapters, device: async () => { throw new Error('inference failed'); } }), /inference failed/);
+  const controller = new AbortController();
+  await assert.rejects(synthesizeLocalFirstThorsten('Hallo', { ...adapters, device: async () => { controller.abort(); return unavailable(); } }, controller.signal), { name: 'AbortError' });
+  assert.deepEqual(calls.splice(0), ['device']);
+  await assert.rejects(synthesizeLocalFirstThorsten('Hallo', { ...adapters, device: unavailable, workerStatus: async () => 'unloaded' }), /Keine bestätigte/);
+  assert.deepEqual(calls, ['device']);
 });

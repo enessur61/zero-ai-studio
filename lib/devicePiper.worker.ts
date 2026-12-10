@@ -1,5 +1,5 @@
 import { devicePiperLengthScale } from './voicePerformance.ts';
-import { downloadPinnedArtifact } from './resumablePinnedDownload.ts';
+import { downloadPinnedArtifact, readCachedPinnedArtifact } from './resumablePinnedDownload.ts';
 import { env, InferenceSession, Tensor } from 'onnxruntime-web/wasm';
 import ortWasm from '../node_modules/onnxruntime-web/dist/ort-wasm-simd-threaded.wasm?url';
 import ortLoader from '../node_modules/onnxruntime-web/dist/ort-wasm-simd-threaded.mjs?url';
@@ -17,19 +17,25 @@ env.wasm.proxy = false;
 env.wasm.wasmPaths = { wasm: ortWasm, mjs: ortLoader };
 
 async function loadPinned(url: string, size: number, sha256: string, cacheOnly: boolean): Promise<ArrayBuffer> {
-  const cache = await globalThis.caches?.open(cacheName).catch(() => undefined);
+  const signal = AbortSignal.timeout(90_000);
   let lastPercent = -1;
   const downloadLabel = url === DEVICE_PIPER_MODEL_URL ? 'Thorsten ONNX' : 'Thorsten Aussprache · ' + url.split('.').pop();
-  return downloadPinnedArtifact(url, size, sha256, {
-    cache, cacheOnly, signal: AbortSignal.timeout(90_000),
-    progress(received, total) {
-      const percent = Math.floor(received * 100 / total);
-      if (percent === lastPercent) return;
-      lastPercent = percent;
-      const response: DevicePiperResponse = { downloadProgress: percent, downloadLabel };
-      self.postMessage(response);
-    },
-  });
+  const progress = (received: number, total: number) => {
+    const percent = Math.floor(received * 100 / total);
+    if (percent === lastPercent) return;
+    lastPercent = percent;
+    const response: DevicePiperResponse = { downloadProgress: percent, downloadLabel };
+    self.postMessage(response);
+  };
+  if (cacheOnly) {
+    const cache = globalThis.caches && { match: (key: RequestInfo | URL) => globalThis.caches.match(key, { cacheName }) };
+    const bytes = await readCachedPinnedArtifact(url, size, sha256, { cache, signal });
+    if (!bytes) throw new Error('Geprüfter lokaler Modellcache fehlt. Kein Download gestartet.');
+    progress(size, size);
+    return bytes;
+  }
+  const cache = await globalThis.caches?.open(cacheName).catch(() => undefined);
+  return downloadPinnedArtifact(url, size, sha256, { cache, signal, progress });
 }
 
 async function getPhonemeIds(text: string, cacheOnly: boolean): Promise<bigint[]> {
@@ -89,9 +95,9 @@ self.onmessage = async ({ data }: MessageEvent<DevicePiperRequest>) => {
     if (!text || text.length > DEVICE_PIPER_MAX_TEXT) throw new Error('Thorsten benötigt zwischen 1 und 1.600 Zeichen pro Aufnahme.');
     const lengthScale = devicePiperLengthScale(data.speed);
     preparing = true;
+    const ids = await getPhonemeIds(text, data.cacheOnly === true);
     session ??= loadPinned(DEVICE_PIPER_MODEL_URL, DEVICE_PIPER_MODEL_BYTES, DEVICE_PIPER_MODEL_SHA256, data.cacheOnly === true).then(bytes => InferenceSession.create(bytes, { executionProviders: ['wasm'] }));
     const voice = await session;
-    const ids = await getPhonemeIds(text, data.cacheOnly === true);
     preparing = false;
     const output = await voice.run({
       input: new Tensor('int64', BigInt64Array.from(ids), [1, ids.length]),

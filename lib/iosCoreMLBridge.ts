@@ -52,6 +52,7 @@ type PendingCallback = {
   reject: (err: Error) => void;
   onToken?: (token: string) => void;
   timeoutId: number;
+  modelId?: string;
 };
 
 const pendingRequests = new Map<string, PendingCallback>();
@@ -61,18 +62,28 @@ function ensureDispatcherInstalled() {
   window.__zeroCoreMLReceive = (incomingId, payload) => {
     const entry = pendingRequests.get(incomingId);
     if (!entry) return;
+    if (entry.modelId && payload.modelId && entry.modelId !== payload.modelId) {
+      settleRequest(incomingId)?.reject(new Error('Die native iOS-Laufzeit hat ein anderes Modell gemeldet.'));
+      return;
+    }
     if (payload.type === 'token' && payload.token) {
       entry.onToken?.(payload.token);
       return;
     }
-    window.clearTimeout(entry.timeoutId);
-    pendingRequests.delete(incomingId);
+    settleRequest(incomingId);
     if (!payload.ok) {
       entry.reject(new Error(payload.error || 'Nativer iOS Adapter-Fehler'));
     } else {
       entry.resolve(payload);
     }
   };
+}
+
+function settleRequest(id: string): PendingCallback | undefined {
+  const entry = pendingRequests.get(id);
+  if (entry) window.clearTimeout(entry.timeoutId);
+  pendingRequests.delete(id);
+  return entry;
 }
 
 export function isNativeIOSCoreMLAvailable(): boolean {
@@ -87,7 +98,7 @@ function dispatchBridgeAction(
   unavailableMessage?: string,
   timeoutMs = 30_000
 ): Promise<CoreMLBridgeResponse> {
-  const handler = window.webkit?.messageHandlers?.zeroCoreML;
+  const handler = typeof window !== 'undefined' && window.webkit?.messageHandlers?.zeroCoreML;
   if (!handler) {
     return Promise.reject(
       new Error(
@@ -98,16 +109,23 @@ function dispatchBridgeAction(
   }
 
   ensureDispatcherInstalled();
-  const requestId = `ios-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+  let suffix = Math.floor(Math.random() * 36 ** 5);
+  const prefix = `ios-${Date.now()}-`;
+  let requestId = prefix + suffix.toString(36).padStart(5, '0');
+  while (pendingRequests.has(requestId)) {
+    suffix = (suffix + 1) % 36 ** 5;
+    requestId = prefix + suffix.toString(36).padStart(5, '0');
+  }
 
   return new Promise((resolve, reject) => {
     const timeoutId = window.setTimeout(() => {
-      pendingRequests.delete(requestId);
-      reject(new Error('Zeitüberschreitung bei ZeroCoreML WKWebView Bridge.'));
+      settleRequest(requestId)?.reject(new Error('Zeitüberschreitung bei ZeroCoreML WKWebView Bridge.'));
     }, timeoutMs);
 
-    pendingRequests.set(requestId, { resolve, reject, onToken, timeoutId });
-    handler.postMessage({ requestId, ...payload });
+    pendingRequests.set(requestId, { resolve, reject, onToken, timeoutId,
+      modelId: typeof payload.modelId === 'string' ? payload.modelId : undefined });
+    try { handler.postMessage({ ...payload, requestId }); }
+    catch (error) { settleRequest(requestId)?.reject(error instanceof Error ? error : new Error('Die native iOS-Laufzeit ist nicht erreichbar.')); }
   });
 }
 

@@ -3,11 +3,15 @@ import { assertPiperText } from '../src/zero/core/mediaContracts.ts';
 import { readCachedPinnedArtifact } from './resumablePinnedDownload.ts';
 import { DEVICE_PIPER_ARTIFACTS, DEVICE_PIPER_CACHE_NAME, DEVICE_PIPER_MODEL, DevicePiperPreparationError, type DevicePiperRequest, type DevicePiperResponse } from './devicePiperContract.ts';
 
+export function supportsCachedDevicePiper(): boolean {
+  return typeof Worker !== 'undefined' && typeof WebAssembly !== 'undefined' && Boolean(globalThis.caches && globalThis.crypto?.subtle);
+}
+
 /** Actual cache proof, not merely browser support. Does not open/create a cache.
  * Check one artifact at a time instead of retaining the entire model bundle. */
 export async function hasVerifiedDevicePiperCache(signal = new AbortController().signal): Promise<boolean> {
   signal.throwIfAborted();
-  if (typeof Worker === 'undefined' || !globalThis.caches || !globalThis.crypto?.subtle) return false;
+  if (!supportsCachedDevicePiper()) return false;
   try {
     const cache = { match: (url: RequestInfo | URL) => globalThis.caches.match(url, { cacheName: DEVICE_PIPER_CACHE_NAME }) };
     for (const artifact of DEVICE_PIPER_ARTIFACTS) {

@@ -24,3 +24,13 @@ export class StudioOperationLease {
     token?.abort();
   }
 }
+
+export function watchStudioBackground(interrupt: () => void): () => void {
+  const onVisibilityChange = () => { if (document.visibilityState === 'hidden') interrupt(); };
+  document.addEventListener('visibilitychange', onVisibilityChange);
+  window.addEventListener('pagehide', interrupt);
+  return () => {
+    document.removeEventListener('visibilitychange', onVisibilityChange);
+    window.removeEventListener('pagehide', interrupt);
+  };
+}

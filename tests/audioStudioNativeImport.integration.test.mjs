@@ -80,6 +80,18 @@ try {
   assert.deepEqual(bridgeActions.map((item) => item.action), ['diagnostics', 'pickAudio', 'transcribe', 'diagnostics']);
   assert.match(window.document.body.textContent, /Lokale Whisper-Transkription ist nicht verfügbar/);
   assert.deepEqual(apiCalls, [], 'Unavailable native Whisper must not trigger a provider/server fallback.');
+
+  const { runNativeIOSDiagnostics } = await import('../lib/iosCoreMLBridge.ts');
+  const handler = window.webkit.messageHandlers.zeroCoreML;
+  let failedRequest;
+  handler.postMessage = payload => { failedRequest = payload; throw new Error('WebKit bridge detached'); };
+  await assert.rejects(runNativeIOSDiagnostics('whisper-cpp-small'), /bridge detached/);
+  window.__zeroCoreMLReceive(failedRequest.requestId, { ok: true });
+  handler.postMessage = payload => {
+    assert.match(payload.requestId, /^ios-\d{1,20}-[a-z0-9]{5}$/);
+    window.__zeroCoreMLReceive(payload.requestId, { ok: true, modelId: 'piper-tts-de' });
+  };
+  await assert.rejects(runNativeIOSDiagnostics('whisper-cpp-small'), /anderes Modell/);
   console.log('AudioStudioView native iOS audio import/transcription end-to-end test passed.');
 } finally {
   await act(async () => { root.unmount(); });

@@ -8,13 +8,15 @@ import { LocalArtifactPicker, useStudioFusion } from '../src/zero/workspace/Stud
 import { MAX_LOCAL_ARTIFACTS, MAX_LOCAL_ARTIFACT_BYTES, type LocalArtifact } from '../src/zero/studio/localArtifactShelf.ts';
 import { useEffect, useRef, useState } from 'react';
 import type { StudioProject } from '../types/zero.ts';
-import { StudioOperationLease } from '../src/zero/kernel/studioOperationLease.ts';
+import { StudioOperationLease, watchStudioBackground } from '../src/zero/kernel/studioOperationLease.ts';
 import { renderTimelineVideo } from '../lib/localVideoCompositor.ts';
 import { CAMERA_RHYTHMS, type CameraRhythmName } from '../lib/sceneCameraRhythm.ts';
 import { shareOrDownloadVideo } from '../lib/videoExport.ts';
+import { isVideoShareAbort, VideoShareOperationGate } from '../lib/videoShareLifecycle.ts';
+import { sessionStorageOrUndefined } from '../lib/studioSession.ts';
 import { SubtitleDownloadButton } from './SubtitleDownloadButton.tsx';
 import {
-  defaultMontageDraft, isMontageImage, isMontageSoundtrack, montageSourcesCurrent,
+  clearMontageDraft, defaultMontageDraft, isMontageImage, isMontageSoundtrack, montageSourcesCurrent, restoreMontageDraft, saveMontageDraft,
   moveMontageShot, renderPreparedMontage, MAX_MONTAGE_SHOTS, MAX_MONTAGE_SECONDS,
   MONTAGE_CAMERAS, createMontageLocalMedia, montageMedia, type MontageLocalMedia, type MontageDraft, type MontageShot, type PreparedMontage, type MontageOutput,
 } from '../src/zero/studio/projectMontage.ts';
@@ -23,12 +25,14 @@ const field = 'zero-field min-h-[44px] w-full px-3 text-base';
 const button = 'zero-action min-h-[44px] rounded-lg border border-white/10 bg-white/[0.06] px-3 text-sm text-slate-100 disabled:opacity-40';
 const message = (error: unknown) => error instanceof Error ? error.message : 'Montage konnte nicht abgeschlossen werden.';
 
-/** An in-memory, project-version-bound edit. The parent reserves the shared
+/** A project-version-bound edit. The parent reserves the shared
  * video renderer; this view never updates a project or writes archive clips. */
 export function ProjectMontageEditor({ project, disabled, reserveRenderer }: {
   project: StudioProject; disabled: boolean; reserveRenderer: () => (() => void) | undefined;
 }) {
-  const [draft, setDraft] = useState<MontageDraft>(() => defaultMontageDraft(project));
+  const [restored] = useState(() => restoreMontageDraft(sessionStorageOrUndefined(), project));
+  const [draft, setDraft] = useState<MontageDraft>(() => restored ?? defaultMontageDraft(project));
+  const [draftSaved, setDraftSaved] = useState(Boolean(restored));
   const [imageId, setImageId] = useState('');
   const [addScore, setAddScore] = useState(false);
   const [scoreMood, setScoreMood] = useState<LocalMusicStyle>('calm');
@@ -39,6 +43,8 @@ export function ProjectMontageEditor({ project, disabled, reserveRenderer }: {
   const [problem, setProblem] = useState('');
   const [notice, setNotice] = useState('');
   const owner = useRef(new StudioOperationLease());
+  const shareGate = useRef(new VideoShareOperationGate<MontageOutput['video']>());
+  const [sharing, setSharing] = useState(false);
   const operation = useRef<AbortController | undefined>(undefined);
   const resultUrl = useRef<string | undefined>(undefined);
   const [localMedia, setLocalMedia] = useState<readonly MontageLocalMedia[]>([]);
@@ -56,15 +62,21 @@ export function ProjectMontageEditor({ project, disabled, reserveRenderer }: {
   const proofCurrent = prepared && montageSourcesCurrent(project, prepared.plan, localMedia);
 
   function releaseOutput() {
+    shareGate.current.updateCurrent(null, '', '');
     if (resultUrl.current) URL.revokeObjectURL(resultUrl.current);
     resultUrl.current = undefined;
   }
   useEffect(() => {
     const lease = owner.current;
+    const shares = shareGate.current;
     lease.mount();
-    return () => { lease.dispose(); operation.current = undefined; releaseOutput(); };
+    shares.setMounted(true);
+    return () => { lease.dispose(); shares.setMounted(false); operation.current = undefined; releaseOutput(); };
   }, []);
   useEffect(() => () => reportTask?.(null), [reportTask]);
+  useEffect(() => {
+    if (restored) reportTask?.({ state: 'interrupted', label: 'Montageentwurf verfügbar · Quellen prüfen', percent: 0 });
+  }, [restored, reportTask]);
   useEffect(() => {
     if (!prepared || proofCurrent) return;
     operation.current?.abort();
@@ -101,6 +113,7 @@ export function ProjectMontageEditor({ project, disabled, reserveRenderer }: {
     const lease = owner.current, token = lease.begin();
     if (!token) return;
     operation.current = token; setBusy('transfer'); setProblem(''); setNotice('');
+    const stopWatching = watchStudioBackground(() => token.abort());
     reportRunning(token, 'Lokales Montage-Medium übernehmen');
     try {
       const item = await createMontageLocalMedia(entry);
@@ -115,6 +128,7 @@ export function ProjectMontageEditor({ project, disabled, reserveRenderer }: {
       reportTask?.({ state: 'ready', label: 'Lokales Montage-Medium übernommen', percent: 100 });
     } catch (error) { if (lease.owns(token)) { setProblem(message(error)); reportTask?.({ state: 'interrupted', label: 'Lokale Übernahme fehlgeschlagen', percent: 0 }); } }
     finally {
+      stopWatching();
       if (operation.current === token) operation.current = undefined;
       if (lease.finish(token)) { setBusy(null); if (token.signal.aborted) reportTask?.({ state: 'interrupted', label: 'Lokale Übernahme abgebrochen', percent: 0 }); }
     }
@@ -131,6 +145,7 @@ export function ProjectMontageEditor({ project, disabled, reserveRenderer }: {
     const token = lease.begin();
     if (!token) return;
     operation.current = token;
+    const stopWatching = watchStudioBackground(() => token.abort());
     setBusy('prepare'); setPrepared(undefined); releaseOutput(); setOutput(undefined); setProblem(''); setNotice(''); setProgress({ pct: 0, label: 'Montagequellen lokal prüfen' });
     reportRunning(token, 'Montagequellen lokal prüfen');
     try {
@@ -148,6 +163,7 @@ export function ProjectMontageEditor({ project, disabled, reserveRenderer }: {
       } else if (lease.owns(token)) { setProblem('Die Projektmedien haben sich während der Prüfung geändert.'); reportTask?.({ state: 'interrupted', label: 'Montagequellen geändert', percent: 0 }); }
     } catch (error) { if (lease.owns(token)) { setProblem(message(error)); reportTask?.({ state: 'interrupted', label: 'Montageprüfung fehlgeschlagen', percent: 0 }); } }
     finally {
+      stopWatching();
       if (operation.current === token) operation.current = undefined;
       if (lease.finish(token)) { setBusy(null); if (token.signal.aborted) reportTask?.({ state: 'interrupted', label: 'Montageprüfung abgebrochen', percent: 0 }); }
     }
@@ -160,6 +176,7 @@ export function ProjectMontageEditor({ project, disabled, reserveRenderer }: {
     const release = reserveRenderer();
     if (!release) { lease.finish(token); setProblem('Ein anderer Videoauftrag läuft bereits.'); return; }
     operation.current = token;
+    const stopWatching = watchStudioBackground(() => token.abort());
     setBusy('render'); releaseOutput(); setOutput(undefined); setProblem(''); setNotice(''); setProgress({ pct: 0, label: 'Montage wird gerendert...' });
     reportRunning(token, 'Montage wird gerendert');
     try {
@@ -172,11 +189,13 @@ export function ProjectMontageEditor({ project, disabled, reserveRenderer }: {
         return;
       }
       resultUrl.current = result.video.videoUrl;
+      shareGate.current.updateCurrent(result.video, project.id, project.id);
       setOutput(result);
       setProgress({ pct: 100, label: 'Video und gewählte Tonspur technisch geprüft.' });
       reportTask?.({ state: 'ready', label: 'Montage technisch geprüft · Export verfügbar', percent: 100 });
     } catch (error) { if (lease.owns(token)) { setProblem(message(error)); reportTask?.({ state: 'interrupted', label: 'Montageexport fehlgeschlagen', percent: 0 }); } }
     finally {
+      stopWatching();
       release();
       if (operation.current === token) operation.current = undefined;
       if (lease.finish(token)) { setBusy(null); if (token.signal.aborted) reportTask?.({ state: 'interrupted', label: 'Montageexport abgebrochen', percent: 0 }); }
@@ -187,20 +206,38 @@ export function ProjectMontageEditor({ project, disabled, reserveRenderer }: {
     reportTask?.({ state: 'running', label: 'Montageabbruch angefordert', percent: 0 });
     setNotice('Abbruch angefordert. Unvollständige Ausgaben werden verworfen.');
   }
-  async function download() {
+  async function download(skipNativeShare: boolean) {
     if (busy || (shelf && !shelf.isOpen()) || !output?.video.blob || !prepared || !montageSourcesCurrent(project, prepared.plan, localMedia)) return;
     const video = output.video;
+    const gate = shareGate.current;
+    const handoff = gate.begin(video, project.id, project.id);
+    if (!handoff) return;
+    setSharing(true);
     try {
       const action = await shareOrDownloadVideo({ blob: video.blob!, mimeType: video.mimeType, fileName: 'zero-medienmontage',
-        containerVerified: true, videoDecodeVerified: video.videoDecodeVerified, skipNativeShare: true });
-      setNotice(action === 'opened' ? 'Video zum Speichern geöffnet.' : 'Download angefordert. Bitte die gespeicherte Datei prüfen.');
+        containerVerified: true, videoDecodeVerified: video.videoDecodeVerified, skipNativeShare });
+      if (gate.isCurrent(handoff)) setNotice(action === 'shared' ? 'Video an das Teilen-Menü übergeben.'
+        : action === 'share-unavailable' ? 'Teilen nicht möglich. Die Vorschau bleibt verfügbar. Wähle Download für einen neuen Versuch.'
+          : action === 'opened' ? 'Video zum Speichern geöffnet.' : 'Download angefordert. Bitte die gespeicherte Datei prüfen.');
+    } catch (error) {
+      if (gate.isCurrent(handoff) && !isVideoShareAbort(error)) setProblem(message(error));
+    } finally {
+      gate.finish(handoff);
+      if (gate.isMounted) setSharing(false);
+    }
+  }
+  function saveDraft() {
+    try {
+      if (!saveMontageDraft(sessionStorageOrUndefined(), project, draft)) throw new Error('Montageentwurf konnte in dieser Browsersitzung nicht gespeichert werden.');
+      setDraftSaved(true); setProblem(''); setNotice('Schnitt für diese Browsersitzung gesichert. Quellen und Export werden beim Fortsetzen erneut geprüft.');
     } catch (error) { setProblem(message(error)); }
   }
-  const locked = Boolean(busy) || disabled;
+  const locked = Boolean(busy) || disabled || sharing;
   return (
     <details className="zero-surface space-y-3 p-4 sm:p-5">
       <summary className="cursor-pointer text-sm font-semibold text-white">ZERO EDITOR · Lokale Medienmontage</summary>
-      <p className="mt-3 text-xs leading-relaxed text-slate-400">Kombiniere gespeicherte Bilder aus IMAGE STUDIO mit WAV aus MUSIC oder AUDIO STUDIO. Reihenfolge, Dauer, Kamerabewegung und Untertitel sind frei wählbar. Der neue Schnitt wird lokal exportiert; Originalprojekt und Archivclips bleiben unverändert. Keine neuronale Videogenerierung und kein Upload. Entwürfe bleiben nur in dieser Ansicht.</p>
+      <p className="mt-3 text-xs leading-relaxed text-slate-400">Kombiniere gespeicherte Bilder aus IMAGE STUDIO mit WAV aus MUSIC oder AUDIO STUDIO. Reihenfolge, Dauer, Kamerabewegung und Untertitel sind frei wählbar. Der Schnitt wird lokal exportiert. Ein Entwurf aus gespeicherten Projektmedien lässt sich für diese Browsersitzung sichern.</p>
+      {restored && draftSaved && <p role="status" className="text-xs text-slate-300">Schnitt aus der Browsersitzung geladen. Prüfe die Quellen vor dem Export erneut.</p>}
       <p className="text-xs text-slate-400">Projektversion {project.version} · {images.length} eingebettete Bilder · {soundtracks.length} mögliche WAV-Tonspuren · max. 12 Bilder / 60 s / 16 MiB Bilddaten.</p>
       <fieldset disabled={locked} className="min-w-0 space-y-3 disabled:opacity-70">
         <LocalArtifactPicker kind="image" disabled={locked} onSelect={entry => void acceptLocalMedia(entry)} />
@@ -267,6 +304,11 @@ export function ProjectMontageEditor({ project, disabled, reserveRenderer }: {
         </div>
         <label className="block text-sm text-slate-200">Dateiformat<select value={draft.format} onChange={event => edit({ format: event.target.value as MontageDraft['format'] })} className={field}><option value="mp4">MP4 (iPhone)</option><option value="browser">Browserformat (MP4 oder WebM)</option></select></label>
         <label className="flex min-h-[44px] items-center gap-2 text-sm text-slate-200"><input type="checkbox" checked={draft.burnSubtitles} onChange={event => edit({ burnSubtitles: event.target.checked })} />Untertitel einbrennen</label>
+        <button type="button" className={button} disabled={!draft.shots.length} onClick={saveDraft}>Schnitt für diese Sitzung sichern</button>
+        {draftSaved && <button type="button" className={button} onClick={() => {
+          if (clearMontageDraft(sessionStorageOrUndefined(), project)) { setDraftSaved(false); setNotice('Gesicherte Kopie entfernt.'); }
+          else setProblem('Die gesicherte Kopie konnte nicht entfernt werden.');
+        }}>Gesicherten Schnitt entfernen</button>}
         <button type="button" disabled={!draft.shots.length} className={button} onClick={() => void prepare()}>Schnitt und Quellen prüfen</button>
         {proofCurrent && <p role="status" className="text-xs text-emerald-300">{prepared.imageCount} Bilder dekodiert · {prepared.plan.durationSec} s bestätigt{prepared.audioDurationSec !== undefined ? ` · ${prepared.audioDurationSec.toFixed(2)} s WAV geprüft` : ' · ohne Ton'}</p>}
         <button type="button" disabled={!proofCurrent} className="zero-action min-h-[46px] w-full rounded-xl bg-blue-700 px-3 text-sm font-medium text-white disabled:opacity-40" onClick={() => void render()}>Montage lokal exportieren</button>
@@ -279,7 +321,8 @@ export function ProjectMontageEditor({ project, disabled, reserveRenderer }: {
           <p role="status" className="text-sm text-emerald-300">{output.video.mimeType === 'video/mp4' ? 'MP4' : 'WebM'} · {output.video.durationSec} s · {output.audioSignalVerified ? 'Ton im Ergebnis dekodiert und Signal geprüft' : 'ohne Ton'} · Videoframes dekodiert.</p>
           {!!output.video.mediaWarnings?.length && <ul className="space-y-1 text-xs text-amber-300">{output.video.mediaWarnings.map((warning, index) => <li key={index}>{warning}</li>)}</ul>}
           <video src={output.video.videoUrl} controls playsInline preload="metadata" className="w-full rounded-xl bg-black" />
-          <button type="button" className={button} onClick={() => void download()}>Videodatei herunterladen</button>
+          {output.video.mimeType === 'video/mp4' && <button type="button" className={button} disabled={sharing} onClick={() => void download(false)}>MP4 teilen oder speichern</button>}
+          <button type="button" className={button} disabled={sharing} onClick={() => void download(true)}>Videodatei herunterladen</button>
           {output.video.subtitleSrt && <SubtitleDownloadButton srt={output.video.subtitleSrt} projectTitle="ZERO Medienmontage" />}
         </div>
       )}

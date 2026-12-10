@@ -6,10 +6,11 @@ const png='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAA
 test('montage view gates export on explicit source proof, invalidates edits and resets on project revision',async()=>{
   const dom=new JSDOM('<!doctype html><div id="root"></div>',{url:'http://localhost/'});
   const previous={window:globalThis.window,document:globalThis.document,Image:globalThis.Image,IS_REACT_ACT_ENVIRONMENT:globalThis.IS_REACT_ACT_ENVIRONMENT,fetch:globalThis.fetch};
-  let requests=0, reservations=0;
+  let requests=0, reservations=0, delayedImage;
+  let holdDecode=false;
   class ImageFixture {
     naturalWidth=640; naturalHeight=480;
-    set src(value){this.value=value;queueMicrotask(()=>this.onload?.());}
+    set src(value){this.value=value;if(holdDecode) delayedImage=this;else queueMicrotask(()=>this.onload?.());}
     removeAttribute(){this.value='';}
   }
   Object.assign(globalThis,{window:dom.window,document:dom.window.document,Image:ImageFixture,IS_REACT_ACT_ENVIRONMENT:true,fetch:async()=>{requests++;throw Error('Unexpected request');}});
@@ -18,7 +19,7 @@ test('montage view gates export on explicit source proof, invalidates edits and 
     const react=await import('react');act=react.act;
     const {createRoot}=await import('react-dom/client');
     const {ProjectMontageEditor}=await import('../components/ProjectMontageEditor.tsx');
-    const project={id:'p',version:2,updatedAt:'now',assets:[{id:'one',type:'image',title:'Bild 1',url:png},{id:'two',type:'image',title:'Bild 2',url:png}]};
+    const project={id:'p',ownerId:'owner',version:2,updatedAt:'now',assets:[{id:'one',type:'image',title:'Bild 1',url:png},{id:'two',type:'image',title:'Bild 2',url:png}]};
     const render=async p=>act(async()=>root.render(react.createElement(ProjectMontageEditor,{key:JSON.stringify([p.id,p.version,p.updatedAt]),project:p,disabled:false,reserveRenderer:()=>{reservations++;return undefined;}})));
     root=createRoot(document.getElementById('root'));
     await render(project);
@@ -63,9 +64,33 @@ test('montage view gates export on explicit source proof, invalidates edits and 
     await act(async()=>button('Schnitt und Quellen prüfen').click());
     await act(async()=>button('Montage lokal exportieren').click());
     assert.equal(reservations,1); assert.match(panel().textContent,/Ein anderer Videoauftrag läuft bereits/);
+    await act(async()=>button('Schnitt für diese Sitzung sichern').click());
+    const checkpoint=dom.window.sessionStorage.getItem('zero:studio-session:v1:montage-checkpoint');
+    assert.ok(checkpoint);
+    assert.doesNotMatch(checkpoint,/data:image|blob:|videoDecodeVerified/);
     await render({...project,version:3,updatedAt:'later'});
     assert.equal(button('Montage lokal exportieren').disabled,true);
     assert.equal(panel().querySelectorAll('textarea').length,0);
+    await render({...project,ownerId:'other'});
+    assert.equal(panel().querySelectorAll('textarea').length,0,'drafts must not cross owners');
+    await render({...project,version:3,updatedAt:'later'});
+    await render(project);
+    assert.equal(panel().querySelectorAll('textarea').length,2);
+    assert.equal(button('Montage lokal exportieren').disabled,true,'reload must not restore decoder approval');
+    holdDecode=true;
+    await act(async()=>button('Schnitt und Quellen prüfen').click());
+    assert.ok(delayedImage);
+    await act(async()=>{
+      dom.window.dispatchEvent(new dom.window.Event('pagehide'));
+      delayedImage.onload?.();
+    });
+    assert.equal(button('Montage lokal exportieren').disabled,true,'late decode after pagehide must not authorize export');
+    holdDecode=false;
+    await act(async()=>button('Schnitt und Quellen prüfen').click());
+    assert.equal(button('Montage lokal exportieren').disabled,false);
+    await act(async()=>button('Gesicherten Schnitt entfernen').click());
+    assert.equal(panel().querySelectorAll('textarea').length,2,'remove checkpoint without deleting edit');
+    assert.equal(dom.window.sessionStorage.getItem('zero:studio-session:v1:montage-checkpoint'),'""');
     assert.equal(requests,0);
   }finally{
     if(root) await act(async()=>root.unmount());
