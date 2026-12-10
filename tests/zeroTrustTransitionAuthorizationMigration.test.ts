@@ -49,6 +49,9 @@ for (const bypass of [
   'UPDATE zero_trust.challenges SET status',
 ]) assert.ok(integration.includes(bypass), `integration tests must attempt direct bypass: ${bypass}`);
 
+assert.match(sql, /CREATE CONSTRAINT TRIGGER zero_trust_consumed_challenge_claim_commit\s+AFTER UPDATE ON zero_trust\.challenges\s+DEFERRABLE INITIALLY DEFERRED/);
+assert.match(integration, /SET CONSTRAINTS zero_trust\.zero_trust_consumed_challenge_claim_commit IMMEDIATE/);
+assert.doesNotMatch(integration, /SET CONSTRAINTS zero_trust_consumed_challenge_claim_commit IMMEDIATE/);
 assert.match(sql, /ZERO verification record requires the mapped independent result verifier/);
 assert.match(sql, /ZERO KMS observation requires the mapped independent verifier/);
 assert.match(sql, /global fork fence update must have its matching append-only event/);

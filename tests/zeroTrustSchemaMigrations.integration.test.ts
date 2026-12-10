@@ -239,7 +239,7 @@ try {
           "UPDATE zero_trust.challenges SET status = 'CONSUMED', consumed_at = clock_timestamp() WHERE challenge_id = $1",
           [challengeId],
         );
-        await client.query('SET CONSTRAINTS zero_trust_consumed_challenge_claim_commit IMMEDIATE');
+        await client.query('SET CONSTRAINTS zero_trust.zero_trust_consumed_challenge_claim_commit IMMEDIATE');
       },
       /consumed challenge requires its exact replay claim/,
     );
