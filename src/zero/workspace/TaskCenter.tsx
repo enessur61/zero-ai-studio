@@ -11,17 +11,17 @@ export function TaskCenter({ tasks, onOpen, onResumeDirector, directResumeReady 
         <span className="text-xs text-slate-400">{rows.filter(row => row.task.state === 'running').length} aktiv</span>
       </header>
       {rows.map(({ id, label, task }) => {
-        const resumeProjectId = id === 'director' && task.state === 'interrupted' ? task.projectId : undefined;
+        const resumeProjectId = (id === 'director' || id === 'montage') && task.state === 'interrupted' ? task.projectId : undefined;
         const status = task.state === 'running' ? 'Läuft' : task.state === 'ready' ? 'Bereit' : 'Unterbrochen';
         const progress = taskProgress(task);
         return (
           <div key={id} className="space-y-1 border-t border-white/10 pt-2">
             <button type="button" onClick={() => onOpen(id, resumeProjectId)} className="zero-action flex w-full items-center justify-between gap-2 text-left text-xs text-white">
               <span>{label} · {status}</span>
-              <span className="text-right text-sky-300">{resumeProjectId ? 'Episode öffnen' : 'Studio öffnen'} ›</span>
+              <span className="text-right text-sky-300">{resumeProjectId ? id === 'montage' ? 'Schnitt öffnen' : 'Episode öffnen' : 'Studio öffnen'} ›</span>
             </button>
             <p className="break-words text-xs text-slate-400" role="status">{task.label}</p>
-            {resumeProjectId && onResumeDirector && directResumeReady && <div className="space-y-1">
+            {id === 'director' && resumeProjectId && onResumeDirector && directResumeReady && <div className="space-y-1">
               <button type="button" className="zero-action w-full rounded-lg border border-sky-400/40 px-3 text-xs font-semibold text-sky-200" onClick={() => onResumeDirector(resumeProjectId)}>Episode direkt fortsetzen · ursprüngliche Medienfreigabe</button>
               <p className="text-[11px] leading-relaxed text-slate-400">Der Klick erlaubt nur die gespeicherten kostenlosen Produktionswege, einschließlich ursprünglich gewählter Text-, Bild- und Audioübertragung an öffentliche KI-Dienste oder eigenen CPU-Ersatzexport. Keine privaten Daten übermitteln. Archivierte Medien bleiben erhalten; unbekannte Provideraufträge werden nicht neu gestartet.</p>
             </div>}

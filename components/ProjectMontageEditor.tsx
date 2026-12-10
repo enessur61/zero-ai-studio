@@ -27,12 +27,14 @@ const message = (error: unknown) => error instanceof Error ? error.message : 'Mo
 
 /** A project-version-bound edit. The parent reserves the shared
  * video renderer; this view never updates a project or writes archive clips. */
-export function ProjectMontageEditor({ project, disabled, reserveRenderer }: {
+export function ProjectMontageEditor({ project, disabled, reserveRenderer, resumeRequest }: {
   project: StudioProject; disabled: boolean; reserveRenderer: () => (() => void) | undefined;
+  resumeRequest?: { projectId: string };
 }) {
   const [restored] = useState(() => restoreMontageDraft(sessionStorageOrUndefined(), project));
   const [draft, setDraft] = useState<MontageDraft>(() => restored ?? defaultMontageDraft(project));
   const [draftSaved, setDraftSaved] = useState(Boolean(restored));
+  const panel = useRef<HTMLDetailsElement>(null);
   const [imageId, setImageId] = useState('');
   const [addScore, setAddScore] = useState(false);
   const [scoreMood, setScoreMood] = useState<LocalMusicStyle>('calm');
@@ -75,8 +77,13 @@ export function ProjectMontageEditor({ project, disabled, reserveRenderer }: {
   }, []);
   useEffect(() => () => reportTask?.(null), [reportTask]);
   useEffect(() => {
-    if (restored) reportTask?.({ state: 'interrupted', label: 'Montageentwurf verfügbar · Quellen prüfen', percent: 0 });
-  }, [restored, reportTask]);
+    if (restored) reportTask?.({ state: 'interrupted', label: 'Montageentwurf verfügbar · Quellen prüfen', percent: 0, projectId: project.id });
+  }, [restored, reportTask, project.id]);
+  useEffect(() => {
+    if (!resumeRequest || !panel.current) return;
+    panel.current.open = true;
+    panel.current.querySelector('summary')?.focus();
+  }, [resumeRequest]);
   useEffect(() => {
     if (!prepared || proofCurrent) return;
     operation.current?.abort();
@@ -230,11 +237,12 @@ export function ProjectMontageEditor({ project, disabled, reserveRenderer }: {
     try {
       if (!saveMontageDraft(sessionStorageOrUndefined(), project, draft)) throw new Error('Montageentwurf konnte in dieser Browsersitzung nicht gespeichert werden.');
       setDraftSaved(true); setProblem(''); setNotice('Schnitt für diese Browsersitzung gesichert. Quellen und Export werden beim Fortsetzen erneut geprüft.');
+      reportTask?.({ state: 'interrupted', label: 'Gesicherter Schnitt verfügbar · Quellen prüfen', percent: 0, projectId: project.id });
     } catch (error) { setProblem(message(error)); }
   }
   const locked = Boolean(busy) || disabled || sharing;
   return (
-    <details className="zero-surface space-y-3 p-4 sm:p-5">
+    <details ref={panel} className="zero-surface space-y-3 p-4 sm:p-5">
       <summary className="cursor-pointer text-sm font-semibold text-white">ZERO EDITOR · Lokale Medienmontage</summary>
       <p className="mt-3 text-xs leading-relaxed text-slate-400">Kombiniere gespeicherte Bilder aus IMAGE STUDIO mit WAV aus MUSIC oder AUDIO STUDIO. Reihenfolge, Dauer, Kamerabewegung und Untertitel sind frei wählbar. Der Schnitt wird lokal exportiert. Ein Entwurf aus gespeicherten Projektmedien lässt sich für diese Browsersitzung sichern.</p>
       {restored && draftSaved && <p role="status" className="text-xs text-slate-300">Schnitt aus der Browsersitzung geladen. Prüfe die Quellen vor dem Export erneut.</p>}
@@ -306,7 +314,7 @@ export function ProjectMontageEditor({ project, disabled, reserveRenderer }: {
         <label className="flex min-h-[44px] items-center gap-2 text-sm text-slate-200"><input type="checkbox" checked={draft.burnSubtitles} onChange={event => edit({ burnSubtitles: event.target.checked })} />Untertitel einbrennen</label>
         <button type="button" className={button} disabled={!draft.shots.length} onClick={saveDraft}>Schnitt für diese Sitzung sichern</button>
         {draftSaved && <button type="button" className={button} onClick={() => {
-          if (clearMontageDraft(sessionStorageOrUndefined(), project)) { setDraftSaved(false); setNotice('Gesicherte Kopie entfernt.'); }
+          if (clearMontageDraft(sessionStorageOrUndefined(), project)) { setDraftSaved(false); setNotice('Gesicherte Kopie entfernt.'); reportTask?.(null); }
           else setProblem('Die gesicherte Kopie konnte nicht entfernt werden.');
         }}>Gesicherten Schnitt entfernen</button>}
         <button type="button" disabled={!draft.shots.length} className={button} onClick={() => void prepare()}>Schnitt und Quellen prüfen</button>

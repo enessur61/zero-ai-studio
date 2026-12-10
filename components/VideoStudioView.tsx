@@ -99,6 +99,7 @@ function getPlaybackSnapshotStorage(): ProjectVideoSnapshotStorage | null {
 interface VideoStudioViewProps {
   projects: StudioProject[];
   activeProjectId?: string;
+  montageOpenRequest?: { projectId: string };
   soundtrack?: ProjectSoundtrack | null;
   onProjectUpdated?: (project: StudioProject) => void;
   /** Internal dependency seam for deterministic React DOM lifecycle integration tests. */
@@ -108,7 +109,7 @@ interface VideoStudioViewProps {
   };
 }
 
-export function VideoStudioView({ projects, activeProjectId, soundtrack, onProjectUpdated, exportDependencies }: VideoStudioViewProps) {
+export function VideoStudioView({ projects, activeProjectId, montageOpenRequest, soundtrack, onProjectUpdated, exportDependencies }: VideoStudioViewProps) {
   const playbackStorage = getPlaybackSnapshotStorage();
   const initialPlaybackSnapshotRef = useRef<ProjectVideoPlaybackSnapshot | null>(null);
   const [selectedProjectId, setSelectedProjectId] = useState(() => {
@@ -117,6 +118,9 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
     return (activeProjectId && projects.some((p) => p.id === activeProjectId) ? activeProjectId : undefined) || snapshot?.projectId || projects[0]?.id || '';
   });
   const currentProject = projects.find((p) => p.id === selectedProjectId) ?? projects[0];
+  useEffect(() => {
+    if (montageOpenRequest) setSelectedProjectId(montageOpenRequest.projectId);
+  }, [montageOpenRequest]);
   const activeAssetsRef = useRef(currentProject?.assets);
   activeAssetsRef.current = currentProject?.assets;
   // Async callbacks read the current selection even before effect cleanup runs.
@@ -1278,6 +1282,7 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
       </div>
 
       {currentProject && <ProjectMontageEditor key={JSON.stringify([currentProject.id, currentProject.version, currentProject.updatedAt])} project={currentProject}
+        resumeRequest={montageOpenRequest?.projectId === currentProject.id ? montageOpenRequest : undefined}
         disabled={rendering || planningVoice || importingClip || wanBusy} reserveRenderer={reserveMontageRenderer} />}
       <fieldset disabled={montageRendering} className="min-w-0 space-y-4 sm:space-y-6">
       {/* Duration Guard Bar: 80-second social preset, 20-minute maximum */}

@@ -19,7 +19,7 @@ import {
 } from 'lucide-react';
 import { apiRequest } from '../lib/api.ts';
 import { getAutomationActionError } from '../lib/automationActionError.ts';
-import { chooseAutomaticChatRuntime } from '../lib/zeroChatRuntime.ts';
+import { chooseAutomaticChatRuntime, reusableLocalChatHistory } from '../lib/zeroChatRuntime.ts';
 import {
   type NativeIOSTextModelId,
   isNativeIOSCoreMLAvailable,
@@ -307,7 +307,16 @@ export function BrainView({
       setMode('local');
       return; // Local commands never enter the provider route or chat history.
     }
-    const includeKnowledge = useProjectMemory && Boolean(selectedProjectId);
+    const projectId = selectedProjectId || undefined;
+    const includeKnowledge = useProjectMemory && Boolean(projectId);
+    const localMessageScope = { projectId, ...(includeKnowledge && { memoryContextUsed: true as const }) };
+    const loadLocalContext = async () => {
+      if (!includeKnowledge) return '';
+      const { context } = await apiRequest<{ context: string }>('/api/brain/local-context', {
+        method: 'POST', body: JSON.stringify({ projectId, query: promptText.slice(0, 200), useProjectMemory: true }),
+      });
+      return context;
+    };
     setUseProjectMemory(false);
     const pendingId = `msg-pending-${Date.now()}`;
     const pendingTimestamp = new Date().toISOString();
@@ -319,7 +328,7 @@ export function BrainView({
     setChatLoading(true);
     try {
       const route = selectedModel === 'auto' ? await chooseAutomaticChatRuntime({
-        prompt: promptText, webSearch: useWebSearch, projectContext: Boolean(selectedProjectId),
+        prompt: promptText, webSearch: useWebSearch, projectContext: Boolean(projectId), projectMemory: includeKnowledge,
         loadedWebGpu: () => isWebGPULocalModelLoaded(WEBGPU_LOCAL_MODEL_ID),
         probeNative: () => isNativeIOSCoreMLAvailable()
           ? runNativeIOSDiagnostics('apple-foundation-model', 2500) : Promise.resolve(undefined),
@@ -337,9 +346,8 @@ export function BrainView({
         if (!isWebGPULocalModelLoaded(WEBGPU_LOCAL_MODEL_ID)) {
           throw new Error('Bitte zuerst das lokale Llama-Modell laden. Der erste Download umfasst etwa 705 MB.');
         }
-        const history = messages
-          .filter((message) => message.role === 'user' || message.role === 'assistant')
-          .slice(-8)
+        const context = await loadLocalContext();
+        const history = reusableLocalChatHistory(messages.filter(message => message.role === 'user' || message.role === 'assistant'), projectId)
           .map((message) => ({
             role: message.role as 'user' | 'assistant',
             content: message.content,
@@ -348,7 +356,7 @@ export function BrainView({
           {
             role: 'system' as const,
             content:
-              'Du bist ZERO BRAIN, ein lokaler Assistent. Antworte standardmäßig auf Deutsch, klar und hilfreich. Du hast keinen Webzugriff und darfst keine aktuellen Informationen erfinden. Du bist ein kleines On-Device-Modell: Weise bei komplexen Aufgaben ehrlich auf mögliche Grenzen hin.',
+              'Du bist ZERO BRAIN, ein lokaler Assistent. Antworte standardmäßig auf Deutsch, klar und hilfreich. Du hast keinen Webzugriff und darfst keine aktuellen Informationen erfinden. Du bist ein kleines On-Device-Modell: Weise bei komplexen Aufgaben ehrlich auf mögliche Grenzen hin.' + (context ? '\n\n' + context : ''),
           },
           ...history,
           { role: 'user' as const, content: promptText },
@@ -361,11 +369,12 @@ export function BrainView({
         if (!reply.trim()) throw new Error('Das lokale Modell hat keinen Antworttext geliefert.');
         setMessages((prev) => [
           ...prev.filter((message) => message.id !== pendingId),
-          { id: pendingId, role: 'user', content: promptText, timestamp: pendingTimestamp },
+          { id: pendingId, role: 'user', content: promptText, timestamp: pendingTimestamp, ...localMessageScope },
           {
             id: `msg-local-${Date.now()}`,
             role: 'assistant',
             content: reply,
+            ...localMessageScope,
             modelUsed: 'Llama 3.2 1B · WebGPU',
             routingSteps: ['ZERO CORE -> WebGPU GPU · lokal im Browser · 0,00 €'],
             timestamp: new Date().toISOString(),
@@ -380,13 +389,15 @@ export function BrainView({
         effectiveModel === 'deepseek-r1-distill-1.5b' ||
         effectiveModel === 'apple-foundation-model'
       ) {
+        if (!isNativeIOSCoreMLAvailable()) throw new Error('Das gewählte lokale Modell benötigt die native ZERO-iOS-App.');
+        const context = await loadLocalContext();
         const res = await runNativeCoreMLPrompt({
           modelId: effectiveModel,
-          prompt: promptText,
+          prompt: context ? `${context}\n\nNutzeranfrage:\n${promptText}` : promptText,
         });
         const responseText = res.text ?? '';
         if (!responseText.trim()) throw new Error('Die native Laufzeit hat keinen Antworttext geliefert.');
-        if (selectedModel === 'apple-foundation-model') {
+        if (selectedModel === 'apple-foundation-model' && !includeKnowledge) {
           await apiRequest<{ model: { id: string } }>('/api/models/native/activate', {
             method: 'POST',
             body: JSON.stringify({ probeResponse: responseText.slice(0, 1000) }),
@@ -395,11 +406,12 @@ export function BrainView({
         const now = new Date().toISOString();
         setMessages((prev) => [
           ...prev.filter((message) => message.id !== pendingId),
-          { id: pendingId, role: 'user', content: promptText, timestamp: pendingTimestamp },
+          { id: pendingId, role: 'user', content: promptText, timestamp: pendingTimestamp, ...localMessageScope },
           {
             id: `msg-a-${Date.now() + 1}`,
             role: 'assistant',
             content: responseText,
+            ...localMessageScope,
             modelUsed: effectiveModel,
             routingSteps: [
               `ZERO CORE -> native iOS (${effectiveModel} · On-Device · 0,00 €)`,

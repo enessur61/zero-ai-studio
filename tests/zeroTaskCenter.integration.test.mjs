@@ -38,11 +38,12 @@ test('Task Center opens the paused episode and preserves edits when it is alread
           models: { label: 'Modell wird geprüft', state: 'running', projectId: 'a', percent: 33.6, cancel: () => { cancelled++; } },
           brain: null,
           music: null,
+          montage: { label: 'Gesicherter Schnitt verfügbar', state: 'interrupted', projectId: 'b', percent: 0 },
         },
         directResumeReady: true, onResumeDirector: id => directResumes.push(id),
         onOpen: (source, id) => {
           taskOpens.push([source, id]);
-          if (id) setRequest({ projectId: id, keepCurrentEpisode: true });
+          if (source === 'director' && id) setRequest({ projectId: id, keepCurrentEpisode: true });
         },
       }),
       createElement(FilmDirectorView, {
@@ -60,6 +61,7 @@ test('Task Center opens the paused episode and preserves edits when it is alread
   try {
     await act(async () => root.render(createElement(Harness)));
     assert.equal(idea().value, 'Aktuelle Episode');
+    assert.equal([...document.querySelectorAll('button')].filter(item => item.textContent.includes('Episode direkt fortsetzen')).length, 1);
     assert.match(document.querySelector('section[aria-label="ZERO TASK CENTER"]').textContent, /34 %/);
     await act(async () => button('Auftrag anhalten').click());
     assert.equal(cancelled, 1);
@@ -77,6 +79,9 @@ test('Task Center opens the paused episode and preserves edits when it is alread
     await act(async () => button('Episode öffnen').click());
     assert.equal(idea().value, 'Lokale Änderung');
     assert.deepEqual(taskOpens, [['models', undefined], ['director', 'b'], ['director', 'b']]);
+    await act(async () => button('Schnitt öffnen').click());
+    assert.deepEqual(taskOpens.at(-1), ['montage', 'b']);
+    assert.deepEqual(directResumes, ['b']);
     const uploadPermissions = [
       'Schnittbilder und Figurenreferenzen',
       'Einzelne eindeutig sprechende Figuren',

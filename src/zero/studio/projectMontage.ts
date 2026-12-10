@@ -79,6 +79,26 @@ export function defaultMontageDraft(project: MontageProject): MontageDraft {
 
 const MONTAGE_CHECKPOINT_KEY = 'montage-checkpoint';
 
+function readMontageCheckpoint(storage: Pick<Storage, 'getItem'> | undefined): { ownerId: string; draft: MontageDraft } | undefined {
+  try {
+    const value = JSON.parse(readStudioDraft(storage, MONTAGE_CHECKPOINT_KEY, ''));
+    if (value?.version === 1 && typeof value.ownerId === 'string' && typeof value.draft?.projectId === 'string') return value;
+  } catch { /* Missing or invalid session storage. */ }
+  return undefined;
+}
+
+function restoreOwnedMontage(checkpoint: ReturnType<typeof readMontageCheckpoint>, project: OwnedMontageProject): MontageDraft | undefined {
+  if (!project.ownerId || !checkpoint || checkpoint.ownerId !== project.ownerId) return undefined;
+  try { return compileProjectMontage(project, checkpoint.draft).draft; }
+  catch { return undefined; }
+}
+
+export function findMontageResumeProject(storage: Pick<Storage, 'getItem'> | undefined, projects: readonly OwnedMontageProject[]): string | undefined {
+  const checkpoint = readMontageCheckpoint(storage);
+  const project = checkpoint && projects.find(item => item.id === checkpoint.draft.projectId);
+  return project && restoreOwnedMontage(checkpoint, project) ? project.id : undefined;
+}
+
 /** Only the edit is stored. The compiler rejects missing, ambiguous or
  * session-only sources. Decoder and export proof must be obtained again. */
 export function saveMontageDraft(storage: Pick<Storage, 'setItem'> | undefined, project: OwnedMontageProject, draft: MontageDraft): boolean {
@@ -89,13 +109,7 @@ export function saveMontageDraft(storage: Pick<Storage, 'setItem'> | undefined, 
 }
 
 export function restoreMontageDraft(storage: Pick<Storage, 'getItem'> | undefined, project: OwnedMontageProject): MontageDraft | undefined {
-  const stored = readStudioDraft(storage, MONTAGE_CHECKPOINT_KEY, '');
-  if (!project.ownerId || !stored) return undefined;
-  try {
-    const checkpoint = JSON.parse(stored);
-    if (checkpoint?.version !== 1 || checkpoint.ownerId !== project.ownerId) return undefined;
-    return compileProjectMontage(project, checkpoint.draft).draft;
-  } catch { return undefined; }
+  return restoreOwnedMontage(readMontageCheckpoint(storage), project);
 }
 
 export function clearMontageDraft(storage: Pick<Storage, 'getItem' | 'setItem'> | undefined, project: OwnedMontageProject): boolean {

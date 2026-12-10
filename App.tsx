@@ -1,4 +1,5 @@
 import { LocalArtifactShelf } from './src/zero/studio/localArtifactShelf.ts';
+import { findMontageResumeProject } from './src/zero/studio/projectMontage.ts';
 import { StudioFusionProvider, LocalArtifactShelfPanel } from './src/zero/workspace/StudioFusion.tsx';
 import { videoExportCheckpoint } from './lib/videoExportCheckpoint.ts';
 import { StudioPane } from './src/zero/workspace/StudioPane.tsx';
@@ -132,6 +133,13 @@ export default function App() {
   const [models, setModels] = useState<ModelDefinition[]>([]);
   const [budgetGuard, setBudgetGuard] = useState<BudgetGuardState | null>(null);
   const [projects, setProjects] = useState<StudioProject[]>([]);
+  const [montageOpenRequest, setMontageOpenRequest] = useState<{ projectId: string }>();
+  const liveMontageTask = kernelTasks.montage;
+  const montageResumeProject = useMemo(() => !liveMontageTask || liveMontageTask.state === 'interrupted'
+    ? findMontageResumeProject(sessionStorageOrUndefined(), projects) : undefined, [projects, activeTab, liveMontageTask]);
+  const visibleTasks = montageResumeProject ? {
+    ...kernelTasks, montage: { state: 'interrupted' as const, label: liveMontageTask?.label ?? 'Gesicherter Schnitt verfügbar · Quellen prüfen', percent: 0, projectId: montageResumeProject },
+  } : kernelTasks;
   const [characters, setCharacters] = useState<CharacterProfile[]>([]);
   const [memories, setMemories] = useState<MemoryEntry[]>([]);
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
@@ -359,6 +367,7 @@ export default function App() {
   }
 
   function navigateTo(tab: NavigationTab) {
+    if (tab !== 'video') setMontageOpenRequest(undefined);
     goalSequence.current++;
     setGoalRequest(null);
     setGoalNotice('');
@@ -369,6 +378,10 @@ export default function App() {
   }
 
   function openTask(source: TaskSource, resumeProjectId?: string) {
+    if (source === 'montage' && resumeProjectId && resumeProjectId === findMontageResumeProject(sessionStorageOrUndefined(), projects)) {
+      setVideoProjectId(resumeProjectId);
+      setMontageOpenRequest({ projectId: resumeProjectId });
+    }
     if (source === 'director' && resumeProjectId && kernelTasks.director?.state === 'interrupted' &&
         kernelTasks.director.projectId === resumeProjectId && projects.some(project => project.id === resumeProjectId)) {
       setDirectorIdea(undefined);
@@ -635,7 +648,7 @@ export default function App() {
               </div>
             </section>
           )}
-          <TaskCenter tasks={kernelTasks} onOpen={openTask}
+          <TaskCenter tasks={visibleTasks} onOpen={openTask}
             onResumeDirector={resumeWorkspaceFilm}
             directResumeReady={workspaceFilmReady && canResumeWorkspaceFilm(projects.find(project => project.id === kernelTasks.director?.projectId))} />
           <LocalArtifactShelfPanel onOpen={navigateTo} />
@@ -696,6 +709,7 @@ export default function App() {
             <StudioPane label="Video Studio"><VideoStudioView
               projects={projects}
               activeProjectId={videoProjectId}
+              montageOpenRequest={montageOpenRequest}
               soundtrack={videoSoundtrack}
               onProjectUpdated={handleProjectUpdated}
             /></StudioPane>
