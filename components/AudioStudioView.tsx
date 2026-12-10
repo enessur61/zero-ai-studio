@@ -1,3 +1,4 @@
+import { LocalAudioEditor } from './LocalAudioEditor.tsx';
 import { useGoalHandoff, type GoalHandoff } from '../src/zero/workspace/useGoalHandoff.ts';
 import { synthesizeAutomaticThorsten } from '../lib/intelligentModelRouter.ts';
 import { useStudioDraft } from '../lib/useStudioDraft.ts';
@@ -674,6 +675,7 @@ export function AudioStudioView({ projects, onProjectUpdated, assetToLoad, onAud
           )}
         </div>
       </div>
+      <LocalAudioEditor currentAudio={audioUrl} currentVoice={audioVoiceLabel} projects={projects} onProjectUpdated={onProjectUpdated} />
     </div>
   );
 }

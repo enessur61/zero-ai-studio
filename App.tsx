@@ -1,3 +1,5 @@
+import { LocalArtifactShelf } from './src/zero/studio/localArtifactShelf.ts';
+import { StudioFusionProvider, LocalArtifactShelfPanel } from './src/zero/workspace/StudioFusion.tsx';
 import { videoExportCheckpoint } from './lib/videoExportCheckpoint.ts';
 import { StudioPane } from './src/zero/workspace/StudioPane.tsx';
 import { createKernelTasks, reduceKernelTasks, KernelSessionEpoch, reportOwnedTask, type TaskSource } from './src/zero/kernel/taskRegistry.ts';
@@ -7,7 +9,7 @@ import type { GoalHandoff } from './src/zero/workspace/useGoalHandoff.ts';
 import { canResumeWorkspaceFilm, type WorkspaceFilmStart } from './src/zero/workspace/workspaceFilmRun.ts';
 import { WEBGPU_PENDING_EVENT } from './lib/webgpuPendingModels.ts';
 import { getPendingWebGPULocalModelIds } from './lib/webgpuLocalModel.ts';
-import { lazy, useCallback, useEffect, useRef, useState, useReducer, type FormEvent } from 'react';
+import { lazy, useCallback, useEffect, useMemo, useRef, useState, useReducer, type FormEvent } from 'react';
 import {
   Cpu,
   Database,
@@ -87,6 +89,11 @@ export default function App() {
   const [kernelTasks, dispatchTask] = useReducer(reduceKernelTasks, undefined, () => createKernelTasks(getPendingWebGPULocalModelIds().length));
   const taskEpoch = useRef(new KernelSessionEpoch());
   const taskTicket = taskEpoch.current.capture();
+  const artifactShelf = useMemo(() => new LocalArtifactShelf(() => taskEpoch.current.isCurrent(taskTicket)), [taskTicket]);
+  const artifactShelfRef = useRef(artifactShelf);
+  artifactShelfRef.current = artifactShelf;
+  const setLocalTask = useCallback((task: StudioTask | null) => { reportOwnedTask(taskEpoch.current, taskTicket, dispatchTask, 'local', task); }, [taskTicket]);
+  const setMontageTask = useCallback((task: StudioTask | null) => { reportOwnedTask(taskEpoch.current, taskTicket, dispatchTask, 'montage', task); }, [taskTicket]);
   const setFilmTask = useCallback((task: StudioTask | null) => {
     if (!reportOwnedTask(taskEpoch.current, taskTicket, dispatchTask, 'director', task)) return;
     if (task?.checkpoint && task.history?.length && task.checkpoint.projectId === task.projectId) {
@@ -161,6 +168,7 @@ export default function App() {
 
   useEffect(() => {
     const onSessionExpired = () => {
+      artifactShelfRef.current.close();
       clearStudioSession(sessionStorageOrUndefined());
       clearRememberedFilmProject();
       taskEpoch.current.invalidate();
@@ -323,6 +331,7 @@ export default function App() {
   }
 
   async function handleLogout() {
+    artifactShelfRef.current.close();
     // Block queued checkpoint writes immediately; cleanup is best effort.
     void videoExportCheckpoint.disableAndClear();
     try {
@@ -365,7 +374,7 @@ export default function App() {
       setDirectorIdea(undefined);
       setDirectorProjectRequest({ projectId: resumeProjectId, keepCurrentEpisode: true });
     }
-    navigateTo(source);
+    navigateTo(source === 'local' ? 'brain' : source === 'montage' ? 'video' : source);
   }
 
   function startWorkspaceFilm(text: string) {
@@ -518,6 +527,7 @@ export default function App() {
   }
 
   return (
+    <StudioFusionProvider shelf={artifactShelf} reportTask={setLocalTask} reportMontageTask={setMontageTask}>
     <div className="min-h-screen bg-[#090B10] text-[#F1F4F9] flex flex-col">
       {/* Desktop Top Bar (3-Zone Contract) */}
       <header className="hidden lg:flex h-14 px-4 xl:px-6 border-b border-white/[0.08] bg-[#090B10]/95 backdrop-blur-md sticky top-0 z-30 items-center justify-between gap-3">
@@ -628,6 +638,7 @@ export default function App() {
           <TaskCenter tasks={kernelTasks} onOpen={openTask}
             onResumeDirector={resumeWorkspaceFilm}
             directResumeReady={workspaceFilmReady && canResumeWorkspaceFilm(projects.find(project => project.id === kernelTasks.director?.projectId))} />
+          <LocalArtifactShelfPanel onOpen={navigateTo} />
           {goalNotice && <p role="status" className="zero-surface mb-3 p-3 text-xs text-slate-300">{goalNotice}</p>}
           {shouldKeepStudioMounted(activeTab, visitedStudios, ['create']) && (
             <StudioPane label="Workspace" hidden={activeTab !== 'create'}><CreateView onNavigate={navigateTo} onOpenGoal={openWorkspaceGoal} onStartFilm={startWorkspaceFilm} filmReady={workspaceFilmReady} filmBusy={kernelTasks.director?.state === 'running'} /></StudioPane>
@@ -851,5 +862,6 @@ export default function App() {
         </div>
       )}
     </div>
+    </StudioFusionProvider>
   );
 }

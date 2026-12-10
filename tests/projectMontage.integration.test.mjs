@@ -1,0 +1,74 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { JSDOM } from 'jsdom';
+
+const png='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLbtAAAAABJRU5ErkJggg==';
+test('montage view gates export on explicit source proof, invalidates edits and resets on project revision',async()=>{
+  const dom=new JSDOM('<!doctype html><div id="root"></div>',{url:'http://localhost/'});
+  const previous={window:globalThis.window,document:globalThis.document,Image:globalThis.Image,IS_REACT_ACT_ENVIRONMENT:globalThis.IS_REACT_ACT_ENVIRONMENT,fetch:globalThis.fetch};
+  let requests=0, reservations=0;
+  class ImageFixture {
+    naturalWidth=640; naturalHeight=480;
+    set src(value){this.value=value;queueMicrotask(()=>this.onload?.());}
+    removeAttribute(){this.value='';}
+  }
+  Object.assign(globalThis,{window:dom.window,document:dom.window.document,Image:ImageFixture,IS_REACT_ACT_ENVIRONMENT:true,fetch:async()=>{requests++;throw Error('Unexpected request');}});
+  let root,act;
+  try {
+    const react=await import('react');act=react.act;
+    const {createRoot}=await import('react-dom/client');
+    const {ProjectMontageEditor}=await import('../components/ProjectMontageEditor.tsx');
+    const project={id:'p',version:2,updatedAt:'now',assets:[{id:'one',type:'image',title:'Bild 1',url:png},{id:'two',type:'image',title:'Bild 2',url:png}]};
+    const render=async p=>act(async()=>root.render(react.createElement(ProjectMontageEditor,{key:JSON.stringify([p.id,p.version,p.updatedAt]),project:p,disabled:false,reserveRenderer:()=>{reservations++;return undefined;}})));
+    root=createRoot(document.getElementById('root'));
+    await render(project);
+    const panel=()=>document.querySelector('details');
+    const button=text=>Array.from(panel().querySelectorAll('button')).find(b=>b.textContent.includes(text));
+    const select=async value=>act(async()=>{const el=panel().querySelector('select');el.value=value;el.dispatchEvent(new dom.window.Event('change',{bubbles:true}));});
+    assert.equal(button('Montage lokal exportieren').disabled,true);
+    await select('one');await act(async()=>button('Bild zum Schnitt hinzufügen').click());
+    await select('two');await act(async()=>button('Bild zum Schnitt hinzufügen').click());
+    await act(async()=>button('Schnitt und Quellen prüfen').click());
+    assert.equal(button('Montage lokal exportieren').disabled,false);
+    assert.match(panel().textContent,/2 Bilder dekodiert/);
+    await act(async()=>button('Regievarianten berechnen').click());
+    assert.ok(button('Dynamische Regie übernehmen'));
+    assert.match(panel().textContent,/nach Regeln empfohlen/);
+    await act(async()=>button('Dynamische Regie übernehmen').click());
+    assert.equal(button('Montage lokal exportieren').disabled,true,'applied direction invalidates source proof');
+    await act(async()=>button('Schnitt und Quellen prüfen').click());
+    assert.equal(button('Montage lokal exportieren').disabled,false);
+    await act(async()=>button('Regievarianten berechnen').click());
+    assert.match(panel().textContent,/nach Regeln empfohlen/);
+    // Reordering a shot invalidates the previously computed comparison.
+    await act(async()=>panel().querySelector('[aria-label="Bild 2 nach vorne"]').click());
+    assert.match(panel().textContent,/Varianten neu berechnen/);
+    assert.equal(button('Dynamische Regie übernehmen'),undefined);
+    await act(async()=>button('Schnitt und Quellen prüfen').click());
+    assert.equal(button('Montage lokal exportieren').disabled,false);
+
+    const focusToggle=Array.from(panel().querySelectorAll('input[type=checkbox]')).find(el=>el.parentElement.textContent.includes('Zeitgenaue Fokusspur'));
+    assert.ok(focusToggle);
+    await act(async()=>focusToggle.click());
+    assert.equal(button('Montage lokal exportieren').disabled,true,'new keyframes invalidate previous source proof');
+    assert.ok(button('+ Keyframe'));
+    await act(async()=>button('+ Keyframe').click());
+    assert.ok(Array.from(panel().querySelectorAll('button')).some(el=>el.textContent.includes('50 %')));
+    const curve=Array.from(panel().querySelectorAll('select')).find(el=>el.parentElement.textContent.startsWith('Interpolation'));
+    await act(async()=>{curve.value='abprall';curve.dispatchEvent(new dom.window.Event('change',{bubbles:true}));});
+    await act(async()=>button('Schnitt und Quellen prüfen').click());
+    assert.equal(button('Montage lokal exportieren').disabled,false);
+    await act(async()=>panel().querySelector('[aria-label="Bild 2 nach vorne"]').click());
+    assert.equal(button('Montage lokal exportieren').disabled,true);
+    await act(async()=>button('Schnitt und Quellen prüfen').click());
+    await act(async()=>button('Montage lokal exportieren').click());
+    assert.equal(reservations,1); assert.match(panel().textContent,/Ein anderer Videoauftrag läuft bereits/);
+    await render({...project,version:3,updatedAt:'later'});
+    assert.equal(button('Montage lokal exportieren').disabled,true);
+    assert.equal(panel().querySelectorAll('textarea').length,0);
+    assert.equal(requests,0);
+  }finally{
+    if(root) await act(async()=>root.unmount());
+    dom.window.close();for(const [key,value] of Object.entries(previous)){if(value===undefined)delete globalThis[key];else globalThis[key]=value;}
+  }
+});

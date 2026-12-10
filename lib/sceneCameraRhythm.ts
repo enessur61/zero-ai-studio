@@ -1,8 +1,11 @@
 import { SPEED_PRESETS, type SpeedPresetId } from './vendor/hyperframes/speedPresets.ts';
 import { evaluateSpringEase } from './vendor/hyperframes/springEase.ts';
+import { expInOut } from '../src/zero/vendor/d3-ease/exp.mjs';
 
 export type CameraRhythm = (progress: number) => number;
 const unit = (p: number) => Number.isFinite(p) ? Math.min(1, Math.max(0, p)) : 0;
+export const CAMERA_RHYTHMS = ['standard', 'montage', 'hero', 'zeitlupe', 'anlauf', 'auslauf', 'einschwingen', 'dramatisch'] as const;
+export type CameraRhythmName = typeof CAMERA_RHYTHMS[number];
 const names = { montage: 'montage', hero: 'hero', zeitlupe: 'slowmo-middle', anlauf: 'ramp-in', auslauf: 'ramp-out' } as const satisfies Record<string, SpeedPresetId>;
 
 /** Integrate positive piecewise-linear preset rates, then normalize the total
@@ -34,7 +37,10 @@ export function compileSceneCameraRhythm(scene: { imageUrl?: string; videoUrl?: 
   if (strict || !scene.imageUrl || scene.videoUrl || typeof cue !== 'string' || cue.length > 8192 || /\bKameratempo:/iu.test(cue)) return;
   const markers = [...cue.matchAll(/(?:^|[.!?\n]\s*)Kamerarhythmus:/giu)];
   if (markers.length !== 1 || (cue.match(/\bKamerarhythmus:/giu)?.length ?? 0) !== 1) return;
-  const mode = cue.slice(markers[0].index + markers[0][0].length).match(/^[ \t]*(montage|hero|zeitlupe|anlauf|auslauf|einschwingen)(?=\s*[.!?\n]|\s*$)/iu)?.[1]?.toLowerCase();
+  const mode = cue.slice(markers[0].index + markers[0][0].length).match(/^[ \t]*(montage|hero|zeitlupe|anlauf|auslauf|einschwingen|dramatisch)(?=\s*[.!?\n]|\s*$)/iu)?.[1]?.toLowerCase();
+  // Blend exponential easing with linear motion to avoid an abrupt camera
+  // acceleration. The source clip, actors, audio and cut duration never change.
+  if (mode === 'dramatisch') return value => { const p = unit(value); return p === 0 || p === 1 ? p : unit(.35 * p + .65 * expInOut(p)); };
   if (mode === 'einschwingen') return value => {
     const p = unit(value);
     return unit(.75*p+.25*evaluateSpringEase(p,.15));

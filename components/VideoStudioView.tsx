@@ -1,3 +1,5 @@
+import { BodyKeyframeEditor } from './BodyKeyframeEditor.tsx';
+import { canAuthorBodyKeys, compileAuthoredBodyPrompt, type BodyKeyframeDraft } from '../lib/authoredBodyKeyframes.ts';
 import { acquireProjectVideoDecodeSource, ProjectVideoReadError, type ProjectVideoDecodeSource } from '../lib/projectVideoDecodeSource.ts';
 import { compileEnsemble } from '../lib/ensembleStage.mjs';
 import { MAX_BVH_BYTES, bvhToDenseBodyCue, canAttachBvh, attachBvhCue } from '../lib/bvhMotionImport.mjs';
@@ -29,6 +31,7 @@ import { describeBorrowedAudioSource, soundtrackForProject, resolveProjectAudioS
 import { isCurrentVideoStudioProjectOperation, isCurrentVideoStudioExportOperation } from '../lib/videoStudioProjectLifecycle.ts';
 import { shareOrDownloadVideo } from '../lib/videoExport.ts';
 import { SubtitleDownloadButton } from './SubtitleDownloadButton.tsx';
+import { ProjectMontageEditor } from './ProjectMontageEditor.tsx';
 import { VideoShareOperationGate, isVideoShareAbort } from '../lib/videoShareLifecycle.ts';
 
 function ProceduralSceneThumbnail({ scene }: { scene: FilmScene }) {
@@ -149,6 +152,8 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
     setAudioSelections(previous => new Map(previous).set(projectId, url));
   }
   const [rendering, setRendering] = useState(false);
+  const [montageRendering, setMontageRendering] = useState(false);
+  const montageRendererOwner = useRef<object | null>(null);
   const [planningVoice, setPlanningVoice] = useState(false);
   const [importingClip, setImportingClip] = useState(false);
   const [zeroGpuModel, setZeroGpuModel] = useState<ZeroGpuModel>('ltx23');
@@ -891,6 +896,23 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
     }
   }
 
+  async function handleAuthoredBodyKeys(scene: FilmScene, draft: BodyKeyframeDraft) {
+    if (!currentProject || !timelineConfirmed || exportControllerRef.current || montageRendererOwner.current || rendering || planningVoice || importingClip || wanBusy || !canAuthorBodyKeys(scene,currentProject)) return;
+    const projectId=currentProject.id,generation=activeProjectGenerationRef.current,revision=productionRevisionRef.current.revision;
+    const controller=new AbortController();exportControllerRef.current=controller;
+    const current=()=>isCurrentVideoStudioExportOperation(projectId,activeProjectIdRef.current,generation,activeProjectGenerationRef.current,controller,exportControllerRef.current,exportMountedRef.current);
+    setImportingClip(true);setError(null);setClipNotice('');
+    try {
+      const videoPrompt=compileAuthoredBodyPrompt(scene,currentProject,draft);
+      if(videoPrompt===scene.videoPrompt)return;
+      await assertMotionArchiveClear(projectId,scene.id,controller.signal,fetch,hasLocalSceneVideoRecord);
+      if(!current()||productionRevisionRef.current.revision!==revision)return;
+      setScenes(previous=>previous.map(item=>item===scene&&canAuthorBodyKeys(item,currentProject)?{...item,videoPrompt}:item));
+      setResult(null);setClipNotice('Eigene lokale Körper-Keyframes übernommen. Bestehende Medien unverändert; Timeline-Speicherung abwarten.');
+    } catch(error) {if(current())setError(error instanceof Error?error.message:'Keyframes konnten nicht übernommen werden.');}
+    finally {if(exportControllerRef.current===controller){const stillCurrent=current();exportControllerRef.current=null;if(stillCurrent)setImportingClip(false);}}
+  }
+
   async function handleImportMotion(scene: FilmScene, file?: File) {
     if (!file || !currentProject || !timelineConfirmed || exportControllerRef.current || rendering || planningVoice || importingClip || !canImportMotion(scene)) return;
     const projectId = currentProject.id, generation = activeProjectGenerationRef.current, revision = productionRevisionRef.current.revision;
@@ -1159,7 +1181,20 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
     }
   }
 
+  function reserveMontageRenderer(): (() => void) | undefined {
+    if (montageRendererOwner.current || exportControllerRef.current || rendering || planningVoice || importingClip || wanBusy) return undefined;
+    const owner = {};
+    montageRendererOwner.current = owner;
+    setMontageRendering(true);
+    return () => {
+      if (montageRendererOwner.current !== owner) return;
+      montageRendererOwner.current = null;
+      setMontageRendering(false);
+    };
+  }
+
   async function handleExportVideo() {
+    if (montageRendererOwner.current) return;
     if (!currentProject || !timelineQueue.canExport(currentProject, scenes) || scenesOwnerProjectId !== currentProject.id || exceedsLimit || !scenes.length || (exportControllerRef.current && !exportControllerRef.current.signal.aborted)) return;
     const projectId = currentProject?.id ?? '';
     const projectGeneration = activeProjectGenerationRef.current;
@@ -1242,6 +1277,9 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
         </select>
       </div>
 
+      {currentProject && <ProjectMontageEditor key={JSON.stringify([currentProject.id, currentProject.version, currentProject.updatedAt])} project={currentProject}
+        disabled={rendering || planningVoice || importingClip || wanBusy} reserveRenderer={reserveMontageRenderer} />}
+      <fieldset disabled={montageRendering} className="min-w-0 space-y-4 sm:space-y-6">
       {/* Duration Guard Bar: 80-second social preset, 20-minute maximum */}
       <div className="bg-[#11151E] border border-white/[0.08] rounded-2xl p-3 sm:p-5 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1483,6 +1521,9 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
                           className="min-h-[44px] rounded-lg bg-emerald-700 px-3 text-xs text-white disabled:opacity-40">Lokale Bewegung automatisch ergänzen</button>
                         <p className="text-[10px] text-slate-400">Passende Bewegungsdaten derselben Figur im aktuellen Film oder vorhandene lokale Choreografie. Keine KI-Anfrage.</p>
                       </div>}
+                    {currentProject && canAuthorBodyKeys(scene,currentProject) && <BodyKeyframeEditor key={`${currentProject.id}:${scene.id}:${scene.videoPrompt}`} scene={scene} project={currentProject}
+                      disabled={!timelineConfirmed||importingClip||rendering||planningVoice||wanBusy||montageRendering}
+                      onApply={draft=>void handleAuthoredBodyKeys(scene,draft)}/>}
                     {canImportMotion(scene) && <label className="block text-xs text-slate-300">
                       BVH-Bewegungsdaten importieren (lokale Einzelfigur, max. 512 KiB)
                       <input type="file" accept=".bvh" disabled={!timelineConfirmed || importingClip || rendering || planningVoice}
@@ -1766,6 +1807,7 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack, onProje
           )}
         </div>
       </div>
+      </fieldset>
     </div>
   );
 }

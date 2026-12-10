@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { LocalTextWorkbench } from './LocalTextWorkbench.tsx';
 import { useStudioDraft } from '../lib/useStudioDraft.ts';
 import { detectLocalFilmIntent, GOAL_DESTINATIONS, GOAL_MAX_LENGTH, prepareWorkspaceGoal, type GoalDestination } from '../src/zero/intelligence/goalRouter.ts';
 import { AudioLines, Brain, Clapperboard, Film, Image as ImageIcon, Music, Sparkles, Workflow } from 'lucide-react';
@@ -91,6 +92,8 @@ export function CreateView({ onNavigate, onOpenGoal, onStartFilm, filmReady = fa
           );
         })}
       </section>
+
+      <LocalTextWorkbench />
 
       <section className="zero-surface p-4 sm:p-5">
         <div className="flex items-start gap-3">

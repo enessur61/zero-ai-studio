@@ -115,6 +115,9 @@ try {
     assert.equal(harness.sourceStopCount, run.beforeSourceStop + 1);
     run = await harness.render('success', false, { audioUrl: 'data:audio/broken-fixture' });
     await assert.rejects(run.promise, /ausgewählte Audiospur/, 'explicitly selected soundtrack errors remain terminal');
+    run = await harness.render('success', false, { scenes: [{ ...brokenScene, audioDataUrl: undefined }], requireSceneStills: true });
+    await assert.rejects(run.promise, /Montagebild.*Kein Storyboard-Ersatz/, 'an explicit montage never replaces a broken selected picture');
+    assert.ok(harness.tracks.every(track => track.stopped));
   } finally {
     globalThis.fetch = optionalMediaFetch;
     globalThis.Image = optionalMediaImage;

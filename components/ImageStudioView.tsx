@@ -1,7 +1,10 @@
+import { LocalArtifactPicker, ShareLocalArtifact, useStudioFusion } from '../src/zero/workspace/StudioFusion.tsx';
+import { rasterArtifactDataUrl, type LocalArtifact } from '../src/zero/studio/localArtifactShelf.ts';
+import { StudioOperationLease } from '../src/zero/kernel/studioOperationLease.ts';
 import { useGoalHandoff, type GoalHandoff } from '../src/zero/workspace/useGoalHandoff.ts';
 import { detectFilmStyleIntent, FILM_STYLES } from '../lib/filmStyleIntent.ts';
 import { useStudioDraft } from '../lib/useStudioDraft.ts';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   Check,
   Download,
@@ -15,7 +18,8 @@ import {
 } from 'lucide-react';
 import { apiRequest } from '../lib/api.ts';
 import { type ImageFilterPreset, processImageLocally } from '../lib/localImageProcessor.ts';
-import { selectLocalImageTool } from '../src/zero/intelligence/imageToolRouter.ts';
+import { decideImageRequest } from '../src/zero/intelligence/imageToolRouter.ts';
+import { appendImageDrafts, hasImageDraftCapacity, imageDownloadExtension, renderLocalImageVariants, verifyRasterImage, type ImageAnchor, type ImageExportMime, type ImageExportRatio, type ImageExportLook } from '../lib/localImageExport.ts';
 import type { CharacterProfile, StudioProject } from '../types/zero.ts';
 
 interface ImageStudioViewProps {
@@ -34,37 +38,15 @@ interface GeneratedImageItem {
   createdAt: string;
 }
 
-async function cropImageToAspectRatio(dataUrl: string, aspectRatio: '16:9' | '9:16' | '1:1' | '4:3'): Promise<string> {
-  if (aspectRatio === '1:1') return dataUrl;
-  const image = new Image();
-  await new Promise<void>((resolve, reject) => {
-    image.onload = () => resolve();
-    image.onerror = () => reject(new Error('Das generierte Bild konnte nicht für das Zielformat geöffnet werden.'));
-    image.src = dataUrl;
-  });
-
-  const [ratioWidth, ratioHeight] = aspectRatio.split(':').map(Number);
-  const targetRatio = ratioWidth / ratioHeight;
-  const sourceRatio = image.naturalWidth / image.naturalHeight;
-  let sx = 0;
-  let sy = 0;
-  let sw = image.naturalWidth;
-  let sh = image.naturalHeight;
-  if (sourceRatio > targetRatio) {
-    sw = Math.round(sh * targetRatio);
-    sx = Math.round((image.naturalWidth - sw) / 2);
-  } else {
-    sh = Math.round(sw / targetRatio);
-    sy = Math.round((image.naturalHeight - sh) / 2);
-  }
-
-  const canvas = document.createElement('canvas');
-  canvas.width = sw;
-  canvas.height = sh;
-  const context = canvas.getContext('2d');
-  if (!context) throw new Error('Lokaler Bildzuschnitt ist auf diesem Gerät nicht verfügbar.');
-  context.drawImage(image, sx, sy, sw, sh, 0, 0, sw, sh);
-  return canvas.toDataURL('image/jpeg', 0.94);
+async function cropImageToAspectRatio(dataUrl: string, aspectRatio: ImageExportRatio): Promise<string> {
+  const { width, height } = await verifyRasterImage(dataUrl);
+  const [rw, rh] = aspectRatio.split(':').map(Number);
+  // Preserve already matching media byte-for-byte, otherwise use the same
+  // bounded crop and format validation as the local Studio export.
+  if (width * rh === height * rw) return dataUrl;
+  const [variant] = await renderLocalImageVariants(dataUrl, [{ ratio: aspectRatio,
+    maxEdge: 1920, horizontal: 0.5, vertical: 0.5, mime: 'image/jpeg' }]);
+  return variant.dataUrl;
 }
 
 export function ImageStudioView({
@@ -109,18 +91,62 @@ export function ImageStudioView({
   const [analyzing, setAnalyzing] = useState(false);
   const [processingLocal, setProcessingLocal] = useState(false);
   const [generating, setGenerating] = useState(false);
+  const [localOnly, setLocalOnly] = useStudioDraft<boolean>('image-local-only', false);
+  const [horizontal, setHorizontal] = useState<ImageAnchor>(0.5);
+  const [vertical, setVertical] = useState<ImageAnchor>(0.5);
+  const [exportMime, setExportMime] = useState<ImageExportMime>('image/jpeg');
+  const [maxEdge, setMaxEdge] = useState<1280 | 1920>(1280);
+  const [exportLook, setExportLook] = useState<ImageExportLook>('original');
+  const [showAll, setShowAll] = useState(false);
+  const busy = generating || analyzing || processingLocal || savingToProject;
+  const workLock = useRef(false);
+  const transferLease = useRef(new StudioOperationLease()).current;
+  const shelf = useStudioFusion()?.shelf;
+  useEffect(() => { transferLease.mount(); return () => transferLease.dispose(); }, [transferLease]);
 
   useGoalHandoff(goalHandoff, setPrompt, !generating && !analyzing && !processingLocal && !savingToProject);
 
-  const selectedLocalTool = selectLocalImageTool(prompt);
+  const request = decideImageRequest(prompt, localOnly);
+  const localConstraint = localOnly || decideImageRequest(prompt, false).kind === 'blocked';
+
+  async function acceptLocalArtifact(entry: LocalArtifact) {
+    if (busy || workLock.current || !shelf || shelf.read(entry.id, 'image') !== entry) return;
+    const token = transferLease.begin();
+    if (!token) return;
+    workLock.current = true; setProcessingLocal(true); setError(null); setSavedNotice(null);
+    try {
+      const url = await rasterArtifactDataUrl(entry.blob);
+      if (!transferLease.owns(token) || shelf.read(entry.id, 'image') !== entry) return;
+      const dimensions = await verifyRasterImage(url);
+      if (!transferLease.owns(token) || shelf.read(entry.id, 'image') !== entry) return;
+      const item: GeneratedImageItem = { id: `img-fusion-${crypto.randomUUID()}`, url, prompt: entry.name,
+        engine: `Lokale Übergabe (${dimensions.width}x${dimensions.height})`, aspectRatio: 'Upload', createdAt: new Date().toISOString() };
+      const existing = gallery.find(image => image.url === url);
+      if (!existing) setGallery(appendImageDrafts(gallery, [item]));
+      setActiveImage(existing ?? item);
+      setAnalysisText(null);
+      // Imported local material does not imply consent to a vision provider.
+      setLocalOnly(true);
+    } catch (problem) {
+      if (transferLease.owns(token)) setError(problem instanceof Error ? problem.message : 'Lokale Bildübergabe fehlgeschlagen.');
+    } finally { if (transferLease.finish(token)) { workLock.current = false; setProcessingLocal(false); } }
+  }
 
   async function handleGenerate(e: React.FormEvent) {
     e.preventDefault();
-    if (generating || processingLocal || analyzing || savingToProject || !prompt.trim()) return;
-    if (selectedLocalTool) {
-      await handleLocalEdit(selectedLocalTool);
+    if (busy || workLock.current || !prompt.trim()) return;
+    if (request.kind === 'filter') return handleLocalEdit(request.preset);
+    if (request.kind === 'crop') return handleVariants([request.ratio]);
+    if (request.kind === 'variants') return handleVariants(['16:9', '9:16', '1:1']);
+    if (request.kind === 'blocked') {
+      setError('Lokaler Modus: Nutze die vorhandenen Filter, den Zuschnitt oder die Formatvarianten. Keine Cloud-Anfrage gestartet.');
       return;
     }
+    if (!hasImageDraftCapacity(gallery, 1, true)) {
+      setError('Zu wenig Platz in der Entwurfsgalerie. Sichere und entferne zuerst einzelne Entwürfe. Keine Modellanfrage gestartet.');
+      return;
+    }
+    workLock.current = true;
     setGenerating(true);
     setError(null);
     setAnalysisText(null);
@@ -138,49 +164,82 @@ export function ImageStudioView({
       });
       const outputDataUrl = await cropImageToAspectRatio(data.imageDataUrl, aspectRatio);
       const item: GeneratedImageItem = {
-        id: `img-${Date.now()}`,
+        id: `img-${crypto.randomUUID()}`,
         url: outputDataUrl,
         prompt: prompt.trim(),
-        engine: aspectRatio === '1:1' ? data.engine : `${data.engine} + lokaler ${aspectRatio}-Zuschnitt`,
+        engine: outputDataUrl === data.imageDataUrl ? data.engine : `${data.engine} + lokaler ${aspectRatio}-Zuschnitt`,
         aspectRatio,
         createdAt: new Date().toISOString(),
       };
-      setGallery((previous) => [item, ...previous]);
+      setGallery(appendImageDrafts(gallery, [item]));
       setActiveImage(item);
       setSavedNotice(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'FLUX-Bildgenerierung fehlgeschlagen');
     } finally {
+      workLock.current = false;
       setGenerating(false);
     }
   }
 
   async function handleLocalEdit(preset: ImageFilterPreset) {
-    if (!activeImage || processingLocal || generating || analyzing || savingToProject) return;
+    if (!activeImage || busy || workLock.current) return;
+    if (!hasImageDraftCapacity(gallery)) { setError('Entwurfsgalerie voll. Bitte zuerst einen Entwurf entfernen.'); return; }
+    workLock.current = true;
     setProcessingLocal(true);
     setError(null);
     setSavedNotice(null);
+    setAnalysisText(null);
     try {
       const res = await processImageLocally(activeImage.url, preset);
+      const verified = await verifyRasterImage(res.dataUrl);
+      if (verified.width !== res.width || verified.height !== res.height) throw new Error('Lokale Bildauflösung konnte nicht bestätigt werden.');
       const edited: GeneratedImageItem = {
-        id: `img-edit-${Date.now()}`,
+        id: `img-edit-${crypto.randomUUID()}`,
         url: res.dataUrl,
         prompt: `${activeImage.prompt} [${res.operation}]`,
         engine: `ZERO Local Canvas (${res.width}x${res.height})`,
         aspectRatio: activeImage.aspectRatio,
         createdAt: new Date().toISOString(),
       };
-      setGallery((prev) => [edited, ...prev]);
+      setGallery(appendImageDrafts(gallery, [edited]));
       setActiveImage(edited);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Lokale Bearbeitung fehlgeschlagen');
     } finally {
+      workLock.current = false;
       setProcessingLocal(false);
     }
   }
 
+  async function handleVariants(ratios: readonly ImageExportRatio[]) {
+    if (!activeImage || busy || workLock.current) return;
+    if (!hasImageDraftCapacity(gallery, ratios.length)) { setError('Entwurfsgalerie voll. Bitte zuerst einzelne Entwürfe entfernen.'); return; }
+    workLock.current = true;
+    setProcessingLocal(true);
+    setError(null);
+    setSavedNotice(null);
+    setAnalysisText(null);
+    const source = activeImage;
+    try {
+      const variants = await renderLocalImageVariants(source.url, ratios.map(ratio => ({ ratio, maxEdge, horizontal, vertical, mime: exportMime, look: exportLook })));
+      const createdAt = new Date().toISOString();
+      const items = variants.map(variant => ({
+        id: `img-variant-${crypto.randomUUID()}`, url: variant.dataUrl,
+        prompt: `${source.prompt} [${variant.ratio} · ${variant.width}x${variant.height}]`,
+        engine: `ZERO Local Canvas (${variant.width}x${variant.height} · ${variant.mime === 'image/png' ? 'PNG' : 'JPEG'} · ${exportLook})`,
+        aspectRatio: variant.ratio, createdAt,
+      }));
+      setGallery(appendImageDrafts(gallery, items));
+      setActiveImage(items[0]);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Lokaler Bildexport fehlgeschlagen.');
+    } finally { workLock.current = false; setProcessingLocal(false); }
+  }
+
   async function handleAnalyzeVision() {
-    if (!activeImage || analyzing) return;
+    if (!activeImage || busy || workLock.current || localConstraint) return;
+    workLock.current = true;
     setAnalyzing(true);
     setError(null);
     try {
@@ -202,46 +261,47 @@ export function ImageStudioView({
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Bildanalyse fehlgeschlagen');
     } finally {
+      workLock.current = false;
       setAnalyzing(false);
     }
   }
 
-  function handleUpload(e: React.ChangeEvent<HTMLInputElement>) {
+  async function handleUpload(e: React.ChangeEvent<HTMLInputElement>) {
     const input = e.currentTarget;
     const file = input.files?.[0];
-    if (!file) return;
     input.value = '';
-    if (!file.type.startsWith('image/')) {
-      setError('Bitte wähle eine gültige Bilddatei aus.');
+    if (!file || busy || workLock.current) return;
+    if (!hasImageDraftCapacity(gallery)) { setError('Entwurfsgalerie voll. Bitte zuerst einen Entwurf entfernen.'); return; }
+    if (!['image/png', 'image/jpeg', 'image/webp', 'image/gif'].includes(file.type)) {
+      setError('Bitte wähle ein PNG-, JPEG-, WebP- oder GIF-Rasterbild aus.');
       return;
     }
-    // Base64 increases payload size by roughly one third. Keep iPhone memory
-    // usage and the 25 MB JSON request ceiling safely bounded.
     if (file.size > 8 * 1024 * 1024) {
       setError('Das Bild ist größer als 8 MB. Bitte wähle eine kleinere Datei.');
       return;
     }
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result !== 'string' || !reader.result.startsWith('data:image/')) {
-        setError('Das Bild konnte nicht gelesen werden. Bitte versuche es erneut.');
-        return;
-      }
+    workLock.current = true;
+    setProcessingLocal(true);
+    setError(null);
+    setSavedNotice(null);
+    try {
+      const dataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => typeof reader.result === 'string' ? resolve(reader.result) : reject(new Error('Das Bild konnte nicht gelesen werden.'));
+        reader.onerror = reader.onabort = () => reject(new Error('Das Bild konnte nicht gelesen werden.'));
+        reader.readAsDataURL(file);
+      });
+      const dimensions = await verifyRasterImage(dataUrl);
       const item: GeneratedImageItem = {
-        id: `img-up-${Date.now()}`,
-        url: reader.result,
-        prompt: file.name,
-        engine: 'Lokaler Upload (Img2Img)',
-        aspectRatio: 'Upload',
-        createdAt: new Date().toISOString(),
+        id: `img-up-${crypto.randomUUID()}`, url: dataUrl, prompt: file.name,
+        engine: `Lokaler Upload (${dimensions.width}x${dimensions.height})`, aspectRatio: 'Upload', createdAt: new Date().toISOString(),
       };
-      setGallery((prev) => [item, ...prev]);
+      setGallery(appendImageDrafts(gallery, [item]));
       setActiveImage(item);
       setAnalysisText(null);
-      setError(null);
-    };
-    reader.onerror = () => setError('Das Bild konnte nicht gelesen werden. Bitte versuche es erneut.');
-    reader.readAsDataURL(file);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Das Bild konnte nicht gelesen werden.');
+    } finally { workLock.current = false; setProcessingLocal(false); }
   }
 
   return (
@@ -329,6 +389,10 @@ export function ImageStudioView({
             />
           </div>
 
+          <label className="flex items-center gap-2 min-h-[44px] text-sm text-slate-200">
+            <input type="checkbox" checked={localOnly} onChange={event => setLocalOnly(event.target.checked)} disabled={busy} />
+            Nur lokal arbeiten (keine Modellanfragen)
+          </label>
           <div className="p-3 rounded-xl bg-sky-500/10 border border-sky-500/25 text-xs text-sky-200">FLUX.1 Schnell läuft über Cloudflare Workers AI. Das tägliche Free-Kontingent von 10.000 Neurons wird mit anderen Cloudflare-Modellen geteilt. Bei erschöpftem Kontingent stoppt ZERO ohne kostenpflichtigen Fallback.</div>
 
           {error && (
@@ -344,13 +408,13 @@ export function ImageStudioView({
               className="flex-1 min-h-[48px] px-4 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] disabled:opacity-50 text-white text-sm font-medium inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap"
             >
               {generating ? <Loader2 className="w-4 h-4 animate-spin" /> : <Wand2 className="w-4 h-4" />}
-              {processingLocal ? 'Bearbeite lokal…' : generating ? 'FLUX erstellt Bild…' : selectedLocalTool ? 'Ausgewähltes Bild lokal bearbeiten' : 'Bild generieren'}
+              {processingLocal ? 'Bearbeite lokal…' : generating ? 'FLUX erstellt Bild…' : request.kind === 'filter' ? 'Ausgewähltes Bild lokal bearbeiten' : request.kind === 'crop' || request.kind === 'variants' ? 'Lokal exportieren' : request.kind === 'blocked' ? 'Lokale Werkzeuge anzeigen' : 'Bild generieren'}
             </button>
 
             <label className="min-h-[44px] px-3.5 rounded-xl bg-white/[0.06] hover:bg-white/[0.1] border border-white/[0.08] text-xs font-medium text-slate-200 inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap">
               <Upload className="w-3.5 h-3.5" />
               Bild laden
-              <input type="file" accept="image/*" onChange={handleUpload} className="hidden" />
+              <input type="file" accept="image/png,image/jpeg,image/webp,image/gif" disabled={busy} onChange={handleUpload} className="hidden" />
             </label>
           </div>
         </form>
@@ -383,10 +447,11 @@ export function ImageStudioView({
                   </select>
                   <button
                     type="button"
-                    disabled={savingToProject}
+                    disabled={busy}
                     onClick={async () => {
                       const pid = (projects.some((p) => p.id === targetProjectId) ? targetProjectId : '');
-                      if (!pid || !activeImage) return;
+                      if (!pid || !activeImage || busy || workLock.current) return;
+                      workLock.current = true;
                       setSavingToProject(true);
                       setSavedNotice(null);
                       try {
@@ -412,6 +477,7 @@ export function ImageStudioView({
                       } catch (err) {
                         setError(err instanceof Error ? err.message : 'Bild konnte nicht im Projekt gespeichert werden.');
                       } finally {
+                        workLock.current = false;
                         setSavingToProject(false);
                       }
                     }}
@@ -430,7 +496,7 @@ export function ImageStudioView({
               )}
               <button
                 onClick={handleAnalyzeVision}
-                disabled={analyzing}
+                disabled={busy || localConstraint}
                 className="min-h-[44px] px-3 rounded-xl bg-white/[0.06] hover:bg-white/[0.1] border border-white/[0.08] text-xs text-white inline-flex items-center gap-1.5 whitespace-nowrap"
               >
                 {analyzing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Eye className="w-3.5 h-3.5" />}
@@ -438,7 +504,7 @@ export function ImageStudioView({
               </button>
               <a
                 href={activeImage.url}
-                download={`zero-image-${activeImage.id}.png`}
+                download={`zero-image-${activeImage.id}.${imageDownloadExtension(activeImage.url)}`}
                 className="min-h-[44px] px-3 rounded-xl bg-white/[0.06] hover:bg-white/[0.1] border border-white/[0.08] text-xs text-white inline-flex items-center gap-1.5 whitespace-nowrap"
               >
                 <Download className="w-3.5 h-3.5" />
@@ -494,6 +560,44 @@ export function ImageStudioView({
             </div>
           </div>
 
+          <LocalArtifactPicker kind="image" disabled={busy} onSelect={entry => void acceptLocalArtifact(entry)} />
+          {/^data:image\/(?:png|jpeg|webp);base64,/.test(activeImage.url) && <ShareLocalArtifact key={activeImage.id} source="image" name={`zero-bild.${imageDownloadExtension(activeImage.url)}`} rasterUrl={activeImage.url} disabled={busy} />}
+          <div className="space-y-3 border-t border-white/[0.08] pt-3">
+            <p className="text-sm font-medium text-slate-200">Lokaler Format-Export · 0 €</p>
+            <p className="text-xs text-slate-400">Erstellt neue Standbildvarianten aus dem ausgewählten Bild. Das Original bleibt in der Galerie. Kein Hochskalieren, keine KI-Inferenz. JPEG nutzt einen weißen Hintergrund; PNG erhält Transparenz.</p>
+            <div className="grid grid-cols-2 gap-2">
+              <label className="text-xs text-slate-300">Horizontaler Fokus
+                <select disabled={busy} value={horizontal} onChange={event => setHorizontal(Number(event.target.value) as ImageAnchor)} className="zero-field w-full min-h-[44px] px-2 text-base">
+                  <option value={0}>Links</option><option value={0.5}>Mitte</option><option value={1}>Rechts</option>
+                </select>
+              </label>
+              <label className="text-xs text-slate-300">Vertikaler Fokus
+                <select disabled={busy} value={vertical} onChange={event => setVertical(Number(event.target.value) as ImageAnchor)} className="zero-field w-full min-h-[44px] px-2 text-base">
+                  <option value={0}>Oben</option><option value={0.5}>Mitte</option><option value={1}>Unten</option>
+                </select>
+              </label>
+              <label className="text-xs text-slate-300">Maximale Kantenlänge
+                <select disabled={busy} value={maxEdge} onChange={event => setMaxEdge(Number(event.target.value) as 1280 | 1920)} className="zero-field w-full min-h-[44px] px-2 text-base">
+                  <option value={1280}>1280 px</option><option value={1920}>1920 px</option>
+                </select>
+              </label>
+              <label className="text-xs text-slate-300">Farbkurve
+                <select disabled={busy} value={exportLook} onChange={event => setExportLook(event.target.value as ImageExportLook)} className="zero-field w-full min-h-[44px] px-2 text-base">
+                  <option value="original">Unverändert</option><option value="soft">Weicher Kontrast</option><option value="contrast">Kräftiger Kontrast</option>
+                </select>
+              </label>
+              <label className="text-xs text-slate-300">Dateiformat
+                <select disabled={busy} value={exportMime} onChange={event => setExportMime(event.target.value as ImageExportMime)} className="zero-field w-full min-h-[44px] px-2 text-base">
+                  <option value="image/jpeg">JPEG</option><option value="image/png">PNG</option>
+                </select>
+              </label>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <button type="button" disabled={busy} onClick={() => void handleVariants([aspectRatio])} className="zero-action min-h-[44px] rounded-lg bg-slate-700 px-3 text-xs text-white disabled:opacity-50">{aspectRatio} exportieren</button>
+              <button type="button" disabled={busy} onClick={() => void handleVariants(['16:9', '9:16', '1:1'])} className="zero-action min-h-[44px] rounded-lg bg-slate-700 px-3 text-xs text-white disabled:opacity-50">3 Formate erstellen</button>
+            </div>
+          </div>
+
           {analysisText && (
             <div className="p-4 rounded-xl bg-[#090B10] border border-white/[0.08] text-xs text-slate-200 leading-relaxed whitespace-pre-wrap">
               <p className="font-semibold text-white mb-1">Gemini 3.8 Flash Vision-Analyse (Free Tier · API-Key):</p>
@@ -503,11 +607,13 @@ export function ImageStudioView({
 
           {/* Thumbnails */}
           <div className="grid grid-cols-4 sm:grid-cols-6 gap-2 pt-2 border-t border-white/[0.06]">
-            {gallery.slice(0, 6).map((item) => (
+            {(showAll ? gallery : gallery.slice(0, 6)).map((item) => (
               <button
                 key={item.id}
+                disabled={busy}
                 onClick={() => {
                   setActiveImage(item);
+                  setSavedNotice(null);
                   setAnalysisText(null);
                 }}
                 className={`rounded-lg overflow-hidden border aspect-square bg-[#090B10] ${
@@ -523,6 +629,15 @@ export function ImageStudioView({
               </button>
             ))}
           </div>
+          <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400">
+            <span>{gallery.length} Bildentwürfe · gespeicherte Projekte bleiben unverändert.</span>
+            <button type="button" disabled={busy || gallery.length <= 1} className="zero-action min-h-[44px] text-xs text-slate-300 disabled:opacity-50" onClick={() => {
+              if (busy || workLock.current || gallery.length <= 1) return;
+              const remaining = gallery.filter(item => item.id !== activeImage.id);
+              setGallery(remaining); setActiveImage(remaining[0]); setAnalysisText(null); setSavedNotice(null); setError(null);
+            }}>Ausgewählten Entwurf entfernen</button>
+          </div>
+          {gallery.length > 6 && <button type="button" className="zero-action min-h-[44px] text-xs text-slate-300" onClick={() => setShowAll(value => !value)}>{showAll ? 'Weniger anzeigen' : `Alle ${gallery.length} Bilder anzeigen`}</button>}
         </div>
       </div>
     </div>

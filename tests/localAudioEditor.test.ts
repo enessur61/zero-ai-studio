@@ -1,0 +1,136 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { audioBufferToWavBlob } from '../lib/localAudioSynth.ts';
+import { analyzeStudioAudio, defaultStudioAudioEdit, embeddedStudioWav, isEmbeddedStudioWav,
+  readStudioPcmWav, renderStudioAudioEdit, type StudioPcmAudio } from '../lib/localAudioEditor.ts';
+import { isSafeProjectAssetUrl } from '../server/safeProjectAssetUrl.ts';
+
+const rate = 16000, frames = rate * 2;
+const tone = (hz: number, amp = .3, length = frames) => Float32Array.from({ length }, (_, i) => amp * Math.sin(i * 2 * Math.PI * hz / rate));
+function wav(channels: Float32Array[], sampleRate = rate) {
+  return audioBufferToWavBlob({ length: channels[0].length, numberOfChannels: channels.length, sampleRate, getChannelData: ch => channels[ch] });
+}
+const db = (d: number) => 10 ** (d / 20);
+
+test('PCM16 importer preserves exact source frame count, sample rate and stereo signal', async () => {
+  const blob = wav([tone(220), tone(440, .5)]);
+  const input = new Uint8Array(await blob.arrayBuffer());
+  const pcm = await readStudioPcmWav(blob);
+  assert.equal(pcm.frames, frames);
+  assert.equal(pcm.sampleRate, rate);
+  assert.equal(pcm.channels.length, 2);
+  const stats = analyzeStudioAudio(pcm);
+  assert.equal(stats.durationSec, 2);
+  assert.ok(Math.abs(stats.peak - .5) < .0001);
+  assert.ok(Math.abs(stats.rms - Math.sqrt((.3 ** 2 + .5 ** 2) / 4)) < .0001);
+  assert.equal(stats.waveform.length, 96);
+  assert.ok(stats.waveform.every(bin => bin.high > 0 && bin.low < 0));
+  assert.equal(stats.clippedSamples, 0);
+  assert.deepEqual(new Uint8Array(await blob.arrayBuffer()), input);
+});
+
+test('PCM importer accepts well-formed padded metadata chunks and rejects ambiguous or truncated containers', async () => {
+  const raw = Buffer.from(await wav([tone(200)]).arrayBuffer());
+  const junk = Buffer.alloc(12); junk.write('JUNK'); junk.writeUInt32LE(3, 4); junk.write('abc', 8);
+  const tagged = Buffer.concat([raw.subarray(0, 12), junk, raw.subarray(12)]); tagged.writeUInt32LE(tagged.length - 8, 4);
+  const a = await readStudioPcmWav(new Blob([tagged], { type: 'audio/x-wav' }));
+  const b = await readStudioPcmWav(new Blob([raw], { type: 'audio/wav' }));
+  assert.deepEqual(a, b);
+  const duplicate = Buffer.concat([raw, raw.subarray(12, 36)]); duplicate.writeUInt32LE(duplicate.length - 8, 4);
+  const bad = [raw.subarray(0, raw.length - 1), duplicate];
+  for (const [offset, value] of [[4, 0], [24, 0], [28, 1], [40, 0xffffffff]]) {
+    const mutated = Buffer.from(raw); mutated.writeUInt32LE(value, offset); bad.push(mutated);
+  }
+  const codec = Buffer.from(raw); codec.writeUInt16LE(3, 20); bad.push(codec);
+  const bits = Buffer.from(raw); bits.writeUInt16LE(24, 34); bad.push(bits);
+  const align = Buffer.from(raw); align.writeUInt16LE(4, 32); bad.push(align);
+  const duplicateData = Buffer.concat([raw, raw.subarray(36)]); duplicateData.writeUInt32LE(duplicateData.length - 8, 4); bad.push(duplicateData);
+  for (const data of bad) await assert.rejects(readStudioPcmWav(new Blob([data], { type: 'audio/wav' })), /PCM16/);
+  await assert.rejects(readStudioPcmWav(new Blob([raw], { type: 'audio/mpeg' })), /PCM16/);
+});
+
+test('import blocks remote URLs, wrong encodings and over-limit media without decoding arbitrary codecs', async () => {
+  const blob = wav([tone(220)]);
+  const url = `data:audio/wav;base64,${Buffer.from(await blob.arrayBuffer()).toString('base64')}`;
+  assert.equal(isEmbeddedStudioWav(url), true);
+  assert.deepEqual(await readStudioPcmWav(embeddedStudioWav(url)), await readStudioPcmWav(blob));
+  for (const bad of ['https://example.test/a.wav', 'blob:abc', 'data:audio/mpeg;base64,AAAA', 'data:audio/wav;base64,***=', 'data:audio/wav;base64,AAAA']) {
+    assert.throws(() => embeddedStudioWav(bad), /PCM16/);
+  }
+  await assert.rejects(readStudioPcmWav(wav([tone(220, .2, rate * 61)])), /PCM16/);
+  await assert.rejects(readStudioPcmWav(wav([tone(220)], 96000)), /PCM16/);
+  await assert.rejects(readStudioPcmWav(wav([tone(220), tone(330), tone(440)])), /PCM16/);
+});
+
+test('trim, fades and mono create an exact separate WAV with verified source unchanged', async () => {
+  const pcm = await readStudioPcmWav(wav([tone(220), tone(440)]));
+  const before = pcm.channels.map(channel => channel.slice());
+  const result = await renderStudioAudioEdit(pcm, { ...defaultStudioAudioEdit(pcm), startSec: .25, endSec: 1.5, fadeInSec: .1, fadeOutSec: .2, mono: true });
+  assert.equal(result.frames, 20000);
+  assert.equal(result.channels, 1);
+  assert.equal(result.stats.durationSec, 1.25);
+  const edited = await readStudioPcmWav(result.blob);
+  assert.equal(edited.channels[0][0], 0);
+  assert.equal(edited.channels[0].at(-1), 0);
+  // Interior sample matches the actual cut/downmix, not a resampled source.
+  const sampleIndex = 7111;
+  const expected = (before[0][4000 + sampleIndex] + before[1][4000 + sampleIndex]) / 2;
+  assert.ok(Math.abs(edited.channels[0][sampleIndex] - expected) < .0001);
+  assert.deepEqual(pcm.channels, before);
+  const url = `data:audio/wav;base64,${Buffer.from(await result.blob.arrayBuffer()).toString('base64')}`;
+  assert.equal(isSafeProjectAssetUrl(url, 'audio'), true);
+});
+
+test('manual gain protects sample peaks without changing stereo channel balance', async () => {
+  const pcm = await readStudioPcmWav(wav([tone(220, .3), tone(220, .6)]));
+  const result = await renderStudioAudioEdit(pcm, { ...defaultStudioAudioEdit(pcm), gainDb: 12 });
+  assert.equal(result.gainLimited, true);
+  assert.ok(result.stats.peak <= db(-1) && result.stats.peak > db(-1) - .0001);
+  assert.ok(result.appliedGainDb > 0 && result.appliedGainDb < 12);
+  const edited = await readStudioPcmWav(result.blob);
+  for (let i = 0; i < frames; i += 29) assert.ok(Math.abs(edited.channels[0][i] * 2 - edited.channels[1][i]) < .0002);
+  const quieter = await renderStudioAudioEdit(pcm, { ...defaultStudioAudioEdit(pcm), gainDb: -6 });
+  assert.ok(Math.abs(quieter.stats.peak - .6 * db(-6)) < .0001);
+});
+
+test('normalization is bounded, measures actual exported signal, and does not claim clipping repair', async () => {
+  const input = tone(220, .15); input[31] = 1;
+  const pcm = await readStudioPcmWav(wav([input]));
+  assert.equal(analyzeStudioAudio(pcm).clippedSamples, 1);
+  const normalized = await renderStudioAudioEdit(pcm, { ...defaultStudioAudioEdit(pcm), normalizePeak: true });
+  assert.ok(normalized.stats.peak <= db(-1));
+  assert.equal(normalized.stats.clippedSamples, 0);
+  assert.equal(analyzeStudioAudio(pcm).clippedSamples, 1);
+  const quiet = await readStudioPcmWav(wav([tone(220, .015)]));
+  const boosted = await renderStudioAudioEdit(quiet, { ...defaultStudioAudioEdit(quiet), normalizePeak: true });
+  assert.equal(boosted.gainLimited, true);
+  assert.ok(Math.abs(boosted.appliedGainDb - 24) < .000001);
+  assert.ok(boosted.stats.peak < .3);
+});
+
+test('overlapping fades remain bounded and produce exact zero edges', async () => {
+  const pcm = await readStudioPcmWav(wav([tone(220)]));
+  const result = await renderStudioAudioEdit(pcm, { ...defaultStudioAudioEdit(pcm), endSec: .5, fadeInSec: 10, fadeOutSec: 10 });
+  const output = await readStudioPcmWav(result.blob);
+  assert.equal(output.frames, 8000);
+  assert.equal(output.channels[0][0], 0);
+  assert.equal(output.channels[0].at(-1), 0);
+  assert.ok(result.stats.peak > 0 && result.stats.peak <= .3);
+});
+
+test('invalid edits and unverifiable output are rejected rather than exported', async () => {
+  const pcm = await readStudioPcmWav(wav([tone(220)]));
+  const initial = defaultStudioAudioEdit(pcm);
+  for (const edit of [{ startSec: -1 }, { startSec: 2 }, { endSec: 3 }, { endSec: .01 }, { fadeInSec: Infinity }, { fadeOutSec: -1 }, { gainDb: 18 }, { gainDb: NaN }]) {
+    await assert.rejects(renderStudioAudioEdit(pcm, { ...initial, ...edit }));
+  }
+  for (const channel of [new Float32Array(frames), new Float32Array(frames).fill(.1)]) {
+    const bad: StudioPcmAudio = { ...pcm, channels: [channel] };
+    await assert.rejects(renderStudioAudioEdit(bad, initial));
+  }
+  const broken = tone(220); broken[42] = NaN;
+  assert.throws(() => analyzeStudioAudio({ ...pcm, channels: [broken] }));
+  await assert.rejects(renderStudioAudioEdit({ ...pcm, channels: [broken] }, initial));
+  const stereo = await readStudioPcmWav(wav([tone(220), tone(220).map(v => -v)]));
+  await assert.rejects(renderStudioAudioEdit(stereo, { ...initial, mono: true }));
+});

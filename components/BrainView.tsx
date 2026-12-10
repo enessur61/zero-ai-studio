@@ -1,3 +1,5 @@
+import { LocalStudioAssistant } from './LocalStudioAssistant.tsx';
+import { localCommandHandoff } from '../src/zero/intelligence/localStudioCommand.ts';
 import { ProjectPreflight } from '../src/zero/workspace/ProjectPreflight.tsx';
 import { useGoalHandoff, type GoalHandoff } from '../src/zero/workspace/useGoalHandoff.ts';
 import type { StudioTask } from '../lib/studioSession.ts';
@@ -68,11 +70,15 @@ export function BrainView({
   goalHandoff,
   automationGoalHandoff,
 }: BrainViewProps) {
-  const [mode, setMode] = useState<'assistant' | 'web' | 'automation'>(initialMode);
+  const [mode, setMode] = useState<'assistant' | 'web' | 'automation' | 'local'>(initialMode);
+  const [localCommand, setLocalCommand] = useState('');
 
   useEffect(() => {
     setMode(initialMode);
   }, [initialMode]);
+  useEffect(() => {
+    if (mode !== 'local') setLocalCommand('');
+  }, [mode]);
 
   // Assistant state
   const [messages, setMessages] = useState<ChatMessage[]>(initialMessages);
@@ -294,6 +300,13 @@ export function BrainView({
     if (!input.trim() || chatLoading) return;
     setChatError(null);
     const promptText = input.trim();
+    const localDraft = localCommandHandoff(promptText);
+    if (localDraft !== undefined) {
+      setLocalCommand(localDraft);
+      setInput('');
+      setMode('local');
+      return; // Local commands never enter the provider route or chat history.
+    }
     const includeKnowledge = useProjectMemory && Boolean(selectedProjectId);
     setUseProjectMemory(false);
     const pendingId = `msg-pending-${Date.now()}`;
@@ -598,7 +611,7 @@ export function BrainView({
         </div>
 
         {/* Segmented Control */}
-        <div className="grid w-full grid-cols-3 items-center p-1 bg-[#11151E] border border-white/[0.08] rounded-xl sm:inline-flex sm:w-auto sm:self-start">
+        <div className="grid w-full grid-cols-2 items-center p-1 bg-[#11151E] border border-white/[0.08] rounded-xl sm:inline-flex sm:w-auto sm:self-start">
           <button
             onClick={() => setMode('assistant')}
             className={`min-h-[44px] min-w-0 justify-center px-2 sm:px-3.5 py-2 text-[11px] sm:text-xs leading-tight text-center font-medium rounded-lg inline-flex items-center gap-1.5 transition-colors whitespace-normal sm:whitespace-nowrap ${
@@ -607,6 +620,12 @@ export function BrainView({
           >
             <Bot className="w-3.5 h-3.5" />
             Assistent
+          </button>
+          <button type="button"
+            onClick={() => { setLocalCommand(''); setMode('local'); }}
+            disabled={chatLoading || researchLoading || autoLoading || webgpuModelLoading}
+            className={`min-h-[44px] px-2 sm:px-3.5 py-2 text-xs rounded-lg transition-colors disabled:opacity-50 ${mode === 'local' ? 'bg-[#2563EB] text-white' : 'text-slate-400 hover:text-white'}`}>
+            Lokale Werkzeuge
           </button>
           <button
             onClick={() => setMode('web')}
@@ -628,6 +647,8 @@ export function BrainView({
           </button>
         </div>
       </div>
+
+      {mode === 'local' && <LocalStudioAssistant initialCommand={localCommand} />}
 
       {mode === 'assistant' && (
         <div className="bg-[#11151E] border border-white/[0.08] rounded-2xl overflow-hidden flex flex-col">
@@ -902,12 +923,12 @@ export function BrainView({
               type="text"
               value={input}
               onChange={(e) => setInput(e.target.value)}
-              placeholder="Aufgabe an ZERO BRAIN stellen (z.B. Szenenplan, Drehbuch, Code, Analyse)..."
+              placeholder="Aufgabe an ZERO BRAIN · /lokal für lokale Werkzeuge"
               className="flex-1 min-w-0 min-h-[44px] bg-[#090B10] border border-white/[0.1] rounded-xl px-4 text-base sm:text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-[#2563EB]"
             />
             <button
               type="submit"
-              disabled={chatLoading || !input.trim() || (selectedModel === 'webgpu-llama-3.2-1b' && !webgpuModelLoaded)}
+              disabled={chatLoading || !input.trim() || (localCommandHandoff(input) === undefined && selectedModel === 'webgpu-llama-3.2-1b' && !webgpuModelLoaded)}
               className="min-h-[48px] px-4 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] disabled:opacity-50 text-white text-sm font-medium inline-flex items-center gap-2 transition-colors whitespace-nowrap shrink-0"
             >
               {chatLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}

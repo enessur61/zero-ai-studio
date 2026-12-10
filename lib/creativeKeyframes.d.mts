@@ -1,0 +1,12 @@
+export const KEYFRAME_CURVES: readonly ['linear','sanft','dramatisch','abprall'];
+export type KeyframeCurve = typeof KEYFRAME_CURVES[number];
+export type KeyframeRange = readonly [number,number];
+export type Keyframes = readonly (readonly number[])[];
+export function easeKeyframe(curve: KeyframeCurve, progress: number): number;
+export function validKeyframes(keys: unknown, ranges: readonly KeyframeRange[], maxKeys?: number): keys is Keyframes;
+export function parseKeyframes(text: unknown, ranges: readonly KeyframeRange[], maxKeys?: number): number[][] | undefined;
+export function encodeKeyframes(keys: Keyframes, ranges: readonly KeyframeRange[], maxKeys?: number): string;
+export function sampleKeyframes(keys: Keyframes, progress: number, curve?: KeyframeCurve): number[];
+export function insertKeyframe(keys: Keyframes, ranges: readonly KeyframeRange[], curve: KeyframeCurve, maxKeys?: number): number[][] | undefined;
+export const BODY_KEYFRAME_RANGES: readonly KeyframeRange[];
+export function readAuthoredBodyCue(prompt: unknown): {base:string;cue:string;keys:number[][];curve:KeyframeCurve} | undefined;

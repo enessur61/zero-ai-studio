@@ -1,3 +1,6 @@
+import { arrangeLocalMusic, type LocalMusicStyle } from './localMusicPlan.ts';
+import { inspectGeneratedStudioWav } from './studioWavQuality.ts';
+
 export interface MusicParams {
   title: string;
   mood: string;
@@ -60,7 +63,52 @@ export function audioBufferToWavBlob(buffer: Pick<AudioBuffer, 'numberOfChannels
   return new Blob([arrayBuffer], { type: 'audio/wav' });
 }
 
-function scheduleTrack(ctx: BaseAudioContext, params: MusicParams): void {
+/** Schedule a bounded harmonic arrangement through the existing WebAudio
+ * synthesis path. No network, samples, model weights or provider calls. */
+function scheduleArrangedTrack(ctx: BaseAudioContext, params: MusicParams, style: LocalMusicStyle, master: GainNode): void {
+  const bars = arrangeLocalMusic(params, style);
+  const beat = 60 / params.bpm;
+  for (const bar of bars) {
+    const { startSec: start, endSec: end, intensity } = bar;
+    const length = end - start;
+    if (length <= 0) continue;
+    const note = (midi: number, type: OscillatorType, gain: number, from: number, to: number,
+      destination: AudioNode, attack: number, release: number, detune = 0) => {
+      const span = to - from;
+      if (span <= 0 || gain <= 0) return;
+      const osc = ctx.createOscillator();
+      const envelope = ctx.createGain();
+      osc.type = type;
+      osc.frequency.setValueAtTime(midiToFreq(midi), from);
+      osc.detune.setValueAtTime(detune, from);
+      envelope.gain.setValueAtTime(0, from);
+      envelope.gain.linearRampToValueAtTime(gain, from + Math.min(attack, span * .25));
+      envelope.gain.setValueAtTime(gain, to - Math.min(release, span * .4));
+      envelope.gain.linearRampToValueAtTime(0, to);
+      osc.connect(envelope); envelope.connect(destination);
+      osc.start(from); osc.stop(to);
+    };
+    note(bar.bassMidi, 'sine', .22 * params.subBassLevel * intensity, start, end, master, .1, .18);
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.value = 300 + 1700 * params.padBrightness;
+    filter.Q.value = .8;
+    filter.connect(master);
+    bar.chordMidi.forEach((midi, i) => note(midi, i === 0 ? 'triangle' : 'sine',
+      .085 * intensity, start, end, filter, .18, .24, i === 1 ? -5 : i === 2 ? 5 : 0));
+    if (params.pulseIntensity > .05) {
+      for (let step = 0; start + step * beat / 2 < end; step++) {
+        const from = start + step * beat / 2;
+        if (step % 2 !== 0 && style !== 'action') continue;
+        const to = Math.min(end, from + beat * .38);
+        note(bar.chordMidi[step % bar.chordMidi.length] + 12, 'triangle',
+          .12 * params.pulseIntensity * intensity, from, to, master, .018, .10);
+      }
+    }
+  }
+}
+
+function scheduleTrack(ctx: BaseAudioContext, params: MusicParams, style?: LocalMusicStyle): void {
   const duration = Math.min(60, Math.max(4, params.durationSec));
   const master = ctx.createGain();
   master.gain.setValueAtTime(0.001, 0);
@@ -68,6 +116,11 @@ function scheduleTrack(ctx: BaseAudioContext, params: MusicParams): void {
   master.gain.setValueAtTime(0.7, Math.max(1.3, duration - 1.5));
   master.gain.linearRampToValueAtTime(0.0001, duration);
   master.connect(ctx.destination);
+
+  if (style) {
+    scheduleArrangedTrack(ctx, params, style, master);
+    return;
+  }
 
   const intervals = params.scaleIntervals?.length ? params.scaleIntervals : [0, 2, 3, 7, 8, 10];
   const rootFreq = midiToFreq(params.rootMidi || 40);
@@ -134,13 +187,14 @@ function scheduleTrack(ctx: BaseAudioContext, params: MusicParams): void {
   }
 }
 
-export async function renderMusicToWavUrl(params: MusicParams): Promise<{ url: string; blob: Blob }> {
+export async function renderMusicToWavUrl(params: MusicParams, style?: LocalMusicStyle): Promise<{ url: string; blob: Blob }> {
   const sampleRate = 24000;
   const duration = Math.min(60, Math.max(4, params.durationSec));
   const offline = new OfflineAudioContext(2, Math.floor(sampleRate * duration), sampleRate);
-  scheduleTrack(offline, { ...params, durationSec: duration });
+  scheduleTrack(offline, { ...params, durationSec: duration }, style);
   const rendered = await offline.startRendering();
   const blob = audioBufferToWavBlob(rendered);
+  await inspectGeneratedStudioWav(blob, { frames: Math.floor(sampleRate * duration), channels: 2, sampleRate });
   return { url: URL.createObjectURL(blob), blob };
 }
 
@@ -215,5 +269,6 @@ export async function renderSfxToWavUrl(kind: SfxKind): Promise<{ url: string; b
 
   const rendered = await offline.startRendering();
   const blob = audioBufferToWavBlob(rendered);
+  await inspectGeneratedStudioWav(blob, { frames: sampleRate * durationSec, channels: 1, sampleRate });
   return { url: URL.createObjectURL(blob), blob, durationSec };
 }

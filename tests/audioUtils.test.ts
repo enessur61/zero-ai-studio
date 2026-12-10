@@ -29,3 +29,9 @@ assert.equal(
 );
 
 console.log('Audio tests passed: PCM is wrapped in a valid WAV container.');
+
+// Local studio composition and WAV integrity regressions.
+import "./studioMusic.test.ts";
+
+// Local non-destructive audio import, editing and export regressions.
+import "./localAudioEditor.test.ts";

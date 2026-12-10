@@ -222,6 +222,24 @@ try {
   await studio.getByText('Aktiver SFX: Sub-Bass Impact').waitFor();
   await studio.locator('audio[src^="blob:"]').waitFor();
 
+  // Studio Fusion: explicitly transfer the rendered WAV and resample it on-device.
+  await studio.getByRole('button', { name: 'Für andere Studios lokal freigeben' }).click();
+  await studio.getByText(/Lokal freigegeben/).waitFor();
+  await openStudio('AUDIO STUDIO', 'ZERO AUDIO STUDIO');
+  const localEditor = studio.getByRole('region', { name: 'Lokaler Audio-Editor' });
+  const sharedAudio = localEditor.getByLabel('Freigegebene WAV');
+  await sharedAudio.selectOption({ label: await sharedAudio.locator('option').filter({ hasText: 'zero-sfx-impact.wav' }).textContent() });
+  await localEditor.getByRole('button', { name: 'Lokal übernehmen' }).click();
+  await localEditor.getByText('Original · zero-sfx-impact.wav', { exact: true }).waitFor();
+  await localEditor.getByLabel('Export-Abtastrate').selectOption('48000');
+  await localEditor.getByRole('button', { name: 'WAV bearbeiten & prüfen' }).click();
+  await localEditor.getByText(/WAV technisch geprüft.*48000 Hz/).waitFor();
+  const wavSampleRate = await localEditor.getByLabel('Bearbeitete WAV').evaluate(async (audio) => {
+    const bytes = await (await fetch(audio.src)).arrayBuffer();
+    return new DataView(bytes).getUint32(24, true);
+  });
+  assert.equal(wavSampleRate, 48000, 'Studio Fusion exports an actual 48 kHz WAV');
+
   // Film Director: exercise the editor surface but never submit a generation request.
   await openStudio('FILM DIRECTOR', 'ZERO FILM DIRECTOR');
   await studio.locator('summary').filter({ hasText: 'Serien & Kontinuität' }).click();
@@ -274,7 +292,7 @@ try {
   assert.deepEqual(providerRequests, [], 'Browser E2E must not invoke AI providers, cloud inference, or GPU jobs');
   assert.deepEqual(pageErrors, [], 'No uncaught browser runtime errors are allowed during studio navigation');
 
-  console.log('ZERO browser E2E passed: Model Hub, local Image Canvas, Video Studio, Audio UI, local Music SFX, Film Director, Projects CRUD, Memory CRUD/search, and Automation UI. External origins were blocked; no AI/provider/GPU generation requests were made.');
+  console.log('ZERO browser E2E passed: Model Hub, local Image Canvas, Video Studio, Audio UI, local Music SFX, Studio Fusion WAV transfer and resampling, Film Director, Projects CRUD, Memory CRUD/search, and Automation UI. External origins were blocked; no AI/provider/GPU generation requests were made.');
 
   // Remove temporary projects through the authenticated same-origin API.
   if (createdAudioProjectId) {

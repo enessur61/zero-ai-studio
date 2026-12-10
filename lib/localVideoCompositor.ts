@@ -32,6 +32,7 @@ import { assertMp4TimelineMatches, inspectMp4Timeline } from './mp4Timeline.ts';
 import { createVideoChunkSink } from './videoChunkSink.ts';
 import { verifyBrowserVideoDecode } from './browserVideoDecode.ts';
 import { MAX_VIDEO_EXPORT_BYTES, readVideoBlobRange, throwIfVideoAborted } from './videoValidation.ts';
+import { finalizeMontageWebm } from './montageWebm.ts';
 import { createVideoFrameClock, createVideoFramePlan, createVideoRecordingBitrates, VIDEO_EXPORT_FPS } from './videoFramePlan.ts';
 import { loadOptionalSceneMedia } from './optionalSceneMedia.ts';
 import { createSceneMediaPreload, remainingFrameDelayMs, selectRealtimeFrame } from './sceneMediaPreload.ts';
@@ -59,6 +60,8 @@ export interface VideoRenderOptions {
   requireSceneVoiceovers?: boolean;
   requireMp4?: boolean;
   requireFullSceneClips?: boolean;
+  /** Explicit image montage: a missing still must never become a storyboard. */
+  requireSceneStills?: boolean;
   /** Strict Director mixed actor route: keep the reference and film voice clocks identical. */
   requiredMixedActorLipSync?: boolean;
   preserveSceneTiming?: boolean;
@@ -291,7 +294,7 @@ function drawCoverFrame(
     const paintMedia = (ctx: CanvasRenderingContext2D) => {
       const sourceWidth = img instanceof HTMLVideoElement ? img.videoWidth : img.width;
       const sourceHeight = img instanceof HTMLVideoElement ? img.videoHeight : img.height;
-      const tracked = trackedImageCover(imageFocusTrack, cameraProgress, width, height, sourceWidth, sourceHeight, img instanceof HTMLVideoElement);
+      const tracked = trackedImageCover(imageFocusTrack, imageFocusTrack?.clock === 'scene' ? progress : cameraProgress, width, height, sourceWidth, sourceHeight, img instanceof HTMLVideoElement);
       if (tracked) {
         ctx.drawImage(img, tracked.x, tracked.y, tracked.drawW, tracked.drawH);
         return;
@@ -388,6 +391,7 @@ export async function renderTimelineVideo(
   const preserveSceneTiming = options.requireFullSceneClips || options.preserveSceneTiming;
   const renderScenes = normalizeSceneDurationsForRender(scenes, preserveSceneTiming);
   if (options.requireFullSceneClips && renderScenes.some(scene => !scene.videoUrl)) throw new Error('Vollständiger Clip-Modus benötigt einen Videoclip für jede Szene.');
+  if (options.requireSceneStills && renderScenes.some(scene => !scene.imageUrl || scene.videoUrl)) throw new Error('Die Bildmontage benötigt ein bestätigtes Bild für jeden Schnitt.');
   if (!renderScenes.length) {
     throw new Error('Keine Szenen zum Rendern vorhanden.');
   }
@@ -1063,6 +1067,7 @@ export async function renderTimelineVideo(
       throwIfAborted();
       preloadScene(sIdx + 1);
       if (scene.imageUrl && !sceneImage) {
+        if (options.requireSceneStills) throw new Error(`Montagebild „${scene.title}“ konnte nicht rechtzeitig dekodiert werden. Kein Storyboard-Ersatz.`);
         mediaWarnings.push(`Szenenbild „${scene.title}“ nicht rechtzeitig verfügbar – ZERO verwendet den lokalen Storyboard-Hintergrund.`);
       }
       if (options.requireFullSceneClips) {
@@ -1315,6 +1320,12 @@ export async function renderTimelineVideo(
       blob = await exportMp4WithAac(blob, renderSignal);
       throwIfAborted();
       if (!blob.size || blob.size > MAX_VIDEO_EXPORT_BYTES) throw new Error('Der AAC-Export überschreitet das Dateilimit oder ist leer.');
+    }
+    // Local montage only: streaming WebM may omit Duration. Confirm its
+    // recorded packet clock before inserting metadata; never relax decoding.
+    if (options.requireSceneStills && actualMimeType === 'video/webm') {
+      blob = await finalizeMontageWebm(blob.slice(0, blob.size, actualMimeType), renderDuration, hasAudioTrack, renderSignal);
+      throwIfAborted();
     }
     let actualAudioTrack = hasAudioTrack;
     let audioTrackMetadataVerified = false;

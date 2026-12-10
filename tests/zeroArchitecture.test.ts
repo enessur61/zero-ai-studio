@@ -139,3 +139,6 @@ test('English local-only requests preserve the existing no-public-media fence', 
   assert.equal(detectLocalFilmIntent('Lokales Storyboard: ein Film'), 'storyboard');
   assert.equal(detectLocalFilmIntent('Create a movie with music'), undefined);
 });
+
+// Local Workspace tools are independent of project memory and provider inference.
+import "./localTextWorkbench.test.ts";

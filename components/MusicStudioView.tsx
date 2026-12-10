@@ -1,3 +1,4 @@
+import { ShareLocalArtifact } from '../src/zero/workspace/StudioFusion.tsx';
 import { StudioOperationLease } from '../src/zero/kernel/studioOperationLease.ts';
 import type { StudioTask } from '../lib/studioSession.ts';
 import { useGoalHandoff, type GoalHandoff } from '../src/zero/workspace/useGoalHandoff.ts';
@@ -6,6 +7,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Check, Download, Film, FolderPlus, Loader2, Music, Sparkles, Volume2 } from 'lucide-react';
 import { apiRequest } from '../lib/api.ts';
 import { ObjectUrlLease } from '../lib/objectUrlLease.ts';
+import { arrangeLocalMusic, localMusicStyleLabel, planLocalMusic, type LocalMusicStyle } from '../lib/localMusicPlan.ts';
 import {
   type MusicParams,
   renderMusicToWavUrl,
@@ -60,11 +62,15 @@ export function MusicStudioView({
   const [composing, setComposing] = useState(false);
   const [rendering, setRendering] = useState(false);
   const [trackUrl, setTrackUrl] = useState<string | null>(null);
+  const [trackBlob, setTrackBlob] = useState<Blob>();
+  const [sfxBlob, setSfxBlob] = useState<Blob>();
   const [trackParams, setTrackParams] = useState<MusicParams | null>(null);
+  const [draftStyle, setDraftStyle] = useState<LocalMusicStyle | null>(null);
+  const [trackStyle, setTrackStyle] = useState<LocalMusicStyle | null>(null);
   const [renderingSfx, setRenderingSfx] = useState(false);
   const operationRef = useRef(new StudioOperationLease());
   const rootRef = useRef<HTMLDivElement>(null);
-  const [sfxUrl, setSfxUrl] = useState<{ label: string; url: string } | null>(null);
+  const [sfxUrl, setSfxUrl] = useState<{ label: string; url: string; durationSec: number; kind: SfxKind } | null>(null);
   const objectUrlLeaseRef = useRef(new ObjectUrlLease());
   const trackUrlRef = useRef<string | null>(null);
   const sfxUrlRef = useRef<string | null>(null);
@@ -82,15 +88,16 @@ export function MusicStudioView({
     if (!visible) rootRef.current?.querySelectorAll('audio').forEach(audio => audio.pause());
   }, [visible]);
 
-  function replaceTrackUrl(url: string, renderedParams: MusicParams) {
+  function replaceTrackUrl(url: string, renderedParams: MusicParams, style?: LocalMusicStyle) {
     objectUrlLeaseRef.current.replace(trackUrlRef.current, url);
     trackUrlRef.current = url;
     setTrackUrl(url);
     setTrackParams(renderedParams);
+    setTrackStyle(style ?? null);
     setSavedMusicMsg(null);
   }
 
-  function replaceSfxUrl(next: { label: string; url: string }) {
+  function replaceSfxUrl(next: { label: string; url: string; durationSec: number; kind: SfxKind }) {
     objectUrlLeaseRef.current.replace(sfxUrlRef.current, next.url);
     sfxUrlRef.current = next.url;
     setSfxUrl(next);
@@ -109,14 +116,15 @@ export function MusicStudioView({
     } : trackUrl || sfxUrl ? { state: 'ready', label: 'Audio im Music Studio verfügbar · bei Bedarf im Projekt speichern', percent: 100 } : null);
   }, [onTaskChange, busy, savingMusic, composing, renderingSfx, trackUrl, sfxUrl]);
 
-  async function renderTrack(token: AbortController, source: MusicParams) {
+  async function renderTrack(token: AbortController, source: MusicParams, style?: LocalMusicStyle) {
     const operation = operationRef.current;
     if (!operation.owns(token)) return;
     const renderedParams = { ...source, scaleIntervals: [...source.scaleIntervals],
       durationSec: Math.min(60, Math.max(4, source.durationSec)), bpm: Math.max(55, Math.min(160, source.bpm || 84)) };
-    const rendered = await renderMusicToWavUrl(renderedParams);
+    const rendered = await renderMusicToWavUrl(renderedParams, style);
     if (!operation.owns(token)) { URL.revokeObjectURL(rendered.url); return; }
-    replaceTrackUrl(rendered.url, renderedParams);
+    replaceTrackUrl(rendered.url, renderedParams, style);
+    setTrackBlob(rendered.blob);
   }
 
   async function handleComposeAndRender(e: React.FormEvent) {
@@ -134,6 +142,7 @@ export function MusicStudioView({
       });
       if (!operation.owns(token)) return;
       setParams(data.composition);
+      setDraftStyle(null);
       setComposing(false);
       setRendering(true);
       await renderTrack(token, data.composition);
@@ -144,6 +153,25 @@ export function MusicStudioView({
     }
   }
 
+  async function handleLocalCompose() {
+    const operation = operationRef.current;
+    const token = operation.begin();
+    if (!token) return;
+    setRendering(true);
+    setError(null);
+    try {
+      const plan = planLocalMusic(prompt, durationSec);
+      await renderTrack(token, plan.params, plan.style);
+      if (!operation.owns(token)) return;
+      setParams(plan.params);
+      setDraftStyle(plan.style);
+    } catch (err) {
+      if (operation.owns(token)) setError(err instanceof Error ? err.message : 'Lokale Komposition fehlgeschlagen');
+    } finally {
+      if (operation.finish(token)) setRendering(false);
+    }
+  }
+
   async function handleRenderCurrentParams() {
     const operation = operationRef.current;
     const token = operation.begin();
@@ -151,7 +179,7 @@ export function MusicStudioView({
     setRendering(true);
     setError(null);
     try {
-      await renderTrack(token, { ...params, durationSec });
+      await renderTrack(token, { ...params, durationSec }, draftStyle ?? undefined);
     } catch (err) {
       if (operation.owns(token)) setError(err instanceof Error ? err.message : 'Synthese fehlgeschlagen');
     } finally {
@@ -168,7 +196,8 @@ export function MusicStudioView({
     try {
       const res = await renderSfxToWavUrl(kind);
       if (!operation.owns(token)) { URL.revokeObjectURL(res.url); return; }
-      replaceSfxUrl({ label, url: res.url });
+      replaceSfxUrl({ label, url: res.url, durationSec: res.durationSec, kind });
+      setSfxBlob(res.blob);
     } catch (err) {
       if (operation.owns(token)) setError(err instanceof Error ? err.message : 'Soundeffekt fehlgeschlagen');
     } finally {
@@ -200,7 +229,7 @@ export function MusicStudioView({
             <div>
               <h2 className="text-base font-semibold text-white">KI-Komposition & Synthesizer</h2>
               <p className="text-xs text-slate-400">
-                Gemini 3.8 Flash entwirft Harmonik & Tempo; WebAudio rendert lokal ins WAV-Format.
+                Komposition per freigegebenem KI-Provider oder lokal nach festen Musikregeln. WebAudio rendert und prüft das WAV-Ergebnis.
               </p>
             </div>
           </div>
@@ -271,13 +300,22 @@ export function MusicStudioView({
 
             <button
               type="button"
+              onClick={handleLocalCompose}
+              disabled={busy || !prompt.trim() || prompt.length > 1200}
+              className="min-h-[44px] px-4 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-sm font-medium text-emerald-200 disabled:opacity-50"
+            >
+              Lokal komponieren & rendern
+            </button>
+            <button
+              type="button"
               onClick={handleRenderCurrentParams}
               disabled={busy}
               className="min-h-[44px] px-4 rounded-xl bg-white/[0.06] hover:bg-white/[0.1] border border-white/[0.08] text-xs font-medium text-white whitespace-nowrap"
             >
-              Direkt lokal rendern
+              Einstellungen neu rendern
             </button>
           </div>
+          <p className="text-xs text-slate-400">Lokal: instrumentale, regelbasierte Synthese ohne Modellaufruf. Stimmung und Tempo (z. B. 96 BPM) werden aus dem Text abgeleitet. Keine Gesangserzeugung.</p>
         </form>
 
         {/* Output & SFX */}
@@ -293,7 +331,10 @@ export function MusicStudioView({
 
             {trackUrl && trackParams ? (
               <div className="space-y-3 pt-2">
+                <p className="text-xs text-emerald-300">WAV technisch geprüft · Stereo · 24 kHz · 16 Bit</p>
+                {trackStyle && <p className="text-xs text-slate-300">Lokale Komposition · {localMusicStyleLabel(trackStyle)} · {arrangeLocalMusic(trackParams, trackStyle).length} Takte</p>}
                 <audio src={trackUrl} controls className="w-full" />
+                {trackBlob && <ShareLocalArtifact source="music" name={`zero-soundtrack-${trackParams.bpm}bpm.wav`} blob={trackBlob} disabled={busy} />}
                 <div className="flex flex-wrap items-center gap-2">
                   <a
                     href={trackUrl}
@@ -386,7 +427,7 @@ export function MusicStudioView({
               </div>
             ) : (
               <p className="text-xs text-slate-500 py-4">
-                Klicke auf „KI komponieren & rendern“, um eine lizenzfreie WAV-Audiospur zu erzeugen.
+                Wähle die KI-Komposition oder die kostenlose lokale Komposition, um eine instrumentale WAV-Audiospur zu erzeugen.
               </p>
             )}
           </div>
@@ -418,6 +459,12 @@ export function MusicStudioView({
               <div className="pt-2 border-t border-white/[0.08] space-y-2">
                 <p className="text-xs text-slate-300">Aktiver SFX: {sfxUrl.label}</p>
                 <audio src={sfxUrl.url} controls className="w-full" />
+                {sfxBlob && <ShareLocalArtifact source="music" name={`zero-sfx-${sfxUrl.kind}.wav`} blob={sfxBlob} disabled={busy} />}
+                <p className="text-xs text-emerald-300">WAV technisch geprüft · {sfxUrl.durationSec} s · Mono · 24 kHz · 16 Bit</p>
+                <a href={sfxUrl.url} download={`zero-sfx-${sfxUrl.kind}.wav`}
+                  className="min-h-[44px] px-3.5 rounded-xl bg-white/[0.06] border border-white/[0.08] text-xs font-medium text-white inline-flex items-center gap-2">
+                  <Download className="w-4 h-4" /> WAV exportieren
+                </a>
               </div>
             )}
           </div>
