@@ -49,6 +49,7 @@ import { assertZeroCostProviderAllowed, getZeroCostGuardStatus, isSameOriginRequ
 import { ensureZeroCostResourceSchema, getZeroResourceOperationStatusWithPool, ZeroResourceOperationReplayError, ZeroResourceGuardError } from './server/zeroCostResourceGuard.ts';
 import { ensureZeroResourceSchema, ensureZeroResourceSchemaWithPool, reserveZeroResource, settleZeroResourceReservation, ZeroResourceIdempotencyError, ZeroResourceLimitError } from './server/zeroResourceGuard.ts';
 import { readinessForStage, type HealthReadinessStage } from './server/healthReadiness.ts';
+import { assertStartupDatabaseTarget } from './server/databaseTargetGuard.ts';
 import { createWanWorkerStatusPayload, isWanGpuAllowed } from './server/wanWorkerReadiness.ts';
 import { isPiperWorkerAllowed } from './server/piperWorkerReadiness.ts';
 import { createApiAuthMiddleware } from './server/apiAuth.ts';
@@ -4212,6 +4213,11 @@ async function startServer() {
   if (IS_PRODUCTION && (ZERO_ADMIN_PASSWORD.length < 12 || ZERO_SESSION_SECRET.length < 32)) {
     throw new Error('ZERO_ADMIN_PASSWORD (mind. 12 Zeichen) und ZERO_SESSION_SECRET (mind. 32 Zeichen) müssen vor dem Produktionsstart konfiguriert sein.');
   }
+  // Validate protected deployments even when DATABASE_URL is missing.
+  await assertStartupDatabaseTarget(process.env, async () => {
+    const result = await getPostgresPool().query('SELECT current_database() AS database_name');
+    return result.rows[0]?.database_name;
+  });
   if (process.env.DATABASE_URL) {
     const database = getPostgresPool();
     await database.query('SELECT 1');

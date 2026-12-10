@@ -64,7 +64,8 @@ export function CreateView({ onNavigate, onOpenGoal, onStartFilm, filmReady = fa
           </button>
         </div>
         <p className="text-xs leading-relaxed text-slate-400">
-          {!autoFilm ? 'Ersetzt nur den aktuellen Eingabeentwurf im Ziel-Studio, keine gespeicherten Projekte oder Medien. Bei Audio nur den zu sprechenden Text eingeben. Keine Modellanfrage oder Medienproduktion ohne deinen Start im Studio.'
+          {prepared?.destination === 'automation' ? 'Übernimmt dein Ziel als Entwurf in ZERO Agents. Der Plan wird erst dort auf deinen Auftrag erstellt.'
+            : !autoFilm ? 'Ersetzt nur den aktuellen Eingabeentwurf im Ziel-Studio, keine gespeicherten Projekte oder Medien. Bei Audio nur den zu sprechenden Text eingeben. Keine Modellanfrage oder Medienproduktion ohne deinen Start im Studio.'
             : localFilmIntent === 'storyboard' ? 'ZERO speichert das Projekt in deiner ZERO-Instanz. Der Browser rendert das Storyboard als MP4 und nutzt für die Erzählerstimme bei Bedarf synthetisches eSpeak. Keine Übermittlung an externe KI-Dienste.'
               : localFilmIntent === 'local-only' ? 'Für eine Filmproduktion ohne externe KI gib ausdrücklich „lokales Storyboard“ an.'
                 : 'Der Start bestätigt eine neue Filmproduktion mit den bestehenden 0-€-Modellen. Du erlaubst damit für diesen Auftrag die Übermittlung nicht-privater Prompts, Sprechertexte und Bild-/Audioreferenzen (einschließlich Serienreferenzen) an die freigegebenen kostenlosen Text-, Bild-, Qwen-/Gemini- und öffentlichen LTX-Schnittstellen. Keine privaten Daten eingeben. Keine Modellgewichts-Downloads, kein bezahlter Ersatzexport. Der Task Center zeigt die tatsächlichen Schritte hier an. Bei strukturierten Datenfilmen bleibt die Produktion lokal.'}

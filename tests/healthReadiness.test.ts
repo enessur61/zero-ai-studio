@@ -32,3 +32,76 @@ assert.deepEqual(readinessForStage('ready'), {
 });
 
 console.log('Health readiness stage tests passed.');
+
+// The startup target check is intentionally read-only and has no pg dependency.
+import { test } from 'node:test';
+import { readFileSync } from 'node:fs';
+import { assertStartupDatabaseTarget, databaseTargetPolicy } from '../server/databaseTargetGuard.ts';
+
+const previewEnv = {
+  RENDER_SERVICE_NAME: 'zero-ai-studio-pr115-preview',
+  DATABASE_URL: 'postgresql://test.invalid/zero_preview',
+  ZERO_DB_EXPECTED_NAME: 'zero_preview',
+  ZERO_PREVIEW_PRODUCTION_DB_NAME: 'zero_main',
+};
+
+test('legacy main startup remains compatible; explicit binding requires a valid name', async () => {
+  assert.equal(databaseTargetPolicy({ RENDER_SERVICE_NAME: 'zero-ai-studio' }), undefined);
+  await assertStartupDatabaseTarget({}, async () => { throw new Error('unexpected query'); });
+  assert.throws(() => databaseTargetPolicy({ ZERO_DEPLOYMENT_ROLE: 'production' }), /Datenbankname/);
+  assert.throws(() => databaseTargetPolicy({ ZERO_DB_EXPECTED_NAME: 'postgres://secret' }), /Datenbankname/);
+  await assertStartupDatabaseTarget({ ZERO_DEPLOYMENT_ROLE: 'production', ZERO_DB_EXPECTED_NAME: 'zero_main', DATABASE_URL: 'postgresql://test.invalid/zero_main' }, async () => 'zero_main');
+});
+
+test('preview cannot start with missing, equal or invalid database identities', async () => {
+  for (const env of [
+    { RENDER_SERVICE_NAME: previewEnv.RENDER_SERVICE_NAME },
+    { RENDER_EXTERNAL_HOSTNAME: 'zero-ai-studio-pr115-preview.onrender.com' },
+    { ZERO_DEPLOYMENT_ROLE: 'preview' },
+    { IS_PULL_REQUEST: 'true', ZERO_DEPLOYMENT_ROLE: 'production' },
+    { ...previewEnv, ZERO_PREVIEW_PRODUCTION_DB_NAME: 'zero_preview' },
+    { ...previewEnv, ZERO_PREVIEW_PRODUCTION_DB_NAME: '' },
+    { ...previewEnv, ZERO_DEPLOYMENT_ROLE: 'production' },
+    { ...previewEnv, ZERO_DEPLOYMENT_ROLE: 'unknown' },
+  ]) {
+    let queries = 0;
+    await assert.rejects(assertStartupDatabaseTarget(env, async () => { queries++; return 'zero_preview'; }), /ZERO-Datenbankziel/);
+    assert.equal(queries, 0);
+  }
+});
+
+test('a configured preview can never fall back to local-file storage', async () => {
+  for (const url of [undefined, '', ' ']) {
+    await assert.rejects(assertStartupDatabaseTarget({ ...previewEnv, DATABASE_URL: url }, async () => {
+      assert.fail('database connection attempted');
+    }), /DATABASE_URL fehlt/);
+  }
+  await assertStartupDatabaseTarget({ ...previewEnv, RENDER_SERVICE_NAME: 'branch-name', IS_PULL_REQUEST: 'true' }, async () => 'zero_preview');
+});
+
+test('actual PostgreSQL identity is checked before accepting the target', async () => {
+  let queries = 0;
+  await assertStartupDatabaseTarget(previewEnv, async () => { queries++; return 'zero_preview'; });
+  assert.equal(queries, 1);
+  for (const actual of ['zero_main', 'ZERO_PREVIEW', undefined, null]) {
+    await assert.rejects(assertStartupDatabaseTarget(previewEnv, async () => actual), /nicht auf die bestaetigte Datenbank/);
+  }
+});
+
+test('database identity failure does not expose credentials', async () => {
+  await assert.rejects(assertStartupDatabaseTarget(previewEnv, async () => {
+    throw new Error('postgres://super-secret@example.com/zero_preview');
+  }), error => error instanceof Error && !error.message.includes('super-secret') && /nicht geprueft/.test(error.message));
+});
+
+test('server invokes the identity fence before schema initialization or listening', () => {
+  const source = readFileSync(new URL('../server.ts', import.meta.url), 'utf8');
+  const boot = source.slice(source.indexOf('async function startServer()'));
+  const guard = boot.indexOf('await assertStartupDatabaseTarget(');
+  assert.ok(guard >= 0);
+  assert.ok(boot.indexOf("SELECT current_database() AS database_name") > guard);
+  assert.ok(boot.indexOf('if (process.env.DATABASE_URL)') > guard);
+  for (const later of ['await ensureZeroCostResourceSchema', 'await ensurePostgresSchema', 'await authStore().ensureSchema', 'app.listen(']) {
+    assert.ok(boot.indexOf(later) > guard, later);
+  }
+});

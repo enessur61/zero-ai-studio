@@ -428,6 +428,8 @@
       "priority": 10,
       "files": [
         "components/CreateView.tsx",
+        "components/BrainView.tsx",
+        "src/zero/workspace/ProjectPreflight.tsx",
         "src/zero/workspace/workspaceFilmRun.ts",
         "tests/workspaceFilmRun.test.mjs",
         "lib/filmProgressCheckpoint.ts",
@@ -448,6 +450,7 @@
       "tests": [
         "tests/zeroTaskCenter.integration.test.mjs",
         "tests/zeroWorkspaceGoal.integration.test.mjs",
+        "tests/zeroArchitecture.test.ts",
         "tests/workspaceFilmRun.test.mjs",
         "tests/filmProgressCheckpoint.test.mjs",
         "tests/videoStudioAuthUnmount.integration.test.mjs",
@@ -630,6 +633,12 @@
         "lib/zeroGpuQuotaPolicy.ts",
         "server/zeroGpuQuota.ts",
         "server.ts",
+        "server/databaseTargetGuard.ts",
+        "deploy/README.md",
+        "deploy/postgres-backup.sh",
+        "tests/postgresBackupTool.test.mjs",
+        "tests/healthReadiness.test.ts",
+        ".env.example",
         "tests/zeroGpuResult.test.mjs",
         "tests/zeroGpuReadiness.test.mjs",
         "lib/fullSceneProduction.ts",
@@ -639,6 +648,8 @@
       "tests": [
         "tests/zeroGpuVideo.test.ts",
         "tests/fullSceneClips.test.ts",
+        "tests/postgresBackupTool.test.mjs",
+        "tests/healthReadiness.test.ts",
         "tests/projectVideoRecovery.test.ts",
         "tests/projectVideoHttp.test.ts",
         "tests/projectVideoDuration.test.ts",

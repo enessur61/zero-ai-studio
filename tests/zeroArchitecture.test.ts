@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { prepareWorkspaceGoal, suggestGoalDestination, GOAL_MAX_LENGTH } from '../src/zero/intelligence/goalRouter.ts';
+import { detectLocalFilmIntent, prepareWorkspaceGoal, suggestGoalDestination, GOAL_MAX_LENGTH } from '../src/zero/intelligence/goalRouter.ts';
 import { createKernelTasks, reduceKernelTasks, taskProgress, taskRows } from '../src/zero/kernel/taskRegistry.ts';
 
 test('local goal suggestions cover the five existing studio destinations', () => {
@@ -84,4 +84,58 @@ test('repeated pending-model observations preserve the current task projection',
   assert.match(reduceKernelTasks(initial, { type: 'pending-models', count: 3 }).models?.label ?? '', /^3 /);
   const ready = reduceKernelTasks(initial, { type: 'report', source: 'models', task: { state: 'ready', label: 'Modell geladen', percent: 100 } });
   assert.equal(reduceKernelTasks(ready, { type: 'pending-models', count: 0 }), ready);
+});
+
+test('workspace recognizes additional real studio inputs in German and English', () => {
+  for (const [goal, target] of [
+    ['Erstelle ein Logo', 'image'],
+    ['Erzeuge eine Grafik', 'image'],
+    ['Generate a photo of a mountain', 'image'],
+    ['Create a video thumbnail', 'image'],
+    ['Create a movie poster', 'image'],
+    ['Create a poster for my movie', 'image'],
+    ['Compose music for my film', 'music'],
+    ['Produce a movie with music and voices', 'director'],
+    ['Create a voice-over', 'audio'],
+    ['Create a film with a voice-over', 'director'],
+  ] as const) assert.equal(suggestGoalDestination(goal), target, goal);
+});
+
+test('explicit automation goals open the planner without changing media or explanation routing', () => {
+  for (const [goal, target] of [
+    ['Automatisiere die Audio- und Exportprüfung', 'automation'],
+    ['Erstelle mir einen Workflow für Bild und Stimme', 'automation'],
+    ['Please plan a workflow for an episode', 'automation'],
+    ['Create an automation plan for music', 'automation'],
+    ['Wie automatisiere ich einen Film?', 'brain'],
+    ['Erstelle einen Film mit Musik', 'director'],
+  ] as const) assert.equal(suggestGoalDestination(goal), target, goal);
+});
+
+test('negative media instructions and explanation requests do not start film routing', () => {
+  for (const [goal, target] of [
+    ['Kein Film, sondern ein Bild', 'image'],
+    ['Kein Video, nur ein Logo', 'image'],
+    ['Erstelle ein Bild ohne Musik', 'image'],
+    ['Kein Film und keine Musik', 'brain'],
+    ['Not a movie, just a photo', 'image'],
+    ['Bitte erkläre mir Filmproduktion', 'brain'],
+    ['Wie erstelle ich ein Video?', 'brain'],
+    ['How do I create a video?', 'brain'],
+    ['Explain how a movie is produced', 'brain'],
+    ['Vergleiche Bild und Musik', 'brain'],
+  ] as const) assert.equal(suggestGoalDestination(goal), target, goal);
+  assert.deepEqual(prepareWorkspaceGoal('Kein Film, nur ein Bild', 'director'), { text: 'Kein Film, nur ein Bild', destination: 'director' });
+});
+
+// An expanded language vocabulary must not enable an external provider path
+// for requests that explicitly require offline execution.
+test('English local-only requests preserve the existing no-public-media fence', () => {
+  for (const prompt of [
+    'Create an offline-only movie', 'Produce a movie without any external AI',
+    'Make a video with no cloud services', 'Create a movie locally only',
+    'Create a local storyboard', 'Make a film, only local',
+  ]) assert.equal(detectLocalFilmIntent(prompt), 'local-only', prompt);
+  assert.equal(detectLocalFilmIntent('Lokales Storyboard: ein Film'), 'storyboard');
+  assert.equal(detectLocalFilmIntent('Create a movie with music'), undefined);
 });

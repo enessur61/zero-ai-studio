@@ -52,7 +52,7 @@ test('workspace draft handoff consumes one live request, rejects busy and stale 
 });
 
 
-test('central AUTO film CTA invokes the actual starter during the click and does not navigate; manual modes retain draft handoff', async () => {
+test('workspace starts an approved film or transfers a draft to the selected studio', async () => {
   const dom = new JSDOM('<!doctype html><div id="root"></div>', { url: 'http://localhost/' });
   const previous = {window:globalThis.window,document:globalThis.document,IS_REACT_ACT_ENVIRONMENT:globalThis.IS_REACT_ACT_ENVIRONMENT};
   Object.assign(globalThis,{window:dom.window,document:dom.window.document,IS_REACT_ACT_ENVIRONMENT:true});
@@ -89,6 +89,43 @@ test('central AUTO film CTA invokes the actual starter during the click and does
     const select=document.querySelector('form select');
     await act(async()=>{select.value='director';select.dispatchEvent(new dom.window.Event('change',{bubbles:true}));});
     await act(async()=>submit().click());assert.deepEqual(opens,[{text:prompt,destination:'director'}]);assert.equal(starts.length,2);
+    const automationPrompt = 'Plane einen Workflow für Bild und Stimme';
+    await act(async()=>{select.value='auto';select.dispatchEvent(new dom.window.Event('change',{bubbles:true}));});
+    await edit(automationPrompt);
+    assert.match(submit().textContent, /ZERO Agents öffnen/);
+    await act(async()=>submit().click());
+    assert.deepEqual(opens.at(-1), {text:automationPrompt,destination:'automation'});
+    assert.equal(starts.length,2);
+
+    const { BrainView } = await import('../components/BrainView.tsx');
+    const resolved = [];
+    const automationGoalHandoff = { id: 1, text: automationPrompt, isCurrent: () => true, complete: (...args) => resolved.push(args) };
+    const project = {
+      id: 'existing-project', title: 'Projekt Nord', version: 3, directorMode: 'ltx-full',
+      scenes: [{ id: 'one', title: 'Szene 1', durationSec: 8 }], assets: [{ type: 'image' }],
+    };
+    const renderBrain = (handoff, projects = [project]) => act(async () => root.render(createElement(BrainView, {
+      initialMessages: [], projects, initialRuns: [], initialMode: 'automation', automationGoalHandoff: handoff,
+    })));
+    await renderBrain(automationGoalHandoff);
+    assert.equal(document.querySelector('[aria-label="Automatisierungsziel"]').value, automationPrompt);
+    assert.deepEqual(resolved, [[1, true]]);
+    assert.equal(dom.window.sessionStorage.getItem('zero:studio-session:v1:brain-automation-goal'), JSON.stringify(automationPrompt));
+    assert.match(document.querySelector('form button[type=submit]').textContent, /Workflow planen/);
+    const projectPicker = document.querySelector('#zero-agent-review-project');
+    const reviewButton = () => projectPicker.form.querySelector('button[type=submit]');
+    assert.equal(reviewButton().disabled, true);
+    await act(async () => {
+      projectPicker.value = project.id;
+      projectPicker.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
+    });
+    await act(async () => reviewButton().click());
+    assert.match(projectPicker.form.querySelector('[role=status]').textContent, /Version 3 gültig · 8 s.*Bilder 1/);
+    const updatedProject = { ...project, version: 4, scenes: [{ ...project.scenes[0], durationSec: 11 }] };
+    await renderBrain(undefined, [updatedProject]);
+    assert.equal(projectPicker.form.querySelector('[role=status]'), null, 'a stale project review disappears');
+    await act(async () => reviewButton().click());
+    assert.match(projectPicker.form.querySelector('[role=status]').textContent, /höchstens 10 Sekunden pro Szene/);
     await act(async()=>root.render(createElement(TaskCenter,{tasks:{director:{state:'running',percent:25,label:'Szenen gespeichert',history:[{percent:2,label:'Modell geprüft'},{percent:25,label:'Szenen gespeichert'}]},models:null,brain:null,music:null},onOpen(){}})));
     assert.match(document.querySelector('[aria-label="Tatsächlich gemeldete Produktionsschritte"]').textContent,/Modell geprüft.*Szenen gespeichert/s);
   } finally {await act(async()=>root.unmount());dom.window.close();for(const [key,value] of Object.entries(previous)){if(value===undefined)delete globalThis[key];else globalThis[key]=value;}}

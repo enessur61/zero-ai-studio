@@ -55,37 +55,29 @@ CI validates Compose syntax, Caddy configuration and QEMU-emulated ARM64 images.
 
 ## 5. PostgreSQL backup and restore
 
-Use PostgreSQL's own tools for an independent database backup; the app's JSON/ZIP exports are useful application-level recovery artifacts, not a substitute for a database dump. Run from a trusted host with a verified TLS connection string and PostgreSQL client tools installed:
+Use PostgreSQL's own tools for an independent database backup. The app's JSON/ZIP exports cover application state and source files. A PostgreSQL archive is required for the database tables, PostgreSQL-backed media and authentication records.
+
+Before using either live service for a migration or a write test, independently verify each service's configured connection endpoint, database, schema and role. Compare only non-secret identifiers and inspect role grants from an already-authorized host. The app startup check validates the database name; it cannot establish that the Preview credentials lack production access. The Render PostgreSQL instance visible on 10 December 2026 is scheduled to expire on 20 December 2026 at 03:40 UTC. Identify the services using it and export its data before that deadline. Keep the existing private-network policy.
+
+Run the existing-client export from an authorized Linux host with Bash, PostgreSQL clients that support the source version, GnuPG and GNU coreutils. Supply `PGHOST`, `PGDATABASE`, `PGUSER`, `PGSSLMODE=verify-full` and the trusted CA through standard libpq settings. Use a protected `PGPASSFILE` for credentials. Keep the passphrase in a separate operator-owned 0600 or 0400 file. Use an unused absolute path in private backup storage outside the checkout:
 
 ```sh
-umask 077
-BACKUP_FILE="$HOME/zero-postgres-$(date -u +%Y%m%dT%H%M%SZ).dump"
-pg_dump --format=custom --no-owner --no-acl --file="$BACKUP_FILE" "$DATABASE_URL"
-sha256sum "$BACKUP_FILE" > "$BACKUP_FILE.sha256"
+deploy/postgres-backup.sh create "$VERIFIED_DATABASE_NAME" "$ENCRYPTED_ARCHIVE" "$BACKUP_PASSPHRASE_FILE"
+deploy/postgres-backup.sh verify "$ENCRYPTED_ARCHIVE" "$BACKUP_PASSPHRASE_FILE" "$RECORDED_SHA256"
 ```
 
-Keep the dump and checksum outside the repository, encrypt the dump before copying it off-host, and restrict access. For a local GnuPG AES-256 envelope, create and protect a passphrase file once, keep it separate from backup storage, and retain a tested recovery copy of the key:
+The export verifies the selected database, streams a read-only custom dump into GnuPG and checks that the full decrypted archive can be read by `pg_restore` before publishing it. Keep a private off-host copy of the encrypted archive and its reported checksum. Keep a recovery copy of the passphrase separately. Verification reads the archive without restoring it.
 
-```sh
-umask 077
-PASSPHRASE_FILE="$HOME/.zero-backup-passphrase"
-test -s "$PASSPHRASE_FILE" || openssl rand -hex 32 > "$PASSPHRASE_FILE"
-chmod 600 "$PASSPHRASE_FILE"
-gpg --batch --yes --pinentry-mode loopback --passphrase-file "$PASSPHRASE_FILE" \
-  --symmetric --cipher-algo AES256 --output "$BACKUP_FILE.gpg" "$BACKUP_FILE"
-sha256sum "$BACKUP_FILE.gpg" > "$BACKUP_FILE.gpg.sha256"
+Only after verifying the target identity separately, test restoration into a designated empty recovery environment. Check the encrypted archive first, then use an authorized recovery connection via libpq settings and restore atomically:
+
+```bash
+set -o pipefail
+gpg --batch --no-symkey-cache --pinentry-mode loopback --passphrase-file "$BACKUP_PASSPHRASE_FILE" \
+  --decrypt -- "$ENCRYPTED_ARCHIVE" |
+  pg_restore --no-password --single-transaction --exit-on-error --no-owner --no-acl --dbname="$VERIFIED_RECOVERY_DATABASE_NAME"
 ```
 
-Copy only the encrypted dump and its checksum off-host; do not store the passphrase beside it. Store database credentials in a protected PostgreSQL password file or secret manager; do not place passwords in shell history or commit them. Restore only into a separate, empty recovery database first:
-
-```sh
-gpg --batch --yes --pinentry-mode loopback --passphrase-file "$PASSPHRASE_FILE" \
-  --output "$BACKUP_FILE.restored.dump" --decrypt "$BACKUP_FILE.gpg"
-pg_restore --exit-on-error --no-owner --no-acl --dbname="$RESTORE_DATABASE_URL" "$BACKUP_FILE.restored.dump"
-rm -f "$BACKUP_FILE.restored.dump"
-```
-
-Verify application readiness and representative records against that recovery database before any controlled cutover. Never use the production database as a restore-test target. The CI workflow now performs a disposable custom-format `pg_dump`/`pg_restore` round trip against its isolated PostgreSQL service; it does not access a production database or prove a provider's backup service.
+Never use the live database as a restore-test target. Verify application readiness and representative project, media and account records before any separate cutover. The existing CI drill uses isolated PostgreSQL fixtures.
 
 ## 6. Free-tier constraints (verify before relying on them)
 

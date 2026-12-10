@@ -1,3 +1,4 @@
+import { ProjectPreflight } from '../src/zero/workspace/ProjectPreflight.tsx';
 import { useGoalHandoff, type GoalHandoff } from '../src/zero/workspace/useGoalHandoff.ts';
 import { classifyZeroTextTask } from '../lib/intelligentModelRouter.ts';
 import { chooseZeroChatModel } from '../server/zeroRouter.ts';
@@ -37,6 +38,7 @@ import {
 
 interface BrainViewProps {
   goalHandoff?: GoalHandoff;
+  automationGoalHandoff?: GoalHandoff;
   initialMessages: ChatMessage[];
   projects: StudioProject[];
   initialRuns: AutomationRun[];
@@ -53,6 +55,7 @@ export function BrainView({
   onUseAsFilmIdea,
   onTaskChange,
   goalHandoff,
+  automationGoalHandoff,
 }: BrainViewProps) {
   const [mode, setMode] = useState<'assistant' | 'web' | 'automation'>(initialMode);
 
@@ -202,15 +205,15 @@ export function BrainView({
   const [researchError, setResearchError] = useState<string | null>(null);
 
   // Automation Engine state
-  const [autoGoal, setAutoGoal] = useState(
-    'Analysiere das Projekt "Schatten über Mitte", prüfe die Szenendauern und die Gesamtlänge und bereite Audio- und Export-Checkliste vor.'
-  );
+  const [autoGoal, setAutoGoal] = useStudioDraft<string>('brain-automation-goal', '');
   const [includeGate, setIncludeGate] = useState(true);
   const [runs, setRuns] = useState<AutomationRun[]>(initialRuns);
   const [autoLoading, setAutoLoading] = useState(false);
   const [autoError, setAutoError] = useState<string | null>(null);
   const [confirmingRunId, setConfirmingRunId] = useState<string | null>(null);
-  useGoalHandoff(goalHandoff, setInput, !chatLoading && !researchLoading && !autoLoading && !webgpuModelLoading);
+  const goalHandoffAvailable = !chatLoading && !researchLoading && !autoLoading && !webgpuModelLoading;
+  useGoalHandoff(goalHandoff, setInput, goalHandoffAvailable);
+  useGoalHandoff(automationGoalHandoff, setAutoGoal, goalHandoffAvailable && !confirmingRunId);
   useEffect(() => {
     onTaskChange?.(webgpuModelLoading ? { state: 'running', label: webgpuProgress?.text || 'Lokales Sprachmodell wird geladen', percent: Math.round((webgpuProgress?.progress || 0) * 100) } : chatLoading || researchLoading || autoLoading ? { state: 'running', label: chatLoading ? 'Antwort wird erstellt' : researchLoading ? 'Recherche läuft' : 'Automation läuft', percent: 0 } : null);
   }, [onTaskChange, webgpuModelLoading, webgpuProgress, chatLoading, researchLoading, autoLoading]);
@@ -954,13 +957,15 @@ export function BrainView({
           <div>
             <h2 className="text-base font-semibold text-white">ZERO AUTOMATION ENGINE</h2>
             <p className="text-xs text-slate-400 mt-1">
-              Zerlegt komplexe Produktionsziele selbstständig in 0 € Arbeitsschritte. Kritische externe Aktionen erfordern ausdrückliche Bestätigung.
+              Erstellt einen Plan aus kostenlosen Arbeitsschritten. Externe Aktionen erfordern eine gesonderte Freigabe.
             </p>
           </div>
 
           <form onSubmit={handleStartAutomation} className="space-y-3">
             <textarea
               rows={2}
+              aria-label="Automatisierungsziel"
+              placeholder="Zum Beispiel einen Ablauf für Projektprüfung, Audio und Export planen"
               value={autoGoal}
               onChange={(e) => setAutoGoal(e.target.value)}
               className="w-full bg-[#090B10] border border-white/[0.1] rounded-xl p-3.5 text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-[#2563EB]"
@@ -982,10 +987,12 @@ export function BrainView({
                 className="min-h-[48px] px-5 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] disabled:opacity-50 text-white text-sm font-medium inline-flex items-center gap-2 transition-colors whitespace-nowrap shrink-0"
               >
                 {autoLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Play className="w-4 h-4" />}
-                Workflow ausführen
+                Workflow planen
               </button>
             </div>
           </form>
+
+          <ProjectPreflight projects={projects} />
 
           {autoError && (
             <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-xs text-rose-300">

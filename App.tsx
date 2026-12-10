@@ -412,7 +412,8 @@ export default function App() {
   }
 
   function openWorkspaceGoal(goal: { destination: GoalDestination; text: string }) {
-    if ((goal.destination === 'director' || goal.destination === 'brain' || goal.destination === 'music') && kernelTasks[goal.destination]?.state === 'running') {
+    const taskSource = goal.destination === 'automation' ? 'brain' : goal.destination;
+    if ((taskSource === 'director' || taskSource === 'brain' || taskSource === 'music') && kernelTasks[taskSource]?.state === 'running') {
       setGoalNotice('Dieses Studio arbeitet noch. Dein Entwurf bleibt unter Erstellen erhalten.');
       return;
     }
@@ -647,6 +648,7 @@ export default function App() {
             <StudioPane label="ZERO Brain" hidden={activeTab !== 'brain' && activeTab !== 'automation'} onFailure={() => setBrainTask(null)}><BrainView
               onTaskChange={setBrainTask}
               goalHandoff={goalFor('brain')}
+              automationGoalHandoff={goalFor('automation')}
               initialMessages={chatMessages}
               projects={projects}
               initialRuns={automationRuns}
