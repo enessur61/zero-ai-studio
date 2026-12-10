@@ -282,6 +282,9 @@ export interface AutomationStep {
   outputSummary?: string;
   artifact?: AutomationArtifact;
   durationMs?: number;
+  checkpointDigest?: string;
+  recoveryAttempts?: 1;
+  failureCode?: 'unavailable' | 'quality' | 'execution' | 'stale-input' | 'invalid-checkpoint';
 }
 
 export interface AutomationRun {
@@ -297,6 +300,7 @@ export interface AutomationRun {
     projectId: string;
     projectVersion: number;
     projectUpdatedAt: string;
+    recoveryVersion?: 1;
     query?: string;
     sharedKnowledge?: { projectId: string; version: number; updatedAt: string };
   };

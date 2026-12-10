@@ -53,6 +53,14 @@ const preferred = chooseZeroChatModel(
 );
 assert.equal(preferred?.modelId, 'gemini-3.6-flash');
 
+const codeModels = [makeModel('gemini-3.8-flash'), { ...makeModel('gemini-3.6-flash'), capabilities: ['Code'] }];
+assert.equal(chooseZeroChatModel(codeModels, budget, undefined, now, 'coding')?.modelId, 'gemini-3.6-flash');
+assert.equal(chooseZeroChatModel(codeModels, budget, undefined, now, 'reasoning')?.modelId, 'gemini-3.8-flash');
+assert.equal(chooseZeroChatModel(codeModels, budget, 'gemini-3.8-flash', now, 'coding')?.modelId, 'gemini-3.8-flash');
+assert.equal(chooseZeroChatModel(codeModels, { ...budget, freeQuotaUsage: {
+  ...budget.freeQuotaUsage, 'gemini-3.6-flash': { ...budget.freeQuotaUsage['gemini-3.6-flash'], exhausted: true },
+} }, undefined, now, 'coding')?.modelId, 'gemini-3.8-flash');
+
 const cloudflareModel = makeModel('cloudflare-glm-4.7-flash');
 cloudflareModel.provider = 'Cloudflare Workers AI';
 cloudflareModel.adapterId = 'cloudflare-workers-ai';

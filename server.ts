@@ -56,7 +56,7 @@ import { isPiperWorkerAllowed } from './server/piperWorkerReadiness.ts';
 import { createApiAuthMiddleware } from './server/apiAuth.ts';
 import { checkZeroGpuQuota, proxyZeroGpuProviderRequest, ZeroGpuProxyError, serializeZeroGpuProxyError, type ZeroGpuProxyInput } from './server/zeroGpuQuota.ts';
 import { confirmAutomationRun, createAutomationRun } from './server/automationPlan.ts';
-import { appendAutomationRun, cancelStudioRun, createProjectReviewScheduler, isPendingProjectReview, prepareProjectReview } from './src/zero/kernel/projectReviewScheduler.ts';
+import { appendAutomationRun, cancelStudioRun, createProjectReviewScheduler, hasVerifiedAdaptiveSceneSound, isPendingProjectReview, prepareProjectReview } from './src/zero/kernel/projectReviewScheduler.ts';
 import { isStudioWorkflowKind } from './src/zero/compiler/projectReviewWorkflow.ts';
 import { knowledgeTopicConflicts, projectResearchQuery, rankKnowledge, researchProjectMemory } from './src/zero/memory/lexicalSearch.ts';
 import { isCurrentKnowledgeReport, knowledgeVersion, knowledgeView, ownsKnowledge, projectKnowledge, readKnowledgeInput, reusableBrainHistory, reviseKnowledge } from './src/zero/memory/knowledgeAccess.ts';
@@ -4139,6 +4139,13 @@ app.get('/api/automation', asyncRoute(async (_req, res) => {
   if (process.env.DATABASE_URL && runs.some(isPendingProjectReview)) wakeProjectReviews();
   res.set('Cache-Control', 'no-store');
   res.json({ runs: runs.map(run => {
+    if (run.execution?.kind === 'scene-sfx-v1' && run.execution.recoveryVersion !== undefined &&
+        run.status === 'abgeschlossen' && !hasVerifiedAdaptiveSceneSound(run)) {
+      return { ...run, status: 'fehler', steps: run.steps.map(step => step.artifact?.format === 'wav'
+        ? { ...step, status: 'fehler', artifact: undefined, failureCode: 'invalid-checkpoint',
+            outputSummary: 'Gespeicherte WAV konnte nicht bestätigt werden. Neuer Auftrag erforderlich.' }
+        : step) };
+    }
     if (!run.execution || !run.steps.some(step => step.artifact?.format === 'txt')) return run;
     const visible = new Map(projectKnowledge(db.memories, db.projects, principal.id, run.execution.projectId)
       .map(entry => [entry.id, knowledgeVersion(entry)]));
@@ -4184,6 +4191,10 @@ app.post('/api/automation/project-review', asyncRoute(async (req, res) => {
   }
   const kind = req.body?.workflow === undefined ? 'project-review-v1' : req.body.workflow;
   if (!isStudioWorkflowKind(kind)) return res.status(400).json({ error: 'Studioablauf ist unbekannt.' });
+  const adaptive = req.body?.adaptive;
+  if (adaptive !== undefined && (kind !== 'scene-sfx-v1' || typeof adaptive !== 'boolean')) {
+    return res.status(400).json({ error: 'Die adaptive Strategie ist nur für Szenengeräusche wählbar.' });
+  }
   const query = projectResearchQuery(req.body?.query);
   if ((kind === 'project-research-v1' && !query) || (kind !== 'project-research-v1' && req.body?.query !== undefined)) {
     return res.status(400).json({ error: 'Die lokale Projektrecherche benötigt einen Suchbegriff mit höchstens 200 Zeichen.' });
@@ -4202,7 +4213,7 @@ app.post('/api/automation/project-review', asyncRoute(async (req, res) => {
     sharedProject = source;
   }
   const run = prepareProjectReview(db.automationRuns, project, principal.id, `review-${randomUUID()}`,
-    new Date().toISOString(), kind, sharedProject, query);
+    new Date().toISOString(), kind, sharedProject, query, adaptive !== false);
   if (!run) return res.status(429).json({ error: 'Die Warteschlange für Studioaufträge ist voll.' });
   if (!db.automationRuns.includes(run)) {
     db.automationRuns = appendAutomationRun(db.automationRuns, run);

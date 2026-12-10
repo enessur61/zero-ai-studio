@@ -235,11 +235,37 @@ test('scene cue workflow renders real PCM, then verifies the saved artifact afte
   const restarted = (await advanceProjectReview(JSON.parse(JSON.stringify(state)), reviewTime))!;
   assert.equal(restarted.status, 'abgeschlossen');
   assert.match(restarted.steps.at(-1)?.outputSummary ?? '', /PCM-Zeitgrenze/);
+  assert.equal(prepareProjectReview([restarted], film, 'admin:primary', 'repeat', reviewTime, 'scene-sfx-v1'), restarted);
+  assert.equal(prepareProjectReview([restarted], film, 'admin:primary', 'opt-out', reviewTime, 'scene-sfx-v1', undefined, undefined, false)?.id, 'opt-out');
+  assert.equal(prepareProjectReview([restarted], { ...film, version: film.version + 1 }, 'admin:primary', 'new-version', reviewTime, 'scene-sfx-v1')?.id, 'new-version');
+  assert.equal(prepareProjectReview([restarted], { ...film, ownerId: 'new-owner' }, 'new-owner', 'new-owner', reviewTime, 'scene-sfx-v1')?.id, 'new-owner');
+  assert.equal(prepareProjectReview([{ ...restarted, id: 'foreign-copy' }], film, 'admin:primary', 'not-reused', reviewTime, 'scene-sfx-v1')?.id, 'not-reused');
+
   const tampered = JSON.parse(JSON.stringify(state));
   const silent = Buffer.from(bytes);
   silent.fill(0, 44);
   tampered.automationRuns[0].steps.find((step: { id: string }) => step.id === 'sfx').artifact.text = silent.toString('base64');
-  assert.equal((await advanceProjectReview(tampered, reviewTime))?.status, 'fehler');
+  const planned = (await advanceProjectReview(tampered, reviewTime))!;
+  assert.equal(planned.status, 'läuft');
+  assert.deepEqual(planned.steps.slice(0, 2), saved.steps.slice(0, 2));
+  assert.equal(planned.steps[2].status, 'wartend');
+  assert.equal(planned.steps[2].recoveryAttempts, 1);
+  assert.equal(planned.steps[2].artifact, undefined);
+  const rendered = (await advanceProjectReview({ ...state, automationRuns: [planned] }, reviewTime))!;
+  assert.deepEqual(rendered.steps[2].artifact, artifact);
+  const recovered = (await advanceProjectReview({ ...state, automationRuns: [rendered] }, reviewTime))!;
+  assert.equal(recovered.status, 'abgeschlossen');
+  assert.equal(recovered.steps[3].checkpointDigest, recovered.steps[2].checkpointDigest);
+
+  const damagedAgain = { ...rendered, steps: rendered.steps.map(step => step.id === 'sfx' ? { ...step, artifact: undefined } : step) };
+  const failed = await advanceProjectReview({ ...state, automationRuns: [damagedAgain] }, reviewTime);
+  assert.equal(failed?.status, 'fehler');
+  assert.equal(failed?.steps[3].failureCode, 'invalid-checkpoint');
+
+  const legacy = { ...saved, execution: { ...saved.execution!, recoveryVersion: undefined }, steps: tampered.automationRuns[0].steps };
+  const rejected = await advanceProjectReview({ ...state, automationRuns: [legacy] }, reviewTime);
+  assert.equal(rejected?.status, 'fehler');
+  assert.equal(rejected?.steps[3].failureCode, 'quality');
 });
 
 test('project research persists only grounded excerpts of the owned project and binds the exact search', async () => {

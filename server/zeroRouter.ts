@@ -39,7 +39,15 @@ export function chooseZeroChatModel(
     return hasCurrentFreeQuota(budget, model.id, today);
   });
 
-  const consideredModelIds = task ? rankZeroTextCandidates(eligible.map(model => model.id), task) : eligible.map(model => model.id);
+  const eligibleIds = eligible.map(model => model.id);
+  let consideredModelIds = task ? rankZeroTextCandidates(eligibleIds, task) : eligibleIds;
+  const codingIds = new Set(eligible.filter(model => task === 'coding' && model.capabilities.includes('Code')).map(model => model.id));
+  if (codingIds.size) {
+    consideredModelIds = [
+      ...consideredModelIds.filter(id => codingIds.has(id)),
+      ...consideredModelIds.filter(id => !codingIds.has(id)),
+    ];
+  }
   if (consideredModelIds.length === 0) return null;
 
   const preferred = requestedModelId && consideredModelIds.includes(requestedModelId) ? requestedModelId : undefined;
@@ -50,7 +58,8 @@ export function chooseZeroChatModel(
       ? 'Angefordertes Modell ist aktiviert, real getestet und innerhalb des Free-Tier-Kontingents.'
       : requestedModelId
         ? 'Angefordertes Modell ist nicht sicher verfügbar; geprüftes kostenloses Ersatzmodell gewählt.'
-        : task ? 'Geprüftes kostenloses Textmodell nach Aufgabenklasse ' + task + ' gewählt.' : 'Bestes verfügbares, real getestetes kostenloses Textmodell nach ZERO CORE Priorität gewählt.',
+        : codingIds.has(selected) ? 'Geprüftes kostenloses Textmodell mit Code-Fähigkeit gewählt.'
+          : task ? 'Geprüftes kostenloses Textmodell nach Aufgabenklasse ' + task + ' gewählt.' : 'Bestes verfügbares, real getestetes kostenloses Textmodell nach ZERO CORE Priorität gewählt.',
     consideredModelIds,
   };
 }

@@ -20,6 +20,11 @@ export interface StudioToolContext {
 }
 
 type ToolResult = { summary: string; artifact?: AutomationArtifact };
+export class StudioToolFailure extends Error {
+  constructor(readonly code: 'unavailable' | 'quality', message: string, cause?: unknown) {
+    super(message, { cause });
+  }
+}
 type Tool = {
   costEur: 0;
   execution: 'local-read';
@@ -135,13 +140,19 @@ const tools = {
       return { summary: `Erstes Einzelgeräusch „${cue.kind}“ als eigenständige WAV-Datei gerendert.`,
         artifact: { format: 'wav', text } };
     }
-    throw new Error('Die bestätigte Projektversion enthält kein Einzelgeräusch.');
+    throw new StudioToolFailure('unavailable', 'Die bestätigte Projektversion enthält kein Einzelgeräusch.');
   }, undefined, 'wav'),
   'evolution.wav-check': localTool(async ({ dependencies }) => {
     const artifact = dependencies?.get('sfx');
-    if (!artifact || artifact.format !== 'wav' || !validStudioArtifact(artifact)) throw new Error('WAV-Ergebnis fehlt.');
+    if (!artifact || artifact.format !== 'wav' || !validStudioArtifact(artifact)) {
+      throw new StudioToolFailure('quality', 'WAV-Ergebnis fehlt oder ist ungültig.');
+    }
     const bytes = Uint8Array.from(atob(artifact.text), char => char.charCodeAt(0));
-    await assertZeroGpuPcmWav(new Blob([bytes], { type: 'audio/wav' }), 2, 'WAV-Signal konnte nicht bestätigt werden.', true);
+    try {
+      await assertZeroGpuPcmWav(new Blob([bytes], { type: 'audio/wav' }), 2, 'WAV-Signal konnte nicht bestätigt werden.', true);
+    } catch (error) {
+      throw new StudioToolFailure('quality', 'WAV-Signal konnte nicht bestätigt werden.', error);
+    }
     return { summary: 'WAV-Container, PCM-Zeitgrenze und hörbares Signal geprüft.' };
   }),
   'evolution.review': localTool(() =>
@@ -179,11 +190,11 @@ export async function executeStudioTool(id: StudioToolId, input: StudioToolConte
   const tool = isStudioTool(id) ? tools[id] : undefined;
   if (!tool || tool.costEur !== 0 || tool.execution !== 'local-read' || input.project.ownerId !== input.principalId ||
       (input.sharedProject && input.sharedProject.ownerId !== input.principalId) || !tool.available(input)) {
-    throw new Error('Das lokale Werkzeug ist für diesen Auftrag gesperrt.');
+    throw new StudioToolFailure('unavailable', 'Das lokale Werkzeug ist für diesen Auftrag gesperrt.');
   }
   const result = await tool.run(input);
   if (!result.summary.trim() || result.summary.length > 500 || (result.artifact !== undefined && !studioToolAcceptsArtifact(id, result.artifact))) {
-    throw new Error('Werkzeugergebnis konnte nicht bestätigt werden.');
+    throw new StudioToolFailure('quality', 'Werkzeugergebnis konnte nicht bestätigt werden.');
   }
   return result;
 }

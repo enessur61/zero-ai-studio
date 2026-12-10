@@ -1,6 +1,7 @@
-import type { AutomationArtifact, AutomationRun, MemoryEntry, StudioProject, StudioWorkflowKind } from '../../types/zero.ts';
+import { createHash } from 'node:crypto';
+import type { AutomationArtifact, AutomationRun, AutomationStep, MemoryEntry, StudioProject, StudioWorkflowKind } from '../../types/zero.ts';
 import { compileStudioWorkflow, isStudioWorkflowKind, studioWorkflowLabels } from '../compiler/projectReviewWorkflow.ts';
-import { executeStudioTool, studioToolAcceptsArtifact } from '../intelligence/studioToolEngine.ts';
+import { executeStudioTool, studioToolAcceptsArtifact, StudioToolFailure } from '../intelligence/studioToolEngine.ts';
 
 import { projectResearchQuery } from '../memory/lexicalSearch.ts';
 
@@ -12,6 +13,26 @@ type ReviewState = {
 
 const MAX_PENDING = 8;
 const WAVE_SIZE = 2;
+
+function sceneSoundDigest(run: AutomationRun, artifact: AutomationArtifact): string {
+  const { ownerId, projectId, projectVersion, projectUpdatedAt } = run.execution!;
+  return createHash('sha256')
+    .update(JSON.stringify(['scene-sfx-v1/recovery-1', run.id, ownerId, projectId, projectVersion, projectUpdatedAt]))
+    .update(artifact.text)
+    .digest('hex');
+}
+
+function confirmedSceneSound(run: AutomationRun, step: AutomationStep): boolean {
+  return studioToolAcceptsArtifact('audio.scene-sfx', step.artifact) &&
+    step.checkpointDigest === sceneSoundDigest(run, step.artifact);
+}
+
+export function hasVerifiedAdaptiveSceneSound(run: AutomationRun): boolean {
+  if (run.status !== 'abgeschlossen' || run.execution?.kind !== 'scene-sfx-v1' || run.execution.recoveryVersion !== 1) return false;
+  const source = run.steps.find(step => step.id === 'sfx' && step.module === 'audio.scene-sfx' && step.status === 'erfolgreich');
+  const review = run.steps.find(step => step.id === 'verify' && step.module === 'evolution.wav-check' && step.status === 'erfolgreich');
+  return Boolean(source && review?.checkpointDigest === source.checkpointDigest && confirmedSceneSound(run, source));
+}
 
 export function isPendingProjectReview(run: AutomationRun): boolean {
   return isStudioWorkflowKind(run.execution?.kind) && (run.status === 'geplant' || run.status === 'läuft');
@@ -26,7 +47,7 @@ export function appendAutomationRun(runs: readonly AutomationRun[], run: Automat
 
 export function prepareProjectReview(
   runs: readonly AutomationRun[], project: StudioProject, ownerId: string, id: string, now: string,
-  kind: StudioWorkflowKind = 'project-review-v1', sharedProject?: StudioProject, query?: string,
+  kind: StudioWorkflowKind = 'project-review-v1', sharedProject?: StudioProject, query?: string, adaptive = true,
 ): AutomationRun | undefined {
   if (project.ownerId !== ownerId || !isStudioWorkflowKind(kind) || (sharedProject &&
       (sharedProject.ownerId !== ownerId || sharedProject.id === project.id || kind !== 'film-delivery-v1'))) return undefined;
@@ -35,13 +56,17 @@ export function prepareProjectReview(
   const sharedKnowledge = sharedProject && {
     projectId: sharedProject.id, version: sharedProject.version, updatedAt: sharedProject.updatedAt,
   };
-  const existing = runs.find(run => isPendingProjectReview(run) &&
-    run.execution?.ownerId === ownerId && run.execution.projectId === project.id &&
+  const sameRequest = (run: AutomationRun) => run.execution?.ownerId === ownerId && run.execution.projectId === project.id &&
     run.execution.projectVersion === project.version && run.execution.projectUpdatedAt === project.updatedAt &&
     run.execution.kind === kind && run.execution.query === confirmedQuery && run.execution.sharedKnowledge?.projectId === sharedKnowledge?.projectId &&
     run.execution.sharedKnowledge?.version === sharedKnowledge?.version &&
-    run.execution.sharedKnowledge?.updatedAt === sharedKnowledge?.updatedAt);
+    run.execution.sharedKnowledge?.updatedAt === sharedKnowledge?.updatedAt;
+  const existing = runs.find(run => isPendingProjectReview(run) && sameRequest(run));
   if (existing) return existing;
+  if (adaptive && kind === 'scene-sfx-v1') {
+    const reusable = runs.find(run => sameRequest(run) && hasVerifiedAdaptiveSceneSound(run));
+    if (reusable) return reusable;
+  }
   if (runs.filter(isPendingProjectReview).length >= MAX_PENDING) return undefined;
   return {
     id,
@@ -53,6 +78,7 @@ export function prepareProjectReview(
       ...(sharedKnowledge && { sharedKnowledge }),
       ...(confirmedQuery && { query: confirmedQuery }),
       projectVersion: project.version, projectUpdatedAt: project.updatedAt,
+      ...(adaptive && kind === 'scene-sfx-v1' && { recoveryVersion: 1 }),
     },
     steps: compileStudioWorkflow(kind, Boolean(sharedKnowledge)).map(step => ({
       id: step.id, title: step.title, module: step.module,
@@ -73,16 +99,20 @@ export async function advanceProjectReview(state: ReviewState, now: string): Pro
   const sharedProject = grant && state.projects.find(candidate => candidate.id === grant.projectId &&
     candidate.id !== submitted.projectId && candidate.ownerId === submitted.ownerId &&
     candidate.version === grant.version && candidate.updatedAt === grant.updatedAt);
-  const closeWithFailure = (reason: string): AutomationRun => ({
+  const closeWithFailure = (reason: string, failureCode: AutomationStep['failureCode']): AutomationRun => ({
     ...run, status: 'fehler', finishedAt: now,
     steps: run.steps.map(step => step.status === 'erfolgreich' || step.status === 'fehler' ? step :
-      { ...step, status: 'fehler', outputSummary: reason }),
+      { ...step, status: 'fehler', outputSummary: reason, failureCode }),
   });
   if (grant && (submitted.kind !== 'film-delivery-v1' || !sharedProject)) {
-    return closeWithFailure('Der freigegebene Wissensstand ist nicht mehr verfügbar.');
+    return closeWithFailure('Der freigegebene Wissensstand ist nicht mehr verfügbar.', 'stale-input');
   }
   if (submitted.kind === 'project-research-v1' && (!submitted.query || projectResearchQuery(submitted.query) !== submitted.query)) {
-    return closeWithFailure('Der freigegebene Suchbegriff ist ungültig.');
+    return closeWithFailure('Der freigegebene Suchbegriff ist ungültig.', 'invalid-checkpoint');
+  }
+  const adaptive = submitted.kind === 'scene-sfx-v1' && submitted.recoveryVersion === 1;
+  if (submitted.recoveryVersion !== undefined && !adaptive) {
+    return closeWithFailure('Die gespeicherte Wiederaufnahmeversion ist unbekannt.', 'invalid-checkpoint');
   }
   const workflow = compileStudioWorkflow(submitted.kind, Boolean(grant));
   const validSteps = run.steps.length === workflow.length &&
@@ -90,20 +120,38 @@ export async function advanceProjectReview(state: ReviewState, now: string): Pro
       const step = run.steps[index];
       return step?.id === contract.id && step.module === contract.module && !step.requiresConfirmation &&
         (step.status === 'wartend' || step.status === 'erfolgreich') &&
-        (step.artifact === undefined || (step.status === 'erfolgreich' && studioToolAcceptsArtifact(contract.module, step.artifact)));
+        (step.recoveryAttempts === undefined || (adaptive && contract.id === 'sfx' && step.recoveryAttempts === 1)) &&
+        (step.artifact === undefined || (step.status === 'erfolgreich' &&
+          ((adaptive && contract.id === 'sfx') || studioToolAcceptsArtifact(contract.module, step.artifact))));
     });
-  if (!validSteps) return closeWithFailure('Gespeicherter Prüfablauf ist ungültig.');
-  if (!project) return closeWithFailure('Die bestätigte Projektversion ist nicht mehr verfügbar.');
+  if (!validSteps) return closeWithFailure('Gespeicherter Prüfablauf ist ungültig.', 'invalid-checkpoint');
+  if (!project) return closeWithFailure('Die bestätigte Projektversion ist nicht mehr verfügbar.', 'stale-input');
 
   const completed = new Set(run.steps.filter(step => step.status === 'erfolgreich').map(step => step.id));
   if (workflow.some(step => completed.has(step.id) && step.dependsOn.some(id => !completed.has(id)))) {
-    return closeWithFailure('Gespeicherte Prüfergebnisse verletzen die Abhängigkeiten.');
+    return closeWithFailure('Gespeicherte Prüfergebnisse verletzen die Abhängigkeiten.', 'invalid-checkpoint');
+  }
+  const sfx = adaptive ? run.steps.find(step => step.id === 'sfx' && step.status === 'erfolgreich') : undefined;
+  if (sfx && !confirmedSceneSound(run, sfx)) {
+    if (sfx.recoveryAttempts || completed.has('verify')) {
+      const failed = closeWithFailure('WAV-Prüfpunkt beschädigt. Keine weitere automatische Reparatur.', 'invalid-checkpoint');
+      return { ...failed, steps: failed.steps.map(step => step === sfx ? {
+        ...step, status: 'fehler', artifact: undefined, checkpointDigest: undefined, failureCode: 'invalid-checkpoint',
+        outputSummary: 'Beschädigter WAV-Prüfpunkt verworfen.',
+      } : step) };
+    }
+    return { ...run, status: 'läuft', steps: run.steps.map(step => step === sfx ? {
+      ...step, status: 'wartend', artifact: undefined, checkpointDigest: undefined, durationMs: undefined,
+      recoveryAttempts: 1, outputSummary: 'WAV-Prüfpunkt beschädigt. Einmalige lokale Neuerstellung eingeplant.',
+    } : step) };
   }
   const ready = workflow.filter(step => !completed.has(step.id) &&
     step.dependsOn.every(id => completed.has(id))).slice(0, WAVE_SIZE);
-  if (!ready.length) return closeWithFailure('Für den Prüfablauf ist kein ausführbarer Schritt verfügbar.');
+  if (!ready.length) return closeWithFailure('Für den Prüfablauf ist kein ausführbarer Schritt verfügbar.', 'invalid-checkpoint');
 
   const outcomes = await Promise.all(ready.map(async step => {
+    const started = performance.now();
+    const elapsed = () => Math.round(performance.now() - started);
     try {
       const dependencies = new Map<string, AutomationArtifact>();
       for (const id of step.dependsOn) {
@@ -114,10 +162,18 @@ export async function advanceProjectReview(state: ReviewState, now: string): Pro
         principalId: submitted.ownerId, project, sharedProject, memories: state.memories, projects: state.projects,
         query: submitted.query, dependencies,
       });
-      return { id: step.id, status: 'erfolgreich' as const, outputSummary: result.summary,
+      const checkpointDigest = adaptive && step.id === 'sfx' && result.artifact
+        ? sceneSoundDigest(run, result.artifact)
+        : step.id === 'verify' ? sfx?.checkpointDigest : undefined;
+      return { id: step.id, status: 'erfolgreich' as const, outputSummary: result.summary, durationMs: elapsed(),
+        ...(checkpointDigest && { checkpointDigest }),
         ...(result.artifact && { artifact: result.artifact }) };
-    } catch {
-      return { id: step.id, status: 'fehler' as const, outputSummary: 'Der gespeicherte Projektstand konnte in diesem Schritt nicht geprüft werden.' };
+    } catch (error) {
+      const failureCode = error instanceof StudioToolFailure ? error.code : 'execution' as const;
+      return { id: step.id, status: 'fehler' as const, durationMs: elapsed(), failureCode,
+        outputSummary: failureCode === 'unavailable' ? 'Kein freigegebenes lokales Werkzeug oder geeignetes Eingabemedium verfügbar.'
+          : failureCode === 'quality' ? 'Werkzeugergebnis hat die Qualitätsprüfung nicht bestanden.'
+          : 'Der gespeicherte Projektstand konnte in diesem Schritt nicht geprüft werden.' };
     }
   }));
 
