@@ -259,17 +259,17 @@ try {
   }, memoryTitle);
   assert.ok(memoryPayload?.id, 'The memory created from the UI must be persisted by the API');
   createdMemoryId = memoryPayload.id;
-  await studio.getByPlaceholder('Semantische Suche in allen Erinnerungen...').fill('zero-browser-e2e-local-search-fixture');
+  await studio.getByPlaceholder('Erinnerungen lokal durchsuchen...').fill('zero-browser-e2e-local-search-fixture');
   await studio.getByRole('button', { name: 'Suchen', exact: true }).click();
   await studio.getByRole('heading', { name: memoryTitle, exact: true }).waitFor();
-  await studio.getByRole('heading', { name: memoryTitle, exact: true }).locator('xpath=../..').getByRole('button', { name: 'Eintrag löschen' }).click();
+  await studio.getByRole('heading', { name: memoryTitle, exact: true }).locator('xpath=../..').getByRole('button', { name: 'Eintrag widerrufen' }).click();
   await studio.getByRole('heading', { name: memoryTitle, exact: true }).waitFor({ state: 'detached' });
   createdMemoryId = null;
 
   // Automation: verify the real editor and run history load; do not start a workflow.
   await openStudio('AUTOMATION', 'ZERO BRAIN & Intelligence');
   await studio.getByRole('heading', { name: 'ZERO AUTOMATION ENGINE', exact: true }).waitFor();
-  await studio.getByRole('button', { name: 'Workflow ausführen', exact: true }).waitFor();
+  await studio.getByRole('button', { name: 'Workflow planen', exact: true }).waitFor();
 
   assert.deepEqual(providerRequests, [], 'Browser E2E must not invoke AI providers, cloud inference, or GPU jobs');
   assert.deepEqual(pageErrors, [], 'No uncaught browser runtime errors are allowed during studio navigation');

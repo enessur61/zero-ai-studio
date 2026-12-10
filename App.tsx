@@ -757,7 +757,8 @@ export default function App() {
           {activeTab === 'memory' && (
             <StudioPane label="Bibliothek"><MemoryView
               memories={memories}
-              onMemoryAdded={(entry) => setMemories((prev) => [entry, ...prev])}
+              projects={projects}
+              onMemoryAdded={(entry) => setMemories((prev) => [entry, ...prev.filter(item => item.id !== entry.id)])}
               onMemoryDeleted={(id) =>
                 setMemories((prev) => prev.filter((item) => item.id !== id))
               }

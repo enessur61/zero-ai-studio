@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict';
 import { confirmAutomationRun, createAutomationRun } from '../server/automationPlan.ts';
 import { test } from 'node:test';
-import type { FilmScene, MemoryEntry, StudioProject } from '../src/types/zero.ts';
+import type { FilmScene, MemoryEntry, ProjectSnapshot, StudioProject } from '../src/types/zero.ts';
 import { advanceProjectReview, appendAutomationRun, cancelStudioRun, createProjectReviewScheduler, prepareProjectReview } from '../src/zero/kernel/projectReviewScheduler.ts';
 import { compileStudioSteps } from '../src/zero/compiler/projectReviewWorkflow.ts';
 import { executeStudioTool, isStudioTool, type StudioToolId } from '../src/zero/intelligence/studioToolEngine.ts';
+import { isCurrentKnowledgeReport, knowledgeView, ownsKnowledge, projectKnowledge, readKnowledgeInput, reusableBrainHistory, reviseKnowledge } from '../src/zero/memory/knowledgeAccess.ts';
+import { knowledgeTopicConflicts, researchProjectMemory } from '../src/zero/memory/lexicalSearch.ts';
+import { forkProjectSnapshot } from '../server/projectSnapshotFork.ts';
 
 const reviewTime = '2026-12-10T10:00:00Z';
 const reviewProject = {
@@ -254,4 +257,82 @@ test('project research persists only grounded excerpts of the owned project and 
   assert.equal(done.steps[0].artifact?.format, 'txt');
   assert.match(done.steps[0].artifact?.text ?? '', /Filmmotiv \[m1\]\nDer Zug wartet im Regen/);
   assert.doesNotMatch(done.steps[0].artifact?.text ?? '', /Fremder Zug|Globale Zugnotiz/);
+});
+
+test('owned knowledge supports bounded version history, safe revision restore and explicit project access', () => {
+  const owner = 'admin:primary';
+  const source = { ...reviewProject, id: 'source' };
+  const receiver = { ...reviewProject, id: 'receiver' };
+  const foreign = { ...reviewProject, id: 'foreign', ownerId: 'other-owner' };
+  const projects = [source, receiver, foreign];
+  const base = { id: 'note', ownerId: owner, title: 'Mantel', content: 'Der Mantel ist blau.',
+    type: 'style' as const, tags: ['farbe'], projectId: source.id, version: 1, createdAt: reviewTime, updatedAt: reviewTime };
+  const draft = { ...base, topic: 'mantel', source: { label: 'Kostümakte', url: 'https://example.test/wardrobe' }, sharedProjectIds: [receiver.id] };
+  assert.equal(ownsKnowledge(base, 'other-owner', projects), false);
+  assert.equal(readKnowledgeInput({ ...draft, sharedProjectIds: [foreign.id] }, [], projects, owner, source.id), undefined);
+  assert.equal(readKnowledgeInput({ ...draft, source: { label: 'No', url: 'javascript:alert(1)' } }, [], projects, owner, source.id), undefined);
+  const fields = readKnowledgeInput(draft, [], projects, owner, source.id)!;
+  const newer = reviseKnowledge(base, fields, owner, reviewTime);
+  assert.equal(newer.version, 2);
+  assert.equal(newer.revisions?.[0].version, 1);
+  assert.deepEqual(knowledgeView(newer).revisionHistory?.map(item => item.version), [1]);
+  assert.equal(knowledgeView(newer).revisions, undefined);
+  assert.deepEqual(projectKnowledge([newer], projects, owner, receiver.id), [newer]);
+  assert.deepEqual(projectKnowledge([newer], projects, owner, foreign.id), []);
+  const report = { format: 'txt' as const, text: 'owned', memoryRefs: [{ id: base.id, version: 2 }] };
+  assert.equal(isCurrentKnowledgeReport(report, new Map([[base.id, 2]])), true);
+  assert.equal(isCurrentKnowledgeReport(report, new Map([[base.id, 3]])), false);
+  assert.equal(isCurrentKnowledgeReport({ format: 'txt', text: 'legacy' }, new Map()), false);
+  const next = reviseKnowledge(newer, { ...fields, content: 'Der Mantel ist rot.', sharedProjectIds: [] }, owner, reviewTime);
+  assert.deepEqual(projectKnowledge([next], projects, owner, receiver.id), []);
+  assert.deepEqual(projectKnowledge([{ ...newer, revokedAt: reviewTime }], projects, owner, receiver.id), []);
+  assert.deepEqual([...knowledgeTopicConflicts([newer, { ...next, id: 'red' }])], ['note', 'red']);
+});
+
+test('one-hop research reuses only links that are in the approved context and cites each revision', () => {
+  const direct = { id: 'origin', title: 'Zugnotiz', content: 'Zug', relatedIds: ['allowed', 'private'],
+    tags: [], version: 3 } as MemoryEntry;
+  const allowed = { id: 'allowed', title: 'Bahnsteig', content: 'Gleis elf', tags: [], version: 2 } as MemoryEntry;
+  const duplicate = { ...direct, id: 'older', version: 1 };
+  const report = researchProjectMemory([direct, duplicate, allowed], 'Zug', 3);
+  assert.match(report.text, /Gleis elf\nRevision 2\nVerknüpft über \[origin\]/);
+  assert.doesNotMatch(report.text, /\[private\]|\[older\]/);
+  assert.deepEqual(report.memoryRefs, [{ id: 'origin', version: 3 }, { id: 'allowed', version: 2 }]);
+});
+
+test('Time Machine forks the prior plan without modifying the original or copying execution consent and media', () => {
+  const original = {
+    ...reviewProject, directorMode: 'ltx-full', directorVoice: 'gemini', snapshots: [],
+  } as StudioProject;
+  const scene = {
+    ...reviewProject.scenes[0], imageUrl: 'data:image/png;base64,AAAA',
+    audioDataUrl: 'data:audio/wav;base64,AAAA', videoUrl: 'blob:example',
+    speechTurns: [{ speakerId: 'mara', text: 'Los.', audioAssetId: 'prior-take' }],
+  };
+  const snapshot = {
+    id: 'before', version: 2, state: { title: 'Älterer Schnitt', scenes: [scene], assets: [], characterIds: ['mara'], targetDurationSec: 8 },
+  } as unknown as ProjectSnapshot;
+  assert.equal(forkProjectSnapshot(original, snapshot, 'other-owner', 'new', 'initial', reviewTime), undefined);
+  const alternative = forkProjectSnapshot(original, snapshot, 'admin:primary', 'new', 'initial', reviewTime)!;
+  assert.equal(alternative.id, 'new');
+  assert.equal(alternative.version, 1);
+  assert.equal(alternative.directorInput, undefined);
+  assert.equal(alternative.directorVoice, undefined);
+  assert.equal(alternative.scenes[0].imageUrl, undefined);
+  assert.equal(alternative.scenes[0].audioDataUrl, undefined);
+  assert.equal(alternative.scenes[0].speechTurns?.[0].audioAssetId, undefined);
+  assert.equal(alternative.forkedFrom?.version, 2);
+  assert.equal(snapshot.state?.scenes[0].imageUrl, scene.imageUrl);
+  assert.equal(original.version, 3);
+});
+
+
+test('chat context excludes old unscoped transcripts and prior answers derived from revocable notes', () => {
+  const older = { id: 'legacy', role: 'assistant' as const, content: 'legacy', timestamp: reviewTime };
+  const safe = { ...older, id: 'own', ownerId: 'admin:primary', projectId: reviewProject.id };
+  const derived = { ...safe, id: 'derived', memoryContextUsed: true as const };
+  const foreign = { ...safe, id: 'foreign', ownerId: 'other-owner' };
+  const unrelated = { ...safe, id: 'no-project', projectId: undefined };
+  assert.deepEqual(reusableBrainHistory([older, safe, derived, foreign, unrelated],
+    [reviewProject], 'admin:primary', reviewProject.id), [safe]);
 });

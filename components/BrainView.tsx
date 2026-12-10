@@ -80,6 +80,7 @@ export function BrainView({
   const [selectedModel, setSelectedModel] = useState<string>('auto');
   const [useWebSearch, setUseWebSearch] = useState(false);
   const [selectedProjectId, setSelectedProjectId] = useState('');
+  const [useProjectMemory, setUseProjectMemory] = useState(false);
   const [chatLoading, setChatLoading] = useState(false);
   const [chatError, setChatError] = useState<string | null>(null);
   const [nativeDiagnostics, setNativeDiagnostics] = useState<CoreMLBridgeResponse | null>(null);
@@ -293,6 +294,8 @@ export function BrainView({
     if (!input.trim() || chatLoading) return;
     setChatError(null);
     const promptText = input.trim();
+    const includeKnowledge = useProjectMemory && Boolean(selectedProjectId);
+    setUseProjectMemory(false);
     const pendingId = `msg-pending-${Date.now()}`;
     const pendingTimestamp = new Date().toISOString();
     // Show the user's message immediately; do not wait for the model/server.
@@ -410,6 +413,7 @@ export function BrainView({
             ...(selectedModel === 'auto' ? {} : { modelId: selectedModel }),
             useWebSearch,
             projectId: selectedProjectId,
+            ...(includeKnowledge && { useProjectMemory: true }),
           }),
           }
         );
@@ -697,7 +701,7 @@ export function BrainView({
 
               <select
                 value={selectedProjectId}
-                onChange={(e) => setSelectedProjectId(e.target.value)}
+                onChange={(e) => { setSelectedProjectId(e.target.value); setUseProjectMemory(false); }}
                 className="min-h-[44px] w-full min-w-0 max-w-full bg-[#090B10] border border-white/[0.1] rounded-lg px-3 text-xs text-slate-200 focus:outline-none focus:border-[#2563EB] sm:w-auto sm:max-w-full sm:flex-1"
               >
                 <option value="">Kein Projektkontext</option>
@@ -707,6 +711,11 @@ export function BrainView({
                   </option>
                 ))}
               </select>
+              {selectedProjectId && <label className="flex items-center gap-2 text-xs text-slate-300">
+                <input type="checkbox" checked={useProjectMemory}
+                  onChange={event => setUseProjectMemory(event.target.checked)} />
+                Passende Projektnotizen bei dieser Anfrage an das Modell übergeben
+              </label>}
 
               <button
                 type="button"
@@ -1063,9 +1072,13 @@ export function BrainView({
                           <p className="text-slate-400 mt-0.5">{st.outputSummary}</p>
                           {run.status === 'abgeschlossen' && run.execution && st.status === 'erfolgreich' && st.artifact &&
                             <button type="button" className="zero-action mt-2 rounded-lg bg-slate-700 px-3 text-xs text-white"
-                              onClick={() => {
-                                try { saveStudioArtifact(st.artifact!, run.goal); }
-                                catch (error) { setAutoError(getAutomationActionError(error, 'Ergebnis konnte nicht gespeichert werden.')); }
+                              onClick={async () => {
+                                try {
+                                  const artifact = st.artifact?.format === 'txt'
+                                    ? (await apiRequest<{ artifact: AutomationArtifact }>(`/api/automation/${run.id}/knowledge-report`)).artifact
+                                    : st.artifact;
+                                  if (artifact) saveStudioArtifact(artifact, run.goal);
+                                } catch (error) { setAutoError(getAutomationActionError(error, 'Ergebnis konnte nicht gespeichert werden.')); }
                               }}>
                               {{ srt: 'SRT-Entwurf speichern', wav: 'WAV-Geräusch speichern', txt: 'Recherchebericht speichern' }[st.artifact.format]}
                             </button>}

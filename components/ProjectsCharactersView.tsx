@@ -325,6 +325,25 @@ export function ProjectsCharactersView({
                           {restoringSnapshotId === snapshot.id ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RotateCcw className="w-3.5 h-3.5" />}
                           {snapshot.state ? 'Wiederherstellen' : 'Nur Info'}
                         </button>
+                        {snapshot.state && <button type="button" disabled={Boolean(restoringSnapshotId)}
+                          className="min-h-[34px] px-3 rounded-lg bg-white/[0.06] text-xs text-white disabled:opacity-40"
+                          title="Nur den Projektplan übernehmen. Archivmedien bleiben im Original."
+                          onClick={async () => {
+                            if (restoringSnapshotId) return;
+                            setRestoringSnapshotId(snapshot.id);
+                            setSnapshotError(null);
+                            try {
+                              const { project } = await apiRequest<{ project: StudioProject }>(
+                                `/api/projects/${p.id}/snapshots/${snapshot.id}/fork`, { method: 'POST' });
+                              onProjectCreated(project);
+                            } catch (error) {
+                              setSnapshotError(getProjectActionError(error, 'Alternative konnte nicht angelegt werden.'));
+                            } finally {
+                              setRestoringSnapshotId(null);
+                            }
+                          }}>
+                          Alternative anlegen
+                        </button>}
                       </div>
                     ))}
                     {snapshotError && <p role="alert" className="text-xs text-rose-300">{snapshotError}</p>}

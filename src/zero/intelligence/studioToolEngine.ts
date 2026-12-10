@@ -5,6 +5,7 @@ import { createVideoFramePlan, VIDEO_EXPORT_FPS } from '../../../lib/videoFrameP
 import { buildVideoSubtitleCues, videoSubtitlesToSrt } from '../../../lib/videoSubtitles.ts';
 import { audioBufferToWavBlob } from '../../../lib/localAudioSynth.ts';
 import { assertZeroGpuPcmWav } from '../../../lib/zeroGpuContracts.ts';
+import { projectKnowledge, ownsKnowledge } from '../memory/knowledgeAccess.ts';
 import { projectResearchQuery, researchProjectMemory } from '../memory/lexicalSearch.ts';
 import type { AutomationArtifact, MemoryEntry, StudioProject } from '../../types/zero.ts';
 
@@ -12,6 +13,7 @@ export interface StudioToolContext {
   principalId: string;
   project: StudioProject;
   memories: readonly MemoryEntry[];
+  projects?: readonly StudioProject[];
   sharedProject?: StudioProject;
   query?: string;
   dependencies?: ReadonlyMap<string, AutomationArtifact>;
@@ -48,10 +50,12 @@ const tools = {
     }
     return { summary: `Medieneinträge · Bilder ${counts.image} · Audio ${counts.audio} · Musik ${counts.music} · Video ${counts.video}.` };
   }),
-  'memory.project': localTool(({ project, memories }) =>
-    ({ summary: `${memories.filter(entry => entry.projectId === project.id).length} Wissenseinträge zu diesem Projekt.` })),
-  'memory.shared': localTool(({ sharedProject, memories }) => {
-    const approved = memories.filter(entry => entry.projectId === sharedProject?.id);
+  'memory.project': localTool(({ project, memories, principalId, projects = [project] }) =>
+    ({ summary: `${memories.filter(entry => entry.projectId === project.id && !entry.revokedAt &&
+      ownsKnowledge(entry, principalId, projects)).length} Wissenseinträge zu diesem Projekt.` })),
+  'memory.shared': localTool(({ sharedProject, memories, principalId, projects = [] }) => {
+    const approved = memories.filter(entry => entry.projectId === sharedProject?.id && !entry.revokedAt &&
+      ownsKnowledge(entry, principalId, projects));
     const types = new Set(approved.map(entry => entry.type));
     return { summary: `Freigegebener Kontext · Wissenseinträge ${approved.length} · Wissensarten ${types.size}.` };
   }, ({ sharedProject }) => Boolean(sharedProject)),
@@ -109,11 +113,12 @@ const tools = {
       artifact: { format: 'srt', text: videoSubtitlesToSrt(cues, VIDEO_EXPORT_FPS) },
     };
   }, undefined, 'srt'),
-  'memory.research': localTool(({ project, memories, query }) => {
+  'memory.research': localTool(({ project, principalId, projects = [project], memories, query }) => {
     const confirmed = projectResearchQuery(query);
     if (!confirmed) throw new Error('Suchbegriff für das Projekt fehlt.');
-    return { summary: 'Lokale Notizen durchsucht. Trefferbericht enthält Quellkennungen.',
-      artifact: { format: 'txt', text: researchProjectMemory(memories, project.id, confirmed) } };
+    const report = researchProjectMemory(projectKnowledge(memories, projects, principalId, project.id), confirmed);
+    return { summary: 'Berechtigtes Projektwissen durchsucht. Der Bericht enthält belegte Ausschnitte.',
+      artifact: { format: 'txt', ...report } };
   }, ({ query }) => Boolean(projectResearchQuery(query)), 'txt'),
   'audio.scene-sfx': localTool(async ({ project }) => {
     // Reuse the production compositor's authored cue parser and deterministic PCM source.
@@ -153,7 +158,10 @@ export function isStudioTool(id: unknown): id is StudioToolId {
 
 export function validStudioArtifact(artifact: unknown): artifact is AutomationArtifact {
   if (!artifact || typeof artifact !== 'object') return false;
-  const { text, format } = artifact as Partial<AutomationArtifact>;
+  const { text, format, memoryRefs } = artifact as Partial<AutomationArtifact>;
+  if (memoryRefs !== undefined && (format !== 'txt' || !Array.isArray(memoryRefs) || memoryRefs.length > 5 ||
+      memoryRefs.some(ref => !ref || typeof ref.id !== 'string' || ref.id.length > 128 ||
+        !Number.isSafeInteger(ref.version) || ref.version < 1))) return false;
   if (typeof text !== 'string') return false;
   if (format === 'wav') return text.length <= 72 * 1024 && text.startsWith('UklGR') &&
     text.length % 4 === 0 && /^[A-Za-z0-9+/]+={0,2}$/u.test(text);

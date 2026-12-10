@@ -92,7 +92,21 @@ export type MemoryType =
   | 'preference'
   | 'character'
   | 'knowledge'
-  | 'production';
+  | 'production'
+  | 'series'
+  | 'style'
+  | 'workflow';
+
+export interface MemoryRevision {
+  version: number;
+  title: string;
+  content: string;
+  tags: string[];
+  source?: { label: string; url?: string };
+  topic?: string;
+  relatedIds?: string[];
+  updatedAt: string;
+}
 
 export interface MemoryEntry {
   id: string;
@@ -101,6 +115,15 @@ export interface MemoryEntry {
   content: string;
   tags: string[];
   projectId?: string;
+  ownerId?: string;
+  version?: number;
+  revokedAt?: string;
+  source?: MemoryRevision['source'];
+  topic?: string;
+  relatedIds?: string[];
+  sharedProjectIds?: string[];
+  revisions?: MemoryRevision[];
+  revisionHistory?: Array<Pick<MemoryRevision, 'version' | 'updatedAt'>>;
   embedding?: number[];
   createdAt: string;
   updatedAt: string;
@@ -198,6 +221,7 @@ export interface ProjectSnapshot {
 }
 
 export interface StudioProject {
+  forkedFrom?: { projectId: string; snapshotId: string; version: number };
   /** Original director input, immutable after creation; legacy episodes may lack it. */
   directorInput?: import('../../lib/directorProjectForm.ts').DirectorSavedInput;
   productionSpecification?: import('../../lib/productionSpecification.ts').ProductionSpecification;
@@ -228,6 +252,9 @@ export interface StudioProject {
 
 export interface ChatMessage {
   id: string;
+  ownerId?: string;
+  projectId?: string;
+  memoryContextUsed?: true;
   role: 'user' | 'assistant' | 'system';
   content: string;
   modelUsed?: string;
@@ -242,6 +269,7 @@ export type StudioWorkflowKind = 'project-review-v1' | 'film-delivery-v1' | 'spe
 export interface AutomationArtifact {
   format: 'srt' | 'txt' | 'wav';
   text: string;
+  memoryRefs?: Array<{ id: string; version: number }>;
 }
 
 export interface AutomationStep {

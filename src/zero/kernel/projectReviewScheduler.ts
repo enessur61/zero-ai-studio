@@ -111,7 +111,7 @@ export async function advanceProjectReview(state: ReviewState, now: string): Pro
         if (artifact) dependencies.set(id, artifact);
       }
       const result = await executeStudioTool(step.module, {
-        principalId: submitted.ownerId, project, sharedProject, memories: state.memories,
+        principalId: submitted.ownerId, project, sharedProject, memories: state.memories, projects: state.projects,
         query: submitted.query, dependencies,
       });
       return { id: step.id, status: 'erfolgreich' as const, outputSummary: result.summary,
