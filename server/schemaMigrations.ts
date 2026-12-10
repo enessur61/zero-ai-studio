@@ -49,6 +49,11 @@ const ZERO_TRUST_TRANSITION_AUTHORIZATION_SQL = readFileSync(
   'utf8',
 );
 
+const ZERO_TRUST_VERIFICATION_DISPATCH_SQL = readFileSync(
+  new URL('../db/migrations/0013_zero_trust_verification_record_dispatch.sql', import.meta.url),
+  'utf8',
+);
+
 export const ZERO_SCHEMA_MIGRATIONS: readonly ZeroSchemaMigration[] = [
   {
     version: 1,
@@ -511,6 +516,12 @@ export const ZERO_SCHEMA_MIGRATIONS: readonly ZeroSchemaMigration[] = [
     name: 'zero-trust-transition-authorization-hardening',
     scope: 'database',
     sql: ZERO_TRUST_TRANSITION_AUTHORIZATION_SQL,
+  },
+  {
+    version: 13,
+    name: 'zero-trust-verification-record-dispatch',
+    scope: 'database',
+    sql: ZERO_TRUST_VERIFICATION_DISPATCH_SQL,
   },
 ];
 export function getZeroSchemaMigrationChecksum(migration: ZeroSchemaMigration): string {
