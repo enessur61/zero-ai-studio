@@ -11,7 +11,8 @@ import { linkedRoleTakeMatches, matchesQwenRoleTake } from '../src/zero/memory/r
 import { assertRequiredLipSyncPlan, describeDirectorSpeechShot, requiredNewDirectorVideoContracts, reviewNewDirectorVideoContracts, type RequiredVideoContract } from '../src/zero/compiler/lipSyncPlan.ts';
 import { useGoalHandoff, type GoalHandoff } from '../src/zero/workspace/useGoalHandoff.ts';
 import { compileProductionGraph, previewSceneTextImpact } from '../lib/productionGraph.ts';
-import { createVoiceCheckpoint } from '../lib/voiceCheckpoint.ts';
+import { createVoiceCheckpoint, findVoiceReplacementSnapshot } from '../lib/voiceCheckpoint.ts';
+import { sameSceneVoice } from '../src/zero/compiler/persistedSceneContract.ts';
 import { restoreDirectorProjectForm, findDirectorSeries } from '../lib/directorProjectForm.ts';
 import { canRouteDevicePiperToWorker, chooseAutomaticFilmVoice, resolveCachedThorstenRuntime } from '../lib/intelligentModelRouter.ts';
 import { useStudioDraft } from '../lib/useStudioDraft.ts';
@@ -1296,12 +1297,16 @@ export function FilmDirectorView({
           if (!current || current.id !== id || current.status === 'Exportiert') return;
           const original = current.scenes.find(item => item.id === scene.id);
           const checkpoint = createVoiceCheckpoint(scene);
-          // Replacing an old take needs the normal snapshot-preserving save.
-          if (!original || original.audioDataUrl || !checkpoint) return;
+          if (!original || !checkpoint) return;
+          if (sameSceneVoice(original, scene)) return true;
+          // Only a server-owned, byte-identical historical take permits an
+          // early replacement. Otherwise use the existing snapshot save path.
+          const replaceFromSnapshotId = original.audioDataUrl ? findVoiceReplacementSnapshot(current, original) : undefined;
+          if (original.audioDataUrl && !replaceFromSnapshotId) return;
           const expectedVersion = draftVersion;
           if (expectedVersion === undefined) throw new Error('Sprach-Checkpoint: Projektversion fehlt.');
           const saved = await apiRequest<{ projectId: string; sceneId: string; version: number }>(`/api/projects/${encodeURIComponent(id)}/voice-checkpoint`, {
-            method: 'POST', body: JSON.stringify({ expectedVersion, checkpoint }), signal,
+            method: 'POST', body: JSON.stringify({ expectedVersion, checkpoint, ...(replaceFromSnapshotId && { replaceFromSnapshotId }) }), signal,
           });
           signal?.throwIfAborted();
           if (saved.projectId !== id || saved.sceneId !== scene.id || saved.version !== expectedVersion + 1) throw new Error('Sprach-Checkpoint wurde nicht bestätigt. Keine weiteren Aufnahmen erzeugt.');
@@ -1312,8 +1317,11 @@ export function FilmDirectorView({
         },
         savePartialVoiceovers: async (id, scenes, signal) => {
           const saved = await persistProductionScenes(id, scenes, 'In Produktion', signal);
-          if (saved.id !== id || scenes.some(scene => scene.audioDataUrl &&
-              saved.scenes.find(item => item.id === scene.id)?.audioDataUrl !== scene.audioDataUrl)) {
+          if (saved.id !== id || scenes.some(scene => {
+            if (!scene.audioDataUrl) return false;
+            const persisted = saved.scenes.find(item => item.id === scene.id);
+            return !persisted || !sameSceneVoice(scene, persisted);
+          })) {
             throw new Error('Das Studio hat die Sprachaufnahmen nicht vollständig gespeichert.');
           }
         },

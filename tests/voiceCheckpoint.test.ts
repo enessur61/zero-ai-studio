@@ -84,3 +84,38 @@ test('uncheckpointable provider audio stops before spending another synthesis re
   assert.equal(calls, 1);
   assert.equal(saved, 0);
 });
+
+test('snapshot-backed replacement preserves original audio and uses the existing checkpoint contract', async () => {
+  const { applySnapshotBackedVoiceCheckpoint, findVoiceReplacementSnapshot } = await import('../lib/voiceCheckpoint.ts');
+  const prior = applyVoiceCheckpoint(scene(1), take(scene(1)));
+  const replacement = { ...take(prior), audioDataUrl: 'data:audio/wav;base64,Yg==' };
+  const history = { id: 'snapshot-1', version: 1, state: { scenes: [prior] } } as import('../src/types/zero.ts').ProjectSnapshot;
+  const project = { version: 2, snapshots: [history] };
+  assert.equal(findVoiceReplacementSnapshot(project, prior), history.id);
+  const next = applySnapshotBackedVoiceCheckpoint(project, prior, replacement, history.id);
+  assert.deepEqual(next, { ...prior, audioDataUrl: replacement.audioDataUrl });
+  assert.equal(history.state!.scenes[0].audioDataUrl, wav);
+  assert.equal(prior.audioDataUrl, wav);
+  assert.throws(() => applySnapshotBackedVoiceCheckpoint(project, prior, replacement, 'other'), /Sicherungsnachweis/);
+  assert.throws(() => applySnapshotBackedVoiceCheckpoint(project, prior, { ...replacement, speechIdentity: 'different' }, history.id), /Sprach-Checkpoint/);
+  assert.throws(() => applyVoiceCheckpoint(prior, replacement), /Vorhandene Aufnahme/);
+});
+
+test('replacement requires exact prior inline bytes, speaker identity, unique historical snapshot and retained history slot', async () => {
+  const { applySnapshotBackedVoiceCheckpoint, findVoiceReplacementSnapshot } = await import('../lib/voiceCheckpoint.ts');
+  const prior = applyVoiceCheckpoint(scene(1), take(scene(1)));
+  const history = { id: 'snapshot-1', version: 1, state: { scenes: [prior] } } as import('../src/types/zero.ts').ProjectSnapshot;
+  const replacement = { ...take(prior), audioDataUrl: 'data:audio/wav;base64,Yg==' };
+  for (const snapshots of [[], [history, history], [{ ...history, version: 2 }],
+    [{ ...history, state: { ...history.state!, scenes: [prior, prior] } }],
+    [{ ...history, state: { ...history.state!, scenes: [{ ...prior, audioDataUrl: 'data:audio/wav;base64,Yw==' }] } }],
+    [{ ...history, state: { ...history.state!, scenes: [{ ...prior, voiceover: { ...prior.voiceover!, modelId: 'other' } }] } }],
+    [{ ...history, state: { ...history.state!, scenes: [{ ...prior, narrationText: 'other' }] } }],
+    [...Array.from({ length: 14 }, (_, i) => ({ ...history, id: 'other-' + i, state: undefined })), history]]) {
+    const project = { version: 2, snapshots };
+    assert.equal(findVoiceReplacementSnapshot(project, prior), undefined);
+    assert.throws(() => applySnapshotBackedVoiceCheckpoint(project, prior, replacement, history.id), /Sicherungsnachweis/);
+  }
+  const remote = { ...prior, audioDataUrl: 'https://example.invalid/voice.wav' };
+  assert.equal(findVoiceReplacementSnapshot({ version: 2, snapshots: [{ ...history, state: { ...history.state!, scenes: [remote] } }] }, remote), undefined);
+});

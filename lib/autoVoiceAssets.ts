@@ -1,9 +1,10 @@
 import { CAST_VOICE_MODEL, GEMINI_CAST_TTS_MODEL, castSpeechSignature, sceneSpeechText } from './sceneSpeech.ts';
-import type { FilmSpeechTurn } from '../src/types/zero.ts';
+import type { FilmSpeechTurn, FilmScene } from '../src/types/zero.ts';
+import { readCastTimeline } from './castTimeline.mjs';
 import { DEVICE_PIPER_MODEL } from './devicePiperContract.ts';
 import { hasAudioDataUrl } from '../src/zero/core/mediaContracts.ts';
 
-export interface AssignableVoiceScene { narrationText: string; dialogueText?: string; speechTurns?: FilmSpeechTurn[]; audioDataUrl?: string; imageUrl?: string; videoUrl?: string; voiceover?: { modelId: string; sourceText: string; castSignature?: string }; }
+export interface AssignableVoiceScene { narrationText: string; dialogueText?: string; speechTurns?: FilmSpeechTurn[]; audioDataUrl?: string; imageUrl?: string; videoUrl?: string; voiceover?: FilmScene['voiceover']; }
 export interface AssignableVoiceAsset { type: string; url: string; sourceText?: string; modelId?: string; voiceLabel?: string; }
 
 export type VoiceModelPreference = 'local' | 'piper' | 'gemini' | 'qwen';
@@ -53,7 +54,33 @@ export function blockedAutomaticAssetUrls(assets: readonly AssignableVoiceAsset[
 
 /** Only unambiguous exact text matches may fill empty voice slots. */
 export function assignMatchingVoiceAssets<T extends AssignableVoiceScene>(scenes: readonly T[], assets: readonly AssignableVoiceAsset[], preferredVoice?: VoiceModelPreference): { scenes: T[]; assigned: number } {
-  const blocked = blockedAutomaticAssetUrls(assets, 'audio');
+  // Scene attachments can carry provenance that is absent from the asset
+  // shelf. Use it as contradiction evidence, not as a new reusable asset.
+  // Legacy attachments without provenance remain explicit user selections.
+  const attachedClaims: AssignableVoiceAsset[] = [];
+  const attachedCast = new Map<string, string>();
+  const attachedClocks = new Map<string, string>();
+  const conflictingCast = new Set<string>();
+  for (const scene of scenes) {
+    const voice = scene.voiceover;
+    if (!scene.audioDataUrl || !voice || typeof voice.modelId !== 'string' || !voice.modelId || typeof voice.sourceText !== 'string' || !normalized(voice.sourceText)) continue;
+    attachedClaims.push({ type: 'audio', url: scene.audioDataUrl, modelId: voice.modelId, sourceText: voice.sourceText });
+    const identity = JSON.stringify([voice.modelId, normalized(voice.sourceText), voice.castSignature ?? null]);
+    const prior = attachedCast.get(scene.audioDataUrl);
+    if (prior !== undefined && prior !== identity) conflictingCast.add(scene.audioDataUrl);
+    attachedCast.set(scene.audioDataUrl, identity);
+    if (voice.castTimeline !== undefined) {
+      const timeline = voice.modelId === CAST_VOICE_MODEL ? readCastTimeline(voice.castTimeline, scene.speechTurns) : undefined;
+      if (!timeline) conflictingCast.add(scene.audioDataUrl);
+      else {
+        const clock = JSON.stringify(timeline), previous = attachedClocks.get(scene.audioDataUrl);
+        if (previous !== undefined && previous !== clock) conflictingCast.add(scene.audioDataUrl);
+        attachedClocks.set(scene.audioDataUrl, clock);
+      }
+    }
+  }
+  const blocked = blockedAutomaticAssetUrls([...assets, ...attachedClaims], 'audio');
+  for (const url of conflictingCast) blocked.add(url);
   const matches = new Map<string, Map<string, AssignableVoiceAsset>>();
   const attachedIdentities = new Map<string, { text?: string; model?: string }>();
   const aliases = new Map<string, AssignableVoiceAsset[]>();
@@ -80,7 +107,7 @@ export function assignMatchingVoiceAssets<T extends AssignableVoiceScene>(scenes
   const next = scenes.map(scene => {
     const text = normalized(sceneSpeechText(scene));
     if (scene.speechTurns?.length) {
-      const currentCast = scene.audioDataUrl && !invalidInlineAudio(scene.audioDataUrl) &&
+      const currentCast = scene.audioDataUrl && !invalidInlineAudio(scene.audioDataUrl) && !conflictingCast.has(scene.audioDataUrl) &&
         !(aliases.get(scene.audioDataUrl) ?? []).some(asset => asset.type !== 'audio' ||
           (asset.sourceText !== undefined && normalized(asset.sourceText) !== text) ||
           (asset.modelId !== undefined && asset.modelId !== CAST_VOICE_MODEL) || asset.voiceLabel?.startsWith('Qwen:')) &&

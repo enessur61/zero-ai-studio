@@ -120,3 +120,41 @@ test('automatic Qwen take discovery refuses IDs that would resolve to another re
   assert.throws(() => identity.findUniqueQwenRoleTake([take, { ...take, url: 'clip:other', modelId: 'manual' }], turn, 'Vivian'), /Widersprüchliche/);
   assert.equal(identity.findUniqueQwenRoleTake([take, { ...take, id: 'alias' }], turn, 'Vivian'), take);
 });
+
+test('explicit scene provenance prevents contradictory automatic archive reuse across the entire timeline', () => {
+  const url = asset('').url;
+  const a = { narrationText: 'Hallo', audioDataUrl: url, voiceover: { modelId: 'model', sourceText: 'Hallo' } };
+  const b = { narrationText: 'Andere Zeile', audioDataUrl: url, voiceover: { modelId: 'model', sourceText: 'Andere Zeile' } };
+  const empty = { narrationText: 'Hallo' };
+  const archived = { ...asset('Hallo'), modelId: 'model' };
+  for (const list of [[a, b, empty], [b, a, empty]]) {
+    const result = assignMatchingVoiceAssets(list, [archived]);
+    assert.equal(result.assigned, 0);
+    assert.ok(result.scenes.every(s => !('audioDataUrl' in s) || !s.audioDataUrl));
+    assert.equal(a.audioDataUrl, url);
+    assert.equal(b.audioDataUrl, url);
+  }
+  const compatible = assignMatchingVoiceAssets([a, { ...a }, empty], [archived]);
+  assert.equal(compatible.assigned, 1);
+  assert.equal(compatible.scenes[0], a);
+  const contradictoryArchive = assignMatchingVoiceAssets([a, { narrationText: 'Andere Zeile' }], [{ ...archived, sourceText: 'Andere Zeile' }]);
+  assert.equal(contradictoryArchive.assigned, 0);
+  assert.ok(contradictoryArchive.scenes.every(s => !('audioDataUrl' in s) || !s.audioDataUrl));
+});
+
+test('cast mixes with contradictory speaker signatures or timing cannot be reused by other scenes', async () => {
+  const { CAST_VOICE_MODEL, castSpeechSignature } = await import('../lib/sceneSpeech.ts');
+  const url = asset('').url;
+  const make = (speakerId: string) => {
+    const speechTurns = [{ speakerId, text: 'Hallo' }];
+    return { narrationText: '', speechTurns, audioDataUrl: url, voiceover: { modelId: CAST_VOICE_MODEL, sourceText: 'Hallo', castSignature: castSpeechSignature(speechTurns) } };
+  };
+  const a = make('mara'), b = make('jonas');
+  assert.ok(assignMatchingVoiceAssets([a, b], []).scenes.every(s => !s.audioDataUrl));
+  assert.equal(assignMatchingVoiceAssets([a, { ...a }], []).scenes[0], a);
+  const clock = { version: 1 as const, sampleRate: 8000, totalSamples: 1000, audioDigest: 'a'.repeat(64), spans: [{ speakerId: 'mara', startSample: 0, endSample: 1000 }] };
+  const timed = { ...a, voiceover: { ...a.voiceover, castTimeline: clock } };
+  const different = { ...timed, voiceover: { ...timed.voiceover, castTimeline: { ...clock, sampleRate: 16000 } } };
+  assert.ok(assignMatchingVoiceAssets([timed, different], []).scenes.every(s => !s.audioDataUrl));
+  assert.equal(assignMatchingVoiceAssets([timed, a], []).scenes[0], timed);
+});

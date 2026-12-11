@@ -2,7 +2,7 @@ import { ownsSeries } from './server/continuityOwnership.ts';
 import { ownedCharacters } from './lib/characterOwnership.ts';
 import { assertAuthoredFilmPlan, resolveAuthoredSceneTimings } from './lib/authoredScenePlan.ts';
 import { compileAuthoredDialogueDraft } from './server/authoredFilmDraft.ts';
-import { applyVoiceCheckpoint } from './lib/voiceCheckpoint.ts';
+import { applyVoiceCheckpoint, applySnapshotBackedVoiceCheckpoint } from './lib/voiceCheckpoint.ts';
 import { classifyZeroTextTask } from './lib/intelligentModelRouter.ts';
 import 'dotenv/config';
 import express from 'express';
@@ -3466,7 +3466,9 @@ app.post('/api/projects/:id/voice-checkpoint', asyncRoute(async (req, res) => {
   const scene = project.scenes[index];
   let next: FilmScene;
   try {
-    next = applyVoiceCheckpoint(scene, req.body?.checkpoint);
+    next = req.body?.replaceFromSnapshotId === undefined
+      ? applyVoiceCheckpoint(scene, req.body?.checkpoint)
+      : applySnapshotBackedVoiceCheckpoint({ ...project, snapshots: sanitizeProjectSnapshots(project.snapshots) }, scene, req.body?.checkpoint, req.body.replaceFromSnapshotId);
     const safe = sanitizeProjectScenes([next])[0];
     if (safe.audioDataUrl !== next.audioDataUrl || !safe.voiceover) throw new Error('Sprachaufnahme nicht speicherbar.');
     next = safe;
@@ -3479,8 +3481,8 @@ app.post('/api/projects/:id/voice-checkpoint', asyncRoute(async (req, res) => {
   const scenes = project.scenes.map((item, i) => i === index ? next : item);
   const updated: StudioProject = { ...project, scenes, status: 'In Produktion', version: project.version + 1, updatedAt: new Date().toISOString() };
   db.projects[db.projects.indexOf(project)] = updated;
-  // Append-only completion of a previously empty take. Preserve all existing
-  // snapshots/assets; the ordinary final save remains the revision boundary.
+  // Empty slots or replacements whose exact prior take is already in a
+  // server-owned snapshot. No new snapshot or eviction at this checkpoint.
   await saveDb(db);
   res.json({ projectId: project.id, sceneId: scene.id, version: updated.version });
 }));

@@ -1,9 +1,10 @@
 import { readCastTimeline, type CastTimeline } from './castTimeline.mjs';
 import { executeOrderedMediaWork } from '../src/zero/core/orderedMediaWork.ts';
 import type { FilmScene, StudioProject } from '../src/types/zero.ts';
-import { CAST_VOICE_MODEL, castSpeechSignature, sceneSpeechText } from './sceneSpeech.ts';
+import { CAST_VOICE_MODEL, castSpeechSignature, sceneSpeechIdentity, sceneSpeechText } from './sceneSpeech.ts';
 import { hasAudioDataUrl } from '../src/zero/core/mediaContracts.ts';
-import { createVoiceCheckpoint } from './voiceCheckpoint.ts';
+import { createVoiceCheckpoint, findVoiceReplacementSnapshot } from './voiceCheckpoint.ts';
+import { sameSceneVoice } from '../src/zero/compiler/persistedSceneContract.ts';
 
 export interface FilmVoicePreparationOptions {
   generate?: (scene: FilmScene, signal?: AbortSignal) => Promise<{ audioDataUrl: string; modelUsed?: string; castTimeline?: CastTimeline }>;
@@ -159,13 +160,27 @@ export interface ProductionVoicePreparationOptions extends Omit<FilmVoicePrepara
 }
 
 export async function prepareProductionVoiceovers(
-  project: Pick<StudioProject, 'id' | 'status' | 'scenes'>, input: readonly FilmScene[], options: ProductionVoicePreparationOptions,
+  project: Pick<StudioProject, 'id' | 'status' | 'scenes'> & Partial<Pick<StudioProject, 'snapshots' | 'version'>>, input: readonly FilmScene[], options: ProductionVoicePreparationOptions,
 ) {
-  const emptySlots = new Set(project.scenes.filter(scene => !scene.audioDataUrl).map(scene => scene.id));
+  // The partial-save path is positional; reject reordered or edited drafts
+  // before making any request or checkpoint. Media assignment may only change
+  // the existing scene's media, not its speaker identity or slot.
+  if (input.length !== project.scenes.length || new Set(project.scenes.map(s => s.id)).size !== project.scenes.length ||
+      Array.from(input).some((scene, index) => !scene || !scene.id || scene.id !== project.scenes[index]?.id ||
+        sceneSpeechIdentity(scene) !== sceneSpeechIdentity(project.scenes[index]))) {
+    throw new Error('Sprachvorbereitung: Szenen oder Sprecherzuordnung stimmen nicht mit dem gespeicherten Projekt überein.');
+  }
+  const originalById = new Map(project.scenes.map(scene => [scene.id, scene]));
   const confirmed = new Set<string>();
   const prepared = await completeFilmVoiceovers(input, {
     ...options,
-    checkpointExisting: scene => project.status !== 'Exportiert' && emptySlots.has(scene.id),
+    checkpointExisting: scene => {
+      if (project.status === 'Exportiert') return false;
+      const original = originalById.get(scene.id)!;
+      if (!original.audioDataUrl) return true;
+      return !sameSceneVoice(original, scene) && project.snapshots !== undefined && project.version !== undefined &&
+        Boolean(findVoiceReplacementSnapshot({ snapshots: project.snapshots, version: project.version }, original));
+    },
     checkpoint: !options.preserveProject && options.saveCheckpoint ? async (scene, signal) => {
       if (await options.saveCheckpoint!(project.id, scene, signal) === true) confirmed.add(scene.id);
     } : undefined,
@@ -174,7 +189,7 @@ export async function prepareProductionVoiceovers(
   if (options.requireVoiceover && (!prepared.voiceoversReady || scenes.some(scene => sceneSpeechText(scene) && !scene.audioDataUrl))) {
     const failure = prepared.warnings.find(warning => warning.includes('Voiceover nicht verfügbar'))
       ?? 'Die gewählte deutsche Stimme konnte nicht für alle Szenen erzeugt werden.';
-    const newTakes = scenes.filter((scene, index) => scene.audioDataUrl && scene.audioDataUrl !== project.scenes[index].audioDataUrl);
+    const newTakes = scenes.filter((scene, index) => scene.audioDataUrl && !sameSceneVoice(project.scenes[index], scene));
     if (!options.preserveProject && newTakes.length) {
       if (!newTakes.every(scene => confirmed.has(scene.id))) {
         if (!options.savePartialVoiceovers) throw new Error(failure);
