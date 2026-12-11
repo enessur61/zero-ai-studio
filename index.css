@@ -64,3 +64,37 @@
     transition-duration: 0.01ms !important;
   }
 }
+
+/* ZERO Workspace tokens: progressively adopt shared surfaces and controls. */
+:root {
+  --zero-surface: #11151e;
+  --zero-border: rgb(255 255 255 / 0.10);
+  --zero-focus: #fb7185;
+  --zero-radius: 1rem;
+}
+.zero-surface {
+  background: var(--zero-surface);
+  border: 1px solid var(--zero-border);
+  border-radius: var(--zero-radius);
+}
+.zero-field {
+  min-height: 44px;
+  font-size: 16px;
+  color: #f1f4f9;
+  background: #090b10;
+  border: 1px solid var(--zero-border);
+  border-radius: 0.75rem;
+}
+.zero-action {
+  min-height: 44px;
+}
+.zero-action:focus-visible, .zero-field:focus-visible {
+  outline: 2px solid var(--zero-focus);
+  outline-offset: 2px;
+}
+.zero-eyebrow {
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  color: #7dd3fc;
+}

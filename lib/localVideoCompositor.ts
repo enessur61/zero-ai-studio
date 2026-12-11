@@ -1,459 +1,1129 @@
+import { acquireProjectVideoDecodeSource, isImmutableProjectVideoArchive, type ProjectVideoDecodeSource } from './projectVideoDecodeSource.ts';
+import type { ExportRecoveryOptions, StoredMp4 } from './videoExportCheckpoint.ts';
+import { paintLocalShot, singleSceneCharacterKey } from './localShotComposition.mjs';
+import { compileLocalEdit, focusedCover, localTransitionKind, localRhythmFrames, drawLocalTransition, type LocalFocus } from './localSceneEdit.mjs';
+import { compileSceneImageFocusTrack, trackedImageCover, type ImageFocusTrack } from './imageFocusTrack.mjs';
+import { compileSceneCameraRhythm, type CameraRhythm } from './sceneCameraRhythm.ts';
+import { compileVisualEffects, drawVisualEffects, type VisualEffectPlan } from './proceduralMedia.mjs';
+import { connectSceneSoundGain, isSceneAmbience, renderSceneSoundBed, planSceneSound, resolveSceneSounds, SCENE_SOUND_SAMPLE_RATE, type SceneSound, type SceneSoundCue } from './sceneSound.ts';
+import { cinematicCamera, hasActorDialogue, mouthAtFrame, speechMouthFrames, smoothSpeechMouthFrames, sceneTransitionAlphas } from './cinematicMotion.ts';
+import { planSceneEdit } from './filmStyleIntent.ts';
+import { sceneSpeechText, castSpeechSignature, CAST_VOICE_MODEL } from './sceneSpeech.ts';
+import { castCaptionWindows } from './castCaptionWindows.mjs';
+import { castFrameVoice, type CastPlaybackClock } from './castTimeline.mjs';
+import { decodeCastPlayback } from './castPcmDecode.mjs';
+import { decodeMixedActorSource, mixedActorRouteId } from './mixedActorAudio.ts';
+import { castActorFrames, localCastActorId } from './castActorFrames.mjs';
+import { compileDialogueVisemes, dialogueVisemeAt, type DialogueVisemeTrack } from './dialogueVisemes.ts';
+import { compileEnsemble, ensembleSingleSpeaker, type EnsembleVoice } from './ensembleStage.mjs';
+import { resolveNarrativeAction } from './narrativeActionMotion.ts';
+import { narratorSceneGain, narratorDirectionForScene, actorDirectionForLine, type NarratorDirection } from './narratorDirection.ts';
+import { shapeNarratorVoiceEnvelope } from './voicePerformance.ts';
+import { createVoiceLevelReviewer, applyVoiceLevelCorrection } from './voiceLevelCorrection.ts';
+import { createProductionVoiceDecoder } from './directorVoiceTools.ts';
+import { inspectVoiceBuffer, hasValidVoicePcm } from './voicePcmQuality.ts';
+import { measureNarratorRegister, wantsDarkNarratorRegister, darkNarratorRegisterWarning } from './narratorRegisterReview.ts';
 import type { FilmScene } from '../types/zero.ts';
-import { normalizeSceneDurationsForRender } from '../server/filmLimits.ts';
+import { MAX_VIDEO_DURATION_SEC, normalizeSceneDurationsForRender } from '../server/filmLimits.ts';
+import { drawProceduralScene } from './proceduralMotion.ts';
+import { createSceneLayerRenderer } from './sceneLayer.ts';
+import { inspectMp4Tracks } from './mp4Tracks.ts';
+import { assertMp4TimelineMatches, inspectMp4Timeline } from './mp4Timeline.ts';
+import { createVideoChunkSink } from './videoChunkSink.ts';
+import { verifyBrowserVideoDecode } from './browserVideoDecode.ts';
+import { MAX_VIDEO_EXPORT_BYTES, readVideoBlobRange, throwIfVideoAborted } from './videoValidation.ts';
+import { createVideoFrameClock, createVideoFramePlan, createVideoRecordingBitrates, VIDEO_EXPORT_FPS } from './videoFramePlan.ts';
+import { loadOptionalSceneMedia } from './optionalSceneMedia.ts';
+import { createSceneMediaPreload, remainingFrameDelayMs, selectRealtimeFrame } from './sceneMediaPreload.ts';
+import { gradeImagePixels } from './technicalImageGrade.ts';
+import { createSceneStillFinisher, loadFinishedSceneStill, releaseSceneStill, type SceneStill } from './sceneStillFinishing.ts';
+import { getRecordingMimeError, videoRecorderMimeCandidates } from './videoRecorderMime.ts';
+import { chooseProductionRecorder, cpuMp4Ready, convertRecordedWebmOnOwnServer } from './cpuMp4Client.ts';
+import { CPU_MP4_MAX_INPUT_BYTES, CPU_MP4_MAX_DURATION_SEC } from './cpuMp4ExportPolicy.ts';
+import { createContinuousAudioCarrier } from './continuousAudioCarrier.ts';
+import { fitVoiceAudioBuffer } from './fitVoiceAudioBuffer.ts';
+import { buildVideoSubtitleCues, subtitleAtFrame, videoSubtitlesToSrt, drawCurrentSceneSubtitle, type SubtitleCue } from './videoSubtitles.ts';
+import { videoAudioGains, videoAudioTiming, fitDecodedVoiceTiming, hasUsableVoiceSignal, voiceCaptionWindow, speechDuckSpans, assertCompleteVoiceTiming, startVideoAudioSource, voiceGainEnvelope, type VideoAudioTiming } from './videoAudioMix.ts';
+import { duckSceneSound, musicGainEnvelope, sceneSoundDialogueEnvelope, scheduleMusicGain, type GainPoint, type VoiceSpan } from './videoAudioEnvelope.ts';
+import { createMixPeakReader, masterAudioHeadroom } from './masterAudioHeadroom.ts';
+import { assertClipCoversScene } from './fullSceneClips.ts';
 
 export interface VideoRenderOptions {
   scenes: FilmScene[];
   aspectRatio: '16:9' | '9:16';
+  requestedResolution?: '720p' | '1080p';
   burnSubtitles: boolean;
   audioUrl?: string;
   includeSceneVoiceovers?: boolean;
+  narratorGenre?: string;
+  requireSceneVoiceovers?: boolean;
+  requireMp4?: boolean;
+  requireFullSceneClips?: boolean;
+  /** Strict Director mixed actor route: keep the reference and film voice clocks identical. */
+  requiredMixedActorLipSync?: boolean;
+  preserveSceneTiming?: boolean;
+  /** Explicit opt-in: temporary WebM may be sent only to the own authenticated CPU server. */
+  allowOwnServerCpuMp4?: boolean;
+  signal?: AbortSignal;
+  audioContext?: AudioContext;
+  audioContextReady?: Promise<void>;
+  audioKeepAlive?: OscillatorNode;
   onProgress?: (pct: number, label: string) => void;
 }
 
 export interface VideoRenderResult {
   videoUrl: string;
   mimeType: string;
+  blob?: Blob;
   durationSec: number;
   sizeBytes: number;
   hasAudioTrack: boolean;
+  audioTrackMetadataVerified: boolean;
+  videoDecodeVerified: boolean;
+  audioPlaybackVerified: false;
+  browserAudioTrackDetected: boolean | null;
+  mediaWarnings?: string[];
+  /** Full-length scene clip playback checked; does not certify motion quality or lip sync. */
+  fullSceneClipsUsed?: boolean;
+  /** Same estimated frame-based cues as the rendered captions. */
+  subtitleSrt?: string;
+  /** Original validated recorder path, retained for revalidation after recovery. */
+  mp4Recovery?: ExportRecoveryOptions;
 }
 
-function loadImage(src: string): Promise<HTMLImageElement> {
+function abortError(message = 'Videoexport wurde abgebrochen.'): DOMException {
+  return new DOMException(message, 'AbortError');
+}
+
+function awaitWithAbort<T>(value: PromiseLike<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return Promise.resolve(value);
+  if (signal.aborted) return Promise.reject(signal.reason instanceof Error ? signal.reason : abortError());
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => {
+      signal.removeEventListener('abort', onAbort);
+      reject(signal.reason instanceof Error ? signal.reason : abortError());
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    Promise.resolve(value).then(
+      (result) => { signal.removeEventListener('abort', onAbort); resolve(result); },
+      (error) => { signal.removeEventListener('abort', onAbort); reject(error); },
+    );
+  });
+}
+
+function loadImage(src: string, signal?: AbortSignal): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
     const img = new Image();
+    const cleanup = () => {
+      img.onload = null;
+      img.onerror = null;
+      signal?.removeEventListener('abort', onAbort);
+    };
+    const onAbort = () => {
+      cleanup();
+      img.src = '';
+      reject(signal?.reason instanceof Error ? signal.reason : abortError());
+    };
     img.crossOrigin = 'anonymous';
-    img.onload = () => resolve(img);
-    img.onerror = () => reject(new Error(`Bild konnte nicht geladen werden: ${src.slice(0, 64)}`));
+    img.onload = () => { cleanup(); resolve(img); };
+    img.onerror = () => { cleanup(); reject(new Error(`Bild konnte nicht geladen werden: ${src.slice(0, 64)}`)); };
+    if (signal?.aborted) { onAbort(); return; }
+    signal?.addEventListener('abort', onAbort, { once: true });
     img.src = src;
   });
 }
 
-function loadVideo(src: string): Promise<HTMLVideoElement> {
+const videoDecodeSources = new WeakMap<HTMLVideoElement, ProjectVideoDecodeSource>();
+async function loadVideo(src: string, signal?: AbortSignal): Promise<HTMLVideoElement> {
+  const source = await acquireProjectVideoDecodeSource(src, signal);
   return new Promise((resolve, reject) => {
-    const video = document.createElement('video');
+    let video: HTMLVideoElement;
+    try { video = document.createElement('video'); } catch (error) { source.release(); reject(error); return; }
+    const cleanup = () => {
+      video.onloadeddata = null;
+      video.onerror = null;
+      signal?.removeEventListener('abort', onAbort);
+    };
+    const onAbort = () => {
+      cleanup();
+      try { video.pause(); video.removeAttribute('src'); video.load(); } catch { /* detached */ }
+      source.release();
+      reject(signal?.reason instanceof Error ? signal.reason : abortError());
+    };
     video.crossOrigin = 'anonymous';
     video.muted = true;
     video.playsInline = true;
+    video.loop = true; // A 5-second Wan shot fills its full scene duration without freezing.
     video.preload = 'auto';
-    video.onloadeddata = () => resolve(video);
-    video.onerror = () => reject(new Error('Ein generierter Szenenclip konnte nicht geladen werden.'));
-    video.src = src;
-    video.load();
+    video.onloadeddata = () => { cleanup(); videoDecodeSources.set(video, source); resolve(video); };
+    video.onerror = () => { cleanup(); source.release(); reject(new Error('Ein generierter Szenenclip konnte nicht geladen werden.')); };
+    if (signal?.aborted) { onAbort(); return; }
+    signal?.addEventListener('abort', onAbort, { once: true });
+    try { video.src = source.url; video.load(); }
+    catch (error) { cleanup(); source.release(); reject(error); }
+  });
+}
+
+function waitForFrame(delayMs: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.reject(signal.reason instanceof Error ? signal.reason : abortError());
+  return new Promise((resolve, reject) => {
+    const timer = window.setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, delayMs);
+    const onAbort = () => {
+      window.clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
+      reject(signal?.reason instanceof Error ? signal.reason : abortError());
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
   });
 }
 
 
-async function decodeAudioFromUrl(ctx: AudioContext, url: string): Promise<AudioBuffer> {
+async function detectRecordedContainer(blob: Blob, signal?: AbortSignal): Promise<'video/mp4' | 'video/webm'> {
+  throwIfVideoAborted(signal);
+  const header = await readVideoBlobRange(blob, 0, Math.min(blob.size, 16), signal);
+  throwIfVideoAborted(signal);
+  const isMp4 = header.length >= 8 && String.fromCharCode(...header.slice(4, 8)) === 'ftyp';
+  const isWebm = header.length >= 4 && header[0] === 0x1a && header[1] === 0x45 && header[2] === 0xdf && header[3] === 0xa3;
+  if (!isMp4 && !isWebm) {
+    throw new Error('ZERO hat einen unbekannten Video-Container erhalten. Die Datei wird nicht mit einer falschen MP4-/WebM-Endung ausgegeben.');
+  }
+  const detectedMime = isMp4 ? 'video/mp4' : 'video/webm';
+  const blobMime = blob.type.split(';')[0].trim().toLowerCase();
+  const declaredMime = blobMime.startsWith('video/') ? blobMime : '';
+  if (declaredMime && declaredMime !== detectedMime) {
+    throw new Error(`Der MediaRecorder meldet ${declaredMime}, aber die tatsächlichen Videodaten sind ${detectedMime}. Der Export wurde aus Sicherheitsgründen abgebrochen.`);
+  }
+  return detectedMime;
+}
+
+export async function decodeAudioFromUrl(ctx: AudioContext, url: string, signal?: AbortSignal): Promise<AudioBuffer> {
   try {
-    const res = await fetch(url);
+    const res = await fetch(url, { signal });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const arr = await res.arrayBuffer();
     if (!arr.byteLength) throw new Error('leere Audiodatei');
-    return await ctx.decodeAudioData(arr);
-  } catch {
+    return await awaitWithAbort(ctx.decodeAudioData(arr), signal);
+  } catch (error) {
+    if (signal?.aborted || (error instanceof DOMException && error.name === 'AbortError')) throw signal?.reason instanceof Error ? signal.reason : abortError();
     throw new Error(
       'Eine ausgewählte Audiospur konnte nicht geladen oder dekodiert werden. Bitte eine gültige WAV-, MP3- oder M4A-Datei auswählen.'
     );
   }
 }
 
+/** Zero means the embedded file is unusable, not that a remote request failed. */
+export async function inspectVideoVoiceDuration(ctx: AudioContext, url: string, signal?: AbortSignal): Promise<number> {
+  let buffer: AudioBuffer;
+  try {
+    buffer = await decodeAudioFromUrl(ctx, url, signal);
+  } catch (error) {
+    signal?.throwIfAborted();
+    if (error instanceof Error && error.name === 'AbortError') throw error;
+    if (url.startsWith('data:audio/')) return 0;
+    throw error;
+  }
+  signal?.throwIfAborted();
+  return hasValidVoicePcm(buffer) && hasUsableVoiceSignal(buffer) ? buffer.duration : 0;
+}
+
+/** Measure existing audio with the same decoder used for rendering. */
+export async function measureVideoVoiceDuration(ctx: AudioContext, url: string, signal?: AbortSignal): Promise<number> {
+  return (await decodeAudioFromUrl(ctx, url, signal)).duration;
+}
+
 function drawCoverFrame(
+  sceneLayer: ReturnType<typeof createSceneLayerRenderer>,
   ctx: CanvasRenderingContext2D,
-  img: HTMLImageElement | HTMLVideoElement | null,
+  img: SceneStill | HTMLVideoElement | null,
   width: number,
   height: number,
   progress: number,
   movement: FilmScene['cameraMovement'],
   title: string,
   subtitle: string,
-  burnSubtitles: boolean,
-  alpha = 1
+  alpha = 1,
+  sceneIndex = 0,
+  sceneLocation = '',
+  sceneTimeOfDay = '',
+  sceneContext = '',
+  durationSec = 4,
+  characterKey?: string,
+  actionContext?: string,
+  mouthOpen = 0,
+  effects?: VisualEffectPlan,
+  focus?: LocalFocus,
+  characterIds?: readonly string[],
+  ensembleVoice?: EnsembleVoice,
+  imageFocusTrack?: ImageFocusTrack,
+  cameraRhythm?: CameraRhythm
 ): void {
-  ctx.save();
-  ctx.globalAlpha = alpha;
+  const cameraProgress = img && !(img instanceof HTMLVideoElement) && cameraRhythm ? cameraRhythm(progress) : progress;
+  const camera = cinematicCamera(movement, cameraProgress, actionContext);
 
   if (!img) {
-    // Cinematic graphic-storyboard fallback: always produce designed frames
-    // when no generated/user image exists. This is intentionally not presented
-    // as photorealistic AI footage.
-    const grad = ctx.createLinearGradient(0, 0, width, height);
-    grad.addColorStop(0, '#080D18');
-    grad.addColorStop(0.52, '#17263B');
-    grad.addColorStop(1, '#321D2B');
-    ctx.fillStyle = grad;
-    ctx.fillRect(0, 0, width, height);
-
-    const pulse = 0.5 + 0.5 * Math.sin(progress * Math.PI * 2);
-    ctx.globalAlpha = 0.10 + pulse * 0.05;
-    ctx.strokeStyle = '#B9C9E8';
-    ctx.lineWidth = Math.max(2, width * 0.0015);
-    for (let i = 0; i < 7; i++) {
-      const radius = width * (0.10 + i * 0.075 + progress * 0.018);
-      ctx.beginPath();
-      ctx.arc(width * (0.72 - progress * 0.08), height * 0.38, radius, 0, Math.PI * 2);
-      ctx.stroke();
-    }
-    ctx.globalAlpha = 1;
-
-    const shade = ctx.createLinearGradient(0, height * 0.28, 0, height);
-    shade.addColorStop(0, 'rgba(3,6,12,0.02)');
-    shade.addColorStop(1, 'rgba(3,6,12,0.92)');
-    ctx.fillStyle = shade;
-    ctx.fillRect(0, 0, width, height);
-
-    ctx.textAlign = 'left';
-    ctx.fillStyle = '#A8B8D2';
-    ctx.font = `600 ${Math.round(width * 0.018)}px Arial, sans-serif`;
-    ctx.fillText('ZERO  /  CINEMATIC STORYBOARD', width * 0.075, height * 0.13);
-
-    ctx.fillStyle = 'rgba(226,232,240,0.24)';
-    ctx.fillRect(width * 0.075, height * 0.18, width * 0.12, Math.max(3, height * 0.004));
-
-    ctx.fillStyle = '#F8FAFC';
-    ctx.font = `700 ${Math.round(width * 0.052)}px Arial, sans-serif`;
-    const titleWords = title.split(' ');
-    const titleLines: string[] = [];
-    let titleLine = '';
-    const titleMax = width * 0.82;
-    for (const word of titleWords) {
-      const test = titleLine ? titleLine + ' ' + word : word;
-      if (ctx.measureText(test).width > titleMax && titleLine) {
-        titleLines.push(titleLine);
-        titleLine = word;
-      } else titleLine = test;
-    }
-    if (titleLine) titleLines.push(titleLine);
-    titleLines.slice(0, 3).forEach((line, i) =>
-      ctx.fillText(line, width * 0.075, height * (0.64 + i * 0.065))
-    );
-
-    ctx.fillStyle = '#C5D0E0';
-    ctx.font = `500 ${Math.round(width * 0.019)}px Arial, sans-serif`;
-    ctx.fillText('SZENENENTWURF  •  BEWEGTE TYPOGRAFIE', width * 0.075, height * 0.91);
-  } else {
-    const sourceWidth = img instanceof HTMLVideoElement ? img.videoWidth : img.width;
-    const sourceHeight = img instanceof HTMLVideoElement ? img.videoHeight : img.height;
-    const baseScale = Math.max(width / sourceWidth, height / sourceHeight);
-    let zoom = 1.05;
-    let panX = 0;
-    let panY = 0;
-
-    if (movement === 'Langsamer Zoom-In') {
-      zoom = 1.02 + progress * 0.14;
-    } else if (movement === 'Sanfter Zoom-Out') {
-      zoom = 1.16 - progress * 0.13;
-    } else if (movement === 'Schwenk Links') {
-      zoom = 1.12;
-      panX = (0.5 - progress) * 70;
-    } else if (movement === 'Schwenk Rechts') {
-      zoom = 1.12;
-      panX = (progress - 0.5) * 70;
-    } else if (movement === 'Vertikaler Tilt') {
-      zoom = 1.12;
-      panY = (0.5 - progress) * 50;
-    }
-
-    const drawW = sourceWidth * baseScale * zoom;
-    const drawH = sourceHeight * baseScale * zoom;
-    const drawX = (width - drawW) / 2 + panX;
-    const drawY = (height - drawH) / 2 + panY;
-    ctx.drawImage(img, drawX, drawY, drawW, drawH);
-  }
-
-  // Subtle cinema bottom scrim for subtitle readability
-  if (burnSubtitles && subtitle) {
-    const scrim = ctx.createLinearGradient(0, height * 0.65, 0, height);
-    scrim.addColorStop(0, 'rgba(0,0,0,0)');
-    scrim.addColorStop(1, 'rgba(0,0,0,0.78)');
-    ctx.fillStyle = scrim;
-    ctx.fillRect(0, height * 0.65, width, height * 0.35);
-
-    ctx.fillStyle = '#F8FAFC';
-    ctx.font = `600 ${width > height ? 26 : 24}px "Plus Jakarta Sans", sans-serif`;
-    ctx.textAlign = 'center';
-    const maxW = width * 0.84;
-    const words = subtitle.split(' ');
-    const lines: string[] = [];
-    let current = '';
-    for (const w of words) {
-      const test = current ? `${current} ${w}` : w;
-      if (ctx.measureText(test).width > maxW && current) {
-        lines.push(current);
-        current = w;
-      } else {
-        current = test;
-      }
-    }
-    if (current) lines.push(current);
-
-    lines.slice(-2).forEach((line, i, arr) => {
-      const y = height - 42 - (arr.length - 1 - i) * 34;
-      ctx.fillText(line, width / 2, y);
+    sceneLayer.draw(ctx, alpha, (ctx) => {
+      // Geometry follows the camera; particles and finishing stay in output space.
+      paintLocalShot(ctx, width, height, camera, ctx => {
+        drawProceduralScene({
+        ctx,
+        width,
+        height,
+        progress,
+        title,
+        location: sceneLocation,
+        timeOfDay: sceneTimeOfDay,
+        sceneContext: [subtitle, sceneContext].filter(Boolean).join(' '),
+        sceneIndex,
+        durationSec,
+        characterKey,
+        characterIds,
+        ensembleVoice,
+        actionContext,
+        mouthOpen,
+        sceneText: subtitle,
+        });
+      }, ctx => drawVisualEffects(ctx, width, height, progress, durationSec, effects));
     });
+  } else {
+    const paintMedia = (ctx: CanvasRenderingContext2D) => {
+      const sourceWidth = img instanceof HTMLVideoElement ? img.videoWidth : img.width;
+      const sourceHeight = img instanceof HTMLVideoElement ? img.videoHeight : img.height;
+      const tracked = trackedImageCover(imageFocusTrack, cameraProgress, width, height, sourceWidth, sourceHeight, img instanceof HTMLVideoElement);
+      if (tracked) {
+        ctx.drawImage(img, tracked.x, tracked.y, tracked.drawW, tracked.drawH);
+        return;
+      }
+      const baseScale = Math.max(width / sourceWidth, height / sourceHeight);
+      const drawW = sourceWidth * baseScale * camera.zoom;
+      const drawH = sourceHeight * baseScale * camera.zoom;
+      const { x: drawX, y: drawY } = focusedCover(img instanceof HTMLVideoElement ? undefined : focus, width, height, drawW, drawH, camera.x, camera.y);
+      ctx.drawImage(img, drawX, drawY, drawW, drawH);
+    };
+    if (effects && !(img instanceof HTMLVideoElement)) {
+      sceneLayer.draw(ctx, alpha, layer => {
+        paintMedia(layer);
+        drawVisualEffects(layer, width, height, progress, durationSec, effects);
+      });
+    } else {
+      ctx.save();
+      try { ctx.globalAlpha = alpha; paintMedia(ctx); }
+      finally { ctx.restore(); }
+    }
   }
-
-  ctx.restore();
 }
 
-export async function renderTimelineVideoMax60s(
+/** A saved Blob is not a trusted decoder result. Repeat the same MP4
+ * structure/timeline checks and browser frame validation without rendering. */
+export async function restoreTimelineVideo(stored: StoredMp4, signal?: AbortSignal): Promise<VideoRenderResult> {
+  const { blob, manifest } = stored;
+  const { recovery } = manifest;
+  if (blob.size !== manifest.sizeBytes || await detectRecordedContainer(blob, signal) !== 'video/mp4') throw new Error('Lokale Sicherung ist kein gültiger MP4-Container.');
+  const tracks = await inspectMp4Tracks(blob, signal);
+  if (!tracks.hasVideoTrack || !tracks.hasVideoSamples || tracks.hasAudioTrack !== manifest.hasAudioTrack ||
+      (manifest.hasAudioTrack && !tracks.hasAudioSamples)) throw new Error('Spuren der lokalen MP4-Sicherung stimmen nicht überein.');
+  const timeline = await inspectMp4Timeline(blob, signal, { allowRecorderLeadIn: recovery.allowRecorderLeadIn });
+  assertMp4TimelineMatches(timeline, manifest.durationSec, manifest.hasAudioTrack);
+  const decoded = await verifyBrowserVideoDecode(blob, manifest.durationSec, signal, {
+    videoPresentationStartSec: timeline.video.presentationStartSec,
+    videoPresentationEndSec: timeline.video.presentationEndSec,
+  });
+  try {
+    throwIfVideoAborted(signal);
+    if (decoded.width !== recovery.width || decoded.height !== recovery.height) throw new Error('Auflösung der lokalen MP4-Sicherung stimmt nicht überein.');
+    return { videoUrl: decoded.videoUrl, mimeType: 'video/mp4', blob, durationSec: manifest.durationSec,
+      sizeBytes: blob.size, hasAudioTrack: tracks.hasAudioTrack, audioTrackMetadataVerified: true,
+      videoDecodeVerified: true, audioPlaybackVerified: false, browserAudioTrackDetected: decoded.audioTrackDetected,
+      fullSceneClipsUsed: manifest.fullSceneClipsUsed, subtitleSrt: manifest.subtitleSrt, mp4Recovery: recovery };
+  } catch (error) {
+    URL.revokeObjectURL(decoded.videoUrl);
+    throw error;
+  }
+}
+
+export async function renderTimelineVideo(
   options: VideoRenderOptions
 ): Promise<VideoRenderResult> {
-  const { scenes, aspectRatio, burnSubtitles, audioUrl, includeSceneVoiceovers = true, onProgress } =
+  const { scenes, aspectRatio, burnSubtitles, audioUrl, includeSceneVoiceovers = true, signal, audioContext: suppliedAudioContext, audioContextReady, audioKeepAlive, onProgress } =
     options;
-  const renderScenes = normalizeSceneDurationsForRender(scenes);
+  const mediaWarnings: string[] = [];
+  let lifecycleError: Error | null = null;
+  const lifecycleController = new AbortController();
+  const renderSignal = lifecycleController.signal;
+  let stopRecorderForLifecycle: ((reason: Error) => void) | null = null;
+  const abortLifecycle = (reason: Error) => {
+    if (lifecycleError) return;
+    lifecycleError = reason;
+    lifecycleController.abort(reason);
+  };
+  const handleExternalAbort = () => {
+    const reason = abortError();
+    if (stopRecorderForLifecycle) stopRecorderForLifecycle(reason);
+    else abortLifecycle(reason);
+  };
+  const handleVisibilityChange = () => {
+    if (document.visibilityState === 'hidden') {
+      const reason = new Error('Safari hat ZERO in den Hintergrund verschoben. Der Videoexport wurde sicher abgebrochen; bitte ZERO während des Renderns im Vordergrund geöffnet lassen.');
+      if (stopRecorderForLifecycle) stopRecorderForLifecycle(reason);
+      else abortLifecycle(reason);
+    }
+  };
+  const handlePageHide = () => {
+    const reason = new Error('Safari hat die ZERO-Seite verlassen. Der unvollständige Videoexport wurde verworfen.');
+    if (stopRecorderForLifecycle) stopRecorderForLifecycle(reason);
+    else abortLifecycle(reason);
+  };
+  const removeLifecycleListeners = () => {
+    signal?.removeEventListener('abort', handleExternalAbort);
+    document.removeEventListener('visibilitychange', handleVisibilityChange);
+    window.removeEventListener('pagehide', handlePageHide);
+  };
+  const throwIfAborted = () => {
+    if (lifecycleError) throw lifecycleError;
+    if (signal?.aborted || renderSignal.aborted) throw abortError();
+  };
+  throwIfAborted();
+  const preserveSceneTiming = options.requireFullSceneClips || options.preserveSceneTiming;
+  const renderScenes = normalizeSceneDurationsForRender(scenes, preserveSceneTiming);
+  if (options.requireFullSceneClips && renderScenes.some(scene => !scene.videoUrl)) throw new Error('Vollständiger Clip-Modus benötigt einen Videoclip für jede Szene.');
   if (!renderScenes.length) {
     throw new Error('Keine Szenen zum Rendern vorhanden.');
   }
 
-  // HARD CAP: MAXIMAL 60 SEKUNDEN
+  // HARD CAP: MAXIMAL 1200 SEKUNDEN (20 MINUTEN)
   const rawTotal = renderScenes.reduce((sum, scene) => sum + scene.durationSec, 0);
-  if (rawTotal > 60) {
+  if (rawTotal > MAX_VIDEO_DURATION_SEC) {
     throw new Error(
-      `Videolimit überschritten (${rawTotal}s > 60s). ZERO AI STUDIO erlaubt maximal 60 Sekunden pro Video.`
+      `Videolimit überschritten (${rawTotal}s > ${MAX_VIDEO_DURATION_SEC}s). ZERO AI STUDIO erlaubt maximal 20 Minuten pro Video.`
     );
   }
 
-  // Full-HD master export. Keep the cinematic 24 fps cadence while rendering
-  // enough pixels for modern phone screens and high-quality social delivery.
-  const width = aspectRatio === '9:16' ? 1080 : 1920;
-  const height = aspectRatio === '9:16' ? 1920 : 1080;
-  const fps = 24;
+  // Observe page lifecycle before any asynchronous audio/OPFS preparation.
+  signal?.addEventListener('abort', handleExternalAbort, { once: true });
+  document.addEventListener('visibilitychange', handleVisibilityChange);
+  window.addEventListener('pagehide', handlePageHide);
+  if (signal?.aborted) handleExternalAbort();
+  else if (document.visibilityState === 'hidden') handleVisibilityChange();
+  try { throwIfAborted(); }
+  catch (error) { removeLifecycleListeners(); throw error; }
 
-  onProgress?.(5, 'Lade Szenenbilder...');
-  const loadedImages = await Promise.all(
-    renderScenes.map(async (s) => {
-      if (!s.imageUrl) return null;
-      try {
-        return await loadImage(s.imageUrl);
-      } catch {
-        return null;
-      }
-    })
-  );
-  const failedImageIndex = renderScenes.findIndex(
-    (scene, index) => Boolean(scene.imageUrl) && !loadedImages[index]
-  );
-  if (failedImageIndex >= 0) {
-    throw new Error(
-      `Das Szenenbild für „${renderScenes[failedImageIndex].title}“ konnte nicht geladen werden.`
-    );
+  const isAppleMobileBrowser =
+    /iPhone|iPad|iPod/i.test(navigator.userAgent) ||
+    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  // Preserve 1080p for normal 75–90 second social videos. For long iPhone
+  // exports, use a 720p profile to reduce canvas, decoder and output memory.
+  const longMobileExport = isAppleMobileBrowser && rawTotal >= 600;
+  const reducedResolution = longMobileExport || options.requestedResolution === '720p';
+  if (longMobileExport && options.requestedResolution === '1080p') mediaWarnings.push('Der lange iPhone-Export verwendet zum Speicherschutz 720p statt gewünschter 1080p.');
+  let width = aspectRatio === '9:16'
+    ? (reducedResolution ? 720 : 1080)
+    : (reducedResolution ? 1280 : 1920);
+  let height = aspectRatio === '9:16'
+    ? (reducedResolution ? 1280 : 1920)
+    : (reducedResolution ? 720 : 1080);
+  const fps = VIDEO_EXPORT_FPS;
+  const framePlan = createVideoFramePlan(renderScenes.map((scene) => scene.durationSec), fps);
+  const totalFrames = framePlan.reduce((sum, entry) => sum + entry.frameCount, 0);
+  const renderDuration = totalFrames / fps;
+  let audioKeepAliveStopped = false;
+  const stopAudioKeepAlive = () => {
+    if (audioKeepAliveStopped) return;
+    audioKeepAliveStopped = true;
+    try { audioKeepAlive?.stop(); } catch { /* already stopped or context closed */ }
+    try { audioKeepAlive?.disconnect(); } catch { /* context closed */ }
+  };
+  if (!totalFrames || renderDuration > MAX_VIDEO_DURATION_SEC ||
+      (preserveSceneTiming && framePlan.some(scene => scene.frameCount === 0))) {
+    removeLifecycleListeners();
+    stopAudioKeepAlive();
+    // Canvas has not been allocated yet.
+    throw new Error('Die gerasterte Videozeit überschreitet das 20-Minuten-Limit oder enthält eine Szene ohne Frames.');
   }
+  const MAX_RECORDED_BYTES = MAX_VIDEO_EXPORT_BYTES;
 
-  onProgress?.(7, 'Lade generierte KI-Videoclips...');
-  const loadedVideos = await Promise.all(
-    renderScenes.map(async (scene) => {
-      if (!scene.videoUrl) return null;
-      try {
-        return await loadVideo(scene.videoUrl);
-      } catch {
-        return null;
-      }
-    })
-  );
-  const failedVideoIndex = renderScenes.findIndex(
-    (scene, index) => Boolean(scene.videoUrl) && !loadedVideos[index]
-  );
-  if (failedVideoIndex >= 0) {
-    throw new Error(
-      `Der KI-Videoclip für „${renderScenes[failedVideoIndex].title}“ konnte nicht geladen werden.`
-    );
-  }
+  // Decode only the current scene and its predecessor. Loading every source
+  // image/video at once can exhaust Safari memory on long iPhone timelines.
+  const loadedImages: Array<SceneStill | null> = new Array(renderScenes.length).fill(null);
+  const loadedVideos: Array<HTMLVideoElement | null> = new Array(renderScenes.length).fill(null);
 
   const canvas = document.createElement('canvas');
+  let sceneLayer = createSceneLayerRenderer(width, height);
+  const releaseCanvas = () => { sceneLayer.release(); canvas.width = 0; canvas.height = 0; };
   canvas.width = width;
   canvas.height = height;
   const ctx = canvas.getContext('2d');
-  if (!ctx) throw new Error('Canvas 2D Kontext nicht verfügbar.');
+  if (!ctx) { removeLifecycleListeners(); stopAudioKeepAlive(); releaseCanvas(); throw new Error('Canvas 2D Kontext nicht verfügbar.'); }
 
   if (typeof MediaRecorder === 'undefined' || typeof canvas.captureStream !== 'function') {
+    removeLifecycleListeners();
+    stopAudioKeepAlive();
+    releaseCanvas();
     throw new Error(
       'Dein Browser unterstützt den ZERO-Videoexport nicht. Bitte öffne ZERO in Safari auf einem aktuellen iPhone oder iPad.'
     );
   }
 
-  const canvasStream = canvas.captureStream(fps);
+  let canvasStream: MediaStream;
+  try { canvasStream = canvas.captureStream(fps); }
+  catch (error) { removeLifecycleListeners(); stopAudioKeepAlive(); releaseCanvas(); throw error; }
   const combinedTracks: MediaStreamTrack[] = [...canvasStream.getVideoTracks()];
 
   // Optional real audio mixing via WebAudio MediaStreamAudioDestinationNode
   let audioCtx: AudioContext | null = null;
+  let audioDestination: MediaStreamAudioDestinationNode | null = null;
   let hasAudioTrack = false;
   const scheduledSources: AudioBufferSourceNode[] = [];
+  const sourceTimings = new Map<AudioBufferSourceNode, VideoAudioTiming>();
+  let backgroundAutomation: { param: AudioParam; points: GainPoint[]; peak: number } | null = null;
+  const voiceSpans: VoiceSpan[] = [];
+  let narratorRegisterReviews = 0;
+  const reviewVoiceLevel = createVoiceLevelReviewer(renderSignal);
+  const voiceAutomation: Array<{ param: AudioParam; points: GainPoint[]; peak: number }> = [];
+  const voiceSubtitleWindows = new Map<number, ReturnType<typeof voiceCaptionWindow>>();
+  const voiceMouthByScene = new Map<number, Float32Array>();
+  const ensembleMouthByScene = new Map<number, {speakerId?:string;frames:Float32Array;timeline?:CastPlaybackClock;timing?:{durationSec:number;playbackRate:number;sourceOffsetSec?:number};ids?:string[];directions?:Array<NarratorDirection|undefined>;visemes?:Array<DialogueVisemeTrack|undefined>}>();
+  const ensembleVoiceAt = (index:number,frame:number):EnsembleVoice|undefined => {
+    const voice=ensembleMouthByScene.get(index);
+    if(voice?.timeline&&voice.timing&&voice.ids){const active=castFrameVoice(voice.timeline,voice.timing,voice.frames,frame,fps,voice.ids);
+      return active?{...active,direction:voice.directions?.[active.turnIndex],mouthShape:dialogueVisemeAt(voice.visemes?.[active.turnIndex],active.turnProgress,active.amplitude)}:undefined;}
+    return voice?.speakerId?{speakerId:voice.speakerId,amplitude:mouthAtFrame(voice.frames,frame)}:undefined;
+  };
+  const voiceActivityByScene = new Map<number, Float32Array>();
+  const castCaptionsByScene = new Map<number, SubtitleCue[]>();
 
+  const soundCuesByScene = renderScenes.map(scene => resolveSceneSounds(scene.soundCue || ''));
+  const hasSceneSounds = soundCuesByScene.some(cues => cues.length > 0);
   const hasVoiceovers = includeSceneVoiceovers && renderScenes.some((s) => Boolean(s.audioDataUrl));
-  if (audioUrl || hasVoiceovers) {
+  if (audioUrl || hasVoiceovers || hasSceneSounds) {
     try {
       onProgress?.(8, 'Dekodiere Audiospuren...');
       const AudioCtx =
         window.AudioContext ||
         (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-      audioCtx = new AudioCtx();
+      audioCtx = suppliedAudioContext ?? new AudioCtx();
+      if (audioContextReady) {
+        try { await awaitWithAbort(audioContextReady, renderSignal); }
+        catch (error) {
+          if (signal?.aborted || (error instanceof DOMException && error.name === 'AbortError')) throw abortError();
+          throw new Error('ZERO konnte die Audiospur nicht starten, weil Safari die Audio-Aktivierung durch die Export-Schaltfläche verweigert hat. Bitte erneut direkt auf „Film erstellen“ tippen.');
+        }
+      }
+      if (audioCtx.state === 'suspended') await awaitWithAbort(audioCtx.resume(), renderSignal);
+      if (audioCtx.state !== 'running') throw new Error('ZERO konnte die Audiospur nicht starten, weil Safari den AudioContext nicht freigegeben hat. Bitte den Export erneut direkt über die ZERO-Schaltfläche beginnen.');
       const dest = audioCtx.createMediaStreamDestination();
+      const measureMixPeak = createMixPeakReader(renderSignal);
+      let backgroundGain: GainNode | null = null;
+      let backgroundPeak = 0;
+      const voiceGains: Array<{ param: AudioParam; timing: VideoAudioTiming; level: number; peak: number; direction?: NarratorDirection; correction?: GainPoint[] }> = [];
 
       if (audioUrl) {
-        const bgBuf = await decodeAudioFromUrl(audioCtx, audioUrl);
+        const bgBuf = await decodeAudioFromUrl(audioCtx, audioUrl, renderSignal);
+        backgroundPeak = measureMixPeak(bgBuf);
         const bgSource = audioCtx.createBufferSource();
         bgSource.buffer = bgBuf;
-        bgSource.loop = bgBuf.duration < rawTotal;
+        const timing = videoAudioTiming('music', bgBuf.duration, renderDuration);
+        bgSource.loop = timing.loop;
+        sourceTimings.set(bgSource, timing);
         const bgGain = audioCtx.createGain();
-        bgGain.gain.value = hasVoiceovers ? 0.38 : 0.85;
+        bgGain.gain.value = 0;
+        backgroundGain = bgGain;
         bgSource.connect(bgGain).connect(dest);
         scheduledSources.push(bgSource);
         hasAudioTrack = true;
       }
 
       if (hasVoiceovers) {
-        let offsetSec = 0;
-        for (const sc of renderScenes) {
+        const activeAudioCtx = audioCtx;
+        const voiceDecoder = createProductionVoiceDecoder((url, signal) => decodeAudioFromUrl(activeAudioCtx, url, signal));
+        for (let sceneIndex = 0; sceneIndex < renderScenes.length; sceneIndex++) {
+          const sc = renderScenes[sceneIndex];
+          const timing = framePlan[sceneIndex];
           if (sc.audioDataUrl) {
-            const voiceBuf = await decodeAudioFromUrl(audioCtx, sc.audioDataUrl);
+            const voiceUrl = sc.audioDataUrl;
+            const spoken = sceneSpeechText(sc);
+            const ensembleEligible = Boolean(!options.requireFullSceneClips && !sc.videoUrl && !sc.imageUrl && sc.speechTurns?.length && compileEnsemble(sc.videoPrompt,sc.characterIds,resolveNarrativeAction(sc.videoPrompt)));
+            const singleCastActor=localCastActorId(sc,resolveNarrativeAction(sc.videoPrompt),options.requireFullSceneClips);
+            const localCast=ensembleEligible||Boolean(singleCastActor);
+            const spokenCaption = Boolean(spoken.trim()) && (sc.subtitleText?.trim() || spoken).replace(/\s+/gu, ' ') === spoken.replace(/\s+/gu, ' ');
+            const castMetadata=sc.speechTurns?.length && sc.voiceover?.modelId===CAST_VOICE_MODEL &&
+              sc.voiceover.castSignature===castSpeechSignature(sc.speechTurns) && sc.voiceover.sourceText===spoken
+              ? sc.voiceover.castTimeline:undefined;
+            const mixedActor = mixedActorRouteId(sc, Boolean(options.requireFullSceneClips && options.requiredMixedActorLipSync));
+            const decoded = await loadOptionalSceneMedia(
+              async () => mixedActor
+                ? decodeMixedActorSource(activeAudioCtx,sc,voiceDecoder.decode,renderSignal)
+                : castMetadata && (localCast||spokenCaption)
+                ? decodeCastPlayback(activeAudioCtx,castMetadata,sc.speechTurns,voiceUrl,voiceDecoder.decode,localCast,renderSignal)
+                : {buffer:await voiceDecoder.decode(voiceUrl,renderSignal),timeline:undefined},
+              renderSignal,
+              () => mediaWarnings.push(`Sprecheraufnahme „${sc.title}“ konnte nicht dekodiert werden – diese Szene bleibt ohne Sprecher-Audio.`),
+            );
+            if (!decoded) {
+              if (options.requireSceneVoiceovers) throw new Error(`Die Sprecheraufnahme für „${sc.title}“ konnte nicht geöffnet werden.`);
+              continue;
+            }
+            throwIfAborted();
+            const {buffer:voiceBuf,timeline:verifiedCast}=decoded;
+            const fit = fitDecodedVoiceTiming(voiceBuf, renderDuration, timing.startSec, timing.durationSec);
+            if (!hasUsableVoiceSignal(voiceBuf, fit)) {
+              const warning = `Die Sprecheraufnahme für „${sc.title}“ enthält im Szenenfenster kein brauchbares Sprachsignal.`;
+              if (options.requireSceneVoiceovers) throw new Error(warning);
+              mediaWarnings.push(warning);
+              continue;
+            }
+            assertCompleteVoiceTiming(fit, options.requireSceneVoiceovers === true, sc.title);
+            if (mixedActor && fit.playbackRate !== 1) throw new Error('LTX Audio: Filmton und Figurenreferenz benötigen denselben natürlichen Sprechertakt.');
+            const { buffer: fittedBuffer, timing: voiceTiming, castClock } = fitVoiceAudioBuffer(audioCtx, voiceBuf, fit, renderSignal, verifiedCast);
+            const quality = inspectVoiceBuffer(fittedBuffer);
+            if (quality.nearFullScaleFraction > 0.005) mediaWarnings.push(`Sprecheraufnahme „${sc.title}“ enthält viele Spitzen nahe Vollaussteuerung. Bereits vorhandene Verzerrungen sind nicht automatisch reparierbar.`);
             const voiceSource = audioCtx.createBufferSource();
-            voiceSource.buffer = voiceBuf;
+            voiceSource.buffer = fittedBuffer;
             const vGain = audioCtx.createGain();
-            vGain.gain.value = 1.0;
+            vGain.gain.value = 0;
             voiceSource.connect(vGain).connect(dest);
-            // Store start offset in custom property
-            (voiceSource as AudioBufferSourceNode & { _startOffset?: number })._startOffset =
-              offsetSec;
-            (voiceSource as AudioBufferSourceNode & { _maxDur?: number })._maxDur = sc.durationSec;
+            const narratorOnly = sc.speechTurns?.length ? sc.speechTurns.every(turn => turn.speakerId === 'narrator')
+              : Boolean(sc.narrationText?.trim()) && !sc.dialogueText?.trim();
+            const narratorDirection = narratorOnly ? narratorDirectionForScene(options.narratorGenre, sc) : undefined;
+            if (narratorRegisterReviews < 3 && wantsDarkNarratorRegister(narratorDirection)) {
+              narratorRegisterReviews++;
+              const warning = darkNarratorRegisterWarning(narratorDirection, measureNarratorRegister(fittedBuffer, voiceTiming, renderSignal));
+              if (warning) mediaWarnings.push(`Sprecheraufnahme „${sc.title}“: ${warning}`);
+            }
+            const levelReview = reviewVoiceLevel(sc.soundCue, narratorOnly && !verifiedCast && !castClock && !sc.voiceover?.castTimeline && !sc.voiceover?.castSignature && sc.voiceover?.modelId !== CAST_VOICE_MODEL && (sc.speechTurns?.length ?? 0) <= 1 && fit.playbackRate === 1, narratorDirection, fittedBuffer, voiceTiming, { strict: options.requireFullSceneClips === true, reviewArc: true });
+            if (levelReview.status === 'arc' && levelReview.warning) mediaWarnings.push(`Sprecheraufnahme „${sc.title}“: ${levelReview.warning}`);
+            if (levelReview.status === 'budget' || levelReview.status === 'ineligible') mediaWarnings.push(`Tonregie „${sc.title}“: Sprachbearbeitung oder Dynamikprüfung nicht ausgeführt; Aufnahme oder lokales Analysebudget ungeeignet.`);
+            voiceGains.push({ param: vGain.gain, timing: voiceTiming, level: narratorSceneGain(options.narratorGenre, sc) * quality.gain,
+              peak: measureMixPeak(fittedBuffer, quality.peak),
+              direction: narratorDirection, correction: levelReview.status === 'applied' ? levelReview.points : undefined });
+            voiceSource.playbackRate.value = voiceTiming.playbackRate;
+            voiceSource.loop = voiceTiming.loop;
+            sourceTimings.set(voiceSource, voiceTiming);
+            const speechWindow = voiceCaptionWindow(fittedBuffer, voiceTiming);
+            voiceSubtitleWindows.set(sceneIndex, speechWindow);
+            // Recover soundtrack dynamics only from proven quiet gaps in fitted PCM.
+            if (backgroundGain || hasSceneSounds) voiceSpans.push(...speechDuckSpans(fittedBuffer, voiceTiming, speechWindow, renderSignal));
+            // Do not infer a speaker from narration or a multi-character scene.
+            // Read only decoded dialogue PCM, before recorder.start(), with no additional fetch.
+            if (typeof fittedBuffer.getChannelData === 'function') {
+              const actorDialogue = hasActorDialogue(sc) && sc.characterIds?.length === 1;
+              const ensembleSpeaker = ensembleEligible && sc.speechTurns?ensembleSingleSpeaker(sc,castSpeechSignature(sc.speechTurns),spoken,CAST_VOICE_MODEL):undefined;
+              // Use the immutable source clock for unchanged audio, otherwise the
+              // request-local provenance of the exact selected WSOLA blocks.
+              const castTimeline=Math.abs(voiceTiming.offsetSec-timing.startSec)<1e-6
+                ? (fittedBuffer===voiceBuf?verifiedCast:castClock):undefined;
+              // Exact turn-level captions are useful for archived real clips too.
+              // Other neural routes retain the original decoder; only the explicitly required mixed actor route shares its source clock with the animation reference.
+              if(castTimeline&&spokenCaption&&sc.speechTurns&&voiceTiming.truncatedSourceSec===0){
+                const captions=castCaptionWindows(castTimeline,voiceTiming,sc.speechTurns,timing.frameCount,fps);
+                if(captions)castCaptionsByScene.set(sceneIndex,captions);
+              }
+              if (actorDialogue || ensembleSpeaker || (localCast&&castTimeline) || spokenCaption) {
+                const exactRolePath=Boolean(localCast&&castTimeline);
+                const frames = speechMouthFrames(fittedBuffer, voiceTiming.durationSec, voiceTiming.playbackRate, fps, voiceTiming.sourceOffsetSec,!exactRolePath);
+                const roleFrames=exactRolePath&&castTimeline
+                  ? castActorFrames(castTimeline,voiceTiming,frames,fps,sc.characterIds??[],fittedBuffer):undefined;
+                // Preserve the legacy caption/activity envelope and sole-speaker
+                // fallback. The role track has its own same-turn smoothing.
+                if(exactRolePath)smoothSpeechMouthFrames(frames,fps);
+                if (singleCastActor&&roleFrames) voiceMouthByScene.set(sceneIndex,roleFrames);
+                else if (actorDialogue) voiceMouthByScene.set(sceneIndex, frames);
+                if (castTimeline&&roleFrames&&localCast) {
+                  ensembleMouthByScene.set(sceneIndex,{timeline:castTimeline,timing:voiceTiming,ids:sc.characterIds,frames:roleFrames,
+                    directions:sc.speechTurns?.map(turn=>turn.performance??actorDirectionForLine(sc,turn.text)),
+                    visemes:sc.speechTurns?.map(turn=>compileDialogueVisemes(turn.text))});
+                }
+                else if (ensembleSpeaker) ensembleMouthByScene.set(sceneIndex,{speakerId:ensembleSpeaker,frames});
+                if (spokenCaption) voiceActivityByScene.set(sceneIndex, frames);
+              }
+            }
             scheduledSources.push(voiceSource);
+            if (voiceTiming.truncatedSourceSec > 0.05) {
+              mediaWarnings.push(`Sprecheraufnahme „${sc.title}“ bleibt trotz begrenzter Beschleunigung zu lang: ${voiceTiming.truncatedSourceSec.toFixed(1)} Sekunden Originalaudio werden gekürzt.`);
+            }
             hasAudioTrack = true;
           }
-          offsetSec += sc.durationSec;
+        }
+        voiceDecoder.clear();
+      }
+
+      if (hasSceneSounds) {
+        const dialogueDuck = sceneSoundDialogueEnvelope(renderDuration, voiceSpans);
+        const soundBuffers = new Map<SceneSound, AudioBuffer>();
+        const continuedAmbience = new Set<SceneSoundCue>();
+        for (const [sceneIndex, cues] of soundCuesByScene.entries()) {
+          throwIfAborted();
+          const frame = framePlan[sceneIndex];
+          if (frame.durationSec <= 0) continue;
+          for (const cue of cues) {
+            if (continuedAmbience.has(cue)) continue;
+            const { kind, atSec, untilSec, pan } = cue;
+            if (atSec !== undefined && atSec >= frame.durationSec) {
+              mediaWarnings.push(`„${renderScenes[sceneIndex].title}“: Ein Geräusch bei ${atSec}s liegt außerhalb der Szene.`);
+              continue;
+            }
+            const defaultStart = isSceneAmbience(kind) ? 0 : Math.min(0.2, frame.durationSec / 4);
+            if (untilSec !== undefined && (!Number.isFinite(untilSec) || untilSec <= (atSec ?? defaultStart))) {
+              mediaWarnings.push(`„${renderScenes[sceneIndex].title}“: Das Geräuschende liegt vor dem Beginn.`);
+              continue;
+            }
+            let duration = frame.durationSec;
+            let gainDivisor = cues.length;
+            if (isSceneAmbience(kind) && untilSec === undefined) {
+              let last = sceneIndex;
+              while (last + 1 < soundCuesByScene.length) {
+                const next = soundCuesByScene[last + 1].find(candidate => candidate.kind === kind &&
+                  candidate.pan === pan && (candidate.atSec ?? 0) === 0 && candidate.untilSec === undefined);
+                if (!next) break;
+                last++;
+                continuedAmbience.add(next);
+                duration += framePlan[last].durationSec;
+                gainDivisor = Math.max(gainDivisor, soundCuesByScene[last].length);
+              }
+            }
+            let buffer = soundBuffers.get(kind);
+            if (!buffer) {
+              const pcm = renderSceneSoundBed(kind);
+              buffer = audioCtx.createBuffer(1, pcm.length, SCENE_SOUND_SAMPLE_RATE);
+              buffer.getChannelData(0).set(pcm);
+              soundBuffers.set(kind, buffer);
+            }
+            const source = audioCtx.createBufferSource();
+            source.buffer = buffer;
+            const gain = audioCtx.createGain();
+            gain.gain.value = 0;
+            source.connect(gain);
+            connectSceneSoundGain(audioCtx, gain, dest, pan);
+            const { timing, points } = planSceneSound(kind, buffer.duration, renderDuration, frame.startSec, duration, atSec, untilSec);
+            source.loop = timing.loop;
+            scheduledSources.push(source);
+            sourceTimings.set(source, timing);
+            voiceAutomation.push({
+              param: gain.gain, peak: measureMixPeak(buffer),
+              points: duckSceneSound(points, dialogueDuck).map(point => ({ ...point, gain: point.gain / gainDivisor })),
+            });
+            hasAudioTrack = true;
+          }
         }
       }
 
+      const mixGains = videoAudioGains(backgroundGain !== null, voiceGains.length > 0);
+      if (backgroundGain) backgroundAutomation = { param: backgroundGain.gain, peak: backgroundPeak, points: musicGainEnvelope(renderDuration, voiceSpans) };
+      for (const voiceGain of voiceGains) voiceAutomation.push({ param: voiceGain.param, peak: voiceGain.peak,
+        points: applyVoiceLevelCorrection(shapeNarratorVoiceEnvelope(voiceGainEnvelope(voiceGain.timing, mixGains.voice * voiceGain.level), voiceGain.direction), voiceGain.correction) });
       if (hasAudioTrack) {
+        // Keep the existing common clock and gain curves. Only reduce the final
+        // mix when peak-weighted overlapping automation exceeds the reserve.
+        const automation = backgroundAutomation ? [backgroundAutomation, ...voiceAutomation] : voiceAutomation;
+        const headroom = masterAudioHeadroom(automation, renderSignal);
+        if (headroom.gain < 1) {
+          for (const track of automation) track.points = track.points.map(point => ({ ...point, gain: point.gain * headroom.gain }));
+          mediaWarnings.push(`Tonmix: ${headroom.attenuationDb.toFixed(1)} dB gemeinsame Absenkung nach Spitzenpegel-Schätzung. Keine Messung des finalen AAC-True-Peaks.`);
+        }
+        audioDestination = dest;
         dest.stream.getAudioTracks().forEach((t) => combinedTracks.push(t));
       } else {
+        dest.stream.getAudioTracks().forEach((t) => { try { t.stop(); } catch { /* already stopped */ } });
+        stopAudioKeepAlive();
         await audioCtx.close();
         audioCtx = null;
       }
     } catch (audioError) {
+      scheduledSources.forEach((source) => {
+        try { source.stop(); } catch { /* source may not have started */ }
+        try { source.disconnect(); } catch { /* context may be closing */ }
+      });
+      scheduledSources.length = 0;
+      sourceTimings.clear();
+      removeLifecycleListeners();
+      stopAudioKeepAlive();
       if (audioCtx) {
         await audioCtx.close().catch(() => {});
         audioCtx = null;
       }
-      canvasStream.getTracks().forEach((track) => track.stop());
+      canvasStream.getTracks().forEach((track) => { try { track.stop(); } catch { /* already stopped */ } });
+      releaseCanvas();
       throw audioError;
     }
   }
 
-  const finalStream = new MediaStream(combinedTracks);
+  let finalStream: MediaStream;
+  try { finalStream = new MediaStream(combinedTracks); }
+  catch (error) {
+    combinedTracks.forEach((track) => { try { track.stop(); } catch { /* already stopped */ } });
+    removeLifecycleListeners();
+    stopAudioKeepAlive();
+    if (audioCtx) await audioCtx.close().catch(() => {});
+    releaseCanvas();
+    throw error;
+  }
   // Safari on iPhone generally prefers MP4/H.264; Chromium browsers commonly
   // prefer WebM. Probe support instead of assuming one container is available.
-  const preferredMimes = hasAudioTrack
-    ? [
-        'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
-        'video/mp4',
-        'video/webm;codecs=vp9,opus',
-        'video/webm;codecs=vp8,opus',
-        'video/webm',
-      ]
-    : [
-        'video/mp4;codecs=avc1.42E01E',
-        'video/mp4',
-        'video/webm;codecs=vp9',
-        'video/webm;codecs=vp8',
-        'video/webm',
-      ];
-  const supportedMimes = typeof MediaRecorder.isTypeSupported === 'function'
-    ? preferredMimes.filter((candidate) => MediaRecorder.isTypeSupported(candidate))
-    : [];
-  let recorder: MediaRecorder | null = null;
-  let mimeType = '';
-  let recorderError: unknown;
-  for (const candidate of supportedMimes) {
-    try {
-      recorder = new MediaRecorder(finalStream, {
-        mimeType: candidate,
-        videoBitsPerSecond: 6_000_000,
-      });
-      mimeType = candidate;
-      break;
-    } catch (error) {
-      recorderError = error;
+  const requireMp4 = isAppleMobileBrowser || options.requireMp4 === true;
+  const preferredMimes = videoRecorderMimeCandidates(width, height, fps, hasAudioTrack, requireMp4);
+  // Long iPhone exports use 720p, reduced bitrates and five-second chunks.
+  // Safari's OPFS writer keeps encoded chunks off the JS heap when available; the bounded memory fallback is not risk-free.
+  const recorderOptions: MediaRecorderOptions = createVideoRecordingBitrates(
+    renderDuration, isAppleMobileBrowser, hasAudioTrack, MAX_VIDEO_EXPORT_BYTES,
+  );
+  let recorder: MediaRecorder;
+  let mimeType: string;
+  let convertOpusAudio = false;
+  let convertWebmCpu = false;
+  const probe = (candidate: string) => typeof MediaRecorder.isTypeSupported === 'function' && MediaRecorder.isTypeSupported(candidate);
+  const construct = (candidate?: string) => {
+    const cpuCapture = requireMp4 && candidate?.startsWith('video/webm;');
+    // Only the explicit CPU fallback reduces resolution. Recreate the capture
+    // track before recording so fixed-size browser tracks cannot retain 1080p.
+    if (cpuCapture && Math.min(width, height) > 720) {
+      if (options.requestedResolution === '1080p' && !mediaWarnings.includes('Der CPU-MP4-Export verwendet 720p statt gewünschter 1080p.')) mediaWarnings.push('Der CPU-MP4-Export verwendet 720p statt gewünschter 1080p.');
+      const nextWidth = aspectRatio === '9:16' ? 720 : 1280;
+      const nextHeight = aspectRatio === '9:16' ? 1280 : 720;
+      canvas.width = nextWidth;
+      canvas.height = nextHeight;
+      const nextCapture = canvas.captureStream(fps);
+      let nextStream: MediaStream;
+      try { nextStream = new MediaStream([...nextCapture.getVideoTracks(), ...finalStream.getAudioTracks()]); }
+      catch (error) {
+        nextCapture.getTracks().forEach(track => { try { track.stop(); } catch { /* already stopped */ } });
+        throw error;
+      }
+      finalStream.getVideoTracks().forEach(track => { try { track.stop(); } catch { /* already stopped */ } });
+      finalStream = nextStream;
+      sceneLayer.release();
+      width = nextWidth;
+      height = nextHeight;
+      sceneLayer = createSceneLayerRenderer(width, height);
     }
-  }
-  if (!recorder) {
-    try {
-      recorder = new MediaRecorder(finalStream, { videoBitsPerSecond: 6_000_000 });
-      mimeType = recorder.mimeType || '';
-    } catch (error) {
-      finalStream.getTracks().forEach((track) => track.stop());
-      if (audioCtx) await audioCtx.close().catch(() => {});
-      throw new Error(
-        `ZERO konnte keinen kompatiblen Videoexport starten. Aktualisiere iOS und öffne ZERO erneut. ${error instanceof Error ? error.message : recorderError instanceof Error ? recorderError.message : ''}`
-      );
-    }
+    const budget = cpuCapture
+      ? createVideoRecordingBitrates(renderDuration, isAppleMobileBrowser, hasAudioTrack, CPU_MP4_MAX_INPUT_BYTES)
+      : recorderOptions;
+    return new MediaRecorder(finalStream, candidate ? { ...budget, mimeType: candidate } : budget);
+  };
+  try {
+    const selected = await chooseProductionRecorder(preferredMimes, probe, construct, requireMp4,
+      hasAudioTrack, typeof AudioDecoder === 'function',
+      options.allowOwnServerCpuMp4 === true && renderDuration <= CPU_MP4_MAX_DURATION_SEC,
+      () => cpuMp4Ready(renderSignal));
+    throwIfAborted();
+    convertOpusAudio = selected.conversion === 'opus-aac';
+    convertWebmCpu = selected.conversion === 'webm-cpu';
+    recorder = selected.recorder;
+    mimeType = selected.mimeType;
+  } catch (error) {
+    finalStream.getTracks().forEach((track) => { try { track.stop(); } catch { /* already stopped */ } });
+    removeLifecycleListeners();
+    stopAudioKeepAlive();
+    if (audioCtx) await audioCtx.close().catch(() => {});
+    releaseCanvas();
+    throw error;
   }
 
-  const chunks: BlobPart[] = [];
+  let chunkSink: Awaited<ReturnType<typeof createVideoChunkSink>>;
+  try { chunkSink = await awaitWithAbort(createVideoChunkSink(mimeType || recorder.mimeType || '', renderSignal), renderSignal); }
+  catch (error) {
+    finalStream.getTracks().forEach((track) => { try { track.stop(); } catch { /* already stopped */ } });
+    removeLifecycleListeners();
+    stopAudioKeepAlive();
+    if (audioCtx) await audioCtx.close().catch(() => {});
+    releaseCanvas();
+    throw error;
+  }
+  let recordedBytes = 0;
+  let finalizedRecordedBytes = 0;
+  let receivedChunks = 0;
+  let writeQueue = Promise.resolve();
+  let writeError: unknown = null;
+  const releaseRecorderBuffers = () => {
+    recordedBytes = 0;
+    recorder.ondataavailable = null;
+    recorder.onstart = null;
+    recorder.onstop = null;
+    recorder.onerror = null;
+  };
   recorder.ondataavailable = (ev) => {
-    if (ev.data && ev.data.size > 0) chunks.push(ev.data);
+    if (!ev.data || ev.data.size <= 0 || stoppedSettled || stopEventReceived || writeError) return;
+    const codecError = getRecordingMimeError(recorder.mimeType || '', requireMp4 && !convertWebmCpu, convertOpusAudio) ?? getRecordingMimeError(ev.data.type || '', requireMp4 && !convertWebmCpu, convertOpusAudio);
+    if (codecError) { stopForLifecycleChange(new Error(codecError)); return; }
+    if (recordedBytes + ev.data.size > (convertWebmCpu ? CPU_MP4_MAX_INPUT_BYTES : MAX_RECORDED_BYTES)) {
+      if (convertWebmCpu) { stopForLifecycleChange(new Error('CPU-Konverter: WebM überschreitet 32 MiB. Bitte kürzere Folge verwenden.')); return; }
+      failStopped(new Error('Der Export überschreitet das sichere 220-MiB-Speicherlimit dieses Browser-Renderers. Bitte kürzere Abschnitte exportieren.'));
+      requestRecorderStop();
+      return;
+    }
+    recordedBytes += ev.data.size;
+    receivedChunks++;
+    writeQueue = writeQueue.then(() => chunkSink.append(ev.data)).catch((error) => {
+      writeError = error;
+      failStopped(new Error('Der lokale Video-Zwischenspeicher konnte einen Recorder-Abschnitt nicht sichern. Prüfe den freien iPhone-Speicher und starte den Export erneut.'));
+      requestRecorderStop();
+    });
   };
 
-  const stopped = new Promise<Blob>((resolve) => {
+  let stopTimeoutId: number | undefined;
+  let stoppedSettled = false;
+  let stopEventReceived = false;
+  let stopRequested = false;
+  let failStopped: (error: Error) => void = () => {};
+  const stopped = new Promise<Blob>((resolve, reject) => {
+    let settled = false;
+    const settle = (callback: () => void) => {
+      if (settled) return;
+      settled = true;
+      stoppedSettled = true;
+      if (stopTimeoutId !== undefined) window.clearTimeout(stopTimeoutId);
+      callback();
+    };
+    failStopped = (error) => settle(() => reject(error));
     recorder.onstop = () => {
-      resolve(new Blob(chunks, { type: mimeType || 'video/webm' }));
+      if (stopEventReceived) return;
+      stopEventReceived = true;
+      void (async () => {
+        try {
+          await writeQueue;
+          if (stoppedSettled) {
+            await chunkSink.abort();
+            return;
+          }
+          if (writeError) throw writeError;
+          if (!receivedChunks) throw new Error('Der Videoexport hat keine Videodaten erzeugt. Bitte erneut versuchen.');
+          const recordedBlob = await chunkSink.finalize();
+          if (!recordedBlob.size) throw new Error('Der lokale Video-Zwischenspeicher enthält keine Videodaten.');
+          finalizedRecordedBytes = recordedBytes;
+          if (recordedBlob.size !== finalizedRecordedBytes) throw new Error('Der finale Snapshot stimmt nicht mit der vom Recorder bestätigten Bytezahl überein.');
+          settle(() => resolve(recordedBlob));
+        } catch (error) {
+          settle(() => reject(error instanceof Error ? error : new Error('Video-Zwischenspeicherung fehlgeschlagen.')));
+          await chunkSink.abort();
+        } finally {
+          if (stopTimeoutId !== undefined) {
+            window.clearTimeout(stopTimeoutId);
+            stopTimeoutId = undefined;
+          }
+          releaseRecorderBuffers();
+        }
+      })();
+    };
+    recorder.onerror = (event) => {
+      const error = (event as Event & { error?: Error }).error;
+      failStopped(error ?? new Error('MediaRecorder ist während des Videoexports fehlgeschlagen.'));
+      if (recorder.state === 'recording') requestRecorderStop();
+      else releaseRecorderBuffers();
     };
   });
+  void stopped.catch(() => undefined);
+  const requestRecorderStop = () => {
+    // Recorder.stop() and its timeout are single-shot. Abort, visibility,
+    // watchdog and render-finally can race on iOS lifecycle transitions.
+    if (stopRequested) return;
+    stopRequested = true;
+    if (recorder.state !== 'recording') {
+      failStopped(new Error('MediaRecorder war vor dem kontrollierten Stop bereits inaktiv.'));
+      releaseRecorderBuffers();
+      return;
+    }
+    stopTimeoutId = window.setTimeout(() => {
+      failStopped(new Error('MediaRecorder hat nach dem Stop-Aufruf kein stop-Event geliefert.'));
+      releaseRecorderBuffers();
+    }, 60_000);
+    try { recorder.stop(); }
+    catch (error) {
+      failStopped(error instanceof Error ? error : new Error('MediaRecorder konnte nicht gestoppt werden.'));
+      releaseRecorderBuffers();
+    }
+  };
 
-  // Hard runtime safety stop strictly enforcing <= 60.0s
+  const stopForLifecycleChange = (reason: Error) => {
+    if (lifecycleError) return;
+    abortLifecycle(reason);
+    if (!stoppedSettled) failStopped(reason);
+    requestRecorderStop();
+  };
+  recorder.onstart = () => {
+    if (stoppedSettled || stopRequested) return;
+    const codecError = getRecordingMimeError(recorder.mimeType || '', requireMp4 && !convertWebmCpu, convertOpusAudio);
+    if (codecError) stopForLifecycleChange(new Error(codecError));
+  };
+  stopRecorderForLifecycle = stopForLifecycleChange;
+  if (renderSignal.aborted) stopForLifecycleChange(lifecycleError ?? abortError());
+
+  // Watchdog beyond the 20-minute timeline limit; the timeline itself is validated above.
   const hardTimeoutId = window.setTimeout(() => {
-    if (recorder.state === 'recording') {
-      recorder.stop();
-    }
-  }, 60_000);
+    stopForLifecycleChange(new Error('Der Videoexport hat das 22-Minuten-Sicherheitszeitfenster überschritten und wurde abgebrochen.'));
+  }, MAX_VIDEO_DURATION_SEC * 1000 + 120_000);
 
-  recorder.start(250);
-
-  if (audioCtx && scheduledSources.length > 0) {
-    if (audioCtx.state === 'suspended') {
-      await audioCtx.resume().catch(() => {});
-    }
-    const baseTime = audioCtx.currentTime;
-    for (const src of scheduledSources) {
-      const tagged = src as AudioBufferSourceNode & { _startOffset?: number; _maxDur?: number };
-      const offset = tagged._startOffset ?? 0;
-      const dur = tagged._maxDur ? Math.min(tagged._maxDur, Math.max(0.5, rawTotal - offset)) : rawTotal;
-      src.start(baseTime + offset, 0, Math.min(dur, 60));
-    }
-  }
-
-  const totalFrames = Math.floor(rawTotal * fps);
+  // Timeline slots are distinct from painted and encoded frames.
   let frameIndex = 0;
+  let paintedFrames = 0;
+  let skippedFrames = 0;
+  let subtitleCues: SubtitleCue[][] = [];
+  let renderError: unknown;
+  let audioCarrier: ReturnType<typeof createContinuousAudioCarrier> | null = null;
+  let playingSceneIndex = -1;
+  const releaseImage = releaseSceneStill;
+  const releaseVideo = (video: HTMLVideoElement) => {
+    video.onerror = null;
+    try { video.pause(); } catch { /* detached */ }
+    try { video.removeAttribute('src'); video.load(); } catch { /* detached */ }
+    videoDecodeSources.get(video)?.release();
+    videoDecodeSources.delete(video);
+  };
+  type ScenePreload = {
+    image: ReturnType<typeof createSceneMediaPreload<SceneStill>> | null;
+    video: ReturnType<typeof createSceneMediaPreload<HTMLVideoElement>> | null;
+  };
+  const preloads = new Map<number, ScenePreload>();
+  const finishSceneStill = createSceneStillFinisher(gradeImagePixels);
+  const preloadScene = (index: number) => {
+    if (index >= renderScenes.length || preloads.has(index)) return;
+    const scene = renderScenes[index];
+    const imageUrl = scene.imageUrl;
+    const videoUrl = scene.videoUrl;
+    preloads.set(index, {
+      image: imageUrl ? createSceneMediaPreload(localSignal => loadFinishedSceneStill(
+        scene, options.requireFullSceneClips === true, activeSignal => loadImage(imageUrl, activeSignal),
+        finishSceneStill, localSignal, status => {
+          if (status === 'budget' || status === 'unavailable') {
+            mediaWarnings.push(`„${scene.title}“: Lokale technische Farbkorrektur nicht angewendet; Originalbild bleibt erhalten (${status === 'budget' ? 'Bildgröße/Exportbudget' : 'Canvas nicht verfügbar'}).`);
+          }
+        }), renderSignal, releaseImage) : null,
+      video: videoUrl ? createSceneMediaPreload(localSignal => loadVideo(videoUrl, localSignal), renderSignal, releaseVideo) : null,
+    });
+  };
 
   try {
-    for (let sIdx = 0; sIdx < renderScenes.length; sIdx++) {
-      const scene = renderScenes[sIdx];
-      const img = loadedVideos[sIdx] ?? loadedImages[sIdx];
-      const sceneVideo = loadedVideos[sIdx];
-      if (sceneVideo) {
-        sceneVideo.currentTime = 0;
-        await sceneVideo.play().catch(() => {
-          throw new Error(`Der KI-Videoclip für „${scene.title}“ konnte nicht abgespielt werden.`);
-        });
+    // Prepare the first scene before starting the real-time audio/recorder clock.
+    throwIfAborted();
+    preloadScene(0);
+    const first = preloads.get(0);
+    if (first?.image || first?.video) {
+      let initialTimeout: number | undefined;
+      try {
+        await Promise.race([
+          Promise.all([first.image?.ready, first.video?.ready]),
+          new Promise<void>(resolve => { initialTimeout = window.setTimeout(resolve, options.requireFullSceneClips && isImmutableProjectVideoArchive(renderScenes[0]?.videoUrl ?? '') ? 75_000 : 5000); }),
+        ]);
+      } finally {
+        if (initialTimeout !== undefined) window.clearTimeout(initialTimeout);
       }
-      const sceneFrames = Math.floor(scene.durationSec * fps);
+    }
+    throwIfAborted();
+    if (audioCtx && scheduledSources.length > 0) {
+      if (audioCtx.state === 'suspended') {
+        try {
+          await awaitWithAbort(audioCtx.resume(), renderSignal);
+        } catch (error) {
+          if (signal?.aborted || (error instanceof DOMException && error.name === 'AbortError')) throw abortError();
+          throw new Error('ZERO konnte die Audiospur nicht aktivieren. Bitte starte den Export erneut direkt über die Schaltfläche in Safari.');
+        }
+      }
+      if (audioCtx.state !== 'running') {
+        throw new Error('ZERO konnte die Audiospur nicht starten. Der Export wurde gestoppt, damit kein Video ohne den angeforderten Ton entsteht.');
+      }
+    }
+    // Keep an existing audio destination active even between short voiceovers.
+    // The muted carrier starts before the recorder and never creates an audio
+    // track when every optional audio source was unavailable.
+    throwIfAborted();
+    if (audioCtx && audioDestination && hasAudioTrack) audioCarrier = createContinuousAudioCarrier(audioCtx, audioDestination);
+    throwIfAborted();
+    subtitleCues = buildVideoSubtitleCues(renderScenes, framePlan, fps, voiceSubtitleWindows, voiceActivityByScene, castCaptionsByScene);
+    // Compile visual plans before starting the capture/audio clocks.
+    const cameraRhythmsByScene = options.requireFullSceneClips ? [] : renderScenes.map(scene => compileSceneCameraRhythm(scene));
+    const visualEffectsByScene = options.requireFullSceneClips ? [] : renderScenes.map(scene => compileVisualEffects(scene.videoPrompt, scene.index));
+    const localEditsByScene = options.requireFullSceneClips ? [] : renderScenes.map(scene => compileLocalEdit(scene.videoPrompt));
+    const imageFocusTracksByScene = options.requireFullSceneClips ? [] : renderScenes.map(scene => compileSceneImageFocusTrack(scene));
+    recorder.start(rawTotal >= 600 ? 5000 : 1000);
+    throwIfAborted();
+    const activeAudio = scheduledSources.length > 0 ? audioCtx ?? undefined : undefined;
+    const { audioBaseTime, startMs, nowMs } = createVideoFrameClock(() => window.performance.now(), activeAudio);
+    if (audioBaseTime !== undefined) {
+      const baseTime = audioBaseTime;
+      if (backgroundAutomation) scheduleMusicGain(backgroundAutomation.param, baseTime, backgroundAutomation.points);
+      for (const voiceGain of voiceAutomation) scheduleMusicGain(voiceGain.param, baseTime, voiceGain.points);
+      for (const src of scheduledSources) {
+        const timing = sourceTimings.get(src);
+        if (!timing) throw new Error('Audio-Timeline fehlt.');
+        startVideoAudioSource(src, baseTime, timing);
+      }
+      stopAudioKeepAlive();
+    }
+    for (let sIdx = 0; sIdx < renderScenes.length; sIdx++) {
+      throwIfAborted();
+      const scene = renderScenes[sIdx];
+      // Only the current/previous scene and one lookahead are retained.
+      // At a scene boundary the recorder and audio must never wait for I/O.
+      const preload = preloads.get(sIdx);
+      const sceneImage = preload?.image?.take() ?? null;
+      const sceneVideo = preload?.video?.take() ?? null;
+      preloads.delete(sIdx);
+      loadedImages[sIdx] = sceneImage;
+      loadedVideos[sIdx] = sceneVideo;
+      throwIfAborted();
+      preloadScene(sIdx + 1);
+      if (scene.imageUrl && !sceneImage) {
+        mediaWarnings.push(`Szenenbild „${scene.title}“ nicht rechtzeitig verfügbar – ZERO verwendet den lokalen Storyboard-Hintergrund.`);
+      }
+      if (options.requireFullSceneClips) {
+        if (!sceneVideo) throw new Error(`Szenenclip „${scene.title}“ konnte nicht rechtzeitig dekodiert werden. Kein Storyboard-Ersatz.`);
+        assertClipCoversScene(sceneVideo.duration, { ...scene, durationSec: Math.max(scene.durationSec, framePlan[sIdx].durationSec) });
+        sceneVideo.loop = false;
+      }
+      if (scene.videoUrl && !sceneVideo) {
+        mediaWarnings.push(`Szenenclip „${scene.title}“ nicht rechtzeitig verfügbar – ZERO verwendet Bild- oder Storyboard-Schnitt.`);
+      }
+      playingSceneIndex = sIdx;
+      if (sceneVideo) {
+        const onVideoFailure = () => {
+          if (loadedVideos[sIdx] !== sceneVideo) return;
+          loadedVideos[sIdx] = null;
+          releaseVideo(sceneVideo);
+          if (options.requireFullSceneClips) { stopForLifecycleChange(new Error(`Szenenclip „${scene.title}“ konnte nicht vollständig abgespielt werden.`)); return; }
+          mediaWarnings.push(`Szenenclip „${scene.title}“ konnte nicht abgespielt werden – ZERO verwendet Bild- oder Storyboard-Schnitt.`);
+        };
+        sceneVideo.onerror = onVideoFailure;
+        try {
+          if (sceneVideo.currentTime !== 0) sceneVideo.currentTime = 0;
+          // Safari may resolve play() late. Never block the frame/audio clock.
+          void Promise.resolve(sceneVideo.play()).then(() => {
+            if (playingSceneIndex !== sIdx || loadedVideos[sIdx] !== sceneVideo) {
+              try { sceneVideo.pause(); } catch { /* detached */ }
+            }
+          }, onVideoFailure);
+        } catch { onVideoFailure(); }
+      }
+      const sceneFrames = framePlan[sIdx].frameCount;
+      const { transitionFrames: baselineTransition, introFadeFrames } = planSceneEdit(sIdx > 0 ? renderScenes[sIdx - 1] : undefined, scene, sceneFrames, fps);
+      const transitionFrames = localRhythmFrames(scene.videoPrompt, baselineTransition, sceneFrames, fps, options.requireFullSceneClips, Boolean(renderScenes[sIdx - 1]?.videoUrl), Boolean(scene.videoUrl));
+      const lastSceneFrame = frameIndex + sceneFrames - 1;
 
       for (let f = 0; f < sceneFrames; f++) {
+        throwIfAborted();
         if (recorder.state !== 'recording') break;
-        // Pace against an absolute frame budget. Sleeping a full frame AFTER
-        // drawing adds render time on top of the timeline and can truncate
-        // otherwise valid 55-60 second exports at the 60-second safety stop.
-        const frameStartedAt = performance.now();
+        // The audio clock advances during a slow paint. Use the current timeline
+        // slot for motion and subtitles instead of replaying expired frames.
+        const selectedFrame = selectRealtimeFrame(startMs, frameIndex, lastSceneFrame, fps, nowMs());
+        const skipped = selectedFrame - frameIndex;
+        f += skipped;
+        frameIndex = selectedFrame;
+        skippedFrames += skipped;
+        if (options.requireFullSceneClips && (!sceneVideo || loadedVideos[sIdx] !== sceneVideo || sceneVideo.readyState < 2 || (f / fps > 0.25 && sceneVideo.currentTime + 0.25 < f / fps))) {
+          throw new Error(`Szenenclip „${scene.title}“ hat die Video-Timeline nicht eingehalten. Kein Ersatzexport.`);
+        }
+        const img = loadedVideos[sIdx] ?? loadedImages[sIdx];
         const progress = f / Math.max(1, sceneFrames - 1);
         ctx.fillStyle = '#090B10';
         ctx.fillRect(0, 0, width, height);
 
-        // Smoothly crossfade adjacent scenes instead of flashing through black.
-        // Keep the transition short so the timeline remains exactly the requested duration.
-        const transitionFrames = Math.min(14, Math.max(1, Math.floor(fps * 0.55)));
+        // Honor the same explicit cuts and style boundaries as clip continuity.
+        // Compatible shots retain a short dissolve within the existing timeline.
         if (sIdx > 0 && f < transitionFrames) {
           const previousScene = renderScenes[sIdx - 1];
           const previousImage = loadedVideos[sIdx - 1] ?? loadedImages[sIdx - 1];
-          const blend = (f + 1) / transitionFrames;
+          const blend = sceneTransitionAlphas((f + 1) / transitionFrames, options.requireFullSceneClips ? '' : scene.videoPrompt);
           drawCoverFrame(
+            sceneLayer,
             ctx,
             previousImage,
             width,
@@ -461,11 +1131,26 @@ export async function renderTimelineVideoMax60s(
             1,
             previousScene.cameraMovement,
             previousScene.title,
-            previousScene.subtitleText || previousScene.narrationText,
-            burnSubtitles,
-            1 - blend
+            previousScene.subtitleText || sceneSpeechText(previousScene),
+            blend.previous,
+            previousScene.index,
+            previousScene.location,
+            previousScene.timeOfDay,
+            previousScene.imagePrompt + ' ' + previousScene.videoPrompt,
+            previousScene.durationSec,
+            singleSceneCharacterKey(previousScene.characterIds),
+            voiceMouthByScene.has(sIdx - 1) ? previousScene.videoPrompt + ' spricht' : previousScene.videoPrompt,
+            0,
+            visualEffectsByScene[sIdx - 1],
+            localEditsByScene[sIdx - 1]?.focus,
+            previousScene.characterIds,
+            undefined,
+            imageFocusTracksByScene[sIdx - 1],
+            cameraRhythmsByScene[sIdx - 1]
           );
-          drawCoverFrame(
+          const mask = localTransitionKind(localEditsByScene[sIdx], options.requireFullSceneClips, previousImage instanceof HTMLVideoElement, img instanceof HTMLVideoElement);
+          drawLocalTransition(ctx, width, height, mask, blend.current, incomingAlpha => drawCoverFrame(
+            sceneLayer,
             ctx,
             img,
             width,
@@ -473,13 +1158,27 @@ export async function renderTimelineVideoMax60s(
             progress,
             scene.cameraMovement,
             scene.title,
-            scene.subtitleText || scene.narrationText,
-            burnSubtitles,
-            blend
-          );
+            scene.subtitleText || sceneSpeechText(scene),
+            incomingAlpha,
+            scene.index,
+            scene.location,
+            scene.timeOfDay,
+            scene.imagePrompt + ' ' + scene.videoPrompt,
+            scene.durationSec,
+            singleSceneCharacterKey(scene.characterIds),
+            voiceMouthByScene.has(sIdx) ? scene.videoPrompt + ' spricht' : scene.videoPrompt,
+            mouthAtFrame(voiceMouthByScene.get(sIdx), f),
+            visualEffectsByScene[sIdx],
+            localEditsByScene[sIdx]?.focus,
+            scene.characterIds,
+            ensembleVoiceAt(sIdx,f),
+            imageFocusTracksByScene[sIdx],
+            cameraRhythmsByScene[sIdx]
+          ));
         } else {
-          const fadeInAlpha = sIdx === 0 && f < 10 ? f / 10 : 1;
+          const fadeInAlpha = introFadeFrames > 0 && f < introFadeFrames ? (f + 1) / introFadeFrames : 1;
           drawCoverFrame(
+            sceneLayer,
             ctx,
             img,
             width,
@@ -487,51 +1186,203 @@ export async function renderTimelineVideoMax60s(
             progress,
             scene.cameraMovement,
             scene.title,
-            scene.subtitleText || scene.narrationText,
-            burnSubtitles,
-            fadeInAlpha
+            scene.subtitleText || sceneSpeechText(scene),
+            fadeInAlpha,
+            scene.index,
+            scene.location,
+            scene.timeOfDay,
+            scene.imagePrompt + ' ' + scene.videoPrompt,
+            scene.durationSec,
+            singleSceneCharacterKey(scene.characterIds),
+            voiceMouthByScene.has(sIdx) ? scene.videoPrompt + ' spricht' : scene.videoPrompt,
+            mouthAtFrame(voiceMouthByScene.get(sIdx), f),
+            visualEffectsByScene[sIdx],
+            localEditsByScene[sIdx]?.focus,
+            scene.characterIds,
+            ensembleVoiceAt(sIdx,f),
+            imageFocusTracksByScene[sIdx],
+            cameraRhythmsByScene[sIdx]
           );
         }
 
+        if (burnSubtitles) drawCurrentSceneSubtitle(ctx, width, height, subtitleAtFrame(subtitleCues[sIdx], frameIndex));
         frameIndex++;
-        if (frameIndex % 12 === 0) {
+        paintedFrames++;
+        if (frameIndex % 12 === 0 || f === sceneFrames - 1) {
           const pct = Math.min(98, Math.round(10 + (frameIndex / totalFrames) * 88));
           onProgress?.(pct, `Rendere Szene ${sIdx + 1}/ ${renderScenes.length}...`);
         }
-        const frameWorkMs = performance.now() - frameStartedAt;
-        const remainingFrameMs = Math.max(0, 1000 / fps - frameWorkMs);
-        if (remainingFrameMs > 0) {
-          await new Promise((resolve) => window.setTimeout(resolve, remainingFrameMs));
+        let remainingFrameMs = remainingFrameDelayMs(startMs, frameIndex, fps, nowMs());
+        // Even when overdue, yield to canvas capture and browser media tasks.
+        await waitForFrame(remainingFrameMs, renderSignal);
+        if (activeAudio) {
+          // A timer can wake before the next audio render quantum. Keep this
+          // visual slot until that clock advances instead of painting ahead.
+          while ((remainingFrameMs = remainingFrameDelayMs(startMs, frameIndex, fps, nowMs())) > 0.5) {
+            await waitForFrame(Math.max(1, remainingFrameMs), renderSignal);
+          }
         }
       }
-      sceneVideo?.pause();
+      if (options.requireFullSceneClips && (!sceneVideo || loadedVideos[sIdx] !== sceneVideo || sceneVideo.currentTime + 0.25 < sceneFrames / fps)) throw new Error(`Szenenclip „${scene.title}“ wurde nicht bis zum geplanten Szenenende abgespielt.`);
+      playingSceneIndex = -1;
+      try { loadedVideos[sIdx]?.pause(); } catch { /* detached */ }
+      // The previous scene is no longer needed after this scene's transition.
+      // Release its decoder/source before moving further down the timeline.
+      if (sIdx > 0) {
+        const previousVideo = loadedVideos[sIdx - 1];
+        if (previousVideo) {
+          releaseVideo(previousVideo);
+          loadedVideos[sIdx - 1] = null;
+        }
+        const previousImage = loadedImages[sIdx - 1];
+        if (previousImage) {
+          releaseImage(previousImage);
+          loadedImages[sIdx - 1] = null;
+        }
+      }
+    }
+  } catch (error) {
+    renderError = error;
+  } finally {
+    if (recorder.state === 'recording') requestRecorderStop();
+    else if (!stoppedSettled && !stopRequested) {
+      failStopped(new Error('MediaRecorder wurde vorzeitig beendet, bevor der Export abgeschlossen war.'));
+      releaseRecorderBuffers();
+    }
+    playingSceneIndex = -1;
+    for (const preload of preloads.values()) {
+      preload.image?.dispose();
+      preload.video?.dispose();
+    }
+    preloads.clear();
+    loadedVideos.forEach((video) => { if (video) releaseVideo(video); });
+    loadedImages.forEach((image) => { if (image) releaseImage(image); });
+    loadedVideos.fill(null);
+    loadedImages.fill(null);
+    scheduledSources.forEach((source) => {
+      try { source.stop(); } catch { /* already stopped */ }
+      try { source.disconnect(); } catch { /* context may be closed */ }
+    });
+    scheduledSources.length = 0;
+      sourceTimings.clear();
+    audioCarrier?.dispose();
+    stopAudioKeepAlive();
+  }
+  let blob: Blob;
+  try {
+    try { blob = await stopped; }
+    catch (stopError) {
+      await chunkSink.abort();
+      if (stopTimeoutId !== undefined) {
+        window.clearTimeout(stopTimeoutId);
+        stopTimeoutId = undefined;
+      }
+      releaseRecorderBuffers();
+      throw renderError ?? stopError;
+    }
+    throwIfAborted();
+    if (renderError) throw renderError;
+    if (frameIndex !== totalFrames || paintedFrames + skippedFrames !== totalFrames || paintedFrames === 0) {
+      throw new Error(`Videoexport vorzeitig gestoppt: ${frameIndex} von ${totalFrames} Frames der Timeline erreicht. Bitte ZERO im Vordergrund geöffnet lassen und erneut versuchen.`);
+    }
+    if (skippedFrames > 0) {
+      mediaWarnings.push(`Bildrate: ${skippedFrames} von ${totalFrames} geplanten Bildpositionen wegen Renderverzögerungen übersprungen; Audio- und Untertitelzeitachse beibehalten.`);
+    }
+    if (blob.size === 0) {
+      throw new Error('Der Videoexport hat keine Videodaten erzeugt. Bitte erneut versuchen.');
+    }
+    if (blob.size > MAX_VIDEO_EXPORT_BYTES || blob.size !== finalizedRecordedBytes) {
+      throw new Error('Die fertige Videodatei überschreitet das 220-MiB-Limit oder stimmt nicht mit der aufgezeichneten Bytezahl überein.');
+    }
+    // The byte-level container signature is authoritative. Some Safari/WebView
+    // builds expose an empty negotiated MIME type for the default recorder.
+    let actualMimeType = await detectRecordedContainer(blob, renderSignal);
+    if (convertWebmCpu) {
+      if (actualMimeType !== 'video/webm') throw new Error('Der CPU-Zwischenschnitt ist kein WebM.');
+      onProgress?.(98, 'ZERO konvertiert den Zwischenschnitt auf dem eigenen CPU-Server in MP4...');
+      blob = await convertRecordedWebmOnOwnServer(blob, renderDuration, hasAudioTrack, renderSignal);
+      actualMimeType = await detectRecordedContainer(blob, renderSignal);
+    }
+    throwIfAborted();
+    if (requireMp4 && actualMimeType !== 'video/mp4') {
+      throw new Error('Safari hat keinen echten MP4-Container erzeugt. ZERO gibt diese Datei nicht als iPhone-MP4 aus; bitte iOS aktualisieren und erneut versuchen.');
+    }
+    if (convertOpusAudio) {
+      if (actualMimeType !== 'video/mp4') throw new Error('Die Zwischenaufnahme ist kein MP4.');
+      onProgress?.(98, 'ZERO wandelt die Sprecher-Tonspur lokal in AAC um...');
+      const { exportMp4WithAac } = await import('./browserAacExport.ts');
+      throwIfAborted();
+      blob = await exportMp4WithAac(blob, renderSignal);
+      throwIfAborted();
+      if (!blob.size || blob.size > MAX_VIDEO_EXPORT_BYTES) throw new Error('Der AAC-Export überschreitet das Dateilimit oder ist leer.');
+    }
+    let actualAudioTrack = hasAudioTrack;
+    let audioTrackMetadataVerified = false;
+    let videoPresentationStartSec: number | undefined;
+    let videoPresentationEndSec: number | undefined;
+    const allowRecorderLeadIn = !convertWebmCpu;
+    if (actualMimeType === 'video/mp4') {
+      const tracks = await inspectMp4Tracks(blob, renderSignal);
+      throwIfAborted();
+      if (!tracks.hasVideoTrack || !tracks.hasVideoSamples) {
+        throw new Error('Das erzeugte MP4 enthält keinen nachweisbaren Videotrack. ZERO gibt die Datei nicht als fertigen Export aus.');
+      }
+      if (hasAudioTrack && (!tracks.hasAudioTrack || !tracks.hasAudioSamples)) {
+        throw new Error('Die Audiospur wurde angefordert, aber Safari hat keine Audio-Samples in das fertige MP4 gemuxt. Bitte Export erneut versuchen oder Audiospur prüfen.');
+      }
+      actualAudioTrack = tracks.hasAudioTrack;
+      const timeline = await inspectMp4Timeline(blob, renderSignal, { allowRecorderLeadIn });
+      throwIfAborted();
+      assertMp4TimelineMatches(timeline, renderDuration, hasAudioTrack);
+      videoPresentationStartSec = timeline.video.presentationStartSec;
+      videoPresentationEndSec = timeline.video.presentationEndSec;
+      audioTrackMetadataVerified = true;
+    }
+
+    // Container/codec structure is not a decoder test. Decode actual frames
+    // through Safari's media element before handing a shareable URL to the UI.
+    // A recorder may omit a MIME type. Keep the validated type on the Blob
+    // itself so Safari's decoder and download fallback receive typed media.
+    if (blob.type !== actualMimeType) blob = blob.slice(0, blob.size, actualMimeType);
+    const decoded = await verifyBrowserVideoDecode(blob, renderDuration, renderSignal, {
+      videoPresentationStartSec, videoPresentationEndSec,
+    });
+    try {
+      throwIfAborted();
+      if (decoded.width !== width || decoded.height !== height) {
+        throw new Error(`Der Browser meldet ${decoded.width} × ${decoded.height} statt der geplanten ${width} × ${height} Pixel.`);
+      }
+      onProgress?.(100, 'Video im Browser decodiert und geprüft');
+      throwIfAborted();
+      return {
+        videoUrl: decoded.videoUrl,
+        mimeType: actualMimeType,
+        blob,
+        durationSec: renderDuration,
+        sizeBytes: blob.size,
+        hasAudioTrack: actualAudioTrack,
+        audioTrackMetadataVerified,
+        videoDecodeVerified: true,
+        audioPlaybackVerified: false,
+        browserAudioTrackDetected: decoded.audioTrackDetected,
+        mediaWarnings,
+        ...(options.requireFullSceneClips ? { fullSceneClipsUsed: true } : {}),
+        subtitleSrt: videoSubtitlesToSrt(subtitleCues, fps),
+        ...(actualMimeType === 'video/mp4' ? { mp4Recovery: { width, height, allowRecorderLeadIn, useVideoPresentationEnd: videoPresentationEndSec !== undefined } } : {}),
+      };
+    } catch (error) {
+      URL.revokeObjectURL(decoded.videoUrl);
+      throw error;
     }
   } finally {
     window.clearTimeout(hardTimeoutId);
-    if (recorder.state === 'recording') {
-      recorder.stop();
-    }
-    loadedVideos.forEach((video) => video?.pause());
-    scheduledSources.forEach((s) => {
-      try {
-        s.stop();
-      } catch {
-        // already stopped
-      }
-    });
-    if (audioCtx) {
-      await audioCtx.close().catch(() => {});
-    }
+    if (stopTimeoutId !== undefined) window.clearTimeout(stopTimeoutId);
+    removeLifecycleListeners();
+    releaseRecorderBuffers();
+    finalStream.getTracks().forEach((track) => { try { track.stop(); } catch { /* already ended */ } });
+    if (audioCtx) await audioCtx.close().catch(() => {});
+    // Release the potentially large 720p/1080p backing store on success and
+    // on every post-recording failure, including invalid container signatures.
+    releaseCanvas();
   }
-
-  const blob = await stopped;
-  onProgress?.(100, 'Export abgeschlossen');
-
-  return {
-    videoUrl: URL.createObjectURL(blob),
-    mimeType: blob.type || 'video/webm',
-    durationSec: rawTotal,
-    sizeBytes: blob.size,
-    hasAudioTrack,
-  };
 }

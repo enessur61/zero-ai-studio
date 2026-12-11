@@ -1,0 +1,198 @@
+import { acquireProjectVideoDecodeSource } from './projectVideoDecodeSource.ts';
+import { hasActorDialogue, legacyActorDialogueForArchive } from './cinematicMotion.ts';
+import { actorDirectionForLine, actorMotionDirection, isNarratorDirection } from './narratorDirection.ts';
+import { CAST_VOICE_MODEL, castSpeechSignature, sceneSpeechText, type SceneSpeech } from './sceneSpeech.ts';
+
+export interface ClipQualityReport {
+  duration: number;
+  width: number;
+  height: number;
+  meanFrameDifference: number;
+  nearStatic: boolean;
+}
+
+/** RGB difference across three small decoded samples. A heuristic, not proof
+ * of natural motion, facial identity, or lip sync. Intentional stillness is valid. */
+export function inspectClipSamples(frames: readonly Uint8ClampedArray[]): { meanFrameDifference: number; nearStatic: boolean } {
+  if (frames.length !== 3 || !frames[0].length || frames[0].length % 4 || frames.some(frame => frame.length !== frames[0].length)) throw new Error('Ungültige Frame-Stichprobe.');
+  let sum = 0;
+  for (let frame = 1; frame < frames.length; frame++) {
+    for (let i = 0; i < frames[0].length; i++) if (i % 4 !== 3) sum += Math.abs(frames[frame][i] - frames[frame - 1][i]);
+  }
+  const meanFrameDifference = sum / (2 * frames[0].length / 4 * 3 * 255);
+  return { meanFrameDifference, nearStatic: meanFrameDifference < 0.006 };
+}
+
+/** Sample decoded frames within the used interval without retaining the video. */
+export async function inspectVideoFrames(
+  url: string,
+  signal?: AbortSignal,
+  createVideo = () => document.createElement('video'),
+  untilSec = Infinity,
+  sample?: (video: HTMLVideoElement) => void,
+): Promise<Pick<ClipQualityReport, 'duration' | 'width' | 'height'>> {
+  signal?.throwIfAborted();
+  const source = await acquireProjectVideoDecodeSource(url, signal);
+  const deadline = AbortSignal.timeout(15000);
+  const active = signal ? AbortSignal.any([signal, deadline]) : deadline;
+  let video: HTMLVideoElement;
+  try { video = createVideo(); } catch (error) { source.release(); throw error; }
+  function wait(event: string, action: () => void): Promise<void> {
+    return new Promise((resolve, reject) => {
+      const finish = (error?: unknown) => {
+        video.removeEventListener(event, ready);
+        video.removeEventListener('error', failed);
+        active.removeEventListener('abort', aborted);
+        if (error !== undefined) reject(error); else resolve();
+      };
+      const ready = () => finish();
+      const failed = () => finish(new Error(`KI-Clip: Frame konnte nicht dekodiert werden (MediaError ${video.error?.code ?? 'unbekannt'}).`));
+      const aborted = () => finish(active.reason);
+      if (active.aborted) { aborted(); return; }
+      video.addEventListener(event, ready, { once: true });
+      video.addEventListener('error', failed, { once: true });
+      active.addEventListener('abort', aborted, { once: true });
+      try { action(); } catch (error) { finish(error); }
+    });
+  }
+  try {
+    video.muted = true;
+    video.playsInline = true;
+    video.preload = 'auto';
+    await wait('loadeddata', () => { video.src = source.url; video.load(); });
+    active.throwIfAborted();
+    const { duration, videoWidth: width, videoHeight: height } = video;
+    if (!Number.isFinite(duration) || duration <= 0 || !Number.isInteger(width) || !Number.isInteger(height) || width <= 0 || height <= 0) throw new Error('KI-Clip enthält keine gültige Videotimeline.');
+    const end = Math.min(duration, untilSec);
+    for (const target of [0, end / 2, end - Math.min(0.05, end / 4)]) {
+      active.throwIfAborted();
+      if (Math.abs(video.currentTime - target) > 0.001) await wait('seeked', () => { video.currentTime = target; });
+      active.throwIfAborted();
+      if (video.error || !Number.isFinite(video.duration) || Math.abs(video.duration - duration) > 0.001) {
+        throw new Error('KI-Clip: Videotimeline hat sich während der Frameprüfung verändert oder konnte nicht dekodiert werden.');
+      }
+      if (video.readyState < 2 || video.seeking || !Number.isFinite(video.currentTime) || Math.abs(video.currentTime - target) > 0.15 || video.videoWidth !== width || video.videoHeight !== height) throw new Error('KI-Clip: Frame am erwarteten Zeitpunkt nicht verfügbar.');
+      sample?.(video);
+    }
+    return { duration, width, height };
+  } finally {
+    try { video.pause(); video.removeAttribute('src'); video.load(); } catch { /* detached */ }
+    source.release();
+  }
+}
+
+export async function inspectGeneratedClip(blob: Blob, signal?: AbortSignal, createVideo?: () => HTMLVideoElement, createCanvas = () => document.createElement('canvas')): Promise<ClipQualityReport> {
+  signal?.throwIfAborted();
+  const canvas = createCanvas();
+  canvas.width = canvas.height = 48;
+  const url = URL.createObjectURL(blob);
+  try {
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('KI-Clip: Frameprüfung nicht verfügbar.');
+    const frames: Uint8ClampedArray[] = [];
+    const metrics = await inspectVideoFrames(url, signal, createVideo, undefined, video => {
+      ctx.drawImage(video, 0, 0, 48, 48);
+      frames.push(ctx.getImageData(0, 0, 48, 48).data);
+    });
+    return { ...metrics, ...inspectClipSamples(frames) };
+  } finally {
+    canvas.width = canvas.height = 0;
+    URL.revokeObjectURL(url);
+  }
+}
+
+/** Review archived motion during the existing three-frame decode. Pixel
+ * diagnostics may be unavailable, but decoder/seek failures remain terminal.
+ * Do not change a historical signature or regenerate a static shot. */
+export async function inspectArchivedClipQuality(
+  url: string, cutDurationSec: number, signal?: AbortSignal,
+  createVideo?: () => HTMLVideoElement, createCanvas = () => document.createElement('canvas'),
+): Promise<Pick<ClipQualityReport, 'duration' | 'width' | 'height'> & { motion?: Pick<ClipQualityReport, 'meanFrameDifference' | 'nearStatic'> }> {
+  signal?.throwIfAborted();
+  if (!Number.isFinite(cutDurationSec) || cutDurationSec <= 0) throw new RangeError('Ungültige Schnittdauer.');
+  let canvas: HTMLCanvasElement | undefined;
+  let ctx: CanvasRenderingContext2D | null = null;
+  const frames: Uint8ClampedArray[] = [];
+  try {
+    try {
+      canvas = createCanvas();
+      canvas.width = canvas.height = 48;
+      ctx = canvas.getContext('2d');
+    } catch { ctx = null; }
+    const metrics = await inspectVideoFrames(url, signal, createVideo, cutDurationSec, video => {
+      if (!ctx) return;
+      try {
+        ctx.drawImage(video, 0, 0, 48, 48);
+        frames.push(ctx.getImageData(0, 0, 48, 48).data);
+      } catch { ctx = null; frames.length = 0; }
+    });
+    signal?.throwIfAborted();
+    if (ctx) {
+      try { return { ...metrics, motion: inspectClipSamples(frames) }; }
+      catch { /* diagnostic samples were unavailable */ }
+    }
+    return metrics;
+  } finally {
+    if (canvas) { try { canvas.width = canvas.height = 0; } catch { /* detached */ } }
+  }
+}
+
+/** Enhance new clips without changing authored action or cadence. Never cut
+ * the original prompt to make room for a generic quality suffix. */
+export function enhanceMotionPrompt(prompt: string, audioDriven: boolean, actorDialogue: boolean, facialDirection?: string): string {
+  const guidance = 'Maintain consistent character identity, clothing and scene geometry across frames. Follow the requested movement, camera and visual cadence.';
+  const performance = audioDriven ? ' Match visible mouth movement and expression to the supplied speech; no unrelated speaking.'
+    : actorDialogue ? ' Preserve the visible character and use context-appropriate facial expression; follow the authored action.' : '';
+  const suffix = guidance + performance;
+  if (prompt.endsWith(suffix)) return prompt;
+  const enhanced = prompt + ' ' + suffix;
+  if (enhanced.length > 2000) return prompt;
+  if (facialDirection && enhanced.length + 1 + facialDirection.length <= 2000) return enhanced + ' ' + facialDirection;
+  return enhanced;
+}
+
+/** Strict actor classification for new work; old prompt variants are only
+ * candidates for exact historical signature/asset lookup. */
+export function prepareMotionPrompt(prompt: string, audioDriven: boolean, scene: Parameters<typeof hasActorDialogue>[0], facialDirection?: string) {
+  const actor = hasActorDialogue(scene);
+  const current = enhanceMotionPrompt(prompt, audioDriven, actor, facialDirection);
+  const historical = legacyActorDialogueForArchive(scene);
+  const historicalPrompts = new Set([current, enhanceMotionPrompt(prompt, audioDriven, actor)]);
+  if (historical !== actor) {
+    historicalPrompts.add(enhanceMotionPrompt(prompt, audioDriven, historical, facialDirection));
+    historicalPrompts.add(enhanceMotionPrompt(prompt, audioDriven, historical));
+  }
+  historicalPrompts.add(prompt);
+  return { prompt: current, historicalPrompts };
+}
+
+type PerformanceScene = SceneSpeech & {
+  title: string;
+  characterIds?: readonly string[];
+  voiceover?: { modelId: string; sourceText: string; castSignature?: string };
+};
+
+/** Match neural facial direction to the one visible speaker's recorded cast.
+ * Earlier text-derived directions remain eligible only for exact signed reuse. */
+export function prepareDirectorPerformancePrompt(
+  prompt: string, audioDriven: boolean, scene: PerformanceScene, mixedActor?: string,
+) {
+  if (!audioDriven) return prepareMotionPrompt(prompt, false, scene);
+  const turns = scene.speechTurns ?? [];
+  const mixedTurns = mixedActor ? turns.filter(turn => turn.speakerId === mixedActor) : [];
+  const mixedDirections = [...new Set(mixedTurns.map(turn => turn.performance).filter(isNarratorDirection))];
+  const legacy = actorMotionDirection(mixedDirections.length === 1 ? mixedDirections[0] :
+    actorDirectionForLine(scene, mixedActor ? mixedTurns.map(turn => turn.text).join(' ') : sceneSpeechText(scene)));
+  const voice = scene.voiceover;
+  const soleActor = scene.characterIds?.length === 1 ? scene.characterIds[0] : undefined;
+  const saved = turns[0]?.performance;
+  const hasExactActorPerformance = !mixedActor && soleActor && soleActor !== 'narrator' && isNarratorDirection(saved) &&
+    turns.every(turn => turn.speakerId === soleActor && turn.performance === saved) &&
+    voice?.modelId === CAST_VOICE_MODEL && voice.sourceText === sceneSpeechText(scene) && voice.castSignature === castSpeechSignature(turns);
+  const direction = hasExactActorPerformance ? actorMotionDirection(saved) ?? legacy : legacy;
+  const current = prepareMotionPrompt(prompt, true, scene, direction);
+  if (direction !== legacy) {
+    for (const candidate of prepareMotionPrompt(prompt, true, scene, legacy).historicalPrompts) current.historicalPrompts.add(candidate);
+  }
+  return current;
+}

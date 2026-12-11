@@ -1,0 +1,262 @@
+import { MAX_VIDEO_EXPORT_BYTES } from './videoValidation.ts';
+export interface BrowserVideoDecodeResult {
+  videoUrl: string; durationSec: number; width: number; height: number;
+  decodedFrames: number; checkedTimesSec: number[]; audioTrackDetected: boolean | null; audioPlaybackVerified: false;
+}
+export interface BrowserVideoDecodeLifecycle {
+  document?: EventTarget & { visibilityState?: string };
+  window?: EventTarget;
+}
+export interface BrowserVideoDecodeOptions {
+  videoPresentationStartSec?: number;
+  videoPresentationEndSec?: number;
+  timeoutMs?: number;
+  createObjectUrl?: (blob: Blob) => string;
+  revokeObjectUrl?: (url: string) => void;
+  createVideoElement?: () => HTMLVideoElement;
+  lifecycle?: BrowserVideoDecodeLifecycle;
+}
+interface VideoFrameMetadataLike { mediaTime: number; presentedFrames?: number; }
+type VideoWithFrameCallback = HTMLVideoElement & {
+  requestVideoFrameCallback?: (callback: (now: number, metadata: VideoFrameMetadataLike) => void) => number;
+  cancelVideoFrameCallback?: (id: number) => void;
+};
+function abortReason(signal?: AbortSignal): Error {
+  return signal?.reason instanceof Error ? signal.reason : new DOMException('MP4-Decodierprüfung abgebrochen.', 'AbortError');
+}
+function mediaError(video: HTMLVideoElement): Error {
+  const error = video.error;
+  return new Error('Safari konnte das MP4 nicht decodieren: ' + (error?.message || (error?.code ? 'MediaError-Code ' + error.code : 'unbekannter MediaError')));
+}
+/** Fail closed if Safari backgrounds or hides the page while validation is pending. */
+function createLifecycleSignal(externalSignal: AbortSignal | undefined, lifecycle: BrowserVideoDecodeLifecycle | undefined): { signal: AbortSignal; dispose: () => void } {
+  const controller = new AbortController();
+  const doc = lifecycle?.document ?? (typeof document !== 'undefined' ? document : undefined);
+  const win = lifecycle?.window ?? (typeof window !== 'undefined' ? window : undefined);
+  const onExternalAbort = () => controller.abort(abortReason(externalSignal));
+  const onHidden = () => {
+    if (doc?.visibilityState === 'hidden') controller.abort(new DOMException('MP4-Decodierprüfung wegen Safari-Hintergrundwechsel abgebrochen.', 'AbortError'));
+  };
+  const onPageHide = () => controller.abort(new DOMException('MP4-Decodierprüfung wegen Safari-pagehide abgebrochen.', 'AbortError'));
+  if (externalSignal?.aborted) onExternalAbort();
+  else externalSignal?.addEventListener('abort', onExternalAbort, { once: true });
+  doc?.addEventListener('visibilitychange', onHidden);
+  win?.addEventListener('pagehide', onPageHide);
+  if (doc?.visibilityState === 'hidden') onHidden();
+  return { signal: controller.signal, dispose: () => {
+    externalSignal?.removeEventListener('abort', onExternalAbort);
+    doc?.removeEventListener('visibilitychange', onHidden);
+    win?.removeEventListener('pagehide', onPageHide);
+  }};
+}
+function waitForMediaCondition(video: HTMLVideoElement, condition: () => boolean, eventName: string, timeoutMs: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.reject(abortReason(signal));
+  if (video.error) return Promise.reject(mediaError(video));
+  if (condition()) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const finish = (error?: Error) => {
+      if (settled) return;
+      settled = true; clearTimeout(timer);
+      video.removeEventListener(eventName, onReady); video.removeEventListener('error', onError);
+      signal?.removeEventListener('abort', onAbort);
+      if (error) reject(error); else resolve();
+    };
+    const onReady = () => {
+      if (signal?.aborted) finish(abortReason(signal));
+      else if (video.error) finish(mediaError(video));
+      else if (condition()) finish();
+    };
+    const onError = () => finish(mediaError(video));
+    const onAbort = () => finish(abortReason(signal));
+    const timer = setTimeout(() => finish(new Error('Safari-Decodierprüfung: Timeout bei ' + eventName + '.')), timeoutMs);
+    video.addEventListener(eventName, onReady); video.addEventListener('error', onError);
+    signal?.addEventListener('abort', onAbort, { once: true }); onReady();
+  });
+}
+function playMutedVideo(video: HTMLVideoElement, timeoutMs: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.reject(abortReason(signal));
+  if (video.error) return Promise.reject(mediaError(video));
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const finish = (error?: Error) => {
+      if (settled) return;
+      settled = true; clearTimeout(timer);
+      video.removeEventListener('error', onError); signal?.removeEventListener('abort', onAbort);
+      if (error) { try { video.pause(); } catch { /* best effort */ } reject(error); } else resolve();
+    };
+    const onAbort = () => finish(abortReason(signal));
+    const onError = () => finish(mediaError(video));
+    const timer = setTimeout(() => finish(new Error('Safari-Decodierprüfung: video.play() wurde nicht rechtzeitig freigegeben.')), timeoutMs);
+    video.addEventListener('error', onError); signal?.addEventListener('abort', onAbort, { once: true });
+    try {
+      // The native promise may never settle while Safari is suspended. Bound our wait;
+      // if it resolves after timeout/abort, pause again so playback cannot restart.
+      Promise.resolve(video.play()).then(
+        () => {
+          if (settled) { try { video.pause(); } catch { /* late resolution after teardown */ } }
+          else if (video.error) finish(mediaError(video));
+          else finish();
+        },
+        error => finish(error instanceof Error ? error : new Error('Safari hat die stumme Inline-Wiedergabe abgelehnt.')),
+      );
+    } catch (error) {
+      finish(error instanceof Error ? error : new Error('Safari hat die stumme Inline-Wiedergabe abgelehnt.'));
+    }
+  });
+}
+function waitForDecodedFrame(video: VideoWithFrameCallback, targetTime: number, timeoutMs: number, signal?: AbortSignal, tolerance = 0.9): Promise<number> {
+  if (typeof video.requestVideoFrameCallback !== 'function') return Promise.reject(new Error('Safari stellt requestVideoFrameCallback nicht bereit; eine echte Frame-Decodierprüfung ist nicht möglich.'));
+  if (signal?.aborted) return Promise.reject(abortReason(signal));
+  if (video.error) return Promise.reject(mediaError(video));
+  return new Promise((resolve, reject) => {
+    let settled = false; let callbackId: number | undefined;
+    const finish = (error?: Error, mediaTime?: number) => {
+      if (settled) return;
+      settled = true; clearTimeout(timer);
+      if (callbackId !== undefined) { try { video.cancelVideoFrameCallback?.(callbackId); } catch { /* may already be dispatched */ } }
+      video.removeEventListener('error', onError); signal?.removeEventListener('abort', onAbort);
+      if (error) reject(error); else resolve(mediaTime ?? Number.NaN);
+    };
+    const onError = () => finish(mediaError(video));
+    const onAbort = () => finish(abortReason(signal));
+    const timer = setTimeout(() => finish(new Error('Safari-Decodierprüfung: Kein decodierter Videoframe bei ' + targetTime.toFixed(2) + ' s innerhalb des Zeitlimits.')), timeoutMs);
+    video.addEventListener('error', onError); signal?.addEventListener('abort', onAbort, { once: true });
+    try {
+      const requestedCallbackId = video.requestVideoFrameCallback!((_now, metadata) => {
+        if (settled) return; // Ignore callbacks queued before cancellation/timeout.
+        if (signal?.aborted) { finish(abortReason(signal)); return; }
+        if (video.error) { finish(mediaError(video)); return; }
+        if (!Number.isFinite(metadata.mediaTime) || metadata.mediaTime < 0 || metadata.mediaTime >= video.duration + 0.05) {
+          finish(new Error('Safari lieferte einen ungültigen Video-Frame-Zeitstempel.')); return;
+        }
+        if (Math.abs(metadata.mediaTime - targetTime) > tolerance) {
+          finish(new Error('Safari decodierte bei ' + targetTime.toFixed(2) + ' s stattdessen einen Frame bei ' + metadata.mediaTime.toFixed(2) + ' s.')); return;
+        }
+        finish(undefined, metadata.mediaTime);
+      });
+      // Handle synchronous callbacks and aborts that occur during registration.
+      if (settled) {
+        try { video.cancelVideoFrameCallback?.(requestedCallbackId); } catch { /* already dispatched */ }
+      } else {
+        callbackId = requestedCallbackId;
+      }
+    } catch (error) {
+      finish(error instanceof Error ? error : new Error('requestVideoFrameCallback fehlgeschlagen.'));
+    }
+  });
+}
+/** The original Blob is passed to one object URL; no full-file ArrayBuffer copy is made. The URL transfers to the caller only on success. */
+export async function verifyBrowserVideoDecode(blob: Blob, expectedDurationSec: number, externalSignal?: AbortSignal, options: BrowserVideoDecodeOptions = {}): Promise<BrowserVideoDecodeResult> {
+  if (!(blob instanceof Blob) || blob.size === 0) throw new Error('MP4-Decodierprüfung benötigt einen nichtleeren Video-Blob.');
+  if (blob.size > MAX_VIDEO_EXPORT_BYTES) throw new Error('MP4 überschreitet das harte 220-MiB-Exportlimit vor der Safari-Decodierung.');
+  if (!Number.isFinite(expectedDurationSec) || expectedDurationSec <= 0 || expectedDurationSec > 1200) throw new Error('MP4-Decodierprüfung erhielt eine ungültige erwartete Dauer.');
+  if (externalSignal?.aborted) throw abortReason(externalSignal);
+  const lifecycle = createLifecycleSignal(externalSignal, options.lifecycle);
+  const signal = lifecycle.signal;
+  const createObjectUrl = options.createObjectUrl ?? ((value: Blob) => URL.createObjectURL(value));
+  const revokeObjectUrl = options.revokeObjectUrl ?? ((url: string) => URL.revokeObjectURL(url));
+  const createVideoElement = options.createVideoElement ?? (() => document.createElement('video'));
+  const timeoutMs = Math.max(25, Math.min(options.timeoutMs ?? 12000, 30000));
+  let video: VideoWithFrameCallback | undefined; let videoUrl: string | undefined; let succeeded = false;
+  try {
+    if (signal.aborted) throw abortReason(signal);
+    videoUrl = createObjectUrl(blob);
+    // URL allocation is an ownership boundary: an allocator may synchronously
+    // trigger cancellation. Do not construct or attach a decoder after it wins.
+    if (signal.aborted) throw abortReason(signal);
+    video = createVideoElement() as VideoWithFrameCallback;
+    if (signal.aborted) throw abortReason(signal);
+    video.preload = 'auto'; video.muted = true; video.defaultMuted = true;
+    video.playsInline = true; video.autoplay = false; video.controls = false;
+    video.setAttribute('muted', ''); video.setAttribute('playsinline', '');
+    // Metadata and canplay are independent gates. If either fails, abort its
+    // sibling immediately so no orphaned timer/listener survives URL teardown.
+    const mediaGate = new AbortController();
+    const abortMediaGate = () => mediaGate.abort(abortReason(signal));
+    signal.addEventListener('abort', abortMediaGate, { once: true });
+    try {
+      if (signal.aborted) throw abortReason(signal);
+      // Check the readiness states after attaching the source. A synchronous
+      // load failure cannot leave readiness promises waiting on a detached video.
+      video.src = videoUrl;
+      video.load();
+      const metadataReady = waitForMediaCondition(video, () => video!.readyState >= 1, 'loadedmetadata', timeoutMs, mediaGate.signal);
+      const canPlayReady = waitForMediaCondition(video, () => video!.readyState >= 3, 'canplay', timeoutMs, mediaGate.signal);
+      try { await Promise.all([metadataReady, canPlayReady]); }
+      catch (error) {
+        if (!mediaGate.signal.aborted) mediaGate.abort(error instanceof Error ? error : new Error('Safari-Metadatenprüfung fehlgeschlagen.'));
+        throw error;
+      }
+    } finally {
+      signal.removeEventListener('abort', abortMediaGate);
+      if (!mediaGate.signal.aborted) mediaGate.abort(new DOMException('Safari-Medienbereitschaft abgeschlossen.', 'AbortError'));
+    }
+    if (signal.aborted) throw abortReason(signal);
+    if (!Number.isFinite(video.duration) || video.duration <= 0) throw new Error('Safari meldet keine endliche MP4-Metadaten-Dauer.');
+    if (!video.videoWidth || !video.videoHeight) throw new Error('Safari meldet ungültige oder fehlende MP4-Videodimensionen.');
+    const durationTolerance = Math.max(0.75, expectedDurationSec * 0.001);
+    if (Math.abs(video.duration - expectedDurationSec) > durationTolerance) {
+      throw new Error('Safari-MP4-Dauer (' + video.duration.toFixed(3) + ' s) weicht von der Renderdauer (' + expectedDurationSec.toFixed(3) + ' s) ab.');
+    }
+    const duration = video.duration;
+    const videoStart = Math.max(0, options.videoPresentationStartSec ?? 0);
+    const videoEnd = Math.min(duration, options.videoPresentationEndSec ?? duration);
+    const videoSpan = videoEnd - videoStart;
+    if (!Number.isFinite(videoSpan) || videoSpan <= 0) throw new Error('Das MP4 besitzt kein gültiges Intervall für die Bildprüfung.');
+    const tailMargin = options.videoPresentationEndSec === undefined ? 0.05 : 0.16;
+    const targets = [
+      videoStart + Math.min(0.05, videoSpan / 10),
+      videoStart + videoSpan / 2,
+      videoEnd - Math.min(tailMargin, videoSpan / 10),
+    ];
+    const decodedTimes: number[] = [];
+    for (let index = 0; index < targets.length; index++) {
+      if (signal.aborted) throw abortReason(signal);
+      const target = targets[index];
+      if (index > 0 || Math.abs(video.currentTime - target) > 0.02) {
+        video.currentTime = target;
+        await waitForMediaCondition(video, () => !video!.seeking && Math.abs(video!.currentTime - target) <= 0.15, 'seeked', timeoutMs, signal);
+      }
+      if (signal.aborted) throw abortReason(signal);
+      if (video.error) throw mediaError(video);
+      const probe = new AbortController();
+      const abortProbe = () => probe.abort(abortReason(signal));
+      signal.addEventListener('abort', abortProbe, { once: true });
+      if (signal.aborted) abortProbe();
+      try {
+        // The last frame may be presented before the native play promise
+        // resolves. Subscribe first and require both pieces of evidence.
+        const frame = waitForDecodedFrame(video, target, timeoutMs, probe.signal, index === 2 ? 0.25 : 0.9);
+        const [mediaTime] = await Promise.all([frame, playMutedVideo(video, timeoutMs, probe.signal)]);
+        decodedTimes.push(mediaTime);
+      } finally {
+        signal.removeEventListener('abort', abortProbe);
+        probe.abort();
+        try { video.pause(); } catch { /* best effort */ }
+      }
+    }
+    if (signal.aborted) throw abortReason(signal);
+    if (decodedTimes.length !== 3) throw new Error('Safari hat nicht alle drei erforderlichen Videoframes decodiert.');
+    if (video.error) throw mediaError(video);
+    let audioTrackDetected: boolean | null = null;
+    try {
+      const audioTracks = (video as HTMLVideoElement & { audioTracks?: { length: number } }).audioTracks;
+      if (audioTracks && Number.isFinite(audioTracks.length)) audioTrackDetected = audioTracks.length > 0;
+    } catch { /* Optional diagnostic API can be absent or throw. */ }
+    // A final abort can race the optional audio-track diagnostic after the
+    // third frame. Ownership transfers only after this last synchronous gate.
+    if (signal.aborted) throw abortReason(signal);
+    succeeded = true;
+    return { videoUrl, durationSec: duration, width: video.videoWidth, height: video.videoHeight, decodedFrames: decodedTimes.length, checkedTimesSec: decodedTimes, audioTrackDetected, audioPlaybackVerified: false };
+  } finally {
+    if (video) {
+      try { video.pause(); } catch { /* best effort */ }
+      try { video.removeAttribute('src'); video.load(); } catch { /* detached/invalidated Safari element */ }
+    }
+    if (!succeeded && videoUrl !== undefined) {
+      try { revokeObjectUrl(videoUrl); } catch { /* revoke once, preserve primary error */ }
+    }
+    lifecycle.dispose();
+  }
+}

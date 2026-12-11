@@ -3,7 +3,7 @@ name: ZERO AI STUDIO CI
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches: [main, release/zero-2026-11-20-preview, candidate/zero-unified-2026-12-02]
   pull_request:
 
 permissions:
@@ -12,14 +12,15 @@ permissions:
 # This workflow validates the current commit. Obsolete runs may be cancelled;
 # the full native iOS build is handled by its own workflow.
 concurrency:
-  # Give each commit an independent run so an orphaned macOS job cannot block newer PR validation.
-  group: zero-ai-studio-ci-${{ github.event.pull_request.number || github.ref }}-${{ github.sha }}
-  cancel-in-progress: false
+  # Keep one active validation run per PR/ref; newer commits supersede stale runs.
+  group: zero-ai-studio-ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 jobs:
   verify:
-    runs-on: ubuntu-latest
-    timeout-minutes: 25
+    # Playwright's pinned Chromium build supports Ubuntu 24.04, not the ubuntu-latest 26.04 image.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
     services:
       postgres:
         image: postgres:16.16@sha256:30551eca978d79ccf49d037bc297b5670baea61a04ceca42ff7fd3100163d3ce
@@ -38,9 +39,14 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           fetch-depth: 0
+      - name: Test offline Llama source provenance validator (synthetic fixtures only)
+        working-directory: tools/model-build/llama32-coreml
+        run: python3 -m unittest -v
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: 22
+          cache: npm
+          cache-dependency-path: package-lock.json
       - name: Block committed local data and credential files
         shell: bash
         run: |
@@ -68,6 +74,13 @@ jobs:
       - uses: actions/setup-go@44694675825211faa026b3c33043df3e48a5fa00
         with:
           go-version: '1.24.2'
+      - name: Cache Python test dependencies
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/.cache/pip
+          key: zero-python-pip-${{ runner.os }}-${{ hashFiles('gpu-worker/test-requirements.txt', 'piper-worker/requirements.txt') }}
+          restore-keys: |
+            zero-python-pip-${{ runner.os }}-
       - name: Scan repository content and git history for leaked secrets
         run: go run github.com/zricethezav/gitleaks/v8@v8.24.2 git --redact --no-banner .
       - run: npm ci --no-audit --no-fund
@@ -85,18 +98,96 @@ jobs:
           if (!blocked) throw new Error('Gemini API was not blocked without explicit free-only billing confirmation');
           console.log('Gemini API correctly blocked until billing-disabled confirmation.');
           NODE
+      - name: Verify local FFmpeg and FFprobe media-test prerequisites
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! command -v ffmpeg >/dev/null || ! command -v ffprobe >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends ffmpeg
+          fi
+          ffmpeg -version
+          ffprobe -version
+          ./node_modules/.bin/tsx tests/projectVideoDuration.test.ts
       - run: npm run lint
-      - run: npm test
+      - name: Run npm tests and prepare isolated Chromium in parallel
+        shell: bash
+        run: |
+          set -euo pipefail
+          browser_dir="$RUNNER_TEMP/zero-playwright"
+          prepare_log="$RUNNER_TEMP/zero-playwright-prepare.log"
+          mkdir "$browser_dir"
+          # Keep npm ci's application tree unchanged; prepare only the isolated browser tools.
+          (
+            set -euo pipefail
+            npm --prefix "$browser_dir" install --no-save --package-lock=false --ignore-scripts --no-audit --no-fund --prefer-offline playwright@1.56.1
+            test "$("$browser_dir/node_modules/.bin/playwright" --version)" = 'Version 1.56.1'
+            "$browser_dir/node_modules/.bin/playwright" install chromium
+            cp tests/browserStudio.e2e.mjs "$browser_dir/browserStudio.e2e.mjs"
+          ) > "$prepare_log" 2>&1 &
+          prepare_pid=$!
+          # Both outcomes are mandatory. No OS package installation runs concurrently with the tests.
+          if npm test; then test_status=0; else test_status=$?; fi
+          if wait "$prepare_pid"; then prepare_status=0; else prepare_status=$?; fi
+          cat "$prepare_log"
+          if [ "$test_status" -ne 0 ]; then exit "$test_status"; fi
+          if [ "$prepare_status" -ne 0 ]; then exit "$prepare_status"; fi
       - name: Test persistent GPU worker job storage
         run: python3 gpu-worker/test_job_store.py
+      - name: Test authenticated Wan worker API lifecycle without GPU inference
+        run: |
+          python3 -m pip install --disable-pip-version-check -r gpu-worker/test-requirements.txt
+          python3 gpu-worker/test_worker_api.py
+      - name: Install and validate the pinned Piper worker runtime
+        run: |
+          python3 -m pip install --disable-pip-version-check -r piper-worker/requirements.txt
+          python3 -c "from piper import PiperVoice, SynthesisConfig; print('Piper runtime API import passed')"
+          python3 piper-worker/test_voice_assets.py
+      - name: Verify Piper model cache and idempotency without model downloads
+        env:
+          PIPER_MODEL_DIR: /tmp/zero-piper-cache-tests
+        run: |
+          (cd piper-worker && python3 -m unittest -v test_model_cache test_idempotency)
+      - name: Run real Piper local CPU synthesis only with explicit model-cache authorization
+        if: ${{ github.ref != 'refs/heads/candidate/zero-unified-2026-12-02' && vars.ZERO_ALLOW_PIPER_MODEL_DOWNLOADS == 'true' }}
+        env:
+          PIPER_MODEL_DIR: /tmp/zero-piper-cache-tests
+        run: python3 piper-worker/test_local_synthesis.py
+      - name: Prepare QEMU for offline ARM64 Piper synthesis
+        if: ${{ github.ref != 'refs/heads/candidate/zero-unified-2026-12-02' && vars.ZERO_ALLOW_PIPER_MODEL_DOWNLOADS == 'true' }}
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1
+        with:
+          platforms: arm64
+      - name: Run real Piper synthesis on ARM64 with network disabled and explicit model-cache authorization
+        if: ${{ github.ref != 'refs/heads/candidate/zero-unified-2026-12-02' && vars.ZERO_ALLOW_PIPER_MODEL_DOWNLOADS == 'true' }}
+        env:
+          PIPER_MODEL_DIR: /tmp/zero-piper-cache-tests
+        run: |
+          docker buildx create --name zero-piper-arm64-offline --driver docker-container --use
+          docker buildx inspect --bootstrap
+          docker buildx build --platform linux/arm64 --load --cache-from type=gha,scope=zero-piper-offline-arm64 --cache-to type=gha,mode=max,scope=zero-piper-offline-arm64 --tag zero-piper-arm64:offline ./piper-worker
+          docker run --rm --platform linux/arm64 --network none \
+            --volume "$PIPER_MODEL_DIR:/var/lib/zero-piper:ro" \
+            --volume "$PWD/piper-worker/test_offline_synthesis.py:/app/test_offline_synthesis.py:ro" \
+            --env PIPER_MODEL_DIR=/var/lib/zero-piper \
+            zero-piper-arm64:offline python -m unittest -v test_offline_synthesis
       - name: Validate Piper and GPU worker Python syntax
-        run: python3 -m py_compile piper-worker/app.py gpu-worker/app.py
+        run: python3 -m py_compile piper-worker/app.py piper-worker/voice_assets.py gpu-worker/app.py
       - name: Run PostgreSQL revision and concurrency integration tests
         env:
           DATABASE_URL: postgres://zero:zero-test-password@localhost:5432/zero_test
           ZERO_POSTGRES_TESTS: 'true'
-        run: npx tsx tests/postgresRevisionConcurrency.integration.test.ts
+        run: |
+          npx tsx tests/postgresRevisionConcurrency.integration.test.ts
+          npx tsx tests/projectDeletionIdempotency.integration.test.ts
+      - name: Run ZERO RESOURCE GUARD PostgreSQL integration tests
+        env:
+          DATABASE_URL: postgres://zero:zero-test-password@localhost:5432/zero_test
+          ZERO_POSTGRES_TESTS: 'true'
+        run: npx tsx tests/zeroResourceGuard.integration.test.ts
       - run: npm run build
+      - name: Install system dependencies for isolated Chromium
+        run: '"$RUNNER_TEMP/zero-playwright/node_modules/.bin/playwright" install-deps chromium'
       - name: Production server smoke test
         shell: bash
         run: |
@@ -116,6 +207,7 @@ jobs:
             sleep 1
           done
           test -s /tmp/zero-health.json
+          ZERO_E2E_BASE_URL=http://127.0.0.1:4179 ZERO_E2E_PASSWORD=zero-ci-password-123 node "$RUNNER_TEMP/zero-playwright/browserStudio.e2e.mjs"
           env "${COMMON_ENV[@]}" PORT=4180 npm start > /tmp/zero-server-b.log 2>&1 &
           SERVER_PID_B=$!
           for attempt in $(seq 1 30); do
@@ -129,7 +221,7 @@ jobs:
             sleep 1
           done
           test -s /tmp/zero-health-b.json
-          node -e "const h=require('/tmp/zero-health.json'); if(!h.ok || h.app !== 'ZERO AI STUDIO' || h.maxVideoDurationSec !== 60 || h.readiness?.database !== 'ready' || h.readiness?.authentication !== 'ready') process.exit(1); console.log(JSON.stringify(h))"
+          node -e "const h=require('/tmp/zero-health.json'); if(!h.ok || h.app !== 'ZERO AI STUDIO' || h.maxVideoDurationSec !== 1200 || h.readiness?.database !== 'ready' || h.readiness?.authentication !== 'ready') process.exit(1); console.log(JSON.stringify(h))"
           for asset in /manifest.webmanifest /sw.js /icons/apple-touch-icon.png; do
             curl --fail --silent --output /dev/null "http://127.0.0.1:4179$asset"
           done
@@ -142,12 +234,12 @@ jobs:
           const authInfo = await authStatus.json();
           if (!authInfo.required || !authInfo.configured || authInfo.authenticated) throw new Error('Production auth status is incorrect');
           const badLogin = await fetch(base + '/api/auth/login', {
-            method: 'POST', headers: { 'content-type': 'application/json' },
+            method: 'POST', headers: { 'content-type': 'application/json', origin: base },
             body: JSON.stringify({ password: 'incorrect-ci-password' })
           });
-          if (badLogin.status !== 401) throw new Error('Invalid password was not rejected');
+          if (badLogin.status !== 401) throw new Error('Invalid password was not rejected: HTTP ' + badLogin.status + ' ' + await badLogin.text());
           const login = await fetch(base + '/api/auth/login', {
-            method: 'POST', headers: { 'content-type': 'application/json' },
+            method: 'POST', headers: { 'content-type': 'application/json', origin: base },
             body: JSON.stringify({ password: 'zero-ci-password-123' })
           });
           if (!login.ok) throw new Error('Production login failed');
@@ -219,17 +311,21 @@ jobs:
           }
           console.log('Verified real HTTP cost-guard E2E: authenticated same-origin pause/resume, missing/foreign Origin rejection, unauthenticated rejection, and PostgreSQL persistence across two server instances.');
           const crossInstanceLogin = await fetch(base + '/api/auth/login', {
-            method: 'POST', headers: { 'content-type': 'application/json' },
+            method: 'POST', headers: { 'content-type': 'application/json', origin: base },
             body: JSON.stringify({ password: 'zero-ci-password-123' })
           });
           const crossInstanceCookie = crossInstanceLogin.headers.get('set-cookie')?.split(';')[0];
-          if (!crossInstanceLogin.ok || !crossInstanceCookie) throw new Error('Second production login failed');
+          if (!crossInstanceLogin.ok || !crossInstanceCookie) {
+            throw new Error('Second production login failed: HTTP ' + crossInstanceLogin.status + ' ' + await crossInstanceLogin.text());
+          }
           const crossInstanceAccess = await fetch(baseB + '/api/projects', { headers: { cookie: crossInstanceCookie } });
           if (!crossInstanceAccess.ok) throw new Error('A session created on instance A was not accepted by instance B');
           const crossInstanceLogout = await fetch(baseB + '/api/auth/logout', {
-            method: 'POST', headers: { cookie: crossInstanceCookie }
+            method: 'POST', headers: { cookie: crossInstanceCookie, origin: baseB }
           });
-          if (!crossInstanceLogout.ok) throw new Error('Logout on instance B failed');
+          if (!crossInstanceLogout.ok) {
+            throw new Error('Logout on instance B failed: HTTP ' + crossInstanceLogout.status + ' ' + await crossInstanceLogout.text());
+          }
           const revokedOnA = await fetch(base + '/api/projects', { headers: { cookie: crossInstanceCookie } });
           if (revokedOnA.status !== 401) throw new Error('Logout on instance B did not revoke the session on instance A');
           const securityHeaders = await fetch(base + '/api/health');
@@ -247,34 +343,34 @@ jobs:
             const rateBase = attempt % 2 === 0 ? base : baseB;
             const limited = await fetch(rateBase + '/api/auth/login', {
               method: 'POST',
-              headers: { 'content-type': 'application/json', 'x-forwarded-for': '203.0.113.10' },
+              headers: { 'content-type': 'application/json', origin: rateBase, 'x-forwarded-for': '203.0.113.10' },
               body: JSON.stringify({ password: 'incorrect-ci-password' })
             });
             if (limited.status !== 401) throw new Error('Shared login rate limit triggered too early across production instances');
           }
           const blockedIp = await fetch(baseB + '/api/auth/login', {
             method: 'POST',
-            headers: { 'content-type': 'application/json', 'x-forwarded-for': '203.0.113.10' },
+            headers: { 'content-type': 'application/json', origin: baseB, 'x-forwarded-for': '203.0.113.10' },
             body: JSON.stringify({ password: 'incorrect-ci-password' })
           });
           if (blockedIp.status !== 429) throw new Error('Shared login rate limit did not block the ninth attempt on the other instance');
           const independentIp = await fetch(base + '/api/auth/login', {
             method: 'POST',
-            headers: { 'content-type': 'application/json', 'x-forwarded-for': '203.0.113.11' },
+            headers: { 'content-type': 'application/json', origin: base, 'x-forwarded-for': '203.0.113.11' },
             body: JSON.stringify({ password: 'incorrect-ci-password' })
           });
           if (independentIp.status !== 401) throw new Error('Login rate limit is shared across different forwarded client IPs');
           const durationResponse = await authFetch('/api/projects', {
             method: 'POST',
             body: JSON.stringify({
-              title: 'CI 60-second cap test',
+              title: 'CI 20-minute duration cap test',
               scenes: Array.from({ length: 16 }, (_, index) => ({ id: 'scene-' + index, durationSec: 5, imageUrl: 'javascript:alert(1)', audioDataUrl: 'data:text/html;base64,PHNjcmlwdD4=' }))
             })
           });
           if (!durationResponse.ok) throw new Error('Project duration cap endpoint failed: ' + durationResponse.status + ' ' + await durationResponse.text());
           const { project: durationProject } = await durationResponse.json();
           const totalDuration = durationProject.scenes.reduce((sum, scene) => sum + scene.durationSec, 0);
-          if (totalDuration > 60) throw new Error('Film duration exceeded hard 60-second cap: ' + totalDuration);
+          if (totalDuration > 1200) throw new Error('Film duration exceeded hard 20-minute cap: ' + totalDuration);
           if (durationProject.scenes.some((scene) => scene.imageUrl !== undefined || scene.audioDataUrl !== undefined) ||
               durationProject.snapshots[0].state.scenes.some((scene) => scene.imageUrl !== undefined || scene.audioDataUrl !== undefined)) {
             throw new Error('Project creation persisted unsafe scene media URLs');
@@ -284,8 +380,24 @@ jobs:
               durationProject.snapshots[0].totalDurationSec !== totalDuration) {
             throw new Error('Project duration metadata does not match its clamped timeline');
           }
-          const mp4Bytes = Buffer.alloc(8 * 1024 * 1024 + 1, 0);
-          mp4Bytes.write('ftyp', 4, 'ascii');
+          // Keep the original >8 MiB archive/restore boundary, but use real,
+          // probeable media. A standard trailing free box pads without extra
+          // video frames, model calls, or an expensive encode.
+          const { execFileSync } = await import('node:child_process');
+          const minArchiveBytes = 8 * 1024 * 1024 + 1;
+          const clip = execFileSync('ffmpeg', [
+            '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=32x32:rate=5',
+            '-t', '1', '-c:v', 'mpeg4', '-movflags', 'frag_keyframe+empty_moov',
+            '-f', 'mp4', 'pipe:1',
+          ], { timeout: 15_000, maxBuffer: minArchiveBytes });
+          if (clip.length < 1024 || clip.toString('ascii', 4, 8) !== 'ftyp' || clip.length > minArchiveBytes - 8) {
+            throw new Error('Generated archive fixture is not a suitable MP4');
+          }
+          const padding = Buffer.alloc(minArchiveBytes - clip.length);
+          padding.writeUInt32BE(padding.length, 0);
+          padding.write('free', 4, 'ascii');
+          const mp4Bytes = Buffer.concat([clip, padding]);
+          if (mp4Bytes.length !== minArchiveBytes) throw new Error('Archive fixture must cross the 8 MiB boundary');
           const sceneVideoPath = '/api/projects/' + durationProject.id + '/scenes/' + durationProject.scenes[0].id + '/video';
           const mediaWrite = await fetch(base + sceneVideoPath, {
             method: 'PUT', headers: { cookie, 'content-type': 'application/octet-stream', 'x-zero-video-type': 'video/mp4' }, body: mp4Bytes
@@ -335,7 +447,7 @@ jobs:
           if (editedProject.id !== durationProject.id ||
               editedProject.createdAt !== durationProject.createdAt ||
               editedProject.version !== durationProject.version + 1 ||
-              editedProject.targetDurationSec > 60 ||
+              editedProject.targetDurationSec > 1200 ||
               editedProject.status !== durationProject.status ||
               editedProject.assets.length !== durationProject.assets.length ||
               editedProject.snapshots.length === 0 ||
@@ -489,6 +601,129 @@ jobs:
             body: JSON.stringify({ message: 'smoke test', modelId: 'gpt-oss-20b-free' })
           });
           if (brain.status !== 503) throw new Error('Unverified GPT-OSS route did not fail closed');
+
+          // Safe HTTP end-to-end coverage for every remaining studio surface.
+          // CI has no provider credentials or GPU worker; each provider-backed
+          // route must fail closed without attempting a paid or external fallback.
+          const [audioTts, audioPiper, audioTranscription, musicComposition, filmDraft] = await Promise.all([
+            authFetch('/api/audio/tts', {
+              method: 'POST', body: JSON.stringify({ text: 'ZERO audio workflow smoke test' })
+            }),
+            authFetch('/api/audio/tts/piper', {
+              method: 'POST', headers: { 'Idempotency-Key': 'ci-piper-no-worker-smoke' },
+              body: JSON.stringify({ text: 'ZERO Piper workflow smoke test' })
+            }),
+            authFetch('/api/audio/transcribe', {
+              method: 'POST', body: JSON.stringify({ audioDataUrl: 'data:audio/wav;base64,AAAA' })
+            }),
+            authFetch('/api/music/compose', {
+              method: 'POST', body: JSON.stringify({ prompt: 'ZERO music workflow smoke test', durationSec: 10 })
+            }),
+            authFetch('/api/film/direct', {
+              method: 'POST', body: JSON.stringify({ idea: 'A safe CI-only film director smoke test', targetDurationSec: 20 })
+            })
+          ]);
+          for (const [name, response, expected] of [
+            ['Gemini TTS', audioTts, 503],
+            ['Piper TTS', audioPiper, 503],
+            ['Audio transcription', audioTranscription, 503],
+            ['Music composition', musicComposition, 503]
+          ]) {
+            if (response.status !== expected) {
+              throw new Error(name + ' did not fail closed without provider credentials: HTTP ' + response.status + ' ' + await response.text());
+            }
+          }
+
+          // The Director intentionally retains a deterministic offline storyboard
+          // when all external text providers are disabled. Check the real output,
+          // not merely HTTP success, while preserving all provider failure gates.
+          if (filmDraft.status !== 200) throw new Error('Film Director offline fallback failed: HTTP ' + filmDraft.status);
+          const offlineFilm = await filmDraft.json();
+          const offlineScenes = offlineFilm.project?.scenes;
+          if (!Array.isArray(offlineScenes) || offlineScenes.length !== 4 ||
+              offlineFilm.project.targetDurationSec !== 20 ||
+              offlineScenes.reduce((sum, scene) => sum + scene.durationSec, 0) !== 20 ||
+              offlineFilm.project.logline !== 'A safe CI-only film director smoke test' ||
+              offlineScenes.some(scene => scene.imageUrl || scene.videoUrl || scene.audioDataUrl ||
+                !(scene.narrationText?.trim() || scene.dialogueText?.trim())) ||
+              !offlineFilm.imageGenerationWarnings?.some(warning => warning.includes('Offline-Filmplan verwendet:'))) {
+            throw new Error('Film Director did not return the expected explicit provider-free storyboard');
+          }
+          const offlineCleanup = await authFetch('/api/projects/' + encodeURIComponent(offlineFilm.project.id), { method: 'DELETE' });
+          if (!offlineCleanup.ok) throw new Error('Offline film fixture cleanup failed: HTTP ' + offlineCleanup.status);
+
+          const videoEngineStatusResponse = await authFetch('/api/video/engine/status');
+          const videoEngineStatus = await videoEngineStatusResponse.json();
+          if (!videoEngineStatusResponse.ok || videoEngineStatus.online !== false ||
+              videoEngineStatus.costFallback !== false) {
+            throw new Error('Video Studio must remain offline without an explicitly approved self-hosted GPU worker: ' + JSON.stringify(videoEngineStatus));
+          }
+          const videoJobWithoutWorker = await authFetch('/api/video/engine/jobs', {
+            method: 'POST',
+            headers: { 'Idempotency-Key': 'ci-no-worker-smoke' },
+            body: JSON.stringify({ prompt: 'CI-only video worker gate', projectId: 'ci-project', sceneId: 'ci-scene' })
+          });
+          if (videoJobWithoutWorker.status !== 503) {
+            throw new Error('Video Studio attempted to submit a job without an approved worker: HTTP ' + videoJobWithoutWorker.status);
+          }
+
+          const memoryFixtureTitle = 'ZERO E2E memory fixture';
+          const memoryCreate = await authFetch('/api/memory', {
+            method: 'POST',
+            body: JSON.stringify({
+              title: memoryFixtureTitle,
+              content: 'zero-e2e-memory-token durable memory create search delete',
+              type: 'knowledge',
+              tags: ['ci', 'e2e']
+            })
+          });
+          if (!memoryCreate.ok) throw new Error('Memory Studio could not persist a memory: ' + memoryCreate.status + ' ' + await memoryCreate.text());
+          const createdMemory = (await memoryCreate.json()).memory;
+          if (!createdMemory?.id || createdMemory.title !== memoryFixtureTitle) {
+            throw new Error('Memory Studio returned an invalid persisted memory record');
+          }
+          const memoryRead = await authFetch('/api/memory');
+          const memoryReadPayload = await memoryRead.json();
+          if (!memoryRead.ok || !memoryReadPayload.memories?.some((entry) => entry.id === createdMemory.id)) {
+            throw new Error('Memory Studio could not read back its persisted memory');
+          }
+          const memorySearch = await authFetch('/api/memory/search', {
+            method: 'POST', body: JSON.stringify({ query: 'zero-e2e-memory-token' })
+          });
+          const memorySearchPayload = await memorySearch.json();
+          if (!memorySearch.ok || !memorySearchPayload.results?.some((entry) => entry.memory?.id === createdMemory.id)) {
+            throw new Error('Memory Studio lexical fallback search did not find the newly saved record');
+          }
+          const memoryDelete = await authFetch('/api/memory/' + createdMemory.id, { method: 'DELETE' });
+          if (!memoryDelete.ok) throw new Error('Memory Studio could not delete its test record');
+          const memoryAfterDelete = await authFetch('/api/memory');
+          if ((await memoryAfterDelete.json()).memories?.some((entry) => entry.id === createdMemory.id)) {
+            throw new Error('Memory Studio delete did not persist');
+          }
+
+          const automationBefore = await authFetch('/api/automation');
+          const automationBeforePayload = await automationBefore.json();
+          if (!automationBefore.ok || !Array.isArray(automationBeforePayload.runs)) {
+            throw new Error('Automation Studio could not load its run history');
+          }
+          const blockedAutomation = await authFetch('/api/automation/run', {
+            method: 'POST',
+            body: JSON.stringify({ goal: 'CI-only plan must not invoke an unapproved AI provider', includeExternalPublishGate: true })
+          });
+          if (blockedAutomation.status !== 400) {
+            throw new Error('Automation Studio did not block planning without an approved free model: HTTP ' + blockedAutomation.status);
+          }
+          const automationAfter = await authFetch('/api/automation');
+          const automationAfterPayload = await automationAfter.json();
+          if (!automationAfter.ok || automationAfterPayload.runs.length !== automationBeforePayload.runs.length) {
+            throw new Error('Blocked automation planning must not persist a partial or falsely completed run');
+          }
+          const unknownAutomationConfirmation = await authFetch('/api/automation/ci-missing-run/confirm', { method: 'POST' });
+          if (unknownAutomationConfirmation.status !== 404) {
+            throw new Error('Automation confirmation accepted an unknown run');
+          }
+          console.log('Verified safe HTTP E2E for Image, Video, Film Director, Audio, Music, Projects, Model Hub, Memory and Automation; unavailable providers and GPU workers fail closed without paid fallbacks.');
+
           const jsonBackupResponse = await authFetch('/api/system/backup', {
             method: 'POST', body: JSON.stringify({ note: 'CI PostgreSQL backup integration test' })
           });
@@ -531,10 +766,12 @@ jobs:
               !Array.isArray(reconciliation.orphanedBlobIds) || !Array.isArray(reconciliation.missingBlobIds)) {
             throw new Error('PostgreSQL backup reconciliation found inconsistent metadata/blob state: ' + JSON.stringify(reconciliation));
           }
-          const deleteProjectResponse = await authFetch('/api/projects/' + durationProject.id, { method: 'DELETE' });
-          if (!deleteProjectResponse.ok) throw new Error('Project deletion did not complete its durable clip cleanup: ' + deleteProjectResponse.status);
-          const retryProjectDelete = await authFetch('/api/projects/' + durationProject.id, { method: 'DELETE' });
-          if (!retryProjectDelete.ok) throw new Error('Idempotent project deletion retry failed: ' + retryProjectDelete.status);
+          const projectDeleteIdempotencyKey = 'ci-project-delete-' + durationProject.id;
+          const projectDeleteOptions = { method: 'DELETE', headers: { 'Idempotency-Key': projectDeleteIdempotencyKey } };
+          const deleteProjectResponse = await authFetch('/api/projects/' + durationProject.id, projectDeleteOptions);
+          if (!deleteProjectResponse.ok) throw new Error('Project deletion did not complete its durable clip cleanup: ' + deleteProjectResponse.status + ' ' + await deleteProjectResponse.text());
+          const retryProjectDelete = await authFetch('/api/projects/' + durationProject.id, projectDeleteOptions);
+          if (!retryProjectDelete.ok) throw new Error('Idempotent project deletion retry failed: ' + retryProjectDelete.status + ' ' + await retryProjectDelete.text());
           const deletedProjectClip = await fetch(baseB + sceneVideoPath, { headers: { cookie } });
           if (deletedProjectClip.status !== 404) throw new Error('Project deletion left a scene clip readable');
           const deletedProjectHistory = await fetch(baseB + '/api/projects/' + durationProject.id + '/videos', { headers: { cookie } });
@@ -580,11 +817,230 @@ jobs:
             'p95=' + Math.round(burstP95Ms) + 'ms, max=' + Math.round(burstMaxMs) +
             'ms, wall=' + Math.round(burstDurationMs) + 'ms.');
 
-          const logout = await authFetch('/api/auth/logout', { method: 'POST' });
-          if (!logout.ok) throw new Error('Logout failed');
+          const logout = await authFetch('/api/auth/logout', {
+            method: 'POST',
+            headers: { origin: base }
+          });
+          if (!logout.ok) {
+            throw new Error('Logout failed: HTTP ' + logout.status + ' ' + await logout.text());
+          }
           const clearedCookie = logout.headers.get('set-cookie') ?? '';
           if (!clearedCookie.includes('Max-Age=0')) throw new Error('Logout did not clear the session cookie');
           const afterLogout = await fetch(base + '/api/projects', { headers: { cookie } });
           if (afterLogout.status !== 401) throw new Error('Revoked session cookie remained valid after logout');
           console.log('Verified unavailable providers stay disabled; no paid fallback.');
           NODE
+
+
+  arm64-container:
+    name: ARM64 Node and Piper container smoke tests
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Verify native ARM64 runner and Docker prerequisites
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ARCH" = ARM64
+          test "$(uname -m)" = aarch64
+          docker version
+          docker buildx version
+          openssl version
+      - name: Initialize Buildx
+        run: |
+          docker buildx create --name zero-arm64 --driver docker-container --use
+          docker buildx inspect --bootstrap
+      - name: Build and run ZERO Node.js 22 image for ARM64
+        run: |
+          mkdir -p searxng
+          printf 'DATABASE_URL=ci-secret-must-not-enter-image\\n' > production.env
+          printf 'ZERO_TTS_WORKER_TOKEN=ci-worker-secret-must-not-enter-image\\n' > .env.workers
+          printf 'SEARXNG_SECRET=ci-search-secret-must-not-enter-image\\n' > searxng/searxng.env
+          docker buildx build --platform linux/arm64 --load --cache-from type=gha,scope=zero-node-arm64 --cache-to type=gha,mode=max,scope=zero-node-arm64 --tag zero-arm64:ci .
+          test "$(docker run --rm --platform linux/arm64 zero-arm64:ci node -p 'process.arch')" = "arm64"
+          docker run --rm --platform linux/arm64 --entrypoint node zero-arm64:ci -e "const fs=require('node:fs'); for (const p of ['production.env','.env.workers','searxng/searxng.env']) if(fs.existsSync('/app/'+p)) throw new Error('Secret file leaked into image: '+p); console.log('Production and worker secret files are absent from the runtime image.')"
+          if docker run --rm --platform linux/arm64 \
+            --env NODE_ENV=production \
+            --env ZERO_ADMIN_PASSWORD=zero-ci-password-123 \
+            --env ZERO_SESSION_SECRET=zero-ci-session-secret-012345678901234567890123456789 \
+            zero-arm64:ci >/tmp/zero-production-gate.log 2>&1; then
+            cat /tmp/zero-production-gate.log
+            echo "Production startup unexpectedly accepted a missing DATABASE_URL."
+            exit 1
+          fi
+          grep -F "DATABASE_URL fehlt" /tmp/zero-production-gate.log
+          echo "ARM64 runtime image correctly refuses production startup without DATABASE_URL."
+      - name: Build Piper ARM64 image and verify ONNX CPU provider
+        run: |
+          docker buildx build --platform linux/arm64 --load --cache-from type=gha,scope=zero-piper-arm64 --cache-to type=gha,mode=max,scope=zero-piper-arm64 --tag zero-piper-arm64:ci ./piper-worker
+          docker run --rm --platform linux/arm64 zero-piper-arm64:ci python -c "import platform, onnxruntime as ort; from piper import PiperVoice; assert platform.machine() in ('aarch64', 'arm64'); assert 'CPUExecutionProvider' in ort.get_available_providers(); print(platform.machine(), ort.get_available_providers())"
+          PIPER_CI_TOKEN=$(openssl rand -hex 32)
+          docker run --rm --platform linux/arm64 --env ZERO_TTS_WORKER_TOKEN="$PIPER_CI_TOKEN" zero-piper-arm64:ci python -c "from fastapi.testclient import TestClient; from app import app; c=TestClient(app); r=c.get('/health'); assert r.status_code == 200 and r.json()['ok'] and r.json()['auth_configured'] and r.json()['execution_providers'] == ['CPUExecutionProvider'] and r.json()['active_execution_providers'] == [] and r.json()['execution_provider_policy'] == 'CPU_ONLY'; assert c.post('/tts', json={'text':'no inference'}, headers={'Authorization':'Bearer wrong-token'}).status_code == 401; print('Piper health and auth rejection passed:', r.json())"
+          docker run --rm --platform linux/arm64 zero-piper-arm64:ci python -c "from fastapi.testclient import TestClient; from app import app; r=TestClient(app).get('/health'); assert r.status_code == 503; print('Piper correctly fails health without a secure worker token.')"
+          docker run --rm --platform linux/arm64 --volume "$PWD/piper-worker/test_model_cache.py:/app/test_model_cache.py:ro" zero-piper-arm64:ci python -m unittest -v test_model_cache
+
+  deployment-config:
+    name: Validate production Compose and Caddy configuration
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - name: Prepare disposable CI-only environment files
+        run: |
+          cp production.env.example production.env
+          cp workers.env.example .env.workers
+          cp searxng/searxng.env.example searxng/searxng.env
+      - name: Validate production Compose configuration
+        run: docker compose --file docker-compose.workers.yml config --quiet
+      - name: Assert production network and persistent-volume boundaries
+        run: |
+          docker compose --file docker-compose.workers.yml --profile gpu config --format json > /tmp/zero-compose.json
+          node --input-type=module <<'NODE'
+          import fs from 'node:fs';
+          const config = JSON.parse(fs.readFileSync('/tmp/zero-compose.json', 'utf8'));
+          const services = config.services ?? {};
+          const app = services['zero-app'];
+          const piper = services['zero-worker'];
+          const wan = services['wan-worker'];
+          if (!app || app.ports?.length !== 1 || app.ports[0].host_ip !== '127.0.0.1' || String(app.ports[0].target) !== '3000') {
+            throw new Error('ZERO must publish only host-loopback port 3000');
+          }
+          if (!piper || (piper.ports ?? []).length !== 0 || piper.read_only !== true ||
+              !(piper.volumes ?? []).some(v => v.target === '/var/lib/zero-piper' && v.type === 'volume')) {
+            throw new Error('Piper must remain private, read-only, and backed by the named voice volume');
+          }
+          if ((services.searxng?.ports ?? []).length !== 0) {
+            throw new Error('SearXNG must not publish a host port');
+          }
+          if (!wan || !(wan.profiles ?? []).includes('gpu')) {
+            throw new Error('Wan GPU worker must remain opt-in behind the gpu profile');
+          }
+          console.log('Compose network exposure, Piper named-volume and optional GPU profile assertions passed.');
+          NODE
+      - name: Validate Caddyfile with an explicit test hostname
+        env:
+          ZERO_DOMAIN: zero-ci.example.invalid
+        run: |
+          docker run --rm --env ZERO_DOMAIN="$ZERO_DOMAIN" \
+            --volume "$PWD/deploy/Caddyfile:/etc/caddy/Caddyfile:ro" \
+            caddy:2-alpine caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+      - name: Enforce canonical Caddyfile formatting
+        run: |
+          docker run --rm --volume "$PWD/deploy/Caddyfile:/etc/caddy/Caddyfile" \
+            caddy:2-alpine caddy fmt --overwrite /etc/caddy/Caddyfile
+          git diff --exit-code -- deploy/Caddyfile
+      - name: Ensure Caddy rejects an unset production hostname
+        run: |
+          if docker run --rm --volume "$PWD/deploy/Caddyfile:/etc/caddy/Caddyfile:ro" \
+            caddy:2-alpine caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile >/tmp/caddy-no-domain.log 2>&1; then
+            cat /tmp/caddy-no-domain.log
+            echo "Caddy unexpectedly accepted an unset ZERO_DOMAIN."
+            exit 1
+          fi
+          echo "Caddy correctly rejects an unset ZERO_DOMAIN."
+      - name: Smoke-test private production Compose startup without inference
+        timeout-minutes: 8
+        run: |
+          set -euo pipefail
+          WORKER_TOKEN=$(openssl rand -hex 32)
+          SEARCH_SECRET=$(openssl rand -hex 32)
+          VIDEO_TOKEN=$(openssl rand -hex 32)
+          cat > production.env <<EOF
+          NODE_ENV=production
+          ZERO_ADMIN_PASSWORD=zero-ci-password-123
+          ZERO_SESSION_SECRET=zero-ci-session-secret-012345678901234567890123456789
+          ZERO_TTS_WORKER_TOKEN=$WORKER_TOKEN
+          ZERO_GEMINI_FREE_TIER_ONLY=false
+          EOF
+          cat > .env.workers <<EOF
+          ZERO_TTS_WORKER_TOKEN=$WORKER_TOKEN
+          WAN_MODEL_ID=Wan-AI/Wan2.1-T2V-1.3B-Diffusers
+          ZERO_VIDEO_ENGINE_TOKEN=$VIDEO_TOKEN
+          EOF
+          cat > searxng/searxng.env <<EOF
+          SEARXNG_SECRET=$SEARCH_SECRET
+          EOF
+          cat > /tmp/zero-ci-db.override.yml <<'EOF'
+          services:
+            zero-app:
+              depends_on:
+                zero-db:
+                  condition: service_healthy
+              environment:
+                DATABASE_URL: postgresql://zero:zero-ci-password@zero-db:5432/zero_ci
+                ZERO_ADMIN_PASSWORD: zero-ci-password-123
+                ZERO_SESSION_SECRET: zero-ci-session-secret-012345678901234567890123456789
+            zero-db:
+              image: postgres:16.16
+              environment:
+                POSTGRES_DB: zero_ci
+                POSTGRES_USER: zero
+                POSTGRES_PASSWORD: zero-ci-password
+              healthcheck:
+                test: ["CMD-SHELL", "pg_isready -U zero -d zero_ci"]
+                interval: 2s
+                timeout: 2s
+                retries: 45
+              volumes:
+                - zero-ci-postgres-data:/var/lib/postgresql/data
+          volumes:
+            zero-ci-postgres-data:
+          EOF
+          compose() {
+            docker compose --file docker-compose.workers.yml --file /tmp/zero-ci-db.override.yml "$@"
+          }
+          cleanup() {
+            status=$?
+            if [ "$status" -ne 0 ]; then
+              compose logs --no-color zero-app zero-db || true
+            fi
+            compose down --volumes --remove-orphans || true
+            exit "$status"
+          }
+          trap cleanup EXIT
+          compose up --detach --build zero-app
+          for attempt in $(seq 1 90); do
+            APP_ID=$(compose ps --quiet zero-app)
+            PIPER_ID=$(compose ps --quiet zero-worker)
+            SEARCH_ID=$(compose ps --quiet searxng)
+            if [ -n "$APP_ID" ] && [ -n "$PIPER_ID" ] && [ -n "$SEARCH_ID" ]; then
+              APP_HEALTH=$(docker inspect --format '{{.State.Health.Status}}' "$APP_ID")
+              PIPER_HEALTH=$(docker inspect --format '{{.State.Health.Status}}' "$PIPER_ID")
+              SEARCH_HEALTH=$(docker inspect --format '{{.State.Health.Status}}' "$SEARCH_ID")
+              if [ "$APP_HEALTH" = healthy ] && [ "$PIPER_HEALTH" = healthy ] && [ "$SEARCH_HEALTH" = healthy ]; then
+                break
+              fi
+            fi
+            sleep 4
+          done
+          test "$(docker inspect --format '{{.State.Health.Status}}' "$APP_ID")" = healthy
+          test "$(docker inspect --format '{{.State.Health.Status}}' "$PIPER_ID")" = healthy
+          test "$(docker inspect --format '{{.State.Health.Status}}' "$SEARCH_ID")" = healthy
+          compose exec --no-TTY zero-app node --input-type=module -e "const base='http://zero-worker:8000'; const h=await fetch(base+'/health'); const p=await h.json(); if(!h.ok||!p.auth_configured||p.voice_loaded) throw new Error('Piper health or lazy-load state incorrect'); const denied=await fetch(base+'/tts',{method:'POST',headers:{'content-type':'application/json','authorization':'Bearer invalid-ci-token'},body:JSON.stringify({text:'must not synthesize'})}); if(denied.status!==401) throw new Error('Piper did not reject an invalid token before inference'); console.log('Private Piper DNS, authenticated health and no-inference rejection passed.');"
+          compose exec --no-TTY zero-worker python -c "from pathlib import Path; p=Path('/var/lib/zero-piper/ci-volume-persistence-probe'); p.write_text('survives-worker-restart')"
+          compose restart zero-worker
+          PIPER_HEALTH=""
+          for attempt in $(seq 1 45); do
+            PIPER_ID=$(compose ps --all --quiet zero-worker | head -n 1)
+            if [ -n "$PIPER_ID" ]; then
+              PIPER_HEALTH=$(docker inspect --format '{{.State.Health.Status}}' "$PIPER_ID" 2>/dev/null || true)
+            fi
+            if [ "$PIPER_HEALTH" = healthy ]; then break; fi
+            sleep 2
+          done
+          if [ "$PIPER_HEALTH" != healthy ]; then
+            compose logs --no-color zero-worker
+            exit 1
+          fi
+          compose exec --no-TTY zero-worker python -c "from pathlib import Path; p=Path('/var/lib/zero-piper/ci-volume-persistence-probe'); assert p.read_text() == 'survives-worker-restart'; print('Piper named volume survives a worker container restart.')"
+          compose exec --no-TTY zero-app node -e "const u=new URL(process.env.DATABASE_URL); console.log('Production smoke auth configured:', (process.env.ZERO_ADMIN_PASSWORD||'').length >= 12 && (process.env.ZERO_SESSION_SECRET||'').length >= 32, 'PostgreSQL host:', u.hostname)"
+          LIVE_STATUS=$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' http://127.0.0.1:3000/api/live)
+          echo "Compose /api/live HTTP status: $LIVE_STATUS"
+          test "$LIVE_STATUS" = 200
+          READY_STATUS=$(curl --silent --show-error --output /tmp/zero-readiness.json --write-out '%{http_code}' http://127.0.0.1:3000/api/health)
+          echo "Compose /api/health HTTP status: $READY_STATUS; body: $(cat /tmp/zero-readiness.json)"
+          test "$READY_STATUS" = 200
+          echo "Compose app and PostgreSQL are healthy; Piper remains authenticated and no inference was invoked."

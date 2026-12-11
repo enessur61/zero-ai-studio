@@ -1,3 +1,4 @@
+import { readPendingModels, updatePendingModels, WEBGPU_PENDING_EVENT } from './webgpuPendingModels.ts';
 import type { MLCEngineInterface } from '@mlc-ai/web-llm';
 
 export const WEBGPU_LOCAL_MODEL_ID = 'Llama-3.2-1B-Instruct-q4f16_1-MLC';
@@ -39,6 +40,20 @@ let loadedModelId: WebGPULocalModelId | null = null;
 const loadedModelIds = new Set<WebGPULocalModelId>();
 const PERSISTED_WEBGPU_MODELS_KEY = 'zero.webgpu.resident-models.v1';
 let operationQueue: Promise<void> = Promise.resolve();
+const allowedModelIds = WEBGPU_LOCAL_MODELS.map(preset => preset.modelId);
+function deviceStorage(): Storage | undefined {
+  try { return globalThis.localStorage; } catch { return undefined; }
+}
+export function getPendingWebGPULocalModelIds(): WebGPULocalModelId[] {
+  return readPendingModels(deviceStorage(), allowedModelIds).filter(id => !loadedModelIds.has(id));
+}
+function changePending(add: readonly WebGPULocalModelId[] = [], remove: readonly WebGPULocalModelId[] = []) {
+  updatePendingModels(deviceStorage(), allowedModelIds, add, remove);
+  if (typeof window !== 'undefined') window.dispatchEvent(new Event(WEBGPU_PENDING_EVENT));
+}
+export function discardPendingWebGPUModel(id: WebGPULocalModelId): void {
+  changePending([], [id]);
+}
 
 function readPersistedWebGPUModelIds(): WebGPULocalModelId[] {
   try {
@@ -91,6 +106,8 @@ export async function restorePersistedWebGPULocalModels(
   onProgress?: (modelName: string, progress: WebGPULocalModelProgress) => void
 ): Promise<{ restored: WebGPULocalModelId[]; failures: string[] }> {
   const requested = readPersistedWebGPUModelIds();
+  // All previously requested models remain recoverable if Safari stops midway.
+  changePending(requested);
   const restored: WebGPULocalModelId[] = [];
   const failures: string[] = [];
   for (const modelId of requested) {
@@ -106,7 +123,7 @@ export async function restorePersistedWebGPULocalModels(
     }
   }
   persistWebGPUModelIds();
-  return { restored, failures };
+  return { restored: restored.filter(id => loadedModelIds.has(id)), failures };
 }
 
 export function getLoadedWebGPULocalModelIds(): WebGPULocalModelId[] {
@@ -224,7 +241,9 @@ async function loadModelInternal(
   } catch (error) {
     // reload() unloads the old set before loading the new one. If it fails,
     // the previous in-memory residency list is no longer trustworthy.
+    changePending(nextModelIds);
     await resetWebGPURuntime();
+    changePending(nextModelIds);
     throw error;
   }
   loadedModelIds.clear();
@@ -238,7 +257,14 @@ export function loadWebGPULocalModel(
   onProgress?: (progress: WebGPULocalModelProgress) => void,
   requestedModelId: WebGPULocalModelId = WEBGPU_LOCAL_MODEL_ID
 ): Promise<void> {
-  return enqueueRuntimeOperation(() => loadModelInternal(onProgress, requestedModelId));
+  if (!allowedModelIds.includes(requestedModelId)) return Promise.reject(new Error('Unbekanntes lokales Modell.'));
+  // Remember the explicit load request before any await. The engine's existing
+  // artifact cache can be reused on retry; this is not a byte-offset guarantee.
+  changePending([requestedModelId]);
+  return enqueueRuntimeOperation(async () => {
+    await loadModelInternal(onProgress, requestedModelId);
+    changePending([], [requestedModelId]);
+  });
 }
 
 export function isWebGPULocalModelLoaded(modelId?: WebGPULocalModelId): boolean {
@@ -291,6 +317,7 @@ export function generateWebGPULocalChat(
 
 export function unloadWebGPULocalModel(modelId?: WebGPULocalModelId): Promise<void> {
   return enqueueRuntimeOperation(async () => {
+    changePending([], modelId ? [modelId] : allowedModelIds);
     const activeEngine = engine;
     if (!activeEngine || loadedModelIds.size === 0) return;
 
@@ -301,7 +328,9 @@ export function unloadWebGPULocalModel(modelId?: WebGPULocalModelId): Promise<vo
       try {
         await activeEngine.reload(remaining);
       } catch (error) {
+        changePending(remaining);
         await resetWebGPURuntime(activeEngine);
+        changePending(remaining);
         throw error;
       }
       loadedModelIds.clear();

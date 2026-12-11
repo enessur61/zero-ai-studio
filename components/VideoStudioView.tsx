@@ -1,17 +1,81 @@
-import { useEffect, useState } from 'react';
-import { AlertTriangle, Download, Film, Loader2, Music, Play, Share2, Sparkles, Trash2 } from 'lucide-react';
-import { renderTimelineVideoMax60s, type VideoRenderResult } from '../lib/localVideoCompositor.ts';
+import { acquireProjectVideoDecodeSource, ProjectVideoReadError, type ProjectVideoDecodeSource } from '../lib/projectVideoDecodeSource.ts';
+import { compileEnsemble } from '../lib/ensembleStage.mjs';
+import { MAX_BVH_BYTES, bvhToDenseBodyCue, canAttachBvh, attachBvhCue } from '../lib/bvhMotionImport.mjs';
+import { appendImportedMotionTiming } from '../lib/motionPlayback.mjs';
+import { selectLocalCharacterMotion, canSelectLocalCharacterMotion, applyLocalCharacterMotion, assertMotionArchiveClear, prepareLocalMotionBatch, applyLocalMotionBatch } from '../lib/localCharacterMotion.mjs';
+import { resolveNarrativeAction } from '../lib/narrativeActionMotion.ts';
+import { useStudioDraft } from '../lib/useStudioDraft.ts';
+import { useEffect, useRef, useState } from 'react';
+import { watchProjectVideoRecovery, type ProjectVideoRecoveryState } from '../lib/projectVideoRecovery.ts';
+import { clearProjectVideoPlaybackSnapshot, findProjectVideoPlaybackAsset, readProjectVideoPlaybackSnapshot, saveProjectVideoPlaybackSnapshot, persistProjectVideoPlaybackOnUnmount, type ProjectVideoPlaybackSnapshot, type ProjectVideoSnapshotStorage } from '../lib/projectVideoPlayback.ts';
+import { AlertTriangle, Download, Film, Loader2, Music, Play, Share2, Trash2 } from 'lucide-react';
+import { renderTimelineVideo, measureVideoVoiceDuration, type VideoRenderResult } from '../lib/localVideoCompositor.ts';
+import { prepareEditorProduction, suggestProjectMusic, summarizeProductionMedia } from '../lib/productionMedia.ts';
+import { TimelineSaveQueue, samePersistedTimeline } from '../lib/timelineSaveQueue.ts';
+import { drawProceduralScene } from '../lib/proceduralMotion.ts';
+import { MAX_VIDEO_DURATION_SEC } from '../server/filmLimits.ts';
 import type { FilmScene, StudioProject } from '../types/zero.ts';
-import { deleteSceneVideoClip, loadSceneVideoClip, saveSceneVideoClip } from '../lib/sceneVideoStore.ts';
+import { deleteSceneVideoClip, loadSceneVideoClip, saveSceneVideoClip, hasLocalSceneVideoRecord } from '../lib/sceneVideoStore.ts';
+import { importSceneClip } from '../lib/sceneClipImport.ts';
+import { inspectVideoFrames } from '../lib/clipQuality.ts';
+import { reviewStudioClip, captureStudioCutReference } from '../lib/videoStudioClipReview.mjs';
+import { generateZeroGpuVideo } from '../lib/zeroGpuVideo.ts';
+import { captureContinuationFrame, precedingClipForContinuity } from '../lib/sceneClipContinuity.ts';
+import { generateMissingSceneClips, sceneCharacterSeed, type ZeroGpuModel } from '../lib/zeroGpuContracts.ts';
 import { apiRequest } from '../lib/api.ts';
+import { projectService } from '../lib/services/projectService.ts';
+import { VideoObjectUrlRegistry } from '../lib/videoObjectUrlRegistry.ts';
+import { describeBorrowedAudioSource, soundtrackForProject, resolveProjectAudioSelection, type ProjectSoundtrack } from '../lib/videoStudioAudioSource.ts';
+import { isCurrentVideoStudioProjectOperation, isCurrentVideoStudioExportOperation } from '../lib/videoStudioProjectLifecycle.ts';
+import { shareOrDownloadVideo } from '../lib/videoExport.ts';
+import { SubtitleDownloadButton } from './SubtitleDownloadButton.tsx';
+import { VideoShareOperationGate, isVideoShareAbort } from '../lib/videoShareLifecycle.ts';
+
+function ProceduralSceneThumbnail({ scene }: { scene: FilmScene }) {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const context = canvas.getContext('2d');
+    if (!context) return;
+    const width = 480;
+    const height = 270;
+    canvas.width = width;
+    canvas.height = height;
+    drawProceduralScene({
+      ctx: context,
+      width,
+      height,
+      progress: 0.22,
+      title: scene.title,
+      location: scene.location,
+      timeOfDay: scene.timeOfDay,
+      sceneContext: [scene.subtitleText, scene.narrationText, scene.imagePrompt, scene.videoPrompt].filter(Boolean).join(' '),
+      sceneIndex: scene.index,
+      actionContext: scene.videoPrompt,
+      characterKey: scene.characterIds?.length === 1 ? scene.characterIds[0] : undefined,
+      characterIds: scene.characterIds,
+      durationSec: scene.durationSec,
+    });
+  }, [scene.title, scene.location, scene.timeOfDay, scene.subtitleText, scene.narrationText, scene.imagePrompt, scene.videoPrompt, scene.index, scene.characterIds, scene.durationSec]);
+
+  return (
+    <div className="relative w-full h-full">
+      <canvas ref={canvasRef} aria-label={`Offline-Motion-Vorschau: ${scene.title}`} className="w-full h-full object-cover" />
+      <span className="absolute bottom-1.5 left-1.5 rounded bg-black/65 px-1.5 py-1 text-[8px] font-semibold tracking-wide text-white/85">OFFLINE MOTION</span>
+    </div>
+  );
+}
 
 interface WanJobHistoryItem {
   id: string;
   status: string;
-  scene_id?: string;
-  created_at?: string;
-  finished_at?: string;
-  error?: string;
+  sceneId?: string;
+  createdAt?: string | null;
+  finishedAt?: string | null;
+  error?: string | null;
+  cancelReason?: string | null;
 }
 
 interface ProjectVideoHistoryItem {
@@ -24,44 +88,276 @@ interface ProjectVideoHistoryItem {
   createdAt: string;
 }
 
+function getPlaybackSnapshotStorage(): ProjectVideoSnapshotStorage | null {
+  try { return typeof window === 'undefined' ? null : window.sessionStorage; }
+  catch { return null; }
+}
+
 interface VideoStudioViewProps {
   projects: StudioProject[];
   activeProjectId?: string;
-  soundtrack?: { url: string; title: string } | null;
+  soundtrack?: ProjectSoundtrack | null;
+  onProjectUpdated?: (project: StudioProject) => void;
+  /** Internal dependency seam for deterministic React DOM lifecycle integration tests. */
+  exportDependencies?: {
+    render: typeof renderTimelineVideo;
+    share: typeof shareOrDownloadVideo;
+  };
 }
 
-export function VideoStudioView({ projects, activeProjectId, soundtrack }: VideoStudioViewProps) {
-  const [selectedProjectId, setSelectedProjectId] = useState(
-    activeProjectId || projects[0]?.id || ''
-  );
+export function VideoStudioView({ projects, activeProjectId, soundtrack, onProjectUpdated, exportDependencies }: VideoStudioViewProps) {
+  const playbackStorage = getPlaybackSnapshotStorage();
+  const initialPlaybackSnapshotRef = useRef<ProjectVideoPlaybackSnapshot | null>(null);
+  const [selectedProjectId, setSelectedProjectId] = useState(() => {
+    const snapshot = playbackStorage ? readProjectVideoPlaybackSnapshot(playbackStorage) : null;
+    initialPlaybackSnapshotRef.current = snapshot;
+    return (activeProjectId && projects.some((p) => p.id === activeProjectId) ? activeProjectId : undefined) || snapshot?.projectId || projects[0]?.id || '';
+  });
   const currentProject = projects.find((p) => p.id === selectedProjectId) ?? projects[0];
+  const activeAssetsRef = useRef(currentProject?.assets);
+  activeAssetsRef.current = currentProject?.assets;
+  // Async callbacks read the current selection even before effect cleanup runs.
+  const activeProjectIdRef = useRef(currentProject?.id ?? '');
+  const activeProjectGenerationRef = useRef(0);
+  if (activeProjectIdRef.current !== (currentProject?.id ?? '')) {
+    activeProjectIdRef.current = currentProject?.id ?? '';
+    activeProjectGenerationRef.current += 1;
+  }
+  const wanClipProjectIdRef = useRef<string | null>(null);
 
   const [scenes, setScenes] = useState<FilmScene[]>(currentProject?.scenes ?? []);
-  const [aspectRatio, setAspectRatio] = useState<'16:9' | '9:16'>('9:16');
-  const [burnSubtitles, setBurnSubtitles] = useState(true);
-  const [includeVoiceovers, setIncludeVoiceovers] = useState(true);
-  const [selectedAudioUrl, setSelectedAudioUrl] = useState<string>(soundtrack?.url ?? '');
+  const [scenesOwnerProjectId, setScenesOwnerProjectId] = useState(currentProject?.id ?? '');
+  const timelineQueueRef = useRef<TimelineSaveQueue<FilmScene, StudioProject> | null>(null);
+  if (!timelineQueueRef.current) timelineQueueRef.current = new TimelineSaveQueue<FilmScene, StudioProject>();
+  const timelineQueue = timelineQueueRef.current;
+  const [saveAttempt, setSaveAttempt] = useState(0);
+  const [, refreshSaveState] = useState(0);
+  const [timelineSaveError, setTimelineSaveError] = useState<string | null>(null);
+  const objectUrlRegistryRef = useRef<VideoObjectUrlRegistry | null>(null);
+  if (!objectUrlRegistryRef.current) objectUrlRegistryRef.current = new VideoObjectUrlRegistry();
+  const objectUrlRegistry = objectUrlRegistryRef.current;
+  const [aspectRatio, setAspectRatio] = useStudioDraft<'16:9' | '9:16'>('video-format', '9:16', value => value === '9:16' || value === '16:9');
+  const [burnSubtitles, setBurnSubtitles] = useStudioDraft<boolean>('video-subtitles', true);
+  const [allowOwnServerCpuMp4, setAllowOwnServerCpuMp4] = useState(false);
+  const [includeVoiceovers, setIncludeVoiceovers] = useStudioDraft<boolean>('video-voiceovers', true);
+  const [audioSelections, setAudioSelections] = useState<ReadonlyMap<string, string>>(() => new Map());
+  const projectSoundtrack = soundtrackForProject(currentProject?.id, soundtrack);
+  const selectedAudioUrl = resolveProjectAudioSelection(currentProject?.id, soundtrack, audioSelections, currentProject?.assets ?? []);
+  function setSelectedAudioUrl(url: string) {
+    const projectId = currentProject?.id;
+    if (!projectId) return;
+    setAudioSelections(previous => new Map(previous).set(projectId, url));
+  }
   const [rendering, setRendering] = useState(false);
+  const [planningVoice, setPlanningVoice] = useState(false);
+  const [importingClip, setImportingClip] = useState(false);
+  const [zeroGpuModel, setZeroGpuModel] = useState<ZeroGpuModel>('ltx23');
+  const [continueSceneClips, setContinueSceneClips] = useState(true);
+  const [clipNotice, setClipNotice] = useState('');
+  const [voicePlanNotice, setVoicePlanNotice] = useState<string[]>([]);
+  const [shareRetryMode, setShareRetryMode] = useState(false);
+  const exportControllerRef = useRef<AbortController | null>(null);
+  const exportResultUrlRef = useRef<string | null>(null);
+  const resultProjectIdRef = useRef('');
+  const exportMountedRef = useRef(false);
+  const shareGateRef = useRef<VideoShareOperationGate<VideoRenderResult> | null>(null);
+  if (!shareGateRef.current) shareGateRef.current = new VideoShareOperationGate<VideoRenderResult>();
+  const shareGate = shareGateRef.current;
   const [progress, setProgress] = useState({ pct: 0, label: '' });
   const [result, setResult] = useState<VideoRenderResult | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [wanWorker, setWanWorker] = useState({ online: false, status: 'CHECKING', message: 'Prüfe Wan-GPU-Verbindung...' });
   const [wanBusy, setWanBusy] = useState(false);
   const [wanProgress, setWanProgress] = useState('');
   const [wanClipUrl, setWanClipUrl] = useState<string | null>(null);
+  const wanClipUrlRef = useRef<string | null>(null);
+  const archivedVideoRef = useRef<HTMLVideoElement | null>(null);
+  const localArchivePreviewRef = useRef<string | null>(null);
+  const restoreControllerRef = useRef<AbortController | null>(null);
+  const shouldResumeArchivedVideoRef = useRef(false);
+  const recoveringArchivedVideoRef = useRef(false);
+  const sessionExpiredDuringPlaybackRef = useRef(false);
+  const [playbackResumeBlocked, setPlaybackResumeBlocked] = useState(false);
+  const playbackSnapshotRef = useRef<ProjectVideoPlaybackSnapshot | null>(initialPlaybackSnapshotRef.current);
+  const pendingPlaybackRestoreRef = useRef<ProjectVideoPlaybackSnapshot | null>(initialPlaybackSnapshotRef.current);
+  const archivedPlaybackPositionRef = useRef(initialPlaybackSnapshotRef.current?.currentTime ?? 0);
+  const restorePositionOnMetadataRef = useRef<number | null>(initialPlaybackSnapshotRef.current?.currentTime ?? null);
+  const [videoRecoveryStatus, setVideoRecoveryStatus] = useState<ProjectVideoRecoveryState>('ready');
   const [wanClipScene, setWanClipScene] = useState('');
   const [videoHistory, setVideoHistory] = useState<ProjectVideoHistoryItem[]>([]);
+  const [videoHistoryLoaded, setVideoHistoryLoaded] = useState(false);
+  const [videoHistoryLimit, setVideoHistoryLimit] = useState(120);
   const [wanJobHistory, setWanJobHistory] = useState<WanJobHistoryItem[]>([]);
+  const [cancellingWanJobId, setCancellingWanJobId] = useState<string | null>(null);
   const [videoHistoryError, setVideoHistoryError] = useState('');
   const [deletingClipId, setDeletingClipId] = useState<string | null>(null);
 
+  function replaceWanClipPreview(nextUrl: string | null, projectId?: string, sceneId?: string, kind: 'restored' | 'generated' = 'generated') {
+    const previous = wanClipUrlRef.current;
+    if (kind !== 'restored') restoreControllerRef.current?.abort();
+    if (kind !== 'restored' || nextUrl !== localArchivePreviewRef.current) localArchivePreviewRef.current = null;
+    if (nextUrl?.startsWith('blob:') && projectId) {
+      if (projectId !== '__preview__' && activeProjectIdRef.current !== projectId) {
+        if (sceneId) objectUrlRegistry.releaseSceneReference(nextUrl, projectId, sceneId);
+        else objectUrlRegistry.releaseTemporary(nextUrl);
+        return false;
+      }
+      objectUrlRegistry.register(nextUrl, { projectId, sceneId, kind });
+      objectUrlRegistry.retainPreview(nextUrl, 'wan-clip-preview', projectId, kind);
+      wanClipProjectIdRef.current = projectId;
+    } else {
+      // Server-backed archived previews are borrowed (not revoked), but still
+      // belong to the selected project and must disappear on project switch.
+      wanClipProjectIdRef.current = nextUrl ? (projectId ?? null) : null;
+    }
+    wanClipUrlRef.current = nextUrl;
+    setWanClipUrl(nextUrl);
+    if (previous && previous !== nextUrl && previous.startsWith('blob:')) {
+      objectUrlRegistry.releasePreview(previous, 'wan-clip-preview');
+    }
+    return true;
+  }
+
+  const persistArchivedPlayback = (preferLastKnownPosition = false) => {
+    const video = archivedVideoRef.current;
+    const snapshot = playbackSnapshotRef.current;
+    if (!video || !snapshot || !playbackStorage) return;
+    const currentTime = preferLastKnownPosition
+      ? archivedPlaybackPositionRef.current
+      : Number.isFinite(video.currentTime) ? video.currentTime : archivedPlaybackPositionRef.current;
+    archivedPlaybackPositionRef.current = Math.max(0, currentTime);
+    saveProjectVideoPlaybackSnapshot(playbackStorage, {
+      projectId: snapshot.projectId,
+      assetId: snapshot.assetId,
+      sceneId: snapshot.sceneId,
+      currentTime: archivedPlaybackPositionRef.current,
+      shouldPlay: shouldResumeArchivedVideoRef.current,
+    });
+  };
+
+  const handleArchivedVideoMetadata = () => {
+    const video = archivedVideoRef.current;
+    const position = restorePositionOnMetadataRef.current;
+    if (!video || position === null) return;
+    const safePosition = Number.isFinite(video.duration) && video.duration > 0
+      ? Math.min(position, Math.max(0, video.duration - 0.05))
+      : position;
+    video.currentTime = safePosition;
+    archivedPlaybackPositionRef.current = safePosition;
+    restorePositionOnMetadataRef.current = null;
+    if (shouldResumeArchivedVideoRef.current && !video.ended) {
+      recoveringArchivedVideoRef.current = true;
+      setPlaybackResumeBlocked(false);
+      void video.play().catch(() => {
+        setPlaybackResumeBlocked(true);
+        setWanProgress('Safari hat die automatische Wiedergabe blockiert. Tippe im Videoplayer auf Play, um an der gespeicherten Stelle fortzufahren.');
+      }).finally(() => { recoveringArchivedVideoRef.current = false; });
+    } else {
+      recoveringArchivedVideoRef.current = false;
+    }
+  };
+
+  // Save the last known position before Safari suspends the media element or an
+  // authentication gate unmounts this view. The marker contains no credentials.
+  useEffect(() => {
+    const localArchive = !!wanClipUrl && wanClipUrl === localArchivePreviewRef.current;
+    if (!wanClipUrl || (!localArchive && !wanClipUrl.startsWith('/api/projects/'))) {
+      setVideoRecoveryStatus('ready');
+      return;
+    }
+    const video = archivedVideoRef.current;
+    const snapshot = playbackSnapshotRef.current;
+    const savePosition = (preferLastKnownPosition = false) => {
+      if (playbackSnapshotRef.current === snapshot) persistArchivedPlayback(preferLastKnownPosition);
+    };
+    const onPlay = () => {
+      if (playbackSnapshotRef.current !== snapshot) return;
+      sessionExpiredDuringPlaybackRef.current = false;
+      setPlaybackResumeBlocked(false);
+      shouldResumeArchivedVideoRef.current = true;
+      savePosition();
+    };
+    const onPause = () => {
+      if (playbackSnapshotRef.current !== snapshot) return;
+      if (!sessionExpiredDuringPlaybackRef.current && !recoveringArchivedVideoRef.current && document.visibilityState !== 'hidden') {
+        shouldResumeArchivedVideoRef.current = false;
+      }
+      savePosition(document.visibilityState === 'hidden' || sessionExpiredDuringPlaybackRef.current);
+    };
+    const onTimeUpdate = () => savePosition();
+    const onSeeking = () => savePosition();
+    video?.addEventListener('play', onPlay);
+    video?.addEventListener('pause', onPause);
+    video?.addEventListener('timeupdate', onTimeUpdate);
+    video?.addEventListener('seeking', onSeeking);
+    const onPageHide = () => savePosition(true);
+    window.addEventListener('pagehide', onPageHide);
+    const stopRecovery = watchProjectVideoRecovery({
+      url: wanClipUrl,
+      localSource: localArchive,
+      mediaTarget: video ?? undefined,
+      getMediaErrorCode: () => video?.error?.code ?? null,
+      onState: (state) => {
+        if (playbackSnapshotRef.current !== snapshot) return;
+        setVideoRecoveryStatus(state);
+        if (state === 'session-expired') {
+          sessionExpiredDuringPlaybackRef.current = true;
+          savePosition(true);
+          window.dispatchEvent(new Event('zero:session-expired'));
+        }
+      },
+      onMediaFailure: (failure) => {
+        if (playbackSnapshotRef.current !== snapshot) return;
+        savePosition(true);
+        if (failure === 'decode') setWanProgress('Safari konnte den Videostream nicht decodieren. ZERO startet keine endlosen Netzwerk-Wiederholungen.');
+        if (failure === 'unsupported') setWanProgress('Dieses Videoformat wird von diesem Safari-Decoder nicht unterstützt.');
+      },
+      onResume: () => {
+        if (!video || playbackSnapshotRef.current !== snapshot) return;
+        // A verified local file needs no reload after focus/network recovery.
+        // Even a server-backed video should not reset while it is healthy.
+        if (localArchive || (!video.error && video.readyState >= 2)) {
+          if (!video.error && shouldResumeArchivedVideoRef.current && video.paused && !video.ended) {
+            void video.play().catch(() => setPlaybackResumeBlocked(true));
+          }
+          return;
+        }
+        const position = archivedPlaybackPositionRef.current;
+        restorePositionOnMetadataRef.current = position;
+        recoveringArchivedVideoRef.current = true;
+        video.load();
+      },
+    });
+    return () => {
+      // Auth-gate unmount may follow Safari resetting currentTime. Keep the
+      // last known position on that path instead of persisting the media reset.
+      if (playbackStorage && playbackSnapshotRef.current === snapshot) {
+        persistProjectVideoPlaybackOnUnmount(playbackStorage, playbackSnapshotRef.current,
+          video?.currentTime ?? Number.NaN, archivedPlaybackPositionRef.current,
+          sessionExpiredDuringPlaybackRef.current, shouldResumeArchivedVideoRef.current);
+      } else savePosition(sessionExpiredDuringPlaybackRef.current);
+      stopRecovery();
+      video?.removeEventListener('play', onPlay);
+      video?.removeEventListener('pause', onPause);
+      video?.removeEventListener('timeupdate', onTimeUpdate);
+      video?.removeEventListener('seeking', onSeeking);
+      window.removeEventListener('pagehide', onPageHide);
+    };
+  }, [wanClipUrl]);
+
+
   async function refreshVideoHistory(projectId: string) {
+    const generation = activeProjectGenerationRef.current;
     const response = await fetch(`/api/projects/${encodeURIComponent(projectId)}/videos`, {
       credentials: 'same-origin', cache: 'no-store',
     });
     if (!response.ok) throw new Error('ZERO Clip-Historie konnte nicht geladen werden.');
-    const payload = await response.json() as { assets?: ProjectVideoHistoryItem[] };
-    setVideoHistory(Array.isArray(payload.assets) ? payload.assets : []);
+    const payload = await response.json() as { assets?: ProjectVideoHistoryItem[]; maxProjectClips?: number };
+    if (!Array.isArray(payload.assets)) throw new Error('Clip-Historie konnte nicht bestätigt werden.');
+    if (!isCurrentVideoStudioProjectOperation(projectId, activeProjectIdRef.current, generation, activeProjectGenerationRef.current)) return;
+    setVideoHistory(payload.assets);
+    if (Number.isSafeInteger(payload.maxProjectClips) && payload.maxProjectClips! > 0) setVideoHistoryLimit(payload.maxProjectClips!);
+    setVideoHistoryError('');
+    setVideoHistoryLoaded(true);
   }
 
   async function refreshWanJobHistory(projectId: string) {
@@ -73,22 +369,96 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack }: Video
     setWanJobHistory(Array.isArray(payload.jobs) ? payload.jobs : []);
   }
 
+  async function cancelWanJob(jobId: string) {
+    if (cancellingWanJobId) return;
+    setCancellingWanJobId(jobId);
+    try {
+      const response = await fetch(`/api/video/engine/jobs/${encodeURIComponent(jobId)}/cancel`, {
+        method: 'POST', credentials: 'include', cache: 'no-store',
+      });
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(payload.error || 'Wan-Abbruch konnte nicht bestätigt werden.');
+      if (currentProject?.id) await refreshWanJobHistory(currentProject.id);
+      setWanProgress(payload.job?.cancelRequested
+        ? 'Abbruch angefordert. Der Worker beendet den Auftrag kontrolliert.'
+        : payload.job?.cancelled ? 'Wan-Auftrag wurde abgebrochen.' : 'Wan-Auftragsstatus wurde aktualisiert.');
+    } finally {
+      setCancellingWanJobId(null);
+    }
+  }
+
   async function restoreArchivedVideo(asset: ProjectVideoHistoryItem) {
-    if (!currentProject?.id) return;
-    // Keep the archived clip server-backed: Safari/iOS can request byte ranges
-    // directly and does not need a second full-size Blob in browser memory.
-    const clipUrl = `/api/projects/${encodeURIComponent(currentProject.id)}/videos/${encodeURIComponent(asset.id)}`;
-    setWanClipUrl(clipUrl);
-    const scene = currentProject.scenes.find((item) => item.id === asset.sceneId);
-    setWanClipScene(scene?.title ?? 'Gespeicherter Clip');
-    setScenes((previous) => previous.map((item) =>
-      item.id === asset.sceneId ? { ...item, videoUrl: clipUrl, status: 'Szenenbereit' } : item
-    ));
-    setWanProgress('Clip aus der dauerhaften ZERO-Projektablage wiederhergestellt.');
+    const projectId = currentProject?.id;
+    if (!projectId || asset.projectId !== projectId) return;
+    const generation = activeProjectGenerationRef.current;
+    restoreControllerRef.current?.abort();
+    const controller = new AbortController();
+    restoreControllerRef.current = controller;
+    const clipUrl = `/api/projects/${encodeURIComponent(projectId)}/videos/${encodeURIComponent(asset.id)}`;
+    const previousSnapshot = playbackSnapshotRef.current;
+    const pending = pendingPlaybackRestoreRef.current ?? (previousSnapshot ? {
+      ...previousSnapshot, currentTime: archivedPlaybackPositionRef.current,
+      shouldPlay: shouldResumeArchivedVideoRef.current,
+    } : null);
+    let source: ProjectVideoDecodeSource | undefined;
+    let previewOwnsSource = false;
+    setVideoHistoryError('');
+    setWanProgress('Gespeicherter Clip wird geladen ...');
+    try {
+      source = await acquireProjectVideoDecodeSource(clipUrl, controller.signal);
+      if (controller.signal.aborted || !isCurrentVideoStudioProjectOperation(projectId, activeProjectIdRef.current, generation, activeProjectGenerationRef.current)) {
+        return;
+      }
+      sessionExpiredDuringPlaybackRef.current = false;
+      setPlaybackResumeBlocked(false);
+      setVideoRecoveryStatus('ready');
+      if (pending?.projectId === projectId && pending.assetId === asset.id) {
+        archivedPlaybackPositionRef.current = pending.currentTime;
+        shouldResumeArchivedVideoRef.current = pending.shouldPlay;
+        restorePositionOnMetadataRef.current = pending.currentTime;
+      } else {
+        archivedPlaybackPositionRef.current = 0;
+        shouldResumeArchivedVideoRef.current = false;
+        restorePositionOnMetadataRef.current = null;
+      }
+      const snapshot: ProjectVideoPlaybackSnapshot = {
+        projectId, assetId: asset.id, sceneId: asset.sceneId,
+        currentTime: archivedPlaybackPositionRef.current,
+        shouldPlay: shouldResumeArchivedVideoRef.current, savedAt: Date.now(),
+      };
+      playbackSnapshotRef.current = snapshot;
+      try { if (playbackStorage) saveProjectVideoPlaybackSnapshot(playbackStorage, snapshot); } catch { /* playback remains available with a volatile marker */ }
+      // The registry owns only the active preview Blob. Timeline references
+      // remain durable archive URLs, never ephemeral browser URLs.
+      if (source.url.startsWith('blob:')) {
+        objectUrlRegistry.register(source.url, { projectId, kind: 'restored' });
+        localArchivePreviewRef.current = source.url;
+      }
+      if (!replaceWanClipPreview(source.url, projectId, undefined, 'restored')) return;
+      previewOwnsSource = true;
+      const scene = currentProject.scenes.find((item) => item.id === asset.sceneId);
+      setWanClipScene(scene?.title ?? 'Gespeicherter Clip');
+      pendingPlaybackRestoreRef.current = null;
+      setScenes(previous => previous.map(item =>
+        item.id === asset.sceneId ? { ...item, videoUrl: clipUrl, status: 'Szenenbereit' } : item
+      ));
+      setWanProgress('Clip aus der dauerhaften ZERO-Projektablage wiederhergestellt.');
+    } catch (error) {
+      if (!controller.signal.aborted && isCurrentVideoStudioProjectOperation(projectId, activeProjectIdRef.current, generation, activeProjectGenerationRef.current)) {
+        if (error instanceof ProjectVideoReadError && (error.status === 401 || error.status === 403)) {
+          window.dispatchEvent(new Event('zero:session-expired'));
+        }
+        throw error;
+      }
+    } finally {
+      if (!previewOwnsSource) source?.release();
+      if (restoreControllerRef.current === controller) restoreControllerRef.current = null;
+    }
   }
 
   async function deleteArchivedVideo(asset: ProjectVideoHistoryItem) {
     if (!currentProject?.id || deletingClipId) return;
+    restoreControllerRef.current?.abort();
     setDeletingClipId(asset.id);
     try {
       const response = await fetch(
@@ -105,8 +475,13 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack }: Video
         await deleteSceneVideoClip(currentProject.id, asset.sceneId).catch(() => undefined);
         const scene = currentProject.scenes.find((item) => item.id === asset.sceneId);
         if (scene && wanClipScene === scene.title) {
-          if (wanClipUrl) URL.revokeObjectURL(wanClipUrl);
-          setWanClipUrl(null);
+          if (playbackSnapshotRef.current?.assetId === asset.id) {
+            if (playbackStorage) clearProjectVideoPlaybackSnapshot(playbackStorage);
+            playbackSnapshotRef.current = null;
+            pendingPlaybackRestoreRef.current = null;
+          }
+          if (wanClipUrl?.startsWith('blob:')) objectUrlRegistry.releaseSceneReference(wanClipUrl, currentProject.id, asset.sceneId);
+          replaceWanClipPreview(null);
           setWanClipScene('');
         }
         setScenes((previous) => previous.map((item) =>
@@ -124,19 +499,22 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack }: Video
     let active = true;
     if (!currentProject) {
       setScenes([]);
+      setScenesOwnerProjectId('');
       return () => { active = false; };
     }
-    setScenes(currentProject.scenes);
+    const incoming = timelineQueue.pending(currentProject.id) ?? currentProject.scenes;
+    setScenes(previous => scenesOwnerProjectId === currentProject.id && samePersistedTimeline(previous, incoming) ? previous : incoming);
+    setScenesOwnerProjectId(currentProject.id);
     Promise.all(currentProject.scenes.map(async (scene) => {
       try {
         const blob = await loadSceneVideoClip(currentProject.id, scene.id);
-        return blob ? { sceneId: scene.id, url: URL.createObjectURL(blob) } : null;
+        return blob ? { sceneId: scene.id, url: objectUrlRegistry.create(blob, { projectId: currentProject.id, sceneId: scene.id, kind: 'restored' }) } : null;
       } catch {
         return null;
       }
     })).then((restored) => {
       if (!active) {
-        restored.forEach((item) => { if (item) URL.revokeObjectURL(item.url); });
+        restored.forEach((item) => { if (item) objectUrlRegistry.releaseSceneReference(item.url, currentProject.id, item.sceneId); });
         return;
       }
       const urls = new Map(restored.filter((item): item is { sceneId: string; url: string } => Boolean(item))
@@ -149,12 +527,103 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack }: Video
       }
     });
     return () => { active = false; };
-  }, [selectedProjectId, currentProject]);
+  }, [selectedProjectId, currentProject, objectUrlRegistry, timelineQueue]);
+
+  // Debounce writes, retain failed drafts and never render an unconfirmed timeline.
+  useEffect(() => {
+    if (!currentProject || scenesOwnerProjectId !== currentProject.id) return;
+    const projectId = currentProject.id;
+    const draft = timelineQueue.stage(currentProject, scenes);
+    if (!draft) return;
+    setTimelineSaveError(null);
+    let enqueued = false;
+    const enqueue = () => {
+      if (enqueued) return;
+      enqueued = true;
+      void timelineQueue.enqueue(draft,
+        (id, updatedScenes, version) => projectService.update(id, { scenes: updatedScenes }, version),
+        updated => {
+          onProjectUpdated?.(updated);
+          if (exportMountedRef.current && activeProjectIdRef.current === projectId) refreshSaveState(value => value + 1);
+        },
+        saveError => {
+          if (exportMountedRef.current && activeProjectIdRef.current === projectId) {
+            setTimelineSaveError(saveError instanceof Error ? saveError.message : 'Timeline konnte nicht dauerhaft gespeichert werden.');
+          }
+        },
+      );
+    };
+    const timer = window.setTimeout(enqueue, 350);
+    return () => {
+      window.clearTimeout(timer);
+      enqueue();
+    };
+    // A server-version-only change must not stage the outgoing local scene array.
+  }, [scenes, scenesOwnerProjectId, currentProject?.id, timelineQueue, saveAttempt, onProjectUpdated]);
+
+  // Release all outgoing project-owned URLs on A→B and A→B→A transitions.
+  useEffect(() => {
+    const projectId = currentProject?.id;
+    if (wanClipProjectIdRef.current && wanClipProjectIdRef.current !== projectId) {
+      wanClipProjectIdRef.current = null;
+      wanClipUrlRef.current = null;
+      setWanClipUrl(null);
+    }
+    return () => {
+      restoreControllerRef.current?.abort();
+      if (projectId) objectUrlRegistry.releaseProject(projectId);
+    };
+  }, [currentProject?.id, objectUrlRegistry]);
+
+  // Abort exports and release only the result URL owned by this component
+  // when the selected project changes or this view unmounts.
+  useEffect(() => {
+    exportMountedRef.current = true;
+    const projectId = currentProject?.id ?? '';
+    if (resultProjectIdRef.current && resultProjectIdRef.current !== projectId) {
+      setResult(null);
+      resultProjectIdRef.current = '';
+    }
+    // A project switch also ends the visible progress state when an export
+    // was aborted before it had produced a result Blob.
+    setShareRetryMode(false);
+    setError(null);
+    setRendering(false);
+    setPlanningVoice(false);
+    setImportingClip(false);
+    setClipNotice('');
+    setVoicePlanNotice([]);
+    setTimelineSaveError(null);
+    setProgress({ pct: 0, label: '' });
+    return () => {
+      exportMountedRef.current = false;
+      const controller = exportControllerRef.current;
+      if (controller && !controller.signal.aborted) {
+        controller.abort(new DOMException('Videoexport durch Projektwechsel oder Unmount abgebrochen.', 'AbortError'));
+      }
+      if (exportControllerRef.current === controller) exportControllerRef.current = null;
+      const ownedUrl = exportResultUrlRef.current;
+      exportResultUrlRef.current = null;
+      if (ownedUrl) {
+        try { URL.revokeObjectURL(ownedUrl); } catch { /* browser may already have discarded it */ }
+      }
+      shareGate.setMounted(false);
+    };
+  }, [currentProject?.id, shareGate]);
+
+  useEffect(() => {
+    shareGate.setMounted(true);
+    shareGate.updateCurrent(result, result ? resultProjectIdRef.current : '', currentProject?.id ?? '');
+    return () => { shareGate.setMounted(false); };
+  }, [shareGate, result, currentProject?.id]);
+
+  useEffect(() => () => { objectUrlRegistry.releaseAll(); }, [objectUrlRegistry]);
 
   useEffect(() => {
     let active = true;
     const projectId = currentProject?.id;
     setVideoHistory([]);
+    setVideoHistoryLoaded(false);
     setWanJobHistory([]);
     setVideoHistoryError('');
     if (!projectId) return () => { active = false; };
@@ -162,8 +631,13 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack }: Video
       credentials: 'same-origin', cache: 'no-store',
     }).then(async (response) => {
       if (!response.ok) throw new Error('ZERO Clip-Historie konnte nicht geladen werden.');
-      const payload = await response.json() as { assets?: ProjectVideoHistoryItem[] };
-      if (active) setVideoHistory(Array.isArray(payload.assets) ? payload.assets : []);
+      const payload = await response.json() as { assets?: ProjectVideoHistoryItem[]; maxProjectClips?: number };
+      if (!Array.isArray(payload.assets)) throw new Error('Clip-Historie konnte nicht bestätigt werden.');
+      if (active) {
+        setVideoHistory(payload.assets);
+        if (Number.isSafeInteger(payload.maxProjectClips) && payload.maxProjectClips! > 0) setVideoHistoryLimit(payload.maxProjectClips!);
+        setVideoHistoryLoaded(true);
+      }
     }).catch((historyError) => {
       if (active) setVideoHistoryError(historyError instanceof Error ? historyError.message : 'Clip-Historie nicht verfügbar.');
     });
@@ -171,56 +645,62 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack }: Video
   }, [currentProject?.id]);
 
   useEffect(() => {
-    if (soundtrack?.url) {
-      setSelectedAudioUrl(soundtrack.url);
+    const snapshot = pendingPlaybackRestoreRef.current;
+    if (!snapshot || !videoHistoryLoaded) return;
+    if (currentProject?.id !== snapshot.projectId) {
+      if (projects.length) {
+        if (playbackStorage) clearProjectVideoPlaybackSnapshot(playbackStorage);
+        pendingPlaybackRestoreRef.current = null;
+        playbackSnapshotRef.current = null;
+      }
+      return;
     }
-  }, [soundtrack]);
+    const asset = findProjectVideoPlaybackAsset(snapshot, currentProject?.id, videoHistory);
+    if (!asset) {
+      if (playbackStorage) clearProjectVideoPlaybackSnapshot(playbackStorage);
+      pendingPlaybackRestoreRef.current = null;
+      playbackSnapshotRef.current = null;
+      return;
+    }
+    void restoreArchivedVideo(asset).catch(error => setVideoHistoryError(error instanceof Error ? error.message : 'Clip konnte nicht wiederhergestellt werden.'));
+  }, [currentProject?.id, videoHistoryLoaded, videoHistory]);
 
-  useEffect(() => {
-    let active = true;
-    fetch('/api/video/engine/status', { credentials: 'include', cache: 'no-store' })
-      .then(async (response) => {
-        const payload = await response.json();
-        if (!response.ok) throw new Error(payload.error || 'Wan-Status nicht verfügbar.');
-        if (active) setWanWorker({
-          online: payload.online === true,
-          status: String(payload.status || 'UNKNOWN'),
-          message: String(payload.message || 'Kein Status verfügbar.'),
-        });
-      })
-      .catch((err) => {
-        if (active) setWanWorker({ online: false, status: 'STATUS_ERROR', message: err instanceof Error ? err.message : 'Wan-Status konnte nicht geladen werden.' });
-      });
-    return () => { active = false; };
-  }, []);
+
+
+
 
   async function restoreWanJobVideo(jobId: string, scene: FilmScene, isActive: () => boolean = () => true) {
+    const projectId = currentProject?.id ?? '__preview__';
+    const projectGeneration = activeProjectGenerationRef.current;
     const videoResponse = await fetch(`/api/video/engine/jobs/${jobId}/video`, { credentials: 'include', cache: 'no-store' });
     if (!videoResponse.ok) throw new Error('Das fertige Wan-MP4 konnte nicht geladen werden.');
     const blob = await videoResponse.blob();
     if (!blob.type.includes('video') || blob.size < 1024 || blob.size > 100 * 1024 * 1024) {
       throw new Error('Der Wan-Worker lieferte keine gültige Videodatei.');
     }
-    if (!isActive()) return;
-    const clipUrl = URL.createObjectURL(blob);
-    setWanClipUrl(clipUrl);
+    const stillCurrent = () => isActive() &&
+      (projectId === '__preview__' || isCurrentVideoStudioProjectOperation(projectId, activeProjectIdRef.current, projectGeneration, activeProjectGenerationRef.current));
+    if (!stillCurrent()) return;
+    const clipUrl = objectUrlRegistry.create(blob, { projectId, sceneId: scene.id, kind: 'generated' });
+    if (!replaceWanClipPreview(clipUrl, projectId, scene.id, 'generated')) return;
     setWanClipScene(scene.title);
     setScenes((previous) => previous.map((item) =>
       item.id === scene.id ? { ...item, videoUrl: clipUrl, status: 'Szenenbereit' } : item
     ));
     try {
-      const storageStatus = currentProject?.id
-        ? await saveSceneVideoClip(currentProject.id, scene.id, blob, jobId)
+      const storageStatus = projectId !== '__preview__'
+        ? await saveSceneVideoClip(projectId, scene.id, blob, jobId)
         : null;
-      if (!isActive()) return;
-      if (storageStatus?.serverPersisted && currentProject?.id) {
-        await refreshVideoHistory(currentProject.id).catch(() => undefined);
+      if (!stillCurrent()) return;
+      if (storageStatus?.serverPersisted && projectId !== '__preview__') {
+        await refreshVideoHistory(projectId).catch(() => undefined);
       }
+      if (!stillCurrent()) return;
       setWanProgress(storageStatus?.serverPersisted
         ? 'Wan-Clip wiederhergestellt · dauerhaft im ZERO-Projekt gespeichert und geräteübergreifend verfügbar.'
         : 'Wan-Clip aus dem persistenten Worker-Speicher wiederhergestellt. Der Clip bleibt über die gespeicherte Job-ID abrufbar.');
     } catch {
-      if (isActive()) setWanProgress('Wan-Clip aus dem persistenten Worker-Speicher wiederhergestellt. Die zusätzliche ZERO-Projektsynchronisierung war nicht möglich.');
+      if (stillCurrent()) setWanProgress('Wan-Clip aus dem persistenten Worker-Speicher wiederhergestellt. Die zusätzliche ZERO-Projektsynchronisierung war nicht möglich.');
     }
   }
 
@@ -233,6 +713,7 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack }: Video
       if (!statusResponse.ok) throw new Error(statusPayload.error || 'Wan-Jobstatus konnte nicht geladen werden.');
       const job = statusPayload.job;
       if (job.status === 'failed') throw new Error(String(job.error || 'Wan-Generierung fehlgeschlagen.'));
+      if (job.status === 'cancelled') { setWanProgress('Wan-Auftrag wurde kontrolliert abgebrochen.'); return false; }
       if (job.status === 'succeeded') {
         setWanProgress('MP4 wird aus dem persistenten Wan-Speicher wiederhergestellt...');
         await restoreWanJobVideo(jobId, scene, isActive);
@@ -240,7 +721,9 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack }: Video
       }
       setWanProgress(job.status === 'queued'
         ? 'Gespeicherter Wan-Auftrag wartet auf die GPU...'
-        : 'Gespeicherter Wan-Auftrag läuft weiter...');
+        : job.status === 'cancel_requested'
+          ? 'Der Worker führt den angeforderten Abbruch aus...'
+          : 'Gespeicherter Wan-Auftrag läuft weiter...');
     }
     throw new Error('Wan-Generierung dauert ungewöhnlich lange. Der Auftrag bleibt gespeichert und kann später erneut aufgenommen werden.');
   }
@@ -257,21 +740,19 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack }: Video
           credentials: 'include', cache: 'no-store',
         });
         if (!response.ok) return;
-        const payload = await response.json() as { jobs?: Array<{
-          id: string; status: string; scene_id?: string; created_at?: string; finished_at?: string; error?: string;
-        }> };
+        const payload = await response.json() as { jobs?: WanJobHistoryItem[] };
         const jobs = Array.isArray(payload.jobs) ? payload.jobs : [];
         setWanJobHistory(jobs);
         const sceneById = new Map(currentProject?.scenes.map((scene) => [scene.id, scene]) ?? []);
-        const resumable = jobs.filter((job) => sceneById.has(job.scene_id ?? '') &&
-          ['queued', 'running'].includes(job.status));
-        const completed = jobs.filter((job) => sceneById.has(job.scene_id ?? '') &&
+        const resumable = jobs.filter((job) => sceneById.has(job.sceneId ?? '') &&
+          ['queued', 'running', 'cancel_requested'].includes(job.status));
+        const completed = jobs.filter((job) => sceneById.has(job.sceneId ?? '') &&
           job.status === 'succeeded');
         // The worker returns newest-updated jobs first; restore only the latest
         // completed clip per scene so an older render cannot overwrite it.
         const latestCompletedByScene = new Map<string, typeof completed[number]>();
         for (const job of completed) {
-          const sceneId = job.scene_id ?? '';
+          const sceneId = job.sceneId ?? '';
           if (!latestCompletedByScene.has(sceneId)) latestCompletedByScene.set(sceneId, job);
         }
         if (resumable.length) {
@@ -279,7 +760,7 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack }: Video
           setWanProgress('Gespeicherte Wan-Aufträge werden nach dem erneuten Öffnen fortgesetzt...');
           for (const job of resumable) {
             if (!active) return;
-            const scene = sceneById.get(job.scene_id ?? '');
+            const scene = sceneById.get(job.sceneId ?? '');
             if (!scene) continue;
             await waitForWanJob(job.id, scene, () => active);
           }
@@ -287,7 +768,7 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack }: Video
         }
         for (const job of latestCompletedByScene.values()) {
           if (!active) return;
-          const scene = sceneById.get(job.scene_id ?? '');
+          const scene = sceneById.get(job.sceneId ?? '');
           if (!scene || scene.videoUrl) continue;
           await restoreWanJobVideo(job.id, scene, () => active);
         }
@@ -302,45 +783,212 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack }: Video
     return () => { active = false; };
   }, [currentProject?.id]);
 
-  async function handleWanSceneGeneration(scene: FilmScene) {
-    if (wanBusy || !wanWorker.online || !currentProject?.id) return;
-    setWanBusy(true);
-    setWanProgress('Sende Szene idempotent an den Wan-GPU-Worker...');
-    setError(null);
-    setWanClipUrl(null);
-    try {
-      const prompt = (scene.videoPrompt || [scene.title, scene.location, scene.timeOfDay, scene.subtitleText].filter(Boolean).join('. ')).trim();
-      if (prompt.length < 8) throw new Error('Für diese Szene fehlt ein ausreichender Video-Prompt.');
-      const requestBody = JSON.stringify({
-        prompt: prompt.slice(0, 1800),
-        aspectRatio,
-        projectId: currentProject.id,
-        sceneId: scene.id,
-      });
-      const createdPayload = await apiRequest<{
-        job: { id: string; status: string };
-      }>('/api/video/engine/jobs', { method: 'POST', body: requestBody });
-      if (typeof createdPayload.job?.id !== 'string') throw new Error('Wan-Auftrag konnte nicht gestartet werden.');
-      setWanProgress('Wan 2.1 rendert den 5-Sekunden-Clip. Der Auftrag bleibt bei Verbindungsabbruch gespeichert...');
-      const completed = await waitForWanJob(createdPayload.job.id, scene);
-      if (!completed) throw new Error('Wan-Auftrag wird im Hintergrund fortgesetzt und kann später wieder aufgenommen werden.');
-      await refreshWanJobHistory(currentProject.id).catch(() => undefined);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Wan-Clip konnte nicht generiert werden.');
-      setWanProgress('');
-    } finally {
-      setWanBusy(false);
-    }
-  }
-
 
   const projectAudioAssets = (currentProject?.assets ?? []).filter(
     (a) => a.type === 'music' || a.type === 'audio'
   );
-  const hasVoiceoverCount = scenes.filter((s) => Boolean(s.audioDataUrl)).length;
+  const mediaSummary = summarizeProductionMedia(scenes);
+  const hasVoiceoverCount = mediaSummary.voices;
 
   const totalDuration = scenes.reduce((sum, s) => sum + s.durationSec, 0);
-  const exceedsLimit = totalDuration > 60;
+  const exceedsLimit = totalDuration > MAX_VIDEO_DURATION_SEC;
+  const timelineConfirmed = Boolean(currentProject && scenesOwnerProjectId === currentProject.id && timelineQueue.canExport(currentProject, scenes));
+
+  function canImportMotion(scene: FilmScene) {
+    const action = resolveNarrativeAction(scene.videoPrompt);
+    return canAttachBvh(scene, currentProject) && (action === 'walk' || action === 'speak' || action === 'reaction') &&
+      /Renderstil:\s*(?:Figur 2D|Raum 3D)\./u.test(scene.videoPrompt);
+  }
+
+  function ensemblePrompt(scene:FilmScene,mode:'dialog'|'begegnung'|'kontakt') {
+    const prompt=scene.videoPrompt.trim();
+    if(/Ensemble:|Renderstil:|Körperspur(?: HD)?:|Mimikspur:|Phonemspur:/iu.test(prompt))return undefined;
+    const candidate=prompt+(prompt&&!/[.!?]$/u.test(prompt)?'.':'')+' Renderstil: Raum 3D. Ensemble: '+mode+'.';
+    return compileEnsemble(candidate,scene.characterIds,resolveNarrativeAction(candidate))?candidate:undefined;
+  }
+  function canEnableEnsemble(scene:FilmScene) {
+    return currentProject?.directorMode==='storyboard' && !scene.videoUrl && !scene.imageUrl &&
+      !currentProject.assets.some(a=>a.type==='video') && Boolean(ensemblePrompt(scene,'dialog'));
+  }
+  async function enableEnsemble(scene:FilmScene,mode:'dialog'|'begegnung'|'kontakt') {
+    if(!currentProject||!timelineConfirmed||exportControllerRef.current||rendering||planningVoice||importingClip||!canEnableEnsemble(scene))return;
+    const projectId=currentProject.id,generation=activeProjectGenerationRef.current,revision=productionRevisionRef.current.revision;
+    const controller=new AbortController();exportControllerRef.current=controller;
+    const current=()=>isCurrentVideoStudioExportOperation(projectId,activeProjectIdRef.current,generation,activeProjectGenerationRef.current,controller,exportControllerRef.current,exportMountedRef.current);
+    setImportingClip(true);setError(null);setClipNotice('');
+    try{
+      if(await loadSceneVideoClip(projectId,scene.id))throw new Error('Ensemble: vorhandener Archivclip bleibt unverändert.');
+      if(!current()||productionRevisionRef.current.revision!==revision)return;
+      const videoPrompt=ensemblePrompt(scene,mode);
+      if(!videoPrompt)return;
+      setScenes(previous=>previous.map(item=>item===scene?{...item,videoPrompt}:item));
+      setResult(null);setClipNotice('Lokale Zweifiguren-Regie gewählt. Timeline-Speicherung abwarten. Neue Rollenmix-Aufnahmen mit verifizierten Sprecher-Zeitdaten unterstützen individuelle Mundbewegungen.');
+    }catch(error){if(current())setError(error instanceof Error?error.message:'Ensemble konnte nicht aktiviert werden.');}
+    finally{if(exportControllerRef.current===controller){const stillCurrent=current();exportControllerRef.current=null;if(stillCurrent)setImportingClip(false);}}
+  }
+
+  async function handleAutoLocalCharacterMotion(scene: FilmScene) {
+    if (!currentProject || !timelineConfirmed || exportControllerRef.current || rendering || planningVoice || importingClip || !canImportMotion(scene)) return;
+    const snapshot = scenes;
+    const plan = selectLocalCharacterMotion(snapshot, scene.id, resolveNarrativeAction);
+    if (!plan) { setClipNotice('Keine passende freie lokale Bewegungsregie. Vorhandene Regie bleibt unverändert.'); return; }
+    const projectId = currentProject.id, generation = activeProjectGenerationRef.current, revision = productionRevisionRef.current.revision;
+    const controller = new AbortController();
+    exportControllerRef.current = controller;
+    const current = () => isCurrentVideoStudioExportOperation(projectId, activeProjectIdRef.current, generation, activeProjectGenerationRef.current, controller, exportControllerRef.current, exportMountedRef.current);
+    setImportingClip(true); setError(null); setClipNotice('');
+    try {
+      await assertMotionArchiveClear(projectId, scene.id, controller.signal, fetch, hasLocalSceneVideoRecord);
+      if (!current() || productionRevisionRef.current.revision !== revision) return;
+      if (plan.tool === 'reuse') {
+        await assertMotionArchiveClear(projectId, plan.sourceSceneId, controller.signal, fetch, hasLocalSceneVideoRecord);
+        if (!current() || productionRevisionRef.current.revision !== revision) return;
+      }
+      setScenes(previous => applyLocalCharacterMotion(previous, snapshot, scene.id, plan));
+      setResult(null);
+      const source = plan.tool === 'reuse' ? snapshot.find(item => item.id === plan.sourceSceneId) : undefined;
+      setClipNotice(source ? `Bewegungsdaten derselben Figur aus „${source.title}“ übernommen. Vorhandene Medien und Tonspur unverändert; Timeline-Speicherung abwarten.`
+        : 'Lokale prozedurale Choreografie gewählt. Keine KI-Animation oder neue Aufnahme; Timeline-Speicherung abwarten.');
+    } catch (error) {
+      if (current()) setError(error instanceof Error ? error.message : 'Lokale Bewegungsregie konnte nicht ergänzt werden.');
+    } finally {
+      if (exportControllerRef.current === controller) {
+        const stillCurrent = current();
+        exportControllerRef.current = null;
+        if (stillCurrent) setImportingClip(false);
+      }
+    }
+  }
+
+  async function handleAutoLocalMotionBatch() {
+    if (!currentProject || !timelineConfirmed || exportControllerRef.current || rendering || planningVoice || importingClip || wanBusy || exceedsLimit) return;
+    const snapshot = scenes;
+    const projectId = currentProject.id, generation = activeProjectGenerationRef.current, revision = productionRevisionRef.current.revision;
+    const controller = new AbortController();
+    exportControllerRef.current = controller;
+    const current = () => isCurrentVideoStudioExportOperation(projectId, activeProjectIdRef.current, generation, activeProjectGenerationRef.current, controller, exportControllerRef.current, exportMountedRef.current);
+    const unchanged = () => current() && productionRevisionRef.current.revision === revision;
+    setImportingClip(true); setError(null); setClipNotice('Lokale Bewegungsregie: prüfe Timeline und Archive…');
+    try {
+      const batch = await prepareLocalMotionBatch(snapshot, {
+        projectId, resolveAction: resolveNarrativeAction, eligible: canImportMotion, signal: controller.signal,
+        fetcher: fetch, hasLocal: hasLocalSceneVideoRecord, isCurrent: unchanged,
+      });
+      if (!unchanged()) return;
+      if (batch.edits.size) {
+        setScenes(previous => applyLocalMotionBatch(previous, batch));
+        setResult(null);
+      }
+      setClipNotice(`Lokale Filmregie: ${batch.reused} wiederverwendet, ${batch.procedural} prozedural, ${batch.skipped} durch Archive geschützt. ${batch.edits.size ? 'Timeline-Speicherung abwarten.' : 'Keine Änderung.'} Keine KI-Anfragen.`);
+    } catch (error) {
+      if (unchanged()) { setClipNotice(''); setError(error instanceof Error ? error.message : 'Lokale Filmregie abgebrochen.'); }
+    } finally {
+      if (exportControllerRef.current === controller) {
+        const stillCurrent = current();
+        exportControllerRef.current = null;
+        if (stillCurrent) setImportingClip(false);
+      }
+    }
+  }
+
+  async function handleImportMotion(scene: FilmScene, file?: File) {
+    if (!file || !currentProject || !timelineConfirmed || exportControllerRef.current || rendering || planningVoice || importingClip || !canImportMotion(scene)) return;
+    const projectId = currentProject.id, generation = activeProjectGenerationRef.current, revision = productionRevisionRef.current.revision;
+    const controller = new AbortController();
+    exportControllerRef.current = controller;
+    const current = () => isCurrentVideoStudioExportOperation(projectId, activeProjectIdRef.current, generation, activeProjectGenerationRef.current, controller, exportControllerRef.current, exportMountedRef.current);
+    setImportingClip(true); setError(null); setClipNotice('');
+    try {
+      if (!/\.bvh$/iu.test(file.name) || !file.size || file.size > MAX_BVH_BYTES) throw new Error('BVH-Datei bis 512 KiB auswählen.');
+      // Refuse existing stored clips even while their object URLs are being restored.
+      await assertMotionArchiveClear(projectId, scene.id, controller.signal, fetch, hasLocalSceneVideoRecord);
+      if (!current() || productionRevisionRef.current.revision !== revision) return;
+      const action = resolveNarrativeAction(scene.videoPrompt);
+      const timedMotion = action === 'speak' || action === 'reaction';
+      const imported = bvhToDenseBodyCue(await file.text(), 7800 - scene.videoPrompt.length - (timedMotion ? 40 : 3));
+      if (!current() || productionRevisionRef.current.revision !== revision) return;
+      const timedCue = appendImportedMotionTiming(imported.cue, imported.durationSec, action);
+      const videoPrompt = attachBvhCue(scene.videoPrompt, timedCue);
+      setScenes(previous => previous.map(item => item === scene && canAttachBvh(item, currentProject) ? { ...item, videoPrompt } : item));
+      setResult(null);
+      const timingNotice = timedCue === imported.cue ? 'Auf Szenenlänge skaliert.'
+        : imported.durationSec > scene.durationSec ? 'Vollständige Bewegung weich auf den kürzeren Schnitt angepasst.'
+        : 'Quelltempo und weiche Zwischenposen; am Ende bleiben die importierten Körperoffsets stehen.';
+      setClipNotice(`BVH: ${imported.frames} Frames → ${imported.keyframes} Bewegungs-Keyframes / ${imported.channels} Kanäle. ${timingNotice} Keine Originaldatei hochgeladen. Timeline-Speicherung abwarten.`);
+    } catch (error) {
+      if (current()) setError(error instanceof Error ? error.message : 'BVH konnte nicht importiert werden.');
+    } finally {
+      if (exportControllerRef.current === controller) {
+        const stillCurrent = current();
+        exportControllerRef.current = null;
+        if (stillCurrent) setImportingClip(false);
+      }
+    }
+  }
+
+  async function handleImportSceneClip(sceneId: string | null, file?: Blob, model?: ZeroGpuModel) {
+    const selectedScene = scenes.find(scene => scene.id === sceneId);
+    if ((!file && !model) || !currentProject || !timelineConfirmed || exportControllerRef.current || (sceneId !== null && !selectedScene) || (sceneId === null && (!model || model === 'sadtalker' || model === 'ltx25audio'))) return;
+    const projectId = currentProject.id;
+    const generation = activeProjectGenerationRef.current;
+    const controller = new AbortController();
+    exportControllerRef.current = controller;
+    const current = () => isCurrentVideoStudioExportOperation(projectId, activeProjectIdRef.current, generation, activeProjectGenerationRef.current, controller, exportControllerRef.current, exportMountedRef.current);
+    setImportingClip(true);
+    setClipNotice('');
+    setError(null);
+    let completed = 0;
+    let continued = 0;
+    let shortClips = 0;
+    const archivedDuringBatch = new Map<string, string>();
+    try {
+      const process = async (scene: FilmScene) => {
+        if (!current()) throw new DOMException('Projekt gewechselt.', 'AbortError');
+        let clip = file;
+        let continuedShot = false;
+        if (model) {
+          const previousClip = continueSceneClips && model !== 'sadtalker'
+            ? precedingClipForContinuity(scenes, scene.id, projectId, archivedDuringBatch) : undefined;
+          const image = previousClip
+            ? await captureStudioCutReference(scenes, scene.id, previousClip, controller.signal, captureContinuationFrame)
+            : scene.imageUrl && /^data:image\/(?:jpeg|png|webp);base64,/i.test(scene.imageUrl)
+              ? await (await fetch(scene.imageUrl, { signal: controller.signal })).blob() : undefined;
+          if (!current()) throw new DOMException('Projekt gewechselt.', 'AbortError');
+          const audio = (model === 'sadtalker' || model === 'ltx25audio') && scene.audioDataUrl && /^data:audio\/(?:wav|wave|x-wav);base64,/i.test(scene.audioDataUrl)
+            ? await (await fetch(scene.audioDataUrl, { signal: controller.signal })).blob() : undefined;
+          const motion = scene.videoPrompt.replace(/Renderstil:\s*Figur 2D\./gi, '');
+          const prompt = [previousClip ? 'Continue the motion naturally from the reference frame. Preserve character identity, clothing, location and lighting.' : image ? 'Preserve the reference character identity, clothing and visual style.' : '', motion, scene.imagePrompt, scene.location].filter(Boolean).join('. ').trim().slice(0, 2000);
+          clip = await generateZeroGpuVideo({ model, prompt, image, audio, seed: sceneCharacterSeed(scene.characterIds ?? [], scene.id) }, controller.signal);
+          continuedShot = Boolean(previousClip);
+        }
+        if (!current() || !clip) throw new DOMException('Clip nicht mehr aktuell.', 'AbortError');
+        const review = await reviewStudioClip(clip, scene.durationSec, controller.signal, inspectVideoFrames);
+        if (!current()) throw new DOMException('Clip nicht mehr aktuell.', 'AbortError');
+        const asset = await importSceneClip(projectId, scene.id, clip, controller.signal, fetch, undefined,
+          model && model !== 'sadtalker' ? 'ltx' : 'import');
+        if (!current()) throw new DOMException('Projekt gewechselt.', 'AbortError');
+        const videoUrl = `/api/projects/${encodeURIComponent(projectId)}/videos/${encodeURIComponent(asset.id)}`;
+        archivedDuringBatch.set(scene.id, videoUrl);
+        setScenes(previous => previous.map(item => item.id === scene.id ? { ...item, videoUrl, status: 'Szenenbereit' } : item));
+        setVideoHistory(previous => [asset, ...previous.filter(item => item.id !== asset.id)]);
+        setResult(null);
+        completed++;
+        if (continuedShot) continued++;
+        if (review.short) shortClips++;
+        setClipNotice(`${completed} Clip(s) mit Frame-Stichprobe archiviert; ${continued} mit Bildreferenz vom vorherigen Schnittende.${shortClips ? ` ${shortClips} Clip(s) kürzer als ihre Szene; lokale Wiederholung möglich, keine vollständigen Szenenclips.` : ''} Nahtlose Bewegung und Lippensynchronisation noch nicht bestätigt.`);
+      };
+      if (selectedScene) await process(selectedScene);
+      else await generateMissingSceneClips(scenes, process, controller.signal);
+    } catch (error) {
+      if (current()) setError(error instanceof Error ? error.message : 'Szenenclip konnte nicht importiert werden.');
+    } finally {
+      if (exportControllerRef.current === controller) {
+        const stillCurrent = current();
+        exportControllerRef.current = null;
+        if (stillCurrent) setImportingClip(false);
+      }
+    }
+  }
 
   async function handleImportSceneImages(files: FileList | null) {
     if (!files?.length || !scenes.length) return;
@@ -383,7 +1031,7 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack }: Video
   }
 
   function updateSceneDuration(id: string, val: number) {
-    const safeVal = Math.max(3, Math.min(30, val));
+    const safeVal = Math.max(3, Math.min(MAX_VIDEO_DURATION_SEC, val));
     setScenes((prev) => prev.map((s) => (s.id === id ? { ...s, durationSec: safeVal } : s)));
   }
 
@@ -393,11 +1041,11 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack }: Video
     );
   }
 
-  function clampTo58Seconds() {
+  function clampToMaxDuration() {
     if (!scenes.length) return;
-    const target = 58;
+    const target = MAX_VIDEO_DURATION_SEC;
     const current = scenes.reduce((sum, s) => sum + s.durationSec, 0);
-    if (current <= 60) return;
+    if (current <= MAX_VIDEO_DURATION_SEC) return;
     const ratio = target / current;
     let sum = 0;
     setScenes((prev) =>
@@ -412,63 +1060,172 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack }: Video
     );
   }
 
+  // An export is valid only for the exact inputs used to render it.
+  const effectiveAudioUrl = selectedAudioUrl || undefined;
+  const productionInputs = [currentProject?.id ?? '', scenesOwnerProjectId, scenes, aspectRatio, burnSubtitles, includeVoiceovers, effectiveAudioUrl] as const;
+  const productionRevisionRef = useRef({ inputs: productionInputs, revision: 0 });
+  if (productionInputs.some((input, index) => !Object.is(input, productionRevisionRef.current.inputs[index]))) {
+    productionRevisionRef.current = { inputs: productionInputs, revision: productionRevisionRef.current.revision + 1 };
+  }
+  const exportInputs = productionRevisionRef.current.revision;
+  const resultInputsRef = useRef<number | null>(null);
+  const resultIsCurrent = resultInputsRef.current === exportInputs;
+
   async function handleShareVideo() {
-    if (!result) return;
+    const currentResult = result;
+    const projectId = currentProject?.id ?? '';
+    if (!resultIsCurrent || !currentResult?.blob || !currentResult.videoDecodeVerified) {
+      setError('Der geprüfte Video-Blob ist für die erneute Übergabe nicht verfügbar. Bitte den Export erneut erstellen.');
+      return;
+    }
+    const operation = shareGate.begin(currentResult, resultProjectIdRef.current, projectId);
+    if (!operation) return;
+    const fileBaseName = (currentProject?.title || 'zero-film').replace(/[^a-z0-9-_]+/gi, '-').slice(0, 48);
     try {
-      const response = await fetch(result.videoUrl);
-      if (!response.ok) throw new Error('Der fertige Film konnte nicht geöffnet werden.');
-      const blob = await response.blob();
-      const extension = result.mimeType.includes('mp4') ? 'mp4' : 'webm';
-      const safeTitle = (currentProject?.title || 'zero-film').replace(/[^a-z0-9-_]+/gi, '-').slice(0, 48);
-      const file = new File([blob], `${safeTitle}.${extension}`, { type: result.mimeType });
-      if (navigator.share && navigator.canShare?.({ files: [file] })) {
-        await navigator.share({
-          files: [file],
-          title: currentProject?.title || 'ZERO AI STUDIO Video',
-          text: 'Erstellt mit ZERO AI STUDIO',
-        });
-        return;
+      const shareVideo = exportDependencies?.share ?? shareOrDownloadVideo;
+      const action = await shareVideo({
+        blob: currentResult.blob,
+        mimeType: currentResult.mimeType,
+        fileName: fileBaseName,
+        containerVerified: true,
+        videoDecodeVerified: currentResult.videoDecodeVerified,
+        skipNativeShare: shareRetryMode,
+      });
+      if (!shareGate.isCurrent(operation) || resultInputsRef.current !== productionRevisionRef.current.revision) return;
+      if (action === 'share-unavailable') {
+        setShareRetryMode(true);
+        setError('Safari konnte den Teilen-Dialog nicht öffnen. Tippe erneut auf „Auf dem iPhone teilen oder sichern“, um den expliziten Download zu starten.');
+      } else {
+        setShareRetryMode(false);
+        setError(null);
       }
-      const link = document.createElement('a');
-      link.href = result.videoUrl;
-      link.download = file.name;
-      link.click();
-      setError('Der Teilen-Dialog wird von diesem Browser nicht unterstützt. Der Download wurde gestartet; auf dem iPhone findest du die Datei normalerweise unter „Dateien“.');
     } catch (err) {
-      if (err instanceof Error && err.name === 'AbortError') return;
+      if (!shareGate.isCurrent(operation) || resultInputsRef.current !== productionRevisionRef.current.revision) return;
+      if (isVideoShareAbort(err)) return;
       setError(err instanceof Error ? err.message : 'Video konnte nicht geteilt werden.');
+    } finally {
+      shareGate.finish(operation);
+    }
+  }
+
+  async function handlePrepareProduction() {
+    const projectId = currentProject?.id ?? '';
+    if (!currentProject || !projectId || scenesOwnerProjectId !== projectId || exceedsLimit ||
+        !scenes.length || exportControllerRef.current) return;
+    const projectGeneration = activeProjectGenerationRef.current;
+    const revision = productionRevisionRef.current.revision;
+    const assets = currentProject.assets;
+    const controller = new AbortController();
+    exportControllerRef.current = controller;
+    const operationCurrent = () => isCurrentVideoStudioExportOperation(
+      projectId, activeProjectIdRef.current, projectGeneration, activeProjectGenerationRef.current,
+      controller, exportControllerRef.current, exportMountedRef.current,
+    );
+    const inputsCurrent = () => operationCurrent() &&
+      productionRevisionRef.current.revision === revision && activeAssetsRef.current === assets;
+    const context: { current: AudioContext | null } = { current: null };
+    setPlanningVoice(true);
+    setError(null);
+    setVoicePlanNotice([]);
+    try {
+      const measure = includeVoiceovers ? (url: string, signal?: AbortSignal) => {
+        const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+        if (!AudioCtx) throw new Error('Audiomessung wird von diesem Browser nicht unterstützt.');
+        context.current ??= new AudioCtx();
+        return measureVideoVoiceDuration(context.current, url, signal);
+      } : undefined;
+      const plan = await prepareEditorProduction(scenes, assets, measure, inputsCurrent, controller.signal);
+      if (!inputsCurrent()) return;
+      if (!samePersistedTimeline(plan.scenes, scenes)) {
+        setScenes(previous => previous === scenes ? plan.scenes : previous);
+      }
+      const music = suggestProjectMusic(assets, selectedAudioUrl, audioSelections.has(projectId));
+      if (music) setSelectedAudioUrl(music);
+      setVoicePlanNotice([
+        `${plan.imagesAssigned} Bilder und ${plan.voicesAssigned} Sprecheraufnahmen automatisch zugeordnet.`,
+        ...(music ? ['Eindeutiger Projekt-Soundtrack ausgewählt.'] : []),
+        ...plan.warnings,
+        'Fehlende Bilder werden lokal als Storyboard animiert. Nach bestätigter Speicherung ist der MP4-Export bereit.',
+      ]);
+    } catch (err) {
+      if (inputsCurrent() && !isVideoShareAbort(err)) setError(err instanceof Error ? err.message : 'Produktionsvorbereitung fehlgeschlagen.');
+    } finally {
+      if (context.current && context.current.state !== 'closed') await context.current.close().catch(() => {});
+      if (exportControllerRef.current === controller) {
+        const stillCurrent = operationCurrent();
+        exportControllerRef.current = null;
+        if (stillCurrent) setPlanningVoice(false);
+      }
     }
   }
 
   async function handleExportVideo() {
-    if (exceedsLimit || rendering || !scenes.length) return;
+    if (!currentProject || !timelineQueue.canExport(currentProject, scenes) || scenesOwnerProjectId !== currentProject.id || exceedsLimit || !scenes.length || (exportControllerRef.current && !exportControllerRef.current.signal.aborted)) return;
+    const projectId = currentProject?.id ?? '';
+    const projectGeneration = activeProjectGenerationRef.current;
+    const controller = new AbortController();
+    exportControllerRef.current = controller;
+    const isCurrent = () => isCurrentVideoStudioExportOperation(
+      projectId,
+      activeProjectIdRef.current,
+      projectGeneration,
+      activeProjectGenerationRef.current,
+      controller,
+      exportControllerRef.current,
+      exportMountedRef.current,
+    );
+    const renderedInputs = exportInputs;
+    const previousResultUrl = exportResultUrlRef.current;
     setRendering(true);
     setError(null);
     setProgress({ pct: 2, label: 'Initialisiere Video-Pipeline...' });
     try {
-      const rendered = await renderTimelineVideoMax60s({
+      const renderVideo = exportDependencies?.render ?? renderTimelineVideo;
+      const rendered = await renderVideo({
         scenes,
         aspectRatio,
         burnSubtitles,
-        audioUrl: selectedAudioUrl || undefined,
+        audioUrl: effectiveAudioUrl ? describeBorrowedAudioSource(effectiveAudioUrl).url : undefined,
         includeSceneVoiceovers: includeVoiceovers,
-        onProgress: (pct, label) => setProgress({ pct, label }),
+        requireMp4: true,
+        allowOwnServerCpuMp4,
+        signal: controller.signal,
+        onProgress: (pct, label) => {
+          if (isCurrent()) setProgress({ pct, label });
+        },
       });
+      if (!isCurrent() || productionRevisionRef.current.revision !== renderedInputs) {
+        try { URL.revokeObjectURL(rendered.videoUrl); } catch { /* stale output is not retained */ }
+        return;
+      }
+      exportResultUrlRef.current = rendered.videoUrl;
+      resultProjectIdRef.current = projectId;
+      shareGate.updateCurrent(rendered, projectId, projectId);
+      resultInputsRef.current = renderedInputs;
       setResult(rendered);
+      setShareRetryMode(false);
+      if (previousResultUrl && previousResultUrl !== rendered.videoUrl) {
+        try { URL.revokeObjectURL(previousResultUrl); } catch { /* previous preview already released */ }
+      }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Videoexport fehlgeschlagen');
+      if (!isCurrent()) return;
+      if (!isVideoShareAbort(err)) setError(err instanceof Error ? err.message : 'Videoexport fehlgeschlagen');
     } finally {
-      setRendering(false);
+      if (exportControllerRef.current === controller) {
+        const operationStillCurrent = isCurrent();
+        exportControllerRef.current = null;
+        if (operationStillCurrent) setRendering(false);
+      }
     }
   }
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-4 sm:space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
         <div>
           <h1 className="text-2xl font-semibold text-white">ZERO VIDEO STUDIO</h1>
           <p className="text-xs text-slate-400 mt-1">
-            Szenen-Schnitt, 1080p-Full-HD-Master, 24 fps, Untertitel & Audio-Mix · Harte Grenze: max. 60 Sekunden
+            Szenen-Schnitt, 1080p-Master (lange iPhone-Exporte speicherschonend 720p), 24 fps, Untertitel & Audio-Mix · Standard: 80 Sekunden · maximal 20 Minuten
           </p>
         </div>
 
@@ -485,27 +1242,27 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack }: Video
         </select>
       </div>
 
-      {/* 60s Duration Guard Bar */}
-      <div className="bg-[#11151E] border border-white/[0.08] rounded-2xl p-5 space-y-3">
+      {/* Duration Guard Bar: 80-second social preset, 20-minute maximum */}
+      <div className="bg-[#11151E] border border-white/[0.08] rounded-2xl p-3 sm:p-5 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <span className="text-sm font-medium text-white">
-            Schnitt-Laufzeit (Zielbereich 55–60 Sekunden)
+            Schnitt-Laufzeit (Social-Media-Standard: 80 Sekunden)
           </span>
           <span
             className={`text-sm font-mono tabular-nums font-semibold ${
-              exceedsLimit ? 'text-rose-400' : totalDuration >= 55 ? 'text-emerald-400' : 'text-sky-400'
+              exceedsLimit ? 'text-rose-400' : totalDuration >= 80 ? 'text-emerald-400' : 'text-sky-400'
             }`}
           >
-            {totalDuration.toFixed(1)} s / 60,0 s max
+            {totalDuration.toFixed(1)} s / {MAX_VIDEO_DURATION_SEC.toLocaleString('de-DE')} s max
           </span>
         </div>
 
         <div className="h-2.5 w-full rounded-full bg-[#090B10] overflow-hidden border border-white/[0.06]">
           <div
             className={`h-full transition-all ${
-              exceedsLimit ? 'bg-rose-500' : totalDuration >= 55 ? 'bg-emerald-500' : 'bg-[#2563EB]'
+              exceedsLimit ? 'bg-rose-500' : totalDuration >= 80 ? 'bg-emerald-500' : 'bg-[#2563EB]'
             }`}
-            style={{ width: `${Math.min(100, (totalDuration / 60) * 100)}%` }}
+            style={{ width: `${Math.min(100, (totalDuration / MAX_VIDEO_DURATION_SEC) * 100)}%` }}
           />
         </div>
 
@@ -513,19 +1270,19 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack }: Video
           <div className="flex flex-wrap items-center justify-between gap-3 pt-1 text-xs text-rose-300">
             <span className="inline-flex items-center gap-1.5">
               <AlertTriangle className="w-4 h-4" />
-              Export blockiert: Gesamtlänge überschreitet das 60-Sekunden-Limit.
+              Export blockiert: Gesamtlänge überschreitet das 20-Minuten-Limit.
             </span>
             <button
-              onClick={clampTo58Seconds}
+              onClick={clampToMaxDuration}
               className="min-h-[38px] px-3 rounded-lg bg-rose-500 text-white font-medium"
             >
-              Automatisch auf 58s kürzen
+              Auf maximal 20 Minuten begrenzen
             </button>
           </div>
         )}
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 sm:gap-6">
         {/* Scene Timeline */}
         <div className="lg:col-span-7 space-y-3">
           <div className="bg-[#11151E] border border-white/[0.08] rounded-2xl p-4 space-y-2">
@@ -544,20 +1301,56 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack }: Video
           </div>
           <div className="bg-[#11151E] border border-white/[0.08] rounded-2xl p-4 space-y-3">
             <div className="flex items-center justify-between gap-2">
-              <span className="text-sm font-semibold text-white">ZERO NEURAL VIDEO · Wan 2.1</span>
-              <span className={`text-[10px] font-semibold rounded-full px-2 py-1 ${wanWorker.online ? 'bg-emerald-500/15 text-emerald-300' : 'bg-amber-500/15 text-amber-300'}`}>
-                {wanWorker.online ? 'GPU ONLINE' : 'GPU NICHT VERBUNDEN'}
+              <span className="text-sm font-semibold text-white">KI-Video-Engine</span>
+              <span className="text-[10px] font-semibold rounded-full bg-slate-500/15 px-2 py-1 text-slate-300">
+                ZEROGPU · EXPERIMENTELL
               </span>
             </div>
-            <p className="text-xs text-slate-400">{wanWorker.message}</p>
-            <p className="text-[11px] text-slate-500">Ein echter KI-Clip pro Auftrag · 5 Sekunden · 480p. Hinzugefügte Clips werden beim finalen Timeline-Export eingebettet. Kein kostenpflichtiger Fallback; die GPU muss separat bereitgestellt werden.</p>
+            <p className="text-xs text-slate-400">Kostenlose öffentliche ZeroGPU-Clips können pro Szene oder in einem begrenzten Stapel angefordert werden. Bezahlte GPU-Aufträge und Fallbacks bleiben gesperrt. Live-Verfügbarkeit wird vor jedem Auftrag geprüft.</p>
+            <p className="text-[11px] text-slate-500">Neue Szenen ohne Bild- oder Videomaterial erhalten automatisch themengesteuerte Motion Graphics aus Titel, Ort und Drehbuchtext (Weltraum, Natur, Stadt, Technik/Wissenschaft, Finanzen, Mystery oder Cinematic). Das läuft offline im Browser und ist keine fotorealistische KI-Videogenerierung. Es gibt keinen kostenpflichtigen oder GPU-basierten Fallback.</p>
+            <label className="block text-xs text-slate-400">
+              Kostenloses Videomodell
+              <select value={zeroGpuModel} disabled={importingClip || rendering || planningVoice} onChange={event => setZeroGpuModel(event.target.value as ZeroGpuModel)} className="mt-1 w-full min-h-[44px] rounded-lg bg-[#090B10] border border-white/10 px-2 text-base text-slate-200">
+                <option value="ltx23">LTX 2.3 · Text / Bild zu Video</option>
+                <option value="ltx25">LTX 2.5 · Text / Bild zu Video</option>
+                <option value="ltx25audio">LTX 2.5 Audio · Bild + 1–10 s WAV (experimentell)</option>
+                <option value="sadtalker">SadTalker · Porträt + kurze WAV</option>
+              </select>
+            </label>
+            <label className="flex items-start gap-2 text-xs text-slate-400">
+              <input type="checkbox" checked={continueSceneClips} disabled={importingClip || rendering || planningVoice || zeroGpuModel === 'sadtalker'} onChange={event => setContinueSceneClips(event.target.checked)} />
+              Bei gleicher Besetzung, gleichem Ort und gleicher Tageszeit: Bild kurz vor dem Ende des vorherigen Clips als Startreferenz an LTX übermitteln. Für bewusste Schnitte deaktivieren.
+            </label>
+            <button type="button" disabled={!timelineConfirmed || importingClip || rendering || planningVoice || zeroGpuModel === 'sadtalker' || zeroGpuModel === 'ltx25audio' || !scenes.some(scene => !scene.videoUrl)}
+              onClick={() => void handleImportSceneClip(null, undefined, zeroGpuModel)}
+              className="min-h-[44px] w-full rounded-lg bg-[#2563EB] px-3 text-xs font-semibold text-white disabled:opacity-40">
+              Bis zu 3 fehlende KI-Szenen nacheinander anfordern
+            </button>
+            <p className="text-[11px] text-slate-400">Übermittelt Szenenprompts und eingebettete Bilder an den ausgewählten öffentlichen Space. Nur Material verwenden, für das du die Rechte besitzt. Bei Kontingentfehler stoppt der Stapel; vorhandene Clips bleiben erhalten.</p>
+            {currentProject?.directorMode === 'storyboard' && scenes.some(scene => canImportMotion(scene) && canSelectLocalCharacterMotion(scene, resolveNarrativeAction)) && (
+              <div className="space-y-1">
+                <button type="button" disabled={!timelineConfirmed || importingClip || rendering || planningVoice || wanBusy || exceedsLimit}
+                  onClick={() => void handleAutoLocalMotionBatch()}
+                  className="min-h-[44px] w-full rounded-lg bg-emerald-700 px-3 text-xs font-semibold text-white disabled:opacity-40">
+                  Lokale Charakterbewegung für den ganzen Film ergänzen
+                </button>
+                <p className="text-[11px] text-slate-400">Bis zu 120 passende lokale Einzelfigur-Szenen; vorhandene Regie und archivierte Clips bleiben erhalten. Keine KI-Anfrage. Bei unklarem Archivstatus wird nichts geändert.</p>
+              </div>
+            )}
+            {clipNotice && <p role="status" className="text-xs text-emerald-300">{clipNotice}</p>}
             {wanBusy && <div className="text-xs text-sky-300 inline-flex items-center gap-2"><Loader2 className="w-3.5 h-3.5 animate-spin" />{wanProgress}</div>}
             {!wanBusy && wanProgress && <p className="text-xs text-emerald-300">{wanProgress}</p>}
             {wanClipUrl && (
               <div className="space-y-2">
-                <p className="text-xs text-white">Fertiger KI-Clip: {wanClipScene}</p>
-                <video src={wanClipUrl} controls playsInline className="w-full rounded-xl bg-black" />
-                <a href={wanClipUrl} download="zero-wan-shot.mp4" className="inline-flex min-h-[40px] items-center gap-2 rounded-lg bg-white/[0.08] px-3 text-xs text-white"><Download className="w-4 h-4" />Wan-MP4 herunterladen</a>
+                <p className="text-xs text-white">Szenenclip: {wanClipScene}</p>
+                <video ref={archivedVideoRef} src={wanClipUrl} onLoadedMetadata={handleArchivedVideoMetadata} controls playsInline preload="metadata" className="w-full rounded-xl bg-black" />
+                {playbackResumeBlocked && <p role="status" className="text-xs text-amber-300">Safari hat die automatische Wiedergabe nicht erlaubt. Tippe im Videoplayer auf Play; die gespeicherte Position bleibt erhalten.</p>}
+                {videoRecoveryStatus === 'offline' && <p role="status" className="text-xs text-amber-300">Verbindung unterbrochen. ZERO setzt die Prüfung fort, sobald Safari wieder online ist.</p>}
+                {videoRecoveryStatus === 'session-expired' && <p role="status" className="text-xs text-amber-300">Sitzung abgelaufen. Bitte erneut anmelden; danach wird die Wiedergabe beim Zurückkehren erneut geprüft. Downloads bitte anschließend erneut antippen.</p>}
+                {videoRecoveryStatus === 'missing' && <p role="status" className="text-xs text-rose-300">Dieser Clip ist nicht mehr verfügbar oder wurde gelöscht.</p>}
+                {videoRecoveryStatus === 'error' && <p role="status" className="text-xs text-amber-300">Clip-Verbindung konnte nicht geprüft werden. Tippe auf Wiedergabe, um es erneut zu versuchen.</p>}
+                <a href={wanClipUrl} download="zero-wan-shot.mp4" className="inline-flex min-h-[44px] items-center gap-2 rounded-lg bg-white/[0.08] px-3 text-xs text-white"><Download className="w-4 h-4" />Wan-MP4 herunterladen</a>
+                <p className="text-[10px] text-slate-500">Safari-Download unterbrochen? Erneut antippen. ZERO liefert bytegenaue HTTP-Range-Bereiche mit ETag-Prüfung; die Fortsetzung steuert Safari. Nach erneuter Anmeldung den Download erneut starten.</p>
               </div>
             )}
           </div>
@@ -567,10 +1360,11 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack }: Video
                 <h3 className="text-sm font-semibold text-white">ZERO Clip-Historie</h3>
                 <p className="text-[11px] text-slate-400">Dauerhaft in PostgreSQL gespeichert · keine automatische Löschung · max. 100 MB pro Clip / 500 MB pro Projekt</p>
               </div>
-              <span className="text-xs font-mono text-slate-300">{videoHistory.length}/50</span>
+              <span className="text-xs font-mono text-slate-300">{videoHistoryLoaded ? videoHistory.length : '–'}/{videoHistoryLimit}</span>
             </div>
             {videoHistoryError && <p className="text-xs text-amber-300">{videoHistoryError}</p>}
-            {!videoHistory.length && !videoHistoryError && (
+            {!videoHistoryLoaded && !videoHistoryError && <p role="status" className="text-xs text-slate-400">Clip-Historie wird geladen …</p>}
+            {videoHistoryLoaded && !videoHistory.length && !videoHistoryError && (
               <p className="text-xs text-slate-500">Noch keine Clips in der ZERO-Projektablage.</p>
             )}
             {videoHistory.map((asset) => {
@@ -605,15 +1399,21 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack }: Video
             </div>
             {!wanJobHistory.length && <p className="text-xs text-slate-500">Keine Wan-Aufträge für dieses Projekt gespeichert.</p>}
             {wanJobHistory.map((job) => {
-              const scene = currentProject?.scenes.find((item) => item.id === job.scene_id);
-              const statusLabel = job.status === 'queued' ? 'Wartet' : job.status === 'running' ? 'Läuft' : job.status === 'succeeded' ? 'Abgeschlossen' : 'Fehlgeschlagen';
+              const scene = currentProject?.scenes.find((item) => item.id === job.sceneId);
+              const statusLabel = job.status === 'queued' ? 'Wartet' : job.status === 'running' ? 'Läuft' : job.status === 'cancel_requested' ? 'Abbruch angefordert' : job.status === 'cancelled' ? 'Abgebrochen' : job.status === 'succeeded' ? 'Abgeschlossen' : 'Fehlgeschlagen';
               return (
                 <div key={job.id} className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 rounded-xl bg-[#090B10] border border-white/[0.06] p-3">
                   <div className="min-w-0">
-                    <p className="text-xs font-medium text-white truncate">{scene?.title || job.scene_id || 'Wan-Auftrag'}</p>
-                    <p className="text-[10px] text-slate-400">{statusLabel} · {job.created_at ? new Date(job.created_at).toLocaleString('de-DE') : 'Zeitpunkt unbekannt'} · {job.id}</p>
+                    <p className="text-xs font-medium text-white truncate">{scene?.title || job.sceneId || 'Wan-Auftrag'}</p>
+                    <p className="text-[10px] text-slate-400">{statusLabel} · {job.createdAt ? new Date(job.createdAt).toLocaleString('de-DE') : 'Zeitpunkt unbekannt'} · {job.id}</p>
                     {job.status === 'failed' && job.error && <p className="text-[10px] text-rose-300">{job.error}</p>}
+                    {(job.status === 'cancelled' || job.status === 'cancel_requested') && job.cancelReason && <p className="text-[10px] text-slate-400">{job.cancelReason}</p>}
                   </div>
+                  {(job.status === 'queued' || job.status === 'running') && (
+                    <button type="button" disabled={cancellingWanJobId === job.id} onClick={() => void cancelWanJob(job.id).catch((cancelError) => setVideoHistoryError(cancelError instanceof Error ? cancelError.message : 'Wan-Abbruch fehlgeschlagen.'))} className="min-h-[36px] px-3 rounded-lg bg-rose-500/10 text-rose-300 text-[11px] disabled:opacity-50">
+                      {cancellingWanJobId === job.id ? 'Abbruch läuft…' : 'Auftrag abbrechen'}
+                    </button>
+                  )}
                   {job.status === 'succeeded' && scene && (
                     <button type="button" disabled={wanBusy} onClick={() => {
                       setWanBusy(true);
@@ -634,7 +1434,9 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack }: Video
               className="bg-[#11151E] border border-white/[0.08] rounded-2xl p-4 flex flex-col sm:flex-row gap-4"
             >
               <div className="w-full sm:w-36 aspect-video rounded-xl overflow-hidden bg-[#090B10] border border-white/[0.07] shrink-0">
-                {scene.imageUrl ? (
+                {scene.videoUrl ? (
+                  <video src={scene.videoUrl} controls playsInline preload="none" className="w-full h-full object-contain" />
+                ) : scene.imageUrl ? (
                   <img
                     src={scene.imageUrl}
                     alt={scene.title}
@@ -642,9 +1444,7 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack }: Video
                     className="w-full h-full object-cover"
                   />
                 ) : (
-                  <div className="w-full h-full flex items-center justify-center text-xs text-slate-600">
-                    Kein Frame
-                  </div>
+                  <ProceduralSceneThumbnail scene={scene} />
                 )}
               </div>
 
@@ -662,17 +1462,84 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack }: Video
                 </div>
 
                 <p className="text-xs text-slate-300 line-clamp-2">{scene.subtitleText}</p>
-                {scene.videoUrl && <p className="text-[10px] font-semibold text-emerald-300">NEURAL CLIP BEREIT · wird im finalen Export verwendet</p>}
-                <button
-                  type="button"
-                  onClick={() => void handleWanSceneGeneration(scene)}
-                  disabled={!wanWorker.online || wanBusy}
-                  className="min-h-[38px] rounded-lg border border-violet-400/30 bg-violet-500/10 px-3 text-[11px] font-medium text-violet-200 disabled:opacity-40 inline-flex items-center gap-2"
-                >
-                  {wanBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
-                  {wanBusy ? 'Wan rendert...' : 'Echten 5s-Wan-Clip generieren'}
-                </button>
+                {scene.videoUrl && <p className="text-[10px] font-semibold text-emerald-300">VIDEOCLIP ZUGEORDNET · Dekodierung beim Export noch zu prüfen</p>}
+                <p className="text-[10px] text-slate-500">ZeroGPU: anonymer, kontingentbegrenzter Zugang. Live-Inferenz noch nicht abgenommen.</p>
 
+                {currentProject && scenesOwnerProjectId === currentProject.id && (
+                  <div className="space-y-2">
+                    {canEnableEnsemble(scene) && <div className="space-y-1">
+                      <p className="text-xs text-slate-300">Lokale 3D-Zweifiguren-Regie (gespeicherte Besetzung)</p>
+                      <div className="flex flex-wrap gap-2">
+                        <button type="button" disabled={!timelineConfirmed||importingClip||rendering||planningVoice} onClick={()=>void enableEnsemble(scene,'dialog')} className="min-h-[44px] rounded-lg bg-emerald-700 px-3 text-xs text-white disabled:opacity-40">Dialogbühne</button>
+                        <button type="button" disabled={!timelineConfirmed||importingClip||rendering||planningVoice} onClick={()=>void enableEnsemble(scene,'begegnung')} className="min-h-[44px] rounded-lg bg-emerald-700 px-3 text-xs text-white disabled:opacity-40">Begegnung</button>
+                        {ensemblePrompt(scene,'kontakt')&&<button type="button" disabled={!timelineConfirmed||importingClip||rendering||planningVoice} onClick={()=>void enableEnsemble(scene,'kontakt')} className="min-h-[44px] rounded-lg bg-emerald-700 px-3 text-xs text-white disabled:opacity-40">Handkontakt</button>}
+                      </div>
+                      <p className="text-[10px] text-slate-400">Keine KI-Aufträge. Vorhandene Szenenmedien werden nicht ersetzt.</p>
+                    </div>}
+                    {canImportMotion(scene) && canSelectLocalCharacterMotion(scene, resolveNarrativeAction) &&
+                      <div className="space-y-1">
+                        <button type="button" disabled={!timelineConfirmed || importingClip || rendering || planningVoice}
+                          onClick={() => void handleAutoLocalCharacterMotion(scene)}
+                          className="min-h-[44px] rounded-lg bg-emerald-700 px-3 text-xs text-white disabled:opacity-40">Lokale Bewegung automatisch ergänzen</button>
+                        <p className="text-[10px] text-slate-400">Passende Bewegungsdaten derselben Figur im aktuellen Film oder vorhandene lokale Choreografie. Keine KI-Anfrage.</p>
+                      </div>}
+                    {canImportMotion(scene) && <label className="block text-xs text-slate-300">
+                      BVH-Bewegungsdaten importieren (lokale Einzelfigur, max. 512 KiB)
+                      <input type="file" accept=".bvh" disabled={!timelineConfirmed || importingClip || rendering || planningVoice}
+                        onChange={event => {
+                          const file = event.currentTarget.files?.[0]; event.currentTarget.value = '';
+                          void handleImportMotion(scene, file);
+                        }}
+                        className="mt-1 block w-full text-xs text-slate-300 file:mr-3 file:rounded-lg file:border-0 file:bg-emerald-700 file:px-3 file:py-2 file:text-white" />
+                      <span className="block text-[10px] text-slate-400">Nur eigene oder freigegebene Bewegungsdaten. Bis zu 240 kompakte Bewegungs-Keyframes werden als Szenenregie gespeichert. Dialog/Reaktion: Originaltempo, soweit die Schnittdauer reicht, mit weichen Zwischenposen; Gehen bleibt auf die Szene skaliert. Bei späterer KI-Produktion können die Daten Teil des Prompts sein.</span>
+                    </label>}
+                    <label className="block text-xs text-slate-400">
+                      Vorhandenen Videoclip zu dieser Szene hinzufügen (MP4/WebM, max. 100 MB)
+                      <input type="file" accept="video/mp4,video/webm,.mp4,.webm"
+                        disabled={!timelineConfirmed || importingClip || rendering || planningVoice}
+                        onChange={event => {
+                          const file = event.currentTarget.files?.[0];
+                          event.currentTarget.value = '';
+                          void handleImportSceneClip(scene.id, file);
+                        }}
+                        className="mt-1 block w-full text-xs text-slate-300 file:mr-3 file:rounded-lg file:border-0 file:bg-[#2563EB] file:px-3 file:py-2 file:text-white" />
+                    </label>
+                    <button type="button" disabled={!timelineConfirmed || importingClip || rendering || planningVoice}
+                      onClick={() => void handleImportSceneClip(scene.id, undefined, zeroGpuModel)}
+                      className="min-h-[44px] w-full rounded-lg bg-[#2563EB] px-3 text-xs font-semibold text-white disabled:opacity-40">
+                      {zeroGpuModel === 'sadtalker' ? 'SadTalker · Sprachportrait anfordern' : zeroGpuModel === 'ltx25audio' ? 'LTX · audiogesteuerten Clip anfordern' : '3 s KI-Clip kostenlos anfordern'}
+                    </button>
+                    <p className="text-[11px] text-slate-400">Übermittelt Prompt, eingebettetes Bild und bei Audiomodellen die vollständige WAV-Sprachaufnahme an den öffentlichen Space. SadTalker: maximal 2 Sekunden PCM-WAV. LTX Audio: 1–10 Sekunden hörbare PCM-WAV, Startbild erforderlich. Bei fehlender ZeroGPU- oder API-Bestätigung wird nichts hochgeladen. Keine privaten Daten hochladen. Kurze Clips können im Schnitt wiederholt werden; Lippensynchronisation ist nicht bestätigt.</p>
+                    {importingClip && <p role="status" className="text-xs text-slate-400">Clip wird angefordert oder archiviert…</p>}
+                    {(['image', 'audio'] as const).map((kind) => {
+                      const assets = currentProject.assets.filter((asset) => asset.type === kind && asset.url && !asset.url.startsWith('blob:'));
+                      const field = kind === 'image' ? 'imageUrl' : 'audioDataUrl';
+                      return (
+                        <label key={kind} className="block text-xs text-slate-400">
+                          {kind === 'image' ? 'Projektbild zuordnen' : 'Projekt-Voiceover zuordnen'}
+                          <select
+                            value={assets.find((asset) => asset.url === scene[field])?.id ?? ''}
+                            disabled={rendering || !assets.length}
+                            onChange={(event) => {
+                              const asset = assets.find((item) => item.id === event.target.value);
+                              if (!asset || activeProjectIdRef.current !== currentProject.id) return;
+                              setScenes((previous) => previous.map((item) => item.id === scene.id
+                                ? { ...item, [field]: asset.url,
+                                  voiceover: kind === 'image' ? item.voiceover : asset.sourceText && asset.modelId
+                                    ? { modelId: asset.modelId, sourceText: asset.sourceText } : undefined,
+                                  status: (kind === 'image' ? item.audioDataUrl : item.imageUrl) ? 'Szenenbereit' : kind === 'image' ? 'Bild bereit' : 'Audio bereit' }
+                                : item));
+                            }}
+                            className="mt-1 w-full min-h-[44px] rounded-lg bg-[#090B10] border border-white/10 px-2 text-base sm:text-xs text-slate-200"
+                          >
+                            <option value="" disabled>{assets.length ? 'Medium auswählen' : 'Keine gespeicherten Medien'}</option>
+                            {assets.map((asset) => <option key={asset.id} value={asset.id}>{asset.title}</option>)}
+                          </select>
+                        </label>
+                      );
+                    })}
+                  </div>
+                )}
                 <div className="grid grid-cols-2 gap-2 pt-1">
                   <select
                     value={scene.cameraMovement}
@@ -694,7 +1561,7 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack }: Video
                     <input
                       type="number"
                       min={3}
-                      max={30}
+                      max={MAX_VIDEO_DURATION_SEC}
                       value={scene.durationSec}
                       onChange={(e) => updateSceneDuration(scene.id, Number(e.target.value))}
                       className="w-full bg-transparent text-xs font-mono text-white focus:outline-none"
@@ -707,8 +1574,25 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack }: Video
         </div>
 
         {/* Export & Player */}
-        <div className="lg:col-span-5 bg-[#11151E] border border-white/[0.08] rounded-2xl p-5 space-y-4 h-fit">
+        <div className="lg:col-span-5 bg-[#11151E] border border-white/[0.08] rounded-2xl p-3 sm:p-5 space-y-4 h-fit">
           <h2 className="text-base font-semibold text-white">Video-Export & Qualitätsprüfung</h2>
+          {currentProject && scenesOwnerProjectId === currentProject.id && (
+            <section aria-label="Produktionsübersicht" className="space-y-2 rounded-xl bg-[#090B10] border border-white/[0.08] p-3">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-xs font-semibold text-white">Produktionsübersicht</h3>
+                <span className="text-xs text-slate-400">{mediaSummary.scenes} Szenen · {mediaSummary.durationSec}s / 1200s</span>
+              </div>
+              <dl className="grid grid-cols-2 gap-2 text-xs text-slate-300">
+                <div><dt className="text-slate-500">Szenenbilder</dt><dd>{mediaSummary.images} / {mediaSummary.scenes}</dd></div>
+                <div><dt className="text-slate-500">Szenenclips</dt><dd>{mediaSummary.clips} / {mediaSummary.scenes}</dd></div>
+                <div><dt className="text-slate-500">Lokales Storyboard</dt><dd>{mediaSummary.storyboard} Szenen</dd></div>
+                <div><dt className="text-slate-500">Sprecheraufnahmen</dt><dd>{mediaSummary.voices} / {mediaSummary.scenes}{includeVoiceovers ? '' : ' · aus'}</dd></div>
+                <div><dt className="text-slate-500">Untertiteltexte</dt><dd>{mediaSummary.subtitles} / {mediaSummary.scenes}{burnSubtitles ? '' : ' · nur SRT'}</dd></div>
+                <div><dt className="text-slate-500">Soundtrack</dt><dd>{selectedAudioUrl ? 'Ausgewählt' : 'Ohne Musik'}</dd></div>
+              </dl>
+              <p className="text-[11px] text-slate-400">{timelineConfirmed ? 'Timeline bestätigt' : 'Speicherung ausstehend'} · Medienreferenzen, noch keine Decoderprüfung</p>
+            </section>
+          )}
 
           <div className="grid grid-cols-2 gap-2">
             <button
@@ -741,11 +1625,11 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack }: Video
             <select
               value={selectedAudioUrl}
               onChange={(e) => setSelectedAudioUrl(e.target.value)}
-              className="w-full min-h-[42px] bg-[#090B10] border border-white/[0.1] rounded-xl px-3 text-xs text-slate-200"
+              className="w-full min-h-[44px] bg-[#090B10] border border-white/[0.1] rounded-xl px-3 text-base sm:text-xs text-slate-200"
             >
               <option value="">Ohne Musik-Spur</option>
-              {soundtrack && (
-                <option value={soundtrack.url}>Music Studio: {soundtrack.title}</option>
+              {projectSoundtrack && (
+                <option value={projectSoundtrack.url}>Music Studio: {projectSoundtrack.title}</option>
               )}
               {projectAudioAssets.map((a) => (
                 <option key={a.id} value={a.url}>
@@ -765,6 +1649,17 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack }: Video
             Szenen-Voiceover einmischen ({hasVoiceoverCount} / {scenes.length} Szenen vertont)
           </label>
 
+          <button type="button" onClick={() => void handlePrepareProduction()}
+            disabled={importingClip || planningVoice || rendering || exceedsLimit || !scenes.length || !currentProject || scenesOwnerProjectId !== currentProject.id}
+            className="w-full min-h-[48px] rounded-xl bg-[#2563EB]/15 border border-[#2563EB]/40 text-xs font-semibold text-sky-200 disabled:opacity-50">
+            {planningVoice ? 'Medien und Szenenzeiten werden geprüft…' : 'Produktion automatisch vorbereiten'}
+          </button>
+          {!!voicePlanNotice.length && (
+            <ul role="status" className="space-y-1 text-xs text-slate-300">
+              {voicePlanNotice.map((notice, index) => <li key={index}>{notice}</li>)}
+            </ul>
+          )}
+
           <label className="flex items-center gap-2 text-xs text-slate-300 min-h-[36px] cursor-pointer">
             <input
               type="checkbox"
@@ -773,6 +1668,10 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack }: Video
               className="rounded bg-[#090B10] border-white/20"
             />
             Deutsche Untertitel direkt in das Video einbrennen
+          </label>
+          <label className="flex items-center gap-2 text-xs text-slate-300 min-h-[36px] cursor-pointer">
+            <input type="checkbox" checked={allowOwnServerCpuMp4} disabled={rendering} onChange={(event) => setAllowOwnServerCpuMp4(event.target.checked)} />
+            Wenn natives H.264/AAC nicht bereitsteht: 720p-Ersatzexport über eigenen ZERO-CPU-Server erlauben (temporärer Filmtransfer, max. 120 s / 32 MiB, nur wenn freigegeben)
           </label>
 
           {error && (
@@ -796,10 +1695,22 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack }: Video
             </div>
           )}
 
+          {currentProject && !timelineConfirmed && (
+            <div role="status" className="space-y-2 text-xs text-amber-300">
+              <p>{timelineSaveError || 'Szenenänderungen werden gespeichert. Der MP4-Export wartet auf Bestätigung.'}</p>
+              {timelineSaveError && (
+                <button type="button" onClick={() => setSaveAttempt(value => value + 1)}
+                  disabled={rendering || planningVoice}
+                  className="w-full min-h-[44px] rounded-lg border border-amber-400/30">
+                  Speicherung erneut versuchen
+                </button>
+              )}
+            </div>
+          )}
           <button
             onClick={handleExportVideo}
-            disabled={rendering || exceedsLimit || !scenes.length}
-            className="w-full min-h-[46px] px-4 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] disabled:opacity-50 text-white text-sm font-medium inline-flex items-center justify-center gap-2 transition-colors"
+            disabled={importingClip || rendering || planningVoice || exceedsLimit || !scenes.length || !timelineConfirmed}
+            className="w-full min-h-[48px] px-4 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] disabled:opacity-50 text-white text-sm font-medium inline-flex items-center justify-center gap-2 transition-colors"
           >
             {rendering ? <Loader2 className="w-4 h-4 animate-spin" /> : <Play className="w-4 h-4" />}
             {rendering
@@ -807,7 +1718,8 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack }: Video
               : `Video rendern (${totalDuration}s · 0 €)`}
           </button>
 
-          {result && (
+          {result && !resultIsCurrent && <p role="status" className="text-xs text-amber-300">Produktion geändert. Bitte Video erneut rendern.</p>}
+          {result && resultIsCurrent && (
             <div className="space-y-3 pt-3 border-t border-white/[0.08]">
               <div className="flex items-center justify-between text-xs text-slate-300">
                 <span className="inline-flex items-center gap-1.5 text-emerald-400">
@@ -818,12 +1730,20 @@ export function VideoStudioView({ projects, activeProjectId, soundtrack }: Video
                   {(result.sizeBytes / (1024 * 1024)).toFixed(2)} MB
                 </span>
               </div>
+              {!!result.mediaWarnings?.length && (
+                <ul role="status" className="space-y-1 text-xs text-amber-300">
+                  {result.mediaWarnings.map((warning, index) => <li key={index}>{warning}</li>)}
+                </ul>
+              )}
               <video
                 src={result.videoUrl}
                 controls
                 playsInline
                 className="w-full rounded-xl bg-black border border-white/[0.08]"
               />
+              {result.subtitleSrt && (
+                <SubtitleDownloadButton key={result.videoUrl} srt={result.subtitleSrt} projectTitle={currentProject?.title || 'ZERO Film'} />
+              )}
               <button
                 type="button"
                 onClick={() => void handleShareVideo()}

@@ -1,5 +1,7 @@
-import { isZeroResourceOperationReplay, withZeroCostResourceOperation, ZeroResourceOperationReplayError, type ZeroResourceType } from './zeroCostResourceGuard.ts';
-import { createZeroIdempotencyKey, requireZeroPrincipal } from './zeroPrincipalContext.ts';
+import { inspectFluxJpeg } from './fluxImage.ts';
+import { assertCloudflareWorkersAiAllowed, isCloudflareWorkersAiAllowed } from './cloudflareBudgetGate.ts';
+import { isZeroResourceOperationReplay, withZeroCostResourceOperation, ZeroResourceOperationReplayError, ZeroResourceGuardError, type ZeroResourceType } from './zeroCostResourceGuard.ts';
+import { cloudflareOperationKeys, requireZeroPrincipal } from './zeroPrincipalContext.ts';
 const CLOUDFLARE_MODEL_ID = '@cf/zai-org/glm-4.7-flash';
 const API_BASE = 'https://api.cloudflare.com/client/v4/accounts';
 
@@ -40,7 +42,7 @@ function guardedCloudflareFetcher(
     };
     const operationResult = await withZeroCostResourceOperation(
       { ...operationInput, principal: requireZeroPrincipal(),
-        idempotencyKey: createZeroIdempotencyKey() },
+        ...cloudflareOperationKeys(modelId, action, String(input), body) },
       () => fetcher(input, init),
       process.env,
       undefined,
@@ -52,7 +54,7 @@ function guardedCloudflareFetcher(
 }
 
 export function isCloudflareWorkersAiConfigured(env: NodeJS.ProcessEnv = process.env): boolean {
-  return Boolean(env.CLOUDFLARE_ACCOUNT_ID?.trim() && env.CLOUDFLARE_API_TOKEN?.trim());
+  return isCloudflareWorkersAiAllowed(env) && Boolean(env.CLOUDFLARE_ACCOUNT_ID?.trim() && env.CLOUDFLARE_API_TOKEN?.trim());
 }
 
 export async function generateCloudflareText(params: {
@@ -62,6 +64,7 @@ export async function generateCloudflareText(params: {
   enableThinking?: boolean;
   fetchImpl?: typeof fetch;
 }): Promise<{ text: string; modelId: string }> {
+  assertCloudflareWorkersAiAllowed();
   const accountId = process.env.CLOUDFLARE_ACCOUNT_ID?.trim();
   const token = process.env.CLOUDFLARE_API_TOKEN?.trim();
   if (!accountId || !token) {
@@ -133,7 +136,7 @@ export async function generateCloudflareText(params: {
     if (!text) throw new CloudflareWorkersAiError('Cloudflare Workers AI hat keine Textantwort geliefert.');
     return { text: text.slice(0, 20_000), modelId: CLOUDFLARE_MODEL_ID };
   } catch (error) {
-    if (error instanceof CloudflareWorkersAiError) throw error;
+    if (error instanceof CloudflareWorkersAiError || error instanceof ZeroResourceGuardError || error instanceof ZeroResourceOperationReplayError) throw error;
     if (error instanceof Error && error.name === 'AbortError') {
       throw new CloudflareWorkersAiError('Cloudflare-Anfrage nach 45 Sekunden abgebrochen (Timeout).');
     }
@@ -150,7 +153,8 @@ export async function generateCloudflareImage(params: {
   prompt: string;
   steps?: number;
   fetchImpl?: typeof fetch;
-}): Promise<{ imageDataUrl: string; modelId: string }> {
+}): Promise<{ imageDataUrl: string; modelId: string; width: number; height: number }> {
+  assertCloudflareWorkersAiAllowed();
   const accountId = process.env.CLOUDFLARE_ACCOUNT_ID?.trim();
   const token = process.env.CLOUDFLARE_API_TOKEN?.trim();
   if (!accountId || !token) {
@@ -202,13 +206,13 @@ export async function generateCloudflareImage(params: {
       }
       throw new CloudflareWorkersAiError(`Cloudflare FLUX Fehler (${response.status})${providerMessage ? `: ${providerMessage.slice(0, 180)}` : ''}.`, response.status);
     }
-    const image = payload?.result?.image;
-    if (typeof image !== 'string' || image.length < 100) {
-      throw new CloudflareWorkersAiError('Cloudflare FLUX hat kein gültiges Base64-Bild zurückgegeben.');
+    try {
+      return { ...inspectFluxJpeg(payload?.result?.image), modelId: CLOUDFLARE_IMAGE_MODEL_ID };
+    } catch (error) {
+      throw new CloudflareWorkersAiError(error instanceof Error ? error.message : 'Cloudflare FLUX hat kein gültiges JPEG-Bild zurückgegeben.');
     }
-    return { imageDataUrl: `data:image/jpeg;base64,${image}`, modelId: CLOUDFLARE_IMAGE_MODEL_ID };
   } catch (error) {
-    if (error instanceof CloudflareWorkersAiError) throw error;
+    if (error instanceof CloudflareWorkersAiError || error instanceof ZeroResourceGuardError || error instanceof ZeroResourceOperationReplayError) throw error;
     if (error instanceof Error && error.name === 'AbortError') {
       throw new CloudflareWorkersAiError('Cloudflare FLUX Bildgenerierung nach 90 Sekunden abgebrochen (Timeout).');
     }
@@ -232,6 +236,7 @@ export async function transcribeCloudflareAudio(params: {
   segments: Array<{ start: number; end: number; text: string }>;
   modelId: string;
 }> {
+  assertCloudflareWorkersAiAllowed();
   const accountId = process.env.CLOUDFLARE_ACCOUNT_ID?.trim();
   const token = process.env.CLOUDFLARE_API_TOKEN?.trim();
   if (!accountId || !token) {
@@ -305,7 +310,7 @@ export async function transcribeCloudflareAudio(params: {
       modelId: CLOUDFLARE_TRANSCRIPTION_MODEL_ID,
     };
   } catch (error) {
-    if (error instanceof CloudflareWorkersAiError) throw error;
+    if (error instanceof CloudflareWorkersAiError || error instanceof ZeroResourceGuardError || error instanceof ZeroResourceOperationReplayError) throw error;
     if (error instanceof Error && error.name === 'AbortError') {
       throw new CloudflareWorkersAiError('Cloudflare Whisper Transkription nach 90 Sekunden abgebrochen (Timeout).');
     }
@@ -323,6 +328,7 @@ export async function analyzeCloudflareImage(params: {
   question: string;
   fetchImpl?: typeof fetch;
 }): Promise<{ answer: string; modelId: string }> {
+  assertCloudflareWorkersAiAllowed();
   const accountId = process.env.CLOUDFLARE_ACCOUNT_ID?.trim();
   const token = process.env.CLOUDFLARE_API_TOKEN?.trim();
   if (!accountId || !token) {
@@ -386,7 +392,7 @@ export async function analyzeCloudflareImage(params: {
     if (!answer) throw new CloudflareWorkersAiError('Cloudflare Moondream hat keine Bildanalyse zurückgegeben.');
     return { answer: answer.slice(0, 12_000), modelId: CLOUDFLARE_VISION_MODEL_ID };
   } catch (error) {
-    if (error instanceof CloudflareWorkersAiError) throw error;
+    if (error instanceof CloudflareWorkersAiError || error instanceof ZeroResourceGuardError || error instanceof ZeroResourceOperationReplayError) throw error;
     if (error instanceof Error && error.name === 'AbortError') {
       throw new CloudflareWorkersAiError('Cloudflare Moondream Bildanalyse nach 60 Sekunden abgebrochen (Timeout).');
     }

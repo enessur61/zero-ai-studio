@@ -2,16 +2,19 @@ import { useMemo, useState } from 'react';
 import { Download, FolderPlus, Loader2, RotateCcw, Search, Trash2, UserPlus } from 'lucide-react';
 import { apiRequest } from '../lib/api.ts';
 import { deleteProjectSceneVideos } from '../lib/sceneVideoStore.ts';
-import type { CharacterProfile, StudioProject } from '../types/zero.ts';
+import { getProjectActionError } from '../lib/projectActionError.ts';
+import type { CharacterProfile, ProjectAsset, StudioProject } from '../types/zero.ts';
 
 interface ProjectsCharactersViewProps {
   projects: StudioProject[];
   characters: CharacterProfile[];
   onProjectCreated: (p: StudioProject) => void;
-  onProjectDeleted: (id: string) => void;
+  onProjectDeleted: (id: string, remainingCharacters: CharacterProfile[]) => void;
+  onCharacterDeleted: (id: string) => void;
   onProjectUpdated: (p: StudioProject) => void;
   onCharacterCreated: (c: CharacterProfile) => void;
-  onOpenDirector: () => void;
+  onOpenDirector: (projectId: string) => void;
+  onLoadAudioAsset: (asset: ProjectAsset) => void;
 }
 
 export function ProjectsCharactersView({
@@ -19,15 +22,19 @@ export function ProjectsCharactersView({
   characters,
   onProjectCreated,
   onProjectDeleted,
+  onCharacterDeleted,
   onProjectUpdated,
   onCharacterCreated,
   onOpenDirector,
+  onLoadAudioAsset,
 }: ProjectsCharactersViewProps) {
   const [tab, setTab] = useState<'projects' | 'characters'>('projects');
   const [deletingProjId, setDeletingProjId] = useState<string | null>(null);
+  const [deletingCharId, setDeletingCharId] = useState<string | null>(null);
   const [restoringSnapshotId, setRestoringSnapshotId] = useState<string | null>(null);
   const [snapshotError, setSnapshotError] = useState<string | null>(null);
   const [projectDeleteNotice, setProjectDeleteNotice] = useState<string | null>(null);
+  const [projectActionError, setProjectActionError] = useState<string | null>(null);
   const [projectSearch, setProjectSearch] = useState('');
   const [projectFilter, setProjectFilter] = useState<'Alle' | 'Aktiv' | 'Entwurf' | 'Abgeschlossen'>('Alle');
   const filteredProjects = useMemo(() => projects.filter((p) => {
@@ -40,7 +47,7 @@ export function ProjectsCharactersView({
   // New Project form
   const [projTitle, setProjTitle] = useState('');
   const [projLogline, setProjLogline] = useState('');
-  const [projDuration, setProjDuration] = useState(58);
+  const [projDuration, setProjDuration] = useState(80);
   const [creatingProj, setCreatingProj] = useState(false);
 
   // New Character form
@@ -56,18 +63,21 @@ export function ProjectsCharactersView({
     e.preventDefault();
     if (!projTitle.trim() || creatingProj) return;
     setCreatingProj(true);
+    setProjectActionError(null);
     try {
       const data = await apiRequest<{ project: StudioProject }>('/api/projects', {
         method: 'POST',
         body: JSON.stringify({
           title: projTitle.trim(),
           logline: projLogline.trim(),
-          targetDurationSec: Math.min(60, Math.max(15, projDuration)),
+          targetDurationSec: Math.min(1200, Math.max(15, projDuration)),
         }),
       });
       onProjectCreated(data.project);
       setProjTitle('');
       setProjLogline('');
+    } catch (error) {
+      setProjectActionError(getProjectActionError(error, 'Projekt konnte nicht erstellt werden.'));
     } finally {
       setCreatingProj(false);
     }
@@ -77,6 +87,7 @@ export function ProjectsCharactersView({
     e.preventDefault();
     if (!charName.trim() || creatingChar) return;
     setCreatingChar(true);
+    setProjectActionError(null);
     try {
       const data = await apiRequest<{ character: CharacterProfile }>('/api/characters', {
         method: 'POST',
@@ -95,6 +106,8 @@ export function ProjectsCharactersView({
       setCharRole('');
       setCharAppearance('');
       setCharClothing('');
+    } catch (error) {
+      setProjectActionError(getProjectActionError(error, 'Charakter konnte nicht erstellt werden.'));
     } finally {
       setCreatingChar(false);
     }
@@ -141,6 +154,7 @@ export function ProjectsCharactersView({
         </div>
       </div>
 
+      {projectActionError && <div role="alert" className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">{projectActionError}</div>}
       {tab === 'projects' && projectDeleteNotice && (
         <p role="status" className="text-xs text-amber-300">{projectDeleteNotice}</p>
       )}
@@ -181,14 +195,14 @@ export function ProjectsCharactersView({
             />
             <div>
               <label className="text-xs text-slate-400 block mb-1">
-                Ziel-Laufzeit (max 60s)
+                Ziel-Laufzeit (max. 20 Minuten)
               </label>
               <input
                 type="number"
                 min={15}
-                max={60}
+                max={1200}
                 value={projDuration}
-                onChange={(e) => setProjDuration(Math.min(60, Math.max(15, Number(e.target.value))))}
+                onChange={(e) => setProjDuration(Math.min(1200, Math.max(15, Number(e.target.value))))}
                 className="w-full min-h-[42px] bg-[#090B10] border border-white/[0.1] rounded-xl px-3 text-sm font-mono text-white"
               />
             </div>
@@ -224,7 +238,7 @@ export function ProjectsCharactersView({
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
                     <button
-                      onClick={onOpenDirector}
+                      onClick={() => onOpenDirector(p.id)}
                       className="min-h-[38px] px-3 rounded-lg bg-[#F43F5E] text-white text-xs font-medium"
                     >
                       In Regie öffnen
@@ -236,22 +250,26 @@ export function ProjectsCharactersView({
                       <Download className="w-3.5 h-3.5" />
                       Export JSON
                     </button>
-                    {projects.length > 1 && (
-                      <button
+                    <button
                         type="button"
                         disabled={deletingProjId === p.id}
                         onClick={async () => {
+                          if (!window.confirm('Projekt "' + p.title + '" samt ausschließlich zugehörigen Figuren wirklich löschen?')) return;
                           setDeletingProjId(p.id);
+                          setProjectActionError(null);
                           try {
-                            const deletion = await apiRequest<{ workerCleanup?: { pending?: number } }>(`/api/projects/${p.id}`, { method: 'DELETE' });
+                            const deletion = await apiRequest<{ characters: CharacterProfile[]; deletedCharacterCount: number; workerCleanup?: { pending?: number } }>(`/api/projects/${p.id}`, { method: 'DELETE' });
                             let localCleanupFailed = false;
                             try {
                               await deleteProjectSceneVideos(p.id);
                             } catch {
                               localCleanupFailed = true;
                             }
-                            onProjectDeleted(p.id);
+                            onProjectDeleted(p.id, deletion.characters);
                             const notices: string[] = [];
+                            if (deletion.deletedCharacterCount > 0) {
+                              notices.push(`${deletion.deletedCharacterCount} ausschließlich zugehörige Figur(en) mit dem Projekt gelöscht.`);
+                            }
                             if ((deletion.workerCleanup?.pending ?? 0) > 0) {
                               notices.push(`${deletion.workerCleanup!.pending} laufende Wan-Aufträge werden nach Abschluss automatisch samt Worker-Dateien bereinigt.`);
                             }
@@ -259,6 +277,8 @@ export function ProjectsCharactersView({
                               notices.push('Lokale Clip-Kopien konnten auf diesem Gerät nicht vollständig gelöscht werden.');
                             }
                             setProjectDeleteNotice(notices.length ? notices.join(' ') : null);
+                          } catch (error) {
+                            setProjectActionError(getProjectActionError(error, 'Projekt konnte nicht gelöscht werden.'));
                           } finally {
                             setDeletingProjId(null);
                           }
@@ -268,7 +288,6 @@ export function ProjectsCharactersView({
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                       </button>
-                    )}
                   </div>
                 </div>
                 <p className="text-xs text-slate-300 leading-relaxed">{p.logline}</p>
@@ -325,12 +344,33 @@ export function ProjectsCharactersView({
                       {p.assets.slice(0, 4).map((a) => (
                         <div
                           key={a.id}
-                          className="p-2 rounded-lg bg-[#090B10] border border-white/[0.06] text-[11px] flex items-center justify-between gap-2"
+                          className="p-2 rounded-lg bg-[#090B10] border border-white/[0.06] text-[11px] flex flex-col items-stretch gap-2"
                         >
-                          <span className="truncate text-slate-200">
-                            [{a.type.toUpperCase()}] {a.title}
-                          </span>
-                          <span className="font-mono text-slate-500 shrink-0">{a.modelId}</span>
+                          <div className="flex items-center justify-between gap-2 min-w-0">
+                            <span className="truncate text-slate-200">
+                              [{a.type.toUpperCase()}] {a.title}
+                            </span>
+                            <span className="font-mono text-slate-500 shrink-0">{a.modelId}</span>
+                          </div>
+                          {(a.type === 'audio' || a.type === 'music') && (
+                            <audio
+                              controls
+                              preload="metadata"
+                              src={a.url}
+                              aria-label={`Audio abspielen: ${a.title}`}
+                              className="w-full min-w-0"
+                            />
+                          )}
+                          {a.type === 'audio' && (
+                            <button
+                              type="button"
+                              onClick={() => onLoadAudioAsset(a)}
+                              className="min-h-[36px] rounded-lg border border-sky-500/30 bg-sky-500/10 px-3 text-xs font-medium text-sky-200 hover:bg-sky-500/20"
+                              aria-label={`Audio im Audio Studio öffnen: ${a.title}`}
+                            >
+                              Im Audio Studio öffnen
+                            </button>
+                          )}
                         </div>
                       ))}
                     </div>
@@ -437,6 +477,29 @@ export function ProjectsCharactersView({
                     </p>
                     <h3 className="text-base font-semibold text-white">{c.name}</h3>
                   </div>
+                  <button
+                    type="button"
+                    disabled={deletingCharId === c.id}
+                    onClick={async () => {
+                      if (!window.confirm('Figur "' + c.name + '" dauerhaft aus der Figurenbibliothek löschen?')) return;
+                      setDeletingCharId(c.id);
+                      setProjectActionError(null);
+                      try {
+                        await apiRequest('/api/characters/' + encodeURIComponent(c.id), { method: 'DELETE' });
+                        onCharacterDeleted(c.id);
+                      } catch (error) {
+                        setProjectActionError(getProjectActionError(error, 'Figur konnte nicht gelöscht werden.'));
+                      } finally {
+                        setDeletingCharId(null);
+                      }
+                    }}
+                    className="ml-auto min-h-[38px] px-3 rounded-lg bg-rose-500/10 text-rose-300 hover:bg-rose-500/20 disabled:opacity-50 inline-flex items-center gap-1"
+                    aria-label={'Figur ' + c.name + ' löschen'}
+                    title="Figur löschen (nur wenn kein Projekt sie verwendet)"
+                  >
+                    {deletingCharId === c.id ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Trash2 className="w-3.5 h-3.5" />}
+                    <span className="text-xs">Löschen</span>
+                  </button>
                 </div>
                 <p className="text-xs text-slate-300 leading-relaxed">{c.consistencyPrompt}</p>
               </div>

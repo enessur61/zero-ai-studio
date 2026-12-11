@@ -1,11 +1,11 @@
 import {
-  assertZeroBudgetModelAllowed,
   classifyProviderError,
   formatGermanApiError,
   getGeminiClient,
+  synthesizeGeminiSpeech,
   isExhaustedWithinCurrentDay,
   ThinkingLevel,
-  withTransientRetry,
+  withSingleProviderAttempt,
 } from './geminiClient.ts';
 import {
   IOS_SWIFT_ADAPTER_IDS,
@@ -14,6 +14,8 @@ import {
 import type { ZeroDatabase } from './store.ts';
 import { recordBudgetAudit } from './store.ts';
 import type { ModelDefinition } from '../src/types/zero.ts';
+import { CloudflareWorkersAiGateError } from './cloudflareBudgetGate.ts';
+import { reconcileAutomaticModelActivation } from './modelActivationPolicy.ts';
 import { analyzeCloudflareImage, generateCloudflareImage, generateCloudflareText, transcribeCloudflareAudio } from './cloudflareWorkersAi.ts';
 
 let lastPollinationsImageAt = 0;
@@ -70,14 +72,20 @@ export async function generateFreeCloudImage(params: {
   return {
     imageDataUrl: result.imageDataUrl,
     engine: 'Cloudflare Workers AI · FLUX.1 Schnell',
-    width: 1024,
-    height: 1024,
+    width: result.width,
+    height: result.height,
   };
+}
+
+interface GeminiModelTestQuota {
+  reserve(modelId: string, action: string, db: ZeroDatabase): Promise<void>;
+  markExhausted(modelId: string, db: ZeroDatabase): Promise<void>;
 }
 
 export async function runLiveModelTest(
   model: ModelDefinition,
-  db: ZeroDatabase
+  db: ZeroDatabase,
+  geminiQuota: GeminiModelTestQuota,
 ): Promise<ModelDefinition> {
   const started = Date.now();
   const now = new Date().toISOString();
@@ -228,8 +236,18 @@ export async function runLiveModelTest(
     return model;
   }
 
-  // Cloudflare Workers AI is a real server-side free-tier provider. Its provider-side daily
-  // Neuron limit is authoritative; ZERO never retries through a paid provider.
+  let probeQuotaKeys: string[] = [];
+  async function reserveGeminiProbe(...modelIds: string[]) {
+    // Validate the billing configuration locally before consuming quota.
+    const client = getGeminiClient();
+    for (const modelId of modelIds) {
+      await geminiQuota.reserve(modelId, 'MODEL_HEALTH_TEST', db);
+    }
+    // Only a failure after successful reservations can lock all probe quotas.
+    probeQuotaKeys = modelIds;
+    return client;
+  }
+
   try {
     if (model.id === 'cloudflare-moondream-3.1-9b-a2b') {
       // A tiny valid PNG verifies the actual vision endpoint and answer schema.
@@ -267,13 +285,8 @@ export async function runLiveModelTest(
       'gemini-3.5-flash-lite',
       'gemini-3.1-flash-lite',
     ].includes(model.id)) {
-      // Validate the explicit free-only billing gate before recording any model-call allowance.
-      // Client construction is local; no provider request is made here.
-      const ai = getGeminiClient();
-      assertZeroBudgetModelAllowed(model.id, 'MODEL_HEALTH_TEST', db.budgetGuard, (e) =>
-        recordBudgetAudit(db, e)
-      );
-      const res = await withTransientRetry(
+      const ai = await reserveGeminiProbe(model.id);
+      const res = await withSingleProviderAttempt(
         () =>
           ai.models.generateContent({
             model: model.id,
@@ -285,8 +298,7 @@ export async function runLiveModelTest(
                   ? { thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL } }
                   : {}),
             },
-          }),
-        0
+          })
       );
       const text = (res.text ?? '').trim();
       model.testPassed = text.length > 0;
@@ -295,42 +307,15 @@ export async function runLiveModelTest(
         ? `Live-Probe erfolgreich (${text.slice(0, 32)}).`
         : 'Leere Antwort vom Endpunkt.';
     } else if (model.id === 'gemini-3.8-flash-lite-tts' || model.id === 'gemini-3.8-flash-tts') {
-      // Validate the explicit free-only billing gate before recording any model-call allowance.
-      // Client construction is local; no provider request is made here.
-      const ai = getGeminiClient();
-      assertZeroBudgetModelAllowed(model.id, 'MODEL_HEALTH_TEST', db.budgetGuard, (e) =>
-        recordBudgetAudit(db, e)
-      );
-      const res = await withTransientRetry(
-        () =>
-          ai.models.generateContent({
-            model: model.id,
-            contents: [{ role: 'user', parts: [{ text: 'ZERO Audio Test.' }] }],
-            config: {
-              responseModalities: ['AUDIO'],
-              speechConfig: {
-                voiceConfig: { prebuiltVoiceConfig: { voiceName: 'Kore' } },
-              },
-            },
-          }),
-        0
-      );
-      const audioPart = res.candidates?.[0]?.content?.parts?.find((p) => p.inlineData?.data);
-      const audioB64 = audioPart?.inlineData?.data;
-      model.testPassed = Boolean(audioB64 && audioB64.length > 100);
-      model.status = model.testPassed ? 'FUNKTIONIERT' : 'ADAPTER FEHLT';
-      model.lastTestMessage = model.testPassed
-        ? `WAV-Synthese erfolgreich (${Math.round((audioB64!.length * 0.75) / 1024)} KB Audio).`
-        : 'Keine Audiodaten empfangen.';
+      await reserveGeminiProbe(model.id);
+      const wav = await synthesizeGeminiSpeech(model.id, 'Dies ist ein deutscher Sprachtest.', 'Kore', 'Ruhig und klar auf Deutsch.');
+      model.testPassed = true;
+      model.status = 'FUNKTIONIERT';
+      model.lastTestMessage = `WAV-Synthese erfolgreich (${Math.round((wav.length * 0.75) / 1024)} KB Audio).`;
     } else if (model.id === 'gemini-3.5-transcribe') {
-      // Validate the explicit free-only billing gate before recording any model-call allowance.
-      // Client construction is local; no provider request is made here.
-      const ai = getGeminiClient();
-      assertZeroBudgetModelAllowed(model.id, 'MODEL_HEALTH_TEST', db.budgetGuard, (e) =>
-        recordBudgetAudit(db, e)
-      );
+      const ai = await reserveGeminiProbe(model.id);
       const wavB64 = createSilentWavBase64(0.5, 16000);
-      const res = await withTransientRetry(
+      const res = await withSingleProviderAttempt(
         () =>
           ai.models.generateContent({
             model: 'gemini-3.5-transcribe',
@@ -340,8 +325,7 @@ export async function runLiveModelTest(
                 { text: 'Transcribe this audio.' },
               ],
             },
-          }),
-        0
+          })
       );
       const hasCandidate = Boolean(res.candidates?.[0]?.finishReason);
       model.testPassed = hasCandidate;
@@ -350,19 +334,13 @@ export async function runLiveModelTest(
         ? 'Audio-Transkriptions-Endpunkt erfolgreich geprüft (v1beta, audioTranscription).'
         : 'Keine Antwort vom Transkriptions-Endpunkt.';
     } else if (model.id === 'gemini-embedding-2') {
-      // Validate the explicit free-only billing gate before recording any model-call allowance.
-      // Client construction is local; no provider request is made here.
-      const ai = getGeminiClient();
-      assertZeroBudgetModelAllowed(model.id, 'MODEL_HEALTH_TEST', db.budgetGuard, (e) =>
-        recordBudgetAudit(db, e)
-      );
-      const res = await withTransientRetry(
+      const ai = await reserveGeminiProbe(model.id);
+      const res = await withSingleProviderAttempt(
         () =>
           ai.models.embedContent({
             model: 'gemini-embedding-2',
             contents: ['ZERO AI STUDIO Test Embedding'],
-          }),
-        0
+          })
       );
       const dims = res.embeddings?.[0]?.values?.length ?? 0;
       model.testPassed = dims > 0;
@@ -371,14 +349,8 @@ export async function runLiveModelTest(
         ? `Vektor-Embedding erfolgreich (${dims} Dimensionen).`
         : 'Keine Vektoren zurückgegeben.';
     } else if (model.id === 'gemini-web-grounding') {
-      assertZeroBudgetModelAllowed('gemini-web-grounding', 'MODEL_HEALTH_TEST', db.budgetGuard, (e) =>
-        recordBudgetAudit(db, e)
-      );
-      assertZeroBudgetModelAllowed('gemini-2.5-flash-lite', 'MODEL_HEALTH_TEST', db.budgetGuard, (e) =>
-        recordBudgetAudit(db, e)
-      );
-      const ai = getGeminiClient();
-      const res = await withTransientRetry(
+      const ai = await reserveGeminiProbe('gemini-web-grounding', 'gemini-2.5-flash-lite');
+      const res = await withSingleProviderAttempt(
         () =>
           ai.models.generateContent({
             model: 'gemini-2.5-flash-lite',
@@ -386,8 +358,7 @@ export async function runLiveModelTest(
             config: {
               tools: [{ googleSearch: {} }],
             },
-          }),
-        0
+          })
       );
       const chunks = res.candidates?.[0]?.groundingMetadata?.groundingChunks?.length ?? 0;
       model.testPassed = Boolean(res.text);
@@ -408,12 +379,11 @@ export async function runLiveModelTest(
         ? `Live-Bildtest erfolgreich (${result.engine}).`
         : 'Bildendpunkt lieferte kein Bild.';
     } else if (model.id === 'gpt-oss-20b-free') {
-      const res = await withTransientRetry(
+      const res = await withSingleProviderAttempt(
         () =>
           generateFreeOpenText({
             messages: [{ role: 'user', content: 'Antworte mit genau einem Wort: BEREIT' }],
-          }),
-        0
+          })
       );
       model.testPassed = res.text.length > 0;
       model.status = model.testPassed ? 'FUNKTIONIERT' : 'ADAPTER FEHLT';
@@ -424,11 +394,21 @@ export async function runLiveModelTest(
   } catch (err) {
     const cleanMsg = formatGermanApiError(err);
     const kind = classifyProviderError(err);
-    if (kind === 'quota-exhausted') {
-      // Genuine, provider-confirmed quota exhaustion: persist a durable lock.
-      if (db.budgetGuard.freeQuotaUsage[model.id]) {
-        db.budgetGuard.freeQuotaUsage[model.id].exhausted = true;
-      }
+    if (err instanceof CloudflareWorkersAiGateError) {
+      model.enabled = false;
+      model.testPassed = false;
+      model.status = 'INSTALLATION ERFORDERLICH';
+      model.lastTestMessage = err.message;
+      recordBudgetAudit(db, {
+        adapterId: 'cloudflare-budget-guard',
+        modelId: model.id,
+        action: 'MODEL_HEALTH_TEST',
+        decision: 'BLOCKIERT_BUDGET_GUARD',
+        reason: 'Cloudflare-Modelltest vor jedem Provider-Aufruf blockiert: Workers-Free-Tarif und Ausschluss kostenpflichtiger Nutzung sind nicht bestätigt.',
+        costEur: 0,
+      });
+    } else if (kind === 'quota-exhausted') {
+      await Promise.all(probeQuotaKeys.map((modelId) => geminiQuota.markExhausted(modelId, db)));
       model.status = 'FREE-TIER AUSGESCHÖPFT';
       model.testPassed = false;
       model.lastTestMessage = cleanMsg;
@@ -465,22 +445,17 @@ export async function runLiveModelTest(
     }
   }
 
-  // Automatically enable only models that passed a real live probe and have a real adapter.
-  // A source-code stub, local model without weights, paid model, or failed/quota-limited endpoint stays disabled.
-  const verifiedRunnable =
-    model.testPassed &&
-    model.hasRealAdapter &&
-    !model.requiresPaidKey &&
-    !model.requiresExternalGpu &&
-    (model.status === 'FUNKTIONIERT' || model.status === 'LOKAL INSTALLIERT');
-  model.enabled = verifiedRunnable;
-
   model.lastTestedAt = now;
   model.lastTestLatencyMs = Date.now() - started;
+
+  // Only the audited free-cloud allowlist can be auto-activated. The policy
+  // also re-checks current PostgreSQL/cost gates and requires a fresh live test.
+  // It is pure and never makes a provider request or reserves compute.
+  reconcileAutomaticModelActivation(model, new Date(now), process.env);
   return model;
 }
 
-export async function runAllModelTests(db: ZeroDatabase): Promise<{
+export async function runAllModelTests(db: ZeroDatabase, geminiQuota: GeminiModelTestQuota): Promise<{
   testedCount: number;
   models: ModelDefinition[];
 }> {
@@ -505,7 +480,7 @@ export async function runAllModelTests(db: ZeroDatabase): Promise<{
       pollinationsTestedInBatch = true;
     }
 
-    await runLiveModelTest(model, db);
+    await runLiveModelTest(model, db, geminiQuota);
   }
 
   return {

@@ -1,0 +1,3 @@
+import type {CastTimeline} from './castTimeline.mjs';
+export function decodeVerifiedCastPcm(context:Pick<BaseAudioContext,'createBuffer'>,value:unknown,turns:readonly {speakerId:string}[]|undefined,url:string,signal?:AbortSignal):Promise<{buffer:AudioBuffer;timeline:CastTimeline}|undefined>;
+export function decodeCastPlayback(context:Pick<BaseAudioContext,'createBuffer'>,value:unknown,turns:readonly {speakerId:string}[]|undefined,url:string,decode:(url:string,signal?:AbortSignal)=>Promise<AudioBuffer>,preserveSourceRate:boolean,signal?:AbortSignal):Promise<{buffer:AudioBuffer;timeline?:CastTimeline}>;

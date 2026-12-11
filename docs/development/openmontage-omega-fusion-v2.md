@@ -1,0 +1,12 @@
+# OMEGA FUSION V2/V3 — verified independent HyperFrames source transfer
+
+Base bcb28043ceb2cba41d1ebbdd6325b9c8d81d7c84, reconciled against newer b97931aae3d115831c1453705420cdba6535d05a. The latter already contains the more complete omega-fusion-inventory.json (all 2285 paths and hashes, 1782 distinct, 141 SKILL.md / 97 hashes / 93 parent names, 236 tools-directory files, 13 pipeline definitions) and masterAudioHeadroom. Preserve both; do not duplicate the weaker pending inventory. No AGPL source imported. See omega-fusion-v1.md for pipeline crosswalk and provider restrictions. Inventory is not full content/license/runtime audit.
+
+Independent upstream heygen-com/hyperframes revision f5b57c46a5a8514ab4d3a26066c535a6865afd0e; Apache-2.0 root license ae06b37e1c5116ccfaa615ac25ec1aabf5658d8c matches existing docs/licenses/hyperframes-APACHE-2.0.txt. Original files retrieved at exact hashes; provenance header added, audioResample import extension changed. Original -> adapted blob:
+- audioPitch.ts: df26af6765b0321a594b2fddb860d743fb6d1a49 -> a718381eb9eac83a86a96e9a86f617b4626d4f92
+- audioResample.ts: f92e50b133a179917023cfb2a14d0ea551c32760 -> 45d32c1638cff9cbdbdc0615e9b2b9fcb4ffac96
+- audioSteps.ts: b81508cb60f3dd4da7d8c5d3b7fee04c1bcf7806 -> e856677ad2ab2d57ea076030a39f620865345d43
+
+ZERO narratorRegisterReview measures at most three nonoverlapping 0.8s excerpts per scene, maximum three dark narrator scenes per export. Actual fitted mono PCM, natural-speed complete source window, original band-limited resampler and YIN-style pitch tracker. Minimum periodic evidence and bounded interquartile ratio, >=180 Hz heuristic warning only; not emotion, identity, naturalness, retry authority or guaranteed perceptual pitch. No PCM, playback, archive, timing, provider or signature changes. Existing masterAudioHeadroom kept. Source tests 5/5 rerun native Node 22.16 on the exact local source subset; controlled synthetic PCM, six sample rates and alias suppression. Strict isolated TypeScript rerun passed. Full app build, actual renderer, listening, physical iPhone and provider availability remain unverified. Exact five program/test blobs verified. No costs, new dependency, trial, AGPL, new infrastructure, Action, weights or deployment.
+
+Pending checkpoint's historical report and weaker inventory consolidated into this record and existing complete path/hash inventory, rather than duplicated.

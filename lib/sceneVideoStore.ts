@@ -186,6 +186,24 @@ async function loadLocally(projectId: string, sceneId: string): Promise<Blob | n
   }
 }
 
+/** Read only the key, including corrupt or legacy records. Unknown storage
+ * state is an error, not proof that the local scene has no video. */
+export async function hasLocalSceneVideoRecord(projectId: string, sceneId: string): Promise<boolean> {
+  if (!projectId || !sceneId) throw new Error('Projekt oder Szene fehlt.');
+  const db = await openMediaDb();
+  try {
+    return await new Promise<boolean>((resolve, reject) => {
+      const tx = db.transaction(STORE_NAME, 'readonly');
+      const request = tx.objectStore(STORE_NAME).getKey(clipKey(projectId, sceneId));
+      request.onsuccess = () => resolve(request.result !== undefined);
+      request.onerror = () => reject(request.error || new Error('Lokaler Archivstatus konnte nicht geprüft werden.'));
+      tx.onabort = () => reject(tx.error || new Error('Lokale Archivprüfung abgebrochen.'));
+    });
+  } finally {
+    db.close();
+  }
+}
+
 /** PostgreSQL is the cross-device source of truth; IndexedDB is only an offline fallback. */
 export async function loadSceneVideoClip(projectId: string, sceneId: string): Promise<Blob | null> {
   if (!projectId || !sceneId) return null;

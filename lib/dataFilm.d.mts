@@ -1,0 +1,10 @@
+export type DataGraphic = { kind: 'route'; items: {label:string;lat:number;lon:number}[] } | { kind: 'bars'; items: {label:string;value:number}[] };
+export const DATA_FILM_HEADER: string;
+export const DATA_FILM_EXAMPLE: string;
+export function isDataFilmIdea(idea:unknown): boolean;
+export function normalizeGraphic(graphic:unknown): DataGraphic;
+export function parseDataFilmIdea(idea:string,durationSec:number): {title:string;format:'9:16'|'16:9';resolution:'720p'|'1080p'|null;shots:{graphic:DataGraphic;narration:string;durationSec:number}[]}|undefined;
+export function graphicCue(graphic:DataGraphic):string;
+export function readGraphicCue(context:unknown):DataGraphic|undefined;
+export function routeGeometry(graphic:Extract<DataGraphic,{kind:'route'}>): {points:{lon:number;lat:number;distance:number}[];markers:{label:string;lon:number;lat:number;distance:number}[];distance:number;minLon:number;maxLon:number;minLat:number;maxLat:number};
+export function routeAt(geometry:ReturnType<typeof routeGeometry>,progress:number): {lon:number;lat:number;distance:number;index:number};

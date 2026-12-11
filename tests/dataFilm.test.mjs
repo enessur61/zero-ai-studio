@@ -1,0 +1,105 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { DATA_FILM_EXAMPLE, parseDataFilmIdea, graphicCue, readGraphicCue, routeGeometry, routeAt } from '../lib/dataFilm.mjs';
+import { drawDataFilmGraphic } from '../lib/dataFilmGraphics.mjs';
+import { buildOfflineFilmDraft, resolveFilmDirectorDraft } from '../server/offlineFilmDraft.ts';
+import { drawProceduralScene } from '../lib/proceduralMotion.ts';
+import { resolveProductionSpecification } from '../lib/productionSpecification.ts';
+import { applyFilmStyle, detectFilmStyleIntent } from '../lib/filmStyleIntent.ts';
+
+function canvas() {
+  const calls=[],stack=[];
+  const ctx={globalAlpha:.65,fillStyle:'initial',strokeStyle:'initial',font:'initial',textAlign:'left',textBaseline:'top',
+    save(){stack.push({globalAlpha:this.globalAlpha,fillStyle:this.fillStyle,strokeStyle:this.strokeStyle,font:this.font,textAlign:this.textAlign,textBaseline:this.textBaseline});},
+    restore(){assert.ok(stack.length);Object.assign(this,stack.pop());},
+  };
+  for(const name of ['fillRect','moveTo','lineTo','arc','rect','fillText','beginPath','closePath','clip','fill','stroke']){
+    ctx[name]=(...args)=>{for(const a of args)if(typeof a==='number')assert.ok(Number.isFinite(a));calls.push([name,...args]);};
+  }
+  return {ctx,calls,stack};
+}
+test('exact explicit offline production draft preserves input order, figures and narrator without generic story invention',async()=>{
+  const idea=DATA_FILM_EXAMPLE+'\nErzähler: Diese drei Zahlen sind Beispieldaten.';
+  const plan=parseDataFilmIdea(idea,21);
+  assert.deepEqual(plan.shots.map(s=>s.durationSec),[11,10]);
+  assert.equal(plan.shots[0].narration,'');
+  assert.equal(plan.shots[1].narration,'Diese drei Zahlen sind Beispieldaten.');
+  const input={idea,genre:'Dokumentarfilm',targetDurationSec:21};
+  const draft=buildOfflineFilmDraft(input);
+  assert.equal(draft.title,plan.title);
+  assert.deepEqual(draft.scenes.map(s=>s.durationSec),[11,10]);
+  assert.deepEqual(draft.scenes.map(s=>s.characterIds),[[],[]]);
+  assert.deepEqual(draft.scenes.map(s=>s.narrationText),['','Diese drei Zahlen sind Beispieldaten.']);
+  assert.ok(draft.scenes.every(s=>s.imagePrompt===''&&s.soundCue===''&&s.cameraMovement==='Statisch'));
+  assert.deepEqual(draft.scenes.map(s=>readGraphicCue(s.videoPrompt)),plan.shots.map(s=>s.graphic));
+  const style=detectFilmStyleIntent('Dokumentarfilm');
+  for(const scene of draft.scenes)assert.deepEqual(readGraphicCue(applyFilmStyle(scene,style).videoPrompt),readGraphicCue(scene.videoPrompt));
+  assert.throws(()=>buildOfflineFilmDraft({...input,fullClipMode:true}),/Storyboard/);
+  let external=0;
+  const provider=async()=>{external++;throw Error('No external request');};
+  assert.deepEqual((await resolveFilmDirectorDraft(input,true,provider)).draft,draft);
+  await assert.rejects(resolveFilmDirectorDraft(input,false,provider),/Storyboard/);
+  await assert.rejects(resolveFilmDirectorDraft({...input,fullClipMode:true},true,provider),/Storyboard/);
+  assert.equal(external,0);
+});
+test('structured values and spoken text cannot silently change export instructions',()=>{
+  const idea=DATA_FILM_EXAMPLE.replace('Titel: Reise und Beispieldaten','Titel: Reise und Beispieldaten\nFormat: 16:9\nAuflösung: 1080p')+'\nErzähler: Eine Grafik zeigt 120 Sekunden; das ist kein Exportauftrag.';
+  const spec=resolveProductionSpecification(idea,21);
+  assert.equal(spec.durationSec,21);assert.equal(spec.aspectRatio,'16:9');assert.equal(spec.requestedResolution,'1080p');
+  assert.equal(resolveProductionSpecification(DATA_FILM_EXAMPLE,20).aspectRatio,'9:16');
+});
+test('invalid input fails without silently inventing or truncating data',()=>{
+  for(const bad of [
+    'Kartenroute: A@91,0 | B@0,0','Kartenroute: A@0,0 | B@0,180',
+    'Kartenroute: A@0,0 | B@0,0','Kartenroute: A@0,0 | A@1,1',
+    'Balkendiagramm: A=NaN | B=1','Balkendiagramm: A=1e6 | B=2',
+    'Balkendiagramm: A=2','Balkendiagramm: A=1 | a=2','Balkendiagramm: A=10000000000 | B=2',
+    'Balkendiagramm: A=2 | B=3\nErzähler: Text\nErzähler: Zweiter Text',
+    'Format: 1:1\nBalkendiagramm: A=1 | B=2','Auflösung: 2160p\nBalkendiagramm: A=1 | B=2',
+    'Unbekannt: A=1 | B=2',
+  ])assert.throws(()=>parseDataFilmIdea('ZERO DATENFILM\n'+bad,20));
+  assert.equal(parseDataFilmIdea('Ein Film über Kartenroute und Balkendiagramm',20),undefined);
+  assert.throws(()=>parseDataFilmIdea('ZERO DATENFILM\n'+Array(5).fill('Balkendiagramm: A=1 | B=2').join('\n'),20));
+  assert.throws(()=>readGraphicCue('ZERO-GRAFIK: {"kind":"bars","items":[]}'));
+  assert.throws(()=>readGraphicCue('ZERO-GRAFIK: broken'));
+});
+test('original great-circle interpolation supports short regional and dateline routes; elapsed path is monotone',()=>{
+  for(const idea of ['Kartenroute: Stuttgart@48.78,9.18 | Berlin@52.52,13.405','Kartenroute: A@20,179 | B@21,-179 | C@22,-177']){
+    const g=parseDataFilmIdea('ZERO DATENFILM\n'+idea,20).shots[0].graphic;
+    const route=routeGeometry(g);
+    assert.ok(route.maxLon-route.minLon<10);
+    let prior=-1;
+    for(let i=0;i<=100;i++){
+      const point=routeAt(route,i/100);
+      assert.ok(point.distance>=prior&&Number.isFinite(point.lon)&&Number.isFinite(point.lat));
+      prior=point.distance;
+    }
+    assert.equal(routeAt(route,0).distance,0);
+    assert.equal(routeAt(route,1).distance,route.distance);
+    assert.ok(Math.abs(routeAt(route,1).lat-g.items.at(-1).lat)<1e-7);
+  }
+});
+test('actual local renderer draws geographic land, route and signed chart with exact labels in both formats',()=>{
+  const map=parseDataFilmIdea(DATA_FILM_EXAMPLE,20).shots[0].graphic;
+  const chart=parseDataFilmIdea('ZERO DATENFILM\nBalkendiagramm: A=-12.5 | B=0 | C=18.25',20).shots[0].graphic;
+  for(const [w,h] of [[1080,1920],[1920,1080]]){
+    const c=canvas();const original=c.ctx.globalAlpha;
+    assert.equal(drawDataFilmGraphic(c.ctx,w,h,.4,'Karte',graphicCue(map)),true);
+    assert.equal(c.stack.length,0);assert.equal(c.ctx.globalAlpha,original);assert.equal(c.ctx.fillStyle,'initial');
+    assert.ok(c.calls.filter(x=>x[0]==='lineTo').length>100);
+    assert.ok(c.calls.some(x=>x[0]==='fillText'&&x[1]==='Stuttgart → Berlin'));
+    assert.ok(c.calls.some(x=>x[0]==='fillText'&&x[1]==='Kartendaten: Natural Earth'));
+    const a=canvas(),b=canvas(),context=graphicCue(chart);
+    for(const [f,p] of [[a,0],[b,1]])drawDataFilmGraphic(f.ctx,w,h,p,'Daten',context);
+    const barRects=c=>c.calls.filter(x=>x[0]==='fillRect').slice(1);
+    assert.equal(barRects(a).length,3);assert.equal(barRects(b).length,3);
+    assert.ok(barRects(a).every(x=>x[3]===0));
+    assert.ok(barRects(b)[0][3]>0&&barRects(b)[1][3]===0&&barRects(b)[2][3]>0);
+    assert.ok(b.calls.some(x=>x[0]==='fillText'&&x[1]==='-12,5'));
+    assert.ok(b.calls.some(x=>x[0]==='fillText'&&x[1]==='18,25'));
+    const local=canvas();
+    drawProceduralScene({ctx:local.ctx,width:w,height:h,progress:1,title:'Daten',sceneIndex:0,actionContext:context});
+    assert.deepEqual(local.calls,b.calls);assert.equal(local.stack.length,0);
+  }
+  const empty=canvas();assert.equal(drawDataFilmGraphic(empty.ctx,1080,1920,0,'Normal','Keine Grafik'),false);assert.equal(empty.calls.length,0);
+});

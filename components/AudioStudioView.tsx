@@ -1,11 +1,21 @@
-import { useRef, useState } from 'react';
+import { useGoalHandoff, type GoalHandoff } from '../src/zero/workspace/useGoalHandoff.ts';
+import { synthesizeAutomaticThorsten } from '../lib/intelligentModelRouter.ts';
+import { useStudioDraft } from '../lib/useStudioDraft.ts';
+import { useEffect, useRef, useState } from 'react';
 import { Check, Download, FolderPlus, Loader2, Mic, Square, Upload, Volume2 } from 'lucide-react';
-import { apiRequest } from '../lib/api.ts';
+import { apiRequest, requestPiperVoiceover } from '../lib/api.ts';
+import { synthesizeLocalNarration } from '../lib/localNarration.ts';
+import { synthesizeDevicePiper, synthesizeCachedDevicePiper, hasVerifiedDevicePiperCache } from '../lib/devicePiper.ts';
+import { spokenGermanText } from '../lib/sceneSpeech.ts';
+import { resolveAudioModelId } from '../lib/audioModelMetadata.ts';
 import {
   isNativeIOSCoreMLAvailable,
+  pickNativeIOSAudio,
+  runNativeIOSDiagnostics,
   runNativeIOSSynthesize,
+  runNativeIOSTranscribe,
 } from '../lib/iosCoreMLBridge.ts';
-import type { StudioProject } from '../types/zero.ts';
+import type { ProjectAsset, StudioProject } from '../types/zero.ts';
 
 interface SpeechRecognitionInstance {
   lang: string;
@@ -19,23 +29,30 @@ interface SpeechRecognitionInstance {
 }
 
 interface AudioStudioViewProps {
+  goalHandoff?: GoalHandoff;
   projects: StudioProject[];
   onProjectUpdated: (p: StudioProject) => void;
+  assetToLoad?: ProjectAsset | null;
+  onAudioAssetLoaded?: () => void;
 }
 
-export function AudioStudioView({ projects, onProjectUpdated }: AudioStudioViewProps) {
-  const [text, setText] = useState(
+export function AudioStudioView({ projects, onProjectUpdated, assetToLoad, onAudioAssetLoaded, goalHandoff }: AudioStudioViewProps) {
+  const [text, setText] = useStudioDraft<string>('audio-text',
     'Nichts im Rauschen passiert ohne Grund. Bei exakt vierhundertdreißig Hertz löste sich die Verzerrung.'
   );
   const [voiceName, setVoiceName] = useState<'Kore' | 'Puck' | 'Charon' | 'Fenrir' | 'Zephyr'>(
     'Kore'
   );
-  const [style, setStyle] = useState('Ruhige, cinematische deutsche Thriller-Erzählstimme');
-  const [expressive, setExpressive] = useState(false);
+  const [style, setStyle] = useStudioDraft<string>('audio-style', 'Ruhige, cinematische deutsche Thriller-Erzählstimme');
+  const [expressive, setExpressive] = useStudioDraft<boolean>('audio-expressive', false);
+  const [autoVoice, setAutoVoice] = useStudioDraft<boolean>('audio-auto-voice', true);
   const [ttsLoading, setTtsLoading] = useState(false);
   const [audioUrl, setAudioUrl] = useState<string | null>(null);
+  // Keep the text belonging to the current recording, not the editable draft.
+  const [audioSourceText, setAudioSourceText] = useState<string | undefined>();
   const [audioModelId, setAudioModelId] = useState('gemini-3.8-flash-lite-tts');
   const [audioVoiceLabel, setAudioVoiceLabel] = useState('Kore');
+  const [voiceRouteNotice, setVoiceRouteNotice] = useState('');
   const [ttsError, setTtsError] = useState<string | null>(null);
   const [targetProjectId, setTargetProjectId] = useState(projects[0]?.id ?? '');
   const [savingAudio, setSavingAudio] = useState(false);
@@ -53,18 +70,68 @@ export function AudioStudioView({ projects, onProjectUpdated }: AudioStudioViewP
   const chunksRef = useRef<BlobPart[]>([]);
   const nativeIOSActive = isNativeIOSCoreMLAvailable();
 
+  useEffect(() => {
+    if (!assetToLoad || assetToLoad.type !== 'audio') return;
+    const match = /^Voiceover \(([^)]+)\):\s*(.*)$/.exec(assetToLoad.title);
+    setAudioUrl(assetToLoad.url);
+    setAudioSourceText(assetToLoad.sourceText);
+    setAudioVoiceLabel(assetToLoad.voiceLabel || 'Unbekannte Stimme');
+    setAudioModelId(assetToLoad.modelId);
+    setTtsError(null);
+    setSavedAudioMsg(null);
+    if (typeof assetToLoad.sourceText === 'string' && assetToLoad.sourceText.length <= 5000) {
+      setText(assetToLoad.sourceText);
+    }
+    if (typeof assetToLoad.voiceLabel === 'string') setAudioVoiceLabel(assetToLoad.voiceLabel);
+    if (match) {
+      const restoredVoice = match[1];
+      if (['Kore', 'Puck', 'Charon', 'Fenrir', 'Zephyr'].includes(restoredVoice)) {
+        setVoiceName(restoredVoice as typeof voiceName);
+      }
+      setAudioVoiceLabel(restoredVoice);
+      if (!assetToLoad.sourceText && match[2]) setText(match[2]);
+    }
+    onAudioAssetLoaded?.();
+  }, [assetToLoad, onAudioAssetLoaded]);
+
+  useGoalHandoff(goalHandoff, setText, !assetToLoad && !ttsLoading && !recording && !dictating && !transcribing && !savingAudio);
+
   async function handleGenerateTts(e: React.FormEvent) {
     e.preventDefault();
     if (!text.trim() || ttsLoading) return;
     setTtsLoading(true);
     setTtsError(null);
+    setVoiceRouteNotice('');
     try {
-      const data = await apiRequest<{ audioDataUrl: string }>('/api/audio/tts', {
+      if (autoVoice) {
+        let piperStatus: unknown;
+        try {
+          const status = await apiRequest<{ status: string }>('/api/audio/tts/piper/status', { signal: AbortSignal.timeout(8000) });
+          piperStatus = status.status;
+        } catch { /* Local device may still work. */ }
+        const spoken = spokenGermanText(text);
+        const workerReady = piperStatus === 'loaded' || piperStatus === 'cached';
+        const deviceReady = !workerReady && await hasVerifiedDevicePiperCache();
+        const { recording: data, engine, switched } = await synthesizeAutomaticThorsten(
+          piperStatus, deviceReady, spoken,
+          { device: synthesizeCachedDevicePiper, piper: requestPiperVoiceover },
+        );
+        setVoiceRouteNotice(switched ? 'Lokale Vorbereitung fehlgeschlagen: dieselbe Thorsten-Stimme auf dem eigenen Piper-Worker.' : engine === 'device' ? 'ZERO AUTO: Thorsten lokal.' : 'ZERO AUTO: eigener Piper-Worker.');
+        setAudioUrl(data.audioDataUrl);
+        setAudioSourceText(text);
+        setSavedAudioMsg(null);
+        setAudioModelId(resolveAudioModelId(data.modelUsed, 'piper-tts-de-worker'));
+        setAudioVoiceLabel('Thorsten CC0 · Deutsch');
+        return;
+      }
+      const data = await apiRequest<{ audioDataUrl: string; modelUsed?: string }>('/api/audio/tts', {
         method: 'POST',
         body: JSON.stringify({ text, voiceName, style, expressive }),
       });
       setAudioUrl(data.audioDataUrl);
-      setAudioModelId(expressive ? 'gemini-3.8-flash-tts' : 'gemini-3.8-flash-lite-tts');
+      setAudioSourceText(text);
+      setSavedAudioMsg(null);
+      setAudioModelId(resolveAudioModelId(data.modelUsed, expressive ? 'gemini-3.8-flash-tts' : 'gemini-3.8-flash-lite-tts'));
       setAudioVoiceLabel(voiceName);
     } catch (err) {
       setTtsError(err instanceof Error ? err.message : 'TTS fehlgeschlagen');
@@ -73,23 +140,22 @@ export function AudioStudioView({ projects, onProjectUpdated }: AudioStudioViewP
     }
   }
 
-  async function handleGeneratePiperTts() {
+  async function handleGenerateGermanWav(engine: 'device' | 'local' | 'piper') {
     if (!text.trim() || ttsLoading) return;
     setTtsLoading(true);
     setTtsError(null);
     try {
-      const data = await apiRequest<{ audioDataUrl: string; modelUsed: string }>('/api/audio/tts/piper', {
-        method: 'POST',
-        body: JSON.stringify({ text, speed: 0.96 }),
-      });
+      const synthesize = engine === 'device' ? synthesizeDevicePiper : engine === 'local' ? synthesizeLocalNarration : requestPiperVoiceover;
+      const data = await synthesize(spokenGermanText(text));
       setAudioUrl(data.audioDataUrl);
-      setAudioModelId('piper-tts-de-worker');
-      setAudioVoiceLabel('Thorsten Deutsch');
+      setAudioSourceText(text);
+      setAudioModelId(resolveAudioModelId(data.modelUsed, engine === 'local' ? 'espeak-ng' : 'piper-tts-de-worker'));
+      setAudioVoiceLabel(engine === 'local' ? 'eSpeak NG · Deutsch' : 'Thorsten CC0 · Deutsch');
       setSavedAudioMsg(null);
     } catch (err) {
       setTtsError(err instanceof Error
         ? err.message
-        : 'Piper-WAV konnte nicht erstellt werden. Verbinde den eigenen ZERO-Worker.');
+        : 'Die WAV-Datei konnte nicht erstellt werden.');
     } finally {
       setTtsLoading(false);
     }
@@ -110,6 +176,10 @@ export function AudioStudioView({ projects, onProjectUpdated }: AudioStudioViewP
   }
 
   async function handleNativeIOSAudio(modelId: 'piper-tts-de' | 'kokoro-82m') {
+    if (modelId === 'piper-tts-de') {
+      setTtsError('Piper auf iOS ist derzeit deaktiviert: ONNX Runtime und eSpeak-ng sind noch nicht in das App-Target integriert.');
+      return;
+    }
     if (!text.trim() || ttsLoading) return;
     setTtsLoading(true);
     setTtsError(null);
@@ -117,6 +187,10 @@ export function AudioStudioView({ projects, onProjectUpdated }: AudioStudioViewP
       const res = await runNativeIOSSynthesize({ modelId, text, voiceName });
       if (res.audioDataUrl) {
         setAudioUrl(res.audioDataUrl);
+        setAudioSourceText(text);
+        setAudioModelId(modelId);
+        setAudioVoiceLabel(voiceName);
+        setSavedAudioMsg(null);
       }
     } catch (err) {
       setTtsError(err instanceof Error ? err.message : 'Nativer iOS TTS fehlgeschlagen');
@@ -165,6 +239,45 @@ export function AudioStudioView({ projects, onProjectUpdated }: AudioStudioViewP
     recognitionRef.current = rec;
     rec.start();
     setDictating(true);
+  }
+
+  async function handleNativeIOSAudioImport() {
+    if (!nativeIOSActive || transcribing) return;
+    setTranscribing(true);
+    setTranscribeError(null);
+    setTranscriptSrt(null);
+    try {
+      // Diagnostics are local-only. Never fall back to a provider when Whisper is absent.
+      const diagnostics = await runNativeIOSDiagnostics('whisper-cpp-small');
+      if (diagnostics.available !== true) {
+        const detail = diagnostics.availabilityReason || diagnostics.status || diagnostics.runtime;
+        throw new Error(
+          detail
+            ? `Lokale Whisper-Transkription ist nicht verfügbar: ${detail}`
+            : 'Lokale Whisper-Transkription ist nicht verfügbar. Runtime und Modellgewichte fehlen oder sind nicht vollständig.'
+        );
+      }
+
+      const selection = await pickNativeIOSAudio();
+      if (!selection.importId) {
+        throw new Error('Der native Dateiauswahldialog hat keine gültige Audio-Import-ID geliefert.');
+      }
+      const result = await runNativeIOSTranscribe({
+        importId: selection.importId,
+        language: 'de',
+      });
+      if (typeof result.text !== 'string' || !result.text.trim()) {
+        throw new Error('Die lokale Whisper-Runtime hat kein Transkript zurückgegeben.');
+      }
+      setTranscript(result.text);
+      setTranscriptSrt(result.srt ?? null);
+    } catch (err) {
+      setTranscribeError(
+        err instanceof Error ? err.message : 'Lokaler iOS-Audioimport oder Whisper-Transkription fehlgeschlagen.'
+      );
+    } finally {
+      setTranscribing(false);
+    }
   }
 
   async function sendAudioForTranscription(dataUrl: string) {
@@ -258,7 +371,7 @@ export function AudioStudioView({ projects, onProjectUpdated }: AudioStudioViewP
   }
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-4 sm:space-y-6">
       <div>
         <h1 className="text-2xl font-semibold text-white">ZERO AUDIO STUDIO</h1>
         <p className="text-xs text-slate-400 mt-1">
@@ -266,20 +379,21 @@ export function AudioStudioView({ projects, onProjectUpdated }: AudioStudioViewP
         </p>
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-3 sm:gap-6">
         {/* TTS */}
         <form
           onSubmit={handleGenerateTts}
-          className="bg-[#11151E] border border-white/[0.08] rounded-2xl p-5 space-y-4"
+          className="bg-[#11151E] border border-white/[0.08] rounded-2xl p-3 sm:p-5 space-y-4"
         >
           <h2 className="text-base font-semibold text-white">Text-to-Speech & Voiceover</h2>
+          {autoVoice && <p className="text-xs text-slate-400">AUTO wählt den geprüften eigenen Piper-Worker oder den vorhandenen lokalen Thorsten-Modellcache. Keine automatischen Modell-Downloads. Individuelle Gemini-Stimmen, mehrsprachige Texte und Regieanweisungen benötigen die ausdrückliche Gemini-Auswahl.</p>}
 
           <textarea
             rows={4}
             value={text}
             onChange={(e) => setText(e.target.value)}
             placeholder="Deutschen oder mehrsprachigen Sprechertext eingeben..."
-            className="w-full bg-[#090B10] border border-white/[0.1] rounded-xl p-3.5 text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-[#2563EB]"
+            className="w-full bg-[#090B10] border border-white/[0.1] rounded-xl p-3.5 text-base sm:text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-[#2563EB]"
           />
 
           <div className="grid grid-cols-2 gap-3">
@@ -287,8 +401,9 @@ export function AudioStudioView({ projects, onProjectUpdated }: AudioStudioViewP
               <label className="text-xs text-slate-400 block mb-1">Stimmenprofil</label>
               <select
                 value={voiceName}
+                disabled={autoVoice || ttsLoading}
                 onChange={(e) => setVoiceName(e.target.value as typeof voiceName)}
-                className="w-full min-h-[42px] bg-[#090B10] border border-white/[0.1] rounded-xl px-3 text-xs text-white"
+                className="w-full min-h-[44px] bg-[#090B10] border border-white/[0.1] rounded-xl px-3 text-base sm:text-xs text-white"
               >
                 <option value="Kore">Kore (Klar & Präzise)</option>
                 <option value="Charon">Charon (Tief & Ruhig)</option>
@@ -301,10 +416,12 @@ export function AudioStudioView({ projects, onProjectUpdated }: AudioStudioViewP
             <div>
               <label className="text-xs text-slate-400 block mb-1">Modell</label>
               <select
-                value={expressive ? 'flash' : 'lite'}
-                onChange={(e) => setExpressive(e.target.value === 'flash')}
-                className="w-full min-h-[42px] bg-[#090B10] border border-white/[0.1] rounded-xl px-3 text-xs text-white"
+                value={autoVoice ? 'auto' : expressive ? 'flash' : 'lite'}
+                disabled={ttsLoading}
+                onChange={(e) => { setAutoVoice(e.target.value === 'auto'); setExpressive(e.target.value === 'flash'); }}
+                className="w-full min-h-[44px] bg-[#090B10] border border-white/[0.1] rounded-xl px-3 text-base sm:text-xs text-white"
               >
+                <option value="auto">ZERO AUTO · deutsche Thorsten-Stimme</option>
                 <option value="lite">Gemini 3.8 Flash Lite TTS (Free Tier · API-Key)</option>
                 <option value="flash">Gemini 3.8 Flash TTS Regie (Free Tier · API-Key)</option>
               </select>
@@ -317,10 +434,11 @@ export function AudioStudioView({ projects, onProjectUpdated }: AudioStudioViewP
               type="text"
               value={style}
               onChange={(e) => setStyle(e.target.value)}
-              className="w-full min-h-[42px] bg-[#090B10] border border-white/[0.1] rounded-xl px-3 text-xs text-white"
+              className="w-full min-h-[44px] bg-[#090B10] border border-white/[0.1] rounded-xl px-3 text-base sm:text-xs text-white"
             />
           </div>
 
+          {voiceRouteNotice && <p role="status" className="text-xs text-slate-300">{voiceRouteNotice}</p>}
           {ttsError && (
             <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-xs text-rose-300">
               {ttsError}
@@ -331,10 +449,10 @@ export function AudioStudioView({ projects, onProjectUpdated }: AudioStudioViewP
             <button
               type="submit"
               disabled={ttsLoading || !text.trim()}
-              className="flex-1 min-h-[44px] px-4 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] disabled:opacity-50 text-white text-sm font-medium inline-flex items-center justify-center gap-2 whitespace-nowrap"
+              className="flex-1 min-h-[48px] px-4 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] disabled:opacity-50 text-white text-sm font-medium inline-flex items-center justify-center gap-2 whitespace-nowrap"
             >
               {ttsLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Volume2 className="w-4 h-4" />}
-              Gemini WAV (Free Tier · eigener API-Key)
+              {autoVoice ? 'ZERO AUTO · deutsche WAV' : 'Gemini WAV (Free Tier · eigener API-Key)'}
             </button>
 
             <button
@@ -347,7 +465,25 @@ export function AudioStudioView({ projects, onProjectUpdated }: AudioStudioViewP
 
             <button
               type="button"
-              onClick={() => void handleGeneratePiperTts()}
+              onClick={() => void handleGenerateGermanWav('local')}
+              disabled={ttsLoading || !text.trim()}
+              className="min-h-[44px] px-3.5 rounded-xl bg-white/[0.06] hover:bg-white/[0.1] border border-white/[0.08] disabled:opacity-50 text-xs font-medium text-white"
+            >
+              Deutsch als WAV · offline (synthetisch)
+            </button>
+
+            <button
+              type="button"
+              onClick={() => void handleGenerateGermanWav('device')}
+              disabled={ttsLoading || !text.trim()}
+              className="min-h-[44px] px-3.5 rounded-xl bg-teal-500/15 border border-teal-500/30 disabled:opacity-50 text-xs font-medium text-teal-300"
+            >
+              Thorsten CC0 als WAV · auf diesem Gerät
+            </button>
+
+            <button
+              type="button"
+              onClick={() => void handleGenerateGermanWav('piper')}
               disabled={ttsLoading || !text.trim()}
               className="min-h-[44px] px-3.5 rounded-xl bg-teal-500/15 hover:bg-teal-500/25 border border-teal-500/30 disabled:opacity-50 text-xs font-medium text-teal-300 whitespace-nowrap"
             >
@@ -356,13 +492,9 @@ export function AudioStudioView({ projects, onProjectUpdated }: AudioStudioViewP
             </button>
 
             {nativeIOSActive && (
-              <button
-                type="button"
-                onClick={() => void handleNativeIOSAudio('piper-tts-de')}
-                className="min-h-[44px] px-3.5 rounded-xl bg-teal-500/15 hover:bg-teal-500/25 border border-teal-500/30 text-xs font-medium text-teal-300 whitespace-nowrap"
-              >
-                Piper ONNX (iOS Lokal)
-              </button>
+              <span className="min-h-[44px] px-3.5 rounded-xl border border-amber-500/20 text-xs text-amber-300 inline-flex items-center">
+                Piper iOS: nicht verfügbar (Runtime fehlt)
+              </span>
             )}
           </div>
 
@@ -373,7 +505,7 @@ export function AudioStudioView({ projects, onProjectUpdated }: AudioStudioViewP
                 <a
                   href={audioUrl}
                   download={`zero-voice-${audioVoiceLabel.toLowerCase().replace(/[^a-z0-9-]+/g, '-')}.wav`}
-                  className="min-h-[40px] px-3.5 rounded-xl bg-[#090B10] border border-white/[0.1] text-xs text-slate-200 inline-flex items-center gap-1.5"
+                  className="min-h-[44px] px-3.5 rounded-xl bg-[#090B10] border border-white/[0.1] text-xs text-slate-200 inline-flex items-center gap-1.5"
                 >
                   <Download className="w-3.5 h-3.5" />
                   WAV herunterladen
@@ -381,11 +513,15 @@ export function AudioStudioView({ projects, onProjectUpdated }: AudioStudioViewP
                 {projects.length > 0 && (
                   <>
                     <select
-                      value={targetProjectId || projects[0]?.id || ''}
-                      onChange={(e) => setTargetProjectId(e.target.value)}
-                      className="min-h-[40px] bg-[#090B10] border border-white/[0.1] rounded-xl px-2.5 text-xs text-slate-200"
+                      value={(projects.some((p) => p.id === targetProjectId) ? targetProjectId : '') || ''}
+                      onChange={(e) => {
+                        setTargetProjectId(e.target.value);
+                        setSavedAudioMsg(null);
+                      }}
+                      className="min-h-[44px] bg-[#090B10] border border-white/[0.1] rounded-xl px-2.5 text-xs text-slate-200"
                     >
-                      {projects.map((p) => (
+                      <option value="">Projekt auswählen</option>
+                    {projects.map((p) => (
                         <option key={p.id} value={p.id}>
                           {p.title}
                         </option>
@@ -395,10 +531,11 @@ export function AudioStudioView({ projects, onProjectUpdated }: AudioStudioViewP
                       type="button"
                       disabled={savingAudio}
                       onClick={async () => {
-                        const pid = targetProjectId || projects[0]?.id;
+                        const pid = (projects.some((p) => p.id === targetProjectId) ? targetProjectId : '');
                         if (!pid || !audioUrl) return;
                         setSavingAudio(true);
                         setSavedAudioMsg(null);
+                        setTtsError(null);
                         try {
                           const res = await apiRequest<{ project: StudioProject }>(
                             `/api/projects/${pid}/assets`,
@@ -406,9 +543,11 @@ export function AudioStudioView({ projects, onProjectUpdated }: AudioStudioViewP
                               method: 'POST',
                               body: JSON.stringify({
                                 type: 'audio',
-                                title: `Voiceover (${audioVoiceLabel}): ${text.slice(0, 36)}`,
+                                title: `Voiceover (${audioVoiceLabel}): ${(audioSourceText || 'Aufnahme').slice(0, 36)}`,
                                 url: audioUrl,
                                 modelId: audioModelId,
+                                sourceText: audioSourceText && audioSourceText.length <= 5000 ? audioSourceText : undefined,
+                                voiceLabel: audioVoiceLabel.slice(0, 100),
                               }),
                             }
                           );
@@ -420,7 +559,7 @@ export function AudioStudioView({ projects, onProjectUpdated }: AudioStudioViewP
                           setSavingAudio(false);
                         }
                       }}
-                      className="min-h-[40px] px-3.5 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-xs font-medium text-white inline-flex items-center gap-1.5"
+                      className="min-h-[44px] px-3.5 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-xs font-medium text-white inline-flex items-center gap-1.5"
                     >
                       {savingAudio ? (
                         <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -442,7 +581,7 @@ export function AudioStudioView({ projects, onProjectUpdated }: AudioStudioViewP
         </form>
 
         {/* STT & Subtitles */}
-        <div className="bg-[#11151E] border border-white/[0.08] rounded-2xl p-5 space-y-4">
+        <div className="bg-[#11151E] border border-white/[0.08] rounded-2xl p-3 sm:p-5 space-y-4">
           <h2 className="text-base font-semibold text-white">
             Spracherkennung & Transkript
           </h2>
@@ -463,6 +602,16 @@ export function AudioStudioView({ projects, onProjectUpdated }: AudioStudioViewP
               {recording ? 'Aufnahme stoppen' : 'Mikrofon aufnehmen'}
             </button>
 
+            {nativeIOSActive && (
+              <button
+                type="button"
+                onClick={() => void handleNativeIOSAudioImport()}
+                disabled={transcribing}
+                className="min-h-[44px] px-3.5 rounded-xl border border-teal-500/30 bg-teal-500/10 text-xs font-medium text-teal-200 disabled:opacity-50 whitespace-nowrap"
+              >
+                Native iOS-Dateiimport · lokal
+              </button>
+            )}
             <button
               type="button"
               onClick={handleToggleLocalDictation}
@@ -513,7 +662,7 @@ export function AudioStudioView({ projects, onProjectUpdated }: AudioStudioViewP
                   anchor.click();
                   URL.revokeObjectURL(url);
                 }}
-                className="min-h-[40px] rounded-xl bg-[#2563EB] px-3.5 text-xs font-medium text-white inline-flex items-center gap-2"
+                className="min-h-[44px] rounded-xl bg-[#2563EB] px-3.5 text-xs font-medium text-white inline-flex items-center gap-2"
               >
                 <Download className="h-3.5 w-3.5" />
                 SRT herunterladen

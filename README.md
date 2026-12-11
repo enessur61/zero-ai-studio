@@ -59,6 +59,16 @@ Laufzeitdaten und Backups werden zur Laufzeit erzeugt und gehören nicht in Git.
 
 ZERO AI STUDIO ist als installierbare PWA vorbereitet. Öffne die veröffentlichte HTTPS-Adresse in Safari auf dem iPhone, tippe auf **Teilen → Zum Home-Bildschirm** und bestätige. Die App-Shell kann danach offline angezeigt werden; private API-Daten, Projekte, Chats und Memory werden ausdrücklich nicht im Service Worker zwischengespeichert. KI-Funktionen benötigen weiterhin eine Serververbindung.
 
+### iPhone-first TikTok-Produktion
+
+Das iPhone 16 Pro Max ist die vorgesehene Bedien- und Produktionszentrale: Drehbuch und Episodenplanung, Szenenfreigabe, Warteschlange, Fortschritt, Vorschau, manuelle Korrekturen und MP4-Export müssen über die PWA bzw. die native WKWebView-App bedienbar sein. Die Web-App darf für lange Produktionen nicht voraussetzen, dass Safari dauerhaft im Vordergrund bleibt; langlebige Jobs laufen serverseitig und werden nach Wiederöffnung anhand ihres persistenten Status fortgesetzt.
+
+Die lokale Browser-Compositor-Engine rendert aus verfügbaren Bild-/Videoclips, Voiceover, optionaler Audiospur und Untertiteln ein 9:16-Master. Auf iOS müssen Codec-/MediaRecorder-Unterstützung, Audio-Mix, Speicherplatz, Hintergrundverhalten und Download/Teilen auf einem echten iPhone getestet werden. Ein erfolgreicher Desktop-Build ist kein Nachweis für iPhone-Exportfähigkeit.
+
+Wan 2.1 T2V-1.3B läuft laut GPU-Worker-Dokumentation ausschließlich auf einer NVIDIA-CUDA-GPU; CPU- und iPhone-Ausführung werden nicht unterstützt. Das iPhone steuert daher den optionalen externen Worker über authentifizierte Backend-Aufträge, ohne GPU-Token im Browser offenzulegen. Solange kein nachweislich kostenfreier GPU-Host bereitsteht, bleiben Wan-Generierung und beide Kostensperren deaktiviert.
+
+Die vorhandenen Swift-Adapter sind nicht automatisch produktionsbereit: Piper benötigt noch einen verlinkten ONNX-Runtime-Backend und eSpeak-kompatiblen Phonemizer; Whisper benötigt eine native whisper.cpp-Metal-Bridge und Modellgewichte. Ein iOS-Projekt/Adapter-Symbol allein gilt nicht als erfolgreiches On-Device-Modell. ZERO muss jeden Adapter erst nach erfolgreichem iPhone-Laufzeittest als verfügbar markieren.
+
 ### Cloudflare Workers AI (ZERO Chat, Bildgenerierung & Transkription)
 Für ZERO CORE mit GLM-4.7-Flash, FLUX.1 Schnell und Whisper Large-v3-Turbo müssen diese Variablen serverseitig gesetzt sein:
 
@@ -107,18 +117,20 @@ Der Cloudflare Free-Tarif stellt eine gemeinsame Zuteilung von 10.000 Neurons pr
 
 ---
 
-## Wan 2.1 GPU Worker (optional)
+## Cloud-GPU policy
 
-ZERO now includes an optional self-hosted Wan 2.1 T2V-1.3B worker in `gpu-worker/`. The worker accepts authenticated generation jobs and returns short MP4 shots; the ZERO backend proxies job creation, status, and video downloads without exposing the worker token to the browser.
+ZERO startet keine neuen Cloud-GPU-Videogenerierungen. Die serverseitige Freigabe ist im Produktcode hart gesperrt; auch gesetzte historische Wan-Umgebungsvariablen können keine neuen Aufträge autorisieren. Film Director und Video Studio senden deshalb keine neuen Wan-Aufträge.
 
-- One worker job produces one 5-second 480p shot; the final ZERO timeline remains hard-capped at 60 seconds.
-- Requires a separate NVIDIA CUDA GPU host. The iPhone and Render web service do not run this model.
-- Model weights download on first inference; no weights or GPU compute are bundled.
-- Configure `ZERO_VIDEO_ENGINE_URL` and the matching `ZERO_VIDEO_ENGINE_TOKEN` on the ZERO server. The worker itself also requires the same token.
-- See [gpu-worker/README.md](gpu-worker/README.md) for Docker deployment and API details.
-- No paid provider fallback is implemented. Open weights do not make GPU compute or hosting permanently free.
+- Die Filmproduktion verwendet den lokalen Canvas-/MediaRecorder-Storyboard-Export.
+- Fehlende oder nicht ladbare Szenenbilder und alte Videoclips fallen beim Export auf den lokalen Storyboard-Hintergrund zurück.
+- Bereits im ZERO-Projektarchiv gespeicherte Videoclips bleiben für Wiedergabe und Schnitt verfügbar.
+- Das optionale GPU-Worker-Paket bleibt nur aus Kompatibilitäts- und Auditgründen im Repository. Es ist kein aktiver Produktionsweg.
+- Es gibt keinen kostenpflichtigen oder GPU-basierten Fallback.
 
-The worker source, authenticated proxy routes, per-scene Wan controls, and final-timeline video-clip playback are prepared in this repository. No GPU worker is deployed and no generation run has been verified yet.
+## OpenCode-Integrationsstatus
+
+ZERO enthält eine optionale OpenCode-v2-Laufzeit im Docker-Image. Bei aktiviertem `ZERO_OPENCODE_ENABLED=true` startet der Server OpenCode lokal auf Loopback; der Container-Datenträger `zero-app-data` speichert die OpenCode-Datenbank. ZERO BRAIN, Film Director und die Serien-Dramaturgie verwenden ausschließlich Modelle aus der statischen OpenCode-Free-Allowlist, wenn OpenCode für alle Preisstufen exakt 0 USD meldet. Andernfalls bleibt OpenCode gesperrt und die vorhandenen Free-Tier-Routen greifen nur bei ausdrücklicher Tarif-/Budgetfreigabe. Es gibt keinen kostenpflichtigen Fallback. Der lokale OpenCode-Server wurde in dieser Branch-Änderung noch nicht deployed oder live getestet.
+
 
 ---
 
@@ -178,7 +190,7 @@ Die PWA muss unter HTTPS ausgeliefert werden. Der Hoster muss den Build-Ordner d
 | `POST` | `/api/audio/tts` | Sprachsynthese (`gemini-3.8-flash-lite-tts` / `gemini-3.8-flash-tts`, WAV) |
 | `POST` | `/api/audio/transcribe` | Audio-Transkription über Cloudflare Whisper Large-v3-Turbo Free oder aktiviertes Gemini-Modell; VTT-/Segmentdaten werden für SRT verwendet |
 | `POST` | `/api/music/compose` | KI-Musikparameter für den lokalen WebAudio DSP-Synthesizer |
-| `POST` | `/api/film/direct` | Vollautomatische Kurzfilm-Regie (hart begrenzt auf max. 60 Sekunden) |
+| `POST` | `/api/film/direct` | Filmregie mit frei wählbarer Laufzeit von 20 bis maximal 1.200 Sekunden |
 | `POST` | `/api/film/regenerate-scene` | Einzelne Szene inkl. neuem Bild regenerieren |
 | `GET/POST/PUT/DELETE` | `/api/projects` | Projektverwaltung mit Versions-Snapshots & Asset-Speicherung (`POST /api/projects/:id/assets`) |
 | `GET/POST` | `/api/characters` | Charakterprofile für visuelle & stimmliche Konsistenz |
@@ -190,10 +202,11 @@ Die PWA muss unter HTTPS ausgeliefert werden. Der Hoster muss den Build-Ordner d
 ## 4. Datenbank & Persistenz
 
 - **Lokale Entwicklung**: Atomar geschriebene JSON-Persistenz unter `data/zero-studio-db.json` (temporäre Datei + `rename`).
-- **Produktion / Render**: PostgreSQL über `DATABASE_URL`. Die App speichert den vollständigen ZERO-Zustand als JSONB in `zero_app_state`; JSON-System-Backups und verifizierte ZIP-Archive liegen als `BYTEA` in `zero_backup_files`. Damit hängen Produktionsdaten und Backups nicht vom flüchtigen Render-Dateisystem ab.
+- **CI / Pull Requests**: GitHub Actions startet für PostgreSQL-Integrationstests einen isolierten PostgreSQL-16-Dienst. Dieser ersetzt Neon ausschließlich für CI-/PR-Tests; die Produktionsdatenbank bleibt separat über `DATABASE_URL` konfiguriert.
+- **Produktion**: PostgreSQL über `DATABASE_URL`. Die App speichert den vollständigen ZERO-Zustand als JSONB in `zero_app_state`; JSON-System-Backups und verifizierte ZIP-Archive liegen als `BYTEA` in `zero_backup_files`. Damit hängen Produktionsdaten und Backups nicht von einem flüchtigen Anwendungsdateisystem ab.
 - **Initialisierung**: Tabellen werden beim ersten Datenbankzugriff automatisch angelegt. Ist noch kein Zustand vorhanden, wird das Standardprojekt initialisiert und in PostgreSQL gespeichert. Vorhandene Datensätze werden nicht durch die Initialisierung überschrieben.
-- **Produktionsschutz**: Ohne `DATABASE_URL` verweigert ZERO in Produktion den Zugriff auf die JSON-Datei. `ZERO_ALLOW_EPHEMERAL_DB=true` ist ausschließlich für den CI-Smoke-Test vorgesehen und darf nicht in Render gesetzt werden.
-- **Backup-Limit**: Die Datenbank und die darin gespeicherten ZIP-Dateien teilen sich das Speicherlimit des PostgreSQL-Anbieters. Große Medienproduktionen sollten deshalb nicht dauerhaft als Binärdateien in der Datenbank archiviert werden; dafür wäre später ein separater Object-Storage nötig.
+- **Produktionsschutz**: Ohne `DATABASE_URL` verweigert ZERO in Produktion den Zugriff auf die JSON-Datei. `ZERO_ALLOW_EPHEMERAL_DB=true` ist ausschließlich für den CI-Smoke-Test vorgesehen und darf in keiner Produktionsumgebung gesetzt werden.
+- **Backup-Limit**: Die Datenbank und die darin gespeicherten ZIP-Dateien teilen sich das Speicherlimit des PostgreSQL-Servers. Große Medienproduktionen sollten deshalb nicht dauerhaft als Binärdateien in der Datenbank archiviert werden; dafür wäre später ein separater Object-Storage nötig.
 
 ---
 
@@ -225,3 +238,23 @@ Für lokale Entwicklung (`NODE_ENV` nicht `production`) bleibt die Anmeldung dea
 
 
 `npm start` erzwingt `NODE_ENV=production` und damit den Login-Schutz. Für die tägliche Nutzung muss der Hoster `GEMINI_API_KEY`, `ZERO_GEMINI_FREE_TIER_ONLY`, `ZERO_ADMIN_PASSWORD` und `ZERO_SESSION_SECRET` bereitstellen. Für lokale Entwicklung ausschließlich `npm run dev` verwenden; dieser Befehl startet den ausdrücklich als Development markierten Server.
+
+
+## OpenCode v2 in ZERO BRAIN
+
+ZERO BRAIN enthält einen abgesicherten OpenCode-Server-Adapter. Der Adapter akzeptiert ausschließlich die statische Allowlist der OpenCode-Free-Chatmodelle und prüft vor jeder Anfrage alle gemeldeten Preisstufen (Input, Output, Cache-Lesen und Cache-Schreiben) auf exakt 0 USD. Die OpenCode-v2-Textantwort enthält selbst kein Kostenfeld; ZERO behauptet daher keine nachgelagerte Einzelkostenmessung. Bei fehlender Verbindung, Authentifizierung oder Free-Preis-Metadaten wird kein anderer und kein kostenpflichtiger Fallback gestartet.
+
+Für die Aktivierung muss ein eigener OpenCode-v2-Server mit HTTPS und HTTP-Basic-Auth bereitstehen. In der ZERO-Serverumgebung müssen `ZERO_OPENCODE_ENABLED=true`, `ZERO_OPENCODE_SERVER_URL` und `ZERO_OPENCODE_SERVER_PASSWORD` gesetzt werden. Der OpenCode-Server muss mit dem Free-Modell verbunden sein. Die OpenCode-Free-Angebote können zeitlich begrenzt sein und Quoten besitzen; ZERO behandelt sie daher nicht als dauerhaft garantiert.
+
+
+### OpenCode-Server im Docker-Deployment
+
+Das Produktions-Docker-Image enthält OpenCode CLI v2.4.2. Wenn `ZERO_OPENCODE_ENABLED=true` und ein mindestens 16 Zeichen langes `ZERO_OPENCODE_SERVER_PASSWORD` gesetzt sind, startet ZERO den OpenCode-Server automatisch als lokalen Prozess auf `127.0.0.1:4096`. Der Server wird nicht öffentlich freigegeben; alle Aufrufe laufen durch die authentifizierte ZERO-API. Ein externer HTTPS-OpenCode-Server kann stattdessen über `ZERO_OPENCODE_SERVER_URL` verwendet werden.
+
+Für `docker-compose.workers.yml` ist OpenCode optional: Setze `ZERO_OPENCODE_ENABLED=true` und `ZERO_OPENCODE_SERVER_PASSWORD` beim Compose-Aufruf, um es zu starten. Die OpenCode-Daten liegen unter `/app/data`. Auf Hosting-Plattformen ohne persistentes Dateisystem können OpenCode-Anmeldedaten bei einem Container-Neustart verloren gehen; eine dauerhaft persistente OpenCode-Datenablage ist deshalb vor einer Produktionsfreigabe zu prüfen. OpenCode führt selbst keine Video-Inferenz aus und benötigt keine Cloud-GPU.
+
+
+OpenCode v2 uses `OPENCODE_PASSWORD` for HTTP Basic Auth; the username is fixed to `opencode`. ZERO sets this internally for the loopback server and keeps the listener private. The official v2 CLI is installed from the pinned `@opencode/cli@2.4.2` package. Free models remain enabled in the local server; ZERO requests only models from the static Free allowlist after checking every reported price tier.
+
+
+ZERO BRAIN and Film Director can use the current OpenCode Free catalog, not just MiMo: MiMo-V2.6-Flash, DeepSeek V4.1 Flash, Nemotron 3.5, Big Pickle, Tidepool, Seaglass, Iceman, Beam, Flint 40B and Hy4 Flash are in the static security allowlist. A model is offered in the UI only when the running OpenCode server reports every input, output and cache price tier as exactly zero. The catalog is time-limited and may change; unknown models remain blocked.

@@ -1,3 +1,6 @@
+import { WEBGPU_PENDING_EVENT } from '../lib/webgpuPendingModels.ts';
+import type { StudioTask } from '../lib/studioSession.ts';
+import { useStudioDraft } from '../lib/useStudioDraft.ts';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { CheckCircle2, Loader2, Play, Power, RefreshCw, Rocket, Search } from 'lucide-react';
 import { apiRequest } from '../lib/api.ts';
@@ -19,6 +22,9 @@ import {
   generateWebGPULocalChat,
   getLoadedWebGPULocalModelId,
   getLoadedWebGPULocalModelIds,
+  getPendingWebGPULocalModelIds,
+  discardPendingWebGPUModel,
+  type WebGPULocalModelId,
   getWebGPULocalMemoryUsageMB,
   restorePersistedWebGPULocalModels,
   isWebGPULocalModelLoaded,
@@ -33,6 +39,7 @@ interface ModelHubViewProps {
   models: ModelDefinition[];
   onModelUpdated: (updated: ModelDefinition) => void;
   onModelsReplaced?: (models: ModelDefinition[]) => void;
+  onTaskChange?: (task: StudioTask | null) => void;
 }
 
 const FREE_TIER_LABELS: Array<'ALLE' | FreeTierClassification> = [
@@ -48,8 +55,9 @@ export function ModelHubView({
   models,
   onModelUpdated,
   onModelsReplaced,
+  onTaskChange,
 }: ModelHubViewProps) {
-  const [search, setSearch] = useState('');
+  const [search, setSearch] = useStudioDraft<string>('model-search', '');
   const [execFilter, setExecFilter] = useState<'ALLE' | ExecutionMode>('ALLE');
   const [catFilter, setCatFilter] = useState<'ALLE' | ModelCategory>('ALLE');
   const [tierFilter, setTierFilter] = useState<'ALLE' | FreeTierClassification>('ALLE');
@@ -65,8 +73,20 @@ export function ModelHubView({
   const [webGpuLoading, setWebGpuLoading] = useState(false);
   const [webGpuProgress, setWebGpuProgress] = useState(0);
   const [webGpuProgressText, setWebGpuProgressText] = useState('');
-  const [selectedWebGpuModelId, setSelectedWebGpuModelId] = useState<string>(getLoadedWebGPULocalModelId() ?? WEBGPU_LOCAL_MODEL_ID);
-  const [webGpuLoaded, setWebGpuLoaded] = useState(isWebGPULocalModelLoaded(getLoadedWebGPULocalModelId() ?? WEBGPU_LOCAL_MODEL_ID));
+  const [pendingModels, setPendingModels] = useState(getPendingWebGPULocalModelIds);
+  useEffect(() => {
+    const refresh = () => setPendingModels(getPendingWebGPULocalModelIds());
+    window.addEventListener(WEBGPU_PENDING_EVENT, refresh);
+    window.addEventListener('pageshow', refresh);
+    refresh();
+    return () => { window.removeEventListener(WEBGPU_PENDING_EVENT, refresh); window.removeEventListener('pageshow', refresh); };
+  }, []);
+  useEffect(() => {
+    onTaskChange?.(webGpuLoading ? { state: 'running', label: webGpuProgressText || 'Lokales Modell wird vorbereitet', percent: Math.round(webGpuProgress * 100) }
+      : pendingModels.length ? { state: 'interrupted', label: pendingModels.length + ' angefangene Modellaufträge · im Model Hub fortsetzen', percent: 0 } : null);
+  }, [onTaskChange, webGpuLoading, webGpuProgress, webGpuProgressText, pendingModels]);
+  const [selectedWebGpuModelId, setSelectedWebGpuModelId] = useState<string>(() => getPendingWebGPULocalModelIds()[0] ?? getLoadedWebGPULocalModelId() ?? WEBGPU_LOCAL_MODEL_ID);
+  const [webGpuLoaded, setWebGpuLoaded] = useState(() => isWebGPULocalModelLoaded(selectedWebGpuModelId as WebGPULocalModelId));
   const [residentModelIds, setResidentModelIds] = useState<string[]>(getLoadedWebGPULocalModelIds());
   const [residentMemoryMB, setResidentMemoryMB] = useState(getWebGPULocalMemoryUsageMB());
   const webGpuProbeRef = useRef(false);
@@ -217,8 +237,10 @@ export function ModelHubView({
     });
   }, [models, execFilter, catFilter, tierFilter, search]);
 
-  async function handleLoadWebGpuModel() {
-    if (webGpuLoading || webGpuLoaded) return;
+  async function handleLoadWebGpuModel(modelId = selectedWebGpuModelId) {
+    if (webGpuLoading || isWebGPULocalModelLoaded(modelId as WebGPULocalModelId)) return;
+    setSelectedWebGpuModelId(modelId);
+    webGpuProbeRef.current = false;
     setWebGpuLoading(true);
     setWebGpuProgress(0);
     setFeedback(null);
@@ -227,7 +249,8 @@ export function ModelHubView({
       setWebGpuSupported(support.supported);
       setWebGpuMessage(support.message);
       if (!support.supported) throw new Error(support.message);
-      const selectedPreset = WEBGPU_LOCAL_MODELS.find((item) => item.modelId === selectedWebGpuModelId) ?? WEBGPU_LOCAL_MODELS[0];
+      const selectedPreset = WEBGPU_LOCAL_MODELS.find((item) => item.modelId === modelId);
+      if (!selectedPreset) throw new Error('Unbekanntes lokales Modell.');
       await loadWebGPULocalModel((progress) => {
         setWebGpuProgress(progress.progress);
         setWebGpuProgressText(progress.text);
@@ -235,7 +258,7 @@ export function ModelHubView({
       setWebGpuLoaded(true);
       setResidentModelIds(getLoadedWebGPULocalModelIds());
       setResidentMemoryMB(getWebGPULocalMemoryUsageMB());
-      await verifyAndActivateLoadedWebGpuModel();
+      await verifyAndActivateLoadedWebGpuModel(selectedPreset.modelId);
       setFeedback(
         webGpuProbeRef.current
           ? `${selectedPreset.name} wurde lokal geladen und der Inferenztest gestartet.`
@@ -450,6 +473,15 @@ export function ModelHubView({
             <p className="text-[11px] text-slate-400">{Math.round(webGpuProgress * 100)}% · {webGpuProgressText}</p>
           </div>
         )}
+        {pendingModels.length > 0 && !webGpuLoading && <div className="space-y-2 rounded-lg border border-amber-400/20 p-3">
+          <p className="text-xs font-medium text-amber-200">Unterbrochene Modellaufträge</p>
+          <p className="text-xs text-slate-400">ZERO hat die gewünschten Modelle gespeichert. WebLLM verwendet vorhandene Cache-Dateien erneut, soweit verfügbar. Die genaue Restmenge ist nicht bekannt.</p>
+          {pendingModels.map(id => <div key={id} className="flex flex-wrap items-center gap-2">
+            <span className="flex-1 text-xs text-white">{WEBGPU_LOCAL_MODELS.find(item => item.modelId === id)?.name ?? id}</span>
+            <button type="button" className="min-h-[40px] px-3 rounded-lg bg-sky-500/20 text-xs text-sky-200" onClick={() => void handleLoadWebGpuModel(id)}>Fortsetzen</button>
+            <button type="button" className="min-h-[40px] px-2 text-xs text-slate-400" onClick={() => discardPendingWebGPUModel(id)}>Auftrag verwerfen</button>
+          </div>)}
+        </div>}
         <button type="button" onClick={() => void handleLoadWebGpuModel()} disabled={webGpuLoading || webGpuLoaded} className="min-h-[44px] px-4 rounded-xl bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/30 text-sm font-medium text-sky-200 disabled:opacity-50">
           {webGpuLoading ? 'Modell wird heruntergeladen…' : webGpuLoaded ? 'Modell ist geladen' : 'Kostenloses lokales Modell herunterladen & laden'}
         </button>
@@ -618,10 +650,10 @@ export function ModelHubView({
                   <span className="text-slate-200 truncate block">{m.license}</span>
                 </div>
                 <div>
-                  <span className="text-slate-500 block">Größe / RAM</span>
+                  <span className="text-slate-500 block">{m.adapterId === 'coreml-llama-3.2-adapter' ? 'Größe / RAM (Schätzung)' : 'Größe / RAM'}</span>
                   <span className="text-slate-200 font-mono tabular-nums">
                     {m.sizeGB > 0
-                      ? `${m.sizeGB} GB / ${m.ramRequirementGB} GB`
+                      ? `${m.sizeGB} GB / ${m.ramRequirementGB} GB${m.adapterId === 'coreml-llama-3.2-adapter' ? ' (geschätzt)' : ''}`
                       : m.executionMode === 'LOCAL ON-DEVICE'
                         ? 'Systemverwaltet'
                         : 'Cloud / Web'}

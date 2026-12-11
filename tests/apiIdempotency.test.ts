@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { clearStableIdempotencyKey, getStableIdempotencyKey, ApiRequestError } from '../lib/api.ts';
+import { clearStableIdempotencyKey, getStableIdempotencyKey, ApiRequestError, PiperUnavailableError, requestPiperVoiceover, apiRequest } from '../lib/api.ts';
 
 class MemoryStorage {
   private values = new Map<string, string>();
@@ -33,3 +33,177 @@ const replayError = new ApiRequestError('already exists', 409, {
 assert.equal(replayError.code, 'OPERATION_REPLAY');
 assert.equal(replayError.operation?.status, 'RESERVED');
 console.log('ZERO client idempotency tests passed (stable retries, changed-payload isolation, cleanup, replay metadata).');
+
+{
+  const originalFetch = globalThis.fetch;
+  const calls: Array<{ url: string; key: string | null }> = [];
+  const wav = { audioDataUrl: 'data:audio/wav;base64,UklGRg==', modelUsed: 'Piper', costEur: 0, paidFallback: false };
+  const responses: Response[] = [
+    Response.json({ status: 'processing', retryAfterSeconds: 2 }, { status: 202 }),
+    Response.json(wav),
+    Response.json(wav),
+    Response.json({ ...wav, costEur: 1 }),
+    Response.json(wav),
+    Response.json({ status: 'released', error: 'Auftrag freigegeben' }, { status: 409 }),
+    Response.json(wav),
+    Response.json({ status: 'processing' }, { status: 202 }),
+    Response.json(wav),
+  ];
+  try {
+    globalThis.fetch = async (input, init) => {
+      calls.push({ url: String(input), key: new Headers(init?.headers).get('Idempotency-Key') });
+      const response = responses.shift();
+      if (!response) throw new Error('Unexpected extra request or provider fallback');
+      return response;
+    };
+    const completed = await requestPiperVoiceover('  German pending fixture  ');
+    assert.equal(completed.audioDataUrl, wav.audioDataUrl);
+    assert.ok(calls[0].key);
+    assert.equal(calls[1].key, calls[0].key, 'pending reply keeps the same synthesis key');
+    await requestPiperVoiceover('German pending fixture');
+    assert.notEqual(calls[2].key, calls[1].key, 'a successful WAV clears its retry key');
+
+    await assert.rejects(() => requestPiperVoiceover('German cost fixture'), /kein bestätigtes kostenloses WAV-Ergebnis/);
+    await requestPiperVoiceover('German cost fixture');
+    assert.equal(calls[4].key, calls[3].key, 'unverified result must not clear its retry key');
+
+    await assert.rejects(() => requestPiperVoiceover('German released fixture'), /Auftrag freigegeben/);
+    await requestPiperVoiceover('German released fixture');
+    assert.notEqual(calls[6].key, calls[5].key, 'a definitive released reservation allows a later deliberate request');
+
+    const body = JSON.stringify({ text: 'direct Piper pending fixture', speed: 0.96 });
+    await apiRequest('/api/audio/tts/piper', { method: 'POST', body });
+    await apiRequest('/api/audio/tts/piper', { method: 'POST', body });
+    assert.equal(calls[8].key, calls[7].key, 'the generic API client also retains pending Piper keys');
+    assert.equal(calls.length, 9);
+    assert.ok(calls.every(call => call.url === '/api/audio/tts/piper'), 'never call a fallback provider');
+    assert.equal(responses.length, 0);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+}
+console.log('ZERO Piper client tests passed (pending/replay, free WAV validation, released reservation, no fallback).');
+
+{
+  const originalFetch = globalThis.fetch;
+  const keys: Array<string | null> = [];
+  const wav = { audioDataUrl: 'data:audio/wav;base64,UklGRg==', modelUsed: 'Piper', costEur: 0, paidFallback: false };
+  let remainingPending = 4;
+  try {
+    globalThis.fetch = async (input, init) => {
+      assert.equal(String(input), '/api/audio/tts/piper');
+      keys.push(new Headers(init?.headers).get('Idempotency-Key'));
+      if (remainingPending-- > 0) return Response.json({ status: 'processing', retryAfterSeconds: 0 }, { status: 202 });
+      return Response.json(wav);
+    };
+    await assert.rejects(() => requestPiperVoiceover('bounded pending fixture'), /verarbeitet diesen Auftrag noch/);
+    assert.equal(keys.length, 4, 'one initial request plus three retries');
+    assert.ok(keys[0]);
+    assert.ok(keys.every(key => key === keys[0]));
+    assert.equal((await requestPiperVoiceover('bounded pending fixture')).audioDataUrl, wav.audioDataUrl);
+    assert.equal(keys[4], keys[0], 'manual recovery preserves the original key after exhausting retries');
+  } finally { globalThis.fetch = originalFetch; }
+}
+
+{
+  const originalFetch = globalThis.fetch;
+  const controller = new AbortController();
+  const keys: Array<string | null> = [];
+  const wav = { audioDataUrl: 'data:audio/wav;base64,UklGRg==', modelUsed: 'Piper', costEur: 0, paidFallback: false };
+  let first = true;
+  try {
+    globalThis.fetch = async (_input, init) => {
+      keys.push(new Headers(init?.headers).get('Idempotency-Key'));
+      if (first) {
+        first = false;
+        setTimeout(() => controller.abort(), 20);
+        return Response.json({ status: 'processing', retryAfterSeconds: 5 }, { status: 202 });
+      }
+      return Response.json(wav);
+    };
+    await assert.rejects(() => requestPiperVoiceover('abort during retry delay fixture', controller.signal), (error: Error) => error.name === 'AbortError');
+    assert.equal(keys.length, 1, 'aborting the delay prevents follow-up requests');
+    await requestPiperVoiceover('abort during retry delay fixture');
+    assert.equal(keys[1], keys[0], 'cancelled recovery keeps the original key');
+    await assert.rejects(() => requestPiperVoiceover('already aborted fixture', controller.signal), (error: Error) => error.name === 'AbortError');
+    assert.equal(keys.length, 2, 'pre-aborted request sends no network request');
+  } finally { globalThis.fetch = originalFetch; }
+}
+
+{
+  const originalFetch = globalThis.fetch;
+  const originalSetTimeout = globalThis.setTimeout;
+  const keys: Array<string | null> = [];
+  try {
+    // Accelerate only the 30s recovery deadline; leave the request timeout untouched.
+    globalThis.setTimeout = ((fn: (...args: any[]) => void, ms?: number, ...args: any[]) =>
+      originalSetTimeout(fn, ms === 30_000 ? 1050 : ms, ...args)) as typeof setTimeout;
+    globalThis.fetch = async (_input, init) => {
+      keys.push(new Headers(init?.headers).get('Idempotency-Key'));
+      if (keys.length === 1) return Response.json({ status: 'processing', retryAfterSeconds: 1 }, { status: 202 });
+      return new Promise<Response>((_resolve, reject) => {
+        if (init?.signal?.aborted) reject(new DOMException('Aborted', 'AbortError'));
+        else init?.signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true });
+      });
+    };
+    await assert.rejects(() => requestPiperVoiceover('recovery deadline fixture'), /verarbeitet diesen Auftrag noch/);
+    assert.equal(keys.length, 2, 'recovery deadline cancels the in-flight retry');
+    assert.equal(keys[1], keys[0]);
+  } finally { globalThis.fetch = originalFetch; globalThis.setTimeout = originalSetTimeout; }
+}
+console.log('ZERO Piper automatic recovery tests passed (same key, retry cap, caller abort, deadline).');
+
+{
+  const originalFetch = globalThis.fetch;
+  const originalSetTimeout = globalThis.setTimeout;
+  const keys: Array<string | null> = [];
+  try {
+    globalThis.setTimeout = ((fn: (...args: any[]) => void, ms?: number, ...args: any[]) =>
+      originalSetTimeout(fn, ms === 60_000 ? 20 : ms, ...args)) as typeof setTimeout;
+    globalThis.fetch = async (input, init) => {
+      assert.equal(String(input), '/api/audio/tts/piper');
+      keys.push(new Headers(init?.headers).get('Idempotency-Key'));
+      if (keys.length > 1) return Response.json({ audioDataUrl: 'data:audio/wav;base64,UklGRg==', modelUsed: 'Piper', costEur: 0, paidFallback: false });
+      return new Promise<Response>((_resolve, reject) => {
+        if (init?.signal?.aborted) reject(new DOMException('Aborted', 'AbortError'));
+        else init?.signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true });
+      });
+    };
+    await assert.rejects(() => requestPiperVoiceover('initial deadline fixture'), (error: Error) => error instanceof PiperUnavailableError);
+    assert.equal(keys.length, 1);
+    await requestPiperVoiceover('initial deadline fixture');
+    assert.ok(keys[0]);
+    assert.equal(keys[1], keys[0]);
+  } finally { globalThis.fetch = originalFetch; globalThis.setTimeout = originalSetTimeout; }
+}
+
+
+{
+  // Deletion retries must reuse the same idempotency key: PostgreSQL may have
+  // removed the project even though external worker cleanup returned 503.
+  const originalFetch = globalThis.fetch;
+  const keys: Array<string | null> = [];
+  let calls = 0;
+  try {
+    globalThis.fetch = async (input, init) => {
+      assert.equal(String(input), '/api/projects/proj-test-delete');
+      assert.equal(init?.method, 'DELETE');
+      keys.push(new Headers(init?.headers).get('Idempotency-Key'));
+      calls += 1;
+      return calls === 1
+        ? Response.json({ error: 'Worker cleanup pending' }, { status: 503 })
+        : Response.json({ ok: true, projects: [], characters: [], deletedCharacterCount: 1 });
+    };
+    await assert.rejects(() => apiRequest('/api/projects/proj-test-delete', { method: 'DELETE' }), /Worker cleanup pending/);
+    const result = await apiRequest<{ ok: boolean }>('/api/projects/proj-test-delete', { method: 'DELETE' });
+    assert.equal(result.ok, true);
+    assert.ok(keys[0] && keys[0].length >= 8);
+    assert.equal(keys[1], keys[0], 'recovery retries must retain the exact DELETE key');
+    await apiRequest('/api/projects/proj-test-delete', { method: 'DELETE' });
+    assert.notEqual(keys[2], keys[0], 'successful deletion must release its retry key');
+    assert.equal(keys.length, 3);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+}
+console.log('ZERO project deletion retry keys verified (503 recovery, success, key release).');

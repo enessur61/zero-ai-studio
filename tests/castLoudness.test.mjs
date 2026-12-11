@@ -1,0 +1,41 @@
+import assert from 'node:assert/strict';
+import {test} from 'node:test';
+import {castSpeechLevel,castRoleTrims} from '../lib/castLoudness.mjs';
+import {mixVoiceTake} from '../lib/voicePerformance.ts';
+const rate=8000;
+const pcm=(amplitude,seconds=.4)=>Float32Array.from({length:Math.round(rate*seconds)},(_,i)=>amplitude*Math.sin(i*.17));
+const roles=[{speakerId:'a'},{speakerId:'b'},{speakerId:'b'},{speakerId:'c'}];
+test('median active-window speech level excludes pauses, short impulses and very quiet references',()=>{
+ const spoken=pcm(.2),padded=new Float32Array(spoken.length+rate);padded.set(spoken,rate/2);
+ const level=castSpeechLevel(spoken,rate);
+ assert.ok(level>.13&&level<.15);
+ assert.ok(Math.abs(castSpeechLevel(padded,rate)-level)<.002);
+ assert.equal(castSpeechLevel(pcm(.01),rate),undefined);
+ const impulse=new Float32Array(rate);impulse[100]=1;assert.equal(castSpeechLevel(impulse,rate),undefined);
+ const invalid=spoken.slice();invalid[17]=NaN;assert.equal(castSpeechLevel(invalid,rate),undefined);
+ assert.equal(castSpeechLevel(spoken,4000),undefined);
+});
+test('neutral references produce one bounded attenuation per speaker, not per emotional line',()=>{
+ const levels=[.1,.4,.6,.03],gains=[1,1,1,1],directions=[undefined,undefined,'actor-urgent','actor-quiet'];
+ const trims=castRoleTrims(roles,levels,gains,directions);
+ assert.deepEqual(trims,[1,Math.SQRT1_2,Math.SQRT1_2,1]);
+ assert.deepEqual(castRoleTrims(roles,levels,gains,['actor-sad',undefined,'actor-urgent','actor-quiet']),[1,1,1,1]);
+ assert.deepEqual(castRoleTrims(roles,[.1,.15,.6,.03],gains,directions),[1,1,1,1]);
+ assert.deepEqual(castRoleTrims(roles,[.1,.4,.6,.03],[1,.3,1,1],directions),[1,1,1,1]);
+});
+test('actual role mixer reduces excessive level contrast without touching samples, gaps or authored dynamics',()=>{
+ const a=pcm(.15),b=pcm(.6),before=b.slice(),clipLength=a.length,gap=160;
+ const turns=[{speakerId:'a'},{speakerId:'b'},{speakerId:'b'}],clips=[a,b,b];
+ const levels=clips.map(c=>castSpeechLevel(c,rate)),directions=[undefined,undefined,'actor-escalating'];
+ const trims=castRoleTrims(turns,levels,[1,1,1],directions),out=new Float32Array(clipLength*3+gap*2);
+ clips.forEach((clip,i)=>mixVoiceTake(out,i*(clipLength+gap),clip,trims[i],directions[i]));
+ assert.deepEqual(out.subarray(0,clipLength),a);
+ assert.ok(out.subarray(clipLength,clipLength+gap).every(x=>x===0));
+ const mixedB=out.subarray(clipLength+gap,clipLength*2+gap);
+ assert.ok(castSpeechLevel(mixedB,rate)<levels[1]);assert.ok(castSpeechLevel(mixedB,rate)>.7*levels[1]);
+ assert.ok(out.every(v=>Math.abs(v)<=.6));
+ assert.deepEqual(b,before);assert.equal(out.length,clipLength*3+gap*2);
+ const offset=2*(clipLength+gap);
+ assert.ok(Math.abs(out[offset+100])<Math.abs(b[100]*trims[2]));
+ assert.ok(Math.abs(out[offset+clipLength-100]-b[clipLength-100]*trims[2])<1e-6);
+});

@@ -1,3 +1,6 @@
+import { useGoalHandoff, type GoalHandoff } from '../src/zero/workspace/useGoalHandoff.ts';
+import { detectFilmStyleIntent, FILM_STYLES } from '../lib/filmStyleIntent.ts';
+import { useStudioDraft } from '../lib/useStudioDraft.ts';
 import { useState } from 'react';
 import {
   Check,
@@ -12,9 +15,11 @@ import {
 } from 'lucide-react';
 import { apiRequest } from '../lib/api.ts';
 import { type ImageFilterPreset, processImageLocally } from '../lib/localImageProcessor.ts';
+import { selectLocalImageTool } from '../src/zero/intelligence/imageToolRouter.ts';
 import type { CharacterProfile, StudioProject } from '../types/zero.ts';
 
 interface ImageStudioViewProps {
+  goalHandoff?: GoalHandoff;
   characters: CharacterProfile[];
   projects: StudioProject[];
   onProjectUpdated: (p: StudioProject) => void;
@@ -66,17 +71,18 @@ export function ImageStudioView({
   characters,
   projects,
   onProjectUpdated,
+  goalHandoff,
 }: ImageStudioViewProps) {
-  const [prompt, setPrompt] = useState(
+  const [prompt, setPrompt] = useStudioDraft<string>('image-prompt',
     'Regnerische Berliner Straße bei Nacht, nasse Pflastersteine mit warmen Laternenreflexionen, Neo-Noir Kinostil'
   );
-  const [model, setModel] = useState<'flux' | 'turbo' | 'sana'>('flux');
-  const [aspectRatio, setAspectRatio] = useState<'16:9' | '9:16' | '1:1' | '4:3'>('16:9');
-  const [characterId, setCharacterId] = useState('');
+  const [model, setModel] = useState<'auto' | 'flux' | 'turbo' | 'sana'>('auto');
+  const [aspectRatio, setAspectRatio] = useStudioDraft<'16:9' | '9:16' | '1:1' | '4:3'>('image-format', '16:9', value => ['16:9','9:16','1:1','4:3'].includes(value));
+  const [characterId, setCharacterId] = useStudioDraft<string>('image-character', '');
   const [targetProjectId, setTargetProjectId] = useState(projects[0]?.id ?? '');
   const [savingToProject, setSavingToProject] = useState(false);
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
-  const [style, setStyle] = useState('Leica 35mm cinema photography, high contrast');
+  const [style, setStyle] = useStudioDraft<string>('image-style', '');
   const [error, setError] = useState<string | null>(null);
 
   const [gallery, setGallery] = useState<GeneratedImageItem[]>([
@@ -104,9 +110,17 @@ export function ImageStudioView({
   const [processingLocal, setProcessingLocal] = useState(false);
   const [generating, setGenerating] = useState(false);
 
+  useGoalHandoff(goalHandoff, setPrompt, !generating && !analyzing && !processingLocal && !savingToProject);
+
+  const selectedLocalTool = selectLocalImageTool(prompt);
+
   async function handleGenerate(e: React.FormEvent) {
     e.preventDefault();
-    if (generating || !prompt.trim()) return;
+    if (generating || processingLocal || analyzing || savingToProject || !prompt.trim()) return;
+    if (selectedLocalTool) {
+      await handleLocalEdit(selectedLocalTool);
+      return;
+    }
     setGenerating(true);
     setError(null);
     setAnalysisText(null);
@@ -114,7 +128,7 @@ export function ImageStudioView({
       const character = characters.find((item) => item.id === characterId);
       const fullPrompt = [
         prompt.trim(),
-        style.trim(),
+        style.trim() || FILM_STYLES.filter(item => detectFilmStyleIntent(prompt).styles.includes(item.id)).map(item => item.direction).join('. '),
         character ? `Character continuity: ${character.consistencyPrompt || character.appearance || character.name}` : '',
         character ? `Face and clothing consistency: ${character.faceFeatures}; ${character.clothing}` : '',
       ].filter(Boolean).join(', ');
@@ -142,9 +156,10 @@ export function ImageStudioView({
   }
 
   async function handleLocalEdit(preset: ImageFilterPreset) {
-    if (!activeImage || processingLocal) return;
+    if (!activeImage || processingLocal || generating || analyzing || savingToProject) return;
     setProcessingLocal(true);
     setError(null);
+    setSavedNotice(null);
     try {
       const res = await processImageLocally(activeImage.url, preset);
       const edited: GeneratedImageItem = {
@@ -230,7 +245,7 @@ export function ImageStudioView({
   }
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-4 sm:space-y-6">
       <div>
         <h1 className="text-2xl font-semibold text-white">ZERO IMAGE STUDIO</h1>
         <p className="text-xs text-slate-400 mt-1">
@@ -238,11 +253,11 @@ export function ImageStudioView({
         </p>
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 sm:gap-6">
         {/* Controls */}
         <form
           onSubmit={handleGenerate}
-          className="lg:col-span-5 bg-[#11151E] border border-white/[0.08] rounded-2xl p-5 space-y-4"
+          className="lg:col-span-5 bg-[#11151E] border border-white/[0.08] rounded-2xl p-3 sm:p-5 space-y-4"
         >
           <div>
             <label className="text-xs font-medium text-slate-300 block mb-1.5">
@@ -261,9 +276,10 @@ export function ImageStudioView({
               <label className="text-xs text-slate-400 block mb-1">Cloud-Modell</label>
               <select
                 value={model}
-                onChange={(e) => setModel(e.target.value as 'flux' | 'turbo' | 'sana')}
-                className="w-full min-h-[42px] bg-[#090B10] border border-white/[0.1] rounded-xl px-3 text-xs text-white focus:outline-none focus:border-[#2563EB]"
+                onChange={(e) => setModel(e.target.value as 'auto' | 'flux' | 'turbo' | 'sana')}
+                className="w-full min-h-[44px] bg-[#090B10] border border-white/[0.1] rounded-xl px-3 text-base sm:text-xs text-white focus:outline-none focus:border-[#2563EB]"
               >
+                <option value="auto">ZERO AUTO · verfügbarer geprüfter Bildadapter</option>
                 <option value="flux">FLUX.1 Schnell · Cloudflare Free</option>
                 <option value="turbo" disabled>SD Turbo · nicht verfügbar</option>
                 <option value="sana" disabled>Sana · nicht verfügbar</option>
@@ -275,7 +291,7 @@ export function ImageStudioView({
               <select
                 value={aspectRatio}
                 onChange={(e) => setAspectRatio(e.target.value as '16:9' | '9:16' | '1:1' | '4:3')}
-                className="w-full min-h-[42px] bg-[#090B10] border border-white/[0.1] rounded-xl px-3 text-xs text-white focus:outline-none focus:border-[#2563EB]"
+                className="w-full min-h-[44px] bg-[#090B10] border border-white/[0.1] rounded-xl px-3 text-base sm:text-xs text-white focus:outline-none focus:border-[#2563EB]"
               >
                 <option value="16:9">16:9 Kino</option>
                 <option value="9:16">9:16 iPhone Vollbild</option>
@@ -292,7 +308,7 @@ export function ImageStudioView({
             <select
               value={characterId}
               onChange={(e) => setCharacterId(e.target.value)}
-              className="w-full min-h-[42px] bg-[#090B10] border border-white/[0.1] rounded-xl px-3 text-xs text-white focus:outline-none focus:border-[#2563EB]"
+              className="w-full min-h-[44px] bg-[#090B10] border border-white/[0.1] rounded-xl px-3 text-base sm:text-xs text-white focus:outline-none focus:border-[#2563EB]"
             >
               <option value="">Ohne feste Figur</option>
               {characters.map((c) => (
@@ -309,7 +325,7 @@ export function ImageStudioView({
               type="text"
               value={style}
               onChange={(e) => setStyle(e.target.value)}
-              className="w-full min-h-[42px] bg-[#090B10] border border-white/[0.1] rounded-xl px-3 text-xs text-white focus:outline-none focus:border-[#2563EB]"
+              className="w-full min-h-[44px] bg-[#090B10] border border-white/[0.1] rounded-xl px-3 text-base sm:text-xs text-white focus:outline-none focus:border-[#2563EB]"
             />
           </div>
 
@@ -324,11 +340,11 @@ export function ImageStudioView({
           <div className="flex flex-wrap gap-2 pt-1">
             <button
               type="submit"
-              disabled={generating || !prompt.trim()}
-              className="flex-1 min-h-[44px] px-4 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] disabled:opacity-50 text-white text-sm font-medium inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap"
+              disabled={generating || processingLocal || analyzing || savingToProject || !prompt.trim()}
+              className="flex-1 min-h-[48px] px-4 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] disabled:opacity-50 text-white text-sm font-medium inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap"
             >
               {generating ? <Loader2 className="w-4 h-4 animate-spin" /> : <Wand2 className="w-4 h-4" />}
-              {generating ? 'FLUX erstellt Bild…' : 'Bild generieren'}
+              {processingLocal ? 'Bearbeite lokal…' : generating ? 'FLUX erstellt Bild…' : selectedLocalTool ? 'Ausgewähltes Bild lokal bearbeiten' : 'Bild generieren'}
             </button>
 
             <label className="min-h-[44px] px-3.5 rounded-xl bg-white/[0.06] hover:bg-white/[0.1] border border-white/[0.08] text-xs font-medium text-slate-200 inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap">
@@ -340,7 +356,7 @@ export function ImageStudioView({
         </form>
 
         {/* Preview & Local Image-to-Image Tools */}
-        <div className="lg:col-span-7 bg-[#11151E] border border-white/[0.08] rounded-2xl p-5 space-y-4">
+        <div className="lg:col-span-7 bg-[#11151E] border border-white/[0.08] rounded-2xl p-3 sm:p-5 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <p className="text-xs text-slate-400">
@@ -354,10 +370,11 @@ export function ImageStudioView({
               {projects.length > 0 && (
                 <div className="flex items-center gap-1.5">
                   <select
-                    value={targetProjectId || projects[0]?.id || ''}
+                    value={(projects.some((p) => p.id === targetProjectId) ? targetProjectId : '') || ''}
                     onChange={(e) => setTargetProjectId(e.target.value)}
-                    className="min-h-[40px] max-w-[140px] bg-[#090B10] border border-white/[0.08] rounded-xl px-2.5 text-xs text-slate-200"
+                    className="min-h-[44px] max-w-[140px] bg-[#090B10] border border-white/[0.08] rounded-xl px-2.5 text-xs text-slate-200"
                   >
+                    <option value="">Projekt auswählen</option>
                     {projects.map((p) => (
                       <option key={p.id} value={p.id}>
                         {p.title}
@@ -368,7 +385,7 @@ export function ImageStudioView({
                     type="button"
                     disabled={savingToProject}
                     onClick={async () => {
-                      const pid = targetProjectId || projects[0]?.id;
+                      const pid = (projects.some((p) => p.id === targetProjectId) ? targetProjectId : '');
                       if (!pid || !activeImage) return;
                       setSavingToProject(true);
                       setSavedNotice(null);
@@ -380,6 +397,7 @@ export function ImageStudioView({
                             body: JSON.stringify({
                               type: 'image',
                               title: activeImage.prompt.slice(0, 64),
+                              sourceText: activeImage.prompt.length <= 5000 ? activeImage.prompt : undefined,
                               url: activeImage.url,
                               modelId: activeImage.engine.startsWith('ZERO Local Canvas')
                                 ? 'zero-local-canvas'
@@ -397,7 +415,7 @@ export function ImageStudioView({
                         setSavingToProject(false);
                       }
                     }}
-                    className="min-h-[40px] px-3 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-xs text-white inline-flex items-center gap-1.5 whitespace-nowrap"
+                    className="min-h-[44px] px-3 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-xs text-white inline-flex items-center gap-1.5 whitespace-nowrap"
                   >
                     {savingToProject ? (
                       <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -413,7 +431,7 @@ export function ImageStudioView({
               <button
                 onClick={handleAnalyzeVision}
                 disabled={analyzing}
-                className="min-h-[40px] px-3 rounded-xl bg-white/[0.06] hover:bg-white/[0.1] border border-white/[0.08] text-xs text-white inline-flex items-center gap-1.5 whitespace-nowrap"
+                className="min-h-[44px] px-3 rounded-xl bg-white/[0.06] hover:bg-white/[0.1] border border-white/[0.08] text-xs text-white inline-flex items-center gap-1.5 whitespace-nowrap"
               >
                 {analyzing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Eye className="w-3.5 h-3.5" />}
                 Vision-Analyse
@@ -421,7 +439,7 @@ export function ImageStudioView({
               <a
                 href={activeImage.url}
                 download={`zero-image-${activeImage.id}.png`}
-                className="min-h-[40px] px-3 rounded-xl bg-white/[0.06] hover:bg-white/[0.1] border border-white/[0.08] text-xs text-white inline-flex items-center gap-1.5 whitespace-nowrap"
+                className="min-h-[44px] px-3 rounded-xl bg-white/[0.06] hover:bg-white/[0.1] border border-white/[0.08] text-xs text-white inline-flex items-center gap-1.5 whitespace-nowrap"
               >
                 <Download className="w-3.5 h-3.5" />
                 Speichern
@@ -457,6 +475,7 @@ export function ImageStudioView({
             <div className="flex flex-wrap gap-2">
               {(
                 [
+                  ['technical_grade', 'Technische Farbkorrektur'],
                   ['noir', 'Noir Kontrast'],
                   ['cold_berlin', 'Kaltes Berlin'],
                   ['warm_tungsten', 'Warmes Wolfram'],
@@ -466,8 +485,8 @@ export function ImageStudioView({
                 <button
                   key={preset}
                   onClick={() => handleLocalEdit(preset)}
-                  disabled={processingLocal}
-                  className="min-h-[38px] px-3 py-1.5 rounded-lg bg-[#090B10] hover:bg-white/[0.08] border border-white/[0.1] text-xs text-slate-200 transition-colors whitespace-nowrap"
+                  disabled={processingLocal || generating || analyzing || savingToProject}
+                  className="min-h-[44px] px-3 py-1.5 rounded-lg bg-[#090B10] hover:bg-white/[0.08] border border-white/[0.1] text-xs text-slate-200 transition-colors whitespace-nowrap"
                 >
                   {label}
                 </button>

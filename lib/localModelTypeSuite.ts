@@ -1,6 +1,6 @@
 import { processImageLocally } from './localImageProcessor.ts';
 import { renderMusicToWavUrl } from './localAudioSynth.ts';
-import { renderTimelineVideoMax60s } from './localVideoCompositor.ts';
+import { renderTimelineVideo } from './localVideoCompositor.ts';
 import type { FilmScene } from '../types/zero.ts';
 
 export interface LocalModelTypeProbe {
@@ -48,14 +48,14 @@ export async function runLocalModelTypeSuite(
 
   onProgress?.('Video: echten 1-Sekunden-Timeline-Export testen…');
   try {
-    const video = await renderTimelineVideoMax60s({
+    const video = await renderTimelineVideo({
       scenes: [TEST_SCENE],
       aspectRatio: '9:16',
       burnSubtitles: true,
       includeSceneVoiceovers: false,
     });
-    if (!video.videoUrl || video.sizeBytes <= 0 || video.durationSec > 60) {
-      throw new Error('Kein gültiger Export innerhalb des 60-Sekunden-Limits.');
+    if (!video.videoUrl || video.sizeBytes <= 0 || video.durationSec > 1200) {
+      throw new Error('Kein gültiger Export innerhalb des 20-Minuten-Limits.');
     }
     URL.revokeObjectURL(video.videoUrl);
     probes.push({ modelId: 'zero-timeline-video-60s', category: 'Videogenerierung', probeResponse: 'timeline-export:' + video.mimeType + ':' + video.durationSec + 's:' + video.sizeBytes + 'bytes' });

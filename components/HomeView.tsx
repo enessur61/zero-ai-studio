@@ -59,7 +59,7 @@ export function HomeView({
     {
       tab: 'director',
       title: 'Film Director',
-      desc: 'Idee zu komplettem 58-Sekunden-Kurzfilm mit Szenenregie.',
+      desc: 'Idee, Drehbuch und Szenenplan mit frei wählbarer Laufzeit bis 20 Minuten.',
       icon: Clapperboard,
     },
     {
@@ -71,7 +71,7 @@ export function HomeView({
     {
       tab: 'video',
       title: 'Video Studio',
-      desc: 'Ken-Burns Schnitt, Untertitel & Export bis max. 60 Sekunden.',
+      desc: 'Ken-Burns Schnitt, Untertitel & Export bis maximal 20 Minuten.',
       icon: Film,
     },
     {
@@ -89,10 +89,10 @@ export function HomeView({
   ];
 
   return (
-    <div className="space-y-8">
+    <div className="space-y-5 sm:space-y-8">
       {/* Hero Split */}
       <section className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
-        <div className="lg:col-span-7 bg-[#11151E] border border-white/[0.08] rounded-2xl p-6 sm:p-8 flex flex-col justify-between">
+        <div className="lg:col-span-7 bg-[#11151E] border border-white/[0.08] rounded-2xl p-4 sm:p-8 flex flex-col justify-between">
           <div>
             <p className="text-xs font-medium text-slate-400">
               ZERO CORE · iPhone 16 Pro Max Zielarchitektur · Budget 0,00 €
@@ -101,16 +101,16 @@ export function HomeView({
               BEYOND LIMITS. Dein KI-Produktionsstudio.
             </h1>
             <p className="mt-4 text-sm sm:text-base text-slate-300 leading-relaxed max-w-2xl">
-              ZERO AI STUDIO kombiniert Gemini-Free-Tier-Modelle (eigener API-Key und Kontingent erforderlich) mit lokalen Audio-, Bildbearbeitungs-, Musik- und Video-Pipelines. Nicht verifizierte Cloud-Generierung bleibt deaktiviert. Keine kostenpflichtigen Fallbacks, harte 60-Sekunden-Videogrenze.
+              ZERO AI STUDIO kombiniert Gemini-Free-Tier-Modelle (eigener API-Key und Kontingent erforderlich) mit lokalen Audio-, Bildbearbeitungs-, Musik- und Video-Pipelines. Nicht verifizierte Cloud-Generierung bleibt deaktiviert. Keine kostenpflichtigen Fallbacks, bis zu 20 Minuten szenenbasierter Videoexport.
             </p>
           </div>
 
-          <div className="mt-8 flex flex-wrap items-center gap-3">
+          <div className="mt-5 sm:mt-8 flex flex-wrap items-center gap-2 sm:gap-3">
             <button
-              onClick={() => onNavigate('director')}
+              onClick={() => onNavigate('create')}
               className="min-h-[44px] px-5 py-2.5 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-sm font-medium inline-flex items-center gap-2 transition-colors whitespace-nowrap shrink-0"
             >
-              Kurzfilm produzieren
+              Erstellen öffnen
               <ArrowRight className="w-4 h-4" />
             </button>
             <button
@@ -133,7 +133,7 @@ export function HomeView({
           <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/35 to-transparent" />
           <div className="absolute bottom-0 left-0 right-0 p-5">
             <p className="text-xs text-slate-300">
-              Aktives Beispielprojekt · {activeProject?.targetDurationSec ?? 58}s Laufzeit
+              Aktives Beispielprojekt · {activeProject?.targetDurationSec ?? 80}s Laufzeit
             </p>
             <p className="mt-1 text-base font-semibold text-white">
               {activeProject ? activeProject.title : 'Schatten über Mitte'}
@@ -163,15 +163,15 @@ export function HomeView({
           <p className="mt-2 text-2xl font-semibold text-white font-mono tabular-nums">
             {activeModels.length} / {models.length}
           </p>
-          <p className="mt-1 text-xs text-slate-400">Geprüft & sofort lauffähig</p>
+          <p className="mt-1 text-xs text-slate-400">Im Modellkatalog als aktiv markiert</p>
         </div>
 
         <div className="bg-[#11151E] border border-white/[0.08] rounded-2xl p-4 sm:p-5">
           <p className="text-xs text-slate-400">Video-Obergrenze</p>
           <p className="mt-2 text-2xl font-semibold text-white font-mono tabular-nums">
-            60,0 s
+            1200 s
           </p>
-          <p className="mt-1 text-xs text-slate-400">Zielbereich 55–60 Sekunden</p>
+          <p className="mt-1 text-xs text-slate-400">Social-Media-Standard: 80 Sekunden (9:16)</p>
         </div>
 
         <div className="bg-[#11151E] border border-white/[0.08] rounded-2xl p-4 sm:p-5">
@@ -179,24 +179,24 @@ export function HomeView({
           <p className="mt-2 text-2xl font-semibold text-white font-mono tabular-nums">
             {projects.length}
           </p>
-          <p className="mt-1 text-xs text-slate-400">Lokal persistent gesichert</p>
+          <p className="mt-1 text-xs text-slate-400">In ZERO gespeichert</p>
         </div>
       </section>
 
       {/* Module Shortcuts */}
       <section className="space-y-4">
-        <div className="flex items-center justify-between">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="text-lg font-semibold text-white">Produktionsmodule</h2>
-          <span className="text-xs text-slate-400">Alle Werkzeuge ohne Bezahlschranke</span>
+          <span className="text-xs text-slate-400">Kostenlose und lokal verfügbare Werkzeuge</span>
         </div>
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+        <div className="grid grid-cols-2 lg:grid-cols-3 gap-2 sm:gap-4">
           {studioShortcuts.map((item) => {
             const Icon = item.icon;
             return (
               <button
                 key={item.tab}
                 onClick={() => onNavigate(item.tab)}
-                className="text-left bg-[#11151E] hover:bg-[#161B26] border border-white/[0.08] rounded-2xl p-5 transition-colors min-h-[44px] group"
+                className="text-left bg-[#11151E] hover:bg-[#161B26] border border-white/[0.08] rounded-2xl p-3 sm:p-5 transition-colors min-h-[44px] min-w-0 group"
               >
                 <div className="flex items-center justify-between">
                   <div className="w-9 h-9 rounded-xl bg-white/[0.05] border border-white/[0.07] flex items-center justify-center text-slate-200">
@@ -204,7 +204,7 @@ export function HomeView({
                   </div>
                   <ArrowRight className="w-4 h-4 text-slate-500 group-hover:text-white transition-colors" />
                 </div>
-                <h3 className="mt-4 text-base font-semibold text-white">{item.title}</h3>
+                <h3 className="mt-3 text-sm sm:text-base font-semibold text-white">{item.title}</h3>
                 <p className="mt-1 text-xs text-slate-400 leading-relaxed">{item.desc}</p>
               </button>
             );
@@ -246,10 +246,10 @@ export function HomeView({
         <div className="bg-[#11151E] border border-white/[0.08] rounded-2xl p-5 sm:p-6 space-y-4">
           <div>
             <h2 className="text-base font-semibold text-white">
-              12-Phasen Entwicklungsplan
+              Entwicklungsstand & nächste Schritte
             </h2>
             <p className="mt-1 text-xs text-slate-400">
-              Web-Ökosystem komplett produktiv; Phase 12 beschreibt die native iOS SwiftUI Bridge
+              Übersicht der vorhandenen Grundlagen und noch offenen Arbeiten
             </p>
           </div>
           <div className="space-y-2.5 max-h-[380px] overflow-y-auto pr-1">

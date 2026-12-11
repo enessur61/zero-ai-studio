@@ -1,3 +1,9 @@
+import { useGoalHandoff, type GoalHandoff } from '../src/zero/workspace/useGoalHandoff.ts';
+import { classifyZeroTextTask } from '../lib/intelligentModelRouter.ts';
+import { chooseZeroChatModel } from '../server/zeroRouter.ts';
+import type { BudgetGuardState, ModelDefinition } from '../types/zero.ts';
+import type { StudioTask } from '../lib/studioSession.ts';
+import { useStudioDraft } from '../lib/useStudioDraft.ts';
 import { useEffect, useState } from 'react';
 import {
   Bot,
@@ -12,9 +18,13 @@ import {
   Workflow,
 } from 'lucide-react';
 import { apiRequest } from '../lib/api.ts';
+import { getAutomationActionError } from '../lib/automationActionError.ts';
+import { shouldUseZeroLocalFallback } from '../lib/zeroLocalFallback.ts';
 import {
   type NativeIOSTextModelId,
   runNativeCoreMLPrompt,
+  runNativeIOSDiagnostics,
+  type CoreMLBridgeResponse,
 } from '../lib/iosCoreMLBridge.ts';
 import type { AutomationRun, ChatMessage, StudioProject } from '../types/zero.ts';
 import {
@@ -26,10 +36,13 @@ import {
 } from '../lib/webgpuLocalModel.ts';
 
 interface BrainViewProps {
+  goalHandoff?: GoalHandoff;
   initialMessages: ChatMessage[];
   projects: StudioProject[];
   initialRuns: AutomationRun[];
   initialMode?: 'assistant' | 'web' | 'automation';
+  onUseAsFilmIdea?: (idea: string) => void;
+  onTaskChange?: (task: StudioTask | null) => void;
 }
 
 export function BrainView({
@@ -37,6 +50,9 @@ export function BrainView({
   projects,
   initialRuns,
   initialMode = 'assistant',
+  onUseAsFilmIdea,
+  onTaskChange,
+  goalHandoff,
 }: BrainViewProps) {
   const [mode, setMode] = useState<'assistant' | 'web' | 'automation'>(initialMode);
 
@@ -46,25 +62,134 @@ export function BrainView({
 
   // Assistant state
   const [messages, setMessages] = useState<ChatMessage[]>(initialMessages);
-  const [input, setInput] = useState('');
-  const [selectedModel, setSelectedModel] = useState<
-    | 'auto'
-    | 'gemini-3.8-flash'
-    | 'gemini-3.1-flash-lite'
-    | 'gemini-3.6-flash'
-    | 'gemini-3.5-flash-lite'
-    | 'gpt-oss-20b-free'
-    | 'webgpu-llama-3.2-1b'
-    | NativeIOSTextModelId
-  >('auto');
+  const [input, setInput] = useStudioDraft<string>('brain-message', '');
+  const [selectedModel, setSelectedModel] = useState<string>('auto');
   const [useWebSearch, setUseWebSearch] = useState(false);
   const [selectedProjectId, setSelectedProjectId] = useState('');
   const [chatLoading, setChatLoading] = useState(false);
   const [chatError, setChatError] = useState<string | null>(null);
+  const [nativeDiagnostics, setNativeDiagnostics] = useState<CoreMLBridgeResponse | null>(null);
+  const [nativeDiagnosticsLoading, setNativeDiagnosticsLoading] = useState(false);
   const [webgpuModelLoaded, setWebgpuModelLoaded] = useState(isWebGPULocalModelLoaded());
   const [webgpuModelLoading, setWebgpuModelLoading] = useState(false);
   const [webgpuProgress, setWebgpuProgress] = useState<WebGPULocalModelProgress | null>(null);
   const [webgpuAssistantDraft, setWebgpuAssistantDraft] = useState('');
+  const [openCodeStatus, setOpenCodeStatus] = useState<{
+    configured: boolean;
+    reachable: boolean;
+    modelReady: boolean;
+    modelId: string;
+    availableModels: string[];
+    message: string;
+  } | null>(null);
+  const [openCodeAuthBusy, setOpenCodeAuthBusy] = useState(false);
+  const [openCodeAuthAttempt, setOpenCodeAuthAttempt] = useState<{
+    integrationId: string;
+    attemptID: string;
+    url: string;
+    instructions: string;
+    mode: 'auto' | 'code';
+    paste?: true;
+  } | null>(null);
+  const [openCodeAuthCode, setOpenCodeAuthCode] = useState('');
+  const [openCodeAuthMessage, setOpenCodeAuthMessage] = useState('');
+
+  async function startOpenCodeConnection() {
+    if (openCodeAuthBusy) return;
+    setOpenCodeAuthBusy(true);
+    setOpenCodeAuthMessage('');
+    try {
+      const options = await apiRequest<{ integrations: Array<{ id: string; name: string; methods: Array<{ id: string; label: string; type: string }> }> }>('/api/opencode/auth-options');
+      const integration = options.integrations.find((item) => item.id === 'opencode' && item.methods.some((method) => method.type === 'oauth'))
+        ?? options.integrations.find((item) => item.methods.some((method) => method.type === 'oauth'));
+      const method = integration?.methods.find((item) => item.type === 'oauth');
+      if (!integration || !method) throw new Error('Der OpenCode-Server bietet derzeit keine OAuth-Anmeldung an.');
+      const result = await apiRequest<{ attempt: { attemptID: string; url: string; instructions: string; mode: 'auto' | 'code'; paste?: true } }>('/api/opencode/connect', {
+        method: 'POST',
+        body: JSON.stringify({ integrationId: integration.id, methodId: method.id }),
+      });
+      setOpenCodeAuthAttempt({ integrationId: integration.id, ...result.attempt });
+      setOpenCodeAuthMessage('Anmeldelink bereit. Öffne ihn und prüfe danach hier den Status.');
+    } catch (error) {
+      setOpenCodeAuthMessage(error instanceof Error ? error.message : 'OpenCode-Anmeldung konnte nicht gestartet werden.');
+    } finally {
+      setOpenCodeAuthBusy(false);
+    }
+  }
+
+  async function refreshOpenCodeConnection() {
+    if (!openCodeAuthAttempt || openCodeAuthBusy) return;
+    setOpenCodeAuthBusy(true);
+    try {
+      const result = await apiRequest<{ data?: { status?: string; message?: string } }>(
+        `/api/opencode/connect/${encodeURIComponent(openCodeAuthAttempt.integrationId)}/${encodeURIComponent(openCodeAuthAttempt.attemptID)}`
+      );
+      const status = result.data?.status ?? 'pending';
+      if (status === 'complete') {
+        const updated = await apiRequest<typeof openCodeStatus>('/api/opencode/status');
+        if (updated) setOpenCodeStatus(updated);
+        setOpenCodeAuthMessage('OpenCode-Anmeldung abgeschlossen. ZERO prüft jetzt alle verfügbaren kostenlosen OpenCode-Modelle.');
+        setOpenCodeAuthAttempt(null);
+      } else {
+        setOpenCodeAuthMessage(result.data?.message || (status === 'expired' ? 'Anmeldelink abgelaufen. Bitte erneut verbinden.' : 'Anmeldung noch nicht abgeschlossen.'));
+      }
+    } catch (error) {
+      setOpenCodeAuthMessage(error instanceof Error ? error.message : 'OpenCode-Status konnte nicht geprüft werden.');
+    } finally {
+      setOpenCodeAuthBusy(false);
+    }
+  }
+
+  async function completeOpenCodeConnection() {
+    if (!openCodeAuthAttempt || !openCodeAuthCode.trim() || openCodeAuthBusy) return;
+    setOpenCodeAuthBusy(true);
+    try {
+      await apiRequest<void>(
+        `/api/opencode/connect/${encodeURIComponent(openCodeAuthAttempt.integrationId)}/${encodeURIComponent(openCodeAuthAttempt.attemptID)}/complete`,
+        { method: 'POST', body: JSON.stringify({ code: openCodeAuthCode.trim() }) }
+      );
+      setOpenCodeAuthCode('');
+      const result = await apiRequest<{ data?: { status?: string; message?: string } }>(
+        `/api/opencode/connect/${encodeURIComponent(openCodeAuthAttempt.integrationId)}/${encodeURIComponent(openCodeAuthAttempt.attemptID)}`
+      );
+      if (result.data?.status === 'complete') {
+        const updated = await apiRequest<NonNullable<typeof openCodeStatus>>('/api/opencode/status');
+        setOpenCodeStatus(updated);
+        setOpenCodeAuthMessage('OpenCode-Anmeldung abgeschlossen. ZERO prüft jetzt alle verfügbaren kostenlosen OpenCode-Modelle.');
+        setOpenCodeAuthAttempt(null);
+      } else {
+        setOpenCodeAuthMessage(result.data?.message || 'Code übermittelt. Bitte den Anmeldestatus erneut prüfen.');
+      }
+    } catch (error) {
+      setOpenCodeAuthMessage(error instanceof Error ? error.message : 'OAuth-Code konnte nicht abgeschlossen werden.');
+    } finally {
+      setOpenCodeAuthBusy(false);
+    }
+  }
+
+  useEffect(() => {
+    let active = true;
+    void apiRequest<{
+      configured: boolean;
+      reachable: boolean;
+      modelReady: boolean;
+      modelId: string;
+      availableModels: string[];
+      message: string;
+    }>('/api/opencode/status')
+      .then((status) => { if (active) setOpenCodeStatus(status); })
+      .catch(() => {
+        if (active) setOpenCodeStatus({
+          configured: false,
+          reachable: false,
+          modelReady: false,
+          modelId: 'mimo-v2.6-flash-free',
+          availableModels: [],
+          message: 'OpenCode-Status konnte nicht geladen werden.',
+        });
+      });
+    return () => { active = false; };
+  }, []);
 
   // Web Intelligence state
   const [researchQuery, setResearchQuery] = useState('');
@@ -78,12 +203,37 @@ export function BrainView({
 
   // Automation Engine state
   const [autoGoal, setAutoGoal] = useState(
-    'Analysiere das Projekt "Schatten über Mitte", prüfe alle 4 Szenen auf 60s-Limit und bereite Audio- und Export-Checkliste vor.'
+    'Analysiere das Projekt "Schatten über Mitte", prüfe die Szenendauern und die Gesamtlänge und bereite Audio- und Export-Checkliste vor.'
   );
   const [includeGate, setIncludeGate] = useState(true);
   const [runs, setRuns] = useState<AutomationRun[]>(initialRuns);
   const [autoLoading, setAutoLoading] = useState(false);
   const [autoError, setAutoError] = useState<string | null>(null);
+  const [confirmingRunId, setConfirmingRunId] = useState<string | null>(null);
+  useGoalHandoff(goalHandoff, setInput, !chatLoading && !researchLoading && !autoLoading && !webgpuModelLoading);
+  useEffect(() => {
+    onTaskChange?.(webgpuModelLoading ? { state: 'running', label: webgpuProgress?.text || 'Lokales Sprachmodell wird geladen', percent: Math.round((webgpuProgress?.progress || 0) * 100) } : chatLoading || researchLoading || autoLoading ? { state: 'running', label: chatLoading ? 'Antwort wird erstellt' : researchLoading ? 'Recherche läuft' : 'Automation läuft', percent: 0 } : null);
+  }, [onTaskChange, webgpuModelLoading, webgpuProgress, chatLoading, researchLoading, autoLoading]);
+
+  async function handleNativeDiagnostics() {
+    if (selectedModel !== 'apple-foundation-model' || nativeDiagnosticsLoading) return;
+    setNativeDiagnosticsLoading(true);
+    setNativeDiagnostics(null);
+    try {
+      const result = await runNativeIOSDiagnostics(selectedModel);
+      setNativeDiagnostics(result);
+    } catch (err) {
+      setNativeDiagnostics({
+        ok: false,
+        available: false,
+        readyForGerman: false,
+        status: 'NATIVE iOS NICHT ERREICHBAR',
+        error: err instanceof Error ? err.message : 'Native Diagnostik fehlgeschlagen.',
+      });
+    } finally {
+      setNativeDiagnosticsLoading(false);
+    }
+  }
 
   async function handleLoadWebGPULocalModel() {
     setChatError(null);
@@ -212,7 +362,33 @@ export function BrainView({
       } else {
         setInput('');
         setWebgpuAssistantDraft('');
-        const response = await fetch('/api/brain/chat', {
+        // ZERO AUTO refreshes the free OpenCode readiness check on send.
+        // When a verified free OpenCode model is ready, use it automatically;
+        // users never need to select or activate an OpenCode model per message.
+        let routeToOpenCode = selectedModel.startsWith('opencode-');
+        if (selectedModel === 'auto' && !useWebSearch) {
+          try {
+            const latestStatus = await apiRequest<NonNullable<typeof openCodeStatus>>('/api/opencode/status');
+            setOpenCodeStatus(latestStatus);
+            const intent = classifyZeroTextTask(promptText, false, Boolean(selectedProjectId));
+            // OpenCode handles coding; for other tasks prefer the tested normal
+            // route, using OpenCode only if no eligible server model exists.
+            if (latestStatus.modelReady) {
+              if (intent === 'coding' && !selectedProjectId) routeToOpenCode = true;
+              else if (!selectedProjectId) {
+                try {
+                  const registry = await apiRequest<{ models: ModelDefinition[]; budgetGuard: BudgetGuardState }>('/api/models');
+                  routeToOpenCode = !chooseZeroChatModel(registry.models, registry.budgetGuard, undefined, new Date(), intent);
+                } catch { routeToOpenCode = false; }
+              }
+            }
+          } catch {
+            // Keep the existing ZERO AUTO route if OpenCode status is unavailable.
+          }
+        }
+        const response = await fetch(
+          routeToOpenCode ? '/api/brain/opencode' : '/api/brain/chat',
+          {
           method: 'POST',
           credentials: 'same-origin',
           headers: {
@@ -225,9 +401,51 @@ export function BrainView({
             useWebSearch,
             projectId: selectedProjectId,
           }),
-        });
+          }
+        );
         if (!response.ok) {
           const payload = await response.json().catch(() => null);
+          if (shouldUseZeroLocalFallback({
+            responseStatus: response.status,
+            selectedModelId: selectedModel,
+            localWebGPUModelLoaded: isWebGPULocalModelLoaded(),
+            requiresServerContext: useWebSearch || Boolean(selectedProjectId),
+          })) {
+            const history = messages
+              .filter((message) => message.role === 'user' || message.role === 'assistant')
+              .slice(-8)
+              .map((message) => ({
+                role: message.role as 'user' | 'assistant',
+                content: message.content,
+              }));
+            const localMessages = [
+              {
+                role: 'system' as const,
+                content: 'Du bist ZERO BRAIN, ein lokaler Assistent. Antworte standardmäßig auf Deutsch, klar und hilfreich. Du hast keinen Webzugriff und darfst keine aktuellen Informationen erfinden. Weise bei komplexen Aufgaben ehrlich auf mögliche Grenzen hin.',
+              },
+              ...history,
+              { role: 'user' as const, content: promptText },
+            ];
+            setInput('');
+            setWebgpuAssistantDraft('');
+            const reply = await generateWebGPULocalChat(localMessages, (token) => {
+              setWebgpuAssistantDraft((previous) => previous + token);
+            });
+            setMessages((previous) => [
+              ...previous.filter((message) => message.id !== pendingId),
+              { id: pendingId, role: 'user', content: promptText, timestamp: pendingTimestamp },
+              {
+                id: `msg-local-fallback-${Date.now()}`,
+                role: 'assistant',
+                content: reply,
+                modelUsed: 'Lokales WebGPU-Modell',
+                routingSteps: ['ZERO CORE -> kostenloser lokaler WebGPU-Fallback · 0,00 €'],
+                timestamp: new Date().toISOString(),
+              },
+            ]);
+            setWebgpuAssistantDraft('');
+            return;
+          }
           throw new Error(payload?.error || 'ZERO-Fehler (HTTP ' + response.status + ')');
         }
         if (!response.body) throw new Error('ZERO-Streaming wird von diesem Browser nicht unterstützt.');
@@ -322,14 +540,23 @@ export function BrainView({
   }
 
   async function handleConfirmGate(runId: string) {
-    const data = await apiRequest<{ run: AutomationRun }>(`/api/automation/${runId}/confirm`, {
-      method: 'POST',
-    });
-    setRuns((prev) => prev.map((r) => (r.id === runId ? data.run : r)));
+    if (confirmingRunId) return;
+    setConfirmingRunId(runId);
+    setAutoError(null);
+    try {
+      const data = await apiRequest<{ run: AutomationRun }>(`/api/automation/${runId}/confirm`, {
+        method: 'POST',
+      });
+      setRuns((prev) => prev.map((r) => (r.id === runId ? data.run : r)));
+    } catch (error) {
+      setAutoError(getAutomationActionError(error, 'Freigabe konnte nicht gespeichert werden.'));
+    } finally {
+      setConfirmingRunId(null);
+    }
   }
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-4 sm:space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <div>
           <h1 className="text-2xl font-semibold text-white">ZERO BRAIN & Intelligence</h1>
@@ -342,7 +569,7 @@ export function BrainView({
         <div className="grid w-full grid-cols-3 items-center p-1 bg-[#11151E] border border-white/[0.08] rounded-xl sm:inline-flex sm:w-auto sm:self-start">
           <button
             onClick={() => setMode('assistant')}
-            className={`min-h-[40px] min-w-0 justify-center px-2 sm:px-3.5 py-2 text-[11px] sm:text-xs leading-tight text-center font-medium rounded-lg inline-flex items-center gap-1.5 transition-colors whitespace-normal sm:whitespace-nowrap ${
+            className={`min-h-[44px] min-w-0 justify-center px-2 sm:px-3.5 py-2 text-[11px] sm:text-xs leading-tight text-center font-medium rounded-lg inline-flex items-center gap-1.5 transition-colors whitespace-normal sm:whitespace-nowrap ${
               mode === 'assistant' ? 'bg-[#2563EB] text-white' : 'text-slate-400 hover:text-white'
             }`}
           >
@@ -351,7 +578,7 @@ export function BrainView({
           </button>
           <button
             onClick={() => setMode('web')}
-            className={`min-h-[40px] min-w-0 justify-center px-2 sm:px-3.5 py-2 text-[11px] sm:text-xs leading-tight text-center font-medium rounded-lg inline-flex items-center gap-1.5 transition-colors whitespace-normal sm:whitespace-nowrap ${
+            className={`min-h-[44px] min-w-0 justify-center px-2 sm:px-3.5 py-2 text-[11px] sm:text-xs leading-tight text-center font-medium rounded-lg inline-flex items-center gap-1.5 transition-colors whitespace-normal sm:whitespace-nowrap ${
               mode === 'web' ? 'bg-[#2563EB] text-white' : 'text-slate-400 hover:text-white'
             }`}
           >
@@ -360,7 +587,7 @@ export function BrainView({
           </button>
           <button
             onClick={() => setMode('automation')}
-            className={`min-h-[40px] min-w-0 justify-center px-2 sm:px-3.5 py-2 text-[11px] sm:text-xs leading-tight text-center font-medium rounded-lg inline-flex items-center gap-1.5 transition-colors whitespace-normal sm:whitespace-nowrap ${
+            className={`min-h-[44px] min-w-0 justify-center px-2 sm:px-3.5 py-2 text-[11px] sm:text-xs leading-tight text-center font-medium rounded-lg inline-flex items-center gap-1.5 transition-colors whitespace-normal sm:whitespace-nowrap ${
               mode === 'automation' ? 'bg-[#2563EB] text-white' : 'text-slate-400 hover:text-white'
             }`}
           >
@@ -377,29 +604,22 @@ export function BrainView({
             <div className="grid w-full min-w-0 grid-cols-1 gap-2 sm:flex sm:w-auto sm:flex-1 sm:flex-wrap sm:items-center">
               <select
                 value={selectedModel}
-                onChange={(e) =>
-                  setSelectedModel(
-                    e.target.value as
-                      | 'auto'
-                      | 'gemini-3.8-flash'
-                      | 'gemini-3.1-flash-lite'
-                      | 'gemini-3.6-flash'
-                      | 'gemini-3.5-flash-lite'
-                      | 'gpt-oss-20b-free'
-                      | 'webgpu-llama-3.2-1b'
-                      | NativeIOSTextModelId
-                  )
-                }
-                className="min-h-[40px] w-full min-w-0 max-w-full bg-[#090B10] border border-white/[0.1] rounded-lg px-3 text-xs text-slate-200 focus:outline-none focus:border-[#2563EB] sm:w-auto sm:max-w-full sm:flex-1"
+                onChange={(e) => setSelectedModel(e.target.value)}
+                className="min-h-[44px] w-full min-w-0 max-w-full bg-[#090B10] border border-white/[0.1] rounded-lg px-3 text-xs text-slate-200 focus:outline-none focus:border-[#2563EB] sm:w-auto sm:max-w-full sm:flex-1"
               >
-                <option value="auto">ZERO AUTO · beste geprüfte kostenlose Engine</option>
+                <option value="auto">ZERO AUTO · OpenCode Free automatisch zuerst</option>
                 <option value="gemini-3.8-flash">Gemini 3.8 Flash (Free-Tier, API-Key erforderlich)</option>
                 <option value="gemini-3.1-flash-lite">Gemini 3.1 Flash Lite (Schnell · 0 €)</option>
                 <option value="gemini-3.6-flash">Gemini 3.6 Flash (Free-Tier)</option>
                 <option value="gemini-3.5-flash-lite">Gemini 3.5 Flash-Lite (Free-Tier · Schnell)</option>
                 <option value="gpt-oss-20b-free" disabled>
-                  GPT-OSS 20B (Open Cloud · kein API-Key · 0 €)
+                  GPT-OSS 20B (Open Cloud · deaktiviert)
                 </option>
+                {(openCodeStatus?.availableModels ?? []).map((modelId) => (
+                  <option key={modelId} value={`opencode-${modelId}`}>
+                    {modelId} (OpenCode · verifiziert 0 €)
+                  </option>
+                ))}
                 <option value="llama-3.2-1b-coreml">
                   Llama 3.2 1B (Apple CoreML · iPhone Lokal · 0 €)
                 </option>
@@ -422,11 +642,35 @@ export function BrainView({
                   Llama 3.2 1B (WebGPU · Safari 26+ · lokal · 0 €)
                 </option>
               </select>
+              <div className="sm:col-span-2 flex flex-wrap items-center justify-between gap-2">
+                <p className="min-w-0 flex-1 text-[10px] leading-4 text-slate-500">
+                  OpenCode: {openCodeStatus?.message ?? 'Verbindungsstatus wird geprüft …'}
+                </p>
+                {openCodeStatus?.configured && !openCodeStatus.modelReady && (
+                  <button type="button" onClick={startOpenCodeConnection} disabled={openCodeAuthBusy} className="min-h-[34px] rounded-lg border border-violet-400/30 px-3 text-[10px] text-violet-200 disabled:opacity-50">
+                    {openCodeAuthBusy ? 'Verbinde …' : 'OpenCode verbinden'}
+                  </button>
+                )}
+              </div>
+              {openCodeAuthAttempt && (
+                <div className="sm:col-span-2 rounded-xl border border-violet-400/20 bg-violet-500/[0.05] p-3 space-y-2">
+                  <a href={openCodeAuthAttempt.url} target="_blank" rel="noreferrer" className="text-xs text-violet-200 underline">OpenCode-Autorisierung öffnen</a>
+                  <p className="text-[10px] text-slate-400">{openCodeAuthAttempt.instructions}</p>
+                  {(openCodeAuthAttempt.paste || openCodeAuthAttempt.mode === 'code') && (
+                    <div className="flex gap-2">
+                      <input value={openCodeAuthCode} onChange={(event) => setOpenCodeAuthCode(event.target.value)} placeholder="OAuth-Code oder Redirect-URL" className="min-w-0 flex-1 min-h-[38px] rounded-lg bg-[#090B10] border border-white/10 px-2 text-xs text-white" />
+                      <button type="button" onClick={completeOpenCodeConnection} disabled={!openCodeAuthCode.trim() || openCodeAuthBusy} className="min-h-[38px] px-3 rounded-lg bg-violet-500/20 text-xs text-violet-100 disabled:opacity-40">Code senden</button>
+                    </div>
+                  )}
+                  <button type="button" onClick={refreshOpenCodeConnection} disabled={openCodeAuthBusy} className="min-h-[36px] rounded-lg bg-white/[0.08] px-3 text-[10px] text-white disabled:opacity-50">Anmeldestatus prüfen</button>
+                </div>
+              )}
+              {openCodeAuthMessage && <p role="status" className="sm:col-span-2 text-[10px] text-violet-200">{openCodeAuthMessage}</p>}
 
               <select
                 value={selectedProjectId}
                 onChange={(e) => setSelectedProjectId(e.target.value)}
-                className="min-h-[40px] w-full min-w-0 max-w-full bg-[#090B10] border border-white/[0.1] rounded-lg px-3 text-xs text-slate-200 focus:outline-none focus:border-[#2563EB] sm:w-auto sm:max-w-full sm:flex-1"
+                className="min-h-[44px] w-full min-w-0 max-w-full bg-[#090B10] border border-white/[0.1] rounded-lg px-3 text-xs text-slate-200 focus:outline-none focus:border-[#2563EB] sm:w-auto sm:max-w-full sm:flex-1"
               >
                 <option value="">Kein Projektkontext</option>
                 {projects.map((p) => (
@@ -440,7 +684,7 @@ export function BrainView({
                 type="button"
                 onClick={() => setUseWebSearch((v) => !v)}
                 disabled={selectedModel === 'webgpu-llama-3.2-1b'}
-                className={`min-h-[40px] w-full justify-center px-3 rounded-lg border text-xs font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap sm:w-auto sm:shrink-0 ${
+                className={`min-h-[44px] w-full justify-center px-3 rounded-lg border text-xs font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap sm:w-auto sm:shrink-0 ${
                   selectedModel === 'webgpu-llama-3.2-1b'
                     ? 'bg-[#090B10] border-white/[0.1] text-slate-600 opacity-50 cursor-not-allowed'
                     : useWebSearch
@@ -456,12 +700,46 @@ export function BrainView({
             <button
               type="button"
               onClick={handleClearChat}
-              className="min-h-[40px] self-start px-3 rounded-lg text-xs text-slate-400 hover:text-white hover:bg-white/[0.05] inline-flex items-center gap-1.5 transition-colors sm:self-auto sm:shrink-0"
+              className="min-h-[44px] self-start px-3 rounded-lg text-xs text-slate-400 hover:text-white hover:bg-white/[0.05] inline-flex items-center gap-1.5 transition-colors sm:self-auto sm:shrink-0"
             >
               <Trash2 className="w-3.5 h-3.5" />
               Verlauf leeren
             </button>
           </div>
+
+          {selectedModel === 'apple-foundation-model' && (
+            <div className="mx-4 mt-4 rounded-xl border border-white/[0.08] bg-[#090B10] p-3.5 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="text-xs font-semibold text-slate-200">Apple Foundation Models · Geräteprüfung</div>
+                <button
+                  type="button"
+                  onClick={() => void handleNativeDiagnostics()}
+                  disabled={nativeDiagnosticsLoading}
+                  className="min-h-[34px] rounded-lg border border-white/[0.12] px-3 text-[11px] font-medium text-slate-200 disabled:opacity-50"
+                >
+                  {nativeDiagnosticsLoading ? 'Prüfe …' : 'Verfügbarkeit prüfen'}
+                </button>
+              </div>
+              {nativeDiagnostics && (
+                <div className="space-y-1 text-[11px]">
+                  <div className={nativeDiagnostics.readyForGerman ? 'text-emerald-300' : 'text-amber-300'}>
+                    {nativeDiagnostics.status || (nativeDiagnostics.ok ? 'STATUS UNBEKANNT' : 'PRÜFUNG FEHLGESCHLAGEN')}
+                  </div>
+                  <p className="text-slate-400">
+                    {nativeDiagnostics.message || nativeDiagnostics.error || 'Keine Diagnosedetails verfügbar.'}
+                  </p>
+                  {nativeDiagnostics.available && nativeDiagnostics.contextSize && (
+                    <p className="text-slate-500">Kontextlimit: {nativeDiagnostics.contextSize.toLocaleString('de-DE')} Tokens</p>
+                  )}
+                </div>
+              )}
+              {!nativeDiagnostics && (
+                <p className="text-[11px] text-slate-500">
+                  Verfügbarkeit wird erst auf der nativen ZERO-iOS-App geprüft. iOS-Version allein garantiert keine Modellbereitschaft.
+                </p>
+              )}
+            </div>
+          )}
 
           {selectedModel === 'webgpu-llama-3.2-1b' && (
             <div className="mx-4 mt-4 p-3.5 rounded-xl border border-sky-500/20 bg-sky-500/[0.06] space-y-3">
@@ -534,6 +812,9 @@ export function BrainView({
                   }`}
                 >
                   {m.content}
+                  {m.role === 'assistant' && m.content.trim() && onUseAsFilmIdea && (
+                    <button type="button" disabled={chatLoading} onClick={() => onUseAsFilmIdea(m.content)} className="mt-3 block min-h-[44px] rounded-lg border border-sky-400/30 px-3 text-xs font-medium text-sky-200 disabled:opacity-50">Als Filmidee übernehmen</button>
+                  )}
                   {m.routingSteps && m.routingSteps.length > 0 && (
                     <div className="mt-3 pt-2.5 border-t border-white/[0.08] text-[11px] text-slate-400 font-mono space-y-0.5">
                       {m.routingSteps.map((step, idx) => (
@@ -585,12 +866,12 @@ export function BrainView({
               value={input}
               onChange={(e) => setInput(e.target.value)}
               placeholder="Aufgabe an ZERO BRAIN stellen (z.B. Szenenplan, Drehbuch, Code, Analyse)..."
-              className="flex-1 min-h-[44px] bg-[#090B10] border border-white/[0.1] rounded-xl px-4 text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-[#2563EB]"
+              className="flex-1 min-w-0 min-h-[44px] bg-[#090B10] border border-white/[0.1] rounded-xl px-4 text-base sm:text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-[#2563EB]"
             />
             <button
               type="submit"
               disabled={chatLoading || !input.trim() || (selectedModel === 'webgpu-llama-3.2-1b' && !webgpuModelLoaded)}
-              className="min-h-[44px] px-4 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] disabled:opacity-50 text-white text-sm font-medium inline-flex items-center gap-2 transition-colors whitespace-nowrap shrink-0"
+              className="min-h-[48px] px-4 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] disabled:opacity-50 text-white text-sm font-medium inline-flex items-center gap-2 transition-colors whitespace-nowrap shrink-0"
             >
               {chatLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
               <span className="hidden sm:inline">Senden</span>
@@ -600,7 +881,7 @@ export function BrainView({
       )}
 
       {mode === 'web' && (
-        <div className="bg-[#11151E] border border-white/[0.08] rounded-2xl p-5 sm:p-6 space-y-5">
+        <div className="bg-[#11151E] border border-white/[0.08] rounded-2xl p-3 sm:p-6 space-y-4">
           <div>
             <h2 className="text-base font-semibold text-white">ZERO WEB INTELLIGENCE</h2>
             <p className="text-xs text-slate-400 mt-1">
@@ -614,12 +895,12 @@ export function BrainView({
               value={researchQuery}
               onChange={(e) => setResearchQuery(e.target.value)}
               placeholder="Recherchethema eingeben (z.B. Apple MLX Swift iOS 18 Performance oder Open-Source TTS Lizenzen)..."
-              className="flex-1 min-h-[44px] bg-[#090B10] border border-white/[0.1] rounded-xl px-4 text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-[#2563EB]"
+              className="flex-1 min-w-0 min-h-[44px] bg-[#090B10] border border-white/[0.1] rounded-xl px-4 text-base sm:text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-[#2563EB]"
             />
             <button
               type="submit"
               disabled={researchLoading || !researchQuery.trim()}
-              className="min-h-[44px] px-5 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] disabled:opacity-50 text-white text-sm font-medium inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap shrink-0"
+              className="min-h-[48px] px-5 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] disabled:opacity-50 text-white text-sm font-medium inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap shrink-0"
             >
               {researchLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Globe className="w-4 h-4" />}
               Recherchieren
@@ -669,7 +950,7 @@ export function BrainView({
       )}
 
       {mode === 'automation' && (
-        <div className="bg-[#11151E] border border-white/[0.08] rounded-2xl p-5 sm:p-6 space-y-5">
+        <div className="bg-[#11151E] border border-white/[0.08] rounded-2xl p-3 sm:p-6 space-y-4">
           <div>
             <h2 className="text-base font-semibold text-white">ZERO AUTOMATION ENGINE</h2>
             <p className="text-xs text-slate-400 mt-1">
@@ -685,7 +966,7 @@ export function BrainView({
               className="w-full bg-[#090B10] border border-white/[0.1] rounded-xl p-3.5 text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-[#2563EB]"
             />
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <label className="inline-flex items-center gap-2 text-xs text-slate-300 cursor-pointer min-h-[40px]">
+              <label className="inline-flex items-center gap-2 text-xs text-slate-300 cursor-pointer min-h-[44px]">
                 <input
                   type="checkbox"
                   checked={includeGate}
@@ -698,7 +979,7 @@ export function BrainView({
               <button
                 type="submit"
                 disabled={autoLoading || !autoGoal.trim()}
-                className="min-h-[44px] px-5 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] disabled:opacity-50 text-white text-sm font-medium inline-flex items-center gap-2 transition-colors whitespace-nowrap shrink-0"
+                className="min-h-[48px] px-5 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] disabled:opacity-50 text-white text-sm font-medium inline-flex items-center gap-2 transition-colors whitespace-nowrap shrink-0"
               >
                 {autoLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Play className="w-4 h-4" />}
                 Workflow ausführen
@@ -745,11 +1026,12 @@ export function BrainView({
                         </div>
                         {st.status === 'bestätigung_erforderlich' ? (
                           <button
-                            onClick={() => handleConfirmGate(run.id)}
+                            disabled={confirmingRunId === run.id}
+                            onClick={() => void handleConfirmGate(run.id)}
                             className="min-h-[38px] px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold inline-flex items-center gap-1.5 shrink-0"
                           >
                             <ShieldAlert className="w-3.5 h-3.5" />
-                            Freigabe erteilen
+                            {confirmingRunId === run.id ? 'Speichere...' : 'Freigabe erteilen'}
                           </button>
                         ) : (
                           <span className={`inline-flex items-center gap-1 shrink-0 font-mono ${

@@ -1,3 +1,5 @@
+import { hasVerifiedCloudAdapter, hasLocalRuntimeEvidence, hasCurrentFreeQuota } from '../src/zero/core/modelEligibility.ts';
+import { rankZeroTextCandidates, type ZeroTextTask } from '../lib/intelligentModelRouter.ts';
 import type { BudgetGuardState, ModelCategory, ModelDefinition } from '../src/types/zero.ts';
 
 const ROUTABLE_GEMINI_TEXT_MODELS = [
@@ -26,33 +28,29 @@ export function chooseZeroChatModel(
   budget: BudgetGuardState,
   requestedModelId?: string,
   now = new Date(),
+  task?: ZeroTextTask,
 ): ZeroRouteDecision | null {
   const today = now.toISOString().slice(0, 10);
   const eligible = models.filter((model) => {
     if (!ROUTABLE_MODEL_SET.has(model.id)) return false;
     if (model.category !== 'Text & Reasoning') return false;
-    if (model.executionMode !== 'FREE CLOUD') return false;
-    if (!model.enabled || !model.hasRealAdapter || !model.testPassed) return false;
-    if (model.requiresPaidKey || model.requiresExternalGpu || model.costEur !== 0) return false;
-    if (model.status !== 'FUNKTIONIERT') return false;
+    if (!hasVerifiedCloudAdapter(model)) return false;
     if (model.id === 'cloudflare-glm-4.7-flash') return true; // Cloudflare enforces its own daily Neuron cap; no paid fallback.
-    return hasAvailableQuota(budget, model.id, today);
+    return hasCurrentFreeQuota(budget, model.id, today);
   });
 
-  const consideredModelIds = eligible.map((model) => model.id);
-  if (eligible.length === 0) return null;
+  const consideredModelIds = task ? rankZeroTextCandidates(eligible.map(model => model.id), task) : eligible.map(model => model.id);
+  if (consideredModelIds.length === 0) return null;
 
-  const preferred = requestedModelId
-    ? eligible.find((model) => model.id === requestedModelId)
-    : undefined;
-  const selected = preferred ?? eligible[0];
+  const preferred = requestedModelId && consideredModelIds.includes(requestedModelId) ? requestedModelId : undefined;
+  const selected = preferred ?? consideredModelIds[0];
   return {
-    modelId: selected.id,
+    modelId: selected,
     reason: preferred
       ? 'Angefordertes Modell ist aktiviert, real getestet und innerhalb des Free-Tier-Kontingents.'
       : requestedModelId
         ? 'Angefordertes Modell ist nicht sicher verfügbar; geprüftes kostenloses Ersatzmodell gewählt.'
-        : 'Bestes verfügbares, real getestetes kostenloses Textmodell nach ZERO CORE Priorität gewählt.',
+        : task ? 'Geprüftes kostenloses Textmodell nach Aufgabenklasse ' + task + ' gewählt.' : 'Bestes verfügbares, real getestetes kostenloses Textmodell nach ZERO CORE Priorität gewählt.',
     consideredModelIds,
   };
 }
@@ -86,32 +84,6 @@ const MEDIA_TASKS: Record<ZeroMediaTask, {
   },
 };
 
-function hasAvailableQuota(budget: BudgetGuardState, modelId: string, today: string): boolean {
-  const quota = budget.freeQuotaUsage[modelId];
-  // Fail closed when quota metadata is missing or malformed. Treat only a valid
-  // earlier date as a fresh daily window; never infer unlimited quota.
-  if (!quota || typeof quota.lastResetDate !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(quota.lastResetDate)) {
-    return false;
-  }
-  const resetDate = new Date(`${quota.lastResetDate}T00:00:00.000Z`);
-  if (!Number.isFinite(resetDate.getTime()) || resetDate.toISOString().slice(0, 10) !== quota.lastResetDate) {
-    return false;
-  }
-  // A future reset date is corrupt metadata, not evidence of a fresh quota.
-  // A stale local date is not proof that the provider reset its quota.
-  // Match assertZeroBudgetModelAllowed(): fail closed until a verified reset exists.
-  if (quota.lastResetDate !== today) return false;
-  // Match the server-side budget guard: malformed exhaustion flags or counters
-  // must never be interpreted as an available free-tier quota.
-  return typeof quota.exhausted === 'boolean' &&
-    quota.exhausted === false &&
-    Number.isSafeInteger(quota.requestsToday) &&
-    quota.requestsToday >= 0 &&
-    Number.isSafeInteger(quota.dailySoftLimit) &&
-    quota.dailySoftLimit > 0 &&
-    quota.requestsToday < quota.dailySoftLimit;
-}
-
 /**
  * Select a media model only after a real model test. Local models additionally
  * require an explicit device-side runtime probe supplied by the client.
@@ -130,26 +102,18 @@ export function chooseZeroMediaModel(
   const today = now.toISOString().slice(0, 10);
   const eligible = models.filter((model) => {
     if (model.category !== spec.category) return false;
-    if (model.requiresPaidKey || model.requiresExternalGpu || model.costEur !== 0) return false;
-
     if (spec.localModelIds.includes(model.id)) {
-      // Local work is executed by the browser/iOS host, not by this server.
-      // A client-reported runtime may be routed locally, but it must never be
-      // promoted to a server-verified adapter/test or used for cloud fallback.
-      return model.executionMode === 'LOCAL ON-DEVICE' &&
-        model.enabled &&
-        availableLocalRuntimeModelIds.includes(model.id);
+      // Client runtime evidence is not a server adapter test or cloud authorization.
+      return hasLocalRuntimeEvidence(model, availableLocalRuntimeModelIds);
     }
-
-    if (!model.enabled || !model.hasRealAdapter || !model.testPassed) return false;
-    if (model.status !== 'FUNKTIONIERT' && model.status !== 'LOKAL INSTALLIERT') return false;
+    if (!hasVerifiedCloudAdapter(model)) return false;
 
     if (spec.cloudModelIds.includes(model.id)) {
       // Cloudflare enforces its shared Workers AI daily Neuron allocation provider-side.
       if (model.id === 'flux-1-schnell-free' || model.id === 'cloudflare-whisper-large-v3-turbo') {
         return model.executionMode === 'FREE CLOUD';
       }
-      return model.executionMode === 'FREE CLOUD' && hasAvailableQuota(budget, model.id, today);
+      return model.executionMode === 'FREE CLOUD' && hasCurrentFreeQuota(budget, model.id, today);
     }
     return false;
   });

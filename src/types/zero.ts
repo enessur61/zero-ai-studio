@@ -101,6 +101,8 @@ export interface MemoryEntry {
   content: string;
   tags: string[];
   projectId?: string;
+  /** Persisted link for character-associated memories. */
+  sourceCharacterId?: string;
   embedding?: number[];
   createdAt: string;
   updatedAt: string;
@@ -108,6 +110,8 @@ export interface MemoryEntry {
 
 export interface CharacterProfile {
   id: string;
+  /** Set only for automatically created cast members of a director project. */
+  sourceProjectId?: string;
   name: string;
   role: string;
   age: string;
@@ -122,6 +126,15 @@ export interface CharacterProfile {
   createdAt: string;
 }
 
+export interface FilmSpeechTurn {
+  /** 'narrator' or a persistent character ID. */
+  speakerId: string;
+  text: string;
+  audioAssetId?: string;
+  geminiVoice?: CharacterProfile['voiceName'];
+  performance?: import('../../lib/narratorDirection.ts').NarratorDirection;
+}
+
 export interface FilmScene {
   id: string;
   index: number;
@@ -133,6 +146,7 @@ export interface FilmScene {
   characterIds: string[];
   narrationText: string;
   dialogueText: string;
+  speechTurns?: FilmSpeechTurn[];
   subtitleText: string;
   soundCue: string;
   imagePrompt: string;
@@ -141,6 +155,8 @@ export interface FilmScene {
   /** Temporary browser object URL for a generated scene clip; the clip itself is stored separately. */
   videoUrl?: string;
   audioDataUrl?: string;
+  /** Model and source text of the currently attached recording. */
+  voiceover?: { modelId: string; sourceText: string; castSignature?: string; castTimeline?: import('../../lib/castTimeline.mjs').CastTimeline };
   status: 'Entwurf' | 'Bild bereit' | 'Audio bereit' | 'Szenenbereit' | 'Bildgenerierung nicht verfügbar';
 }
 
@@ -150,11 +166,18 @@ export interface ProjectAsset {
   title: string;
   url: string;
   modelId: string;
+  /** Complete original voiceover text or image prompt, retained for exact media matching and restoration. */
+  sourceText?: string;
+  /** Display label for the exact voice used to render this asset. */
+  voiceLabel?: string;
   durationSec?: number;
   createdAt: string;
 }
 
 export interface ProjectSnapshotState {
+  directorVoice?: StudioProject['directorVoice'];
+  directorLocalRoleFallback?: boolean;
+  productionSpecification?: import('../../lib/productionSpecification.ts').ProductionSpecification;
   title: string;
   logline: string;
   genre: string;
@@ -179,7 +202,12 @@ export interface ProjectSnapshot {
 }
 
 export interface StudioProject {
+  /** Original director input, immutable after creation; legacy episodes may lack it. */
+  directorInput?: import('../../lib/directorProjectForm.ts').DirectorSavedInput;
+  productionSpecification?: import('../../lib/productionSpecification.ts').ProductionSpecification;
   id: string;
+  /** Server-assigned; optional only while hydrating legacy persisted projects. */
+  ownerId?: string;
   title: string;
   logline: string;
   genre: string;
@@ -192,6 +220,11 @@ export interface StudioProject {
   assets: ProjectAsset[];
   snapshots: ProjectSnapshot[];
   status: 'Konzept' | 'In Produktion' | 'Schnittbereit' | 'Exportiert';
+  /** Production mode selected when the Director created the episode. */
+  directorMode?: 'storyboard' | 'ltx-full';
+  directorVoice?: 'device' | 'local' | 'piper' | 'gemini' | 'qwen' | 'none';
+  /** Explicitly authorized local replacement for missing role takes. */
+  directorLocalRoleFallback?: boolean;
   version: number;
   createdAt: string;
   updatedAt: string;
@@ -277,6 +310,7 @@ export interface DevelopmentPhase {
 
 export type NavigationTab =
   | 'home'
+  | 'create'
   | 'brain'
   | 'models'
   | 'image'

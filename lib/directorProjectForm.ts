@@ -1,0 +1,54 @@
+export interface DirectorSavedInput {
+  idea: string;
+  characterId: string;
+  offlineOnly: boolean;
+  generateImages: boolean;
+  /** New strict productions save their draft before requesting scene images. */
+  deferredSceneImages?: true;
+  /** Stable role-scoped admission keys for new projects only. */
+  mediaAdmissionVersion?: 1;
+  roleDialogue: boolean;
+  mixProjectMusic: boolean;
+  sendClipReferences?: boolean;
+  sendAudioReferences?: boolean;
+  allowOwnServerCpuMp4?: boolean;
+}
+type Voice = 'device' | 'local' | 'piper' | 'gemini' | 'qwen' | 'none';
+interface DirectorProjectFormSource {
+  id: string;
+  title: string;
+  logline: string;
+  genre: string;
+  targetDurationSec: number;
+  characterIds: string[];
+  directorMode?: 'storyboard' | 'ltx-full';
+  directorVoice?: Voice;
+  directorInput?: DirectorSavedInput;
+  scenes: readonly { speechTurns?: readonly { speakerId: string }[] }[];
+}
+export function restoreDirectorProjectForm(project: DirectorProjectFormSource) {
+  const saved = project.directorInput;
+  const exact = Boolean(saved && typeof saved.idea === 'string' && saved.idea.trim());
+  const voice = project.directorVoice;
+  return {
+    idea: exact ? saved!.idea : project.logline.trim() || project.title,
+    exactPrompt: exact,
+    genre: project.genre,
+    targetDurationSec: Math.min(1200, Math.max(20, Number.isFinite(project.targetDurationSec) ? Math.round(project.targetDurationSec) : 80)),
+    characterId: typeof saved?.characterId === 'string' ? saved.characterId : project.characterIds[0] ?? '',
+    offlineOnly: saved?.offlineOnly ?? true,
+    generateImages: saved?.generateImages ?? false,
+    fullClipMode: project.directorMode === 'ltx-full',
+    voiceMode: voice ?? 'device',
+    autoVoice: !voice,
+    // Legacy speech turns alone are not authorization for a new public Qwen call.
+    roleDialogue: saved?.roleDialogue ?? (voice === 'gemini' || voice === 'qwen'),
+    mixProjectMusic: saved?.mixProjectMusic ?? false,
+    previousClipReferences: saved?.sendClipReferences === true,
+    previousAudioReferences: saved?.sendClipReferences === true && saved?.sendAudioReferences === true,
+    previousCpuMp4: saved?.allowOwnServerCpuMp4 === true,
+  };
+}
+export function findDirectorSeries(projectId: string, series: readonly { id: string; projectIds: readonly string[]; archivedAt?: string | null }[]): string {
+  return series.find(item => !item.archivedAt && item.projectIds.includes(projectId))?.id ?? '';
+}
