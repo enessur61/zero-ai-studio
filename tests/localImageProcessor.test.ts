@@ -1,115 +1,5 @@
 import assert from 'node:assert/strict';
-import { processImageLocally } from '../lib/localImageProcessor.ts';
-
-const originalImageDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'Image');
-const originalDocumentDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'document');
-let imageSize = { width: 100, height: 50 };
-let failImageLoad = false;
-let noCanvasContext = false;
-let lastContext: {
-  imageSmoothingEnabled: boolean;
-  imageSmoothingQuality: string;
-  filter: string;
-  fillStyle: string;
-  drawImage: (...args: unknown[]) => void;
-  fillRect: (...args: unknown[]) => void;
-} | null = null;
-const observedContext = () => lastContext;
-const drawCalls: unknown[][] = [];
-const fillCalls: unknown[][] = [];
-
-class FakeImage {
-  width = imageSize.width;
-  height = imageSize.height;
-  crossOrigin = '';
-  onload: (() => void) | null = null;
-  onerror: (() => void) | null = null;
-  set src(_value: string) {
-    queueMicrotask(() => failImageLoad ? this.onerror?.() : this.onload?.());
-  }
-}
-
-const canvas = {
-  width: 0,
-  height: 0,
-  getContext: () => {
-    if (noCanvasContext) return null;
-    lastContext = {
-      imageSmoothingEnabled: false,
-      imageSmoothingQuality: 'low',
-      filter: 'none',
-      fillStyle: '',
-      drawImage: (...args: unknown[]) => drawCalls.push(args),
-      fillRect: (...args: unknown[]) => fillCalls.push(args),
-    };
-    return lastContext;
-  },
-  toDataURL: () => 'data:image/png;base64,c3ludGhldGlj',
-};
-
-Object.defineProperty(globalThis, 'Image', {
-  configurable: true,
-  writable: true,
-  value: FakeImage,
-});
-Object.defineProperty(globalThis, 'document', {
-  configurable: true,
-  writable: true,
-  value: { createElement: (tag: string) => {
-    assert.equal(tag, 'canvas');
-    return canvas;
-  } },
-});
-
-try {
-  const upscaled = await processImageLocally('data:image/png;base64,AA==', 'upscale_2x');
-  assert.equal(upscaled.width, 200);
-  assert.equal(upscaled.height, 100);
-  assert.equal(upscaled.dataUrl, 'data:image/png;base64,c3ludGhldGlj');
-  assert.match(upscaled.operation, /2x Upscaling/);
-  assert.equal(observedContext()?.imageSmoothingEnabled, true);
-  assert.equal(observedContext()?.imageSmoothingQuality, 'high');
-  assert.equal(drawCalls.length, 1);
-
-  imageSize = { width: 3000, height: 2000 };
-  const bounded = await processImageLocally('data:image/png;base64,AA==', 'upscale_2x');
-  assert.equal(bounded.width, 2048, '2x upscaling must enforce the 2048px maximum dimension');
-  assert.equal(bounded.height, 1365);
-
-  imageSize = { width: 120, height: 80 };
-  const noir = await processImageLocally('data:image/png;base64,AA==', 'noir');
-  assert.equal(noir.width, 120);
-  assert.equal(observedContext()?.filter, 'grayscale(100%) contrast(132%) brightness(94%)');
-
-  const warm = await processImageLocally('data:image/png;base64,AA==', 'warm_tungsten');
-  assert.equal(observedContext()?.filter, 'sepia(28%) contrast(112%) saturate(118%) brightness(98%)');
-  assert.match(warm.operation, /Lokales Grading/);
-
-  const cold = await processImageLocally('data:image/png;base64,AA==', 'cold_berlin');
-  assert.equal(observedContext()?.filter, 'none');
-  assert.equal(fillCalls.length, 1, 'cold Berlin preset applies a local blue tint overlay');
-
-  noCanvasContext = true;
-  await assert.rejects(
-    () => processImageLocally('data:image/png;base64,AA==', 'noir'),
-    /Canvas 2D nicht verfügbar/,
-  );
-  noCanvasContext = false;
-
-  failImageLoad = true;
-  await assert.rejects(
-    () => processImageLocally('https://invalid.local/image.png', 'noir'),
-    /Bild konnte nicht im lokalen Canvas verarbeitet werden/,
-  );
-} finally {
-  if (originalImageDescriptor) Object.defineProperty(globalThis, 'Image', originalImageDescriptor);
-  else delete (globalThis as { Image?: unknown }).Image;
-  if (originalDocumentDescriptor) Object.defineProperty(globalThis, 'document', originalDocumentDescriptor);
-  else delete (globalThis as { document?: unknown }).document;
-}
-
-console.log('ZERO local image processing tests passed: filters, bounded 2x upscale, canvas failure and image-load failure.');
-
+import { applyImageFilterPixels, assertStillImageSource, planLocalImageEdit, processImageLocally, findConfirmedImageEdit, LOCAL_IMAGE_EDIT_PROFILE, type ConfirmedImageEdit } from '../lib/localImageProcessor.ts';
 // Registered with the existing image suite, no new test runner dependency.
 import { test } from 'node:test';
 import { appendImageDrafts, hasImageDraftCapacity, MAX_IMAGE_DRAFTS, assertImageGeometry, imageDownloadExtension, inspectRasterDataUrl, planImageExport, renderLocalImageVariants, verifyRasterImage, type ImageExportOptions } from '../lib/localImageExport.ts';
@@ -192,4 +82,77 @@ test('bounded gallery refuses additions instead of silently evicting source medi
   assert.equal(hasImageDraftCapacity(large, 1, true), false);
   assert.throws(() => appendImageDrafts(large, [{ id: 'new', url: 'a'.repeat(2 * 1024 * 1024) }]), /voll/);
   assert.equal(full.length, MAX_IMAGE_DRAFTS);
+});
+
+
+test('local edit geometry never downsizes an original and labels bounded interpolation', () => {
+  assert.deepEqual(planLocalImageEdit(100,50,'upscale_2x'), {width:200,height:100});
+  assert.deepEqual(planLocalImageEdit(1600,800,'upscale_2x'), {width:2048,height:1024});
+  assert.deepEqual(planLocalImageEdit(2048,1024,'upscale_2x'), {width:2048,height:1024});
+  for (const preset of ['technical_grade','noir','upscale_2x'] as const) assert.throws(() => planLocalImageEdit(3000,2000,preset), /Keine automatische Verkleinerung/);
+});
+
+test('real RGB filters change visible pixels, preserve transparent and partial alpha, and noir is neutral', () => {
+  const original = new Uint8ClampedArray([100,80,40,255,140,110,80,128,42,45,46,0]);
+  for (const preset of ['noir','warm_tungsten','cold_berlin'] as const) {
+    const pixels = original.slice(); assert.equal(applyImageFilterPixels(pixels,preset),true);
+    assert.deepEqual([pixels[3],pixels[7],pixels[11]],[255,128,0]);
+    assert.deepEqual(pixels.slice(8),original.slice(8));
+    assert.notDeepEqual(pixels.slice(0,3),original.slice(0,3));
+    if(preset === 'noir') assert.equal(pixels[0],pixels[1]), assert.equal(pixels[1],pixels[2]);
+  }
+  assert.throws(() => applyImageFilterPixels(new Uint8ClampedArray(3),'noir'));
+});
+
+test('still edit refuses external, SVG, animated or truncated source before decode', async () => {
+  for(const url of ['https://example.invalid/x.png','data:image/svg+xml;base64,AAAA',gif,png,webp]) {
+    assert.throws(() => assertStillImageSource(url));
+    await assert.rejects(processImageLocally(url,'cold_berlin'));
+  }
+  const apng = data('image/png','\x89PNG\r\n\x1a\n\x00\x00\x00\x00acTL0000');
+  assert.throws(() => assertStillImageSource(apng), /Animierte/);
+  assert.doesNotThrow(() => assertStillImageSource('/assets/images/example.jpeg'));
+});
+
+test('confirmed edit reuse is tied to exact live source and profile; static URLs not cached', () => {
+  type Entry = {id:string;url:string;edit?:ConfirmedImageEdit};
+  const source:Entry={id:'source',url:jpg};
+  const digest='a'.repeat(64), outputDigest='b'.repeat(64);
+  const edited:Entry={id:'copy',url:png,edit:{sourceId:source.id,sourceSha256:digest,resultSha256:outputDigest,profile:LOCAL_IMAGE_EDIT_PROFILE,preset:'noir',width:16,height:16}};
+  assert.equal(findConfirmedImageEdit([source,edited],source,'noir',digest),edited);
+  assert.equal(findConfirmedImageEdit([source,edited],source,'cold_berlin',digest),undefined);
+  assert.equal(findConfirmedImageEdit([source,edited],{...source,url:webp},'noir',digest),undefined);
+  assert.equal(findConfirmedImageEdit([edited],source,'noir',digest),undefined);
+  assert.equal(findConfirmedImageEdit([source,edited],source,'noir','c'.repeat(64)),undefined);
+  assert.equal(findConfirmedImageEdit([source,edited],source,'noir',''),undefined);
+  const staticSource={...source,url:'/assets/images/example.jpg'};
+  assert.equal(findConfirmedImageEdit([staticSource,edited],staticSource,'noir',digest),undefined);
+});
+
+test('technical inspection command is local and never generation', () => {
+  for (const prompt of ['Bild technisch prüfen','Bildqualität prüfen!','inspect image quality']) assert.deepEqual(decideImageRequest(prompt,false),{kind:'quality'});
+});
+
+test('decode and Canvas failures propagate without publishing an output', async () => {
+  const oldImage = Object.getOwnPropertyDescriptor(globalThis,'Image');
+  const oldDocument = Object.getOwnPropertyDescriptor(globalThis,'document');
+  let fail = true;
+  class DecodeBoundary {
+    naturalWidth=16; naturalHeight=16;
+    onload: (()=>void)|null=null; onerror: (()=>void)|null=null;
+    set src(_url:string) { queueMicrotask(() => fail ? this.onerror?.() : this.onload?.()); }
+    removeAttribute() {}
+  }
+  const canvas={width:0,height:0,getContext:()=>null};
+  Object.defineProperty(globalThis,'Image',{value:DecodeBoundary,configurable:true});
+  Object.defineProperty(globalThis,'document',{value:{createElement:()=>canvas},configurable:true});
+  try {
+    await assert.rejects(processImageLocally('/assets/images/example.jpeg','noir'),/dekodiert/);
+    fail=false;
+    await assert.rejects(processImageLocally('/assets/images/example.jpeg','noir'),/Canvas 2D nicht verfügbar/);
+    assert.equal(canvas.width,0); assert.equal(canvas.height,0);
+  } finally {
+    if(oldImage) Object.defineProperty(globalThis,'Image',oldImage); else Reflect.deleteProperty(globalThis,'Image');
+    if(oldDocument) Object.defineProperty(globalThis,'document',oldDocument); else Reflect.deleteProperty(globalThis,'document');
+  }
 });

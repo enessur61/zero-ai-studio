@@ -3,10 +3,10 @@ import { useEffect, useRef, useState, type ChangeEvent } from 'react';
 import { apiRequest } from '../lib/api.ts';
 import { audioFileDataUrl } from '../lib/filmCastAudio.ts';
 import { triggerBrowserDownload } from '../lib/videoExport.ts';
-import { StudioOperationLease } from '../src/zero/kernel/studioOperationLease.ts';
+import { StudioOperationLease, watchStudioBackground } from '../src/zero/kernel/studioOperationLease.ts';
 import {
   analyzeStudioAudio, defaultStudioAudioEdit, embeddedStudioWav, isEmbeddedStudioWav,
-  readStudioPcmWav, renderStudioAudioEdit, type StudioAudioEdit, type StudioAudioResult,
+  readStudioPcmWav, renderStudioAudioEdit, prepareStudioQualityAudio, type StudioAudioEdit, type StudioAudioResult,
   STUDIO_AUDIO_EXPORT_RATES, type StudioAudioExportRate, type StudioAudioStats, type StudioPcmAudio,
 } from '../lib/localAudioEditor.ts';
 import type { ProjectAsset, StudioProject } from '../types/zero.ts';
@@ -82,18 +82,27 @@ export function LocalAudioEditor({ currentAudio, currentVoice, projects, onProje
     event.target.value = '';
     if (file) void loadSource(file.name, () => file);
   }
-  async function render() {
+  async function render(quality = false) {
     if (!source || !edit) return;
     const token = operation.begin();
     if (!token) return;
-    setBusy('Audio wird lokal bearbeitet und geprüft'); setError(null); setMessage(null);
+    const stopWatching = quality ? watchStudioBackground(() => token.abort()) : () => {};
+    token.signal.addEventListener('abort', stopWatching, { once: true });
+    setBusy(quality ? 'Qualitätskopie wird lokal geprüft' : 'Audio wird lokal bearbeitet und geprüft'); setError(null); setMessage(null);
     setResult(null); setSubmitted([]);
     try {
-      const rendered = await renderStudioAudioEdit(source.pcm, edit, token.signal);
+      const rendered = quality ? await prepareStudioQualityAudio(source.blob, { mono: edit.mono, exportRate: edit.exportRate }, token.signal)
+        : await renderStudioAudioEdit(source.pcm, edit, token.signal);
       if (operation.owns(token)) setResult(rendered);
     } catch (problem) {
       if (operation.owns(token)) setError(problem instanceof Error ? problem.message : 'Audio konnte nicht bearbeitet werden.');
-    } finally { if (operation.finish(token)) setBusy(null); }
+    } finally {
+      stopWatching(); token.signal.removeEventListener('abort', stopWatching);
+      if (operation.finish(token)) {
+        setBusy(null);
+        if (token.signal.aborted) setMessage('Qualitätskopie abgebrochen. Original bleibt erhalten.');
+      }
+    }
   }
   async function save() {
     if (!result || !source || !validTarget || submitted.includes(validTarget)) return;
@@ -196,11 +205,17 @@ export function LocalAudioEditor({ currentAudio, currentVoice, projects, onProje
         <div className="flex flex-wrap gap-2">
           <button type="button" className={`${button} bg-blue-700`} onClick={() => void render()}>WAV bearbeiten & prüfen</button>
           <button type="button" className={button} onClick={() => updateEdit({ ...defaultStudioAudioEdit(source.pcm), exportRate: undefined })}>Schnitt zurücksetzen</button>
+          <button type="button" className={button} onClick={() => void render(true)}>Qualitätskopie des gesamten Originals</button>
         </div>
+        <p className="text-xs text-slate-400">Qualitätskopie: prüft das gesamte Original im gewählten Mono-/Abtastratenformat, ohne Schnitt, Fades oder manuelle Verstärkung. Korrigiert messbare Gleichspannungsanteile und zu hohe Spitzen; abgeschnittene Spitzen und starke Mono-Auslöschung werden nicht als repariert ausgegeben.</p>
       </fieldset>
     </>}
     {result && <div className="space-y-3 border-t border-white/10 pt-3">
       <p className="text-sm text-emerald-300">WAV technisch geprüft · {result.stats.durationSec.toFixed(3)} s · {result.channels === 2 ? 'Stereo' : 'Mono'} · {result.sampleRate} Hz</p>
+      {result.quality && <div role="status" className="text-xs text-slate-300 space-y-1">
+        <p>{result.quality.reused ? 'Originalbytes erneut geprüft und wiederverwendet.' : `Qualitätskopie · ${result.quality.repairs.map(fix => ({ dc: 'DC-Mittelwert', headroom: 'Spitzenpegelreserve', container: 'PCM-Container', rate: 'Abtastrate', mono: 'Mono-Mix' }[fix])).join(' · ')}`}</p>
+        <p>Max. absoluter DC-Mittelwert: {Math.max(...result.quality.before.dc.map(Math.abs)).toFixed(4)} → {Math.max(...result.quality.after.dc.map(Math.abs)).toFixed(4)} · Keine Rekonstruktion beschädigter Sprache.</p>
+      </div>}
       <Waveform stats={result.stats} label="Bearbeitetes Signal" />
       <p className="text-xs text-slate-400">Spitze {dbfs(result.stats.peak)} · RMS {dbfs(result.stats.rms)} · Angewandter Pegel {result.appliedGainDb.toFixed(1)} dB{result.gainLimited ? ' (Sicherheitsgrenze aktiv)' : ''}</p>
       <AudioPreview blob={result.blob} label="Bearbeitete WAV" />

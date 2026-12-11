@@ -36,8 +36,7 @@ export async function runLocalModelTypeSuite(
 
   onProgress?.('Bild: lokalen Canvas-Filter und PNG-Export testen…');
   try {
-    const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><rect width="16" height="16" fill="#24364b"/></svg>';
-    const image = await processImageLocally('data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg), 'noir');
+    const image = await processImageLocally('data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAAGUlEQVR4nGNUMfNmIAUwkaR6VMOohiGlAQAsDQDFI6Tl/AAAAABJRU5ErkJggg==', 'noir');
     if (!image.dataUrl.startsWith('data:image/png') || image.width !== 16 || image.height !== 16) {
       throw new Error('Kein gültiges PNG erzeugt.');
     }

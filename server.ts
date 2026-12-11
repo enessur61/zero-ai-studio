@@ -23,7 +23,7 @@ import { checkProjectVideoDuration, rejectProjectVideo } from './server/projectV
 import { sendProjectVideoStream } from './server/projectVideoHttp.ts';
 import { forkProjectSnapshot } from './server/projectSnapshotFork.ts';
 import { asyncRoute } from './server/asyncRoute.ts';
-import { createRestoreHandlers } from './server/restoreHandlers.ts';
+import { createExternalZipHandlers, createRestoreHandlers } from './server/restoreHandlers.ts';
 import { createConcurrencyGate, createPostgresConcurrencyGate } from './server/concurrencyGate.ts';
 import { BackupCleanupError } from './server/versionedZipBackup.ts';
 import { isSafeProjectAssetUrl, sanitizeProjectAssets, sanitizeProjectScenes, sanitizeProjectSnapshots } from './server/safeProjectAssetUrl.ts';
@@ -56,9 +56,9 @@ import { isPiperWorkerAllowed } from './server/piperWorkerReadiness.ts';
 import { createApiAuthMiddleware } from './server/apiAuth.ts';
 import { checkZeroGpuQuota, proxyZeroGpuProviderRequest, ZeroGpuProxyError, serializeZeroGpuProxyError, type ZeroGpuProxyInput } from './server/zeroGpuQuota.ts';
 import { confirmAutomationRun, createAutomationRun } from './server/automationPlan.ts';
-import { appendAutomationRun, cancelStudioRun, createProjectReviewScheduler, hasVerifiedAdaptiveSceneSound, isPendingProjectReview, prepareProjectReview } from './src/zero/kernel/projectReviewScheduler.ts';
+import { appendAutomationRun, cancelStudioRun, createProjectReviewScheduler, isPendingProjectReview, prepareProjectReview, presentStudioAssets, projectResearchScope, currentResearchBatchArtifact, presentResearchBatch, listVerifiedStudioDeliveries, verifiedStudioDelivery, listStudioWorkspaceTasks, controlStudioWorkspaceTask, presentAdaptiveSceneSound, type ProjectResearchScope } from './src/zero/kernel/projectReviewScheduler.ts';
 import { isStudioWorkflowKind } from './src/zero/compiler/projectReviewWorkflow.ts';
-import { knowledgeTopicConflicts, projectResearchQuery, rankKnowledge, researchProjectMemory } from './src/zero/memory/lexicalSearch.ts';
+import { knowledgeTopicConflicts, projectResearchBatchQuery, projectResearchQuery, rankKnowledge, researchProjectMemory } from './src/zero/memory/lexicalSearch.ts';
 import { isCurrentKnowledgeReport, knowledgeVersion, knowledgeView, ownsKnowledge, projectKnowledge, readKnowledgeInput, reusableBrainHistory, reviseKnowledge } from './src/zero/memory/knowledgeAccess.ts';
 import { ensureProjectDeletionIdempotencySchema, isProjectDeletionIdempotentRetry, recordProjectDeletionIdempotency } from './server/projectDeletionIdempotency.ts';
 import { isPiperWorkerHealthPayload, isPiperWorkerReplayHealthPayload, isPiperWorkerCacheOnlyHealthPayload, isPiperWorkerReadyWithoutDownload } from './server/piperWorkerHealth.ts';
@@ -91,10 +91,12 @@ import {
   verifyZeroIOSRuntimeSuite,
 } from './server/coremlAdapter.ts';
 import {
+  buildAppBackupZip,
   createSystemBackup,
   createVersionedZipBackup,
   deleteUnprotectedZipBackup,
   DEVELOPMENT_ROADMAP,
+  getProjectVideoBackupFiles,
   getZipBackupFilePath,
   IST_ZUSTAND_REPORT,
   inspectZipBackupConsistency,
@@ -125,7 +127,7 @@ import { ensureWanJobReservationSchemaWithPool, linkWanJobReservationWithPool, s
 
 import { applyManualFreeQuotaReset } from './server/manualQuotaReset.ts';
 import {
-  buildFullProjectZip,
+  MAX_ZIP_ARCHIVE_BYTES,
   EXCLUDED_SECRETS_DOC,
   verifyZipBuffer,
 } from './server/zipExporter.ts';
@@ -146,31 +148,6 @@ let projectVideoAssetStore: ReturnType<typeof createProjectVideoAssetStore> | nu
 function getProjectVideoAssetStore() {
   if (!projectVideoAssetStore) projectVideoAssetStore = createProjectVideoAssetStore(getPostgresPool());
   return projectVideoAssetStore;
-}
-
-async function getProjectVideoBackupFiles(): Promise<Record<string, Buffer>> {
-  if (!process.env.DATABASE_URL) return {};
-  const assets = await getProjectVideoAssetStore().listForBackup(createZeroPrincipalHash());
-  const manifest = assets.map(({ payload, ...asset }) => {
-    if (!/^[0-9a-f-]{36}$/i.test(asset.id) ||
-        !/^[A-Za-z0-9_-]{1,128}$/.test(asset.projectId) ||
-        !/^[A-Za-z0-9_-]{1,128}$/.test(asset.sceneId) ||
-        createHash('sha256').update(payload).digest('hex') !== asset.sha256) {
-      throw new Error('Ein gespeicherter Projektclip ist beschädigt oder hat ungültige Metadaten. ZIP-Export wurde abgebrochen.');
-    }
-    return {
-      ...asset,
-      path: `media/project-videos/${asset.id}.${asset.contentType === 'video/mp4' ? 'mp4' : 'webm'}`,
-    };
-  });
-  const files: Record<string, Buffer> = {
-    'data/project-video-manifest.json': Buffer.from(JSON.stringify({ version: 1, assets: manifest }, null, 2), 'utf8'),
-  };
-  for (let index = 0; index < assets.length; index += 1) {
-    const asset = assets[index];
-    files[manifest[index].path] = asset.payload;
-  }
-  return files;
 }
 
 async function withZeroProjectLifecycleLock<T>(projectId: string, callback: () => Promise<T>): Promise<T> {
@@ -361,6 +338,7 @@ app.use('/api', (req, res, next) => {
   const requestIdempotencyKey = String(res.locals.zeroRequestIdempotencyKey ?? randomUUID());
   // The principal is server-owned and is installed only after the API auth gate succeeds.
   res.locals.zeroPrincipal = principalId;
+  res.locals.zeroRequestIdempotencyKey = requestIdempotencyKey;
   res.locals.zeroProjectPrincipal = ZERO_ADMIN_PRINCIPAL;
   return runWithZeroPrincipal(principalId, requestIdempotencyKey, next);
 });
@@ -375,6 +353,20 @@ app.post('/api/video/export/cpu', asyncRoute(async (req, res) => {
   const authorized = Boolean(getZeroPrincipal(res.locals)) && isSameOriginRequest(req.get('origin'), req.get('host'), req.protocol);
   await handleCpuMp4Upload(req, res, authorized);
 }));
+
+const externalZipHandlers = createExternalZipHandlers(restoreFromVerifiedZipBackup);
+const rawZip = express.raw({ type: 'application/zip', limit: MAX_ZIP_ARCHIVE_BYTES, inflate: false });
+const readZipBody: express.RequestHandler = (req, res, next) => {
+  rawZip(req, res, (error?: { status?: number }) => {
+    if (!error) return next();
+    const status = error.status === 413 || error.status === 415 ? error.status : 400;
+    res.status(status).json({
+      error: status === 413 ? 'ZIP überschreitet das Archivlimit.' : 'ZIP-Upload konnte nicht gelesen werden.',
+    });
+  });
+};
+app.post('/api/system/zip-import/preview', externalZipHandlers.authorize, zipOperationGate.middleware, readZipBody, externalZipHandlers.preview);
+app.post('/api/system/zip-import/restore', externalZipHandlers.authorize, zipOperationGate.middleware, readZipBody, externalZipHandlers.restore);
 
 // 18 MiB audio uploads are Base64-expanded by roughly one third before JSON parsing.
 app.use(express.json({ limit: '26mb' }));
@@ -850,8 +842,8 @@ app.post('/api/system/restore', restoreHandlers.json);
 app.get('/api/system/export-manifest', zipOperationGate.middleware, asyncRoute(async (_req, res) => {
   try {
     const db = await loadDb();
-    const mediaFiles = await getProjectVideoBackupFiles();
-    const result = await buildFullProjectZip(process.cwd(), {
+    const mediaFiles = await getProjectVideoBackupFiles(db);
+    const result = await buildAppBackupZip(process.cwd(), {
       'data/zero-studio-db.json': Buffer.from(JSON.stringify(db, null, 2), 'utf8'),
       ...mediaFiles,
     });
@@ -872,8 +864,8 @@ app.get('/api/system/export-manifest', zipOperationGate.middleware, asyncRoute(a
 app.get('/api/system/export-zip', zipOperationGate.middleware, asyncRoute(async (_req, res) => {
   try {
     const db = await loadDb();
-    const mediaFiles = await getProjectVideoBackupFiles();
-    const result = await buildFullProjectZip(process.cwd(), {
+    const mediaFiles = await getProjectVideoBackupFiles(db);
+    const result = await buildAppBackupZip(process.cwd(), {
       'data/zero-studio-db.json': Buffer.from(JSON.stringify(db, null, 2), 'utf8'),
       ...mediaFiles,
     });
@@ -3755,7 +3747,8 @@ app.put(
         payload: req.body,
         isProjectActive: async () => {
           const latest = await readPersistentState<ZeroDatabase>();
-          return Boolean(latest?.payload.projects.some((item) => item.id === req.params.id));
+          return Boolean(latest?.payload.projects.some((item) => item.id === req.params.id &&
+            item.scenes.some((scene) => scene.id === req.params.sceneId)));
         },
       });
       if (!productionSignature) {
@@ -4178,13 +4171,21 @@ app.get('/api/automation', asyncRoute(async (_req, res) => {
     : principal.role === 'admin');
   if (process.env.DATABASE_URL && runs.some(isPendingProjectReview)) wakeProjectReviews();
   res.set('Cache-Control', 'no-store');
+  const researchScopes = new Map<string, ProjectResearchScope | undefined>();
   res.json({ runs: runs.map(run => {
-    if (run.execution?.kind === 'scene-sfx-v1' && run.execution.recoveryVersion !== undefined &&
-        run.status === 'abgeschlossen' && !hasVerifiedAdaptiveSceneSound(run)) {
-      return { ...run, status: 'fehler', steps: run.steps.map(step => step.artifact?.format === 'wav'
-        ? { ...step, status: 'fehler', artifact: undefined, failureCode: 'invalid-checkpoint',
-            outputSummary: 'Gespeicherte WAV konnte nicht bestätigt werden. Neuer Auftrag erforderlich.' }
-        : step) };
+    if (run.execution?.kind === 'project-research-batch-v1') {
+      const projectId = run.execution.projectId;
+      if (run.status === 'abgeschlossen' && !researchScopes.has(projectId)) {
+        const project = resolveOwnedProject(db.projects, principal, projectId);
+        researchScopes.set(projectId, project ? projectResearchScope(project, db.projects, db.memories, principal.id) : undefined);
+      }
+      return presentResearchBatch(run, researchScopes.get(projectId));
+    }
+    if (run.execution?.kind === 'studio-assets-v1') {
+      return presentStudioAssets(run, resolveOwnedProject(db.projects, principal, run.execution.projectId));
+    }
+    if (run.execution?.kind === 'scene-sfx-v1' && run.execution.recoveryVersion !== undefined) {
+      return presentAdaptiveSceneSound(run, resolveOwnedProject(db.projects, principal, run.execution.projectId));
     }
     if (!run.execution || !run.steps.some(step => step.artifact?.format === 'txt')) return run;
     const visible = new Map(projectKnowledge(db.memories, db.projects, principal.id, run.execution.projectId)
@@ -4200,14 +4201,80 @@ app.get('/api/automation', asyncRoute(async (_req, res) => {
   }) });
 }));
 
+// A lightweight, read-only view for the Task Center. A download must still
+// pass the current project/knowledge and checkpoint gates at request time.
+app.get('/api/automation/workspace', asyncRoute(async (_req, res) => {
+  res.set('Cache-Control', 'no-store');
+  const principal = getZeroPrincipal(res.locals);
+  if (!principal) return res.status(401).json({ error: 'Anmeldung erforderlich.' });
+  const db = await loadDb();
+  res.json({ tasks: listStudioWorkspaceTasks(db, principal.id) });
+}));
+
+app.post('/api/automation/:id/control', asyncRoute(async (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  const principal = getZeroPrincipal(res.locals);
+  if (!principal) return res.status(401).json({ error: 'Anmeldung erforderlich.' });
+  if (!process.env.DATABASE_URL) return res.status(503).json({ error: 'Dauerhafte Studioaufträge benötigen PostgreSQL.' });
+  const { action, revision, confirmed } = req.body ?? {};
+  if ((action !== 'cancel' && action !== 'retry' && action !== 'resume') || typeof revision !== 'string' ||
+      !/^[a-f0-9]{64}$/u.test(revision) || confirmed !== true) {
+    return res.status(400).json({ error: 'Ausdrückliche Auftragsaktion und aktueller Prüfstand erforderlich.' });
+  }
+  const db = await loadDb();
+  const run = db.automationRuns.find(item => item.id === req.params.id && item.execution?.ownerId === principal.id);
+  if (!run?.execution || !resolveOwnedProject(db.projects, principal, run.execution.projectId)) {
+    return res.status(404).json({ error: 'Auftrag nicht gefunden.' });
+  }
+  const controlled = controlStudioWorkspaceTask(db, principal.id, run.id, revision, action,
+    `review-${randomUUID()}`, new Date().toISOString());
+  if (!controlled) return res.status(409).json({ error: 'Auftragsstand geändert oder Wiederaufnahme nicht freigegeben. Bitte aktualisieren.' });
+  if (controlled.automationRuns !== db.automationRuns) {
+    db.automationRuns = controlled.automationRuns;
+    await saveDb(db);
+  }
+  if (action === 'retry' || action === 'resume') wakeProjectReviews();
+  res.status(action === 'cancel' ? 200 : 202).json({ runId: controlled.runId, tasks: listStudioWorkspaceTasks(db, principal.id) });
+}));
+
+app.get('/api/automation/deliveries', asyncRoute(async (_req, res) => {
+  res.set('Cache-Control', 'no-store');
+  const principal = getZeroPrincipal(res.locals);
+  if (!principal) return res.status(401).json({ error: 'Anmeldung erforderlich.' });
+  const db = await loadDb();
+  res.json({ deliveries: listVerifiedStudioDeliveries(db, principal.id) });
+}));
+
+app.get('/api/automation/:id/delivery', asyncRoute(async (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  const principal = getZeroPrincipal(res.locals);
+  if (!principal) return res.status(401).json({ error: 'Anmeldung erforderlich.' });
+  const db = await loadDb();
+  const run = db.automationRuns.find(item => item.id === req.params.id && item.execution?.ownerId === principal.id);
+  const project = run?.execution && resolveOwnedProject(db.projects, principal, run.execution.projectId);
+  if (!run?.execution || !project) return res.status(404).json({ error: 'Produktionsresultat nicht gefunden.' });
+  const scope = run.execution.kind === 'project-research-batch-v1'
+    ? projectResearchScope(project, db.projects, db.memories, principal.id) : undefined;
+  const delivery = verifiedStudioDelivery(run, project, principal.id, scope);
+  if (!delivery) return res.status(409).json({ error: 'Resultat ist nicht mehr vollständig bestätigt. Bitte aktualisieren.' });
+  res.json({ delivery });
+}));
+
 app.get('/api/automation/:id/knowledge-report', asyncRoute(async (req, res) => {
   const principal = getZeroPrincipal(res.locals);
   if (!principal) return res.status(401).json({ error: 'Anmeldung erforderlich.' });
   const db = await loadDb();
   const run = db.automationRuns.find(item => item.id === req.params.id && item.execution?.ownerId === principal.id &&
-    item.execution.kind === 'project-research-v1' && item.status === 'abgeschlossen');
-  if (!run?.execution || !resolveOwnedProject(db.projects, principal, run.execution.projectId)) {
+    (item.execution.kind === 'project-research-v1' || item.execution.kind === 'project-research-batch-v1') && item.status === 'abgeschlossen');
+  const project = run?.execution && resolveOwnedProject(db.projects, principal, run.execution.projectId);
+  if (!run?.execution || !project) {
     return res.status(404).json({ error: 'Recherchebericht nicht gefunden.' });
+  }
+  if (run.execution.kind === 'project-research-batch-v1') {
+    const artifact = currentResearchBatchArtifact(run, projectResearchScope(project, db.projects, db.memories, principal.id));
+    if (!artifact) return res.status(409).json({ error: 'Recherchequellen geändert, widerrufen oder ungültig. Neuer Auftrag erforderlich.' });
+    res.set('Cache-Control', 'no-store');
+    return res.json({ artifact });
   }
   const visible = new Map(projectKnowledge(db.memories, db.projects, principal.id, run.execution.projectId)
     .map(entry => [entry.id, knowledgeVersion(entry)]));
@@ -4223,44 +4290,62 @@ app.post('/api/automation/project-review', asyncRoute(async (req, res) => {
   const principal = getZeroPrincipal(res.locals);
   if (!principal) return res.status(401).json({ error: 'Anmeldung erforderlich.' });
   if (!process.env.DATABASE_URL) return res.status(503).json({ error: 'Dauerhafte Projektprüfung benötigt die vorhandene PostgreSQL-Persistenz.' });
-  const db = await loadDb();
-  const project = resolveOwnedProject(db.projects, principal, req.body?.projectId);
-  if (!project) return res.status(404).json({ error: 'Projekt nicht gefunden.' });
-  if (project.version !== req.body?.projectVersion || project.updatedAt !== req.body?.projectUpdatedAt) {
-    return res.status(409).json({ error: 'Projektversion geändert. Bitte neu laden.' });
-  }
-  const kind = req.body?.workflow === undefined ? 'project-review-v1' : req.body.workflow;
-  if (!isStudioWorkflowKind(kind)) return res.status(400).json({ error: 'Studioablauf ist unbekannt.' });
-  const adaptive = req.body?.adaptive;
-  if (adaptive !== undefined && (kind !== 'scene-sfx-v1' || typeof adaptive !== 'boolean')) {
-    return res.status(400).json({ error: 'Die adaptive Strategie ist nur für Szenengeräusche wählbar.' });
-  }
-  const query = projectResearchQuery(req.body?.query);
-  if ((kind === 'project-research-v1' && !query) || (kind !== 'project-research-v1' && req.body?.query !== undefined)) {
-    return res.status(400).json({ error: 'Die lokale Projektrecherche benötigt einen Suchbegriff mit höchstens 200 Zeichen.' });
-  }
-  const grant = req.body?.sharedKnowledge;
-  let sharedProject: StudioProject | undefined;
-  if (grant !== undefined) {
-    if (kind !== 'film-delivery-v1' || grant?.authorized !== true || grant.projectId === project.id) {
-      return res.status(400).json({ error: 'Ausdrückliche Freigabe für ein separates Quellprojekt fehlt.' });
+  const attempts = 4;
+  for (let attempt = 0; attempt < attempts; attempt++) {
+    const db = await loadDb();
+    const project = resolveOwnedProject(db.projects, principal, req.body?.projectId);
+    if (!project) return res.status(404).json({ error: 'Projekt nicht gefunden.' });
+    if (project.version !== req.body?.projectVersion || project.updatedAt !== req.body?.projectUpdatedAt) {
+      return res.status(409).json({ error: 'Projektversion geändert. Bitte neu laden.' });
     }
-    const source = resolveOwnedProject(db.projects, principal, grant.projectId);
-    if (!source) return res.status(404).json({ error: 'Quellprojekt nicht gefunden.' });
-    if (source.version !== grant.version || source.updatedAt !== grant.updatedAt) {
-      return res.status(409).json({ error: 'Freigegebener Wissensstand hat sich geändert. Bitte neu laden.' });
+    const kind = req.body?.workflow === undefined ? 'project-review-v1' : req.body.workflow;
+    if (!isStudioWorkflowKind(kind)) return res.status(400).json({ error: 'Studioablauf ist unbekannt.' });
+    const adaptive = req.body?.adaptive;
+    const batch = kind === 'project-research-batch-v1';
+    if (adaptive !== undefined && ((!batch && kind !== 'scene-sfx-v1' && kind !== 'studio-assets-v1') || typeof adaptive !== 'boolean')) {
+      return res.status(400).json({ error: 'Die adaptive Strategie ist nur für Szenengeräusche, Produktionspakete und kombinierte Recherche wählbar.' });
     }
-    sharedProject = source;
+    const query = batch ? projectResearchBatchQuery(req.body?.query) : projectResearchQuery(req.body?.query);
+    const requiresQuery = batch || kind === 'project-research-v1';
+    if ((requiresQuery && !query) || (!requiresQuery && req.body?.query !== undefined)) {
+      return res.status(400).json({ error: batch ? 'Kombinierte Recherche benötigt 1–4 verschiedene Suchbegriffe mit jeweils höchstens 200 Zeichen.'
+        : 'Die lokale Projektrecherche benötigt einen Suchbegriff mit höchstens 200 Zeichen.' });
+    }
+    const researchScope = batch ? projectResearchScope(project, db.projects, db.memories, principal.id) : undefined;
+    if (batch && !researchScope) {
+      return res.status(409).json({ error: 'Freigegebener Wissensbestand ist ungültig oder überschreitet die lokale Recherchegrenze.' });
+    }
+    const grant = req.body?.sharedKnowledge;
+    let sharedProject: StudioProject | undefined;
+    if (grant !== undefined) {
+      if (kind !== 'film-delivery-v1' || grant?.authorized !== true || grant.projectId === project.id) {
+        return res.status(400).json({ error: 'Ausdrückliche Freigabe für ein separates Quellprojekt fehlt.' });
+      }
+      const source = resolveOwnedProject(db.projects, principal, grant.projectId);
+      if (!source) return res.status(404).json({ error: 'Quellprojekt nicht gefunden.' });
+      if (source.version !== grant.version || source.updatedAt !== grant.updatedAt) {
+        return res.status(409).json({ error: 'Freigegebener Wissensstand hat sich geändert. Bitte neu laden.' });
+      }
+      sharedProject = source;
+    }
+    const run = prepareProjectReview(db.automationRuns, project, principal.id, `review-${randomUUID()}`,
+      new Date().toISOString(), kind, sharedProject, query, adaptive !== false, researchScope);
+    if (!run) return res.status(429).json({ error: 'Die Warteschlange für Studioaufträge ist voll.' });
+    if (!db.automationRuns.includes(run)) {
+      db.automationRuns = appendAutomationRun(db.automationRuns, run);
+      try {
+        await saveDb(db);
+      } catch (error) {
+        if (!(error instanceof PersistentStateConflictError) || attempt + 1 === attempts) throw error;
+        // Let the scheduler commit its current wave before reading the next revision.
+        await new Promise<void>(resolve => setTimeout(resolve, 25 * (attempt + 1)));
+        continue;
+      }
+    }
+    if (isPendingProjectReview(run)) wakeProjectReviews();
+    res.set('Cache-Control', 'no-store');
+    return res.status(202).json({ run: presentResearchBatch(presentStudioAssets(presentAdaptiveSceneSound(run, project), project), researchScope) });
   }
-  const run = prepareProjectReview(db.automationRuns, project, principal.id, `review-${randomUUID()}`,
-    new Date().toISOString(), kind, sharedProject, query, adaptive !== false);
-  if (!run) return res.status(429).json({ error: 'Die Warteschlange für Studioaufträge ist voll.' });
-  if (!db.automationRuns.includes(run)) {
-    db.automationRuns = appendAutomationRun(db.automationRuns, run);
-    await saveDb(db);
-  }
-  wakeProjectReviews();
-  res.status(202).json({ run });
 }));
 
 app.post('/api/automation/:id/cancel', asyncRoute(async (req, res) => {
@@ -4269,16 +4354,20 @@ app.post('/api/automation/:id/cancel', asyncRoute(async (req, res) => {
   if (!process.env.DATABASE_URL) return res.status(503).json({ error: 'Dauerhafte Studioaufträge benötigen PostgreSQL.' });
   const db = await loadDb();
   const run = db.automationRuns.find(item => item.id === req.params.id && item.execution?.ownerId === principal.id);
-  if (!run?.execution || !resolveOwnedProject(db.projects, principal, run.execution.projectId) ||
+  const project = run?.execution && resolveOwnedProject(db.projects, principal, run.execution.projectId);
+  if (!run?.execution || !project ||
       (run.execution.sharedKnowledge && !resolveOwnedProject(db.projects, principal, run.execution.sharedKnowledge.projectId))) {
     return res.status(404).json({ error: 'Lauf nicht gefunden.' });
   }
-  if (run.status === 'abgebrochen') return res.json({ run });
-  const cancelled = cancelStudioRun(run, principal.id, new Date().toISOString());
+  res.set('Cache-Control', 'no-store');
+  if (run.status === 'abgebrochen') return res.json({ run: presentResearchBatch(presentStudioAssets(presentAdaptiveSceneSound(run, undefined), undefined)) });
+  const scope = run.execution.kind === 'project-research-batch-v1'
+    ? projectResearchScope(project, db.projects, db.memories, principal.id) : undefined;
+  const cancelled = cancelStudioRun(run, principal.id, new Date().toISOString(), scope);
   if (!cancelled) return res.status(409).json({ error: 'Der Lauf ist bereits abgeschlossen.' });
   db.automationRuns = db.automationRuns.map(item => item === run ? cancelled : item);
   await saveDb(db);
-  res.json({ run: cancelled });
+  res.json({ run: presentResearchBatch(presentStudioAssets(presentAdaptiveSceneSound(cancelled, undefined), undefined)) });
 }));
 
 app.post('/api/automation/run', asyncRoute(async (req, res) => {

@@ -1,5 +1,5 @@
 import { LocalArtifactPicker, ShareLocalArtifact, useStudioFusion } from '../src/zero/workspace/StudioFusion.tsx';
-import { rasterArtifactDataUrl, type LocalArtifact } from '../src/zero/studio/localArtifactShelf.ts';
+import { rasterArtifactDataUrl, rasterBlobFromDataUrl, sha256Blob, type LocalArtifact } from '../src/zero/studio/localArtifactShelf.ts';
 import { StudioOperationLease } from '../src/zero/kernel/studioOperationLease.ts';
 import { useGoalHandoff, type GoalHandoff } from '../src/zero/workspace/useGoalHandoff.ts';
 import { detectFilmStyleIntent, FILM_STYLES } from '../lib/filmStyleIntent.ts';
@@ -17,7 +17,8 @@ import {
   Wand2,
 } from 'lucide-react';
 import { apiRequest } from '../lib/api.ts';
-import { type ImageFilterPreset, processImageLocally } from '../lib/localImageProcessor.ts';
+import { type ImageFilterPreset, type ConfirmedImageEdit, processImageLocally, inspectImageLocally, findConfirmedImageEdit, LOCAL_IMAGE_EDIT_PROFILE } from '../lib/localImageProcessor.ts';
+import type { ImagePixelQuality } from '../lib/technicalImageGrade.ts';
 import { decideImageRequest } from '../src/zero/intelligence/imageToolRouter.ts';
 import { appendImageDrafts, hasImageDraftCapacity, imageDownloadExtension, renderLocalImageVariants, verifyRasterImage, type ImageAnchor, type ImageExportMime, type ImageExportRatio, type ImageExportLook } from '../lib/localImageExport.ts';
 import type { CharacterProfile, StudioProject } from '../types/zero.ts';
@@ -36,6 +37,7 @@ interface GeneratedImageItem {
   engine: string;
   aspectRatio: string;
   createdAt: string;
+  edit?: ConfirmedImageEdit;
 }
 
 async function cropImageToAspectRatio(dataUrl: string, aspectRatio: ImageExportRatio): Promise<string> {
@@ -87,6 +89,7 @@ export function ImageStudioView({
   ]);
 
   const [activeImage, setActiveImage] = useState<GeneratedImageItem>(gallery[0]);
+  const [quality, setQuality] = useState<{ id: string; after: ImagePixelQuality; before?: ImagePixelQuality; notice: string } | null>(null);
   const [analysisText, setAnalysisText] = useState<string | null>(null);
   const [analyzing, setAnalyzing] = useState(false);
   const [processingLocal, setProcessingLocal] = useState(false);
@@ -136,6 +139,7 @@ export function ImageStudioView({
     e.preventDefault();
     if (busy || workLock.current || !prompt.trim()) return;
     if (request.kind === 'filter') return handleLocalEdit(request.preset);
+    if (request.kind === 'quality') return handleInspectImage();
     if (request.kind === 'crop') return handleVariants([request.ratio]);
     if (request.kind === 'variants') return handleVariants(['16:9', '9:16', '1:1']);
     if (request.kind === 'blocked') {
@@ -182,34 +186,62 @@ export function ImageStudioView({
     }
   }
 
+  async function handleInspectImage() {
+    if (!activeImage || busy || workLock.current) return;
+    const token = transferLease.begin();
+    if (!token) return;
+    const source = activeImage;
+    workLock.current = true; setProcessingLocal(true); setError(null); setQuality(null); setAnalysisText(null); setSavedNotice(null);
+    try {
+      const after = await inspectImageLocally(source.url);
+      if (transferLease.owns(token)) setQuality({ id: source.id, after, notice: 'Original geprüft. Keine Bildänderung.' });
+    } catch (problem) {
+      if (transferLease.owns(token)) setError(problem instanceof Error ? problem.message : 'Lokale Bildprüfung fehlgeschlagen.');
+    } finally { if (transferLease.finish(token)) { workLock.current = false; setProcessingLocal(false); } }
+  }
+
   async function handleLocalEdit(preset: ImageFilterPreset) {
     if (!activeImage || busy || workLock.current) return;
-    if (!hasImageDraftCapacity(gallery)) { setError('Entwurfsgalerie voll. Bitte zuerst einen Entwurf entfernen.'); return; }
-    workLock.current = true;
-    setProcessingLocal(true);
-    setError(null);
-    setSavedNotice(null);
-    setAnalysisText(null);
+    const token = transferLease.begin();
+    if (!token) return;
+    const source = activeImage;
+    workLock.current = true; setProcessingLocal(true); setError(null); setSavedNotice(null); setAnalysisText(null); setQuality(null);
     try {
-      const res = await processImageLocally(activeImage.url, preset);
-      const verified = await verifyRasterImage(res.dataUrl);
-      if (verified.width !== res.width || verified.height !== res.height) throw new Error('Lokale Bildauflösung konnte nicht bestätigt werden.');
+      // Existing shelf byte hashing, no second cache/storage subsystem. Static
+      // templates and insecure contexts do not have a trusted source identity.
+      const sourceSha256 = crypto.subtle && /^data:image\/(?:png|jpeg|webp);base64,/.test(source.url)
+        ? await sha256Blob(rasterBlobFromDataUrl(source.url)) : undefined;
+      if (!transferLease.owns(token)) return;
+      const cached = sourceSha256 ? findConfirmedImageEdit(gallery, source, preset, sourceSha256) : undefined;
+      if (cached) {
+        if (await sha256Blob(rasterBlobFromDataUrl(cached.url)) !== cached.edit!.resultSha256) throw new Error('Bestätigte Bildkopie hat einen abweichenden SHA-256-Nachweis.');
+        const after = await inspectImageLocally(cached.url);
+        if (!transferLease.owns(token)) return;
+        if (after.width !== cached.edit!.width || after.height !== cached.edit!.height) throw new Error('Bestätigte Bildkopie stimmt nicht mehr überein.');
+        setActiveImage(cached);
+        setQuality({ id: cached.id, after, notice: 'Bestätigte Kopie derselben Quelle und Bearbeitung erneut geprüft und wiederverwendet.' });
+        return;
+      }
+      const res = await processImageLocally(source.url, preset);
+      if (!transferLease.owns(token)) return;
+      if (!res.changed) {
+        setQuality({ id: source.id, after: res.after, before: res.before, notice: `${res.operation}. Original unverändert wiederverwendet.` });
+        return;
+      }
+      const resultSha256 = sourceSha256 ? await sha256Blob(rasterBlobFromDataUrl(res.dataUrl)) : undefined;
+      if (!transferLease.owns(token)) return;
       const edited: GeneratedImageItem = {
-        id: `img-edit-${crypto.randomUUID()}`,
-        url: res.dataUrl,
-        prompt: `${activeImage.prompt} [${res.operation}]`,
-        engine: `ZERO Local Canvas (${res.width}x${res.height})`,
-        aspectRatio: activeImage.aspectRatio,
-        createdAt: new Date().toISOString(),
+        id: `img-edit-${crypto.randomUUID()}`, url: res.dataUrl,
+        prompt: `${source.prompt} [${res.operation}]`, engine: `ZERO Local Canvas (${res.width}x${res.height})`,
+        aspectRatio: source.aspectRatio, createdAt: new Date().toISOString(),
+        edit: sourceSha256 && resultSha256 ? { sourceId: source.id, sourceSha256, resultSha256, preset, profile: LOCAL_IMAGE_EDIT_PROFILE, width: res.width, height: res.height } : undefined,
       };
       setGallery(appendImageDrafts(gallery, [edited]));
       setActiveImage(edited);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Lokale Bearbeitung fehlgeschlagen');
-    } finally {
-      workLock.current = false;
-      setProcessingLocal(false);
-    }
+      setQuality({ id: edited.id, before: res.before, after: res.after, notice: `${res.operation}. PNG-Kopie erneut dekodiert und geprüft; Original bleibt erhalten.` });
+    } catch (problem) {
+      if (transferLease.owns(token)) setError(problem instanceof Error ? problem.message : 'Lokale Bearbeitung fehlgeschlagen');
+    } finally { if (transferLease.finish(token)) { workLock.current = false; setProcessingLocal(false); } }
   }
 
   async function handleVariants(ratios: readonly ImageExportRatio[]) {
@@ -299,6 +331,7 @@ export function ImageStudioView({
       setGallery(appendImageDrafts(gallery, [item]));
       setActiveImage(item);
       setAnalysisText(null);
+      setLocalOnly(true);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Das Bild konnte nicht gelesen werden.');
     } finally { workLock.current = false; setProcessingLocal(false); }
@@ -408,7 +441,7 @@ export function ImageStudioView({
               className="flex-1 min-h-[48px] px-4 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] disabled:opacity-50 text-white text-sm font-medium inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap"
             >
               {generating ? <Loader2 className="w-4 h-4 animate-spin" /> : <Wand2 className="w-4 h-4" />}
-              {processingLocal ? 'Bearbeite lokal…' : generating ? 'FLUX erstellt Bild…' : request.kind === 'filter' ? 'Ausgewähltes Bild lokal bearbeiten' : request.kind === 'crop' || request.kind === 'variants' ? 'Lokal exportieren' : request.kind === 'blocked' ? 'Lokale Werkzeuge anzeigen' : 'Bild generieren'}
+              {processingLocal ? 'Bearbeite lokal…' : generating ? 'FLUX erstellt Bild…' : request.kind === 'quality' ? 'Bildqualität lokal prüfen' : request.kind === 'filter' ? 'Ausgewähltes Bild lokal bearbeiten' : request.kind === 'crop' || request.kind === 'variants' ? 'Lokal exportieren' : request.kind === 'blocked' ? 'Lokale Werkzeuge anzeigen' : 'Bild generieren'}
             </button>
 
             <label className="min-h-[44px] px-3.5 rounded-xl bg-white/[0.06] hover:bg-white/[0.1] border border-white/[0.08] text-xs font-medium text-slate-200 inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap">
@@ -536,16 +569,17 @@ export function ImageStudioView({
           <div className="space-y-2">
             <p className="text-xs text-slate-400 inline-flex items-center gap-1.5">
               <Sliders className="w-3.5 h-3.5" />
-              Lokale On-Device Bearbeitung & Upscaling (iPhone / Browser Canvas · 0 €):
+              Lokale On-Device Bearbeitung & technische Prüfung (Browser Canvas · 0 €):
             </p>
             <div className="flex flex-wrap gap-2">
+              <button type="button" disabled={busy} onClick={() => void handleInspectImage()} className="zero-action min-h-[44px] px-3 text-xs text-slate-200">Bildqualität prüfen</button>
               {(
                 [
                   ['technical_grade', 'Technische Farbkorrektur'],
                   ['noir', 'Noir Kontrast'],
                   ['cold_berlin', 'Kaltes Berlin'],
                   ['warm_tungsten', 'Warmes Wolfram'],
-                  ['upscale_2x', '2x Upscaling'],
+                  ['upscale_2x', 'Bis 2x interpolieren'],
                 ] as const
               ).map(([preset, label]) => (
                 <button
@@ -560,6 +594,15 @@ export function ImageStudioView({
             </div>
           </div>
 
+          {quality?.id === activeImage.id && <div role="status" className="space-y-2 rounded-xl border border-white/[0.08] p-3 text-xs text-slate-300">
+            <p className="font-medium text-white">Technischer Bildnachweis · {quality.after.width} × {quality.after.height}</p>
+            <p>{quality.notice}</p>
+            <p>Deckende Pixel: {quality.after.opaquePixels.toLocaleString('de-DE')} · Teiltransparent: {quality.after.partialAlphaPixels.toLocaleString('de-DE')} · Transparent: {quality.after.transparentPixels.toLocaleString('de-DE')}</p>
+            <p>Helligkeit (deckende Pixel, 0–255): {quality.after.luma10 ?? '–'}–{quality.after.luma90 ?? '–'} (10./90. Perzentil), Mittel {quality.after.meanLuma?.toFixed(1) ?? '–'}.</p>
+            <p>Nahe Schwarz/Weiß: {quality.after.shadowPixels} / {quality.after.highlightPixels} · RGB-Endpunktwerte: {quality.after.endpointChannels}</p>
+            {quality.before && <p>Vorher: Helligkeitsmittel {quality.before.meanLuma?.toFixed(1) ?? '–'}, nahe Schwarz/Weiß {quality.before.shadowPixels} / {quality.before.highlightPixels}, RGB-Endpunkte {quality.before.endpointChannels}.</p>}
+            <p>Messwerte sind keine Bewertung des Bildinhalts. Tonwertkorrektur ist eine begrenzte Heuristik; keine Rekonstruktion verlorener Details. Bearbeitung bis 2048 px je Kante, nur Standbilder.</p>
+          </div>}
           <LocalArtifactPicker kind="image" disabled={busy} onSelect={entry => void acceptLocalArtifact(entry)} />
           {/^data:image\/(?:png|jpeg|webp);base64,/.test(activeImage.url) && <ShareLocalArtifact key={activeImage.id} source="image" name={`zero-bild.${imageDownloadExtension(activeImage.url)}`} rasterUrl={activeImage.url} disabled={busy} />}
           <div className="space-y-3 border-t border-white/[0.08] pt-3">

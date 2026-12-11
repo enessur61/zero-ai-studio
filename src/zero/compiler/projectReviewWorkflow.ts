@@ -16,7 +16,9 @@ export const studioWorkflowLabels = {
   'film-delivery-v1': 'Filmübergabe und SRT',
   'speech-review-v1': 'Sprachregie',
   'project-research-v1': 'Lokale Projektrecherche',
+  'project-research-batch-v1': 'Kombinierte Projektrecherche · geprüft',
   'scene-sfx-v1': 'Szenengeräusch als WAV',
+  'studio-assets-v1': 'Lokales Produktionspaket · SRT + WAV',
 } satisfies Record<StudioWorkflowKind, string>;
 
 export function isStudioWorkflowKind(value: unknown): value is StudioWorkflowKind {
@@ -41,6 +43,15 @@ export function compileStudioWorkflow(kind: StudioWorkflowKind, includeSharedKno
   if (!isStudioWorkflowKind(kind)) throw new Error('Unbekannter Studioablauf.');
   if (kind === 'project-research-v1') return compileStudioSteps([
     { id: 'research', title: 'Projektwissen durchsuchen', module: 'memory.research', dependsOn: [] },
+  ]);
+  if (kind === 'project-research-batch-v1') return compileStudioSteps([
+    { id: 'research', title: 'Freigegebenes Wissen kombiniert durchsuchen', module: 'memory.research-batch', dependsOn: [] },
+    { id: 'verify', title: 'Quellenrevisionen bestätigen', module: 'evolution.research-check', dependsOn: ['research'] },
+  ]);
+  if (kind === 'studio-assets-v1') return compileStudioSteps([
+    timeline, speech, sound, subtitles,
+    { id: 'sfx', title: 'Einzelgeräusch als WAV rendern', module: 'audio.scene-sfx', dependsOn: ['sound'] },
+    { id: 'verify', title: 'SRT und WAV gemeinsam prüfen', module: 'evolution.assets-check', dependsOn: ['subtitles', 'sfx'] },
   ]);
   if (kind === 'scene-sfx-v1') return compileStudioSteps([
     timeline, sound,

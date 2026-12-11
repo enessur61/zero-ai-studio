@@ -65,3 +65,145 @@ await assert.rejects(store.put(unsigned), /120 gespeicherten Clips/);
 usage = { bytes: String(MAX_PROJECT_VIDEO_STORAGE_BYTES - mp4.length + 1), count: '119' };
 await assert.rejects(store.put(unsigned), /Speicherlimit/);
 assert.equal(inserts, 2, 'count or byte overflow never writes an asset');
+
+// Transaction protocol fixture; no real PostgreSQL server is used here.
+const { PersistentStateConflictError } = await import('../server/persistence.ts');
+const { createHash } = await import('node:crypto');
+function backupReadFixture(options: {
+  revision?: string | null;
+  summary?: { count: string; bytes: string; oversized: string };
+  readError?: Error;
+  missingPayload?: boolean;
+} = {}) {
+  const queries: Array<{ sql: string; values: unknown[] }> = [];
+  let releases = 0, connections = 0;
+  const row = { asset_id: 'c41a7e30-927e-4e8d-aad3-48eb01186fd2', project_id: 'project', scene_id: 'scene', job_id: null,
+    content_type: 'video/mp4', size_bytes: String(mp4.length), sha256: createHash('sha256').update(mp4).digest('hex'),
+    created_at: '2026-12-10T12:00:00.000Z', payload: options.missingPayload ? undefined : mp4 };
+  const backupClient = {
+    async query(sql: string, values: unknown[] = []) {
+      const normalized = sql.replace(/\s+/gu, ' ').trim();
+      queries.push({ sql: normalized, values });
+      if (normalized.includes('FROM zero_app_state')) {
+        return { rows: options.revision === null ? [] : [{ revision: options.revision ?? '7' }] };
+      }
+      if (normalized.startsWith('SELECT COUNT(*)')) {
+        return { rows: [options.summary ?? { count: '1', bytes: String(mp4.length), oversized: '0' }] };
+      }
+      if (normalized.startsWith('SELECT * FROM zero_project_video_assets')) {
+        if (options.readError) throw options.readError;
+        return { rows: [row] };
+      }
+      if (/^(?:BEGIN|SET LOCAL|COMMIT|ROLLBACK)/u.test(normalized)) return { rows: [] };
+      throw new Error(`Unexpected backup SQL: ${normalized}`);
+    },
+    release() { releases++; },
+  };
+  return { queries, releases: () => releases, connections: () => connections,
+    store: createProjectVideoAssetStore({ connect: async () => { connections++; return backupClient; } } as never) };
+}
+
+{
+  const f = backupReadFixture();
+  const assets = await f.store.listForBackup(input.principalHash, 128 * 1024 * 1024, 7);
+  assert.equal(assets.length, 1);
+  assert.deepEqual(assets[0].payload, mp4);
+  assert.equal(f.queries[0].sql, 'BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
+  const revisionIndex = f.queries.findIndex(item => item.sql.includes('FROM zero_app_state'));
+  const summaryIndex = f.queries.findIndex(item => item.sql.startsWith('SELECT COUNT(*)'));
+  const payloadIndex = f.queries.findIndex(item => item.sql.startsWith('SELECT * FROM zero_project_video_assets'));
+  assert.ok(revisionIndex > 0 && summaryIndex > revisionIndex && payloadIndex > summaryIndex);
+  assert.equal(f.queries.at(-1)?.sql, 'COMMIT');
+  assert.deepEqual(f.queries[summaryIndex].values, [input.principalHash]);
+  assert.deepEqual(f.queries[payloadIndex].values, [input.principalHash]);
+  assert.equal(f.releases(), 1);
+  assert.equal(f.connections(), 1, 'state revision and clips must share one client snapshot');
+}
+for (const revision of ['8', null]) {
+  const f = backupReadFixture({ revision });
+  await assert.rejects(f.store.listForBackup(input.principalHash, 128 * 1024 * 1024, 7), (error: unknown) =>
+    error instanceof PersistentStateConflictError && error.expectedRevision === 7 && error.actualRevision === (revision === null ? null : 8));
+  assert.equal(f.queries.some(item => item.sql.includes('FROM zero_project_video_assets')), false, 'revision conflict stops before summary or payload reads');
+  assert.equal(f.queries.at(-1)?.sql, 'ROLLBACK');
+  assert.equal(f.queries.some(item => item.sql === 'COMMIT'), false);
+  assert.equal(f.releases(), 1);
+}
+{
+  const f = backupReadFixture();
+  assert.equal((await f.store.listForBackup(input.principalHash)).length, 1);
+  assert.equal(f.queries.some(item => item.sql.includes('FROM zero_app_state')), false, 'legacy media-only reads retain the optional revision contract');
+  assert.equal(f.queries.at(-1)?.sql, 'COMMIT');
+  assert.equal(f.releases(), 1);
+}
+{
+  const f = backupReadFixture({ summary: { count: '1', bytes: String(mp4.length), oversized: '0' } });
+  await assert.rejects(f.store.listForBackup(input.principalHash, mp4.length - 1, 7), /ZIP-Backup-Limit/);
+  assert.equal(f.queries.some(item => item.sql.startsWith('SELECT *')), false, 'size rejection precedes allocating clip payloads');
+  assert.equal(f.queries.at(-1)?.sql, 'ROLLBACK');
+  assert.equal(f.releases(), 1);
+}
+for (const failure of [new Error('payload read failed'), undefined]) {
+  const f = backupReadFixture(failure ? { readError: failure } : { missingPayload: true });
+  await assert.rejects(f.store.listForBackup(input.principalHash, 128 * 1024 * 1024, 7), (error: unknown) =>
+    failure ? error === failure : error instanceof Error && /incomplete/u.test(error.message));
+  assert.equal(f.queries.at(-1)?.sql, 'ROLLBACK');
+  assert.equal(f.queries.some(item => item.sql === 'COMMIT'), false);
+  assert.equal(f.releases(), 1);
+}
+for (const revision of [0, -1, 1.5, NaN, Infinity]) {
+  const f = backupReadFixture();
+  await assert.rejects(f.store.listForBackup(input.principalHash, 128 * 1024 * 1024, revision), /state revision/u);
+  assert.equal(f.connections(), 0, 'invalid revision fails before opening a database connection');
+}
+console.log('ZERO project video backup snapshot revision, bounds and rollback protocol tests passed.');
+
+function writerLockFixture(failLock = false) {
+  const events: string[] = [];
+  let releases = 0;
+  const failure = new Error('writer table lock unavailable');
+  const writerClient = {
+    async query(sql: string, values: unknown[] = []) {
+      const normalized = sql.replace(/\s+/gu, ' ').trim();
+      events.push(normalized);
+      if (normalized === 'LOCK TABLE zero_project_video_assets IN ROW EXCLUSIVE MODE' && failLock) throw failure;
+      if (normalized.includes('COUNT(*)')) return { rows: [{ bytes: '0', count: '0' }] };
+      if (normalized.startsWith('INSERT INTO zero_project_video_assets')) {
+        const [asset_id, project_id, scene_id, , job_id, content_type, size_bytes, sha256] = values;
+        return { rows: [{ asset_id, project_id, scene_id, job_id, content_type, size_bytes, sha256, created_at: new Date() }] };
+      }
+      if (normalized.startsWith('DELETE FROM zero_project_video_assets')) return { rows: [], rowCount: 1 };
+      if (/^(?:BEGIN|SET LOCAL|LOCK TABLE|SELECT pg_advisory_xact_lock|COMMIT|ROLLBACK)/u.test(normalized)) return { rows: [] };
+      throw new Error(`Unexpected writer SQL: ${normalized}`);
+    },
+    release() { releases++; },
+  };
+  const writerStore = createProjectVideoAssetStore({ connect: async () => writerClient } as never);
+  return { events, failure, releases: () => releases,
+    operations: {
+      put: () => writerStore.put({ ...unsigned, isProjectActive: async () => { events.push('authoritative-project-read'); return true; } }),
+      remove: () => writerStore.remove('c41a7e30-927e-4e8d-aad3-48eb01186fd2', input.projectId, input.principalHash),
+      removeProject: () => writerStore.removeProject(input.projectId, input.principalHash),
+    } };
+}
+for (const operation of ['put', 'remove', 'removeProject'] as const) {
+  const f = writerLockFixture();
+  await f.operations[operation]();
+  const tableLock = f.events.indexOf('LOCK TABLE zero_project_video_assets IN ROW EXCLUSIVE MODE');
+  const projectLock = f.events.findIndex(event => event.startsWith('SELECT pg_advisory_xact_lock'));
+  const mutation = f.events.findIndex(event => /^(?:INSERT INTO|DELETE FROM) zero_project_video_assets/u.test(event));
+  assert.ok(tableLock > 0 && projectLock > tableLock && mutation > projectLock,
+    `${operation} must take the table lock before project locks and media writes to avoid restore/writer lock inversion`);
+  if (operation === 'put') assert.ok(f.events.indexOf('authoritative-project-read') > projectLock,
+    'an upload waiting for a restore must recheck the project only after its writer lock is acquired');
+  assert.equal(f.events.at(-1), 'COMMIT');
+  assert.equal(f.releases(), 1);
+
+  const blocked = writerLockFixture(true);
+  await assert.rejects(blocked.operations[operation](), error => error === blocked.failure);
+  assert.equal(blocked.events.some(event => event.startsWith('SELECT pg_advisory_xact_lock')), false);
+  assert.equal(blocked.events.includes('authoritative-project-read'), false);
+  assert.equal(blocked.events.some(event => /^(?:INSERT INTO|DELETE FROM) zero_project_video_assets/u.test(event)), false);
+  assert.equal(blocked.events.at(-1), 'ROLLBACK');
+  assert.equal(blocked.releases(), 1);
+}
+console.log('ZERO project video upload/delete writer lock ordering and failure cleanup tests passed.');

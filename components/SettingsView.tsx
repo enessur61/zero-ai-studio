@@ -20,6 +20,14 @@ import type {
   ZipBackupVersion,
 } from '../types/zero.ts';
 
+interface ZipImportPreview {
+  version: string;
+  projects: number;
+  videos: number;
+  expiresAt: number;
+  confirmation: string;
+}
+
 interface SettingsViewProps {
   budgetGuard: BudgetGuardState;
   initialBackups: SystemBackupMeta[];
@@ -49,6 +57,9 @@ export function SettingsView({
   const [zipChangelog, setZipChangelog] = useState(
     'Vollständiges Projekt-Backup (Frontend, Backend, Modelle, Assets & DB)'
   );
+  const [importFile, setImportFile] = useState<File | null>(null);
+  const [importPreview, setImportPreview] = useState<ZipImportPreview | null>(null);
+  const [importBusy, setImportBusy] = useState(false);
   const [creatingZip, setCreatingZip] = useState(false);
   const [togglingAuto, setTogglingAuto] = useState(false);
   const [restoringZipId, setRestoringZipId] = useState<string | null>(null);
@@ -287,7 +298,7 @@ export function SettingsView({
   }
 
   async function handleRestoreZip(b: ZipBackupVersion) {
-    if (restoringZipId) return;
+    if (restoringZipId || importBusy) return;
     const confirmed = window.confirm(
       `ZERO AI STUDIO wirklich auf ZIP-Version v${b.version} zurücksetzen? Der aktuelle Stand wird vorher automatisch als Sicherheitsbackup gespeichert.`
     );
@@ -313,6 +324,52 @@ export function SettingsView({
     }
   }
 
+  async function handlePreviewImport() {
+    if (!importFile || importBusy) return;
+    setImportPreview(null);
+    setImportBusy(true);
+    setErrorMsg(null);
+    setStatusMsg(null);
+    try {
+      setImportPreview(await apiRequest<ZipImportPreview>('/api/system/zip-import/preview', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/zip' },
+        body: importFile,
+      }));
+    } catch (error) {
+      setErrorMsg(error instanceof Error ? error.message : 'ZIP-Vorprüfung fehlgeschlagen.');
+    } finally {
+      setImportBusy(false);
+    }
+  }
+
+  async function handleRestoreImport() {
+    if (!importFile || !importPreview || importBusy || restoringZipId || restoringId) return;
+    const { confirmation } = importPreview;
+    setImportPreview(null);
+    setImportBusy(true);
+    setErrorMsg(null);
+    setStatusMsg(null);
+    try {
+      const result = await apiRequest<{
+        restoredVersion: string;
+        safetyBackup: ZipBackupVersion;
+        backupConfig: BackupConfigState;
+      }>('/api/system/zip-import/restore', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/zip', 'X-Zero-Zip-Confirmation': confirmation },
+        body: importFile,
+      });
+      setBackupConfig(result.backupConfig);
+      setStatusMsg(`App-ZIP v${result.restoredVersion} wiederhergestellt. Sicherheitsbackup v${result.safetyBackup.version} gespeichert.`);
+      onRestored();
+    } catch (error) {
+      setErrorMsg(error instanceof Error ? error.message : 'ZIP-Import fehlgeschlagen.');
+    } finally {
+      setImportBusy(false);
+    }
+  }
+
   async function handleBackup() {
     setCreating(true);
     setStatusMsg(null);
@@ -332,7 +389,7 @@ export function SettingsView({
   }
 
   async function handleRestore(id: string) {
-    if (restoringId) return;
+    if (restoringId || importBusy) return;
     const selected = backups.find((backup) => backup.id === id);
     const confirmed = window.confirm(
       `JSON-Backup "${selected?.filename ?? id}" wirklich wiederherstellen? Der aktuelle Datenstand wird vorher automatisch als Sicherheitsbackup gespeichert.`
@@ -587,6 +644,42 @@ export function SettingsView({
             )}
             Neue ZIP-Version erstellen & prüfen
           </button>
+        </div>
+
+        <div className="p-4 rounded-xl bg-[#090B10] border border-white/[0.08] space-y-3">
+          <label className="block text-sm font-medium text-white" htmlFor="app-zip-import">App-ZIP importieren</label>
+          <div className="flex flex-wrap items-center gap-3">
+            <input
+              id="app-zip-import"
+              type="file"
+              accept=".zip,application/zip"
+              disabled={importBusy}
+              onChange={(event) => {
+                setImportFile(event.target.files?.[0] ?? null);
+                setImportPreview(null);
+              }}
+              className="text-xs text-slate-300 disabled:opacity-50"
+            />
+            <button type="button" onClick={handlePreviewImport} disabled={!importFile || importBusy}
+              className="min-h-[42px] px-3 rounded-xl bg-white/[0.08] text-xs text-white disabled:opacity-50">
+              ZIP vorprüfen
+            </button>
+          </div>
+          {importBusy && <p role="status" className="text-xs text-slate-300">ZIP wird verarbeitet …</p>}
+          {importPreview && (
+            <div className="space-y-2" role="group" aria-label="Geprüftes App-ZIP">
+              <p className="text-xs text-slate-200">
+                Version {importPreview.version} · {importPreview.projects} Projekte · {importPreview.videos} Projektvideos
+              </p>
+              <p className="text-xs text-slate-300">
+                Der Import ersetzt den App-Zustand und die Projektvideos. Vorher wird ein Sicherheitsbackup gespeichert.
+              </p>
+              <button type="button" onClick={handleRestoreImport} disabled={Boolean(restoringZipId || restoringId)}
+                className="min-h-[42px] px-3 rounded-xl bg-blue-700 text-xs text-white disabled:opacity-50">
+                Wiederherstellung bestätigen
+              </button>
+            </div>
+          )}
         </div>
 
         {exportManifest && (

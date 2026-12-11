@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict';
 import { confirmAutomationRun, createAutomationRun } from '../server/automationPlan.ts';
 import { test } from 'node:test';
-import type { FilmScene, MemoryEntry, ProjectSnapshot, StudioProject } from '../src/types/zero.ts';
-import { advanceProjectReview, appendAutomationRun, cancelStudioRun, createProjectReviewScheduler, prepareProjectReview } from '../src/zero/kernel/projectReviewScheduler.ts';
+import type { AutomationRun, FilmScene, MemoryEntry, ProjectSnapshot, StudioProject } from '../src/types/zero.ts';
+import { advanceProjectReview, appendAutomationRun, cancelStudioRun, createProjectReviewScheduler, prepareProjectReview, projectResearchScope, currentResearchBatchArtifact, presentResearchBatch, verifiedStudioDelivery, listVerifiedStudioDeliveries, listStudioWorkspaceTasks, controlStudioWorkspaceTask } from '../src/zero/kernel/projectReviewScheduler.ts';
 import { compileStudioSteps } from '../src/zero/compiler/projectReviewWorkflow.ts';
-import { executeStudioTool, isStudioTool, type StudioToolId } from '../src/zero/intelligence/studioToolEngine.ts';
+import { executeStudioTool, isStudioTool, studioToolAcceptsArtifact, validStudioArtifact, type StudioToolId } from '../src/zero/intelligence/studioToolEngine.ts';
 import { isCurrentKnowledgeReport, knowledgeView, ownsKnowledge, projectKnowledge, readKnowledgeInput, reusableBrainHistory, reviseKnowledge } from '../src/zero/memory/knowledgeAccess.ts';
-import { knowledgeTopicConflicts, researchProjectMemory } from '../src/zero/memory/lexicalSearch.ts';
+import { encodeProjectResearchBatch, projectResearchBatchQuery, knowledgeTopicConflicts, researchProjectMemory } from '../src/zero/memory/lexicalSearch.ts';
 import { forkProjectSnapshot } from '../server/projectSnapshotFork.ts';
+import { materializeStudioDelivery } from '../src/zero/studio/localArtifactShelf.ts';
 
 const reviewTime = '2026-12-10T10:00:00Z';
 const reviewProject = {
@@ -317,8 +318,8 @@ test('owned knowledge supports bounded version history, safe revision restore an
 
 test('one-hop research reuses only links that are in the approved context and cites each revision', () => {
   const direct = { id: 'origin', title: 'Zugnotiz', content: 'Zug', relatedIds: ['allowed', 'private'],
-    tags: [], version: 3 } as MemoryEntry;
-  const allowed = { id: 'allowed', title: 'Bahnsteig', content: 'Gleis elf', tags: [], version: 2 } as MemoryEntry;
+    tags: [], version: 3, type: 'knowledge', createdAt: reviewTime, updatedAt: reviewTime } as MemoryEntry;
+  const allowed = { id: 'allowed', title: 'Bahnsteig', content: 'Gleis elf', tags: [], version: 2, type: 'knowledge', createdAt: reviewTime, updatedAt: reviewTime } as MemoryEntry;
   const duplicate = { ...direct, id: 'older', version: 1 };
   const report = researchProjectMemory([direct, duplicate, allowed], 'Zug', 3);
   assert.match(report.text, /Gleis elf\nRevision 2\nVerknüpft über \[origin\]/);
@@ -361,4 +362,266 @@ test('chat context excludes old unscoped transcripts and prior answers derived f
   const unrelated = { ...safe, id: 'no-project', projectId: undefined };
   assert.deepEqual(reusableBrainHistory([older, safe, derived, foreign, unrelated],
     [reviewProject], 'admin:primary', reviewProject.id), [safe]);
+});
+
+const batchOwner = 'admin:primary';
+const batchReceiver = { ...reviewProject, id: 'research-receiver' };
+const batchSource = { ...reviewProject, id: 'research-source' };
+const batchForeign = { ...reviewProject, id: 'research-foreign', ownerId: 'other-owner' };
+const batchProjects = [batchReceiver, batchSource, batchForeign];
+const batchNote = (id: string, patch: Partial<MemoryEntry> = {}): MemoryEntry => ({
+  id, ownerId: batchOwner, projectId: batchReceiver.id, title: 'Notiz', content: 'Information',
+  type: 'knowledge', tags: [], version: 1, createdAt: reviewTime, updatedAt: reviewTime, ...patch,
+});
+const batchNotes = [
+  batchNote('main', { title: 'Zug im Regen', content: 'Zug wartet im Regen.', version: 3, topic: 'Wetter',
+    relatedIds: ['linked', 'private', 'foreign', 'revoked'] }),
+  batchNote('linked', { projectId: batchSource.id, title: 'Bahnsteig', content: 'Gleis elf.', version: 2,
+    source: { label: 'Ortsakte', url: 'https://example.test/track' }, sharedProjectIds: [batchReceiver.id] }),
+  batchNote('conflict', { title: 'Wetterwechsel', content: 'Zug bei Sonne.', topic: 'Wetter' }),
+  batchNote('private', { projectId: batchSource.id, title: 'Private Akte', content: 'Zug Privat' }),
+  batchNote('foreign', { ownerId: 'other-owner', projectId: batchForeign.id, title: 'Fremder Zug',
+    sharedProjectIds: [batchReceiver.id] }),
+  batchNote('revoked', { projectId: batchSource.id, title: 'Widerrufen', content: 'Zug Widerrufen',
+    sharedProjectIds: [batchReceiver.id], revokedAt: reviewTime }),
+];
+const batchQuery = encodeProjectResearchBatch(['Zug', 'Regen', 'unbekannt'])!;
+const batchScope = (memories = batchNotes, project = batchReceiver, projects = batchProjects) =>
+  projectResearchScope(project, projects, memories, batchOwner);
+const batchStart = (runs: readonly AutomationRun[] = [], memories = batchNotes, id = 'batch', query = batchQuery, adaptive = true) =>
+  prepareProjectReview(runs, batchReceiver, batchOwner, id, reviewTime, 'project-research-batch-v1', undefined,
+    query, adaptive, batchScope(memories));
+const batchAdvance = (run: AutomationRun, memories = batchNotes, projects = batchProjects) =>
+  advanceProjectReview({ automationRuns: [run], projects, memories }, reviewTime);
+async function finishBatch(memories = batchNotes) {
+  const first = (await batchAdvance(batchStart([], memories)!, memories))!;
+  const done = (await batchAdvance(JSON.parse(JSON.stringify(first)), memories))!;
+  assert.equal(first.status, 'läuft');
+  assert.equal(done.status, 'abgeschlossen');
+  return { first, done };
+}
+
+test('combined research compiler accepts only canonical bounded distinct questions, no arbitrary tool identifiers', () => {
+  assert.equal(projectResearchBatchQuery(' ["  Zug  ", "Regen\\t im Norden"] '), '["Zug","Regen im Norden"]');
+  assert.equal(encodeProjectResearchBatch(['Zug']), '["Zug"]');
+  for (const bad of [[], ['Zug', 'zug'], ['...'], ['x'.repeat(201)], Array(5).fill('a'), [null], Array(1), { query: 'Zug' }]) {
+    assert.equal(encodeProjectResearchBatch(bad), undefined);
+  }
+  for (const bad of [null, 1, 'Zug', '{"module":"remote.publish"}', ' '.repeat(4821)]) assert.equal(projectResearchBatchQuery(bad), undefined);
+  assert.equal(prepareProjectReview([], batchReceiver, batchOwner, 'missing-scope', reviewTime,
+    'project-research-batch-v1', undefined, batchQuery), undefined);
+  assert.equal(batchStart([], batchNotes, 'bad', '["Zug","zug"]'), undefined);
+  assert.equal(prepareProjectReview([], batchReceiver, 'other-owner', 'foreign', reviewTime,
+    'project-research-batch-v1', undefined, batchQuery, true, batchScope()), undefined);
+});
+
+test('combined report binds selected direct and linked evidence to exact revisions and hides unauthorized content', async () => {
+  const { first, done } = await finishBatch();
+  const scope = batchScope()!;
+  assert.equal(first.steps[1].status, 'wartend');
+  const report = currentResearchBatchArtifact(done, scope)!;
+  assert.ok(report);
+  assert.deepEqual(report.memoryRefs, [{ id: 'main', version: 3 }, { id: 'conflict', version: 1 }, { id: 'linked', version: 2 }]);
+  assert.match(report.text, /Frage 1: Zug\nAusgewählte direkte Treffer: 2; verknüpfte Quellen: 1\./);
+  assert.match(report.text, /Frage 2: Regen\nAusgewählte direkte Treffer: 1; verknüpfte Quellen: 1\./);
+  assert.match(report.text, /Frage 3: unbekannt\nAusgewählte direkte Treffer: 0; verknüpfte Quellen: 0\./);
+  assert.match(report.text, /\[B3\] \(verknüpft über \[B1\]\)/);
+  assert.match(report.text, /ID "linked" · Revision 2\nQuelle laut Notiz: Ortsakte/);
+  assert.match(report.text, /Ausschnitt zu Frage\(n\) 1, 2: Zug wartet im Regen\./);
+  assert.match(report.text, /Abweichender Eintrag zum gleichen Thema vorhanden/);
+  assert.equal(report.text.match(/ID "main"/g)?.length, 1);
+  assert.doesNotMatch(report.text, /Private Akte|Fremder Zug|Widerrufen|ID "private"|ID "foreign"|ID "revoked"/);
+  assert.equal(currentResearchBatchArtifact(first, scope), undefined);
+  assert.ok(presentResearchBatch(first, scope).steps.every(step => !step.artifact && !step.checkpointDigest));
+  const projected = presentResearchBatch(done, scope);
+  assert.deepEqual(projected.steps[0].artifact, { format: 'txt', text: '' });
+  assert.equal(projected.execution?.knowledgeDigest, undefined);
+  assert.doesNotMatch(JSON.stringify(projected), /Gleis elf|Ortsakte|"linked"|checkpointDigest|knowledgeDigest/);
+  assert.equal(isCurrentKnowledgeReport(report, scope.visible), false, 'new reports cannot bypass corpus checks through legacy downloads');
+  assert.equal(studioToolAcceptsArtifact('memory.research', report), false);
+  assert.equal(studioToolAcceptsArtifact('memory.research-batch', { format: 'txt', text: 'Lokale Projektrecherche\n\nSuchbegriff: Zug', memoryRefs: [] }), false);
+});
+
+test('identical confirmed batch uses the same durable run with no new tool waves; JSONB key/array storage order is irrelevant', async () => {
+  const { done } = await finishBatch();
+  const reordered = [...batchNotes].reverse().map(note => ({ ...note, ...(note.source && { source: { url: note.source.url, label: note.source.label } }) }));
+  assert.equal(batchScope(reordered)?.digest, batchScope()?.digest);
+  const saved = JSON.parse(JSON.stringify(done)) as AutomationRun;
+  saved.steps[0].artifact!.memoryRefs = saved.steps[0].artifact!.memoryRefs!.map(ref => ({ version: ref.version, id: ref.id }));
+  assert.deepEqual(currentResearchBatchArtifact(saved, batchScope(reordered))?.text, done.steps[0].artifact?.text);
+  const reused = batchStart([saved], reordered, 'new-id');
+  assert.equal(reused, saved);
+  assert.equal(await batchAdvance(reused!, reordered), undefined);
+  assert.equal(batchStart([saved], reordered, 'new-id', batchQuery, false)?.id, 'new-id');
+  assert.equal(batchStart([saved], reordered, 'new-id', '["Zug","Regen"]')?.id, 'new-id');
+  const hiddenChange = batchNotes.map(note => note.id === 'private' ? { ...note, content: 'Unfreigegebenes neues Detail', version: 2 } : note);
+  assert.equal(batchScope(hiddenChange)?.digest, batchScope()?.digest);
+  assert.equal(batchStart([saved], hiddenChange, 'new-id'), saved);
+});
+
+test('new or modified visible notes, link edits, revocations and grant withdrawal invalidate reports and force a new authorized request', async () => {
+  const { first, done } = await finishBatch();
+  for (const variant of [
+    [...batchNotes, batchNote('added', { title: 'Neue Zugnotiz' })],
+    batchNotes.map(note => note.id === 'main' ? { ...note, content: 'Zug fährt.', version: 4 } : note),
+    batchNotes.map(note => note.id === 'main' ? { ...note, content: 'Zug verändert ohne Versionszähler.' } : note),
+    batchNotes.map(note => note.id === 'main' ? { ...note, relatedIds: [] } : note),
+    batchNotes.map(note => note.id === 'linked' ? { ...note, revokedAt: reviewTime } : note),
+    batchNotes.map(note => note.id === 'linked' ? { ...note, sharedProjectIds: [] } : note),
+    batchNotes.map(note => note.id === 'private' ? { ...note, sharedProjectIds: [batchReceiver.id] } : note),
+  ]) {
+    const scope = batchScope(variant)!;
+    assert.notEqual(scope.digest, batchScope()?.digest);
+    assert.equal(currentResearchBatchArtifact(done, scope), undefined);
+    assert.equal(presentResearchBatch(done, scope).status, 'fehler');
+    assert.ok(presentResearchBatch(done, scope).steps.every(step => !step.artifact));
+    assert.equal(batchStart([done], variant, 'fresh')?.id, 'fresh');
+    const interrupted = (await batchAdvance(first, variant))!;
+    assert.equal(interrupted.status, 'fehler');
+    assert.ok(interrupted.steps.every(step => step.failureCode === 'stale-input' && !step.artifact));
+  }
+  const changedReceiver = { ...batchReceiver, version: batchReceiver.version + 1 };
+  const changedProjects = [changedReceiver, batchSource, batchForeign];
+  assert.equal(currentResearchBatchArtifact(done, batchScope(batchNotes, changedReceiver, changedProjects)), undefined);
+  assert.equal((await batchAdvance(first, batchNotes, changedProjects))?.status, 'fehler');
+  const lostSource = [batchReceiver, { ...batchSource, ownerId: 'other-owner' }, batchForeign];
+  assert.equal(currentResearchBatchArtifact(done, batchScope(batchNotes, batchReceiver, lostSource)), undefined);
+});
+
+test('no-hit reports bind the entire authorized corpus; a newly matching note cannot reuse the empty report', async () => {
+  const empty: MemoryEntry[] = [];
+  const { done } = await finishBatch(empty);
+  assert.deepEqual(currentResearchBatchArtifact(done, batchScope(empty))?.memoryRefs, []);
+  assert.equal(batchStart([done], empty, 'repeat'), done);
+  const changed = [batchNote('new-hit', { title: 'Zug' })];
+  assert.equal(currentResearchBatchArtifact(done, batchScope(changed)), undefined);
+  assert.equal(batchStart([done], changed, 'fresh')?.id, 'fresh');
+});
+
+test('damaged checkpoints, altered query/run identity, stale grants and cancellation fail closed without report bytes', async () => {
+  const { first, done } = await finishBatch();
+  const badRuns = [
+    { ...first, id: 'copied' },
+    { ...first, execution: { ...first.execution!, query: '["Regen"]' } },
+    { ...first, steps: first.steps.map(step => step.id === 'research' ? { ...step, artifact: undefined } : step) },
+    { ...first, steps: first.steps.map(step => step.id === 'research' ? { ...step, artifact: { ...step.artifact!, text: step.artifact!.text + '\nManipuliert' } } : step) },
+    { ...first, steps: first.steps.map(step => step.id === 'research' ? { ...step, artifact: { ...step.artifact!, memoryRefs: [] } } : step) },
+    { ...first, steps: first.steps.map(step => step.id === 'verify' ? { ...step, module: 'memory.research' } : step) },
+  ];
+  for (const damaged of badRuns) {
+    const result = (await batchAdvance(damaged))!;
+    assert.equal(result.status, 'fehler');
+    assert.ok(result.steps.every(step => !step.artifact));
+  }
+  const forged = { ...done, steps: done.steps.map(step => step.id === 'verify' ? { ...step, checkpointDigest: 'a'.repeat(64) } : step) };
+  assert.equal(currentResearchBatchArtifact(forged, batchScope()), undefined);
+  assert.equal(batchStart([forged], batchNotes, 'fresh')?.id, 'fresh');
+  assert.equal(cancelStudioRun(first, 'other-owner', reviewTime), undefined);
+  const cancelled = cancelStudioRun(first, batchOwner, reviewTime)!;
+  assert.equal(cancelled.status, 'abgebrochen');
+  assert.ok(cancelled.steps.every(step => !step.artifact && !step.checkpointDigest));
+  assert.equal(await batchAdvance(cancelled), undefined);
+
+  const state = { automationRuns: [first], projects: batchProjects, memories: batchNotes };
+  const task = listStudioWorkspaceTasks(state, batchOwner)[0];
+  const stopped = controlStudioWorkspaceTask(state, batchOwner, first.id, task.revision, 'cancel', 'unused', reviewTime)!;
+  const stoppedRun = stopped.automationRuns[0];
+  assert.deepEqual(stoppedRun.steps[0].artifact, first.steps[0].artifact);
+  assert.ok(presentResearchBatch(stoppedRun, batchScope()).steps.every(step => !step.artifact && !step.checkpointDigest));
+  const stoppedState = { ...state, automationRuns: stopped.automationRuns };
+  const stoppedTask = listStudioWorkspaceTasks(stoppedState, batchOwner)[0];
+  const resumed = controlStudioWorkspaceTask(stoppedState, batchOwner, first.id, stoppedTask.revision, 'retry', 'retained-batch', reviewTime)!;
+  assert.equal(resumed.automationRuns[0].recoveryRetainedSteps, 1);
+  assert.deepEqual(currentResearchBatchArtifact((await batchAdvance(resumed.automationRuns[0]))!, batchScope()), done.steps[0].artifact);
+
+  const revokedScope = batchScope(batchNotes.filter(note => !first.steps[0].artifact?.memoryRefs?.some(ref => ref.id === note.id)));
+  const revokedCancel = cancelStudioRun(first, batchOwner, reviewTime, revokedScope)!;
+  assert.ok(revokedCancel.steps.every(step => !step.artifact && !step.checkpointDigest));
+});
+
+test('revision conflict caused by revocation during a research wave cannot publish its stale report', { timeout: 3000 }, async () => {
+  const submitted = batchStart()!;
+  const conflict = new Error('revision conflict');
+  let durable = { automationRuns: [submitted], projects: batchProjects, memories: batchNotes };
+  let saves = 0;
+  let complete!: () => void;
+  let fail!: (error: unknown) => void;
+  const finished = new Promise<void>((resolve, reject) => { complete = resolve; fail = reject; });
+  createProjectReviewScheduler({
+    load: async () => structuredClone(durable),
+    save: async state => {
+      if (++saves === 1) {
+        durable = { ...durable, memories: batchNotes.map(note => note.id === 'linked' ? { ...note, revokedAt: reviewTime } : note) };
+        throw conflict;
+      }
+      durable = structuredClone(state);
+      if (durable.automationRuns[0].status === 'fehler') complete();
+    },
+    isConflict: error => error === conflict,
+    onError: fail,
+  })();
+  await finished;
+  assert.equal(saves, 2);
+  assert.ok(durable.automationRuns[0].steps.every(step => !step.artifact && step.failureCode === 'stale-input'));
+});
+
+test('research corpus and report have hard limits, duplicate IDs and malformed evidence cannot be admitted', async () => {
+  assert.equal(batchScope([batchNote('duplicate'), batchNote('duplicate')]), undefined);
+  assert.equal(batchScope(Array.from({ length: 513 }, (_, i) => batchNote(`note-${i}`))), undefined);
+  assert.equal(batchScope(Array.from({ length: 400 }, (_, i) => batchNote(`note-${i}`, { content: 'a'.repeat(6000) }))), undefined);
+  assert.equal(batchScope([batchNote('bad', { version: 0 })]), undefined);
+  const entries = Array.from({ length: 20 }, (_, i) => batchNote(`note-${i}`, { title: `Frage${Math.floor(i / 5)} Eintrag ${i}`, content: `Detail ${i}` }));
+  const query = encodeProjectResearchBatch(['Frage0', 'Frage1', 'Frage2', 'Frage3'])!;
+  const submitted = batchStart([], entries, 'max', query)!;
+  const partial = (await batchAdvance(submitted, entries))!;
+  const done = (await batchAdvance(partial, entries))!;
+  const artifact = currentResearchBatchArtifact(done, batchScope(entries))!;
+  assert.equal(artifact.memoryRefs?.length, 20);
+  assert.equal(validStudioArtifact(artifact), true);
+  assert.equal(validStudioArtifact({ ...artifact, memoryRefs: [...artifact.memoryRefs!, { id: 'extra', version: 1 }] }), false);
+  assert.equal(validStudioArtifact({ ...artifact, memoryRefs: [artifact.memoryRefs![0], artifact.memoryRefs![0]] }), false);
+  assert.equal(validStudioArtifact({ ...artifact, memoryRefs: Array(1) }), false);
+});
+
+
+test('task-center research delivery lists only metadata and requires current corpus at each file request', async () => {
+  const { done, first } = await finishBatch();
+  const state = { automationRuns: [done, first], projects: batchProjects, memories: batchNotes };
+  const list = listVerifiedStudioDeliveries(state, batchOwner);
+  assert.equal(list.length, 1);
+  assert.equal(list[0].files[0].format, 'txt');
+  assert.doesNotMatch(JSON.stringify(list), /Gleis elf|Ortsakte|Zug wartet|knowledgeDigest|memoryRefs|checkpointDigest|"text"|"query"/);
+  const delivery = verifiedStudioDelivery(done, batchReceiver, batchOwner, batchScope())!;
+  assert.match(delivery.files[0].text, /Gleis elf/);
+  const [file] = await materializeStudioDelivery(list[0], delivery);
+  assert.equal(await file.blob.text(), delivery.files[0].text);
+  assert.equal(file.blob.type, 'text/plain;charset=utf-8');
+  assert.deepEqual(Object.keys(delivery.files[0]).sort(), ['byteLength','format','sha256','text']);
+  assert.equal(verifiedStudioDelivery(done, batchReceiver, batchOwner), undefined);
+  assert.equal(verifiedStudioDelivery(first, batchReceiver, batchOwner, batchScope()), undefined);
+  for (const memories of [[...batchNotes, batchNote('added', { title: 'Neuer Zug' })], batchNotes.map(note => note.id === 'linked' ? { ...note, sharedProjectIds: [] } : note)]) {
+    assert.deepEqual(listVerifiedStudioDeliveries({ ...state, memories }, batchOwner), []);
+    assert.equal(verifiedStudioDelivery(done, batchReceiver, batchOwner, batchScope(memories)), undefined);
+  }
+  assert.deepEqual(listVerifiedStudioDeliveries(state, 'other-owner'), []);
+});
+
+test('workspace batch recovery respects the exact current authorized corpus and never carries revoked report bytes', async () => {
+  const first = (await batchAdvance(batchStart()!))!;
+  const stopped = cancelStudioRun(first, batchOwner, reviewTime)!;
+  assert.ok(stopped.steps.every(step => !step.artifact));
+  const state = { automationRuns: [stopped], projects: batchProjects, memories: batchNotes };
+  const view = listStudioWorkspaceTasks(state, batchOwner)[0];
+  assert.deepEqual(view.recovery, { retainedSteps: 0, remainingSteps: 2 });
+  assert.doesNotMatch(JSON.stringify(view), /Gleis elf|Ortsakte|knowledgeDigest|"query"|"memoryRefs"/);
+  const revoked = batchNotes.map(note => note.id === 'linked' ? { ...note, revokedAt: reviewTime } : note);
+  assert.equal(listStudioWorkspaceTasks({ ...state, memories: revoked }, batchOwner)[0].current, false);
+  assert.equal(controlStudioWorkspaceTask({ ...state, memories: revoked }, batchOwner, stopped.id, view.revision, 'retry', 'denied', reviewTime), undefined);
+  const recovery = controlStudioWorkspaceTask(state, batchOwner, stopped.id, view.revision, 'retry', 'batch-retry', reviewTime)!;
+  assert.ok(recovery.automationRuns[0].steps.every(step => !step.artifact));
+  const report = (await batchAdvance(recovery.automationRuns[0]))!;
+  const done = (await batchAdvance(report))!;
+  assert.ok(currentResearchBatchArtifact(done, batchScope()));
+  assert.equal(currentResearchBatchArtifact(done, batchScope(revoked)), undefined);
+  assert.equal(listStudioWorkspaceTasks({ ...state, automationRuns: [done, recovery.automationRuns[1]], memories: revoked }, batchOwner).every(task => !task.recovery), true);
 });

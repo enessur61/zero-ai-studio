@@ -46,3 +46,62 @@ export function gradeImagePixels(data: Uint8ClampedArray, width: number, height:
   }
   return changed;
 }
+
+/** Full-resolution, display-RGB measurements; not semantic defect recognition,
+ * HDR/exposure metadata, or a claim that intentional darkness is wrong. */
+export interface ImagePixelQuality {
+  width: number; height: number;
+  opaquePixels: number; partialAlphaPixels: number; transparentPixels: number;
+  shadowPixels: number; highlightPixels: number; endpointChannels: number;
+  luma10: number | null; luma90: number | null; meanLuma: number | null;
+}
+export function inspectImagePixels(data: Uint8ClampedArray, width: number, height: number): ImagePixelQuality {
+  if (!Number.isSafeInteger(width) || !Number.isSafeInteger(height) || width < 1 || height < 1 ||
+      width > 2048 || height > 2048 || data.length !== width * height * 4) {
+    throw new Error('Lokale Bildprüfung: maximal 2048 px je Kante, ohne stillen Zuschnitt oder Größenverlust.');
+  }
+  const histogram = new Uint32Array(256);
+  let opaquePixels = 0, partialAlphaPixels = 0, transparentPixels = 0;
+  let shadowPixels = 0, highlightPixels = 0, endpointChannels = 0, sum = 0;
+  for (let i = 0; i < data.length; i += 4) {
+    const alpha = data[i + 3];
+    if (alpha === 0) { transparentPixels++; continue; }
+    if (alpha !== 255) { partialAlphaPixels++; continue; }
+    const y = Math.round(.2126 * data[i] + .7152 * data[i + 1] + .0722 * data[i + 2]);
+    opaquePixels++; histogram[y]++; sum += y;
+    if (y <= 5) shadowPixels++;
+    if (y >= 250) highlightPixels++;
+    for (let c = 0; c < 3; c++) if (data[i+c] === 0 || data[i+c] === 255) endpointChannels++;
+  }
+  const percentile = (q: number): number | null => {
+    if (!opaquePixels) return null;
+    let total = 0;
+    for (let i = 0; i < 256; i++) { total += histogram[i]; if (total >= Math.ceil(q * opaquePixels)) return i; }
+    return 255;
+  };
+  return { width, height, opaquePixels, partialAlphaPixels, transparentPixels, shadowPixels, highlightPixels,
+    endpointChannels, luma10: percentile(.1), luma90: percentile(.9), meanLuma: opaquePixels ? sum / opaquePixels : null };
+}
+
+/** Reject a technical candidate that introduces new endpoint samples or changes
+ * transparency; keep original bytes when the bounded heuristic cannot help. */
+export function prepareTechnicalImageGrade(data: Uint8ClampedArray, width: number, height: number): {
+  pixels: Uint8ClampedArray; before: ImagePixelQuality; after: ImagePixelQuality; changed: boolean;
+} {
+  const before = inspectImagePixels(data, width, height);
+  const candidate = data.slice();
+  if (gradeImagePixels(candidate, width, height)) {
+    const after = inspectImagePixels(candidate, width, height);
+    let safe = after.shadowPixels <= before.shadowPixels && after.highlightPixels <= before.highlightPixels &&
+      after.endpointChannels <= before.endpointChannels;
+    for (let i = 0; safe && i < data.length; i += 4) {
+      if (candidate[i+3] !== data[i+3]) safe = false;
+      for (let c = 0; c < 3; c++) {
+        if (data[i+3] !== 255 && candidate[i+c] !== data[i+c]) safe = false;
+        if (candidate[i+c] !== data[i+c] && (candidate[i+c] === 0 || candidate[i+c] === 255)) safe = false;
+      }
+    }
+    if (safe) return { pixels: candidate, before, after, changed: true };
+  }
+  return { pixels: data, before, after: before, changed: false };
+}

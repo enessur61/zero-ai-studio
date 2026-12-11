@@ -26,7 +26,7 @@ export function selectLocalImageTool(command: string): ImageFilterPreset | undef
 }
 
 export type ImageRequestAction = { kind: 'filter'; preset: ImageFilterPreset } |
-  { kind: 'crop'; ratio: ImageExportRatio } | { kind: 'variants' } | { kind: 'blocked' } | { kind: 'generate' };
+  { kind: 'quality' } | { kind: 'crop'; ratio: ImageExportRatio } | { kind: 'variants' } | { kind: 'blocked' } | { kind: 'generate' };
 
 /** A local instruction is never permission to submit a remote generation. */
 export function decideImageRequest(command: string, localOnly: boolean): ImageRequestAction {
@@ -34,6 +34,7 @@ export function decideImageRequest(command: string, localOnly: boolean): ImageRe
   if (preset) return { kind: 'filter', preset };
   if (command.length <= 1600) {
     const key = normalizeCommand(command);
+    if (['bild technisch prüfen', 'bildqualität prüfen', 'inspect image quality'].includes(key)) return { kind: 'quality' };
     const crop = /^(?:bild auf (16:9|9:16|1:1|4:3) zuschneiden|crop image to (16:9|9:16|1:1|4:3))$/.exec(key);
     if (crop) return { kind: 'crop', ratio: (crop[1] ?? crop[2]) as ImageExportRatio };
     if (key === 'bild in drei formaten exportieren' || key === 'export image variants') return { kind: 'variants' };
