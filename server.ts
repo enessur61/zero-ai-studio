@@ -1,3 +1,5 @@
+import { ownsSeries } from './server/continuityOwnership.ts';
+import { ownedCharacters } from './lib/characterOwnership.ts';
 import { assertAuthoredFilmPlan, resolveAuthoredSceneTimings } from './lib/authoredScenePlan.ts';
 import { compileAuthoredDialogueDraft } from './server/authoredFilmDraft.ts';
 import { applyVoiceCheckpoint } from './lib/voiceCheckpoint.ts';
@@ -450,10 +452,12 @@ app.use('/api/continuity', createContinuityRouter({ loadDb, saveDb }));
 app.post('/api/continuity/series/:seriesId/analyze-dramaturgy', asyncRoute(async (req, res) => {
   res.setHeader('Cache-Control', 'no-store');
   const db = await loadDb();
+  const principal = getZeroPrincipal(res.locals);
+  if (!principal) return res.status(401).json({ error: 'Anmeldung erforderlich.' });
   const continuity = validateContinuityState(db.continuity ?? emptyContinuityState());
-  const series = continuity.series.find((item) => item.id === req.params.seriesId && !item.archivedAt);
+  const series = continuity.series.find((item) => item.id === req.params.seriesId && !item.archivedAt && ownsSeries(item, db.projects, principal.id));
   if (!series) return res.status(404).json({ error: 'Serie nicht gefunden oder archiviert.' });
-  const input = buildStorySupervisorAiPrompt({ series, state: continuity, projects: db.projects ?? [], characters: db.characters ?? [] });
+  const input = buildStorySupervisorAiPrompt({ series, state: continuity, projects: db.projects.filter(p => p.ownerId === principal.id), characters: ownedCharacters(db.characters, principal.id) });
   if (input.prompt.length < 80) return res.status(422).json({ error: 'Zu wenig Serienmaterial für eine belastbare dramaturgische Analyse.' });
 
   let raw = '';
@@ -520,7 +524,7 @@ app.post('/api/continuity/series/:seriesId/analyze-dramaturgy', asyncRoute(async
   }
   const analysis = parseStorySupervisorAiResponse(raw, input.validCharacterIds);
   const latest = continuity.dramaturgyAnalyses.filter((item) => item.seriesId === series.id).sort((a,b) => b.version-a.version)[0];
-  const source = JSON.stringify({ series, projects: db.projects.filter((project) => series.projectIds.includes(project.id)), characters: db.characters, knowledge: continuity.knowledge.filter((item) => item.seriesId === series.id), relationships: continuity.relationships.filter((item) => item.seriesId === series.id), events: continuity.events.filter((item) => item.seriesId === series.id) });
+  const source = JSON.stringify({ series, projects: db.projects.filter((project) => series.projectIds.includes(project.id)), characters: ownedCharacters(db.characters, principal.id), knowledge: continuity.knowledge.filter((item) => item.seriesId === series.id), relationships: continuity.relationships.filter((item) => item.seriesId === series.id), events: continuity.events.filter((item) => item.seriesId === series.id) });
   const version = createDramaturgyAnalysisVersion({ seriesId: series.id, modelId, costMode, analysis, previous: latest, source });
   continuity.dramaturgyAnalyses.push(version);
   db.continuity = continuity;
@@ -2938,13 +2942,15 @@ app.post('/api/film/direct', asyncRoute(async (req, res) => {
     if (idea.length > 30000) return res.status(400).json({ error: 'Filmidee darf maximal 30.000 Zeichen enthalten.' });
     if (isDataFilmIdea(idea) && (!offlineOnly || fullClipMode || generateImages)) return res.status(400).json({ error: 'ZERO Datenfilm benötigt den lokalen Storyboard-Modus ohne externe Text-, Bild- oder Video-KI.' });
 
-    const char = characterId ? db.characters.find((item) => item.id === characterId) : req.body?.automaticCharacter === true ? undefined : db.characters[0];
+    const visibleCast = ownedCharacters(db.characters, principal.id);
+    if (characterId && !visibleCast.some(item => item.id === characterId)) return res.status(404).json({ error: 'Figur nicht gefunden.' });
+    const char = characterId ? visibleCast.find((item) => item.id === characterId) : req.body?.automaticCharacter === true ? undefined : visibleCast[0];
     const charContext = char
       ? `Hauptfigur: ${char.name} (${char.role}). Aussehen für Bildkonsistenz: ${char.consistencyPrompt}.`
       : 'Entwickle eine konsistente Hauptfigur.';
     const continuityState = validateContinuityState(db.continuity ?? emptyContinuityState());
     const seriesId = typeof req.body?.seriesId === 'string' ? req.body.seriesId.trim() : '';
-    const series = seriesId ? continuityState.series.find(item => item.id === seriesId && !item.archivedAt) : undefined;
+    const series = seriesId ? continuityState.series.find(item => item.id === seriesId && !item.archivedAt && ownsSeries(item, db.projects, principal.id)) : undefined;
     if (seriesId && !series) return res.status(404).json({ error: 'Die ausgewählte Serie existiert nicht oder ist archiviert.' });
     const episode = series ? planDirectorSeriesEpisode(continuityState, series, db.projects, principal.id, idea) : undefined;
     if (episode?.duplicate) return res.status(409).json({ error: 'Diese Episode ist bereits gespeichert. Öffne das vorhandene Projekt zum Fortsetzen.', code: 'DUPLICATE_SERIES_EPISODE', projectId: episode.duplicate.id });
@@ -2952,12 +2958,12 @@ app.post('/api/film/direct', asyncRoute(async (req, res) => {
       releaseEpisode = reserveDirectorEpisode(principal.id, seriesId, episode.target);
       if (!releaseEpisode) return res.status(409).json({ error: 'Diese Episode wird bereits vorbereitet. Kein weiterer Auftrag gestartet.', code: 'SERIES_EPISODE_IN_PROGRESS' });
     }
-    const continuityContext = episode ? buildContinuityDirectorContext(episode.state, seriesId, char ? [char.id] : [], db.characters) : null;
+    const continuityContext = episode ? buildContinuityDirectorContext(episode.state, seriesId, char ? [char.id] : [], visibleCast) : null;
     if (continuityContext && (continuityContext.conflicts.length || continuityContext.semanticConflicts.length)) return res.status(409).json({ error: 'Die Serienkontinuität enthält Widersprüche. Bitte zuerst die Konflikte im Continuity-Bereich beheben.', code: 'CONTINUITY_CONFLICT', conflicts: continuityContext.conflicts, semanticConflicts: continuityContext.semanticConflicts });
 
     const seriesHistory = episode?.history ?? [];
-    const seriesCast = episode ? planSeriesProductionCast(db.characters, seriesHistory, char, idea) : undefined;
-    const cast = [...(seriesCast?.cast ?? db.characters.filter(item => item.id !== char?.id).slice(0, 15))];
+    const seriesCast = episode ? planSeriesProductionCast(visibleCast, seriesHistory, char, idea) : undefined;
+    const cast = [...(seriesCast?.cast ?? visibleCast.filter(item => item.id !== char?.id).slice(0, 15))];
     if (char && !seriesCast) cast.unshift(char);
     const authored = fullClipMode && roleDialogue && !offlineOnly && !series
       ? compileAuthoredDialogueDraft({ idea, durationSec: targetDurationSec, fullClipMode, cast,
@@ -3226,8 +3232,7 @@ Die ${batch.count} durationSec-Werte dieses Abschnitts müssen exakt ${batch.dur
       updatedAt: now,
     };
 
-    // Persist ownership only for cast generated by this exact director project.
-    const projectCharacters = addedCharacters.map((character) => ({ ...character, sourceProjectId: newProject.id }));
+    const projectCharacters = addedCharacters.map(character => ({ ...character, ownerId: principal.id, sourceProjectId: newProject.id }));
     db.characters.unshift(...projectCharacters);
     db.projects.unshift(newProject);
     db.memories.unshift({
@@ -3268,8 +3273,8 @@ app.post('/api/film/regenerate-scene', asyncRoute(async (req, res) => {
     if (!scene) return res.status(404).json({ error: 'Szene nicht gefunden.' });
     if (scene.speechTurns?.length) return res.status(409).json({ error: 'Für eine bereits besetzte Rollen-Szene muss das Rollen-Drehbuch erhalten bleiben.' });
     const continuityState = validateContinuityState(db.continuity ?? emptyContinuityState());
-    const linkedSeries = continuityState.series.find((item) => !item.archivedAt && item.projectIds.includes(project.id));
-    const continuityContext = linkedSeries ? buildContinuityDirectorContext(continuityState, linkedSeries.id, scene.characterIds, db.characters) : null;
+    const linkedSeries = continuityState.series.find((item) => !item.archivedAt && item.projectIds.includes(project.id) && ownsSeries(item, db.projects, principal.id));
+    const continuityContext = linkedSeries ? buildContinuityDirectorContext(continuityState, linkedSeries.id, scene.characterIds, ownedCharacters(db.characters, principal.id)) : null;
     const targetConflictId = typeof req.body?.targetConflictId === 'string' ? req.body.targetConflictId : ''; const targetedConflict = targetConflictId ? continuityContext?.semanticConflicts.find((item) => item.id === targetConflictId && item.sceneId === scene.id) : undefined; if (targetConflictId && !targetedConflict) return res.status(404).json({ error: 'Der ausgewählte Konflikt gehört nicht zu dieser Szene oder ist nicht mehr aktuell.' }); if (!targetedConflict && continuityContext && (continuityContext.conflicts.length || continuityContext.semanticConflicts.length)) return res.status(409).json({ error: 'Szenen-Neugenerierung gestoppt: Bitte einen konkreten Kontinuitätskonflikt zur gezielten Korrektur auswählen.', code: 'CONTINUITY_CONFLICT', conflicts: continuityContext.conflicts, semanticConflicts: continuityContext.semanticConflicts });
 
     const response = await generateFreeFilmDirectorText({
@@ -3295,7 +3300,7 @@ Gib ausschließlich ein JSON-Objekt mit genau diesen Feldern zurück:
     scene.soundCue = stringField(updated.soundCue, scene.soundCue);
     scene.imagePrompt = stringField(updated.imagePrompt, scene.imagePrompt);
     scene.videoPrompt = stringField(updated.videoPrompt, scene.videoPrompt);
-    if (Array.isArray(updated.characterIds) && updated.characterIds.every((id: unknown) => typeof id === 'string' && db.characters.some((character) => character.id === id))) scene.characterIds = [...new Set(updated.characterIds as string[])];
+    if (Array.isArray(updated.characterIds) && updated.characterIds.every((id: unknown) => typeof id === 'string' && ownedCharacters(db.characters, principal.id).some((character) => character.id === id))) scene.characterIds = [...new Set(updated.characterIds as string[])];
     if (targetedConflict?.code === 'DEAD_CHARACTER_ON_SCREEN' && targetedConflict.characterId) scene.characterIds = scene.characterIds.filter((id) => id !== targetedConflict.characterId);
 
     // Text and scene direction can be revised without an unavailable cloud image provider.
@@ -3305,7 +3310,7 @@ Gib ausschließlich ein JSON-Objekt mit genau diesen Feldern zurück:
     project.version = (project.version ?? 0) + 1;
     if (linkedSeries) {
       recordFilmSceneRevision(continuityState, linkedSeries.id, project, scene);
-      const remaining = detectSemanticContinuityConflicts(continuityState, linkedSeries.id, db.characters).filter((item) => item.id === targetConflictId);
+      const remaining = detectSemanticContinuityConflicts(continuityState, linkedSeries.id, ownedCharacters(db.characters, principal.id)).filter((item) => item.id === targetConflictId);
       if (targetedConflict && remaining.length) return res.status(422).json({ error: 'Die gezielte Korrektur hat den Kontinuitätskonflikt noch nicht behoben. Es wurde nichts gespeichert.', code: 'CONTINUITY_CORRECTION_INCOMPLETE', conflicts: remaining });
       db.continuity = continuityState;
     }
@@ -3864,9 +3869,9 @@ app.delete('/api/projects/:id', asyncRoute(async (req, res) => {
       );
     }
     db.projects = remainingProjects;
-    const removedCharacterIds = new Set(removedCharacters.map((character) => character.id));
-    db.characters = db.characters.filter((character) => !removedCharacterIds.has(character.id));
-    db.memories = removeDeletedCharacterMemories(db.memories, removedCharacters, db.characters, req.params.id);
+    const removedCast = new Set(removedCharacters);
+    db.characters = db.characters.filter((character) => !removedCast.has(character));
+    db.memories = removeDeletedCharacterMemories(db.memories, removedCharacters, db.characters, req.params.id, principal.id);
     deletedCharacterCount = removedCharacters.length;
     await saveDb(db);
   }
@@ -3909,11 +3914,16 @@ app.delete('/api/projects/:id', asyncRoute(async (req, res) => {
 
 // === ZERO CHARACTER ENGINE ===
 app.get('/api/characters', asyncRoute(async (_req, res) => {
+  const principal = getZeroPrincipal(res.locals);
+  if (!principal) return res.status(401).json({ error: 'Anmeldung erforderlich.' });
   const db = await loadDb();
-  res.json({ characters: db.characters });
+  res.setHeader('Cache-Control', 'no-store');
+  res.json({ characters: ownedCharacters(db.characters, principal.id) });
 }));
 
 app.post('/api/characters', asyncRoute(async (req, res) => {
+  const principal = getZeroPrincipal(res.locals);
+  if (!principal) return res.status(401).json({ error: 'Anmeldung erforderlich.' });
   const db = await loadDb();
   const now = new Date().toISOString();
   const name = String(req.body?.name ?? '').trim();
@@ -3940,7 +3950,8 @@ app.post('/api/characters', asyncRoute(async (req, res) => {
   }
 
   const char: CharacterProfile = {
-    id: `char-${Date.now()}`,
+    id: `char-${randomUUID()}`,
+    ownerId: principal.id,
     name,
     role: String(req.body?.role ?? 'Hauptfigur'),
     age: String(req.body?.age ?? '30'),
@@ -3957,7 +3968,8 @@ app.post('/api/characters', asyncRoute(async (req, res) => {
 
   db.characters.unshift(char);
   db.memories.unshift({
-    id: `mem-${Date.now()}`,
+    id: `mem-${randomUUID()}`,
+    ownerId: principal.id,
     type: 'character',
     title: `Charakterprofil: ${char.name}`,
     content: `${char.role} — ${char.consistencyPrompt}`,
@@ -3973,16 +3985,14 @@ app.post('/api/characters', asyncRoute(async (req, res) => {
 app.delete('/api/characters/:id', asyncRoute(async (req, res) => {
   const principal = getZeroPrincipal(res.locals);
   if (!principal) return res.status(401).json({ error: 'Anmeldung erforderlich.' });
-  // Character profiles are currently global, not user-owned.
-  if (principal.role !== 'admin') return res.status(403).json({ error: 'Nur die Studioverwaltung darf globale Figuren löschen.' });
   const db = await loadDb();
-  const character = db.characters.find((item) => item.id === req.params.id);
+  const character = ownedCharacters(db.characters, principal.id).find((item) => item.id === req.params.id);
   if (!character) return res.status(404).json({ error: 'Figur nicht gefunden.' });
   if (characterUsedByAnyProject(character, db.projects)) {
     return res.status(409).json({ error: 'Die Figur wird noch in einem Projekt verwendet. Entferne zuerst das Projekt oder seine Figuren-Verknüpfungen.' });
   }
-  db.characters = db.characters.filter((item) => item.id !== character.id);
-  db.memories = removeDeletedCharacterMemories(db.memories, [character], db.characters);
+  db.characters = db.characters.filter((item) => item !== character);
+  db.memories = removeDeletedCharacterMemories(db.memories, [character], db.characters, undefined, principal.id);
   await saveDb(db);
   res.json({ ok: true, characterId: character.id });
 }));
@@ -4184,7 +4194,7 @@ app.get('/api/automation', asyncRoute(async (_req, res) => {
     if (run.execution?.kind === 'studio-assets-v1') {
       return presentStudioAssets(run, resolveOwnedProject(db.projects, principal, run.execution.projectId));
     }
-    if (run.execution?.kind === 'scene-sfx-v1' && run.execution.recoveryVersion !== undefined) {
+    if (run.execution?.kind === 'scene-sfx-v1') {
       return presentAdaptiveSceneSound(run, resolveOwnedProject(db.projects, principal, run.execution.projectId));
     }
     if (!run.execution || !run.steps.some(step => step.artifact?.format === 'txt')) return run;

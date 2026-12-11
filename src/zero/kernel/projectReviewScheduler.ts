@@ -245,7 +245,7 @@ export function verifiedStudioDelivery(run: AutomationRun, project: StudioProjec
 /** Adaptive WAVs are not transferable before the final verifier, including
  * a manual recovery which retained a prior source checkpoint. */
 export function presentAdaptiveSceneSound(run: AutomationRun, project: StudioProject | null | undefined): AutomationRun {
-  if (run.execution?.kind !== 'scene-sfx-v1' || run.execution.recoveryVersion === undefined) return run;
+  if (run.execution?.kind !== 'scene-sfx-v1') return run;
   if (project && verifiedStudioDelivery(run, project, run.execution.ownerId)) return run;
   const completed = run.status === 'abgeschlossen';
   return { ...run, ...(completed && { status: 'fehler' as const }), steps: run.steps.map(step => ({

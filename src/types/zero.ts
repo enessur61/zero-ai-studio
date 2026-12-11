@@ -132,6 +132,8 @@ export interface MemoryEntry {
 }
 
 export interface CharacterProfile {
+  /** Server-assigned; legacy global library entries remain unowned. */
+  ownerId?: string;
   id: string;
   /** Set only for automatically created cast members of a director project. */
   sourceProjectId?: string;

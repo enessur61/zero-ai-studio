@@ -207,3 +207,19 @@ console.log('ZERO Piper automatic recovery tests passed (same key, retry cap, ca
   }
 }
 console.log('ZERO project deletion retry keys verified (503 recovery, success, key release).');
+
+{
+  const original = globalThis.fetch;
+  const keys: (string | null)[] = [];
+  try {
+    globalThis.fetch = async (_input, init) => {
+      keys.push(new Headers(init?.headers).get('Idempotency-Key'));
+      return Response.json({ error: 'cleanup pending' }, { status: keys.length === 1 ? 503 : keys.length === 2 ? 202 : 200 });
+    };
+    const remove = () => apiRequest('/api/projects/v10-fixture', { method: 'DELETE' });
+    await assert.rejects(remove, /cleanup pending/);
+    await remove(); await remove(); await remove();
+    assert.ok(keys[0]); assert.equal(keys[0], keys[1]); assert.equal(keys[1], keys[2]); assert.notEqual(keys[2], keys[3]);
+  } finally { globalThis.fetch = original; }
+}
+console.log('V10 project deletion retry identity verified');

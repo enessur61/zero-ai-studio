@@ -149,7 +149,7 @@ export async function apiRequest<T>(url: string, options?: RequestInit): Promise
     if (typeof payload === 'string') throw new Error('Der Server hat keine gültige JSON-Antwort gesendet.');
     // HTTP 202 is not a completed Piper synthesis. Keep the same retry key
     // until the worker returns the final WAV or a definitive released status.
-    if (ownsIdempotencyKey && !(url === '/api/audio/tts/piper' && response.status === 202)) {
+    if (ownsIdempotencyKey && !(response.status === 202 && (requiresDeleteRetryKey || url === '/api/audio/tts/piper'))) {
       await clearStableIdempotencyKey(url, keyBody);
     }
     return payload as T;

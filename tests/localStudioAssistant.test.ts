@@ -611,3 +611,14 @@ test('strict studio SRT quality gate accepts actual generated cues and rejects a
     assert.throws(() => inspectStudioSrt(bad), /SRT-Nummerierung/);
   }
 });
+
+test('legacy sound artifacts cannot bypass the current delivery quality gate', async () => {
+  let run = prepareProjectReview([], packageProject, 'owner', 'legacy-sound', packageTime, 'scene-sfx-v1')!;
+  for (let i=0; i<5 && run.status !== 'abgeschlossen'; i++) run = await advancePackage(run);
+  assert.equal(run.status, 'abgeschlossen');
+  const legacy = { ...run, execution: { ...run.execution!, recoveryVersion: undefined } };
+  const presented = presentAdaptiveSceneSound(legacy, packageProject);
+  assert.equal(presented.status, 'fehler');
+  assert.ok(presented.steps.every(step => !step.artifact));
+  assert.ok(legacy.steps.some(step => step.artifact));
+});

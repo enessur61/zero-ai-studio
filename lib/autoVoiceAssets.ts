@@ -30,10 +30,10 @@ function roleBound(modelId?: string, voiceLabel?: string): boolean {
 export function blockedAutomaticAssetUrls(assets: readonly AssignableVoiceAsset[], type: 'audio' | 'image'): Set<string> {
   const blocked = new Set<string>();
   const identities = new Map<string, { text?: string; model?: string; voice?: string }>();
-  const foreignAudioUrls = type === 'audio' ? new Set(assets.filter(asset => asset.type !== 'audio').map(asset => asset.url)) : new Set<string>();
+  const foreignUrls = new Set(assets.filter(asset => asset.type !== type).map(asset => asset.url));
   for (const asset of assets) {
     if (asset.type !== type || !asset.url || asset.url.startsWith('blob:') || blocked.has(asset.url)) continue;
-    if (type === 'audio' && (invalidInlineAudio(asset.url) || foreignAudioUrls.has(asset.url) || roleBound(asset.modelId, asset.voiceLabel))) {
+    if (foreignUrls.has(asset.url) || (type === 'audio' && (invalidInlineAudio(asset.url) || roleBound(asset.modelId, asset.voiceLabel)))) {
       blocked.add(asset.url);
       continue;
     }
