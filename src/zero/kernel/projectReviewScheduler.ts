@@ -404,11 +404,11 @@ export function controlStudioWorkspaceTask(state: ReviewState, ownerId: string, 
   if (!run || !workspaceContract(run) || workspaceRevision(run) !== revision) return undefined;
   const project = workspaceProject(state, run, ownerId);
   if (!project) return undefined;
+  const scope = run.execution!.kind === 'project-research-batch-v1' ? projectResearchScope(project, state.projects, state.memories, ownerId) : undefined;
   if (action === 'cancel') {
-    const cancelled = cancelStudioRun(run, ownerId, now);
+    const cancelled = cancelStudioRun(run, ownerId, now, scope);
     return cancelled && { automationRuns: state.automationRuns.map(item => item === run ? cancelled : item), runId };
   }
-  const scope = run.execution!.kind === 'project-research-batch-v1' ? projectResearchScope(project, state.projects, state.memories, ownerId) : undefined;
   if (action === 'resume') return isPendingProjectReview(run) && currentWorkspaceInput(run, project, scope)
     ? { automationRuns: state.automationRuns, runId } : undefined;
   if (action !== 'retry' || !nextId || nextId.length > 128 || state.automationRuns.some(item => item.id === nextId)) return undefined;
@@ -644,13 +644,22 @@ export async function advanceProjectReview(state: ReviewState, now: string): Pro
     : { ...run, steps, status: 'läuft' };
 }
 
-export function cancelStudioRun(run: AutomationRun, principalId: string, now: string): AutomationRun | undefined {
+export function cancelStudioRun(run: AutomationRun, principalId: string, now: string,
+  scope?: ProjectResearchScope): AutomationRun | undefined {
   if (!isPendingProjectReview(run) || run.execution?.ownerId !== principalId) return undefined;
+  const batch = run.execution.kind === 'project-research-batch-v1';
+  const keepBatchCheckpoint = batch && researchScopeMatches(run.execution, scope);
   return {
     ...run, status: 'abgebrochen', finishedAt: now,
-    steps: run.steps.map(step => run.execution?.kind === 'project-research-batch-v1' ?
-      { ...step, status: 'abgebrochen', artifact: undefined, checkpointDigest: undefined, outputSummary: 'Auftrag abgebrochen.' } :
-      step.status === 'wartend' || step.status === 'läuft' ? { ...step, status: 'abgebrochen', outputSummary: 'Auftrag abgebrochen.' } : step),
+    steps: run.steps.map(step => {
+      if (batch) {
+        if (keepBatchCheckpoint && confirmedResearchBatch(run, step, scope)) return step;
+        return { ...step, status: 'abgebrochen', artifact: undefined, checkpointDigest: undefined, outputSummary: 'Auftrag abgebrochen.' };
+      }
+      return step.status === 'wartend' || step.status === 'läuft'
+        ? { ...step, status: 'abgebrochen', outputSummary: 'Auftrag abgebrochen.' }
+        : step;
+    }),
   };
 }
 

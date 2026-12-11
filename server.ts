@@ -4264,52 +4264,62 @@ app.post('/api/automation/project-review', asyncRoute(async (req, res) => {
   const principal = getZeroPrincipal(res.locals);
   if (!principal) return res.status(401).json({ error: 'Anmeldung erforderlich.' });
   if (!process.env.DATABASE_URL) return res.status(503).json({ error: 'Dauerhafte Projektprüfung benötigt die vorhandene PostgreSQL-Persistenz.' });
-  const db = await loadDb();
-  const project = resolveOwnedProject(db.projects, principal, req.body?.projectId);
-  if (!project) return res.status(404).json({ error: 'Projekt nicht gefunden.' });
-  if (project.version !== req.body?.projectVersion || project.updatedAt !== req.body?.projectUpdatedAt) {
-    return res.status(409).json({ error: 'Projektversion geändert. Bitte neu laden.' });
-  }
-  const kind = req.body?.workflow === undefined ? 'project-review-v1' : req.body.workflow;
-  if (!isStudioWorkflowKind(kind)) return res.status(400).json({ error: 'Studioablauf ist unbekannt.' });
-  const adaptive = req.body?.adaptive;
-  const batch = kind === 'project-research-batch-v1';
-  if (adaptive !== undefined && ((!batch && kind !== 'scene-sfx-v1' && kind !== 'studio-assets-v1') || typeof adaptive !== 'boolean')) {
-    return res.status(400).json({ error: 'Die adaptive Strategie ist nur für Szenengeräusche, Produktionspakete und kombinierte Recherche wählbar.' });
-  }
-  const query = batch ? projectResearchBatchQuery(req.body?.query) : projectResearchQuery(req.body?.query);
-  const requiresQuery = batch || kind === 'project-research-v1';
-  if ((requiresQuery && !query) || (!requiresQuery && req.body?.query !== undefined)) {
-    return res.status(400).json({ error: batch ? 'Kombinierte Recherche benötigt 1–4 verschiedene Suchbegriffe mit jeweils höchstens 200 Zeichen.'
-      : 'Die lokale Projektrecherche benötigt einen Suchbegriff mit höchstens 200 Zeichen.' });
-  }
-  const researchScope = batch ? projectResearchScope(project, db.projects, db.memories, principal.id) : undefined;
-  if (batch && !researchScope) {
-    return res.status(409).json({ error: 'Freigegebener Wissensbestand ist ungültig oder überschreitet die lokale Recherchegrenze.' });
-  }
-  const grant = req.body?.sharedKnowledge;
-  let sharedProject: StudioProject | undefined;
-  if (grant !== undefined) {
-    if (kind !== 'film-delivery-v1' || grant?.authorized !== true || grant.projectId === project.id) {
-      return res.status(400).json({ error: 'Ausdrückliche Freigabe für ein separates Quellprojekt fehlt.' });
+  const attempts = 4;
+  for (let attempt = 0; attempt < attempts; attempt++) {
+    const db = await loadDb();
+    const project = resolveOwnedProject(db.projects, principal, req.body?.projectId);
+    if (!project) return res.status(404).json({ error: 'Projekt nicht gefunden.' });
+    if (project.version !== req.body?.projectVersion || project.updatedAt !== req.body?.projectUpdatedAt) {
+      return res.status(409).json({ error: 'Projektversion geändert. Bitte neu laden.' });
     }
-    const source = resolveOwnedProject(db.projects, principal, grant.projectId);
-    if (!source) return res.status(404).json({ error: 'Quellprojekt nicht gefunden.' });
-    if (source.version !== grant.version || source.updatedAt !== grant.updatedAt) {
-      return res.status(409).json({ error: 'Freigegebener Wissensstand hat sich geändert. Bitte neu laden.' });
+    const kind = req.body?.workflow === undefined ? 'project-review-v1' : req.body.workflow;
+    if (!isStudioWorkflowKind(kind)) return res.status(400).json({ error: 'Studioablauf ist unbekannt.' });
+    const adaptive = req.body?.adaptive;
+    const batch = kind === 'project-research-batch-v1';
+    if (adaptive !== undefined && ((!batch && kind !== 'scene-sfx-v1' && kind !== 'studio-assets-v1') || typeof adaptive !== 'boolean')) {
+      return res.status(400).json({ error: 'Die adaptive Strategie ist nur für Szenengeräusche, Produktionspakete und kombinierte Recherche wählbar.' });
     }
-    sharedProject = source;
+    const query = batch ? projectResearchBatchQuery(req.body?.query) : projectResearchQuery(req.body?.query);
+    const requiresQuery = batch || kind === 'project-research-v1';
+    if ((requiresQuery && !query) || (!requiresQuery && req.body?.query !== undefined)) {
+      return res.status(400).json({ error: batch ? 'Kombinierte Recherche benötigt 1–4 verschiedene Suchbegriffe mit jeweils höchstens 200 Zeichen.'
+        : 'Die lokale Projektrecherche benötigt einen Suchbegriff mit höchstens 200 Zeichen.' });
+    }
+    const researchScope = batch ? projectResearchScope(project, db.projects, db.memories, principal.id) : undefined;
+    if (batch && !researchScope) {
+      return res.status(409).json({ error: 'Freigegebener Wissensbestand ist ungültig oder überschreitet die lokale Recherchegrenze.' });
+    }
+    const grant = req.body?.sharedKnowledge;
+    let sharedProject: StudioProject | undefined;
+    if (grant !== undefined) {
+      if (kind !== 'film-delivery-v1' || grant?.authorized !== true || grant.projectId === project.id) {
+        return res.status(400).json({ error: 'Ausdrückliche Freigabe für ein separates Quellprojekt fehlt.' });
+      }
+      const source = resolveOwnedProject(db.projects, principal, grant.projectId);
+      if (!source) return res.status(404).json({ error: 'Quellprojekt nicht gefunden.' });
+      if (source.version !== grant.version || source.updatedAt !== grant.updatedAt) {
+        return res.status(409).json({ error: 'Freigegebener Wissensstand hat sich geändert. Bitte neu laden.' });
+      }
+      sharedProject = source;
+    }
+    const run = prepareProjectReview(db.automationRuns, project, principal.id, `review-${randomUUID()}`,
+      new Date().toISOString(), kind, sharedProject, query, adaptive !== false, researchScope);
+    if (!run) return res.status(429).json({ error: 'Die Warteschlange für Studioaufträge ist voll.' });
+    if (!db.automationRuns.includes(run)) {
+      db.automationRuns = appendAutomationRun(db.automationRuns, run);
+      try {
+        await saveDb(db);
+      } catch (error) {
+        if (!(error instanceof PersistentStateConflictError) || attempt + 1 === attempts) throw error;
+        // Let the scheduler commit its current wave before reading the next revision.
+        await new Promise<void>(resolve => setTimeout(resolve, 25 * (attempt + 1)));
+        continue;
+      }
+    }
+    if (isPendingProjectReview(run)) wakeProjectReviews();
+    res.set('Cache-Control', 'no-store');
+    return res.status(202).json({ run: presentResearchBatch(presentStudioAssets(presentAdaptiveSceneSound(run, project), project), researchScope) });
   }
-  const run = prepareProjectReview(db.automationRuns, project, principal.id, `review-${randomUUID()}`,
-    new Date().toISOString(), kind, sharedProject, query, adaptive !== false, researchScope);
-  if (!run) return res.status(429).json({ error: 'Die Warteschlange für Studioaufträge ist voll.' });
-  if (!db.automationRuns.includes(run)) {
-    db.automationRuns = appendAutomationRun(db.automationRuns, run);
-    await saveDb(db);
-  }
-  if (isPendingProjectReview(run)) wakeProjectReviews();
-  res.set('Cache-Control', 'no-store');
-  res.status(202).json({ run: presentResearchBatch(presentStudioAssets(presentAdaptiveSceneSound(run, project), project), researchScope) });
 }));
 
 app.post('/api/automation/:id/cancel', asyncRoute(async (req, res) => {
@@ -4318,13 +4328,16 @@ app.post('/api/automation/:id/cancel', asyncRoute(async (req, res) => {
   if (!process.env.DATABASE_URL) return res.status(503).json({ error: 'Dauerhafte Studioaufträge benötigen PostgreSQL.' });
   const db = await loadDb();
   const run = db.automationRuns.find(item => item.id === req.params.id && item.execution?.ownerId === principal.id);
-  if (!run?.execution || !resolveOwnedProject(db.projects, principal, run.execution.projectId) ||
+  const project = run?.execution && resolveOwnedProject(db.projects, principal, run.execution.projectId);
+  if (!run?.execution || !project ||
       (run.execution.sharedKnowledge && !resolveOwnedProject(db.projects, principal, run.execution.sharedKnowledge.projectId))) {
     return res.status(404).json({ error: 'Lauf nicht gefunden.' });
   }
   res.set('Cache-Control', 'no-store');
   if (run.status === 'abgebrochen') return res.json({ run: presentResearchBatch(presentStudioAssets(presentAdaptiveSceneSound(run, undefined), undefined)) });
-  const cancelled = cancelStudioRun(run, principal.id, new Date().toISOString());
+  const scope = run.execution.kind === 'project-research-batch-v1'
+    ? projectResearchScope(project, db.projects, db.memories, principal.id) : undefined;
+  const cancelled = cancelStudioRun(run, principal.id, new Date().toISOString(), scope);
   if (!cancelled) return res.status(409).json({ error: 'Der Lauf ist bereits abgeschlossen.' });
   db.automationRuns = db.automationRuns.map(item => item === run ? cancelled : item);
   await saveDb(db);

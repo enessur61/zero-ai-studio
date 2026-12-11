@@ -521,6 +521,22 @@ test('damaged checkpoints, altered query/run identity, stale grants and cancella
   assert.equal(cancelled.status, 'abgebrochen');
   assert.ok(cancelled.steps.every(step => !step.artifact && !step.checkpointDigest));
   assert.equal(await batchAdvance(cancelled), undefined);
+
+  const state = { automationRuns: [first], projects: batchProjects, memories: batchNotes };
+  const task = listStudioWorkspaceTasks(state, batchOwner)[0];
+  const stopped = controlStudioWorkspaceTask(state, batchOwner, first.id, task.revision, 'cancel', 'unused', reviewTime)!;
+  const stoppedRun = stopped.automationRuns[0];
+  assert.deepEqual(stoppedRun.steps[0].artifact, first.steps[0].artifact);
+  assert.ok(presentResearchBatch(stoppedRun, batchScope()).steps.every(step => !step.artifact && !step.checkpointDigest));
+  const stoppedState = { ...state, automationRuns: stopped.automationRuns };
+  const stoppedTask = listStudioWorkspaceTasks(stoppedState, batchOwner)[0];
+  const resumed = controlStudioWorkspaceTask(stoppedState, batchOwner, first.id, stoppedTask.revision, 'retry', 'retained-batch', reviewTime)!;
+  assert.equal(resumed.automationRuns[0].recoveryRetainedSteps, 1);
+  assert.deepEqual(currentResearchBatchArtifact((await batchAdvance(resumed.automationRuns[0]))!, batchScope()), done.steps[0].artifact);
+
+  const revokedScope = batchScope(batchNotes.filter(note => !first.steps[0].artifact?.memoryRefs?.some(ref => ref.id === note.id)));
+  const revokedCancel = cancelStudioRun(first, batchOwner, reviewTime, revokedScope)!;
+  assert.ok(revokedCancel.steps.every(step => !step.artifact && !step.checkpointDigest));
 });
 
 test('revision conflict caused by revocation during a research wave cannot publish its stale report', { timeout: 3000 }, async () => {
