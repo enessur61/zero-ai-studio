@@ -23,7 +23,7 @@ import type {
   ZipBackupVersion,
 } from '../src/types/zero.ts';
 import { INITIAL_MODEL_CATALOG } from './modelCatalog.ts';
-import { BackupCleanupError, createVersionedZipBackupService } from './versionedZipBackup.ts';
+import { BackupCleanupError, createVersionedZipBackupService, signAppZip } from './versionedZipBackup.ts';
 import { createVerifiedZipRestoreService, validateProjectVideoBackup } from './verifiedZipRestore.ts';
 import { createProjectVideoAssetStore } from './projectVideoStore.ts';
 import { acquirePersistentAutoBackupLease, acquirePersistentZipOperationLease, deleteBackupFile, getPostgresPool, inspectPersistentBackupConsistency, PersistentStateConflictError, readBackupFile, readPersistentState, withPersistentAutoBackupLease, writePersistentState, writePersistentStateWithBackupFile } from './persistence.ts';
@@ -883,13 +883,24 @@ export async function getProjectVideoBackupFiles(snapshot: ZeroDatabase): Promis
   return files;
 }
 
+function appZipSigningKey(): string | undefined {
+  const key = process.env.ZERO_APP_ZIP_SIGNING_KEY ?? process.env.ZERO_SESSION_SECRET;
+  return key && key.length >= 32 ? key : undefined;
+}
+
+export async function buildAppBackupZip(rootDir: string, extraFiles: Record<string, Buffer>) {
+  const archive = await buildFullProjectZip(rootDir, extraFiles);
+  const key = appZipSigningKey();
+  return key ? signAppZip(archive, key, createZeroPrincipalHash()) : archive;
+}
+
 export const createVersionedZipBackup = createVersionedZipBackupService({
   loadDb,
   getDbRevision,
   saveDb,
   deleteBackupFile,
   getProjectVideoBackupFiles,
-  buildFullProjectZip,
+  buildFullProjectZip: buildAppBackupZip,
   verifyZipBuffer,
   excludedSecrets: EXCLUDED_SECRETS_DOC,
   isPersistent: () => Boolean(process.env.DATABASE_URL),
@@ -1022,14 +1033,30 @@ export const restoreFromVerifiedZipBackup = createVerifiedZipRestoreService({
   getZipBackupFilePath,
   verifyZipBuffer,
   assertRestorableDatabase,
-  createSafetyBackup: (record) => createVersionedZipBackup({
+  createSafetyBackup: (record, expectedRevision) => createVersionedZipBackup({
     changelog: `Sicherheitsbackup vor Wiederherstellung von v${record.version}`,
     trigger: 'pre_restore',
     bumpVersion: true,
+    expectedRevision,
   }),
   loadDb,
   getZipBackupRevision,
   saveDb,
   enrichModelMetadata,
   getRestorePrincipalHash: createZeroPrincipalHash,
+  external: {
+    getContext: () => {
+      const key = appZipSigningKey();
+      if (!process.env.DATABASE_URL || !key) {
+        throw new Error('ZIP-Import benötigt PostgreSQL und einen serverseitigen Signaturschlüssel.');
+      }
+      return {
+        key,
+        principalHash: createZeroPrincipalHash(),
+        ownerId: ZERO_ADMIN_PRINCIPAL_ID,
+        trustedArchiveSha256: process.env.ZERO_APP_ZIP_TRUSTED_SHA256,
+      };
+    },
+    getDbRevision,
+  },
 });

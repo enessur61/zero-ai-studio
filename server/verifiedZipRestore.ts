@@ -1,10 +1,13 @@
-import { createHash } from 'node:crypto';
+import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import type { ZipBackupVersion } from '../src/types/zero.ts';
 import { migrateProjectOwnership } from './projectIdentity.ts';
 import { emptyContinuityState } from '../src/types/continuity.ts';
 import { validateContinuityState } from './continuity.ts';
 import type { ZeroDatabase } from './store.ts';
-import type { ProjectVideoBackupEntry, ProjectVideoRestoreOptions, RestoredProjectVideo } from './persistence.ts';
+import {
+  PersistentStateConflictError, type ProjectVideoBackupEntry, type ProjectVideoRestoreOptions, type RestoredProjectVideo,
+} from './persistence.ts';
+import { hasValidAppZipSignature } from './versionedZipBackup.ts';
 
 type VerifiedZip = {
   result: { valid: boolean; errors: string[] };
@@ -17,12 +20,16 @@ export type VerifiedZipRestoreDependencies = {
   getZipBackupFilePath: (zipId: string) => Promise<{ record: ZipBackupVersion; buffer: Buffer }>;
   verifyZipBuffer: (buffer: Buffer) => VerifiedZip;
   assertRestorableDatabase: (value: unknown) => asserts value is ZeroDatabase;
-  createSafetyBackup: (source: ZipBackupVersion) => Promise<ZipBackupVersion>;
+  createSafetyBackup: (source: Pick<ZipBackupVersion, 'version'>, expectedRevision?: number) => Promise<ZipBackupVersion>;
   loadDb: () => Promise<ZeroDatabase>;
   getZipBackupRevision: (backup: ZipBackupVersion) => number;
   saveDb: (db: ZeroDatabase, options: RestoreOptions) => Promise<void>;
   enrichModelMetadata: (model: ZeroDatabase['models'][number]) => ZeroDatabase['models'][number];
   getRestorePrincipalHash?: () => string;
+  external?: {
+    getContext: () => { key: string; principalHash: string; ownerId: string; trustedArchiveSha256?: string };
+    getDbRevision: (db: ZeroDatabase) => number;
+  };
 };
 
 /** Validate the same media contract before publishing or restoring an archive. */
@@ -120,17 +127,7 @@ export function validateProjectVideoBackup(
  * identical in production and in deterministic PostgreSQL integration tests.
  */
 export function createVerifiedZipRestoreService(dependencies: VerifiedZipRestoreDependencies) {
-  return async function restoreFromVerifiedZipBackup(zipId: string): Promise<{
-    restoredVersion: string;
-    safetyBackup: ZipBackupVersion;
-    db: ZeroDatabase;
-  }> {
-    const { record, buffer: zipBuf } = await dependencies.getZipBackupFilePath(zipId);
-    if (!Number.isSafeInteger(record.sizeBytes) || record.sizeBytes !== zipBuf.length) {
-      throw new Error(
-        `Wiederherstellung abgebrochen — ZIP beschädigt oder unvollständig: gespeicherte Größe ${record.sizeBytes} stimmt nicht mit der Blob-Größe ${zipBuf.length} überein.`
-      );
-    }
+  function verifyArchive(zipBuf: Buffer) {
     const verification = dependencies.verifyZipBuffer(zipBuf);
 
     if (!verification.result.valid) {
@@ -172,8 +169,18 @@ export function createVerifiedZipRestoreService(dependencies: VerifiedZipRestore
       throw new Error(`Wiederherstellung abgebrochen — Projektvideo-Backup ungültig: ${error instanceof Error ? error.message : String(error)}`);
     }
 
+    return { parsedRestoredDb, targetProjectVideoRestore };
+  }
+
+  type Archive = ReturnType<typeof verifyArchive>;
+
+  async function restoreArchive(
+    record: Pick<ZipBackupVersion, 'version'>,
+    { parsedRestoredDb, targetProjectVideoRestore }: Archive,
+    approvedRevision?: number,
+  ) {
     // Mandatory safety backup BEFORE restoring any imported state.
-    const safetyBackup = await dependencies.createSafetyBackup(record);
+    const safetyBackup = await dependencies.createSafetyBackup(record, approvedRevision);
 
     let projectVideoRestore: ProjectVideoRestoreOptions | undefined;
     if (targetProjectVideoRestore) {
@@ -230,6 +237,8 @@ export function createVerifiedZipRestoreService(dependencies: VerifiedZipRestore
       ].slice(0, 40),
     };
     parsedRestoredDb.backups = preservedJsonBackups;
+    // A portable state snapshot carries content, not authority to restore quota counters or reset cost policy.
+    if (approvedRevision !== undefined) parsedRestoredDb.budgetGuard = currentDb.budgetGuard;
     parsedRestoredDb.settings = { ...parsedRestoredDb.settings, maxVideoDurationSec: 1200 };
     parsedRestoredDb.models = parsedRestoredDb.models.map(dependencies.enrichModelMetadata);
 
@@ -241,4 +250,84 @@ export function createVerifiedZipRestoreService(dependencies: VerifiedZipRestore
       db: parsedRestoredDb,
     };
   };
+
+  async function restoreRegistered(zipId: string) {
+    const { record, buffer } = await dependencies.getZipBackupFilePath(zipId);
+    if (!Number.isSafeInteger(record.sizeBytes) || record.sizeBytes !== buffer.length) {
+      throw new Error(
+        `Wiederherstellung abgebrochen — ZIP beschädigt oder unvollständig: gespeicherte Größe ${record.sizeBytes} stimmt nicht mit der Blob-Größe ${buffer.length} überein.`
+      );
+    }
+    return restoreArchive(record, verifyArchive(buffer));
+  }
+
+  function externalContext() {
+    if (!dependencies.external) throw new Error('ZIP-Import ist hier nicht verfügbar.');
+    return { ...dependencies.external.getContext(), getDbRevision: dependencies.external.getDbRevision };
+  }
+
+  function confirmSignature(context: ReturnType<typeof externalContext>, digest: string, claims: string) {
+    return createHmac('sha256', context.key)
+      .update(JSON.stringify(['zero-app-zip-confirm-v1', context.principalHash, context.ownerId, digest, claims]))
+      .digest('hex');
+  }
+
+  function inspectExternal(buffer: Buffer, digest: string, context: ReturnType<typeof externalContext>) {
+    if (digest !== context.trustedArchiveSha256 && !hasValidAppZipSignature(buffer, context.key, context.principalHash)) {
+      throw new Error('Das ZIP stammt nicht nachweislich von diesem Benutzer oder ist nicht als Altarchiv freigegeben.');
+    }
+    const archive = verifyArchive(buffer);
+    if (!archive.targetProjectVideoRestore || archive.targetProjectVideoRestore.principalHash !== context.principalHash) {
+      throw new Error('Für den ZIP-Import ist ein vollständiges Projektvideo-Manifest erforderlich.');
+    }
+    const version = archive.parsedRestoredDb.backupConfig.currentVersion;
+    if (typeof version !== 'string' || !/^\d{1,16}\.\d{1,16}\.\d{1,16}$/.test(version)) {
+      throw new Error('Das ZIP enthält keine gültige App-Version.');
+    }
+    const projects = archive.parsedRestoredDb.projects;
+    if (projects.some(project => project.ownerId !== context.ownerId) ||
+        new Set(projects.map(project => project.id)).size !== projects.length) {
+      throw new Error('Das ZIP enthält fremde oder doppelte Projekte.');
+    }
+    return { archive, version, projects: projects.length };
+  }
+
+  async function readExternalTarget(context: ReturnType<typeof externalContext>) {
+    const db = await dependencies.loadDb();
+    if (db.projects.some(project => project.ownerId !== context.ownerId)) {
+      throw new Error('Der Zielbestand enthält Projekte anderer Benutzer. Ein vollständiger App-Import ist hier gesperrt.');
+    }
+    return context.getDbRevision(db);
+  }
+
+  return Object.assign(restoreRegistered, {
+    async previewExternal(buffer: Buffer) {
+      const context = externalContext();
+      const digest = createHash('sha256').update(buffer).digest('hex');
+      const { archive, version, projects } = inspectExternal(buffer, digest, context);
+      const revision = await readExternalTarget(context);
+      const expiresAt = Date.now() + 10 * 60_000;
+      const claims = `${revision}.${expiresAt}`;
+      return {
+        version, projects, videos: archive.targetProjectVideoRestore!.assets.length, expiresAt,
+        confirmation: `${claims}.${confirmSignature(context, digest, claims)}`,
+      };
+    },
+    async restoreExternal(buffer: Buffer, confirmation: string) {
+      const context = externalContext();
+      const match = /^(\d{1,16}\.\d{13})\.([a-f0-9]{64})$/.exec(confirmation);
+      const digest = createHash('sha256').update(buffer).digest('hex');
+      if (!match || !timingSafeEqual(Buffer.from(confirmSignature(context, digest, match[1])), Buffer.from(match[2]))) {
+        throw new Error('Die Bestätigung passt nicht zum geprüften ZIP.');
+      }
+      const [revision, expiresAt] = match[1].split('.').map(Number);
+      if (!Number.isSafeInteger(revision) || expiresAt <= Date.now()) {
+        throw new Error('Die ZIP-Vorprüfung ist abgelaufen. Bitte erneut prüfen.');
+      }
+      const { archive, version } = inspectExternal(buffer, digest, context);
+      const actualRevision = await readExternalTarget(context);
+      if (revision !== actualRevision) throw new PersistentStateConflictError(revision, actualRevision);
+      return restoreArchive({ version }, archive, revision);
+    },
+  });
 }

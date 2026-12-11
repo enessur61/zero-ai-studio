@@ -1,8 +1,42 @@
+import { createHmac, timingSafeEqual } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import type { ZipBackupVersion } from '../src/types/zero.ts';
 import type { ZeroDatabase, SaveDbOptions } from './store.ts';
-import type { ZipExportResult } from './zipExporter.ts';
+import { MAX_ZIP_ARCHIVE_BYTES, type ZipExportResult } from './zipExporter.ts';
+import { PersistentStateConflictError } from './persistence.ts';
+
+const ZIP_SIGNATURE_PREFIX = 'ZERO-APP-ZIP-V1:';
+const ZIP_SIGNATURE_LENGTH = ZIP_SIGNATURE_PREFIX.length + 64;
+
+function archiveSignature(body: Buffer, key: string, principal: string): string {
+  return createHmac('sha256', key)
+    .update(ZIP_SIGNATURE_PREFIX).update(principal).update('\0').update(body)
+    .digest('hex');
+}
+
+/** Use the ZIP comment to bind the complete exported archive to its installation and principal. */
+export function signAppZip(archive: ZipExportResult, key: string, principal: string): ZipExportResult {
+  const end = archive.buffer.length;
+  if (end + ZIP_SIGNATURE_LENGTH > MAX_ZIP_ARCHIVE_BYTES ||
+      end < 22 || archive.buffer.readUInt32LE(end - 22) !== 0x06054b50 ||
+      archive.buffer.readUInt16LE(end - 2) !== 0) {
+    throw new Error('Das ZIP kann innerhalb der Archivgrenzen nicht signiert werden.');
+  }
+  const body = archive.buffer.subarray(0, end - 2);
+  const comment = Buffer.from(ZIP_SIGNATURE_PREFIX + archiveSignature(body, key, principal), 'ascii');
+  const length = Buffer.alloc(2);
+  length.writeUInt16LE(comment.length);
+  return { ...archive, buffer: Buffer.concat([body, length, comment]) };
+}
+
+export function hasValidAppZipSignature(zip: Buffer, key: string, principal: string): boolean {
+  const start = zip.length - ZIP_SIGNATURE_LENGTH;
+  if (start < 22 || zip.readUInt16LE(start - 2) !== ZIP_SIGNATURE_LENGTH ||
+      zip.readUInt32LE(start - 22) !== 0x06054b50) return false;
+  const expected = Buffer.from(ZIP_SIGNATURE_PREFIX + archiveSignature(zip.subarray(0, start - 2), key, principal), 'ascii');
+  return timingSafeEqual(expected, zip.subarray(start));
+}
 
 export class BackupCleanupError extends Error {
   readonly cleanupErrors: unknown[];
@@ -60,10 +94,14 @@ export function createVersionedZipBackupService(dependencies: VersionedZipBackup
     trigger: 'manual' | 'auto' | 'pre_restore';
     bumpVersion?: boolean;
     recordAutoBackupSuccess?: boolean;
+    expectedRevision?: number;
   }): Promise<ZipBackupVersion> {
     const current = await dependencies.loadDb();
     const persistent = dependencies.isPersistent();
     const expectedRevision = persistent ? dependencies.getDbRevision(current) : undefined;
+    if (params.expectedRevision !== undefined && params.expectedRevision !== expectedRevision) {
+      throw new PersistentStateConflictError(params.expectedRevision, expectedRevision ?? null);
+    }
     const db = JSON.parse(JSON.stringify(current)) as ZeroDatabase;
     const backupSnapshot = db;
     const nextVersion =

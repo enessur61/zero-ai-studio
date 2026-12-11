@@ -23,7 +23,7 @@ import { checkProjectVideoDuration, rejectProjectVideo } from './server/projectV
 import { sendProjectVideoStream } from './server/projectVideoHttp.ts';
 import { forkProjectSnapshot } from './server/projectSnapshotFork.ts';
 import { asyncRoute } from './server/asyncRoute.ts';
-import { createRestoreHandlers } from './server/restoreHandlers.ts';
+import { createExternalZipHandlers, createRestoreHandlers } from './server/restoreHandlers.ts';
 import { createConcurrencyGate, createPostgresConcurrencyGate } from './server/concurrencyGate.ts';
 import { BackupCleanupError } from './server/versionedZipBackup.ts';
 import { isSafeProjectAssetUrl, sanitizeProjectAssets, sanitizeProjectScenes, sanitizeProjectSnapshots } from './server/safeProjectAssetUrl.ts';
@@ -90,6 +90,7 @@ import {
   verifyZeroIOSRuntimeSuite,
 } from './server/coremlAdapter.ts';
 import {
+  buildAppBackupZip,
   createSystemBackup,
   createVersionedZipBackup,
   deleteUnprotectedZipBackup,
@@ -125,7 +126,7 @@ import { ensureWanJobReservationSchemaWithPool, linkWanJobReservationWithPool, s
 
 import { applyManualFreeQuotaReset } from './server/manualQuotaReset.ts';
 import {
-  buildFullProjectZip,
+  MAX_ZIP_ARCHIVE_BYTES,
   EXCLUDED_SECRETS_DOC,
   verifyZipBuffer,
 } from './server/zipExporter.ts';
@@ -336,6 +337,7 @@ app.use('/api', (req, res, next) => {
   const requestIdempotencyKey = String(res.locals.zeroRequestIdempotencyKey ?? randomUUID());
   // The principal is server-owned and is installed only after the API auth gate succeeds.
   res.locals.zeroPrincipal = principalId;
+  res.locals.zeroRequestIdempotencyKey = requestIdempotencyKey;
   res.locals.zeroProjectPrincipal = ZERO_ADMIN_PRINCIPAL;
   return runWithZeroPrincipal(principalId, requestIdempotencyKey, next);
 });
@@ -350,6 +352,20 @@ app.post('/api/video/export/cpu', asyncRoute(async (req, res) => {
   const authorized = Boolean(getZeroPrincipal(res.locals)) && isSameOriginRequest(req.get('origin'), req.get('host'), req.protocol);
   await handleCpuMp4Upload(req, res, authorized);
 }));
+
+const externalZipHandlers = createExternalZipHandlers(restoreFromVerifiedZipBackup);
+const rawZip = express.raw({ type: 'application/zip', limit: MAX_ZIP_ARCHIVE_BYTES, inflate: false });
+const readZipBody: express.RequestHandler = (req, res, next) => {
+  rawZip(req, res, (error?: { status?: number }) => {
+    if (!error) return next();
+    const status = error.status === 413 || error.status === 415 ? error.status : 400;
+    res.status(status).json({
+      error: status === 413 ? 'ZIP überschreitet das Archivlimit.' : 'ZIP-Upload konnte nicht gelesen werden.',
+    });
+  });
+};
+app.post('/api/system/zip-import/preview', externalZipHandlers.authorize, zipOperationGate.middleware, readZipBody, externalZipHandlers.preview);
+app.post('/api/system/zip-import/restore', externalZipHandlers.authorize, zipOperationGate.middleware, readZipBody, externalZipHandlers.restore);
 
 // 18 MiB audio uploads are Base64-expanded by roughly one third before JSON parsing.
 app.use(express.json({ limit: '26mb' }));
@@ -826,7 +842,7 @@ app.get('/api/system/export-manifest', zipOperationGate.middleware, asyncRoute(a
   try {
     const db = await loadDb();
     const mediaFiles = await getProjectVideoBackupFiles(db);
-    const result = await buildFullProjectZip(process.cwd(), {
+    const result = await buildAppBackupZip(process.cwd(), {
       'data/zero-studio-db.json': Buffer.from(JSON.stringify(db, null, 2), 'utf8'),
       ...mediaFiles,
     });
@@ -848,7 +864,7 @@ app.get('/api/system/export-zip', zipOperationGate.middleware, asyncRoute(async 
   try {
     const db = await loadDb();
     const mediaFiles = await getProjectVideoBackupFiles(db);
-    const result = await buildFullProjectZip(process.cwd(), {
+    const result = await buildAppBackupZip(process.cwd(), {
       'data/zero-studio-db.json': Buffer.from(JSON.stringify(db, null, 2), 'utf8'),
       ...mediaFiles,
     });

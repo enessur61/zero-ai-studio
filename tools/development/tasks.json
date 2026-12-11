@@ -723,6 +723,8 @@
         "server/store.ts",
         "server/persistence.ts",
         "server/versionedZipBackup.ts",
+        "components/SettingsView.tsx",
+        "tests/externalZipImport.postgres.integration.test.mjs",
         "server/verifiedZipRestore.ts",
         "server/restoreHandlers.ts",
         "server/projectVideoStore.ts",
