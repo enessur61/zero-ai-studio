@@ -115,6 +115,8 @@ export interface MemoryEntry {
   content: string;
   tags: string[];
   projectId?: string;
+  /** Persisted link for character-associated memories. */
+  sourceCharacterId?: string;
   ownerId?: string;
   version?: number;
   revokedAt?: string;
@@ -131,6 +133,8 @@ export interface MemoryEntry {
 
 export interface CharacterProfile {
   id: string;
+  /** Set only for automatically created cast members of a director project. */
+  sourceProjectId?: string;
   name: string;
   role: string;
   age: string;
