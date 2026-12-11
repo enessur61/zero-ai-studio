@@ -100,8 +100,14 @@ export async function apiRequest<T>(url: string, options?: RequestInit): Promise
   if (!headers.has('Accept')) headers.set('Accept', 'application/json');
   const method = (options?.method ?? 'GET').toUpperCase();
   const body = typeof options?.body === 'string' ? options.body : undefined;
-  const ownsIdempotencyKey = method === 'POST' && url.startsWith('/api/') && Boolean(body) && !headers.has('Idempotency-Key');
-  if (ownsIdempotencyKey && body) headers.set('Idempotency-Key', await getStableIdempotencyKey(url, body));
+  // A project deletion can succeed in PostgreSQL before worker cleanup finishes.
+  // Preserve the same request key across a 503/retry so the server can safely
+  // finish cleanup even though the project is no longer present.
+  const requiresDeleteRetryKey = method === 'DELETE' && /^\/api\/projects\/[^/]+$/.test(url);
+  const ownsIdempotencyKey = !headers.has('Idempotency-Key') &&
+    ((method === 'POST' && url.startsWith('/api/') && Boolean(body)) || requiresDeleteRetryKey);
+  const keyBody = body ?? '';
+  if (ownsIdempotencyKey) headers.set('Idempotency-Key', await getStableIdempotencyKey(url, keyBody));
 
   const { signal: _ignoredSignal, ...requestOptions } = options ?? {};
   try {
@@ -143,8 +149,8 @@ export async function apiRequest<T>(url: string, options?: RequestInit): Promise
     if (typeof payload === 'string') throw new Error('Der Server hat keine gültige JSON-Antwort gesendet.');
     // HTTP 202 is not a completed Piper synthesis. Keep the same retry key
     // until the worker returns the final WAV or a definitive released status.
-    if (ownsIdempotencyKey && body && !(url === '/api/audio/tts/piper' && response.status === 202)) {
-      await clearStableIdempotencyKey(url, body);
+    if (ownsIdempotencyKey && !(url === '/api/audio/tts/piper' && response.status === 202)) {
+      await clearStableIdempotencyKey(url, keyBody);
     }
     return payload as T;
   } catch (error) {
