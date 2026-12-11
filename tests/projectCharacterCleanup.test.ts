@@ -8,13 +8,23 @@ const project = (id: string, characterIds: string[] = []) => ({ id, characterIds
 
 test('last project leaves an empty project list and removes its exclusive cast', () => {
   const last = project('last', ['elias']);
-  assert.deepEqual(charactersToRemoveWithProject(last, [], [character('elias'), character('elena')]).map((c) => c.id), ['elias']);
+  assert.deepEqual(charactersToRemoveWithProject(last, [], [character('elias', 'last'), character('elena')]).map((c) => c.id), ['elias']);
 });
 
 test('cast used by a second project stays safe', () => {
   const removed = project('old', ['shared', 'exclusive']);
   const kept = project('new', ['shared']);
-  assert.deepEqual(charactersToRemoveWithProject(removed, [kept], [character('shared'), character('exclusive')]).map((c) => c.id), ['exclusive']);
+  assert.deepEqual(charactersToRemoveWithProject(removed, [kept], [character('shared', 'old'), character('exclusive', 'old')]).map((c) => c.id), ['exclusive']);
+});
+
+test('last project deletion preserves a library figure borrowed only once', () => {
+  const last = project('last', ['borrowed', 'generated', 'owned-elsewhere']);
+  const figures = [
+    character('borrowed'),
+    character('generated', 'last'),
+    character('owned-elsewhere', 'older'),
+  ];
+  assert.deepEqual(charactersToRemoveWithProject(last, [], figures).map(c => c.id), ['generated']);
 });
 
 test('auto-generated unreferenced cast is still associated with its source project', () => {
@@ -30,7 +40,7 @@ test('scene, snapshot, dialogue and director references all protect shared cast'
   kept.snapshots = [{ state: { characterIds: ['snapshotRole'], scenes: [] } }] as StudioProject['snapshots'];
   kept.directorInput = { characterId: 'directorRole' } as StudioProject['directorInput'];
   assert.equal(projectReferencedCharacterIds(kept).has('narrator'), false);
-  assert.deepEqual(charactersToRemoveWithProject(removed, [kept], removed.characterIds.map(id => character(id))), []);
+  assert.deepEqual(charactersToRemoveWithProject(removed, [kept], removed.characterIds.map(id => character(id, 'old'))), []);
 });
 
 test('saved dialogue turns are tracked even in historical snapshots', () => {

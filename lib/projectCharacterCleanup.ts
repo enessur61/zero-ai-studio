@@ -45,15 +45,14 @@ export function characterUsedByAnyProject(
   );
 }
 
-/** Cascade exclusively linked and auto-generated cast, never shared cast. */
+/** Cascade only cast with explicit project provenance and no surviving references. */
 export function charactersToRemoveWithProject(
   project: StudioProject,
   remainingProjects: readonly StudioProject[],
   characters: readonly CharacterProfile[],
 ): CharacterProfile[] {
-  const linked = projectReferencedCharacterIds(project);
   return characters.filter((character) =>
-    (linked.has(character.id) || character.sourceProjectId === project.id) &&
+    character.sourceProjectId === project.id &&
     !characterUsedByAnyProject(character, remainingProjects)
   );
 }
