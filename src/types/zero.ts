@@ -124,6 +124,8 @@ export interface MemoryEntry {
   sharedProjectIds?: string[];
   revisions?: MemoryRevision[];
   revisionHistory?: Array<Pick<MemoryRevision, 'version' | 'updatedAt'>>;
+  /** Persisted link for character-associated memories. */
+  sourceCharacterId?: string;
   embedding?: number[];
   createdAt: string;
   updatedAt: string;
@@ -131,6 +133,8 @@ export interface MemoryEntry {
 
 export interface CharacterProfile {
   id: string;
+  /** Set only for automatically created cast members of a director project. */
+  sourceProjectId?: string;
   name: string;
   role: string;
   age: string;

@@ -176,3 +176,34 @@ console.log('ZERO Piper automatic recovery tests passed (same key, retry cap, ca
     assert.equal(keys[1], keys[0]);
   } finally { globalThis.fetch = originalFetch; globalThis.setTimeout = originalSetTimeout; }
 }
+
+
+{
+  // Deletion retries must reuse the same idempotency key: PostgreSQL may have
+  // removed the project even though external worker cleanup returned 503.
+  const originalFetch = globalThis.fetch;
+  const keys: Array<string | null> = [];
+  let calls = 0;
+  try {
+    globalThis.fetch = async (input, init) => {
+      assert.equal(String(input), '/api/projects/proj-test-delete');
+      assert.equal(init?.method, 'DELETE');
+      keys.push(new Headers(init?.headers).get('Idempotency-Key'));
+      calls += 1;
+      return calls === 1
+        ? Response.json({ error: 'Worker cleanup pending' }, { status: 503 })
+        : Response.json({ ok: true, projects: [], characters: [], deletedCharacterCount: 1 });
+    };
+    await assert.rejects(() => apiRequest('/api/projects/proj-test-delete', { method: 'DELETE' }), /Worker cleanup pending/);
+    const result = await apiRequest<{ ok: boolean }>('/api/projects/proj-test-delete', { method: 'DELETE' });
+    assert.equal(result.ok, true);
+    assert.ok(keys[0] && keys[0].length >= 8);
+    assert.equal(keys[1], keys[0], 'recovery retries must retain the exact DELETE key');
+    await apiRequest('/api/projects/proj-test-delete', { method: 'DELETE' });
+    assert.notEqual(keys[2], keys[0], 'successful deletion must release its retry key');
+    assert.equal(keys.length, 3);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+}
+console.log('ZERO project deletion retry keys verified (503 recovery, success, key release).');
