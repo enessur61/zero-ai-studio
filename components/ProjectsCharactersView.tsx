@@ -9,7 +9,8 @@ interface ProjectsCharactersViewProps {
   projects: StudioProject[];
   characters: CharacterProfile[];
   onProjectCreated: (p: StudioProject) => void;
-  onProjectDeleted: (id: string) => void;
+  onProjectDeleted: (id: string, remainingCharacters: CharacterProfile[]) => void;
+  onCharacterDeleted: (id: string) => void;
   onProjectUpdated: (p: StudioProject) => void;
   onCharacterCreated: (c: CharacterProfile) => void;
   onOpenDirector: (projectId: string) => void;
@@ -21,6 +22,7 @@ export function ProjectsCharactersView({
   characters,
   onProjectCreated,
   onProjectDeleted,
+  onCharacterDeleted,
   onProjectUpdated,
   onCharacterCreated,
   onOpenDirector,
@@ -28,6 +30,7 @@ export function ProjectsCharactersView({
 }: ProjectsCharactersViewProps) {
   const [tab, setTab] = useState<'projects' | 'characters'>('projects');
   const [deletingProjId, setDeletingProjId] = useState<string | null>(null);
+  const [deletingCharId, setDeletingCharId] = useState<string | null>(null);
   const [restoringSnapshotId, setRestoringSnapshotId] = useState<string | null>(null);
   const [snapshotError, setSnapshotError] = useState<string | null>(null);
   const [projectDeleteNotice, setProjectDeleteNotice] = useState<string | null>(null);
@@ -247,23 +250,26 @@ export function ProjectsCharactersView({
                       <Download className="w-3.5 h-3.5" />
                       Export JSON
                     </button>
-                    {projects.length > 1 && (
-                      <button
+                    <button
                         type="button"
                         disabled={deletingProjId === p.id}
                         onClick={async () => {
+                          if (!window.confirm('Projekt "' + p.title + '" samt ausschließlich zugehörigen Figuren wirklich löschen?')) return;
                           setDeletingProjId(p.id);
                           setProjectActionError(null);
                           try {
-                            const deletion = await apiRequest<{ workerCleanup?: { pending?: number } }>(`/api/projects/${p.id}`, { method: 'DELETE' });
+                            const deletion = await apiRequest<{ characters: CharacterProfile[]; deletedCharacterCount: number; workerCleanup?: { pending?: number } }>(`/api/projects/${p.id}`, { method: 'DELETE' });
                             let localCleanupFailed = false;
                             try {
                               await deleteProjectSceneVideos(p.id);
                             } catch {
                               localCleanupFailed = true;
                             }
-                            onProjectDeleted(p.id);
+                            onProjectDeleted(p.id, deletion.characters);
                             const notices: string[] = [];
+                            if (deletion.deletedCharacterCount > 0) {
+                              notices.push(`${deletion.deletedCharacterCount} ausschließlich zugehörige Figur(en) mit dem Projekt gelöscht.`);
+                            }
                             if ((deletion.workerCleanup?.pending ?? 0) > 0) {
                               notices.push(`${deletion.workerCleanup!.pending} laufende Wan-Aufträge werden nach Abschluss automatisch samt Worker-Dateien bereinigt.`);
                             }
@@ -282,7 +288,6 @@ export function ProjectsCharactersView({
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                       </button>
-                    )}
                   </div>
                 </div>
                 <p className="text-xs text-slate-300 leading-relaxed">{p.logline}</p>
@@ -472,6 +477,29 @@ export function ProjectsCharactersView({
                     </p>
                     <h3 className="text-base font-semibold text-white">{c.name}</h3>
                   </div>
+                  <button
+                    type="button"
+                    disabled={deletingCharId === c.id}
+                    onClick={async () => {
+                      if (!window.confirm('Figur "' + c.name + '" dauerhaft aus der Figurenbibliothek löschen?')) return;
+                      setDeletingCharId(c.id);
+                      setProjectActionError(null);
+                      try {
+                        await apiRequest('/api/characters/' + encodeURIComponent(c.id), { method: 'DELETE' });
+                        onCharacterDeleted(c.id);
+                      } catch (error) {
+                        setProjectActionError(getProjectActionError(error, 'Figur konnte nicht gelöscht werden.'));
+                      } finally {
+                        setDeletingCharId(null);
+                      }
+                    }}
+                    className="ml-auto min-h-[38px] px-3 rounded-lg bg-rose-500/10 text-rose-300 hover:bg-rose-500/20 disabled:opacity-50 inline-flex items-center gap-1"
+                    aria-label={'Figur ' + c.name + ' löschen'}
+                    title="Figur löschen (nur wenn kein Projekt sie verwendet)"
+                  >
+                    {deletingCharId === c.id ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Trash2 className="w-3.5 h-3.5" />}
+                    <span className="text-xs">Löschen</span>
+                  </button>
                 </div>
                 <p className="text-xs text-slate-300 leading-relaxed">{c.consistencyPrompt}</p>
               </div>

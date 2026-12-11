@@ -735,9 +735,11 @@ export default function App() {
               projects={projects}
               characters={characters}
               onProjectCreated={(p) => setProjects((prev) => [p, ...prev])}
-              onProjectDeleted={(id) =>
-                setProjects((prev) => prev.filter((item) => item.id !== id))
-              }
+              onProjectDeleted={(id, remainingCharacters) => {
+                setProjects((prev) => prev.filter((item) => item.id !== id));
+                setCharacters(remainingCharacters);
+              }}
+              onCharacterDeleted={(id) => setCharacters((prev) => prev.filter((item) => item.id !== id))}
               onProjectUpdated={handleProjectUpdated}
               onCharacterCreated={(c) => setCharacters((prev) => [c, ...prev])}
               onOpenDirector={(projectId) => {
