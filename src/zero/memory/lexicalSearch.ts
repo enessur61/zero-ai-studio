@@ -109,15 +109,24 @@ function selectKnowledgeMatches(entries: readonly MemoryEntry[], query: string, 
   // accidentally supplies unfiltered database rows or stale relatedIds.
   const visible = entries.filter(entry => !entry.revokedAt);
   const boundedLimit = Number.isSafeInteger(limit) ? Math.min(5, Math.max(0, limit)) : 0;
-  const direct = rankKnowledge(visible, query).slice(0, boundedLimit).map(({ entry }) => ({ entry, linkedFrom: undefined as string | undefined }));
-  const byId = new Map(visible.map(entry => [entry.id, entry]));
+  // References are ID-only. Never choose between conflicting records, even
+  // if the search ranking would otherwise prefer one of them.
+  const byId = new Map<string, MemoryEntry>();
+  const ambiguous = new Set<string>();
+  for (const entry of visible) {
+    if (!entry.id || byId.has(entry.id)) ambiguous.add(entry.id);
+    else byId.set(entry.id, entry);
+  }
+  for (const id of ambiguous) byId.delete(id);
+  const direct = rankKnowledge([...byId.values()], query).slice(0, boundedLimit)
+    .map(({ entry }) => ({ entry, linkedFrom: undefined as string | undefined }));
   const matches = [...direct];
   const included = new Set(direct.map(({ entry }) => entry.id));
   for (const { entry } of direct) {
     for (const id of entry.relatedIds ?? []) {
       if (matches.length >= boundedLimit) break;
       const linked = byId.get(id);
-      if (!linked || included.has(id)) continue;
+      if (!linked || included.has(id) || linked.ownerId !== entry.ownerId) continue;
       included.add(id);
       matches.push({ entry: linked, linkedFrom: entry.id });
     }

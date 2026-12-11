@@ -3,7 +3,7 @@ import type { AutomationArtifact, AutomationRun, AutomationStep, MemoryEntry, St
 import { compileStudioWorkflow, isStudioWorkflowKind, studioWorkflowLabels } from '../compiler/projectReviewWorkflow.ts';
 import { executeStudioTool, studioToolAcceptsArtifact, StudioToolFailure } from '../intelligence/studioToolEngine.ts';
 
-import { projectResearchBatchQuery, projectResearchQuery } from '../memory/lexicalSearch.ts';
+import { projectResearchBatchQuery, projectResearchQuery, researchProjectMemory } from '../memory/lexicalSearch.ts';
 import { projectKnowledge } from '../memory/knowledgeAccess.ts';
 
 type ReviewState = {
@@ -156,6 +156,50 @@ function confirmedResearchBatch(run: AutomationRun, step: AutomationStep, scope:
     step.status === 'erfolgreich' && studioToolAcceptsArtifact('memory.research-batch', step.artifact) &&
     step.artifact.memoryRefs?.every(ref => scope.visible.get(ref.id) === ref.version) &&
     step.checkpointDigest === researchBatchDigest(run, step.artifact));
+}
+
+/** Older single-query reports lack the batch corpus digest. Revalidate their
+ * exact evidence against the current owned, bounded corpus instead of trusting
+ * ID/version pairs alone (restored records can reuse those pairs). No writes or
+ * provider calls; the original persisted result remains unchanged. */
+export function currentProjectResearchArtifact(run: AutomationRun, project: StudioProject | null | undefined,
+  projects: readonly StudioProject[], memories: readonly MemoryEntry[], ownerId: string): AutomationArtifact | undefined {
+  const execution = run.execution;
+  if (!project || !execution || run.status !== 'abgeschlossen' || execution.kind !== 'project-research-v1' ||
+      execution.ownerId !== ownerId || project.ownerId !== ownerId || execution.projectId !== project.id ||
+      execution.projectVersion !== project.version || execution.projectUpdatedAt !== project.updatedAt ||
+      !execution.query || projectResearchQuery(execution.query) !== execution.query ||
+      execution.sharedKnowledge !== undefined || execution.recoveryVersion !== undefined || execution.knowledgeDigest !== undefined ||
+      !Array.isArray(run.steps) || run.steps.length !== 1) return undefined;
+  const step = run.steps[0];
+  if (step.id !== 'research' || step.module !== 'memory.research' || step.modelId !== 'repository' ||
+      step.status !== 'erfolgreich' || step.requiresConfirmation !== false || step.failureCode !== undefined ||
+      step.recoveryAttempts !== undefined || step.checkpointDigest !== undefined ||
+      !studioToolAcceptsArtifact('memory.research', step.artifact) || !Array.isArray(step.artifact.memoryRefs)) return undefined;
+  try {
+    const scope = projectResearchScope(project, projects, memories, ownerId);
+    if (!scope) return undefined;
+    const current = researchProjectMemory(projectKnowledge(memories, projects, ownerId, project.id), execution.query);
+    const refs = step.artifact.memoryRefs;
+    if (step.artifact.text !== current.text || refs.length !== current.memoryRefs.length ||
+        !refs.every((ref, index) => ref.id === current.memoryRefs[index].id && ref.version === current.memoryRefs[index].version)) return undefined;
+    return step.artifact;
+  } catch { return undefined; }
+}
+
+/** A list/submission/cancellation response may advertise a verified report,
+ * never expose its evidence or an incomplete historical checkpoint. */
+export function presentProjectResearch(run: AutomationRun, artifact?: AutomationArtifact): AutomationRun {
+  if (run.execution?.kind !== 'project-research-v1') return run;
+  const ready = run.status === 'abgeschlossen' && artifact !== undefined;
+  const stale = run.status === 'abgeschlossen' && !ready;
+  return { ...run, ...(stale && { status: 'fehler' as const }),
+    steps: run.steps.map(({ artifact: _artifact, checkpointDigest: _digest, ...step }) => ({ ...step,
+      ...(ready && step.id === 'research' && { artifact: { format: 'txt' as const, text: '' } }),
+      ...(stale && step.id === 'research' && { status: 'fehler' as const, failureCode: 'stale-input' as const,
+        outputSummary: 'Recherchequellen geändert, widerrufen oder ungültig. Neuer Auftrag erforderlich.' }),
+    })),
+  };
 }
 
 /** Only the authenticated report endpoint may return a confirmed batch. */
@@ -510,6 +554,7 @@ export async function advanceProjectReview(state: ReviewState, now: string): Pro
   if (!run?.execution) return undefined;
   const submitted = run.execution;
   const batch = submitted.kind === 'project-research-batch-v1';
+  const singleResearch = submitted.kind === 'project-research-v1';
   const project = state.projects.find(candidate => candidate.id === submitted.projectId &&
     candidate.ownerId === submitted.ownerId && candidate.version === submitted.projectVersion &&
     candidate.updatedAt === submitted.projectUpdatedAt);
@@ -550,7 +595,10 @@ export async function advanceProjectReview(state: ReviewState, now: string): Pro
     });
   if (!validSteps) return closeWithFailure('Gespeicherter Prüfablauf ist ungültig.', 'invalid-checkpoint');
   if (!project) return closeWithFailure('Die bestätigte Projektversion ist nicht mehr verfügbar.', 'stale-input');
-  const researchScope = batch ? projectResearchScope(project, state.projects, state.memories, submitted.ownerId) : undefined;
+  const researchScope = batch || singleResearch ? projectResearchScope(project, state.projects, state.memories, submitted.ownerId) : undefined;
+  if (singleResearch && !researchScope) {
+    return closeWithFailure('Freigegebener Wissensbestand ist ungültig oder überschreitet die lokale Recherchegrenze.', 'stale-input');
+  }
   if (batch && !researchScopeMatches(submitted, researchScope)) {
     return closeWithFailure('Freigegebener Wissensstand geändert oder nicht mehr verfügbar.', 'stale-input');
   }
@@ -631,7 +679,10 @@ export async function advanceProjectReview(state: ReviewState, now: string): Pro
     }
   }));
 
-  const steps = run.steps.map(step => ({ ...step, ...outcomes.find(outcome => outcome.id === step.id) }));
+  const steps: AutomationStep[] = run.steps.map(step => {
+    const outcome = outcomes.find(candidate => candidate.id === step.id);
+    return outcome ? { ...step, ...outcome } : step;
+  });
   if (steps.some(step => step.status === 'fehler')) {
     if (batch) return closeWithFailure('Kombinierte Recherche konnte nicht bestätigt werden.',
       steps.find(step => step.status === 'fehler')?.failureCode ?? 'execution');

@@ -362,7 +362,9 @@
         "tests/directorPortraitIdentity.test.ts",
         "lib/sceneClipContinuity.ts",
         "tests/sceneClipContinuity.test.ts",
-        "tests/cutReferenceCoverage.test.mjs"
+        "tests/cutReferenceCoverage.test.mjs",
+        "server/continuityOwnership.ts",
+        "tests/continuityOwnership.test.ts"
       ],
       "tests": [
         "tests/filmDirection.test.ts",
@@ -373,7 +375,8 @@
         "tests/hybridNarrationContinuity.test.ts",
         "tests/cutReferenceCoverage.test.mjs",
         "tests/videoStudioClipReview.test.mjs",
-        "tests/directorCastVoices.test.mjs"
+        "tests/directorCastVoices.test.mjs",
+        "tests/continuityOwnership.test.ts"
       ]
     },
     {
@@ -518,7 +521,9 @@
         "lib/videoStudioClipReview.d.mts",
         "tests/videoStudioClipReview.test.mjs",
         "components/TimedKeyframeEditor.tsx",
-        "components/BodyKeyframeEditor.tsx"
+        "components/BodyKeyframeEditor.tsx",
+        "tests/lexicalSearchSafety.test.ts",
+        "tests/memoryProvenanceAndExcerpt.test.ts"
       ],
       "tests": [
         "tests/zeroTaskCenter.integration.test.mjs",
@@ -557,7 +562,9 @@
         "tests/newFilmVideoRoutes.test.mjs",
         "tests/geminiRoleArchive.test.mjs",
         "tests/localAudioEditor.test.ts",
-        "tests/studioMusic.test.ts"
+        "tests/studioMusic.test.ts",
+        "tests/lexicalSearchSafety.test.ts",
+        "tests/memoryProvenanceAndExcerpt.test.ts"
       ]
     },
     {
@@ -742,7 +749,15 @@
         "tests/zeroGpuReadiness.test.mjs",
         "lib/fullSceneProduction.ts",
         "tests/fullSceneProduction.test.mjs",
-        "tests/zeroGpuContracts.test.ts"
+        "tests/zeroGpuContracts.test.ts",
+        "lib/projectCharacterCleanup.ts",
+        "lib/characterOwnership.ts",
+        "tests/projectCharacterCleanup.test.ts",
+        "tests/characterOwnership.test.ts",
+        "server/legacyOwnershipRecovery.ts",
+        "tests/legacyOwnershipRecovery.test.ts",
+        "deploy/verify-zero-backup.sh",
+        "tests/verify-zero-backup.test.mjs"
       ],
       "tests": [
         "tests/zeroGpuVideo.test.ts",
@@ -772,7 +787,11 @@
         "tests/zeroGpuResult.test.mjs",
         "tests/zeroGpuReadiness.test.mjs",
         "tests/fullSceneProduction.test.mjs",
-        "tests/sceneClipImport.test.ts"
+        "tests/sceneClipImport.test.ts",
+        "tests/projectCharacterCleanup.test.ts",
+        "tests/characterOwnership.test.ts",
+        "tests/legacyOwnershipRecovery.test.ts",
+        "tests/verify-zero-backup.test.mjs"
       ]
     },
     {
