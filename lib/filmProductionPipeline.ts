@@ -54,6 +54,8 @@ export interface FilmProductionPipelineServices {
   savePartialVoiceovers?(projectId: string, scenes: FilmScene[], signal?: AbortSignal): Promise<void>;
   saveVoiceCheckpoint?(projectId: string, scene: FilmScene, signal?: AbortSignal): Promise<boolean | void>;
   saveProject(projectId: string, scenes: FilmScene[], signal?: AbortSignal): Promise<StudioProject>;
+  /** Optional fresh archive/revision proof after a long render, before publication. */
+  confirmRenderedProject?(project: StudioProject, clips: ReadonlyMap<string, string>, signal?: AbortSignal): Promise<void>;
   renderVideo(
     project: StudioProject,
     onProgress: (percent: number, label: string) => void,
@@ -393,6 +395,11 @@ export async function runAutonomousFilmProduction(
     }
 
     assertReportedVideoFrameDuration(confirmedFrameDuration, video.durationSec);
+    if (services.confirmRenderedProject) {
+      throwIfAborted(signal);
+      await services.confirmRenderedProject(savedProject, new Map(renderClipsBySceneId), signal);
+      throwIfAborted(signal);
+    }
 
     onProgress?.({ percent: 100, label: 'Episode erfolgreich exportiert.' + (clipCounts ? ` ${clipCounts.reused} Clips wiederverwendet, ${clipCounts.newlyArchived} neu archiviert.` : ''), stage: 'complete' });
     // The final progress observer is external code and may synchronously

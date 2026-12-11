@@ -57,7 +57,7 @@ test('exact completed export uses only read, actual decoder and fresh identity c
 });
 test('failed decoding falls back; changed project or invalid result releases unpublished URL',async()=>{
  const f=fixture({restore:async()=>{throw Error('codec');}});
- assert.equal(await recoverDirectorExport(project,intent,80,true,f.io),undefined);assert.deepEqual(f.calls,['read','decode-failure']);
+ assert.equal(await recoverDirectorExport(project,intent,80,true,f.io),undefined);assert.deepEqual(f.calls,['read','confirm','decode-failure']);
  const stale=fixture({confirm:async()=>({...project,version:8})});
  await assert.rejects(recoverDirectorExport(project,intent,80,true,stale.io),/verändert/);
  assert.deepEqual(stale.calls,['read','decode','release:blob:restored']);
@@ -98,4 +98,21 @@ test('decode failure after a project revision change cannot trigger fallback',as
  const f=fixture({read:async()=>({manifest:{...manifest,project:{...mutable}}}),restore:async()=>{mutable.version++;throw Error('codec');}});
  await assert.rejects(recoverDirectorExport(mutable,intent,80,true,f.io),/verändert/);
  assert.deepEqual(f.calls,[]);
+});
+
+test('decode failure after remote project change or revoked access cannot authorize fallback',async()=>{
+ for(const confirm of [async()=>({...project,version:8}),async()=>{throw Error('access revoked');}]){
+  const f=fixture({restore:async()=>{throw Error('codec');},confirm});
+  await assert.rejects(recoverDirectorExport(project,intent,80,true,f.io),/verändert|access revoked/);
+  assert.deepEqual(f.calls,['read']);
+ }
+});
+test('optional voice never permits an unexpected audio track in a restored export',async()=>{
+ for(const hasAudioTrack of [false,undefined]){
+  const f=fixture({restore:async()=>({...video,hasAudioTrack})});
+  await assert.rejects(recoverDirectorExport(project,intent,80,false,f.io),/vollständigen Filmschnitt/);
+  assert.deepEqual(f.calls,['read','release:blob:restored']);
+ }
+ assert.equal(matchesDirectorResume({...manifest,hasAudioTrack:undefined},project,intent,80,false),false);
+ assert.equal(matchesDirectorResume({...manifest,project:{...project,version:-1}},{...project,version:-1},intent,80,false),false);
 });

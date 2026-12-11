@@ -44,7 +44,7 @@ import { renderTimelineVideo, restoreTimelineVideo, decodeAudioFromUrl, inspectV
 import { narratorWorkIdentity } from '../lib/filmVoicePreparation.ts';
 import { FILM_PRODUCTION_DEFAULT_DURATION_SEC, FILM_PRODUCTION_MAX_DURATION_SEC, runAutonomousFilmProduction } from '../lib/filmProductionPipeline.ts';
 import { projectService } from '../lib/services/projectService.ts';
-import { prepareFullSceneClips, createSceneArchiveLookup, findCompleteArchivedClip, ltx23ClipDuration, ltxSceneCut, type ArchivedSceneClip, type FullClipScene } from '../lib/fullSceneClips.ts';
+import { prepareFullSceneClips, createSceneArchiveLookup, findCompleteArchivedClip, assertClipArchiveRevision, assertReviewedClipArchive, ltx23ClipDuration, ltxSceneCut, type ArchivedSceneClip, type FullClipScene } from '../lib/fullSceneClips.ts';
 import { prepareDirectorPerformancePrompt, inspectGeneratedClip, inspectArchivedClipQuality } from '../lib/clipQuality.ts';
 import { createProductionVoiceDecoder, directorAudioAllowed, reviewDirectorVoiceTimeline } from '../lib/directorVoiceTools.ts';
 import { assertNoUnresolvedClipReservations, assertStartedClipTimeline, createDirectorClipJournal, withDirectorClipJobLock } from '../lib/directorClipJobs.ts';
@@ -918,8 +918,12 @@ export function FilmDirectorView({
         }
         return project;
       }
-      const readArchive = async (projectId: string, signal?: AbortSignal) => {
-        const { assets } = await apiRequest<{ assets: ArchivedSceneClip[] }>(`/api/projects/${encodeURIComponent(projectId)}/videos`, { signal });
+      const readArchive = async (project: StudioProject, signal?: AbortSignal) => {
+        const expected = { id: project.id, ownerId: project.ownerId, version: project.version, updatedAt: project.updatedAt };
+        const { assets, projectRevision } = await apiRequest<{ assets: ArchivedSceneClip[]; projectRevision?: unknown }>(`/api/projects/${encodeURIComponent(project.id)}/videos`, { signal });
+        signal?.throwIfAborted();
+        assertClipArchiveRevision(expected, project);
+        assertClipArchiveRevision(expected, projectRevision);
         if (!Array.isArray(assets)) throw new Error('Das Clip-Archiv konnte nicht geprüft werden.');
         return assets;
       };
@@ -1120,7 +1124,7 @@ export function FilmDirectorView({
             // Inspect the existing clip journal/archive before role synthesis.
             // Recheck the journal again at actual video preparation, as before.
             const preserveClipTiming = strictClipRun
-              ? await assertNoUnresolvedClipReservations(project.id, project.scenes, await readArchive(project.id, signal), signal)
+              ? await assertNoUnresolvedClipReservations(project.id, project.scenes, await readArchive(project, signal), signal)
               : false;
             const startedTimeline = preserveClipTiming ? project.scenes.map(({id,durationSec})=>({id,durationSec})) : undefined;
             // Legacy audio signatures for any started cut remain reproducible.
@@ -1327,7 +1331,7 @@ export function FilmDirectorView({
         },
         loadArchivedClips: reuseArchivedClips ? async (project, signal) => {
           deviceVoice?.dispose();
-          const assets = await readArchive(project.id, signal);
+          const assets = await readArchive(project, signal);
           const clips = new Map<string, string>();
           for (const scene of project.scenes) {
             try {
@@ -1346,7 +1350,7 @@ export function FilmDirectorView({
         } : undefined,
         prepareFullClips: strictClipRun ? async (project, progress, signal) => {
           deviceVoice?.dispose();
-          const assets = await readArchive(project.id, signal);
+          const assets = await readArchive(project, signal);
           await assertNoUnresolvedClipReservations(project.id, project.scenes, assets, signal);
           const framePlan = createVideoFramePlan(project.scenes.map(scene => scene.durationSec), VIDEO_EXPORT_FPS);
           const cuts = new Map(project.scenes.map((scene, index) => [scene.id, ltxSceneCut(scene.durationSec, framePlan[index].durationSec)]));
@@ -1450,7 +1454,7 @@ export function FilmDirectorView({
             withSceneLock: (scene, run, activeSignal) => withDirectorClipJobLock(createDirectorClipJournal(project.id, scene.id).key, run, activeSignal),
             findArchived: async (scene, signal, previous) => {
               prepared = undefined;
-              const lookupArchive = createSceneArchiveLookup(assets, () => readArchive(project.id, signal),
+              const lookupArchive = createSceneArchiveLookup(assets, () => readArchive(project, signal),
                 (candidate, records) => findReviewedArchive(project.id, { ...reviewScene(scene), productionSignature: candidate }, records, signal), signal);
               const journal = createDirectorClipJournal(project.id, scene.id);
               const pending = journal.read();
@@ -1582,7 +1586,7 @@ export function FilmDirectorView({
                 throw new Error('Ein anderer Videoauftrag für diese Szene ist noch offen.');
               }
               // A different tab may already have archived the result.
-              const currentAssets = await readArchive(project.id, signal);
+              const currentAssets = await readArchive(project, signal);
               const archive = await findReviewedArchive(project.id, { ...reviewScene(scene), productionSignature: signature }, currentAssets, signal);
               if (archive) {
                 if (existing) journal.clear(signature);
@@ -1621,7 +1625,16 @@ export function FilmDirectorView({
               createDirectorClipJournal(project.id, scene.id).clear(signature);
               return archive;
             },
-          }, progress, signal).finally(() => voiceDecoder?.clear());
+          }, progress, signal).then(async clips => {
+            // Every previously reviewed slot must still exist before rendering.
+            await assertReviewedClipArchive(project.id, clips, await readArchive(project, signal), signal);
+            signal?.throwIfAborted();
+            return clips;
+          }).finally(() => voiceDecoder?.clear());
+        } : undefined,
+        confirmRenderedProject: strictClipRun ? async (project, clips, signal) => {
+          // Long exports may outlive another tab's project edits or clip deletion.
+          await assertReviewedClipArchive(project.id, clips, await readArchive(project, signal), signal);
         } : undefined,
         renderVideo: async (project, onRenderProgress, signal) => {
           deviceVoice?.dispose();

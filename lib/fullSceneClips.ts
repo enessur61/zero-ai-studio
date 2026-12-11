@@ -1,6 +1,7 @@
 import { acquireProjectVideoDecodeSource } from './projectVideoDecodeSource.ts';
 import { inspectVideoFrames } from './clipQuality.ts';
 import { productionArchiveId } from './productionSignature.ts';
+import { sameDirectorExportProject } from './directorExportResume.mjs';
 import { assertMeasuredLtxDuration, ltx23ClipDuration, type FullClipScene } from './fullSceneProduction.ts';
 export { MAX_LTX_SCENE_DURATION_SEC, ltx23ClipDuration, ltxSceneCut, assertClipCoversScene, prepareFullSceneClips, createSceneArchiveLookup, type FullClipScene, type ClipPreparationCounts } from './fullSceneProduction.ts';
 
@@ -72,6 +73,45 @@ export interface ArchivedSceneClip {
   projectId: string;
   sceneId: string;
   productionSignature?: string;
+}
+
+/** The archive list is also a revision check at the existing authenticated
+ * HTTP boundary. Missing proof or a changed project cannot authorize work. */
+export function assertClipArchiveRevision(expected: unknown, actual: unknown): void {
+  if (!sameDirectorExportProject(expected, actual)) {
+    throw new Error('Filmprojekt oder Freigaben wurden seit dem bestaetigten Schnitt veraendert. Episode neu oeffnen; kein neuer KI-Auftrag oder Export gestartet.');
+  }
+}
+
+/** A final archive list must still contain every individually reviewed clip.
+ * Do not substitute newer takes or regenerate after concurrent deletion. */
+export async function assertReviewedClipArchive(projectId: string, clips: ReadonlyMap<string, string>, assets: readonly ArchivedSceneClip[], signal?: AbortSignal): Promise<void> {
+  signal?.throwIfAborted();
+  const prefix = `/api/projects/${encodeURIComponent(projectId)}/videos/`;
+  const byId = new Map<string, ArchivedSceneClip[]>();
+  for (const asset of assets) {
+    if (!asset || typeof asset.id !== 'string') throw new Error('Ungueltige Archivliste. Kein Export gestartet.');
+    const group = byId.get(asset.id) ?? [];
+    group.push(asset);
+    byId.set(asset.id, group);
+  }
+  const used = new Set<string>();
+  for (const [sceneId, url] of clips) {
+    signal?.throwIfAborted();
+    const id = typeof url === 'string' && url.startsWith(prefix) ? url.slice(prefix.length) : '';
+    const rows = byId.get(id);
+    if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id) || used.has(id) || rows?.length !== 1 ||
+        rows[0].projectId !== projectId || rows[0].sceneId !== sceneId) {
+      throw new Error('Ein gepruefter KI-Clip fehlt oder ist nicht mehr eindeutig zugeordnet. Kein automatischer Ersatz oder Export gestartet.');
+    }
+    const signature = rows[0].productionSignature;
+    if (signature !== undefined && (typeof signature !== 'string' || !/^[a-f0-9]{64}$/.test(signature) ||
+        await productionArchiveId(projectId, sceneId, signature) !== id)) {
+      throw new Error('Widerspruechliche Produktionssignatur im geprueften Clip-Archiv. Kein Export gestartet.');
+    }
+    signal?.throwIfAborted();
+    used.add(id);
+  }
 }
 
 /** Exact signed IDs may have legacy metadata without an explicit signature.

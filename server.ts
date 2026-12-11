@@ -3684,12 +3684,16 @@ app.get('/api/projects/:id/scenes/:sceneId/video', asyncRoute(async (req, res) =
 }));
 
 app.get('/api/projects/:id/videos', asyncRoute(async (req, res) => {
+  const principal = getZeroPrincipal(res.locals);
+  if (!principal) return res.status(401).json({ error: 'Anmeldung erforderlich.' });
   const db = await loadDb();
-  if (!db.projects.some((item) => item.id === req.params.id)) {
-    return res.status(404).json({ error: 'Projekt nicht gefunden.' });
-  }
+  const project = resolveOwnedProject(db.projects, principal, req.params.id);
+  if (!project) return res.status(404).json({ error: 'Projekt nicht gefunden.' });
+  // Use the existing authenticated archive response instead of downloading all
+  // project media for every new clip. This is an observed revision, not a lock.
+  const projectRevision = { id: project.id, ownerId: project.ownerId, version: project.version, updatedAt: project.updatedAt };
   const assets = await getProjectVideoAssetStore().list(req.params.id, createZeroPrincipalHash());
-  return res.json({ assets, retention: 'manual-delete', maxClipBytes: MAX_PROJECT_VIDEO_BYTES, maxProjectBytes: MAX_PROJECT_VIDEO_STORAGE_BYTES, maxProjectClips: MAX_PROJECT_VIDEO_COUNT });
+  return res.json({ assets, projectRevision, retention: 'manual-delete', maxClipBytes: MAX_PROJECT_VIDEO_BYTES, maxProjectBytes: MAX_PROJECT_VIDEO_STORAGE_BYTES, maxProjectClips: MAX_PROJECT_VIDEO_COUNT });
 }));
 
 app.get('/api/projects/:id/videos/:assetId', asyncRoute(async (req, res) => {

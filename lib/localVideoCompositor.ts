@@ -13,7 +13,7 @@ import { castCaptionWindows } from './castCaptionWindows.mjs';
 import { castFrameVoice, type CastPlaybackClock } from './castTimeline.mjs';
 import { decodeCastPlayback } from './castPcmDecode.mjs';
 import { decodeMixedActorSource, mixedActorRouteId } from './mixedActorAudio.ts';
-import { castActorFrames, localCastActorId } from './castActorFrames.mjs';
+import { castActorFrames, localCastActorId, localCastMotionMode } from './castActorFrames.mjs';
 import { compileDialogueVisemes, dialogueVisemeAt, type DialogueVisemeTrack } from './dialogueVisemes.ts';
 import { compileEnsemble, ensembleSingleSpeaker, type EnsembleVoice } from './ensembleStage.mjs';
 import { resolveNarrativeAction } from './narrativeActionMotion.ts';
@@ -623,22 +623,24 @@ export async function renderTimelineVideo(
                 const captions=castCaptionWindows(castTimeline,voiceTiming,sc.speechTurns,timing.frameCount,fps);
                 if(captions)castCaptionsByScene.set(sceneIndex,captions);
               }
-              if (actorDialogue || ensembleSpeaker || (localCast&&castTimeline) || spokenCaption) {
+              if (actorDialogue || ensembleSpeaker || (localCast&&(castTimeline||sc.voiceover?.castTimeline!==undefined)) || spokenCaption) {
                 const exactRolePath=Boolean(localCast&&castTimeline);
                 const frames = speechMouthFrames(fittedBuffer, voiceTiming.durationSec, voiceTiming.playbackRate, fps, voiceTiming.sourceOffsetSec,!exactRolePath);
                 const roleFrames=exactRolePath&&castTimeline
-                  ? castActorFrames(castTimeline,voiceTiming,frames,fps,sc.characterIds??[],fittedBuffer):undefined;
+                  ? castActorFrames(castTimeline,voiceTiming,frames,fps,sc.characterIds??[],fittedBuffer,sc.speechTurns):undefined;
                 // Preserve the legacy caption/activity envelope and sole-speaker
                 // fallback. The role track has its own same-turn smoothing.
                 if(exactRolePath)smoothSpeechMouthFrames(frames,fps);
+                const motionMode=localCastMotionMode(localCast,sc.voiceover?.castTimeline!==undefined,Boolean(castTimeline&&roleFrames));
+                if (motionMode==='unverified') mediaWarnings.push(`„${sc.title}“: Rollenzeitdaten konnten nicht vollständig bestätigt werden. Ton bleibt erhalten; automatische Mundbewegungen werden nicht geschätzt.`);
                 if (singleCastActor&&roleFrames) voiceMouthByScene.set(sceneIndex,roleFrames);
-                else if (actorDialogue) voiceMouthByScene.set(sceneIndex, frames);
-                if (castTimeline&&roleFrames&&localCast) {
+                else if (actorDialogue&&motionMode==='legacy') voiceMouthByScene.set(sceneIndex, frames);
+                if (castTimeline&&roleFrames&&motionMode==='timed') {
                   ensembleMouthByScene.set(sceneIndex,{timeline:castTimeline,timing:voiceTiming,ids:sc.characterIds,frames:roleFrames,
                     directions:sc.speechTurns?.map(turn=>turn.performance??actorDirectionForLine(sc,turn.text)),
                     visemes:sc.speechTurns?.map(turn=>compileDialogueVisemes(turn.text))});
                 }
-                else if (ensembleSpeaker) ensembleMouthByScene.set(sceneIndex,{speakerId:ensembleSpeaker,frames});
+                else if (ensembleSpeaker&&motionMode==='legacy') ensembleMouthByScene.set(sceneIndex,{speakerId:ensembleSpeaker,frames});
                 if (spokenCaption) voiceActivityByScene.set(sceneIndex, frames);
               }
             }

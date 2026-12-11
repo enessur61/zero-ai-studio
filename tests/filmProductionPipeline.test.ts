@@ -994,3 +994,32 @@ test('legacy project without owner can receive its server-assigned owner during 
   });
   assert.equal(result.project.ownerId, 'assigned-owner');
 });
+
+test('post-render revision or archive failure releases the unpublished MP4 and never reports completion',async()=>{
+  const project={...makeProject([makeScene(1,8)]),ownerId:'owner'};
+  const clips=new Map([['scene-1','/api/projects/project-test/videos/archived']]);
+  for(const mode of ['stale','cancel','ok']){
+    const controller=new AbortController();
+    const blob=new Blob(['verified test MP4'],{type:'video/mp4'}),videoUrl=URL.createObjectURL(blob);
+    const events:string[]=[];
+    try{
+      const task=runAutonomousFilmProduction({
+        createDraft:async()=>({project}),saveProject:async(_id,scenes)=>({...project,scenes}),
+        prepareFullClips:async()=>clips,
+        renderVideo:async()=>{events.push('render');return {...makeVideo(8),blob,sizeBytes:blob.size,videoUrl,fullSceneClipsUsed:true};},
+        confirmRenderedProject:async(saved,confirmed)=>{
+          events.push('confirm');assert.equal(saved.ownerId,'owner');assert.deepEqual(confirmed,clips);assert.notEqual(confirmed,clips);
+          if(mode==='stale')throw Error('archive changed');
+          if(mode==='cancel')controller.abort();
+        },
+      },progress=>{if(progress.stage==='complete')events.push('complete');},controller.signal);
+      if(mode==='ok'){
+        assert.equal((await task).video.videoUrl,videoUrl);assert.deepEqual(events,['render','confirm','complete']);
+        assert.equal((await fetch(videoUrl)).ok,true);
+      }else{
+        await assert.rejects(task,mode==='stale'?/archive changed/:{name:'AbortError'});
+        assert.deepEqual(events,['render','confirm']);await assert.rejects(fetch(videoUrl));
+      }
+    }finally{URL.revokeObjectURL(videoUrl);}
+  }
+});

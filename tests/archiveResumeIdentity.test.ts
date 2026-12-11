@@ -1,6 +1,6 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { findCompleteArchivedClip, measureSceneClipUrl, prepareFullSceneClips } from '../lib/fullSceneClips.ts';
+import { findCompleteArchivedClip, measureSceneClipUrl, prepareFullSceneClips, assertClipArchiveRevision, assertReviewedClipArchive } from '../lib/fullSceneClips.ts';
 import { createDirectorClipJournal, assertNoUnresolvedClipReservations } from '../lib/directorClipJobs.ts';
 import { productionArchiveId } from '../lib/productionSignature.ts';
 
@@ -103,4 +103,27 @@ test('valid decoded metadata still supports reuse and known unsigned decode erro
   const invalid=fixture(v=>{v.error={code:3};});
   assert.equal(await findCompleteArchivedClip('p',legacy,[record],undefined,u=>measureSceneClipUrl(u,undefined,invalid.create)),undefined);
   assert.ok(invalid.video.released);
+});
+
+test('archive listing must confirm the same owned project revision before work', () => {
+  const revision = { id: 'p', ownerId: 'owner', version: 7, updatedAt: '2026-12-11T00:00:00Z' };
+  assert.doesNotThrow(() => assertClipArchiveRevision(revision, { ...revision }));
+  for (const other of [undefined, {}, { ...revision, version: 8 }, { ...revision, ownerId: 'other' }, { ...revision, updatedAt: 'changed' }, { ...revision, id: 'other' }]) {
+    assert.throws(() => assertClipArchiveRevision(revision, other), /kein neuer KI-Auftrag/);
+  }
+  assert.throws(() => assertClipArchiveRevision({ ...revision, ownerId: undefined }, { ...revision, ownerId: undefined }), /kein neuer KI-Auftrag/);
+});
+test('final strict export requires every original reviewed immutable clip, not another take', async () => {
+  const secondId = await productionArchiveId('p', 'second', 'c'.repeat(64));
+  const second = { id: secondId, projectId: 'p', sceneId: 'second' };
+  const clips = new Map([[scene.id, url], ['second', '/api/projects/p/videos/' + secondId]]);
+  await assertReviewedClipArchive('p', clips, [record, {...second, productionSignature:'c'.repeat(64)}]);
+  for (const assets of [[record], [record, { ...second, projectId: 'other' }], [record, { ...second, sceneId: scene.id }], [record, second, second]]) {
+    await assert.rejects(() => assertReviewedClipArchive('p', clips, assets), /fehlt oder ist nicht mehr eindeutig/);
+  }
+  await assert.rejects(() => assertReviewedClipArchive('p', new Map([[scene.id, url], ['second', url]]), [record, second]), /fehlt oder ist nicht mehr eindeutig/);
+  await assert.rejects(() => assertReviewedClipArchive('p', new Map([[scene.id, 'blob:clip']]), [record]), /fehlt oder ist nicht mehr eindeutig/);
+  await assert.rejects(() => assertReviewedClipArchive('p', clips, [record, {...second,productionSignature:'d'.repeat(64)}]), /Produktionssignatur/);
+  const controller = new AbortController(); controller.abort();
+  await assert.rejects(() => assertReviewedClipArchive('p', clips, [record,second],controller.signal), {name:'AbortError'});
 });
