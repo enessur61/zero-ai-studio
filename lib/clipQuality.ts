@@ -1,4 +1,4 @@
-import { acquireProjectVideoDecodeSource } from './projectVideoDecodeSource.ts';
+import { acquireProjectVideoDecodeSource, type ClipByteIdentity } from './projectVideoDecodeSource.ts';
 import { hasActorDialogue, legacyActorDialogueForArchive } from './cinematicMotion.ts';
 import { actorDirectionForLine, actorMotionDirection, isNarratorDirection } from './narratorDirection.ts';
 import { CAST_VOICE_MODEL, castSpeechSignature, sceneSpeechText, type SceneSpeech } from './sceneSpeech.ts';
@@ -30,9 +30,10 @@ export async function inspectVideoFrames(
   createVideo = () => document.createElement('video'),
   untilSec = Infinity,
   sample?: (video: HTMLVideoElement) => void,
+  expected?: ClipByteIdentity,
 ): Promise<Pick<ClipQualityReport, 'duration' | 'width' | 'height'>> {
   signal?.throwIfAborted();
-  const source = await acquireProjectVideoDecodeSource(url, signal);
+  const source = await acquireProjectVideoDecodeSource(url, signal, undefined, expected);
   const deadline = AbortSignal.timeout(15000);
   const active = signal ? AbortSignal.any([signal, deadline]) : deadline;
   let video: HTMLVideoElement;
@@ -107,6 +108,7 @@ export async function inspectGeneratedClip(blob: Blob, signal?: AbortSignal, cre
 export async function inspectArchivedClipQuality(
   url: string, cutDurationSec: number, signal?: AbortSignal,
   createVideo?: () => HTMLVideoElement, createCanvas = () => document.createElement('canvas'),
+  expected?: ClipByteIdentity,
 ): Promise<Pick<ClipQualityReport, 'duration' | 'width' | 'height'> & { motion?: Pick<ClipQualityReport, 'meanFrameDifference' | 'nearStatic'> }> {
   signal?.throwIfAborted();
   if (!Number.isFinite(cutDurationSec) || cutDurationSec <= 0) throw new RangeError('Ungültige Schnittdauer.');
@@ -125,7 +127,7 @@ export async function inspectArchivedClipQuality(
         ctx.drawImage(video, 0, 0, 48, 48);
         frames.push(ctx.getImageData(0, 0, 48, 48).data);
       } catch { ctx = null; frames.length = 0; }
-    });
+    }, expected);
     signal?.throwIfAborted();
     if (ctx) {
       try { return { ...metrics, motion: inspectClipSamples(frames) }; }

@@ -2,6 +2,7 @@ import { validZeroGpuResultPath } from '../src/zero/core/mediaContracts.ts';
 import type { DirectorClipModel } from './directorModelRouter.ts';
 import { productionArchiveId } from './productionSignature.ts';
 import { signedArchiveIdentity, type ArchivedSceneClip } from './fullSceneClips.ts';
+import { requireClipByteIdentity, ProjectVideoIntegrityError, type ClipByteIdentity } from './projectVideoDecodeSource.ts';
 
 type JobStore = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
 export type DirectorClipJob = {
@@ -112,6 +113,33 @@ export function assertStartedClipTimeline(expected: readonly {id:string;duration
   if(expected.length!==saved.length||expected.some((scene,index)=>scene.id!==saved[index]?.id||scene.durationSec!==saved[index]?.durationSec)) {
     throw new Error('Die gespeicherten Schnittgrenzen eines begonnenen KI-Films wurden verändert. Episode neu öffnen; kein neuer Videoauftrag gestartet.');
   }
+}
+
+/** Only a completed, identified journal result can supply original bytes for
+ * a damaged signed archive. No model selection or submission callback exists. */
+export async function repairPendingDirectorClip(
+  job: DirectorClipJob | undefined, signature: string, expected: ClipByteIdentity,
+  io: {
+    confirm(job: DirectorClipJob, proof: ClipByteIdentity, signal?: AbortSignal): Promise<void>;
+    readResult(job: DirectorClipJob, signal?: AbortSignal): Promise<Blob>;
+    repair(blob: Blob, proof: ClipByteIdentity, signal?: AbortSignal): Promise<void>;
+  }, signal?: AbortSignal,
+): Promise<void> {
+  signal?.throwIfAborted();
+  if (!job || !isSignature(signature) || job.signature !== signature || !isDirectorClipEndpoint(job.model, job.endpoint) ||
+      !isZeroGpuEventId(job.eventId) || !validZeroGpuResultPath(job.resultPath)) {
+    throw new ProjectVideoIntegrityError('Kein eindeutig abgeschlossenes Originalergebnis verfügbar. Keine Reparatur oder Neuerzeugung.');
+  }
+  const exactJob = Object.freeze({ ...job });
+  const proof = requireClipByteIdentity(expected);
+  await io.confirm(exactJob, proof, signal);
+  signal?.throwIfAborted();
+  const result = await io.readResult(exactJob, signal);
+  signal?.throwIfAborted();
+  await io.confirm(exactJob, proof, signal);
+  signal?.throwIfAborted();
+  await io.repair(result, proof, signal);
+  signal?.throwIfAborted();
 }
 
 export { withDirectorClipJobLock } from '../src/zero/kernel/productionLock.ts';

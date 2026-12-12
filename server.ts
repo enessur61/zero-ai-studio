@@ -42,7 +42,7 @@ import { buildStorySupervisorAiPrompt, parseStorySupervisorAiResponse } from './
 import { emptyContinuityState } from './src/types/continuity.ts';
 import { parseBase64DataUrl } from './server/mediaUtils.ts';
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
-import { MAX_PROJECT_VIDEO_BYTES, MAX_PROJECT_VIDEO_COUNT, MAX_PROJECT_VIDEO_STORAGE_BYTES, createProjectVideoAssetStore, ProjectVideoLimitError, ProjectVideoProjectNotFoundError, ProjectVideoStreamCapacityError, isValidProjectVideoPayload } from './server/projectVideoStore.ts';
+import { MAX_PROJECT_VIDEO_BYTES, MAX_PROJECT_VIDEO_COUNT, MAX_PROJECT_VIDEO_STORAGE_BYTES, createProjectVideoAssetStore, ProjectVideoLimitError, ProjectVideoIntegrityConflictError, ProjectVideoProjectNotFoundError, ProjectVideoStreamCapacityError, isValidProjectVideoPayload } from './server/projectVideoStore.ts';
 import path from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
@@ -3741,6 +3741,10 @@ app.put(
     if (productionSignature !== undefined && (jobId || !/^[a-f0-9]{64}$/.test(productionSignature))) {
       return res.status(400).json({ error: 'Ungültige Produktionssignatur für den Szenenclip.' });
     }
+    const repairSha256 = req.get('X-Zero-Repair-Sha256');
+    if (repairSha256 !== undefined && (!productionSignature || !/^[a-f0-9]{64}$/.test(repairSha256))) {
+      return res.status(400).json({ error: 'Ungültiger Archiv-Reparaturnachweis.' });
+    }
     const source = req.get('X-Zero-Video-Source');
     if (source !== undefined && source !== 'ltx' && source !== 'import') {
       return res.status(400).json({ error: 'Ungültige Quelle für den Szenenclip.' });
@@ -3754,6 +3758,7 @@ app.put(
         principalHash: createZeroPrincipalHash(),
         jobId,
         productionSignature,
+        repairSha256,
         contentType: contentType as 'video/mp4' | 'video/webm',
         payload: req.body,
         isProjectActive: async () => {
@@ -3769,6 +3774,7 @@ app.put(
       return res.json({ ok: true, serverPersisted: true, asset });
     } catch (error) {
       if (error instanceof ProjectVideoProjectNotFoundError) return res.status(404).json({ error: 'Projekt nicht gefunden.' });
+      if (error instanceof ProjectVideoIntegrityConflictError) return res.status(409).json({ error: error.message });
       if (error instanceof ProjectVideoLimitError) return res.status(413).json({ error: error.message });
       if (error instanceof Error && /Invalid|Wan job/.test(error.message)) return res.status(400).json({ error: error.message });
       throw error;

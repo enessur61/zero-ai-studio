@@ -83,7 +83,7 @@ test('cancelling an unacknowledged archive PUT releases a late response and neve
   const started = new Promise<void>(resolve => { entered = resolve; });
   const pending = importSceneClip('p/1', 's/2', clip(), controller.signal, async () => {
     calls++;
-    return new Promise(resolve => { deliver = resolve; entered(); });
+    return new Promise<Response>(resolve => { deliver = resolve; entered(); });
   });
   await within(started);
   controller.abort();
@@ -121,4 +121,25 @@ test('a signed archive still requires the exact durable archive identity', async
   }, signature);
   assert.equal(result.id, id);
   await assert.rejects(importSceneClip('p/1', 's/2', clip(), controller.signal, async () => ok(), signature), /Archivierung/);
+});
+
+test('explicit signed repair uploads only exact original bytes and validates the acknowledgement', async () => {
+  const {productionArchiveId}=await import('../lib/productionSignature.ts');
+  const file=clip(); const signature='a'.repeat(64);
+  const hash=Buffer.from(await crypto.subtle.digest('SHA-256',await file.arrayBuffer())).toString('hex');
+  const proof={sha256:hash,sizeBytes:file.size,contentType:'video/mp4' as const};
+  const id=await productionArchiveId('p/1','s/2',signature);
+  let requests=0;
+  const fetcher:typeof fetch=async (_url,init)=>{
+    requests++;assert.equal(new Headers(init?.headers).get('X-Zero-Repair-Sha256'),hash);
+    assert.equal(new Headers(init?.headers).get('X-Zero-Production-Signature'),signature);
+    assert.equal(init?.body,file);
+    return ok({id,sha256:hash});
+  };
+  const result=await importSceneClip('p/1','s/2',file,undefined,fetcher,signature,'ltx',proof);
+  assert.equal(result.sha256,hash);
+  await assert.rejects(importSceneClip('p/1','s/2',file,undefined,fetcher,signature,'ltx',{...proof,sha256:'b'.repeat(64)}),{name:'ProjectVideoIntegrityError'});
+  await assert.rejects(importSceneClip('p/1','s/2',file,undefined,fetcher,undefined,'ltx',proof),{name:'ProjectVideoIntegrityError'});
+  assert.equal(requests,1);
+  await assert.rejects(importSceneClip('p/1','s/2',file,undefined,async()=>ok({id,sha256:'b'.repeat(64)}),signature,'ltx',proof),{name:'ProjectVideoIntegrityError'});
 });

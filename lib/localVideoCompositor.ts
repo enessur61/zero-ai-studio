@@ -1,4 +1,4 @@
-import { acquireProjectVideoDecodeSource, isImmutableProjectVideoArchive, type ProjectVideoDecodeSource } from './projectVideoDecodeSource.ts';
+import { acquireProjectVideoDecodeSource, isImmutableProjectVideoArchive, type ProjectVideoDecodeSource, type ClipByteIdentity, requireClipByteIdentity } from './projectVideoDecodeSource.ts';
 import type { ExportRecoveryOptions, StoredMp4 } from './videoExportCheckpoint.ts';
 import { paintLocalShot, singleSceneCharacterKey } from './localShotComposition.mjs';
 import { compileLocalEdit, focusedCover, localTransitionKind, localRhythmFrames, drawLocalTransition, type LocalFocus } from './localSceneEdit.mjs';
@@ -60,6 +60,8 @@ export interface VideoRenderOptions {
   requireSceneVoiceovers?: boolean;
   requireMp4?: boolean;
   requireFullSceneClips?: boolean;
+  /** Strict Director pins the exact reviewed bytes for every archive URL. */
+  reviewedClipBytes?: ReadonlyMap<string, ClipByteIdentity>;
   /** Explicit image montage: a missing still must never become a storyboard. */
   requireSceneStills?: boolean;
   /** Strict Director mixed actor route: keep the reference and film voice clocks identical. */
@@ -137,8 +139,8 @@ function loadImage(src: string, signal?: AbortSignal): Promise<HTMLImageElement>
 }
 
 const videoDecodeSources = new WeakMap<HTMLVideoElement, ProjectVideoDecodeSource>();
-async function loadVideo(src: string, signal?: AbortSignal): Promise<HTMLVideoElement> {
-  const source = await acquireProjectVideoDecodeSource(src, signal);
+async function loadVideo(src: string, signal?: AbortSignal, expected?: ClipByteIdentity): Promise<HTMLVideoElement> {
+  const source = await acquireProjectVideoDecodeSource(src, signal, undefined, expected);
   return new Promise((resolve, reject) => {
     let video: HTMLVideoElement;
     try { video = document.createElement('video'); } catch (error) { source.release(); reject(error); return; }
@@ -391,6 +393,7 @@ export async function renderTimelineVideo(
   const preserveSceneTiming = options.requireFullSceneClips || options.preserveSceneTiming;
   const renderScenes = normalizeSceneDurationsForRender(scenes, preserveSceneTiming);
   if (options.requireFullSceneClips && renderScenes.some(scene => !scene.videoUrl)) throw new Error('Vollständiger Clip-Modus benötigt einen Videoclip für jede Szene.');
+  const reviewedClipBytes = options.reviewedClipBytes ? new Map(renderScenes.map(scene => [scene.videoUrl!, requireClipByteIdentity(options.reviewedClipBytes!.get(scene.videoUrl!))])) : undefined;
   if (options.requireSceneStills && renderScenes.some(scene => !scene.imageUrl || scene.videoUrl)) throw new Error('Die Bildmontage benötigt ein bestätigtes Bild für jeden Schnitt.');
   if (!renderScenes.length) {
     throw new Error('Keine Szenen zum Rendern vorhanden.');
@@ -994,7 +997,7 @@ export async function renderTimelineVideo(
             mediaWarnings.push(`„${scene.title}“: Lokale technische Farbkorrektur nicht angewendet; Originalbild bleibt erhalten (${status === 'budget' ? 'Bildgröße/Exportbudget' : 'Canvas nicht verfügbar'}).`);
           }
         }), renderSignal, releaseImage) : null,
-      video: videoUrl ? createSceneMediaPreload(localSignal => loadVideo(videoUrl, localSignal), renderSignal, releaseVideo) : null,
+      video: videoUrl ? createSceneMediaPreload(localSignal => loadVideo(videoUrl, localSignal, reviewedClipBytes?.get(videoUrl)), renderSignal, releaseVideo) : null,
     });
   };
 

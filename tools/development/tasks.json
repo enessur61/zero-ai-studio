@@ -729,6 +729,7 @@
         "server.ts",
         "server/store.ts",
         "server/persistence.ts",
+        "server/persistenceErrors.ts",
         "server/versionedZipBackup.ts",
         "components/SettingsView.tsx",
         "tests/externalZipImport.postgres.integration.test.mjs",

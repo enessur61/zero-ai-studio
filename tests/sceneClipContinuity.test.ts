@@ -275,3 +275,11 @@ test('continuation rejects ambiguous scene IDs and malformed cast identities', (
   assert.equal(precedingClipForContinuity([a, { ...b, characterIds: ['elias', '   '] }], 'b', 'p', new Map()), undefined);
   assert.equal(precedingClipForContinuity([a, { ...b, characterIds: ['elias', 'elias'] }], 'b', 'p', new Map()), url);
 });
+
+test('a changed reviewed frame must not fall back to another portrait and change the production signature', async () => {
+  const {ProjectVideoIntegrityError}=await import('../lib/projectVideoDecodeSource.ts');
+  const previous={...a,durationSec:8,imageUrl:'data:image/jpeg;base64,AAAA'};
+  const next={...b,durationSec:8,imageUrl:'data:image/jpeg;base64,BBBB'};
+  await assert.rejects(prepareDirectorClipReference([previous,next],next,'p',new Map([['a',url]]),[],undefined,
+    async()=>{throw new ProjectVideoIntegrityError();},async()=>assert.fail('replacement reference must not be fetched')),{name:'ProjectVideoIntegrityError'});
+});

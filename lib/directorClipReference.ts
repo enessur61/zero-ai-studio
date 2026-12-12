@@ -1,3 +1,4 @@
+import { ProjectVideoIntegrityError } from './projectVideoDecodeSource.ts';
 import { captureContinuationFrame, precedingClipForContinuity, precedingContinuityScene, precedingReviewedCastFrame, type ContinuityScene } from './sceneClipContinuity.ts';
 import type { CharacterProfile } from '../types/zero.ts';
 import { awaitProviderResponse, discardProviderResponse, readProviderMedia } from '../src/zero/core/providerStream.ts';
@@ -172,6 +173,7 @@ export async function prepareDirectorClipReference(
       return { image, continuesShot: true };
     } catch (error) {
       signal?.throwIfAborted();
+      if (error instanceof ProjectVideoIntegrityError) throw error;
       if (!localImage) {
         // Only a prior clip that passed the exact existing continuity check
         // may authorize its own saved image as a last-resort local reference.

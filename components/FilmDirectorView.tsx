@@ -1,3 +1,5 @@
+import { requireClipByteIdentity, sameClipByteIdentity, ProjectVideoIntegrityError, ProjectVideoCorruptPayloadError, type ClipByteIdentity } from '../lib/projectVideoDecodeSource.ts';
+import { captureContinuationFrame } from '../lib/sceneClipContinuity.ts';
 import { prepareDeferredDirectorImages } from '../lib/deferredDirectorImages.ts';
 import { assertAuthoredFilmPlan } from '../lib/authoredScenePlan.ts';
 import { DATA_FILM_EXAMPLE, isDataFilmIdea, parseDataFilmIdea } from '../lib/dataFilm.mjs';
@@ -47,7 +49,7 @@ import { projectService } from '../lib/services/projectService.ts';
 import { prepareFullSceneClips, createSceneArchiveLookup, findCompleteArchivedClip, assertClipArchiveRevision, assertReviewedClipArchive, ltx23ClipDuration, ltxSceneCut, type ArchivedSceneClip, type FullClipScene } from '../lib/fullSceneClips.ts';
 import { prepareDirectorPerformancePrompt, inspectGeneratedClip, inspectArchivedClipQuality } from '../lib/clipQuality.ts';
 import { createProductionVoiceDecoder, directorAudioAllowed, reviewDirectorVoiceTimeline } from '../lib/directorVoiceTools.ts';
-import { assertNoUnresolvedClipReservations, assertStartedClipTimeline, createDirectorClipJournal, withDirectorClipJobLock } from '../lib/directorClipJobs.ts';
+import { assertNoUnresolvedClipReservations, assertStartedClipTimeline, createDirectorClipJournal, withDirectorClipJobLock, repairPendingDirectorClip } from '../lib/directorClipJobs.ts';
 import { checkZeroGpuAvailability, generateZeroGpuVideo, resumeDirectorZeroGpuVideo } from '../lib/zeroGpuVideo.ts';
 import { buildDirectorModelPrompt, assertDirectorMotionPlan, directorLipSyncIntent, mayUseSeparateDialogueTrack, resolveDirectorAudioContract, routeDirectorClip } from '../lib/directorModelRouter.ts';
 import { createDirectorClipToolSelector } from '../src/zero/intelligence/directorClipTool.ts';
@@ -927,9 +929,35 @@ export function FilmDirectorView({
         if (!Array.isArray(assets)) throw new Error('Das Clip-Archiv konnte nicht geprüft werden.');
         return assets;
       };
-      const findReviewedArchive = (projectId: string, scene: FullClipScene & { productionSignature: string }, assets: readonly ArchivedSceneClip[], signal?: AbortSignal) =>
-        findCompleteArchivedClip(projectId, scene, assets, signal, async (url, activeSignal) => {
-          const quality = await inspectArchivedClipQuality(url, scene.durationSec, activeSignal);
+      // Per-run, bounded byte proofs only; no retained video blobs or extra archive downloads.
+      const reviewedClipBytes = new Map<string, ClipByteIdentity>();
+      const repairAttempted = new Set<string>();
+      const captureReviewedFrame = async (url: string, duration: number, signal?: AbortSignal) => {
+        const proof = requireClipByteIdentity(reviewedClipBytes.get(url));
+        try { return await captureContinuationFrame(url, signal, undefined, undefined, duration, true, proof); }
+        catch (error) {
+          signal?.throwIfAborted();
+          throw new ProjectVideoIntegrityError('Geprüfte Figurenreferenz nicht mehr lesbar. Keine automatische Neuerzeugung.', { cause: error });
+        }
+      };
+      const findReviewedArchive = (projectId: string, scene: FullClipScene & { productionSignature: string }, assets: readonly ArchivedSceneClip[], signal?: AbortSignal,
+        repair?: (url: string, proof: ClipByteIdentity, signal?: AbortSignal) => Promise<void>) =>
+        findCompleteArchivedClip(projectId, scene, assets, signal, async (url, activeSignal, asset) => {
+          const proof = requireClipByteIdentity(asset);
+          if (assets.filter(row => row.id === asset?.id).length !== 1) throw new ProjectVideoIntegrityError();
+          const previousProof = reviewedClipBytes.get(url);
+          if (previousProof && !sameClipByteIdentity(previousProof, proof)) throw new ProjectVideoIntegrityError();
+          const inspect = () => inspectArchivedClipQuality(url, scene.durationSec, activeSignal, undefined, undefined, proof);
+          let quality: Awaited<ReturnType<typeof inspectArchivedClipQuality>>;
+          try { quality = await inspect(); }
+          catch (error) {
+            activeSignal?.throwIfAborted();
+            if (!(error instanceof ProjectVideoCorruptPayloadError) || !repair || repairAttempted.has(url)) throw error;
+            repairAttempted.add(url);
+            await repair(url, proof, activeSignal);
+            activeSignal?.throwIfAborted();
+            quality = await inspect();
+          }
           activeSignal?.throwIfAborted();
           if (quality.duration + 1e-6 >= scene.durationSec && isCurrentProduction()) {
             const message = !quality.motion
@@ -939,6 +967,7 @@ export function FilmDirectorView({
                 : undefined;
             if (message) recordProductionWarning(message);
           }
+          if (quality.duration + 1e-6 >= scene.durationSec) reviewedClipBytes.set(url, proof);
           return quality.duration;
         });
       let geminiReadiness: Promise<void> | undefined;
@@ -1454,11 +1483,30 @@ export function FilmDirectorView({
             withSceneLock: (scene, run, activeSignal) => withDirectorClipJobLock(createDirectorClipJournal(project.id, scene.id).key, run, activeSignal),
             findArchived: async (scene, signal, previous) => {
               prepared = undefined;
-              const lookupArchive = createSceneArchiveLookup(assets, () => readArchive(project, signal),
-                (candidate, records) => findReviewedArchive(project.id, { ...reviewScene(scene), productionSignature: candidate }, records, signal), signal);
               const journal = createDirectorClipJournal(project.id, scene.id);
               const pending = journal.read();
               const prior = previous ?? new Map<string, string>();
+              // Only the two exact pending-input matches below enable repair.
+              // Ordinary archive lookup cannot trigger retrieval of a GPU result.
+              let pendingRepairApproved = false;
+              const lookupArchive = createSceneArchiveLookup(assets, () => readArchive(project, signal),
+                (candidate, records) => findReviewedArchive(project.id, { ...reviewScene(scene), productionSignature: candidate }, records, signal,
+                  pendingRepairApproved && pending?.signature === candidate ? async (url, proof, activeSignal) => {
+                    await repairPendingDirectorClip(pending, candidate, proof, {
+                      confirm: async (job, expected, confirmSignal) => {
+                        const current = journal.read();
+                        if (!current || current.signature !== job.signature || current.model !== job.model || current.endpoint !== job.endpoint ||
+                            current.eventId !== job.eventId || current.resultPath !== job.resultPath) throw new ProjectVideoIntegrityError();
+                        const currentAssets = await readArchive(project, confirmSignal);
+                        await assertReviewedClipArchive(project.id, prior, currentAssets, confirmSignal, reviewedClipBytes);
+                        await assertReviewedClipArchive(project.id, new Map([[scene.id, url]]), currentAssets, confirmSignal, new Map([[url, expected]]));
+                      },
+                      readResult: (job, readSignal) => resumeDirectorZeroGpuVideo(job, readSignal),
+                      repair: async (blob, expected, repairSignal) => {
+                        await importSceneClip(project.id, scene.id, blob, repairSignal, fetch, candidate, 'ltx', expected);
+                      },
+                    }, activeSignal);
+                  } : undefined), signal);
               const cut = cutFor(scene);
               const { requestSec: durationSec, legacyRequestSec } = cut;
               const savedSceneClip = assets.some(asset => asset.projectId === project.id && asset.sceneId === scene.id);
@@ -1491,6 +1539,7 @@ export function FilmDirectorView({
                   pending.signature, current, identify, historical, signal,
                 );
                 if (input) {
+                  pendingRepairApproved = true;
                   const archive = await lookupArchive([pending.signature]);
                   reportUnreferenced(Boolean(archive));
                   if (archive) {
@@ -1504,9 +1553,10 @@ export function FilmDirectorView({
               let reference: ClipReference = {};
               if (sendClipReferences) {
                 try {
-                  reference = await prepareDirectorClipReference(project.scenes, scene, project.id, prior, productionCharacters, signal);
+                  reference = await prepareDirectorClipReference(project.scenes, scene, project.id, prior, productionCharacters, signal, captureReviewedFrame);
                 } catch (error) {
                   signal?.throwIfAborted();
+                  if (error instanceof ProjectVideoIntegrityError) throw error;
                   if (!pending && mayRecoverUnreferencedCast) {
                     const archive = await findUnreferencedArchive();
                     if (archive) return archive;
@@ -1528,7 +1578,7 @@ export function FilmDirectorView({
               let castCutImage: Promise<Blob | undefined> | undefined;
               const withCastCut = async (candidate: ClipInput | undefined): Promise<ClipInput | undefined> => {
                 if (!sendClipReferences || !candidate || candidate.image || candidate.model !== 'ltx23') return undefined;
-                castCutImage ??= captureDirectorCastCutReference(project.scenes, scene.id, project.id, prior, signal);
+                castCutImage ??= captureDirectorCastCutReference(project.scenes, scene.id, project.id, prior, signal, captureReviewedFrame);
                 const image = await castCutImage;
                 if (!image) return undefined;
                 const { prompt, warning } = buildDirectorModelPrompt(scene, true, false);
@@ -1545,6 +1595,7 @@ export function FilmDirectorView({
                     async () => withCastCut(await historicalFor(pending.model)), signal);
                 }
                 if (!input) throw new Error(`„${scene.title}“: Die Eingaben wurden seit dem Videoauftrag geändert. Kein neuer Auftrag gestartet.`);
+                pendingRepairApproved = true;
                 const archive = await lookupArchive([pending.signature]);
                 if (archive) {
                   journal.clear(pending.signature);
@@ -1571,7 +1622,7 @@ export function FilmDirectorView({
               prepared = { sceneId: scene.id, signature: selected.signature, input: selected.input };
               return selected.archive;
             },
-            generate: async (scene, _duration, _previous, signal) => {
+            generate: async (scene, _duration, previous, signal) => {
               if (prepared?.sceneId !== scene.id) throw new Error('Produktionssignatur der Szene fehlt.');
               const { input, signature, resumeOnly } = prepared;
               const journal = createDirectorClipJournal(project.id, scene.id);
@@ -1587,6 +1638,7 @@ export function FilmDirectorView({
               }
               // A different tab may already have archived the result.
               const currentAssets = await readArchive(project, signal);
+              await assertReviewedClipArchive(project.id, previous, currentAssets, signal, reviewedClipBytes);
               const archive = await findReviewedArchive(project.id, { ...reviewScene(scene), productionSignature: signature }, currentAssets, signal);
               if (archive) {
                 if (existing) journal.clear(signature);
@@ -1627,14 +1679,14 @@ export function FilmDirectorView({
             },
           }, progress, signal).then(async clips => {
             // Every previously reviewed slot must still exist before rendering.
-            await assertReviewedClipArchive(project.id, clips, await readArchive(project, signal), signal);
+            await assertReviewedClipArchive(project.id, clips, await readArchive(project, signal), signal, reviewedClipBytes);
             signal?.throwIfAborted();
             return clips;
           }).finally(() => voiceDecoder?.clear());
         } : undefined,
         confirmRenderedProject: strictClipRun ? async (project, clips, signal) => {
           // Long exports may outlive another tab's project edits or clip deletion.
-          await assertReviewedClipArchive(project.id, clips, await readArchive(project, signal), signal);
+          await assertReviewedClipArchive(project.id, clips, await readArchive(project, signal), signal, reviewedClipBytes);
         } : undefined,
         renderVideo: async (project, onRenderProgress, signal) => {
           deviceVoice?.dispose();
@@ -1650,6 +1702,7 @@ export function FilmDirectorView({
           requireSceneVoiceovers: useVoice,
           requireMp4: true,
           requireFullSceneClips: strictClipRun,
+          reviewedClipBytes: strictClipRun ? reviewedClipBytes : undefined,
           requiredMixedActorLipSync: strictClipRun && renderIdea !== undefined && directorLipSyncIntent(renderIdea) === 'required',
           preserveSceneTiming: reuseArchivedClips,
           allowOwnServerCpuMp4: !localFinish && allowOwnServerCpuMp4,

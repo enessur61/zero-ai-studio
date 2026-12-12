@@ -1,4 +1,4 @@
-import { acquireProjectVideoDecodeSource } from './projectVideoDecodeSource.ts';
+import { acquireProjectVideoDecodeSource, requireClipByteIdentity, sameClipByteIdentity, ProjectVideoIntegrityError, type ClipByteIdentity } from './projectVideoDecodeSource.ts';
 import { inspectVideoFrames } from './clipQuality.ts';
 import { productionArchiveId } from './productionSignature.ts';
 import { sameDirectorExportProject } from './directorExportResume.mjs';
@@ -73,6 +73,9 @@ export interface ArchivedSceneClip {
   projectId: string;
   sceneId: string;
   productionSignature?: string;
+  sha256?: string;
+  sizeBytes?: number;
+  contentType?: string;
 }
 
 /** The archive list is also a revision check at the existing authenticated
@@ -85,7 +88,7 @@ export function assertClipArchiveRevision(expected: unknown, actual: unknown): v
 
 /** A final archive list must still contain every individually reviewed clip.
  * Do not substitute newer takes or regenerate after concurrent deletion. */
-export async function assertReviewedClipArchive(projectId: string, clips: ReadonlyMap<string, string>, assets: readonly ArchivedSceneClip[], signal?: AbortSignal): Promise<void> {
+export async function assertReviewedClipArchive(projectId: string, clips: ReadonlyMap<string, string>, assets: readonly ArchivedSceneClip[], signal?: AbortSignal, reviewedBytes?: ReadonlyMap<string, ClipByteIdentity>): Promise<void> {
   signal?.throwIfAborted();
   const prefix = `/api/projects/${encodeURIComponent(projectId)}/videos/`;
   const byId = new Map<string, ArchivedSceneClip[]>();
@@ -108,6 +111,10 @@ export async function assertReviewedClipArchive(projectId: string, clips: Readon
     if (signature !== undefined && (typeof signature !== 'string' || !/^[a-f0-9]{64}$/.test(signature) ||
         await productionArchiveId(projectId, sceneId, signature) !== id)) {
       throw new Error('Widerspruechliche Produktionssignatur im geprueften Clip-Archiv. Kein Export gestartet.');
+    }
+    if (reviewedBytes) {
+      const proof = requireClipByteIdentity(reviewedBytes.get(url));
+      if (!sameClipByteIdentity(proof, requireClipByteIdentity(rows[0]))) throw new ProjectVideoIntegrityError();
     }
     signal?.throwIfAborted();
     used.add(id);
@@ -132,7 +139,7 @@ export async function findCompleteArchivedClip(
   scene: FullClipScene,
   assets: readonly ArchivedSceneClip[],
   signal?: AbortSignal,
-  measure?: typeof measureSceneClipUrl,
+  measure?: (url: string, signal?: AbortSignal, asset?: ArchivedSceneClip) => Promise<number>,
 ): Promise<string | undefined> {
   // The archive endpoint returns newest first. Immutable asset URLs keep the
   // validated clip stable even if a newer one is uploaded to the scene.
@@ -152,7 +159,7 @@ export async function findCompleteArchivedClip(
     const url = `/api/projects/${encodeURIComponent(projectId)}/videos/${asset.id}`;
     try {
       const duration = measure
-        ? await measure(url, signal)
+        ? await measure(url, signal, asset)
         : signedId
           ? (await inspectVideoFrames(url, signal, undefined, scene.durationSec)).duration
           : await measureSceneClipUrl(url, signal);

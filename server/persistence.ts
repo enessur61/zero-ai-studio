@@ -1,5 +1,7 @@
 import { createHash } from 'node:crypto';
 import { Pool } from 'pg';
+import { PersistentStateConflictError } from './persistenceErrors.ts';
+export { PersistentStateConflictError } from './persistenceErrors.ts';
 
 export const POSTGRES_POOL_MAX = 5;
 
@@ -68,21 +70,6 @@ function canonicalVideoSnapshot(assets: ProjectVideoBackupEntry[]): string {
   return JSON.stringify(normalized);
 }
 
-export class PersistentStateConflictError extends Error {
-  readonly expectedRevision: number;
-  readonly actualRevision: number | null;
-
-  constructor(expectedRevision: number, actualRevision: number | null) {
-    super(
-      actualRevision === null
-        ? 'Der gespeicherte ZERO-Datenstand wurde zwischenzeitlich entfernt. Bitte erneut laden.'
-        : `Der ZERO-Datenstand wurde parallel geändert (erwartet Revision ${expectedRevision}, aktuell ${actualRevision}). Bitte erneut laden und den Vorgang wiederholen.`
-    );
-    this.name = 'PersistentStateConflictError';
-    this.expectedRevision = expectedRevision;
-    this.actualRevision = actualRevision;
-  }
-}
 
 /**
  * A state store bound to one PostgreSQL pool. Exported so integration tests can

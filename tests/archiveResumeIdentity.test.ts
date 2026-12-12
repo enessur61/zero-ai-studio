@@ -127,3 +127,59 @@ test('final strict export requires every original reviewed immutable clip, not a
   const controller = new AbortController(); controller.abort();
   await assert.rejects(() => assertReviewedClipArchive('p', clips, [record,second],controller.signal), {name:'AbortError'});
 });
+
+test('final archive confirmation rejects a different byte identity even for the same signed clip', async () => {
+  const identity = {sha256:hash,sizeBytes:payload.length,contentType:'video/mp4' as const};
+  const row = {...record,...identity};
+  const clips = new Map([[scene.id,url]]);
+  const proofs = new Map([[url,identity]]);
+  await assertReviewedClipArchive('p',clips,[row],undefined,proofs);
+  for(const changed of [{...row,sha256:'b'.repeat(64)}, {...row,sizeBytes:payload.length+1}, {...row,contentType:'video/webm'}, record]) {
+    await assert.rejects(assertReviewedClipArchive('p',clips,[changed],undefined,proofs),{name:'ProjectVideoIntegrityError'});
+  }
+  await assert.rejects(assertReviewedClipArchive('p',clips,[row],undefined,new Map()),{name:'ProjectVideoIntegrityError'});
+});
+
+test('ordered resume keeps intact slots and only requests missing clips; a changed prior proof blocks the next request', async () => {
+  const identity={sha256:hash,sizeBytes:payload.length,contentType:'video/mp4' as const};
+  const row={...record,...identity};
+  const next={id:'next',title:'Next',durationSec:8,productionSignature:'c'.repeat(64)};
+  const nextId=await productionArchiveId('p',next.id,next.productionSignature);
+  const nextUrl='/api/projects/p/videos/'+nextId;
+  for(const changed of [false,true]) {
+    const proofs=new Map<string,typeof identity>();
+    let generated=0;
+    const run=prepareFullSceneClips([scene,next],{
+      findArchived:s=>findCompleteArchivedClip('p',s,[row],undefined,async(u,_signal,asset)=>{
+        assert.equal(asset,row); proofs.set(u,identity); return 8;
+      }),
+      generate:async(s,_duration,previous)=>{
+        await assertReviewedClipArchive('p',previous,[changed?{...row,sha256:'d'.repeat(64)}:row],undefined,proofs);
+        assert.equal(s.id,next.id); generated++; return new Blob(['fixture']);
+      },measure:async()=>8,archive:async()=>nextUrl,
+    });
+    if(changed) {await assert.rejects(run,{name:'ProjectVideoIntegrityError'});assert.equal(generated,0);}
+    else {assert.deepEqual([...await run],[[scene.id,url],[next.id,nextUrl]]);assert.equal(generated,1);}
+  }
+});
+
+test('repair of a damaged signed archive can use only a confirmed completed journal result', async () => {
+  const {repairPendingDirectorClip}=await import('../lib/directorClipJobs.ts');
+  const proof={sha256:hash,sizeBytes:payload.length,contentType:'video/mp4' as const};
+  const job={signature,model:'ltx23' as const,endpoint:'/generate_video',eventId:'accepted',resultPath:'/gradio_api/file=/tmp/clip.mp4'};
+  const calls:string[]=[];
+  const blob=new Blob([payload],{type:'video/mp4'});
+  const io={confirm:async()=>{calls.push('confirm');},readResult:async()=>{calls.push('read');return blob;},repair:async(value:Blob)=>{assert.equal(value,blob);calls.push('repair');}};
+  for(const bad of [undefined,{...job,resultPath:undefined},{...job,eventId:undefined},{...job,signature:'b'.repeat(64)},{...job,resultPath:'https://other.invalid/file=clip.mp4'}]) {
+    await assert.rejects(repairPendingDirectorClip(bad,signature,proof,io),{name:'ProjectVideoIntegrityError'});
+  }
+  assert.deepEqual(calls,[]);
+  await repairPendingDirectorClip(job,signature,proof,io);
+  assert.deepEqual(calls,['confirm','read','confirm','repair']);
+  calls.length=0;let confirms=0;
+  await assert.rejects(repairPendingDirectorClip(job,signature,proof,{...io,confirm:async()=>{if(++confirms===2)throw Error('archive changed');}}),/archive changed/);
+  assert.deepEqual(calls,['read']);
+  calls.length=0; const c=new AbortController();
+  await assert.rejects(repairPendingDirectorClip(job,signature,proof,{...io,readResult:async()=>{c.abort();return blob;}},c.signal),{name:'AbortError'});
+  assert.deepEqual(calls,['confirm']);
+});
