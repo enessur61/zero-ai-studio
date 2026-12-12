@@ -13,6 +13,7 @@ import { prepareProductionVoiceovers } from './filmVoicePreparation.ts';
 import { ltx23ClipDuration, MAX_LTX_SCENE_DURATION_SEC, type ClipPreparationCounts } from './fullSceneClips.ts';
 import type { FilmScene, StudioProject } from '../src/types/zero.ts';
 import type { VideoRenderResult } from './localVideoCompositor.ts';
+import { readSourceAudioProvenance, type SourceAudioProvenance } from './directorExportResume.mjs';
 
 export const FILM_PRODUCTION_MAX_DURATION_SEC = MAX_PRODUCTION_SECONDS;
 export const FILM_PRODUCTION_DEFAULT_DURATION_SEC = 80;
@@ -32,6 +33,8 @@ export interface FilmProductionPipelineServices {
     preserveClipTiming?: boolean;
     /** A verified completed source cut is being rebuilt without new media. */
     exactArchivedRecovery?: boolean;
+    /** Verified historical source-audio manifest for a read-only rebuild. */
+    exactSourceAudio?: SourceAudioProvenance;
   }>;
   voiceWorkKey?(scene: FilmScene): string | undefined;
   generateVoiceover?(scene: FilmScene, signal?: AbortSignal): Promise<{ audioDataUrl: string; modelUsed?: string; castTimeline?: CastTimeline }>;
@@ -109,6 +112,10 @@ export async function runAutonomousFilmProduction(
   if (exactArchivedRecovery && (!services.prepareFullClips || !services.confirmRenderedProject || !services.resumeSavedProject ||
       !project.ownerId || !['Schnittbereit','Exportiert'].includes(project.status))) {
     throw new Error('Gesicherter Schnitt kann nicht ohne bestaetigte Archiv- und Projektgrenzen wiederhergestellt werden.');
+  }
+  const exactSourceAudio = readSourceAudioProvenance(draft.exactSourceAudio, project.id);
+  if (draft.exactSourceAudio !== undefined && (!exactArchivedRecovery || !exactSourceAudio)) {
+    throw new Error('Gesicherte Tonspur-Provenienz passt nicht zum Archivauftrag. Kein automatischer Neuauftrag.');
   }
   const preserveProject = Boolean(services.preserveProject || exactArchivedRecovery);
   const expectedProjectIdentity = productionProjectIdentity(project);
@@ -384,6 +391,10 @@ export async function runAutonomousFilmProduction(
       video = await services.renderVideo(storyboardProject, reportRenderProgress, signal);
     }
     renderedVideo = video;
+    if (exactSourceAudio && (JSON.stringify(readSourceAudioProvenance(video.sourceAudioProvenance, expectedProjectId)) !== JSON.stringify(exactSourceAudio) ||
+        ((exactSourceAudio.voices.length > 0 || exactSourceAudio.music) && !video.hasAudioTrack))) {
+      throw new Error('Wiederhergestellter Schnitt hat keinen passenden Tonspur-Nachweis. Kein Export freigegeben.');
+    }
     if (strict && video.fullSceneClipsUsed !== true) throw new Error('Vollständige Clip-Wiedergabe wurde vom Renderer nicht bestätigt. Kein KI-Clip-Export freigegeben.');
     if (services.requireVoiceover && !video.hasAudioTrack) throw new Error('Der MP4-Export enthält keine Sprecher-Tonspur.');
     throwIfAborted(signal);

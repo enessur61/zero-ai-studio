@@ -48,7 +48,8 @@ import { videoAudioGains, videoAudioTiming, fitDecodedVoiceTiming, hasUsableVoic
 import { duckSceneSound, musicGainEnvelope, sceneSoundDialogueEnvelope, scheduleMusicGain, type GainPoint, type VoiceSpan } from './videoAudioEnvelope.ts';
 import { createMixPeakReader, masterAudioHeadroom } from './masterAudioHeadroom.ts';
 import { assertClipCoversScene, captureSourceClipProvenance } from './fullSceneClips.ts';
-import { readSourceClipProvenance, type SourceClipProvenance } from './directorExportResume.mjs';
+import { readSourceClipProvenance, readSourceAudioProvenance, type SourceClipProvenance, type SourceAudioProvenance } from './directorExportResume.mjs';
+import { createSourceAudioReview } from './sourceAudioProvenance.ts';
 
 export interface VideoRenderOptions {
   scenes: FilmScene[];
@@ -64,6 +65,9 @@ export interface VideoRenderOptions {
   /** Strict Director pins the exact reviewed bytes for every archive URL. */
   reviewedClipBytes?: ReadonlyMap<string, ClipByteIdentity>;
   reviewedClipProjectId?: string;
+  /** Scope source audio proof to the confirmed project; exact rebuild pins it. */
+  audioProvenanceProjectId?: string;
+  expectedSourceAudio?: SourceAudioProvenance;
   /** Explicit image montage: a missing still must never become a storyboard. */
   requireSceneStills?: boolean;
   /** Strict Director mixed actor route: keep the reference and film voice clocks identical. */
@@ -98,6 +102,7 @@ export interface VideoRenderResult {
   mp4Recovery?: ExportRecoveryOptions;
   /** Historical source-byte proof for the complete strict cut. */
   sourceClipProvenance?: SourceClipProvenance;
+  sourceAudioProvenance?: SourceAudioProvenance;
 }
 
 function abortError(message = 'Videoexport wurde abgebrochen.'): DOMException {
@@ -346,7 +351,8 @@ export async function restoreTimelineVideo(stored: StoredMp4, signal?: AbortSign
       sizeBytes: blob.size, hasAudioTrack: tracks.hasAudioTrack, audioTrackMetadataVerified: true,
       videoDecodeVerified: true, audioPlaybackVerified: false, browserAudioTrackDetected: decoded.audioTrackDetected,
       fullSceneClipsUsed: manifest.fullSceneClipsUsed, subtitleSrt: manifest.subtitleSrt, mp4Recovery: recovery,
-      sourceClipProvenance: readSourceClipProvenance(manifest.sourceClipProvenance, manifest.project.id, manifest.durationSec) };
+      sourceClipProvenance: readSourceClipProvenance(manifest.sourceClipProvenance, manifest.project.id, manifest.durationSec),
+      sourceAudioProvenance: readSourceAudioProvenance(manifest.sourceAudioProvenance, manifest.project.id) };
   } catch (error) {
     URL.revokeObjectURL(decoded.videoUrl);
     throw error;
@@ -396,7 +402,13 @@ export async function renderTimelineVideo(
   };
   throwIfAborted();
   const preserveSceneTiming = options.requireFullSceneClips || options.preserveSceneTiming;
-  const renderScenes = normalizeSceneDurationsForRender(scenes, preserveSceneTiming).map(scene => ({...scene}));
+  const renderScenes = normalizeSceneDurationsForRender(scenes, preserveSceneTiming).map(scene => ({...scene,
+    ...(options.audioProvenanceProjectId ? { speechTurns: scene.speechTurns ? structuredClone(scene.speechTurns) : undefined,
+      voiceover: scene.voiceover ? structuredClone(scene.voiceover) : undefined } : {})}));
+  if (options.expectedSourceAudio && !options.audioProvenanceProjectId) throw new Error('Tonspur-Provenienz benötigt eine Projektzuordnung.');
+  const audioReview = options.audioProvenanceProjectId
+    ? createSourceAudioReview(options.audioProvenanceProjectId, renderScenes, includeSceneVoiceovers, audioUrl, options.expectedSourceAudio) : undefined;
+  let sourceAudioProvenance: SourceAudioProvenance | undefined;
   if (options.requireFullSceneClips && renderScenes.some(scene => !scene.videoUrl)) throw new Error('Vollständiger Clip-Modus benötigt einen Videoclip für jede Szene.');
   const reviewedClipBytes = options.reviewedClipBytes ? new Map(renderScenes.map(scene => [scene.videoUrl!, requireClipByteIdentity(options.reviewedClipBytes!.get(scene.videoUrl!))])) : undefined;
   if (reviewedClipBytes && (!options.requireFullSceneClips || !options.reviewedClipProjectId)) throw new Error('Quellclip-Nachweis benötigt einen vollständigen, eindeutig zugeordneten Schnitt.');
@@ -534,7 +546,9 @@ export async function renderTimelineVideo(
       const voiceGains: Array<{ param: AudioParam; timing: VideoAudioTiming; level: number; peak: number; direction?: NarratorDirection; correction?: GainPoint[] }> = [];
 
       if (audioUrl) {
-        const bgBuf = await decodeAudioFromUrl(audioCtx, audioUrl, renderSignal);
+        const source = audioReview ? await audioReview.readMusic(renderSignal) : undefined;
+        const bgBuf = source ? await awaitWithAbort(audioCtx.decodeAudioData(source.bytes.buffer), renderSignal)
+          : await decodeAudioFromUrl(audioCtx, audioUrl, renderSignal);
         backgroundPeak = measureMixPeak(bgBuf);
         const bgSource = audioCtx.createBufferSource();
         bgSource.buffer = bgBuf;
@@ -546,12 +560,19 @@ export async function renderTimelineVideo(
         backgroundGain = bgGain;
         bgSource.connect(bgGain).connect(dest);
         scheduledSources.push(bgSource);
+        if (source) audioReview!.acceptMusic(source.identity);
         hasAudioTrack = true;
       }
 
       if (hasVoiceovers) {
         const activeAudioCtx = audioCtx;
-        const voiceDecoder = createProductionVoiceDecoder((url, signal) => decodeAudioFromUrl(activeAudioCtx, url, signal));
+        let pinnedAudio: { url: string; bytes: Uint8Array<ArrayBuffer> } | undefined;
+        const voiceDecoder = createProductionVoiceDecoder(async (url, activeSignal) => {
+          if (!audioReview) return decodeAudioFromUrl(activeAudioCtx, url, activeSignal);
+          if (!pinnedAudio || pinnedAudio.url !== url) throw new Error('Tonspur passt nicht zur geprüften Aufnahme.');
+          activeSignal?.throwIfAborted();
+          return await awaitWithAbort(activeAudioCtx.decodeAudioData(pinnedAudio.bytes.buffer), activeSignal);
+        });
         for (let sceneIndex = 0; sceneIndex < renderScenes.length; sceneIndex++) {
           const sc = renderScenes[sceneIndex];
           const timing = framePlan[sceneIndex];
@@ -566,17 +587,25 @@ export async function renderTimelineVideo(
               sc.voiceover.castSignature===castSpeechSignature(sc.speechTurns) && sc.voiceover.sourceText===spoken
               ? sc.voiceover.castTimeline:undefined;
             const mixedActor = mixedActorRouteId(sc, Boolean(options.requireFullSceneClips && options.requiredMixedActorLipSync));
-            const decoded = await loadOptionalSceneMedia(
-              async () => mixedActor
-                ? decodeMixedActorSource(activeAudioCtx,sc,voiceDecoder.decode,renderSignal)
-                : castMetadata && (localCast||spokenCaption)
-                ? decodeCastPlayback(activeAudioCtx,castMetadata,sc.speechTurns,voiceUrl,voiceDecoder.decode,localCast,renderSignal)
-                : {buffer:await voiceDecoder.decode(voiceUrl,renderSignal),timeline:undefined},
+            // Hash before decode; the canonical data URL also supplies the
+            // native cast PCM path. No second fetch can substitute other bytes.
+            let source: Awaited<ReturnType<NonNullable<typeof audioReview>['readVoice']>> | undefined;
+            const decoded = await loadOptionalSceneMedia(async () => {
+              source = audioReview ? await audioReview.readVoice(sc, renderSignal) : undefined;
+              pinnedAudio = source ? { url: voiceUrl, bytes: source.bytes } : undefined;
+              try {
+                return await (mixedActor
+                  ? decodeMixedActorSource(activeAudioCtx,sc,voiceDecoder.decode,renderSignal)
+                  : castMetadata && (localCast||spokenCaption)
+                  ? decodeCastPlayback(activeAudioCtx,castMetadata,sc.speechTurns,voiceUrl,voiceDecoder.decode,localCast,renderSignal)
+                  : (async () => ({buffer:await voiceDecoder.decode(voiceUrl,renderSignal),timeline:undefined}))());
+              } finally { pinnedAudio = undefined; }
+            },
               renderSignal,
               () => mediaWarnings.push(`Sprecheraufnahme „${sc.title}“ konnte nicht dekodiert werden – diese Szene bleibt ohne Sprecher-Audio.`),
             );
             if (!decoded) {
-              if (options.requireSceneVoiceovers) throw new Error(`Die Sprecheraufnahme für „${sc.title}“ konnte nicht geöffnet werden.`);
+              if (options.requireSceneVoiceovers || options.expectedSourceAudio) throw new Error(`Die Sprecheraufnahme für „${sc.title}“ konnte nicht geöffnet werden.`);
               continue;
             }
             throwIfAborted();
@@ -656,6 +685,7 @@ export async function renderTimelineVideo(
               }
             }
             scheduledSources.push(voiceSource);
+            if (source) audioReview!.acceptVoice(source.identity);
             if (voiceTiming.truncatedSourceSec > 0.05) {
               mediaWarnings.push(`Sprecheraufnahme „${sc.title}“ bleibt trotz begrenzter Beschleunigung zu lang: ${voiceTiming.truncatedSourceSec.toFixed(1)} Sekunden Originalaudio werden gekürzt.`);
             }
@@ -725,6 +755,7 @@ export async function renderTimelineVideo(
         }
       }
 
+      sourceAudioProvenance = audioReview?.finish();
       const mixGains = videoAudioGains(backgroundGain !== null, voiceGains.length > 0);
       if (backgroundGain) backgroundAutomation = { param: backgroundGain.gain, peak: backgroundPeak, points: musicGainEnvelope(renderDuration, voiceSpans) };
       for (const voiceGain of voiceGains) voiceAutomation.push({ param: voiceGain.param, peak: voiceGain.peak,
@@ -765,6 +796,8 @@ export async function renderTimelineVideo(
     }
   }
 
+  if (!audioUrl && !hasVoiceovers && !hasSceneSounds) sourceAudioProvenance = audioReview?.finish();
+  if (audioReview && !sourceAudioProvenance) mediaWarnings.push('Tonspur-Provenienz unvollständig; kein vollständiger Audio-Quellnachweis gespeichert.');
   let finalStream: MediaStream;
   try { finalStream = new MediaStream(combinedTracks); }
   catch (error) {
@@ -1392,6 +1425,7 @@ export async function renderTimelineVideo(
         mediaWarnings,
         ...(options.requireFullSceneClips ? { fullSceneClipsUsed: true } : {}),
         ...(sourceClipProvenance ? { sourceClipProvenance } : {}),
+        ...(sourceAudioProvenance ? { sourceAudioProvenance } : {}),
         subtitleSrt: videoSubtitlesToSrt(subtitleCues, fps),
         ...(actualMimeType === 'video/mp4' ? { mp4Recovery: { width, height, allowRecorderLeadIn, useVideoPresentationEnd: videoPresentationEndSec !== undefined } } : {}),
       };

@@ -170,3 +170,32 @@ test('a damaged MP4 body cannot bypass the saved source check or reach the decod
   assert.deepEqual(f.calls,['read','confirm','sources',...(!sourceChanged?['decode-failure']:[])]);
  }
 });
+
+const sourceAudioProvenance={format:1,projectId:project.id,includeVoices:true,voices:[{sceneId:'scene-0',sha256:'c'.repeat(64),sizeBytes:12,speechSha256:'d'.repeat(64)}],music:{sha256:'e'.repeat(64),sizeBytes:42}};
+const audioManifest={...provenManifest,sourceAudioProvenance};
+test('audio proof is bound to the same ordered cut and the decoded audio track',()=>{
+ assert.equal(matchesDirectorResume(audioManifest,project,intent,80,true),true);
+ for(const sourceAudioProvenance of [null,{...audioManifest.sourceAudioProvenance,projectId:'other'},
+   {...audioManifest.sourceAudioProvenance,voices:[{...audioManifest.sourceAudioProvenance.voices[0],sceneId:'unknown'}]},
+   {...audioManifest.sourceAudioProvenance,voices:[{...audioManifest.sourceAudioProvenance.voices[0],speechSha256:'bad'}]},
+   {...audioManifest.sourceAudioProvenance,includeVoices:false}]){
+  assert.equal(matchesDirectorResume({...audioManifest,sourceAudioProvenance},project,intent,80,true),false);
+ }
+ assert.equal(matchesDirectorResume({...audioManifest,hasAudioTrack:false},project,intent,80,false),false);
+ assert.equal(matchesDirectorResume({...audioManifest,sourceClipProvenance:undefined},project,intent,80,true),false);
+});
+test('audio conflicts or missing confirmation prevent publishing and regeneration, even with an unreadable MP4',async()=>{
+ for(const damaged of [false,true])for(const missingAdapter of [false,true]){
+  const f=fixture({read:async()=>({manifest:structuredClone(audioManifest),...(damaged?{mediaUnavailable:true}:{})}),confirmSourceClips:async()=>{}});
+  if(!missingAdapter)f.io.confirmSourceAudio=async()=>{throw Error('audio changed');};
+  await assert.rejects(recoverDirectorExport(project,intent,80,true,f.io),/audio changed|Tonspur-Prüfung/);
+  assert.equal(f.calls.includes('decode-failure'),false);
+  assert.equal(f.calls.includes('release:blob:restored'),!damaged);
+ }
+});
+test('recovery retains an independent copy of the exact source audio proof for the rebuild',async()=>{
+ const stored={manifest:structuredClone(audioManifest),mediaUnavailable:true};let recovery;
+ const f=fixture({read:async()=>stored,confirmSourceClips:async()=>{},confirmSourceAudio:async(_project,proof)=>{assert.deepEqual(proof,sourceAudioProvenance);proof.voices[0].sha256='f'.repeat(64);},onDecodeFailure:value=>{recovery=value;}});
+ assert.equal(await recoverDirectorExport(project,intent,80,true,f.io),undefined);
+ assert.deepEqual(recovery.sourceAudioProvenance,sourceAudioProvenance);
+});

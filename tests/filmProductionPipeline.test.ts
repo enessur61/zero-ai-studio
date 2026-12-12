@@ -1045,3 +1045,29 @@ test('exact completed-cut recovery is read-only and refuses voice substitution',
   await assert.rejects(runAutonomousFilmProduction({...services,confirmRenderedProject:undefined}),/bestaetigte Archiv/);
   assert.deepEqual([reviewed,rendered,confirmed],[1,1,1]);
 });
+
+test('exact recovery agent rejects a renderer that omits or changes the saved audio proof before publication', async()=>{
+  const scene={...makeScene(1,8),audioDataUrl:'data:audio/wav;base64,AAAA'};
+  const project={...makeProject([scene]),ownerId:'owner',status:'Exportiert' as const};
+  const exactSourceAudio={format:1 as const,projectId:project.id,includeVoices:true,voices:[{sceneId:scene.id,sha256:'a'.repeat(64),sizeBytes:3,speechSha256:'b'.repeat(64)}],music:null};
+  const clips=new Map([[scene.id,'/api/projects/project-test/videos/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa']]);
+  for(const mode of ['missing','changed','confirmed']){
+    const blob=new Blob(['verified test MP4'],{type:'video/mp4'}),videoUrl=URL.createObjectURL(blob);
+    const events:string[]=[];
+    try{
+      const task=runAutonomousFilmProduction({
+        createDraft:async()=>({project,exactArchivedRecovery:true,exactSourceAudio}),resumeSavedProject:true,requireVoiceover:true,
+        generateVoiceover:async()=>assert.fail('no synthesis'),saveProject:async()=>assert.fail('no write'),validateVoiceover:async()=>true,
+        prepareFullClips:async()=>clips,
+        renderVideo:async()=>({...makeVideo(8),blob,sizeBytes:blob.size,videoUrl,fullSceneClipsUsed:true,
+          sourceAudioProvenance:mode==='missing'?undefined:mode==='changed'?{...exactSourceAudio,voices:[{...exactSourceAudio.voices[0],sha256:'c'.repeat(64)}]}:exactSourceAudio}),
+        confirmRenderedProject:async()=>{events.push('confirm');},
+      },progress=>{if(progress.stage==='complete')events.push('complete');});
+      if(mode==='confirmed'){
+        assert.equal((await task).video.videoUrl,videoUrl); assert.deepEqual(events,['confirm','complete']);
+      }else{
+        await assert.rejects(task,/Tonspur-Nachweis/); assert.deepEqual(events,[]); await assert.rejects(fetch(videoUrl));
+      }
+    }finally{URL.revokeObjectURL(videoUrl);}
+  }
+});

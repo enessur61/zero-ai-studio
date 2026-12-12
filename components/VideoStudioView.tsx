@@ -1226,6 +1226,7 @@ export function VideoStudioView({ projects, activeProjectId, montageOpenRequest,
         burnSubtitles,
         audioUrl: effectiveAudioUrl ? describeBorrowedAudioSource(effectiveAudioUrl).url : undefined,
         includeSceneVoiceovers: includeVoiceovers,
+        audioProvenanceProjectId: projectId,
         requireMp4: true,
         allowOwnServerCpuMp4,
         signal: controller.signal,
@@ -1776,6 +1777,9 @@ export function VideoStudioView({ projects, activeProjectId, montageOpenRequest,
                   {(result.sizeBytes / (1024 * 1024)).toFixed(2)} MB
                 </span>
               </div>
+              {result.sourceAudioProvenance && <p className="text-xs text-slate-400">
+                Audio-Quellen geprüft: {result.sourceAudioProvenance.voices.length} Sprecheraufnahmen · {result.sourceAudioProvenance.music ? '1 Musikspur' : 'keine Musikspur'} (SHA-256).
+              </p>}
               {!!result.mediaWarnings?.length && (
                 <ul role="status" className="space-y-1 text-xs text-amber-300">
                   {result.mediaWarnings.map((warning, index) => <li key={index}>{warning}</li>)}

@@ -4,7 +4,8 @@ import { prepareDeferredDirectorImages } from '../lib/deferredDirectorImages.ts'
 import { assertAuthoredFilmPlan } from '../lib/authoredScenePlan.ts';
 import { DATA_FILM_EXAMPLE, isDataFilmIdea, parseDataFilmIdea } from '../lib/dataFilm.mjs';
 import { videoExportCheckpoint } from '../lib/videoExportCheckpoint.ts';
-import { directorResumeIntent, recoverDirectorExport, type SourceClipProvenance } from '../lib/directorExportResume.mjs';
+import { confirmSourceAudio } from '../lib/sourceAudioProvenance.ts';
+import { directorResumeIntent, recoverDirectorExport, type SourceClipProvenance, type SourceAudioProvenance } from '../lib/directorExportResume.mjs';
 import { createLazyReadinessCheck } from '../src/zero/core/lazyReadiness.ts';
 import { prepareDirectorClipIdentity, locateDirectorCutIdentity, resolveDirectorPendingCut, unreferencedDirectorCutInputs } from '../src/zero/memory/clipPromptIdentity.ts';
 import { checkDirectorRenderPrerequisites } from '../src/zero/evolution/exportReadiness.ts';
@@ -631,7 +632,8 @@ export function FilmDirectorView({
       setProductionWarnings([...(stored.manifest.directorResume?.warnings ?? ['Ältere oder alternative MP4-Sicherung: frühere Produktionswarnungen sind nicht vollständig gespeichert.']),
         ...(stored.manifest.fullSceneClipsUsed ? [stored.manifest.sourceClipProvenance
           ? `Historische MP4 mit ${stored.manifest.sourceClipProvenance.clips.length} gespeicherten Quellclip-Prüfsummen; heutige Quellclips wurden nicht erneut geprüft.`
-          : 'Historische MP4 ohne gespeicherte Quellclip-Prüfsummen.'] : [])]);
+          : 'Historische MP4 ohne gespeicherte Quellclip-Prüfsummen.'] : []),
+        ...(stored.manifest.sourceAudioProvenance ? ['Historische Sprach- und Musik-Prüfsummen vorhanden; heutige Audioquellen wurden nicht erneut geprüft.'] : [])]);
       setProductionVideoProjectId(project.id);
       setDownloadFallbackAvailable(false);
       setPausedProduction(previous => previous?.projectId === project.id ? null : previous);
@@ -810,7 +812,7 @@ export function FilmDirectorView({
         await verifyNewQuota(model, active);
       }, verifiedNewVideoContracts, signal);
     let optionalAudioRoute: OptionalAudioRoute | undefined;
-    let exactSourceRecovery: {project: {id:string;ownerId?:string;version:number;updatedAt:string}; proof: SourceClipProvenance} | undefined;
+    let exactSourceRecovery: {project: {id:string;ownerId?:string;version:number;updatedAt:string}; proof: SourceClipProvenance; audioProof?: SourceAudioProvenance} | undefined;
     const recordProductionWarning = (message: string) => {
       if (!isCurrentProduction() || abortController.signal.aborted || directorRunWarnings.has(message)) return;
       directorRunWarnings.add(message);
@@ -856,11 +858,15 @@ export function FilmDirectorView({
                   throw new Error('Quellclip-Archiv stimmt nicht mit der gespeicherten MP4 überein oder ist nicht prüfbar. Ist die historische MP4 intakt, kann sie separat wiederhergestellt werden. Kein automatischer Neuauftrag.', {cause:error});
                 }
               },
+              confirmSourceAudio: async (project, proof, activeSignal) => {
+                await confirmSourceAudio(project.id, project.scenes, useVoice,
+                  mixProjectMusic ? suggestProjectMusic(project.assets ?? [], '', false) : undefined, proof, activeSignal);
+              },
               release:url=>URL.revokeObjectURL(url),
               onDecodeFailure:recovery=>{
                 if (recovery) {
                   const {id,ownerId,version,updatedAt}=recovery.project;
-                  exactSourceRecovery={project:{id,ownerId,version,updatedAt},proof:recovery.sourceClipProvenance};
+                  exactSourceRecovery={project:{id,ownerId,version,updatedAt},proof:recovery.sourceClipProvenance,audioProof:recovery.sourceAudioProvenance};
                   for(const warning of recovery.warnings) recordProductionWarning(warning);
                 }
                 if (!renderPrerequisiteError) recordProductionWarning(recovery
@@ -873,7 +879,8 @@ export function FilmDirectorView({
               setDownloadFallbackAvailable(false);
               setProductionVideo(restored.video);
               setProductionWarnings([...restored.warnings, ...(strictClipRun && !restored.sourceClipProvenance
-                ? ['Ältere MP4 ohne gespeicherte Quellclip-Prüfsummen; nur die fertige Datei wurde erneut geprüft.'] : [])]);
+                ? ['Ältere MP4 ohne gespeicherte Quellclip-Prüfsummen; nur die fertige Datei wurde erneut geprüft.'] : []), ...(strictClipRun && !restored.sourceAudioProvenance
+                ? ['Ältere MP4 ohne gespeicherte Sprach- und Musik-Prüfsummen.'] : [])]);
               setProductionVideoProjectId(restored.project.id);
               setPausedProduction(null);
               setProductionExportMessage(strictClipRun
@@ -1181,7 +1188,7 @@ export function FilmDirectorView({
               productionAssets=project.assets ?? [];
               checkpointProject=project;
               draftVersion=project.version;
-              return {project, preserveClipTiming:true, exactArchivedRecovery:true};
+              return {project, preserveClipTiming:true, exactArchivedRecovery:true, exactSourceAudio:exactSourceRecovery.audioProof};
             }
             if (strictClipRun && project.directorInput?.idea) assertAuthoredFilmPlan(project.directorInput.idea, project.scenes, project.targetDurationSec, 10);
             // Role synthesis occurs inside createDraft, before the outer film
@@ -1752,6 +1759,8 @@ export function FilmDirectorView({
           requireFullSceneClips: strictClipRun,
           reviewedClipBytes: strictClipRun ? reviewedClipBytes : undefined,
           reviewedClipProjectId: strictClipRun ? project.id : undefined,
+          audioProvenanceProjectId: strictClipRun ? project.id : undefined,
+          expectedSourceAudio: exactSourceRecovery?.audioProof,
           requiredMixedActorLipSync: strictClipRun && renderIdea !== undefined && directorLipSyncIntent(renderIdea) === 'required',
           preserveSceneTiming: reuseArchivedClips,
           allowOwnServerCpuMp4: !localFinish && allowOwnServerCpuMp4,

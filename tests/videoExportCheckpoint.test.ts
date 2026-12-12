@@ -475,3 +475,39 @@ test('legacy damaged bodies and unreadable source headers do not become provenan
   f.file=new Blob([original.slice(0,4),new Uint8Array(32),original.slice(36)]);
   assert.equal(await store.readForResume(project),undefined);
 });
+
+function fixtureAudioProof() {
+  return {format:1 as const,projectId:project.id,includeVoices:true,voices:[{sceneId:'scene-0',sha256:'c'.repeat(64),sizeBytes:10,speechSha256:'d'.repeat(64)}],music:{sha256:'e'.repeat(64),sizeBytes:20}};
+}
+test('source audio and role identity persists on reload and prevents a same-revision proof downgrade or change',async()=>{
+  const f=fixture(), store=createVideoExportCheckpointStore(async()=>f.root);
+  const sourceClipProvenance=fixtureProvenance(), sourceAudioProvenance=fixtureAudioProof(), expected=structuredClone(sourceAudioProvenance);
+  const saved=store.save(project,{...video,sourceClipProvenance,sourceAudioProvenance},undefined,strictResume);
+  sourceAudioProvenance.voices[0].sha256='f'.repeat(64);
+  assert.equal(await saved,true);
+  const reload=createVideoExportCheckpointStore(async()=>f.root);
+  assert.deepEqual((await reload.read(project))?.manifest.sourceAudioProvenance,expected);
+  const original=f.file;
+  assert.equal(await reload.save(project,{...video,sourceClipProvenance},undefined,strictResume),false);
+  assert.equal(await reload.save(project,{...video,sourceClipProvenance,sourceAudioProvenance},undefined,strictResume),false);
+  assert.equal(await reload.save(project,{...video,sourceAudioProvenance:expected},undefined,strictResume),false);
+  assert.equal(f.file,original);
+  f.file=f.file!.slice(0,-1);
+  const damaged=await reload.readForResume(project);assert.ok(damaged&&'mediaUnavailable' in damaged);
+  assert.deepEqual(damaged.manifest.sourceAudioProvenance,expected);
+  assert.equal(await reload.save(project,{...video,sourceClipProvenance,sourceAudioProvenance:expected},undefined,strictResume),true);
+});
+test('hashed but invalid audio manifest is not treated as an automatic resume miss',async()=>{
+  const f=fixture(),store=createVideoExportCheckpointStore(async()=>f.root);
+  assert.equal(await store.save(project,{...video,sourceClipProvenance:fixtureProvenance(),sourceAudioProvenance:fixtureAudioProof()},undefined,strictResume),true);
+  const original=f.file!, length=new DataView(await original.slice(0,4).arrayBuffer()).getUint32(0), manifest=JSON.parse(await original.slice(36,36+length).text());
+  manifest.sourceAudioProvenance.voices[0].sceneId='wrong-slot';
+  const header=new TextEncoder().encode(JSON.stringify(manifest)),prefix=new Uint8Array(36);
+  new DataView(prefix.buffer).setUint32(0,header.length);prefix.set(new Uint8Array(await crypto.subtle.digest('SHA-256',header)),4);
+  f.file=new Blob([prefix,header,original.slice(36+length)]);
+  assert.equal(await store.read(project),undefined);
+  await assert.rejects(store.readForResume(project),/Neuauftrag/);
+  const invalid=f.file;
+  assert.equal(await store.save(project,{...video,sourceClipProvenance:fixtureProvenance(),sourceAudioProvenance:fixtureAudioProof()},undefined,strictResume),false);
+  assert.equal(f.file,invalid);
+});
