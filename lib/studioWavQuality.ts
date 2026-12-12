@@ -3,13 +3,21 @@
 export async function inspectGeneratedStudioWav(blob: Blob, expected: {
   frames: number; channels: 1 | 2; sampleRate: number;
 }): Promise<{ peak: number; rms: number; durationSec: number }> {
+  if (blob.type !== 'audio/wav' || blob.size !== 44 + expected.frames * expected.channels * 2 || blob.size > 44 + 48000 * 60 * 4) throw new Error('Lokale WAV-Datei konnte technisch nicht bestätigt werden.');
+  return inspectGeneratedStudioWavBytes(new Uint8Array(await blob.arrayBuffer()), expected);
+}
+
+/** Same strict PCM validation for server-side persisted result bytes. */
+export function inspectGeneratedStudioWavBytes(data: Uint8Array, expected: {
+  frames: number; channels: 1 | 2; sampleRate: number;
+}): { peak: number; rms: number; durationSec: number } {
   const { frames, channels, sampleRate } = expected;
   const bytes = frames * channels * 2;
   const fail = () => new Error('Lokale WAV-Datei konnte technisch nicht bestätigt werden.');
   if (!Number.isSafeInteger(frames) || frames < 1 || (channels !== 1 && channels !== 2) ||
       !Number.isInteger(sampleRate) || sampleRate < 8000 || sampleRate > 48000 ||
-      frames > sampleRate * 60 || blob.type !== 'audio/wav' || blob.size !== 44 + bytes) throw fail();
-  const v = new DataView(await blob.arrayBuffer());
+      frames > sampleRate * 60 || data.byteLength !== 44 + bytes) throw fail();
+  const v = new DataView(data.buffer, data.byteOffset, data.byteLength);
   const tag = (offset: number, value: string) => [...value].every((c, i) => v.getUint8(offset + i) === c.charCodeAt(0));
   if (!tag(0, 'RIFF') || !tag(8, 'WAVE') || !tag(12, 'fmt ') || !tag(36, 'data') ||
       v.getUint32(4, true) !== 36 + bytes || v.getUint32(16, true) !== 16 ||

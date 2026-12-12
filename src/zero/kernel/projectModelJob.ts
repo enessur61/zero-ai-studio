@@ -1,3 +1,5 @@
+import { GEMINI_CAST_TTS_MODEL } from '../../../lib/sceneSpeech.ts';
+import { inspectStudioSpeechWav } from '../../../server/studioSpeechWav.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import { inspectFluxJpeg } from '../../../server/fluxImage.ts';
 import { MAX_STUDIO_MODEL_IMAGE_BYTES } from '../studio/projectModelCommand.ts';
@@ -6,7 +8,7 @@ import { projectImageSource } from '../studio/projectImageDelivery.ts';
 import { STUDIO_MODEL_KIND, STUDIO_MODEL_RESULT_HEADER, readStudioModelCommand, readStudioModelResult } from '../studio/projectModelCommand.ts';
 
 const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
-const modelPattern = /^(?:cloudflare-glm-4\.7-flash|cloudflare-moondream-3\.1-9b-a2b|flux-1-schnell-free|opencode\/[a-z0-9.-]{1,128})$/u;
+const modelPattern = /^(?:cloudflare-glm-4\.7-flash|cloudflare-moondream-3\.1-9b-a2b|flux-1-schnell-free|gemini-3\.8-flash-lite-tts|opencode\/[a-z0-9.-]{1,128})$/u;
 export function modelJobInput(project: StudioProject, query: unknown) {
   const command = readStudioModelCommand(query);
   if (!command || !project.ownerId) return;
@@ -21,7 +23,7 @@ export type ModelJobInput = NonNullable<ReturnType<typeof modelJobInput>>;
 export function isModelJob(run: AutomationRun) { return run.execution?.kind === STUDIO_MODEL_KIND; }
 export function modelJobClaimed(run: AutomationRun) { return isModelJob(run) && run.status === 'läuft'; }
 function matchingModel(mode: ModelJobInput['command']['mode'], modelId: string) {
-  return modelPattern.test(modelId) && (mode === 'image' ? modelId === 'flux-1-schnell-free' : mode === 'vision' ? modelId === 'cloudflare-moondream-3.1-9b-a2b' : modelId !== 'cloudflare-moondream-3.1-9b-a2b' && modelId !== 'flux-1-schnell-free');
+  return modelPattern.test(modelId) && (mode === 'speech' ? modelId === GEMINI_CAST_TTS_MODEL : mode === 'image' ? modelId === 'flux-1-schnell-free' : mode === 'vision' ? modelId === 'cloudflare-moondream-3.1-9b-a2b' : modelId !== 'cloudflare-moondream-3.1-9b-a2b' && modelId !== 'flux-1-schnell-free' && modelId !== GEMINI_CAST_TTS_MODEL);
 }
 export function makeModelClaim(project: StudioProject, input: ModelJobInput, query: string, modelId: string, now: string): AutomationRun | undefined {
   if (!project.ownerId || !matchingModel(input.command.mode, modelId) || !Number.isSafeInteger(project.version) || project.version < 1 || !Number.isFinite(Date.parse(project.updatedAt))) return;
@@ -55,7 +57,9 @@ function resultDigest(run: AutomationRun, artifact: AutomationArtifact) {
   return digest([STUDIO_MODEL_KIND, run.id, run.execution!.modelPlanDigest, run.execution!.modelClaimToken, run.steps[0].modelId, artifact.format, artifact.text]);
 }
 export type StudioJournalStatus = 'FAILED' | 'SUCCEEDED' | 'UNKNOWN' | 'RESERVED' | 'NOT_FOUND';
-export type StudioModelResult = { modelId: string; text: string; imageDataUrl?: undefined } | { modelId: string; imageDataUrl: string; text?: undefined };
+export type StudioModelResult = { modelId: string; text: string; imageDataUrl?: undefined; audioDataUrl?: undefined }
+  | { modelId: string; imageDataUrl: string; text?: undefined; audioDataUrl?: undefined }
+  | { modelId: string; audioDataUrl: string; text?: undefined; imageDataUrl?: undefined };
 function validImageBytes(encoded: string): boolean {
   if (typeof encoded !== 'string' || encoded.length > Math.ceil(MAX_STUDIO_MODEL_IMAGE_BYTES / 3) * 4) return false;
   try {
@@ -69,21 +73,27 @@ export function completeModelJob(run: AutomationRun, project: StudioProject | un
   const input = validModelClaim(run, project);
   if (!input || !result || result.modelId !== run.steps[0].modelId) return;
   let artifact: AutomationArtifact;
-  if (input.command.mode === 'image') {
+  if (input.command.mode === 'speech') {
+    const prefix = 'data:audio/wav;base64,';
+    if (result.text !== undefined || result.imageDataUrl !== undefined || typeof result.audioDataUrl !== 'string' || !result.audioDataUrl.startsWith(prefix)) return;
+    const encoded = result.audioDataUrl.slice(prefix.length);
+    try { inspectStudioSpeechWav(encoded); } catch { return; }
+    artifact = { format: 'wav', text: encoded };
+  } else if (input.command.mode === 'image') {
     const prefix = 'data:image/jpeg;base64,';
-    if (result.text !== undefined || typeof result.imageDataUrl !== 'string' || !result.imageDataUrl.startsWith(prefix)) return;
+    if (result.text !== undefined || result.audioDataUrl !== undefined || typeof result.imageDataUrl !== 'string' || !result.imageDataUrl.startsWith(prefix)) return;
     const encoded = result.imageDataUrl.slice(prefix.length);
     if (!validImageBytes(encoded)) return;
     artifact = { format: 'jpg', text: encoded };
   } else {
-    if (result.imageDataUrl !== undefined || typeof result.text !== 'string' || result.text.length > 30000) return;
+    if (result.imageDataUrl !== undefined || result.audioDataUrl !== undefined || typeof result.text !== 'string' || result.text.length > 30000) return;
     artifact = { format: 'txt', text: `${STUDIO_MODEL_RESULT_HEADER}\nModell: ${result.modelId}\nAufgabe: ${input.command.mode}\n\n${result.text.trim()}` };
     if (!readStudioModelResult(artifact.text) || Buffer.byteLength(artifact.text) > 48 * 1024) return;
   }
   const checkpointDigest = resultDigest(run, artifact);
   return { ...run, status: 'abgeschlossen', finishedAt: now, steps: [
-    { ...run.steps[0], status: 'erfolgreich', artifact, checkpointDigest, outputSummary: artifact.format === 'jpg' ? 'JPEG-Ergebnis gespeichert.' : 'Modellantwort gespeichert.' },
-    { ...run.steps[1], status: 'erfolgreich', checkpointDigest, outputSummary: artifact.format === 'jpg' ? 'Modellkennung, JPEG-Struktur und Bytes bestätigt. Browserdekodierung erforderlich.' : 'Modellkennung und Ergebnisbytes bestätigt. Inhalt nicht fachlich verifiziert.' },
+    { ...run.steps[0], status: 'erfolgreich', artifact, checkpointDigest, outputSummary: artifact.format === 'wav' ? 'Sprachaufnahme gespeichert.' : artifact.format === 'jpg' ? 'JPEG-Ergebnis gespeichert.' : 'Modellantwort gespeichert.' },
+    { ...run.steps[1], status: 'erfolgreich', checkpointDigest, outputSummary: artifact.format === 'wav' ? 'Modellkennung, PCM-WAV und hörbares Signal bestätigt. Aussprache nicht fachlich geprüft.' : artifact.format === 'jpg' ? 'Modellkennung, JPEG-Struktur und Bytes bestätigt. Browserdekodierung erforderlich.' : 'Modellkennung und Ergebnisbytes bestätigt. Inhalt nicht fachlich verifiziert.' },
   ] };
 }
 export function failModelJob(run: AutomationRun, now: string, stale = false): AutomationRun {
@@ -97,7 +107,10 @@ export function verifiedModelArtifact(run: AutomationRun, project: StudioProject
   const artifact = model.artifact;
   if (model.status !== 'erfolgreich' || verify.status !== 'erfolgreich' || model.failureCode !== undefined || verify.failureCode !== undefined ||
       !artifact || artifact.memoryRefs !== undefined || typeof artifact.text !== 'string') return;
-  if (input.command.mode === 'image') {
+  if (input.command.mode === 'speech') {
+    if (artifact.format !== 'wav') return;
+    try { inspectStudioSpeechWav(artifact.text); } catch { return; }
+  } else if (input.command.mode === 'image') {
     if (artifact.format !== 'jpg' || !validImageBytes(artifact.text)) return;
   } else {
     if (artifact.format !== 'txt' || Buffer.byteLength(artifact.text) > 48 * 1024) return;

@@ -1,4 +1,6 @@
-import { encodeStudioModelCommand, type StudioModelMode } from '../studio/projectModelCommand.ts';
+import { GEMINI_CAST_VOICES, type GeminiCastVoice } from '../../../lib/sceneSpeech.ts';
+import type { NarratorDirection } from '../../../lib/narratorDirection.ts';
+import { encodeStudioModelCommand, MAX_STUDIO_MODEL_SPEECH_CHARS, type StudioModelMode } from '../studio/projectModelCommand.ts';
 import { useState } from 'react';
 import { compileProductionGraph } from '../../../lib/productionGraph.ts';
 import type { StudioProject, StudioWorkflowKind } from '../../types/zero.ts';
@@ -33,12 +35,14 @@ export function ProjectPreflight({ projects, onSchedule, scheduling }: {
   const [research, setResearch] = useState('');
   const [modelMode, setModelMode] = useState<StudioModelMode>('chat');
   const [modelImage, setModelImage] = useState('');
+  const [voice, setVoice] = useState<GeminiCastVoice>('Kore');
+  const [direction, setDirection] = useState<NarratorDirection>('actor-quiet');
   const [modelConsent, setModelConsent] = useState<{ project: StudioProject; query: string }>();
   const modelJob = workflow === 'studio-model-v1';
   const batch = workflow === 'project-research-batch-v1';
   const textJob = workflow === 'studio-text-v1';
   const imageJob = workflow === 'studio-image-reuse-v1';
-  const query = modelJob ? encodeStudioModelCommand(modelMode, research, modelImage) : textJob || imageJob ? projectCreativeCommand(workflow, imageJob ? `Archivbild: ${research}` : research) : batch ? encodeProjectResearchBatch(research.split(/\r?\n/u).filter(line => line.trim()))
+  const query = modelJob ? encodeStudioModelCommand(modelMode, research, modelImage, { voice, direction }) : textJob || imageJob ? projectCreativeCommand(workflow, imageJob ? `Archivbild: ${research}` : research) : batch ? encodeProjectResearchBatch(research.split(/\r?\n/u).filter(line => line.trim()))
     : workflow === 'project-research-v1' ? projectResearchQuery(research) : undefined;
   const [sharedConsent, setSharedConsent] = useState(false);
   const sharedProject = workflow === 'film-delivery-v1' && sharedId !== projectId ?
@@ -103,7 +107,7 @@ export function ProjectPreflight({ projects, onSchedule, scheduling }: {
               <select className="zero-field ml-2 min-h-[44px] px-3" value={modelMode} onChange={event => {
                 setModelMode(event.target.value as StudioModelMode); setResearch(''); setModelImage(''); setModelConsent(undefined);
               }}>
-                <option value="chat">Chat / Text</option><option value="coding">Coding · nur Textausgabe</option><option value="vision">Bildanalyse</option><option value="image">KI-Bild generieren (FLUX)</option>
+                <option value="chat">Chat / Text</option><option value="coding">Coding · nur Textausgabe</option><option value="vision">Bildanalyse</option><option value="image">KI-Bild generieren (FLUX)</option><option value="speech">Sprachaufnahme (Gemini)</option>
               </select>
             </label>
             {modelMode === 'vision' && <label className="block text-xs text-slate-300">Eigenes Archivbild
@@ -112,13 +116,26 @@ export function ProjectPreflight({ projects, onSchedule, scheduling }: {
                 {project.assets.filter(asset => asset.type === 'image' && /^data:image\/(?:png|jpeg|webp);base64,/u.test(asset.url)).map(asset => <option key={asset.id} value={asset.id}>{asset.title}</option>)}
               </select>
             </label>}
-            <label className="block space-y-1 text-xs text-slate-300">Modellprompt
-              <textarea className="zero-field block min-h-[88px] w-full px-3 py-2 text-base" maxLength={modelMode === 'vision' ? 2000 : modelMode === 'image' ? 2048 : 8000} rows={4}
+            {modelMode === 'speech' && <div className="space-y-2">
+              <label className="block text-xs text-slate-300">Stimme
+                <select className="zero-field block min-h-[44px] w-full px-3" value={voice} onChange={event => { setVoice(event.target.value as GeminiCastVoice); setModelConsent(undefined); }}>
+                  {GEMINI_CAST_VOICES.map(item => <option key={item} value={item}>{item}</option>)}
+                </select>
+              </label>
+              <label className="block text-xs text-slate-300">Rollenregie
+                <select className="zero-field block min-h-[44px] w-full px-3" value={direction} onChange={event => { setDirection(event.target.value as NarratorDirection); setModelConsent(undefined); }}>
+                  <option value="actor-quiet">Leise und vertraulich</option><option value="actor-urgent">Dringlich</option><option value="actor-sad">Traurig</option><option value="actor-joyful">Freudig</option><option value="actor-escalating">Steigernd</option><option value="actor-release">Entspannung</option>
+                  <optgroup label="Erzählerregie"><option value="narrator-soft">Nahbar</option><option value="narrator-urgent">Dringlich</option><option value="narrator-sad">Nachdenklich</option><option value="narrator-joyful">Warm und freudig</option><option value="narrator-escalating">Steigernd</option><option value="narrator-release">Entspannung</option><option value="restrained">Dunkel und ruhig</option><option value="quiet">Dunkel und leise</option><option value="urgent">Dunkel und dringlich</option><option value="dark-escalating">Dunkel und steigernd</option><option value="dark-release">Dunkel und entspannend</option></optgroup>
+                </select>
+              </label>
+            </div>}
+            <label className="block space-y-1 text-xs text-slate-300">{modelMode === 'speech' ? 'Gesprochener Text' : 'Modellprompt'}
+              <textarea className="zero-field block min-h-[88px] w-full px-3 py-2 text-base" maxLength={modelMode === 'vision' ? 2000 : modelMode === 'image' ? 2048 : modelMode === 'speech' ? MAX_STUDIO_MODEL_SPEECH_CHARS : 8000} rows={4}
                 value={research} onChange={event => { setResearch(event.target.value); setModelConsent(undefined); }} />
             </label>
             <label className="flex items-start gap-2 text-xs text-slate-300">
               <input type="checkbox" checked={modelConsented} disabled={!query} onChange={event => setModelConsent(event.target.checked && query ? { project, query } : undefined)} />
-              Ich gebe diesen Prompt{modelMode === 'vision' ? ' und das gewählte Bild' : ''} für den bestätigten kostenlosen Anbieter frei (Cloudflare{modelMode === 'vision' || modelMode === 'image' ? '' : ' oder OpenCode'}). Keine automatische Weitergabe von Projektdaten, Erinnerungen oder Chatverlauf.
+              Ich gebe diesen Prompt{modelMode === 'vision' ? ' und das gewählte Bild' : ''} für den bestätigten kostenlosen Anbieter frei ({modelMode === 'speech' ? `Gemini, Stimme ${voice} mit gewählter Regie` : modelMode === 'vision' || modelMode === 'image' ? 'Cloudflare' : 'Cloudflare oder OpenCode'}). Keine automatische Weitergabe von Projektdaten, Erinnerungen oder Chatverlauf.
             </label>
             <p className="text-xs text-slate-400">Ein Modellaufruf. Kein bezahlter Fallback, keine automatische Wiederholung bei unbekanntem Status. Ergebnisse im Task Center abrufen. Code wird nicht ausgeführt.</p>
           </div>}

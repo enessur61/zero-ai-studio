@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
-import { readStudioCloudflareJournal, studioCloudflareJournalIdentity } from '../server/studioModelJournal.ts';
-import { adoptStudioDeliveryImage } from '../server/studioDeliveryAsset.ts';
+import { readStudioCloudflareJournal, studioCloudflareJournalIdentity, readStudioGeminiSpeechJournal, studioGeminiSpeechJournalIdentity } from '../server/studioModelJournal.ts';
+import { adoptStudioDeliveryImage, adoptStudioDeliveryAudio } from '../server/studioDeliveryAsset.ts';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { AutomationRun, BudgetGuardState, ModelDefinition, StudioProject } from '../src/types/zero.ts';
@@ -11,7 +11,7 @@ import { createStudioModelAdapters, STUDIO_MODEL_SYSTEM_PROMPT } from '../server
 import { appendAutomationRun, advanceProjectReview, listStudioWorkspaceTasks, listVerifiedStudioDeliveries, verifiedStudioDelivery, controlStudioWorkspaceTask, prepareProjectReview } from '../src/zero/kernel/projectReviewScheduler.ts';
 import { materializeStudioDelivery, readStudioWorkspaceTasks } from '../src/zero/studio/localArtifactShelf.ts';
 import { generateOpenCodeText, getOpenCodeStatus, OPENCODE_FREE_MODEL_ID } from '../server/opencodeBridge.ts';
-import { getZeroPrincipalContext, cloudflareOperationKeys, runWithZeroPrincipal } from '../server/zeroPrincipalContext.ts';
+import { getZeroPrincipalContext, cloudflareOperationKeys, createZeroIdempotencyKey, runWithZeroPrincipal } from '../server/zeroPrincipalContext.ts';
 
 const now = '2026-12-12T12:00:00Z';
 const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLbtAAAAABJRU5ErkJggg==';
@@ -283,4 +283,118 @@ test('ambiguous and stale model claims cannot use journal receipts to release un
   assert.equal((await reconcilePersistentStudioModel('owner',run.id,deps)).status,409);
   f.mutate(s=>{s.projects[0].version--;s.automationRuns.push(structuredClone(s.automationRuns[0]));});
   assert.equal((await reconcilePersistentStudioModel('owner',run.id,deps)).status,404);
+});
+
+// PCM fixture, not speech inference: 0.8 seconds of non-clipped alternating signal.
+import { GEMINI_CAST_TTS_MODEL } from '../lib/sceneSpeech.ts';
+import { NARRATOR_DIRECTIONS } from '../lib/narratorDirection.ts';
+import { pcmBase64ToWavDataUrl } from '../server/audioUtils.ts';
+import { assignMatchingVoiceAssets } from '../lib/autoVoiceAssets.ts';
+import { LocalArtifactShelf } from '../src/zero/studio/localArtifactShelf.ts';
+const speechModel = GEMINI_CAST_TTS_MODEL;
+const speechQuery = encodeStudioModelCommand('speech', 'Ich bin hier.', undefined, { voice: 'Charon', direction: 'actor-sad' })!;
+const speechRequest = { ...request, query: speechQuery };
+const pcm = Buffer.alloc(24000 * 2 * 8 / 10);
+for (let offset=0;offset<pcm.length;offset+=2) pcm.writeInt16LE(offset % 4 === 0 ? 1200 : -1200,offset);
+const wav = pcmBase64ToWavDataUrl(pcm.toString('base64'),'audio/l16',{sampleRate:24000,channels:1});
+const speechResult = { modelId: speechModel, audioDataUrl: wav };
+const speechDeps = (f: ReturnType<typeof fixture>) => ({ ...f.deps, select: async () => speechModel, invoke: async () => speechResult });
+
+test('persistent speech requires a closed consented voice/performance command and confirmed free quota', async () => {
+  const f=fixture(); let calls=0, ready=true;
+  f.mutate(state=>{ state.models.push({...makeModel(speechModel),category:'Sprache & Audio'}); state.budgetGuard.freeQuotaUsage[speechModel]={requestsToday:0,dailySoftLimit:5,exhausted:false,lastResetDate:new Date().toISOString().slice(0,10)}; });
+  const adapters=createStudioModelAdapters<State>({cloudReady:()=>false,openStatus:async()=>{throw new Error('No fallback');},cloudText:async()=>{throw new Error('No fallback');},cloudVision:async()=>{throw new Error('No fallback');},openText:async()=>{throw new Error('No fallback');},
+    speechReady:()=>ready,geminiSpeech:async (_state,params)=>{calls++;assert.equal(getZeroPrincipalContext()?.principal,'owner');assert.deepEqual(params,{text:'Ich bin hier.',voice:'Charon',style:NARRATOR_DIRECTIONS['actor-sad'].style});return wav;}});
+  assert.equal(encodeStudioModelCommand('speech','x'),undefined);
+  assert.equal(readStudioModelCommand('{"mode":"speech","prompt":"x","voice":"Charon","direction":"wrong"}'),undefined);
+  assert.equal(readStudioModelCommand('{"mode":"chat","prompt":"x","voice":"Charon","direction":"actor-sad"}'),undefined);
+  assert.equal(encodeStudioModelCommand('speech','x'.repeat(501),undefined,{voice:'Kore',direction:'actor-quiet'}),undefined);
+  const input=modelJobInput(project,speechQuery)!;
+  assert.equal(makeModelClaim(project,input,speechQuery,TEXT,now),undefined);
+  ready=false;assert.equal(await adapters.select(f.state,input),undefined);ready=true;
+  assert.equal(await adapters.select({...f.state,budgetGuard:{...f.state.budgetGuard,freeQuotaUsage:{}}},input),undefined);
+  assert.equal(await adapters.select({...f.state,budgetGuard:{...f.state.budgetGuard,paidProvidersDisabled:false}},input),undefined);
+  const deps={...f.deps,select:adapters.select,invoke:(state:State,input:NonNullable<ReturnType<typeof modelJobInput>>,modelId:string,id:string)=>adapters.invoke(state,input,modelId,'owner',id)};
+  assert.equal((await executePersistentStudioModel({...speechRequest,confirmed:false},deps)).status,400);
+  const [a,b]=await Promise.all([executePersistentStudioModel(speechRequest,deps),executePersistentStudioModel(speechRequest,deps)]);
+  assert.equal(calls,1);assert.equal(resultRun(a).id,resultRun(b).id);
+  const run=f.state.automationRuns[0];assert.equal(run.status,'abgeschlossen');assert.equal(run.steps[0].artifact?.format,'wav');
+  assert.equal(verifiedStudioDelivery(run,project,'owner')?.files[0].text,wav.split(',')[1]);
+  assert.ok(presentModelJob(run,project).steps.every(step=>!step.artifact));
+  assert.notEqual(input.planDigest,modelJobInput(project,encodeStudioModelCommand('speech','Ich bin hier.',undefined,{voice:'Kore',direction:'actor-sad'}))?.planDigest);
+});
+
+test('persistent speech rejects silent, clipped, truncated, wrong-model and mixed-result WAVs', async()=>{
+  const corrupt=(mutate:(bytes:Buffer)=>void)=>{const bytes=Buffer.from(wav.split(',')[1],'base64');mutate(bytes);return 'data:audio/wav;base64,'+bytes.toString('base64');};
+  for(const result of [{modelId:speechModel,audioDataUrl:corrupt(b=>b.fill(0,44))},{modelId:speechModel,audioDataUrl:corrupt(b=>b.writeInt16LE(32767,44))},
+    {modelId:speechModel,audioDataUrl:corrupt(b=>b.writeUInt32LE(40,40))},{modelId:TEXT,audioDataUrl:wav},{modelId:speechModel,text:'fake audio'}]){
+    const f=fixture();const run=resultRun(await executePersistentStudioModel(speechRequest,{...speechDeps(f),invoke:async()=>result}));
+    assert.equal(run.status,'fehler');assert.equal(verifiedStudioDelivery(run,project,'owner'),undefined);
+  }
+});
+
+test('speech delivery preserves exact bytes and manual voice provenance without implicit scene assignment',async()=>{
+  const f=fixture();const run=resultRun(await executePersistentStudioModel(speechRequest,speechDeps(f)));
+  const delivery=verifiedStudioDelivery(run,project,'owner')!;const [summary]=listVerifiedStudioDeliveries(f.state,'owner');
+  const [file]=await materializeStudioDelivery(summary,delivery);
+  assert.equal(file.blob.type,'audio/wav');assert.equal(file.sha256,createHash('sha256').update(Buffer.from(wav.split(',')[1],'base64')).digest('hex'));
+  assert.deepEqual(Buffer.from(await file.blob.arrayBuffer()),Buffer.from(wav.split(',')[1],'base64'));
+  const shelf=new LocalArtifactShelf();assert.equal((await shelf.publish({source:'brain',name:file.name,blob:file.blob,deliveryOrigin:file.origin})).artifact.kind,'audio');
+  const changed=structuredClone(run);changed.steps[0].artifact!.text=changed.steps[0].artifact!.text.replace(/A/u,'B');
+  assert.equal(verifiedStudioDelivery(changed,project,'owner'),undefined);
+  const target={...project,id:'target',assets:[]};const state={...f.state,projects:[project,target]};
+  const body={confirmed:true,projectId:target.id,projectVersion:target.version,projectUpdatedAt:target.updatedAt,sha256:file.sha256};
+  const accepted=await adoptStudioDeliveryAudio(state,'owner',run.id,body,'speech-asset',now);assert.ok(!('error' in accepted));
+  assert.equal(accepted.asset.url,wav);assert.equal(accepted.asset.sourceText,'Ich bin hier.');assert.equal(accepted.asset.voiceLabel,'StudioSpeech:Charon:actor-sad');assert.equal(accepted.asset.modelId,speechModel);assert.equal(accepted.asset.durationSec,.8);
+  assert.equal(assignMatchingVoiceAssets([{narrationText:'Ich bin hier.'}], [accepted.asset], 'gemini').assigned,0);
+  const repeat=await adoptStudioDeliveryAudio({...state,projects:[project,accepted.project]},'owner',run.id,{...body,projectUpdatedAt:accepted.project.updatedAt},'other',now);assert.ok(!('error' in repeat));assert.equal(repeat.reused,true);
+  const conflict={...target,assets:[{...accepted.asset,voiceLabel:'StudioSpeech:Kore:actor-sad'}]};
+  assert.equal((await adoptStudioDeliveryAudio({...state,projects:[project,conflict]},'owner',run.id,body,'bad',now)).status,409);
+  assert.equal((await adoptStudioDeliveryAudio(state,'foreign',run.id,body,'bad',now)).status,404);
+  assert.equal((await adoptStudioDeliveryAudio(state,'owner',run.id,{...body,sha256:'0'.repeat(64)},'bad',now)).status,409);
+});
+
+test('speech journal reconstructs exact Gemini wire key; only FAILED frees the open claim', async()=>{
+  const input=modelJobInput(project,speechQuery)!;const runId='model-'+input.planDigest;const hash=(v:string)=>createHash('sha256').update(v).digest('hex');
+  const body={model:speechModel,store:false,input:[{type:'user_input',content:[{type:'text',text:'Ich bin hier.',annotations:[{type:'speech_metadata',style:NARRATOR_DIRECTIONS['actor-sad'].style}]}]}],response_format:{type:'audio'},generation_config:{speech_config:[{voice:'Charon'}]}};
+  const key=runWithZeroPrincipal('owner',runId,()=>createZeroIdempotencyKey('gemini.interactions.tts:'+JSON.stringify(body)));
+  const identity=studioGeminiSpeechJournalIdentity(input,speechModel,'owner',runId)!;assert.deepEqual(identity,{ownerHash:hash('owner'),keyHash:hash(key),providerModel:speechModel,resource:'audio'});
+  assert.equal(studioGeminiSpeechJournalIdentity(input,speechModel,'owner','other'),undefined);
+  assert.notEqual(studioGeminiSpeechJournalIdentity(input,speechModel,'foreign',runId)?.ownerHash,identity.ownerHash);
+  const f=fixture();let calls=0;const deps={...speechDeps(f),invoke:async()=>{calls++;throw new Error('unknown');}};
+  const run=resultRun(await executePersistentStudioModel(speechRequest,deps));
+  for(const status of ['SUCCEEDED','UNKNOWN','RESERVED','FAILED'] as const){
+    const result=await reconcilePersistentStudioModel('owner',run.id,{...f.deps,lookup:(i,m,o,r)=>readStudioGeminiSpeechJournal(i,m,o,r,async(sql,values)=>{assert.match(sql,/provider = 'google-gemini-free'/u);assert.deepEqual(values,[identity.ownerHash,identity.keyHash,speechModel,'audio']);return {rows:[{status}]};})});
+    assert.equal(result.status,status==='FAILED'?200:202);
+  }
+  assert.equal(await readStudioGeminiSpeechJournal(input,speechModel,'owner',runId,async()=>({rows:[{status:'FAILED'},{status:'FAILED'}]})),'NOT_FOUND');
+  assert.equal((await executePersistentStudioModel(speechRequest,deps)).status,200);assert.equal(calls,1);
+});
+
+test('four retained speech results bound the extra binary storage and duplicates remain readable',async()=>{
+  const f=fixture();for(let i=0;i<4;i++)assert.equal(resultRun(await executePersistentStudioModel({...speechRequest,query:encodeStudioModelCommand('speech','Satz '+i,undefined,{voice:'Kore',direction:'actor-quiet'})},speechDeps(f))).status,'abgeschlossen');
+  assert.equal((await executePersistentStudioModel(speechRequest,speechDeps(f))).status,429);
+  assert.equal((await executePersistentStudioModel({...speechRequest,query:encodeStudioModelCommand('speech','Satz 0',undefined,{voice:'Kore',direction:'actor-quiet'})},speechDeps(f))).status,200);
+});
+
+import { archiveGeminiRoleTake, geminiRoleArchiveLabel } from '../src/zero/memory/geminiRoleArchive.ts';
+test('explicit film role delivery is reusable by Director without synthesis; mismatched or existing takes are protected',async()=>{
+  const f=fixture();const run=resultRun(await executePersistentStudioModel(speechRequest,speechDeps(f)));
+  const file=verifiedStudioDelivery(run,project,'owner')!.files[0];
+  const target:StudioProject={...project,id:'target',directorVoice:'gemini',characterIds:['mara'],assets:[],scenes:[{id:'scene',index:0,title:'Abschied',location:'',timeOfDay:'',durationSec:8,cameraMovement:'Statisch',characterIds:['mara'],narrationText:'',dialogueText:'Ich bin hier.',speechTurns:[{speakerId:'mara',text:'Ich bin hier.',geminiVoice:'Charon'}],subtitleText:'',soundCue:'',imagePrompt:'',videoPrompt:'',status:'Entwurf'}]};
+  const state={...f.state,projects:[project,target]};
+  const body={confirmed:true,projectId:target.id,projectVersion:target.version,projectUpdatedAt:target.updatedAt,sha256:file.sha256,roleTarget:{sceneId:'scene',turnIndex:0}};
+  const accepted=await adoptStudioDeliveryAudio(state,'owner',run.id,body,'role-asset',now);assert.ok(!('error' in accepted));
+  const input={projectId:'target',speakerId:'mara',text:'Ich bin hier.',spoken:'Ich bin hier.',voice:'Charon',direction:'actor-sad'};
+  assert.equal(accepted.asset.voiceLabel,await geminiRoleArchiveLabel(input));assert.deepEqual(accepted.project.scenes,target.scenes);
+  assert.equal(await archiveGeminiRoleTake(input,{current:()=>accepted.project,refresh:async()=>accepted.project,ready:async()=>assert.fail('provider readiness'),synthesize:async()=>assert.fail('synthesis'),validate:async url=>url===wav,save:async()=>assert.fail('duplicate archive'),accept:()=>{}},false),wav);
+  for(const change of [{geminiVoice:'Kore' as const},{text:'Andere Zeile'},{audioAssetId:'existing'}]){
+    const altered=structuredClone(target);Object.assign(altered.scenes[0].speechTurns![0],change);
+    assert.equal((await adoptStudioDeliveryAudio({...state,projects:[project,altered]},'owner',run.id,body,'bad',now)).status,409);
+  }
+  const changed=structuredClone(target);changed.scenes[0].title='Freude';
+  assert.equal((await adoptStudioDeliveryAudio({...state,projects:[project,changed]},'owner',run.id,body,'bad',now)).status,409);
+  assert.equal((await adoptStudioDeliveryAudio({...state,projects:[project,{...target,assets:[{...accepted.asset,url:'data:audio/wav;base64,AAAA'}]}]},'owner',run.id,body,'bad',now)).status,409);
+  assert.equal((await adoptStudioDeliveryAudio({...state,projects:[project,accepted.project]},'owner',run.id,body,'bad',now)).status,409);
+  const repeat=await adoptStudioDeliveryAudio({...state,projects:[project,accepted.project]},'owner',run.id,{...body,projectUpdatedAt:accepted.project.updatedAt},'repeat',now);assert.ok(!('error' in repeat));assert.equal(repeat.reused,true);
 });

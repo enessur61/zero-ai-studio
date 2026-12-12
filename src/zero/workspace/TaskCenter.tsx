@@ -71,10 +71,14 @@ function PersistentDeliveryPanel({ shelf, projects = [], onProjectUpdated }: { s
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState('');
   const [targetId, setTargetId] = useState('');
+  const [roleTarget, setRoleTarget] = useState('');
   const target = projects.find(project => project.id === targetId);
+  const roleOptions = target?.directorVoice === 'gemini' && target.status !== 'Exportiert' ? target.scenes.flatMap(scene => (scene.speechTurns ?? []).flatMap((turn, turnIndex) =>
+    turn.geminiVoice && !turn.audioAssetId ? [{ key: JSON.stringify([target.id, target.version, target.updatedAt, scene.id, turnIndex, turn.speakerId, turn.text, turn.geminiVoice, turn.performance]), sceneId: scene.id, turnIndex, label: `${scene.title} · ${turn.speakerId} · ${turn.geminiVoice} · ${turn.text.slice(0, 60)}` }] : [])) : [];
+  const selectedRole = roleOptions.find(option => option.key === roleTarget);
   const lease = useRef(new StudioOperationLease()).current;
   useEffect(() => {
-    lease.mount(); setTextFiles(null); setResults(null); setTasks(null); setBusy(false); setNotice(''); setTargetId('');
+    lease.mount(); setTextFiles(null); setResults(null); setTasks(null); setBusy(false); setNotice(''); setTargetId(''); setRoleTarget('');
     return () => lease.dispose();
   }, [lease, shelf]);
 
@@ -178,10 +182,12 @@ function PersistentDeliveryPanel({ shelf, projects = [], onProjectUpdated }: { s
       }
     });
   }
-  function saveMedia(result: StudioDeliverySummary, format: 'wav' | 'jpg') {
+  function saveMedia(result: StudioDeliverySummary, format: 'wav' | 'jpg', bindRole = false) {
     const file = result.files.find(item => item.format === format);
     if (!target || !file || !onProjectUpdated) return;
     const selected = target;
+    const role = bindRole ? selectedRole : undefined;
+    if (bindRole && (!role || result.kind !== 'studio-model-v1' || format !== 'wav')) return;
     void perform(async (token, current) => {
       if (format === 'jpg') {
         // Decode the exact original before requesting a durable project copy.
@@ -193,7 +199,7 @@ function PersistentDeliveryPanel({ shelf, projects = [], onProjectUpdated }: { s
       const response = await apiRequest<{ project: StudioProject; asset: ProjectAsset; reused: boolean }>(`/api/automation/${encodeURIComponent(result.runId)}/${format === 'jpg' ? 'accept-image' : 'accept-audio'}`, {
         method: 'POST', cache: 'no-store', signal: token.signal,
         body: JSON.stringify({ confirmed: true, projectId: selected.id, projectVersion: selected.version,
-          projectUpdatedAt: selected.updatedAt, sha256: file.sha256 }),
+          projectUpdatedAt: selected.updatedAt, sha256: file.sha256, ...(role && { roleTarget: { sceneId: role.sceneId, turnIndex: role.turnIndex } }) }),
       });
       if (!current()) return;
       const { project, asset, reused } = response;
@@ -242,11 +248,18 @@ function PersistentDeliveryPanel({ shelf, projects = [], onProjectUpdated }: { s
     {results?.length === 0 && <p className="text-xs text-slate-400">Keine aktuell bestätigten Resultate vorhanden.</p>}
     {onProjectUpdated && results?.some(result => result.files.some(file => file.format === 'wav' || file.format === 'jpg')) && projects.length > 0 && <label className="block space-y-1 text-xs text-slate-300">
       Zielprojekt für Medienübernahme (ausdrücklich wählen)
-      <select aria-label="Zielprojekt für Produktionsresultat" className="zero-field min-h-[44px] w-full px-2" value={target?.id ?? ''} disabled={busy} onChange={event => setTargetId(event.target.value)}>
+      <select aria-label="Zielprojekt für Produktionsresultat" className="zero-field min-h-[44px] w-full px-2" value={target?.id ?? ''} disabled={busy} onChange={event => { setTargetId(event.target.value); setRoleTarget(''); }}>
         <option value="">Projekt auswählen</option>
         {projects.map(project => <option key={project.id} value={project.id}>{project.title}</option>)}
       </select>
       <span className="block text-slate-400">Nur die bestätigten Originalbytes speichern. Kein neuer Auftrag. Die Projektversion wird erneut geprüft.</span>
+    </label>}
+    {onProjectUpdated && roleOptions.length > 0 && results?.some(result => result.kind === 'studio-model-v1' && result.files.some(file => file.format === 'wav')) && <label className="block space-y-1 text-xs text-slate-300">Optionale Zuordnung zur gespeicherten Filmrolle
+      <select className="zero-field min-h-[44px] w-full px-2" value={selectedRole?.key ?? ''} disabled={busy} onChange={event => setRoleTarget(event.target.value)}>
+        <option value="">Keine Rollenbindung</option>
+        {roleOptions.map(option => <option key={option.key} value={option.key}>{option.label}</option>)}
+      </select>
+      <span className="block text-slate-400">Nur bei exakt passendem Text, Modellstimme und Rollenregie. Vorhandene Aufnahmen bleiben unverändert.</span>
     </label>}
     {results?.map(result => <div key={result.runId} className="space-y-1 rounded-lg border border-white/10 p-2">
       <p className="break-words text-xs font-medium text-slate-200">{deliveryNames[result.kind]} · {result.projectTitle} · Version {result.projectVersion}</p>
@@ -256,6 +269,7 @@ function PersistentDeliveryPanel({ shelf, projects = [], onProjectUpdated }: { s
         {result.kind === 'studio-text-v1' && <button type="button" className={deliveryButton} disabled={busy} onClick={() => deliver(result, 'json', 'text-files')}>Einzeldateien prüfen</button>}
         {result.files.map(file => <button key={file.format} type="button" className={deliveryButton} disabled={busy} onClick={() => deliver(result, file.format, 'download')}>{result.kind === 'studio-image-reuse-v1' ? 'Bildnachweis speichern' : file.format.toUpperCase() + ' speichern'}</button>)}
         {onProjectUpdated && result.files.some(file => file.format === 'wav') && <button type="button" className={deliveryButton} disabled={busy || !target} onClick={() => saveMedia(result, 'wav')}>WAV im gewählten Projekt speichern</button>}
+        {onProjectUpdated && selectedRole && result.kind === 'studio-model-v1' && result.files.some(file => file.format === 'wav') && <button type="button" className={deliveryButton} disabled={busy || !target} onClick={() => saveMedia(result, 'wav', true)}>WAV als gewählte Filmrollenaufnahme sichern</button>}
         {onProjectUpdated && result.files.some(file => file.format === 'jpg') && <button type="button" className={deliveryButton} disabled={busy || !target} onClick={() => saveMedia(result, 'jpg')}>JPEG im gewählten Projekt speichern</button>}
         {result.files.some(file => file.format === 'jpg') && <button type="button" className={deliveryButton} disabled={busy} onClick={() => deliver(result, 'jpg', 'share')}>JPEG prüfen und lokal freigeben</button>}
         {result.files.some(file => file.format === 'wav') && <button type="button" className={deliveryButton} disabled={busy} onClick={() => deliver(result, 'wav', 'share')}>WAV lokal für Studios freigeben</button>}

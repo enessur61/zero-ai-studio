@@ -1,4 +1,4 @@
-import { readStudioCloudflareJournal } from './server/studioModelJournal.ts';
+import { readStudioCloudflareJournal, readStudioGeminiSpeechJournal } from './server/studioModelJournal.ts';
 import { executePersistentStudioModel, reconcilePersistentStudioModel } from './server/studioModelExecution.ts';
 import { createStudioModelAdapters } from './server/studioModelAdapters.ts';
 import { isModelJob, presentModelJob } from './src/zero/kernel/projectModelJob.ts';
@@ -4292,8 +4292,10 @@ app.post('/api/automation/:id/reconcile-model', asyncRoute(async (req, res) => {
   if (!process.env.DATABASE_URL) return res.status(503).json({ error: 'Providerjournal nicht verfügbar.' });
   const result = await reconcilePersistentStudioModel<Awaited<ReturnType<typeof loadDb>>>(principal.id, req.params.id, {
     load: loadDb, save: saveDb, isConflict: error => error instanceof PersistentStateConflictError,
-    lookup: (input, modelId, ownerId, runId) => readStudioCloudflareJournal(input, modelId, ownerId, runId,
-      process.env.CLOUDFLARE_ACCOUNT_ID, (sql, values) => getPostgresPool().query<{ status: unknown }>(sql, values)),
+    lookup: (input, modelId, ownerId, runId) => modelId === GEMINI_CAST_TTS_MODEL
+      ? readStudioGeminiSpeechJournal(input, modelId, ownerId, runId, (sql, values) => getPostgresPool().query<{ status: unknown }>(sql, values))
+      : readStudioCloudflareJournal(input, modelId, ownerId, runId,
+        process.env.CLOUDFLARE_ACCOUNT_ID, (sql, values) => getPostgresPool().query<{ status: unknown }>(sql, values)),
     now: () => new Date().toISOString(),
   });
   if ('error' in result) return res.status(result.status).json({ error: result.error });
@@ -4372,7 +4374,35 @@ app.post('/api/automation/project-review', asyncRoute(async (req, res) => {
   if (req.body?.workflow === 'studio-model-v1') {
     res.set('Cache-Control', 'no-store');
     if (req.body.sharedKnowledge !== undefined || req.body.adaptive !== undefined) return res.status(400).json({ error: 'Modellaufträge teilen ausschließlich ausdrücklich ausgewählte Eingaben.' });
-    const adapters = createStudioModelAdapters({ cloudReady: () => isCloudflareWorkersAiConfigured() && isCloudflareWorkersAiAllowed(), openStatus: getOpenCodeStatus, cloudText: generateCloudflareText, cloudVision: analyzeCloudflareImage, cloudImage: generateCloudflareImage, openText: generateOpenCodeText });
+    const adapters = createStudioModelAdapters<Awaited<ReturnType<typeof loadDb>>>({ cloudReady: () => isCloudflareWorkersAiConfigured() && isCloudflareWorkersAiAllowed(), openStatus: getOpenCodeStatus, cloudText: generateCloudflareText, cloudVision: analyzeCloudflareImage, cloudImage: generateCloudflareImage, openText: generateOpenCodeText,
+      speechReady: () => {
+        try {
+          assertZeroCostProviderAllowed({ provider: 'google-gemini-free', modelId: GEMINI_CAST_TTS_MODEL, studio: 'ZERO AUDIO', action: 'GEMINI_TTS' }, process.env);
+          return Boolean(process.env.DATABASE_URL && process.env.GEMINI_API_KEY?.trim()) && process.env.ZERO_COST_RESOURCE_GUARD_ENABLED === 'true' && process.env.ZERO_COST_RESOURCE_GUARD_FREE_ONLY_CONFIRMED === 'true';
+        } catch { return false; }
+      },
+      geminiSpeech: async (database, { text, voice, style }) => {
+        try {
+          return await synthesizeGeminiSpeech(GEMINI_CAST_TTS_MODEL, text, voice, style, async () => {
+            // Commit the existing global quota reservation before inference.
+            // A CAS conflict stops dispatch; never re-run the provider.
+            await reserveZeroBudgetModelAllowed(GEMINI_CAST_TTS_MODEL, 'AUDIO_TTS', database);
+            await saveDb(database);
+          });
+        } catch (error) {
+          // Match the existing TTS route's durable daily-exhaustion lock.
+          // Temporary rate limits and ambiguous transport errors are not proof.
+          if (isQuotaExhaustionError(error)) {
+            try {
+              const fresh = await loadDb();
+              await markGeminiQuotaExhausted(GEMINI_CAST_TTS_MODEL, fresh);
+              await saveDb(fresh);
+            } catch { console.error('[ZERO STUDIO] Sprachkontingentstatus konnte nicht gespeichert werden.'); }
+          }
+          throw error;
+        }
+      },
+    });
     const result = await executePersistentStudioModel<Awaited<ReturnType<typeof loadDb>>>({ ownerId: principal.id, projectId: req.body.projectId,
       projectVersion: req.body.projectVersion, projectUpdatedAt: req.body.projectUpdatedAt, query: req.body.query, confirmed: req.body.confirmedModel }, {
       load: loadDb, save: saveDb, isConflict: error => error instanceof PersistentStateConflictError,

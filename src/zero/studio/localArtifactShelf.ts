@@ -1,4 +1,4 @@
-import { readStudioModelResult, MAX_STUDIO_MODEL_IMAGE_BYTES } from './projectModelCommand.ts';
+import { readStudioModelResult, MAX_STUDIO_MODEL_IMAGE_BYTES, MAX_STUDIO_MODEL_SPEECH_BYTES } from './projectModelCommand.ts';
 import { readProjectImagePin } from './projectImageDelivery.ts';
 import { readProjectTextPackage } from './projectTextDelivery.ts';
 import { STUDIO_SCORE_BYTES, STUDIO_SCORE_BASE64_LENGTH, verifyStudioScore } from '../../../lib/studioScore.ts';
@@ -51,13 +51,14 @@ export function readStudioDeliverySummary(value: unknown): StudioDeliverySummary
   const row = objectRecord(value), origin = readDeliveryOrigin(value);
   if (!row || !origin || typeof row.kind !== 'string' || !Object.hasOwn(deliveryFormats, row.kind) || !Array.isArray(row.files)) return undefined;
   const kind = row.kind as StudioDeliverySummary['kind'];
-  const formats = kind === 'studio-model-v1' && row.files.length === 1 && objectRecord(row.files[0])?.format === 'jpg' ? ['jpg'] as const : deliveryFormats[kind];
+  const modelFormat = kind === 'studio-model-v1' && row.files.length === 1 ? objectRecord(row.files[0])?.format : undefined;
+  const formats = modelFormat === 'jpg' ? ['jpg'] as const : modelFormat === 'wav' ? ['wav'] as const : deliveryFormats[kind];
   if (row.files.length !== formats.length) return undefined;
   const files: StudioDeliveryFileInfo[] = [];
   for (const [i, format] of formats.entries()) {
     const file = objectRecord(row.files[i]);
     if (!file || file.format !== format || typeof file.byteLength !== 'number' || !Number.isSafeInteger(file.byteLength) ||
-        file.byteLength < 1 || file.byteLength > (format === 'jpg' ? MAX_STUDIO_MODEL_IMAGE_BYTES : format === 'wav' ? (kind === 'studio-score-v1' ? STUDIO_SCORE_BYTES : 54 * 1024) : 48 * 1024) ||
+        file.byteLength < 1 || file.byteLength > (format === 'jpg' ? MAX_STUDIO_MODEL_IMAGE_BYTES : format === 'wav' ? (kind === 'studio-score-v1' ? STUDIO_SCORE_BYTES : kind === 'studio-model-v1' ? MAX_STUDIO_MODEL_SPEECH_BYTES : 54 * 1024) : 48 * 1024) ||
         (kind === 'studio-score-v1' && file.byteLength !== STUDIO_SCORE_BYTES) ||
         (kind === 'studio-image-reuse-v1' && file.byteLength > 512) ||
         typeof file.sha256 !== 'string' || !digestPattern.test(file.sha256)) return undefined;
@@ -116,7 +117,7 @@ export async function sha256Blob(blob: Blob): Promise<string> {
   return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
 }
 
-export type VerifiedStudioDeliveryFile = Readonly<StudioDeliveryFileInfo & { blob: Blob; name: string; origin: Readonly<StudioDeliveryOrigin & { sha256: string }> }>;
+export type VerifiedStudioDeliveryFile = Readonly<StudioDeliveryFileInfo & { blob: Blob; name: string; kind: StudioDeliverySummary['kind']; origin: Readonly<StudioDeliveryOrigin & { sha256: string }> }>;
 
 /** Fresh response must match the selected manifest exactly. Verify the whole
  * package before handing off any individual file; no inferred provenance. */
@@ -135,7 +136,7 @@ export async function materializeStudioDelivery(expected: StudioDeliverySummary,
     const text = data.text;
     let blob: Blob;
     if (file.format === 'wav') {
-      if (text.length > (confirmed.kind === 'studio-score-v1' ? STUDIO_SCORE_BASE64_LENGTH : 72 * 1024) || text.length % 4 !== 0 || !/^UklGR[A-Za-z0-9+/]*={0,2}$/u.test(text)) throw invalid();
+      if (text.length > (confirmed.kind === 'studio-score-v1' ? STUDIO_SCORE_BASE64_LENGTH : confirmed.kind === 'studio-model-v1' ? Math.ceil(MAX_STUDIO_MODEL_SPEECH_BYTES / 3) * 4 : 72 * 1024) || text.length % 4 !== 0 || !/^UklGR[A-Za-z0-9+/]*={0,2}$/u.test(text)) throw invalid();
       const decoded = atob(text);
       if (btoa(decoded) !== text || decoded.length !== file.byteLength) throw invalid();
       blob = new Blob([Uint8Array.from(decoded, char => char.charCodeAt(0))], { type: 'audio/wav' });
@@ -165,7 +166,7 @@ export async function materializeStudioDelivery(expected: StudioDeliverySummary,
       }
     }
     signal?.throwIfAborted();
-    files.push(Object.freeze({ ...file, blob, name: `zero-${base}-v${projectVersion}-${confirmed.kind === 'studio-score-v1' ? 'musikmotiv' : confirmed.kind === 'studio-image-reuse-v1' ? 'bildnachweis' : confirmed.kind === 'studio-model-v1' ? 'modellergebnis' : { wav: 'szenengeraeusch', srt: 'untertitel', txt: 'recherche', json: 'textpaket', jpg: 'bild' }[file.format]}.${file.format}`,
+    files.push(Object.freeze({ ...file, blob, kind: confirmed.kind, name: `zero-${base}-v${projectVersion}-${confirmed.kind === 'studio-score-v1' ? 'musikmotiv' : confirmed.kind === 'studio-image-reuse-v1' ? 'bildnachweis' : confirmed.kind === 'studio-model-v1' ? 'modellergebnis' : { wav: 'szenengeraeusch', srt: 'untertitel', txt: 'recherche', json: 'textpaket', jpg: 'bild' }[file.format]}.${file.format}`,
       origin: Object.freeze({ runId, projectId, projectVersion, projectUpdatedAt, projectTitle, sha256: file.sha256 }) }));
   }
   return Object.freeze(files);
@@ -244,9 +245,9 @@ export class LocalArtifactShelf {
     check();
     const source = file.origin, origin = readDeliveryOrigin(source);
     if (!origin || file.format !== 'wav' || file.blob.type !== 'audio/wav' || file.blob.size !== file.byteLength ||
-        (file.blob.size > 54 * 1024 && file.blob.size !== STUDIO_SCORE_BYTES) || !digestPattern.test(file.sha256) || file.sha256 !== source.sha256 ||
+        (file.kind === 'studio-model-v1' ? file.blob.size > MAX_STUDIO_MODEL_SPEECH_BYTES : file.kind === 'studio-score-v1' ? file.blob.size !== STUDIO_SCORE_BYTES : file.blob.size > 54 * 1024) || !digestPattern.test(file.sha256) || file.sha256 !== source.sha256 ||
         await sha256Blob(file.blob) !== file.sha256) throw new Error('Ungültiger WAV-Quellnachweis.');
-    if (file.blob.size === STUDIO_SCORE_BYTES) await verifyStudioScore(file.blob);
+    if (file.kind === 'studio-score-v1') await verifyStudioScore(file.blob);
     check();
     const existing = initial.find(entry => entry.deliveryOrigin?.runId === source.runId && entry.deliveryOrigin.projectId === source.projectId &&
       entry.deliveryOrigin.projectVersion === source.projectVersion && entry.deliveryOrigin.projectUpdatedAt === source.projectUpdatedAt &&

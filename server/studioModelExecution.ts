@@ -1,3 +1,4 @@
+import { GEMINI_CAST_TTS_MODEL } from '../lib/sceneSpeech.ts';
 import type { AutomationRun, StudioProject } from '../src/types/zero.ts';
 import { modelJobInput, makeModelClaim, validModelClaim, completeModelJob, failModelJob, modelJobClaimed, type ModelJobInput, type StudioModelResult, type StudioJournalStatus } from '../src/zero/kernel/projectModelJob.ts';
 import { appendAutomationRun } from '../src/zero/kernel/projectReviewScheduler.ts';
@@ -37,6 +38,10 @@ export async function executePersistentStudioModel<T extends State>(request: Req
     if (input.command.mode === 'image' && state.automationRuns.filter(run => run.execution?.kind === 'studio-model-v1' &&
       run.steps?.[0]?.modelId === 'flux-1-schnell-free' && (modelJobClaimed(run) || run.steps[0].artifact?.format === 'jpg')).length >= 4) {
       return { status: 429, error: 'Speichergrenze für persistente Bildaufträge erreicht. Keine neue Inferenz.' };
+    }
+    if (input.command.mode === 'speech' && state.automationRuns.filter(run => run.execution?.kind === 'studio-model-v1' &&
+      run.steps?.[0]?.modelId === GEMINI_CAST_TTS_MODEL && (modelJobClaimed(run) || run.steps[0].artifact?.format === 'wav')).length >= 4) {
+      return { status: 429, error: 'Speichergrenze für persistente Sprachaufträge erreicht. Keine neue Inferenz.' };
     }
     const modelId = await deps.select(state, input);
     if (!modelId) return { status: 503, error: 'Kein bestätigtes kostenloses Modell verfügbar. Kein Provider-Aufruf.' };

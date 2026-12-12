@@ -22,7 +22,7 @@ const invalidInlineAudio = (url: string) => /^data:/i.test(url) && !hasAudioData
 
 function roleBound(modelId?: string, voiceLabel?: string): boolean {
   return modelId === CAST_VOICE_MODEL || modelId === 'Qwen3-TTS 0.6B ZeroGPU' ||
-    modelId === 'Rollenaufnahme importiert' || Boolean(voiceLabel?.startsWith('Qwen:'));
+    modelId === 'Rollenaufnahme importiert' || Boolean(voiceLabel?.startsWith('Qwen:') || voiceLabel?.startsWith('StudioSpeech:'));
 }
 
 /** A URL with contradictory archive provenance must not become an automatic
