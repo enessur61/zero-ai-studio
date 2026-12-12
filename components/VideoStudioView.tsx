@@ -21,7 +21,9 @@ import { deleteSceneVideoClip, loadSceneVideoClip, saveSceneVideoClip, hasLocalS
 import { importSceneClip } from '../lib/sceneClipImport.ts';
 import { inspectVideoFrames } from '../lib/clipQuality.ts';
 import { reviewStudioClip, captureStudioCutReference } from '../lib/videoStudioClipReview.mjs';
-import { generateZeroGpuVideo } from '../lib/zeroGpuVideo.ts';
+import { executeStudioSceneVideo } from '../lib/studioVideoJob.ts';
+import { requireClipByteIdentity } from '../lib/projectVideoDecodeSource.ts';
+import type { ImportedSceneClip } from '../lib/sceneClipImport.ts';
 import { captureContinuationFrame, precedingClipForContinuity } from '../lib/sceneClipContinuity.ts';
 import { generateMissingSceneClips, sceneCharacterSeed, type ZeroGpuModel } from '../lib/zeroGpuContracts.ts';
 import { apiRequest } from '../lib/api.ts';
@@ -971,6 +973,7 @@ export function VideoStudioView({ projects, activeProjectId, montageOpenRequest,
       const process = async (scene: FilmScene) => {
         if (!current()) throw new DOMException('Projekt gewechselt.', 'AbortError');
         let clip = file;
+        let generated: {asset:ImportedSceneClip;review:Awaited<ReturnType<typeof reviewStudioClip>>;reused:boolean} | undefined;
         let continuedShot = false;
         if (model) {
           const previousClip = continueSceneClips && model !== 'sadtalker'
@@ -984,7 +987,30 @@ export function VideoStudioView({ projects, activeProjectId, montageOpenRequest,
             ? await (await fetch(scene.audioDataUrl, { signal: controller.signal })).blob() : undefined;
           const motion = scene.videoPrompt.replace(/Renderstil:\s*Figur 2D\./gi, '');
           const prompt = [previousClip ? 'Continue the motion naturally from the reference frame. Preserve character identity, clothing, location and lighting.' : image ? 'Preserve the reference character identity, clothing and visual style.' : '', motion, scene.imagePrompt, scene.location].filter(Boolean).join('. ').trim().slice(0, 2000);
-          clip = await generateZeroGpuVideo({ model, prompt, image, audio, seed: sceneCharacterSeed(scene.characterIds ?? [], scene.id) }, controller.signal);
+          const fresh = await projectService.get(projectId, controller.signal);
+          const savedScene = fresh.scenes.find(item=>item.id===scene.id);
+          if (!current() || fresh.ownerId!==currentProject.ownerId || !savedScene || !samePersistedTimeline([savedScene],[scene])) throw new Error('Gespeicherte Szene wurde geändert. Kein neuer KI-Auftrag.');
+          const signal=controller.signal;
+          generated=await executeStudioSceneVideo(fresh,scene.id,{model,prompt,image,audio,seed:sceneCharacterSeed(scene.characterIds??[],scene.id)}, {
+            readState:async()=>{
+              const base=`/api/projects/${encodeURIComponent(projectId)}`;
+              const [jobs,archive]=await Promise.all([
+                apiRequest<{jobs:unknown;projectRevision:unknown}>(base+'/clip-jobs',{signal,cache:'no-store'}),
+                apiRequest<{assets:ImportedSceneClip[];projectRevision:unknown}>(base+'/videos',{signal,cache:'no-store'}),
+              ]);
+              return {...jobs,assets:archive.assets,archiveRevision:archive.projectRevision};
+            },
+            readArchive:async asset=>{
+              const source=await acquireProjectVideoDecodeSource(`/api/projects/${encodeURIComponent(projectId)}/videos/${encodeURIComponent(asset.id)}`,signal,fetch,requireClipByteIdentity(asset));
+              try{return await (await fetch(source.url,{signal})).blob();}finally{source.release();}
+            },
+            review:blob=>reviewStudioClip(blob,scene.durationSec,signal,inspectVideoFrames),
+            archive:(blob,signature)=>importSceneClip(projectId,scene.id,blob,signal,fetch,signature,'ltx'),
+            confirm:async scope=>{
+              const result=await apiRequest<{confirmed?:boolean}>(`/api/projects/${encodeURIComponent(projectId)}/scenes/${encodeURIComponent(scene.id)}/clip-job/archive`,{method:'POST',body:JSON.stringify(scope),signal,cache:'no-store'});
+              if(result.confirmed!==true)throw new Error('Dauerhafte Video-Auftragsbestätigung fehlt.');
+            },
+          },signal);
           continuedShot = Boolean(previousClip);
         }
         if (!current() || !clip) throw new DOMException('Clip nicht mehr aktuell.', 'AbortError');

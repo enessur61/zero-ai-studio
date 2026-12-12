@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import type { AutomationRun, StudioProject } from '../src/types/zero.ts';
-import { executeDirectorClipSubmission, executeDirectorClipEvent, listDirectorClipRuns, confirmDirectorClipArchive, DirectorClipConflict } from '../server/directorClipExecution.ts';
+import { executeDirectorClipSubmission, executeDirectorClipEvent, executeDirectorClipFile, assertDirectorClipArchiveBytes, listDirectorClipRuns, confirmDirectorClipArchive, DirectorClipConflict } from '../server/directorClipExecution.ts';
 import { ZeroGpuProxyError, type ZeroGpuProxyInput } from '../server/zeroGpuQuota.ts';
 import { appendAutomationRun, advanceProjectReview, listStudioWorkspaceTasks, verifiedStudioDelivery } from '../src/zero/kernel/projectReviewScheduler.ts';
 import { readStudioWorkspaceTasks } from '../src/zero/studio/localArtifactShelf.ts';
@@ -21,6 +21,7 @@ const call=origin+'/gradio_api/call/generate_video';
 const path='/gradio_api/file=/tmp/clip.mp4';
 const input:ZeroGpuProxyInput={model:'ltx23',method:'POST',target:call,contentType:'application/json',bodyBase64:Buffer.from(JSON.stringify({data:[null,'Move',3,false,42,false,768,512]})).toString('base64')};
 const eventInput:ZeroGpuProxyInput={model:'ltx23',method:'GET',target:call+'/accepted',contentType:null,bodyBase64:null};
+const fileInput:ZeroGpuProxyInput={...eventInput,target:origin+path};
 const active=()=>new AbortController().signal;
 const digest=(bytes:Buffer)=>createHash('sha256').update(bytes).digest('hex');
 const mp4=Buffer.alloc(1024);mp4.write('ftyp',4);
@@ -101,9 +102,15 @@ test('incomplete streams and signed URLs do not publish reusable file paths; con
   await readZeroGpuResult(await fetchEvent(makeSse(origin+path+'?token=private')),active());
   assert.equal(listDirectorClipRuns(f.state,'owner','p').jobs[0].resultPath,undefined);
   assert.equal(JSON.stringify(f.state).includes('token=private'),false);
-  await readZeroGpuResult(await fetchEvent(makeSse()),active());
+  await assert.rejects(readZeroGpuResult(await fetchEvent(makeSse()),active()));
   await assert.rejects(readZeroGpuResult(await fetchEvent(makeSse(origin+'/gradio_api/file=/tmp/other.mp4')),active()));
-  assert.equal(listDirectorClipRuns(f.state,'owner','p').jobs[0].resultPath,path);
+  assert.equal(listDirectorClipRuns(f.state,'owner','p').jobs[0].resultPath,undefined);
+  assert.ok(f.state.automationRuns[0].execution!.directorClip!.resultUrlDigest);
+  const signedInput={...fileInput,target:origin+path+'?token=private'};
+  await assert.rejects(executeDirectorClipFile('owner',scope,fileInput,{...f.ports,invoke:async()=>assert.fail('wrong signed URL')},active()),status(409));
+  const response=await executeDirectorClipFile('owner',scope,signedInput,{...f.ports,invoke:async()=>new Response(mp4)},active());
+  assert.deepEqual(Buffer.from(await response.arrayBuffer()),mp4);
+  assert.equal(JSON.stringify(f.state).includes('token=private'),false);
 });
 test('classified terminal provider rejection releases only an unresolved event, never an unknown or conflicting result',async()=>{
   const f=fixture();await executeDirectorClipSubmission('owner',scope,input,f.ports,active());
@@ -125,6 +132,10 @@ test('archive completion requires exact owned SHA-256 bytes, never exposes gener
   await assert.rejects(confirmDirectorClipArchive('owner',{...scope,signature:'b'.repeat(64)},{...f.ports,readArchive:async()=>archive}),status(409));
   for(const a of [null,{...archive,sceneId:'other'},{...archive,payload:Buffer.alloc(1024)},{...archive,sha256:'b'.repeat(64)}])await assert.rejects(confirmDirectorClipArchive('owner',scope,{...f.ports,readArchive:async()=>a}),status(409));
   assert.equal(f.state.automationRuns[0].status,'läuft');
+  await assert.rejects(confirmDirectorClipArchive('owner',scope,{...f.ports,readArchive:async()=>archive}),status(409));
+  await readZeroGpuResult(await executeDirectorClipEvent('owner',scope,eventInput,{...f.ports,invoke:async()=>new Response(makeSse())},active()),active());
+  const bytes=await executeDirectorClipFile('owner',scope,fileInput,{...f.ports,invoke:async()=>new Response(mp4)},active());
+  assert.deepEqual(Buffer.from(await bytes.arrayBuffer()),mp4);
   const result=await confirmDirectorClipArchive('owner',scope,{...f.ports,readArchive:async()=>archive});assert.deepEqual(result,{confirmed:true,reused:false});
   const run=f.state.automationRuns[0];assert.equal(run.status,'abgeschlossen');assert.equal(run.execution!.directorClip!.archive!.sha256,archive.sha256);
   assert.equal(listDirectorClipRuns(f.state,'owner','p').jobs.length,0);
@@ -144,7 +155,7 @@ test('actual video adapter traverses durable proxy ports and resumes on fresh br
     if(request.target.endsWith('/info'))return Response.json({named_endpoints:{'/generate_video':{parameters:['input_image','prompt','duration','enhance_prompt','seed','randomize_seed','height','width'].map(parameter_name=>({parameter_name}))}}});
     if(request.target===call){assert.deepEqual(request.directorClip,scope);return executeDirectorClipSubmission('owner',request.directorClip,request,f.ports,init?.signal??active());}
     if(request.target===eventInput.target){assert.deepEqual(request.directorClip,scope);return executeDirectorClipEvent('owner',request.directorClip,request,{...f.ports,invoke:async()=>new Response(makeSse())},init?.signal??active());}
-    assert.equal(request.target,origin+path);assert.equal(request.directorClip,undefined);return new Response(mp4);
+    assert.equal(request.target,origin+path);assert.deepEqual(request.directorClip,scope);return executeDirectorClipFile('owner',scope,request,{...f.ports,invoke:async()=>new Response(mp4)},init?.signal??active());
   };
   const clip=await generateZeroGpuVideo({model:'ltx23',prompt:'Move the actor'},undefined,fetcher,{
     begin:endpoint=>journal.begin(scope.signature,'ltx23',endpoint),accepted:eventId=>{assert.equal(listDirectorClipRuns(f.state,'owner','p').jobs[0].eventId,eventId);journal.accepted(scope.signature,eventId);},
@@ -181,7 +192,7 @@ test('audio-driven LTX adapter preserves exact reference uploads and resumes an 
       if(interrupt)throw new TypeError('connection interrupted');
       return executeDirectorClipEvent('owner',scope,request,{...f.ports,invoke:async()=>new Response(makeSse(audioOrigin+path))},init?.signal??active());
     }
-    assert.equal(request.target,audioOrigin+path);assert.equal(request.directorClip,undefined);return new Response(mp4);
+    assert.equal(request.target,audioOrigin+path);assert.deepEqual(request.directorClip,scope);return executeDirectorClipFile('owner',scope,request,{...f.ports,invoke:async()=>new Response(mp4)},init?.signal??active());
   };
   await assert.rejects(generateZeroGpuVideo({model:'ltx25audio',prompt:'Speak softly',image:new Blob(['fixture image'],{type:'image/jpeg'}),audio:new Blob([new Uint8Array(wav)],{type:'audio/wav'})},undefined,fetcher,{
     begin:e=>journal.begin(scope.signature,'ltx25audio',e),accepted:e=>journal.accepted(scope.signature,e),result:p=>journal.result(scope.signature,p),rejected:()=>journal.clear(scope.signature),
@@ -191,4 +202,107 @@ test('audio-driven LTX adapter preserves exact reference uploads and resumes an 
   const job=createDirectorClipJournal('p','s',fresh).read()!;assert.equal(job.endpoint,endpoint);assert.equal(job.eventId,'accepted');assert.equal(job.model,'ltx25audio');
   interrupt=false;trace.length=0;const resumed=await resumeDirectorZeroGpuVideo(job,undefined,fetcher,undefined,scope);
   assert.deepEqual(trace,['GET '+submit+'/accepted','GET '+audioOrigin+path]);assert.equal(digest(Buffer.from(await resumed.arrayBuffer())),digest(mp4));assert.equal(uploads,2);assert.equal(f.calls,1);
+});
+
+
+test('provider bytes persist before delivery, and later changed bytes cannot replace the receipt or enter the archive',async()=>{
+  const f=fixture();await executeDirectorClipSubmission('owner',scope,input,f.ports,active());
+  const altered=Buffer.from(mp4);altered[100]=17;
+  let reads=0;
+  const ports={...f.ports,invoke:async()=>{reads++;return new Response(mp4,{headers:{'content-type':'video/mp4','content-length':String(mp4.length)}});}};
+  await assert.rejects(executeDirectorClipFile('owner',scope,fileInput,ports,active()),status(409));
+  await readZeroGpuResult(await executeDirectorClipEvent('owner',scope,eventInput,{...f.ports,invoke:async()=>new Response(makeSse())},active()),active());
+  await assert.rejects(executeDirectorClipFile('foreign',scope,fileInput,ports,active()),status(404));
+  await assert.rejects(executeDirectorClipFile('owner',scope,{...fileInput,target:origin+path+'?wrong=1'},ports,active()),status(409));
+  assert.throws(()=>assertDirectorClipArchiveBytes(f.state,'owner','p','s',scope.signature,mp4,'video/mp4'),status(409));
+  await assert.rejects(executeDirectorClipFile('owner',scope,fileInput,{...ports,save:async()=>{throw new Error('receipt storage failed');}},active()),/receipt storage failed/);
+  assert.equal(f.state.automationRuns[0].execution!.directorClip!.providerBytes,undefined);
+  const response=await executeDirectorClipFile('owner',scope,fileInput,ports,active());
+  assert.deepEqual(f.state.automationRuns[0].execution!.directorClip!.providerBytes,{sha256:digest(mp4),sizeBytes:mp4.length,contentType:'video/mp4'});
+  assert.deepEqual(Buffer.from(await response.arrayBuffer()),mp4);
+  await assert.rejects(executeDirectorClipFile('owner',scope,fileInput,{...ports,invoke:async()=>new Response(altered)},active()),status(409));
+  assert.throws(()=>assertDirectorClipArchiveBytes(f.state,'owner','p','s',scope.signature,altered,'video/mp4'),status(409));
+  assert.doesNotThrow(()=>assertDirectorClipArchiveBytes(f.state,'owner','p','s',scope.signature,mp4,'video/mp4'));
+  const archive=await archived();
+  await assert.rejects(confirmDirectorClipArchive('owner',scope,{...f.ports,readArchive:async()=>({...archive,sha256:digest(altered),payload:altered})}),status(409));
+  await confirmDirectorClipArchive('owner',scope,{...f.ports,readArchive:async()=>archive});
+  await assert.rejects(confirmDirectorClipArchive('owner',scope,{...f.ports,readArchive:async()=>({...archive,sha256:digest(altered),payload:altered})}),status(409));
+  assert.equal(reads,2);assert.equal(f.calls,1);
+});
+test('partial, malformed and length-mismatched provider downloads cannot establish provenance',async()=>{
+  const f=fixture();await executeDirectorClipSubmission('owner',scope,input,f.ports,active());
+  await readZeroGpuResult(await executeDirectorClipEvent('owner',scope,eventInput,{...f.ports,invoke:async()=>new Response(makeSse())},active()),active());
+  for(const make of [()=>new Response(mp4,{status:206,headers:{'content-range':'bytes 0-1023/2048'}}),()=>new Response(mp4,{headers:{'content-length':'2048'}}),()=>new Response(mp4,{headers:{'content-type':'text/html'}}),()=>new Response(Buffer.alloc(1024)),()=>new Response(mp4,{headers:{'content-length':String(21*1024*1024)}})]){
+    await assert.rejects(executeDirectorClipFile('owner',scope,fileInput,{...f.ports,invoke:async()=>make()},active()),status(409));
+    assert.equal(f.state.automationRuns[0].execution!.directorClip!.providerBytes,undefined);
+  }
+});
+test('an older open archive can gain evidence from one exact file GET, while unbound historical archives remain readable',async()=>{
+  const f=fixture();const archive=await archived();
+  assert.deepEqual(await confirmDirectorClipArchive('owner',scope,{...f.ports,readArchive:async()=>archive}),{confirmed:true,reused:true});
+  await executeDirectorClipSubmission('owner',scope,input,f.ports,active());
+  await readZeroGpuResult(await executeDirectorClipEvent('owner',scope,eventInput,{...f.ports,invoke:async()=>new Response(makeSse())},active()),active());
+  let reads=0;
+  const ports={...f.ports,readArchive:async()=>archive,signal:active(),recoverProviderFile:async(request:ZeroGpuProxyInput)=>{reads++;assert.deepEqual(request,fileInput);return new Response(mp4);}};
+  assert.deepEqual(await confirmDirectorClipArchive('owner',scope,ports),{confirmed:true,reused:false});
+  assert.deepEqual(await confirmDirectorClipArchive('owner',scope,ports),{confirmed:true,reused:true});
+  assert.equal(reads,1);assert.equal(f.calls,1);
+});
+
+test('standalone LTX and SadTalker share the same scene claim, receipt and archive gate but not Director scope',async()=>{
+  const studioScope={...scope,surface:'video-studio' as const};
+  for(const [model,base,endpoint] of [['ltx25','https://lightricks-ltx-2-5.hf.space','/run'],['sadtalker','https://henrybit-sadtalker-demo.hf.space','/generate']] as const){
+    const f=fixture(),submit={...input,model,target:base+'/gradio_api/call'+endpoint};
+    await assert.rejects(executeDirectorClipSubmission('owner',scope,submit,f.ports,active()),status(400));
+    await executeDirectorClipSubmission('owner',studioScope,submit,f.ports,active());
+    await assert.rejects(executeDirectorClipSubmission('owner',scope,input,f.ports,active()),status(409));
+    const event={...eventInput,model,target:submit.target+'/accepted'},file={...fileInput,model,target:base+path};
+    const eventPorts={...f.ports,invoke:async()=>new Response(makeSse(base+path))};
+    await assert.rejects(executeDirectorClipEvent('owner',scope,event,eventPorts,active()),status(409));
+    await readZeroGpuResult(await executeDirectorClipEvent('owner',studioScope,event,eventPorts,active()),active());
+    const filePorts={...f.ports,invoke:async()=>new Response(mp4)};
+    await assert.rejects(executeDirectorClipFile('owner',scope,file,filePorts,active()),status(409));
+    const response=await executeDirectorClipFile('owner',studioScope,file,filePorts,active());assert.deepEqual(Buffer.from(await response.arrayBuffer()),mp4);
+    const fresh=storage();restoreDurableDirectorClips('p',project.scenes,listDirectorClipRuns(f.state,'owner','p').jobs,fresh);
+    assert.equal(createDirectorClipJournal('p','s',fresh).read()!.surface,'video-studio');
+    const archive=await archived();await assert.rejects(confirmDirectorClipArchive('owner',scope,{...f.ports,readArchive:async()=>archive}),status(409));
+    await confirmDirectorClipArchive('owner',studioScope,{...f.ports,readArchive:async()=>archive});assert.equal(f.calls,1);
+  }
+});
+
+test('Video Studio resumes SadTalker after a lost connection, archives exact bytes, and then reuses them without another provider call',async()=>{
+  const {executeStudioSceneVideo}=await import('../lib/studioVideoJob.ts');
+  const f=fixture(),base='https://henrybit-sadtalker-demo.hf.space',submit=base+'/gradio_api/call/generate';
+  const audio=Buffer.alloc(44+16000);audio.write('RIFF',0);audio.writeUInt32LE(audio.length-8,4);audio.write('WAVEfmt ',8);audio.writeUInt32LE(16,16);audio.writeUInt16LE(1,20);audio.writeUInt16LE(1,22);audio.writeUInt32LE(8000,24);audio.writeUInt32LE(16000,28);audio.writeUInt16LE(2,32);audio.writeUInt16LE(16,34);audio.write('data',36);audio.writeUInt32LE(16000,40);for(let i=44;i<audio.length;i+=2)audio.writeInt16LE(i%4===0?1024:-1024,i);
+  const modelInput={model:'sadtalker' as const,prompt:'',image:new Blob(['portrait'],{type:'image/jpeg'}),audio:new Blob([new Uint8Array(audio)],{type:'audio/wav'}),seed:42};
+  const trace:string[]=[];let uploads=0,interrupted=true,archive:Awaited<ReturnType<typeof archived>>|undefined;
+  const revision={id:project.id,ownerId:project.ownerId,version:project.version,updatedAt:project.updatedAt};
+  const fetcher:typeof fetch=async(url,init)=>{
+    if(String(url).startsWith('/api/zero-gpu/quota?'))return Response.json({status:'available',model:'sadtalker',requiredGpuSeconds:115,remainingGpuSeconds:300,accountType:'free',overquotaUsed:0,resetAt:null,reason:'available'});
+    const request=JSON.parse(String(init?.body)) as ZeroGpuProxyInput&{directorClip?:typeof scope&{surface?:'video-studio'}};trace.push(request.method+' '+request.target);
+    const signal=init?.signal??active();
+    if(request.target.endsWith('/runtime'))return Response.json({stage:'RUNNING',hardware:{current:'zero-a10g',requested:'zero-a10g'}});
+    if(request.target.endsWith('/info'))return Response.json({named_endpoints:{'/generate':{parameters:['source_image','driven_audio','preprocess','still_mode','pose_style','expression_scale'].map(parameter_name=>({parameter_name}))}}});
+    if(request.target.endsWith('/upload'))return Response.json([`/tmp/reference-${++uploads}`]);
+    assert.equal(request.directorClip?.surface,'video-studio');
+    if(request.target===submit)return executeDirectorClipSubmission('owner',request.directorClip,request,f.ports,signal);
+    if(request.target===submit+'/accepted'){
+      if(interrupted)throw new Error('lost connection');
+      return executeDirectorClipEvent('owner',request.directorClip,request,{...f.ports,invoke:async()=>new Response(makeSse(base+path))},signal);
+    }
+    assert.equal(request.target,base+path);return executeDirectorClipFile('owner',request.directorClip,request,{...f.ports,invoke:async()=>new Response(mp4)},signal);
+  };
+  const ports={fetcher,readState:async()=>({jobs:listDirectorClipRuns(f.state,'owner','p').jobs,assets:archive?[archive]:[],projectRevision:revision,archiveRevision:revision}),readArchive:async()=>new Blob([new Uint8Array(archive!.payload)],{type:'video/mp4'}),review:async(blob:Blob)=>{assert.equal(digest(Buffer.from(await blob.arrayBuffer())),digest(mp4));return {short:true};},archive:async(blob:Blob,signature:string)=>{
+    const payload=Buffer.from(await blob.arrayBuffer());assertDirectorClipArchiveBytes(f.state,'owner','p','s',signature,payload,'video/mp4');archive={...await archived(),id:await productionArchiveId('p','s',signature),payload};return archive;
+  },confirm:async(s:unknown)=>{await confirmDirectorClipArchive('owner',s,{...f.ports,readArchive:async()=>archive??null});}};
+  await assert.rejects(executeStudioSceneVideo(project,'s',modelInput,ports,undefined,storage()));
+  assert.equal(uploads,2);assert.equal(f.calls,1);interrupted=false;trace.length=0;
+  await assert.rejects(executeStudioSceneVideo(project,'s',{...modelInput,image:new Blob(['changed'],{type:'image/jpeg'})},ports,undefined,storage()),/anderer Szenenauftrag/);
+  assert.equal(trace.length,0);
+  const recovered=await executeStudioSceneVideo(project,'s',modelInput,ports,undefined,storage());assert.equal(recovered.reused,false);assert.equal(recovered.review.short,true);
+  assert.deepEqual(trace,['GET '+submit+'/accepted','GET '+base+path]);assert.equal(uploads,2);assert.equal(f.calls,1);
+  trace.length=0;
+  assert.equal((await executeStudioSceneVideo(project,'s',modelInput,ports,undefined,storage())).reused,true);assert.equal(trace.length,0);
+  await assert.rejects(executeStudioSceneVideo(project,'s',modelInput,{...ports,readArchive:async()=>new Blob([new Uint8Array(1024)],{type:'video/mp4'})},undefined,storage()),/archivbytes verändert/);
+  assert.equal(f.calls,1);
 });

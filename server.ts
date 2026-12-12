@@ -1,4 +1,4 @@
-import { DirectorClipConflict, executeDirectorClipSubmission, executeDirectorClipEvent, listDirectorClipRuns, confirmDirectorClipArchive } from './server/directorClipExecution.ts';
+import { DirectorClipConflict, executeDirectorClipSubmission, executeDirectorClipEvent, executeDirectorClipFile, assertDirectorClipArchiveBytes, listDirectorClipRuns, confirmDirectorClipArchive } from './server/directorClipExecution.ts';
 import { readStudioCloudflareJournal, readStudioGeminiSpeechJournal } from './server/studioModelJournal.ts';
 import { executePersistentStudioModel, reconcilePersistentStudioModel } from './server/studioModelExecution.ts';
 import { createStudioModelAdapters } from './server/studioModelAdapters.ts';
@@ -425,9 +425,13 @@ app.post('/api/zero-gpu/provider', asyncRoute(async (req, res) => {
         archiveExists: async (id: string, projectId: string) => (await getProjectVideoAssetStore().list(projectId, createZeroPrincipalHash())).some(asset => asset.id === id),
         invoke: () => proxyZeroGpuProviderRequest(input, fetch, process.env, controller.signal),
       };
+      let targetPath: string;
+      try { targetPath = new URL(input.target).pathname; } catch { return res.status(400).json({error:'Ungültiges ZeroGPU-Ziel.'}); }
       upstream = input.method === 'POST'
         ? await executeDirectorClipSubmission(principal.id, fields.directorClip, input, clipPorts, controller.signal)
-        : await executeDirectorClipEvent(principal.id, fields.directorClip, input, clipPorts, controller.signal);
+        : /^\/(?:gradio_api\/)?file=/.test(targetPath)
+          ? await executeDirectorClipFile(principal.id, fields.directorClip, input, clipPorts, controller.signal)
+          : await executeDirectorClipEvent(principal.id, fields.directorClip, input, clipPorts, controller.signal);
     } else upstream = await proxyZeroGpuProviderRequest(input, fetch, process.env, controller.signal);
   } catch (error) {
     if (controller.signal.aborted) return;
@@ -3712,7 +3716,8 @@ app.get('/api/projects/:id/scenes/:sceneId/video', asyncRoute(async (req, res) =
   return sendProjectVideoStream(req, res, asset);
 }));
 
-// Read the existing model-run journal; no provider call on either endpoint.
+// Read the existing model-run journal. Legacy archive confirmation may read
+// the exact saved provider file once to backfill missing byte evidence.
 app.get('/api/projects/:id/clip-jobs', asyncRoute(async (req, res) => {
   res.set('Cache-Control', 'no-store');
   const principal = getZeroPrincipal(res.locals);
@@ -3726,10 +3731,14 @@ app.post('/api/projects/:id/scenes/:sceneId/clip-job/archive', asyncRoute(async 
   const principal = getZeroPrincipal(res.locals);
   if (!principal) return res.status(401).json({ error: 'Anmeldung erforderlich.' });
   if (!process.env.DATABASE_URL) return res.status(503).json({ error: 'Dauerhaftes Videojournal benötigt PostgreSQL.' });
+  const controller = new AbortController();
+  req.once('aborted', () => controller.abort());
+  res.once('close', () => { if (!res.writableEnded) controller.abort(); });
   try {
     return res.json(await confirmDirectorClipArchive(principal.id, { ...req.body, projectId: req.params.id, sceneId: req.params.sceneId }, {
       load: loadDb, save: saveDb, isConflict: error => error instanceof PersistentStateConflictError,
       now: () => new Date().toISOString(),
+      signal: controller.signal, recoverProviderFile: input => proxyZeroGpuProviderRequest(input, fetch, process.env, controller.signal),
       readArchive: async (id, projectId) => {
         const store = getProjectVideoAssetStore();
         // Bound memory before reading the existing binary archive.
@@ -3738,7 +3747,11 @@ app.post('/api/projects/:id/scenes/:sceneId/clip-job/archive', asyncRoute(async 
         return store.get(id, projectId, createZeroPrincipalHash());
       },
     }));
-  } catch (error) { if (error instanceof DirectorClipConflict) return res.status(error.status).json({ error: error.message }); throw error; }
+  } catch (error) {
+    if (controller.signal.aborted) return;
+    if (error instanceof DirectorClipConflict || error instanceof ZeroGpuProxyError) return res.status(error.status).json({ error: error.message });
+    throw error;
+  }
 }));
 
 app.get('/api/projects/:id/videos', asyncRoute(async (req, res) => {
@@ -3807,6 +3820,12 @@ app.put(
     if (source !== undefined && source !== 'ltx' && source !== 'import') {
       return res.status(400).json({ error: 'Ungültige Quelle für den Szenenclip.' });
     }
+    if (productionSignature) {
+      const principal = getZeroPrincipal(res.locals);
+      if (!principal) return res.status(401).json({ error: 'Anmeldung erforderlich.' });
+      try { assertDirectorClipArchiveBytes(db, principal.id, req.params.id, req.params.sceneId, productionSignature, req.body, contentType); }
+      catch (error) { if (error instanceof DirectorClipConflict) return res.status(error.status).json({ error: error.message }); throw error; }
+    }
     const check = await checkProjectVideoDuration(req.body, contentType, productionSignature ? 'ltx' : source ?? 'scene');
     if (check.status !== 'valid') return rejectProjectVideo(res, check.status);
     try {
@@ -3821,6 +3840,11 @@ app.put(
         payload: req.body,
         isProjectActive: async () => {
           const latest = await readPersistentState<ZeroDatabase>();
+          if (productionSignature && latest) {
+            const principal = getZeroPrincipal(res.locals);
+            if (!principal) return false;
+            assertDirectorClipArchiveBytes(latest.payload, principal.id, req.params.id, req.params.sceneId, productionSignature, req.body, contentType);
+          }
           return Boolean(latest?.payload.projects.some((item) => item.id === req.params.id &&
             item.scenes.some((scene) => scene.id === req.params.sceneId)));
         },
@@ -3831,6 +3855,7 @@ app.put(
       }
       return res.json({ ok: true, serverPersisted: true, asset });
     } catch (error) {
+      if (error instanceof DirectorClipConflict) return res.status(error.status).json({ error: error.message });
       if (error instanceof ProjectVideoProjectNotFoundError) return res.status(404).json({ error: 'Projekt nicht gefunden.' });
       if (error instanceof ProjectVideoIntegrityConflictError) return res.status(409).json({ error: error.message });
       if (error instanceof ProjectVideoLimitError) return res.status(413).json({ error: error.message });

@@ -21,7 +21,7 @@ async function generateQwenGermanTake(
   performance?: NarratorDirection,
   quotaSnapshot: unknown = quota,
 ): ReturnType<typeof generateQwenGermanTakeImpl> {
-  const proxiedFetch: typeof fetch = async (input, init = {}) => {
+  const proxiedFetch: typeof fetch = async (input, init: RequestInit = {}) => {
     const url = String(input);
     if (url.startsWith('/api/zero-gpu/quota?')) return Response.json(quotaSnapshot);
     if (url === '/api/zero-gpu/provider') {
@@ -347,6 +347,7 @@ test('opted-in Qwen narration archives both narrator and character, and resumes 
 test('role labels cannot bypass role validation through missing model metadata', async () => {
   const scene = roleScene('s1');
   scene.speechTurns![1].audioAssetId = 'wrong';
+  // @ts-expect-error Intentionally malformed historical asset: model metadata is absent.
   const wrong: ProjectAsset = { id: 'wrong', type: 'audio', title: 'Wrong', url: wav, sourceText: 'Wer ist da?', voiceLabel: qwenRoleLabel('other', 'Ryan'), createdAt: '2026-12-04' };
   const correct: ProjectAsset = { ...wrong, id: 'correct', url: takeWav('correct'), modelId: QWEN_ROLE_MODEL, voiceLabel: qwenRoleLabel('mara', 'Vivian') };
   const result = await prepareQwenCast(roleProject([scene], [wrong, correct]), () => 'Ryan', { synthesize: async () => assert.fail(), save: async () => assert.fail() }, undefined, 0);
@@ -407,6 +408,34 @@ test('Qwen download resumes from a completed result path without touching the re
   }, resumed);
   assert.equal(wav.size, pcm.length);
   assert.equal(downloads, 1);
+});
+
+test('confirmed Qwen WAV bytes survive restart and reject changed downloads and archives without another POST', async () => {
+  const values = new Map<string, string>();
+  const storage = { getItem: (key: string) => values.get(key) ?? null,
+    setItem: (key: string, value: string) => { values.set(key, value); },
+    removeItem: (key: string) => { values.delete(key); } };
+  const journal = await createRoleJobJournal('episode-byte-proof', 'mara', 'Hier.', 'Vivian', storage);
+  journal.begin(); journal.accepted('accepted'); journal.result('/gradio_api/file=/anon/example.wav');
+  const pcm = audiblePcmFixture();
+  const changed = Buffer.from(pcm); changed.writeInt16LE(150, 44);
+  const dataUrl = (b: Buffer) => 'data:audio/wav;base64,' + b.toString('base64');
+  const download = (b: Buffer): typeof fetch => async (input, init) => {
+    assert.equal(String(input), waveUrl); assert.notEqual(init?.method, 'POST'); return new Response(b);
+  };
+  await generateQwenGermanTake('Hier.', 'Vivian', undefined, download(pcm), journal);
+  const proof = journal.read()?.providerBytes; assert.ok(proof);
+  assert.equal(proof.sizeBytes, pcm.length);
+  const resumed = await createRoleJobJournal('episode-byte-proof', 'mara', 'Hier.', 'Vivian', storage);
+  await assert.rejects(generateQwenGermanTake('Hier.', 'Vivian', undefined, download(changed), resumed), /Ergebnisbytes wurden verändert/);
+  assert.deepEqual(resumed.read()?.providerBytes, proof);
+  assert.throws(() => resumed.clear(), /Ergebnisbytes bleiben erhalten/);
+  await resumed.verifyDataUrl(dataUrl(pcm));
+  await assert.rejects(resumed.verifyDataUrl(dataUrl(changed)), /Archivbytes stimmen nicht/);
+  resumed.archived('take-1');
+  assert.deepEqual(resumed.read(), { archived: true, assetId: 'take-1', providerBytes: proof });
+  await resumed.verifyDataUrl(dataUrl(pcm));
+  await assert.rejects(resumed.verifyDataUrl(dataUrl(changed)), /Archivbytes stimmen nicht/);
 });
 
 test('a later ambiguous role archive blocks earlier missing voice requests', async () => {

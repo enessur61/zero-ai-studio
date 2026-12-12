@@ -82,7 +82,7 @@ export async function generateZeroGpuVideo(input: ZeroGpuVideoInput, signal?: Ab
 
 export async function resumeDirectorZeroGpuVideo(job: DirectorClipJob, signal?: AbortSignal,
   fetcher: typeof fetch = fetch, checkpoint?: Pick<DirectorVideoCheckpoint, 'result' | 'rejected'>, directorClip?: DirectorClipScope): Promise<Blob> {
-  if (!isDirectorClipEndpoint(job.model, job.endpoint) || !isZeroGpuEventId(job.eventId)) {
+  if (!isDirectorClipEndpoint(job.model, job.endpoint, job.surface) || !isZeroGpuEventId(job.eventId)) {
     throw new Error('Status des vorherigen Videoauftrags unbekannt. Kein neuer KI-Auftrag gestartet.');
   }
   const deadline = AbortSignal.timeout(240000);

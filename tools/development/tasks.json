@@ -788,6 +788,7 @@
         "deploy/verify-zero-backup.sh",
         "tests/verify-zero-backup.test.mjs",
         "lib/directorClipScope.ts",
+        "lib/studioVideoJob.ts",
         "server/directorClipExecution.ts",
         "tests/directorClipExecution.test.ts"
       ],

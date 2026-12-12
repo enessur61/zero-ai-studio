@@ -326,8 +326,9 @@ export interface AutomationRun {
     modelClaimToken?: string;
     /** Film adapter dispatch journal; only the server writes event and archive receipts. */
     directorClip?: {
-      sceneId: string; signature: string; model: 'ltx23' | 'ltx25audio'; endpoint: string;
-      requestDigest: string; eventId?: string; resultPath?: string;
+      sceneId: string; signature: string; model: 'ltx23' | 'ltx25audio' | 'ltx25' | 'sadtalker'; endpoint: string; surface?: 'video-studio';
+      requestDigest: string; eventId?: string; resultPath?: string; resultUrlDigest?: string;
+      providerBytes?: { sha256: string; sizeBytes: number; contentType: 'video/mp4' };
       archive?: { id: string; sha256: string; sizeBytes: number; contentType: 'video/mp4' | 'video/webm' };
     };
     sharedKnowledge?: { projectId: string; version: number; updatedAt: string };

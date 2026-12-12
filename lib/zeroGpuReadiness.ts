@@ -73,7 +73,7 @@ export function zeroGpuServerFetcher(model: ZeroGpuQuotaModel, fetcher: typeof f
       contentType: method === 'POST' ? request.headers.get('content-type') : null,
       bodyBase64: method === 'POST' ? encodeBase64(new Uint8Array(await request.arrayBuffer())) : null,
       ...(directorClip && ((method === 'POST' && /^\/gradio_api\/call\/[A-Za-z0-9_]+$/.test(new URL(request.url).pathname)) ||
-        (method === 'GET' && /^\/gradio_api\/call\/[A-Za-z0-9_]+\/[A-Za-z0-9_-]+$/.test(new URL(request.url).pathname))) && { directorClip }),
+        (method === 'GET' && (/^\/gradio_api\/call\/[A-Za-z0-9_]+\/[A-Za-z0-9_-]+$/.test(new URL(request.url).pathname) || /^\/(?:gradio_api\/)?file=/.test(new URL(request.url).pathname)))) && { directorClip }),
     };
     init.signal?.throwIfAborted();
     const response = await fetcher('/api/zero-gpu/provider', {

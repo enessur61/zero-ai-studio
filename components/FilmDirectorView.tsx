@@ -1568,6 +1568,7 @@ export function FilmDirectorView({
               await restoreDirectorClipJobs(project, signal);
               const journal = createDirectorClipJournal(project.id, scene.id);
               const pending = journal.read();
+              if(pending?.surface==='video-studio')throw new Error('Diese Szene hat einen offenen Video-Studio-Auftrag. Bitte dort fortsetzen.');
               const prior = previous ?? new Map<string, string>();
               // Only the two exact pending-input matches below enable repair.
               // Ordinary archive lookup cannot trigger retrieval of a GPU result.
@@ -1650,11 +1651,11 @@ export function FilmDirectorView({
               }
               const base = await prepareInput(scene, durationSec, reference, signal);
               let historicalBase: Promise<ClipInput> | undefined;
-              const forModel = (input: ClipInput, model: ClipInput['model']): ClipInput | undefined =>
+              const forModel = (input: ClipInput, model: import('../lib/directorClipScope.ts').DirectorClipModelId): ClipInput | undefined =>
                 input.model === model ? input
                   : allowSeparateTrack && input.model === 'ltx25audio' && model === 'ltx23'
                     ? { ...input, model: 'ltx23', audio: undefined } : undefined;
-              const historicalFor = async (model: ClipInput['model']) => {
+              const historicalFor = async (model: import('../lib/directorClipScope.ts').DirectorClipModelId) => {
                 if (legacyRequestSec === durationSec) return undefined;
                 historicalBase ??= prepareInput(scene, legacyRequestSec, reference, signal);
                 return forModel(await historicalBase, model);
@@ -1718,7 +1719,7 @@ export function FilmDirectorView({
                 result: (path: string) => journal.result(signature, path),
                 rejected: () => journal.clear(signature),
               };
-              if (existing && (existing.signature !== signature || existing.model !== input.model)) {
+              if (existing && (existing.surface || existing.signature !== signature || existing.model !== input.model)) {
                 throw new Error('Ein anderer Videoauftrag für diese Szene ist noch offen.');
               }
               // A different tab may already have archived the result.
@@ -1955,12 +1956,14 @@ export function FilmDirectorView({
           if (pending?.archived) {
             const asset = latest.assets.find(asset => asset.id === pending.assetId && matchesQwenRoleTake(asset, turn, voice));
             if (!asset) throw new Error('Archivierte Rollenaufnahme nicht bestätigt. Kein neuer Auftrag gestartet.');
+            await journal.verifyDataUrl(asset.url,signal);
             return { asset, project: latest };
           }
           if (latest.assets.length >= 200) throw new Error('Projekt-Assetlimit erreicht.');
           const label = qwenRoleLabel(turn.speakerId, voice, turn.performance);
           const audio = await generateQwenGermanTake(spokenQwenText(turn.text), voice, signal, fetch, journal, turn.performance);
           const url = await audioFileDataUrl(audio, signal);
+          await journal.verifyDataUrl(url,signal);
           signal.throwIfAborted();
           const saved = await apiRequest<{ asset: ProjectAsset; project: StudioProject }>(
             `/api/projects/${encodeURIComponent(current.id)}/assets`,

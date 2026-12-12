@@ -229,12 +229,12 @@ function PersistentDeliveryPanel({ shelf, projects = [], onProjectUpdated }: { s
     <button type="button" className={deliveryButton} disabled={busy} onClick={refreshTasks}>{tasks ? 'Aufträge aktualisieren' : 'Aufträge abrufen'}</button>
     {tasks?.length === 0 && <p className="text-xs text-slate-400">Keine lokalen Aufträge in dieser Übersicht.</p>}
     {tasks?.map(task => <div key={task.runId} className="space-y-1 rounded-lg border border-white/10 p-2">
-      <p className="break-words text-xs font-medium text-slate-200">{task.directorClip ? 'LTX-Szenenauftrag' : deliveryNames[task.kind]} · {task.projectTitle} · Version {task.projectVersion}</p>
+      <p className="break-words text-xs font-medium text-slate-200">{task.directorClip ? 'KI-Szenenauftrag' : deliveryNames[task.kind]} · {task.projectTitle} · Version {task.projectVersion}</p>
       <p className="text-xs text-slate-400">{task.kind === 'studio-model-v1' && task.status === 'läuft' ? task.directorClip && task.completedSteps === 1 ? 'Provider-Event gesichert · Archiv noch offen' : 'Start reserviert · Ausgang offen' : task.status} · {task.completedSteps}/{task.totalSteps} Schritte als erfolgreich gespeichert{task.current ? '' : ' · Quellenstand geändert'}</p>
       {task.kind === 'studio-model-v1' && task.status === 'läuft' && <p className="text-xs text-amber-300">Unbekannter Providerstatus wird nicht automatisch wiederholt. Aktualisieren prüft nur den gespeicherten Stand.</p>}
       {task.kind === 'studio-model-v1' && !task.directorClip && task.status === 'läuft' && task.current && <button type="button" className={deliveryButton} disabled={busy} onClick={() => reconcileModel(task)}>Providerjournal prüfen (kein Modellaufruf)</button>}
-      {task.directorClip && task.status === 'läuft' && <p className="text-xs text-slate-400">Episode im Film Director öffnen. Vorhandenes Event und signiertes Archiv werden geprüft; kein neuer Auftrag allein durch Öffnen.</p>}
-      {task.directorClip && task.status === 'abgeschlossen' && <p className="text-xs text-slate-400">Historischer Archivnachweis. Aktuelle Clipbytes werden beim Öffnen im Film Director erneut geprüft.</p>}
+      {task.directorClip && task.status === 'läuft' && <p className="text-xs text-slate-400">Im ursprünglichen Film Director oder Video Studio fortsetzen. Vorhandenes Event und signiertes Archiv werden geprüft; kein neuer Auftrag allein durch Öffnen.</p>}
+      {task.directorClip && task.status === 'abgeschlossen' && <p className="text-xs text-slate-400">Historischer Archivnachweis. Aktuelle Clipbytes werden beim Öffnen im Produktionsstudio erneut geprüft.</p>}
       {task.recoverySourceId && <p className="text-xs text-slate-300">Folgeauftrag · {task.recoveryRetainedSteps} Prüfpunkte übernommen</p>}
       {task.recoverySuccessorId && <p className="text-xs text-slate-400">Wiederaufnahme bereits angefordert.</p>}
       {task.canResume && <button type="button" className={deliveryButton} disabled={busy} onClick={() => control(task, 'resume')}>Gespeicherten Ablauf fortsetzen</button>}

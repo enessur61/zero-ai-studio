@@ -95,6 +95,7 @@ export async function generateQwenGermanTake(text: string, voice: QwenGermanVoic
     oversizeMessage: 'Die Rollenaufnahme überschreitet 2 MiB.',
   });
   await assertZeroGpuPcmWav(blob, 45, 'Qwen hat keine vollständige hörbare PCM-WAV-Datei geliefert.', true);
+  await journal?.confirmBytes(blob,active);
   active.throwIfAborted();
   return blob;
 }
@@ -207,8 +208,14 @@ export async function prepareQwenCast<P extends RoleProject>(
     return resolved;
   }
   const validatedInlineTakes = new Set<string>();
-  async function reviewArchivedTake(take: RoleAsset): Promise<void> {
+  async function reviewArchivedTake(take: RoleAsset,turn:SpeechTurn): Promise<void> {
     signal?.throwIfAborted();
+    // Existing archives remain usable without browser storage. If an actual
+    // byte receipt is available, a mismatching take must not authorize reuse.
+    let available=false;try{available=Boolean(globalThis.localStorage);}catch{/* legacy archive reuse without storage */}
+    const voice=isQwenRoleTake(take)?qwenVoiceForRole(take,turn.speakerId):undefined;
+    if(journaled&&available&&voice){const journal=await journalFor(turn,voice);await journal?.verifyDataUrl(take.url,signal);}
+
     if (!io.validateArchivedTake) return;
     const inline = hasAudioDataUrl(take.url);
     if (inline && validatedInlineTakes.has(take.url)) return;
@@ -222,7 +229,7 @@ export async function prepareQwenCast<P extends RoleProject>(
     const generateAndSave = async () => {
       signal?.throwIfAborted();
       const existing = findUniqueQwenRoleTake(latest.assets, turn, voice);
-      if (existing) { await reviewArchivedTake(existing); return existing; }
+      if (existing) { await reviewArchivedTake(existing,turn); return existing; }
       const pending = pendingJob(journal);
       // A recovery pass must never turn a disappeared reservation into a POST.
       if (recoveryOnly && !pending?.eventId) throw new Error('Sprachauftrag hat sich geändert. Episode neu öffnen.');
@@ -232,6 +239,7 @@ export async function prepareQwenCast<P extends RoleProject>(
       const url = await io.synthesize(turn, voice, signal, journal);
       signal?.throwIfAborted();
       if (!hasAudioDataUrl(url) || !url.startsWith('data:audio/wav;base64,') || url.length > 3 * 1024 * 1024) throw new Error('Ungültige Qwen-Sprachaufnahme.');
+      await journal?.verifyDataUrl(url,signal);
       const saved = await io.save({ type: 'audio', title: `Qwen ${voice} · ${turn.text.slice(0, 60)}`, url,
         modelId: QWEN_ROLE_MODEL, sourceText: turn.text, voiceLabel }, signal);
       signal?.throwIfAborted();
@@ -240,7 +248,7 @@ export async function prepareQwenCast<P extends RoleProject>(
       const confirmed = resolveLinkedRoleTake(saved.project.assets, { ...turn, audioAssetId: saved.asset.id });
       if (!confirmed || !matchesQwenRoleTake(confirmed, turn, voice) || confirmed.url !== url) throw new Error('Rollenaufnahme wurde nicht im Projekt bestätigt.');
       latest = saved.project;
-      journal?.archived();
+      journal?.archived(journal.read()?.providerBytes?confirmed.id:undefined);
       return confirmed;
     };
     return journal ? await withDirectorClipJobLock(journal.key, generateAndSave, signal) : await generateAndSave();
@@ -260,7 +268,7 @@ export async function prepareQwenCast<P extends RoleProject>(
       let turn = savedTurn;
       let archived = linkedTake(project.assets, turn);
       if (archived) {
-        await reviewArchivedTake(archived);
+        await reviewArchivedTake(archived,turn);
         turns.push(turn);
         continue;
       }
@@ -283,7 +291,7 @@ export async function prepareQwenCast<P extends RoleProject>(
         }
       }
       turns.push(turn);
-      if (archived) { await reviewArchivedTake(archived); continue; }
+      if (archived) { await reviewArchivedTake(archived,turn); continue; }
       if (!turn.text.trim() || turn.text.trim().length > QWEN_ROLE_MAX_CHARS) {
         throw new Error('Die Qwen-Rollenaufnahme benötigt eine gültige Stimme und höchstens 420 Zeichen.');
       }
@@ -306,10 +314,10 @@ export async function prepareQwenCast<P extends RoleProject>(
       signal?.throwIfAborted();
       if (turn.speakerId === 'narrator' && !includeNarrator && !turn.audioAssetId) { turns.push(turn); continue; }
       const linked=linkedTake(latest.assets, turn);
-      if (linked) { await reviewArchivedTake(linked); turns.push(turn); continue; }
+      if (linked) { await reviewArchivedTake(linked,turn); turns.push(turn); continue; }
       const voice = resolveVoice(latest.assets, turn.speakerId);
       const archived=findUniqueQwenRoleTake(latest.assets, turn, voice);
-      if (archived) await reviewArchivedTake(archived);
+      if (archived) await reviewArchivedTake(archived,turn);
       const take = archived ?? await produceTake(turn, voice, await journalFor(turn, voice));
       turns.push({ ...turn, audioAssetId: take.id });
     }

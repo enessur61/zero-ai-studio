@@ -203,3 +203,19 @@ test('a contradictory linked Qwen recording or a missing pinned role stops befor
   await assert.rejects(prepareQwenCast({...project([scene(1,'Hier.','wrong')],[wrong]),directorInput:pinnedInput},voice,io),/Stimmenplan/);
   await assert.rejects(prepareQwenCast({...project([scene(1,'Hier.')]),directorInput:{...pinnedInput,qwenRoleVoices:[]}},voice,io),/gespeicherte Qwen-Stimme/i);
 });
+
+
+test('cast preparation rejects a changed take when the original local provider proof survives', async t => {
+  const { storage } = fixture(t);
+  const journal = await createRoleJobJournal('episode', 'mara', 'Hier.', 'Vivian', storage);
+  const original = Buffer.alloc(64, 17); const changed = Buffer.alloc(64, 18);
+  const url = (b: Buffer) => 'data:audio/wav;base64,' + b.toString('base64');
+  journal.begin(); journal.accepted('accepted'); journal.result('/gradio_api/file=/anon/example.wav');
+  // Journal-level identity fixture; actual PCM validation is covered by the adapter tests.
+  await journal.confirmBytes(new Blob([original], { type: 'audio/wav' }));
+  journal.archived('known');
+  const io = { synthesize: async () => assert.fail('no synthesis'), save: async () => assert.fail('no save') };
+  const correct = await prepareQwenCast(project([scene(1, 'Hier.')], [archived('known', 'Hier.', url(original))]), voice, io, undefined, 0, false, true);
+  assert.equal(correct.scenes[0].speechTurns![0].audioAssetId, 'known');
+  await assert.rejects(prepareQwenCast(project([scene(1, 'Hier.')], [archived('known', 'Hier.', url(changed))]), voice, io, undefined, 0, false, true), /Archivbytes stimmen nicht/);
+});

@@ -1,6 +1,5 @@
-import { readDurableDirectorClips } from './directorClipScope.ts';
+import { readDurableDirectorClips, isDirectorClipModelEndpoint, type DirectorClipModelId, type ClipSurface } from './directorClipScope.ts';
 import { validZeroGpuResultPath } from '../src/zero/core/mediaContracts.ts';
-import type { DirectorClipModel } from './directorModelRouter.ts';
 import { productionArchiveId } from './productionSignature.ts';
 import { signedArchiveIdentity, type ArchivedSceneClip } from './fullSceneClips.ts';
 import { requireClipByteIdentity, ProjectVideoIntegrityError, type ClipByteIdentity } from './projectVideoDecodeSource.ts';
@@ -8,7 +7,8 @@ import { requireClipByteIdentity, ProjectVideoIntegrityError, type ClipByteIdent
 type JobStore = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
 export type DirectorClipJob = {
   signature: string;
-  model: DirectorClipModel;
+  model: DirectorClipModelId;
+  surface?: ClipSurface;
   endpoint: string;
   eventId?: string;
   resultPath?: string;
@@ -21,10 +21,7 @@ const isSignature = (value: unknown) => typeof value === 'string' && /^[a-f0-9]{
 export const isZeroGpuEventId = (value: unknown): value is string =>
   typeof value === 'string' && /^[\w-]{1,128}$/.test(value);
 
-export function isDirectorClipEndpoint(model: DirectorClipModel, endpoint: string): boolean {
-  return model === 'ltx23' ? endpoint === '/generate_video'
-    : model === 'ltx25audio' && (endpoint === '/generate' || endpoint === '/ltx25_image_audio_to_video_generate');
-}
+export const isDirectorClipEndpoint = isDirectorClipModelEndpoint;
 
 export function createDirectorClipJournal(projectId: string, sceneId: string, storage?: JobStore) {
   const key = prefix + JSON.stringify([projectId, sceneId]);
@@ -41,7 +38,7 @@ export function createDirectorClipJournal(projectId: string, sceneId: string, st
     if (raw === null) return;
     let job: DirectorClipJob;
     try { job = JSON.parse(raw); } catch { throw new Error('Video-Auftragscheckpoint beschädigt. Kein neuer KI-Auftrag gestartet.'); }
-    if (!job || !isSignature(job.signature) || !isDirectorClipEndpoint(job.model, job.endpoint) ||
+    if (!job || !isSignature(job.signature) || !isDirectorClipEndpoint(job.model, job.endpoint,job.surface) ||
         (job.eventId !== undefined && !isZeroGpuEventId(job.eventId)) ||
         (job.serverBacked !== undefined && job.serverBacked !== true) ||
         (job.resultPath !== undefined && (!job.eventId || !validZeroGpuResultPath(job.resultPath)))) {
@@ -66,19 +63,19 @@ export function createDirectorClipJournal(projectId: string, sceneId: string, st
     /** A server-owned event can fill a lost local checkpoint, never overwrite a conflicting one. */
     restoreFromServer(remote: DirectorClipJob) {
       const local = read();
-      if (!isSignature(remote.signature) || !isDirectorClipEndpoint(remote.model, remote.endpoint) ||
+      if (!isSignature(remote.signature) || !isDirectorClipEndpoint(remote.model, remote.endpoint,remote.surface) ||
           (remote.eventId !== undefined && !isZeroGpuEventId(remote.eventId)) ||
           (remote.resultPath !== undefined && (!remote.eventId || !validZeroGpuResultPath(remote.resultPath))) ||
-          (local && (local.signature !== remote.signature || local.model !== remote.model || local.endpoint !== remote.endpoint ||
+          (local && (local.signature !== remote.signature || local.model !== remote.model || local.endpoint !== remote.endpoint || local.surface!==remote.surface ||
             (local.eventId !== undefined && local.eventId !== remote.eventId) ||
             (local.resultPath !== undefined && remote.resultPath !== undefined && local.resultPath !== remote.resultPath)))) throw new Error('Lokaler und dauerhafter Videoauftrag widersprechen sich. Keine Neuerzeugung.');
       if (!local || !local.serverBacked || (!local.eventId && remote.eventId) || (!local.resultPath && remote.resultPath)) {
         save({ ...local, ...remote, serverBacked:true });
       }
     },
-    begin(signature: string, model: DirectorClipModel, endpoint: string) {
-      if (!isSignature(signature) || !isDirectorClipEndpoint(model, endpoint) || read()) throw new Error('Ein Videoauftrag ist bereits vorgemerkt oder ungültig.');
-      save({ signature, model, endpoint });
+    begin(signature: string, model: DirectorClipModelId, endpoint: string, surface?: ClipSurface) {
+      if (!isSignature(signature) || !isDirectorClipEndpoint(model, endpoint,surface) || read()) throw new Error('Ein Videoauftrag ist bereits vorgemerkt oder ungültig.');
+      save({ signature, model, endpoint, ...(surface&&{surface}) });
     },
     accepted(signature: string, eventId: string) {
       const job = read();
@@ -150,7 +147,7 @@ export async function repairPendingDirectorClip(
   }, signal?: AbortSignal,
 ): Promise<void> {
   signal?.throwIfAborted();
-  if (!job || !isSignature(signature) || job.signature !== signature || !isDirectorClipEndpoint(job.model, job.endpoint) ||
+  if (!job || !isSignature(signature) || job.signature !== signature || !isDirectorClipEndpoint(job.model, job.endpoint,job.surface) ||
       !isZeroGpuEventId(job.eventId) || !validZeroGpuResultPath(job.resultPath)) {
     throw new ProjectVideoIntegrityError('Kein eindeutig abgeschlossenes Originalergebnis verfügbar. Keine Reparatur oder Neuerzeugung.');
   }
