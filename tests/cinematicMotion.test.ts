@@ -170,3 +170,18 @@ test('frame energy uses the selected playback window and leaves trailing silence
   assert.equal(cues[6], 0);
   assert.equal(cues[11], 0);
 });
+
+test('verified recorded turn order guides only the visible actor and preserves historical prompt lookup',()=>{
+  const speechTurns=[{speakerId:'mara',text:'Warte.',performance:'actor-sad' as const},{speakerId:'narrator',text:'OFFSCREEN SECRET',performance:'narrator-soft' as const},{speakerId:'mara',text:'Jetzt!',performance:'actor-urgent' as const}];
+  const clock={version:1 as const,sampleRate:8000,totalSamples:8000,audioDigest:'a'.repeat(64),spans:[{speakerId:'mara',startSample:0,endSample:2400},{speakerId:'narrator',startSample:2800,endSample:4800},{speakerId:'mara',startSample:5200,endSample:8000}]};
+  const scene={title:'Mara',characterIds:['mara'],speechTurns,voiceover:{modelId:CAST_VOICE_MODEL,sourceText:sceneSpeechText({speechTurns}),castSignature:castSpeechSignature(speechTurns),castTimeline:clock}};
+  const base='Close shot.';
+  const old=prepareDirectorPerformancePrompt(base,true,scene,'mara');
+  const current=prepareDirectorPerformancePrompt(base,true,scene,'mara',clock);
+  assert.ok(current.prompt.indexOf('lowered glance')>0);
+  assert.ok(current.prompt.indexOf('controlled urgency')>current.prompt.indexOf('lowered glance'));
+  assert.ok(!current.prompt.includes('OFFSCREEN SECRET'));
+  assert.ok(current.historicalPrompts.has(old.prompt));
+  assert.equal(prepareDirectorPerformancePrompt(base,true,scene,'mara',{...clock,audioDigest:'b'.repeat(64)}).prompt,old.prompt);
+  assert.ok(prepareDirectorPerformancePrompt('x'.repeat(1900),true,scene,'mara',clock).prompt.length<=2000);
+});

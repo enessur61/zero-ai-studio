@@ -306,3 +306,13 @@ test('Video Studio resumes SadTalker after a lost connection, archives exact byt
   await assert.rejects(executeStudioSceneVideo(project,'s',modelInput,{...ports,readArchive:async()=>new Blob([new Uint8Array(1024)],{type:'video/mp4'})},undefined,storage()),/archivbytes verändert/);
   assert.equal(f.calls,1);
 });
+
+test('director cannot reserve a mismatching archived scene; explicit Video Studio can still make a distinct take',async()=>{
+  const f=fixture();
+  const oldId=await productionArchiveId('p','s','b'.repeat(64));
+  const archiveExists=async(id:string,projectId:string,sceneId?:string)=>projectId==='p'&&(id===oldId||sceneId==='s');
+  await assert.rejects(executeDirectorClipSubmission('owner',scope,input,{...f.ports,archiveExists},active()),status(409));
+  assert.equal(f.calls,0);assert.equal(f.state.automationRuns.length,0);
+  await executeDirectorClipSubmission('owner',{...scope,surface:'video-studio'},input,{...f.ports,archiveExists},active());
+  assert.equal(f.calls,1);
+});

@@ -6,7 +6,7 @@ const url = (key: string) => 'data:audio/wav;base64,' + Buffer.from(key).toStrin
 function pcm(seconds = 2, sampleRate = 8000, channels = 1, silent = false): AudioBuffer {
   const length = Math.round(seconds * sampleRate);
   const samples = Float32Array.from({ length }, (_, i) => silent ? 0 : 0.1 * Math.sin(i * 0.1));
-  return { duration: length / sampleRate, length, sampleRate, numberOfChannels: channels, getChannelData: () => samples } as AudioBuffer;
+  return { duration: length / sampleRate, length, sampleRate, numberOfChannels: channels, getChannelData: () => samples } as unknown as AudioBuffer;
 }
 const scene = (title: string, audioDataUrl: string) => ({ title, narrationText: title, audioDataUrl });
 const plan = (...duration: number[]) => createVideoFramePlan(duration, VIDEO_EXPORT_FPS);
@@ -143,4 +143,14 @@ test('conflicting role identity, digest, source clock and cancellation cannot gr
   }
   await assert.rejects(reviewVerifiedRoleMix(scene, {...decoded, length:decoded.length-10} as AudioBuffer), /nicht bestätigt/);
   await assert.rejects(reviewVerifiedRoleMix(scene, decoded, AbortSignal.abort()), {name:'AbortError'});
+});
+
+test('production preflight returns verified clocks for exact scene objects only',async()=>{
+  const {scene,decoded}=await roleFixture();
+  const legacy={...scene,title:'Historisch',voiceover:{...scene.voiceover,castTimeline:undefined}};
+  const clocks=await reviewDirectorVoiceTimeline([scene,legacy],plan(2,2),async()=>decoded,()=>undefined);
+  assert.equal(clocks.size,1);
+  assert.deepEqual(clocks.get(scene),scene.voiceover.castTimeline);
+  assert.equal(clocks.has(legacy),false);
+  assert.equal(clocks.has({...scene}),false);
 });

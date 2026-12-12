@@ -119,8 +119,9 @@ export async function reviewDirectorVoiceTimeline<T extends RoleMixScene>(
   decode: (url: string, signal: AbortSignal | undefined, scene: T) => Promise<AudioBuffer>,
   audioClipDuration: (scene: T) => number | undefined, signal?: AbortSignal,
   reviewAudioDriven?: (scene: T, decoded: AudioBuffer, frameDurationSec: number, clipDurationSec: number, signal?: AbortSignal) => Promise<void>,
-): Promise<void> {
+): Promise<ReadonlyMap<T, CastTimeline>> {
   signal?.throwIfAborted();
+  const clocks = new Map<T, CastTimeline>();
   if (framePlan.length !== scenes.length) throw new Error('Sprach-Timeline kann nicht geprüft werden.');
   const total = framePlan.reduce((sum, frame) => sum + frame.durationSec, 0);
   for (const [index, scene] of scenes.entries()) {
@@ -139,7 +140,9 @@ export async function reviewDirectorVoiceTimeline<T extends RoleMixScene>(
       audioDrivenSceneFormat(decoded, frame.durationSec, duration);
       await reviewAudioDriven?.(scene, decoded, frame.durationSec, duration, signal);
     }
-    await reviewVerifiedRoleMix(scene, decoded, signal);
+    const clock = await reviewVerifiedRoleMix(scene, decoded, signal);
+    if (clock) clocks.set(scene, clock);
   }
   signal?.throwIfAborted();
+  return clocks;
 }

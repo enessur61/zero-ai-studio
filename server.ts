@@ -432,7 +432,7 @@ app.post('/api/zero-gpu/provider', asyncRoute(async (req, res) => {
       const clipPorts = {
         load: loadDb, save: saveDb, isConflict: (error: unknown) => error instanceof PersistentStateConflictError,
         now: () => new Date().toISOString(),
-        archiveExists: async (id: string, projectId: string) => (await getProjectVideoAssetStore().list(projectId, createZeroPrincipalHash())).some(asset => asset.id === id),
+        archiveExists: async (id: string, projectId: string, sceneId?: string) => (await getProjectVideoAssetStore().list(projectId, createZeroPrincipalHash())).some(asset => asset.id === id || (sceneId !== undefined && asset.sceneId === sceneId)),
         invoke: () => proxyZeroGpuProviderRequest(input, fetch, process.env, controller.signal),
       };
       let targetPath: string;

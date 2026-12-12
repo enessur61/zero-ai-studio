@@ -8,7 +8,7 @@ import { videoExportCheckpoint } from '../lib/videoExportCheckpoint.ts';
 import { confirmSourceAudio } from '../lib/sourceAudioProvenance.ts';
 import { directorResumeIntent, recoverDirectorExport, type SourceClipProvenance, type SourceAudioProvenance } from '../lib/directorExportResume.mjs';
 import { createLazyReadinessCheck } from '../src/zero/core/lazyReadiness.ts';
-import { prepareDirectorClipIdentity, locateDirectorCutIdentity, resolveDirectorPendingCut, unreferencedDirectorCutInputs } from '../src/zero/memory/clipPromptIdentity.ts';
+import { prepareDirectorClipIdentity, locateDirectorCutIdentity, resolveDirectorPendingCut, unreferencedDirectorCutInputs, directorPerformanceContext, assertDirectorArchiveMiss, type DirectorReferenceOrigin } from '../src/zero/memory/clipPromptIdentity.ts';
 import { checkDirectorRenderPrerequisites } from '../src/zero/evolution/exportReadiness.ts';
 import { createRoleJobJournal } from '../src/zero/memory/roleJobJournal.ts';
 import { linkedRoleTakeMatches, matchesQwenRoleTake } from '../src/zero/memory/roleTakeIdentity.ts';
@@ -64,7 +64,8 @@ import { buildInfinityProductionPlan } from '../src/zero/compiler/infinityProduc
 import { sceneCharacterSeed } from '../lib/zeroGpuContracts.ts';
 import { canPlanDirectorSpeechReference, captureDirectorCastCutReference, prepareDirectorClipReference, wasUnreferencedEnsembleCut } from '../lib/directorClipReference.ts';
 import { buildAudioDrivenSceneWav } from '../lib/audioDrivenScene.ts';
-import { mixedActorRouteId, decodeMixedActorSource, reviewMixedActorAudio, buildMixedActorAudioWav, assertMixedActorArchiveMiss } from '../lib/mixedActorAudio.ts';
+import { mixedActorRouteId, decodeMixedActorSource, reviewMixedActorAudio, buildMixedActorAudioWav } from '../lib/mixedActorAudio.ts';
+import { sameCastTimeline, type CastTimeline } from '../lib/castTimeline.mjs';
 import { createVideoFramePlan, VIDEO_EXPORT_FPS } from '../lib/videoFramePlan.ts';
 import { importSceneClip } from '../lib/sceneClipImport.ts';
 import type { CharacterProfile, ProjectAsset, StudioProject } from '../types/zero.ts';
@@ -1504,11 +1505,12 @@ export function FilmDirectorView({
           };
           // Review the full voice timeline, including the selected audio-driven
           // adapter's deterministic input limits, before starting any clip work.
+          let verifiedRoleClocks: ReadonlyMap<StudioProject['scenes'][number], CastTimeline> = new Map();
           if (useVoice) {
             if (!voiceDecoder) throw new Error('Sprach-Timeline kann nicht geprüft werden.');
             const audioAllowed = directorAudioAllowed({ audioAnimationExcluded: lipSyncIntent === 'excluded',
               sendClipReferences, sendAudioReferences, useVoice });
-            await reviewDirectorVoiceTimeline(project.scenes, framePlan, (_url, activeSignal, scene) => decodeSceneVoice(scene, activeSignal),
+            verifiedRoleClocks = await reviewDirectorVoiceTimeline(project.scenes, framePlan, (_url, activeSignal, scene) => decodeSceneVoice(scene, activeSignal),
               scene => audioAllowed && describeDirectorSpeechShot(scene, wantsLipSync).singleActorDialogue
                 ? cutFor(scene).requestSec : undefined, signal,
               async (scene, decoded, frameDuration, clipDuration, activeSignal) => {
@@ -1552,6 +1554,10 @@ export function FilmDirectorView({
                 const timing = framePlan[project.scenes.findIndex(item => item.id === scene.id)];
                 if (!timing) throw new Error('LTX Audio: Szene fehlt in der Export-Timeline.');
                 const decoded = await decodeSceneVoice(scene, signal);
+                const currentClock = await reviewVerifiedRoleMix(scene, decoded, signal);
+                if (!sameCastTimeline(currentClock, verifiedRoleClocks.get(scene), scene.speechTurns ?? [])) {
+                  throw new Error('Rollenzeitdaten wurden seit der Produktionsvorprüfung verändert. Kein neuer KI-Auftrag.');
+                }
                 const audio = mixedActor
                   ? await buildMixedActorAudioWav(voiceTimingContext, scene, decoded, timing.durationSec, durationSec, signal)
                   : await buildAudioDrivenSceneWav(voiceTimingContext, decoded, timing.durationSec, durationSec, signal);
@@ -1560,7 +1566,7 @@ export function FilmDirectorView({
               }
               return { model: route.model, prompt, image, audio: undefined, durationSec, seed };
           }
-          type ClipInput = Awaited<ReturnType<typeof prepareInput>>;
+          type ClipInput = Awaited<ReturnType<typeof prepareInput>> & { referenceOrigin?: DirectorReferenceOrigin };
           let prepared: { sceneId: string; signature: string; input: ClipInput; resumeOnly?: boolean } | undefined;
           const selectClipTool = createDirectorClipToolSelector(async signal => {
             signal?.throwIfAborted();
@@ -1573,8 +1579,12 @@ export function FilmDirectorView({
           function identifyClip(scene: StudioProject['scenes'][number], base: ClipInput, signal?: AbortSignal) {
             const audioDriven = base.model === 'ltx25audio';
             const actor = audioDriven ? mixedActorRouteId(scene, wantsLipSync) : undefined;
-            const { prompt, historicalPrompts } = prepareDirectorPerformancePrompt(base.prompt, audioDriven, scene, actor);
-            return prepareDirectorClipIdentity(base, prompt, historicalPrompts, signal);
+            const { prompt, historicalPrompts } = prepareDirectorPerformancePrompt(base.prompt, audioDriven, scene, actor, verifiedRoleClocks.get(scene));
+            const frame = framePlan[project.scenes.findIndex(item => item.id === scene.id)];
+            if (!frame) throw new Error('Filmrolle fehlt im bestätigten Frameplan.');
+            const context = directorPerformanceContext(scene, frame, productionCharacters, audioDriven,
+              verifiedRoleClocks.get(scene), base.referenceOrigin);
+            return prepareDirectorClipIdentity(base, prompt, historicalPrompts, signal, context);
           }
 
           return prepareFullSceneClips(project.scenes, {
@@ -1586,11 +1596,30 @@ export function FilmDirectorView({
               const pending = journal.read();
               if(pending?.surface==='video-studio')throw new Error('Diese Szene hat einen offenen Video-Studio-Auftrag. Bitte dort fortsetzen.');
               const prior = previous ?? new Map<string, string>();
+              const legacySignatures = new Set<string>();
+              let reportedLegacy = false;
+              const reportLegacy = () => {
+                if (reportedLegacy) return;
+                reportedLegacy = true;
+                recordProductionWarning(`${scene.title} · Historischer KI-Clip oder Auftrag mit exakter Medien-/Prompt-Signatur, aber ohne neuen Rollen-/Schnittnachweis. Figurenkontinuität und Lippensynchronisation sind unbestätigt.`);
+              };
+              // A continuation reference is bound both to the extracted image
+              // and to the exact already reviewed source archive, not its URL alone.
+              const captureWithOrigin = (onOrigin: (origin: DirectorReferenceOrigin) => void) =>
+                async (url: string, duration: number, activeSignal?: AbortSignal) => {
+                  const slots = [...prior].filter(([, value]) => value === url);
+                  if (slots.length !== 1) throw new ProjectVideoIntegrityError('Schnittreferenz nicht eindeutig. Keine automatische Neuerzeugung.');
+                  const bytes = requireClipByteIdentity(reviewedClipBytes.get(url));
+                  const image = await captureReviewedFrame(url, duration, activeSignal);
+                  onOrigin({ sceneId: slots[0][0], archiveUrl: url, captureSec: duration, bytes });
+                  return image;
+                };
               // Only the two exact pending-input matches below enable repair.
               // Ordinary archive lookup cannot trigger retrieval of a GPU result.
               let pendingRepairApproved = false;
               const lookupArchive = createSceneArchiveLookup(assets, () => readVerifiedDirectorArchive(project, signal),
-                (candidate, records) => findReviewedArchive(project.id, { ...reviewScene(scene), productionSignature: candidate }, records, signal,
+                async (candidate, records) => {
+                  const archive = await findReviewedArchive(project.id, { ...reviewScene(scene), productionSignature: candidate }, records, signal,
                   pendingRepairApproved && pending?.signature === candidate ? async (url, proof, activeSignal) => {
                     await repairPendingDirectorClip(pending, candidate, proof, {
                       confirm: async (job, expected, confirmSignal) => {
@@ -1606,7 +1635,10 @@ export function FilmDirectorView({
                         await importSceneClip(project.id, scene.id, blob, repairSignal, fetch, candidate, 'ltx', expected);
                       },
                     }, activeSignal);
-                  } : undefined), signal);
+                  } : undefined);
+                  if (archive && legacySignatures.has(candidate)) reportLegacy();
+                  return archive;
+                }, signal);
               const cut = cutFor(scene);
               const { requestSec: durationSec, legacyRequestSec } = cut;
               const savedSceneClip = assets.some(asset => asset.projectId === project.id && asset.sceneId === scene.id);
@@ -1620,7 +1652,24 @@ export function FilmDirectorView({
                 prompt: buildDirectorModelPrompt(scene, false, false).prompt,
                 seed: sceneCharacterSeed(scene.characterIds ?? [], scene.id),
               }, cut);
-              const identify = (candidate: ClipInput) => identifyClip(scene, candidate, signal);
+              const identify = async (candidate: ClipInput) => {
+                const identity = await identifyClip(scene, candidate, signal);
+                return { ...identity,
+                  archiveSignatures: async () => {
+                    const signatures = await identity.archiveSignatures();
+                    for (const signature of signatures) if (signature !== identity.signature) legacySignatures.add(signature);
+                    return signatures;
+                  },
+                  exactInput: async (signature: string) => {
+                    const exact = await identity.exactInput(signature);
+                    if (exact && signature !== identity.signature) {
+                      legacySignatures.add(signature);
+                      reportLegacy();
+                    }
+                    return exact;
+                  },
+                };
+              };
               const reportUnreferenced = (archived: boolean) => {
                 const source = archived ? 'Bestehender KI-Clip' : 'Gespeicherter KI-Auftrag';
                 recordProductionWarning(`${scene.title} · ${source} ohne Figurenporträt-Referenz. Gesichtskonsistenz ist nicht bestätigt.`);
@@ -1652,9 +1701,11 @@ export function FilmDirectorView({
                 }
               }
               let reference: ClipReference = {};
+              let referenceOrigin: DirectorReferenceOrigin | undefined;
               if (sendClipReferences) {
                 try {
-                  reference = await prepareDirectorClipReference(project.scenes, scene, project.id, prior, productionCharacters, signal, captureReviewedFrame);
+                  reference = await prepareDirectorClipReference(project.scenes, scene, project.id, prior, productionCharacters, signal,
+                    captureWithOrigin(origin => { referenceOrigin = origin; }));
                 } catch (error) {
                   signal?.throwIfAborted();
                   if (error instanceof ProjectVideoIntegrityError) throw error;
@@ -1665,7 +1716,8 @@ export function FilmDirectorView({
                   throw error;
                 }
               }
-              const base = await prepareInput(scene, durationSec, reference, signal);
+              const base: ClipInput = { ...await prepareInput(scene, durationSec, reference, signal),
+                ...(reference.continuesShot && referenceOrigin && { referenceOrigin }) };
               let historicalBase: Promise<ClipInput> | undefined;
               const forModel = (input: ClipInput, model: import('../lib/directorClipScope.ts').DirectorClipModelId): ClipInput | undefined =>
                 input.model === model ? input
@@ -1673,18 +1725,21 @@ export function FilmDirectorView({
                     ? { ...input, model: 'ltx23', audio: undefined } : undefined;
               const historicalFor = async (model: import('../lib/directorClipScope.ts').DirectorClipModelId) => {
                 if (legacyRequestSec === durationSec) return undefined;
-                historicalBase ??= prepareInput(scene, legacyRequestSec, reference, signal);
+                historicalBase ??= prepareInput(scene, legacyRequestSec, reference, signal).then(input => ({ ...input,
+                  ...(reference.continuesShot && referenceOrigin && { referenceOrigin }) }));
                 return forModel(await historicalBase, model);
               };
               let castCutImage: Promise<Blob | undefined> | undefined;
+              let castCutOrigin: DirectorReferenceOrigin | undefined;
               const withCastCut = async (candidate: ClipInput | undefined): Promise<ClipInput | undefined> => {
                 if (!sendClipReferences || !candidate || candidate.image || candidate.model !== 'ltx23') return undefined;
-                castCutImage ??= captureDirectorCastCutReference(project.scenes, scene.id, project.id, prior, signal, captureReviewedFrame);
+                castCutImage ??= captureDirectorCastCutReference(project.scenes, scene.id, project.id, prior, signal,
+                  captureWithOrigin(origin => { castCutOrigin = origin; }));
                 const image = await castCutImage;
                 if (!image) return undefined;
                 const { prompt, warning } = buildDirectorModelPrompt(scene, true, false);
                 if (warning) recordProductionWarning(`${scene.title} · ${warning}`);
-                return { ...candidate, image, prompt };
+                return { ...candidate, image, prompt, ...(castCutOrigin && { referenceOrigin: castCutOrigin }) };
               };
               if (pending) {
                 const expected = forModel(base, pending.model);
@@ -1755,7 +1810,11 @@ export function FilmDirectorView({
                 const reason = sendClipReferences ? 'Keine verwendbare Bildreferenz' : 'Keine Freigabe für Bildreferenzen';
                 recordProductionWarning(`${scene.title} · ${reason}. Gesichter und Kleidung können zwischen Szenen wechseln.`);
               }
-              if (mixedActorRouteId(scene, wantsLipSync)) assertMixedActorArchiveMiss(project.id, scene.id, currentAssets);
+              assertDirectorArchiveMiss(project.id, scene.id, currentAssets);
+              if (input.model === 'ltx25audio' && !verifiedRoleClocks.has(scene)) {
+                if (wantsLipSync) throw new Error(`„${scene.title}“: Bestätigter Rollen-Sampletakt fehlt. Kein neuer Lippenanimationsauftrag gestartet.`);
+                recordProductionWarning(`${scene.title} · Audiogesteuerte Animation ohne bestätigten historischen Rollen-Sampletakt. Lippensynchronisation ist unbestätigt.`);
+              }
               return generateZeroGpuVideo(input.model === 'ltx25audio' ? { ...input, durationSec: undefined } : input, signal, fetch, checkpoint, {projectId:project.id,sceneId:scene.id,projectVersion:project.version,projectUpdatedAt:project.updatedAt,signature});
             },
             measure: async (blob, signal) => {

@@ -277,3 +277,49 @@ test('short or uncertain historical archive and cancellation cannot become fresh
   const controller=new AbortController();
   await assert.rejects(locateDirectorCutIdentity(current,identify,async()=>{controller.abort();return undefined},async()=>assert.fail('no history after abort'),controller.signal),{name:'AbortError'});
 });
+
+import { directorPerformanceContext, assertDirectorArchiveMiss } from '../src/zero/memory/clipPromptIdentity.ts';
+import { CAST_VOICE_MODEL, castSpeechSignature, sceneSpeechText } from '../lib/sceneSpeech.ts';
+const performanceScene = {id:'scene',durationSec:3,characterIds:['mara','elias'],videoPrompt:'Close shot',imagePrompt:'Station',cameraMovement:'Statisch' as const,location:'Station',timeOfDay:'Nacht',narrationText:'',dialogueText:'',speechTurns:[{speakerId:'mara',text:'Warte.',performance:'actor-sad' as const,audioAssetId:'take1'}]};
+const performanceProfiles=[{id:'mara',name:'Mara',appearance:'Dark hair',faceFeatures:'Brown eyes',clothing:'Coat',consistencyPrompt:'Keep face'}, {id:'elias',name:'Elias',appearance:'Short hair',faceFeatures:'Blue eyes',clothing:'Jacket',consistencyPrompt:'Keep face'}];
+const performanceFrame={startSec:0,durationSec:3,frameCount:72};
+const performanceBase={model:'ltx23',prompt:'same wire prompt',durationSec:3,seed:42,image:new Blob(['same image'],{type:'image/png'})};
+test('new cinematic signature binds ordered cast, visual direction and exact cut; old bytes remain lookup only',async()=>{
+  const key=async (scene=performanceScene,frame=performanceFrame,profiles=performanceProfiles)=>prepareDirectorClipIdentity(performanceBase,performanceBase.prompt,new Set(['old prompt']),undefined,directorPerformanceContext(scene,frame,profiles,false));
+  const current=await key();
+  const old=await prepareDirectorClipIdentity(performanceBase,performanceBase.prompt,new Set(['old prompt']));
+  assert.notEqual(current.signature,old.signature);
+  assert.deepEqual((await current.archiveSignatures()).slice(0,2),[current.signature,old.signature]);
+  assert.equal((await current.exactInput(old.signature))?.prompt,performanceBase.prompt);
+  for(const changed of [await key({...performanceScene,characterIds:['elias','mara']}),await key(performanceScene,{...performanceFrame,startSec:1}),await key(performanceScene,{...performanceFrame,durationSec:2,frameCount:48}),await key(performanceScene,performanceFrame,[{...performanceProfiles[0],clothing:'Red coat'},performanceProfiles[1]]),await key({...performanceScene,location:'Street'}),await key({...performanceScene,speechTurns:[{...performanceScene.speechTurns[0],text:'Geh.'}]})]){
+    assert.notEqual(changed.signature,current.signature);
+    assert.equal(await changed.exactInput(current.signature),undefined);
+  }
+  assert.equal((await key({...performanceScene,speechTurns:[{...performanceScene.speechTurns[0],audioAssetId:'replacement'}]})).signature,current.signature);
+  assert.throws(()=>directorPerformanceContext(performanceScene,{...performanceFrame,startSec:.01},performanceProfiles,false),/Schnittgrenze/);
+  assert.throws(()=>directorPerformanceContext(performanceScene,performanceFrame,[...performanceProfiles,{...performanceProfiles[0],clothing:'Other'}],false),/Figurenprofile/);
+});
+test('audio-driven cinematic identity binds the verified recorded role clock and take, not just text',async()=>{
+  const turns=performanceScene.speechTurns;
+  const clock={version:1 as const,sampleRate:8000,totalSamples:8000,audioDigest:'a'.repeat(64),spans:[{speakerId:'mara',startSample:0,endSample:8000}]};
+  const scene={...performanceScene,characterIds:['mara'],voiceover:{modelId:CAST_VOICE_MODEL,sourceText:sceneSpeechText(performanceScene),castSignature:castSpeechSignature(turns),castTimeline:clock}};
+  const key=async(s=scene,c=clock)=>prepareDirectorClipIdentity({...performanceBase,model:'ltx25audio',audio:new Blob(['same audio'],{type:'audio/wav'})},performanceBase.prompt,new Set(),undefined,directorPerformanceContext(s,performanceFrame,performanceProfiles,true,c));
+  const current=await key();
+  const otherClock={...clock,audioDigest:'b'.repeat(64)};
+  assert.notEqual((await key({...scene,voiceover:{...scene.voiceover,castTimeline:otherClock}},otherClock)).signature,current.signature);
+  const replacement=[{...turns[0],audioAssetId:'replacement'}];
+  assert.notEqual((await key({...scene,speechTurns:replacement,voiceover:{...scene.voiceover,castSignature:castSpeechSignature(replacement)}})).signature,current.signature);
+  await assert.rejects(key(scene,otherClock),/Rollenzeitdaten/);
+  await assert.rejects(key({...scene,voiceover:{...scene.voiceover,castSignature:'stale'}}),/Rollenzeitdaten/);
+});
+test('cut provenance binds reviewed archive bytes; mismatching archives never authorize automatic replacement',async()=>{
+  const origin={sceneId:'prior',archiveUrl:'/api/projects/episode/videos/clip1',captureSec:2,bytes:{sha256:'c'.repeat(64),sizeBytes:2048,contentType:'video/mp4' as const}};
+  const key=async(o=origin)=>prepareDirectorClipIdentity(performanceBase,performanceBase.prompt,new Set(),undefined,directorPerformanceContext(performanceScene,performanceFrame,performanceProfiles,false,undefined,o));
+  const current=await key();
+  assert.notEqual((await key({...origin,captureSec:1})).signature,current.signature);
+  assert.notEqual((await key({...origin,bytes:{...origin.bytes,sha256:'d'.repeat(64)}})).signature,current.signature);
+  await assert.rejects(key({...origin,sceneId:'scene'}),/Schnittreferenz/);
+  await assert.rejects(key({...origin,bytes:{...origin.bytes,sha256:'bad'}}));
+  assert.doesNotThrow(()=>assertDirectorArchiveMiss('episode','scene',[{projectId:'other',sceneId:'scene'},{projectId:'episode',sceneId:'prior'}]));
+  assert.throws(()=>assertDirectorArchiveMiss('episode','scene',[{projectId:'episode',sceneId:'scene'}]),/Keine automatische Neuerzeugung/);
+});

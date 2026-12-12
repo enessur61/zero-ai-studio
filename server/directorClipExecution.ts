@@ -93,7 +93,7 @@ async function updateClaim<T extends State>(claim:AutomationRun,ports:Ports<T>,c
  * and transport checks still run inside invoke. A successful provider ACK is
  * committed before the browser receives it. No provider retry on CAS failure. */
 export async function executeDirectorClipSubmission<T extends State>(owner:string,rawScope:unknown,input:ZeroGpuProxyInput,ports:Ports<T>&{
-  archiveExists:(id:string,projectId:string)=>Promise<boolean>;
+  archiveExists:(id:string,projectId:string,sceneId?:string)=>Promise<boolean>;
   invoke:()=>Promise<Response>;
 },signal:AbortSignal):Promise<Response> {
   const scope=readDirectorClipScope(rawScope);
@@ -104,7 +104,7 @@ export async function executeDirectorClipSubmission<T extends State>(owner:strin
   try {const bytes=Buffer.from(input.bodyBase64,'base64');const body=JSON.parse(bytes.toString('utf8'));if(bytes.toString('base64')!==input.bodyBase64||!body||!Array.isArray(body.data)||Object.keys(body).length!==1)throw new Error();}
   catch{throw new DirectorClipConflict(400,'Video-Auftragsdaten ungültig.');}
   signal.throwIfAborted();
-  const claim=await writeClaim(owner,scope,input,endpoint,ports,id=>ports.archiveExists(id,scope.projectId));
+  const claim=await writeClaim(owner,scope,input,endpoint,ports,id=>ports.archiveExists(id,scope.projectId,scope.surface==='video-studio'?undefined:scope.sceneId));
   // Re-read the exact persisted claim and project after CAS, before inference.
   const fresh=await ports.load();currentProject(fresh,owner,scope);
   const matches=fresh.automationRuns.filter(r=>r.id===claim.id);
