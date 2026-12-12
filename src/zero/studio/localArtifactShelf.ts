@@ -93,6 +93,7 @@ export function readStudioWorkspaceTasks(value: unknown): StudioWorkspaceTask[] 
         !count(row.totalSteps, 1, 8) || row.totalSteps !== ({ 'studio-assets-v1': 6, 'scene-sfx-v1': 4, 'project-research-batch-v1': 2, 'studio-score-v1': 4, 'studio-text-v1': 2, 'studio-image-reuse-v1': 2, 'studio-model-v1': 2 } as const)[row.kind as StudioWorkspaceTask['kind']] || !count(row.completedSteps, 0, row.totalSteps) || typeof row.canCancel !== 'boolean' ||
         row.canCancel !== (row.kind !== 'studio-model-v1' && (row.status === 'geplant' || row.status === 'läuft')) || typeof row.canResume !== 'boolean' ||
         row.canResume !== (row.canCancel && row.current) ||
+        (row.directorClip !== undefined && (row.directorClip !== true || row.kind !== 'studio-model-v1')) ||
         (row.recoverySourceId !== undefined && (!id(row.recoverySourceId) || row.recoverySourceId === origin.runId || !count(row.recoveryRetainedSteps, 0, row.totalSteps - 1))) ||
         (row.recoverySuccessorId !== undefined && (!id(row.recoverySuccessorId) || row.recoverySuccessorId === origin.runId)) ||
         (row.recoverySourceId === undefined && row.recoveryRetainedSteps !== undefined)) throw invalid();
@@ -103,7 +104,7 @@ export function readStudioWorkspaceTasks(value: unknown): StudioWorkspaceTask[] 
         recovery.retainedSteps + recovery.remainingSteps !== row.totalSteps)) throw invalid();
     seen.add(origin.runId);
     return { ...origin, kind: row.kind as StudioWorkspaceTask['kind'], status: row.status as StudioWorkspaceTask['status'],
-      revision: row.revision, current: row.current, completedSteps: row.completedSteps, totalSteps: row.totalSteps, canCancel: row.canCancel, canResume: row.canResume,
+      revision: row.revision, current: row.current, ...(row.directorClip === true && {directorClip:true as const}), completedSteps: row.completedSteps, totalSteps: row.totalSteps, canCancel: row.canCancel, canResume: row.canResume,
       ...(recovery && { recovery: { retainedSteps: recovery.retainedSteps as number, remainingSteps: recovery.remainingSteps as number } }),
       ...(typeof row.recoverySourceId === 'string' && { recoverySourceId: row.recoverySourceId, recoveryRetainedSteps: row.recoveryRetainedSteps as number }),
       ...(typeof row.recoverySuccessorId === 'string' && { recoverySuccessorId: row.recoverySuccessorId }),

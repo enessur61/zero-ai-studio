@@ -1,3 +1,4 @@
+import { readDurableDirectorClips } from './directorClipScope.ts';
 import { validZeroGpuResultPath } from '../src/zero/core/mediaContracts.ts';
 import type { DirectorClipModel } from './directorModelRouter.ts';
 import { productionArchiveId } from './productionSignature.ts';
@@ -11,6 +12,8 @@ export type DirectorClipJob = {
   endpoint: string;
   eventId?: string;
   resultPath?: string;
+  /** The server has returned the matching durable claim. */
+  serverBacked?: true;
 };
 
 const prefix = 'zero:director-clip-job:v1:';
@@ -40,6 +43,7 @@ export function createDirectorClipJournal(projectId: string, sceneId: string, st
     try { job = JSON.parse(raw); } catch { throw new Error('Video-Auftragscheckpoint beschädigt. Kein neuer KI-Auftrag gestartet.'); }
     if (!job || !isSignature(job.signature) || !isDirectorClipEndpoint(job.model, job.endpoint) ||
         (job.eventId !== undefined && !isZeroGpuEventId(job.eventId)) ||
+        (job.serverBacked !== undefined && job.serverBacked !== true) ||
         (job.resultPath !== undefined && (!job.eventId || !validZeroGpuResultPath(job.resultPath)))) {
       throw new Error('Video-Auftragscheckpoint ungültig. Kein neuer KI-Auftrag gestartet.');
     }
@@ -59,6 +63,19 @@ export function createDirectorClipJournal(projectId: string, sceneId: string, st
   return {
     key,
     read,
+    /** A server-owned event can fill a lost local checkpoint, never overwrite a conflicting one. */
+    restoreFromServer(remote: DirectorClipJob) {
+      const local = read();
+      if (!isSignature(remote.signature) || !isDirectorClipEndpoint(remote.model, remote.endpoint) ||
+          (remote.eventId !== undefined && !isZeroGpuEventId(remote.eventId)) ||
+          (remote.resultPath !== undefined && (!remote.eventId || !validZeroGpuResultPath(remote.resultPath))) ||
+          (local && (local.signature !== remote.signature || local.model !== remote.model || local.endpoint !== remote.endpoint ||
+            (local.eventId !== undefined && local.eventId !== remote.eventId) ||
+            (local.resultPath !== undefined && remote.resultPath !== undefined && local.resultPath !== remote.resultPath)))) throw new Error('Lokaler und dauerhafter Videoauftrag widersprechen sich. Keine Neuerzeugung.');
+      if (!local || !local.serverBacked || (!local.eventId && remote.eventId) || (!local.resultPath && remote.resultPath)) {
+        save({ ...local, ...remote, serverBacked:true });
+      }
+    },
     begin(signature: string, model: DirectorClipModel, endpoint: string) {
       if (!isSignature(signature) || !isDirectorClipEndpoint(model, endpoint) || read()) throw new Error('Ein Videoauftrag ist bereits vorgemerkt oder ungültig.');
       save({ signature, model, endpoint });
@@ -80,6 +97,13 @@ export function createDirectorClipJournal(projectId: string, sceneId: string, st
       if (read()?.signature === signature) requireStorage().removeItem(key);
     },
   };
+}
+
+/** Project ownership/revision is checked by the caller before hydrating. */
+export function restoreDurableDirectorClips(projectId: string, scenes: readonly {id:string}[], value: unknown, storage?: JobStore) {
+  const jobs = readDurableDirectorClips(value);
+  if (jobs.some(job => scenes.filter(scene => scene.id === job.sceneId).length !== 1)) throw new Error('Dauerhafter Videoauftrag passt nicht zur Szene.');
+  for (const {sceneId, ...job} of jobs) createDirectorClipJournal(projectId, sceneId, storage).restoreFromServer(job);
 }
 
 /** Inspect every reservation before new clip work. An unknown submission can

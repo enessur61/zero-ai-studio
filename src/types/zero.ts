@@ -324,6 +324,12 @@ export interface AutomationRun {
     modelPlanDigest?: string;
     /** Unique durable dispatch claim, never reused by a different invocation. */
     modelClaimToken?: string;
+    /** Film adapter dispatch journal; only the server writes event and archive receipts. */
+    directorClip?: {
+      sceneId: string; signature: string; model: 'ltx23' | 'ltx25audio'; endpoint: string;
+      requestDigest: string; eventId?: string; resultPath?: string;
+      archive?: { id: string; sha256: string; sizeBytes: number; contentType: 'video/mp4' | 'video/webm' };
+    };
     sharedKnowledge?: { projectId: string; version: number; updatedAt: string };
   };
 }
@@ -359,6 +365,7 @@ export interface StudioWorkspaceTask extends StudioDeliveryOrigin {
   totalSteps: number;
   canCancel: boolean;
   canResume: boolean;
+  directorClip?: true;
   recovery?: { retainedSteps: number; remainingSteps: number };
   recoverySourceId?: string;
   recoverySuccessorId?: string;

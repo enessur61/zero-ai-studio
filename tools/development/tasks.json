@@ -786,7 +786,10 @@
         "server/legacyOwnershipRecovery.ts",
         "tests/legacyOwnershipRecovery.test.ts",
         "deploy/verify-zero-backup.sh",
-        "tests/verify-zero-backup.test.mjs"
+        "tests/verify-zero-backup.test.mjs",
+        "lib/directorClipScope.ts",
+        "server/directorClipExecution.ts",
+        "tests/directorClipExecution.test.ts"
       ],
       "tests": [
         "tests/zeroGpuVideo.test.ts",
@@ -820,7 +823,8 @@
         "tests/projectCharacterCleanup.test.ts",
         "tests/characterOwnership.test.ts",
         "tests/legacyOwnershipRecovery.test.ts",
-        "tests/verify-zero-backup.test.mjs"
+        "tests/verify-zero-backup.test.mjs",
+        "tests/directorClipExecution.test.ts"
       ]
     },
     {

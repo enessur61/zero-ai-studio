@@ -1,3 +1,4 @@
+import type { DirectorClipScope } from './directorClipScope.ts';
 import { LTX_PROMPT_MAX_CHARS, validZeroGpuResultPath } from '../src/zero/core/mediaContracts.ts';
 import { readProviderMedia } from '../src/zero/core/providerStream.ts';
 import { isDirectorClipEndpoint, isZeroGpuEventId, type DirectorClipJob } from './directorClipJobs.ts';
@@ -27,7 +28,7 @@ interface DirectorVideoCheckpoint {
   rejected(): void;
 }
 
-export async function generateZeroGpuVideo(input: ZeroGpuVideoInput, signal?: AbortSignal, fetcher: typeof fetch = fetch, checkpoint?: DirectorVideoCheckpoint): Promise<Blob> {
+export async function generateZeroGpuVideo(input: ZeroGpuVideoInput, signal?: AbortSignal, fetcher: typeof fetch = fetch, checkpoint?: DirectorVideoCheckpoint, directorClip?: DirectorClipScope): Promise<Blob> {
   const model = input.model ?? 'ltx23';
   const contract = zeroGpuContract(model);
   const BASE = contract.origin;
@@ -51,7 +52,7 @@ export async function generateZeroGpuVideo(input: ZeroGpuVideoInput, signal?: Ab
   const deadline = AbortSignal.timeout(240000);
   const active = signal ? AbortSignal.any([signal, deadline]) : deadline;
   const provider = providerLabels[model];
-  const request = zeroGpuRequest(active, zeroGpuServerFetcher(model, fetcher), provider);
+  const request = zeroGpuRequest(active, zeroGpuServerFetcher(model, fetcher, directorClip), provider);
   const verified = await verifyZeroGpuContract(contract, request, model === 'ltx25audio', provider, active);
   await checkServerZeroGpuQuota(model, provider, active, fetcher);
   const upload = async (blob: Blob, name: string) => {
@@ -80,7 +81,7 @@ export async function generateZeroGpuVideo(input: ZeroGpuVideoInput, signal?: Ab
 }
 
 export async function resumeDirectorZeroGpuVideo(job: DirectorClipJob, signal?: AbortSignal,
-  fetcher: typeof fetch = fetch, checkpoint?: Pick<DirectorVideoCheckpoint, 'result' | 'rejected'>): Promise<Blob> {
+  fetcher: typeof fetch = fetch, checkpoint?: Pick<DirectorVideoCheckpoint, 'result' | 'rejected'>, directorClip?: DirectorClipScope): Promise<Blob> {
   if (!isDirectorClipEndpoint(job.model, job.endpoint) || !isZeroGpuEventId(job.eventId)) {
     throw new Error('Status des vorherigen Videoauftrags unbekannt. Kein neuer KI-Auftrag gestartet.');
   }
@@ -88,7 +89,7 @@ export async function resumeDirectorZeroGpuVideo(job: DirectorClipJob, signal?: 
   const active = signal ? AbortSignal.any([signal, deadline]) : deadline;
   const base = zeroGpuContract(job.model).origin;
   const provider = providerLabels[job.model];
-  const request = zeroGpuRequest(active, zeroGpuServerFetcher(job.model, fetcher), provider);
+  const request = zeroGpuRequest(active, zeroGpuServerFetcher(job.model, fetcher, directorClip), provider);
   if (job.resultPath !== undefined) {
     if (!validZeroGpuResultPath(job.resultPath)) throw new Error('Unerwartete Videoquelle im Videoauftrag.');
     return downloadZeroGpuVideo(verifiedVideoUrl(job.resultPath, base), active, request);

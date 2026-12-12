@@ -1,3 +1,4 @@
+import { DirectorClipConflict, executeDirectorClipSubmission, executeDirectorClipEvent, listDirectorClipRuns, confirmDirectorClipArchive } from './server/directorClipExecution.ts';
 import { readStudioCloudflareJournal, readStudioGeminiSpeechJournal } from './server/studioModelJournal.ts';
 import { executePersistentStudioModel, reconcilePersistentStudioModel } from './server/studioModelExecution.ts';
 import { createStudioModelAdapters } from './server/studioModelAdapters.ts';
@@ -414,9 +415,23 @@ app.post('/api/zero-gpu/provider', asyncRoute(async (req, res) => {
   });
   let upstream: Response;
   try {
-    upstream = await proxyZeroGpuProviderRequest(input, fetch, process.env, controller.signal);
+    if (fields.directorClip !== undefined) {
+      const principal = getZeroPrincipal(res.locals);
+      if (!principal) return res.status(401).json({ error: 'Anmeldung erforderlich.' });
+      if (!process.env.DATABASE_URL) return res.status(503).json({ error: 'Dauerhafter Videoauftrag benötigt PostgreSQL. Kein Provider-Aufruf.' });
+      const clipPorts = {
+        load: loadDb, save: saveDb, isConflict: (error: unknown) => error instanceof PersistentStateConflictError,
+        now: () => new Date().toISOString(),
+        archiveExists: async (id: string, projectId: string) => (await getProjectVideoAssetStore().list(projectId, createZeroPrincipalHash())).some(asset => asset.id === id),
+        invoke: () => proxyZeroGpuProviderRequest(input, fetch, process.env, controller.signal),
+      };
+      upstream = input.method === 'POST'
+        ? await executeDirectorClipSubmission(principal.id, fields.directorClip, input, clipPorts, controller.signal)
+        : await executeDirectorClipEvent(principal.id, fields.directorClip, input, clipPorts, controller.signal);
+    } else upstream = await proxyZeroGpuProviderRequest(input, fetch, process.env, controller.signal);
   } catch (error) {
     if (controller.signal.aborted) return;
+    if (error instanceof DirectorClipConflict) return res.status(error.status).json({ error: error.message });
     if (error instanceof ZeroGpuProxyError) {
       const failure = serializeZeroGpuProxyError(error);
       res.set(failure.headers);
@@ -3695,6 +3710,35 @@ app.get('/api/projects/:id/scenes/:sceneId/video', asyncRoute(async (req, res) =
   );
   if (!asset) return res.status(404).json({ error: 'Für diese Szene ist kein gespeicherter Videoclip vorhanden.' });
   return sendProjectVideoStream(req, res, asset);
+}));
+
+// Read the existing model-run journal; no provider call on either endpoint.
+app.get('/api/projects/:id/clip-jobs', asyncRoute(async (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  const principal = getZeroPrincipal(res.locals);
+  if (!principal) return res.status(401).json({ error: 'Anmeldung erforderlich.' });
+  if (!process.env.DATABASE_URL) return res.status(503).json({ error: 'Dauerhaftes Videojournal benötigt PostgreSQL.' });
+  try { return res.json(listDirectorClipRuns(await loadDb(), principal.id, req.params.id)); }
+  catch (error) { if (error instanceof DirectorClipConflict) return res.status(error.status).json({ error: error.message }); throw error; }
+}));
+app.post('/api/projects/:id/scenes/:sceneId/clip-job/archive', asyncRoute(async (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  const principal = getZeroPrincipal(res.locals);
+  if (!principal) return res.status(401).json({ error: 'Anmeldung erforderlich.' });
+  if (!process.env.DATABASE_URL) return res.status(503).json({ error: 'Dauerhaftes Videojournal benötigt PostgreSQL.' });
+  try {
+    return res.json(await confirmDirectorClipArchive(principal.id, { ...req.body, projectId: req.params.id, sceneId: req.params.sceneId }, {
+      load: loadDb, save: saveDb, isConflict: error => error instanceof PersistentStateConflictError,
+      now: () => new Date().toISOString(),
+      readArchive: async (id, projectId) => {
+        const store = getProjectVideoAssetStore();
+        // Bound memory before reading the existing binary archive.
+        const matches = (await store.list(projectId, createZeroPrincipalHash())).filter(asset => asset.id === id);
+        if (matches.length !== 1 || matches[0].sizeBytes > 20 * 1024 * 1024) return null;
+        return store.get(id, projectId, createZeroPrincipalHash());
+      },
+    }));
+  } catch (error) { if (error instanceof DirectorClipConflict) return res.status(error.status).json({ error: error.message }); throw error; }
 }));
 
 app.get('/api/projects/:id/videos', asyncRoute(async (req, res) => {

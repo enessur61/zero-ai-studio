@@ -37,7 +37,7 @@ export function makeModelClaim(project: StudioProject, input: ModelJobInput, que
 export function currentModelJobInput(run: AutomationRun, project: StudioProject | undefined): ModelJobInput | undefined {
   const e = run.execution;
   if (!project || e?.kind !== STUDIO_MODEL_KIND || e.ownerId !== project.ownerId || e.projectId !== project.id || e.projectVersion !== project.version || e.projectUpdatedAt !== project.updatedAt ||
-      e.sharedKnowledge !== undefined || e.knowledgeDigest !== undefined || e.scorePlanDigest !== undefined || e.creativePlanDigest !== undefined || e.recoveryVersion !== undefined || typeof e.modelClaimToken !== 'string' || !/^[a-f0-9-]{36}$/u.test(e.modelClaimToken) ||
+      e.directorClip !== undefined || e.sharedKnowledge !== undefined || e.knowledgeDigest !== undefined || e.scorePlanDigest !== undefined || e.creativePlanDigest !== undefined || e.recoveryVersion !== undefined || typeof e.modelClaimToken !== 'string' || !/^[a-f0-9-]{36}$/u.test(e.modelClaimToken) ||
       run.recoverySourceId !== undefined || run.recoverySuccessorId !== undefined || run.recoveryRetainedSteps !== undefined) return;
   const input = modelJobInput(project, e.query);
   if (!input || input.planDigest !== e.modelPlanDigest || run.id !== `model-${input.planDigest}` || !Array.isArray(run.steps) || run.steps.length !== 2) return;
@@ -122,17 +122,20 @@ export function verifiedModelArtifact(run: AutomationRun, project: StudioProject
 }
 export function presentModelJob(run: AutomationRun, project?: StudioProject): AutomationRun {
   if (!isModelJob(run)) return run;
-  const { query: _query, modelPlanDigest: _plan, modelClaimToken: _token, ...execution } = run.execution!;
+  const { query: _query, modelPlanDigest: _plan, modelClaimToken: _token, directorClip: clip, ...execution } = run.execution!;
+  if (clip) return { ...run, execution, steps: run.steps.map(({artifact: _artifact, checkpointDigest: _checkpoint, ...step})=>step) };
   const invalid = run.status === 'abgeschlossen' && !verifiedModelArtifact(run, project);
   return { ...run, execution, ...(invalid && { status: 'fehler' as const }), steps: run.steps.map(({ artifact: _artifact, checkpointDigest: _checkpoint, ...step }) => ({ ...step,
     ...(invalid && { status: 'fehler' as const, outputSummary: 'Quellen oder Ergebnisnachweis geändert.' }) })) };
 }
 export function modelWorkspaceTask(run: AutomationRun, project: StudioProject): StudioWorkspaceTask | undefined {
   if (!isModelJob(run) || !Array.isArray(run.steps) || run.execution?.ownerId !== project.ownerId || run.execution.projectId !== project.id || !['läuft', 'abgeschlossen', 'fehler'].includes(run.status)) return;
-  const current = Boolean(currentModelJobInput(run, project));
-  const valid = Boolean(verifiedModelArtifact(run, project));
+  const clip = run.execution.directorClip;
+  // Clip receipts are historical task status, not generic downloadable artifacts.
+  const current = clip ? project.version === run.execution.projectVersion && project.updatedAt === run.execution.projectUpdatedAt && project.scenes.some(s=>s.id===clip.sceneId) : Boolean(currentModelJobInput(run, project));
+  const valid = clip ? run.status === 'abgeschlossen' && Boolean(clip.archive) : Boolean(verifiedModelArtifact(run, project));
   return { runId: run.id, projectId: project.id, projectTitle: project.title.slice(0,120), projectVersion: run.execution.projectVersion, projectUpdatedAt: run.execution.projectUpdatedAt,
     kind: STUDIO_MODEL_KIND, status: run.status === 'abgeschlossen' && !valid ? 'fehler' : run.status as StudioWorkspaceTask['status'],
-    revision: digest([run.id, run.status, run.finishedAt, Array.isArray(run.steps) ? run.steps.map(step => [step?.id, step?.status, step?.checkpointDigest]) : null]), current,
-    completedSteps: valid ? 2 : 0, totalSteps: 2, canCancel: false, canResume: false };
+    revision: digest([run.id, run.status, run.finishedAt, Array.isArray(run.steps) ? run.steps.map(step => [step?.id, step?.status, step?.checkpointDigest]) : null, clip?.eventId]), current,
+    completedSteps: valid ? 2 : clip?.eventId && run.status === 'läuft' ? 1 : 0, totalSteps: 2, canCancel: false, canResume: false, ...(clip && {directorClip:true as const}) };
 }
