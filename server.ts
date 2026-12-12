@@ -1,3 +1,6 @@
+import { executePersistentStudioModel } from './server/studioModelExecution.ts';
+import { createStudioModelAdapters } from './server/studioModelAdapters.ts';
+import { isModelJob, presentModelJob } from './src/zero/kernel/projectModelJob.ts';
 import { ownsSeries } from './server/continuityOwnership.ts';
 import { ownedCharacters } from './lib/characterOwnership.ts';
 import { assertAuthoredFilmPlan, resolveAuthoredSceneTimings } from './lib/authoredScenePlan.ts';
@@ -4205,6 +4208,7 @@ app.get('/api/automation', asyncRoute(async (_req, res) => {
   res.set('Cache-Control', 'no-store');
   const researchScopes = new Map<string, ProjectResearchScope | undefined>();
   res.json({ runs: runs.map(run => {
+    if (isModelJob(run)) return presentModelJob(run, resolveOwnedProject(db.projects, principal, run.execution!.projectId));
     if (run.execution?.kind === 'project-research-batch-v1') {
       const projectId = run.execution.projectId;
       if (run.status === 'abgeschlossen' && !researchScopes.has(projectId)) {
@@ -4347,6 +4351,19 @@ app.post('/api/automation/project-review', asyncRoute(async (req, res) => {
   const principal = getZeroPrincipal(res.locals);
   if (!principal) return res.status(401).json({ error: 'Anmeldung erforderlich.' });
   if (!process.env.DATABASE_URL) return res.status(503).json({ error: 'Dauerhafte Projektprüfung benötigt die vorhandene PostgreSQL-Persistenz.' });
+  if (req.body?.workflow === 'studio-model-v1') {
+    res.set('Cache-Control', 'no-store');
+    if (req.body.sharedKnowledge !== undefined || req.body.adaptive !== undefined) return res.status(400).json({ error: 'Modellaufträge teilen ausschließlich ausdrücklich ausgewählte Eingaben.' });
+    const adapters = createStudioModelAdapters({ cloudReady: () => isCloudflareWorkersAiConfigured() && isCloudflareWorkersAiAllowed(), openStatus: getOpenCodeStatus, cloudText: generateCloudflareText, cloudVision: analyzeCloudflareImage, openText: generateOpenCodeText });
+    const result = await executePersistentStudioModel<Awaited<ReturnType<typeof loadDb>>>({ ownerId: principal.id, projectId: req.body.projectId,
+      projectVersion: req.body.projectVersion, projectUpdatedAt: req.body.projectUpdatedAt, query: req.body.query, confirmed: req.body.confirmedModel }, {
+      load: loadDb, save: saveDb, isConflict: error => error instanceof PersistentStateConflictError,
+      select: adapters.select, invoke: (db, input, modelId, runId) => adapters.invoke(db, input, modelId, principal.id, runId),
+      now: () => new Date().toISOString(),
+    });
+    if ('error' in result) return res.status(result.status).json({ error: result.error });
+    return res.status(result.status).json({ run: presentModelJob(result.run, result.project) });
+  }
   const attempts = 4;
   for (let attempt = 0; attempt < attempts; attempt++) {
     const db = await loadDb();
@@ -4419,6 +4436,7 @@ app.post('/api/automation/:id/cancel', asyncRoute(async (req, res) => {
     return res.status(404).json({ error: 'Lauf nicht gefunden.' });
   }
   res.set('Cache-Control', 'no-store');
+  if (isModelJob(run)) return res.status(409).json({ error: 'Modellauftrag kann nicht sicher beim Provider abgebrochen oder erneut gestartet werden.' });
   if (run.status === 'abgebrochen') return res.json({ run: presentProjectResearch(presentResearchBatch(presentStudioAssets(presentAdaptiveSceneSound(presentStudioScore(presentStudioCreative(run)), undefined), undefined))) });
   const scope = run.execution.kind === 'project-research-batch-v1'
     ? projectResearchScope(project, db.projects, db.memories, principal.id) : undefined;

@@ -1,3 +1,4 @@
+import { readStudioModelResult } from './projectModelCommand.ts';
 import { readProjectImagePin } from './projectImageDelivery.ts';
 import { readProjectTextPackage } from './projectTextDelivery.ts';
 import { STUDIO_SCORE_BYTES, STUDIO_SCORE_BASE64_LENGTH, verifyStudioScore } from '../../../lib/studioScore.ts';
@@ -27,7 +28,7 @@ const empty: readonly LocalArtifact[] = Object.freeze([]);
 
 const digestPattern = /^[a-f0-9]{64}$/u;
 const deliveryFormats = {
-  'studio-assets-v1': ['srt', 'wav'], 'scene-sfx-v1': ['wav'], 'project-research-batch-v1': ['txt'], 'studio-score-v1': ['wav'], 'studio-text-v1': ['json'], 'studio-image-reuse-v1': ['json'],
+  'studio-assets-v1': ['srt', 'wav'], 'scene-sfx-v1': ['wav'], 'project-research-batch-v1': ['txt'], 'studio-score-v1': ['wav'], 'studio-text-v1': ['json'], 'studio-image-reuse-v1': ['json'], 'studio-model-v1': ['txt'],
 } as const;
 
 function objectRecord(value: unknown): Record<string, unknown> | undefined {
@@ -88,8 +89,8 @@ export function readStudioWorkspaceTasks(value: unknown): StudioWorkspaceTask[] 
     if (!row || !origin || seen.has(origin.runId) || typeof row.kind !== 'string' || !Object.hasOwn(deliveryFormats, row.kind) ||
         typeof row.status !== 'string' || !['geplant', 'läuft', 'abgeschlossen', 'fehler', 'abgebrochen'].includes(row.status) ||
         typeof row.revision !== 'string' || !digestPattern.test(row.revision) || typeof row.current !== 'boolean' ||
-        !count(row.totalSteps, 1, 8) || row.totalSteps !== ({ 'studio-assets-v1': 6, 'scene-sfx-v1': 4, 'project-research-batch-v1': 2, 'studio-score-v1': 4, 'studio-text-v1': 2, 'studio-image-reuse-v1': 2 } as const)[row.kind as StudioWorkspaceTask['kind']] || !count(row.completedSteps, 0, row.totalSteps) || typeof row.canCancel !== 'boolean' ||
-        row.canCancel !== (row.status === 'geplant' || row.status === 'läuft') || typeof row.canResume !== 'boolean' ||
+        !count(row.totalSteps, 1, 8) || row.totalSteps !== ({ 'studio-assets-v1': 6, 'scene-sfx-v1': 4, 'project-research-batch-v1': 2, 'studio-score-v1': 4, 'studio-text-v1': 2, 'studio-image-reuse-v1': 2, 'studio-model-v1': 2 } as const)[row.kind as StudioWorkspaceTask['kind']] || !count(row.completedSteps, 0, row.totalSteps) || typeof row.canCancel !== 'boolean' ||
+        row.canCancel !== (row.kind !== 'studio-model-v1' && (row.status === 'geplant' || row.status === 'läuft')) || typeof row.canResume !== 'boolean' ||
         row.canResume !== (row.canCancel && row.current) ||
         (row.recoverySourceId !== undefined && (!id(row.recoverySourceId) || row.recoverySourceId === origin.runId || !count(row.recoveryRetainedSteps, 0, row.totalSteps - 1))) ||
         (row.recoverySuccessorId !== undefined && (!id(row.recoverySuccessorId) || row.recoverySuccessorId === origin.runId)) ||
@@ -139,7 +140,7 @@ export async function materializeStudioDelivery(expected: StudioDeliverySummary,
       if (btoa(decoded) !== text || decoded.length !== file.byteLength) throw invalid();
       blob = new Blob([Uint8Array.from(decoded, char => char.charCodeAt(0))], { type: 'audio/wav' });
     } else {
-      if (text.length > 48 * 1024 || (file.format === 'txt' && !text.startsWith(RESEARCH_BATCH_HEADER))) throw invalid();
+      if (text.length > 48 * 1024 || (file.format === 'txt' && (confirmed.kind === 'studio-model-v1' ? !readStudioModelResult(text) : !text.startsWith(RESEARCH_BATCH_HEADER)))) throw invalid();
       if (file.format === 'srt') inspectStudioSrt(text);
       if (file.format === 'json') {
         if (confirmed.kind === 'studio-image-reuse-v1') readProjectImagePin(text);
@@ -157,7 +158,7 @@ export async function materializeStudioDelivery(expected: StudioDeliverySummary,
       }
     }
     signal?.throwIfAborted();
-    files.push(Object.freeze({ ...file, blob, name: `zero-${base}-v${projectVersion}-${confirmed.kind === 'studio-score-v1' ? 'musikmotiv' : confirmed.kind === 'studio-image-reuse-v1' ? 'bildnachweis' : { wav: 'szenengeraeusch', srt: 'untertitel', txt: 'recherche', json: 'textpaket' }[file.format]}.${file.format}`,
+    files.push(Object.freeze({ ...file, blob, name: `zero-${base}-v${projectVersion}-${confirmed.kind === 'studio-score-v1' ? 'musikmotiv' : confirmed.kind === 'studio-image-reuse-v1' ? 'bildnachweis' : confirmed.kind === 'studio-model-v1' ? 'modellergebnis' : { wav: 'szenengeraeusch', srt: 'untertitel', txt: 'recherche', json: 'textpaket' }[file.format]}.${file.format}`,
       origin: Object.freeze({ runId, projectId, projectVersion, projectUpdatedAt, projectTitle, sha256: file.sha256 }) }));
   }
   return Object.freeze(files);

@@ -1,3 +1,4 @@
+import { encodeStudioModelCommand, type StudioModelMode } from '../studio/projectModelCommand.ts';
 import { useState } from 'react';
 import { compileProductionGraph } from '../../../lib/productionGraph.ts';
 import type { StudioProject, StudioWorkflowKind } from '../../types/zero.ts';
@@ -23,23 +24,28 @@ function reviewProject(project: StudioProject) {
 
 export function ProjectPreflight({ projects, onSchedule, scheduling }: {
   projects: readonly StudioProject[];
-  onSchedule?: (project: StudioProject, workflow: StudioWorkflowKind, sharedProject?: StudioProject, query?: string) => void;
+  onSchedule?: (project: StudioProject, workflow: StudioWorkflowKind, sharedProject?: StudioProject, query?: string, confirmedModel?: boolean) => void;
   scheduling?: boolean;
 }) {
   const [projectId, setProjectId] = useState('');
   const [workflow, setWorkflow] = useState<StudioWorkflowKind>('project-review-v1');
   const [sharedId, setSharedId] = useState('');
   const [research, setResearch] = useState('');
+  const [modelMode, setModelMode] = useState<StudioModelMode>('chat');
+  const [modelImage, setModelImage] = useState('');
+  const [modelConsent, setModelConsent] = useState<{ project: StudioProject; query: string }>();
+  const modelJob = workflow === 'studio-model-v1';
   const batch = workflow === 'project-research-batch-v1';
   const textJob = workflow === 'studio-text-v1';
   const imageJob = workflow === 'studio-image-reuse-v1';
-  const query = textJob || imageJob ? projectCreativeCommand(workflow, imageJob ? `Archivbild: ${research}` : research) : batch ? encodeProjectResearchBatch(research.split(/\r?\n/u).filter(line => line.trim()))
+  const query = modelJob ? encodeStudioModelCommand(modelMode, research, modelImage) : textJob || imageJob ? projectCreativeCommand(workflow, imageJob ? `Archivbild: ${research}` : research) : batch ? encodeProjectResearchBatch(research.split(/\r?\n/u).filter(line => line.trim()))
     : workflow === 'project-research-v1' ? projectResearchQuery(research) : undefined;
   const [sharedConsent, setSharedConsent] = useState(false);
   const sharedProject = workflow === 'film-delivery-v1' && sharedId !== projectId ?
     projects.find(item => item.id === sharedId) : undefined;
   const [review, setReview] = useState<{ project: StudioProject; result: ReturnType<typeof reviewProject> }>();
   const project = projects.find(item => item.id === projectId);
+  const modelConsented = Boolean(project && query && modelConsent?.project === project && modelConsent.query === query);
   const result = project && review?.project === project ? review.result : undefined;
   if (!projects.length) return null;
   return (
@@ -49,7 +55,7 @@ export function ProjectPreflight({ projects, onSchedule, scheduling }: {
     }}>
       <label htmlFor="zero-agent-review-project" className="block text-sm font-medium text-slate-200">Projekt lokal prüfen</label>
       <div className="flex flex-col gap-2 sm:flex-row">
-        <select id="zero-agent-review-project" value={projectId} onChange={event => { setProjectId(event.target.value); setSharedId(''); setSharedConsent(false); setResearch(''); }}
+        <select id="zero-agent-review-project" value={projectId} onChange={event => { setProjectId(event.target.value); setSharedId(''); setSharedConsent(false); setResearch(''); setModelImage(''); setModelConsent(undefined); }}
           className="zero-field min-h-[44px] min-w-0 flex-1 px-3">
           <option value="">Projekt wählen</option>
           {projects.map(item => <option key={item.id} value={item.id}>{item.title}</option>)}
@@ -65,7 +71,7 @@ export function ProjectPreflight({ projects, onSchedule, scheduling }: {
             <select className="zero-field ml-2 min-h-[44px] px-3" value={workflow}
               onChange={event => {
                 if (isStudioWorkflowKind(event.target.value)) setWorkflow(event.target.value);
-                setSharedId(''); setSharedConsent(false); setResearch('');
+                setSharedId(''); setSharedConsent(false); setResearch(''); setModelImage(''); setModelConsent(undefined);
               }}>
               {Object.entries(studioWorkflowLabels).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
             </select>
@@ -92,6 +98,30 @@ export function ProjectPreflight({ projects, onSchedule, scheduling }: {
             <input className="zero-field ml-2 min-h-[44px] px-3" maxLength={200} value={research}
               onChange={event => setResearch(event.target.value)} />
           </label>}
+          {modelJob && <div className="space-y-2">
+            <label className="block text-xs text-slate-300">Aufgabe
+              <select className="zero-field ml-2 min-h-[44px] px-3" value={modelMode} onChange={event => {
+                setModelMode(event.target.value as StudioModelMode); setResearch(''); setModelImage(''); setModelConsent(undefined);
+              }}>
+                <option value="chat">Chat / Text</option><option value="coding">Coding · nur Textausgabe</option><option value="vision">Bildanalyse</option>
+              </select>
+            </label>
+            {modelMode === 'vision' && <label className="block text-xs text-slate-300">Eigenes Archivbild
+              <select className="zero-field block min-h-[44px] w-full px-3" value={modelImage} onChange={event => { setModelImage(event.target.value); setModelConsent(undefined); }}>
+                <option value="">Bild wählen</option>
+                {project.assets.filter(asset => asset.type === 'image' && /^data:image\/(?:png|jpeg|webp);base64,/u.test(asset.url)).map(asset => <option key={asset.id} value={asset.id}>{asset.title}</option>)}
+              </select>
+            </label>}
+            <label className="block space-y-1 text-xs text-slate-300">Modellprompt
+              <textarea className="zero-field block min-h-[88px] w-full px-3 py-2 text-base" maxLength={modelMode === 'vision' ? 2000 : 8000} rows={4}
+                value={research} onChange={event => { setResearch(event.target.value); setModelConsent(undefined); }} />
+            </label>
+            <label className="flex items-start gap-2 text-xs text-slate-300">
+              <input type="checkbox" checked={modelConsented} disabled={!query} onChange={event => setModelConsent(event.target.checked && query ? { project, query } : undefined)} />
+              Ich gebe diesen Prompt{modelMode === 'vision' ? ' und das gewählte Bild' : ''} für den bestätigten kostenlosen Anbieter frei (Cloudflare{modelMode === 'vision' ? '' : ' oder OpenCode'}). Keine automatische Weitergabe von Projektdaten, Erinnerungen oder Chatverlauf.
+            </label>
+            <p className="text-xs text-slate-400">Ein Modellaufruf. Kein bezahlter Fallback, keine automatische Wiederholung bei unbekanntem Status. Ergebnisse im Task Center abrufen. Code wird nicht ausgeführt.</p>
+          </div>}
           {imageJob && <label className="block space-y-1 text-xs text-slate-300">
             Archivbild auswählen
             <select className="zero-field block min-h-[44px] w-full px-3" value={research} onChange={event => setResearch(event.target.value)}>
@@ -113,8 +143,8 @@ export function ProjectPreflight({ projects, onSchedule, scheduling }: {
             <span className="block text-slate-400">Nur aktuell freigegebene Projektnotizen. Identische geprüfte Berichte werden bei unverändertem Wissensstand wiederverwendet.</span>
           </label>}
           <button type="button" disabled={scheduling || (Boolean(sharedProject) && !sharedConsent) ||
-              ((imageJob || textJob || batch || workflow === 'project-research-v1') && !query)}
-            onClick={() => onSchedule(project, workflow, sharedConsent ? sharedProject : undefined, query)}
+              ((imageJob || textJob || batch || workflow === 'project-research-v1' || modelJob) && !query) || (modelJob && !modelConsented)}
+            onClick={() => { onSchedule(project, workflow, sharedConsent ? sharedProject : undefined, query, modelJob && modelConsented); if (modelJob) setModelConsent(undefined); }}
             className="zero-action rounded-lg bg-blue-700 px-4 text-sm text-white disabled:opacity-50">
             Studioablauf starten
           </button>

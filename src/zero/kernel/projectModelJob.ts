@@ -1,0 +1,97 @@
+import { createHash, randomUUID } from 'node:crypto';
+import type { AutomationRun, AutomationArtifact, StudioProject, StudioWorkspaceTask } from '../../types/zero.ts';
+import { projectImageSource } from '../studio/projectImageDelivery.ts';
+import { STUDIO_MODEL_KIND, STUDIO_MODEL_RESULT_HEADER, readStudioModelCommand, readStudioModelResult } from '../studio/projectModelCommand.ts';
+
+const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+const modelPattern = /^(?:cloudflare-glm-4\.7-flash|cloudflare-moondream-3\.1-9b-a2b|opencode\/[a-z0-9.-]{1,128})$/u;
+export function modelJobInput(project: StudioProject, query: unknown) {
+  const command = readStudioModelCommand(query);
+  if (!command || !project.ownerId) return;
+  try {
+    const image = command.mode === 'vision' ? projectImageSource(project, `Archivbild: ${command.assetId}`) : undefined;
+    const imageIdentity = image && [image.assetId, image.mime, image.byteLength, createHash('sha256').update(Buffer.from(image.encoded, 'base64')).digest('hex')];
+    const planDigest = digest([STUDIO_MODEL_KIND, project.ownerId, project.id, project.version, project.updatedAt, query, imageIdentity]);
+    return { command, planDigest, imageDataUrl: image && `data:${image.mime};base64,${image.encoded}` };
+  } catch { return; }
+}
+export type ModelJobInput = NonNullable<ReturnType<typeof modelJobInput>>;
+export function isModelJob(run: AutomationRun) { return run.execution?.kind === STUDIO_MODEL_KIND; }
+export function modelJobClaimed(run: AutomationRun) { return isModelJob(run) && run.status === 'läuft'; }
+function matchingModel(mode: ModelJobInput['command']['mode'], modelId: string) {
+  return modelPattern.test(modelId) && (mode === 'vision' ? modelId === 'cloudflare-moondream-3.1-9b-a2b' : modelId !== 'cloudflare-moondream-3.1-9b-a2b');
+}
+export function makeModelClaim(project: StudioProject, input: ModelJobInput, query: string, modelId: string, now: string): AutomationRun | undefined {
+  if (!project.ownerId || !matchingModel(input.command.mode, modelId) || !Number.isSafeInteger(project.version) || project.version < 1 || !Number.isFinite(Date.parse(project.updatedAt))) return;
+  return { id: `model-${input.planDigest}`, goal: 'Modellauftrag · ' + project.title.slice(0, 120), status: 'läuft', createdAt: now,
+    execution: { kind: STUDIO_MODEL_KIND, ownerId: project.ownerId, projectId: project.id, projectVersion: project.version, projectUpdatedAt: project.updatedAt, query, modelPlanDigest: input.planDigest, modelClaimToken: randomUUID() },
+    steps: [
+      { id: 'model', title: 'Bestätigten Modellauftrag ausführen', module: 'model.explicit', modelId, status: 'läuft', requiresConfirmation: false, outputSummary: 'Start reserviert. Bei unbekanntem Status keine erneute Inferenz.' },
+      { id: 'verify', title: 'Modellergebnis technisch bestätigen', module: 'evolution.model-result', modelId: 'repository', status: 'wartend', requiresConfirmation: false },
+    ] };
+}
+export function currentModelJobInput(run: AutomationRun, project: StudioProject | undefined): ModelJobInput | undefined {
+  const e = run.execution;
+  if (!project || e?.kind !== STUDIO_MODEL_KIND || e.ownerId !== project.ownerId || e.projectId !== project.id || e.projectVersion !== project.version || e.projectUpdatedAt !== project.updatedAt ||
+      e.sharedKnowledge !== undefined || e.knowledgeDigest !== undefined || e.scorePlanDigest !== undefined || e.creativePlanDigest !== undefined || e.recoveryVersion !== undefined || typeof e.modelClaimToken !== 'string' || !/^[a-f0-9-]{36}$/u.test(e.modelClaimToken) ||
+      run.recoverySourceId !== undefined || run.recoverySuccessorId !== undefined || run.recoveryRetainedSteps !== undefined) return;
+  const input = modelJobInput(project, e.query);
+  if (!input || input.planDigest !== e.modelPlanDigest || run.id !== `model-${input.planDigest}` || !Array.isArray(run.steps) || run.steps.length !== 2) return;
+  const [model, verify] = run.steps;
+  if (!model || !verify || model.id !== 'model' || model.module !== 'model.explicit' || !matchingModel(input.command.mode, model.modelId) || model.requiresConfirmation !== false ||
+      verify.id !== 'verify' || verify.module !== 'evolution.model-result' || verify.modelId !== 'repository' || verify.requiresConfirmation !== false ||
+      model.recoveryAttempts !== undefined || verify.recoveryAttempts !== undefined || verify.artifact !== undefined) return;
+  return input;
+}
+export function validModelClaim(run: AutomationRun, project: StudioProject | undefined) {
+  const input = currentModelJobInput(run, project);
+  const [model, verify] = run.steps ?? [];
+  return input && run.status === 'läuft' && run.finishedAt === undefined && model.status === 'läuft' && verify.status === 'wartend' &&
+    model.artifact === undefined && model.checkpointDigest === undefined && verify.checkpointDigest === undefined && model.failureCode === undefined && verify.failureCode === undefined ? input : undefined;
+}
+function resultDigest(run: AutomationRun, artifact: AutomationArtifact) {
+  return digest([STUDIO_MODEL_KIND, run.id, run.execution!.modelPlanDigest, run.execution!.modelClaimToken, run.steps[0].modelId, artifact.format, artifact.text]);
+}
+/** An adapter returned a result. Only technical integrity is certified, not truth or code correctness. */
+export function completeModelJob(run: AutomationRun, project: StudioProject | undefined, result: { modelId: string; text: string }, now: string): AutomationRun | undefined {
+  const input = validModelClaim(run, project);
+  if (!input || !result || result.modelId !== run.steps[0].modelId || typeof result.text !== 'string' || result.text.length > 30000) return;
+  const artifact: AutomationArtifact = { format: 'txt', text: `${STUDIO_MODEL_RESULT_HEADER}\nModell: ${result.modelId}\nAufgabe: ${input.command.mode}\n\n${result.text.trim()}` };
+  if (!readStudioModelResult(artifact.text) || Buffer.byteLength(artifact.text) > 48 * 1024) return;
+  const checkpointDigest = resultDigest(run, artifact);
+  return { ...run, status: 'abgeschlossen', finishedAt: now, steps: [
+    { ...run.steps[0], status: 'erfolgreich', artifact, checkpointDigest, outputSummary: 'Modellantwort gespeichert.' },
+    { ...run.steps[1], status: 'erfolgreich', checkpointDigest, outputSummary: 'Modellkennung und Ergebnisbytes bestätigt. Inhalt nicht fachlich verifiziert.' },
+  ] };
+}
+export function failModelJob(run: AutomationRun, now: string, stale = false): AutomationRun {
+  return { ...run, status: 'fehler', finishedAt: now, steps: run.steps.map(step => ({ ...step, status: 'fehler', artifact: undefined, checkpointDigest: undefined,
+    failureCode: stale ? 'stale-input' : 'quality', outputSummary: stale ? 'Projektstand geändert. Kein Ergebnis freigegeben.' : 'Modellergebnis nicht technisch bestätigt. Keine automatische Wiederholung.' })) };
+}
+export function verifiedModelArtifact(run: AutomationRun, project: StudioProject | undefined): AutomationArtifact | undefined {
+  const input = currentModelJobInput(run, project);
+  if (!input || run.status !== 'abgeschlossen' || !run.finishedAt) return;
+  const [model, verify] = run.steps;
+  const artifact = model.artifact;
+  if (model.status !== 'erfolgreich' || verify.status !== 'erfolgreich' || model.failureCode !== undefined || verify.failureCode !== undefined ||
+      !artifact || artifact.format !== 'txt' || artifact.memoryRefs !== undefined || typeof artifact.text !== 'string' || Buffer.byteLength(artifact.text) > 48 * 1024) return;
+  const result = readStudioModelResult(artifact.text);
+  if (!result || result.modelId !== model.modelId || result.mode !== input.command.mode || model.checkpointDigest !== resultDigest(run, artifact) || verify.checkpointDigest !== model.checkpointDigest) return;
+  return artifact;
+}
+export function presentModelJob(run: AutomationRun, project?: StudioProject): AutomationRun {
+  if (!isModelJob(run)) return run;
+  const { query: _query, modelPlanDigest: _plan, modelClaimToken: _token, ...execution } = run.execution!;
+  const invalid = run.status === 'abgeschlossen' && !verifiedModelArtifact(run, project);
+  return { ...run, execution, ...(invalid && { status: 'fehler' as const }), steps: run.steps.map(({ artifact: _artifact, checkpointDigest: _checkpoint, ...step }) => ({ ...step,
+    ...(invalid && { status: 'fehler' as const, outputSummary: 'Quellen oder Ergebnisnachweis geändert.' }) })) };
+}
+export function modelWorkspaceTask(run: AutomationRun, project: StudioProject): StudioWorkspaceTask | undefined {
+  if (!isModelJob(run) || !Array.isArray(run.steps) || run.execution?.ownerId !== project.ownerId || run.execution.projectId !== project.id || !['läuft', 'abgeschlossen', 'fehler'].includes(run.status)) return;
+  const current = Boolean(currentModelJobInput(run, project));
+  const valid = Boolean(verifiedModelArtifact(run, project));
+  return { runId: run.id, projectId: project.id, projectTitle: project.title.slice(0,120), projectVersion: run.execution.projectVersion, projectUpdatedAt: run.execution.projectUpdatedAt,
+    kind: STUDIO_MODEL_KIND, status: run.status === 'abgeschlossen' && !valid ? 'fehler' : run.status as StudioWorkspaceTask['status'],
+    revision: digest([run.id, run.status, run.finishedAt, Array.isArray(run.steps) ? run.steps.map(step => [step?.id, step?.status, step?.checkpointDigest]) : null]), current,
+    completedSteps: valid ? 2 : 0, totalSteps: 2, canCancel: false, canResume: false };
+}

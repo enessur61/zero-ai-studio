@@ -538,7 +538,7 @@ export function BrainView({
     }
   }
 
-  const pendingReview = runs.some(run => run.execution && (run.status === 'geplant' || run.status === 'läuft'));
+  const pendingReview = runs.some(run => run.execution && run.execution.kind !== 'studio-model-v1' && (run.status === 'geplant' || run.status === 'läuft'));
   useEffect(() => {
     if (mode !== 'automation' || !pendingReview) return;
     const controller = new AbortController();
@@ -560,7 +560,7 @@ export function BrainView({
     return () => { controller.abort(); clearTimeout(timeout); };
   }, [mode, pendingReview]);
 
-  async function handleScheduleReview(project: StudioProject, workflow: StudioWorkflowKind, sharedProject?: StudioProject, query?: string) {
+  async function handleScheduleReview(project: StudioProject, workflow: StudioWorkflowKind, sharedProject?: StudioProject, query?: string, confirmedModel?: boolean) {
     if (reviewScheduling) return;
     setReviewScheduling(true);
     setAutoError(null);
@@ -570,6 +570,7 @@ export function BrainView({
         body: JSON.stringify({
           projectId: project.id, projectVersion: project.version, projectUpdatedAt: project.updatedAt, workflow,
           ...(query && { query }),
+          ...(workflow === 'studio-model-v1' && { confirmedModel: confirmedModel === true }),
           ...(sharedProject && { sharedKnowledge: {
             authorized: true, projectId: sharedProject.id, version: sharedProject.version, updatedAt: sharedProject.updatedAt,
           } }),
@@ -1061,7 +1062,7 @@ export function BrainView({
           </form>
 
           <ProjectPreflight projects={projects} scheduling={reviewScheduling}
-            onSchedule={(project, workflow, source, query) => void handleScheduleReview(project, workflow, source, query)} />
+            onSchedule={(project, workflow, source, query, confirmedModel) => void handleScheduleReview(project, workflow, source, query, confirmedModel)} />
 
           {autoError && (
             <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-xs text-rose-300">
@@ -1087,7 +1088,7 @@ export function BrainView({
                         ? 'WARTET AUF FREIGABE'
                         : run.status.toUpperCase()}
                     </span>
-                    {run.execution && (run.status === 'geplant' || run.status === 'läuft') &&
+                    {run.execution && run.execution.kind !== 'studio-model-v1' && (run.status === 'geplant' || run.status === 'läuft') &&
                       <button type="button" disabled={Boolean(cancellingRunId)} onClick={() => void handleCancelReview(run.id)}
                         className="zero-action rounded-lg bg-slate-700 px-3 text-xs text-white disabled:opacity-50">
                         Auftrag abbrechen

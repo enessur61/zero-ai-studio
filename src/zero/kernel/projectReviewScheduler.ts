@@ -1,3 +1,4 @@
+import { isModelJob, modelJobClaimed, modelWorkspaceTask, verifiedModelArtifact } from './projectModelJob.ts';
 import { projectImageSource, readProjectImagePin } from '../studio/projectImageDelivery.ts';
 import { isCreativeDeliveryKind, projectCreativeCommand, projectTextSources } from '../studio/projectTextDelivery.ts';
 import { createHash } from 'node:crypto';
@@ -363,7 +364,7 @@ export function presentResearchBatch(run: AutomationRun, scope?: ProjectResearch
 }
 
 export function isPendingProjectReview(run: AutomationRun): boolean {
-  return isStudioWorkflowKind(run.execution?.kind) && (run.status === 'geplant' || run.status === 'läuft');
+  return !isModelJob(run) && isStudioWorkflowKind(run.execution?.kind) && (run.status === 'geplant' || run.status === 'läuft');
 }
 
 /** Resolve only current, owned, completed, verified results. This does not
@@ -380,9 +381,12 @@ export function verifiedStudioDelivery(run: AutomationRun, project: StudioProjec
       project.updatedAt.length > 64 || !Number.isFinite(Date.parse(project.updatedAt)) || typeof project.title !== 'string') return undefined;
   let artifacts: (AutomationArtifact | undefined)[];
   const kind = execution.kind;
+  if (kind !== 'studio-model-v1' && (execution.modelPlanDigest !== undefined || execution.modelClaimToken !== undefined)) return undefined;
   if (kind !== 'studio-score-v1' && execution.scorePlanDigest !== undefined) return undefined;
   if (!isCreativeDeliveryKind(kind) && execution.creativePlanDigest !== undefined) return undefined;
-  if (isCreativeDeliveryKind(kind) && hasVerifiedStudioCreative(run, project)) {
+  if (kind === 'studio-model-v1') {
+    artifacts = [verifiedModelArtifact(run, project)];
+  } else if (isCreativeDeliveryKind(kind) && hasVerifiedStudioCreative(run, project)) {
     artifacts = [run.steps[0].artifact];
   } else if (kind === 'studio-score-v1' && hasVerifiedStudioScore(run, project)) {
     artifacts = [run.steps.find(step => step.id === 'score')?.artifact];
@@ -454,7 +458,7 @@ export function listVerifiedStudioDeliveries(state: ReviewState, ownerId: string
 function workspaceContract(run: AutomationRun) {
   const execution = run.execution;
   const id = (value: unknown) => typeof value === 'string' && value.length > 0 && value.length <= 128 && !/[\u0000-\u001f\u007f]/u.test(value);
-  if (!execution || execution.sharedKnowledge !== undefined ||
+  if (!execution || execution.modelPlanDigest !== undefined || execution.modelClaimToken !== undefined || execution.sharedKnowledge !== undefined ||
       !id(run.id) || !id(execution.projectId) || !id(execution.ownerId) ||
       !Number.isSafeInteger(execution.projectVersion) || execution.projectVersion < 1 ||
       typeof execution.projectUpdatedAt !== 'string' || execution.projectUpdatedAt.length > 64 || !Number.isFinite(Date.parse(execution.projectUpdatedAt)) ||
@@ -556,7 +560,13 @@ export function listStudioWorkspaceTasks(state: ReviewState, ownerId: string): S
   const result: StudioWorkspaceTask[] = [];
   const scopes = new Map<string, ProjectResearchScope | undefined>();
   for (const run of state.automationRuns.filter(item => item.execution?.ownerId === ownerId).slice(0, 20)) {
-    const workflow = workspaceContract(run), project = workspaceProject(state, run, ownerId);
+    const project = workspaceProject(state, run, ownerId);
+    if (isModelJob(run)) {
+      const task = project && modelWorkspaceTask(run, project);
+      if (task) result.push(task);
+      continue;
+    }
+    const workflow = workspaceContract(run);
     if (!workflow || !project || !['geplant', 'läuft', 'abgeschlossen', 'fehler', 'abgebrochen'].includes(run.status)) continue;
     const execution = run.execution!;
     if (execution.kind === 'project-research-batch-v1' && !scopes.has(project.id)) {
@@ -627,9 +637,9 @@ export function controlStudioWorkspaceTask(state: ReviewState, ownerId: string, 
 
 export function appendAutomationRun(runs: readonly AutomationRun[], run: AutomationRun): AutomationRun[] {
   const latest = [run, ...runs];
-  const remaining = Math.max(0, 20 - latest.filter(isPendingProjectReview).length);
+  const remaining = Math.max(0, 20 - latest.filter(item => isPendingProjectReview(item) || modelJobClaimed(item)).length);
   let retained = 0;
-  return latest.filter(item => isPendingProjectReview(item) || retained++ < remaining);
+  return latest.filter(item => isPendingProjectReview(item) || modelJobClaimed(item) || retained++ < remaining);
 }
 
 export function prepareProjectReview(
@@ -637,7 +647,7 @@ export function prepareProjectReview(
   kind: StudioWorkflowKind = 'project-review-v1', sharedProject?: StudioProject, query?: string, adaptive = true,
   researchScope?: ProjectResearchScope,
 ): AutomationRun | undefined {
-  if (project.ownerId !== ownerId || !isStudioWorkflowKind(kind) || (sharedProject &&
+  if (project.ownerId !== ownerId || kind === 'studio-model-v1' || !isStudioWorkflowKind(kind) || (sharedProject &&
       (sharedProject.ownerId !== ownerId || sharedProject.id === project.id || kind !== 'film-delivery-v1'))) return undefined;
   const batch = kind === 'project-research-batch-v1';
   const creativeJob = isCreativeDeliveryKind(kind);

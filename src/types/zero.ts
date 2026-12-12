@@ -272,7 +272,7 @@ export interface ChatMessage {
 }
 
 export type StudioWorkflowKind = 'project-review-v1' | 'film-delivery-v1' | 'speech-review-v1' |
-  'project-research-v1' | 'scene-sfx-v1' | 'studio-assets-v1' | 'project-research-batch-v1' | 'studio-score-v1' | 'studio-text-v1' | 'studio-image-reuse-v1';
+  'project-research-v1' | 'scene-sfx-v1' | 'studio-assets-v1' | 'project-research-batch-v1' | 'studio-score-v1' | 'studio-text-v1' | 'studio-image-reuse-v1' | 'studio-model-v1';
 
 export interface AutomationArtifact {
   format: 'srt' | 'txt' | 'wav' | 'json';
@@ -320,6 +320,10 @@ export interface AutomationRun {
     scorePlanDigest?: string;
     /** Bound local creative command and exact projected sources. */
     creativePlanDigest?: string;
+    /** Bound explicit model input and selected image identity. */
+    modelPlanDigest?: string;
+    /** Unique durable dispatch claim, never reused by a different invocation. */
+    modelClaimToken?: string;
     sharedKnowledge?: { projectId: string; version: number; updatedAt: string };
   };
 }
@@ -339,7 +343,7 @@ export interface StudioDeliveryFileInfo {
   sha256: string;
 }
 export interface StudioDeliverySummary extends StudioDeliveryOrigin {
-  kind: 'studio-assets-v1' | 'scene-sfx-v1' | 'project-research-batch-v1' | 'studio-score-v1' | 'studio-text-v1' | 'studio-image-reuse-v1';
+  kind: 'studio-assets-v1' | 'scene-sfx-v1' | 'project-research-batch-v1' | 'studio-score-v1' | 'studio-text-v1' | 'studio-image-reuse-v1' | 'studio-model-v1';
   files: StudioDeliveryFileInfo[];
 }
 export interface StudioDelivery extends Omit<StudioDeliverySummary, 'files'> {

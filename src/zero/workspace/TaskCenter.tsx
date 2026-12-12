@@ -59,7 +59,7 @@ export function TaskCenter({ tasks, onOpen, onResumeDirector, directResumeReady 
 
 const deliveryButton = 'zero-action min-h-[44px] rounded-lg border border-white/10 px-3 text-xs text-slate-200 disabled:opacity-50';
 const deliveryNames: Record<StudioDeliverySummary['kind'], string> = {
-  'studio-assets-v1': 'Produktionspaket', 'scene-sfx-v1': 'Szenengeräusch', 'project-research-batch-v1': 'Kombinierte Recherche', 'studio-score-v1': 'Musikmotiv', 'studio-text-v1': 'Text-/Coding-Arbeitskopien', 'studio-image-reuse-v1': 'Archivbild-Nachweis',
+  'studio-assets-v1': 'Produktionspaket', 'scene-sfx-v1': 'Szenengeräusch', 'project-research-batch-v1': 'Kombinierte Recherche', 'studio-score-v1': 'Musikmotiv', 'studio-text-v1': 'Text-/Coding-Arbeitskopien', 'studio-image-reuse-v1': 'Archivbild-Nachweis', 'studio-model-v1': 'Modellauftrag',
 };
 
 /** Explicit refresh only: no idle polling, no implicit generation, no report
@@ -199,12 +199,13 @@ function PersistentDeliveryPanel({ shelf, projects = [], onProjectUpdated }: { s
   }
   return <details className="space-y-2 border-t border-white/10 pt-2" aria-label="Gespeicherte Produktionsresultate">
     <summary className="cursor-pointer text-xs font-medium text-slate-200">Persistente Aufträge und Produktionsresultate {results ? `· ${results.length} Resultate` : ''}</summary>
-    <p className="text-xs text-slate-400">Lokale SRT-/WAV-Pakete, adaptive Szenengeräusche, 4-s-Musikmotive, lokale Text-Arbeitskopien, Archivbild-Nachweise und kombinierte Recherche. Status nur auf ausdrücklichen Abruf; keine Hintergrundabfragen. Ein Folgeauftrag übernimmt gültige Schritte, ohne den ursprünglichen Auftrag zu überschreiben.</p>
+    <p className="text-xs text-slate-400">Lokale SRT-/WAV-Pakete, adaptive Szenengeräusche, 4-s-Musikmotive, lokale Text-Arbeitskopien, Archivbild-Nachweise, kombinierte Recherche und ausdrücklich freigegebene Modellaufträge. Status nur auf ausdrücklichen Abruf; keine Hintergrundabfragen. Ein Folgeauftrag übernimmt gültige Schritte, ohne den ursprünglichen Auftrag zu überschreiben.</p>
     <button type="button" className={deliveryButton} disabled={busy} onClick={refreshTasks}>{tasks ? 'Aufträge aktualisieren' : 'Aufträge abrufen'}</button>
     {tasks?.length === 0 && <p className="text-xs text-slate-400">Keine lokalen Aufträge in dieser Übersicht.</p>}
     {tasks?.map(task => <div key={task.runId} className="space-y-1 rounded-lg border border-white/10 p-2">
       <p className="break-words text-xs font-medium text-slate-200">{deliveryNames[task.kind]} · {task.projectTitle} · Version {task.projectVersion}</p>
-      <p className="text-xs text-slate-400">{task.status} · {task.completedSteps}/{task.totalSteps} Schritte als erfolgreich gespeichert{task.current ? '' : ' · Quellenstand geändert'}</p>
+      <p className="text-xs text-slate-400">{task.kind === 'studio-model-v1' && task.status === 'läuft' ? 'Start reserviert · Ausgang offen' : task.status} · {task.completedSteps}/{task.totalSteps} Schritte als erfolgreich gespeichert{task.current ? '' : ' · Quellenstand geändert'}</p>
+      {task.kind === 'studio-model-v1' && task.status === 'läuft' && <p className="text-xs text-amber-300">Unbekannter Providerstatus wird nicht automatisch wiederholt. Aktualisieren prüft nur den gespeicherten Stand.</p>}
       {task.recoverySourceId && <p className="text-xs text-slate-300">Folgeauftrag · {task.recoveryRetainedSteps} Prüfpunkte übernommen</p>}
       {task.recoverySuccessorId && <p className="text-xs text-slate-400">Wiederaufnahme bereits angefordert.</p>}
       {task.canResume && <button type="button" className={deliveryButton} disabled={busy} onClick={() => control(task, 'resume')}>Gespeicherten Ablauf fortsetzen</button>}

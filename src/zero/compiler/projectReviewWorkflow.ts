@@ -22,6 +22,7 @@ export const studioWorkflowLabels = {
   'studio-image-reuse-v1': 'Archivbild · geprüfte lokale Wiederverwendung',
   'studio-text-v1': 'Lokale Text-/Coding-Arbeitskopien',
   'studio-score-v1': 'Lokales Musikmotiv · 4 s WAV',
+  'studio-model-v1': 'Kostenfreier Modellauftrag · Chat / Coding / Bildanalyse',
 } satisfies Record<StudioWorkflowKind, string>;
 
 export function isStudioWorkflowKind(value: unknown): value is StudioWorkflowKind {
@@ -43,7 +44,7 @@ export function compileStudioSteps(steps: readonly StudioStep[]): readonly Studi
 /** One deterministic selection per supported Studio request. User and model
  * text never selects a runtime tool ID or defines executable arguments. */
 export function compileStudioWorkflow(kind: StudioWorkflowKind, includeSharedKnowledge = false): readonly StudioStep[] {
-  if (!isStudioWorkflowKind(kind)) throw new Error('Unbekannter Studioablauf.');
+  if (!isStudioWorkflowKind(kind) || kind === 'studio-model-v1') throw new Error('Unbekannter Studioablauf.');
   if (kind === 'project-research-v1') return compileStudioSteps([
     { id: 'research', title: 'Projektwissen durchsuchen', module: 'memory.research', dependsOn: [] },
   ]);
