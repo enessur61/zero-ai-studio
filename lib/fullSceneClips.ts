@@ -1,8 +1,9 @@
 import { acquireProjectVideoDecodeSource, requireClipByteIdentity, sameClipByteIdentity, ProjectVideoIntegrityError, type ClipByteIdentity } from './projectVideoDecodeSource.ts';
 import { inspectVideoFrames } from './clipQuality.ts';
 import { productionArchiveId } from './productionSignature.ts';
-import { sameDirectorExportProject } from './directorExportResume.mjs';
-import { assertMeasuredLtxDuration, ltx23ClipDuration, type FullClipScene } from './fullSceneProduction.ts';
+import { sameDirectorExportProject, readSourceClipProvenance, type SourceClipProvenance } from './directorExportResume.mjs';
+import { createVideoFramePlan, VIDEO_EXPORT_FPS } from './videoFramePlan.ts';
+import { assertMeasuredLtxDuration, assertClipCoversScene, ltxSceneCut, ltx23ClipDuration, type FullClipScene } from './fullSceneProduction.ts';
 export { MAX_LTX_SCENE_DURATION_SEC, ltx23ClipDuration, ltxSceneCut, assertClipCoversScene, prepareFullSceneClips, createSceneArchiveLookup, type FullClipScene, type ClipPreparationCounts } from './fullSceneProduction.ts';
 
 class InvalidSceneClipError extends Error {}
@@ -119,6 +120,73 @@ export async function assertReviewedClipArchive(projectId: string, clips: Readon
     signal?.throwIfAborted();
     used.add(id);
   }
+}
+
+/** Capture the actual ordered renderer input, using the same immutable byte
+ * identities and frame boundaries as the media decoder. No blob retention. */
+export function captureSourceClipProvenance(projectId: string, scenes: readonly {id: string; videoUrl?: string; durationSec: number}[], reviewedBytes: ReadonlyMap<string, ClipByteIdentity>): SourceClipProvenance {
+  const prefix = `/api/projects/${encodeURIComponent(projectId)}/videos/`;
+  const plan = createVideoFramePlan(scenes.map(scene => scene.durationSec), VIDEO_EXPORT_FPS);
+  const clips = scenes.map((scene, index) => {
+    const url = scene.videoUrl;
+    if (!url?.startsWith(prefix)) throw new ProjectVideoIntegrityError();
+    return {sceneId: scene.id, clipId: url.slice(prefix.length), frameCount: plan[index].frameCount,
+      ...requireClipByteIdentity(reviewedBytes.get(url))};
+  });
+  const duration = plan.reduce((sum, frame) => sum + frame.frameCount, 0) / VIDEO_EXPORT_FPS;
+  const provenance = readSourceClipProvenance({format: 1, projectId, clips}, projectId, duration);
+  if (!provenance) throw new ProjectVideoIntegrityError('Quellclip-Provenienz stimmt nicht mit dem vollstaendigen Schnitt ueberein.');
+  return provenance;
+}
+
+/** A finished MP4 is a historical artifact. Automatic resume additionally
+ * checks that its saved source cut still matches the current archive listing.
+ * This confirms metadata, not a second download/hash of every source clip. */
+export async function assertSourceClipArchive(project: {id: string; scenes: readonly {id: string; durationSec: number}[]}, provenance: SourceClipProvenance, assets: readonly ArchivedSceneClip[], signal?: AbortSignal): Promise<void> {
+  signal?.throwIfAborted();
+  const plan = createVideoFramePlan(project.scenes.map(scene => scene.durationSec), VIDEO_EXPORT_FPS);
+  const duration = plan.reduce((sum, frame) => sum + frame.frameCount, 0) / VIDEO_EXPORT_FPS;
+  const proof = readSourceClipProvenance(provenance, project.id, duration);
+  if (!proof || proof.clips.length !== project.scenes.length || proof.clips.some((clip, index) =>
+    clip.sceneId !== project.scenes[index].id || clip.frameCount !== plan[index].frameCount)) {
+    throw new ProjectVideoIntegrityError('Gespeicherte Quellclips entsprechen nicht der aktuellen Szenentimeline. Keine automatische Neuerzeugung.');
+  }
+  const clips = new Map<string, string>();
+  const reviewedBytes = new Map<string, ClipByteIdentity>();
+  for (const clip of proof.clips) {
+    const url = `/api/projects/${encodeURIComponent(project.id)}/videos/${clip.clipId}`;
+    clips.set(clip.sceneId, url);
+    reviewedBytes.set(url, requireClipByteIdentity(clip));
+  }
+  await assertReviewedClipArchive(project.id, clips, assets, signal, reviewedBytes);
+}
+
+/** Recovery of a known complete cut is read-only. Review only the recorded
+ * archives in their original order; there is deliberately no generation or
+ * alternative archive-selection callback at this boundary. */
+export async function prepareRecordedSourceClips(project: {id: string; scenes: readonly FullClipScene[]}, provenance: SourceClipProvenance,
+  assets: readonly ArchivedSceneClip[], review: (scene: FullClipScene, url: string, proof: ClipByteIdentity, signal?: AbortSignal) => Promise<number>,
+  progress?: (completed: number, total: number) => void, signal?: AbortSignal): Promise<ReadonlyMap<string, string>> {
+  const scenes = project.scenes.map(scene => ({...scene}));
+  const duration = createVideoFramePlan(scenes.map(scene => scene.durationSec), VIDEO_EXPORT_FPS).reduce((sum, frame) => sum + frame.frameCount, 0) / VIDEO_EXPORT_FPS;
+  const proof = readSourceClipProvenance(provenance, project.id, duration);
+  if (!proof) throw new ProjectVideoIntegrityError();
+  const projectId = project.id;
+  await assertSourceClipArchive({id:projectId, scenes}, proof, assets, signal);
+  const clips = new Map<string, string>();
+  for (const [index, clip] of proof.clips.entries()) {
+    signal?.throwIfAborted();
+    const scene = {...scenes[index], durationSec:ltxSceneCut(scenes[index].durationSec, clip.frameCount / VIDEO_EXPORT_FPS).requiredDurationSec};
+    const url = `/api/projects/${encodeURIComponent(projectId)}/videos/${clip.clipId}`;
+    const measured = await review(scene, url, requireClipByteIdentity(clip), signal);
+    signal?.throwIfAborted();
+    assertMeasuredLtxDuration(measured);
+    assertClipCoversScene(measured, scene);
+    clips.set(clip.sceneId, url);
+    progress?.(clips.size, proof.clips.length);
+  }
+  signal?.throwIfAborted();
+  return clips;
 }
 
 /** Exact signed IDs may have legacy metadata without an explicit signature.

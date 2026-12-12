@@ -1,6 +1,6 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { findCompleteArchivedClip, measureSceneClipUrl, prepareFullSceneClips, assertClipArchiveRevision, assertReviewedClipArchive } from '../lib/fullSceneClips.ts';
+import { findCompleteArchivedClip, measureSceneClipUrl, prepareFullSceneClips, assertClipArchiveRevision, assertReviewedClipArchive, captureSourceClipProvenance, assertSourceClipArchive, prepareRecordedSourceClips } from '../lib/fullSceneClips.ts';
 import { createDirectorClipJournal, assertNoUnresolvedClipReservations } from '../lib/directorClipJobs.ts';
 import { productionArchiveId } from '../lib/productionSignature.ts';
 
@@ -182,4 +182,48 @@ test('repair of a damaged signed archive can use only a confirmed completed jour
   calls.length=0; const c=new AbortController();
   await assert.rejects(repairPendingDirectorClip(job,signature,proof,{...io,readResult:async()=>{c.abort();return blob;}},c.signal),{name:'AbortError'});
   assert.deepEqual(calls,['confirm']);
+});
+
+
+test('captured source provenance binds the actual ordered frame plan to archive bytes', async () => {
+  const proof={sha256:hash,sizeBytes:payload.length,contentType:'video/mp4' as const};
+  const otherSignature='c'.repeat(64), otherId=await productionArchiveId('p','other',otherSignature);
+  const otherUrl='/api/projects/p/videos/'+otherId;
+  const input=[{...scene,durationSec:5.03,videoUrl:url},{id:'other',durationSec:4.97,videoUrl:otherUrl}];
+  const reviewed=new Map([[url,proof],[otherUrl,{...proof,sha256:'d'.repeat(64)}]]);
+  const captured=captureSourceClipProvenance('p',input,reviewed);
+  assert.deepEqual(captured.clips.map(c=>[c.sceneId,c.frameCount]),[[scene.id,120],['other',120]]);
+  const rows=[{...record,...proof,productionSignature:signature},{id:otherId,projectId:'p',sceneId:'other',productionSignature:otherSignature,...reviewed.get(otherUrl)!}];
+  await assertSourceClipArchive({id:'p',scenes:input},captured,rows);
+  reviewed.set(url,{...proof,sha256:'b'.repeat(64)});
+  assert.equal(captured.clips[0].sha256,hash);
+  for(const changed of [[...input].reverse(),[{...input[0],durationSec:5.1},{...input[1],durationSec:4.9}],input.slice(0,1)]){
+    await assert.rejects(assertSourceClipArchive({id:'p',scenes:changed},captured,rows),{name:'ProjectVideoIntegrityError'});
+  }
+  for(const changed of [[rows[0]], [rows[0],{...rows[1],sha256:'e'.repeat(64)}], [rows[0],rows[1],rows[1]]]){
+    await assert.rejects(assertSourceClipArchive({id:'p',scenes:input},captured,changed));
+  }
+  assert.throws(()=>captureSourceClipProvenance('other',input,reviewed),{name:'ProjectVideoIntegrityError'});
+  assert.throws(()=>captureSourceClipProvenance('p',[input[0],{...input[1],videoUrl:url}],reviewed),{name:'ProjectVideoIntegrityError'});
+  const controller=new AbortController();controller.abort();
+  await assert.rejects(assertSourceClipArchive({id:'p',scenes:input},captured,rows,controller.signal),{name:'AbortError'});
+});
+
+
+test('known completed cuts review only their original archive slots, never an alternate take', async()=>{
+  const proof={sha256:hash,sizeBytes:payload.length,contentType:'video/mp4' as const};
+  const otherSignature='c'.repeat(64),otherId=await productionArchiveId('p','other',otherSignature),otherUrl='/api/projects/p/videos/'+otherId;
+  const input=[{...scene,durationSec:5.03,videoUrl:url},{id:'other',title:'Other',durationSec:4.97,videoUrl:otherUrl}];
+  const captured=captureSourceClipProvenance('p',input,new Map([[url,proof],[otherUrl,proof]]));
+  const rows=[{...record,...proof,productionSignature:signature},{id:otherId,projectId:'p',sceneId:'other',productionSignature:otherSignature,...proof},
+    {id:'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee',projectId:'p',sceneId:'other',...proof}];
+  const calls:string[]=[],progress:number[]=[];
+  const review=async(s:{durationSec:number},u:string,p:typeof proof)=>{calls.push(u);assert.deepEqual(p,proof);return s.durationSec;};
+  const result=await prepareRecordedSourceClips({id:'p',scenes:input},captured,rows,review,n=>progress.push(n));
+  assert.deepEqual([...result],[[scene.id,url],['other',otherUrl]]);assert.deepEqual(calls,[url,otherUrl]);assert.deepEqual(progress,[1,2]);
+  calls.length=0;
+  await assert.rejects(prepareRecordedSourceClips({id:'p',scenes:input},captured,rows.filter(r=>r.id!==otherId),review));
+  assert.deepEqual(calls,[]);
+  await assert.rejects(prepareRecordedSourceClips({id:'p',scenes:input},captured,rows,async(_s,u)=>{calls.push(u);return 1;}),/nicht vollständig/);
+  assert.deepEqual(calls,[url]);
 });

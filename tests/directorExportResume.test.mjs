@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {directorResumeIntent,readDirectorResumeMetadata,matchesDirectorResume,recoverDirectorExport} from '../lib/directorExportResume.mjs';
+import {directorResumeIntent,readDirectorResumeMetadata,readSourceClipProvenance,matchesDirectorResume,recoverDirectorExport} from '../lib/directorExportResume.mjs';
 const project={id:'p',ownerId:'owner',version:7,updatedAt:'now',status:'Schnittbereit',directorMode:'ltx-full',directorVoice:'qwen',
  directorInput:{mixProjectMusic:true,sendClipReferences:true,sendAudioReferences:true,allowOwnServerCpuMp4:false}};
 const settings={strictClipRun:true,localFinish:false,voice:'qwen',localRoleFallback:false,mixProjectMusic:true,sendClipReferences:true,sendAudioReferences:true,allowOwnServerCpuMp4:false};
@@ -115,4 +115,58 @@ test('optional voice never permits an unexpected audio track in a restored expor
  }
  assert.equal(matchesDirectorResume({...manifest,hasAudioTrack:undefined},project,intent,80,false),false);
  assert.equal(matchesDirectorResume({...manifest,project:{...project,version:-1}},{...project,version:-1},intent,80,false),false);
+});
+
+const sourceClipProvenance={format:1,projectId:project.id,clips:Array.from({length:8},(_,i)=>({sceneId:'scene-'+i,clipId:`aaaaaaaa-aaaa-4aaa-8aaa-${String(i).padStart(12,'0')}`,sha256:'a'.repeat(64),sizeBytes:2048,contentType:'video/mp4',frameCount:240}))};
+const provenManifest={...manifest,sourceClipProvenance};
+test('v1 source provenance is bounded and bound to the exact ordered complete cut',()=>{
+ const copy=readSourceClipProvenance(sourceClipProvenance,project.id,80);
+ assert.deepEqual(copy,sourceClipProvenance);assert.notEqual(copy.clips,sourceClipProvenance.clips);assert.notEqual(copy.clips[0],sourceClipProvenance.clips[0]);
+ for(const value of [null,{}, {...sourceClipProvenance,format:2},{...sourceClipProvenance,projectId:'other'},
+  {...sourceClipProvenance,clips:[]},{...sourceClipProvenance,clips:new Array(8)},
+  {...sourceClipProvenance,clips:[...sourceClipProvenance.clips.slice(0,7),sourceClipProvenance.clips[0]]}]){
+  assert.equal(readSourceClipProvenance(value,project.id,80),undefined);
+ }
+ for(const change of [{sceneId:' '},{sceneId:'x'.repeat(257)},{clipId:'https://other.invalid'},{sha256:'x'.repeat(64)},{sizeBytes:1023},{sizeBytes:20*1024*1024+1},{contentType:'audio/wav'},{frameCount:239},{frameCount:241}]){
+  const bad={...sourceClipProvenance,clips:[{...sourceClipProvenance.clips[0],...change},...sourceClipProvenance.clips.slice(1)]};
+  assert.equal(readSourceClipProvenance(bad,project.id,80),undefined);
+ }
+ assert.equal(matchesDirectorResume(provenManifest,project,intent,80,true),true);
+ assert.equal(matchesDirectorResume({...provenManifest,sourceClipProvenance:null},project,intent,80,true),false);
+ assert.equal(matchesDirectorResume({...provenManifest,fullSceneClipsUsed:false},project,intent,80,true),false);
+});
+test('restored strict MP4 must confirm its recorded source cut before publishing',async()=>{
+ const f=fixture();
+ f.io.read=async()=>{f.calls.push('read');return {manifest:structuredClone(provenManifest)};};
+ f.io.confirmSourceClips=async(latest,proof)=>{f.calls.push('sources');assert.equal(latest,project);assert.deepEqual(proof,sourceClipProvenance);proof.clips[0].sha256='b'.repeat(64);};
+ const result=await recoverDirectorExport(project,intent,80,true,f.io);
+ assert.deepEqual(f.calls,['read','decode','confirm','sources']);
+ assert.deepEqual(result.sourceClipProvenance,sourceClipProvenance);
+});
+test('changed or unavailable sources neither publish nor fall back after a codec failure',async()=>{
+ for(const codecFails of [false,true])for(const missingAdapter of [false,true]){
+  const f=fixture();
+  f.io.read=async()=>{f.calls.push('read');return {manifest:provenManifest};};
+  if(codecFails)f.io.restore=async()=>{f.calls.push('decode');throw Error('codec');};
+  if(!missingAdapter)f.io.confirmSourceClips=async()=>{f.calls.push('sources');throw Error('archive changed');};
+  await assert.rejects(recoverDirectorExport(project,intent,80,true,f.io),/archive changed|Quellclip-Prüfung/);
+  assert.deepEqual(f.calls,['read','decode','confirm',...(!missingAdapter?['sources']:[]),...(!codecFails?['release:blob:restored']:[])]);
+ }
+});
+test('source confirmation preserves the original proof and observes cancellation before publication',async()=>{
+ const stored={manifest:structuredClone(provenManifest)},controller=new AbortController();
+ const f=fixture({read:async()=>stored,restore:async()=>{stored.manifest.sourceClipProvenance.clips[0].sha256='b'.repeat(64);return video;},confirmSourceClips:async(_project,proof)=>{assert.deepEqual(proof,sourceClipProvenance);controller.abort();}});
+ await assert.rejects(recoverDirectorExport(project,intent,80,true,f.io,controller.signal),{name:'AbortError'});
+ assert.deepEqual(f.calls,['confirm','release:blob:restored']);
+});
+
+test('a damaged MP4 body cannot bypass the saved source check or reach the decoder',async()=>{
+ for(const sourceChanged of [true,false]){
+  const f=fixture();
+  f.io.read=async()=>{f.calls.push('read');return {manifest:provenManifest,mediaUnavailable:true};};
+  f.io.confirmSourceClips=async(_project,proof)=>{f.calls.push('sources');assert.deepEqual(proof,sourceClipProvenance);if(sourceChanged)throw Error('archive changed');};
+  if(sourceChanged)await assert.rejects(recoverDirectorExport(project,intent,80,true,f.io),/archive changed/);
+  else assert.equal(await recoverDirectorExport(project,intent,80,true,f.io),undefined);
+  assert.deepEqual(f.calls,['read','confirm','sources',...(!sourceChanged?['decode-failure']:[])]);
+ }
 });

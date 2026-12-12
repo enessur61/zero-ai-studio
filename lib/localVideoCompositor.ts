@@ -47,7 +47,8 @@ import { buildVideoSubtitleCues, subtitleAtFrame, videoSubtitlesToSrt, drawCurre
 import { videoAudioGains, videoAudioTiming, fitDecodedVoiceTiming, hasUsableVoiceSignal, voiceCaptionWindow, speechDuckSpans, assertCompleteVoiceTiming, startVideoAudioSource, voiceGainEnvelope, type VideoAudioTiming } from './videoAudioMix.ts';
 import { duckSceneSound, musicGainEnvelope, sceneSoundDialogueEnvelope, scheduleMusicGain, type GainPoint, type VoiceSpan } from './videoAudioEnvelope.ts';
 import { createMixPeakReader, masterAudioHeadroom } from './masterAudioHeadroom.ts';
-import { assertClipCoversScene } from './fullSceneClips.ts';
+import { assertClipCoversScene, captureSourceClipProvenance } from './fullSceneClips.ts';
+import { readSourceClipProvenance, type SourceClipProvenance } from './directorExportResume.mjs';
 
 export interface VideoRenderOptions {
   scenes: FilmScene[];
@@ -62,6 +63,7 @@ export interface VideoRenderOptions {
   requireFullSceneClips?: boolean;
   /** Strict Director pins the exact reviewed bytes for every archive URL. */
   reviewedClipBytes?: ReadonlyMap<string, ClipByteIdentity>;
+  reviewedClipProjectId?: string;
   /** Explicit image montage: a missing still must never become a storyboard. */
   requireSceneStills?: boolean;
   /** Strict Director mixed actor route: keep the reference and film voice clocks identical. */
@@ -94,6 +96,8 @@ export interface VideoRenderResult {
   subtitleSrt?: string;
   /** Original validated recorder path, retained for revalidation after recovery. */
   mp4Recovery?: ExportRecoveryOptions;
+  /** Historical source-byte proof for the complete strict cut. */
+  sourceClipProvenance?: SourceClipProvenance;
 }
 
 function abortError(message = 'Videoexport wurde abgebrochen.'): DOMException {
@@ -341,7 +345,8 @@ export async function restoreTimelineVideo(stored: StoredMp4, signal?: AbortSign
     return { videoUrl: decoded.videoUrl, mimeType: 'video/mp4', blob, durationSec: manifest.durationSec,
       sizeBytes: blob.size, hasAudioTrack: tracks.hasAudioTrack, audioTrackMetadataVerified: true,
       videoDecodeVerified: true, audioPlaybackVerified: false, browserAudioTrackDetected: decoded.audioTrackDetected,
-      fullSceneClipsUsed: manifest.fullSceneClipsUsed, subtitleSrt: manifest.subtitleSrt, mp4Recovery: recovery };
+      fullSceneClipsUsed: manifest.fullSceneClipsUsed, subtitleSrt: manifest.subtitleSrt, mp4Recovery: recovery,
+      sourceClipProvenance: readSourceClipProvenance(manifest.sourceClipProvenance, manifest.project.id, manifest.durationSec) };
   } catch (error) {
     URL.revokeObjectURL(decoded.videoUrl);
     throw error;
@@ -391,9 +396,12 @@ export async function renderTimelineVideo(
   };
   throwIfAborted();
   const preserveSceneTiming = options.requireFullSceneClips || options.preserveSceneTiming;
-  const renderScenes = normalizeSceneDurationsForRender(scenes, preserveSceneTiming);
+  const renderScenes = normalizeSceneDurationsForRender(scenes, preserveSceneTiming).map(scene => ({...scene}));
   if (options.requireFullSceneClips && renderScenes.some(scene => !scene.videoUrl)) throw new Error('Vollständiger Clip-Modus benötigt einen Videoclip für jede Szene.');
   const reviewedClipBytes = options.reviewedClipBytes ? new Map(renderScenes.map(scene => [scene.videoUrl!, requireClipByteIdentity(options.reviewedClipBytes!.get(scene.videoUrl!))])) : undefined;
+  if (reviewedClipBytes && (!options.requireFullSceneClips || !options.reviewedClipProjectId)) throw new Error('Quellclip-Nachweis benötigt einen vollständigen, eindeutig zugeordneten Schnitt.');
+  const sourceClipProvenance = reviewedClipBytes
+    ? captureSourceClipProvenance(options.reviewedClipProjectId!, renderScenes, reviewedClipBytes) : undefined;
   if (options.requireSceneStills && renderScenes.some(scene => !scene.imageUrl || scene.videoUrl)) throw new Error('Die Bildmontage benötigt ein bestätigtes Bild für jeden Schnitt.');
   if (!renderScenes.length) {
     throw new Error('Keine Szenen zum Rendern vorhanden.');
@@ -1383,6 +1391,7 @@ export async function renderTimelineVideo(
         browserAudioTrackDetected: decoded.audioTrackDetected,
         mediaWarnings,
         ...(options.requireFullSceneClips ? { fullSceneClipsUsed: true } : {}),
+        ...(sourceClipProvenance ? { sourceClipProvenance } : {}),
         subtitleSrt: videoSubtitlesToSrt(subtitleCues, fps),
         ...(actualMimeType === 'video/mp4' ? { mp4Recovery: { width, height, allowRecorderLeadIn, useVideoPresentationEnd: videoPresentationEndSec !== undefined } } : {}),
       };

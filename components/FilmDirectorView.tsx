@@ -4,7 +4,7 @@ import { prepareDeferredDirectorImages } from '../lib/deferredDirectorImages.ts'
 import { assertAuthoredFilmPlan } from '../lib/authoredScenePlan.ts';
 import { DATA_FILM_EXAMPLE, isDataFilmIdea, parseDataFilmIdea } from '../lib/dataFilm.mjs';
 import { videoExportCheckpoint } from '../lib/videoExportCheckpoint.ts';
-import { directorResumeIntent, recoverDirectorExport } from '../lib/directorExportResume.mjs';
+import { directorResumeIntent, recoverDirectorExport, type SourceClipProvenance } from '../lib/directorExportResume.mjs';
 import { createLazyReadinessCheck } from '../src/zero/core/lazyReadiness.ts';
 import { prepareDirectorClipIdentity, locateDirectorCutIdentity, resolveDirectorPendingCut, unreferencedDirectorCutInputs } from '../src/zero/memory/clipPromptIdentity.ts';
 import { checkDirectorRenderPrerequisites } from '../src/zero/evolution/exportReadiness.ts';
@@ -46,7 +46,7 @@ import { renderTimelineVideo, restoreTimelineVideo, decodeAudioFromUrl, inspectV
 import { narratorWorkIdentity } from '../lib/filmVoicePreparation.ts';
 import { FILM_PRODUCTION_DEFAULT_DURATION_SEC, FILM_PRODUCTION_MAX_DURATION_SEC, runAutonomousFilmProduction } from '../lib/filmProductionPipeline.ts';
 import { projectService } from '../lib/services/projectService.ts';
-import { prepareFullSceneClips, createSceneArchiveLookup, findCompleteArchivedClip, assertClipArchiveRevision, assertReviewedClipArchive, ltx23ClipDuration, ltxSceneCut, type ArchivedSceneClip, type FullClipScene } from '../lib/fullSceneClips.ts';
+import { prepareFullSceneClips, createSceneArchiveLookup, findCompleteArchivedClip, assertClipArchiveRevision, assertReviewedClipArchive, assertSourceClipArchive, prepareRecordedSourceClips, ltx23ClipDuration, ltxSceneCut, type ArchivedSceneClip, type FullClipScene } from '../lib/fullSceneClips.ts';
 import { prepareDirectorPerformancePrompt, inspectGeneratedClip, inspectArchivedClipQuality } from '../lib/clipQuality.ts';
 import { createProductionVoiceDecoder, directorAudioAllowed, reviewDirectorVoiceTimeline } from '../lib/directorVoiceTools.ts';
 import { assertNoUnresolvedClipReservations, assertStartedClipTimeline, createDirectorClipJournal, withDirectorClipJobLock, repairPendingDirectorClip } from '../lib/directorClipJobs.ts';
@@ -67,6 +67,16 @@ import { createVideoFramePlan, VIDEO_EXPORT_FPS } from '../lib/videoFramePlan.ts
 import { importSceneClip } from '../lib/sceneClipImport.ts';
 import type { CharacterProfile, ProjectAsset, StudioProject } from '../types/zero.ts';
 import type { CharacterKnowledge, ContinuityEvent, ContinuitySeries, SemanticContinuityConflict } from '../src/types/continuity.ts';
+
+async function readVerifiedDirectorArchive(project: StudioProject, signal?: AbortSignal) {
+  const expected = { id: project.id, ownerId: project.ownerId, version: project.version, updatedAt: project.updatedAt };
+  const { assets, projectRevision } = await apiRequest<{ assets: ArchivedSceneClip[]; projectRevision?: unknown }>(`/api/projects/${encodeURIComponent(project.id)}/videos`, { signal });
+  signal?.throwIfAborted();
+  assertClipArchiveRevision(expected, project);
+  assertClipArchiveRevision(expected, projectRevision);
+  if (!Array.isArray(assets)) throw new Error('Das Clip-Archiv konnte nicht geprüft werden.');
+  return assets;
+}
 
 interface ContinuitySeriesDetail {
   series: ContinuitySeries;
@@ -592,12 +602,13 @@ export function FilmDirectorView({
   async function recoverCompletedMp4() {
     const project = activeProject;
     if (!project?.ownerId || productionAbortControllerRef.current || savingRoleTakeRef.current || savingGeminiVoice || isVideoShareLeaseActive()) return;
+    const identity = {id: project.id, ownerId: project.ownerId, version: project.version, updatedAt: project.updatedAt};
     const controller = new AbortController();
     productionAbortControllerRef.current = controller;
     const current = () => productionMountedRef.current && productionAbortControllerRef.current === controller &&
-      !controller.signal.aborted && recoveryProjectRef.current?.id === project.id &&
-      recoveryProjectRef.current.ownerId === project.ownerId && recoveryProjectRef.current.version === project.version &&
-      recoveryProjectRef.current.updatedAt === project.updatedAt;
+      !controller.signal.aborted && recoveryProjectRef.current?.id === identity.id &&
+      recoveryProjectRef.current.ownerId === identity.ownerId && recoveryProjectRef.current.version === identity.version &&
+      recoveryProjectRef.current.updatedAt === identity.updatedAt;
     let recovered: VideoRenderResult | undefined;
     let published = false;
     setDirecting(true);
@@ -607,14 +618,20 @@ export function FilmDirectorView({
     dispatchFilmProgress({ type: 'reset' });
     setProductionProgress({ percent: 5, label: 'ZERO prüft die lokale MP4-Sicherung …', stage: 'preflight' });
     try {
-      const stored = await videoExportCheckpoint.read(project, controller.signal);
+      const stored = await videoExportCheckpoint.read(identity, controller.signal);
       if (!stored) throw new Error('Keine gültige lokale MP4-Sicherung für diese Projektversion vorhanden.');
       if (!current()) return;
       setProductionProgress({ percent: 80, label: 'ZERO prüft MP4-Spuren und Browser-Decodierung …' });
       recovered = await restoreTimelineVideo(stored, controller.signal);
       if (!current()) return;
+      const fresh = await projectService.get(identity.id, controller.signal);
+      assertClipArchiveRevision(identity, fresh);
+      if (!current()) return;
       setProductionVideo(recovered);
-      setProductionWarnings(stored.manifest.directorResume?.warnings ?? ['Ältere oder alternative MP4-Sicherung: frühere Produktionswarnungen sind nicht vollständig gespeichert.']);
+      setProductionWarnings([...(stored.manifest.directorResume?.warnings ?? ['Ältere oder alternative MP4-Sicherung: frühere Produktionswarnungen sind nicht vollständig gespeichert.']),
+        ...(stored.manifest.fullSceneClipsUsed ? [stored.manifest.sourceClipProvenance
+          ? `Historische MP4 mit ${stored.manifest.sourceClipProvenance.clips.length} gespeicherten Quellclip-Prüfsummen; heutige Quellclips wurden nicht erneut geprüft.`
+          : 'Historische MP4 ohne gespeicherte Quellclip-Prüfsummen.'] : [])]);
       setProductionVideoProjectId(project.id);
       setDownloadFallbackAvailable(false);
       setPausedProduction(previous => previous?.projectId === project.id ? null : previous);
@@ -793,6 +810,7 @@ export function FilmDirectorView({
         await verifyNewQuota(model, active);
       }, verifiedNewVideoContracts, signal);
     let optionalAudioRoute: OptionalAudioRoute | undefined;
+    let exactSourceRecovery: {project: {id:string;ownerId?:string;version:number;updatedAt:string}; proof: SourceClipProvenance} | undefined;
     const recordProductionWarning = (message: string) => {
       if (!isCurrentProduction() || abortController.signal.aborted || directorRunWarnings.has(message)) return;
       directorRunWarnings.add(message);
@@ -828,21 +846,40 @@ export function FilmDirectorView({
           if (graph.durationSec > 0) {
             setProductionProgress({ percent: 5, label: 'ZERO prüft die bereits fertiggestellte MP4 …', stage: 'preflight' });
             const restored = await recoverDirectorExport(fresh,intent,duration,useVoice,{
-              read:(project,activeSignal)=>videoExportCheckpoint.read(project,activeSignal),
+              read:(project,activeSignal)=>videoExportCheckpoint.readForResume(project,activeSignal),
               restore:restoreTimelineVideo,
               confirm:activeSignal=>projectService.get(resumeProjectId,activeSignal),
+              confirmSourceClips:async (project,proof,activeSignal)=> {
+                try { await assertSourceClipArchive(project,proof,await readVerifiedDirectorArchive(project,activeSignal),activeSignal); }
+                catch (error) {
+                  activeSignal?.throwIfAborted();
+                  throw new Error('Quellclip-Archiv stimmt nicht mit der gespeicherten MP4 überein oder ist nicht prüfbar. Ist die historische MP4 intakt, kann sie separat wiederhergestellt werden. Kein automatischer Neuauftrag.', {cause:error});
+                }
+              },
               release:url=>URL.revokeObjectURL(url),
-              onDecodeFailure:()=>{ if (!renderPrerequisiteError) recordProductionWarning('Lokale MP4 nicht erneut dekodierbar; ZERO setzt den normalen Archivschnitt fort.'); },
+              onDecodeFailure:recovery=>{
+                if (recovery) {
+                  const {id,ownerId,version,updatedAt}=recovery.project;
+                  exactSourceRecovery={project:{id,ownerId,version,updatedAt},proof:recovery.sourceClipProvenance};
+                  for(const warning of recovery.warnings) recordProductionWarning(warning);
+                }
+                if (!renderPrerequisiteError) recordProductionWarning(recovery
+                  ? 'Lokale MP4 nicht erneut verifizierbar; ZERO schneidet ausschließlich die bestätigten Originalclips und gespeicherten Stimmen erneut.'
+                  : 'Lokale MP4 nicht erneut verifizierbar; ZERO setzt den normalen Archivschnitt fort.');
+              },
             },signal);
             if(restored){
               if(!isCurrentProduction()||signal.aborted){URL.revokeObjectURL(restored.video.videoUrl);signal.throwIfAborted();return;}
               setDownloadFallbackAvailable(false);
               setProductionVideo(restored.video);
-              setProductionWarnings(restored.warnings);
+              setProductionWarnings([...restored.warnings, ...(strictClipRun && !restored.sourceClipProvenance
+                ? ['Ältere MP4 ohne gespeicherte Quellclip-Prüfsummen; nur die fertige Datei wurde erneut geprüft.'] : [])]);
               setProductionVideoProjectId(restored.project.id);
               setPausedProduction(null);
               setProductionExportMessage(strictClipRun
-                ? 'Vollständige KI-MP4 erneut geprüft und wiederhergestellt. Keine neue Sprach- oder Videoerzeugung.'
+                ? restored.sourceClipProvenance
+                  ? 'KI-MP4 erneut dekodiert; gespeicherte Quellclip-Prüfsummen stimmen mit der aktuellen Archivliste überein. Keine Neuerzeugung.'
+                  : 'Vollständige KI-MP4 erneut geprüft und wiederhergestellt. Keine neue Sprach- oder Videoerzeugung.'
                 : 'Storyboard-MP4 erneut geprüft und wiederhergestellt. Die vorhandene Datei wurde übernommen.');
               setProductionProgress({ percent: 100, label: 'Gespeicherte vollständige MP4 wiederhergestellt', stage: 'complete' });
               rememberFilmProject(restored.project.id);
@@ -887,7 +924,7 @@ export function FilmDirectorView({
         if (automatic) selectedVoice = automatic;
         if (workspace) setProductionProgress({ percent: 2, label: 'Sprachroute gewählt: ' + ({ device:'Thorsten Gerätecache', piper:'Thorsten Piper', gemini:'Gemini Free', qwen:'Qwen ZeroGPU', local:'eSpeak lokal', none:'ohne Stimme' } as const)[selectedVoice] + ' · Verfügbarkeit geprüft, Synthese ausstehend', stage: 'preflight' });
       }
-      deviceVoice = selectedVoice === 'device' ? createDevicePiperSession((label, percent) => {
+      deviceVoice = !exactSourceRecovery && selectedVoice === 'device' ? createDevicePiperSession((label, percent) => {
         if (isCurrentProduction()) setProductionProgress(current => ({ ...current, label: label + ' · ' + percent + '% geladen' }));
       }, true) : undefined;
       const voiceTimingContext = prewarmedAudioContext;
@@ -920,15 +957,6 @@ export function FilmDirectorView({
         }
         return project;
       }
-      const readArchive = async (project: StudioProject, signal?: AbortSignal) => {
-        const expected = { id: project.id, ownerId: project.ownerId, version: project.version, updatedAt: project.updatedAt };
-        const { assets, projectRevision } = await apiRequest<{ assets: ArchivedSceneClip[]; projectRevision?: unknown }>(`/api/projects/${encodeURIComponent(project.id)}/videos`, { signal });
-        signal?.throwIfAborted();
-        assertClipArchiveRevision(expected, project);
-        assertClipArchiveRevision(expected, projectRevision);
-        if (!Array.isArray(assets)) throw new Error('Das Clip-Archiv konnte nicht geprüft werden.');
-        return assets;
-      };
       // Per-run, bounded byte proofs only; no retained video blobs or extra archive downloads.
       const reviewedClipBytes = new Map<string, ClipByteIdentity>();
       const repairAttempted = new Set<string>();
@@ -1146,6 +1174,15 @@ export function FilmDirectorView({
             let project = await projectService.get(resumeProjectId, signal);
             signal?.throwIfAborted();
             if (workspaceResumeIdentity && workspace) assertWorkspaceFilmResumeUnchanged(project, workspaceResumeIdentity, workspace);
+            if (exactSourceRecovery) {
+              assertClipArchiveRevision(exactSourceRecovery.project, project);
+              await assertSourceClipArchive(project, exactSourceRecovery.proof, await readVerifiedDirectorArchive(project, signal), signal);
+              productionGenre=project.genre;
+              productionAssets=project.assets ?? [];
+              checkpointProject=project;
+              draftVersion=project.version;
+              return {project, preserveClipTiming:true, exactArchivedRecovery:true};
+            }
             if (strictClipRun && project.directorInput?.idea) assertAuthoredFilmPlan(project.directorInput.idea, project.scenes, project.targetDurationSec, 10);
             // Role synthesis occurs inside createDraft, before the outer film
             // pipeline compiles its graph. Validate that same plan here first.
@@ -1153,7 +1190,7 @@ export function FilmDirectorView({
             // Inspect the existing clip journal/archive before role synthesis.
             // Recheck the journal again at actual video preparation, as before.
             const preserveClipTiming = strictClipRun
-              ? await assertNoUnresolvedClipReservations(project.id, project.scenes, await readArchive(project, signal), signal)
+              ? await assertNoUnresolvedClipReservations(project.id, project.scenes, await readVerifiedDirectorArchive(project, signal), signal)
               : false;
             const startedTimeline = preserveClipTiming ? project.scenes.map(({id,durationSec})=>({id,durationSec})) : undefined;
             // Legacy audio signatures for any started cut remain reproducible.
@@ -1360,7 +1397,7 @@ export function FilmDirectorView({
         },
         loadArchivedClips: reuseArchivedClips ? async (project, signal) => {
           deviceVoice?.dispose();
-          const assets = await readArchive(project, signal);
+          const assets = await readVerifiedDirectorArchive(project, signal);
           const clips = new Map<string, string>();
           for (const scene of project.scenes) {
             try {
@@ -1379,7 +1416,18 @@ export function FilmDirectorView({
         } : undefined,
         prepareFullClips: strictClipRun ? async (project, progress, signal) => {
           deviceVoice?.dispose();
-          const assets = await readArchive(project, signal);
+          const assets = await readVerifiedDirectorArchive(project, signal);
+          if (exactSourceRecovery) {
+            assertClipArchiveRevision(exactSourceRecovery.project, project);
+            const clips = await prepareRecordedSourceClips(project, exactSourceRecovery.proof, assets, async (scene,url,proof,activeSignal)=>{
+              const quality = await inspectArchivedClipQuality(url,scene.durationSec,activeSignal,undefined,undefined,proof);
+              if (!quality.motion || quality.motion.nearStatic) recordProductionWarning(`${scene.title} · Bewegungs- und Mimikqualität der historischen Aufnahme sind nicht bestätigt.`);
+              reviewedClipBytes.set(url,proof);
+              return quality.duration;
+            }, (done,total)=>progress(done,total,{reused:done,newlyArchived:0}), signal);
+            await assertReviewedClipArchive(project.id,clips,await readVerifiedDirectorArchive(project,signal),signal,reviewedClipBytes);
+            return clips;
+          }
           await assertNoUnresolvedClipReservations(project.id, project.scenes, assets, signal);
           const framePlan = createVideoFramePlan(project.scenes.map(scene => scene.durationSec), VIDEO_EXPORT_FPS);
           const cuts = new Map(project.scenes.map((scene, index) => [scene.id, ltxSceneCut(scene.durationSec, framePlan[index].durationSec)]));
@@ -1489,7 +1537,7 @@ export function FilmDirectorView({
               // Only the two exact pending-input matches below enable repair.
               // Ordinary archive lookup cannot trigger retrieval of a GPU result.
               let pendingRepairApproved = false;
-              const lookupArchive = createSceneArchiveLookup(assets, () => readArchive(project, signal),
+              const lookupArchive = createSceneArchiveLookup(assets, () => readVerifiedDirectorArchive(project, signal),
                 (candidate, records) => findReviewedArchive(project.id, { ...reviewScene(scene), productionSignature: candidate }, records, signal,
                   pendingRepairApproved && pending?.signature === candidate ? async (url, proof, activeSignal) => {
                     await repairPendingDirectorClip(pending, candidate, proof, {
@@ -1497,7 +1545,7 @@ export function FilmDirectorView({
                         const current = journal.read();
                         if (!current || current.signature !== job.signature || current.model !== job.model || current.endpoint !== job.endpoint ||
                             current.eventId !== job.eventId || current.resultPath !== job.resultPath) throw new ProjectVideoIntegrityError();
-                        const currentAssets = await readArchive(project, confirmSignal);
+                        const currentAssets = await readVerifiedDirectorArchive(project, confirmSignal);
                         await assertReviewedClipArchive(project.id, prior, currentAssets, confirmSignal, reviewedClipBytes);
                         await assertReviewedClipArchive(project.id, new Map([[scene.id, url]]), currentAssets, confirmSignal, new Map([[url, expected]]));
                       },
@@ -1637,7 +1685,7 @@ export function FilmDirectorView({
                 throw new Error('Ein anderer Videoauftrag für diese Szene ist noch offen.');
               }
               // A different tab may already have archived the result.
-              const currentAssets = await readArchive(project, signal);
+              const currentAssets = await readVerifiedDirectorArchive(project, signal);
               await assertReviewedClipArchive(project.id, previous, currentAssets, signal, reviewedClipBytes);
               const archive = await findReviewedArchive(project.id, { ...reviewScene(scene), productionSignature: signature }, currentAssets, signal);
               if (archive) {
@@ -1679,14 +1727,14 @@ export function FilmDirectorView({
             },
           }, progress, signal).then(async clips => {
             // Every previously reviewed slot must still exist before rendering.
-            await assertReviewedClipArchive(project.id, clips, await readArchive(project, signal), signal, reviewedClipBytes);
+            await assertReviewedClipArchive(project.id, clips, await readVerifiedDirectorArchive(project, signal), signal, reviewedClipBytes);
             signal?.throwIfAborted();
             return clips;
           }).finally(() => voiceDecoder?.clear());
         } : undefined,
         confirmRenderedProject: strictClipRun ? async (project, clips, signal) => {
           // Long exports may outlive another tab's project edits or clip deletion.
-          await assertReviewedClipArchive(project.id, clips, await readArchive(project, signal), signal, reviewedClipBytes);
+          await assertReviewedClipArchive(project.id, clips, await readVerifiedDirectorArchive(project, signal), signal, reviewedClipBytes);
         } : undefined,
         renderVideo: async (project, onRenderProgress, signal) => {
           deviceVoice?.dispose();
@@ -1703,6 +1751,7 @@ export function FilmDirectorView({
           requireMp4: true,
           requireFullSceneClips: strictClipRun,
           reviewedClipBytes: strictClipRun ? reviewedClipBytes : undefined,
+          reviewedClipProjectId: strictClipRun ? project.id : undefined,
           requiredMixedActorLipSync: strictClipRun && renderIdea !== undefined && directorLipSyncIntent(renderIdea) === 'required',
           preserveSceneTiming: reuseArchivedClips,
           allowOwnServerCpuMp4: !localFinish && allowOwnServerCpuMp4,

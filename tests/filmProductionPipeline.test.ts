@@ -1023,3 +1023,25 @@ test('post-render revision or archive failure releases the unpublished MP4 and n
     }finally{URL.revokeObjectURL(videoUrl);}
   }
 });
+
+
+test('exact completed-cut recovery is read-only and refuses voice substitution',async()=>{
+  const scene={...makeScene(1,8),audioDataUrl:'data:audio/wav;base64,AAAA'};
+  const project={...makeProject([scene]),ownerId:'owner',status:'Exportiert' as const};
+  const clips=new Map([[scene.id,'/api/projects/project-test/videos/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa']]);
+  let reviewed=0,rendered=0,confirmed=0;
+  const services={
+    createDraft:async()=>({project,exactArchivedRecovery:true}),resumeSavedProject:true,requireVoiceover:true,
+    generateVoiceover:async()=>assert.fail('no new voice'),saveProject:async()=>assert.fail('no project update'),
+    saveVoiceCheckpoint:async()=>assert.fail('no new voice checkpoint'),savePartialVoiceovers:async()=>assert.fail('no partial write'),
+    validateVoiceover:async()=>true,measureVoiceDuration:async()=>assert.fail('no timeline change'),
+    prepareFullClips:async()=>{reviewed++;return clips;},
+    renderVideo:async(p:StudioProject)=>{rendered++;assert.equal(p.scenes[0].audioDataUrl,scene.audioDataUrl);assert.equal(p.scenes[0].videoUrl,clips.get(scene.id));return {...makeVideo(8),fullSceneClipsUsed:true};},
+    confirmRenderedProject:async()=>{confirmed++;},
+  };
+  const result=await runAutonomousFilmProduction(services);
+  assert.equal(result.project,project);assert.deepEqual([reviewed,rendered,confirmed],[1,1,1]);
+  await assert.rejects(runAutonomousFilmProduction({...services,validateVoiceover:async()=>false}),/Stimme|Sprachaufnahme|Tonspur/);
+  await assert.rejects(runAutonomousFilmProduction({...services,confirmRenderedProject:undefined}),/bestaetigte Archiv/);
+  assert.deepEqual([reviewed,rendered,confirmed],[1,1,1]);
+});

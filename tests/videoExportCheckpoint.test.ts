@@ -407,3 +407,71 @@ test('queued save keeps recovery dimensions and duration from the original verif
   assert.equal(recovered.manifest.recovery.width, 1080);
   assert.equal(recovered.manifest.subtitleSrt, video.subtitleSrt);
 });
+
+function fixtureProvenance() {
+  return {format: 1 as const, projectId: project.id, clips: Array.from({length: 8}, (_,i) => ({
+    sceneId: 'scene-'+i, clipId: `aaaaaaaa-aaaa-4aaa-8aaa-${String(i).padStart(12,'0')}`, sha256: 'a'.repeat(64), sizeBytes: 2048,
+    contentType: 'video/mp4' as const, frameCount: 240,
+  }))};
+}
+test('strict source hashes and frame ordering survive reload, and older checkpoints remain readable', async () => {
+  const f = fixture(), store = createVideoExportCheckpointStore(async () => f.root);
+  assert.equal(await store.save(project, video, undefined, strictResume), true);
+  assert.equal((await store.read(project))?.manifest.sourceClipProvenance, undefined);
+  const proof = fixtureProvenance();
+  assert.equal(await store.save(project, {...video,sourceClipProvenance:proof}, undefined, strictResume), true);
+  const restored = await createVideoExportCheckpointStore(async () => f.root).read(project);
+  assert.ok(restored);
+  assert.deepEqual(restored.manifest.sourceClipProvenance, proof);
+  assert.deepEqual(new Uint8Array(await restored.blob.arrayBuffer()), bytes);
+  const stored = f.file;
+  assert.equal(await store.save(project, video, undefined, strictResume), false, 'unproven replacement must not downgrade the saved cut');
+  assert.equal(f.file, stored);
+  assert.equal(await store.save(project, {...video,sourceClipProvenance:{...proof,projectId:'other'}}, undefined, strictResume), false);
+  assert.equal(await store.save(project, {...alternateVideo,sourceClipProvenance:proof}), false);
+  assert.equal(f.file, stored);
+});
+test('a submitted source proof is copied before async writes and covered by the manifest digest', async () => {
+  const f = fixture(), store = createVideoExportCheckpointStore(async () => f.root);
+  const proof = fixtureProvenance(), expected=structuredClone(proof);
+  const pending=store.save(project,{...video,sourceClipProvenance:proof},undefined,strictResume);
+  proof.clips[0].sha256='b'.repeat(64);
+  proof.clips.reverse();
+  assert.equal(await pending,true);
+  assert.deepEqual((await store.read(project))?.manifest.sourceClipProvenance,expected);
+  const original=f.file!, prefix=await original.slice(0,36).arrayBuffer();
+  const length=new DataView(prefix).getUint32(0);
+  const manifest=JSON.parse(await original.slice(36,36+length).text());
+  manifest.sourceClipProvenance.clips[0].sha256='c'.repeat(64);
+  f.file=new Blob([prefix,JSON.stringify(manifest),original.slice(36+length)]);
+  assert.equal(await store.read(project),undefined,'changing the proof without the header digest fails verification');
+});
+
+test('damaged finished MP4 retains only its verified source manifest for automatic resume', async () => {
+  const f=fixture(), store=createVideoExportCheckpointStore(async()=>f.root), proof=fixtureProvenance();
+  assert.equal(await store.save(project,{...video,sourceClipProvenance:proof},undefined,strictResume),true);
+  const original=f.file!, length=new DataView(await original.slice(0,4).arrayBuffer()).getUint32(0), offset=36+length;
+  for(const damaged of [new Blob([original.slice(0,-1),new Uint8Array([255])]),original.slice(0,-1),original.slice(0,offset)]) {
+    f.file=damaged;
+    assert.equal(await store.read(project),undefined);
+    const resume=await store.readForResume(project);
+    assert.ok(resume && 'mediaUnavailable' in resume && resume.mediaUnavailable);
+    assert.deepEqual(resume.manifest.sourceClipProvenance,proof);
+    assert.equal('blob' in resume,false);
+    assert.equal(await store.readForResume({...project,ownerId:'another-owner'}),undefined);
+    assert.equal(await store.save(project,video,undefined,strictResume),false);
+    assert.equal(f.file,damaged);
+  }
+  assert.equal(await store.save(project,{...video,sourceClipProvenance:proof},undefined,strictResume),true);
+  assert.ok(await store.read(project));
+});
+test('legacy damaged bodies and unreadable source headers do not become provenance', async () => {
+  const f=fixture(), store=createVideoExportCheckpointStore(async()=>f.root);
+  assert.equal(await store.save(project,video,undefined,strictResume),true);
+  f.file=f.file!.slice(0,-1);
+  assert.equal(await store.readForResume(project),undefined);
+  assert.equal(await store.save(project,{...video,sourceClipProvenance:fixtureProvenance()},undefined,strictResume),true);
+  const original=f.file!;
+  f.file=new Blob([original.slice(0,4),new Uint8Array(32),original.slice(36)]);
+  assert.equal(await store.readForResume(project),undefined);
+});
