@@ -19,6 +19,7 @@ export const studioWorkflowLabels = {
   'project-research-batch-v1': 'Kombinierte Projektrecherche · geprüft',
   'scene-sfx-v1': 'Szenengeräusch als WAV',
   'studio-assets-v1': 'Lokales Produktionspaket · SRT + WAV',
+  'studio-score-v1': 'Lokales Musikmotiv · 4 s WAV',
 } satisfies Record<StudioWorkflowKind, string>;
 
 export function isStudioWorkflowKind(value: unknown): value is StudioWorkflowKind {
@@ -47,6 +48,11 @@ export function compileStudioWorkflow(kind: StudioWorkflowKind, includeSharedKno
   if (kind === 'project-research-batch-v1') return compileStudioSteps([
     { id: 'research', title: 'Freigegebenes Wissen kombiniert durchsuchen', module: 'memory.research-batch', dependsOn: [] },
     { id: 'verify', title: 'Quellenrevisionen bestätigen', module: 'evolution.research-check', dependsOn: ['research'] },
+  ]);
+  if (kind === 'studio-score-v1') return compileStudioSteps([
+    timeline, speech,
+    { id: 'score', title: 'Musikmotiv lokal rendern', module: 'music.score', dependsOn: ['timeline', 'speech'] },
+    { id: 'verify', title: 'Musikmotiv prüfen', module: 'evolution.score-check', dependsOn: ['score'] },
   ]);
   if (kind === 'studio-assets-v1') return compileStudioSteps([
     timeline, speech, sound, subtitles,

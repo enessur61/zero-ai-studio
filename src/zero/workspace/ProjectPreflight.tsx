@@ -67,6 +67,7 @@ export function ProjectPreflight({ projects, onSchedule, scheduling }: {
               {Object.entries(studioWorkflowLabels).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
             </select>
           </label>
+          {workflow === 'studio-score-v1' && <p className="text-xs text-slate-400">Vier Sekunden instrumentales Musikmotiv aus Genre und Szenentiteln, lokal gerendert und als WAV geprüft. Kein KI-Provider. Bei identischem Musikplan wird das bestätigte Resultat wiederverwendet.</p>}
           {workflow === 'film-delivery-v1' && projects.some(item => item.id !== project.id) && (
             <div className="space-y-2">
               <label className="block text-xs text-slate-300">

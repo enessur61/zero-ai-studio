@@ -1,3 +1,4 @@
+import { studioScorePlan, renderStudioScore, verifyStudioScore, scoreBytesToBase64, STUDIO_SCORE_BASE64_LENGTH } from '../../../lib/studioScore.ts';
 import { compileProductionGraph } from '../../../lib/productionGraph.ts';
 import { readSpeechTurns, sceneSpeechText } from '../../../lib/sceneSpeech.ts';
 import { isSceneAmbience, planSceneSound, renderSceneSound, resolveSceneSounds, SCENE_SOUND_DURATION_SEC, SCENE_SOUND_SAMPLE_RATE } from '../../../lib/sceneSound.ts';
@@ -139,6 +140,22 @@ const tools = {
     }
     return { summary: 'Versionierte Quellen und Freigaben geprüft. Keine externe Recherche oder KI-Inferenz.' };
   }),
+  'music.score': localTool(async ({ project }) => {
+    const { params, style } = studioScorePlan(project);
+    const blob = await renderStudioScore(params, style);
+    return { summary: `Lokales instrumentales Musikmotiv · ${params.bpm} BPM · 4 s · Mono 24 kHz.`,
+      artifact: { format: 'wav', text: scoreBytesToBase64(new Uint8Array(await blob.arrayBuffer())) } };
+  }, undefined, 'wav'),
+  'evolution.score-check': localTool(async ({ dependencies }) => {
+    const artifact = dependencies?.get('score');
+    if (!studioToolAcceptsArtifact('music.score', artifact)) throw new StudioToolFailure('quality', 'Musikmotiv fehlt.');
+    try {
+      const bytes = Uint8Array.from(atob(artifact.text), char => char.charCodeAt(0));
+      if (scoreBytesToBase64(bytes) !== artifact.text) throw new Error('Nicht kanonische WAV-Kodierung.');
+      await verifyStudioScore(new Blob([bytes], { type: 'audio/wav' }));
+    } catch (error) { throw new StudioToolFailure('quality', 'Musikmotiv konnte nicht bestätigt werden.', error); }
+    return { summary: 'PCM-Format, Länge, Signal und Pegelreserve geprüft. Keine neuronale Musikproduktion.' };
+  }),
   'audio.scene-sfx': localTool(async ({ project }) => {
     // Reuse the production compositor's authored cue parser and deterministic PCM source.
     for (const scene of project.scenes) {
@@ -158,7 +175,7 @@ const tools = {
   }, undefined, 'wav'),
   'evolution.wav-check': localTool(async ({ dependencies }) => {
     const artifact = dependencies?.get('sfx');
-    if (!artifact || artifact.format !== 'wav' || !validStudioArtifact(artifact)) {
+    if (!artifact || artifact.format !== 'wav' || !studioToolAcceptsArtifact('audio.scene-sfx', artifact)) {
       throw new StudioToolFailure('quality', 'WAV-Ergebnis fehlt oder ist ungültig.');
     }
     const bytes = Uint8Array.from(atob(artifact.text), char => char.charCodeAt(0));
@@ -204,7 +221,7 @@ export function validStudioArtifact(artifact: unknown): artifact is AutomationAr
       Array.from(memoryRefs).some(ref => !ref || typeof ref.id !== 'string' || ref.id.length > 128 ||
         !Number.isSafeInteger(ref.version) || ref.version < 1))) return false;
   if (batch && (memoryRefs!.some(ref => !ref.id) || new Set(memoryRefs!.map(ref => ref.id)).size !== memoryRefs!.length)) return false;
-  if (format === 'wav') return text.length <= 72 * 1024 && text.startsWith('UklGR') &&
+  if (format === 'wav') return (text.length <= 72 * 1024 || text.length === STUDIO_SCORE_BASE64_LENGTH) && text.startsWith('UklGR') &&
     text.length % 4 === 0 && /^[A-Za-z0-9+/]+={0,2}$/u.test(text);
   if (text.length > MAX_ARTIFACT_BYTES || new TextEncoder().encode(text).length > MAX_ARTIFACT_BYTES) return false;
   if (format === 'txt') return batch || text.startsWith('Lokale Projektrecherche\n\nSuchbegriff: ');
@@ -214,6 +231,7 @@ export function validStudioArtifact(artifact: unknown): artifact is AutomationAr
 
 export function studioToolAcceptsArtifact(id: StudioToolId, artifact: unknown): artifact is AutomationArtifact {
   return validStudioArtifact(artifact) && isStudioTool(id) && tools[id].artifactFormat === artifact.format &&
+    (artifact.format !== 'wav' || (id === 'music.score' ? artifact.text.length === STUDIO_SCORE_BASE64_LENGTH : artifact.text.length <= 72 * 1024)) &&
     (artifact.format !== 'txt' || (id === 'memory.research-batch') === artifact.text.startsWith(RESEARCH_BATCH_HEADER));
 }
 

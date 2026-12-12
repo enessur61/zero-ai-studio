@@ -58,8 +58,9 @@ import { isPiperWorkerAllowed } from './server/piperWorkerReadiness.ts';
 import { createApiAuthMiddleware } from './server/apiAuth.ts';
 import { checkZeroGpuQuota, proxyZeroGpuProviderRequest, ZeroGpuProxyError, serializeZeroGpuProxyError, type ZeroGpuProxyInput } from './server/zeroGpuQuota.ts';
 import { confirmAutomationRun, createAutomationRun } from './server/automationPlan.ts';
-import { appendAutomationRun, cancelStudioRun, createProjectReviewScheduler, isPendingProjectReview, prepareProjectReview, presentStudioAssets, projectResearchScope, currentResearchBatchArtifact, presentResearchBatch, currentProjectResearchArtifact, presentProjectResearch, listVerifiedStudioDeliveries, verifiedStudioDelivery, listStudioWorkspaceTasks, controlStudioWorkspaceTask, presentAdaptiveSceneSound, type ProjectResearchScope } from './src/zero/kernel/projectReviewScheduler.ts';
+import { appendAutomationRun, cancelStudioRun, createProjectReviewScheduler, isPendingProjectReview, prepareProjectReview, presentStudioAssets, projectResearchScope, currentResearchBatchArtifact, presentResearchBatch, currentProjectResearchArtifact, presentProjectResearch, listVerifiedStudioDeliveries, verifiedStudioDelivery, listStudioWorkspaceTasks, controlStudioWorkspaceTask, presentAdaptiveSceneSound, presentStudioScore, type ProjectResearchScope } from './src/zero/kernel/projectReviewScheduler.ts';
 import { isStudioWorkflowKind } from './src/zero/compiler/projectReviewWorkflow.ts';
+import { adoptStudioDeliveryAudio } from './server/studioDeliveryAsset.ts';
 import { knowledgeTopicConflicts, projectResearchBatchQuery, projectResearchQuery, rankKnowledge, researchProjectMemory } from './src/zero/memory/lexicalSearch.ts';
 import { isCurrentKnowledgeReport, knowledgeVersion, knowledgeView, ownsKnowledge, projectKnowledge, readKnowledgeInput, reusableBrainHistory, reviseKnowledge } from './src/zero/memory/knowledgeAccess.ts';
 import { ensureProjectDeletionIdempotencySchema, isProjectDeletionIdempotentRetry, recordProjectDeletionIdempotency } from './server/projectDeletionIdempotency.ts';
@@ -4207,6 +4208,9 @@ app.get('/api/automation', asyncRoute(async (_req, res) => {
       return presentProjectResearch(run, currentProjectResearchArtifact(run,
         resolveOwnedProject(db.projects, principal, run.execution.projectId), db.projects, db.memories, principal.id));
     }
+    if (run.execution?.kind === 'studio-score-v1') {
+      return presentStudioScore(run, resolveOwnedProject(db.projects, principal, run.execution.projectId));
+    }
     if (run.execution?.kind === 'studio-assets-v1') {
       return presentStudioAssets(run, resolveOwnedProject(db.projects, principal, run.execution.projectId));
     }
@@ -4286,6 +4290,23 @@ app.get('/api/automation/:id/delivery', asyncRoute(async (req, res) => {
   res.json({ delivery });
 }));
 
+// Explicitly copy a current verified WAV into an owned project. No client
+// supplied audio bytes, no external model, no mutation of the source run.
+app.post('/api/automation/:id/accept-audio', asyncRoute(async (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  const principal = getZeroPrincipal(res.locals);
+  if (!principal) return res.status(401).json({ error: 'Anmeldung erforderlich.' });
+  if (!process.env.DATABASE_URL) return res.status(503).json({ error: 'Dauerhafte Medienübernahme benötigt PostgreSQL.' });
+  const db = await loadDb();
+  const result = await adoptStudioDeliveryAudio(db, principal.id, req.params.id, req.body, `asset-${randomUUID()}`, new Date().toISOString());
+  if ('error' in result) return res.status(result.status).json({ error: result.error });
+  if (!result.reused) {
+    db.projects = db.projects.map(project => project.id === result.project.id ? result.project : project);
+    await saveDb(db);
+  }
+  return res.status(result.status).json({ asset: result.asset, project: result.project, reused: result.reused });
+}));
+
 app.get('/api/automation/:id/knowledge-report', asyncRoute(async (req, res) => {
   const principal = getZeroPrincipal(res.locals);
   if (!principal) return res.status(401).json({ error: 'Anmeldung erforderlich.' });
@@ -4326,8 +4347,8 @@ app.post('/api/automation/project-review', asyncRoute(async (req, res) => {
     if (!isStudioWorkflowKind(kind)) return res.status(400).json({ error: 'Studioablauf ist unbekannt.' });
     const adaptive = req.body?.adaptive;
     const batch = kind === 'project-research-batch-v1';
-    if (adaptive !== undefined && ((!batch && kind !== 'scene-sfx-v1' && kind !== 'studio-assets-v1') || typeof adaptive !== 'boolean')) {
-      return res.status(400).json({ error: 'Die adaptive Strategie ist nur für Szenengeräusche, Produktionspakete und kombinierte Recherche wählbar.' });
+    if (adaptive !== undefined && ((!batch && kind !== 'scene-sfx-v1' && kind !== 'studio-assets-v1' && kind !== 'studio-score-v1') || typeof adaptive !== 'boolean')) {
+      return res.status(400).json({ error: 'Die adaptive Strategie ist nur für Szenengeräusche, Musikmotive, Produktionspakete und kombinierte Recherche wählbar.' });
     }
     const query = batch ? projectResearchBatchQuery(req.body?.query) : projectResearchQuery(req.body?.query);
     const requiresQuery = batch || kind === 'project-research-v1';
@@ -4368,7 +4389,7 @@ app.post('/api/automation/project-review', asyncRoute(async (req, res) => {
     }
     if (isPendingProjectReview(run)) wakeProjectReviews();
     res.set('Cache-Control', 'no-store');
-    return res.status(202).json({ run: presentProjectResearch(presentResearchBatch(presentStudioAssets(presentAdaptiveSceneSound(run, project), project), researchScope)) });
+    return res.status(202).json({ run: presentProjectResearch(presentResearchBatch(presentStudioAssets(presentAdaptiveSceneSound(presentStudioScore(run, project), project), project), researchScope)) });
   }
 }));
 
@@ -4384,14 +4405,14 @@ app.post('/api/automation/:id/cancel', asyncRoute(async (req, res) => {
     return res.status(404).json({ error: 'Lauf nicht gefunden.' });
   }
   res.set('Cache-Control', 'no-store');
-  if (run.status === 'abgebrochen') return res.json({ run: presentProjectResearch(presentResearchBatch(presentStudioAssets(presentAdaptiveSceneSound(run, undefined), undefined))) });
+  if (run.status === 'abgebrochen') return res.json({ run: presentProjectResearch(presentResearchBatch(presentStudioAssets(presentAdaptiveSceneSound(presentStudioScore(run), undefined), undefined))) });
   const scope = run.execution.kind === 'project-research-batch-v1'
     ? projectResearchScope(project, db.projects, db.memories, principal.id) : undefined;
   const cancelled = cancelStudioRun(run, principal.id, new Date().toISOString(), scope);
   if (!cancelled) return res.status(409).json({ error: 'Der Lauf ist bereits abgeschlossen.' });
   db.automationRuns = db.automationRuns.map(item => item === run ? cancelled : item);
   await saveDb(db);
-  res.json({ run: presentProjectResearch(presentResearchBatch(presentStudioAssets(presentAdaptiveSceneSound(cancelled, undefined), undefined))) });
+  res.json({ run: presentProjectResearch(presentResearchBatch(presentStudioAssets(presentAdaptiveSceneSound(presentStudioScore(cancelled), undefined), undefined))) });
 }));
 
 app.post('/api/automation/run', asyncRoute(async (req, res) => {

@@ -460,6 +460,9 @@
         "components/LocalTextWorkbench.tsx",
         "components/LocalStudioAssistant.tsx",
         "src/zero/studio/localArtifactShelf.ts",
+        "lib/studioScore.ts",
+        "server/studioDeliveryAsset.ts",
+        "tests/studioProductionAgents.test.ts",
         "src/zero/workspace/StudioFusion.tsx",
         "tests/localArtifactShelf.test.ts",
         "tests/localArtifactShelf.integration.test.mjs",
@@ -530,6 +533,7 @@
         "tests/memoryProvenanceAndExcerpt.test.ts"
       ],
       "tests": [
+        "tests/studioProductionAgents.test.ts",
         "tests/zeroTaskCenter.integration.test.mjs",
         "tests/audioUtils.test.ts",
         "tests/audioStudioNativeImport.integration.test.mjs",

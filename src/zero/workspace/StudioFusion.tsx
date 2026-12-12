@@ -116,7 +116,7 @@ export function LocalArtifactPicker({ kind, disabled, onSelect }: { kind: LocalA
   </div>;
 }
 
-export function LocalArtifactShelfPanel({ onOpen }: { onOpen: (studio: 'audio' | 'image' | 'brain' | 'video') => void }) {
+export function LocalArtifactShelfPanel({ onOpen }: { onOpen: (studio: 'audio' | 'image' | 'brain' | 'video' | 'music') => void }) {
   const shelf = useStudioFusion()?.shelf;
   const entries = useArtifacts(shelf);
   const [notice, setNotice] = useState('');
@@ -130,6 +130,7 @@ export function LocalArtifactShelfPanel({ onOpen }: { onOpen: (studio: 'audio' |
         <button type="button" className={button} onClick={() => { if (shelf.read(entry.id, entry.kind)) onOpen(entry.kind); }}>Zielstudio öffnen</button>
         <button type="button" className={button} onClick={() => { if (shelf.read(entry.id, entry.kind)) onOpen('brain'); }}>ZERO Brain öffnen</button>
         <button type="button" className={button} onClick={() => { if (shelf.read(entry.id, entry.kind)) onOpen('video'); }}>Video-Studio öffnen</button>
+        {entry.kind === 'audio' && <button type="button" className={button} onClick={() => { if (shelf.read(entry.id, 'audio')) onOpen('music'); }}>Music Studio öffnen</button>}
         <button type="button" className={button} onClick={() => {
           const live = shelf.read(entry.id, entry.kind);
           if (!live) return;

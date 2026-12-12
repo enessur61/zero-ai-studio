@@ -1,14 +1,14 @@
 import { useEffect, useRef, useState } from 'react';
-import type { AutomationArtifact, StudioDeliverySummary, StudioWorkspaceTask } from '../../types/zero.ts';
+import type { AutomationArtifact, ProjectAsset, StudioProject, StudioDeliverySummary, StudioWorkspaceTask } from '../../types/zero.ts';
 import { apiRequest } from '../../../lib/api.ts';
 import { triggerBrowserDownload } from '../../../lib/videoExport.ts';
 import { StudioOperationLease, watchStudioBackground } from '../kernel/studioOperationLease.ts';
-import { materializeStudioDelivery, readStudioDeliveryList, readStudioWorkspaceTasks, type LocalArtifactShelf } from '../studio/localArtifactShelf.ts';
+import { materializeStudioDelivery, readStudioDeliveryList, readStudioWorkspaceTasks, sha256Blob, type LocalArtifactShelf } from '../studio/localArtifactShelf.ts';
 import { useStudioFusion } from './StudioFusion.tsx';
 import type { KernelTasks, TaskSource } from '../kernel/taskRegistry.ts';
 import { taskProgress, taskRows } from '../kernel/taskRegistry.ts';
 
-export function TaskCenter({ tasks, onOpen, onResumeDirector, directResumeReady = false }: { tasks: KernelTasks; onOpen: (source: TaskSource, resumeProjectId?: string) => void; onResumeDirector?: (projectId:string) => void; directResumeReady?: boolean }) {
+export function TaskCenter({ tasks, onOpen, onResumeDirector, directResumeReady = false, projects, onProjectUpdated }: { tasks: KernelTasks; onOpen: (source: TaskSource, resumeProjectId?: string) => void; onResumeDirector?: (projectId:string) => void; directResumeReady?: boolean; projects?: readonly StudioProject[]; onProjectUpdated?: (project: StudioProject) => void }) {
   const rows = taskRows(tasks);
   const shelf = useStudioFusion()?.shelf;
   if (!rows.length && !shelf) return null;
@@ -49,26 +49,28 @@ export function TaskCenter({ tasks, onOpen, onResumeDirector, directResumeReady 
           </div>
         );
       })}
-      {shelf && <PersistentDeliveryPanel shelf={shelf} />}
+      {shelf && <PersistentDeliveryPanel shelf={shelf} projects={projects} onProjectUpdated={onProjectUpdated} />}
     </section>
   );
 }
 
 const deliveryButton = 'zero-action min-h-[44px] rounded-lg border border-white/10 px-3 text-xs text-slate-200 disabled:opacity-50';
 const deliveryNames: Record<StudioDeliverySummary['kind'], string> = {
-  'studio-assets-v1': 'Produktionspaket', 'scene-sfx-v1': 'Szenengeräusch', 'project-research-batch-v1': 'Kombinierte Recherche',
+  'studio-assets-v1': 'Produktionspaket', 'scene-sfx-v1': 'Szenengeräusch', 'project-research-batch-v1': 'Kombinierte Recherche', 'studio-score-v1': 'Musikmotiv',
 };
 
 /** Explicit refresh only: no idle polling, no implicit generation, no report
  * content retained in React state. Every file action revalidates on the server. */
-function PersistentDeliveryPanel({ shelf }: { shelf: LocalArtifactShelf }) {
+function PersistentDeliveryPanel({ shelf, projects = [], onProjectUpdated }: { shelf: LocalArtifactShelf; projects?: readonly StudioProject[]; onProjectUpdated?: (project: StudioProject) => void }) {
   const [results, setResults] = useState<StudioDeliverySummary[] | null>(null);
   const [tasks, setTasks] = useState<StudioWorkspaceTask[] | null>(null);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState('');
+  const [targetId, setTargetId] = useState('');
+  const target = projects.find(project => project.id === targetId);
   const lease = useRef(new StudioOperationLease()).current;
   useEffect(() => {
-    lease.mount(); setResults(null); setTasks(null); setBusy(false); setNotice('');
+    lease.mount(); setResults(null); setTasks(null); setBusy(false); setNotice(''); setTargetId('');
     return () => lease.dispose();
   }, [lease, shelf]);
 
@@ -146,9 +148,41 @@ function PersistentDeliveryPanel({ shelf }: { shelf: LocalArtifactShelf }) {
       }
     });
   }
+  function saveAudio(result: StudioDeliverySummary) {
+    const file = result.files.find(item => item.format === 'wav');
+    if (!target || !file || !onProjectUpdated) return;
+    const selected = target;
+    void perform(async (token, current) => {
+      const response = await apiRequest<{ project: StudioProject; asset: ProjectAsset; reused: boolean }>(`/api/automation/${encodeURIComponent(result.runId)}/accept-audio`, {
+        method: 'POST', cache: 'no-store', signal: token.signal,
+        body: JSON.stringify({ confirmed: true, projectId: selected.id, projectVersion: selected.version,
+          projectUpdatedAt: selected.updatedAt, sha256: file.sha256 }),
+      });
+      if (!current()) return;
+      const { project, asset, reused } = response;
+      const prefix = 'data:audio/wav;base64,';
+      if (!project || project.id !== selected.id || project.version !== selected.version ||
+          project.ownerId !== selected.ownerId || !Number.isFinite(Date.parse(project.updatedAt)) || Date.parse(project.updatedAt) < Date.parse(selected.updatedAt) || !Array.isArray(project.assets) || typeof reused !== 'boolean' ||
+          !asset || asset.type !== (result.kind === 'studio-score-v1' ? 'music' : 'audio') ||
+          typeof asset.url !== 'string' || !asset.url.startsWith(prefix) ||
+          asset.url.length !== prefix.length + Math.ceil(file.byteLength / 3) * 4 ||
+          !project.assets.some(item => item.id === asset.id && item.type === asset.type && item.url === asset.url)) {
+        throw new Error('Projektantwort konnte nicht bestätigt werden. Projekt neu laden.');
+      }
+      const encoded = asset.url.slice(prefix.length), decoded = atob(encoded);
+      if (decoded.length !== file.byteLength || btoa(decoded) !== encoded ||
+          await sha256Blob(new Blob([Uint8Array.from(decoded, char => char.charCodeAt(0))])) !== file.sha256) {
+        throw new Error('Gespeicherte Datei stimmt nicht mit dem bestätigten Resultat überein. Projekt neu laden.');
+      }
+      if (current()) {
+        onProjectUpdated(project); setResults(null); setTasks(null);
+        setNotice(reused ? 'Identische Datei bereits im Zielprojekt vorhanden. Keine neue Kopie.' : 'Bestätigte WAV unverändert im Zielprojekt gespeichert. Projektstand und Resultate aktualisieren.');
+      }
+    });
+  }
   return <details className="space-y-2 border-t border-white/10 pt-2" aria-label="Gespeicherte Produktionsresultate">
     <summary className="cursor-pointer text-xs font-medium text-slate-200">Persistente Aufträge und Produktionsresultate {results ? `· ${results.length} Resultate` : ''}</summary>
-    <p className="text-xs text-slate-400">Lokale SRT-/WAV-Pakete, adaptive Szenengeräusche und kombinierte Recherche. Status nur auf ausdrücklichen Abruf; keine Hintergrundabfragen. Ein Folgeauftrag übernimmt gültige Schritte, ohne den ursprünglichen Auftrag zu überschreiben.</p>
+    <p className="text-xs text-slate-400">Lokale SRT-/WAV-Pakete, adaptive Szenengeräusche, 4-s-Musikmotive und kombinierte Recherche. Status nur auf ausdrücklichen Abruf; keine Hintergrundabfragen. Ein Folgeauftrag übernimmt gültige Schritte, ohne den ursprünglichen Auftrag zu überschreiben.</p>
     <button type="button" className={deliveryButton} disabled={busy} onClick={refreshTasks}>{tasks ? 'Aufträge aktualisieren' : 'Aufträge abrufen'}</button>
     {tasks?.length === 0 && <p className="text-xs text-slate-400">Keine lokalen Aufträge in dieser Übersicht.</p>}
     {tasks?.map(task => <div key={task.runId} className="space-y-1 rounded-lg border border-white/10 p-2">
@@ -167,11 +201,20 @@ function PersistentDeliveryPanel({ shelf }: { shelf: LocalArtifactShelf }) {
     <button type="button" className={deliveryButton} disabled={busy} onClick={refresh}>{results ? 'Resultate aktualisieren' : 'Resultate abrufen'}</button>
     {busy && <p role="status" className="text-xs text-slate-400">Resultate werden geprüft …</p>}
     {results?.length === 0 && <p className="text-xs text-slate-400">Keine aktuell bestätigten Resultate vorhanden.</p>}
+    {onProjectUpdated && results?.some(result => result.files.some(file => file.format === 'wav')) && projects.length > 0 && <label className="block space-y-1 text-xs text-slate-300">
+      Zielprojekt für WAV-Übernahme (ausdrücklich wählen)
+      <select aria-label="Zielprojekt für Produktionsresultat" className="zero-field min-h-[44px] w-full px-2" value={target?.id ?? ''} disabled={busy} onChange={event => setTargetId(event.target.value)}>
+        <option value="">Projekt auswählen</option>
+        {projects.map(project => <option key={project.id} value={project.id}>{project.title}</option>)}
+      </select>
+      <span className="block text-slate-400">Nur die bestätigte Original-WAV speichern. Kein neuer Auftrag. Die Projektversion wird erneut geprüft.</span>
+    </label>}
     {results?.map(result => <div key={result.runId} className="space-y-1 rounded-lg border border-white/10 p-2">
       <p className="break-words text-xs font-medium text-slate-200">{deliveryNames[result.kind]} · {result.projectTitle} · Version {result.projectVersion}</p>
       <p className="break-words text-xs text-slate-400">{result.files.map(file => `${file.format.toUpperCase()} ${(file.byteLength / 1024).toFixed(1)} KiB`).join(' · ')}</p>
       <div className="flex flex-wrap gap-2">
         {result.files.map(file => <button key={file.format} type="button" className={deliveryButton} disabled={busy} onClick={() => deliver(result, file.format, 'download')}>{file.format.toUpperCase()} speichern</button>)}
+        {onProjectUpdated && result.files.some(file => file.format === 'wav') && <button type="button" className={deliveryButton} disabled={busy || !target} onClick={() => saveAudio(result)}>WAV im gewählten Projekt speichern</button>}
         {result.files.some(file => file.format === 'wav') && <button type="button" className={deliveryButton} disabled={busy} onClick={() => deliver(result, 'wav', 'share')}>WAV lokal für Studios freigeben</button>}
         {result.files.some(file => file.format === 'wav') && <button type="button" className={deliveryButton} disabled={busy} onClick={() => deliver(result, 'wav', 'prepare')}>48-kHz-Mono-Kopie vorbereiten</button>}
       </div>

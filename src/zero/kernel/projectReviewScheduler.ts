@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { studioScorePlan, STUDIO_SCORE_BYTES, STUDIO_SCORE_BASE64_LENGTH } from '../../../lib/studioScore.ts';
 import type { AutomationArtifact, AutomationRun, AutomationStep, MemoryEntry, StudioDelivery, StudioDeliverySummary, StudioProject, StudioWorkflowKind, StudioWorkspaceTask } from '../../types/zero.ts';
 import { compileStudioWorkflow, isStudioWorkflowKind, studioWorkflowLabels } from '../compiler/projectReviewWorkflow.ts';
 import { executeStudioTool, studioToolAcceptsArtifact, StudioToolFailure } from '../intelligence/studioToolEngine.ts';
@@ -33,6 +34,58 @@ export function hasVerifiedAdaptiveSceneSound(run: AutomationRun): boolean {
   const source = run.steps.find(step => step.id === 'sfx' && step.module === 'audio.scene-sfx' && step.status === 'erfolgreich');
   const review = run.steps.find(step => step.id === 'verify' && step.module === 'evolution.wav-check' && step.status === 'erfolgreich');
   return Boolean(source && review?.checkpointDigest === source.checkpointDigest && confirmedSceneSound(run, source));
+}
+
+/** The project version is not sufficient after restoring an older backup:
+ * bind the actual bounded, deterministic composition inputs as well. */
+function scorePlanDigest(project: StudioProject): string | undefined {
+  try { return createHash('sha256').update(JSON.stringify(['studio-score-v1/plan', studioScorePlan(project)])).digest('hex'); }
+  catch { return undefined; }
+}
+function currentScorePlan(run: AutomationRun, project: StudioProject): boolean {
+  const digest = run.execution?.scorePlanDigest;
+  return typeof digest === 'string' && /^[a-f0-9]{64}$/u.test(digest) && digest === scorePlanDigest(project);
+}
+function scoreCheckpointDigest(run: AutomationRun, artifact: AutomationArtifact): string {
+  const { ownerId, projectId, projectVersion, projectUpdatedAt, scorePlanDigest } = run.execution!;
+  return createHash('sha256').update(JSON.stringify(['studio-score-v1/wav', run.id, ownerId, projectId,
+    projectVersion, projectUpdatedAt, scorePlanDigest, artifact.format, artifact.text])).digest('hex');
+}
+function confirmedScore(run: AutomationRun, step: AutomationStep): boolean {
+  return step.id === 'score' && step.module === 'music.score' && step.status === 'erfolgreich' &&
+    studioToolAcceptsArtifact('music.score', step.artifact) && step.checkpointDigest === scoreCheckpointDigest(run, step.artifact);
+}
+function hasVerifiedStudioScore(run: AutomationRun, project: StudioProject): boolean {
+  const execution = run.execution;
+  if (run.status !== 'abgeschlossen' || execution?.kind !== 'studio-score-v1' || execution.ownerId !== project.ownerId ||
+      execution.projectId !== project.id || execution.projectVersion !== project.version || execution.projectUpdatedAt !== project.updatedAt ||
+      execution.sharedKnowledge !== undefined || execution.query !== undefined || execution.knowledgeDigest !== undefined ||
+      execution.recoveryVersion !== undefined || !currentScorePlan(run, project)) return false;
+  const workflow = compileStudioWorkflow('studio-score-v1');
+  if (!Array.isArray(run.steps) || run.steps.length !== workflow.length || !workflow.every((contract, index) => {
+    const step = run.steps[index];
+    return step?.id === contract.id && step.module === contract.module && step.modelId === 'repository' &&
+      step.status === 'erfolgreich' && step.requiresConfirmation === false && step.failureCode === undefined &&
+      step.recoveryAttempts === undefined && (step.id === 'score' ? confirmedScore(run, step) : step.artifact === undefined) &&
+      (step.id === 'score' || step.id === 'verify' || step.checkpointDigest === undefined);
+  })) return false;
+  const source = run.steps.find(step => step.id === 'score');
+  return Boolean(source && source.checkpointDigest === run.steps.find(step => step.id === 'verify')?.checkpointDigest);
+}
+
+/** Score bytes are delivered only via the fresh authenticated delivery route,
+ * never through the automation list or intermediate checkpoints. */
+export function presentStudioScore(run: AutomationRun, project?: StudioProject | null): AutomationRun {
+  if (run.execution?.kind !== 'studio-score-v1') return run;
+  const { scorePlanDigest: _plan, ...execution } = run.execution;
+  const valid = Boolean(project && hasVerifiedStudioScore(run, project));
+  const invalid = run.status === 'abgeschlossen' && !valid;
+  return { ...run, execution, ...(invalid && { status: 'fehler' as const }),
+    steps: run.steps.map(({ artifact: _artifact, checkpointDigest: _digest, ...step }) => ({ ...step,
+      ...(invalid && step.id === 'verify' && { status: 'fehler' as const, failureCode: 'invalid-checkpoint' as const,
+        outputSummary: 'Musikmotiv nicht mehr bestätigt. Neuer Auftrag erforderlich.' }),
+      ...(valid && step.id === 'verify' && { outputSummary: 'WAV bestätigt. Im Task Center abrufen und lokal freigeben.' }),
+    })) };
 }
 
 const assetModules = { subtitles: 'video.subtitles', sfx: 'audio.scene-sfx' } as const;
@@ -256,7 +309,10 @@ export function verifiedStudioDelivery(run: AutomationRun, project: StudioProjec
       project.updatedAt.length > 64 || !Number.isFinite(Date.parse(project.updatedAt)) || typeof project.title !== 'string') return undefined;
   let artifacts: (AutomationArtifact | undefined)[];
   const kind = execution.kind;
-  if (kind === 'studio-assets-v1' && hasVerifiedStudioAssets(run)) {
+  if (kind !== 'studio-score-v1' && execution.scorePlanDigest !== undefined) return undefined;
+  if (kind === 'studio-score-v1' && hasVerifiedStudioScore(run, project)) {
+    artifacts = [run.steps.find(step => step.id === 'score')?.artifact];
+  } else if (kind === 'studio-assets-v1' && hasVerifiedStudioAssets(run)) {
     artifacts = ['subtitles', 'sfx'].map(id => run.steps.find(step => step.id === id)?.artifact);
   } else if (kind === 'scene-sfx-v1' && hasVerifiedAdaptiveSceneSound(run) &&
       execution.sharedKnowledge === undefined && execution.query === undefined && execution.knowledgeDigest === undefined) {
@@ -277,7 +333,8 @@ export function verifiedStudioDelivery(run: AutomationRun, project: StudioProjec
   for (const artifact of artifacts) {
     if (!artifact) return undefined;
     const bytes = Buffer.from(artifact.text, artifact.format === 'wav' ? 'base64' : 'utf8');
-    if (!bytes.length || bytes.length > (artifact.format === 'wav' ? 54 * 1024 : 48 * 1024) ||
+    if (!bytes.length || bytes.length > (artifact.format === 'wav' ? (kind === 'studio-score-v1' ? STUDIO_SCORE_BYTES : 54 * 1024) : 48 * 1024) ||
+        (kind === 'studio-score-v1' && bytes.length !== STUDIO_SCORE_BYTES) ||
         (artifact.format === 'wav' && bytes.toString('base64') !== artifact.text)) return undefined;
     files.push({ format: artifact.format, text: artifact.text, byteLength: bytes.length,
       sha256: createHash('sha256').update(bytes).digest('hex') });
@@ -327,7 +384,8 @@ function workspaceContract(run: AutomationRun) {
       !id(run.id) || !id(execution.projectId) || !id(execution.ownerId) ||
       !Number.isSafeInteger(execution.projectVersion) || execution.projectVersion < 1 ||
       typeof execution.projectUpdatedAt !== 'string' || execution.projectUpdatedAt.length > 64 || !Number.isFinite(Date.parse(execution.projectUpdatedAt)) ||
-      !['studio-assets-v1', 'scene-sfx-v1', 'project-research-batch-v1'].includes(execution.kind) ||
+      !['studio-assets-v1', 'scene-sfx-v1', 'project-research-batch-v1', 'studio-score-v1'].includes(execution.kind) ||
+      (execution.kind === 'studio-score-v1' ? typeof execution.scorePlanDigest !== 'string' || !/^[a-f0-9]{64}$/u.test(execution.scorePlanDigest) : execution.scorePlanDigest !== undefined) ||
       (execution.kind === 'scene-sfx-v1' ? execution.recoveryVersion !== 1 : execution.recoveryVersion !== undefined) ||
       (execution.kind === 'project-research-batch-v1'
         ? !execution.query || projectResearchBatchQuery(execution.query) !== execution.query ||
@@ -343,7 +401,7 @@ function workspaceContract(run: AutomationRun) {
     const step = run.steps[index];
     const artifact = step?.artifact;
     return step?.id === contract.id && step.module === contract.module && step.modelId === 'repository' &&
-      (artifact === undefined || (artifact && typeof artifact.text === 'string' && artifact.text.length <= 72 * 1024 &&
+      (artifact === undefined || (artifact && typeof artifact.text === 'string' && artifact.text.length <= (execution.kind === 'studio-score-v1' && step.id === 'score' ? STUDIO_SCORE_BASE64_LENGTH : 72 * 1024) &&
         (artifact.memoryRefs === undefined || Array.isArray(artifact.memoryRefs) && artifact.memoryRefs.length <= 20))) &&
       step.requiresConfirmation === false && ['wartend', 'erfolgreich', 'fehler', 'abgebrochen'].includes(step.status) &&
       (step.recoveryAttempts === undefined || (execution.kind === 'scene-sfx-v1' && step.id === 'sfx' && step.recoveryAttempts === 1));
@@ -357,7 +415,7 @@ function workspaceRevision(run: AutomationRun): string {
   return createHash('sha256').update(JSON.stringify(['workspace-control-v1', run.id, run.status,
     run.createdAt, run.finishedAt, run.recoverySourceId, run.recoverySuccessorId, run.recoveryRetainedSteps,
     run.execution?.ownerId, run.execution?.projectId, run.execution?.projectVersion, run.execution?.projectUpdatedAt,
-    run.execution?.kind, run.execution?.query, run.execution?.knowledgeDigest, run.execution?.recoveryVersion,
+    run.execution?.kind, run.execution?.query, run.execution?.knowledgeDigest, run.execution?.recoveryVersion, run.execution?.scorePlanDigest,
     run.steps.map(step => [step.id, step.module, step.modelId, step.status, step.requiresConfirmation,
       step.checkpointDigest, step.recoveryAttempts, step.failureCode, step.artifact?.format, step.artifact?.text,
       Array.isArray(step.artifact?.memoryRefs) ? step.artifact.memoryRefs.slice(0, 21).map(ref => [ref?.id, ref?.version]) : step.artifact?.memoryRefs])])).digest('hex');
@@ -371,13 +429,14 @@ function workspaceProject(state: ReviewState, run: AutomationRun, ownerId: strin
 function currentWorkspaceInput(run: AutomationRun, project: StudioProject, scope?: ProjectResearchScope) {
   const execution = run.execution!;
   return project.version === execution.projectVersion && project.updatedAt === execution.projectUpdatedAt &&
-    (execution.kind !== 'project-research-batch-v1' || researchScopeMatches(execution, scope));
+    (execution.kind !== 'project-research-batch-v1' || researchScopeMatches(execution, scope)) &&
+    (execution.kind !== 'studio-score-v1' || currentScorePlan(run, project));
 }
 
 function sameWorkspaceRequest(a: AutomationRun, b: AutomationRun) {
   const x = a.execution, y = b.execution;
   return Boolean(x && y && x.ownerId === y.ownerId && x.projectId === y.projectId && x.projectVersion === y.projectVersion &&
-    x.projectUpdatedAt === y.projectUpdatedAt && x.kind === y.kind && x.query === y.query && x.knowledgeDigest === y.knowledgeDigest &&
+    x.projectUpdatedAt === y.projectUpdatedAt && x.kind === y.kind && x.query === y.query && x.knowledgeDigest === y.knowledgeDigest && x.scorePlanDigest === y.scorePlanDigest &&
     x.sharedKnowledge === undefined && y.sharedKnowledge === undefined);
 }
 
@@ -403,6 +462,8 @@ function workspaceRecoveryPlan(state: ReviewState, run: AutomationRun, project: 
         !contract.dependsOn.every(id => retained.has(id))) continue;
     const valid = kind === 'project-research-batch-v1'
       ? !resetQualityInputs && confirmedResearchBatch(run, step, scope)
+      : kind === 'studio-score-v1' && step.id === 'score'
+        ? !resetQualityInputs && confirmedScore(run, step)
       : Object.hasOwn(assetModules, step.id)
         ? !resetQualityInputs && (kind === 'studio-assets-v1' ? confirmedProductionAsset(run, step) : confirmedSceneSound(run, step))
         : step.artifact === undefined && step.checkpointDigest === undefined;
@@ -474,7 +535,8 @@ export function controlStudioWorkspaceTask(state: ReviewState, ownerId: string, 
     }),
   };
   for (const step of next.steps) if (step.artifact) {
-    step.checkpointDigest = kind === 'studio-assets-v1' ? productionAssetDigest(next, step.id, step.artifact)
+    step.checkpointDigest = kind === 'studio-score-v1' ? scoreCheckpointDigest(next, step.artifact)
+      : kind === 'studio-assets-v1' ? productionAssetDigest(next, step.id, step.artifact)
       : kind === 'scene-sfx-v1' ? sceneSoundDigest(next, step.artifact) : researchBatchDigest(next, step.artifact);
   }
   // The predecessor remains terminal; mark its one allowed successor even if
@@ -504,12 +566,15 @@ export function prepareProjectReview(
       researchScope.projectVersion !== project.version || researchScope.projectUpdatedAt !== project.updatedAt ||
       !/^[a-f0-9]{64}$/u.test(researchScope.digest))) return undefined;
   const knowledgeDigest = batch ? researchScope!.digest : undefined;
+  const musicPlan = kind === 'studio-score-v1' ? scorePlanDigest(project) : undefined;
+  if (kind === 'studio-score-v1' && !musicPlan) return undefined;
   const sharedKnowledge = sharedProject && {
     projectId: sharedProject.id, version: sharedProject.version, updatedAt: sharedProject.updatedAt,
   };
   const sameRequest = (run: AutomationRun) => run.execution?.ownerId === ownerId && run.execution.projectId === project.id &&
     run.execution.projectVersion === project.version && run.execution.projectUpdatedAt === project.updatedAt &&
     run.execution.kind === kind && run.execution.query === confirmedQuery && run.execution.knowledgeDigest === knowledgeDigest &&
+    run.execution.scorePlanDigest === musicPlan &&
     run.execution.sharedKnowledge?.projectId === sharedKnowledge?.projectId &&
     run.execution.sharedKnowledge?.version === sharedKnowledge?.version &&
     run.execution.sharedKnowledge?.updatedAt === sharedKnowledge?.updatedAt;
@@ -519,7 +584,7 @@ export function prepareProjectReview(
     const reusable = runs.find(run => sameRequest(run) && verifiedStudioDelivery(run, project, ownerId));
     if (reusable) return reusable;
   }
-  if (adaptive && kind === 'studio-assets-v1') {
+  if (adaptive && (kind === 'studio-assets-v1' || kind === 'studio-score-v1')) {
     const reusable = runs.find(run => sameRequest(run) && verifiedStudioDelivery(run, project, ownerId));
     if (reusable) return reusable;
   }
@@ -538,6 +603,7 @@ export function prepareProjectReview(
       ...(sharedKnowledge && { sharedKnowledge }),
       ...(confirmedQuery && { query: confirmedQuery }),
       ...(knowledgeDigest && { knowledgeDigest }),
+      ...(musicPlan && { scorePlanDigest: musicPlan }),
       projectVersion: project.version, projectUpdatedAt: project.updatedAt,
       ...(adaptive && kind === 'scene-sfx-v1' && { recoveryVersion: 1 }),
     },
@@ -555,6 +621,7 @@ export async function advanceProjectReview(state: ReviewState, now: string): Pro
   const submitted = run.execution;
   const batch = submitted.kind === 'project-research-batch-v1';
   const singleResearch = submitted.kind === 'project-research-v1';
+  const score = submitted.kind === 'studio-score-v1';
   const project = state.projects.find(candidate => candidate.id === submitted.projectId &&
     candidate.ownerId === submitted.ownerId && candidate.version === submitted.projectVersion &&
     candidate.updatedAt === submitted.projectUpdatedAt);
@@ -595,6 +662,16 @@ export async function advanceProjectReview(state: ReviewState, now: string): Pro
     });
   if (!validSteps) return closeWithFailure('Gespeicherter Prüfablauf ist ungültig.', 'invalid-checkpoint');
   if (!project) return closeWithFailure('Die bestätigte Projektversion ist nicht mehr verfügbar.', 'stale-input');
+  if (score ? !currentScorePlan(run, project) : submitted.scorePlanDigest !== undefined) {
+    return closeWithFailure('Musikplan geändert oder ungültiger Prüfpunkt.', 'stale-input');
+  }
+  if (score && (submitted.query !== undefined || run.steps.some(step => step.modelId !== 'repository' ||
+      step.failureCode !== undefined || (step.status === 'wartend' && step.checkpointDigest !== undefined) ||
+      (step.id === 'score' && step.status === 'erfolgreich' && !confirmedScore(run, step)) ||
+      (step.id !== 'score' && step.checkpointDigest !== undefined) ||
+      (step.id === 'verify' && step.status === 'erfolgreich')))) {
+    return closeWithFailure('Musikmotiv enthält einen ungültigen Prüfpunkt.', 'invalid-checkpoint');
+  }
   const researchScope = batch || singleResearch ? projectResearchScope(project, state.projects, state.memories, submitted.ownerId) : undefined;
   if (singleResearch && !researchScope) {
     return closeWithFailure('Freigegebener Wissensbestand ist ungültig oder überschreitet die lokale Recherchegrenze.', 'stale-input');
@@ -655,7 +732,13 @@ export async function advanceProjectReview(state: ReviewState, now: string): Pro
       if (batch && step.id === 'research' && !studioToolAcceptsArtifact('memory.research-batch', result.artifact)) {
         throw new StudioToolFailure('quality', 'Recherchebericht fehlt.');
       }
-      const checkpointDigest = batch
+      if (score && step.id === 'score' && !studioToolAcceptsArtifact('music.score', result.artifact)) {
+        throw new StudioToolFailure('quality', 'Musikmotiv fehlt.');
+      }
+      const checkpointDigest = score
+        ? step.id === 'score' && result.artifact ? scoreCheckpointDigest(run, result.artifact)
+          : step.id === 'verify' ? run.steps.find(saved => saved.id === 'score')?.checkpointDigest : undefined
+        : batch
         ? step.id === 'research' && result.artifact ? researchBatchDigest(run, result.artifact)
           : step.id === 'verify' ? run.steps.find(saved => saved.id === 'research')?.checkpointDigest : undefined
         : productionPackage
@@ -664,7 +747,7 @@ export async function advanceProjectReview(state: ReviewState, now: string): Pro
         : adaptive && step.id === 'sfx' && result.artifact
           ? sceneSoundDigest(run, result.artifact)
           : step.id === 'verify' ? sfx?.checkpointDigest : undefined;
-      if ((productionPackage || batch) && step.id === 'verify' && !checkpointDigest) {
+      if ((productionPackage || batch || score) && step.id === 'verify' && !checkpointDigest) {
         throw new StudioToolFailure('quality', 'Produktionspaket konnte nicht gebunden werden.');
       }
       return { id: step.id, status: 'erfolgreich' as const, outputSummary: result.summary, durationMs: elapsed(),

@@ -1,3 +1,4 @@
+import { STUDIO_SCORE_BYTES, STUDIO_SCORE_BASE64_LENGTH, verifyStudioScore } from '../../../lib/studioScore.ts';
 import type { StudioDeliveryOrigin, StudioDeliverySummary, StudioDeliveryFileInfo, StudioWorkspaceTask } from '../../types/zero.ts';
 import { RESEARCH_BATCH_HEADER } from '../memory/lexicalSearch.ts';
 import { readStudioPcmWav, MAX_STUDIO_AUDIO_BYTES, prepareStudioQualityAudio } from '../../../lib/localAudioEditor.ts';
@@ -24,7 +25,7 @@ const empty: readonly LocalArtifact[] = Object.freeze([]);
 
 const digestPattern = /^[a-f0-9]{64}$/u;
 const deliveryFormats = {
-  'studio-assets-v1': ['srt', 'wav'], 'scene-sfx-v1': ['wav'], 'project-research-batch-v1': ['txt'],
+  'studio-assets-v1': ['srt', 'wav'], 'scene-sfx-v1': ['wav'], 'project-research-batch-v1': ['txt'], 'studio-score-v1': ['wav'],
 } as const;
 
 function objectRecord(value: unknown): Record<string, unknown> | undefined {
@@ -53,7 +54,8 @@ export function readStudioDeliverySummary(value: unknown): StudioDeliverySummary
   for (const [i, format] of formats.entries()) {
     const file = objectRecord(row.files[i]);
     if (!file || file.format !== format || typeof file.byteLength !== 'number' || !Number.isSafeInteger(file.byteLength) ||
-        file.byteLength < 1 || file.byteLength > (format === 'wav' ? 54 * 1024 : 48 * 1024) ||
+        file.byteLength < 1 || file.byteLength > (format === 'wav' ? (kind === 'studio-score-v1' ? STUDIO_SCORE_BYTES : 54 * 1024) : 48 * 1024) ||
+        (kind === 'studio-score-v1' && file.byteLength !== STUDIO_SCORE_BYTES) ||
         typeof file.sha256 !== 'string' || !digestPattern.test(file.sha256)) return undefined;
     files.push({ format, byteLength: file.byteLength, sha256: file.sha256 });
   }
@@ -83,7 +85,7 @@ export function readStudioWorkspaceTasks(value: unknown): StudioWorkspaceTask[] 
     if (!row || !origin || seen.has(origin.runId) || typeof row.kind !== 'string' || !Object.hasOwn(deliveryFormats, row.kind) ||
         typeof row.status !== 'string' || !['geplant', 'läuft', 'abgeschlossen', 'fehler', 'abgebrochen'].includes(row.status) ||
         typeof row.revision !== 'string' || !digestPattern.test(row.revision) || typeof row.current !== 'boolean' ||
-        !count(row.totalSteps, 1, 8) || row.totalSteps !== ({ 'studio-assets-v1': 6, 'scene-sfx-v1': 4, 'project-research-batch-v1': 2 } as const)[row.kind as StudioWorkspaceTask['kind']] || !count(row.completedSteps, 0, row.totalSteps) || typeof row.canCancel !== 'boolean' ||
+        !count(row.totalSteps, 1, 8) || row.totalSteps !== ({ 'studio-assets-v1': 6, 'scene-sfx-v1': 4, 'project-research-batch-v1': 2, 'studio-score-v1': 4 } as const)[row.kind as StudioWorkspaceTask['kind']] || !count(row.completedSteps, 0, row.totalSteps) || typeof row.canCancel !== 'boolean' ||
         row.canCancel !== (row.status === 'geplant' || row.status === 'läuft') || typeof row.canResume !== 'boolean' ||
         row.canResume !== (row.canCancel && row.current) ||
         (row.recoverySourceId !== undefined && (!id(row.recoverySourceId) || row.recoverySourceId === origin.runId || !count(row.recoveryRetainedSteps, 0, row.totalSteps - 1))) ||
@@ -129,7 +131,7 @@ export async function materializeStudioDelivery(expected: StudioDeliverySummary,
     const text = data.text;
     let blob: Blob;
     if (file.format === 'wav') {
-      if (text.length > 72 * 1024 || text.length % 4 !== 0 || !/^UklGR[A-Za-z0-9+/]*={0,2}$/u.test(text)) throw invalid();
+      if (text.length > (confirmed.kind === 'studio-score-v1' ? STUDIO_SCORE_BASE64_LENGTH : 72 * 1024) || text.length % 4 !== 0 || !/^UklGR[A-Za-z0-9+/]*={0,2}$/u.test(text)) throw invalid();
       const decoded = atob(text);
       if (btoa(decoded) !== text || decoded.length !== file.byteLength) throw invalid();
       blob = new Blob([Uint8Array.from(decoded, char => char.charCodeAt(0))], { type: 'audio/wav' });
@@ -141,11 +143,14 @@ export async function materializeStudioDelivery(expected: StudioDeliverySummary,
     if (blob.size !== file.byteLength || await sha256Blob(blob) !== file.sha256) throw invalid();
     signal?.throwIfAborted();
     if (file.format === 'wav') {
-      const pcm = await readStudioPcmWav(blob);
-      await inspectGeneratedStudioWav(blob, { frames: pcm.frames, channels: pcm.channels.length === 1 ? 1 : 2, sampleRate: pcm.sampleRate });
+      if (confirmed.kind === 'studio-score-v1') await verifyStudioScore(blob);
+      else {
+        const pcm = await readStudioPcmWav(blob);
+        await inspectGeneratedStudioWav(blob, { frames: pcm.frames, channels: pcm.channels.length === 1 ? 1 : 2, sampleRate: pcm.sampleRate });
+      }
     }
     signal?.throwIfAborted();
-    files.push(Object.freeze({ ...file, blob, name: `zero-${base}-v${projectVersion}-${{ wav: 'szenengeraeusch', srt: 'untertitel', txt: 'recherche' }[file.format]}.${file.format}`,
+    files.push(Object.freeze({ ...file, blob, name: `zero-${base}-v${projectVersion}-${confirmed.kind === 'studio-score-v1' ? 'musikmotiv' : { wav: 'szenengeraeusch', srt: 'untertitel', txt: 'recherche' }[file.format]}.${file.format}`,
       origin: Object.freeze({ runId, projectId, projectVersion, projectUpdatedAt, projectTitle, sha256: file.sha256 }) }));
   }
   return Object.freeze(files);
@@ -224,8 +229,9 @@ export class LocalArtifactShelf {
     check();
     const source = file.origin, origin = readDeliveryOrigin(source);
     if (!origin || file.format !== 'wav' || file.blob.type !== 'audio/wav' || file.blob.size !== file.byteLength ||
-        file.blob.size > 54 * 1024 || !digestPattern.test(file.sha256) || file.sha256 !== source.sha256 ||
+        (file.blob.size > 54 * 1024 && file.blob.size !== STUDIO_SCORE_BYTES) || !digestPattern.test(file.sha256) || file.sha256 !== source.sha256 ||
         await sha256Blob(file.blob) !== file.sha256) throw new Error('Ungültiger WAV-Quellnachweis.');
+    if (file.blob.size === STUDIO_SCORE_BYTES) await verifyStudioScore(file.blob);
     check();
     const existing = initial.find(entry => entry.deliveryOrigin?.runId === source.runId && entry.deliveryOrigin.projectId === source.projectId &&
       entry.deliveryOrigin.projectVersion === source.projectVersion && entry.deliveryOrigin.projectUpdatedAt === source.projectUpdatedAt &&
