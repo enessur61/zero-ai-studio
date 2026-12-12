@@ -1,12 +1,12 @@
 import { createHash, randomUUID } from 'node:crypto';
-import type { AutomationRun, ProjectAsset, StudioProject } from '../src/types/zero.ts';
+import type { AutomationRun, FilmScene, ProjectAsset, StudioProject } from '../src/types/zero.ts';
 import { appendAutomationRun } from '../src/zero/kernel/projectReviewScheduler.ts';
 import { modelJobClaimed } from '../src/zero/kernel/projectModelJob.ts';
-import { directorRoleSignature,directorRoleLineSignature,readDirectorRoleScope,roleDigest,validDirectorRoleProof,QWEN_ROLE_CALL,QWEN_ROLE_ORIGIN,MAX_ROLE_WAV_BYTES,type DirectorRoleScope,type DirectorRoleProof,type DurableDirectorRole } from '../lib/directorRoleScope.ts';
+import { directorRoleSignature,directorRoleLineSignature,readDirectorRoleScope,readDirectorManualRoleScope,assertDurableRoleTake,roleDigest,validDirectorRoleProof,QWEN_ROLE_CALL,QWEN_ROLE_ORIGIN,MAX_ROLE_WAV_BYTES,type DirectorRoleScope,type DirectorRoleProof,type DurableDirectorRole } from '../lib/directorRoleScope.ts';
 import { actorDirectionForLine,narratorDirectionForLine,NARRATOR_DIRECTIONS,isNarratorDirection } from '../lib/narratorDirection.ts';
 import { spokenQwenText } from '../lib/sceneSpeech.ts';
 import { readQwenRoleVoicePlan } from '../src/zero/memory/directorCastVoices.ts';
-import { matchesQwenRoleTake,QWEN_ROLE_MODEL,qwenVoiceForRole } from '../src/zero/memory/roleTakeIdentity.ts';
+import { matchesQwenRoleTake,QWEN_ROLE_MODEL,qwenVoiceForRole,resolveLinkedRoleTake } from '../src/zero/memory/roleTakeIdentity.ts';
 import { validRoleEvent,validRoleResultPath } from '../src/zero/memory/roleJobJournal.ts';
 import { readZeroGpuJson } from '../lib/zeroGpuReadiness.ts';
 import { readZeroGpuResult } from '../lib/zeroGpuResult.ts';
@@ -28,11 +28,16 @@ function own(state:State,owner:string,id:string){const p=state.projects.filter(p
 function current(state:State,owner:string,scope:DirectorRoleScope){
   const p=own(state,owner,scope.projectId);
   if(p.version!==scope.projectVersion||p.updatedAt!==scope.projectUpdatedAt)throw fail('Projektstand geändert. Kein neuer Sprachauftrag.');
-  if(!p.directorMode||p.directorLocalRoleFallback||p.directorVoice==='none'||p.directorVoice==='gemini'||(scope.speakerId==='narrator'?p.directorVoice!=='qwen':p.directorVoice!=='qwen'&&p.directorInput?.roleDialogue!==true))throw fail('Qwen-Rollenfreigabe fehlt.');
+  if(!p.directorMode||p.directorLocalRoleFallback||(scope.manualScope?p.directorInput?.offlineOnly===true:p.directorVoice==='none'||p.directorVoice==='gemini'||(scope.speakerId==='narrator'?p.directorVoice!=='qwen':p.directorVoice!=='qwen'&&p.directorInput?.roleDialogue!==true)))throw fail('Qwen-Rollenfreigabe fehlt.');
   let plan:ReturnType<typeof readQwenRoleVoicePlan>;try{plan=readQwenRoleVoicePlan(p.directorInput?.qwenRoleVoices);}catch{throw fail('Gespeicherte Qwen-Besetzung ungültig.');}
-  if(p.directorInput?.qwenRoleVoices!==undefined&&plan?.get(scope.speakerId)!==scope.voice)throw fail('Stimme widerspricht gespeicherter Besetzung.');
+  if(p.directorInput?.qwenRoleVoices!==undefined&&(!scope.manualScope||plan?.has(scope.speakerId))&&plan?.get(scope.speakerId)!==scope.voice)throw fail('Stimme widerspricht gespeicherter Besetzung.');
   const knownVoices=new Set(p.assets.filter(a=>a.type==='audio'&&a.modelId===QWEN_ROLE_MODEL).map(a=>qwenVoiceForRole(a,scope.speakerId)).filter(Boolean));
   if(knownVoices.size>1||knownVoices.size===1&&!knownVoices.has(scope.voice))throw fail('Widersprüchliche archivierte Rollenstimme.');
+  if(scope.manualScope){
+    const m=scope.manualScope,scenes=p.scenes.filter(s=>s.id===m.sceneId),turn=scenes[0]?.speechTurns?.[m.turnIndex];
+    if(scenes.length!==1||!turn||turn.speakerId!==scope.speakerId||turn.text!==scope.text||turn.performance!==scope.performance||(turn.audioAssetId??'')!==m.previousAssetId)throw fail('Manuelle Rollen-Zeile oder Vorgängeraufnahme geändert.');
+    return p;
+  }
   const turns=p.scenes.flatMap(scene=>(scene.speechTurns??[]).filter(t=>t.speakerId===scope.speakerId&&t.text===scope.text).map(t=>({t,scene})));
   if(!turns.some(({t,scene})=>t.performance===scope.performance||(!t.performance&&scope.performance===(scope.speakerId==='narrator'?narratorDirectionForLine(p.genre,scene,t.text):actorDirectionForLine(scene,t.text)))))throw fail('Rollenzeile oder Regie nicht bestätigt.');
   return p;
@@ -41,6 +46,7 @@ function records(state:State,owner:string,projectId:string){return state.automat
 function checked(run:AutomationRun):RecordRole {
   const r=run.execution?.directorRole;
   if(!r||!roleDigest(r.signature)||!roleDigest(r.lineSignature)||!roleDigest(r.requestDigest)||typeof run.execution?.modelClaimToken!=='string'||!/^([a-f0-9-]{36})$/u.test(run.execution.modelClaimToken)||run.id!==`role-${r.signature}-${run.execution.modelClaimToken}`||run.steps?.length!==2||run.steps[0]?.modelId!=='qwen3tts'||
+    (r.manualScope!==undefined&&!readDirectorManualRoleScope(r.manualScope))||
     (r.eventId!==undefined&&!validRoleEvent(r.eventId))||(r.resultPath!==undefined&&(!r.eventId||!validRoleResultPath(r.resultPath)))||(r.resultUrlDigest!==undefined&&(!r.eventId||r.resultPath!==undefined||!roleDigest(r.resultUrlDigest)))||
     (r.providerBytes!==undefined&&(!validDirectorRoleProof(r.providerBytes)||(!r.resultPath&&!r.resultUrlDigest)))||
     (run.status==='läuft'&&(r.archive!==undefined||run.steps[0].status!==(r.eventId?'erfolgreich':'läuft')||run.steps[1].status!=='wartend'))||
@@ -50,14 +56,20 @@ function checked(run:AutomationRun):RecordRole {
 const receiptId=/^role-([a-f0-9]{64})-[a-f0-9-]{36}$/u;
 /** The existing project asset delivery receipt survives bounded task retention.
  * It is historical consistency evidence, never authority to call a provider. */
-async function historicalRole(asset:ProjectAsset,project:StudioProject):Promise<DurableDirectorRole|undefined>{
+async function historicalRole(asset:ProjectAsset,project:StudioProject,allowBorrowed=false):Promise<DurableDirectorRole|undefined>{
   const receipt=asset.studioDelivery;
-  if(receipt?.kind!=='studio-model-v1'||typeof receipt.runId!=='string'||!receipt.runId.startsWith('role-'))return;
+  if(receipt?.kind!=='studio-model-v1'||typeof receipt.runId!=='string'||!receipt.runId.startsWith('role-')){
+    if(receipt?.manualScope!==undefined)throw fail('Historischer manueller Rollenbeleg ungültig.');
+    return;
+  }
   const match=receiptId.exec(receipt.runId),label=/^Qwen:(Vivian|Ryan):([\w-]{1,100})(?::([\w-]{1,40}))?$/u.exec(asset.voiceLabel??'');
-  if(!match||!label||asset.type!=='audio'||asset.modelId!==QWEN_ROLE_MODEL||typeof asset.sourceText!=='string'||receipt.projectId!==project.id||
+  if(!match||!label||asset.type!=='audio'||asset.modelId!==QWEN_ROLE_MODEL||typeof asset.sourceText!=='string'||typeof receipt.projectId!=='string'||!validRoleEvent(receipt.projectId)||
+    (receipt.projectId!==project.id&&(!allowBorrowed||receipt.manualScope!==undefined))||
     !Number.isSafeInteger(receipt.projectVersion)||receipt.projectVersion<1||!Number.isFinite(Date.parse(receipt.projectUpdatedAt))||
     (label[3]!==undefined&&!isNarratorDirection(label[3]))||!validRoleEvent(asset.id))throw fail('Historischer Qwen-Archivnachweis ungültig.');
-  const signature=await directorRoleSignature({projectId:project.id,speakerId:label[2],text:asset.sourceText,voice:label[1] as 'Vivian'|'Ryan',performance:label[3] as DirectorRoleScope['performance']});
+  const manualScope=readDirectorManualRoleScope(receipt.manualScope);
+  if(receipt.manualScope!==undefined&&!manualScope)throw fail('Historischer manueller Rollenbeleg ungültig.');
+  const signature=await directorRoleSignature({projectId:receipt.projectId,speakerId:label[2],text:asset.sourceText,voice:label[1] as 'Vivian'|'Ryan',performance:label[3] as DirectorRoleScope['performance'],manualScope});
   const proof=wavProof(asset.url);
   if(signature!==match[1]||receipt.sha256!==proof.sha256)throw fail('Historische Qwen-Archivbytes oder Rollenidentität verändert.');
   return {signature,archived:true,assetId:asset.id,providerBytes:proof};
@@ -75,7 +87,9 @@ export async function listDirectorRoleRuns(state:State,owner:string,id:string){
     }else jobs.set(r.signature,{signature:r.signature,...(r.eventId&&{eventId:r.eventId}),...(r.resultPath&&{resultPath:r.resultPath}),...(r.providerBytes&&{providerBytes:r.providerBytes})});
   }
   for(const asset of p.assets){
-    const historical=await historicalRole(asset,p);if(!historical)continue;
+    const historical=await historicalRole(asset,p,true);if(!historical)continue;
+    // Series copies have verified original bytes, not a local provider claim.
+    if(asset.studioDelivery?.projectId!==p.id)continue;
     const previous=jobs.get(historical.signature);
     if(previous&&(!previous.archived||previous.assetId!==historical.assetId||!previous.providerBytes||!same(previous.providerBytes,historical.providerBytes!)))throw fail('Qwen-Archivnachweise widersprechen sich.');
     jobs.set(historical.signature,historical);
@@ -94,16 +108,17 @@ async function update<T extends State>(claim:AutomationRun,ports:Ports<T>,change
     const state=await ports.load(),matches=state.automationRuns.filter(r=>r.id===claim.id),run=matches[0];
     if(matches.length!==1||!run||!modelJobClaimed(run)||run.execution?.ownerId!==claim.execution?.ownerId||run.execution?.projectId!==claim.execution?.projectId||run.execution?.modelClaimToken!==claim.execution?.modelClaimToken)throw fail('Sprachauftrag geändert.');
     const role=checked(run),before=checked(claim);
-    if(role.signature!==before.signature||role.lineSignature!==before.lineSignature||role.requestDigest!==before.requestDigest)throw fail('Sprachauftrag geändert.');
+    if(role.signature!==before.signature||role.lineSignature!==before.lineSignature||role.requestDigest!==before.requestDigest||!sameManual(role.manualScope,before.manualScope))throw fail('Sprachauftrag geändert.');
     state.automationRuns=state.automationRuns.map(r=>r===run?change(run,role):r);
     try{await ports.save(state);return;}catch(e){if(!ports.isConflict(e)||i===3)throw e;}
   }
 }
+const sameManual=(a:RecordRole['manualScope'],b:DirectorRoleScope['manualScope'])=>a===undefined?b===undefined:Boolean(b&&a.sceneId===b.sceneId&&a.turnIndex===b.turnIndex&&a.previousAssetId===b.previousAssetId);
 const advance=(run:AutomationRun,r:RecordRole)=>({...run,execution:{...run.execution!,directorRole:r}});
 async function findActive(state:State,owner:string,scope:DirectorRoleScope){
   current(state,owner,scope);const signature=await directorRoleSignature(scope);
   const matches=records(state,owner,scope.projectId).filter(r=>checked(r).signature===signature);
-  if(matches.length!==1||!modelJobClaimed(matches[0]))throw fail('Kein eindeutiger offener Qwen-Auftrag.');return matches[0];
+  if(matches.length!==1||!modelJobClaimed(matches[0])||!sameManual(checked(matches[0]).manualScope,scope.manualScope))throw fail('Kein eindeutiger offener Qwen-Auftrag.');return matches[0];
 }
 export async function executeDirectorRole<T extends State>(owner:string,rawScope:unknown,input:ZeroGpuProxyInput,ports:Ports<T>,signal:AbortSignal):Promise<Response>{
   const scope=readDirectorRoleScope(rawScope);
@@ -117,9 +132,9 @@ export async function executeDirectorRole<T extends State>(owner:string,rawScope
     for(let i=0;i<4;i++){
       const state=await ports.load(),p=current(state,owner,scope);
       if(records(state,owner,p.id).some(r=>{const c=checked(r);return c.signature===signature||r.status==='läuft'&&c.lineSignature===lineSignature;}))throw fail('Rollenauftrag bereits gespeichert. Nur fortsetzen.');
-      if(p.assets.some(a=>matchesQwenRoleTake(a,scope,scope.voice)))throw fail('Rollenaufnahme bereits archiviert.');
+      if(p.assets.some(a=>(typeof a.studioDelivery?.runId==='string'&&a.studioDelivery.runId.startsWith('role-'+signature+'-'))||(!scope.manualScope&&a.studioDelivery?.manualScope===undefined&&matchesQwenRoleTake(a,scope,scope.voice))))throw fail('Rollenaufnahme bereits archiviert.');
       const claims=state.automationRuns.filter(modelJobClaimed);if(claims.length>=8||claims.filter(r=>r.execution?.ownerId===owner).length>=2)throw fail('Zu viele offene Modellaufträge.',429);
-      const token=randomUUID();const run:AutomationRun={id:'role-'+signature+'-'+token,goal:'Qwen-Rollenauftrag · '+p.title.slice(0,100),status:'läuft',createdAt:ports.now(),execution:{kind:'studio-model-v1',ownerId:owner,projectId:p.id,projectVersion:p.version,projectUpdatedAt:p.updatedAt,modelClaimToken:token,directorRole:{signature,lineSignature,requestDigest:hash(wire)}},steps:[{id:'model',title:'Rollenauftrag annehmen',module:'model.explicit',modelId:'qwen3tts',status:'läuft',requiresConfirmation:false},{id:'verify',title:'Originalaufnahme archivieren',module:'evolution.model-result',modelId:'repository',status:'wartend',requiresConfirmation:false}]};
+      const token=randomUUID();const run:AutomationRun={id:'role-'+signature+'-'+token,goal:'Qwen-Rollenauftrag · '+p.title.slice(0,100),status:'läuft',createdAt:ports.now(),execution:{kind:'studio-model-v1',ownerId:owner,projectId:p.id,projectVersion:p.version,projectUpdatedAt:p.updatedAt,modelClaimToken:token,directorRole:{signature,lineSignature,requestDigest:hash(wire),...(scope.manualScope&&{manualScope:scope.manualScope})}},steps:[{id:'model',title:'Rollenauftrag annehmen',module:'model.explicit',modelId:'qwen3tts',status:'läuft',requiresConfirmation:false},{id:'verify',title:'Originalaufnahme archivieren',module:'evolution.model-result',modelId:'repository',status:'wartend',requiresConfirmation:false}]};
       state.automationRuns=appendAutomationRun(state.automationRuns,run);
       try{await ports.save(state);claim=run;break;}catch(e){if(!ports.isConflict(e)||i===3)throw e;}
     }
@@ -174,11 +189,28 @@ export async function completeDirectorRoleAsset(state:State,owner:string,rawScop
   if(!matchesQwenRoleTake(asset,scope,scope.voice))throw fail('Archivrolle widerspricht Auftrag.');
   const matches=records(state,owner,p.id).filter(r=>checked(r).signature===signature);if(matches.length!==1)throw fail('Kein eindeutiger Qwen-Archivauftrag.');
   const run=matches[0],r=checked(run),proof=wavProof(asset.url);
-  if(!r.providerBytes||!same(r.providerBytes,proof))throw fail('Archivbytes entsprechen nicht dem bestätigten Qwen-Auftrag.');
+  if(!sameManual(r.manualScope,scope.manualScope)||!r.providerBytes||!same(r.providerBytes,proof))throw fail('Archivbytes entsprechen nicht dem bestätigten Qwen-Auftrag.');
   if(r.archive){const existing=p.assets.filter(a=>a.id===r.archive!.id);if(existing.length!==1||!matchesQwenRoleTake(existing[0],scope,scope.voice)||!same(wavProof(existing[0].url),proof)||existing[0].studioDelivery?.runId!==run.id||(await historicalRole(existing[0],p))?.signature!==signature)throw fail('Archivierte Rolle wurde verändert.');return existing[0];}
-  if(p.assets.some(a=>matchesQwenRoleTake(a,scope,scope.voice)))throw fail('Rollenaufnahme bereits vorhanden. Keine Überschreibung.');
-  asset.studioDelivery={kind:'studio-model-v1',runId:run.id,projectId:p.id,projectVersion:run.execution!.projectVersion,projectUpdatedAt:run.execution!.projectUpdatedAt,sha256:proof.sha256};
+  if(p.assets.some(a=>a.id===asset.id||(typeof a.studioDelivery?.runId==='string'&&a.studioDelivery.runId.startsWith('role-'+signature+'-'))||(!scope.manualScope&&a.studioDelivery?.manualScope===undefined&&matchesQwenRoleTake(a,scope,scope.voice))))throw fail('Rollenaufnahme bereits vorhanden. Keine Überschreibung.');
+  asset.studioDelivery={kind:'studio-model-v1',runId:run.id,projectId:p.id,projectVersion:run.execution!.projectVersion,projectUpdatedAt:run.execution!.projectUpdatedAt,sha256:proof.sha256,...(scope.manualScope&&{manualScope:scope.manualScope})};
   state.automationRuns=state.automationRuns.map(a=>a===run?{...advance(run,{...r,archive:{id:asset.id,...proof}}),status:'abgeschlossen',finishedAt:now,steps:run.steps.map(s=>({...s,status:'erfolgreich'}))}:a);
   return undefined;
 }
 export { QWEN_ROLE_MODEL };
+
+/** The normal revisioned project update owns scene links and snapshots. A
+ * manual take may be restored or explicitly selected, but never silently
+ * attached to a different authored slot or over a newer project revision. */
+export async function assertProjectManualRoleBindings(project:StudioProject,scenes:FilmScene[],assets:ProjectAsset[],revisionConfirmed:boolean){
+  for(const scene of scenes)for(const [turnIndex,turn] of (scene.speechTurns??[]).entries()){
+    if(!turn.audioAssetId)continue;
+    const candidates=assets.filter(a=>a.id===turn.audioAssetId);
+    if(!candidates.some(a=>a.studioDelivery?.manualScope!==undefined))continue;
+    const previous=project.scenes.filter(s=>s.id===scene.id);
+    if(scenes.filter(s=>s.id===scene.id).length!==1||candidates.length!==1||!resolveLinkedRoleTake(assets,turn))throw fail('Manuelle Rollenaufnahme nicht eindeutig.');
+    const old=previous.length===1?previous[0].speechTurns?.[turnIndex]:undefined;
+    if(old?.audioAssetId!==turn.audioAssetId&&!revisionConfirmed)throw fail('Manuelle Rollenbindung benötigt die aktuelle Projektrevision.');
+    try{await assertDurableRoleTake(candidates[0],turn,{projectId:project.id,sceneId:scene.id,turnIndex});}
+    catch(e){throw fail(e instanceof Error?e.message:'Manueller Qwen-Nachweis ungültig.');}
+  }
+}

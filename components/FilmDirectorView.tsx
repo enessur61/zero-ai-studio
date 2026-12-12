@@ -1,4 +1,4 @@
-import { directorRoleSignature,roleDigest,type DirectorRoleScope,type DurableDirectorRole } from '../lib/directorRoleScope.ts';
+import { assertDurableRoleTake,directorRoleSignature,roleDigest,type DirectorRoleScope,type DurableDirectorRole } from '../lib/directorRoleScope.ts';
 import { requireClipByteIdentity, sameClipByteIdentity, ProjectVideoIntegrityError, ProjectVideoCorruptPayloadError, type ClipByteIdentity } from '../lib/projectVideoDecodeSource.ts';
 import { captureContinuationFrame } from '../lib/sceneClipContinuity.ts';
 import { prepareDeferredDirectorImages } from '../lib/deferredDirectorImages.ts';
@@ -1397,7 +1397,8 @@ export function FilmDirectorView({
             selectedVoice !== 'gemini' && (scene.speechTurns.length > 1 || scene.speechTurns.some(turn => turn.speakerId !== 'narrator'))
               ? turn => turn.speakerId === 'narrator' ? narratorDirectionForLine(productionGenre, scene, turn.text) : actorDirectionForLine(scene, turn.text)
               : undefined, balanceNewRoleMixes && selectedVoice !== 'gemini',
-            balanceNewRoleMixes && selectedVoice !== 'gemini');
+            balanceNewRoleMixes && selectedVoice !== 'gemini',
+            checkpointProject&&{projectId:checkpointProject.id,sceneId:scene.id});
         } : undefined,
         voiceWorkKey: useVoice ? scene => narratorWorkIdentity(selectedVoice, narratorDirectionForScene(productionGenre, scene), {
           automaticDevice: !resumeProjectId && !localFinish && autoVoice, alternate: usePiperAlternate, localRoleFallback,
@@ -1956,11 +1957,10 @@ export function FilmDirectorView({
       let project = current;
       if (typeof selected !== 'string' && 'qwenVoice' in selected) {
         const voice = selected.qwenVoice;
-        const journal = await createRoleJobJournal(current.id, turn.speakerId, turn.text, voice, undefined,
-          { sceneId, turnIndex, previousAssetId: turn.audioAssetId ?? '' }, turn.performance);
+        const manualScope={sceneId,turnIndex,previousAssetId:turn.audioAssetId??''};
+        const journal = await createRoleJobJournal(current.id, turn.speakerId, turn.text, voice, undefined,manualScope,turn.performance);
         const saved = await withDirectorClipJobLock(journal.key, async () => {
           signal.throwIfAborted();
-          const pending = journal.read();
           const latest = await projectService.get(current.id, signal);
           signal.throwIfAborted();
           const latestTurn = latest.scenes.find(scene => scene.id === sceneId)?.speechTurns?.[turnIndex];
@@ -1968,25 +1968,37 @@ export function FilmDirectorView({
               latestTurn.audioAssetId !== turn.audioAssetId || latestTurn.performance !== turn.performance) {
             throw new Error('Rollen-Zeile wurde geändert. Episode neu öffnen.');
           }
+          const scope:DirectorRoleScope={projectId:latest.id,projectVersion:latest.version,projectUpdatedAt:latest.updatedAt,speakerId:turn.speakerId,text:turn.text,voice,performance:turn.performance,manualScope};
+          const roleStatus=await apiRequest<{jobs:unknown;projectRevision:unknown}>(`/api/projects/${encodeURIComponent(latest.id)}/role-jobs`,{signal,cache:'no-store'});
+          assertClipArchiveRevision({id:latest.id,ownerId:latest.ownerId,version:latest.version,updatedAt:latest.updatedAt},roleStatus.projectRevision);
+          if(!Array.isArray(roleStatus.jobs)||roleStatus.jobs.length>220)throw new Error('Dauerhaftes Qwen-Journal ungültig.');
+          const signature=await directorRoleSignature(scope),matches=roleStatus.jobs.filter(entry=>entry?.signature===signature);
+          if(matches.length>1)throw new Error('Dauerhaftes Qwen-Journal mehrdeutig.');
+          if(matches.length===1)journal.restore(matches[0]);
+          const pending=journal.read();
+          if(pending?.durable&&!matches.length)throw new Error('Dauerhafter Qwen-Auftrag nicht mehr bestätigt. Keine Neuerzeugung.');
           if (pending?.archived) {
             const asset = latest.assets.find(asset => asset.id === pending.assetId && matchesQwenRoleTake(asset, turn, voice));
             if (!asset) throw new Error('Archivierte Rollenaufnahme nicht bestätigt. Kein neuer Auftrag gestartet.');
             await journal.verifyDataUrl(asset.url,signal);
+            await assertDurableRoleTake(asset,turn,{projectId:latest.id,sceneId,turnIndex},signal);
             return { asset, project: latest };
           }
           if (latest.assets.length >= 200) throw new Error('Projekt-Assetlimit erreicht.');
           const label = qwenRoleLabel(turn.speakerId, voice, turn.performance);
-          const audio = await generateQwenGermanTake(spokenQwenText(turn.text), voice, signal, fetch, journal, turn.performance);
+          const audio = await generateQwenGermanTake(spokenQwenText(turn.text), voice, signal, fetch, journal, turn.performance,scope);
           const url = await audioFileDataUrl(audio, signal);
           await journal.verifyDataUrl(url,signal);
           signal.throwIfAborted();
           const saved = await apiRequest<{ asset: ProjectAsset; project: StudioProject }>(
             `/api/projects/${encodeURIComponent(current.id)}/assets`,
             { method: 'POST', signal, body: JSON.stringify({ type: 'audio', title: `${label} · ${turn.text.slice(0, 60)}`,
-              url, modelId: QWEN_ROLE_MODEL, sourceText: turn.text, voiceLabel: label }) });
+              url, modelId: QWEN_ROLE_MODEL, sourceText: turn.text, voiceLabel: label,...(journal.read()?.durable&&{directorRole:scope}) }) });
           const confirmed = saved.project.id === current.id && saved.project.assets.find(asset =>
             asset.id === saved.asset.id && asset.url === url && matchesQwenRoleTake(asset, turn, voice));
           if (!confirmed) throw new Error('Rollenaufnahme wurde nicht im Projekt bestätigt.');
+          if(journal.read()?.durable&&confirmed.studioDelivery?.manualScope===undefined)throw new Error('Dauerhafter Rollenbeleg fehlt.');
+          await assertDurableRoleTake(confirmed,turn,{projectId:latest.id,sceneId,turnIndex},signal);
           journal.archived(confirmed.id);
           return { asset: confirmed, project: saved.project };
         }, signal);
@@ -2013,8 +2025,10 @@ export function FilmDirectorView({
         onProjectUpdated(updated);
       }
       if (assetId && !project.assets.some(asset => linkedRoleTakeMatches(asset, { ...turn, audioAssetId: assetId }))) throw new Error('Die Rollenaufnahme ist nicht verfügbar oder passt nicht zur Rolle und Zeile.');
+      const linkedAsset=project.assets.find(asset=>asset.id===assetId);
+      if(linkedAsset)await assertDurableRoleTake(linkedAsset,turn,{projectId:project.id,sceneId,turnIndex},signal);
       const currentTurn = project.scenes.find(scene => scene.id === sceneId)?.speechTurns?.[turnIndex];
-      if (!currentTurn || currentTurn.speakerId !== turn.speakerId || currentTurn.text !== turn.text || currentTurn.audioAssetId !== turn.audioAssetId) {
+      if (!currentTurn || currentTurn.speakerId !== turn.speakerId || currentTurn.text !== turn.text || currentTurn.audioAssetId !== turn.audioAssetId || currentTurn.performance !== turn.performance) {
         throw new Error('Die Rollen-Zeile wurde zwischenzeitlich geändert. Bitte ordne die gespeicherte Aufnahme erneut zu.');
       }
       const scenes = project.scenes.map(scene => scene.id === sceneId ? {
@@ -2022,7 +2036,7 @@ export function FilmDirectorView({
         speechTurns: scene.speechTurns?.map((item, index) => index === turnIndex ? { ...item, audioAssetId: assetId || undefined } : item),
       } : scene);
       if (!isCurrent()) return;
-      const updated = await projectService.update(current.id, { scenes, status: 'In Produktion' }, project.version);
+      const updated = await projectService.update(current.id, { scenes, status: 'In Produktion',expectedUpdatedAt:project.updatedAt }, project.version);
       if (isCurrent()) onProjectUpdated(updated);
     } catch (error) {
       if (isCurrent()) setError(error instanceof Error ? error.message : 'Rollenaufnahme konnte nicht zugeordnet werden.');
@@ -2682,13 +2696,13 @@ export function FilmDirectorView({
                               disabled={savingRoleTake || directing} onChange={event => void saveRoleTake(sc.id, index, event.target.value)}
                               className="w-full min-h-[44px] rounded-lg bg-[#11151E] px-2 text-xs text-white">
                               <option value="">{turn.geminiVoice ? 'Gemini-Stimme verwenden' : turn.speakerId === 'narrator' ? 'Erzähler automatisch vertonen' : 'Rollenaufnahme auswählen'}</option>
-                              {(activeProject.assets ?? []).filter(asset => asset.type === 'audio' && (asset.id === turn.audioAssetId || linkedRoleTakeMatches(asset, { ...turn, audioAssetId: asset.id }))).map(asset => (
+                              {(activeProject.assets ?? []).filter(asset => asset.type === 'audio' && (asset.id === turn.audioAssetId || ((asset.studioDelivery?.manualScope===undefined||(asset.studioDelivery.projectId===activeProject.id&&asset.studioDelivery.manualScope?.sceneId===sc.id&&asset.studioDelivery.manualScope?.turnIndex===index))&&linkedRoleTakeMatches(asset, { ...turn, audioAssetId: asset.id })))).map(asset => (
                                 <option key={asset.id} value={asset.id} disabled={!linkedRoleTakeMatches(asset, { ...turn, audioAssetId: asset.id })}>{asset.title}{!linkedRoleTakeMatches(asset, { ...turn, audioAssetId: asset.id }) ? ' · passt nicht mehr' : ''}</option>
                               ))}
                             </select>
                             <details>
                               <summary className="min-h-[34px] py-2 text-xs text-blue-200">Rollenzeile kostenlos mit Qwen erzeugen</summary>
-                              <p className="text-xs text-slate-400">Der Text dieser Zeile geht an den öffentlichen Hugging-Face-Space. Das kostenlose Kontingent ist begrenzt. Ein unterbrochener bestätigter Auftrag wird beim erneuten Antippen derselben Stimme fortgesetzt.</p>
+                              <p className="text-xs text-slate-400">Der Text dieser Zeile geht an den öffentlichen Hugging-Face-Space. Das kostenlose Kontingent ist begrenzt. Eine gespeicherte Rollenstimme bleibt verbindlich. Ein unterbrochener bestätigter Auftrag wird beim erneuten Antippen derselben Stimme fortgesetzt; der bisherige Take bleibt erhalten.</p>
                               <div className="flex flex-wrap gap-2">
                                 {(['Vivian', 'Ryan'] as const).map(voice => (
                                   <button key={voice} type="button" disabled={savingRoleTake || savingGeminiVoice || directing}

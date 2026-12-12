@@ -1,3 +1,4 @@
+import { assertDurableRoleTake } from './directorRoleScope.ts';
 import { castMixSpans, castAudioDigest, readCastTimeline } from './castTimeline.mjs';
 import { hasAudioDataUrl } from '../src/zero/core/mediaContracts.ts';
 import { mixVoiceTake } from './voicePerformance.ts';
@@ -79,18 +80,21 @@ export async function renderFilmCast(
   performanceDirection?: (turn: FilmSpeechTurn) => NarratorDirection | undefined,
   balanceRoles = false,
   compactDialogue = false,
+  roleContext?: {projectId:string;sceneId:string},
 ) {
   signal?.throwIfAborted();
   if (!Array.isArray(turns) || !turns.length || turns.length > 12 || Array.from(turns).some(turn => !turn ||
     typeof turn.speakerId !== 'string' || !/^[\w-]{1,100}$/u.test(turn.speakerId) || typeof turn.text !== 'string' || !turn.text.trim() ||
     (turn.performance !== undefined && !isNarratorDirection(turn.performance)))) throw new Error('Ungültige Sprecherrollen.');
-  const sources = turns.map(turn => {
-    if (canSynthesizeUnboundTurn(turn, Boolean(synthesizeRole), localRoleFallback)) return undefined;
+  const sources: (string|undefined)[] = [];
+  for(const [turnIndex,turn] of turns.entries()){
+    if (canSynthesizeUnboundTurn(turn, Boolean(synthesizeRole), localRoleFallback)) { sources.push(undefined); continue; }
     if (!assets.some(item => item.id === turn.audioAssetId && item.type === 'audio')) throw new Error(`Aufnahme fehlt für ${speakerLabel(turn.speakerId)}: „${turn.text.slice(0, 65)}“.`);
     const asset = resolveLinkedRoleTake(assets, turn);
     if (!asset) throw new Error(`Aufnahme passt nicht zur Rolle oder zum Text von ${speakerLabel(turn.speakerId)}. Bitte die passende Aufnahme zuordnen.`);
-    return asset.url;
-  });
+    await assertDurableRoleTake(asset,turn,roleContext&&{...roleContext,turnIndex},signal);
+    sources.push(asset.url);
+  }
   const clips: Float32Array[] = new Array(turns.length);
   const directions = turns.map(turn => turn.performance ?? performanceDirection?.(turn));
   const gaps = turns.map((turn, index) => index

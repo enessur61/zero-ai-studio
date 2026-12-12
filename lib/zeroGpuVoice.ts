@@ -1,4 +1,4 @@
-import type { DirectorRoleScope } from './directorRoleScope.ts';
+import { assertDurableRoleTake, type DirectorRoleScope } from './directorRoleScope.ts';
 import { sameSceneVoice } from '../src/zero/compiler/persistedSceneContract.ts';
 import { CAST_VOICE_MODEL, castSpeechSignature, sceneSpeechText } from './sceneSpeech.ts';
 import { QWEN_ROLE_MAX_CHARS, hasAudioDataUrl } from '../src/zero/core/mediaContracts.ts';
@@ -154,6 +154,10 @@ export async function prepareQwenCast<P extends RoleProject>(
   let count = 0;
   // Validate the persisted signature before deriving new performance cues.
   // A saved mix may predate automatic directions or individual take archives.
+  for(const scene of project.scenes)for(const [turnIndex,turn] of (scene.speechTurns??[]).entries()){
+    const take=resolveLinkedRoleTake(project.assets,turn);
+    if(take)await assertDurableRoleTake(take,turn,{projectId:project.id,sceneId:scene.id,turnIndex},signal);
+  }
   const retainedMixes = new Map<string, RoleProject['scenes'][number]>();
   if(io.validateCompletedMix)for(const scene of project.scenes){
     signal?.throwIfAborted();
@@ -222,7 +226,10 @@ export async function prepareQwenCast<P extends RoleProject>(
     // byte receipt is available, a mismatching take must not authorize reuse.
     let available=false;try{available=Boolean(globalThis.localStorage);}catch{/* legacy archive reuse without storage */}
     const voice=isQwenRoleTake(take)?qwenVoiceForRole(take,turn.speakerId):undefined;
-    if(journaled&&available&&voice){const journal=await journalFor(turn,voice);await journal?.verifyDataUrl(take.url,signal);}
+    // Check an unlinked, automatically selected receipt as well as explicit
+    // links. Manual receipts were already checked with their exact slot above.
+    if(take.studioDelivery?.manualScope===undefined)await assertDurableRoleTake(take,turn,undefined,signal);
+    if(journaled&&available&&voice&&take.studioDelivery?.manualScope===undefined&&(!(typeof take.studioDelivery?.runId==='string'&&take.studioDelivery.runId.startsWith('role-'))||take.studioDelivery.projectId===project.id)){const journal=await journalFor(turn,voice);await journal?.verifyDataUrl(take.url,signal);}
 
     if (!io.validateArchivedTake) return;
     const inline = hasAudioDataUrl(take.url);

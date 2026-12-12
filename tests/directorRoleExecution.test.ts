@@ -2,10 +2,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import type { AutomationRun,StudioProject,ProjectAsset } from '../src/types/zero.ts';
-import { executeDirectorRole,listDirectorRoleRuns,completeDirectorRoleAsset } from '../server/directorRoleExecution.ts';
+import { executeDirectorRole,listDirectorRoleRuns,completeDirectorRoleAsset,assertProjectManualRoleBindings } from '../server/directorRoleExecution.ts';
 import { DirectorClipConflict } from '../server/directorClipExecution.ts';
 import { ZeroGpuProxyError,type ZeroGpuProxyInput } from '../server/zeroGpuQuota.ts';
-import { QWEN_ROLE_CALL,QWEN_ROLE_ORIGIN,directorRoleSignature,type DirectorRoleScope } from '../lib/directorRoleScope.ts';
+import { QWEN_ROLE_CALL,QWEN_ROLE_ORIGIN,directorRoleSignature,readDirectorRoleScope,assertDurableRoleTake,type DirectorRoleScope } from '../lib/directorRoleScope.ts';
 import { QWEN_ROLE_MODEL,generateQwenGermanTake,prepareQwenCast } from '../lib/zeroGpuVoice.ts';
 import { NARRATOR_DIRECTIONS } from '../lib/narratorDirection.ts';
 import { createRoleJobJournal } from '../src/zero/memory/roleJobJournal.ts';
@@ -124,4 +124,94 @@ test('Qwen shares the existing global and owner model claim caps',async()=>{
   const f=fixture();f.mutate(s=>{for(let i=0;i<count;i++)s.automationRuns.push({id:'busy-'+i,goal:'busy',status:'läuft',createdAt:now,steps:[],execution:{kind:'studio-model-v1',ownerId:owner,projectId:'other',projectVersion:1,projectUpdatedAt:now}});});
   await assert.rejects(executeDirectorRole('owner',scope,call,f.ports,active()),status(429));assert.equal(f.calls,0);assert.equal(f.state.automationRuns.length,count);
  }
+});
+
+
+// A manual retake is a separate exact slot, not a second automatic take.
+const manual:DirectorRoleScope={...scope,manualScope:{sceneId:'s',turnIndex:0,previousAssetId:'asset-old'}};
+function manualFixture(){const f=fixture();f.mutate(s=>{s.projects[0].assets=[{...asset(),id:'asset-old'}];s.projects[0].scenes[0].speechTurns![0].audioAssetId='asset-old';});return f;}
+async function manualReceived(f=manualFixture()){
+ await executeDirectorRole('owner',manual,call,f.ports,active());
+ await (await executeDirectorRole('owner',manual,event,{...f.ports,invoke:async()=>result()},active())).text();
+ await (await executeDirectorRole('owner',manual,file,{...f.ports,invoke:async()=>new Response(wave)},active())).arrayBuffer();return f;
+}
+async function archiveManual(f:ReturnType<typeof manualFixture>){const s=await f.ports.load(),take=asset();await completeDirectorRoleAsset(s,'owner',manual,take,now);s.projects[0].assets.unshift(take);s.projects[0].updatedAt='2026-12-12T12:01:00Z';await f.ports.save(s);return take;}
+
+test('manual identity exactly matches the existing browser key; predecessor, slot and automatic keys are distinct',async()=>{
+ const journal=await createRoleJobJournal('p','mara',turn.text,'Vivian',storage(),manual.manualScope,turn.performance);
+ assert.equal(journal.key,'zero:role-job:v1:'+await directorRoleSignature(manual));
+ assert.notEqual(await directorRoleSignature(manual),await directorRoleSignature(scope));
+ for(const changed of [{sceneId:'other'},{turnIndex:1},{previousAssetId:'other'}])assert.notEqual(await directorRoleSignature(manual),await directorRoleSignature({...manual,manualScope:{...manual.manualScope!,...changed}}));
+ for(const bad of [null,{sceneId:'s',turnIndex:-1,previousAssetId:''},{sceneId:'s',turnIndex:12,previousAssetId:''},{sceneId:'s',turnIndex:0,previousAssetId:'bad id'}])assert.equal(readDirectorRoleScope({...manual,manualScope:bad}),undefined);
+});
+test('manual replacement requires the exact slot, revision, predecessor and pinned voice before provider dispatch',async()=>{
+ const f=manualFixture();
+ for(const changed of [{sceneId:'other'},{turnIndex:1},{previousAssetId:''}])await assert.rejects(executeDirectorRole('owner',{...manual,manualScope:{...manual.manualScope!,...changed}},call,f.ports,active()),status(409));
+ await assert.rejects(executeDirectorRole('foreign',manual,call,f.ports,active()),status(404));
+ await assert.rejects(executeDirectorRole('owner',{...manual,projectUpdatedAt:'2026-12-12T11:00:00Z'},call,f.ports,active()),status(409));
+ const wrongVoice={...call,bodyBase64:Buffer.from(JSON.stringify({data:[turn.text,'German','Ryan',NARRATOR_DIRECTIONS['actor-quiet'].style,'0.6B']})).toString('base64')};
+ await assert.rejects(executeDirectorRole('owner',{...manual,voice:'Ryan'},wrongVoice,f.ports,active()),status(409));
+ f.mutate(s=>{s.projects[0].directorInput!.offlineOnly=true;});await assert.rejects(executeDirectorRole('owner',manual,call,f.ports,active()),status(409));
+ assert.equal(f.calls,0);assert.equal(f.state.automationRuns.length,0);
+});
+test('manual retake allows an existing original and concurrent attempts reserve exactly one provider call',async()=>{
+ const f=manualFixture();const results=await Promise.allSettled([executeDirectorRole('owner',manual,call,f.ports,active()),executeDirectorRole('owner',manual,call,f.ports,active())]);
+ assert.equal(results.filter(r=>r.status==='fulfilled').length,1);assert.equal(f.calls,1);assert.equal(f.state.projects[0].assets[0].id,'asset-old');
+ await assert.rejects(executeDirectorRole('owner',scope,call,f.ports,active()),status(409));
+ // A changed predecessor, even at the same project revision, cannot consume the old provider result.
+ f.mutate(s=>{s.projects[0].scenes[0].speechTurns![0].audioAssetId=undefined;});
+ let reads=0;await assert.rejects(executeDirectorRole('owner',manual,event,{...f.ports,invoke:async()=>{reads++;return result();}},active()),status(409));assert.equal(reads,0);
+});
+test('manual accepted job survives an empty browser journal and lost archive response without duplicate synthesis',async()=>{
+ const f=manualFixture();await executeDirectorRole('owner',manual,call,f.ports,active());
+ const journal=await createRoleJobJournal('p','mara',turn.text,'Vivian',storage(),manual.manualScope,turn.performance);
+ journal.restore((await listDirectorRoleRuns(f.state,'owner','p')).jobs[0]);const trace:string[]=[];
+ const fetcher:typeof fetch=async(_input,init)=>{const wire=JSON.parse(String(init?.body)) as ZeroGpuProxyInput&{directorRole:DirectorRoleScope};trace.push(wire.method+' '+wire.target);assert.deepEqual(wire.directorRole,manual);return executeDirectorRole('owner',wire.directorRole,wire,{...f.ports,invoke:async()=>wire.target===event.target?result():new Response(wave)},active());};
+ assert.deepEqual(Buffer.from(await (await generateQwenGermanTake(turn.text,'Vivian',undefined,fetcher,journal,turn.performance,manual)).arrayBuffer()),wave);
+ assert.deepEqual(trace,['GET '+event.target,'GET '+file.target]);assert.equal(f.calls,1);
+ const take=await archiveManual(f),p=f.state.projects[0];assert.deepEqual(p.assets.map(a=>a.id),['asset-a','asset-old']);assert.equal(p.scenes[0].speechTurns![0].audioAssetId,'asset-old');assert.deepEqual(take.studioDelivery?.manualScope,manual.manualScope);
+ const restored=await createRoleJobJournal('p','mara',turn.text,'Vivian',storage(),manual.manualScope,turn.performance);restored.restore((await listDirectorRoleRuns(f.state,'owner','p')).jobs[0]);assert.equal(restored.read()?.assetId,take.id);await restored.verifyDataUrl(take.url);
+ const currentScope={...manual,projectUpdatedAt:p.updatedAt};const retry=await completeDirectorRoleAsset(await f.ports.load(),'owner',currentScope,asset(),now);assert.equal(retry?.id,take.id);
+ f.mutate(s=>{for(let i=0;i<30;i++)s.automationRuns=appendAutomationRun(s.automationRuns,{id:'old-'+i,goal:'old',status:'abgeschlossen',steps:[],createdAt:now});});assert.equal(f.state.automationRuns.some(r=>r.execution?.directorRole),false);
+ assert.equal((await listDirectorRoleRuns(f.state,'owner','p')).jobs[0].assetId,take.id);await assert.rejects(executeDirectorRole('owner',currentScope,call,f.ports,active()),status(409));assert.equal(f.calls,1);
+});
+test('manual result binds only to its original scene slot and original bytes; normal revisioned link preserves both assets',async()=>{
+ const f=await manualReceived(),take=await archiveManual(f),p=f.state.projects[0];const next=structuredClone(p.scenes);next[0].speechTurns![0].audioAssetId=take.id;
+ await assert.rejects(assertProjectManualRoleBindings(p,next,p.assets,false),status(409));await assertProjectManualRoleBindings(p,next,p.assets,true);
+ await assert.rejects(assertProjectManualRoleBindings(p,[{...next[0],id:'other'}],p.assets,true),status(409));
+ const shifted=structuredClone(next);shifted[0].speechTurns!.unshift({speakerId:'narrator',text:'Einleitung.'});await assert.rejects(assertProjectManualRoleBindings(p,shifted,p.assets,true),status(409));
+ const changed=Buffer.from(wave);changed.writeInt16LE(200,44);await assert.rejects(assertProjectManualRoleBindings(p,next,[{...take,url:asset(changed).url},p.assets[1]],true),status(409));
+ await assert.rejects(assertDurableRoleTake(take,turn,undefined),/Szenenrolle/);
+ const tampered={...take,studioDelivery:{...take.studioDelivery!,manualScope:{...manual.manualScope!,previousAssetId:'other'}}};await assert.rejects(assertDurableRoleTake(tampered,turn,{projectId:p.id,sceneId:'s',turnIndex:0}),/Nachweis/);
+ const identity=await import('../src/zero/memory/roleTakeIdentity.ts');assert.equal(identity.findUniqueQwenRoleTake([take],turn,'Vivian'),undefined);assert.equal(identity.findUniqueQwenRoleTake(p.assets,turn,'Vivian')?.id,'asset-old');
+});
+test('linked manual bytes reach the existing role mixer and isolated actor timeline, not a replacement synthesis',async t=>{
+ const f=await manualReceived(),take=await archiveManual(f),p=f.state.projects[0];const turns=[{...turn,audioAssetId:take.id},{speakerId:'narrator',text:'Es ist Nacht.'}];
+ const {renderFilmCast}=await import('../lib/filmCastAudio.ts');const {verifyCastTimeline}=await import('../lib/castTimeline.mjs');const {actorReferenceRanges,writeActorReferenceTrack}=await import('../lib/actorReferenceTrack.ts');
+ const previous=Object.getOwnPropertyDescriptor(globalThis,'FileReader');Object.defineProperty(globalThis,'FileReader',{configurable:true,value:class{result='';onload?:()=>void;readAsDataURL(blob:Blob){void blob.arrayBuffer().then(b=>{this.result='data:audio/wav;base64,'+Buffer.from(b).toString('base64');this.onload?.();});}}});t.after(()=>{if(previous)Object.defineProperty(globalThis,'FileReader',previous);else Reflect.deleteProperty(globalThis,'FileReader');});
+ const rate=24000;let mixed:Float32Array|undefined;const wrap=(samples:Float32Array)=>({numberOfChannels:1,sampleRate:rate,length:samples.length,duration:samples.length/rate,getChannelData:()=>samples}) as unknown as AudioBuffer;
+ const ctx={sampleRate:rate,createBuffer:(_n:number,length:number)=>{mixed=new Float32Array(length);return wrap(mixed);}};
+ const decode=async(url:string)=>{if(url==='clip:narrator')return wrap(Float32Array.from({length:2400},(_,i)=>Math.sin(i*.15)*.15));assert.equal(url,take.url);return wrap(Float32Array.from({length:(wave.length-44)/2},(_,i)=>wave.readInt16LE(44+2*i)/32768));};
+ const narrate=async(_text:string,_signal:AbortSignal|undefined,speaker:string)=>{assert.equal(speaker,'narrator');return 'clip:narrator';};
+ await assert.rejects(renderFilmCast(turns,p.assets,ctx,async()=>assert.fail('wrong slot must fail before decoding'),async()=>assert.fail('no inference'),id=>id,undefined,undefined,false,undefined,false,false,{projectId:p.id,sceneId:'wrong'}),/Szenenrolle/);
+ const output=await renderFilmCast(turns,p.assets,ctx,decode,narrate,id=>id,undefined,undefined,false,undefined,false,false,{projectId:p.id,sceneId:'s'});
+ assert.ok(output.castTimeline);const verified=await verifyCastTimeline(output.castTimeline,turns,output.audioDataUrl,wrap(mixed!));assert.ok(verified);assert.deepEqual(verified.spans.map((span:{speakerId:string})=>span.speakerId),['mara','narrator']);
+ const ranges=actorReferenceRanges('mara',verified.spans,mixed!,rate,0,mixed!.length),isolated=new Float32Array(mixed!.length);writeActorReferenceTrack(mixed!,isolated,0,ranges,1);assert.ok(isolated.subarray(0,ranges[0].end).some(v=>v!==0));assert.ok(isolated.subarray(ranges[0].end).every(v=>v===0));
+});
+
+test('automatic series copies retain verified original bytes without becoming a new project provider claim',async()=>{
+ const f=await received(),state=await f.ports.load(),take=asset();await completeDirectorRoleAsset(state,'owner',scope,take,now);
+ state.projects[0].assets.unshift(take);await f.ports.save(state);
+ const continuation:StudioProject={...structuredClone(project),id:'episode-two',assets:[take],scenes:[{...structuredClone(scene),id:'second-scene',speechTurns:[{...turn,audioAssetId:take.id}]}]};
+ // The copied asset is local historical media, even after the original project is removed.
+ const copiedState={projects:[continuation],automationRuns:[]};assert.deepEqual((await listDirectorRoleRuns(copiedState,'owner',continuation.id)).jobs,[]);
+ await assertDurableRoleTake(take,turn,{projectId:continuation.id,sceneId:'second-scene',turnIndex:0});
+ const prepared=await prepareQwenCast(continuation,()=>assert.fail('pinned voice'),{synthesize:async()=>assert.fail('no provider call'),save:async()=>assert.fail('no duplicate asset'),validateArchivedTake:async()=>true},undefined,0,false,true);assert.equal(prepared.scenes[0].speechTurns![0].audioAssetId,take.id);
+ const altered=Buffer.from(wave);altered.writeInt16LE(500,44);continuation.assets=[{...take,url:asset(altered).url}];
+ await assert.rejects(listDirectorRoleRuns(copiedState,'owner',continuation.id),status(409));await assert.rejects(prepareQwenCast(continuation,()=>assert.fail(),{synthesize:async()=>assert.fail(),save:async()=>assert.fail()}),/Archivbytes/);
+});
+test('manual receipt cannot be silently transferred to another episode or converted to an automatic receipt',async()=>{
+ const f=await manualReceived(),take=await archiveManual(f),continuation={...structuredClone(project),id:'episode-two',assets:[take]};
+ await assert.rejects(listDirectorRoleRuns({projects:[continuation],automationRuns:[]},'owner',continuation.id),status(409));
+ const {manualScope:_removed,...receipt}=take.studioDelivery!;await assert.rejects(assertDurableRoleTake({...take,studioDelivery:receipt},turn,undefined),/Nachweis/);
 });

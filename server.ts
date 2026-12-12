@@ -1,4 +1,4 @@
-import { executeDirectorRole, listDirectorRoleRuns, completeDirectorRoleAsset } from './server/directorRoleExecution.ts';
+import { executeDirectorRole, listDirectorRoleRuns, completeDirectorRoleAsset, assertProjectManualRoleBindings } from './server/directorRoleExecution.ts';
 import { DirectorClipConflict, executeDirectorClipSubmission, executeDirectorClipEvent, executeDirectorClipFile, assertDirectorClipArchiveBytes, listDirectorClipRuns, confirmDirectorClipArchive } from './server/directorClipExecution.ts';
 import { readStudioCloudflareJournal, readStudioGeminiSpeechJournal } from './server/studioModelJournal.ts';
 import { executePersistentStudioModel, reconcilePersistentStudioModel } from './server/studioModelExecution.ts';
@@ -3141,7 +3141,7 @@ Die ${batch.count} durationSec-Werte dieses Abschnitts müssen exakt ${batch.dur
         if (ids.size !== 1 || !previous) return spokenTurn;
         const assets = previous.assets ?? [];
         const asset = resolveLinkedRoleTake(assets, { ...spokenTurn, audioAssetId: [...ids][0] });
-        if (!asset || !isSafeProjectAssetUrl(asset.url, 'audio') ||
+        if (!asset || asset.studioDelivery?.manualScope!==undefined || !isSafeProjectAssetUrl(asset.url, 'audio') ||
             (geminiVoice && assets.some(candidate => candidate.url === asset.url && isQwenRoleTake(candidate))) ||
             (qwenVoices.has(speakerId) && assets.some(candidate => candidate.url === asset.url && isQwenRoleTake(candidate) && !matchesQwenRoleTake(candidate, spokenTurn, qwenVoices.get(speakerId)))) ||
             (!reusedRoleAssets.has(asset.id) && reusedRoleBytes + asset.url.length > 4 * 1024 * 1024)) return spokenTurn;
@@ -3551,6 +3551,7 @@ app.put('/api/projects/:id', asyncRoute(async (req, res) => {
       return res.status(409).json({ error: 'Projekt wurde zwischenzeitlich geändert. Bitte aktuelle Version prüfen.', currentVersion: prev.version });
     }
   }
+  if(body.expectedUpdatedAt!==undefined&&(typeof body.expectedUpdatedAt!=='string'||body.expectedUpdatedAt!==prev.updatedAt||body.expectedVersion!==prev.version))return res.status(409).json({error:'Projektstand geändert. Bitte aktuelle Version prüfen.'});
   const voiceSwitch = body.directorVoiceSwitch;
   // A local replacement is an explicit, version-checked action. It cannot
   // be bundled with an edited scene list or silently switch a finished cut.
@@ -3571,6 +3572,10 @@ app.put('/api/projects/:id', asyncRoute(async (req, res) => {
     isLocalVoiceSwitch(voiceSwitch) ? fallbackScenes
       : Array.isArray(body.scenes) ? clampScenesToMaxDuration(body.scenes) : prev.scenes
   );
+  if(Array.isArray(body.scenes)){
+    try{await assertProjectManualRoleBindings(prev,nextScenes,safePreviousAssets,body.expectedVersion===prev.version&&body.expectedUpdatedAt===prev.updatedAt);}
+    catch(error){if(error instanceof DirectorClipConflict)return res.status(error.status).json({error:error.message});throw error;}
+  }
   const safePreviousScenes = sanitizeProjectScenes(prev.scenes);
   const nextTotal = nextScenes.reduce((s, sc) => s + sc.durationSec, 0);
   const nextVersion = prev.version + 1;

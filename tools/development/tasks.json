@@ -792,6 +792,7 @@
         "server/directorClipExecution.ts",
         "tests/directorClipExecution.test.ts",
         "lib/directorRoleScope.ts",
+        "lib/services/types.ts",
         "server/directorRoleExecution.ts",
         "tests/directorRoleExecution.test.ts"
       ],

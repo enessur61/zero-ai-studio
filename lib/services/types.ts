@@ -38,7 +38,7 @@ export type UpdateProjectInput = Partial<Pick<
   StudioProject,
   'title' | 'logline' | 'genre' | 'targetDurationSec' | 'concept' |
   'story' | 'screenplay' | 'characterIds' | 'scenes' | 'status'
->>;
+>> & { expectedUpdatedAt?:string };
 
 export interface ProjectService {
   list(signal?: AbortSignal): Promise<StudioProject[]>;

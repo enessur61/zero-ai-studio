@@ -196,7 +196,7 @@ export interface ProjectAsset {
   /** Display label for the exact voice used to render this asset. */
   voiceLabel?: string;
   /** Historical server-side delivery receipt, never an authorization grant. */
-  studioDelivery?: Omit<StudioDeliveryOrigin, 'projectTitle'> & { kind: StudioDeliverySummary['kind']; sha256: string };
+  studioDelivery?: Omit<StudioDeliveryOrigin, 'projectTitle'> & { kind: StudioDeliverySummary['kind']; sha256: string; manualScope?: import('../../lib/directorRoleScope.ts').DirectorManualRoleScope };
   durationSec?: number;
   createdAt: string;
 }
@@ -334,6 +334,7 @@ export interface AutomationRun {
     /** Server-owned Qwen role dispatch in the existing model journal. */
     directorRole?: {
       signature: string; lineSignature: string; requestDigest: string;
+      manualScope?: import('../../lib/directorRoleScope.ts').DirectorManualRoleScope;
       eventId?: string; resultPath?: string; resultUrlDigest?: string;
       providerBytes?: import('../../lib/directorRoleScope.ts').DirectorRoleProof;
       archive?: { id: string; sha256: string; sizeBytes: number };
