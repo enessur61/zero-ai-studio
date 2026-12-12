@@ -1,4 +1,5 @@
-import { executePersistentStudioModel } from './server/studioModelExecution.ts';
+import { readStudioCloudflareJournal } from './server/studioModelJournal.ts';
+import { executePersistentStudioModel, reconcilePersistentStudioModel } from './server/studioModelExecution.ts';
 import { createStudioModelAdapters } from './server/studioModelAdapters.ts';
 import { isModelJob, presentModelJob } from './src/zero/kernel/projectModelJob.ts';
 import { ownsSeries } from './server/continuityOwnership.ts';
@@ -64,7 +65,7 @@ import { confirmAutomationRun, createAutomationRun } from './server/automationPl
 import { appendAutomationRun, cancelStudioRun, createProjectReviewScheduler, isPendingProjectReview, prepareProjectReview, presentStudioAssets, projectResearchScope, currentResearchBatchArtifact, presentResearchBatch, currentProjectResearchArtifact, presentProjectResearch, listVerifiedStudioDeliveries, verifiedStudioDelivery, listStudioWorkspaceTasks, controlStudioWorkspaceTask, presentAdaptiveSceneSound, presentStudioScore, presentStudioCreative, type ProjectResearchScope } from './src/zero/kernel/projectReviewScheduler.ts';
 import { isCreativeDeliveryKind, projectCreativeCommand } from './src/zero/studio/projectTextDelivery.ts';
 import { isStudioWorkflowKind } from './src/zero/compiler/projectReviewWorkflow.ts';
-import { adoptStudioDeliveryAudio } from './server/studioDeliveryAsset.ts';
+import { adoptStudioDeliveryAudio, adoptStudioDeliveryImage } from './server/studioDeliveryAsset.ts';
 import { knowledgeTopicConflicts, projectResearchBatchQuery, projectResearchQuery, rankKnowledge, researchProjectMemory } from './src/zero/memory/lexicalSearch.ts';
 import { isCurrentKnowledgeReport, knowledgeVersion, knowledgeView, ownsKnowledge, projectKnowledge, readKnowledgeInput, reusableBrainHistory, reviseKnowledge } from './src/zero/memory/knowledgeAccess.ts';
 import { ensureProjectDeletionIdempotencySchema, isProjectDeletionIdempotentRetry, recordProjectDeletionIdempotency } from './server/projectDeletionIdempotency.ts';
@@ -91,7 +92,7 @@ import {
   runAllModelTests,
   runLiveModelTest,
 } from './server/adapters.ts';
-import { analyzeCloudflareImage, generateCloudflareText, isCloudflareWorkersAiConfigured, transcribeCloudflareAudio } from './server/cloudflareWorkersAi.ts';
+import { analyzeCloudflareImage, generateCloudflareText, generateCloudflareImage, isCloudflareWorkersAiConfigured, transcribeCloudflareAudio } from './server/cloudflareWorkersAi.ts';
 import { isCloudflareWorkersAiAllowed } from './server/cloudflareBudgetGate.ts';
 import {
   verifyCoreMLAdapterPackage,
@@ -4283,6 +4284,22 @@ app.post('/api/automation/:id/control', asyncRoute(async (req, res) => {
   res.status(action === 'cancel' ? 200 : 202).json({ runId: controlled.runId, tasks: listStudioWorkspaceTasks(db, principal.id) });
 }));
 
+// Explicit journal check, no provider dispatch and no automatic retry.
+app.post('/api/automation/:id/reconcile-model', asyncRoute(async (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  const principal = getZeroPrincipal(res.locals);
+  if (!principal) return res.status(401).json({ error: 'Anmeldung erforderlich.' });
+  if (!process.env.DATABASE_URL) return res.status(503).json({ error: 'Providerjournal nicht verfügbar.' });
+  const result = await reconcilePersistentStudioModel<Awaited<ReturnType<typeof loadDb>>>(principal.id, req.params.id, {
+    load: loadDb, save: saveDb, isConflict: error => error instanceof PersistentStateConflictError,
+    lookup: (input, modelId, ownerId, runId) => readStudioCloudflareJournal(input, modelId, ownerId, runId,
+      process.env.CLOUDFLARE_ACCOUNT_ID, (sql, values) => getPostgresPool().query<{ status: unknown }>(sql, values)),
+    now: () => new Date().toISOString(),
+  });
+  if ('error' in result) return res.status(result.status).json({ error: result.error });
+  res.status(result.status).json({ journal: result.journal, tasks: listStudioWorkspaceTasks(result.state, principal.id) });
+}));
+
 app.get('/api/automation/deliveries', asyncRoute(async (_req, res) => {
   res.set('Cache-Control', 'no-store');
   const principal = getZeroPrincipal(res.locals);
@@ -4306,15 +4323,16 @@ app.get('/api/automation/:id/delivery', asyncRoute(async (req, res) => {
   res.json({ delivery });
 }));
 
-// Explicitly copy a current verified WAV into an owned project. No client
-// supplied audio bytes, no external model, no mutation of the source run.
-app.post('/api/automation/:id/accept-audio', asyncRoute(async (req, res) => {
+// Explicitly copy verified WAV/JPEG bytes into an owned project. No client
+// supplied media bytes, external model, or mutation of the source run.
+app.post(['/api/automation/:id/accept-audio', '/api/automation/:id/accept-image'], asyncRoute(async (req, res) => {
   res.set('Cache-Control', 'no-store');
   const principal = getZeroPrincipal(res.locals);
   if (!principal) return res.status(401).json({ error: 'Anmeldung erforderlich.' });
   if (!process.env.DATABASE_URL) return res.status(503).json({ error: 'Dauerhafte Medienübernahme benötigt PostgreSQL.' });
   const db = await loadDb();
-  const result = await adoptStudioDeliveryAudio(db, principal.id, req.params.id, req.body, `asset-${randomUUID()}`, new Date().toISOString());
+  const adopt = /\/accept-image\/?$/u.test(req.path) ? adoptStudioDeliveryImage : adoptStudioDeliveryAudio;
+  const result = await adopt(db, principal.id, req.params.id, req.body, `asset-${randomUUID()}`, new Date().toISOString());
   if ('error' in result) return res.status(result.status).json({ error: result.error });
   if (!result.reused) {
     db.projects = db.projects.map(project => project.id === result.project.id ? result.project : project);
@@ -4354,7 +4372,7 @@ app.post('/api/automation/project-review', asyncRoute(async (req, res) => {
   if (req.body?.workflow === 'studio-model-v1') {
     res.set('Cache-Control', 'no-store');
     if (req.body.sharedKnowledge !== undefined || req.body.adaptive !== undefined) return res.status(400).json({ error: 'Modellaufträge teilen ausschließlich ausdrücklich ausgewählte Eingaben.' });
-    const adapters = createStudioModelAdapters({ cloudReady: () => isCloudflareWorkersAiConfigured() && isCloudflareWorkersAiAllowed(), openStatus: getOpenCodeStatus, cloudText: generateCloudflareText, cloudVision: analyzeCloudflareImage, openText: generateOpenCodeText });
+    const adapters = createStudioModelAdapters({ cloudReady: () => isCloudflareWorkersAiConfigured() && isCloudflareWorkersAiAllowed(), openStatus: getOpenCodeStatus, cloudText: generateCloudflareText, cloudVision: analyzeCloudflareImage, cloudImage: generateCloudflareImage, openText: generateOpenCodeText });
     const result = await executePersistentStudioModel<Awaited<ReturnType<typeof loadDb>>>({ ownerId: principal.id, projectId: req.body.projectId,
       projectVersion: req.body.projectVersion, projectUpdatedAt: req.body.projectUpdatedAt, query: req.body.query, confirmed: req.body.confirmedModel }, {
       load: loadDb, save: saveDb, isConflict: error => error instanceof PersistentStateConflictError,

@@ -1,4 +1,4 @@
-import { readStudioModelResult } from './projectModelCommand.ts';
+import { readStudioModelResult, MAX_STUDIO_MODEL_IMAGE_BYTES } from './projectModelCommand.ts';
 import { readProjectImagePin } from './projectImageDelivery.ts';
 import { readProjectTextPackage } from './projectTextDelivery.ts';
 import { STUDIO_SCORE_BYTES, STUDIO_SCORE_BASE64_LENGTH, verifyStudioScore } from '../../../lib/studioScore.ts';
@@ -51,13 +51,13 @@ export function readStudioDeliverySummary(value: unknown): StudioDeliverySummary
   const row = objectRecord(value), origin = readDeliveryOrigin(value);
   if (!row || !origin || typeof row.kind !== 'string' || !Object.hasOwn(deliveryFormats, row.kind) || !Array.isArray(row.files)) return undefined;
   const kind = row.kind as StudioDeliverySummary['kind'];
-  const formats = deliveryFormats[kind];
+  const formats = kind === 'studio-model-v1' && row.files.length === 1 && objectRecord(row.files[0])?.format === 'jpg' ? ['jpg'] as const : deliveryFormats[kind];
   if (row.files.length !== formats.length) return undefined;
   const files: StudioDeliveryFileInfo[] = [];
   for (const [i, format] of formats.entries()) {
     const file = objectRecord(row.files[i]);
     if (!file || file.format !== format || typeof file.byteLength !== 'number' || !Number.isSafeInteger(file.byteLength) ||
-        file.byteLength < 1 || file.byteLength > (format === 'wav' ? (kind === 'studio-score-v1' ? STUDIO_SCORE_BYTES : 54 * 1024) : 48 * 1024) ||
+        file.byteLength < 1 || file.byteLength > (format === 'jpg' ? MAX_STUDIO_MODEL_IMAGE_BYTES : format === 'wav' ? (kind === 'studio-score-v1' ? STUDIO_SCORE_BYTES : 54 * 1024) : 48 * 1024) ||
         (kind === 'studio-score-v1' && file.byteLength !== STUDIO_SCORE_BYTES) ||
         (kind === 'studio-image-reuse-v1' && file.byteLength > 512) ||
         typeof file.sha256 !== 'string' || !digestPattern.test(file.sha256)) return undefined;
@@ -139,6 +139,11 @@ export async function materializeStudioDelivery(expected: StudioDeliverySummary,
       const decoded = atob(text);
       if (btoa(decoded) !== text || decoded.length !== file.byteLength) throw invalid();
       blob = new Blob([Uint8Array.from(decoded, char => char.charCodeAt(0))], { type: 'audio/wav' });
+    } else if (file.format === 'jpg') {
+      if (text.length !== Math.ceil(file.byteLength / 3) * 4 || !/^\/9j\/[A-Za-z0-9+/]*={0,2}$/u.test(text)) throw invalid();
+      const decoded = atob(text);
+      if (btoa(decoded) !== text || decoded.length !== file.byteLength) throw invalid();
+      blob = new Blob([Uint8Array.from(decoded, char => char.charCodeAt(0))], { type: 'image/jpeg' });
     } else {
       if (text.length > 48 * 1024 || (file.format === 'txt' && (confirmed.kind === 'studio-model-v1' ? !readStudioModelResult(text) : !text.startsWith(RESEARCH_BATCH_HEADER)))) throw invalid();
       if (file.format === 'srt') inspectStudioSrt(text);
@@ -150,7 +155,9 @@ export async function materializeStudioDelivery(expected: StudioDeliverySummary,
     }
     if (blob.size !== file.byteLength || await sha256Blob(blob) !== file.sha256) throw invalid();
     signal?.throwIfAborted();
-    if (file.format === 'wav') {
+    if (file.format === 'jpg') {
+      await verifyRasterImage(`data:image/jpeg;base64,${text}`);
+    } else if (file.format === 'wav') {
       if (confirmed.kind === 'studio-score-v1') await verifyStudioScore(blob);
       else {
         const pcm = await readStudioPcmWav(blob);
@@ -158,7 +165,7 @@ export async function materializeStudioDelivery(expected: StudioDeliverySummary,
       }
     }
     signal?.throwIfAborted();
-    files.push(Object.freeze({ ...file, blob, name: `zero-${base}-v${projectVersion}-${confirmed.kind === 'studio-score-v1' ? 'musikmotiv' : confirmed.kind === 'studio-image-reuse-v1' ? 'bildnachweis' : confirmed.kind === 'studio-model-v1' ? 'modellergebnis' : { wav: 'szenengeraeusch', srt: 'untertitel', txt: 'recherche', json: 'textpaket' }[file.format]}.${file.format}`,
+    files.push(Object.freeze({ ...file, blob, name: `zero-${base}-v${projectVersion}-${confirmed.kind === 'studio-score-v1' ? 'musikmotiv' : confirmed.kind === 'studio-image-reuse-v1' ? 'bildnachweis' : confirmed.kind === 'studio-model-v1' ? 'modellergebnis' : { wav: 'szenengeraeusch', srt: 'untertitel', txt: 'recherche', json: 'textpaket', jpg: 'bild' }[file.format]}.${file.format}`,
       origin: Object.freeze({ runId, projectId, projectVersion, projectUpdatedAt, projectTitle, sha256: file.sha256 }) }));
   }
   return Object.freeze(files);

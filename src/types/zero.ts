@@ -275,7 +275,7 @@ export type StudioWorkflowKind = 'project-review-v1' | 'film-delivery-v1' | 'spe
   'project-research-v1' | 'scene-sfx-v1' | 'studio-assets-v1' | 'project-research-batch-v1' | 'studio-score-v1' | 'studio-text-v1' | 'studio-image-reuse-v1' | 'studio-model-v1';
 
 export interface AutomationArtifact {
-  format: 'srt' | 'txt' | 'wav' | 'json';
+  format: 'srt' | 'txt' | 'wav' | 'json' | 'jpg';
   text: string;
   memoryRefs?: Array<{ id: string; version: number }>;
 }

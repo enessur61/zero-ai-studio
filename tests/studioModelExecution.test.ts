@@ -1,14 +1,17 @@
+import { createHash } from 'node:crypto';
+import { readStudioCloudflareJournal, studioCloudflareJournalIdentity } from '../server/studioModelJournal.ts';
+import { adoptStudioDeliveryImage } from '../server/studioDeliveryAsset.ts';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { AutomationRun, BudgetGuardState, ModelDefinition, StudioProject } from '../src/types/zero.ts';
 import { encodeStudioModelCommand, readStudioModelCommand, readStudioModelResult } from '../src/zero/studio/projectModelCommand.ts';
 import { modelJobInput, makeModelClaim, presentModelJob, verifiedModelArtifact } from '../src/zero/kernel/projectModelJob.ts';
-import { executePersistentStudioModel, StudioModelDispatchBlocked } from '../server/studioModelExecution.ts';
-import { createStudioModelAdapters } from '../server/studioModelAdapters.ts';
+import { executePersistentStudioModel, reconcilePersistentStudioModel, StudioModelDispatchBlocked } from '../server/studioModelExecution.ts';
+import { createStudioModelAdapters, STUDIO_MODEL_SYSTEM_PROMPT } from '../server/studioModelAdapters.ts';
 import { appendAutomationRun, advanceProjectReview, listStudioWorkspaceTasks, listVerifiedStudioDeliveries, verifiedStudioDelivery, controlStudioWorkspaceTask, prepareProjectReview } from '../src/zero/kernel/projectReviewScheduler.ts';
 import { materializeStudioDelivery, readStudioWorkspaceTasks } from '../src/zero/studio/localArtifactShelf.ts';
 import { generateOpenCodeText, getOpenCodeStatus, OPENCODE_FREE_MODEL_ID } from '../server/opencodeBridge.ts';
-import { getZeroPrincipalContext } from '../server/zeroPrincipalContext.ts';
+import { getZeroPrincipalContext, cloudflareOperationKeys, runWithZeroPrincipal } from '../server/zeroPrincipalContext.ts';
 
 const now = '2026-12-12T12:00:00Z';
 const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLbtAAAAABJRU5ErkJggg==';
@@ -140,4 +143,144 @@ test('source changes between durable reservation and provider dispatch stop the 
   const f=fixture(); let saves=0;
   const result=resultRun(await executePersistentStudioModel(request,{...f.deps,save:async s=>{await f.deps.save(s); if(saves++===0) f.mutate(db=>{db.projects[0].version++;});}}));
   assert.equal(result.status,'fehler'); assert.equal(f.calls,0); assert.equal(result.steps[0].failureCode,'stale-input');
+});
+
+// Real JPEG fixture, shared with the existing FLUX container tests. No provider inference.
+const JPEG = '/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/2wBDAQkJCQwLDBgNDRgyIRwhMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjL/wAARCABAAGADASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwDxqiiiu45AooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKAP/2Q==';
+const FLUX = 'flux-1-schnell-free';
+const imageRequest = { ...request, query: encodeStudioModelCommand('image', 'Ein Nachtzug im Regen')! };
+const imageResult = { modelId: FLUX, imageDataUrl: `data:image/jpeg;base64,${JPEG}` };
+const imageDeps = (f: ReturnType<typeof fixture>) => ({ ...f.deps, select: async () => FLUX, invoke: async () => imageResult });
+
+test('persistent image routes only through confirmed FLUX, never a text fallback or implicit source', async () => {
+  const f = fixture();
+  f.mutate(state => state.models.push({ ...makeModel(FLUX), category: 'Bildgenerierung' }));
+  let calls = 0;
+  const adapters = createStudioModelAdapters({ cloudReady: () => true,
+    openStatus: async () => { throw new Error('No OpenCode fallback'); },
+    cloudText: async () => { throw new Error('No text fallback'); },
+    cloudVision: async () => { throw new Error('No vision fallback'); },
+    openText: async () => { throw new Error('No OpenCode fallback'); },
+    cloudImage: async params => { calls++; assert.deepEqual(params, { prompt: 'Ein Nachtzug im Regen', steps: 4 });
+      assert.equal(getZeroPrincipalContext()?.principal, 'owner');
+      return { modelId: '@cf/black-forest-labs/flux-1-schnell', imageDataUrl: imageResult.imageDataUrl, width: 96, height: 64 }; } });
+  assert.equal(encodeStudioModelCommand('image', 'x'.repeat(2049)), undefined);
+  assert.equal(readStudioModelCommand(JSON.stringify({ mode: 'image', prompt: 'x', assetId: 'img' })), undefined);
+  const input = modelJobInput(project, imageRequest.query)!;
+  assert.equal(input.imageDataUrl, undefined);
+  assert.equal(await adapters.select({ ...f.state, models: f.state.models.filter(m => m.id !== FLUX) }, input), undefined);
+  assert.equal(await adapters.select({ ...f.state, budgetGuard: { ...budget, paidProvidersDisabled: false } }, input), undefined);
+  const deps = { ...f.deps, select: adapters.select, invoke: (state: State, input: NonNullable<ReturnType<typeof modelJobInput>>, modelId: string, id: string) => adapters.invoke(state, input, modelId, 'owner', id) };
+  assert.equal((await executePersistentStudioModel<State>({ ...imageRequest, confirmed: false }, deps)).status, 400);
+  const [a,b] = await Promise.all([executePersistentStudioModel<State>(imageRequest, deps), executePersistentStudioModel<State>(imageRequest, deps)]);
+  assert.equal(calls, 1); assert.equal(resultRun(a).id, resultRun(b).id);
+  const run = f.state.automationRuns[0];
+  assert.equal(run.status, 'abgeschlossen'); assert.equal(run.steps[0].artifact?.format, 'jpg');
+  assert.equal(run.steps[0].artifact?.text, JPEG);
+  assert.ok(presentModelJob(run, project).steps.every(s => !s.artifact));
+  assert.equal(verifiedStudioDelivery(run, project, 'owner')?.files[0].sha256, createHash('sha256').update(Buffer.from(JPEG, 'base64')).digest('hex'));
+  assert.equal(verifiedStudioDelivery(run, { ...project, updatedAt: '2026-12-12T13:00:00Z' }, 'owner'), undefined);
+});
+
+test('verified JPEG transfer is byte-bound and requires successful client raster decode', async () => {
+  const f = fixture(); const run = resultRun(await executePersistentStudioModel(imageRequest, imageDeps(f)));
+  const delivery = verifiedStudioDelivery(run, project, 'owner')!;
+  const [summary] = listVerifiedStudioDeliveries(f.state, 'owner');
+  const originalImage = globalThis.Image;
+  let decodes = 0, rejectDecode = false;
+  class ImageFixture {
+    naturalWidth = 96; naturalHeight = 64;
+    onload: (() => void) | null = null; onerror: (() => void) | null = null;
+    set src(value: string) { assert.equal(value, imageResult.imageDataUrl); decodes++; queueMicrotask(() => (rejectDecode ? this.onerror : this.onload)?.()); }
+    removeAttribute() {}
+  }
+  Object.defineProperty(globalThis, 'Image', { configurable: true, writable: true, value: ImageFixture });
+  try {
+    const [file] = await materializeStudioDelivery(summary, delivery);
+    assert.equal(file.blob.type, 'image/jpeg'); assert.match(file.name, /\.jpg$/u);
+    assert.deepEqual(Buffer.from(await file.blob.arrayBuffer()), Buffer.from(JPEG, 'base64'));
+    const altered = structuredClone(delivery); altered.files[0].text = JPEG.slice(0,-8) + 'AAAAAP/Z';
+    await assert.rejects(materializeStudioDelivery(summary, altered)); assert.equal(decodes, 1);
+    rejectDecode = true; await assert.rejects(materializeStudioDelivery(summary, delivery), /dekodiert/); assert.equal(decodes, 2);
+  } finally { if (originalImage === undefined) Reflect.deleteProperty(globalThis, 'Image'); else Object.defineProperty(globalThis, 'Image', { configurable: true, writable: true, value: originalImage }); }
+  const target = { ...project, id: 'target', assets: [] };
+  const state = { ...f.state, projects: [project, target] };
+  const body = { confirmed: true, projectId: target.id, projectVersion: target.version, projectUpdatedAt: target.updatedAt, sha256: delivery.files[0].sha256 };
+  const adopted = await adoptStudioDeliveryImage(state, 'owner', run.id, body, 'new-image', now);
+  assert.ok(!('error' in adopted)); assert.equal(adopted.status, 201); assert.equal(adopted.asset.url, imageResult.imageDataUrl);
+  assert.equal(adopted.asset.modelId, FLUX); assert.equal(adopted.asset.type, 'image'); assert.equal(adopted.asset.studioDelivery?.sha256, body.sha256);
+  assert.equal(target.assets.length, 0); assert.equal(state.automationRuns[0].steps[0].artifact?.text, JPEG);
+  const repeat = await adoptStudioDeliveryImage({ ...state, projects: [project, adopted.project] }, 'owner', run.id, { ...body, projectUpdatedAt: adopted.project.updatedAt }, 'other-id', now);
+  assert.ok(!('error' in repeat)); assert.equal(repeat.reused, true); assert.equal(repeat.asset.id, 'new-image');
+  assert.equal((await adoptStudioDeliveryImage(state, 'owner', run.id, { ...body, confirmed: false }, 'bad', now)).status, 400);
+  assert.equal((await adoptStudioDeliveryImage(state, 'foreign', run.id, body, 'bad', now)).status, 404);
+  assert.equal((await adoptStudioDeliveryImage(state, 'owner', run.id, { ...body, sha256: '0'.repeat(64) }, 'bad', now)).status, 409);
+});
+
+test('invalid JPEG, wrong model, oversized image geometry and mixed result types never publish', async () => {
+  const bytes = Buffer.from(JPEG, 'base64'); const frame = bytes.indexOf(Buffer.from([0xff, 0xc0]));
+  bytes.writeUInt16BE(4096, frame + 5);
+  for (const result of [ { modelId: FLUX, imageDataUrl: png }, { modelId: TEXT, imageDataUrl: imageResult.imageDataUrl },
+    { modelId: FLUX, imageDataUrl: 'data:image/jpeg;base64,' + bytes.toString('base64') }, { modelId: FLUX, text: 'not an image' } ]) {
+    const f = fixture(); const run = resultRun(await executePersistentStudioModel(imageRequest, { ...imageDeps(f), invoke: async () => result }));
+    assert.equal(run.status, 'fehler'); assert.equal(verifiedStudioDelivery(run, project, 'owner'), undefined);
+  }
+});
+
+test('four retained image jobs bound persistent binary storage; duplicates remain readable', async () => {
+  const f = fixture();
+  for (let i=0;i<4;i++) assert.equal(resultRun(await executePersistentStudioModel({ ...imageRequest, query: encodeStudioModelCommand('image', 'Motiv '+i) }, imageDeps(f))).status, 'abgeschlossen');
+  assert.equal((await executePersistentStudioModel(imageRequest, imageDeps(f))).status, 429);
+  assert.equal((await executePersistentStudioModel({ ...imageRequest, query: encodeStudioModelCommand('image', 'Motiv 0') }, imageDeps(f))).status, 200);
+  assert.equal(f.state.automationRuns.length, 4);
+});
+
+test('journal identity reconstructs the exact legacy-compatible scoped Cloudflare wire key', async () => {
+  const hash = (value:string) => createHash('sha256').update(value).digest('hex');
+  const cases = [
+    [imageRequest.query, FLUX, '@cf/black-forest-labs/flux-1-schnell', 'CLOUDFLARE_IMAGE', 'image', JSON.stringify({prompt: 'Ein Nachtzug im Regen', steps: 4})],
+    [request.query, TEXT, '@cf/zai-org/glm-4.7-flash', 'CLOUDFLARE_TEXT', 'text', JSON.stringify({messages:[{role:'system',content:STUDIO_MODEL_SYSTEM_PROMPT},{role:'user',content:'Antworte BEREIT'}],max_completion_tokens:1600,temperature:0.3,chat_template_kwargs:{enable_thinking:false}})],
+    [encodeStudioModelCommand('vision','Bild?','img')!, VISION, '@cf/moondream/moondream3.1-9B-A2B', 'CLOUDFLARE_VISION', 'image', JSON.stringify({task:'query',image:png,question:'Bild?',reasoning:false,max_tokens:512,stream:false})],
+  ] as const;
+  for (const [q, model, providerModel, action, resource, body] of cases) {
+    const input = modelJobInput(project,q)!; const runId = `model-${input.planDigest}`;
+    const actual = studioCloudflareJournalIdentity(input, model, 'owner', runId, 'acct')!;
+    const key = runWithZeroPrincipal('owner',runId,()=>cloudflareOperationKeys(providerModel,action,`https://api.cloudflare.com/client/v4/accounts/acct/ai/run/${providerModel}`,body).idempotencyKey);
+    assert.deepEqual(actual, { ownerHash: hash('owner'), keyHash: hash(key), providerModel, resource });
+    assert.equal(studioCloudflareJournalIdentity(input, model, 'owner','different-run','acct'), undefined);
+    assert.notEqual(studioCloudflareJournalIdentity(input, model, 'owner',runId,'different-account')?.keyHash,actual.keyHash);
+    assert.notEqual(studioCloudflareJournalIdentity(input, model, 'foreign',runId,'acct')?.ownerHash,actual.ownerHash);
+    assert.equal(await readStudioCloudflareJournal(input, model,'owner',runId,'acct',async (sql, values)=>{ assert.match(sql,/SELECT status FROM zero_cost_operations/u); assert.deepEqual(values,[actual.ownerHash,actual.keyHash,providerModel,resource]); return {rows:[{status:'FAILED'}]}; }), 'FAILED');
+    assert.equal(await readStudioCloudflareJournal(input, model,'owner',runId,'acct',async ()=>({rows:[{status:'FAILED'},{status:'FAILED'}]})), 'NOT_FOUND');
+  }
+  const input = modelJobInput(project,request.query)!;
+  assert.equal(await readStudioCloudflareJournal(input,'opencode/'+OPENCODE_FREE_MODEL_ID,'owner',`model-${input.planDigest}`,'acct',async ()=>{throw new Error('No lookup');}),'NOT_FOUND');
+});
+
+test('journal reconciliation never invokes a provider and releases only definitive failed HTTP outcomes', async () => {
+  const f=fixture(); let invocations=0, lookups=0;
+  const deps={...imageDeps(f),invoke:async()=>{invocations++;throw new Error('unknown after dispatch');}};
+  const run=resultRun(await executePersistentStudioModel(imageRequest,deps));
+  for(const journal of ['RESERVED','UNKNOWN','SUCCEEDED','NOT_FOUND'] as const) {
+    const response=await reconcilePersistentStudioModel('owner',run.id,{...f.deps,lookup:async()=>{lookups++;return journal;}});
+    assert.equal(response.status,202); assert.equal(f.state.automationRuns[0].status,'läuft');
+    assert.equal(verifiedStudioDelivery(f.state.automationRuns[0],project,'owner'),undefined);
+  }
+  assert.equal((await reconcilePersistentStudioModel('foreign',run.id,{...f.deps,lookup:async()=>{throw new Error('foreign lookup');}})).status,404);
+  let conflict=true;
+  const response=await reconcilePersistentStudioModel('owner',run.id,{...f.deps,lookup:async()=>{lookups++;return 'FAILED';},save:async s=>{if(conflict){conflict=false; f.mutate(()=>{});throw new Conflict();}await f.deps.save(s);}});
+  assert.equal(response.status,200); assert.equal(f.state.automationRuns[0].status,'fehler');
+  assert.equal((await executePersistentStudioModel(imageRequest,deps)).status,200); assert.equal(invocations,1); assert.equal(lookups,6);
+});
+
+test('ambiguous and stale model claims cannot use journal receipts to release unrelated reservations', async () => {
+  const f=fixture(); const run=resultRun(await executePersistentStudioModel(imageRequest,{...imageDeps(f),invoke:async()=>{throw new Error('unknown');}}));
+  const deps={...f.deps,lookup:async()=>{throw new Error('must not inspect journal');}};
+  f.mutate(s=>s.projects.push({...s.projects[0],ownerId:'foreign'}));
+  assert.equal((await reconcilePersistentStudioModel('owner',run.id,deps)).status,409);
+  assert.equal((await executePersistentStudioModel(imageRequest,imageDeps(f))).status,404);
+  f.mutate(s=>{s.projects.pop();s.projects[0].version++;});
+  assert.equal((await reconcilePersistentStudioModel('owner',run.id,deps)).status,409);
+  f.mutate(s=>{s.projects[0].version--;s.automationRuns.push(structuredClone(s.automationRuns[0]));});
+  assert.equal((await reconcilePersistentStudioModel('owner',run.id,deps)).status,404);
 });

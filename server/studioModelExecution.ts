@@ -1,5 +1,5 @@
 import type { AutomationRun, StudioProject } from '../src/types/zero.ts';
-import { modelJobInput, makeModelClaim, validModelClaim, completeModelJob, failModelJob, modelJobClaimed, type ModelJobInput } from '../src/zero/kernel/projectModelJob.ts';
+import { modelJobInput, makeModelClaim, validModelClaim, completeModelJob, failModelJob, modelJobClaimed, type ModelJobInput, type StudioModelResult, type StudioJournalStatus } from '../src/zero/kernel/projectModelJob.ts';
 import { appendAutomationRun } from '../src/zero/kernel/projectReviewScheduler.ts';
 
 /** Raised only before the provider dispatch, never to reinterpret a timeout. */
@@ -13,11 +13,11 @@ type Result = { status: 200 | 202; run: AutomationRun; project?: StudioProject }
 export async function executePersistentStudioModel<T extends State>(request: Request, deps: {
   load: () => Promise<T>; save: (state: T) => Promise<void>; isConflict: (error: unknown) => boolean;
   select: (state: T, input: ModelJobInput) => Promise<string | undefined>;
-  invoke: (state: T, input: ModelJobInput, modelId: string, runId: string) => Promise<{ modelId: string; text: string }>;
+  invoke: (state: T, input: ModelJobInput, modelId: string, runId: string) => Promise<StudioModelResult>;
   now: () => string;
 }): Promise<Result> {
   if (request.confirmed !== true || typeof request.query !== 'string') return { status: 400, error: 'Ausdrückliche Modellfreigabe erforderlich.' };
-  const owned = (state: T) => (() => { const matches = state.projects.filter(p => p.id === request.projectId && p.ownerId === request.ownerId); return matches.length === 1 ? matches[0] : undefined; })();
+  const owned = (state: T) => (() => { const matches = state.projects.filter(p => p.id === request.projectId); return matches.length === 1 && matches[0].ownerId === request.ownerId ? matches[0] : undefined; })();
   let claim: AutomationRun | undefined;
   for (let attempt = 0; attempt < 4; attempt++) {
     const state = await deps.load(), project = owned(state);
@@ -34,6 +34,10 @@ export async function executePersistentStudioModel<T extends State>(request: Req
     }
     const claimed = state.automationRuns.filter(modelJobClaimed);
     if (claimed.length >= 8 || claimed.filter(run => run.execution?.ownerId === request.ownerId).length >= 2) return { status: 429, error: 'Zu viele unaufgelöste Modellaufträge. Keine neue Inferenz.' };
+    if (input.command.mode === 'image' && state.automationRuns.filter(run => run.execution?.kind === 'studio-model-v1' &&
+      run.steps?.[0]?.modelId === 'flux-1-schnell-free' && (modelJobClaimed(run) || run.steps[0].artifact?.format === 'jpg')).length >= 4) {
+      return { status: 429, error: 'Speichergrenze für persistente Bildaufträge erreicht. Keine neue Inferenz.' };
+    }
     const modelId = await deps.select(state, input);
     if (!modelId) return { status: 503, error: 'Kein bestätigtes kostenloses Modell verfügbar. Kein Provider-Aufruf.' };
     const next = makeModelClaim(project, input, request.query, modelId, deps.now());
@@ -49,7 +53,7 @@ export async function executePersistentStudioModel<T extends State>(request: Req
   const input = stored && stored.execution?.modelClaimToken === claim.execution?.modelClaimToken && stored.steps?.[0]?.modelId === claim.steps[0].modelId && validModelClaim(stored, project);
   // Even an ambiguous adapter exception preserves the durable claim. A GET or
   // repeated POST can inspect it, but never start a second request.
-  let result: { modelId: string; text: string } | undefined;
+  let result: StudioModelResult | undefined;
   if (input) {
     try { result = await deps.invoke(state, input, claim.steps[0].modelId, claim.id); }
     catch (error) {
@@ -69,4 +73,31 @@ export async function executePersistentStudioModel<T extends State>(request: Req
     catch (error) { if (!deps.isConflict(error) || attempt === 3) throw error; }
   }
   return { status: 409, error: 'Ergebnis konnte nicht gespeichert werden. Kein erneuter Modellaufruf.' };
+}
+
+/** Explicit reconciliation, never inference. Only a definitive FAILED receipt
+ * can release a reservation. SUCCEEDED without result bytes is not delivery. */
+export async function reconcilePersistentStudioModel<T extends State>(ownerId: string, runId: string, deps: {
+  load: () => Promise<T>; save: (state: T) => Promise<void>; isConflict: (error: unknown) => boolean;
+  lookup: (input: ModelJobInput, modelId: string, ownerId: string, runId: string) => Promise<StudioJournalStatus>;
+  now: () => string;
+}): Promise<{ status: 200 | 202; journal: StudioJournalStatus; run: AutomationRun; state: T } | { status: 404 | 409; error: string }> {
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const state = await deps.load();
+    const runs = state.automationRuns.filter(run => run.id === runId);
+    const run = runs.length === 1 && runs[0].execution?.ownerId === ownerId ? runs[0] : undefined;
+    if (!run?.execution || !modelJobClaimed(run)) return { status: 404, error: 'Offener Modellauftrag nicht gefunden.' };
+    const projects = state.projects.filter(project => project.id === run.execution!.projectId);
+    const project = projects.length === 1 && projects[0].ownerId === ownerId ? projects[0] : undefined;
+    const input = validModelClaim(run, project);
+    if (!input) return { status: 409, error: 'Auftrag oder Quellenstand nicht eindeutig bestätigt. Keine Wiederholung.' };
+    const journal = await deps.lookup(input, run.steps[0].modelId, ownerId, run.id);
+    if (journal !== 'FAILED') return { status: 202, journal, run, state };
+    const terminal = failModelJob(run, deps.now());
+    terminal.steps[0].outputSummary = 'Providerjournal bestätigt fehlgeschlagene HTTP-Anfrage. Keine Wiederholung.';
+    state.automationRuns = state.automationRuns.map(item => item === run ? terminal : item);
+    try { await deps.save(state); return { status: 200, journal, run: terminal, state }; }
+    catch (error) { if (!deps.isConflict(error) || attempt === 3) throw error; }
+  }
+  return { status: 409, error: 'Auftragsstand geändert. Keine Wiederholung.' };
 }

@@ -1,3 +1,4 @@
+import { MAX_STUDIO_MODEL_IMAGE_BYTES } from '../studio/projectModelCommand.ts';
 import { isModelJob, modelJobClaimed, modelWorkspaceTask, verifiedModelArtifact } from './projectModelJob.ts';
 import { projectImageSource, readProjectImagePin } from '../studio/projectImageDelivery.ts';
 import { isCreativeDeliveryKind, projectCreativeCommand, projectTextSources } from '../studio/projectTextDelivery.ts';
@@ -410,10 +411,11 @@ export function verifiedStudioDelivery(run: AutomationRun, project: StudioProjec
   const files: StudioDelivery['files'] = [];
   for (const artifact of artifacts) {
     if (!artifact) return undefined;
-    const bytes = Buffer.from(artifact.text, artifact.format === 'wav' ? 'base64' : 'utf8');
-    if (!bytes.length || bytes.length > (artifact.format === 'wav' ? (kind === 'studio-score-v1' ? STUDIO_SCORE_BYTES : 54 * 1024) : 48 * 1024) ||
+    const binary = artifact.format === 'wav' || artifact.format === 'jpg';
+    const bytes = Buffer.from(artifact.text, binary ? 'base64' : 'utf8');
+    if (!bytes.length || bytes.length > (artifact.format === 'jpg' ? MAX_STUDIO_MODEL_IMAGE_BYTES : artifact.format === 'wav' ? (kind === 'studio-score-v1' ? STUDIO_SCORE_BYTES : 54 * 1024) : 48 * 1024) ||
         (kind === 'studio-score-v1' && bytes.length !== STUDIO_SCORE_BYTES) ||
-        (artifact.format === 'wav' && bytes.toString('base64') !== artifact.text)) return undefined;
+        (binary && bytes.toString('base64') !== artifact.text)) return undefined;
     files.push({ format: artifact.format, text: artifact.text, byteLength: bytes.length,
       sha256: createHash('sha256').update(bytes).digest('hex') });
   }

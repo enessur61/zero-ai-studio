@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { inspectFluxJpeg } from './fluxImage.ts';
 import type { AutomationRun, ProjectAsset, StudioProject } from '../src/types/zero.ts';
 import { verifiedStudioDelivery } from '../src/zero/kernel/projectReviewScheduler.ts';
 import { inspectGeneratedStudioWav } from '../lib/studioWavQuality.ts';
@@ -17,8 +18,16 @@ const digest = (value: unknown): value is string => typeof value === 'string' &&
 /** A verified, explicit copy using the existing project asset model. The
  * original run, source project, media and snapshots are never modified.
  * Callers save the returned project with the existing optimistic DB revision. */
-export async function adoptStudioDeliveryAudio(state: TransferState, ownerId: string, runId: string,
+export function adoptStudioDeliveryAudio(state: TransferState, ownerId: string, runId: string,
   request: unknown, assetId: string, now: string): Promise<TransferError | TransferSuccess> {
+  return adoptStudioDeliveryMedia(state, ownerId, runId, request, assetId, now, 'wav');
+}
+export function adoptStudioDeliveryImage(state: TransferState, ownerId: string, runId: string,
+  request: unknown, assetId: string, now: string): Promise<TransferError | TransferSuccess> {
+  return adoptStudioDeliveryMedia(state, ownerId, runId, request, assetId, now, 'jpg');
+}
+async function adoptStudioDeliveryMedia(state: TransferState, ownerId: string, runId: string,
+  request: unknown, assetId: string, now: string, format: 'wav' | 'jpg'): Promise<TransferError | TransferSuccess> {
   const body = request && typeof request === 'object' && !Array.isArray(request) ? request as Record<string, unknown> : {};
   if (!id(ownerId) || !id(runId) || !id(assetId) || !date(now) || body.confirmed !== true ||
       !id(body.projectId) || !Number.isSafeInteger(body.projectVersion) || Number(body.projectVersion) < 1 ||
@@ -41,21 +50,25 @@ export async function adoptStudioDeliveryAudio(state: TransferState, ownerId: st
   let delivery: ReturnType<typeof verifiedStudioDelivery>;
   try { delivery = verifiedStudioDelivery(run, source, ownerId); }
   catch { return fail(409, 'Gespeicherter Produktionsprüfpunkt ist ungültig.'); }
-  const file = delivery?.files.find(item => item.format === 'wav');
-  if (!delivery || !file || file.sha256 !== body.sha256) return fail(409, 'WAV-Resultat nicht mehr bestätigt. Bitte neu abrufen.');
+  const file = delivery?.files.find(item => item.format === format);
+  if (!delivery || !file || file.sha256 !== body.sha256) return fail(409, 'Medienresultat nicht mehr bestätigt. Bitte neu abrufen.');
   const music = delivery.kind === 'studio-score-v1';
-  const type = music ? 'music' as const : 'audio' as const;
+  const image = format === 'jpg';
+  const type = image ? 'image' as const : music ? 'music' as const : 'audio' as const;
   const bytes = Buffer.from(file.text, 'base64');
   try {
     // Verify the exact persisted bytes, not browser-supplied content or labels.
     if (bytes.length !== file.byteLength || createHash('sha256').update(bytes).digest('hex') !== file.sha256) throw new Error('Dateinachweis');
-    const blob = new Blob([new Uint8Array(bytes)], { type: 'audio/wav' });
-    if (music) await verifyStudioScore(blob);
-    else await inspectGeneratedStudioWav(blob, { frames: SCENE_SOUND_SAMPLE_RATE * SCENE_SOUND_DURATION_SEC,
-      channels: 1, sampleRate: SCENE_SOUND_SAMPLE_RATE });
-  } catch { return fail(409, 'WAV-Signal nicht mehr bestätigt.'); }
+    if (image) inspectFluxJpeg(file.text);
+    else {
+      const blob = new Blob([new Uint8Array(bytes)], { type: 'audio/wav' });
+      if (music) await verifyStudioScore(blob);
+      else await inspectGeneratedStudioWav(blob, { frames: SCENE_SOUND_SAMPLE_RATE * SCENE_SOUND_DURATION_SEC,
+        channels: 1, sampleRate: SCENE_SOUND_SAMPLE_RATE });
+    }
+  } catch { return fail(409, 'Medienqualität nicht mehr bestätigt.'); }
   if (!Array.isArray(target.assets) || !Array.isArray(target.snapshots)) return fail(409, 'Zielprojektarchiv ist ungültig.');
-  const url = `data:audio/wav;base64,${file.text}`;
+  const url = `data:${image ? 'image/jpeg' : 'audio/wav'};base64,${file.text}`;
   const existing = target.assets.find(asset => asset?.type === type && asset.url === url);
   if (existing) return { status: 200, project: target, asset: existing, reused: true };
   if (target.assets.length >= 200 || target.assets.some(asset => asset?.id === assetId)) return fail(409, 'Zielprojekt hat keine freie Medienkennung.');
@@ -63,9 +76,9 @@ export async function adoptStudioDeliveryAudio(state: TransferState, ownerId: st
   if (!Number.isFinite(new Date(time).getTime())) return fail(409, 'Zielrevision konnte nicht fortgeschrieben werden.');
   const updatedAt = new Date(time).toISOString();
   const asset: ProjectAsset = {
-    id: assetId, type, url, title: `${music ? 'Musikmotiv' : 'Szenengeräusch'} · ${delivery.projectTitle}`.slice(0, 120),
-    modelId: music ? 'zero-studio-score-local' : 'zero-studio-scene-sfx-local',
-    durationSec: music ? STUDIO_SCORE_SECONDS : SCENE_SOUND_DURATION_SEC, createdAt: updatedAt,
+    id: assetId, type, url, title: `${image ? 'FLUX-Bild' : music ? 'Musikmotiv' : 'Szenengeräusch'} · ${delivery.projectTitle}`.slice(0, 120),
+    modelId: image ? 'flux-1-schnell-free' : music ? 'zero-studio-score-local' : 'zero-studio-scene-sfx-local',
+    ...(!image && { durationSec: music ? STUDIO_SCORE_SECONDS : SCENE_SOUND_DURATION_SEC }), createdAt: updatedAt,
     studioDelivery: { kind: delivery.kind, runId: delivery.runId, projectId: delivery.projectId,
       projectVersion: delivery.projectVersion, projectUpdatedAt: delivery.projectUpdatedAt, sha256: file.sha256 },
   };

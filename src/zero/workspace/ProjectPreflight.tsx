@@ -103,7 +103,7 @@ export function ProjectPreflight({ projects, onSchedule, scheduling }: {
               <select className="zero-field ml-2 min-h-[44px] px-3" value={modelMode} onChange={event => {
                 setModelMode(event.target.value as StudioModelMode); setResearch(''); setModelImage(''); setModelConsent(undefined);
               }}>
-                <option value="chat">Chat / Text</option><option value="coding">Coding · nur Textausgabe</option><option value="vision">Bildanalyse</option>
+                <option value="chat">Chat / Text</option><option value="coding">Coding · nur Textausgabe</option><option value="vision">Bildanalyse</option><option value="image">KI-Bild generieren (FLUX)</option>
               </select>
             </label>
             {modelMode === 'vision' && <label className="block text-xs text-slate-300">Eigenes Archivbild
@@ -113,12 +113,12 @@ export function ProjectPreflight({ projects, onSchedule, scheduling }: {
               </select>
             </label>}
             <label className="block space-y-1 text-xs text-slate-300">Modellprompt
-              <textarea className="zero-field block min-h-[88px] w-full px-3 py-2 text-base" maxLength={modelMode === 'vision' ? 2000 : 8000} rows={4}
+              <textarea className="zero-field block min-h-[88px] w-full px-3 py-2 text-base" maxLength={modelMode === 'vision' ? 2000 : modelMode === 'image' ? 2048 : 8000} rows={4}
                 value={research} onChange={event => { setResearch(event.target.value); setModelConsent(undefined); }} />
             </label>
             <label className="flex items-start gap-2 text-xs text-slate-300">
               <input type="checkbox" checked={modelConsented} disabled={!query} onChange={event => setModelConsent(event.target.checked && query ? { project, query } : undefined)} />
-              Ich gebe diesen Prompt{modelMode === 'vision' ? ' und das gewählte Bild' : ''} für den bestätigten kostenlosen Anbieter frei (Cloudflare{modelMode === 'vision' ? '' : ' oder OpenCode'}). Keine automatische Weitergabe von Projektdaten, Erinnerungen oder Chatverlauf.
+              Ich gebe diesen Prompt{modelMode === 'vision' ? ' und das gewählte Bild' : ''} für den bestätigten kostenlosen Anbieter frei (Cloudflare{modelMode === 'vision' || modelMode === 'image' ? '' : ' oder OpenCode'}). Keine automatische Weitergabe von Projektdaten, Erinnerungen oder Chatverlauf.
             </label>
             <p className="text-xs text-slate-400">Ein Modellaufruf. Kein bezahlter Fallback, keine automatische Wiederholung bei unbekanntem Status. Ergebnisse im Task Center abrufen. Code wird nicht ausgeführt.</p>
           </div>}
