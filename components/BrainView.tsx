@@ -46,6 +46,7 @@ function saveStudioArtifact(artifact: AutomationArtifact, title: string) {
     const bytes = Uint8Array.from(atob(artifact.text), char => char.charCodeAt(0));
     return triggerBrowserDownload(new Blob([bytes], { type: 'audio/wav' }), 'zero-szenengeraeusch.wav');
   }
+  if (artifact.format === 'json') throw new Error('Textpaket bitte aktuell im Task Center abrufen.');
   return triggerBrowserDownload(new Blob([artifact.text], { type: 'text/plain;charset=utf-8' }), 'zero-projektrecherche.txt');
 }
 
@@ -1113,7 +1114,7 @@ export function BrainView({
                                   if (artifact) saveStudioArtifact(artifact, run.goal);
                                 } catch (error) { setAutoError(getAutomationActionError(error, 'Ergebnis konnte nicht gespeichert werden.')); }
                               }}>
-                              {{ srt: 'SRT-Entwurf speichern', wav: 'WAV-Geräusch speichern', txt: 'Recherchebericht speichern' }[st.artifact.format]}
+                              {{ srt: 'SRT-Entwurf speichern', wav: 'WAV-Geräusch speichern', txt: 'Recherchebericht speichern', json: 'Textpaket speichern' }[st.artifact.format]}
                             </button>}
                         </div>
                         {st.status === 'bestätigung_erforderlich' ? (

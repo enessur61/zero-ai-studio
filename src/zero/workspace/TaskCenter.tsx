@@ -1,3 +1,6 @@
+import { materializeProjectImagePin, readProjectImagePin } from '../studio/projectImageDelivery.ts';
+import { readProjectTextPackage } from '../studio/projectTextDelivery.ts';
+import { createLocalTextBlob } from '../studio/localTextWorkbench.ts';
 import { useEffect, useRef, useState } from 'react';
 import type { AutomationArtifact, ProjectAsset, StudioProject, StudioDeliverySummary, StudioWorkspaceTask } from '../../types/zero.ts';
 import { apiRequest } from '../../../lib/api.ts';
@@ -56,12 +59,13 @@ export function TaskCenter({ tasks, onOpen, onResumeDirector, directResumeReady 
 
 const deliveryButton = 'zero-action min-h-[44px] rounded-lg border border-white/10 px-3 text-xs text-slate-200 disabled:opacity-50';
 const deliveryNames: Record<StudioDeliverySummary['kind'], string> = {
-  'studio-assets-v1': 'Produktionspaket', 'scene-sfx-v1': 'Szenengeräusch', 'project-research-batch-v1': 'Kombinierte Recherche', 'studio-score-v1': 'Musikmotiv',
+  'studio-assets-v1': 'Produktionspaket', 'scene-sfx-v1': 'Szenengeräusch', 'project-research-batch-v1': 'Kombinierte Recherche', 'studio-score-v1': 'Musikmotiv', 'studio-text-v1': 'Text-/Coding-Arbeitskopien', 'studio-image-reuse-v1': 'Archivbild-Nachweis',
 };
 
 /** Explicit refresh only: no idle polling, no implicit generation, no report
  * content retained in React state. Every file action revalidates on the server. */
 function PersistentDeliveryPanel({ shelf, projects = [], onProjectUpdated }: { shelf: LocalArtifactShelf; projects?: readonly StudioProject[]; onProjectUpdated?: (project: StudioProject) => void }) {
+  const [textFiles, setTextFiles] = useState<{ runId: string; sha256: string; names: string[] } | null>(null);
   const [results, setResults] = useState<StudioDeliverySummary[] | null>(null);
   const [tasks, setTasks] = useState<StudioWorkspaceTask[] | null>(null);
   const [busy, setBusy] = useState(false);
@@ -70,7 +74,7 @@ function PersistentDeliveryPanel({ shelf, projects = [], onProjectUpdated }: { s
   const target = projects.find(project => project.id === targetId);
   const lease = useRef(new StudioOperationLease()).current;
   useEffect(() => {
-    lease.mount(); setResults(null); setTasks(null); setBusy(false); setNotice(''); setTargetId('');
+    lease.mount(); setTextFiles(null); setResults(null); setTasks(null); setBusy(false); setNotice(''); setTargetId('');
     return () => lease.dispose();
   }, [lease, shelf]);
 
@@ -100,7 +104,7 @@ function PersistentDeliveryPanel({ shelf, projects = [], onProjectUpdated }: { s
     void perform(async (token, current) => {
       const response = await apiRequest<{ deliveries: unknown }>('/api/automation/deliveries', { cache: 'no-store', signal: token.signal });
       const list = readStudioDeliveryList(response.deliveries);
-      if (current()) setResults(list);
+      if (current()) { setTextFiles(null); setResults(list); }
     });
   }
   function refreshTasks() {
@@ -122,12 +126,12 @@ function PersistentDeliveryPanel({ shelf, projects = [], onProjectUpdated }: { s
       if (!changed || (action === 'cancel' ? changed.runId !== task.runId || changed.status !== 'abgebrochen'
         : action === 'resume' ? changed.runId !== task.runId : changed.recoverySourceId !== task.runId || changed.runId === task.runId)) throw new Error('Auftragsantwort konnte nicht bestätigt werden. Bitte aktualisieren.');
       if (current()) {
-        setTasks(list); setResults(null);
+        setTasks(list); setTextFiles(null); setResults(null);
         setNotice(action === 'retry' ? 'Wiederaufnahme eingeplant. Der ursprüngliche Auftrag bleibt erhalten. Status ausdrücklich aktualisieren.' : action === 'resume' ? 'Gespeicherte Ausführung angefordert. Aktuellen Status ausdrücklich aktualisieren.' : 'Lokaler Auftrag abgebrochen. Keine Teilresultate freigegeben.');
       }
     });
   }
-  function deliver(result: StudioDeliverySummary, format: AutomationArtifact['format'], mode: 'download' | 'share' | 'prepare') {
+  function deliver(result: StudioDeliverySummary, format: AutomationArtifact['format'], mode: 'download' | 'share' | 'prepare' | 'text-files' | 'image-share') {
     void perform(async (token, current) => {
       const response = await apiRequest<{ delivery: unknown }>(`/api/automation/${encodeURIComponent(result.runId)}/delivery`, { cache: 'no-store', signal: token.signal });
       if (!current()) return;
@@ -135,7 +139,20 @@ function PersistentDeliveryPanel({ shelf, projects = [], onProjectUpdated }: { s
       const file = files.find(item => item.format === format);
       if (!file) throw new Error('Bestätigte Datei fehlt.');
       if (!current()) return;
-      if (mode !== 'download') {
+      if (mode === 'image-share') {
+        if (result.kind !== 'studio-image-reuse-v1' || file.format !== 'json') throw new Error('Bestätigter Bildnachweis fehlt.');
+        const pin = readProjectImagePin(await file.blob.text());
+        const matching = projects.filter(project => project.id === result.projectId && project.version === result.projectVersion && project.updatedAt === result.projectUpdatedAt);
+        if (matching.length !== 1) throw new Error('Aktuelle Projektversion fehlt. Projekt neu laden.');
+        const blob = await materializeProjectImagePin(matching[0], pin, token.signal);
+        if (!current()) return;
+        const published = await shelf.publish({ source: 'brain', name: `zero-archivbild.${pin.mime === 'image/jpeg' ? 'jpg' : pin.mime.slice(6)}`, blob, deliveryOrigin: { ...file.origin, sha256: pin.sha256 } }, token.signal);
+        if (current()) setNotice(published.reused ? 'Bestätigte Bildkopie wiederverwendet.' : 'Originalbild bytegleich und dekodiert. Lokal im Zielstudio übernehmen.');
+      } else if (mode === 'text-files') {
+        if (file.format !== 'json') throw new Error('Bestätigtes Textpaket fehlt.');
+        const parsed = readProjectTextPackage(await file.blob.text());
+        if (current()) setTextFiles({ runId: result.runId, sha256: file.sha256, names: parsed.files.map(file => file.fileName) });
+      } else if (mode !== 'download') {
         if (format !== 'wav') throw new Error('Nur WAV-Medien können lokal freigegeben werden.');
         const published = mode === 'prepare' ? await shelf.prepareDeliveryAudio(file, token.signal)
           : await shelf.publish({ source: 'brain', name: file.name, blob: file.blob, deliveryOrigin: file.origin }, token.signal);
@@ -182,7 +199,7 @@ function PersistentDeliveryPanel({ shelf, projects = [], onProjectUpdated }: { s
   }
   return <details className="space-y-2 border-t border-white/10 pt-2" aria-label="Gespeicherte Produktionsresultate">
     <summary className="cursor-pointer text-xs font-medium text-slate-200">Persistente Aufträge und Produktionsresultate {results ? `· ${results.length} Resultate` : ''}</summary>
-    <p className="text-xs text-slate-400">Lokale SRT-/WAV-Pakete, adaptive Szenengeräusche, 4-s-Musikmotive und kombinierte Recherche. Status nur auf ausdrücklichen Abruf; keine Hintergrundabfragen. Ein Folgeauftrag übernimmt gültige Schritte, ohne den ursprünglichen Auftrag zu überschreiben.</p>
+    <p className="text-xs text-slate-400">Lokale SRT-/WAV-Pakete, adaptive Szenengeräusche, 4-s-Musikmotive, lokale Text-Arbeitskopien, Archivbild-Nachweise und kombinierte Recherche. Status nur auf ausdrücklichen Abruf; keine Hintergrundabfragen. Ein Folgeauftrag übernimmt gültige Schritte, ohne den ursprünglichen Auftrag zu überschreiben.</p>
     <button type="button" className={deliveryButton} disabled={busy} onClick={refreshTasks}>{tasks ? 'Aufträge aktualisieren' : 'Aufträge abrufen'}</button>
     {tasks?.length === 0 && <p className="text-xs text-slate-400">Keine lokalen Aufträge in dieser Übersicht.</p>}
     {tasks?.map(task => <div key={task.runId} className="space-y-1 rounded-lg border border-white/10 p-2">
@@ -213,12 +230,27 @@ function PersistentDeliveryPanel({ shelf, projects = [], onProjectUpdated }: { s
       <p className="break-words text-xs font-medium text-slate-200">{deliveryNames[result.kind]} · {result.projectTitle} · Version {result.projectVersion}</p>
       <p className="break-words text-xs text-slate-400">{result.files.map(file => `${file.format.toUpperCase()} ${(file.byteLength / 1024).toFixed(1)} KiB`).join(' · ')}</p>
       <div className="flex flex-wrap gap-2">
-        {result.files.map(file => <button key={file.format} type="button" className={deliveryButton} disabled={busy} onClick={() => deliver(result, file.format, 'download')}>{file.format.toUpperCase()} speichern</button>)}
+        {result.kind === 'studio-image-reuse-v1' && <button type="button" className={deliveryButton} disabled={busy} onClick={() => deliver(result, 'json', 'image-share')}>Archivbild prüfen und lokal freigeben</button>}
+        {result.kind === 'studio-text-v1' && <button type="button" className={deliveryButton} disabled={busy} onClick={() => deliver(result, 'json', 'text-files')}>Einzeldateien prüfen</button>}
+        {result.files.map(file => <button key={file.format} type="button" className={deliveryButton} disabled={busy} onClick={() => deliver(result, file.format, 'download')}>{result.kind === 'studio-image-reuse-v1' ? 'Bildnachweis speichern' : file.format.toUpperCase() + ' speichern'}</button>)}
         {onProjectUpdated && result.files.some(file => file.format === 'wav') && <button type="button" className={deliveryButton} disabled={busy || !target} onClick={() => saveAudio(result)}>WAV im gewählten Projekt speichern</button>}
         {result.files.some(file => file.format === 'wav') && <button type="button" className={deliveryButton} disabled={busy} onClick={() => deliver(result, 'wav', 'share')}>WAV lokal für Studios freigeben</button>}
         {result.files.some(file => file.format === 'wav') && <button type="button" className={deliveryButton} disabled={busy} onClick={() => deliver(result, 'wav', 'prepare')}>48-kHz-Mono-Kopie vorbereiten</button>}
       </div>
+      {textFiles?.runId === result.runId && textFiles.sha256 === result.files.find(file => file.format === 'json')?.sha256 && <div className="space-y-1">
+        {textFiles.names.map(name => <button key={name} type="button" className={deliveryButton} disabled={busy} onClick={() => {
+          void perform(async (token, current) => {
+            const response = await apiRequest<{ delivery: unknown }>(`/api/automation/${encodeURIComponent(result.runId)}/delivery`, { cache: 'no-store', signal: token.signal });
+            const verified = (await materializeStudioDelivery(result, response.delivery, token.signal)).find(item => item.format === 'json');
+            if (!verified) throw new Error('Bestätigtes Textpaket fehlt.');
+            const item = readProjectTextPackage(await verified.blob.text()).files.find(entry => entry.fileName === name);
+            if (!item) throw new Error('Arbeitskopie hat sich geändert.');
+            if (current()) triggerBrowserDownload(createLocalTextBlob(item), item.fileName);
+          });
+        }}>{name} speichern</button>)}
+      </div>}
     </div>)}
+    <p className="text-xs text-slate-400">Textpakete enthalten bestätigte, inerte Arbeitskopien. Archivbilder werden erst nach SHA-256-Prüfung und tatsächlicher Browserdekodierung in die lokale Medienablage übernommen. Die Originalquellen bleiben unverändert.</p>
     <p className="text-xs text-slate-400">Freigegebene WAVs sind lokale Arbeitskopien mit Herkunftsnachweis, keine automatisch gespeicherten Projektmedien. Die 48-kHz-Mono-Variante ist eine lokal geprüfte Qualitätskopie mit eigenem Dateihash. Gleichspannungsanteil und Spitzenpegelreserve werden geprüft; abgeschnittene Spitzen oder starke Mono-Auslöschung sperren die Kopie. Recherchetexte werden nur zum Download angefordert.</p>
     {notice && <p role="status" className="break-words text-xs text-slate-300">{notice}</p>}
   </details>;

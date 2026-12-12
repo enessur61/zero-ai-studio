@@ -19,6 +19,8 @@ export const studioWorkflowLabels = {
   'project-research-batch-v1': 'Kombinierte Projektrecherche · geprüft',
   'scene-sfx-v1': 'Szenengeräusch als WAV',
   'studio-assets-v1': 'Lokales Produktionspaket · SRT + WAV',
+  'studio-image-reuse-v1': 'Archivbild · geprüfte lokale Wiederverwendung',
+  'studio-text-v1': 'Lokale Text-/Coding-Arbeitskopien',
   'studio-score-v1': 'Lokales Musikmotiv · 4 s WAV',
 } satisfies Record<StudioWorkflowKind, string>;
 
@@ -48,6 +50,14 @@ export function compileStudioWorkflow(kind: StudioWorkflowKind, includeSharedKno
   if (kind === 'project-research-batch-v1') return compileStudioSteps([
     { id: 'research', title: 'Freigegebenes Wissen kombiniert durchsuchen', module: 'memory.research-batch', dependsOn: [] },
     { id: 'verify', title: 'Quellenrevisionen bestätigen', module: 'evolution.research-check', dependsOn: ['research'] },
+  ]);
+  if (kind === 'studio-image-reuse-v1') return compileStudioSteps([
+    { id: 'creative', title: 'Archivbild und Dateiidentität prüfen', module: 'image.archive-pin', dependsOn: [] },
+    { id: 'verify', title: 'Bildbytes erneut bestätigen', module: 'evolution.image-pin-check', dependsOn: ['creative'] },
+  ]);
+  if (kind === 'studio-text-v1') return compileStudioSteps([
+    { id: 'creative', title: 'Textwerkzeug ausführen', module: 'text.workbench', dependsOn: [] },
+    { id: 'verify', title: 'Arbeitskopien prüfen', module: 'evolution.text-check', dependsOn: ['creative'] },
   ]);
   if (kind === 'studio-score-v1') return compileStudioSteps([
     timeline, speech,

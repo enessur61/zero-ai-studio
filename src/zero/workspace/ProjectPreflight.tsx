@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { compileProductionGraph } from '../../../lib/productionGraph.ts';
 import type { StudioProject, StudioWorkflowKind } from '../../types/zero.ts';
 import { encodeProjectResearchBatch, projectResearchQuery } from '../memory/lexicalSearch.ts';
+import { projectCreativeCommand } from '../studio/projectTextDelivery.ts';
 import { isStudioWorkflowKind, studioWorkflowLabels } from '../compiler/projectReviewWorkflow.ts';
 
 function reviewProject(project: StudioProject) {
@@ -30,7 +31,9 @@ export function ProjectPreflight({ projects, onSchedule, scheduling }: {
   const [sharedId, setSharedId] = useState('');
   const [research, setResearch] = useState('');
   const batch = workflow === 'project-research-batch-v1';
-  const query = batch ? encodeProjectResearchBatch(research.split(/\r?\n/u).filter(line => line.trim()))
+  const textJob = workflow === 'studio-text-v1';
+  const imageJob = workflow === 'studio-image-reuse-v1';
+  const query = textJob || imageJob ? projectCreativeCommand(workflow, imageJob ? `Archivbild: ${research}` : research) : batch ? encodeProjectResearchBatch(research.split(/\r?\n/u).filter(line => line.trim()))
     : workflow === 'project-research-v1' ? projectResearchQuery(research) : undefined;
   const [sharedConsent, setSharedConsent] = useState(false);
   const sharedProject = workflow === 'film-delivery-v1' && sharedId !== projectId ?
@@ -89,6 +92,20 @@ export function ProjectPreflight({ projects, onSchedule, scheduling }: {
             <input className="zero-field ml-2 min-h-[44px] px-3" maxLength={200} value={research}
               onChange={event => setResearch(event.target.value)} />
           </label>}
+          {imageJob && <label className="block space-y-1 text-xs text-slate-300">
+            Archivbild auswählen
+            <select className="zero-field block min-h-[44px] w-full px-3" value={research} onChange={event => setResearch(event.target.value)}>
+              <option value="">Bild wählen</option>
+              {project.assets.filter(asset => asset.type === 'image' && /^data:image\/(?:png|jpeg|webp);base64,/u.test(asset.url)).map(asset => <option key={asset.id} value={asset.id}>{asset.title}</option>)}
+            </select>
+            <span className="block text-slate-400">Nur vorhandene eingebettete Bilder. Der Auftrag speichert den Dateinachweis, nicht eine neue Bildkopie. Vor der Studioübernahme wird das Bild lokal dekodiert.</span>
+          </label>}
+          {textJob && <label className="block space-y-1 text-xs text-slate-300">
+            Lokaler Textbefehl (keine KI-Anfrage)
+            <textarea className="zero-field block min-h-[88px] w-full px-3 py-2 text-base" maxLength={8192} rows={4}
+              placeholder='JSON: 2' value={research} onChange={event => setResearch(event.target.value)} />
+            <span className="block text-slate-400">Quellen: 1 Drehbuch, 2 Szenenplan (JSON), 3 Handlung, 4 Konzept. Beispiele: Suche: Spannung · JSON: 2 · Workflow: ["JSON: 2","Suche: Spannung"]. Exakte Ersetzungen und kombinierte Suche sind möglich. Nur Arbeitskopien, keine Projektänderung oder Codeausführung.</span>
+          </label>}
           {batch && <label className="block space-y-1 text-xs text-slate-300">
             1–4 verschiedene Suchfragen (je eine Zeile, maximal 200 Zeichen)
             <textarea className="zero-field block min-h-[88px] w-full px-3 py-2 text-base" maxLength={803} rows={4}
@@ -96,7 +113,7 @@ export function ProjectPreflight({ projects, onSchedule, scheduling }: {
             <span className="block text-slate-400">Nur aktuell freigegebene Projektnotizen. Identische geprüfte Berichte werden bei unverändertem Wissensstand wiederverwendet.</span>
           </label>}
           <button type="button" disabled={scheduling || (Boolean(sharedProject) && !sharedConsent) ||
-              ((batch || workflow === 'project-research-v1') && !query)}
+              ((imageJob || textJob || batch || workflow === 'project-research-v1') && !query)}
             onClick={() => onSchedule(project, workflow, sharedConsent ? sharedProject : undefined, query)}
             className="zero-action rounded-lg bg-blue-700 px-4 text-sm text-white disabled:opacity-50">
             Studioablauf starten

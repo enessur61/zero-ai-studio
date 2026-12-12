@@ -58,7 +58,8 @@ import { isPiperWorkerAllowed } from './server/piperWorkerReadiness.ts';
 import { createApiAuthMiddleware } from './server/apiAuth.ts';
 import { checkZeroGpuQuota, proxyZeroGpuProviderRequest, ZeroGpuProxyError, serializeZeroGpuProxyError, type ZeroGpuProxyInput } from './server/zeroGpuQuota.ts';
 import { confirmAutomationRun, createAutomationRun } from './server/automationPlan.ts';
-import { appendAutomationRun, cancelStudioRun, createProjectReviewScheduler, isPendingProjectReview, prepareProjectReview, presentStudioAssets, projectResearchScope, currentResearchBatchArtifact, presentResearchBatch, currentProjectResearchArtifact, presentProjectResearch, listVerifiedStudioDeliveries, verifiedStudioDelivery, listStudioWorkspaceTasks, controlStudioWorkspaceTask, presentAdaptiveSceneSound, presentStudioScore, type ProjectResearchScope } from './src/zero/kernel/projectReviewScheduler.ts';
+import { appendAutomationRun, cancelStudioRun, createProjectReviewScheduler, isPendingProjectReview, prepareProjectReview, presentStudioAssets, projectResearchScope, currentResearchBatchArtifact, presentResearchBatch, currentProjectResearchArtifact, presentProjectResearch, listVerifiedStudioDeliveries, verifiedStudioDelivery, listStudioWorkspaceTasks, controlStudioWorkspaceTask, presentAdaptiveSceneSound, presentStudioScore, presentStudioCreative, type ProjectResearchScope } from './src/zero/kernel/projectReviewScheduler.ts';
+import { isCreativeDeliveryKind, projectCreativeCommand } from './src/zero/studio/projectTextDelivery.ts';
 import { isStudioWorkflowKind } from './src/zero/compiler/projectReviewWorkflow.ts';
 import { adoptStudioDeliveryAudio } from './server/studioDeliveryAsset.ts';
 import { knowledgeTopicConflicts, projectResearchBatchQuery, projectResearchQuery, rankKnowledge, researchProjectMemory } from './src/zero/memory/lexicalSearch.ts';
@@ -4208,6 +4209,9 @@ app.get('/api/automation', asyncRoute(async (_req, res) => {
       return presentProjectResearch(run, currentProjectResearchArtifact(run,
         resolveOwnedProject(db.projects, principal, run.execution.projectId), db.projects, db.memories, principal.id));
     }
+    if (isCreativeDeliveryKind(run.execution?.kind)) {
+      return presentStudioCreative(run, resolveOwnedProject(db.projects, principal, run.execution.projectId));
+    }
     if (run.execution?.kind === 'studio-score-v1') {
       return presentStudioScore(run, resolveOwnedProject(db.projects, principal, run.execution.projectId));
     }
@@ -4347,13 +4351,14 @@ app.post('/api/automation/project-review', asyncRoute(async (req, res) => {
     if (!isStudioWorkflowKind(kind)) return res.status(400).json({ error: 'Studioablauf ist unbekannt.' });
     const adaptive = req.body?.adaptive;
     const batch = kind === 'project-research-batch-v1';
-    if (adaptive !== undefined && ((!batch && kind !== 'scene-sfx-v1' && kind !== 'studio-assets-v1' && kind !== 'studio-score-v1') || typeof adaptive !== 'boolean')) {
-      return res.status(400).json({ error: 'Die adaptive Strategie ist nur für Szenengeräusche, Musikmotive, Produktionspakete und kombinierte Recherche wählbar.' });
+    const creativeJob = isCreativeDeliveryKind(kind);
+    if (adaptive !== undefined && ((!batch && !creativeJob && kind !== 'scene-sfx-v1' && kind !== 'studio-assets-v1' && kind !== 'studio-score-v1') || typeof adaptive !== 'boolean')) {
+      return res.status(400).json({ error: 'Die adaptive Strategie ist nur für Szenengeräusche, Musikmotive, Produktionspakete, Text-Arbeitskopien, Archivbilder und kombinierte Recherche wählbar.' });
     }
-    const query = batch ? projectResearchBatchQuery(req.body?.query) : projectResearchQuery(req.body?.query);
+    const query = creativeJob ? projectCreativeCommand(kind, req.body?.query) : batch ? projectResearchBatchQuery(req.body?.query) : projectResearchQuery(req.body?.query);
     const requiresQuery = batch || kind === 'project-research-v1';
-    if ((requiresQuery && !query) || (!requiresQuery && req.body?.query !== undefined)) {
-      return res.status(400).json({ error: batch ? 'Kombinierte Recherche benötigt 1–4 verschiedene Suchbegriffe mit jeweils höchstens 200 Zeichen.'
+    if (((requiresQuery || creativeJob) && !query) || (!requiresQuery && !creativeJob && req.body?.query !== undefined)) {
+      return res.status(400).json({ error: creativeJob ? 'Ein unterstützter lokaler Textbefehl oder ein ausdrücklich gewähltes Archivbild ist erforderlich.' : batch ? 'Kombinierte Recherche benötigt 1–4 verschiedene Suchbegriffe mit jeweils höchstens 200 Zeichen.'
         : 'Die lokale Projektrecherche benötigt einen Suchbegriff mit höchstens 200 Zeichen.' });
     }
     const researchScope = requiresQuery ? projectResearchScope(project, db.projects, db.memories, principal.id) : undefined;
@@ -4375,6 +4380,7 @@ app.post('/api/automation/project-review', asyncRoute(async (req, res) => {
     }
     const run = prepareProjectReview(db.automationRuns, project, principal.id, `review-${randomUUID()}`,
       new Date().toISOString(), kind, sharedProject, query, adaptive !== false, researchScope);
+    if (!run && creativeJob) return res.status(409).json({ error: 'Kreativquellen sind ungültig, zu groß oder die Auftragswarteschlange ist voll.' });
     if (!run) return res.status(429).json({ error: 'Die Warteschlange für Studioaufträge ist voll.' });
     if (!db.automationRuns.includes(run)) {
       db.automationRuns = appendAutomationRun(db.automationRuns, run);
@@ -4389,7 +4395,7 @@ app.post('/api/automation/project-review', asyncRoute(async (req, res) => {
     }
     if (isPendingProjectReview(run)) wakeProjectReviews();
     res.set('Cache-Control', 'no-store');
-    return res.status(202).json({ run: presentProjectResearch(presentResearchBatch(presentStudioAssets(presentAdaptiveSceneSound(presentStudioScore(run, project), project), project), researchScope)) });
+    return res.status(202).json({ run: presentProjectResearch(presentResearchBatch(presentStudioAssets(presentAdaptiveSceneSound(presentStudioScore(presentStudioCreative(run, project), project), project), project), researchScope)) });
   }
 }));
 
@@ -4405,14 +4411,14 @@ app.post('/api/automation/:id/cancel', asyncRoute(async (req, res) => {
     return res.status(404).json({ error: 'Lauf nicht gefunden.' });
   }
   res.set('Cache-Control', 'no-store');
-  if (run.status === 'abgebrochen') return res.json({ run: presentProjectResearch(presentResearchBatch(presentStudioAssets(presentAdaptiveSceneSound(presentStudioScore(run), undefined), undefined))) });
+  if (run.status === 'abgebrochen') return res.json({ run: presentProjectResearch(presentResearchBatch(presentStudioAssets(presentAdaptiveSceneSound(presentStudioScore(presentStudioCreative(run)), undefined), undefined))) });
   const scope = run.execution.kind === 'project-research-batch-v1'
     ? projectResearchScope(project, db.projects, db.memories, principal.id) : undefined;
   const cancelled = cancelStudioRun(run, principal.id, new Date().toISOString(), scope);
   if (!cancelled) return res.status(409).json({ error: 'Der Lauf ist bereits abgeschlossen.' });
   db.automationRuns = db.automationRuns.map(item => item === run ? cancelled : item);
   await saveDb(db);
-  res.json({ run: presentProjectResearch(presentResearchBatch(presentStudioAssets(presentAdaptiveSceneSound(presentStudioScore(cancelled), undefined), undefined))) });
+  res.json({ run: presentProjectResearch(presentResearchBatch(presentStudioAssets(presentAdaptiveSceneSound(presentStudioScore(presentStudioCreative(cancelled)), undefined), undefined))) });
 }));
 
 app.post('/api/automation/run', asyncRoute(async (req, res) => {
