@@ -37,7 +37,7 @@ import { checkQwenAvailability, generateQwenGermanTake, prepareQwenCast, qwenRol
 import { prepareLocalVoiceFallbackScenes, type LocalVoiceSwitch } from '../lib/localVoiceFallback.ts';
 import { GEMINI_CAST_TTS_MODEL, GEMINI_CAST_VOICES, isGeminiCastVoice, sceneSpeechText, spokenGermanText, spokenQwenText, type GeminiCastVoice } from '../lib/sceneSpeech.ts';
 import { devicePiperPerformanceSpeed } from '../lib/voicePerformance.ts';
-import { actorDirectionForLine, narratorDirectionForScene, narratorDirectionForLine, type NarratorDirection } from '../lib/narratorDirection.ts';
+import { actorDirectionForLine, narratorDirectionForScene, narratorDirectionForLine, roleSynthesisDirection, type NarratorDirection } from '../lib/narratorDirection.ts';
 import { shareOrDownloadVideo } from '../lib/videoExport.ts';
 import { SubtitleDownloadButton } from './SubtitleDownloadButton.tsx';
 import { ObjectUrlLease } from '../lib/objectUrlLease.ts';
@@ -49,7 +49,7 @@ import { FILM_PRODUCTION_DEFAULT_DURATION_SEC, FILM_PRODUCTION_MAX_DURATION_SEC,
 import { projectService } from '../lib/services/projectService.ts';
 import { prepareFullSceneClips, createSceneArchiveLookup, findCompleteArchivedClip, assertClipArchiveRevision, assertReviewedClipArchive, assertSourceClipArchive, prepareRecordedSourceClips, ltx23ClipDuration, ltxSceneCut, type ArchivedSceneClip, type FullClipScene } from '../lib/fullSceneClips.ts';
 import { prepareDirectorPerformancePrompt, inspectGeneratedClip, inspectArchivedClipQuality } from '../lib/clipQuality.ts';
-import { createProductionVoiceDecoder, directorAudioAllowed, reviewDirectorVoiceTimeline } from '../lib/directorVoiceTools.ts';
+import { createProductionVoiceDecoder, directorAudioAllowed, reviewDirectorVoiceTimeline, reviewVerifiedRoleMix } from '../lib/directorVoiceTools.ts';
 import { assertNoUnresolvedClipReservations, assertStartedClipTimeline, createDirectorClipJournal, withDirectorClipJobLock, repairPendingDirectorClip } from '../lib/directorClipJobs.ts';
 import { checkZeroGpuAvailability, generateZeroGpuVideo, resumeDirectorZeroGpuVideo } from '../lib/zeroGpuVideo.ts';
 import { buildDirectorModelPrompt, assertDirectorMotionPlan, directorLipSyncIntent, mayUseSeparateDialogueTrack, resolveDirectorAudioContract, routeDirectorClip } from '../lib/directorModelRouter.ts';
@@ -1132,7 +1132,14 @@ export function FilmDirectorView({
             : actorDirectionForLine(scene, turn.text),
           validateArchivedTake: measureVoiceDuration ? async (url, activeSignal) => (await measureVoiceDuration(url,activeSignal)) > 0 : undefined,
           validateCompletedMix: resumeProjectId && !switchVoice && measureVoiceDuration
-            ? async (scene, activeSignal) => Boolean(scene.audioDataUrl && await measureVoiceDuration(scene.audioDataUrl,activeSignal)) : undefined,
+            ? async (scene, activeSignal) => {
+              if (!scene.audioDataUrl) return false;
+              if (scene.voiceover?.castTimeline !== undefined) {
+                await reviewVerifiedRoleMix(scene, await decodeAudioFromUrl(voiceTimingContext, scene.audioDataUrl, activeSignal), activeSignal);
+                return true;
+              }
+              return Boolean(await measureVoiceDuration(scene.audioDataUrl, activeSignal));
+            } : undefined,
           synthesize: async (turn, voice, activeSignal, journal) => {
             if (isCurrentProduction()) setProductionProgress(current => ({
               ...current, stage: 'voiceover', label: `ZERO erzeugt die Rollenaufnahme für ${productionSpeakerLabel(turn.speakerId)} …`,
@@ -1282,6 +1289,7 @@ export function FilmDirectorView({
               offlineOnly,
               fullClipMode,
               directorVoice: selectedVoice,
+              rolePerformanceVersion: 1,
               roleDialogue: (roleDialogue || selectedVoice === 'gemini' || qwenNarrator) && useVoice,
               generateImages: !offlineOnly && generateImages,
               mixProjectMusic,
@@ -1347,11 +1355,14 @@ export function FilmDirectorView({
           const direction = narratorDirectionForScene(productionGenre, scene);
           if (!scene.speechTurns?.length) return generateNarration(sceneSpeechText(scene), signal, scene.dialogueText?.trim() ? undefined : direction);
           if (!voiceTimingContext) throw new Error('Der Browser konnte den Rollenmix nicht aktivieren.');
+          const roleDirection = (text: string, speakerId: string, authored?: NarratorDirection) => roleSynthesisDirection(
+            checkpointProject?.directorInput?.rolePerformanceVersion, authored,
+            speakerId === 'narrator' ? narratorDirectionForLine(productionGenre, scene, text) : actorDirectionForLine(scene, text));
           return renderFilmCast(scene.speechTurns, productionAssets, voiceTimingContext,
             (url, signal) => decodeAudioFromUrl(voiceTimingContext, url, signal),
-            async (text, signal, speakerId) => (await generateNarration(text, signal, speakerId === 'narrator' ? narratorDirectionForLine(productionGenre, scene, text) : actorDirectionForLine(scene, text))).audioDataUrl, productionSpeakerLabel, signal,
-            selectedVoice === 'gemini' ? (text, voice, activeSignal, speakerId) =>
-              generateGeminiLine(text, voice, activeSignal, speakerId === 'narrator' ? narratorDirectionForLine(productionGenre, scene, text) : actorDirectionForLine(scene, text), speakerId) : undefined,
+            async (text, signal, speakerId, performance) => (await generateNarration(text, signal, roleDirection(text, speakerId, performance))).audioDataUrl, productionSpeakerLabel, signal,
+            selectedVoice === 'gemini' ? (text, voice, activeSignal, speakerId, performance) =>
+              generateGeminiLine(text, voice, activeSignal, roleDirection(text, speakerId, performance), speakerId) : undefined,
             localRoleFallback,
             selectedVoice !== 'gemini' && (scene.speechTurns.length > 1 || scene.speechTurns.some(turn => turn.speakerId !== 'narrator'))
               ? turn => turn.speakerId === 'narrator' ? narratorDirectionForLine(productionGenre, scene, turn.text) : actorDirectionForLine(scene, turn.text)

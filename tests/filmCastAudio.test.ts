@@ -255,3 +255,33 @@ test('ambiguous linked archives stop the real cast mixer before any audio work',
       async () => assert.fail('no decode of ambiguous role'), async () => assert.fail('no synthesis for ambiguous role'), id => id), /passt nicht zur Rolle/);
   }
 });
+
+test('authored role direction is delivered to the synthesis adapter, independently of inferred scene mood', async () => {
+  const sampleRate = 8000;
+  const speechTurns = [
+    {speakerId:'narrator',text:'Ein Satz.',performance:'narrator-sad' as const},
+    {speakerId:'mara',text:'Ein Satz.',geminiVoice:'Kore' as const,performance:'actor-joyful' as const},
+    {speakerId:'mara',text:'Ein Satz.',geminiVoice:'Kore' as const,performance:'actor-quiet' as const},
+  ];
+  const calls: unknown[] = [];
+  const original = globalThis.FileReader;
+  globalThis.FileReader = class {
+    result = 'data:audio/wav;base64,YQ=='; onload: (()=>void)|null = null;
+    readAsDataURL() { this.onload?.(); }
+  } as unknown as typeof FileReader;
+  try {
+    const make = (length:number) => {
+      const samples=Float32Array.from({length},(_,i)=>.18*Math.sin(i*.17));
+      return {sampleRate,length,duration:length/sampleRate,numberOfChannels:1,getChannelData:()=>samples} as unknown as AudioBuffer;
+    };
+    await renderFilmCast(speechTurns, [], {sampleRate,createBuffer:(_c,n)=>make(n)}, async()=>make(800),
+      async(text,_signal,id,direction)=>{calls.push([text,id,direction]);return 'clip:narrator';}, id=>id, undefined,
+      async(text,voice,_signal,id,direction)=>{calls.push([text,id,voice,direction]);return 'clip:actor';}, false, ()=> 'actor-urgent');
+    assert.deepEqual(calls, [['Ein Satz.','narrator','narrator-sad'],['Ein Satz.','mara','Kore','actor-joyful'],['Ein Satz.','mara','Kore','actor-quiet']]);
+  } finally {globalThis.FileReader=original;}
+});
+
+test('invalid authored role data is rejected before archive decoding or any synthesis', async () => {
+  const malformed = [{speakerId:'mara',text:'Hallo',performance:'unknown'}] as unknown as Parameters<typeof renderFilmCast>[0];
+  await assert.rejects(renderFilmCast(malformed, [], {sampleRate:8000,createBuffer:()=>assert.fail()}, async()=>assert.fail(),async()=>assert.fail(),id=>id), /Ungültige Sprecherrollen/);
+});

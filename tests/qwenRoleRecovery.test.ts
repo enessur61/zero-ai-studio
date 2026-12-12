@@ -182,3 +182,24 @@ test('invalid audio envelope is not saved and contradictory save acknowledgement
   }), /nicht im Projekt bestätigt/);
   assert.equal(calls, 1);
 });
+
+const pinnedInput = {idea:'Fortsetzung',characterId:'mara',offlineOnly:false,generateImages:false,roleDialogue:true,mixProjectMusic:false,rolePerformanceVersion:1 as const,qwenRoleVoices:[{speakerId:'mara',voice:'Vivian' as const}]};
+test('a persisted series voice resumes the accepted job even after the character profile changes', async t => {
+  const {storage}=fixture(t);
+  const pending=await createRoleJobJournal('episode','mara','Hier.','Vivian',storage);
+  pending.begin(); pending.accepted('series-event');
+  let saved={...project([scene(1,'Hier.')]),directorInput:pinnedInput};
+  const result=await prepareQwenCast(saved,()=>assert.fail('profile must not change pinned identity'),{
+    synthesize:async (turn,selected,_signal,journal)=>{assert.equal(selected,'Vivian');assert.equal(journal?.read()?.eventId,'series-event');return wav(turn.text);},
+    save:async input=>{const asset={...input,id:'series-take',createdAt:'2026-12-06'};saved={...saved,version:2,assets:[asset]};return {asset,project:saved};},
+  },undefined,0,false,true);
+  assert.equal(result.scenes[0].speechTurns![0].audioAssetId,'series-take');
+  assert.deepEqual(result.directorInput.qwenRoleVoices,pinnedInput.qwenRoleVoices);
+  assert.deepEqual(pending.read(),{archived:true});
+});
+test('a contradictory linked Qwen recording or a missing pinned role stops before new synthesis', async () => {
+  const wrong={...archived('wrong','Hier.'),voiceLabel:'Qwen:Ryan:mara'};
+  const io={synthesize:async()=>assert.fail('no new synthesis'),save:async()=>assert.fail('no save')};
+  await assert.rejects(prepareQwenCast({...project([scene(1,'Hier.','wrong')],[wrong]),directorInput:pinnedInput},voice,io),/Stimmenplan/);
+  await assert.rejects(prepareQwenCast({...project([scene(1,'Hier.')]),directorInput:{...pinnedInput,qwenRoleVoices:[]}},voice,io),/gespeicherte Qwen-Stimme/i);
+});

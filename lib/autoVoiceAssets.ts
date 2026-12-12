@@ -80,6 +80,7 @@ export function assignMatchingVoiceAssets<T extends AssignableVoiceScene>(scenes
     }
   }
   const blocked = blockedAutomaticAssetUrls([...assets, ...attachedClaims], 'audio');
+  const geminiRoleUrls = new Set(assets.filter(asset => asset.voiceLabel?.startsWith('GeminiRole:')).map(asset => asset.url));
   for (const url of conflictingCast) blocked.add(url);
   const matches = new Map<string, Map<string, AssignableVoiceAsset>>();
   const attachedIdentities = new Map<string, { text?: string; model?: string }>();
@@ -95,6 +96,10 @@ export function assignMatchingVoiceAssets<T extends AssignableVoiceScene>(scenes
     const text = asset.sourceText ? normalized(asset.sourceText) : '';
     const identity = attachedIdentities.get(asset.url);
     attachedIdentities.set(asset.url, { text: identity?.text ?? (text || undefined), model: identity?.model ?? (asset.modelId || undefined) });
+    // Gemini archives use an opaque, project/role/performance-bound label.
+    // Never infer another scene's narrator solely from the text of that take.
+    // Explicit, consistently documented historical narration remains playable.
+    if (geminiRoleUrls.has(asset.url)) continue;
     if (preferredVoice && !selectedModelIds[preferredVoice].includes(asset.modelId ?? '')) continue;
     if (!text) continue;
     const urls = matches.get(text) ?? new Map<string, AssignableVoiceAsset>();
@@ -110,7 +115,7 @@ export function assignMatchingVoiceAssets<T extends AssignableVoiceScene>(scenes
       const currentCast = scene.audioDataUrl && !invalidInlineAudio(scene.audioDataUrl) && !conflictingCast.has(scene.audioDataUrl) &&
         !(aliases.get(scene.audioDataUrl) ?? []).some(asset => asset.type !== 'audio' ||
           (asset.sourceText !== undefined && normalized(asset.sourceText) !== text) ||
-          (asset.modelId !== undefined && asset.modelId !== CAST_VOICE_MODEL) || asset.voiceLabel?.startsWith('Qwen:')) &&
+          (asset.modelId !== undefined && asset.modelId !== CAST_VOICE_MODEL) || asset.voiceLabel?.startsWith('Qwen:') || asset.voiceLabel?.startsWith('GeminiRole:')) &&
         scene.voiceover?.modelId === CAST_VOICE_MODEL &&
         scene.voiceover.castSignature === castSpeechSignature(scene.speechTurns) &&
         normalized(scene.voiceover.sourceText) === text;

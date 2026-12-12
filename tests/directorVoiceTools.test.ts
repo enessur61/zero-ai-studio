@@ -92,3 +92,55 @@ test('missing, silent or corrupt speech is still terminal; cancellation is respe
   const controller = new AbortController();
   await assert.rejects(reviewDirectorVoiceTimeline([scene('a', a)], plan(8), async () => { controller.abort(); return pcm(); }, () => undefined, controller.signal), { name: 'AbortError' });
 });
+
+import { reviewVerifiedRoleMix } from '../lib/directorVoiceTools.ts';
+import { CAST_VOICE_MODEL, castSpeechSignature, sceneSpeechText } from '../lib/sceneSpeech.ts';
+import { castAudioDigest } from '../lib/castTimeline.mjs';
+import { audioBufferToWavBlob } from '../lib/localAudioSynth.ts';
+
+async function roleFixture() {
+  const sampleRate = 8000, length = 4000;
+  const samples = Float32Array.from({ length }, (_, i) => i >= 1600 && i < 2400 ? 0 : .18 * Math.sin(i * .15));
+  const decoded = { sampleRate, length, duration: length / sampleRate, numberOfChannels: 1, getChannelData: () => samples } as unknown as AudioBuffer;
+  const audioDataUrl = 'data:audio/wav;base64,' + Buffer.from(await audioBufferToWavBlob(decoded).arrayBuffer()).toString('base64');
+  const speechTurns = [{ speakerId: 'mara', text: 'Warte.' }, { speakerId: 'elias', text: 'Ja.' }];
+  const voiceover = { modelId: CAST_VOICE_MODEL, sourceText: sceneSpeechText({speechTurns}), castSignature: castSpeechSignature(speechTurns), castTimeline: {
+    version: 1, sampleRate, totalSamples: length, audioDigest: (await castAudioDigest(audioDataUrl))!,
+    spans: [{speakerId:'mara',startSample:0,endSample:1600},{speakerId:'elias',startSample:2400,endSample:length}],
+  }};
+  return { scene: { title: 'Rollenwechsel', audioDataUrl, speechTurns, voiceover }, decoded, samples };
+}
+
+test('verified multi-role mix checks each actual PCM interval and accepts inward-rounded resampled windows', async () => {
+  const {scene, decoded, samples} = await roleFixture();
+  const before = samples.slice();
+  assert.deepEqual(await reviewVerifiedRoleMix(scene, decoded), scene.voiceover.castTimeline);
+  const doubled = Float32Array.from({length: samples.length * 2}, (_, i) => samples[Math.floor(i/2)]);
+  const resampled = { ...decoded, sampleRate: 16000, length: doubled.length, getChannelData: () => doubled } as unknown as AudioBuffer;
+  assert.deepEqual(await reviewVerifiedRoleMix(scene, resampled), scene.voiceover.castTimeline);
+  assert.deepEqual(samples, before);
+});
+
+test('a silent individual role blocks the full director preflight before video work, even though the scene is audible', async () => {
+  const {scene, decoded, samples} = await roleFixture();
+  samples.fill(0, 2400);
+  let requests = 0;
+  await assert.rejects(async () => {
+    await reviewDirectorVoiceTimeline([scene], plan(2), async () => decoded, () => undefined);
+    requests++;
+  }, /Rollenaufnahme 2 \(elias\)/);
+  assert.equal(requests, 0);
+  // The explicitly absent historical clock is not silently rewritten.
+  const legacy = {...scene, voiceover: {...scene.voiceover, castTimeline: undefined}};
+  assert.equal(await reviewVerifiedRoleMix(legacy, decoded), undefined);
+  await reviewDirectorVoiceTimeline([legacy], plan(2), async () => decoded, () => undefined);
+});
+
+test('conflicting role identity, digest, source clock and cancellation cannot grant verified animation', async () => {
+  const {scene, decoded} = await roleFixture();
+  for (const voiceover of [{...scene.voiceover, castSignature:'wrong'}, {...scene.voiceover, castTimeline:{...scene.voiceover.castTimeline,audioDigest:'0'.repeat(64)}}]) {
+    await assert.rejects(reviewVerifiedRoleMix({...scene, voiceover}, decoded), /nicht bestätigt/);
+  }
+  await assert.rejects(reviewVerifiedRoleMix(scene, {...decoded, length:decoded.length-10} as AudioBuffer), /nicht bestätigt/);
+  await assert.rejects(reviewVerifiedRoleMix(scene, decoded, AbortSignal.abort()), {name:'AbortError'});
+});

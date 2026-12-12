@@ -648,7 +648,8 @@
         "src/zero/memory/directorCastVoices.ts",
         "tests/directorCastVoices.test.mjs",
         "src/zero/memory/geminiRoleArchive.ts",
-        "tests/geminiRoleArchive.test.mjs"
+        "tests/geminiRoleArchive.test.mjs",
+        "lib/directorProjectForm.ts"
       ],
       "tests": [
         "tests/filmVoicePreparation.test.ts",
@@ -694,7 +695,10 @@
         "tests/geminiRoleArchive.test.mjs",
         "tests/actorReferenceTrack.test.mjs",
         "tests/dialogueVisemes.test.mjs",
-        "tests/directorSpeechShot.test.mjs"
+        "tests/directorSpeechShot.test.mjs",
+        "tests/directorProjectForm.test.ts",
+        "tests/qwenRoleRecovery.test.ts",
+        "tests/zeroGpuVoice.test.ts"
       ]
     },
     {

@@ -98,3 +98,11 @@ test('quiet sudden reactions stay quiet and reported facts do not become urgent 
   assert.equal(actorDirectionForLine(scene, 'Erst laut rufen, plötzlich ganz leise sprechen.'), 'actor-release');
   assert.equal(narratorDirectionForScene('Drama', { ...scene, speechTurns: [{ speakerId: 'narrator', text: 'Der Alarm begann.' }, { speakerId: 'narrator', text: 'Dann sprach sie leise.' }] }), 'narrator-urgent');
 });
+
+import { roleSynthesisDirection } from '../lib/narratorDirection.ts';
+test('new role performance contract honors authored direction; old draft and pending provider identities retain inferred direction', () => {
+  assert.equal(roleSynthesisDirection(1, 'actor-quiet', 'actor-urgent'), 'actor-quiet');
+  assert.equal(roleSynthesisDirection(1, undefined, 'actor-urgent'), 'actor-urgent');
+  assert.equal(roleSynthesisDirection(undefined, 'actor-quiet', 'actor-urgent'), 'actor-urgent');
+  assert.equal(roleSynthesisDirection(2, 'actor-quiet', undefined), undefined);
+});

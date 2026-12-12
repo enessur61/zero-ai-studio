@@ -31,9 +31,9 @@ import { BackupCleanupError } from './server/versionedZipBackup.ts';
 import { isSafeProjectAssetUrl, sanitizeProjectAssets, sanitizeProjectScenes, sanitizeProjectSnapshots } from './server/safeProjectAssetUrl.ts';
 import { GEMINI_CAST_TTS_MODEL, GEMINI_CAST_VOICES, isGeminiCastVoice, readSpeechTurns, sceneSpeechText, type GeminiCastVoice } from './lib/sceneSpeech.ts';
 import { isLocalVoiceSwitch, prepareLocalVoiceFallbackScenes } from './lib/localVoiceFallback.ts';
-import { actorDirectionForLine, narratorDirectionForLine, isNarratorDirection, NARRATOR_DIRECTIONS } from './lib/narratorDirection.ts';
-import { planDirectorCastVoices, previousDirectorRoleAssetIds } from './src/zero/memory/directorCastVoices.ts';
-import { isQwenRoleTake, resolveLinkedRoleTake } from './src/zero/memory/roleTakeIdentity.ts';
+import { actorDirectionForLine, narratorDirectionForLine, roleSynthesisDirection, isNarratorDirection, NARRATOR_DIRECTIONS, type NarratorDirection } from './lib/narratorDirection.ts';
+import { planDirectorCastVoices, previousDirectorRoleAssetIds, planQwenSeriesCast } from './src/zero/memory/directorCastVoices.ts';
+import { isQwenRoleTake, resolveLinkedRoleTake, matchesQwenRoleTake } from './src/zero/memory/roleTakeIdentity.ts';
 import { clampScenesToMaxDuration, MAX_VIDEO_DURATION_SEC, MAX_VIDEO_SCENES } from './server/filmLimits.ts';
 import { buildContinuityDirectorContext, createDirectorEpisodeReservations, planDirectorSeriesEpisode, recordFilmProductionContinuity, recordFilmSceneRevision, detectSemanticContinuityConflicts, resolveFilmCameraMovement } from './server/filmDirection.ts';
 import { validateContinuityState } from './server/continuity.ts';
@@ -3089,21 +3089,28 @@ Die ${batch.count} durationSec-Werte dieses Abschnitts müssen exakt ${batch.dur
       cast, history: seriesHistory, catalog: GEMINI_CAST_VOICES, narratorVoice: 'Charon',
     }) : undefined;
     if (castPlan?.ambiguous.length) throw new Error('Widersprüchliche gespeicherte Rollenstimmen: ' + castPlan.ambiguous.map(directorRoleLabel).join(', ') + '. Bitte die bisherige Rollenbesetzung klären.');
-    const directionFor = (sceneGenre: string | undefined, scene: Pick<FilmScene, 'title' | 'soundCue'>, turn: { speakerId: string; text: string }) =>
-      turn.speakerId === 'narrator' ? narratorDirectionForLine(sceneGenre, scene, turn.text) : actorDirectionForLine(scene, turn.text);
+    const performanceVersion = req.body?.rolePerformanceVersion === 1 ? 1 : undefined;
+    const qwenPlan = performanceVersion === 1 && roleDialogue && directorVoice !== 'gemini' && directorVoice !== 'none'
+      ? planQwenSeriesCast({ speakers: directorSpeech.flatMap(turns => (turns ?? []).map(turn => turn.speakerId)).filter(id => id !== 'narrator' || directorVoice === 'qwen'), cast, history: seriesHistory }) : undefined;
+    if (qwenPlan?.ambiguous.length) throw new Error('Widersprüchliche gespeicherte Qwen-Rollenstimmen: ' + qwenPlan.ambiguous.map(directorRoleLabel).join(', ') + '. Bitte die bisherige Rollenbesetzung klären.');
+    const qwenVoices = new Map(qwenPlan?.assignments.map(({speakerId, voice}) => [speakerId, voice] as const));
+    const directionFor = (sceneGenre: string | undefined, scene: Pick<FilmScene, 'title' | 'soundCue'>, turn: { speakerId: string; text: string; performance?: NarratorDirection }, version: unknown) =>
+      roleSynthesisDirection(version, turn.performance, turn.speakerId === 'narrator' ? narratorDirectionForLine(sceneGenre, scene, turn.text) : actorDirectionForLine(scene, turn.text));
     const reusedRoleAssets = new Map<string, ProjectAsset>();
     let reusedRoleBytes = 0;
     let mappedScenes: FilmScene[] = normalizedDirectorScenes.map((s, idx) => {
-      const speechTurns = directorSpeech[idx]?.map(({ speakerId, text }) => {
+      const speechTurns = directorSpeech[idx]?.map(({ speakerId, text, performance }) => {
         const geminiVoice = castPlan?.voices.get(speakerId);
-        const spokenTurn = { speakerId, text, ...(geminiVoice && { geminiVoice }) };
-        const ids = previousDirectorRoleAssetIds(previous?.scenes ?? [], spokenTurn, directionFor(genre, s, spokenTurn),
-          (scene, turn) => directionFor(previous?.genre, scene, turn));
+        const directed = performanceVersion === 1 ? directionFor(genre, s, {speakerId, text, performance}, performanceVersion) : undefined;
+        const spokenTurn = { speakerId, text, ...(geminiVoice && { geminiVoice }), ...(directed && {performance: directed}) };
+        const ids = previousDirectorRoleAssetIds(previous?.scenes ?? [], spokenTurn, directionFor(genre, s, spokenTurn, performanceVersion),
+          (scene, turn) => directionFor(previous?.genre, scene, turn, performanceVersion !== 1 ? undefined : previous?.directorVoice === 'gemini' ? previous?.directorInput?.rolePerformanceVersion : 1));
         if (ids.size !== 1 || !previous) return spokenTurn;
         const assets = previous.assets ?? [];
         const asset = resolveLinkedRoleTake(assets, { ...spokenTurn, audioAssetId: [...ids][0] });
         if (!asset || !isSafeProjectAssetUrl(asset.url, 'audio') ||
             (geminiVoice && assets.some(candidate => candidate.url === asset.url && isQwenRoleTake(candidate))) ||
+            (qwenVoices.has(speakerId) && assets.some(candidate => candidate.url === asset.url && isQwenRoleTake(candidate) && !matchesQwenRoleTake(candidate, spokenTurn, qwenVoices.get(speakerId)))) ||
             (!reusedRoleAssets.has(asset.id) && reusedRoleBytes + asset.url.length > 4 * 1024 * 1024)) return spokenTurn;
         if (!reusedRoleAssets.has(asset.id)) {
           reusedRoleAssets.set(asset.id, asset);
@@ -3144,6 +3151,7 @@ Die ${batch.count} durationSec-Werte dieses Abschnitts müssen exakt ${batch.dur
 
     const imageGenerationWarnings: string[] = [];
     if (castPlan?.shared.length) imageGenerationWarnings.push('Gemini-Rollenstimmen: Der verfügbare Stimmenkatalog oder die gespeicherten Rollenbindungen erlauben keine vollständig unterschiedlichen Stimmen für diese Besetzung. Gemeinsame Stimmen: ' + castPlan.shared.map(ids => ids.map(directorRoleLabel).join(' / ')).join('; ') + '.');
+    if (qwenPlan?.shared.length) imageGenerationWarnings.push('Qwen-Rollenstimmen: Zwei verfügbare Modellstimmen; gemeinsame Stimmen: ' + qwenPlan.shared.map(ids => ids.map(directorRoleLabel).join(' / ')).join('; ') + '.');
     if (offlineDraftWarning) imageGenerationWarnings.push(offlineDraftWarning);
     const localStoryboard = prepareLocalStoryboardTools(mappedScenes, {
       fullClipMode, offlineOnly, newModelDraft: !offlineOnly && !offlineDraftWarning, generateImages, styles: specification.styles,
@@ -3188,7 +3196,7 @@ Die ${batch.count} durationSec-Werte dieses Abschnitts müssen exakt ${batch.dur
       id: `proj-${Date.now()}`,
       ownerId: principal.id,
       directorMode: fullClipMode ? 'ltx-full' : 'storyboard',
-      directorInput: { idea, characterId: char?.id ?? '', offlineOnly, generateImages, mediaAdmissionVersion: 1, ...(deferredSceneImages && { deferredSceneImages: true as const }), roleDialogue, mixProjectMusic: req.body?.mixProjectMusic !== false,
+      directorInput: { idea, characterId: char?.id ?? '', offlineOnly, generateImages, mediaAdmissionVersion: 1, ...(performanceVersion === 1 && { rolePerformanceVersion: 1 as const }), ...(qwenPlan && { qwenRoleVoices: qwenPlan.assignments }), ...(deferredSceneImages && { deferredSceneImages: true as const }), roleDialogue, mixProjectMusic: req.body?.mixProjectMusic !== false,
         sendClipReferences: fullClipMode && req.body?.sendClipReferences === true,
         sendAudioReferences: fullClipMode && req.body?.sendClipReferences === true && req.body?.sendAudioReferences === true,
         allowOwnServerCpuMp4: req.body?.allowOwnServerCpuMp4 === true },

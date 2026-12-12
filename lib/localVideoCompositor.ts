@@ -20,7 +20,7 @@ import { resolveNarrativeAction } from './narrativeActionMotion.ts';
 import { narratorSceneGain, narratorDirectionForScene, actorDirectionForLine, type NarratorDirection } from './narratorDirection.ts';
 import { shapeNarratorVoiceEnvelope } from './voicePerformance.ts';
 import { createVoiceLevelReviewer, applyVoiceLevelCorrection } from './voiceLevelCorrection.ts';
-import { createProductionVoiceDecoder } from './directorVoiceTools.ts';
+import { createProductionVoiceDecoder, reviewVerifiedRoleMix } from './directorVoiceTools.ts';
 import { inspectVoiceBuffer, hasValidVoicePcm } from './voicePcmQuality.ts';
 import { measureNarratorRegister, wantsDarkNarratorRegister, darkNarratorRegisterWarning } from './narratorRegisterReview.ts';
 import type { FilmScene } from '../types/zero.ts';
@@ -609,7 +609,20 @@ export async function renderTimelineVideo(
               continue;
             }
             throwIfAborted();
-            const {buffer:voiceBuf,timeline:verifiedCast}=decoded;
+            const {buffer:voiceBuf}=decoded;
+            let verifiedCast = decoded.timeline;
+            // Recheck the role intervals against the actual renderer PCM. A
+            // historic optional audio-only cut may keep its sound, but cannot
+            // use unverified role metadata for lips or turn-level captions.
+            if (sc.voiceover?.castTimeline !== undefined) {
+              try { await reviewVerifiedRoleMix(sc, voiceBuf, renderSignal); }
+              catch (error) {
+                renderSignal?.throwIfAborted();
+                if (options.requireSceneVoiceovers || options.expectedSourceAudio || mixedActor) throw error;
+                verifiedCast = undefined;
+                mediaWarnings.push(`„${sc.title}“: Rollen-Audioprüfung fehlgeschlagen; keine automatische Rollenanimation oder Sprecher-Zeitzuordnung.`);
+              }
+            }
             const fit = fitDecodedVoiceTiming(voiceBuf, renderDuration, timing.startSec, timing.durationSec);
             if (!hasUsableVoiceSignal(voiceBuf, fit)) {
               const warning = `Die Sprecheraufnahme für „${sc.title}“ enthält im Szenenfenster kein brauchbares Sprachsignal.`;

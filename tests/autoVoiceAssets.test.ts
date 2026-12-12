@@ -158,3 +158,14 @@ test('cast mixes with contradictory speaker signatures or timing cannot be reuse
   assert.ok(assignMatchingVoiceAssets([timed, different], []).scenes.every(s => !s.audioDataUrl));
   assert.equal(assignMatchingVoiceAssets([timed, a], []).scenes[0], timed);
 });
+
+test('Gemini role archive labels cannot be inferred as generic narration, including metadata-poor aliases; prior explicit narrator attachment stays intact', () => {
+  const role = {...asset('Hallo'), modelId:'gemini-3.8-flash-lite-tts', voiceLabel:'GeminiRole:v1:'+'a'.repeat(64)};
+  const alias = asset('Hallo');
+  for (const assets of [[role,alias],[alias,role]]) {
+    const result = assignMatchingVoiceAssets([{narrationText:'Hallo'}],assets,'gemini');
+    assert.equal(result.assigned,0);
+  }
+  const saved = {narrationText:'Hallo',audioDataUrl:role.url,voiceover:{modelId:role.modelId,sourceText:'Hallo'}};
+  assert.equal(assignMatchingVoiceAssets([saved], [role], 'gemini').scenes[0], saved);
+});

@@ -5,11 +5,12 @@ import { readProviderMedia } from '../src/zero/core/providerStream.ts';
 import { createRoleJobJournal, validRoleEvent, validRoleResultPath } from '../src/zero/memory/roleJobJournal.ts';
 import { withDirectorClipJobLock } from './directorClipJobs.ts';
 import { providerStreamFailure, ZeroGpuProductionPausedError } from './zeroGpuDiagnostics.ts';
-import { QWEN_ROLE_MODEL, linkedRoleTakeMatches, matchesQwenRoleTake, findUniqueQwenRoleTake, qwenVoiceForRole, resolveLinkedRoleTake } from '../src/zero/memory/roleTakeIdentity.ts';
+import { QWEN_ROLE_MODEL, isQwenRoleTake, linkedRoleTakeMatches, matchesQwenRoleTake, findUniqueQwenRoleTake, qwenVoiceForRole, resolveLinkedRoleTake } from '../src/zero/memory/roleTakeIdentity.ts';
 import { assertZeroGpuPcmWav } from './zeroGpuContracts.ts';
 import { checkPublicZeroGpuContract, checkServerZeroGpuQuota, readZeroGpuJson, verifyZeroGpuContract, zeroGpuRequest, zeroGpuServerFetcher } from './zeroGpuReadiness.ts';
 import { readZeroGpuResult } from './zeroGpuResult.ts';
 import { NARRATOR_DIRECTIONS, type NarratorDirection } from './narratorDirection.ts';
+import { readQwenRoleVoicePlan } from '../src/zero/memory/directorCastVoices.ts';
 
 const contract = {
   space: 'Qwen/Qwen3-TTS', origin: 'https://qwen-qwen3-tts.hf.space',
@@ -108,7 +109,7 @@ export function qwenRoleLabel(speakerId: string, voice: QwenGermanVoice, perform
   return label;
 }
 
-type RoleProject = Pick<import('../src/types/zero.ts').StudioProject, 'id' | 'version' | 'scenes' | 'assets'>;
+type RoleProject = Pick<import('../src/types/zero.ts').StudioProject, 'id' | 'version' | 'scenes' | 'assets' | 'directorInput'>;
 type RoleAsset = import('../src/types/zero.ts').ProjectAsset;
 type SpeechTurn = import('../src/types/zero.ts').FilmSpeechTurn;
 
@@ -133,7 +134,8 @@ export async function prepareQwenCast<P extends RoleProject>(
   journaled = false,
 ): Promise<P> {
   if (!Number.isInteger(maxNewTakes) || maxNewTakes < 0 || maxNewTakes > 200) throw new Error('Ungültiges Rollenlimit.');
-  const signature = (p: RoleProject) => JSON.stringify(p.scenes.map(s => [s.id, s.speechTurns, s.narrationText, s.dialogueText]));
+  const plannedVoices = readQwenRoleVoicePlan(project.directorInput?.qwenRoleVoices);
+  const signature = (p: RoleProject) => JSON.stringify([p.directorInput?.qwenRoleVoices ?? null, p.scenes.map(s => [s.id, s.speechTurns, s.narrationText, s.dialogueText])]);
   const original = signature(project);
   const performanceForTurn = io.performanceForTurn;
   function applyInferredPerformance(scene: RoleProject['scenes'][number], turn: SpeechTurn): SpeechTurn {
@@ -164,7 +166,9 @@ export async function prepareQwenCast<P extends RoleProject>(
   function resolveVoice(assets: readonly RoleAsset[], speakerId: string): QwenGermanVoice {
     const voices = [...new Set(assets.flatMap(asset => asset.type === 'audio' && asset.modelId === QWEN_ROLE_MODEL
       ? [qwenVoiceForRole(asset, speakerId)].filter((voice): voice is QwenGermanVoice => Boolean(voice)) : []))];
-    const selected = selectedVoices.get(speakerId);
+    const pinned = plannedVoices?.get(speakerId);
+    if (plannedVoices && !pinned) throw new Error(`Gespeicherte Qwen-Stimme für ${speakerId} fehlt. Keine automatische Neuerzeugung.`);
+    const selected = selectedVoices.get(speakerId) ?? pinned;
     if (voices.length > 1 || (selected && voices[0] && selected !== voices[0])) throw new Error(`Mehrdeutige Qwen-Stimme für ${speakerId}. Bitte eine Stimme zuordnen.`);
     const voice = selected ?? voices[0] ?? chooseVoice(speakerId);
     qwenRoleLabel(speakerId, voice);
@@ -195,6 +199,10 @@ export async function prepareQwenCast<P extends RoleProject>(
     const resolved = resolveLinkedRoleTake(assets, turn);
     if (!resolved && assets.some(asset => linkedRoleTakeMatches(asset, turn))) {
       throw new Error(`Widersprüchliche Archivdaten für ${turn.speakerId}. Keine automatische Rollenaufnahme gewählt.`);
+    }
+    const pinned = plannedVoices?.get(turn.speakerId);
+    if (resolved && pinned && assets.some(asset => asset.url === resolved.url && isQwenRoleTake(asset) && !matchesQwenRoleTake(asset, turn, pinned))) {
+      throw new Error(`Archivierte Qwen-Rollenaufnahme widerspricht dem gespeicherten Stimmenplan für ${turn.speakerId}.`);
     }
     return resolved;
   }

@@ -1,7 +1,10 @@
+import { isQwenRoleTake, qwenVoiceForRole, resolveLinkedRoleTake, QWEN_ROLE_MODEL } from './roleTakeIdentity.ts';
+import type { NarratorDirection } from '../../../lib/narratorDirection.ts';
+
 /** New-episode casting. History is ordered newest to oldest and already scoped
  * to the current owner's series. Nothing here changes saved projects or grants
  * a provider permission. */
-interface CastTurn { speakerId: string; text: string; geminiVoice?: unknown; audioAssetId?: string }
+interface CastTurn { speakerId: string; text: string; geminiVoice?: unknown; audioAssetId?: string; performance?: NarratorDirection }
 interface CastScene { speechTurns?: readonly CastTurn[] }
 interface CastEpisode { scenes: readonly CastScene[] }
 interface CastMember { id: string; voiceName?: unknown }
@@ -81,4 +84,69 @@ export function previousDirectorRoleAssetIds<S extends CastScene>(scenes: readon
     if (previousDirection(scene, previous) === direction) ids.add(previous.audioAssetId);
   }
   return ids;
+}
+
+export type QwenSeriesVoice = 'Vivian' | 'Ryan';
+export interface QwenRoleVoiceAssignment { speakerId: string; voice: QwenSeriesVoice }
+type QwenHistoryAsset = { id: string; type: string; url: string; modelId?: string; sourceText?: string; voiceLabel?: string };
+const qwenCatalog = ['Ryan', 'Vivian'] as const;
+
+/** A bounded draft-level identity is retained before the first voice request.
+ * It is not a provider grant and never changes historical projects. */
+export function readQwenRoleVoicePlan(value: unknown): Map<string, QwenSeriesVoice> | undefined {
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value) || value.length > 17) throw new Error('Ungültiger gespeicherter Qwen-Rollenplan.');
+  const result = new Map<string, QwenSeriesVoice>();
+  for (const assignment of value) {
+    if (!assignment || typeof assignment.speakerId !== 'string' || !/^[\w-]{1,100}$/u.test(assignment.speakerId) ||
+        !qwenCatalog.includes(assignment.voice) || result.has(assignment.speakerId)) throw new Error('Ungültiger gespeicherter Qwen-Rollenplan.');
+    result.set(assignment.speakerId, assignment.voice);
+  }
+  return result;
+}
+
+/** Use only the already owner-scoped series history supplied by the director.
+ * Unlinked shelf entries cannot establish a returning actor's voice. A recent
+ * conflicting linked recording must not be silently replaced by older history. */
+export function planQwenSeriesCast(input: { speakers: readonly string[]; cast: readonly CastMember[];
+  history: readonly (CastEpisode & { assets?: readonly QwenHistoryAsset[] })[] }): {
+  assignments: QwenRoleVoiceAssignment[]; ambiguous: string[]; shared: string[][];
+} {
+  const active = new Set(input.speakers);
+  const ordered = [...new Set(['narrator', ...input.cast.map(member => member.id)])].filter(id => active.has(id));
+  if (ordered.length !== active.size || ordered.length > 17 || ordered.some(id => !/^[\w-]{1,100}$/u.test(id))) throw new Error('Unbekannte Qwen-Sprecherrolle.');
+  const unresolved = new Set(ordered), voices = new Map<string, QwenSeriesVoice>(), ambiguous = new Set<string>();
+  for (const episode of input.history) {
+    if (!unresolved.size) break;
+    const assets = episode.assets ?? [];
+    const heard = new Map<string, Set<QwenSeriesVoice>>(), conflicts = new Set<string>();
+    for (const scene of episode.scenes) for (const turn of scene.speechTurns ?? []) {
+      if (!unresolved.has(turn.speakerId) || !turn.audioAssetId) continue;
+      const links = assets.filter(asset => asset.id === turn.audioAssetId);
+      if (!links.length) continue;
+      const urls = new Set(links.map(asset => asset.url));
+      const roleAssets = assets.filter(asset => urls.has(asset.url) && isQwenRoleTake(asset));
+      if (!roleAssets.length) continue;
+      const resolved = resolveLinkedRoleTake(assets, turn);
+      const voice = resolved && roleAssets.find(asset => asset.modelId === QWEN_ROLE_MODEL && qwenVoiceForRole(asset, turn.speakerId));
+      const choice = voice && qwenVoiceForRole(voice, turn.speakerId);
+      if (!choice) { conflicts.add(turn.speakerId); continue; }
+      let choices = heard.get(turn.speakerId);
+      if (!choices) heard.set(turn.speakerId, choices = new Set());
+      choices.add(choice);
+    }
+    for (const id of new Set([...heard.keys(), ...conflicts])) {
+      unresolved.delete(id);
+      const choices = heard.get(id);
+      if (conflicts.has(id) || choices?.size !== 1) ambiguous.add(id);
+      else voices.set(id, [...choices][0]);
+    }
+  }
+  if (ambiguous.size) return { assignments: [], ambiguous: ordered.filter(id => ambiguous.has(id)), shared: [] };
+  const preferred = new Map(input.cast.map(member => [member.id, member.voiceName === 'Kore' || member.voiceName === 'Zephyr' ? 'Vivian' : 'Ryan'] as const));
+  // Retain the established profile mapping for new actors; two available
+  // voices cannot represent unlimited distinct timbres. Report collisions.
+  for (const id of ordered) if (!voices.has(id)) voices.set(id, preferred.get(id) ?? 'Ryan');
+  const assignments = ordered.map(speakerId => ({ speakerId, voice: voices.get(speakerId)! }));
+  return { assignments, ambiguous: [], shared: qwenCatalog.map(voice => ordered.filter(id => voices.get(id) === voice)).filter(ids => ids.length > 1) };
 }
