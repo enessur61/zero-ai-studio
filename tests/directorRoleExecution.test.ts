@@ -1,0 +1,127 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import type { AutomationRun,StudioProject,ProjectAsset } from '../src/types/zero.ts';
+import { executeDirectorRole,listDirectorRoleRuns,completeDirectorRoleAsset } from '../server/directorRoleExecution.ts';
+import { DirectorClipConflict } from '../server/directorClipExecution.ts';
+import { ZeroGpuProxyError,type ZeroGpuProxyInput } from '../server/zeroGpuQuota.ts';
+import { QWEN_ROLE_CALL,QWEN_ROLE_ORIGIN,directorRoleSignature,type DirectorRoleScope } from '../lib/directorRoleScope.ts';
+import { QWEN_ROLE_MODEL,generateQwenGermanTake,prepareQwenCast } from '../lib/zeroGpuVoice.ts';
+import { NARRATOR_DIRECTIONS } from '../lib/narratorDirection.ts';
+import { createRoleJobJournal } from '../src/zero/memory/roleJobJournal.ts';
+import { appendAutomationRun,listStudioWorkspaceTasks,verifiedStudioDelivery } from '../src/zero/kernel/projectReviewScheduler.ts';
+import { presentModelJob } from '../src/zero/kernel/projectModelJob.ts';
+import { readStudioWorkspaceTasks } from '../src/zero/studio/localArtifactShelf.ts';
+const now='2026-12-12T12:00:00Z';
+const turn={speakerId:'mara',text:'Ich vermisse dich.',performance:'actor-quiet' as const};
+const scene:StudioProject['scenes'][number]={id:'s',index:0,title:'Mara',location:'',timeOfDay:'',durationSec:3,cameraMovement:'Statisch',characterIds:[],imagePrompt:'',videoPrompt:'',subtitleText:'',soundCue:'',narrationText:'',dialogueText:turn.text,speechTurns:[turn],status:'Entwurf'};
+const project:StudioProject={id:'p',ownerId:'owner',title:'Nachtzug',logline:'',genre:'Thriller',version:3,updatedAt:now,createdAt:now,targetDurationSec:3,concept:'',story:'',screenplay:'',characterIds:[],scenes:[scene],assets:[],snapshots:[],status:'In Produktion',directorMode:'ltx-full',directorVoice:'qwen',directorInput:{idea:'Nachtzug',characterId:'',offlineOnly:false,generateImages:false,roleDialogue:true,mixProjectMusic:false,qwenRoleVoices:[{speakerId:'mara',voice:'Vivian'}]}};
+const scope:DirectorRoleScope={projectId:'p',projectVersion:3,projectUpdatedAt:now,...turn,voice:'Vivian'};
+const call:ZeroGpuProxyInput={model:'qwen3tts',target:QWEN_ROLE_CALL,method:'POST',contentType:'application/json',bodyBase64:Buffer.from(JSON.stringify({data:[turn.text,'German','Vivian',NARRATOR_DIRECTIONS['actor-quiet'].style,'0.6B']})).toString('base64')};
+const event:ZeroGpuProxyInput={model:'qwen3tts',target:QWEN_ROLE_CALL+'/accepted',method:'GET',contentType:null,bodyBase64:null};
+const path='/gradio_api/file=/anon/example.wav',file={...event,target:QWEN_ROLE_ORIGIN+path};
+const active=()=>new AbortController().signal;
+const status=(n:number)=>(e:unknown)=>e instanceof DirectorClipConflict&&e.status===n;
+function wav(){const b=Buffer.alloc(44+1920);b.write('RIFF');b.writeUInt32LE(b.length-8,4);b.write('WAVEfmt ',8);b.writeUInt32LE(16,16);b.writeUInt16LE(1,20);b.writeUInt16LE(1,22);b.writeUInt32LE(24000,24);b.writeUInt32LE(48000,28);b.writeUInt16LE(2,32);b.writeUInt16LE(16,34);b.write('data',36);b.writeUInt32LE(b.length-44,40);for(let i=44;i<b.length;i+=2)b.writeInt16LE(i%4?100:-100,i);return b;}
+const wave=wav(),digest=createHash('sha256').update(wave).digest('hex');
+const result=(url=file.target)=>new Response(`event: complete\ndata: ${JSON.stringify([{url}])}\n\n`,{headers:{'content-type':'text/event-stream'}});
+const asset=(bytes=wave):ProjectAsset=>({id:'asset-a',type:'audio',title:'Mara',url:'data:audio/wav;base64,'+bytes.toString('base64'),modelId:QWEN_ROLE_MODEL,sourceText:turn.text,voiceLabel:'Qwen:Vivian:mara:actor-quiet',createdAt:now});
+class Conflict extends Error{}
+type State={projects:StudioProject[];automationRuns:AutomationRun[];memories:[]};
+function fixture(){let persisted:State={projects:[structuredClone(project)],automationRuns:[],memories:[]},version=0,calls=0;const versions=new WeakMap<State,number>();
+ const ports={load:async()=>{const s=structuredClone(persisted);versions.set(s,version);return s;},save:async(s:State)=>{if(versions.get(s)!==version)throw new Conflict();persisted=structuredClone(s);version++;},isConflict:(e:unknown)=>e instanceof Conflict,now:()=>now,invoke:async()=>{calls++;assert.equal(persisted.automationRuns[0].status,'läuft');return Response.json({event_id:'accepted'});}};
+ return {ports,get state(){return structuredClone(persisted);},get calls(){return calls;},mutate:(fn:(s:State)=>void)=>{fn(persisted);version++;}};}
+async function accepted(f=fixture()){await executeDirectorRole('owner',scope,call,f.ports,active());return f;}
+async function received(f=fixture()){await accepted(f);await (await executeDirectorRole('owner',scope,event,{...f.ports,invoke:async()=>result()},active())).text();await (await executeDirectorRole('owner',scope,file,{...f.ports,invoke:async()=>new Response(wave)},active())).arrayBuffer();return f;}
+function storage(){const m=new Map<string,string>();return {getItem:(k:string)=>m.get(k)??null,setItem:(k:string,v:string)=>{m.set(k,v);},removeItem:(k:string)=>{m.delete(k);}};}
+const openJournal=(store=storage())=>createRoleJobJournal('p','mara',turn.text,'Vivian',store,undefined,turn.performance);
+
+test('CAS reservation and ACK survive a save conflict; one inference for concurrent calls',async()=>{
+ const f=fixture();let conflict=true;const ports={...f.ports,save:async(s:State)=>{if(conflict&&s.automationRuns[0]?.execution?.directorRole?.eventId){conflict=false;f.mutate(()=>{});throw new Conflict();}await f.ports.save(s);}};
+ const r=await Promise.allSettled([executeDirectorRole('owner',scope,call,ports,active()),executeDirectorRole('owner',scope,call,ports,active())]);assert.equal(r.filter(x=>x.status==='fulfilled').length,1);assert.equal(f.calls,1);
+ assert.equal((await listDirectorRoleRuns(f.state,'owner','p')).jobs[0].eventId,'accepted');
+});
+test('foreign, stale, unauthorized, changed line, wrong voice and mismatched wire are blocked before dispatch',async()=>{
+ const f=fixture();await assert.rejects(executeDirectorRole('foreign',scope,call,f.ports,active()),status(404));await assert.rejects(executeDirectorRole('owner',{...scope,projectVersion:2},call,f.ports,active()),status(409));
+ await assert.rejects(executeDirectorRole('owner',{...scope,voice:'Ryan'},call,f.ports,active()),status(400));await assert.rejects(executeDirectorRole('owner',{...scope,text:'Anderer Satz'},{...call,bodyBase64:Buffer.from(JSON.stringify({data:['Anderer Satz','German','Vivian',NARRATOR_DIRECTIONS['actor-quiet'].style,'0.6B']})).toString('base64')},f.ports,active()),status(409));
+ f.mutate(s=>{s.projects[0].directorLocalRoleFallback=true;});await assert.rejects(executeDirectorRole('owner',scope,call,f.ports,active()),status(409));assert.equal(f.calls,0);assert.equal(f.state.automationRuns.length,0);
+});
+test('unknown dispatch blocks repeats after retention; only local pre-submission refusal permits a new explicit call',async()=>{
+ const f=fixture();await assert.rejects(executeDirectorRole('owner',scope,call,{...f.ports,invoke:async()=>{throw new Error('lost ACK');}},active()),/lost ACK/);
+ f.mutate(s=>{for(let i=0;i<30;i++)s.automationRuns=appendAutomationRun(s.automationRuns,{id:'old-'+i,goal:'old',status:'abgeschlossen',steps:[],createdAt:now});});assert.equal((await listDirectorRoleRuns(f.state,'owner','p')).jobs[0].eventId,undefined);
+ await assert.rejects(executeDirectorRole('owner',scope,call,f.ports,active()),status(409));assert.equal(f.calls,0);
+ const g=fixture();await assert.rejects(executeDirectorRole('owner',scope,call,{...g.ports,invoke:async()=>{throw new ZeroGpuProxyError(403,'quota','quota');}},active()),ZeroGpuProxyError);assert.equal(g.state.automationRuns[0].status,'fehler');await accepted(g);assert.equal(g.calls,1);
+});
+test('event and file are exact; signed URLs retain only a digest; changed, partial and silent bytes fail closed',async()=>{
+ const f=await accepted();let reads=0;const ports={...f.ports,invoke:async()=>{reads++;return result();}};
+ await assert.rejects(executeDirectorRole('owner',scope,{...event,target:event.target+'-wrong'},ports,active()),status(409));assert.equal(reads,0);
+ const signed=file.target+'?token=private';await (await executeDirectorRole('owner',scope,event,{...ports,invoke:async()=>result(signed)},active())).text();assert.ok(!JSON.stringify(f.state).includes('token=private'));assert.equal((await listDirectorRoleRuns(f.state,'owner','p')).jobs[0].resultPath,undefined);
+ await assert.rejects(executeDirectorRole('owner',scope,file,ports,active()),status(409));const get={...file,target:signed};
+ await assert.rejects(executeDirectorRole('owner',scope,get,{...ports,invoke:async()=>new Response(wave,{status:206})},active()),status(409));
+ const silent=Buffer.from(wave);silent.fill(0,44);await assert.rejects(executeDirectorRole('owner',scope,get,{...ports,invoke:async()=>new Response(silent)},active()),/stumm/);
+ await (await executeDirectorRole('owner',scope,get,{...ports,invoke:async()=>new Response(wave)},active())).arrayBuffer();
+ const changed=Buffer.from(wave);changed.writeInt16LE(200,44);await assert.rejects(executeDirectorRole('owner',scope,get,{...ports,invoke:async()=>new Response(changed)},active()),status(409));assert.equal(f.state.automationRuns[0].execution?.directorRole?.providerBytes?.sha256,digest);
+});
+test('fresh browser restores accepted role without metadata, quota check or new POST and completes the original WAV',async()=>{
+ const f=await accepted(),journal=await openJournal();journal.restore((await listDirectorRoleRuns(f.state,'owner','p')).jobs[0]);const trace:string[]=[];
+ const fetcher:typeof fetch=async(_input,init)=>{const wire=JSON.parse(String(init?.body)) as ZeroGpuProxyInput&{directorRole:DirectorRoleScope};trace.push(wire.method+' '+wire.target);assert.deepEqual(wire.directorRole,scope);
+   return executeDirectorRole('owner',wire.directorRole,wire,{...f.ports,invoke:async()=>wire.target===event.target?result():new Response(wave)},active());};
+ const audio=await generateQwenGermanTake(turn.text,'Vivian',undefined,fetcher,journal,turn.performance,scope);assert.deepEqual(Buffer.from(await audio.arrayBuffer()),wave);assert.deepEqual(trace,['GET '+event.target,'GET '+file.target]);assert.equal(f.calls,1);assert.equal(journal.read()?.providerBytes?.sha256,digest);
+});
+test('archive requires original role and bytes and same CAS save; receipt survives task retention and detects tampering',async()=>{
+ const f=await received(),changed=Buffer.from(wave);changed.writeInt16LE(200,44);
+ await assert.rejects(completeDirectorRoleAsset(await f.ports.load(),'owner',scope,asset(changed),now),status(409));
+ const state=await f.ports.load(),original=asset();assert.equal(await completeDirectorRoleAsset(state,'owner',scope,original,now),undefined);assert.equal(f.state.automationRuns[0].status,'läuft');state.projects[0].assets.unshift(original);await f.ports.save(state);
+ assert.equal(f.state.automationRuns[0].status,'abgeschlossen');assert.equal(original.studioDelivery?.sha256,digest);const receipt=(await listDirectorRoleRuns(f.state,'owner','p')).jobs[0];assert.equal(receipt.assetId,original.id);
+ const retry=await completeDirectorRoleAsset(await f.ports.load(),'owner',scope,asset(),now);assert.equal(retry?.id,original.id);
+ f.mutate(s=>{for(let i=0;i<30;i++)s.automationRuns=appendAutomationRun(s.automationRuns,{id:'other-'+i,goal:'old',status:'abgeschlossen',steps:[],createdAt:now});});assert.equal(f.state.automationRuns.some(r=>r.execution?.directorRole),false);
+ assert.deepEqual((await listDirectorRoleRuns(f.state,'owner','p')).jobs[0],receipt);
+ f.mutate(s=>{s.projects[0].assets[0].url=asset(changed).url;});await assert.rejects(listDirectorRoleRuns(f.state,'owner','p'),status(409));
+});
+test('server result survives browser checkpoint loss and contradictory local receipt never overwrites',async()=>{
+ const f=await received(),job=(await listDirectorRoleRuns(f.state,'owner','p')).jobs[0],journal=await openJournal();journal.begin(true);journal.restore(job);assert.equal(journal.read()?.durable,true);assert.equal(journal.read()?.providerBytes?.sha256,digest);
+ const contradictory=await openJournal();contradictory.begin();contradictory.accepted('wrong');assert.throws(()=>contradictory.restore(job),/widerspricht/);assert.equal(contradictory.read()?.eventId,'wrong');
+ const fresh=await openJournal();assert.throws(()=>fresh.restore({...job,signature:'a'.repeat(64)}),/ungültig/);
+});
+test('role task remains a protected model claim, is not generic downloadable output, and is projected in Task Center',async()=>{
+ const f=await accepted();const run=f.state.automationRuns[0];const presented=presentModelJob(run,project);assert.equal(presented.execution?.directorRole,undefined);assert.equal(presented.execution?.modelClaimToken,undefined);
+ const tasks=readStudioWorkspaceTasks(listStudioWorkspaceTasks(f.state,'owner'));assert.equal(tasks[0].directorRole,true);assert.equal(tasks[0].canCancel,false);assert.equal(tasks[0].completedSteps,1);assert.equal(verifiedStudioDelivery(run,project,'owner'),undefined);
+});
+
+test('Film Director reuses an archived original after a browser reset and binds the role to the scene',async t=>{
+ const f=await received(),state=await f.ports.load(),take=asset();await completeDirectorRoleAsset(state,'owner',scope,take,now);state.projects[0].assets.unshift(take);state.projects[0].updatedAt='2026-12-12T12:01:00Z';await f.ports.save(state);
+ const previous=Object.getOwnPropertyDescriptor(globalThis,'localStorage');Object.defineProperty(globalThis,'localStorage',{configurable:true,value:storage()});t.after(()=>{if(previous)Object.defineProperty(globalThis,'localStorage',previous);else Reflect.deleteProperty(globalThis,'localStorage');});
+ const current=f.state.projects[0],jobs=(await listDirectorRoleRuns(f.state,'owner','p')).jobs;
+ const prepared=await prepareQwenCast(current,()=>assert.fail('pinned voice must be reused'),{
+  restoreJournal:async(journal,turn,voice)=>{const signature=await directorRoleSignature({projectId:current.id,...turn,voice});const saved=jobs.find(j=>j.signature===signature);if(saved)journal.restore(saved);},
+  synthesize:async()=>assert.fail('no new synthesis'),save:async()=>assert.fail('no duplicate asset'),validateArchivedTake:async url=>url===take.url,
+ },undefined,0,false,true);
+ assert.equal(prepared.scenes[0].speechTurns?.[0].audioAssetId,take.id);assert.equal(f.calls,1);
+ f.mutate(s=>{s.projects[0].assets[0].sourceText='Changed';});await assert.rejects(listDirectorRoleRuns(f.state,'owner','p'),status(409));
+});
+test('a stale revision after provider receipt and an unsuccessful asset CAS never confirm an archive',async()=>{
+ const f=await received();const before=await f.ports.load(),take=asset();await completeDirectorRoleAsset(before,'owner',scope,take,now);before.projects[0].assets.push(take);
+ f.mutate(s=>{s.projects[0].version++;});await assert.rejects(f.ports.save(before),Conflict);assert.equal(f.state.automationRuns[0].status,'läuft');assert.equal(f.state.projects[0].assets.length,0);
+ await assert.rejects(completeDirectorRoleAsset(await f.ports.load(),'owner',scope,asset(),now),status(409));
+ const refreshed={...scope,projectVersion:4},state=await f.ports.load();await completeDirectorRoleAsset(state,'owner',refreshed,asset(),now);assert.equal(state.automationRuns[0].status,'abgeschlossen');assert.equal(f.state.automationRuns[0].status,'läuft');
+});
+
+test('new browser role uses existing readiness and quota gates then makes one scoped German synthesis request',async()=>{
+ const f=fixture(),journal=await openJournal(),trace:string[]=[];
+ const fetcher:typeof fetch=async(input,init)=>{
+  if(String(input).startsWith('/api/zero-gpu/quota?')){trace.push('quota');return Response.json({status:'available',model:'qwen3tts',requiredGpuSeconds:60,remainingGpuSeconds:300,accountType:'free',overquotaUsed:0,resetAt:null,reason:'available'});}
+  const wire=JSON.parse(String(init?.body)) as ZeroGpuProxyInput&{directorRole?:DirectorRoleScope};trace.push(wire.method+' '+wire.target);
+  if(wire.target.endsWith('/runtime')){assert.equal(wire.directorRole,undefined);return Response.json({stage:'RUNNING',hardware:{current:'zero-a10g',requested:'zero-a10g'}});}
+  if(wire.target.endsWith('/gradio_api/info')){assert.equal(wire.directorRole,undefined);return Response.json({named_endpoints:{'/generate_custom_voice':{parameters:['text','language','speaker','instruct','model_size'].map(parameter_name=>({parameter_name}))}}});}
+  assert.deepEqual(wire.directorRole,scope);
+  return executeDirectorRole('owner',wire.directorRole,wire,{...f.ports,invoke:wire.method==='POST'?f.ports.invoke:async()=>wire.target===event.target?result():new Response(wave)},active());
+ };
+ const audio=await generateQwenGermanTake(turn.text,'Vivian',undefined,fetcher,journal,turn.performance,scope);
+ assert.deepEqual(Buffer.from(await audio.arrayBuffer()),wave);assert.equal(f.calls,1);assert.equal(trace.filter(x=>x.startsWith('POST ')).length,1);assert.ok(trace.indexOf('quota')<trace.indexOf('POST '+QWEN_ROLE_CALL));assert.equal(journal.read()?.durable,true);
+});
+test('Qwen shares the existing global and owner model claim caps',async()=>{
+ for(const [count,owner] of [[2,'owner'],[8,'another']] as const){
+  const f=fixture();f.mutate(s=>{for(let i=0;i<count;i++)s.automationRuns.push({id:'busy-'+i,goal:'busy',status:'läuft',createdAt:now,steps:[],execution:{kind:'studio-model-v1',ownerId:owner,projectId:'other',projectVersion:1,projectUpdatedAt:now}});});
+  await assert.rejects(executeDirectorRole('owner',scope,call,f.ports,active()),status(429));assert.equal(f.calls,0);assert.equal(f.state.automationRuns.length,count);
+ }
+});

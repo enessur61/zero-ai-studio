@@ -1,3 +1,4 @@
+import { directorRoleSignature,roleDigest,type DirectorRoleScope,type DurableDirectorRole } from '../lib/directorRoleScope.ts';
 import { requireClipByteIdentity, sameClipByteIdentity, ProjectVideoIntegrityError, ProjectVideoCorruptPayloadError, type ClipByteIdentity } from '../lib/projectVideoDecodeSource.ts';
 import { captureContinuationFrame } from '../lib/sceneClipContinuity.ts';
 import { prepareDeferredDirectorImages } from '../lib/deferredDirectorImages.ts';
@@ -1135,12 +1136,23 @@ export function FilmDirectorView({
         if (isCurrentProduction()) setProductionProgress(current => ({
           ...current, stage: 'voiceover', label: 'ZERO prüft gespeicherte Rollenaufnahmen und setzt nur fehlende Zeilen fort …',
         }));
+        const roleStatus=await apiRequest<{jobs:unknown;projectRevision:unknown}>(`/api/projects/${encodeURIComponent(project.id)}/role-jobs`,{signal,cache:'no-store'});
+        assertClipArchiveRevision({id:project.id,ownerId:project.ownerId,version:project.version,updatedAt:project.updatedAt},roleStatus.projectRevision);
+        if(!Array.isArray(roleStatus.jobs)||roleStatus.jobs.length>220)throw new Error('Dauerhaftes Qwen-Journal ungültig.');
+        const roleJobs=new Map<string,DurableDirectorRole>();
+        for(const entry of roleStatus.jobs){if(!entry||!roleDigest(entry.signature)||roleJobs.has(entry.signature))throw new Error('Dauerhaftes Qwen-Journal mehrdeutig.');roleJobs.set(entry.signature,entry);}
+        let roleProject=project;
+        let activeRole:DirectorRoleScope|undefined;
         const prepared = await prepareQwenCast(project, speakerId => {
           if (speakerId === 'narrator') return 'Ryan';
           const character = productionCharacters.find(item => item.id === speakerId);
           // Map the existing persistent cast choice to one of the two supported free voices.
           return character?.voiceName === 'Kore' || character?.voiceName === 'Zephyr' ? 'Vivian' : 'Ryan';
         }, {
+          restoreJournal:async(journal,turn,voice)=>{
+            const signature=await directorRoleSignature({projectId:project.id,speakerId:turn.speakerId,text:turn.text,voice,performance:turn.performance});
+            const saved=roleJobs.get(signature);if(saved)journal.restore(saved);
+          },
           performanceForTurn: (scene, turn) => turn.speakerId === 'narrator'
             ? narratorDirectionForLine(project.genre, scene, turn.text)
             : actorDirectionForLine(scene, turn.text),
@@ -1158,15 +1170,18 @@ export function FilmDirectorView({
             if (isCurrentProduction()) setProductionProgress(current => ({
               ...current, stage: 'voiceover', label: `ZERO erzeugt die Rollenaufnahme für ${productionSpeakerLabel(turn.speakerId)} …`,
             }));
-            const wav = await generateQwenGermanTake(spokenQwenText(turn.text), voice, activeSignal, fetch, journal, turn.performance);
+            activeRole={projectId:roleProject.id,projectVersion:roleProject.version,projectUpdatedAt:roleProject.updatedAt,speakerId:turn.speakerId,text:turn.text,voice,performance:turn.performance};
+            const wav = await generateQwenGermanTake(spokenQwenText(turn.text), voice, activeSignal, fetch, journal, turn.performance,activeRole);
             const url = await audioFileDataUrl(wav, activeSignal);
             if (!(await measureVoiceDuration?.(url, activeSignal))) throw new Error('Qwen lieferte eine nicht hörbare Rollenaufnahme.');
             return url;
           },
-          save: async (asset, activeSignal) => {
+          save: async (asset, activeSignal,journal) => {
+            if(journal?.read()?.durable&&!activeRole)throw new Error('Dauerhafte Rollenidentität fehlt.');
             const saved = await apiRequest<{ asset: ProjectAsset; project: StudioProject }>(
               `/api/projects/${encodeURIComponent(project.id)}/assets`,
-              { method: 'POST', body: JSON.stringify(asset), signal: activeSignal });
+              { method: 'POST', body: JSON.stringify({...asset,...(journal?.read()?.durable&&{directorRole:activeRole})}), signal: activeSignal });
+            roleProject=saved.project;activeRole=undefined;
             draftVersion = saved.project.version;
             productionAssets = saved.project.assets;
             if (isCurrentProduction() && !abortController.signal.aborted) onProjectUpdated(saved.project);

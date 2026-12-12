@@ -1,3 +1,4 @@
+import { executeDirectorRole, listDirectorRoleRuns, completeDirectorRoleAsset } from './server/directorRoleExecution.ts';
 import { DirectorClipConflict, executeDirectorClipSubmission, executeDirectorClipEvent, executeDirectorClipFile, assertDirectorClipArchiveBytes, listDirectorClipRuns, confirmDirectorClipArchive } from './server/directorClipExecution.ts';
 import { readStudioCloudflareJournal, readStudioGeminiSpeechJournal } from './server/studioModelJournal.ts';
 import { executePersistentStudioModel, reconcilePersistentStudioModel } from './server/studioModelExecution.ts';
@@ -415,7 +416,16 @@ app.post('/api/zero-gpu/provider', asyncRoute(async (req, res) => {
   });
   let upstream: Response;
   try {
-    if (fields.directorClip !== undefined) {
+    if (fields.directorRole !== undefined) {
+      if(fields.directorClip!==undefined)return res.status(400).json({error:'Mehrdeutige Modellauftragsidentität.'});
+      const principal=getZeroPrincipal(res.locals);
+      if(!principal)return res.status(401).json({error:'Anmeldung erforderlich.'});
+      if(!process.env.DATABASE_URL)return res.status(503).json({error:'Dauerhafter Qwen-Auftrag benötigt PostgreSQL. Kein Provider-Aufruf.'});
+      upstream=await executeDirectorRole(principal.id,fields.directorRole,input,{
+        load:loadDb,save:saveDb,isConflict:error=>error instanceof PersistentStateConflictError,now:()=>new Date().toISOString(),
+        invoke:()=>proxyZeroGpuProviderRequest(input,fetch,process.env,controller.signal),
+      },controller.signal);
+    } else if (fields.directorClip !== undefined) {
       const principal = getZeroPrincipal(res.locals);
       if (!principal) return res.status(401).json({ error: 'Anmeldung erforderlich.' });
       if (!process.env.DATABASE_URL) return res.status(503).json({ error: 'Dauerhafter Videoauftrag benötigt PostgreSQL. Kein Provider-Aufruf.' });
@@ -3718,6 +3728,14 @@ app.get('/api/projects/:id/scenes/:sceneId/video', asyncRoute(async (req, res) =
 
 // Read the existing model-run journal. Legacy archive confirmation may read
 // the exact saved provider file once to backfill missing byte evidence.
+app.get('/api/projects/:id/role-jobs', asyncRoute(async (req,res)=>{
+  res.set('Cache-Control','no-store');
+  const principal=getZeroPrincipal(res.locals);
+  if(!principal)return res.status(401).json({error:'Anmeldung erforderlich.'});
+  if(!process.env.DATABASE_URL)return res.status(503).json({error:'Dauerhaftes Qwen-Journal benötigt PostgreSQL.'});
+  try{return res.json(await listDirectorRoleRuns(await loadDb(),principal.id,req.params.id));}
+  catch(error){if(error instanceof DirectorClipConflict)return res.status(error.status).json({error:error.message});throw error;}
+}));
 app.get('/api/projects/:id/clip-jobs', asyncRoute(async (req, res) => {
   res.set('Cache-Control', 'no-store');
   const principal = getZeroPrincipal(res.locals);
@@ -3937,6 +3955,16 @@ app.post('/api/projects/:id/assets', asyncRoute(async (req, res) => {
       error: 'Das Projekt-Assetlimit von 20 MiB (inklusive Snapshot-Kopien) wäre überschritten. Bitte ältere Medien oder Snapshots entfernen.',
       maxBytes: MAX_PROJECT_ASSET_METADATA_BYTES,
     });
+  }
+  if(req.body?.directorRole!==undefined){
+    const principal=getZeroPrincipal(res.locals);
+    if(!principal)return res.status(401).json({error:'Anmeldung erforderlich.'});
+    if(!process.env.DATABASE_URL)return res.status(503).json({error:'Dauerhaftes Qwen-Archiv benötigt PostgreSQL.'});
+    if(req.body.directorRole?.projectId!==project.id)return res.status(409).json({error:'Rollenarchiv gehört nicht zum Projekt.'});
+    try{
+      const existing=await completeDirectorRoleAsset(db,principal.id,req.body.directorRole,asset,new Date().toISOString());
+      if(existing)return res.json({asset:existing,project});
+    }catch(error){if(error instanceof DirectorClipConflict)return res.status(error.status).json({error:error.message});throw error;}
   }
   project.assets.unshift(asset);
   project.updatedAt = new Date().toISOString();

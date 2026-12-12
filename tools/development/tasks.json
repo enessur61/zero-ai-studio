@@ -790,7 +790,10 @@
         "lib/directorClipScope.ts",
         "lib/studioVideoJob.ts",
         "server/directorClipExecution.ts",
-        "tests/directorClipExecution.test.ts"
+        "tests/directorClipExecution.test.ts",
+        "lib/directorRoleScope.ts",
+        "server/directorRoleExecution.ts",
+        "tests/directorRoleExecution.test.ts"
       ],
       "tests": [
         "tests/zeroGpuVideo.test.ts",
@@ -825,7 +828,8 @@
         "tests/characterOwnership.test.ts",
         "tests/legacyOwnershipRecovery.test.ts",
         "tests/verify-zero-backup.test.mjs",
-        "tests/directorClipExecution.test.ts"
+        "tests/directorClipExecution.test.ts",
+        "tests/directorRoleExecution.test.ts"
       ]
     },
     {

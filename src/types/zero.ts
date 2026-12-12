@@ -331,6 +331,13 @@ export interface AutomationRun {
       providerBytes?: { sha256: string; sizeBytes: number; contentType: 'video/mp4' };
       archive?: { id: string; sha256: string; sizeBytes: number; contentType: 'video/mp4' | 'video/webm' };
     };
+    /** Server-owned Qwen role dispatch in the existing model journal. */
+    directorRole?: {
+      signature: string; lineSignature: string; requestDigest: string;
+      eventId?: string; resultPath?: string; resultUrlDigest?: string;
+      providerBytes?: import('../../lib/directorRoleScope.ts').DirectorRoleProof;
+      archive?: { id: string; sha256: string; sizeBytes: number };
+    };
     sharedKnowledge?: { projectId: string; version: number; updatedAt: string };
   };
 }
@@ -367,6 +374,7 @@ export interface StudioWorkspaceTask extends StudioDeliveryOrigin {
   canCancel: boolean;
   canResume: boolean;
   directorClip?: true;
+  directorRole?: true;
   recovery?: { retainedSteps: number; remainingSteps: number };
   recoverySourceId?: string;
   recoverySuccessorId?: string;
