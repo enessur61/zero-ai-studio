@@ -1,3 +1,4 @@
+import { usesRestrictedDatabaseRuntime } from './restrictedDatabaseRuntime.ts';
 import { createHash } from 'node:crypto';
 import { getPostgresPool } from './persistence.ts';
 
@@ -10,6 +11,7 @@ function hashIdempotencyKey(value: string): string {
 
 export async function ensureProjectDeletionIdempotencySchema(): Promise<void> {
   const pool = getPostgresPool();
+  if (usesRestrictedDatabaseRuntime(pool)) return;
   const client = await pool.connect();
   let transactionOpen = false;
   let destroyClient = false;

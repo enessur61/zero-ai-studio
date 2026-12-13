@@ -1,3 +1,4 @@
+import { usesRestrictedDatabaseRuntime } from './restrictedDatabaseRuntime.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
 
@@ -155,7 +156,7 @@ export async function ensureZeroResourceSchemaWithPool(pool: Pool): Promise<void
   try {
     await client.query('BEGIN');
     await client.query('SELECT pg_advisory_xact_lock($1, $2)', [...ZERO_RESOURCE_ADVISORY_LOCK]);
-    await createSchema(client);
+    if (!usesRestrictedDatabaseRuntime(pool)) await createSchema(client);
 
     const columnResult = await client.query<ColumnShape>(`
       SELECT table_name, column_name, data_type, is_nullable

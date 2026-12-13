@@ -1,3 +1,4 @@
+import { assertRestrictedDatabaseRuntime, usesRestrictedDatabaseRuntime } from './server/restrictedDatabaseRuntime.ts';
 import { assertAuthoredFilmPlan, resolveAuthoredSceneTimings } from './lib/authoredScenePlan.ts';
 import { compileAuthoredDialogueDraft } from './server/authoredFilmDraft.ts';
 import { applyVoiceCheckpoint } from './lib/voiceCheckpoint.ts';
@@ -2055,19 +2056,21 @@ async function ensurePiperResultSchema(): Promise<void> {
       try {
         await client.query('BEGIN');
         await client.query('SELECT pg_advisory_xact_lock(1514480207, 76)');
-        await client.query(`
-          CREATE TABLE IF NOT EXISTS zero_piper_tts_results (
-            reservation_id UUID PRIMARY KEY,
-            principal_id TEXT NOT NULL CHECK (length(btrim(principal_id)) BETWEEN 1 AND 128),
-            payload JSONB NOT NULL,
-            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-            expires_at TIMESTAMPTZ NOT NULL
-          )
-        `);
-        await client.query(`
-          CREATE INDEX IF NOT EXISTS zero_piper_tts_results_expiry_idx
-          ON zero_piper_tts_results (expires_at)
-        `);
+        if (!usesRestrictedDatabaseRuntime(getPostgresPool())) {
+          await client.query(`
+            CREATE TABLE IF NOT EXISTS zero_piper_tts_results (
+              reservation_id UUID PRIMARY KEY,
+              principal_id TEXT NOT NULL CHECK (length(btrim(principal_id)) BETWEEN 1 AND 128),
+              payload JSONB NOT NULL,
+              created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+              expires_at TIMESTAMPTZ NOT NULL
+            )
+          `);
+          await client.query(`
+            CREATE INDEX IF NOT EXISTS zero_piper_tts_results_expiry_idx
+            ON zero_piper_tts_results (expires_at)
+          `);
+        }
         await client.query('DELETE FROM zero_piper_tts_results WHERE expires_at <= NOW()');
         await client.query('COMMIT');
         transactionOpen = false;
@@ -4489,6 +4492,9 @@ async function startServer() {
     throw new Error('ZERO_ADMIN_PASSWORD (mind. 12 Zeichen) und ZERO_SESSION_SECRET (mind. 32 Zeichen) müssen vor dem Produktionsstart konfiguriert sein.');
   }
   // Validate protected deployments even when DATABASE_URL is missing.
+  if (process.env.ZERO_DB_RESTRICTED_RUNTIME === 'true' && !process.env.DATABASE_URL) {
+    throw new Error('ZERO: eingeschränkter Datenbankbetrieb erfordert PostgreSQL.');
+  }
   await assertStartupDatabaseTarget(process.env, async () => {
     const result = await getPostgresPool().query(
       'SELECT current_database() AS database, current_user AS role, current_schema() AS schema',
@@ -4497,6 +4503,20 @@ async function startServer() {
   });
   if (process.env.DATABASE_URL) {
     const database = getPostgresPool();
+    if (process.env.ZERO_DB_RESTRICTED_RUNTIME === 'true') {
+      const expectedRole = process.env.ZERO_DB_EXPECTED_ROLE;
+      if (!process.env.ZERO_DB_EXPECTED_HOST || !expectedRole || process.env.ZERO_DB_EXPECTED_SCHEMA !== 'public') {
+        throw new Error('ZERO: eingeschränkter Datenbankbetrieb erfordert bestätigten Host, Login und Schema.');
+      }
+      const databaseName = await assertRestrictedDatabaseRuntime(database, expectedRole);
+      console.info('[ZERO DB] Eingeschränkte Verbindung bestätigt', {
+        host: process.env.ZERO_DB_EXPECTED_HOST,
+        database: databaseName,
+        role: expectedRole,
+        schema: 'public',
+        tlsMode: 'verify-full',
+      });
+    }
     await database.query('SELECT 1');
     await ensureZeroCostResourceSchema(database);
     await ensurePostgresSchema();

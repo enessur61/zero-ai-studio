@@ -1,3 +1,4 @@
+import { usesRestrictedDatabaseRuntime } from './restrictedDatabaseRuntime.ts';
 import { createHash } from 'node:crypto';
 import { Pool } from 'pg';
 
@@ -92,6 +93,7 @@ export function createPostgresStateStore(database: Pool) {
   let schemaReady: Promise<void> | null = null;
 
   async function ensureSchema(): Promise<void> {
+    if (usesRestrictedDatabaseRuntime(database)) return;
     if (!schemaReady) {
       schemaReady = (async () => {
         const client = await database.connect();

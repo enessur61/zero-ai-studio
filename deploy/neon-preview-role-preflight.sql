@@ -17,7 +17,7 @@ WITH expected AS (
     pg_catalog.has_database_privilege(r.oid, current_database(), 'CONNECT') AS can_connect_target,
     NOT EXISTS (
       SELECT 1 FROM pg_catalog.pg_database d
-      WHERE d.datname <> current_database() AND d.datallowconn AND NOT d.datistemplate
+      WHERE d.datname <> current_database() AND d.datallowconn
         AND pg_catalog.has_database_privilege(r.oid, d.oid, 'CONNECT')
     ) AS cannot_connect_other_databases,
     NOT pg_catalog.has_database_privilege(r.oid, current_database(), 'CREATE')
