@@ -1,3 +1,4 @@
+import { PersistentStudioOrder } from '../src/zero/workspace/PersistentStudioOrder.tsx';
 import { LocalAudioEditor } from './LocalAudioEditor.tsx';
 import { useGoalHandoff, type GoalHandoff } from '../src/zero/workspace/useGoalHandoff.ts';
 import { synthesizeLocalFirstThorsten } from '../lib/intelligentModelRouter.ts';
@@ -49,6 +50,7 @@ export function AudioStudioView({ projects, onProjectUpdated, assetToLoad, onAud
   const [expressive, setExpressive] = useStudioDraft<boolean>('audio-expressive', false);
   const [autoVoice, setAutoVoice] = useStudioDraft<boolean>('audio-auto-voice', true);
   const [ttsLoading, setTtsLoading] = useState(false);
+  const [persistentBusy, setPersistentBusy] = useState(false);
   const [audioUrl, setAudioUrl] = useState<string | null>(null);
   // Keep the text belonging to the current recording, not the editable draft.
   const [audioSourceText, setAudioSourceText] = useState<string | undefined>();
@@ -106,7 +108,7 @@ export function AudioStudioView({ projects, onProjectUpdated, assetToLoad, onAud
 
   async function handleGenerateTts(e: React.FormEvent) {
     e.preventDefault();
-    if (!text.trim() || ttsLoading || autoVoiceOperation.current) return;
+    if (!text.trim() || persistentBusy || ttsLoading || autoVoiceOperation.current) return;
     const operation = autoVoice ? new AbortController() : null;
     if (operation) autoVoiceOperation.current = operation;
     const stopWatching = operation && watchStudioBackground(() => operation.abort());
@@ -157,7 +159,7 @@ export function AudioStudioView({ projects, onProjectUpdated, assetToLoad, onAud
   }
 
   async function handleGenerateGermanWav(engine: 'device' | 'local' | 'piper') {
-    if (!text.trim() || ttsLoading) return;
+    if (!text.trim() || persistentBusy || ttsLoading) return;
     setTtsLoading(true);
     setTtsError(null);
     try {
@@ -196,7 +198,7 @@ export function AudioStudioView({ projects, onProjectUpdated, assetToLoad, onAud
       setTtsError('Piper auf iOS ist derzeit deaktiviert: ONNX Runtime und eSpeak-ng sind noch nicht in das App-Target integriert.');
       return;
     }
-    if (!text.trim() || ttsLoading) return;
+    if (!text.trim() || persistentBusy || ttsLoading) return;
     setTtsLoading(true);
     setTtsError(null);
     try {
@@ -395,6 +397,9 @@ export function AudioStudioView({ projects, onProjectUpdated, assetToLoad, onAud
         </p>
       </div>
 
+      <PersistentStudioOrder projects={projects} modes={['speech']} prompt={text} initialVoice={voiceName} onBusyChange={setPersistentBusy}
+        disabled={ttsLoading || recording || dictating || transcribing || savingAudio} />
+
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-3 sm:gap-6">
         {/* TTS */}
         <form
@@ -464,7 +469,7 @@ export function AudioStudioView({ projects, onProjectUpdated, assetToLoad, onAud
           <div className="flex flex-wrap gap-2.5">
             <button
               type="submit"
-              disabled={ttsLoading || !text.trim()}
+              disabled={persistentBusy || ttsLoading || !text.trim()}
               className="flex-1 min-h-[48px] px-4 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] disabled:opacity-50 text-white text-sm font-medium inline-flex items-center justify-center gap-2 whitespace-nowrap"
             >
               {ttsLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Volume2 className="w-4 h-4" />}
@@ -482,7 +487,7 @@ export function AudioStudioView({ projects, onProjectUpdated, assetToLoad, onAud
             <button
               type="button"
               onClick={() => void handleGenerateGermanWav('local')}
-              disabled={ttsLoading || !text.trim()}
+              disabled={persistentBusy || ttsLoading || !text.trim()}
               className="min-h-[44px] px-3.5 rounded-xl bg-white/[0.06] hover:bg-white/[0.1] border border-white/[0.08] disabled:opacity-50 text-xs font-medium text-white"
             >
               Deutsch als WAV · offline (synthetisch)
@@ -491,7 +496,7 @@ export function AudioStudioView({ projects, onProjectUpdated, assetToLoad, onAud
             <button
               type="button"
               onClick={() => void handleGenerateGermanWav('device')}
-              disabled={ttsLoading || !text.trim()}
+              disabled={persistentBusy || ttsLoading || !text.trim()}
               className="min-h-[44px] px-3.5 rounded-xl bg-teal-500/15 border border-teal-500/30 disabled:opacity-50 text-xs font-medium text-teal-300"
             >
               Thorsten CC0 als WAV · auf diesem Gerät
@@ -500,7 +505,7 @@ export function AudioStudioView({ projects, onProjectUpdated, assetToLoad, onAud
             <button
               type="button"
               onClick={() => void handleGenerateGermanWav('piper')}
-              disabled={ttsLoading || !text.trim()}
+              disabled={persistentBusy || ttsLoading || !text.trim()}
               className="min-h-[44px] px-3.5 rounded-xl bg-teal-500/15 hover:bg-teal-500/25 border border-teal-500/30 disabled:opacity-50 text-xs font-medium text-teal-300 whitespace-nowrap"
             >
               {ttsLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Volume2 className="w-4 h-4" />}

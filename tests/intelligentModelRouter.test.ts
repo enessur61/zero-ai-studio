@@ -107,3 +107,19 @@ test('Audio AUTO uses local cache preparation first and probes only a permitted 
   await assert.rejects(synthesizeLocalFirstThorsten('Hallo', { ...adapters, device: unavailable, workerStatus: async () => 'unloaded' }), /Keine bestätigte/);
   assert.deepEqual(calls, ['device']);
 });
+
+test('AUTO discards worker results after cancellation and never treats an aborted probe as a fallback signal', async () => {
+  const { resolveCachedThorstenRuntime } = await import('../lib/intelligentModelRouter.ts');
+  const controller = new AbortController();
+  await assert.rejects(synthesizeLocalFirstThorsten('Hallo', {
+    deviceAvailable: () => false, device: async () => assert.fail('no device'),
+    workerStatus: async () => 'cached', piper: async () => { controller.abort(); return 'late'; },
+  }, controller.signal), { name: 'AbortError' });
+  await assert.rejects(resolveCachedThorstenRuntime({
+    worker: async () => { throw new DOMException('cancelled', 'AbortError'); },
+    device: async () => assert.fail('cancelled probe must not select another route'),
+  }), { name: 'AbortError' });
+  await assert.rejects(resolveCachedThorstenRuntime({
+    worker: async () => 'unloaded', device: async () => { throw new DOMException('cancelled', 'AbortError'); },
+  }), { name: 'AbortError' });
+});

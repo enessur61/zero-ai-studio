@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {castActorFrames,localCastActorId} from '../lib/castActorFrames.mjs';
+import {castActorFrames,localCastActorId,localCastMotionMode} from '../lib/castActorFrames.mjs';
 import {speechMouthFrames,smoothSpeechMouthFrames} from '../lib/cinematicMotion.ts';
 import {fitVoiceAudioBuffer} from '../lib/fitVoiceAudioBuffer.ts';
 const ids=['elias','elena'];
@@ -65,4 +65,20 @@ test('existing PCM frame analysis keeps legacy smoothing bit-identical and isola
  assert.equal(actor[25],raw[25]);assert.equal(actor[26],legacy[26]);
  assert.equal(actor[49],raw[49]);
  assert.deepEqual(raw,speechMouthFrames(buffer,1,1,50,0,false));
+});
+
+test('malformed or mismatched turn clocks cannot drive a different role or silently fall back',()=>{
+ const turns=clock.spans.map(s=>({speakerId:s.speakerId})),raw=new Float32Array(100).fill(.8);
+ assert.ok(castActorFrames(clock,timing,raw,50,ids,pcmInfo,turns));
+ for(const bad of [
+  {...clock,turnIndices:[0,1,1,3]},
+  {...clock,turnIndices:[0,-1,2,3]},
+  {...clock,turnIndices:[0,1,2]},
+  {...clock,spans:clock.spans.map((s,i)=>i===1?{...s,startSample:100}:s)},
+  {...clock,spans:clock.spans.map((s,i)=>i===1?{...s,speakerId:'elena'}:s)},
+ ]) assert.equal(castActorFrames(bad,timing,raw,50,ids,pcmInfo,turns),undefined);
+ assert.equal(localCastMotionMode(true,true,false),'unverified');
+ assert.equal(localCastMotionMode(true,true,true),'timed');
+ assert.equal(localCastMotionMode(true,false,false),'legacy');
+ assert.equal(localCastMotionMode(false,true,false),'legacy');
 });

@@ -80,7 +80,9 @@ export async function synthesizeLocalFirstThorsten<T>(text: string, adapters: {
   const status = await adapters.workerStatus(signal);
   signal?.throwIfAborted();
   if (chooseAutomaticFilmVoice(status, false) !== 'piper') throw new Error('ZERO AUTO: Keine bestätigte kostenlose Thorsten-Laufzeit für diese Aufnahme.');
-  return { recording: await adapters.piper(text, signal), engine: 'piper', switched: preparationFailed };
+  const recording = await adapters.piper(text, signal);
+  signal?.throwIfAborted();
+  return { recording, engine: 'piper', switched: preparationFailed };
 }
 
 /** Read-only availability checks shared by new films and explicitly authorized
@@ -92,12 +94,12 @@ export async function resolveCachedThorstenRuntime(probes: {
   signal?.throwIfAborted();
   let workerStatus: unknown;
   try { workerStatus = await probes.worker(signal); }
-  catch { signal?.throwIfAborted(); }
+  catch (error) { signal?.throwIfAborted(); if (error instanceof Error && error.name === 'AbortError') throw error; }
   signal?.throwIfAborted();
   if (chooseAutomaticFilmVoice(workerStatus, false) === 'piper') return { engine: 'piper', workerStatus };
   let device = false;
   try { device = await probes.device(signal); }
-  catch { signal?.throwIfAborted(); }
+  catch (error) { signal?.throwIfAborted(); if (error instanceof Error && error.name === 'AbortError') throw error; }
   signal?.throwIfAborted();
   return { engine: chooseAutomaticFilmVoice(workerStatus, device === true), workerStatus };
 }

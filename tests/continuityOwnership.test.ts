@@ -1,0 +1,13 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { ownsSeries } from '../server/continuityOwnership.ts';
+import type { ContinuitySeries } from '../src/types/continuity.ts';
+const series: ContinuitySeries = {id:'s',ownerId:'a',title:'',logline:'',genre:'',bible:'',projectIds:['p'],createdAt:'',updatedAt:''};
+const projects=[{id:'p',ownerId:'a'},{id:'q',ownerId:'b'}];
+test('owner with owned project',()=>assert.equal(ownsSeries(series,projects,'a'),true));
+test('foreign principal',()=>assert.equal(ownsSeries(series,projects,'b'),false));
+test('legacy series cannot be claimed by project link',()=>assert.equal(ownsSeries({...series,ownerId:undefined},projects,'a'),false));
+test('mixed project ownership fails closed',()=>assert.equal(ownsSeries({...series,projectIds:['p','q']},projects,'a'),false));
+test('missing project fails closed',()=>assert.equal(ownsSeries(series,[],'a'),false));
+test('empty principal denied',()=>assert.equal(ownsSeries({...series,ownerId:''},projects,''),false));
+test('new empty series belongs to creator',()=>assert.equal(ownsSeries({...series,projectIds:[]},projects,'a'),true));

@@ -33,15 +33,22 @@ console.log('ZERO project video payload and retention policy tests passed.');
 const { createProjectVideoAssetStore } = await import('../server/projectVideoStore.ts');
 let archived: Record<string, unknown> | undefined;
 let inserts = 0;
+let repairs = 0;
 let usage = { bytes: '0', count: '0' };
 const client = {
   async query(sql: string, values: unknown[] = []) {
+    if (sql.includes('UPDATE zero_project_video_assets SET payload')) {
+      assert.ok(archived && archived.asset_id === values[0] && archived.sha256 === values[5]);
+      repairs++;
+      archived = { ...archived, payload: values[4] };
+      return { rows: [archived] };
+    }
     if (sql.includes('WHERE asset_id = $1 AND principal_hash')) return { rows: archived?.asset_id === values[0] ? [archived] : [] };
     if (sql.includes('COUNT(*)')) return { rows: [usage] };
     if (sql.includes('INSERT INTO zero_project_video_assets')) {
       inserts++;
-      const [asset_id, project_id, scene_id, , job_id, content_type, size_bytes, sha256] = values;
-      archived = { asset_id, project_id, scene_id, job_id, content_type, size_bytes, sha256, created_at: new Date() };
+      const [asset_id, project_id, scene_id, , job_id, content_type, size_bytes, sha256, payload] = values;
+      archived = { asset_id, project_id, scene_id, job_id, content_type, size_bytes, sha256, payload, created_at: new Date() };
       return { rows: [archived] };
     }
     return { rows: [] };
@@ -55,6 +62,23 @@ const first = await store.put(input);
 const replay = await store.put({ ...input, payload: legacyLimitMp4 });
 assert.deepEqual(replay, first);
 assert.equal(inserts, 1, 'a retried signed upload must preserve the first complete clip');
+// A known damaged payload must not be acknowledged as a successful retry.
+const changed = Buffer.from(mp4); changed[100] = 7;
+archived = { ...archived, payload: changed };
+await assert.rejects(store.put(input), {name:'ProjectVideoIntegrityConflictError'});
+await assert.rejects(store.put({...input, payload:changed, repairSha256:first.sha256}), {name:'ProjectVideoIntegrityConflictError'});
+assert.equal(repairs,0);
+assert.deepEqual(await store.put({...input,repairSha256:first.sha256}),first);
+assert.deepEqual(archived?.payload,mp4);
+assert.equal(repairs,1);
+assert.deepEqual(await store.put({...input,repairSha256:first.sha256}),first);
+assert.equal(repairs,1,'healthy retry never rewrites bytes');
+assert.equal(inserts,1,'repair does not consume an archive slot');
+const retained = archived; archived=undefined;
+await assert.rejects(store.put({...input,repairSha256:first.sha256}), {name:'ProjectVideoIntegrityConflictError'});
+assert.equal(inserts,1,'repair must not recreate a removed archive');
+archived=retained;
+console.log('ZERO exact signed clip repair, healthy replay and missing-archive refusal passed.');
 
 const unsigned = { ...input, productionSignature: undefined };
 usage = { bytes: String(MAX_PROJECT_VIDEO_STORAGE_BYTES - mp4.length), count: '119' };
@@ -67,7 +91,7 @@ await assert.rejects(store.put(unsigned), /Speicherlimit/);
 assert.equal(inserts, 2, 'count or byte overflow never writes an asset');
 
 // Transaction protocol fixture; no real PostgreSQL server is used here.
-const { PersistentStateConflictError } = await import('../server/persistence.ts');
+const { PersistentStateConflictError } = await import('../server/persistenceErrors.ts');
 const { createHash } = await import('node:crypto');
 function backupReadFixture(options: {
   revision?: string | null;

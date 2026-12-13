@@ -1,7 +1,7 @@
 import { productionArchiveId } from '../lib/productionSignature.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import type { Pool, PoolClient, QueryResultRow } from 'pg';
-import { PersistentStateConflictError } from './persistence.ts';
+import { PersistentStateConflictError } from './persistenceErrors.ts';
 
 export const MAX_PROJECT_VIDEO_BYTES = 100 * 1024 * 1024;
 export const MAX_PROJECT_VIDEO_STORAGE_BYTES = 500 * 1024 * 1024;
@@ -81,6 +81,13 @@ export class ProjectVideoProjectNotFoundError extends Error {
   }
 }
 
+export class ProjectVideoIntegrityConflictError extends Error {
+  constructor() {
+    super('Signierter Archivclip ist beschädigt, wurde geändert oder fehlt. Nur die exakt bestätigten Originalbytes können wiederhergestellt werden. Keine automatische Neuerzeugung.');
+    this.name = 'ProjectVideoIntegrityConflictError';
+  }
+}
+
 export class ProjectVideoLimitError extends Error {
   constructor(message: string) {
     super(message);
@@ -138,6 +145,7 @@ export function createProjectVideoAssetStore(
     principalHash: string;
     jobId?: string | null;
     productionSignature?: string;
+    repairSha256?: string;
     contentType: 'video/mp4' | 'video/webm';
     payload: Buffer;
     isProjectActive?: () => Promise<boolean>;
@@ -153,6 +161,11 @@ export function createProjectVideoAssetStore(
     const signedId = input.productionSignature
       ? await productionArchiveId(input.projectId, input.sceneId, input.productionSignature) : undefined;
     if (signedId && input.jobId) throw new Error('Invalid signed archive job.');
+    const repair = input.repairSha256;
+    if (repair !== undefined && (!signedId || !/^[a-f0-9]{64}$/.test(repair) ||
+        createHash('sha256').update(input.payload).digest('hex') !== repair)) {
+      throw new ProjectVideoIntegrityConflictError();
+    }
     const client = await database.connect();
     let inTransaction = false;
     try {
@@ -172,14 +185,38 @@ export function createProjectVideoAssetStore(
 
       if (signedId) {
         const existing = await client.query<ProjectVideoRow>(
-          'SELECT * FROM zero_project_video_assets WHERE asset_id = $1 AND principal_hash = $2 AND project_id = $3 AND scene_id = $4',
+          'SELECT * FROM zero_project_video_assets WHERE asset_id = $1 AND principal_hash = $2 AND project_id = $3 AND scene_id = $4 FOR UPDATE',
           [signedId, input.principalHash, input.projectId, input.sceneId],
         );
-        if (existing.rows[0]) {
+        const row = existing.rows[0];
+        if (row) {
+          const size = Number(row.size_bytes);
+          const metadataValid = /^[a-f0-9]{64}$/.test(row.sha256) && Number.isSafeInteger(size) && size >= 1024 &&
+            size <= MAX_PROJECT_VIDEO_BYTES && (row.content_type === 'video/mp4' || row.content_type === 'video/webm') && row.job_id === null;
+          if (!metadataValid || (repair !== undefined && (repair !== row.sha256 || input.contentType !== row.content_type || input.payload.length !== size))) {
+            throw new ProjectVideoIntegrityConflictError();
+          }
+          const intact = isValidProjectVideoPayload(row.payload, row.content_type) && row.payload.length === size &&
+            createHash('sha256').update(row.payload).digest('hex') === row.sha256;
+          if (!intact) {
+            // Repair is never a new take: the caller explicitly pins the old
+            // hash and supplies those same original bytes. Keep all metadata,
+            // retention, identity and quota accounting unchanged.
+            if (repair === undefined) throw new ProjectVideoIntegrityConflictError();
+            const updated = await client.query<ProjectVideoRow>(
+              `UPDATE zero_project_video_assets SET payload = $5
+               WHERE asset_id = $1 AND principal_hash = $2 AND project_id = $3 AND scene_id = $4 AND sha256 = $6
+               RETURNING asset_id, project_id, scene_id, job_id, content_type, size_bytes, sha256, created_at`,
+              [signedId, input.principalHash, input.projectId, input.sceneId, input.payload, repair],
+            );
+            if (updated.rows.length !== 1) throw new ProjectVideoIntegrityConflictError();
+          }
           await client.query('COMMIT');
           inTransaction = false;
-          return toAsset(existing.rows[0]);
+          return toAsset(row);
         }
+        // A repair cannot recreate a manually deleted asset or consume a slot.
+        if (repair !== undefined) throw new ProjectVideoIntegrityConflictError();
       }
 
       if (input.jobId) {

@@ -3,14 +3,16 @@ import express from 'express';
 import type { AddressInfo } from 'node:net';
 import { createServer } from 'node:http';
 import { PersistentStateConflictError } from '../server/persistence.ts';
+import { ZERO_ADMIN_PRINCIPAL } from '../server/projectIdentity.ts';
 import { createApiAuthMiddleware } from '../server/apiAuth.ts';
 import { createContinuityRouter } from '../src/routes/continuity.ts';
 import { emptyContinuityState } from '../src/types/continuity.ts';
 import type { ZeroDatabase } from '../server/store.ts';
 
+const foreign = { id: 'user:12345678-1234-4234-8234-123456789abc', role: 'user' as const };
 let db = {
-  characters: [{ id: 'character-a' }, { id: 'character-b' }],
-  projects: [{ id: 'project-a', title: 'Testprojekt', scenes: [{ id: 'scene-a', index: 0, title: 'Original scene', durationSec: 12, narrationText: 'Alter Erzähltext', dialogueText: 'Alter Dialog', subtitleText: 'Alter Untertitel' }] }],
+  characters: [{ id: 'character-a', ownerId: ZERO_ADMIN_PRINCIPAL.id }, { id: 'character-b', ownerId: ZERO_ADMIN_PRINCIPAL.id }, { id: 'foreign-character', ownerId: foreign.id }],
+  projects: [{ id: 'project-a', ownerId: ZERO_ADMIN_PRINCIPAL.id, title: 'Testprojekt', scenes: [{ id: 'scene-a', index: 0, title: 'Original scene', durationSec: 12, narrationText: 'Alter Erzähltext', dialogueText: 'Alter Dialog', subtitleText: 'Alter Untertitel' }] }],
   continuity: emptyContinuityState(),
 } as unknown as ZeroDatabase;
 
@@ -32,7 +34,11 @@ app.use('/api', createApiAuthMiddleware({
   isProduction: true,
   adminPassword: 'test-admin-password-long',
   sessionSecret: 'test-session-secret-long-enough-for-production-check',
-  hasValidSession: async (request) => request.headers.cookie === 'zero_session=valid-test-session',
+  hasValidSession: async (request) => ['zero_session=valid-test-session', 'zero_session=foreign-test-session'].includes(String(request.headers.cookie)),
+  onAuthenticated: (request, response, next) => {
+    response.locals.zeroProjectPrincipal = request.headers.cookie === 'zero_session=foreign-test-session' ? foreign : ZERO_ADMIN_PRINCIPAL;
+    next();
+  },
 }));
 app.use('/api/continuity', createContinuityRouter(store));
 app.use((error: unknown, _request: express.Request, response: express.Response, _next: express.NextFunction) => {
@@ -74,6 +80,16 @@ try {
   const series = (await json(created)).series;
   assert.equal(series.title, 'Testserie');
   const seriesId = series.id as string;
+  assert.equal(series.ownerId, ZERO_ADMIN_PRINCIPAL.id);
+  const foreignHeaders = { ...headers, cookie: 'zero_session=foreign-test-session' };
+  const foreignList = await fetch(baseUrl + '/series', { headers: foreignHeaders });
+  assert.deepEqual((await json(foreignList)).series, []);
+  const foreignRead = await fetch(baseUrl + `/series/${seriesId}`, { headers: foreignHeaders });
+  assert.equal(foreignRead.status, 404);
+  const foreignWrite = await fetch(baseUrl + `/series/${seriesId}`, { method: 'PUT', headers: foreignHeaders, body: JSON.stringify({ title: 'Forbidden' }) });
+  assert.equal(foreignWrite.status, 404);
+  assert.equal((await request(`/series/${seriesId}/knowledge`, 'POST', { characterId: 'foreign-character', fact: 'Forbidden' })).status, 400);
+
 
   const updated = await request(`/series/${seriesId}`, 'PUT', { title: 'Testserie 2', projectIds: ['project-a'] });
   assert.equal(updated.status, 200);

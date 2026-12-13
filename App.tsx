@@ -648,7 +648,9 @@ export default function App() {
               </div>
             </section>
           )}
-          <TaskCenter tasks={visibleTasks} onOpen={openTask}
+          <TaskCenter tasks={visibleTasks} onOpen={openTask} projects={projects}
+            onProjectUpdated={project => { if (taskEpoch.current.isCurrent(taskTicket)) setProjects(prev => prev.map(item => item.id === project.id && item.ownerId === project.ownerId &&
+              (project.version > item.version || (project.version === item.version && Date.parse(project.updatedAt) >= Date.parse(item.updatedAt))) ? project : item)); }}
             onResumeDirector={resumeWorkspaceFilm}
             directResumeReady={workspaceFilmReady && canResumeWorkspaceFilm(projects.find(project => project.id === kernelTasks.director?.projectId))} />
           <LocalArtifactShelfPanel onOpen={navigateTo} />

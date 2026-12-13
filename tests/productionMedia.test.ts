@@ -106,3 +106,10 @@ test('invalid editor scene identities fail before archive assignment or audio me
   }
   assert.equal(calls, 0);
 });
+
+test('cross-media aliases cannot automatically fill image or music slots', () => {
+  const conflicting = [image, { ...image, type: 'audio' }];
+  assert.equal(assignMatchingProjectMedia([scene('a')], conflicting).imagesAssigned, 0);
+  assert.equal(suggestProjectMusic([{ type: 'music', url: 'shared' }, { type: 'audio', url: 'shared' }], '', false), undefined);
+  assert.equal(suggestProjectMusic([{ type: 'music', url: 'shared' }, { type: 'image', url: 'shared' }, { type: 'music', url: 'clean' }], '', false), 'clean');
+});

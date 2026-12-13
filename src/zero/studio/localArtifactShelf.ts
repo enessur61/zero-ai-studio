@@ -1,4 +1,11 @@
-import type { StudioDeliveryOrigin, StudioDeliverySummary, StudioDeliveryFileInfo, StudioWorkspaceTask } from '../../types/zero.ts';
+import { prepareStudioMediaBatch, type StudioMediaBatchSelection, readStudioModelResult, MAX_STUDIO_MODEL_IMAGE_BYTES, MAX_STUDIO_MODEL_SPEECH_BYTES } from './projectModelCommand.ts';
+import { GEMINI_CAST_TTS_MODEL, spokenGermanText } from '../../../lib/sceneSpeech.ts';
+import { actorDirectionForLine, narratorDirectionForLine, roleSynthesisDirection } from '../../../lib/narratorDirection.ts';
+import { geminiRoleArchiveLabel } from '../memory/geminiRoleArchive.ts';
+import { readProjectImagePin } from './projectImageDelivery.ts';
+import { readProjectTextPackage } from './projectTextDelivery.ts';
+import { STUDIO_SCORE_BYTES, STUDIO_SCORE_BASE64_LENGTH, verifyStudioScore } from '../../../lib/studioScore.ts';
+import type { StudioProject, StudioDeliveryOrigin, StudioDeliverySummary, StudioDeliveryFileInfo, StudioWorkspaceTask } from '../../types/zero.ts';
 import { RESEARCH_BATCH_HEADER } from '../memory/lexicalSearch.ts';
 import { readStudioPcmWav, MAX_STUDIO_AUDIO_BYTES, prepareStudioQualityAudio } from '../../../lib/localAudioEditor.ts';
 import { inspectStudioSrt } from '../../../lib/videoSubtitles.ts';
@@ -24,7 +31,7 @@ const empty: readonly LocalArtifact[] = Object.freeze([]);
 
 const digestPattern = /^[a-f0-9]{64}$/u;
 const deliveryFormats = {
-  'studio-assets-v1': ['srt', 'wav'], 'scene-sfx-v1': ['wav'], 'project-research-batch-v1': ['txt'],
+  'studio-assets-v1': ['srt', 'wav'], 'scene-sfx-v1': ['wav'], 'project-research-batch-v1': ['txt'], 'studio-score-v1': ['wav'], 'studio-text-v1': ['json'], 'studio-image-reuse-v1': ['json'], 'studio-model-v1': ['txt'],
 } as const;
 
 function objectRecord(value: unknown): Record<string, unknown> | undefined {
@@ -47,17 +54,21 @@ export function readStudioDeliverySummary(value: unknown): StudioDeliverySummary
   const row = objectRecord(value), origin = readDeliveryOrigin(value);
   if (!row || !origin || typeof row.kind !== 'string' || !Object.hasOwn(deliveryFormats, row.kind) || !Array.isArray(row.files)) return undefined;
   const kind = row.kind as StudioDeliverySummary['kind'];
-  const formats = deliveryFormats[kind];
+  if (row.historical !== undefined && (row.historical !== true || kind !== 'studio-model-v1')) return undefined;
+  const modelFormat = kind === 'studio-model-v1' && row.files.length === 1 ? objectRecord(row.files[0])?.format : undefined;
+  const formats = modelFormat === 'jpg' ? ['jpg'] as const : modelFormat === 'wav' ? ['wav'] as const : deliveryFormats[kind];
   if (row.files.length !== formats.length) return undefined;
   const files: StudioDeliveryFileInfo[] = [];
   for (const [i, format] of formats.entries()) {
     const file = objectRecord(row.files[i]);
     if (!file || file.format !== format || typeof file.byteLength !== 'number' || !Number.isSafeInteger(file.byteLength) ||
-        file.byteLength < 1 || file.byteLength > (format === 'wav' ? 54 * 1024 : 48 * 1024) ||
+        file.byteLength < 1 || file.byteLength > (format === 'jpg' ? MAX_STUDIO_MODEL_IMAGE_BYTES : format === 'wav' ? (kind === 'studio-score-v1' ? STUDIO_SCORE_BYTES : kind === 'studio-model-v1' ? MAX_STUDIO_MODEL_SPEECH_BYTES : 54 * 1024) : 48 * 1024) ||
+        (kind === 'studio-score-v1' && file.byteLength !== STUDIO_SCORE_BYTES) ||
+        (kind === 'studio-image-reuse-v1' && file.byteLength > 512) ||
         typeof file.sha256 !== 'string' || !digestPattern.test(file.sha256)) return undefined;
     files.push({ format, byteLength: file.byteLength, sha256: file.sha256 });
   }
-  return { ...origin, kind, files };
+  return { ...origin, kind, files, ...(row.historical === true && {historical:true as const}) };
 }
 export function readStudioDeliveryList(value: unknown): StudioDeliverySummary[] {
   if (!Array.isArray(value) || value.length > 20) throw new Error('Ungültige Resultatliste.');
@@ -83,9 +94,13 @@ export function readStudioWorkspaceTasks(value: unknown): StudioWorkspaceTask[] 
     if (!row || !origin || seen.has(origin.runId) || typeof row.kind !== 'string' || !Object.hasOwn(deliveryFormats, row.kind) ||
         typeof row.status !== 'string' || !['geplant', 'läuft', 'abgeschlossen', 'fehler', 'abgebrochen'].includes(row.status) ||
         typeof row.revision !== 'string' || !digestPattern.test(row.revision) || typeof row.current !== 'boolean' ||
-        !count(row.totalSteps, 1, 8) || row.totalSteps !== ({ 'studio-assets-v1': 6, 'scene-sfx-v1': 4, 'project-research-batch-v1': 2 } as const)[row.kind as StudioWorkspaceTask['kind']] || !count(row.completedSteps, 0, row.totalSteps) || typeof row.canCancel !== 'boolean' ||
-        row.canCancel !== (row.status === 'geplant' || row.status === 'läuft') || typeof row.canResume !== 'boolean' ||
+        !count(row.totalSteps, 1, 8) || row.totalSteps !== ({ 'studio-assets-v1': 6, 'scene-sfx-v1': 4, 'project-research-batch-v1': 2, 'studio-score-v1': 4, 'studio-text-v1': 2, 'studio-image-reuse-v1': 2, 'studio-model-v1': 2 } as const)[row.kind as StudioWorkspaceTask['kind']] || !count(row.completedSteps, 0, row.totalSteps) || typeof row.canCancel !== 'boolean' ||
+        row.canCancel !== (row.kind !== 'studio-model-v1' && (row.status === 'geplant' || row.status === 'läuft')) || typeof row.canResume !== 'boolean' ||
         row.canResume !== (row.canCancel && row.current) ||
+        (row.directorClip !== undefined && (row.directorClip !== true || row.kind !== 'studio-model-v1')) ||
+        (row.directorRole !== undefined && (row.directorRole !== true || row.kind !== 'studio-model-v1'||row.directorClip!==undefined)) ||
+        (row.historicalModel !== undefined && (row.historicalModel !== true || row.kind !== 'studio-model-v1' || row.current !== false || !['läuft','abgeschlossen'].includes(row.status) || row.directorRole !== undefined || row.directorClip !== undefined || row.modelMediaArchived !== undefined)) ||
+        (row.modelMediaArchived !== undefined && (row.modelMediaArchived !== true || row.kind !== 'studio-model-v1' || row.status !== 'abgeschlossen' || row.completedSteps !== 2 || row.directorRole !== undefined || row.directorClip !== undefined)) ||
         (row.recoverySourceId !== undefined && (!id(row.recoverySourceId) || row.recoverySourceId === origin.runId || !count(row.recoveryRetainedSteps, 0, row.totalSteps - 1))) ||
         (row.recoverySuccessorId !== undefined && (!id(row.recoverySuccessorId) || row.recoverySuccessorId === origin.runId)) ||
         (row.recoverySourceId === undefined && row.recoveryRetainedSteps !== undefined)) throw invalid();
@@ -96,7 +111,7 @@ export function readStudioWorkspaceTasks(value: unknown): StudioWorkspaceTask[] 
         recovery.retainedSteps + recovery.remainingSteps !== row.totalSteps)) throw invalid();
     seen.add(origin.runId);
     return { ...origin, kind: row.kind as StudioWorkspaceTask['kind'], status: row.status as StudioWorkspaceTask['status'],
-      revision: row.revision, current: row.current, completedSteps: row.completedSteps, totalSteps: row.totalSteps, canCancel: row.canCancel, canResume: row.canResume,
+      revision: row.revision, current: row.current, ...(row.directorClip === true && {directorClip:true as const}), ...(row.directorRole===true&&{directorRole:true as const}), ...(row.modelMediaArchived === true && {modelMediaArchived:true as const}), ...(row.historicalModel === true && {historicalModel:true as const}), completedSteps: row.completedSteps, totalSteps: row.totalSteps, canCancel: row.canCancel, canResume: row.canResume,
       ...(recovery && { recovery: { retainedSteps: recovery.retainedSteps as number, remainingSteps: recovery.remainingSteps as number } }),
       ...(typeof row.recoverySourceId === 'string' && { recoverySourceId: row.recoverySourceId, recoveryRetainedSteps: row.recoveryRetainedSteps as number }),
       ...(typeof row.recoverySuccessorId === 'string' && { recoverySuccessorId: row.recoverySuccessorId }),
@@ -110,7 +125,61 @@ export async function sha256Blob(blob: Blob): Promise<string> {
   return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
 }
 
-export type VerifiedStudioDeliveryFile = Readonly<StudioDeliveryFileInfo & { blob: Blob; name: string; origin: Readonly<StudioDeliveryOrigin & { sha256: string }> }>;
+/** Verify the exact persisted asset, including original historical provenance
+ * and any explicitly chosen role. A reused asset keeps its own prior origin. */
+export async function verifyStudioModelMediaAsset(target: StudioProject, project: StudioProject, selection: StudioMediaBatchSelection,
+  assetId: string, reused: boolean, signal?: AbortSignal): Promise<void> {
+  const invalid = () => new Error('Modellmedien im Zielprojekt nicht vollständig bestätigt. Projekt und Aufträge neu laden.');
+  const {result, roleTarget} = selection, file = result.files[0];
+  if (result.kind !== 'studio-model-v1' || result.files.length !== 1 || !file || !['jpg','wav'].includes(file.format) ||
+      project.id !== target.id || project.ownerId !== target.ownerId || project.version !== target.version ||
+      !Array.isArray(project.assets) || JSON.stringify(project.scenes)!==JSON.stringify(target.scenes) ||
+      project.directorVoice!==target.directorVoice || project.genre!==target.genre) throw invalid();
+  signal?.throwIfAborted();
+  const assets = project.assets.filter(asset=>asset.id===assetId), asset = assets.length===1 ? assets[0] : undefined;
+  const prefix = file.format==='jpg'?'data:image/jpeg;base64,':'data:audio/wav;base64,';
+  if (!asset || asset.type!==(file.format==='jpg'?'image':'audio') || typeof asset.url!=='string' || !asset.url.startsWith(prefix) || asset.url.length!==prefix.length+Math.ceil(file.byteLength/3)*4) throw invalid();
+  if (file.format==='jpg' && (asset.modelId!=='flux-1-schnell-free' || !asset.sourceText?.trim())) throw invalid();
+  if (file.format==='wav' && asset.modelId!==GEMINI_CAST_TTS_MODEL) throw invalid();
+  const origin=asset.studioDelivery;
+  if ((!reused || result.historical || file.format==='jpg') && (origin?.kind!=='studio-model-v1' || origin.sha256!==file.sha256)) throw invalid();
+  if (!reused && (origin?.runId!==result.runId || origin?.projectId!==result.projectId || origin?.projectVersion!==result.projectVersion || origin?.projectUpdatedAt!==result.projectUpdatedAt)) throw invalid();
+  if (roleTarget) {
+    const scenes = target.scenes.filter(scene=>scene.id===roleTarget.sceneId);
+    const scene = scenes.length===1 ? scenes[0] : undefined, turn = scene?.speechTurns?.[roleTarget.turnIndex];
+    if (!scene || !turn?.geminiVoice || turn.audioAssetId || target.directorVoice!=='gemini' || asset.sourceText!==turn.text) throw invalid();
+    const direction = roleSynthesisDirection(target.directorInput?.rolePerformanceVersion,turn.performance,
+      turn.speakerId==='narrator' ? narratorDirectionForLine(target.genre,scene,turn.text) : actorDirectionForLine(scene,turn.text));
+    if (asset.voiceLabel!==await geminiRoleArchiveLabel({projectId:target.id,speakerId:turn.speakerId,text:turn.text,spoken:spokenGermanText(turn.text),voice:turn.geminiVoice,direction})) throw invalid();
+  }
+  const encoded = asset.url.slice(prefix.length), decoded=atob(encoded);
+  if (decoded.length!==file.byteLength || btoa(decoded)!==encoded || await sha256Blob(new Blob([Uint8Array.from(decoded,char=>char.charCodeAt(0))]))!==file.sha256) throw invalid();
+  signal?.throwIfAborted();
+}
+
+/** The batch ACK must contain every selected result, its actual persisted
+ * asset and original bytes. No local project update on partial/malformed ACK. */
+export async function verifyStudioMediaBatchAck(target: StudioProject, selections: readonly StudioMediaBatchSelection[], response: unknown, signal?: AbortSignal): Promise<StudioProject> {
+  const request = prepareStudioMediaBatch(target, selections);
+  const row = objectRecord(response), project = row?.project as StudioProject | undefined;
+  const invalid = () => new Error('Gemeinsame Archivübernahme nicht vollständig bestätigt. Projekt und Aufträge neu laden.');
+  if (!request || row?.archived !== true || !project || project.id !== target.id || project.ownerId !== target.ownerId || project.version !== target.version ||
+      !Number.isFinite(Date.parse(project.updatedAt)) || Date.parse(project.updatedAt)<Date.parse(target.updatedAt) || !Array.isArray(project.assets) || project.assets.length>200 ||
+      !Array.isArray(row.items) || row.items.length!==request.items.length || JSON.stringify(project.scenes)!==JSON.stringify(target.scenes) || project.directorVoice!==target.directorVoice || project.genre!==target.genre) throw invalid();
+  for (const item of request.items) {
+    signal?.throwIfAborted();
+    const matches = row.items.filter(value=>objectRecord(value)?.runId===item.runId);
+    const ack = matches.length===1 ? objectRecord(matches[0]) : undefined;
+    const file = selections.find(selection=>selection.result.runId===item.runId)?.result.files[0];
+    if (!ack || !file || ack.format!==item.format || ack.sha256!==item.sha256 || ack.historicalSource!==item.historicalSource || typeof ack.assetId!=='string' || typeof ack.reused!=='boolean' ||
+      (item.roleTarget ? objectRecord(ack.roleTarget)?.sceneId!==item.roleTarget.sceneId || objectRecord(ack.roleTarget)?.turnIndex!==item.roleTarget.turnIndex : ack.roleTarget!==undefined)) throw invalid();
+    await verifyStudioModelMediaAsset(target, project, selections.find(selection=>selection.result.runId===item.runId)!, ack.assetId, ack.reused, signal);
+    signal?.throwIfAborted();
+  }
+  return project;
+}
+
+export type VerifiedStudioDeliveryFile = Readonly<StudioDeliveryFileInfo & { blob: Blob; name: string; kind: StudioDeliverySummary['kind']; origin: Readonly<StudioDeliveryOrigin & { sha256: string }> }>;
 
 /** Fresh response must match the selected manifest exactly. Verify the whole
  * package before handing off any individual file; no inferred provenance. */
@@ -129,23 +198,37 @@ export async function materializeStudioDelivery(expected: StudioDeliverySummary,
     const text = data.text;
     let blob: Blob;
     if (file.format === 'wav') {
-      if (text.length > 72 * 1024 || text.length % 4 !== 0 || !/^UklGR[A-Za-z0-9+/]*={0,2}$/u.test(text)) throw invalid();
+      if (text.length > (confirmed.kind === 'studio-score-v1' ? STUDIO_SCORE_BASE64_LENGTH : confirmed.kind === 'studio-model-v1' ? Math.ceil(MAX_STUDIO_MODEL_SPEECH_BYTES / 3) * 4 : 72 * 1024) || text.length % 4 !== 0 || !/^UklGR[A-Za-z0-9+/]*={0,2}$/u.test(text)) throw invalid();
       const decoded = atob(text);
       if (btoa(decoded) !== text || decoded.length !== file.byteLength) throw invalid();
       blob = new Blob([Uint8Array.from(decoded, char => char.charCodeAt(0))], { type: 'audio/wav' });
+    } else if (file.format === 'jpg') {
+      if (text.length !== Math.ceil(file.byteLength / 3) * 4 || !/^\/9j\/[A-Za-z0-9+/]*={0,2}$/u.test(text)) throw invalid();
+      const decoded = atob(text);
+      if (btoa(decoded) !== text || decoded.length !== file.byteLength) throw invalid();
+      blob = new Blob([Uint8Array.from(decoded, char => char.charCodeAt(0))], { type: 'image/jpeg' });
     } else {
-      if (text.length > 48 * 1024 || (file.format === 'txt' && !text.startsWith(RESEARCH_BATCH_HEADER))) throw invalid();
+      if (text.length > 48 * 1024 || (file.format === 'txt' && (confirmed.kind === 'studio-model-v1' ? !readStudioModelResult(text) : !text.startsWith(RESEARCH_BATCH_HEADER)))) throw invalid();
       if (file.format === 'srt') inspectStudioSrt(text);
-      blob = new Blob([text], { type: file.format === 'txt' ? 'text/plain;charset=utf-8' : 'application/x-subrip;charset=utf-8' });
+      if (file.format === 'json') {
+        if (confirmed.kind === 'studio-image-reuse-v1') readProjectImagePin(text);
+        else readProjectTextPackage(text);
+      }
+      blob = new Blob([text], { type: file.format === 'srt' ? 'application/x-subrip;charset=utf-8' : 'text/plain;charset=utf-8' });
     }
     if (blob.size !== file.byteLength || await sha256Blob(blob) !== file.sha256) throw invalid();
     signal?.throwIfAborted();
-    if (file.format === 'wav') {
-      const pcm = await readStudioPcmWav(blob);
-      await inspectGeneratedStudioWav(blob, { frames: pcm.frames, channels: pcm.channels.length === 1 ? 1 : 2, sampleRate: pcm.sampleRate });
+    if (file.format === 'jpg') {
+      await verifyRasterImage(`data:image/jpeg;base64,${text}`);
+    } else if (file.format === 'wav') {
+      if (confirmed.kind === 'studio-score-v1') await verifyStudioScore(blob);
+      else {
+        const pcm = await readStudioPcmWav(blob);
+        await inspectGeneratedStudioWav(blob, { frames: pcm.frames, channels: pcm.channels.length === 1 ? 1 : 2, sampleRate: pcm.sampleRate });
+      }
     }
     signal?.throwIfAborted();
-    files.push(Object.freeze({ ...file, blob, name: `zero-${base}-v${projectVersion}-${{ wav: 'szenengeraeusch', srt: 'untertitel', txt: 'recherche' }[file.format]}.${file.format}`,
+    files.push(Object.freeze({ ...file, blob, kind: confirmed.kind, name: `zero-${base}-v${projectVersion}${confirmed.historical ? '-historisch' : ''}-${confirmed.kind === 'studio-score-v1' ? 'musikmotiv' : confirmed.kind === 'studio-image-reuse-v1' ? 'bildnachweis' : confirmed.kind === 'studio-model-v1' ? 'modellergebnis' : { wav: 'szenengeraeusch', srt: 'untertitel', txt: 'recherche', json: 'textpaket', jpg: 'bild' }[file.format]}.${file.format}`,
       origin: Object.freeze({ runId, projectId, projectVersion, projectUpdatedAt, projectTitle, sha256: file.sha256 }) }));
   }
   return Object.freeze(files);
@@ -224,8 +307,9 @@ export class LocalArtifactShelf {
     check();
     const source = file.origin, origin = readDeliveryOrigin(source);
     if (!origin || file.format !== 'wav' || file.blob.type !== 'audio/wav' || file.blob.size !== file.byteLength ||
-        file.blob.size > 54 * 1024 || !digestPattern.test(file.sha256) || file.sha256 !== source.sha256 ||
+        (file.kind === 'studio-model-v1' ? file.blob.size > MAX_STUDIO_MODEL_SPEECH_BYTES : file.kind === 'studio-score-v1' ? file.blob.size !== STUDIO_SCORE_BYTES : file.blob.size > 54 * 1024) || !digestPattern.test(file.sha256) || file.sha256 !== source.sha256 ||
         await sha256Blob(file.blob) !== file.sha256) throw new Error('Ungültiger WAV-Quellnachweis.');
+    if (file.kind === 'studio-score-v1') await verifyStudioScore(file.blob);
     check();
     const existing = initial.find(entry => entry.deliveryOrigin?.runId === source.runId && entry.deliveryOrigin.projectId === source.projectId &&
       entry.deliveryOrigin.projectVersion === source.projectVersion && entry.deliveryOrigin.projectUpdatedAt === source.projectUpdatedAt &&
@@ -265,9 +349,9 @@ export class LocalArtifactShelf {
       if (!kind || blob.size < 12 || blob.size > (kind === 'audio' ? MAX_STUDIO_AUDIO_BYTES : maxImageBytes)) throw new Error('Nicht unterstütztes oder zu großes lokales Medium.');
       const name = input.name.replace(/[\u0000-\u001f\u007f/\\]/gu, '-').trim().slice(0, 100) || (kind === 'audio' ? 'Audio.wav' : 'Bild');
       const origin = input.deliveryOrigin === undefined ? undefined : readDeliveryOrigin(input.deliveryOrigin);
-      if (input.deliveryOrigin !== undefined && (!origin || kind !== 'audio' || source !== 'brain' || typeof input.deliveryOrigin.sha256 !== 'string' || !digestPattern.test(input.deliveryOrigin.sha256))) throw new Error('Ungültige Herkunft des Produktionsresultats.');
+      if (input.deliveryOrigin !== undefined && (!origin || source !== 'brain' || typeof input.deliveryOrigin.sha256 !== 'string' || !digestPattern.test(input.deliveryOrigin.sha256))) throw new Error('Ungültige Herkunft des Produktionsresultats.');
       const derived = input.deliveryOrigin?.derivation;
-      if (derived !== undefined && (!prepared || !origin || !derived || derived.preset !== 'quality-mono-48khz-v2' ||
+      if (derived !== undefined && (!prepared || kind !== 'audio' || !origin || !derived || derived.preset !== 'quality-mono-48khz-v2' ||
           typeof derived.sourceSha256 !== 'string' || !digestPattern.test(derived.sourceSha256) || derived.sourceSha256 === input.deliveryOrigin!.sha256)) throw new Error('Ungültiger Bearbeitungsnachweis.');
       const deliveryOrigin = origin && Object.freeze({ ...origin, sha256: input.deliveryOrigin!.sha256,
         ...(derived && { derivation: Object.freeze({ sourceSha256: derived.sourceSha256, preset: derived.preset }) }) });

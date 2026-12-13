@@ -1,6 +1,7 @@
-import { acquireProjectVideoDecodeSource } from './projectVideoDecodeSource.ts';
+import { acquireProjectVideoDecodeSource, type ClipByteIdentity } from './projectVideoDecodeSource.ts';
 import { hasActorDialogue, legacyActorDialogueForArchive } from './cinematicMotion.ts';
 import { actorDirectionForLine, actorMotionDirection, isNarratorDirection } from './narratorDirection.ts';
+import { readCastTimeline, sameCastTimeline, type CastTimeline } from './castTimeline.mjs';
 import { CAST_VOICE_MODEL, castSpeechSignature, sceneSpeechText, type SceneSpeech } from './sceneSpeech.ts';
 
 export interface ClipQualityReport {
@@ -30,9 +31,10 @@ export async function inspectVideoFrames(
   createVideo = () => document.createElement('video'),
   untilSec = Infinity,
   sample?: (video: HTMLVideoElement) => void,
+  expected?: ClipByteIdentity,
 ): Promise<Pick<ClipQualityReport, 'duration' | 'width' | 'height'>> {
   signal?.throwIfAborted();
-  const source = await acquireProjectVideoDecodeSource(url, signal);
+  const source = await acquireProjectVideoDecodeSource(url, signal, undefined, expected);
   const deadline = AbortSignal.timeout(15000);
   const active = signal ? AbortSignal.any([signal, deadline]) : deadline;
   let video: HTMLVideoElement;
@@ -107,6 +109,7 @@ export async function inspectGeneratedClip(blob: Blob, signal?: AbortSignal, cre
 export async function inspectArchivedClipQuality(
   url: string, cutDurationSec: number, signal?: AbortSignal,
   createVideo?: () => HTMLVideoElement, createCanvas = () => document.createElement('canvas'),
+  expected?: ClipByteIdentity,
 ): Promise<Pick<ClipQualityReport, 'duration' | 'width' | 'height'> & { motion?: Pick<ClipQualityReport, 'meanFrameDifference' | 'nearStatic'> }> {
   signal?.throwIfAborted();
   if (!Number.isFinite(cutDurationSec) || cutDurationSec <= 0) throw new RangeError('Ungültige Schnittdauer.');
@@ -125,7 +128,7 @@ export async function inspectArchivedClipQuality(
         ctx.drawImage(video, 0, 0, 48, 48);
         frames.push(ctx.getImageData(0, 0, 48, 48).data);
       } catch { ctx = null; frames.length = 0; }
-    });
+    }, expected);
     signal?.throwIfAborted();
     if (ctx) {
       try { return { ...metrics, motion: inspectClipSamples(frames) }; }
@@ -169,13 +172,13 @@ export function prepareMotionPrompt(prompt: string, audioDriven: boolean, scene:
 type PerformanceScene = SceneSpeech & {
   title: string;
   characterIds?: readonly string[];
-  voiceover?: { modelId: string; sourceText: string; castSignature?: string };
+  voiceover?: { modelId: string; sourceText: string; castSignature?: string; castTimeline?: CastTimeline };
 };
 
 /** Match neural facial direction to the one visible speaker's recorded cast.
  * Earlier text-derived directions remain eligible only for exact signed reuse. */
 export function prepareDirectorPerformancePrompt(
-  prompt: string, audioDriven: boolean, scene: PerformanceScene, mixedActor?: string,
+  prompt: string, audioDriven: boolean, scene: PerformanceScene, mixedActor?: string, verifiedClock?: CastTimeline,
 ) {
   if (!audioDriven) return prepareMotionPrompt(prompt, false, scene);
   const turns = scene.speechTurns ?? [];
@@ -193,6 +196,22 @@ export function prepareDirectorPerformancePrompt(
   const current = prepareMotionPrompt(prompt, true, scene, direction);
   if (direction !== legacy) {
     for (const candidate of prepareMotionPrompt(prompt, true, scene, legacy).historicalPrompts) current.historicalPrompts.add(candidate);
+  }
+  // The actual role mix has already been checked against its bytes and PCM.
+  // Use only the visible actor's authored directions, in recorded turn order.
+  // Do not infer frame timestamps from a possibly fitted provider WAV.
+  if (verifiedClock && soleActor && soleActor !== 'narrator' && (!mixedActor || mixedActor === soleActor) &&
+      voice?.modelId === CAST_VOICE_MODEL && voice.sourceText === sceneSpeechText(scene) &&
+      voice.castSignature === castSpeechSignature(turns) && readCastTimeline(verifiedClock, turns) &&
+      sameCastTimeline(voice.castTimeline, verifiedClock, turns) &&
+      (mixedActor || turns.every(turn => turn.speakerId === soleActor))) {
+    const directions = turns.filter(turn => turn.speakerId === soleActor).map(turn => actorMotionDirection(turn.performance));
+    const ordered = directions.filter((value, index) => index === 0 || value !== directions[index - 1]);
+    if (directions.every(Boolean) && ordered.length > 1 && ordered.length <= 4) {
+      const sequence = "Follow the visible actor's facial cues in spoken order: " + ordered.map((cue, index) => `${index + 1}) ${cue}`).join(' ') + ' Rest the mouth during pauses.';
+      const candidate = enhanceMotionPrompt(prompt, true, hasActorDialogue(scene), sequence);
+      if (candidate.endsWith(sequence)) return { prompt: candidate, historicalPrompts: current.historicalPrompts };
+    }
   }
   return current;
 }

@@ -115,8 +115,6 @@ export interface MemoryEntry {
   content: string;
   tags: string[];
   projectId?: string;
-  /** Persisted link for character-associated memories. */
-  sourceCharacterId?: string;
   ownerId?: string;
   version?: number;
   revokedAt?: string;
@@ -126,12 +124,16 @@ export interface MemoryEntry {
   sharedProjectIds?: string[];
   revisions?: MemoryRevision[];
   revisionHistory?: Array<Pick<MemoryRevision, 'version' | 'updatedAt'>>;
+  /** Persisted link for character-associated memories. */
+  sourceCharacterId?: string;
   embedding?: number[];
   createdAt: string;
   updatedAt: string;
 }
 
 export interface CharacterProfile {
+  /** Server-assigned; legacy global library entries remain unowned. */
+  ownerId?: string;
   id: string;
   /** Set only for automatically created cast members of a director project. */
   sourceProjectId?: string;
@@ -193,6 +195,8 @@ export interface ProjectAsset {
   sourceText?: string;
   /** Display label for the exact voice used to render this asset. */
   voiceLabel?: string;
+  /** Historical server-side delivery receipt, never an authorization grant. */
+  studioDelivery?: Omit<StudioDeliveryOrigin, 'projectTitle'> & { kind: StudioDeliverySummary['kind']; sha256: string; manualScope?: import('../../lib/directorRoleScope.ts').DirectorManualRoleScope };
   durationSec?: number;
   createdAt: string;
 }
@@ -268,10 +272,10 @@ export interface ChatMessage {
 }
 
 export type StudioWorkflowKind = 'project-review-v1' | 'film-delivery-v1' | 'speech-review-v1' |
-  'project-research-v1' | 'scene-sfx-v1' | 'studio-assets-v1' | 'project-research-batch-v1';
+  'project-research-v1' | 'scene-sfx-v1' | 'studio-assets-v1' | 'project-research-batch-v1' | 'studio-score-v1' | 'studio-text-v1' | 'studio-image-reuse-v1' | 'studio-model-v1';
 
 export interface AutomationArtifact {
-  format: 'srt' | 'txt' | 'wav';
+  format: 'srt' | 'txt' | 'wav' | 'json' | 'jpg';
   text: string;
   memoryRefs?: Array<{ id: string; version: number }>;
 }
@@ -312,6 +316,35 @@ export interface AutomationRun {
     query?: string;
     /** Versioned digest of the complete currently authorized research corpus. */
     knowledgeDigest?: string;
+    /** Versioned identity of the bounded local music plan. */
+    scorePlanDigest?: string;
+    /** Bound local creative command and exact projected sources. */
+    creativePlanDigest?: string;
+    /** Bound explicit model input and selected image identity. */
+    modelPlanDigest?: string;
+    /** Unique durable dispatch claim, never reused by a different invocation. */
+    modelClaimToken?: string;
+    /** Server receipt for an explicitly archived generic model result. The
+     * duplicate binary payload is removed only in the same project CAS write. */
+    modelMediaArchive?: {
+      format: 'jpg' | 'wav'; sha256: string; byteLength: number;
+      targetProjectId: string; assetId: string; requestDigest: string; assetDigest: string; receiptDigest: string;
+    };
+    /** Film adapter dispatch journal; only the server writes event and archive receipts. */
+    directorClip?: {
+      sceneId: string; signature: string; model: 'ltx23' | 'ltx25audio' | 'ltx25' | 'sadtalker'; endpoint: string; surface?: 'video-studio';
+      requestDigest: string; eventId?: string; resultPath?: string; resultUrlDigest?: string;
+      providerBytes?: { sha256: string; sizeBytes: number; contentType: 'video/mp4' };
+      archive?: { id: string; sha256: string; sizeBytes: number; contentType: 'video/mp4' | 'video/webm' };
+    };
+    /** Server-owned Qwen role dispatch in the existing model journal. */
+    directorRole?: {
+      signature: string; lineSignature: string; requestDigest: string;
+      manualScope?: import('../../lib/directorRoleScope.ts').DirectorManualRoleScope;
+      eventId?: string; resultPath?: string; resultUrlDigest?: string;
+      providerBytes?: import('../../lib/directorRoleScope.ts').DirectorRoleProof;
+      archive?: { id: string; sha256: string; sizeBytes: number };
+    };
     sharedKnowledge?: { projectId: string; version: number; updatedAt: string };
   };
 }
@@ -331,7 +364,8 @@ export interface StudioDeliveryFileInfo {
   sha256: string;
 }
 export interface StudioDeliverySummary extends StudioDeliveryOrigin {
-  kind: 'studio-assets-v1' | 'scene-sfx-v1' | 'project-research-batch-v1';
+  historical?: true;
+  kind: 'studio-assets-v1' | 'scene-sfx-v1' | 'project-research-batch-v1' | 'studio-score-v1' | 'studio-text-v1' | 'studio-image-reuse-v1' | 'studio-model-v1';
   files: StudioDeliveryFileInfo[];
 }
 export interface StudioDelivery extends Omit<StudioDeliverySummary, 'files'> {
@@ -347,6 +381,10 @@ export interface StudioWorkspaceTask extends StudioDeliveryOrigin {
   totalSteps: number;
   canCancel: boolean;
   canResume: boolean;
+  directorClip?: true;
+  directorRole?: true;
+  modelMediaArchived?: true;
+  historicalModel?: true;
   recovery?: { retainedSteps: number; remainingSteps: number };
   recoverySourceId?: string;
   recoverySuccessorId?: string;

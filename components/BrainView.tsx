@@ -1,3 +1,5 @@
+import { detectLocalFilmIntent } from '../src/zero/intelligence/goalRouter.ts';
+import { PersistentStudioOrder } from '../src/zero/workspace/PersistentStudioOrder.tsx';
 import { LocalStudioAssistant } from './LocalStudioAssistant.tsx';
 import { localCommandHandoff } from '../src/zero/intelligence/localStudioCommand.ts';
 import { ProjectPreflight } from '../src/zero/workspace/ProjectPreflight.tsx';
@@ -46,6 +48,7 @@ function saveStudioArtifact(artifact: AutomationArtifact, title: string) {
     const bytes = Uint8Array.from(atob(artifact.text), char => char.charCodeAt(0));
     return triggerBrowserDownload(new Blob([bytes], { type: 'audio/wav' }), 'zero-szenengeraeusch.wav');
   }
+  if (artifact.format === 'json' || artifact.format === 'jpg') throw new Error('Textpaket bitte aktuell im Task Center abrufen.');
   return triggerBrowserDownload(new Blob([artifact.text], { type: 'text/plain;charset=utf-8' }), 'zero-projektrecherche.txt');
 }
 
@@ -88,6 +91,7 @@ export function BrainView({
   const [selectedProjectId, setSelectedProjectId] = useState('');
   const [useProjectMemory, setUseProjectMemory] = useState(false);
   const [chatLoading, setChatLoading] = useState(false);
+  const [persistentBusy, setPersistentBusy] = useState(false);
   const [chatError, setChatError] = useState<string | null>(null);
   const [nativeDiagnostics, setNativeDiagnostics] = useState<CoreMLBridgeResponse | null>(null);
   const [nativeDiagnosticsLoading, setNativeDiagnosticsLoading] = useState(false);
@@ -297,7 +301,7 @@ export function BrainView({
 
   async function handleSendChat(e: React.FormEvent) {
     e.preventDefault();
-    if (!input.trim() || chatLoading) return;
+    if (!input.trim() || chatLoading || persistentBusy) return;
     setChatError(null);
     const promptText = input.trim();
     const localDraft = localCommandHandoff(promptText);
@@ -537,7 +541,7 @@ export function BrainView({
     }
   }
 
-  const pendingReview = runs.some(run => run.execution && (run.status === 'geplant' || run.status === 'läuft'));
+  const pendingReview = runs.some(run => run.execution && run.execution.kind !== 'studio-model-v1' && (run.status === 'geplant' || run.status === 'läuft'));
   useEffect(() => {
     if (mode !== 'automation' || !pendingReview) return;
     const controller = new AbortController();
@@ -559,7 +563,7 @@ export function BrainView({
     return () => { controller.abort(); clearTimeout(timeout); };
   }, [mode, pendingReview]);
 
-  async function handleScheduleReview(project: StudioProject, workflow: StudioWorkflowKind, sharedProject?: StudioProject, query?: string) {
+  async function handleScheduleReview(project: StudioProject, workflow: StudioWorkflowKind, sharedProject?: StudioProject, query?: string, confirmedModel?: boolean) {
     if (reviewScheduling) return;
     setReviewScheduling(true);
     setAutoError(null);
@@ -569,6 +573,7 @@ export function BrainView({
         body: JSON.stringify({
           projectId: project.id, projectVersion: project.version, projectUpdatedAt: project.updatedAt, workflow,
           ...(query && { query }),
+          ...(workflow === 'studio-model-v1' && { confirmedModel: confirmedModel === true }),
           ...(sharedProject && { sharedKnowledge: {
             authorized: true, projectId: sharedProject.id, version: sharedProject.version, updatedAt: sharedProject.updatedAt,
           } }),
@@ -940,7 +945,7 @@ export function BrainView({
             />
             <button
               type="submit"
-              disabled={chatLoading || !input.trim() || (localCommandHandoff(input) === undefined && selectedModel === 'webgpu-llama-3.2-1b' && !webgpuModelLoaded)}
+              disabled={chatLoading || persistentBusy || !input.trim() || (localCommandHandoff(input) === undefined && selectedModel === 'webgpu-llama-3.2-1b' && !webgpuModelLoaded)}
               className="min-h-[48px] px-4 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] disabled:opacity-50 text-white text-sm font-medium inline-flex items-center gap-2 transition-colors whitespace-nowrap shrink-0"
             >
               {chatLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
@@ -949,6 +954,9 @@ export function BrainView({
           </form>
         </div>
       )}
+
+      {mode === 'assistant' && <PersistentStudioOrder projects={projects} modes={['chat','coding']} prompt={input} onBusyChange={setPersistentBusy}
+        disabled={chatLoading || Boolean(localCommandHandoff(input)) || Boolean(detectLocalFilmIntent(input)) || useProjectMemory || useWebSearch || selectedModel !== 'auto'} />}
 
       {mode === 'web' && (
         <div className="bg-[#11151E] border border-white/[0.08] rounded-2xl p-3 sm:p-6 space-y-4">
@@ -1060,7 +1068,7 @@ export function BrainView({
           </form>
 
           <ProjectPreflight projects={projects} scheduling={reviewScheduling}
-            onSchedule={(project, workflow, source, query) => void handleScheduleReview(project, workflow, source, query)} />
+            onSchedule={(project, workflow, source, query, confirmedModel) => void handleScheduleReview(project, workflow, source, query, confirmedModel)} />
 
           {autoError && (
             <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-xs text-rose-300">
@@ -1086,7 +1094,7 @@ export function BrainView({
                         ? 'WARTET AUF FREIGABE'
                         : run.status.toUpperCase()}
                     </span>
-                    {run.execution && (run.status === 'geplant' || run.status === 'läuft') &&
+                    {run.execution && run.execution.kind !== 'studio-model-v1' && (run.status === 'geplant' || run.status === 'läuft') &&
                       <button type="button" disabled={Boolean(cancellingRunId)} onClick={() => void handleCancelReview(run.id)}
                         className="zero-action rounded-lg bg-slate-700 px-3 text-xs text-white disabled:opacity-50">
                         Auftrag abbrechen
@@ -1113,7 +1121,7 @@ export function BrainView({
                                   if (artifact) saveStudioArtifact(artifact, run.goal);
                                 } catch (error) { setAutoError(getAutomationActionError(error, 'Ergebnis konnte nicht gespeichert werden.')); }
                               }}>
-                              {{ srt: 'SRT-Entwurf speichern', wav: 'WAV-Geräusch speichern', txt: 'Recherchebericht speichern' }[st.artifact.format]}
+                              {{ srt: 'SRT-Entwurf speichern', wav: 'WAV-Geräusch speichern', txt: 'Recherchebericht speichern', json: 'Textpaket speichern', jpg: 'Bild im Task Center abrufen' }[st.artifact.format]}
                             </button>}
                         </div>
                         {st.status === 'bestätigung_erforderlich' ? (

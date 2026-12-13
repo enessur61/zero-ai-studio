@@ -2,11 +2,11 @@ import assert from 'node:assert/strict';
 import { confirmAutomationRun, createAutomationRun } from '../server/automationPlan.ts';
 import { test } from 'node:test';
 import type { AutomationRun, FilmScene, MemoryEntry, ProjectSnapshot, StudioProject } from '../src/types/zero.ts';
-import { advanceProjectReview, appendAutomationRun, cancelStudioRun, createProjectReviewScheduler, prepareProjectReview, projectResearchScope, currentResearchBatchArtifact, presentResearchBatch, verifiedStudioDelivery, listVerifiedStudioDeliveries, listStudioWorkspaceTasks, controlStudioWorkspaceTask } from '../src/zero/kernel/projectReviewScheduler.ts';
+import { advanceProjectReview, appendAutomationRun, cancelStudioRun, createProjectReviewScheduler, prepareProjectReview, projectResearchScope, currentResearchBatchArtifact, presentResearchBatch, currentProjectResearchArtifact, presentProjectResearch, verifiedStudioDelivery, listVerifiedStudioDeliveries, listStudioWorkspaceTasks, controlStudioWorkspaceTask } from '../src/zero/kernel/projectReviewScheduler.ts';
 import { compileStudioSteps } from '../src/zero/compiler/projectReviewWorkflow.ts';
 import { executeStudioTool, isStudioTool, studioToolAcceptsArtifact, validStudioArtifact, type StudioToolId } from '../src/zero/intelligence/studioToolEngine.ts';
 import { isCurrentKnowledgeReport, knowledgeView, ownsKnowledge, projectKnowledge, readKnowledgeInput, reusableBrainHistory, reviseKnowledge } from '../src/zero/memory/knowledgeAccess.ts';
-import { encodeProjectResearchBatch, projectResearchBatchQuery, knowledgeTopicConflicts, researchProjectMemory } from '../src/zero/memory/lexicalSearch.ts';
+import { encodeProjectResearchBatch, projectResearchBatchQuery, knowledgeTopicConflicts, researchProjectMemory, researchProjectBatch } from '../src/zero/memory/lexicalSearch.ts';
 import { forkProjectSnapshot } from '../server/projectSnapshotFork.ts';
 import { materializeStudioDelivery } from '../src/zero/studio/localArtifactShelf.ts';
 
@@ -270,7 +270,7 @@ test('scene cue workflow renders real PCM, then verifies the saved artifact afte
 });
 
 test('project research persists only grounded excerpts of the owned project and binds the exact search', async () => {
-  const owned = { id: 'm1', projectId: reviewProject.id, title: 'Filmmotiv', content: 'Der Zug wartet im Regen.', tags: [] } as unknown as MemoryEntry;
+  const owned: MemoryEntry = { id: 'm1', projectId: reviewProject.id, title: 'Filmmotiv', content: 'Der Zug wartet im Regen.', tags: [], type: 'knowledge', createdAt: reviewTime, updatedAt: reviewTime };
   const foreign = { ...owned, id: 'm2', projectId: 'other', title: 'Fremder Zug' };
   const unscoped = { ...owned, id: 'm3', projectId: undefined, title: 'Globale Zugnotiz' };
   const first = prepareProjectReview([], reviewProject, 'admin:primary', 'search', reviewTime, 'project-research-v1', undefined, '  Zug  ')!;
@@ -586,7 +586,13 @@ test('research corpus and report have hard limits, duplicate IDs and malformed e
 
 test('task-center research delivery lists only metadata and requires current corpus at each file request', async () => {
   const { done, first } = await finishBatch();
-  const state = { automationRuns: [done, first], projects: batchProjects, memories: batchNotes };
+  // A scheduler advance replaces a persisted run, not appends another copy.
+  // Duplicate durable IDs must fail closed even if one copy looks complete.
+  assert.equal(first.id, done.id);
+  const duplicateState = { automationRuns: [done, first], projects: batchProjects, memories: batchNotes };
+  assert.deepEqual(listVerifiedStudioDeliveries(duplicateState, batchOwner), []);
+  const pending = (await batchAdvance(batchStart([], batchNotes, 'independent-pending')!))!;
+  const state = { ...duplicateState, automationRuns: [done, pending] };
   const list = listVerifiedStudioDeliveries(state, batchOwner);
   assert.equal(list.length, 1);
   assert.equal(list[0].files[0].format, 'txt');
@@ -624,4 +630,57 @@ test('workspace batch recovery respects the exact current authorized corpus and 
   assert.ok(currentResearchBatchArtifact(done, batchScope()));
   assert.equal(currentResearchBatchArtifact(done, batchScope(revoked)), undefined);
   assert.equal(listStudioWorkspaceTasks({ ...state, automationRuns: [done, recovery.automationRuns[1]], memories: revoked }, batchOwner).every(task => !task.recovery), true);
+});
+
+// Recovery: retain V9's ambiguity guard without replacing Work's newer research runtime.
+test('duplicate knowledge IDs cannot select direct or linked evidence', () => {
+  const origin = batchNote('origin', { title: 'Kameraplan', content: 'Kameraplan', relatedIds: ['ambiguous', 'foreign-link'] });
+  const same = batchNote('ambiguous', { title: 'Budget', content: 'Fassung A' });
+  const other = batchNote('ambiguous', { title: 'Budget', content: 'Fassung B', ownerId: 'foreign-user' });
+  const foreign = batchNote('foreign-link', { title: 'Fremder Link', content: 'Privater Inhalt', ownerId: 'foreign-user' });
+  const notes = [origin, same, other, foreign];
+  for (const result of [researchProjectMemory(notes, 'Kameraplan'), researchProjectBatch(notes, encodeProjectResearchBatch(['Kameraplan'])!)]) {
+    assert.deepEqual(result.memoryRefs.map(ref => ref.id), ['origin']);
+    assert.doesNotMatch(result.text, /Fassung A|Fassung B|Privater Inhalt/);
+  }
+  for (const result of [researchProjectMemory(notes, 'Budget'), researchProjectBatch(notes, encodeProjectResearchBatch(['Budget'])!)]) {
+    assert.deepEqual(result.memoryRefs, []);
+    assert.doesNotMatch(result.text, /Fassung A|Fassung B/);
+  }
+});
+
+test('legacy single-query delivery revalidates exact evidence and current project without exposing text in projections', async () => {
+  const project = batchReceiver;
+  const owner = batchOwner;
+  const first = prepareProjectReview([], project, owner, 'single-evidence', reviewTime, 'project-research-v1', undefined, 'Zug')!;
+  const done = (await advanceProjectReview({ automationRuns: [first], projects: batchProjects, memories: batchNotes }, reviewTime))!;
+  assert.equal(done.status, 'abgeschlossen');
+  const current = (run = done, memories = batchNotes, target = project, principal = owner) =>
+    currentProjectResearchArtifact(run, target, batchProjects, memories, principal);
+  assert.equal(current(), done.steps[0].artifact);
+  const projection = presentProjectResearch(done, current());
+  assert.deepEqual(projection.steps[0].artifact, { format: 'txt', text: '' });
+  assert.doesNotMatch(JSON.stringify(projection), /Gleis elf|Ortsakte|memoryRefs|Zug wartet/);
+  assert.equal(current(first), undefined);
+  assert.equal(current(done, batchNotes, {...project, version: project.version + 1}), undefined);
+  assert.equal(current(done, batchNotes, project, 'foreign'), undefined);
+  assert.equal(current(done, [...batchNotes, {...batchNotes[0]}]), undefined);
+  assert.equal(current(done, batchNotes.map(note => note.id === 'main' ? {...note, content: 'Zug faehrt ohne Revisionswechsel.'} : note)), undefined);
+  assert.equal(current(done, batchNotes.map(note => note.id === 'linked' ? {...note, sharedProjectIds: []} : note)), undefined);
+  const damaged = structuredClone(done);
+  damaged.steps[0].artifact!.text += '\nManipulation';
+  assert.equal(current(damaged), undefined);
+  assert.equal(presentProjectResearch(damaged, current(damaged)).status, 'fehler');
+  assert.ok(presentProjectResearch(damaged).steps.every(step => !step.artifact));
+  assert.ok(done.steps[0].artifact?.text.includes('Gleis elf'));
+});
+
+test('single-query scheduler refuses ambiguous or oversized input after submission, without publishing an artifact', async () => {
+  const run = prepareProjectReview([], batchReceiver, batchOwner, 'single-bound', reviewTime, 'project-research-v1', undefined, 'Zug')!;
+  for (const memories of [[...batchNotes, {...batchNotes[0]}], Array.from({length: 513}, (_, i) => batchNote(`note-${i}`))]) {
+    const result = await advanceProjectReview({ automationRuns: [run], projects: batchProjects, memories }, reviewTime);
+    assert.equal(result?.status, 'fehler');
+    assert.equal(result?.steps[0].failureCode, 'stale-input');
+    assert.ok(result?.steps.every(step => !step.artifact));
+  }
 });

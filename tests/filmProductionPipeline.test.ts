@@ -994,3 +994,80 @@ test('legacy project without owner can receive its server-assigned owner during 
   });
   assert.equal(result.project.ownerId, 'assigned-owner');
 });
+
+test('post-render revision or archive failure releases the unpublished MP4 and never reports completion',async()=>{
+  const project={...makeProject([makeScene(1,8)]),ownerId:'owner'};
+  const clips=new Map([['scene-1','/api/projects/project-test/videos/archived']]);
+  for(const mode of ['stale','cancel','ok']){
+    const controller=new AbortController();
+    const blob=new Blob(['verified test MP4'],{type:'video/mp4'}),videoUrl=URL.createObjectURL(blob);
+    const events:string[]=[];
+    try{
+      const task=runAutonomousFilmProduction({
+        createDraft:async()=>({project}),saveProject:async(_id,scenes)=>({...project,scenes}),
+        prepareFullClips:async()=>clips,
+        renderVideo:async()=>{events.push('render');return {...makeVideo(8),blob,sizeBytes:blob.size,videoUrl,fullSceneClipsUsed:true};},
+        confirmRenderedProject:async(saved,confirmed)=>{
+          events.push('confirm');assert.equal(saved.ownerId,'owner');assert.deepEqual(confirmed,clips);assert.notEqual(confirmed,clips);
+          if(mode==='stale')throw Error('archive changed');
+          if(mode==='cancel')controller.abort();
+        },
+      },progress=>{if(progress.stage==='complete')events.push('complete');},controller.signal);
+      if(mode==='ok'){
+        assert.equal((await task).video.videoUrl,videoUrl);assert.deepEqual(events,['render','confirm','complete']);
+        assert.equal((await fetch(videoUrl)).ok,true);
+      }else{
+        await assert.rejects(task,mode==='stale'?/archive changed/:{name:'AbortError'});
+        assert.deepEqual(events,['render','confirm']);await assert.rejects(fetch(videoUrl));
+      }
+    }finally{URL.revokeObjectURL(videoUrl);}
+  }
+});
+
+
+test('exact completed-cut recovery is read-only and refuses voice substitution',async()=>{
+  const scene={...makeScene(1,8),audioDataUrl:'data:audio/wav;base64,AAAA'};
+  const project={...makeProject([scene]),ownerId:'owner',status:'Exportiert' as const};
+  const clips=new Map([[scene.id,'/api/projects/project-test/videos/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa']]);
+  let reviewed=0,rendered=0,confirmed=0;
+  const services={
+    createDraft:async()=>({project,exactArchivedRecovery:true}),resumeSavedProject:true,requireVoiceover:true,
+    generateVoiceover:async()=>assert.fail('no new voice'),saveProject:async()=>assert.fail('no project update'),
+    saveVoiceCheckpoint:async()=>assert.fail('no new voice checkpoint'),savePartialVoiceovers:async()=>assert.fail('no partial write'),
+    validateVoiceover:async()=>true,measureVoiceDuration:async()=>assert.fail('no timeline change'),
+    prepareFullClips:async()=>{reviewed++;return clips;},
+    renderVideo:async(p:StudioProject)=>{rendered++;assert.equal(p.scenes[0].audioDataUrl,scene.audioDataUrl);assert.equal(p.scenes[0].videoUrl,clips.get(scene.id));return {...makeVideo(8),fullSceneClipsUsed:true};},
+    confirmRenderedProject:async()=>{confirmed++;},
+  };
+  const result=await runAutonomousFilmProduction(services);
+  assert.equal(result.project,project);assert.deepEqual([reviewed,rendered,confirmed],[1,1,1]);
+  await assert.rejects(runAutonomousFilmProduction({...services,validateVoiceover:async()=>false}),/Stimme|Sprachaufnahme|Tonspur/);
+  await assert.rejects(runAutonomousFilmProduction({...services,confirmRenderedProject:undefined}),/bestaetigte Archiv/);
+  assert.deepEqual([reviewed,rendered,confirmed],[1,1,1]);
+});
+
+test('exact recovery agent rejects a renderer that omits or changes the saved audio proof before publication', async()=>{
+  const scene={...makeScene(1,8),audioDataUrl:'data:audio/wav;base64,AAAA'};
+  const project={...makeProject([scene]),ownerId:'owner',status:'Exportiert' as const};
+  const exactSourceAudio={format:1 as const,projectId:project.id,includeVoices:true,voices:[{sceneId:scene.id,sha256:'a'.repeat(64),sizeBytes:3,speechSha256:'b'.repeat(64)}],music:null};
+  const clips=new Map([[scene.id,'/api/projects/project-test/videos/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa']]);
+  for(const mode of ['missing','changed','confirmed']){
+    const blob=new Blob(['verified test MP4'],{type:'video/mp4'}),videoUrl=URL.createObjectURL(blob);
+    const events:string[]=[];
+    try{
+      const task=runAutonomousFilmProduction({
+        createDraft:async()=>({project,exactArchivedRecovery:true,exactSourceAudio}),resumeSavedProject:true,requireVoiceover:true,
+        generateVoiceover:async()=>assert.fail('no synthesis'),saveProject:async()=>assert.fail('no write'),validateVoiceover:async()=>true,
+        prepareFullClips:async()=>clips,
+        renderVideo:async()=>({...makeVideo(8),blob,sizeBytes:blob.size,videoUrl,fullSceneClipsUsed:true,
+          sourceAudioProvenance:mode==='missing'?undefined:mode==='changed'?{...exactSourceAudio,voices:[{...exactSourceAudio.voices[0],sha256:'c'.repeat(64)}]}:exactSourceAudio}),
+        confirmRenderedProject:async()=>{events.push('confirm');},
+      },progress=>{if(progress.stage==='complete')events.push('complete');});
+      if(mode==='confirmed'){
+        assert.equal((await task).video.videoUrl,videoUrl); assert.deepEqual(events,['confirm','complete']);
+      }else{
+        await assert.rejects(task,/Tonspur-Nachweis/); assert.deepEqual(events,[]); await assert.rejects(fetch(videoUrl));
+      }
+    }finally{URL.revokeObjectURL(videoUrl);}
+  }
+});

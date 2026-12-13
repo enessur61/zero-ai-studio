@@ -1,3 +1,5 @@
+import type { DirectorRoleScope } from './directorRoleScope.ts';
+import type { DirectorClipScope } from './directorClipScope.ts';
 import { awaitProviderResponse, discardProviderResponse, readProviderMedia } from '../src/zero/core/providerStream.ts';
 import { ZeroGpuContractUnavailableError, ZeroGpuProductionPausedError, type ZeroGpuProviderLabel } from './zeroGpuDiagnostics.ts';
 import { zeroGpuQuotaRequirement, ZERO_GPU_PRE_SUBMISSION_REJECTION_HEADER, type ZeroGpuQuotaModel } from './zeroGpuQuotaPolicy.ts';
@@ -54,7 +56,7 @@ function encodeBase64(bytes: Uint8Array): string {
   return btoa(binary);
 }
 
-export function zeroGpuServerFetcher(model: ZeroGpuQuotaModel, fetcher: typeof fetch): typeof fetch {
+export function zeroGpuServerFetcher(model: ZeroGpuQuotaModel, fetcher: typeof fetch, directorClip?: DirectorClipScope, directorRole?: DirectorRoleScope): typeof fetch {
   return async (target, init: RequestInit = {}) => {
     init.signal?.throwIfAborted();
     const headers = new Headers(init.headers);
@@ -65,12 +67,16 @@ export function zeroGpuServerFetcher(model: ZeroGpuQuotaModel, fetcher: typeof f
       headers,
       ...(init.body === undefined || init.body === null ? {} : { body: init.body }),
     });
+    const scopedRequest=(method === 'POST' && /^\/gradio_api\/call\/[A-Za-z0-9_]+$/.test(new URL(request.url).pathname)) ||
+      (method === 'GET' && (/^\/gradio_api\/call\/[A-Za-z0-9_]+\/[A-Za-z0-9_-]+$/.test(new URL(request.url).pathname) || /^\/(?:gradio_api\/)?file=/.test(new URL(request.url).pathname)));
     const payload = {
       model,
       target: String(target),
       method,
       contentType: method === 'POST' ? request.headers.get('content-type') : null,
       bodyBase64: method === 'POST' ? encodeBase64(new Uint8Array(await request.arrayBuffer())) : null,
+      ...(directorClip&&scopedRequest&&{directorClip}),
+      ...(directorRole&&scopedRequest&&{directorRole}),
     };
     init.signal?.throwIfAborted();
     const response = await fetcher('/api/zero-gpu/provider', {

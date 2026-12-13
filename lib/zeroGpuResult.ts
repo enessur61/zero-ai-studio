@@ -10,7 +10,14 @@ const MAX_STREAM_BYTES = 8 * 1024 * 1024;
  * parser decodes fields and multiline data; ZERO bounds the entire raw block
  * (including ignored fields), rejects ambiguous terminal headers and never
  * follows SSE retry/id directives or invents a completion at EOF. */
-export async function readZeroGpuResult(events: Response, active: AbortSignal, provider: ZeroGpuProviderLabel = 'ZeroGPU'): Promise<unknown> {
+export async function readZeroGpuResult(events: Response, active: AbortSignal, provider: ZeroGpuProviderLabel = 'ZeroGPU', observer?: {
+  /** Forward original bytes, with backpressure, after parsing each chunk. */
+  onChunk: (bytes: Uint8Array) => Promise<void>;
+  /** The terminal chunk must wait for the durable provider receipt. */
+  onComplete: (result: unknown) => Promise<void>;
+  /** Persist an explicit classified terminal rejection before forwarding it. */
+  onTerminalRejection?: (error: ZeroGpuProductionPausedError) => Promise<void>;
+}): Promise<unknown> {
   active.throwIfAborted();
   const reader = events.body?.getReader();
   if (!reader) throw new Error(provider + ': ZeroGPU-Ergebnisstream fehlt.');
@@ -78,7 +85,15 @@ export async function readZeroGpuResult(events: Response, active: AbortSignal, p
       let decoded: string;
       try { decoded = done ? decoder.decode() : decoder.decode(value, { stream: true }); }
       catch { throw invalid(); }
-      feed(decoded);
+      try { feed(decoded); }
+      catch (error) {
+        // Forward the original terminal error event, not an invented SSE result.
+        if (observer?.onTerminalRejection && error instanceof ZeroGpuProductionPausedError && error.reason !== 'unknown') await observer.onTerminalRejection(error);
+        if (observer && value) await observer.onChunk(value);
+        throw error;
+      }
+      if (complete && observer) await observer.onComplete(result);
+      if (observer && value) await observer.onChunk(value);
       if (done) break;
     }
     active.throwIfAborted();

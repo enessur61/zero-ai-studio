@@ -1,3 +1,4 @@
+import { geminiSpeechRequest, geminiSpeechOperationScope } from './geminiSpeechRequest.ts';
 import { isZeroResourceOperationReplay, withZeroCostResourceOperation, ZeroResourceOperationReplayError, type ZeroResourceType } from './zeroCostResourceGuard.ts';
 import { createZeroIdempotencyKey, requireZeroPrincipal } from './zeroPrincipalContext.ts';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
@@ -117,20 +118,12 @@ export async function synthesizeGeminiSpeech(modelId: string, text: string, voic
     throw new Error('Das Modell ist für kostenlose Gemini-Sprachausgabe nicht freigegeben.');
   }
   const client = getGeminiClient();
-  const request = {
-    model: modelId,
-    store: false,
-    input: [{ type: 'user_input' as const, content: [{ type: 'text' as const, text,
-      annotations: [{ type: 'speech_metadata' as const, style }],
-    }] }],
-    response_format: { type: 'audio' as const },
-    generation_config: { speech_config: [{ voice }] },
-  };
+  const request = geminiSpeechRequest(modelId, text, voice, style);
   const payload = JSON.stringify(request);
   const output = await withZeroCostResourceOperation({
     provider: 'google-gemini-free', modelId, resourceType: 'audio', studio: 'ZERO AUDIO', action: 'GEMINI_TTS',
     payload: request, inputBytes: Buffer.byteLength(payload), principal: requireZeroPrincipal(),
-    idempotencyKey: createZeroIdempotencyKey(`gemini.interactions.tts:${payload}`),
+    idempotencyKey: createZeroIdempotencyKey(geminiSpeechOperationScope(request)),
   }, async () => {
     // The local resource admission has succeeded. Reserve the model quota only
     // now, so a denied minute-window attempt cannot consume it.

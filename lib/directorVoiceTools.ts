@@ -1,5 +1,6 @@
 import { hasAudioDataUrl, LTX_SCENE_MIN_SECONDS, LTX_SCENE_MAX_SECONDS } from '../src/zero/core/mediaContracts.ts';
-import { sceneSpeechText, type SceneSpeech } from './sceneSpeech.ts';
+import { CAST_VOICE_MODEL, castSpeechSignature, sceneSpeechText, type SceneSpeech } from './sceneSpeech.ts';
+import { verifyCastTimeline, type CastTimeline } from './castTimeline.mjs';
 import { fitDecodedVoiceTiming, hasUsableVoiceSignal, assertCompleteVoiceTiming } from './videoAudioMix.ts';
 import { inspectVoiceBuffer } from './voicePcmQuality.ts';
 import type { VideoFramePlanEntry } from './videoFramePlan.ts';
@@ -64,15 +65,63 @@ export function audioDrivenSceneFormat(input: Pick<AudioBuffer, 'sampleRate' | '
   return { rate, channels, length };
 }
 
+type RoleMixScene = SceneSpeech & { audioDataUrl?: string; title: string; voiceover?: {
+  modelId: string; sourceText: string; castSignature?: string; castTimeline?: unknown;
+} };
+
+/** A verified timeline must describe audible, distinct intervals of the actual
+ * decoded PCM, not just an audible scene. Use inward-rounded source boundaries
+ * after decoder resampling; never count a neighbouring speaker's samples.
+ * This is a technical signal check, not speech recognition or lip-sync proof. */
+export async function reviewVerifiedRoleMix(scene: RoleMixScene, decoded: AudioBuffer, signal?: AbortSignal): Promise<CastTimeline | undefined> {
+  signal?.throwIfAborted();
+  const voice = scene.voiceover;
+  // Historical mixes without a role clock keep their ordinary audio path.
+  if (voice?.castTimeline === undefined) return undefined;
+  const turns = scene.speechTurns;
+  if (!turns?.length || !scene.audioDataUrl || voice.modelId !== CAST_VOICE_MODEL ||
+      voice.castSignature !== castSpeechSignature(turns) || voice.sourceText !== sceneSpeechText(scene)) {
+    throw new Error(`Rollenidentität für „${scene.title}“ nicht bestätigt.`);
+  }
+  const clock = await verifyCastTimeline(voice.castTimeline, turns, scene.audioDataUrl, decoded);
+  signal?.throwIfAborted();
+  if (!clock || !Number.isInteger(decoded.sampleRate) || decoded.sampleRate > 192000 ||
+      !Number.isSafeInteger(decoded.length) || decoded.length < 1 ||
+      Math.abs(decoded.length / decoded.sampleRate - decoded.duration) > 1 / decoded.sampleRate) {
+    throw new Error(`Rollenzeitdaten für „${scene.title}“ nicht bestätigt.`);
+  }
+  const pcm = decoded.getChannelData(0);
+  if (pcm.length !== decoded.length) throw new Error('Ungültiger Rollen-Audiopuffer.');
+  const ratio = decoded.sampleRate / clock.sampleRate;
+  for (const [index, span] of clock.spans.entries()) {
+    signal?.throwIfAborted();
+    const start = Math.ceil(span.startSample * ratio), end = Math.min(pcm.length, Math.floor(span.endSample * ratio));
+    let active = 0, min = Infinity, max = -Infinity;
+    for (let i = start; i < end; i++) {
+      if ((i & 65535) === 0) signal?.throwIfAborted();
+      const sample = pcm[i];
+      if (!Number.isFinite(sample)) throw new Error('Rollenaufnahme enthält ungültige PCM-Werte.');
+      if (Math.abs(sample) < 0.001) continue;
+      active++; min = Math.min(min, sample); max = Math.max(max, sample);
+    }
+    if (active < Math.ceil(decoded.sampleRate * 0.02) || max - min < 0.002) {
+      throw new Error(`„${scene.title}“: Rollenaufnahme ${index + 1} (${span.speakerId}) enthält kein bestätigtes Sprachsignal. Keine automatische Neuerzeugung.`);
+    }
+  }
+  signal?.throwIfAborted();
+  return clock;
+}
+
 /** Review the entire saved audio timeline before requesting any new clips.
  * Keep per-scene timing checks even when the underlying recording is shared. */
-export async function reviewDirectorVoiceTimeline<T extends SceneSpeech & { title: string; audioDataUrl?: string }>(
+export async function reviewDirectorVoiceTimeline<T extends RoleMixScene>(
   scenes: readonly T[], framePlan: readonly VideoFramePlanEntry[],
   decode: (url: string, signal: AbortSignal | undefined, scene: T) => Promise<AudioBuffer>,
   audioClipDuration: (scene: T) => number | undefined, signal?: AbortSignal,
   reviewAudioDriven?: (scene: T, decoded: AudioBuffer, frameDurationSec: number, clipDurationSec: number, signal?: AbortSignal) => Promise<void>,
-): Promise<void> {
+): Promise<ReadonlyMap<T, CastTimeline>> {
   signal?.throwIfAborted();
+  const clocks = new Map<T, CastTimeline>();
   if (framePlan.length !== scenes.length) throw new Error('Sprach-Timeline kann nicht geprüft werden.');
   const total = framePlan.reduce((sum, frame) => sum + frame.durationSec, 0);
   for (const [index, scene] of scenes.entries()) {
@@ -91,6 +140,9 @@ export async function reviewDirectorVoiceTimeline<T extends SceneSpeech & { titl
       audioDrivenSceneFormat(decoded, frame.durationSec, duration);
       await reviewAudioDriven?.(scene, decoded, frame.durationSec, duration, signal);
     }
+    const clock = await reviewVerifiedRoleMix(scene, decoded, signal);
+    if (clock) clocks.set(scene, clock);
   }
   signal?.throwIfAborted();
+  return clocks;
 }

@@ -1,4 +1,9 @@
-import { productionMediaDigest, productionSignature } from '../../../lib/productionSignature.ts';
+import { canonicalProductionInput, productionMediaDigest, productionSignature, type ProductionInput } from '../../../lib/productionSignature.ts';
+import { sceneSpeechIdentity, castSpeechSignature, sceneSpeechText, CAST_VOICE_MODEL } from '../../../lib/sceneSpeech.ts';
+import { readCastTimeline, sameCastTimeline, type CastTimeline } from '../../../lib/castTimeline.mjs';
+import { VIDEO_EXPORT_FPS, type VideoFramePlanEntry } from '../../../lib/videoFramePlan.ts';
+import { requireClipByteIdentity, type ClipByteIdentity } from '../../../lib/projectVideoDecodeSource.ts';
+import type { CharacterProfile, FilmScene } from '../../types/zero.ts';
 import { awaitVideoRead } from '../../../lib/videoValidation.ts';
 
 type ClipInput = {
@@ -10,15 +15,84 @@ type ClipInput = {
   audio?: Blob;
 };
 
+type PerformanceScene = Pick<FilmScene, 'id' | 'durationSec' | 'characterIds' | 'videoPrompt' | 'imagePrompt' |
+  'cameraMovement' | 'location' | 'timeOfDay' | 'speechTurns' | 'narrationText' | 'dialogueText' | 'voiceover'>;
+type VisualProfile = Pick<CharacterProfile, 'id' | 'name' | 'appearance' | 'faceFeatures' | 'clothing' | 'consistencyPrompt'>;
+export type DirectorReferenceOrigin = Readonly<{sceneId: string; archiveUrl: string; captureSec: number; bytes: ClipByteIdentity}>;
+
+/** A local, versioned semantic input to the existing signed clip key. It is
+ * not a provider signature or proof that a model actually drew the actor. */
+export function directorPerformanceContext(scene: PerformanceScene, frame: VideoFramePlanEntry,
+  characters: readonly VisualProfile[], audioDriven: boolean, verifiedClock?: CastTimeline,
+  referenceOrigin?: DirectorReferenceOrigin): ProductionInput {
+  const startFrame = Math.round(frame.startSec * VIDEO_EXPORT_FPS);
+  if (!Number.isSafeInteger(startFrame) || startFrame < 0 || !Number.isSafeInteger(frame.frameCount) ||
+      frame.frameCount < 1 || frame.frameCount > 10 * VIDEO_EXPORT_FPS ||
+      Math.abs(frame.startSec * VIDEO_EXPORT_FPS - startFrame) > 1e-6 ||
+      Math.abs(frame.durationSec * VIDEO_EXPORT_FPS - frame.frameCount) > 1e-6 ||
+      !Number.isFinite(scene.durationSec) || scene.durationSec <= 0 || scene.durationSec > 10 ||
+      !/^[\w-]{1,128}$/u.test(scene.id) || !Array.isArray(scene.characterIds) || scene.characterIds.length > 16 ||
+      new Set(scene.characterIds).size !== scene.characterIds.length ||
+      scene.characterIds.some(id => typeof id !== 'string' || id === 'narrator' || !/^[\w-]{1,100}$/u.test(id))) {
+    throw new Error('Filmrolle oder Schnittgrenze nicht eindeutig. Kein neuer KI-Auftrag.');
+  }
+  // Preserve portrait/cast order rather than the sorted seed alone. A missing
+  // historical profile is explicit; contradictory duplicates cannot choose a
+  // new identity. No reference data URLs or private character notes enter the key.
+  const cast = scene.characterIds.map(id => {
+    const profiles = new Set(characters.filter(p => p.id === id).map(p => canonicalProductionInput({
+      name: p.name ?? null, appearance: p.appearance ?? null, faceFeatures: p.faceFeatures ?? null, clothing: p.clothing ?? null, consistencyPrompt: p.consistencyPrompt ?? null,
+    })));
+    if (profiles.size > 1) throw new Error('Widersprüchliche gespeicherte Figurenprofile. Kein neuer KI-Auftrag.');
+    return { id, profile: [...profiles][0] ?? null };
+  });
+  const turns = scene.speechTurns ?? [];
+  const clock = audioDriven && verifiedClock ? readCastTimeline(verifiedClock, turns) : undefined;
+  if (audioDriven && verifiedClock && (!clock || scene.voiceover?.modelId !== CAST_VOICE_MODEL ||
+    scene.voiceover.sourceText !== sceneSpeechText(scene) || scene.voiceover.castSignature !== castSpeechSignature(turns) ||
+    !sameCastTimeline(scene.voiceover.castTimeline, clock, turns))) throw new Error('Rollenzeitdaten stimmen nicht mit der Filmrolle überein. Kein neuer KI-Auftrag.');
+  let origin: ProductionInput = null;
+  if (referenceOrigin) {
+    const { sceneId, archiveUrl, captureSec } = referenceOrigin;
+    const bytes = requireClipByteIdentity(referenceOrigin.bytes);
+    if (!/^[\w-]{1,128}$/u.test(sceneId) || sceneId === scene.id || !/^\/api\/projects\/[^/]+\/videos\/[\w-]+$/u.test(archiveUrl) ||
+        !Number.isFinite(captureSec) || captureSec <= 0 || captureSec > 10) throw new Error('Schnittreferenz nicht eindeutig. Kein neuer KI-Auftrag.');
+    origin = { sceneId, archiveUrl, captureSec, sha256: bytes.sha256, sizeBytes: bytes.sizeBytes, contentType: bytes.contentType };
+  }
+  return {
+    version: 1, sceneId: scene.id, fps: VIDEO_EXPORT_FPS, startFrame, frameCount: frame.frameCount, authoredSec: scene.durationSec,
+    cast, direction: { video: scene.videoPrompt, image: scene.imagePrompt, camera: scene.cameraMovement, location: scene.location, time: scene.timeOfDay },
+    // A separate-track shot should not be invalidated solely by a replacement
+    // voice asset; its authored acting/role assignment still matters.
+    speech: audioDriven ? sceneSpeechIdentity(scene) : { narration: scene.narrationText, dialogue: scene.dialogueText,
+      turns: turns.map(t => [t.speakerId, t.text, t.performance ?? null]) },
+    actor: audioDriven && cast.length === 1 ? cast[0].id : null,
+    clock: clock ? { sampleRate: clock.sampleRate, totalSamples: clock.totalSamples, audioDigest: clock.audioDigest,
+      spans: clock.spans.map(s => [s.speakerId, s.startSample, s.endSample]) } : null,
+    origin,
+  };
+}
+
+/** An exact archive miss is not permission to replace an existing scene take.
+ * Call on the fresh archive list immediately before a new Director submission. */
+export function assertDirectorArchiveMiss(projectId: string, sceneId: string,
+  assets: readonly {projectId: string; sceneId: string}[]): void {
+  if (assets.some(a => a.projectId === projectId && a.sceneId === sceneId)) {
+    throw new Error('Vorhandener Szenenclip passt nicht zur exakten Produktionsidentität. Keine automatische Neuerzeugung.');
+  }
+}
+
 /** Bind every prompt variant to the same exact model, timing, seed and bytes. */
 export async function prepareDirectorClipIdentity<T extends ClipInput>(
   base: T, prompt: string, historicalPrompts: ReadonlySet<string>, signal?: AbortSignal,
+  performanceContext?: ProductionInput,
 ) {
   signal?.throwIfAborted();
   // Snapshot the authored inputs before any asynchronous native read. Blob
   // contents are immutable; the caller's object and prompt set need not be.
   const input = Object.freeze({ ...base, prompt });
-  const variants = [...historicalPrompts];
+  const variants = [...new Set([prompt, ...historicalPrompts])];
+  const context = performanceContext === undefined ? undefined : canonicalProductionInput(performanceContext);
   const image = await productionMediaDigest(input.image, signal);
   signal?.throwIfAborted();
   const audio = await productionMediaDigest(input.audio, signal);
@@ -26,7 +100,10 @@ export async function prepareDirectorClipIdentity<T extends ClipInput>(
   const signatureFor = (candidate: string) => productionSignature({
     model: input.model, prompt: candidate, durationSec: input.durationSec, seed: input.seed, image, audio,
   }, signal);
-  const signature = await signatureFor(prompt);
+  const signature = context === undefined ? await signatureFor(prompt) : await productionSignature({
+    model: input.model, prompt, durationSec: input.durationSec, seed: input.seed, image, audio, performanceContext: context,
+    imageFormat: input.image ? [input.image.type, input.image.size] : null, audioFormat: input.audio ? [input.audio.type, input.audio.size] : null,
+  }, signal);
   signal?.throwIfAborted();
   return {
     input,
@@ -35,16 +112,16 @@ export async function prepareDirectorClipIdentity<T extends ClipInput>(
       const signatures = [signature];
       for (const candidate of variants) {
         signal?.throwIfAborted();
-        if (candidate !== prompt) signatures.push(await signatureFor(candidate));
+        if (context !== undefined || candidate !== prompt) signatures.push(await signatureFor(candidate));
       }
       signal?.throwIfAborted();
-      return signatures;
+      return [...new Set(signatures)];
     },
     async exactInput(exactSignature: string) {
       signal?.throwIfAborted();
       if (exactSignature === signature) return input;
       const matched = await resolvePendingClipPrompt(
-        variants.filter(candidate => candidate !== prompt), exactSignature, signatureFor, signal);
+        variants.filter(candidate => context !== undefined || candidate !== prompt), exactSignature, signatureFor, signal);
       return matched === undefined ? undefined : Object.freeze({ ...input, prompt: matched });
     },
   };

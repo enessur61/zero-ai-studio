@@ -4,7 +4,7 @@ import { isNarratorDirection, type NarratorDirection } from '../../../lib/narrat
 /** Role identity is independent of provider availability and audio decoding. */
 export const QWEN_ROLE_MODEL = 'Qwen3-TTS 0.6B ZeroGPU';
 type RoleTurn = { speakerId: string; text: string; audioAssetId?: string; performance?: NarratorDirection };
-type RoleTake = { id: string; type: string; url: string; modelId?: string; sourceText?: string; voiceLabel?: string };
+type RoleTake = { id: string; type: string; url: string; modelId?: string; sourceText?: string; voiceLabel?: string; studioDelivery?: { manualScope?: unknown } };
 export function qwenVoiceForRole(asset: RoleTake, speakerId: string): 'Vivian' | 'Ryan' | undefined {
   const match = asset.voiceLabel?.match(/^Qwen:(Vivian|Ryan):([\w-]{1,100})(?::([\w-]{1,40}))?$/u);
   if (!match || match[2] !== speakerId || (match[3] && !isNarratorDirection(match[3]))) return;
@@ -21,7 +21,7 @@ export function matchesQwenRoleTake(asset: RoleTake, turn: RoleTurn, voice?: 'Vi
 }
 /** Do not guess among distinct takes; identical stored media may have multiple IDs. */
 export function findUniqueQwenRoleTake<T extends RoleTake>(assets: readonly T[], turn: RoleTurn, voice: 'Vivian' | 'Ryan'): T | undefined {
-  const matches = assets.filter(asset => matchesQwenRoleTake(asset, turn, voice));
+  const matches = assets.filter(asset => asset.studioDelivery?.manualScope === undefined && matchesQwenRoleTake(asset, turn, voice));
   if (new Set(matches.map(asset => asset.url)).size > 1) throw new Error(`Mehrdeutige Rollenaufnahme für ${turn.speakerId}. Bitte eine archivierte Aufnahme zuordnen.`);
   const candidate = matches[0];
   if (candidate && !resolveLinkedRoleTake(assets, { ...turn, audioAssetId: candidate.id })) {

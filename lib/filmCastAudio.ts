@@ -1,9 +1,10 @@
+import { assertDurableRoleTake } from './directorRoleScope.ts';
 import { castMixSpans, castAudioDigest, readCastTimeline } from './castTimeline.mjs';
 import { hasAudioDataUrl } from '../src/zero/core/mediaContracts.ts';
 import { mixVoiceTake } from './voicePerformance.ts';
 import { castSpeechLevel, castRoleTrims } from './castLoudness.mjs';
 import { compactCastGapSeconds, directedCastGapSeconds } from './castDialogueGap.mjs';
-import type { NarratorDirection } from './narratorDirection.ts';
+import { isNarratorDirection, type NarratorDirection } from './narratorDirection.ts';
 import { resolveLinkedRoleTake } from '../src/zero/memory/roleTakeIdentity.ts';
 import { canSynthesizeUnboundTurn } from './localVoiceFallback.ts';
 import type { FilmSpeechTurn, ProjectAsset } from '../src/types/zero.ts';
@@ -71,22 +72,29 @@ export async function renderFilmCast(
   assets: readonly ProjectAsset[],
   context: Pick<BaseAudioContext, 'createBuffer' | 'sampleRate'>,
   decode: (url: string, signal?: AbortSignal) => Promise<AudioBuffer>,
-  narrate: (text: string, signal: AbortSignal | undefined, speakerId: string) => Promise<string>,
+  narrate: (text: string, signal: AbortSignal | undefined, speakerId: string, direction?: NarratorDirection) => Promise<string>,
   speakerLabel: (id: string) => string,
   signal?: AbortSignal,
-  synthesizeRole?: (text: string, voice: GeminiCastVoice, signal: AbortSignal | undefined, speakerId: string) => Promise<string>,
+  synthesizeRole?: (text: string, voice: GeminiCastVoice, signal: AbortSignal | undefined, speakerId: string, direction?: NarratorDirection) => Promise<string>,
   localRoleFallback = false,
   performanceDirection?: (turn: FilmSpeechTurn) => NarratorDirection | undefined,
   balanceRoles = false,
   compactDialogue = false,
+  roleContext?: {projectId:string;sceneId:string},
 ) {
-  const sources = turns.map(turn => {
-    if (canSynthesizeUnboundTurn(turn, Boolean(synthesizeRole), localRoleFallback)) return undefined;
+  signal?.throwIfAborted();
+  if (!Array.isArray(turns) || !turns.length || turns.length > 12 || Array.from(turns).some(turn => !turn ||
+    typeof turn.speakerId !== 'string' || !/^[\w-]{1,100}$/u.test(turn.speakerId) || typeof turn.text !== 'string' || !turn.text.trim() ||
+    (turn.performance !== undefined && !isNarratorDirection(turn.performance)))) throw new Error('Ungültige Sprecherrollen.');
+  const sources: (string|undefined)[] = [];
+  for(const [turnIndex,turn] of turns.entries()){
+    if (canSynthesizeUnboundTurn(turn, Boolean(synthesizeRole), localRoleFallback)) { sources.push(undefined); continue; }
     if (!assets.some(item => item.id === turn.audioAssetId && item.type === 'audio')) throw new Error(`Aufnahme fehlt für ${speakerLabel(turn.speakerId)}: „${turn.text.slice(0, 65)}“.`);
     const asset = resolveLinkedRoleTake(assets, turn);
     if (!asset) throw new Error(`Aufnahme passt nicht zur Rolle oder zum Text von ${speakerLabel(turn.speakerId)}. Bitte die passende Aufnahme zuordnen.`);
-    return asset.url;
-  });
+    await assertDurableRoleTake(asset,turn,roleContext&&{...roleContext,turnIndex},signal);
+    sources.push(asset.url);
+  }
   const clips: Float32Array[] = new Array(turns.length);
   const directions = turns.map(turn => turn.performance ?? performanceDirection?.(turn));
   const gaps = turns.map((turn, index) => index
@@ -147,8 +155,8 @@ export async function renderFilmCast(
     signal?.throwIfAborted();
     if (sources[index] !== undefined) continue;
     const url = turn.geminiVoice && synthesizeRole
-      ? await synthesizeRole(turn.text, turn.geminiVoice, signal, turn.speakerId)
-      : await narrate(turn.text, signal, turn.speakerId);
+      ? await synthesizeRole(turn.text, turn.geminiVoice, signal, turn.speakerId, directions[index])
+      : await narrate(turn.text, signal, turn.speakerId, directions[index]);
     await prepareClip(index, url);
   }
   signal?.throwIfAborted();

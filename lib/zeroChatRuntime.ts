@@ -18,7 +18,12 @@ export async function chooseAutomaticChatRuntime(input: {
   const projectLookup = input.projectContext && input.projectMemory === true && task === 'reasoning' && input.prompt.length <= 200;
   if (input.projectContext && !projectLookup) return 'server';
   if (task === 'quick' || projectLookup) {
-    if (!projectLookup && input.loadedWebGpu()) return 'webgpu';
+    if (!projectLookup) {
+      // A broken browser/WebGPU capability probe is not an inference attempt.
+      // Fail closed to another preflight, not to an unhandled chat exception.
+      try { if (input.loadedWebGpu()) return 'webgpu'; }
+      catch { /* Probe failure does not authorize or start a provider. */ }
+    }
     try {
       const native = await input.probeNative();
       if (native?.ok === true && native.modelId === 'apple-foundation-model' && native.available === true && native.readyForGerman === true &&

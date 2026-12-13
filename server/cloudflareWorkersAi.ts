@@ -1,3 +1,4 @@
+import { cloudflareTextBody, cloudflareImageBody, cloudflareVisionBody } from './cloudflareRequestBodies.ts';
 import { inspectFluxJpeg } from './fluxImage.ts';
 import { assertCloudflareWorkersAiAllowed, isCloudflareWorkersAiAllowed } from './cloudflareBudgetGate.ts';
 import { isZeroResourceOperationReplay, withZeroCostResourceOperation, ZeroResourceOperationReplayError, ZeroResourceGuardError, type ZeroResourceType } from './zeroCostResourceGuard.ts';
@@ -94,15 +95,7 @@ export async function generateCloudflareText(params: {
             Authorization: `Bearer ${token}`,
             'Content-Type': 'application/json',
           },
-          body: JSON.stringify({
-            messages: [
-              ...(params.systemPrompt ? [{ role: 'system', content: params.systemPrompt.slice(0, 8_000) }] : []),
-              { role: 'user', content: params.prompt },
-            ],
-            max_completion_tokens: Math.min(Math.max(params.maxTokens ?? 700, 1), 2048),
-            temperature: 0.3,
-            ...(params.enableThinking === undefined ? {} : { chat_template_kwargs: { enable_thinking: params.enableThinking } }),
-          }),
+          body: cloudflareTextBody(params),
           signal: controller.signal,
         },
       );
@@ -180,10 +173,7 @@ export async function generateCloudflareImage(params: {
             Authorization: `Bearer ${token}`,
             'Content-Type': 'application/json',
           },
-          body: JSON.stringify({
-            prompt,
-            steps,
-          }),
+          body: cloudflareImageBody(prompt, steps),
           signal: controller.signal,
         },
       );
@@ -358,14 +348,7 @@ export async function analyzeCloudflareImage(params: {
             Authorization: `Bearer ${token}`,
             'Content-Type': 'application/json',
           },
-          body: JSON.stringify({
-            task: 'query',
-            image: params.imageDataUrl,
-            question,
-            reasoning: false,
-            max_tokens: 512,
-            stream: false,
-          }),
+          body: cloudflareVisionBody(params.imageDataUrl, question),
           signal: controller.signal,
         },
       );

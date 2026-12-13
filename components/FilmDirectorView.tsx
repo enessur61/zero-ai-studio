@@ -1,17 +1,22 @@
+import { assertDurableRoleTake,directorRoleSignature,roleDigest,type DirectorRoleScope,type DurableDirectorRole } from '../lib/directorRoleScope.ts';
+import { requireClipByteIdentity, sameClipByteIdentity, ProjectVideoIntegrityError, ProjectVideoCorruptPayloadError, type ClipByteIdentity } from '../lib/projectVideoDecodeSource.ts';
+import { captureContinuationFrame } from '../lib/sceneClipContinuity.ts';
 import { prepareDeferredDirectorImages } from '../lib/deferredDirectorImages.ts';
 import { assertAuthoredFilmPlan } from '../lib/authoredScenePlan.ts';
 import { DATA_FILM_EXAMPLE, isDataFilmIdea, parseDataFilmIdea } from '../lib/dataFilm.mjs';
 import { videoExportCheckpoint } from '../lib/videoExportCheckpoint.ts';
-import { directorResumeIntent, recoverDirectorExport } from '../lib/directorExportResume.mjs';
+import { confirmSourceAudio } from '../lib/sourceAudioProvenance.ts';
+import { directorResumeIntent, recoverDirectorExport, type SourceClipProvenance, type SourceAudioProvenance } from '../lib/directorExportResume.mjs';
 import { createLazyReadinessCheck } from '../src/zero/core/lazyReadiness.ts';
-import { prepareDirectorClipIdentity, locateDirectorCutIdentity, resolveDirectorPendingCut, unreferencedDirectorCutInputs } from '../src/zero/memory/clipPromptIdentity.ts';
+import { prepareDirectorClipIdentity, locateDirectorCutIdentity, resolveDirectorPendingCut, unreferencedDirectorCutInputs, directorPerformanceContext, assertDirectorArchiveMiss, type DirectorReferenceOrigin } from '../src/zero/memory/clipPromptIdentity.ts';
 import { checkDirectorRenderPrerequisites } from '../src/zero/evolution/exportReadiness.ts';
 import { createRoleJobJournal } from '../src/zero/memory/roleJobJournal.ts';
 import { linkedRoleTakeMatches, matchesQwenRoleTake } from '../src/zero/memory/roleTakeIdentity.ts';
 import { assertRequiredLipSyncPlan, describeDirectorSpeechShot, requiredNewDirectorVideoContracts, reviewNewDirectorVideoContracts, type RequiredVideoContract } from '../src/zero/compiler/lipSyncPlan.ts';
 import { useGoalHandoff, type GoalHandoff } from '../src/zero/workspace/useGoalHandoff.ts';
 import { compileProductionGraph, previewSceneTextImpact } from '../lib/productionGraph.ts';
-import { createVoiceCheckpoint } from '../lib/voiceCheckpoint.ts';
+import { createVoiceCheckpoint, findVoiceReplacementSnapshot } from '../lib/voiceCheckpoint.ts';
+import { sameSceneVoice } from '../src/zero/compiler/persistedSceneContract.ts';
 import { restoreDirectorProjectForm, findDirectorSeries } from '../lib/directorProjectForm.ts';
 import { canRouteDevicePiperToWorker, chooseAutomaticFilmVoice, resolveCachedThorstenRuntime } from '../lib/intelligentModelRouter.ts';
 import { useStudioDraft } from '../lib/useStudioDraft.ts';
@@ -33,7 +38,7 @@ import { checkQwenAvailability, generateQwenGermanTake, prepareQwenCast, qwenRol
 import { prepareLocalVoiceFallbackScenes, type LocalVoiceSwitch } from '../lib/localVoiceFallback.ts';
 import { GEMINI_CAST_TTS_MODEL, GEMINI_CAST_VOICES, isGeminiCastVoice, sceneSpeechText, spokenGermanText, spokenQwenText, type GeminiCastVoice } from '../lib/sceneSpeech.ts';
 import { devicePiperPerformanceSpeed } from '../lib/voicePerformance.ts';
-import { actorDirectionForLine, narratorDirectionForScene, narratorDirectionForLine, type NarratorDirection } from '../lib/narratorDirection.ts';
+import { actorDirectionForLine, narratorDirectionForScene, narratorDirectionForLine, roleSynthesisDirection, type NarratorDirection } from '../lib/narratorDirection.ts';
 import { shareOrDownloadVideo } from '../lib/videoExport.ts';
 import { SubtitleDownloadButton } from './SubtitleDownloadButton.tsx';
 import { ObjectUrlLease } from '../lib/objectUrlLease.ts';
@@ -43,10 +48,10 @@ import { renderTimelineVideo, restoreTimelineVideo, decodeAudioFromUrl, inspectV
 import { narratorWorkIdentity } from '../lib/filmVoicePreparation.ts';
 import { FILM_PRODUCTION_DEFAULT_DURATION_SEC, FILM_PRODUCTION_MAX_DURATION_SEC, runAutonomousFilmProduction } from '../lib/filmProductionPipeline.ts';
 import { projectService } from '../lib/services/projectService.ts';
-import { prepareFullSceneClips, createSceneArchiveLookup, findCompleteArchivedClip, ltx23ClipDuration, ltxSceneCut, type ArchivedSceneClip, type FullClipScene } from '../lib/fullSceneClips.ts';
+import { prepareFullSceneClips, createSceneArchiveLookup, findCompleteArchivedClip, assertClipArchiveRevision, assertReviewedClipArchive, assertSourceClipArchive, prepareRecordedSourceClips, ltx23ClipDuration, ltxSceneCut, type ArchivedSceneClip, type FullClipScene } from '../lib/fullSceneClips.ts';
 import { prepareDirectorPerformancePrompt, inspectGeneratedClip, inspectArchivedClipQuality } from '../lib/clipQuality.ts';
-import { createProductionVoiceDecoder, directorAudioAllowed, reviewDirectorVoiceTimeline } from '../lib/directorVoiceTools.ts';
-import { assertNoUnresolvedClipReservations, assertStartedClipTimeline, createDirectorClipJournal, withDirectorClipJobLock } from '../lib/directorClipJobs.ts';
+import { createProductionVoiceDecoder, directorAudioAllowed, reviewDirectorVoiceTimeline, reviewVerifiedRoleMix } from '../lib/directorVoiceTools.ts';
+import { assertNoUnresolvedClipReservations, assertStartedClipTimeline, createDirectorClipJournal, withDirectorClipJobLock, repairPendingDirectorClip, restoreDurableDirectorClips } from '../lib/directorClipJobs.ts';
 import { checkZeroGpuAvailability, generateZeroGpuVideo, resumeDirectorZeroGpuVideo } from '../lib/zeroGpuVideo.ts';
 import { buildDirectorModelPrompt, assertDirectorMotionPlan, directorLipSyncIntent, mayUseSeparateDialogueTrack, resolveDirectorAudioContract, routeDirectorClip } from '../lib/directorModelRouter.ts';
 import { createDirectorClipToolSelector } from '../src/zero/intelligence/directorClipTool.ts';
@@ -59,11 +64,36 @@ import { buildInfinityProductionPlan } from '../src/zero/compiler/infinityProduc
 import { sceneCharacterSeed } from '../lib/zeroGpuContracts.ts';
 import { canPlanDirectorSpeechReference, captureDirectorCastCutReference, prepareDirectorClipReference, wasUnreferencedEnsembleCut } from '../lib/directorClipReference.ts';
 import { buildAudioDrivenSceneWav } from '../lib/audioDrivenScene.ts';
-import { mixedActorRouteId, decodeMixedActorSource, reviewMixedActorAudio, buildMixedActorAudioWav, assertMixedActorArchiveMiss } from '../lib/mixedActorAudio.ts';
+import { mixedActorRouteId, decodeMixedActorSource, reviewMixedActorAudio, buildMixedActorAudioWav } from '../lib/mixedActorAudio.ts';
+import { sameCastTimeline, type CastTimeline } from '../lib/castTimeline.mjs';
 import { createVideoFramePlan, VIDEO_EXPORT_FPS } from '../lib/videoFramePlan.ts';
 import { importSceneClip } from '../lib/sceneClipImport.ts';
 import type { CharacterProfile, ProjectAsset, StudioProject } from '../types/zero.ts';
 import type { CharacterKnowledge, ContinuityEvent, ContinuitySeries, SemanticContinuityConflict } from '../src/types/continuity.ts';
+
+async function readVerifiedDirectorArchive(project: StudioProject, signal?: AbortSignal) {
+  const expected = { id: project.id, ownerId: project.ownerId, version: project.version, updatedAt: project.updatedAt };
+  const { assets, projectRevision } = await apiRequest<{ assets: ArchivedSceneClip[]; projectRevision?: unknown }>(`/api/projects/${encodeURIComponent(project.id)}/videos`, { signal });
+  signal?.throwIfAborted();
+  assertClipArchiveRevision(expected, project);
+  assertClipArchiveRevision(expected, projectRevision);
+  if (!Array.isArray(assets)) throw new Error('Das Clip-Archiv konnte nicht geprüft werden.');
+  return assets;
+}
+
+async function restoreDirectorClipJobs(project: StudioProject, signal?: AbortSignal) {
+  const {jobs,projectRevision} = await apiRequest<{jobs:unknown;projectRevision:unknown}>(`/api/projects/${encodeURIComponent(project.id)}/clip-jobs`, {signal,cache:'no-store'});
+  signal?.throwIfAborted();
+  assertClipArchiveRevision({id:project.id,ownerId:project.ownerId,version:project.version,updatedAt:project.updatedAt},projectRevision);
+  restoreDurableDirectorClips(project.id,project.scenes,jobs);
+}
+async function confirmDirectorArchiveJob(project: StudioProject, sceneId: string, signature: string, signal?: AbortSignal) {
+  const result = await apiRequest<{confirmed?:boolean}>(`/api/projects/${encodeURIComponent(project.id)}/scenes/${encodeURIComponent(sceneId)}/clip-job/archive`, {
+    method:'POST',body:JSON.stringify({projectVersion:project.version,projectUpdatedAt:project.updatedAt,signature}),signal,cache:'no-store',
+  });
+  signal?.throwIfAborted();
+  if(result.confirmed!==true)throw new Error('Dauerhafte Video-Auftragsbestätigung fehlt. Kein neuer KI-Auftrag.');
+}
 
 interface ContinuitySeriesDetail {
   series: ContinuitySeries;
@@ -589,12 +619,13 @@ export function FilmDirectorView({
   async function recoverCompletedMp4() {
     const project = activeProject;
     if (!project?.ownerId || productionAbortControllerRef.current || savingRoleTakeRef.current || savingGeminiVoice || isVideoShareLeaseActive()) return;
+    const identity = {id: project.id, ownerId: project.ownerId, version: project.version, updatedAt: project.updatedAt};
     const controller = new AbortController();
     productionAbortControllerRef.current = controller;
     const current = () => productionMountedRef.current && productionAbortControllerRef.current === controller &&
-      !controller.signal.aborted && recoveryProjectRef.current?.id === project.id &&
-      recoveryProjectRef.current.ownerId === project.ownerId && recoveryProjectRef.current.version === project.version &&
-      recoveryProjectRef.current.updatedAt === project.updatedAt;
+      !controller.signal.aborted && recoveryProjectRef.current?.id === identity.id &&
+      recoveryProjectRef.current.ownerId === identity.ownerId && recoveryProjectRef.current.version === identity.version &&
+      recoveryProjectRef.current.updatedAt === identity.updatedAt;
     let recovered: VideoRenderResult | undefined;
     let published = false;
     setDirecting(true);
@@ -604,14 +635,21 @@ export function FilmDirectorView({
     dispatchFilmProgress({ type: 'reset' });
     setProductionProgress({ percent: 5, label: 'ZERO prüft die lokale MP4-Sicherung …', stage: 'preflight' });
     try {
-      const stored = await videoExportCheckpoint.read(project, controller.signal);
+      const stored = await videoExportCheckpoint.read(identity, controller.signal);
       if (!stored) throw new Error('Keine gültige lokale MP4-Sicherung für diese Projektversion vorhanden.');
       if (!current()) return;
       setProductionProgress({ percent: 80, label: 'ZERO prüft MP4-Spuren und Browser-Decodierung …' });
       recovered = await restoreTimelineVideo(stored, controller.signal);
       if (!current()) return;
+      const fresh = await projectService.get(identity.id, controller.signal);
+      assertClipArchiveRevision(identity, fresh);
+      if (!current()) return;
       setProductionVideo(recovered);
-      setProductionWarnings(stored.manifest.directorResume?.warnings ?? ['Ältere oder alternative MP4-Sicherung: frühere Produktionswarnungen sind nicht vollständig gespeichert.']);
+      setProductionWarnings([...(stored.manifest.directorResume?.warnings ?? ['Ältere oder alternative MP4-Sicherung: frühere Produktionswarnungen sind nicht vollständig gespeichert.']),
+        ...(stored.manifest.fullSceneClipsUsed ? [stored.manifest.sourceClipProvenance
+          ? `Historische MP4 mit ${stored.manifest.sourceClipProvenance.clips.length} gespeicherten Quellclip-Prüfsummen; heutige Quellclips wurden nicht erneut geprüft.`
+          : 'Historische MP4 ohne gespeicherte Quellclip-Prüfsummen.'] : []),
+        ...(stored.manifest.sourceAudioProvenance ? ['Historische Sprach- und Musik-Prüfsummen vorhanden; heutige Audioquellen wurden nicht erneut geprüft.'] : [])]);
       setProductionVideoProjectId(project.id);
       setDownloadFallbackAvailable(false);
       setPausedProduction(previous => previous?.projectId === project.id ? null : previous);
@@ -790,6 +828,7 @@ export function FilmDirectorView({
         await verifyNewQuota(model, active);
       }, verifiedNewVideoContracts, signal);
     let optionalAudioRoute: OptionalAudioRoute | undefined;
+    let exactSourceRecovery: {project: {id:string;ownerId?:string;version:number;updatedAt:string}; proof: SourceClipProvenance; audioProof?: SourceAudioProvenance} | undefined;
     const recordProductionWarning = (message: string) => {
       if (!isCurrentProduction() || abortController.signal.aborted || directorRunWarnings.has(message)) return;
       directorRunWarnings.add(message);
@@ -825,21 +864,45 @@ export function FilmDirectorView({
           if (graph.durationSec > 0) {
             setProductionProgress({ percent: 5, label: 'ZERO prüft die bereits fertiggestellte MP4 …', stage: 'preflight' });
             const restored = await recoverDirectorExport(fresh,intent,duration,useVoice,{
-              read:(project,activeSignal)=>videoExportCheckpoint.read(project,activeSignal),
+              read:(project,activeSignal)=>videoExportCheckpoint.readForResume(project,activeSignal),
               restore:restoreTimelineVideo,
               confirm:activeSignal=>projectService.get(resumeProjectId,activeSignal),
+              confirmSourceClips:async (project,proof,activeSignal)=> {
+                try { await assertSourceClipArchive(project,proof,await readVerifiedDirectorArchive(project,activeSignal),activeSignal); }
+                catch (error) {
+                  activeSignal?.throwIfAborted();
+                  throw new Error('Quellclip-Archiv stimmt nicht mit der gespeicherten MP4 überein oder ist nicht prüfbar. Ist die historische MP4 intakt, kann sie separat wiederhergestellt werden. Kein automatischer Neuauftrag.', {cause:error});
+                }
+              },
+              confirmSourceAudio: async (project, proof, activeSignal) => {
+                await confirmSourceAudio(project.id, project.scenes, useVoice,
+                  mixProjectMusic ? suggestProjectMusic(project.assets ?? [], '', false) : undefined, proof, activeSignal);
+              },
               release:url=>URL.revokeObjectURL(url),
-              onDecodeFailure:()=>{ if (!renderPrerequisiteError) recordProductionWarning('Lokale MP4 nicht erneut dekodierbar; ZERO setzt den normalen Archivschnitt fort.'); },
+              onDecodeFailure:recovery=>{
+                if (recovery) {
+                  const {id,ownerId,version,updatedAt}=recovery.project;
+                  exactSourceRecovery={project:{id,ownerId,version,updatedAt},proof:recovery.sourceClipProvenance,audioProof:recovery.sourceAudioProvenance};
+                  for(const warning of recovery.warnings) recordProductionWarning(warning);
+                }
+                if (!renderPrerequisiteError) recordProductionWarning(recovery
+                  ? 'Lokale MP4 nicht erneut verifizierbar; ZERO schneidet ausschließlich die bestätigten Originalclips und gespeicherten Stimmen erneut.'
+                  : 'Lokale MP4 nicht erneut verifizierbar; ZERO setzt den normalen Archivschnitt fort.');
+              },
             },signal);
             if(restored){
               if(!isCurrentProduction()||signal.aborted){URL.revokeObjectURL(restored.video.videoUrl);signal.throwIfAborted();return;}
               setDownloadFallbackAvailable(false);
               setProductionVideo(restored.video);
-              setProductionWarnings(restored.warnings);
+              setProductionWarnings([...restored.warnings, ...(strictClipRun && !restored.sourceClipProvenance
+                ? ['Ältere MP4 ohne gespeicherte Quellclip-Prüfsummen; nur die fertige Datei wurde erneut geprüft.'] : []), ...(strictClipRun && !restored.sourceAudioProvenance
+                ? ['Ältere MP4 ohne gespeicherte Sprach- und Musik-Prüfsummen.'] : [])]);
               setProductionVideoProjectId(restored.project.id);
               setPausedProduction(null);
               setProductionExportMessage(strictClipRun
-                ? 'Vollständige KI-MP4 erneut geprüft und wiederhergestellt. Keine neue Sprach- oder Videoerzeugung.'
+                ? restored.sourceClipProvenance
+                  ? 'KI-MP4 erneut dekodiert; gespeicherte Quellclip-Prüfsummen stimmen mit der aktuellen Archivliste überein. Keine Neuerzeugung.'
+                  : 'Vollständige KI-MP4 erneut geprüft und wiederhergestellt. Keine neue Sprach- oder Videoerzeugung.'
                 : 'Storyboard-MP4 erneut geprüft und wiederhergestellt. Die vorhandene Datei wurde übernommen.');
               setProductionProgress({ percent: 100, label: 'Gespeicherte vollständige MP4 wiederhergestellt', stage: 'complete' });
               rememberFilmProject(restored.project.id);
@@ -884,7 +947,7 @@ export function FilmDirectorView({
         if (automatic) selectedVoice = automatic;
         if (workspace) setProductionProgress({ percent: 2, label: 'Sprachroute gewählt: ' + ({ device:'Thorsten Gerätecache', piper:'Thorsten Piper', gemini:'Gemini Free', qwen:'Qwen ZeroGPU', local:'eSpeak lokal', none:'ohne Stimme' } as const)[selectedVoice] + ' · Verfügbarkeit geprüft, Synthese ausstehend', stage: 'preflight' });
       }
-      deviceVoice = selectedVoice === 'device' ? createDevicePiperSession((label, percent) => {
+      deviceVoice = !exactSourceRecovery && selectedVoice === 'device' ? createDevicePiperSession((label, percent) => {
         if (isCurrentProduction()) setProductionProgress(current => ({ ...current, label: label + ' · ' + percent + '% geladen' }));
       }, true) : undefined;
       const voiceTimingContext = prewarmedAudioContext;
@@ -917,14 +980,35 @@ export function FilmDirectorView({
         }
         return project;
       }
-      const readArchive = async (projectId: string, signal?: AbortSignal) => {
-        const { assets } = await apiRequest<{ assets: ArchivedSceneClip[] }>(`/api/projects/${encodeURIComponent(projectId)}/videos`, { signal });
-        if (!Array.isArray(assets)) throw new Error('Das Clip-Archiv konnte nicht geprüft werden.');
-        return assets;
+      // Per-run, bounded byte proofs only; no retained video blobs or extra archive downloads.
+      const reviewedClipBytes = new Map<string, ClipByteIdentity>();
+      const repairAttempted = new Set<string>();
+      const captureReviewedFrame = async (url: string, duration: number, signal?: AbortSignal) => {
+        const proof = requireClipByteIdentity(reviewedClipBytes.get(url));
+        try { return await captureContinuationFrame(url, signal, undefined, undefined, duration, true, proof); }
+        catch (error) {
+          signal?.throwIfAborted();
+          throw new ProjectVideoIntegrityError('Geprüfte Figurenreferenz nicht mehr lesbar. Keine automatische Neuerzeugung.', { cause: error });
+        }
       };
-      const findReviewedArchive = (projectId: string, scene: FullClipScene & { productionSignature: string }, assets: readonly ArchivedSceneClip[], signal?: AbortSignal) =>
-        findCompleteArchivedClip(projectId, scene, assets, signal, async (url, activeSignal) => {
-          const quality = await inspectArchivedClipQuality(url, scene.durationSec, activeSignal);
+      const findReviewedArchive = (projectId: string, scene: FullClipScene & { productionSignature: string }, assets: readonly ArchivedSceneClip[], signal?: AbortSignal,
+        repair?: (url: string, proof: ClipByteIdentity, signal?: AbortSignal) => Promise<void>) =>
+        findCompleteArchivedClip(projectId, scene, assets, signal, async (url, activeSignal, asset) => {
+          const proof = requireClipByteIdentity(asset);
+          if (assets.filter(row => row.id === asset?.id).length !== 1) throw new ProjectVideoIntegrityError();
+          const previousProof = reviewedClipBytes.get(url);
+          if (previousProof && !sameClipByteIdentity(previousProof, proof)) throw new ProjectVideoIntegrityError();
+          const inspect = () => inspectArchivedClipQuality(url, scene.durationSec, activeSignal, undefined, undefined, proof);
+          let quality: Awaited<ReturnType<typeof inspectArchivedClipQuality>>;
+          try { quality = await inspect(); }
+          catch (error) {
+            activeSignal?.throwIfAborted();
+            if (!(error instanceof ProjectVideoCorruptPayloadError) || !repair || repairAttempted.has(url)) throw error;
+            repairAttempted.add(url);
+            await repair(url, proof, activeSignal);
+            activeSignal?.throwIfAborted();
+            quality = await inspect();
+          }
           activeSignal?.throwIfAborted();
           if (quality.duration + 1e-6 >= scene.durationSec && isCurrentProduction()) {
             const message = !quality.motion
@@ -934,6 +1018,7 @@ export function FilmDirectorView({
                 : undefined;
             if (message) recordProductionWarning(message);
           }
+          if (quality.duration + 1e-6 >= scene.durationSec) reviewedClipBytes.set(url, proof);
           return quality.duration;
         });
       let geminiReadiness: Promise<void> | undefined;
@@ -1052,31 +1137,52 @@ export function FilmDirectorView({
         if (isCurrentProduction()) setProductionProgress(current => ({
           ...current, stage: 'voiceover', label: 'ZERO prüft gespeicherte Rollenaufnahmen und setzt nur fehlende Zeilen fort …',
         }));
+        const roleStatus=await apiRequest<{jobs:unknown;projectRevision:unknown}>(`/api/projects/${encodeURIComponent(project.id)}/role-jobs`,{signal,cache:'no-store'});
+        assertClipArchiveRevision({id:project.id,ownerId:project.ownerId,version:project.version,updatedAt:project.updatedAt},roleStatus.projectRevision);
+        if(!Array.isArray(roleStatus.jobs)||roleStatus.jobs.length>220)throw new Error('Dauerhaftes Qwen-Journal ungültig.');
+        const roleJobs=new Map<string,DurableDirectorRole>();
+        for(const entry of roleStatus.jobs){if(!entry||!roleDigest(entry.signature)||roleJobs.has(entry.signature))throw new Error('Dauerhaftes Qwen-Journal mehrdeutig.');roleJobs.set(entry.signature,entry);}
+        let roleProject=project;
+        let activeRole:DirectorRoleScope|undefined;
         const prepared = await prepareQwenCast(project, speakerId => {
           if (speakerId === 'narrator') return 'Ryan';
           const character = productionCharacters.find(item => item.id === speakerId);
           // Map the existing persistent cast choice to one of the two supported free voices.
           return character?.voiceName === 'Kore' || character?.voiceName === 'Zephyr' ? 'Vivian' : 'Ryan';
         }, {
+          restoreJournal:async(journal,turn,voice)=>{
+            const signature=await directorRoleSignature({projectId:project.id,speakerId:turn.speakerId,text:turn.text,voice,performance:turn.performance});
+            const saved=roleJobs.get(signature);if(saved)journal.restore(saved);
+          },
           performanceForTurn: (scene, turn) => turn.speakerId === 'narrator'
             ? narratorDirectionForLine(project.genre, scene, turn.text)
             : actorDirectionForLine(scene, turn.text),
           validateArchivedTake: measureVoiceDuration ? async (url, activeSignal) => (await measureVoiceDuration(url,activeSignal)) > 0 : undefined,
           validateCompletedMix: resumeProjectId && !switchVoice && measureVoiceDuration
-            ? async (scene, activeSignal) => Boolean(scene.audioDataUrl && await measureVoiceDuration(scene.audioDataUrl,activeSignal)) : undefined,
+            ? async (scene, activeSignal) => {
+              if (!scene.audioDataUrl) return false;
+              if (scene.voiceover?.castTimeline !== undefined) {
+                await reviewVerifiedRoleMix(scene, await decodeAudioFromUrl(voiceTimingContext, scene.audioDataUrl, activeSignal), activeSignal);
+                return true;
+              }
+              return Boolean(await measureVoiceDuration(scene.audioDataUrl, activeSignal));
+            } : undefined,
           synthesize: async (turn, voice, activeSignal, journal) => {
             if (isCurrentProduction()) setProductionProgress(current => ({
               ...current, stage: 'voiceover', label: `ZERO erzeugt die Rollenaufnahme für ${productionSpeakerLabel(turn.speakerId)} …`,
             }));
-            const wav = await generateQwenGermanTake(spokenQwenText(turn.text), voice, activeSignal, fetch, journal, turn.performance);
+            activeRole={projectId:roleProject.id,projectVersion:roleProject.version,projectUpdatedAt:roleProject.updatedAt,speakerId:turn.speakerId,text:turn.text,voice,performance:turn.performance};
+            const wav = await generateQwenGermanTake(spokenQwenText(turn.text), voice, activeSignal, fetch, journal, turn.performance,activeRole);
             const url = await audioFileDataUrl(wav, activeSignal);
             if (!(await measureVoiceDuration?.(url, activeSignal))) throw new Error('Qwen lieferte eine nicht hörbare Rollenaufnahme.');
             return url;
           },
-          save: async (asset, activeSignal) => {
+          save: async (asset, activeSignal,journal) => {
+            if(journal?.read()?.durable&&!activeRole)throw new Error('Dauerhafte Rollenidentität fehlt.');
             const saved = await apiRequest<{ asset: ProjectAsset; project: StudioProject }>(
               `/api/projects/${encodeURIComponent(project.id)}/assets`,
-              { method: 'POST', body: JSON.stringify(asset), signal: activeSignal });
+              { method: 'POST', body: JSON.stringify({...asset,...(journal?.read()?.durable&&{directorRole:activeRole})}), signal: activeSignal });
+            roleProject=saved.project;activeRole=undefined;
             draftVersion = saved.project.version;
             productionAssets = saved.project.assets;
             if (isCurrentProduction() && !abortController.signal.aborted) onProjectUpdated(saved.project);
@@ -1112,14 +1218,24 @@ export function FilmDirectorView({
             let project = await projectService.get(resumeProjectId, signal);
             signal?.throwIfAborted();
             if (workspaceResumeIdentity && workspace) assertWorkspaceFilmResumeUnchanged(project, workspaceResumeIdentity, workspace);
+            if (exactSourceRecovery) {
+              assertClipArchiveRevision(exactSourceRecovery.project, project);
+              await assertSourceClipArchive(project, exactSourceRecovery.proof, await readVerifiedDirectorArchive(project, signal), signal);
+              productionGenre=project.genre;
+              productionAssets=project.assets ?? [];
+              checkpointProject=project;
+              draftVersion=project.version;
+              return {project, preserveClipTiming:true, exactArchivedRecovery:true, exactSourceAudio:exactSourceRecovery.audioProof};
+            }
             if (strictClipRun && project.directorInput?.idea) assertAuthoredFilmPlan(project.directorInput.idea, project.scenes, project.targetDurationSec, 10);
             // Role synthesis occurs inside createDraft, before the outer film
             // pipeline compiles its graph. Validate that same plan here first.
             compileProductionGraph(project.scenes, strictClipRun ? 'full-clips' : reuseArchivedClips ? 'archive-cut' : 'storyboard');
             // Inspect the existing clip journal/archive before role synthesis.
             // Recheck the journal again at actual video preparation, as before.
+            if (strictClipRun) await restoreDirectorClipJobs(project, signal);
             const preserveClipTiming = strictClipRun
-              ? await assertNoUnresolvedClipReservations(project.id, project.scenes, await readArchive(project.id, signal), signal)
+              ? await assertNoUnresolvedClipReservations(project.id, project.scenes, await readVerifiedDirectorArchive(project, signal), signal)
               : false;
             const startedTimeline = preserveClipTiming ? project.scenes.map(({id,durationSec})=>({id,durationSec})) : undefined;
             // Legacy audio signatures for any started cut remain reproducible.
@@ -1204,6 +1320,7 @@ export function FilmDirectorView({
               offlineOnly,
               fullClipMode,
               directorVoice: selectedVoice,
+              rolePerformanceVersion: 1,
               roleDialogue: (roleDialogue || selectedVoice === 'gemini' || qwenNarrator) && useVoice,
               generateImages: !offlineOnly && generateImages,
               mixProjectMusic,
@@ -1269,16 +1386,20 @@ export function FilmDirectorView({
           const direction = narratorDirectionForScene(productionGenre, scene);
           if (!scene.speechTurns?.length) return generateNarration(sceneSpeechText(scene), signal, scene.dialogueText?.trim() ? undefined : direction);
           if (!voiceTimingContext) throw new Error('Der Browser konnte den Rollenmix nicht aktivieren.');
+          const roleDirection = (text: string, speakerId: string, authored?: NarratorDirection) => roleSynthesisDirection(
+            checkpointProject?.directorInput?.rolePerformanceVersion, authored,
+            speakerId === 'narrator' ? narratorDirectionForLine(productionGenre, scene, text) : actorDirectionForLine(scene, text));
           return renderFilmCast(scene.speechTurns, productionAssets, voiceTimingContext,
             (url, signal) => decodeAudioFromUrl(voiceTimingContext, url, signal),
-            async (text, signal, speakerId) => (await generateNarration(text, signal, speakerId === 'narrator' ? narratorDirectionForLine(productionGenre, scene, text) : actorDirectionForLine(scene, text))).audioDataUrl, productionSpeakerLabel, signal,
-            selectedVoice === 'gemini' ? (text, voice, activeSignal, speakerId) =>
-              generateGeminiLine(text, voice, activeSignal, speakerId === 'narrator' ? narratorDirectionForLine(productionGenre, scene, text) : actorDirectionForLine(scene, text), speakerId) : undefined,
+            async (text, signal, speakerId, performance) => (await generateNarration(text, signal, roleDirection(text, speakerId, performance))).audioDataUrl, productionSpeakerLabel, signal,
+            selectedVoice === 'gemini' ? (text, voice, activeSignal, speakerId, performance) =>
+              generateGeminiLine(text, voice, activeSignal, roleDirection(text, speakerId, performance), speakerId) : undefined,
             localRoleFallback,
             selectedVoice !== 'gemini' && (scene.speechTurns.length > 1 || scene.speechTurns.some(turn => turn.speakerId !== 'narrator'))
               ? turn => turn.speakerId === 'narrator' ? narratorDirectionForLine(productionGenre, scene, turn.text) : actorDirectionForLine(scene, turn.text)
               : undefined, balanceNewRoleMixes && selectedVoice !== 'gemini',
-            balanceNewRoleMixes && selectedVoice !== 'gemini');
+            balanceNewRoleMixes && selectedVoice !== 'gemini',
+            checkpointProject&&{projectId:checkpointProject.id,sceneId:scene.id});
         } : undefined,
         voiceWorkKey: useVoice ? scene => narratorWorkIdentity(selectedVoice, narratorDirectionForScene(productionGenre, scene), {
           automaticDevice: !resumeProjectId && !localFinish && autoVoice, alternate: usePiperAlternate, localRoleFallback,
@@ -1296,12 +1417,16 @@ export function FilmDirectorView({
           if (!current || current.id !== id || current.status === 'Exportiert') return;
           const original = current.scenes.find(item => item.id === scene.id);
           const checkpoint = createVoiceCheckpoint(scene);
-          // Replacing an old take needs the normal snapshot-preserving save.
-          if (!original || original.audioDataUrl || !checkpoint) return;
+          if (!original || !checkpoint) return;
+          if (sameSceneVoice(original, scene)) return true;
+          // Only a server-owned, byte-identical historical take permits an
+          // early replacement. Otherwise use the existing snapshot save path.
+          const replaceFromSnapshotId = original.audioDataUrl ? findVoiceReplacementSnapshot(current, original) : undefined;
+          if (original.audioDataUrl && !replaceFromSnapshotId) return;
           const expectedVersion = draftVersion;
           if (expectedVersion === undefined) throw new Error('Sprach-Checkpoint: Projektversion fehlt.');
           const saved = await apiRequest<{ projectId: string; sceneId: string; version: number }>(`/api/projects/${encodeURIComponent(id)}/voice-checkpoint`, {
-            method: 'POST', body: JSON.stringify({ expectedVersion, checkpoint }), signal,
+            method: 'POST', body: JSON.stringify({ expectedVersion, checkpoint, ...(replaceFromSnapshotId && { replaceFromSnapshotId }) }), signal,
           });
           signal?.throwIfAborted();
           if (saved.projectId !== id || saved.sceneId !== scene.id || saved.version !== expectedVersion + 1) throw new Error('Sprach-Checkpoint wurde nicht bestätigt. Keine weiteren Aufnahmen erzeugt.');
@@ -1312,14 +1437,17 @@ export function FilmDirectorView({
         },
         savePartialVoiceovers: async (id, scenes, signal) => {
           const saved = await persistProductionScenes(id, scenes, 'In Produktion', signal);
-          if (saved.id !== id || scenes.some(scene => scene.audioDataUrl &&
-              saved.scenes.find(item => item.id === scene.id)?.audioDataUrl !== scene.audioDataUrl)) {
+          if (saved.id !== id || scenes.some(scene => {
+            if (!scene.audioDataUrl) return false;
+            const persisted = saved.scenes.find(item => item.id === scene.id);
+            return !persisted || !sameSceneVoice(scene, persisted);
+          })) {
             throw new Error('Das Studio hat die Sprachaufnahmen nicht vollständig gespeichert.');
           }
         },
         loadArchivedClips: reuseArchivedClips ? async (project, signal) => {
           deviceVoice?.dispose();
-          const assets = await readArchive(project.id, signal);
+          const assets = await readVerifiedDirectorArchive(project, signal);
           const clips = new Map<string, string>();
           for (const scene of project.scenes) {
             try {
@@ -1338,7 +1466,19 @@ export function FilmDirectorView({
         } : undefined,
         prepareFullClips: strictClipRun ? async (project, progress, signal) => {
           deviceVoice?.dispose();
-          const assets = await readArchive(project.id, signal);
+          const assets = await readVerifiedDirectorArchive(project, signal);
+          if (exactSourceRecovery) {
+            assertClipArchiveRevision(exactSourceRecovery.project, project);
+            const clips = await prepareRecordedSourceClips(project, exactSourceRecovery.proof, assets, async (scene,url,proof,activeSignal)=>{
+              const quality = await inspectArchivedClipQuality(url,scene.durationSec,activeSignal,undefined,undefined,proof);
+              if (!quality.motion || quality.motion.nearStatic) recordProductionWarning(`${scene.title} · Bewegungs- und Mimikqualität der historischen Aufnahme sind nicht bestätigt.`);
+              reviewedClipBytes.set(url,proof);
+              return quality.duration;
+            }, (done,total)=>progress(done,total,{reused:done,newlyArchived:0}), signal);
+            await assertReviewedClipArchive(project.id,clips,await readVerifiedDirectorArchive(project,signal),signal,reviewedClipBytes);
+            return clips;
+          }
+          await restoreDirectorClipJobs(project, signal);
           await assertNoUnresolvedClipReservations(project.id, project.scenes, assets, signal);
           const framePlan = createVideoFramePlan(project.scenes.map(scene => scene.durationSec), VIDEO_EXPORT_FPS);
           const cuts = new Map(project.scenes.map((scene, index) => [scene.id, ltxSceneCut(scene.durationSec, framePlan[index].durationSec)]));
@@ -1365,11 +1505,12 @@ export function FilmDirectorView({
           };
           // Review the full voice timeline, including the selected audio-driven
           // adapter's deterministic input limits, before starting any clip work.
+          let verifiedRoleClocks: ReadonlyMap<StudioProject['scenes'][number], CastTimeline> = new Map();
           if (useVoice) {
             if (!voiceDecoder) throw new Error('Sprach-Timeline kann nicht geprüft werden.');
             const audioAllowed = directorAudioAllowed({ audioAnimationExcluded: lipSyncIntent === 'excluded',
               sendClipReferences, sendAudioReferences, useVoice });
-            await reviewDirectorVoiceTimeline(project.scenes, framePlan, (_url, activeSignal, scene) => decodeSceneVoice(scene, activeSignal),
+            verifiedRoleClocks = await reviewDirectorVoiceTimeline(project.scenes, framePlan, (_url, activeSignal, scene) => decodeSceneVoice(scene, activeSignal),
               scene => audioAllowed && describeDirectorSpeechShot(scene, wantsLipSync).singleActorDialogue
                 ? cutFor(scene).requestSec : undefined, signal,
               async (scene, decoded, frameDuration, clipDuration, activeSignal) => {
@@ -1413,6 +1554,10 @@ export function FilmDirectorView({
                 const timing = framePlan[project.scenes.findIndex(item => item.id === scene.id)];
                 if (!timing) throw new Error('LTX Audio: Szene fehlt in der Export-Timeline.');
                 const decoded = await decodeSceneVoice(scene, signal);
+                const currentClock = await reviewVerifiedRoleMix(scene, decoded, signal);
+                if (!sameCastTimeline(currentClock, verifiedRoleClocks.get(scene), scene.speechTurns ?? [])) {
+                  throw new Error('Rollenzeitdaten wurden seit der Produktionsvorprüfung verändert. Kein neuer KI-Auftrag.');
+                }
                 const audio = mixedActor
                   ? await buildMixedActorAudioWav(voiceTimingContext, scene, decoded, timing.durationSec, durationSec, signal)
                   : await buildAudioDrivenSceneWav(voiceTimingContext, decoded, timing.durationSec, durationSec, signal);
@@ -1421,7 +1566,7 @@ export function FilmDirectorView({
               }
               return { model: route.model, prompt, image, audio: undefined, durationSec, seed };
           }
-          type ClipInput = Awaited<ReturnType<typeof prepareInput>>;
+          type ClipInput = Awaited<ReturnType<typeof prepareInput>> & { referenceOrigin?: DirectorReferenceOrigin };
           let prepared: { sceneId: string; signature: string; input: ClipInput; resumeOnly?: boolean } | undefined;
           const selectClipTool = createDirectorClipToolSelector(async signal => {
             signal?.throwIfAborted();
@@ -1434,19 +1579,66 @@ export function FilmDirectorView({
           function identifyClip(scene: StudioProject['scenes'][number], base: ClipInput, signal?: AbortSignal) {
             const audioDriven = base.model === 'ltx25audio';
             const actor = audioDriven ? mixedActorRouteId(scene, wantsLipSync) : undefined;
-            const { prompt, historicalPrompts } = prepareDirectorPerformancePrompt(base.prompt, audioDriven, scene, actor);
-            return prepareDirectorClipIdentity(base, prompt, historicalPrompts, signal);
+            const { prompt, historicalPrompts } = prepareDirectorPerformancePrompt(base.prompt, audioDriven, scene, actor, verifiedRoleClocks.get(scene));
+            const frame = framePlan[project.scenes.findIndex(item => item.id === scene.id)];
+            if (!frame) throw new Error('Filmrolle fehlt im bestätigten Frameplan.');
+            const context = directorPerformanceContext(scene, frame, productionCharacters, audioDriven,
+              verifiedRoleClocks.get(scene), base.referenceOrigin);
+            return prepareDirectorClipIdentity(base, prompt, historicalPrompts, signal, context);
           }
 
           return prepareFullSceneClips(project.scenes, {
             withSceneLock: (scene, run, activeSignal) => withDirectorClipJobLock(createDirectorClipJournal(project.id, scene.id).key, run, activeSignal),
             findArchived: async (scene, signal, previous) => {
               prepared = undefined;
-              const lookupArchive = createSceneArchiveLookup(assets, () => readArchive(project.id, signal),
-                (candidate, records) => findReviewedArchive(project.id, { ...reviewScene(scene), productionSignature: candidate }, records, signal), signal);
+              await restoreDirectorClipJobs(project, signal);
               const journal = createDirectorClipJournal(project.id, scene.id);
               const pending = journal.read();
+              if(pending?.surface==='video-studio')throw new Error('Diese Szene hat einen offenen Video-Studio-Auftrag. Bitte dort fortsetzen.');
               const prior = previous ?? new Map<string, string>();
+              const legacySignatures = new Set<string>();
+              let reportedLegacy = false;
+              const reportLegacy = () => {
+                if (reportedLegacy) return;
+                reportedLegacy = true;
+                recordProductionWarning(`${scene.title} · Historischer KI-Clip oder Auftrag mit exakter Medien-/Prompt-Signatur, aber ohne neuen Rollen-/Schnittnachweis. Figurenkontinuität und Lippensynchronisation sind unbestätigt.`);
+              };
+              // A continuation reference is bound both to the extracted image
+              // and to the exact already reviewed source archive, not its URL alone.
+              const captureWithOrigin = (onOrigin: (origin: DirectorReferenceOrigin) => void) =>
+                async (url: string, duration: number, activeSignal?: AbortSignal) => {
+                  const slots = [...prior].filter(([, value]) => value === url);
+                  if (slots.length !== 1) throw new ProjectVideoIntegrityError('Schnittreferenz nicht eindeutig. Keine automatische Neuerzeugung.');
+                  const bytes = requireClipByteIdentity(reviewedClipBytes.get(url));
+                  const image = await captureReviewedFrame(url, duration, activeSignal);
+                  onOrigin({ sceneId: slots[0][0], archiveUrl: url, captureSec: duration, bytes });
+                  return image;
+                };
+              // Only the two exact pending-input matches below enable repair.
+              // Ordinary archive lookup cannot trigger retrieval of a GPU result.
+              let pendingRepairApproved = false;
+              const lookupArchive = createSceneArchiveLookup(assets, () => readVerifiedDirectorArchive(project, signal),
+                async (candidate, records) => {
+                  const archive = await findReviewedArchive(project.id, { ...reviewScene(scene), productionSignature: candidate }, records, signal,
+                  pendingRepairApproved && pending?.signature === candidate ? async (url, proof, activeSignal) => {
+                    await repairPendingDirectorClip(pending, candidate, proof, {
+                      confirm: async (job, expected, confirmSignal) => {
+                        const current = journal.read();
+                        if (!current || current.signature !== job.signature || current.model !== job.model || current.endpoint !== job.endpoint ||
+                            current.eventId !== job.eventId || current.resultPath !== job.resultPath) throw new ProjectVideoIntegrityError();
+                        const currentAssets = await readVerifiedDirectorArchive(project, confirmSignal);
+                        await assertReviewedClipArchive(project.id, prior, currentAssets, confirmSignal, reviewedClipBytes);
+                        await assertReviewedClipArchive(project.id, new Map([[scene.id, url]]), currentAssets, confirmSignal, new Map([[url, expected]]));
+                      },
+                      readResult: (job, readSignal) => resumeDirectorZeroGpuVideo(job, readSignal, fetch, undefined, job.serverBacked ? {projectId:project.id,sceneId:scene.id,projectVersion:project.version,projectUpdatedAt:project.updatedAt,signature:job.signature} : undefined),
+                      repair: async (blob, expected, repairSignal) => {
+                        await importSceneClip(project.id, scene.id, blob, repairSignal, fetch, candidate, 'ltx', expected);
+                      },
+                    }, activeSignal);
+                  } : undefined);
+                  if (archive && legacySignatures.has(candidate)) reportLegacy();
+                  return archive;
+                }, signal);
               const cut = cutFor(scene);
               const { requestSec: durationSec, legacyRequestSec } = cut;
               const savedSceneClip = assets.some(asset => asset.projectId === project.id && asset.sceneId === scene.id);
@@ -1460,7 +1652,24 @@ export function FilmDirectorView({
                 prompt: buildDirectorModelPrompt(scene, false, false).prompt,
                 seed: sceneCharacterSeed(scene.characterIds ?? [], scene.id),
               }, cut);
-              const identify = (candidate: ClipInput) => identifyClip(scene, candidate, signal);
+              const identify = async (candidate: ClipInput) => {
+                const identity = await identifyClip(scene, candidate, signal);
+                return { ...identity,
+                  archiveSignatures: async () => {
+                    const signatures = await identity.archiveSignatures();
+                    for (const signature of signatures) if (signature !== identity.signature) legacySignatures.add(signature);
+                    return signatures;
+                  },
+                  exactInput: async (signature: string) => {
+                    const exact = await identity.exactInput(signature);
+                    if (exact && signature !== identity.signature) {
+                      legacySignatures.add(signature);
+                      reportLegacy();
+                    }
+                    return exact;
+                  },
+                };
+              };
               const reportUnreferenced = (archived: boolean) => {
                 const source = archived ? 'Bestehender KI-Clip' : 'Gespeicherter KI-Auftrag';
                 recordProductionWarning(`${scene.title} · ${source} ohne Figurenporträt-Referenz. Gesichtskonsistenz ist nicht bestätigt.`);
@@ -1479,9 +1688,11 @@ export function FilmDirectorView({
                   pending.signature, current, identify, historical, signal,
                 );
                 if (input) {
+                  pendingRepairApproved = true;
                   const archive = await lookupArchive([pending.signature]);
                   reportUnreferenced(Boolean(archive));
                   if (archive) {
+                    await confirmDirectorArchiveJob(project, scene.id, pending.signature, signal);
                     journal.clear(pending.signature);
                     return archive;
                   }
@@ -1490,11 +1701,14 @@ export function FilmDirectorView({
                 }
               }
               let reference: ClipReference = {};
+              let referenceOrigin: DirectorReferenceOrigin | undefined;
               if (sendClipReferences) {
                 try {
-                  reference = await prepareDirectorClipReference(project.scenes, scene, project.id, prior, productionCharacters, signal);
+                  reference = await prepareDirectorClipReference(project.scenes, scene, project.id, prior, productionCharacters, signal,
+                    captureWithOrigin(origin => { referenceOrigin = origin; }));
                 } catch (error) {
                   signal?.throwIfAborted();
+                  if (error instanceof ProjectVideoIntegrityError) throw error;
                   if (!pending && mayRecoverUnreferencedCast) {
                     const archive = await findUnreferencedArchive();
                     if (archive) return archive;
@@ -1502,26 +1716,30 @@ export function FilmDirectorView({
                   throw error;
                 }
               }
-              const base = await prepareInput(scene, durationSec, reference, signal);
+              const base: ClipInput = { ...await prepareInput(scene, durationSec, reference, signal),
+                ...(reference.continuesShot && referenceOrigin && { referenceOrigin }) };
               let historicalBase: Promise<ClipInput> | undefined;
-              const forModel = (input: ClipInput, model: ClipInput['model']): ClipInput | undefined =>
+              const forModel = (input: ClipInput, model: import('../lib/directorClipScope.ts').DirectorClipModelId): ClipInput | undefined =>
                 input.model === model ? input
                   : allowSeparateTrack && input.model === 'ltx25audio' && model === 'ltx23'
                     ? { ...input, model: 'ltx23', audio: undefined } : undefined;
-              const historicalFor = async (model: ClipInput['model']) => {
+              const historicalFor = async (model: import('../lib/directorClipScope.ts').DirectorClipModelId) => {
                 if (legacyRequestSec === durationSec) return undefined;
-                historicalBase ??= prepareInput(scene, legacyRequestSec, reference, signal);
+                historicalBase ??= prepareInput(scene, legacyRequestSec, reference, signal).then(input => ({ ...input,
+                  ...(reference.continuesShot && referenceOrigin && { referenceOrigin }) }));
                 return forModel(await historicalBase, model);
               };
               let castCutImage: Promise<Blob | undefined> | undefined;
+              let castCutOrigin: DirectorReferenceOrigin | undefined;
               const withCastCut = async (candidate: ClipInput | undefined): Promise<ClipInput | undefined> => {
                 if (!sendClipReferences || !candidate || candidate.image || candidate.model !== 'ltx23') return undefined;
-                castCutImage ??= captureDirectorCastCutReference(project.scenes, scene.id, project.id, prior, signal);
+                castCutImage ??= captureDirectorCastCutReference(project.scenes, scene.id, project.id, prior, signal,
+                  captureWithOrigin(origin => { castCutOrigin = origin; }));
                 const image = await castCutImage;
                 if (!image) return undefined;
                 const { prompt, warning } = buildDirectorModelPrompt(scene, true, false);
                 if (warning) recordProductionWarning(`${scene.title} · ${warning}`);
-                return { ...candidate, image, prompt };
+                return { ...candidate, image, prompt, ...(castCutOrigin && { referenceOrigin: castCutOrigin }) };
               };
               if (pending) {
                 const expected = forModel(base, pending.model);
@@ -1533,8 +1751,10 @@ export function FilmDirectorView({
                     async () => withCastCut(await historicalFor(pending.model)), signal);
                 }
                 if (!input) throw new Error(`„${scene.title}“: Die Eingaben wurden seit dem Videoauftrag geändert. Kein neuer Auftrag gestartet.`);
+                pendingRepairApproved = true;
                 const archive = await lookupArchive([pending.signature]);
                 if (archive) {
+                  await confirmDirectorArchiveJob(project, scene.id, pending.signature, signal);
                   journal.clear(pending.signature);
                   return archive;
                 }
@@ -1559,7 +1779,7 @@ export function FilmDirectorView({
               prepared = { sceneId: scene.id, signature: selected.signature, input: selected.input };
               return selected.archive;
             },
-            generate: async (scene, _duration, _previous, signal) => {
+            generate: async (scene, _duration, previous, signal) => {
               if (prepared?.sceneId !== scene.id) throw new Error('Produktionssignatur der Szene fehlt.');
               const { input, signature, resumeOnly } = prepared;
               const journal = createDirectorClipJournal(project.id, scene.id);
@@ -1570,27 +1790,32 @@ export function FilmDirectorView({
                 result: (path: string) => journal.result(signature, path),
                 rejected: () => journal.clear(signature),
               };
-              if (existing && (existing.signature !== signature || existing.model !== input.model)) {
+              if (existing && (existing.surface || existing.signature !== signature || existing.model !== input.model)) {
                 throw new Error('Ein anderer Videoauftrag für diese Szene ist noch offen.');
               }
               // A different tab may already have archived the result.
-              const currentAssets = await readArchive(project.id, signal);
+              const currentAssets = await readVerifiedDirectorArchive(project, signal);
+              await assertReviewedClipArchive(project.id, previous, currentAssets, signal, reviewedClipBytes);
               const archive = await findReviewedArchive(project.id, { ...reviewScene(scene), productionSignature: signature }, currentAssets, signal);
               if (archive) {
-                if (existing) journal.clear(signature);
+                if (existing) { await confirmDirectorArchiveJob(project, scene.id, signature, signal); journal.clear(signature); }
                 return { archive };
               }
               if (resumeOnly && !existing) {
                 throw new Error(`„${scene.title}“: Gespeicherter Videoauftrag nicht mehr vorhanden. Kein neuer Auftrag gestartet.`);
               }
               if (isCurrentProduction()) setProductionProgress(current => ({ ...current, stage: 'video', label: `${existing ? 'Fortsetzen' : 'Erzeugen'}: ${scene.title} · ${input.model}` }));
-              if (existing) return resumeDirectorZeroGpuVideo(existing, signal, fetch, checkpoint);
+              if (existing) return resumeDirectorZeroGpuVideo(existing, signal, fetch, checkpoint, existing.serverBacked ? {projectId:project.id,sceneId:scene.id,projectVersion:project.version,projectUpdatedAt:project.updatedAt,signature} : undefined);
               if (!input.image && scene.characterIds?.length && isCurrentProduction()) {
                 const reason = sendClipReferences ? 'Keine verwendbare Bildreferenz' : 'Keine Freigabe für Bildreferenzen';
                 recordProductionWarning(`${scene.title} · ${reason}. Gesichter und Kleidung können zwischen Szenen wechseln.`);
               }
-              if (mixedActorRouteId(scene, wantsLipSync)) assertMixedActorArchiveMiss(project.id, scene.id, currentAssets);
-              return generateZeroGpuVideo(input.model === 'ltx25audio' ? { ...input, durationSec: undefined } : input, signal, fetch, checkpoint);
+              assertDirectorArchiveMiss(project.id, scene.id, currentAssets);
+              if (input.model === 'ltx25audio' && !verifiedRoleClocks.has(scene)) {
+                if (wantsLipSync) throw new Error(`„${scene.title}“: Bestätigter Rollen-Sampletakt fehlt. Kein neuer Lippenanimationsauftrag gestartet.`);
+                recordProductionWarning(`${scene.title} · Audiogesteuerte Animation ohne bestätigten historischen Rollen-Sampletakt. Lippensynchronisation ist unbestätigt.`);
+              }
+              return generateZeroGpuVideo(input.model === 'ltx25audio' ? { ...input, durationSec: undefined } : input, signal, fetch, checkpoint, {projectId:project.id,sceneId:scene.id,projectVersion:project.version,projectUpdatedAt:project.updatedAt,signature});
             },
             measure: async (blob, signal) => {
               const quality = await inspectGeneratedClip(blob, signal);
@@ -1610,10 +1835,20 @@ export function FilmDirectorView({
               const archive = await findReviewedArchive(project.id, { ...reviewScene(scene), productionSignature: signature }, [asset], signal);
               signal?.throwIfAborted();
               if (!archive) throw new Error(`„${scene.title}“: Der gespeicherte Clip konnte nicht bestätigt werden.`);
+              await confirmDirectorArchiveJob(project, scene.id, signature, signal);
               createDirectorClipJournal(project.id, scene.id).clear(signature);
               return archive;
             },
-          }, progress, signal).finally(() => voiceDecoder?.clear());
+          }, progress, signal).then(async clips => {
+            // Every previously reviewed slot must still exist before rendering.
+            await assertReviewedClipArchive(project.id, clips, await readVerifiedDirectorArchive(project, signal), signal, reviewedClipBytes);
+            signal?.throwIfAborted();
+            return clips;
+          }).finally(() => voiceDecoder?.clear());
+        } : undefined,
+        confirmRenderedProject: strictClipRun ? async (project, clips, signal) => {
+          // Long exports may outlive another tab's project edits or clip deletion.
+          await assertReviewedClipArchive(project.id, clips, await readVerifiedDirectorArchive(project, signal), signal, reviewedClipBytes);
         } : undefined,
         renderVideo: async (project, onRenderProgress, signal) => {
           deviceVoice?.dispose();
@@ -1629,6 +1864,10 @@ export function FilmDirectorView({
           requireSceneVoiceovers: useVoice,
           requireMp4: true,
           requireFullSceneClips: strictClipRun,
+          reviewedClipBytes: strictClipRun ? reviewedClipBytes : undefined,
+          reviewedClipProjectId: strictClipRun ? project.id : undefined,
+          audioProvenanceProjectId: strictClipRun ? project.id : undefined,
+          expectedSourceAudio: exactSourceRecovery?.audioProof,
           requiredMixedActorLipSync: strictClipRun && renderIdea !== undefined && directorLipSyncIntent(renderIdea) === 'required',
           preserveSceneTiming: reuseArchivedClips,
           allowOwnServerCpuMp4: !localFinish && allowOwnServerCpuMp4,
@@ -1777,11 +2016,10 @@ export function FilmDirectorView({
       let project = current;
       if (typeof selected !== 'string' && 'qwenVoice' in selected) {
         const voice = selected.qwenVoice;
-        const journal = await createRoleJobJournal(current.id, turn.speakerId, turn.text, voice, undefined,
-          { sceneId, turnIndex, previousAssetId: turn.audioAssetId ?? '' }, turn.performance);
+        const manualScope={sceneId,turnIndex,previousAssetId:turn.audioAssetId??''};
+        const journal = await createRoleJobJournal(current.id, turn.speakerId, turn.text, voice, undefined,manualScope,turn.performance);
         const saved = await withDirectorClipJobLock(journal.key, async () => {
           signal.throwIfAborted();
-          const pending = journal.read();
           const latest = await projectService.get(current.id, signal);
           signal.throwIfAborted();
           const latestTurn = latest.scenes.find(scene => scene.id === sceneId)?.speechTurns?.[turnIndex];
@@ -1789,23 +2027,37 @@ export function FilmDirectorView({
               latestTurn.audioAssetId !== turn.audioAssetId || latestTurn.performance !== turn.performance) {
             throw new Error('Rollen-Zeile wurde geändert. Episode neu öffnen.');
           }
+          const scope:DirectorRoleScope={projectId:latest.id,projectVersion:latest.version,projectUpdatedAt:latest.updatedAt,speakerId:turn.speakerId,text:turn.text,voice,performance:turn.performance,manualScope};
+          const roleStatus=await apiRequest<{jobs:unknown;projectRevision:unknown}>(`/api/projects/${encodeURIComponent(latest.id)}/role-jobs`,{signal,cache:'no-store'});
+          assertClipArchiveRevision({id:latest.id,ownerId:latest.ownerId,version:latest.version,updatedAt:latest.updatedAt},roleStatus.projectRevision);
+          if(!Array.isArray(roleStatus.jobs)||roleStatus.jobs.length>220)throw new Error('Dauerhaftes Qwen-Journal ungültig.');
+          const signature=await directorRoleSignature(scope),matches=roleStatus.jobs.filter(entry=>entry?.signature===signature);
+          if(matches.length>1)throw new Error('Dauerhaftes Qwen-Journal mehrdeutig.');
+          if(matches.length===1)journal.restore(matches[0]);
+          const pending=journal.read();
+          if(pending?.durable&&!matches.length)throw new Error('Dauerhafter Qwen-Auftrag nicht mehr bestätigt. Keine Neuerzeugung.');
           if (pending?.archived) {
             const asset = latest.assets.find(asset => asset.id === pending.assetId && matchesQwenRoleTake(asset, turn, voice));
             if (!asset) throw new Error('Archivierte Rollenaufnahme nicht bestätigt. Kein neuer Auftrag gestartet.');
+            await journal.verifyDataUrl(asset.url,signal);
+            await assertDurableRoleTake(asset,turn,{projectId:latest.id,sceneId,turnIndex},signal);
             return { asset, project: latest };
           }
           if (latest.assets.length >= 200) throw new Error('Projekt-Assetlimit erreicht.');
           const label = qwenRoleLabel(turn.speakerId, voice, turn.performance);
-          const audio = await generateQwenGermanTake(spokenQwenText(turn.text), voice, signal, fetch, journal, turn.performance);
+          const audio = await generateQwenGermanTake(spokenQwenText(turn.text), voice, signal, fetch, journal, turn.performance,scope);
           const url = await audioFileDataUrl(audio, signal);
+          await journal.verifyDataUrl(url,signal);
           signal.throwIfAborted();
           const saved = await apiRequest<{ asset: ProjectAsset; project: StudioProject }>(
             `/api/projects/${encodeURIComponent(current.id)}/assets`,
             { method: 'POST', signal, body: JSON.stringify({ type: 'audio', title: `${label} · ${turn.text.slice(0, 60)}`,
-              url, modelId: QWEN_ROLE_MODEL, sourceText: turn.text, voiceLabel: label }) });
+              url, modelId: QWEN_ROLE_MODEL, sourceText: turn.text, voiceLabel: label,...(journal.read()?.durable&&{directorRole:scope}) }) });
           const confirmed = saved.project.id === current.id && saved.project.assets.find(asset =>
             asset.id === saved.asset.id && asset.url === url && matchesQwenRoleTake(asset, turn, voice));
           if (!confirmed) throw new Error('Rollenaufnahme wurde nicht im Projekt bestätigt.');
+          if(journal.read()?.durable&&confirmed.studioDelivery?.manualScope===undefined)throw new Error('Dauerhafter Rollenbeleg fehlt.');
+          await assertDurableRoleTake(confirmed,turn,{projectId:latest.id,sceneId,turnIndex},signal);
           journal.archived(confirmed.id);
           return { asset: confirmed, project: saved.project };
         }, signal);
@@ -1832,8 +2084,10 @@ export function FilmDirectorView({
         onProjectUpdated(updated);
       }
       if (assetId && !project.assets.some(asset => linkedRoleTakeMatches(asset, { ...turn, audioAssetId: assetId }))) throw new Error('Die Rollenaufnahme ist nicht verfügbar oder passt nicht zur Rolle und Zeile.');
+      const linkedAsset=project.assets.find(asset=>asset.id===assetId);
+      if(linkedAsset)await assertDurableRoleTake(linkedAsset,turn,{projectId:project.id,sceneId,turnIndex},signal);
       const currentTurn = project.scenes.find(scene => scene.id === sceneId)?.speechTurns?.[turnIndex];
-      if (!currentTurn || currentTurn.speakerId !== turn.speakerId || currentTurn.text !== turn.text || currentTurn.audioAssetId !== turn.audioAssetId) {
+      if (!currentTurn || currentTurn.speakerId !== turn.speakerId || currentTurn.text !== turn.text || currentTurn.audioAssetId !== turn.audioAssetId || currentTurn.performance !== turn.performance) {
         throw new Error('Die Rollen-Zeile wurde zwischenzeitlich geändert. Bitte ordne die gespeicherte Aufnahme erneut zu.');
       }
       const scenes = project.scenes.map(scene => scene.id === sceneId ? {
@@ -1841,7 +2095,7 @@ export function FilmDirectorView({
         speechTurns: scene.speechTurns?.map((item, index) => index === turnIndex ? { ...item, audioAssetId: assetId || undefined } : item),
       } : scene);
       if (!isCurrent()) return;
-      const updated = await projectService.update(current.id, { scenes, status: 'In Produktion' }, project.version);
+      const updated = await projectService.update(current.id, { scenes, status: 'In Produktion',expectedUpdatedAt:project.updatedAt }, project.version);
       if (isCurrent()) onProjectUpdated(updated);
     } catch (error) {
       if (isCurrent()) setError(error instanceof Error ? error.message : 'Rollenaufnahme konnte nicht zugeordnet werden.');
@@ -2501,13 +2755,13 @@ export function FilmDirectorView({
                               disabled={savingRoleTake || directing} onChange={event => void saveRoleTake(sc.id, index, event.target.value)}
                               className="w-full min-h-[44px] rounded-lg bg-[#11151E] px-2 text-xs text-white">
                               <option value="">{turn.geminiVoice ? 'Gemini-Stimme verwenden' : turn.speakerId === 'narrator' ? 'Erzähler automatisch vertonen' : 'Rollenaufnahme auswählen'}</option>
-                              {(activeProject.assets ?? []).filter(asset => asset.type === 'audio' && (asset.id === turn.audioAssetId || linkedRoleTakeMatches(asset, { ...turn, audioAssetId: asset.id }))).map(asset => (
+                              {(activeProject.assets ?? []).filter(asset => asset.type === 'audio' && (asset.id === turn.audioAssetId || ((asset.studioDelivery?.manualScope===undefined||(asset.studioDelivery.projectId===activeProject.id&&asset.studioDelivery.manualScope?.sceneId===sc.id&&asset.studioDelivery.manualScope?.turnIndex===index))&&linkedRoleTakeMatches(asset, { ...turn, audioAssetId: asset.id })))).map(asset => (
                                 <option key={asset.id} value={asset.id} disabled={!linkedRoleTakeMatches(asset, { ...turn, audioAssetId: asset.id })}>{asset.title}{!linkedRoleTakeMatches(asset, { ...turn, audioAssetId: asset.id }) ? ' · passt nicht mehr' : ''}</option>
                               ))}
                             </select>
                             <details>
                               <summary className="min-h-[34px] py-2 text-xs text-blue-200">Rollenzeile kostenlos mit Qwen erzeugen</summary>
-                              <p className="text-xs text-slate-400">Der Text dieser Zeile geht an den öffentlichen Hugging-Face-Space. Das kostenlose Kontingent ist begrenzt. Ein unterbrochener bestätigter Auftrag wird beim erneuten Antippen derselben Stimme fortgesetzt.</p>
+                              <p className="text-xs text-slate-400">Der Text dieser Zeile geht an den öffentlichen Hugging-Face-Space. Das kostenlose Kontingent ist begrenzt. Eine gespeicherte Rollenstimme bleibt verbindlich. Ein unterbrochener bestätigter Auftrag wird beim erneuten Antippen derselben Stimme fortgesetzt; der bisherige Take bleibt erhalten.</p>
                               <div className="flex flex-wrap gap-2">
                                 {(['Vivian', 'Ryan'] as const).map(voice => (
                                   <button key={voice} type="button" disabled={savingRoleTake || savingGeminiVoice || directing}

@@ -11,6 +11,16 @@ assert.equal(await chooseAutomaticChatRuntime({
 assert.equal(await chooseAutomaticChatRuntime({
   ...quick, loadedWebGpu: () => false, probeNative: async () => native, probeCoding: unused,
 }), 'apple-native');
+// The browser may throw while checking a preloaded WebGPU model. That is
+// preflight, not a submitted provider job: fall back to another verified route.
+assert.equal(await chooseAutomaticChatRuntime({
+  ...quick, loadedWebGpu: () => { throw new Error('WebGPU device lost before inference'); },
+  probeNative: async () => native, probeCoding: unused,
+}), 'apple-native');
+assert.equal(await chooseAutomaticChatRuntime({
+  ...quick, loadedWebGpu: () => { throw new Error('WebGPU unavailable'); },
+  probeNative: async () => undefined, probeCoding: unused,
+}), 'server');
 for (const evidence of [undefined, { ...native, available: false }, { ...native, readyForGerman: false },
   { ...native, modelId: 'incorrect' }, { ...native, ok: false }]) {
   assert.equal(await chooseAutomaticChatRuntime({

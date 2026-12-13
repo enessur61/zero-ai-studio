@@ -1,3 +1,6 @@
+import { executeProjectImagePin, projectImageCommand, readProjectImagePin } from '../studio/projectImageDelivery.ts';
+import { executeProjectText, projectTextCommand, readProjectTextPackage } from '../studio/projectTextDelivery.ts';
+import { studioScorePlan, renderStudioScore, verifyStudioScore, scoreBytesToBase64, STUDIO_SCORE_BASE64_LENGTH } from '../../../lib/studioScore.ts';
 import { compileProductionGraph } from '../../../lib/productionGraph.ts';
 import { readSpeechTurns, sceneSpeechText } from '../../../lib/sceneSpeech.ts';
 import { isSceneAmbience, planSceneSound, renderSceneSound, resolveSceneSounds, SCENE_SOUND_DURATION_SEC, SCENE_SOUND_SAMPLE_RATE } from '../../../lib/sceneSound.ts';
@@ -139,6 +142,46 @@ const tools = {
     }
     return { summary: 'Versionierte Quellen und Freigaben geprüft. Keine externe Recherche oder KI-Inferenz.' };
   }),
+  'image.archive-pin': localTool(async ({ project, query }) => {
+    if (!query || projectImageCommand(query) !== query) throw new StudioToolFailure('unavailable', 'Explizites Archivbild fehlt.');
+    const text = await executeProjectImagePin(project, query);
+    return { summary: 'Archivbild: Rasterkopf und SHA-256 bestätigt. Browserdekodierung folgt bei Übernahme.', artifact: { format: 'json', text } };
+  }, ({ query }) => Boolean(projectImageCommand(query)), 'json'),
+  'evolution.image-pin-check': localTool(async ({ project, query, dependencies }) => {
+    const artifact = dependencies?.get('creative');
+    if (!query || !studioToolAcceptsArtifact('image.archive-pin', artifact) || artifact.text !== await executeProjectImagePin(project, query)) {
+      throw new StudioToolFailure('quality', 'Archivbild oder Byte-Identität geändert.');
+    }
+    return { summary: 'Originalbytes erneut bestätigt. Keine Neugenerierung. Dekodierung vor lokaler Medienfreigabe erforderlich.' };
+  }),
+  'text.workbench': localTool(async ({ project, query }) => {
+    if (!query || projectTextCommand(query) !== query) throw new StudioToolFailure('unavailable', 'Lokaler Textbefehl fehlt.');
+    const text = await executeProjectText(project, query);
+    return { summary: 'Lokale Text-Arbeitskopien erzeugt. Projekt unverändert.', artifact: { format: 'json', text } };
+  }, ({ query }) => Boolean(projectTextCommand(query)), 'json'),
+  'evolution.text-check': localTool(async ({ project, query, dependencies }) => {
+    const artifact = dependencies?.get('creative');
+    if (!query || !studioToolAcceptsArtifact('text.workbench', artifact) || artifact.text !== await executeProjectText(project, query)) {
+      throw new StudioToolFailure('quality', 'Arbeitskopien stimmen nicht mit dem bestätigten Befehl und Quellenstand überein.');
+    }
+    return { summary: 'Arbeitskopien bytegleich bestätigt. Kein Code ausgeführt und keine Originalquelle geändert.' };
+  }),
+  'music.score': localTool(async ({ project }) => {
+    const { params, style } = studioScorePlan(project);
+    const blob = await renderStudioScore(params, style);
+    return { summary: `Lokales instrumentales Musikmotiv · ${params.bpm} BPM · 4 s · Mono 24 kHz.`,
+      artifact: { format: 'wav', text: scoreBytesToBase64(new Uint8Array(await blob.arrayBuffer())) } };
+  }, undefined, 'wav'),
+  'evolution.score-check': localTool(async ({ dependencies }) => {
+    const artifact = dependencies?.get('score');
+    if (!studioToolAcceptsArtifact('music.score', artifact)) throw new StudioToolFailure('quality', 'Musikmotiv fehlt.');
+    try {
+      const bytes = Uint8Array.from(atob(artifact.text), char => char.charCodeAt(0));
+      if (scoreBytesToBase64(bytes) !== artifact.text) throw new Error('Nicht kanonische WAV-Kodierung.');
+      await verifyStudioScore(new Blob([bytes], { type: 'audio/wav' }));
+    } catch (error) { throw new StudioToolFailure('quality', 'Musikmotiv konnte nicht bestätigt werden.', error); }
+    return { summary: 'PCM-Format, Länge, Signal und Pegelreserve geprüft. Keine neuronale Musikproduktion.' };
+  }),
   'audio.scene-sfx': localTool(async ({ project }) => {
     // Reuse the production compositor's authored cue parser and deterministic PCM source.
     for (const scene of project.scenes) {
@@ -158,7 +201,7 @@ const tools = {
   }, undefined, 'wav'),
   'evolution.wav-check': localTool(async ({ dependencies }) => {
     const artifact = dependencies?.get('sfx');
-    if (!artifact || artifact.format !== 'wav' || !validStudioArtifact(artifact)) {
+    if (!artifact || artifact.format !== 'wav' || !studioToolAcceptsArtifact('audio.scene-sfx', artifact)) {
       throw new StudioToolFailure('quality', 'WAV-Ergebnis fehlt oder ist ungültig.');
     }
     const bytes = Uint8Array.from(atob(artifact.text), char => char.charCodeAt(0));
@@ -204,16 +247,31 @@ export function validStudioArtifact(artifact: unknown): artifact is AutomationAr
       Array.from(memoryRefs).some(ref => !ref || typeof ref.id !== 'string' || ref.id.length > 128 ||
         !Number.isSafeInteger(ref.version) || ref.version < 1))) return false;
   if (batch && (memoryRefs!.some(ref => !ref.id) || new Set(memoryRefs!.map(ref => ref.id)).size !== memoryRefs!.length)) return false;
-  if (format === 'wav') return text.length <= 72 * 1024 && text.startsWith('UklGR') &&
+  if (format === 'wav') return (text.length <= 72 * 1024 || text.length === STUDIO_SCORE_BASE64_LENGTH) && text.startsWith('UklGR') &&
     text.length % 4 === 0 && /^[A-Za-z0-9+/]+={0,2}$/u.test(text);
   if (text.length > MAX_ARTIFACT_BYTES || new TextEncoder().encode(text).length > MAX_ARTIFACT_BYTES) return false;
+  if (format === 'json') {
+    if (memoryRefs !== undefined) return false;
+    try { readProjectTextPackage(text); return true; } catch {
+      try { readProjectImagePin(text); return true; } catch { return false; }
+    }
+  }
   if (format === 'txt') return batch || text.startsWith('Lokale Projektrecherche\n\nSuchbegriff: ');
   if (format !== 'srt') return false;
   try { inspectStudioSrt(text); return true; } catch { return false; }
 }
 
 export function studioToolAcceptsArtifact(id: StudioToolId, artifact: unknown): artifact is AutomationArtifact {
-  return validStudioArtifact(artifact) && isStudioTool(id) && tools[id].artifactFormat === artifact.format &&
+  if (!validStudioArtifact(artifact) || !isStudioTool(id)) return false;
+  if (artifact.format === 'json') {
+    try {
+      if (id === 'text.workbench') { readProjectTextPackage(artifact.text); return true; }
+      if (id === 'image.archive-pin') { readProjectImagePin(artifact.text); return true; }
+    } catch { /* Wrong or damaged subtype. */ }
+    return false;
+  }
+  return tools[id].artifactFormat === artifact.format &&
+    (artifact.format !== 'wav' || (id === 'music.score' ? artifact.text.length === STUDIO_SCORE_BASE64_LENGTH : artifact.text.length <= 72 * 1024)) &&
     (artifact.format !== 'txt' || (id === 'memory.research-batch') === artifact.text.startsWith(RESEARCH_BATCH_HEADER));
 }
 

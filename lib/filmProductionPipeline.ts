@@ -13,6 +13,7 @@ import { prepareProductionVoiceovers } from './filmVoicePreparation.ts';
 import { ltx23ClipDuration, MAX_LTX_SCENE_DURATION_SEC, type ClipPreparationCounts } from './fullSceneClips.ts';
 import type { FilmScene, StudioProject } from '../src/types/zero.ts';
 import type { VideoRenderResult } from './localVideoCompositor.ts';
+import { readSourceAudioProvenance, type SourceAudioProvenance } from './directorExportResume.mjs';
 
 export const FILM_PRODUCTION_MAX_DURATION_SEC = MAX_PRODUCTION_SECONDS;
 export const FILM_PRODUCTION_DEFAULT_DURATION_SEC = 80;
@@ -30,6 +31,10 @@ export interface FilmProductionPipelineServices {
     imageGenerationWarnings?: string[];
     /** Resume preflight found archived or reserved clip work. Keep exact saved timing. */
     preserveClipTiming?: boolean;
+    /** A verified completed source cut is being rebuilt without new media. */
+    exactArchivedRecovery?: boolean;
+    /** Verified historical source-audio manifest for a read-only rebuild. */
+    exactSourceAudio?: SourceAudioProvenance;
   }>;
   voiceWorkKey?(scene: FilmScene): string | undefined;
   generateVoiceover?(scene: FilmScene, signal?: AbortSignal): Promise<{ audioDataUrl: string; modelUsed?: string; castTimeline?: CastTimeline }>;
@@ -54,6 +59,8 @@ export interface FilmProductionPipelineServices {
   savePartialVoiceovers?(projectId: string, scenes: FilmScene[], signal?: AbortSignal): Promise<void>;
   saveVoiceCheckpoint?(projectId: string, scene: FilmScene, signal?: AbortSignal): Promise<boolean | void>;
   saveProject(projectId: string, scenes: FilmScene[], signal?: AbortSignal): Promise<StudioProject>;
+  /** Optional fresh archive/revision proof after a long render, before publication. */
+  confirmRenderedProject?(project: StudioProject, clips: ReadonlyMap<string, string>, signal?: AbortSignal): Promise<void>;
   renderVideo(
     project: StudioProject,
     onProgress: (percent: number, label: string) => void,
@@ -101,6 +108,16 @@ export async function runAutonomousFilmProduction(
   // or clips. This does not grant provider access or establish archive validity.
   const productionMode = services.prepareFullClips ? 'full-clips' : services.loadArchivedClips ? 'archive-cut' : 'storyboard';
   compileProductionGraph(project.scenes, productionMode);
+  const exactArchivedRecovery = draft.exactArchivedRecovery === true;
+  if (exactArchivedRecovery && (!services.prepareFullClips || !services.confirmRenderedProject || !services.resumeSavedProject ||
+      !project.ownerId || !['Schnittbereit','Exportiert'].includes(project.status))) {
+    throw new Error('Gesicherter Schnitt kann nicht ohne bestaetigte Archiv- und Projektgrenzen wiederhergestellt werden.');
+  }
+  const exactSourceAudio = readSourceAudioProvenance(draft.exactSourceAudio, project.id);
+  if (draft.exactSourceAudio !== undefined && (!exactArchivedRecovery || !exactSourceAudio)) {
+    throw new Error('Gesicherte Tonspur-Provenienz passt nicht zum Archivauftrag. Kein automatischer Neuauftrag.');
+  }
+  const preserveProject = Boolean(services.preserveProject || exactArchivedRecovery);
   const expectedProjectIdentity = productionProjectIdentity(project);
   const expectedProjectId = project.id;
   const expectedOwnerId = project.ownerId;
@@ -108,7 +125,8 @@ export async function runAutonomousFilmProduction(
   const warnings = (draft.imageGenerationWarnings ?? []).filter(
     (warning): warning is string => typeof warning === 'string' && warning.trim().length > 0,
   );
-  const assignedMedia = assignMatchingProjectMedia(project.scenes, project.assets ?? [], services.preferredVoice);
+  const assignedMedia = exactArchivedRecovery ? {scenes: project.scenes.map(scene => ({...scene}))}
+    : assignMatchingProjectMedia(project.scenes, project.assets ?? [], services.preferredVoice);
   let imagesReady = assignedMedia.scenes.filter((scene) => Boolean(scene.imageUrl)).length;
   if (!services.prepareFullClips && !services.loadArchivedClips && imagesReady < project.scenes.length && warnings.length === 0) {
     warnings.push('Nicht alle Szenen besitzen ein KI-Bild. ZERO verwendet für fehlende Bilder den grafischen Storyboard-Schnitt.');
@@ -121,14 +139,14 @@ export async function runAutonomousFilmProduction(
   });
 
   const preparedVoice = await prepareProductionVoiceovers(project, assignedMedia.scenes, {
-    generate: services.generateVoiceover,
+    generate: exactArchivedRecovery ? undefined : services.generateVoiceover,
     voiceWorkKey: services.voiceWorkKey,
     stopAfterError: services.stopVoiceoversAfterError,
     validate: services.validateVoiceover,
     saveCheckpoint: services.saveVoiceCheckpoint ? (id, scene, activeSignal) => services.saveVoiceCheckpoint!(id, scene, activeSignal) : undefined,
     savePartialVoiceovers: services.savePartialVoiceovers ? (id, scenes, activeSignal) => services.savePartialVoiceovers!(id, scenes, activeSignal) : undefined,
     requireVoiceover: services.requireVoiceover,
-    preserveProject: services.preserveProject,
+    preserveProject,
     signal,
     onGenerate: (scene, index, total) => onProgress?.({
       percent: 28 + Math.round(((index + 1) / total) * 32),
@@ -137,6 +155,9 @@ export async function runAutonomousFilmProduction(
     }),
   });
   const scenes: FilmScene[] = preparedVoice.scenes;
+  if (exactArchivedRecovery && scenes.some((scene, index) => !samePreparedScene(project.scenes[index], scene))) {
+    throw new Error('Gespeicherte Tonspur oder Szene ist nicht unveraendert verwendbar. Kein automatischer Neuauftrag.');
+  }
   warnings.push(...preparedVoice.warnings);
   let voiceoversReady = preparedVoice.voiceoversReady;
   if (preparedVoice.work.reused) {
@@ -145,11 +166,11 @@ export async function runAutonomousFilmProduction(
   }
 
   let plannedScenes = scenes;
-  const resumePreparedTimeline = services.resumeSavedProject && project.status === 'Schnittbereit';
+  const resumePreparedTimeline = services.resumeSavedProject && (project.status === 'Schnittbereit' || exactArchivedRecovery);
   const narrationChanged = scenes.some((scene, index) => !sameSceneVoice(scene, project.scenes[index]));
   const strict = Boolean(services.prepareFullClips);
   const authoredTiming = strict && project.directorInput?.idea ? resolveAuthoredSceneTimings(project.directorInput.idea, project.targetDurationSec, MAX_LTX_SCENE_DURATION_SEC) : undefined;
-  const preserveClipTiming = strict && (Boolean(authoredTiming) || services.resumeSavedProject && draft.preserveClipTiming === true);
+  const preserveClipTiming = strict && (exactArchivedRecovery || Boolean(authoredTiming) || services.resumeSavedProject && draft.preserveClipTiming === true);
   if (preserveClipTiming && narrationChanged) warnings.push(authoredTiming ? 'Ausdrueckliche Szenendauern bleiben erhalten. Sprecheraufnahmen muessen vollstaendig in diese Szenen passen.' : 'Begonnene KI-Clips: gespeicherte Schnittgrenzen bleiben erhalten. Neue Sprecheraufnahmen m\u00fcssen vollst\u00e4ndig in diese Szenen passen.');
   if (!preserveClipTiming && services.measureVoiceDuration && !services.loadArchivedClips && (!resumePreparedTimeline || narrationChanged) && scenes.some(scene => Boolean(scene.audioDataUrl))) {
     throwIfAborted(signal);
@@ -222,7 +243,7 @@ export async function runAutonomousFilmProduction(
     throwIfAborted(signal);
     onProgress?.({
       percent: 69,
-      label: services.preserveProject ? 'ZERO bereitet die Tonspur für diesen Export vor …' : 'Sichere Szenen und verfügbare Sprachaufnahmen...',
+      label: preserveProject ? 'ZERO bereitet die Tonspur für diesen Export vor …' : 'Sichere Szenen und verfügbare Sprachaufnahmen...',
       stage: 'saving',
     });
     throwIfAborted(signal);
@@ -247,7 +268,7 @@ export async function runAutonomousFilmProduction(
       // not the potentially large immutable audio URL, across the save boundary.
       voiceover: scene.voiceover ? structuredClone(scene.voiceover) : undefined,
     }));
-    const savedProject: StudioProject = services.preserveProject ? { ...project, scenes: persistedScenes }
+    const savedProject: StudioProject = preserveProject ? { ...project, scenes: persistedScenes }
       : unchangedCut ? project : await services.saveProject(expectedProjectId, scenesForSave(), signal);
     throwIfAborted(signal);
     if (!savedProject || savedProject.id !== expectedProjectId) {
@@ -370,6 +391,10 @@ export async function runAutonomousFilmProduction(
       video = await services.renderVideo(storyboardProject, reportRenderProgress, signal);
     }
     renderedVideo = video;
+    if (exactSourceAudio && (JSON.stringify(readSourceAudioProvenance(video.sourceAudioProvenance, expectedProjectId)) !== JSON.stringify(exactSourceAudio) ||
+        ((exactSourceAudio.voices.length > 0 || exactSourceAudio.music) && !video.hasAudioTrack))) {
+      throw new Error('Wiederhergestellter Schnitt hat keinen passenden Tonspur-Nachweis. Kein Export freigegeben.');
+    }
     if (strict && video.fullSceneClipsUsed !== true) throw new Error('Vollständige Clip-Wiedergabe wurde vom Renderer nicht bestätigt. Kein KI-Clip-Export freigegeben.');
     if (services.requireVoiceover && !video.hasAudioTrack) throw new Error('Der MP4-Export enthält keine Sprecher-Tonspur.');
     throwIfAborted(signal);
@@ -393,13 +418,18 @@ export async function runAutonomousFilmProduction(
     }
 
     assertReportedVideoFrameDuration(confirmedFrameDuration, video.durationSec);
+    if (services.confirmRenderedProject) {
+      throwIfAborted(signal);
+      await services.confirmRenderedProject(savedProject, new Map(renderClipsBySceneId), signal);
+      throwIfAborted(signal);
+    }
 
     onProgress?.({ percent: 100, label: 'Episode erfolgreich exportiert.' + (clipCounts ? ` ${clipCounts.reused} Clips wiederverwendet, ${clipCounts.newlyArchived} neu archiviert.` : ''), stage: 'complete' });
     // The final progress observer is external code and may synchronously
     // cancel/unmount production. Keep URL ownership until after this gate.
     throwIfAborted(signal);
     preserveRenderedVideo = true;
-    return { project: services.preserveProject ? project : savedProject, video, warnings: [...warnings, ...(video.mediaWarnings ?? [])], imagesReady, voiceoversReady };
+    return { project: preserveProject ? project : savedProject, video, warnings: [...warnings, ...(video.mediaWarnings ?? [])], imagesReady, voiceoversReady };
   } finally {
     // Clip blobs are only needed during rendering. The final export has its own URL.
     for (const url of temporaryClipUrls) {

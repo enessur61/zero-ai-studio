@@ -1,4 +1,5 @@
 export interface ContinuitySeries {
+  ownerId?: string;
   id: string; title: string; logline: string; genre: string; bible: string;
   projectIds: string[]; createdAt: string; updatedAt: string; archivedAt?: string;
 }

@@ -122,7 +122,7 @@ test('partial, unavailable, malformed and corrupted archives fail closed', async
 test('abort of a pending archive read discards a late response without creating a local URL', async () => {
   const controller = new AbortController();
   let complete!: (value: Response) => void;
-  const pending = acquireProjectVideoDecodeSource(archiveUrl, controller.signal, () => new Promise(resolve => { complete = resolve; }));
+  const pending = acquireProjectVideoDecodeSource(archiveUrl, controller.signal, () => new Promise<Response>(resolve => { complete = resolve; }));
   controller.abort();
   await assert.rejects(pending, { name: 'AbortError' });
   let cancelled = false;
@@ -168,4 +168,42 @@ test('verified local media checks authentication without redundant byte-range re
   assert.equal(status, 'ready');
   assert.equal(requests, 1);
   assert.equal(await probeProjectVideoAccess('blob:local-media', async () => new Response(null, { status: 401 }), undefined, false), 'session-expired');
+});
+
+test('strict decoder binds server response and actual bytes to the earlier archive proof', async () => {
+  const proof = { sha256: archiveHash, sizeBytes: archiveBytes.length, contentType: 'video/mp4' as const };
+  const changed = archiveBytes.slice(); changed[100] = 9;
+  const changedHash = Buffer.from(await crypto.subtle.digest('SHA-256', changed)).toString('hex');
+  const source = await acquireProjectVideoDecodeSource(archiveUrl, undefined, async () => archiveResponse(), proof);
+  assert.deepEqual(new Uint8Array(await (await fetch(source.url)).arrayBuffer()), archiveBytes);
+  source.release();
+  // Even a self-consistent new ETag and payload cannot replace the reviewed take.
+  for (const headers of [{ ...archiveHeaders, etag: `"${changedHash}"` },
+    { ...archiveHeaders, 'content-length': '4096' }, { ...archiveHeaders, 'content-type': 'video/webm' },
+    { ...archiveHeaders, 'content-length': String(MAX_LOCAL_ARCHIVE_DECODE_BYTES + 1) }]) {
+    await assert.rejects(acquireProjectVideoDecodeSource(archiveUrl, undefined, async () => archiveResponse(headers, changed), proof), {name:'ProjectVideoIntegrityError'});
+  }
+  await assert.rejects(acquireProjectVideoDecodeSource(archiveUrl, undefined, async () => archiveResponse(archiveHeaders, changed), proof), /Prüfsumme/);
+  await assert.rejects(acquireProjectVideoDecodeSource('blob:unverified', undefined, async () => assert.fail('unexpected fetch'), proof), {name:'ProjectVideoIntegrityError'});
+  for (const invalid of [{...proof, sha256:'unknown'}, {...proof, sizeBytes: MAX_LOCAL_ARCHIVE_DECODE_BYTES + 1}, {...proof, sizeBytes: NaN}]) {
+    await assert.rejects(acquireProjectVideoDecodeSource(archiveUrl, undefined, async () => assert.fail('invalid proof must not fetch'), invalid), {name:'ProjectVideoIntegrityError'});
+  }
+});
+
+test('byte proof is copied before async download and cannot be changed by the caller', async () => {
+  const proof = { sha256: archiveHash, sizeBytes: archiveBytes.length, contentType: 'video/mp4' as const };
+  const source = await acquireProjectVideoDecodeSource(archiveUrl, undefined, async () => {
+    proof.sha256 = 'f'.repeat(64);
+    return archiveResponse();
+  }, proof);
+  source.release();
+});
+
+test('strict quality review never opens a decoder for a changed archive ETag', async () => {
+  const proof = { sha256: archiveHash, sizeBytes: archiveBytes.length, contentType: 'video/mp4' as const };
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => archiveResponse({...archiveHeaders, etag: '"' + 'b'.repeat(64) + '"'});
+  try {
+    await assert.rejects(inspectArchivedClipQuality(archiveUrl, 6, undefined, () => assert.fail('decoder must not open'), undefined, proof), {name:'ProjectVideoIntegrityError'});
+  } finally { globalThis.fetch = originalFetch; }
 });

@@ -1,8 +1,16 @@
 import { assertRestrictedDatabaseRuntime, usesRestrictedDatabaseRuntime } from './server/restrictedDatabaseRuntime.ts';
 import { readConfirmedPostgresRuntimeIdentity } from './server/postgresRuntimeIdentity.ts';
+import { executeDirectorRole, listDirectorRoleRuns, completeDirectorRoleAsset, assertProjectManualRoleBindings } from './server/directorRoleExecution.ts';
+import { DirectorClipConflict, executeDirectorClipSubmission, executeDirectorClipEvent, executeDirectorClipFile, assertDirectorClipArchiveBytes, listDirectorClipRuns, confirmDirectorClipArchive } from './server/directorClipExecution.ts';
+import { readStudioCloudflareJournal, readStudioGeminiSpeechJournal } from './server/studioModelJournal.ts';
+import { executePersistentStudioModel, reconcilePersistentStudioModel } from './server/studioModelExecution.ts';
+import { createStudioModelAdapters } from './server/studioModelAdapters.ts';
+import { isModelJob, presentModelJob } from './src/zero/kernel/projectModelJob.ts';
+import { ownsSeries } from './server/continuityOwnership.ts';
+import { ownedCharacters } from './lib/characterOwnership.ts';
 import { assertAuthoredFilmPlan, resolveAuthoredSceneTimings } from './lib/authoredScenePlan.ts';
 import { compileAuthoredDialogueDraft } from './server/authoredFilmDraft.ts';
-import { applyVoiceCheckpoint } from './lib/voiceCheckpoint.ts';
+import { applyVoiceCheckpoint, applySnapshotBackedVoiceCheckpoint } from './lib/voiceCheckpoint.ts';
 import { classifyZeroTextTask } from './lib/intelligentModelRouter.ts';
 import 'dotenv/config';
 import express from 'express';
@@ -31,9 +39,9 @@ import { BackupCleanupError } from './server/versionedZipBackup.ts';
 import { isSafeProjectAssetUrl, sanitizeProjectAssets, sanitizeProjectScenes, sanitizeProjectSnapshots } from './server/safeProjectAssetUrl.ts';
 import { GEMINI_CAST_TTS_MODEL, GEMINI_CAST_VOICES, isGeminiCastVoice, readSpeechTurns, sceneSpeechText, type GeminiCastVoice } from './lib/sceneSpeech.ts';
 import { isLocalVoiceSwitch, prepareLocalVoiceFallbackScenes } from './lib/localVoiceFallback.ts';
-import { actorDirectionForLine, narratorDirectionForLine, isNarratorDirection, NARRATOR_DIRECTIONS } from './lib/narratorDirection.ts';
-import { planDirectorCastVoices, previousDirectorRoleAssetIds } from './src/zero/memory/directorCastVoices.ts';
-import { isQwenRoleTake, resolveLinkedRoleTake } from './src/zero/memory/roleTakeIdentity.ts';
+import { actorDirectionForLine, narratorDirectionForLine, roleSynthesisDirection, isNarratorDirection, NARRATOR_DIRECTIONS, type NarratorDirection } from './lib/narratorDirection.ts';
+import { planDirectorCastVoices, previousDirectorRoleAssetIds, planQwenSeriesCast } from './src/zero/memory/directorCastVoices.ts';
+import { isQwenRoleTake, resolveLinkedRoleTake, matchesQwenRoleTake } from './src/zero/memory/roleTakeIdentity.ts';
 import { clampScenesToMaxDuration, MAX_VIDEO_DURATION_SEC, MAX_VIDEO_SCENES } from './server/filmLimits.ts';
 import { buildContinuityDirectorContext, createDirectorEpisodeReservations, planDirectorSeriesEpisode, recordFilmProductionContinuity, recordFilmSceneRevision, detectSemanticContinuityConflicts, resolveFilmCameraMovement } from './server/filmDirection.ts';
 import { validateContinuityState } from './server/continuity.ts';
@@ -42,7 +50,7 @@ import { buildStorySupervisorAiPrompt, parseStorySupervisorAiResponse } from './
 import { emptyContinuityState } from './src/types/continuity.ts';
 import { parseBase64DataUrl } from './server/mediaUtils.ts';
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
-import { MAX_PROJECT_VIDEO_BYTES, MAX_PROJECT_VIDEO_COUNT, MAX_PROJECT_VIDEO_STORAGE_BYTES, createProjectVideoAssetStore, ProjectVideoLimitError, ProjectVideoProjectNotFoundError, ProjectVideoStreamCapacityError, isValidProjectVideoPayload } from './server/projectVideoStore.ts';
+import { MAX_PROJECT_VIDEO_BYTES, MAX_PROJECT_VIDEO_COUNT, MAX_PROJECT_VIDEO_STORAGE_BYTES, createProjectVideoAssetStore, ProjectVideoLimitError, ProjectVideoIntegrityConflictError, ProjectVideoProjectNotFoundError, ProjectVideoStreamCapacityError, isValidProjectVideoPayload } from './server/projectVideoStore.ts';
 import path from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
@@ -58,8 +66,10 @@ import { isPiperWorkerAllowed } from './server/piperWorkerReadiness.ts';
 import { createApiAuthMiddleware } from './server/apiAuth.ts';
 import { checkZeroGpuQuota, proxyZeroGpuProviderRequest, ZeroGpuProxyError, serializeZeroGpuProxyError, type ZeroGpuProxyInput } from './server/zeroGpuQuota.ts';
 import { confirmAutomationRun, createAutomationRun } from './server/automationPlan.ts';
-import { appendAutomationRun, cancelStudioRun, createProjectReviewScheduler, isPendingProjectReview, prepareProjectReview, presentStudioAssets, projectResearchScope, currentResearchBatchArtifact, presentResearchBatch, listVerifiedStudioDeliveries, verifiedStudioDelivery, listStudioWorkspaceTasks, controlStudioWorkspaceTask, presentAdaptiveSceneSound, type ProjectResearchScope } from './src/zero/kernel/projectReviewScheduler.ts';
+import { appendAutomationRun, cancelStudioRun, createProjectReviewScheduler, isPendingProjectReview, prepareProjectReview, presentStudioAssets, projectResearchScope, currentResearchBatchArtifact, presentResearchBatch, currentProjectResearchArtifact, presentProjectResearch, listVerifiedStudioDeliveries, verifiedStudioDelivery, listStudioWorkspaceTasks, controlStudioWorkspaceTask, presentAdaptiveSceneSound, presentStudioScore, presentStudioCreative, type ProjectResearchScope } from './src/zero/kernel/projectReviewScheduler.ts';
+import { isCreativeDeliveryKind, projectCreativeCommand } from './src/zero/studio/projectTextDelivery.ts';
 import { isStudioWorkflowKind } from './src/zero/compiler/projectReviewWorkflow.ts';
+import { commitStudioDeliveryBatch, commitStudioDeliveryMedia, readArchivedStudioSceneImage } from './server/studioDeliveryAsset.ts';
 import { knowledgeTopicConflicts, projectResearchBatchQuery, projectResearchQuery, rankKnowledge, researchProjectMemory } from './src/zero/memory/lexicalSearch.ts';
 import { isCurrentKnowledgeReport, knowledgeVersion, knowledgeView, ownsKnowledge, projectKnowledge, readKnowledgeInput, reusableBrainHistory, reviseKnowledge } from './src/zero/memory/knowledgeAccess.ts';
 import { ensureProjectDeletionIdempotencySchema, isProjectDeletionIdempotentRetry, recordProjectDeletionIdempotency } from './server/projectDeletionIdempotency.ts';
@@ -86,7 +96,7 @@ import {
   runAllModelTests,
   runLiveModelTest,
 } from './server/adapters.ts';
-import { analyzeCloudflareImage, generateCloudflareText, isCloudflareWorkersAiConfigured, transcribeCloudflareAudio } from './server/cloudflareWorkersAi.ts';
+import { analyzeCloudflareImage, generateCloudflareText, generateCloudflareImage, isCloudflareWorkersAiConfigured, transcribeCloudflareAudio } from './server/cloudflareWorkersAi.ts';
 import { isCloudflareWorkersAiAllowed } from './server/cloudflareBudgetGate.ts';
 import {
   verifyCoreMLAdapterPackage,
@@ -408,9 +418,36 @@ app.post('/api/zero-gpu/provider', asyncRoute(async (req, res) => {
   });
   let upstream: Response;
   try {
-    upstream = await proxyZeroGpuProviderRequest(input, fetch, process.env, controller.signal);
+    if (fields.directorRole !== undefined) {
+      if(fields.directorClip!==undefined)return res.status(400).json({error:'Mehrdeutige Modellauftragsidentität.'});
+      const principal=getZeroPrincipal(res.locals);
+      if(!principal)return res.status(401).json({error:'Anmeldung erforderlich.'});
+      if(!process.env.DATABASE_URL)return res.status(503).json({error:'Dauerhafter Qwen-Auftrag benötigt PostgreSQL. Kein Provider-Aufruf.'});
+      upstream=await executeDirectorRole(principal.id,fields.directorRole,input,{
+        load:loadDb,save:saveDb,isConflict:error=>error instanceof PersistentStateConflictError,now:()=>new Date().toISOString(),
+        invoke:()=>proxyZeroGpuProviderRequest(input,fetch,process.env,controller.signal),
+      },controller.signal);
+    } else if (fields.directorClip !== undefined) {
+      const principal = getZeroPrincipal(res.locals);
+      if (!principal) return res.status(401).json({ error: 'Anmeldung erforderlich.' });
+      if (!process.env.DATABASE_URL) return res.status(503).json({ error: 'Dauerhafter Videoauftrag benötigt PostgreSQL. Kein Provider-Aufruf.' });
+      const clipPorts = {
+        load: loadDb, save: saveDb, isConflict: (error: unknown) => error instanceof PersistentStateConflictError,
+        now: () => new Date().toISOString(),
+        archiveExists: async (id: string, projectId: string, sceneId?: string) => (await getProjectVideoAssetStore().list(projectId, createZeroPrincipalHash())).some(asset => asset.id === id || (sceneId !== undefined && asset.sceneId === sceneId)),
+        invoke: () => proxyZeroGpuProviderRequest(input, fetch, process.env, controller.signal),
+      };
+      let targetPath: string;
+      try { targetPath = new URL(input.target).pathname; } catch { return res.status(400).json({error:'Ungültiges ZeroGPU-Ziel.'}); }
+      upstream = input.method === 'POST'
+        ? await executeDirectorClipSubmission(principal.id, fields.directorClip, input, clipPorts, controller.signal)
+        : /^\/(?:gradio_api\/)?file=/.test(targetPath)
+          ? await executeDirectorClipFile(principal.id, fields.directorClip, input, clipPorts, controller.signal)
+          : await executeDirectorClipEvent(principal.id, fields.directorClip, input, clipPorts, controller.signal);
+    } else upstream = await proxyZeroGpuProviderRequest(input, fetch, process.env, controller.signal);
   } catch (error) {
     if (controller.signal.aborted) return;
+    if (error instanceof DirectorClipConflict) return res.status(error.status).json({ error: error.message });
     if (error instanceof ZeroGpuProxyError) {
       const failure = serializeZeroGpuProxyError(error);
       res.set(failure.headers);
@@ -452,10 +489,12 @@ app.use('/api/continuity', createContinuityRouter({ loadDb, saveDb }));
 app.post('/api/continuity/series/:seriesId/analyze-dramaturgy', asyncRoute(async (req, res) => {
   res.setHeader('Cache-Control', 'no-store');
   const db = await loadDb();
+  const principal = getZeroPrincipal(res.locals);
+  if (!principal) return res.status(401).json({ error: 'Anmeldung erforderlich.' });
   const continuity = validateContinuityState(db.continuity ?? emptyContinuityState());
-  const series = continuity.series.find((item) => item.id === req.params.seriesId && !item.archivedAt);
+  const series = continuity.series.find((item) => item.id === req.params.seriesId && !item.archivedAt && ownsSeries(item, db.projects, principal.id));
   if (!series) return res.status(404).json({ error: 'Serie nicht gefunden oder archiviert.' });
-  const input = buildStorySupervisorAiPrompt({ series, state: continuity, projects: db.projects ?? [], characters: db.characters ?? [] });
+  const input = buildStorySupervisorAiPrompt({ series, state: continuity, projects: db.projects.filter(p => p.ownerId === principal.id), characters: ownedCharacters(db.characters, principal.id) });
   if (input.prompt.length < 80) return res.status(422).json({ error: 'Zu wenig Serienmaterial für eine belastbare dramaturgische Analyse.' });
 
   let raw = '';
@@ -522,7 +561,7 @@ app.post('/api/continuity/series/:seriesId/analyze-dramaturgy', asyncRoute(async
   }
   const analysis = parseStorySupervisorAiResponse(raw, input.validCharacterIds);
   const latest = continuity.dramaturgyAnalyses.filter((item) => item.seriesId === series.id).sort((a,b) => b.version-a.version)[0];
-  const source = JSON.stringify({ series, projects: db.projects.filter((project) => series.projectIds.includes(project.id)), characters: db.characters, knowledge: continuity.knowledge.filter((item) => item.seriesId === series.id), relationships: continuity.relationships.filter((item) => item.seriesId === series.id), events: continuity.events.filter((item) => item.seriesId === series.id) });
+  const source = JSON.stringify({ series, projects: db.projects.filter((project) => series.projectIds.includes(project.id)), characters: ownedCharacters(db.characters, principal.id), knowledge: continuity.knowledge.filter((item) => item.seriesId === series.id), relationships: continuity.relationships.filter((item) => item.seriesId === series.id), events: continuity.events.filter((item) => item.seriesId === series.id) });
   const version = createDramaturgyAnalysisVersion({ seriesId: series.id, modelId, costMode, analysis, previous: latest, source });
   continuity.dramaturgyAnalyses.push(version);
   db.continuity = continuity;
@@ -2942,13 +2981,15 @@ app.post('/api/film/direct', asyncRoute(async (req, res) => {
     if (idea.length > 30000) return res.status(400).json({ error: 'Filmidee darf maximal 30.000 Zeichen enthalten.' });
     if (isDataFilmIdea(idea) && (!offlineOnly || fullClipMode || generateImages)) return res.status(400).json({ error: 'ZERO Datenfilm benötigt den lokalen Storyboard-Modus ohne externe Text-, Bild- oder Video-KI.' });
 
-    const char = characterId ? db.characters.find((item) => item.id === characterId) : req.body?.automaticCharacter === true ? undefined : db.characters[0];
+    const visibleCast = ownedCharacters(db.characters, principal.id);
+    if (characterId && !visibleCast.some(item => item.id === characterId)) return res.status(404).json({ error: 'Figur nicht gefunden.' });
+    const char = characterId ? visibleCast.find((item) => item.id === characterId) : req.body?.automaticCharacter === true ? undefined : visibleCast[0];
     const charContext = char
       ? `Hauptfigur: ${char.name} (${char.role}). Aussehen für Bildkonsistenz: ${char.consistencyPrompt}.`
       : 'Entwickle eine konsistente Hauptfigur.';
     const continuityState = validateContinuityState(db.continuity ?? emptyContinuityState());
     const seriesId = typeof req.body?.seriesId === 'string' ? req.body.seriesId.trim() : '';
-    const series = seriesId ? continuityState.series.find(item => item.id === seriesId && !item.archivedAt) : undefined;
+    const series = seriesId ? continuityState.series.find(item => item.id === seriesId && !item.archivedAt && ownsSeries(item, db.projects, principal.id)) : undefined;
     if (seriesId && !series) return res.status(404).json({ error: 'Die ausgewählte Serie existiert nicht oder ist archiviert.' });
     const episode = series ? planDirectorSeriesEpisode(continuityState, series, db.projects, principal.id, idea) : undefined;
     if (episode?.duplicate) return res.status(409).json({ error: 'Diese Episode ist bereits gespeichert. Öffne das vorhandene Projekt zum Fortsetzen.', code: 'DUPLICATE_SERIES_EPISODE', projectId: episode.duplicate.id });
@@ -2956,12 +2997,12 @@ app.post('/api/film/direct', asyncRoute(async (req, res) => {
       releaseEpisode = reserveDirectorEpisode(principal.id, seriesId, episode.target);
       if (!releaseEpisode) return res.status(409).json({ error: 'Diese Episode wird bereits vorbereitet. Kein weiterer Auftrag gestartet.', code: 'SERIES_EPISODE_IN_PROGRESS' });
     }
-    const continuityContext = episode ? buildContinuityDirectorContext(episode.state, seriesId, char ? [char.id] : [], db.characters) : null;
+    const continuityContext = episode ? buildContinuityDirectorContext(episode.state, seriesId, char ? [char.id] : [], visibleCast) : null;
     if (continuityContext && (continuityContext.conflicts.length || continuityContext.semanticConflicts.length)) return res.status(409).json({ error: 'Die Serienkontinuität enthält Widersprüche. Bitte zuerst die Konflikte im Continuity-Bereich beheben.', code: 'CONTINUITY_CONFLICT', conflicts: continuityContext.conflicts, semanticConflicts: continuityContext.semanticConflicts });
 
     const seriesHistory = episode?.history ?? [];
-    const seriesCast = episode ? planSeriesProductionCast(db.characters, seriesHistory, char, idea) : undefined;
-    const cast = [...(seriesCast?.cast ?? db.characters.filter(item => item.id !== char?.id).slice(0, 15))];
+    const seriesCast = episode ? planSeriesProductionCast(visibleCast, seriesHistory, char, idea) : undefined;
+    const cast = [...(seriesCast?.cast ?? visibleCast.filter(item => item.id !== char?.id).slice(0, 15))];
     if (char && !seriesCast) cast.unshift(char);
     const authored = fullClipMode && roleDialogue && !offlineOnly && !series
       ? compileAuthoredDialogueDraft({ idea, durationSec: targetDurationSec, fullClipMode, cast,
@@ -3085,21 +3126,28 @@ Die ${batch.count} durationSec-Werte dieses Abschnitts müssen exakt ${batch.dur
       cast, history: seriesHistory, catalog: GEMINI_CAST_VOICES, narratorVoice: 'Charon',
     }) : undefined;
     if (castPlan?.ambiguous.length) throw new Error('Widersprüchliche gespeicherte Rollenstimmen: ' + castPlan.ambiguous.map(directorRoleLabel).join(', ') + '. Bitte die bisherige Rollenbesetzung klären.');
-    const directionFor = (sceneGenre: string | undefined, scene: Pick<FilmScene, 'title' | 'soundCue'>, turn: { speakerId: string; text: string }) =>
-      turn.speakerId === 'narrator' ? narratorDirectionForLine(sceneGenre, scene, turn.text) : actorDirectionForLine(scene, turn.text);
+    const performanceVersion = req.body?.rolePerformanceVersion === 1 ? 1 : undefined;
+    const qwenPlan = performanceVersion === 1 && roleDialogue && directorVoice !== 'gemini' && directorVoice !== 'none'
+      ? planQwenSeriesCast({ speakers: directorSpeech.flatMap(turns => (turns ?? []).map(turn => turn.speakerId)).filter(id => id !== 'narrator' || directorVoice === 'qwen'), cast, history: seriesHistory }) : undefined;
+    if (qwenPlan?.ambiguous.length) throw new Error('Widersprüchliche gespeicherte Qwen-Rollenstimmen: ' + qwenPlan.ambiguous.map(directorRoleLabel).join(', ') + '. Bitte die bisherige Rollenbesetzung klären.');
+    const qwenVoices = new Map(qwenPlan?.assignments.map(({speakerId, voice}) => [speakerId, voice] as const));
+    const directionFor = (sceneGenre: string | undefined, scene: Pick<FilmScene, 'title' | 'soundCue'>, turn: { speakerId: string; text: string; performance?: NarratorDirection }, version: unknown) =>
+      roleSynthesisDirection(version, turn.performance, turn.speakerId === 'narrator' ? narratorDirectionForLine(sceneGenre, scene, turn.text) : actorDirectionForLine(scene, turn.text));
     const reusedRoleAssets = new Map<string, ProjectAsset>();
     let reusedRoleBytes = 0;
     let mappedScenes: FilmScene[] = normalizedDirectorScenes.map((s, idx) => {
-      const speechTurns = directorSpeech[idx]?.map(({ speakerId, text }) => {
+      const speechTurns = directorSpeech[idx]?.map(({ speakerId, text, performance }) => {
         const geminiVoice = castPlan?.voices.get(speakerId);
-        const spokenTurn = { speakerId, text, ...(geminiVoice && { geminiVoice }) };
-        const ids = previousDirectorRoleAssetIds(previous?.scenes ?? [], spokenTurn, directionFor(genre, s, spokenTurn),
-          (scene, turn) => directionFor(previous?.genre, scene, turn));
+        const directed = performanceVersion === 1 ? directionFor(genre, s, {speakerId, text, performance}, performanceVersion) : undefined;
+        const spokenTurn = { speakerId, text, ...(geminiVoice && { geminiVoice }), ...(directed && {performance: directed}) };
+        const ids = previousDirectorRoleAssetIds(previous?.scenes ?? [], spokenTurn, directionFor(genre, s, spokenTurn, performanceVersion),
+          (scene, turn) => directionFor(previous?.genre, scene, turn, performanceVersion !== 1 ? undefined : previous?.directorVoice === 'gemini' ? previous?.directorInput?.rolePerformanceVersion : 1));
         if (ids.size !== 1 || !previous) return spokenTurn;
         const assets = previous.assets ?? [];
         const asset = resolveLinkedRoleTake(assets, { ...spokenTurn, audioAssetId: [...ids][0] });
-        if (!asset || !isSafeProjectAssetUrl(asset.url, 'audio') ||
+        if (!asset || asset.studioDelivery?.manualScope!==undefined || !isSafeProjectAssetUrl(asset.url, 'audio') ||
             (geminiVoice && assets.some(candidate => candidate.url === asset.url && isQwenRoleTake(candidate))) ||
+            (qwenVoices.has(speakerId) && assets.some(candidate => candidate.url === asset.url && isQwenRoleTake(candidate) && !matchesQwenRoleTake(candidate, spokenTurn, qwenVoices.get(speakerId)))) ||
             (!reusedRoleAssets.has(asset.id) && reusedRoleBytes + asset.url.length > 4 * 1024 * 1024)) return spokenTurn;
         if (!reusedRoleAssets.has(asset.id)) {
           reusedRoleAssets.set(asset.id, asset);
@@ -3140,6 +3188,7 @@ Die ${batch.count} durationSec-Werte dieses Abschnitts müssen exakt ${batch.dur
 
     const imageGenerationWarnings: string[] = [];
     if (castPlan?.shared.length) imageGenerationWarnings.push('Gemini-Rollenstimmen: Der verfügbare Stimmenkatalog oder die gespeicherten Rollenbindungen erlauben keine vollständig unterschiedlichen Stimmen für diese Besetzung. Gemeinsame Stimmen: ' + castPlan.shared.map(ids => ids.map(directorRoleLabel).join(' / ')).join('; ') + '.');
+    if (qwenPlan?.shared.length) imageGenerationWarnings.push('Qwen-Rollenstimmen: Zwei verfügbare Modellstimmen; gemeinsame Stimmen: ' + qwenPlan.shared.map(ids => ids.map(directorRoleLabel).join(' / ')).join('; ') + '.');
     if (offlineDraftWarning) imageGenerationWarnings.push(offlineDraftWarning);
     const localStoryboard = prepareLocalStoryboardTools(mappedScenes, {
       fullClipMode, offlineOnly, newModelDraft: !offlineOnly && !offlineDraftWarning, generateImages, styles: specification.styles,
@@ -3184,7 +3233,7 @@ Die ${batch.count} durationSec-Werte dieses Abschnitts müssen exakt ${batch.dur
       id: `proj-${Date.now()}`,
       ownerId: principal.id,
       directorMode: fullClipMode ? 'ltx-full' : 'storyboard',
-      directorInput: { idea, characterId: char?.id ?? '', offlineOnly, generateImages, mediaAdmissionVersion: 1, ...(deferredSceneImages && { deferredSceneImages: true as const }), roleDialogue, mixProjectMusic: req.body?.mixProjectMusic !== false,
+      directorInput: { idea, characterId: char?.id ?? '', offlineOnly, generateImages, mediaAdmissionVersion: 1, ...(performanceVersion === 1 && { rolePerformanceVersion: 1 as const }), ...(qwenPlan && { qwenRoleVoices: qwenPlan.assignments }), ...(deferredSceneImages && { deferredSceneImages: true as const }), roleDialogue, mixProjectMusic: req.body?.mixProjectMusic !== false,
         sendClipReferences: fullClipMode && req.body?.sendClipReferences === true,
         sendAudioReferences: fullClipMode && req.body?.sendClipReferences === true && req.body?.sendAudioReferences === true,
         allowOwnServerCpuMp4: req.body?.allowOwnServerCpuMp4 === true },
@@ -3230,8 +3279,7 @@ Die ${batch.count} durationSec-Werte dieses Abschnitts müssen exakt ${batch.dur
       updatedAt: now,
     };
 
-    // Persist ownership only for cast generated by this exact director project.
-    const projectCharacters = addedCharacters.map((character) => ({ ...character, sourceProjectId: newProject.id }));
+    const projectCharacters = addedCharacters.map(character => ({ ...character, ownerId: principal.id, sourceProjectId: newProject.id }));
     db.characters.unshift(...projectCharacters);
     db.projects.unshift(newProject);
     db.memories.unshift({
@@ -3272,8 +3320,8 @@ app.post('/api/film/regenerate-scene', asyncRoute(async (req, res) => {
     if (!scene) return res.status(404).json({ error: 'Szene nicht gefunden.' });
     if (scene.speechTurns?.length) return res.status(409).json({ error: 'Für eine bereits besetzte Rollen-Szene muss das Rollen-Drehbuch erhalten bleiben.' });
     const continuityState = validateContinuityState(db.continuity ?? emptyContinuityState());
-    const linkedSeries = continuityState.series.find((item) => !item.archivedAt && item.projectIds.includes(project.id));
-    const continuityContext = linkedSeries ? buildContinuityDirectorContext(continuityState, linkedSeries.id, scene.characterIds, db.characters) : null;
+    const linkedSeries = continuityState.series.find((item) => !item.archivedAt && item.projectIds.includes(project.id) && ownsSeries(item, db.projects, principal.id));
+    const continuityContext = linkedSeries ? buildContinuityDirectorContext(continuityState, linkedSeries.id, scene.characterIds, ownedCharacters(db.characters, principal.id)) : null;
     const targetConflictId = typeof req.body?.targetConflictId === 'string' ? req.body.targetConflictId : ''; const targetedConflict = targetConflictId ? continuityContext?.semanticConflicts.find((item) => item.id === targetConflictId && item.sceneId === scene.id) : undefined; if (targetConflictId && !targetedConflict) return res.status(404).json({ error: 'Der ausgewählte Konflikt gehört nicht zu dieser Szene oder ist nicht mehr aktuell.' }); if (!targetedConflict && continuityContext && (continuityContext.conflicts.length || continuityContext.semanticConflicts.length)) return res.status(409).json({ error: 'Szenen-Neugenerierung gestoppt: Bitte einen konkreten Kontinuitätskonflikt zur gezielten Korrektur auswählen.', code: 'CONTINUITY_CONFLICT', conflicts: continuityContext.conflicts, semanticConflicts: continuityContext.semanticConflicts });
 
     const response = await generateFreeFilmDirectorText({
@@ -3299,7 +3347,7 @@ Gib ausschließlich ein JSON-Objekt mit genau diesen Feldern zurück:
     scene.soundCue = stringField(updated.soundCue, scene.soundCue);
     scene.imagePrompt = stringField(updated.imagePrompt, scene.imagePrompt);
     scene.videoPrompt = stringField(updated.videoPrompt, scene.videoPrompt);
-    if (Array.isArray(updated.characterIds) && updated.characterIds.every((id: unknown) => typeof id === 'string' && db.characters.some((character) => character.id === id))) scene.characterIds = [...new Set(updated.characterIds as string[])];
+    if (Array.isArray(updated.characterIds) && updated.characterIds.every((id: unknown) => typeof id === 'string' && ownedCharacters(db.characters, principal.id).some((character) => character.id === id))) scene.characterIds = [...new Set(updated.characterIds as string[])];
     if (targetedConflict?.code === 'DEAD_CHARACTER_ON_SCREEN' && targetedConflict.characterId) scene.characterIds = scene.characterIds.filter((id) => id !== targetedConflict.characterId);
 
     // Text and scene direction can be revised without an unavailable cloud image provider.
@@ -3309,7 +3357,7 @@ Gib ausschließlich ein JSON-Objekt mit genau diesen Feldern zurück:
     project.version = (project.version ?? 0) + 1;
     if (linkedSeries) {
       recordFilmSceneRevision(continuityState, linkedSeries.id, project, scene);
-      const remaining = detectSemanticContinuityConflicts(continuityState, linkedSeries.id, db.characters).filter((item) => item.id === targetConflictId);
+      const remaining = detectSemanticContinuityConflicts(continuityState, linkedSeries.id, ownedCharacters(db.characters, principal.id)).filter((item) => item.id === targetConflictId);
       if (targetedConflict && remaining.length) return res.status(422).json({ error: 'Die gezielte Korrektur hat den Kontinuitätskonflikt noch nicht behoben. Es wurde nichts gespeichert.', code: 'CONTINUITY_CORRECTION_INCOMPLETE', conflicts: remaining });
       db.continuity = continuityState;
     }
@@ -3425,18 +3473,21 @@ app.post('/api/projects/:id/scenes/:sceneId/image', asyncRoute(async (req, res) 
     if ((await getProjectVideoAssetStore().list(project.id, createZeroPrincipalHash())).length) {
       throw new Error('Bereits gestarteter Videoschnitt bleibt unveraendert. Keine neuen Bildreferenzen.');
     }
-    if (chooseZeroMediaModel(filterConfiguredMediaModels(db.models), db.budgetGuard, 'image', [], new Date(), 'flux-1-schnell-free')?.modelId !== 'flux-1-schnell-free') {
-      throw new Error('FLUX ist nicht erfolgreich getestet, aktiviert oder kostenlos freigegeben.');
-    }
     const prompt = scene.imagePrompt.trim();
     if (!prompt || prompt.length > 2048) throw new Error('Szenenbild-Prompt fehlt oder ist zu lang.');
-    // Stable server-derived scene identity even after a browser reload. The
-    // resource guard separately fences changes to the exact provider payload.
-    const key = 'director-image:' + createHash('sha256').update(JSON.stringify([project.id, scene.id])).digest('hex');
-    const image = await runWithZeroPrincipal(principal.id, key, () => generateFreeCloudImage({ prompt, model: 'flux' }));
-    if (!isSafeProjectAssetUrl(image.imageDataUrl, 'image')) throw new Error('Szenenbild nicht dauerhaft speicherbar.');
+    let imageDataUrl = readArchivedStudioSceneImage(project, prompt);
+    if (!imageDataUrl) {
+      if (chooseZeroMediaModel(filterConfiguredMediaModels(db.models), db.budgetGuard, 'image', [], new Date(), 'flux-1-schnell-free')?.modelId !== 'flux-1-schnell-free') {
+        throw new Error('FLUX ist nicht erfolgreich getestet, aktiviert oder kostenlos freigegeben.');
+      }
+      // Stable server-derived scene identity even after a browser reload. The
+      // resource guard separately fences changes to the exact provider payload.
+      const key = 'director-image:' + createHash('sha256').update(JSON.stringify([project.id, scene.id])).digest('hex');
+      imageDataUrl = (await runWithZeroPrincipal(principal.id, key, () => generateFreeCloudImage({ prompt, model: 'flux' }))).imageDataUrl;
+    }
+    if (!isSafeProjectAssetUrl(imageDataUrl, 'image')) throw new Error('Szenenbild nicht dauerhaft speicherbar.');
     const updated: StudioProject = { ...project, status: 'In Produktion', version: project.version + 1,
-      updatedAt: new Date().toISOString(), scenes: project.scenes.map(item => item.id === scene.id ? { ...item, imageUrl: image.imageDataUrl, status: 'Bild bereit' } : item) };
+      updatedAt: new Date().toISOString(), scenes: project.scenes.map(item => item.id === scene.id ? { ...item, imageUrl: imageDataUrl, status: 'Bild bereit' } : item) };
     db.projects[db.projects.indexOf(project)] = updated;
     await saveDb(db);
     res.json({ project: updated });
@@ -3465,7 +3516,9 @@ app.post('/api/projects/:id/voice-checkpoint', asyncRoute(async (req, res) => {
   const scene = project.scenes[index];
   let next: FilmScene;
   try {
-    next = applyVoiceCheckpoint(scene, req.body?.checkpoint);
+    next = req.body?.replaceFromSnapshotId === undefined
+      ? applyVoiceCheckpoint(scene, req.body?.checkpoint)
+      : applySnapshotBackedVoiceCheckpoint({ ...project, snapshots: sanitizeProjectSnapshots(project.snapshots) }, scene, req.body?.checkpoint, req.body.replaceFromSnapshotId);
     const safe = sanitizeProjectScenes([next])[0];
     if (safe.audioDataUrl !== next.audioDataUrl || !safe.voiceover) throw new Error('Sprachaufnahme nicht speicherbar.');
     next = safe;
@@ -3478,8 +3531,8 @@ app.post('/api/projects/:id/voice-checkpoint', asyncRoute(async (req, res) => {
   const scenes = project.scenes.map((item, i) => i === index ? next : item);
   const updated: StudioProject = { ...project, scenes, status: 'In Produktion', version: project.version + 1, updatedAt: new Date().toISOString() };
   db.projects[db.projects.indexOf(project)] = updated;
-  // Append-only completion of a previously empty take. Preserve all existing
-  // snapshots/assets; the ordinary final save remains the revision boundary.
+  // Empty slots or replacements whose exact prior take is already in a
+  // server-owned snapshot. No new snapshot or eviction at this checkpoint.
   await saveDb(db);
   res.json({ projectId: project.id, sceneId: scene.id, version: updated.version });
 }));
@@ -3505,6 +3558,7 @@ app.put('/api/projects/:id', asyncRoute(async (req, res) => {
       return res.status(409).json({ error: 'Projekt wurde zwischenzeitlich geändert. Bitte aktuelle Version prüfen.', currentVersion: prev.version });
     }
   }
+  if(body.expectedUpdatedAt!==undefined&&(typeof body.expectedUpdatedAt!=='string'||body.expectedUpdatedAt!==prev.updatedAt||body.expectedVersion!==prev.version))return res.status(409).json({error:'Projektstand geändert. Bitte aktuelle Version prüfen.'});
   const voiceSwitch = body.directorVoiceSwitch;
   // A local replacement is an explicit, version-checked action. It cannot
   // be bundled with an edited scene list or silently switch a finished cut.
@@ -3525,6 +3579,10 @@ app.put('/api/projects/:id', asyncRoute(async (req, res) => {
     isLocalVoiceSwitch(voiceSwitch) ? fallbackScenes
       : Array.isArray(body.scenes) ? clampScenesToMaxDuration(body.scenes) : prev.scenes
   );
+  if(Array.isArray(body.scenes)){
+    try{await assertProjectManualRoleBindings(prev,nextScenes,safePreviousAssets,body.expectedVersion===prev.version&&body.expectedUpdatedAt===prev.updatedAt);}
+    catch(error){if(error instanceof DirectorClipConflict)return res.status(error.status).json({error:error.message});throw error;}
+  }
   const safePreviousScenes = sanitizeProjectScenes(prev.scenes);
   const nextTotal = nextScenes.reduce((s, sc) => s + sc.durationSec, 0);
   const nextVersion = prev.version + 1;
@@ -3680,13 +3738,63 @@ app.get('/api/projects/:id/scenes/:sceneId/video', asyncRoute(async (req, res) =
   return sendProjectVideoStream(req, res, asset);
 }));
 
-app.get('/api/projects/:id/videos', asyncRoute(async (req, res) => {
-  const db = await loadDb();
-  if (!db.projects.some((item) => item.id === req.params.id)) {
-    return res.status(404).json({ error: 'Projekt nicht gefunden.' });
+// Read the existing model-run journal. Legacy archive confirmation may read
+// the exact saved provider file once to backfill missing byte evidence.
+app.get('/api/projects/:id/role-jobs', asyncRoute(async (req,res)=>{
+  res.set('Cache-Control','no-store');
+  const principal=getZeroPrincipal(res.locals);
+  if(!principal)return res.status(401).json({error:'Anmeldung erforderlich.'});
+  if(!process.env.DATABASE_URL)return res.status(503).json({error:'Dauerhaftes Qwen-Journal benötigt PostgreSQL.'});
+  try{return res.json(await listDirectorRoleRuns(await loadDb(),principal.id,req.params.id));}
+  catch(error){if(error instanceof DirectorClipConflict)return res.status(error.status).json({error:error.message});throw error;}
+}));
+app.get('/api/projects/:id/clip-jobs', asyncRoute(async (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  const principal = getZeroPrincipal(res.locals);
+  if (!principal) return res.status(401).json({ error: 'Anmeldung erforderlich.' });
+  if (!process.env.DATABASE_URL) return res.status(503).json({ error: 'Dauerhaftes Videojournal benötigt PostgreSQL.' });
+  try { return res.json(listDirectorClipRuns(await loadDb(), principal.id, req.params.id)); }
+  catch (error) { if (error instanceof DirectorClipConflict) return res.status(error.status).json({ error: error.message }); throw error; }
+}));
+app.post('/api/projects/:id/scenes/:sceneId/clip-job/archive', asyncRoute(async (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  const principal = getZeroPrincipal(res.locals);
+  if (!principal) return res.status(401).json({ error: 'Anmeldung erforderlich.' });
+  if (!process.env.DATABASE_URL) return res.status(503).json({ error: 'Dauerhaftes Videojournal benötigt PostgreSQL.' });
+  const controller = new AbortController();
+  req.once('aborted', () => controller.abort());
+  res.once('close', () => { if (!res.writableEnded) controller.abort(); });
+  try {
+    return res.json(await confirmDirectorClipArchive(principal.id, { ...req.body, projectId: req.params.id, sceneId: req.params.sceneId }, {
+      load: loadDb, save: saveDb, isConflict: error => error instanceof PersistentStateConflictError,
+      now: () => new Date().toISOString(),
+      signal: controller.signal, recoverProviderFile: input => proxyZeroGpuProviderRequest(input, fetch, process.env, controller.signal),
+      readArchive: async (id, projectId) => {
+        const store = getProjectVideoAssetStore();
+        // Bound memory before reading the existing binary archive.
+        const matches = (await store.list(projectId, createZeroPrincipalHash())).filter(asset => asset.id === id);
+        if (matches.length !== 1 || matches[0].sizeBytes > 20 * 1024 * 1024) return null;
+        return store.get(id, projectId, createZeroPrincipalHash());
+      },
+    }));
+  } catch (error) {
+    if (controller.signal.aborted) return;
+    if (error instanceof DirectorClipConflict || error instanceof ZeroGpuProxyError) return res.status(error.status).json({ error: error.message });
+    throw error;
   }
+}));
+
+app.get('/api/projects/:id/videos', asyncRoute(async (req, res) => {
+  const principal = getZeroPrincipal(res.locals);
+  if (!principal) return res.status(401).json({ error: 'Anmeldung erforderlich.' });
+  const db = await loadDb();
+  const project = resolveOwnedProject(db.projects, principal, req.params.id);
+  if (!project) return res.status(404).json({ error: 'Projekt nicht gefunden.' });
+  // Use the existing authenticated archive response instead of downloading all
+  // project media for every new clip. This is an observed revision, not a lock.
+  const projectRevision = { id: project.id, ownerId: project.ownerId, version: project.version, updatedAt: project.updatedAt };
   const assets = await getProjectVideoAssetStore().list(req.params.id, createZeroPrincipalHash());
-  return res.json({ assets, retention: 'manual-delete', maxClipBytes: MAX_PROJECT_VIDEO_BYTES, maxProjectBytes: MAX_PROJECT_VIDEO_STORAGE_BYTES, maxProjectClips: MAX_PROJECT_VIDEO_COUNT });
+  return res.json({ assets, projectRevision, retention: 'manual-delete', maxClipBytes: MAX_PROJECT_VIDEO_BYTES, maxProjectBytes: MAX_PROJECT_VIDEO_STORAGE_BYTES, maxProjectClips: MAX_PROJECT_VIDEO_COUNT });
 }));
 
 app.get('/api/projects/:id/videos/:assetId', asyncRoute(async (req, res) => {
@@ -3734,9 +3842,19 @@ app.put(
     if (productionSignature !== undefined && (jobId || !/^[a-f0-9]{64}$/.test(productionSignature))) {
       return res.status(400).json({ error: 'Ungültige Produktionssignatur für den Szenenclip.' });
     }
+    const repairSha256 = req.get('X-Zero-Repair-Sha256');
+    if (repairSha256 !== undefined && (!productionSignature || !/^[a-f0-9]{64}$/.test(repairSha256))) {
+      return res.status(400).json({ error: 'Ungültiger Archiv-Reparaturnachweis.' });
+    }
     const source = req.get('X-Zero-Video-Source');
     if (source !== undefined && source !== 'ltx' && source !== 'import') {
       return res.status(400).json({ error: 'Ungültige Quelle für den Szenenclip.' });
+    }
+    if (productionSignature) {
+      const principal = getZeroPrincipal(res.locals);
+      if (!principal) return res.status(401).json({ error: 'Anmeldung erforderlich.' });
+      try { assertDirectorClipArchiveBytes(db, principal.id, req.params.id, req.params.sceneId, productionSignature, req.body, contentType); }
+      catch (error) { if (error instanceof DirectorClipConflict) return res.status(error.status).json({ error: error.message }); throw error; }
     }
     const check = await checkProjectVideoDuration(req.body, contentType, productionSignature ? 'ltx' : source ?? 'scene');
     if (check.status !== 'valid') return rejectProjectVideo(res, check.status);
@@ -3747,10 +3865,16 @@ app.put(
         principalHash: createZeroPrincipalHash(),
         jobId,
         productionSignature,
+        repairSha256,
         contentType: contentType as 'video/mp4' | 'video/webm',
         payload: req.body,
         isProjectActive: async () => {
           const latest = await readPersistentState<ZeroDatabase>();
+          if (productionSignature && latest) {
+            const principal = getZeroPrincipal(res.locals);
+            if (!principal) return false;
+            assertDirectorClipArchiveBytes(latest.payload, principal.id, req.params.id, req.params.sceneId, productionSignature, req.body, contentType);
+          }
           return Boolean(latest?.payload.projects.some((item) => item.id === req.params.id &&
             item.scenes.some((scene) => scene.id === req.params.sceneId)));
         },
@@ -3761,7 +3885,9 @@ app.put(
       }
       return res.json({ ok: true, serverPersisted: true, asset });
     } catch (error) {
+      if (error instanceof DirectorClipConflict) return res.status(error.status).json({ error: error.message });
       if (error instanceof ProjectVideoProjectNotFoundError) return res.status(404).json({ error: 'Projekt nicht gefunden.' });
+      if (error instanceof ProjectVideoIntegrityConflictError) return res.status(409).json({ error: error.message });
       if (error instanceof ProjectVideoLimitError) return res.status(413).json({ error: error.message });
       if (error instanceof Error && /Invalid|Wan job/.test(error.message)) return res.status(400).json({ error: error.message });
       throw error;
@@ -3842,6 +3968,16 @@ app.post('/api/projects/:id/assets', asyncRoute(async (req, res) => {
       maxBytes: MAX_PROJECT_ASSET_METADATA_BYTES,
     });
   }
+  if(req.body?.directorRole!==undefined){
+    const principal=getZeroPrincipal(res.locals);
+    if(!principal)return res.status(401).json({error:'Anmeldung erforderlich.'});
+    if(!process.env.DATABASE_URL)return res.status(503).json({error:'Dauerhaftes Qwen-Archiv benötigt PostgreSQL.'});
+    if(req.body.directorRole?.projectId!==project.id)return res.status(409).json({error:'Rollenarchiv gehört nicht zum Projekt.'});
+    try{
+      const existing=await completeDirectorRoleAsset(db,principal.id,req.body.directorRole,asset,new Date().toISOString());
+      if(existing)return res.json({asset:existing,project});
+    }catch(error){if(error instanceof DirectorClipConflict)return res.status(error.status).json({error:error.message});throw error;}
+  }
   project.assets.unshift(asset);
   project.updatedAt = new Date().toISOString();
   await saveDb(db);
@@ -3868,9 +4004,9 @@ app.delete('/api/projects/:id', asyncRoute(async (req, res) => {
       );
     }
     db.projects = remainingProjects;
-    const removedCharacterIds = new Set(removedCharacters.map((character) => character.id));
-    db.characters = db.characters.filter((character) => !removedCharacterIds.has(character.id));
-    db.memories = removeDeletedCharacterMemories(db.memories, removedCharacters, db.characters, req.params.id);
+    const removedCast = new Set(removedCharacters);
+    db.characters = db.characters.filter((character) => !removedCast.has(character));
+    db.memories = removeDeletedCharacterMemories(db.memories, removedCharacters, db.characters, req.params.id, principal.id);
     deletedCharacterCount = removedCharacters.length;
     await saveDb(db);
   }
@@ -3913,11 +4049,16 @@ app.delete('/api/projects/:id', asyncRoute(async (req, res) => {
 
 // === ZERO CHARACTER ENGINE ===
 app.get('/api/characters', asyncRoute(async (_req, res) => {
+  const principal = getZeroPrincipal(res.locals);
+  if (!principal) return res.status(401).json({ error: 'Anmeldung erforderlich.' });
   const db = await loadDb();
-  res.json({ characters: db.characters });
+  res.setHeader('Cache-Control', 'no-store');
+  res.json({ characters: ownedCharacters(db.characters, principal.id) });
 }));
 
 app.post('/api/characters', asyncRoute(async (req, res) => {
+  const principal = getZeroPrincipal(res.locals);
+  if (!principal) return res.status(401).json({ error: 'Anmeldung erforderlich.' });
   const db = await loadDb();
   const now = new Date().toISOString();
   const name = String(req.body?.name ?? '').trim();
@@ -3944,7 +4085,8 @@ app.post('/api/characters', asyncRoute(async (req, res) => {
   }
 
   const char: CharacterProfile = {
-    id: `char-${Date.now()}`,
+    id: `char-${randomUUID()}`,
+    ownerId: principal.id,
     name,
     role: String(req.body?.role ?? 'Hauptfigur'),
     age: String(req.body?.age ?? '30'),
@@ -3961,7 +4103,8 @@ app.post('/api/characters', asyncRoute(async (req, res) => {
 
   db.characters.unshift(char);
   db.memories.unshift({
-    id: `mem-${Date.now()}`,
+    id: `mem-${randomUUID()}`,
+    ownerId: principal.id,
     type: 'character',
     title: `Charakterprofil: ${char.name}`,
     content: `${char.role} — ${char.consistencyPrompt}`,
@@ -3977,16 +4120,14 @@ app.post('/api/characters', asyncRoute(async (req, res) => {
 app.delete('/api/characters/:id', asyncRoute(async (req, res) => {
   const principal = getZeroPrincipal(res.locals);
   if (!principal) return res.status(401).json({ error: 'Anmeldung erforderlich.' });
-  // Character profiles are currently global, not user-owned.
-  if (principal.role !== 'admin') return res.status(403).json({ error: 'Nur die Studioverwaltung darf globale Figuren löschen.' });
   const db = await loadDb();
-  const character = db.characters.find((item) => item.id === req.params.id);
+  const character = ownedCharacters(db.characters, principal.id).find((item) => item.id === req.params.id);
   if (!character) return res.status(404).json({ error: 'Figur nicht gefunden.' });
   if (characterUsedByAnyProject(character, db.projects)) {
     return res.status(409).json({ error: 'Die Figur wird noch in einem Projekt verwendet. Entferne zuerst das Projekt oder seine Figuren-Verknüpfungen.' });
   }
-  db.characters = db.characters.filter((item) => item.id !== character.id);
-  db.memories = removeDeletedCharacterMemories(db.memories, [character], db.characters);
+  db.characters = db.characters.filter((item) => item !== character);
+  db.memories = removeDeletedCharacterMemories(db.memories, [character], db.characters, undefined, principal.id);
   await saveDb(db);
   res.json({ ok: true, characterId: character.id });
 }));
@@ -4177,6 +4318,7 @@ app.get('/api/automation', asyncRoute(async (_req, res) => {
   res.set('Cache-Control', 'no-store');
   const researchScopes = new Map<string, ProjectResearchScope | undefined>();
   res.json({ runs: runs.map(run => {
+    if (isModelJob(run)) return presentModelJob(run, resolveOwnedProject(db.projects, principal, run.execution!.projectId));
     if (run.execution?.kind === 'project-research-batch-v1') {
       const projectId = run.execution.projectId;
       if (run.status === 'abgeschlossen' && !researchScopes.has(projectId)) {
@@ -4185,10 +4327,20 @@ app.get('/api/automation', asyncRoute(async (_req, res) => {
       }
       return presentResearchBatch(run, researchScopes.get(projectId));
     }
+    if (run.execution?.kind === 'project-research-v1') {
+      return presentProjectResearch(run, currentProjectResearchArtifact(run,
+        resolveOwnedProject(db.projects, principal, run.execution.projectId), db.projects, db.memories, principal.id));
+    }
+    if (isCreativeDeliveryKind(run.execution?.kind)) {
+      return presentStudioCreative(run, resolveOwnedProject(db.projects, principal, run.execution.projectId));
+    }
+    if (run.execution?.kind === 'studio-score-v1') {
+      return presentStudioScore(run, resolveOwnedProject(db.projects, principal, run.execution.projectId));
+    }
     if (run.execution?.kind === 'studio-assets-v1') {
       return presentStudioAssets(run, resolveOwnedProject(db.projects, principal, run.execution.projectId));
     }
-    if (run.execution?.kind === 'scene-sfx-v1' && run.execution.recoveryVersion !== undefined) {
+    if (run.execution?.kind === 'scene-sfx-v1') {
       return presentAdaptiveSceneSound(run, resolveOwnedProject(db.projects, principal, run.execution.projectId));
     }
     if (!run.execution || !run.steps.some(step => step.artifact?.format === 'txt')) return run;
@@ -4241,12 +4393,30 @@ app.post('/api/automation/:id/control', asyncRoute(async (req, res) => {
   res.status(action === 'cancel' ? 200 : 202).json({ runId: controlled.runId, tasks: listStudioWorkspaceTasks(db, principal.id) });
 }));
 
-app.get('/api/automation/deliveries', asyncRoute(async (_req, res) => {
+// Explicit journal check, no provider dispatch and no automatic retry.
+app.post('/api/automation/:id/reconcile-model', asyncRoute(async (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  const principal = getZeroPrincipal(res.locals);
+  if (!principal) return res.status(401).json({ error: 'Anmeldung erforderlich.' });
+  if (!process.env.DATABASE_URL) return res.status(503).json({ error: 'Providerjournal nicht verfügbar.' });
+  const result = await reconcilePersistentStudioModel<Awaited<ReturnType<typeof loadDb>>>(principal.id, req.params.id, {
+    load: loadDb, save: saveDb, isConflict: error => error instanceof PersistentStateConflictError,
+    lookup: (input, modelId, ownerId, runId) => modelId === GEMINI_CAST_TTS_MODEL
+      ? readStudioGeminiSpeechJournal(input, modelId, ownerId, runId, (sql, values) => getPostgresPool().query<{ status: unknown }>(sql, values))
+      : readStudioCloudflareJournal(input, modelId, ownerId, runId,
+        process.env.CLOUDFLARE_ACCOUNT_ID, (sql, values) => getPostgresPool().query<{ status: unknown }>(sql, values)),
+    now: () => new Date().toISOString(),
+  }, req.body?.historical === true);
+  if ('error' in result) return res.status(result.status).json({ error: result.error });
+  res.status(result.status).json({ journal: result.journal, tasks: listStudioWorkspaceTasks(result.state, principal.id) });
+}));
+
+app.get('/api/automation/deliveries', asyncRoute(async (req, res) => {
   res.set('Cache-Control', 'no-store');
   const principal = getZeroPrincipal(res.locals);
   if (!principal) return res.status(401).json({ error: 'Anmeldung erforderlich.' });
   const db = await loadDb();
-  res.json({ deliveries: listVerifiedStudioDeliveries(db, principal.id) });
+  res.json({ deliveries: listVerifiedStudioDeliveries(db, principal.id, req.query.historical === '1') });
 }));
 
 app.get('/api/automation/:id/delivery', asyncRoute(async (req, res) => {
@@ -4254,14 +4424,45 @@ app.get('/api/automation/:id/delivery', asyncRoute(async (req, res) => {
   const principal = getZeroPrincipal(res.locals);
   if (!principal) return res.status(401).json({ error: 'Anmeldung erforderlich.' });
   const db = await loadDb();
-  const run = db.automationRuns.find(item => item.id === req.params.id && item.execution?.ownerId === principal.id);
-  const project = run?.execution && resolveOwnedProject(db.projects, principal, run.execution.projectId);
+  const matches = db.automationRuns.filter(item => item.id === req.params.id);
+  const run = matches.length === 1 && matches[0].execution?.ownerId === principal.id ? matches[0] : undefined;
+  const sources = run?.execution ? db.projects.filter(item => item.id === run.execution!.projectId) : [];
+  const project = sources.length === 1 ? resolveOwnedProject(sources, principal, sources[0].id) : undefined;
   if (!run?.execution || !project) return res.status(404).json({ error: 'Produktionsresultat nicht gefunden.' });
   const scope = run.execution.kind === 'project-research-batch-v1'
     ? projectResearchScope(project, db.projects, db.memories, principal.id) : undefined;
-  const delivery = verifiedStudioDelivery(run, project, principal.id, scope);
+  const delivery = verifiedStudioDelivery(run, project, principal.id, scope, req.query.historical === '1');
   if (!delivery) return res.status(409).json({ error: 'Resultat ist nicht mehr vollständig bestätigt. Bitte aktualisieren.' });
   res.json({ delivery });
+}));
+
+// Explicitly copy verified WAV/JPEG bytes into an owned project. No client
+// supplied media bytes, external model, or mutation of the source run.
+app.post(['/api/automation/:id/accept-audio', '/api/automation/:id/accept-image'], asyncRoute(async (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  const principal = getZeroPrincipal(res.locals);
+  if (!principal) return res.status(401).json({ error: 'Anmeldung erforderlich.' });
+  if (!process.env.DATABASE_URL) return res.status(503).json({ error: 'Dauerhafte Medienübernahme benötigt PostgreSQL.' });
+  const result = await commitStudioDeliveryMedia(principal.id, req.params.id, req.body, /\/accept-image\/?$/u.test(req.path) ? 'jpg' : 'wav', {
+    load: loadDb, save: saveDb, isConflict: error => error instanceof PersistentStateConflictError,
+    assetId: () => `asset-${randomUUID()}`, now: () => new Date().toISOString(),
+  });
+  if ('error' in result) return res.status(result.status).json({ error: result.error });
+  return res.status(result.status).json({ asset: result.asset, project: result.project, reused: result.reused, archived: result.archived === true });
+}));
+
+// A single CAS transaction for multiple explicitly selected verified results.
+app.post('/api/automation/accept-media-batch', asyncRoute(async (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  const principal = getZeroPrincipal(res.locals);
+  if (!principal) return res.status(401).json({ error: 'Anmeldung erforderlich.' });
+  if (!process.env.DATABASE_URL) return res.status(503).json({ error: 'Dauerhafte Medienübernahme benötigt PostgreSQL.' });
+  const result = await commitStudioDeliveryBatch(principal.id, req.body, {
+    load: loadDb, save: saveDb, isConflict: error => error instanceof PersistentStateConflictError,
+    assetId: () => `asset-${randomUUID()}`, now: () => new Date().toISOString(),
+  });
+  if ('error' in result) return res.status(result.status).json({ error: result.error });
+  return res.status(result.status).json({ project: result.project, archived: result.archived, items: result.items });
 }));
 
 app.get('/api/automation/:id/knowledge-report', asyncRoute(async (req, res) => {
@@ -4280,10 +4481,8 @@ app.get('/api/automation/:id/knowledge-report', asyncRoute(async (req, res) => {
     res.set('Cache-Control', 'no-store');
     return res.json({ artifact });
   }
-  const visible = new Map(projectKnowledge(db.memories, db.projects, principal.id, run.execution.projectId)
-    .map(entry => [entry.id, knowledgeVersion(entry)]));
-  const artifact = run.steps.find(step => step.id === 'research')?.artifact;
-  if (!artifact || !isCurrentKnowledgeReport(artifact, visible)) {
+  const artifact = currentProjectResearchArtifact(run, project, db.projects, db.memories, principal.id);
+  if (!artifact) {
     return res.status(409).json({ error: 'Quellen geändert oder widerrufen. Neue Projektrecherche erforderlich.' });
   }
   res.set('Cache-Control', 'no-store');
@@ -4294,6 +4493,47 @@ app.post('/api/automation/project-review', asyncRoute(async (req, res) => {
   const principal = getZeroPrincipal(res.locals);
   if (!principal) return res.status(401).json({ error: 'Anmeldung erforderlich.' });
   if (!process.env.DATABASE_URL) return res.status(503).json({ error: 'Dauerhafte Projektprüfung benötigt die vorhandene PostgreSQL-Persistenz.' });
+  if (req.body?.workflow === 'studio-model-v1') {
+    res.set('Cache-Control', 'no-store');
+    if (req.body.sharedKnowledge !== undefined || req.body.adaptive !== undefined) return res.status(400).json({ error: 'Modellaufträge teilen ausschließlich ausdrücklich ausgewählte Eingaben.' });
+    const adapters = createStudioModelAdapters<Awaited<ReturnType<typeof loadDb>>>({ cloudReady: () => isCloudflareWorkersAiConfigured() && isCloudflareWorkersAiAllowed(), openStatus: getOpenCodeStatus, cloudText: generateCloudflareText, cloudVision: analyzeCloudflareImage, cloudImage: generateCloudflareImage, openText: generateOpenCodeText,
+      speechReady: () => {
+        try {
+          assertZeroCostProviderAllowed({ provider: 'google-gemini-free', modelId: GEMINI_CAST_TTS_MODEL, studio: 'ZERO AUDIO', action: 'GEMINI_TTS' }, process.env);
+          return Boolean(process.env.DATABASE_URL && process.env.GEMINI_API_KEY?.trim()) && process.env.ZERO_COST_RESOURCE_GUARD_ENABLED === 'true' && process.env.ZERO_COST_RESOURCE_GUARD_FREE_ONLY_CONFIRMED === 'true';
+        } catch { return false; }
+      },
+      geminiSpeech: async (database, { text, voice, style }) => {
+        try {
+          return await synthesizeGeminiSpeech(GEMINI_CAST_TTS_MODEL, text, voice, style, async () => {
+            // Commit the existing global quota reservation before inference.
+            // A CAS conflict stops dispatch; never re-run the provider.
+            await reserveZeroBudgetModelAllowed(GEMINI_CAST_TTS_MODEL, 'AUDIO_TTS', database);
+            await saveDb(database);
+          });
+        } catch (error) {
+          // Match the existing TTS route's durable daily-exhaustion lock.
+          // Temporary rate limits and ambiguous transport errors are not proof.
+          if (isQuotaExhaustionError(error)) {
+            try {
+              const fresh = await loadDb();
+              await markGeminiQuotaExhausted(GEMINI_CAST_TTS_MODEL, fresh);
+              await saveDb(fresh);
+            } catch { console.error('[ZERO STUDIO] Sprachkontingentstatus konnte nicht gespeichert werden.'); }
+          }
+          throw error;
+        }
+      },
+    });
+    const result = await executePersistentStudioModel<Awaited<ReturnType<typeof loadDb>>>({ ownerId: principal.id, projectId: req.body.projectId,
+      projectVersion: req.body.projectVersion, projectUpdatedAt: req.body.projectUpdatedAt, query: req.body.query, confirmed: req.body.confirmedModel }, {
+      load: loadDb, save: saveDb, isConflict: error => error instanceof PersistentStateConflictError,
+      select: adapters.select, invoke: (db, input, modelId, runId) => adapters.invoke(db, input, modelId, principal.id, runId),
+      now: () => new Date().toISOString(),
+    });
+    if ('error' in result) return res.status(result.status).json({ error: result.error });
+    return res.status(result.status).json({ run: presentModelJob(result.run, result.project) });
+  }
   const attempts = 4;
   for (let attempt = 0; attempt < attempts; attempt++) {
     const db = await loadDb();
@@ -4306,17 +4546,18 @@ app.post('/api/automation/project-review', asyncRoute(async (req, res) => {
     if (!isStudioWorkflowKind(kind)) return res.status(400).json({ error: 'Studioablauf ist unbekannt.' });
     const adaptive = req.body?.adaptive;
     const batch = kind === 'project-research-batch-v1';
-    if (adaptive !== undefined && ((!batch && kind !== 'scene-sfx-v1' && kind !== 'studio-assets-v1') || typeof adaptive !== 'boolean')) {
-      return res.status(400).json({ error: 'Die adaptive Strategie ist nur für Szenengeräusche, Produktionspakete und kombinierte Recherche wählbar.' });
+    const creativeJob = isCreativeDeliveryKind(kind);
+    if (adaptive !== undefined && ((!batch && !creativeJob && kind !== 'scene-sfx-v1' && kind !== 'studio-assets-v1' && kind !== 'studio-score-v1') || typeof adaptive !== 'boolean')) {
+      return res.status(400).json({ error: 'Die adaptive Strategie ist nur für Szenengeräusche, Musikmotive, Produktionspakete, Text-Arbeitskopien, Archivbilder und kombinierte Recherche wählbar.' });
     }
-    const query = batch ? projectResearchBatchQuery(req.body?.query) : projectResearchQuery(req.body?.query);
+    const query = creativeJob ? projectCreativeCommand(kind, req.body?.query) : batch ? projectResearchBatchQuery(req.body?.query) : projectResearchQuery(req.body?.query);
     const requiresQuery = batch || kind === 'project-research-v1';
-    if ((requiresQuery && !query) || (!requiresQuery && req.body?.query !== undefined)) {
-      return res.status(400).json({ error: batch ? 'Kombinierte Recherche benötigt 1–4 verschiedene Suchbegriffe mit jeweils höchstens 200 Zeichen.'
+    if (((requiresQuery || creativeJob) && !query) || (!requiresQuery && !creativeJob && req.body?.query !== undefined)) {
+      return res.status(400).json({ error: creativeJob ? 'Ein unterstützter lokaler Textbefehl oder ein ausdrücklich gewähltes Archivbild ist erforderlich.' : batch ? 'Kombinierte Recherche benötigt 1–4 verschiedene Suchbegriffe mit jeweils höchstens 200 Zeichen.'
         : 'Die lokale Projektrecherche benötigt einen Suchbegriff mit höchstens 200 Zeichen.' });
     }
-    const researchScope = batch ? projectResearchScope(project, db.projects, db.memories, principal.id) : undefined;
-    if (batch && !researchScope) {
+    const researchScope = requiresQuery ? projectResearchScope(project, db.projects, db.memories, principal.id) : undefined;
+    if (requiresQuery && !researchScope) {
       return res.status(409).json({ error: 'Freigegebener Wissensbestand ist ungültig oder überschreitet die lokale Recherchegrenze.' });
     }
     const grant = req.body?.sharedKnowledge;
@@ -4334,6 +4575,7 @@ app.post('/api/automation/project-review', asyncRoute(async (req, res) => {
     }
     const run = prepareProjectReview(db.automationRuns, project, principal.id, `review-${randomUUID()}`,
       new Date().toISOString(), kind, sharedProject, query, adaptive !== false, researchScope);
+    if (!run && creativeJob) return res.status(409).json({ error: 'Kreativquellen sind ungültig, zu groß oder die Auftragswarteschlange ist voll.' });
     if (!run) return res.status(429).json({ error: 'Die Warteschlange für Studioaufträge ist voll.' });
     if (!db.automationRuns.includes(run)) {
       db.automationRuns = appendAutomationRun(db.automationRuns, run);
@@ -4348,7 +4590,7 @@ app.post('/api/automation/project-review', asyncRoute(async (req, res) => {
     }
     if (isPendingProjectReview(run)) wakeProjectReviews();
     res.set('Cache-Control', 'no-store');
-    return res.status(202).json({ run: presentResearchBatch(presentStudioAssets(presentAdaptiveSceneSound(run, project), project), researchScope) });
+    return res.status(202).json({ run: presentProjectResearch(presentResearchBatch(presentStudioAssets(presentAdaptiveSceneSound(presentStudioScore(presentStudioCreative(run, project), project), project), project), researchScope)) });
   }
 }));
 
@@ -4364,14 +4606,15 @@ app.post('/api/automation/:id/cancel', asyncRoute(async (req, res) => {
     return res.status(404).json({ error: 'Lauf nicht gefunden.' });
   }
   res.set('Cache-Control', 'no-store');
-  if (run.status === 'abgebrochen') return res.json({ run: presentResearchBatch(presentStudioAssets(presentAdaptiveSceneSound(run, undefined), undefined)) });
+  if (isModelJob(run)) return res.status(409).json({ error: 'Modellauftrag kann nicht sicher beim Provider abgebrochen oder erneut gestartet werden.' });
+  if (run.status === 'abgebrochen') return res.json({ run: presentProjectResearch(presentResearchBatch(presentStudioAssets(presentAdaptiveSceneSound(presentStudioScore(presentStudioCreative(run)), undefined), undefined))) });
   const scope = run.execution.kind === 'project-research-batch-v1'
     ? projectResearchScope(project, db.projects, db.memories, principal.id) : undefined;
   const cancelled = cancelStudioRun(run, principal.id, new Date().toISOString(), scope);
   if (!cancelled) return res.status(409).json({ error: 'Der Lauf ist bereits abgeschlossen.' });
   db.automationRuns = db.automationRuns.map(item => item === run ? cancelled : item);
   await saveDb(db);
-  res.json({ run: presentResearchBatch(presentStudioAssets(presentAdaptiveSceneSound(cancelled, undefined), undefined)) });
+  res.json({ run: presentProjectResearch(presentResearchBatch(presentStudioAssets(presentAdaptiveSceneSound(presentStudioScore(presentStudioCreative(cancelled)), undefined), undefined))) });
 }));
 
 app.post('/api/automation/run', asyncRoute(async (req, res) => {

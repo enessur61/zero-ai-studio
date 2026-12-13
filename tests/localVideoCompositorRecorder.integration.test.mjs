@@ -18,6 +18,23 @@ try {
   assert.equal(result.audioPlaybackVerified, false, 'a decoded video never implies audible AAC output');
   assert.equal(result.audioTrackMetadataVerified, false, 'WebM audio is not claimed as MP4 sample-table verified');
 
+  // The actual renderer uses the same verified source bytes for the decoder
+  // and manifest. Changed music at an exact-rebuild boundary cannot record.
+  const pinned = await harness.render('success', false, {
+    audioProvenanceProjectId: 'audio-proof-project', audioUrl: 'data:audio/wav;base64,AAECAwQ=',
+  });
+  const pinnedResult = await pinned.promise;
+  assert.deepEqual(pinnedResult.sourceAudioProvenance?.music, {
+    sha256: '08bb5e5d6eaac1049ede0893d30ed022b1a4d9b5b48db414871f51c9cb35283d', sizeBytes: 5,
+  });
+  const beforeChangedMusic = harness.createdObjectUrls;
+  const changedMusic = await harness.render('success', false, {
+    audioProvenanceProjectId: 'audio-proof-project', audioUrl: 'data:audio/wav;base64,AAECAwU=',
+    expectedSourceAudio: pinnedResult.sourceAudioProvenance,
+  });
+  await assert.rejects(changedMusic.promise, /Tonspur.*Neuauftrag/);
+  assert.equal(harness.createdObjectUrls, beforeChangedMusic);
+
   harness.supportsMp4 = true;
   harness.recordedContainer = 'mp4';
   try {

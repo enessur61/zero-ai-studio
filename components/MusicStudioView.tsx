@@ -1,4 +1,6 @@
-import { ShareLocalArtifact } from '../src/zero/workspace/StudioFusion.tsx';
+import { PersistentStudioOrder } from '../src/zero/workspace/PersistentStudioOrder.tsx';
+import type { LocalArtifact } from '../src/zero/studio/localArtifactShelf.ts';
+import { LocalArtifactPicker, ShareLocalArtifact } from '../src/zero/workspace/StudioFusion.tsx';
 import { StudioOperationLease } from '../src/zero/kernel/studioOperationLease.ts';
 import type { StudioTask } from '../lib/studioSession.ts';
 import { useGoalHandoff, type GoalHandoff } from '../src/zero/workspace/useGoalHandoff.ts';
@@ -63,6 +65,9 @@ export function MusicStudioView({
   const [rendering, setRendering] = useState(false);
   const [trackUrl, setTrackUrl] = useState<string | null>(null);
   const [trackBlob, setTrackBlob] = useState<Blob>();
+  const [importedTrack, setImportedTrack] = useState<{ entry: LocalArtifact; url: string }>();
+  const importedUrlRef = useRef<string | null>(null);
+  const [importTargetId, setImportTargetId] = useState('');
   const [sfxBlob, setSfxBlob] = useState<Blob>();
   const [trackParams, setTrackParams] = useState<MusicParams | null>(null);
   const [draftStyle, setDraftStyle] = useState<LocalMusicStyle | null>(null);
@@ -113,8 +118,19 @@ export function MusicStudioView({
   useEffect(() => {
     onTaskChange?.(busy ? {
       state: 'running', label: savingMusic ? 'Soundtrack wird gespeichert' : composing ? 'Komposition wird vorbereitet' : renderingSfx ? 'Soundeffekt wird gerendert' : 'WAV wird lokal gerendert', percent: 0,
-    } : trackUrl || sfxUrl ? { state: 'ready', label: 'Audio im Music Studio verfügbar · bei Bedarf im Projekt speichern', percent: 100 } : null);
-  }, [onTaskChange, busy, savingMusic, composing, renderingSfx, trackUrl, sfxUrl]);
+    } : trackUrl || sfxUrl || importedTrack ? { state: 'ready', label: 'Audio im Music Studio verfügbar · bei Bedarf im Projekt speichern', percent: 100 } : null);
+  }, [onTaskChange, busy, savingMusic, composing, renderingSfx, trackUrl, sfxUrl, importedTrack]);
+
+  function acceptImportedAudio(entry: LocalArtifact) {
+    if (busy || entry.kind !== 'audio' || entry.blob.type !== 'audio/wav') return;
+    // The shelf owns verified immutable bytes; this studio owns a separate
+    // preview URL and never relabels it as a newly synthesized soundtrack.
+    const url = URL.createObjectURL(entry.blob);
+    objectUrlLeaseRef.current.replace(importedUrlRef.current, url);
+    importedUrlRef.current = url;
+    setImportedTrack({ entry, url });
+    setImportTargetId('');
+  }
 
   async function renderTrack(token: AbortController, source: MusicParams, style?: LocalMusicStyle) {
     const operation = operationRef.current;
@@ -213,6 +229,26 @@ export function MusicStudioView({
           Rechtefreie Thriller-, Atmosphären- & Spannungsmusik + Soundeffekte über lokale Web-Audio-Synthese (100% lizenzfrei · 0 €)
         </p>
       </div>
+
+      {visible && <PersistentStudioOrder projects={projects} modes={['score','sfx']} disabled={busy} />}
+
+      <section className="zero-surface space-y-2 p-3" aria-label="Vorhandene Studio-WAVs">
+        <h2 className="text-sm font-semibold text-slate-200">Vorhandene Studio-WAV übernehmen</h2>
+        <LocalArtifactPicker kind="audio" disabled={busy} onSelect={acceptImportedAudio} />
+        {importedTrack && <div className="space-y-2">
+          <p className="break-words text-xs text-slate-300">{importedTrack.entry.name} · {importedTrack.entry.detail}{importedTrack.entry.deliveryOrigin ? ` · Quellprojekt ${importedTrack.entry.deliveryOrigin.projectTitle} (v${importedTrack.entry.deliveryOrigin.projectVersion})` : ''}</p>
+          <audio src={importedTrack.url} controls className="w-full" />
+          <label className="block text-xs text-slate-300">Zielprojekt für Video Studio
+            <select className="zero-field min-h-[44px] w-full px-2" disabled={busy} value={projects.some(project => project.id === importTargetId) ? importTargetId : ''} onChange={event => setImportTargetId(event.target.value)}>
+              <option value="">Projekt auswählen</option>
+              {projects.map(project => <option key={project.id} value={project.id}>{project.title}</option>)}
+            </select>
+          </label>
+          <button type="button" className="zero-action min-h-[44px] rounded-lg border border-sky-400/40 px-3 text-xs text-sky-200" disabled={busy || !projects.some(project => project.id === importTargetId)} onClick={() => onUseInVideoStudio(importedTrack.url, importedTrack.entry.name, importTargetId)}>Original-WAV im Video Studio verwenden</button>
+          <button type="button" className="zero-action min-h-[44px] px-3 text-xs text-slate-400" onClick={() => { objectUrlLeaseRef.current.release(importedUrlRef.current); importedUrlRef.current = null; setImportedTrack(undefined); }}>Vorschau schließen</button>
+        </div>}
+        <p className="text-xs text-slate-400">Lokale Kopie aus der Medienablage; kein neuer Renderauftrag. Dauerhafte Übernahme bestätigter Produktionsresultate über das Task Center.</p>
+      </section>
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 sm:gap-6">
         <form

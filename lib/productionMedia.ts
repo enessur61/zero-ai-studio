@@ -39,7 +39,8 @@ export function assignMatchingProjectMedia<T extends ProductionMediaScene>(scene
 /** Unique stored music can be proposed, but an explicit selection (including silence) wins. */
 export function suggestProjectMusic(assets: readonly AssignableVoiceAsset[], currentUrl: string, explicitSelection: boolean): string | undefined {
   if (currentUrl || explicitSelection) return undefined;
-  const urls = new Set(assets.filter(a => a.type === 'music' && a.url && !a.url.startsWith('blob:')).map(a => a.url));
+  const foreignUrls = new Set(assets.filter(a => a.type !== 'music').map(a => a.url));
+  const urls = new Set(assets.filter(a => a.type === 'music' && a.url && !a.url.startsWith('blob:') && !foreignUrls.has(a.url)).map(a => a.url));
   return urls.size === 1 ? [...urls][0] : undefined;
 }
 

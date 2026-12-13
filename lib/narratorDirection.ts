@@ -167,3 +167,12 @@ export function actorMotionDirection(direction?: NarratorDirection): string | un
     default: return undefined;
   }
 }
+
+/** Keep older provider reservation identities reproducible. Only a new draft
+ * which opted into this contract may send its authored performance instead
+ * of the historically inferred direction. No archived job is re-keyed. */
+export function roleSynthesisDirection(version: unknown, authored: NarratorDirection | undefined, inferred: NarratorDirection | undefined): NarratorDirection | undefined {
+  if (version !== 1) return inferred;
+  if (authored !== undefined && !isNarratorDirection(authored)) throw new Error('Ungültige Rollenregie.');
+  return authored ?? inferred;
+}

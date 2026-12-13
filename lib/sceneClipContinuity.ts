@@ -1,4 +1,4 @@
-import { acquireProjectVideoDecodeSource } from './projectVideoDecodeSource.ts';
+import { acquireProjectVideoDecodeSource, type ClipByteIdentity } from './projectVideoDecodeSource.ts';
 import { sameSceneFilmStyle, startsNewShot } from './filmStyleIntent.ts';
 
 export interface ContinuityScene {
@@ -68,9 +68,10 @@ export async function captureContinuationFrame(
   createCanvas = () => document.createElement('canvas'),
   cutDurationSec = Infinity,
   requireCoverage = false,
+  expected?: ClipByteIdentity,
 ): Promise<Blob> {
   signal?.throwIfAborted();
-  const source = await acquireProjectVideoDecodeSource(url, signal);
+  const source = await acquireProjectVideoDecodeSource(url, signal, undefined, expected);
   const deadline = AbortSignal.timeout(15000);
   const active = signal ? AbortSignal.any([signal, deadline]) : deadline;
   let video: HTMLVideoElement;

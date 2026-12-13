@@ -45,15 +45,15 @@ export function characterUsedByAnyProject(
   );
 }
 
-/** Cascade exclusively linked and auto-generated cast, never shared cast. */
+/** Cascade only cast with explicit project provenance and no surviving references. */
 export function charactersToRemoveWithProject(
   project: StudioProject,
   remainingProjects: readonly StudioProject[],
   characters: readonly CharacterProfile[],
 ): CharacterProfile[] {
-  const linked = projectReferencedCharacterIds(project);
   return characters.filter((character) =>
-    (linked.has(character.id) || character.sourceProjectId === project.id) &&
+    character.sourceProjectId === project.id &&
+    Boolean(project.ownerId) && character.ownerId === project.ownerId &&
     !characterUsedByAnyProject(character, remainingProjects)
   );
 }
@@ -64,22 +64,18 @@ export function removeDeletedCharacterMemories(
   removedCharacters: readonly CharacterProfile[],
   remainingCharacters: readonly CharacterProfile[],
   deletedProjectId?: string,
+  ownerId?: string,
 ): MemoryEntry[] {
+  // The original signature is retained for existing server callers.
+  const retainedIds = new Set(remainingCharacters.map(character => character.id));
   const removedIds = new Set(removedCharacters.map((character) => character.id));
   return memories.filter((memory) => {
+    if (!ownerId || memory.ownerId !== ownerId) return true;
+    if (memory.sharedProjectIds?.some(id => id !== deletedProjectId)) return true;
+    if (memory.sourceCharacterId && retainedIds.has(memory.sourceCharacterId)) return true;
     if (deletedProjectId && memory.projectId === deletedProjectId) return false;
     if (memory.sourceCharacterId && removedIds.has(memory.sourceCharacterId)) return false;
-    if (memory.type !== 'character' || memory.projectId) return true;
-    const legacy = removedCharacters.some((character) =>
-      memory.title === 'Charakterprofil: ' + character.name &&
-      memory.content === character.role + ' — ' + character.consistencyPrompt &&
-      memory.tags?.includes('charakter') &&
-      !remainingCharacters.some((other) =>
-        other.name === character.name &&
-        other.role === character.role &&
-        other.consistencyPrompt === character.consistencyPrompt
-      )
-    );
-    return !legacy;
+    // A similar name or description is not proof of provenance.
+    return true;
   });
 }

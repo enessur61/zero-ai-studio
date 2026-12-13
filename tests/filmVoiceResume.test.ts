@@ -189,3 +189,52 @@ test('valid cast timing and legacy absence retain durable preparation and resume
   assert.equal(resumed.voiceoversReady, 2);
   assert.deepEqual(resumed.work, { requested: 0, accepted: 0, reused: 0, stopped: false });
 });
+
+test('verified snapshot-backed archive replacement is checkpointed before later synthesis aborts', async () => {
+  const { applySnapshotBackedVoiceCheckpoint } = await import('../lib/voiceCheckpoint.ts');
+  const old = scene(1, bad), missing = scene(2);
+  const replacement = scene(1, wav);
+  const snapshots = [{ id: 'prior', version: 1, state: { scenes: [old] } }] as import('../src/types/zero.ts').ProjectSnapshot[];
+  const original = { ...project([old, missing]), version: 2, snapshots };
+  let durable = [...original.scenes];
+  const controller = new AbortController(), events: string[] = [];
+  await assert.rejects(prepareProductionVoiceovers(original, [replacement, missing], {
+    signal: controller.signal, validate: async () => true, requireVoiceover: true,
+    saveCheckpoint: async (_id, current) => {
+      events.push('save:' + current.id);
+      durable = durable.map(saved => saved.id === current.id ? applySnapshotBackedVoiceCheckpoint(original, saved, createVoiceCheckpoint(current), 'prior') : saved);
+      return true;
+    },
+    generate: async current => { events.push('generate:' + current.id); controller.abort(); return { audioDataUrl: wav, modelUsed: 'free voice' }; },
+    savePartialVoiceovers: async () => assert.fail('no stale partial save after abort'),
+  }), { name: 'AbortError' });
+  assert.deepEqual(events, ['save:s1', 'generate:s2']);
+  assert.equal(durable[0].audioDataUrl, wav);
+  assert.equal(snapshots[0].state!.scenes[0].audioDataUrl, bad);
+  const resumed = await prepareProductionVoiceovers({ ...original, scenes: durable, version: 3 }, durable, {
+    validate: async () => true, requireVoiceover: true,
+    generate: async current => { assert.equal(current.id, missing.id); return { audioDataUrl: wav, modelUsed: 'free voice' }; },
+  });
+  assert.equal(resumed.voiceoversReady, 2);
+});
+
+test('mismatched timeline or speaker identity is rejected before media reads or synthesis', async () => {
+  const a = scene(1), b = scene(2), original = project([a, b]);
+  for (const input of [[b, a], [a], [a, { ...b, narrationText: 'changed' }], [a, a]]) {
+    await assert.rejects(prepareProductionVoiceovers(original, input, {
+      validate: async () => assert.fail('no media read'), generate: async () => assert.fail('no synthesis'),
+      saveCheckpoint: async () => assert.fail('no write'),
+    }), /Szenen oder Sprecherzuordnung/);
+  }
+});
+
+test('same bytes with changed voice provenance require confirmed partial save', async () => {
+  const old = scene(1, wav), missing = scene(2), replacement = { ...old, voiceover: { ...old.voiceover!, modelId: 'new model' } };
+  let writes = 0;
+  await assert.rejects(prepareProductionVoiceovers(project([old, missing]), [replacement, missing], {
+    requireVoiceover: true, validate: async () => true,
+    generate: async () => { throw Error('provider offline'); },
+    savePartialVoiceovers: async (_id, scenes) => { writes++; assert.equal(scenes[0].voiceover?.modelId, 'new model'); },
+  }), /Fertige Aufnahmen sind gespeichert/);
+  assert.equal(writes, 1);
+});
