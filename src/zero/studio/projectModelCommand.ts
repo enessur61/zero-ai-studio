@@ -68,3 +68,32 @@ export function readPersistentStudioOrderAck(value: unknown, request: Persistent
       run.execution?.kind !== request.workflow || run.execution.projectId !== request.projectId || run.execution.projectVersion !== request.projectVersion || run.execution.projectUpdatedAt !== request.projectUpdatedAt) return;
   return { runId: run.id, status: run.status as 'geplant' | 'läuft' | 'abgeschlossen' | 'fehler' | 'abgebrochen' };
 }
+
+
+// A single explicitly confirmed selection in the existing delivery workflow.
+export const MAX_STUDIO_MEDIA_BATCH = 8;
+export type StudioMediaBatchItem = { runId: string; format: 'jpg' | 'wav'; sha256: string; roleTarget?: { sceneId: string; turnIndex: number } };
+export type StudioMediaBatchRequest = { confirmed: true; projectId: string; projectVersion: number; projectUpdatedAt: string; items: StudioMediaBatchItem[] };
+export type StudioMediaBatchSelection = { result: import('../../types/zero.ts').StudioDeliverySummary; roleTarget?: StudioMediaBatchItem['roleTarget'] };
+export function prepareStudioMediaBatch(project: OrderProject | undefined, selections: readonly StudioMediaBatchSelection[]): StudioMediaBatchRequest | undefined {
+  if (!project?.ownerId || !assetIdPattern.test(project.id) || !Number.isSafeInteger(project.version) || project.version < 1 || !Number.isFinite(Date.parse(project.updatedAt)) ||
+    selections.length < 2 || selections.length > MAX_STUDIO_MEDIA_BATCH) return;
+  const items: StudioMediaBatchItem[] = [];
+  const runs = new Set<string>(), roles = new Set<string>();
+  for (const {result, roleTarget} of selections) {
+    if (result.kind !== STUDIO_MODEL_KIND || !assetIdPattern.test(result.runId) || runs.has(result.runId) || result.files.length !== 1) return;
+    const file = result.files[0];
+    if ((file.format !== 'jpg' && file.format !== 'wav') || !/^[a-f0-9]{64}$/u.test(file.sha256) ||
+      !Number.isSafeInteger(file.byteLength) || file.byteLength < 1 || file.byteLength > MAX_STUDIO_MODEL_IMAGE_BYTES) return;
+    if (roleTarget) {
+      if (file.format !== 'wav' || !assetIdPattern.test(roleTarget.sceneId) || !Number.isSafeInteger(roleTarget.turnIndex) || roleTarget.turnIndex < 0) return;
+      const key = JSON.stringify([roleTarget.sceneId,roleTarget.turnIndex]);
+      if (roles.has(key)) return;
+      roles.add(key);
+    }
+    runs.add(result.runId);
+    items.push({runId:result.runId,format:file.format,sha256:file.sha256,...(roleTarget && {roleTarget:{sceneId:roleTarget.sceneId,turnIndex:roleTarget.turnIndex}})});
+  }
+  items.sort((a,b)=>a.runId<b.runId?-1:a.runId>b.runId?1:0);
+  return {confirmed:true,projectId:project.id,projectVersion:project.version,projectUpdatedAt:project.updatedAt,items};
+}

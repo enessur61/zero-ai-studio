@@ -1,16 +1,16 @@
 import { createHash } from 'node:crypto';
 import { readStudioCloudflareJournal, studioCloudflareJournalIdentity, readStudioGeminiSpeechJournal, studioGeminiSpeechJournalIdentity } from '../server/studioModelJournal.ts';
-import { adoptStudioDeliveryImage, adoptStudioDeliveryAudio, commitStudioDeliveryMedia, readArchivedStudioSceneImage } from '../server/studioDeliveryAsset.ts';
+import { adoptStudioDeliveryImage, adoptStudioDeliveryAudio, commitStudioDeliveryMedia, commitStudioDeliveryBatch, readArchivedStudioSceneImage } from '../server/studioDeliveryAsset.ts';
 import { test } from 'node:test';
 import { assignMatchingProjectMedia } from '../lib/productionMedia.ts';
 import assert from 'node:assert/strict';
 import type { AutomationRun, BudgetGuardState, ModelDefinition, StudioProject } from '../src/types/zero.ts';
-import { encodeStudioModelCommand, readStudioModelCommand, readStudioModelResult, preparePersistentStudioOrder, readPersistentStudioOrderAck } from '../src/zero/studio/projectModelCommand.ts';
+import { encodeStudioModelCommand, readStudioModelCommand, readStudioModelResult, preparePersistentStudioOrder, readPersistentStudioOrderAck, prepareStudioMediaBatch } from '../src/zero/studio/projectModelCommand.ts';
 import { modelJobInput, makeModelClaim, presentModelJob, verifiedModelArtifact, readModelMediaArchive } from '../src/zero/kernel/projectModelJob.ts';
 import { executePersistentStudioModel, reconcilePersistentStudioModel, StudioModelDispatchBlocked } from '../server/studioModelExecution.ts';
 import { createStudioModelAdapters, STUDIO_MODEL_SYSTEM_PROMPT } from '../server/studioModelAdapters.ts';
 import { appendAutomationRun, advanceProjectReview, listStudioWorkspaceTasks, listVerifiedStudioDeliveries, verifiedStudioDelivery, controlStudioWorkspaceTask, prepareProjectReview } from '../src/zero/kernel/projectReviewScheduler.ts';
-import { materializeStudioDelivery, readStudioWorkspaceTasks } from '../src/zero/studio/localArtifactShelf.ts';
+import { materializeStudioDelivery, readStudioWorkspaceTasks, verifyStudioMediaBatchAck } from '../src/zero/studio/localArtifactShelf.ts';
 import { generateOpenCodeText, getOpenCodeStatus, OPENCODE_FREE_MODEL_ID } from '../server/opencodeBridge.ts';
 import { getZeroPrincipalContext, cloudflareOperationKeys, createZeroIdempotencyKey, runWithZeroPrincipal } from '../server/zeroPrincipalContext.ts';
 
@@ -547,4 +547,138 @@ test('archived FLUX original joins the existing Director image path only with it
   const altered = {...result.asset,studioDelivery:{...result.asset.studioDelivery!,sha256:'0'.repeat(64)}};
   assert.throws(()=>readArchivedStudioSceneImage({...result.project,assets:[altered]},prompt),/Quellnachweis/);
   assert.throws(()=>readArchivedStudioSceneImage({...result.project,assets:[result.asset,{...result.asset,id:'alias',sourceText:'Falscher Prompt'}]},prompt),/Quellnachweis/);
+});
+
+
+async function batchFixture() {
+  const f=fixture();
+  const target:StudioProject={...project,directorVoice:'gemini',characterIds:['mara'],scenes:[{id:'scene',index:0,title:'Abschied',location:'',timeOfDay:'',durationSec:8,cameraMovement:'Statisch',characterIds:['mara'],narrationText:'',dialogueText:'Ich bin hier.',speechTurns:[{speakerId:'mara',text:'Ich bin hier.',geminiVoice:'Charon'}],subtitleText:'',soundCue:'',imagePrompt:'Ein Nachtzug im Regen',videoPrompt:'',status:'Entwurf'}]};
+  f.mutate(state=>{state.projects=[structuredClone(target)];});
+  const image=resultRun(await executePersistentStudioModel(imageRequest,imageDeps(f)));
+  const speech=resultRun(await executePersistentStudioModel(speechRequest,speechDeps(f)));
+  const results=listVerifiedStudioDeliveries(f.state,'owner');
+  const selections=results.map(result=>({result,...(result.runId===speech.id&&{roleTarget:{sceneId:'scene',turnIndex:0}})}));
+  const body=prepareStudioMediaBatch(target,selections)!;
+  assert.ok(body);assert.equal(body.items.length,2);
+  return {f,target,image,speech,body,selections};
+}
+
+test('same-project image and role WAV are adopted in one CAS and reused in the real Director paths',async()=>{
+  const {f,target,image,speech,body,selections}=await batchFixture();
+  let writes=0; const deps={...transferDeps(f),save:async(state:State)=>{writes++;await f.deps.save(state);}};
+  const first=await commitStudioDeliveryBatch('owner',body,deps);
+  assert.ok(!('error' in first)); assert.equal(first.status,201);assert.equal(writes,1);
+  assert.equal(first.items.length,2);assert.equal(first.project.assets.length,target.assets.length+2);
+  assert.equal(Date.parse(first.project.updatedAt),Date.parse(target.updatedAt)+1);
+  assert.equal(first.project.version,target.version);assert.deepEqual(first.project.scenes,target.scenes);assert.deepEqual(first.project.snapshots,target.snapshots);
+  assert.equal(readArchivedStudioSceneImage(first.project,'Ein Nachtzug im Regen'),imageResult.imageDataUrl);
+  assert.equal(assignMatchingProjectMedia([{id:'scene',durationSec:8,narrationText:'',imagePrompt:'Ein Nachtzug im Regen'}],first.project.assets).imagesAssigned,1);
+  const input={projectId:'p',speakerId:'mara',text:'Ich bin hier.',spoken:'Ich bin hier.',voice:'Charon',direction:'actor-sad'} as const;
+  assert.equal(await archiveGeminiRoleTake(input,{current:()=>first.project,refresh:async()=>first.project,ready:async()=>assert.fail('provider readiness'),synthesize:async()=>assert.fail('synthesis'),validate:async url=>url===wav,save:async()=>assert.fail('duplicate archive'),accept:()=>{}},false),wav);
+  assert.ok(f.state.automationRuns.every(run=>readModelMediaArchive(run)&&run.steps[0].artifact===undefined));
+  assert.deepEqual(await verifyStudioMediaBatchAck(target,selections,first),first.project);
+  const replay=await commitStudioDeliveryBatch('owner',{...body,items:[...body.items].reverse()},deps);
+  assert.ok(!('error' in replay));assert.equal(replay.status,200);assert.equal(writes,1);assert.ok(replay.items.every(item=>item.reused));
+  assert.deepEqual(replay.items.map(item=>item.assetId),first.items.map(item=>item.assetId));
+  // Single receipt cannot be replayed as a standalone transfer.
+  const item=body.items.find(item=>item.runId===image.id)!;
+  assert.equal((await commitStudioDeliveryMedia('owner',image.id,{...releaseBody(image,target,'jpg'),sha256:item.sha256},'jpg',deps)).status,409);
+  assert.equal((await commitStudioDeliveryBatch('owner',{...body,items:body.items.map(item=>item.runId===speech.id?{...item,roleTarget:undefined}:item)},deps)).status,409);
+  assert.equal(writes,1);
+});
+
+test('batch fails atomically on invalid final item, foreign source, stale target, duplicate IDs and role conflicts',async()=>{
+  const {f,target,image,body}=await batchFixture();const before=f.state;let saves=0;
+  const deps={...transferDeps(f),save:async(state:State)=>{saves++;await f.deps.save(state);}};
+  for(const [request,status] of [
+    [{...body,confirmed:false},400],
+    [{...body,items:[body.items[0],body.items[0]]},400],
+    [{...body,items:body.items.map(item=>({...item,roleTarget:{sceneId:'scene',turnIndex:0}}))},400],
+    [{...body,items:[body.items[0],{...body.items[1],sha256:'f'.repeat(64)}]},409],
+    [{...body,items:[body.items[0],{...body.items[1],runId:'missing'}]},404],
+    [{...body,projectVersion:target.version+1},409],
+    [{...body,projectId:'missing'},404],
+  ] as const) assert.equal((await commitStudioDeliveryBatch('owner',request,deps)).status,status);
+  assert.equal((await commitStudioDeliveryBatch('foreign',body,deps)).status,404);
+  assert.equal(saves,0);assert.deepEqual(f.state,before);
+  f.mutate(state=>{state.automationRuns.find(run=>run.id===image.id)!.execution!.ownerId='foreign';});
+  assert.equal((await commitStudioDeliveryBatch('owner',body,deps)).status,404);assert.equal(saves,0);
+});
+
+test('concurrent identical batch and lost response are idempotent, CAS failure leaves every original intact',async()=>{
+  const {f,body}=await batchFixture();const before=f.state;
+  let failed=0; const failure={...transferDeps(f),save:async()=>{failed++;throw new Conflict();}};
+  assert.equal((await commitStudioDeliveryBatch('owner',body,failure)).status,409);assert.equal(failed,4);assert.deepEqual(f.state,before);
+  const deps=transferDeps(f);
+  const pair=await Promise.all([commitStudioDeliveryBatch('owner',body,deps),commitStudioDeliveryBatch('owner',body,deps)]);
+  assert.ok(pair.every(result=>!('error' in result)&&result.archived));
+  assert.ok(!('error' in pair[0]));
+  const expected=pair[0].items.map(item=>item.assetId);
+  assert.deepEqual(pair.map(result=>'error' in result?[]:result.items.map(item=>item.assetId)),[expected,expected]);
+  assert.equal(f.state.projects[0].assets.length,before.projects[0].assets.length+2);
+  const result=pair[0];assert.ok(!('error' in result));
+  f.mutate(state=>{state.projects[0].assets=state.projects[0].assets.filter(asset=>asset.id!==result.items[0].assetId);});
+  assert.equal((await commitStudioDeliveryBatch('owner',body,deps)).status,409);
+});
+
+test('media adoption never invalidates another current active production in the destination',async()=>{
+  const {f,body,target,image}=await batchFixture();
+  const pending=resultRun(await executePersistentStudioModel(request,{...f.deps,invoke:async()=>{throw new Error('unknown provider outcome');}}));
+  assert.equal(pending.status,'läuft');const before=f.state;
+  assert.equal((await commitStudioDeliveryBatch('owner',body,transferDeps(f))).status,409);
+  assert.equal((await commitStudioDeliveryMedia('owner',image.id,releaseBody(image,target,'jpg'),'jpg',transferDeps(f))).status,409);
+  assert.deepEqual(f.state,before);
+});
+
+test('byte-identical images with different prompts never discard one result under the other prompt',async()=>{
+  const f=fixture();const first=resultRun(await executePersistentStudioModel(imageRequest,imageDeps(f)));
+  const second=resultRun(await executePersistentStudioModel({...imageRequest,query:encodeStudioModelCommand('image','Anderes Motiv')!},imageDeps(f)));
+  const body=prepareStudioMediaBatch(project,listVerifiedStudioDeliveries(f.state,'owner').map(result=>({result})))!;
+  const before=f.state;
+  assert.equal((await commitStudioDeliveryBatch('owner',body,transferDeps(f))).status,409);
+  assert.deepEqual(f.state,before);
+  const target={...project,id:'target',assets:[{...project.assets[0],id:'existing',modelId:FLUX,url:imageResult.imageDataUrl,sourceText:'Anderer Prompt'}]};
+  f.mutate(state=>state.projects.push(target));
+  assert.equal((await commitStudioDeliveryMedia('owner',first.id,releaseBody(first,target,'jpg'),'jpg',transferDeps(f))).status,409);
+  assert.ok(verifiedModelArtifact(f.state.automationRuns.find(run=>run.id===second.id)!,project));
+});
+
+test('batch consent builder and client reject partial, corrupt, unowned and misassigned result acknowledgements',async()=>{
+  const {f,target,body,selections}=await batchFixture();
+  assert.equal(prepareStudioMediaBatch(target,[selections[0],selections[0]]),undefined);
+  assert.equal(prepareStudioMediaBatch({...target,ownerId:undefined},selections),undefined);
+  assert.equal(prepareStudioMediaBatch(target,selections.map(selection=>({...selection,roleTarget:{sceneId:'scene',turnIndex:0}}))),undefined);
+  const result=await commitStudioDeliveryBatch('owner',body,transferDeps(f));assert.ok(!('error' in result));
+  for(const invalid of [{...result,archived:false},{...result,items:result.items.slice(1)},{...result,project:{...result.project,ownerId:'foreign'}},{...result,items:result.items.map(item=>({...item,sha256:'0'.repeat(64)}))},
+    {...result,project:{...result.project,assets:result.project.assets.map(asset=>asset.id===result.items[0].assetId?{...asset,url:asset.url.slice(0,-4)+'AAAA'}:asset)}},
+    {...result,items:result.items.map(item=>({...item,roleTarget:{sceneId:'wrong',turnIndex:0}}))},
+    {...result,project:{...result.project,assets:result.project.assets.map(asset=>asset.type==='audio'?{...asset,voiceLabel:'wrong-role'}:asset)}},
+    {...result,project:{...result.project,assets:result.project.assets.map(asset=>asset.type==='image'&&asset.modelId===FLUX?{...asset,studioDelivery:undefined}:asset)}},
+    {...result,project:{...result.project,scenes:[]}}]) await assert.rejects(verifyStudioMediaBatchAck(target,selections,invalid));
+  const controller=new AbortController();controller.abort();await assert.rejects(verifyStudioMediaBatchAck(target,selections,result,controller.signal));
+});
+
+
+test('current unselected model media are protected from revision changes; the full batch can release all',async()=>{
+  const {f,body,target,image}=await batchFixture();
+  const extra=resultRun(await executePersistentStudioModel({...speechRequest,query:encodeStudioModelCommand('speech','Zusätzlicher Satz',undefined,{voice:'Kore',direction:'actor-quiet'})!},speechDeps(f)));
+  const before=f.state;
+  assert.equal((await commitStudioDeliveryBatch('owner',body,transferDeps(f))).status,409);
+  assert.equal((await commitStudioDeliveryMedia('owner',image.id,releaseBody(image,target,'jpg'),'jpg',transferDeps(f))).status,409);
+  assert.deepEqual(f.state,before);
+  // Preserve the extra take in a different project first; no source revision changes.
+  const destination={...target,id:'other',assets:[]};f.mutate(state=>state.projects.push(destination));
+  const single=await commitStudioDeliveryMedia('owner',extra.id,releaseBody(extra,destination,'wav'),'wav',transferDeps(f));
+  assert.ok(!('error' in single));assert.equal(single.archived,true);
+  assert.equal(f.state.projects[0].updatedAt,target.updatedAt);
+  const batch=await commitStudioDeliveryBatch('owner',body,transferDeps(f));assert.ok(!('error' in batch));
+  assert.ok(f.state.automationRuns.every(run=>readModelMediaArchive(run)));
+});
+
+test('combined project asset limit rolls back every staged media and receipt',async()=>{
+  const {f,body}=await batchFixture();
+  f.mutate(state=>{state.projects[0].assets=Array.from({length:199},(_,i)=>({...project.assets[0],id:`old-${i}`}));});
+  const before=f.state;
+  assert.equal((await commitStudioDeliveryBatch('owner',body,transferDeps(f))).status,409);
+  assert.deepEqual(f.state,before);
 });

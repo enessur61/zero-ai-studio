@@ -67,7 +67,7 @@ import { confirmAutomationRun, createAutomationRun } from './server/automationPl
 import { appendAutomationRun, cancelStudioRun, createProjectReviewScheduler, isPendingProjectReview, prepareProjectReview, presentStudioAssets, projectResearchScope, currentResearchBatchArtifact, presentResearchBatch, currentProjectResearchArtifact, presentProjectResearch, listVerifiedStudioDeliveries, verifiedStudioDelivery, listStudioWorkspaceTasks, controlStudioWorkspaceTask, presentAdaptiveSceneSound, presentStudioScore, presentStudioCreative, type ProjectResearchScope } from './src/zero/kernel/projectReviewScheduler.ts';
 import { isCreativeDeliveryKind, projectCreativeCommand } from './src/zero/studio/projectTextDelivery.ts';
 import { isStudioWorkflowKind } from './src/zero/compiler/projectReviewWorkflow.ts';
-import { commitStudioDeliveryMedia, readArchivedStudioSceneImage } from './server/studioDeliveryAsset.ts';
+import { commitStudioDeliveryBatch, commitStudioDeliveryMedia, readArchivedStudioSceneImage } from './server/studioDeliveryAsset.ts';
 import { knowledgeTopicConflicts, projectResearchBatchQuery, projectResearchQuery, rankKnowledge, researchProjectMemory } from './src/zero/memory/lexicalSearch.ts';
 import { isCurrentKnowledgeReport, knowledgeVersion, knowledgeView, ownsKnowledge, projectKnowledge, readKnowledgeInput, reusableBrainHistory, reviseKnowledge } from './src/zero/memory/knowledgeAccess.ts';
 import { ensureProjectDeletionIdempotencySchema, isProjectDeletionIdempotentRetry, recordProjectDeletionIdempotency } from './server/projectDeletionIdempotency.ts';
@@ -4443,6 +4443,20 @@ app.post(['/api/automation/:id/accept-audio', '/api/automation/:id/accept-image'
   });
   if ('error' in result) return res.status(result.status).json({ error: result.error });
   return res.status(result.status).json({ asset: result.asset, project: result.project, reused: result.reused, archived: result.archived === true });
+}));
+
+// A single CAS transaction for multiple explicitly selected verified results.
+app.post('/api/automation/accept-media-batch', asyncRoute(async (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  const principal = getZeroPrincipal(res.locals);
+  if (!principal) return res.status(401).json({ error: 'Anmeldung erforderlich.' });
+  if (!process.env.DATABASE_URL) return res.status(503).json({ error: 'Dauerhafte Medienübernahme benötigt PostgreSQL.' });
+  const result = await commitStudioDeliveryBatch(principal.id, req.body, {
+    load: loadDb, save: saveDb, isConflict: error => error instanceof PersistentStateConflictError,
+    assetId: () => `asset-${randomUUID()}`, now: () => new Date().toISOString(),
+  });
+  if ('error' in result) return res.status(result.status).json({ error: result.error });
+  return res.status(result.status).json({ project: result.project, archived: result.archived, items: result.items });
 }));
 
 app.get('/api/automation/:id/knowledge-report', asyncRoute(async (req, res) => {

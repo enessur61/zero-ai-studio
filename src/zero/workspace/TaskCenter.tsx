@@ -1,4 +1,4 @@
-import { readStudioModelResult } from '../studio/projectModelCommand.ts';
+import { MAX_STUDIO_MEDIA_BATCH, prepareStudioMediaBatch, type StudioMediaBatchSelection, readStudioModelResult } from '../studio/projectModelCommand.ts';
 import { materializeProjectImagePin, readProjectImagePin } from '../studio/projectImageDelivery.ts';
 import { readProjectTextPackage } from '../studio/projectTextDelivery.ts';
 import { createLocalTextBlob } from '../studio/localTextWorkbench.ts';
@@ -7,7 +7,7 @@ import type { AutomationArtifact, ProjectAsset, StudioProject, StudioDeliverySum
 import { apiRequest } from '../../../lib/api.ts';
 import { triggerBrowserDownload } from '../../../lib/videoExport.ts';
 import { StudioOperationLease, watchStudioBackground } from '../kernel/studioOperationLease.ts';
-import { materializeStudioDelivery, readStudioDeliveryList, readStudioWorkspaceTasks, sha256Blob, type LocalArtifactShelf } from '../studio/localArtifactShelf.ts';
+import { materializeStudioDelivery, readStudioDeliveryList, readStudioWorkspaceTasks, sha256Blob, verifyStudioMediaBatchAck, type LocalArtifactShelf } from '../studio/localArtifactShelf.ts';
 import { useStudioFusion } from './StudioFusion.tsx';
 import type { KernelTasks, TaskSource } from '../kernel/taskRegistry.ts';
 import { taskProgress, taskRows } from '../kernel/taskRegistry.ts';
@@ -74,10 +74,27 @@ function PersistentDeliveryPanel({ shelf, projects = [], onProjectUpdated }: { s
   const [notice, setNotice] = useState('');
   const [targetId, setTargetId] = useState('');
   const [roleTarget, setRoleTarget] = useState('');
+  const [batchSelections, setBatchSelections] = useState<StudioMediaBatchSelection[]>([]);
+  const [batchConsent, setBatchConsent] = useState('');
   const target = projects.find(project => project.id === targetId);
   const roleOptions = target?.directorVoice === 'gemini' && target.status !== 'Exportiert' ? target.scenes.flatMap(scene => (scene.speechTurns ?? []).flatMap((turn, turnIndex) =>
     turn.geminiVoice && !turn.audioAssetId ? [{ key: JSON.stringify([target.id, target.version, target.updatedAt, scene.id, turnIndex, turn.speakerId, turn.text, turn.geminiVoice, turn.performance]), sceneId: scene.id, turnIndex, label: `${scene.title} · ${turn.speakerId} · ${turn.geminiVoice} · ${turn.text.slice(0, 60)}` }] : [])) : [];
   const selectedRole = roleOptions.find(option => option.key === roleTarget);
+  const batchRequest = prepareStudioMediaBatch(target, batchSelections);
+  const batchCandidates = results?.filter(result=>result.kind==='studio-model-v1'&&result.files.length===1&&['jpg','wav'].includes(result.files[0].format))??[];
+  const batchKey = batchRequest && JSON.stringify([target?.ownerId, batchRequest]);
+  // Changing target or refreshing the listing never silently reauthorizes a
+  // selected set of results against a different revision.
+  useEffect(() => { setBatchSelections([]); setBatchConsent(''); }, [target?.id, target?.ownerId, target?.version, target?.updatedAt, results]);
+  const selectedBatchRole = (runId: string) => {
+    const role = batchSelections.find(item=>item.result.runId===runId)?.roleTarget;
+    return role ? roleOptions.find(option=>option.sceneId===role.sceneId&&option.turnIndex===role.turnIndex)?.label??'nicht mehr bestätigt' : '';
+  };
+  function selectBatch(result: StudioDeliverySummary, checked: boolean) {
+    setBatchConsent('');
+    const role = result.files[0]?.format==='wav' && selectedRole ? {sceneId:selectedRole.sceneId,turnIndex:selectedRole.turnIndex} : undefined;
+    setBatchSelections(previous => checked ? previous.length>=MAX_STUDIO_MEDIA_BATCH || previous.some(item=>item.result.runId===result.runId) ? previous : [...previous,{result,...(role&&{roleTarget:role})}] : previous.filter(item=>item.result.runId!==result.runId));
+  }
   const lease = useRef(new StudioOperationLease()).current;
   useEffect(() => {
     lease.mount(); setTextFiles(null); setModelPreview(null); setResults(null); setTasks(null); setBusy(false); setNotice(''); setTargetId(''); setRoleTarget('');
@@ -231,6 +248,27 @@ function PersistentDeliveryPanel({ shelf, projects = [], onProjectUpdated }: { s
       }
     });
   }
+  function saveBatch() {
+    if (!target || !batchRequest || !batchKey || batchConsent!==batchKey || !onProjectUpdated) return;
+    const selected = target, selections = [...batchSelections], request = batchRequest;
+    setBatchConsent('');
+    void perform(async (token,current)=>{
+      // Sequential verification avoids keeping eight decoded media blobs in memory.
+      for (const {result} of selections) {
+        const response = await apiRequest<{delivery:unknown}>(`/api/automation/${encodeURIComponent(result.runId)}/delivery`,{cache:'no-store',signal:token.signal});
+        const files = await materializeStudioDelivery(result,response.delivery,token.signal);
+        if (files.length!==1 || files[0].sha256!==result.files[0].sha256) throw new Error('Bestätigtes Original fehlt. Keine Teilübernahme.');
+        if (!current()) return;
+      }
+      const response = await apiRequest<unknown>('/api/automation/accept-media-batch',{method:'POST',cache:'no-store',signal:token.signal,body:JSON.stringify(request)});
+      if (!current()) return;
+      const updated = await verifyStudioMediaBatchAck(selected,selections,response,token.signal);
+      if (current()) {
+        onProjectUpdated(updated); setResults(null); setTasks(null); setBatchSelections([]);
+        setNotice(`${selections.length} Originale gemeinsam archiviert. Doppelte Auftragskopien freigegeben. Keine neue Modellanfrage.`);
+      }
+    });
+  }
   return <details className="space-y-2 border-t border-white/10 pt-2" aria-label="Gespeicherte Produktionsresultate">
     <summary className="cursor-pointer text-xs font-medium text-slate-200">Persistente Aufträge und Produktionsresultate {results ? `· ${results.length} Resultate` : ''}</summary>
     <p className="text-xs text-slate-400">Lokale SRT-/WAV-Pakete, adaptive Szenengeräusche, 4-s-Musikmotive, lokale Text-Arbeitskopien, Archivbild-Nachweise, kombinierte Recherche und ausdrücklich freigegebene Modellaufträge. Status nur auf ausdrücklichen Abruf; keine Hintergrundabfragen. Ein Folgeauftrag übernimmt gültige Schritte, ohne den ursprünglichen Auftrag zu überschreiben.</p>
@@ -264,7 +302,7 @@ function PersistentDeliveryPanel({ shelf, projects = [], onProjectUpdated }: { s
         <option value="">Projekt auswählen</option>
         {projects.map(project => <option key={project.id} value={project.id}>{project.title}</option>)}
       </select>
-      <span className="block text-slate-400">Nur die bestätigten Originalbytes speichern. Kein neuer Auftrag. Die Projektversion wird erneut geprüft.</span>
+      <span className="block text-slate-400">Nur die bestätigten Originalbytes speichern. Kein neuer Auftrag. Im Quellprojekt Modellmedien mit Archivfreigabe übernehmen, damit keine Auftragskopie durch die neue Revision verloren geht.</span>
     </label>}
     {onProjectUpdated && roleOptions.length > 0 && results?.some(result => result.kind === 'studio-model-v1' && result.files.some(file => file.format === 'wav')) && <label className="block space-y-1 text-xs text-slate-300">Optionale Zuordnung zur gespeicherten Filmrolle
       <select className="zero-field min-h-[44px] w-full px-2" value={selectedRole?.key ?? ''} disabled={busy} onChange={event => setRoleTarget(event.target.value)}>
@@ -273,9 +311,17 @@ function PersistentDeliveryPanel({ shelf, projects = [], onProjectUpdated }: { s
       </select>
       <span className="block text-slate-400">Nur bei exakt passendem Text, Modellstimme und Rollenregie. Vorhandene Aufnahmen bleiben unverändert.</span>
     </label>}
+    {onProjectUpdated && target && results && batchCandidates.length>=2 && <div className="space-y-2 rounded-lg border border-white/10 p-2">
+      <p className="text-xs font-medium text-slate-200">Gemeinsame Medienübernahme · {batchSelections.length}/{MAX_STUDIO_MEDIA_BATCH} ausgewählt</p>
+      <p className="text-xs text-slate-400">Mindestens zwei bestätigte Modellmedien unten auswählen. Bei WAV wird die beim Auswählen eingestellte Filmrolle übernommen. Alle Originale werden gemeinsam gespeichert oder keines. Bestätigte Bild- und Sprachresultate desselben Zielprojekts müssen vollständig ausgewählt oder zuerst in ein anderes eigenes Projekt übernommen werden. Andere Resultate (z. B. Text und Musik) bitte vor einer Revisionsänderung sichern.</p>
+      {batchSelections.length>=2 && !batchRequest && <p className="text-xs text-amber-300">Auswahl ungültig (z. B. dieselbe Filmrolle mehrfach). Bitte korrigieren.</p>}
+      <label className="flex items-start gap-2 text-xs text-slate-300"><input type="checkbox" disabled={busy||!batchRequest} checked={Boolean(batchKey&&batchConsent===batchKey)} onChange={event=>setBatchConsent(event.target.checked&&batchKey?batchKey:'')} />Genau diese Originale im gewählten Projekt archivieren und doppelte Auftragskopien freigeben.</label>
+      <button type="button" className={deliveryButton} disabled={busy||!batchKey||batchConsent!==batchKey} onClick={saveBatch}>Auswahl gemeinsam archivieren</button>
+    </div>}
     {results?.map(result => <div key={result.runId} className="space-y-1 rounded-lg border border-white/10 p-2">
       <p className="break-words text-xs font-medium text-slate-200">{deliveryNames[result.kind]} · {result.projectTitle} · Version {result.projectVersion}</p>
       <p className="break-words text-xs text-slate-400">{result.files.map(file => `${file.format.toUpperCase()} ${(file.byteLength / 1024).toFixed(1)} KiB`).join(' · ')}</p>
+      {onProjectUpdated && target && batchCandidates.length>=2 && result.kind==='studio-model-v1' && result.files.length===1 && ['jpg','wav'].includes(result.files[0].format) && <label className="flex items-start gap-2 text-xs text-slate-300"><input type="checkbox" checked={batchSelections.some(item=>item.result.runId===result.runId)} disabled={busy||batchSelections.length>=MAX_STUDIO_MEDIA_BATCH&&!batchSelections.some(item=>item.result.runId===result.runId)} onChange={event=>selectBatch(result,event.target.checked)} />Zur gemeinsamen Übernahme auswählen{selectedBatchRole(result.runId) && ` · Rolle: ${selectedBatchRole(result.runId)}`}</label>}
       <div className="flex flex-wrap gap-2">
         {result.kind === 'studio-image-reuse-v1' && <button type="button" className={deliveryButton} disabled={busy} onClick={() => deliver(result, 'json', 'image-share')}>Archivbild prüfen und lokal freigeben</button>}
         {result.kind === 'studio-model-v1' && result.files.some(file => file.format === 'txt') && <button type="button" className={deliveryButton} disabled={busy} onClick={() => deliver(result, 'txt', 'model-preview')}>Bestätigte Modellantwort anzeigen</button>}

@@ -1,8 +1,11 @@
-import { readStudioModelResult, MAX_STUDIO_MODEL_IMAGE_BYTES, MAX_STUDIO_MODEL_SPEECH_BYTES } from './projectModelCommand.ts';
+import { prepareStudioMediaBatch, type StudioMediaBatchSelection, readStudioModelResult, MAX_STUDIO_MODEL_IMAGE_BYTES, MAX_STUDIO_MODEL_SPEECH_BYTES } from './projectModelCommand.ts';
+import { GEMINI_CAST_TTS_MODEL, spokenGermanText } from '../../../lib/sceneSpeech.ts';
+import { actorDirectionForLine, narratorDirectionForLine, roleSynthesisDirection } from '../../../lib/narratorDirection.ts';
+import { geminiRoleArchiveLabel } from '../memory/geminiRoleArchive.ts';
 import { readProjectImagePin } from './projectImageDelivery.ts';
 import { readProjectTextPackage } from './projectTextDelivery.ts';
 import { STUDIO_SCORE_BYTES, STUDIO_SCORE_BASE64_LENGTH, verifyStudioScore } from '../../../lib/studioScore.ts';
-import type { StudioDeliveryOrigin, StudioDeliverySummary, StudioDeliveryFileInfo, StudioWorkspaceTask } from '../../types/zero.ts';
+import type { StudioProject, StudioDeliveryOrigin, StudioDeliverySummary, StudioDeliveryFileInfo, StudioWorkspaceTask } from '../../types/zero.ts';
 import { RESEARCH_BATCH_HEADER } from '../memory/lexicalSearch.ts';
 import { readStudioPcmWav, MAX_STUDIO_AUDIO_BYTES, prepareStudioQualityAudio } from '../../../lib/localAudioEditor.ts';
 import { inspectStudioSrt } from '../../../lib/videoSubtitles.ts';
@@ -118,6 +121,42 @@ export async function sha256Blob(blob: Blob): Promise<string> {
   if (!globalThis.crypto?.subtle) throw new Error('Lokale Integritätsprüfung benötigt einen sicheren Browserkontext.');
   const digest = await crypto.subtle.digest('SHA-256', await blob.arrayBuffer());
   return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
+}
+
+/** The batch ACK must contain every selected result, its actual persisted
+ * asset and original bytes. No local project update on partial/malformed ACK. */
+export async function verifyStudioMediaBatchAck(target: StudioProject, selections: readonly StudioMediaBatchSelection[], response: unknown, signal?: AbortSignal): Promise<StudioProject> {
+  const request = prepareStudioMediaBatch(target, selections);
+  const row = objectRecord(response), project = row?.project as StudioProject | undefined;
+  const invalid = () => new Error('Gemeinsame Archivübernahme nicht vollständig bestätigt. Projekt und Aufträge neu laden.');
+  if (!request || row?.archived !== true || !project || project.id !== target.id || project.ownerId !== target.ownerId || project.version !== target.version ||
+      !Number.isFinite(Date.parse(project.updatedAt)) || Date.parse(project.updatedAt)<Date.parse(target.updatedAt) || !Array.isArray(project.assets) || project.assets.length>200 ||
+      !Array.isArray(row.items) || row.items.length!==request.items.length || JSON.stringify(project.scenes)!==JSON.stringify(target.scenes) || project.directorVoice!==target.directorVoice || project.genre!==target.genre) throw invalid();
+  for (const item of request.items) {
+    signal?.throwIfAborted();
+    const matches = row.items.filter(value=>objectRecord(value)?.runId===item.runId);
+    const ack = matches.length===1 ? objectRecord(matches[0]) : undefined;
+    const file = selections.find(selection=>selection.result.runId===item.runId)?.result.files[0];
+    if (!ack || !file || ack.format!==item.format || ack.sha256!==item.sha256 || typeof ack.assetId!=='string' || typeof ack.reused!=='boolean' ||
+      (item.roleTarget ? objectRecord(ack.roleTarget)?.sceneId!==item.roleTarget.sceneId || objectRecord(ack.roleTarget)?.turnIndex!==item.roleTarget.turnIndex : ack.roleTarget!==undefined)) throw invalid();
+    const assets = project.assets.filter(asset=>asset.id===ack.assetId), asset = assets.length===1 ? assets[0] : undefined;
+    const prefix = item.format==='jpg'?'data:image/jpeg;base64,':'data:audio/wav;base64,';
+    if (!asset || asset.type!==(item.format==='jpg'?'image':'audio') || typeof asset.url!=='string' || !asset.url.startsWith(prefix) || asset.url.length!==prefix.length+Math.ceil(file.byteLength/3)*4) throw invalid();
+    if (item.format==='jpg' && (asset.modelId!=='flux-1-schnell-free' || asset.studioDelivery?.kind!=='studio-model-v1' || asset.studioDelivery.sha256!==file.sha256 || !asset.sourceText?.trim())) throw invalid();
+    if (item.format==='wav' && asset.modelId!==GEMINI_CAST_TTS_MODEL) throw invalid();
+    if (item.roleTarget) {
+      const scenes = target.scenes.filter(scene=>scene.id===item.roleTarget?.sceneId);
+      const scene = scenes.length===1 ? scenes[0] : undefined, turn = scene?.speechTurns?.[item.roleTarget.turnIndex];
+      if (!scene || !turn?.geminiVoice || turn.audioAssetId || target.directorVoice!=='gemini' || asset.sourceText!==turn.text) throw invalid();
+      const direction = roleSynthesisDirection(target.directorInput?.rolePerformanceVersion,turn.performance,
+        turn.speakerId==='narrator' ? narratorDirectionForLine(target.genre,scene,turn.text) : actorDirectionForLine(scene,turn.text));
+      if (asset.voiceLabel!==await geminiRoleArchiveLabel({projectId:target.id,speakerId:turn.speakerId,text:turn.text,spoken:spokenGermanText(turn.text),voice:turn.geminiVoice,direction})) throw invalid();
+    }
+    const encoded = asset.url.slice(prefix.length), decoded=atob(encoded);
+    if (decoded.length!==file.byteLength || btoa(decoded)!==encoded || await sha256Blob(new Blob([Uint8Array.from(decoded,char=>char.charCodeAt(0))]))!==file.sha256) throw invalid();
+    signal?.throwIfAborted();
+  }
+  return project;
 }
 
 export type VerifiedStudioDeliveryFile = Readonly<StudioDeliveryFileInfo & { blob: Blob; name: string; kind: StudioDeliverySummary['kind']; origin: Readonly<StudioDeliveryOrigin & { sha256: string }> }>;

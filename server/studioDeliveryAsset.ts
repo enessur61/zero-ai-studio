@@ -1,5 +1,5 @@
-import { archiveModelMediaResult, readModelMediaArchive } from '../src/zero/kernel/projectModelJob.ts';
-import { readStudioModelCommand } from '../src/zero/studio/projectModelCommand.ts';
+import { archiveModelMediaResult, readModelMediaArchive, verifiedModelArtifact } from '../src/zero/kernel/projectModelJob.ts';
+import { MAX_STUDIO_MEDIA_BATCH, readStudioModelCommand, type StudioMediaBatchItem as BatchItem, type StudioMediaBatchRequest as BatchRequest } from '../src/zero/studio/projectModelCommand.ts';
 import { GEMINI_CAST_TTS_MODEL, spokenGermanText } from '../lib/sceneSpeech.ts';
 import { actorDirectionForLine, narratorDirectionForLine, roleSynthesisDirection } from '../lib/narratorDirection.ts';
 import { geminiRoleArchiveLabel } from '../src/zero/memory/geminiRoleArchive.ts';
@@ -36,7 +36,7 @@ export function adoptStudioDeliveryImage(state: TransferState, ownerId: string, 
   return adoptStudioDeliveryMedia(state, ownerId, runId, request, assetId, now, 'jpg');
 }
 async function adoptStudioDeliveryMedia(state: TransferState, ownerId: string, runId: string,
-  request: unknown, assetId: string, now: string, format: 'wav' | 'jpg'): Promise<TransferError | TransferSuccess> {
+  request: unknown, assetId: string, now: string, format: 'wav' | 'jpg', batch?: { target: StudioProject; digest: string }): Promise<TransferError | TransferSuccess> {
   const body = request && typeof request === 'object' && !Array.isArray(request) ? request as Record<string, unknown> : {};
   if (!id(ownerId) || !id(runId) || !id(assetId) || !date(now) || body.confirmed !== true ||
       !id(body.projectId) || !Number.isSafeInteger(body.projectVersion) || Number(body.projectVersion) < 1 ||
@@ -50,13 +50,17 @@ async function adoptStudioDeliveryMedia(state: TransferState, ownerId: string, r
     return matches.length === 1 && matches[0].ownerId === ownerId ? matches[0] : undefined;
   };
   const run = runs.length === 1 && runs[0].execution?.ownerId === ownerId ? runs[0] : undefined;
-  const target = owned(body.projectId);
+  const originalTarget = owned(body.projectId);
+  // Batch staging can extend only the already verified target asset list. All
+  // source jobs continue to see the original, unchanged database revision.
+  const target = batch && originalTarget && batch.target.id === originalTarget.id &&
+    batch.target.ownerId === originalTarget.ownerId && batch.target.version === originalTarget.version ? batch.target : originalTarget;
   const source = run?.execution && owned(run.execution.projectId);
-  if (!run?.execution || !target || !source) return fail(404, 'Produktionsresultat oder Zielprojekt nicht gefunden.');
+  if (!run?.execution || !originalTarget || !target || !source) return fail(404, 'Produktionsresultat oder Zielprojekt nicht gefunden.');
   const release = body.archiveAndRelease === true;
   const roleRequest = body.roleTarget === undefined ? undefined : body.roleTarget && typeof body.roleTarget === 'object' && !Array.isArray(body.roleTarget) ? body.roleTarget as Record<string, unknown> : null;
   if (roleRequest === null || (roleRequest && (!id(roleRequest.sceneId) || !Number.isSafeInteger(roleRequest.turnIndex) || Number(roleRequest.turnIndex) < 0 || Object.keys(roleRequest).some(key => key !== 'sceneId' && key !== 'turnIndex')))) return fail(400, 'Ungültige Rollenfreigabe.');
-  const requestDigest = hash([runId, ownerId, format, body.projectId, body.projectVersion, body.projectUpdatedAt, body.sha256, roleRequest && [roleRequest.sceneId, roleRequest.turnIndex]]);
+  const requestDigest = hash([runId, ownerId, format, body.projectId, body.projectVersion, body.projectUpdatedAt, body.sha256, roleRequest && [roleRequest.sceneId, roleRequest.turnIndex], ...(batch ? [batch.digest] : [])]);
   const prior = readModelMediaArchive(run);
   if (prior) {
     // Lost HTTP acknowledgement: only replay the exact explicit transfer and
@@ -65,13 +69,14 @@ async function adoptStudioDeliveryMedia(state: TransferState, ownerId: string, r
     const matches = target.assets.filter(asset => asset.id === prior.assetId);
     if (matches.length !== 1 || assetIdentity(matches[0]) !== prior.assetDigest) return fail(409, 'Zielaufnahme nicht mehr bestätigt. Keine Wiederholung.');
     const prefix = format === 'jpg' ? 'data:image/jpeg;base64,' : 'data:audio/wav;base64,';
+    if (batch && format==='jpg' && (matches[0].studioDelivery?.kind!=='studio-model-v1'||matches[0].studioDelivery.sha256!==prior.sha256)) return fail(409, 'Bildproduktionsnachweis nicht mehr bestätigt.');
     if (matches[0].type !== (format === 'jpg' ? 'image' : 'audio') || typeof matches[0].url !== 'string' || !matches[0].url.startsWith(prefix)) return fail(409, 'Zielaufnahme nicht mehr bestätigt.');
     const encoded = matches[0].url.slice(prefix.length), bytes = Buffer.from(encoded, 'base64');
     if (bytes.length !== prior.byteLength || bytes.toString('base64') !== encoded || createHash('sha256').update(bytes).digest('hex') !== prior.sha256) return fail(409, 'Zielaufnahme nicht mehr bestätigt.');
     return { status: 200, project: target, asset: matches[0], reused: true, archived: true };
   }
   if (release && (run.execution.kind !== 'studio-model-v1' || run.execution.directorClip || run.execution.directorRole)) return fail(400, 'Auftragskopie darf nur für generische bestätigte Modellmedien freigegeben werden.');
-  if (target.version !== body.projectVersion || target.updatedAt !== body.projectUpdatedAt) {
+  if (originalTarget.version !== body.projectVersion || originalTarget.updatedAt !== body.projectUpdatedAt) {
     return fail(409, 'Zielprojekt geändert. Bitte neu laden.');
   }
   let delivery: ReturnType<typeof verifiedStudioDelivery>;
@@ -125,10 +130,18 @@ async function adoptStudioDeliveryMedia(state: TransferState, ownerId: string, r
   } catch { return fail(409, 'Medienqualität nicht mehr bestätigt.'); }
   if (!Array.isArray(target.assets) || !Array.isArray(target.snapshots)) return fail(409, 'Zielprojektarchiv ist ungültig.');
   const url = `data:${image ? 'image/jpeg' : 'audio/wav'};base64,${file.text}`;
-  const existing = target.assets.find(asset => asset?.type === type && asset.url === url);
+  const matching = target.assets.filter(asset => asset?.url === url);
+  const existing = matching.find(asset => asset.type === type);
+  if (image && matching.some(asset => asset.type !== 'image' || asset.modelId !== 'flux-1-schnell-free' ||
+    (asset.sourceText !== undefined && asset.sourceText !== sourceText) ||
+    (asset.studioDelivery !== undefined && (asset.studioDelivery.kind !== 'studio-model-v1' || asset.studioDelivery.sha256 !== file.sha256)))) {
+    return fail(409, 'Gleiche Bildbytes haben widersprüchliche Produktionszuordnung. Keine Überschreibung.');
+  }
+  if (batch && existing && image && (existing.sourceText !== sourceText || existing.studioDelivery?.sha256 !== file.sha256)) return fail(409, 'Vorhandenes Bild hat keinen passenden Produktionsnachweis. Keine Auftragskopie freigegeben.');
+  if (release && matching.filter(asset=>asset.type===type).length>1) return fail(409, 'Mehrdeutige identische Zielmedien. Keine Auftragskopie freigegeben.');
+  if (existing && target.assets.filter(asset => asset?.id === existing.id).length !== 1) return fail(409, 'Mehrdeutige Medienarchivkennung.');
   if (speech && target.assets.some(asset => asset?.url === url && (asset.type !== 'audio' || asset.modelId !== GEMINI_CAST_TTS_MODEL || asset.sourceText !== sourceText || asset.voiceLabel !== voiceLabel))) return fail(409, 'Gleiche Sprachbytes haben widersprüchliche Archivzuordnung. Keine Überschreibung.');
   if (body.roleTarget !== undefined && target.assets.some(asset => asset?.voiceLabel === voiceLabel && (asset.url !== url || asset.type !== 'audio' || asset.modelId !== GEMINI_CAST_TTS_MODEL || asset.sourceText !== sourceText))) return fail(409, 'Eine abweichende Rollenaufnahme ist bereits archiviert. Keine Überschreibung.');
-  if (speech && existing && target.assets.filter(asset => asset?.id === existing.id).length !== 1) return fail(409, 'Mehrdeutige Spracharchivkennung.');
   const transferred = (project: StudioProject, asset: ProjectAsset, reused: boolean): TransferError | TransferSuccess => {
     if (!release) return { status: reused ? 200 : 201, project, asset, reused };
     if (project.assets.filter(item => item.id === asset.id).length !== 1) return fail(409, 'Zielmedienkennung nicht eindeutig.');
@@ -139,7 +152,7 @@ async function adoptStudioDeliveryMedia(state: TransferState, ownerId: string, r
   };
   if (existing) return transferred(target, existing, true);
   if (target.assets.length >= 200 || target.assets.some(asset => asset?.id === assetId)) return fail(409, 'Zielprojekt hat keine freie Medienkennung.');
-  const time = Math.max(Date.parse(now), Date.parse(target.updatedAt) + 1);
+  const time = Math.max(Date.parse(now), Date.parse(originalTarget.updatedAt) + 1);
   if (!Number.isFinite(new Date(time).getTime())) return fail(409, 'Zielrevision konnte nicht fortgeschrieben werden.');
   const updatedAt = new Date(time).toISOString();
   const asset: ProjectAsset = {
@@ -162,6 +175,22 @@ async function adoptStudioDeliveryMedia(state: TransferState, ownerId: string, r
   return transferred({ ...target, assets, updatedAt }, asset, false);
 }
 
+/** The project version is part of every model result's authority. Do not
+ * strand another confirmed binary in a quota slot through this transfer. */
+function hasUnarchivedModelMedia(state: TransferState, target: StudioProject, released: ReadonlySet<string>): boolean {
+  return state.automationRuns.some(run=>{
+    if (released.has(run.id) || run.execution?.ownerId!==target.ownerId || run.execution?.projectId!==target.id ||
+      run.execution?.projectVersion!==target.version || run.execution?.projectUpdatedAt!==target.updatedAt || run.execution.kind!=='studio-model-v1' ||
+      !['jpg','wav'].includes(run.steps?.[0]?.artifact?.format??'')) return false;
+    return Boolean(verifiedModelArtifact(run,target));
+  });
+}
+function hasCurrentActiveProduction(state: TransferState, target: StudioProject): boolean {
+  return state.automationRuns.some(run => run.execution?.ownerId === target.ownerId && run.execution?.projectId === target.id &&
+    run.execution?.projectVersion === target.version && run.execution?.projectUpdatedAt === target.updatedAt &&
+    (run.status === 'läuft' || run.status === 'geplant'));
+}
+
 /** Both the original asset and the compact historical receipt are committed
  * through the existing optimistic persistence transaction. Retry only CAS,
  * never inference, and re-check the entire explicit source/target contract. */
@@ -174,12 +203,105 @@ export async function commitStudioDeliveryMedia<T extends { automationRuns: Auto
     const state = await deps.load();
     const result = await adoptStudioDeliveryMedia(state, ownerId, runId, request, deps.assetId(), deps.now(), format);
     if ('error' in result || (result.reused && !result.archivedRun)) return result;
+    if (!result.reused) {
+      const target = state.projects.find(project=>project.id===result.project.id)!;
+      if (hasCurrentActiveProduction(state,target)) return fail(409, 'Im Zielprojekt läuft noch eine Produktion. Erst abschließen oder den gespeicherten Zustand klären.');
+      if (hasUnarchivedModelMedia(state,target,new Set(result.archivedRun?[result.archivedRun.id]:[]))) return fail(409, 'Bestätigte Modellmedien würden durch die Zielrevision unzugänglich. Gemeinsam archivieren oder zuerst in ein anderes eigenes Projekt übernehmen.');
+    }
     if (!result.reused) state.projects = state.projects.map(project => project.id === result.project.id ? result.project : project);
     if (result.archivedRun) state.automationRuns = state.automationRuns.map(run => run.id === result.archivedRun!.id ? result.archivedRun! : run);
     try { await deps.save(state); return result; }
     catch (error) { if (!deps.isConflict(error)) throw error; }
   }
   return fail(409, 'Projekt- oder Auftragsstand geändert. Keine Auftragskopie freigegeben.');
+}
+
+type BatchSuccess = { status: 200 | 201; project: StudioProject; archived: true; items: Array<BatchItem & { assetId: string; reused: boolean }> };
+function readMediaBatch(value: unknown): BatchRequest | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return;
+  const body = value as Record<string, unknown>;
+  if (body.confirmed !== true || !id(body.projectId) || !Number.isSafeInteger(body.projectVersion) || Number(body.projectVersion) < 1 ||
+      !date(body.projectUpdatedAt) || !Array.isArray(body.items) || body.items.length < 2 || body.items.length > MAX_STUDIO_MEDIA_BATCH ||
+      Object.keys(body).some(key => !['confirmed', 'projectId', 'projectVersion', 'projectUpdatedAt', 'items'].includes(key))) return;
+  const items: BatchItem[] = [];
+  const runIds = new Set<string>(), roles = new Set<string>();
+  for (const raw of body.items) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw) || !id(raw.runId) || runIds.has(raw.runId) ||
+        (raw.format !== 'jpg' && raw.format !== 'wav') || !digest(raw.sha256) ||
+        Object.keys(raw).some(key => !['runId', 'format', 'sha256', 'roleTarget'].includes(key))) return;
+    const role = raw.roleTarget;
+    if (role !== undefined) {
+      if (raw.format !== 'wav' || !role || typeof role !== 'object' || Array.isArray(role) || !id(role.sceneId) ||
+          !Number.isSafeInteger(role.turnIndex) || role.turnIndex < 0 || Object.keys(role).some(key => !['sceneId', 'turnIndex'].includes(key))) return;
+      const key = JSON.stringify([role.sceneId, role.turnIndex]);
+      if (roles.has(key)) return;
+      roles.add(key);
+    }
+    runIds.add(raw.runId);
+    items.push({ runId: raw.runId, format: raw.format, sha256: raw.sha256, ...(role && {roleTarget:{sceneId:role.sceneId,turnIndex:role.turnIndex}}) });
+  }
+  // An order-independent canonical selection binds every receipt to this
+  // exact batch, including roles. A subset cannot replay a committed batch.
+  items.sort((a,b) => a.runId < b.runId ? -1 : a.runId > b.runId ? 1 : 0);
+  return { confirmed:true, projectId:body.projectId, projectVersion:Number(body.projectVersion), projectUpdatedAt:body.projectUpdatedAt, items };
+}
+
+/** Archive a complete explicit selection through the existing CAS save. Each
+ * original result is checked against the SAME loaded source revision, even
+ * when that project is also the destination. Never mutate the loaded state
+ * until every item has passed; never repeat inference or silently rebase. */
+export async function commitStudioDeliveryBatch<T extends { automationRuns: AutomationRun[]; projects: StudioProject[] }>(
+  ownerId: string, request: unknown, deps: {
+    load: () => Promise<T>; save: (state: T) => Promise<void>; isConflict: (error: unknown) => boolean;
+    assetId: () => string; now: () => string;
+  }): Promise<TransferError | BatchSuccess> {
+  const body = readMediaBatch(request);
+  if (!body || !id(ownerId)) return fail(400, 'Zwei bis acht eindeutige Modellmedien und eine ausdrückliche Zielrevision erforderlich.');
+  const batchDigest = hash(['studio-media-batch-v1', ownerId, body]);
+  for (let attempt=0; attempt<4; attempt++) {
+    const state = await deps.load();
+    const targets = state.projects.filter(project => project.id === body.projectId);
+    const target = targets.length === 1 && targets[0].ownerId === ownerId ? targets[0] : undefined;
+    if (!target) return fail(404, 'Zielprojekt nicht gefunden.');
+    const runs: AutomationRun[] = [];
+    for (const item of body.items) {
+      const matches = state.automationRuns.filter(run => run.id === item.runId);
+      if (matches.length !== 1 || matches[0].execution?.ownerId !== ownerId) return fail(404, 'Produktionsresultat nicht gefunden.');
+      const run = matches[0];
+      if (run.execution?.kind !== 'studio-model-v1' || run.execution.directorClip || run.execution.directorRole) return fail(409, 'Nur generische bestätigte Modellmedien können gemeinsam archiviert werden.');
+      runs.push(run);
+    }
+    const historical = runs.filter(run=>run.execution?.modelMediaArchive !== undefined);
+    if (historical.length !== 0 && historical.length !== runs.length) return fail(409, 'Auswahl enthält bereits separat archivierte Aufträge. Keine Teilübernahme.');
+    const replay = historical.length === runs.length;
+    if (!replay && (target.version !== body.projectVersion || target.updatedAt !== body.projectUpdatedAt)) return fail(409, 'Zielprojekt geändert. Bitte neu laden.');
+    let staged = target;
+    const archivedRuns = new Map<string, AutomationRun>();
+    const items: BatchSuccess['items'] = [];
+    const now = deps.now();
+    for (const item of body.items) {
+      const transfer = await adoptStudioDeliveryMedia(state, ownerId, item.runId, {
+        confirmed:true, archiveAndRelease:true, projectId:body.projectId, projectVersion:body.projectVersion, projectUpdatedAt:body.projectUpdatedAt,
+        sha256:item.sha256, ...(item.roleTarget && {roleTarget:item.roleTarget}),
+      }, deps.assetId(), now, item.format, {target:staged, digest:batchDigest});
+      if ('error' in transfer) return transfer;
+      if (!transfer.archived || (replay ? transfer.archivedRun !== undefined : !transfer.archivedRun)) return fail(409, 'Gemeinsamer Archivnachweis fehlt. Keine Teilübernahme.');
+      if (transfer.archivedRun) archivedRuns.set(item.runId, transfer.archivedRun);
+      staged = transfer.project;
+      items.push({...item,assetId:transfer.asset.id,reused:transfer.reused});
+    }
+    if (replay) return {status:200,project:target,archived:true,items};
+    // Advancing the target revision must not strand an in-flight production.
+    if (staged !== target && hasCurrentActiveProduction(state, target)) return fail(409, 'Im Zielprojekt läuft noch eine Produktion. Erst abschließen oder den gespeicherten Zustand klären.');
+    if (staged !== target && hasUnarchivedModelMedia(state,target,new Set(archivedRuns.keys()))) return fail(409, 'Weitere bestätigte Modellmedien desselben Projekts fehlen in der Auswahl. Keine Teilübernahme.');
+    // One monotonically advanced revision for the completed selection; staged
+    // assets were created against successively validated storage limits.
+    state.projects = state.projects.map(project=>project.id===target.id ? staged : project);
+    state.automationRuns = state.automationRuns.map(run=>archivedRuns.get(run.id) ?? run);
+    try { await deps.save(state); return {status:201,project:staged,archived:true,items}; }
+    catch (error) { if (!deps.isConflict(error)) throw error; }
+  }
+  return fail(409, 'Projekt- oder Auftragsstand geändert. Keine Teilübernahme.');
 }
 
 /** Reuse only an explicitly archived FLUX original with the exact scene prompt.
