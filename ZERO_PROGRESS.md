@@ -1,5 +1,13 @@
 # ZERO AI STUDIO · Entwicklungsstand
 
+## 13. Dezember 2026 · Freigegebener privater RLS-Export
+
+- Ausgangspunkt `f5d0f39023a4c9bef289283b89a9e0b4259a2c0c`. Der Render-Konnektor bestätigt Preview-Datenbank, Owner-Login und TLS, führt SQL jedoch ausschließlich read-only aus. Der Login hat weder BYPASSRLS noch eine erreichbare Exportrolle. Der Render-Dashboard-Bereich Recovery meldet keine Backups im Free-Tarif. Der Direktzugang konnte in der Arbeitsumgebung nicht aufgebaut werden. Ein bereits zugelassener Host mit nutzbarem PostgreSQL-Direktzugang stand dieser Sitzung nicht zur Verfügung.
+- Alle 33 Tabellen haben auf beiden Datenbanken RLS und FORCE sowie mindestens eine Policy. Die Struktur-SHA-256 stimmen 33/33 überein. Verglichen wurden Spalten, Typen, Defaults, Constraints, Indizes, Trigger und RLS-Policy-Definitionen. Die ACLs wurden separat verglichen. In Neon hat der dortige Owner auf `service_principals` zusätzlich INSERT, UPDATE und DELETE. Bei den übrigen 32 Tabellen stimmen nach Berücksichtigung der unterschiedlichen Owner-Namen die Rechtebits überein.
+- 32 Tabellen haben in Neon exakt null Zeilen und auf Render jeweils weder sichtbare Zeilen noch belegte Haupt-Heapseiten. Die dabei berechneten Fingerabdrücke der sichtbaren Zeilen stimmen überein. Render weist bei `audit_head` 8.192 Heap-Bytes aus, der read-only Login sieht dort unter FORCE RLS null Zeilen. Neon-Recovery enthält dort eine Zeile. Damit ist der Inhalt des vollständigen Render-Bestands und insbesondere die Gleichheit des Audit-Heads nicht belegt.
+- Der Export wurde vor jedem Datenbankeingriff gestoppt. Es wurden weder explizite Tabellensperren angefordert noch RLS-, ACL- oder Owner-Einstellungen verändert. Es gab keine Export-Transaktion zurückzurollen. Eine erneute unabhängige Render-Abfrage bestätigte denselben Tabellenbestand, dieselben Owner und denselben aktiven RLS-/FORCE-Status. Kein neues verschlüsseltes Datenarchiv, kein Import, keine Datenbankumschaltung oder Wiederherstellung, kein Push und kein Deployment.
+- Der private Nachweis enthält pro Tabelle Struktur-Fingerabdruck, Sichtbarkeit, Zeilenzahlen und Zeilen-Fingerabdrücke sowie den ACL-Vergleich. Er enthält keine Zeileninhalte oder Zugangsdaten. Die vollständige Datensicherung bleibt bis zum Zugriff auf einen bereits zugelassenen Exporthost offen.
+
 ## 13. Dezember 2026 · P0 Datenbankkontinuität vor Render-Ablauf
 
 - Ausgangsstand `352088ee87a2822224181fdbd281f58f303fb2ef`, Tree `7c45c76cd984f09772f206b6afa57d1a2f13c2cd`. GitHub-Blob `f3d05cc4c4dcd409c9ffa8bbaed5f3fcea4ec752` erneut als Rohbytes geladen, 345.688 Byte, Git-Objekthash und interne SHA-256-Liste geprüft. Bundle auf Basis des Remote-Stands `befc5f84cf58c837e3e55120af6293939e627da3` importiert und den lokalen Tree bestätigt.
