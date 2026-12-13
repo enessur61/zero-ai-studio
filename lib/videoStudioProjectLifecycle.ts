@@ -1,3 +1,27 @@
+import { MAX_VIDEO_DURATION_SEC, MAX_VIDEO_SCENES } from '../server/filmLimits.ts';
+import { confirmPersistedVideoFramePlan } from './videoFramePlan.ts';
+import { samePersistedTimeline, type TimelineScene } from './timelineSaveQueue.ts';
+
+/** A revision change must invalidate an export even if React reuses the
+ * identical scene array (e.g. asset metadata or permissions changed). */
+export function videoStudioExportProjectKey(project: { id: string; ownerId?: string; version: number; updatedAt?: string } | undefined): string {
+  return JSON.stringify(project ? [project.id, project.ownerId ?? null, project.version, project.updatedAt ?? null] : null);
+}
+
+/** The editor has already confirmed its exact cut. Do not normalize its
+ * fractional durations again; bind the encoder to the same CFR boundaries. */
+export function prepareVideoStudioExportCut<T extends TimelineScene>(saved: readonly T[], scenes: readonly T[]): {
+  scenes: T[]; preserveSceneTiming: true; expectedDurationSec: number;
+} {
+  if (!scenes.length || scenes.length > MAX_VIDEO_SCENES || !samePersistedTimeline(saved, scenes) ||
+      scenes.some(scene => !Number.isFinite(scene.durationSec) || scene.durationSec <= 0) ||
+      scenes.reduce((sum, scene) => sum + scene.durationSec, 0) > MAX_VIDEO_DURATION_SEC) {
+    throw new Error('Bestätigter Videoschnitt fehlt oder überschreitet das Zeit-/Szenenlimit. Kein Export gestartet.');
+  }
+  const expectedDurationSec = confirmPersistedVideoFramePlan(scenes.map(scene => scene.durationSec), saved.map(scene => scene.durationSec));
+  return { scenes: structuredClone([...scenes]), preserveSceneTiming: true, expectedDurationSec };
+}
+
 export function isCurrentVideoStudioProjectOperation(operationProjectId: string, currentProjectId: string, operationGeneration: number, currentGeneration: number, active = true): boolean {
   return active && operationProjectId === currentProjectId && operationGeneration === currentGeneration;
 }

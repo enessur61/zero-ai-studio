@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
-import { isCurrentVideoStudioExportOperation } from '../lib/videoStudioProjectLifecycle.ts';
+import { test } from 'node:test';
+import { createVideoFramePlan, assertReportedVideoFrameDuration, VIDEO_EXPORT_FPS } from '../lib/videoFramePlan.ts';
+import { normalizeSceneDurationsForRender } from '../server/filmLimits.ts';
+import { isCurrentVideoStudioExportOperation, prepareVideoStudioExportCut, videoStudioExportProjectKey } from '../lib/videoStudioProjectLifecycle.ts';
 import { VideoShareOperationGate, shouldReleaseVideoAfterHandoff } from '../lib/videoShareLifecycle.ts';
 
 function deferred<T>() {
@@ -95,3 +98,38 @@ console.log('Video Studio export lifecycle tests passed: parallel controller ide
   assert.ok(retry);
   gate.finish(retry);
 }
+
+
+test('Video Studio retains the acknowledged fractional cut and its exact audio/frame boundaries', () => {
+  const saved = [{ id: 'a', durationSec: 3.6 }, { id: 'b', durationSec: 2.6 }];
+  const scenes = [{ ...saved[0], videoUrl: 'blob:local-a' }, { ...saved[1] }];
+  const cut = prepareVideoStudioExportCut(saved, scenes);
+  assert.equal(cut.preserveSceneTiming, true);
+  assert.equal(cut.expectedDurationSec, 148 / 24);
+  assert.deepEqual(createVideoFramePlan(normalizeSceneDurationsForRender(cut.scenes, cut.preserveSceneTiming).map(s => s.durationSec), VIDEO_EXPORT_FPS).map(f => f.frameCount), [86, 62]);
+  // The actual previous default path rounds both scenes to whole seconds.
+  const oldDuration = normalizeSceneDurationsForRender(scenes).reduce((sum, s) => sum + s.durationSec, 0);
+  assert.equal(oldDuration, 7);
+  assert.throws(() => assertReportedVideoFrameDuration(cut.expectedDurationSec, oldDuration), /Filmlänge/);
+  assert.equal(cut.scenes[0].videoUrl, 'blob:local-a');
+  scenes[0].durationSec = 20;
+  assert.equal(cut.scenes[0].durationSec, 3.6);
+});
+test('unconfirmed timing and media metadata or invalid cuts cannot reach the renderer', () => {
+  const saved = [{ id: 'a', durationSec: 5, narrationText: 'original' }];
+  assert.throws(() => prepareVideoStudioExportCut(saved, [{ ...saved[0], durationSec: 4.9995 }]), /Bestätigter Videoschnitt/);
+  assert.throws(() => prepareVideoStudioExportCut(saved, [{ ...saved[0], narrationText: 'changed' }]), /Bestätigter Videoschnitt/);
+  for (const invalid of [[], [{ id: 'a', durationSec: 1200.001 }], [{ id: 'a', durationSec: NaN }], [{ id: 'a', durationSec: 0.001 }], Array.from({length: 121}, (_, i) => ({id: String(i), durationSec: 1}))]) {
+    assert.throws(() => prepareVideoStudioExportCut(invalid, invalid));
+  }
+  const long = Array.from({length: 120}, (_, i) => ({id: String(i), durationSec: 10}));
+  assert.equal(prepareVideoStudioExportCut(long, long).expectedDurationSec, 1200);
+});
+test('same project ID with changed owner, revision or update timestamp invalidates old export inputs', () => {
+  const project = { id: 'A', ownerId: 'owner-a', version: 3, updatedAt: '2026-12-13T10:00:00Z' };
+  const key = videoStudioExportProjectKey(project);
+  assert.equal(videoStudioExportProjectKey({...project}), key);
+  for (const other of [{...project, id: 'B'}, {...project, ownerId: 'owner-b'}, {...project, version: 4}, {...project, updatedAt: '2026-12-13T10:00:01Z'}, {...project, ownerId: undefined}, undefined]) {
+    assert.notEqual(videoStudioExportProjectKey(other), key);
+  }
+});

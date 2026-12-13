@@ -32,6 +32,8 @@ const v1Report=await inspectMp4Timeline(versionOneFixture());
 assert.equal(v1Report.video.durationSec,1,'version-1 64-bit mvhd/tkhd/mdhd timestamps are parsed safely');
 const classicReport=await inspectMp4Timeline(classic());
 assertMp4TimelineMatches(classicReport,1,true);
+assertMp4TimelineMatches(v1Report,1,false);
+assert.throws(() => assertMp4TimelineMatches(classicReport,1,false), /unerwartete Audiospur/);
 assert.equal(classicReport.video.durationSec,1);
 assert.equal(classicReport.audio?.durationSec,1);
 assert.equal(classicReport.avDurationDeltaSec,0);

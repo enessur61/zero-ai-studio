@@ -4,7 +4,7 @@ import { captureContinuationFrame } from '../lib/sceneClipContinuity.ts';
 import { prepareDeferredDirectorImages } from '../lib/deferredDirectorImages.ts';
 import { assertAuthoredFilmPlan } from '../lib/authoredScenePlan.ts';
 import { DATA_FILM_EXAMPLE, isDataFilmIdea, parseDataFilmIdea } from '../lib/dataFilm.mjs';
-import { videoExportCheckpoint } from '../lib/videoExportCheckpoint.ts';
+import { recoverConfirmedMp4, videoExportCheckpoint } from '../lib/videoExportCheckpoint.ts';
 import { confirmSourceAudio } from '../lib/sourceAudioProvenance.ts';
 import { directorResumeIntent, recoverDirectorExport, type SourceClipProvenance, type SourceAudioProvenance } from '../lib/directorExportResume.mjs';
 import { createLazyReadinessCheck } from '../src/zero/core/lazyReadiness.ts';
@@ -635,15 +635,19 @@ export function FilmDirectorView({
     dispatchFilmProgress({ type: 'reset' });
     setProductionProgress({ percent: 5, label: 'ZERO prüft die lokale MP4-Sicherung …', stage: 'preflight' });
     try {
-      const stored = await videoExportCheckpoint.read(identity, controller.signal);
-      if (!stored) throw new Error('Keine gültige lokale MP4-Sicherung für diese Projektversion vorhanden.');
+      const restored = await recoverConfirmedMp4(identity, {
+        read: (project, signal) => videoExportCheckpoint.read(project, signal),
+        restore: (stored, signal) => {
+          setProductionProgress({ percent: 80, label: 'ZERO prüft MP4-Spuren und Browser-Decodierung …' });
+          return restoreTimelineVideo(stored, signal);
+        },
+        confirm: signal => projectService.get(identity.id, signal),
+        isCurrent: current,
+        release: url => URL.revokeObjectURL(url),
+      }, controller.signal);
+      recovered = restored.video;
       if (!current()) return;
-      setProductionProgress({ percent: 80, label: 'ZERO prüft MP4-Spuren und Browser-Decodierung …' });
-      recovered = await restoreTimelineVideo(stored, controller.signal);
-      if (!current()) return;
-      const fresh = await projectService.get(identity.id, controller.signal);
-      assertClipArchiveRevision(identity, fresh);
-      if (!current()) return;
+      const stored = restored;
       setProductionVideo(recovered);
       setProductionWarnings([...(stored.manifest.directorResume?.warnings ?? ['Ältere oder alternative MP4-Sicherung: frühere Produktionswarnungen sind nicht vollständig gespeichert.']),
         ...(stored.manifest.fullSceneClipsUsed ? [stored.manifest.sourceClipProvenance

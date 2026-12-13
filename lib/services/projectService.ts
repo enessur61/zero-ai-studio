@@ -3,7 +3,7 @@ import type { CreateProjectInput, ProjectService, StudioProject, UpdateProjectIn
 
 export const projectService: ProjectService = {
   async list(signal?: AbortSignal) {
-    const response = await apiRequest<{ projects: StudioProject[] }>('/api/projects', { signal });
+    const response = await apiRequest<{ projects: StudioProject[] }>('/api/projects', { signal, cache: 'no-store' });
     if (!Array.isArray(response.projects)) throw new Error('ZERO hat keine gültige Projektliste geliefert.');
     return response.projects;
   },

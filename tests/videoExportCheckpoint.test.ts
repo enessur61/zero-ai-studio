@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createVideoExportCheckpointStore } from '../lib/videoExportCheckpoint.ts';
+import { createVideoExportCheckpointStore, recoverConfirmedMp4, type StoredMp4 } from '../lib/videoExportCheckpoint.ts';
 import { checkDirectorRenderPrerequisites } from '../src/zero/evolution/exportReadiness.ts';
 import { directorResumeIntent, recoverDirectorExport } from '../lib/directorExportResume.mjs';
 
@@ -510,4 +510,63 @@ test('hashed but invalid audio manifest is not treated as an automatic resume mi
   const invalid=f.file;
   assert.equal(await store.save(project,{...video,sourceClipProvenance:fixtureProvenance(),sourceAudioProvenance:fixtureAudioProof()},undefined,strictResume),false);
   assert.equal(f.file,invalid);
+});
+
+
+test('shared historical export recovery reads original bytes, decodes once and confirms the fresh project revision', async () => {
+  const f = fixture(), store = createVideoExportCheckpointStore(async () => f.root);
+  assert.equal(await store.save(project, video, undefined, strictResume), true);
+  const calls: string[] = [];
+  const result = await recoverConfirmedMp4(project, {
+    read: (identity, signal) => { calls.push('read'); return store.read(identity, signal); },
+    async restore(stored) { calls.push('decode'); assert.deepEqual(new Uint8Array(await stored.blob.arrayBuffer()), bytes); return {videoUrl: 'blob:verified', blob: stored.blob}; },
+    async confirm() { calls.push('confirm'); return {...project}; },
+    isCurrent: () => true,
+    release: url => calls.push('release:' + url),
+  });
+  assert.deepEqual(calls, ['read', 'decode', 'confirm']);
+  assert.equal(result.video.videoUrl, 'blob:verified');
+  assert.deepEqual(result.manifest.directorResume, strictResume);
+  assert.equal(result.manifest.subtitleSrt, video.subtitleSrt);
+  assert.equal(f.writes, 2, 'cross-studio opening is read-only');
+});
+test('shared recovery does not decode a missing or foreign checkpoint and does not fall back to a new export', async () => {
+  const f = fixture(), store = createVideoExportCheckpointStore(async () => f.root);
+  assert.equal(await store.save(project, video), true);
+  const stored = (await store.read(project))!;
+  const base = {
+    async read() { return stored as StoredMp4 | undefined; },
+    async restore() { assert.fail('foreign or missing checkpoint reached decoder'); },
+    async confirm() { assert.fail('missing checkpoint reached server confirmation'); },
+    isCurrent: () => true,
+    release() { assert.fail('no URL should have been produced'); },
+  };
+  await assert.rejects(recoverConfirmedMp4({...project, ownerId: 'other'}, base), /Keine gültige/);
+  await assert.rejects(recoverConfirmedMp4(project, {...base, read: async () => undefined}), /Keine gültige/);
+  await assert.rejects(recoverConfirmedMp4({...project, ownerId: undefined}, base), /Projektidentität/);
+  await assert.rejects(recoverConfirmedMp4(project, {...base, isCurrent: () => false}), {name: 'AbortError'});
+});
+test('shared recovery releases unpublished decoder URLs on changed server revision, cancellation or failed confirmation', async () => {
+  const f = fixture(), store = createVideoExportCheckpointStore(async () => f.root);
+  assert.equal(await store.save(project, video), true);
+  for (const scenario of ['revision', 'owner', 'abort', 'switch', 'unavailable'] as const) {
+    const controller = new AbortController();
+    let current = true, decoded = 0;
+    const released: string[] = [];
+    await assert.rejects(recoverConfirmedMp4(project, {
+      read: (identity, signal) => store.read(identity, signal),
+      async restore() { decoded++; return {videoUrl: 'blob:unpublished'}; },
+      async confirm() {
+        if (scenario === 'abort') controller.abort();
+        if (scenario === 'switch') current = false;
+        if (scenario === 'unavailable') throw Error('project read unavailable');
+        return {...project, version: scenario === 'revision' ? 4 : project.version, ownerId: scenario === 'owner' ? 'other' : project.ownerId};
+      },
+      isCurrent: () => current,
+      release: url => released.push(url),
+    }, controller.signal));
+    assert.equal(decoded, 1);
+    assert.deepEqual(released, ['blob:unpublished']);
+  }
+  assert.ok(await store.read(project), 'failed opening preserves saved original');
 });

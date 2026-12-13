@@ -509,7 +509,13 @@ try {
   run = await harness.render('success');
   await assert.rejects(run.promise, /keine Audio-Samples/);
   assert.ok(harness.tracks.every((track) => track.stopped));
+  harness.recordedContainer = 'mp4-unexpected-audio';
+  run = await harness.render('success', false);
+  await assert.rejects(run.promise, /unerwartete Audiospur/);
+  assert.ok(harness.tracks.every((track) => track.stopped));
   harness.recordedContainer = 'mp4';
+  run = await harness.render('success', false);
+  assert.equal((await run.promise).hasAudioTrack, false);
   const urlsBeforeInvalidByteMap = harness.createdObjectUrls;
   run = await harness.render('bad-mp4-offset', false);
   await assert.rejects(run.promise, /mdat-Nutzdatenbox/);

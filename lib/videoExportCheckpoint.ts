@@ -1,5 +1,5 @@
 import { awaitVideoRead, MAX_VIDEO_EXPORT_BYTES, readVideoBlobRange, throwIfVideoAborted } from './videoValidation.ts';
-import { readDirectorResumeMetadata, readSourceClipProvenance, readSourceAudioProvenance, matchesSourceAudioCut, type DirectorResumeMetadata, type SourceClipProvenance, type SourceAudioProvenance } from './directorExportResume.mjs';
+import { readDirectorResumeMetadata, sameDirectorExportProject, readSourceClipProvenance, readSourceAudioProvenance, matchesSourceAudioCut, type DirectorResumeMetadata, type SourceClipProvenance, type SourceAudioProvenance } from './directorExportResume.mjs';
 
 const NAME = 'zero-completed-mp4-v1.bin';
 const BLOCK = 1024 * 1024;
@@ -252,4 +252,39 @@ export function createVideoExportCheckpointStore(directory = browserDirectory) {
     },
   };
 }
+/** Explicit, read-only handoff of the last finished MP4 between studios.
+ * It is a historical render of the exact saved revision, not a new export
+ * using the current editor settings or a new proof of today's source media. */
+export async function recoverConfirmedMp4<T extends { videoUrl: string }>(project: ExportProjectIdentity, io: {
+  read(project: ExportProjectIdentity, signal?: AbortSignal): Promise<StoredMp4 | undefined>;
+  restore(stored: StoredMp4, signal?: AbortSignal): Promise<T>;
+  confirm(signal?: AbortSignal): Promise<ExportProjectIdentity>;
+  isCurrent(): boolean;
+  release(url: string): void;
+}, signal?: AbortSignal): Promise<{ video: T; manifest: Manifest }> {
+  const owner = identity(project);
+  const checkCurrent = () => {
+    throwIfVideoAborted(signal);
+    if (!io.isCurrent()) throw new DOMException('MP4-Wiederherstellung durch Projekt- oder Schnittwechsel abgebrochen.', 'AbortError');
+  };
+  checkCurrent();
+  if (!owner || !sameDirectorExportProject(owner, project)) throw new Error('Bestätigte Projektidentität für lokale MP4-Sicherung fehlt.');
+  const stored = await io.read(owner, signal);
+  checkCurrent();
+  if (!stored || !sameDirectorExportProject(owner, stored.manifest.project)) throw new Error('Keine gültige lokale MP4-Sicherung für diese Projektversion vorhanden.');
+  let video: T | undefined;
+  let returned = false;
+  try {
+    video = await io.restore(stored, signal);
+    checkCurrent();
+    const latest = await io.confirm(signal);
+    checkCurrent();
+    if (!sameDirectorExportProject(owner, latest)) throw new Error('Filmprojekt wurde während der MP4-Wiederherstellung verändert. Episode neu öffnen.');
+    returned = true;
+    return { video, manifest: stored.manifest };
+  } finally {
+    if (video && !returned) io.release(video.videoUrl);
+  }
+}
+
 export const videoExportCheckpoint = createVideoExportCheckpointStore();

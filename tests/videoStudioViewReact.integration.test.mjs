@@ -164,11 +164,21 @@ try {
   let fullBlobArrayBufferCalls = 0;
   const originalBlobArrayBuffer = firstResult.blob.arrayBuffer.bind(firstResult.blob);
   firstResult.blob.arrayBuffer = async () => { fullBlobArrayBufferCalls++; return originalBlobArrayBuffer(); };
+  assert.equal(renderCalls[0].options.preserveSceneTiming, true, 'the real editor hands the confirmed cut to the renderer');
+  assert.equal(firstResult.durationSec, 1, 'a one-second confirmed scene is not rounded up to two seconds');
   assert.equal(firstResult.videoDecodeVerified, true, 'actual compositor completed its browser-decoder gate');
   assert.equal(firstResult.audioPlaybackVerified, false, 'MP4/WebM metadata never claims audible playback');
   assert.ok(firstResult.sizeBytes > 0);
   assert.equal(harness.capturedCanvases.at(-1)?.width, 0, 'successful React export releases compositor canvas memory');
   assert.ok(window.document.body.textContent.includes('Export fertig'));
+
+  // Explicit downloads use an independent leased URL, not the preview URL.
+  await clickButton((label) => label.includes('Videodatei herunterladen'));
+  assert.equal(nativeShareCalls.length, 0, 'direct download never opens the native share dialog');
+  assert.equal(anchorHandoffs.length, 1);
+  const directDownloadUrl = anchorHandoffs[0].href;
+  assert.notEqual(directDownloadUrl, firstResult.videoUrl);
+  assert.ok(window.document.body.textContent.includes('Der Abschluss ist nicht bestätigt'));
 
   // Keep the actual compositor Blob alive during a pending native-share handoff
   // even after React changes projects and releases its preview ObjectURL.
@@ -183,6 +193,9 @@ try {
   await selectProject('project-b');
   assert.equal(pendingShare.file.size, firstResult.blob.size, 'native File payload remains retained during project switch');
   assert.ok(revoked.includes(firstResult.videoUrl), 'project switch releases the old compositor preview URL');
+  assert.ok(!revoked.includes(directDownloadUrl), 'project switch does not revoke a separate download lease');
+  harness.fireLongTimer(60_000);
+  assert.equal(revoked.filter(url => url === directDownloadUrl).length, 1);
   resolveNativeShare?.();
   await act(async () => { await tick(); });
 

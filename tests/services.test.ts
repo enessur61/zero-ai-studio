@@ -4,7 +4,7 @@ import { sceneService } from '../lib/services/sceneService.ts';
 import { wanJobService } from '../lib/services/wanJobService.ts';
 
 const originalFetch = globalThis.fetch;
-const requests: Array<{ url: string; method: string; body?: Record<string, unknown> }> = [];
+const requests: Array<{ url: string; method: string; cache?: RequestCache; body?: Record<string, unknown> }> = [];
 const scene = {
   id: 'scene-1', index: 0, title: 'Scene', location: '', timeOfDay: '', durationSec: 5,
   cameraMovement: 'Statisch' as const, characterIds: [], narrationText: '', dialogueText: '',
@@ -20,7 +20,7 @@ const project = {
 globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const url = String(input);
   const method = init?.method ?? 'GET';
-  requests.push({ url, method, body: typeof init?.body === 'string' ? JSON.parse(init.body) : undefined });
+  requests.push({ url, method, cache: init?.cache, body: typeof init?.body === 'string' ? JSON.parse(init.body) : undefined });
   if (url === '/api/projects') return new Response(JSON.stringify({ projects: [project] }), { status: 200 });
   if (url === '/api/projects/project-1' && method === 'PUT' && requests.at(-1)?.body?.expectedVersion === 0) {
     return new Response(JSON.stringify({ error: 'version conflict', code: 'PROJECT_VERSION_CONFLICT' }), { status: 409 });
@@ -34,6 +34,7 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
 
 try {
   assert.equal((await projectService.get('project-1')).id, 'project-1');
+  assert.equal(requests.at(-1)?.cache, 'no-store', 'fresh project confirmation bypasses the browser HTTP cache');
   assert.equal((await sceneService.get('project-1', 'scene-1')).id, 'scene-1');
   await projectService.update('project-1', { title: 'Updated title' }, 1);
   await sceneService.update('project-1', 'scene-1', { title: 'Changed scene' });

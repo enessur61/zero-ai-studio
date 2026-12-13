@@ -255,7 +255,7 @@ class FakeMediaRecorder {
       if (recorderMode !== 'empty' && recorderMode !== 'error') {
         const bytes = recordedContainer === 'webm'
           ? new Uint8Array([0x1a, 0x45, 0xdf, 0xa3, 0x93, 0x42])
-          : recorderMode === 'bad-mp4-offset' ? (() => { const invalid = makeMp4Fixture(false); for (let i = 0; i < invalid.length - 4; i++) { if (String.fromCharCode(...invalid.slice(i, i + 4)) === 'stco') { new DataView(invalid.buffer, invalid.byteOffset, invalid.byteLength).setUint32(i + 12, 0xffffffff); break; } } return invalid; })() : recorderMode === 'bad-mp4-codec' ? (() => { const invalid = makeMp4Fixture(false); for (let i = 0; i < invalid.length - 4; i++) { if (String.fromCharCode(...invalid.slice(i, i + 4)) === 'avcC') { invalid[i + 5] = 0x64; break; } } return invalid; })() : makeMp4Fixture(recordedContainer !== 'mp4-no-audio');
+          : recorderMode === 'bad-mp4-offset' ? (() => { const invalid = makeMp4Fixture(false); for (let i = 0; i < invalid.length - 4; i++) { if (String.fromCharCode(...invalid.slice(i, i + 4)) === 'stco') { new DataView(invalid.buffer, invalid.byteOffset, invalid.byteLength).setUint32(i + 12, 0xffffffff); break; } } return invalid; })() : recorderMode === 'bad-mp4-codec' ? (() => { const invalid = makeMp4Fixture(false); for (let i = 0; i < invalid.length - 4; i++) { if (String.fromCharCode(...invalid.slice(i, i + 4)) === 'avcC') { invalid[i + 5] = 0x64; break; } } return invalid; })() : makeMp4Fixture(recordedContainer === 'mp4-unexpected-audio' || (recordedContainer !== 'mp4-no-audio' && this.stream.getAudioTracks().length > 0));
         this.ondataavailable?.({ data: recorderMode === 'oversized' ? { size: 221 * 1024 * 1024 } : new Blob([bytes], { type: this.mimeType }) });
       }
       this.onstop?.();
@@ -371,8 +371,10 @@ URL.createObjectURL = () => { createdObjectUrls++; return 'blob:zero-test-' + cr
 URL.revokeObjectURL = () => { revokedObjectUrls++; };
 const { renderTimelineVideo } = await import('../../lib/localVideoCompositor.ts');
 const { normalizeSceneDurationsForRender } = await import('../../server/filmLimits.ts');
+const { createVideoFramePlan, VIDEO_EXPORT_FPS } = await import('../../lib/videoFramePlan.ts');
 function renderFixture(options) {
-  fixtureDurationSec = normalizeSceneDurationsForRender(options.scenes).reduce((sum, item) => sum + item.durationSec, 0);
+  const scenes = normalizeSceneDurationsForRender(options.scenes, options.requireFullSceneClips || options.preserveSceneTiming);
+  fixtureDurationSec = createVideoFramePlan(scenes.map(scene => scene.durationSec), VIDEO_EXPORT_FPS).reduce((sum, item) => sum + item.frameCount, 0) / VIDEO_EXPORT_FPS;
   audioSourceStarts.length = 0;
   recorderStartFrameMs = frameClockMs;
   recorderStopFrameMs = frameClockMs;

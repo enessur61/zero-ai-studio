@@ -532,6 +532,7 @@ export function assertMp4TimelineMatches(report: Mp4TimelineReport, expectedDura
   if (Math.abs(report.video.durationSec - expectedDurationSec) > tolerance) throw Error('MP4-Videotrack ist kürzer oder länger als die gerenderte Timeline.');
   if (Math.abs(report.video.presentationStartSec) > tolerance || Math.abs(report.video.presentationEndSec - expectedDurationSec) > tolerance) throw Error('MP4-Video-PTS-Anfang oder -Ende stimmt nicht mit der gerenderten Timeline überein.');
   if (report.movieDurationSec !== null && Math.abs(report.movieDurationSec - expectedDurationSec) > tolerance) throw Error('MP4-Containerdauer stimmt nicht mit der gerenderten Timeline überein.');
+  if (!expectAudio && report.audio) throw Error('MP4 enthält eine unerwartete Audiospur. Kein Export freigegeben.');
   if (expectAudio) {
     if (!report.audio) throw Error('MP4-Audiozeitachse fehlt trotz angeforderter Audiospur.');
     if (report.avDurationDeltaSec === null || report.avDurationDeltaSec > 0.25 ||

@@ -11,7 +11,7 @@ import { useEffect, useRef, useState } from 'react';
 import { watchProjectVideoRecovery, type ProjectVideoRecoveryState } from '../lib/projectVideoRecovery.ts';
 import { clearProjectVideoPlaybackSnapshot, findProjectVideoPlaybackAsset, readProjectVideoPlaybackSnapshot, saveProjectVideoPlaybackSnapshot, persistProjectVideoPlaybackOnUnmount, type ProjectVideoPlaybackSnapshot, type ProjectVideoSnapshotStorage } from '../lib/projectVideoPlayback.ts';
 import { AlertTriangle, Download, Film, Loader2, Music, Play, Share2, Trash2 } from 'lucide-react';
-import { renderTimelineVideo, measureVideoVoiceDuration, type VideoRenderResult } from '../lib/localVideoCompositor.ts';
+import { renderTimelineVideo, restoreTimelineVideo, measureVideoVoiceDuration, type VideoRenderResult } from '../lib/localVideoCompositor.ts';
 import { prepareEditorProduction, suggestProjectMusic, summarizeProductionMedia } from '../lib/productionMedia.ts';
 import { TimelineSaveQueue, samePersistedTimeline } from '../lib/timelineSaveQueue.ts';
 import { drawProceduralScene } from '../lib/proceduralMotion.ts';
@@ -30,8 +30,10 @@ import { apiRequest } from '../lib/api.ts';
 import { projectService } from '../lib/services/projectService.ts';
 import { VideoObjectUrlRegistry } from '../lib/videoObjectUrlRegistry.ts';
 import { describeBorrowedAudioSource, soundtrackForProject, resolveProjectAudioSelection, type ProjectSoundtrack } from '../lib/videoStudioAudioSource.ts';
-import { isCurrentVideoStudioProjectOperation, isCurrentVideoStudioExportOperation } from '../lib/videoStudioProjectLifecycle.ts';
+import { isCurrentVideoStudioProjectOperation, isCurrentVideoStudioExportOperation, prepareVideoStudioExportCut, videoStudioExportProjectKey } from '../lib/videoStudioProjectLifecycle.ts';
 import { shareOrDownloadVideo } from '../lib/videoExport.ts';
+import { recoverConfirmedMp4, videoExportCheckpoint } from '../lib/videoExportCheckpoint.ts';
+import { assertReportedVideoFrameDuration } from '../lib/videoFramePlan.ts';
 import { SubtitleDownloadButton } from './SubtitleDownloadButton.tsx';
 import { ProjectMontageEditor } from './ProjectMontageEditor.tsx';
 import { VideoShareOperationGate, isVideoShareAbort } from '../lib/videoShareLifecycle.ts';
@@ -160,6 +162,7 @@ export function VideoStudioView({ projects, activeProjectId, montageOpenRequest,
     setAudioSelections(previous => new Map(previous).set(projectId, url));
   }
   const [rendering, setRendering] = useState(false);
+  const [recoveringExport, setRecoveringExport] = useState(false);
   const [montageRendering, setMontageRendering] = useState(false);
   const montageRendererOwner = useRef<object | null>(null);
   const [planningVoice, setPlanningVoice] = useState(false);
@@ -169,6 +172,7 @@ export function VideoStudioView({ projects, activeProjectId, montageOpenRequest,
   const [clipNotice, setClipNotice] = useState('');
   const [voicePlanNotice, setVoicePlanNotice] = useState<string[]>([]);
   const [shareRetryMode, setShareRetryMode] = useState(false);
+  const [exportHandoffMessage, setExportHandoffMessage] = useState('');
   const exportControllerRef = useRef<AbortController | null>(null);
   const exportResultUrlRef = useRef<string | null>(null);
   const resultProjectIdRef = useRef('');
@@ -178,6 +182,7 @@ export function VideoStudioView({ projects, activeProjectId, montageOpenRequest,
   const shareGate = shareGateRef.current;
   const [progress, setProgress] = useState({ pct: 0, label: '' });
   const [result, setResult] = useState<VideoRenderResult | null>(null);
+  const [resultIsRecovered, setResultIsRecovered] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [wanBusy, setWanBusy] = useState(false);
   const [wanProgress, setWanProgress] = useState('');
@@ -600,8 +605,10 @@ export function VideoStudioView({ projects, activeProjectId, montageOpenRequest,
     // A project switch also ends the visible progress state when an export
     // was aborted before it had produced a result Blob.
     setShareRetryMode(false);
+    setExportHandoffMessage('');
     setError(null);
     setRendering(false);
+    setRecoveringExport(false);
     setPlanningVoice(false);
     setImportingClip(false);
     setClipNotice('');
@@ -1126,24 +1133,26 @@ export function VideoStudioView({ projects, activeProjectId, montageOpenRequest,
 
   // An export is valid only for the exact inputs used to render it.
   const effectiveAudioUrl = selectedAudioUrl || undefined;
-  const productionInputs = [currentProject?.id ?? '', scenesOwnerProjectId, scenes, aspectRatio, burnSubtitles, includeVoiceovers, effectiveAudioUrl] as const;
+  const productionInputs = [videoStudioExportProjectKey(currentProject), scenesOwnerProjectId, scenes, aspectRatio, burnSubtitles, includeVoiceovers, effectiveAudioUrl, allowOwnServerCpuMp4] as const;
   const productionRevisionRef = useRef({ inputs: productionInputs, revision: 0 });
   if (productionInputs.some((input, index) => !Object.is(input, productionRevisionRef.current.inputs[index]))) {
     productionRevisionRef.current = { inputs: productionInputs, revision: productionRevisionRef.current.revision + 1 };
   }
   const exportInputs = productionRevisionRef.current.revision;
   const resultInputsRef = useRef<number | null>(null);
-  const resultIsCurrent = resultInputsRef.current === exportInputs;
+  const resultIsCurrent = timelineConfirmed && resultInputsRef.current === exportInputs;
 
-  async function handleShareVideo() {
+  async function handleShareVideo(forceDownload = false) {
     const currentResult = result;
     const projectId = currentProject?.id ?? '';
-    if (!resultIsCurrent || !currentResult?.blob || !currentResult.videoDecodeVerified) {
+    if (!resultIsCurrent || !currentResult?.blob || !currentResult.videoDecodeVerified ||
+        currentResult.blob.size !== currentResult.sizeBytes || currentResult.mimeType !== 'video/mp4' || !currentResult.audioTrackMetadataVerified) {
       setError('Der geprüfte Video-Blob ist für die erneute Übergabe nicht verfügbar. Bitte den Export erneut erstellen.');
       return;
     }
     const operation = shareGate.begin(currentResult, resultProjectIdRef.current, projectId);
     if (!operation) return;
+    setExportHandoffMessage('');
     const fileBaseName = (currentProject?.title || 'zero-film').replace(/[^a-z0-9-_]+/gi, '-').slice(0, 48);
     try {
       const shareVideo = exportDependencies?.share ?? shareOrDownloadVideo;
@@ -1153,7 +1162,7 @@ export function VideoStudioView({ projects, activeProjectId, montageOpenRequest,
         fileName: fileBaseName,
         containerVerified: true,
         videoDecodeVerified: currentResult.videoDecodeVerified,
-        skipNativeShare: shareRetryMode,
+        skipNativeShare: forceDownload || shareRetryMode,
       });
       if (!shareGate.isCurrent(operation) || resultInputsRef.current !== productionRevisionRef.current.revision) return;
       if (action === 'share-unavailable') {
@@ -1162,6 +1171,9 @@ export function VideoStudioView({ projects, activeProjectId, montageOpenRequest,
       } else {
         setShareRetryMode(false);
         setError(null);
+        setExportHandoffMessage(action === 'shared' ? 'MP4 an das Teilen-Menü übergeben. Das Speichern ist nicht bestätigt.' :
+          action === 'opened' ? 'Safari wurde gebeten, die MP4 in einem neuen Tab zu öffnen. Die Vorschau bleibt verfügbar.' :
+          'MP4-Download angefordert. Der Abschluss ist nicht bestätigt; die Vorschau bleibt verfügbar.');
       }
     } catch (err) {
       if (!shareGate.isCurrent(operation) || resultInputsRef.current !== productionRevisionRef.current.revision) return;
@@ -1259,10 +1271,72 @@ export function VideoStudioView({ projects, activeProjectId, montageOpenRequest,
     };
   }
 
+  function publishVideoResult(rendered: VideoRenderResult, projectId: string, inputs: number, recovered: boolean) {
+    const previousUrl = exportResultUrlRef.current;
+    exportResultUrlRef.current = rendered.videoUrl;
+    resultProjectIdRef.current = projectId;
+    shareGate.updateCurrent(rendered, projectId, projectId);
+    resultInputsRef.current = inputs;
+    setResultIsRecovered(recovered);
+    setResult(rendered);
+    setShareRetryMode(false);
+    setExportHandoffMessage('');
+    if (previousUrl && previousUrl !== rendered.videoUrl) {
+      try { URL.revokeObjectURL(previousUrl); } catch { /* previous preview already released */ }
+    }
+  }
+
+  async function handleRestoreCompletedMp4() {
+    const project = currentProject;
+    if (!project?.ownerId || !timelineConfirmed || montageRendererOwner.current || exportControllerRef.current) return;
+    const generation = activeProjectGenerationRef.current;
+    const inputs = exportInputs;
+    const controller = new AbortController();
+    exportControllerRef.current = controller;
+    const operationCurrent = () => isCurrentVideoStudioExportOperation(project.id, activeProjectIdRef.current,
+      generation, activeProjectGenerationRef.current, controller, exportControllerRef.current, exportMountedRef.current);
+    const inputsCurrent = () => operationCurrent() && productionRevisionRef.current.revision === inputs;
+    let restored: VideoRenderResult | undefined;
+    let published = false;
+    setRendering(true);
+    setRecoveringExport(true);
+    setError(null);
+    setProgress({ pct: 5, label: 'Lokale MP4-Sicherung prüfen …' });
+    try {
+      const recovered = await recoverConfirmedMp4(project, {
+        read: (identity, signal) => videoExportCheckpoint.read(identity, signal),
+        restore: (stored, signal) => {
+          setProgress({ pct: 80, label: 'MP4-Spuren und Browser-Decodierung prüfen …' });
+          return restoreTimelineVideo(stored, signal);
+        },
+        confirm: signal => projectService.get(project.id, signal),
+        isCurrent: inputsCurrent,
+        release: url => URL.revokeObjectURL(url),
+      }, controller.signal);
+      restored = recovered.video;
+      if (!inputsCurrent()) return;
+      publishVideoResult({ ...restored, mediaWarnings: [
+        ...(recovered.manifest.directorResume?.warnings ?? ['Ältere oder alternative Sicherung: frühere Produktionswarnungen sind nicht vollständig gespeichert.']),
+        'Bereits gerenderte lokale MP4-Sicherung. Aktuelle Exportoptionen und heutige Audio-/Videoquellen wurden nicht erneut angewandt oder geprüft.',
+      ] }, project.id, inputs, true);
+      published = true;
+      setProgress({ pct: 100, label: 'Gespeicherte MP4 wiederhergestellt – kein neuer Export' });
+    } catch (err) {
+      if (inputsCurrent() && !isVideoShareAbort(err)) setError(err instanceof Error ? err.message : 'Lokale MP4-Sicherung nicht verfügbar.');
+    } finally {
+      if (restored && !published) URL.revokeObjectURL(restored.videoUrl);
+      if (exportControllerRef.current === controller) {
+        const stillCurrent = operationCurrent();
+        exportControllerRef.current = null;
+        if (stillCurrent) { setRendering(false); setRecoveringExport(false); }
+      }
+    }
+  }
+
   async function handleExportVideo() {
     if (montageRendererOwner.current) return;
     if (!currentProject || !timelineQueue.canExport(currentProject, scenes) || scenesOwnerProjectId !== currentProject.id || exceedsLimit || !scenes.length || (exportControllerRef.current && !exportControllerRef.current.signal.aborted)) return;
-    const projectId = currentProject?.id ?? '';
+    const projectId = currentProject.id;
     const projectGeneration = activeProjectGenerationRef.current;
     const controller = new AbortController();
     exportControllerRef.current = controller;
@@ -1276,14 +1350,17 @@ export function VideoStudioView({ projects, activeProjectId, montageOpenRequest,
       exportMountedRef.current,
     );
     const renderedInputs = exportInputs;
-    const previousResultUrl = exportResultUrlRef.current;
+    const inputsCurrent = () => isCurrent() && productionRevisionRef.current.revision === renderedInputs;
+    let rendered: VideoRenderResult | undefined;
+    let published = false;
     setRendering(true);
     setError(null);
     setProgress({ pct: 2, label: 'Initialisiere Video-Pipeline...' });
     try {
+      const { expectedDurationSec, ...cut } = prepareVideoStudioExportCut(currentProject.scenes, scenes);
       const renderVideo = exportDependencies?.render ?? renderTimelineVideo;
-      const rendered = await renderVideo({
-        scenes,
+      rendered = await renderVideo({
+        ...cut,
         aspectRatio,
         burnSubtitles,
         audioUrl: effectiveAudioUrl ? describeBorrowedAudioSource(effectiveAudioUrl).url : undefined,
@@ -1293,26 +1370,20 @@ export function VideoStudioView({ projects, activeProjectId, montageOpenRequest,
         allowOwnServerCpuMp4,
         signal: controller.signal,
         onProgress: (pct, label) => {
-          if (isCurrent()) setProgress({ pct, label });
+          if (inputsCurrent()) setProgress({ pct, label });
         },
       });
-      if (!isCurrent() || productionRevisionRef.current.revision !== renderedInputs) {
-        try { URL.revokeObjectURL(rendered.videoUrl); } catch { /* stale output is not retained */ }
-        return;
-      }
-      exportResultUrlRef.current = rendered.videoUrl;
-      resultProjectIdRef.current = projectId;
-      shareGate.updateCurrent(rendered, projectId, projectId);
-      resultInputsRef.current = renderedInputs;
-      setResult(rendered);
-      setShareRetryMode(false);
-      if (previousResultUrl && previousResultUrl !== rendered.videoUrl) {
-        try { URL.revokeObjectURL(previousResultUrl); } catch { /* previous preview already released */ }
-      }
+      if (!inputsCurrent()) return;
+      assertReportedVideoFrameDuration(expectedDurationSec, rendered.durationSec);
+      publishVideoResult(rendered, projectId, renderedInputs, false);
+      published = true;
     } catch (err) {
-      if (!isCurrent()) return;
+      if (!inputsCurrent()) return;
       if (!isVideoShareAbort(err)) setError(err instanceof Error ? err.message : 'Videoexport fehlgeschlagen');
     } finally {
+      if (rendered && !published) {
+        try { URL.revokeObjectURL(rendered.videoUrl); } catch { /* stale output is not retained */ }
+      }
       if (exportControllerRef.current === controller) {
         const operationStillCurrent = isCurrent();
         exportControllerRef.current = null;
@@ -1823,17 +1894,22 @@ export function VideoStudioView({ projects, activeProjectId, montageOpenRequest,
           >
             {rendering ? <Loader2 className="w-4 h-4 animate-spin" /> : <Play className="w-4 h-4" />}
             {rendering
-              ? `Rendere (${totalDuration}s)...`
+              ? recoveringExport ? 'MP4-Sicherung wird geprüft …' : `Rendere (${totalDuration}s)...`
               : `Video rendern (${totalDuration}s · 0 €)`}
           </button>
 
-          {result && !resultIsCurrent && <p role="status" className="text-xs text-amber-300">Produktion geändert. Bitte Video erneut rendern.</p>}
+          <button type="button" onClick={() => void handleRestoreCompletedMp4()}
+            disabled={!currentProject?.ownerId || !timelineConfirmed || importingClip || rendering || planningVoice || montageRendering || wanBusy}
+            className="w-full min-h-[44px] rounded-xl border border-white/[0.12] text-sm text-slate-200 disabled:opacity-50">
+            Lokale MP4-Sicherung öffnen (ohne Neurendern)
+          </button>
+          {result && !resultIsCurrent && <p role="status" className="text-xs text-amber-300">Produktion geändert. Bitte Video erneut rendern oder eine passende lokale Sicherung öffnen.</p>}
           {result && resultIsCurrent && (
             <div className="space-y-3 pt-3 border-t border-white/[0.08]">
               <div className="flex items-center justify-between text-xs text-slate-300">
                 <span className="inline-flex items-center gap-1.5 text-emerald-400">
                   <Film className="w-3.5 h-3.5" />
-                  Export fertig ({result.durationSec}s)
+                  {resultIsRecovered ? 'Gespeicherte MP4' : 'Export fertig'} ({result.durationSec}s)
                 </span>
                 <span className="font-mono">
                   {(result.sizeBytes / (1024 * 1024)).toFixed(2)} MB
@@ -1864,16 +1940,13 @@ export function VideoStudioView({ projects, activeProjectId, montageOpenRequest,
                 <Share2 className="w-4 h-4" />
                 Auf dem iPhone teilen oder sichern
               </button>
-              <a
-                href={result.videoUrl}
-                download={`zero-film-${currentProject?.title || 'export'}.${
-                  result.mimeType.includes('mp4') ? 'mp4' : 'webm'
-                }`}
+              <button type="button" onClick={() => void handleShareVideo(true)}
                 className="w-full min-h-[44px] rounded-xl bg-white/[0.06] hover:bg-white/[0.1] border border-white/[0.08] text-xs font-medium text-white inline-flex items-center justify-center gap-2"
               >
                 <Download className="w-4 h-4" />
                 Videodatei herunterladen
-              </a>
+              </button>
+              {exportHandoffMessage && <p role="status" className="text-xs text-slate-400">{exportHandoffMessage}</p>}
             </div>
           )}
         </div>
