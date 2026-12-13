@@ -205,7 +205,9 @@ export async function assertProjectManualRoleBindings(project:StudioProject,scen
   for(const scene of scenes)for(const [turnIndex,turn] of (scene.speechTurns??[]).entries()){
     if(!turn.audioAssetId)continue;
     const candidates=assets.filter(a=>a.id===turn.audioAssetId);
-    if(!candidates.some(a=>a.studioDelivery?.manualScope!==undefined))continue;
+    const urls=new Set(candidates.map(a=>a.url));
+    if(!assets.some(a=>urls.has(a.url)&&a.studioDelivery?.manualScope!==undefined))continue;
+    if(!candidates.some(a=>a.studioDelivery?.manualScope!==undefined))throw fail('Manuelle Rollenaufnahme benötigt ihren ursprünglichen Rollenbeleg.');
     const previous=project.scenes.filter(s=>s.id===scene.id);
     if(scenes.filter(s=>s.id===scene.id).length!==1||candidates.length!==1||!resolveLinkedRoleTake(assets,turn))throw fail('Manuelle Rollenaufnahme nicht eindeutig.');
     const old=previous.length===1?previous[0].speechTurns?.[turnIndex]:undefined;

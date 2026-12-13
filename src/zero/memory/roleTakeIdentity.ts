@@ -4,7 +4,21 @@ import { isNarratorDirection, type NarratorDirection } from '../../../lib/narrat
 /** Role identity is independent of provider availability and audio decoding. */
 export const QWEN_ROLE_MODEL = 'Qwen3-TTS 0.6B ZeroGPU';
 type RoleTurn = { speakerId: string; text: string; audioAssetId?: string; performance?: NarratorDirection };
-type RoleTake = { id: string; type: string; url: string; modelId?: string; sourceText?: string; voiceLabel?: string; studioDelivery?: { manualScope?: unknown } };
+type RoleReceipt = { manualScope?: unknown; kind?: unknown; runId?: unknown; projectId?: unknown; projectVersion?: unknown; projectUpdatedAt?: unknown; sha256?: unknown };
+type RoleTake = { id: string; type: string; url: string; modelId?: string; sourceText?: string; voiceLabel?: string; studioDelivery?: RoleReceipt };
+
+/** A role receipt belongs to the actual linked record, not just its URL.
+ * A metadata-poor alias must never hide an existing scoped role receipt. */
+function directorRoleReceipt(asset: RoleTake): RoleReceipt | undefined {
+  const receipt = asset.studioDelivery;
+  return receipt && (receipt.manualScope !== undefined ||
+    (typeof receipt.runId === 'string' && receipt.runId.startsWith('role-'))) ? receipt : undefined;
+}
+function receiptIdentity(receipt: RoleReceipt): string {
+  const scope = receipt.manualScope as {sceneId?: unknown; turnIndex?: unknown; previousAssetId?: unknown} | null | undefined;
+  return JSON.stringify([receipt.kind, receipt.runId, receipt.projectId, receipt.projectVersion, receipt.projectUpdatedAt, receipt.sha256,
+    scope === undefined ? undefined : scope === null ? null : [scope.sceneId, scope.turnIndex, scope.previousAssetId]]);
+}
 export function qwenVoiceForRole(asset: RoleTake, speakerId: string): 'Vivian' | 'Ryan' | undefined {
   const match = asset.voiceLabel?.match(/^Qwen:(Vivian|Ryan):([\w-]{1,100})(?::([\w-]{1,40}))?$/u);
   if (!match || match[2] !== speakerId || (match[3] && !isNarratorDirection(match[3]))) return;
@@ -23,7 +37,8 @@ export function matchesQwenRoleTake(asset: RoleTake, turn: RoleTurn, voice?: 'Vi
 export function findUniqueQwenRoleTake<T extends RoleTake>(assets: readonly T[], turn: RoleTurn, voice: 'Vivian' | 'Ryan'): T | undefined {
   const matches = assets.filter(asset => asset.studioDelivery?.manualScope === undefined && matchesQwenRoleTake(asset, turn, voice));
   if (new Set(matches.map(asset => asset.url)).size > 1) throw new Error(`Mehrdeutige Rollenaufnahme für ${turn.speakerId}. Bitte eine archivierte Aufnahme zuordnen.`);
-  const candidate = matches[0];
+  // A verified original outranks a metadata-poor alias with identical bytes.
+  const candidate = matches.find(asset => directorRoleReceipt(asset)) ?? matches[0];
   if (candidate && !resolveLinkedRoleTake(assets, { ...turn, audioAssetId: candidate.id })) {
     throw new Error(`Widersprüchliche Archivdaten für ${turn.speakerId}. Keine automatische Rollenaufnahme gewählt.`);
   }
@@ -46,10 +61,16 @@ export function resolveLinkedRoleTake<T extends RoleTake>(assets: readonly T[], 
   const linked = assets.filter(asset => asset.id === turn.audioAssetId);
   const candidate = linked[0];
   if (!candidate || linked.some(asset => asset.type !== 'audio' || asset.url !== candidate.url)) return undefined;
+  const receipt = directorRoleReceipt(candidate);
   const known: Pick<RoleTake, 'sourceText' | 'modelId' | 'voiceLabel'> = {};
   for (const asset of assets) {
     if (asset.url !== candidate.url) continue;
     if (asset.type !== 'audio') return undefined;
+    const aliasReceipt = directorRoleReceipt(asset);
+    if (aliasReceipt && (!receipt || receiptIdentity(aliasReceipt) !== receiptIdentity(receipt))) return undefined;
+    // Duplicate IDs cannot present different levels of provenance. Other IDs
+    // may retain old metadata, but cannot be selected in place of the receipt.
+    if (asset.id === candidate.id && Boolean(aliasReceipt) !== Boolean(receipt)) return undefined;
     for (const field of ['sourceText', 'modelId', 'voiceLabel'] as const) {
       const value = asset[field];
       if (value === undefined) continue;

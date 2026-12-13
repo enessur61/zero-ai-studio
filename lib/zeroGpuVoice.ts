@@ -226,6 +226,16 @@ export async function prepareQwenCast<P extends RoleProject>(
       throw new Error(`Rollenaufnahme für ${turn.speakerId} fehlt oder passt nicht. Bitte eine passende Aufnahme zuordnen oder die Rolle ausdrücklich neu aufnehmen.`);
     }
   }
+  function requireDurableTakeReceipt(take: RoleAsset, journal?: RoleJournal) {
+    const proof = journal?.read();
+    if (!proof?.durable) return;
+    const receipt = take.studioDelivery;
+    if (!proof.providerBytes || !receipt || receipt.projectId !== project.id || receipt.manualScope !== undefined ||
+      receipt.sha256 !== proof.providerBytes.sha256 || typeof receipt.runId !== 'string' || !receipt.runId.startsWith('role-') ||
+      (proof.assetId !== undefined && proof.assetId !== take.id)) {
+      throw new Error('Dauerhafter Qwen-Rollen-Nachweis fehlt oder widerspricht dem Auftrag.');
+    }
+  }
   const validatedInlineTakes = new Set<string>();
   async function reviewArchivedTake(take: RoleAsset,turn:SpeechTurn): Promise<void> {
     signal?.throwIfAborted();
@@ -236,7 +246,7 @@ export async function prepareQwenCast<P extends RoleProject>(
     // Check an unlinked, automatically selected receipt as well as explicit
     // links. Manual receipts were already checked with their exact slot above.
     if(take.studioDelivery?.manualScope===undefined)await assertDurableRoleTake(take,turn,undefined,signal);
-    if(journaled&&available&&voice&&take.studioDelivery?.manualScope===undefined&&(!(typeof take.studioDelivery?.runId==='string'&&take.studioDelivery.runId.startsWith('role-'))||take.studioDelivery.projectId===project.id)){const journal=await journalFor(turn,voice);await journal?.verifyDataUrl(take.url,signal);}
+    if(journaled&&available&&voice&&take.studioDelivery?.manualScope===undefined&&(!(typeof take.studioDelivery?.runId==='string'&&take.studioDelivery.runId.startsWith('role-'))||take.studioDelivery.projectId===project.id)){const journal=await journalFor(turn,voice);requireDurableTakeReceipt(take,journal);await journal?.verifyDataUrl(take.url,signal);}
 
     if (!io.validateArchivedTake) return;
     const inline = hasAudioDataUrl(take.url);
@@ -270,6 +280,9 @@ export async function prepareQwenCast<P extends RoleProject>(
       assertRetainedMixes(saved.project);
       const confirmed = resolveLinkedRoleTake(saved.project.assets, { ...turn, audioAssetId: saved.asset.id });
       if (!confirmed || !matchesQwenRoleTake(confirmed, turn, voice) || confirmed.url !== url) throw new Error('Rollenaufnahme wurde nicht im Projekt bestätigt.');
+      requireDurableTakeReceipt(confirmed,journal);
+      await assertDurableRoleTake(confirmed, turn, undefined, signal);
+      signal?.throwIfAborted();
       latest = saved.project;
       journal?.archived(journal.read()?.providerBytes?confirmed.id:undefined);
       return confirmed;
@@ -316,9 +329,12 @@ export async function prepareQwenCast<P extends RoleProject>(
       turns.push(turn);
       if (archived) { await reviewArchivedTake(archived,turn); continue; }
       requireExplicitRoleLink(savedTurn, archived);
-      if (!turn.text.trim() || turn.text.trim().length > QWEN_ROLE_MAX_CHARS) {
+      if (!turn.text.trim() || turn.text.length > QWEN_ROLE_MAX_CHARS) {
         throw new Error('Die Qwen-Rollenaufnahme benötigt eine gültige Stimme und höchstens 420 Zeichen.');
       }
+      // Validate the full directed label before recovering or dispatching any
+      // earlier line; the persisted label and the server use the same limit.
+      qwenRoleLabel(turn.speakerId, voice, turn.performance);
       journal ??= await journalFor(turn, voice);
       if (journal && pendingJob(journal)?.eventId) recover.set(jobKey(turn, voice), { turn, voice, journal });
     }

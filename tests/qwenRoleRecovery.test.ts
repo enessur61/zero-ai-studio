@@ -270,3 +270,11 @@ test('an exact repair archive disappearing after an earlier successful save does
   assert.equal(saved.scenes[1].speechTurns![0].audioAssetId,'wrong');
   assert.ok(saved.assets.some(asset=>asset.id==='first-take'));
 });
+
+test('a later line exceeding the exact Qwen scope or directed label limit blocks new earlier synthesis',async()=>{
+ const io={synthesize:async()=>assert.fail('no earlier inference before complete role preflight'),save:async()=>assert.fail('no archive write')};
+ const whitespace=scene(2,' '.repeat(421)+'Hier.');
+ await assert.rejects(prepareQwenCast(project([scene(1,'Erster Satz.'),whitespace]),voice,io),/420 Zeichen/);
+ const longId=scene(2,'Hier.');longId.speechTurns![0].speakerId='a'.repeat(85);longId.speechTurns![0].performance='actor-quiet';
+ await assert.rejects(prepareQwenCast(project([scene(1,'Erster Satz.'),longId]),voice,io),/Rollen-ID/);
+});
