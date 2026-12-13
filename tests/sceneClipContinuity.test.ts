@@ -283,3 +283,58 @@ test('a changed reviewed frame must not fall back to another portrait and change
   await assert.rejects(prepareDirectorClipReference([previous,next],next,'p',new Map([['a',url]]),[],undefined,
     async()=>{throw new ProjectVideoIntegrityError();},async()=>assert.fail('replacement reference must not be fetched')),{name:'ProjectVideoIntegrityError'});
 });
+
+test('required single-actor lip sync can plan an earlier same-cast cut, but optional routes stay unchanged', () => {
+  const first = {...a, durationSec: 4, videoUrl: undefined};
+  const middle = {...first,id:'middle',characterIds:['mara']};
+  const cut = {...b,durationSec:4,location:'Bahnsteig',videoPrompt:'Harter Schnitt: Nahaufnahme.'};
+  assert.equal(canPlanDirectorSpeechReference([first,middle,cut],cut,[]),false);
+  assert.equal(canPlanDirectorSpeechReference([first,middle,cut],cut,[],true),true);
+  assert.equal(canPlanDirectorSpeechReference([middle,cut],cut,[],true),false);
+  assert.equal(canPlanDirectorSpeechReference([cut,first],cut,[],true),false);
+  assert.equal(canPlanDirectorSpeechReference([first,{...first},cut],cut,[],true),false);
+});
+
+test('new required dialogue cut uses only an already reviewed same-cast same-style frame, never a camera continuation', async () => {
+  const {prepareDirectorSpeechCutReference} = await import('../lib/directorClipReference.ts');
+  const {ProjectVideoIntegrityError} = await import('../lib/projectVideoDecodeSource.ts');
+  const first = {...a,durationSec:4,imagePrompt:'Anime detective',videoPrompt:'Anime detective walks.'};
+  const middle = {...first,id:'middle',characterIds:['mara']};
+  const cut = {...first,id:'cut',location:'Bahnsteig',videoPrompt:'Harter Schnitt: Anime detective close-up.'};
+  const scenes=[first,middle,cut], none={continuesShot:false};
+  const archive = new Map([[first.id,url],[middle.id,'/api/projects/p/videos/middle']]);
+  const image = new Blob(['frame'],{type:'image/jpeg'});
+  let captures=0;
+  const capture=async (source:string,duration:number)=>{captures++;assert.equal(source,url);assert.equal(duration,4);return image;};
+  const result = await prepareDirectorSpeechCutReference(none,scenes,cut,'p',archive,undefined,capture);
+  assert.equal(result.image,image);assert.equal(result.continuesShot,false);assert.equal(result.reviewedCastCut,true);
+  assert.match(result.warning ?? '',/Lippensynchronisation sind unbestätigt/u);
+  const prompt = buildDirectorModelPrompt(cut,true,result.continuesShot);
+  assert.match(prompt.prompt,/Preserve character identity/u);assert.doesNotMatch(prompt.prompt,/Continue the reference frame/u);
+  const {routeDirectorClip} = await import('../lib/directorModelRouter.ts');
+  const {describeDirectorSpeechShot} = await import('../src/zero/compiler/lipSyncPlan.ts');
+  const {directorPerformanceContext,prepareDirectorClipIdentity} = await import('../src/zero/memory/clipPromptIdentity.ts');
+  const speechScene = {...cut,title:'Dialog im Schnitt',cameraMovement:'Statisch' as const,narrationText:'',dialogueText:'Hallo.',speechTurns:[{speakerId:'elias',text:'Hallo.'}]};
+  const routeInput = {scene:speechScene,durationSec:4,sendClipReferences:true,sendAudioReferences:true,useVoice:true,
+    ...describeDirectorSpeechShot(speechScene,true),hasVoiceAudio:true,hasImage:Boolean(result.image)};
+  assert.equal(routeDirectorClip(routeInput).model,'ltx25audio');
+  assert.throws(()=>routeDirectorClip({...routeInput,hasImage:false}),/Bildreferenz/u);
+  assert.equal(routeDirectorClip({...routeInput,sendAudioReferences:false}).model,'ltx23');
+  const frame = {startSec:8,durationSec:4,frameCount:96,sceneId:cut.id};
+  const origin={sceneId:first.id,archiveUrl:url,captureSec:4,bytes:{sha256:'a'.repeat(64),sizeBytes:1024,contentType:'video/mp4' as const}};
+  const input={model:'ltx25audio',durationSec:4,seed:42,prompt:prompt.prompt,image,audio:new Blob(['wav fixture'],{type:'audio/wav'})};
+  const identify=async (hash:string)=>prepareDirectorClipIdentity(input,input.prompt,new Set(),undefined,
+    directorPerformanceContext(speechScene,frame,[],true,undefined,{...origin,bytes:{...origin.bytes,sha256:hash}}));
+  const original=await identify(origin.bytes.sha256), changed=await identify('b'.repeat(64));
+  assert.notEqual(original.signature,changed.signature);
+  assert.equal(await changed.exactInput(original.signature),undefined,'a changed signed source archive cannot resume this cut');
+  const explicit={image,continuesShot:false};
+  assert.equal(await prepareDirectorSpeechCutReference(explicit,scenes,cut,'p',archive,undefined,capture),explicit);
+  const foreign=new Map([[first.id,'/api/projects/other/videos/a']]);
+  for(const unavailable of [new Map(),foreign])assert.equal(await prepareDirectorSpeechCutReference(none,scenes,cut,'p',unavailable,undefined,capture),none);
+  const styleSwitch={...cut,imagePrompt:'Photorealistic detective',videoPrompt:'Harter Schnitt: Photorealistic detective close-up.'};
+  assert.equal(await prepareDirectorSpeechCutReference(none,[first,styleSwitch],styleSwitch,'p',archive,undefined,capture),none);
+  assert.equal(captures,1);
+  await assert.rejects(prepareDirectorSpeechCutReference(none,scenes,cut,'p',archive,undefined,async()=>{throw new ProjectVideoIntegrityError();}),{name:'ProjectVideoIntegrityError'});
+  await assert.rejects(prepareDirectorSpeechCutReference(none,scenes,cut,'p',archive,AbortSignal.abort(),capture),{name:'AbortError'});
+});

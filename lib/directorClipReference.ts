@@ -1,8 +1,9 @@
 import { ProjectVideoIntegrityError } from './projectVideoDecodeSource.ts';
-import { captureContinuationFrame, precedingClipForContinuity, precedingContinuityScene, precedingReviewedCastFrame, type ContinuityScene } from './sceneClipContinuity.ts';
+import { captureContinuationFrame, precedingClipForContinuity, precedingContinuityScene, precedingCastReferenceScene, precedingReviewedCastFrame, type ContinuityScene } from './sceneClipContinuity.ts';
 import type { CharacterProfile } from '../types/zero.ts';
 import { awaitProviderResponse, discardProviderResponse, readProviderMedia } from '../src/zero/core/providerStream.ts';
 import { awaitVideoRead } from './videoValidation.ts';
+import { productionMediaDigest } from './productionSignature.ts';
 
 type DirectorReferenceScene = ContinuityScene & { durationSec: number; imageUrl?: string };
 const embeddedImage = /^data:image\/(?:jpeg|png|webp);base64,/i;
@@ -29,12 +30,14 @@ function soloPortraitOptions(cast: readonly string[], characters: readonly Chara
  * the image matches the actor. Actual decode and upload authorization remain mandatory. */
 export function canPlanDirectorSpeechReference(
   scenes: readonly DirectorReferenceScene[], scene: DirectorReferenceScene, characters: readonly CharacterPortrait[],
+  allowReviewedSpeechCut = false,
 ): boolean {
   const cast = [...new Set(scene.characterIds ?? [])];
   if (cast.length !== 1) return false;
   if (scene.imageUrl && supportedImage(scene.imageUrl)) return true;
   const portraits = soloPortraitOptions(cast, characters);
-  return (portraits.size === 1 && supportedImage([...portraits][0])) || Boolean(precedingContinuityScene(scenes, scene.id));
+  return (portraits.size === 1 && supportedImage([...portraits][0])) || Boolean(precedingContinuityScene(scenes, scene.id)) ||
+    (allowReviewedSpeechCut && Boolean(precedingCastReferenceScene(scenes, scene.id)));
 }
 
 function archivedContinuation(scenes: readonly DirectorReferenceScene[], scene: DirectorReferenceScene, projectId: string, archived: ReadonlyMap<string, string>) {
@@ -56,6 +59,41 @@ export async function captureDirectorCastCutReference(
   const image = await capture(reference.url, reference.scene.durationSec, signal);
   signal?.throwIfAborted();
   return image;
+}
+
+export type DirectorClipReference = {
+  image?: Blob;
+  continuesShot: boolean;
+  warning?: string;
+  referenceCharacterNames?: string[];
+  referenceCharacterTraits?: string[];
+  /** Keep exact historical input available, but never start a fresh job. */
+  identityConflict?: true;
+  reviewedCastCut?: true;
+};
+
+/** Only an explicitly required single-speaker cut may borrow a reviewed
+ * earlier image when the ordinary reference path has no image. A missing or
+ * unreadable archive is not an authorization to generate a replacement. */
+export async function prepareDirectorSpeechCutReference(
+  reference: DirectorClipReference, scenes: readonly DirectorReferenceScene[], scene: DirectorReferenceScene,
+  projectId: string, reviewed: ReadonlyMap<string, string>, signal?: AbortSignal,
+  capture?: Parameters<typeof captureDirectorCastCutReference>[5],
+): Promise<DirectorClipReference> {
+  signal?.throwIfAborted();
+  const ids = scene.characterIds;
+  if (reference.image || !Array.isArray(ids) || ids.length !== 1 || typeof ids[0] !== 'string' || ids[0] === 'narrator' ||
+      !/^[\w-]{1,100}$/u.test(ids[0])) return reference;
+  const image = await captureDirectorCastCutReference(scenes, scene.id, projectId, reviewed, signal, capture);
+  if (!image) return reference;
+  return { ...reference, image, continuesShot: false, reviewedCastCut: true,
+    warning: [reference.warning, 'ZERO verwendet ein geprüftes Schnittbild derselben sichtbaren Figur als Referenz für die neue Einstellung. Tatsächliche Gesichtskonsistenz und Lippensynchronisation sind unbestätigt.'].filter(Boolean).join(' ') };
+}
+
+/** Applied only after exact archive and pending-job recovery, immediately
+ * before a new provider submission. No historical input is re-signed. */
+export function assertDirectorReferenceDispatch(reference: {identityConflict?: true}): void {
+  if (reference.identityConflict) throw new Error('Verschiedenen Figuren sind identische Porträtbytes zugeordnet. Bitte eindeutige Referenzen zuordnen. Kein neuer KI-Auftrag gestartet.');
 }
 
 /** Before ensemble references, a multi-actor cut without an explicit image
@@ -151,7 +189,7 @@ export async function prepareDirectorClipReference(
     captureContinuationFrame(url, signal, undefined, undefined, duration),
   fetcher: typeof fetch = fetch,
   composeSheet = composeCharacterReferenceSheet,
-): Promise<{ image?: Blob; continuesShot: boolean; warning?: string; referenceCharacterNames?: string[]; referenceCharacterTraits?: string[] }> {
+): Promise<DirectorClipReference> {
   signal?.throwIfAborted();
   const cast = [...new Set(scene.characterIds ?? [])];
   const portraits = soloPortraitOptions(cast, characters);
@@ -226,6 +264,18 @@ export async function prepareDirectorClipReference(
         maxBytes: REFERENCE_MAX_BYTES, mimeType, missingMessage: invalidReference, oversizeMessage: invalidReference,
       }));
     }
+    // A different URL does not establish a different actor. Hash only the
+    // bounded ensemble portraits, leaving the original sheet and prompt
+    // unchanged for an exact historical archive/pending lookup.
+    let identityConflict = false;
+    if (selectedPortraits.length > 1) {
+      const digests = new Set<string | null>();
+      for (const portrait of references) {
+        const digest = await productionMediaDigest(portrait, active);
+        if (digests.has(digest)) identityConflict = true;
+        digests.add(digest);
+      }
+    }
     const image = selected || references.length === 1
       ? references[0]
       : await awaitVideoRead(() => composeSheet(references, active), active);
@@ -235,7 +285,8 @@ export async function prepareDirectorClipReference(
       ? incompleteCastReference
       : undefined;
     return {
-      image, continuesShot: false, warning: [warning, incompleteCastWarning].filter(Boolean).join(' ') || undefined,
+      image, continuesShot: false, warning: [warning, incompleteCastWarning, identityConflict ? 'Verschiedenen Figuren sind identische Porträtbytes zugeordnet; Figurenidentität ist unbestätigt.' : undefined].filter(Boolean).join(' ') || undefined,
+      ...(identityConflict && { identityConflict: true as const }),
       ...(selectedPortraits.length > 0 && {
         referenceCharacterNames: selectedPortraits.map((item, index) => {
           return item.name || `Figur ${index + 1}`;

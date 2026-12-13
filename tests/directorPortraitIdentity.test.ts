@@ -157,3 +157,47 @@ test('the Director rejects a cancelled ensemble composition before any reference
   deliver(new Blob(['late'], { type: 'image/jpeg' }));
   await new Promise(resolve => setImmediate(resolve));
 });
+
+test('distinct visible roles sharing exact portrait bytes retain historical reference but flag new dispatch', async () => {
+  const scene = {...shot, characterIds:['elias','mara']};
+  const urls = ['/assets/images/elias.png','/assets/images/mara.png'];
+  const fetched: string[] = [];
+  const sheet = new Blob(['historical-sheet'], {type:'image/jpeg'});
+  const result = await prepareDirectorClipReference([scene],scene,'p',new Map(),[
+    {id:'elias',name:'Elias',referenceImageUrl:urls[0]},
+    {id:'mara',name:'Mara',referenceImageUrl:urls[1]},
+  ],undefined,undefined,async url=>{
+    fetched.push(String(url));
+    return new Response(new Blob(['same-portrait'],{type:'image/png'}));
+  },async images=>{
+    assert.deepEqual(await Promise.all(images.map(image=>image.text())),['same-portrait','same-portrait']);
+    return sheet;
+  });
+  assert.deepEqual(fetched,urls);
+  assert.equal(result.image,sheet,'exact historical sheet remains available for lookup');
+  assert.deepEqual(result.referenceCharacterNames,['Elias','Mara']);
+  assert.equal(result.identityConflict,true);
+  assert.match(result.warning ?? '',/identische Porträtbytes/u);
+});
+
+test('duplicate portrait dispatch gate preserves exact historic signatures and pending jobs', async () => {
+  const {assertDirectorReferenceDispatch} = await import('../lib/directorClipReference.ts');
+  const {prepareDirectorClipIdentity,locateDirectorCutIdentity,resolveDirectorPendingCut} = await import('../src/zero/memory/clipPromptIdentity.ts');
+  const oldInput = {model:'ltx23',prompt:'Elias und Mara gehen.',durationSec:5,seed:123,image:new Blob(['same-sheet'],{type:'image/jpeg'})};
+  const current = {...oldInput,identityConflict:true as const};
+  const identify = (input: typeof oldInput) => prepareDirectorClipIdentity(input,input.prompt,new Set());
+  const historical = await identify(oldInput);
+  assert.equal((await identify(current)).signature,historical.signature);
+  let reads = 0;
+  const result = await locateDirectorCutIdentity(current,input=>prepareDirectorClipIdentity(input,input.prompt,new Set()),async signatures=>{
+    reads++;
+    assert.deepEqual(signatures,[historical.signature]);
+    return '/api/projects/p/videos/old';
+  },async()=>undefined);
+  assert.equal(reads,1);
+  assert.equal(result.archive,'/api/projects/p/videos/old');
+  const pending = await resolveDirectorPendingCut(historical.signature,current,input=>prepareDirectorClipIdentity(input,input.prompt,new Set()),async()=>undefined);
+  assert.equal(pending?.identityConflict,true);
+  assert.throws(()=>assertDirectorReferenceDispatch(current),/identische Porträtbytes.*Kein neuer KI-Auftrag/u);
+  assert.doesNotThrow(()=>assertDirectorReferenceDispatch({}));
+});

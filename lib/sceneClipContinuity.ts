@@ -30,17 +30,31 @@ export function precedingContinuityScene<T extends ContinuityScene>(scenes: read
   return a;
 }
 
+/** Same-cast cut candidates, newest first. Shared by planned reference
+ * eligibility and actual verified archive selection. No camera continuation. */
+function* precedingCastScenes<T extends ContinuityScene>(scenes: readonly T[], sceneId: string): Generator<T, void, unknown> {
+  const index = scenes.findIndex(scene => scene.id === sceneId);
+  if (index < 1 || new Set(scenes.map(scene => scene.id)).size !== scenes.length) return;
+  const current = scenes[index], cast = castIdentity(current);
+  if (!cast) return;
+  for (let i = index - 1; i >= 0; i--) {
+    const scene = scenes[i];
+    if (cast === castIdentity(scene) && sameSceneFilmStyle(scene, current)) yield scene;
+  }
+}
+
+/** A planned earlier scene is not yet a verified archive. */
+export function precedingCastReferenceScene<T extends ContinuityScene>(scenes: readonly T[], sceneId: string): T | undefined {
+  const candidate = precedingCastScenes(scenes, sceneId).next();
+  return candidate.done ? undefined : candidate.value;
+}
+
 /** A new shot can reuse the same cast as a visual reference without following the previous camera. */
 export function precedingReviewedCastFrame<T extends ContinuityScene>(
   scenes: readonly T[], sceneId: string, projectId: string, clips: ReadonlyMap<string, string>,
 ): { scene: T; url: string } | undefined {
-  const index = scenes.findIndex(scene => scene.id === sceneId);
-  if (!projectId || index < 1 || new Set(scenes.map(scene => scene.id)).size !== scenes.length) return undefined;
-  const current = scenes[index], cast = castIdentity(current);
-  if (!cast) return undefined;
-  for (let i = index - 1; i >= 0; i--) {
-    const scene = scenes[i];
-    if (cast !== castIdentity(scene) || !sameSceneFilmStyle(scene, current)) continue;
+  if (!projectId) return undefined;
+  for (const scene of precedingCastScenes(scenes, sceneId)) {
     const url = projectContinuityUrl(clips.get(scene.id), projectId);
     if (url) return { scene, url };
   }
