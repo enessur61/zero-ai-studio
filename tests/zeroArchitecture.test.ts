@@ -142,3 +142,41 @@ test('English local-only requests preserve the existing no-public-media fence', 
 
 // Local Workspace tools are independent of project memory and provider inference.
 import "./localTextWorkbench.test.ts";
+
+
+import { mergeStudioProjectCreation, mergeStudioProjectUpdate, nextProjectUpdatedAt, sceneCorrectionConsent, readSceneCorrectionProject } from '../lib/projectRevision.ts';
+const originalProjectRevision = {id:'p',ownerId:'owner',version:3,updatedAt:'2026-12-13T12:00:00.001Z',assets:['latest']};
+test('studio result acknowledgements never rewind or resurrect a project revision', () => {
+  const latest = originalProjectRevision;
+  const projects = [latest];
+  for (const patch of [{updatedAt:'2026-12-13T12:00:00.000Z'}, {updatedAt:latest.updatedAt}, {ownerId:'other'}, {version:2}, {updatedAt:'invalid'}, {id:'missing'}]) {
+    assert.equal(mergeStudioProjectUpdate(projects,{...latest,...patch,assets:['stale']}),projects);
+  }
+  const newer = {...latest,updatedAt:'2026-12-13T12:00:00.002Z',assets:['latest','new']};
+  assert.deepEqual(mergeStudioProjectUpdate(projects,newer),[newer]);
+  assert.deepEqual(mergeStudioProjectUpdate([],newer),[]);
+  assert.equal(mergeStudioProjectCreation(projects,latest),projects);
+  assert.deepEqual(mergeStudioProjectCreation(projects,newer),[newer]);
+  assert.deepEqual(mergeStudioProjectCreation([],{...newer,ownerId:''}),[]);
+  const duplicate = [latest,latest];
+  assert.equal(mergeStudioProjectUpdate(duplicate,newer),duplicate);
+  assert.deepEqual(mergeStudioProjectUpdate(projects,{...newer,version:4}),[{...newer,version:4}]);
+});
+test('project media revisions advance even under equal timestamps or clock rollback', () => {
+  const current = originalProjectRevision.updatedAt;
+  assert.equal(nextProjectUpdatedAt(current,current),'2026-12-13T12:00:00.002Z');
+  assert.equal(nextProjectUpdatedAt(current,'2020-01-01T00:00:00Z'),'2026-12-13T12:00:00.002Z');
+  assert.equal(nextProjectUpdatedAt(current,'2026-12-13T12:00:00.100Z'),'2026-12-13T12:00:00.100Z');
+  assert.throws(()=>nextProjectUpdatedAt('invalid',current));
+});
+
+test('approved corrections use the exact preview revision and saved server result', () => {
+  const previous = {...originalProjectRevision,scenes:[{id:'s',dialogueText:'before'}]};
+  const key = sceneCorrectionConsent(previous,'s','dialogueText','before','after');
+  assert.notEqual(key,sceneCorrectionConsent({...previous,updatedAt:nextProjectUpdatedAt(previous.updatedAt,previous.updatedAt)},'s','dialogueText','before','after'));
+  assert.notEqual(key,sceneCorrectionConsent(previous,'s','dialogueText','changed','after'));
+  const saved = {...previous,version:4,updatedAt:nextProjectUpdatedAt(previous.updatedAt,previous.updatedAt),assets:['latest','server-media'],scenes:[{id:'s',dialogueText:'after'}]};
+  const receipt = {applied:true,field:'dialogueText',replacementText:'after',project:saved};
+  assert.equal(readSceneCorrectionProject(receipt,previous,'s','dialogueText',' after '),saved);
+  for(const project of [undefined,{...saved,ownerId:'other'},{...saved,updatedAt:previous.updatedAt},{...saved,version:5},{...saved,scenes:previous.scenes}]) assert.equal(readSceneCorrectionProject({...receipt,project},previous,'s','dialogueText','after'),undefined);
+});

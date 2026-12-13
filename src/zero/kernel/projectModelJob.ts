@@ -5,17 +5,17 @@ import { inspectFluxJpeg } from '../../../server/fluxImage.ts';
 import { MAX_STUDIO_MODEL_IMAGE_BYTES } from '../studio/projectModelCommand.ts';
 import type { AutomationRun, AutomationArtifact, StudioProject, StudioWorkspaceTask } from '../../types/zero.ts';
 import { projectImageSource } from '../studio/projectImageDelivery.ts';
-import { STUDIO_MODEL_KIND, STUDIO_MODEL_RESULT_HEADER, readStudioModelCommand, readStudioModelResult } from '../studio/projectModelCommand.ts';
+import { STUDIO_MODEL_KIND, STUDIO_MODEL_RESULT_HEADER, readStudioModelCommand, readStudioModelResult, studioModelPlanIdentity, type StudioModelImageIdentity } from '../studio/projectModelCommand.ts';
 
 const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const modelPattern = /^(?:cloudflare-glm-4\.7-flash|cloudflare-moondream-3\.1-9b-a2b|flux-1-schnell-free|gemini-3\.8-flash-lite-tts|opencode\/[a-z0-9.-]{1,128})$/u;
 export function modelJobInput(project: StudioProject, query: unknown) {
   const command = readStudioModelCommand(query);
-  if (!command || !project.ownerId) return;
+  if (!command || typeof query !== 'string' || !project.ownerId) return;
   try {
     const image = command.mode === 'vision' ? projectImageSource(project, `Archivbild: ${command.assetId}`) : undefined;
-    const imageIdentity = image && [image.assetId, image.mime, image.byteLength, createHash('sha256').update(Buffer.from(image.encoded, 'base64')).digest('hex')];
-    const planDigest = digest([STUDIO_MODEL_KIND, project.ownerId, project.id, project.version, project.updatedAt, query, imageIdentity]);
+    const imageIdentity: StudioModelImageIdentity | undefined = image && [image.assetId, image.mime, image.byteLength, createHash('sha256').update(Buffer.from(image.encoded, 'base64')).digest('hex')];
+    const planDigest = digest(studioModelPlanIdentity(project, query, imageIdentity));
     return { command, planDigest, imageDataUrl: image && `data:${image.mime};base64,${image.encoded}` };
   } catch { return; }
 }

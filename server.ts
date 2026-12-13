@@ -1,3 +1,4 @@
+import { nextProjectUpdatedAt } from './lib/projectRevision.ts';
 import { assertRestrictedDatabaseRuntime, usesRestrictedDatabaseRuntime } from './server/restrictedDatabaseRuntime.ts';
 import { readConfirmedPostgresRuntimeIdentity } from './server/postgresRuntimeIdentity.ts';
 import { executeDirectorRole, listDirectorRoleRuns, completeDirectorRoleAsset, assertProjectManualRoleBindings } from './server/directorRoleExecution.ts';
@@ -3353,7 +3354,7 @@ Gib ausschließlich ein JSON-Objekt mit genau diesen Feldern zurück:
     // Text and scene direction can be revised without an unavailable cloud image provider.
     // Keep any previous image asset, but mark the scene as a draft because it no longer matches the revised prompt.
     scene.status = 'Entwurf';
-    project.updatedAt = new Date().toISOString();
+    project.updatedAt = nextProjectUpdatedAt(project.updatedAt);
     project.version = (project.version ?? 0) + 1;
     if (linkedSeries) {
       recordFilmSceneRevision(continuityState, linkedSeries.id, project, scene);
@@ -3487,7 +3488,7 @@ app.post('/api/projects/:id/scenes/:sceneId/image', asyncRoute(async (req, res) 
     }
     if (!isSafeProjectAssetUrl(imageDataUrl, 'image')) throw new Error('Szenenbild nicht dauerhaft speicherbar.');
     const updated: StudioProject = { ...project, status: 'In Produktion', version: project.version + 1,
-      updatedAt: new Date().toISOString(), scenes: project.scenes.map(item => item.id === scene.id ? { ...item, imageUrl: imageDataUrl, status: 'Bild bereit' } : item) };
+      updatedAt: nextProjectUpdatedAt(project.updatedAt), scenes: project.scenes.map(item => item.id === scene.id ? { ...item, imageUrl: imageDataUrl, status: 'Bild bereit' } : item) };
     db.projects[db.projects.indexOf(project)] = updated;
     await saveDb(db);
     res.json({ project: updated });
@@ -3529,7 +3530,7 @@ app.post('/api/projects/:id/voice-checkpoint', asyncRoute(async (req, res) => {
     return res.json({ projectId: project.id, sceneId: scene.id, version: project.version });
   }
   const scenes = project.scenes.map((item, i) => i === index ? next : item);
-  const updated: StudioProject = { ...project, scenes, status: 'In Produktion', version: project.version + 1, updatedAt: new Date().toISOString() };
+  const updated: StudioProject = { ...project, scenes, status: 'In Produktion', version: project.version + 1, updatedAt: nextProjectUpdatedAt(project.updatedAt) };
   db.projects[db.projects.indexOf(project)] = updated;
   // Empty slots or replacements whose exact prior take is already in a
   // server-owned snapshot. No new snapshot or eviction at this checkpoint.
@@ -3586,7 +3587,7 @@ app.put('/api/projects/:id', asyncRoute(async (req, res) => {
   const safePreviousScenes = sanitizeProjectScenes(prev.scenes);
   const nextTotal = nextScenes.reduce((s, sc) => s + sc.durationSec, 0);
   const nextVersion = prev.version + 1;
-  const now = new Date().toISOString();
+  const now = nextProjectUpdatedAt(prev.updatedAt);
   const allowedStatuses: StudioProject['status'][] = ['Konzept', 'In Produktion', 'Schnittbereit', 'Exportiert'];
   const requestedStatus = typeof body.status === 'string' && allowedStatuses.includes(body.status as StudioProject['status'])
     ? body.status as StudioProject['status']
@@ -3659,7 +3660,7 @@ app.post('/api/projects/:id/snapshots/:snapshotId/restore', asyncRoute(async (re
     return res.status(409).json({ error: 'Diese ältere Version enthält nur Metadaten und kann nicht wiederhergestellt werden. Neu gespeicherte Versionen enthalten den vollständigen Projektstand.' });
   }
 
-  const now = new Date().toISOString();
+  const now = nextProjectUpdatedAt(project.updatedAt);
   const currentState = {
     title: project.title,
     logline: project.logline,
@@ -3880,7 +3881,7 @@ app.put(
         },
       });
       if (!productionSignature) {
-        project.updatedAt = new Date().toISOString();
+        project.updatedAt = nextProjectUpdatedAt(project.updatedAt);
         await saveDb(db);
       }
       return res.json({ ok: true, serverPersisted: true, asset });
@@ -3979,7 +3980,7 @@ app.post('/api/projects/:id/assets', asyncRoute(async (req, res) => {
     }catch(error){if(error instanceof DirectorClipConflict)return res.status(error.status).json({error:error.message});throw error;}
   }
   project.assets.unshift(asset);
-  project.updatedAt = new Date().toISOString();
+  project.updatedAt = nextProjectUpdatedAt(project.updatedAt);
   await saveDb(db);
   res.json({ asset, project });
 }));

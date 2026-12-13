@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import { assignMatchingProjectMedia } from '../lib/productionMedia.ts';
 import assert from 'node:assert/strict';
 import type { AutomationRun, BudgetGuardState, ModelDefinition, StudioProject } from '../src/types/zero.ts';
-import { encodeStudioModelCommand, readStudioModelCommand, readStudioModelResult, preparePersistentStudioOrder, readPersistentStudioOrderAck, prepareStudioMediaBatch } from '../src/zero/studio/projectModelCommand.ts';
+import { encodeStudioModelCommand, readStudioModelCommand, readStudioModelResult, preparePersistentStudioOrder, readPersistentStudioOrderAck, expectedPersistentStudioModelRunId, prepareStudioMediaBatch } from '../src/zero/studio/projectModelCommand.ts';
 import { modelJobInput, makeModelClaim, presentModelJob, verifiedModelArtifact, readModelMediaArchive, modelWorkspaceTask } from '../src/zero/kernel/projectModelJob.ts';
 import { executePersistentStudioModel, reconcilePersistentStudioModel, StudioModelDispatchBlocked } from '../server/studioModelExecution.ts';
 import { createStudioModelAdapters, STUDIO_MODEL_SYSTEM_PROMPT } from '../server/studioModelAdapters.ts';
@@ -424,7 +424,7 @@ function releaseBody(run: AutomationRun, target: StudioProject, format: 'jpg' | 
     sha256: createHash('sha256').update(Buffer.from(artifact.text, 'base64')).digest('hex') };
 }
 
-test('native studio order commands bind explicit revision and provider input for all seven modes', () => {
+test('native studio order commands bind explicit revision and provider input for all seven modes', async () => {
   const commands = [
     ['chat', 'Frage', undefined, undefined], ['coding', 'TypeScript', undefined, undefined],
     ['image', 'Bild', undefined, undefined], ['vision', 'Was ist sichtbar?', 'img', undefined],
@@ -449,10 +449,24 @@ test('native studio order commands bind explicit revision and provider input for
     }
     assert.notEqual(preparePersistentStudioOrder({...project, version: project.version+1}, mode, prompt, asset, speech)?.consentKey, consentKey);
     assert.notEqual(preparePersistentStudioOrder({...project, ownerId:'other'}, mode, prompt, asset, speech)?.consentKey, consentKey);
-    const ack = {run:{id:'stored-run',status:'läuft',execution:{kind:body.workflow,projectId:body.projectId,projectVersion:body.projectVersion,projectUpdatedAt:body.projectUpdatedAt}}};
-    assert.deepEqual(readPersistentStudioOrderAck(ack,body),{runId:'stored-run',status:'läuft'});
-    assert.equal(readPersistentStudioOrderAck({run:{...ack.run,execution:{...ack.run.execution,projectId:'other'}}},body),undefined);
-    assert.equal(readPersistentStudioOrderAck({run:{...ack.run,status:'bereit'}},body),undefined);
+    const expected = await expectedPersistentStudioModelRunId(project,body);
+    if (body.workflow === 'studio-model-v1') {
+      const imageBytes = Buffer.from(png.split(',')[1], 'base64');
+      const imageIdentity = mode === 'vision' ? ['img','image/png',imageBytes.byteLength,createHash('sha256').update(imageBytes).digest('hex')] : undefined;
+      const legacyDigest = createHash('sha256').update(JSON.stringify(['studio-model-v1',project.ownerId,project.id,project.version,project.updatedAt,body.query,imageIdentity])).digest('hex');
+      assert.equal(expected,`model-${legacyDigest}`);
+      assert.equal(expected,`model-${modelJobInput(project,body.query)!.planDigest}`);
+    } else assert.equal(expected,undefined);
+    const runId = expected ?? 'stored-run';
+    const ack = {run:{id:runId,status:'läuft',execution:{ownerId:project.ownerId,kind:body.workflow,projectId:body.projectId,projectVersion:body.projectVersion,projectUpdatedAt:body.projectUpdatedAt}}};
+    assert.deepEqual(readPersistentStudioOrderAck(ack,body,'owner',expected),{runId,status:'läuft'});
+    assert.equal(readPersistentStudioOrderAck({run:{...ack.run,execution:{...ack.run.execution,projectId:'other'}}},body,'owner',expected),undefined);
+    assert.equal(readPersistentStudioOrderAck({run:{...ack.run,execution:{...ack.run.execution,ownerId:'other'}}},body,'owner',expected),undefined);
+    assert.equal(readPersistentStudioOrderAck({run:{...ack.run,status:'bereit'}},body,'owner',expected),undefined);
+    if(expected) {
+      assert.equal(readPersistentStudioOrderAck({run:{...ack.run,id:'model-'+ 'b'.repeat(64)}},body,'owner',expected),undefined);
+      assert.equal(readPersistentStudioOrderAck(ack,body,'owner'),undefined);
+    }
   }
   assert.equal(preparePersistentStudioOrder({...project,ownerId:undefined},'chat','test'),undefined);
   assert.equal(preparePersistentStudioOrder(project,'chat',''),undefined);
@@ -865,4 +879,19 @@ test('historical Gemini role recovery still requires the exact current role and 
   assert.equal((await commitStudioDeliveryMedia('owner',speech.id,body,'wav',deps)).status,200);
   f.mutate(s=>{s.projects[0].assets.find(a=>a.id===result.asset.id)!.studioDelivery=undefined;});
   assert.equal((await commitStudioDeliveryMedia('owner',speech.id,body,'wav',deps)).status,409);
+});
+
+
+test('a redacted receipt cannot confirm another prompt on the same project revision', async () => {
+  const first = preparePersistentStudioOrder(project,'chat','Erste Frage')!.request;
+  const second = preparePersistentStudioOrder(project,'chat','Zweite Frage')!.request;
+  const firstId = await expectedPersistentStudioModelRunId(project,first);
+  const secondId = await expectedPersistentStudioModelRunId(project,second);
+  assert.notEqual(firstId,secondId);
+  const stored = makeModelClaim(project,modelJobInput(project,first.query)!,first.query!,TEXT,now)!;
+  const receipt = {run:presentModelJob(stored,project)};
+  assert.equal(receipt.run.execution!.query,undefined);
+  assert.equal(readPersistentStudioOrderAck(receipt,first,'owner',firstId)?.runId,firstId);
+  assert.equal(readPersistentStudioOrderAck(receipt,second,'owner',secondId),undefined);
+  await assert.rejects(expectedPersistentStudioModelRunId({...project,version:4},first));
 });

@@ -3,7 +3,7 @@ import type { StudioProject } from '../../types/zero.ts';
 import { apiRequest } from '../../../lib/api.ts';
 import { GEMINI_CAST_VOICES, type GeminiCastVoice } from '../../../lib/sceneSpeech.ts';
 import { NARRATOR_DIRECTIONS, type NarratorDirection } from '../../../lib/narratorDirection.ts';
-import { preparePersistentStudioOrder, readPersistentStudioOrderAck, type PersistentStudioOrderMode } from '../studio/projectModelCommand.ts';
+import { preparePersistentStudioOrder, readPersistentStudioOrderAck, expectedPersistentStudioModelRunId, type PersistentStudioOrderMode } from '../studio/projectModelCommand.ts';
 import { StudioOperationLease, watchStudioBackground } from '../kernel/studioOperationLease.ts';
 
 const labels: Record<PersistentStudioOrderMode, string> = {
@@ -37,14 +37,16 @@ export function PersistentStudioOrder({ projects, modes, prompt = '', visionProm
   useEffect(() => { return () => onBusyChange?.(false); }, [onBusyChange]);
   const confirmed = Boolean(prepared && consent === prepared.consentKey);
   async function submit() {
-    if (disabled || busy || !prepared || !confirmed) return;
+    if (disabled || busy || !prepared || !confirmed || !project?.ownerId) return;
     const token = lease.begin();
     if (!token) return;
     const stop = watchStudioBackground(() => token.abort());
     setBusy(true); onBusyChange?.(true); setConsent(''); setNotice('Auftragsbestätigung wird abgerufen.');
     try {
+      const expectedRunId = await expectedPersistentStudioModelRunId(project, prepared.request);
+      if (!lease.owns(token) || token.signal.aborted) return;
       const response = await apiRequest<unknown>('/api/automation/project-review', { method: 'POST', cache: 'no-store', signal: token.signal, body: JSON.stringify(prepared.request) });
-      const ack = readPersistentStudioOrderAck(response, prepared.request);
+      const ack = readPersistentStudioOrderAck(response, prepared.request, project.ownerId, expectedRunId);
       if (!ack) throw new Error('Auftragsantwort nicht bestätigt. Bitte Task Center aktualisieren.');
       if (lease.owns(token)) setNotice(`Auftrag ${ack.status} · ${ack.runId}. Im Task Center Aufträge und Resultate aktualisieren. Keine neue Modellanfrage zum Abruf nötig.`);
     } catch (error) {

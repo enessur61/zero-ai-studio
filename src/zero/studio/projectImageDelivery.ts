@@ -15,7 +15,7 @@ export function projectImageCommand(input: unknown): string | undefined {
 
 /** Only explicitly selected embedded bytes in the owned project. Do not fetch
  * remote references, follow URLs, generate substitutes or retain another copy. */
-export function projectImageSource(project: StudioProject, input: unknown) {
+export function projectImageSource(project: Pick<StudioProject, 'assets'>, input: unknown) {
   const command = projectImageCommand(input);
   if (!command || !Array.isArray(project.assets)) throw new Error('Archivbild fehlt.');
   const id = command.slice('Archivbild: '.length);
@@ -65,7 +65,7 @@ async function hashImage(bytes: Uint8Array<ArrayBuffer>): Promise<string> {
 /** The scheduler persists a receipt, not another full image. Raster header
  * and byte identity are verified here; actual pixel decode remains the
  * existing browser image shelf's mandatory quality gate. */
-export async function executeProjectImagePin(project: StudioProject, command: string): Promise<string> {
+export async function executeProjectImagePin(project: Pick<StudioProject, 'assets'>, command: string): Promise<string> {
   const source = projectImageSource(project, command);
   const { assetId, mime, byteLength } = source;
   const sha256 = await hashImage(decodeProjectImage(source));

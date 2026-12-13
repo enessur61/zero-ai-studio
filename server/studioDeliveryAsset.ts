@@ -1,3 +1,4 @@
+import { nextProjectUpdatedAt } from '../lib/projectRevision.ts';
 import { archiveModelMediaResult, readModelMediaArchive, verifiedModelArtifact } from '../src/zero/kernel/projectModelJob.ts';
 import { MAX_STUDIO_MEDIA_BATCH, readStudioModelCommand, type StudioMediaBatchItem as BatchItem, type StudioMediaBatchRequest as BatchRequest } from '../src/zero/studio/projectModelCommand.ts';
 import { GEMINI_CAST_TTS_MODEL, spokenGermanText } from '../lib/sceneSpeech.ts';
@@ -159,9 +160,9 @@ async function adoptStudioDeliveryMedia(state: TransferState, ownerId: string, r
   };
   if (existing) return transferred(target, existing, true);
   if (target.assets.length >= 200 || target.assets.some(asset => asset?.id === assetId)) return fail(409, 'Zielprojekt hat keine freie Medienkennung.');
-  const time = Math.max(Date.parse(now), Date.parse(originalTarget.updatedAt) + 1);
-  if (!Number.isFinite(new Date(time).getTime())) return fail(409, 'Zielrevision konnte nicht fortgeschrieben werden.');
-  const updatedAt = new Date(time).toISOString();
+  let updatedAt: string;
+  try { updatedAt = nextProjectUpdatedAt(originalTarget.updatedAt, now); }
+  catch { return fail(409, 'Zielrevision konnte nicht fortgeschrieben werden.'); }
   const asset: ProjectAsset = {
     id: assetId, type, url, title: `${image ? 'FLUX-Bild' : speech ? 'Sprachaufnahme' : music ? 'Musikmotiv' : 'Szenengeräusch'} · ${delivery.projectTitle}`.slice(0, 120),
     modelId: image ? 'flux-1-schnell-free' : speech ? GEMINI_CAST_TTS_MODEL : music ? 'zero-studio-score-local' : 'zero-studio-scene-sfx-local',

@@ -1,3 +1,4 @@
+import { executeProjectImagePin, readProjectImagePin } from './projectImageDelivery.ts';
 import { isGeminiCastVoice, type GeminiCastVoice } from '../../../lib/sceneSpeech.ts';
 import { isNarratorDirection, type NarratorDirection } from '../../../lib/narratorDirection.ts';
 /** Explicit input only: no automatic project, memory or chat-history export. */
@@ -38,6 +39,30 @@ export type PersistentStudioOrderMode = StudioModelMode | 'score' | 'sfx';
 type OrderProject = Pick<import('../../types/zero.ts').StudioProject, 'id' | 'ownerId' | 'version' | 'updatedAt' | 'assets'>;
 export type PersistentStudioOrderRequest = { projectId: string; projectVersion: number; projectUpdatedAt: string;
   workflow: 'studio-model-v1' | 'studio-score-v1' | 'scene-sfx-v1'; query?: string; confirmedModel?: true };
+
+export type StudioModelImageIdentity = readonly [string, string, number, string];
+/** Existing v1 model-job identity, shared byte-for-byte with the server. */
+export function studioModelPlanIdentity(project: OrderProject, query: string, imageIdentity?: StudioModelImageIdentity) {
+  return [STUDIO_MODEL_KIND, project.ownerId, project.id, project.version, project.updatedAt, query, imageIdentity];
+}
+/** Derive the exact generic model run ID before dispatch, without sending
+ * another request or exposing the private prompt in the server response. */
+export async function expectedPersistentStudioModelRunId(project: OrderProject, request: PersistentStudioOrderRequest): Promise<string | undefined> {
+  if (request.workflow !== STUDIO_MODEL_KIND) return undefined;
+  const command = readStudioModelCommand(request.query);
+  if (!project.ownerId || !command || typeof request.query !== 'string' || request.confirmedModel !== true ||
+      project.id !== request.projectId || project.version !== request.projectVersion || project.updatedAt !== request.projectUpdatedAt || !globalThis.crypto?.subtle) {
+    throw new Error('Modellauftragsidentität nicht bestätigt. Kein Auftrag gestartet.');
+  }
+  let imageIdentity: StudioModelImageIdentity | undefined;
+  if (command.mode === 'vision') {
+    const pin = readProjectImagePin(await executeProjectImagePin(project, `Archivbild: ${command.assetId}`));
+    imageIdentity = [pin.assetId, pin.mime, pin.byteLength, pin.sha256];
+  }
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(studioModelPlanIdentity(project, request.query, imageIdentity))));
+  return `model-${Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('')}`;
+}
+
 /** Reuse the existing project-review endpoint; never attach chat history,
  * arbitrary project metadata or a provider/model chosen by untrusted text. */
 export function preparePersistentStudioOrder(project: OrderProject | undefined, mode: PersistentStudioOrderMode,
@@ -61,11 +86,12 @@ export function preparePersistentStudioOrder(project: OrderProject | undefined, 
 }
 /** An acknowledgement is not media acceptance. The Task Center still checks
  * the persisted bytes with its existing delivery API. */
-export function readPersistentStudioOrderAck(value: unknown, request: PersistentStudioOrderRequest): { runId: string; status: 'geplant' | 'läuft' | 'abgeschlossen' | 'fehler' | 'abgebrochen' } | undefined {
-  if (!value || typeof value !== 'object') return;
+export function readPersistentStudioOrderAck(value: unknown, request: PersistentStudioOrderRequest, ownerId: string, expectedRunId?: string): { runId: string; status: 'geplant' | 'läuft' | 'abgeschlossen' | 'fehler' | 'abgebrochen' } | undefined {
+  if (!value || typeof value !== 'object' || !ownerId ||
+      (request.workflow === STUDIO_MODEL_KIND ? typeof expectedRunId !== 'string' || !/^model-[a-f0-9]{64}$/u.test(expectedRunId) : expectedRunId !== undefined)) return;
   const run = (value as {run?: import('../../types/zero.ts').AutomationRun}).run;
   if (!run || typeof run.id !== 'string' || !assetIdPattern.test(run.id) || !['geplant','läuft','abgeschlossen','fehler','abgebrochen'].includes(run.status) ||
-      run.execution?.kind !== request.workflow || run.execution.projectId !== request.projectId || run.execution.projectVersion !== request.projectVersion || run.execution.projectUpdatedAt !== request.projectUpdatedAt) return;
+      (expectedRunId !== undefined && run.id !== expectedRunId) || run.execution?.ownerId !== ownerId || run.execution.kind !== request.workflow || run.execution.projectId !== request.projectId || run.execution.projectVersion !== request.projectVersion || run.execution.projectUpdatedAt !== request.projectUpdatedAt) return;
   return { runId: run.id, status: run.status as 'geplant' | 'läuft' | 'abgeschlossen' | 'fehler' | 'abgebrochen' };
 }
 

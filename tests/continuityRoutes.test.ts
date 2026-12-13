@@ -12,7 +12,7 @@ import type { ZeroDatabase } from '../server/store.ts';
 const foreign = { id: 'user:12345678-1234-4234-8234-123456789abc', role: 'user' as const };
 let db = {
   characters: [{ id: 'character-a', ownerId: ZERO_ADMIN_PRINCIPAL.id }, { id: 'character-b', ownerId: ZERO_ADMIN_PRINCIPAL.id }, { id: 'foreign-character', ownerId: foreign.id }],
-  projects: [{ id: 'project-a', ownerId: ZERO_ADMIN_PRINCIPAL.id, title: 'Testprojekt', scenes: [{ id: 'scene-a', index: 0, title: 'Original scene', durationSec: 12, narrationText: 'Alter Erzähltext', dialogueText: 'Alter Dialog', subtitleText: 'Alter Untertitel' }] }],
+  projects: [{ id: 'project-a', ownerId: ZERO_ADMIN_PRINCIPAL.id, title: 'Testprojekt', version: 1, updatedAt: '2026-12-13T12:00:00.000Z', assets: [], snapshots: [], scenes: [{ id: 'scene-a', index: 0, title: 'Original scene', durationSec: 12, narrationText: 'Alter Erzähltext', dialogueText: 'Alter Dialog', subtitleText: 'Alter Untertitel' }] }],
   continuity: emptyContinuityState(),
 } as unknown as ZeroDatabase;
 
@@ -105,7 +105,7 @@ try {
   db.continuity!.dramaturgyAnalyses.push(analysis);
 
   const applyPath = `/series/${seriesId}/dramaturgy-analyses/1/apply`;
-  const applyBody = (decisionId: string) => ({ confirmed: true, decisionId, findingId: 'finding-test-1', projectId: 'project-a', sceneId: 'scene-a', field: 'dialogueText', expectedPreviousText: 'Alter Dialog', replacementText: 'Neuer, manuell geprüfter Dialog' });
+  const applyBody = (decisionId: string) => ({ confirmed: true, decisionId, findingId: 'finding-test-1', projectId: 'project-a', sceneId: 'scene-a', field: 'dialogueText', expectedProjectVersion: 1, expectedProjectUpdatedAt: '2026-12-13T12:00:00.000Z', expectedPreviousText: 'Alter Dialog', replacementText: 'Neuer, manuell geprüfter Dialog' });
   const noApproval = await request(applyPath, 'POST', applyBody('missing-approval'));
   assert.equal(noApproval.status, 403, 'application without manual approval must be blocked');
 
@@ -128,10 +128,18 @@ try {
   assert.equal(unconfirmedApply.status, 400, 'server must require explicit confirmation in addition to approval');
   const staleTextPreview = await request(applyPath, 'POST', { ...applyBody(finalApproval.id), expectedPreviousText: 'Zwischenzeitlich geändert' });
   assert.equal(staleTextPreview.status, 409, 'a changed scene must invalidate the before/after preview');
+  const staleProject = await request(applyPath, 'POST', { ...applyBody(finalApproval.id), expectedProjectUpdatedAt: '2026-12-13T11:00:00.000Z' });
+  assert.equal(staleProject.status,409);
+  const partialRevision = await request(applyPath, 'POST', { ...applyBody(finalApproval.id), expectedProjectUpdatedAt: undefined });
+  assert.equal(partialRevision.status,409);
+  const oversized = await request(applyPath, 'POST', { ...applyBody(finalApproval.id), replacementText: 'x'.repeat(12001) });
+  assert.equal(oversized.status,400);
   const successfulApply = await request(applyPath, 'POST', applyBody(finalApproval.id));
   assert.equal(successfulApply.status, 200);
   const applied = await json(successfulApply);
   assert.equal(applied.applied, true);
+  assert.deepEqual(applied.project,db.projects[0]);
+  assert.equal(applied.project.version,2);
   assert.equal(applied.sceneVersion.snapshot.dialogueText, 'Alter Dialog', 'snapshot must preserve the pre-change scene');
   assert.equal(db.projects[0].scenes[0].dialogueText, 'Neuer, manuell geprüfter Dialog');
   assert.equal(db.continuity!.sceneVersions[0]?.snapshot && (db.continuity!.sceneVersions[0]!.snapshot as any).dialogueText, 'Alter Dialog');

@@ -468,6 +468,7 @@
         "src/zero/studio/projectTextDelivery.ts",
         "src/zero/studio/projectImageDelivery.ts",
         "src/zero/studio/projectModelCommand.ts",
+        "lib/projectRevision.ts",
         "src/zero/kernel/projectModelJob.ts",
         "server/studioModelAdapters.ts",
         "server/studioModelExecution.ts",

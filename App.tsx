@@ -1,3 +1,4 @@
+import { mergeStudioProjectCreation, mergeStudioProjectUpdate } from './lib/projectRevision.ts';
 import { LocalArtifactShelf } from './src/zero/studio/localArtifactShelf.ts';
 import { findMontageResumeProject } from './src/zero/studio/projectMontage.ts';
 import { StudioFusionProvider, LocalArtifactShelfPanel } from './src/zero/workspace/StudioFusion.tsx';
@@ -133,6 +134,7 @@ export default function App() {
   const [models, setModels] = useState<ModelDefinition[]>([]);
   const [budgetGuard, setBudgetGuard] = useState<BudgetGuardState | null>(null);
   const [projects, setProjects] = useState<StudioProject[]>([]);
+  const deletedProjectIds = useRef(new Set<string>());
   const [montageOpenRequest, setMontageOpenRequest] = useState<{ projectId: string }>();
   const liveMontageTask = kernelTasks.montage;
   const montageResumeProject = useMemo(() => !liveMontageTask || liveMontageTask.state === 'interrupted'
@@ -180,6 +182,8 @@ export default function App() {
       clearStudioSession(sessionStorageOrUndefined());
       clearRememberedFilmProject();
       taskEpoch.current.invalidate();
+      deletedProjectIds.current.clear();
+      setProjects([]);
       setVideoSoundtrack(null);
       setVideoProjectId(undefined);
       setAudioAssetToLoad(null);
@@ -238,7 +242,7 @@ export default function App() {
       if (!taskEpoch.current.isCurrent(ticket)) return;
       setModels(modelsRes.models);
       setBudgetGuard(auditRes.budgetGuard);
-      setProjects(projRes.projects);
+      setProjects(previous => taskEpoch.current.isCurrent(ticket) ? projRes.projects.filter(project => !deletedProjectIds.current.has(project.id)) : previous);
       if (restoreVideoAfterLogin) {
         const playback = readSavedVideoPlayback();
         if (playback && projRes.projects.some(project => project.id === playback.projectId)) {
@@ -350,6 +354,8 @@ export default function App() {
       clearStudioSession(sessionStorageOrUndefined());
       clearRememberedFilmProject();
       taskEpoch.current.invalidate();
+      deletedProjectIds.current.clear();
+      setProjects([]);
       setVideoSoundtrack(null);
       setVideoProjectId(undefined);
       setAudioAssetToLoad(null);
@@ -463,8 +469,13 @@ export default function App() {
   const handleAudioAssetLoaded = useCallback(() => setAudioAssetToLoad(null), []);
 
   const handleProjectUpdated = useCallback((updated: StudioProject) => {
-    setProjects((prev) => prev.map((item) => (item.id === updated.id && updated.version >= item.version ? updated : item)));
-  }, []);
+    setProjects(previous => taskEpoch.current.isCurrent(taskTicket) && !deletedProjectIds.current.has(updated.id)
+      ? mergeStudioProjectUpdate(previous, updated) : previous);
+  }, [taskTicket]);
+  const handleProjectCreated = useCallback((created: StudioProject) => {
+    setProjects(previous => taskEpoch.current.isCurrent(taskTicket) && !deletedProjectIds.current.has(created.id)
+      ? mergeStudioProjectCreation(previous, created) : previous);
+  }, [taskTicket]);
 
   const activeNavLabel = NAV_ITEMS.find((n) => n.id === activeTab)?.label ?? 'ERSTELLEN';
 
@@ -651,8 +662,7 @@ export default function App() {
             </section>
           )}
           <TaskCenter tasks={visibleTasks} onOpen={openTask} projects={projects}
-            onProjectUpdated={project => { if (taskEpoch.current.isCurrent(taskTicket)) setProjects(prev => prev.map(item => item.id === project.id && item.ownerId === project.ownerId &&
-              (project.version > item.version || (project.version === item.version && Date.parse(project.updatedAt) >= Date.parse(item.updatedAt))) ? project : item)); }}
+            onProjectUpdated={handleProjectUpdated}
             onResumeDirector={resumeWorkspaceFilm}
             directResumeReady={workspaceFilmReady && canResumeWorkspaceFilm(projects.find(project => project.id === kernelTasks.director?.projectId))} />
           <LocalArtifactShelfPanel onOpen={navigateTo} />
@@ -729,7 +739,7 @@ export default function App() {
               onTaskChange={setMusicTask}
               goalHandoff={goalFor('music')}
               projects={projects}
-              onProjectUpdated={project => { if (taskEpoch.current.isCurrent(taskTicket)) handleProjectUpdated(project); }}
+              onProjectUpdated={handleProjectUpdated}
               onUseInVideoStudio={(url, title, projectId) => {
                 if (!taskEpoch.current.isCurrent(taskTicket) || !projectId || !projects.some(project => project.id === projectId)) return;
                 videoSoundtrackLeaseRef.current.adopt(url);
@@ -751,7 +761,7 @@ export default function App() {
               openProjectRequest={directorProjectRequest}
               projects={projects}
               characters={characters}
-              onProjectCreated={(p) => setProjects((prev) => [p, ...prev])}
+              onProjectCreated={handleProjectCreated}
               onCharactersCreated={profiles => setCharacters(prev => [...profiles, ...prev.filter(character => !profiles.some(item => item.id === character.id))])}
               onProjectUpdated={handleProjectUpdated}
               onOpenVideoStudio={(pid) => {
@@ -765,10 +775,12 @@ export default function App() {
             <StudioPane label="Projekte"><ProjectsCharactersView
               projects={projects}
               characters={characters}
-              onProjectCreated={(p) => setProjects((prev) => [p, ...prev])}
+              onProjectCreated={handleProjectCreated}
               onProjectDeleted={(id, remainingCharacters) => {
-                setProjects((prev) => prev.filter((item) => item.id !== id));
-                setCharacters(remainingCharacters);
+                if (!taskEpoch.current.isCurrent(taskTicket)) return;
+                deletedProjectIds.current.add(id);
+                setProjects(previous => taskEpoch.current.isCurrent(taskTicket) ? previous.filter(item => item.id !== id) : previous);
+                setCharacters(previous => taskEpoch.current.isCurrent(taskTicket) ? remainingCharacters : previous);
               }}
               onCharacterDeleted={(id) => setCharacters((prev) => prev.filter((item) => item.id !== id))}
               onProjectUpdated={handleProjectUpdated}
