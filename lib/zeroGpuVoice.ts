@@ -219,6 +219,13 @@ export async function prepareQwenCast<P extends RoleProject>(
     }
     return resolved;
   }
+  function requireExplicitRoleLink(turn: SpeechTurn, archived: RoleAsset | undefined) {
+    // An invalid explicit assignment is not an empty slot. It may be repaired
+    // from an exact, already existing role take, never by starting a new job.
+    if (turn.audioAssetId && !archived) {
+      throw new Error(`Rollenaufnahme für ${turn.speakerId} fehlt oder passt nicht. Bitte eine passende Aufnahme zuordnen oder die Rolle ausdrücklich neu aufnehmen.`);
+    }
+  }
   const validatedInlineTakes = new Set<string>();
   async function reviewArchivedTake(take: RoleAsset,turn:SpeechTurn): Promise<void> {
     signal?.throwIfAborted();
@@ -245,6 +252,7 @@ export async function prepareQwenCast<P extends RoleProject>(
       signal?.throwIfAborted();
       const existing = findUniqueQwenRoleTake(latest.assets, turn, voice);
       if (existing) { await reviewArchivedTake(existing,turn); return existing; }
+      requireExplicitRoleLink(turn, existing);
       const pending = pendingJob(journal);
       // A recovery pass must never turn a disappeared reservation into a POST.
       if (recoveryOnly && !pending?.eventId) throw new Error('Sprachauftrag hat sich geändert. Episode neu öffnen.');
@@ -307,6 +315,7 @@ export async function prepareQwenCast<P extends RoleProject>(
       }
       turns.push(turn);
       if (archived) { await reviewArchivedTake(archived,turn); continue; }
+      requireExplicitRoleLink(savedTurn, archived);
       if (!turn.text.trim() || turn.text.trim().length > QWEN_ROLE_MAX_CHARS) {
         throw new Error('Die Qwen-Rollenaufnahme benötigt eine gültige Stimme und höchstens 420 Zeichen.');
       }
@@ -332,6 +341,7 @@ export async function prepareQwenCast<P extends RoleProject>(
       if (linked) { await reviewArchivedTake(linked,turn); turns.push(turn); continue; }
       const voice = resolveVoice(latest.assets, turn.speakerId);
       const archived=findUniqueQwenRoleTake(latest.assets, turn, voice);
+      requireExplicitRoleLink(turn, archived);
       if (archived) await reviewArchivedTake(archived,turn);
       const take = archived ?? await produceTake(turn, voice, await journalFor(turn, voice));
       turns.push({ ...turn, audioAssetId: take.id });

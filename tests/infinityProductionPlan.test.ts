@@ -93,3 +93,19 @@ test('unsupported language and 4K specifications stop before media work', () => 
   assert.throws(() => buildInfinityProductionPlan('80 Sekunden auf Englisch. 1080p.', [], true), /nur Deutsch/);
   assert.throws(() => buildInfinityProductionPlan('80 Sekunden 2160p.', [], true), /4K/);
 });
+
+test('explicit silence reaches compiler, workspace and preflight without speech consent or probes', async () => {
+  const prompt = '80 Sekunden Film, keine Sprecherstimme, nur Musik und Untertitel.';
+  const plan = buildInfinityProductionPlan(prompt, [], true);
+  const run = prepareWorkspaceFilmRun(prompt, plan.durationSec, {dataFilm:false,dataNarration:false,allowPublicMedia:true,characters:[]});
+  assert.ok(!plan.stages.includes('voice'));
+  assert.equal(run.voiceMode,'none');
+  assert.equal(run.autoVoice,false);
+  assert.equal(run.roleDialogue,false);
+  assert.equal(run.sendAudioReferences,false);
+  assert.equal(run.autoCloudCastConsent,false);
+  const unexpected = async (): Promise<never> => assert.fail('silent film must not probe speech or audio video');
+  let video = 0;
+  assert.equal(await preflightNewDirectorMedia({strictClips:run.fullClipMode,audioAnimationPossible:run.sendAudioReferences,automaticVoice:run.autoVoice,allowCloudCast:run.autoCloudCastConsent},{video:async()=>{video++;},videoQuotaFloor:unexpected,thorsten:unexpected,gemini:unexpected,qwen:unexpected}),undefined);
+  assert.equal(video,1);
+});

@@ -1,4 +1,5 @@
 import { createLazyReadinessCheck } from '../core/lazyReadiness.ts';
+import { hasPositiveFilmInstruction } from './goalRouter.ts';
 import { ZERO_GPU_QUOTA_REQUIREMENTS } from '../../../lib/zeroGpuQuotaPolicy.ts';
 
 /** New-production metadata routing only. The existing execution adapters,
@@ -8,10 +9,14 @@ export type DirectorAutomaticVoice = 'device' | 'piper' | 'gemini' | 'qwen';
 type Signal = AbortSignal | undefined;
 
 /** Match the workspace's default narration policy for a one-prompt film.
- * Only an explicit silent-film instruction suppresses speech. */
+ * Only an explicit silent-film instruction suppresses speech. Reuse the
+ * goal router's negation-aware matching: a rejected speech technique cannot
+ * re-enable cloud cast, and a rejected silent film is not a silent request. */
 export function requiresFilmSpeech(prompt: string): boolean {
-  const explicitlySilent = /\b(?:ohne\s+(?:sprecher(?:stimme)?|erzähler(?:stimme)?|voiceover|sprache)|stummfilm)\b/iu.test(prompt);
-  const explicitlySpoken = /\b(?:mit\s+(?:sprecher|erzähler)|(?:mit|nur)\s+dialog(?:e|en)?|mehrstimmen|mehrere[nr]?\s+stimmen)\b/iu.test(prompt);
+  const text = prompt.normalize('NFKC');
+  const explicitlySilent = hasPositiveFilmInstruction(text, /\b(?:ohne|kein(?:e[nsrm]?)?)\s+(?:(?:jede\p{L}*|gesprochen\p{L}*|hörbar\p{L}*|automatisch\p{L}*)\s+){0,2}(?:sprecher(?:stimme[n]?)?|erzähler(?:stimme[n]?)?|voice[- ]?over|sprache)\b/giu) ||
+    hasPositiveFilmInstruction(text, /\b(?:als\s+)?stummfilm\b/giu);
+  const explicitlySpoken = hasPositiveFilmInstruction(text, /\b(?:(?:mit|nur)\s+(?:(?:ein\p{L}*|zwei|drei|vier|mehrer\p{L}*|verschieden\p{L}*|getrennt\p{L}*|unterschiedlich\p{L}*|eigen\p{L}*|natürlich\p{L}*|emotional\p{L}*|deutsch\p{L}*|tief\p{L}*|dunkel\p{L}*|gesprochen\p{L}*)\s+){0,4}(?:dialog(?:e|en)?|sprecher(?:stimme[n]?)?|erzähler(?:stimme[n]?)?|voice[- ]?over|(?:rollen)?stimme[n]?)|mehrstimmen|mehrere[nr]?\s+stimmen)\b/giu);
   return !explicitlySilent || explicitlySpoken;
 }
 

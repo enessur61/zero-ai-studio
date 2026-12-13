@@ -219,3 +219,54 @@ test('cast preparation rejects a changed take when the original local provider p
   assert.equal(correct.scenes[0].speechTurns![0].audioAssetId, 'known');
   await assert.rejects(prepareQwenCast(project([scene(1, 'Hier.')], [archived('known', 'Hier.', url(changed))]), voice, io, undefined, 0, false, true), /Archivbytes stimmen nicht/);
 });
+
+test('missing or mismatched explicit role links cannot authorize new synthesis of any earlier or later line', async () => {
+  const wrong = {...archived('wrong','Zweiter Satz.'),voiceLabel:'Qwen:Ryan:other'};
+  const wrongText = archived('wrong-text','Andere Worte.');
+  const invalidCases = [
+    {link:'deleted-take',assets:[]},
+    {link:'wrong',assets:[wrong]},
+    {link:'wrong-text',assets:[wrongText]},
+  ];
+  for (const {link,assets} of invalidCases) {
+    const input=project([scene(1,'Erster Satz.'),scene(2,'Zweiter Satz.',link)],assets);
+    await assert.rejects(prepareQwenCast(input,voice,{
+      synthesize:async()=>assert.fail('explicit link must not dispatch new synthesis'),
+      save:async()=>assert.fail('explicit link must not be overwritten'),
+    }),/Rollenaufnahme.*zuordnen/);
+    assert.equal(input.scenes[1].speechTurns![0].audioAssetId,link);
+  }
+});
+
+test('an invalid explicit link can be repaired from exact archived role bytes, including an already directed take',async()=>{
+  const wrong={...archived('wrong','Hier.'),voiceLabel:'Qwen:Ryan:other'};
+  const exact={...archived('exact','Hier.',wav('exact')),voiceLabel:'Qwen:Vivian:mara:actor-quiet'};
+  const input=project([scene(1,'Hier.','wrong')],[wrong,exact]);
+  const output=await prepareQwenCast(input,voice,{
+    performanceForTurn:()=> 'actor-quiet',
+    synthesize:async()=>assert.fail('exact take already exists'),save:async()=>assert.fail('no new asset'),
+    validateArchivedTake:async url=>url===exact.url,
+  });
+  assert.equal(output.scenes[0].speechTurns![0].audioAssetId,'exact');
+  assert.equal(output.scenes[0].speechTurns![0].performance,'actor-quiet');
+  assert.equal(input.scenes[0].speechTurns![0].audioAssetId,'wrong');
+});
+
+test('an exact repair archive disappearing after an earlier successful save does not authorize another role job',async()=>{
+  const wrong={...archived('wrong','Zweiter Satz.'),voiceLabel:'Qwen:Ryan:other'};
+  const exact=archived('exact','Zweiter Satz.',wav('exact'));
+  let saved=project([scene(1,'Erster Satz.'),scene(2,'Zweiter Satz.','wrong')],[wrong,exact]);
+  const requested:string[]=[];
+  await assert.rejects(prepareQwenCast(saved,voice,{
+    synthesize:async turn=>{requested.push(turn.text);return wav(turn.text);},
+    save:async input=>{
+      const asset={...input,id:'first-take',createdAt:'2026-12-06'};
+      saved={...saved,version:2,assets:[wrong,asset]};
+      return {asset,project:saved};
+    },
+    validateArchivedTake:async()=>true,
+  }),/Rollenaufnahme.*zuordnen/);
+  assert.deepEqual(requested,['Erster Satz.']);
+  assert.equal(saved.scenes[1].speechTurns![0].audioAssetId,'wrong');
+  assert.ok(saved.assets.some(asset=>asset.id==='first-take'));
+});

@@ -86,3 +86,25 @@ test('cancellation before and between metadata probes never chooses another mode
   const f=fixture({gemini:async()=>{throw new DOMException('aborted','AbortError');}});
   await assert.rejects(selectAutomaticCloudCast(f.probes),{name:'AbortError'});assert.deepEqual(f.calls,['gemini']);
 });
+
+test('explicit silence and negated speech wishes never trigger an automatic cloud cast',()=>{
+  for(const prompt of [
+    '80 Sekunden Film, keine Sprecherstimme, nur Musik.',
+    'Film ohne gesprochene Sprache, mit Untertiteln.',
+    'Stummfilm, keine Mehrstimmen und ohne Dialog.',
+    'Stummfilm, nicht mit Dialogen.',
+    'Film ohne Erzähler, keine verschiedenen Stimmen.',
+    'Film ohne Voice-over.',
+  ]) assert.equal(requiresFilmSpeech(prompt),false,prompt);
+});
+test('negated silence and explicit directed dialogue retain the voice route',()=>{
+  for(const prompt of [
+    'Kein Stummfilm, sondern ein Mysteryfilm.',
+    'Kein Stummfilm.',
+    'Nicht als Stummfilm.',
+    'Nicht ohne Sprecherstimme.',
+    'Ohne Erzähler, aber mit emotionalen Dialogen.',
+    'Ohne Erzähler, mit zwei getrennten Rollenstimmen.',
+    'Film ohne Erzählerstimme, mit einer tiefen Sprecherstimme.',
+  ]) assert.equal(requiresFilmSpeech(prompt),true,prompt);
+});
