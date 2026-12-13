@@ -1,4 +1,5 @@
 import { assertRestrictedDatabaseRuntime, usesRestrictedDatabaseRuntime } from './server/restrictedDatabaseRuntime.ts';
+import { readConfirmedPostgresRuntimeIdentity } from './server/postgresRuntimeIdentity.ts';
 import { assertAuthoredFilmPlan, resolveAuthoredSceneTimings } from './lib/authoredScenePlan.ts';
 import { compileAuthoredDialogueDraft } from './server/authoredFilmDraft.ts';
 import { applyVoiceCheckpoint } from './lib/voiceCheckpoint.ts';
@@ -4509,13 +4510,13 @@ async function startServer() {
         throw new Error('ZERO: eingeschränkter Datenbankbetrieb erfordert bestätigten Host, Login und Schema.');
       }
       const databaseName = await assertRestrictedDatabaseRuntime(database, expectedRole);
-      console.info('[ZERO DB] Eingeschränkte Verbindung bestätigt', {
+      const identity = await readConfirmedPostgresRuntimeIdentity(database, {
         host: process.env.ZERO_DB_EXPECTED_HOST,
         database: databaseName,
         role: expectedRole,
         schema: 'public',
-        tlsMode: 'verify-full',
       });
+      console.info('[ZERO DB] Eingeschränkte Verbindung bestätigt', identity);
     }
     await database.query('SELECT 1');
     await ensureZeroCostResourceSchema(database);

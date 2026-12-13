@@ -8,6 +8,7 @@ import { createPostgresStateStore } from '../server/persistence.ts';
 const engine = process.env.ZERO_ISOLATED_POSTGRES_MODULE;
 const migration = await readFile(new URL('../deploy/neon-owner-isolation.sql', import.meta.url), 'utf8');
 const scout = await readFile(new URL('../deploy/neon-preview-role-preflight.sql', import.meta.url), 'utf8');
+const activationCheck = await readFile(new URL('../deploy/neon-preview-activation-precheck.sql', import.meta.url), 'utf8');
 const tenant = 'user:11111111-1111-4111-8111-111111111111';
 
 for (const [databaseName, roleName] of [
@@ -38,6 +39,7 @@ for (const [databaseName, roleName] of [
         CREATE TABLE zero_project_deletion_idempotency (id int, principal_id text);
         CREATE TABLE zero_cost_audit_events (id bigserial PRIMARY KEY);
         CREATE TABLE zero_schema_migrations (version integer, name text, checksum text);
+        CREATE TABLE zero_schema_global_migrations (version integer, name text, checksum text);
         INSERT INTO zero_app_state (id, payload) VALUES ('primary', '{"projects":[{"id":"legacy"}],"characters":[]}');
         INSERT INTO zero_user_app_state VALUES ('admin:primary', '{"projects":[],"characters":[]}'),
           ('${tenant}', '{"projects":[],"characters":[{"id":"private-character"}]}');
@@ -57,6 +59,10 @@ for (const [databaseName, roleName] of [
       for (const entry of ZERO_SCHEMA_MIGRATIONS) {
         await db.query('INSERT INTO zero_schema_migrations VALUES ($1,$2,$3)',
           [entry.version, entry.name, getZeroSchemaMigrationChecksum(entry)]);
+        if (entry.scope === 'database') {
+          await db.query('INSERT INTO zero_schema_global_migrations VALUES ($1,$2,$3)',
+            [entry.version, entry.name, getZeroSchemaMigrationChecksum(entry)]);
+        }
       }
 
       await db.exec(`SET zero.deploy_database = 'sibling'; SET zero.deploy_app_role = '${roleName}';`);
@@ -86,6 +92,15 @@ for (const [databaseName, roleName] of [
         INSERT INTO zero_backup_files VALUES (1);`);
       if (databaseName === 'zero_preview_recovery') {
         assert.equal((await db.query(scout)).rows[0].app_role_checks.cannot_connect_other_databases, true);
+        const { rows: [acl] } = await db.query(activationCheck);
+        assert.deepEqual(acl.app_table_acl_diffs, []);
+        assert.equal(acl.audit_sequence_rights_ok, true);
+        assert.deepEqual(acl.verified_v13_ledgers, ['global', 'local']);
+        await db.exec(`GRANT DELETE ON zero_app_state TO ${roleName}`);
+        assert.deepEqual((await db.query(activationCheck)).rows[0].app_table_acl_diffs, [
+          { name: 'zero_app_state', privilege: 'DELETE', difference: 'unexpected' },
+        ]);
+        await db.exec(`REVOKE DELETE ON zero_app_state FROM ${roleName}`);
       }
       const sealed = await db.dumpDataDir('none');
       await db.exec(`CREATE POLICY incorrect_open_policy ON zero_app_state USING (true);

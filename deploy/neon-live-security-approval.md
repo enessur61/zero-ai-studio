@@ -1,5 +1,7 @@
 # ZERO AI STUDIO · Freigabe und Rückfall für eingeschränkte Neon-Logins
 
+Für den aktuellen Preview-Kandidaten gilt ergänzend die [konkrete Vorprüfung und Freigabe](neon-preview-activation-20261213.md).
+
 Der Ablauf der alten Render-Datenbank ist am **20. Dezember 2026 um 04:40:24 Uhr MEZ**. Die gespeicherten Anschlüsse beider Dienste sind bereits Neon-Ziele. Laufende Sitzungen konnten den Webdiensten noch nicht eindeutig zugeordnet werden. Die verschlüsselte Sicherung mit historischem Integritätsbeleg ist `ZERO_NEON_FINAL_20261211_160509.age`. Sie bleibt ein historischer Wiederherstellungspunkt. Der unverifizierte Render-Audit-Head wird bei diesem Wechsel weder übernommen noch verändert.
 
 | Dienst | Ziel | App-Login für die Freigabe |
@@ -17,7 +19,7 @@ Der Ablauf der alten Render-Datenbank ist am **20. Dezember 2026 um 04:40:24 Uhr
 ## Freigabe 2 · Preview-Start und anschließende Produktion
 
 1. Nur für die abgenommene Preview-Rolle den Login und die privaten Authentifizierungsdaten zulassen. Einen bereits geprüften Zielhost mit TLS `verify-full` und die bestätigten Startwerte `ZERO_DB_EXPECTED_NAME`, `ZERO_DB_EXPECTED_ROLE`, `ZERO_DB_EXPECTED_SCHEMA=public`, `ZERO_DB_EXPECTED_HOST` und `ZERO_DB_RESTRICTED_RUNTIME=true` für den Start einsetzen. Der bestehende Startup prüft die tatsächliche DB-Identität, anschließend die eingeschränkte Rolle, den Schema-Stand, den fehlenden Zugriff auf andere Datenbanken und die RLS-Bindung. Erst nach bestandener Prüfung werden vorhandene DDL-Initialisierungen im App-Pool übersprungen.
-2. Die Logmeldung `[ZERO DB] Eingeschränkte Verbindung bestätigt` mit Dienst und aktivem Deploy abgleichen. Sie enthält ausschließlich Host, Datenbank, Login, Schema und konfigurierten TLS-Modus. Reguläre Tests unter dem echten App-Login umfassen Zugriff auf eigene Daten, Ausschluss der Trust- und Sicherungsschemas, getrennte Zustände, Projekte, Figuren und Medien, Backend-Readiness und eine Roundtrip-Prüfung mit isolierten Daten. Gemeinsame Web-Mehrbenutzeranmeldung ist eine eigene Aufgabe. Der aktuelle Webserver authentifiziert weiterhin den einen Studio-Administrator pro Dienst.
+2. Die Logmeldung `[ZERO DB] Eingeschränkte Verbindung bestätigt` mit Dienst und aktivem Deploy abgleichen. Sie enthält ausschließlich Host, Datenbank, Login, Rolle, Schema und das am Client überprüfte TLS-Protokoll samt Prüfstatus. Reguläre Tests unter dem echten App-Login umfassen Zugriff auf eigene Daten, Ausschluss der Trust- und Sicherungsschemas, getrennte Zustände, Projekte, Figuren und Medien, Backend-Readiness und eine Roundtrip-Prüfung mit isolierten Daten. Gemeinsame Web-Mehrbenutzeranmeldung ist eine eigene Aufgabe. Der aktuelle Webserver authentifiziert weiterhin den einen Studio-Administrator pro Dienst.
 3. Das Hauptstudio erhält eine eigene Freigabe erst nach bestandener Preview-Stufe. Der Produktionspool wird mit eigener Rolle und separatem Secret konfiguriert. Für `verify-full` den tatsächlich freigegebenen Produktionshost pinnen und den Pooler nur bei separat belegter Kompatibilität verwenden.
 
 ## Rückfall
