@@ -7,7 +7,7 @@ import type { AutomationArtifact, ProjectAsset, StudioProject, StudioDeliverySum
 import { apiRequest } from '../../../lib/api.ts';
 import { triggerBrowserDownload } from '../../../lib/videoExport.ts';
 import { StudioOperationLease, watchStudioBackground } from '../kernel/studioOperationLease.ts';
-import { materializeStudioDelivery, readStudioDeliveryList, readStudioWorkspaceTasks, sha256Blob, verifyStudioMediaBatchAck, type LocalArtifactShelf } from '../studio/localArtifactShelf.ts';
+import { materializeStudioDelivery, readStudioDeliveryList, readStudioWorkspaceTasks, sha256Blob, verifyStudioMediaBatchAck, verifyStudioModelMediaAsset, type LocalArtifactShelf } from '../studio/localArtifactShelf.ts';
 import { useStudioFusion } from './StudioFusion.tsx';
 import type { KernelTasks, TaskSource } from '../kernel/taskRegistry.ts';
 import { taskProgress, taskRows } from '../kernel/taskRegistry.ts';
@@ -123,9 +123,9 @@ function PersistentDeliveryPanel({ shelf, projects = [], onProjectUpdated }: { s
       }
     }
   }
-  function refresh() {
+  function refresh(includeHistorical = false) {
     void perform(async (token, current) => {
-      const response = await apiRequest<{ deliveries: unknown }>('/api/automation/deliveries', { cache: 'no-store', signal: token.signal });
+      const response = await apiRequest<{ deliveries: unknown }>(`/api/automation/deliveries${includeHistorical ? '?historical=1' : ''}`, { cache: 'no-store', signal: token.signal });
       const list = readStudioDeliveryList(response.deliveries);
       if (current()) { setTextFiles(null); setModelPreview(null); setResults(list); }
     });
@@ -155,10 +155,10 @@ function PersistentDeliveryPanel({ shelf, projects = [], onProjectUpdated }: { s
     });
   }
   function reconcileModel(task: StudioWorkspaceTask) {
-    if (task.kind !== 'studio-model-v1' || (task.directorClip || task.directorRole) || task.status !== 'läuft' || !task.current) return;
+    if (task.kind !== 'studio-model-v1' || (task.directorClip || task.directorRole) || task.status !== 'läuft' || (!task.current && !task.historicalModel)) return;
     void perform(async (token, current) => {
       const response = await apiRequest<{ journal: unknown; tasks: unknown }>(`/api/automation/${encodeURIComponent(task.runId)}/reconcile-model`, {
-        method: 'POST', cache: 'no-store', signal: token.signal, body: '{}',
+        method: 'POST', cache: 'no-store', signal: token.signal, body: JSON.stringify(task.historicalModel ? {historical:true} : {}),
       });
       const list = readStudioWorkspaceTasks(response.tasks);
       if (!current()) return;
@@ -168,8 +168,9 @@ function PersistentDeliveryPanel({ shelf, projects = [], onProjectUpdated }: { s
     });
   }
   function deliver(result: StudioDeliverySummary, format: AutomationArtifact['format'], mode: 'download' | 'share' | 'prepare' | 'text-files' | 'image-share' | 'model-preview') {
+    if (result.historical && mode !== 'download' && mode !== 'model-preview') return;
     void perform(async (token, current) => {
-      const response = await apiRequest<{ delivery: unknown }>(`/api/automation/${encodeURIComponent(result.runId)}/delivery`, { cache: 'no-store', signal: token.signal });
+      const response = await apiRequest<{ delivery: unknown }>(`/api/automation/${encodeURIComponent(result.runId)}/delivery${result.historical ? '?historical=1' : ''}`, { cache: 'no-store', signal: token.signal });
       if (!current()) return;
       const files = await materializeStudioDelivery(result, response.delivery, token.signal);
       const file = files.find(item => item.format === format);
@@ -208,22 +209,22 @@ function PersistentDeliveryPanel({ shelf, projects = [], onProjectUpdated }: { s
   }
   function saveMedia(result: StudioDeliverySummary, format: 'wav' | 'jpg', bindRole = false, release = false) {
     const file = result.files.find(item => item.format === format);
-    if (!target || !file || !onProjectUpdated) return;
+    if (!target || !file || !onProjectUpdated || (result.historical && !release)) return;
     const selected = target;
     const role = bindRole ? selectedRole : undefined;
     if (bindRole && (!role || result.kind !== 'studio-model-v1' || format !== 'wav')) return;
     void perform(async (token, current) => {
-      if (format === 'jpg') {
+      if (format === 'jpg' || result.historical) {
         // Decode the exact original before requesting a durable project copy.
-        const response = await apiRequest<{ delivery: unknown }>(`/api/automation/${encodeURIComponent(result.runId)}/delivery`, { cache: 'no-store', signal: token.signal });
+        const response = await apiRequest<{ delivery: unknown }>(`/api/automation/${encodeURIComponent(result.runId)}/delivery${result.historical ? '?historical=1' : ''}`, { cache: 'no-store', signal: token.signal });
         const verified = await materializeStudioDelivery(result, response.delivery, token.signal);
-        if (!verified.some(item => item.format === 'jpg' && item.sha256 === file.sha256)) throw new Error('Bestätigtes JPEG fehlt.');
+        if (!verified.some(item => item.format === format && item.sha256 === file.sha256)) throw new Error('Bestätigtes Original fehlt.');
         if (!current()) return;
       }
       const response = await apiRequest<{ project: StudioProject; asset: ProjectAsset; reused: boolean; archived?: boolean }>(`/api/automation/${encodeURIComponent(result.runId)}/${format === 'jpg' ? 'accept-image' : 'accept-audio'}`, {
         method: 'POST', cache: 'no-store', signal: token.signal,
         body: JSON.stringify({ confirmed: true, projectId: selected.id, projectVersion: selected.version,
-          projectUpdatedAt: selected.updatedAt, sha256: file.sha256, ...(release && {archiveAndRelease:true}), ...(role && { roleTarget: { sceneId: role.sceneId, turnIndex: role.turnIndex } }) }),
+          projectUpdatedAt: selected.updatedAt, sha256: file.sha256, ...(release && {archiveAndRelease:true}), ...(result.historical && {historicalSource:true}), ...(role && { roleTarget: { sceneId: role.sceneId, turnIndex: role.turnIndex } }) }),
       });
       if (!current()) return;
       const { project, asset, reused } = response;
@@ -242,6 +243,7 @@ function PersistentDeliveryPanel({ shelf, projects = [], onProjectUpdated }: { s
           await sha256Blob(new Blob([Uint8Array.from(decoded, char => char.charCodeAt(0))])) !== file.sha256) {
         throw new Error('Gespeicherte Datei stimmt nicht mit dem bestätigten Resultat überein. Projekt neu laden.');
       }
+      if (result.historical) await verifyStudioModelMediaAsset(selected, project, {result,...(role&&{roleTarget:{sceneId:role.sceneId,turnIndex:role.turnIndex}})}, asset.id, reused, token.signal);
       if (current()) {
         onProjectUpdated(project); setResults(null); setTasks(null);
         setNotice(release ? 'Original im Zielprojekt bestätigt. Doppelte Auftragskopie freigegeben; Auftragsnachweis bleibt erhalten.' : reused ? 'Identische Datei bereits im Zielprojekt vorhanden. Keine neue Kopie.' : 'Bestätigtes Medium unverändert im Zielprojekt gespeichert. Projektstand und Resultate aktualisieren.');
@@ -255,7 +257,7 @@ function PersistentDeliveryPanel({ shelf, projects = [], onProjectUpdated }: { s
     void perform(async (token,current)=>{
       // Sequential verification avoids keeping eight decoded media blobs in memory.
       for (const {result} of selections) {
-        const response = await apiRequest<{delivery:unknown}>(`/api/automation/${encodeURIComponent(result.runId)}/delivery`,{cache:'no-store',signal:token.signal});
+        const response = await apiRequest<{delivery:unknown}>(`/api/automation/${encodeURIComponent(result.runId)}/delivery${result.historical ? '?historical=1' : ''}`,{cache:'no-store',signal:token.signal});
         const files = await materializeStudioDelivery(result,response.delivery,token.signal);
         if (files.length!==1 || files[0].sha256!==result.files[0].sha256) throw new Error('Bestätigtes Original fehlt. Keine Teilübernahme.');
         if (!current()) return;
@@ -276,9 +278,9 @@ function PersistentDeliveryPanel({ shelf, projects = [], onProjectUpdated }: { s
     {tasks?.length === 0 && <p className="text-xs text-slate-400">Keine lokalen Aufträge in dieser Übersicht.</p>}
     {tasks?.map(task => <div key={task.runId} className="space-y-1 rounded-lg border border-white/10 p-2">
       <p className="break-words text-xs font-medium text-slate-200">{task.directorRole ? 'Qwen-Rollenauftrag' : task.directorClip ? 'KI-Szenenauftrag' : deliveryNames[task.kind]} · {task.projectTitle} · Version {task.projectVersion}</p>
-      <p className="text-xs text-slate-400">{task.kind === 'studio-model-v1' && task.status === 'läuft' ? (task.directorClip||task.directorRole) && task.completedSteps === 1 ? 'Provider-Event gesichert · Archiv noch offen' : 'Start reserviert · Ausgang offen' : task.status} · {task.completedSteps}/{task.totalSteps} Schritte als erfolgreich gespeichert{task.modelMediaArchived ? ' · Original im Zielprojekt archiviert (historischer Beleg)' : task.current ? '' : ' · Quellenstand geändert'}</p>
+      <p className="text-xs text-slate-400">{task.kind === 'studio-model-v1' && task.status === 'läuft' ? (task.directorClip||task.directorRole) && task.completedSteps === 1 ? 'Provider-Event gesichert · Archiv noch offen' : 'Start reserviert · Ausgang offen' : task.status} · {task.completedSteps}/{task.totalSteps} Schritte als erfolgreich gespeichert{task.modelMediaArchived ? ' · Original im Zielprojekt archiviert (historischer Beleg)' : task.current ? '' : task.historicalModel ? ' · Historischer Modellstand' : ' · Quellenstand geändert'}</p>
       {task.kind === 'studio-model-v1' && task.status === 'läuft' && <p className="text-xs text-amber-300">Unbekannter Providerstatus wird nicht automatisch wiederholt. Aktualisieren prüft nur den gespeicherten Stand.</p>}
-      {task.kind === 'studio-model-v1' && !task.directorClip && !task.directorRole && task.status === 'läuft' && task.current && <button type="button" className={deliveryButton} disabled={busy} onClick={() => reconcileModel(task)}>Providerjournal prüfen (kein Modellaufruf)</button>}
+      {task.kind === 'studio-model-v1' && !task.directorClip && !task.directorRole && task.status === 'läuft' && (task.current || task.historicalModel) && <button type="button" className={deliveryButton} disabled={busy} onClick={() => reconcileModel(task)}>Providerjournal prüfen (kein Modellaufruf)</button>}
       {task.directorClip && task.status === 'läuft' && <p className="text-xs text-slate-400">Im ursprünglichen Film Director oder Video Studio fortsetzen. Vorhandenes Event und signiertes Archiv werden geprüft; kein neuer Auftrag allein durch Öffnen.</p>}
       {task.directorRole && task.status==='läuft' && <p className="text-xs text-slate-400">Im Film Director fortsetzen. Gespeicherte Qwen-Events werden ohne neue Synthese abgerufen.</p>}
       {task.directorRole && task.status==='abgeschlossen' && <p className="text-xs text-slate-400">Historischer Rollenarchivnachweis. Originalbytes werden vor Wiederverwendung geprüft.</p>}
@@ -292,10 +294,11 @@ function PersistentDeliveryPanel({ shelf, projects = [], onProjectUpdated }: { s
         <button type="button" className={deliveryButton} disabled={busy} onClick={() => control(task, 'retry')}>Fehlende Schritte erneut starten</button>
       </div>}
     </div>)}
-    <p className="text-xs text-slate-400">Nur bestätigte Resultate der aktuellen Projektversion. Jeder Abruf prüft Projekt, Datei und gegebenenfalls Wissensfreigaben erneut. Keine Neuproduktion.</p>
-    <button type="button" className={deliveryButton} disabled={busy} onClick={refresh}>{results ? 'Resultate aktualisieren' : 'Resultate abrufen'}</button>
+    <p className="text-xs text-slate-400">Standardmäßig nur Resultate der aktuellen Projektversion. Historische Modellresultate können ausdrücklich geprüft werden. Keine Neuproduktion oder automatische Rollenbindung.</p>
+    <button type="button" className={deliveryButton} disabled={busy} onClick={() => refresh()}>{results ? 'Resultate aktualisieren' : 'Resultate abrufen'}</button>
+    <button type="button" className={deliveryButton} disabled={busy} onClick={() => refresh(true)}>Auch historische Modellresultate prüfen</button>
     {busy && <p role="status" className="text-xs text-slate-400">Resultate werden geprüft …</p>}
-    {results?.length === 0 && <p className="text-xs text-slate-400">Keine aktuell bestätigten Resultate vorhanden.</p>}
+    {results?.length === 0 && <p className="text-xs text-slate-400">Keine bestätigten Resultate in dieser Auswahl vorhanden.</p>}
     {onProjectUpdated && results?.some(result => result.files.some(file => file.format === 'wav' || file.format === 'jpg')) && projects.length > 0 && <label className="block space-y-1 text-xs text-slate-300">
       Zielprojekt für Medienübernahme (ausdrücklich wählen)
       <select aria-label="Zielprojekt für Produktionsresultat" className="zero-field min-h-[44px] w-full px-2" value={target?.id ?? ''} disabled={busy} onChange={event => { setTargetId(event.target.value); setRoleTarget(''); }}>
@@ -319,7 +322,8 @@ function PersistentDeliveryPanel({ shelf, projects = [], onProjectUpdated }: { s
       <button type="button" className={deliveryButton} disabled={busy||!batchKey||batchConsent!==batchKey} onClick={saveBatch}>Auswahl gemeinsam archivieren</button>
     </div>}
     {results?.map(result => <div key={result.runId} className="space-y-1 rounded-lg border border-white/10 p-2">
-      <p className="break-words text-xs font-medium text-slate-200">{deliveryNames[result.kind]} · {result.projectTitle} · Version {result.projectVersion}</p>
+      <p className="break-words text-xs font-medium text-slate-200">{deliveryNames[result.kind]} · {result.projectTitle} · Version {result.projectVersion}{result.historical ? ' · Historischer Stand' : ''}</p>
+      {result.historical && <p className="text-xs text-amber-300">Originalauftrag aus einer früheren Projektrevision. Keine aktuelle Inhaltsfreigabe. Nur ausdrücklich herunterladen oder Originale im gewählten Projekt archivieren.</p>}
       <p className="break-words text-xs text-slate-400">{result.files.map(file => `${file.format.toUpperCase()} ${(file.byteLength / 1024).toFixed(1)} KiB`).join(' · ')}</p>
       {onProjectUpdated && target && batchCandidates.length>=2 && result.kind==='studio-model-v1' && result.files.length===1 && ['jpg','wav'].includes(result.files[0].format) && <label className="flex items-start gap-2 text-xs text-slate-300"><input type="checkbox" checked={batchSelections.some(item=>item.result.runId===result.runId)} disabled={busy||batchSelections.length>=MAX_STUDIO_MEDIA_BATCH&&!batchSelections.some(item=>item.result.runId===result.runId)} onChange={event=>selectBatch(result,event.target.checked)} />Zur gemeinsamen Übernahme auswählen{selectedBatchRole(result.runId) && ` · Rolle: ${selectedBatchRole(result.runId)}`}</label>}
       <div className="flex flex-wrap gap-2">
@@ -327,16 +331,16 @@ function PersistentDeliveryPanel({ shelf, projects = [], onProjectUpdated }: { s
         {result.kind === 'studio-model-v1' && result.files.some(file => file.format === 'txt') && <button type="button" className={deliveryButton} disabled={busy} onClick={() => deliver(result, 'txt', 'model-preview')}>Bestätigte Modellantwort anzeigen</button>}
         {result.kind === 'studio-text-v1' && <button type="button" className={deliveryButton} disabled={busy} onClick={() => deliver(result, 'json', 'text-files')}>Einzeldateien prüfen</button>}
         {result.files.map(file => <button key={file.format} type="button" className={deliveryButton} disabled={busy} onClick={() => deliver(result, file.format, 'download')}>{result.kind === 'studio-image-reuse-v1' ? 'Bildnachweis speichern' : file.format.toUpperCase() + ' speichern'}</button>)}
-        {onProjectUpdated && result.files.some(file => file.format === 'wav') && <button type="button" className={deliveryButton} disabled={busy || !target} onClick={() => saveMedia(result, 'wav')}>WAV im gewählten Projekt speichern</button>}
-        {onProjectUpdated && selectedRole && result.kind === 'studio-model-v1' && result.files.some(file => file.format === 'wav') && <button type="button" className={deliveryButton} disabled={busy || !target} onClick={() => saveMedia(result, 'wav', true)}>WAV als gewählte Filmrollenaufnahme sichern</button>}
-        {onProjectUpdated && result.files.some(file => file.format === 'jpg') && <button type="button" className={deliveryButton} disabled={busy || !target} onClick={() => saveMedia(result, 'jpg')}>JPEG im gewählten Projekt speichern</button>}
+        {onProjectUpdated && !result.historical && result.files.some(file => file.format === 'wav') && <button type="button" className={deliveryButton} disabled={busy || !target} onClick={() => saveMedia(result, 'wav')}>WAV im gewählten Projekt speichern</button>}
+        {onProjectUpdated && !result.historical && selectedRole && result.kind === 'studio-model-v1' && result.files.some(file => file.format === 'wav') && <button type="button" className={deliveryButton} disabled={busy || !target} onClick={() => saveMedia(result, 'wav', true)}>WAV als gewählte Filmrollenaufnahme sichern</button>}
+        {onProjectUpdated && !result.historical && result.files.some(file => file.format === 'jpg') && <button type="button" className={deliveryButton} disabled={busy || !target} onClick={() => saveMedia(result, 'jpg')}>JPEG im gewählten Projekt speichern</button>}
         {onProjectUpdated && result.kind === 'studio-model-v1' && result.files.some(file => file.format === 'jpg' || file.format === 'wav') && <button type="button" className={deliveryButton} disabled={busy || !target} onClick={() => {
           const format = result.files.some(file => file.format === 'jpg') ? 'jpg' : 'wav';
           saveMedia(result, format, format === 'wav' && Boolean(selectedRole), true);
         }}>Original im Zielprojekt archivieren und doppelte Auftragskopie freigeben</button>}
-        {result.files.some(file => file.format === 'jpg') && <button type="button" className={deliveryButton} disabled={busy} onClick={() => deliver(result, 'jpg', 'share')}>JPEG prüfen und lokal freigeben</button>}
-        {result.files.some(file => file.format === 'wav') && <button type="button" className={deliveryButton} disabled={busy} onClick={() => deliver(result, 'wav', 'share')}>WAV lokal für Studios freigeben</button>}
-        {result.files.some(file => file.format === 'wav') && <button type="button" className={deliveryButton} disabled={busy} onClick={() => deliver(result, 'wav', 'prepare')}>48-kHz-Mono-Kopie vorbereiten</button>}
+        {!result.historical && result.files.some(file => file.format === 'jpg') && <button type="button" className={deliveryButton} disabled={busy} onClick={() => deliver(result, 'jpg', 'share')}>JPEG prüfen und lokal freigeben</button>}
+        {!result.historical && result.files.some(file => file.format === 'wav') && <button type="button" className={deliveryButton} disabled={busy} onClick={() => deliver(result, 'wav', 'share')}>WAV lokal für Studios freigeben</button>}
+        {!result.historical && result.files.some(file => file.format === 'wav') && <button type="button" className={deliveryButton} disabled={busy} onClick={() => deliver(result, 'wav', 'prepare')}>48-kHz-Mono-Kopie vorbereiten</button>}
       </div>
       {modelPreview?.runId === result.runId && modelPreview.sha256 === result.files.find(file => file.format === 'txt')?.sha256 && <section className="space-y-1 rounded border border-white/10 p-2" aria-label="Bestätigte Modellantwort">
         <p className="break-words text-xs text-slate-400">{modelPreview.result.modelId} · {modelPreview.result.mode} · technisch geprüft, Inhalt nicht fachlich bestätigt</p>
@@ -346,7 +350,7 @@ function PersistentDeliveryPanel({ shelf, projects = [], onProjectUpdated }: { s
       {textFiles?.runId === result.runId && textFiles.sha256 === result.files.find(file => file.format === 'json')?.sha256 && <div className="space-y-1">
         {textFiles.names.map(name => <button key={name} type="button" className={deliveryButton} disabled={busy} onClick={() => {
           void perform(async (token, current) => {
-            const response = await apiRequest<{ delivery: unknown }>(`/api/automation/${encodeURIComponent(result.runId)}/delivery`, { cache: 'no-store', signal: token.signal });
+            const response = await apiRequest<{ delivery: unknown }>(`/api/automation/${encodeURIComponent(result.runId)}/delivery${result.historical ? '?historical=1' : ''}`, { cache: 'no-store', signal: token.signal });
             const verified = (await materializeStudioDelivery(result, response.delivery, token.signal)).find(item => item.format === 'json');
             if (!verified) throw new Error('Bestätigtes Textpaket fehlt.');
             const item = readProjectTextPackage(await verified.blob.text()).files.find(entry => entry.fileName === name);

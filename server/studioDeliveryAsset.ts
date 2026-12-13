@@ -41,7 +41,8 @@ async function adoptStudioDeliveryMedia(state: TransferState, ownerId: string, r
   if (!id(ownerId) || !id(runId) || !id(assetId) || !date(now) || body.confirmed !== true ||
       !id(body.projectId) || !Number.isSafeInteger(body.projectVersion) || Number(body.projectVersion) < 1 ||
       !date(body.projectUpdatedAt) || !digest(body.sha256) || (body.archiveAndRelease !== undefined && body.archiveAndRelease !== true) ||
-      Object.keys(body).some(key => !['confirmed', 'projectId', 'projectVersion', 'projectUpdatedAt', 'sha256', 'roleTarget', 'archiveAndRelease'].includes(key))) {
+      (body.historicalSource !== undefined && (body.historicalSource !== true || body.archiveAndRelease !== true)) ||
+      Object.keys(body).some(key => !['confirmed', 'projectId', 'projectVersion', 'projectUpdatedAt', 'sha256', 'roleTarget', 'archiveAndRelease', 'historicalSource'].includes(key))) {
     return fail(400, 'Ausdrückliche Medienfreigabe, Zielrevision und Dateinachweis erforderlich.');
   }
   const runs = state.automationRuns.filter(run => run.id === runId);
@@ -58,9 +59,10 @@ async function adoptStudioDeliveryMedia(state: TransferState, ownerId: string, r
   const source = run?.execution && owned(run.execution.projectId);
   if (!run?.execution || !originalTarget || !target || !source) return fail(404, 'Produktionsresultat oder Zielprojekt nicht gefunden.');
   const release = body.archiveAndRelease === true;
+  const historical = body.historicalSource === true;
   const roleRequest = body.roleTarget === undefined ? undefined : body.roleTarget && typeof body.roleTarget === 'object' && !Array.isArray(body.roleTarget) ? body.roleTarget as Record<string, unknown> : null;
   if (roleRequest === null || (roleRequest && (!id(roleRequest.sceneId) || !Number.isSafeInteger(roleRequest.turnIndex) || Number(roleRequest.turnIndex) < 0 || Object.keys(roleRequest).some(key => key !== 'sceneId' && key !== 'turnIndex')))) return fail(400, 'Ungültige Rollenfreigabe.');
-  const requestDigest = hash([runId, ownerId, format, body.projectId, body.projectVersion, body.projectUpdatedAt, body.sha256, roleRequest && [roleRequest.sceneId, roleRequest.turnIndex], ...(batch ? [batch.digest] : [])]);
+  const requestDigest = hash([runId, ownerId, format, body.projectId, body.projectVersion, body.projectUpdatedAt, body.sha256, roleRequest && [roleRequest.sceneId, roleRequest.turnIndex], ...(historical ? ['historical-source'] : []), ...(batch ? [batch.digest] : [])]);
   const prior = readModelMediaArchive(run);
   if (prior) {
     // Lost HTTP acknowledgement: only replay the exact explicit transfer and
@@ -69,7 +71,7 @@ async function adoptStudioDeliveryMedia(state: TransferState, ownerId: string, r
     const matches = target.assets.filter(asset => asset.id === prior.assetId);
     if (matches.length !== 1 || assetIdentity(matches[0]) !== prior.assetDigest) return fail(409, 'Zielaufnahme nicht mehr bestätigt. Keine Wiederholung.');
     const prefix = format === 'jpg' ? 'data:image/jpeg;base64,' : 'data:audio/wav;base64,';
-    if (batch && format==='jpg' && (matches[0].studioDelivery?.kind!=='studio-model-v1'||matches[0].studioDelivery.sha256!==prior.sha256)) return fail(409, 'Bildproduktionsnachweis nicht mehr bestätigt.');
+    if ((historical || (batch && format==='jpg')) && (matches[0].studioDelivery?.kind!=='studio-model-v1'||matches[0].studioDelivery.sha256!==prior.sha256)) return fail(409, 'Medienproduktionsnachweis nicht mehr bestätigt.');
     if (matches[0].type !== (format === 'jpg' ? 'image' : 'audio') || typeof matches[0].url !== 'string' || !matches[0].url.startsWith(prefix)) return fail(409, 'Zielaufnahme nicht mehr bestätigt.');
     const encoded = matches[0].url.slice(prefix.length), bytes = Buffer.from(encoded, 'base64');
     if (bytes.length !== prior.byteLength || bytes.toString('base64') !== encoded || createHash('sha256').update(bytes).digest('hex') !== prior.sha256) return fail(409, 'Zielaufnahme nicht mehr bestätigt.');
@@ -80,7 +82,7 @@ async function adoptStudioDeliveryMedia(state: TransferState, ownerId: string, r
     return fail(409, 'Zielprojekt geändert. Bitte neu laden.');
   }
   let delivery: ReturnType<typeof verifiedStudioDelivery>;
-  try { delivery = verifiedStudioDelivery(run, source, ownerId); }
+  try { delivery = verifiedStudioDelivery(run, source, ownerId, undefined, historical); }
   catch { return fail(409, 'Gespeicherter Produktionsprüfpunkt ist ungültig.'); }
   const file = delivery?.files.find(item => item.format === format);
   if (!delivery || !file || file.sha256 !== body.sha256) return fail(409, 'Medienresultat nicht mehr bestätigt. Bitte neu abrufen.');
@@ -137,7 +139,8 @@ async function adoptStudioDeliveryMedia(state: TransferState, ownerId: string, r
     (asset.studioDelivery !== undefined && (asset.studioDelivery.kind !== 'studio-model-v1' || asset.studioDelivery.sha256 !== file.sha256)))) {
     return fail(409, 'Gleiche Bildbytes haben widersprüchliche Produktionszuordnung. Keine Überschreibung.');
   }
-  if (batch && existing && image && (existing.sourceText !== sourceText || existing.studioDelivery?.sha256 !== file.sha256)) return fail(409, 'Vorhandenes Bild hat keinen passenden Produktionsnachweis. Keine Auftragskopie freigegeben.');
+  if (historical && existing && (existing.studioDelivery?.kind !== 'studio-model-v1' || existing.studioDelivery.sha256 !== file.sha256)) return fail(409, 'Vorhandenes Medium hat keinen passenden Produktionsnachweis. Historische Auftragskopie bleibt erhalten.');
+  if ((batch || historical) && existing && image && (existing.sourceText !== sourceText || existing.studioDelivery?.sha256 !== file.sha256)) return fail(409, 'Vorhandenes Bild hat keinen passenden Produktionsnachweis. Keine Auftragskopie freigegeben.');
   if (release && matching.filter(asset=>asset.type===type).length>1) return fail(409, 'Mehrdeutige identische Zielmedien. Keine Auftragskopie freigegeben.');
   if (existing && target.assets.filter(asset => asset?.id === existing.id).length !== 1) return fail(409, 'Mehrdeutige Medienarchivkennung.');
   if (speech && target.assets.some(asset => asset?.url === url && (asset.type !== 'audio' || asset.modelId !== GEMINI_CAST_TTS_MODEL || asset.sourceText !== sourceText || asset.voiceLabel !== voiceLabel))) return fail(409, 'Gleiche Sprachbytes haben widersprüchliche Archivzuordnung. Keine Überschreibung.');
@@ -146,7 +149,7 @@ async function adoptStudioDeliveryMedia(state: TransferState, ownerId: string, r
     if (!release) return { status: reused ? 200 : 201, project, asset, reused };
     if (project.assets.filter(item => item.id === asset.id).length !== 1) return fail(409, 'Zielmedienkennung nicht eindeutig.');
     const archivedRun = archiveModelMediaResult(run, source, { format, sha256: file.sha256, byteLength: file.byteLength,
-      targetProjectId: project.id, assetId: asset.id, requestDigest, assetDigest: assetIdentity(asset) });
+      targetProjectId: project.id, assetId: asset.id, requestDigest, assetDigest: assetIdentity(asset) }, historical);
     if (!archivedRun) return fail(409, 'Archivnachweis konnte nicht bestätigt werden. Keine Auftragskopie freigegeben.');
     return { status: reused ? 200 : 201, project, asset, reused, archivedRun, archived: true };
   };
@@ -228,7 +231,8 @@ function readMediaBatch(value: unknown): BatchRequest | undefined {
   for (const raw of body.items) {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw) || !id(raw.runId) || runIds.has(raw.runId) ||
         (raw.format !== 'jpg' && raw.format !== 'wav') || !digest(raw.sha256) ||
-        Object.keys(raw).some(key => !['runId', 'format', 'sha256', 'roleTarget'].includes(key))) return;
+        (raw.historicalSource !== undefined && raw.historicalSource !== true) ||
+        Object.keys(raw).some(key => !['runId', 'format', 'sha256', 'roleTarget', 'historicalSource'].includes(key))) return;
     const role = raw.roleTarget;
     if (role !== undefined) {
       if (raw.format !== 'wav' || !role || typeof role !== 'object' || Array.isArray(role) || !id(role.sceneId) ||
@@ -238,7 +242,7 @@ function readMediaBatch(value: unknown): BatchRequest | undefined {
       roles.add(key);
     }
     runIds.add(raw.runId);
-    items.push({ runId: raw.runId, format: raw.format, sha256: raw.sha256, ...(role && {roleTarget:{sceneId:role.sceneId,turnIndex:role.turnIndex}}) });
+    items.push({ runId: raw.runId, format: raw.format, sha256: raw.sha256, ...(raw.historicalSource === true && {historicalSource:true as const}), ...(role && {roleTarget:{sceneId:role.sceneId,turnIndex:role.turnIndex}}) });
   }
   // An order-independent canonical selection binds every receipt to this
   // exact batch, including roles. A subset cannot replay a committed batch.
@@ -282,7 +286,7 @@ export async function commitStudioDeliveryBatch<T extends { automationRuns: Auto
     for (const item of body.items) {
       const transfer = await adoptStudioDeliveryMedia(state, ownerId, item.runId, {
         confirmed:true, archiveAndRelease:true, projectId:body.projectId, projectVersion:body.projectVersion, projectUpdatedAt:body.projectUpdatedAt,
-        sha256:item.sha256, ...(item.roleTarget && {roleTarget:item.roleTarget}),
+        sha256:item.sha256, ...(item.historicalSource && {historicalSource:true}), ...(item.roleTarget && {roleTarget:item.roleTarget}),
       }, deps.assetId(), now, item.format, {target:staged, digest:batchDigest});
       if ('error' in transfer) return transfer;
       if (!transfer.archived || (replay ? transfer.archivedRun !== undefined : !transfer.archivedRun)) return fail(409, 'Gemeinsamer Archivnachweis fehlt. Keine Teilübernahme.');

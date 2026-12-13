@@ -364,6 +364,7 @@ export interface StudioDeliveryFileInfo {
   sha256: string;
 }
 export interface StudioDeliverySummary extends StudioDeliveryOrigin {
+  historical?: true;
   kind: 'studio-assets-v1' | 'scene-sfx-v1' | 'project-research-batch-v1' | 'studio-score-v1' | 'studio-text-v1' | 'studio-image-reuse-v1' | 'studio-model-v1';
   files: StudioDeliveryFileInfo[];
 }
@@ -383,6 +384,7 @@ export interface StudioWorkspaceTask extends StudioDeliveryOrigin {
   directorClip?: true;
   directorRole?: true;
   modelMediaArchived?: true;
+  historicalModel?: true;
   recovery?: { retainedSteps: number; remainingSteps: number };
   recoverySourceId?: string;
   recoverySuccessorId?: string;

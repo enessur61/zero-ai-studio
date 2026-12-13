@@ -54,6 +54,7 @@ export function readStudioDeliverySummary(value: unknown): StudioDeliverySummary
   const row = objectRecord(value), origin = readDeliveryOrigin(value);
   if (!row || !origin || typeof row.kind !== 'string' || !Object.hasOwn(deliveryFormats, row.kind) || !Array.isArray(row.files)) return undefined;
   const kind = row.kind as StudioDeliverySummary['kind'];
+  if (row.historical !== undefined && (row.historical !== true || kind !== 'studio-model-v1')) return undefined;
   const modelFormat = kind === 'studio-model-v1' && row.files.length === 1 ? objectRecord(row.files[0])?.format : undefined;
   const formats = modelFormat === 'jpg' ? ['jpg'] as const : modelFormat === 'wav' ? ['wav'] as const : deliveryFormats[kind];
   if (row.files.length !== formats.length) return undefined;
@@ -67,7 +68,7 @@ export function readStudioDeliverySummary(value: unknown): StudioDeliverySummary
         typeof file.sha256 !== 'string' || !digestPattern.test(file.sha256)) return undefined;
     files.push({ format, byteLength: file.byteLength, sha256: file.sha256 });
   }
-  return { ...origin, kind, files };
+  return { ...origin, kind, files, ...(row.historical === true && {historical:true as const}) };
 }
 export function readStudioDeliveryList(value: unknown): StudioDeliverySummary[] {
   if (!Array.isArray(value) || value.length > 20) throw new Error('Ungültige Resultatliste.');
@@ -98,6 +99,7 @@ export function readStudioWorkspaceTasks(value: unknown): StudioWorkspaceTask[] 
         row.canResume !== (row.canCancel && row.current) ||
         (row.directorClip !== undefined && (row.directorClip !== true || row.kind !== 'studio-model-v1')) ||
         (row.directorRole !== undefined && (row.directorRole !== true || row.kind !== 'studio-model-v1'||row.directorClip!==undefined)) ||
+        (row.historicalModel !== undefined && (row.historicalModel !== true || row.kind !== 'studio-model-v1' || row.current !== false || !['läuft','abgeschlossen'].includes(row.status) || row.directorRole !== undefined || row.directorClip !== undefined || row.modelMediaArchived !== undefined)) ||
         (row.modelMediaArchived !== undefined && (row.modelMediaArchived !== true || row.kind !== 'studio-model-v1' || row.status !== 'abgeschlossen' || row.completedSteps !== 2 || row.directorRole !== undefined || row.directorClip !== undefined)) ||
         (row.recoverySourceId !== undefined && (!id(row.recoverySourceId) || row.recoverySourceId === origin.runId || !count(row.recoveryRetainedSteps, 0, row.totalSteps - 1))) ||
         (row.recoverySuccessorId !== undefined && (!id(row.recoverySuccessorId) || row.recoverySuccessorId === origin.runId)) ||
@@ -109,7 +111,7 @@ export function readStudioWorkspaceTasks(value: unknown): StudioWorkspaceTask[] 
         recovery.retainedSteps + recovery.remainingSteps !== row.totalSteps)) throw invalid();
     seen.add(origin.runId);
     return { ...origin, kind: row.kind as StudioWorkspaceTask['kind'], status: row.status as StudioWorkspaceTask['status'],
-      revision: row.revision, current: row.current, ...(row.directorClip === true && {directorClip:true as const}), ...(row.directorRole===true&&{directorRole:true as const}), ...(row.modelMediaArchived === true && {modelMediaArchived:true as const}), completedSteps: row.completedSteps, totalSteps: row.totalSteps, canCancel: row.canCancel, canResume: row.canResume,
+      revision: row.revision, current: row.current, ...(row.directorClip === true && {directorClip:true as const}), ...(row.directorRole===true&&{directorRole:true as const}), ...(row.modelMediaArchived === true && {modelMediaArchived:true as const}), ...(row.historicalModel === true && {historicalModel:true as const}), completedSteps: row.completedSteps, totalSteps: row.totalSteps, canCancel: row.canCancel, canResume: row.canResume,
       ...(recovery && { recovery: { retainedSteps: recovery.retainedSteps as number, remainingSteps: recovery.remainingSteps as number } }),
       ...(typeof row.recoverySourceId === 'string' && { recoverySourceId: row.recoverySourceId, recoveryRetainedSteps: row.recoveryRetainedSteps as number }),
       ...(typeof row.recoverySuccessorId === 'string' && { recoverySuccessorId: row.recoverySuccessorId }),
@@ -121,6 +123,38 @@ export async function sha256Blob(blob: Blob): Promise<string> {
   if (!globalThis.crypto?.subtle) throw new Error('Lokale Integritätsprüfung benötigt einen sicheren Browserkontext.');
   const digest = await crypto.subtle.digest('SHA-256', await blob.arrayBuffer());
   return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
+}
+
+/** Verify the exact persisted asset, including original historical provenance
+ * and any explicitly chosen role. A reused asset keeps its own prior origin. */
+export async function verifyStudioModelMediaAsset(target: StudioProject, project: StudioProject, selection: StudioMediaBatchSelection,
+  assetId: string, reused: boolean, signal?: AbortSignal): Promise<void> {
+  const invalid = () => new Error('Modellmedien im Zielprojekt nicht vollständig bestätigt. Projekt und Aufträge neu laden.');
+  const {result, roleTarget} = selection, file = result.files[0];
+  if (result.kind !== 'studio-model-v1' || result.files.length !== 1 || !file || !['jpg','wav'].includes(file.format) ||
+      project.id !== target.id || project.ownerId !== target.ownerId || project.version !== target.version ||
+      !Array.isArray(project.assets) || JSON.stringify(project.scenes)!==JSON.stringify(target.scenes) ||
+      project.directorVoice!==target.directorVoice || project.genre!==target.genre) throw invalid();
+  signal?.throwIfAborted();
+  const assets = project.assets.filter(asset=>asset.id===assetId), asset = assets.length===1 ? assets[0] : undefined;
+  const prefix = file.format==='jpg'?'data:image/jpeg;base64,':'data:audio/wav;base64,';
+  if (!asset || asset.type!==(file.format==='jpg'?'image':'audio') || typeof asset.url!=='string' || !asset.url.startsWith(prefix) || asset.url.length!==prefix.length+Math.ceil(file.byteLength/3)*4) throw invalid();
+  if (file.format==='jpg' && (asset.modelId!=='flux-1-schnell-free' || !asset.sourceText?.trim())) throw invalid();
+  if (file.format==='wav' && asset.modelId!==GEMINI_CAST_TTS_MODEL) throw invalid();
+  const origin=asset.studioDelivery;
+  if ((!reused || result.historical || file.format==='jpg') && (origin?.kind!=='studio-model-v1' || origin.sha256!==file.sha256)) throw invalid();
+  if (!reused && (origin?.runId!==result.runId || origin?.projectId!==result.projectId || origin?.projectVersion!==result.projectVersion || origin?.projectUpdatedAt!==result.projectUpdatedAt)) throw invalid();
+  if (roleTarget) {
+    const scenes = target.scenes.filter(scene=>scene.id===roleTarget.sceneId);
+    const scene = scenes.length===1 ? scenes[0] : undefined, turn = scene?.speechTurns?.[roleTarget.turnIndex];
+    if (!scene || !turn?.geminiVoice || turn.audioAssetId || target.directorVoice!=='gemini' || asset.sourceText!==turn.text) throw invalid();
+    const direction = roleSynthesisDirection(target.directorInput?.rolePerformanceVersion,turn.performance,
+      turn.speakerId==='narrator' ? narratorDirectionForLine(target.genre,scene,turn.text) : actorDirectionForLine(scene,turn.text));
+    if (asset.voiceLabel!==await geminiRoleArchiveLabel({projectId:target.id,speakerId:turn.speakerId,text:turn.text,spoken:spokenGermanText(turn.text),voice:turn.geminiVoice,direction})) throw invalid();
+  }
+  const encoded = asset.url.slice(prefix.length), decoded=atob(encoded);
+  if (decoded.length!==file.byteLength || btoa(decoded)!==encoded || await sha256Blob(new Blob([Uint8Array.from(decoded,char=>char.charCodeAt(0))]))!==file.sha256) throw invalid();
+  signal?.throwIfAborted();
 }
 
 /** The batch ACK must contain every selected result, its actual persisted
@@ -137,23 +171,9 @@ export async function verifyStudioMediaBatchAck(target: StudioProject, selection
     const matches = row.items.filter(value=>objectRecord(value)?.runId===item.runId);
     const ack = matches.length===1 ? objectRecord(matches[0]) : undefined;
     const file = selections.find(selection=>selection.result.runId===item.runId)?.result.files[0];
-    if (!ack || !file || ack.format!==item.format || ack.sha256!==item.sha256 || typeof ack.assetId!=='string' || typeof ack.reused!=='boolean' ||
+    if (!ack || !file || ack.format!==item.format || ack.sha256!==item.sha256 || ack.historicalSource!==item.historicalSource || typeof ack.assetId!=='string' || typeof ack.reused!=='boolean' ||
       (item.roleTarget ? objectRecord(ack.roleTarget)?.sceneId!==item.roleTarget.sceneId || objectRecord(ack.roleTarget)?.turnIndex!==item.roleTarget.turnIndex : ack.roleTarget!==undefined)) throw invalid();
-    const assets = project.assets.filter(asset=>asset.id===ack.assetId), asset = assets.length===1 ? assets[0] : undefined;
-    const prefix = item.format==='jpg'?'data:image/jpeg;base64,':'data:audio/wav;base64,';
-    if (!asset || asset.type!==(item.format==='jpg'?'image':'audio') || typeof asset.url!=='string' || !asset.url.startsWith(prefix) || asset.url.length!==prefix.length+Math.ceil(file.byteLength/3)*4) throw invalid();
-    if (item.format==='jpg' && (asset.modelId!=='flux-1-schnell-free' || asset.studioDelivery?.kind!=='studio-model-v1' || asset.studioDelivery.sha256!==file.sha256 || !asset.sourceText?.trim())) throw invalid();
-    if (item.format==='wav' && asset.modelId!==GEMINI_CAST_TTS_MODEL) throw invalid();
-    if (item.roleTarget) {
-      const scenes = target.scenes.filter(scene=>scene.id===item.roleTarget?.sceneId);
-      const scene = scenes.length===1 ? scenes[0] : undefined, turn = scene?.speechTurns?.[item.roleTarget.turnIndex];
-      if (!scene || !turn?.geminiVoice || turn.audioAssetId || target.directorVoice!=='gemini' || asset.sourceText!==turn.text) throw invalid();
-      const direction = roleSynthesisDirection(target.directorInput?.rolePerformanceVersion,turn.performance,
-        turn.speakerId==='narrator' ? narratorDirectionForLine(target.genre,scene,turn.text) : actorDirectionForLine(scene,turn.text));
-      if (asset.voiceLabel!==await geminiRoleArchiveLabel({projectId:target.id,speakerId:turn.speakerId,text:turn.text,spoken:spokenGermanText(turn.text),voice:turn.geminiVoice,direction})) throw invalid();
-    }
-    const encoded = asset.url.slice(prefix.length), decoded=atob(encoded);
-    if (decoded.length!==file.byteLength || btoa(decoded)!==encoded || await sha256Blob(new Blob([Uint8Array.from(decoded,char=>char.charCodeAt(0))]))!==file.sha256) throw invalid();
+    await verifyStudioModelMediaAsset(target, project, selections.find(selection=>selection.result.runId===item.runId)!, ack.assetId, ack.reused, signal);
     signal?.throwIfAborted();
   }
   return project;
@@ -208,7 +228,7 @@ export async function materializeStudioDelivery(expected: StudioDeliverySummary,
       }
     }
     signal?.throwIfAborted();
-    files.push(Object.freeze({ ...file, blob, kind: confirmed.kind, name: `zero-${base}-v${projectVersion}-${confirmed.kind === 'studio-score-v1' ? 'musikmotiv' : confirmed.kind === 'studio-image-reuse-v1' ? 'bildnachweis' : confirmed.kind === 'studio-model-v1' ? 'modellergebnis' : { wav: 'szenengeraeusch', srt: 'untertitel', txt: 'recherche', json: 'textpaket', jpg: 'bild' }[file.format]}.${file.format}`,
+    files.push(Object.freeze({ ...file, blob, kind: confirmed.kind, name: `zero-${base}-v${projectVersion}${confirmed.historical ? '-historisch' : ''}-${confirmed.kind === 'studio-score-v1' ? 'musikmotiv' : confirmed.kind === 'studio-image-reuse-v1' ? 'bildnachweis' : confirmed.kind === 'studio-model-v1' ? 'modellergebnis' : { wav: 'szenengeraeusch', srt: 'untertitel', txt: 'recherche', json: 'textpaket', jpg: 'bild' }[file.format]}.${file.format}`,
       origin: Object.freeze({ runId, projectId, projectVersion, projectUpdatedAt, projectTitle, sha256: file.sha256 }) }));
   }
   return Object.freeze(files);

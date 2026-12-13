@@ -1,6 +1,6 @@
 import { GEMINI_CAST_TTS_MODEL } from '../lib/sceneSpeech.ts';
 import type { AutomationRun, StudioProject } from '../src/types/zero.ts';
-import { modelJobInput, makeModelClaim, validModelClaim, completeModelJob, failModelJob, modelJobClaimed, type ModelJobInput, type StudioModelResult, type StudioJournalStatus } from '../src/zero/kernel/projectModelJob.ts';
+import { modelJobInput, makeModelClaim, validModelClaim, completeModelJob, failModelJob, modelJobClaimed, historicalModelSource, type ModelJobInput, type StudioModelResult, type StudioJournalStatus } from '../src/zero/kernel/projectModelJob.ts';
 import { appendAutomationRun } from '../src/zero/kernel/projectReviewScheduler.ts';
 
 /** Raised only before the provider dispatch, never to reinterpret a timeout. */
@@ -70,8 +70,12 @@ export async function executePersistentStudioModel<T extends State>(request: Req
     const matching = fresh.automationRuns.filter(run => run.id === claim!.id);
     const current = matching.length === 1 ? matching[0] : undefined;
     if (!current || !modelJobClaimed(current) || current.execution?.modelClaimToken !== claim.execution?.modelClaimToken || current.steps?.[0]?.modelId !== claim.steps[0].modelId) return { status: 409, error: 'Auftrag nicht mehr verfügbar. Kein erneuter Modellaufruf.' };
-    const valid = validModelClaim(current, currentProject);
-    const finished = valid && result ? completeModelJob(current, currentProject, result, deps.now()) : undefined;
+    // Only an already dispatched result may use a historical source projection.
+    // Pre-dispatch still requires the exact current revision. Never recover a
+    // deleted/foreign project or changed vision image by inventing its bytes.
+    const completionSource = validModelClaim(current,currentProject) ? currentProject : result && input ? historicalModelSource(current,currentProject) : undefined;
+    const valid = validModelClaim(current, completionSource);
+    const finished = valid && result ? completeModelJob(current, completionSource, result, deps.now()) : undefined;
     const terminal = finished ?? failModelJob(current, deps.now(), !valid);
     fresh.automationRuns = fresh.automationRuns.map(run => run === current ? terminal : run);
     try { await deps.save(fresh); return { status: 200, run: terminal, project: currentProject }; }
@@ -86,7 +90,7 @@ export async function reconcilePersistentStudioModel<T extends State>(ownerId: s
   load: () => Promise<T>; save: (state: T) => Promise<void>; isConflict: (error: unknown) => boolean;
   lookup: (input: ModelJobInput, modelId: string, ownerId: string, runId: string) => Promise<StudioJournalStatus>;
   now: () => string;
-}): Promise<{ status: 200 | 202; journal: StudioJournalStatus; run: AutomationRun; state: T } | { status: 404 | 409; error: string }> {
+}, historical = false): Promise<{ status: 200 | 202; journal: StudioJournalStatus; run: AutomationRun; state: T } | { status: 404 | 409; error: string }> {
   for (let attempt = 0; attempt < 4; attempt++) {
     const state = await deps.load();
     const runs = state.automationRuns.filter(run => run.id === runId);
@@ -94,7 +98,7 @@ export async function reconcilePersistentStudioModel<T extends State>(ownerId: s
     if (!run?.execution || !modelJobClaimed(run)) return { status: 404, error: 'Offener Modellauftrag nicht gefunden.' };
     const projects = state.projects.filter(project => project.id === run.execution!.projectId);
     const project = projects.length === 1 && projects[0].ownerId === ownerId ? projects[0] : undefined;
-    const input = validModelClaim(run, project);
+    const input = validModelClaim(run, historical ? historicalModelSource(run,project) : project);
     if (!input) return { status: 409, error: 'Auftrag oder Quellenstand nicht eindeutig bestätigt. Keine Wiederholung.' };
     const journal = await deps.lookup(input, run.steps[0].modelId, ownerId, run.id);
     if (journal !== 'FAILED') return { status: 202, journal, run, state };

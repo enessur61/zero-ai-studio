@@ -1,5 +1,5 @@
 import { MAX_STUDIO_MODEL_IMAGE_BYTES, MAX_STUDIO_MODEL_SPEECH_BYTES } from '../studio/projectModelCommand.ts';
-import { isModelJob, modelJobClaimed, modelWorkspaceTask, verifiedModelArtifact } from './projectModelJob.ts';
+import { isModelJob, modelJobClaimed, modelWorkspaceTask, verifiedModelArtifact, historicalModelSource } from './projectModelJob.ts';
 import { projectImageSource, readProjectImagePin } from '../studio/projectImageDelivery.ts';
 import { isCreativeDeliveryKind, projectCreativeCommand, projectTextSources } from '../studio/projectTextDelivery.ts';
 import { createHash } from 'node:crypto';
@@ -371,7 +371,8 @@ export function isPendingProjectReview(run: AutomationRun): boolean {
 /** Resolve only current, owned, completed, verified results. This does not
  * execute a workflow or grant rights to modify a project. */
 export function verifiedStudioDelivery(run: AutomationRun, project: StudioProject | undefined | null,
-  ownerId: string, scope?: ProjectResearchScope): StudioDelivery | undefined {
+  ownerId: string, scope?: ProjectResearchScope, historical = false): StudioDelivery | undefined {
+  if (historical) project = historicalModelSource(run, project);
   const execution = run.execution;
   if (!execution || run.status !== 'abgeschlossen' || !project || !ownerId ||
       project.ownerId !== ownerId || execution.ownerId !== ownerId || project.id !== execution.projectId ||
@@ -420,7 +421,7 @@ export function verifiedStudioDelivery(run: AutomationRun, project: StudioProjec
       sha256: createHash('sha256').update(bytes).digest('hex') });
   }
   return { runId: run.id, projectId: project.id, projectVersion: project.version,
-    projectUpdatedAt: project.updatedAt, projectTitle: project.title.slice(0, 120), kind, files };
+    projectUpdatedAt: project.updatedAt, projectTitle: project.title.slice(0, 120), kind, files, ...(historical && {historical:true as const}) };
 }
 
 /** Adaptive WAVs are not transferable before the final verifier, including
@@ -438,17 +439,20 @@ export function presentAdaptiveSceneSound(run: AutomationRun, project: StudioPro
 
 /** No content, memory references, owner IDs, internal checkpoint hashes or
  * query text in the overview. At most the existing 20 retained run slots. */
-export function listVerifiedStudioDeliveries(state: ReviewState, ownerId: string): StudioDeliverySummary[] {
+export function listVerifiedStudioDeliveries(state: ReviewState, ownerId: string, includeHistorical = false): StudioDeliverySummary[] {
   const scopes = new Map<string, ProjectResearchScope | undefined>();
   const summaries: StudioDeliverySummary[] = [];
   for (const run of state.automationRuns.filter(item => item.execution?.ownerId === ownerId && item.status === 'abgeschlossen').slice(0, 20)) {
     const execution = run.execution!;
-    const project = state.projects.find(item => item.id === execution.projectId && item.ownerId === ownerId);
-    if (!project || project.version !== execution.projectVersion || project.updatedAt !== execution.projectUpdatedAt) continue;
+    const matches = state.projects.filter(item => item.id === execution.projectId);
+    const project = matches.length === 1 && matches[0].ownerId === ownerId ? matches[0] : undefined;
+    if (!project || state.automationRuns.filter(item=>item.id===run.id).length !== 1) continue;
+    const historical = project.version !== execution.projectVersion || project.updatedAt !== execution.projectUpdatedAt;
+    if (historical && (!includeHistorical || execution.kind !== 'studio-model-v1')) continue;
     if (execution.kind === 'project-research-batch-v1' && !scopes.has(project.id)) {
       scopes.set(project.id, projectResearchScope(project, state.projects, state.memories, ownerId));
     }
-    const delivery = verifiedStudioDelivery(run, project, ownerId, scopes.get(project.id));
+    const delivery = verifiedStudioDelivery(run, project, ownerId, scopes.get(project.id), historical);
     if (delivery) summaries.push({ ...delivery, files: delivery.files.map(({ format, byteLength, sha256 }) => ({ format, byteLength, sha256 })) });
   }
   return summaries;

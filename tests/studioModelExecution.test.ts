@@ -10,7 +10,7 @@ import { modelJobInput, makeModelClaim, presentModelJob, verifiedModelArtifact, 
 import { executePersistentStudioModel, reconcilePersistentStudioModel, StudioModelDispatchBlocked } from '../server/studioModelExecution.ts';
 import { createStudioModelAdapters, STUDIO_MODEL_SYSTEM_PROMPT } from '../server/studioModelAdapters.ts';
 import { appendAutomationRun, advanceProjectReview, listStudioWorkspaceTasks, listVerifiedStudioDeliveries, verifiedStudioDelivery, controlStudioWorkspaceTask, prepareProjectReview } from '../src/zero/kernel/projectReviewScheduler.ts';
-import { materializeStudioDelivery, readStudioWorkspaceTasks, verifyStudioMediaBatchAck } from '../src/zero/studio/localArtifactShelf.ts';
+import { materializeStudioDelivery, readStudioDeliveryList, readStudioWorkspaceTasks, verifyStudioMediaBatchAck, verifyStudioModelMediaAsset } from '../src/zero/studio/localArtifactShelf.ts';
 import { generateOpenCodeText, getOpenCodeStatus, OPENCODE_FREE_MODEL_ID } from '../server/opencodeBridge.ts';
 import { getZeroPrincipalContext, cloudflareOperationKeys, createZeroIdempotencyKey, runWithZeroPrincipal } from '../server/zeroPrincipalContext.ts';
 
@@ -93,10 +93,14 @@ test('unknown provider outcome stays reserved after reload and cannot be restart
   assert.ok(retained.some(r=>r.id===run.id)); assert.equal(retained.length,20);
   assert.deepEqual(listVerifiedStudioDeliveries(f.state,'owner'),[]);
 });
-test('project revision changed during dispatch prevents result publication; pre-dispatch failure is terminal', async () => {
+test('project revision changed during dispatch retains a historical result, never a current publication; pre-dispatch failure is terminal', async () => {
   const f=fixture();
   const result=resultRun(await executePersistentStudioModel(request,{...f.deps,invoke:async(_s,_i,modelId)=>{f.mutate(s=>{s.projects[0].version++;});return {modelId,text:'BEREIT'};}}));
-  assert.equal(result.status,'fehler'); assert.ok(!result.steps[0].artifact); assert.equal(result.steps[0].failureCode,'stale-input');
+  assert.equal(result.status,'abgeschlossen'); assert.ok(result.steps[0].artifact);
+  assert.equal(verifiedStudioDelivery(result,f.state.projects[0],'owner'),undefined);
+  const historical=verifiedStudioDelivery(result,f.state.projects[0],'owner',undefined,true)!;
+  assert.equal(historical.historical,true);assert.equal(historical.projectVersion,project.version);
+  assert.equal((await executePersistentStudioModel(request,f.deps)).status,409);assert.equal(f.calls,0);
   const blocked=fixture(); const terminal=resultRun(await executePersistentStudioModel(request,{...blocked.deps,invoke:async()=>{throw new StudioModelDispatchBlocked('preflight');}})); assert.equal(terminal.status,'fehler');
   const invalid=fixture(); const bad=resultRun(await executePersistentStudioModel(request,{...invalid.deps,invoke:async()=>({modelId:'paid-model',text:'Antwort'})})); assert.equal(bad.status,'fehler');
 });
@@ -681,4 +685,145 @@ test('combined project asset limit rolls back every staged media and receipt',as
   const before=f.state;
   assert.equal((await commitStudioDeliveryBatch('owner',body,transferDeps(f))).status,409);
   assert.deepEqual(f.state,before);
+});
+
+test('historical explicit chat and coding results are listed only by opt-in and retain their original revision and bytes',async()=>{
+  const f=fixture();
+  const chat=resultRun(await executePersistentStudioModel(request,f.deps));
+  const code=resultRun(await executePersistentStudioModel({...request,query:encodeStudioModelCommand('coding','Schreibe eine Funktion')},f.deps));
+  const old=structuredClone(f.state.projects[0]);
+  f.mutate(s=>{s.projects[0].updatedAt='2026-12-12T14:00:00Z';s.projects[0].screenplay='OTHER';});
+  const current=f.state.projects[0];
+  assert.deepEqual(listVerifiedStudioDeliveries(f.state,'owner'),[]);
+  const list=readStudioDeliveryList(listVerifiedStudioDeliveries(f.state,'owner',true));
+  assert.equal(list.length,2);
+  for(const run of [chat,code]){
+    const summary=list.find(s=>s.runId===run.id)!;
+    assert.equal(summary.historical,true);assert.equal(summary.projectUpdatedAt,old.updatedAt);
+    const delivery=verifiedStudioDelivery(run,current,'owner',undefined,true)!;
+    const [file]=await materializeStudioDelivery(summary,delivery);
+    assert.match(file.name,/historisch/u);assert.equal(file.origin.projectUpdatedAt,old.updatedAt);
+    assert.equal(readStudioModelResult(await file.blob.text())?.answer,'BEREIT');
+    await assert.rejects(materializeStudioDelivery(summary,{...delivery,historical:undefined}));
+    const altered=structuredClone(run);altered.steps[0].artifact!.text+='!';
+    assert.equal(verifiedStudioDelivery(altered,current,'owner',undefined,true),undefined);
+    assert.equal(verifiedStudioDelivery(run,{...current,ownerId:'foreign'},'owner',undefined,true),undefined);
+    assert.equal(verifiedStudioDelivery(run,{...current,version:2},'owner',undefined,true),undefined);
+    assert.equal(verifiedStudioDelivery(run,old,'owner',undefined,true),undefined);
+  }
+  assert.ok(readStudioWorkspaceTasks(listStudioWorkspaceTasks(f.state,'owner')).every(t=>!t.current&&t.historicalModel&&t.completedSteps===2&&t.status==='abgeschlossen'));
+  assert.equal(listVerifiedStudioDeliveries(f.state,'foreign',true).length,0);
+  assert.equal(f.calls,2);
+  f.mutate(s=>s.automationRuns.push(structuredClone(chat)));
+  assert.ok(!listVerifiedStudioDeliveries(f.state,'owner',true).some(s=>s.runId===chat.id));
+  f.mutate(s=>s.projects.push({...s.projects[0],ownerId:'foreign'}));
+  assert.deepEqual(listVerifiedStudioDeliveries(f.state,'owner',true),[]);
+  f.mutate(s=>{s.projects=[];});
+  assert.deepEqual(listVerifiedStudioDeliveries(f.state,'owner',true),[]);
+});
+
+test('historical vision requires the exact still-owned original image; changed or removed source remains blocked',async()=>{
+  const f=fixture(),query=encodeStudioModelCommand('vision','Was ist sichtbar?','img')!;
+  const run=resultRun(await executePersistentStudioModel({...request,query},{...f.deps,select:async()=>VISION,invoke:async()=>({modelId:VISION,text:'Bild'})}));
+  const current={...project,version:4};
+  assert.ok(verifiedStudioDelivery(run,current,'owner',undefined,true));
+  assert.equal(verifiedStudioDelivery(run,{...current,assets:[]},'owner',undefined,true),undefined);
+  const bytes=Buffer.from(png.split(',')[1],'base64');bytes[45]^=1;
+  assert.equal(verifiedStudioDelivery(run,{...current,assets:[{...project.assets[0],url:'data:image/png;base64,'+bytes.toString('base64')}]},'owner',undefined,true),undefined);
+  const g=fixture();
+  const lost=resultRun(await executePersistentStudioModel({...request,query},{...g.deps,select:async()=>VISION,invoke:async()=>{g.mutate(s=>{s.projects[0].version++;s.projects[0].assets=[];});return {modelId:VISION,text:'Bild'};}}));
+  assert.equal(lost.status,'fehler');assert.equal(lost.steps[0].artifact,undefined);
+  assert.deepEqual(listVerifiedStudioDeliveries(g.state,'owner',true),[]);
+});
+
+test('historical JPEG release is explicit, frees the original slot, preserves source revision and supports exact lost ACK',async()=>{
+  const f=fixture(); const run=resultRun(await executePersistentStudioModel(imageRequest,imageDeps(f)));
+  const current={...project,version:4,updatedAt:'2026-12-12T14:00:00Z'};
+  f.mutate(s=>{s.projects=[structuredClone(current)];});
+  const body=releaseBody(run,current,'jpg'),deps=transferDeps(f);
+  const before=f.state;
+  assert.equal((await commitStudioDeliveryMedia('owner',run.id,body,'jpg',deps)).status,409);
+  assert.equal((await commitStudioDeliveryMedia('owner',run.id,{...body,historicalSource:true,archiveAndRelease:undefined},'jpg',deps)).status,400);
+  assert.equal((await commitStudioDeliveryMedia('owner',run.id,{...body,historicalSource:true,sha256:'f'.repeat(64)},'jpg',deps)).status,409);
+  assert.deepEqual(f.state,before);
+  const summary=listVerifiedStudioDeliveries(f.state,'owner',true)[0];
+  const recovered=await commitStudioDeliveryMedia('owner',run.id,{...body,historicalSource:true},'jpg',deps);
+  assert.ok(!('error' in recovered));assert.ok(recovered.archived);
+  assert.equal(recovered.asset.studioDelivery?.projectVersion,project.version);
+  assert.equal(recovered.asset.studioDelivery?.projectUpdatedAt,project.updatedAt);
+  assert.equal(readArchivedStudioSceneImage(recovered.project,'Ein Nachtzug im Regen'),imageResult.imageDataUrl);
+  await verifyStudioModelMediaAsset(current,recovered.project,{result:summary},recovered.asset.id,recovered.reused);
+  await assert.rejects(verifyStudioModelMediaAsset(current,{...recovered.project,assets:recovered.project.assets.map(a=>a.id===recovered.asset.id?{...a,studioDelivery:{...a.studioDelivery!,projectVersion:4}}:a)},{result:summary},recovered.asset.id,false));
+  assert.equal(readModelMediaArchive(f.state.automationRuns[0])?.sha256,body.sha256);
+  assert.equal(f.state.automationRuns[0].steps[0].artifact,undefined);
+  assert.equal(listVerifiedStudioDeliveries(f.state,'owner',true).length,0);
+  const replay=await commitStudioDeliveryMedia('owner',run.id,{...body,historicalSource:true},'jpg',deps);
+  assert.ok(!('error' in replay));assert.equal(replay.asset.id,recovered.asset.id);assert.equal(replay.reused,true);
+  assert.equal((await commitStudioDeliveryMedia('owner',run.id,body,'jpg',deps)).status,409);
+  f.mutate(s=>{s.projects[0].assets.find(a=>a.id===recovered.asset.id)!.studioDelivery=undefined;});
+  assert.equal((await commitStudioDeliveryMedia('owner',run.id,{...body,historicalSource:true},'jpg',deps)).status,409);
+});
+
+test('historical FLUX and current Gemini WAV can be archived together with exact role and original provenance',async()=>{
+  const {f,target,image}=await batchFixture();
+  // Retain the previous image, but generate the speech job at the new revision.
+  const current={...target,version:target.version+1,updatedAt:'2026-12-12T14:00:00Z'};
+  f.mutate(s=>{s.projects=[structuredClone(current)];s.automationRuns=s.automationRuns.filter(r=>r.id===image.id);});
+  const speech=resultRun(await executePersistentStudioModel({...speechRequest,projectVersion:current.version,projectUpdatedAt:current.updatedAt},speechDeps(f)));
+  const selections=listVerifiedStudioDeliveries(f.state,'owner',true).map(result=>({result,...(result.runId===speech.id&&{roleTarget:{sceneId:'scene',turnIndex:0}})}));
+  const body=prepareStudioMediaBatch(current,selections)!;
+  assert.equal(body.items.find(i=>i.runId===image.id)?.historicalSource,true);
+  assert.equal(body.items.find(i=>i.runId===speech.id)?.historicalSource,undefined);
+  const deps=transferDeps(f),before=f.state;
+  const noHistory={...body,items:body.items.map(i=>({...i,historicalSource:undefined}))};
+  assert.equal((await commitStudioDeliveryBatch('owner',noHistory,deps)).status,409);assert.deepEqual(f.state,before);
+  assert.equal((await commitStudioDeliveryBatch('owner',{...body,items:body.items.map(i=>({...i,historicalSource:true}))},deps)).status,409);assert.deepEqual(f.state,before);
+  const result=await commitStudioDeliveryBatch('owner',body,deps);
+  assert.ok(!('error' in result));assert.equal(result.items.length,2);
+  assert.deepEqual(await verifyStudioMediaBatchAck(current,selections,result),result.project);
+  assert.equal(result.project.assets.find(a=>a.modelId===FLUX)?.studioDelivery?.projectVersion,target.version);
+  assert.equal(result.project.assets.find(a=>a.modelId===speechModel)?.studioDelivery?.projectVersion,current.version);
+  assert.equal(readArchivedStudioSceneImage(result.project,'Ein Nachtzug im Regen'),imageResult.imageDataUrl);
+  const role={projectId:'p',speakerId:'mara',text:'Ich bin hier.',spoken:'Ich bin hier.',voice:'Charon',direction:'actor-sad'} as const;
+  assert.equal(await archiveGeminiRoleTake(role,{current:()=>result.project,refresh:async()=>result.project,ready:async()=>assert.fail('provider readiness'),synthesize:async()=>assert.fail('synthesis'),validate:async url=>url===wav,save:async()=>assert.fail('duplicate archive'),accept:()=>{}},false),wav);
+  assert.ok(f.state.automationRuns.every(r=>readModelMediaArchive(r)&&r.steps[0].artifact===undefined));
+  await assert.rejects(verifyStudioMediaBatchAck(current,selections,{...result,items:result.items.map(i=>({...i,historicalSource:undefined}))}));
+  assert.equal((await commitStudioDeliveryBatch('owner',body,deps)).status,200);
+  assert.equal((await commitStudioDeliveryBatch('owner',noHistory,deps)).status,409);
+});
+
+test('historical outstanding model claims reconcile only exact explicit journal evidence, never dispatch or fabricate media',async()=>{
+  const f=fixture();let calls=0,lookups=0;
+  const run=resultRun(await executePersistentStudioModel(imageRequest,{...imageDeps(f),invoke:async()=>{calls++;throw new Error('unknown');}}));
+  f.mutate(s=>{s.projects[0].version++;});
+  const task=readStudioWorkspaceTasks(listStudioWorkspaceTasks(f.state,'owner'))[0];
+  assert.equal(task.current,false);assert.equal(task.historicalModel,true);assert.equal(task.canResume,false);
+  const deps={...f.deps,lookup:async(input:NonNullable<ReturnType<typeof modelJobInput>>,model:string,owner:string,id:string)=>{lookups++;assert.equal(input.planDigest,run.execution!.modelPlanDigest);assert.equal(model,FLUX);assert.equal(owner,'owner');assert.equal(id,run.id);return 'SUCCEEDED' as const;}};
+  assert.equal((await reconcilePersistentStudioModel('owner',run.id,deps)).status,409);assert.equal(lookups,0);
+  assert.equal((await reconcilePersistentStudioModel('owner',run.id,deps,true)).status,202);assert.equal(lookups,1);
+  assert.equal(f.state.automationRuns[0].status,'läuft');assert.deepEqual(listVerifiedStudioDeliveries(f.state,'owner',true),[]);
+  const failed=await reconcilePersistentStudioModel('owner',run.id,{...deps,lookup:async(...args)=>{await deps.lookup(...args);return 'FAILED';}},true);
+  assert.equal(failed.status,200);assert.equal(f.state.automationRuns[0].status,'fehler');assert.equal(lookups,2);assert.equal(calls,1);
+  assert.equal((await reconcilePersistentStudioModel('owner',run.id,deps,true)).status,404);
+});
+
+test('historical Gemini role recovery still requires the exact current role and rejects a conflicting take',async()=>{
+  const {f,target,speech}=await batchFixture();
+  const current={...target,version:target.version+1,updatedAt:'2026-12-12T14:00:00Z'};
+  f.mutate(s=>{s.projects=[structuredClone(current)];s.projects[0].scenes[0].speechTurns![0].text='Ein anderer Satz.';});
+  const body={...releaseBody(speech,current,'wav'),historicalSource:true,roleTarget:{sceneId:'scene',turnIndex:0}};
+  const deps=transferDeps(f),before=f.state;
+  assert.equal((await commitStudioDeliveryMedia('owner',speech.id,body,'wav',deps)).status,409);
+  assert.deepEqual(f.state,before);
+  f.mutate(s=>{s.projects=[structuredClone(current)];});
+  const summary=listVerifiedStudioDeliveries(f.state,'owner',true).find(s=>s.runId===speech.id)!;
+  const result=await commitStudioDeliveryMedia('owner',speech.id,body,'wav',deps);
+  assert.ok(!('error' in result));assert.ok(result.archived);
+  assert.equal(result.asset.studioDelivery?.projectVersion,target.version);
+  await verifyStudioModelMediaAsset(current,result.project,{result:summary,roleTarget:body.roleTarget},result.asset.id,result.reused);
+  const role={projectId:'p',speakerId:'mara',text:'Ich bin hier.',spoken:'Ich bin hier.',voice:'Charon',direction:'actor-sad'} as const;
+  assert.equal(await archiveGeminiRoleTake(role,{current:()=>result.project,refresh:async()=>result.project,ready:async()=>assert.fail('provider readiness'),synthesize:async()=>assert.fail('synthesis'),validate:async url=>url===wav,save:async()=>assert.fail('duplicate archive'),accept:()=>{}},false),wav);
+  assert.equal((await commitStudioDeliveryMedia('owner',speech.id,body,'wav',deps)).status,200);
+  f.mutate(s=>{s.projects[0].assets.find(a=>a.id===result.asset.id)!.studioDelivery=undefined;});
+  assert.equal((await commitStudioDeliveryMedia('owner',speech.id,body,'wav',deps)).status,409);
 });

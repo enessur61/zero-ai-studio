@@ -4402,17 +4402,17 @@ app.post('/api/automation/:id/reconcile-model', asyncRoute(async (req, res) => {
       : readStudioCloudflareJournal(input, modelId, ownerId, runId,
         process.env.CLOUDFLARE_ACCOUNT_ID, (sql, values) => getPostgresPool().query<{ status: unknown }>(sql, values)),
     now: () => new Date().toISOString(),
-  });
+  }, req.body?.historical === true);
   if ('error' in result) return res.status(result.status).json({ error: result.error });
   res.status(result.status).json({ journal: result.journal, tasks: listStudioWorkspaceTasks(result.state, principal.id) });
 }));
 
-app.get('/api/automation/deliveries', asyncRoute(async (_req, res) => {
+app.get('/api/automation/deliveries', asyncRoute(async (req, res) => {
   res.set('Cache-Control', 'no-store');
   const principal = getZeroPrincipal(res.locals);
   if (!principal) return res.status(401).json({ error: 'Anmeldung erforderlich.' });
   const db = await loadDb();
-  res.json({ deliveries: listVerifiedStudioDeliveries(db, principal.id) });
+  res.json({ deliveries: listVerifiedStudioDeliveries(db, principal.id, req.query.historical === '1') });
 }));
 
 app.get('/api/automation/:id/delivery', asyncRoute(async (req, res) => {
@@ -4420,12 +4420,14 @@ app.get('/api/automation/:id/delivery', asyncRoute(async (req, res) => {
   const principal = getZeroPrincipal(res.locals);
   if (!principal) return res.status(401).json({ error: 'Anmeldung erforderlich.' });
   const db = await loadDb();
-  const run = db.automationRuns.find(item => item.id === req.params.id && item.execution?.ownerId === principal.id);
-  const project = run?.execution && resolveOwnedProject(db.projects, principal, run.execution.projectId);
+  const matches = db.automationRuns.filter(item => item.id === req.params.id);
+  const run = matches.length === 1 && matches[0].execution?.ownerId === principal.id ? matches[0] : undefined;
+  const sources = run?.execution ? db.projects.filter(item => item.id === run.execution!.projectId) : [];
+  const project = sources.length === 1 ? resolveOwnedProject(sources, principal, sources[0].id) : undefined;
   if (!run?.execution || !project) return res.status(404).json({ error: 'Produktionsresultat nicht gefunden.' });
   const scope = run.execution.kind === 'project-research-batch-v1'
     ? projectResearchScope(project, db.projects, db.memories, principal.id) : undefined;
-  const delivery = verifiedStudioDelivery(run, project, principal.id, scope);
+  const delivery = verifiedStudioDelivery(run, project, principal.id, scope, req.query.historical === '1');
   if (!delivery) return res.status(409).json({ error: 'Resultat ist nicht mehr vollständig bestätigt. Bitte aktualisieren.' });
   res.json({ delivery });
 }));

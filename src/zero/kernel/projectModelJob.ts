@@ -47,6 +47,20 @@ export function currentModelJobInput(run: AutomationRun, project: StudioProject 
       model.recoveryAttempts !== undefined || verify.recoveryAttempts !== undefined || verify.artifact !== undefined) return;
   return input;
 }
+/** Reconstruct only the recorded revision of a still-owned project. Generic
+ * explicit commands contain no implicit screenplay/memory input. For vision,
+ * the original image bytes must still match the recorded plan digest. This
+ * read-only projection is never a dispatch authorization or a project update. */
+export function historicalModelSource(run: AutomationRun, project: StudioProject | undefined | null): StudioProject | undefined {
+  const e = run.execution;
+  if (!project || !e || !project.ownerId || e.ownerId !== project.ownerId || e.projectId !== project.id ||
+      !Number.isSafeInteger(e.projectVersion) || e.projectVersion < 1 || !Number.isSafeInteger(project.version) || project.version < e.projectVersion ||
+      typeof e.projectUpdatedAt !== 'string' || e.projectUpdatedAt.length > 64 || !Number.isFinite(Date.parse(e.projectUpdatedAt)) ||
+      typeof project.updatedAt !== 'string' || !Number.isFinite(Date.parse(project.updatedAt)) || Date.parse(project.updatedAt) < Date.parse(e.projectUpdatedAt) ||
+      (project.version === e.projectVersion && project.updatedAt === e.projectUpdatedAt)) return;
+  const original = { ...project, version: e.projectVersion, updatedAt: e.projectUpdatedAt };
+  return currentModelJobInput(run, original) ? original : undefined;
+}
 export function validModelClaim(run: AutomationRun, project: StudioProject | undefined) {
   const input = currentModelJobInput(run, project);
   const [model, verify] = run.steps ?? [];
@@ -143,9 +157,9 @@ export function readModelMediaArchive(run: AutomationRun): MediaReceipt | undefi
   return r.receiptDigest === mediaReceiptDigest(run, r) ? r : undefined;
 }
 /** Call only with verified, byte-identical destination media. Never release a
- * pending or stale source result, and retain the original dispatch identity. */
-export function archiveModelMediaResult(run: AutomationRun, source: StudioProject, receipt: Omit<MediaReceipt, 'receiptDigest'>): AutomationRun | undefined {
-  const artifact = verifiedModelArtifact(run, source);
+ * pending source result; historical sources require the explicit recovery path. */
+export function archiveModelMediaResult(run: AutomationRun, source: StudioProject, receipt: Omit<MediaReceipt, 'receiptDigest'>, historical = false): AutomationRun | undefined {
+  const artifact = verifiedModelArtifact(run, historical ? historicalModelSource(run, source) : source);
   if (!artifact || artifact.format !== receipt.format) return;
   const bytes = Buffer.from(artifact.text, 'base64');
   if (bytes.length !== receipt.byteLength || createHash('sha256').update(bytes).digest('hex') !== receipt.sha256) return;
@@ -157,18 +171,20 @@ export function presentModelJob(run: AutomationRun, project?: StudioProject): Au
   if (!isModelJob(run)) return run;
   const { query: _query, modelPlanDigest: _plan, modelClaimToken: _token, directorClip: clip, directorRole: role, modelMediaArchive: _mediaArchive, ...execution } = run.execution!;
   if (clip || role) return { ...run, execution, steps: run.steps.map(({artifact: _artifact, checkpointDigest: _checkpoint, ...step})=>step) };
-  const invalid = run.status === 'abgeschlossen' && !readModelMediaArchive(run) && !verifiedModelArtifact(run, project);
+  const historic = run.status === 'abgeschlossen' && Boolean(verifiedModelArtifact(run, historicalModelSource(run, project)));
+  const invalid = run.status === 'abgeschlossen' && !readModelMediaArchive(run) && !verifiedModelArtifact(run, project) && !historic;
   return { ...run, execution, ...(invalid && { status: 'fehler' as const }), steps: run.steps.map(({ artifact: _artifact, checkpointDigest: _checkpoint, ...step }) => ({ ...step,
-    ...(invalid && { status: 'fehler' as const, outputSummary: 'Quellen oder Ergebnisnachweis geändert.' }) })) };
+    ...(invalid && { status: 'fehler' as const, outputSummary: 'Quellen oder Ergebnisnachweis geändert.' }), ...(historic && {outputSummary:'Historischer Modellstand. Nur ausdrückliche Wiederherstellung, keine aktuelle Freigabe.'}) })) };
 }
 export function modelWorkspaceTask(run: AutomationRun, project: StudioProject): StudioWorkspaceTask | undefined {
   if (!isModelJob(run) || !Array.isArray(run.steps) || run.execution?.ownerId !== project.ownerId || run.execution.projectId !== project.id || !['läuft', 'abgeschlossen', 'fehler'].includes(run.status)) return;
   const clip = run.execution.directorClip, role=run.execution.directorRole, archived = readModelMediaArchive(run);
   // Clip receipts are historical task status, not generic downloadable artifacts.
   const current = role ? project.version===run.execution.projectVersion&&project.updatedAt===run.execution.projectUpdatedAt : clip ? project.version === run.execution.projectVersion && project.updatedAt === run.execution.projectUpdatedAt && project.scenes.some(s=>s.id===clip.sceneId) : Boolean(currentModelJobInput(run, project));
-  const valid = role ? run.status==='abgeschlossen'&&Boolean(role.archive) : clip ? run.status === 'abgeschlossen' && Boolean(clip.archive) : Boolean(archived || verifiedModelArtifact(run, project));
+  const historical = !current && !role && !clip && !archived && Boolean(verifiedModelArtifact(run,historicalModelSource(run,project)) || validModelClaim(run,historicalModelSource(run,project)));
+  const valid = role ? run.status==='abgeschlossen'&&Boolean(role.archive) : clip ? run.status === 'abgeschlossen' && Boolean(clip.archive) : Boolean(archived || verifiedModelArtifact(run, project) || (historical && run.status === 'abgeschlossen'));
   return { runId: run.id, projectId: project.id, projectTitle: project.title.slice(0,120), projectVersion: run.execution.projectVersion, projectUpdatedAt: run.execution.projectUpdatedAt,
     kind: STUDIO_MODEL_KIND, status: run.status === 'abgeschlossen' && !valid ? 'fehler' : run.status as StudioWorkspaceTask['status'],
     revision: digest([run.id, run.status, run.finishedAt, Array.isArray(run.steps) ? run.steps.map(step => [step?.id, step?.status, step?.checkpointDigest]) : null, clip?.eventId,...(role?[role.eventId]:[]), archived?.receiptDigest]), current,
-    completedSteps: valid ? 2 : (clip?.eventId||role?.eventId) && run.status === 'läuft' ? 1 : 0, totalSteps: 2, canCancel: false, canResume: false, ...(clip && {directorClip:true as const}), ...(role&&{directorRole:true as const}), ...(archived && {modelMediaArchived:true as const}) };
+    completedSteps: valid ? 2 : (clip?.eventId||role?.eventId) && run.status === 'läuft' ? 1 : 0, totalSteps: 2, canCancel: false, canResume: false, ...(clip && {directorClip:true as const}), ...(role&&{directorRole:true as const}), ...(archived && {modelMediaArchived:true as const}), ...(historical && {historicalModel:true as const}) };
 }
