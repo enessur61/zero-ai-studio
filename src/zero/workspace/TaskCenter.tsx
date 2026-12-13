@@ -238,12 +238,17 @@ function PersistentDeliveryPanel({ shelf, projects = [], onProjectUpdated }: { s
           !project.assets.some(item => item.id === asset.id && item.type === asset.type && item.url === asset.url)) {
         throw new Error('Projektantwort konnte nicht bestätigt werden. Projekt neu laden.');
       }
-      const encoded = asset.url.slice(prefix.length), decoded = atob(encoded);
-      if (decoded.length !== file.byteLength || btoa(decoded) !== encoded ||
-          await sha256Blob(new Blob([Uint8Array.from(decoded, char => char.charCodeAt(0))])) !== file.sha256) {
-        throw new Error('Gespeicherte Datei stimmt nicht mit dem bestätigten Resultat überein. Projekt neu laden.');
+      if (result.kind === 'studio-model-v1') {
+        // Use the same proof checks as the batch path, including the actual
+        // project asset, without decoding and hashing a large image twice.
+        await verifyStudioModelMediaAsset(selected, project, {result,...(role&&{roleTarget:{sceneId:role.sceneId,turnIndex:role.turnIndex}})}, asset.id, reused, token.signal);
+      } else {
+        const encoded = asset.url.slice(prefix.length), decoded = atob(encoded);
+        if (decoded.length !== file.byteLength || btoa(decoded) !== encoded ||
+            await sha256Blob(new Blob([Uint8Array.from(decoded, char => char.charCodeAt(0))])) !== file.sha256) {
+          throw new Error('Gespeicherte Datei stimmt nicht mit dem bestätigten Resultat überein. Projekt neu laden.');
+        }
       }
-      if (result.historical) await verifyStudioModelMediaAsset(selected, project, {result,...(role&&{roleTarget:{sceneId:role.sceneId,turnIndex:role.turnIndex}})}, asset.id, reused, token.signal);
       if (current()) {
         onProjectUpdated(project); setResults(null); setTasks(null);
         setNotice(release ? 'Original im Zielprojekt bestätigt. Doppelte Auftragskopie freigegeben; Auftragsnachweis bleibt erhalten.' : reused ? 'Identische Datei bereits im Zielprojekt vorhanden. Keine neue Kopie.' : 'Bestätigtes Medium unverändert im Zielprojekt gespeichert. Projektstand und Resultate aktualisieren.');

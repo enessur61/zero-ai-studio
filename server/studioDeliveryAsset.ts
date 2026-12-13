@@ -71,7 +71,8 @@ async function adoptStudioDeliveryMedia(state: TransferState, ownerId: string, r
     const matches = target.assets.filter(asset => asset.id === prior.assetId);
     if (matches.length !== 1 || assetIdentity(matches[0]) !== prior.assetDigest) return fail(409, 'Zielaufnahme nicht mehr bestätigt. Keine Wiederholung.');
     const prefix = format === 'jpg' ? 'data:image/jpeg;base64,' : 'data:audio/wav;base64,';
-    if ((historical || (batch && format==='jpg')) && (matches[0].studioDelivery?.kind!=='studio-model-v1'||matches[0].studioDelivery.sha256!==prior.sha256)) return fail(409, 'Medienproduktionsnachweis nicht mehr bestätigt.');
+    if ((historical || format==='jpg') && (matches[0].studioDelivery?.kind!=='studio-model-v1'||matches[0].studioDelivery.sha256!==prior.sha256)) return fail(409, 'Medienproduktionsnachweis nicht mehr bestätigt.');
+    if (format==='jpg' && matches[0].sourceText!==readStudioModelCommand(run.execution.query)?.prompt) return fail(409, 'Bildproduktionsprompt nicht mehr bestätigt.');
     if (matches[0].type !== (format === 'jpg' ? 'image' : 'audio') || typeof matches[0].url !== 'string' || !matches[0].url.startsWith(prefix)) return fail(409, 'Zielaufnahme nicht mehr bestätigt.');
     const encoded = matches[0].url.slice(prefix.length), bytes = Buffer.from(encoded, 'base64');
     if (bytes.length !== prior.byteLength || bytes.toString('base64') !== encoded || createHash('sha256').update(bytes).digest('hex') !== prior.sha256) return fail(409, 'Zielaufnahme nicht mehr bestätigt.');
@@ -140,7 +141,10 @@ async function adoptStudioDeliveryMedia(state: TransferState, ownerId: string, r
     return fail(409, 'Gleiche Bildbytes haben widersprüchliche Produktionszuordnung. Keine Überschreibung.');
   }
   if (historical && existing && (existing.studioDelivery?.kind !== 'studio-model-v1' || existing.studioDelivery.sha256 !== file.sha256)) return fail(409, 'Vorhandenes Medium hat keinen passenden Produktionsnachweis. Historische Auftragskopie bleibt erhalten.');
-  if ((batch || historical) && existing && image && (existing.sourceText !== sourceText || existing.studioDelivery?.sha256 !== file.sha256)) return fail(409, 'Vorhandenes Bild hat keinen passenden Produktionsnachweis. Keine Auftragskopie freigegeben.');
+  // A byte-identical legacy image is not necessarily a verified production
+  // asset. Single and batch transfers must preserve the same prompt/proof
+  // contract or the Director cannot reuse it after the result is released.
+  if (existing && image && (existing.sourceText !== sourceText || existing.studioDelivery?.kind !== 'studio-model-v1' || existing.studioDelivery.sha256 !== file.sha256)) return fail(409, 'Vorhandenes Bild hat keinen passenden Produktionsnachweis. Keine Auftragskopie freigegeben.');
   if (release && matching.filter(asset=>asset.type===type).length>1) return fail(409, 'Mehrdeutige identische Zielmedien. Keine Auftragskopie freigegeben.');
   if (existing && target.assets.filter(asset => asset?.id === existing.id).length !== 1) return fail(409, 'Mehrdeutige Medienarchivkennung.');
   if (speech && target.assets.some(asset => asset?.url === url && (asset.type !== 'audio' || asset.modelId !== GEMINI_CAST_TTS_MODEL || asset.sourceText !== sourceText || asset.voiceLabel !== voiceLabel))) return fail(409, 'Gleiche Sprachbytes haben widersprüchliche Archivzuordnung. Keine Überschreibung.');

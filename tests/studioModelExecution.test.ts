@@ -527,13 +527,43 @@ test('same-project speech archive supports a lost acknowledgement and retains ex
 
 test('existing identical media permits an explicit archive receipt without another copy',async()=>{
   const f=fixture();const run=resultRun(await executePersistentStudioModel(imageRequest,imageDeps(f)));
-  const target={...project,id:'target',assets:[{...project.assets[0],id:'already',modelId:FLUX,url:imageResult.imageDataUrl}]};
+  const empty={...project,id:'target',assets:[]};
+  const copy=await adoptStudioDeliveryImage({...f.state,projects:[project,empty]},'owner',run.id,{...releaseBody(run,empty,'jpg'),archiveAndRelease:undefined},'already',now);
+  assert.ok(!('error' in copy));
+  const target=copy.project;
   f.mutate(state=>state.projects.push(target));const before=structuredClone(f.state.projects[1]);
+  const summary=listVerifiedStudioDeliveries(f.state,'owner').find(item=>item.runId===run.id)!;
   const accepted=await commitStudioDeliveryMedia('owner',run.id,releaseBody(run,target,'jpg'),'jpg',transferDeps(f));
   assert.ok(!('error'in accepted));assert.equal(accepted.reused,true);assert.equal(accepted.archived,true);assert.deepEqual(f.state.projects[1],before);
+  await verifyStudioModelMediaAsset(target,accepted.project,{result:summary},accepted.asset.id,accepted.reused);
+  assert.equal(readArchivedStudioSceneImage(accepted.project,'Ein Nachtzug im Regen'),imageResult.imageDataUrl);
   assert.equal(f.state.automationRuns[0].steps[0].artifact,undefined);
 });
 
+
+test('a single image transfer cannot release the only production evidence into an unproven legacy duplicate', async()=>{
+  const f=fixture();const run=resultRun(await executePersistentStudioModel(imageRequest,imageDeps(f)));
+  const target={...project,id:'target',assets:[{...project.assets[0],id:'legacy',modelId:FLUX,url:imageResult.imageDataUrl}]};
+  f.mutate(state=>state.projects.push(target));
+  const before=f.state, body=releaseBody(run,target,'jpg');
+  assert.equal(readArchivedStudioSceneImage(target,'Ein Nachtzug im Regen'),undefined);
+  assert.equal((await commitStudioDeliveryMedia('owner',run.id,body,'jpg',transferDeps(f))).status,409);
+  assert.equal((await commitStudioDeliveryMedia('owner',run.id,{...body,archiveAndRelease:undefined},'jpg',transferDeps(f))).status,409);
+  assert.deepEqual(f.state,before);
+  assert.ok(verifiedModelArtifact(f.state.automationRuns[0],project));
+});
+
+test('single image lost-ack replay refuses missing destination production evidence',async()=>{
+  const f=fixture();const run=resultRun(await executePersistentStudioModel(imageRequest,imageDeps(f)));
+  const target={...project,id:'target',assets:[]};f.mutate(state=>state.projects.push(target));
+  const body=releaseBody(run,target,'jpg'),deps=transferDeps(f);
+  const accepted=await commitStudioDeliveryMedia('owner',run.id,body,'jpg',deps);
+  assert.ok(!('error' in accepted));
+  f.mutate(state=>{delete state.projects[1].assets[0].studioDelivery;});
+  const before=f.state;
+  assert.equal((await commitStudioDeliveryMedia('owner',run.id,body,'jpg',deps)).status,409);
+  assert.deepEqual(f.state,before);
+});
 
 test('archived FLUX original joins the existing Director image path only with its full exact prompt and intact bytes', async () => {
   const f = fixture();
