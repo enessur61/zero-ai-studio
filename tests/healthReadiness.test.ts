@@ -102,6 +102,37 @@ test('database identity failure does not expose credentials', async () => {
   }), error => error instanceof Error && !error.message.includes('super-secret') && /nicht geprueft/.test(error.message));
 });
 
+test('a pinned production connection checks the host before connecting and verifies role and schema', async () => {
+  const env = {
+    ZERO_DEPLOYMENT_ROLE: 'production',
+    ZERO_DB_EXPECTED_NAME: 'neondb',
+    ZERO_DB_EXPECTED_ROLE: 'zero_app',
+    ZERO_DB_EXPECTED_SCHEMA: 'public',
+    ZERO_DB_EXPECTED_HOST: 'production.example.test',
+    DATABASE_URL: 'postgresql://zero_app@production.example.test/neondb?sslmode=verify-full',
+  };
+  const identity = { database: 'neondb', role: 'zero_app', schema: 'public' };
+  await assertStartupDatabaseTarget(env, async () => identity);
+  for (const change of [{ role: 'neondb_owner' }, { schema: 'zero_trust' }]) {
+    await assert.rejects(assertStartupDatabaseTarget(env, async () => ({ ...identity, ...change })), /Rolle oder Schema/);
+  }
+  for (const url of [
+    'postgresql://zero_app@recovery.example.test/neondb',
+    'postgresql://zero_app@production.example.test/neondb?host=recovery.example.test',
+    'postgresql://zero_app@production.example.test/neondb?hostaddr=127.0.0.1',
+    'invalid-secret-address',
+  ]) {
+    await assert.rejects(assertStartupDatabaseTarget({ ...env, DATABASE_URL: url }, async () => {
+      assert.fail('database connection attempted');
+    }), /bestaetigten Host|Verbindungsadresse ist ungueltig/);
+  }
+  for (const query of ['', '?sslmode=require', '?sslmode=verify-full&sslmode=disable', '?sslmode=verify-full&ssl=false']) {
+    await assert.rejects(assertStartupDatabaseTarget({
+      ...env, DATABASE_URL: `postgresql://zero_app@production.example.test/neondb${query}`,
+    }, async () => assert.fail('database connection attempted')), /TLS verify-full/);
+  }
+});
+
 test('server invokes the identity fence before schema initialization or listening', () => {
   const source = readFileSync(new URL('../server.ts', import.meta.url), 'utf8');
   const boot = source.slice(source.indexOf('async function startServer()'));

@@ -28,15 +28,26 @@ export function databaseTargetPolicy(env: DatabaseTargetEnvironment): string | u
     throw new Error('ZERO-Datenbankziel: Preview darf nicht als Produktion konfiguriert sein.');
   }
   const expected = configuredName(env.ZERO_DB_EXPECTED_NAME);
-  if ((preview || role === 'production' || env.ZERO_DB_EXPECTED_NAME !== undefined) && !expected) {
+  const expectedRole = env.ZERO_DB_EXPECTED_ROLE;
+  const expectedSchema = env.ZERO_DB_EXPECTED_SCHEMA;
+  const expectedHost = env.ZERO_DB_EXPECTED_HOST;
+  if ((preview || role === 'production' || env.ZERO_DB_EXPECTED_NAME !== undefined ||
+      expectedRole !== undefined || expectedSchema !== undefined || expectedHost !== undefined) && !expected) {
     throw new Error('ZERO-Datenbankziel: bestaetigter Datenbankname fehlt oder ist ungueltig.');
+  }
+  if ((expectedRole !== undefined && !configuredName(expectedRole)) ||
+      (expectedSchema !== undefined && !configuredName(expectedSchema))) {
+    throw new Error('ZERO-Datenbankziel: bestaetigte Rolle oder Schema ist ungueltig.');
+  }
+  if (expectedHost !== undefined && !/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/.test(expectedHost)) {
+    throw new Error('ZERO-Datenbankziel: bestaetigter Host ist ungueltig.');
   }
   if (preview) {
     const protectedName = configuredName(env.ZERO_PREVIEW_PRODUCTION_DB_NAME);
     if (!protectedName || protectedName === expected) {
       throw new Error('ZERO-Datenbankziel: getrennte Produktionsdatenbank nicht bestaetigt.');
     }
-    if (!configuredName(env.ZERO_DB_EXPECTED_ROLE) || !configuredName(env.ZERO_DB_EXPECTED_SCHEMA)) {
+    if (!expectedRole || !expectedSchema) {
       throw new Error('ZERO-Datenbankziel: bestaetigte Preview-Rolle oder Schema fehlt.');
     }
   }
@@ -53,6 +64,23 @@ export async function assertStartupDatabaseTarget(
   if (!env.DATABASE_URL?.trim()) {
     throw new Error('ZERO-Datenbankziel: DATABASE_URL fehlt.');
   }
+  if (env.ZERO_DB_EXPECTED_HOST !== undefined) {
+    let url: URL;
+    try {
+      url = new URL(env.DATABASE_URL);
+    } catch {
+      throw new Error('ZERO-Datenbankziel: Verbindungsadresse ist ungueltig.');
+    }
+    if (!['postgres:', 'postgresql:'].includes(url.protocol) ||
+        url.hostname !== env.ZERO_DB_EXPECTED_HOST ||
+        ['host', 'hostaddr', 'service'].some(key => url.searchParams.has(key))) {
+      throw new Error('ZERO-Datenbankziel: Verbindung zeigt nicht auf den bestaetigten Host.');
+    }
+    const tlsModes = url.searchParams.getAll('sslmode');
+    if (tlsModes.length !== 1 || tlsModes[0] !== 'verify-full' || url.searchParams.has('ssl')) {
+      throw new Error('ZERO-Datenbankziel: bestaetigter Host erfordert TLS verify-full.');
+    }
+  }
   let actual: Awaited<ReturnType<typeof readIdentity>>;
   try {
     actual = await readIdentity();
@@ -63,8 +91,8 @@ export async function assertStartupDatabaseTarget(
   if (actual?.database !== expected) {
     throw new Error('ZERO-Datenbankziel: Verbindung zeigt nicht auf die bestaetigte Datenbank.');
   }
-  if (isPreview(env) &&
-      (actual.role !== env.ZERO_DB_EXPECTED_ROLE || actual.schema !== env.ZERO_DB_EXPECTED_SCHEMA)) {
-    throw new Error('ZERO-Datenbankziel: Preview-Rolle oder Schema stimmt nicht ueberein.');
+  if ((env.ZERO_DB_EXPECTED_ROLE !== undefined && actual.role !== env.ZERO_DB_EXPECTED_ROLE) ||
+      (env.ZERO_DB_EXPECTED_SCHEMA !== undefined && actual.schema !== env.ZERO_DB_EXPECTED_SCHEMA)) {
+    throw new Error('ZERO-Datenbankziel: Rolle oder Schema stimmt nicht ueberein.');
   }
 }
