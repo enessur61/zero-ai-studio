@@ -534,6 +534,8 @@
         "components/FilmDirectorView.tsx",
         "tests/zeroTaskCenter.integration.test.mjs",
         "components/VideoStudioView.tsx",
+        "lib/timelineSaveQueue.ts",
+        "tests/timelineSaveQueue.test.ts",
         "components/ProjectMontageEditor.tsx",
         "components/CreativeCouncilPanel.tsx",
         "src/zero/intelligence/creativeCouncil.ts",
@@ -555,6 +557,7 @@
         "tests/apiIdempotency.test.ts"
       ],
       "tests": [
+        "tests/timelineSaveQueue.test.ts",
         "tests/studioProductionAgents.test.ts",
         "tests/studioCreativeExecution.test.ts",
         "tests/studioModelExecution.test.ts",
@@ -627,6 +630,8 @@
       "priority": 20,
       "files": [
         "lib/voiceScenePlanning.ts",
+        "lib/editorVoiceTiming.ts",
+        "tests/editorVoiceTiming.test.ts",
         "tests/voiceScenePlanning.test.ts",
         "tests/voiceSceneBudget.test.ts",
         "lib/filmVoicePreparation.ts",

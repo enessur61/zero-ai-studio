@@ -99,3 +99,38 @@ test('different nested server content keeps the draft pending and export blocked
   assert.equal(q.canExport(a, edits), false);
   assert.equal(q.pending('a')?.[0].speechTurns[0].text, 'Warte.');
 });
+
+test('staged nested scene metadata and pending reads are isolated from later edits', async () => {
+  const q = new TimelineSaveQueue<SpokenScene, SpokenProject>();
+  const a = { id: 'a', version: 1, scenes: [spokenScene(10)] };
+  const edits = [spokenScene(12)];
+  const draft = q.stage(a, edits)!;
+  edits[0].speechTurns[0].text = 'Unbestaetigte Aenderung';
+  q.pending('a')![0].voiceover.sourceText = 'Unbestaetigter Lesepfad';
+  await q.enqueue(draft, async (id, scenes, version) => {
+    assert.equal(scenes[0].speechTurns[0].text, 'Warte.');
+    assert.equal(scenes[0].voiceover.sourceText, 'Warte. Es war still.');
+    return { id, scenes, version: version + 1 };
+  }, noop, fail);
+  assert.equal(q.hasPending('a'), false);
+});
+test('an adapter mutating its request cannot turn an altered response into an exact confirmation', async () => {
+  const q = new TimelineSaveQueue<SpokenScene, SpokenProject>();
+  const a = { id: 'a', version: 1, scenes: [spokenScene(10)] };
+  const draft = q.stage(a, [spokenScene(12)])!;
+  let errors = 0;
+  await q.enqueue(draft, async (id, scenes, version) => {
+    scenes[0].speechTurns[0].text = 'Falscher Servertext';
+    return { id, scenes, version: version + 1 };
+  }, () => assert.fail('mutated request is not an exact ACK'), () => { errors++; });
+  assert.equal(errors, 1);
+  assert.equal(q.pending('a')?.[0].speechTurns[0].text, 'Warte.');
+});
+test('a stale project revision cannot export a superseded confirmed cut', async () => {
+  const q = new TimelineSaveQueue<Scene, Project>();
+  const a = project('a');
+  const old = [scene(10)];
+  await q.enqueue(q.stage(a, [scene(12)])!, save, noop, fail);
+  assert.equal(q.canExport(a, old), false);
+  assert.equal(q.canExport(project('a', 2, 12), [scene(12)]), true);
+});

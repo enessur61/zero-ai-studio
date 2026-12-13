@@ -13,7 +13,7 @@ export interface ProductionMediaScene extends AssignableVoiceScene {
 const normalized = (text: string) => text.trim().replace(/\s+/gu, ' ');
 
 /** Only complete source prompts, never shortened asset titles, identify images. */
-export function assignMatchingProjectMedia<T extends ProductionMediaScene>(scenes: readonly T[], assets: readonly AssignableVoiceAsset[], preferredVoice?: VoiceModelPreference) {
+export function assignMatchingProjectMedia<T extends ProductionMediaScene>(scenes: readonly T[], assets: readonly AssignableVoiceAsset[], preferredVoice?: VoiceModelPreference, protectedIds: ReadonlySet<string> = new Set()) {
   const blocked = blockedAutomaticAssetUrls(assets, 'image');
   const images = new Map<string, Set<string>>();
   for (const asset of assets) {
@@ -26,13 +26,13 @@ export function assignMatchingProjectMedia<T extends ProductionMediaScene>(scene
   }
   let imagesAssigned = 0;
   const withImages = scenes.map(scene => {
-    if (scene.imageUrl) return scene;
+    if (scene.imageUrl || protectedIds.has(scene.id)) return scene;
     const urls = images.get(normalized(scene.imagePrompt));
     if (!urls || urls.size !== 1) return scene;
     imagesAssigned++;
     return { ...scene, imageUrl: [...urls][0], status: scene.audioDataUrl || scene.videoUrl ? 'Szenenbereit' : 'Bild bereit' };
   });
-  const voices = assignMatchingVoiceAssets<T>(withImages, assets, preferredVoice);
+  const voices = assignMatchingVoiceAssets<T>(withImages, assets, preferredVoice, scene => !protectedIds.has(scene.id));
   return { scenes: voices.scenes, imagesAssigned, voicesAssigned: voices.assigned };
 }
 
@@ -58,7 +58,7 @@ export function summarizeProductionMedia(scenes: readonly ProductionMediaScene[]
 export async function prepareEditorProduction<T extends ProductionMediaScene>(
   scenes: readonly T[], assets: readonly AssignableVoiceAsset[],
   measure: ((url: string, signal?: AbortSignal) => Promise<number>) | undefined,
-  isCurrent: () => boolean, signal: AbortSignal,
+  isCurrent: () => boolean, signal: AbortSignal, protectedSceneIds: ReadonlySet<string> = new Set(),
 ) {
   const check = () => {
     signal.throwIfAborted();
@@ -69,10 +69,11 @@ export async function prepareEditorProduction<T extends ProductionMediaScene>(
       Array.from(scenes).some(s => !s || typeof s.id !== 'string' || !s.id.trim() || !Number.isFinite(s.durationSec) || s.durationSec <= 0) ||
       new Set(scenes.map(s => s.id)).size !== scenes.length ||
       scenes.reduce((sum, scene) => sum + scene.durationSec, 0) > 1200) throw new RangeError('Ungültige Produktions-Timeline.');
-  const assigned = assignMatchingProjectMedia(scenes, assets);
+  const protectedIds = new Set(scenes.filter(scene => scene.videoUrl || protectedSceneIds.has(scene.id)).map(scene => scene.id));
+  const assigned = assignMatchingProjectMedia(scenes, assets, undefined, protectedIds);
   const plan = measure && assigned.scenes.some(s => Boolean(s.audioDataUrl))
-    ? await prepareEditorVoiceTiming(assigned.scenes, measure, isCurrent, signal)
+    ? await prepareEditorVoiceTiming(assigned.scenes, measure, isCurrent, signal, protectedIds.size > 0)
     : { scenes: assigned.scenes, warnings: [] as string[] };
   check();
-  return { ...assigned, ...plan, summary: summarizeProductionMedia(plan.scenes) };
+  return { ...assigned, ...plan, warnings: [...(protectedIds.size ? ['Archivierter oder begonnener Schnitt: Medienzuordnung geschützter Szenen und alle Framegrenzen bleiben unverändert.'] : []), ...plan.warnings], summary: summarizeProductionMedia(plan.scenes) };
 }

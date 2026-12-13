@@ -113,3 +113,29 @@ test('cross-media aliases cannot automatically fill image or music slots', () =>
   assert.equal(suggestProjectMusic([{ type: 'music', url: 'shared' }, { type: 'audio', url: 'shared' }], '', false), undefined);
   assert.equal(suggestProjectMusic([{ type: 'music', url: 'shared' }, { type: 'image', url: 'shared' }, { type: 'music', url: 'clean' }], '', false), 'clean');
 });
+
+
+test('quality preparation preserves archived cut boundaries and never reassigns protected scene media', async () => {
+  const input = [scene('a'), {...scene('b'), videoUrl:'clip'}];
+  const result = await prepareEditorProduction(input,[image,voice,asset('audio','Stimme b','voice-b')],async()=>14,()=>true,signal());
+  assert.deepEqual(result.scenes.map(s=>s.durationSec),[10,10]);
+  assert.equal(result.scenes[1],input[1]);
+  assert.equal(result.voicesAssigned,1);
+  assert.ok(result.warnings.some(w=>w.includes('Framegrenzen')));
+  assert.ok(result.warnings.some(w=>w.includes('ausdrückliche Schnitt- oder Sprachkorrektur')));
+});
+
+test('hidden archive and pending scene IDs protect media and fractional cut timing',async()=>{
+  const input=[{...scene('a',0.5),audioDataUrl:voice.url},scene('b',1.25)];
+  const result=await prepareEditorProduction(input,[image,voice,asset('image','Bild b','image-b')],async()=>0.55,()=>true,signal(),new Set(['a','b']));
+  assert.deepEqual(result.scenes,input);
+  assert.equal(result.imagesAssigned,0);assert.equal(result.voicesAssigned,0);
+  assert.ok(result.warnings.some(w=>w.includes('beschleunigte Wiedergabe')));
+});
+
+
+test('protected voice provenance still blocks contradictory archive assignment to another scene',async()=>{
+  const input=[scene('a'),{...scene('b'),videoUrl:'clip',audioDataUrl:voice.url,voiceover:{modelId:'gemini',sourceText:'Stimme b'}}];
+  const result=await prepareEditorProduction(input,[{...voice,modelId:'gemini'}],undefined,()=>true,signal());
+  assert.equal(result.voicesAssigned,0);assert.deepEqual(result.scenes,input);
+});

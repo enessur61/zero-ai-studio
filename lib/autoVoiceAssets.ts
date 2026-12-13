@@ -53,7 +53,7 @@ export function blockedAutomaticAssetUrls(assets: readonly AssignableVoiceAsset[
 }
 
 /** Only unambiguous exact text matches may fill empty voice slots. */
-export function assignMatchingVoiceAssets<T extends AssignableVoiceScene>(scenes: readonly T[], assets: readonly AssignableVoiceAsset[], preferredVoice?: VoiceModelPreference): { scenes: T[]; assigned: number } {
+export function assignMatchingVoiceAssets<T extends AssignableVoiceScene>(scenes: readonly T[], assets: readonly AssignableVoiceAsset[], preferredVoice?: VoiceModelPreference, shouldAssign: (scene: T) => boolean = () => true): { scenes: T[]; assigned: number } {
   // Scene attachments can carry provenance that is absent from the asset
   // shelf. Use it as contradiction evidence, not as a new reusable asset.
   // Legacy attachments without provenance remain explicit user selections.
@@ -110,6 +110,7 @@ export function assignMatchingVoiceAssets<T extends AssignableVoiceScene>(scenes
   }
   let assigned = 0;
   const next = scenes.map(scene => {
+    if (!shouldAssign(scene)) return scene;
     const text = normalized(sceneSpeechText(scene));
     if (scene.speechTurns?.length) {
       const currentCast = scene.audioDataUrl && !invalidInlineAudio(scene.audioDataUrl) && !conflictingCast.has(scene.audioDataUrl) &&

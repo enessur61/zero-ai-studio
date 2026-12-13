@@ -271,7 +271,7 @@ test('standalone LTX and SadTalker share the same scene claim, receipt and archi
 });
 
 test('Video Studio resumes SadTalker after a lost connection, archives exact bytes, and then reuses them without another provider call',async()=>{
-  const {executeStudioSceneVideo}=await import('../lib/studioVideoJob.ts');
+  const {executeStudioSceneVideo,prepareStudioSceneClipHandoff}=await import('../lib/studioVideoJob.ts');
   const f=fixture(),base='https://henrybit-sadtalker-demo.hf.space',submit=base+'/gradio_api/call/generate';
   const audio=Buffer.alloc(44+16000);audio.write('RIFF',0);audio.writeUInt32LE(audio.length-8,4);audio.write('WAVEfmt ',8);audio.writeUInt32LE(16,16);audio.writeUInt16LE(1,20);audio.writeUInt16LE(1,22);audio.writeUInt32LE(8000,24);audio.writeUInt32LE(16000,28);audio.writeUInt16LE(2,32);audio.writeUInt16LE(16,34);audio.write('data',36);audio.writeUInt32LE(16000,40);for(let i=44;i<audio.length;i+=2)audio.writeInt16LE(i%4===0?1024:-1024,i);
   const modelInput={model:'sadtalker' as const,prompt:'',image:new Blob(['portrait'],{type:'image/jpeg'}),audio:new Blob([new Uint8Array(audio)],{type:'audio/wav'}),seed:42};
@@ -299,10 +299,10 @@ test('Video Studio resumes SadTalker after a lost connection, archives exact byt
   assert.equal(uploads,2);assert.equal(f.calls,1);interrupted=false;trace.length=0;
   await assert.rejects(executeStudioSceneVideo(project,'s',{...modelInput,image:new Blob(['changed'],{type:'image/jpeg'})},ports,undefined,storage()),/anderer Szenenauftrag/);
   assert.equal(trace.length,0);
-  const recovered=await executeStudioSceneVideo(project,'s',modelInput,ports,undefined,storage());assert.equal(recovered.reused,false);assert.equal(recovered.review.short,true);
+  const recovered=await prepareStudioSceneClipHandoff('p','s',{kind:'model',execute:()=>executeStudioSceneVideo(project,'s',modelInput,ports,undefined,storage())},()=>{});assert.equal(recovered.reused,false);assert.equal(recovered.review.short,true);assert.equal(recovered.videoUrl,`/api/projects/p/videos/${archive!.id}`);
   assert.deepEqual(trace,['GET '+submit+'/accepted','GET '+base+path]);assert.equal(uploads,2);assert.equal(f.calls,1);
   trace.length=0;
-  assert.equal((await executeStudioSceneVideo(project,'s',modelInput,ports,undefined,storage())).reused,true);assert.equal(trace.length,0);
+  assert.equal((await executeStudioSceneVideo(project,'s',modelInput,{...ports,missingOnly:true},undefined,storage())).reused,true);assert.equal(trace.length,0);
   await assert.rejects(executeStudioSceneVideo(project,'s',modelInput,{...ports,readArchive:async()=>new Blob([new Uint8Array(1024)],{type:'video/mp4'})},undefined,storage()),/archivbytes verändert/);
   assert.equal(f.calls,1);
 });
@@ -315,4 +315,52 @@ test('director cannot reserve a mismatching archived scene; explicit Video Studi
   assert.equal(f.calls,0);assert.equal(f.state.automationRuns.length,0);
   await executeDirectorClipSubmission('owner',{...scope,surface:'video-studio'},input,{...f.ports,archiveExists},active());
   assert.equal(f.calls,1);
+});
+
+
+test('automatic batch preserves a different existing take without invoking a provider',async()=>{
+  const {executeStudioSceneVideo}=await import('../lib/studioVideoJob.ts');
+  const asset=await archived(),revision={id:project.id,ownerId:project.ownerId,version:project.version,updatedAt:project.updatedAt};
+  const forbidden=async():Promise<never>=>assert.fail('automatic new take or archive mutation');
+  await assert.rejects(executeStudioSceneVideo(project,'s',{model:'ltx23',prompt:'New take',seed:42},{missingOnly:true,readState:async()=>({jobs:[],assets:[asset],projectRevision:revision,archiveRevision:revision}),readArchive:forbidden,review:forbidden,archive:forbidden,confirm:forbidden,fetcher:forbidden},active(),storage()),/bereits einen Archivclip/);
+});
+
+test('manual handoff archives once and stale or foreign results cannot be attached',async()=>{
+  const {prepareStudioSceneClipHandoff}=await import('../lib/studioVideoJob.ts');
+  const asset=await archived(),file=new Blob([new Uint8Array(mp4)],{type:'video/mp4'});
+  let current=true, reviews=0,uploads=0;
+  const check=()=>{if(!current)throw new DOMException('Stale cut','AbortError');};
+  const source={kind:'file' as const,file,review:async()=>{reviews++;return {short:false};},archive:async()=>{uploads++;return asset;}};
+  const result=await prepareStudioSceneClipHandoff('p','s',source,check);
+  assert.equal(result.videoUrl,`/api/projects/p/videos/${asset.id}`);assert.equal(reviews,1);assert.equal(uploads,1);
+  await assert.rejects(prepareStudioSceneClipHandoff('p','s',{...source,review:async()=>{current=false;return {short:false};}},check),{name:'AbortError'});assert.equal(uploads,1);
+  current=true;
+  await assert.rejects(prepareStudioSceneClipHandoff('p','s',{kind:'model',execute:async()=>{current=false;return {asset,review:{short:false},reused:false};}},check),{name:'AbortError'});
+  current=true;
+  await assert.rejects(prepareStudioSceneClipHandoff('p','s',{kind:'model',execute:async()=>({asset:{...asset,projectId:'foreign'},review:{short:false},reused:true})},check),/Cliparchiv stimmt nicht/);
+});
+
+test('cut inventory protects archived, pending and local clips; invalid or stale inventory fails closed',async()=>{
+  const {readEditorCutProtection}=await import('../lib/studioVideoJob.ts');
+  const p={...project,scenes:[scene,{...scene,id:'pending'},{...scene,id:'local'},{...scene,id:'empty'}]};
+  const revision={id:p.id,ownerId:p.ownerId,version:p.version,updatedAt:p.updatedAt};
+  const state={jobs:[{sceneId:'pending',signature:scope.signature,model:'ltx23',endpoint:'/generate_video'}],assets:[await archived()],projectRevision:revision,archiveRevision:revision};
+  const local:string[]=[];
+  const ports={readState:async()=>state,hasLocal:async(_projectId:string,id:string)=>{local.push(id);return id==='local';}};
+  assert.deepEqual([...await readEditorCutProtection(p,ports)],['s','pending','local']);assert.deepEqual(local,['local','empty']);
+  await assert.rejects(readEditorCutProtection(p,{...ports,readState:async()=>({...state,archiveRevision:{...revision,version:1}})}));
+  await assert.rejects(readEditorCutProtection(p,{...ports,readState:async()=>({...state,assets:[{...state.assets[0],projectId:'foreign'}]})}));
+  await assert.rejects(readEditorCutProtection(p,{...ports,hasLocal:async()=>{throw new Error('unavailable');}}),/unavailable/);
+});
+
+
+test('automatic batch requires an empty confirmed local inventory before new inference',async()=>{
+  const {executeStudioSceneVideo}=await import('../lib/studioVideoJob.ts');
+  const revision={id:project.id,ownerId:project.ownerId,version:project.version,updatedAt:project.updatedAt};
+  const forbidden=async():Promise<never>=>assert.fail('automatic new take or archive mutation');
+  const ports={missingOnly:true,readState:async()=>({jobs:[],assets:[],projectRevision:revision,archiveRevision:revision}),readArchive:forbidden,review:forbidden,archive:forbidden,confirm:forbidden,fetcher:forbidden};
+  const input={model:'ltx23' as const,prompt:'New take',seed:42};
+  await assert.rejects(executeStudioSceneVideo(project,'s',input,ports,active(),storage()),/Lokaler Archivstatus nicht bestätigt/);
+  await assert.rejects(executeStudioSceneVideo(project,'s',input,{...ports,hasLocal:async()=>true},active(),storage()),/lokalen Archivclip/);
+  await assert.rejects(executeStudioSceneVideo(project,'s',input,{...ports,hasLocal:async()=>{throw new Error('Local archive unavailable');}},active(),storage()),/Local archive unavailable/);
 });

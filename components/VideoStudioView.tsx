@@ -21,7 +21,7 @@ import { deleteSceneVideoClip, loadSceneVideoClip, saveSceneVideoClip, hasLocalS
 import { importSceneClip } from '../lib/sceneClipImport.ts';
 import { inspectVideoFrames } from '../lib/clipQuality.ts';
 import { reviewStudioClip, captureStudioCutReference } from '../lib/videoStudioClipReview.mjs';
-import { executeStudioSceneVideo } from '../lib/studioVideoJob.ts';
+import { executeStudioSceneVideo, prepareStudioSceneClipHandoff, readEditorCutProtection } from '../lib/studioVideoJob.ts';
 import { requireClipByteIdentity } from '../lib/projectVideoDecodeSource.ts';
 import type { ImportedSceneClip } from '../lib/sceneClipImport.ts';
 import { captureContinuationFrame, precedingClipForContinuity } from '../lib/sceneClipContinuity.ts';
@@ -123,6 +123,8 @@ export function VideoStudioView({ projects, activeProjectId, montageOpenRequest,
   useEffect(() => {
     if (montageOpenRequest) setSelectedProjectId(montageOpenRequest.projectId);
   }, [montageOpenRequest]);
+  const activeProjectRef = useRef(currentProject);
+  activeProjectRef.current = currentProject;
   const activeAssetsRef = useRef(currentProject?.assets);
   activeAssetsRef.current = currentProject?.assets;
   // Async callbacks read the current selection even before effect cleanup runs.
@@ -956,7 +958,7 @@ export function VideoStudioView({ projects, activeProjectId, montageOpenRequest,
 
   async function handleImportSceneClip(sceneId: string | null, file?: Blob, model?: ZeroGpuModel) {
     const selectedScene = scenes.find(scene => scene.id === sceneId);
-    if ((!file && !model) || !currentProject || !timelineConfirmed || exportControllerRef.current || (sceneId !== null && !selectedScene) || (sceneId === null && (!model || model === 'sadtalker' || model === 'ltx25audio'))) return;
+    if ((!file && !model) || (file && model) || !currentProject || !timelineConfirmed || montageRendererOwner.current || exportControllerRef.current || (sceneId !== null && !selectedScene) || (sceneId === null && (!model || model === 'sadtalker' || model === 'ltx25audio'))) return;
     const projectId = currentProject.id;
     const generation = activeProjectGenerationRef.current;
     const controller = new AbortController();
@@ -966,38 +968,48 @@ export function VideoStudioView({ projects, activeProjectId, montageOpenRequest,
     setClipNotice('');
     setError(null);
     let completed = 0;
+    let reused = 0;
     let continued = 0;
     let shortClips = 0;
     const archivedDuringBatch = new Map<string, string>();
     try {
       const process = async (scene: FilmScene) => {
-        if (!current()) throw new DOMException('Projekt gewechselt.', 'AbortError');
-        let clip = file;
-        let generated: {asset:ImportedSceneClip;review:Awaited<ReturnType<typeof reviewStudioClip>>;reused:boolean} | undefined;
+        const assertCurrentCut = () => {
+          const [, owner, latestScenes] = productionRevisionRef.current.inputs;
+          if (!current() || owner !== projectId || !samePersistedTimeline(scenes, latestScenes) ||
+              latestScenes.find(item => item.id === scene.id)?.videoUrl !== scene.videoUrl) {
+            throw new DOMException('Projekt oder Schnitt wurde geändert. Archivierte Clips bleiben erhalten.', 'AbortError');
+          }
+        };
         let continuedShot = false;
-        if (model) {
+        const signal = controller.signal;
+        const handoff = await prepareStudioSceneClipHandoff(projectId, scene.id, model ? { kind: 'model', execute: async () => {
           const previousClip = continueSceneClips && model !== 'sadtalker'
             ? precedingClipForContinuity(scenes, scene.id, projectId, archivedDuringBatch) : undefined;
           const image = previousClip
             ? await captureStudioCutReference(scenes, scene.id, previousClip, controller.signal, captureContinuationFrame)
             : scene.imageUrl && /^data:image\/(?:jpeg|png|webp);base64,/i.test(scene.imageUrl)
               ? await (await fetch(scene.imageUrl, { signal: controller.signal })).blob() : undefined;
-          if (!current()) throw new DOMException('Projekt gewechselt.', 'AbortError');
+          assertCurrentCut();
           const audio = (model === 'sadtalker' || model === 'ltx25audio') && scene.audioDataUrl && /^data:audio\/(?:wav|wave|x-wav);base64,/i.test(scene.audioDataUrl)
             ? await (await fetch(scene.audioDataUrl, { signal: controller.signal })).blob() : undefined;
           const motion = scene.videoPrompt.replace(/Renderstil:\s*Figur 2D\./gi, '');
           const prompt = [previousClip ? 'Continue the motion naturally from the reference frame. Preserve character identity, clothing, location and lighting.' : image ? 'Preserve the reference character identity, clothing and visual style.' : '', motion, scene.imagePrompt, scene.location].filter(Boolean).join('. ').trim().slice(0, 2000);
           const fresh = await projectService.get(projectId, controller.signal);
-          const savedScene = fresh.scenes.find(item=>item.id===scene.id);
-          if (!current() || fresh.ownerId!==currentProject.ownerId || !savedScene || !samePersistedTimeline([savedScene],[scene])) throw new Error('Gespeicherte Szene wurde geändert. Kein neuer KI-Auftrag.');
-          const signal=controller.signal;
-          generated=await executeStudioSceneVideo(fresh,scene.id,{model,prompt,image,audio,seed:sceneCharacterSeed(scene.characterIds??[],scene.id)}, {
+          assertCurrentCut();
+          if (fresh.id !== projectId || fresh.ownerId !== currentProject.ownerId || !samePersistedTimeline(fresh.scenes, scenes)) throw new Error('Gespeicherter Schnitt wurde geändert. Kein neuer KI-Auftrag.');
+          continuedShot = Boolean(previousClip);
+          return executeStudioSceneVideo(fresh,scene.id,{model,prompt,image,audio,seed:sceneCharacterSeed(scene.characterIds??[],scene.id)}, {
+            missingOnly: sceneId === null,
+            hasLocal: hasLocalSceneVideoRecord,
             readState:async()=>{
+              assertCurrentCut();
               const base=`/api/projects/${encodeURIComponent(projectId)}`;
               const [jobs,archive]=await Promise.all([
                 apiRequest<{jobs:unknown;projectRevision:unknown}>(base+'/clip-jobs',{signal,cache:'no-store'}),
                 apiRequest<{assets:ImportedSceneClip[];projectRevision:unknown}>(base+'/videos',{signal,cache:'no-store'}),
               ]);
+              assertCurrentCut();
               return {...jobs,assets:archive.assets,archiveRevision:archive.projectRevision};
             },
             readArchive:async asset=>{
@@ -1011,23 +1023,23 @@ export function VideoStudioView({ projects, activeProjectId, montageOpenRequest,
               if(result.confirmed!==true)throw new Error('Dauerhafte Video-Auftragsbestätigung fehlt.');
             },
           },signal);
-          continuedShot = Boolean(previousClip);
-        }
-        if (!current() || !clip) throw new DOMException('Clip nicht mehr aktuell.', 'AbortError');
-        const review = await reviewStudioClip(clip, scene.durationSec, controller.signal, inspectVideoFrames);
-        if (!current()) throw new DOMException('Clip nicht mehr aktuell.', 'AbortError');
-        const asset = await importSceneClip(projectId, scene.id, clip, controller.signal, fetch, undefined,
-          model && model !== 'sadtalker' ? 'ltx' : 'import');
-        if (!current()) throw new DOMException('Projekt gewechselt.', 'AbortError');
-        const videoUrl = `/api/projects/${encodeURIComponent(projectId)}/videos/${encodeURIComponent(asset.id)}`;
+        } } : { kind: 'file', file: file!,
+          review: clip => reviewStudioClip(clip, scene.durationSec, signal, inspectVideoFrames),
+          archive: clip => importSceneClip(projectId, scene.id, clip, signal, fetch),
+        }, assertCurrentCut, signal);
+        const { asset, review, videoUrl } = handoff;
         archivedDuringBatch.set(scene.id, videoUrl);
-        setScenes(previous => previous.map(item => item.id === scene.id ? { ...item, videoUrl, status: 'Szenenbereit' } : item));
+        // The archive is independent of the persisted timeline. Do not write a
+        // status-only revision between two signed scene jobs in the same batch.
+        setScenes(previous => samePersistedTimeline(previous, scenes) ? previous.map(item =>
+          item.id === scene.id && item.videoUrl === scene.videoUrl ? { ...item, videoUrl } : item) : previous);
         setVideoHistory(previous => [asset, ...previous.filter(item => item.id !== asset.id)]);
         setResult(null);
         completed++;
+        if (handoff.reused) reused++;
         if (continuedShot) continued++;
         if (review.short) shortClips++;
-        setClipNotice(`${completed} Clip(s) mit Frame-Stichprobe archiviert; ${continued} mit Bildreferenz vom vorherigen Schnittende.${shortClips ? ` ${shortClips} Clip(s) kürzer als ihre Szene; lokale Wiederholung möglich, keine vollständigen Szenenclips.` : ''} Nahtlose Bewegung und Lippensynchronisation noch nicht bestätigt.`);
+        setClipNotice(`${completed} Clip(s) mit Frame-Stichprobe bestätigt (${reused} wiederverwendet, ${completed - reused} neu archiviert); ${continued} mit Bildreferenz vom vorherigen Schnittende.${shortClips ? ` ${shortClips} Clip(s) kürzer als ihre Szene; lokale Wiederholung möglich, keine vollständigen Szenenclips.` : ''} Nahtlose Bewegung und Lippensynchronisation noch nicht bestätigt.`);
       };
       if (selectedScene) await process(selectedScene);
       else await generateMissingSceneClips(scenes, process, controller.signal);
@@ -1163,7 +1175,7 @@ export function VideoStudioView({ projects, activeProjectId, montageOpenRequest,
   async function handlePrepareProduction() {
     const projectId = currentProject?.id ?? '';
     if (!currentProject || !projectId || scenesOwnerProjectId !== projectId || exceedsLimit ||
-        !scenes.length || exportControllerRef.current) return;
+        !scenes.length || montageRendererOwner.current || exportControllerRef.current) return;
     const projectGeneration = activeProjectGenerationRef.current;
     const revision = productionRevisionRef.current.revision;
     const assets = currentProject.assets;
@@ -1174,7 +1186,8 @@ export function VideoStudioView({ projects, activeProjectId, montageOpenRequest,
       controller, exportControllerRef.current, exportMountedRef.current,
     );
     const inputsCurrent = () => operationCurrent() &&
-      productionRevisionRef.current.revision === revision && activeAssetsRef.current === assets;
+      productionRevisionRef.current.revision === revision && activeAssetsRef.current === assets &&
+      activeProjectRef.current?.version === currentProject.version && activeProjectRef.current?.updatedAt === currentProject.updatedAt;
     const context: { current: AudioContext | null } = { current: null };
     setPlanningVoice(true);
     setError(null);
@@ -1186,18 +1199,41 @@ export function VideoStudioView({ projects, activeProjectId, montageOpenRequest,
         context.current ??= new AudioCtx();
         return measureVideoVoiceDuration(context.current, url, signal);
       } : undefined;
-      const plan = await prepareEditorProduction(scenes, assets, measure, inputsCurrent, controller.signal);
+      const signal = controller.signal;
+      let protectedIds = new Set<string>();
+      let inventoryWarning: string | undefined;
+      if (currentProject.directorMode === 'ltx-full') protectedIds = new Set(scenes.map(scene => scene.id));
+      else {
+        try {
+          protectedIds = await readEditorCutProtection(currentProject, {
+            readState: async () => {
+              const base = `/api/projects/${encodeURIComponent(projectId)}`;
+              const [jobs, archive] = await Promise.all([
+                apiRequest<{jobs:unknown;projectRevision:unknown}>(base+'/clip-jobs',{signal,cache:'no-store'}),
+                apiRequest<{assets:ImportedSceneClip[];projectRevision:unknown}>(base+'/videos',{signal,cache:'no-store'}),
+              ]);
+              return {...jobs,assets:archive.assets,archiveRevision:archive.projectRevision};
+            }, hasLocal: hasLocalSceneVideoRecord,
+          }, signal);
+        } catch {
+          signal.throwIfAborted();
+          protectedIds = new Set(scenes.map(scene => scene.id));
+          inventoryWarning = 'Archivstatus nicht vollständig bestätigt. Keine automatische Medien- oder Schnittänderung.';
+        }
+      }
+      const plan = await prepareEditorProduction(scenes, assets, measure, inputsCurrent, signal, protectedIds);
       if (!inputsCurrent()) return;
       if (!samePersistedTimeline(plan.scenes, scenes)) {
         setScenes(previous => previous === scenes ? plan.scenes : previous);
       }
-      const music = suggestProjectMusic(assets, selectedAudioUrl, audioSelections.has(projectId));
+      const music = inventoryWarning ? undefined : suggestProjectMusic(assets, selectedAudioUrl, audioSelections.has(projectId));
       if (music) setSelectedAudioUrl(music);
       setVoicePlanNotice([
         `${plan.imagesAssigned} Bilder und ${plan.voicesAssigned} Sprecheraufnahmen automatisch zugeordnet.`,
         ...(music ? ['Eindeutiger Projekt-Soundtrack ausgewählt.'] : []),
+        ...(inventoryWarning ? [inventoryWarning] : []),
         ...plan.warnings,
-        'Fehlende Bilder werden lokal als Storyboard animiert. Nach bestätigter Speicherung ist der MP4-Export bereit.',
+        plan.warnings.length || inventoryWarning ? 'Hinweise vor dem Export prüfen. Bestehende Archivclips bleiben erhalten.' : 'Fehlende Bilder werden lokal als Storyboard animiert. Nach bestätigter Speicherung kann der Export gestartet werden.',
       ]);
     } catch (err) {
       if (inputsCurrent() && !isVideoShareAbort(err)) setError(err instanceof Error ? err.message : 'Produktionsvorbereitung fehlgeschlagen.');

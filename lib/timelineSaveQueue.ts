@@ -5,7 +5,7 @@ export interface TimelineDraft<T extends TimelineScene> { projectId: string; sce
 /** Transient clip URLs are never stored in the project's JSON timeline. */
 export function persistedTimeline<T extends TimelineScene>(scenes: readonly T[]): T[] {
   return scenes.map(scene => {
-    const copy = { ...scene };
+    const copy = structuredClone(scene);
     delete copy.videoUrl;
     return copy;
   });
@@ -44,7 +44,10 @@ export class TimelineSaveQueue<T extends TimelineScene, P extends TimelineProjec
   private drafts = new Map<string, TimelineDraft<T>>();
   private versions = new Map<string, number>();
 
-  pending(projectId: string): T[] | undefined { return this.drafts.get(projectId)?.scenes; }
+  pending(projectId: string): T[] | undefined {
+    const draft = this.drafts.get(projectId);
+    return draft ? persistedTimeline(draft.scenes) : undefined;
+  }
   hasPending(projectId: string): boolean { return this.drafts.has(projectId); }
 
   stage(project: P, scenes: readonly T[]): TimelineDraft<T> | null {
@@ -64,7 +67,8 @@ export class TimelineSaveQueue<T extends TimelineScene, P extends TimelineProjec
       if (this.drafts.get(draft.projectId) !== draft) return;
       try {
         const expected = Math.max(draft.expectedVersion, this.versions.get(draft.projectId) ?? draft.expectedVersion);
-        const updated = await save(draft.projectId, draft.scenes, expected);
+        // Keep the confirmed intent independent of mutable transport DTOs.
+        const updated = await save(draft.projectId, persistedTimeline(draft.scenes), expected);
         if (updated.id !== draft.projectId || !Number.isSafeInteger(updated.version) || updated.version <= expected || !Array.isArray(updated.scenes) || !samePersistedTimeline(draft.scenes, updated.scenes)) {
           throw new Error('Serverspeicherung hat die angeforderte Timeline nicht bestätigt. Bitte Projekt prüfen.');
         }
@@ -81,6 +85,7 @@ export class TimelineSaveQueue<T extends TimelineScene, P extends TimelineProjec
   }
 
   canExport(project: P, scenes: readonly T[]): boolean {
-    return !this.hasPending(project.id) && samePersistedTimeline(project.scenes, scenes);
+    return !this.hasPending(project.id) && project.version >= (this.versions.get(project.id) ?? project.version) &&
+      samePersistedTimeline(project.scenes, scenes);
   }
 }

@@ -11,6 +11,62 @@ type ProjectRevision = Pick<StudioProject,'id'|'ownerId'|'version'|'updatedAt'|'
 type Archive = ImportedSceneClip & {productionSignature?:string};
 type StoragePort = Pick<Storage,'getItem'|'setItem'|'removeItem'>;
 
+type StudioClipResult<R> = { asset: ImportedSceneClip; review: R; reused: boolean };
+/** Signed model execution already reviewed, archived and acknowledged its clip.
+ * Manual imports use the original review/upload path exactly once. Never send
+ * a successful generated result through the unsigned manual import path. */
+export async function prepareStudioSceneClipHandoff<R>(projectId: string, sceneId: string, source:
+  | { kind: 'model'; execute: () => Promise<StudioClipResult<R>> }
+  | { kind: 'file'; file: Blob; review: (file: Blob) => Promise<R>; archive: (file: Blob) => Promise<ImportedSceneClip> },
+  assertCurrent: () => void, signal?: AbortSignal): Promise<StudioClipResult<R> & { videoUrl: string }> {
+  const check = () => { signal?.throwIfAborted(); assertCurrent(); };
+  check();
+  let result: StudioClipResult<R>;
+  if (source.kind === 'model') {
+    result = await source.execute();
+  } else {
+    const review = await source.review(source.file);
+    check();
+    const asset = await source.archive(source.file);
+    result = { asset, review, reused: false };
+  }
+  check();
+  const asset = result.asset;
+  if (!asset || asset.projectId !== projectId || asset.sceneId !== sceneId || asset.jobId !== null ||
+      typeof asset.id !== 'string' || !/^[A-Za-z0-9_-]+$/u.test(asset.id) ||
+      !['video/mp4', 'video/webm'].includes(asset.contentType) || !Number.isSafeInteger(asset.sizeBytes) || asset.sizeBytes < 1024 || asset.sizeBytes > 100 * 1024 * 1024) {
+    throw new Error('Cliparchiv stimmt nicht mit der freigegebenen Szene überein.');
+  }
+  if (source.kind === 'model') requireClipByteIdentity(asset);
+  return { ...result, videoUrl: `/api/projects/${encodeURIComponent(projectId)}/videos/${encodeURIComponent(asset.id)}` };
+}
+
+/** Read archive and job identities without downloading media. Unknown inventory is
+ * never evidence that a cut can be rewritten automatically. */
+export async function readEditorCutProtection(project: ProjectRevision, ports: {
+  readState: () => Promise<{jobs:unknown;assets:Archive[];projectRevision:unknown;archiveRevision:unknown}>;
+  hasLocal: (projectId:string,sceneId:string)=>Promise<boolean>;
+}, signal?: AbortSignal): Promise<Set<string>> {
+  signal?.throwIfAborted();
+  const state = await ports.readState();
+  signal?.throwIfAborted();
+  assertClipArchiveRevision(project,state.projectRevision);
+  assertClipArchiveRevision(project,state.archiveRevision);
+  if (!Array.isArray(state.assets)) throw new Error('Videoarchiv nicht bestätigt.');
+  const ids = new Set<string>();
+  for (const asset of state.assets) {
+    if (!asset || asset.projectId !== project.id || typeof asset.sceneId !== 'string' || !asset.sceneId) throw new Error('Videoarchiv nicht eindeutig.');
+    ids.add(asset.sceneId);
+  }
+  for (const job of readDurableDirectorClips(state.jobs)) ids.add(job.sceneId);
+  for (const scene of project.scenes) {
+    signal?.throwIfAborted();
+    if (!ids.has(scene.id) && await ports.hasLocal(project.id,scene.id)) ids.add(scene.id);
+  }
+  signal?.throwIfAborted();
+  return ids;
+}
+
 /** The editor and Director share a single scene journal and server claim. The
  * editor's separate production signature prevents accidentally using a short
  * portrait as a Director full-scene cut. All providers retain existing gates. */
@@ -21,6 +77,9 @@ export async function executeStudioSceneVideo<R>(project:ProjectRevision,sceneId
   archive:(blob:Blob,signature:string)=>Promise<Archive>;
   confirm:(scope:DirectorClipScope)=>Promise<void>;
   fetcher?:typeof fetch;
+  /** Automatic batches may recover an existing exact job, not create another take of an archived scene. */
+  missingOnly?:boolean;
+  hasLocal?: (projectId:string,sceneId:string)=>Promise<boolean>;
 },signal?:AbortSignal,storage?:StoragePort):Promise<{asset:Archive;review:R;reused:boolean}> {
   const scene=project.scenes.filter(s=>s.id===sceneId);
   if(!project.ownerId||scene.length!==1||!input.model||!Number.isFinite(scene[0].durationSec)||scene[0].durationSec<=0||
@@ -52,6 +111,13 @@ export async function executeStudioSceneVideo<R>(project:ProjectRevision,sceneId
       const review=await ports.review(blob);signal?.throwIfAborted();
       await ports.confirm(scope);signal?.throwIfAborted();journal.clear(signature);
       return {asset,review,reused:true};
+    }
+    if (ports.missingOnly && !pending) {
+      if (state.assets.some(asset=>asset.sceneId===sceneId)) throw new Error('Szene hat bereits einen Archivclip. Wähle den vorhandenen Take in der Historie oder fordere ausdrücklich einen neuen Einzelclip an.');
+      if (!ports.hasLocal) throw new Error('Lokaler Archivstatus nicht bestätigt. Keine Neuerzeugung.');
+      const local = await ports.hasLocal(project.id,sceneId);
+      signal?.throwIfAborted();
+      if (local !== false) throw new Error('Szene hat einen lokalen Archivclip oder unbestätigten Archivstatus. Keine Neuerzeugung.');
     }
     if(pending&&(!pending.serverBacked||jobs.length!==1||!pending.eventId))throw new Error('Vorheriger Videoauftrag nicht eindeutig bestätigt. Keine Neuerzeugung.');
     const checkpoint={begin:(endpoint:string)=>journal.begin(signature,model,endpoint,'video-studio'),accepted:(eventId:string)=>journal.accepted(signature,eventId),result:(path:string)=>journal.result(signature,path),rejected:()=>journal.clear(signature)};

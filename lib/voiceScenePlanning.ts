@@ -145,12 +145,17 @@ export function planVoiceSceneDurations<T extends VoiceScene>(
 
 /** Measure sequentially to avoid retaining multiple decoded PCM buffers. */
 export async function prepareVoiceSceneTiming<T extends VoiceScene>(
-  scenes: readonly T[], measure: (url:string, signal?:AbortSignal)=>Promise<number>, signal?:AbortSignal, maxSceneDuration?: number,
+  scenes: readonly T[], measure: (url:string, signal?:AbortSignal)=>Promise<number>, signal?:AbortSignal, maxSceneDuration?: number, preserveCutTiming = false,
 ): Promise<VoiceScenePlan<T>> {
   signal?.throwIfAborted();
   const minSceneDuration = maxSceneDuration === undefined ? 2 : LTX_SCENE_MIN_SECONDS;
   const budget = maxSceneDuration === undefined ? 1200 : scenes.reduce((sum, scene) => sum + Math.max(minSceneDuration, scene.durationSec), 0);
-  validateTimeline(scenes, budget, maxSceneDuration ?? budget, minSceneDuration);
+  const fixedFrames = preserveCutTiming ? createVideoFramePlan(scenes.map(scene => scene.durationSec), VIDEO_EXPORT_FPS) : undefined;
+  if (fixedFrames) {
+    if (!scenes.length || new Set(scenes.map(scene => scene.id)).size !== scenes.length ||
+        scenes.some(scene => !scene.id || scene.durationSec <= 0) || fixedFrames.some(frame => frame.frameCount < 1) ||
+        scenes.reduce((sum, scene) => sum + scene.durationSec, 0) > budget + 1e-9) throw new RangeError('Ungültiger geschützter Schnitt.');
+  } else validateTimeline(scenes, budget, maxSceneDuration ?? budget, minSceneDuration);
   const measured=new Map<string,number>();
   const inlineDurations=new Map<string,number>();
   const warnings:string[]=[];
@@ -173,6 +178,16 @@ export async function prepareVoiceSceneTiming<T extends VoiceScene>(
     }
   }
   signal?.throwIfAborted();
+  if (fixedFrames) {
+    for (const [index, scene] of scenes.entries()) {
+      const audio = measured.get(scene.id);
+      if (audio === undefined) continue;
+      const duration = fixedFrames[index].durationSec;
+      if (audio > duration * MAX_VOICE_PLAYBACK_RATE + 1e-9) warnings.push(`Szene ${scene.id}: Stimme passt nicht in den geschützten Schnitt; ausdrückliche Schnitt- oder Sprachkorrektur erforderlich.`);
+      else if (audio > duration + 1e-9) warnings.push(`Szene ${scene.id}: Stimme benötigt beschleunigte Wiedergabe innerhalb des bestehenden Schnitts.`);
+    }
+    return {scenes: [...scenes], warnings};
+  }
   const plan=planVoiceSceneDurations(scenes,measured,budget,maxSceneDuration,minSceneDuration);
   return {...plan,warnings:[...warnings,...plan.warnings]};
 }

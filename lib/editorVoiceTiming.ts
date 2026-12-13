@@ -6,6 +6,7 @@ export async function prepareEditorVoiceTiming<T extends VoiceScene>(
   measure: (url: string, signal?: AbortSignal) => Promise<number>,
   isCurrent: () => boolean,
   signal: AbortSignal,
+  preserveCutTiming = false,
 ): Promise<VoiceScenePlan<T>> {
   const check = () => {
     signal.throwIfAborted();
@@ -16,7 +17,7 @@ export async function prepareEditorVoiceTiming<T extends VoiceScene>(
     check();
     try { return await measure(url, localSignal); }
     finally { check(); }
-  }, signal);
+  }, signal, undefined, preserveCutTiming);
   check();
   return plan;
 }
