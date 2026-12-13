@@ -560,7 +560,8 @@
         "tests/lexicalSearchSafety.test.ts",
         "tests/memoryProvenanceAndExcerpt.test.ts",
         "lib/api.ts",
-        "tests/apiIdempotency.test.ts"
+        "tests/apiIdempotency.test.ts",
+        "tests/geminiRoleVoice.test.ts"
       ],
       "tests": [
         "tests/timelineSaveQueue.test.ts",
@@ -607,7 +608,8 @@
         "tests/lexicalSearchSafety.test.ts",
         "tests/memoryProvenanceAndExcerpt.test.ts",
         "tests/projectCharacterCleanup.test.ts",
-        "tests/apiIdempotency.test.ts"
+        "tests/apiIdempotency.test.ts",
+        "tests/geminiRoleVoice.test.ts"
       ]
     },
     {

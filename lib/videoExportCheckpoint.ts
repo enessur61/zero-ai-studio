@@ -253,14 +253,12 @@ export function createVideoExportCheckpointStore(directory = browserDirectory, s
           writer = undefined;
           throwIfVideoAborted(signal);
           if (ticket !== epoch) return false;
-          if (source === 'video-studio') {
-            // A successful close alone is not a readback proof. Confirm the
-            // committed manifest and every media block, without copying the
-            // entire file into memory or replacing the current preview Blob.
-            const committed = await readCheckpointManifest(root, owner, activeRead, source);
-            if (!committed || JSON.stringify(committed.manifest) !== JSON.stringify(manifest) ||
-                !await verifyCheckpointBody(committed, activeRead)) return false;
-          }
+          // A successful close alone is not a readback proof in either studio.
+          // Confirm the committed manifest and every media block without
+          // copying the entire file into memory or replacing the preview Blob.
+          const committed = await readCheckpointManifest(root, owner, activeRead, source);
+          if (!committed || JSON.stringify(committed.manifest) !== JSON.stringify(manifest) ||
+              !await verifyCheckpointBody(committed, activeRead)) return false;
           return ticket === epoch;
         } catch {
           throwIfVideoAborted(signal);

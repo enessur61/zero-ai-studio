@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { createHash } from 'node:crypto';
 import { clearStableIdempotencyKey, getStableIdempotencyKey, ApiRequestError, PiperUnavailableError, requestPiperVoiceover, apiRequest } from '../lib/api.ts';
 
 class MemoryStorage {
@@ -7,6 +9,66 @@ class MemoryStorage {
   setItem(key: string, value: string) { this.values.set(key, value); }
   removeItem(key: string) { this.values.delete(key); }
 }
+
+await test('private storage denial preserves the page-local key including a key first read from storage', async () => {
+  const url = '/api/image/private-storage-test', payload = '{"prompt":"recover"}';
+  const backing = new MemoryStorage();
+  let denied = false, n = 0;
+  const blocked = {
+    getItem(key: string) { if (denied) throw new DOMException('private storage', 'SecurityError'); return backing.getItem(key); },
+    setItem(key: string, value: string) { if (denied) throw new DOMException('private storage', 'SecurityError'); backing.setItem(key, value); },
+    removeItem(key: string) { if (denied) throw new DOMException('private storage', 'SecurityError'); backing.removeItem(key); },
+  };
+  const create = () => `private-${++n}`;
+  const first = await getStableIdempotencyKey(url, payload, blocked, create);
+  denied = true;
+  assert.equal(await getStableIdempotencyKey(url, payload, blocked, create), first);
+  assert.equal(n, 1);
+  const secondBody = '{"prompt":"new"}';
+  const second = await getStableIdempotencyKey(url, secondBody, blocked, create);
+  assert.equal(await getStableIdempotencyKey(url, secondBody, blocked, create), second);
+  denied = false;
+  assert.equal(await getStableIdempotencyKey(url, payload, blocked, create), first);
+  const restoredBody = '{"prompt":"restored"}';
+  const restoredStorageKey = `zero:idempotency:${createHash('sha256').update(`${url}\n${restoredBody}`).digest('hex')}`;
+  backing.setItem(restoredStorageKey, 'restored-from-storage');
+  assert.equal(await getStableIdempotencyKey(url, restoredBody, blocked, create), 'restored-from-storage');
+  denied = true;
+  assert.equal(await getStableIdempotencyKey(url, restoredBody, blocked, create), 'restored-from-storage');
+});
+
+await test('a late successful acknowledgement cannot clear a newer retry key', async () => {
+  const url = '/api/image/late-ack-test', payload = '{"prompt":"same"}';
+  const originalFetch = globalThis.fetch;
+  const requests: { key: string | null; resolve: (value: Response) => void }[] = [];
+  const waiters = new Map<number, () => void>();
+  function waitFor(count: number) { return requests.length >= count ? Promise.resolve() : new Promise<void>(resolve => waiters.set(count, resolve)); }
+  try {
+    globalThis.fetch = async (_input, init) => new Promise<Response>(resolve => {
+      requests.push({key: new Headers(init?.headers).get('Idempotency-Key'), resolve});
+      waiters.get(requests.length)?.();
+    });
+    const request = () => apiRequest(url, {method: 'POST', body: payload});
+    const a = request(), late = request();
+    await waitFor(2);
+    assert.ok(requests[0].key);
+    assert.equal(requests[1].key, requests[0].key);
+    requests[0].resolve(Response.json({ok: true})); await a;
+    const current = request(); await waitFor(3);
+    assert.notEqual(requests[2].key, requests[0].key);
+    requests[1].resolve(Response.json({ok: true})); await late;
+    const retry = request(); await waitFor(4);
+    requests[2].resolve(Response.json({ok: true})); requests[3].resolve(Response.json({ok: true}));
+    await Promise.all([current, retry]);
+    assert.equal(requests[3].key, requests[2].key, 'late completion must not release a newer reservation');
+    const backing = new MemoryStorage();
+    const original = await getStableIdempotencyKey(url, payload, backing, () => 'persisted-old-key');
+    await clearStableIdempotencyKey(url, payload, backing, original);
+    const currentKey = await getStableIdempotencyKey(url, payload, backing, () => 'persisted-new-key');
+    await clearStableIdempotencyKey(url, payload, backing, original);
+    assert.equal(await getStableIdempotencyKey(url, payload, backing), currentKey);
+  } finally { globalThis.fetch = originalFetch; }
+});
 
 const storage = new MemoryStorage();
 let generated = 0;

@@ -30,9 +30,16 @@ export async function getStableIdempotencyKey(
 ): Promise<string> {
   const storageKey = `zero:idempotency:${await sha256Hex(`${url}\n${body}`)}`;
   try {
-    const existing = storage?.getItem(storageKey) ?? volatileIdempotencyKeys.get(storageKey);
-    if (existing) return existing;
-  } catch { /* private browsing may deny storage; keep a page-local retry key */ }
+    const existing = storage?.getItem(storageKey);
+    if (existing) {
+      // A later storage read may fail (for example during iOS suspension).
+      // Mirror the same reservation in memory before returning it.
+      volatileIdempotencyKeys.set(storageKey, existing);
+      return existing;
+    }
+  } catch { /* private browsing may deny storage; use the page-local retry key */ }
+  const pending = volatileIdempotencyKeys.get(storageKey);
+  if (pending) return pending;
   const key = createKey();
   volatileIdempotencyKeys.set(storageKey, key);
   try { storage?.setItem(storageKey, key); } catch { /* page-local fallback remains available */ }
@@ -43,10 +50,16 @@ export async function clearStableIdempotencyKey(
   url: string,
   body: string,
   storage: KeyStorage | undefined = defaultKeyStorage(),
+  expectedKey?: string,
 ): Promise<void> {
   const storageKey = `zero:idempotency:${await sha256Hex(`${url}\n${body}`)}`;
-  volatileIdempotencyKeys.delete(storageKey);
-  try { storage?.removeItem(storageKey); } catch { /* best-effort cleanup */ }
+  // An older successful response may arrive after a new deliberate request.
+  // Release only the reservation acknowledged by that response. If the stored
+  // value cannot be read, do not blindly remove a potentially newer key.
+  if (expectedKey === undefined || volatileIdempotencyKeys.get(storageKey) === expectedKey) volatileIdempotencyKeys.delete(storageKey);
+  try {
+    if (expectedKey === undefined || storage?.getItem(storageKey) === expectedKey) storage?.removeItem(storageKey);
+  } catch { /* best-effort cleanup */ }
 }
 
 export interface ZeroOperationStatus {
@@ -107,10 +120,12 @@ export async function apiRequest<T>(url: string, options?: RequestInit): Promise
   const ownsIdempotencyKey = !headers.has('Idempotency-Key') &&
     ((method === 'POST' && url.startsWith('/api/') && Boolean(body)) || requiresDeleteRetryKey);
   const keyBody = body ?? '';
-  if (ownsIdempotencyKey) headers.set('Idempotency-Key', await getStableIdempotencyKey(url, keyBody));
-
   const { signal: _ignoredSignal, ...requestOptions } = options ?? {};
   try {
+    controller.signal.throwIfAborted();
+    const key = ownsIdempotencyKey ? await getStableIdempotencyKey(url, keyBody) : undefined;
+    if (key) headers.set('Idempotency-Key', key);
+    controller.signal.throwIfAborted();
     const response = await fetch(url, {
       ...requestOptions,
       headers,
@@ -149,8 +164,9 @@ export async function apiRequest<T>(url: string, options?: RequestInit): Promise
     if (typeof payload === 'string') throw new Error('Der Server hat keine gültige JSON-Antwort gesendet.');
     // HTTP 202 is not a completed Piper synthesis. Keep the same retry key
     // until the worker returns the final WAV or a definitive released status.
-    if (ownsIdempotencyKey && !(response.status === 202 && (requiresDeleteRetryKey || url === '/api/audio/tts/piper'))) {
-      await clearStableIdempotencyKey(url, keyBody);
+    if (key && !(response.status === 202 && (requiresDeleteRetryKey || url === '/api/audio/tts/piper'))) {
+      controller.signal.throwIfAborted();
+      await clearStableIdempotencyKey(url, keyBody, undefined, key);
     }
     return payload as T;
   } catch (error) {
@@ -223,17 +239,24 @@ export function waitZeroAdmission(delayMs: number, signal?: AbortSignal): Promis
 
 
 export async function requestGeminiRoleVoice(text: string, voiceName: GeminiCastVoice, signal?: AbortSignal, narratorDirection?: NarratorDirection, idempotencyKey?: string): Promise<string> {
-  const response = await apiRequest<{ audioDataUrl?: string; modelUsed?: string; voiceName?: string; costEur?: number }>('/api/audio/tts', {
-    method: 'POST',
-    body: JSON.stringify({ text, voiceName, roleVoice: true, narratorDirection }),
-    ...(idempotencyKey && { headers: { 'Idempotency-Key': idempotencyKey } }),
-    signal,
+  const url = '/api/audio/tts';
+  const body = JSON.stringify({ text, voiceName, roleVoice: true, narratorDirection });
+  signal?.throwIfAborted();
+  const key = idempotencyKey || await getStableIdempotencyKey(url, body);
+  signal?.throwIfAborted();
+  // HTTP success alone does not confirm the intended voice or zero cost.
+  // Retain the reservation until the response passes the role contract.
+  const response = await apiRequest<{ audioDataUrl?: string; modelUsed?: string; voiceName?: string; costEur?: number }>(url, {
+    method: 'POST', body, headers: { 'Idempotency-Key': key }, signal,
   });
   signal?.throwIfAborted();
-  if (response.modelUsed !== GEMINI_CAST_TTS_MODEL || response.costEur !== 0 || response.voiceName !== voiceName ||
-      !response.audioDataUrl?.startsWith('data:audio/wav;base64,')) {
+  if (response?.modelUsed !== GEMINI_CAST_TTS_MODEL || response.costEur !== 0 || response.voiceName !== voiceName ||
+      typeof response.audioDataUrl !== 'string' || !response.audioDataUrl.startsWith('data:audio/wav;base64,') || response.audioDataUrl.length <= 'data:audio/wav;base64,'.length) {
     throw new Error('Das Studio hat keine bestätigte kostenlose WAV-Aufnahme für die gewählte Rollenstimme erhalten.');
   }
+  // An externally provided Director key belongs to its archive/recovery flow.
+  if (!idempotencyKey) await clearStableIdempotencyKey(url, body, undefined, key);
+  signal?.throwIfAborted();
   return response.audioDataUrl;
 }
 
@@ -270,7 +293,7 @@ export async function requestPiperVoiceover(text: string, signal?: AbortSignal):
         if (error instanceof ApiRequestError && error.status === 409 &&
             error.payload && typeof error.payload === 'object' &&
             (error.payload as { status?: unknown }).status === 'released') {
-          await clearStableIdempotencyKey(url, body);
+          await clearStableIdempotencyKey(url, body, undefined, key);
         }
         throw error;
       }
@@ -304,7 +327,7 @@ export async function requestPiperVoiceover(text: string, signal?: AbortSignal):
           typeof payload.modelUsed !== 'string' || payload.costEur !== 0 || payload.paidFallback !== false) {
         throw new Error('Piper hat kein bestätigtes kostenloses WAV-Ergebnis geliefert.');
       }
-      await clearStableIdempotencyKey(url, body);
+      await clearStableIdempotencyKey(url, body, undefined, key);
       return { audioDataUrl: payload.audioDataUrl, modelUsed: payload.modelUsed };
     }
     throw pendingError();

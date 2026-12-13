@@ -24,3 +24,27 @@ test('a Gemini role request sends the assigned voice and accepts only its confir
     await assert.rejects(requestGeminiRoleVoice('Ich bin hier.', 'Kore'), /kostenlose WAV/);
   } finally { globalThis.fetch = previous; }
 });
+
+
+test('unconfirmed Gemini role responses retain the same retry key until a valid assigned WAV arrives', async () => {
+  const previous = globalThis.fetch;
+  const keys: (string | null)[] = [];
+  const wav = 'data:audio/wav;base64,YQ==';
+  const good = {audioDataUrl: wav, modelUsed: GEMINI_CAST_TTS_MODEL, voiceName: 'Kore', costEur: 0};
+  const responses = [{...good, voiceName: 'Charon'}, {...good, costEur: 1}, good, good];
+  try {
+    globalThis.fetch = async (_input, init) => {
+      keys.push(new Headers(init?.headers).get('Idempotency-Key'));
+      return Response.json(responses.shift());
+    };
+    const request = () => requestGeminiRoleVoice('Bitte dieselbe Rollenaufnahme wiederherstellen.', 'Kore');
+    await assert.rejects(request, /gewählte Rollenstimme/);
+    await assert.rejects(request, /kostenlose WAV/);
+    assert.equal(await request(), wav);
+    assert.equal(await request(), wav);
+    assert.ok(keys[0]);
+    assert.equal(keys[1], keys[0]);
+    assert.equal(keys[2], keys[0]);
+    assert.notEqual(keys[3], keys[0]);
+  } finally { globalThis.fetch = previous; }
+});

@@ -731,3 +731,29 @@ test('studio readback must still match the server revision after committing the 
     assert.equal(await editor.read({...project, version: 4}), undefined);
   }
 });
+
+
+test('Director acknowledges an export only after reading back the exact committed MP4 and manifest', async () => {
+  for (const corruption of ['body', 'header', 'read-error'] as const) {
+    const f = fixture();
+    const store = createVideoExportCheckpointStore(async () => ({...f.root,
+      async getFileHandle(name, options) {
+        if (corruption === 'read-error' && f.file && !options?.create) throw new DOMException('readback unavailable', 'NotReadableError');
+        const handle = await f.root.getFileHandle(name, options);
+        if (!options?.create) return handle;
+        return {...handle, async createWritable() {
+          const writer = await handle.createWritable();
+          return {...writer, async close() {
+            await writer.close();
+            if (corruption === 'body') f.file = f.file!.slice(0, -1);
+            if (corruption === 'header') f.file = new Blob([new Uint8Array([0,0,0,0]), f.file!.slice(4)]);
+          }};
+        }};
+      },
+    }));
+    assert.equal(await store.save(project, video, undefined, strictResume), false, corruption);
+    const retry = createVideoExportCheckpointStore(async () => f.root);
+    assert.equal(await retry.save(project, video, undefined, strictResume), true);
+    assert.deepEqual(new Uint8Array(await (await retry.read(project))!.blob.arrayBuffer()), bytes);
+  }
+});
