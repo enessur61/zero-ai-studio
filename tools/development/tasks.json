@@ -11,6 +11,7 @@
         "tests/filmDirectorExecution.test.ts",
         "server/offlineRoleDirection.ts",
         "server/offlineFilmDraft.ts",
+        "tests/offlineFilmDraft.test.ts",
         "tests/offlineRoleDirection.test.ts",
         "server/directorContinuityMemory.ts",
         "tests/directorContinuityMemory.test.ts",
@@ -474,6 +475,10 @@
         "tests/browserStudio.e2e.mjs",
         "server/projectSnapshotFork.ts",
         "components/ProjectsCharactersView.tsx",
+        "lib/projectCharacterCleanup.ts",
+        "tests/projectCharacterCleanup.test.ts",
+        "lib/api.ts",
+        "tests/apiIdempotency.test.ts",
         "components/MemoryView.tsx",
         "src/zero/memory/knowledgeAccess.ts",
         "lib/zeroChatRuntime.ts",
@@ -521,6 +526,8 @@
         "components/BodyKeyframeEditor.tsx"
       ],
       "tests": [
+        "tests/projectCharacterCleanup.test.ts",
+        "tests/apiIdempotency.test.ts",
         "tests/zeroTaskCenter.integration.test.mjs",
         "tests/audioUtils.test.ts",
         "tests/audioStudioNativeImport.integration.test.mjs",

@@ -25,6 +25,23 @@ export function readSeriesTitle(idea: string): string | undefined {
   return title && title.length <= 160 ? title : undefined;
 }
 
+/** Remove standalone series metadata from a production prompt's narrative input. */
+export function withoutSeriesEpisodeHeaders(idea: string): string {
+  const title = readSeriesTitle(idea);
+  if (!title) return idea;
+  const lines = linesOf(idea);
+  const titleHeading = lines[0] === title && isEpisodeHeader(lines[1] ?? '');
+  const metadataOnly = (line: string, marker: RegExp): boolean => {
+    const match = marker.exec(line);
+    return Boolean(match && /^[\s,;:.·–—-]*$/u.test(line.slice(match[0].length)));
+  };
+  return lines.filter((line, index) => {
+    if (index >= 4) return true;
+    if ((index === 0 && titleHeading) || /^(?:serie|series)\s*:/iu.test(line)) return false;
+    return ![combinedLine, compactLine, seasonLine, episodeLine].some(marker => metadataOnly(line, marker));
+  }).join('\n');
+}
+
 /** Read structured numbering from the prompt header. Dialogue and plot
  * references to other episodes do not identify the episode being produced. */
 export function readSeriesEpisodeNumber(idea: string): SeriesEpisodeNumber | undefined {

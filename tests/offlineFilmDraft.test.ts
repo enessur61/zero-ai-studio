@@ -69,3 +69,19 @@ assert.equal(compact.scenes.length, 4);
 for (const action of ['öffnet die Truhe', 'liest die Karte', 'dreht den Schlüssel', 'hebt den Hebel', 'findet den Brief', 'schließt die Truhe']) {
   assert.equal(compact.scenes.filter(scene => scene.videoPrompt.includes(action)).length, 1);
 }
+
+const workspaceSeriesIdea = 'Serie: Das Licht am Fjord\nStaffel 1 Folge 1\nProduziere einen 80 Sekunden langen Film als lokales Storyboard mit Erzähler und deutschen Untertiteln. Eine Kartografin bringt bei Nacht eine alte Seekarte zum Leuchtturm. Dort entdeckt sie ein zweites Licht im Nebel.';
+const workspaceSeries = buildOfflineFilmDraft({ idea: workspaceSeriesIdea, genre: 'Mystery', targetDurationSec: 80 });
+assert.equal(workspaceSeries.logline, workspaceSeriesIdea);
+assert.equal(workspaceSeries.scenes.reduce((seconds, scene) => seconds + scene.durationSec, 0), 80);
+assert.match(workspaceSeries.scenes[0].subtitleText, /Kartografin.*Seekarte.*Leuchtturm/);
+assert.match(workspaceSeries.scenes.map(scene => scene.subtitleText).join(' '), /zweites Licht im Nebel/);
+assert.doesNotMatch(workspaceSeries.scenes.map(scene => sceneSpeechText(scene)).join(' '), /Serie:|Staffel 1|Produziere|80 Sekunden/);
+assert.doesNotMatch(workspaceSeries.title, /Serie:|Staffel 1|Produziere/);
+
+const authoredSeries = buildOfflineFilmDraft({
+  idea: 'Unter dem Meer\nS2E4\nErzähler: Staffel 1 war der Name auf der Tür.\nIben öffnet das Fenster.',
+  genre: 'Drama', targetDurationSec: 20,
+});
+assert.match(authoredSeries.scenes[0].subtitleText, /Staffel 1 war der Name auf der Tür/);
+assert.doesNotMatch(authoredSeries.scenes.map(scene => sceneSpeechText(scene)).join(' '), /S2E4|Unter dem Meer/);

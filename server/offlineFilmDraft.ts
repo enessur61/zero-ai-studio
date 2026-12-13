@@ -2,6 +2,7 @@ import { isProductionControlLine, resolveAuthoredSceneTimings, assertAuthoredFil
 import { isDataFilmIdea, parseDataFilmIdea, graphicCue } from '../lib/dataFilm.mjs';
 import { directorSceneCount, splitDirectorShotTiming } from './filmDirectorProduction.ts';
 import { sceneSpeechText } from '../lib/sceneSpeech.ts';
+import { withoutSeriesEpisodeHeaders } from '../src/zero/memory/seriesEpisode.ts';
 import { createOfflineRoleDirection, emptyOfflineRoleBeat, resolveOfflineRoleScene, type OfflineCastMember } from './offlineRoleDirection.ts';
 
 export interface OfflineFilmDraftInput {
@@ -24,6 +25,7 @@ export interface OfflineFilmDraft {
   title: string; logline: string; concept: string; story: string; screenplay: string;
   scenes: OfflineFilmDraftScene[];
 }
+const sentences = new Intl.Segmenter('de', { granularity: 'sentence' });
 const STORY_BEATS = [
   { title: 'Das ungewöhnliche Signal', narration: 'Etwas stimmt nicht. Ein kleines Detail durchbricht die vertraute Ordnung.', action: 'Die Hauptfigur blickt sich um', camera: 'Langsamer Zoom-In', sound: 'Entferntes, pulsierendes Signal' },
   { title: 'Die erste Spur', narration: 'Die Hauptfigur folgt einer Spur, die zunächst keinen Sinn ergibt.', action: 'Die Hauptfigur geht der Spur nach', camera: 'Schwenk Rechts', sound: 'Leises rhythmisches Ticken' },
@@ -114,11 +116,20 @@ export function buildOfflineFilmDraft(input: OfflineFilmDraftInput): OfflineFilm
   const shotTiming = authoredTiming ?? (input.fullClipMode && duration >= 40 ? splitDirectorShotTiming(duration) : undefined);
   const baseDuration = Math.floor(duration / sceneCount);
   const remainder = duration % sceneCount;
-  const instructions = idea.split(/[;\n]+/u).map(clause => clause.trim()).filter(Boolean);
+  const instructions = withoutSeriesEpisodeHeaders(idea).split(/[;\n]+/u).flatMap(raw => {
+    const clause = raw.trim();
+    if (!clause) return [];
+    const control = (text: string) => isProductionControlLine(text.replace(/^bitte\s+/iu, ''));
+    if (!control(clause)) return [clause];
+    // An introductory production request can share a line with the actual story.
+    const parts = [...sentences.segment(clause)];
+    const firstStory = parts.findIndex(({ segment }) => !control(segment));
+    return firstStory < 0 ? [] : [clause.slice(parts[firstStory].index).trim()];
+  });
   const ambience = instructions.filter(clause =>
     /^(?:durchgehend|die ganze Zeit|im ganzen Film) (?:leise[rsn]?[ ]+)?(?:Regen|Wind)[.!]?$/iu.test(clause),
   );
-  const creative = instructions.filter(clause => !ambience.includes(clause) && !isProductionControlLine(clause));
+  const creative = instructions.filter(clause => !ambience.includes(clause));
   const narrativeIdea = creative.join('; ') || 'Filmische Handlung';
   const location = inferLocation(`${narrativeIdea} ${input.genre}`);
   const character = input.characterDescription?.trim();
@@ -190,13 +201,13 @@ export function buildOfflineFilmDraft(input: OfflineFilmDraftInput): OfflineFilm
         : `${action ? action + '. ' : ''}${beat.action}. ${beat.camera}. Renderstil: Figur 2D.`,
     };
   });
-  const title = idea.split(/[.!?]/)[0].slice(0, 72) || 'ZERO Offline Film';
+  const title = narrativeIdea.split(/[.!?]/)[0].slice(0, 72) || 'ZERO Offline Film';
   const previous = input.previousEpisode;
   const recap = previous ? `Anschluss an „${previous.title}“: ${previous.ending}\n\n` : '';
   return {
     title, logline: idea,
     concept: `Offline erstellter ${input.genre || 'filmischer'} Storyboard-Entwurf mit ${sceneCount} Szenen.`,
-    story: `${recap}${idea} Die Geschichte entwickelt sich in ${sceneCount} dramaturgischen Schritten von einem ungewöhnlichen Signal bis zu einer offenen Schlusswendung.`,
+    story: `${recap}${narrativeIdea} Die Geschichte entwickelt sich in ${sceneCount} dramaturgischen Schritten von einem ungewöhnlichen Signal bis zu einer offenen Schlusswendung.`,
     screenplay: recap + scenes.map((scene) => `${scene.title}\n${structuredPrompt ? scene.videoPrompt + '\n' : ''}${scene.subtitleText}`).join('\n\n'),
     scenes,
   };
