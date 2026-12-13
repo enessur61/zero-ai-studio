@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { test } from 'node:test';
 import {
   clearProjectVideoPlaybackSnapshot,
   PROJECT_VIDEO_PLAYBACK_SNAPSHOT_KEY,
@@ -63,3 +64,25 @@ storage.setItem(PROJECT_VIDEO_PLAYBACK_SNAPSHOT_KEY, '{broken');
 assert.equal(readProjectVideoPlaybackSnapshot(storage, 2002), null, 'corrupt marker is rejected safely');
 assert.equal(storage.getItem(PROJECT_VIDEO_PLAYBACK_SNAPSHOT_KEY), null);
 console.log('Project video playback snapshot tests passed.');
+
+const denyStorage = () => { throw new DOMException('Storage blocked', 'SecurityError'); };
+test('blocked playback storage is not a fatal Video Studio mount', () => {
+  const denied = { getItem: denyStorage, setItem: denyStorage, removeItem: denyStorage };
+  assert.equal(readProjectVideoPlaybackSnapshot(denied, 2003), null);
+});
+test('a storage read failure does not erase an unreadable recovery marker', () => {
+  let removals = 0;
+  const denied = { getItem: denyStorage, setItem: denyStorage, removeItem() { removals++; } };
+  assert.equal(readProjectVideoPlaybackSnapshot(denied, 2003), null);
+  assert.equal(removals, 0);
+});
+test('storage write denial does not interrupt playback or unmount', () => {
+  const denied = { getItem: denyStorage, setItem: denyStorage, removeItem: denyStorage };
+  assert.doesNotThrow(() => saveProjectVideoPlaybackSnapshot(denied, snapshot, 2003));
+  assert.doesNotThrow(() => persistProjectVideoPlaybackOnUnmount(denied, {...snapshot, savedAt: 2003}, 50, 42, false, true, 2004));
+});
+test('a corrupt marker can be ignored even when cleanup is denied', () => {
+  const denied = { getItem: () => '{broken', setItem: denyStorage, removeItem: denyStorage };
+  assert.equal(readProjectVideoPlaybackSnapshot(denied, 2003), null);
+  assert.doesNotThrow(() => clearProjectVideoPlaybackSnapshot(denied));
+});

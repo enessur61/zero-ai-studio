@@ -561,7 +561,12 @@
         "tests/memoryProvenanceAndExcerpt.test.ts",
         "lib/api.ts",
         "tests/apiIdempotency.test.ts",
-        "tests/geminiRoleVoice.test.ts"
+        "tests/geminiRoleVoice.test.ts",
+        "lib/projectVideoPlayback.ts",
+        "server/wanJobList.ts",
+        "tests/projectVideoPlayback.test.ts",
+        "tests/wanJobList.test.ts",
+        "tests/videoStudioProjectLifecycle.test.ts"
       ],
       "tests": [
         "tests/timelineSaveQueue.test.ts",
@@ -609,7 +614,10 @@
         "tests/memoryProvenanceAndExcerpt.test.ts",
         "tests/projectCharacterCleanup.test.ts",
         "tests/apiIdempotency.test.ts",
-        "tests/geminiRoleVoice.test.ts"
+        "tests/geminiRoleVoice.test.ts",
+        "tests/projectVideoPlayback.test.ts",
+        "tests/wanJobList.test.ts",
+        "tests/videoStudioProjectLifecycle.test.ts"
       ]
     },
     {

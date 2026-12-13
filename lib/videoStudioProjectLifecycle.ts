@@ -42,3 +42,23 @@ export function isCurrentVideoStudioExportOperation(
     operationProjectId === currentProjectId &&
     operationGeneration === currentGeneration;
 }
+
+/** The explicit deletion of one archive asset never authorizes clearing a
+ * different project's scene. Re-read the archive only after a confirmed DELETE;
+ * if the selection changed, leave reconciliation to its next fresh read. */
+export async function confirmVideoStudioArchiveDeletion<T extends { id: string; projectId: string; sceneId: string }>(
+  projectId: string, asset: T, isCurrent: () => boolean,
+  remove: () => Promise<boolean>, readRemaining: () => Promise<readonly T[] | undefined>,
+): Promise<{ remainingForScene: T[] } | undefined> {
+  if (!projectId || asset.projectId !== projectId || !asset.id || !asset.sceneId || !isCurrent()) return;
+  const removed = await remove();
+  if (!isCurrent()) return;
+  if (!removed) throw new Error('Clip-Löschung konnte nicht bestätigt werden.');
+  const remaining = await readRemaining();
+  if (!isCurrent()) return;
+  if (!Array.isArray(remaining) || remaining.some(item => !item || item.projectId !== projectId ||
+      !item.id || !item.sceneId || item.id === asset.id)) {
+    throw new Error('Clip-Löschung konnte nicht im Archiv bestätigt werden.');
+  }
+  return { remainingForScene: remaining.filter(item => item.sceneId === asset.sceneId) };
+}

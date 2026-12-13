@@ -30,7 +30,8 @@ import { apiRequest } from '../lib/api.ts';
 import { projectService } from '../lib/services/projectService.ts';
 import { VideoObjectUrlRegistry } from '../lib/videoObjectUrlRegistry.ts';
 import { describeBorrowedAudioSource, soundtrackForProject, resolveProjectAudioSelection, type ProjectSoundtrack } from '../lib/videoStudioAudioSource.ts';
-import { isCurrentVideoStudioProjectOperation, isCurrentVideoStudioExportOperation, prepareVideoStudioExportCut, videoStudioExportProjectKey } from '../lib/videoStudioProjectLifecycle.ts';
+import { confirmVideoStudioArchiveDeletion, isCurrentVideoStudioProjectOperation, isCurrentVideoStudioExportOperation, prepareVideoStudioExportCut, videoStudioExportProjectKey } from '../lib/videoStudioProjectLifecycle.ts';
+import { isValidWanJobId, matchWanJobScene, planWanJobRecovery, WAN_JOB_STATUSES, type WanJobListItem } from '../server/wanJobList.ts';
 import { shareOrDownloadVideo } from '../lib/videoExport.ts';
 import { recoverConfirmedMp4, exportCheckpointFor, persistConfirmedStudioMp4, videoStudioExportCheckpoint, StudioExportProjectChangedError, type ExportCheckpointSource, type ExportProjectIdentity } from '../lib/videoExportCheckpoint.ts';
 import { assertReportedVideoFrameDuration } from '../lib/videoFramePlan.ts';
@@ -75,15 +76,7 @@ function ProceduralSceneThumbnail({ scene }: { scene: FilmScene }) {
   );
 }
 
-interface WanJobHistoryItem {
-  id: string;
-  status: string;
-  sceneId?: string;
-  createdAt?: string | null;
-  finishedAt?: string | null;
-  error?: string | null;
-  cancelReason?: string | null;
-}
+type WanJobHistoryItem = WanJobListItem;
 
 interface ProjectVideoHistoryItem {
   id: string;
@@ -365,52 +358,71 @@ export function VideoStudioView({ projects, activeProjectId, montageOpenRequest,
   }, [wanClipUrl]);
 
 
-  async function refreshVideoHistory(projectId: string) {
-    const generation = activeProjectGenerationRef.current;
+  function ownsProjectOperation(projectId: string, generation: number) {
+    return isCurrentVideoStudioProjectOperation(projectId, activeProjectIdRef.current, generation,
+      activeProjectGenerationRef.current, exportMountedRef.current);
+  }
+
+  async function refreshVideoHistory(projectId: string, generation = activeProjectGenerationRef.current) {
+    if (!ownsProjectOperation(projectId, generation)) return;
     const response = await fetch(`/api/projects/${encodeURIComponent(projectId)}/videos`, {
       credentials: 'same-origin', cache: 'no-store',
     });
     if (!response.ok) throw new Error('ZERO Clip-Historie konnte nicht geladen werden.');
     const payload = await response.json() as { assets?: ProjectVideoHistoryItem[]; maxProjectClips?: number };
-    if (!Array.isArray(payload.assets)) throw new Error('Clip-Historie konnte nicht bestätigt werden.');
-    if (!isCurrentVideoStudioProjectOperation(projectId, activeProjectIdRef.current, generation, activeProjectGenerationRef.current)) return;
+    if (!Array.isArray(payload.assets) || payload.assets.some(asset => !asset || asset.projectId !== projectId)) {
+      throw new Error('Clip-Historie konnte nicht eindeutig dem Projekt zugeordnet werden.');
+    }
+    if (!ownsProjectOperation(projectId, generation)) return;
     setVideoHistory(payload.assets);
     if (Number.isSafeInteger(payload.maxProjectClips) && payload.maxProjectClips! > 0) setVideoHistoryLimit(payload.maxProjectClips!);
     setVideoHistoryError('');
     setVideoHistoryLoaded(true);
+    return payload.assets;
   }
 
-  async function refreshWanJobHistory(projectId: string) {
+  async function readWanJobHistory(projectId: string): Promise<WanJobHistoryItem[]> {
     const response = await fetch(`/api/video/engine/jobs?projectId=${encodeURIComponent(projectId)}`, {
       credentials: 'include', cache: 'no-store',
     });
     if (!response.ok) throw new Error('Wan-Auftragshistorie konnte nicht geladen werden.');
     const payload = await response.json() as { jobs?: WanJobHistoryItem[] };
-    setWanJobHistory(Array.isArray(payload.jobs) ? payload.jobs : []);
+    if (!Array.isArray(payload.jobs) || payload.jobs.some(job => !job || job.projectId !== projectId ||
+      !isValidWanJobId(job.id) || !WAN_JOB_STATUSES.includes(job.status))) {
+      throw new Error('Wan-Auftragshistorie konnte nicht eindeutig dem Projekt zugeordnet werden.');
+    }
+    return payload.jobs;
   }
 
-  async function cancelWanJob(jobId: string) {
-    if (cancellingWanJobId) return;
-    setCancellingWanJobId(jobId);
+  async function cancelWanJob(job: WanJobHistoryItem) {
+    const projectId = currentProject?.id;
+    const generation = activeProjectGenerationRef.current;
+    if (!projectId || job.projectId !== projectId || !isValidWanJobId(job.id) || cancellingWanJobId || !ownsProjectOperation(projectId, generation)) return;
+    setCancellingWanJobId(job.id);
     try {
-      const response = await fetch(`/api/video/engine/jobs/${encodeURIComponent(jobId)}/cancel`, {
+      const response = await fetch(`/api/video/engine/jobs/${encodeURIComponent(job.id)}/cancel`, {
         method: 'POST', credentials: 'include', cache: 'no-store',
       });
       const payload = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(payload.error || 'Wan-Abbruch konnte nicht bestätigt werden.');
-      if (currentProject?.id) await refreshWanJobHistory(currentProject.id);
+      if (!ownsProjectOperation(projectId, generation)) return;
+      if (!response.ok || payload.job?.id !== job.id) throw new Error(payload.error || 'Wan-Abbruch konnte nicht bestätigt werden.');
+      const jobs = await readWanJobHistory(projectId);
+      if (!ownsProjectOperation(projectId, generation)) return;
+      setWanJobHistory(jobs);
       setWanProgress(payload.job?.cancelRequested
         ? 'Abbruch angefordert. Der Worker beendet den Auftrag kontrolliert.'
         : payload.job?.cancelled ? 'Wan-Auftrag wurde abgebrochen.' : 'Wan-Auftragsstatus wurde aktualisiert.');
+    } catch (error) {
+      if (ownsProjectOperation(projectId, generation)) setVideoHistoryError(error instanceof Error ? error.message : 'Wan-Abbruch fehlgeschlagen.');
     } finally {
-      setCancellingWanJobId(null);
+      setCancellingWanJobId(previous => previous === job.id ? null : previous);
     }
   }
 
   async function restoreArchivedVideo(asset: ProjectVideoHistoryItem) {
     const projectId = currentProject?.id;
-    if (!projectId || asset.projectId !== projectId) return;
     const generation = activeProjectGenerationRef.current;
+    if (!projectId || asset.projectId !== projectId || !ownsProjectOperation(projectId, generation)) return;
     restoreControllerRef.current?.abort();
     const controller = new AbortController();
     restoreControllerRef.current = controller;
@@ -426,7 +438,7 @@ export function VideoStudioView({ projects, activeProjectId, montageOpenRequest,
     setWanProgress('Gespeicherter Clip wird geladen ...');
     try {
       source = await acquireProjectVideoDecodeSource(clipUrl, controller.signal);
-      if (controller.signal.aborted || !isCurrentVideoStudioProjectOperation(projectId, activeProjectIdRef.current, generation, activeProjectGenerationRef.current)) {
+      if (controller.signal.aborted || !ownsProjectOperation(projectId, generation)) {
         return;
       }
       sessionExpiredDuringPlaybackRef.current = false;
@@ -459,12 +471,12 @@ export function VideoStudioView({ projects, activeProjectId, montageOpenRequest,
       const scene = currentProject.scenes.find((item) => item.id === asset.sceneId);
       setWanClipScene(scene?.title ?? 'Gespeicherter Clip');
       pendingPlaybackRestoreRef.current = null;
-      setScenes(previous => previous.map(item =>
+      setScenes(previous => ownsProjectOperation(projectId, generation) ? previous.map(item =>
         item.id === asset.sceneId ? { ...item, videoUrl: clipUrl, status: 'Szenenbereit' } : item
-      ));
+      ) : previous);
       setWanProgress('Clip aus der dauerhaften ZERO-Projektablage wiederhergestellt.');
     } catch (error) {
-      if (!controller.signal.aborted && isCurrentVideoStudioProjectOperation(projectId, activeProjectIdRef.current, generation, activeProjectGenerationRef.current)) {
+      if (!controller.signal.aborted && ownsProjectOperation(projectId, generation)) {
         if (error instanceof ProjectVideoReadError && (error.status === 401 || error.status === 403)) {
           window.dispatchEvent(new Event('zero:session-expired'));
         }
@@ -477,40 +489,45 @@ export function VideoStudioView({ projects, activeProjectId, montageOpenRequest,
   }
 
   async function deleteArchivedVideo(asset: ProjectVideoHistoryItem) {
-    if (!currentProject?.id || deletingClipId) return;
+    const projectId = currentProject?.id;
+    const generation = activeProjectGenerationRef.current;
+    if (!projectId || asset.projectId !== projectId || deletingClipId || !ownsProjectOperation(projectId, generation)) return;
     restoreControllerRef.current?.abort();
     setDeletingClipId(asset.id);
     try {
-      const response = await fetch(
-        `/api/projects/${encodeURIComponent(currentProject.id)}/videos/${encodeURIComponent(asset.id)}`,
-        { method: 'DELETE', credentials: 'same-origin' }
-      );
-      if (!response.ok) throw new Error('Clip konnte nicht gelöscht werden.');
-      const remaining = videoHistory.filter((item) => item.id !== asset.id);
-      setVideoHistory(remaining);
-      const nextForScene = remaining.filter((item) => item.sceneId === asset.sceneId);
+      const confirmed = await confirmVideoStudioArchiveDeletion(projectId, asset,
+        () => ownsProjectOperation(projectId, generation), async () => {
+          const response = await fetch(
+            `/api/projects/${encodeURIComponent(projectId)}/videos/${encodeURIComponent(asset.id)}`,
+            { method: 'DELETE', credentials: 'same-origin' }
+          );
+          const receipt = await response.json().catch(() => null);
+          return response.ok && receipt?.ok === true;
+        }, () => refreshVideoHistory(projectId, generation));
+      if (!confirmed || !ownsProjectOperation(projectId, generation)) return;
+      const nextForScene = confirmed.remainingForScene;
       if (nextForScene.length) {
         await restoreArchivedVideo(nextForScene[0]);
       } else {
-        await deleteSceneVideoClip(currentProject.id, asset.sceneId).catch(() => undefined);
-        const scene = currentProject.scenes.find((item) => item.id === asset.sceneId);
-        if (scene && wanClipScene === scene.title) {
-          if (playbackSnapshotRef.current?.assetId === asset.id) {
-            if (playbackStorage) clearProjectVideoPlaybackSnapshot(playbackStorage);
-            playbackSnapshotRef.current = null;
-            pendingPlaybackRestoreRef.current = null;
-          }
-          if (wanClipUrl?.startsWith('blob:')) objectUrlRegistry.releaseSceneReference(wanClipUrl, currentProject.id, asset.sceneId);
+        await deleteSceneVideoClip(projectId, asset.sceneId);
+        if (!ownsProjectOperation(projectId, generation)) return;
+        if (playbackSnapshotRef.current?.projectId === projectId && playbackSnapshotRef.current.assetId === asset.id) {
+          if (playbackStorage) clearProjectVideoPlaybackSnapshot(playbackStorage);
+          playbackSnapshotRef.current = null;
+          pendingPlaybackRestoreRef.current = null;
+          if (wanClipUrl?.startsWith('blob:')) objectUrlRegistry.releaseSceneReference(wanClipUrl, projectId, asset.sceneId);
           replaceWanClipPreview(null);
           setWanClipScene('');
         }
-        setScenes((previous) => previous.map((item) =>
+        setScenes(previous => ownsProjectOperation(projectId, generation) ? previous.map(item =>
           item.id === asset.sceneId ? { ...item, videoUrl: undefined, status: item.imageUrl ? 'Bild bereit' : 'Entwurf' } : item
-        ));
+        ) : previous);
       }
-      setVideoHistoryError('');
+      if (ownsProjectOperation(projectId, generation)) setVideoHistoryError('');
+    } catch (error) {
+      if (ownsProjectOperation(projectId, generation)) setVideoHistoryError(error instanceof Error ? error.message : 'Clip konnte nicht gelöscht werden.');
     } finally {
-      setDeletingClipId(null);
+      setDeletingClipId(previous => previous === asset.id ? null : previous);
     }
   }
 
@@ -615,6 +632,8 @@ export function VideoStudioView({ projects, activeProjectId, montageOpenRequest,
     setExportCheckpointSaved(false);
     setPlanningVoice(false);
     setImportingClip(false);
+    setWanBusy(false);
+    setWanProgress('');
     setClipNotice('');
     setVoicePlanNotice([]);
     setTimelineSaveError(null);
@@ -656,7 +675,7 @@ export function VideoStudioView({ projects, activeProjectId, montageOpenRequest,
     }).then(async (response) => {
       if (!response.ok) throw new Error('ZERO Clip-Historie konnte nicht geladen werden.');
       const payload = await response.json() as { assets?: ProjectVideoHistoryItem[]; maxProjectClips?: number };
-      if (!Array.isArray(payload.assets)) throw new Error('Clip-Historie konnte nicht bestätigt werden.');
+      if (!Array.isArray(payload.assets) || payload.assets.some(asset => !asset || asset.projectId !== projectId)) throw new Error('Clip-Historie konnte nicht eindeutig dem Projekt zugeordnet werden.');
       if (active) {
         setVideoHistory(payload.assets);
         if (Number.isSafeInteger(payload.maxProjectClips) && payload.maxProjectClips! > 0) setVideoHistoryLimit(payload.maxProjectClips!);
@@ -693,34 +712,34 @@ export function VideoStudioView({ projects, activeProjectId, montageOpenRequest,
 
 
 
-  async function restoreWanJobVideo(jobId: string, scene: FilmScene, isActive: () => boolean = () => true) {
-    const projectId = currentProject?.id ?? '__preview__';
+  async function restoreWanJobVideo(job: WanJobHistoryItem, scene: FilmScene, isActive: () => boolean = () => true) {
+    const projectId = currentProject?.id;
     const projectGeneration = activeProjectGenerationRef.current;
-    const videoResponse = await fetch(`/api/video/engine/jobs/${jobId}/video`, { credentials: 'include', cache: 'no-store' });
+    const stillCurrent = () => Boolean(projectId && isActive() && ownsProjectOperation(projectId, projectGeneration));
+    if (!projectId || !stillCurrent() || job.status !== 'succeeded' || !isValidWanJobId(job.id) ||
+        !matchWanJobScene(job, projectId, [scene])) return;
+    const videoResponse = await fetch(`/api/video/engine/jobs/${encodeURIComponent(job.id)}/video`, { credentials: 'include', cache: 'no-store' });
+    if (!stillCurrent()) return;
     if (!videoResponse.ok) throw new Error('Das fertige Wan-MP4 konnte nicht geladen werden.');
     const blob = await videoResponse.blob();
+    if (!stillCurrent()) return;
     if (!blob.type.includes('video') || blob.size < 1024 || blob.size > 100 * 1024 * 1024) {
       throw new Error('Der Wan-Worker lieferte keine gültige Videodatei.');
     }
-    const stillCurrent = () => isActive() &&
-      (projectId === '__preview__' || isCurrentVideoStudioProjectOperation(projectId, activeProjectIdRef.current, projectGeneration, activeProjectGenerationRef.current));
-    if (!stillCurrent()) return;
     const clipUrl = objectUrlRegistry.create(blob, { projectId, sceneId: scene.id, kind: 'generated' });
     if (!replaceWanClipPreview(clipUrl, projectId, scene.id, 'generated')) return;
     setWanClipScene(scene.title);
-    setScenes((previous) => previous.map((item) =>
+    setScenes(previous => stillCurrent() ? previous.map(item =>
       item.id === scene.id ? { ...item, videoUrl: clipUrl, status: 'Szenenbereit' } : item
-    ));
+    ) : previous);
     try {
-      const storageStatus = projectId !== '__preview__'
-        ? await saveSceneVideoClip(projectId, scene.id, blob, jobId)
-        : null;
+      const storageStatus = await saveSceneVideoClip(projectId, scene.id, blob, job.id);
       if (!stillCurrent()) return;
-      if (storageStatus?.serverPersisted && projectId !== '__preview__') {
-        await refreshVideoHistory(projectId).catch(() => undefined);
+      if (storageStatus.serverPersisted) {
+        await refreshVideoHistory(projectId, projectGeneration).catch(() => undefined);
       }
       if (!stillCurrent()) return;
-      setWanProgress(storageStatus?.serverPersisted
+      setWanProgress(storageStatus.serverPersisted
         ? 'Wan-Clip wiederhergestellt · dauerhaft im ZERO-Projekt gespeichert und geräteübergreifend verfügbar.'
         : 'Wan-Clip aus dem persistenten Worker-Speicher wiederhergestellt. Der Clip bleibt über die gespeicherte Job-ID abrufbar.');
     } catch {
@@ -728,20 +747,28 @@ export function VideoStudioView({ projects, activeProjectId, montageOpenRequest,
     }
   }
 
-  async function waitForWanJob(jobId: string, scene: FilmScene, isActive: () => boolean = () => true) {
+  async function waitForWanJob(original: WanJobHistoryItem, scene: FilmScene, isActive: () => boolean) {
+    const projectId = currentProject?.id;
+    const generation = activeProjectGenerationRef.current;
+    const stillCurrent = () => Boolean(projectId && isActive() && ownsProjectOperation(projectId, generation));
+    if (!projectId || !stillCurrent() || !isValidWanJobId(original.id) || !matchWanJobScene(original, projectId, [scene])) return false;
     for (let attempt = 0; attempt < 180; attempt += 1) {
       await new Promise((resolve) => window.setTimeout(resolve, 10000));
-      if (!isActive()) return false;
-      const statusResponse = await fetch(`/api/video/engine/jobs/${jobId}`, { credentials: 'include', cache: 'no-store' });
+      if (!stillCurrent()) return false;
+      const statusResponse = await fetch(`/api/video/engine/jobs/${encodeURIComponent(original.id)}`, { credentials: 'include', cache: 'no-store' });
       const statusPayload = await statusResponse.json();
+      if (!stillCurrent()) return false;
       if (!statusResponse.ok) throw new Error(statusPayload.error || 'Wan-Jobstatus konnte nicht geladen werden.');
-      const job = statusPayload.job;
+      const job = statusPayload.job as WanJobHistoryItem | undefined;
+      if (!job || job.id !== original.id || !matchWanJobScene(job, projectId, [scene]) || !WAN_JOB_STATUSES.includes(job.status)) {
+        throw new Error('Wan-Auftragsstatus konnte nicht eindeutig dem ursprünglichen Auftrag zugeordnet werden.');
+      }
       if (job.status === 'failed') throw new Error(String(job.error || 'Wan-Generierung fehlgeschlagen.'));
       if (job.status === 'cancelled') { setWanProgress('Wan-Auftrag wurde kontrolliert abgebrochen.'); return false; }
       if (job.status === 'succeeded') {
         setWanProgress('MP4 wird aus dem persistenten Wan-Speicher wiederhergestellt...');
-        await restoreWanJobVideo(jobId, scene, isActive);
-        return true;
+        await restoreWanJobVideo(job, scene, stillCurrent);
+        return stillCurrent();
       }
       setWanProgress(job.status === 'queued'
         ? 'Gespeicherter Wan-Auftrag wartet auf die GPU...'
@@ -757,57 +784,46 @@ export function VideoStudioView({ projects, activeProjectId, montageOpenRequest,
   useEffect(() => {
     let active = true;
     const projectId = currentProject?.id;
-    if (!projectId) return () => { active = false; };
+    const generation = activeProjectGenerationRef.current;
+    if (!projectId || !currentProject) return () => { active = false; };
+    const stillCurrent = () => active && ownsProjectOperation(projectId, generation);
     (async () => {
       try {
-        const response = await fetch(`/api/video/engine/jobs?projectId=${encodeURIComponent(projectId)}`, {
-          credentials: 'include', cache: 'no-store',
-        });
-        if (!response.ok) return;
-        const payload = await response.json() as { jobs?: WanJobHistoryItem[] };
-        const jobs = Array.isArray(payload.jobs) ? payload.jobs : [];
+        const jobs = await readWanJobHistory(projectId);
+        if (!stillCurrent()) return;
         setWanJobHistory(jobs);
-        const sceneById = new Map(currentProject?.scenes.map((scene) => [scene.id, scene]) ?? []);
-        const resumable = jobs.filter((job) => sceneById.has(job.sceneId ?? '') &&
-          ['queued', 'running', 'cancel_requested'].includes(job.status));
-        const completed = jobs.filter((job) => sceneById.has(job.sceneId ?? '') &&
-          job.status === 'succeeded');
-        // The worker returns newest-updated jobs first; restore only the latest
-        // completed clip per scene so an older render cannot overwrite it.
-        const latestCompletedByScene = new Map<string, typeof completed[number]>();
-        for (const job of completed) {
-          const sceneId = job.sceneId ?? '';
-          if (!latestCompletedByScene.has(sceneId)) latestCompletedByScene.set(sceneId, job);
-        }
-        if (resumable.length) {
+        const plan = planWanJobRecovery(jobs, projectId, currentProject.scenes);
+        if (plan.resumable.length || plan.completed.length) {
           setWanBusy(true);
           setWanProgress('Gespeicherte Wan-Aufträge werden nach dem erneuten Öffnen fortgesetzt...');
-          for (const job of resumable) {
-            if (!active) return;
-            const scene = sceneById.get(job.sceneId ?? '');
-            if (!scene) continue;
-            await waitForWanJob(job.id, scene, () => active);
-          }
-          if (active) setWanBusy(false);
         }
-        for (const job of latestCompletedByScene.values()) {
-          if (!active) return;
-          const scene = sceneById.get(job.sceneId ?? '');
-          if (!scene || scene.videoUrl) continue;
-          await restoreWanJobVideo(job.id, scene, () => active);
+        for (const job of plan.resumable) {
+          if (!stillCurrent()) return;
+          const scene = matchWanJobScene(job, projectId, currentProject.scenes);
+          if (scene) await waitForWanJob(job, scene, stillCurrent);
+        }
+        for (const job of plan.completed) {
+          if (!stillCurrent()) return;
+          const scene = matchWanJobScene(job, projectId, activeProjectRef.current?.scenes ?? []);
+          if (scene && !scene.videoUrl) await restoreWanJobVideo(job, scene, stillCurrent);
+        }
+        if (stillCurrent() && plan.ambiguousSceneIds.length) {
+          setWanProgress('Mehrere Wan-Takes für dieselbe Szene gefunden. Bitte den gewünschten Take in der Auftragshistorie auswählen; keine automatische Ersetzung.');
         }
       } catch (restoreError) {
-        if (active) setWanProgress(restoreError instanceof Error
+        if (stillCurrent()) setWanProgress(restoreError instanceof Error
           ? `Gespeicherte Wan-Aufträge konnten nicht vollständig wiederhergestellt werden: ${restoreError.message}`
           : 'Gespeicherte Wan-Aufträge konnten nicht vollständig wiederhergestellt werden.');
       } finally {
-        if (active) setWanBusy(false);
+        if (stillCurrent()) setWanBusy(false);
       }
     })();
     return () => { active = false; };
   }, [currentProject?.id]);
 
 
+  const visibleVideoHistory = videoHistory.filter(asset => asset.projectId === currentProject?.id);
+  const visibleWanJobs = wanJobHistory.filter(job => job.projectId === currentProject?.id);
   const projectAudioAssets = (currentProject?.assets ?? []).filter(
     (a) => a.type === 'music' || a.type === 'audio'
   );
@@ -1598,14 +1614,14 @@ export function VideoStudioView({ projects, activeProjectId, montageOpenRequest,
                 <h3 className="text-sm font-semibold text-white">ZERO Clip-Historie</h3>
                 <p className="text-[11px] text-slate-400">Dauerhaft in PostgreSQL gespeichert · keine automatische Löschung · max. 100 MB pro Clip / 500 MB pro Projekt</p>
               </div>
-              <span className="text-xs font-mono text-slate-300">{videoHistoryLoaded ? videoHistory.length : '–'}/{videoHistoryLimit}</span>
+              <span className="text-xs font-mono text-slate-300">{videoHistoryLoaded ? visibleVideoHistory.length : '–'}/{videoHistoryLimit}</span>
             </div>
             {videoHistoryError && <p className="text-xs text-amber-300">{videoHistoryError}</p>}
             {!videoHistoryLoaded && !videoHistoryError && <p role="status" className="text-xs text-slate-400">Clip-Historie wird geladen …</p>}
-            {videoHistoryLoaded && !videoHistory.length && !videoHistoryError && (
+            {videoHistoryLoaded && !visibleVideoHistory.length && !videoHistoryError && (
               <p className="text-xs text-slate-500">Noch keine Clips in der ZERO-Projektablage.</p>
             )}
-            {videoHistory.map((asset) => {
+            {visibleVideoHistory.map((asset) => {
               const scene = currentProject?.scenes.find((item) => item.id === asset.sceneId);
               return (
                 <div key={asset.id} className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 rounded-xl bg-[#090B10] border border-white/[0.06] p-3">
@@ -1633,11 +1649,11 @@ export function VideoStudioView({ projects, activeProjectId, montageOpenRequest,
                 <h3 className="text-sm font-semibold text-white">Wan-Auftragshistorie</h3>
                 <p className="text-[11px] text-slate-400">Gespeicherte GPU-Aufträge · abgeschlossene Jobs lassen sich erneut in die ZERO-Projektablage übernehmen</p>
               </div>
-              <span className="text-xs font-mono text-slate-300">{wanJobHistory.length}</span>
+              <span className="text-xs font-mono text-slate-300">{visibleWanJobs.length}</span>
             </div>
-            {!wanJobHistory.length && <p className="text-xs text-slate-500">Keine Wan-Aufträge für dieses Projekt gespeichert.</p>}
-            {wanJobHistory.map((job) => {
-              const scene = currentProject?.scenes.find((item) => item.id === job.sceneId);
+            {!visibleWanJobs.length && <p className="text-xs text-slate-500">Keine Wan-Aufträge für dieses Projekt gespeichert.</p>}
+            {visibleWanJobs.map((job) => {
+              const scene = matchWanJobScene(job, currentProject?.id, currentProject?.scenes ?? []);
               const statusLabel = job.status === 'queued' ? 'Wartet' : job.status === 'running' ? 'Läuft' : job.status === 'cancel_requested' ? 'Abbruch angefordert' : job.status === 'cancelled' ? 'Abgebrochen' : job.status === 'succeeded' ? 'Abgeschlossen' : 'Fehlgeschlagen';
               return (
                 <div key={job.id} className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 rounded-xl bg-[#090B10] border border-white/[0.06] p-3">
@@ -1648,16 +1664,19 @@ export function VideoStudioView({ projects, activeProjectId, montageOpenRequest,
                     {(job.status === 'cancelled' || job.status === 'cancel_requested') && job.cancelReason && <p className="text-[10px] text-slate-400">{job.cancelReason}</p>}
                   </div>
                   {(job.status === 'queued' || job.status === 'running') && (
-                    <button type="button" disabled={cancellingWanJobId === job.id} onClick={() => void cancelWanJob(job.id).catch((cancelError) => setVideoHistoryError(cancelError instanceof Error ? cancelError.message : 'Wan-Abbruch fehlgeschlagen.'))} className="min-h-[36px] px-3 rounded-lg bg-rose-500/10 text-rose-300 text-[11px] disabled:opacity-50">
+                    <button type="button" disabled={cancellingWanJobId === job.id} onClick={() => void cancelWanJob(job)} className="min-h-[36px] px-3 rounded-lg bg-rose-500/10 text-rose-300 text-[11px] disabled:opacity-50">
                       {cancellingWanJobId === job.id ? 'Abbruch läuft…' : 'Auftrag abbrechen'}
                     </button>
                   )}
                   {job.status === 'succeeded' && scene && (
                     <button type="button" disabled={wanBusy} onClick={() => {
                       setWanBusy(true);
-                      void restoreWanJobVideo(job.id, scene)
-                        .catch((restoreError) => setVideoHistoryError(restoreError instanceof Error ? restoreError.message : 'Wan-Clip konnte nicht archiviert werden.'))
-                        .finally(() => setWanBusy(false));
+                      const projectId = currentProject?.id;
+                      const generation = activeProjectGenerationRef.current;
+                      if (!projectId) { setWanBusy(false); return; }
+                      void restoreWanJobVideo(job, scene)
+                        .catch((restoreError) => { if (ownsProjectOperation(projectId, generation)) setVideoHistoryError(restoreError instanceof Error ? restoreError.message : 'Wan-Clip konnte nicht archiviert werden.'); })
+                        .finally(() => { if (ownsProjectOperation(projectId, generation)) setWanBusy(false); });
                     }} className="min-h-[36px] px-3 rounded-lg bg-violet-500/15 text-violet-200 text-[11px] disabled:opacity-50">
                       Clip wiederherstellen
                     </button>

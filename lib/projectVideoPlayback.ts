@@ -23,18 +23,24 @@ export function saveProjectVideoPlaybackSnapshot(
 ): void {
   if (!snapshot.projectId || !snapshot.assetId || !snapshot.sceneId ||
       !Number.isFinite(snapshot.currentTime) || snapshot.currentTime < 0) return;
-  storage.setItem(PROJECT_VIDEO_PLAYBACK_SNAPSHOT_KEY, JSON.stringify({
-    ...snapshot, currentTime: Math.min(snapshot.currentTime, 24 * 60 * 60), savedAt: now,
-  } satisfies ProjectVideoPlaybackSnapshot));
+  // This is a playback observation, not an archive or retry authorization.
+  // Storage may become unavailable after Safari has already started playback.
+  try {
+    storage.setItem(PROJECT_VIDEO_PLAYBACK_SNAPSHOT_KEY, JSON.stringify({
+      ...snapshot, currentTime: Math.min(snapshot.currentTime, 24 * 60 * 60), savedAt: now,
+    } satisfies ProjectVideoPlaybackSnapshot));
+  } catch { /* Playback and its in-memory position remain available. */ }
 }
 
 export function readProjectVideoPlaybackSnapshot(
   storage: ProjectVideoSnapshotStorage,
   now = Date.now(),
 ): ProjectVideoPlaybackSnapshot | null {
+  let raw: string | null;
+  try { raw = storage.getItem(PROJECT_VIDEO_PLAYBACK_SNAPSHOT_KEY); }
+  catch { return null; } // Do not erase a marker that could not be read.
+  if (!raw) return null;
   try {
-    const raw = storage.getItem(PROJECT_VIDEO_PLAYBACK_SNAPSHOT_KEY);
-    if (!raw) return null;
     const value = JSON.parse(raw) as Partial<ProjectVideoPlaybackSnapshot>;
     if (typeof value.projectId !== 'string' || !value.projectId ||
         typeof value.assetId !== 'string' || !value.assetId ||
@@ -42,12 +48,12 @@ export function readProjectVideoPlaybackSnapshot(
         typeof value.currentTime !== 'number' || !Number.isFinite(value.currentTime) || value.currentTime < 0 ||
         typeof value.shouldPlay !== 'boolean' || typeof value.savedAt !== 'number' ||
         !Number.isFinite(value.savedAt) || value.savedAt > now || now - value.savedAt > MAX_SNAPSHOT_AGE_MS) {
-      storage.removeItem(PROJECT_VIDEO_PLAYBACK_SNAPSHOT_KEY);
+      clearProjectVideoPlaybackSnapshot(storage);
       return null;
     }
     return value as ProjectVideoPlaybackSnapshot;
   } catch {
-    storage.removeItem(PROJECT_VIDEO_PLAYBACK_SNAPSHOT_KEY);
+    clearProjectVideoPlaybackSnapshot(storage);
     return null;
   }
 }
@@ -62,7 +68,8 @@ export function persistProjectVideoPlaybackOnUnmount(storage: ProjectVideoSnapsh
 }
 
 export function clearProjectVideoPlaybackSnapshot(storage: ProjectVideoSnapshotStorage): void {
-  storage.removeItem(PROJECT_VIDEO_PLAYBACK_SNAPSHOT_KEY);
+  try { storage.removeItem(PROJECT_VIDEO_PLAYBACK_SNAPSHOT_KEY); }
+  catch { /* A denied advisory marker must not interrupt clip cleanup. */ }
 }
 
 export function shouldOpenVideoStudioForPlaybackSnapshot(

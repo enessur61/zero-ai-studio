@@ -31,6 +31,10 @@ export function isValidWanJobId(value: unknown): value is string {
 }
 const STATUS_SET = new Set<string>(WAN_JOB_STATUSES);
 
+function scopeId(value: unknown): string | null {
+  return typeof value === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(value) ? value : null;
+}
+
 function optionalString(value: unknown, maxLength: number): string | null {
   return typeof value === 'string' && value.length > 0 ? value.slice(0, maxLength) : null;
 }
@@ -57,8 +61,8 @@ export function normalizeWanJobList(value: unknown, limit = 50): WanJobListItem[
       finishedAt: optionalString(job.finished_at, 64),
       durationSec: duration,
       engine: optionalString(job.engine, 80) ?? 'Wan 2.1',
-      projectId: optionalString(job.project_id, 128),
-      sceneId: optionalString(job.scene_id, 128),
+      projectId: scopeId(job.project_id),
+      sceneId: scopeId(job.scene_id),
       error: optionalString(job.error, 500),
       cancelReason: optionalString(job.cancel_reason, 300),
     });
@@ -96,6 +100,7 @@ export async function loadWanJobList(
   init: RequestInit,
   limit = 50,
 ): Promise<WanJobListLoadResult> {
+  const projectId = url.searchParams.get('project_id');
   let response: Response;
   try {
     response = await fetcher(url, init);
@@ -107,5 +112,36 @@ export async function loadWanJobList(
       !Array.isArray((payload as Record<string, unknown>).jobs)) {
     return { kind: 'invalid' };
   }
-  return { kind: 'ok', jobs: normalizeWanJobList((payload as { jobs: unknown[] }).jobs, limit) };
+  const jobs = normalizeWanJobList((payload as { jobs: unknown[] }).jobs, limit);
+  // The worker query parameter is not a proof of the returned scope. Reject a
+  // contradictory list before the proxy exposes it or settles reservations.
+  if (projectId !== null && (!projectId || jobs.some(job => job.projectId !== projectId))) {
+    return { kind: 'invalid' };
+  }
+  return { kind: 'ok', jobs };
+}
+
+/** Never automatically replace one take with another from a stale list. If
+ * multiple recoverable jobs identify the same scene, the existing explicit
+ * history selection remains available instead of guessing the intended take. */
+export function planWanJobRecovery<T extends { id: string; videoUrl?: string }>(
+  jobs: readonly WanJobListItem[], projectId: string, scenes: readonly T[],
+): { resumable: WanJobListItem[]; completed: WanJobListItem[]; ambiguousSceneIds: string[] } {
+  const candidates = new Map<string, WanJobListItem[]>();
+  const resumable: WanJobListItem[] = [], completed: WanJobListItem[] = [], ambiguousSceneIds: string[] = [];
+  for (const job of jobs) {
+    const scene = matchWanJobScene(job, projectId, scenes);
+    if (!scene || !['queued', 'running', 'cancel_requested', 'succeeded'].includes(job.status)) continue;
+    const group = candidates.get(scene.id) ?? [];
+    group.push(job);
+    candidates.set(scene.id, group);
+  }
+  for (const [sceneId, group] of candidates) {
+    if (group.length !== 1) { ambiguousSceneIds.push(sceneId); continue; }
+    const job = group[0];
+    if (job.status === 'succeeded') {
+      if (!scenes.find(scene => scene.id === sceneId)?.videoUrl) completed.push(job);
+    } else resumable.push(job);
+  }
+  return { resumable, completed, ambiguousSceneIds };
 }

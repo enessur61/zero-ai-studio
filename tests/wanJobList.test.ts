@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { isValidWanJobId, loadWanJobList, matchWanJobScene, normalizeWanJobList, normalizeWanJobStatus, WAN_JOB_STATUSES } from '../server/wanJobList.ts';
+import { test } from 'node:test';
+import { isValidWanJobId, loadWanJobList, matchWanJobScene, normalizeWanJobList, normalizeWanJobStatus, planWanJobRecovery, WAN_JOB_STATUSES } from '../server/wanJobList.ts';
 
 const ids = [
   '00000000-0000-4000-8000-000000000001',
@@ -103,3 +104,54 @@ assert.equal(isValidWanJobId('00000000-0000-9000-8000-000000000001'), false, 'un
 assert.equal(isValidWanJobId('00000000-0000-4000-8000-000000000001-extra'), false);
 assert.equal(isValidWanJobId(null), false);
 assert.equal(isValidWanJobId(123), false);
+
+const scopedUrl = new URL('https://worker.example/jobs?project_id=project-1');
+const workerReply = (jobs: unknown[]) => async () => new Response(JSON.stringify({jobs}), {status:200});
+test('a scoped worker list must not expose or settle another project job', async () => {
+  const response = await loadWanJobList(workerReply([source[0], {...source[1], project_id:'project-2'}]), scopedUrl, {});
+  assert.equal(response.kind, 'invalid');
+});
+test('a scoped worker list rejects a valid job with missing project identity', async () => {
+  const response = await loadWanJobList(workerReply([{...source[0], project_id:null}]), scopedUrl, {});
+  assert.equal(response.kind, 'invalid');
+});
+test('a scoped worker list still accepts exact project jobs and an empty list', async () => {
+  const response = await loadWanJobList(workerReply([source[0]]), scopedUrl, {});
+  assert.equal(response.kind, 'ok');
+  if (response.kind === 'ok') assert.equal(response.jobs[0].projectId, 'project-1');
+  assert.deepEqual(await loadWanJobList(workerReply([]), scopedUrl, {}), {kind:'ok', jobs:[]});
+});
+
+const sceneForRecovery = {id:'scene-1'};
+const normalizedForRecovery = normalizeWanJobList(source);
+test('auto recovery never replaces a resumed take with another completed take', () => {
+  const pending = normalizedForRecovery.find(job => job.status === 'running')!;
+  const complete = normalizedForRecovery.find(job => job.status === 'succeeded')!;
+  for (const jobs of [[pending, complete], [complete, pending], [complete, {...complete, id: ids[0]}]]) {
+    assert.deepEqual(planWanJobRecovery(jobs,'project-1',[sceneForRecovery]), {resumable:[], completed:[], ambiguousSceneIds:['scene-1']});
+  }
+});
+test('auto recovery preserves a unique confirmed job and ignores foreign or missing scenes', () => {
+  const complete = normalizedForRecovery.find(job => job.status === 'succeeded')!;
+  const foreign = {...complete,id:ids[0],projectId:'another-project'};
+  const orphan = {...complete,id:ids[1],sceneId:'missing'};
+  const failed = normalizedForRecovery.find(job => job.status === 'failed')!;
+  assert.deepEqual(planWanJobRecovery([complete,foreign,orphan,failed],'project-1',[sceneForRecovery]), {resumable:[],completed:[complete],ambiguousSceneIds:[]});
+  const pending = normalizedForRecovery.find(job => job.status === 'queued')!;
+  assert.deepEqual(planWanJobRecovery([pending,failed],'project-1',[sceneForRecovery]), {resumable:[pending],completed:[],ambiguousSceneIds:[]});
+});
+test('a completed historical Wan take does not auto replace a scene with an existing video', () => {
+  const complete = normalizedForRecovery.find(job => job.status === 'succeeded')!;
+  assert.deepEqual(planWanJobRecovery([complete],'project-1',[{...sceneForRecovery,videoUrl:'existing'}]), {resumable:[],completed:[],ambiguousSceneIds:[]});
+});
+
+test('oversized worker project and scene IDs cannot alias a different valid scope by truncation', async () => {
+  const exact = 'p'.repeat(128);
+  const exactScene = 's'.repeat(128);
+  const longProject = {...source[0],project_id:exact+'x',scene_id:exactScene};
+  const longScene = {...source[0],project_id:exact,scene_id:exactScene+'x'};
+  const response = await loadWanJobList(workerReply([longProject]),new URL('https://worker.example/jobs?project_id='+exact),{});
+  assert.equal(response.kind,'invalid');
+  const [job] = normalizeWanJobList([longScene]);
+  assert.equal(matchWanJobScene(job,exact,[{id:exactScene}]),null);
+});
