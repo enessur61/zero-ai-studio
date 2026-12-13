@@ -1,7 +1,12 @@
 import { awaitVideoRead, MAX_VIDEO_EXPORT_BYTES, readVideoBlobRange, throwIfVideoAborted } from './videoValidation.ts';
 import { readDirectorResumeMetadata, sameDirectorExportProject, readSourceClipProvenance, readSourceAudioProvenance, matchesSourceAudioCut, type DirectorResumeMetadata, type SourceClipProvenance, type SourceAudioProvenance } from './directorExportResume.mjs';
 
-const NAME = 'zero-completed-mp4-v1.bin';
+// Preserve the existing Director slot and its automatic-resume contract.
+export type ExportCheckpointSource = 'director' | 'video-studio';
+const CHECKPOINT_NAMES: Record<ExportCheckpointSource, string> = {
+  director: 'zero-completed-mp4-v1.bin',
+  'video-studio': 'zero-video-studio-mp4-v1.bin',
+};
 const BLOCK = 1024 * 1024;
 const MAX_HEADER = 512 * 1024;
 const PREFIX = 36;
@@ -14,12 +19,14 @@ interface ExportCheckpointVideo {
   fullSceneClipsUsed?: boolean; subtitleSrt?: string; mp4Recovery?: ExportRecoveryOptions;
   sourceClipProvenance?: SourceClipProvenance;
   sourceAudioProvenance?: SourceAudioProvenance;
+  mediaWarnings?: string[];
 }
 interface Manifest {
   format: 1; project: ExportProjectIdentity; sizeBytes: number; durationSec: number;
   hasAudioTrack: boolean; fullSceneClipsUsed: boolean; subtitleSrt: string;
   recovery: ExportRecoveryOptions; hashes: string[];
   directorResume?: DirectorResumeMetadata;
+  studioExport?: { warnings: string[] };
   sourceClipProvenance?: SourceClipProvenance;
   sourceAudioProvenance?: SourceAudioProvenance;
 }
@@ -48,13 +55,21 @@ function validRecovery(value: unknown): value is ExportRecoveryOptions {
     typeof r.allowRecorderLeadIn === 'boolean' && typeof r.useVideoPresentationEnd === 'boolean' &&
     (!r.allowRecorderLeadIn || r.useVideoPresentationEnd);
 }
-function validManifest(value: unknown, project: ExportProjectIdentity): value is Manifest {
+function readStudioWarnings(value: unknown): string[] | undefined {
+  if (!Array.isArray(value) || value.length > 480 ||
+      value.some(w => typeof w !== 'string' || w.length > 1500) ||
+      value.reduce((sum, w) => sum + w.length, 0) > 64000) return undefined;
+  return [...value];
+}
+function validManifest(value: unknown, project: ExportProjectIdentity, source: ExportCheckpointSource): value is Manifest {
   if (!value || typeof value !== 'object') return false;
   const m = value as Manifest;
   return m.format === 1 && sameIdentity(m.project, project) && Number.isSafeInteger(m.sizeBytes) &&
     m.sizeBytes > 0 && m.sizeBytes <= MAX_VIDEO_EXPORT_BYTES && Number.isFinite(m.durationSec) &&
     m.durationSec > 0 && m.durationSec <= 1200 && typeof m.hasAudioTrack === 'boolean' &&
     typeof m.fullSceneClipsUsed === 'boolean' && typeof m.subtitleSrt === 'string' && validRecovery(m.recovery) &&
+    (source === 'director' ? m.studioExport === undefined :
+      m.directorResume === undefined && Boolean(readStudioWarnings(m.studioExport?.warnings))) &&
     (m.directorResume === undefined || Boolean(readDirectorResumeMetadata(m.directorResume, m.fullSceneClipsUsed))) &&
     (m.sourceAudioProvenance === undefined || matchesSourceAudioCut(readSourceAudioProvenance(m.sourceAudioProvenance, project.id), readSourceClipProvenance(m.sourceClipProvenance, project.id, m.durationSec), m.hasAudioTrack)) &&
     (m.sourceClipProvenance === undefined || (m.fullSceneClipsUsed && Boolean(readSourceClipProvenance(m.sourceClipProvenance, project.id, m.durationSec)))) &&
@@ -64,10 +79,10 @@ function validManifest(value: unknown, project: ExportProjectIdentity): value is
 
 /** Validate the small manifest before opening any media ranges. A missing or
  * corrupt entry is replaceable. An unreadable entry must not be overwritten. */
-async function readCheckpointManifest(root: CheckpointDirectory, owner: ExportProjectIdentity, signal: AbortSignal, retainSourceProof = false) {
+async function readCheckpointManifest(root: CheckpointDirectory, owner: ExportProjectIdentity, signal: AbortSignal, source: ExportCheckpointSource, retainSourceProof = false) {
   let file: Blob;
   try {
-    const handle = await awaitVideoRead(() => root.getFileHandle(NAME), signal);
+    const handle = await awaitVideoRead(() => root.getFileHandle(CHECKPOINT_NAMES[source]), signal);
     file = await awaitVideoRead(() => handle.getFile(), signal);
   } catch (error) {
     throwIfVideoAborted(signal);
@@ -96,7 +111,7 @@ async function readCheckpointManifest(root: CheckpointDirectory, owner: ExportPr
       throw new StoredAudioProofError('Gespeicherter Tonspur-Nachweis ungültig. Kein automatischer Neuauftrag.');
     }
   }
-  if (!validManifest(manifest, owner) ||
+  if (!validManifest(manifest, owner, source) ||
       (file.size !== mediaOffset + manifest.sizeBytes && !(retainSourceProof && manifest.sourceClipProvenance))) return undefined;
   return { file, manifest, mediaOffset };
 }
@@ -110,15 +125,26 @@ async function chunkHash(blob: Blob, offset: number, signal?: AbortSignal): Prom
   throwIfVideoAborted(signal);
   return Array.from(hash, b => b.toString(16).padStart(2, '0')).join('');
 }
+async function verifyCheckpointBody(checkpoint: { file: Blob; manifest: Manifest; mediaOffset: number }, signal: AbortSignal): Promise<Blob | undefined> {
+  const { file, manifest, mediaOffset } = checkpoint;
+  if (file.size !== mediaOffset + manifest.sizeBytes) return undefined;
+  const blob = file.slice(mediaOffset, file.size, 'video/mp4');
+  for (let i = 0; i < manifest.hashes.length; i++) {
+    if (await chunkHash(blob, i * BLOCK, signal) !== manifest.hashes[i]) return undefined;
+  }
+  throwIfVideoAborted(signal);
+  return blob;
+}
 async function browserDirectory(): Promise<CheckpointDirectory | undefined> {
   const storage = globalThis.navigator?.storage;
   return typeof storage?.getDirectory === 'function' ? storage.getDirectory() : undefined;
 }
 
-/** One origin-private slot, atomic OPFS close, bounded reads, no network/DB.
- * Serialize operations in this tab; logout invalidates queued work immediately.
+/** One bounded origin-private slot per studio, atomic OPFS close, no network/DB.
+ * The legacy Director slot is unchanged. The manual studio slot never grants
+ * automatic Director resume authority. Reads use bounded 1 MiB blocks.
  * Different owners or project versions are never eligible for recovery. */
-export function createVideoExportCheckpointStore(directory = browserDirectory) {
+export function createVideoExportCheckpointStore(directory = browserDirectory, source: ExportCheckpointSource = 'director') {
   let tail: Promise<unknown> = Promise.resolve();
   let epoch = 0;
   let enabled = true;
@@ -140,9 +166,9 @@ export function createVideoExportCheckpointStore(directory = browserDirectory) {
       try {
         const root = await awaitVideoRead(directory, activeRead);
         if (!root) return undefined;
-        const checkpoint = await readCheckpointManifest(root, owner, activeRead, retainSourceProof);
+        const checkpoint = await readCheckpointManifest(root, owner, activeRead, source, retainSourceProof);
         if (!checkpoint) return undefined;
-        const { file, manifest, mediaOffset } = checkpoint;
+        const { manifest } = checkpoint;
         // A corrupt MP4 body cannot erase the separately verified source-cut
         // proof or authorize fallback against a changed archive. Manual reads
         // never expose unverified bytes; only the automatic resume sees this.
@@ -151,15 +177,12 @@ export function createVideoExportCheckpointStore(directory = browserDirectory) {
           return retainSourceProof && manifest.sourceClipProvenance && ticket === epoch
             ? { mediaUnavailable: true, manifest } : undefined;
         };
-        if (file.size !== mediaOffset + manifest.sizeBytes) return unavailable();
-        const blob = file.slice(mediaOffset, file.size, 'video/mp4');
         try {
-          for (let i = 0; i < manifest.hashes.length; i++) {
-            if (await chunkHash(blob, i * BLOCK, activeRead) !== manifest.hashes[i]) return unavailable();
-          }
+          const blob = await verifyCheckpointBody(checkpoint, activeRead);
+          if (!blob) return unavailable();
+          throwIfVideoAborted(activeRead);
+          return ticket === epoch ? { blob, manifest } : undefined;
         } catch { return unavailable(); }
-        throwIfVideoAborted(activeRead);
-        return ticket === epoch ? { blob, manifest } : undefined;
       } catch (error) {
         throwIfVideoAborted(signal);
         if (retainSourceProof && ticket === epoch && error instanceof StoredAudioProofError) throw error;
@@ -176,11 +199,12 @@ export function createVideoExportCheckpointStore(directory = browserDirectory) {
       const owner = identity(project), ticket = epoch;
       const activeRead = signal ? AbortSignal.any([signal, readEpoch.signal]) : readEpoch.signal;
       const directorResume = readDirectorResumeMetadata(resume, video.fullSceneClipsUsed === true);
+      const studioWarnings = source === 'video-studio' ? readStudioWarnings(video.mediaWarnings ?? []) : undefined;
       const sourceClipProvenance = readSourceClipProvenance(video.sourceClipProvenance, project.id, video.durationSec);
       const sourceAudioProvenance = readSourceAudioProvenance(video.sourceAudioProvenance, project.id);
       return queued(async () => {
         throwIfVideoAborted(signal);
-        if (!enabled || ticket !== epoch || !owner || !video.videoDecodeVerified || !video.audioTrackMetadataVerified ||
+        if (!enabled || ticket !== epoch || !owner || (source === 'video-studio' && (resume !== undefined || !studioWarnings)) || !video.videoDecodeVerified || !video.audioTrackMetadataVerified ||
             video.audioPlaybackVerified !== false || video.mimeType !== 'video/mp4' || !(video.blob instanceof Blob) ||
             video.sizeBytes !== video.blob.size || video.sizeBytes <= 0 || video.sizeBytes > MAX_VIDEO_EXPORT_BYTES ||
             !Number.isFinite(video.durationSec) || video.durationSec <= 0 || video.durationSec > 1200 ||
@@ -192,15 +216,15 @@ export function createVideoExportCheckpointStore(directory = browserDirectory) {
           const root = await awaitVideoRead(directory, activeRead);
           if (!root || ticket !== epoch) return false;
           {
-            const previous = await readCheckpointManifest(root, owner, activeRead, true);
+            const previous = await readCheckpointManifest(root, owner, activeRead, source, true);
             // Keep the normal resume target for this revision. Manual exports
             // still retain their validated Blob for the current share/download.
-            if ((!directorResume && previous?.manifest.directorResume) ||
+            if (source === 'director' && ((!directorResume && previous?.manifest.directorResume) ||
                 (!sourceClipProvenance && previous?.manifest.sourceClipProvenance) ||
                 (!sourceAudioProvenance && previous?.manifest.sourceAudioProvenance) ||
                 (sourceAudioProvenance && previous?.manifest.sourceAudioProvenance &&
                   previous.manifest.directorResume?.intent === directorResume?.intent &&
-                  JSON.stringify(readSourceAudioProvenance(previous.manifest.sourceAudioProvenance, owner.id)) !== JSON.stringify(sourceAudioProvenance))) return false;
+                  JSON.stringify(readSourceAudioProvenance(previous.manifest.sourceAudioProvenance, owner.id)) !== JSON.stringify(sourceAudioProvenance)))) return false;
           }
           const hashes: string[] = [];
           for (let offset = 0; offset < video.sizeBytes; offset += BLOCK) hashes.push(await chunkHash(video.blob, offset, activeRead));
@@ -208,14 +232,15 @@ export function createVideoExportCheckpointStore(directory = browserDirectory) {
             hasAudioTrack: video.hasAudioTrack, fullSceneClipsUsed: video.fullSceneClipsUsed === true,
             subtitleSrt: video.subtitleSrt ?? '', recovery: video.mp4Recovery, hashes,
             ...(directorResume ? { directorResume } : {}),
+            ...(studioWarnings ? { studioExport: { warnings: studioWarnings } } : {}),
             ...(sourceClipProvenance ? { sourceClipProvenance } : {}),
             ...(sourceAudioProvenance ? { sourceAudioProvenance } : {}) };
           const header = new TextEncoder().encode(JSON.stringify(manifest));
-          if (header.length > MAX_HEADER || !validManifest(manifest, owner) || ticket !== epoch) return false;
+          if (header.length > MAX_HEADER || !validManifest(manifest, owner, source) || ticket !== epoch) return false;
           const prefix = new Uint8Array(PREFIX); new DataView(prefix.buffer).setUint32(0, header.length);
           prefix.set(new Uint8Array(await awaitVideoRead(() => crypto.subtle.digest('SHA-256', header), activeRead)), 4);
           throwIfVideoAborted(signal);
-          const handle = await root.getFileHandle(NAME, { create: true });
+          const handle = await root.getFileHandle(CHECKPOINT_NAMES[source], { create: true });
           writer = await handle.createWritable({ keepExistingData: false });
           throwIfVideoAborted(signal);
           if (ticket !== epoch) return false;
@@ -227,6 +252,15 @@ export function createVideoExportCheckpointStore(directory = browserDirectory) {
           await writer.close();
           writer = undefined;
           throwIfVideoAborted(signal);
+          if (ticket !== epoch) return false;
+          if (source === 'video-studio') {
+            // A successful close alone is not a readback proof. Confirm the
+            // committed manifest and every media block, without copying the
+            // entire file into memory or replacing the current preview Blob.
+            const committed = await readCheckpointManifest(root, owner, activeRead, source);
+            if (!committed || JSON.stringify(committed.manifest) !== JSON.stringify(manifest) ||
+                !await verifyCheckpointBody(committed, activeRead)) return false;
+          }
           return ticket === epoch;
         } catch {
           throwIfVideoAborted(signal);
@@ -238,7 +272,7 @@ export function createVideoExportCheckpointStore(directory = browserDirectory) {
       return readStored(project, signal, false);
     },
     readForResume(project: ExportProjectIdentity, signal?: AbortSignal): Promise<StoredMp4 | UnavailableStoredMp4 | undefined> {
-      return readStored(project, signal, true);
+      return source === 'director' ? readStored(project, signal, true) : Promise.resolve(undefined);
     },
     enable(): void { enabled = true; },
     disableAndClear(): Promise<void> {
@@ -247,7 +281,7 @@ export function createVideoExportCheckpointStore(directory = browserDirectory) {
       readEpoch.abort();
       readEpoch = new AbortController();
       return queued(async () => {
-        try { await (await directory())?.removeEntry(NAME); } catch { /* missing/evicted/private storage */ }
+        try { await (await directory())?.removeEntry(CHECKPOINT_NAMES[source]); } catch { /* missing/evicted/private storage */ }
       });
     },
   };
@@ -287,4 +321,51 @@ export async function recoverConfirmedMp4<T extends { videoUrl: string }>(projec
   }
 }
 
+/** Both stores share the existing project identity and verification contract.
+ * Only the Director store is ever consulted by automatic production resume. */
 export const videoExportCheckpoint = createVideoExportCheckpointStore();
+export const videoStudioExportCheckpoint = createVideoExportCheckpointStore(browserDirectory, 'video-studio');
+
+export function exportCheckpointFor(source: ExportCheckpointSource) {
+  return source === 'video-studio' ? videoStudioExportCheckpoint : videoExportCheckpoint;
+}
+
+/** Best-effort persistence of an already verified local export. A transient
+ * read/storage failure must not discard the preview or start a render. A
+ * positively identified revision/owner mismatch must not publish the result. */
+export class StudioExportProjectChangedError extends Error {
+  constructor() {
+    super('Filmprojekt wurde während des MP4-Exports verändert. Episode neu öffnen.');
+    this.name = 'StudioExportProjectChangedError';
+  }
+}
+export async function persistConfirmedStudioMp4(project: ExportProjectIdentity, video: ExportCheckpointVideo, io: {
+  confirm(signal?: AbortSignal): Promise<ExportProjectIdentity | undefined>;
+  save(project: ExportProjectIdentity, video: ExportCheckpointVideo, signal?: AbortSignal): Promise<boolean>;
+  isCurrent(): boolean;
+}, signal?: AbortSignal): Promise<boolean> {
+  const owner = identity(project);
+  const checkCurrent = () => {
+    throwIfVideoAborted(signal);
+    if (!io.isCurrent()) throw new DOMException('MP4-Sicherung durch Projekt- oder Schnittwechsel abgebrochen.', 'AbortError');
+  };
+  checkCurrent();
+  if (!owner || !sameDirectorExportProject(owner, project)) return false;
+  const confirmCurrent = async () => {
+    let latest: ExportProjectIdentity | undefined;
+    try { latest = await io.confirm(signal); }
+    catch { checkCurrent(); return false; }
+    checkCurrent();
+    if (!latest || !sameDirectorExportProject(owner, latest)) throw new StudioExportProjectChangedError();
+    return true;
+  };
+  if (!await confirmCurrent()) return false;
+  let saved: boolean;
+  try { saved = await io.save(owner, video, signal); }
+  catch { checkCurrent(); return false; }
+  checkCurrent();
+  // The committed bytes are bound to the old revision even if another device
+  // updated it during the write. Never label that output current without a
+  // fresh confirmation; no destructive cleanup of concurrent OPFS writes.
+  return saved && await confirmCurrent();
+}

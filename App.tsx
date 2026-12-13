@@ -1,7 +1,7 @@
 import { LocalArtifactShelf } from './src/zero/studio/localArtifactShelf.ts';
 import { findMontageResumeProject } from './src/zero/studio/projectMontage.ts';
 import { StudioFusionProvider, LocalArtifactShelfPanel } from './src/zero/workspace/StudioFusion.tsx';
-import { videoExportCheckpoint } from './lib/videoExportCheckpoint.ts';
+import { videoExportCheckpoint, videoStudioExportCheckpoint } from './lib/videoExportCheckpoint.ts';
 import { StudioPane } from './src/zero/workspace/StudioPane.tsx';
 import { createKernelTasks, reduceKernelTasks, KernelSessionEpoch, reportOwnedTask, type TaskSource } from './src/zero/kernel/taskRegistry.ts';
 import { TaskCenter } from './src/zero/workspace/TaskCenter.tsx';
@@ -328,6 +328,7 @@ export default function App() {
       const status = await apiRequest<{ authenticated: boolean }>('/api/auth/status');
       if (!status.authenticated) throw new Error('Anmeldung konnte nicht bestätigt werden.');
       videoExportCheckpoint.enable();
+      videoStudioExportCheckpoint.enable();
       setAuthRequired(false);
       setAuthPassword('');
       await loadAllData(true);
@@ -342,6 +343,7 @@ export default function App() {
     artifactShelfRef.current.close();
     // Block queued checkpoint writes immediately; cleanup is best effort.
     void videoExportCheckpoint.disableAndClear();
+    void videoStudioExportCheckpoint.disableAndClear();
     try {
       await apiRequest('/api/auth/logout', { method: 'POST' });
     } finally {

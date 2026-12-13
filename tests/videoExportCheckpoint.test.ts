@@ -570,3 +570,164 @@ test('shared recovery releases unpublished decoder URLs on changed server revisi
   }
   assert.ok(await store.read(project), 'failed opening preserves saved original');
 });
+
+function studioSlotsFixture() {
+  const director = fixture(), studio = fixture();
+  const files = new Map([
+    ['zero-completed-mp4-v1.bin', director],
+    ['zero-video-studio-mp4-v1.bin', studio],
+  ]);
+  const root = {
+    async getFileHandle(name: string, options?: { create?: boolean }) {
+      assert.ok(files.has(name), 'only the two fixed, bounded slots may be opened');
+      return files.get(name)!.root.getFileHandle(name, options);
+    },
+    async removeEntry(name: string) { assert.ok(files.has(name)); await files.get(name)!.root.removeEntry(); },
+  };
+  const open = async () => root;
+  return { director, studio, root, open };
+}
+
+test('manual studio MP4 survives reload in its own slot without replacing the Director resume target', async () => {
+  const f = studioSlotsFixture();
+  const director = createVideoExportCheckpointStore(f.open);
+  const editor = createVideoExportCheckpointStore(f.open, 'video-studio');
+  assert.equal(await director.save(project, video, undefined, strictResume), true);
+  const original = f.director.file;
+  const warnings = ['Manueller Schnitt: Ton nicht hörgeprüft.'];
+  const pending = editor.save(project, {...alternateVideo, mediaWarnings: warnings});
+  warnings[0] = 'mutated after submission';
+  assert.equal(await pending, true);
+  assert.equal(f.director.file, original);
+  assert.ok(f.studio.file);
+  const reloadedDirector = createVideoExportCheckpointStore(f.open);
+  const reloadedEditor = createVideoExportCheckpointStore(f.open, 'video-studio');
+  assert.deepEqual((await reloadedDirector.readForResume(project))?.manifest.directorResume, strictResume);
+  const stored = await reloadedEditor.read(project);
+  assert.ok(stored);
+  assert.deepEqual(stored.manifest.studioExport?.warnings, ['Manueller Schnitt: Ton nicht hörgeprüft.']);
+  assert.equal(stored.manifest.directorResume, undefined);
+  assert.equal(await stored.blob.text(), await alternateBlob.text());
+  assert.equal(await reloadedEditor.readForResume(project), undefined, 'historical editor output cannot resume Director automatically');
+  for (const foreign of [{...project, ownerId: 'other'}, {...project, version: 4}, {...project, updatedAt: 'later'}, {...project, id: 'other'}]) {
+    assert.equal(await reloadedEditor.read(foreign), undefined);
+  }
+  assert.equal(await reloadedEditor.save(project, video, undefined, strictResume), false, 'manual slot cannot receive a Director resume intent');
+  assert.equal(await reloadedEditor.save(project, {...video, mediaWarnings: ['x'.repeat(1501)]}), false);
+  assert.equal(f.studio.writes, 2);
+});
+
+test('studio success requires an exact committed header and media readback; corrupted output never reports saved', async () => {
+  for (const corruption of ['body', 'header', 'read-error'] as const) {
+    const f = studioSlotsFixture();
+    const director = createVideoExportCheckpointStore(f.open);
+    assert.equal(await director.save(project, video, undefined, strictResume), true);
+    const original = f.director.file;
+    const editor = createVideoExportCheckpointStore(async () => ({...f.root,
+      async getFileHandle(name, options) {
+        const handle = await f.root.getFileHandle(name, options);
+        if (options?.create) return {...handle, async createWritable() {
+          const writer = await handle.createWritable();
+          return {...writer, async close() {
+            await writer.close();
+            if (corruption === 'body') f.studio.file = f.studio.file!.slice(0, -1);
+            if (corruption === 'header') f.studio.file = new Blob([new Uint8Array([0,0,0,0]), f.studio.file!.slice(4)]);
+          }};
+        }};
+        if (corruption === 'read-error') throw new DOMException('temporary failure', 'NotReadableError');
+        return handle;
+      },
+    }), 'video-studio');
+    assert.equal(await editor.save(project, alternateVideo), false, corruption);
+    assert.equal(f.director.file, original);
+    assert.ok(await director.read(project));
+    // The verified in-memory export is unchanged, and an explicit retry can
+    // store these same bytes once storage is usable again.
+    assert.equal(await alternateVideo.blob.text(), 'alternate test payload');
+    const retry = createVideoExportCheckpointStore(f.open, 'video-studio');
+    assert.equal(await retry.save(project, alternateVideo), true);
+    assert.equal(await (await retry.read(project))!.blob.text(), 'alternate test payload');
+  }
+});
+
+test('a file copied between source slots cannot be relabelled as another production; quota errors preserve both committed cuts', async () => {
+  const f = studioSlotsFixture(), director = createVideoExportCheckpointStore(f.open), editor = createVideoExportCheckpointStore(f.open, 'video-studio');
+  assert.equal(await director.save(project, video, undefined, strictResume), true);
+  assert.equal(await editor.save(project, alternateVideo), true);
+  const originalDirector = f.director.file!, originalEditor = f.studio.file!;
+  f.director.file = originalEditor; f.studio.file = originalDirector;
+  assert.equal(await director.read(project), undefined);
+  assert.equal(await editor.read(project), undefined);
+  f.director.file = originalDirector; f.studio.file = originalEditor;
+  f.studio.fail();
+  assert.equal(await editor.save({...project, version: 4}, video), false);
+  assert.equal(f.studio.file, originalEditor);
+  assert.equal(f.director.file, originalDirector);
+  assert.ok(await editor.read(project));
+});
+
+test('logout invalidates pending writes and clears both independent slots before re-login', async () => {
+  const f = studioSlotsFixture(), director = createVideoExportCheckpointStore(f.open), editor = createVideoExportCheckpointStore(f.open, 'video-studio');
+  assert.equal(await director.save(project, video, undefined, strictResume), true);
+  assert.equal(await editor.save(project, alternateVideo), true);
+  const pending = editor.save(project, video);
+  const clear = Promise.all([director.disableAndClear(), editor.disableAndClear()]);
+  assert.equal(await pending, false);
+  await clear;
+  assert.equal(f.director.file, undefined); assert.equal(f.studio.file, undefined);
+  assert.equal(await director.read(project), undefined); assert.equal(await editor.read(project), undefined);
+  assert.equal(await editor.save(project, video), false);
+  director.enable(); editor.enable();
+  assert.equal(await editor.save(project, alternateVideo), true);
+  assert.equal(await director.readForResume(project), undefined);
+});
+
+test('studio persistence checks the fresh identity before writes and retries a verified Blob without rendering', async () => {
+  const { persistConfirmedStudioMp4 } = await import('../lib/videoExportCheckpoint.ts');
+  const f = studioSlotsFixture(), editor = createVideoExportCheckpointStore(f.open, 'video-studio');
+  const calls: string[] = [];
+  const io = { confirm: async () => { calls.push('confirm'); return {...project}; },
+    save: (...args: Parameters<typeof editor.save>) => { calls.push('save'); return editor.save(...args); },
+    isCurrent: () => true };
+  assert.equal(await persistConfirmedStudioMp4(project, alternateVideo, {...io, confirm: async () => { throw Error('temporary connection failure'); }}), false);
+  assert.equal(await persistConfirmedStudioMp4({...project, ownerId: undefined}, alternateVideo, io), false);
+  for (const changed of [{...project, version: 4}, {...project, ownerId: 'other'}, {...project, updatedAt: 'new'}, undefined]) {
+    await assert.rejects(persistConfirmedStudioMp4(project, alternateVideo, {...io, confirm: async () => changed}), /verändert/);
+  }
+  assert.equal(f.studio.writes, 0); assert.deepEqual(calls, []);
+  assert.equal(await persistConfirmedStudioMp4(project, alternateVideo, {...io, save: async () => false}), false);
+  assert.equal(await persistConfirmedStudioMp4(project, alternateVideo, io), true);
+  assert.deepEqual(calls, ['confirm', 'confirm', 'save', 'confirm']);
+  assert.equal(await (await editor.read(project))!.blob.text(), await alternateBlob.text());
+});
+
+test('studio save never publishes success after a late revision switch or cancellation', async () => {
+  const { persistConfirmedStudioMp4 } = await import('../lib/videoExportCheckpoint.ts');
+  for (const stage of ['confirm', 'save', 'abort'] as const) {
+    let current = true, writes = 0;
+    const controller = new AbortController();
+    await assert.rejects(persistConfirmedStudioMp4(project, alternateVideo, {
+      async confirm() { if (stage === 'confirm') current = false; return {...project}; },
+      async save() { writes++; if (stage === 'abort') controller.abort(); else current = false; return true; },
+      isCurrent: () => current,
+    }, controller.signal), {name: 'AbortError'});
+    assert.equal(writes, stage === 'confirm' ? 0 : 1);
+  }
+});
+
+// Another device can change or delete a project while OPFS commits the bytes.
+// A successful write is not authority to mark those historical bytes current.
+test('studio readback must still match the server revision after committing the checkpoint', async () => {
+  const { persistConfirmedStudioMp4, StudioExportProjectChangedError } = await import('../lib/videoExportCheckpoint.ts');
+  for (const changed of [{...project, version: 4}, undefined]) {
+    const f = studioSlotsFixture(), editor = createVideoExportCheckpointStore(f.open, 'video-studio');
+    let confirmed = 0;
+    await assert.rejects(persistConfirmedStudioMp4(project, alternateVideo, {
+      async confirm() { return confirmed++ === 0 ? project : changed; },
+      save: (...args) => editor.save(...args), isCurrent: () => true,
+    }), StudioExportProjectChangedError);
+    assert.equal(confirmed, 2);
+    assert.ok(await editor.read(project), 'historical checkpoint is left intact');
+    assert.equal(await editor.read({...project, version: 4}), undefined);
+  }
+});

@@ -4,9 +4,9 @@ import { captureContinuationFrame } from '../lib/sceneClipContinuity.ts';
 import { prepareDeferredDirectorImages } from '../lib/deferredDirectorImages.ts';
 import { assertAuthoredFilmPlan } from '../lib/authoredScenePlan.ts';
 import { DATA_FILM_EXAMPLE, isDataFilmIdea, parseDataFilmIdea } from '../lib/dataFilm.mjs';
-import { recoverConfirmedMp4, videoExportCheckpoint } from '../lib/videoExportCheckpoint.ts';
+import { recoverConfirmedMp4, exportCheckpointFor, videoExportCheckpoint, type ExportCheckpointSource, type ExportProjectIdentity } from '../lib/videoExportCheckpoint.ts';
 import { confirmSourceAudio } from '../lib/sourceAudioProvenance.ts';
-import { directorResumeIntent, recoverDirectorExport, type SourceClipProvenance, type SourceAudioProvenance } from '../lib/directorExportResume.mjs';
+import { directorResumeIntent, recoverDirectorExport, sameDirectorExportProject, type SourceClipProvenance, type SourceAudioProvenance } from '../lib/directorExportResume.mjs';
 import { createLazyReadinessCheck } from '../src/zero/core/lazyReadiness.ts';
 import { prepareDirectorClipIdentity, locateDirectorCutIdentity, resolveDirectorPendingCut, unreferencedDirectorCutInputs, directorPerformanceContext, assertDirectorArchiveMiss, type DirectorReferenceOrigin } from '../src/zero/memory/clipPromptIdentity.ts';
 import { checkDirectorRenderPrerequisites } from '../src/zero/evolution/exportReadiness.ts';
@@ -238,6 +238,7 @@ export function FilmDirectorView({
   const [productionWarnings, setProductionWarnings] = useState<string[]>([]);
   const [productionVideo, setProductionVideo] = useState<VideoRenderResult | null>(null);
   const [productionVideoProjectId, setProductionVideoProjectId] = useState('');
+  const [historicalExportIdentity, setHistoricalExportIdentity] = useState<ExportProjectIdentity | null>(null);
   const videoShareGateRef = useRef(new VideoShareOperationGate<VideoRenderResult>());
   const [videoShareInProgress, setVideoShareInProgress] = useState(false);
   const [productionExportMessage, setProductionExportMessage] = useState('');
@@ -363,6 +364,7 @@ export function FilmDirectorView({
   const activeProject = projects.find((p) => p.id === activeProjectId) ?? projects[0];
   const recoveryProjectRef = useRef(activeProject);
   recoveryProjectRef.current = activeProject;
+  const historicalExportCurrent = !historicalExportIdentity || sameDirectorExportProject(historicalExportIdentity, activeProject);
   const activePause = pausedProduction?.projectId === activeProject?.id ? pausedProduction : null;
   useGoalHandoff(goalHandoff, setIdea, !directing && !productionAbortControllerRef.current && !openProjectRequest);
   useImperativeHandle(workspaceFilmStartRef, () => startWorkspaceFilm);
@@ -381,24 +383,26 @@ export function FilmDirectorView({
     else if (savingRoleTake || savingGeminiVoice) onTaskChange({ state: 'running', label: savingRoleTake ? 'Rollenaufnahme wird verarbeitet und zugeordnet' : 'Rollenstimme wird gespeichert', percent: 0 });
     else if (workspaceRun && error) onTaskChange({ state: 'interrupted', label: error, percent: productionProgress.percent, projectId: workspaceProjectId || undefined, checkpoint, history: appendFilmProgress(productionEvents, { percent: productionProgress.percent, label: error, stage: 'interrupted' }) });
     else if (activePause) onTaskChange({ state: 'interrupted', label: activePause.message, percent: productionProgress.percent, projectId: activePause.projectId, checkpoint, history: appendFilmProgress(productionEvents, { percent: productionProgress.percent, label: activePause.message, stage: 'interrupted' }) });
-    else if (productionVideo) onTaskChange({ state: 'ready', label: 'MP4 in Film Director speichern / teilen', percent: 100, projectId: productionVideoProjectId, checkpoint, history: productionEvents });
+    else if (productionVideo && historicalExportCurrent) onTaskChange({ state: 'ready', label: 'MP4 in Film Director speichern / teilen', percent: 100, projectId: productionVideoProjectId, checkpoint, history: productionEvents });
     else onTaskChange(null);
-  }, [onTaskChange, directing, savingRoleTake, savingGeminiVoice, productionProgress, productionEvents, workspaceRun, workspaceProjectId, error, activePause, productionVideo, productionVideoProjectId, activeProject?.id, activeProject?.ownerId]);
+  }, [onTaskChange, directing, savingRoleTake, savingGeminiVoice, productionProgress, productionEvents, workspaceRun, workspaceProjectId, error, activePause, productionVideo, productionVideoProjectId, historicalExportCurrent, activeProject?.id, activeProject?.ownerId]);
   const canResumeEpisode = activeProject && (activeProject.directorMode === 'ltx-full' ||
     (activeProject.directorMode === 'storyboard' && ['Konzept', 'In Produktion'].includes(activeProject.status)) || Boolean(activePause));
-  videoShareGateRef.current.updateCurrent(productionVideo, productionVideoProjectId, activeProject?.id ?? '');
+  videoShareGateRef.current.updateCurrent(historicalExportCurrent ? productionVideo : null, productionVideoProjectId, activeProject?.id ?? '');
 
   // A rendered episode can retain a large 20-minute Blob. Release it when the
   // user switches to another project instead of keeping the hidden export in
   // React state and consuming iPhone memory.
   useEffect(() => {
-    if (productionVideo && productionVideoProjectId !== activeProject?.id) {
+    if (productionVideo && (productionVideoProjectId !== activeProject?.id || !historicalExportCurrent)) {
       setProductionVideo(null);
+      setHistoricalExportIdentity(null);
       setProductionVideoProjectId('');
       setProductionExportMessage('');
       setDownloadFallbackAvailable(false);
+      if (!historicalExportCurrent) setProductionWarnings([]);
     }
-  }, [activeProject?.id, productionVideo, productionVideoProjectId]);
+  }, [activeProject?.id, productionVideo, productionVideoProjectId, historicalExportCurrent]);
 
   useEffect(() => {
     let cancelled = false;
@@ -616,7 +620,7 @@ export function FilmDirectorView({
   function editKnowledge(item: CharacterKnowledge) { setKnowledgeDraft({ id: item.id, characterId: item.characterId, fact: item.fact, learnedAt: localDateValue(item.learnedAt), factType: item.factType || 'fact', subjectCharacterId: item.subjectCharacterId || '', canonicalValue: item.canonicalValue || '', sourceEventId: item.sourceEventId || '' }); }
   function editEvent(item: ContinuityEvent) { setEventDraft({ id: item.id, title: item.title, description: item.description, occurredAt: localDateValue(item.occurredAt), kind: item.kind || 'fact', subjectCharacterId: item.subjectCharacterId || '', canonicalValue: item.canonicalValue || '', timeMode: item.timeMode || 'present', characterIds: item.characterIds || [] }); }
 
-  async function recoverCompletedMp4() {
+  async function recoverCompletedMp4(source: ExportCheckpointSource) {
     const project = activeProject;
     if (!project?.ownerId || productionAbortControllerRef.current || savingRoleTakeRef.current || savingGeminiVoice || isVideoShareLeaseActive()) return;
     const identity = {id: project.id, ownerId: project.ownerId, version: project.version, updatedAt: project.updatedAt};
@@ -636,7 +640,7 @@ export function FilmDirectorView({
     setProductionProgress({ percent: 5, label: 'ZERO prüft die lokale MP4-Sicherung …', stage: 'preflight' });
     try {
       const restored = await recoverConfirmedMp4(identity, {
-        read: (project, signal) => videoExportCheckpoint.read(project, signal),
+        read: (project, signal) => exportCheckpointFor(source).read(project, signal),
         restore: (stored, signal) => {
           setProductionProgress({ percent: 80, label: 'ZERO prüft MP4-Spuren und Browser-Decodierung …' });
           return restoreTimelineVideo(stored, signal);
@@ -648,15 +652,17 @@ export function FilmDirectorView({
       recovered = restored.video;
       if (!current()) return;
       const stored = restored;
+      setHistoricalExportIdentity(identity);
       setProductionVideo(recovered);
-      setProductionWarnings([...(stored.manifest.directorResume?.warnings ?? ['Ältere oder alternative MP4-Sicherung: frühere Produktionswarnungen sind nicht vollständig gespeichert.']),
+      setProductionWarnings([...(stored.manifest.studioExport?.warnings ?? stored.manifest.directorResume?.warnings ?? ['Ältere oder alternative MP4-Sicherung: frühere Produktionswarnungen sind nicht vollständig gespeichert.']),
+        ...(source === 'video-studio' ? ['Historischer manueller Video-Studio-Schnitt. Keine Bestätigung eines abgeschlossenen Director-Produktionsauftrags.'] : []),
         ...(stored.manifest.fullSceneClipsUsed ? [stored.manifest.sourceClipProvenance
           ? `Historische MP4 mit ${stored.manifest.sourceClipProvenance.clips.length} gespeicherten Quellclip-Prüfsummen; heutige Quellclips wurden nicht erneut geprüft.`
           : 'Historische MP4 ohne gespeicherte Quellclip-Prüfsummen.'] : []),
         ...(stored.manifest.sourceAudioProvenance ? ['Historische Sprach- und Musik-Prüfsummen vorhanden; heutige Audioquellen wurden nicht erneut geprüft.'] : [])]);
       setProductionVideoProjectId(project.id);
       setDownloadFallbackAvailable(false);
-      setPausedProduction(previous => previous?.projectId === project.id ? null : previous);
+      if (source === 'director') setPausedProduction(previous => previous?.projectId === project.id ? null : previous);
       setProductionExportMessage('Lokale MP4-Sicherung erneut geprüft. Kein neuer KI-Auftrag oder Filmexport.');
       setProductionProgress({ percent: 100, label: 'Gespeicherte MP4 wiederhergestellt' });
       published = true;
@@ -809,6 +815,7 @@ export function FilmDirectorView({
       // Clearing the visible preview releases only its media URL; the share gate
       // retains the original render/Blob until navigator.share settles.
       setProductionVideo(null);
+      setHistoricalExportIdentity(null);
       setProductionVideoProjectId('');
     };
     if (!mayRecoverCompleted && !renderPrerequisiteError) clearProductionPreview();
@@ -897,6 +904,7 @@ export function FilmDirectorView({
             if(restored){
               if(!isCurrentProduction()||signal.aborted){URL.revokeObjectURL(restored.video.videoUrl);signal.throwIfAborted();return;}
               setDownloadFallbackAvailable(false);
+              setHistoricalExportIdentity(null);
               setProductionVideo(restored.video);
               setProductionWarnings([...restored.warnings, ...(strictClipRun && !restored.sourceClipProvenance
                 ? ['Ältere MP4 ohne gespeicherte Quellclip-Prüfsummen; nur die fertige Datei wurde erneut geprüft.'] : []), ...(strictClipRun && !restored.sourceAudioProvenance
@@ -1918,6 +1926,7 @@ export function FilmDirectorView({
       if (isCurrentProduction() && !abortController.signal.aborted) {
         setProductionWarnings([...new Set([...directorRunWarnings,...result.warnings,...(!checkpointSaved ? ['Dieser Export wurde nicht im privaten Browserspeicher gesichert. Bitte die fertige Datei jetzt speichern oder teilen.'] : [])])]);
         setDownloadFallbackAvailable(false);
+        setHistoricalExportIdentity(null);
         setProductionVideo(result.video);
         setProductionProgress({ percent: 100, label: checkpointSaved ? 'MP4 geprüft und lokal gesichert' : 'MP4 geprüft · nur aktuelle Vorschau', stage: 'complete' });
         setProductionExportMessage(checkpointSaved ? 'Letzte geprüfte MP4 im privaten Browserspeicher gesichert. Nach Neustart kann sie für dieselbe Projektversion erneut geprüft werden.' : '');
@@ -2439,10 +2448,16 @@ export function FilmDirectorView({
             </button>
           )}
           {activeProject?.ownerId && !productionVideo && (
-            <button type="button" disabled={directing || videoShareInProgress} onClick={() => void recoverCompletedMp4()}
-              className="w-full min-h-[44px] rounded-xl border border-emerald-400/40 px-4 text-sm text-emerald-200 disabled:opacity-50">
-              Letzte lokale MP4-Sicherung wiederherstellen (ohne neue Produktion)
-            </button>
+            <>
+              <button type="button" disabled={directing || videoShareInProgress} onClick={() => void recoverCompletedMp4('director')}
+                className="w-full min-h-[44px] rounded-xl border border-emerald-400/40 px-4 text-sm text-emerald-200 disabled:opacity-50">
+                Letzte Director-MP4 wiederherstellen (ohne neue Produktion)
+              </button>
+              <button type="button" disabled={directing || videoShareInProgress} onClick={() => void recoverCompletedMp4('video-studio')}
+                className="w-full min-h-[44px] rounded-xl border border-white/[0.12] px-4 text-sm text-slate-200 disabled:opacity-50">
+                Video-Studio-MP4 öffnen (historischer Schnitt)
+              </button>
+            </>
           )}
           {canResumeEpisode && !activePause && (
             <button type="button" disabled={directing} onClick={() => void produceFilm(activeProject.id)}
@@ -2511,7 +2526,7 @@ export function FilmDirectorView({
 
         {/* Active Production Breakdown */}
         <div className="lg:col-span-7 space-y-4">
-          {productionVideo && productionVideoProjectId === activeProject?.id && (
+          {productionVideo && historicalExportCurrent && productionVideoProjectId === activeProject?.id && (
             <div className="space-y-3 rounded-2xl border border-emerald-400/20 bg-[#11151E] p-4">
               <div>
                 <h2 className="text-sm font-semibold text-white">{productionVideo.fullSceneClipsUsed ? 'ZERO – Export mit vollständiger Szenenclip-Abdeckung' : 'ZERO – Bild-/Storyboard-Export bereit'}</h2>
