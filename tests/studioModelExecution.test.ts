@@ -1,11 +1,12 @@
 import { createHash } from 'node:crypto';
 import { readStudioCloudflareJournal, studioCloudflareJournalIdentity, readStudioGeminiSpeechJournal, studioGeminiSpeechJournalIdentity } from '../server/studioModelJournal.ts';
-import { adoptStudioDeliveryImage, adoptStudioDeliveryAudio } from '../server/studioDeliveryAsset.ts';
+import { adoptStudioDeliveryImage, adoptStudioDeliveryAudio, commitStudioDeliveryMedia, readArchivedStudioSceneImage } from '../server/studioDeliveryAsset.ts';
 import { test } from 'node:test';
+import { assignMatchingProjectMedia } from '../lib/productionMedia.ts';
 import assert from 'node:assert/strict';
 import type { AutomationRun, BudgetGuardState, ModelDefinition, StudioProject } from '../src/types/zero.ts';
-import { encodeStudioModelCommand, readStudioModelCommand, readStudioModelResult } from '../src/zero/studio/projectModelCommand.ts';
-import { modelJobInput, makeModelClaim, presentModelJob, verifiedModelArtifact } from '../src/zero/kernel/projectModelJob.ts';
+import { encodeStudioModelCommand, readStudioModelCommand, readStudioModelResult, preparePersistentStudioOrder, readPersistentStudioOrderAck } from '../src/zero/studio/projectModelCommand.ts';
+import { modelJobInput, makeModelClaim, presentModelJob, verifiedModelArtifact, readModelMediaArchive } from '../src/zero/kernel/projectModelJob.ts';
 import { executePersistentStudioModel, reconcilePersistentStudioModel, StudioModelDispatchBlocked } from '../server/studioModelExecution.ts';
 import { createStudioModelAdapters, STUDIO_MODEL_SYSTEM_PROMPT } from '../server/studioModelAdapters.ts';
 import { appendAutomationRun, advanceProjectReview, listStudioWorkspaceTasks, listVerifiedStudioDeliveries, verifiedStudioDelivery, controlStudioWorkspaceTask, prepareProjectReview } from '../src/zero/kernel/projectReviewScheduler.ts';
@@ -397,4 +398,153 @@ test('explicit film role delivery is reusable by Director without synthesis; mis
   assert.equal((await adoptStudioDeliveryAudio({...state,projects:[project,{...target,assets:[{...accepted.asset,url:'data:audio/wav;base64,AAAA'}]}]},'owner',run.id,body,'bad',now)).status,409);
   assert.equal((await adoptStudioDeliveryAudio({...state,projects:[project,accepted.project]},'owner',run.id,body,'bad',now)).status,409);
   const repeat=await adoptStudioDeliveryAudio({...state,projects:[project,accepted.project]},'owner',run.id,{...body,projectUpdatedAt:accepted.project.updatedAt},'repeat',now);assert.ok(!('error' in repeat));assert.equal(repeat.reused,true);
+});
+
+function transferDeps(f: ReturnType<typeof fixture>) {
+  let id = 0;
+  return { load: f.deps.load, save: f.deps.save, isConflict: f.deps.isConflict, now: f.deps.now, assetId: () => `transfer-${++id}` };
+}
+function releaseBody(run: AutomationRun, target: StudioProject, format: 'jpg' | 'wav') {
+  const artifact = run.steps[0].artifact!;
+  assert.equal(artifact.format, format);
+  return { confirmed: true, archiveAndRelease: true, projectId: target.id, projectVersion: target.version, projectUpdatedAt: target.updatedAt,
+    sha256: createHash('sha256').update(Buffer.from(artifact.text, 'base64')).digest('hex') };
+}
+
+test('native studio order commands bind explicit revision and provider input for all seven modes', () => {
+  const commands = [
+    ['chat', 'Frage', undefined, undefined], ['coding', 'TypeScript', undefined, undefined],
+    ['image', 'Bild', undefined, undefined], ['vision', 'Was ist sichtbar?', 'img', undefined],
+    ['speech', 'Rollenstimme', undefined, { voice: 'Charon', direction: 'actor-sad' }],
+    ['score', 'private draft not sent', undefined, undefined], ['sfx', 'private draft not sent', undefined, undefined],
+  ] as const;
+  for (const [mode, prompt, asset, speech] of commands) {
+    const prepared = preparePersistentStudioOrder(project, mode, prompt, asset, speech)!;
+    assert.ok(prepared);
+    const { request: body, consentKey } = prepared;
+    assert.equal(body.projectId, project.id);
+    assert.equal(body.projectVersion, project.version);
+    assert.equal(body.projectUpdatedAt, project.updatedAt);
+    assert.ok(!JSON.stringify(body).includes('PRIVATE'));
+    if (mode === 'score' || mode === 'sfx') {
+      assert.equal(body.query, undefined); assert.equal(body.confirmedModel, undefined);
+      assert.equal(body.workflow, mode === 'score' ? 'studio-score-v1' : 'scene-sfx-v1');
+      assert.ok(!JSON.stringify(body).includes('private draft'));
+    } else {
+      assert.equal(body.confirmedModel, true);
+      assert.deepEqual(readStudioModelCommand(body.query), { mode, prompt, ...(asset && { assetId: asset }), ...(speech && speech) });
+    }
+    assert.notEqual(preparePersistentStudioOrder({...project, version: project.version+1}, mode, prompt, asset, speech)?.consentKey, consentKey);
+    assert.notEqual(preparePersistentStudioOrder({...project, ownerId:'other'}, mode, prompt, asset, speech)?.consentKey, consentKey);
+    const ack = {run:{id:'stored-run',status:'läuft',execution:{kind:body.workflow,projectId:body.projectId,projectVersion:body.projectVersion,projectUpdatedAt:body.projectUpdatedAt}}};
+    assert.deepEqual(readPersistentStudioOrderAck(ack,body),{runId:'stored-run',status:'läuft'});
+    assert.equal(readPersistentStudioOrderAck({run:{...ack.run,execution:{...ack.run.execution,projectId:'other'}}},body),undefined);
+    assert.equal(readPersistentStudioOrderAck({run:{...ack.run,status:'bereit'}},body),undefined);
+  }
+  assert.equal(preparePersistentStudioOrder({...project,ownerId:undefined},'chat','test'),undefined);
+  assert.equal(preparePersistentStudioOrder(project,'chat',''),undefined);
+  assert.equal(preparePersistentStudioOrder(project,'image','x'.repeat(2049)),undefined);
+  assert.equal(preparePersistentStudioOrder(project,'vision','test','missing'),undefined);
+  assert.equal(preparePersistentStudioOrder({...project,assets:[...project.assets,...project.assets]},'vision','test','img'),undefined);
+  assert.equal(preparePersistentStudioOrder(project,'speech','test'),undefined);
+});
+
+test('archiving a verified FLUX result frees the existing four-result limit without deleting source media or the dispatch identity', async () => {
+  const f=fixture();
+  const target={...project,id:'target',assets:[]};
+  f.mutate(state=>state.projects.push(target));
+  let invokes=0;
+  const deps={...imageDeps(f),invoke:async()=>{invokes++;return imageResult;}};
+  const requests=Array.from({length:5},(_,i)=>({...imageRequest,query:encodeStudioModelCommand('image',`Motiv ${i}`)!}));
+  const runs=[];
+  for(const r of requests.slice(0,4)) runs.push(resultRun(await executePersistentStudioModel(r,deps)));
+  assert.equal((await executePersistentStudioModel(requests[4],deps)).status,429);
+  const original = structuredClone(f.state.projects[0]);
+  const body=releaseBody(runs[0],target,'jpg');
+  const archived=await commitStudioDeliveryMedia('owner',runs[0].id,body,'jpg',transferDeps(f));
+  assert.ok(!('error' in archived)); assert.equal(archived.archived,true); assert.equal(archived.asset.url,imageResult.imageDataUrl);
+  assert.deepEqual(f.state.projects[0],original); assert.equal(f.state.projects[1].assets.length,1);
+  const receiptRun=f.state.automationRuns.find(run=>run.id===runs[0].id)!;
+  assert.equal(receiptRun.steps[0].artifact,undefined); assert.equal(readModelMediaArchive(receiptRun)?.sha256,body.sha256);
+  assert.equal(verifiedStudioDelivery(receiptRun,project,'owner'),undefined);
+  assert.equal(presentModelJob(receiptRun,project).status,'abgeschlossen');
+  const task=readStudioWorkspaceTasks(listStudioWorkspaceTasks(f.state,'owner')).find(t=>t.runId===receiptRun.id)!;
+  assert.equal(task.modelMediaArchived,true); assert.equal(task.status,'abgeschlossen'); assert.equal(task.completedSteps,2);
+  assert.equal(resultRun(await executePersistentStudioModel(requests[0],deps)).id,receiptRun.id);
+  assert.equal(invokes,4); assert.equal((await executePersistentStudioModel(requests[4],deps)).status,200); assert.equal(invokes,5);
+  const corrupted=structuredClone(receiptRun);corrupted.execution!.modelMediaArchive!.sha256='0'.repeat(64);
+  assert.equal(readModelMediaArchive(corrupted),undefined); assert.equal(presentModelJob(corrupted,project).status,'fehler');
+});
+
+test('concurrent archive-and-release writes are single-copy and replay only an exact accepted transfer', async () => {
+  const f=fixture();const run=resultRun(await executePersistentStudioModel(imageRequest,imageDeps(f)));
+  const target={...project,id:'target',assets:[]};
+  f.mutate(state=>state.projects.push(target,{...target,id:'other'}));
+  const body=releaseBody(run,target,'jpg'), deps=transferDeps(f);
+  const pair=await Promise.all([commitStudioDeliveryMedia('owner',run.id,body,'jpg',deps),commitStudioDeliveryMedia('owner',run.id,body,'jpg',deps)]);
+  assert.ok(pair.every(result=>!('error' in result)&&result.archived));
+  assert.deepEqual(pair.map(result=>'error' in result?'error':result.asset.id),[f.state.projects[1].assets[0].id,f.state.projects[1].assets[0].id]);
+  assert.equal(f.state.projects[1].assets.length,1);
+  assert.equal((await commitStudioDeliveryMedia('owner',run.id,{...body,projectId:'other'},'jpg',deps)).status,409);
+  assert.equal((await commitStudioDeliveryMedia('foreign',run.id,body,'jpg',deps)).status,404);
+  assert.equal((await commitStudioDeliveryMedia('owner',run.id,{...body,sha256:'0'.repeat(64)},'jpg',deps)).status,409);
+  assert.equal(f.state.projects[2].assets.length,0);
+  f.mutate(state=>{state.projects[1].assets[0].url='data:image/jpeg;base64,AAAA';});
+  assert.equal((await commitStudioDeliveryMedia('owner',run.id,body,'jpg',deps)).status,409);
+});
+
+test('CAS conflicts and stale or foreign targets leave the full result intact',async()=>{
+  const f=fixture();const run=resultRun(await executePersistentStudioModel(imageRequest,imageDeps(f)));
+  const target={...project,id:'target',assets:[]};f.mutate(state=>state.projects.push(target));
+  const body=releaseBody(run,target,'jpg');const before=f.state;let saves=0;
+  const deps={...transferDeps(f),save:async()=>{saves++;throw new Conflict();}};
+  assert.equal((await commitStudioDeliveryMedia('owner',run.id,body,'jpg',deps)).status,409);assert.equal(saves,4);assert.deepEqual(f.state,before);
+  assert.equal((await commitStudioDeliveryMedia('owner',run.id,{...body,projectVersion:999},'jpg',deps)).status,409);
+  assert.equal((await commitStudioDeliveryMedia('owner',run.id,{...body,confirmed:false},'jpg',deps)).status,400);
+  assert.equal((await commitStudioDeliveryMedia('owner',run.id,{...body,sha256:'f'.repeat(64)},'jpg',deps)).status,409);
+  assert.equal(saves,4);assert.deepEqual(f.state,before);
+});
+
+test('same-project speech archive supports a lost acknowledgement and retains exact voice metadata',async()=>{
+  const f=fixture();const run=resultRun(await executePersistentStudioModel(speechRequest,speechDeps(f)));
+  const body=releaseBody(run,project,'wav'),deps=transferDeps(f);
+  const accepted=await commitStudioDeliveryMedia('owner',run.id,body,'wav',deps);
+  assert.ok(!('error'in accepted));assert.equal(accepted.asset.url,wav);assert.equal(accepted.asset.voiceLabel,'StudioSpeech:Charon:actor-sad');
+  assert.notEqual(accepted.project.updatedAt,project.updatedAt);
+  const replay=await commitStudioDeliveryMedia('owner',run.id,body,'wav',deps);
+  assert.ok(!('error'in replay));assert.equal(replay.asset.id,accepted.asset.id);assert.equal(replay.reused,true);assert.equal(replay.archived,true);
+  assert.equal(f.state.projects[0].assets.length,project.assets.length+1);
+  assert.equal(readModelMediaArchive(f.state.automationRuns[0])?.format,'wav');
+  assert.equal(listVerifiedStudioDeliveries(f.state,'owner').length,0);
+  assert.equal(readStudioWorkspaceTasks(listStudioWorkspaceTasks(f.state,'owner'))[0].modelMediaArchived,true);
+  f.mutate(state=>{state.projects[0].assets[0].voiceLabel='other';});
+  assert.equal((await commitStudioDeliveryMedia('owner',run.id,body,'wav',deps)).status,409);
+});
+
+test('existing identical media permits an explicit archive receipt without another copy',async()=>{
+  const f=fixture();const run=resultRun(await executePersistentStudioModel(imageRequest,imageDeps(f)));
+  const target={...project,id:'target',assets:[{...project.assets[0],id:'already',modelId:FLUX,url:imageResult.imageDataUrl}]};
+  f.mutate(state=>state.projects.push(target));const before=structuredClone(f.state.projects[1]);
+  const accepted=await commitStudioDeliveryMedia('owner',run.id,releaseBody(run,target,'jpg'),'jpg',transferDeps(f));
+  assert.ok(!('error'in accepted));assert.equal(accepted.reused,true);assert.equal(accepted.archived,true);assert.deepEqual(f.state.projects[1],before);
+  assert.equal(f.state.automationRuns[0].steps[0].artifact,undefined);
+});
+
+
+test('archived FLUX original joins the existing Director image path only with its full exact prompt and intact bytes', async () => {
+  const f = fixture();
+  const target = {...project, id:'target', assets:[]};
+  const run = resultRun(await executePersistentStudioModel(imageRequest, imageDeps(f)));
+  const result = await adoptStudioDeliveryImage({...f.state, projects:[project,target]}, 'owner', run.id, releaseBody(run,target,'jpg'), 'archived-image', now);
+  assert.ok(!('error' in result));
+  const prompt = 'Ein Nachtzug im Regen';
+  assert.equal(result.asset.sourceText,prompt);
+  assert.equal(readArchivedStudioSceneImage(result.project,prompt),imageResult.imageDataUrl);
+  assert.equal(readArchivedStudioSceneImage(result.project,'Ein Nachtzug'),undefined);
+  const scene = {id:'scene',durationSec:8,narrationText:'',imagePrompt:prompt};
+  assert.equal(assignMatchingProjectMedia([scene],result.project.assets).imagesAssigned,1);
+  assert.equal(assignMatchingProjectMedia([{...scene,imageUrl:'explicit'}],result.project.assets).imagesAssigned,0);
+  const altered = {...result.asset,studioDelivery:{...result.asset.studioDelivery!,sha256:'0'.repeat(64)}};
+  assert.throws(()=>readArchivedStudioSceneImage({...result.project,assets:[altered]},prompt),/Quellnachweis/);
+  assert.throws(()=>readArchivedStudioSceneImage({...result.project,assets:[result.asset,{...result.asset,id:'alias',sourceText:'Falscher Prompt'}]},prompt),/Quellnachweis/);
 });

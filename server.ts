@@ -67,7 +67,7 @@ import { confirmAutomationRun, createAutomationRun } from './server/automationPl
 import { appendAutomationRun, cancelStudioRun, createProjectReviewScheduler, isPendingProjectReview, prepareProjectReview, presentStudioAssets, projectResearchScope, currentResearchBatchArtifact, presentResearchBatch, currentProjectResearchArtifact, presentProjectResearch, listVerifiedStudioDeliveries, verifiedStudioDelivery, listStudioWorkspaceTasks, controlStudioWorkspaceTask, presentAdaptiveSceneSound, presentStudioScore, presentStudioCreative, type ProjectResearchScope } from './src/zero/kernel/projectReviewScheduler.ts';
 import { isCreativeDeliveryKind, projectCreativeCommand } from './src/zero/studio/projectTextDelivery.ts';
 import { isStudioWorkflowKind } from './src/zero/compiler/projectReviewWorkflow.ts';
-import { adoptStudioDeliveryAudio, adoptStudioDeliveryImage } from './server/studioDeliveryAsset.ts';
+import { commitStudioDeliveryMedia, readArchivedStudioSceneImage } from './server/studioDeliveryAsset.ts';
 import { knowledgeTopicConflicts, projectResearchBatchQuery, projectResearchQuery, rankKnowledge, researchProjectMemory } from './src/zero/memory/lexicalSearch.ts';
 import { isCurrentKnowledgeReport, knowledgeVersion, knowledgeView, ownsKnowledge, projectKnowledge, readKnowledgeInput, reusableBrainHistory, reviseKnowledge } from './src/zero/memory/knowledgeAccess.ts';
 import { ensureProjectDeletionIdempotencySchema, isProjectDeletionIdempotentRetry, recordProjectDeletionIdempotency } from './server/projectDeletionIdempotency.ts';
@@ -3469,18 +3469,21 @@ app.post('/api/projects/:id/scenes/:sceneId/image', asyncRoute(async (req, res) 
     if ((await getProjectVideoAssetStore().list(project.id, createZeroPrincipalHash())).length) {
       throw new Error('Bereits gestarteter Videoschnitt bleibt unveraendert. Keine neuen Bildreferenzen.');
     }
-    if (chooseZeroMediaModel(filterConfiguredMediaModels(db.models), db.budgetGuard, 'image', [], new Date(), 'flux-1-schnell-free')?.modelId !== 'flux-1-schnell-free') {
-      throw new Error('FLUX ist nicht erfolgreich getestet, aktiviert oder kostenlos freigegeben.');
-    }
     const prompt = scene.imagePrompt.trim();
     if (!prompt || prompt.length > 2048) throw new Error('Szenenbild-Prompt fehlt oder ist zu lang.');
-    // Stable server-derived scene identity even after a browser reload. The
-    // resource guard separately fences changes to the exact provider payload.
-    const key = 'director-image:' + createHash('sha256').update(JSON.stringify([project.id, scene.id])).digest('hex');
-    const image = await runWithZeroPrincipal(principal.id, key, () => generateFreeCloudImage({ prompt, model: 'flux' }));
-    if (!isSafeProjectAssetUrl(image.imageDataUrl, 'image')) throw new Error('Szenenbild nicht dauerhaft speicherbar.');
+    let imageDataUrl = readArchivedStudioSceneImage(project, prompt);
+    if (!imageDataUrl) {
+      if (chooseZeroMediaModel(filterConfiguredMediaModels(db.models), db.budgetGuard, 'image', [], new Date(), 'flux-1-schnell-free')?.modelId !== 'flux-1-schnell-free') {
+        throw new Error('FLUX ist nicht erfolgreich getestet, aktiviert oder kostenlos freigegeben.');
+      }
+      // Stable server-derived scene identity even after a browser reload. The
+      // resource guard separately fences changes to the exact provider payload.
+      const key = 'director-image:' + createHash('sha256').update(JSON.stringify([project.id, scene.id])).digest('hex');
+      imageDataUrl = (await runWithZeroPrincipal(principal.id, key, () => generateFreeCloudImage({ prompt, model: 'flux' }))).imageDataUrl;
+    }
+    if (!isSafeProjectAssetUrl(imageDataUrl, 'image')) throw new Error('Szenenbild nicht dauerhaft speicherbar.');
     const updated: StudioProject = { ...project, status: 'In Produktion', version: project.version + 1,
-      updatedAt: new Date().toISOString(), scenes: project.scenes.map(item => item.id === scene.id ? { ...item, imageUrl: image.imageDataUrl, status: 'Bild bereit' } : item) };
+      updatedAt: new Date().toISOString(), scenes: project.scenes.map(item => item.id === scene.id ? { ...item, imageUrl: imageDataUrl, status: 'Bild bereit' } : item) };
     db.projects[db.projects.indexOf(project)] = updated;
     await saveDb(db);
     res.json({ project: updated });
@@ -4434,15 +4437,12 @@ app.post(['/api/automation/:id/accept-audio', '/api/automation/:id/accept-image'
   const principal = getZeroPrincipal(res.locals);
   if (!principal) return res.status(401).json({ error: 'Anmeldung erforderlich.' });
   if (!process.env.DATABASE_URL) return res.status(503).json({ error: 'Dauerhafte Medienübernahme benötigt PostgreSQL.' });
-  const db = await loadDb();
-  const adopt = /\/accept-image\/?$/u.test(req.path) ? adoptStudioDeliveryImage : adoptStudioDeliveryAudio;
-  const result = await adopt(db, principal.id, req.params.id, req.body, `asset-${randomUUID()}`, new Date().toISOString());
+  const result = await commitStudioDeliveryMedia(principal.id, req.params.id, req.body, /\/accept-image\/?$/u.test(req.path) ? 'jpg' : 'wav', {
+    load: loadDb, save: saveDb, isConflict: error => error instanceof PersistentStateConflictError,
+    assetId: () => `asset-${randomUUID()}`, now: () => new Date().toISOString(),
+  });
   if ('error' in result) return res.status(result.status).json({ error: result.error });
-  if (!result.reused) {
-    db.projects = db.projects.map(project => project.id === result.project.id ? result.project : project);
-    await saveDb(db);
-  }
-  return res.status(result.status).json({ asset: result.asset, project: result.project, reused: result.reused });
+  return res.status(result.status).json({ asset: result.asset, project: result.project, reused: result.reused, archived: result.archived === true });
 }));
 
 app.get('/api/automation/:id/knowledge-report', asyncRoute(async (req, res) => {

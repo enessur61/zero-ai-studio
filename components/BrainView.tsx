@@ -1,3 +1,5 @@
+import { detectLocalFilmIntent } from '../src/zero/intelligence/goalRouter.ts';
+import { PersistentStudioOrder } from '../src/zero/workspace/PersistentStudioOrder.tsx';
 import { LocalStudioAssistant } from './LocalStudioAssistant.tsx';
 import { localCommandHandoff } from '../src/zero/intelligence/localStudioCommand.ts';
 import { ProjectPreflight } from '../src/zero/workspace/ProjectPreflight.tsx';
@@ -89,6 +91,7 @@ export function BrainView({
   const [selectedProjectId, setSelectedProjectId] = useState('');
   const [useProjectMemory, setUseProjectMemory] = useState(false);
   const [chatLoading, setChatLoading] = useState(false);
+  const [persistentBusy, setPersistentBusy] = useState(false);
   const [chatError, setChatError] = useState<string | null>(null);
   const [nativeDiagnostics, setNativeDiagnostics] = useState<CoreMLBridgeResponse | null>(null);
   const [nativeDiagnosticsLoading, setNativeDiagnosticsLoading] = useState(false);
@@ -298,7 +301,7 @@ export function BrainView({
 
   async function handleSendChat(e: React.FormEvent) {
     e.preventDefault();
-    if (!input.trim() || chatLoading) return;
+    if (!input.trim() || chatLoading || persistentBusy) return;
     setChatError(null);
     const promptText = input.trim();
     const localDraft = localCommandHandoff(promptText);
@@ -942,7 +945,7 @@ export function BrainView({
             />
             <button
               type="submit"
-              disabled={chatLoading || !input.trim() || (localCommandHandoff(input) === undefined && selectedModel === 'webgpu-llama-3.2-1b' && !webgpuModelLoaded)}
+              disabled={chatLoading || persistentBusy || !input.trim() || (localCommandHandoff(input) === undefined && selectedModel === 'webgpu-llama-3.2-1b' && !webgpuModelLoaded)}
               className="min-h-[48px] px-4 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] disabled:opacity-50 text-white text-sm font-medium inline-flex items-center gap-2 transition-colors whitespace-nowrap shrink-0"
             >
               {chatLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
@@ -951,6 +954,9 @@ export function BrainView({
           </form>
         </div>
       )}
+
+      {mode === 'assistant' && <PersistentStudioOrder projects={projects} modes={['chat','coding']} prompt={input} onBusyChange={setPersistentBusy}
+        disabled={chatLoading || Boolean(localCommandHandoff(input)) || Boolean(detectLocalFilmIntent(input)) || useProjectMemory || useWebSearch || selectedModel !== 'auto'} />}
 
       {mode === 'web' && (
         <div className="bg-[#11151E] border border-white/[0.08] rounded-2xl p-3 sm:p-6 space-y-4">

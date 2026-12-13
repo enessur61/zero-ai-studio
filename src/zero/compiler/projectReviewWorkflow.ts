@@ -22,7 +22,7 @@ export const studioWorkflowLabels = {
   'studio-image-reuse-v1': 'Archivbild · geprüfte lokale Wiederverwendung',
   'studio-text-v1': 'Lokale Text-/Coding-Arbeitskopien',
   'studio-score-v1': 'Lokales Musikmotiv · 4 s WAV',
-  'studio-model-v1': 'Kostenfreier Modellauftrag · Chat / Coding / Bildanalyse',
+  'studio-model-v1': 'Kostenfreier Modellauftrag · Chat / Coding / Bild / Sprache',
 } satisfies Record<StudioWorkflowKind, string>;
 
 export function isStudioWorkflowKind(value: unknown): value is StudioWorkflowKind {

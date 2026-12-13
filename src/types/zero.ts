@@ -324,6 +324,12 @@ export interface AutomationRun {
     modelPlanDigest?: string;
     /** Unique durable dispatch claim, never reused by a different invocation. */
     modelClaimToken?: string;
+    /** Server receipt for an explicitly archived generic model result. The
+     * duplicate binary payload is removed only in the same project CAS write. */
+    modelMediaArchive?: {
+      format: 'jpg' | 'wav'; sha256: string; byteLength: number;
+      targetProjectId: string; assetId: string; requestDigest: string; assetDigest: string; receiptDigest: string;
+    };
     /** Film adapter dispatch journal; only the server writes event and archive receipts. */
     directorClip?: {
       sceneId: string; signature: string; model: 'ltx23' | 'ltx25audio' | 'ltx25' | 'sadtalker'; endpoint: string; surface?: 'video-studio';
@@ -376,6 +382,7 @@ export interface StudioWorkspaceTask extends StudioDeliveryOrigin {
   canResume: boolean;
   directorClip?: true;
   directorRole?: true;
+  modelMediaArchived?: true;
   recovery?: { retainedSteps: number; remainingSteps: number };
   recoverySourceId?: string;
   recoverySuccessorId?: string;

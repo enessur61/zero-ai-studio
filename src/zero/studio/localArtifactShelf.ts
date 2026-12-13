@@ -95,6 +95,7 @@ export function readStudioWorkspaceTasks(value: unknown): StudioWorkspaceTask[] 
         row.canResume !== (row.canCancel && row.current) ||
         (row.directorClip !== undefined && (row.directorClip !== true || row.kind !== 'studio-model-v1')) ||
         (row.directorRole !== undefined && (row.directorRole !== true || row.kind !== 'studio-model-v1'||row.directorClip!==undefined)) ||
+        (row.modelMediaArchived !== undefined && (row.modelMediaArchived !== true || row.kind !== 'studio-model-v1' || row.status !== 'abgeschlossen' || row.completedSteps !== 2 || row.directorRole !== undefined || row.directorClip !== undefined)) ||
         (row.recoverySourceId !== undefined && (!id(row.recoverySourceId) || row.recoverySourceId === origin.runId || !count(row.recoveryRetainedSteps, 0, row.totalSteps - 1))) ||
         (row.recoverySuccessorId !== undefined && (!id(row.recoverySuccessorId) || row.recoverySuccessorId === origin.runId)) ||
         (row.recoverySourceId === undefined && row.recoveryRetainedSteps !== undefined)) throw invalid();
@@ -105,7 +106,7 @@ export function readStudioWorkspaceTasks(value: unknown): StudioWorkspaceTask[] 
         recovery.retainedSteps + recovery.remainingSteps !== row.totalSteps)) throw invalid();
     seen.add(origin.runId);
     return { ...origin, kind: row.kind as StudioWorkspaceTask['kind'], status: row.status as StudioWorkspaceTask['status'],
-      revision: row.revision, current: row.current, ...(row.directorClip === true && {directorClip:true as const}), ...(row.directorRole===true&&{directorRole:true as const}), completedSteps: row.completedSteps, totalSteps: row.totalSteps, canCancel: row.canCancel, canResume: row.canResume,
+      revision: row.revision, current: row.current, ...(row.directorClip === true && {directorClip:true as const}), ...(row.directorRole===true&&{directorRole:true as const}), ...(row.modelMediaArchived === true && {modelMediaArchived:true as const}), completedSteps: row.completedSteps, totalSteps: row.totalSteps, canCancel: row.canCancel, canResume: row.canResume,
       ...(recovery && { recovery: { retainedSteps: recovery.retainedSteps as number, remainingSteps: recovery.remainingSteps as number } }),
       ...(typeof row.recoverySourceId === 'string' && { recoverySourceId: row.recoverySourceId, recoveryRetainedSteps: row.recoveryRetainedSteps as number }),
       ...(typeof row.recoverySuccessorId === 'string' && { recoverySuccessorId: row.recoverySuccessorId }),

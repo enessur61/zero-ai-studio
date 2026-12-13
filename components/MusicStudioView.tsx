@@ -1,3 +1,4 @@
+import { PersistentStudioOrder } from '../src/zero/workspace/PersistentStudioOrder.tsx';
 import type { LocalArtifact } from '../src/zero/studio/localArtifactShelf.ts';
 import { LocalArtifactPicker, ShareLocalArtifact } from '../src/zero/workspace/StudioFusion.tsx';
 import { StudioOperationLease } from '../src/zero/kernel/studioOperationLease.ts';
@@ -228,6 +229,8 @@ export function MusicStudioView({
           Rechtefreie Thriller-, Atmosphären- & Spannungsmusik + Soundeffekte über lokale Web-Audio-Synthese (100% lizenzfrei · 0 €)
         </p>
       </div>
+
+      {visible && <PersistentStudioOrder projects={projects} modes={['score','sfx']} disabled={busy} />}
 
       <section className="zero-surface space-y-2 p-3" aria-label="Vorhandene Studio-WAVs">
         <h2 className="text-sm font-semibold text-slate-200">Vorhandene Studio-WAV übernehmen</h2>

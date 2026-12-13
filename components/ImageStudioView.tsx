@@ -1,3 +1,4 @@
+import { PersistentStudioOrder } from '../src/zero/workspace/PersistentStudioOrder.tsx';
 import { LocalArtifactPicker, ShareLocalArtifact, useStudioFusion } from '../src/zero/workspace/StudioFusion.tsx';
 import { rasterArtifactDataUrl, rasterBlobFromDataUrl, sha256Blob, type LocalArtifact } from '../src/zero/studio/localArtifactShelf.ts';
 import { StudioOperationLease } from '../src/zero/kernel/studioOperationLease.ts';
@@ -101,7 +102,8 @@ export function ImageStudioView({
   const [maxEdge, setMaxEdge] = useState<1280 | 1920>(1280);
   const [exportLook, setExportLook] = useState<ImageExportLook>('original');
   const [showAll, setShowAll] = useState(false);
-  const busy = generating || analyzing || processingLocal || savingToProject;
+  const [persistentBusy, setPersistentBusy] = useState(false);
+  const busy = generating || analyzing || processingLocal || savingToProject || persistentBusy;
   const workLock = useRef(false);
   const transferLease = useRef(new StudioOperationLease()).current;
   const shelf = useStudioFusion()?.shelf;
@@ -135,6 +137,14 @@ export function ImageStudioView({
     } finally { if (transferLease.finish(token)) { workLock.current = false; setProcessingLocal(false); } }
   }
 
+  const character = characters.find((item) => item.id === characterId);
+  const fullPrompt = [
+    prompt.trim(),
+    style.trim() || FILM_STYLES.filter(item => detectFilmStyleIntent(prompt).styles.includes(item.id)).map(item => item.direction).join('. '),
+    character ? `Character continuity: ${character.consistencyPrompt || character.appearance || character.name}` : '',
+    character ? `Face and clothing consistency: ${character.faceFeatures}; ${character.clothing}` : '',
+  ].filter(Boolean).join(', ');
+
   async function handleGenerate(e: React.FormEvent) {
     e.preventDefault();
     if (busy || workLock.current || !prompt.trim()) return;
@@ -155,13 +165,6 @@ export function ImageStudioView({
     setError(null);
     setAnalysisText(null);
     try {
-      const character = characters.find((item) => item.id === characterId);
-      const fullPrompt = [
-        prompt.trim(),
-        style.trim() || FILM_STYLES.filter(item => detectFilmStyleIntent(prompt).styles.includes(item.id)).map(item => item.direction).join('. '),
-        character ? `Character continuity: ${character.consistencyPrompt || character.appearance || character.name}` : '',
-        character ? `Face and clothing consistency: ${character.faceFeatures}; ${character.clothing}` : '',
-      ].filter(Boolean).join(', ');
       const data = await apiRequest<{ imageDataUrl: string; engine: string }>('/api/image/generate', {
         method: 'POST',
         body: JSON.stringify({ prompt: fullPrompt, model, aspectRatio: '1:1' }),
@@ -346,6 +349,9 @@ export function ImageStudioView({
         </p>
       </div>
 
+      <PersistentStudioOrder projects={projects} modes={['image','vision']} prompt={fullPrompt} visionPrompt={prompt} onBusyChange={setPersistentBusy}
+        disabled={generating || analyzing || processingLocal || savingToProject || localOnly || request.kind !== 'generate' || !prompt.trim()} />
+
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 sm:gap-6">
         {/* Controls */}
         <form
@@ -437,7 +443,7 @@ export function ImageStudioView({
           <div className="flex flex-wrap gap-2 pt-1">
             <button
               type="submit"
-              disabled={generating || processingLocal || analyzing || savingToProject || !prompt.trim()}
+              disabled={busy || !prompt.trim()}
               className="flex-1 min-h-[48px] px-4 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] disabled:opacity-50 text-white text-sm font-medium inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap"
             >
               {generating ? <Loader2 className="w-4 h-4 animate-spin" /> : <Wand2 className="w-4 h-4" />}

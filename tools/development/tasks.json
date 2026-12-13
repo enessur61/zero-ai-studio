@@ -489,6 +489,7 @@
         "tests/localTextWorkbench.integration.test.mjs",
         "components/BrainView.tsx",
         "src/zero/workspace/ProjectPreflight.tsx",
+        "src/zero/workspace/PersistentStudioOrder.tsx",
         "src/zero/kernel/projectReviewScheduler.ts",
         "src/zero/kernel/studioOperationLease.ts",
         "src/zero/compiler/projectReviewWorkflow.ts",
