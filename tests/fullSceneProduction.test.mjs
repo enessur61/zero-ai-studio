@@ -129,13 +129,14 @@ test('complete strict draft motion preflight accepts authored movement and rejec
 
 test('fractional cut requests cover the actual cumulative CFR duration without changing authored scenes', async () => {
   const list = [scene('a', 1.04), scene('b', 1.1)];
-  const original = JSON.stringify(list), requested = [];
+  const original = JSON.stringify(list), requested = [], reviewed = [];
   const clips = await prepareFullSceneClips(list, {
     generate: async (s, seconds) => { requested.push([s.id, seconds]); return clip; },
-    measure: async () => 1.2,
+    measure: async (value, signal, s, duration) => { assert.equal(value, clip); assert.equal(signal, undefined); reviewed.push([s.id,duration]); return 1.2; },
     archive: async s => url(s.id),
   });
   assert.deepEqual(requested, [['a', 1.1], ['b', 1.2]]);
+  assert.deepEqual(reviewed, [['a', 1.04], ['b', 1.125]]);
   assert.equal(clips.size, 2);
   assert.equal(JSON.stringify(list), original);
 });

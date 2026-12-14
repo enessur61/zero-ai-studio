@@ -176,6 +176,8 @@ test('distinct visible roles sharing exact portrait bytes retain historical refe
   assert.deepEqual(fetched,urls);
   assert.equal(result.image,sheet,'exact historical sheet remains available for lookup');
   assert.deepEqual(result.referenceCharacterNames,['Elias','Mara']);
+  assert.equal(result.referenceSources?.length, 2);
+  assert.ok(Object.isFrozen(result.referenceSources));
   assert.equal(result.identityConflict,true);
   assert.match(result.warning ?? '',/identische Porträtbytes/u);
 });
@@ -200,4 +202,44 @@ test('duplicate portrait dispatch gate preserves exact historic signatures and p
   assert.equal(pending?.identityConflict,true);
   assert.throws(()=>assertDirectorReferenceDispatch(current),/identische Porträtbytes.*Kein neuer KI-Auftrag/u);
   assert.doesNotThrow(()=>assertDirectorReferenceDispatch({}));
+});
+
+test('fresh actor reference review rejects malformed or structureless bytes, preserves dark textured references and closes all resources', async () => {
+  const { reviewDirectorReferenceForDispatch } = await import('../lib/directorClipReference.ts');
+  const portrait = new Blob(['portrait'], { type: 'image/png' });
+  const flat = new Blob(['flat'], { type: 'image/png' });
+  const transparent = new Blob(['transparent'], { type: 'image/png' });
+  const sheet = new Blob(['sheet'], { type: 'image/jpeg' });
+  let current: Blob | undefined;
+  const closed: Blob[] = [];
+  const decode = async (image: Blob) => {
+    current = image;
+    return { width: 512, height: 768, close: () => { closed.push(image); } } as ImageBitmap;
+  };
+  const canvas = { width: 0, height: 0, getContext: () => ({ drawImage() {}, getImageData() {
+    const data = new Uint8ClampedArray(48 * 48 * 4);
+    for (let i=0;i<data.length;i+=4) { data[i] = current===flat ? 0 : (i%8 ? 12 : 0); data[i+3]=current===transparent ? 0 : 255; }
+    return { data };
+  } }) };
+  const createCanvas = () => canvas as unknown as HTMLCanvasElement;
+  await reviewDirectorReferenceForDispatch({image:portrait}, undefined, decode, createCanvas);
+  assert.deepEqual(closed, [portrait]); assert.deepEqual([canvas.width,canvas.height],[0,0]);
+  await assert.rejects(reviewDirectorReferenceForDispatch({image:sheet,referenceSources:[portrait,flat]}, undefined, decode, createCanvas), /strukturlos.*Kein neuer KI-Auftrag/);
+  assert.deepEqual(closed, [portrait,portrait,flat]); assert.deepEqual([canvas.width,canvas.height],[0,0]);
+  await reviewDirectorReferenceForDispatch({image:flat,allowFeatureless:true}, undefined, decode, createCanvas);
+  await assert.rejects(reviewDirectorReferenceForDispatch({image:transparent,allowFeatureless:true}, undefined, decode, createCanvas), /strukturlos/);
+  await assert.rejects(reviewDirectorReferenceForDispatch({image:portrait}, undefined, async()=>{throw new Error('decode');}, createCanvas), /decode.*Kein neuer KI-Auftrag/);
+  await assert.rejects(reviewDirectorReferenceForDispatch({image:new Blob(['html'],{type:'text/html'})}, undefined, async()=>assert.fail('wrong MIME must not decode'), createCanvas), /Bildreferenz/);
+  await reviewDirectorReferenceForDispatch({}, undefined, async()=>assert.fail('text-only must not decode'), createCanvas);
+});
+
+test('cancelled reference review releases a late decoder handle and never authorizes fresh submission', async () => {
+  const { reviewDirectorReferenceForDispatch } = await import('../lib/directorClipReference.ts');
+  const c = new AbortController(); let deliver!: (bitmap:ImageBitmap)=>void, entered!:()=>void, closed=0;
+  const started = new Promise<void>(resolve=>{entered=resolve;});
+  const pending = reviewDirectorReferenceForDispatch({image:new Blob(['reference'],{type:'image/png'})}, c.signal,
+    () => new Promise(resolve=>{deliver=resolve; entered();}), () => assert.fail('cancelled reference must not draw'));
+  await within(started); c.abort(); await assert.rejects(within(pending), {name:'AbortError'});
+  deliver({width:32,height:32,close:()=>{closed++;}} as ImageBitmap);
+  await new Promise(resolve=>setImmediate(resolve)); assert.equal(closed,1);
 });

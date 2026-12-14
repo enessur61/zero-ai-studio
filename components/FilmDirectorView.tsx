@@ -53,7 +53,7 @@ import { narratorWorkIdentity } from '../lib/filmVoicePreparation.ts';
 import { FILM_PRODUCTION_DEFAULT_DURATION_SEC, FILM_PRODUCTION_MAX_DURATION_SEC, runAutonomousFilmProduction } from '../lib/filmProductionPipeline.ts';
 import { projectService } from '../lib/services/projectService.ts';
 import { prepareFullSceneClips, createSceneArchiveLookup, findCompleteArchivedClip, assertClipArchiveRevision, assertReviewedClipArchive, assertSourceClipArchive, prepareRecordedSourceClips, ltx23ClipDuration, ltxSceneCut, type ArchivedSceneClip, type FullClipScene } from '../lib/fullSceneClips.ts';
-import { prepareDirectorPerformancePrompt, inspectGeneratedClip, inspectArchivedClipQuality } from '../lib/clipQuality.ts';
+import { prepareDirectorPerformancePrompt, inspectGeneratedClip, inspectArchivedClipQuality, clipVisualReviewWarning } from '../lib/clipQuality.ts';
 import { createProductionVoiceDecoder, directorAudioAllowed, reviewDirectorVoiceTimeline, reviewVerifiedRoleMix } from '../lib/directorVoiceTools.ts';
 import { assertNoUnresolvedClipReservations, assertStartedClipTimeline, createDirectorClipJournal, withDirectorClipJobLock, repairPendingDirectorClip, restoreDurableDirectorClips } from '../lib/directorClipJobs.ts';
 import { checkZeroGpuAvailability, generateZeroGpuVideo, resumeDirectorZeroGpuVideo } from '../lib/zeroGpuVideo.ts';
@@ -66,7 +66,7 @@ import { productionExportAspect, productionExportResolution, resolveProductionSp
 import { appendFilmProgress, emptyFilmProgress, matchingWorkspaceSeries, prepareWorkspaceFilmRun, prepareWorkspaceFilmResume, assertNewWorkspaceEpisode, assertWorkspaceFilmResumeUnchanged, reduceFilmProgress, type FilmProgressEvent, type WorkspaceFilmRun, type WorkspaceFilmRequest, type WorkspaceFilmStart } from '../src/zero/workspace/workspaceFilmRun.ts';
 import { buildInfinityProductionPlan } from '../src/zero/compiler/infinityProductionPlan.ts';
 import { sceneCharacterSeed } from '../lib/zeroGpuContracts.ts';
-import { assertDirectorReferenceDispatch, canPlanDirectorSpeechReference, captureDirectorCastCutReference, prepareDirectorClipReference, prepareDirectorSpeechCutReference, wasUnreferencedEnsembleCut } from '../lib/directorClipReference.ts';
+import { reviewDirectorReferenceForDispatch, canPlanDirectorSpeechReference, captureDirectorCastCutReference, prepareDirectorClipReference, prepareDirectorSpeechCutReference, wasUnreferencedEnsembleCut } from '../lib/directorClipReference.ts';
 import { buildAudioDrivenSceneWav } from '../lib/audioDrivenScene.ts';
 import { mixedActorRouteId, decodeMixedActorSource, reviewMixedActorAudio, buildMixedActorAudioWav } from '../lib/mixedActorAudio.ts';
 import { sameCastTimeline, type CastTimeline } from '../lib/castTimeline.mjs';
@@ -1050,12 +1050,8 @@ export function FilmDirectorView({
           }
           activeSignal?.throwIfAborted();
           if (quality.duration + 1e-6 >= scene.durationSec && isCurrentProduction()) {
-            const message = !quality.motion
-              ? `${scene.title} · Bewegungsstichprobe des Archivclips nicht verfügbar. Bewegung und Mimik sind nicht bestätigt.`
-              : quality.motion.nearStatic || quality.motion.weakMotion
-                ? `${scene.title} · Mindestens ein Bildpaar zeigt nach Farbausgleich kaum Veränderung. Bewegung und Mimik sind nicht bestätigt; eine absichtlich ruhige Einstellung ist möglich.`
-                : undefined;
-            if (message) recordProductionWarning(message);
+            const message = clipVisualReviewWarning(quality.motion);
+            if (message) recordProductionWarning(`${scene.title} · ${message}`);
           }
           if (quality.duration + 1e-6 >= scene.durationSec) reviewedClipBytes.set(url, proof);
           return quality.duration;
@@ -1556,7 +1552,8 @@ export function FilmDirectorView({
             assertClipArchiveRevision(exactSourceRecovery.project, project);
             const clips = await prepareRecordedSourceClips(project, exactSourceRecovery.proof, assets, async (scene,url,proof,activeSignal)=>{
               const quality = await inspectArchivedClipQuality(url,scene.durationSec,activeSignal,undefined,undefined,proof);
-              if (!quality.motion || quality.motion.nearStatic || quality.motion.weakMotion) recordProductionWarning(`${scene.title} · Bewegungs- und Mimikqualität der historischen Aufnahme sind nicht bestätigt.`);
+              const message = clipVisualReviewWarning(quality.motion);
+              if (message) recordProductionWarning(`${scene.title} · ${message}`);
               reviewedClipBytes.set(url,proof);
               return quality.duration;
             }, (done,total)=>progress(done,total,{reused:done,newlyArchived:0}), signal);
@@ -1651,9 +1648,9 @@ export function FilmDirectorView({
                   ? await buildMixedActorAudioWav(voiceTimingContext, scene, decoded, timing.durationSec, durationSec, signal)
                   : await buildAudioDrivenSceneWav(voiceTimingContext, decoded, timing.durationSec, durationSec, signal, Boolean(currentClock && !legacyAudioClock));
                 if (mixedActor) recordProductionWarning(`${scene.title} · LTX erhält nur die zeitlich zugeordnete Stimme der sichtbaren Figur; Erzähler und andere Off-Stimmen bleiben in der vollständigen Filmtonspur. Tatsächliche Lippensynchronisation ist unbestätigt.`);
-                return { model: route.model, prompt, image, audio, seed, durationSec, ...(reference.identityConflict && {identityConflict: true as const}) };
+                return { model: route.model, prompt, image, audio, seed, durationSec, ...(reference.identityConflict && {identityConflict: true as const}), ...(reference.referenceSources && {referenceSources: reference.referenceSources}) };
               }
-              return { model: route.model, prompt, image, audio: undefined, durationSec, seed, ...(reference.identityConflict && {identityConflict: true as const}) };
+              return { model: route.model, prompt, image, audio: undefined, durationSec, seed, ...(reference.identityConflict && {identityConflict: true as const}), ...(reference.referenceSources && {referenceSources: reference.referenceSources}) };
           }
           type ClipInput = Awaited<ReturnType<typeof prepareInput>> & { referenceOrigin?: DirectorReferenceOrigin };
           let prepared: { sceneId: string; signature: string; input: ClipInput; resumeOnly?: boolean } | undefined;
@@ -1932,22 +1929,27 @@ export function FilmDirectorView({
                 const reason = sendClipReferences ? 'Keine verwendbare Bildreferenz' : 'Keine Freigabe für Bildreferenzen';
                 recordProductionWarning(`${scene.title} · ${reason}. Gesichter und Kleidung können zwischen Szenen wechseln.`);
               }
-              assertDirectorReferenceDispatch(input);
               assertDirectorArchiveMiss(project.id, scene.id, currentAssets);
+              await reviewDirectorReferenceForDispatch({ ...input, allowFeatureless: !scene.characterIds?.length && input.model !== 'ltx25audio' }, signal);
+              signal?.throwIfAborted();
+              if (input.image) {
+                // The native image review can outlive a project edit or another
+                // tab's archive write. Reconfirm without any new model request.
+                const freshAssets = await readVerifiedDirectorArchive(project, signal);
+                await assertReviewedClipArchive(project.id, previous, freshAssets, signal, reviewedClipBytes);
+                assertDirectorArchiveMiss(project.id, scene.id, freshAssets);
+              }
               if (input.model === 'ltx25audio' && !verifiedRoleClocks.has(scene)) {
                 if (wantsLipSync(scene)) throw new Error(`„${scene.title}“: Bestätigter Rollen-Sampletakt fehlt. Kein neuer Lippenanimationsauftrag gestartet.`);
                 recordProductionWarning(`${scene.title} · Audiogesteuerte Animation ohne bestätigten historischen Rollen-Sampletakt. Lippensynchronisation ist unbestätigt.`);
               }
               return generateZeroGpuVideo(input.model === 'ltx25audio' ? { ...input, durationSec: undefined } : input, signal, fetch, checkpoint, {projectId:project.id,sceneId:scene.id,projectVersion:project.version,projectUpdatedAt:project.updatedAt,signature});
             },
-            measure: async (blob, signal) => {
-              const quality = await inspectGeneratedClip(blob, signal);
+            measure: async (blob, signal, scene, cutDurationSec) => {
+              const quality = await inspectGeneratedClip(blob, signal, undefined, undefined, cutDurationSec);
               signal?.throwIfAborted();
-              if ((quality.nearStatic || quality.weakMotion) && isCurrentProduction()) {
-                const title = project.scenes.find(scene => scene.id === prepared?.sceneId)?.title ?? 'KI-Clip';
-                const message = `${title} · Mindestens ein Bildpaar zeigt nach Farbausgleich kaum Veränderung. Bewegung und Mimik sind nicht bestätigt; eine absichtlich ruhige Einstellung ist möglich.`;
-                recordProductionWarning(message);
-              }
+              const message = clipVisualReviewWarning(quality);
+              if (message && isCurrentProduction()) recordProductionWarning(`${scene.title} · ${message}`);
               return quality.duration;
             },
             archive: async (scene, blob, signal) => {

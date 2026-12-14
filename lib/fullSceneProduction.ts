@@ -65,7 +65,7 @@ export async function prepareFullSceneClips<T extends FullClipScene>(
     withSceneLock?: (scene: T, run: () => Promise<void>, signal?: AbortSignal) => Promise<void>;
     findArchived?: (scene: T, signal?: AbortSignal, previous?: ReadonlyMap<string, string>) => Promise<string | undefined>;
     generate: (scene: T, durationSec: number, previous: ReadonlyMap<string, string>, signal?: AbortSignal) => Promise<Blob | { archive: string }>;
-    measure: (blob: Blob, signal?: AbortSignal) => Promise<number>;
+    measure: (blob: Blob, signal: AbortSignal | undefined, scene: T, cutDurationSec: number) => Promise<number>;
     archive: (scene: T, blob: Blob, signal?: AbortSignal) => Promise<string>;
   },
   onProgress?: (completed: number, total: number, counts: ClipPreparationCounts) => void,
@@ -98,7 +98,7 @@ export async function prepareFullSceneClips<T extends FullClipScene>(
       let url: string;
       const archivedThisRun = result instanceof Blob;
       if (archivedThisRun) {
-        const measuredDuration = await services.measure(result, signal);
+        const measuredDuration = await services.measure(result, signal, scene, cut.requiredDurationSec);
         assertClipCoversScene(measuredDuration, { ...scene, durationSec: cut.requiredDurationSec });
         assertMeasuredLtxDuration(measuredDuration);
         signal?.throwIfAborted();

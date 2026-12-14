@@ -275,7 +275,7 @@ test('Video Studio resumes SadTalker after a lost connection, archives exact byt
   const f=fixture(),base='https://henrybit-sadtalker-demo.hf.space',submit=base+'/gradio_api/call/generate';
   const audio=Buffer.alloc(44+16000);audio.write('RIFF',0);audio.writeUInt32LE(audio.length-8,4);audio.write('WAVEfmt ',8);audio.writeUInt32LE(16,16);audio.writeUInt16LE(1,20);audio.writeUInt16LE(1,22);audio.writeUInt32LE(8000,24);audio.writeUInt32LE(16000,28);audio.writeUInt16LE(2,32);audio.writeUInt16LE(16,34);audio.write('data',36);audio.writeUInt32LE(16000,40);for(let i=44;i<audio.length;i+=2)audio.writeInt16LE(i%4===0?1024:-1024,i);
   const modelInput={model:'sadtalker' as const,prompt:'',image:new Blob(['portrait'],{type:'image/jpeg'}),audio:new Blob([new Uint8Array(audio)],{type:'audio/wav'}),seed:42};
-  const trace:string[]=[];let uploads=0,interrupted=true,archive:Awaited<ReturnType<typeof archived>>|undefined;
+  const trace:string[]=[];let uploads=0,interrupted=true,referenceReviews=0,archive:Awaited<ReturnType<typeof archived>>|undefined;
   const revision={id:project.id,ownerId:project.ownerId,version:project.version,updatedAt:project.updatedAt};
   const fetcher:typeof fetch=async(url,init)=>{
     if(String(url).startsWith('/api/zero-gpu/quota?'))return Response.json({status:'available',model:'sadtalker',requiredGpuSeconds:115,remainingGpuSeconds:300,accountType:'free',overquotaUsed:0,resetAt:null,reason:'available'});
@@ -292,11 +292,16 @@ test('Video Studio resumes SadTalker after a lost connection, archives exact byt
     }
     assert.equal(request.target,base+path);return executeDirectorClipFile('owner',request.directorClip,request,{...f.ports,invoke:async()=>new Response(mp4)},signal);
   };
-  const ports={fetcher,readState:async()=>({jobs:listDirectorClipRuns(f.state,'owner','p').jobs,assets:archive?[archive]:[],projectRevision:revision,archiveRevision:revision}),readArchive:async()=>new Blob([new Uint8Array(archive!.payload)],{type:'video/mp4'}),review:async(blob:Blob)=>{assert.equal(digest(Buffer.from(await blob.arrayBuffer())),digest(mp4));return {short:true};},archive:async(blob:Blob,signature:string)=>{
+  const ports={fetcher,reviewReference:async(ref:{image?:Blob;allowFeatureless?:boolean})=>{referenceReviews++;assert.equal(ref.image,modelInput.image);assert.equal(ref.allowFeatureless,false);},readState:async()=>({jobs:listDirectorClipRuns(f.state,'owner','p').jobs,assets:archive?[archive]:[],projectRevision:revision,archiveRevision:revision}),readArchive:async()=>new Blob([new Uint8Array(archive!.payload)],{type:'video/mp4'}),review:async(blob:Blob)=>{assert.equal(digest(Buffer.from(await blob.arrayBuffer())),digest(mp4));return {short:true};},archive:async(blob:Blob,signature:string)=>{
     const payload=Buffer.from(await blob.arrayBuffer());assertDirectorClipArchiveBytes(f.state,'owner','p','s',signature,payload,'video/mp4');archive={...await archived(),id:await productionArchiveId('p','s',signature),payload};return archive;
   },confirm:async(s:unknown)=>{await confirmDirectorClipArchive('owner',s,{...f.ports,readArchive:async()=>archive??null});}};
+  await assert.rejects(executeStudioSceneVideo(project,'s',modelInput,{...ports,reviewReference:async()=>{throw new Error('blank reference');}},undefined,storage()),/blank reference/);
+  assert.equal(uploads,0); assert.equal(f.calls,0); assert.equal(trace.length,0);
+  let inventories=0;
+  await assert.rejects(executeStudioSceneVideo(project,'s',modelInput,{...ports,reviewReference:async()=>{},readState:async()=>({...await ports.readState(),...(++inventories===2&&{projectRevision:{...revision,version:revision.version+1}})})},undefined,storage()),/veraendert/);
+  assert.equal(f.calls,0); assert.equal(trace.length,0);
   await assert.rejects(executeStudioSceneVideo(project,'s',modelInput,ports,undefined,storage()));
-  assert.equal(uploads,2);assert.equal(f.calls,1);interrupted=false;trace.length=0;
+  assert.equal(referenceReviews,1); assert.equal(uploads,2);assert.equal(f.calls,1);interrupted=false;trace.length=0;
   await assert.rejects(executeStudioSceneVideo(project,'s',{...modelInput,image:new Blob(['changed'],{type:'image/jpeg'})},ports,undefined,storage()),/anderer Szenenauftrag/);
   assert.equal(trace.length,0);
   const recovered=await prepareStudioSceneClipHandoff('p','s',{kind:'model',execute:()=>executeStudioSceneVideo(project,'s',modelInput,ports,undefined,storage())},()=>{});assert.equal(recovered.reused,false);assert.equal(recovered.review.short,true);assert.equal(recovered.videoUrl,`/api/projects/p/videos/${archive!.id}`);
@@ -304,7 +309,7 @@ test('Video Studio resumes SadTalker after a lost connection, archives exact byt
   trace.length=0;
   assert.equal((await executeStudioSceneVideo(project,'s',modelInput,{...ports,missingOnly:true},undefined,storage())).reused,true);assert.equal(trace.length,0);
   await assert.rejects(executeStudioSceneVideo(project,'s',modelInput,{...ports,readArchive:async()=>new Blob([new Uint8Array(1024)],{type:'video/mp4'})},undefined,storage()),/archivbytes verändert/);
-  assert.equal(f.calls,1);
+  assert.equal(f.calls,1); assert.equal(referenceReviews,1);
 });
 
 test('director cannot reserve a mismatching archived scene; explicit Video Studio can still make a distinct take',async()=>{
