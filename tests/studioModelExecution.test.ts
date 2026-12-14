@@ -1,3 +1,4 @@
+import { testedModel as makeModel, routingEnvironment } from './modelRoutingFixture.ts';
 import { createHash } from 'node:crypto';
 import { readStudioCloudflareJournal, studioCloudflareJournalIdentity, readStudioGeminiSpeechJournal, studioGeminiSpeechJournalIdentity } from '../server/studioModelJournal.ts';
 import { adoptStudioDeliveryImage, adoptStudioDeliveryAudio, commitStudioDeliveryMedia, commitStudioDeliveryBatch, readArchivedStudioSceneImage } from '../server/studioDeliveryAsset.ts';
@@ -20,7 +21,6 @@ const project: StudioProject = { id: 'p', ownerId: 'owner', title: 'Nachtzug', l
 const TEXT = 'cloudflare-glm-4.7-flash', VISION = 'cloudflare-moondream-3.1-9b-a2b';
 const request = { ownerId: 'owner', projectId: 'p', projectVersion: 3, projectUpdatedAt: now, confirmed: true, query: encodeStudioModelCommand('chat','Antworte BEREIT')! };
 const budget: BudgetGuardState = { budgetLimitEur: 0, totalSpentEur: 0, paidProvidersDisabled: true, autoFallbackDisabled: true, autoUpgradeDisabled: true, freeQuotaUsage: {}, auditLog: [] };
-function makeModel(id: string): ModelDefinition { return { id, name: id, family: 'fixture', category: id === VISION ? 'Multimodal & Vision' : 'Text & Reasoning', executionMode: 'FREE CLOUD', status: 'FUNKTIONIERT', license: 'fixture', commercialUse: 'fixture', sizeGB: 0, ramRequirementGB: 0, iosCompatible: true, iosNotes: '', provider: 'Cloudflare Workers AI', adapterId: 'cloudflare-workers-ai', hasRealAdapter: true, requiresPaidKey: false, requiresExternalGpu: false, costEur: 0, enabled: true, capabilities: ['Code'], lastTestedAt: now, lastTestLatencyMs: 1, lastTestMessage: 'fixture', testPassed: true, version: 'fixture', limitations: '' }; }
 type State = { projects: StudioProject[]; automationRuns: AutomationRun[]; memories: []; models: ModelDefinition[]; budgetGuard: BudgetGuardState };
 class Conflict extends Error {}
 function fixture() {
@@ -127,7 +127,7 @@ test('adapter routing uses cloud catalog evidence and existing OpenCode bridge p
   let cloudCalls=0,openCalls=0,price=0;
   const checkCloud = () => { cloudCalls++; assert.equal(getZeroPrincipalContext()?.principal,'owner'); assert.ok(getZeroPrincipalContext()?.requestIdempotencyKey.startsWith('model-')); };
   const openFetch:typeof fetch=async (url,init)=>{if(String(url).endsWith('/api/info')) return new Response(JSON.stringify({version:'fixture'})); if(String(url).includes('/api/model?types=chat')) return new Response(JSON.stringify({data:[{modelID:OPENCODE_FREE_MODEL_ID,providerID:'opencode',enabled:true,status:'active',cost:[{input:price,output:0,cache:{read:0,write:0}}]}]})); openCalls++; const body=JSON.parse(String(init?.body)); assert.ok(body.prompt.endsWith('Schreibe TypeScript')); assert.ok(!body.prompt.includes('PRIVATE')); assert.equal(body.model.id,OPENCODE_FREE_MODEL_ID); return new Response(JSON.stringify({data:{text:'const x = 1;'}})); };
-  const adapters=createStudioModelAdapters({cloudReady:()=>true,openStatus:()=>getOpenCodeStatus(env,openFetch),
+  const adapters=createStudioModelAdapters({env: routingEnvironment, cloudReady:()=>true,openStatus:()=>getOpenCodeStatus(env,openFetch),
     cloudText:async p=>{checkCloud(); assert.equal(p.prompt,'Antworte BEREIT'); assert.ok(!JSON.stringify(p).includes('PRIVATE')); return {modelId:'@cf/zai-org/glm-4.7-flash',text:'BEREIT'};},
     cloudVision:async p=>{checkCloud(); assert.equal(p.imageDataUrl,png); assert.equal(p.question,'Bild?'); return {modelId:'@cf/moondream/moondream3.1-9B-A2B',answer:'Bild erkannt'};},
     openText:(p,m)=>generateOpenCodeText(p,m,env,openFetch)});
@@ -136,6 +136,12 @@ test('adapter routing uses cloud catalog evidence and existing OpenCode bridge p
     const coding=resultRun(await executePersistentStudioModel<State>({...request,query:encodeStudioModelCommand('coding','Schreibe TypeScript')},deps)); assert.equal(coding.steps[0].modelId,'opencode/'+OPENCODE_FREE_MODEL_ID); assert.equal(coding.status,'abgeschlossen');
     const vision=resultRun(await executePersistentStudioModel<State>({...request,query:encodeStudioModelCommand('vision','Bild?','img')},deps)); assert.equal(vision.steps[0].modelId,VISION); assert.equal(vision.status,'abgeschlossen');
     assert.equal(cloudCalls,2); assert.equal(openCalls,1);
+    const expired = { ...f.state, models: f.state.models.map(m => ({ ...m, lastTestedAt: '2021-01-01T00:00:00Z' })) };
+    const visionInput = modelJobInput(project, encodeStudioModelCommand('vision','Bild?','img'))!;
+    assert.equal(await adapters.select(expired, visionInput), undefined);
+    await assert.rejects(adapters.invoke(expired, visionInput, VISION, 'owner', 'late-vision'), /nicht freigegeben/);
+    await assert.rejects(adapters.invoke(expired, modelJobInput(project,request.query)!, TEXT, 'owner', 'late-chat'), /nicht freigegeben/);
+    assert.equal(cloudCalls, 2, 'a stale queued job must not reach a provider');
     price=1; assert.equal(await adapters.select(f.state,modelJobInput(project,encodeStudioModelCommand('coding','Neu'))!),TEXT);
     const disabled={...f.state,models:f.state.models.map(m=>({...m,testPassed:false}))}; assert.equal(await adapters.select(disabled,modelJobInput(project,request.query)!),undefined);
     assert.equal(await adapters.select(disabled,modelJobInput(project,encodeStudioModelCommand('vision','Bild?','img'))!),undefined);
@@ -170,7 +176,7 @@ test('persistent image routes only through confirmed FLUX, never a text fallback
   const f = fixture();
   f.mutate(state => state.models.push({ ...makeModel(FLUX), category: 'Bildgenerierung' }));
   let calls = 0;
-  const adapters = createStudioModelAdapters({ cloudReady: () => true,
+  const adapters = createStudioModelAdapters({env: routingEnvironment,  cloudReady: () => true,
     openStatus: async () => { throw new Error('No OpenCode fallback'); },
     cloudText: async () => { throw new Error('No text fallback'); },
     cloudVision: async () => { throw new Error('No vision fallback'); },
@@ -317,7 +323,7 @@ const speechDeps = (f: ReturnType<typeof fixture>) => ({ ...f.deps, select: asyn
 test('persistent speech requires a closed consented voice/performance command and confirmed free quota', async () => {
   const f=fixture(); let calls=0, ready=true;
   f.mutate(state=>{ state.models.push({...makeModel(speechModel),category:'Sprache & Audio'}); state.budgetGuard.freeQuotaUsage[speechModel]={requestsToday:0,dailySoftLimit:5,exhausted:false,lastResetDate:new Date().toISOString().slice(0,10)}; });
-  const adapters=createStudioModelAdapters<State>({cloudReady:()=>false,openStatus:async()=>{throw new Error('No fallback');},cloudText:async()=>{throw new Error('No fallback');},cloudVision:async()=>{throw new Error('No fallback');},openText:async()=>{throw new Error('No fallback');},
+  const adapters=createStudioModelAdapters<State>({env: routingEnvironment, cloudReady:()=>false,openStatus:async()=>{throw new Error('No fallback');},cloudText:async()=>{throw new Error('No fallback');},cloudVision:async()=>{throw new Error('No fallback');},openText:async()=>{throw new Error('No fallback');},
     speechReady:()=>ready,geminiSpeech:async (_state,params)=>{calls++;assert.equal(getZeroPrincipalContext()?.principal,'owner');assert.deepEqual(params,{text:'Ich bin hier.',voice:'Charon',style:NARRATOR_DIRECTIONS['actor-sad'].style});return wav;}});
   assert.equal(encodeStudioModelCommand('speech','x'),undefined);
   assert.equal(readStudioModelCommand('{"mode":"speech","prompt":"x","voice":"Charon","direction":"wrong"}'),undefined);

@@ -15,6 +15,7 @@ for (const definition of googleModels) {
   assert.match(model.prerequisites ?? '', privacyNotice, model.id);
   assert.match(model.prerequisites ?? '', sensitiveDataWarning, model.id);
   assert.match(model.prerequisites ?? '', billingGateWarning, model.id);
+  assert.match(model.prerequisites ?? '', /ZERO_GEMINI_FREE_USE_PERMITTED.*EWR.*Schweiz/, model.id);
 }
 
 const groundingDefinition = INITIAL_MODEL_CATALOG.find((model) => model.id === 'gemini-web-grounding');

@@ -1,4 +1,5 @@
-import { hasVerifiedCloudAdapter, hasLocalRuntimeEvidence, hasCurrentFreeQuota } from '../src/zero/core/modelEligibility.ts';
+import { canDispatchCloudModel, type ActivationEnvironment } from './modelActivationPolicy.ts';
+import { hasLocalRuntimeEvidence } from '../src/zero/core/modelEligibility.ts';
 import { rankZeroTextCandidates, type ZeroTextTask } from '../lib/intelligentModelRouter.ts';
 import type { BudgetGuardState, ModelCategory, ModelDefinition } from '../src/types/zero.ts';
 
@@ -29,14 +30,12 @@ export function chooseZeroChatModel(
   requestedModelId?: string,
   now = new Date(),
   task?: ZeroTextTask,
+  env: ActivationEnvironment = process.env,
 ): ZeroRouteDecision | null {
-  const today = now.toISOString().slice(0, 10);
   const eligible = models.filter((model) => {
     if (!ROUTABLE_MODEL_SET.has(model.id)) return false;
     if (model.category !== 'Text & Reasoning') return false;
-    if (!hasVerifiedCloudAdapter(model)) return false;
-    if (model.id === 'cloudflare-glm-4.7-flash') return true; // Cloudflare enforces its own daily Neuron cap; no paid fallback.
-    return hasCurrentFreeQuota(budget, model.id, today);
+    return canDispatchCloudModel(model, budget, now, env);
   });
 
   const eligibleIds = eligible.map(model => model.id);
@@ -96,8 +95,7 @@ const MEDIA_TASKS: Record<ZeroMediaTask, {
 /**
  * Select a media model only after a real model test. Local models additionally
  * require an explicit device-side runtime probe supplied by the client.
- * Cloud image/video providers are intentionally absent until a genuinely
- * free, working endpoint has been verified.
+ * Cloud models also require a current permitted deployment and locked budget.
  */
 export function chooseZeroMediaModel(
   models: ModelDefinition[],
@@ -106,25 +104,16 @@ export function chooseZeroMediaModel(
   availableLocalRuntimeModelIds: string[] = [],
   now = new Date(),
   requestedModelId?: string,
+  env: ActivationEnvironment = process.env,
 ): ZeroRouteDecision | null {
   const spec = MEDIA_TASKS[task];
-  const today = now.toISOString().slice(0, 10);
   const eligible = models.filter((model) => {
     if (model.category !== spec.category) return false;
     if (spec.localModelIds.includes(model.id)) {
       // Client runtime evidence is not a server adapter test or cloud authorization.
       return hasLocalRuntimeEvidence(model, availableLocalRuntimeModelIds);
     }
-    if (!hasVerifiedCloudAdapter(model)) return false;
-
-    if (spec.cloudModelIds.includes(model.id)) {
-      // Cloudflare enforces its shared Workers AI daily Neuron allocation provider-side.
-      if (model.id === 'flux-1-schnell-free' || model.id === 'cloudflare-whisper-large-v3-turbo') {
-        return model.executionMode === 'FREE CLOUD';
-      }
-      return model.executionMode === 'FREE CLOUD' && hasCurrentFreeQuota(budget, model.id, today);
-    }
-    return false;
+    return spec.cloudModelIds.includes(model.id) && canDispatchCloudModel(model, budget, now, env);
   });
 
   if (eligible.length === 0) return null;

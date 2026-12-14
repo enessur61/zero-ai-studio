@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { chooseZeroChatModel, chooseZeroMediaModel } from '../server/zeroRouter.ts';
+import { testedModel, routeChat as chooseZeroChatModel, routeMedia as chooseZeroMediaModel, routingBudget, routingEnvironment } from './modelRoutingFixture.ts';
 import { assertRequiredLipSyncPlan } from '../src/zero/compiler/lipSyncPlan.ts';
 import { hasVerifiedCloudAdapter, hasLocalRuntimeEvidence, hasCurrentFreeQuota } from '../src/zero/core/modelEligibility.ts';
 import { filterConfiguredMediaModels } from '../server/filmProviderReadiness.ts';
@@ -35,7 +35,7 @@ test('quota evidence must be current, complete and finite', () => {
 test('media configuration excludes unconfigured providers and unknown IDs', () => {
   const models = ['flux-1-schnell-free', 'cloudflare-whisper-large-v3-turbo', 'gemini-3.8-flash-tts', 'gemini-3.5-transcribe', 'gemini-unknown'].map(id => ({ id }));
   const cf = { ZERO_CLOUDFLARE_AI_ENABLED: 'true', ZERO_CLOUDFLARE_WORKERS_FREE_PLAN_CONFIRMED: 'true', CLOUDFLARE_ACCOUNT_ID: 'test', CLOUDFLARE_API_TOKEN: 'test' };
-  const gemini = { ZERO_GEMINI_FREE_TIER_ONLY: 'true', GEMINI_API_KEY: 'test' };
+  const gemini = { ZERO_GEMINI_FREE_TIER_ONLY: 'true', ZERO_GEMINI_FREE_USE_PERMITTED: 'true', GEMINI_API_KEY: 'test' };
   assert.deepEqual(filterConfiguredMediaModels(models, {}), []);
   assert.deepEqual(filterConfiguredMediaModels(models, cf), models.slice(0, 2));
   assert.deepEqual(filterConfiguredMediaModels(models, gemini), models.slice(2, 4));
@@ -80,9 +80,9 @@ test('optional lipsync and non-speaking shots do not impose new consent or voice
 
 test('actual text and media routes honor common evidence and retain task allowlists', () => {
   const now = new Date('2026-12-05T12:00:00Z');
-  const text = { ...model, id: 'gemini-3.8-flash', category: 'Text & Reasoning' } as ModelDefinition;
-  const image = { ...model, category: 'Bildgenerierung' } as ModelDefinition;
-  const budget = { freeQuotaUsage: { [text.id]: { requestsToday: 0, dailySoftLimit: 1, exhausted: false, lastResetDate: '2026-12-05' } } } as BudgetGuardState;
+  const text = testedModel('gemini-3.8-flash', now);
+  const image = testedModel(model.id, now);
+  const budget = { ...routingBudget, freeQuotaUsage: { [text.id]: { requestsToday: 0, dailySoftLimit: 1, exhausted: false, lastResetDate: '2026-12-05' } } } as BudgetGuardState;
   assert.equal(chooseZeroChatModel([text], budget, undefined, now)?.modelId, text.id);
   assert.equal(chooseZeroChatModel([{ ...text, requiresPaidKey: undefined } as unknown as ModelDefinition], budget, undefined, now), null);
   assert.equal(chooseZeroMediaModel([image], budget, 'image', [], now)?.modelId, image.id);
@@ -93,8 +93,8 @@ test('actual text and media routes honor common evidence and retain task allowli
 
 test('explicit contradictory or unknown cost classifications cannot enter automatic cloud or device routing', () => {
   const now = new Date('2026-12-05T12:00:00Z');
-  const budget = { freeQuotaUsage: {} } as BudgetGuardState;
-  const image = { ...model, category: 'Bildgenerierung' } as ModelDefinition;
+  const budget = structuredClone(routingBudget);
+  const image = testedModel(model.id, now);
   const local = { ...model, id: 'zero-timeline-video-60s', category: 'Videogenerierung', executionMode: 'LOCAL ON-DEVICE', status: 'BROWSER TEST ERFORDERLICH' } as ModelDefinition;
   for (const freeTierType of ['unbekannt', null, 'DAUERHAFT KOSTENLOS (LOKAL)']) {
     assert.equal(chooseZeroMediaModel([{ ...image, freeTierType } as ModelDefinition], budget, 'image', [], now), null);
@@ -102,7 +102,11 @@ test('explicit contradictory or unknown cost classifications cannot enter automa
   for (const freeTierType of ['unbekannt', null, 'EINGESCHRÄNKT KOSTENLOS (FREE TIER)', 'DAUERHAFT KOSTENLOS (OPEN CLOUD)']) {
     assert.equal(chooseZeroMediaModel([{ ...local, freeTierType } as ModelDefinition], budget, 'video', [local.id], now), null);
   }
-  assert.equal(chooseZeroMediaModel([{ ...image, freeTierType: 'DAUERHAFT KOSTENLOS (OPEN CLOUD)' }], budget, 'image', [], now)?.modelId, image.id);
+  const open = { ...image, freeTierType: 'DAUERHAFT KOSTENLOS (OPEN CLOUD)' as const };
+  assert.equal(hasVerifiedCloudAdapter(open), true, 'generic evidence accepts open cloud');
+  assert.equal(chooseZeroMediaModel([open], budget, 'image', [], now), null, 'FLUX requires its own Free Tier classification');
+  assert.equal(chooseZeroMediaModel([image], budget, 'image', [], now, undefined,
+    { ...routingEnvironment, ZERO_COST_RESOURCE_GUARD_ENABLED: 'false' }), null);
   assert.equal(chooseZeroMediaModel([{ ...local, freeTierType: 'DAUERHAFT KOSTENLOS (LOKAL)' }], budget, 'video', [local.id], now)?.modelId, local.id);
   assert.equal(chooseZeroMediaModel([local], budget, 'video', [local.id], now)?.modelId, local.id, 'legacy optional classification remains compatible');
 });

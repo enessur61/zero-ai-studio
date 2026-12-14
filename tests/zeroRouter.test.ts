@@ -1,42 +1,13 @@
 import assert from 'node:assert/strict';
-import { chooseZeroChatModel, chooseZeroMediaModel } from '../server/zeroRouter.ts';
+import { testedModel, routeChat as chooseZeroChatModel, routeMedia as chooseZeroMediaModel, routingBudget, routingEnvironment } from './modelRoutingFixture.ts';
 import type { BudgetGuardState, ModelDefinition } from '../src/types/zero.ts';
 
 const makeModel = (id: string): ModelDefinition => ({
-  id,
-  name: id,
-  family: 'Gemini',
-  category: 'Text & Reasoning',
-  executionMode: 'FREE CLOUD',
-  status: 'FUNKTIONIERT',
-  license: 'Provider terms',
-  commercialUse: 'Provider terms',
-  sizeGB: 0,
-  ramRequirementGB: 0,
-  iosCompatible: true,
-  iosNotes: '',
-  provider: 'Google',
-  adapterId: 'gemini',
-  hasRealAdapter: true,
-  requiresPaidKey: false,
-  requiresExternalGpu: false,
-  costEur: 0,
-  enabled: true,
-  capabilities: ['Text & Reasoning'],
-  lastTestedAt: '2026-11-16T10:00:00.000Z',
-  lastTestLatencyMs: 100,
-  lastTestMessage: 'Live test passed',
-  testPassed: true,
-  version: 'test',
-  limitations: '',
+  ...testedModel(id, new Date('2026-11-16T10:00:00.000Z')), capabilities: ['Text & Reasoning'],
 });
 
 const budget: BudgetGuardState = {
-  budgetLimitEur: 0,
-  totalSpentEur: 0,
-  paidProvidersDisabled: true,
-  autoFallbackDisabled: true,
-  autoUpgradeDisabled: true,
+  ...routingBudget,
   freeQuotaUsage: {
     'gemini-3.8-flash': { requestsToday: 0, dailySoftLimit: 10, exhausted: false, lastResetDate: '2026-11-16' },
     'gemini-3.6-flash': { requestsToday: 0, dailySoftLimit: 10, exhausted: false, lastResetDate: '2026-11-16' },
@@ -62,8 +33,19 @@ assert.equal(chooseZeroChatModel(codeModels, { ...budget, freeQuotaUsage: {
 } }, undefined, now, 'coding')?.modelId, 'gemini-3.8-flash');
 
 const cloudflareModel = makeModel('cloudflare-glm-4.7-flash');
-cloudflareModel.provider = 'Cloudflare Workers AI';
-cloudflareModel.adapterId = 'cloudflare-workers-ai';
+for (const patch of [
+  { lastTestedAt: null }, { lastTestedAt: new Date(+now - 86_400_001).toISOString() },
+  { lastTestedAt: new Date(+now + 1).toISOString() }, { provider: 'unverified' }, { license: 'other' },
+  { version: 'previous' }, { adapterId: 'other' }, { enabled: false },
+]) {
+  const result = chooseZeroChatModel([{ ...cloudflareModel, ...patch }, makeModel('gemini-3.8-flash')],
+    budget, cloudflareModel.id, now, 'coding');
+  assert.deepEqual(result?.consideredModelIds, ['gemini-3.8-flash']);
+}
+assert.equal(chooseZeroChatModel([cloudflareModel], { ...budget, autoUpgradeDisabled: false }, undefined, now), null);
+assert.equal(chooseZeroChatModel([cloudflareModel], budget, undefined, now, 'coding', {}), null);
+assert.equal(chooseZeroChatModel([cloudflareModel], budget, undefined, now, 'coding',
+  { ...routingEnvironment, ZERO_CLOUDFLARE_WORKERS_FREE_PLAN_CONFIRMED: 'false' }), null);
 assert.equal(
   chooseZeroChatModel([cloudflareModel], budget, 'cloudflare-glm-4.7-flash', now)?.modelId,
   'cloudflare-glm-4.7-flash',

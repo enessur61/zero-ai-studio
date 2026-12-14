@@ -243,9 +243,11 @@ export function createVerifiedZipRestoreService(dependencies: VerifiedZipRestore
     };
     parsedRestoredDb.backups = preservedJsonBackups;
     // A portable state snapshot carries content, not authority to restore quota counters or reset cost policy.
-    if (approvedRevision !== undefined) parsedRestoredDb.budgetGuard = currentDb.budgetGuard;
+    // This also applies to previously registered backups. Never re-enable
+    // revoked models or restore old successes, counters or cost configuration.
+    parsedRestoredDb.budgetGuard = currentDb.budgetGuard;
     parsedRestoredDb.settings = { ...parsedRestoredDb.settings, maxVideoDurationSec: 1200 };
-    parsedRestoredDb.models = parsedRestoredDb.models.map(dependencies.enrichModelMetadata);
+    parsedRestoredDb.models = currentDb.models.map(dependencies.enrichModelMetadata);
 
     // A normal write after the safety snapshot advances the revision; CAS rejects restore.
     await dependencies.saveDb(parsedRestoredDb, { expectedRevision, projectVideoRestore });

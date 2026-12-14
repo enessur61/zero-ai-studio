@@ -1,4 +1,5 @@
-import type { ModelDefinition } from '../src/types/zero.ts';
+import { hasCurrentFreeQuota, hasLockedZeroBudget, hasVerifiedCloudAdapter } from '../src/zero/core/modelEligibility.ts';
+import type { BudgetGuardState, ModelDefinition } from '../src/types/zero.ts';
 
 export interface AutomaticModelActivationPolicy {
   provider: string;
@@ -20,7 +21,7 @@ const FREE_CLOUD_AUTO_ACTIVATION_POLICIES: Readonly<Record<string, AutomaticMode
     provider: 'Cloudflare Workers AI Free allocation',
     adapterId: 'cloudflare-workers-ai-moondream-vision',
     version: '@cf/moondream/moondream3.1-9B-A2B',
-    license: 'Apache 2.0',
+    license: 'Moondream Model License 1.0',
     freeTierType: 'EINGESCHRÄNKT KOSTENLOS (FREE TIER)',
   },
   'flux-1-schnell-free': {
@@ -88,7 +89,24 @@ const FREE_CLOUD_AUTO_ACTIVATION_POLICIES: Readonly<Record<string, AutomaticMode
 };
 
 const MAX_TEST_AGE_MS = 24 * 60 * 60 * 1000;
-type ActivationEnvironment = Record<string, string | undefined>;
+export type ActivationEnvironment = Record<string, string | undefined>;
+
+// Google Gemini Additional Terms, Use Restrictions (checked 2026-12-14).
+// A no-billing project does not establish permission to offer an API client
+// to EEA, UK or Swiss users. Never infer eligibility from locale or IP.
+export function isGeminiFreeUsePermitted(env: {
+  ZERO_GEMINI_FREE_TIER_ONLY?: string;
+  ZERO_GEMINI_FREE_USE_PERMITTED?: string;
+}): boolean {
+  return env.ZERO_GEMINI_FREE_TIER_ONLY === 'true' && env.ZERO_GEMINI_FREE_USE_PERMITTED === 'true';
+}
+
+const MANUAL_GROUNDING_POLICY: AutomaticModelActivationPolicy = {
+  provider: 'Google Search + gemini-2.5-flash-lite (bestehende Projekte mit API-Zugriff)',
+  adapterId: 'gemini-search-adapter',
+  license: 'Google Gemini API Free Tier',
+  version: 'gemini-2.5-flash-lite',
+};
 
 function hasValidSharedCostGates(env: ActivationEnvironment): boolean {
   const dailyLimit = Number(env.ZERO_COST_GUARD_DAILY_REQUEST_LIMIT);
@@ -116,7 +134,17 @@ export function getAutomaticModelActivationDecision(
   now = new Date(),
   env: ActivationEnvironment = process.env,
 ): AutomaticModelActivationDecision {
-  const policy = FREE_CLOUD_AUTO_ACTIVATION_POLICIES[model.id];
+  const policy = Object.hasOwn(FREE_CLOUD_AUTO_ACTIVATION_POLICIES, model.id)
+    ? FREE_CLOUD_AUTO_ACTIVATION_POLICIES[model.id] : undefined;
+  return evaluateCloudPolicy(model, policy, now, env);
+}
+
+function evaluateCloudPolicy(
+  model: ModelDefinition,
+  policy: AutomaticModelActivationPolicy | undefined,
+  now: Date,
+  env: ActivationEnvironment,
+): AutomaticModelActivationDecision {
   if (!policy) {
     return { managed: false, eligible: false, reason: 'Modell ist nicht für automatische Free-Cloud-Aktivierung freigegeben.' };
   }
@@ -126,23 +154,24 @@ export function getAutomaticModelActivationDecision(
     model.adapterId !== policy.adapterId ||
     model.version !== policy.version ||
     model.license !== policy.license ||
-    (policy.freeTierType !== undefined && model.freeTierType !== policy.freeTierType)
+    (policy.freeTierType !== undefined && model.freeTierType !== policy.freeTierType) ||
+    (model.freeTierType !== undefined && model.freeTierType !== 'EINGESCHRÄNKT KOSTENLOS (FREE TIER)')
   ) {
     return { managed: true, eligible: false, reason: 'Modell-ID, Provider, Adapter, Version, Lizenz oder Free-Tier-Klassifizierung weicht von der geprüften Freigabeliste ab.' };
   }
   if (
-    model.requiresPaidKey ||
-    model.requiresExternalGpu ||
+    model.requiresPaidKey !== false ||
+    model.requiresExternalGpu !== false ||
     model.costEur !== 0
   ) {
     return { managed: true, eligible: false, reason: 'Kostenpflichtiger Schlüssel, externe GPU oder nicht-null Kosten verhindern die Aktivierung.' };
   }
-  if (!model.hasRealAdapter || !model.testPassed || model.status !== 'FUNKTIONIERT') {
+  if (model.hasRealAdapter !== true || model.testPassed !== true || model.status !== 'FUNKTIONIERT') {
     return { managed: true, eligible: false, reason: 'Ein echter Adapter und ein erfolgreiches Live-Testergebnis sind erforderlich.' };
   }
-  const testedAt = model.lastTestedAt ? Date.parse(model.lastTestedAt) : Number.NaN;
+  const testedAt = typeof model.lastTestedAt === 'string' ? Date.parse(model.lastTestedAt) : Number.NaN;
   const age = now.getTime() - testedAt;
-  if (!Number.isFinite(testedAt) || age < 0 || age > MAX_TEST_AGE_MS) {
+  if (!Number.isFinite(age) || age < 0 || age > MAX_TEST_AGE_MS) {
     return { managed: true, eligible: false, reason: 'Der erfolgreiche Live-Test fehlt, liegt in der Zukunft oder ist älter als 24 Stunden.' };
   }
   if (!hasValidSharedCostGates(env)) {
@@ -158,12 +187,32 @@ export function getAutomaticModelActivationDecision(
       return { managed: true, eligible: false, reason: 'Cloudflare-Free-Plan, Zugangsdaten und explizite ZERO-Freigaben müssen aktuell bestätigt sein.' };
     }
   } else if (
-    env.ZERO_GEMINI_FREE_TIER_ONLY !== 'true' ||
+    !isGeminiFreeUsePermitted(env) ||
     !env.GEMINI_API_KEY?.trim()
   ) {
-    return { managed: true, eligible: false, reason: 'Gemini-Free-Tier-only und ein konfigurierter API-Schlüssel müssen aktuell bestätigt sein.' };
+    return { managed: true, eligible: false, reason: 'Für Gemini müssen Nutzung nach den aktuellen Bedingungen, Free Tier ohne Abrechnung und ein API-Schlüssel bestätigt sein.' };
   }
   return { managed: true, eligible: true, reason: 'Frischer Live-Test erfolgreich; Adapter, Modell-ID, Lizenz, Free-Tier und sämtliche Kosten-Gates stimmen.' };
+}
+
+// Used at dispatch, even for an explicitly selected model or a resumed job.
+// Legacy Search remains manual. Its catalog ID and provider quota key differ.
+export function canDispatchCloudModel(
+  model: ModelDefinition | undefined,
+  budget: BudgetGuardState,
+  now = new Date(),
+  env: ActivationEnvironment = process.env,
+): boolean {
+  if (!model || !hasLockedZeroBudget(budget) || !hasVerifiedCloudAdapter(model)) return false;
+  const grounding = model.id === 'gemini-web-grounding';
+  const decision = grounding
+    ? evaluateCloudPolicy(model, MANUAL_GROUNDING_POLICY, now, env)
+    : getAutomaticModelActivationDecision(model, now, env);
+  if (!decision.eligible) return false;
+  if (!model.id.startsWith('gemini-')) return true; // Confirmed Workers Free enforces its shared Neuron cap.
+  const day = now.toISOString().slice(0, 10);
+  return hasCurrentFreeQuota(budget, model.id, day) &&
+    (!grounding || hasCurrentFreeQuota(budget, MANUAL_GROUNDING_POLICY.version, day));
 }
 
 /** Reconcile only models owned by this automatic cloud policy; local user toggles remain untouched. */

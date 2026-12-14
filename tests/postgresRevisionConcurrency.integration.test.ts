@@ -958,7 +958,7 @@ try {
     ZERO_COST_GUARD_DAILY_REQUEST_LIMIT: '5',
     ZERO_CLOUDFLARE_AI_ENABLED: 'true',
     ZERO_CLOUDFLARE_WORKERS_FREE_PLAN_CONFIRMED: 'true',
-    ZERO_GEMINI_FREE_TIER_ONLY: 'true',
+    ZERO_GEMINI_FREE_TIER_ONLY: 'true', ZERO_GEMINI_FREE_USE_PERMITTED: 'true',
   };
   const costRequest = {
     provider: 'cloudflare-workers-ai' as const,

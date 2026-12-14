@@ -1,3 +1,4 @@
+import { canDispatchCloudModel } from './modelActivationPolicy.ts';
 import { isDeepStrictEqual } from 'node:util';
 import { migrateLegacyStaticAssetPaths } from './staticAssetPaths.ts';
 import { ZERO_ADMIN_PRINCIPAL_ID, migrateProjectOwnership } from './projectIdentity.ts';
@@ -61,7 +62,7 @@ const BACKUP_DIR = path.join(DATA_DIR, 'backups');
 const ZIP_BACKUP_DIR = path.resolve(process.cwd(), 'exports', 'zips');
 const DB_PATH = path.join(DATA_DIR, 'zero-studio-db.json');
 
-const GEMINI_FREE_TIER_PRIVACY_NOTICE = 'Datenschutz: Google kann Inhalte aus dem kostenlosen Gemini-API-Tarif zur Verbesserung seiner Produkte verwenden. Sende keine sensiblen personenbezogenen oder vertraulichen Daten. ZERO kann den externen Abrechnungsstatus nicht selbst prüfen; für 0 € muss die Abrechnung im Google-Projekt deaktiviert und ZERO_GEMINI_FREE_TIER_ONLY=true gesetzt sein. Kein kostenpflichtiger Fallback.';
+const GEMINI_FREE_TIER_PRIVACY_NOTICE = 'Datenschutz: Google kann Inhalte aus dem kostenlosen Gemini-API-Tarif zur Verbesserung seiner Produkte verwenden. Sende keine sensiblen personenbezogenen oder vertraulichen Daten. ZERO kann den externen Abrechnungsstatus nicht selbst prüfen; für 0 € muss die Abrechnung im Google-Projekt deaktiviert und ZERO_GEMINI_FREE_TIER_ONLY=true gesetzt sein. Kein kostenpflichtiger Fallback. ZERO_GEMINI_FREE_USE_PERMITTED erfordert zusätzlich einen zulässigen Einsatz für Erwachsene. Keine kostenlose Bereitstellung an Nutzer im EWR, im Vereinigten Königreich oder in der Schweiz.';
 
 export function enrichModelMetadata(def: ModelDefinition): ModelDefinition {
   let freeTierType: FreeTierClassification;
@@ -501,7 +502,7 @@ export async function loadDb(): Promise<ZeroDatabase> {
       const prev = existingById.get(def.id);
       const hasStaleRawError =
         prev &&
-        (prev.status === 'ADAPTER FEHLT' || prev.lastTestMessage.includes('"code":'));
+        (prev.status === 'ADAPTER FEHLT' || typeof prev.lastTestMessage !== 'string' || prev.lastTestMessage.includes('"code":'));
       const legacyPollinationsModel = [
         'gpt-oss-20b-free',
         'sd-turbo-free',
@@ -537,7 +538,13 @@ export async function loadDb(): Promise<ZeroDatabase> {
         !unverifiedDefaultSuccess &&
         !hasStaleRawError &&
         prev.adapterId === def.adapterId &&
-        prev.hasRealAdapter === def.hasRealAdapter;
+        prev.hasRealAdapter === def.hasRealAdapter &&
+        (def.executionMode !== 'FREE CLOUD' || (
+          prev.executionMode === def.executionMode && prev.provider === def.provider &&
+          prev.version === def.version && prev.license === def.license &&
+          prev.requiresPaidKey === false && prev.requiresExternalGpu === false && prev.costEur === 0 &&
+          (prev.freeTierType === undefined || prev.freeTierType === 'EINGESCHRÄNKT KOSTENLOS (FREE TIER)')
+        ));
       // Runtime verification must be repeated on every process/device, but
       // the user's availability toggle is still durable configuration. Keep
       // only that preference for these unverified adapters; never carry over
@@ -581,7 +588,13 @@ export async function loadDb(): Promise<ZeroDatabase> {
               lastTestMessage: def.lastTestMessage,
             }
           : def;
-      return enrichModelMetadata(merged as ModelDefinition);
+      const model = enrichModelMetadata(merged);
+      if (model.executionMode === 'FREE CLOUD' && model.enabled && !canDispatchCloudModel(model, parsed.budgetGuard)) {
+        // Never turn a user's disabled model back on. Keep the dated receipt
+        // for inspection; only a new test or authorized toggle can enable it.
+        model.enabled = false;
+      }
+      return model;
     });
     // Remove persisted quota counters for Gemini aliases retired from the catalog.
     delete parsed.budgetGuard.freeQuotaUsage['gemini-3.7-flash'];
@@ -856,7 +869,9 @@ export async function restoreSystemBackup(backupId: string): Promise<ZeroDatabas
   restored.backups = current.backups;
   restored.backupConfig = current.backupConfig;
   restored.settings = { ...restored.settings, maxVideoDurationSec: 1200 };
-  restored.models = restored.models.map(enrichModelMetadata);
+  // A content restore cannot revive a disabled provider or roll back its budget.
+  restored.budgetGuard = current.budgetGuard;
+  restored.models = current.models.map(enrichModelMetadata);
   await saveDb(restored, { expectedRevision });
   return restored;
 }

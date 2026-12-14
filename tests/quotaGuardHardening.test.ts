@@ -227,6 +227,9 @@ function baseBudget(): BudgetGuardState {
 
   process.env.GEMINI_API_KEY = 'synthetic-test-key';
   process.env.ZERO_GEMINI_FREE_TIER_ONLY = 'true';
+  delete process.env.ZERO_GEMINI_FREE_USE_PERMITTED;
+  assert.throws(() => getGeminiClient(), /Nutzungserlaubnis/);
+  process.env.ZERO_GEMINI_FREE_USE_PERMITTED = 'true';
   const client = getGeminiClient();
   const events: string[] = [];
   client.models.generateContent = async () => {

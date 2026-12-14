@@ -75,7 +75,26 @@
         "tests/filmMediaRouter.test.mjs",
         "tests/newFilmVideoRoutes.test.mjs",
         "src/zero/compiler/lipSyncPlan.ts",
-        "tests/directorSpeechShot.test.mjs"
+        "tests/directorSpeechShot.test.mjs",
+        "production.env.example",
+        "server/adapters.ts",
+        "server/filmProviderReadiness.ts",
+        "server/modelActivationPolicy.ts",
+        "server/modelCatalog.ts",
+        "server/zeroCostGuard.ts",
+        "server/zeroCostResourceGuard.ts",
+        "server/zeroRouter.ts",
+        "tests/filmProviderReadiness.test.ts",
+        "tests/modelActivationPolicy.test.ts",
+        "tests/modelRoutingFixture.ts",
+        "tests/quotaGuardHardening.test.ts",
+        "tests/zeroCostGuard.test.ts",
+        "tests/zeroCostResourceGuard.integration.test.ts",
+        "tests/zeroCostResourceGuard.test.ts",
+        "tests/zeroRouter.test.ts",
+        "tests/modelPrivacyMetadata.test.ts",
+        "tests/geminiClient.test.ts",
+        "tests/modelDispatch.postgres.integration.test.mjs"
       ],
       "tests": [
         "tests/filmStyleIntent.test.ts",
@@ -96,7 +115,14 @@
         "tests/spatialInteraction.integration.test.mjs",
         "tests/filmMediaRouter.test.mjs",
         "tests/newFilmVideoRoutes.test.mjs",
-        "tests/directorSpeechShot.test.mjs"
+        "tests/directorSpeechShot.test.mjs",
+        "tests/modelActivationPolicy.test.ts",
+        "tests/quotaGuardHardening.test.ts",
+        "tests/zeroCostGuard.test.ts",
+        "tests/zeroCostResourceGuard.test.ts",
+        "tests/zeroRouter.test.ts",
+        "tests/modelPrivacyMetadata.test.ts",
+        "tests/geminiClient.test.ts"
       ]
     },
     {

@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import { JSDOM } from 'jsdom';
+import { audioBufferToWavBlob } from '../lib/localAudioSynth.ts';
+import { createHash } from 'node:crypto';
 import { createVideoCompositorHarness } from './helpers/videoCompositorHarness.mjs';
 
 const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', {
@@ -20,6 +22,11 @@ Object.assign(globalThis, {
   IS_REACT_ACT_ENVIRONMENT: true,
 });
 
+const soundtrackUrl = 'https://audio.example.test/borrowed-track.wav';
+const tone = Float32Array.from({ length: 8000 }, (_, i) => 0.1 * Math.sin(i * Math.PI / 10));
+const soundtrack = audioBufferToWavBlob({ numberOfChannels: 1, sampleRate: 8000, length: tone.length,
+  getChannelData: () => tone });
+const soundtrackDigest = createHash('sha256').update(Buffer.from(await soundtrack.arrayBuffer())).digest('hex');
 const requests = [];
 const fetchImpl = async (input, init = {}) => {
   const url = String(input);
@@ -33,6 +40,7 @@ const fetchImpl = async (input, init = {}) => {
   if (url.startsWith('/api/video/engine/status')) {
     return new Response(JSON.stringify({ online: false, status: 'OFFLINE' }), { status: 200, headers: { 'content-type': 'application/json' } });
   }
+  if (url === soundtrackUrl) return new Response(soundtrack, { status: 200, headers: { 'content-type': 'audio/wav' } });
   return { ok: true, arrayBuffer: async () => new ArrayBuffer(8) };
 };
 const harness = await createVideoCompositorHarness({ suppliedWindow: window, fetchImpl });
@@ -101,7 +109,6 @@ try {
   const { VideoStudioView } = await import('../components/VideoStudioView.tsx');
   const { shareOrDownloadVideo } = await import('../lib/videoExport.ts');
   const reactRoot = createRoot(window.document.getElementById('root'));
-  const soundtrackUrl = 'https://audio.example.test/borrowed-track.mp3';
   const renderView = () => createElement(StrictMode, null, createElement(VideoStudioView, {
     projects,
     activeProjectId: 'project-a',
@@ -136,7 +143,8 @@ try {
   const waitUntil = async (predicate, message) => {
     for (let i = 0; i < 80; i++) {
       if (predicate()) return;
-      await Promise.resolve();
+      // WebCrypto and ReadableStream settle between event loop turns.
+      await tick();
     }
     assert.ok(predicate(), message);
   };
@@ -161,6 +169,7 @@ try {
   await settleRender(0);
   const firstResult = renderCalls[0].result;
   assert.ok(firstResult?.blob instanceof Blob);
+  assert.equal(firstResult.sourceAudioProvenance?.music?.sha256, soundtrackDigest, 'proof binds the bytes read from the borrowed track');
   let fullBlobArrayBufferCalls = 0;
   const originalBlobArrayBuffer = firstResult.blob.arrayBuffer.bind(firstResult.blob);
   firstResult.blob.arrayBuffer = async () => { fullBlobArrayBufferCalls++; return originalBlobArrayBuffer(); };

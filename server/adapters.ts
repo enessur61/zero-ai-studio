@@ -361,9 +361,11 @@ export async function runLiveModelTest(
           })
       );
       const chunks = res.candidates?.[0]?.groundingMetadata?.groundingChunks?.length ?? 0;
-      model.testPassed = Boolean(res.text);
+      model.testPassed = Boolean(res.text?.trim()) && chunks > 0;
       model.status = model.testPassed ? 'FUNKTIONIERT' : 'ADAPTER FEHLT';
-      model.lastTestMessage = `Web-Grounding aktiv (${chunks} verifizierte Quellen gefunden).`;
+      model.lastTestMessage = model.testPassed
+        ? `Web-Grounding aktiv (${chunks} Quellenverweise gefunden).`
+        : 'Web-Grounding ohne Antwort oder Quellenverweis bleibt gesperrt.';
     } else if (
       model.id === 'flux-1-schnell-free' ||
       model.id === 'sd-turbo-free' ||

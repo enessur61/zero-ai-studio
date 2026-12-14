@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { filmProviderReadiness, filterFilmTextModels } from '../server/filmProviderReadiness.ts';
 
 const models = [{ id: 'gemini-3.8-flash' }, { id: 'cloudflare-glm-4.7-flash' }, { id: 'unknown-model' }];
-const gemini = { ZERO_GEMINI_FREE_TIER_ONLY: 'true', GEMINI_API_KEY: 'test-key' };
+const gemini = { ZERO_GEMINI_FREE_TIER_ONLY: 'true', ZERO_GEMINI_FREE_USE_PERMITTED: 'true', GEMINI_API_KEY: 'test-key' };
 const cf = { ZERO_CLOUDFLARE_AI_ENABLED: 'true', ZERO_CLOUDFLARE_WORKERS_FREE_PLAN_CONFIRMED: 'true', CLOUDFLARE_ACCOUNT_ID: 'test-account', CLOUDFLARE_API_TOKEN: 'test-token' };
 
 test('no configured provider means no cloud model candidates', () => {

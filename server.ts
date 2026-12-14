@@ -95,6 +95,7 @@ import {
   Type,
   ZeroQuotaExhaustedError,
   withSingleProviderAttempt,
+  streamGuardedGeminiChat,
 } from './server/geminiClient.ts';
 import {
   generateFreeCloudImage,
@@ -126,6 +127,8 @@ import {
   saveDb,
   toggleZipBackupProtection,
 } from './server/store.ts';
+import { canDispatchCloudModel, isGeminiFreeUsePermitted } from './server/modelActivationPolicy.ts';
+import { hasLockedZeroBudget } from './src/zero/core/modelEligibility.ts';
 import { chooseZeroChatModel, chooseZeroMediaModel } from './server/zeroRouter.ts';
 import {
   generateOpenCodeText,
@@ -260,6 +263,23 @@ async function reserveZeroBudgetModelAllowed(
   action: string,
   db: Awaited<ReturnType<typeof loadDb>>
 ): Promise<void> {
+  const catalogId = modelId === 'gemini-2.5-flash-lite' ? 'gemini-web-grounding' : modelId;
+  if (!canDispatchCloudModel(db.models.find(model => model.id === catalogId), db.budgetGuard)) {
+    throw new Error('Kein aktueller, freigegebener Modelltest mit kostenlosem Restkontingent. Kein Provider-Aufruf.');
+  }
+  return reserveGeminiQuota(modelId, action, db);
+}
+
+// Initial live probes have no prior test receipt. They still require the same
+// deployment, price, budget and durable quota gates as production requests.
+async function reserveGeminiQuota(
+  modelId: string,
+  action: string,
+  db: Awaited<ReturnType<typeof loadDb>>
+): Promise<void> {
+  if (!hasLockedZeroBudget(db.budgetGuard) || !isGeminiFreeUsePermitted(process.env)) {
+    throw new Error('Gemini gesperrt. Budgetschutz oder zulässiger Free-Tier-Einsatz ist nicht bestätigt.');
+  }
   let allowedAudit: Parameters<typeof recordBudgetAudit>[1] | null = null;
   assertZeroBudgetModelAllowed(modelId, action, db.budgetGuard, (entry) => {
     if (entry.decision === 'ERLAUBT_0_EUR') allowedAudit = entry;
@@ -310,7 +330,7 @@ async function markGeminiQuotaExhausted(
 }
 
 const geminiModelTestQuota = {
-  reserve: reserveZeroBudgetModelAllowed,
+  reserve: reserveGeminiQuota,
   markExhausted: markGeminiQuotaExhausted,
 };
 
@@ -539,7 +559,7 @@ app.post('/api/continuity/series/:seriesId/analyze-dramaturgy', asyncRoute(async
     costMode = 'confirmed-free-cloud';
   }
   if (costMode === 'blocked') {
-    if (process.env.ZERO_GEMINI_FREE_TIER_ONLY !== 'true') {
+    if (!isGeminiFreeUsePermitted(process.env)) {
       return res.status(503).json({
         error: 'KI-Analyse sicher blockiert: Kein bestätigtes kostenloses Modell verfügbar. Cloudflare benötigt den bestätigten Workers-Free-Plan; Gemini benötigt ZERO_GEMINI_FREE_TIER_ONLY=true. Kein Provider-Aufruf und kein kostenpflichtiger Fallback.',
         paidFallback: false,
@@ -697,7 +717,7 @@ app.get('/api/health', asyncRoute(async (_req, res) => {
 app.post('/api/system/gemini-connection-test', asyncRoute(async (_req, res) => {
   res.setHeader('Cache-Control', 'no-store');
   const apiKeyConfigured = Boolean(process.env.GEMINI_API_KEY?.trim());
-  const freeTierGuardEnabled = process.env.ZERO_GEMINI_FREE_TIER_ONLY === 'true';
+  const freeTierGuardEnabled = isGeminiFreeUsePermitted(process.env);
   const modelId = 'gemini-3.8-flash';
 
   if (!apiKeyConfigured || !freeTierGuardEnabled) {
@@ -718,7 +738,7 @@ app.post('/api/system/gemini-connection-test', asyncRoute(async (_req, res) => {
   let db: Awaited<ReturnType<typeof loadDb>> | null = null;
   try {
     db = await loadDb();
-    await reserveZeroBudgetModelAllowed(modelId, 'GEMINI_CONNECTION_DIAGNOSTIC', db);
+    await reserveGeminiQuota(modelId, 'GEMINI_CONNECTION_DIAGNOSTIC', db);
 
     const ai = getGeminiClient();
     const response = await withSingleProviderAttempt(() =>
@@ -1290,6 +1310,10 @@ app.post('/api/models/:id/toggle', asyncRoute(async (req, res) => {
       error: `Modell "${model.name}" muss zuerst einen erfolgreichen echten Laufzeittest bestehen. Aktueller Status: ${model.status}.`,
     });
   }
+  if (!model.enabled && model.executionMode === 'FREE CLOUD' &&
+      !canDispatchCloudModel({ ...model, enabled: true }, db.budgetGuard)) {
+    return res.status(409).json({ error: 'Aktueller Live-Test, Nutzungsrecht oder kostenloses Kontingent fehlt.' });
+  }
   if (model.enabled) {
     model.enabled = false;
   } else {
@@ -1489,7 +1513,7 @@ app.post('/api/brain/chat', asyncRoute(async (req, res) => {
     if (projectId && !activeProject) return res.status(404).json({ error: 'Projekt nicht gefunden.' });
 
     const routeDecision = chooseZeroChatModel(
-      filterFilmTextModels(database.models),
+      filterFilmTextModels(database.models).filter(model => !useWebSearch || model.id.startsWith('gemini-')),
       database.budgetGuard,
       requestedModel || undefined,
       new Date(),
@@ -1533,10 +1557,7 @@ Langzeitgedächtnis:\n${relevantMemories}`;
       });
     }
 
-      if (selectedModel !== 'cloudflare-glm-4.7-flash') {
-        await reserveZeroBudgetModelAllowed(selectedModel, 'BRAIN_CHAT', database);
-      }
-      const ai = selectedModel === 'cloudflare-glm-4.7-flash' ? null : getGeminiClient();
+      // Search and reasoning reserve independently, only when each can run.
       const recentHistory = (needsFullContext ? reusableBrainHistory(database.chatHistory, database.projects, principal.id, projectId).slice(-4) : [])
         .filter((m) => m.role === 'user' || m.role === 'assistant')
         .map((m) => `${m.role === 'user' ? 'Nutzer' : 'ZERO BRAIN'}: ${m.content}`)
@@ -1546,11 +1567,12 @@ Langzeitgedächtnis:\n${relevantMemories}`;
       let groundingContext = '';
 
       if (useWebSearch) {
-        if (!ai) throw new Error('ZERO Websuche benötigt derzeit ein aktiviertes Gemini-Free-Tier-Modell; Cloudflare-Chat selbst bleibt kostenlos und ohne Fallback.');
+        const ai = getGeminiClient();
         // Google Search grounding is not available on the Gemini 3.8 Free tier.
         // Run search with Gemini 2.5 Flash-Lite, whose Free tier includes grounding,
         // then pass the retrieved context to the user's selected reasoning model.
-        await reserveZeroBudgetModelAllowed('gemini-2.5-flash-lite', 'BRAIN_WEB_SEARCH', database);
+        routedModelId = 'gemini-2.5-flash-lite';
+        await reserveZeroBudgetModelAllowed(routedModelId, 'BRAIN_WEB_SEARCH', database);
         const searchResponse = await withSingleProviderAttempt(() =>
           ai.models.generateContent({
             model: 'gemini-2.5-flash-lite',
@@ -1569,6 +1591,10 @@ Langzeitgedächtnis:\n${relevantMemories}`;
           .map((web) => ({ title: web.title || web.uri, uri: web.uri }));
       }
 
+      if (useWebSearch && (!sources.length || !groundingContext)) {
+        throw new Error('Keine belegten Web-Treffer. Die Zusammenfassung wurde nicht gestartet.');
+      }
+      routedModelId = selectedModel;
       const streamContents = groundingContext
         ? fullPrompt + '\n\nVERIFIZIERTER WEB-RECHERCHEKONTEXT:\n' + groundingContext + '\n\nNutze den Recherchekontext kritisch. Behaupte nichts, was daraus nicht hervorgeht.'
         : fullPrompt;
@@ -1598,21 +1624,12 @@ Langzeitgedächtnis:\n${relevantMemories}`;
           res.write('data: ' + JSON.stringify({ type: 'delta', text: replyText }) + '\n\n');
         }
       } else {
-        if (!ai) throw new Error('Kein KI-Provider verfügbar.');
-        const responseStream = await ai.models.generateContentStream({
-          model: selectedModel,
-          contents: streamContents,
-          config: streamConfig,
+        replyText = await streamGuardedGeminiChat({
+          model: selectedModel, contents: streamContents, config: streamConfig,
+        }, () => reserveZeroBudgetModelAllowed(selectedModel, 'BRAIN_CHAT', database), piece => {
+          if (res.destroyed) throw new Error('Chat-Verbindung geschlossen.');
+          if (wantsStream) res.write('data: ' + JSON.stringify({ type: 'delta', text: piece }) + '\n\n');
         });
-        for await (const chunk of responseStream) {
-          const piece = chunk.text ?? '';
-          if (!piece) continue;
-          replyText += piece;
-          if (wantsStream) {
-            res.write('data: ' + JSON.stringify({ type: 'delta', text: piece }) + '\n\n');
-          }
-        }
-        replyText = replyText.trim() || 'Keine Antwort erhalten.';
       }
 
       routingSteps = [
@@ -1654,8 +1671,8 @@ Langzeitgedächtnis:\n${relevantMemories}`;
     return res.json(chatResult);
   } catch (err) {
     const requestedModel = routedModelId || String(req.body?.modelId ?? '');
-    const quotaKeys = req.body?.useWebSearch
-      ? ['gemini-web-grounding', 'gemini-2.5-flash-lite', requestedModel]
+    const quotaKeys = requestedModel === 'gemini-2.5-flash-lite'
+      ? ['gemini-web-grounding', requestedModel]
       : [requestedModel];
     if (db && isQuotaExhaustionError(err)) {
       for (const quotaKey of quotaKeys) {
@@ -1794,10 +1811,7 @@ app.post('/api/web/research', asyncRoute(async (req, res) => {
 
         const glm = db.models.find((model) =>
           model.id === 'cloudflare-glm-4.7-flash' &&
-          model.enabled &&
-          model.testPassed &&
-          model.status === 'FUNKTIONIERT' &&
-          model.hasRealAdapter
+          canDispatchCloudModel(model, db.budgetGuard)
         );
         let report: string;
         let modelUsed = 'SearXNG (self-hosted) · rohe Web-Treffer';
@@ -1859,8 +1873,11 @@ app.post('/api/web/research', asyncRoute(async (req, res) => {
       .map((w) => ({ title: w.title || w.uri, uri: w.uri }));
 
     await saveDb(db);
+    if (!sources.length || !response.text?.trim()) {
+      return res.status(404).json({ error: 'Keine belegten Web-Treffer.', sources: [], paidFallback: false });
+    }
     res.json({
-      report: (response.text ?? '').trim(),
+      report: response.text.trim(),
       sources,
       modelUsed: 'gemini-2.5-flash-lite + Google Search Grounding (Free Tier)',
       costEur: 0,
@@ -1939,7 +1956,7 @@ app.post('/api/image/analyze', asyncRoute(async (req, res) => {
     }
 
     const moondream = database.models.find((model) => model.id === 'cloudflare-moondream-3.1-9b-a2b');
-    if (moondream?.enabled && moondream.testPassed && moondream.status === 'FUNKTIONIERT' && moondream.hasRealAdapter) {
+    if (canDispatchCloudModel(moondream, database.budgetGuard)) {
       const result = await analyzeCloudflareImage({
         imageDataUrl: `data:${image.mimeType};base64,${image.data}`,
         question,
@@ -2869,7 +2886,7 @@ app.get('/api/video/engine/jobs/:id/video', asyncRoute(async (req, res) => {
 // === ZERO FILM DIRECTOR (20-MINUTE HARD CAP) ===
 function requireActiveCloudflareTextModel(db: Awaited<ReturnType<typeof loadDb>>): void {
   const model = db.models.find((item) => item.id === 'cloudflare-glm-4.7-flash');
-  if (!model || !model.enabled || !model.testPassed || model.status !== 'FUNKTIONIERT' || !model.hasRealAdapter) {
+  if (!canDispatchCloudModel(model, db.budgetGuard)) {
     throw new Error('GLM-4.7-Flash ist nicht freigegeben. Bitte das Modell im Model Hub erfolgreich live testen und aktivieren.');
   }
 }
@@ -4121,7 +4138,8 @@ app.post('/api/characters', asyncRoute(async (req, res) => {
   const consistencyPrompt = `${name}, ${appearance}, ${faceFeatures}, wearing ${clothing}, consistent character design, Leica 35mm photography`.trim();
 
   let referenceImageUrl = String(req.body?.referenceImageUrl ?? '');
-  if (!referenceImageUrl && req.body?.generateReference) {
+  if (!referenceImageUrl && req.body?.generateReference === true &&
+      chooseZeroMediaModel(db.models, db.budgetGuard, 'image', [], new Date(), 'flux-1-schnell-free')?.modelId === 'flux-1-schnell-free') {
     try {
       const img = await generateFreeCloudImage({
         prompt: `Editorial portrait of ${consistencyPrompt}, dark moody studio lighting`,

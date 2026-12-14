@@ -14,7 +14,7 @@ const base = {
   ZERO_COST_GUARD_DAILY_REQUEST_LIMIT: '250',
   ZERO_CLOUDFLARE_AI_ENABLED: 'true',
   ZERO_CLOUDFLARE_WORKERS_FREE_PLAN_CONFIRMED: 'true',
-  ZERO_GEMINI_FREE_TIER_ONLY: 'true',
+  ZERO_GEMINI_FREE_TIER_ONLY: 'true', ZERO_GEMINI_FREE_USE_PERMITTED: 'true',
   ZERO_COST_RESOURCE_GUARD_ENABLED: 'true',
   ZERO_COST_RESOURCE_GUARD_FREE_ONLY_CONFIRMED: 'true',
   DATABASE_URL: 'postgresql://test-only.invalid/never-used',
@@ -125,3 +125,8 @@ await assert.rejects(
 );
 
 console.log('ZERO COST GUARD policy tests passed (no provider/network calls).');
+
+assert.throws(() => assertZeroCostProviderAllowed(
+  { provider: 'google-gemini-free', modelId: 'gemini-3.8-flash', studio: 'ZERO CORE', action: 'TEST' },
+  { ...base, ZERO_GEMINI_FREE_USE_PERMITTED: undefined },
+), /erlaubten Einsatz/);

@@ -2,7 +2,8 @@ import { GEMINI_CAST_TTS_MODEL, isGeminiCastVoice } from '../lib/sceneSpeech.ts'
 import { isNarratorDirection, NARRATOR_DIRECTIONS } from '../lib/narratorDirection.ts';
 import type { BudgetGuardState, ModelDefinition } from '../src/types/zero.ts';
 import type { ModelJobInput, StudioModelResult } from '../src/zero/kernel/projectModelJob.ts';
-import { hasVerifiedCloudAdapter } from '../src/zero/core/modelEligibility.ts';
+import { canDispatchCloudModel, type ActivationEnvironment } from './modelActivationPolicy.ts';
+import { hasLockedZeroBudget } from '../src/zero/core/modelEligibility.ts';
 import { classifyZeroTextTask } from '../lib/intelligentModelRouter.ts';
 import { chooseZeroChatModel, chooseZeroMediaModel } from './zeroRouter.ts';
 import { StudioModelDispatchBlocked } from './studioModelExecution.ts';
@@ -15,26 +16,24 @@ const TEXT = 'cloudflare-glm-4.7-flash';
 const IMAGE = 'flux-1-schnell-free';
 const VISION = 'cloudflare-moondream-3.1-9b-a2b';
 export const STUDIO_MODEL_SYSTEM_PROMPT = 'Du bist ZERO AI STUDIO. Antworte auf Deutsch. Kennzeichne Unsicherheiten; erfinde keine Ausführung oder Tests. Gib Code nur als Text aus. Keine Werkzeuge, keine externe Recherche.';
-type AdapterPorts<T extends State> = { speechReady?: () => boolean; geminiSpeech?: (state: T, params: { text: string; voice: string; style: string }) => Promise<string>; cloudReady: typeof isCloudflareWorkersAiConfigured; openStatus: typeof getOpenCodeStatus; cloudText: typeof generateCloudflareText; cloudVision: typeof analyzeCloudflareImage; cloudImage?: typeof generateCloudflareImage; openText: typeof generateOpenCodeText };
-const budgetLocked = (state: State) => state.budgetGuard.budgetLimitEur === 0 && state.budgetGuard.paidProvidersDisabled === true && state.budgetGuard.autoFallbackDisabled === true && state.budgetGuard.autoUpgradeDisabled === true;
-
+type AdapterPorts<T extends State> = { env?: ActivationEnvironment; speechReady?: () => boolean; geminiSpeech?: (state: T, params: { text: string; voice: string; style: string }) => Promise<string>; cloudReady: typeof isCloudflareWorkersAiConfigured; openStatus: typeof getOpenCodeStatus; cloudText: typeof generateCloudflareText; cloudVision: typeof analyzeCloudflareImage; cloudImage?: typeof generateCloudflareImage; openText: typeof generateOpenCodeText };
 /** Reuse the current catalog/zero-cost gates. AUTO may choose another route
  * only during read-only preflight, never after dispatch. No implicit memory. */
 export function createStudioModelAdapters<T extends State = State>(adapters: AdapterPorts<T>) {
   const cloudText = (state: State, input: ModelJobInput) => adapters.cloudReady() && chooseZeroChatModel(
     state.models.filter(model => model.id === TEXT), state.budgetGuard, TEXT, new Date(),
-    input.command.mode === 'coding' ? 'coding' : classifyZeroTextTask(input.command.prompt),
+    input.command.mode === 'coding' ? 'coding' : classifyZeroTextTask(input.command.prompt), adapters.env,
   )?.modelId === TEXT;
-  const cloudVision = (state: State) => adapters.cloudReady() && state.models.some(model => model.id === VISION && model.category === 'Multimodal & Vision' && hasVerifiedCloudAdapter(model));
-  const cloudImage = (state: State) => Boolean(adapters.cloudImage) && adapters.cloudReady() && chooseZeroMediaModel(state.models.filter(model => model.id === IMAGE), state.budgetGuard, 'image', [], new Date(), IMAGE)?.modelId === IMAGE;
-  const speech = (state: T) => Boolean(adapters.geminiSpeech && adapters.speechReady?.()) && chooseZeroMediaModel(state.models.filter(model => model.id === GEMINI_CAST_TTS_MODEL), state.budgetGuard, 'text-to-speech', [], new Date(), GEMINI_CAST_TTS_MODEL)?.modelId === GEMINI_CAST_TTS_MODEL;
+  const cloudVision = (state: State) => adapters.cloudReady() && state.models.some(model => model.id === VISION && model.category === 'Multimodal & Vision' && canDispatchCloudModel(model, state.budgetGuard, new Date(), adapters.env));
+  const cloudImage = (state: State) => Boolean(adapters.cloudImage) && adapters.cloudReady() && chooseZeroMediaModel(state.models.filter(model => model.id === IMAGE), state.budgetGuard, 'image', [], new Date(), IMAGE, adapters.env)?.modelId === IMAGE;
+  const speech = (state: T) => Boolean(adapters.geminiSpeech && adapters.speechReady?.()) && chooseZeroMediaModel(state.models.filter(model => model.id === GEMINI_CAST_TTS_MODEL), state.budgetGuard, 'text-to-speech', [], new Date(), GEMINI_CAST_TTS_MODEL, adapters.env)?.modelId === GEMINI_CAST_TTS_MODEL;
   const openCode = async () => {
     const status = await adapters.openStatus();
     return status.modelReady && status.availableModels.includes(status.modelId) && /^[a-z0-9.-]{1,128}$/u.test(status.modelId) ? `opencode/${status.modelId}` : undefined;
   };
   return {
     async select(state: T, input: ModelJobInput): Promise<string | undefined> {
-      if (!budgetLocked(state)) return undefined;
+      if (!hasLockedZeroBudget(state.budgetGuard)) return undefined;
       if (input.command.mode === 'speech') return speech(state) ? GEMINI_CAST_TTS_MODEL : undefined;
       if (input.command.mode === 'image') return cloudImage(state) ? IMAGE : undefined;
       if (input.command.mode === 'vision') return cloudVision(state) ? VISION : undefined;
@@ -42,7 +41,7 @@ export function createStudioModelAdapters<T extends State = State>(adapters: Ada
       return cloudText(state, input) ? TEXT : await openCode();
     },
     async invoke(state: T, input: ModelJobInput, modelId: string, ownerId: string, runId: string): Promise<StudioModelResult> {
-      if (!budgetLocked(state)) throw new StudioModelDispatchBlocked('Kostensperre nicht aktiv.');
+      if (!hasLockedZeroBudget(state.budgetGuard)) throw new StudioModelDispatchBlocked('Kostensperre nicht aktiv.');
       const { command } = input;
       return runWithZeroPrincipal(ownerId, runId, async () => {
         if (command.mode === 'speech') {

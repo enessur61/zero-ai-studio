@@ -35,3 +35,9 @@ export function hasCurrentFreeQuota(budget: BudgetGuardState, modelId: string, t
   return quota.exhausted === false && Number.isSafeInteger(quota.requestsToday) && quota.requestsToday >= 0 &&
     Number.isSafeInteger(quota.dailySoftLimit) && quota.dailySoftLimit > 0 && quota.requestsToday < quota.dailySoftLimit;
 }
+
+/** The application-wide cost switch is independent of model-specific evidence. */
+export function hasLockedZeroBudget(budget: BudgetGuardState): boolean {
+  return budget.budgetLimitEur === 0 && budget.paidProvidersDisabled === true &&
+    budget.autoFallbackDisabled === true && budget.autoUpgradeDisabled === true;
+}

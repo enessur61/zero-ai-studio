@@ -1,3 +1,4 @@
+import { isGeminiFreeUsePermitted } from './modelActivationPolicy.ts';
 import { geminiSpeechRequest, geminiSpeechOperationScope } from './geminiSpeechRequest.ts';
 import { isZeroResourceOperationReplay, withZeroCostResourceOperation, ZeroResourceOperationReplayError, type ZeroResourceType } from './zeroCostResourceGuard.ts';
 import { createZeroIdempotencyKey, requireZeroPrincipal } from './zeroPrincipalContext.ts';
@@ -57,12 +58,17 @@ export function getGeminiClient(): GoogleGenAI {
       'Gemini gesperrt: Setze ZERO_GEMINI_FREE_TIER_ONLY=true erst nachdem im Google-Cloud-Projekt die Abrechnung deaktiviert wurde. ZERO kann den externen Abrechnungsstatus nicht selbst verifizieren.'
     );
   }
+  if (!isGeminiFreeUsePermitted(process.env)) {
+    throw new Error('Gemini gesperrt: Keine bestätigte Nutzungserlaubnis für den Free Tier. Für die Bereitstellung im EWR, in der Schweiz oder im Vereinigten Königreich ist die kostenlose API ausgeschlossen.');
+  }
   if (!sharedClient) {
     sharedClient = new GoogleGenAI({
       apiKey: process.env.GEMINI_API_KEY,
       apiVersion: 'v1beta',
       httpOptions: {
         apiVersion: 'v1beta',
+        // One SDK attempt per reservation, including if SDK defaults change.
+        retryOptions: { attempts: 1 },
         headers: {
           'User-Agent': 'aistudio-build',
         },
@@ -111,6 +117,48 @@ export function getGeminiClient(): GoogleGenAI {
     }) as typeof models.embedContent;
   }
   return sharedClient;
+}
+
+// The resource lease must cover consumption of the iterator, not just its
+// creation. A dropped or truncated stream has an unknown provider outcome.
+export async function streamGuardedGeminiChat(
+  request: Parameters<GoogleGenAI['models']['generateContentStream']>[0],
+  reserveModelQuota: () => Promise<void>,
+  onDelta: (piece: string) => void,
+): Promise<string> {
+  const modelId = request.model;
+  if (!['gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite'].includes(modelId)) {
+    throw new Error('Das Modell ist für den Chat-Stream nicht freigegeben.');
+  }
+  const client = getGeminiClient();
+  const payload = JSON.stringify(request);
+  let dispatched = false;
+  let received = false;
+  const result = await withZeroCostResourceOperation({
+    provider: 'google-gemini-free', modelId, resourceType: 'text', studio: 'ZERO CORE', action: 'BRAIN_CHAT',
+    payload: request, inputBytes: Buffer.byteLength(payload), inputChars: payload.length, principal: requireZeroPrincipal(),
+    idempotencyKey: createZeroIdempotencyKey('gemini.chat:' + modelId + ':' + payload),
+  }, async () => {
+    await reserveModelQuota();
+    dispatched = true;
+    const stream = await client.models.generateContentStream(request);
+    let text = '';
+    let finished = false;
+    for await (const chunk of stream) {
+      received = true;
+      const reason = chunk.candidates?.[0]?.finishReason;
+      if (reason) finished = reason === 'STOP';
+      const piece = chunk.text;
+      if (!piece) continue;
+      text += piece;
+      onDelta(piece);
+    }
+    if (!finished || !text.trim()) throw new Error('Chat-Stream ist unvollständig.');
+    return text.trim();
+  }, process.env, undefined, undefined, error =>
+    !dispatched ? 'FAILED' : received ? 'UNKNOWN' : classifyGeminiResourceError(error));
+  if (isZeroResourceOperationReplay(result)) throw new ZeroResourceOperationReplayError(result.operation);
+  return result;
 }
 
 export async function synthesizeGeminiSpeech(modelId: string, text: string, voice: string, style: string, reserveModelQuota?: () => Promise<void>): Promise<string> {

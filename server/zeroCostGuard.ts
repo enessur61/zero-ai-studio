@@ -1,3 +1,4 @@
+import { isGeminiFreeUsePermitted } from './modelActivationPolicy.ts';
 import { usesRestrictedDatabaseRuntime } from './restrictedDatabaseRuntime.ts';
 import type { Pool, PoolClient } from 'pg';
 import { getPostgresPool } from './persistence.ts';
@@ -53,6 +54,7 @@ export interface ZeroCostGuardEnvironment {
   ZERO_CLOUDFLARE_AI_ENABLED?: string;
   ZERO_CLOUDFLARE_WORKERS_FREE_PLAN_CONFIRMED?: string;
   ZERO_GEMINI_FREE_TIER_ONLY?: string;
+  ZERO_GEMINI_FREE_USE_PERMITTED?: string;
   ZERO_COST_RESOURCE_GUARD_ENABLED?: string;
   ZERO_COST_RESOURCE_GUARD_FREE_ONLY_CONFIRMED?: string;
   DATABASE_URL?: string;
@@ -139,8 +141,8 @@ export function assertZeroCostProviderAllowed(
     if (!ALLOWED_GEMINI_FREE_MODELS.has(reservation.modelId)) {
       throw new ZeroCostGuardError('Gemini-Modell ist nicht in der kostenlosen ZERO-Freigabeliste.', 'MODEL_NOT_ALLOWLISTED');
     }
-    if (env.ZERO_GEMINI_FREE_TIER_ONLY !== 'true') {
-      throw new ZeroCostGuardError('Gemini ist nicht ausdrücklich auf Free-Tier-only begrenzt.', 'PROVIDER_DISABLED');
+    if (!isGeminiFreeUsePermitted(env)) {
+      throw new ZeroCostGuardError('Gemini ist ohne bestätigten Free-Tier und erlaubten Einsatz gesperrt.', 'PROVIDER_DISABLED');
     }
     return limit;
   }
@@ -328,7 +330,7 @@ export async function getZeroCostGuardStatus(
       providers: {
         cloudflare: configured && remainingRequests > 0 && !row?.locked && env.ZERO_CLOUDFLARE_AI_ENABLED === 'true' &&
           env.ZERO_CLOUDFLARE_WORKERS_FREE_PLAN_CONFIRMED === 'true' && Boolean(env.CLOUDFLARE_ACCOUNT_ID?.trim() && env.CLOUDFLARE_API_TOKEN?.trim()) ? 'FREIGEGEBEN' : 'GESPERRT',
-        gemini: configured && remainingRequests > 0 && !row?.locked && env.ZERO_GEMINI_FREE_TIER_ONLY === 'true' && Boolean(env.GEMINI_API_KEY?.trim()) ? 'FREIGEGEBEN' : 'GESPERRT',
+        gemini: configured && remainingRequests > 0 && !row?.locked && isGeminiFreeUsePermitted(env) && Boolean(env.GEMINI_API_KEY?.trim()) ? 'FREIGEGEBEN' : 'GESPERRT',
       },
       recentEvents: events.rows.map((event) => ({
         createdAt: new Date(event.created_at).toISOString(),

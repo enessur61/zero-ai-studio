@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
 import { INITIAL_MODEL_CATALOG } from '../server/modelCatalog.ts';
 import {
+  canDispatchCloudModel,
   getAutomaticFreeCloudModelIds,
   getAutomaticModelActivationDecision,
   reconcileAutomaticModelActivation,
 } from '../server/modelActivationPolicy.ts';
+import { routingBudget } from './modelRoutingFixture.ts';
 import { WEBGPU_LOCAL_MODELS } from '../lib/webgpuLocalModel.ts';
 
 const now = new Date('2026-11-26T12:00:00.000Z');
@@ -19,7 +21,7 @@ const env = {
   ZERO_CLOUDFLARE_WORKERS_FREE_PLAN_CONFIRMED: 'true',
   CLOUDFLARE_ACCOUNT_ID: 'test-account',
   CLOUDFLARE_API_TOKEN: 'test-token',
-  ZERO_GEMINI_FREE_TIER_ONLY: 'true',
+  ZERO_GEMINI_FREE_TIER_ONLY: 'true', ZERO_GEMINI_FREE_USE_PERMITTED: 'true',
   GEMINI_API_KEY: 'test-gemini-key',
 };
 
@@ -80,6 +82,7 @@ const gemini = {
 };
 for (const [name, changedEnv] of [
   ['Gemini free-only flag', { ...env, ZERO_GEMINI_FREE_TIER_ONLY: 'false' }],
+  ['Gemini free use not permitted', { ...env, ZERO_GEMINI_FREE_USE_PERMITTED: 'false' }],
   ['Gemini API key', { ...env, GEMINI_API_KEY: '' }],
 ] as const) {
   const model = { ...gemini };
@@ -117,6 +120,15 @@ const unmanaged = reconcileAutomaticModelActivation(legacyGrounding, now, env);
 assert.equal(unmanaged.managed, false);
 assert.equal(legacyGrounding.enabled, true, 'manual/unmanaged availability flags are not rewritten by the cloud auto-policy');
 
+const manual = { ...legacyGrounding, lastTestedAt: now.toISOString(), status: 'FUNKTIONIERT' as const, testPassed: true };
+const quota = { requestsToday: 0, dailySoftLimit: 10, exhausted: false, lastResetDate: now.toISOString().slice(0, 10) };
+const manualBudget = { ...routingBudget, freeQuotaUsage: { [manual.id]: quota, [manual.version]: quota } };
+assert.equal(canDispatchCloudModel(manual, manualBudget, now, env), true);
+assert.equal(canDispatchCloudModel(manual, { ...manualBudget, freeQuotaUsage: { [manual.id]: quota } }, now, env), false);
+assert.equal(canDispatchCloudModel({ ...manual, enabled: false }, manualBudget, now, env), false);
+assert.equal(canDispatchCloudModel(manual, manualBudget, now, { ...env, ZERO_GEMINI_FREE_USE_PERMITTED: undefined }), false);
+assert.equal(byId('cloudflare-moondream-3.1-9b-a2b').license, 'Moondream Model License 1.0');
+assert.equal(canDispatchCloudModel(first, routingBudget, new Date(NaN), env), false);
 const localCreative = { ...byId('zero-canvas-img2img'), enabled: true };
 assert.equal(reconcileAutomaticModelActivation(localCreative, now, env).managed, false);
 assert.equal(localCreative.enabled, true, 'local browser availability remains separately user/runtime controlled');
