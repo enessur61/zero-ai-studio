@@ -1,3 +1,5 @@
+import { admitDirectorScore } from './server/directorScore.ts';
+import { planDirectorScore, SCORE_MODEL } from './src/zero/studio/directorScore.ts';
 import { admitLocalRecording, findSeriesRecording, validateLocalCastScenes } from './server/localCastArchive.ts';
 import { isLocalRoleTake, planLocalCast } from './src/zero/memory/localCast.ts';
 import { nextProjectUpdatedAt } from './lib/projectRevision.ts';
@@ -2989,6 +2991,8 @@ app.post('/api/film/direct', asyncRoute(async (req, res) => {
     if (idea.length > 30000) return res.status(400).json({ error: 'Filmidee darf maximal 30.000 Zeichen enthalten.' });
     if (isDataFilmIdea(idea) && (!offlineOnly || fullClipMode || generateImages)) return res.status(400).json({ error: 'ZERO Datenfilm benötigt den lokalen Storyboard-Modus ohne externe Text-, Bild- oder Video-KI.' });
 
+    const localScore = offlineOnly && !fullClipMode && !isDataFilmIdea(idea) && planDirectorScore(idea,targetDurationSec);
+    if (localScore && req.body?.mixProjectMusic !== true) return res.status(400).json({error:'Für die ausdrücklich gewünschte Filmmusik bitte das Einmischen erlauben.'});
     const visibleCast = ownedCharacters(db.characters, principal.id);
     if (characterId && !visibleCast.some(item => item.id === characterId)) return res.status(404).json({ error: 'Figur nicht gefunden.' });
     const char = characterId ? visibleCast.find((item) => item.id === characterId) : req.body?.automaticCharacter === true ? undefined : visibleCast[0];
@@ -3036,13 +3040,15 @@ app.post('/api/film/direct', asyncRoute(async (req, res) => {
       const policy = filmStyleDraftPolicy(style);
       return `${style}: ${policy.blocking} Kamera falls passend: ${policy.camera}. Sprachregie: ${policy.narration}`;
     }).join('\n');
+    const localDialogueStage = localRoles && specification.styleSource === 'unspecified' && !specification.styles.length &&
+      !specification.excludedStyles.includes('3d-cgi') && !/Renderstil:|Ensemble:|Raumweg:/iu.test(idea);
     const directorTextSession = createFilmTextSession();
     const { draft: parsed, warning: offlineDraftWarning } = authored
       ? { draft: authored.draft, warning: 'Ausdr\u00fccklicher Szenen- und Dialogplan ohne zus\u00e4tzliche Textinferenz \u00fcbernommen.' }
       : await resolveFilmDirectorDraft(
       { idea, genre, targetDurationSec, fullClipMode,
         characterDescription: char?.consistencyPrompt, previousEpisode,
-        roleDialogue,
+        roleDialogue, localDialogueStage,
         roleCast: offlineOnly && !fullClipMode ? cast.map(({ id, name }) => ({ id, name })) : undefined,
       }, offlineOnly, () => generateDirectorDraftInBatches<FilmDirectorDraft>(sceneCount, targetDurationSec, fullClipMode ? 10 : 1200, async batch => {
     const modelResponse = await generateFreeFilmDirectorText({
@@ -3223,7 +3229,7 @@ Die ${batch.count} durationSec-Werte dieses Abschnitts müssen exakt ${batch.dur
     if (qwenPlan?.shared.length) imageGenerationWarnings.push('Qwen-Rollenstimmen: Zwei verfügbare Modellstimmen; gemeinsame Stimmen: ' + qwenPlan.shared.map(ids => ids.map(directorRoleLabel).join(' / ')).join('; ') + '.');
     if (offlineDraftWarning) imageGenerationWarnings.push(offlineDraftWarning);
     const localStoryboard = prepareLocalStoryboardTools(mappedScenes, {
-      fullClipMode, offlineOnly, newModelDraft: !offlineOnly && !offlineDraftWarning, generateImages, styles: specification.styles,
+      fullClipMode, offlineOnly, localDialogueStage, newModelDraft: !offlineOnly && !offlineDraftWarning, generateImages, styles: specification.styles,
       styleSource: specification.styleSource, excludedStyles: specification.excludedStyles,
     });
     mappedScenes = localStoryboard.scenes;
@@ -3265,7 +3271,7 @@ Die ${batch.count} durationSec-Werte dieses Abschnitts müssen exakt ${batch.dur
       id: `proj-${Date.now()}`,
       ownerId: principal.id,
       directorMode: fullClipMode ? 'ltx-full' : 'storyboard',
-      directorInput: { idea, characterId: char?.id ?? '', offlineOnly, generateImages, mediaAdmissionVersion: 1, ...(localCast && {localCast}), ...(performanceVersion === 1 && { rolePerformanceVersion: 1 as const }), ...(qwenPlan && { qwenRoleVoices: qwenPlan.assignments }), ...(deferredSceneImages && { deferredSceneImages: true as const }), roleDialogue, mixProjectMusic: req.body?.mixProjectMusic !== false,
+      directorInput: { idea, characterId: char?.id ?? '', offlineOnly, generateImages, mediaAdmissionVersion: 1, ...(localCast && {localCast}), ...(localScore && {localScore:1 as const}), ...(performanceVersion === 1 && { rolePerformanceVersion: 1 as const }), ...(qwenPlan && { qwenRoleVoices: qwenPlan.assignments }), ...(deferredSceneImages && { deferredSceneImages: true as const }), roleDialogue, mixProjectMusic: req.body?.mixProjectMusic !== false,
         sendClipReferences: fullClipMode && req.body?.sendClipReferences === true,
         sendAudioReferences: fullClipMode && req.body?.sendClipReferences === true && req.body?.sendAudioReferences === true,
         allowOwnServerCpuMp4: req.body?.allowOwnServerCpuMp4 === true },
@@ -3990,7 +3996,15 @@ app.post('/api/projects/:id/assets', asyncRoute(async (req, res) => {
     durationSec: type === 'video' ? verifiedVideoDuration ?? durationSec : durationSec === undefined ? undefined : Math.min(60, durationSec),
     createdAt: new Date().toISOString(),
   };
-  if (isLocalRoleTake(asset)) {
+  if (asset.modelId === SCORE_MODEL) {
+    if (req.body?.directorRole !== undefined) return res.status(409).json({error: 'Filmmusik darf keinen Qwen-Auftrag bestaetigen.'});
+    const principal = getZeroPrincipal(res.locals);
+    if (!principal || project.ownerId !== principal.id) return res.status(404).json({error:'Projekt nicht gefunden.'});
+    const admitted = await admitDirectorScore(project,asset,req.body?.expectedVersion);
+    if (admitted.status !== 200) return res.status(admitted.status).json({error:admitted.error});
+    if (admitted.existing) return res.json({asset:admitted.asset,project});
+    asset.audioDigest = admitted.asset.audioDigest;
+  } else if (isLocalRoleTake(asset)) {
     if (req.body?.directorRole !== undefined) return res.status(409).json({error: 'Lokale Rollenaufnahme darf keinen Qwen-Auftrag bestaetigen.'});
     const principal = getZeroPrincipal(res.locals);
     if (!principal || project.ownerId !== principal.id) return res.status(404).json({error: 'Projekt nicht gefunden.'});

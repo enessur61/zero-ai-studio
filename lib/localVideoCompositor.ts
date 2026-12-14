@@ -623,7 +623,7 @@ export async function renderTimelineVideo(
                 mediaWarnings.push(`„${sc.title}“: Rollen-Audioprüfung fehlgeschlagen; keine automatische Rollenanimation oder Sprecher-Zeitzuordnung.`);
               }
             }
-            const fit = fitDecodedVoiceTiming(voiceBuf, renderDuration, timing.startSec, timing.durationSec);
+            const fit = fitDecodedVoiceTiming(voiceBuf, renderDuration, timing.startSec, timing.durationSec, Boolean(verifiedCast && !mixedActor));
             if (!hasUsableVoiceSignal(voiceBuf, fit)) {
               const warning = `Die Sprecheraufnahme für „${sc.title}“ enthält im Szenenfenster kein brauchbares Sprachsignal.`;
               if (options.requireSceneVoiceovers) throw new Error(warning);

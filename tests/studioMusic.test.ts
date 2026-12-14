@@ -1,3 +1,8 @@
+import { admitDirectorScore } from '../server/directorScore.ts';
+import { planDirectorScore, SCORE_MODEL } from '../src/zero/studio/directorScore.ts';
+import { prepareDirectorScore } from '../lib/directorScore.ts';
+import { prepareWorkspaceFilmRun, prepareWorkspaceFilmResume } from '../src/zero/workspace/workspaceFilmRun.ts';
+import type { ProjectAsset, StudioProject } from '../src/types/zero.ts';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { arrangeLocalMusic, planLocalMusic, type LocalMusicStyle } from '../lib/localMusicPlan.ts';
@@ -92,4 +97,58 @@ test('wrong WAV format, invalid length, changed header and wrong channel count f
   const corrupt = new Uint8Array(await correct.arrayBuffer()); corrupt[28] ^= 1;
   await assert.rejects(inspectGeneratedStudioWav(new Blob([corrupt], { type: 'audio/wav' }), { frames, channels: 1, sampleRate }));
   await assert.rejects(inspectGeneratedStudioWav(new Blob([await correct.arrayBuffer()], { type: 'audio/mpeg' }), { frames, channels: 1, sampleRate }));
+});
+
+const localIdea='Produziere ein lokales Storyboard mit Erzähler.\nFilmmusik: Ruhig 72 BPM\nSie gehen zum Hafen.';
+test('explicit local direction picks a bounded instrumental score without activating public adapters',()=>{
+  const plan=planDirectorScore(localIdea,80)!;
+  assert.equal(plan.style,'calm');
+  assert.equal(plan.params.bpm,72);
+  for (let seconds=20; seconds<=1200; seconds++) {
+    const duration=planDirectorScore(localIdea,seconds)!.params.durationSec;
+    assert.ok(duration>=20&&duration<=40&&duration<=seconds);
+  }
+  for (const line of ['Dialog [Bo]: Filmmusik: Auto','Ohne Filmmusik','Serie: Filmmusik: Auto']) assert.equal(planDirectorScore(line,80),undefined);
+  assert.throws(()=>planDirectorScore(localIdea+'\nFilmmusik: Auto',80));
+  assert.throws(()=>planDirectorScore('Filmmusik: Ruhig 161 BPM',80));
+  assert.equal(planDirectorScore('Filmmusik: Auto\nEin düsterer Thriller',80)?.style,'suspense');
+  const input=prepareWorkspaceFilmRun(localIdea,80,{dataFilm:false,dataNarration:false,allowPublicMedia:false,characters:[]});
+  assert.equal(input.mixProjectMusic,true);assert.equal(input.offlineOnly,true);
+  assert.equal(input.sendAudioReferences,false);assert.equal(input.localScore,true);
+});
+
+test('one project soundtrack survives a lost response and rejects unrelated audio, stale versions and corrupted archives',async()=>{
+  let project={id:'p',title:'Hafen',ownerId:'owner',directorMode:'storyboard',directorVoice:'local',version:7,genre:'Drama',status:'Schnittbereit',
+    directorInput:{characterId:'',idea:localIdea,localScore:1,offlineOnly:true,generateImages:false,roleDialogue:false,mixProjectMusic:true},
+    characterIds:[],scenes:[],assets:[],targetDurationSec:20} as unknown as StudioProject;
+  const pcm = Float32Array.from({ length: 20*sampleRate },(_,i)=>signal[i%sampleRate]);
+  const blob=audioBufferToWavBlob({length:pcm.length,numberOfChannels:2,sampleRate,getChannelData:()=>pcm});
+  const url='data:audio/wav;base64,'+Buffer.from(await blob.arrayBuffer()).toString('base64');
+  let rendered=0,saved=0;
+  const abort=new AbortController();
+  const io: Parameters<typeof prepareDirectorScore>[1]={
+    render: async()=>{rendered++;return url;},
+    save: async request=>{
+      const asset:ProjectAsset={...request,id:'music',createdAt:'now'};
+      const result=await admitDirectorScore(project,asset,request.expectedVersion);
+      assert.equal(result.status,200);assert.ok(!result.existing);
+      saved++;project={...project,assets:[result.asset]};abort.abort();
+      return {asset:result.asset,project};
+    }
+  };
+  assert.equal(prepareWorkspaceFilmResume(project,false).localScore,true);
+  await assert.rejects(prepareDirectorScore(project,io,abort.signal),{name:'AbortError'});
+  const resumed=await prepareDirectorScore(project,io);
+  assert.equal(resumed,project);
+  assert.equal(resumed.assets[0].modelId,SCORE_MODEL);
+  assert.equal((await admitDirectorScore(project,project.assets[0],1)).status,409);
+  assert.equal((await admitDirectorScore(project,{...project.assets[0],url:'data:audio/wav;base64,UkZGSA=='},7)).status,400);
+  assert.deepEqual(await admitDirectorScore(project,project.assets[0],7),{status:200,existing:true,asset:project.assets[0]});
+  await assert.rejects(prepareDirectorScore({...project,assets:[{...project.assets[0],audioDigest:'0'.repeat(64)}]},io));
+  await assert.rejects(prepareDirectorScore({...project,assets:[...project.assets,...project.assets]},io));
+  const alias:ProjectAsset={...project.assets[0],id:'alias',type:'audio',modelId:'other'};
+  const ambiguous={...project,assets:[...project.assets,alias]};
+  await assert.rejects(prepareDirectorScore(ambiguous,io));
+  assert.equal((await admitDirectorScore(ambiguous,project.assets[0],7)).status,409);
+  assert.equal(rendered,1);assert.equal(saved,1);
 });

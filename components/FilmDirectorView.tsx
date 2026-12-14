@@ -2,6 +2,8 @@ import { readSceneCorrectionProject, sceneCorrectionConsent } from '../lib/proje
 import { assertDurableRoleTake,directorRoleSignature,roleDigest,type DirectorRoleScope,type DurableDirectorRole } from '../lib/directorRoleScope.ts';
 import { requireClipByteIdentity, sameClipByteIdentity, ProjectVideoIntegrityError, ProjectVideoCorruptPayloadError, type ClipByteIdentity } from '../lib/projectVideoDecodeSource.ts';
 import { captureContinuationFrame } from '../lib/sceneClipContinuity.ts';
+import { prepareDirectorScore } from '../lib/directorScore.ts';
+import { renderMusicToWavUrl } from '../lib/localAudioSynth.ts';
 import { prepareLocalCast } from '../lib/localCastProduction.ts';
 import { prepareDeferredDirectorImages } from '../lib/deferredDirectorImages.ts';
 import { assertAuthoredFilmPlan } from '../lib/authoredScenePlan.ts';
@@ -1461,6 +1463,22 @@ export function FilmDirectorView({
         measureVoiceDuration: useVoice ? measureVoiceDuration : undefined,
         validateVoiceover: useVoice && measureVoiceDuration ? async (url, signal) => (await measureVoiceDuration(url, signal)) > 0 : undefined,
         stopVoiceoversAfterError: (error) => selectedVoice === 'gemini' || selectedVoice === 'qwen' || Boolean(deviceVoice) || error instanceof PiperUnavailableError || error instanceof TypeError || (error instanceof ApiRequestError && [401, 403, 404, 429, 502, 503, 504].includes(error.status)),
+        prepareScore: async (project,signal) => {
+          if (!mixProjectMusic) throw Error('Für die gespeicherte Filmmusik bitte das Einmischen erlauben.');
+          const scored = await prepareDirectorScore(project,{
+            render: async (plan,s) => {
+              if (isCurrentProduction()) setProductionProgress({percent:69,stage:'saving',label:'Music Studio komponiert lokal · ' + plan.params.title});
+              const rendered = await renderMusicToWavUrl(plan.params,plan.style);
+              try { return await audioFileDataUrl(rendered.blob,s); }
+              finally { URL.revokeObjectURL(rendered.url); }
+            },
+            save: (request,s) => apiRequest<{asset:ProjectAsset;project:StudioProject}>('/api/projects/' + encodeURIComponent(project.id) + '/assets',
+              {method:'POST',body:JSON.stringify(request),signal:s}),
+          },signal);
+          signal?.throwIfAborted();
+          if (isCurrentProduction() && scored !== project) onProjectUpdated(scored);
+          return scored;
+        },
         saveProject: (id, scenes, signal) => persistProductionScenes(id, scenes, 'Schnittbereit', signal),
         saveVoiceCheckpoint: async (id, scene, signal) => {
           const current = checkpointProject;
@@ -2464,6 +2482,11 @@ export function FilmDirectorView({
             <input type="checkbox" checked={mixProjectMusic} disabled={directing} onChange={(event) => setMixProjectMusic(event.target.checked)} />
             Hintergrundmusik einmischen, wenn genau ein Musikstück im Projekt liegt
           </label>
+
+          {offlineOnly && !fullClipMode && mixProjectMusic && <p className="text-xs text-slate-400">
+            Mit einer eigenen Zeile „Filmmusik: Auto“ komponiert das Music Studio eine lokale Instrumentalspur.
+            Alternativ „Filmmusik: Ruhig 72 BPM“. Bis 40 Sekunden, bei längeren Filmen als Schleife mit leiserer Musik unter Sprache.
+          </p>}
 
           {error && (
             <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-xs text-rose-300">

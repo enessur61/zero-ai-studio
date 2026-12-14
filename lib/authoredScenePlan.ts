@@ -75,7 +75,7 @@ export function readAuthoredDialogue(scene: AuthoredSceneHeading): AuthoredDialo
 /** Control clauses cannot become speech just because a model or the legacy
  * fallback returned them. Quoted authored dialogue remains authoritative. */
 export function isProductionControlLine(line: string): boolean {
-  return /^(?:erstelle|erzeuge|produziere|create|generate|gesamtdauer|filml\u00e4nge|laufzeit|dauer\s*:|runtime|verteile|hochformat|querformat|ausgabeformat|aufl\u00f6sung|full[ -]?hd|mp4\b|ausschlie\u00dflich|nutze\b|verwende\b|keine?\s+(?:kostenpflichtig|modellgewichts|standbild)|bei fehlenden ressourcen|nat\u00fcrliche?\s+(?:emotionale?|deutsche?|stimmen)|realistische?\s+mimik|szene\s+\d+\s*[:\-\u2013\u2014])/iu.test(line.trim());
+  return /^(?:filmmusik\s*:|erstelle|erzeuge|produziere|create|generate|gesamtdauer|filml\u00e4nge|laufzeit|dauer\s*:|runtime|verteile|hochformat|querformat|ausgabeformat|aufl\u00f6sung|full[ -]?hd|mp4\b|ausschlie\u00dflich|nutze\b|verwende\b|keine?\s+(?:kostenpflichtig|modellgewichts|standbild)|bei fehlenden ressourcen|nat\u00fcrliche?\s+(?:emotionale?|deutsche?|stimmen)|realistische?\s+mimik|szene\s+\d+\s*[:\-\u2013\u2014])/iu.test(line.trim());
 }
 
 type SpeechScene = { durationSec: number; narrationText?: string; dialogueText?: string; speechTurns?: { speakerId: string; text: string }[]; characterIds?: readonly string[] };

@@ -108,3 +108,31 @@ test('an explicitly mixed draft dispatches the existing 2D and 3D tools shot by 
   assert.equal(planned.scenes[2], source[2]);
   assert.deepEqual(planned.scenes.map(s => s.durationSec), source.map(s => s.durationSec));
 });
+
+test('explicit visible local roles enable the pair stage only for an unstyled new offline dialogue', () => {
+  const shot = scene('pair','Ria und Bo am Kai. Eine sichtbare Figur spricht. Langsamer Zoom-In.',{
+    characterIds:['ria','bo'], speechTurns:[{speakerId:'narrator',text:'Es ist Abend.'},{speakerId:'ria',text:'Hallo!'}],
+  });
+  const settings = {...options,styles:[],styleSource:'unspecified',localDialogueStage:true};
+  const out = prepareLocalStoryboardTools([shot],settings);
+  assert.equal(out.counts['ensemble-3d'],1);
+  assert.match(out.scenes[0].videoPrompt,/Renderstil: Raum 3D\. Ensemble: dialog\./);
+  assert.deepEqual(out.scenes[0].characterIds,['ria','bo']);
+  for (const patch of [{offlineOnly:false},{fullClipMode:true},{generateImages:true},{localDialogueStage:false},
+    {excludedStyles:['3d-cgi']},{styleSource:'model'},{styleSource:'explicit',styles:['anime']}]) {
+    assert.equal(prepareLocalStoryboardTools([shot],{...settings,...patch}).scenes[0],shot);
+  }
+  for(const patch of [{characterIds:['ria']},{imageUrl:'archived'},{videoPrompt:'Ein Dialog. Renderstil: Figur 2D.'},
+    {speechTurns:[{speakerId:'offscreen',text:'Wo?'}]},{speechTurns:[{speakerId:'narrator',text:'Hallo!'}]}]) {
+    const other={...shot,...patch};
+    assert.equal(prepareLocalStoryboardTools([other],settings).scenes[0],other);
+  }
+});
+
+
+test('malformed local dialogue turns cannot select the new ensemble stage',()=>{
+  const shot=scene('invalid','Eine Figur spricht.',{characterIds:['ria','bo']});
+  const malformed={...shot,speechTurns:{} as unknown as {speakerId:string;text:string}[]};
+  const settings={...options,styles:[],styleSource:'unspecified',localDialogueStage:true};
+  assert.equal(prepareLocalStoryboardTools([malformed],settings).scenes[0],malformed);
+});
