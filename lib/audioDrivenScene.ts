@@ -4,7 +4,7 @@ import { assertCompleteVoiceTiming, fitDecodedVoiceTiming, hasUsableVoiceSignal 
 import { fitVoiceAudioBuffer } from './fitVoiceAudioBuffer.ts';
 import { assertZeroGpuPcmWav } from './zeroGpuContracts.ts';
 import { inspectVoiceBuffer, inspectVoicePcm } from './voicePcmQuality.ts';
-import { audioDrivenSceneFormat } from './directorVoiceTools.ts';
+import { audioDrivenSceneFormat, assertAudioDrivenPcmClock } from './directorVoiceTools.ts';
 
 /** Prepare the same fitted PCM used by the local film renderer, padded (never
  * cut) to cover the full planned shot. The provider receives only a WAV, not
@@ -15,16 +15,25 @@ export async function buildAudioDrivenSceneWav(
   frameDurationSec: number,
   clipDurationSec: number,
   signal?: AbortSignal,
+  preserveCastClock = false,
 ): Promise<Blob> {
   signal?.throwIfAborted();
   const { rate, channels, length } = audioDrivenSceneFormat(input, frameDurationSec, clipDurationSec);
+  assertAudioDrivenPcmClock(input);
   inspectVoiceBuffer(input);
-  const fit = fitDecodedVoiceTiming(input, frameDurationSec, 0, frameDurationSec);
+  const fit = fitDecodedVoiceTiming(input, frameDurationSec, 0, frameDurationSec, preserveCastClock);
   assertCompleteVoiceTiming(fit, true, 'LTX Audio');
   if (!hasUsableVoiceSignal(input, fit)) throw new Error('LTX Audio: keine hörbare Sprache.');
   const fitted = fitVoiceAudioBuffer(context, input, fit, signal);
   if (fitted.timing.playbackRate !== 1) throw new Error('LTX Audio: Zeitabgleich konnte nicht verlustfrei vorbereitet werden.');
+  if (fitted.buffer !== input) {
+    assertAudioDrivenPcmClock(fitted.buffer);
+    if (fitted.buffer.sampleRate !== rate || fitted.buffer.numberOfChannels !== channels ||
+        fitted.buffer.length !== Math.floor(fit.durationSec * rate)) throw new Error('LTX Audio: komprimierter Sampletakt stimmt nicht überein.');
+  }
   const output = context.createBuffer(channels, length, rate);
+  if (output.sampleRate !== rate || output.length !== length || output.numberOfChannels !== channels) throw new Error('LTX Audio: Ausgabe-Sampletakt stimmt nicht überein.');
+  assertAudioDrivenPcmClock(output);
   const start = Math.floor((fitted.timing.sourceOffsetSec ?? 0) * rate);
   const count = Math.min(fitted.buffer.length - start, Math.round(fitted.timing.sourceDurationSec * rate));
   if (count < 1 || count > length) throw new Error('LTX Audio: vollständige Sprache passt nicht in den Clip.');

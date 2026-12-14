@@ -154,3 +154,13 @@ test('production preflight returns verified clocks for exact scene objects only'
   assert.equal(clocks.has(legacy),false);
   assert.equal(clocks.has({...scene}),false);
 });
+
+test('audio-driven preflight rejects a contradictory decoded clock before clip preparation', async () => {
+  const scenes = [scene('a', url('a')), scene('b', url('b'))];
+  const valid = pcm(2, 16000);
+  const invalid = { ...valid, length: 16000 } as AudioBuffer;
+  const reviewed: string[] = [];
+  await assert.rejects(reviewDirectorVoiceTimeline(scenes, plan(2, 2), async key => key === scenes[0].audioDataUrl ? valid : invalid, () => 2, undefined,
+    async shot => { reviewed.push(shot.title); }), /Sampletakt/);
+  assert.deepEqual(reviewed, ['a']);
+});

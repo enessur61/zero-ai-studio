@@ -65,6 +65,19 @@ export function audioDrivenSceneFormat(input: Pick<AudioBuffer, 'sampleRate' | '
   return { rate, channels, length };
 }
 
+/** Native decoders may resample; metadata must still describe the entire
+ * actual PCM buffer. Validate before preparing or allocating a reference. */
+export function assertAudioDrivenPcmClock(input: AudioBuffer): void {
+  const { sampleRate, length, numberOfChannels, duration } = input;
+  if (!Number.isInteger(sampleRate) || sampleRate < 8000 || sampleRate > 48000 ||
+      !Number.isSafeInteger(length) || length < 1 || !Number.isFinite(duration) || duration <= 0 ||
+      Math.abs(duration * sampleRate - length) > 0.5 ||
+      !Number.isInteger(numberOfChannels) || numberOfChannels < 1 || numberOfChannels > 2 ||
+      Array.from({ length: numberOfChannels }, (_, i) => input.getChannelData(i)).some(pcm => pcm.length !== length)) {
+    throw new Error('LTX Audio: ungültiger PCM-Sampletakt.');
+  }
+}
+
 type RoleMixScene = SceneSpeech & { audioDataUrl?: string; title: string; voiceover?: {
   modelId: string; sourceText: string; castSignature?: string; castTimeline?: unknown;
 } };
@@ -138,6 +151,7 @@ export async function reviewDirectorVoiceTimeline<T extends RoleMixScene>(
     const duration = audioClipDuration(scene);
     if (duration !== undefined) {
       audioDrivenSceneFormat(decoded, frame.durationSec, duration);
+      assertAudioDrivenPcmClock(decoded);
       await reviewAudioDriven?.(scene, decoded, frame.durationSec, duration, signal);
     }
     const clock = await reviewVerifiedRoleMix(scene, decoded, signal);

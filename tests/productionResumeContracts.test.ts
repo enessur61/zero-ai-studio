@@ -323,3 +323,22 @@ test('cut provenance binds reviewed archive bytes; mismatching archives never au
   assert.doesNotThrow(()=>assertDirectorArchiveMiss('episode','scene',[{projectId:'other',sceneId:'scene'},{projectId:'episode',sceneId:'prior'}]));
   assert.throws(()=>assertDirectorArchiveMiss('episode','scene',[{projectId:'episode',sceneId:'scene'}]),/Keine automatische Neuerzeugung/);
 });
+
+test('second historical clock variant is recovery-only and lazy, with no legacy dispatch after misses', async () => {
+  const current = {model:'ltx25audio',prompt:'dialog',durationSec:2,seed:42,audio:new Blob(['aligned'])};
+  const prior = {...current,audio:new Blob(['historically trimmed'])};
+  const older = {...prior,durationSec:1.9};
+  const identify = (input: typeof current) => prepareDirectorClipIdentity(input,input.prompt,new Set());
+  const old = await identify(older), preferred = await identify(current);
+  let visits = 0;
+  const additional = async function* () { visits++; yield prior; visits++; yield older; };
+  const lookup = async (signatures: readonly string[]) => signatures.includes(old.signature) ? 'existing-archive' : undefined;
+  const found = await locateDirectorCutIdentity(current,identify,lookup,async()=>undefined,undefined,additional);
+  assert.equal(found.archive,'existing-archive'); assert.equal(found.input.audio,older.audio); assert.equal(visits,2);
+  const recovered=await resolveDirectorPendingCut(old.signature,current,identify,async()=>undefined,undefined,additional);
+  assert.equal(recovered?.durationSec,1.9); assert.equal(recovered?.audio,prior.audio);
+  const miss=await locateDirectorCutIdentity(current,identify,async()=>undefined,async()=>undefined,undefined,additional);
+  assert.equal(miss.signature,preferred.signature); assert.equal(miss.input.audio,current.audio);
+  const exact=await resolveDirectorPendingCut(preferred.signature,current,identify,async()=>assert.fail('unneeded duration'),undefined,async function*(){assert.fail('unneeded old clock');});
+  assert.equal(exact?.audio,current.audio);
+});

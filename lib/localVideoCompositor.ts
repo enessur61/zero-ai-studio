@@ -626,7 +626,7 @@ export async function renderTimelineVideo(
             // historic optional audio-only cut may keep its sound, but cannot
             // use unverified role metadata for lips or turn-level captions.
             if (sc.voiceover?.castTimeline !== undefined) {
-              try { await reviewVerifiedRoleMix(sc, voiceBuf, renderSignal); }
+              try { verifiedCast = await reviewVerifiedRoleMix(sc, voiceBuf, renderSignal); }
               catch (error) {
                 renderSignal?.throwIfAborted();
                 if (options.requireSceneVoiceovers || options.expectedSourceAudio || mixedActor) throw error;
