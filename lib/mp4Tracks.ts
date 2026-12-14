@@ -17,9 +17,11 @@ interface Track {
   sampleCount: number;
   sampleBytes: number;
   sampleDescriptionCount: number;
+  codec: SampleDescription['codec'];
   firstSampleSync: boolean | null;
 }
-interface SampleDescription { count: number; codec: 'avc1' | 'avc3' | 'mp4a' }
+interface SampleDescription { count: number; codec: 'avc1' | 'avc3' | 'mp4a' | 'Opus' }
+interface Mp4TrackLayout { tracks: Mp4TrackPresence; audioCodec: SampleDescription['codec'] | null }
 interface FragmentDefaults { descriptionIndex: number; sampleSize: number; sampleFlags: number }
 interface MdatRange { start: number; end: number }
 interface RunResult { count: number; bytes: number; start: number; end: number; firstSampleFlags: number }
@@ -290,7 +292,7 @@ function parseAvcC(data: Uint8Array, box: Box, sampleEntryType: string) {
   return { profile, level };
 }
 
-function sampleDescription(data: Uint8Array, stbl: Box, minf: Box, kind: 'vide' | 'soun'): SampleDescription {
+function sampleDescription(data: Uint8Array, stbl: Box, minf: Box, kind: 'vide' | 'soun', allowRecorderOpus: boolean): SampleDescription {
   const matches = children(data, stbl).filter((box) => box.type === 'stsd');
   if (matches.length !== 1) throw Error('MP4-Track benötigt genau eine stsd-Sample-Beschreibung.');
   const box = matches[0];
@@ -305,7 +307,7 @@ function sampleDescription(data: Uint8Array, stbl: Box, minf: Box, kind: 'vide' 
   if (kind === 'vide' && entry.type !== 'avc1' && entry.type !== 'avc3') {
     throw Error('ZERO unterstützt für MP4-Video derzeit nur AVC/H.264 Sample-Entries avc1 und avc3.');
   }
-  if (kind === 'soun' && entry.type !== 'mp4a') {
+  if (kind === 'soun' && entry.type !== 'mp4a' && !(allowRecorderOpus && entry.type === 'Opus')) {
     throw Error('ZERO unterstützt für MP4-Audio derzeit nur AAC-LC Sample-Entries mp4a.');
   }
   const entryPayload = payload(entry), entryEnd = entry.offset + entry.size;
@@ -347,17 +349,42 @@ function sampleDescription(data: Uint8Array, stbl: Box, minf: Box, kind: 'vide' 
     const sampleRateFixed = u32(data, entryPayload + 24, entryEnd);
     const sampleRate = sampleRateFixed >>> 16;
     if (!channels || !sampleRate || (sampleRateFixed & 0xffff) !== 0) throw Error('MP4-mp4a besitzt ungültige Kanal- oder Samplingfrequenzfelder.');
-    const esdsBoxes = boxes(data, childOffset, entryEnd).filter((child) => child.type === 'esds');
-    if (esdsBoxes.length !== 1) throw Error('MP4-mp4a benötigt genau eine esds-Decoderkonfiguration.');
-    const config = parseEsds(data, esdsBoxes[0]);
-    if (config.sampleRate !== sampleRate || config.channels !== channels) {
-      throw Error('MP4-mp4a AudioSampleEntry stimmt nicht mit AAC AudioSpecificConfig überein.');
+    const configBoxes = boxes(data, childOffset, entryEnd);
+    if (entry.type === 'Opus') {
+      // Opus is permitted only for the temporary, locally convertible
+      // recorder input. Verify the actual dOps, local data reference and
+      // sample mapping; the final public inspector stays AAC-LC-only.
+      const opus = configBoxes.filter(child => child.type === 'dOps');
+      if (opus.length !== 1 || configBoxes.some(child => child.type === 'esds') || sampleRate !== 48000) {
+        throw Error('MP4-Opus benötigt eine eindeutige dOps-Konfiguration und 48-kHz-Sampletakt.');
+      }
+      const oq = payload(opus[0]), oe = opus[0].offset + opus[0].size;
+      if (oe - oq < 11 || data[oq] !== 0 || data[oq + 1] !== channels) {
+        throw Error('MP4-Opus dOps-Version oder Kanalzahl ist ungültig.');
+      }
+      const family = data[oq + 10];
+      if (family === 0) {
+        if (oe - oq !== 11 || channels > 2) throw Error('MP4-Opus dOps-Kanalzuordnung ist ungültig.');
+      } else {
+        if (oe - oq !== 13 + channels) throw Error('MP4-Opus dOps-Kanalzuordnung ist unvollständig.');
+        const streams = data[oq + 11], coupled = data[oq + 12];
+        if (!streams || coupled > streams || streams + coupled > 255 ||
+            data.subarray(oq + 13, oe).some(channel => channel !== 255 && channel >= streams + coupled)) {
+          throw Error('MP4-Opus dOps-Kanalzuordnung ist ungültig.');
+        }
+      }
+    } else {
+      const esdsBoxes = configBoxes.filter((child) => child.type === 'esds');
+      if (esdsBoxes.length !== 1) throw Error('MP4-mp4a benötigt genau eine esds-Decoderkonfiguration.');
+      const config = parseEsds(data, esdsBoxes[0]);
+      if (config.sampleRate !== sampleRate || config.channels !== channels) {
+        throw Error('MP4-mp4a AudioSampleEntry stimmt nicht mit AAC AudioSpecificConfig überein.');
+      }
     }
   }
   return { count, codec: entry.type as SampleDescription['codec'] };
 }
-function classicSamples(data: Uint8Array, stbl: Box, minf: Box, kind: 'vide' | 'soun', mdats: MdatRange[], claimed: ClaimedRange[]) {
-  const descriptions = sampleDescription(data, stbl, minf, kind);
+function classicSamples(data: Uint8Array, stbl: Box, descriptions: SampleDescription, mdats: MdatRange[], claimed: ClaimedRange[]) {
   const sizes = sampleSizes(data, stbl);
   if (!sizes.length) return { count: 0, bytes: 0, firstSampleSync: null };
   if (sizes.some((size) => size <= 0)) throw Error('MP4 enthält Samples ohne Nutzdaten-Größe.');
@@ -540,7 +567,7 @@ function fragmentRun(
   return { count, bytes: byteCount, start, end: runEnd, firstSampleFlags };
 }
 
-export async function inspectMp4Tracks(blob: Blob, signal?: AbortSignal): Promise<Mp4TrackPresence> {
+async function inspectMp4TrackLayout(blob: Blob, signal: AbortSignal | undefined, allowRecorderOpus: boolean): Promise<Mp4TrackLayout> {
   throwIfVideoAborted(signal);
   if (blob.size > MAX_VIDEO_EXPORT_BYTES) throw Error('MP4 überschreitet das harte 220-MiB-Exportlimit.');
   let offset = 0;
@@ -583,30 +610,46 @@ export async function inspectMp4Tracks(blob: Blob, signal?: AbortSignal): Promis
   if (['sinf', 'schm', 'tenc', 'encv', 'enca'].some((fourcc) => containsFourcc(moovBytes!, fourcc))) {
     throw Error('MP4 enthält verschlüsselte Sample-Beschreibungs- oder Protection-Metadaten, die ZERO nicht sicher abbildet.');
   }
-  const tracks: Track[] = [];
+  // Establish all track identities before inspecting codecs or samples so
+  // the primary-track remuxer cannot silently discard competing tracks.
+  const declarations: Array<{ id: number; kind: 'vide' | 'soun'; minf: Box; stbl: Box }> = [];
+  const ids = new Set<number>();
   for (const trak of children(moovBytes, moov).filter((box) => box.type === 'trak')) {
     throwIfVideoAborted(signal);
     const parts = children(moovBytes, trak);
-    const tkhd = parts.find((box) => box.type === 'tkhd');
-    const mdia = parts.find((box) => box.type === 'mdia');
-    if (!tkhd || !mdia) continue;
-    const mediaParts = children(moovBytes, mdia);
-    const hdlr = mediaParts.find((box) => box.type === 'hdlr');
-    const kind = hdlr ? handler(moovBytes, hdlr) : '';
+    const headers = parts.filter((box) => box.type === 'tkhd');
+    const media = parts.filter((box) => box.type === 'mdia');
+    if (headers.length !== 1 || media.length !== 1) throw Error('MP4-trak benötigt genau eine tkhd- und mdia-Box.');
+    const id = trackId(moovBytes, headers[0]);
+    if (!id || ids.has(id)) throw Error('MP4 enthält ungültige oder doppelte Track-IDs.');
+    ids.add(id);
+    const mediaParts = children(moovBytes, media[0]);
+    const handlers = mediaParts.filter((box) => box.type === 'hdlr');
+    if (handlers.length !== 1) throw Error('MP4-mdia benötigt genau eine hdlr-Box.');
+    const kind = handler(moovBytes, handlers[0]);
     if (kind !== 'vide' && kind !== 'soun') continue;
-    const minf = mediaParts.find((box) => box.type === 'minf');
-    const stbl = minf ? children(moovBytes, minf).find((box) => box.type === 'stbl') : undefined;
-    if (!stbl) throw Error('MP4-Track besitzt keine Sample-Tabelle.');
-    const id = trackId(moovBytes, tkhd);
-    if (tracks.some((existing) => existing.id === id)) throw Error('MP4 enthält doppelte Track-IDs.');
-    const description = sampleDescription(moovBytes, stbl, minf!, kind);
-    const samples = classicSamples(moovBytes, stbl, minf!, kind, mdats, claimed);
+    const minfs = mediaParts.filter((box) => box.type === 'minf');
+    if (minfs.length !== 1) throw Error('MP4-Track benötigt genau eine minf-Box.');
+    const stbls = children(moovBytes, minfs[0]).filter((box) => box.type === 'stbl');
+    if (stbls.length !== 1) throw Error('MP4-Track benötigt genau eine Sample-Tabelle (stbl).');
+    declarations.push({ id, kind, minf: minfs[0], stbl: stbls[0] });
+  }
+  if (declarations.filter(track => track.kind === 'vide').length > 1 ||
+      declarations.filter(track => track.kind === 'soun').length > 1) {
+    throw Error('MP4 darf höchstens eine Videospur und eine Audiospur enthalten.');
+  }
+  const tracks: Track[] = [];
+  for (const { id, kind, minf, stbl } of declarations) {
+    throwIfVideoAborted(signal);
+    const description = sampleDescription(moovBytes, stbl, minf, kind, allowRecorderOpus);
+    const samples = classicSamples(moovBytes, stbl, description, mdats, claimed);
     tracks.push({
       id,
       kind,
       sampleCount: samples.count,
       sampleBytes: samples.bytes,
       sampleDescriptionCount: description.count,
+      codec: description.codec,
       firstSampleSync: samples.count ? samples.firstSampleSync : null,
     });
   }
@@ -693,7 +736,7 @@ export async function inspectMp4Tracks(blob: Blob, signal?: AbortSignal): Promis
   const videoSampleCount = video.reduce((sum, track) => sum + track.sampleCount, 0);
   const audioSampleBytes = audio.reduce((sum, track) => sum + track.sampleBytes, 0);
   const videoSampleBytes = video.reduce((sum, track) => sum + track.sampleBytes, 0);
-  return {
+  return { tracks: {
     hasVideoTrack: video.length > 0,
     hasAudioTrack: audio.length > 0,
     hasVideoSamples: videoSampleCount > 0 && videoSampleBytes > 0,
@@ -702,5 +745,37 @@ export async function inspectMp4Tracks(blob: Blob, signal?: AbortSignal): Promis
     audioSampleCount,
     videoSampleBytes,
     audioSampleBytes,
+  }, audioCodec: audio[0]?.codec ?? null };
+}
+
+/** Finished and archived MP4s always require AVC/AAC-LC, never Opus. */
+export async function inspectMp4Tracks(blob: Blob, signal?: AbortSignal): Promise<Mp4TrackPresence> {
+  return (await inspectMp4TrackLayout(blob, signal, false)).tracks;
+}
+
+/** Resolve the recorder's actual audio format before loading the local AAC
+ * encoder. A valid native H.264/AAC file is returned byte-for-byte unchanged.
+ * Only a fully mapped, explicitly configured Opus input dispatches the
+ * existing conversion. The output must pass the strict AAC-LC inspection
+ * and still requires the caller's timeline and browser decoder gates.
+ */
+export async function ensureRecordedMp4Aac(
+  blob: Blob, signal: AbortSignal,
+  convertOpus: (source: Blob, signal: AbortSignal) => Promise<Blob>,
+): Promise<{ blob: Blob; tracks: Mp4TrackPresence }> {
+  const layout = await inspectMp4TrackLayout(blob, signal, true);
+  const assertComplete = (tracks: Mp4TrackPresence) => {
+    if (!tracks.hasVideoSamples || !tracks.hasAudioSamples) {
+      throw Error('MP4-Aufnahme enthält keine vollständige Video- und Audiospur.');
+    }
   };
+  throwIfVideoAborted(signal);
+  assertComplete(layout.tracks);
+  if (layout.audioCodec !== 'Opus') return { blob, tracks: layout.tracks };
+  blob = await convertOpus(blob, signal);
+  throwIfVideoAborted(signal);
+  const tracks = await inspectMp4Tracks(blob, signal);
+  assertComplete(tracks);
+  throwIfVideoAborted(signal);
+  return { blob, tracks };
 }

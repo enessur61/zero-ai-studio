@@ -27,7 +27,7 @@ import type { FilmScene } from '../types/zero.ts';
 import { MAX_VIDEO_DURATION_SEC, normalizeSceneDurationsForRender } from '../server/filmLimits.ts';
 import { drawProceduralScene } from './proceduralMotion.ts';
 import { createSceneLayerRenderer } from './sceneLayer.ts';
-import { inspectMp4Tracks } from './mp4Tracks.ts';
+import { ensureRecordedMp4Aac, inspectMp4Tracks, type Mp4TrackPresence } from './mp4Tracks.ts';
 import { assertMp4TimelineMatches, inspectMp4Timeline } from './mp4Timeline.ts';
 import { createVideoChunkSink } from './videoChunkSink.ts';
 import { verifyBrowserVideoDecode } from './browserVideoDecode.ts';
@@ -881,8 +881,12 @@ export async function renderTimelineVideo(
       options.allowOwnServerCpuMp4 === true && renderDuration <= CPU_MP4_MAX_DURATION_SEC,
       () => cpuMp4Ready(renderSignal));
     throwIfAborted();
-    convertOpusAudio = selected.conversion === 'opus-aac';
     convertWebmCpu = selected.conversion === 'webm-cpu';
+    // Safari can change the disclosed codec at start/dataavailable even after
+    // a native AAC hint. With the existing local decoder capability, defer
+    // that decision to the completed MP4 bytes, not a preliminary MIME hint.
+    convertOpusAudio = !convertWebmCpu && requireMp4 && hasAudioTrack &&
+      (selected.conversion === 'opus-aac' || typeof AudioDecoder === 'function');
     recorder = selected.recorder;
     mimeType = selected.mimeType;
   } catch (error) {
@@ -1382,14 +1386,18 @@ export async function renderTimelineVideo(
     if (requireMp4 && actualMimeType !== 'video/mp4') {
       throw new Error('Safari hat keinen echten MP4-Container erzeugt. ZERO gibt diese Datei nicht als iPhone-MP4 aus; bitte iOS aktualisieren und erneut versuchen.');
     }
+    let inspectedMp4Tracks: Mp4TrackPresence | undefined;
     if (convertOpusAudio) {
       if (actualMimeType !== 'video/mp4') throw new Error('Die Zwischenaufnahme ist kein MP4.');
-      onProgress?.(98, 'ZERO wandelt die Sprecher-Tonspur lokal in AAC um...');
-      const { exportMp4WithAac } = await import('./browserAacExport.ts');
+      const resolved = await ensureRecordedMp4Aac(blob, renderSignal, async (source, signal) => {
+        onProgress?.(98, 'ZERO wandelt die Sprecher-Tonspur lokal in AAC um...');
+        const { exportMp4WithAac } = await import('./browserAacExport.ts');
+        throwIfAborted();
+        return exportMp4WithAac(source, signal);
+      });
       throwIfAborted();
-      blob = await exportMp4WithAac(blob, renderSignal);
-      throwIfAborted();
-      if (!blob.size || blob.size > MAX_VIDEO_EXPORT_BYTES) throw new Error('Der AAC-Export überschreitet das Dateilimit oder ist leer.');
+      blob = resolved.blob;
+      inspectedMp4Tracks = resolved.tracks;
     }
     // Local montage only: streaming WebM may omit Duration. Confirm its
     // recorded packet clock before inserting metadata; never relax decoding.
@@ -1403,7 +1411,7 @@ export async function renderTimelineVideo(
     let videoPresentationEndSec: number | undefined;
     const allowRecorderLeadIn = !convertWebmCpu;
     if (actualMimeType === 'video/mp4') {
-      const tracks = await inspectMp4Tracks(blob, renderSignal);
+      const tracks = inspectedMp4Tracks ?? await inspectMp4Tracks(blob, renderSignal);
       throwIfAborted();
       if (!tracks.hasVideoTrack || !tracks.hasVideoSamples) {
         throw new Error('Das erzeugte MP4 enthält keinen nachweisbaren Videotrack. ZERO gibt die Datei nicht als fertigen Export aus.');

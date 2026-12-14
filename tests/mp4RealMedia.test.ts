@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { openAsBlob } from 'node:fs';
 import { inflateRawSync } from 'node:zlib';
-import { inspectMp4Tracks } from '../lib/mp4Tracks.ts';
+import { ensureRecordedMp4Aac, inspectMp4Tracks } from '../lib/mp4Tracks.ts';
 import { inspectMp4Timeline, assertMp4TimelineMatches } from '../lib/mp4Timeline.ts';
 
 // Real FFmpeg AVC/AAC-LC files, generated offline with German eSpeak speech.
@@ -88,7 +88,11 @@ for (const fixture of fixtures) {
       return new Blob([new Uint8Array(range.bytes.subarray(start - range.offset, end - range.offset))]);
     },
   } as unknown as Blob;
-  const tracks = await inspectMp4Tracks(sparse);
+  const native = await ensureRecordedMp4Aac(sparse, new AbortController().signal, async () => {
+    throw Error('Verified native AAC must not request local conversion.');
+  });
+  assert.equal(native.blob, sparse);
+  const tracks = native.tracks;
   assert.equal(tracks.hasVideoSamples, true);
   assert.equal(tracks.hasAudioSamples, true);
   assert.equal(tracks.videoSampleCount, fixture.videoSamples);
