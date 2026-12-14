@@ -3,6 +3,7 @@ import type { FilmSpeechTurn, FilmScene } from '../src/types/zero.ts';
 import { readCastTimeline } from './castTimeline.mjs';
 import { DEVICE_PIPER_MODEL } from './devicePiperContract.ts';
 import { hasAudioDataUrl } from '../src/zero/core/mediaContracts.ts';
+import { isLocalRoleTake } from '../src/zero/memory/localCast.ts';
 
 export interface AssignableVoiceScene { narrationText: string; dialogueText?: string; speechTurns?: FilmSpeechTurn[]; audioDataUrl?: string; imageUrl?: string; videoUrl?: string; voiceover?: FilmScene['voiceover']; }
 export interface AssignableVoiceAsset { type: string; url: string; sourceText?: string; modelId?: string; voiceLabel?: string; }
@@ -21,7 +22,7 @@ const normalized = (text: string) => text.trim().replace(/\s+/gu, ' ');
 const invalidInlineAudio = (url: string) => /^data:/i.test(url) && !hasAudioDataUrl(url);
 
 function roleBound(modelId?: string, voiceLabel?: string): boolean {
-  return modelId === CAST_VOICE_MODEL || modelId === 'Qwen3-TTS 0.6B ZeroGPU' ||
+  return isLocalRoleTake({ modelId, voiceLabel }) || modelId === CAST_VOICE_MODEL || modelId === 'Qwen3-TTS 0.6B ZeroGPU' ||
     modelId === 'Rollenaufnahme importiert' || Boolean(voiceLabel?.startsWith('Qwen:') || voiceLabel?.startsWith('StudioSpeech:'));
 }
 

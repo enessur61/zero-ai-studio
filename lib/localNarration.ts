@@ -1,5 +1,8 @@
+import type { LocalVoice } from '../src/zero/memory/localCast.ts';
+import type { NarratorDirection } from './narratorDirection.ts';
+
 /** Validate the PCM WAV emitted by the local eSpeak worker before handing it to the film pipeline. */
-function isNarrationWav(bytes: ArrayBuffer): boolean {
+export function isNarrationWav(bytes: ArrayBuffer): boolean {
   if (bytes.byteLength < 44 || bytes.byteLength > 16 * 1024 * 1024) return false;
   const view = new DataView(bytes);
   if (view.getUint32(0) !== 0x52494646 || view.getUint32(8) !== 0x57415645 ||
@@ -43,7 +46,7 @@ function isNarrationWav(bytes: ArrayBuffer): boolean {
   return false;
 }
 
-export async function synthesizeLocalNarration(text: string, signal?: AbortSignal) {
+export async function synthesizeLocalNarration(text: string, signal?: AbortSignal, role?: { voice: LocalVoice; direction?: NarratorDirection }) {
   signal?.throwIfAborted();
   const narration = text.trim();
   if (!narration || narration.length > 1600) throw new Error('Der lokale Sprechertext muss 1 bis 1.600 Zeichen lang sein.');
@@ -71,7 +74,7 @@ export async function synthesizeLocalNarration(text: string, signal?: AbortSigna
       signal?.addEventListener('abort', abort, { once: true });
       if (signal?.aborted) abort();
       else {
-        try { worker.postMessage(narration); }
+        try { worker.postMessage({ text: narration, voice: role?.voice ?? 'de', direction: role?.direction }); }
         catch (error) { finish(error); }
       }
     });

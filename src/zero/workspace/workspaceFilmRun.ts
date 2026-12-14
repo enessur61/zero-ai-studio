@@ -1,3 +1,4 @@
+import { readLocalCast, type LocalCast } from '../memory/localCast.ts';
 import { directorLipSyncIntent } from '../../../lib/directorModelRouter.ts';
 import { requiresFilmSpeech } from '../intelligence/filmMediaRouter.ts';
 import { detectLocalFilmIntent, hasPositiveFilmInstruction } from '../intelligence/goalRouter.ts';
@@ -11,6 +12,7 @@ export interface WorkspaceFilmRun {
   sendClipReferences: boolean; sendAudioReferences: boolean;
   allowOwnServerCpuMp4: boolean; mixProjectMusic: boolean;
   voiceMode: 'device' | 'piper' | 'gemini' | 'qwen' | 'local' | 'none'; autoVoice: boolean; roleDialogue: boolean;
+  localCast?: boolean; localCastKey?: string;
   autoCloudCastConsent: boolean; selectedSeriesId: string; seriesTitle?: string;
 }
 export type WorkspaceFilmRequest = {kind:'new';idea:string}|{kind:'resume';projectId:string};
@@ -19,7 +21,7 @@ export interface WorkspaceSavedFilm {
   id:string; ownerId?:string; genre:string; targetDurationSec:number;
   directorMode?:'storyboard'|'ltx-full'; directorVoice?:WorkspaceFilmRun['voiceMode'];
   directorLocalRoleFallback?:boolean;
-  directorInput?: {idea:string;characterId:string;offlineOnly:boolean;generateImages:boolean;roleDialogue:boolean;mixProjectMusic:boolean;sendClipReferences?:boolean;sendAudioReferences?:boolean;allowOwnServerCpuMp4?:boolean};
+  directorInput?: {idea:string;characterId:string;offlineOnly:boolean;generateImages:boolean;roleDialogue:boolean;localCast?:LocalCast;mixProjectMusic:boolean;sendClipReferences?:boolean;sendAudioReferences?:boolean;allowOwnServerCpuMp4?:boolean};
 }
 const VOICES = new Set(['device','piper','gemini','qwen','local','none']);
 /** The global resume button may reauthorize only the original saved media
@@ -37,12 +39,17 @@ export function prepareWorkspaceFilmResume(project:WorkspaceSavedFilm, allowOrig
       (saved.sendAudioReferences&&!saved.sendClipReferences)) {
     throw Error('Gespeicherter Produktionsvertrag fehlt oder ist ungültig. Öffne die Episode zur manuellen Wiederherstellung. Kein neuer Auftrag gestartet.');
   }
-  const publicMedia=mode==='ltx-full'||!saved.offlineOnly||voice==='qwen'||voice==='gemini'||voice==='piper'||saved.roleDialogue||saved.sendClipReferences||saved.sendAudioReferences||saved.allowOwnServerCpuMp4;
+  const localCast = saved.localCast !== undefined;
+  if (localCast && (!saved.roleDialogue || !saved.offlineOnly || mode !== 'storyboard' || voice !== 'local' ||
+      saved.generateImages || saved.sendAudioReferences || saved.sendClipReferences || saved.allowOwnServerCpuMp4 ||
+      project.directorLocalRoleFallback)) throw Error('Gespeicherter lokaler Produktionsvertrag ist ungültig.');
+  const publicMedia=mode==='ltx-full'||!saved.offlineOnly||voice==='qwen'||voice==='gemini'||voice==='piper'||(saved.roleDialogue&&!localCast)||saved.sendClipReferences||saved.sendAudioReferences||saved.allowOwnServerCpuMp4;
   if(publicMedia&&!allowOriginalMedia)throw Error('Für die gespeicherte Episode ist eine erneute ausdrückliche Medienfreigabe erforderlich.');
   return {idea:saved.idea,genre:project.genre,targetDurationSec:project.targetDurationSec,characterId:saved.characterId,
     offlineOnly:saved.offlineOnly,generateImages:saved.generateImages,fullClipMode:mode==='ltx-full',
     sendClipReferences:saved.sendClipReferences===true,sendAudioReferences:saved.sendAudioReferences===true,
     allowOwnServerCpuMp4:saved.allowOwnServerCpuMp4===true,mixProjectMusic:saved.mixProjectMusic,
+    localCast, localCastKey: localCast ? JSON.stringify(readLocalCast(saved.localCast)) : undefined,
     voiceMode:voice,autoVoice:false,roleDialogue:saved.roleDialogue&&!project.directorLocalRoleFallback,
     autoCloudCastConsent:false,selectedSeriesId:''};
 }
@@ -78,9 +85,9 @@ function inferredGenre(idea: string) {
 const unsupportedStoryboardMedia = [
   /\b(?:neural\p{L}*|neuronal\p{L}*|echt\p{L}*\s+KI[- ])(?:\s+(?:KI[- ]?)?)?(?:Charakteranimation|Figurenanimation|Videoanimation|Animation|Bewegung|Mimik|Video(?:clips?)?)\b/giu,
   /\b(?:natürlich\p{L}*|menschlich\p{L}*|realistisch\p{L}*|authentisch\p{L}*|emotional\p{L}*)\s+(?:deutsch\p{L}*\s+)?(?:Stimmen?|Sprachsynthese|Rollenstimmen?|Sprecher(?:stimmen?)?|Erzähler(?:stimmen?)?|Voiceover)\b/giu,
-  /\b(?:Mehrstimm\p{L}*|Stimmklon\p{L}*|Voice[- ]Cloning|Rollendialog\p{L}*|(?:mehrer\p{L}*|verschieden\p{L}*|zwei|drei|vier)\s+(?:(?:eigen\p{L}*|deutsch\p{L}*|unterschiedlich\p{L}*|getrennt\p{L}*)\s+){0,2}(?:Stimmen|Rollenstimmen|Sprecher\p{L}*)|gesprochen\p{L}*\s+Dialog\p{L}*)\b/giu,
-  /\b(?:LTX|ZeroGPU|Qwen|Gemini|Piper)\b/giu,
+  /\b(?:Stimmklon\p{L}*|Voice[- ]Cloning|LTX|ZeroGPU|Qwen|Gemini|Piper)\b/giu,
 ];
+const requiresExplicitCast = /\b(?:Mehrstimm\p{L}*|Rollendialog\p{L}*|(?:mehrer\p{L}*|verschieden\p{L}*|zwei|drei|vier)\s+(?:(?:eigen\p{L}*|deutsch\p{L}*|unterschiedlich\p{L}*|getrennt\p{L}*)\s+){0,2}(?:Stimmen|Rollenstimmen|Sprecher\p{L}*)|gesprochen\p{L}*\s+Dialog\p{L}*)\b/giu;
 
 export function prepareWorkspaceFilmRun(idea: string, durationSec: number, options: { dataFilm: boolean; dataNarration: boolean; allowPublicMedia: boolean; characters: readonly {id:string;name:string}[] }): WorkspaceFilmRun {
   const text = idea.trim();
@@ -88,8 +95,12 @@ export function prepareWorkspaceFilmRun(idea: string, durationSec: number, optio
   const localIntent = options.dataFilm ? undefined : detectLocalFilmIntent(text);
   const localStoryboard = localIntent === 'storyboard';
   if (localIntent === 'local-only') throw new Error('Für einen Film ohne externe KI bitte ausdrücklich ein lokales Storyboard angeben. Keine externen Modelle gestartet.');
-  if (localStoryboard && (directorLipSyncIntent(text) === 'required' || unsupportedStoryboardMedia.some(wording => hasPositiveFilmInstruction(text, wording)))) {
-    throw new Error('Das lokale Storyboard unterstützt gezeichnete Szenen und höchstens eine synthetische eSpeak-Erzählerstimme. Die angeforderte Animation, Lippenbewegung oder Stimme ist hier nicht verfügbar. Kein Filmauftrag gestartet.');
+  const localCast = localStoryboard && hasPositiveFilmInstruction(text, /\bespeak(?:[- ]ng)?[- ](?:rollen(?:stimmen)?|dialog(?:e)?|mehrstimmen)\b/giu);
+  if (localCast && (!requiresFilmSpeech(text) || /\b(?:stummfilm|ohne\s+sprache)\b/iu.test(text))) {
+    throw Error('Stummfilm und lokale Rollenstimmen widersprechen sich. Kein Filmauftrag gestartet.');
+  }
+  if (localStoryboard && ((!localCast && hasPositiveFilmInstruction(text,requiresExplicitCast)) || directorLipSyncIntent(text) === 'required' || unsupportedStoryboardMedia.some(wording => hasPositiveFilmInstruction(text, wording)))) {
+    throw new Error('Das lokale Storyboard unterstützt gezeichnete Szenen und synthetische Stimmen. Verwende „eSpeak-Rollen“ für getrennte lokale Dialoge. Die angeforderte Animation, Lippenbewegung oder Stimme ist hier nicht verfügbar. Kein Filmauftrag gestartet.');
   }
   const online = !options.dataFilm && !localStoryboard;
   if (online && !options.allowPublicMedia) throw new Error('Kostenlose öffentliche Filmproduktion benötigt deine ausdrückliche Medienfreigabe.');
@@ -102,7 +113,7 @@ export function prepareWorkspaceFilmRun(idea: string, durationSec: number, optio
   });
   return { idea:text, genre:inferredGenre(text), targetDurationSec:durationSec, characterId: matched.length === 1 ? matched[0].id : '',
     offlineOnly:!online, generateImages:online, fullClipMode:online, sendClipReferences:online, sendAudioReferences:online && !silent,
-    allowOwnServerCpuMp4:false, mixProjectMusic:online, voiceMode:silent?'none':localStoryboard?'local':'device', autoVoice:!localStoryboard&&!silent, roleDialogue:online&&!silent,
+    allowOwnServerCpuMp4:false, mixProjectMusic:online, voiceMode:silent?'none':localStoryboard?'local':'device', autoVoice:!localStoryboard&&!silent, roleDialogue:(online||localCast)&&!silent, ...(localCast && {localCast:true}),
     autoCloudCastConsent:online&&!silent, selectedSeriesId:'', seriesTitle:options.dataFilm?undefined:readSeriesTitle(text) };
 }
 /** Local duplicate preflight, using only existing server-returned projects.

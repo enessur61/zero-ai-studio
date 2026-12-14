@@ -1,3 +1,5 @@
+import { admitLocalRecording, findSeriesRecording, validateLocalCastScenes } from './server/localCastArchive.ts';
+import { isLocalRoleTake, planLocalCast } from './src/zero/memory/localCast.ts';
 import { nextProjectUpdatedAt } from './lib/projectRevision.ts';
 import { assertRestrictedDatabaseRuntime, usesRestrictedDatabaseRuntime } from './server/restrictedDatabaseRuntime.ts';
 import { readConfirmedPostgresRuntimeIdentity } from './server/postgresRuntimeIdentity.ts';
@@ -10,7 +12,7 @@ import { isModelJob, presentModelJob } from './src/zero/kernel/projectModelJob.t
 import { ownsSeries } from './server/continuityOwnership.ts';
 import { ownedCharacters } from './lib/characterOwnership.ts';
 import { assertAuthoredFilmPlan, resolveAuthoredSceneTimings } from './lib/authoredScenePlan.ts';
-import { compileAuthoredDialogueDraft } from './server/authoredFilmDraft.ts';
+import { compileAuthoredDialogueDraft, resolveLocalFilmRoles } from './server/authoredFilmDraft.ts';
 import { applyVoiceCheckpoint, applySnapshotBackedVoiceCheckpoint } from './lib/voiceCheckpoint.ts';
 import { classifyZeroTextTask } from './lib/intelligentModelRouter.ts';
 import 'dotenv/config';
@@ -2968,7 +2970,8 @@ app.post('/api/film/direct', asyncRoute(async (req, res) => {
     const targetDurationSec = specification.durationSec;
     const fullClipMode = req.body?.fullClipMode === true;
     const directorVoice = req.body?.directorVoice;
-    const roleDialogue = req.body?.roleDialogue === true || directorVoice === 'gemini' || directorVoice === 'qwen';
+    const localRoles = req.body?.localCast === true;
+    const roleDialogue = localRoles || req.body?.roleDialogue === true || directorVoice === 'gemini' || directorVoice === 'qwen';
     if (directorVoice !== undefined && !['device', 'local', 'piper', 'gemini', 'qwen', 'none'].includes(directorVoice)) {
       return res.status(400).json({ error: 'Unbekannte Sprecher-Einstellung.' });
     }
@@ -2978,6 +2981,10 @@ app.post('/api/film/direct', asyncRoute(async (req, res) => {
     const characterId = req.body?.characterId ? String(req.body.characterId) : '';
     const { offlineOnly, generateImages } = resolveFilmDirectorMode(req.body);
 
+    if (localRoles && (!offlineOnly || fullClipMode || directorVoice !== 'local' || isDataFilmIdea(idea) ||
+        req.body?.sendAudioReferences || req.body?.sendClipReferences || req.body?.allowOwnServerCpuMp4)) {
+      return res.status(400).json({error: 'Synthetische eSpeak-Rollen erfordern ein lokales Storyboard ohne externe Übermittlung.'});
+    }
     if (!idea) return res.status(400).json({ error: 'Filmidee fehlt.' });
     if (idea.length > 30000) return res.status(400).json({ error: 'Filmidee darf maximal 30.000 Zeichen enthalten.' });
     if (isDataFilmIdea(idea) && (!offlineOnly || fullClipMode || generateImages)) return res.status(400).json({ error: 'ZERO Datenfilm benötigt den lokalen Storyboard-Modus ohne externe Text-, Bild- oder Video-KI.' });
@@ -3003,13 +3010,18 @@ app.post('/api/film/direct', asyncRoute(async (req, res) => {
 
     const seriesHistory = episode?.history ?? [];
     const seriesCast = episode ? planSeriesProductionCast(visibleCast, seriesHistory, char, idea) : undefined;
-    const cast = [...(seriesCast?.cast ?? visibleCast.filter(item => item.id !== char?.id).slice(0, 15))];
-    if (char && !seriesCast) cast.unshift(char);
-    const authored = fullClipMode && roleDialogue && !offlineOnly && !series
-      ? compileAuthoredDialogueDraft({ idea, durationSec: targetDurationSec, fullClipMode, cast,
+    const localRoster = localRoles ? resolveLocalFilmRoles(idea, visibleCast, req.body?.automaticCharacter === true) : undefined;
+    const cast = [...(localRoster?.members.length ? localRoster.members : seriesCast?.cast ?? visibleCast.filter(item => item.id !== char?.id).slice(0, 15))];
+    if (char && !seriesCast && !cast.some(actor => actor.id === char.id)) cast.unshift(char);
+    const authored = (fullClipMode && roleDialogue && !offlineOnly && !series) || (localRoles && !localRoster?.members.length)
+      ? compileAuthoredDialogueDraft({ idea, durationSec: targetDurationSec, fullClipMode, cast: localRoles ? visibleCast : cast,
           allowNewCast: req.body?.automaticCharacter === true && !characterId }) : undefined;
-    const addedCharacters = authored?.added ?? [];
-    cast.push(...addedCharacters);
+    const addedCharacters = authored?.added ?? localRoster?.added ?? [];
+    if (authored && localRoles) {
+      const keys = new Set(authored.roleIds.values());
+      cast.splice(0, cast.length, ...visibleCast.filter(member => keys.has(member.id)));
+    }
+    if (authored) cast.push(...addedCharacters);
     const allowedSpeakers = new Set(['narrator', ...cast.map(item => item.id)]);
     const previous = seriesHistory[0];
     const lastScene = previous?.scenes.at(-1);
@@ -3112,23 +3124,27 @@ Die ${batch.count} durationSec-Werte dieses Abschnitts müssen exakt ${batch.dur
     if (authoredTimings && normalizedDirectorScenes.length !== authoredTimings.length) throw new Error('Ausdrueckliche Szenenanzahl nicht bestaetigt.');
     const directorSpeech = normalizedDirectorScenes.map(s => {
       const explicit = roleDialogue ? readSpeechTurns(s.speechTurns) : undefined;
-      const fallback = roleDialogue && char && s.dialogueText?.trim() ? readSpeechTurns([
+      const fallback = roleDialogue && !localRoles && char && s.dialogueText?.trim() ? readSpeechTurns([
         ...(s.narrationText.trim() ? [{ speakerId: 'narrator', text: s.narrationText }] : []),
         { speakerId: char.id, text: s.dialogueText },
       ]) : undefined;
       const unassigned = explicit?.every(turn => allowedSpeakers.has(turn.speakerId)) ? explicit : fallback;
-      const narrationOnly = (directorVoice === 'gemini' || directorVoice === 'qwen') && s.narrationText.trim() && !s.dialogueText?.trim()
+      const narrationOnly = (localRoles || directorVoice === 'gemini' || directorVoice === 'qwen') && s.narrationText.trim() && !s.dialogueText?.trim()
         ? readSpeechTurns([{ speakerId: 'narrator', text: s.narrationText }]) : undefined;
       return unassigned ?? narrationOnly;
     });
+    const localCast = localRoles ? planLocalCast(directorSpeech.flatMap(turns => (turns ?? []).map(turn => turn.speakerId)), cast, seriesHistory) : undefined;
+    if (localCast && normalizedDirectorScenes.some((s, i) => !directorSpeech[i] && (s.dialogueText?.trim() || s.narrationText.trim()))) {
+      return res.status(400).json({error: 'Unvollständige Sprecherzuordnung im lokalen Drehbuch.'});
+    }
     const directorRoleLabel = (id: string) => id === 'narrator' ? 'Erzähler' : cast.find(member => member.id === id)?.name ?? id;
     const castPlan = directorVoice === 'gemini' ? planDirectorCastVoices<GeminiCastVoice>({
       speakers: directorSpeech.flatMap(turns => (turns ?? []).map(turn => turn.speakerId)),
       cast, history: seriesHistory, catalog: GEMINI_CAST_VOICES, narratorVoice: 'Charon',
     }) : undefined;
     if (castPlan?.ambiguous.length) throw new Error('Widersprüchliche gespeicherte Rollenstimmen: ' + castPlan.ambiguous.map(directorRoleLabel).join(', ') + '. Bitte die bisherige Rollenbesetzung klären.');
-    const performanceVersion = req.body?.rolePerformanceVersion === 1 ? 1 : undefined;
-    const qwenPlan = performanceVersion === 1 && roleDialogue && directorVoice !== 'gemini' && directorVoice !== 'none'
+    const performanceVersion = localRoles || req.body?.rolePerformanceVersion === 1 ? 1 : undefined;
+    const qwenPlan = !localRoles && performanceVersion === 1 && roleDialogue && directorVoice !== 'gemini' && directorVoice !== 'none'
       ? planQwenSeriesCast({ speakers: directorSpeech.flatMap(turns => (turns ?? []).map(turn => turn.speakerId)).filter(id => id !== 'narrator' || directorVoice === 'qwen'), cast, history: seriesHistory }) : undefined;
     if (qwenPlan?.ambiguous.length) throw new Error('Widersprüchliche gespeicherte Qwen-Rollenstimmen: ' + qwenPlan.ambiguous.map(directorRoleLabel).join(', ') + '. Bitte die bisherige Rollenbesetzung klären.');
     const qwenVoices = new Map(qwenPlan?.assignments.map(({speakerId, voice}) => [speakerId, voice] as const));
@@ -3141,12 +3157,27 @@ Die ${batch.count} durationSec-Werte dieses Abschnitts müssen exakt ${batch.dur
         const geminiVoice = castPlan?.voices.get(speakerId);
         const directed = performanceVersion === 1 ? directionFor(genre, s, {speakerId, text, performance}, performanceVersion) : undefined;
         const spokenTurn = { speakerId, text, ...(geminiVoice && { geminiVoice }), ...(directed && {performance: directed}) };
+        if (localCast) {
+          const variant = localCast.find(item => item.speakerId === speakerId)!.voice;
+          const candidate = findSeriesRecording(seriesHistory, spokenTurn, variant);
+          if (candidate) {
+            const previousAsset = reusedRoleAssets.get(candidate.id);
+            if (previousAsset && previousAsset.url !== candidate.url) throw Error('Widersprüchliche Aufnahme-ID im Serienarchiv.');
+            if (!previousAsset) {
+              if (reusedRoleBytes + candidate.url.length > 4 * 1024 * 1024) throw Error('Serienarchiv für Rollenaufnahmen überschreitet 4 MiB.');
+              reusedRoleBytes += candidate.url.length;
+              reusedRoleAssets.set(candidate.id, candidate);
+            }
+            return { ...spokenTurn, audioAssetId: candidate.id };
+          }
+          return spokenTurn;
+        }
         const ids = previousDirectorRoleAssetIds(previous?.scenes ?? [], spokenTurn, directionFor(genre, s, spokenTurn, performanceVersion),
           (scene, turn) => directionFor(previous?.genre, scene, turn, performanceVersion !== 1 ? undefined : previous?.directorVoice === 'gemini' ? previous?.directorInput?.rolePerformanceVersion : 1));
         if (ids.size !== 1 || !previous) return spokenTurn;
         const assets = previous.assets ?? [];
         const asset = resolveLinkedRoleTake(assets, { ...spokenTurn, audioAssetId: [...ids][0] });
-        if (!asset || asset.studioDelivery?.manualScope!==undefined || !isSafeProjectAssetUrl(asset.url, 'audio') ||
+        if (!asset || assets.some(candidate => candidate.url === asset.url && isLocalRoleTake(candidate)) || asset.studioDelivery?.manualScope!==undefined || !isSafeProjectAssetUrl(asset.url, 'audio') ||
             (geminiVoice && assets.some(candidate => candidate.url === asset.url && isQwenRoleTake(candidate))) ||
             (qwenVoices.has(speakerId) && assets.some(candidate => candidate.url === asset.url && isQwenRoleTake(candidate) && !matchesQwenRoleTake(candidate, spokenTurn, qwenVoices.get(speakerId)))) ||
             (!reusedRoleAssets.has(asset.id) && reusedRoleBytes + asset.url.length > 4 * 1024 * 1024)) return spokenTurn;
@@ -3234,7 +3265,7 @@ Die ${batch.count} durationSec-Werte dieses Abschnitts müssen exakt ${batch.dur
       id: `proj-${Date.now()}`,
       ownerId: principal.id,
       directorMode: fullClipMode ? 'ltx-full' : 'storyboard',
-      directorInput: { idea, characterId: char?.id ?? '', offlineOnly, generateImages, mediaAdmissionVersion: 1, ...(performanceVersion === 1 && { rolePerformanceVersion: 1 as const }), ...(qwenPlan && { qwenRoleVoices: qwenPlan.assignments }), ...(deferredSceneImages && { deferredSceneImages: true as const }), roleDialogue, mixProjectMusic: req.body?.mixProjectMusic !== false,
+      directorInput: { idea, characterId: char?.id ?? '', offlineOnly, generateImages, mediaAdmissionVersion: 1, ...(localCast && {localCast}), ...(performanceVersion === 1 && { rolePerformanceVersion: 1 as const }), ...(qwenPlan && { qwenRoleVoices: qwenPlan.assignments }), ...(deferredSceneImages && { deferredSceneImages: true as const }), roleDialogue, mixProjectMusic: req.body?.mixProjectMusic !== false,
         sendClipReferences: fullClipMode && req.body?.sendClipReferences === true,
         sendAudioReferences: fullClipMode && req.body?.sendClipReferences === true && req.body?.sendAudioReferences === true,
         allowOwnServerCpuMp4: req.body?.allowOwnServerCpuMp4 === true },
@@ -3522,6 +3553,7 @@ app.post('/api/projects/:id/voice-checkpoint', asyncRoute(async (req, res) => {
       : applySnapshotBackedVoiceCheckpoint({ ...project, snapshots: sanitizeProjectSnapshots(project.snapshots) }, scene, req.body?.checkpoint, req.body.replaceFromSnapshotId);
     const safe = sanitizeProjectScenes([next])[0];
     if (safe.audioDataUrl !== next.audioDataUrl || !safe.voiceover) throw new Error('Sprachaufnahme nicht speicherbar.');
+    validateLocalCastScenes(project,[safe]);
     next = safe;
   } catch (error) {
     return res.status(400).json({ error: error instanceof Error ? error.message : 'Ungültiger Sprach-Checkpoint.' });
@@ -3565,7 +3597,7 @@ app.put('/api/projects/:id', asyncRoute(async (req, res) => {
   // be bundled with an edited scene list or silently switch a finished cut.
   if (voiceSwitch !== undefined && (!isLocalVoiceSwitch(voiceSwitch) ||
       body.expectedVersion !== prev.version || body.scenes !== undefined ||
-      !prev.directorMode || prev.status === 'Exportiert')) {
+      !prev.directorMode || prev.directorInput?.localCast !== undefined || prev.status === 'Exportiert')) {
     return res.status(400).json({ error: 'Lokaler Stimmenwechsel benötigt die aktuelle Episode und Projektversion.' });
   }
   const safePreviousAssets = sanitizeProjectAssets(prev.assets);
@@ -3584,6 +3616,8 @@ app.put('/api/projects/:id', asyncRoute(async (req, res) => {
     try{await assertProjectManualRoleBindings(prev,nextScenes,safePreviousAssets,body.expectedVersion===prev.version&&body.expectedUpdatedAt===prev.updatedAt);}
     catch(error){if(error instanceof DirectorClipConflict)return res.status(error.status).json({error:error.message});throw error;}
   }
+  try { validateLocalCastScenes({ ...prev, assets: safePreviousAssets },nextScenes); }
+  catch { return res.status(409).json({ error: 'Szenenänderung widerspricht der lokalen Besetzung oder dem Rollenarchiv.' }); }
   const safePreviousScenes = sanitizeProjectScenes(prev.scenes);
   const nextTotal = nextScenes.reduce((s, sc) => s + sc.durationSec, 0);
   const nextVersion = prev.version + 1;
@@ -3704,6 +3738,8 @@ app.post('/api/projects/:id/snapshots/:snapshotId/restore', asyncRoute(async (re
     updatedAt: now,
     snapshots: [safetySnapshot, ...sanitizeProjectSnapshots(project.snapshots)].slice(0, 15),
   };
+  try { validateLocalCastScenes(restoredProject, restoredScenes); }
+  catch { return res.status(409).json({ error: 'Gespeicherte lokale Rollen sind unvollständig oder widersprüchlich.' }); }
   db.projects[db.projects.indexOf(project)] = restoredProject;
   await saveDb(db);
   await maybeAutoCreateZipBackup(`Projekt "${restoredProject.title}" auf gespeicherte Version ${snapshot.version} zurückgesetzt`);
@@ -3925,9 +3961,6 @@ app.post('/api/projects/:id/assets', asyncRoute(async (req, res) => {
   if (durationSec !== undefined && (!Number.isFinite(durationSec) || durationSec <= 0)) {
     return res.status(400).json({ error: 'Ungültige Mediendauer.' });
   }
-  if (project.assets.length >= 200) {
-    return res.status(409).json({ error: 'Dieses Projekt enthält bereits 200 Assets. Bitte zuerst ältere Assets entfernen.' });
-  }
   let verifiedVideoDuration: number | undefined;
   if (type === 'video' && /^data:/i.test(url.trim())) {
     const video = parseBase64DataUrl(url.trim(), ['video/mp4', 'video/webm'], 12 * 1024 * 1024);
@@ -3957,6 +3990,20 @@ app.post('/api/projects/:id/assets', asyncRoute(async (req, res) => {
     durationSec: type === 'video' ? verifiedVideoDuration ?? durationSec : durationSec === undefined ? undefined : Math.min(60, durationSec),
     createdAt: new Date().toISOString(),
   };
+  if (isLocalRoleTake(asset)) {
+    if (req.body?.directorRole !== undefined) return res.status(409).json({error: 'Lokale Rollenaufnahme darf keinen Qwen-Auftrag bestaetigen.'});
+    const principal = getZeroPrincipal(res.locals);
+    if (!principal || project.ownerId !== principal.id) return res.status(404).json({error: 'Projekt nicht gefunden.'});
+    const admitted = admitLocalRecording(project,asset,req.body?.expectedVersion);
+    if (admitted.status !== 200) return res.status(admitted.status).json({ error: admitted.error });
+    if (admitted.existing) return res.json({ asset: admitted.asset, project });
+    asset.audioDigest = admitted.asset.audioDigest;
+  } else if (project.assets.some(item => item.url === asset.url && isLocalRoleTake(item))) {
+    return res.status(409).json({ error: 'Die vorhandene Rollenaufnahme bleibt eindeutig zugeordnet.' });
+  }
+  if (project.assets.length >= 200) {
+    return res.status(409).json({ error: 'Dieses Projekt enthält bereits 200 Assets. Bitte zuerst ältere Assets entfernen.' });
+  }
   // Bound both current assets and their embedded snapshot copies. This keeps
   // project JSON comfortably below the ZIP single-entry ceiling in ordinary use.
   const snapshotAssetBytes = project.snapshots.reduce((sum, snapshot) =>

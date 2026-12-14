@@ -197,6 +197,8 @@ export interface ProjectAsset {
   voiceLabel?: string;
   /** Historical server-side delivery receipt, never an authorization grant. */
   studioDelivery?: Omit<StudioDeliveryOrigin, 'projectTitle'> & { kind: StudioDeliverySummary['kind']; sha256: string; manualScope?: import('../../lib/directorRoleScope.ts').DirectorManualRoleScope };
+  /** SHA-256 of the exact archived data URL for local role takes. */
+  audioDigest?: string;
   durationSec?: number;
   createdAt: string;
 }

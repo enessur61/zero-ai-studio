@@ -43,7 +43,11 @@ const code = (expected: string) => (error: unknown) => error instanceof ZeroReso
 
 try {
   const serverVersion = await admin.query('SHOW server_version_num');
-  assert.equal(Number(serverVersion.rows[0].server_version_num), 160016, 'integration suite requires PostgreSQL 16.16 exactly');
+  // Keep the CI pin. Local migration rehearsals can explicitly pin the source/target version.
+  const recovery = !process.env.CI && process.env.ZERO_POSTGRES_TARGET === '18.7';
+  const version = recovery ? '18.7' : '16.16';
+  assert.equal(Number(serverVersion.rows[0].server_version_num), recovery ? 180007 : 160016,
+    'integration suite requires PostgreSQL ' + version + ' exactly');
   await admin.query(`CREATE SCHEMA "${schema}"`);
   await ensureZeroCostResourceSchema(poolA);
   await ensureZeroCostResourceSchema(poolB);
@@ -306,7 +310,7 @@ try {
   await finishZeroCostResourceOperationWithPool(poolA, scopedA.operation.operationId, scopedA.leaseToken!, scopedA.operation.leaseGeneration!, 'SUCCEEDED');
   await finishZeroCostResourceOperationWithPool(poolB, scopedB.operation.operationId, scopedB.leaseToken!, scopedB.operation.leaseGeneration!, 'SUCCEEDED');
 
-  console.log('ZERO resource PostgreSQL 16.16 integration passed: exact PostgreSQL 16.16 version, PR #98/#100 shared budget/audit/lock/pause, cross-guard atomicity, resource quotas, idempotency, leases, UNKNOWN handling, cross-pool concurrency and rollback.');
+  console.log('ZERO resource PostgreSQL ' + version + ' integration passed: exact version, PR #98/#100 shared budget/audit/lock/pause, cross-guard atomicity, resource quotas, idempotency, leases, UNKNOWN handling, cross-pool concurrency and rollback.');
 } finally {
   await poolA.end(); await poolB.end();
   await admin.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);

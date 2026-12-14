@@ -11,6 +11,8 @@ export interface DirectorSavedInput {
   rolePerformanceVersion?: 1;
   qwenRoleVoices?: import('../src/zero/memory/directorCastVoices.ts').QwenRoleVoiceAssignment[];
   roleDialogue: boolean;
+  /** Explicit local synthesis contract. Its presence never authorizes Qwen. */
+  localCast?: import('../src/zero/memory/localCast.ts').LocalCast;
   mixProjectMusic: boolean;
   sendClipReferences?: boolean;
   sendAudioReferences?: boolean;
