@@ -1,3 +1,4 @@
+import { authoredTimeOfDay, exteriorForLocation } from '../lib/stageLocation.ts';
 import { isProductionControlLine, resolveAuthoredSceneTimings, assertAuthoredFilmPlan } from '../lib/authoredScenePlan.ts';
 import { isDataFilmIdea, parseDataFilmIdea, graphicCue } from '../lib/dataFilm.mjs';
 import { directorSceneCount, splitDirectorShotTiming } from './filmDirectorProduction.ts';
@@ -38,16 +39,23 @@ const STORY_BEATS = [
   { title: 'Die letzte Wendung', narration: 'Eine letzte Entdeckung stellt die vermeintliche Lösung infrage.', action: 'Die Hauptfigur erschrickt über die Entdeckung', camera: 'Statisch', sound: 'Unerwarteter heller Klang' },
   { title: 'Ein neuer Anfang', narration: 'Die Antwort bleibt nicht ohne Folgen. Eine neue Geschichte beginnt.', action: 'Die Hauptfigur blickt nach vorn', camera: 'Sanfter Zoom-Out', sound: 'Ruhiger, offener Schlussakkord' },
 ] as const;
+const neutralLocation = 'Atmosphärischer, filmischer Schauplatz';
 function inferLocation(text: string): string {
   const value = text.toLowerCase();
   if (/berlin|u-bahn|metro/.test(value)) return 'Berlin – U-Bahn-Station';
   if (/bahnhof/.test(value)) return /reg(?:e|n)/.test(value) ? 'Regnerischer Bahnhof' : 'Bahnhof';
-  if (/wald|forst|bäume/.test(value)) return 'Dichter Wald';
-  if (/meer|ozean|küste|strand/.test(value)) return 'Küste am offenen Meer';
-  if (/raum|planet|galax|orbit|weltraum/.test(value)) return 'Orbit einer fernen Welt';
+  if (/\b(?:wohnzimmer|wohnung|küche|zimmer|hütte|apartment)\b/iu.test(value)) return 'Wohnung';
+  if (/\b(?:flur|korridor|gang|treppenhaus)\b/iu.test(value)) return 'Flur';
   if (/labor|experiment|forschung/.test(value)) return 'Modernes Forschungslabor';
-  if (/stadt|straße|hochhaus/.test(value)) return 'Nächtliche Innenstadt';
-  return 'Atmosphärischer, filmischer Schauplatz';
+  if (/\b(?:raumstation|raumschiff|planet|galaxie|orbit|weltraum|weltall)\b/iu.test(value)) return 'Orbit einer fernen Welt';
+  switch (exteriorForLocation(value)) {
+    case 'harbor': return 'Hafen am Wasser';
+    case 'coast': return 'Küste am offenen Meer';
+    case 'forest': return 'Dichter Wald';
+    case 'mountains': return 'Berge im Hochgebirge';
+    case 'city': return 'Innenstadt';
+    default: return neutralLocation;
+  }
 }
 /** Explicit title opt-in only: never replace an arbitrary authored film idea. */
 function isProjectZeroPilot(idea: string): boolean {
@@ -157,6 +165,10 @@ export function buildOfflineFilmDraft(input: OfflineFilmDraftInput): OfflineFilm
     }
   }
   const structuredPrompt = authoredBeats.length > 1 || authoredBeats.some(beat => beat.narration.length || beat.dialogue.length || beat.sounds.length || beat.roles.named || beat.roles.visible !== undefined);
+  // Carry only an established set forward. Never borrow a later location
+  // or words from a dialogue turn for an earlier shot.
+  let establishedLocation = neutralLocation;
+  let establishedTime: string | undefined;
   const scenes = Array.from({ length: sceneCount }, (_, index): OfflineFilmDraftScene => {
     const beatIndex = sceneCount <= STORY_BEATS.length
       ? Math.round(index * (STORY_BEATS.length - 1) / Math.max(1, sceneCount - 1))
@@ -170,7 +182,11 @@ export function buildOfflineFilmDraft(input: OfflineFilmDraftInput): OfflineFilm
     const assigned = structuredPrompt ? authoredBeats.slice(from, to) : [];
     const action = assigned.map(part => part.action).filter(Boolean).join(' ');
     const contextAction = structuredPrompt ? authoredBeats[Math.max(0, to - 1)]?.action : undefined;
-    const sceneLocation = inferLocation(action || contextAction || `${narrativeIdea} ${input.genre}`);
+    const stageAction = action || contextAction || (structuredPrompt ? '' : narrativeIdea);
+    const specified = inferLocation(stageAction);
+    if (specified !== neutralLocation) establishedLocation = specified;
+    const sceneLocation = establishedLocation;
+    establishedTime = authoredTimeOfDay(stageAction) ?? establishedTime;
     const sceneIdea = (action || contextAction || narrativeIdea) + ' ' + beat.narration;
     const sceneDuration = shotTiming?.[index] ?? (baseDuration + (index < remainder ? 1 : 0));
     // Keep visual/continuity prompts out of speech. Open with the actual idea
@@ -194,7 +210,7 @@ export function buildOfflineFilmDraft(input: OfflineFilmDraftInput): OfflineFilm
     const actionText = action ? action + (/[.!?]$/u.test(action) ? ' ' : '. ') : '';
     return {
       title, location: structuredPrompt ? sceneLocation : location,
-      timeOfDay: index % 3 === 0 ? 'Nacht' : index % 3 === 1 ? 'Dämmerung' : 'Früher Morgen',
+      timeOfDay: establishedTime ?? (index === 0 ? 'Nacht' : index === 1 ? 'Dämmerung' : 'Früher Morgen'),
       durationSec: sceneDuration,
       cameraMovement: beat.camera,
       ...(roleScene && { characterIds: roleScene.characterIds }),

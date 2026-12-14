@@ -1,3 +1,5 @@
+import { stageCharacterLook } from '../lib/ensembleStage.mjs';
+import { exteriorForLocation } from '../lib/stageLocation.ts';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { buildOfflineFilmDraft } from '../server/offlineFilmDraft.ts';
@@ -48,5 +50,31 @@ test('the eight pilot shots with an explicit 3D style render finite moving proje
     assert.ok(c.coordinates.length>400);assert.notEqual(JSON.stringify(c.coordinates),first);
     assert.equal(c.depth(),0);assert.equal(c.ctx.globalAlpha,0.6);
     if(i===0)assert.ok(c.messages.includes('NEUE NACHRICHT')&&c.messages.join(' ').includes('Du hast mich gestern getötet.'));
+  }
+});
+
+test('exterior sets, keyed wardrobe and sight lines survive dialogue order, seeking and different aspect ratios', () => {
+  const ids = ['char-102','char-106'];
+  const look = stageCharacterLook(ids[0]);
+  assert.deepEqual(stageCharacterLook(ids.slice().reverse()[1]),look);
+  assert.notEqual(look.jacket,stageCharacterLook(ids[1]).jacket);
+  assert.equal(exteriorForLocation('Flughafen'),undefined);
+  assert.equal(exteriorForLocation('Im Haus am Meer'),undefined);
+  assert.equal(exteriorForLocation('Holzsteg'),'harbor');
+  assert.equal(exteriorForLocation('Dichter Wald'),'forest');
+  for(const [width,height] of [[360,640],[640,360]]){
+    const geometry = (location:string, text='Die Stadt am Meer', time='Tag', camera='Zoom-In') => {
+      const c=recorder();
+      const prompt = 'Sie spricht. '+camera+'. Renderstil: Raum 3D. Ensemble: dialog.';
+      assert.ok(drawNarrativeScene3d(c.ctx,width,height,.85,prompt,8,location,text,0,undefined,ids,undefined,time));
+      assert.equal(c.depth(),0);assert.equal(c.ctx.globalAlpha,.6);
+      return c.coordinates;
+    };
+    const frames=['Hafen','Küste','Wald','Berge','Innenstadt','Flur'].map(place=>JSON.stringify(geometry(place)));
+    assert.equal(new Set(frames).size,6);
+    assert.deepEqual(geometry('Flur'),geometry('Flur','Im Wald'));
+    assert.deepEqual(geometry('Kai'),geometry('Kai'));
+    assert.notDeepEqual(geometry('Kai'),geometry('Kai','','Nacht'));
+    assert.notDeepEqual(geometry('Kai'),geometry('Kai','','Tag','Zoom-Out'));
   }
 });

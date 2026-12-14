@@ -127,3 +127,43 @@ test('new spatial route has bounded scene-clock steps and signed swing for exist
   assert.deepEqual(ensembleAt(legacy,.4,20),ensembleAt(legacy,.4));
   assert.ok(ensembleAt(legacy,.4).every(a=>a.stride===undefined));
 });
+
+test('explicit pair walking follows a short shared path with alternating grounded feet, even in a 20-minute shot',()=>{
+  const text='Die beiden gehen auf dem Steg entlang. Eine sichtbare Figur spricht.';
+  const source=scene('together',text,{speechTurns:[{speakerId:'mara',text:'Wir sind da.'}]});
+  const prepared=prepareLocalStoryboardTools([source],options).scenes[0];
+  const plan=compileEnsemble(prepared.videoPrompt,ids,'speak');
+  assert.equal(plan.blocking,'gemeinsam');
+  assert.deepEqual({...prepared,videoPrompt:text},source);
+  const end=ensembleAt(plan,1,8);
+  assert.ok(end.every(actor=>near(actor.z,-.75)));
+  assert.deepEqual(ensembleAt(plan,.5,1200),end);
+  assert.deepEqual(ensembleAt(plan,.25,8),ensembleAt(plan,2/1200,1200));
+  let prev=ensembleAt(plan,0,8), lifted=0;
+  for(let sample=1;sample<=360;sample++){
+    const current=ensembleAt(plan,sample/800,8);
+    for(const [i,actor] of current.entries()){
+      assert.equal(actor.id,ids[i]);
+      assert.ok(actor.z<=prev[i].z+1e-8 && Math.abs(actor.z-prev[i].z)<.016);
+      assert.ok(actor.feet.some((foot,k)=>near(foot[1],.13) && same(foot,prev[i].feet[k])));
+      if(actor.feet.some(foot=>foot[1]>.145)) lifted++;
+      for(const [k,target] of actor.feet.entries()){
+        const side=k===0?-1:1;
+        const hip=[actor.x+side*.105,.92,actor.z];
+        const leg=solveGroundedLimb(hip,target,[actor.x+side*.122,.52,actor.z-.34],.44,.42,.13);
+        assert.ok(leg && same(leg.end,target));
+        assert.ok(near(distance(hip,leg.joint),.44)&&near(distance(leg.joint,leg.end),.42));
+      }
+    }
+    prev=current;
+  }
+  assert.ok(lifted>300);
+  for(const prompt of ['Beide gehen nicht zusammen.','Mara geht allein.','Beide gehen zur Tür.',
+    'Die beiden gehen rückwärts.','Beide gehen zusammen. Choreografie: ruhig.']){
+    assert.doesNotMatch(prepareLocalStoryboardTools([{...source,videoPrompt:prompt}],options).scenes[0].videoPrompt,/Raumweg: gemeinsam/u);
+  }
+  for(const patch of [{videoUrl:'archive'},{imageUrl:'archive'},{durationSec:1}]){
+    assert.doesNotMatch(prepareLocalStoryboardTools([{...source,...patch}],options).scenes[0].videoPrompt,/Raumweg: gemeinsam/u);
+  }
+  assert.equal(compileEnsemble(prepared.videoPrompt+' Raumweg: trennung.',ids,'speak'),undefined);
+});

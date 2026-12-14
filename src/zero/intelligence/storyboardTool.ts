@@ -98,6 +98,11 @@ export function prepareLocalStoryboardTools<T extends Scene>(scenes: T[], option
         !/\b(?:handshake|hug|kiss|fight|push|grab|embrace|umarm\w*|küss\w*|kuess\w*|kämpf\w*|kaempf\w*|handschlag|schubs\w*)\b/iu.test(authored) &&
         !/\b(?:door|tür|tuer|klinke|phone|handy|smartphone|telefon)\b/iu.test(authored) &&
         (action === 'walk' || action === null);
+      // Two visible walkers require an unambiguous plural direction. A name,
+      // a single actor leaving or a negative instruction is not enough.
+      const together = !mutualApproach && scene.durationSec >= 3 &&
+        /\b(?:beiden?\s+(?:gehen|schreiten)|(?:gehen|schreiten)\s+(?:gemeinsam|zusammen|nebeneinander)|(?:walk|walking)\s+(?:together|side by side))\b/iu.test(authored) &&
+        !/\b(?:nicht|kein(?:e|en)?|ohne|not|never|without|no|getrennt|auseinander|rückwärts|zurück|backwards|handy|tür|door|phone|allein|einander|hintereinander)\b/iu.test(authored);
       const interaction = selectEnsembleSpatialInteraction(authored, mutualApproach);
       const validTurns = !scene.speechTurns || (Array.isArray(scene.speechTurns) && scene.speechTurns.length <= 12 &&
         Array.from(scene.speechTurns).every(turn => turn && typeof turn.text === 'string' && turn.text.trim() &&
@@ -106,6 +111,10 @@ export function prepareLocalStoryboardTools<T extends Scene>(scenes: T[], option
         if (!interaction || render !== 'Raum 3D' || !validTurns || (action !== 'walk' && action !== 'speak' && action !== null)) return scene;
         tool = 'ensemble-3d';
         cues.push(interaction === 'handkontakt' ? 'Ensemble: kontakt.' : 'Ensemble: begegnung.', `Raumweg: ${interaction}.`);
+      } else if (render === 'Raum 3D' && together && validTurns &&
+                 (action === 'walk' || action === 'speak' || action === null)) {
+        tool = 'ensemble-3d';
+        cues.push('Ensemble: dialog.', 'Raumweg: gemeinsam.');
       } else if (render === 'Raum 3D' && approach && validTurns) {
         tool = 'ensemble-3d';
         cues.push('Ensemble: begegnung.', 'Raumweg: diagonal.');

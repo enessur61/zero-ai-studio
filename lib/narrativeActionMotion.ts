@@ -1,7 +1,7 @@
 import { actorBodyAt, motionLimb2d, actorPhonemeAt, groundContactMode, groundedLimb2d } from './actorMotionTrack.mjs';
 import { actorFaceAt } from './actorFaceTrack.mjs';
 import { automaticDialogueMouth } from './dialogueVisemes.ts';
-import { ensembleExpression, type EnsembleVoice } from './ensembleStage.mjs';
+import { ensembleAccent, ensembleExpression, type EnsembleVoice } from './ensembleStage.mjs';
 import { speechGesture } from './cinematicPerformance.mjs';
 import { jointOrLegacy, usesJointRig } from './proceduralMedia.mjs';
 import { actorWalkTrack, resolveWalkProfile } from './animationTracks.ts';
@@ -33,10 +33,7 @@ export function narrativePose(action: NarrativeAction, progress: number, duratio
 
 /** Stable stylized costume accents follow the stored character ID, not scene order. */
 export function narrativeCostumeAccent(characterKey?: string): string {
-  if (!characterKey) return '#26354a';
-  let hash = 2166136261;
-  for (const char of characterKey) hash = Math.imul(hash ^ char.charCodeAt(0), 16777619);
-  return ['#26354a', '#35303e', '#233b39', '#343947'][(hash >>> 0) % 4];
+  return characterKey ? ensembleAccent(characterKey) : '#26354a';
 }
 
 /** Door motion is staged: reach the handle, then open the panel. */
@@ -156,7 +153,7 @@ export function drawNarrativeAction(ctx: CanvasRenderingContext2D, width: number
       line(kneeX, kneeY, ankleX, ankleY, shade, s * 0.071);
       line(ankleX, ankleY, ankleX + s * 0.045, ankleY, '#0b111c', s * 0.048);
     }
-    path([[upperX - s * 0.14, shoulder], [upperX + s * 0.14, shoulder], [x + s * 0.105, hip], [x - s * 0.105, hip]], '#111a28');
+    path([[upperX - s * 0.14, shoulder], [upperX + s * 0.14, shoulder], [x + s * 0.105, hip], [x - s * 0.105, hip]], characterKey ? costumeAccent : '#111a28');
     // Hoodie seams and a kangaroo pocket keep the actor readable in low light.
     path([[upperX - s * 0.082, hip - s * 0.12], [upperX + s * 0.082, hip - s * 0.12], [x + s * 0.066, hip - s * 0.035], [x - s * 0.066, hip - s * 0.035]], '#1c2635');
     line(upperX - s * 0.025, shoulder + s * 0.025, upperX - s * 0.043, shoulder + s * 0.115, '#6d7785', s * 0.004);
@@ -167,7 +164,7 @@ export function drawNarrativeAction(ctx: CanvasRenderingContext2D, width: number
     const leftArm = body && motionLimb2d([upperX - s * 0.13, shoulder], [leftHandX, leftHandY], legacyLeft, body.leftHand, s * 0.20, s * 0.18, s * 0.18, body.leftElbow);
     if (leftArm) [leftHandX, leftHandY] = leftArm.end;
     const [leftElbowX, leftElbowY] = leftArm?.joint ?? (jointRig ? jointOrLegacy([upperX - s * 0.13, shoulder], [leftHandX, leftHandY], legacyLeft, s * 0.18, s * 0.18) : legacyLeft);
-    line(upperX - s * 0.13, shoulder, leftElbowX, leftElbowY, '#243247', s * 0.075);
+    line(upperX - s * 0.13, shoulder, leftElbowX, leftElbowY, characterKey ? costumeAccent : '#243247', s * 0.075);
     line(leftElbowX, leftElbowY, leftHandX, leftHandY, costumeAccent, s * 0.058);
     const restHandX = x + s * (0.17 + reaction.lift * 0.25), restHandY = hip - s * (0.03 + reaction.lift);
     let handX = action === 'door' ? restHandX + (handleX - restHandX) * doorStage.contact : restHandX - s * pose.reach * 0.08;
@@ -176,7 +173,7 @@ export function drawNarrativeAction(ctx: CanvasRenderingContext2D, width: number
     const rightArm = body && motionLimb2d([upperX + s * 0.13, shoulder], [handX, handY], legacyRight, body.rightHand, s * 0.20, s * 0.18, s * 0.18, body.rightElbow);
     if (rightArm) [handX, handY] = rightArm.end;
     const [elbowX, elbowY] = rightArm?.joint ?? (jointRig ? jointOrLegacy([upperX + s * 0.13, shoulder], [handX, handY], legacyRight, s * 0.18, s * 0.18) : legacyRight);
-    line(upperX + s * 0.13, shoulder, elbowX, elbowY, '#26354a', s * 0.075);
+    line(upperX + s * 0.13, shoulder, elbowX, elbowY, characterKey ? costumeAccent : '#26354a', s * 0.075);
     line(elbowX, elbowY, handX, handY, costumeAccent, s * 0.058);
     ctx.fillStyle = '#c79b80'; ctx.beginPath(); ctx.arc(handX, handY, s * 0.027, 0, Math.PI * 2); ctx.fill();
     ctx.fillStyle = '#b88e79'; ctx.beginPath(); ctx.arc(leftHandX, leftHandY, s * 0.024, 0, Math.PI * 2); ctx.fill();

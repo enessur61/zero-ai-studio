@@ -137,7 +137,7 @@ export function drawProceduralScene(input: ProceduralSceneInput): void {
 
   // Only use the indoor actor rig for an explicitly indoor narrative shot; retain other themed fallbacks.
   const actionText = actionContext && (resolveNarrativeAction(actionContext) || compileEnsemble(actionContext,characterIds,null)) ? actionContext : context;
-  if (usesNarrativeScene3d(actionText) && drawNarrativeScene3d(ctx, width, height, p, actionText, durationSec, location, sceneText, mouthOpen, characterKey, characterIds, ensembleVoice)) {
+  if (usesNarrativeScene3d(actionText) && drawNarrativeScene3d(ctx, width, height, p, actionText, durationSec, location, sceneText, mouthOpen, characterKey, characterIds, ensembleVoice, timeOfDay)) {
     ctx.restore();
     return;
   }

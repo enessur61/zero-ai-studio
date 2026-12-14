@@ -85,3 +85,19 @@ const authoredSeries = buildOfflineFilmDraft({
 });
 assert.match(authoredSeries.scenes[0].subtitleText, /Staffel 1 war der Name auf der Tür/);
 assert.doesNotMatch(authoredSeries.scenes.map(scene => sceneSpeechText(scene)).join(' '), /S2E4|Unter dem Meer/);
+
+{
+  const story = buildOfflineFilmDraft({ genre:'Drama',targetDurationSec:80,idea:[
+    'Beide gehen am frühen Morgen über den Holzsteg.',
+    'Erzähler: Die Nacht im Wald ist vorbei.',
+    'Sie öffnen die Kiste.',
+    'Dialog: Erinnerst du dich an das Labor?',
+    'Sie wandern durch den Wald bei Nacht.',
+    'Die Sonne geht auf. Am Horizont wird es hell.',
+  ].join('\n') });
+  assert.deepEqual(story.scenes.map(s=>s.location),['Hafen am Wasser','Hafen am Wasser','Dichter Wald','Dichter Wald']);
+  assert.deepEqual(story.scenes.map(s=>s.timeOfDay),['Früher Morgen','Früher Morgen','Nacht','Früher Morgen']);
+  const interior = buildOfflineFilmDraft({ genre:'Drama',targetDurationSec:60,idea:
+    'Ein Traum beginnt.\nSie stehen an der Küste.\nIn der Küche schaut Ada aufs Meer.' });
+  assert.deepEqual(interior.scenes.map(s=>s.location),['Atmosphärischer, filmischer Schauplatz','Küste am offenen Meer','Wohnung','Wohnung']);
+}
