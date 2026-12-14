@@ -3,10 +3,10 @@ import { executeProjectText, projectTextCommand, readProjectTextPackage } from '
 import { studioScorePlan, renderStudioScore, verifyStudioScore, scoreBytesToBase64, STUDIO_SCORE_BASE64_LENGTH } from '../../../lib/studioScore.ts';
 import { compileProductionGraph } from '../../../lib/productionGraph.ts';
 import { readSpeechTurns, sceneSpeechText } from '../../../lib/sceneSpeech.ts';
-import { isSceneAmbience, planSceneSound, renderSceneSound, resolveSceneSounds, SCENE_SOUND_DURATION_SEC, SCENE_SOUND_SAMPLE_RATE } from '../../../lib/sceneSound.ts';
+import { isSceneAmbience, planSceneSound, renderSceneSound, resolveSceneSounds, SCENE_SOUND_DURATION_SEC, SCENE_SOUND_SAMPLE_RATE, type SceneSound } from '../../../lib/sceneSound.ts';
 import { createVideoFramePlan, VIDEO_EXPORT_FPS } from '../../../lib/videoFramePlan.ts';
 import { buildVideoSubtitleCues, videoSubtitlesToSrt, inspectStudioSrt } from '../../../lib/videoSubtitles.ts';
-import { audioBufferToWavBlob } from '../../../lib/localAudioSynth.ts';
+import { audioBufferToWavBytes } from '../../../lib/localAudioSynth.ts';
 import { inspectGeneratedStudioWav } from '../../../lib/studioWavQuality.ts';
 import { projectKnowledge, ownsKnowledge } from '../memory/knowledgeAccess.ts';
 import { MAX_RESEARCH_BATCH_REFS, RESEARCH_BATCH_HEADER, projectResearchBatchQuery, projectResearchQuery, researchProjectBatch, researchProjectMemory } from '../memory/lexicalSearch.ts';
@@ -43,6 +43,67 @@ function localTool(
 }
 
 const MAX_ARTIFACT_BYTES = 48 * 1024;
+
+/** The producer and the release gate use exactly the same subtitle clock. */
+function projectSubtitleResult(project: StudioProject): ToolResult {
+  const frames = createVideoFramePlan(project.scenes.map(scene => scene.durationSec), VIDEO_EXPORT_FPS);
+  const cues = buildVideoSubtitleCues(project.scenes, frames, VIDEO_EXPORT_FPS);
+  let count = 0;
+  for (const [index, scene] of cues.entries()) {
+    const first = Math.round(frames[index].startSec * VIDEO_EXPORT_FPS);
+    const end = first + frames[index].frameCount;
+    let previousEnd = first;
+    for (const cue of scene) {
+      if (!Number.isSafeInteger(cue.startFrame) || !Number.isSafeInteger(cue.endFrame) ||
+          cue.startFrame < previousEnd || cue.endFrame <= cue.startFrame || cue.endFrame > end) {
+        throw new Error('Untertitel liegen außerhalb des bestätigten Szenenschnitts.');
+      }
+      previousEnd = cue.endFrame;
+      count++;
+    }
+  }
+  if (!count) return { summary: 'Keine Untertiteltexte in der Projektversion.' };
+  return {
+    summary: `${count} Untertitelabschnitte als SRT. Die Zeitmarken folgen dem Szenenschnitt und sind geschätzt.`,
+    artifact: { format: 'srt', text: videoSubtitlesToSrt(cues, VIDEO_EXPORT_FPS) },
+  };
+}
+
+// Only the finite built-in sound kinds are keys; no project data or user media
+// is retained here. One bounded PCM rendering per cue kind per process, shared
+// by the existing producer and subsequent exact legacy/checkpoint verification.
+const sceneSoundBytes = new Map<SceneSound, string>();
+function projectSceneSoundResult(project: StudioProject): ToolResult {
+  for (const scene of project.scenes) {
+    const cue = resolveSceneSounds(scene.soundCue ?? '').find(item => !isSceneAmbience(item.kind));
+    if (!cue) continue;
+    let text = sceneSoundBytes.get(cue.kind);
+    if (text === undefined) {
+      const samples = renderSceneSound(cue.kind);
+      const bytes = new Uint8Array(audioBufferToWavBytes({
+        length: samples.length, sampleRate: SCENE_SOUND_SAMPLE_RATE, numberOfChannels: 1,
+        getChannelData: () => samples,
+      }));
+      text = btoa(String.fromCharCode(...bytes));
+      sceneSoundBytes.set(cue.kind, text);
+    }
+    return { summary: `Erstes Einzelgeräusch „${cue.kind}“ als eigenständige WAV-Datei bereitgestellt.`,
+      artifact: { format: 'wav', text } };
+  }
+  throw new StudioToolFailure('unavailable', 'Die bestätigte Projektversion enthält kein Einzelgeräusch.');
+}
+
+/** A valid checkpoint digest establishes stored bytes, not the current source
+ * after a restore with repeated revision metadata. Compare actual output with
+ * the deterministic current projection, including legacy v1 receipts. */
+export function matchesCurrentStudioMediaArtifact(project: StudioProject, module: string, artifact: AutomationArtifact | undefined): boolean {
+  if (!artifact || artifact.memoryRefs !== undefined) return false;
+  try {
+    const expected = module === 'audio.scene-sfx' ? projectSceneSoundResult(project).artifact :
+      module === 'video.subtitles' ? projectSubtitleResult(project).artifact : undefined;
+    return Boolean(expected && expected.format === artifact.format && expected.text === artifact.text);
+  } catch { return false; }
+}
 
 const tools = {
   'video.timeline': localTool(({ project }) => {
@@ -98,29 +159,7 @@ const tools = {
     }
     return { summary: `Geräuschregie · ${clips} erkannte Einsätze auf dem Szenenschnitt geprüft.` };
   }),
-  'video.subtitles': localTool(({ project }) => {
-    const frames = createVideoFramePlan(project.scenes.map(scene => scene.durationSec), VIDEO_EXPORT_FPS);
-    const cues = buildVideoSubtitleCues(project.scenes, frames, VIDEO_EXPORT_FPS);
-    let count = 0;
-    for (const [index, scene] of cues.entries()) {
-      const first = Math.round(frames[index].startSec * VIDEO_EXPORT_FPS);
-      const end = first + frames[index].frameCount;
-      let previousEnd = first;
-      for (const cue of scene) {
-        if (!Number.isSafeInteger(cue.startFrame) || !Number.isSafeInteger(cue.endFrame) ||
-            cue.startFrame < previousEnd || cue.endFrame <= cue.startFrame || cue.endFrame > end) {
-          throw new Error('Untertitel liegen außerhalb des bestätigten Szenenschnitts.');
-        }
-        previousEnd = cue.endFrame;
-        count++;
-      }
-    }
-    if (!count) return { summary: 'Keine Untertiteltexte in der Projektversion.' };
-    return {
-      summary: `${count} Untertitelabschnitte als SRT. Die Zeitmarken folgen dem Szenenschnitt und sind geschätzt.`,
-      artifact: { format: 'srt', text: videoSubtitlesToSrt(cues, VIDEO_EXPORT_FPS) },
-    };
-  }, undefined, 'srt'),
+  'video.subtitles': localTool(({ project }) => projectSubtitleResult(project), undefined, 'srt'),
   'memory.research': localTool(({ project, principalId, projects = [project], memories, query }) => {
     const confirmed = projectResearchQuery(query);
     if (!confirmed) throw new Error('Suchbegriff für das Projekt fehlt.');
@@ -182,24 +221,8 @@ const tools = {
     } catch (error) { throw new StudioToolFailure('quality', 'Musikmotiv konnte nicht bestätigt werden.', error); }
     return { summary: 'PCM-Format, Länge, Signal und Pegelreserve geprüft. Keine neuronale Musikproduktion.' };
   }),
-  'audio.scene-sfx': localTool(async ({ project }) => {
-    // Reuse the production compositor's authored cue parser and deterministic PCM source.
-    for (const scene of project.scenes) {
-      const cue = resolveSceneSounds(scene.soundCue ?? '').find(item => !isSceneAmbience(item.kind));
-      if (!cue) continue;
-      const samples = renderSceneSound(cue.kind);
-      const wav = audioBufferToWavBlob({
-        length: samples.length, sampleRate: SCENE_SOUND_SAMPLE_RATE, numberOfChannels: 1,
-        getChannelData: () => samples,
-      });
-      const bytes = new Uint8Array(await wav.arrayBuffer());
-      const text = btoa(String.fromCharCode(...bytes));
-      return { summary: `Erstes Einzelgeräusch „${cue.kind}“ als eigenständige WAV-Datei gerendert.`,
-        artifact: { format: 'wav', text } };
-    }
-    throw new StudioToolFailure('unavailable', 'Die bestätigte Projektversion enthält kein Einzelgeräusch.');
-  }, undefined, 'wav'),
-  'evolution.wav-check': localTool(async ({ dependencies }) => {
+  'audio.scene-sfx': localTool(({ project }) => projectSceneSoundResult(project), undefined, 'wav'),
+  'evolution.wav-check': localTool(async ({ project, dependencies }) => {
     const artifact = dependencies?.get('sfx');
     if (!artifact || artifact.format !== 'wav' || !studioToolAcceptsArtifact('audio.scene-sfx', artifact)) {
       throw new StudioToolFailure('quality', 'WAV-Ergebnis fehlt oder ist ungültig.');
@@ -210,6 +233,7 @@ const tools = {
       await inspectGeneratedStudioWav(new Blob([bytes], { type: 'audio/wav' }), {
         frames: SCENE_SOUND_SAMPLE_RATE * SCENE_SOUND_DURATION_SEC, channels: 1, sampleRate: SCENE_SOUND_SAMPLE_RATE,
       });
+      if (!matchesCurrentStudioMediaArtifact(project, 'audio.scene-sfx', artifact)) throw new Error('WAV gehört nicht zum aktuellen Einzelgeräusch.');
     } catch (error) {
       throw new StudioToolFailure('quality', 'WAV-Signal konnte nicht bestätigt werden.', error);
     }

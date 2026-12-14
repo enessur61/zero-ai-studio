@@ -65,6 +65,8 @@
         "tests/directorModelRouter.test.ts",
         "src/zero/core/modelEligibility.ts",
         "server/zeroRouter.ts",
+        "server/modelActivationPolicy.ts",
+        "tests/modelActivationPolicy.test.ts",
         "server/opencodeBridge.ts",
         "tests/zeroRouter.test.ts",
         "tests/opencodeBridge.test.ts",
@@ -83,6 +85,7 @@
       ],
       "tests": [
         "tests/zeroRouter.test.ts",
+        "tests/modelActivationPolicy.test.ts",
         "tests/opencodeBridge.test.ts",
         "tests/filmStyleIntent.test.ts",
         "tests/sceneEditBoundary.test.ts",

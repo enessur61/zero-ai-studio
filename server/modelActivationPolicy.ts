@@ -116,7 +116,7 @@ export function getAutomaticModelActivationDecision(
   now = new Date(),
   env: ActivationEnvironment = process.env,
 ): AutomaticModelActivationDecision {
-  const policy = FREE_CLOUD_AUTO_ACTIVATION_POLICIES[model.id];
+  const policy = Object.hasOwn(FREE_CLOUD_AUTO_ACTIVATION_POLICIES, model.id) ? FREE_CLOUD_AUTO_ACTIVATION_POLICIES[model.id] : undefined;
   if (!policy) {
     return { managed: false, eligible: false, reason: 'Modell ist nicht für automatische Free-Cloud-Aktivierung freigegeben.' };
   }
@@ -126,23 +126,25 @@ export function getAutomaticModelActivationDecision(
     model.adapterId !== policy.adapterId ||
     model.version !== policy.version ||
     model.license !== policy.license ||
-    (policy.freeTierType !== undefined && model.freeTierType !== policy.freeTierType)
+    (policy.freeTierType !== undefined && model.freeTierType !== policy.freeTierType) ||
+    (model.freeTierType !== undefined && model.freeTierType !== 'DAUERHAFT KOSTENLOS (OPEN CLOUD)' &&
+      model.freeTierType !== 'EINGESCHRÄNKT KOSTENLOS (FREE TIER)')
   ) {
     return { managed: true, eligible: false, reason: 'Modell-ID, Provider, Adapter, Version, Lizenz oder Free-Tier-Klassifizierung weicht von der geprüften Freigabeliste ab.' };
   }
   if (
-    model.requiresPaidKey ||
-    model.requiresExternalGpu ||
+    model.requiresPaidKey !== false ||
+    model.requiresExternalGpu !== false ||
     model.costEur !== 0
   ) {
     return { managed: true, eligible: false, reason: 'Kostenpflichtiger Schlüssel, externe GPU oder nicht-null Kosten verhindern die Aktivierung.' };
   }
-  if (!model.hasRealAdapter || !model.testPassed || model.status !== 'FUNKTIONIERT') {
+  if (model.hasRealAdapter !== true || model.testPassed !== true || model.status !== 'FUNKTIONIERT') {
     return { managed: true, eligible: false, reason: 'Ein echter Adapter und ein erfolgreiches Live-Testergebnis sind erforderlich.' };
   }
-  const testedAt = model.lastTestedAt ? Date.parse(model.lastTestedAt) : Number.NaN;
+  const testedAt = typeof model.lastTestedAt === 'string' ? Date.parse(model.lastTestedAt) : Number.NaN;
   const age = now.getTime() - testedAt;
-  if (!Number.isFinite(testedAt) || age < 0 || age > MAX_TEST_AGE_MS) {
+  if (!Number.isFinite(testedAt) || !Number.isFinite(age) || age < 0 || age > MAX_TEST_AGE_MS) {
     return { managed: true, eligible: false, reason: 'Der erfolgreiche Live-Test fehlt, liegt in der Zukunft oder ist älter als 24 Stunden.' };
   }
   if (!hasValidSharedCostGates(env)) {

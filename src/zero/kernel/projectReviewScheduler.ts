@@ -6,7 +6,7 @@ import { createHash } from 'node:crypto';
 import { studioScorePlan, STUDIO_SCORE_BYTES, STUDIO_SCORE_BASE64_LENGTH } from '../../../lib/studioScore.ts';
 import type { AutomationArtifact, AutomationRun, AutomationStep, MemoryEntry, StudioDelivery, StudioDeliverySummary, StudioProject, StudioWorkflowKind, StudioWorkspaceTask } from '../../types/zero.ts';
 import { compileStudioWorkflow, isStudioWorkflowKind, studioWorkflowLabels } from '../compiler/projectReviewWorkflow.ts';
-import { executeStudioTool, studioToolAcceptsArtifact, StudioToolFailure } from '../intelligence/studioToolEngine.ts';
+import { executeStudioTool, studioToolAcceptsArtifact, matchesCurrentStudioMediaArtifact, StudioToolFailure } from '../intelligence/studioToolEngine.ts';
 
 import { projectResearchBatchQuery, projectResearchQuery, researchProjectMemory } from '../memory/lexicalSearch.ts';
 import { projectKnowledge } from '../memory/knowledgeAccess.ts';
@@ -177,6 +177,21 @@ function confirmedProductionAsset(run: AutomationRun, step: AutomationStep): boo
     step.checkpointDigest === productionAssetDigest(run, step.id, step.artifact);
 }
 
+/** Preserve existing v1 formats. A valid saved artifact that differs from
+ * the actual current deterministic source is stale, even when a restore
+ * reuses the project's version and timestamp. Corruption remains distinct
+ * from source drift, so the existing bounded checkpoint repair still applies. */
+function currentProductionMedia(run: AutomationRun, project: StudioProject): boolean {
+  const kind = run.execution?.kind;
+  if (kind !== 'studio-assets-v1' && kind !== 'scene-sfx-v1') return true;
+  return Array.isArray(run.steps) && run.steps.every(step => {
+    if (step.status !== 'erfolgreich' || !Object.hasOwn(assetModules, step.id)) return true;
+    const confirmed = kind === 'studio-assets-v1' ? confirmedProductionAsset(run, step) :
+      step.id === 'sfx' && confirmedSceneSound(run, step);
+    return !confirmed || matchesCurrentStudioMediaArtifact(project, step.module, step.artifact);
+  });
+}
+
 function productionPackageDigest(run: AutomationRun): string | undefined {
   const assets = Object.keys(assetModules).map(id => run.steps.find(step => step.id === id));
   if (assets.some(step => !step || step.status !== 'erfolgreich' || !confirmedProductionAsset(run, step))) return undefined;
@@ -202,7 +217,7 @@ export function hasVerifiedStudioAssets(run: AutomationRun): boolean {
 export function presentStudioAssets(run: AutomationRun, project: StudioProject | null | undefined): AutomationRun {
   if (run.execution?.kind !== 'studio-assets-v1') return run;
   const current = project && project.ownerId === run.execution.ownerId && project.id === run.execution.projectId &&
-    project.version === run.execution.projectVersion && project.updatedAt === run.execution.projectUpdatedAt;
+    project.version === run.execution.projectVersion && project.updatedAt === run.execution.projectUpdatedAt && currentProductionMedia(run, project);
   if (current && hasVerifiedStudioAssets(run)) return run;
   const invalid = run.status === 'abgeschlossen';
   return {
@@ -393,9 +408,9 @@ export function verifiedStudioDelivery(run: AutomationRun, project: StudioProjec
     artifacts = [run.steps[0].artifact];
   } else if (kind === 'studio-score-v1' && hasVerifiedStudioScore(run, project)) {
     artifacts = [run.steps.find(step => step.id === 'score')?.artifact];
-  } else if (kind === 'studio-assets-v1' && hasVerifiedStudioAssets(run)) {
+  } else if (kind === 'studio-assets-v1' && hasVerifiedStudioAssets(run) && currentProductionMedia(run, project)) {
     artifacts = ['subtitles', 'sfx'].map(id => run.steps.find(step => step.id === id)?.artifact);
-  } else if (kind === 'scene-sfx-v1' && hasVerifiedAdaptiveSceneSound(run) &&
+  } else if (kind === 'scene-sfx-v1' && hasVerifiedAdaptiveSceneSound(run) && currentProductionMedia(run, project) &&
       execution.sharedKnowledge === undefined && execution.query === undefined && execution.knowledgeDigest === undefined) {
     const workflow = compileStudioWorkflow(kind);
     if (run.steps.length !== workflow.length || !workflow.every((contract, index) => {
@@ -525,7 +540,8 @@ function currentWorkspaceInput(run: AutomationRun, project: StudioProject, scope
   return project.version === execution.projectVersion && project.updatedAt === execution.projectUpdatedAt &&
     (execution.kind !== 'project-research-batch-v1' || researchScopeMatches(execution, scope)) &&
     (execution.kind !== 'studio-score-v1' || currentScorePlan(run, project)) &&
-    (!isCreativeDeliveryKind(execution.kind) || currentCreativePlan(run, project));
+    (!isCreativeDeliveryKind(execution.kind) || currentCreativePlan(run, project)) &&
+    currentProductionMedia(run, project);
 }
 
 function sameWorkspaceRequest(a: AutomationRun, b: AutomationRun) {
@@ -696,7 +712,7 @@ export function prepareProjectReview(
   // return an acknowledgement for an arbitrary restored copy.
   if (runs.some(run => sameRequest(run) && uniqueRecord(runs, run.id) !== run)) return undefined;
   const existing = runs.find(run => isPendingProjectReview(run) && sameRequest(run));
-  if (existing) return existing;
+  if (existing) return currentProductionMedia(existing, project) ? existing : undefined;
   if (adaptive && kind === 'scene-sfx-v1') {
     const reusable = runs.find(run => sameRequest(run) && verifiedStudioDelivery(run, project, ownerId));
     if (reusable) return reusable;
@@ -782,6 +798,7 @@ export async function advanceProjectReview(state: ReviewState, now: string): Pro
     });
   if (!validSteps) return closeWithFailure('Gespeicherter Prüfablauf ist ungültig.', 'invalid-checkpoint');
   if (!project) return closeWithFailure('Die bestätigte Projektversion ist nicht mehr verfügbar.', 'stale-input');
+  if (!currentProductionMedia(run, project)) return closeWithFailure('Bestätigte Untertitel oder Geräuschquelle haben sich geändert. Neuer ausdrücklicher Auftrag erforderlich.', 'stale-input');
   if (creativeJob ? !currentCreativePlan(run, project) : submitted.creativePlanDigest !== undefined) {
     return closeWithFailure('Kreativquellen geändert oder ungültiger Prüfpunkt.', 'stale-input');
   }

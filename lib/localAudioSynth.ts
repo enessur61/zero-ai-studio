@@ -17,7 +17,10 @@ function midiToFreq(midi: number): number {
   return 440 * Math.pow(2, (midi - 69) / 12);
 }
 
-export function audioBufferToWavBlob(buffer: Pick<AudioBuffer, 'numberOfChannels' | 'sampleRate' | 'length'> & { getChannelData(channel: number): Float32Array }): Blob {
+type PcmAudioBuffer = Pick<AudioBuffer, 'numberOfChannels' | 'sampleRate' | 'length'> & { getChannelData(channel: number): Float32Array };
+
+/** Shared canonical PCM encoder for rendering and exact archive comparison. */
+export function audioBufferToWavBytes(buffer: PcmAudioBuffer): ArrayBuffer {
   const numChannels = buffer.numberOfChannels;
   const sampleRate = buffer.sampleRate;
   const numFrames = buffer.length;
@@ -60,7 +63,11 @@ export function audioBufferToWavBlob(buffer: Pick<AudioBuffer, 'numberOfChannels
       offset += 2;
     }
   }
-  return new Blob([arrayBuffer], { type: 'audio/wav' });
+  return arrayBuffer;
+}
+
+export function audioBufferToWavBlob(buffer: PcmAudioBuffer): Blob {
+  return new Blob([audioBufferToWavBytes(buffer)], { type: 'audio/wav' });
 }
 
 /** Schedule a bounded harmonic arrangement through the existing WebAudio

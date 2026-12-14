@@ -164,3 +164,19 @@ for (const model of webGpuCatalog) {
 }
 
 console.log('Model activation policy tests passed: 49 unique catalog entries, 12 gated free-cloud models, 24h freshness, provider/cost gates, no unverified activation, and WebLLM runtime/catalog parity.');
+
+// Restored JSON records may omit flags or contain non-boolean values. They are
+// not evidence of a safe adapter, even when the remaining catalog fields match.
+for (const patch of [
+  { requiresPaidKey: undefined }, { requiresExternalGpu: null },
+  { requiresPaidKey: 0 }, { hasRealAdapter: 'true' }, { testPassed: 1 },
+  { freeTierType: 'GESPERRT (KOSTENPFLICHTIG)' }, { freeTierType: 'DAUERHAFT KOSTENLOS (LOKAL)' },
+] as const) {
+  const model = { ...gemini, ...patch } as unknown as typeof gemini;
+  assert.equal(reconcileAutomaticModelActivation(model, now, env).eligible, false, JSON.stringify(patch));
+  assert.equal(model.enabled, false);
+}
+const invalidClock = { ...gemini };
+assert.equal(reconcileAutomaticModelActivation(invalidClock, new Date(NaN), env).eligible, false);
+assert.equal(invalidClock.enabled, false);
+assert.equal(getAutomaticModelActivationDecision({...gemini,id:'toString'},now,env).managed,false);

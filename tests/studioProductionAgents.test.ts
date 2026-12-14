@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { createHash } from 'node:crypto';
 import { planLocalMusic } from '../lib/localMusicPlan.ts';
 import { renderStudioScore, verifyStudioScore, STUDIO_SCORE_BYTES, STUDIO_SCORE_RATE } from '../lib/studioScore.ts';
-import { prepareProjectReview, advanceProjectReview, presentStudioScore, verifiedStudioDelivery, listVerifiedStudioDeliveries, listStudioWorkspaceTasks, controlStudioWorkspaceTask } from '../src/zero/kernel/projectReviewScheduler.ts';
+import { prepareProjectReview, advanceProjectReview, presentStudioScore, presentStudioAssets, presentAdaptiveSceneSound, verifiedStudioDelivery, listVerifiedStudioDeliveries, listStudioWorkspaceTasks, controlStudioWorkspaceTask } from '../src/zero/kernel/projectReviewScheduler.ts';
 import { materializeStudioDelivery, readStudioWorkspaceTasks, LocalArtifactShelf, verifyStudioLocalAudioAsset } from '../src/zero/studio/localArtifactShelf.ts';
 import { adoptStudioDeliveryAudio } from '../server/studioDeliveryAsset.ts';
 import { studioToolAcceptsArtifact } from '../src/zero/intelligence/studioToolEngine.ts';
@@ -172,4 +172,53 @@ test('client local audio acceptance verifies persisted provenance, full project 
       {...accepted.project,screenplay:'unexpected'},
     ]) await assert.rejects(verifyStudioLocalAudioAsset(target,changed,summary,accepted.asset.id,false));
   }
+});
+
+test('completed scene-sound delivery is tied to the actual selected sound, not only revision metadata', async () => {
+  const run = await finish(start('scene-sfx-v1'));
+  const changed = {...source, scenes: source.scenes.map(scene=>({...scene,soundCue:'Herzschlag.'}))};
+  const original=verifiedStudioDelivery(run,source,'owner')!;
+  assert.equal(original.files[0].sha256,'f4a16fa2c833ad802852b7042b8d3dd50c69d40fd252a11cf090177db58bada2');
+  assert.equal(Boolean(verifiedStudioDelivery(run,changed,'owner')),false);
+  assert.equal(presentAdaptiveSceneSound(run,changed).status,'fehler');
+  assert.ok(presentAdaptiveSceneSound(run,changed).steps.every(step=>!step.artifact));
+  assert.deepEqual(listVerifiedStudioDeliveries(state(run,changed),'owner'),[]);
+  assert.equal(listStudioWorkspaceTasks(state(run,changed),'owner')[0].current,false);
+  assert.equal(prepareProjectReview([run],changed,'owner','replacement',now,'scene-sfx-v1')?.id,'replacement');
+  // The actual selected sound has not changed just because the prose changed.
+  const same = {...source, scenes: source.scenes.map(scene=>({...scene,soundCue:'Regen. Leise Schritte.'}))};
+  assert.ok(verifiedStudioDelivery(run,same,'owner'));
+  assert.equal(prepareProjectReview([run],same,'owner','replacement',now,'scene-sfx-v1'),run);
+});
+
+test('completed production packages reject changed subtitles or sound at the same restored revision', async () => {
+  const run=await finish(start('studio-assets-v1'));
+  const changedText={...source,scenes:source.scenes.map(scene=>({...scene,speechTurns:[{speakerId:'mara',text:'Heute kommt niemand.'}]}))};
+  const changedSound={...source,scenes:source.scenes.map(scene=>({...scene,soundCue:'Türknall.'}))};
+  const original=verifiedStudioDelivery(run,source,'owner')!;
+  assert.deepEqual(original.files.map(file=>file.sha256),['00fc4fa5985f772b0e84db3431176ebd32037c4ac390151829f802e4b3ccc582','f4a16fa2c833ad802852b7042b8d3dd50c69d40fd252a11cf090177db58bada2']);
+  for(const changed of [changedText,changedSound]) {
+    assert.equal(Boolean(verifiedStudioDelivery(run,changed,'owner')),false);
+    assert.equal(presentStudioAssets(run,changed).status,'fehler');
+    assert.ok(presentStudioAssets(run,changed).steps.every(step=>!step.artifact));
+    assert.equal(listStudioWorkspaceTasks(state(run,changed),'owner')[0].current,false);
+    assert.equal(prepareProjectReview([run],changed,'owner','replacement',now,'studio-assets-v1')?.id,'replacement');
+  }
+  assert.ok(verifiedStudioDelivery(run,{...source,logline:'Unrelated edit'},'owner'));
+});
+
+test('a retained local audio checkpoint cannot finish or resume against a changed restored source', async () => {
+  let partial=start('scene-sfx-v1');
+  for(let i=0;i<6&&!partial.steps.find(step=>step.id==='sfx')?.artifact;i++) partial=await advance(partial);
+  assert.equal(partial.status,'läuft');
+  assert.ok(partial.steps.find(step=>step.id==='sfx')?.artifact);
+  const changed={...source,scenes:source.scenes.map(scene=>({...scene,soundCue:'Herzschlag.'}))};
+  const stale=listStudioWorkspaceTasks(state(partial,changed),'owner')[0];
+  assert.equal(stale.canResume,false);
+  assert.equal(prepareProjectReview([partial],changed,'owner','other',now,'scene-sfx-v1'),undefined);
+  assert.equal(controlStudioWorkspaceTask(state(partial,changed),'owner',partial.id,stale.revision,'resume','unused',now),undefined);
+  const closed=await advance(partial,changed);
+  assert.equal(closed.status,'fehler');
+  assert.equal(closed.steps.find(step=>step.id==='verify')?.failureCode,'stale-input');
+  assert.ok(partial.steps.find(step=>step.id==='sfx')?.artifact);
 });
