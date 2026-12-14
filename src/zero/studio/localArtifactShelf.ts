@@ -1,3 +1,5 @@
+import { SCENE_SOUND_SAMPLE_RATE, SCENE_SOUND_DURATION_SEC } from '../../../lib/sceneSound.ts';
+import { assertStudioMediaProjectUpdate, hasLocalAudioDeliveryOrigin } from './projectMediaDelivery.ts';
 import { prepareStudioMediaBatch, type StudioMediaBatchSelection, readStudioModelResult, MAX_STUDIO_MODEL_IMAGE_BYTES, MAX_STUDIO_MODEL_SPEECH_BYTES } from './projectModelCommand.ts';
 import { GEMINI_CAST_TTS_MODEL, spokenGermanText } from '../../../lib/sceneSpeech.ts';
 import { actorDirectionForLine, narratorDirectionForLine, roleSynthesisDirection } from '../../../lib/narratorDirection.ts';
@@ -166,6 +168,7 @@ export async function verifyStudioMediaBatchAck(target: StudioProject, selection
   if (!request || row?.archived !== true || !project || project.id !== target.id || project.ownerId !== target.ownerId || project.version !== target.version ||
       !Number.isFinite(Date.parse(project.updatedAt)) || Date.parse(project.updatedAt)<Date.parse(target.updatedAt) || !Array.isArray(project.assets) || project.assets.length>200 ||
       !Array.isArray(row.items) || row.items.length!==request.items.length || JSON.stringify(project.scenes)!==JSON.stringify(target.scenes) || project.directorVoice!==target.directorVoice || project.genre!==target.genre) throw invalid();
+  const acceptedAssetIds: string[] = [];
   for (const item of request.items) {
     signal?.throwIfAborted();
     const matches = row.items.filter(value=>objectRecord(value)?.runId===item.runId);
@@ -173,10 +176,36 @@ export async function verifyStudioMediaBatchAck(target: StudioProject, selection
     const file = selections.find(selection=>selection.result.runId===item.runId)?.result.files[0];
     if (!ack || !file || ack.format!==item.format || ack.sha256!==item.sha256 || ack.historicalSource!==item.historicalSource || typeof ack.assetId!=='string' || typeof ack.reused!=='boolean' ||
       (item.roleTarget ? objectRecord(ack.roleTarget)?.sceneId!==item.roleTarget.sceneId || objectRecord(ack.roleTarget)?.turnIndex!==item.roleTarget.turnIndex : ack.roleTarget!==undefined)) throw invalid();
+    acceptedAssetIds.push(ack.assetId);
     await verifyStudioModelMediaAsset(target, project, selections.find(selection=>selection.result.runId===item.runId)!, ack.assetId, ack.reused, signal);
     signal?.throwIfAborted();
   }
+  assertStudioMediaProjectUpdate(target, project, acceptedAssetIds);
   return project;
+}
+
+/** Verify the persisted local audio itself, not just the separate ACK asset. */
+export async function verifyStudioLocalAudioAsset(target: StudioProject, project: StudioProject, result: StudioDeliverySummary, assetId: string, reused: boolean, signal?: AbortSignal): Promise<void> {
+  const invalid=()=>new Error('Lokaler Audioproduktionsnachweis nicht bestätigt. Projekt neu laden.');
+  const summary=readStudioDeliverySummary(result), file=summary?.files.find(item=>item.format==='wav');
+  if(!summary || !file) throw invalid();
+  assertStudioMediaProjectUpdate(target,project,[assetId]);
+  const matches=project.assets.filter(asset=>asset.id===assetId), asset=matches.length===1 ? matches[0] : undefined;
+  if(!asset || !hasLocalAudioDeliveryOrigin(asset,summary.kind,file.sha256) || typeof asset.url!=='string' ||
+    project.assets.filter(item=>item.url===asset.url).length!==1) throw invalid();
+  const origin=asset.studioDelivery!;
+  if(!reused && (origin.kind!==summary.kind || origin.runId!==summary.runId || origin.projectId!==summary.projectId ||
+    origin.projectVersion!==summary.projectVersion || origin.projectUpdatedAt!==summary.projectUpdatedAt)) throw invalid();
+  const prefix='data:audio/wav;base64,';
+  if(!asset.url.startsWith(prefix) || asset.url.length!==prefix.length+Math.ceil(file.byteLength/3)*4) throw invalid();
+  signal?.throwIfAborted();
+  const encoded=asset.url.slice(prefix.length), decoded=atob(encoded);
+  if(decoded.length!==file.byteLength || btoa(decoded)!==encoded) throw invalid();
+  const blob=new Blob([Uint8Array.from(decoded,char=>char.charCodeAt(0))],{type:'audio/wav'});
+  if(await sha256Blob(blob)!==file.sha256) throw invalid();
+  if(summary.kind==='studio-score-v1') await verifyStudioScore(blob);
+  else await inspectGeneratedStudioWav(blob,{frames:SCENE_SOUND_SAMPLE_RATE*SCENE_SOUND_DURATION_SEC,channels:1,sampleRate:SCENE_SOUND_SAMPLE_RATE});
+  signal?.throwIfAborted();
 }
 
 export type VerifiedStudioDeliveryFile = Readonly<StudioDeliveryFileInfo & { blob: Blob; name: string; kind: StudioDeliverySummary['kind']; origin: Readonly<StudioDeliveryOrigin & { sha256: string }> }>;

@@ -1068,3 +1068,42 @@ test('persistent vision excludes contradictory catalog identities during selecti
   await assert.rejects(adapters.invoke(state,input,VISION,'owner',`model-${input.planDigest}`), StudioModelDispatchBlocked);
   assert.equal(calls,0);
 });
+
+test('media batch acknowledgement cannot erase original assets, snapshots or unrelated project content', async () => {
+  const {f,target,body,selections}=await batchFixture();
+  const result=await commitStudioDeliveryBatch('owner',body,transferDeps(f));
+  assert.ok(!('error' in result));
+  assert.deepEqual(await verifyStudioMediaBatchAck(target,selections,result),result.project);
+  const original=target.assets[0];
+  const extra={...original,id:'unexpected'};
+  for(const changed of [
+    {...result.project,assets:result.project.assets.filter(asset=>asset.id!==original.id)},
+    {...result.project,assets:result.project.assets.map(asset=>asset.id===original.id?{...asset,url:png+'AAAA'}:asset)},
+    {...result.project,assets:[...result.project.assets,extra]},
+    {...result.project,assets:[...result.project.assets,original]},
+    {...result.project,story:'overwritten'},
+    {...result.project,snapshots:[{id:'foreign',version:1,note:'',createdAt:now,sceneCount:0,totalDurationSec:0}]},
+    {...result.project,updatedAt:target.updatedAt},
+  ]) await assert.rejects(verifyStudioMediaBatchAck(target,selections,{...result,project:changed}));
+  // An exact lost response is still a valid acknowledgement of the same additions.
+  const replay=await commitStudioDeliveryBatch('owner',body,transferDeps(f));
+  assert.ok(!('error' in replay));
+  assert.deepEqual(await verifyStudioMediaBatchAck(target,selections,replay),result.project);
+});
+
+test('persistent duplicate submission refuses damaged receipts without a new dispatch or write', async () => {
+  for(const mutate of [
+    (run:AutomationRun)=>{run.execution!.query=encodeStudioModelCommand('chat','Andere Eingabe')!;},
+    (run:AutomationRun)=>{run.execution!.projectId='other';},
+    (run:AutomationRun)=>{run.steps[0].artifact!.text+='!';},
+    (run:AutomationRun)=>{run.steps[1].checkpointDigest='0'.repeat(64);},
+  ]) {
+    const f=fixture();
+    assert.equal((await executePersistentStudioModel(request,f.deps)).status,200);
+    f.mutate(state=>mutate(state.automationRuns[0]));
+    const before=f.state;
+    assert.equal((await executePersistentStudioModel(request,{...f.deps,save:async()=>assert.fail('write')})).status,409);
+    assert.equal(f.calls,1);
+    assert.deepEqual(f.state,before);
+  }
+});

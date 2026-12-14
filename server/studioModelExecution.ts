@@ -1,6 +1,6 @@
 import { GEMINI_CAST_TTS_MODEL } from '../lib/sceneSpeech.ts';
 import type { AutomationRun, StudioProject } from '../src/types/zero.ts';
-import { modelJobInput, makeModelClaim, validModelClaim, completeModelJob, failModelJob, modelJobClaimed, unarchivedModelMediaFormat, historicalModelSource, type ModelJobInput, type StudioModelResult, type StudioJournalStatus } from '../src/zero/kernel/projectModelJob.ts';
+import { modelJobInput, makeModelClaim, validModelClaim, completeModelJob, failModelJob, modelJobClaimed, unarchivedModelMediaFormat, historicalModelSource, currentModelJobInput, verifiedModelArtifact, readModelMediaArchive, type ModelJobInput, type StudioModelResult, type StudioJournalStatus } from '../src/zero/kernel/projectModelJob.ts';
 import { appendAutomationRun } from '../src/zero/kernel/projectReviewScheduler.ts';
 
 /** Raised only before the provider dispatch, never to reinterpret a timeout. */
@@ -31,6 +31,13 @@ export async function executePersistentStudioModel<T extends State>(request: Req
     const existing = matches[0];
     if (existing) {
       if (existing.execution?.ownerId !== request.ownerId || existing.execution?.kind !== 'studio-model-v1' || existing.execution.modelPlanDigest !== input.planDigest) return { status: 409, error: 'Auftragskennung nicht eindeutig.' };
+      const e = existing.execution;
+      const sameSource = e.projectId === project.id && e.projectVersion === project.version && e.projectUpdatedAt === project.updatedAt && e.query === request.query;
+      const verified = sameSource && (existing.status === 'läuft' ? Boolean(validModelClaim(existing,project)) :
+        existing.status === 'abgeschlossen' ? Boolean(readModelMediaArchive(existing) || verifiedModelArtifact(existing,project)) :
+        existing.status === 'fehler' && Boolean(currentModelJobInput(existing,project)) && Boolean(existing.finishedAt) &&
+          existing.steps.every(step=>step.status==='fehler' && step.artifact===undefined && step.checkpointDigest===undefined));
+      if (!verified) return { status: 409, error: 'Gespeicherter Modellauftragsnachweis ungültig. Keine neue Inferenz.' };
       return { status: existing.status === 'läuft' ? 202 : 200, run: existing, project };
     }
     const claimed = state.automationRuns.filter(modelJobClaimed);

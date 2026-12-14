@@ -476,6 +476,7 @@
         "src/zero/studio/projectTextDelivery.ts",
         "src/zero/studio/projectImageDelivery.ts",
         "src/zero/studio/projectModelCommand.ts",
+        "src/zero/studio/projectMediaDelivery.ts",
         "lib/projectRevision.ts",
         "src/zero/kernel/projectModelJob.ts",
         "server/studioModelAdapters.ts",

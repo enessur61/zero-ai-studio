@@ -1,3 +1,4 @@
+import { hasLocalAudioDeliveryOrigin, localAudioDeliveryModel } from '../src/zero/studio/projectMediaDelivery.ts';
 import { nextProjectUpdatedAt } from '../lib/projectRevision.ts';
 import { archiveModelMediaResult, readModelMediaArchive, verifiedModelArtifact } from '../src/zero/kernel/projectModelJob.ts';
 import { MAX_STUDIO_MEDIA_BATCH, readStudioModelCommand, type StudioMediaBatchItem as BatchItem, type StudioMediaBatchRequest as BatchRequest } from '../src/zero/studio/projectModelCommand.ts';
@@ -144,6 +145,12 @@ async function adoptStudioDeliveryMedia(state: TransferState, ownerId: string, r
   const url = `data:${image ? 'image/jpeg' : 'audio/wav'};base64,${file.text}`;
   const matching = target.assets.filter(asset => asset?.url === url);
   const existing = matching.find(asset => asset.type === type);
+  const localModel = localAudioDeliveryModel(delivery.kind);
+  const modelId = image ? 'flux-1-schnell-free' : speech ? GEMINI_CAST_TTS_MODEL : localModel;
+  if (!modelId) return fail(409, 'Medienmodell nicht bestätigt.');
+  if (localModel && matching.length && (matching.length !== 1 || !hasLocalAudioDeliveryOrigin(matching[0], delivery.kind, file.sha256))) {
+    return fail(409, 'Gleiche lokale Audiobytes haben keinen eindeutigen Produktionsnachweis. Keine Überschreibung.');
+  }
   if (image && matching.some(asset => asset.type !== 'image' || asset.modelId !== 'flux-1-schnell-free' ||
     (asset.sourceText !== undefined && asset.sourceText !== sourceText) ||
     (asset.studioDelivery !== undefined && (asset.studioDelivery.kind !== 'studio-model-v1' || asset.studioDelivery.sha256 !== file.sha256)))) {
@@ -173,7 +180,7 @@ async function adoptStudioDeliveryMedia(state: TransferState, ownerId: string, r
   catch { return fail(409, 'Zielrevision konnte nicht fortgeschrieben werden.'); }
   const asset: ProjectAsset = {
     id: assetId, type, url, title: `${image ? 'FLUX-Bild' : speech ? 'Sprachaufnahme' : music ? 'Musikmotiv' : 'Szenengeräusch'} · ${delivery.projectTitle}`.slice(0, 120),
-    modelId: image ? 'flux-1-schnell-free' : speech ? GEMINI_CAST_TTS_MODEL : music ? 'zero-studio-score-local' : 'zero-studio-scene-sfx-local',
+    modelId,
     ...(!image && { durationSec: speech ? speechDuration : music ? STUDIO_SCORE_SECONDS : SCENE_SOUND_DURATION_SEC }), createdAt: updatedAt,
     ...(sourceText !== undefined && { sourceText }),
     ...(speech && { voiceLabel }),
