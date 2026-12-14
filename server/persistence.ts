@@ -1,5 +1,6 @@
+import { hasManagedSchema, createApplicationPool } from './databaseRuntime.ts';
 import { createHash } from 'node:crypto';
-import { Pool } from 'pg';
+import type { Pool } from 'pg';
 
 export const POSTGRES_POOL_MAX = 5;
 
@@ -92,6 +93,7 @@ export function createPostgresStateStore(database: Pool) {
   let schemaReady: Promise<void> | null = null;
 
   async function ensureSchema(): Promise<void> {
+    if (hasManagedSchema(database)) return;
     if (!schemaReady) {
       schemaReady = (async () => {
         const client = await database.connect();
@@ -486,8 +488,7 @@ export function getPostgresPool(): Pool {
     throw new Error('DATABASE_URL fehlt. In Produktion ist eine dauerhafte PostgreSQL-Datenbank erforderlich.');
   }
   if (!pool) {
-    pool = new Pool({
-      connectionString: process.env.DATABASE_URL,
+    pool = createApplicationPool({ ...process.env }, {
       max: POSTGRES_POOL_MAX,
       idleTimeoutMillis: 30_000,
       connectionTimeoutMillis: 8_000,

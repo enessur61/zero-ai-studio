@@ -820,7 +820,8 @@ try {
     "SELECT count(*)::text AS count FROM pg_tables WHERE schemaname = 'zero_trust'",
   );
   assert.equal(repeated.rows[0]?.count, String(names.length), 'repeat initialization must not duplicate trust tables');
-  console.log('ZERO Trust PostgreSQL 16 migration integration passed.');
+  const version = (await pool.query('SHOW server_version')).rows[0].server_version;
+  console.log('ZERO Trust PostgreSQL ' + version + ' migration integration passed.');
 } finally {
   await pool.end();
 }

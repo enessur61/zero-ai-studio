@@ -1,3 +1,4 @@
+import { hasManagedSchema } from './databaseRuntime.ts';
 import type { Pool } from 'pg';
 import { settleZeroResourceReservationWithPool } from './zeroResourceGuard.ts';
 
@@ -8,7 +9,7 @@ export async function ensureWanJobReservationSchemaWithPool(pool: Pool): Promise
   try {
     await client.query('BEGIN');
     await client.query('SELECT pg_advisory_xact_lock(1514480207, 75)');
-    await client.query(`
+    if (!hasManagedSchema(pool)) await client.query(`
       CREATE TABLE IF NOT EXISTS zero_wan_job_reservations (
         worker_job_id UUID PRIMARY KEY,
         reservation_id TEXT NOT NULL UNIQUE REFERENCES zero_resource_reservations(reservation_id) ON DELETE CASCADE,

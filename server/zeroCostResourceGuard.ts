@@ -1,3 +1,4 @@
+import { hasManagedSchema } from './databaseRuntime.ts';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
 import { getPostgresPool } from './persistence.ts';
@@ -304,6 +305,7 @@ async function createSchema(client: PoolClient): Promise<void> {
 const schemaReadyByPool = new WeakMap<Pool, Promise<void>>();
 
 export async function ensureZeroCostResourceSchema(pool: Pool): Promise<void> {
+  if (hasManagedSchema(pool)) return;
   const ready = schemaReadyByPool.get(pool);
   if (ready) return ready;
   const initialization = (async () => {

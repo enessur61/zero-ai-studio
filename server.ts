@@ -50,7 +50,8 @@ import { assertZeroCostProviderAllowed, getZeroCostGuardStatus, isSameOriginRequ
 import { ensureZeroCostResourceSchema, getZeroResourceOperationStatusWithPool, ZeroResourceOperationReplayError, ZeroResourceGuardError } from './server/zeroCostResourceGuard.ts';
 import { ensureZeroResourceSchema, ensureZeroResourceSchemaWithPool, reserveZeroResource, settleZeroResourceReservation, ZeroResourceIdempotencyError, ZeroResourceLimitError } from './server/zeroResourceGuard.ts';
 import { readinessForStage, type HealthReadinessStage } from './server/healthReadiness.ts';
-import { assertStartupDatabaseTarget } from './server/databaseTargetGuard.ts';
+import { databaseTargetPolicy } from './server/databaseTargetGuard.ts';
+import { hasManagedSchema } from './server/databaseRuntime.ts';
 import { createWanWorkerStatusPayload, isWanGpuAllowed } from './server/wanWorkerReadiness.ts';
 import { isPiperWorkerAllowed } from './server/piperWorkerReadiness.ts';
 import { createApiAuthMiddleware } from './server/apiAuth.ts';
@@ -2055,19 +2056,21 @@ async function ensurePiperResultSchema(): Promise<void> {
       try {
         await client.query('BEGIN');
         await client.query('SELECT pg_advisory_xact_lock(1514480207, 76)');
-        await client.query(`
-          CREATE TABLE IF NOT EXISTS zero_piper_tts_results (
-            reservation_id UUID PRIMARY KEY,
-            principal_id TEXT NOT NULL CHECK (length(btrim(principal_id)) BETWEEN 1 AND 128),
-            payload JSONB NOT NULL,
-            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-            expires_at TIMESTAMPTZ NOT NULL
-          )
-        `);
-        await client.query(`
-          CREATE INDEX IF NOT EXISTS zero_piper_tts_results_expiry_idx
-          ON zero_piper_tts_results (expires_at)
-        `);
+        if (!hasManagedSchema(getPostgresPool())) {
+          await client.query(`
+            CREATE TABLE IF NOT EXISTS zero_piper_tts_results (
+              reservation_id UUID PRIMARY KEY,
+              principal_id TEXT NOT NULL CHECK (length(btrim(principal_id)) BETWEEN 1 AND 128),
+              payload JSONB NOT NULL,
+              created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+              expires_at TIMESTAMPTZ NOT NULL
+            )
+          `);
+          await client.query(`
+            CREATE INDEX IF NOT EXISTS zero_piper_tts_results_expiry_idx
+            ON zero_piper_tts_results (expires_at)
+          `);
+        }
         await client.query('DELETE FROM zero_piper_tts_results WHERE expires_at <= NOW()');
         await client.query('COMMIT');
         transactionOpen = false;
@@ -4489,12 +4492,10 @@ async function startServer() {
     throw new Error('ZERO_ADMIN_PASSWORD (mind. 12 Zeichen) und ZERO_SESSION_SECRET (mind. 32 Zeichen) müssen vor dem Produktionsstart konfiguriert sein.');
   }
   // Validate protected deployments even when DATABASE_URL is missing.
-  await assertStartupDatabaseTarget(process.env, async () => {
-    const result = await getPostgresPool().query(
-      'SELECT current_database() AS database, current_user AS role, current_schema() AS schema',
-    );
-    return result.rows[0];
-  });
+  if (databaseTargetPolicy(process.env) && !process.env.DATABASE_URL?.trim()) {
+    throw new Error('ZERO-Datenbankziel: DATABASE_URL fehlt.');
+  }
+  // The pool verifies session_user, target, grants and ledgers before its first query.
   if (process.env.DATABASE_URL) {
     const database = getPostgresPool();
     await database.query('SELECT 1');

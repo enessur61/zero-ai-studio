@@ -1,3 +1,4 @@
+import { hasManagedSchema } from './databaseRuntime.ts';
 import type { Pool, PoolClient } from 'pg';
 import { getPostgresPool } from './persistence.ts';
 
@@ -51,6 +52,35 @@ export class ZeroCostGuardError extends Error {
     super(message);
     this.name = 'ZeroCostGuardError';
   }
+}
+
+async function ensureBudgetTables(pool: Pool, client: PoolClient): Promise<void> {
+  if (hasManagedSchema(pool)) return;
+  await client.query(`
+    CREATE TABLE IF NOT EXISTS zero_cost_daily_budget (
+      scope TEXT PRIMARY KEY,
+      day_utc DATE NOT NULL,
+      requests_used INTEGER NOT NULL CHECK (requests_used >= 0),
+      daily_limit INTEGER NOT NULL CHECK (daily_limit > 0),
+      locked BOOLEAN NOT NULL DEFAULT FALSE,
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+  `);
+  await client.query(`
+    CREATE TABLE IF NOT EXISTS zero_cost_audit_events (
+      id BIGSERIAL PRIMARY KEY,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      day_utc DATE NOT NULL,
+      provider TEXT NOT NULL,
+      model_id TEXT NOT NULL,
+      studio TEXT NOT NULL,
+      action TEXT NOT NULL,
+      decision TEXT NOT NULL,
+      requests_used INTEGER,
+      daily_limit INTEGER,
+      reason TEXT NOT NULL
+    )
+  `);
 }
 
 function utcDay(now = new Date()): string {
@@ -144,31 +174,7 @@ export async function reserveZeroCostProviderRequestWithPool(
   try {
     await client.query('BEGIN');
     await client.query('SELECT pg_advisory_xact_lock($1, $2)', ZERO_COST_ADVISORY_LOCK);
-    await client.query(`
-      CREATE TABLE IF NOT EXISTS zero_cost_daily_budget (
-        scope TEXT PRIMARY KEY,
-        day_utc DATE NOT NULL,
-        requests_used INTEGER NOT NULL CHECK (requests_used >= 0),
-        daily_limit INTEGER NOT NULL CHECK (daily_limit > 0),
-        locked BOOLEAN NOT NULL DEFAULT FALSE,
-        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-      )
-    `);
-    await client.query(`
-      CREATE TABLE IF NOT EXISTS zero_cost_audit_events (
-        id BIGSERIAL PRIMARY KEY,
-        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-        day_utc DATE NOT NULL,
-        provider TEXT NOT NULL,
-        model_id TEXT NOT NULL,
-        studio TEXT NOT NULL,
-        action TEXT NOT NULL,
-        decision TEXT NOT NULL,
-        requests_used INTEGER,
-        daily_limit INTEGER,
-        reason TEXT NOT NULL
-      )
-    `);
+    await ensureBudgetTables(pool, client);
     await client.query("DELETE FROM zero_cost_audit_events WHERE created_at < NOW() - INTERVAL '90 days'");
     const result = await client.query<{ requests_used: number; daily_limit: number }>(`
       INSERT INTO zero_cost_daily_budget (scope, day_utc, requests_used, daily_limit)
@@ -293,31 +299,7 @@ export async function getZeroCostGuardStatus(
   const configured = costGuardConfigured && resourceGuardConfigured;
   const client = await pool.connect();
   try {
-    await client.query(`
-      CREATE TABLE IF NOT EXISTS zero_cost_daily_budget (
-        scope TEXT PRIMARY KEY,
-        day_utc DATE NOT NULL,
-        requests_used INTEGER NOT NULL CHECK (requests_used >= 0),
-        daily_limit INTEGER NOT NULL CHECK (daily_limit > 0),
-        locked BOOLEAN NOT NULL DEFAULT FALSE,
-        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-      )
-    `);
-    await client.query(`
-      CREATE TABLE IF NOT EXISTS zero_cost_audit_events (
-        id BIGSERIAL PRIMARY KEY,
-        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-        day_utc DATE NOT NULL,
-        provider TEXT NOT NULL,
-        model_id TEXT NOT NULL,
-        studio TEXT NOT NULL,
-        action TEXT NOT NULL,
-        decision TEXT NOT NULL,
-        requests_used INTEGER,
-        daily_limit INTEGER,
-        reason TEXT NOT NULL
-      )
-    `);
+    await ensureBudgetTables(pool, client);
     const budget = await client.query<{
       day_utc: string; requests_used: number; daily_limit: number; locked: boolean;
     }>("SELECT day_utc::text, requests_used, daily_limit, locked FROM zero_cost_daily_budget WHERE scope = 'global'");
@@ -377,31 +359,7 @@ export async function setZeroCostGuardPaused(
   try {
     await client.query('BEGIN');
     await client.query('SELECT pg_advisory_xact_lock($1, $2)', ZERO_COST_ADVISORY_LOCK);
-    await client.query(`
-      CREATE TABLE IF NOT EXISTS zero_cost_daily_budget (
-        scope TEXT PRIMARY KEY,
-        day_utc DATE NOT NULL,
-        requests_used INTEGER NOT NULL CHECK (requests_used >= 0),
-        daily_limit INTEGER NOT NULL CHECK (daily_limit > 0),
-        locked BOOLEAN NOT NULL DEFAULT FALSE,
-        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-      )
-    `);
-    await client.query(`
-      CREATE TABLE IF NOT EXISTS zero_cost_audit_events (
-        id BIGSERIAL PRIMARY KEY,
-        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-        day_utc DATE NOT NULL,
-        provider TEXT NOT NULL,
-        model_id TEXT NOT NULL,
-        studio TEXT NOT NULL,
-        action TEXT NOT NULL,
-        decision TEXT NOT NULL,
-        requests_used INTEGER,
-        daily_limit INTEGER,
-        reason TEXT NOT NULL
-      )
-    `);
+    await ensureBudgetTables(pool, client);
     await client.query(`
       INSERT INTO zero_cost_daily_budget (scope, day_utc, requests_used, daily_limit, locked)
       VALUES ('global', $1::date, 0, $2, $3)

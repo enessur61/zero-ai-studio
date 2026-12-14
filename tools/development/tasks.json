@@ -749,7 +749,21 @@
         "tests/zeroGpuReadiness.test.mjs",
         "lib/fullSceneProduction.ts",
         "tests/fullSceneProduction.test.mjs",
-        "tests/zeroGpuContracts.test.ts"
+        "tests/zeroGpuContracts.test.ts",
+        "server/databaseRuntime.ts",
+        "server/postgresAuthStore.ts",
+        "server/projectDeletionIdempotency.ts",
+        "server/zeroCostGuard.ts",
+        "server/zeroCostResourceGuard.ts",
+        "server/wanResourceReservation.ts",
+        "server/zeroResourceGuard.ts",
+        "tests/databaseRuntime.postgres.integration.test.mjs",
+        "tests/zeroCostResourceGuard.integration.test.ts",
+        "tests/zeroTrustSchemaMigrations.integration.test.ts",
+        "tests/zeroCostGuard.test.ts",
+        "tests/zeroCostResourceGuard.test.ts",
+        "tests/zeroResourceGuard.test.ts",
+        "tests/schemaMigrations.test.ts"
       ],
       "tests": [
         "tests/zeroGpuVideo.test.ts",
@@ -779,7 +793,11 @@
         "tests/zeroGpuResult.test.mjs",
         "tests/zeroGpuReadiness.test.mjs",
         "tests/fullSceneProduction.test.mjs",
-        "tests/sceneClipImport.test.ts"
+        "tests/sceneClipImport.test.ts",
+        "tests/zeroCostGuard.test.ts",
+        "tests/zeroCostResourceGuard.test.ts",
+        "tests/zeroResourceGuard.test.ts",
+        "tests/schemaMigrations.test.ts"
       ]
     },
     {
