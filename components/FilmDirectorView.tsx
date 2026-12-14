@@ -306,8 +306,8 @@ export function FilmDirectorView({
   }
 
   async function checkQwenFreeRoute(signal?: AbortSignal) {
-    await checkQwenAvailability(signal);
     await checkEarlyZeroGpuQuota('qwen3tts', signal);
+    await checkQwenAvailability(signal);
   }
 
   async function handleZeroGpuCheck() {
@@ -317,13 +317,19 @@ export function FilmDirectorView({
     setZeroGpuCheck({ checking: true, message: 'Prüfe ZeroGPU …' });
     let message: string;
     try {
-      await checkZeroGpuAvailability('ltx23', controller.signal);
-      await checkEarlyZeroGpuQuota('ltx23', controller.signal);
-      if (sendClipReferences && sendAudioReferences) {
-        await checkZeroGpuAvailability('ltx25audio', controller.signal);
-        await checkEarlyZeroGpuQuota('ltx25audio', controller.signal);
-      }
       const selectedCheckVoice = activePause ? activeProject?.directorVoice ?? voiceMode : voiceMode;
+      const lipSync = directorLipSyncIntent(activePause ? activeProject?.directorInput?.idea ?? idea : idea);
+      const audioAllowed = directorAudioAllowed({ audioAnimationExcluded: lipSync === 'excluded',
+        sendClipReferences, sendAudioReferences, useVoice: selectedCheckVoice !== 'none' });
+      if (lipSync === 'required' && !audioAllowed) throw new Error('Lippenanimation benötigt freigegebene Bild- und Sprachreferenzen.');
+      const checkRoute = async (model: RequiredVideoContract) => {
+        await checkEarlyZeroGpuQuota(model, controller.signal);
+        await checkZeroGpuAvailability(model, controller.signal);
+      };
+      const route = audioAllowed ? await resolveDirectorAudioContract(
+        () => checkRoute('ltx25audio'), lipSync !== 'required', controller.signal,
+      ) : 'separate-track';
+      if (route === 'separate-track') await checkRoute('ltx23');
       if (!activePause && autoVoice && autoCloudCastConsent) {
         await selectAutomaticCloudCast({ gemini: probeAutomaticGeminiStatus, qwen: checkQwenFreeRoute }, controller.signal);
       } else {
@@ -335,7 +341,8 @@ export function FilmDirectorView({
           if (status !== 'eligible') throw new Error(geminiVoiceStatusMessage(status));
         }
       }
-      message = 'Ausgewählte ZeroGPU-Schnittstellen, aktuelles ZeroGPU-Freikontingent und angeforderte Cloud-Stimmfreigaben geprüft. Medienerzeugung ausstehend.';
+      message = (route === 'audio' ? 'LTX 2.5 Audio' : 'LTX 2.3') +
+        ' und aktuelles Freikontingent geprüft. Weitere Szenen werden einzeln geprüft. Medienerzeugung ausstehend.';
     } catch (error) {
       message = error instanceof Error ? error.message : 'ZeroGPU-Status konnte nicht geprüft werden.';
     }
@@ -855,8 +862,8 @@ export function FilmDirectorView({
     const verifyNewQwen = createLazyReadinessCheck(checkQwenFreeRoute);
     const reviewNewVideo = (models: readonly RequiredVideoContract[], signal?: AbortSignal) =>
       reviewNewDirectorVideoContracts(models, async (model, active) => {
-        await checkZeroGpuAvailability(model, active);
         await verifyNewQuota(model, active);
+        await checkZeroGpuAvailability(model, active);
       }, verifiedNewVideoContracts, signal);
     let optionalAudioRoute: OptionalAudioRoute | undefined;
     let scoreSourceRecovery: {project:{id:string;ownerId?:string;version:number;updatedAt:string};proof:AudioByteIdentity}|undefined;
@@ -967,10 +974,12 @@ export function FilmDirectorView({
         const allowCloudCast = autoVoice && useVoice && autoCloudCastConsent;
         if (!workspace) setAutoCloudCastConsent(false);
         setProductionProgress({ percent: 2, label: 'ZERO prüft die erforderlichen kostenlosen Produktionsschnittstellen …' });
+        const requestedLipSync = directorLipSyncIntent(idea);
         const automatic = await preflightNewDirectorMedia({
           strictClips: strictClipRun,
+          requireAudioAnimation: requestedLipSync === 'required',
           audioAnimationPossible: directorAudioAllowed({
-            audioAnimationExcluded: directorLipSyncIntent(idea) === 'excluded',
+            audioAnimationExcluded: requestedLipSync === 'excluded',
             sendClipReferences, sendAudioReferences, useVoice,
           }),
           automaticVoice: autoVoice && useVoice,
@@ -1658,7 +1667,10 @@ export function FilmDirectorView({
             // The selector still checks both exact archives first. Each actual
             // provider submission performs its own fresh runtime verification.
             return optionalAudioRoute ?? resolveDirectorAudioContract(
-              () => checkZeroGpuAvailability('ltx25audio', signal), true, signal,
+              async () => {
+                await checkEarlyZeroGpuQuota('ltx25audio', signal);
+                await checkZeroGpuAvailability('ltx25audio', signal);
+              }, true, signal,
             );
           });
           function identifyClip(scene: StudioProject['scenes'][number], base: ClipInput, signal?: AbortSignal) {
@@ -2412,7 +2424,7 @@ export function FilmDirectorView({
               </label>
               <label className="flex min-h-[44px] items-center gap-2 text-xs text-slate-300">
                 <input type="checkbox" checked={sendClipReferences && sendAudioReferences} disabled={directing || !sendClipReferences} onChange={event => setSendAudioReferences(event.target.checked)} />
-                Einzelne eindeutig sprechende Figuren mit vollständiger WAV über LTX 2.5 Audio animieren (öffentlicher ZeroGPU-Space; Einzelszene technisch erprobt). Wenn nur der öffentliche Audiomodell-Vertrag ausfällt, kann ZERO einen LTX-Clip mit separatem Dialog verwenden.
+                Einzelne eindeutig sprechende Figuren mit vollständiger WAV über LTX 2.5 Audio animieren (öffentlicher ZeroGPU-Space; Einzelszene technisch erprobt). Nur bei optionaler Lippenanimation darf ZERO bei fehlender Modellfreigabe oder nicht verfügbarer Schnittstelle einen separat geprüften LTX-Clip mit eigener Dialogspur verwenden.
               </label>
               <p className="text-[11px] text-slate-400">Erzähler- und gemischte Rollenaufnahmen werden nicht als Lippenbewegung einer Figur ausgegeben. Archivclips bleiben erhalten. Keine privaten Audio-/Bilddaten übermitteln; tatsächliche Lippensynchronisation ist nicht bestätigt.</p>
               <button type="button" onClick={handleZeroGpuCheck} disabled={directing || zeroGpuCheck.checking} className="min-h-[44px] rounded-lg border border-white/10 px-3 text-xs text-white disabled:opacity-40">ZeroGPU-Verfügbarkeit prüfen</button>

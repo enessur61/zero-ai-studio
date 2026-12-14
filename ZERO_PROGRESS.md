@@ -2275,3 +2275,33 @@ Ausgangsstand `e8a8f8e8cfbbf23abeda803243e0123f087491e1` durch den lokalen Check
 - Reproduzierter Fehler im lokalen Proxytest. Bei 74 verbleibenden statt 75 benötigten GPU-Sekunden hätte der Upload bereits Bilder oder Ton übertragen. CORE prüft jetzt vor jedem Upload und erneut vor dem Start Konto, Gratiszeit und die für den konkreten Modelladapter bestätigten Nutzungsrechte. `ZERO_GPU_FREE_USE_MODELS` bleibt standardmäßig leer. Keine Live-Konfiguration geändert. Bestehende Event-IDs können weiterhin abgefragt werden. Ein abgelehnter Upload erzeugt keine irreführende Bestätigung über den Auftragsstatus.
 - 23/23 gezielte Prüffälle mit synthetischem Transport. Vollständiger TURBO-Lauf mit 297/297 erfolgreichen Prüfschritten inklusive TypeScript und Produktionsbuild. Lockfile-Prüfsumme unverändert. Mobiler HTTP-Nachtest für das Video-Studio ergab Projektmedien 200, 404 bei einer Szene ohne gespeicherten Clip und 503 beim nicht eingerichteten optionalen Wan-Worker.
 - Stand 19:37 UTC. `3a3b3387427adcc1d2e9441a29673dfbbaa31489` fehlt im lokalen Verlauf und bei GitHub (422). Kein `ZERO_INFINITY_QUOTA_PREFLIGHT.zip` in den verfügbaren Anhängen, Arbeitskopien oder der Dateibibliothek. Kandidat bleibt `befc5f84cf58c837e3e55120af6293939e627da3`. Die vorliegende Änderung ist eigenständig auf der gesicherten Integrationslinie entstanden.
+
+### 14.12.2026 · Produktionsvorprüfung und Freigabeentscheidung
+
+- INTELLIGENCE/COMPILER. Drei reproduzierte Routenausfälle behoben. Verbindliche Lippenanimation prüft LTX 2.5 Audio und die Referenzfreigaben vor der Sprachplanung. Die Freigabe für LTX 2.3 genügt dafür nicht. Eine reine Audioanimation kann die Vorprüfung auch bei separat gesperrtem LTX 2.3 passieren. Der gespeicherte Szenenplan muss danach weiterhin jede tatsächlich benötigte Route bestätigen.
+- CORE/KERNEL. Bei optionaler Lippenanimation darf nur ein eindeutig nicht verfügbarer Modellvertrag oder eine eindeutige modellspezifische Sperre die bereits erlaubte getrennte Spur auslösen. Keine Umleitung bei erschöpftem Kontingent, unklarem Status, Abbruch oder laufendem Job. Widersprüchliche positive Kontingentmeldungen werden abgelehnt. Anzeige unterscheidet fehlenden Zugang, widersprüchliche Konfiguration und abgelehnte Anmeldung. Keine neue Modellfreigabe.
+- Nachweis auf diesem Stand. 70 gezielte Routing-Prüfungen und 185 weitere relevante Prüfungen zunächst grün. Nach Präzisierung der Zugangsmeldungen 129 von 130 grün, die eine veraltete Text-Erwartung aktualisiert und separat bestanden. Diese Läufe überlappen. TypeScript und integrierter Vite-Build erfolgreich, unverändertes Lockfile, keine offene TURBO-Zuordnung. Mobiles Chromium am echten lokalen Produktionsserver und PG 18.7. Ohne Einwilligung keine Abfrage, mit Einwilligung genau ein lokaler GET für die gewünschte Route je Fall. Bei fehlenden Zugangsdaten keine Übertragung, keine Statusänderung im Projekt. Keine erneute Filmproduktion.
+- Die weitere Abnahme bezieht sich auf den integrierten `ec643c1a`-Verlauf und die hier gesicherten Änderungen. Der vollständige 297er-Lauf und der 80-Sekunden-Export liegen vor der letzten Routing-Korrektur. Keine Vermischung mit `3a3b3387` oder dem ebenfalls nicht vorliegenden `15cc64d5`.
+
+| Kernsystem | Implementiert und lokal geprüft | Praktisch bestätigt und verbleibende Grenze |
+| --- | --- | --- |
+| INTELLIGENCE | Modellwahl, Sprechrollen, Filmanweisungen, 15 Stilprofile | Richtige Modellabfrage im Browser. Keine Inferenzabnahme aller Stile. |
+| COMPILER | Szenenplan, Rollenvertrag, Exportzeitachse | Vier Szenen, Untertitel und Rollen im Export. Keine neuronale Langfilmabnahme. |
+| CORE | Identität, Kostenkontrolle, Proxy, eingeschränkte DB-Verbindungen | Lokale HTTP-/PG-Tests. Providertransport im positiven Kontingenttest synthetisch. Neon-Isolation offen. |
+| MEMORY | Projektmedien, Serienarchiv, ZIP-Import mit Sicherung | Wiederherstellung und elf unveränderte Archivaufnahmen. Kein Vollbackup der Live-Datenbank. |
+| STUDIO | Bildkorrektur, Tonbearbeitung, Montage, Director | Echte PNG-, WAV- und MP4-Bytes. Kein bestätigter neuronaler Clip. |
+| EVOLUTION | Technische Medienprüfung, Integritäts- und Wiederverwendungstests | Defektes Material abgewiesen, identische Kopie bestätigt. Keine Bewertung künstlerischer Qualität oder autonome neuronale Nachproduktion. |
+| KERNEL | Persistente Workflows, Abbruch, Auftragsjournal | Prozessneustart und Teilresultate im isolierten PG. Unbekannte Provideraufträge bleiben gesperrt. |
+| WORKSPACE | Task Center, explizite Übernahme und Wiederherstellung | Mobile Chromium-Prüfung mit 56 Ansichten. Kein physisches iPhone. |
+
+| Phase | Tatsächlicher Nachweis | Offen oder blockiert |
+| --- | --- | --- |
+| V24 | Vertragsmetadaten und lokale Auswahl von LTX und Qwen, Ablehnung unklarer Kosten | Serverzugang, modellbezogene kostenlose Nutzungsrechte, persönliches Kontingent und echte Ausgaben fehlen. |
+| V25 | Drei synthetische deutsche Rollen, zwölf Zeilen, Signalabgleich im AAC | Natürliche emotionale Aufnahmen und Hörprüfung fehlen. |
+| V26 | Lokale 3D-Szenen, Bewegung und Kamera im Browser | Neuronale Animation unbestätigt. SadTalker beim Metadatenabruf pausiert. |
+| V27 | Figuren-IDs, Rollenwiederverwendung, getrennte Mundbewegungen | Keine bestätigte phonetische Lippensynchronität oder neuronale Identitätstreue. |
+| V28 | Aufgabenplanung, Batch-Recherche, Ton, Musik, Schnitt und Wiederaufnahme | Keine durchgängige autonome neuronale Regie- und Reparaturabnahme. |
+| V29 | 80 s Serienfolge aus neuem Browserauftrag mit synthetischem Vorarchiv, H.264/AAC und SRT | Lokaler Storyboard-Modus. Kein vollständiger neuronaler Produktionsnachweis. |
+| V30 | PWA-Registrierung, Download und bytegleiche lokale Wiederherstellung | Safari, iOS-Teilen, physische Wiedergabe und Speicherverdrängung auf dem Gerät offen. |
+
+**Keine Produktionsfreigabe.** Vor dem Render-Ablauf am 20.12.2026 um 04:40:24 MEZ ist ein autorisierter vollständiger, privat verschlüsselter Sicherungsweg einschließlich der 33 RLS-geschützten Tabellen erforderlich. Der Neon-Operator kann PUBLIC CONNECT auf postgres und template1 nicht selbst entziehen. Betreiberklärung, minimal berechtigte Rolle, Prüfung der Zielzuordnung und getrennte Freigaben für Migration 13 und Preview-Umschaltung bleiben offen. Keine Live-Änderung, kein Push, keine Bereitstellung.

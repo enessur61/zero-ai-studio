@@ -1,5 +1,6 @@
 import { createLazyReadinessCheck } from '../core/lazyReadiness.ts';
 import { hasPositiveFilmInstruction } from './goalRouter.ts';
+import { ZeroGpuModelUseUnavailableError } from '../../../lib/zeroGpuDiagnostics.ts';
 import { ZERO_GPU_QUOTA_REQUIREMENTS } from '../../../lib/zeroGpuQuotaPolicy.ts';
 
 /** New-production metadata routing only. The existing execution adapters,
@@ -23,6 +24,7 @@ export function requiresFilmSpeech(prompt: string): boolean {
 export interface NewDirectorMediaIntent {
   strictClips: boolean;
   audioAnimationPossible: boolean;
+  requireAudioAnimation?: boolean;
   automaticVoice: boolean;
   /** Fresh explicit permission for ALL cast text (including narration) to
    * either of the two existing cloud speech services. Not saved role intent. */
@@ -68,9 +70,20 @@ export async function selectAutomaticCloudCast(probes: Pick<DirectorMediaProbes,
 export async function preflightNewDirectorMedia(intent: NewDirectorMediaIntent, probes: DirectorMediaProbes, signal?: AbortSignal): Promise<DirectorAutomaticVoice | undefined> {
   signal?.throwIfAborted();
   if (intent.strictClips) {
-    if (intent.audioAnimationPossible) {
+    if (intent.requireAudioAnimation) {
+      if (!intent.audioAnimationPossible) throw new Error('Lippenanimation benötigt freigegebene Bild- und Sprachreferenzen. Kein Auftrag gestartet.');
+      await probes.videoQuotaFloor('ltx25audio', signal);
+    } else if (intent.audioAnimationPossible) {
       const minimum = ZERO_GPU_QUOTA_REQUIREMENTS.ltx23 <= ZERO_GPU_QUOTA_REQUIREMENTS.ltx25audio ? 'ltx23' : 'ltx25audio';
-      await probes.videoQuotaFloor(minimum, signal);
+      try {
+        await probes.videoQuotaFloor(minimum, signal);
+      } catch (error) {
+        checkCancellation(error, signal);
+        // Eligibility is model-specific. Never substitute an uncertain quota
+        // or a provider failure. The saved plan still checks every required shot.
+        if (!(error instanceof ZeroGpuModelUseUnavailableError)) throw error;
+        await probes.videoQuotaFloor(minimum === 'ltx23' ? 'ltx25audio' : 'ltx23', signal);
+      }
     } else await probes.video(signal);
     signal?.throwIfAborted();
   }

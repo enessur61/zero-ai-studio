@@ -211,7 +211,7 @@ test('new-film Qwen and audio quota observations use read-only same-origin reque
   const audio=allowedQuota('ltx25audio',{requiredGpuSeconds:92});
   await assert.rejects(read('ltx25audio',{...audio,status:'blocked',reason:'insufficient_quota',remainingGpuSeconds:91}),
     error=>error instanceof ZeroGpuProductionPausedError && error.reason==='quota');
-  await assert.rejects(read('ltx25audio',{...audio,status:'unknown',reason:'credentials_missing',remainingGpuSeconds:null}),/nicht verifizierbar/);
+  await assert.rejects(read('ltx25audio',{...audio,status:'unknown',reason:'credentials_missing',remainingGpuSeconds:null}),/Hugging-Face-Zugang fehlt.*Kein Auftrag gestartet/);
   await assert.rejects(read('ltx25audio',audio,AbortSignal.abort()),{name:'AbortError'});
   assert.deepEqual(calls,['/api/zero-gpu/quota?model=qwen3tts','/api/zero-gpu/quota?model=ltx25audio','/api/zero-gpu/quota?model=ltx25audio']);
 });
@@ -368,4 +368,15 @@ test('every media upload needs current free quota and approval for that exact mo
     method:'GET',contentType:null,bodyBase64:null };
   assert.equal((await proxyZeroGpuProviderRequest(resume,provider,{ HF_TOKEN:'synthetic-token' })).status,200);
   assert.deepEqual(calls,['quota','quota','media','media']);
+});
+
+test('a positive status cannot override a contradictory billing or authorization reason', async () => {
+  for (const reason of ['credentials_missing','paid_account','paid_overquota','invalid_quota','future_status']) {
+    await assert.rejects(checkServerZeroGpuQuota('ltx23',provider,signal(),async()=>Response.json(allowedQuota('ltx23',{reason}))),/nicht verifizierbar/);
+  }
+  for(const [reason, message] of [['credentials_missing',/Zugang fehlt/],['credential_conflict',/widersprüchlich/],['provider_auth',/abgelehnt/]]) {
+    await assert.rejects(checkEarlyZeroGpuQuota('ltx23',undefined,async()=>Response.json(allowedQuota('ltx23',{
+      status:'unknown',reason,remainingGpuSeconds:null,accountType:'unknown',overquotaUsed:null,resetAt:null
+    }))),message);
+  }
 });

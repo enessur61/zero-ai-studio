@@ -7,6 +7,10 @@ export class ZeroGpuProductionPausedError extends Error {
 /** Public runtime/contract metadata rejected the adapter before any upload or job. */
 export class ZeroGpuContractUnavailableError extends Error {}
 
+/** A local policy rejection for this exact adapter, before any provider job.
+ * Distinct from quota, connectivity, timeouts and ambiguous submissions. */
+export class ZeroGpuModelUseUnavailableError extends ZeroGpuContractUnavailableError {}
+
 /** Only classified evidence may reach the UI; never relay raw provider data. */
 export function providerStreamFailure(payload: string, provider: ZeroGpuProviderLabel = 'ZeroGPU'): ZeroGpuProductionPausedError {
   let message: unknown;

@@ -1,7 +1,7 @@
 import type { DirectorRoleScope } from './directorRoleScope.ts';
 import type { DirectorClipScope } from './directorClipScope.ts';
 import { awaitProviderResponse, discardProviderResponse, readProviderMedia } from '../src/zero/core/providerStream.ts';
-import { ZeroGpuContractUnavailableError, ZeroGpuProductionPausedError, type ZeroGpuProviderLabel } from './zeroGpuDiagnostics.ts';
+import { ZeroGpuContractUnavailableError, ZeroGpuModelUseUnavailableError, ZeroGpuProductionPausedError, type ZeroGpuProviderLabel } from './zeroGpuDiagnostics.ts';
 import { zeroGpuQuotaRequirement, ZERO_GPU_PRE_SUBMISSION_REJECTION_HEADER, type ZeroGpuQuotaModel } from './zeroGpuQuotaPolicy.ts';
 
 // Public metadata and job acknowledgement bodies are not media. A malformed
@@ -218,13 +218,23 @@ export async function checkServerZeroGpuQuota(
     throw new Error(provider + ': ZeroGPU-Restkontingent ist nicht verifizierbar. Kein Auftrag gestartet.');
   }
   const snapshot = raw;
+  if (snapshot.status === 'unknown') {
+    // Surface configuration issues without exposing secrets or provider text.
+    if (snapshot.reason === 'credentials_missing') throw new Error(provider + ': Serverseitiger Hugging-Face-Zugang fehlt. Kein Auftrag gestartet.');
+    if (snapshot.reason === 'credential_conflict') throw new Error(provider + ': Serverseitige Hugging-Face-Zugänge sind widersprüchlich. Kein Auftrag gestartet.');
+    if (snapshot.reason === 'provider_auth') throw new Error(provider + ': Hugging Face hat den Zugang abgelehnt. Kein Auftrag gestartet.');
+  }
   if (snapshot.reason === 'usage_unconfirmed') {
-    throw new ZeroGpuProductionPausedError(provider + ': Kostenlose Nutzungsrechte für dieses Modell sind nicht bestätigt. Kein Auftrag gestartet.', 'unknown', false);
+    if (snapshot.status !== 'blocked' || snapshot.accountType !== 'unknown' || snapshot.remainingGpuSeconds !== null ||
+        snapshot.overquotaUsed !== null || snapshot.resetAt !== null) {
+      throw new Error(provider + ': Widersprüchliche Modellfreigabe. Kein Auftrag gestartet.');
+    }
+    throw new ZeroGpuModelUseUnavailableError(provider + ': Kostenlose Nutzungsrechte für dieses Modell sind nicht bestätigt. Kein Auftrag gestartet.');
   }
   if (snapshot.status === 'blocked') {
     throw new ZeroGpuProductionPausedError(provider + ': Konto oder Kontingent ist für eine garantiert kostenlose Ausführung nicht ausreichend. Kein Auftrag gestartet.', 'quota', false);
   }
-  if (snapshot.status !== 'available' || snapshot.accountType !== 'free' ||
+  if (snapshot.status !== 'available' || snapshot.reason !== 'available' || snapshot.accountType !== 'free' ||
       snapshot.overquotaUsed !== null && snapshot.overquotaUsed > 0 ||
       snapshot.remainingGpuSeconds === null || snapshot.remainingGpuSeconds < required) {
     throw new Error(provider + ': ZeroGPU-Restkontingent ist nicht verifizierbar. Kein Auftrag gestartet.');
