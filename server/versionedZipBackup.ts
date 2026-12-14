@@ -4,6 +4,7 @@ import path from 'node:path';
 import type { ZipBackupVersion } from '../src/types/zero.ts';
 import type { ZeroDatabase, SaveDbOptions } from './store.ts';
 import { MAX_ZIP_ARCHIVE_BYTES, type ZipExportResult } from './zipExporter.ts';
+import { appZipStateFiles, checkAppZipReadback } from './appZipState.ts';
 import { PersistentStateConflictError } from './persistence.ts';
 
 const ZIP_SIGNATURE_PREFIX = 'ZERO-APP-ZIP-V1:';
@@ -63,6 +64,7 @@ export interface VersionedZipBackupDependencies {
   buildFullProjectZip: (rootDir: string, extraFiles: Record<string, Buffer>) => Promise<ZipExportResult>;
   verifyZipBuffer: (buffer: Buffer) => {
     result: { valid: boolean; errors: string[]; missingCoreFiles: string[] };
+    extractedFiles: ReadonlyMap<string, Buffer>;
   };
   excludedSecrets: string[];
   isPersistent: () => boolean;
@@ -129,10 +131,8 @@ export function createVersionedZipBackupService(dependencies: VersionedZipBackup
     // A media read/size/revision failure must prevent publication, including
     // the mandatory safety backup before a destructive restore.
     const mediaFiles = await dependencies.getProjectVideoBackupFiles(current);
-    const zipRes = await dependencies.buildFullProjectZip(dependencies.rootDir(), {
-      ...mediaFiles,
-      'data/zero-studio-db.json': Buffer.from(JSON.stringify(backupSnapshot, null, 2), 'utf8'),
-    });
+    const stateFiles = appZipStateFiles(backupSnapshot);
+    const zipRes = await dependencies.buildFullProjectZip(dependencies.rootDir(), { ...mediaFiles, ...stateFiles });
     const verification = dependencies.verifyZipBuffer(zipRes.buffer);
     if (!verification.result.valid) {
       throw new Error(
@@ -142,6 +142,8 @@ export function createVersionedZipBackupService(dependencies: VersionedZipBackup
         ].join('; ')}`
       );
     }
+
+    checkAppZipReadback(stateFiles, verification.extractedFiles);
 
     const record: ZipBackupVersion = {
       id: `zip-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,

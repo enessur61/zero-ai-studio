@@ -21,6 +21,7 @@ try {
     'data/zero-studio-db.json': '{}',
     'src/main.tsx': 'export {};',
     'README.md': 'safe project file',
+    '.git': 'gitdir: /private/worktree/metadata',
     '.env': 'API_KEY=secret',
     '.env.example': 'API_KEY=',
     'id_rsa': 'PRIVATE KEY',
@@ -49,7 +50,7 @@ try {
   assert.ok(archive.files.includes('.env.example'));
   assert.ok(archive.files.includes('extra/normal.txt'));
   for (const forbidden of [
-    '.env', 'id_rsa', 'keys/server.pem', 'keys/server.key', 'certs/signing.p12',
+    '.git', '.env', 'id_rsa', 'keys/server.pem', 'keys/server.key', 'certs/signing.p12',
     '.ssh/id_ed25519', '.aws/credentials', '.npmrc', 'credentials.json',
     'zero-service-account.json', 'extra/private.pem', 'extra/credentials.json'
   ]) {

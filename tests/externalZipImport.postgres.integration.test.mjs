@@ -8,6 +8,7 @@ import { test } from 'node:test';
 import { Pool } from 'pg';
 import { createProjectVideoAssetStore } from '../server/projectVideoStore.ts';
 import { readBackupFile } from '../server/persistence.ts';
+import { readAppZipState } from '../server/appZipState.ts';
 import { signAppZip } from '../server/versionedZipBackup.ts';
 import { buildFullProjectZip, verifyZipBuffer } from '../server/zipExporter.ts';
 
@@ -145,6 +146,56 @@ test('external App-ZIP through the production HTTP server and PostgreSQL', { tim
     const safety = verifyZipBuffer(await readBackupFile(safetyBackup.id, undefined, pool));
     assert.ok(safety.result.valid);
     assert.deepEqual(safety.extractedFiles.get(`media/project-videos/${newer.id}.mp4`), newBytes);
+
+    // One 24-second stereo PCM recording reused by many snapshots exceeds the
+    // old 32 MiB JSON entry even though the actual audio fits easily.
+    const pcm = Buffer.alloc(44 + 24 * 24_000 * 4, 17);
+    pcm.write('RIFF', 0); pcm.writeUInt32LE(pcm.length - 8, 4); pcm.write('WAVEfmt ', 8);
+    pcm.writeUInt32LE(16, 16); pcm.writeUInt16LE(1, 20); pcm.writeUInt16LE(2, 22);
+    pcm.writeUInt32LE(24_000, 24); pcm.writeUInt32LE(96_000, 28); pcm.writeUInt16LE(4, 32);
+    pcm.writeUInt16LE(16, 34); pcm.write('data', 36); pcm.writeUInt32LE(pcm.length - 44, 40);
+    const music = { id: 'music-import', type: 'music', title: 'Filmmusik', modelId: 'local',
+      createdAt: new Date().toISOString(), url: 'data:audio/wav;base64,' + pcm.toString('base64') };
+    const previous = restored.payload.projects.find(p => p.id === project.id);
+    previous.assets = [music];
+    previous.snapshots = Array.from({ length: 11 }, (_, i) => ({
+      id: 's-' + i, version: i + 1, createdAt: music.createdAt, state: { scenes: previous.scenes, assets: [music] },
+    }));
+    assert.ok(Buffer.byteLength(JSON.stringify(restored.payload)) > 32 * 1024 * 1024);
+    await pool.query('UPDATE zero_app_state SET revision = revision + 1, payload = $1::jsonb', [JSON.stringify(restored.payload)]);
+    const listed = await read(await request('system/export-manifest'));
+    assert.equal(listed.verified, true);
+    assert.ok(!listed.files.includes('.git'));
+    const large = await request('system/export-zip');
+    assert.equal(large.status, 200);
+    const bytes = Buffer.from(await large.arrayBuffer());
+    const files = verifyZipBuffer(bytes).extractedFiles;
+    const entries = [...files.keys()].filter(name => name.startsWith('media/zero-inline/'));
+    assert.equal(entries.length, 1);
+    assert.equal(files.get(entries[0]).toString(), music.url);
+    const corrupted = Object.fromEntries(files);
+    corrupted[entries[0]] = Buffer.from(music.url.slice(0, -4) + 'AAAA');
+    const invalid = signAppZip(await buildFullProjectZip(process.cwd(), corrupted), key, principalHash).buffer;
+    const revision = async () => (await pool.query('SELECT revision FROM zero_app_state')).rows[0].revision;
+    const before = await revision();
+    await read(await upload('preview', invalid), 400);
+    assert.equal(await revision(), before);
+    assert.equal((await pool.query('SELECT count(*) FROM zero_backup_files')).rows[0].count, '1');
+    await pool.query(`UPDATE zero_app_state SET revision = revision + 1,
+      payload = jsonb_set(payload, '{projects,0,title}', '"Safety copy"')`);
+    const validated = await read(await upload('preview', bytes));
+    const completed = await read(await upload('restore', bytes, { 'x-zero-zip-confirmation': validated.confirmation }));
+    const saved = verifyZipBuffer(await readBackupFile(completed.safetyBackup.id, undefined, pool));
+    assert.ok(saved.result.valid);
+    const recovered = readAppZipState(saved.extractedFiles);
+    assert.equal(recovered.projects[0].title, 'Safety copy');
+    assert.equal(recovered.projects.find(p => p.id === project.id).snapshots.at(-1).state.assets[0].url, music.url);
+    assert.equal((await pool.query("SELECT payload #>> '{projects,0,title}' AS title FROM zero_app_state")).rows[0].title,
+      restored.payload.projects[0].title);
+    const recoveredProject = (await snapshot()).payload.projects.find(p => p.id === project.id);
+    assert.equal(recoveredProject.assets[0].url, music.url);
+    assert.ok(recoveredProject.snapshots.length === 11 && recoveredProject.snapshots.every(item => item.state.assets[0].url === music.url));
+    assert.deepEqual((await videos.get(original.id, project.id, principalHash)).payload, oldBytes);
   } finally {
     child.kill('SIGTERM');
     await stopped;

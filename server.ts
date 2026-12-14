@@ -142,6 +142,7 @@ import { isValidWanJobId, loadWanJobList, normalizeWanJobStatus } from './server
 import { streamWanVideoResponse } from './server/wanVideoStream.ts';
 import { ensureWanJobReservationSchemaWithPool, linkWanJobReservationWithPool, settleWanJobReservationWithPool } from './server/wanResourceReservation.ts';
 
+import { appZipStateFiles, checkAppZipReadback } from './server/appZipState.ts';
 import { applyManualFreeQuotaReset } from './server/manualQuotaReset.ts';
 import {
   MAX_ZIP_ARCHIVE_BYTES,
@@ -889,11 +890,10 @@ app.get('/api/system/export-manifest', zipOperationGate.middleware, asyncRoute(a
   try {
     const db = await loadDb();
     const mediaFiles = await getProjectVideoBackupFiles(db);
-    const result = await buildAppBackupZip(process.cwd(), {
-      'data/zero-studio-db.json': Buffer.from(JSON.stringify(db, null, 2), 'utf8'),
-      ...mediaFiles,
-    });
+    const stateFiles = appZipStateFiles(db);
+    const result = await buildAppBackupZip(process.cwd(), { ...mediaFiles, ...stateFiles });
     const verification = verifyZipBuffer(result.buffer);
+    if (verification.result.valid) checkAppZipReadback(stateFiles, verification.extractedFiles);
     res.json({
       filename: 'ZERO_AI_STUDIO_FULL_PROJECT.zip',
       fileCount: result.fileCount,
@@ -911,11 +911,10 @@ app.get('/api/system/export-zip', zipOperationGate.middleware, asyncRoute(async 
   try {
     const db = await loadDb();
     const mediaFiles = await getProjectVideoBackupFiles(db);
-    const result = await buildAppBackupZip(process.cwd(), {
-      'data/zero-studio-db.json': Buffer.from(JSON.stringify(db, null, 2), 'utf8'),
-      ...mediaFiles,
-    });
+    const stateFiles = appZipStateFiles(db);
+    const result = await buildAppBackupZip(process.cwd(), { ...mediaFiles, ...stateFiles });
     const verification = verifyZipBuffer(result.buffer);
+    if (verification.result.valid) checkAppZipReadback(stateFiles, verification.extractedFiles);
     if (!verification.result.valid) {
       return res.status(500).json({
         error: `ZIP-Integritätsprüfung fehlgeschlagen: ${verification.result.errors.join('; ')}`,

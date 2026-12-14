@@ -5,7 +5,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { inflateSync } from 'node:zlib';
-import { createVersionedZipBackupService } from '../server/versionedZipBackup.ts';
+import { appZipStateFiles, readAppZipState } from '../server/appZipState.ts';
+import { createVersionedZipBackupService, signAppZip } from '../server/versionedZipBackup.ts';
 import { createVerifiedZipRestoreService, validateProjectVideoBackup } from '../server/verifiedZipRestore.ts';
 import { assertRestorableDatabase } from '../server/store.ts';
 import { createPostgresStateStore, PersistentStateConflictError } from '../server/persistence.ts';
@@ -127,7 +128,9 @@ async function fixture(t) {
     rememberBackupRevision: (record, revision) => backupRevisions.set(record, revision),
   };
   const backup = createVersionedZipBackupService(dependencies);
+  const signingKey = 'synthetic-zip-key-for-this-test-only';
   const restore = createVerifiedZipRestoreService({
+    external: { getContext: () => ({ key: signingKey, ownerId: 'admin:primary', principalHash }), getDbRevision: dependencies.getDbRevision },
     getZipBackupFilePath: async id => {
       state.readZipIds.push(id);
       const record = state.db.backupConfig.zipBackups.find(item => item.id === id);
@@ -143,7 +146,7 @@ async function fixture(t) {
     getZipBackupRevision: record => { assert.ok(backupRevisions.has(record)); return backupRevisions.get(record); },
     saveDb, enrichModelMetadata: model => model, getRestorePrincipalHash: () => principalHash,
   });
-  return { root, state, revisions, backup, restore };
+  return { root, state, revisions, backup, restore, signingKey };
 }
 
 for (const trigger of ['manual', 'auto', 'pre_restore']) {
@@ -452,4 +455,87 @@ test('shared media validation distinguishes a legacy absent manifest from an exp
   const stray = [`media/project-videos/${firstId}.mp4`, video];
   assert.throws(() => validateProjectVideoBackup(db, new Map([stray])), /ohne Manifest/u);
   assert.throws(() => validateProjectVideoBackup(db, new Map([...Object.entries(mediaFiles([])), stray])), /zusätzliche Projektvideodateien/u);
+});
+
+test('external app import checks non-project owners on both sides before any safety write', async t => {
+  const f = await fixture(t);
+  const external = async db => signAppZip(await buildFullProjectZip(f.root,
+    { ...appZipStateFiles(db), ...mediaFiles([clip()]) }), f.signingKey, principalHash).buffer;
+  const mine = await external(makeDb());
+  const foreign = { id: 'foreign-item', ownerId: 'user:2927a990-2047-4690-8896-3a95300c99c5' };
+  const confirmation = (await f.restore.previewExternal(mine)).confirmation;
+  for (const put of [
+    db => db.characters.push(foreign),
+    db => db.memories.push(foreign),
+    db => db.chatHistory.push(foreign),
+    db => db.automationRuns.push({ execution: foreign }),
+    db => { db.continuity = { series: [{ ...foreign, projectIds: [] }] }; },
+  ]) {
+    const incoming = makeDb();
+    put(incoming);
+    await assert.rejects(f.restore.previewExternal(await external(incoming)), /fremde/);
+    const current = f.state.db;
+    const target = makeDb();
+    put(target);
+    f.state.db = target;
+    f.revisions.set(target, f.state.revision);
+    await assert.rejects(f.restore.previewExternal(mine), /anderer Benutzer/);
+    await assert.rejects(f.restore.restoreExternal(mine, confirmation), /anderer Benutzer/);
+    f.state.db = current;
+    assert.equal(f.state.writes.length, 0);
+  }
+  const legacy = makeDb();
+  legacy.characters.push({ id: 'unowned-character' });
+  assert.equal((await f.restore.previewExternal(await external(legacy))).projects, 1);
+});
+
+test('large scene and snapshot media share one exact ZIP entry with bounded, typed readback', () => {
+  const db = makeDb('Die Küste 🌊');
+  const audio = 'data:audio/wav;base64,' + Buffer.alloc(3 * 1024 * 1024, 17).toString('base64');
+  const image = 'data:image/png;base64,' + Buffer.alloc(2048, 41).toString('base64');
+  const project = db.projects[0];
+  project.assets.push({ type: 'music', url: audio });
+  project.scenes[0].audioDataUrl = audio;
+  project.scenes[0].imageUrl = image;
+  project.snapshots = Array.from({ length: 7 }, () => ({ state: { scenes: project.scenes } }));
+  db.characters.push({ id: 'hero', referenceImageUrl: image });
+  const files = new Map(Object.entries(appZipStateFiles(db)));
+  const statePath = 'data/zero-studio-db.json';
+  assert.equal(files.size, 3);
+  assert.ok(files.get(statePath).length < 16_384);
+  assert.deepEqual(readAppZipState(files), db);
+  assert.equal(project.assets[0].url, audio, 'the source stays untouched');
+  const original = JSON.parse(files.get(statePath));
+  const mediaPath = 'media/zero-inline/' + original.state.projects[0].assets[0].url.zeroInlineMediaSha256 + '.txt';
+  const corrupt = new Map(files);
+  corrupt.set(mediaPath, Buffer.from(audio.slice(0, -4) + 'AAAA'));
+  assert.throws(() => readAppZipState(corrupt), /Medium/);
+  corrupt.delete(mediaPath);
+  assert.throws(() => readAppZipState(corrupt), /Medium/);
+  const extra = new Map(files);
+  extra.set('media/zero-inline/orphan.txt', Buffer.from('unused'));
+  assert.throws(() => readAppZipState(extra), /Medienbestand/);
+  const modified = (edit) => {
+    const changed = structuredClone(original);
+    edit(changed, changed.state.projects[0]);
+    return new Map(files).set(statePath, Buffer.from(JSON.stringify(changed)));
+  };
+  for (const edit of [
+    m => { m.zeroAppState = 'unknown'; },
+    m => { m.sha256 = '0'.repeat(64); },
+    m => { m.bytes = 128 * 1024 * 1024 + 1; },
+    (_, p) => { p.scenes[0].audioDataUrl = p.scenes[0].imageUrl; },
+    (_, p) => { p.title = p.scenes[0].imageUrl; },
+    (_, p) => { p.assets[0].url.extra = true; },
+    (_, p) => { p.assets[0].url.zeroInlineMediaSha256 = '../outside'; },
+    (_, p) => { p.snapshots.push(...Array(100).fill(p.snapshots[0])); },
+  ]) assert.throws(() => readAppZipState(modified(edit)), /ZIP|Manifest/);
+  const expanded = new Map(files);
+  const shared = files.get(mediaPath);
+  for (let i = 0; i < 24; i++) expanded.set('other-' + i, shared);
+  assert.throws(() => readAppZipState(expanded), /Gesamtlimit/);
+  const orphan = new Map([[statePath, Buffer.from(JSON.stringify(original.state))]]);
+  assert.throws(() => readAppZipState(orphan), /Manifest/);
+  assert.throws(() => appZipStateFiles({ ...makeDb(), zeroInlineMediaSha256: 'ambiguous' }), /Reserviert/);
+  assert.throws(() => appZipStateFiles(makeDb('x'.repeat(32 * 1024 * 1024))), /Größenlimit/);
 });

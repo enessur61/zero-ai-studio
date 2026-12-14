@@ -7,6 +7,7 @@ import type { ZeroDatabase } from './store.ts';
 import {
   PersistentStateConflictError, type ProjectVideoBackupEntry, type ProjectVideoRestoreOptions, type RestoredProjectVideo,
 } from './persistence.ts';
+import { readAppZipState } from './appZipState.ts';
 import { hasValidAppZipSignature } from './versionedZipBackup.ts';
 
 type VerifiedZip = {
@@ -121,6 +122,17 @@ export function validateProjectVideoBackup(
   return assets;
 }
 
+// A full external snapshot replaces all of these records, including those
+// without a project link. Preserve legacy unowned library entries as unowned.
+function hasForeignContent(db: ZeroDatabase, ownerId: string): boolean {
+  const foreign = (value: { ownerId?: string }) => !value || typeof value !== 'object' ||
+    Array.isArray(value) || (Object.hasOwn(value, 'ownerId') && value.ownerId !== ownerId);
+  return db.projects.some(project => project.ownerId !== ownerId) ||
+    db.characters.some(foreign) || db.memories.some(foreign) || db.chatHistory.some(foreign) ||
+    db.automationRuns.some(run => !run || (run.execution !== undefined && run.execution?.ownerId !== ownerId)) ||
+    Boolean(db.continuity?.series.some(foreign));
+}
+
 /**
  * The production ZIP restore orchestration with explicit persistence boundaries.
  * This keeps archive verification, safety-backup ordering and revision fencing
@@ -136,14 +148,9 @@ export function createVerifiedZipRestoreService(dependencies: VerifiedZipRestore
       );
     }
 
-    const dbEntry = verification.extractedFiles.get('data/zero-studio-db.json');
-    if (!dbEntry) {
-      throw new Error('Wiederherstellung abgebrochen — data/zero-studio-db.json fehlt im ZIP.');
-    }
-
     let parsedRestoredDb: ZeroDatabase;
     try {
-      const parsed: unknown = JSON.parse(dbEntry.toString('utf8'));
+      const parsed = readAppZipState(verification.extractedFiles);
       dependencies.assertRestorableDatabase(parsed);
       migrateProjectOwnership(parsed.projects);
       parsed.continuity = validateContinuityState(parsed.continuity ?? emptyContinuityState());
@@ -199,9 +206,7 @@ export function createVerifiedZipRestoreService(dependencies: VerifiedZipRestore
         if (!safetyVerification.result.valid) {
           throw new Error(`Sicherheits-ZIP beschädigt oder unvollständig: ${safetyVerification.result.errors.join('; ')}`);
         }
-        const safetyDbEntry = safetyVerification.extractedFiles.get('data/zero-studio-db.json');
-        if (!safetyDbEntry) throw new Error('data/zero-studio-db.json fehlt im Sicherheits-ZIP.');
-        const safetyDb: unknown = JSON.parse(safetyDbEntry.toString('utf8'));
+        const safetyDb = readAppZipState(safetyVerification.extractedFiles);
         dependencies.assertRestorableDatabase(safetyDb);
         migrateProjectOwnership(safetyDb.projects);
         safetyDb.continuity = validateContinuityState(safetyDb.continuity ?? emptyContinuityState());
@@ -285,17 +290,17 @@ export function createVerifiedZipRestoreService(dependencies: VerifiedZipRestore
       throw new Error('Das ZIP enthält keine gültige App-Version.');
     }
     const projects = archive.parsedRestoredDb.projects;
-    if (projects.some(project => project.ownerId !== context.ownerId) ||
+    if (hasForeignContent(archive.parsedRestoredDb, context.ownerId) ||
         new Set(projects.map(project => project.id)).size !== projects.length) {
-      throw new Error('Das ZIP enthält fremde oder doppelte Projekte.');
+      throw new Error('Das ZIP enthält fremde Inhalte oder doppelte Projekte.');
     }
     return { archive, version, projects: projects.length };
   }
 
   async function readExternalTarget(context: ReturnType<typeof externalContext>) {
     const db = await dependencies.loadDb();
-    if (db.projects.some(project => project.ownerId !== context.ownerId)) {
-      throw new Error('Der Zielbestand enthält Projekte anderer Benutzer. Ein vollständiger App-Import ist hier gesperrt.');
+    if (hasForeignContent(db, context.ownerId)) {
+      throw new Error('Der Zielbestand enthält Inhalte anderer Benutzer. Ein vollständiger App-Import ist hier gesperrt.');
     }
     return context.getDbRevision(db);
   }

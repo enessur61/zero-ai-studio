@@ -804,6 +804,8 @@
         "server/persistence.ts",
         "server/persistenceErrors.ts",
         "server/versionedZipBackup.ts",
+        "server/appZipState.ts",
+        "server/zipExporter.ts",
         "components/SettingsView.tsx",
         "tests/externalZipImport.postgres.integration.test.mjs",
         "server/verifiedZipRestore.ts",

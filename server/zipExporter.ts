@@ -43,7 +43,7 @@ function isSensitiveFile(relPath: string): boolean {
   const normalized = relPath.replace(/\\/g, '/');
   const segments = normalized.split('/');
   const base = path.basename(normalized).toLowerCase();
-  if (segments.some((segment) => ['.ssh', '.aws', '.azure', '.kube', '.gnupg', '.secrets'].includes(segment.toLowerCase()))) return true;
+  if (segments.some((segment) => ['.git', '.ssh', '.aws', '.azure', '.kube', '.gnupg', '.secrets'].includes(segment.toLowerCase()))) return true;
   if (base.startsWith('.env') && base !== '.env.example') return true;
   if (['.npmrc', '.netrc', '.pypirc', 'credentials.json'].includes(base)) return true;
   if (/^(id_rsa|id_ed25519|id_ecdsa|id_dsa)(?:\..*)?$/.test(base)) return true;
