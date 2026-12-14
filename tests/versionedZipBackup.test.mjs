@@ -130,7 +130,7 @@ async function fixture(t) {
   const backup = createVersionedZipBackupService(dependencies);
   const signingKey = 'synthetic-zip-key-for-this-test-only';
   const restore = createVerifiedZipRestoreService({
-    external: { getContext: () => ({ key: signingKey, ownerId: 'admin:primary', principalHash }), getDbRevision: dependencies.getDbRevision },
+    external: { getContext: () => ({ key: signingKey, ownerId: 'admin:primary', principalHash: state.signer ?? principalHash, mediaPrincipalHash: state.mediaOwner }), getDbRevision: dependencies.getDbRevision },
     getZipBackupFilePath: async id => {
       state.readZipIds.push(id);
       const record = state.db.backupConfig.zipBackups.find(item => item.id === id);
@@ -538,4 +538,22 @@ test('large scene and snapshot media share one exact ZIP entry with bounded, typ
   assert.throws(() => readAppZipState(orphan), /Manifest/);
   assert.throws(() => appZipStateFiles({ ...makeDb(), zeroInlineMediaSha256: 'ambiguous' }), /Reserviert/);
   assert.throws(() => appZipStateFiles(makeDb('x'.repeat(32 * 1024 * 1024))), /Größenlimit/);
+});
+
+test('a signed admin ZIP retains its signing identity across a verified media binding, with fresh confirmation', async t => {
+  const f = await fixture(t);
+  const signer = 'b'.repeat(64);
+  f.state.signer = signer;
+  const archive = signAppZip(await buildFullProjectZip(f.root,
+    { ...appZipStateFiles(makeDb()), ...mediaFiles([clip()]) }), f.signingKey, signer).buffer;
+  await assert.rejects(f.restore.previewExternal(archive), /Projektvideo-Manifest/);
+  f.state.mediaOwner = principalHash;
+  const preview = await f.restore.previewExternal(archive);
+  f.state.mediaOwner = 'c'.repeat(64);
+  await assert.rejects(f.restore.restoreExternal(archive, preview.confirmation), /Bestätigung/);
+  assert.equal(f.state.writes.length,0);
+  f.state.mediaOwner = principalHash;
+  const result = await f.restore.restoreExternal(archive, preview.confirmation);
+  assert.equal(result.safetyBackup.verified, true);
+  assert.equal(f.state.writes.at(-1).options.projectVideoRestore.principalHash, principalHash);
 });

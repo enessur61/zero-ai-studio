@@ -1,4 +1,4 @@
-import { usesRestrictedDatabaseRuntime } from './restrictedDatabaseRuntime.ts';
+import { restrictedConnectionGuard, usesRestrictedDatabaseRuntime } from './restrictedDatabaseRuntime.ts';
 import { createHash } from 'node:crypto';
 import { Pool } from 'pg';
 import { PersistentStateConflictError } from './persistenceErrors.ts';
@@ -297,13 +297,12 @@ export function createPostgresStateStore(database: Pool) {
         }
       }
 
-      // The archive bytes and the JSONB metadata/revision commit together.
+      // An existing backup ID must never be overwritten. A duplicate aborts
+      // the same transaction as the JSONB metadata/revision change.
       if (backupFile) {
         await client.query(
           `INSERT INTO zero_backup_files (id, filename, content_type, payload)
-           VALUES ($1, $2, $3, $4)
-           ON CONFLICT (id) DO UPDATE SET filename = EXCLUDED.filename,
-             content_type = EXCLUDED.content_type, payload = EXCLUDED.payload`,
+           VALUES ($1, $2, $3, $4)`,
           [backupFile.id, backupFile.filename, backupFile.contentType, backupFile.payload]
         );
       }
@@ -482,6 +481,7 @@ export function getPostgresPool(): Pool {
       connectionTimeoutMillis: 8_000,
       statement_timeout: 15_000,
       application_name: 'zero-ai-studio',
+      onConnect: restrictedConnectionGuard(process.env),
     });
     pool.on('error', (error) => {
       console.error('[ZERO PostgreSQL] Unerwarteter Pool-Fehler:', error.message);
@@ -631,9 +631,7 @@ export async function writeBackupFile(
   await ensurePostgresSchema();
   await getPostgresPool().query(
     `INSERT INTO zero_backup_files (id, filename, content_type, payload)
-     VALUES ($1, $2, $3, $4)
-     ON CONFLICT (id) DO UPDATE SET filename = EXCLUDED.filename,
-       content_type = EXCLUDED.content_type, payload = EXCLUDED.payload`,
+     VALUES ($1, $2, $3, $4)`,
     [id, filename, contentType, payload]
   );
 }

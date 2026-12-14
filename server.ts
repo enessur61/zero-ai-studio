@@ -80,7 +80,7 @@ import { isCurrentKnowledgeReport, knowledgeVersion, knowledgeView, ownsKnowledg
 import { ensureProjectDeletionIdempotencySchema, isProjectDeletionIdempotentRetry, recordProjectDeletionIdempotency } from './server/projectDeletionIdempotency.ts';
 import { isPiperWorkerHealthPayload, isPiperWorkerReplayHealthPayload, isPiperWorkerCacheOnlyHealthPayload, isPiperWorkerReadyWithoutDownload } from './server/piperWorkerHealth.ts';
 import { postPiperWorkerTts } from './server/piperWorkerClient.ts';
-import { createPiperTtsHandler, type PiperCachedResult } from './server/piperTtsHandler.ts';
+import { createPiperTtsHandler, insertPiperCachedResult, type PiperCachedResult } from './server/piperTtsHandler.ts';
 import { createZeroIdempotencyKey, createZeroPrincipalHash, requireZeroPrincipal, runWithZeroPrincipal } from './server/zeroPrincipalContext.ts';
 import { ZERO_ADMIN_PRINCIPAL, createProjectOwnershipMiddleware, getZeroPrincipal, resolveOwnedProject } from './server/projectIdentity.ts';
 import { characterUsedByAnyProject, charactersToRemoveWithProject, removeDeletedCharacterMemories } from './lib/projectCharacterCleanup.ts';
@@ -114,6 +114,7 @@ import {
   deleteUnprotectedZipBackup,
   DEVELOPMENT_ROADMAP,
   getProjectVideoBackupFiles,
+  getProjectVideoPrincipalHash,
   getZipBackupFilePath,
   IST_ZUSTAND_REPORT,
   inspectZipBackupConsistency,
@@ -176,7 +177,7 @@ async function withZeroProjectLifecycleLock<T>(projectId: string, callback: () =
     await client.query('BEGIN');
     await client.query(
       'SELECT pg_advisory_xact_lock(hashtext($1))',
-      [`zero-project-lifecycle:${createZeroPrincipalHash()}:${projectId}`],
+      [`zero-project-lifecycle:${getProjectVideoPrincipalHash()}:${projectId}`],
     );
     const result = await callback();
     await client.query('COMMIT');
@@ -440,7 +441,7 @@ app.post('/api/zero-gpu/provider', asyncRoute(async (req, res) => {
       const clipPorts = {
         load: loadDb, save: saveDb, isConflict: (error: unknown) => error instanceof PersistentStateConflictError,
         now: () => new Date().toISOString(),
-        archiveExists: async (id: string, projectId: string, sceneId?: string) => (await getProjectVideoAssetStore().list(projectId, createZeroPrincipalHash())).some(asset => asset.id === id || (sceneId !== undefined && asset.sceneId === sceneId)),
+        archiveExists: async (id: string, projectId: string, sceneId?: string) => (await getProjectVideoAssetStore().list(projectId, getProjectVideoPrincipalHash())).some(asset => asset.id === id || (sceneId !== undefined && asset.sceneId === sceneId)),
         invoke: () => proxyZeroGpuProviderRequest(input, fetch, process.env, controller.signal),
       };
       let targetPath: string;
@@ -2147,24 +2148,8 @@ async function getPiperCachedResult(principalId: string, reservationId: string):
 }
 
 async function savePiperCachedResult(principalId: string, reservationId: string, payload: PiperCachedResult): Promise<void> {
-  const serialized = JSON.stringify(payload);
-  if (Buffer.byteLength(serialized, 'utf8') > 28 * 1024 * 1024) {
-    throw new Error('Piper-Ergebnis überschreitet das sichere Wiederherstellungslimit.');
-  }
-  const pool = getPostgresPool();
   await ensurePiperResultSchema();
-  const saved = await pool.query(
-    `INSERT INTO zero_piper_tts_results (reservation_id, principal_id, payload, expires_at)
-     VALUES ($1, $2, $3::jsonb, NOW() + INTERVAL '24 hours')
-     ON CONFLICT (reservation_id) DO UPDATE
-       SET payload = EXCLUDED.payload, expires_at = EXCLUDED.expires_at
-       WHERE zero_piper_tts_results.principal_id = EXCLUDED.principal_id
-     RETURNING reservation_id`,
-    [reservationId, principalId, serialized],
-  );
-  if (saved.rowCount !== 1) {
-    throw new Error('Piper-Ergebnis konnte nicht eindeutig dem authentifizierten Auftrag zugeordnet werden.');
-  }
+  await insertPiperCachedResult(getPostgresPool(), principalId, reservationId, payload);
 }
 
 app.post('/api/audio/tts/piper', createPiperTtsHandler({
@@ -3508,7 +3493,7 @@ app.post('/api/projects/:id/scenes/:sceneId/image', asyncRoute(async (req, res) 
       }), imageReady: () => false, generate: async () => { throw new Error('Unzulaessiger Bildauftrag.'); },
     });
     if (structureWarnings.length) throw new Error(structureWarnings.join(' '));
-    if ((await getProjectVideoAssetStore().list(project.id, createZeroPrincipalHash())).length) {
+    if ((await getProjectVideoAssetStore().list(project.id, getProjectVideoPrincipalHash())).length) {
       throw new Error('Bereits gestarteter Videoschnitt bleibt unveraendert. Keine neuen Bildreferenzen.');
     }
     const prompt = scene.imagePrompt.trim();
@@ -3775,7 +3760,7 @@ app.get('/api/projects/:id/scenes/:sceneId/video', asyncRoute(async (req, res) =
     return res.status(404).json({ error: 'Szene nicht gefunden.' });
   }
   const asset = await getProjectVideoAssetStore().openReadLatestForScene(
-    req.params.id, req.params.sceneId, createZeroPrincipalHash()
+    req.params.id, req.params.sceneId, getProjectVideoPrincipalHash()
   );
   if (!asset) return res.status(404).json({ error: 'Für diese Szene ist kein gespeicherter Videoclip vorhanden.' });
   return sendProjectVideoStream(req, res, asset);
@@ -3815,9 +3800,9 @@ app.post('/api/projects/:id/scenes/:sceneId/clip-job/archive', asyncRoute(async 
       readArchive: async (id, projectId) => {
         const store = getProjectVideoAssetStore();
         // Bound memory before reading the existing binary archive.
-        const matches = (await store.list(projectId, createZeroPrincipalHash())).filter(asset => asset.id === id);
+        const matches = (await store.list(projectId, getProjectVideoPrincipalHash())).filter(asset => asset.id === id);
         if (matches.length !== 1 || matches[0].sizeBytes > 20 * 1024 * 1024) return null;
-        return store.get(id, projectId, createZeroPrincipalHash());
+        return store.get(id, projectId, getProjectVideoPrincipalHash());
       },
     }));
   } catch (error) {
@@ -3836,7 +3821,7 @@ app.get('/api/projects/:id/videos', asyncRoute(async (req, res) => {
   // Use the existing authenticated archive response instead of downloading all
   // project media for every new clip. This is an observed revision, not a lock.
   const projectRevision = { id: project.id, ownerId: project.ownerId, version: project.version, updatedAt: project.updatedAt };
-  const assets = await getProjectVideoAssetStore().list(req.params.id, createZeroPrincipalHash());
+  const assets = await getProjectVideoAssetStore().list(req.params.id, getProjectVideoPrincipalHash());
   return res.json({ assets, projectRevision, retention: 'manual-delete', maxClipBytes: MAX_PROJECT_VIDEO_BYTES, maxProjectBytes: MAX_PROJECT_VIDEO_STORAGE_BYTES, maxProjectClips: MAX_PROJECT_VIDEO_COUNT });
 }));
 
@@ -3847,7 +3832,7 @@ app.get('/api/projects/:id/videos/:assetId', asyncRoute(async (req, res) => {
     return res.status(404).json({ error: 'Projekt nicht gefunden.' });
   }
   const asset = await getProjectVideoAssetStore().openRead(
-    req.params.assetId, req.params.id, createZeroPrincipalHash()
+    req.params.assetId, req.params.id, getProjectVideoPrincipalHash()
   );
   if (!asset) return res.status(404).json({ error: 'Clip nicht gefunden oder Aufbewahrungsfrist abgelaufen.' });
   return sendProjectVideoStream(req, res, asset, req.query.download === '1');
@@ -3860,7 +3845,7 @@ app.delete('/api/projects/:id/videos/:assetId', asyncRoute(async (req, res) => {
     return res.status(404).json({ error: 'Projekt nicht gefunden.' });
   }
   const deleted = await getProjectVideoAssetStore().remove(
-    req.params.assetId, req.params.id, createZeroPrincipalHash()
+    req.params.assetId, req.params.id, getProjectVideoPrincipalHash()
   );
   if (!deleted) return res.status(404).json({ error: 'Clip nicht gefunden.' });
   return res.json({ ok: true });
@@ -3905,7 +3890,7 @@ app.put(
       const asset = await getProjectVideoAssetStore().put({
         projectId: req.params.id,
         sceneId: req.params.sceneId,
-        principalHash: createZeroPrincipalHash(),
+        principalHash: getProjectVideoPrincipalHash(),
         jobId,
         productionSignature,
         repairSha256,
@@ -4076,7 +4061,7 @@ app.delete('/api/projects/:id', asyncRoute(async (req, res) => {
     await saveDb(db);
   }
   // Retry-safe cleanup spans both PostgreSQL project clips and the durable GPU worker.
-  await getProjectVideoAssetStore().removeProject(req.params.id, createZeroPrincipalHash());
+  await getProjectVideoAssetStore().removeProject(req.params.id, getProjectVideoPrincipalHash());
   const worker = getWanWorkerConfig();
   let workerCleanup: { deleted?: number; pending?: number } = {};
   if (worker) {

@@ -69,6 +69,10 @@ SELECT current_database() AS database, session_user AS reader, current_setting('
   (SELECT count(*) = 33 AND bool_and(c.relrowsecurity AND c.relforcerowsecurity)
     FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
     WHERE n.nspname = 'zero_trust' AND c.relkind IN ('r','p')) AS existing_trust_rls_forced,
+  -- A switch must not hide clips written using the historical worker identity.
+  (SELECT count(*) FROM public.zero_project_video_assets
+    WHERE principal_hash = encode(sha256(convert_to('zero-admin','UTF8')), 'hex')) AS legacy_admin_media,
+  NOT row_security_active('public.zero_project_video_assets') AS media_count_unfiltered,
   (SELECT revision FROM public.zero_app_state WHERE id = 'primary') AS active_revision,
   (SELECT jsonb_array_length(payload->'projects') FROM public.zero_app_state WHERE id = 'primary') AS active_projects,
   (SELECT jsonb_array_length(payload->'characters') FROM public.zero_app_state WHERE id = 'primary') AS active_characters;

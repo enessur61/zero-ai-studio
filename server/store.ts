@@ -1,7 +1,8 @@
 import { isDeepStrictEqual } from 'node:util';
 import { migrateLegacyStaticAssetPaths } from './staticAssetPaths.ts';
 import { ZERO_ADMIN_PRINCIPAL_ID, migrateProjectOwnership } from './projectIdentity.ts';
-import { createZeroPrincipalHash } from './zeroPrincipalContext.ts';
+import { usesRestrictedDatabaseRuntime } from './restrictedDatabaseRuntime.ts';
+import { createZeroPrincipalHash, projectVideoPrincipalHash } from './zeroPrincipalContext.ts';
 import { emptyContinuityState, type ContinuityState } from '../src/types/continuity.ts';
 import { validateContinuityState } from './continuity.ts';
 import fs from 'node:fs/promises';
@@ -860,12 +861,16 @@ export async function restoreSystemBackup(backupId: string): Promise<ZeroDatabas
   return restored;
 }
 
+export function getProjectVideoPrincipalHash(): string {
+  return projectVideoPrincipalHash(Boolean(process.env.DATABASE_URL) && usesRestrictedDatabaseRuntime(getPostgresPool()));
+}
+
 /** Shared by direct, versioned, automatic and pre-restore ZIP exports. Never
  * silently omit PostgreSQL clips when their bounded snapshot cannot be read. */
 export async function getProjectVideoBackupFiles(snapshot: ZeroDatabase): Promise<Record<string, Buffer>> {
   if (!process.env.DATABASE_URL) return {};
   const assets = await createProjectVideoAssetStore(getPostgresPool()).listForBackup(
-    createZeroPrincipalHash(), undefined, getDbRevision(snapshot),
+    getProjectVideoPrincipalHash(), undefined, getDbRevision(snapshot),
   );
   const manifest = assets.map(({ payload: _payload, ...asset }) => ({
     ...asset,
@@ -1043,7 +1048,7 @@ export const restoreFromVerifiedZipBackup = createVerifiedZipRestoreService({
   getZipBackupRevision,
   saveDb,
   enrichModelMetadata,
-  getRestorePrincipalHash: createZeroPrincipalHash,
+  getRestorePrincipalHash: getProjectVideoPrincipalHash,
   external: {
     getContext: () => {
       const key = appZipSigningKey();
@@ -1053,6 +1058,7 @@ export const restoreFromVerifiedZipBackup = createVerifiedZipRestoreService({
       return {
         key,
         principalHash: createZeroPrincipalHash(),
+        mediaPrincipalHash: getProjectVideoPrincipalHash(),
         ownerId: ZERO_ADMIN_PRINCIPAL_ID,
         trustedArchiveSha256: process.env.ZERO_APP_ZIP_TRUSTED_SHA256,
       };

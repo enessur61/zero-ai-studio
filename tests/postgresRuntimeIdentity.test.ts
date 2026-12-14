@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { TLSSocket } from 'node:tls';
-import type { Pool } from 'pg';
+import type { ClientBase, Pool } from 'pg';
+import { restrictedConnectionGuard } from '../server/restrictedDatabaseRuntime.ts';
+import { ZERO_SCHEMA_MIGRATIONS, getZeroSchemaMigrationChecksum } from '../server/schemaMigrations.ts';
 import {
   confirmedPostgresTlsProtocol,
   readConfirmedPostgresRuntimeIdentity,
@@ -49,4 +51,40 @@ test('measures SQL identity and TLS on the same connection and always releases t
     /Sitzungsidentität/);
   await assert.rejects(readConfirmedPostgresRuntimeIdentity(pool(valid, tlsFixture({ authorized: false })), expected), /TLS/);
   assert.equal(releaseCount, 4);
+});
+
+test('every restricted physical connection verifies its own TLS, principal, privileges and migration ledger', async () => {
+  assert.equal(restrictedConnectionGuard({}), undefined);
+  const guard = restrictedConnectionGuard({
+    ZERO_DEPLOYMENT_ROLE: 'preview', ZERO_DB_RESTRICTED_RUNTIME: 'true', ZERO_DB_EXPECTED_HOST: expected.host,
+    ZERO_DB_EXPECTED_NAME: expected.database, ZERO_DB_EXPECTED_ROLE: expected.role,
+    ZERO_DB_EXPECTED_SCHEMA: 'public', ZERO_PREVIEW_PRODUCTION_DB_NAME: 'neondb',
+  });
+  assert.ok(guard);
+  const ledger = ZERO_SCHEMA_MIGRATIONS.map(m => ({ version: m.version, name: m.name, checksum: getZeroSchemaMigrationChecksum(m) }));
+  const calls: string[] = [];
+  const connection = (id: string, change = '') => ({
+    connection: { stream: tlsFixture({ authorized: change !== 'tls' }) },
+    query: async (sql: string) => {
+      calls.push(id);
+      if (sql.includes('AS login')) return { rows: [{ database: expected.database, login: change === 'session' ? 'other' : expected.role,
+        role: expected.role, schema: 'public' }] };
+      if (sql.includes('AS safe')) return { rows: [{ safe: change !== 'rights', database_name: expected.database }] };
+      if (sql.includes('AS privileges_ok')) return { rows: [{ privileges_ok: change !== 'column' }] };
+      if (sql.includes('AS principal')) return { rows: [{ principal: change === 'binding' ? 'other' : 'admin:primary' }] };
+      if (sql.includes('FROM public.zero_schema_migrations')) return {
+        rows: change === 'old' ? ledger.slice(0,-1) : change === 'duplicate' ? [...ledger,ledger[0]] :
+          change === 'checksum' ? ledger.map(m => m.version === 13 ? {...m,checksum:'x'} : m) : ledger,
+      };
+      throw new Error('Unexpected SQL');
+    },
+  }) as unknown as ClientBase;
+  await guard(connection('initial'));
+  for (const change of ['tls','session','rights','column','binding','old','duplicate','checksum']) {
+    await assert.rejects(guard(connection(change, change)), /ZERO/);
+  }
+  await guard(connection('reopened'));
+  assert.equal(calls.filter(id => id === 'initial').length,5);
+  assert.equal(calls.filter(id => id === 'reopened').length,5);
+  assert.equal(calls.includes('tls'),false);
 });

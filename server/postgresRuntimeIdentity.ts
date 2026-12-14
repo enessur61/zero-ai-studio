@@ -1,5 +1,5 @@
 import { checkServerIdentity, TLSSocket } from 'node:tls';
-import type { Pool } from 'pg';
+import type { ClientBase, Pool } from 'pg';
 
 export function confirmedPostgresTlsProtocol(stream: unknown, host: string): string {
   if (!(stream instanceof TLSSocket) || stream.encrypted !== true || stream.authorized !== true) {
@@ -13,28 +13,37 @@ export function confirmedPostgresTlsProtocol(stream: unknown, host: string): str
   return protocol;
 }
 
-export async function readConfirmedPostgresRuntimeIdentity(pool: Pool, expected: {
+export type ConfirmedDatabaseTarget = {
   host: string;
   database: string;
   role: string;
   schema: string;
-}) {
+};
+
+export async function readConfirmedPostgresClientIdentity(client: ClientBase, expected: ConfirmedDatabaseTarget) {
+  // Neon can terminate client TLS before proxying to Postgres. Check the
+  // socket and the SQL identity on the very same physical connection.
+  const stream = (client as unknown as { connection?: { stream?: unknown } }).connection?.stream;
+  const tlsProtocol = confirmedPostgresTlsProtocol(stream, expected.host);
+  const response = await client.query<{ database: string; login: string; role: string; schema: string }>(
+    'SELECT current_database() AS database, session_user AS login, current_user AS role, current_schema() AS schema',
+  );
+  const identity = response.rows[0];
+  if (identity?.database !== expected.database || identity.login !== expected.role ||
+      identity.role !== expected.role || identity.schema !== expected.schema) {
+    throw new Error('ZERO: PostgreSQL-Pool meldet eine unerwartete Sitzungsidentität.');
+  }
+  return { host: expected.host, ...identity, tlsProtocol, tlsVerified: true } as const;
+}
+
+export async function readConfirmedPostgresRuntimeIdentity(pool: Pool, expected: ConfirmedDatabaseTarget) {
   const client = await pool.connect();
+  let rejected = true;
   try {
-    // pg's JavaScript client owns the socket. Neon can terminate client TLS
-    // before proxying to Postgres, so server-side pg_stat_ssl alone is insufficient.
-    const stream = (client as unknown as { connection?: { stream?: unknown } }).connection?.stream;
-    const tlsProtocol = confirmedPostgresTlsProtocol(stream, expected.host);
-    const response = await client.query<{ database: string; login: string; role: string; schema: string }>(
-      'SELECT current_database() AS database, session_user AS login, current_user AS role, current_schema() AS schema',
-    );
-    const identity = response.rows[0];
-    if (identity?.database !== expected.database || identity.login !== expected.role ||
-        identity.role !== expected.role || identity.schema !== expected.schema) {
-      throw new Error('ZERO: PostgreSQL-Pool meldet eine unerwartete Sitzungsidentität.');
-    }
-    return { host: expected.host, ...identity, tlsProtocol, tlsVerified: true } as const;
+    const result = await readConfirmedPostgresClientIdentity(client, expected);
+    rejected = false;
+    return result;
   } finally {
-    client.release();
+    client.release(rejected);
   }
 }

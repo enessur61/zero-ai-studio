@@ -75,11 +75,11 @@ export function createPostgresAuthStore(database: Pool) {
 
   async function createSession(tokenHash: string, expiresAt: Date): Promise<void> {
     await ensureSchema();
+    // A cookie has a fresh cryptographic nonce. A collision must not renew an existing login.
     await database.query('DELETE FROM zero_auth_sessions WHERE expires_at <= NOW()');
     await database.query(
       `INSERT INTO zero_auth_sessions (token_hash, expires_at)
-       VALUES ($1, $2)
-       ON CONFLICT (token_hash) DO UPDATE SET expires_at = EXCLUDED.expires_at`,
+       VALUES ($1, $2)`,
       [tokenHash, expiresAt]
     );
   }

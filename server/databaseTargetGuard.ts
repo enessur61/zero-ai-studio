@@ -42,6 +42,21 @@ export function databaseTargetPolicy(env: DatabaseTargetEnvironment): string | u
   if (expectedHost !== undefined && !/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/.test(expectedHost)) {
     throw new Error('ZERO-Datenbankziel: bestaetigter Host ist ungueltig.');
   }
+  const restricted = env.ZERO_DB_RESTRICTED_RUNTIME;
+  const boundRole = expectedRole === 'zero_preview_app' || expectedRole === 'zero_main_app';
+  if ((restricted !== undefined && restricted !== 'true' && restricted !== 'false') ||
+      ((boundRole || expected === 'zero_preview_recovery') && restricted !== 'true')) {
+    throw new Error('ZERO-Datenbankziel: eingeschränkter Betrieb nicht bestätigt.');
+  }
+  if ((preview && expected === 'neondb') || (!preview && expected === 'zero_preview_recovery')) {
+    throw new Error('ZERO-Datenbankziel: Preview und Hauptstudio dürfen nicht vertauscht werden.');
+  }
+  if (restricted === 'true' && (
+    !expectedHost || expectedSchema !== 'public' || !role ||
+    expected !== (preview ? 'zero_preview_recovery' : 'neondb') ||
+    expectedRole !== (preview ? 'zero_preview_app' : 'zero_main_app') ||
+    (preview && env.ZERO_PREVIEW_PRODUCTION_DB_NAME !== 'neondb')
+  )) throw new Error('ZERO-Datenbankziel: ungültige Zuordnung für den eingeschränkten Betrieb.');
   if (preview) {
     const protectedName = configuredName(env.ZERO_PREVIEW_PRODUCTION_DB_NAME);
     if (!protectedName || protectedName === expected) {
@@ -76,6 +91,11 @@ export async function assertStartupDatabaseTarget(
         ['host', 'hostaddr', 'service'].some(key => url.searchParams.has(key))) {
       throw new Error('ZERO-Datenbankziel: Verbindung zeigt nicht auf den bestaetigten Host.');
     }
+    if (env.ZERO_DB_RESTRICTED_RUNTIME === 'true' && (
+      url.username !== env.ZERO_DB_EXPECTED_ROLE || url.pathname !== '/' + expected ||
+      [...url.searchParams.keys()].some(key => key !== 'sslmode' && key !== 'channel_binding') ||
+      url.searchParams.getAll('channel_binding').some(value => value !== 'require')
+    )) throw new Error('ZERO-Datenbankziel: Verbindungsoptionen widersprechen der bestätigten Zuordnung.');
     const tlsModes = url.searchParams.getAll('sslmode');
     if (tlsModes.length !== 1 || tlsModes[0] !== 'verify-full' || url.searchParams.has('ssl')) {
       throw new Error('ZERO-Datenbankziel: bestaetigter Host erfordert TLS verify-full.');

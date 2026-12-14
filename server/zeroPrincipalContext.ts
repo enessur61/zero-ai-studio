@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { ZERO_ADMIN_PRINCIPAL_ID } from './projectIdentity.ts';
 import { createHash } from 'node:crypto';
 
 export interface ZeroPrincipalContext {
@@ -52,6 +53,14 @@ export function createZeroPrincipalHash(): string {
   const context = zeroPrincipalStorage.getStore();
   if (!context?.principal) throw new Error('Authenticated ZERO principal context is required.');
   return createHash('sha256').update(context.principal).digest('hex');
+}
+
+// The worker and ZIP signature identity must stay stable across a database
+// cutover. Only the restricted media policy hashes the verified SQL principal.
+export function projectVideoPrincipalHash(restricted: boolean): string {
+  if (!restricted) return createZeroPrincipalHash();
+  if (requireZeroPrincipal() !== 'zero-admin') throw new Error('Nicht bestätigter Projektvideo-Eigentümer.');
+  return createHash('sha256').update(ZERO_ADMIN_PRINCIPAL_ID).digest('hex');
 }
 
 /** Cloudflare calls in one authenticated request can be different operations.

@@ -1,3 +1,4 @@
+import type { Pool } from 'pg';
 import { PIPER_WORKER_MAX_CHARS } from '../src/zero/core/mediaContracts.ts';
 import type { Request, RequestHandler, Response as ExpressResponse } from 'express';
 import { createHash } from 'node:crypto';
@@ -22,6 +23,29 @@ export type PiperCachedResult = {
   paidFallback: false;
   resourceReservation: string;
 };
+
+// Confirm the exact original on a retry. The role has no UPDATE and a reused
+// reservation may neither replace another take nor extend its retention time.
+export async function insertPiperCachedResult(pool: Pool, principalId: string, reservationId: string, payload: PiperCachedResult): Promise<void> {
+  const serialized = JSON.stringify(payload);
+  if (Buffer.byteLength(serialized, 'utf8') > 28 * 1024 * 1024) {
+    throw new Error('Piper-Ergebnis überschreitet das sichere Wiederherstellungslimit.');
+  }
+  const params = [reservationId, principalId, serialized];
+  const saved = await pool.query(
+    `INSERT INTO zero_piper_tts_results (reservation_id, principal_id, payload, expires_at)
+     VALUES ($1, $2, $3::jsonb, NOW() + INTERVAL '24 hours')
+     ON CONFLICT (reservation_id) DO NOTHING`, params,
+  );
+  if (saved.rowCount === 1) return;
+  const existing = await pool.query(
+    `SELECT 1 FROM zero_piper_tts_results WHERE reservation_id = $1 AND principal_id = $2
+     AND payload = $3::jsonb AND expires_at > NOW()`, params,
+  );
+  if (existing.rowCount !== 1) {
+    throw new Error('Piper-Ergebnis konnte nicht eindeutig dem authentifizierten Auftrag zugeordnet werden.');
+  }
+}
 
 export type PiperTtsHandlerDependencies = {
   getPrincipal: (response: ExpressResponse) => { id: string } | null;

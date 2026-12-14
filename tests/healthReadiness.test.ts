@@ -144,3 +144,34 @@ test('server invokes the identity fence before schema initialization or listenin
     assert.ok(boot.indexOf(later) > guard, later);
   }
 });
+
+test('restricted recovery and main targets cannot be interchanged via labels, URL options or an opt-out', async () => {
+  const recover = { ...previewEnv, ZERO_DEPLOYMENT_ROLE: 'preview', ZERO_DB_RESTRICTED_RUNTIME: 'true',
+    ZERO_DB_EXPECTED_NAME: 'zero_preview_recovery', ZERO_DB_EXPECTED_ROLE: 'zero_preview_app',
+    ZERO_DB_EXPECTED_HOST: 'preview.example.test', ZERO_PREVIEW_PRODUCTION_DB_NAME: 'neondb',
+    DATABASE_URL: 'postgresql://zero_preview_app@preview.example.test/zero_preview_recovery?sslmode=verify-full' };
+  const main = { ...recover, RENDER_SERVICE_NAME: 'studio', ZERO_DEPLOYMENT_ROLE: 'production',
+    ZERO_DB_EXPECTED_NAME: 'neondb', ZERO_DB_EXPECTED_ROLE: 'zero_main_app', ZERO_DB_EXPECTED_HOST: 'main.example.test',
+    DATABASE_URL: 'postgresql://zero_main_app@main.example.test/neondb?sslmode=verify-full' };
+  for (const env of [recover,main]) {
+    const identity = { database: env.ZERO_DB_EXPECTED_NAME, role: env.ZERO_DB_EXPECTED_ROLE, schema: 'public' };
+    await assertStartupDatabaseTarget(env, async () => identity);
+    for (const change of [
+      { ZERO_DB_EXPECTED_ROLE: 'neondb_owner' },
+      { ZERO_DB_RESTRICTED_RUNTIME: 'false' }, { ZERO_DB_RESTRICTED_RUNTIME: 'TRUE' },
+      { ZERO_DB_EXPECTED_HOST: undefined }, { ZERO_DB_EXPECTED_SCHEMA: 'other' },
+      { DATABASE_URL: env.DATABASE_URL + '&user=unconfirmed' },
+      { DATABASE_URL: env.DATABASE_URL + '&options=unconfirmed' },
+      { DATABASE_URL: env.DATABASE_URL.replace('/'+identity.database+'?', '/unconfirmed?') },
+      { DATABASE_URL: env.DATABASE_URL.replace(identity.role+'@','other@') },
+      env === recover ? { ZERO_DEPLOYMENT_ROLE:'production', RENDER_SERVICE_NAME:'studio' } :
+        { ZERO_DEPLOYMENT_ROLE:'preview', ZERO_PREVIEW_PRODUCTION_DB_NAME:'different' },
+    ]) {
+      let queried = false;
+      await assert.rejects(assertStartupDatabaseTarget({ ...env, ...change }, async () => {
+        queried = true; return identity;
+      }), /ZERO-Datenbankziel/);
+      assert.equal(queried,false);
+    }
+  }
+});

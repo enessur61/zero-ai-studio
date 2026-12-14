@@ -28,7 +28,7 @@ export type VerifiedZipRestoreDependencies = {
   enrichModelMetadata: (model: ZeroDatabase['models'][number]) => ZeroDatabase['models'][number];
   getRestorePrincipalHash?: () => string;
   external?: {
-    getContext: () => { key: string; principalHash: string; ownerId: string; trustedArchiveSha256?: string };
+    getContext: () => { key: string; principalHash: string; mediaPrincipalHash?: string; ownerId: string; trustedArchiveSha256?: string };
     getDbRevision: (db: ZeroDatabase) => number;
   };
 };
@@ -273,7 +273,8 @@ export function createVerifiedZipRestoreService(dependencies: VerifiedZipRestore
 
   function confirmSignature(context: ReturnType<typeof externalContext>, digest: string, claims: string) {
     return createHmac('sha256', context.key)
-      .update(JSON.stringify(['zero-app-zip-confirm-v1', context.principalHash, context.ownerId, digest, claims]))
+      .update(JSON.stringify(['zero-app-zip-confirm-v2', context.principalHash, context.mediaPrincipalHash ?? context.principalHash,
+        context.ownerId, digest, claims]))
       .digest('hex');
   }
 
@@ -282,7 +283,7 @@ export function createVerifiedZipRestoreService(dependencies: VerifiedZipRestore
       throw new Error('Das ZIP stammt nicht nachweislich von diesem Benutzer oder ist nicht als Altarchiv freigegeben.');
     }
     const archive = verifyArchive(buffer);
-    if (!archive.targetProjectVideoRestore || archive.targetProjectVideoRestore.principalHash !== context.principalHash) {
+    if (!archive.targetProjectVideoRestore || archive.targetProjectVideoRestore.principalHash !== (context.mediaPrincipalHash ?? context.principalHash)) {
       throw new Error('Für den ZIP-Import ist ein vollständiges Projektvideo-Manifest erforderlich.');
     }
     const version = archive.parsedRestoredDb.backupConfig.currentVersion;
