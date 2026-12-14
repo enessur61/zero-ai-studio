@@ -30,6 +30,11 @@ export function readNumberedFilmScenes(prompt: string): AuthoredSceneHeading[] {
   return result;
 }
 
+/** Mask the same complete inline dialogue quotes used by the authored parser. */
+export function maskAuthoredDialogueQuotes(prompt: string): string {
+  return prompt.replace(quoted, value => ' '.repeat(value.length));
+}
+
 export function maskNumberedSceneHeaders(prompt: string): string {
   return prompt.replace(heading, value => ' '.repeat(value.length));
 }

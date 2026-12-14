@@ -4,6 +4,8 @@ import { appendAutomationRun } from '../src/zero/kernel/projectReviewScheduler.t
 import { modelJobClaimed } from '../src/zero/kernel/projectModelJob.ts';
 import { directorClipOrigin, isDirectorClipEvent, isDirectorClipModelEndpoint, isDirectorClipSignature, readDirectorClipScope, type DirectorClipScope, type DurableDirectorClip } from '../lib/directorClipScope.ts';
 import { productionArchiveId } from '../lib/productionSignature.ts';
+import { directorSceneLipSyncIntents } from '../lib/directorModelRouter.ts';
+import { assertDirectorSceneClipModel } from '../src/zero/compiler/lipSyncPlan.ts';
 import { readZeroGpuJson } from '../lib/zeroGpuReadiness.ts';
 import { readProviderMedia, discardProviderResponse } from '../src/zero/core/providerStream.ts';
 import { readZeroGpuResult } from '../lib/zeroGpuResult.ts';
@@ -36,6 +38,18 @@ function currentProject(state: State, owner: string, scope: DirectorClipScope) {
   if (project.version !== scope.projectVersion || project.updatedAt !== scope.projectUpdatedAt) throw new DirectorClipConflict(409,'Projektstand geändert. Kein neuer Videoauftrag.');
   return project;
 }
+function assertScopedClipClaim(project: StudioProject, scope: DirectorClipScope, model: string) {
+  const saved = project.directorInput;
+  if (scope.surface || saved?.lipSyncScopeVersion === undefined) return;
+  try {
+    const intents = directorSceneLipSyncIntents(saved.idea, project.scenes.length, saved.lipSyncScopeVersion);
+    const index = project.scenes.findIndex(scene => scene.id === scope.sceneId);
+    if (index < 0) throw new Error('Szenenzuordnung fehlt.');
+    assertDirectorSceneClipModel(project.scenes[index], intents[index], model);
+  } catch (error) {
+    throw new DirectorClipConflict(409, error instanceof Error ? error.message + ' Kein neuer Videoauftrag.' : 'Ungültige Szenenregie. Kein neuer Videoauftrag.');
+  }
+}
 function activeClips(state:State, owner:string, projectId:string) {
   return state.automationRuns.filter(r=>modelJobClaimed(r) && r.execution?.ownerId===owner && r.execution.projectId===projectId && r.execution.directorClip!==undefined);
 }
@@ -65,6 +79,7 @@ export function listDirectorClipRuns(state:State,owner:string,projectId:string) 
 async function writeClaim<T extends State>(owner:string,scope:DirectorClipScope,input:ZeroGpuProxyInput,endpoint:string,ports:Ports<T>,archiveExists:(id:string)=>Promise<boolean>) {
   for(let i=0;i<4;i++) {
     const state=await ports.load(), project=currentProject(state,owner,scope);
+    assertScopedClipClaim(project,scope,input.model);
     if(activeClips(state,owner,project.id).some(r=>checkedClip(r).sceneId===scope.sceneId)) throw new DirectorClipConflict(409,'Ein Videoauftrag ist bereits gespeichert. Episode fortsetzen, nicht neu starten.');
     const claims=state.automationRuns.filter(modelJobClaimed);
     if(claims.length>=8 || claims.filter(r=>r.execution?.ownerId===owner).length>=2) throw new DirectorClipConflict(429,'Zu viele offene Modellaufträge. Kein neuer Videoauftrag.');

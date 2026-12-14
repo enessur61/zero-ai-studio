@@ -1,5 +1,8 @@
 import { createLazyReadinessCheck } from '../core/lazyReadiness.ts';
 import { hasPositiveFilmInstruction } from './goalRouter.ts';
+import { describeDirectorSpeechShot, requiredNewDirectorVideoContracts } from '../compiler/lipSyncPlan.ts';
+import type { DirectorLipSyncIntent } from '../../../lib/directorModelRouter.ts';
+import { directorAudioAllowed } from '../../../lib/directorVoiceTools.ts';
 import { ZERO_GPU_QUOTA_REQUIREMENTS } from '../../../lib/zeroGpuQuotaPolicy.ts';
 
 /** New-production metadata routing only. The existing execution adapters,
@@ -101,6 +104,35 @@ export function planNewFilmSpeakerRoutes(input: {
   }
   const required = missing && !input.required.includes('ltx23') ? [...input.required, 'ltx23' as const] : input.required;
   return { required, optionalAudio: input.lipSync === 'optional' && input.speakers.some(shot => shot.hasReference) };
+}
+
+/** Resolve each shot before role synthesis, then deduplicate only the required
+ * adapter probes. A forbidden shot never needs an audio reference or probe. */
+export function planDirectorSceneVideoRoutes<T extends Parameters<typeof describeDirectorSpeechShot>[0] & { title: string }>(input: {
+  scenes: readonly T[];
+  intents: readonly (DirectorLipSyncIntent | undefined)[];
+  sendClipReferences: boolean;
+  sendAudioReferences: boolean;
+  useVoice: boolean;
+  hasReference: (scene: T, required: boolean) => boolean;
+}): { required: NewFilmVideoModel[]; optionalAudio: boolean } {
+  if (input.scenes.length !== input.intents.length) throw new Error('Lippenanimationsregie passt nicht zum Szenenplan.');
+  const required = new Set<NewFilmVideoModel>();
+  let optionalAudio = false;
+  for (const [index, scene] of input.scenes.entries()) {
+    const intent = input.intents[index];
+    if (intent !== 'required' && intent !== 'optional' && intent !== 'excluded') throw new Error('Unbekannte Lippenanimationsregie. Kein Auftrag gestartet.');
+    const audioAllowed = directorAudioAllowed({ ...input, audioAnimationExcluded: intent === 'excluded' });
+    const shot = describeDirectorSpeechShot(scene, intent === 'required');
+    const plan = planNewFilmSpeakerRoutes({
+      required: requiredNewDirectorVideoContracts([scene], intent === 'required', audioAllowed),
+      lipSync: intent, audioAllowed,
+      speakers: audioAllowed && shot.singleActorDialogue ? [{ title: scene.title, hasReference: input.hasReference(scene, intent === 'required') }] : [],
+    });
+    plan.required.forEach(model => required.add(model));
+    optionalAudio ||= plan.optionalAudio;
+  }
+  return { required: [...required], optionalAudio };
 }
 
 /** Repeated checks for the same model can share the preflight observation

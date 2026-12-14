@@ -24,9 +24,9 @@ import { handleCpuMp4Upload } from './server/cpuMp4Http.ts';
 import { resolveFilmDirectorDraft, resolveFilmDirectorMode } from './server/offlineFilmDraft.ts';
 import { isDataFilmIdea } from './lib/dataFilm.mjs';
 import { directorSceneCount, prepareDirectorTimeline, resolveDirectorShotCast, prepareDirectorDraftImages } from './server/filmDirectorProduction.ts';
-import { directorLipSyncIntent } from './lib/directorModelRouter.ts';
+import { directorSceneLipSyncIntents } from './lib/directorModelRouter.ts';
 import { applyDirectorCameraDirection } from './lib/directorMotionPrompt.ts';
-import { assertRequiredLipSyncPlan, describeDirectorSpeechShot } from './src/zero/compiler/lipSyncPlan.ts';
+import { assertDirectorSceneLipSyncPlan } from './src/zero/compiler/lipSyncPlan.ts';
 import { prepareLocalStoryboardTools } from './src/zero/intelligence/storyboardTool.ts';
 import { generateDirectorDraftInBatches, DIRECTOR_BATCH_MAX_TOKENS } from './server/filmDirectorBatch.ts';
 import { planSeriesProductionCast } from './server/directorContinuityMemory.ts';
@@ -2989,6 +2989,7 @@ app.post('/api/film/direct', asyncRoute(async (req, res) => {
     }
     if (!idea) return res.status(400).json({ error: 'Filmidee fehlt.' });
     if (idea.length > 30000) return res.status(400).json({ error: 'Filmidee darf maximal 30.000 Zeichen enthalten.' });
+    if (fullClipMode) directorSceneLipSyncIntents(idea, sceneCount, 1);
     if (isDataFilmIdea(idea) && (!offlineOnly || fullClipMode || generateImages)) return res.status(400).json({ error: 'ZERO Datenfilm benötigt den lokalen Storyboard-Modus ohne externe Text-, Bild- oder Video-KI.' });
 
     const localScore = offlineOnly && !fullClipMode && !isDataFilmIdea(idea) && planDirectorScore(idea,targetDurationSec);
@@ -3253,12 +3254,11 @@ Die ${batch.count} durationSec-Werte dieses Abschnitts müssen exakt ${batch.dur
     imageGenerationWarnings.push(...await prepareDirectorDraftImages(mappedScenes, {
       fullClipMode, generateImages: generateImages && !deferredSceneImages,
       reviewStructure: () => {
-        const required = directorLipSyncIntent(idea) === 'required';
-        assertRequiredLipSyncPlan({ required, phase: 'structure',
+        assertDirectorSceneLipSyncPlan({ intents: directorSceneLipSyncIntents(idea, mappedScenes.length, 1), phase: 'structure',
           sendClipReferences: req.body?.sendClipReferences === true,
           sendAudioReferences: req.body?.sendAudioReferences === true,
           useVoice: directorVoice !== 'none',
-          scenes: mappedScenes.map(scene => ({ title: scene.title, ...describeDirectorSpeechShot(scene, required), hasVoiceAudio: false })),
+          scenes: mappedScenes.map(scene => ({ ...scene, hasVoiceAudio: false })),
         });
       },
       imageReady: () => chooseZeroMediaModel(filterConfiguredMediaModels(db.models), db.budgetGuard, 'image', [], new Date(), 'flux-1-schnell-free')?.modelId === 'flux-1-schnell-free',
@@ -3272,7 +3272,7 @@ Die ${batch.count} durationSec-Werte dieses Abschnitts müssen exakt ${batch.dur
       id: `proj-${Date.now()}`,
       ownerId: principal.id,
       directorMode: fullClipMode ? 'ltx-full' : 'storyboard',
-      directorInput: { idea, characterId: char?.id ?? '', offlineOnly, generateImages, mediaAdmissionVersion: 1, ...(localCast && {localCast}), ...(localScore && {localScore:1 as const}), ...(performanceVersion === 1 && { rolePerformanceVersion: 1 as const }), ...(qwenPlan && { qwenRoleVoices: qwenPlan.assignments }), ...(deferredSceneImages && { deferredSceneImages: true as const }), roleDialogue, mixProjectMusic: req.body?.mixProjectMusic !== false,
+      directorInput: { idea, characterId: char?.id ?? '', offlineOnly, generateImages, mediaAdmissionVersion: 1, ...(fullClipMode && { lipSyncScopeVersion: 1 as const }), ...(localCast && {localCast}), ...(localScore && {localScore:1 as const}), ...(performanceVersion === 1 && { rolePerformanceVersion: 1 as const }), ...(qwenPlan && { qwenRoleVoices: qwenPlan.assignments }), ...(deferredSceneImages && { deferredSceneImages: true as const }), roleDialogue, mixProjectMusic: req.body?.mixProjectMusic !== false,
         sendClipReferences: fullClipMode && req.body?.sendClipReferences === true,
         sendAudioReferences: fullClipMode && req.body?.sendClipReferences === true && req.body?.sendAudioReferences === true,
         allowOwnServerCpuMp4: req.body?.allowOwnServerCpuMp4 === true },
@@ -3501,13 +3501,12 @@ app.post('/api/projects/:id/scenes/:sceneId/image', asyncRoute(async (req, res) 
   if (scene.imageUrl) return res.json({ project });
   try {
     assertAuthoredFilmPlan(saved.idea, project.scenes, project.targetDurationSec, 10);
-    const required = directorLipSyncIntent(saved.idea) === 'required';
     const structureWarnings = await prepareDirectorDraftImages(project.scenes, {
       fullClipMode: true, generateImages: false,
-      reviewStructure: () => assertRequiredLipSyncPlan({ required, phase: 'structure',
+      reviewStructure: () => assertDirectorSceneLipSyncPlan({ intents: directorSceneLipSyncIntents(saved.idea, project.scenes.length, saved.lipSyncScopeVersion), phase: 'structure',
         sendClipReferences: saved.sendClipReferences === true, sendAudioReferences: saved.sendAudioReferences === true,
         useVoice: project.directorVoice !== 'none',
-        scenes: project.scenes.map(item => ({ title: item.title, ...describeDirectorSpeechShot(item, required), hasVoiceAudio: false })),
+        scenes: project.scenes.map(item => ({ ...item, hasVoiceAudio: false })),
       }), imageReady: () => false, generate: async () => { throw new Error('Unzulaessiger Bildauftrag.'); },
     });
     if (structureWarnings.length) throw new Error(structureWarnings.join(' '));

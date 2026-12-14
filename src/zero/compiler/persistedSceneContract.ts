@@ -45,7 +45,7 @@ export function productionProjectIdentity(project: StudioProject): string {
     project.directorMode ?? null, project.directorVoice ?? null, project.directorLocalRoleFallback === true,
     input ? [input.idea, input.characterId, input.offlineOnly, input.generateImages, input.roleDialogue,
       input.mixProjectMusic, input.sendClipReferences === true, input.sendAudioReferences === true,
-      input.allowOwnServerCpuMp4 === true, ...(input.localCast ? [input.localCast] : []), ...(input.localScore !== undefined ? [input.localScore] : [])] : null,
+      input.allowOwnServerCpuMp4 === true, ...(input.localCast ? [input.localCast] : []), ...(input.localScore !== undefined ? [input.localScore] : []), ...(input.lipSyncScopeVersion !== undefined ? [['lipSyncScopeVersion', input.lipSyncScopeVersion]] : [])] : null,
     spec ? [spec.version, spec.durationSec, spec.aspectRatio, spec.language, spec.quality, spec.qualityExplicit,
       spec.requestedResolution, spec.styles, spec.styleSource, spec.excludedStyles] : null]);
 }

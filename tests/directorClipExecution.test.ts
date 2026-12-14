@@ -364,3 +364,18 @@ test('automatic batch requires an empty confirmed local inventory before new inf
   await assert.rejects(executeStudioSceneVideo(project,'s',input,{...ports,hasLocal:async()=>true},active(),storage()),/lokalen Archivclip/);
   await assert.rejects(executeStudioSceneVideo(project,'s',input,{...ports,hasLocal:async()=>{throw new Error('Local archive unavailable');}},active(),storage()),/Local archive unavailable/);
 });
+
+
+test('saved scoped Director rejects forbidden audio or missing required lip-sync before durable reservation', async()=>{
+  const audioInput:ZeroGpuProxyInput={...input,model:'ltx25audio',target:'https://naicoi-ltx25-image-audio-to-video.hf.space/gradio_api/call/generate'};
+  const scoped=(idea:string)=>{
+    const f=fixture();
+    f.mutate(state=>{state.projects[0].directorInput={idea,characterId:'a',offlineOnly:false,generateImages:false,roleDialogue:true,mixProjectMusic:false,sendClipReferences:true,sendAudioReferences:true,lipSyncScopeVersion:1};state.projects[0].scenes[0]={...scene,characterIds:['a'],speechTurns:[{speakerId:'a',text:'Hallo.'}],dialogueText:'Hallo.'};});
+    return f;
+  };
+  for(const [idea,request] of [['Szene 1: keine Lippenanimation.',audioInput],['Szene 1: mit Lip-Sync.',input]] as const){
+    const f=scoped(idea);await assert.rejects(executeDirectorClipSubmission('owner',scope,request,f.ports,active()),status(409));assert.equal(f.calls,0);assert.equal(f.state.automationRuns.length,0);
+  }
+  const f=scoped('Szene 1: keine Lippenanimation.');await executeDirectorClipSubmission('owner',scope,input,f.ports,active());assert.equal(f.calls,1);
+  const g=scoped('Szene 1: mit Lip-Sync.');await executeDirectorClipSubmission('owner',scope,audioInput,g.ports,active());assert.equal(g.calls,1);
+});

@@ -890,6 +890,7 @@ test('saved production handoff preserves original direction, cast, model and ref
     { directorLocalRoleFallback: true }, { directorInput: undefined },
     { directorInput: { ...project.directorInput!, idea: 'Ohne Lippenanimation.' } },
     { directorInput: { ...project.directorInput!, sendAudioReferences: false } },
+    { directorInput: { ...project.directorInput!, lipSyncScopeVersion: 1 } },
     { directorInput: { ...project.directorInput!, allowOwnServerCpuMp4: true } },
     { productionSpecification: { ...project.productionSpecification!, styles: ['cartoon'] } },
     { productionSpecification: { ...project.productionSpecification!, language: 'en' } },

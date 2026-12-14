@@ -74,6 +74,8 @@ export interface VideoRenderOptions {
   requireSceneStills?: boolean;
   /** Strict Director mixed actor route: keep the reference and film voice clocks identical. */
   requiredMixedActorLipSync?: boolean;
+  /** New numbered plans scope the mixed-actor clock to exact scene IDs. */
+  requiredMixedActorSceneIds?: ReadonlySet<string>;
   preserveSceneTiming?: boolean;
   /** Explicit opt-in: temporary WebM may be sent only to the own authenticated CPU server. */
   allowOwnServerCpuMp4?: boolean;
@@ -597,7 +599,7 @@ export async function renderTimelineVideo(
             const castMetadata=sc.speechTurns?.length && sc.voiceover?.modelId===CAST_VOICE_MODEL &&
               sc.voiceover.castSignature===castSpeechSignature(sc.speechTurns) && sc.voiceover.sourceText===spoken
               ? sc.voiceover.castTimeline:undefined;
-            const mixedActor = mixedActorRouteId(sc, Boolean(options.requireFullSceneClips && options.requiredMixedActorLipSync));
+            const mixedActor = mixedActorRouteId(sc, Boolean(options.requireFullSceneClips && (options.requiredMixedActorSceneIds?.has(sc.id) ?? options.requiredMixedActorLipSync)));
             // Hash before decode; the canonical data URL also supplies the
             // native cast PCM path. No second fetch can substitute other bytes.
             let source: Awaited<ReturnType<NonNullable<typeof audioReview>['readVoice']>> | undefined;

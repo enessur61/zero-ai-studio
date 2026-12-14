@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { planNewFilmSpeakerRoutes, reviewNewFilmVideoRoutes } from '../src/zero/intelligence/filmMediaRouter.ts';
+import { planDirectorSceneVideoRoutes, planNewFilmSpeakerRoutes, reviewNewFilmVideoRoutes } from '../src/zero/intelligence/filmMediaRouter.ts';
 const fixture = (route='audio', overrides={}) => {
   const calls=[];
   return {calls,probes:{review:async(models)=>{calls.push([...models]);},optionalAudio:async()=>{calls.push('optional');return route;},...overrides}};
@@ -60,4 +60,31 @@ test('required lip sync without a planned reference stops before any role or pro
   assert.throws(()=>planNewFilmSpeakerRoutes({...base,speakers:[{title:'Erster Dialog',hasReference:false}]}),/Erster Dialog.*Keine Rollenaufnahme/);
   assert.deepEqual(planNewFilmSpeakerRoutes({...base,speakers:[{title:'Dialog',hasReference:true}]}),
     {required:['ltx25audio'],optionalAudio:false});
+});
+
+
+import {assertDirectorSceneLipSyncPlan, assertRequiredDirectorRoleClocks} from '../src/zero/compiler/lipSyncPlan.ts';
+const scopedShots = [
+  {title:'Gruppenszene',characterIds:['a','b'],speechTurns:[{speakerId:'a',text:'Hallo'},{speakerId:'b',text:'Hi'}],hasVoiceAudio:false},
+  {title:'Nahaufnahme',characterIds:['a'],speechTurns:[{speakerId:'a',text:'Ich komme.'},{speakerId:'narrator',text:'Er blieb stehen.'}],hasVoiceAudio:true},
+  {title:'Optional',characterIds:['a'],speechTurns:[{speakerId:'a',text:'Ja.'}],hasVoiceAudio:true},
+];
+const scopedIntents = ['excluded','required','optional'];
+const scopedSettings = {sendClipReferences:true,sendAudioReferences:true,useVoice:true};
+test('mixed film probes each required adapter once and never requests forbidden references', async () => {
+  const refs=[]; const f=fixture();
+  const plan=planDirectorSceneVideoRoutes({...scopedSettings,scenes:scopedShots,intents:scopedIntents,hasReference:scene=>{refs.push(scene.title);return true;}});
+  assert.deepEqual(plan,{required:['ltx23','ltx25audio'],optionalAudio:true});
+  assert.deepEqual(refs,['Nahaufnahme','Optional']);
+  assert.equal(await reviewNewFilmVideoRoutes(plan,f.probes),'audio');
+  assert.deepEqual(f.calls,[['ltx23','ltx25audio']]);
+  assert.throws(()=>planDirectorSceneVideoRoutes({...scopedSettings,scenes:scopedShots,intents:scopedIntents,hasReference:scene=>scene.title!=='Nahaufnahme'}),/Szenenbild/);
+});
+test('all required visible role clocks are verified before clips; excluded group needs none', () => {
+  const inputs={...scopedSettings,scenes:scopedShots,intents:scopedIntents,phase:'media'};
+  assert.doesNotThrow(()=>assertDirectorSceneLipSyncPlan(inputs));
+  assert.throws(()=>assertDirectorSceneLipSyncPlan({...inputs,intents:['required','required','optional']}),/Gruppenszene/);
+  assert.throws(()=>assertRequiredDirectorRoleClocks(scopedShots,scopedIntents,()=>false),/Nahaufnahme/);
+  assert.doesNotThrow(()=>assertRequiredDirectorRoleClocks(scopedShots,scopedIntents,scene=>scene.title==='Nahaufnahme'));
+  assert.throws(()=>assertRequiredDirectorRoleClocks(scopedShots,['excluded','required','required'],scene=>scene.title==='Nahaufnahme'),/Optional/);
 });
