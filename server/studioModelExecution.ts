@@ -1,6 +1,6 @@
 import { GEMINI_CAST_TTS_MODEL } from '../lib/sceneSpeech.ts';
 import type { AutomationRun, StudioProject } from '../src/types/zero.ts';
-import { modelJobInput, makeModelClaim, validModelClaim, completeModelJob, failModelJob, modelJobClaimed, historicalModelSource, type ModelJobInput, type StudioModelResult, type StudioJournalStatus } from '../src/zero/kernel/projectModelJob.ts';
+import { modelJobInput, makeModelClaim, validModelClaim, completeModelJob, failModelJob, modelJobClaimed, unarchivedModelMediaFormat, historicalModelSource, type ModelJobInput, type StudioModelResult, type StudioJournalStatus } from '../src/zero/kernel/projectModelJob.ts';
 import { appendAutomationRun } from '../src/zero/kernel/projectReviewScheduler.ts';
 
 /** Raised only before the provider dispatch, never to reinterpret a timeout. */
@@ -35,12 +35,12 @@ export async function executePersistentStudioModel<T extends State>(request: Req
     }
     const claimed = state.automationRuns.filter(modelJobClaimed);
     if (claimed.length >= 8 || claimed.filter(run => run.execution?.ownerId === request.ownerId).length >= 2) return { status: 429, error: 'Zu viele unaufgelöste Modellaufträge. Keine neue Inferenz.' };
-    if (input.command.mode === 'image' && state.automationRuns.filter(run => run.execution?.kind === 'studio-model-v1' &&
-      run.steps?.[0]?.modelId === 'flux-1-schnell-free' && (modelJobClaimed(run) || run.steps[0].artifact?.format === 'jpg')).length >= 4) {
+    if (input.command.mode === 'image' && state.automationRuns.filter(run => unarchivedModelMediaFormat(run) === 'jpg' ||
+      (modelJobClaimed(run) && run.steps?.[0]?.modelId === 'flux-1-schnell-free')).length >= 4) {
       return { status: 429, error: 'Speichergrenze für persistente Bildaufträge erreicht. Keine neue Inferenz.' };
     }
-    if (input.command.mode === 'speech' && state.automationRuns.filter(run => run.execution?.kind === 'studio-model-v1' &&
-      run.steps?.[0]?.modelId === GEMINI_CAST_TTS_MODEL && (modelJobClaimed(run) || run.steps[0].artifact?.format === 'wav')).length >= 4) {
+    if (input.command.mode === 'speech' && state.automationRuns.filter(run => unarchivedModelMediaFormat(run) === 'wav' ||
+      (modelJobClaimed(run) && run.steps?.[0]?.modelId === GEMINI_CAST_TTS_MODEL)).length >= 4) {
       return { status: 429, error: 'Speichergrenze für persistente Sprachaufträge erreicht. Keine neue Inferenz.' };
     }
     const modelId = await deps.select(state, input);

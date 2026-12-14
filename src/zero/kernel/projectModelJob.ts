@@ -22,6 +22,26 @@ export function modelJobInput(project: StudioProject, query: unknown) {
 export type ModelJobInput = NonNullable<ReturnType<typeof modelJobInput>>;
 export function isModelJob(run: AutomationRun) { return run.execution?.kind === STUDIO_MODEL_KIND; }
 export function modelJobClaimed(run: AutomationRun) { return isModelJob(run) && run.status === 'läuft'; }
+
+/** A generic binary result occupies its storage slot until explicit archival.
+ * Retention is conservative: malformed bytes or a conflicting receipt must
+ * not make an original disappear. Delivery still requires full verification. */
+export function unarchivedModelMediaFormat(run: AutomationRun): 'jpg' | 'wav' | undefined {
+  if (!isModelJob(run) || run.execution?.directorClip !== undefined || run.execution?.directorRole !== undefined) return undefined;
+  const format = run.steps?.[0]?.artifact?.format;
+  return format === 'jpg' || format === 'wav' ? format : undefined;
+}
+
+/** Only an explicitly deleted, server-owned project may release its own
+ * retained binary results. Keep open provider claims and archived receipts;
+ * neither a missing source nor a failed ownership check authorizes cleanup. */
+export function removeDeletedProjectModelMedia(runs: readonly AutomationRun[], deleted: Pick<StudioProject, 'id' | 'ownerId'>): AutomationRun[] {
+  const { id, ownerId } = deleted;
+  if (!id || !ownerId) return [...runs];
+  return runs.filter(run => !(run.execution?.ownerId === ownerId && run.execution.projectId === id &&
+    (run.status === 'abgeschlossen' || run.status === 'fehler' || run.status === 'abgebrochen') &&
+    unarchivedModelMediaFormat(run) !== undefined));
+}
 function matchingModel(mode: ModelJobInput['command']['mode'], modelId: string) {
   return modelPattern.test(modelId) && (mode === 'speech' ? modelId === GEMINI_CAST_TTS_MODEL : mode === 'image' ? modelId === 'flux-1-schnell-free' : mode === 'vision' ? modelId === 'cloudflare-moondream-3.1-9b-a2b' : modelId !== 'cloudflare-moondream-3.1-9b-a2b' && modelId !== 'flux-1-schnell-free' && modelId !== GEMINI_CAST_TTS_MODEL);
 }

@@ -1,5 +1,5 @@
 import { MAX_STUDIO_MODEL_IMAGE_BYTES, MAX_STUDIO_MODEL_SPEECH_BYTES } from '../studio/projectModelCommand.ts';
-import { isModelJob, modelJobClaimed, modelWorkspaceTask, verifiedModelArtifact, historicalModelSource } from './projectModelJob.ts';
+import { isModelJob, modelJobClaimed, unarchivedModelMediaFormat, modelWorkspaceTask, verifiedModelArtifact, historicalModelSource } from './projectModelJob.ts';
 import { projectImageSource, readProjectImagePin } from '../studio/projectImageDelivery.ts';
 import { isCreativeDeliveryKind, projectCreativeCommand, projectTextSources } from '../studio/projectTextDelivery.ts';
 import { createHash } from 'node:crypto';
@@ -643,9 +643,16 @@ export function controlStudioWorkspaceTask(state: ReviewState, ownerId: string, 
 
 export function appendAutomationRun(runs: readonly AutomationRun[], run: AutomationRun): AutomationRun[] {
   const latest = [run, ...runs];
-  const remaining = Math.max(0, 20 - latest.filter(item => isPendingProjectReview(item) || modelJobClaimed(item)).length);
+  // The rolling history limit must never evict a pending operation or the
+  // only retained copy of a generated image/WAV. Existing admission limits
+  // bound protected entries: 8 local reviews, 8 model claims, 4 images and
+  // 4 speech results globally (media claims share their respective caps).
+  const protectedRun = (item: AutomationRun) => isPendingProjectReview(item) || modelJobClaimed(item) || unarchivedModelMediaFormat(item) !== undefined;
+  // Retain the newly appended ordinary entry even if protected history
+  // already occupies all 20 slots. Rotate only older ordinary history.
+  const remaining = Math.max(protectedRun(run) ? 0 : 1, 20 - latest.filter(protectedRun).length);
   let retained = 0;
-  return latest.filter(item => isPendingProjectReview(item) || modelJobClaimed(item) || retained++ < remaining);
+  return latest.filter(item => protectedRun(item) || retained++ < remaining);
 }
 
 export function prepareProjectReview(

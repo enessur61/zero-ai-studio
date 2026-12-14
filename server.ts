@@ -10,7 +10,7 @@ import { DirectorClipConflict, executeDirectorClipSubmission, executeDirectorCli
 import { readStudioCloudflareJournal, readStudioGeminiSpeechJournal } from './server/studioModelJournal.ts';
 import { executePersistentStudioModel, reconcilePersistentStudioModel } from './server/studioModelExecution.ts';
 import { createStudioModelAdapters } from './server/studioModelAdapters.ts';
-import { isModelJob, presentModelJob } from './src/zero/kernel/projectModelJob.ts';
+import { isModelJob, presentModelJob, removeDeletedProjectModelMedia } from './src/zero/kernel/projectModelJob.ts';
 import { ownsSeries } from './server/continuityOwnership.ts';
 import { ownedCharacters } from './lib/characterOwnership.ts';
 import { assertAuthoredFilmPlan, resolveAuthoredSceneTimings } from './lib/authoredScenePlan.ts';
@@ -4070,6 +4070,7 @@ app.delete('/api/projects/:id', asyncRoute(async (req, res) => {
       );
     }
     db.projects = remainingProjects;
+    db.automationRuns = removeDeletedProjectModelMedia(db.automationRuns, deletedProject);
     const removedCast = new Set(removedCharacters);
     db.characters = db.characters.filter((character) => !removedCast.has(character));
     db.memories = removeDeletedCharacterMemories(db.memories, removedCharacters, db.characters, req.params.id, principal.id);
