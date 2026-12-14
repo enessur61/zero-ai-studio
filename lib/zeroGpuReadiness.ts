@@ -2,7 +2,7 @@ import type { DirectorRoleScope } from './directorRoleScope.ts';
 import type { DirectorClipScope } from './directorClipScope.ts';
 import { awaitProviderResponse, discardProviderResponse, readProviderMedia } from '../src/zero/core/providerStream.ts';
 import { ZeroGpuContractUnavailableError, ZeroGpuProductionPausedError, type ZeroGpuProviderLabel } from './zeroGpuDiagnostics.ts';
-import { zeroGpuQuotaRequirement, ZERO_GPU_PRE_SUBMISSION_REJECTION_HEADER, type ZeroGpuQuotaModel } from './zeroGpuQuotaPolicy.ts';
+import { zeroGpuQuotaRequirement, ZERO_GPU_PRE_SUBMISSION_REJECTION_HEADER, ZERO_GPU_QUOTA_SHORTFALL_HEADER, ZERO_GPU_FREE_BASE_SECONDS, confirmedZeroGpuShortfall, readZeroGpuQuotaShortfall, zeroGpuShortfallMessage, type ZeroGpuQuotaModel } from './zeroGpuQuotaPolicy.ts';
 
 // Public metadata and job acknowledgement bodies are not media. A malformed
 // or truncated response is uncertainty, never proof that a different model
@@ -95,9 +95,18 @@ export function zeroGpuServerFetcher(model: ZeroGpuQuotaModel, fetcher: typeof f
     if (method === 'POST' && /^\/gradio_api\/call\/[A-Za-z0-9_]+$/.test(new URL(request.url).pathname) &&
         ((response.status === 403 && rejection === 'quota') ||
          ((response.status === 403 || response.status === 503) && rejection === 'unverified'))) {
+      // Optional local diagnostics never affect the authoritative marker.
+      // Do not wait on an error body or trust an upstream diagnostic header.
+      let detail;
+      if (rejection === 'quota') {
+        const raw = response.headers.get(ZERO_GPU_QUOTA_SHORTFALL_HEADER);
+        if (raw && raw.length <= 512) {
+          try { detail = readZeroGpuQuotaShortfall(JSON.parse(raw), model); } catch { /* retain the generic refusal */ }
+        }
+      }
       discardProviderResponse(response);
       throw new ZeroGpuProductionPausedError(
-        rejection === 'quota'
+        detail ? zeroGpuShortfallMessage(detail) : rejection === 'quota'
           ? 'ZERO hat den Auftrag vor der Übermittlung durch die kostenlose Kontingentprüfung gesperrt. Episode kann nach erneuter Prüfung fortgesetzt werden.'
           : 'ZERO konnte das kostenlose Kontingent vor der Übermittlung nicht verifizieren. Kein Auftrag gestartet.',
         rejection === 'quota' ? 'quota' : 'unknown', true,
@@ -219,11 +228,12 @@ export async function checkServerZeroGpuQuota(
   }
   const snapshot = raw;
   if (snapshot.status === 'blocked') {
-    throw new ZeroGpuProductionPausedError(provider + ': Konto oder Kontingent ist für eine garantiert kostenlose Ausführung nicht ausreichend. Kein Auftrag gestartet.', 'quota', false);
+    const detail = confirmedZeroGpuShortfall(snapshot, model);
+    throw new ZeroGpuProductionPausedError(provider + ': ' + (detail ? zeroGpuShortfallMessage(detail) : 'Konto oder Kontingent ist für eine garantiert kostenlose Ausführung nicht ausreichend. Kein Auftrag gestartet.'), 'quota', false);
   }
-  if (snapshot.status !== 'available' || snapshot.accountType !== 'free' ||
+  if (snapshot.status !== 'available' || snapshot.reason !== 'available' || snapshot.accountType !== 'free' ||
       snapshot.overquotaUsed !== null && snapshot.overquotaUsed > 0 ||
-      snapshot.remainingGpuSeconds === null || snapshot.remainingGpuSeconds < required) {
+      snapshot.remainingGpuSeconds === null || snapshot.remainingGpuSeconds < required || snapshot.remainingGpuSeconds > ZERO_GPU_FREE_BASE_SECONDS) {
     throw new Error(provider + ': ZeroGPU-Restkontingent ist nicht verifizierbar. Kein Auftrag gestartet.');
   }
   return snapshot;

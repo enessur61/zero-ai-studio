@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { planDirectorSceneVideoRoutes, planNewFilmSpeakerRoutes, reviewNewFilmVideoRoutes } from '../src/zero/intelligence/filmMediaRouter.ts';
+import { planDirectorSceneVideoRoutes, planNewFilmSpeakerRoutes, reviewNewFilmVideoRoutes, prepareNewFilmVideoRoutes } from '../src/zero/intelligence/filmMediaRouter.ts';
 const fixture = (route='audio', overrides={}) => {
   const calls=[];
   return {calls,probes:{review:async(models)=>{calls.push([...models]);},optionalAudio:async()=>{calls.push('optional');return route;},...overrides}};
@@ -87,4 +87,45 @@ test('all required visible role clocks are verified before clips; excluded group
   assert.throws(()=>assertRequiredDirectorRoleClocks(scopedShots,scopedIntents,()=>false),/Nahaufnahme/);
   assert.doesNotThrow(()=>assertRequiredDirectorRoleClocks(scopedShots,scopedIntents,scene=>scene.title==='Nahaufnahme'));
   assert.throws(()=>assertRequiredDirectorRoleClocks(scopedShots,['excluded','required','required'],scene=>scene.title==='Nahaufnahme'),/Optional/);
+});
+
+
+test('new draft checks mandatory video before deferred images and reuses confirmed contracts', async () => {
+  const draft = { scenes: scopedShots, imageReady: false };
+  const calls = [];
+  const io = {
+    plan: (project, phase) => planDirectorSceneVideoRoutes({ ...scopedSettings, scenes: project.scenes, intents: scopedIntents,
+      ...(phase === 'structure' ? {phase} : {hasReference: () => project.imageReady}) }),
+    prepareImages: async project => { calls.push('images'); return {...project, imageReady: true}; },
+    review: async models => { calls.push([...models]); },
+    optionalAudio: async () => { calls.push('optional'); return 'audio'; },
+  };
+  const result = await prepareNewFilmVideoRoutes(draft, io);
+  assert.deepEqual(calls, [['ltx23','ltx25audio'], 'images']);
+  assert.equal(result.project.imageReady, true);
+  assert.equal(result.optionalAudioRoute, 'audio');
+  calls.length = 0;
+  await assert.rejects(prepareNewFilmVideoRoutes(draft,{...io,review:async models=>{calls.push([...models]);throw Error('quota blocked');}}),/quota blocked/);
+  assert.deepEqual(calls,[['ltx23','ltx25audio']]);
+  calls.length = 0;
+  await assert.rejects(prepareNewFilmVideoRoutes(draft,{...io,prepareImages:async p=>{calls.push('images');return p;}}),/Szenenbild/);
+  assert.deepEqual(calls,[['ltx23','ltx25audio'],'images']);
+});
+test('optional shots do not probe audio before images, and missing reference requires ordinary video', async () => {
+  const draft={scenes:[scopedShots[2]],imageReady:false};
+  const calls=[];
+  const io={plan:(project,phase)=>planDirectorSceneVideoRoutes({...scopedSettings,scenes:project.scenes,intents:['optional'],
+    ...(phase==='structure'?{phase}:{hasReference:()=>project.imageReady})}),
+    prepareImages:async p=>{calls.push('images');return p;},review:async models=>{calls.push([...models]);},
+    optionalAudio:async()=>{calls.push('optional');return 'audio';}};
+  assert.equal((await prepareNewFilmVideoRoutes(draft,io)).optionalAudioRoute,undefined);
+  assert.deepEqual(calls,['images',['ltx23']]);
+  calls.length=0;
+  assert.equal((await prepareNewFilmVideoRoutes(draft,{...io,prepareImages:async p=>{calls.push('images');return {...p,imageReady:true};}})).optionalAudioRoute,'audio');
+  assert.deepEqual(calls,['images','optional']);
+  calls.length=0;
+  const c=new AbortController();
+  await assert.rejects(prepareNewFilmVideoRoutes(draft,{...io,prepareImages:async p=>{calls.push('images');c.abort();return p;}},c.signal),{name:'AbortError'});
+  assert.deepEqual(calls,['images']);
+  assert.throws(()=>planDirectorSceneVideoRoutes({...scopedSettings,scenes:draft.scenes,intents:['optional']}),/Bildreferenzprüfung fehlt/);
 });

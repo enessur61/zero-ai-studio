@@ -114,8 +114,8 @@ export function planDirectorSceneVideoRoutes<T extends Parameters<typeof describ
   sendClipReferences: boolean;
   sendAudioReferences: boolean;
   useVoice: boolean;
-  hasReference: (scene: T, required: boolean) => boolean;
-}): { required: NewFilmVideoModel[]; optionalAudio: boolean } {
+} & ({ phase: 'structure'; hasReference?: never } | { phase?: 'references'; hasReference: (scene: T, required: boolean) => boolean })): { required: NewFilmVideoModel[]; optionalAudio: boolean } {
+  if (input.phase !== 'structure' && typeof input.hasReference !== 'function') throw new Error('Bildreferenzprüfung fehlt. Kein Auftrag gestartet.');
   if (input.scenes.length !== input.intents.length) throw new Error('Lippenanimationsregie passt nicht zum Szenenplan.');
   const required = new Set<NewFilmVideoModel>();
   let optionalAudio = false;
@@ -123,9 +123,14 @@ export function planDirectorSceneVideoRoutes<T extends Parameters<typeof describ
     const intent = input.intents[index];
     if (intent !== 'required' && intent !== 'optional' && intent !== 'excluded') throw new Error('Unbekannte Lippenanimationsregie. Kein Auftrag gestartet.');
     const audioAllowed = directorAudioAllowed({ ...input, audioAnimationExcluded: intent === 'excluded' });
+    const requiredContracts = requiredNewDirectorVideoContracts([scene], intent === 'required', audioAllowed);
+    if (input.phase === 'structure') {
+      requiredContracts.forEach(model => required.add(model));
+      continue;
+    }
     const shot = describeDirectorSpeechShot(scene, intent === 'required');
     const plan = planNewFilmSpeakerRoutes({
-      required: requiredNewDirectorVideoContracts([scene], intent === 'required', audioAllowed),
+      required: requiredContracts,
       lipSync: intent, audioAllowed,
       speakers: audioAllowed && shot.singleActorDialogue ? [{ title: scene.title, hasReference: input.hasReference(scene, intent === 'required') }] : [],
     });
@@ -178,4 +183,34 @@ export async function reviewNewFilmVideoRoutes(
   if (route === 'separate-track' && !required.includes('ltx23')) await probes.review(['ltx23'], signal);
   signal?.throwIfAborted();
   return route;
+}
+
+/** Check mandatory adapters before spending deferred image quota. Then check
+ * actual reference availability and newly required routes before speech.
+ * Only for new drafts: exact historical archive recovery must run first. */
+export async function prepareNewFilmVideoRoutes<P>(project: P, io: {
+  plan: (project: P, phase: 'structure' | 'references') => { required: readonly NewFilmVideoModel[]; optionalAudio: boolean };
+  prepareImages: (project: P, signal?: AbortSignal) => Promise<P>;
+  review: (models: readonly NewFilmVideoModel[], signal?: AbortSignal) => Promise<void>;
+  optionalAudio: (signal?: AbortSignal) => Promise<OptionalAudioRoute>;
+}, signal?: AbortSignal): Promise<{ project: P; optionalAudioRoute: OptionalAudioRoute | undefined }> {
+  signal?.throwIfAborted();
+  const checked = new Set<NewFilmVideoModel>();
+  const review = async (models: readonly NewFilmVideoModel[], active?: AbortSignal) => {
+    active?.throwIfAborted();
+    const missing = models.filter(model => !checked.has(model));
+    if (!missing.length) return;
+    await io.review(missing, active);
+    active?.throwIfAborted();
+    missing.forEach(model => checked.add(model));
+  };
+  const probes = { review, optionalAudio: io.optionalAudio };
+  const before = io.plan(project, 'structure');
+  await reviewNewFilmVideoRoutes({ required: before.required, optionalAudio: false }, probes, signal);
+  signal?.throwIfAborted();
+  const prepared = await io.prepareImages(project, signal);
+  signal?.throwIfAborted();
+  const after = io.plan(prepared, 'references');
+  const optionalAudioRoute = await reviewNewFilmVideoRoutes(after, probes, signal);
+  return { project: prepared, optionalAudioRoute };
 }

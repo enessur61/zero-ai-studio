@@ -59,7 +59,7 @@ import { assertNoUnresolvedClipReservations, assertStartedClipTimeline, createDi
 import { checkZeroGpuAvailability, generateZeroGpuVideo, resumeDirectorZeroGpuVideo } from '../lib/zeroGpuVideo.ts';
 import { buildDirectorModelPrompt, assertDirectorMotionPlan, directorLipSyncIntent, newDirectorFilmLipSyncIntents, directorSceneLipSyncIntents, resolveDirectorAudioContract, routeDirectorClip } from '../lib/directorModelRouter.ts';
 import { createDirectorClipToolSelector } from '../src/zero/intelligence/directorClipTool.ts';
-import { createNewFilmQuotaProbe, planDirectorSceneVideoRoutes, preflightNewDirectorMedia, selectAutomaticCloudCast, reviewNewFilmVideoRoutes, type OptionalAudioRoute } from '../src/zero/intelligence/filmMediaRouter.ts';
+import { createNewFilmQuotaProbe, planDirectorSceneVideoRoutes, preflightNewDirectorMedia, selectAutomaticCloudCast, prepareNewFilmVideoRoutes, type OptionalAudioRoute } from '../src/zero/intelligence/filmMediaRouter.ts';
 import { checkEarlyZeroGpuQuota } from '../lib/zeroGpuReadiness.ts';
 import { archiveGeminiRoleTake } from '../src/zero/memory/geminiRoleArchive.ts';
 import { productionExportAspect, productionExportResolution, resolveProductionSpecification, assertSupportedProductionSpecification } from '../lib/productionSpecification.ts';
@@ -1422,18 +1422,23 @@ export function FilmDirectorView({
               throw new Error('Gespeicherte Episode bestätigt die szenenbezogene Lippenregie nicht. Keine neuen Medienaufträge.');
             }
             verifyLipSyncPrerequisites(draft.project, 'structure');
-            draft.project = await prepareSavedSceneImages(draft.project, signal);
-            // New project only: check mandatory and optional video routes
-            // before spending speech quota. Resumes retain archive-first recovery.
-            const routePlan = planDirectorSceneVideoRoutes({ scenes: draft.project.scenes, intents: projectLipSyncIntents(draft.project),
-              sendClipReferences, sendAudioReferences, useVoice,
-              hasReference: (scene, required) => canPlanDirectorSpeechReference(draft.project.scenes, scene, productionCharacters, required),
-            });
-            setProductionProgress(current => ({ ...current, stage: 'preflight', label: 'ZERO prüft die Video-Modellverträge des gespeicherten Szenenplans …' }));
-            optionalAudioRoute = await reviewNewFilmVideoRoutes(routePlan, {
-              review: reviewNewVideo,
+            // Reject unavailable mandatory adapters before deferred image work.
+            // The second phase checks actual references before role synthesis.
+            // Resumes keep their archive-first path unchanged.
+            const planned = await prepareNewFilmVideoRoutes(draft.project, {
+              plan: (project, phase) => planDirectorSceneVideoRoutes({ scenes: project.scenes, intents: projectLipSyncIntents(project),
+                sendClipReferences, sendAudioReferences, useVoice,
+                ...(phase === 'references' ? { hasReference: (scene: StudioProject['scenes'][number], required: boolean) => canPlanDirectorSpeechReference(project.scenes, scene, productionCharacters, required) } : { phase: 'structure' as const }),
+              }),
+              prepareImages: prepareSavedSceneImages,
+              review: (models, activeSignal) => {
+                if (isCurrentProduction()) setProductionProgress(current => ({ ...current, stage: 'preflight', label: 'ZERO prüft die erforderlichen Video-Modellverträge …' }));
+                return reviewNewVideo(models, activeSignal);
+              },
               optionalAudio: activeSignal => resolveDirectorAudioContract(() => reviewNewVideo(['ltx25audio'], activeSignal), true, activeSignal),
             }, signal);
+            draft.project = planned.project;
+            optionalAudioRoute = planned.optionalAudioRoute;
             if (isCurrentProduction()) setProductionProgress(current => ({ ...current, stage: 'preflight',
               label: 'Video-Schnittstellen und aktuelles Freikontingent geprüft · Eingabeprüfung und Erzeugung ausstehend' }));
           }
