@@ -193,6 +193,8 @@ export interface ProjectAsset {
   sourceText?: string;
   /** Display label for the exact voice used to render this asset. */
   voiceLabel?: string;
+  /** SHA-256 of the exact archived data URL for local role takes. */
+  audioDigest?: string;
   durationSec?: number;
   createdAt: string;
 }

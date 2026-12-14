@@ -8,6 +8,8 @@ export interface DirectorSavedInput {
   /** Stable role-scoped admission keys for new projects only. */
   mediaAdmissionVersion?: 1;
   roleDialogue: boolean;
+  /** Explicit local synthesis contract. Its presence never authorizes Qwen. */
+  localCast?: import('../src/zero/memory/localCast.ts').LocalCast;
   mixProjectMusic: boolean;
   sendClipReferences?: boolean;
   sendAudioReferences?: boolean;

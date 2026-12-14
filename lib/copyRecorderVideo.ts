@@ -38,20 +38,35 @@ export async function copyRecorderVideo(track: InputVideoTrack, source: EncodedV
     }
     pending.push({ packet, time });
     if (pending.length < 3) continue;
-    const [previous, boundary, next] = pending;
+    const [previous, boundary, next] = pending.slice(-3);
     if (next.packet.type === 'key' && boundary.packet.type !== 'key') {
       // The muxer may use the previous frame interval as a minimum duration
       // just before a keyframe. Balance those two intervals before muxing.
       const midpoint = Math.floor((previous.time + next.time) / 2);
       if (midpoint < boundary.time && midpoint > previous.time) {
-        if (boundary.time - midpoint > MAX_KEYFRAME_BOUNDARY_SHIFT) {
-          throw new Error('Die H.264-Aufnahme hat am Keyframe einen zu großen Zeitsprung.');
+        if (boundary.time - midpoint <= MAX_KEYFRAME_BOUNDARY_SHIFT) {
+          boundary.time = midpoint;
+        } else {
+          // A slow frame followed by a near-immediate keyframe can require
+          // more than 1/24 s if only one delta is moved. Split the excess
+          // across both deltas, leaving every keyframe and the track end
+          // untouched. Moving the penultimate delta needs one frame lookahead
+          // before we commit the duration of the preceding sample.
+          const excess = (boundary.time - previous.time) - (next.time - boundary.time);
+          const shift = Math.ceil(excess / 3);
+          if (previous.packet.type === 'key' || shift > MAX_KEYFRAME_BOUNDARY_SHIFT ||
+              previous.time + shift >= boundary.time - shift) {
+            throw new Error('Die H.264-Aufnahme hat am Keyframe einen zu großen Zeitsprung.');
+          }
+          previous.time += shift;
+          boundary.time -= shift;
         }
-        boundary.time = midpoint;
       }
     }
-    await writeSample(previous, boundary.time);
-    pending.shift();
+    if (pending.length === 4) {
+      await writeSample(pending[0], pending[1].time);
+      pending.shift();
+    }
   }
   for (const [index, sample] of pending.entries()) {
     await writeSample(sample, pending[index + 1]?.time ?? toTicks(endTimestamp));

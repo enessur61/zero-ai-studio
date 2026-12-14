@@ -3,6 +3,43 @@ import { authoredSpeakerKey, isProductionControlLine, readAuthoredDialogue, read
 import type { CharacterProfile } from '../src/types/zero.ts';
 import type { OfflineFilmDraft } from './offlineFilmDraft.ts';
 
+function createFilmRole(speaker: string, title: string, context: string, voiceName: CharacterProfile['voiceName'],
+  input: {makeId?: () => string; now?: string}): CharacterProfile {
+  return { id: input.makeId?.() ?? `char-${randomUUID()}`, name: speaker, role: 'Filmrolle',
+        age: /\berwachsene?\b/iu.test(context) ? 'Erwachsen' : '', appearance: speaker, faceFeatures: '', clothing: '',
+        voiceStyle: 'Nat\u00fcrlich und ausdrucksstark', voiceName, referenceImageUrl: '',
+        consistencyPrompt: `${speaker}; dieselbe fiktive Figur, konsistente Gesichtsmerkmale und Kleidung in allen Einstellungen.`,
+        notes: `Aus dem ausdr\u00fccklichen Szenenplan von ${title} angelegt.`, createdAt: input.now ?? new Date().toISOString() };
+}
+
+/** Resolve bracketed cast directives before the local draft. Ordinary prose
+ * never creates a character. Only the explicit studio request can add one. */
+export function resolveLocalFilmRoles(idea: string, characters: readonly CharacterProfile[], allowNew: boolean) {
+  const members: CharacterProfile[] = [];
+  const added: CharacterProfile[] = [];
+  for (const clause of idea.split(/[;\n]+/u)) {
+    const line = clause.trim();
+    const names = /^Besetzung:\s*\[([^\[\]]+)\]\s*$/iu.exec(line)?.[1]?.split(',') ??
+      /^Dialog\s+\[([^\[\]]+)\]:/iu.exec(line)?.slice(1) ?? [];
+    for (const raw of names) {
+      const name = raw.normalize('NFKC').trim();
+      const key = authoredSpeakerKey(name);
+      const matches = [...characters, ...added].filter(person => authoredSpeakerKey(person.name) === key || person.id === name);
+      if (matches.length > 1) throw Error('Rolle „' + name + '“ ist nicht eindeutig.');
+      let member = matches[0];
+      if (!member) {
+        if (!allowNew || !/^[\p{L}][\p{L}\p{M} .’-]{0,59}$/u.test(name) ||
+            ['erzähler','narrator'].includes(key)) throw Error('Unbekannte oder ungültige lokale Filmrolle.');
+        member = createFilmRole(name, 'lokaler Rollenregie', '', members.length % 2 === 0 ? 'Kore' : 'Charon', {});
+        added.push(member);
+      }
+      if (!members.some(item => item.id === member.id)) members.push(member);
+      if (members.length > 16) throw Error('Höchstens 16 sichtbare Figuren pro Rollenplan.');
+    }
+  }
+  return { members, added };
+}
+
 /** Compile explicit, attributed shot/quote pairs without a text inference.
  * Do not substitute generic story beats for unknown layouts. This path is
  * limited to new non-series projects with explicit, unambiguous dialogue. */
@@ -39,11 +76,7 @@ export function compileAuthoredDialogueDraft(input: {
       const preferred = key === 'frau' ? 'Kore' : key === 'mann' ? 'Charon' : catalog[roleIds.size % catalog.length];
       const used = new Set([...profiles.values()].map(item => item.voiceName));
       const voiceName = used.has(preferred) ? catalog.find(voice => !used.has(voice)) ?? preferred : preferred;
-      profile = { id: input.makeId?.() ?? `char-${randomUUID()}`, name: speaker, role: 'Filmrolle',
-        age: /\berwachsene?\b/iu.test(context) ? 'Erwachsen' : '', appearance: speaker, faceFeatures: '', clothing: '',
-        voiceStyle: 'Nat\u00fcrlich und ausdrucksstark', voiceName, referenceImageUrl: '',
-        consistencyPrompt: `${speaker}; dieselbe fiktive Figur, konsistente Gesichtsmerkmale und Kleidung in allen Einstellungen.`,
-        notes: `Aus dem ausdr\u00fccklichen Szenenplan von ${title} angelegt.`, createdAt: input.now ?? new Date().toISOString() };
+      profile = createFilmRole(speaker, title, context, voiceName, input);
       if (input.cast.some(member => member.id === profile.id) || added.some(member => member.id === profile.id)) throw new Error('Figuren-ID nicht eindeutig.');
       added.push(profile);
     }

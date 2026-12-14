@@ -107,7 +107,10 @@
         "lib/mp4Tracks.ts",
         "tests/mp4Tracks.test.ts",
         "lib/mp4Timeline.ts",
+        "lib/copyRecorderVideo.ts",
+        "lib/browserAacExport.ts",
         "tests/mp4Timeline.test.ts",
+        "tests/copyRecorderVideo.test.ts",
         "lib/videoFramePlan.ts",
         "tests/videoFramePlan.test.ts",
         "lib/localVideoCompositor.ts",
@@ -281,6 +284,7 @@
         "tests/videoRecorderMime.test.ts",
         "tests/mp4Tracks.test.ts",
         "tests/mp4Timeline.test.ts",
+        "tests/copyRecorderVideo.test.ts",
         "tests/videoFramePlan.test.ts",
         "tests/localVideoCompositorRecorder.integration.test.mjs",
         "tests/montageWebm.test.ts",
@@ -636,7 +640,16 @@
         "src/zero/memory/directorCastVoices.ts",
         "tests/directorCastVoices.test.mjs",
         "src/zero/memory/geminiRoleArchive.ts",
-        "tests/geminiRoleArchive.test.mjs"
+        "tests/geminiRoleArchive.test.mjs",
+        "lib/localNarration.ts",
+        "lib/localNarration.worker.ts",
+        "lib/directorProjectForm.ts",
+        "src/zero/memory/localCast.ts",
+        "lib/localCastProduction.ts",
+        "server/localCastArchive.ts",
+        "tests/localCastProduction.test.ts",
+        "tests/localNarration.test.ts",
+        "tests/directorProjectForm.test.ts"
       ],
       "tests": [
         "tests/filmVoicePreparation.test.ts",
@@ -682,7 +695,10 @@
         "tests/geminiRoleArchive.test.mjs",
         "tests/actorReferenceTrack.test.mjs",
         "tests/dialogueVisemes.test.mjs",
-        "tests/directorSpeechShot.test.mjs"
+        "tests/directorSpeechShot.test.mjs",
+        "tests/localCastProduction.test.ts",
+        "tests/localNarration.test.ts",
+        "tests/directorProjectForm.test.ts"
       ]
     },
     {

@@ -1,10 +1,11 @@
 import { hasAudioDataUrl } from '../core/mediaContracts.ts';
+import { isLocalRoleTake, matchesLocalRoleTake } from './localCast.ts';
 import { isNarratorDirection, type NarratorDirection } from '../../../lib/narratorDirection.ts';
 
 /** Role identity is independent of provider availability and audio decoding. */
 export const QWEN_ROLE_MODEL = 'Qwen3-TTS 0.6B ZeroGPU';
 type RoleTurn = { speakerId: string; text: string; audioAssetId?: string; performance?: NarratorDirection };
-type RoleTake = { id: string; type: string; url: string; modelId?: string; sourceText?: string; voiceLabel?: string };
+type RoleTake = { id: string; type: string; url: string; modelId?: string; sourceText?: string; voiceLabel?: string; audioDigest?: string };
 export function qwenVoiceForRole(asset: RoleTake, speakerId: string): 'Vivian' | 'Ryan' | undefined {
   const match = asset.voiceLabel?.match(/^Qwen:(Vivian|Ryan):([\w-]{1,100})(?::([\w-]{1,40}))?$/u);
   if (!match || match[2] !== speakerId || (match[3] && !isNarratorDirection(match[3]))) return;
@@ -34,7 +35,8 @@ export function findUniqueQwenRoleTake<T extends RoleTake>(assets: readonly T[],
 export function linkedRoleTakeMatches(asset: RoleTake, turn: RoleTurn): boolean {
   if (asset.id !== turn.audioAssetId || asset.type !== 'audio' || !asset.url || asset.url.startsWith('blob:')) return false;
   if (asset.modelId === 'ZERO Rollenmix' || (/^data:/i.test(asset.url) && !hasAudioDataUrl(asset.url))) return false;
-  return isQwenRoleTake(asset) ? matchesQwenRoleTake(asset, turn)
+  return isLocalRoleTake(asset) ? matchesLocalRoleTake(asset, turn)
+    : isQwenRoleTake(asset) ? matchesQwenRoleTake(asset, turn)
     : asset.sourceText === undefined || asset.sourceText === turn.text;
 }
 
@@ -46,11 +48,11 @@ export function resolveLinkedRoleTake<T extends RoleTake>(assets: readonly T[], 
   const linked = assets.filter(asset => asset.id === turn.audioAssetId);
   const candidate = linked[0];
   if (!candidate || linked.some(asset => asset.type !== 'audio' || asset.url !== candidate.url)) return undefined;
-  const known: Pick<RoleTake, 'sourceText' | 'modelId' | 'voiceLabel'> = {};
+  const known: Pick<RoleTake, 'sourceText' | 'modelId' | 'voiceLabel' | 'audioDigest'> = {};
   for (const asset of assets) {
     if (asset.url !== candidate.url) continue;
     if (asset.type !== 'audio') return undefined;
-    for (const field of ['sourceText', 'modelId', 'voiceLabel'] as const) {
+    for (const field of ['sourceText', 'modelId', 'voiceLabel', 'audioDigest'] as const) {
       const value = asset[field];
       if (value === undefined) continue;
       if (known[field] !== undefined && known[field] !== value) return undefined;
