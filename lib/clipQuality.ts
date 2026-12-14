@@ -10,18 +10,37 @@ export interface ClipQualityReport {
   height: number;
   meanFrameDifference: number;
   nearStatic: boolean;
+  weakMotion?: 'global' | 'first' | 'last';
 }
 
 /** RGB difference across three small decoded samples. A heuristic, not proof
  * of natural motion, facial identity, or lip sync. Intentional stillness is valid. */
-export function inspectClipSamples(frames: readonly Uint8ClampedArray[]): { meanFrameDifference: number; nearStatic: boolean } {
+export function inspectClipSamples(frames: readonly Uint8ClampedArray[]): Pick<ClipQualityReport, 'meanFrameDifference' | 'nearStatic' | 'weakMotion'> {
   if (frames.length !== 3 || !frames[0].length || frames[0].length % 4 || frames.some(frame => frame.length !== frames[0].length)) throw new Error('Ungültige Frame-Stichprobe.');
+  // Remove uniform RGB offsets separately for each interval so a colour
+  // flash cannot hide an unchanged shot. Reuse the same decoded samples.
+  const pixels = frames[0].length / 4;
+  const weak: boolean[] = [];
   let sum = 0;
   for (let frame = 1; frame < frames.length; frame++) {
-    for (let i = 0; i < frames[0].length; i++) if (i % 4 !== 3) sum += Math.abs(frames[frame][i] - frames[frame - 1][i]);
+    const current = frames[frame], previous = frames[frame - 1];
+    const shift = [0, 0, 0];
+    for (let i = 0; i < current.length; i++) {
+      if (i % 4 === 3) continue;
+      const delta = current[i] - previous[i];
+      shift[i % 4] += delta;
+      sum += Math.abs(delta);
+    }
+    let residual = 0;
+    for (let i = 0; i < current.length; i++) {
+      if (i % 4 !== 3) residual += Math.abs(current[i] - previous[i] - shift[i % 4] / pixels);
+    }
+    weak.push(residual / (pixels * 3 * 255) < 0.006);
   }
-  const meanFrameDifference = sum / (2 * frames[0].length / 4 * 3 * 255);
-  return { meanFrameDifference, nearStatic: meanFrameDifference < 0.006 };
+  const meanFrameDifference = sum / (2 * pixels * 3 * 255);
+  const nearStatic = meanFrameDifference < 0.006;
+  const weakMotion = weak[0] ? weak[1] ? 'global' : 'first' : weak[1] ? 'last' : undefined;
+  return { meanFrameDifference, nearStatic, ...(!nearStatic && weakMotion && { weakMotion }) };
 }
 
 /** Sample decoded frames within the used interval without retaining the video. */
@@ -110,7 +129,7 @@ export async function inspectArchivedClipQuality(
   url: string, cutDurationSec: number, signal?: AbortSignal,
   createVideo?: () => HTMLVideoElement, createCanvas = () => document.createElement('canvas'),
   expected?: ClipByteIdentity,
-): Promise<Pick<ClipQualityReport, 'duration' | 'width' | 'height'> & { motion?: Pick<ClipQualityReport, 'meanFrameDifference' | 'nearStatic'> }> {
+): Promise<Pick<ClipQualityReport, 'duration' | 'width' | 'height'> & { motion?: Pick<ClipQualityReport, 'meanFrameDifference' | 'nearStatic' | 'weakMotion'> }> {
   signal?.throwIfAborted();
   if (!Number.isFinite(cutDurationSec) || cutDurationSec <= 0) throw new RangeError('Ungültige Schnittdauer.');
   let canvas: HTMLCanvasElement | undefined;

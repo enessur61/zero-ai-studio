@@ -1052,8 +1052,8 @@ export function FilmDirectorView({
           if (quality.duration + 1e-6 >= scene.durationSec && isCurrentProduction()) {
             const message = !quality.motion
               ? `${scene.title} · Bewegungsstichprobe des Archivclips nicht verfügbar. Bewegung und Mimik sind nicht bestätigt.`
-              : quality.motion.nearStatic
-                ? `${scene.title} · Die Frame-Stichprobe zeigt geringe Bildveränderung. Bewegung und Mimik sind nicht bestätigt; eine absichtlich ruhige Einstellung ist möglich.`
+              : quality.motion.nearStatic || quality.motion.weakMotion
+                ? `${scene.title} · Mindestens ein Bildpaar zeigt nach Farbausgleich kaum Veränderung. Bewegung und Mimik sind nicht bestätigt; eine absichtlich ruhige Einstellung ist möglich.`
                 : undefined;
             if (message) recordProductionWarning(message);
           }
@@ -1556,7 +1556,7 @@ export function FilmDirectorView({
             assertClipArchiveRevision(exactSourceRecovery.project, project);
             const clips = await prepareRecordedSourceClips(project, exactSourceRecovery.proof, assets, async (scene,url,proof,activeSignal)=>{
               const quality = await inspectArchivedClipQuality(url,scene.durationSec,activeSignal,undefined,undefined,proof);
-              if (!quality.motion || quality.motion.nearStatic) recordProductionWarning(`${scene.title} · Bewegungs- und Mimikqualität der historischen Aufnahme sind nicht bestätigt.`);
+              if (!quality.motion || quality.motion.nearStatic || quality.motion.weakMotion) recordProductionWarning(`${scene.title} · Bewegungs- und Mimikqualität der historischen Aufnahme sind nicht bestätigt.`);
               reviewedClipBytes.set(url,proof);
               return quality.duration;
             }, (done,total)=>progress(done,total,{reused:done,newlyArchived:0}), signal);
@@ -1939,9 +1939,9 @@ export function FilmDirectorView({
             measure: async (blob, signal) => {
               const quality = await inspectGeneratedClip(blob, signal);
               signal?.throwIfAborted();
-              if (quality.nearStatic && isCurrentProduction()) {
+              if ((quality.nearStatic || quality.weakMotion) && isCurrentProduction()) {
                 const title = project.scenes.find(scene => scene.id === prepared?.sceneId)?.title ?? 'KI-Clip';
-                const message = `${title} · Die Frame-Stichprobe zeigt geringe Bildveränderung. Bewegung und Mimik sind nicht bestätigt; eine absichtlich ruhige Einstellung ist möglich.`;
+                const message = `${title} · Mindestens ein Bildpaar zeigt nach Farbausgleich kaum Veränderung. Bewegung und Mimik sind nicht bestätigt; eine absichtlich ruhige Einstellung ist möglich.`;
                 recordProductionWarning(message);
               }
               return quality.duration;

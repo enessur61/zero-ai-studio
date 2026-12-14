@@ -33,7 +33,7 @@ const fetchImpl = async (input, init = {}) => {
   if (url.startsWith('/api/video/engine/status')) {
     return new Response(JSON.stringify({ online: false, status: 'OFFLINE' }), { status: 200, headers: { 'content-type': 'application/json' } });
   }
-  return { ok: true, arrayBuffer: async () => new ArrayBuffer(8) };
+  return new Response(new Uint8Array(8), { status: 200, headers: { 'content-type': 'audio/mpeg' } });
 };
 const harness = await createVideoCompositorHarness({ suppliedWindow: window, fetchImpl });
 harness.supportsMp4 = true;
@@ -136,7 +136,7 @@ try {
   const waitUntil = async (predicate, message) => {
     for (let i = 0; i < 80; i++) {
       if (predicate()) return;
-      await Promise.resolve();
+      await new Promise(resolve => setImmediate(resolve)); // Allow Web Crypto digest completion.
     }
     assert.ok(predicate(), message);
   };

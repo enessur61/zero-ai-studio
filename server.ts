@@ -4387,7 +4387,7 @@ app.get('/api/automation', asyncRoute(async (_req, res) => {
   res.set('Cache-Control', 'no-store');
   const researchScopes = new Map<string, ProjectResearchScope | undefined>();
   res.json({ runs: runs.map(run => {
-    if (isModelJob(run)) return presentModelJob(run, resolveOwnedProject(db.projects, principal, run.execution!.projectId));
+    if (isModelJob(run)) return presentModelJob(run, resolveOwnedProject(db.projects, principal, run.execution!.projectId) ?? undefined);
     if (run.execution?.kind === 'project-research-batch-v1') {
       const projectId = run.execution.projectId;
       if (run.status === 'abgeschlossen' && !researchScopes.has(projectId)) {

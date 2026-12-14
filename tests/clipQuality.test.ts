@@ -78,3 +78,12 @@ test('signed archive checks finish inside the authored cut and release the decod
   await assert.rejects(inspectVideoFrames('/archive', undefined, broken.createVideo, 6), /Frame/);
   assert.ok(broken.video.released);
 });
+
+test('uniform colour shifts and one quiet interval are distinguished from spatial change', () => {
+  const pair = (a:number,b:number) => new Uint8ClampedArray([a,a,a,255,b,b,b,255]);
+  const a=pair(0,120), b=pair(80,200), c=pair(200,80);
+  assert.equal(inspectClipSamples([a,b,a]).weakMotion,'global');
+  assert.equal(inspectClipSamples([a,b,c]).weakMotion,'first');
+  assert.equal(inspectClipSamples([c,b,a]).weakMotion,'last');
+  assert.equal(inspectClipSamples([c,b,c]).weakMotion,undefined);
+});

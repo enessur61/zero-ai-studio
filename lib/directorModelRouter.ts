@@ -60,6 +60,7 @@ export function routeDirectorClip(input: SceneRouteInput): {
 }
 
 const lipSyncSignals = [
+  /\b(?:mund|lippen)(?:bewegungen)?\s+(?:müssen |sollen )?(?:exakt |genau )?synchron\s+(?:zur|zum|mit der|mit dem)\s+(?:stimme|dialog|sprache|ton|audio)/giu,
   /\b(?:lippen(?:bewegungen)?|mundbewegungen)\s+(?:(?:müssen|sollen|sollten)\s+)?(?:genau\s+)?(?:zur|zum|mit\s+der|mit\s+dem)\s+(?:gesprochenen\s+)?(?:stimme|dialog|sprache|ton|audio)\s+(?:passen|übereinstimmen|synchron\s+sein)/giu,
   /\b(?:lips|lip movements|mouth movements)\s+(?:(?:must|should|need to|have to)\s+)?(?:exactly\s+)?(?:match|follow|align with)\s+(?:the\s+)?(?:spoken\s+)?(?:dialogue|dialog|voice|speech|audio)\b/giu,
   /lippensynchron|lip[ -]?sync|mouth[ -]?sync|synchron\s+(?:zum\s+)?mund/giu,
@@ -81,7 +82,16 @@ const negativeLipSyncSignals = [
 
 /** An explicit positive request takes precedence over a scoped exclusion. */
 export function directorLipSyncIntent(idea: string): 'required' | 'excluded' | 'optional' {
-  let excluded = negativeLipSyncSignals.some(signal => signal.test(idea));
+  // Mask only the negated clause, preserving a later positive instruction.
+  let excluded = false;
+  const prohibitions = [
+    ...negativeLipSyncSignals,
+    /\b(?:lip[ -]?sync(?:ing)?|lippensynchron\p{L}*|mundbewegungen|lippen)\s+(?:(?:bitte|ausdrücklich)\s+)?(?:deaktivieren|ausschalten|vermeiden|abschalten|aus\b|nicht\s+(?:verwenden|animieren|synchronisieren|aktivieren|erzeugen))/iu,
+    /\b(?:disable|avoid|turn off|skip)\s+(?:automatic\s+)?lip[ -]?sync(?:ing)?\b/iu,
+  ];
+  for (const pattern of prohibitions) {
+    idea = idea.replace(new RegExp(pattern, 'giu'), () => { excluded = true; return '.'; });
+  }
   for (const signal of lipSyncSignals) {
     for (const match of idea.matchAll(signal)) {
       // Negations of other requirements, such as "ohne Verzögerung", leave lip sync required.

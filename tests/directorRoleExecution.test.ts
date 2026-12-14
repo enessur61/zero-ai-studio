@@ -261,6 +261,9 @@ test('a confirmed durable role is reused across reloads even if an older identic
  },undefined,0,false,true);
  assert.equal(prepared.scenes[0].speechTurns![0].audioAssetId,'asset-a');
  const take=prepared.assets[0],{studioDelivery:_receipt,...legacy}=take;
+ const {resolveLinkedRoleTake}=await import('../src/zero/memory/roleTakeIdentity.ts');
+ const malformed={...take,id:'bad-scope',studioDelivery:{...take.studioDelivery,manualScope:null}};
+ assert.equal(resolveLinkedRoleTake([take,malformed],{...turn,audioAssetId:take.id}),undefined);
  const reloaded={...f.state.projects[0],assets:[{...legacy,id:'alias'},take]};
  const resumed=await prepareQwenCast(reloaded,()=>assert.fail('pinned voice'),{synthesize:async()=>assert.fail('no new synthesis'),save:async()=>assert.fail('no duplicate asset')},undefined,0,false,true);
  assert.equal(resumed.scenes[0].speechTurns![0].audioAssetId,take.id);

@@ -177,3 +177,13 @@ test('an explicit audio animation exclusion routes a consented single-speaker sh
   assert.equal(directorLipSyncIntent('Ohne Lippensynchronisation im Intro. Im Finale mit Lip-Sync.'), 'required');
   assert.equal(routeDirectorClip(shot).model, 'ltx25audio');
 });
+
+test('negative animation controls avoid sending dialogue to the audio adapter', () => {
+  for (const idea of ['Lippensynchronisation bitte deaktivieren', 'Lippen nicht synchronisieren', 'Disable lip sync', 'Lip-Sync aus']) {
+    const intent = directorLipSyncIntent(idea);
+    assert.equal(intent, 'excluded');
+    assert.equal(routeDirectorClip({...base, sendAudioReferences:true, sendClipReferences:true, hasImage:true,
+      hasVoiceAudio:true, singleActorDialogue:true, hasCharacterDialogue:true, audioAnimationExcluded:intent==='excluded'}).model,'ltx23');
+  }
+  assert.equal(directorLipSyncIntent('Lip-Sync aus im Intro. Lippen synchron zur Stimme im Finale.'),'required');
+});

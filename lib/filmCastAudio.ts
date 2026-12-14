@@ -50,6 +50,17 @@ export async function audioFileDataUrl(blob: Blob, signal?: AbortSignal): Promis
 
 /** Rank only channels with a usable changing signal. Capped energy prevents
  * isolated outliers from winning over sustained speech. PCM was validated first. */
+// A DC-biased microphone channel can otherwise outscore a clean quiet
+// performance and turn the entire pause into apparent speech. Keep source
+// buffers immutable and leave small offsets untouched.
+export function centerCastChannel(samples: Float32Array<ArrayBuffer>): Float32Array<ArrayBuffer> {
+  let total = 0;
+  for (const sample of samples) total += sample;
+  const offset = total / samples.length;
+  if (Math.abs(offset) < 0.01) return samples;
+  return samples.map(sample => sample - offset);
+}
+
 function speechEnergy(samples: Float32Array, sampleRate: number): number {
   let energy = 0, active = 0, high = -Infinity, low = Infinity;
   for (const sample of samples) {
@@ -127,7 +138,7 @@ export async function renderFilmCast(
       let best: ReturnType<AudioBuffer['getChannelData']> | undefined;
       let bestEnergy = -1;
       for (let channel = 0; channel < audio.numberOfChannels; channel++) {
-        const samples = audio.getChannelData(channel);
+        const samples = centerCastChannel(audio.getChannelData(channel));
         const energy = speechEnergy(samples, audio.sampleRate);
         if (energy > bestEnergy) { best = samples; bestEnergy = energy; }
       }

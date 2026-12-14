@@ -172,7 +172,7 @@ test('project preflight submits a canonical research batch only after explicit v
     assert.equal(submit().disabled, true);
     await render();
     await act(async () => submit().click());
-    assert.deepEqual(submissions, [[project, 'project-research-batch-v1', undefined, '["Zug","Regen im Norden"]']]);
+    assert.deepEqual(submissions, [[project, 'project-research-batch-v1', undefined, '["Zug","Regen im Norden"]', false]]);
     await changeSelect(document.querySelector('#zero-agent-review-project'), other.id);
     assert.equal(document.querySelector('textarea').value, '');
     assert.equal(submit().disabled, true);

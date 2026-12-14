@@ -314,3 +314,20 @@ test('cast mixer rejects a mismatched output clock before serializing archive by
     async () => assert.fail('archive must not synthesize'), id => id), /Ausgabe-Sampletakt/);
   assert.deepEqual(samples, before);
 });
+
+test('cast preparation preserves quiet dynamics and removes microphone offset without modifying archives', async () => {
+  const {centerCastChannel} = await import('../lib/filmCastAudio.ts');
+  const clean = new Float32Array([0,0,.01,-.01,.4,-.4,0,0]);
+  const biased = clean.map(x=>x+.25);
+  const fixed = centerCastChannel(biased);
+  assert.equal(centerCastChannel(clean),clean);
+  assert.equal(biased[0],.25);
+  assert.ok(fixed.every((x,i)=>Math.abs(x-clean[i])<1e-6));
+});
+
+test('a loud biased channel cannot drown out a quieter sustained performance', async () => {
+  const noise = Float32Array.from({ length:800 },(_,i)=>.55+.003*Math.sin(i));
+  const voice = Float32Array.from({ length:800 },(_,i)=>.08*Math.sin(i*.21));
+  const {output}=await captureArchivedMix([noise,voice]);
+  assert.deepEqual(output.subarray(40,760),voice.subarray(40,760));
+});
