@@ -159,7 +159,17 @@ export async function getOpenCodeStatus(
     // Discover the complete live OpenCode chat catalog instead of freezing ZERO
     // to the model IDs known at release time. Every candidate must still pass
     // the provider, enabled/active, and exact-zero input/output/cache price gate.
-    const freeCatalog = (response.data ?? []).filter(isStrictlyFreeModel);
+    const catalog = response.data ?? [];
+    const counts = new Map<string, number>();
+    // Resolve the exact provider/model identity before dropping paid or disabled
+    // rows. A contradictory second price record cannot be hidden by filtering.
+    for (const model of catalog) {
+      if (model?.providerID === OPENCODE_PROVIDER_ID && typeof model.modelID === 'string') {
+        counts.set(model.modelID, (counts.get(model.modelID) ?? 0) + 1);
+      }
+    }
+    const freeCatalog = catalog.filter(model => model?.providerID === OPENCODE_PROVIDER_ID &&
+      typeof model.modelID === 'string' && counts.get(model.modelID) === 1 && isStrictlyFreeModel(model));
     const preferredOrder = new Map<string, number>(OPENCODE_FREE_MODEL_IDS.map((id, index) => [id, index]));
     const availableModels = [...new Set(freeCatalog.map((model) => model.modelID!))]
       .sort((a, b) => (preferredOrder.get(a) ?? Number.MAX_SAFE_INTEGER) - (preferredOrder.get(b) ?? Number.MAX_SAFE_INTEGER) || a.localeCompare(b))

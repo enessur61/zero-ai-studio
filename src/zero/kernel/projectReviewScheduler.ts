@@ -508,9 +508,16 @@ function workspaceRevision(run: AutomationRun): string {
       Array.isArray(step.artifact?.memoryRefs) ? step.artifact.memoryRefs.slice(0, 21).map(ref => [ref?.id, ref?.version]) : step.artifact?.memoryRefs])])).digest('hex');
 }
 
+/** Treat duplicate identities as ambiguous across all owners, not just the
+ * requesting owner's filtered view. Never mutate or deliver an arbitrary copy. */
+function uniqueRecord<T extends { id: string }>(records: readonly T[], id: string): T | undefined {
+  const matches = records.filter(record => record.id === id);
+  return matches.length === 1 ? matches[0] : undefined;
+}
 function workspaceProject(state: ReviewState, run: AutomationRun, ownerId: string): StudioProject | undefined {
-  return run.execution?.ownerId === ownerId ? state.projects.find(project => project.ownerId === ownerId &&
-    project.id === run.execution?.projectId) : undefined;
+  if (run.execution?.ownerId !== ownerId) return undefined;
+  const project = uniqueRecord(state.projects, run.execution.projectId);
+  return project?.ownerId === ownerId ? project : undefined;
 }
 
 function currentWorkspaceInput(run: AutomationRun, project: StudioProject, scope?: ProjectResearchScope) {
@@ -566,7 +573,7 @@ function workspaceRecoveryPlan(state: ReviewState, run: AutomationRun, project: 
 export function listStudioWorkspaceTasks(state: ReviewState, ownerId: string): StudioWorkspaceTask[] {
   const result: StudioWorkspaceTask[] = [];
   const scopes = new Map<string, ProjectResearchScope | undefined>();
-  for (const run of state.automationRuns.filter(item => item.execution?.ownerId === ownerId).slice(0, 20)) {
+  for (const run of state.automationRuns.filter(item => item.execution?.ownerId === ownerId && uniqueRecord(state.automationRuns, item.id) === item).slice(0, 20)) {
     const project = workspaceProject(state, run, ownerId);
     if (isModelJob(run)) {
       const task = project && modelWorkspaceTask(run, project);
@@ -601,8 +608,8 @@ export function listStudioWorkspaceTasks(state: ReviewState, ownerId: string): S
  * revision. Caller supplies a fresh server-created ID, never a tool name. */
 export function controlStudioWorkspaceTask(state: ReviewState, ownerId: string, runId: string, revision: string,
   action: 'cancel' | 'retry' | 'resume', nextId: string, now: string): { automationRuns: AutomationRun[]; runId: string } | undefined {
-  const run = state.automationRuns.find(item => item.id === runId && item.execution?.ownerId === ownerId);
-  if (!run || !workspaceContract(run) || workspaceRevision(run) !== revision) return undefined;
+  const run = uniqueRecord(state.automationRuns, runId);
+  if (!run || run.execution?.ownerId !== ownerId || !workspaceContract(run) || workspaceRevision(run) !== revision) return undefined;
   const project = workspaceProject(state, run, ownerId);
   if (!project) return undefined;
   const scope = run.execution!.kind === 'project-research-batch-v1' ? projectResearchScope(project, state.projects, state.memories, ownerId) : undefined;
@@ -685,6 +692,9 @@ export function prepareProjectReview(
     run.execution.sharedKnowledge?.projectId === sharedKnowledge?.projectId &&
     run.execution.sharedKnowledge?.version === sharedKnowledge?.version &&
     run.execution.sharedKnowledge?.updatedAt === sharedKnowledge?.updatedAt;
+  // An ambiguous pending or reusable identity must not spawn a new job or
+  // return an acknowledgement for an arbitrary restored copy.
+  if (runs.some(run => sameRequest(run) && uniqueRecord(runs, run.id) !== run)) return undefined;
   const existing = runs.find(run => isPendingProjectReview(run) && sameRequest(run));
   if (existing) return existing;
   if (adaptive && kind === 'scene-sfx-v1') {
@@ -699,7 +709,7 @@ export function prepareProjectReview(
     const reusable = runs.find(run => sameRequest(run) && currentResearchBatchArtifact(run, researchScope));
     if (reusable) return reusable;
   }
-  if (runs.filter(isPendingProjectReview).length >= MAX_PENDING) return undefined;
+  if (runs.some(run => run.id === id) || runs.filter(isPendingProjectReview).length >= MAX_PENDING) return undefined;
   return {
     id,
     goal: `${studioWorkflowLabels[kind]} · ${project.title.slice(0, 120)} · Version ${project.version}`,
@@ -724,20 +734,21 @@ export function prepareProjectReview(
 }
 
 export async function advanceProjectReview(state: ReviewState, now: string): Promise<AutomationRun | undefined> {
-  const run = state.automationRuns.filter(isPendingProjectReview).at(-1);
+  // A scheduler write addresses a run by ID. Leave ambiguous restored entries
+  // untouched and allow unrelated, uniquely identified work to progress.
+  const run = state.automationRuns.filter(item => isPendingProjectReview(item) && uniqueRecord(state.automationRuns, item.id) === item).at(-1);
   if (!run?.execution) return undefined;
   const submitted = run.execution;
   const batch = submitted.kind === 'project-research-batch-v1';
   const singleResearch = submitted.kind === 'project-research-v1';
   const score = submitted.kind === 'studio-score-v1';
   const creativeJob = isCreativeDeliveryKind(submitted.kind);
-  const project = state.projects.find(candidate => candidate.id === submitted.projectId &&
-    candidate.ownerId === submitted.ownerId && candidate.version === submitted.projectVersion &&
-    candidate.updatedAt === submitted.projectUpdatedAt);
+  const source = workspaceProject(state, run, submitted.ownerId);
+  const project = source?.version === submitted.projectVersion && source.updatedAt === submitted.projectUpdatedAt ? source : undefined;
   const grant = submitted.sharedKnowledge;
-  const sharedProject = grant && state.projects.find(candidate => candidate.id === grant.projectId &&
-    candidate.id !== submitted.projectId && candidate.ownerId === submitted.ownerId &&
-    candidate.version === grant.version && candidate.updatedAt === grant.updatedAt);
+  const shared = grant && uniqueRecord(state.projects, grant.projectId);
+  const sharedProject = grant && shared && shared.id !== submitted.projectId && shared.ownerId === submitted.ownerId &&
+    shared.version === grant.version && shared.updatedAt === grant.updatedAt ? shared : undefined;
   const closeWithFailure = (reason: string, failureCode: AutomationStep['failureCode']): AutomationRun => ({
     ...run, status: 'fehler', finishedAt: now,
     steps: run.steps.map(step => batch ? { ...step, status: 'fehler', artifact: undefined, checkpointDigest: undefined,

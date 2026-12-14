@@ -174,3 +174,23 @@ const noCacheWriteFetcher: typeof fetch = async (input) => {
 };
 const noCacheWriteStatus = await getOpenCodeStatus(env, noCacheWriteFetcher);
 assert.equal(noCacheWriteStatus.modelReady, true);
+
+import { test } from 'node:test';
+test('conflicting live prices for one OpenCode identity cannot authorize inference', async () => {
+  let generated = 0;
+  const alternate = { ...freeModel, modelID: alternateModelId, id: `opencode/${alternateModelId}` };
+  for (const conflict of [{ ...freeModel, cost: [{ input: 1, output: 0 }] }, { ...freeModel, enabled: false }, { ...freeModel, cost: [] }]) {
+    for (const catalog of [[freeModel, conflict], [conflict, freeModel], [freeModel, conflict, alternate]]) {
+      const ambiguous: typeof fetch = async input => {
+        const url = String(input);
+        if (url.endsWith('/api/info')) return jsonResponse({ version: 'fixture' });
+        if (url.includes('/api/model?types=chat')) return jsonResponse({ data: catalog });
+        generated++; return jsonResponse({ data: { text: 'unexpected' } });
+      };
+      const status = await getOpenCodeStatus(env, ambiguous);
+      assert.deepEqual(status.availableModels, catalog.length === 3 ? [alternateModelId] : []);
+      await assert.rejects(generateOpenCodeText('Do not dispatch ambiguous model.', OPENCODE_FREE_MODEL_ID, env, ambiguous));
+    }
+  }
+  assert.equal(generated, 0);
+});

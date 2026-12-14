@@ -1,4 +1,4 @@
-import { hasVerifiedCloudAdapter, hasLocalRuntimeEvidence, hasCurrentFreeQuota } from '../src/zero/core/modelEligibility.ts';
+import { hasVerifiedCloudAdapter, hasLocalRuntimeEvidence, hasCurrentFreeQuota, uniqueModelDefinitions } from '../src/zero/core/modelEligibility.ts';
 import { rankZeroTextCandidates, type ZeroTextTask } from '../lib/intelligentModelRouter.ts';
 import type { BudgetGuardState, ModelCategory, ModelDefinition } from '../src/types/zero.ts';
 
@@ -31,7 +31,7 @@ export function chooseZeroChatModel(
   task?: ZeroTextTask,
 ): ZeroRouteDecision | null {
   const today = now.toISOString().slice(0, 10);
-  const eligible = models.filter((model) => {
+  const eligible = uniqueModelDefinitions(models).filter((model) => {
     if (!ROUTABLE_MODEL_SET.has(model.id)) return false;
     if (model.category !== 'Text & Reasoning') return false;
     if (!hasVerifiedCloudAdapter(model)) return false;
@@ -109,7 +109,7 @@ export function chooseZeroMediaModel(
 ): ZeroRouteDecision | null {
   const spec = MEDIA_TASKS[task];
   const today = now.toISOString().slice(0, 10);
-  const eligible = models.filter((model) => {
+  const eligible = uniqueModelDefinitions(models).filter((model) => {
     if (model.category !== spec.category) return false;
     if (spec.localModelIds.includes(model.id)) {
       // Client runtime evidence is not a server adapter test or cloud authorization.

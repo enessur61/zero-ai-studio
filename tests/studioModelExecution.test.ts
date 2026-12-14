@@ -1052,3 +1052,19 @@ test('exact batch receipt remains replayable after source deletion, but an unarc
   f.mutate(state=>{state.projects[0].assets=state.projects[0].assets.filter(asset=>asset.id!==first.items[0].assetId);});
   assert.equal((await commitStudioDeliveryBatch('owner',body,readOnly)).status,409);
 });
+
+test('persistent vision excludes contradictory catalog identities during selection and dispatch', async () => {
+  const f = fixture();
+  const vision = makeModel(VISION);
+  const state = { ...f.state, models: [vision, { ...vision, testPassed: false }] };
+  let calls = 0;
+  const adapters = createStudioModelAdapters({ cloudReady: () => true,
+    openStatus: async () => ({configured:false,reachable:false,modelReady:false,modelId:OPENCODE_FREE_MODEL_ID,availableModels:[],message:''}),
+    cloudText: async () => { throw new Error('unexpected text'); },
+    cloudVision: async () => { calls++; return { modelId:'@cf/moondream/moondream3.1-9B-A2B',answer:'unexpected' }; },
+    openText: async () => { throw new Error('unexpected OpenCode'); } });
+  const input = modelJobInput(project, encodeStudioModelCommand('vision','Bild?','img'))!;
+  assert.equal(await adapters.select(state, input), undefined);
+  await assert.rejects(adapters.invoke(state,input,VISION,'owner',`model-${input.planDigest}`), StudioModelDispatchBlocked);
+  assert.equal(calls,0);
+});

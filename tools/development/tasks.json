@@ -64,6 +64,10 @@
         "lib/directorModelRouter.ts",
         "tests/directorModelRouter.test.ts",
         "src/zero/core/modelEligibility.ts",
+        "server/zeroRouter.ts",
+        "server/opencodeBridge.ts",
+        "tests/zeroRouter.test.ts",
+        "tests/opencodeBridge.test.ts",
         "tests/zeroCapabilityKernel.test.ts",
         "lib/intelligentModelRouter.ts",
         "tests/intelligentModelRouter.test.ts",
@@ -78,6 +82,8 @@
         "tests/directorSpeechShot.test.mjs"
       ],
       "tests": [
+        "tests/zeroRouter.test.ts",
+        "tests/opencodeBridge.test.ts",
         "tests/filmStyleIntent.test.ts",
         "tests/sceneEditBoundary.test.ts",
         "tests/directorModelRouter.test.ts",

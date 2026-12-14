@@ -1,5 +1,14 @@
 import type { BudgetGuardState, ModelDefinition } from '../../types/zero.ts';
 
+/** Resolve catalog identity before filtering by capability, status or price.
+ * Restored or inconsistent records with the same ID cannot authorize either
+ * local or cloud execution. Other unambiguous candidates remain available. */
+export function uniqueModelDefinitions(models: readonly ModelDefinition[]): ModelDefinition[] {
+  const counts = new Map<string, number>();
+  for (const model of models) counts.set(model.id, (counts.get(model.id) ?? 0) + 1);
+  return models.filter(model => counts.get(model.id) === 1);
+}
+
 /** Common routing evidence, not provider authorization. Server reservation,
  * allowlists and adapter-specific gates remain mandatory at execution. */
 export function hasZeroCostModelEvidence(model: ModelDefinition): boolean {
