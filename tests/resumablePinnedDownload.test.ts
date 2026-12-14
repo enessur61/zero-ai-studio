@@ -97,3 +97,71 @@ test('cache-only proof honors an abort during a cache read and leaves all data u
   const cache = { match: async () => { controller.abort(); return new Response(data); } };
   await assert.rejects(readCachedPinnedArtifact(url,data.length,hash,{cache,signal:controller.signal}),{name:'AbortError'});
 });
+
+test('denied or unavailable resumed artifact preserves cached parts without a second request', async () => {
+  for (const status of [401, 403, 404, 500, 503]) {
+    const cache = memoryCache();
+    await assert.rejects(downloadPinnedArtifact(url, data.length, hash, { cache, signal: signal(), fetcher: async () => streamPart(data.slice(0, block)) }));
+    const before = [...cache.items.keys()];
+    let calls = 0, cancelled = false;
+    await assert.rejects(downloadPinnedArtifact(url, data.length, hash, { cache, signal: signal(), fetcher: async () => {
+      calls++;
+      return new Response(new ReadableStream({ cancel() { cancelled = true; } }), { status });
+    } }), new RegExp(String(status)));
+    assert.equal(calls, 1, `HTTP ${status} must not start a full download`);
+    assert.deepEqual([...cache.items.keys()], before);
+    assert.equal(cancelled, true);
+  }
+});
+
+test('a rejected full restart after ambiguous range keeps previously stored blocks', async () => {
+  const cache = memoryCache();
+  await assert.rejects(downloadPinnedArtifact(url, data.length, hash, { cache, signal: signal(), fetcher: async () => streamPart(data.slice(0, block)) }));
+  const before = [...cache.items.keys()];
+  let calls = 0;
+  await assert.rejects(downloadPinnedArtifact(url, data.length, hash, { cache, signal: signal(), fetcher: async (_url, init) => {
+    calls++;
+    return new Headers(init?.headers).has('range') ? streamPart(data.slice(block), 206) : new Response(null, {status:503});
+  } }), /503/);
+  assert.equal(calls, 2);
+  assert.deepEqual([...cache.items.keys()], before);
+});
+
+test('aborting a model request releases the caller even before a late fetch settles', async () => {
+  const controller = new AbortController();
+  let resolveResponse!: (response: Response) => void, started = false, cancelled = false;
+  const late = new Promise<Response>(resolve => { resolveResponse = resolve; });
+  const cache = memoryCache();
+  const result = downloadPinnedArtifact(url, data.length, hash, { cache, signal: controller.signal, fetcher: () => { started = true; return late; } });
+  const outcome = result.then(() => 'success', e => e.name);
+  try {
+    for (let i=0; i<10 && !started; i++) await new Promise(resolve => setImmediate(resolve));
+    assert.equal(started, true);
+    controller.abort();
+    const bounded = await Promise.race([outcome, new Promise(resolve => setTimeout(() => resolve('stalled'), 50))]);
+    assert.equal(bounded, 'AbortError');
+    resolveResponse(new Response(new ReadableStream({cancel() { cancelled = true; }})));
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(cancelled, true);
+    assert.equal(cache.items.size, 0);
+  } finally { controller.abort(); resolveResponse(new Response(null)); await outcome; }
+});
+
+test('aborting a stalled streaming body keeps complete previously downloaded blocks', async () => {
+  const controller = new AbortController(), cache = memoryCache();
+  let notified = false, cancelled = false;
+  const body = new ReadableStream({ start(c) { c.enqueue(data.slice(0, block)); }, cancel() { cancelled = true; } });
+  const result = downloadPinnedArtifact(url, data.length, hash, { cache, signal: controller.signal,
+    fetcher: async () => new Response(body), progress: received => { if (received === block) notified = true; } });
+  const outcome = result.then(() => 'success', e => e.name);
+  try {
+    for(let i=0; i<20 && !notified; i++) await new Promise(resolve => setImmediate(resolve));
+    assert.equal(notified, true);
+    // Let reader.read() become pending before cancelling.
+    await new Promise(resolve => setImmediate(resolve));
+    controller.abort();
+    assert.equal(await Promise.race([outcome, new Promise(resolve => setTimeout(() => resolve('stalled'), 50))]), 'AbortError');
+    assert.equal(cache.items.size, 1);
+    assert.equal(cancelled, true);
+  } finally { controller.abort(); }
+});

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import express from 'express';
+import { createServer } from 'node:http';
+import { test } from 'node:test';
 import { once } from 'node:events';
 import {
   classifyProjectVideoMediaError,
@@ -8,23 +9,26 @@ import {
   type ProjectVideoRecoveryState,
 } from '../lib/projectVideoRecovery.ts';
 
-const app = express();
+// This fixture tests the client HTTP contract, not Express routing. Use the
+// built-in HTTP server so it also runs in a dependency-free recovery checkout.
 let authenticated = true;
 let clipRequests = 0;
 let mediaErrorCode = 2;
-app.get('/api/auth/status', (_req, res) => res.json({ required: true, authenticated }));
-app.get('/clip', (req, res) => {
+const server = createServer((req, res) => {
+  if (req.url === '/api/auth/status') {
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ required: true, authenticated }));
+    return;
+  }
+  if (req.url !== '/clip') { res.writeHead(404).end(); return; }
   clipRequests += 1;
-  if (!authenticated) return res.status(401).json({ error: 'Session expired' });
-  if (req.headers.range !== 'bytes=0-0') return res.status(400).end();
-  res.status(206).set({
-    'Accept-Ranges': 'bytes',
-    'Content-Range': 'bytes 0-0/4',
-    'Content-Length': '1',
-    ETag: '"stable"',
-  }).send(Buffer.from('x'));
+  if (!authenticated) { res.writeHead(401).end(); return; }
+  if (req.headers.range !== 'bytes=0-0') { res.writeHead(400).end(); return; }
+  res.writeHead(206, {
+    'Accept-Ranges': 'bytes', 'Content-Range': 'bytes 0-0/4', 'Content-Length': '1', ETag: '"stable"',
+  }).end('x');
 });
-const server = app.listen(0);
+server.listen(0, '127.0.0.1');
 await once(server, 'listening');
 const address = server.address();
 if (!address || typeof address === 'string') throw new Error('Recovery HTTP test server did not bind.');
@@ -221,3 +225,70 @@ try {
   await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
 }
 console.log('Project video recovery tests passed: local HTTP byte-range probe, background/foreground, session expiry/re-login, offline handling; browser lifecycle is simulated, no physical device or paid service is claimed.');
+
+const authReady = () => Response.json({ authenticated: true });
+const rangeHeaders = { 'Accept-Ranges': 'bytes', 'Content-Range': 'bytes 0-0/4', 'Content-Length': '1' };
+const rangeReady = () => new Response(new Uint8Array([0]), { status: 206, headers: rangeHeaders });
+const settle = () => new Promise(resolve => setImmediate(resolve));
+
+for (const interruption of ['offline', 'background', 'decode'] as const) {
+  test(`late range reply cannot publish ready after ${interruption}`, async () => {
+    const w = new EventTarget(), d = new EventTarget(), m = new EventTarget();
+    let visible = true, resumes = 0, rangeCalls = 0, cancelled = false;
+    let resolveRange!: (r: Response) => void;
+    const pending = new Promise<Response>(resolve => { resolveRange = resolve; });
+    const states: ProjectVideoRecoveryState[] = [];
+    const stop = watchProjectVideoRecovery({ url: '/clip', windowTarget: w, documentTarget: d, mediaTarget: m,
+      isVisible: () => visible, getMediaErrorCode: () => 3, maxRetries: 0,
+      fetcher: async input => String(input) === '/api/auth/status' ? authReady() : (++rangeCalls === 1 ? pending : rangeReady()),
+      onState: state => states.push(state), onResume: () => { resumes++; } });
+    try {
+      await waitFor(() => rangeCalls === 1, 'first range did not start');
+      if (interruption === 'offline') w.dispatchEvent(new Event('offline'));
+      if (interruption === 'background') { visible = false; d.dispatchEvent(new Event('visibilitychange')); }
+      if (interruption === 'decode') m.dispatchEvent(new Event('error'));
+      const prior = [...states];
+      resolveRange(new Response(new ReadableStream({ cancel() { cancelled = true; } }), { status: 206, headers: rangeHeaders }));
+      await settle(); await settle();
+      assert.deepEqual(states, prior, 'superseded probe published a new state');
+      assert.equal(resumes, 0);
+      assert.equal(cancelled, true, 'late unread response is released');
+      if (interruption === 'offline') w.dispatchEvent(new Event('online'));
+      if (interruption === 'background') { visible = true; d.dispatchEvent(new Event('visibilitychange')); }
+      if (interruption === 'decode') {
+        w.dispatchEvent(new Event('focus'));
+        await settle(); await settle();
+        assert.equal(states.at(-1), 'error');
+        assert.equal(rangeCalls, 1, 'decoder failure is not a range-retry instruction');
+        m.dispatchEvent(new Event('loadeddata'));
+      }
+      await waitFor(() => states.at(-1) === 'ready', 'fresh recovery did not complete');
+      assert.equal(resumes, interruption === 'decode' ? 0 : 1);
+    } finally { stop(); resolveRange(rangeReady()); }
+  });
+}
+
+test('range readiness requires a real single byte and positive safe total', async () => {
+  for (const [body, total] of [[new Uint8Array(), '4'], [new Uint8Array([1, 2]), '4'], [new Uint8Array([1]), '0'], [new Uint8Array([1]), '999999999999999999999999999999']] as const) {
+    const result = await probeProjectVideoAccess('/clip', async input => String(input) === '/api/auth/status' ? authReady() : new Response(body, { status: 206, headers: { ...rangeHeaders, 'Content-Range': `bytes 0-0/${total}` } }));
+    assert.equal(result, 'error');
+  }
+  assert.equal(await probeProjectVideoAccess('/clip', async input => String(input) === '/api/auth/status' ? authReady() : rangeReady()), 'ready');
+});
+
+test('an abort-ignoring fetch releases its watcher at timeout and discards late reply', async () => {
+  const states: ProjectVideoRecoveryState[] = [];
+  let release!: (response: Response) => void, cancelled = false;
+  const pending = new Promise<Response>(resolve => { release = resolve; });
+  const stop = watchProjectVideoRecovery({ url: '/clip', fetcher: () => pending,
+    windowTarget: new EventTarget(), documentTarget: new EventTarget(), isVisible: () => true,
+    maxRetries: 0, probeTimeoutMs: 250, onState: state => states.push(state), onResume: () => assert.fail('unexpected resume') });
+  try {
+    await new Promise(resolve => setTimeout(resolve, 320));
+    assert.deepEqual(states, ['error']);
+    release(new Response(new ReadableStream({cancel() { cancelled = true; }})));
+    await settle(); await settle();
+    assert.equal(cancelled, true);
+    assert.deepEqual(states, ['error']);
+  } finally { stop(); release(authReady()); }
+});
