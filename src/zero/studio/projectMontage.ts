@@ -24,8 +24,8 @@ export interface MontageDraft {
   aspectRatio: '16:9' | '9:16'; resolution: '720p' | '1080p'; burnSubtitles: boolean;
   format: 'mp4' | 'browser';
 }
-export type MontageProject = Pick<StudioProject, 'id' | 'version' | 'updatedAt' | 'assets'>;
-type OwnedMontageProject = MontageProject & Pick<StudioProject, 'ownerId'>;
+export type MontageProject = Pick<StudioProject, 'id' | 'version' | 'updatedAt' | 'assets' | 'ownerId'>;
+type OwnedMontageProject = MontageProject;
 export type MontageMedia = Pick<ProjectAsset, 'id' | 'title' | 'type' | 'url'>;
 /** Deliberately not a ProjectAsset: no model ID, persistence or archive identity. */
 export type MontageLocalMedia = Readonly<MontageMedia & { type: 'image' | 'audio'; origin: 'local-fusion'; bytes: number }>;
@@ -48,7 +48,7 @@ function verifyLocalMediaEncoding(local: readonly MontageLocalMedia[]): void {
   }
 }
 export interface MontagePlan {
-  draft: MontageDraft; scenes: FilmScene[]; sourceAssets: readonly MontageMedia[]; localSourceIds: readonly string[];
+  draft: MontageDraft; sourceOwnerId?: string; scenes: FilmScene[]; sourceAssets: readonly MontageMedia[]; localSourceIds: readonly string[];
   durationSec: number; audioUrl?: string; soundtrackType?: 'audio' | 'music'; subtitleSrt: string;
 }
 export interface PreparedMontage { plan: MontagePlan; audioDurationSec?: number; imageCount: number; }
@@ -79,41 +79,102 @@ export function defaultMontageDraft(project: MontageProject): MontageDraft {
 
 const MONTAGE_CHECKPOINT_KEY = 'montage-checkpoint';
 
-function readMontageCheckpoint(storage: Pick<Storage, 'getItem'> | undefined): { ownerId: string; draft: MontageDraft } | undefined {
+type MontageSourcePin = { id: string; type: MontageMedia['type']; sha256: string };
+type MontageCheckpoint = { version: 1; ownerId: string; draft: MontageDraft } |
+  { version: 2; ownerId: string; draft: MontageDraft; sources: MontageSourcePin[] };
+type CheckpointReader = Pick<Storage, 'getItem'>;
+type CheckpointStorage = Pick<Storage, 'getItem' | 'setItem'>;
+
+function readMontageCheckpoint(storage: CheckpointReader | undefined): MontageCheckpoint | undefined {
   try {
-    const value = JSON.parse(readStudioDraft(storage, MONTAGE_CHECKPOINT_KEY, ''));
-    if (value?.version === 1 && typeof value.ownerId === 'string' && typeof value.draft?.projectId === 'string') return value;
+    const value = JSON.parse(readStudioDraft(storage, MONTAGE_CHECKPOINT_KEY, '')) as MontageCheckpoint;
+    if (!value || typeof value.ownerId !== 'string' || !value.ownerId || typeof value.draft?.projectId !== 'string') return;
+    if (value.version === 1) return value;
+    if (value.version === 2 && Array.isArray(value.sources) && value.sources.length > 0 && value.sources.length <= MAX_MONTAGE_SHOTS + 1 &&
+      value.sources.every(pin => pin && typeof pin.id === 'string' && pin.id.length > 0 &&
+        ['image', 'music', 'audio'].includes(pin.type) && typeof pin.sha256 === 'string' && /^[a-f0-9]{64}$/u.test(pin.sha256)) &&
+      new Set(value.sources.map(pin => pin.id)).size === value.sources.length) return value;
   } catch { /* Missing or invalid session storage. */ }
   return undefined;
 }
 
-function restoreOwnedMontage(checkpoint: ReturnType<typeof readMontageCheckpoint>, project: OwnedMontageProject): MontageDraft | undefined {
-  if (!project.ownerId || !checkpoint || checkpoint.ownerId !== project.ownerId) return undefined;
-  try { return compileProjectMontage(project, checkpoint.draft).draft; }
-  catch { return undefined; }
+function ownsMontageCheckpoint(checkpoint: MontageCheckpoint | undefined, project: OwnedMontageProject): checkpoint is MontageCheckpoint {
+  return Boolean(project.ownerId && checkpoint && checkpoint.ownerId === project.ownerId && checkpoint.draft.projectId === project.id);
 }
 
-export function findMontageResumeProject(storage: Pick<Storage, 'getItem'> | undefined, projects: readonly OwnedMontageProject[]): string | undefined {
+/** An owned saved edit can be removed even when its old media no longer
+ * compile. This does not grant source or export approval. */
+export function hasSavedMontageDraft(storage: CheckpointReader | undefined, project: OwnedMontageProject): boolean {
+  return ownsMontageCheckpoint(readMontageCheckpoint(storage), project);
+}
+
+function compileOwnedMontage(checkpoint: MontageCheckpoint | undefined, project: OwnedMontageProject): MontagePlan | undefined {
+  if (!ownsMontageCheckpoint(checkpoint, project)) return;
+  try {
+    const plan = compileProjectMontage(project, checkpoint.draft);
+    if (checkpoint.version === 2 && (checkpoint.sources.length !== plan.sourceAssets.length ||
+      checkpoint.sources.some((pin, index) => pin.id !== plan.sourceAssets[index].id || pin.type !== plan.sourceAssets[index].type))) return;
+    return plan;
+  } catch { return undefined; }
+}
+
+/** This synchronous Task Center lookup locates a candidate, not an accepted
+ * source. Exact content checks and decoder proof occur before editor use. */
+export function findMontageResumeProject(storage: CheckpointReader | undefined, projects: readonly OwnedMontageProject[]): string | undefined {
   const checkpoint = readMontageCheckpoint(storage);
-  const project = checkpoint && projects.find(item => item.id === checkpoint.draft.projectId);
-  return project && restoreOwnedMontage(checkpoint, project) ? project.id : undefined;
+  const matches = checkpoint ? projects.filter(item => item.id === checkpoint.draft.projectId) : [];
+  const project = matches.length === 1 ? matches[0] : undefined;
+  return project && compileOwnedMontage(checkpoint, project) ? project.id : undefined;
 }
 
-/** Only the edit is stored. The compiler rejects missing, ambiguous or
- * session-only sources. Decoder and export proof must be obtained again. */
-export function saveMontageDraft(storage: Pick<Storage, 'setItem'> | undefined, project: OwnedMontageProject, draft: MontageDraft): boolean {
-  if (!project.ownerId) return false;
-  const saved = compileProjectMontage(project, draft).draft;
-  const payload = JSON.stringify({ version: 1, ownerId: project.ownerId, draft: saved });
+async function pinMontageSources(plan: MontagePlan, isCurrent: () => boolean): Promise<MontageSourcePin[]> {
+  if (!globalThis.crypto?.subtle) throw new Error('Sichere Quellprüfung nicht verfügbar. Schnitt nicht gesichert.');
+  const pins: MontageSourcePin[] = [];
+  // Hash each exact embedded representation separately. Do not retain another
+  // image/audio copy or concatenate the full media batch into a single buffer.
+  for (const asset of plan.sourceAssets) {
+    if (!isCurrent()) throw new Error('Montagequellen haben sich geändert.');
+    const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(asset.url));
+    if (!isCurrent()) throw new Error('Montagequellen haben sich geändert.');
+    pins.push({ id: asset.id, type: asset.type, sha256: Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('') });
+  }
+  return pins;
+}
+
+/** Store the edit and exact selected source identities, never media bytes.
+ * Do not overwrite another save or a changed source while hashing. */
+export async function saveMontageDraft(storage: CheckpointStorage | undefined, project: OwnedMontageProject, draft: MontageDraft,
+    isCurrent: () => boolean = () => true): Promise<boolean> {
+  if (!project.ownerId || !storage || !isCurrent()) return false;
+  const original = readStudioDraft(storage, MONTAGE_CHECKPOINT_KEY, '');
+  const plan = compileProjectMontage(project, draft);
+  const current = () => isCurrent() && montageSourcesCurrent(project, plan);
+  const sources = await pinMontageSources(plan, current);
+  if (!current() || readStudioDraft(storage, MONTAGE_CHECKPOINT_KEY, '') !== original) return false;
+  const payload = JSON.stringify({ version: 2, ownerId: project.ownerId, draft: plan.draft, sources });
   return payload.length <= 30_000 && writeStudioDraft(storage, MONTAGE_CHECKPOINT_KEY, payload);
 }
 
-export function restoreMontageDraft(storage: Pick<Storage, 'getItem'> | undefined, project: OwnedMontageProject): MontageDraft | undefined {
-  return restoreOwnedMontage(readMontageCheckpoint(storage), project);
+/** A v1 edit has no saved content proof. It remains editable, but must be
+ * explicitly rechecked before rendering; v2 must also match its saved pins. */
+export async function restoreMontageDraft(storage: CheckpointReader | undefined, project: OwnedMontageProject,
+    isCurrent: () => boolean = () => true): Promise<MontageDraft | undefined> {
+  const original = readStudioDraft(storage, MONTAGE_CHECKPOINT_KEY, '');
+  const checkpoint = readMontageCheckpoint(storage);
+  const plan = compileOwnedMontage(checkpoint, project);
+  if (!plan || !checkpoint || !isCurrent()) return;
+  const current = () => isCurrent() && montageSourcesCurrent(project, plan) && readStudioDraft(storage, MONTAGE_CHECKPOINT_KEY, '') === original;
+  if (checkpoint.version === 2) {
+    try {
+      const pins = await pinMontageSources(plan, current);
+      if (pins.some((pin, index) => pin.sha256 !== checkpoint.sources[index].sha256)) return;
+    } catch { return; }
+  }
+  return current() ? plan.draft : undefined;
 }
 
-export function clearMontageDraft(storage: Pick<Storage, 'getItem' | 'setItem'> | undefined, project: OwnedMontageProject): boolean {
-  return Boolean(restoreMontageDraft(storage, project) && writeStudioDraft(storage, MONTAGE_CHECKPOINT_KEY, ''));
+export function clearMontageDraft(storage: CheckpointStorage | undefined, project: OwnedMontageProject): boolean {
+  return hasSavedMontageDraft(storage, project) && writeStudioDraft(storage, MONTAGE_CHECKPOINT_KEY, '');
 }
 export function moveMontageShot(shots: readonly MontageShot[], index: number, direction: -1 | 1): MontageShot[] {
   if (!Number.isInteger(index) || index < 0 || index >= shots.length || ![-1, 1].includes(direction)) throw new Error('Ungültige Schnittposition.');
@@ -168,14 +229,14 @@ export function compileProjectMontage(project: MontageProject, draft: MontageDra
   }
   const frames = createVideoFramePlan(scenes.map(scene => scene.durationSec), VIDEO_EXPORT_FPS);
   const subtitleSrt = videoSubtitlesToSrt(buildVideoSubtitleCues(scenes, frames, VIDEO_EXPORT_FPS), VIDEO_EXPORT_FPS);
-  return { draft: { ...draft, shots: draft.shots.map((shot: MontageShot) => ({ ...shot, ...(shot.focusKeys ? { focusKeys: { curve: shot.focusKeys.curve, keys: shot.focusKeys.keys.map(row=>[...row]) } } : {}) })) }, scenes, sourceAssets: selected, localSourceIds: selected.filter(asset => local.some(item => item.id === asset.id)).map(asset => asset.id), durationSec,
+  return { draft: { ...draft, shots: draft.shots.map((shot: MontageShot) => ({ ...shot, ...(shot.focusKeys ? { focusKeys: { curve: shot.focusKeys.curve, keys: shot.focusKeys.keys.map(row=>[...row]) } } : {}) })) }, sourceOwnerId: project.ownerId, scenes, sourceAssets: selected, localSourceIds: selected.filter(asset => local.some(item => item.id === asset.id)).map(asset => asset.id), durationSec,
     ...(soundtrack ? { audioUrl: soundtrack.url, soundtrackType: soundtrack.type as 'music' | 'audio' } : {}), subtitleSrt };
 }
 
 /** Reject a changed revision or changed/ambiguous asset bytes, even if a
  * client accidentally keeps a stale project version during an async render. */
 export function montageSourcesCurrent(project: MontageProject, plan: MontagePlan, local: readonly MontageLocalMedia[] = []): boolean {
-  if (project.id !== plan.draft.projectId || project.version !== plan.draft.projectVersion || project.updatedAt !== plan.draft.projectUpdatedAt) return false;
+  if (project.ownerId !== plan.sourceOwnerId || project.id !== plan.draft.projectId || project.version !== plan.draft.projectVersion || project.updatedAt !== plan.draft.projectUpdatedAt) return false;
   let media: readonly MontageMedia[];
   try { media = montageMedia(project, local); } catch { return false; }
   return plan.sourceAssets.every(asset => {

@@ -1492,7 +1492,7 @@ export function VideoStudioView({ projects, activeProjectId, montageOpenRequest,
         </select>
       </div>
 
-      {currentProject && <ProjectMontageEditor key={JSON.stringify([currentProject.id, currentProject.version, currentProject.updatedAt])} project={currentProject}
+      {currentProject && <ProjectMontageEditor key={JSON.stringify([currentProject.id, currentProject.ownerId ?? null, currentProject.version, currentProject.updatedAt])} project={currentProject}
         resumeRequest={montageOpenRequest?.projectId === currentProject.id ? montageOpenRequest : undefined}
         disabled={rendering || planningVoice || importingClip || wanBusy} reserveRenderer={reserveMontageRenderer} />}
       <fieldset disabled={montageRendering} className="min-w-0 space-y-4 sm:space-y-6">
