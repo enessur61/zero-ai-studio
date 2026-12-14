@@ -127,7 +127,12 @@ export function voiceCaptionWindow(buffer: Pick<AudioBuffer, 'sampleRate' | 'len
   return { startSec, endSec };
 }
 
-export function fitDecodedVoiceTiming(buffer: DecodedVoiceSamples, filmDuration: number, sceneStart: number, sceneDuration: number): FittedVoiceTiming & { trimmedSilenceSec: number } {
+export function fitDecodedVoiceTiming(buffer: DecodedVoiceSamples, filmDuration: number, sceneStart: number, sceneDuration: number, preserveCastClock = false): FittedVoiceTiming & { trimmedSilenceSec: number } {
+  // A verified, fitting cast mix starts at sample zero. Even removing 14 ms
+  // of room tone would cut its first measured span and discard all cue times.
+  if (preserveCastClock && buffer.duration <= Math.min(sceneDuration, filmDuration - sceneStart)) {
+    return { ...fitVideoVoiceTiming(buffer.duration, filmDuration, sceneStart, sceneDuration), trimmedSilenceSec: 0 };
+  }
   const fit = fitVoiceWithQuietEdges(buffer, filmDuration, sceneStart, sceneDuration, 0.0001);
   if (fit.playbackRate === 1) return fit;
   // Recorded room tone or a TTS noise floor can mask the silence at either edge.

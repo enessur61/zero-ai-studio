@@ -1,3 +1,4 @@
+import { castCaptionWindows } from '../lib/castCaptionWindows.mjs';
 import assert from 'node:assert/strict';
 import { isNarratorDirection, narratorDirectionForScene, narratorSceneGain } from '../lib/narratorDirection.ts';
 import { test } from 'node:test';
@@ -155,4 +156,21 @@ test('thriller narration moves from restrained to quiet to urgent within existin
   assert.equal(narratorSceneGain('Thriller', { ...quiet, speechTurns: [{ speakerId: 'narrator' }, { speakerId: 'mara' }] }), 1);
   assert.equal(isNarratorDirection('quiet'), true);
   assert.equal(isNarratorDirection('constructor'), false);
+});
+
+test('verified cast keeps exact turn windows when short silent onset fits the scene', () => {
+  const voice = decodedVoice(3, [3]);
+  voice.getChannelData(0).fill(0, 0, 544);
+  const turns = [{speakerId:'a',text:'Wir sind da.'},{speakerId:'b',text:'Ja!'}];
+  const clock = {sampleRate:16000,totalSamples:48000,spans:[
+    {speakerId:'a',startSample:0,endSample:16000},{speakerId:'b',startSample:18000,endSample:48000},
+  ]};
+  const normal = fitDecodedVoiceTiming(voice,80,20,4);
+  assert.equal(normal.sourceOffsetSec,.014);
+  const exact = fitDecodedVoiceTiming(voice,80,20,4,true);
+  assert.equal(exact.sourceOffsetSec,undefined);
+  assert.deepEqual(castCaptionWindows(clock,exact,turns,96,24),[
+    {startFrame:0,endFrame:24,text:turns[0].text},{startFrame:27,endFrame:72,text:turns[1].text},
+  ]);
+  assert.deepEqual(fitDecodedVoiceTiming(voice,80,20,2,true),fitDecodedVoiceTiming(voice,80,20,2));
 });

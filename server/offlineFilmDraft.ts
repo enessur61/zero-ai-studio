@@ -11,6 +11,8 @@ export interface OfflineFilmDraftInput {
   targetDurationSec: number;
   fullClipMode?: boolean;
   roleDialogue?: boolean;
+  /** New local two-role dialogue may use the existing ensemble stage. */
+  localDialogueStage?: boolean;
   /** Explicit local storyboard cast; no provider/model-derived identities. */
   roleCast?: readonly OfflineCastMember[];
   characterDescription?: string;
@@ -187,6 +189,9 @@ export function buildOfflineFilmDraft(input: OfflineFilmDraftInput): OfflineFilm
       ? { narrationText: roleScene.narrationText, dialogueText: roleScene.dialogueText, speechTurns: roleScene.speechTurns }
       : { narrationText: authoredNarration || (dialogue ? '' : narration), dialogueText: dialogue };
     const sounds = assigned.flatMap(part => part.sounds);
+    const ensemble = input.localDialogueStage && roleScene?.kind === 'dialogue' &&
+      roleScene.characterIds.length === 2 && roleScene.visibleSpeech;
+    const actionText = action ? action + (/[.!?]$/u.test(action) ? ' ' : '. ') : '';
     return {
       title, location: structuredPrompt ? sceneLocation : location,
       timeOfDay: index % 3 === 0 ? 'Nacht' : index % 3 === 1 ? 'Dämmerung' : 'Früher Morgen',
@@ -197,7 +202,7 @@ export function buildOfflineFilmDraft(input: OfflineFilmDraftInput): OfflineFilm
       subtitleText: sceneSpeechText(speech), soundCue: [...ambience, ...(sounds.length ? sounds : [beat.sound])].join('; '),
       imagePrompt: `Cinematic storyboard frame, ${sceneIdea}, ${structuredPrompt ? sceneLocation : location}, ${input.genre}, atmospheric lighting, coherent visual composition${character ? `, consistent character: ${character}` : ''}`,
       videoPrompt: roleScene?.kind === 'dialogue'
-        ? `${action ? action + '. ' : ''}${roleScene.visibleSpeech ? 'Eine sichtbare Figur spricht. ' : ''}${beat.camera}. Renderstil: Figur 2D.`
+        ? actionText + (roleScene.visibleSpeech ? 'Eine sichtbare Figur spricht. ' : '') + beat.camera + (ensemble ? '.' : '. Renderstil: Figur 2D.')
         : `${action ? action + '. ' : ''}${beat.action}. ${beat.camera}. Renderstil: Figur 2D.`,
     };
   });

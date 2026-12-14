@@ -11,6 +11,7 @@ export interface DirectorSavedInput {
   /** Explicit local synthesis contract. Its presence never authorizes Qwen. */
   localCast?: import('../src/zero/memory/localCast.ts').LocalCast;
   mixProjectMusic: boolean;
+  localScore?: 1;
   sendClipReferences?: boolean;
   sendAudioReferences?: boolean;
   allowOwnServerCpuMp4?: boolean;

@@ -16,6 +16,8 @@ interface Options {
   offlineOnly: boolean;
   /** Explicitly supplied by the new-project API after a successful model draft. */
   newModelDraft?: boolean;
+  /** Explicit visible local roles, no authored aesthetic or media. */
+  localDialogueStage?: boolean;
   generateImages: boolean;
   styles: readonly string[];
   styleSource: string;
@@ -43,10 +45,12 @@ const incompatible = /Raumweg:|Ensemble:|Rolle [12] |Körperspur(?: HD)?:|Bewegu
 export function prepareLocalStoryboardTools<T extends Scene>(scenes: T[], options: Options): {scenes: T[]; counts: Record<Tool, number>} {
   const counts: Record<Tool, number> = {'figure-2d':0,'stage-3d':0,'ensemble-3d':0};
   const unchanged = { scenes, counts };
-  if (options.fullClipMode || (!options.offlineOnly && options.newModelDraft !== true) || options.generateImages || options.styleSource !== 'explicit' || !options.styles.length ||
+  const localPair = options.localDialogueStage === true && options.offlineOnly &&
+    options.styleSource === 'unspecified' && !options.styles.length && !options.excludedStyles.includes('3d-cgi');
+  if (options.fullClipMode || (!options.offlineOnly && options.newModelDraft !== true) || options.generateImages || (!localPair && (options.styleSource !== 'explicit' || !options.styles.length)) ||
       !Array.isArray(scenes) || !scenes.length || scenes.length > MAX_SCENES || Array.from(scenes).some(scene => !scene || typeof scene.id !== 'string' || !scene.id.trim()) ||
       new Set(scenes.map(scene => scene.id)).size !== scenes.length) return unchanged;
-  const allowedStyles = options.styles.filter(style => ['cartoon', '3d-cgi'].includes(style) && !options.excludedStyles.includes(style));
+  const allowedStyles = localPair ? ['3d-cgi'] : options.styles.filter(style => ['cartoon', '3d-cgi'].includes(style) && !options.excludedStyles.includes(style));
   if (!allowedStyles.length) return unchanged;
   const planned = scenes.map(scene => {
     let prompt = scene.videoPrompt;
@@ -55,7 +59,9 @@ export function prepareLocalStoryboardTools<T extends Scene>(scenes: T[], option
         !Array.isArray(scene.characterIds) || ![1,2].includes(scene.characterIds.length) || !Array.from(scene.characterIds).every(idValid) ||
         new Set(scene.characterIds).size !== scene.characterIds.length) return scene;
     const { styles: canonicalStyles, rest: authored } = leadingFilmStyleDirections(prompt);
-    const style = options.styles.length === 1 ? options.styles[0] : canonicalStyles.length === 1 ? canonicalStyles[0] : undefined;
+    if (localPair && (scene.characterIds.length !== 2 || !scene.speechTurns?.some(t => scene.characterIds.includes(t?.speakerId)) ||
+        canonicalStyles.length || /Renderstil:/iu.test(prompt))) return scene;
+    const style = localPair ? '3d-cgi' : options.styles.length === 1 ? options.styles[0] : canonicalStyles.length === 1 ? canonicalStyles[0] : undefined;
     if (!style || !allowedStyles.includes(style) || canonicalStyles.some(id => id !== style)) return scene;
     const render = style === 'cartoon' ? 'Figur 2D' : 'Raum 3D';
     // Existing authored/contradictory render choices are never overwritten.

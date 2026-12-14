@@ -53,6 +53,7 @@ export interface FilmProductionPipelineServices {
   preserveProject?: boolean;
   savePartialVoiceovers?(projectId: string, scenes: FilmScene[], signal?: AbortSignal): Promise<void>;
   saveVoiceCheckpoint?(projectId: string, scene: FilmScene, signal?: AbortSignal): Promise<boolean | void>;
+  prepareScore?(project: StudioProject, signal?: AbortSignal): Promise<StudioProject>;
   saveProject(projectId: string, scenes: FilmScene[], signal?: AbortSignal): Promise<StudioProject>;
   renderVideo(
     project: StudioProject,
@@ -247,7 +248,7 @@ export async function runAutonomousFilmProduction(
       // not the potentially large immutable audio URL, across the save boundary.
       voiceover: scene.voiceover ? structuredClone(scene.voiceover) : undefined,
     }));
-    const savedProject: StudioProject = services.preserveProject ? { ...project, scenes: persistedScenes }
+    let savedProject: StudioProject = services.preserveProject ? { ...project, scenes: persistedScenes }
       : unchangedCut ? project : await services.saveProject(expectedProjectId, scenesForSave(), signal);
     throwIfAborted(signal);
     if (!savedProject || savedProject.id !== expectedProjectId) {
@@ -308,6 +309,18 @@ export async function runAutonomousFilmProduction(
     voiceoversReady = savedProject.scenes.filter(scene => Boolean(scene.audioDataUrl)).length;
     if (services.requireVoiceover && savedProject.scenes.some((scene, index) => expectedSpeech[index].audio && !scene.audioDataUrl)) {
       throw new Error('Der Server hat die Sprecheraufnahmen nicht vollständig gespeichert.');
+    }
+
+    if (savedProject.directorInput?.localScore !== undefined) {
+      if (!services.prepareScore || strict || services.preserveProject) throw Error('Gespeicherte Filmmusik kann nicht bestätigt werden.');
+      onProgress?.({percent:69,label:'ZERO prüft die lokale Filmmusik im Projekt …',stage:'saving'});
+      const scored = await services.prepareScore(savedProject,signal);
+      throwIfAborted(signal);
+      if (scored.id !== savedProject.id || scored.ownerId !== expectedOwnerId || scored.version !== savedProject.version ||
+          productionProjectIdentity(scored) !== expectedProjectIdentity ||
+          scored.scenes.length !== savedProject.scenes.length || scored.scenes.some((scene,i)=>!samePreparedScene(scene,savedProject.scenes[i])) ||
+          scored.assets.filter(asset=>asset.type==='music').length !== 1) throw Error('Musik und gespeicherter Schnitt stimmen nicht überein.');
+      savedProject = scored;
     }
 
     // Persistence is an external boundary: revalidate strict limits before any clip request.
@@ -371,6 +384,7 @@ export async function runAutonomousFilmProduction(
     }
     renderedVideo = video;
     if (strict && video.fullSceneClipsUsed !== true) throw new Error('Vollständige Clip-Wiedergabe wurde vom Renderer nicht bestätigt. Kein KI-Clip-Export freigegeben.');
+    if (savedProject.directorInput?.localScore && !video.hasAudioTrack) throw Error('Der MP4-Export enthält keine Musikspur.');
     if (services.requireVoiceover && !video.hasAudioTrack) throw new Error('Der MP4-Export enthält keine Sprecher-Tonspur.');
     throwIfAborted(signal);
     if (video.videoDecodeVerified !== true || video.audioPlaybackVerified !== false ||
