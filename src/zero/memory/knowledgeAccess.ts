@@ -8,6 +8,13 @@ const memoryTypes = new Set<MemoryType>([
 
 type OwnedProject = Pick<StudioProject, 'id' | 'ownerId'>;
 
+/** An ID-only project reference grants access only if it resolves uniquely
+ * in the complete project list, including records owned by other principals. */
+function uniquelyOwnedProject(projects: readonly OwnedProject[], ownerId: string, projectId: string): boolean {
+  const matches = projects.filter(project => project.id === projectId);
+  return matches.length === 1 && matches[0].ownerId === ownerId;
+}
+
 export function knowledgeVersion(entry: MemoryEntry): number {
   return entry.version ?? 1;
 }
@@ -15,14 +22,14 @@ export function knowledgeVersion(entry: MemoryEntry): number {
 export function ownsKnowledge(entry: Pick<MemoryEntry, 'ownerId' | 'projectId'>, ownerId: string, projects: readonly OwnedProject[]): boolean {
   if (entry.ownerId !== undefined && entry.ownerId !== ownerId) return false;
   if (entry.projectId !== undefined) {
-    return projects.some(project => project.id === entry.projectId && project.ownerId === ownerId);
+    return uniquelyOwnedProject(projects, ownerId, entry.projectId);
   }
   return (entry.ownerId ?? legacyOwner) === ownerId;
 }
 
 /** A receiving project sees only explicit grants from projects still owned by the same principal. */
 export function projectKnowledge(entries: readonly MemoryEntry[], projects: readonly OwnedProject[], ownerId: string, projectId: string): MemoryEntry[] {
-  if (!projects.some(project => project.id === projectId && project.ownerId === ownerId)) return [];
+  if (!uniquelyOwnedProject(projects, ownerId, projectId)) return [];
   return entries.filter(entry => !entry.revokedAt && ownsKnowledge(entry, ownerId, projects) &&
     (entry.projectId === projectId || Boolean(entry.projectId && entry.sharedProjectIds?.includes(projectId))));
 }
@@ -62,9 +69,13 @@ export function readKnowledgeInput(value: Record<string, unknown>, entries: read
   const relatedIds = uniqueIds(value.relatedIds);
   const sharedProjectIds = uniqueIds(value.sharedProjectIds);
   if (!relatedIds || !sharedProjectIds ||
-      sharedProjectIds.some(id => !scope || id === scope || !projects.some(project => project.id === id && project.ownerId === ownerId)) ||
-      relatedIds.some(id => id === currentId || !entries.some(entry => entry.id === id && !entry.revokedAt &&
-        entry.projectId === scope && ownsKnowledge(entry, ownerId, projects)))) return undefined;
+      (scope !== undefined && !uniquelyOwnedProject(projects, ownerId, scope)) ||
+      sharedProjectIds.some(id => !scope || id === scope || !uniquelyOwnedProject(projects, ownerId, id)) ||
+      relatedIds.some(id => {
+        const matches = entries.filter(entry => entry.id === id);
+        return id === currentId || matches.length !== 1 || Boolean(matches[0].revokedAt) ||
+          matches[0].projectId !== scope || !ownsKnowledge(matches[0], ownerId, projects);
+      })) return undefined;
 
   let source: MemoryRevision['source'];
   if (value.source !== undefined) {

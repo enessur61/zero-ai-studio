@@ -995,3 +995,60 @@ test('explicit source deletion releases only its own terminal binary results, no
   assert.equal((await executePersistentStudioModel(speechRequest, speechDeps(f))).status, 404);
   assert.equal((await executePersistentStudioModel({ ...speechRequest, projectId: target.id, projectVersion: archived.project.version, projectUpdatedAt: archived.project.updatedAt }, speechDeps(f))).status, 200);
 });
+
+test('lost archive acknowledgement survives deletion of the original owned source, never writes or dispatches', async () => {
+  const f = fixture();
+  const run = resultRun(await executePersistentStudioModel(imageRequest, imageDeps(f)));
+  const target = { ...project, id: 'target', assets: [] };
+  f.mutate(state => state.projects.push(target));
+  const body = releaseBody(run, target, 'jpg');
+  const deps = transferDeps(f);
+  const archived = await commitStudioDeliveryMedia('owner', run.id, body, 'jpg', deps);
+  assert.ok(!('error' in archived));
+  f.mutate(state => {
+    state.automationRuns = removeDeletedProjectModelMedia(state.automationRuns, project);
+    state.projects = state.projects.filter(p => p.id !== project.id);
+  });
+  const before = f.state;
+  const readOnly = { ...deps, save: async () => assert.fail('receipt replay must not write') };
+  const replay = await commitStudioDeliveryMedia('owner', run.id, body, 'jpg', readOnly);
+  assert.ok(!('error' in replay));
+  assert.equal(replay.status, 200);
+  assert.equal(replay.reused, true);
+  assert.equal(replay.asset.id, archived.asset.id);
+  assert.deepEqual(f.state, before);
+  assert.equal((await commitStudioDeliveryMedia('owner', run.id, {...body, sha256:'0'.repeat(64)}, 'jpg', readOnly)).status,409);
+  assert.equal((await commitStudioDeliveryMedia('foreign', run.id, body, 'jpg', readOnly)).status,404);
+  // A deleted source is not equivalent to a conflicting or foreign source.
+  f.mutate(state => state.projects.push({...project, ownerId:'foreign'}));
+  assert.equal((await commitStudioDeliveryMedia('owner', run.id, body, 'jpg', readOnly)).status,404);
+  f.mutate(state => {state.projects=state.projects.filter(p=>p.id!==project.id);});
+  f.mutate(state => {state.projects[0].assets[0].url='data:image/jpeg;base64,AAAA';});
+  assert.equal((await commitStudioDeliveryMedia('owner', run.id, body, 'jpg', readOnly)).status,409);
+});
+
+test('exact batch receipt remains replayable after source deletion, but an unarchived orphan cannot be transferred', async () => {
+  const f = fixture();
+  const image = resultRun(await executePersistentStudioModel(imageRequest,imageDeps(f)));
+  const speech = resultRun(await executePersistentStudioModel(speechRequest,speechDeps(f)));
+  const unarchived = resultRun(await executePersistentStudioModel({...imageRequest, query:encodeStudioModelCommand('image','Other unarchived motif')!},imageDeps(f)));
+  const target = {...project,id:'target',assets:[]};
+  f.mutate(state => state.projects.push(target));
+  const selections = listVerifiedStudioDeliveries(f.state,'owner').filter(summary=>summary.runId===image.id||summary.runId===speech.id).map(result=>({result}));
+  const body=prepareStudioMediaBatch(target,selections)!;
+  assert.ok(body);
+  const deps=transferDeps(f);
+  const first=await commitStudioDeliveryBatch('owner',body,deps);
+  assert.ok(!('error' in first));
+  f.mutate(state=>{state.projects=state.projects.filter(p=>p.id!==project.id);});
+  const before=f.state;
+  const readOnly={...deps,save:async()=>assert.fail('replay must be read only')};
+  const replay=await commitStudioDeliveryBatch('owner',{...body,items:[...body.items].reverse()},readOnly);
+  assert.ok(!('error' in replay));assert.equal(replay.status,200);
+  assert.deepEqual(replay.items.map(item=>item.assetId),first.items.map(item=>item.assetId));
+  assert.deepEqual(f.state,before);
+  assert.equal((await commitStudioDeliveryMedia('owner',unarchived.id,releaseBody(unarchived,first.project,'jpg'),'jpg',readOnly)).status,404);
+  assert.equal((await commitStudioDeliveryMedia('owner',image.id,releaseBody(image,target,'jpg'),'jpg',readOnly)).status,409);
+  f.mutate(state=>{state.projects[0].assets=state.projects[0].assets.filter(asset=>asset.id!==first.items[0].assetId);});
+  assert.equal((await commitStudioDeliveryBatch('owner',body,readOnly)).status,409);
+});

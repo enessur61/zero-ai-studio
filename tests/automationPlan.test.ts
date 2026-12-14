@@ -684,3 +684,25 @@ test('single-query scheduler refuses ambiguous or oversized input after submissi
     assert.ok(result?.steps.every(step => !step.artifact));
   }
 });
+
+test('ambiguous project identities cannot grant knowledge ownership, sharing or research authority', () => {
+  const receiver = batchReceiver;
+  const source = batchSource;
+  const owner = batchOwner;
+  const legacy = batchNote('legacy-ambiguous', {ownerId:undefined,projectId:source.id,sharedProjectIds:[receiver.id]});
+  const valid = [receiver,source];
+  const ambiguousSource = [...valid,{...source,ownerId:'foreign'}];
+  const ambiguousReceiver = [...valid,{...receiver,ownerId:'foreign'}];
+  assert.equal(ownsKnowledge(legacy,owner,valid),true);
+  assert.equal(ownsKnowledge(legacy,owner,ambiguousSource),false);
+  assert.deepEqual(projectKnowledge([legacy],ambiguousSource,owner,receiver.id),[]);
+  assert.deepEqual(projectKnowledge([legacy],ambiguousReceiver,owner,receiver.id),[]);
+  const draft={title:'Plan',content:'Lokale Freigabe',type:'knowledge',tags:[],sharedProjectIds:[receiver.id]};
+  assert.ok(readKnowledgeInput(draft,[],valid,owner,source.id));
+  assert.equal(readKnowledgeInput(draft,[],ambiguousReceiver,owner,source.id),undefined);
+  assert.equal(readKnowledgeInput(draft,[],ambiguousSource,owner,source.id),undefined);
+  assert.equal(projectResearchScope(receiver,ambiguousReceiver,[legacy],owner),undefined);
+  const linked={...draft,relatedIds:[legacy.id]};
+  assert.ok(readKnowledgeInput(linked,[legacy],valid,owner,source.id));
+  assert.equal(readKnowledgeInput(linked,[legacy,{...legacy,ownerId:'foreign'}],valid,owner,source.id),undefined);
+});

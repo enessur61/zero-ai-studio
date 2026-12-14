@@ -229,8 +229,9 @@ export type ProjectResearchScope = {
  * arrays, not JSONB object key order. Embeddings/history never enter the digest. */
 export function projectResearchScope(project: StudioProject, projects: readonly StudioProject[],
   memories: readonly MemoryEntry[], ownerId: string): ProjectResearchScope | undefined {
-  if (project.ownerId !== ownerId || !projects.some(item => item.id === project.id && item.ownerId === ownerId &&
-      item.version === project.version && item.updatedAt === project.updatedAt)) return undefined;
+  const matches = projects.filter(item => item.id === project.id);
+  if (project.ownerId !== ownerId || matches.length !== 1 || matches[0].ownerId !== ownerId ||
+      matches[0].version !== project.version || matches[0].updatedAt !== project.updatedAt) return undefined;
   const visible = new Map<string, number>();
   const hash = createHash('sha256').update(JSON.stringify(['project-research-batch-v1/corpus',
     ownerId, project.id, project.version, project.updatedAt]));

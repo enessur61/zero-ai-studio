@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { rankKnowledge, knowledgeTopicConflicts, researchProjectMemory } from '../src/zero/memory/lexicalSearch.ts';
+import { rankKnowledge, knowledgeTopicConflicts, researchProjectMemory, researchProjectBatch, encodeProjectResearchBatch } from '../src/zero/memory/lexicalSearch.ts';
 import type { MemoryEntry } from '../src/types/zero.ts';
 
 const record = (id: string, title: string, content = '', scope: Partial<MemoryEntry> = {}): MemoryEntry => ({
@@ -81,4 +81,24 @@ test('limit and linked-source guards are still enforced', () => {
   const notes = Array.from({length:10},(_,i)=>record(String(i),'Filmplan','Szenenliste',{relatedIds:[String(i+1)]}));
   assert.equal(researchProjectMemory(notes,'Filmplan',1000).memoryRefs.length,5);
   assert.equal(researchProjectMemory(notes,'Filmplan',Infinity).memoryRefs.length,0);
+});
+
+test('a content-only match near the end of a valid 6000-character note appears in the actual evidence excerpt', () => {
+  const text = 'Umgebung '.repeat(590) + 'Schnittfreigabe nach Sichtpruefung.';
+  assert.ok(text.length > 4096 && text.length <= 6000);
+  const note = record('late','Produktionsnotiz',text);
+  const report = researchProjectMemory([note],'Schnittfreigabe');
+  assert.deepEqual(report.memoryRefs,[{id:'late',version:1}]);
+  assert.match(report.text.split('Produktionsnotiz [late]\n')[1] ?? '', /Schnittfreigabe nach Sichtpruefung/);
+  const batch = researchProjectBatch([note],encodeProjectResearchBatch(['Schnittfreigabe'])!);
+  assert.deepEqual(batch.memoryRefs,report.memoryRefs);
+  assert.match(batch.text,/Ausschnitt zu Frage\(n\) 1: .*Schnittfreigabe nach Sichtpruefung/);
+});
+
+test('canonical decomposed German spellings are searchable and the original evidence keeps the spelling', () => {
+  const text = 'Umgebung '.repeat(490) + 'Schlu\u0308sselszene mit U\u0308berga\u0308ngen';
+  const note=record('nfc','Notiz',text);
+  assert.deepEqual(found([note],'Schlüsselszene'),['nfc']);
+  assert.deepEqual(found([note],'Schluesselszene'),['nfc']);
+  assert.match(researchProjectMemory([note],'Schluesselszene').text.split('Notiz [nfc]\n')[1]??'', /Schlu\u0308sselszene/);
 });
