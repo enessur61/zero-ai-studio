@@ -1,5 +1,5 @@
 import { awaitVideoRead, MAX_VIDEO_EXPORT_BYTES, readVideoBlobRange, throwIfVideoAborted } from './videoValidation.ts';
-import { readDirectorResumeMetadata, sameDirectorExportProject, readSourceClipProvenance, readSourceAudioProvenance, matchesSourceAudioCut, type DirectorResumeMetadata, type SourceClipProvenance, type SourceAudioProvenance } from './directorExportResume.mjs';
+import { readDirectorResumeMetadata, sameDirectorExportProject, readSourceClipProvenance, readSourceAudioProvenance, matchesSourceAudioCut, readVerifiedMusicSource, type AudioByteIdentity, type DirectorResumeMetadata, type SourceClipProvenance, type SourceAudioProvenance } from './directorExportResume.mjs';
 
 // Preserve the existing Director slot and its automatic-resume contract.
 export type ExportCheckpointSource = 'director' | 'video-studio';
@@ -19,6 +19,7 @@ interface ExportCheckpointVideo {
   fullSceneClipsUsed?: boolean; subtitleSrt?: string; mp4Recovery?: ExportRecoveryOptions;
   sourceClipProvenance?: SourceClipProvenance;
   sourceAudioProvenance?: SourceAudioProvenance;
+  verifiedMusicSource?: AudioByteIdentity;
   mediaWarnings?: string[];
 }
 interface Manifest {
@@ -29,6 +30,7 @@ interface Manifest {
   studioExport?: { warnings: string[] };
   sourceClipProvenance?: SourceClipProvenance;
   sourceAudioProvenance?: SourceAudioProvenance;
+  verifiedMusicSource?: AudioByteIdentity;
 }
 interface CheckpointWriter { write(data: Blob): Promise<void>; close(): Promise<void>; abort(): Promise<void> }
 interface CheckpointDirectory {
@@ -72,6 +74,7 @@ function validManifest(value: unknown, project: ExportProjectIdentity, source: E
       m.directorResume === undefined && Boolean(readStudioWarnings(m.studioExport?.warnings))) &&
     (m.directorResume === undefined || Boolean(readDirectorResumeMetadata(m.directorResume, m.fullSceneClipsUsed))) &&
     (m.sourceAudioProvenance === undefined || matchesSourceAudioCut(readSourceAudioProvenance(m.sourceAudioProvenance, project.id), readSourceClipProvenance(m.sourceClipProvenance, project.id, m.durationSec), m.hasAudioTrack)) &&
+    (m.verifiedMusicSource === undefined || (source === 'director' && Boolean(readVerifiedMusicSource(m)))) &&
     (m.sourceClipProvenance === undefined || (m.fullSceneClipsUsed && Boolean(readSourceClipProvenance(m.sourceClipProvenance, project.id, m.durationSec)))) &&
     Array.isArray(m.hashes) && m.hashes.length === Math.ceil(m.sizeBytes / BLOCK) &&
     m.hashes.every(h => typeof h === 'string' && /^[a-f0-9]{64}$/.test(h));
@@ -110,9 +113,13 @@ async function readCheckpointManifest(root: CheckpointDirectory, owner: ExportPr
           readSourceClipProvenance(supplied.sourceClipProvenance, owner.id, supplied.durationSec), supplied.hasAudioTrack)) {
       throw new StoredAudioProofError('Gespeicherter Tonspur-Nachweis ungültig. Kein automatischer Neuauftrag.');
     }
+    if (sameIdentity(supplied.project,owner) && supplied.verifiedMusicSource!==undefined &&
+        (source!=='director' || !readVerifiedMusicSource(supplied))) {
+      throw new StoredAudioProofError('Gespeicherter Musiknachweis ungültig. Kein automatischer Neuauftrag.');
+    }
   }
   if (!validManifest(manifest, owner, source) ||
-      (file.size !== mediaOffset + manifest.sizeBytes && !(retainSourceProof && manifest.sourceClipProvenance))) return undefined;
+      (file.size !== mediaOffset + manifest.sizeBytes && !(retainSourceProof && (manifest.sourceClipProvenance || manifest.verifiedMusicSource)))) return undefined;
   return { file, manifest, mediaOffset };
 }
 
@@ -174,7 +181,7 @@ export function createVideoExportCheckpointStore(directory = browserDirectory, s
         // never expose unverified bytes; only the automatic resume sees this.
         const unavailable = (): UnavailableStoredMp4 | undefined => {
           throwIfVideoAborted(activeRead);
-          return retainSourceProof && manifest.sourceClipProvenance && ticket === epoch
+          return retainSourceProof && (manifest.sourceClipProvenance || manifest.verifiedMusicSource) && ticket === epoch
             ? { mediaUnavailable: true, manifest } : undefined;
         };
         try {
@@ -202,6 +209,7 @@ export function createVideoExportCheckpointStore(directory = browserDirectory, s
       const studioWarnings = source === 'video-studio' ? readStudioWarnings(video.mediaWarnings ?? []) : undefined;
       const sourceClipProvenance = readSourceClipProvenance(video.sourceClipProvenance, project.id, video.durationSec);
       const sourceAudioProvenance = readSourceAudioProvenance(video.sourceAudioProvenance, project.id);
+      const verifiedMusicSource = readVerifiedMusicSource({...video,fullSceneClipsUsed:video.fullSceneClipsUsed===true});
       return queued(async () => {
         throwIfVideoAborted(signal);
         if (!enabled || ticket !== epoch || !owner || (source === 'video-studio' && (resume !== undefined || !studioWarnings)) || !video.videoDecodeVerified || !video.audioTrackMetadataVerified ||
@@ -210,7 +218,8 @@ export function createVideoExportCheckpointStore(directory = browserDirectory, s
             !Number.isFinite(video.durationSec) || video.durationSec <= 0 || video.durationSec > 1200 ||
             !validRecovery(video.mp4Recovery) ||
             (video.sourceAudioProvenance !== undefined && !matchesSourceAudioCut(sourceAudioProvenance, sourceClipProvenance, video.hasAudioTrack)) ||
-            (video.sourceClipProvenance !== undefined && (!video.fullSceneClipsUsed || !sourceClipProvenance))) return false;
+            (video.sourceClipProvenance !== undefined && (!video.fullSceneClipsUsed || !sourceClipProvenance)) ||
+            (video.verifiedMusicSource!==undefined && (source!=='director'||!verifiedMusicSource))) return false;
         let writer: CheckpointWriter | undefined;
         try {
           const root = await awaitVideoRead(directory, activeRead);
@@ -222,6 +231,8 @@ export function createVideoExportCheckpointStore(directory = browserDirectory, s
             if (source === 'director' && ((!directorResume && previous?.manifest.directorResume) ||
                 (!sourceClipProvenance && previous?.manifest.sourceClipProvenance) ||
                 (!sourceAudioProvenance && previous?.manifest.sourceAudioProvenance) ||
+                (previous?.manifest.verifiedMusicSource &&
+                  JSON.stringify(readVerifiedMusicSource(previous.manifest))!==JSON.stringify(verifiedMusicSource)) ||
                 (sourceAudioProvenance && previous?.manifest.sourceAudioProvenance &&
                   previous.manifest.directorResume?.intent === directorResume?.intent &&
                   JSON.stringify(readSourceAudioProvenance(previous.manifest.sourceAudioProvenance, owner.id)) !== JSON.stringify(sourceAudioProvenance)))) return false;
@@ -234,7 +245,8 @@ export function createVideoExportCheckpointStore(directory = browserDirectory, s
             ...(directorResume ? { directorResume } : {}),
             ...(studioWarnings ? { studioExport: { warnings: studioWarnings } } : {}),
             ...(sourceClipProvenance ? { sourceClipProvenance } : {}),
-            ...(sourceAudioProvenance ? { sourceAudioProvenance } : {}) };
+            ...(sourceAudioProvenance ? { sourceAudioProvenance } : {}),
+            ...(verifiedMusicSource ? {verifiedMusicSource} : {}) };
           const header = new TextEncoder().encode(JSON.stringify(manifest));
           if (header.length > MAX_HEADER || !validManifest(manifest, owner, source) || ticket !== epoch) return false;
           const prefix = new Uint8Array(PREFIX); new DataView(prefix.buffer).setUint32(0, header.length);

@@ -40,7 +40,8 @@ export function scoreTitle(plan: ReturnType<typeof projectScorePlan>) {
 }
 export function matchesScore(asset: ProjectAsset, plan: ReturnType<typeof projectScorePlan>) {
   return asset.type === 'music' && asset.modelId === SCORE_MODEL && asset.title === scoreTitle(plan) &&
-    asset.durationSec === plan.params.durationSec && /^[a-f0-9]{64}$/.test(asset.audioDigest ?? '') &&
+    asset.durationSec === plan.params.durationSec && asset.sourceText === undefined && asset.voiceLabel === undefined &&
+    asset.studioDelivery === undefined && /^[a-f0-9]{64}$/.test(asset.audioDigest ?? '') &&
     hasAudioDataUrl(asset.url) && asset.url.startsWith('data:audio/wav;base64,') &&
     asset.url.length === 22 + 4 * Math.ceil((44 + 96000 * plan.params.durationSec) / 3);
 }

@@ -1,4 +1,4 @@
-import { admitDirectorScore } from './server/directorScore.ts';
+import { admitDirectorScore, conflictsWithDirectorScore } from './server/directorScore.ts';
 import { planDirectorScore, SCORE_MODEL } from './src/zero/studio/directorScore.ts';
 import { admitLocalRecording, findSeriesRecording, validateLocalCastScenes } from './server/localCastArchive.ts';
 import { isLocalRoleTake, planLocalCast } from './src/zero/memory/localCast.ts';
@@ -2992,6 +2992,7 @@ app.post('/api/film/direct', asyncRoute(async (req, res) => {
     if (isDataFilmIdea(idea) && (!offlineOnly || fullClipMode || generateImages)) return res.status(400).json({ error: 'ZERO Datenfilm benötigt den lokalen Storyboard-Modus ohne externe Text-, Bild- oder Video-KI.' });
 
     const localScore = offlineOnly && !fullClipMode && !isDataFilmIdea(idea) && planDirectorScore(idea,targetDurationSec);
+    if (localScore && generateImages) return res.status(400).json({error:'Die lokale Filmmusik-Regie benötigt ein Storyboard ohne externe Bildproduktion.'});
     if (localScore && req.body?.mixProjectMusic !== true) return res.status(400).json({error:'Für die ausdrücklich gewünschte Filmmusik bitte das Einmischen erlauben.'});
     const visibleCast = ownedCharacters(db.characters, principal.id);
     if (characterId && !visibleCast.some(item => item.id === characterId)) return res.status(404).json({ error: 'Figur nicht gefunden.' });
@@ -3996,6 +3997,9 @@ app.post('/api/projects/:id/assets', asyncRoute(async (req, res) => {
     durationSec: type === 'video' ? verifiedVideoDuration ?? durationSec : durationSec === undefined ? undefined : Math.min(60, durationSec),
     createdAt: new Date().toISOString(),
   };
+  if (conflictsWithDirectorScore(project, asset)) {
+    return res.status(409).json({error:'Die ausdrücklich bestätigte lokale Filmmusik bleibt eindeutig zugeordnet.'});
+  }
   if (asset.modelId === SCORE_MODEL) {
     if (req.body?.directorRole !== undefined) return res.status(409).json({error: 'Filmmusik darf keinen Qwen-Auftrag bestaetigen.'});
     const principal = getZeroPrincipal(res.locals);

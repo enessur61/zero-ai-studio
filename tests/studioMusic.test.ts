@@ -152,3 +152,108 @@ test('one project soundtrack survives a lost response and rejects unrelated audi
   assert.equal((await admitDirectorScore(ambiguous,project.assets[0],7)).status,409);
   assert.equal(rendered,1);assert.equal(saved,1);
 });
+
+// A real PCM fixture and the actual production coordinator, with no browser or
+// server process. A successful MP4 DTO below is deliberately a test double.
+import { runAutonomousFilmProduction } from '../lib/filmProductionPipeline.ts';
+import { castAudioDigest } from '../lib/castTimeline.mjs';
+import { scoreTitle, projectScorePlan } from '../src/zero/studio/directorScore.ts';
+import { readProductionAudio } from '../lib/sourceAudioProvenance.ts';
+
+async function scoredEpisode(silent = false): Promise<StudioProject> {
+  const project: StudioProject = {
+    id:'score-project', ownerId:'owner', title:'Hafen', logline:'Am Wasser', genre:'Drama',
+    concept:'Hafen', story:'Eine Reise', screenplay:'Am Wasser', characterIds:[],
+    directorMode:'storyboard', directorVoice:'local', version:7, status:'Schnittbereit',
+    directorInput:{characterId:'',idea:localIdea,localScore:1,offlineOnly:true,generateImages:false,roleDialogue:false,mixProjectMusic:true},
+    scenes:[{ id:'scene-1',index:1,title:'Hafen',location:'Hafen',timeOfDay:'Nacht',cameraMovement:'Statisch',characterIds:[],
+      narrationText:'Sie gehen zum Hafen.',dialogueText:'',subtitleText:'Sie gehen zum Hafen.',soundCue:'Wind',imagePrompt:'Hafen',videoPrompt:'Hafen',
+      durationSec:20,status:'Szenenbereit',audioDataUrl:'data:audio/wav;base64,AAAA' }],
+    assets:[],snapshots:[],targetDurationSec:20,createdAt:'2026-01-01T00:00:00.000Z',updatedAt:'2026-01-01T00:00:00.000Z',
+  };
+  const plan=projectScorePlan(project);
+  const pcm=Float32Array.from({length:20*sampleRate},(_,i)=>silent?0:signal[i%sampleRate]);
+  const blob=audioBufferToWavBlob({length:pcm.length,numberOfChannels:2,sampleRate,getChannelData:()=>pcm});
+  const url='data:audio/wav;base64,'+Buffer.from(await blob.arrayBuffer()).toString('base64');
+  project.assets=[{id:'score',type:'music',modelId:SCORE_MODEL,title:scoreTitle(plan),durationSec:20,url,
+    audioDigest:await castAudioDigest(url),createdAt:'2026-01-01T00:00:00.000Z'}];
+  return project;
+}
+function scoreExportDto(musicSource?: {sha256:string;sizeBytes:number}) {
+  const blob=new Blob(['fixture MP4'],{type:'video/mp4'});
+  return {videoUrl:'blob:score-fixture',mimeType:'video/mp4',blob,durationSec:20,sizeBytes:blob.size,
+    hasAudioTrack:true,audioTrackMetadataVerified:true,videoDecodeVerified:true,audioPlaybackVerified:false as const,
+    browserAudioTrackDetected:true,...(musicSource?{verifiedMusicSource:musicSource}:{})};
+}
+
+test('archived score must contain valid PCM even when its exact URL digest is consistent',async()=>{
+  const project=await scoredEpisode(true);
+  await assert.rejects(prepareDirectorScore(project,{
+    render:async()=>assert.fail('Do not replace a corrupt archive'),
+    save:async()=>assert.fail('Do not replace a corrupt archive'),
+  }));
+});
+
+test('read-only alternative narration keeps the confirmed score without synthesis or project writes',async()=>{
+  const project=await scoredEpisode();
+  const music=(await readProductionAudio(project.assets[0].url)).identity;
+  let rendered=0;
+  const result=await runAutonomousFilmProduction({
+    createDraft:async()=>({project}),preserveProject:true,resumeSavedProject:true,
+    prepareScore:async()=>assert.fail('Read-only cut must not invoke the score preparation/write service'),
+    saveProject:async()=>assert.fail('Read-only cut must not write scenes'),
+    generateVoiceover:async()=>assert.fail('Existing voice is present'),
+    renderVideo:async (saved)=>{rendered++;assert.equal(saved.assets[0].url,project.assets[0].url);return scoreExportDto(music);},
+  });
+  assert.equal(rendered,1);assert.equal(result.project,project);
+});
+
+test('a speech-only MP4 confirmation is not proof of the requested score',async()=>{
+  const project=await scoredEpisode();
+  await assert.rejects(runAutonomousFilmProduction({
+    createDraft:async()=>({project}),resumeSavedProject:true,
+    prepareScore:async()=>project,saveProject:async()=>assert.fail('Unchanged cut must not be rewritten'),
+    renderVideo:async()=>scoreExportDto(),
+  }),/Musik|Tonspur/);
+});
+
+import { conflictsWithDirectorScore } from '../server/directorScore.ts';
+test('explicit score cannot be displaced by generic music or an audio asset with the same bytes',async()=>{
+  const project=await scoredEpisode();
+  const score=project.assets[0];
+  assert.equal(conflictsWithDirectorScore(project,{...score,modelId:'other'}),true);
+  assert.equal(conflictsWithDirectorScore(project,{...score,type:'audio',modelId:'other'}),true);
+  assert.equal(conflictsWithDirectorScore(project,{...score,type:'audio',modelId:'other',url:' '+score.url+' '}),true);
+  assert.equal(conflictsWithDirectorScore(project,{...score,type:'audio',modelId:'other',url:'data:audio/wav;base64,AAAA'}),false);
+  assert.equal(conflictsWithDirectorScore(project,score),false);
+  assert.equal(conflictsWithDirectorScore({...project,directorInput:undefined,assets:[]},{...score,modelId:'other'}),false);
+});
+
+test('previously verified music cannot be regenerated after the saved timeline loses its score',async()=>{
+  const project=await scoredEpisode();
+  await assert.rejects(runAutonomousFilmProduction({
+    createDraft:async()=>({project}),
+    saveProject:async(_id,scenes)=>({...project,scenes,assets:[]}),
+    prepareScore:async()=>assert.fail('Previously confirmed music must never be replaced'),
+    renderVideo:async()=>assert.fail('No render without archived score'),
+  }),/Filmmusik|Musik/);
+});
+
+test('a recovered storyboard cannot use another music source or expose mutable proof to its renderer',async()=>{
+  const project=await scoredEpisode();
+  const identity=(await readProductionAudio(project.assets[0].url)).identity;
+  const io:Parameters<typeof runAutonomousFilmProduction>[0]={
+    createDraft:async()=>({project,expectedScoreSource:{...identity,sha256:'b'.repeat(64)}}),resumeSavedProject:true,preserveProject:true,
+    saveProject:async()=>assert.fail('No project write'),
+    renderVideo:async()=>assert.fail('Wrong score must stop before render'),
+  };
+  await assert.rejects(runAutonomousFilmProduction(io),/Musikquelle/);
+  io.createDraft=async()=>({project,expectedScoreSource:identity});
+  io.renderVideo=async(_project,_progress,_signal,source)=>{
+    assert.deepEqual(source?.identity,identity);
+    const altered={...identity,sha256:'b'.repeat(64)};
+    Object.assign(source!.identity,altered);
+    return scoreExportDto(altered);
+  };
+  await assert.rejects(runAutonomousFilmProduction(io),/Musikspur/);
+});

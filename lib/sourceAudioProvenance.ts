@@ -3,7 +3,7 @@ import { sceneSpeechIdentity } from './sceneSpeech.ts';
 import { hasAudioDataUrl } from '../src/zero/core/mediaContracts.ts';
 import { awaitProviderResponse, discardProviderResponse, readProviderMedia } from '../src/zero/core/providerStream.ts';
 import { awaitVideoRead } from './videoValidation.ts';
-import { readSourceAudioProvenance, type AudioByteIdentity, type SourceAudioProvenance, type SourceVoiceIdentity } from './directorExportResume.mjs';
+import { readSourceAudioProvenance, readAudioByteIdentity, type AudioByteIdentity, type SourceAudioProvenance, type SourceVoiceIdentity } from './directorExportResume.mjs';
 import type { FilmScene } from '../src/types/zero.ts';
 
 // One compressed recording at a time; no full-episode audio byte cache.
@@ -15,8 +15,8 @@ async function sha256(bytes: Uint8Array<ArrayBuffer>, signal?: AbortSignal): Pro
   signal?.throwIfAborted();
   return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
 }
-function sameBytes(a: AudioByteIdentity, b: AudioByteIdentity): boolean {
-  return a.sha256 === b.sha256 && a.sizeBytes === b.sizeBytes;
+export function sameAudioByteIdentity(a: AudioByteIdentity | undefined | null, b: AudioByteIdentity | undefined | null): boolean {
+  return Boolean(a && b && readAudioByteIdentity(a) && a.sha256 === b.sha256 && a.sizeBytes === b.sizeBytes);
 }
 /** Hash compressed source bytes before decodeAudioData can detach the buffer.
  * Embedded recordings are immutable; selected external tracks are fetched once,
@@ -70,12 +70,12 @@ export function createSourceAudioReview(projectId: string, scenes: readonly Film
     async readMusic(signal?: AbortSignal, fetcher?: typeof fetch) {
       if (!musicUrl) throw mismatch();
       const source = await readProductionAudio(musicUrl, signal, fetcher);
-      if (proof && (!proof.music || !sameBytes(source.identity, proof.music))) throw mismatch();
+      if (proof && (!proof.music || !sameAudioByteIdentity(source.identity, proof.music))) throw mismatch();
       pendingMusic = { ...source.identity };
       return source;
     },
     acceptMusic(identity: AudioByteIdentity) {
-      if (!pendingMusic || !sameBytes(pendingMusic, identity) || music) throw mismatch();
+      if (!pendingMusic || !sameAudioByteIdentity(pendingMusic, identity) || music) throw mismatch();
       music = pendingMusic; pendingMusic = undefined;
     },
     async readVoice(scene: FilmScene, signal?: AbortSignal, fetcher?: typeof fetch) {
@@ -85,13 +85,13 @@ export function createSourceAudioReview(projectId: string, scenes: readonly Film
       if (proof && (!expectedVoice || expectedVoice.speechSha256 !== speechSha256)) throw mismatch();
       const source = await readProductionAudio(scene.audioDataUrl, signal, fetcher);
       const identity = { ...source.identity, sceneId: scene.id, speechSha256 };
-      if (expectedVoice && !sameBytes(identity, expectedVoice)) throw mismatch();
+      if (expectedVoice && !sameAudioByteIdentity(identity, expectedVoice)) throw mismatch();
       pendingVoices.set(scene.id, { ...identity });
       return { bytes: source.bytes, identity };
     },
     acceptVoice(identity: SourceVoiceIdentity) {
       const checked = pendingVoices.get(identity.sceneId);
-      if (!checked || !sameBytes(checked, identity) || checked.speechSha256 !== identity.speechSha256 || voices.some(v => v.sceneId === identity.sceneId)) throw mismatch();
+      if (!checked || !sameAudioByteIdentity(checked, identity) || checked.speechSha256 !== identity.speechSha256 || voices.some(v => v.sceneId === identity.sceneId)) throw mismatch();
       pendingVoices.delete(identity.sceneId); voices.push(checked);
     },
     finish(): SourceAudioProvenance | undefined {

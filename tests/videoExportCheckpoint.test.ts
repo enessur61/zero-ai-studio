@@ -757,3 +757,28 @@ test('Director acknowledges an export only after reading back the exact committe
     assert.deepEqual(new Uint8Array(await (await retry.read(project))!.blob.arrayBuffer()), bytes);
   }
 });
+
+test('storyboard music proof survives reload and corrupt media, and cannot be replaced by an unproven export',async()=>{
+  const f=fixture(), store=createVideoExportCheckpointStore(async()=>f.root);
+  const proof={sha256:'a'.repeat(64),sizeBytes:1920044};
+  const scored={...alternateVideo,verifiedMusicSource:{...proof}};
+  const metadata={intent:JSON.stringify(['director-storyboard-v1','local',false,true,false,false,false]),warnings:[]};
+  const pending=store.save(project,scored,undefined,metadata);
+  scored.verifiedMusicSource.sha256='b'.repeat(64);
+  assert.equal(await pending,true);
+  const reloaded=createVideoExportCheckpointStore(async()=>f.root);
+  const recovered=await reloaded.read(project);
+  assert.deepEqual(recovered?.manifest.verifiedMusicSource,proof);
+  const original=f.file!;
+  assert.equal(await reloaded.save(project,alternateVideo,undefined,metadata),false);
+  assert.equal(await reloaded.save(project,scored,undefined,metadata),false);
+  assert.equal(await reloaded.save(project,{...video,verifiedMusicSource:proof},undefined,strictResume),false);
+  assert.equal(await reloaded.save(project,{...scored,hasAudioTrack:false},undefined,metadata),false);
+  assert.equal(await reloaded.save(project,{...scored,verifiedMusicSource:{...proof,sizeBytes:0}},undefined,metadata),false);
+  assert.equal(f.file,original);
+  f.file=original.slice(0,original.size-1);
+  assert.equal(await reloaded.read(project),undefined);
+  const unavailable=await reloaded.readForResume(project);
+  assert.ok(unavailable && 'mediaUnavailable' in unavailable && unavailable.mediaUnavailable===true);
+  assert.deepEqual(unavailable.manifest.verifiedMusicSource,proof);
+});

@@ -13,7 +13,10 @@ import { prepareProductionVoiceovers } from './filmVoicePreparation.ts';
 import { ltx23ClipDuration, MAX_LTX_SCENE_DURATION_SEC, type ClipPreparationCounts } from './fullSceneClips.ts';
 import type { FilmScene, StudioProject } from '../src/types/zero.ts';
 import type { VideoRenderResult } from './localVideoCompositor.ts';
-import { readSourceAudioProvenance, type SourceAudioProvenance } from './directorExportResume.mjs';
+import { readSourceAudioProvenance, type SourceAudioProvenance, type AudioByteIdentity } from './directorExportResume.mjs';
+import { reviewDirectorScore, type DirectorScoreSource } from './directorScore.ts';
+import { projectScorePlan, SCORE_MODEL } from '../src/zero/studio/directorScore.ts';
+import { sameAudioByteIdentity } from './sourceAudioProvenance.ts';
 
 export const FILM_PRODUCTION_MAX_DURATION_SEC = MAX_PRODUCTION_SECONDS;
 export const FILM_PRODUCTION_DEFAULT_DURATION_SEC = 80;
@@ -35,6 +38,8 @@ export interface FilmProductionPipelineServices {
     exactArchivedRecovery?: boolean;
     /** Verified historical source-audio manifest for a read-only rebuild. */
     exactSourceAudio?: SourceAudioProvenance;
+    /** A corrupt completed storyboard may only reuse its confirmed score. */
+    expectedScoreSource?: AudioByteIdentity;
   }>;
   voiceWorkKey?(scene: FilmScene): string | undefined;
   generateVoiceover?(scene: FilmScene, signal?: AbortSignal): Promise<{ audioDataUrl: string; modelUsed?: string; castTimeline?: CastTimeline }>;
@@ -66,6 +71,7 @@ export interface FilmProductionPipelineServices {
     project: StudioProject,
     onProgress: (percent: number, label: string) => void,
     signal?: AbortSignal,
+    requiredScore?: DirectorScoreSource,
   ): Promise<VideoRenderResult>;
 }
 
@@ -122,6 +128,16 @@ export async function runAutonomousFilmProduction(
   const expectedProjectIdentity = productionProjectIdentity(project);
   const expectedProjectId = project.id;
   const expectedOwnerId = project.ownerId;
+  let requiredScore: DirectorScoreSource | undefined;
+  if (project.directorInput?.localScore !== undefined) {
+    projectScorePlan(project);
+    if (services.prepareFullClips) throw Error('Lokale Filmmusik gehört nicht zum vollständigen KI-Clip-Modus.');
+    // Alternate narration is a read-only render. Verify the archived score
+    // before any further voice work, never invoke the score write service.
+    if (preserveProject || draft.expectedScoreSource || project.assets.some(item=>item.type==='music'||item.modelId===SCORE_MODEL)) requiredScore = await reviewDirectorScore(project,signal);
+  }
+  if (draft.expectedScoreSource !== undefined && !sameAudioByteIdentity(requiredScore?.identity,draft.expectedScoreSource)) throw Error('Bestätigte Musikquelle wurde geändert. Kein automatischer Neuauftrag.');
+  throwIfAborted(signal);
 
   const warnings = (draft.imageGenerationWarnings ?? []).filter(
     (warning): warning is string => typeof warning === 'string' && warning.trim().length > 0,
@@ -333,15 +349,20 @@ export async function runAutonomousFilmProduction(
     }
 
     if (savedProject.directorInput?.localScore !== undefined) {
-      if (!services.prepareScore || strict || services.preserveProject) throw Error('Gespeicherte Filmmusik kann nicht bestätigt werden.');
       onProgress?.({percent:69,label:'ZERO prüft die lokale Filmmusik im Projekt …',stage:'saving'});
-      const scored = await services.prepareScore(savedProject,signal);
-      throwIfAborted(signal);
-      if (scored.id !== savedProject.id || scored.ownerId !== expectedOwnerId || scored.version !== savedProject.version ||
-          productionProjectIdentity(scored) !== expectedProjectIdentity ||
-          scored.scenes.length !== savedProject.scenes.length || scored.scenes.some((scene,i)=>!samePreparedScene(scene,savedProject.scenes[i])) ||
-          scored.assets.filter(asset=>asset.type==='music').length !== 1) throw Error('Musik und gespeicherter Schnitt stimmen nicht überein.');
-      savedProject = scored;
+      if (!requiredScore && !preserveProject) {
+        if (!services.prepareScore || strict) throw Error('Gespeicherte Filmmusik kann nicht bestätigt werden.');
+        const scored = await services.prepareScore(savedProject,signal);
+        throwIfAborted(signal);
+        if (scored.id !== savedProject.id || scored.ownerId !== expectedOwnerId || scored.version !== savedProject.version ||
+            scored.targetDurationSec !== savedProject.targetDurationSec || scored.status !== savedProject.status ||
+            productionProjectIdentity(scored) !== expectedProjectIdentity ||
+            scored.scenes.length !== savedProject.scenes.length || scored.scenes.some((scene,i)=>!samePreparedScene(scene,savedProject.scenes[i]))) throw Error('Musik und gespeicherter Schnitt stimmen nicht überein.');
+        savedProject = scored;
+      }
+      const confirmed = await reviewDirectorScore(savedProject,signal);
+      if (requiredScore && (confirmed.url !== requiredScore.url || !sameAudioByteIdentity(confirmed.identity,requiredScore.identity))) throw Error('Gespeicherte Filmmusik wurde während des Exports verändert.');
+      requiredScore = confirmed;
     }
 
     // Persistence is an external boundary: revalidate strict limits before any clip request.
@@ -386,10 +407,11 @@ export async function runAutonomousFilmProduction(
         stage: 'rendering',
       });
     };
+    const scoreForRender = () => requiredScore ? {url:requiredScore.url,identity:{...requiredScore.identity}} : undefined;
     let video: VideoRenderResult;
     try {
       throwIfAborted(signal);
-      video = await services.renderVideo(projectForRender, reportRenderProgress, signal);
+      video = await services.renderVideo(projectForRender, reportRenderProgress, signal, scoreForRender());
     } catch (clipRenderError) {
       throwIfAborted(signal);
       if (strict || temporaryClipUrls.length === 0) throw clipRenderError;
@@ -401,7 +423,7 @@ export async function runAutonomousFilmProduction(
         scenes: savedProject.scenes.map(({ videoUrl: _temporaryVideoUrl, ...scene }) => scene),
       };
       throwIfAborted(signal);
-      video = await services.renderVideo(storyboardProject, reportRenderProgress, signal);
+      video = await services.renderVideo(storyboardProject, reportRenderProgress, signal, scoreForRender());
     }
     renderedVideo = video;
     if (exactSourceAudio && (JSON.stringify(readSourceAudioProvenance(video.sourceAudioProvenance, expectedProjectId)) !== JSON.stringify(exactSourceAudio) ||
@@ -409,7 +431,7 @@ export async function runAutonomousFilmProduction(
       throw new Error('Wiederhergestellter Schnitt hat keinen passenden Tonspur-Nachweis. Kein Export freigegeben.');
     }
     if (strict && video.fullSceneClipsUsed !== true) throw new Error('Vollständige Clip-Wiedergabe wurde vom Renderer nicht bestätigt. Kein KI-Clip-Export freigegeben.');
-    if (savedProject.directorInput?.localScore && !video.hasAudioTrack) throw Error('Der MP4-Export enthält keine Musikspur.');
+    if (requiredScore && (!video.hasAudioTrack || !sameAudioByteIdentity(video.verifiedMusicSource,requiredScore.identity))) throw Error('Der MP4-Export hat die bestätigte Musikspur nicht nachgewiesen.');
     if (services.requireVoiceover && !video.hasAudioTrack) throw new Error('Der MP4-Export enthält keine Sprecher-Tonspur.');
     throwIfAborted(signal);
     if (video.videoDecodeVerified !== true || video.audioPlaybackVerified !== false ||

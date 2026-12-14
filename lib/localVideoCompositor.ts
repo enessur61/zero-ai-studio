@@ -48,8 +48,8 @@ import { videoAudioGains, videoAudioTiming, fitDecodedVoiceTiming, hasUsableVoic
 import { duckSceneSound, musicGainEnvelope, sceneSoundDialogueEnvelope, scheduleMusicGain, type GainPoint, type VoiceSpan } from './videoAudioEnvelope.ts';
 import { createMixPeakReader, masterAudioHeadroom } from './masterAudioHeadroom.ts';
 import { assertClipCoversScene, captureSourceClipProvenance } from './fullSceneClips.ts';
-import { readSourceClipProvenance, readSourceAudioProvenance, type SourceClipProvenance, type SourceAudioProvenance } from './directorExportResume.mjs';
-import { createSourceAudioReview } from './sourceAudioProvenance.ts';
+import { readSourceClipProvenance, readSourceAudioProvenance, readVerifiedMusicSource, type SourceClipProvenance, type SourceAudioProvenance, type AudioByteIdentity } from './directorExportResume.mjs';
+import { createSourceAudioReview, readProductionAudio, sameAudioByteIdentity } from './sourceAudioProvenance.ts';
 
 export interface VideoRenderOptions {
   scenes: FilmScene[];
@@ -57,6 +57,8 @@ export interface VideoRenderOptions {
   requestedResolution?: '720p' | '1080p';
   burnSubtitles: boolean;
   audioUrl?: string;
+  /** Optional confirmed score: the selected bytes must reach the audio mix. */
+  expectedMusicSource?: AudioByteIdentity;
   includeSceneVoiceovers?: boolean;
   narratorGenre?: string;
   requireSceneVoiceovers?: boolean;
@@ -103,6 +105,8 @@ export interface VideoRenderResult {
   /** Historical source-byte proof for the complete strict cut. */
   sourceClipProvenance?: SourceClipProvenance;
   sourceAudioProvenance?: SourceAudioProvenance;
+  /** Exact source bytes used in the score mix; persisted as historical input evidence, not an audible quality claim. */
+  verifiedMusicSource?: AudioByteIdentity;
 }
 
 function abortError(message = 'Videoexport wurde abgebrochen.'): DOMException {
@@ -334,6 +338,7 @@ function drawCoverFrame(
 export async function restoreTimelineVideo(stored: StoredMp4, signal?: AbortSignal): Promise<VideoRenderResult> {
   const { blob, manifest } = stored;
   const { recovery } = manifest;
+  if (manifest.verifiedMusicSource !== undefined && !readVerifiedMusicSource(manifest)) throw new Error('Ungültiger Musiknachweis der lokalen MP4-Sicherung.');
   if (blob.size !== manifest.sizeBytes || await detectRecordedContainer(blob, signal) !== 'video/mp4') throw new Error('Lokale Sicherung ist kein gültiger MP4-Container.');
   const tracks = await inspectMp4Tracks(blob, signal);
   if (!tracks.hasVideoTrack || !tracks.hasVideoSamples || tracks.hasAudioTrack !== manifest.hasAudioTrack ||
@@ -352,7 +357,8 @@ export async function restoreTimelineVideo(stored: StoredMp4, signal?: AbortSign
       videoDecodeVerified: true, audioPlaybackVerified: false, browserAudioTrackDetected: decoded.audioTrackDetected,
       fullSceneClipsUsed: manifest.fullSceneClipsUsed, subtitleSrt: manifest.subtitleSrt, mp4Recovery: recovery,
       sourceClipProvenance: readSourceClipProvenance(manifest.sourceClipProvenance, manifest.project.id, manifest.durationSec),
-      sourceAudioProvenance: readSourceAudioProvenance(manifest.sourceAudioProvenance, manifest.project.id) };
+      sourceAudioProvenance: readSourceAudioProvenance(manifest.sourceAudioProvenance, manifest.project.id),
+      verifiedMusicSource: readVerifiedMusicSource(manifest) };
   } catch (error) {
     URL.revokeObjectURL(decoded.videoUrl);
     throw error;
@@ -409,6 +415,9 @@ export async function renderTimelineVideo(
   const audioReview = options.audioProvenanceProjectId
     ? createSourceAudioReview(options.audioProvenanceProjectId, renderScenes, includeSceneVoiceovers, audioUrl, options.expectedSourceAudio) : undefined;
   let sourceAudioProvenance: SourceAudioProvenance | undefined;
+  let verifiedMusicSource: AudioByteIdentity | undefined;
+  const expectedMusicSource=options.expectedMusicSource ? {...options.expectedMusicSource} : undefined;
+  if (expectedMusicSource && (!audioUrl || !sameAudioByteIdentity(expectedMusicSource,expectedMusicSource))) throw Error('Bestätigte Musikspur fehlt oder ist ungültig.');
   if (options.requireFullSceneClips && renderScenes.some(scene => !scene.videoUrl)) throw new Error('Vollständiger Clip-Modus benötigt einen Videoclip für jede Szene.');
   const reviewedClipBytes = options.reviewedClipBytes ? new Map(renderScenes.map(scene => [scene.videoUrl!, requireClipByteIdentity(options.reviewedClipBytes!.get(scene.videoUrl!))])) : undefined;
   if (reviewedClipBytes && (!options.requireFullSceneClips || !options.reviewedClipProjectId)) throw new Error('Quellclip-Nachweis benötigt einen vollständigen, eindeutig zugeordneten Schnitt.');
@@ -546,7 +555,8 @@ export async function renderTimelineVideo(
       const voiceGains: Array<{ param: AudioParam; timing: VideoAudioTiming; level: number; peak: number; direction?: NarratorDirection; correction?: GainPoint[] }> = [];
 
       if (audioUrl) {
-        const source = audioReview ? await audioReview.readMusic(renderSignal) : undefined;
+        const source = audioReview ? await audioReview.readMusic(renderSignal) : expectedMusicSource ? await readProductionAudio(audioUrl,renderSignal) : undefined;
+        if (expectedMusicSource && !sameAudioByteIdentity(source?.identity,expectedMusicSource)) throw Error('Musikbytes stimmen nicht mit der gespeicherten Komposition überein.');
         const bgBuf = source ? await awaitWithAbort(audioCtx.decodeAudioData(source.bytes.buffer), renderSignal)
           : await decodeAudioFromUrl(audioCtx, audioUrl, renderSignal);
         backgroundPeak = measureMixPeak(bgBuf);
@@ -560,7 +570,8 @@ export async function renderTimelineVideo(
         backgroundGain = bgGain;
         bgSource.connect(bgGain).connect(dest);
         scheduledSources.push(bgSource);
-        if (source) audioReview!.acceptMusic(source.identity);
+        if (source && audioReview) audioReview.acceptMusic(source.identity);
+        if (expectedMusicSource && source) verifiedMusicSource={...source.identity};
         hasAudioTrack = true;
       }
 
@@ -1439,6 +1450,7 @@ export async function renderTimelineVideo(
         ...(options.requireFullSceneClips ? { fullSceneClipsUsed: true } : {}),
         ...(sourceClipProvenance ? { sourceClipProvenance } : {}),
         ...(sourceAudioProvenance ? { sourceAudioProvenance } : {}),
+        ...(verifiedMusicSource && actualAudioTrack ? {verifiedMusicSource} : {}),
         subtitleSrt: videoSubtitlesToSrt(subtitleCues, fps),
         ...(actualMimeType === 'video/mp4' ? { mp4Recovery: { width, height, allowRecorderLeadIn, useVideoPresentationEnd: videoPresentationEndSec !== undefined } } : {}),
       };

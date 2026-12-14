@@ -2,15 +2,15 @@ import { readSceneCorrectionProject, sceneCorrectionConsent } from '../lib/proje
 import { assertDurableRoleTake,directorRoleSignature,roleDigest,type DirectorRoleScope,type DurableDirectorRole } from '../lib/directorRoleScope.ts';
 import { requireClipByteIdentity, sameClipByteIdentity, ProjectVideoIntegrityError, ProjectVideoCorruptPayloadError, type ClipByteIdentity } from '../lib/projectVideoDecodeSource.ts';
 import { captureContinuationFrame } from '../lib/sceneClipContinuity.ts';
-import { prepareDirectorScore } from '../lib/directorScore.ts';
+import { prepareDirectorScore, reviewDirectorScore } from '../lib/directorScore.ts';
 import { renderMusicToWavUrl } from '../lib/localAudioSynth.ts';
 import { prepareLocalCast } from '../lib/localCastProduction.ts';
 import { prepareDeferredDirectorImages } from '../lib/deferredDirectorImages.ts';
 import { assertAuthoredFilmPlan } from '../lib/authoredScenePlan.ts';
 import { DATA_FILM_EXAMPLE, isDataFilmIdea, parseDataFilmIdea } from '../lib/dataFilm.mjs';
 import { recoverConfirmedMp4, exportCheckpointFor, videoExportCheckpoint, type ExportCheckpointSource, type ExportProjectIdentity } from '../lib/videoExportCheckpoint.ts';
-import { confirmSourceAudio } from '../lib/sourceAudioProvenance.ts';
-import { directorResumeIntent, recoverDirectorExport, sameDirectorExportProject, type SourceClipProvenance, type SourceAudioProvenance } from '../lib/directorExportResume.mjs';
+import { confirmSourceAudio, sameAudioByteIdentity } from '../lib/sourceAudioProvenance.ts';
+import { directorResumeIntent, recoverDirectorExport, sameDirectorExportProject, type SourceClipProvenance, type SourceAudioProvenance, type AudioByteIdentity } from '../lib/directorExportResume.mjs';
 import { createLazyReadinessCheck } from '../src/zero/core/lazyReadiness.ts';
 import { prepareDirectorClipIdentity, locateDirectorCutIdentity, resolveDirectorPendingCut, unreferencedDirectorCutInputs, directorPerformanceContext, assertDirectorArchiveMiss, type DirectorReferenceOrigin } from '../src/zero/memory/clipPromptIdentity.ts';
 import { checkDirectorRenderPrerequisites } from '../src/zero/evolution/exportReadiness.ts';
@@ -668,7 +668,8 @@ export function FilmDirectorView({
         ...(stored.manifest.fullSceneClipsUsed ? [stored.manifest.sourceClipProvenance
           ? `Historische MP4 mit ${stored.manifest.sourceClipProvenance.clips.length} gespeicherten Quellclip-Prüfsummen; heutige Quellclips wurden nicht erneut geprüft.`
           : 'Historische MP4 ohne gespeicherte Quellclip-Prüfsummen.'] : []),
-        ...(stored.manifest.sourceAudioProvenance ? ['Historische Sprach- und Musik-Prüfsummen vorhanden; heutige Audioquellen wurden nicht erneut geprüft.'] : [])]);
+        ...(stored.manifest.sourceAudioProvenance ? ['Historische Sprach- und Musik-Prüfsummen vorhanden; heutige Audioquellen wurden nicht erneut geprüft.'] : []),
+        ...(stored.manifest.verifiedMusicSource ? ['Historische Musik-Prüfsumme vorhanden; die heutige Musikquelle wurde nicht erneut geprüft.'] : [])]);
       setProductionVideoProjectId(project.id);
       setDownloadFallbackAvailable(false);
       if (source === 'director') setPausedProduction(previous => previous?.projectId === project.id ? null : previous);
@@ -759,6 +760,10 @@ export function FilmDirectorView({
     const localFinish = finishMode !== undefined;
     const revoiceSavedCut = finishMode === 'device';
     const resumeProject = projects.find(project => project.id === resumeProjectId);
+    if (resumeProject?.directorInput?.localScore !== undefined && !mixProjectMusic) {
+      setError('Für die gespeicherte Filmmusik bitte das Einmischen erlauben.');
+      return;
+    }
     const workspaceResumeIdentity = workspace && resumeProject ? {
       id: resumeProject.id,
       ownerId: resumeProject.ownerId,
@@ -854,6 +859,7 @@ export function FilmDirectorView({
         await verifyNewQuota(model, active);
       }, verifiedNewVideoContracts, signal);
     let optionalAudioRoute: OptionalAudioRoute | undefined;
+    let scoreSourceRecovery: {project:{id:string;ownerId?:string;version:number;updatedAt:string};proof:AudioByteIdentity}|undefined;
     let exactSourceRecovery: {project: {id:string;ownerId?:string;version:number;updatedAt:string}; proof: SourceClipProvenance; audioProof?: SourceAudioProvenance} | undefined;
     const recordProductionWarning = (message: string) => {
       if (!isCurrentProduction() || abortController.signal.aborted || directorRunWarnings.has(message)) return;
@@ -905,14 +911,20 @@ export function FilmDirectorView({
                   mixProjectMusic ? suggestProjectMusic(project.assets ?? [], '', false) : undefined, proof, activeSignal);
               },
               release:url=>URL.revokeObjectURL(url),
+              confirmMusicSource: async (project,proof,activeSignal) => {
+                const reviewed=await reviewDirectorScore(project,activeSignal);
+                if (!sameAudioByteIdentity(reviewed.identity,proof)) throw Error('Gespeicherte Filmmusik wurde verändert. Kein automatischer Neuauftrag.');
+              },
               onDecodeFailure:recovery=>{
                 if (recovery) {
                   const {id,ownerId,version,updatedAt}=recovery.project;
-                  exactSourceRecovery={project:{id,ownerId,version,updatedAt},proof:recovery.sourceClipProvenance,audioProof:recovery.sourceAudioProvenance};
+                  if ('sourceClipProvenance' in recovery) exactSourceRecovery={project:{id,ownerId,version,updatedAt},proof:recovery.sourceClipProvenance,audioProof:recovery.sourceAudioProvenance};
+                  else scoreSourceRecovery={project:{id,ownerId,version,updatedAt},proof:recovery.verifiedMusicSource};
                   for(const warning of recovery.warnings) recordProductionWarning(warning);
                 }
-                if (!renderPrerequisiteError) recordProductionWarning(recovery
-                  ? 'Lokale MP4 nicht erneut verifizierbar; ZERO schneidet ausschließlich die bestätigten Originalclips und gespeicherten Stimmen erneut.'
+                if (!renderPrerequisiteError) recordProductionWarning(scoreSourceRecovery
+                  ? 'Lokale MP4 nicht erneut verifizierbar; ZERO verwendet ausschließlich die bestätigte Filmmusik erneut.'
+                  : recovery ? 'Lokale MP4 nicht erneut verifizierbar; ZERO schneidet ausschließlich die bestätigten Originalclips und gespeicherten Stimmen erneut.'
                   : 'Lokale MP4 nicht erneut verifizierbar; ZERO setzt den normalen Archivschnitt fort.');
               },
             },signal);
@@ -1269,6 +1281,11 @@ export function FilmDirectorView({
             let project = await projectService.get(resumeProjectId, signal);
             signal?.throwIfAborted();
             if (workspaceResumeIdentity && workspace) assertWorkspaceFilmResumeUnchanged(project, workspaceResumeIdentity, workspace);
+            if (scoreSourceRecovery) {
+              assertClipArchiveRevision(scoreSourceRecovery.project,project);
+              const reviewed=await reviewDirectorScore(project,signal);
+              if (!sameAudioByteIdentity(reviewed.identity,scoreSourceRecovery.proof)) throw Error('Bestätigte Musikquelle wurde geändert. Kein automatischer Neuauftrag.');
+            }
             if (exactSourceRecovery) {
               assertClipArchiveRevision(exactSourceRecovery.project, project);
               await assertSourceClipArchive(project, exactSourceRecovery.proof, await readVerifiedDirectorArchive(project, signal), signal);
@@ -1332,12 +1349,12 @@ export function FilmDirectorView({
               const prepared = await prepareDirectorRoles(project, signal);
               if (startedTimeline) assertStartedClipTimeline(startedTimeline,prepared.scenes);
               checkpointProject = prepared;
-              return { project: prepared, preserveClipTiming };
+              return { project: prepared, preserveClipTiming, expectedScoreSource:scoreSourceRecovery?.proof };
             }
             // Read-only export copy: retain finished casts and bind exact role
             // archives before filling missing speech with the authorized Thorsten.
             const scenes = prepareLocalVoiceFallbackScenes(project.scenes, project.assets ?? []);
-            return { project: { ...project, scenes } };
+            return { project: { ...project, scenes }, expectedScoreSource:scoreSourceRecovery?.proof };
           }
           await ensureNarrationReady(signal);
           if (autoQwenRoles && selectedVoice !== 'qwen') await verifyNewQwen(signal);
@@ -1922,7 +1939,8 @@ export function FilmDirectorView({
           // Long exports may outlive another tab's project edits or clip deletion.
           await assertReviewedClipArchive(project.id, clips, await readVerifiedDirectorArchive(project, signal), signal, reviewedClipBytes);
         } : undefined,
-        renderVideo: async (project, onRenderProgress, signal) => {
+        renderVideo: async (project, onRenderProgress, signal, requiredScore) => {
+          if (requiredScore && !mixProjectMusic) throw Error('Für die gespeicherte Filmmusik bitte das Einmischen erlauben.');
           deviceVoice?.dispose();
           const renderIdea = project.directorInput?.idea ?? (resumeProjectId ? undefined : idea);
           return renderTimelineVideo({
@@ -1931,7 +1949,8 @@ export function FilmDirectorView({
           aspectRatio: productionExportAspect(project.productionSpecification),
           requestedResolution: productionExportResolution(project.productionSpecification),
           burnSubtitles: true,
-          audioUrl: mixProjectMusic ? suggestProjectMusic(project.assets ?? [], '', false) : undefined,
+          audioUrl: requiredScore?.url ?? (mixProjectMusic ? suggestProjectMusic(project.assets ?? [], '', false) : undefined),
+          expectedMusicSource: requiredScore?.identity,
           includeSceneVoiceovers: useVoice,
           requireSceneVoiceovers: useVoice,
           requireMp4: true,

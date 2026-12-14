@@ -199,3 +199,38 @@ test('recovery retains an independent copy of the exact source audio proof for t
  assert.equal(await recoverDirectorExport(project,intent,80,true,f.io),undefined);
  assert.deepEqual(recovery.sourceAudioProvenance,sourceAudioProvenance);
 });
+
+test('scored storyboard recovery binds the archived music and pins it on decoder failure',async()=>{
+ const localSettings={...settings,strictClipRun:false,voice:'local',sendClipReferences:false,sendAudioReferences:false};
+ const storyboard={...project,directorMode:'storyboard',directorVoice:'local',directorInput:{...localSettings,localScore:1,offlineOnly:true}};
+ const localIntent=directorResumeIntent(storyboard,localSettings);
+ assert.ok(localIntent);
+ const proof={sha256:'a'.repeat(64),sizeBytes:1920044};
+ const base={...manifest,project:storyboard,fullSceneClipsUsed:false,directorResume:{intent:localIntent,warnings:[]}};
+ assert.equal(matchesDirectorResume(base,storyboard,localIntent,80,true),false);
+ const scored={...base,verifiedMusicSource:proof};
+ assert.equal(matchesDirectorResume(scored,storyboard,localIntent,80,true),true);
+ assert.equal(matchesDirectorResume({...scored,hasAudioTrack:false},storyboard,localIntent,80,true),false);
+ const restored={...video,fullSceneClipsUsed:false,verifiedMusicSource:{...proof}};
+ let confirmations=0, pinned;
+ const f=fixture({read:async()=>({manifest:scored}),restore:async()=>restored,confirm:async()=>storyboard,
+  confirmMusicSource:async(p,source)=>{assert.equal(p,storyboard);assert.deepEqual(source,proof);confirmations++;source.sha256='b'.repeat(64);},
+  onDecodeFailure:value=>{pinned=value;}});
+ assert.equal((await recoverDirectorExport(storyboard,localIntent,80,true,f.io)).video,restored);
+ assert.equal(confirmations,1);
+ f.io.restore=async()=>({...restored,verifiedMusicSource:undefined});
+ await assert.rejects(recoverDirectorExport(storyboard,localIntent,80,true,f.io),/Musikspur/);
+ assert.ok(f.calls.includes('release:blob:restored'));
+ f.io.restore=async()=>{throw Error('codec');};
+ assert.equal(await recoverDirectorExport(storyboard,localIntent,80,true,f.io),undefined);
+ assert.deepEqual(pinned.verifiedMusicSource,proof);
+ assert.equal(pinned.project,storyboard);
+ pinned=undefined;
+ f.io.read=async()=>({manifest:scored,mediaUnavailable:true});
+ assert.equal(await recoverDirectorExport(storyboard,localIntent,80,true,f.io),undefined);
+ assert.deepEqual(pinned.verifiedMusicSource,proof);
+ pinned=undefined;
+ f.io.confirmMusicSource=async()=>{throw Error('Musikquelle geändert');};
+ await assert.rejects(recoverDirectorExport(storyboard,localIntent,80,true,f.io),/Musikquelle/);
+ assert.equal(pinned,undefined);
+});

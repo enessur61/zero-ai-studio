@@ -42,7 +42,7 @@ export function prepareWorkspaceFilmResume(project:WorkspaceSavedFilm, allowOrig
   }
   const localCast = saved.localCast !== undefined;
   const localScore = saved.localScore !== undefined;
-  if (localScore && (saved.localScore !== 1 || !saved.offlineOnly || mode !== 'storyboard' || !saved.mixProjectMusic ||
+  if (localScore && (saved.localScore !== 1 || !saved.offlineOnly || saved.generateImages || mode !== 'storyboard' || !saved.mixProjectMusic ||
       !planDirectorScore(saved.idea,project.targetDurationSec))) throw Error('Gespeicherte Filmmusik-Regie ist ungültig.');
   if (localCast && (!saved.roleDialogue || !saved.offlineOnly || mode !== 'storyboard' || voice !== 'local' ||
       saved.generateImages || saved.sendAudioReferences || saved.sendClipReferences || saved.allowOwnServerCpuMp4 ||
