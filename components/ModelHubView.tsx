@@ -435,7 +435,7 @@ export function ModelHubView({
           type="button"
           onClick={() => void handleTestAll()}
           disabled={testingAll || webGpuLoading}
-          className="min-h-[42px] px-4 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] disabled:opacity-50 text-xs font-medium text-white inline-flex items-center justify-center gap-2 whitespace-nowrap shrink-0"
+          className="min-h-[42px] px-4 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] disabled:opacity-50 text-xs font-medium text-white inline-flex items-center justify-center gap-2 min-w-0 max-w-full sm:shrink-0"
         >
           {testingAll ? (
             <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -449,7 +449,7 @@ export function ModelHubView({
       {/* Browser-local WebGPU model, independent from the native iOS/CoreML package. */}
       <section className="bg-[#11151E] border border-sky-500/25 rounded-2xl p-4 sm:p-5 space-y-3">
         <div className="flex flex-wrap items-start justify-between gap-3">
-          <div className="space-y-1">
+          <div className="min-w-0 max-w-full space-y-1">
             <p className="text-xs font-mono text-sky-300">ZERO LOCAL RUNTIME · WEBGPU</p>
             <h2 className="text-base font-semibold text-white">Lokale Open-Source-Modelle · direkt auf diesem Gerät</h2>
             <label className="block text-xs text-slate-300 mt-2">
@@ -622,11 +622,11 @@ export function ModelHubView({
         {filtered.map((m) => (
           <div
             key={m.id}
-            className="bg-[#11151E] border border-white/[0.08] rounded-2xl p-5 flex flex-col justify-between gap-4"
+            className="min-w-0 [overflow-wrap:anywhere] bg-[#11151E] border border-white/[0.08] rounded-2xl p-4 sm:p-5 flex flex-col justify-between gap-4"
           >
             <div className="space-y-2.5">
-              <div className="flex items-start justify-between gap-3">
-                <div>
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="min-w-0 flex-auto">
                   <p className="text-xs text-slate-400">
                     {m.category} · {m.executionMode} · {m.version}
                   </p>
@@ -700,7 +700,7 @@ export function ModelHubView({
               </div>
             </div>
 
-            <div className="flex items-center justify-between gap-3 pt-3 border-t border-white/[0.06]">
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-white/[0.06]">
               <button
                 onClick={() => handleTest(m)}
                 disabled={testingId === m.id}

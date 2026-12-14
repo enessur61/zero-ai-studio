@@ -121,6 +121,13 @@ test('audio quality copy uses full original, reports measured correction and sha
     }))));
     await act(async()=>button('Aktuelles Voiceover übernehmen').click());
     await settle(()=>Boolean(button('Qualitätskopie des gesamten Originals')));
+    await act(async()=>{
+      button('WAV bearbeiten & prüfen').click();
+      window.dispatchEvent(new dom.window.Event('pagehide'));
+    });
+    await settle(()=>document.body.textContent.includes('Audiobearbeitung unterbrochen'));
+    assert.equal(button('WAV herunterladen'),undefined);
+    assert.equal(shelf.snapshot().length,0);
     await act(async()=>button('Qualitätskopie des gesamten Originals').click());
     await settle(()=>document.body.textContent.includes('Max. absoluter DC-Mittelwert'));
     assert.match(document.body.textContent,/DC-Mittelwert/);assert.match(document.body.textContent,/0\.2000/);

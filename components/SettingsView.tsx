@@ -897,17 +897,18 @@ export function SettingsView({
         {/* JSON Snapshot Backup & Restore */}
         <div className="bg-[#11151E] border border-white/[0.08] rounded-2xl p-5 space-y-4">
           <h2 className="text-base font-semibold text-white">Datenbank-Snapshots (JSON)</h2>
-          <div className="flex gap-2">
+          <div className="flex flex-col gap-2 sm:flex-row">
             <input
               type="text"
+              aria-label="Notiz für Snapshot"
               value={note}
               onChange={(e) => setNote(e.target.value)}
-              className="flex-1 min-h-[42px] bg-[#090B10] border border-white/[0.1] rounded-xl px-3 text-xs text-white"
+              className="min-w-0 sm:flex-1 min-h-[44px] bg-[#090B10] border border-white/[0.1] rounded-xl px-3 text-xs text-white"
             />
             <button
               onClick={handleBackup}
               disabled={creating}
-              className="min-h-[42px] px-4 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+              className="min-h-[44px] justify-center px-4 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
             >
               {creating ? (
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />

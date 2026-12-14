@@ -3,13 +3,14 @@ import { useEffect, useRef, useState, type ChangeEvent } from 'react';
 import { apiRequest } from '../lib/api.ts';
 import { audioFileDataUrl } from '../lib/filmCastAudio.ts';
 import { triggerBrowserDownload } from '../lib/videoExport.ts';
-import { StudioOperationLease, watchStudioBackground } from '../src/zero/kernel/studioOperationLease.ts';
+import { PCM_EDITOR, readStudioEditReceipt, type StudioEdit } from '../lib/studioEditReceipt.ts';
+import { StudioOperationLease } from '../src/zero/kernel/studioOperationLease.ts';
 import {
   analyzeStudioAudio, defaultStudioAudioEdit, embeddedStudioWav, isEmbeddedStudioWav,
   readStudioPcmWav, renderStudioAudioEdit, prepareStudioQualityAudio, type StudioAudioEdit, type StudioAudioResult,
   STUDIO_AUDIO_EXPORT_RATES, type StudioAudioExportRate, type StudioAudioStats, type StudioPcmAudio,
 } from '../lib/localAudioEditor.ts';
-import type { ProjectAsset, StudioProject } from '../types/zero.ts';
+import type { StudioProject } from '../types/zero.ts';
 
 type Source = { name: string; blob: Blob; pcm: StudioPcmAudio; stats: StudioAudioStats };
 const field = 'zero-field min-h-[44px] w-full px-3 text-base';
@@ -56,14 +57,15 @@ export function LocalAudioEditor({ currentAudio, currentVoice, projects, onProje
   // No automatic repeat of a project write when its response was lost.
   const [submitted, setSubmitted] = useState<string[]>([]);
   useEffect(() => { operation.mount(); return () => operation.dispose(); }, [operation]);
-  const validTarget = projects.some(project => project.id === target) ? target : '';
+  const destination = projects.find(project => project.id === target);
+  const validTarget = destination?.id ?? '';
 
   function updateEdit(next: Partial<StudioAudioEdit>) {
     setEdit(previous => previous ? { ...previous, ...next } : previous);
     setResult(null); setSubmitted([]); setMessage(null); setError(null);
   }
   async function loadSource(name: string, getBlob: () => Blob) {
-    const token = operation.begin();
+    const token = operation.beginForeground();
     if (!token) return;
     setBusy('WAV wird lokal geprüft'); setError(null); setMessage(null);
     try {
@@ -84,10 +86,8 @@ export function LocalAudioEditor({ currentAudio, currentVoice, projects, onProje
   }
   async function render(quality = false) {
     if (!source || !edit) return;
-    const token = operation.begin();
+    const token = operation.beginForeground();
     if (!token) return;
-    const stopWatching = quality ? watchStudioBackground(() => token.abort()) : () => {};
-    token.signal.addEventListener('abort', stopWatching, { once: true });
     setBusy(quality ? 'Qualitätskopie wird lokal geprüft' : 'Audio wird lokal bearbeitet und geprüft'); setError(null); setMessage(null);
     setResult(null); setSubmitted([]);
     try {
@@ -97,16 +97,15 @@ export function LocalAudioEditor({ currentAudio, currentVoice, projects, onProje
     } catch (problem) {
       if (operation.owns(token)) setError(problem instanceof Error ? problem.message : 'Audio konnte nicht bearbeitet werden.');
     } finally {
-      stopWatching(); token.signal.removeEventListener('abort', stopWatching);
       if (operation.finish(token)) {
         setBusy(null);
-        if (token.signal.aborted) setMessage('Qualitätskopie abgebrochen. Original bleibt erhalten.');
+        if (token.signal.aborted) setMessage('Audiobearbeitung unterbrochen. Original bleibt erhalten.');
       }
     }
   }
   async function save() {
-    if (!result || !source || !validTarget || submitted.includes(validTarget)) return;
-    const token = operation.begin();
+    if (!result || !source || !validTarget || !destination || submitted.includes(validTarget)) return;
+    const token = operation.beginForeground();
     if (!token) return;
     const projectId = validTarget;
     setBusy('Audio wird als neues Projekt-Asset gespeichert'); setMessage(null); setError(null);
@@ -118,23 +117,27 @@ export function LocalAudioEditor({ currentAudio, currentVoice, projects, onProje
       // attach the original transcript/voiceover identity to the derivative.
       setSubmitted(previous => [...previous, projectId]);
       dispatched = true;
-      const saved = await apiRequest<{ project: StudioProject; asset: ProjectAsset }>(`/api/projects/${encodeURIComponent(projectId)}/assets`, {
+      const copy: StudioEdit = { type: 'audio', title: `Lokal bearbeitet · ${source.name}`.trim().slice(0, 120),
+        url, modelId: PCM_EDITOR, durationSec: result.stats.durationSec };
+      const response = await apiRequest<unknown>(`/api/projects/${encodeURIComponent(projectId)}/assets`, {
         method: 'POST', signal: token.signal,
-        body: JSON.stringify({ type: 'audio', title: `Lokal bearbeitet · ${source.name}`.slice(0, 120),
-          url, modelId: 'zero-local-pcm-editor-v1', durationSec: result.stats.durationSec }),
+        body: JSON.stringify({ ...copy, expectedVersion: destination.version, expectedUpdatedAt: destination.updatedAt }),
       });
       if (operation.owns(token)) {
-        if (saved?.project?.id !== projectId || saved.asset?.type !== 'audio' ||
-            saved.asset.url !== url || saved.asset.modelId !== 'zero-local-pcm-editor-v1' ||
-            !saved.project.assets.some(asset => asset.id === saved.asset.id && asset.url === url && asset.type === 'audio')) {
-          throw new Error('Das gespeicherte Projekt-Asset konnte nicht bestätigt werden.');
-        }
-        onProjectUpdated(saved.project); setMessage(`Neue Audiodatei in „${saved.project.title}“ gespeichert.`);
+        const saved = readStudioEditReceipt(response, destination, copy);
+        if (!saved) throw new Error('Das gespeicherte Projekt-Asset konnte nicht bestätigt werden.');
+        onProjectUpdated(saved.project);
+        setMessage(saved.reused ? 'Vorhandene Audiodatei im Projekt bestätigt.' : `Neue Audiodatei in „${saved.project.title}“ gespeichert.`);
       }
     } catch (problem) {
       if (operation.owns(token)) setError((problem instanceof Error ? problem.message : 'Speichern fehlgeschlagen.') +
         (dispatched ? ' Speicherstatus im Projekt prüfen, bevor du denselben Export erneut speicherst.' : ''));
-    } finally { if (operation.finish(token)) setBusy(null); }
+    } finally {
+      if (operation.finish(token)) {
+        setBusy(null);
+        if (token.signal.aborted) setMessage(dispatched ? 'Antwort unterbrochen. Bitte das Projekt vor dem nächsten Speichern prüfen.' : 'Speichern unterbrochen.');
+      }
+    }
   }
   function download() {
     if (!result) return;
@@ -197,14 +200,19 @@ export function LocalAudioEditor({ currentAudio, currentVoice, projects, onProje
               {STUDIO_AUDIO_EXPORT_RATES.filter(rate => rate !== source.pcm.sampleRate).map(rate => <option key={rate} value={rate}>{rate} Hz</option>)}
             </select>
           </label>
+          <label className="block text-xs text-slate-400">Mit Stille verlängern auf (s)
+            <input type="number" min={2} max={60} step={1} placeholder="Ohne Verlängerung" value={edit.padToSec ?? ''}
+              onChange={event => updateEdit({ padToSec: event.target.value === '' ? undefined : Number(event.target.value) })} className={field} />
+          </label>
           {source.pcm.channels.length === 2 && <label className="flex items-center gap-2 min-h-[44px] text-sm text-slate-200">
             <input type="checkbox" checked={edit.mono} onChange={event => updateEdit({ mono: event.target.checked })} /> Stereo zu Mono mischen
           </label>}
         </div>
+        <p className="text-xs text-slate-400">Für die Montage kannst du nach dem Ausschnitt Stille bis zur gewählten Gesamtdauer ergänzen. Das Original bleibt unverändert. Die Qualitätskopie nutzt immer die ursprüngliche Dauer.</p>
         <p className="text-xs text-slate-400">Sicherheitsreserve begrenzt Sample-Spitzen auf −1 dBFS. Keine LUFS-Normalisierung oder Rekonstruktion beschädigter Sprache. Änderungen verwerfen nur den letzten lokalen Exportentwurf, nicht das Original.</p>
         <div className="flex flex-wrap gap-2">
           <button type="button" className={`${button} bg-blue-700`} onClick={() => void render()}>WAV bearbeiten & prüfen</button>
-          <button type="button" className={button} onClick={() => updateEdit({ ...defaultStudioAudioEdit(source.pcm), exportRate: undefined })}>Schnitt zurücksetzen</button>
+          <button type="button" className={button} onClick={() => updateEdit({ ...defaultStudioAudioEdit(source.pcm), exportRate: undefined, padToSec: undefined })}>Schnitt zurücksetzen</button>
           <button type="button" className={button} onClick={() => void render(true)}>Qualitätskopie des gesamten Originals</button>
         </div>
         <p className="text-xs text-slate-400">Qualitätskopie: prüft das gesamte Original im gewählten Mono-/Abtastratenformat, ohne Schnitt, Fades oder manuelle Verstärkung. Korrigiert messbare Gleichspannungsanteile und zu hohe Spitzen; abgeschnittene Spitzen und starke Mono-Auslöschung werden nicht als repariert ausgegeben.</p>

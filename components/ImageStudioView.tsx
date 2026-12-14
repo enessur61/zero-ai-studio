@@ -1,6 +1,7 @@
 import { PersistentStudioOrder } from '../src/zero/workspace/PersistentStudioOrder.tsx';
 import { LocalArtifactPicker, ShareLocalArtifact, useStudioFusion } from '../src/zero/workspace/StudioFusion.tsx';
 import { rasterArtifactDataUrl, rasterBlobFromDataUrl, sha256Blob, type LocalArtifact } from '../src/zero/studio/localArtifactShelf.ts';
+import { CANVAS_EDITOR, readStudioEditReceipt, type StudioEdit } from '../lib/studioEditReceipt.ts';
 import { StudioOperationLease } from '../src/zero/kernel/studioOperationLease.ts';
 import { useGoalHandoff, type GoalHandoff } from '../src/zero/workspace/useGoalHandoff.ts';
 import { detectFilmStyleIntent, FILM_STYLES } from '../lib/filmStyleIntent.ts';
@@ -116,7 +117,7 @@ export function ImageStudioView({
 
   async function acceptLocalArtifact(entry: LocalArtifact) {
     if (busy || workLock.current || !shelf || shelf.read(entry.id, 'image') !== entry) return;
-    const token = transferLease.begin();
+    const token = transferLease.beginForeground();
     if (!token) return;
     workLock.current = true; setProcessingLocal(true); setError(null); setSavedNotice(null);
     try {
@@ -145,6 +146,43 @@ export function ImageStudioView({
     character ? `Face and clothing consistency: ${character.faceFeatures}; ${character.clothing}` : '',
   ].filter(Boolean).join(', ');
 
+  async function saveImage() {
+    const destination = projects.find(p => p.id === targetProjectId);
+    if (!destination || !activeImage || busy || workLock.current) return;
+    const token = transferLease.beginForeground();
+    if (!token) return;
+    workLock.current = true;
+    setSavingToProject(true);
+    setSavedNotice(null);
+    setError(null);
+    try {
+      const copy: StudioEdit = {
+        type: 'image', title: activeImage.prompt.slice(0, 64).trim() || 'Studio Asset',
+        sourceText: activeImage.prompt.length <= 5000 ? activeImage.prompt : undefined,
+        url: activeImage.url,
+        modelId: activeImage.engine.startsWith('ZERO Local Canvas') ? CANVAS_EDITOR
+          : activeImage.engine.startsWith('Lokaler Upload') ? 'zero-local-upload' : 'zero-studio-reference',
+      };
+      const response = await apiRequest<unknown>('/api/projects/' + encodeURIComponent(destination.id) + '/assets', {
+        method: 'POST', signal: token.signal,
+        body: JSON.stringify({ ...copy, expectedVersion: destination.version, expectedUpdatedAt: destination.updatedAt }),
+      });
+      if (!transferLease.owns(token)) return;
+      const saved = readStudioEditReceipt(response, destination, copy);
+      if (!saved) throw new Error('Das Bild konnte im Zielprojekt nicht bestätigt werden.');
+      onProjectUpdated(saved.project);
+      setSavedNotice(saved.reused ? 'Vorhandenes Bild im Projekt bestätigt.' : 'In Projekt „' + saved.project.title + '“ gespeichert.');
+    } catch (err) {
+      if (transferLease.owns(token)) setError(err instanceof Error ? err.message : 'Bild konnte nicht im Projekt gespeichert werden.');
+    } finally {
+      if (transferLease.finish(token)) {
+        workLock.current = false;
+        setSavingToProject(false);
+        if (token.signal.aborted) setError('Antwort unterbrochen. Bitte das Projekt vor dem nächsten Speichern prüfen.');
+      }
+    }
+  }
+
   async function handleGenerate(e: React.FormEvent) {
     e.preventDefault();
     if (busy || workLock.current || !prompt.trim()) return;
@@ -160,6 +198,8 @@ export function ImageStudioView({
       setError('Zu wenig Platz in der Entwurfsgalerie. Sichere und entferne zuerst einzelne Entwürfe. Keine Modellanfrage gestartet.');
       return;
     }
+    const token = transferLease.beginForeground();
+    if (!token) return;
     workLock.current = true;
     setGenerating(true);
     setError(null);
@@ -169,7 +209,9 @@ export function ImageStudioView({
         method: 'POST',
         body: JSON.stringify({ prompt: fullPrompt, model, aspectRatio: '1:1' }),
       });
+      if (!transferLease.owns(token)) return;
       const outputDataUrl = await cropImageToAspectRatio(data.imageDataUrl, aspectRatio);
+      if (!transferLease.owns(token)) return;
       const item: GeneratedImageItem = {
         id: `img-${crypto.randomUUID()}`,
         url: outputDataUrl,
@@ -182,16 +224,15 @@ export function ImageStudioView({
       setActiveImage(item);
       setSavedNotice(null);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'FLUX-Bildgenerierung fehlgeschlagen');
+      if (transferLease.owns(token)) setError(err instanceof Error ? err.message : 'FLUX-Bildgenerierung fehlgeschlagen');
     } finally {
-      workLock.current = false;
-      setGenerating(false);
+      if (transferLease.finish(token)) { workLock.current = false; setGenerating(false); }
     }
   }
 
   async function handleInspectImage() {
     if (!activeImage || busy || workLock.current) return;
-    const token = transferLease.begin();
+    const token = transferLease.beginForeground();
     if (!token) return;
     const source = activeImage;
     workLock.current = true; setProcessingLocal(true); setError(null); setQuality(null); setAnalysisText(null); setSavedNotice(null);
@@ -205,7 +246,7 @@ export function ImageStudioView({
 
   async function handleLocalEdit(preset: ImageFilterPreset) {
     if (!activeImage || busy || workLock.current) return;
-    const token = transferLease.begin();
+    const token = transferLease.beginForeground();
     if (!token) return;
     const source = activeImage;
     workLock.current = true; setProcessingLocal(true); setError(null); setSavedNotice(null); setAnalysisText(null); setQuality(null);
@@ -250,6 +291,8 @@ export function ImageStudioView({
   async function handleVariants(ratios: readonly ImageExportRatio[]) {
     if (!activeImage || busy || workLock.current) return;
     if (!hasImageDraftCapacity(gallery, ratios.length)) { setError('Entwurfsgalerie voll. Bitte zuerst einzelne Entwürfe entfernen.'); return; }
+    const token = transferLease.beginForeground();
+    if (!token) return;
     workLock.current = true;
     setProcessingLocal(true);
     setError(null);
@@ -258,6 +301,7 @@ export function ImageStudioView({
     const source = activeImage;
     try {
       const variants = await renderLocalImageVariants(source.url, ratios.map(ratio => ({ ratio, maxEdge, horizontal, vertical, mime: exportMime, look: exportLook })));
+      if (!transferLease.owns(token)) return;
       const createdAt = new Date().toISOString();
       const items = variants.map(variant => ({
         id: `img-variant-${crypto.randomUUID()}`, url: variant.dataUrl,
@@ -268,12 +312,14 @@ export function ImageStudioView({
       setGallery(appendImageDrafts(gallery, items));
       setActiveImage(items[0]);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Lokaler Bildexport fehlgeschlagen.');
-    } finally { workLock.current = false; setProcessingLocal(false); }
+      if (transferLease.owns(token)) setError(err instanceof Error ? err.message : 'Lokaler Bildexport fehlgeschlagen.');
+    } finally { if (transferLease.finish(token)) { workLock.current = false; setProcessingLocal(false); } }
   }
 
   async function handleAnalyzeVision() {
     if (!activeImage || busy || workLock.current || localConstraint) return;
+    const token = transferLease.beginForeground();
+    if (!token) return;
     workLock.current = true;
     setAnalyzing(true);
     setError(null);
@@ -288,16 +334,16 @@ export function ImageStudioView({
           reader.readAsDataURL(blob);
         });
       }
+      if (!transferLease.owns(token)) return;
       const data = await apiRequest<{ analysis: string }>('/api/image/analyze', {
         method: 'POST',
         body: JSON.stringify({ imageDataUrl: dataUrl }),
       });
-      setAnalysisText(data.analysis);
+      if (transferLease.owns(token)) setAnalysisText(data.analysis);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Bildanalyse fehlgeschlagen');
+      if (transferLease.owns(token)) setError(err instanceof Error ? err.message : 'Bildanalyse fehlgeschlagen');
     } finally {
-      workLock.current = false;
-      setAnalyzing(false);
+      if (transferLease.finish(token)) { workLock.current = false; setAnalyzing(false); }
     }
   }
 
@@ -315,6 +361,8 @@ export function ImageStudioView({
       setError('Das Bild ist größer als 8 MB. Bitte wähle eine kleinere Datei.');
       return;
     }
+    const token = transferLease.beginForeground();
+    if (!token) return;
     workLock.current = true;
     setProcessingLocal(true);
     setError(null);
@@ -326,7 +374,9 @@ export function ImageStudioView({
         reader.onerror = reader.onabort = () => reject(new Error('Das Bild konnte nicht gelesen werden.'));
         reader.readAsDataURL(file);
       });
+      if (!transferLease.owns(token)) return;
       const dimensions = await verifyRasterImage(dataUrl);
+      if (!transferLease.owns(token)) return;
       const item: GeneratedImageItem = {
         id: `img-up-${crypto.randomUUID()}`, url: dataUrl, prompt: file.name,
         engine: `Lokaler Upload (${dimensions.width}x${dimensions.height})`, aspectRatio: 'Upload', createdAt: new Date().toISOString(),
@@ -336,8 +386,8 @@ export function ImageStudioView({
       setAnalysisText(null);
       setLocalOnly(true);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Das Bild konnte nicht gelesen werden.');
-    } finally { workLock.current = false; setProcessingLocal(false); }
+      if (transferLease.owns(token)) setError(err instanceof Error ? err.message : 'Das Bild konnte nicht gelesen werden.');
+    } finally { if (transferLease.finish(token)) { workLock.current = false; setProcessingLocal(false); } }
   }
 
   return (
@@ -444,7 +494,7 @@ export function ImageStudioView({
             <button
               type="submit"
               disabled={busy || !prompt.trim()}
-              className="flex-1 min-h-[48px] px-4 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] disabled:opacity-50 text-white text-sm font-medium inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap"
+              className="flex-1 min-h-[48px] px-4 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] disabled:opacity-50 text-white text-sm font-medium inline-flex items-center justify-center gap-2 transition-colors max-w-full sm:whitespace-nowrap"
             >
               {generating ? <Loader2 className="w-4 h-4 animate-spin" /> : <Wand2 className="w-4 h-4" />}
               {processingLocal ? 'Bearbeite lokal…' : generating ? 'FLUX erstellt Bild…' : request.kind === 'quality' ? 'Bildqualität lokal prüfen' : request.kind === 'filter' ? 'Ausgewähltes Bild lokal bearbeiten' : request.kind === 'crop' || request.kind === 'variants' ? 'Lokal exportieren' : request.kind === 'blocked' ? 'Lokale Werkzeuge anzeigen' : 'Bild generieren'}
@@ -461,18 +511,20 @@ export function ImageStudioView({
         {/* Preview & Local Image-to-Image Tools */}
         <div className="lg:col-span-7 bg-[#11151E] border border-white/[0.08] rounded-2xl p-3 sm:p-5 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
+            <div className="min-w-0 max-w-full [overflow-wrap:anywhere]">
               <p className="text-xs text-slate-400">
                 {activeImage.engine} · {activeImage.aspectRatio}
               </p>
-              <p className="text-sm font-medium text-white truncate max-w-md">
+              <p className="text-sm font-medium text-white line-clamp-2 max-w-md">
                 {activeImage.prompt}
               </p>
             </div>
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
               {projects.length > 0 && (
-                <div className="flex items-center gap-1.5">
+                <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
                   <select
+                    aria-label="Zielprojekt für Bild"
+                    disabled={busy}
                     value={(projects.some((p) => p.id === targetProjectId) ? targetProjectId : '') || ''}
                     onChange={(e) => setTargetProjectId(e.target.value)}
                     className="min-h-[44px] max-w-[140px] bg-[#090B10] border border-white/[0.08] rounded-xl px-2.5 text-xs text-slate-200"
@@ -487,39 +539,7 @@ export function ImageStudioView({
                   <button
                     type="button"
                     disabled={busy}
-                    onClick={async () => {
-                      const pid = (projects.some((p) => p.id === targetProjectId) ? targetProjectId : '');
-                      if (!pid || !activeImage || busy || workLock.current) return;
-                      workLock.current = true;
-                      setSavingToProject(true);
-                      setSavedNotice(null);
-                      try {
-                        const res = await apiRequest<{ project: StudioProject }>(
-                          `/api/projects/${pid}/assets`,
-                          {
-                            method: 'POST',
-                            body: JSON.stringify({
-                              type: 'image',
-                              title: activeImage.prompt.slice(0, 64),
-                              sourceText: activeImage.prompt.length <= 5000 ? activeImage.prompt : undefined,
-                              url: activeImage.url,
-                              modelId: activeImage.engine.startsWith('ZERO Local Canvas')
-                                ? 'zero-local-canvas'
-                                : activeImage.engine.startsWith('Lokaler Upload')
-                                  ? 'zero-local-upload'
-                                  : 'zero-studio-reference',
-                            }),
-                          }
-                        );
-                        onProjectUpdated(res.project);
-                        setSavedNotice(`In Projekt "${res.project.title}" gespeichert.`);
-                      } catch (err) {
-                        setError(err instanceof Error ? err.message : 'Bild konnte nicht im Projekt gespeichert werden.');
-                      } finally {
-                        workLock.current = false;
-                        setSavingToProject(false);
-                      }
-                    }}
+                    onClick={saveImage}
                     className="min-h-[44px] px-3 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-xs text-white inline-flex items-center gap-1.5 whitespace-nowrap"
                   >
                     {savingToProject ? (

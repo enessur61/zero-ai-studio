@@ -35,6 +35,8 @@ export interface StudioAudioEdit {
   normalizePeak: boolean;
   mono: boolean;
   exportRate?: StudioAudioExportRate;
+  /** Explicit montage length. Silence follows the edited signal, never a loop. */
+  padToSec?: number;
 }
 export interface StudioAudioResult {
   blob: Blob;
@@ -146,6 +148,11 @@ export async function renderStudioAudioEdit(source: StudioPcmAudio, edit: Studio
   const sampleRate = edit.exportRate ?? sourceRate;
   const frames = Math.floor(sourceFrames * (sampleRate / sourceRate));
   if (sourceFrames < Math.ceil(sourceRate * .05) || frames < Math.ceil(sampleRate * .05)) throw new Error('Der Ausschnitt muss mindestens 0,05 Sekunden lang sein.');
+  if (edit.padToSec !== undefined && (!Number.isInteger(edit.padToSec) || edit.padToSec < 2 ||
+      edit.padToSec > MAX_STUDIO_AUDIO_SECONDS || edit.padToSec * sampleRate < frames)) {
+    throw new Error('Die Zielzeit muss 2 bis 60 ganze Sekunden betragen und den gesamten Ausschnitt enthalten.');
+  }
+  const totalFrames = edit.padToSec === undefined ? frames : edit.padToSec * sampleRate;
   const channels = edit.mono || source.channels.length === 1 ? 1 : 2;
   const output: Float32Array[] = Array.from({ length: channels }, () => new Float32Array(sourceFrames));
   const convert = sampleRate !== sourceRate;
@@ -191,11 +198,20 @@ export async function renderStudioAudioEdit(source: StudioPcmAudio, edit: Studio
   const gain = Math.min(desiredGain, PEAK_CEILING / peak, audioDbToGain(24));
   for (const channel of output) for (let i = 0; i < frames; i++) channel[i] *= gain;
   signal?.throwIfAborted();
-  const blob = audioBufferToWavBlob({ length: frames, numberOfChannels: channels, sampleRate, getChannelData: ch => output[ch] });
-  const verified = await inspectGeneratedStudioWav(blob, { frames, channels, sampleRate });
+  // Do this after resampling and fades. A new zero-filled tail never changes
+  // gain, fade endpoints or a single sample of the edited signal.
+  if (totalFrames > frames) {
+    for (let ch = 0; ch < channels; ch++) {
+      const extended = new Float32Array(totalFrames);
+      extended.set(output[ch]);
+      output[ch] = extended;
+    }
+  }
+  const blob = audioBufferToWavBlob({ length: totalFrames, numberOfChannels: channels, sampleRate, getChannelData: ch => output[ch] });
+  const verified = await inspectGeneratedStudioWav(blob, { frames: totalFrames, channels, sampleRate });
   signal?.throwIfAborted();
-  const stats = analyzeStudioAudio({ frames, sampleRate, channels: output });
-  return { blob, stats: { ...stats, ...verified, clippedSamples: 0 }, sampleRate, channels, frames,
+  const stats = analyzeStudioAudio({ frames: totalFrames, sampleRate, channels: output });
+  return { blob, stats: { ...stats, ...verified, clippedSamples: 0 }, sampleRate, channels, frames: totalFrames,
     appliedGainDb: audioGainToDb(gain), gainLimited: gain < desiredGain - 1e-8 };
 }
 

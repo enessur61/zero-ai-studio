@@ -41,6 +41,7 @@ import { asyncRoute } from './server/asyncRoute.ts';
 import { createExternalZipHandlers, createRestoreHandlers } from './server/restoreHandlers.ts';
 import { createConcurrencyGate, createPostgresConcurrencyGate } from './server/concurrencyGate.ts';
 import { BackupCleanupError } from './server/versionedZipBackup.ts';
+import { admitStudioEdit } from './server/studioEditAdmission.ts';
 import { isSafeProjectAssetUrl, sanitizeProjectAssets, sanitizeProjectScenes, sanitizeProjectSnapshots } from './server/safeProjectAssetUrl.ts';
 import { GEMINI_CAST_TTS_MODEL, GEMINI_CAST_VOICES, isGeminiCastVoice, readSpeechTurns, sceneSpeechText, type GeminiCastVoice } from './lib/sceneSpeech.ts';
 import { isLocalVoiceSwitch, prepareLocalVoiceFallbackScenes } from './lib/localVoiceFallback.ts';
@@ -3942,7 +3943,8 @@ app.put(
 
 app.post('/api/projects/:id/assets', asyncRoute(async (req, res) => {
   const db = await loadDb();
-  const project = db.projects.find((p) => p.id === req.params.id);
+  const principal = getZeroPrincipal(res.locals);
+  const project = principal && resolveOwnedProject(db.projects, principal, req.params.id);
   if (!project) return res.status(404).json({ error: 'Projekt nicht gefunden.' });
 
   project.scenes = sanitizeProjectScenes(project.scenes);
@@ -3998,6 +4000,8 @@ app.post('/api/projects/:id/assets', asyncRoute(async (req, res) => {
     durationSec: type === 'video' ? verifiedVideoDuration ?? durationSec : durationSec === undefined ? undefined : Math.min(60, durationSec),
     createdAt: new Date().toISOString(),
   };
+  const edit = admitStudioEdit(project, asset, req.body);
+  if (edit && edit.status !== 200) return res.status(edit.status).json({ error: edit.error });
   if (conflictsWithDirectorScore(project, asset)) {
     return res.status(409).json({error:'Die ausdrücklich bestätigte lokale Filmmusik bleibt eindeutig zugeordnet.'});
   }
@@ -4020,6 +4024,7 @@ app.post('/api/projects/:id/assets', asyncRoute(async (req, res) => {
   } else if (project.assets.some(item => item.url === asset.url && isLocalRoleTake(item))) {
     return res.status(409).json({ error: 'Die vorhandene Rollenaufnahme bleibt eindeutig zugeordnet.' });
   }
+  if (edit?.existing) return res.json({ asset: edit.existing, project, reused: true });
   if (project.assets.length >= 200) {
     return res.status(409).json({ error: 'Dieses Projekt enthält bereits 200 Assets. Bitte zuerst ältere Assets entfernen.' });
   }
@@ -4048,7 +4053,7 @@ app.post('/api/projects/:id/assets', asyncRoute(async (req, res) => {
   project.assets.unshift(asset);
   project.updatedAt = nextProjectUpdatedAt(project.updatedAt);
   await saveDb(db);
-  res.json({ asset, project });
+  res.json({ asset, project, ...(edit && { reused: false }) });
 }));
 
 app.delete('/api/projects/:id', asyncRoute(async (req, res) => {

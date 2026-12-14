@@ -191,3 +191,26 @@ test('quality copy uses existing bounded resampling, refuses abort, retains exac
   const cancel = new AbortController(); const pending = prepareStudioQualityAudio(source, { mono: true, exportRate: 48000 }, cancel.signal);
   cancel.abort(); await assert.rejects(pending, { name: 'AbortError' });
 });
+
+test('explicit montage tail leaves the entire edited waveform byte-identical and fills only the missing time', async () => {
+  const pcm = await readStudioPcmWav(wav([tone(220,.15,25600),tone(340,.17,25600)]));
+  const old = pcm.channels.map(x => x.slice());
+  for (const exportRate of [undefined, 24000] as const) {
+    const edit = { ...defaultStudioAudioEdit(pcm), exportRate, fadeOutSec:.06 };
+    const plain = await renderStudioAudioEdit(pcm, edit);
+    const extended = await renderStudioAudioEdit(pcm, { ...edit, padToSec: 2 });
+    assert.equal(plain.stats.durationSec,1.6);
+    assert.equal(extended.stats.durationSec,2);
+    const original = Buffer.from(await plain.blob.arrayBuffer());
+    const copy = Buffer.from(await extended.blob.arrayBuffer());
+    assert.deepEqual(copy.subarray(44,original.length), original.subarray(44));
+    assert.ok(copy.subarray(original.length).every(n => n === 0));
+    assert.deepEqual(pcm.channels, old);
+    assert.equal((await readStudioPcmWav(extended.blob)).frames,(exportRate ?? pcm.sampleRate) * 2);
+  }
+  for (const padToSec of [1,2.1,61,NaN]) {
+    await assert.rejects(renderStudioAudioEdit(pcm, {...defaultStudioAudioEdit(pcm),padToSec}), /Zielzeit/);
+  }
+  const longer = await readStudioPcmWav(wav([tone(220,.3,48000)]));
+  await assert.rejects(renderStudioAudioEdit(longer,{...defaultStudioAudioEdit(longer),padToSec:2}),/Zielzeit/);
+});
