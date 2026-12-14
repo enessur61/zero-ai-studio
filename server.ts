@@ -11,7 +11,7 @@ import { readStudioCloudflareJournal, readStudioGeminiSpeechJournal } from './se
 import { executePersistentStudioModel, reconcilePersistentStudioModel } from './server/studioModelExecution.ts';
 import { createStudioModelAdapters } from './server/studioModelAdapters.ts';
 import { isModelJob, presentModelJob, removeDeletedProjectModelMedia } from './src/zero/kernel/projectModelJob.ts';
-import { ownsSeries } from './server/continuityOwnership.ts';
+import { activeSeriesForProject, ownsSeries } from './server/continuityOwnership.ts';
 import { ownedCharacters } from './lib/characterOwnership.ts';
 import { assertAuthoredFilmPlan, resolveAuthoredSceneTimings } from './lib/authoredScenePlan.ts';
 import { compileAuthoredDialogueDraft, resolveLocalFilmRoles } from './server/authoredFilmDraft.ts';
@@ -497,9 +497,9 @@ app.post('/api/continuity/series/:seriesId/analyze-dramaturgy', asyncRoute(async
   const principal = getZeroPrincipal(res.locals);
   if (!principal) return res.status(401).json({ error: 'Anmeldung erforderlich.' });
   const continuity = validateContinuityState(db.continuity ?? emptyContinuityState());
-  const series = continuity.series.find((item) => item.id === req.params.seriesId && !item.archivedAt && ownsSeries(item, db.projects, principal.id));
+  const series = continuity.series.find((item) => item.id === req.params.seriesId && !item.archivedAt && ownsSeries(item, db.projects, principal.id, continuity.series));
   if (!series) return res.status(404).json({ error: 'Serie nicht gefunden oder archiviert.' });
-  const input = buildStorySupervisorAiPrompt({ series, state: continuity, projects: db.projects.filter(p => p.ownerId === principal.id), characters: ownedCharacters(db.characters, principal.id) });
+  const input = buildStorySupervisorAiPrompt({ series, state: continuity, projects: db.projects, characters: ownedCharacters(db.characters, principal.id) });
   if (input.prompt.length < 80) return res.status(422).json({ error: 'Zu wenig Serienmaterial für eine belastbare dramaturgische Analyse.' });
 
   let raw = '';
@@ -3002,7 +3002,7 @@ app.post('/api/film/direct', asyncRoute(async (req, res) => {
       : 'Entwickle eine konsistente Hauptfigur.';
     const continuityState = validateContinuityState(db.continuity ?? emptyContinuityState());
     const seriesId = typeof req.body?.seriesId === 'string' ? req.body.seriesId.trim() : '';
-    const series = seriesId ? continuityState.series.find(item => item.id === seriesId && !item.archivedAt && ownsSeries(item, db.projects, principal.id)) : undefined;
+    const series = seriesId ? continuityState.series.find(item => item.id === seriesId && !item.archivedAt && ownsSeries(item, db.projects, principal.id, continuityState.series)) : undefined;
     if (seriesId && !series) return res.status(404).json({ error: 'Die ausgewählte Serie existiert nicht oder ist archiviert.' });
     const episode = series ? planDirectorSeriesEpisode(continuityState, series, db.projects, principal.id, idea) : undefined;
     if (episode?.duplicate) return res.status(409).json({ error: 'Diese Episode ist bereits gespeichert. Öffne das vorhandene Projekt zum Fortsetzen.', code: 'DUPLICATE_SERIES_EPISODE', projectId: episode.duplicate.id });
@@ -3359,7 +3359,9 @@ app.post('/api/film/regenerate-scene', asyncRoute(async (req, res) => {
     if (!scene) return res.status(404).json({ error: 'Szene nicht gefunden.' });
     if (scene.speechTurns?.length) return res.status(409).json({ error: 'Für eine bereits besetzte Rollen-Szene muss das Rollen-Drehbuch erhalten bleiben.' });
     const continuityState = validateContinuityState(db.continuity ?? emptyContinuityState());
-    const linkedSeries = continuityState.series.find((item) => !item.archivedAt && item.projectIds.includes(project.id) && ownsSeries(item, db.projects, principal.id));
+    const seriesLink = activeSeriesForProject(continuityState.series, db.projects, principal.id, project.id);
+    if (seriesLink.status === 'blocked') return res.status(409).json({ error: 'Die Serienzuordnung ist nicht eindeutig bestätigt. Keine Szenen-Neugenerierung gestartet.', code: 'CONTINUITY_CONFLICT' });
+    const linkedSeries = seriesLink.status === 'linked' ? seriesLink.series : undefined;
     const continuityContext = linkedSeries ? buildContinuityDirectorContext(continuityState, linkedSeries.id, scene.characterIds, ownedCharacters(db.characters, principal.id)) : null;
     const targetConflictId = typeof req.body?.targetConflictId === 'string' ? req.body.targetConflictId : ''; const targetedConflict = targetConflictId ? continuityContext?.semanticConflicts.find((item) => item.id === targetConflictId && item.sceneId === scene.id) : undefined; if (targetConflictId && !targetedConflict) return res.status(404).json({ error: 'Der ausgewählte Konflikt gehört nicht zu dieser Szene oder ist nicht mehr aktuell.' }); if (!targetedConflict && continuityContext && (continuityContext.conflicts.length || continuityContext.semanticConflicts.length)) return res.status(409).json({ error: 'Szenen-Neugenerierung gestoppt: Bitte einen konkreten Kontinuitätskonflikt zur gezielten Korrektur auswählen.', code: 'CONTINUITY_CONFLICT', conflicts: continuityContext.conflicts, semanticConflicts: continuityContext.semanticConflicts });
 

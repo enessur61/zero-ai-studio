@@ -107,3 +107,24 @@ console.log('Continuity-aware film direction tests passed: canon context, event/
   assert.ok(!detectSemanticContinuityConflicts(state, 'semantic').some((item) => item.code === 'DEAD_CHARACTER_ON_SCREEN'));
 }
 console.log('Semantic continuity tests passed: death chronology, premature identity/secret reveals, early knowledge and flashback exemption.');
+
+import { test } from 'node:test';
+test('series conflict points only to an unambiguous linked project in its own series', () => {
+  const state = emptyContinuityState();
+  state.series.push({id:'s',title:'Test',logline:'',genre:'',bible:'',projectIds:['p','p2'],createdAt:'',updatedAt:''});
+  state.events.push(
+    {id:'death',seriesId:'s',title:'Tod',description:'',occurredAt:'2026-01-01T00:00:00Z',kind:'death',subjectCharacterId:'c',characterIds:[],createdAt:'',updatedAt:''},
+    {id:'scene-event',seriesId:'s',title:'Wieder da',description:'',occurredAt:'2026-01-02T00:00:00Z',sceneId:'same-scene',characterIds:['c'],createdAt:'',updatedAt:''},
+  );
+  const version = {id:'v',seriesId:'s',sceneId:'same-scene',projectId:'p',version:1,snapshot:{},note:'',createdAt:''};
+  state.sceneVersions.push(version,{...version,id:'foreign-v',seriesId:'other',projectId:'foreign-project',version:9});
+  assert.equal(detectSemanticContinuityConflicts(state,'s')[0]?.projectId,'p');
+  state.sceneVersions.push({...version,id:'v2',projectId:'p2',version:2});
+  assert.equal(detectSemanticContinuityConflicts(state,'s')[0]?.projectId,undefined);
+});
+test('duplicate series records do not produce a canonical director context', () => {
+  const state = emptyContinuityState();
+  const series = {id:'s',title:'Test',logline:'',genre:'',bible:'',projectIds:[],createdAt:'',updatedAt:''};
+  state.series.push(series,{...series,title:'Andere Serie',archivedAt:'2026-01-01T00:00:00Z'});
+  assert.equal(buildContinuityDirectorContext(state,'s'),null);
+});

@@ -81,6 +81,17 @@ try {
   assert.equal(series.title, 'Testserie');
   const seriesId = series.id as string;
   assert.equal(series.ownerId, ZERO_ADMIN_PRINCIPAL.id);
+  // Imported duplicate IDs must not expose another series or authorize a new link.
+  const duplicateSeries = {...db.continuity!.series[0],ownerId:foreign.id,projectIds:[]};
+  db.continuity!.series.push(duplicateSeries);
+  assert.deepEqual((await json(await request('/series'))).series,[]);
+  assert.equal((await request(`/series/${seriesId}`)).status,404);
+  db.continuity!.series.pop();
+  db.projects.push({...db.projects[0],ownerId:foreign.id});
+  assert.equal((await request(`/series/${seriesId}`)).status,404);
+  assert.equal((await request('/series','POST',{title:'Ungültig',projectIds:['project-a']})).status,400);
+  db.projects.pop();
+
   const foreignHeaders = { ...headers, cookie: 'zero_session=foreign-test-session' };
   const foreignList = await fetch(baseUrl + '/series', { headers: foreignHeaders });
   assert.deepEqual((await json(foreignList)).series, []);
@@ -152,6 +163,12 @@ try {
   });
   assert.equal(eventResponse.status, 201);
   const event = (await json(eventResponse)).event;
+  db.continuity!.events.push({...db.continuity!.events[0]});
+  assert.equal((await request(`/series/${seriesId}/knowledge`,'POST',{
+    characterId:'character-a',fact:'Mehrdeutige Quelle',sourceEventId:event.id,learnedAt:'2026-11-17T10:01:00.000Z',
+  })).status,400);
+  db.continuity!.events.pop();
+
 
   const knowledgeResponse = await request(`/series/${seriesId}/knowledge`, 'POST', {
     characterId: 'character-a', fact: 'Die Nachricht wurde empfangen.',

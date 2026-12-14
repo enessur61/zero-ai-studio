@@ -48,3 +48,19 @@ assert.equal(versionTwo.comparison?.newContradictions.length,1);
 assert.equal(versionTwo.comparison?.newSubtext.length,1);
 assert.equal(versionOne.comparison,undefined,'previous analysis versions remain immutable');
 console.log('Versioned dramaturgy comparison tests passed.');
+
+import { test } from 'node:test';
+test('long series context stays valid JSON and includes evidence from multiple episodes', () => {
+  const longScene = (id: string, index: number) => ({...scene,id,index,narrationText:'Er sagt: "Wahrheit".\n'.repeat(100),dialogueText:'Mara: "Ich weiss es."\n'.repeat(100),subtitleText:'Untertitel '.repeat(100)});
+  const first = {...project,scenes:Array.from({length:60},(_,i)=>longScene(`first-${i}`,i+1))};
+  const second = {...project,id:'p2',title:'Episode 2',scenes:Array.from({length:60},(_,i)=>longScene(`second-${i}`,i+1))};
+  const result = buildStorySupervisorAiPrompt({series:{...series,projectIds:['p1','p2']},state,projects:[first,second],characters});
+  assert.ok(result.prompt.length<=22_000);
+  const payload = JSON.parse(result.prompt.split('\n\n').at(-1)!);
+  assert.equal(payload.coverage.scenes,120);
+  assert.equal(payload.coverage.episodes,2);
+  assert.equal(payload.episodes.length,2);
+  assert.ok(payload.episodes.every((episode: {scenes:unknown[]}) => episode.scenes.length>0));
+  assert.ok(payload.timeline.some((event: {id:string})=>event.id==='e1'));
+  assert.ok(payload.knowledge.some((entry: {sourceEventId:string})=>entry.sourceEventId==='e1'));
+});
