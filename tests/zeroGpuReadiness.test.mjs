@@ -411,3 +411,37 @@ test('malformed shortfalls never change refusal authority; inconsistent availabl
   await assert.rejects(checkServerZeroGpuQuota('ltx23',provider,signal(),async()=>Response.json({...shortfall,remainingGpuSeconds:74.999})),/74,99 GPU-Sekunden verfügbar/);
   await assert.rejects(checkServerZeroGpuQuota('ltx23',provider,signal(),async()=>Response.json({...shortfall,accountType:'pro-or-team'})),e=>e instanceof ZeroGpuProductionPausedError&&!e.message.includes('GPU-Sekunden verfügbar'));
 });
+
+test('shared preview quota is refreshed across Qwen speech, LTX audio uploads, submission and optional LTX 2.3', async () => {
+  const env = { HF_TOKEN: 'synthetic-token', ZERO_GPU_FREE_USE_MODELS: 'qwen3tts,ltx25audio,ltx23' };
+  const audio = 'https://naicoi-ltx25-image-audio-to-video.hf.space/gradio_api';
+  const speech = 'https://qwen-qwen3-tts.hf.space/gradio_api/call/generate_custom_voice';
+  const clip = audio + '/call/ltx25_image_audio_to_video_generate';
+  const optional = contract.origin + '/gradio_api/call/generate_video';
+  for (const remaining of [92, 91]) {
+    const balances = [300, 240, 240, remaining, 74];
+    const events = [];
+    const upstream = async (url, init) => {
+      if (String(url) === 'https://huggingface.co/api/spaces/zero-gpu/quota') {
+        assert.equal(init.cache, 'no-store');
+        const current = balances.shift();
+        events.push(current);
+        return json({ base: 300, current, overquotaUsed: 0 });
+      }
+      events.push(String(url));
+      return json({});
+    };
+    const post = (model, target) => proxyZeroGpuProviderRequest({
+      model, target, method: 'POST', bodyBase64: 'e30=',
+      contentType: target.endsWith('/upload') ? 'multipart/form-data; boundary=fixture' : 'application/json',
+    }, upstream, env);
+    await post('qwen3tts', speech);
+    await post('ltx25audio', audio + '/upload');
+    await post('ltx25audio', audio + '/upload');
+    if (remaining === 92) await post('ltx25audio', clip);
+    else await assert.rejects(post('ltx25audio', clip), { status: 403, preSubmissionRejection: 'quota' });
+    await assert.rejects(post('ltx23', optional), { status: 403, preSubmissionRejection: 'quota' });
+    assert.deepEqual(events, [300, speech, 240, audio + '/upload', 240, audio + '/upload',
+      remaining, ...(remaining === 92 ? [clip] : []), 74]);
+  }
+});
