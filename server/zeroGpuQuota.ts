@@ -28,7 +28,7 @@ export interface ZeroGpuQuotaResult {
   resetAt: string | null;
   reason: 'available' | 'unsupported_model' | 'credentials_missing' | 'credential_conflict' |
     'provider_auth' | 'provider_unavailable' | 'invalid_quota' | 'paid_overquota' |
-    'paid_account' | 'insufficient_quota';
+    'paid_account' | 'insufficient_quota' | 'usage_unconfirmed';
 }
 
 function result(
@@ -188,11 +188,17 @@ export async function proxyZeroGpuProviderRequest(
   const submitting = isGpuSubmission(model, target, input.method);
   const credential = serverToken(env);
   if ('reason' in credential) throw new ZeroGpuProxyError(503, 'Serverseitige Hugging-Face-Zugangsdaten fehlen oder sind widersprüchlich.', submitting ? 'unverified' : undefined);
-  if (submitting) {
+  // Uploads can disclose frames and audio before the inference call. Check
+  // both independently. GET recovery never starts a job or sends new media.
+  if (input.method === 'POST') {
     const quota = await checkZeroGpuQuota(model, fetcher, env, signal);
     signal?.throwIfAborted();
     if (quota.status !== 'available') {
-      throw new ZeroGpuProxyError(403, 'ZeroGPU-Auftrag durch die kostenlose Kontingentprüfung gesperrt.', quota.status === 'blocked' ? 'quota' : 'unverified');
+      const unconfirmed = quota.reason === 'usage_unconfirmed';
+      const reason = quota.status === 'blocked' && !unconfirmed ? 'quota' : 'unverified';
+      throw new ZeroGpuProxyError(403, unconfirmed
+        ? 'Kostenlose Nutzungsrechte für dieses Modell sind nicht bestätigt.'
+        : 'ZeroGPU-Auftrag durch die kostenlose Kontingentprüfung gesperrt.', submitting ? reason : undefined);
     }
   }
 
@@ -229,6 +235,12 @@ export async function checkZeroGpuQuota(
   const credential = serverToken(env);
   if ('reason' in credential) {
     return result('unknown', model, requiredGpuSeconds, credential.reason ?? 'credentials_missing');
+  }
+
+  // A free HF account alone establishes no model or Space usage rights.
+  // Only an exact server-side approval for this adapter can allow new work.
+  if (!env.ZERO_GPU_FREE_USE_MODELS?.split(',').some(entry => entry.trim() === model)) {
+    return result('blocked', model, requiredGpuSeconds, 'usage_unconfirmed');
   }
 
   const deadline = AbortSignal.timeout(10_000);

@@ -218,6 +218,9 @@ export async function checkServerZeroGpuQuota(
     throw new Error(provider + ': ZeroGPU-Restkontingent ist nicht verifizierbar. Kein Auftrag gestartet.');
   }
   const snapshot = raw;
+  if (snapshot.reason === 'usage_unconfirmed') {
+    throw new ZeroGpuProductionPausedError(provider + ': Kostenlose Nutzungsrechte für dieses Modell sind nicht bestätigt. Kein Auftrag gestartet.', 'unknown', false);
+  }
   if (snapshot.status === 'blocked') {
     throw new ZeroGpuProductionPausedError(provider + ': Konto oder Kontingent ist für eine garantiert kostenlose Ausführung nicht ausreichend. Kein Auftrag gestartet.', 'quota', false);
   }

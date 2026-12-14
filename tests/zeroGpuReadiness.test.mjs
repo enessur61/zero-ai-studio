@@ -106,7 +106,7 @@ test('authenticated ZeroGPU quota uses the official Hugging Face response contra
   const result = await checkZeroGpuQuota('ltx23', async (url, init) => {
     request = { url: String(url), init };
     return Response.json(quotaPayload());
-  }, { HF_TOKEN: 'synthetic-token' });
+  }, { HF_TOKEN: 'synthetic-token', ZERO_GPU_FREE_USE_MODELS: 'ltx23' });
   assert.equal(request.url, 'https://huggingface.co/api/spaces/zero-gpu/quota');
   assert.equal(new Headers(request.init.headers).get('authorization'), 'Bearer synthetic-token');
   assert.equal(request.init.redirect, 'error');
@@ -127,18 +127,18 @@ test('missing or conflicting Hugging Face credentials and malformed quota fail c
     Response.json(quotaPayload({ current: 301 })),
     Response.json(quotaPayload({ resetsAt: 'not-a-date' })),
   ]) {
-    assert.equal((await checkZeroGpuQuota('ltx23', async () => response, { HF_TOKEN: 'test-token' })).status, 'unknown');
+    assert.equal((await checkZeroGpuQuota('ltx23', async () => response, { HF_TOKEN: 'test-token', ZERO_GPU_FREE_USE_MODELS: 'ltx23' })).status, 'unknown');
   }
 });
 
 test('only known free quota, with sufficient remaining GPU-seconds and no overquota use, is allowed', async () => {
-  const read = value => checkZeroGpuQuota('ltx23', async () => Response.json(value), { HF_TOKEN: 'test-token' });
+  const read = value => checkZeroGpuQuota('ltx23', async () => Response.json(value), { HF_TOKEN: 'test-token', ZERO_GPU_FREE_USE_MODELS: 'ltx23' });
   assert.equal((await read(quotaPayload({ current: 74 }))).reason, 'insufficient_quota');
   assert.equal((await read(quotaPayload({ base: 2400, current: 2400 }))).reason, 'paid_account');
   assert.equal((await read(quotaPayload({ base: 3600, current: 3600 }))).reason, 'paid_account');
   assert.equal((await read(quotaPayload({ overquotaUsed: 1 }))).reason, 'paid_overquota');
   assert.equal((await checkZeroGpuQuota('unreviewed-model', async () => assert.fail('unsupported model must not call HF'),
-    { HF_TOKEN: 'test-token' })).reason, 'unsupported_model');
+    { HF_TOKEN: 'test-token', ZERO_GPU_FREE_USE_MODELS: 'ltx23' })).reason, 'unsupported_model');
 });
 
 test('authenticated provider proxy binds quota and inference to the same server token', async () => {
@@ -154,7 +154,7 @@ test('authenticated provider proxy binds quota and inference to the same server 
     method: 'POST',
     contentType: 'application/json',
     bodyBase64: 'e30=',
-  }, fetcher, { HF_TOKEN: 'synthetic-token' });
+  }, fetcher, { HF_TOKEN: 'synthetic-token', ZERO_GPU_FREE_USE_MODELS: 'ltx23' });
   assert.equal(response.status, 200);
   assert.deepEqual(requests.map(request => request.url), [
     'https://huggingface.co/api/spaces/zero-gpu/quota',
@@ -173,7 +173,7 @@ test('authenticated provider proxy binds quota and inference to the same server 
     if (String(url).endsWith('/quota')) return Response.json(quotaPayload({ base: 2400, current: 2400 }));
     providerCalls++;
     return Response.json({});
-  }, { HF_TOKEN: 'synthetic-token' }), error => error instanceof ZeroGpuProxyError && error.status === 403);
+  }, { HF_TOKEN: 'synthetic-token', ZERO_GPU_FREE_USE_MODELS: 'ltx23' }), error => error instanceof ZeroGpuProxyError && error.status === 403);
   assert.equal(providerCalls, 0);
 });
 
@@ -260,7 +260,7 @@ test('last server quota refusal is definitive before submission, not an unknown 
       submissions++;
       return Response.json({ event_id: 'never-submit' });
     };
-    await assert.rejects(proxyZeroGpuProviderRequest({ model: 'ltx23', target: contract.origin + '/gradio_api/call/generate_video', method: 'POST', contentType: 'application/json', bodyBase64: 'e30=' }, fetcher, { HF_TOKEN: 'synthetic-token' }), error => {
+    await assert.rejects(proxyZeroGpuProviderRequest({ model: 'ltx23', target: contract.origin + '/gradio_api/call/generate_video', method: 'POST', contentType: 'application/json', bodyBase64: 'e30=' }, fetcher, { HF_TOKEN: 'synthetic-token', ZERO_GPU_FREE_USE_MODELS: 'ltx23' }), error => {
       assert.ok(error instanceof ZeroGpuProxyError);
       const failure = serializeZeroGpuProxyError(error);
       assert.equal(failure.status, 403);
@@ -298,7 +298,7 @@ test('aborting the final quota observation cannot submit an unconfirmed GPU job 
   const pending = proxyZeroGpuProviderRequest({ model: 'ltx23', target: contract.origin + '/gradio_api/call/generate_video', method: 'POST', contentType: 'application/json', bodyBase64: 'e30=' }, async url => {
     if (String(url).endsWith('/quota')) { entered(); return new Promise(resolve => deliver = resolve); }
     submissions++; return Response.json({ event_id: 'must-not-start' });
-  }, { HF_TOKEN: 'synthetic-token' }, controller.signal);
+  }, { HF_TOKEN: 'synthetic-token', ZERO_GPU_FREE_USE_MODELS: 'ltx23' }, controller.signal);
   await started;
   controller.abort();
   try { await assert.rejects(within(pending), { name: 'AbortError' }); }
@@ -319,7 +319,7 @@ test('browser and server proxy agree on a real pre-submission refusal and the ne
   const proxy = zeroGpuServerFetcher('ltx23', async (url, init) => {
     assert.equal(url, '/api/zero-gpu/provider');
     try {
-      return await proxyZeroGpuProviderRequest(JSON.parse(init.body), upstream, { HF_TOKEN: 'synthetic-token' }, init.signal);
+      return await proxyZeroGpuProviderRequest(JSON.parse(init.body), upstream, { HF_TOKEN: 'synthetic-token', ZERO_GPU_FREE_USE_MODELS: 'ltx23' }, init.signal);
     } catch (error) {
       if (!(error instanceof ZeroGpuProxyError)) throw error;
       const failure = serializeZeroGpuProxyError(error);
@@ -336,4 +336,36 @@ test('browser and server proxy agree on a real pre-submission refusal and the ne
   assert.deepEqual(await accepted.json(), { event_id: 'accepted-after-reset' });
   assert.equal(submissions, 1);
   assert.equal(observations, 2);
+});
+
+test('every media upload needs current free quota and approval for that exact model before bytes leave the studio', async () => {
+  const request = { model:'ltx23', target:contract.origin+'/gradio_api/upload', method:'POST',
+    contentType:'multipart/form-data; boundary=example', bodyBase64:Buffer.from('--example--').toString('base64') };
+  const authorized = { HF_TOKEN:'synthetic-token', ZERO_GPU_FREE_USE_MODELS:'qwen3tts, ltx23' };
+  const calls = [];
+  let quota = quotaPayload({current:74});
+  const provider = async url=>{
+    calls.push(String(url).endsWith('/quota')?'quota':'media');
+    return Response.json(quota);
+  };
+  await assert.rejects(proxyZeroGpuProviderRequest(request,provider,authorized),
+    e=>e instanceof ZeroGpuProxyError && e.status===403 && !e.preSubmissionRejection);
+  assert.deepEqual(calls,['quota']);
+  quota = quotaPayload();
+  for (const models of [undefined,'','ltx25,ltx25audio','ltx230','*']) {
+    const env = {...authorized,ZERO_GPU_FREE_USE_MODELS:models};
+    const check = await checkZeroGpuQuota('ltx23',provider,env);
+    assert.equal(check.reason,'usage_unconfirmed');
+    await assert.rejects(checkServerZeroGpuQuota('ltx23', 'ZeroGPU', signal(), async () => Response.json(check)), /Nutzungsrechte/);
+    await assert.rejects(proxyZeroGpuProviderRequest(request,provider,env),{status:403});
+    await assert.rejects(proxyZeroGpuProviderRequest({...request,target:contract.origin+'/gradio_api/call/generate_video',
+      contentType:'application/json',bodyBase64:'e30='},provider,env),{status:403,preSubmissionRejection:'unverified'});
+  }
+  assert.deepEqual(calls,['quota']);
+  assert.equal((await proxyZeroGpuProviderRequest(request,provider,authorized)).status,200);
+  assert.deepEqual(calls,['quota','quota','media']);
+  const resume = { model:'ltx23',target:contract.origin+'/gradio_api/call/generate_video/existing-1',
+    method:'GET',contentType:null,bodyBase64:null };
+  assert.equal((await proxyZeroGpuProviderRequest(resume,provider,{ HF_TOKEN:'synthetic-token' })).status,200);
+  assert.deepEqual(calls,['quota','quota','media','media']);
 });
