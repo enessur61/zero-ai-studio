@@ -55,7 +55,7 @@ export async function assertDurableRoleTake(asset:ProjectAsset,turn:FilmSpeechTu
     !id(receipt.projectId)||typeof receipt.runId!=='string'||!Number.isSafeInteger(receipt.projectVersion)||receipt.projectVersion<1||!Number.isFinite(Date.parse(receipt.projectUpdatedAt))||receipt.kind!=='studio-model-v1'||!voice||!matchesQwenRoleTake(asset,turn,voice)||!roleDigest(receipt.sha256))throw new Error('Qwen-Aufnahme gehört nicht zur bestätigten Szenenrolle.');
   const signature=await directorRoleSignature({projectId:receipt.projectId,speakerId:turn.speakerId,text:turn.text,voice,performance:turn.performance,manualScope});
   if(!new RegExp('^role-'+signature+'-[a-f0-9-]{36}$','u').test(receipt.runId)||asset.url.length>3*1024*1024)throw new Error('Qwen-Rollen-Nachweis ungültig.');
-  let bytes:Uint8Array;try{const raw=atob(asset.url.slice('data:audio/wav;base64,'.length));bytes=Uint8Array.from(raw,c=>c.charCodeAt(0));}catch{throw new Error('Qwen-Archivbytes ungültig.');}
+  let bytes:Uint8Array<ArrayBuffer>;try{const raw=atob(asset.url.slice('data:audio/wav;base64,'.length));bytes=Uint8Array.from(raw,c=>c.charCodeAt(0));}catch{throw new Error('Qwen-Archivbytes ungültig.');}
   if(bytes.length<44||bytes.length>MAX_ROLE_WAV_BYTES||await productionMediaDigest(new Blob([bytes],{type:'audio/wav'}),signal)!==receipt.sha256)throw new Error('Qwen-Archivbytes wurden verändert.');
   signal?.throwIfAborted();
 }

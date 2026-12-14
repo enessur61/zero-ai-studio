@@ -1,3 +1,4 @@
+import { readLocalCast } from '../memory/localCast.ts';
 import { sameCastTimeline } from '../../../lib/castTimeline.mjs';
 import type { FilmScene, StudioProject } from '../../../src/types/zero.ts';
 import { sceneSpeechIdentity } from '../../../lib/sceneSpeech.ts';
@@ -41,11 +42,15 @@ export function assertPersistedSceneMedia(expected: FilmScene, saved: FilmScene,
 export function productionProjectIdentity(project: StudioProject): string {
   const input = project.directorInput;
   const spec = project.productionSpecification;
+  // JSONB reorders object properties. Compare the validated role values in
+  // a fixed field order, preserving the ordered cast and every voice binding.
+  const localCast = input?.localCast === undefined ? [] :
+    [readLocalCast(input.localCast).map(({speakerId, voice}) => [speakerId, voice])];
   return JSON.stringify([project.title, project.logline, project.genre, project.characterIds,
     project.directorMode ?? null, project.directorVoice ?? null, project.directorLocalRoleFallback === true,
     input ? [input.idea, input.characterId, input.offlineOnly, input.generateImages, input.roleDialogue,
       input.mixProjectMusic, input.sendClipReferences === true, input.sendAudioReferences === true,
-      input.allowOwnServerCpuMp4 === true, ...(input.localCast ? [input.localCast] : []), ...(input.localScore !== undefined ? [input.localScore] : [])] : null,
+      input.allowOwnServerCpuMp4 === true, ...localCast, ...(input.localScore !== undefined ? [input.localScore] : [])] : null,
     spec ? [spec.version, spec.durationSec, spec.aspectRatio, spec.language, spec.quality, spec.qualityExplicit,
       spec.requestedResolution, spec.styles, spec.styleSource, spec.excludedStyles] : null]);
 }

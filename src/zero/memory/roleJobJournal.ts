@@ -90,7 +90,7 @@ export async function createRoleJobJournal(projectId: string, speakerId: string,
       const expected=read()?.providerBytes;if(!expected)return; // Historical takes do not acquire invented evidence.
       const prefix='data:audio/wav;base64,';
       if(!url.startsWith(prefix)||url.length>3*1024*1024)throw new Error('Qwen-Archivbytes ungültig.');
-      let bytes:Uint8Array;try{const raw=atob(url.slice(prefix.length));bytes=Uint8Array.from(raw,c=>c.charCodeAt(0));}catch{throw new Error('Qwen-Archivbytes ungültig.');}
+      let bytes:Uint8Array<ArrayBuffer>;try{const raw=atob(url.slice(prefix.length));bytes=Uint8Array.from(raw,c=>c.charCodeAt(0));}catch{throw new Error('Qwen-Archivbytes ungültig.');}
       if(!sameProof(expected,await roleByteProof(new Blob([bytes],{type:'audio/wav'}),signal)))throw new Error('Qwen-Archivbytes stimmen nicht mit der gespeicherten Provideraufnahme überein. Keine Neuerzeugung.');
       signal?.throwIfAborted();
       const latest=read()?.providerBytes;if(!latest||!sameProof(latest,expected))throw new Error('Qwen-Nachweis wurde geändert.');

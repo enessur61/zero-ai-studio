@@ -1,3 +1,4 @@
+import { productionProjectIdentity } from '../src/zero/compiler/persistedSceneContract.ts';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { admitLocalRecording, findSeriesRecording, validateLocalCastScenes } from '../server/localCastArchive.ts';
@@ -154,4 +155,23 @@ test('server archives only verified worker PCM, checks version, contract, aliase
   const alternative = admitLocalRecording(project,{...upload,url:wav(700)},1);
   assert.equal(alternative.status,200);
   assert.throws(()=>findSeriesRecording([known,{...known,assets:[alternative.asset]}],turn,voice));
+});
+
+test('JSONB object order preserves the production contract while changed voice, role order or music permission never do', () => {
+  const identity = productionProjectIdentity(project);
+  const stored = structuredClone(project);
+  stored.directorInput!.localCast = voices.map(({voice,speakerId})=>({voice,speakerId}));
+  assert.equal(productionProjectIdentity(stored),identity);
+  for (const edit of [
+    (s: StudioProject)=> { s.directorInput!.localCast![0].voice = 'm4'; },
+    (s: StudioProject)=> { s.directorInput!.localCast!.reverse(); },
+    (s: StudioProject)=> { s.directorInput!.localScore = 1; },
+    (s: StudioProject)=> { s.directorInput!.sendAudioReferences = true; },
+  ]) {
+    const changed = structuredClone(stored);
+    edit(changed);
+    assert.notEqual(productionProjectIdentity(changed),identity);
+  }
+  stored.directorInput!.localCast![1].voice = stored.directorInput!.localCast![0].voice;
+  assert.throws(()=>productionProjectIdentity(stored),/Widersprüchliche/);
 });
