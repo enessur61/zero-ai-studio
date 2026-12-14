@@ -9,17 +9,39 @@ export function fitVoiceAudioBuffer(
   signal?: AbortSignal,
   verifiedCast?: CastTimeline,
 ): { buffer: AudioBuffer; timing: FittedVoiceTiming; castClock?: CastPlaybackClock } {
+  signal?.throwIfAborted();
   if (timing.playbackRate <= 1) return { buffer, timing };
   const { sampleRate, numberOfChannels } = buffer;
+  if (!Number.isInteger(sampleRate) || sampleRate < 8000 || sampleRate > 192000 ||
+      !Number.isSafeInteger(buffer.length) || buffer.length < 1 ||
+      !Number.isInteger(numberOfChannels) || numberOfChannels < 1 || numberOfChannels > 8 ||
+      !Number.isFinite(buffer.duration) || Math.abs(buffer.duration * sampleRate - buffer.length) > 0.5 ||
+      !Number.isFinite(timing.playbackRate) || !Number.isFinite(timing.durationSec) || timing.durationSec <= 0 ||
+      !Number.isFinite(timing.sourceDurationSec) || timing.sourceDurationSec <= 0 ||
+      !Number.isFinite(timing.sourceOffsetSec ?? 0) || (timing.sourceOffsetSec ?? 0) < 0) {
+    throw new Error('Sprach-Zeitabgleich: ungültiger PCM-Sampletakt.');
+  }
   const start = Math.floor((timing.sourceOffsetSec ?? 0) * sampleRate);
   const end = Math.min(buffer.length, start + Math.ceil(timing.sourceDurationSec * sampleRate));
   const outputLength = Math.floor(timing.durationSec * sampleRate);
   if (outputLength < 6 || end - start <= outputLength) return { buffer, timing };
 
   signal?.throwIfAborted();
-  const output = context.createBuffer(numberOfChannels, outputLength, sampleRate);
   const inputChannels = Array.from({ length: numberOfChannels }, (_, index) => buffer.getChannelData(index));
+  if (inputChannels.some(pcm => !(pcm instanceof Float32Array) || pcm.length !== buffer.length)) {
+    throw new Error('Sprach-Zeitabgleich: ungültiger PCM-Sampletakt.');
+  }
+  const output = context.createBuffer(numberOfChannels, outputLength, sampleRate);
+  if (output.sampleRate !== sampleRate || output.length !== outputLength || output.numberOfChannels !== numberOfChannels ||
+      !Number.isFinite(output.duration) || Math.abs(output.duration * sampleRate - outputLength) > 0.5) {
+    throw new Error('Sprach-Zeitabgleich: Ausgabe-Sampletakt stimmt nicht überein.');
+  }
   const outputChannels = Array.from({ length: numberOfChannels }, (_, index) => output.getChannelData(index));
+  if (outputChannels.some((pcm, i) => !(pcm instanceof Float32Array) || pcm.length !== outputLength ||
+      inputChannels.some(input => input.buffer === pcm.buffer) ||
+      outputChannels.slice(0, i).some(other => other.buffer === pcm.buffer))) {
+    throw new Error('Sprach-Zeitabgleich: ungültiger Ausgabepuffer.');
+  }
   const hop = Math.min(Math.floor(outputLength / 3), Math.max(2, Math.round(0.02 * sampleRate)));
   const window = hop * 2;
   const searchRadius = Math.max(1, Math.round(0.009 * sampleRate));
@@ -93,6 +115,7 @@ export function fitVoiceAudioBuffer(
     if (offset + length === outputLength) break;
   }
 
+  signal?.throwIfAborted();
   const castClock = tracker?.finish();
   return {
     buffer: output,

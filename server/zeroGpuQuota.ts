@@ -1,11 +1,11 @@
-import { zeroGpuQuotaRequirement, ZERO_GPU_PRE_SUBMISSION_REJECTION_HEADER, type ZeroGpuPreSubmissionRejection } from '../lib/zeroGpuQuotaPolicy.ts';
+import { zeroGpuQuotaRequirement, ZERO_GPU_PRE_SUBMISSION_REJECTION_HEADER, ZERO_GPU_QUOTA_SHORTFALL_HEADER, ZERO_GPU_FREE_BASE_SECONDS, confirmedZeroGpuShortfall, readZeroGpuQuotaShortfall, type ZeroGpuQuotaShortfall, type ZeroGpuPreSubmissionRejection } from '../lib/zeroGpuQuotaPolicy.ts';
 import { awaitProviderResponse, discardProviderResponse, readProviderChunk } from '../src/zero/core/providerStream.ts';
 
 const QUOTA_URL = 'https://huggingface.co/api/spaces/zero-gpu/quota';
 const MAX_RESPONSE_BYTES = 16 * 1024;
 const MAX_PROXY_BODY_BYTES = 8 * 1024 * 1024;
 const ACCOUNT_QUOTAS = new Map<number, 'free' | 'pro-or-team' | 'enterprise'>([
-  [300, 'free'],
+  [ZERO_GPU_FREE_BASE_SECONDS, 'free'],
   [2400, 'pro-or-team'],
   [3600, 'enterprise'],
 ]);
@@ -105,7 +105,7 @@ function serverToken(env: NodeJS.ProcessEnv): ServerToken {
 }
 
 export class ZeroGpuProxyError extends Error {
-  constructor(readonly status: number, message: string, readonly preSubmissionRejection?: ZeroGpuPreSubmissionRejection) { super(message); }
+  constructor(readonly status: number, message: string, readonly preSubmissionRejection?: ZeroGpuPreSubmissionRejection, readonly quotaShortfall?: ZeroGpuQuotaShortfall) { super(message); }
 }
 
 /** Only a locally established non-submission is marked. Never copy this
@@ -115,6 +115,10 @@ export function serializeZeroGpuProxyError(error: ZeroGpuProxyError) {
   if ((error.status === 403 && error.preSubmissionRejection === 'quota') ||
       ((error.status === 403 || error.status === 503) && error.preSubmissionRejection === 'unverified')) {
     headers[ZERO_GPU_PRE_SUBMISSION_REJECTION_HEADER] = error.preSubmissionRejection;
+    if (error.preSubmissionRejection === 'quota' && error.quotaShortfall) {
+      const detail = readZeroGpuQuotaShortfall(error.quotaShortfall, error.quotaShortfall.model);
+      if (detail) headers[ZERO_GPU_QUOTA_SHORTFALL_HEADER] = JSON.stringify(detail);
+    }
   }
   return { status: error.status, headers, body: { error: error.message } };
 }
@@ -198,7 +202,8 @@ export async function proxyZeroGpuProviderRequest(
       const reason = quota.status === 'blocked' && !unconfirmed ? 'quota' : 'unverified';
       throw new ZeroGpuProxyError(403, unconfirmed
         ? 'Kostenlose Nutzungsrechte für dieses Modell sind nicht bestätigt.'
-        : 'ZeroGPU-Auftrag durch die kostenlose Kontingentprüfung gesperrt.', submitting ? reason : undefined);
+        : 'ZeroGPU-Auftrag durch die kostenlose Kontingentprüfung gesperrt.', submitting ? reason : undefined,
+        submitting && reason === 'quota' ? confirmedZeroGpuShortfall(quota, model) : undefined);
     }
   }
 

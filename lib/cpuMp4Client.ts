@@ -1,6 +1,6 @@
 import { CPU_MP4_MAX_INPUT_BYTES, cpuMp4Duration } from './cpuMp4ExportPolicy.ts';
 import { MAX_VIDEO_EXPORT_BYTES } from './videoValidation.ts';
-import { chooseVideoRecorder } from './videoRecorderMime.ts';
+import { chooseVideoRecorder, hasExplicitAacHint } from './videoRecorderMime.ts';
 import { awaitProviderResponse, discardProviderResponse, readProviderMedia } from '../src/zero/core/providerStream.ts';
 
 const CPU_MP4_STATUS_MAX_BYTES = 16 * 1024;
@@ -59,8 +59,15 @@ export async function chooseProductionRecorder<T extends { mimeType: string }>(
   // Try explicit AVC profiles first; if none works, an approved and available
   // CPU fallback is preferable to an unproven generic MP4 hint.
   const explicit = candidates.filter(candidate => candidate.includes('codecs='));
+  const canRepairAudio = hasAudio && audioDecoderAvailable;
+  // Use the actual constructor hint rather than the requested candidate. A
+  // generic/empty hint may disclose Opus only after recording has started.
+  const nativeChoice = (choice: { recorder: T; mimeType: string }) => ({
+    ...choice, conversion: canRepairAudio && !hasExplicitAacHint(choice.recorder.mimeType)
+      ? 'opus-aac' as const : 'none' as const,
+  });
   try {
-    return { ...chooseVideoRecorder(explicit, probe, construct, true, { useDefault: false }), conversion: 'none' };
+    return nativeChoice(chooseVideoRecorder(explicit, probe, construct, true, { useDefault: false }));
   } catch { /* try the other available format options */ }
   const webm = ['video/webm;codecs=vp8', 'video/webm;codecs=vp9'].map(mime => mime + (hasAudio ? ',opus' : ''));
   if (allowOwnServer && webm.some(mime => { try { return probe(mime); } catch { return false; } }) && await ready()) {
@@ -73,7 +80,7 @@ export async function chooseProductionRecorder<T extends { mimeType: string }>(
       return recorder;
     }, false, { useDefault: false }), conversion: 'webm-cpu' };
   }
-  if (hasAudio && audioDecoderAvailable) {
+  if (canRepairAudio) {
     // Keep the dimension-appropriate AVC profile in the probe. Some browsers
     // only accept a qualified AVC codec string for their Opus recorder.
     const opusProfiles = explicit
@@ -86,5 +93,6 @@ export async function chooseProductionRecorder<T extends { mimeType: string }>(
     } catch { /* try Safari’s generic recorder hint */ }
   }
   // Preserve Safari's generic/default MP4 fallback when the CPU path is off.
-  return { ...chooseVideoRecorder(candidates.filter(candidate => !candidate.includes('codecs=')), probe, construct, true), conversion: 'none' };
+  return nativeChoice(chooseVideoRecorder(candidates.filter(candidate => !candidate.includes('codecs=')), probe, construct, true,
+    { allowOpusAudio: canRepairAudio }));
 }

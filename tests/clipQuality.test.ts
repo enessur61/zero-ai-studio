@@ -78,3 +78,38 @@ test('signed archive checks finish inside the authored cut and release the decod
   await assert.rejects(inspectVideoFrames('/archive', undefined, broken.createVideo, 6), /Frame/);
   assert.ok(broken.video.released);
 });
+
+test('uniform colour shifts and one quiet interval are distinguished from spatial change', () => {
+  const pair = (a:number,b:number) => new Uint8ClampedArray([a,a,a,255,b,b,b,255]);
+  const a=pair(0,120), b=pair(80,200), c=pair(200,80);
+  assert.equal(inspectClipSamples([a,b,a]).weakMotion,'global');
+  assert.equal(inspectClipSamples([a,b,c]).weakMotion,'first');
+  assert.equal(inspectClipSamples([c,b,a]).weakMotion,'last');
+  assert.equal(inspectClipSamples([c,b,c]).weakMotion,undefined);
+});
+
+test('new clip review samples the actual cut rather than motion in discarded tail frames', async () => {
+  const f = fixture();
+  const result = await inspectGeneratedClip(blob, undefined, f.createVideo, f.createCanvas, 2.5);
+  assert.deepEqual(f.times, [0, 1.25, 2.45]);
+  assert.equal(result.duration, 8);
+  assert.equal(result.featurelessFrames, 3);
+  assert.ok(f.video.released);
+  const bad = fixture();
+  await assert.rejects(inspectGeneratedClip(blob, undefined, bad.createVideo, bad.createCanvas, NaN), /Schnittdauer/);
+  assert.equal(bad.times.length, 0);
+});
+
+test('featureless sample detection does not confuse dark textured frames or transparent silhouettes with blank ones', async () => {
+  const { isFeaturelessVisualSample, clipVisualReviewWarning } = await import('../lib/clipQuality.ts');
+  const rgba = (...pixels: number[]) => new Uint8ClampedArray(pixels);
+  assert.equal(isFeaturelessVisualSample(rgba(0,0,0,255,4,4,4,255)), true);
+  assert.equal(isFeaturelessVisualSample(rgba(120,50,80,255,121,50,81,255)), true);
+  assert.equal(isFeaturelessVisualSample(rgba(20,30,40,0,120,130,140,0)), true);
+  assert.equal(isFeaturelessVisualSample(rgba(0,0,0,255,8,7,9,255)), false);
+  assert.equal(isFeaturelessVisualSample(rgba(0,0,0,0,0,0,0,255)), false);
+  assert.throws(() => isFeaturelessVisualSample(rgba(1,2,3)), /Bildstichprobe/);
+  assert.match(clipVisualReviewWarning({meanFrameDifference:0.3,nearStatic:false,featurelessFrames:2})!, /2\/3.*Blenden/);
+  assert.equal(clipVisualReviewWarning({meanFrameDifference:0.3,nearStatic:false}), undefined);
+  assert.match(clipVisualReviewWarning(undefined)!, /nicht verfügbar/);
+});

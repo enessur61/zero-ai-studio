@@ -1,12 +1,12 @@
 import { MAX_STUDIO_MODEL_IMAGE_BYTES, MAX_STUDIO_MODEL_SPEECH_BYTES } from '../studio/projectModelCommand.ts';
-import { isModelJob, modelJobClaimed, modelWorkspaceTask, verifiedModelArtifact, historicalModelSource } from './projectModelJob.ts';
+import { isModelJob, modelJobClaimed, unarchivedModelMediaFormat, modelWorkspaceTask, verifiedModelArtifact, historicalModelSource } from './projectModelJob.ts';
 import { projectImageSource, readProjectImagePin } from '../studio/projectImageDelivery.ts';
 import { isCreativeDeliveryKind, projectCreativeCommand, projectTextSources } from '../studio/projectTextDelivery.ts';
 import { createHash } from 'node:crypto';
 import { studioScorePlan, STUDIO_SCORE_BYTES, STUDIO_SCORE_BASE64_LENGTH } from '../../../lib/studioScore.ts';
 import type { AutomationArtifact, AutomationRun, AutomationStep, MemoryEntry, StudioDelivery, StudioDeliverySummary, StudioProject, StudioWorkflowKind, StudioWorkspaceTask } from '../../types/zero.ts';
 import { compileStudioWorkflow, isStudioWorkflowKind, studioWorkflowLabels } from '../compiler/projectReviewWorkflow.ts';
-import { executeStudioTool, studioToolAcceptsArtifact, StudioToolFailure } from '../intelligence/studioToolEngine.ts';
+import { executeStudioTool, studioToolAcceptsArtifact, matchesCurrentStudioMediaArtifact, StudioToolFailure } from '../intelligence/studioToolEngine.ts';
 
 import { projectResearchBatchQuery, projectResearchQuery, researchProjectMemory } from '../memory/lexicalSearch.ts';
 import { projectKnowledge } from '../memory/knowledgeAccess.ts';
@@ -177,6 +177,21 @@ function confirmedProductionAsset(run: AutomationRun, step: AutomationStep): boo
     step.checkpointDigest === productionAssetDigest(run, step.id, step.artifact);
 }
 
+/** Preserve existing v1 formats. A valid saved artifact that differs from
+ * the actual current deterministic source is stale, even when a restore
+ * reuses the project's version and timestamp. Corruption remains distinct
+ * from source drift, so the existing bounded checkpoint repair still applies. */
+function currentProductionMedia(run: AutomationRun, project: StudioProject): boolean {
+  const kind = run.execution?.kind;
+  if (kind !== 'studio-assets-v1' && kind !== 'scene-sfx-v1') return true;
+  return Array.isArray(run.steps) && run.steps.every(step => {
+    if (step.status !== 'erfolgreich' || !Object.hasOwn(assetModules, step.id)) return true;
+    const confirmed = kind === 'studio-assets-v1' ? confirmedProductionAsset(run, step) :
+      step.id === 'sfx' && confirmedSceneSound(run, step);
+    return !confirmed || matchesCurrentStudioMediaArtifact(project, step.module, step.artifact);
+  });
+}
+
 function productionPackageDigest(run: AutomationRun): string | undefined {
   const assets = Object.keys(assetModules).map(id => run.steps.find(step => step.id === id));
   if (assets.some(step => !step || step.status !== 'erfolgreich' || !confirmedProductionAsset(run, step))) return undefined;
@@ -202,7 +217,7 @@ export function hasVerifiedStudioAssets(run: AutomationRun): boolean {
 export function presentStudioAssets(run: AutomationRun, project: StudioProject | null | undefined): AutomationRun {
   if (run.execution?.kind !== 'studio-assets-v1') return run;
   const current = project && project.ownerId === run.execution.ownerId && project.id === run.execution.projectId &&
-    project.version === run.execution.projectVersion && project.updatedAt === run.execution.projectUpdatedAt;
+    project.version === run.execution.projectVersion && project.updatedAt === run.execution.projectUpdatedAt && currentProductionMedia(run, project);
   if (current && hasVerifiedStudioAssets(run)) return run;
   const invalid = run.status === 'abgeschlossen';
   return {
@@ -229,8 +244,9 @@ export type ProjectResearchScope = {
  * arrays, not JSONB object key order. Embeddings/history never enter the digest. */
 export function projectResearchScope(project: StudioProject, projects: readonly StudioProject[],
   memories: readonly MemoryEntry[], ownerId: string): ProjectResearchScope | undefined {
-  if (project.ownerId !== ownerId || !projects.some(item => item.id === project.id && item.ownerId === ownerId &&
-      item.version === project.version && item.updatedAt === project.updatedAt)) return undefined;
+  const matches = projects.filter(item => item.id === project.id);
+  if (project.ownerId !== ownerId || matches.length !== 1 || matches[0].ownerId !== ownerId ||
+      matches[0].version !== project.version || matches[0].updatedAt !== project.updatedAt) return undefined;
   const visible = new Map<string, number>();
   const hash = createHash('sha256').update(JSON.stringify(['project-research-batch-v1/corpus',
     ownerId, project.id, project.version, project.updatedAt]));
@@ -392,9 +408,9 @@ export function verifiedStudioDelivery(run: AutomationRun, project: StudioProjec
     artifacts = [run.steps[0].artifact];
   } else if (kind === 'studio-score-v1' && hasVerifiedStudioScore(run, project)) {
     artifacts = [run.steps.find(step => step.id === 'score')?.artifact];
-  } else if (kind === 'studio-assets-v1' && hasVerifiedStudioAssets(run)) {
+  } else if (kind === 'studio-assets-v1' && hasVerifiedStudioAssets(run) && currentProductionMedia(run, project)) {
     artifacts = ['subtitles', 'sfx'].map(id => run.steps.find(step => step.id === id)?.artifact);
-  } else if (kind === 'scene-sfx-v1' && hasVerifiedAdaptiveSceneSound(run) &&
+  } else if (kind === 'scene-sfx-v1' && hasVerifiedAdaptiveSceneSound(run) && currentProductionMedia(run, project) &&
       execution.sharedKnowledge === undefined && execution.query === undefined && execution.knowledgeDigest === undefined) {
     const workflow = compileStudioWorkflow(kind);
     if (run.steps.length !== workflow.length || !workflow.every((contract, index) => {
@@ -507,9 +523,16 @@ function workspaceRevision(run: AutomationRun): string {
       Array.isArray(step.artifact?.memoryRefs) ? step.artifact.memoryRefs.slice(0, 21).map(ref => [ref?.id, ref?.version]) : step.artifact?.memoryRefs])])).digest('hex');
 }
 
+/** Treat duplicate identities as ambiguous across all owners, not just the
+ * requesting owner's filtered view. Never mutate or deliver an arbitrary copy. */
+function uniqueRecord<T extends { id: string }>(records: readonly T[], id: string): T | undefined {
+  const matches = records.filter(record => record.id === id);
+  return matches.length === 1 ? matches[0] : undefined;
+}
 function workspaceProject(state: ReviewState, run: AutomationRun, ownerId: string): StudioProject | undefined {
-  return run.execution?.ownerId === ownerId ? state.projects.find(project => project.ownerId === ownerId &&
-    project.id === run.execution?.projectId) : undefined;
+  if (run.execution?.ownerId !== ownerId) return undefined;
+  const project = uniqueRecord(state.projects, run.execution.projectId);
+  return project?.ownerId === ownerId ? project : undefined;
 }
 
 function currentWorkspaceInput(run: AutomationRun, project: StudioProject, scope?: ProjectResearchScope) {
@@ -517,7 +540,8 @@ function currentWorkspaceInput(run: AutomationRun, project: StudioProject, scope
   return project.version === execution.projectVersion && project.updatedAt === execution.projectUpdatedAt &&
     (execution.kind !== 'project-research-batch-v1' || researchScopeMatches(execution, scope)) &&
     (execution.kind !== 'studio-score-v1' || currentScorePlan(run, project)) &&
-    (!isCreativeDeliveryKind(execution.kind) || currentCreativePlan(run, project));
+    (!isCreativeDeliveryKind(execution.kind) || currentCreativePlan(run, project)) &&
+    currentProductionMedia(run, project);
 }
 
 function sameWorkspaceRequest(a: AutomationRun, b: AutomationRun) {
@@ -565,7 +589,7 @@ function workspaceRecoveryPlan(state: ReviewState, run: AutomationRun, project: 
 export function listStudioWorkspaceTasks(state: ReviewState, ownerId: string): StudioWorkspaceTask[] {
   const result: StudioWorkspaceTask[] = [];
   const scopes = new Map<string, ProjectResearchScope | undefined>();
-  for (const run of state.automationRuns.filter(item => item.execution?.ownerId === ownerId).slice(0, 20)) {
+  for (const run of state.automationRuns.filter(item => item.execution?.ownerId === ownerId && uniqueRecord(state.automationRuns, item.id) === item).slice(0, 20)) {
     const project = workspaceProject(state, run, ownerId);
     if (isModelJob(run)) {
       const task = project && modelWorkspaceTask(run, project);
@@ -600,8 +624,8 @@ export function listStudioWorkspaceTasks(state: ReviewState, ownerId: string): S
  * revision. Caller supplies a fresh server-created ID, never a tool name. */
 export function controlStudioWorkspaceTask(state: ReviewState, ownerId: string, runId: string, revision: string,
   action: 'cancel' | 'retry' | 'resume', nextId: string, now: string): { automationRuns: AutomationRun[]; runId: string } | undefined {
-  const run = state.automationRuns.find(item => item.id === runId && item.execution?.ownerId === ownerId);
-  if (!run || !workspaceContract(run) || workspaceRevision(run) !== revision) return undefined;
+  const run = uniqueRecord(state.automationRuns, runId);
+  if (!run || run.execution?.ownerId !== ownerId || !workspaceContract(run) || workspaceRevision(run) !== revision) return undefined;
   const project = workspaceProject(state, run, ownerId);
   if (!project) return undefined;
   const scope = run.execution!.kind === 'project-research-batch-v1' ? projectResearchScope(project, state.projects, state.memories, ownerId) : undefined;
@@ -643,9 +667,16 @@ export function controlStudioWorkspaceTask(state: ReviewState, ownerId: string, 
 
 export function appendAutomationRun(runs: readonly AutomationRun[], run: AutomationRun): AutomationRun[] {
   const latest = [run, ...runs];
-  const remaining = Math.max(0, 20 - latest.filter(item => isPendingProjectReview(item) || modelJobClaimed(item)).length);
+  // The rolling history limit must never evict a pending operation or the
+  // only retained copy of a generated image/WAV. Existing admission limits
+  // bound protected entries: 8 local reviews, 8 model claims, 4 images and
+  // 4 speech results globally (media claims share their respective caps).
+  const protectedRun = (item: AutomationRun) => isPendingProjectReview(item) || modelJobClaimed(item) || unarchivedModelMediaFormat(item) !== undefined;
+  // Retain the newly appended ordinary entry even if protected history
+  // already occupies all 20 slots. Rotate only older ordinary history.
+  const remaining = Math.max(protectedRun(run) ? 0 : 1, 20 - latest.filter(protectedRun).length);
   let retained = 0;
-  return latest.filter(item => isPendingProjectReview(item) || modelJobClaimed(item) || retained++ < remaining);
+  return latest.filter(item => protectedRun(item) || retained++ < remaining);
 }
 
 export function prepareProjectReview(
@@ -677,8 +708,11 @@ export function prepareProjectReview(
     run.execution.sharedKnowledge?.projectId === sharedKnowledge?.projectId &&
     run.execution.sharedKnowledge?.version === sharedKnowledge?.version &&
     run.execution.sharedKnowledge?.updatedAt === sharedKnowledge?.updatedAt;
+  // An ambiguous pending or reusable identity must not spawn a new job or
+  // return an acknowledgement for an arbitrary restored copy.
+  if (runs.some(run => sameRequest(run) && uniqueRecord(runs, run.id) !== run)) return undefined;
   const existing = runs.find(run => isPendingProjectReview(run) && sameRequest(run));
-  if (existing) return existing;
+  if (existing) return currentProductionMedia(existing, project) ? existing : undefined;
   if (adaptive && kind === 'scene-sfx-v1') {
     const reusable = runs.find(run => sameRequest(run) && verifiedStudioDelivery(run, project, ownerId));
     if (reusable) return reusable;
@@ -691,7 +725,7 @@ export function prepareProjectReview(
     const reusable = runs.find(run => sameRequest(run) && currentResearchBatchArtifact(run, researchScope));
     if (reusable) return reusable;
   }
-  if (runs.filter(isPendingProjectReview).length >= MAX_PENDING) return undefined;
+  if (runs.some(run => run.id === id) || runs.filter(isPendingProjectReview).length >= MAX_PENDING) return undefined;
   return {
     id,
     goal: `${studioWorkflowLabels[kind]} · ${project.title.slice(0, 120)} · Version ${project.version}`,
@@ -716,20 +750,21 @@ export function prepareProjectReview(
 }
 
 export async function advanceProjectReview(state: ReviewState, now: string): Promise<AutomationRun | undefined> {
-  const run = state.automationRuns.filter(isPendingProjectReview).at(-1);
+  // A scheduler write addresses a run by ID. Leave ambiguous restored entries
+  // untouched and allow unrelated, uniquely identified work to progress.
+  const run = state.automationRuns.filter(item => isPendingProjectReview(item) && uniqueRecord(state.automationRuns, item.id) === item).at(-1);
   if (!run?.execution) return undefined;
   const submitted = run.execution;
   const batch = submitted.kind === 'project-research-batch-v1';
   const singleResearch = submitted.kind === 'project-research-v1';
   const score = submitted.kind === 'studio-score-v1';
   const creativeJob = isCreativeDeliveryKind(submitted.kind);
-  const project = state.projects.find(candidate => candidate.id === submitted.projectId &&
-    candidate.ownerId === submitted.ownerId && candidate.version === submitted.projectVersion &&
-    candidate.updatedAt === submitted.projectUpdatedAt);
+  const source = workspaceProject(state, run, submitted.ownerId);
+  const project = source?.version === submitted.projectVersion && source.updatedAt === submitted.projectUpdatedAt ? source : undefined;
   const grant = submitted.sharedKnowledge;
-  const sharedProject = grant && state.projects.find(candidate => candidate.id === grant.projectId &&
-    candidate.id !== submitted.projectId && candidate.ownerId === submitted.ownerId &&
-    candidate.version === grant.version && candidate.updatedAt === grant.updatedAt);
+  const shared = grant && uniqueRecord(state.projects, grant.projectId);
+  const sharedProject = grant && shared && shared.id !== submitted.projectId && shared.ownerId === submitted.ownerId &&
+    shared.version === grant.version && shared.updatedAt === grant.updatedAt ? shared : undefined;
   const closeWithFailure = (reason: string, failureCode: AutomationStep['failureCode']): AutomationRun => ({
     ...run, status: 'fehler', finishedAt: now,
     steps: run.steps.map(step => batch ? { ...step, status: 'fehler', artifact: undefined, checkpointDigest: undefined,
@@ -763,6 +798,7 @@ export async function advanceProjectReview(state: ReviewState, now: string): Pro
     });
   if (!validSteps) return closeWithFailure('Gespeicherter Prüfablauf ist ungültig.', 'invalid-checkpoint');
   if (!project) return closeWithFailure('Die bestätigte Projektversion ist nicht mehr verfügbar.', 'stale-input');
+  if (!currentProductionMedia(run, project)) return closeWithFailure('Bestätigte Untertitel oder Geräuschquelle haben sich geändert. Neuer ausdrücklicher Auftrag erforderlich.', 'stale-input');
   if (creativeJob ? !currentCreativePlan(run, project) : submitted.creativePlanDigest !== undefined) {
     return closeWithFailure('Kreativquellen geändert oder ungültiger Prüfpunkt.', 'stale-input');
   }

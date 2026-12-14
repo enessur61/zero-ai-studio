@@ -16,9 +16,9 @@ import { isVideoShareAbort, VideoShareOperationGate } from '../lib/videoShareLif
 import { sessionStorageOrUndefined } from '../lib/studioSession.ts';
 import { SubtitleDownloadButton } from './SubtitleDownloadButton.tsx';
 import {
-  clearMontageDraft, defaultMontageDraft, isMontageImage, isMontageSoundtrack, montageSourcesCurrent, restoreMontageDraft, saveMontageDraft,
+  clearMontageDraft, compileProjectMontage, defaultMontageDraft, hasSavedMontageDraft, isMontageImage, isMontageSoundtrack, montageSourcesCurrent, restoreMontageDraft, saveMontageDraft,
   moveMontageShot, renderPreparedMontage, MAX_MONTAGE_SHOTS, MAX_MONTAGE_SECONDS,
-  MONTAGE_CAMERAS, createMontageLocalMedia, montageMedia, type MontageLocalMedia, type MontageDraft, type MontageShot, type PreparedMontage, type MontageOutput,
+  MONTAGE_CAMERAS, createMontageLocalMedia, montageMedia, type MontageLocalMedia, type MontageDraft, type MontageShot, type MontagePlan, type PreparedMontage, type MontageOutput,
 } from '../src/zero/studio/projectMontage.ts';
 
 const field = 'zero-field min-h-[44px] w-full px-3 text-base';
@@ -31,16 +31,17 @@ export function ProjectMontageEditor({ project, disabled, reserveRenderer, resum
   project: StudioProject; disabled: boolean; reserveRenderer: () => (() => void) | undefined;
   resumeRequest?: { projectId: string };
 }) {
-  const [restored] = useState(() => restoreMontageDraft(sessionStorageOrUndefined(), project));
-  const [draft, setDraft] = useState<MontageDraft>(() => restored ?? defaultMontageDraft(project));
-  const [draftSaved, setDraftSaved] = useState(Boolean(restored));
+  const [restoredPlan, setRestoredPlan] = useState<MontagePlan>();
+  const [draft, setDraft] = useState<MontageDraft>(() => defaultMontageDraft(project));
+  const [draftSaved, setDraftSaved] = useState(() => hasSavedMontageDraft(sessionStorageOrUndefined(), project));
+  const [restoring, setRestoring] = useState(draftSaved);
   const panel = useRef<HTMLDetailsElement>(null);
   const [imageId, setImageId] = useState('');
   const [addScore, setAddScore] = useState(false);
   const [scoreMood, setScoreMood] = useState<LocalMusicStyle>('calm');
   const [prepared, setPrepared] = useState<PreparedMontage>();
   const [output, setOutput] = useState<MontageOutput>();
-  const [busy, setBusy] = useState<'prepare' | 'render' | 'transfer' | null>(null);
+  const [busy, setBusy] = useState<'prepare' | 'render' | 'transfer' | 'save' | null>(null);
   const [progress, setProgress] = useState({ pct: 0, label: '' });
   const [problem, setProblem] = useState('');
   const [notice, setNotice] = useState('');
@@ -61,7 +62,8 @@ export function ProjectMontageEditor({ project, disabled, reserveRenderer, resum
   const soundtracks = media.filter(isMontageSoundtrack);
   const availableImages = images.filter(asset => !draft.shots.some(shot => shot.assetId === asset.id));
   const durationSec = draft.shots.reduce((sum, shot) => sum + shot.durationSec, 0);
-  const proofCurrent = prepared && montageSourcesCurrent(project, prepared.plan, localMedia);
+  const restoredSourcesChanged = Boolean(restoredPlan && !montageSourcesCurrent(project, restoredPlan));
+  const proofCurrent = prepared && !restoredSourcesChanged && montageSourcesCurrent(project, prepared.plan, localMedia);
 
   function releaseOutput() {
     shareGate.current.updateCurrent(null, '', '');
@@ -77,8 +79,24 @@ export function ProjectMontageEditor({ project, disabled, reserveRenderer, resum
   }, []);
   useEffect(() => () => reportTask?.(null), [reportTask]);
   useEffect(() => {
-    if (restored) reportTask?.({ state: 'interrupted', label: 'Montageentwurf verfügbar · Quellen prüfen', percent: 0, projectId: project.id });
-  }, [restored, reportTask, project.id]);
+    if (!restoring) return;
+    let active = true;
+    const storage = sessionStorageOrUndefined();
+    const current = () => active && currentProject.current === project;
+    void restoreMontageDraft(storage, project, current).then(saved => {
+      if (!current()) return;
+      setDraftSaved(hasSavedMontageDraft(storage, project));
+      if (saved) { const plan = compileProjectMontage(project, saved); setDraft(saved); setRestoredPlan(plan); }
+      else setProblem('Gesicherte Montage gehört nicht mehr zu den aktuellen Quellen. Die alte Sicherung bleibt erhalten.');
+      setRestoring(false);
+    }).catch(() => {
+      if (current()) { setProblem('Gesicherte Montage konnte nicht geprüft werden.'); setRestoring(false); }
+    });
+    return () => { active = false; };
+  }, [restoring, project]);
+  useEffect(() => {
+    if (restoredPlan && !restoredSourcesChanged) reportTask?.({ state: 'interrupted', label: 'Montageentwurf verfügbar · Quellen prüfen', percent: 0, projectId: project.id });
+  }, [restoredPlan, restoredSourcesChanged, reportTask, project.id]);
   useEffect(() => {
     if (!resumeRequest || !panel.current) return;
     panel.current.open = true;
@@ -92,7 +110,7 @@ export function ProjectMontageEditor({ project, disabled, reserveRenderer, resum
     reportTask?.({ state: 'interrupted', label: 'Montagequellen geändert', percent: 0 });
   }, [prepared, proofCurrent, reportTask]);
   function edit(patch: Partial<MontageDraft>) {
-    if (operation.current) return;
+    if (operation.current || restoring) return;
     releaseOutput(); setOutput(undefined); setPrepared(undefined); setProblem(''); setNotice(''); reportTask?.(null);
     setDraft(previous => ({ ...previous, ...patch }));
   }
@@ -112,7 +130,7 @@ export function ProjectMontageEditor({ project, disabled, reserveRenderer, resum
     } });
   }
   async function acceptLocalMedia(entry: LocalArtifact) {
-    if (disabled || operation.current || !shelf || shelf.read(entry.id, entry.kind) !== entry) return;
+    if (disabled || restoring || operation.current || !shelf || shelf.read(entry.id, entry.kind) !== entry) return;
     if (localMedia.some(item => item.id === `local-fusion:${entry.id}`)) { setNotice('Medium ist bereits im lokalen Schnitt verfügbar.'); return; }
     if (localMedia.length >= MAX_LOCAL_ARTIFACTS || localMedia.reduce((sum, item) => sum + item.bytes, entry.blob.size) > MAX_LOCAL_ARTIFACT_BYTES) {
       setProblem('Lokaler Schnittmedien-Speicher voll. Entferne einzelne lokale Quellen.'); return;
@@ -147,7 +165,7 @@ export function ProjectMontageEditor({ project, disabled, reserveRenderer, resum
     if (imageId === id) setImageId('');
   }
   async function prepare() {
-    if (disabled || (shelf && !shelf.isOpen())) return;
+    if (disabled || restoring || restoredSourcesChanged || (shelf && !shelf.isOpen())) return;
     const lease = owner.current;
     const token = lease.begin();
     if (!token) return;
@@ -176,7 +194,7 @@ export function ProjectMontageEditor({ project, disabled, reserveRenderer, resum
     }
   }
   async function render() {
-    if (disabled || (shelf && !shelf.isOpen()) || !prepared || !montageSourcesCurrent(project, prepared.plan, localMedia)) return;
+    if (disabled || restoredSourcesChanged || (shelf && !shelf.isOpen()) || !prepared || !montageSourcesCurrent(project, prepared.plan, localMedia)) return;
     const lease = owner.current;
     const token = lease.begin();
     if (!token) return;
@@ -214,7 +232,7 @@ export function ProjectMontageEditor({ project, disabled, reserveRenderer, resum
     setNotice('Abbruch angefordert. Unvollständige Ausgaben werden verworfen.');
   }
   async function download(skipNativeShare: boolean) {
-    if (busy || (shelf && !shelf.isOpen()) || !output?.video.blob || !prepared || !montageSourcesCurrent(project, prepared.plan, localMedia)) return;
+    if (busy || restoredSourcesChanged || (shelf && !shelf.isOpen()) || !output?.video.blob || !prepared || !montageSourcesCurrent(project, prepared.plan, localMedia)) return;
     const video = output.video;
     const gate = shareGate.current;
     const handoff = gate.begin(video, project.id, project.id);
@@ -233,19 +251,37 @@ export function ProjectMontageEditor({ project, disabled, reserveRenderer, resum
       if (gate.isMounted) setSharing(false);
     }
   }
-  function saveDraft() {
+  async function saveDraft() {
+    if (disabled || restoring || restoredSourcesChanged || (shelf && !shelf.isOpen())) return;
+    const lease = owner.current;
+    const token = lease.begin();
+    if (!token) return;
+    operation.current = token;
+    const stopWatching = watchStudioBackground(() => token.abort());
+    setBusy('save'); setProblem(''); setNotice('');
+    reportRunning(token, 'Montagequellen für Sicherung prüfen');
     try {
-      if (!saveMontageDraft(sessionStorageOrUndefined(), project, draft)) throw new Error('Montageentwurf konnte in dieser Browsersitzung nicht gespeichert werden.');
-      setDraftSaved(true); setProblem(''); setNotice('Schnitt für diese Browsersitzung gesichert. Quellen und Export werden beim Fortsetzen erneut geprüft.');
+      const current = () => lease.owns(token) && (!shelf || shelf.isOpen()) && currentProject.current === project;
+      if (!await saveMontageDraft(sessionStorageOrUndefined(), project, draft, current)) throw new Error('Montageentwurf konnte in dieser Browsersitzung nicht gespeichert werden.');
+      if (!current()) return;
+      setRestoredPlan(compileProjectMontage(project, draft));
+      setDraftSaved(true); setNotice('Schnitt und Quellidentitäten für diese Browsersitzung gesichert. Decoder und Export werden beim Fortsetzen erneut geprüft.');
       reportTask?.({ state: 'interrupted', label: 'Gesicherter Schnitt verfügbar · Quellen prüfen', percent: 0, projectId: project.id });
-    } catch (error) { setProblem(message(error)); }
+    } catch (error) {
+      if (lease.owns(token)) { setProblem(message(error)); reportTask?.({ state: 'interrupted', label: 'Montagesicherung fehlgeschlagen', percent: 0 }); }
+    } finally {
+      stopWatching();
+      if (operation.current === token) operation.current = undefined;
+      if (lease.finish(token)) { setBusy(null); if (token.signal.aborted) reportTask?.({ state: 'interrupted', label: 'Montagesicherung abgebrochen', percent: 0 }); }
+    }
   }
-  const locked = Boolean(busy) || disabled || sharing;
+  const locked = Boolean(busy) || disabled || sharing || restoring;
   return (
     <details ref={panel} className="zero-surface space-y-3 p-4 sm:p-5">
       <summary className="cursor-pointer text-sm font-semibold text-white">ZERO EDITOR · Lokale Medienmontage</summary>
       <p className="mt-3 text-xs leading-relaxed text-slate-400">Kombiniere gespeicherte Bilder aus IMAGE STUDIO mit WAV aus MUSIC oder AUDIO STUDIO. Reihenfolge, Dauer, Kamerabewegung und Untertitel sind frei wählbar. Der Schnitt wird lokal exportiert. Ein Entwurf aus gespeicherten Projektmedien lässt sich für diese Browsersitzung sichern.</p>
-      {restored && draftSaved && <p role="status" className="text-xs text-slate-300">Schnitt aus der Browsersitzung geladen. Prüfe die Quellen vor dem Export erneut.</p>}
+      {restoring && <p role="status" className="text-xs text-slate-300">Gesicherten Schnitt und Quellen prüfen…</p>}
+      {restoredPlan && !restoredSourcesChanged && draftSaved && <p role="status" className="text-xs text-slate-300">Gesicherter Schnitt verfügbar. Prüfe die Quellen vor dem Export erneut.</p>}
       <p className="text-xs text-slate-400">Projektversion {project.version} · {images.length} eingebettete Bilder · {soundtracks.length} mögliche WAV-Tonspuren · max. 12 Bilder / 60 s / 16 MiB Bilddaten.</p>
       <fieldset disabled={locked} className="min-w-0 space-y-3 disabled:opacity-70">
         <LocalArtifactPicker kind="image" disabled={locked} onSelect={entry => void acceptLocalMedia(entry)} />
@@ -312,16 +348,23 @@ export function ProjectMontageEditor({ project, disabled, reserveRenderer, resum
         </div>
         <label className="block text-sm text-slate-200">Dateiformat<select value={draft.format} onChange={event => edit({ format: event.target.value as MontageDraft['format'] })} className={field}><option value="mp4">MP4 (iPhone)</option><option value="browser">Browserformat (MP4 oder WebM)</option></select></label>
         <label className="flex min-h-[44px] items-center gap-2 text-sm text-slate-200"><input type="checkbox" checked={draft.burnSubtitles} onChange={event => edit({ burnSubtitles: event.target.checked })} />Untertitel einbrennen</label>
-        <button type="button" className={button} disabled={!draft.shots.length} onClick={saveDraft}>Schnitt für diese Sitzung sichern</button>
+        {restoredSourcesChanged && <div className="space-y-2">
+          <p role="alert" className="text-xs text-amber-300">Seit dem Wiederherstellen wurden die gesicherten Montagequellen verändert. Die alte Sicherung bleibt erhalten.</p>
+          <button type="button" className={button} onClick={() => {
+            releaseOutput(); setOutput(undefined); setPrepared(undefined); setRestoredPlan(undefined); setProblem('');
+            setNotice('Aktuelle Quellen ausgewählt. Prüfe den Schnitt vor dem Export erneut.'); reportTask?.(null);
+          }}>Aktuelle Quellen bewusst neu auswählen</button>
+        </div>}
+        <button type="button" className={button} disabled={!draft.shots.length || restoredSourcesChanged} onClick={() => void saveDraft()}>Schnitt für diese Sitzung sichern</button>
         {draftSaved && <button type="button" className={button} onClick={() => {
           if (clearMontageDraft(sessionStorageOrUndefined(), project)) { setDraftSaved(false); setNotice('Gesicherte Kopie entfernt.'); reportTask?.(null); }
           else setProblem('Die gesicherte Kopie konnte nicht entfernt werden.');
         }}>Gesicherten Schnitt entfernen</button>}
-        <button type="button" disabled={!draft.shots.length} className={button} onClick={() => void prepare()}>Schnitt und Quellen prüfen</button>
+        <button type="button" disabled={!draft.shots.length || restoredSourcesChanged} className={button} onClick={() => void prepare()}>Schnitt und Quellen prüfen</button>
         {proofCurrent && <p role="status" className="text-xs text-emerald-300">{prepared.imageCount} Bilder dekodiert · {prepared.plan.durationSec} s bestätigt{prepared.audioDurationSec !== undefined ? ` · ${prepared.audioDurationSec.toFixed(2)} s WAV geprüft` : ' · ohne Ton'}</p>}
         <button type="button" disabled={!proofCurrent} className="zero-action min-h-[46px] w-full rounded-xl bg-blue-700 px-3 text-sm font-medium text-white disabled:opacity-40" onClick={() => void render()}>Montage lokal exportieren</button>
       </fieldset>
-      {busy && <div className="space-y-2"><p role="status" className="text-xs text-sky-300">{busy === 'transfer' ? 'Medium wird lokal übernommen…' : busy === 'prepare' ? progress.label : `${Math.min(99, progress.pct)} % · ${progress.label}`}</p><button className={button} type="button" onClick={cancel}>Abbrechen</button></div>}
+      {busy && <div className="space-y-2"><p role="status" className="text-xs text-sky-300">{busy === 'transfer' ? 'Medium wird lokal übernommen…' : busy === 'save' ? 'Montagequellen werden für die Sicherung geprüft…' : busy === 'prepare' ? progress.label : `${Math.min(99, progress.pct)} % · ${progress.label}`}</p><button className={button} type="button" onClick={cancel}>Abbrechen</button></div>}
       {problem && <p role="alert" className="text-sm text-rose-300">{problem}</p>}
       {notice && <p role="status" className="text-xs text-slate-300">{notice}</p>}
       {output && proofCurrent && !busy && (

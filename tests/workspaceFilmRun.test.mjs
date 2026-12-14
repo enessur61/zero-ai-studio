@@ -76,3 +76,12 @@ test('strict local silent storyboard can resume without external permissions',()
 test('legacy or malformed saved contracts are never silently reconstructed',()=>{for(const project of [{...savedEpisode,ownerId:undefined},{...savedEpisode,directorInput:undefined},{...savedEpisode,directorVoice:undefined},{...savedEpisode,directorMode:undefined},{...savedEpisode,targetDurationSec:1201},{...savedEpisode,directorInput:{...savedEpisode.directorInput,idea:' '}},{...savedEpisode,directorInput:{...savedEpisode.directorInput,sendClipReferences:false}},{...savedEpisode,directorInput:{...savedEpisode.directorInput,roleDialogue:'true'}}]){assert.equal(canResumeWorkspaceFilm(project),false);assert.throws(()=>prepareWorkspaceFilmResume(project,true),/Produktionsvertrag/);}assert.equal(canResumeWorkspaceFilm(undefined),false);});
 test('explicit prior role fallback is preserved without cloud recasting',()=>{const project={...savedEpisode,directorVoice:'piper',directorLocalRoleFallback:true};const p=prepareWorkspaceFilmResume(project,true);assert.equal(p.roleDialogue,false);assert.equal(p.voiceMode,'piper');assert.equal(p.autoVoice,false);});
 test('original explicit CPU-export setting is retained only after fresh consent',()=>{const project={...savedEpisode,directorInput:{...savedEpisode.directorInput,allowOwnServerCpuMp4:true}};assert.throws(()=>prepareWorkspaceFilmResume(project,false),/Medienfreigabe/);assert.equal(prepareWorkspaceFilmResume(project,true).allowOwnServerCpuMp4,true);assert.equal(savedEpisode.directorInput.allowOwnServerCpuMp4,false);});
+
+
+test('Workspace resume cannot change or remove the confirmed scoped lip-sync contract',()=>{
+  const scoped={...savedEpisode,directorInput:{...savedEpisode.directorInput,lipSyncScopeVersion:1}};
+  const confirmed=prepareWorkspaceFilmResume(scoped,true);assert.equal(confirmed.lipSyncScopeVersion,1);
+  assert.doesNotThrow(()=>assertWorkspaceFilmResumeUnchanged(scoped,scoped,confirmed));
+  assert.throws(()=>assertWorkspaceFilmResumeUnchanged(savedEpisode,scoped,confirmed),/Produktionsvertrag wurde geändert/);
+  assert.throws(()=>prepareWorkspaceFilmResume({...scoped,directorInput:{...scoped.directorInput,lipSyncScopeVersion:2}},true),/Produktionsvertrag/);
+});

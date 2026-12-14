@@ -10,18 +10,73 @@ export interface ClipQualityReport {
   height: number;
   meanFrameDifference: number;
   nearStatic: boolean;
+  weakMotion?: 'global' | 'first' | 'last';
+  /** Number of sampled frames with effectively no visible structure. */
+  featurelessFrames?: number;
 }
+
+/** Conservative pixel diagnostic, not face detection or proof of quality.
+ * A dark but textured image (including a silhouette) remains eligible. */
+export function isFeaturelessVisualSample(pixels: Uint8ClampedArray): boolean {
+  if (!pixels.length || pixels.length % 4) throw new Error('Ungültige Bildstichprobe.');
+  const min = [255, 255, 255, 255], max = [0, 0, 0, 0];
+  let visible = false;
+  for (let i = 0; i < pixels.length; i += 4) {
+    const alpha = pixels[i + 3];
+    min[3] = Math.min(min[3], alpha); max[3] = Math.max(max[3], alpha);
+    if (alpha < 16) continue;
+    visible = true;
+    for (let c = 0; c < 3; c++) {
+      min[c] = Math.min(min[c], pixels[i + c]); max[c] = Math.max(max[c], pixels[i + c]);
+    }
+  }
+  return !visible || max.every((value, channel) => value - min[channel] <= 4);
+}
+
+type MotionReview = Pick<ClipQualityReport, 'meanFrameDifference' | 'nearStatic' | 'weakMotion' | 'featurelessFrames'>;
+function reviewClipSamples(frames: readonly Uint8ClampedArray[]): MotionReview {
+  const motion = inspectClipSamples(frames);
+  const featurelessFrames = frames.filter(isFeaturelessVisualSample).length;
+  return { ...motion, ...(featurelessFrames > 0 && { featurelessFrames }) };
+}
+
+/** Report uncertainty without treating a deliberate fade or still shot as a
+ * failed clip, or authorizing a replacement provider job. */
+export function clipVisualReviewWarning(motion?: MotionReview): string | undefined {
+  if (!motion) return 'Bewegungsstichprobe nicht verfügbar. Bewegung und Mimik sind nicht bestätigt.';
+  if (motion.featurelessFrames) return `${motion.featurelessFrames}/3 Bildproben sind nahezu strukturlos. Bitte Bildinhalt, Bewegung und Mimik prüfen; absichtliche Blenden sind möglich.`;
+  if (motion.nearStatic || motion.weakMotion) return 'Mindestens ein Bildpaar zeigt nach Farbausgleich kaum Veränderung. Bewegung und Mimik sind nicht bestätigt; eine absichtlich ruhige Einstellung ist möglich.';
+}
+
 
 /** RGB difference across three small decoded samples. A heuristic, not proof
  * of natural motion, facial identity, or lip sync. Intentional stillness is valid. */
-export function inspectClipSamples(frames: readonly Uint8ClampedArray[]): { meanFrameDifference: number; nearStatic: boolean } {
+export function inspectClipSamples(frames: readonly Uint8ClampedArray[]): Pick<ClipQualityReport, 'meanFrameDifference' | 'nearStatic' | 'weakMotion'> {
   if (frames.length !== 3 || !frames[0].length || frames[0].length % 4 || frames.some(frame => frame.length !== frames[0].length)) throw new Error('Ungültige Frame-Stichprobe.');
+  // Remove uniform RGB offsets separately for each interval so a colour
+  // flash cannot hide an unchanged shot. Reuse the same decoded samples.
+  const pixels = frames[0].length / 4;
+  const weak: boolean[] = [];
   let sum = 0;
   for (let frame = 1; frame < frames.length; frame++) {
-    for (let i = 0; i < frames[0].length; i++) if (i % 4 !== 3) sum += Math.abs(frames[frame][i] - frames[frame - 1][i]);
+    const current = frames[frame], previous = frames[frame - 1];
+    const shift = [0, 0, 0];
+    for (let i = 0; i < current.length; i++) {
+      if (i % 4 === 3) continue;
+      const delta = current[i] - previous[i];
+      shift[i % 4] += delta;
+      sum += Math.abs(delta);
+    }
+    let residual = 0;
+    for (let i = 0; i < current.length; i++) {
+      if (i % 4 !== 3) residual += Math.abs(current[i] - previous[i] - shift[i % 4] / pixels);
+    }
+    weak.push(residual / (pixels * 3 * 255) < 0.006);
   }
-  const meanFrameDifference = sum / (2 * frames[0].length / 4 * 3 * 255);
-  return { meanFrameDifference, nearStatic: meanFrameDifference < 0.006 };
+  const meanFrameDifference = sum / (2 * pixels * 3 * 255);
+  const nearStatic = meanFrameDifference < 0.006;
+  const weakMotion = weak[0] ? weak[1] ? 'global' : 'first' : weak[1] ? 'last' : undefined;
+  return { meanFrameDifference, nearStatic, ...(!nearStatic && weakMotion && { weakMotion }) };
 }
 
 /** Sample decoded frames within the used interval without retaining the video. */
@@ -34,6 +89,7 @@ export async function inspectVideoFrames(
   expected?: ClipByteIdentity,
 ): Promise<Pick<ClipQualityReport, 'duration' | 'width' | 'height'>> {
   signal?.throwIfAborted();
+  if (untilSec !== Infinity && (!Number.isFinite(untilSec) || untilSec <= 0)) throw new RangeError('Ungültige Schnittdauer.');
   const source = await acquireProjectVideoDecodeSource(url, signal, undefined, expected);
   const deadline = AbortSignal.timeout(15000);
   const active = signal ? AbortSignal.any([signal, deadline]) : deadline;
@@ -83,7 +139,7 @@ export async function inspectVideoFrames(
   }
 }
 
-export async function inspectGeneratedClip(blob: Blob, signal?: AbortSignal, createVideo?: () => HTMLVideoElement, createCanvas = () => document.createElement('canvas')): Promise<ClipQualityReport> {
+export async function inspectGeneratedClip(blob: Blob, signal?: AbortSignal, createVideo?: () => HTMLVideoElement, createCanvas = () => document.createElement('canvas'), cutDurationSec = Infinity): Promise<ClipQualityReport> {
   signal?.throwIfAborted();
   const canvas = createCanvas();
   canvas.width = canvas.height = 48;
@@ -92,11 +148,11 @@ export async function inspectGeneratedClip(blob: Blob, signal?: AbortSignal, cre
     const ctx = canvas.getContext('2d');
     if (!ctx) throw new Error('KI-Clip: Frameprüfung nicht verfügbar.');
     const frames: Uint8ClampedArray[] = [];
-    const metrics = await inspectVideoFrames(url, signal, createVideo, undefined, video => {
+    const metrics = await inspectVideoFrames(url, signal, createVideo, cutDurationSec, video => {
       ctx.drawImage(video, 0, 0, 48, 48);
       frames.push(ctx.getImageData(0, 0, 48, 48).data);
     });
-    return { ...metrics, ...inspectClipSamples(frames) };
+    return { ...metrics, ...reviewClipSamples(frames) };
   } finally {
     canvas.width = canvas.height = 0;
     URL.revokeObjectURL(url);
@@ -110,7 +166,7 @@ export async function inspectArchivedClipQuality(
   url: string, cutDurationSec: number, signal?: AbortSignal,
   createVideo?: () => HTMLVideoElement, createCanvas = () => document.createElement('canvas'),
   expected?: ClipByteIdentity,
-): Promise<Pick<ClipQualityReport, 'duration' | 'width' | 'height'> & { motion?: Pick<ClipQualityReport, 'meanFrameDifference' | 'nearStatic'> }> {
+): Promise<Pick<ClipQualityReport, 'duration' | 'width' | 'height'> & { motion?: MotionReview }> {
   signal?.throwIfAborted();
   if (!Number.isFinite(cutDurationSec) || cutDurationSec <= 0) throw new RangeError('Ungültige Schnittdauer.');
   let canvas: HTMLCanvasElement | undefined;
@@ -131,7 +187,7 @@ export async function inspectArchivedClipQuality(
     }, expected);
     signal?.throwIfAborted();
     if (ctx) {
-      try { return { ...metrics, motion: inspectClipSamples(frames) }; }
+      try { return { ...metrics, motion: reviewClipSamples(frames) }; }
       catch { /* diagnostic samples were unavailable */ }
     }
     return metrics;

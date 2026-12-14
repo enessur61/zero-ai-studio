@@ -36,3 +36,33 @@ assert.ok(report.dramaturgyInsights.some((insight) => ['emotion','motivation','c
 assert.ok(report.conflicts.some((item)=>item.code==='STORY_CANON_DIVERGENCE' && item.characterId==='c2'));
 assert.equal(buildStorySupervisorReport(state,'missing',[],characters),null);
 console.log('Story Supervisor tests passed: cross-episode ordering, character arcs, reveal timeline and canon divergence.');
+
+import { test } from 'node:test';
+test('unlinked projects cannot contribute scene dialogue to the series report', () => {
+  const isolated = emptyContinuityState();
+  isolated.series.push({...state.series[0],projectIds:['ep1']});
+  isolated.events.push({...state.events[0],title:'Neutrale Szene',description:''});
+  const ownScene = {...scene('scene-1',['c1']),narrationText:'Elias öffnet die Tür.',dialogueText:''};
+  const unrelated = {...ownScene,narrationText:'Er hat Angst und will fliehen.'};
+  const result = buildStorySupervisorReport(isolated,'series',[
+    project('ep1','Episode 1','2026-01-01T00:00:00Z',[ownScene]),
+    project('unlinked','Unrelated','2026-01-02T00:00:00Z',[unrelated]),
+  ],characters)!;
+  assert.equal(result.episodeCount,1);
+  assert.deepEqual(result.characterArcs[0]?.episodeTitles,['Episode 1']);
+  assert.equal(result.dramaturgyInsights.length,0);
+});
+
+test('ambiguous scene in linked episodes retains history without borrowing dialogue', () => {
+  const isolated = emptyContinuityState();
+  isolated.series.push({...state.series[0],projectIds:['ep1','ep2']});
+  isolated.events.push({...state.events[0],title:'Neutrale Szene',description:''});
+  const result = buildStorySupervisorReport(isolated,'series',[
+    project('ep1','Episode 1','2026-01-01T00:00:00Z',[scene('scene-1',['c1'])]),
+    project('ep2','Episode 2','2026-01-02T00:00:00Z',[scene('scene-1',['c1'])]),
+  ],characters)!;
+  assert.equal(result.episodeCount,2);
+  assert.deepEqual(result.characterArcs[0]?.episodeTitles,[]);
+  assert.equal(result.dramaturgyInsights.length,0);
+  assert.ok(result.dataWarnings.some(message=>message.includes('mehrdeutig')));
+});

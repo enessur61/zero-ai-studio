@@ -18,7 +18,7 @@ function directorRoleReceipt(asset: RoleTake): RoleReceipt | undefined {
 function receiptIdentity(receipt: RoleReceipt): string {
   const scope = receipt.manualScope as {sceneId?: unknown; turnIndex?: unknown; previousAssetId?: unknown} | null | undefined;
   return JSON.stringify([receipt.kind, receipt.runId, receipt.projectId, receipt.projectVersion, receipt.projectUpdatedAt, receipt.sha256,
-    scope === undefined ? undefined : scope === null ? null : [scope.sceneId, scope.turnIndex, scope.previousAssetId]]);
+    scope === undefined ? 'automatic' : scope === null ? 'invalid' : [scope.sceneId, scope.turnIndex, scope.previousAssetId]]);
 }
 export function qwenVoiceForRole(asset: RoleTake, speakerId: string): 'Vivian' | 'Ryan' | undefined {
   const match = asset.voiceLabel?.match(/^Qwen:(Vivian|Ryan):([\w-]{1,100})(?::([\w-]{1,40}))?$/u);

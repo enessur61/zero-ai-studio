@@ -42,7 +42,7 @@ test('archived clip reviewer uses the authored cut and a single decoder pass', a
 test('static archives produce a diagnostic rather than a regeneration instruction', async () => {
   const f = fixture('static');
   const report = await inspectArchivedClipQuality('/archive/still', 8, undefined, f.createVideo, f.createCanvas);
-  assert.deepEqual(report.motion, { meanFrameDifference: 0, nearStatic: true });
+  assert.deepEqual(report.motion, { meanFrameDifference: 0, nearStatic: true, featurelessFrames: 3 });
   assert.equal(f.loads(), 1);
 });
 

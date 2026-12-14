@@ -2,6 +2,7 @@ import type { CharacterProfile, StudioProject } from '../src/types/zero.ts';
 import type { ContinuityState, SemanticContinuityConflict } from '../src/types/continuity.ts';
 import { detectSemanticContinuityConflicts } from './filmDirection.ts';
 import { eventKnowledgeConflicts } from './continuity.ts';
+import { uniqueContinuitySeries } from './continuityOwnership.ts';
 
 export interface StorySupervisorEpisode {
   projectId: string;
@@ -55,11 +56,13 @@ export function buildStorySupervisorReport(
   projects: StudioProject[],
   characters: CharacterProfile[],
 ): StorySupervisorReport | null {
-  const series = state.series.find((item) => item.id === seriesId && !item.archivedAt);
-  if (!series) return null;
+  const series = uniqueContinuitySeries(state.series, seriesId);
+  if (!series || series.archivedAt) return null;
   const versions = state.sceneVersions.filter((item) => item.seriesId === seriesId);
   const linkedIds = new Set([...series.projectIds, ...versions.map((item) => item.projectId)]);
-  const episodes = projects.filter((project) => linkedIds.has(project.id))
+  const linkedProjects = projects.filter(project => linkedIds.has(project.id) &&
+    (!series.ownerId || project.ownerId === series.ownerId) && projects.filter(item => item.id === project.id).length === 1);
+  const episodes = linkedProjects
     .sort((a, b) => Date.parse(a.createdAt || '') - Date.parse(b.createdAt || ''))
     .map((project) => {
       const scenes = Array.isArray(project.scenes) ? project.scenes : [];
@@ -72,9 +75,17 @@ export function buildStorySupervisorReport(
       };
     });
   const episodeById = new Map(episodes.map((episode) => [episode.projectId, episode]));
+  const sceneCandidates = new Map<string, Set<string>>();
+  const addScene = (sceneId: string, projectId: string) => {
+    const candidates = sceneCandidates.get(sceneId) ?? new Set<string>();
+    candidates.add(projectId);
+    sceneCandidates.set(sceneId, candidates);
+  };
+  for (const project of linkedProjects) for (const scene of Array.isArray(project.scenes) ? project.scenes : []) addScene(scene.id, project.id);
+  // Retain historical snapshots, but never let them silently choose between projects.
+  for (const version of versions) if (episodeById.has(version.projectId)) addScene(version.sceneId, version.projectId);
   const sceneProject = new Map<string, string>();
-  for (const project of projects) for (const scene of Array.isArray(project.scenes) ? project.scenes : []) sceneProject.set(scene.id, project.id);
-  for (const version of versions) sceneProject.set(version.sceneId, version.projectId);
+  for (const [sceneId, candidates] of sceneCandidates) if (candidates.size === 1) sceneProject.set(sceneId, [...candidates][0]);
 
   const events = state.events.filter((event) => event.seriesId === seriesId).sort(byTime);
   const knowledge = state.knowledge.filter((item) => item.seriesId === seriesId)
@@ -85,7 +96,7 @@ export function buildStorySupervisorReport(
   for (const fact of knowledge) { characterIds.add(fact.characterId); if (fact.subjectCharacterId) characterIds.add(fact.subjectCharacterId); }
   for (const episode of episodes) for (const id of episode.characterIds) characterIds.add(id);
 
-  const projectById = new Map(projects.map((project) => [project.id, project]));
+  const projectById = new Map(linkedProjects.map((project) => [project.id, project]));
   const emotionLexicon = [
     { label: 'Angst / Anspannung', words: ['angst', 'fürcht', 'zitter', 'panik', 'bedroh', 'nervös'] },
     { label: 'Wut / Aggression', words: ['wut', 'zorn', 'hass', 'schreit', 'rasend', 'aggress'] },
@@ -109,7 +120,8 @@ export function buildStorySupervisorReport(
       const projectId = event.sceneId ? sceneProject.get(event.sceneId) : undefined;
       const episode = projectId ? episodeById.get(projectId) : undefined;
       const project = projectId ? projectById.get(projectId) : undefined;
-      const scene = project?.scenes?.find((item) => item.id === event.sceneId);
+      const scenes = project?.scenes?.filter(item => item.id === event.sceneId) ?? [];
+      const scene = scenes.length === 1 ? scenes[0] : undefined;
       const evidenceText = normalizedCanon([event.title, event.description, scene?.narrationText, scene?.dialogueText, scene?.subtitleText].filter(Boolean).join(' '));
       if (!evidenceText) continue;
       for (const signal of emotionLexicon) {
@@ -193,6 +205,9 @@ export function buildStorySupervisorReport(
     }
   }
   const dataWarnings = eventKnowledgeConflicts(events, knowledge).map((item) => item.message);
+  for (const [sceneId, candidates] of sceneCandidates) if (candidates.size > 1) {
+    dataWarnings.push(`Szenenzuordnung ${sceneId} ist mehrdeutig; kein Projekttext als Beleg verwendet.`);
+  }
   const sceneCount = episodes.reduce((total, episode) => total + episode.sceneCount, 0);
   return {
     generatedAt: new Date().toISOString(), episodeCount: episodes.length, sceneCount,

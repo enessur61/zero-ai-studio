@@ -50,6 +50,17 @@ export async function audioFileDataUrl(blob: Blob, signal?: AbortSignal): Promis
 
 /** Rank only channels with a usable changing signal. Capped energy prevents
  * isolated outliers from winning over sustained speech. PCM was validated first. */
+// A DC-biased microphone channel can otherwise outscore a clean quiet
+// performance and turn the entire pause into apparent speech. Keep source
+// buffers immutable and leave small offsets untouched.
+export function centerCastChannel(samples: Float32Array<ArrayBuffer>): Float32Array<ArrayBuffer> {
+  let total = 0;
+  for (const sample of samples) total += sample;
+  const offset = total / samples.length;
+  if (Math.abs(offset) < 0.01) return samples;
+  return samples.map(sample => sample - offset);
+}
+
 function speechEnergy(samples: Float32Array, sampleRate: number): number {
   let energy = 0, active = 0, high = -Infinity, low = Infinity;
   for (const sample of samples) {
@@ -83,6 +94,9 @@ export async function renderFilmCast(
   roleContext?: {projectId:string;sceneId:string},
 ) {
   signal?.throwIfAborted();
+  if (!Number.isInteger(context.sampleRate) || context.sampleRate < 8000 || context.sampleRate > 192000) {
+    throw new Error('Ungültiger Rollen-Sampletakt.');
+  }
   if (!Array.isArray(turns) || !turns.length || turns.length > 12 || Array.from(turns).some(turn => !turn ||
     typeof turn.speakerId !== 'string' || !/^[\w-]{1,100}$/u.test(turn.speakerId) || typeof turn.text !== 'string' || !turn.text.trim() ||
     (turn.performance !== undefined && !isNarratorDirection(turn.performance)))) throw new Error('Ungültige Sprecherrollen.');
@@ -113,14 +127,18 @@ export async function renderFilmCast(
     if (!prepared) {
       const audio = await decode(url, signal);
       signal?.throwIfAborted();
-      if (audio.sampleRate !== context.sampleRate || audio.duration > 90 || !hasUsableVoiceSignal(audio)) {
+      if (audio.sampleRate !== context.sampleRate || !Number.isSafeInteger(audio.length) || audio.length < 1 ||
+          !Number.isFinite(audio.duration) || audio.duration <= 0 || Math.abs(audio.duration * audio.sampleRate - audio.length) > 0.5) {
+        throw new Error(`Ungültiger Rollen-Sampletakt für ${speakerLabel(turn.speakerId)}.`);
+      }
+      if (audio.duration > 90 || !hasUsableVoiceSignal(audio)) {
         throw new Error(`Ungültige oder stumme Aufnahme für ${speakerLabel(turn.speakerId)}.`);
       }
       inspectVoiceBuffer(audio);
       let best: ReturnType<AudioBuffer['getChannelData']> | undefined;
       let bestEnergy = -1;
       for (let channel = 0; channel < audio.numberOfChannels; channel++) {
-        const samples = audio.getChannelData(channel);
+        const samples = centerCastChannel(audio.getChannelData(channel));
         const energy = speechEnergy(samples, audio.sampleRate);
         if (energy > bestEnergy) { best = samples; bestEnergy = energy; }
       }
@@ -161,7 +179,15 @@ export async function renderFilmCast(
   }
   signal?.throwIfAborted();
   const output = context.createBuffer(1, length, context.sampleRate);
+  if (output.sampleRate !== context.sampleRate || output.length !== length || output.numberOfChannels !== 1) {
+    throw new Error('Rollenmix: Ausgabe-Sampletakt stimmt nicht überein.');
+  }
   const samples = output.getChannelData(0);
+  if (!(samples instanceof Float32Array) || samples.length !== length || clips.some(clip => clip.buffer === samples.buffer)) {
+    throw new Error('Rollenmix: ungültiger Ausgabepuffer.');
+  }
+  // Preserve the clock's digital silence, even if a host supplies reused PCM.
+  samples.fill(0);
   const spans = castMixSpans(turns, clips.map(clip=>clip.length), gaps);
   const trims=balanceRoles?castRoleTrims(turns,levels,peakGains,directions):undefined;
   for (const [index, clip] of clips.entries()) {

@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { generateZeroGpuVideo } from '../lib/zeroGpuVideo.ts';
 import { buildAudioDrivenSceneWav } from '../lib/audioDrivenScene.ts';
 import { assertShortPcmWav, generateMissingSceneClips, sceneCharacterSeed, zeroGpuContract, type ZeroGpuModel } from '../lib/zeroGpuContracts.ts';
-import { zeroGpuQuotaRequirement } from '../lib/zeroGpuQuotaPolicy.ts';
+import { ZERO_GPU_FREE_BASE_SECONDS, zeroGpuQuotaRequirement } from '../lib/zeroGpuQuotaPolicy.ts';
 const file = new Uint8Array(1024); file.set([0,0,0,32,102,116,121,112]);
 const image = new Blob(['image fixture'], {type:'image/jpeg'});
 function wav(seconds: number, audible = false) {
@@ -45,7 +45,7 @@ function mock(model: ZeroGpuModel, expected: unknown[], options: { mismatch?: bo
       assert.equal(new URL(path,'http://localhost').searchParams.get('model'),model);
       const requiredGpuSeconds = zeroGpuQuotaRequirement(model);
       assert.ok(requiredGpuSeconds !== undefined);
-      return Response.json({status:'available',model,requiredGpuSeconds,remainingGpuSeconds:3600,
+      return Response.json({status:'available',model,requiredGpuSeconds,remainingGpuSeconds:ZERO_GPU_FREE_BASE_SECONDS,
         accountType:'free',overquotaUsed:0,resetAt:null,reason:'available'});
     }
     if (path === '/api/zero-gpu/provider') {

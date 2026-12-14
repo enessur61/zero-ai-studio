@@ -6,6 +6,7 @@ import { requireClipByteIdentity, sameClipByteIdentity } from './projectVideoDec
 import { generateZeroGpuVideo, resumeDirectorZeroGpuVideo, type ZeroGpuVideoInput } from './zeroGpuVideo.ts';
 import type { ImportedSceneClip } from './sceneClipImport.ts';
 import type { StudioProject } from '../src/types/zero.ts';
+import { reviewDirectorReferenceForDispatch } from './directorClipReference.ts';
 
 type ProjectRevision = Pick<StudioProject,'id'|'ownerId'|'version'|'updatedAt'|'scenes'>;
 type Archive = ImportedSceneClip & {productionSignature?:string};
@@ -77,10 +78,13 @@ export async function executeStudioSceneVideo<R>(project:ProjectRevision,sceneId
   archive:(blob:Blob,signature:string)=>Promise<Archive>;
   confirm:(scope:DirectorClipScope)=>Promise<void>;
   fetcher?:typeof fetch;
+  /** Native decoder port; production uses the shared bounded local review. */
+  reviewReference?: typeof reviewDirectorReferenceForDispatch;
   /** Automatic batches may recover an existing exact job, not create another take of an archived scene. */
   missingOnly?:boolean;
   hasLocal?: (projectId:string,sceneId:string)=>Promise<boolean>;
 },signal?:AbortSignal,storage?:StoragePort):Promise<{asset:Archive;review:R;reused:boolean}> {
+  input=Object.freeze({...input});
   const scene=project.scenes.filter(s=>s.id===sceneId);
   if(!project.ownerId||scene.length!==1||!input.model||!Number.isFinite(scene[0].durationSec)||scene[0].durationSec<=0||
     (input.image&&input.image.size>5*1024*1024)||(input.audio&&input.audio.size>8*1024*1024))throw new Error('Video-Studio-Auftragsdaten ungültig.');
@@ -120,6 +124,20 @@ export async function executeStudioSceneVideo<R>(project:ProjectRevision,sceneId
       if (local !== false) throw new Error('Szene hat einen lokalen Archivclip oder unbestätigten Archivstatus. Keine Neuerzeugung.');
     }
     if(pending&&(!pending.serverBacked||jobs.length!==1||!pending.eventId))throw new Error('Vorheriger Videoauftrag nicht eindeutig bestätigt. Keine Neuerzeugung.');
+    // Exact archive/event recovery above is independent of new decoder gates.
+    if (!pending && input.image) {
+      await (ports.reviewReference ?? reviewDirectorReferenceForDispatch)({image:input.image,
+        allowFeatureless:!scene[0].characterIds?.length && model !== 'sadtalker' && model !== 'ltx25audio'}, signal);
+      signal?.throwIfAborted();
+      const fresh=await ports.readState(); signal?.throwIfAborted();
+      assertClipArchiveRevision(project,fresh.projectRevision); assertClipArchiveRevision(project,fresh.archiveRevision);
+      if (!Array.isArray(fresh.assets) || readDurableDirectorClips(fresh.jobs).some(job=>job.sceneId===sceneId) ||
+          fresh.assets.some(asset=>asset.id===id || (ports.missingOnly && asset.sceneId===sceneId)) || journal.read()) {
+        throw new Error('Videoauftrags- oder Archivstatus während der Referenzprüfung verändert. Kein neuer KI-Auftrag gestartet.');
+      }
+      if (ports.missingOnly && await ports.hasLocal!(project.id,sceneId)!==false) throw new Error('Lokaler Archivstatus während der Referenzprüfung verändert. Kein neuer KI-Auftrag gestartet.');
+      signal?.throwIfAborted();
+    }
     const checkpoint={begin:(endpoint:string)=>journal.begin(signature,model,endpoint,'video-studio'),accepted:(eventId:string)=>journal.accepted(signature,eventId),result:(path:string)=>journal.result(signature,path),rejected:()=>journal.clear(signature)};
     const blob=pending?await resumeDirectorZeroGpuVideo(pending,signal,ports.fetcher,checkpoint,scope):await generateZeroGpuVideo(input,signal,ports.fetcher,checkpoint,scope);
     signal?.throwIfAborted();

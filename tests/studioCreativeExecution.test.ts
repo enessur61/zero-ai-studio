@@ -128,3 +128,30 @@ test('scene working copies retain role performance and reject changed or invalid
   const invalid=structuredClone(withRole); invalid.scenes[0].speechTurns![0].speakerId='';
   assert.equal(prepareProjectReview([],invalid,'owner','other',now,'studio-text-v1',undefined,'JSON: 2'),undefined);
 });
+
+test('ambiguous project identity cannot publish, resume or advance local studio work', async () => {
+  const run = start();
+  const task = listStudioWorkspaceTasks(state(run),'owner')[0];
+  for (const collision of [structuredClone(project), { ...project, ownerId:'foreign' }]) {
+    const ambiguous = { ...state(run), projects:[project, collision] };
+    assert.deepEqual(listStudioWorkspaceTasks(ambiguous,'owner'), []);
+    assert.equal(controlStudioWorkspaceTask(ambiguous,'owner',run.id,task.revision,'resume','unused',now), undefined);
+    const failed = await advanceProjectReview(ambiguous,now);
+    assert.equal(failed?.status,'fehler');
+    assert.ok(failed?.steps.every(step => step.artifact === undefined));
+  }
+});
+test('duplicate run identities cannot be controlled or replayed and do not overwrite unrelated work', async () => {
+  const run = start();
+  const task = listStudioWorkspaceTasks(state(run),'owner')[0];
+  for (const collision of [structuredClone(run), { ...run, execution:{ ...run.execution!, ownerId:'foreign' } }]) {
+    const ambiguous = { ...state(run), automationRuns:[run,collision] };
+    assert.deepEqual(listStudioWorkspaceTasks(ambiguous,'owner'), []);
+    assert.equal(controlStudioWorkspaceTask(ambiguous,'owner',run.id,task.revision,'cancel','unused',now), undefined);
+    assert.equal(await advanceProjectReview(ambiguous,now), undefined);
+    assert.equal(prepareProjectReview(ambiguous.automationRuns,project,'owner','other',now,'studio-text-v1',undefined,command), undefined);
+    const other = { ...start(), id:'unique' };
+    const advanced = await advanceProjectReview({ ...ambiguous, automationRuns:[other,run,collision] },now);
+    assert.equal(advanced?.id,other.id);
+  }
+});

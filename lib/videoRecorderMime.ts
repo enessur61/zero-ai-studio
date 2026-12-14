@@ -1,3 +1,19 @@
+const AVC_HINT = /^(?:avc[13](?:\.[0-9a-f]{6})?|h264)$/;
+const AAC_HINT = /^(?:mp4a(?:\.40(?:\.2)?)?|aac)$/;
+function codecParameters(mime: string): string[][] {
+  return Array.from(mime.toLowerCase().matchAll(/(?:^|;)\s*codecs\s*=\s*(?:"([^"]*)"|([^;]*))/g), match =>
+    (match[1] ?? match[2]).split(',').map(codec => codec.trim()).filter(Boolean));
+}
+
+/** A constructor hint is not a byte-level codec proof. Missing hints keep
+ * the local AAC repair option available when the browser has a decoder. */
+export function hasExplicitAacHint(mimeType: string): boolean {
+  if (mimeType.split(';', 1)[0].trim().toLowerCase() !== 'video/mp4') return false;
+  const params = codecParameters(mimeType);
+  return params.length === 1 && params[0].filter(codec => AAC_HINT.test(codec)).length === 1 &&
+    getRecordingMimeError(mimeType, true) === null;
+}
+
 /** MIME hints can reject known incompatibilities early, but never prove MP4 bytes valid. */
 export function getRecordingMimeError(mimeType: string, requireMp4: boolean, allowOpusAudio = false): string | null {
   const mime = mimeType.trim().toLowerCase();
@@ -7,12 +23,16 @@ export function getRecordingMimeError(mimeType: string, requireMp4: boolean, all
     return 'Dieser Browser stellt keinen MP4-Export bereit. Bitte ZERO in Safari öffnen.';
   }
   if (container !== 'video/mp4') return null;
-  const match = /(?:^|;)\s*codecs\s*=\s*(?:"([^"]*)"|([^;]*))/i.exec(mime);
-  if (!match) return null;
-  const codecs = (match[1] ?? match[2]).split(',').map(codec => codec.trim()).filter(Boolean);
+  const params = codecParameters(mime);
+  if (!params.length) return null;
+  const codecs = params[0];
+  if (params.length !== 1 || codecs.filter(codec => AVC_HINT.test(codec)).length > 1 ||
+      codecs.filter(codec => AAC_HINT.test(codec) || codec === 'opus').length > 1) {
+    return 'Der Browser meldet mehrdeutige MP4-Codecs. ZERO benötigt genau einen H.264-Videocodec und höchstens einen Audiocodec.';
+  }
   // The byte-level validator accepts only AVC sample entries and AAC-LC.
   // Incomplete/omitted hints stay undecided until the final MP4 validation.
-  const unsupported = codecs.find(codec => !(allowOpusAudio && codec === 'opus') && !/^(?:avc[13](?:\.[0-9a-f]{6})?|h264|mp4a(?:\.40(?:\.2)?)?|aac)$/.test(codec));
+  const unsupported = codecs.find(codec => !(allowOpusAudio && codec === 'opus') && !AVC_HINT.test(codec) && !AAC_HINT.test(codec));
   return unsupported
     ? `Der Browser meldet den MP4-Codec „${unsupported.slice(0, 80)}“. ZERO benötigt H.264 (AVC) und bei Ton AAC-LC. Bitte ZERO in einem kompatiblen Safari-Browser öffnen.`
     : null;

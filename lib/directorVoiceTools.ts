@@ -65,6 +65,19 @@ export function audioDrivenSceneFormat(input: Pick<AudioBuffer, 'sampleRate' | '
   return { rate, channels, length };
 }
 
+/** Native decoders may resample; metadata must still describe the entire
+ * actual PCM buffer. Validate before preparing or allocating a reference. */
+export function assertAudioDrivenPcmClock(input: AudioBuffer): void {
+  const { sampleRate, length, numberOfChannels, duration } = input;
+  if (!Number.isInteger(sampleRate) || sampleRate < 8000 || sampleRate > 48000 ||
+      !Number.isSafeInteger(length) || length < 1 || !Number.isFinite(duration) || duration <= 0 ||
+      Math.abs(duration * sampleRate - length) > 0.5 ||
+      !Number.isInteger(numberOfChannels) || numberOfChannels < 1 || numberOfChannels > 2 ||
+      Array.from({ length: numberOfChannels }, (_, i) => input.getChannelData(i)).some(pcm => pcm.length !== length)) {
+    throw new Error('LTX Audio: ungültiger PCM-Sampletakt.');
+  }
+}
+
 type RoleMixScene = SceneSpeech & { audioDataUrl?: string; title: string; voiceover?: {
   modelId: string; sourceText: string; castSignature?: string; castTimeline?: unknown;
 } };
@@ -87,15 +100,29 @@ export async function reviewVerifiedRoleMix(scene: RoleMixScene, decoded: AudioB
   signal?.throwIfAborted();
   if (!clock || !Number.isInteger(decoded.sampleRate) || decoded.sampleRate > 192000 ||
       !Number.isSafeInteger(decoded.length) || decoded.length < 1 ||
-      Math.abs(decoded.length / decoded.sampleRate - decoded.duration) > 1 / decoded.sampleRate) {
+      Math.abs(decoded.length / decoded.sampleRate - decoded.duration) > 1 / decoded.sampleRate ||
+      (decoded.sampleRate === clock.sampleRate && decoded.length !== clock.totalSamples)) {
     throw new Error(`Rollenzeitdaten für „${scene.title}“ nicht bestätigt.`);
   }
   const pcm = decoded.getChannelData(0);
   if (pcm.length !== decoded.length) throw new Error('Ungültiger Rollen-Audiopuffer.');
   const ratio = decoded.sampleRate / clock.sampleRate;
+  // Canonical role mixes are written with digital silence between turns. At
+  // the exact source rate, contradicting signal cannot establish role timing.
+  // Resampled boundaries may ring, so only check finite PCM there.
+  let previousEnd = 0;
+  const reviewGap = (from: number, to: number) => {
+    for (let i = from; i < to; i++) {
+      if ((i & 65535) === 0) signal?.throwIfAborted();
+      const sample = pcm[i];
+      if (!Number.isFinite(sample)) throw new Error('Rollenaufnahme enthält ungültige PCM-Werte.');
+      if (ratio === 1 && Math.abs(sample) > 0.001) throw new Error(`„${scene.title}“: Rollenpause enthält unerwartetes Audiosignal. Keine automatische Neuerzeugung.`);
+    }
+  };
   for (const [index, span] of clock.spans.entries()) {
     signal?.throwIfAborted();
     const start = Math.ceil(span.startSample * ratio), end = Math.min(pcm.length, Math.floor(span.endSample * ratio));
+    reviewGap(previousEnd, Math.min(start, pcm.length));
     let active = 0, min = Infinity, max = -Infinity;
     for (let i = start; i < end; i++) {
       if ((i & 65535) === 0) signal?.throwIfAborted();
@@ -104,10 +131,12 @@ export async function reviewVerifiedRoleMix(scene: RoleMixScene, decoded: AudioB
       if (Math.abs(sample) < 0.001) continue;
       active++; min = Math.min(min, sample); max = Math.max(max, sample);
     }
+    previousEnd = end;
     if (active < Math.ceil(decoded.sampleRate * 0.02) || max - min < 0.002) {
       throw new Error(`„${scene.title}“: Rollenaufnahme ${index + 1} (${span.speakerId}) enthält kein bestätigtes Sprachsignal. Keine automatische Neuerzeugung.`);
     }
   }
+  reviewGap(previousEnd, pcm.length);
   signal?.throwIfAborted();
   return clock;
 }
@@ -138,6 +167,7 @@ export async function reviewDirectorVoiceTimeline<T extends RoleMixScene>(
     const duration = audioClipDuration(scene);
     if (duration !== undefined) {
       audioDrivenSceneFormat(decoded, frame.durationSec, duration);
+      assertAudioDrivenPcmClock(decoded);
       await reviewAudioDriven?.(scene, decoded, frame.durationSec, duration, signal);
     }
     const clock = await reviewVerifiedRoleMix(scene, decoded, signal);

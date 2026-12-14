@@ -291,3 +291,19 @@ assert.equal(
   'cloudflare-whisper-large-v3-turbo',
   'a live-tested Cloudflare Whisper model uses the provider-side shared Neuron allocation',
 );
+
+// Catalog identity must be resolved before eligibility filtering, regardless of record order.
+import { test } from 'node:test';
+test('AUTO rejects ambiguous model IDs instead of choosing their apparently free copy', () => {
+  const free = makeModel('gemini-3.8-flash');
+  const conflict = { ...free, requiresPaidKey: true };
+  for (const pair of [[free, conflict], [conflict, free], [free, { ...free, category: 'Bildgenerierung' as const }]]) {
+    assert.equal(chooseZeroChatModel(pair, budget, undefined, now), null);
+    assert.equal(chooseZeroChatModel([...pair, makeModel('gemini-3.6-flash')], budget, free.id, now)?.modelId, 'gemini-3.6-flash');
+  }
+  for (const candidate of [verifiedFluxImage, localVideo, ttsModel]) {
+    const task = candidate.id === verifiedFluxImage.id ? 'image' : candidate.id === localVideo.id ? 'video' : 'text-to-speech';
+    const currentBudget = task === 'text-to-speech' ? ttsBudget : budget;
+    assert.equal(chooseZeroMediaModel([candidate, { ...candidate, enabled: false }], currentBudget, task, [candidate.id], now), null);
+  }
+});

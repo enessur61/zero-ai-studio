@@ -380,3 +380,34 @@ test('a positive status cannot override a contradictory billing or authorization
     }))),message);
   }
 });
+
+test('verified free shortfall reports exact capacity and reset at both preflight and final refusal', async () => {
+  const { serializeZeroGpuProxyError } = await import('../server/zeroGpuQuota.ts');
+  const { ZERO_GPU_QUOTA_SHORTFALL_HEADER } = await import('../lib/zeroGpuQuotaPolicy.ts');
+  const blocked = allowedQuota('ltx23',{ status:'blocked',reason:'insufficient_quota',remainingGpuSeconds:42 });
+  const detailed = e=>e instanceof ZeroGpuProductionPausedError && e.reason==='quota' && /42 GPU-Sekunden verfügbar, mindestens 75 benötigt/.test(e.message) && /Gemeldeter Rücksetzzeitpunkt/.test(e.message);
+  await assert.rejects(checkServerZeroGpuQuota('ltx23',provider,signal(),async()=>Response.json(blocked)), e=>detailed(e)&&!e.submissionRejected);
+  let observations=0,submissions=0;
+  const proxy=zeroGpuServerFetcher('ltx23',async(url,init)=>{
+    try { return await proxyZeroGpuProviderRequest(JSON.parse(init.body),async target=>{
+      if(String(target).endsWith('/quota')){observations++;return Response.json(quotaPayload({current:42}));}
+      submissions++;return Response.json({event_id:'never'});
+    },{HF_TOKEN:'synthetic-token',ZERO_GPU_FREE_USE_MODELS:'ltx23'}); }
+    catch(e){ const failure=serializeZeroGpuProxyError(e); assert.equal(JSON.parse(failure.headers[ZERO_GPU_QUOTA_SHORTFALL_HEADER]).remainingGpuSeconds,42);return Response.json(failure.body,{status:failure.status,headers:failure.headers}); }
+  });
+  await assert.rejects(zeroGpuRequest(signal(),proxy,provider)(contract.origin+'/gradio_api/call/generate_video',{method:'POST',headers:{'content-type':'application/json'},body:'{}'}),e=>detailed(e)&&e.submissionRejected);
+  assert.equal(observations,1);assert.equal(submissions,0);
+});
+test('malformed shortfalls never change refusal authority; inconsistent available snapshots stay blocked', async()=>{
+  const { ZERO_GPU_PRE_SUBMISSION_REJECTION_HEADER:marker, ZERO_GPU_QUOTA_SHORTFALL_HEADER:detail }=await import('../lib/zeroGpuQuotaPolicy.ts');
+  const target=contract.origin+'/gradio_api/call/generate_video';
+  for(const payload of ['broken',JSON.stringify({model:'qwen3tts',requiredGpuSeconds:60,remainingGpuSeconds:42,resetAt:null}),JSON.stringify({model:'ltx23',requiredGpuSeconds:75,remainingGpuSeconds:75,resetAt:null})]){
+    const proxy=zeroGpuServerFetcher('ltx23',async()=>new Response(null,{status:403,headers:{[marker]:'quota',[detail]:payload}}));
+    await assert.rejects(zeroGpuRequest(signal(),proxy,provider)(target,{method:'POST',body:'{}'}),e=>e instanceof ZeroGpuProductionPausedError&&e.submissionRejected&&!e.message.includes('GPU-Sekunden verfügbar'));
+  }
+  for(const overrides of [{remainingGpuSeconds:301},{reason:'insufficient_quota'}]) await assert.rejects(checkServerZeroGpuQuota('ltx23',provider,signal(),async()=>Response.json(allowedQuota('ltx23',overrides))),/nicht verifizierbar/);
+  const shortfall={...allowedQuota(),status:'blocked',reason:'insufficient_quota',remainingGpuSeconds:42,resetAt:null};
+  await assert.rejects(checkServerZeroGpuQuota('ltx23',provider,signal(),async()=>Response.json(shortfall)),/Rücksetzzeitpunkt nicht bestätigt/);
+  await assert.rejects(checkServerZeroGpuQuota('ltx23',provider,signal(),async()=>Response.json({...shortfall,remainingGpuSeconds:74.999})),/74,99 GPU-Sekunden verfügbar/);
+  await assert.rejects(checkServerZeroGpuQuota('ltx23',provider,signal(),async()=>Response.json({...shortfall,accountType:'pro-or-team'})),e=>e instanceof ZeroGpuProductionPausedError&&!e.message.includes('GPU-Sekunden verfügbar'));
+});

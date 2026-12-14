@@ -171,7 +171,7 @@ function evaluateCloudPolicy(
   }
   const testedAt = typeof model.lastTestedAt === 'string' ? Date.parse(model.lastTestedAt) : Number.NaN;
   const age = now.getTime() - testedAt;
-  if (!Number.isFinite(age) || age < 0 || age > MAX_TEST_AGE_MS) {
+  if (!Number.isFinite(testedAt) || !Number.isFinite(age) || age < 0 || age > MAX_TEST_AGE_MS) {
     return { managed: true, eligible: false, reason: 'Der erfolgreiche Live-Test fehlt, liegt in der Zukunft oder ist älter als 24 Stunden.' };
   }
   if (!hasValidSharedCostGates(env)) {

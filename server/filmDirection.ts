@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { CharacterKnowledge, ContinuityEvent, ContinuityState, ContinuitySeries, SceneVersion, SemanticContinuityConflict } from '../src/types/continuity.ts';
 import type { CharacterProfile, FilmScene, StudioProject } from '../src/types/zero.ts';
 import { createSceneVersion, eventKnowledgeConflicts } from './continuity.ts';
+import { uniqueContinuitySeries } from './continuityOwnership.ts';
 import { compareSeriesEpisodes, readSeriesEpisodeNumber, type SeriesEpisodeNumber } from '../src/zero/memory/seriesEpisode.ts';
 
 const CAMERA_MOVEMENTS: readonly FilmScene['cameraMovement'][] = ['Statisch', 'Langsamer Zoom-In', 'Sanfter Zoom-Out', 'Schwenk Links', 'Schwenk Rechts', 'Vertikaler Tilt'];
@@ -14,8 +15,11 @@ export function resolveFilmCameraMovement(value: unknown, sceneIndex: number, st
 }
 const normalized = (value: string) => value.normalize('NFKC').toLocaleLowerCase('de-DE').replace(/[’‘]/g, "'").replace(/\s+/g, ' ').trim();
 function eventText(event: ContinuityEvent): string { return normalized([event.title, event.description].filter(Boolean).join(' ')); }
-function versionProjectId(state: ContinuityState, sceneId: string): string | undefined {
-  return state.sceneVersions.filter((v) => v.sceneId === sceneId).sort((a, b) => b.version - a.version)[0]?.projectId;
+function versionProjectId(state: ContinuityState, seriesId: string, sceneId: string): string | undefined {
+  const series = uniqueContinuitySeries(state.series, seriesId);
+  const candidates = new Set(state.sceneVersions.filter(v => v.seriesId === seriesId && v.sceneId === sceneId).map(v => v.projectId));
+  const projectId = candidates.size === 1 ? [...candidates][0] : undefined;
+  return projectId && series?.projectIds.includes(projectId) ? projectId : undefined;
 }
 function namesLabel(id: string, characters: CharacterProfile[]): string {
   return characters.find((item) => item.id === id)?.name ?? id;
@@ -40,7 +44,7 @@ export function detectSemanticContinuityConflicts(state: ContinuityState, series
         message: `${characterName} erscheint in „${scene.title}“, obwohl die Figur laut Zeitachse bereits in „${death.title}“ gestorben ist.`,
         suggestion: `Entferne ${characterName} aus dieser Szene und aus den Figuren- und Bild-/Videoprompts. Falls es bewusst eine Rückblende ist, kennzeichne die Szene ausdrücklich als Rückblende und setze ihre Ereigniszeit vor den Tod.`,
         eventId: scene.id, sourceEventId: death.id, sceneId: scene.sceneId,
-        projectId: scene.sceneId ? versionProjectId(state, scene.sceneId) : undefined, characterId,
+        projectId: scene.sceneId ? versionProjectId(state, seriesId, scene.sceneId) : undefined, characterId,
       });
     }
   }
@@ -64,7 +68,7 @@ export function detectSemanticContinuityConflicts(state: ContinuityState, series
           ? `Entferne den Namen bzw. die Identitätsenthüllung „${reveal.canonicalValue}“ aus Erzählung, Dialog, Untertiteln und visuellen Prompts. Nutze bis zum Enthüllungszeitpunkt nur die bekannte Tarnidentität.`
           : `Entferne oder verschleiere „${reveal.canonicalValue}“ in Erzählung, Dialog, Untertiteln und visuellen Prompts. Die Information darf erst ab „${reveal.title}“ eindeutig werden.`,
         eventId: scene.id, sourceEventId: reveal.id, sceneId: scene.sceneId,
-        projectId: scene.sceneId ? versionProjectId(state, scene.sceneId) : undefined, characterId: subjectId,
+        projectId: scene.sceneId ? versionProjectId(state, seriesId, scene.sceneId) : undefined, characterId: subjectId,
       });
     }
     for (const fact of knowledge.filter((item) => item.subjectCharacterId === subjectId && item.factType === (isIdentity ? 'identity' : 'secret'))) {
@@ -160,8 +164,8 @@ export function createDirectorEpisodeReservations() {
 }
 
 export function buildContinuityDirectorContext(state: ContinuityState, seriesId: string, characterIds: string[] = [], characters: CharacterProfile[] = []): ContinuityDirectorContext | null {
-  const series = state.series.find((item) => item.id === seriesId && !item.archivedAt);
-  if (!series) return null;
+  const series = uniqueContinuitySeries(state.series, seriesId);
+  if (!series || series.archivedAt) return null;
   const events = state.events.filter((item) => item.seriesId === seriesId);
   const allKnowledge = state.knowledge.filter((item) => item.seriesId === seriesId);
   const knowledge = allKnowledge.filter((item) => characterIds.length === 0 || characterIds.includes(item.characterId));

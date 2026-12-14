@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { inspectMp4Tracks } from '../lib/mp4Tracks.ts';
+import { test } from 'node:test';
+import { ensureRecordedMp4Aac, inspectMp4Tracks } from '../lib/mp4Tracks.ts';
 const concat=(...parts:Uint8Array[])=>{const out=new Uint8Array(parts.reduce((n,p)=>n+p.length,0));let o=0;for(const p of parts){out.set(p,o);o+=p.length;}return out;};
 const u32=(n:number)=>{const a=new Uint8Array(4);new DataView(a.buffer).setUint32(0,n);return a;};
 const box=(type:string,payload:Uint8Array)=>{const a=new Uint8Array(8+payload.length);new DataView(a.buffer).setUint32(0,a.length);a.set([...type].map(c=>c.charCodeAt(0)),4);a.set(payload,8);return a;};
@@ -24,13 +25,14 @@ const sampleEntryPayload=(kind:'vide'|'soun',dataReferenceIndex=1)=>{
  return concat(entry,aacEsds());
 };
 const stsd=(kind:'vide'|'soun')=>full('stsd',concat(u32(1),box(kind==='soun'?'mp4a':'avc1',sampleEntryPayload(kind))));
+const opusStsd=()=>full('stsd',concat(u32(1),box('Opus',concat(sampleEntryPayload('soun').slice(0,28),box('dOps',new Uint8Array([0,2,1,56,0,0,187,128,0,0,0]))))));
 
 const stsz=(sizes:number[])=>full('stsz',concat(u32(0),u32(sizes.length),...sizes.map(u32)));
 const stz2=(sizes:number[])=>{const packed=new Uint8Array(Math.ceil(sizes.length/2));sizes.forEach((s,i)=>packed[Math.floor(i/2)]|=(i%2===0?s<<4:s));return full('stz2',concat(new Uint8Array([0,0,0,4]),u32(sizes.length),packed));};
 const stco=(offset:number)=>full('stco',concat(u32(1),u32(offset)));
 const stsc=(descriptionIndex=1)=>full('stsc',concat(u32(1),u32(1),u32(1),u32(descriptionIndex)));
-function classicTrack(kind:'vide'|'soun',id:number,offset:number,sizes:number[],compact=false,descriptionIndex=1){
- const table=concat(stsd(kind),compact?stz2(sizes):stsz(sizes),stco(offset),stsc(descriptionIndex));
+function classicTrack(kind:'vide'|'soun',id:number,offset:number,sizes:number[],compact=false,descriptionIndex=1,opus=false){
+ const table=concat(opus?opusStsd():stsd(kind),compact?stz2(sizes):stsz(sizes),stco(offset),stsc(descriptionIndex));
  return box('trak',concat(tkhd(id),box('mdia',concat(hdlr(kind),box('minf',box('stbl',table))))));
 }
 function classicFixture(audioSizes=[4],compact=false,audioDescriptionIndex=1){
@@ -450,3 +452,100 @@ await assert.rejects(inspectMp4Tracks(new Blob([unknownFragmentTrack])),/unbekan
   Object.defineProperty(tooLarge, 'size', { configurable: true, value: 220 * 1024 * 1024 + 1 });
   await assert.rejects(inspectMp4Tracks(tooLarge), /220-MiB/);
 }
+
+
+// A valid sample range for each declared track, but an ambiguous output.
+function duplicateVideoFixture(opus=false) {
+  const ftyp = box('ftyp', new Uint8Array(16));
+  const makeMoov = (start: number) => box('moov', concat(
+    classicTrack('vide', 1, start, [4]),
+    classicTrack('vide', 2, start + 4, [4]),
+    classicTrack('soun', 3, start + 8, [4], false, 1, opus),
+  ));
+  const moov = makeMoov(ftyp.length + makeMoov(0).length + 8);
+  return new Blob([ftyp, moov, box('mdat', new Uint8Array(12))]);
+}
+function duplicateTrackHeaderFixture() {
+  const ftyp = box('ftyp', new Uint8Array(16));
+  const makeMoov = (start: number) => box('moov', box('trak', concat(
+    tkhd(1), tkhd(2), box('mdia', concat(hdlr('vide'), box('minf', box('stbl', concat(
+      stsd('vide'), stsz([4]), stco(start), stsc(),
+    ))))),
+  )));
+  const moov = makeMoov(ftyp.length + makeMoov(0).length + 8);
+  return new Blob([ftyp, moov, box('mdat', new Uint8Array(4))]);
+}
+test('MP4 track inspection rejects multiple separately mapped video tracks', async () => {
+  await assert.rejects(inspectMp4Tracks(duplicateVideoFixture()), /Videospur|Videotrack/);
+});
+test('MP4 track inspection rejects competing track identities before audio repair', async () => {
+  await assert.rejects(inspectMp4Tracks(duplicateTrackHeaderFixture()), /tkhd/);
+});
+
+
+function classicOpusFixture(withVideo=true) {
+  const ftyp = box('ftyp', new Uint8Array(16));
+  const makeMoov = (start: number) => box('moov', concat(
+    ...(withVideo ? [classicTrack('vide', 1, start, [4])] : []),
+    classicTrack('soun', 2, start + (withVideo ? 4 : 0), [4], false, 1, true),
+  ));
+  const moov = makeMoov(ftyp.length + makeMoov(0).length + 8);
+  return new Blob([ftyp, moov, box('mdat', new Uint8Array(withVideo ? 8 : 4))]);
+}
+
+test('native AAC is preserved as the original Blob without loading a converter', async () => {
+  const source = classicFixture();
+  const result = await ensureRecordedMp4Aac(source, new AbortController().signal, async () => {
+    throw Error('native AAC must never enter the converter');
+  });
+  assert.equal(result.blob, source);
+  assert.deepEqual(result.tracks, await inspectMp4Tracks(source));
+});
+test('an explicit Opus entry dispatches conversion once and checks its returned AAC metadata', async () => {
+  // A complete temporary Opus sample layout; payload bytes here are
+  // metadata-test placeholders, not actual audio decoding evidence.
+  const source = classicOpusFixture();
+  await assert.rejects(inspectMp4Tracks(source), /AAC-LC/);
+  const output = classicFixture();
+  const signal = new AbortController().signal;
+  let conversions = 0;
+  const result = await ensureRecordedMp4Aac(source, signal, async (input, receivedSignal) => {
+    assert.equal(input, source); assert.equal(receivedSignal, signal);
+    conversions++; return output;
+  });
+  assert.equal(conversions, 1);
+  assert.equal(result.blob, output);
+  assert.ok(result.tracks.hasAudioSamples && result.tracks.hasVideoSamples);
+  await assert.rejects(ensureRecordedMp4Aac(source, signal, async () => source), /AAC-LC/);
+  await assert.rejects(ensureRecordedMp4Aac(source, signal, async () => classicFixture([])), /vollständige/);
+});
+test('damaged AAC or ambiguous source tracks never dispatch Opus repair', async () => {
+  let conversions = 0;
+  const brokenOpus = new Uint8Array(await classicOpusFixture().arrayBuffer());
+  brokenOpus[findFourcc(brokenOpus, 'dOps') + 5] = 1; // disagrees with stereo sample entry
+  const badSources = [new Blob([brokenOpus]), withDecoderConfig(0x40, 0x10), classicFixture([]),
+    replaceFourcc(validClassicBytes, 'mp4a', 'alac'), duplicateTrackHeaderFixture(), duplicateVideoFixture(),
+    duplicateVideoFixture(true), classicOpusFixture(false),
+    replaceFourcc(validClassicBytes, 'mp4a', 'Opus'),
+    replaceFourcc(new Uint8Array(await classicOpusFixture().arrayBuffer()), 'dOps', 'free')];
+  for (const source of badSources) {
+    await assert.rejects(ensureRecordedMp4Aac(source, new AbortController().signal, async () => {
+      conversions++; return classicFixture();
+    }));
+  }
+  assert.equal(conversions, 0);
+});
+test('cancelled audio repair never dispatches or releases a late converted file', async () => {
+  const source = classicOpusFixture();
+  const preCancelled = new AbortController(); preCancelled.abort();
+  let conversions = 0;
+  await assert.rejects(ensureRecordedMp4Aac(source, preCancelled.signal, async () => {
+    conversions++; return classicFixture();
+  }), { name: 'AbortError' });
+  assert.equal(conversions, 0);
+  const running = new AbortController();
+  await assert.rejects(ensureRecordedMp4Aac(source, running.signal, async () => {
+    conversions++; running.abort(); return classicFixture();
+  }), { name: 'AbortError' });
+  assert.equal(conversions, 1);
+});

@@ -1,3 +1,5 @@
+import { awaitProviderResponse, discardProviderResponse, readProviderChunk } from '../src/zero/core/providerStream.ts';
+
 const BLOCK = 1024 * 1024;
 type ArtifactCache = Pick<Cache, 'match' | 'put' | 'delete'>;
 export type DownloadProgress = (received: number, total: number) => void;
@@ -92,30 +94,36 @@ export async function downloadPinnedArtifact(url: string, size: number, sha256: 
   }
   progress?.(received, size);
   if (received < size) {
-    const request = (offset: number) => fetcher(url, { credentials: 'omit', signal, ...(offset ? { headers: { Range: `bytes=${offset}-` } } : {}) });
+    const request = (offset: number) => awaitProviderResponse(() => fetcher(url, { credentials: 'omit', signal, ...(offset ? { headers: { Range: `bytes=${offset}-` } } : {}) }), signal);
     let response = await request(received);
     if (received && response.status === 200) {
-      // A server ignoring Range has already returned a full body.
+      // A server ignoring Range has already returned a full body. Keep the
+      // previously saved parts until replaced by complete blocks or a verified
+      // whole artifact; an interrupted restart must not discard progress.
       received = 0;
-      await removeParts();
-    } else if (received && (response.status !== 206 || response.headers.get('content-range') !== `bytes ${received}-${size - 1}/${size}`)) {
-      // A missing/unexposed Content-Range cannot establish the resumed offset.
-      await response.body?.cancel().catch(() => undefined);
-      if (response.status === 429 || response.status === 402) throw new Error(`Modell-Download abgelehnt (HTTP ${response.status}).`);
+    } else if (received && (response.status === 416 || (response.status === 206 && response.headers.get('content-range') !== `bytes ${received}-${size - 1}/${size}`))) {
+      // Only a range-specific incompatibility permits the existing single
+      // full-body attempt. Authorization, quota and server errors do not.
+      discardProviderResponse(response);
       received = 0;
-      await removeParts();
       response = await request(0);
     }
-    signal.throwIfAborted();
-    if ((received ? response.status !== 206 : response.status !== 200) || !response.body) throw new Error(`Modell-Download fehlgeschlagen (HTTP ${response.status}).`);
+    if (signal.aborted) { discardProviderResponse(response); signal.throwIfAborted(); }
+    if ((received ? response.status !== 206 : response.status !== 200) || !response.body) {
+      discardProviderResponse(response);
+      throw new Error(`Modell-Download fehlgeschlagen (HTTP ${response.status}).`);
+    }
     const length = response.headers.get('content-length');
-    if (length !== null && Number(length) > size - received) { await response.body.cancel().catch(() => undefined); throw new Error('Modell-Download überschreitet die erwartete Größe.'); }
+    if (length !== null && Number(length) > size - received) {
+      discardProviderResponse(response);
+      throw new Error('Modell-Download überschreitet die erwartete Größe.');
+    }
     const reader = response.body.getReader();
     let saved = received;
     try {
       while (true) {
         signal.throwIfAborted();
-        const { value, done } = await reader.read();
+        const { value, done } = await readProviderChunk(reader, signal);
         signal.throwIfAborted();
         if (done) break;
         if (received + value.byteLength > size) throw new Error('Modell-Download überschreitet die erwartete Größe.');
@@ -125,6 +133,7 @@ export async function downloadPinnedArtifact(url: string, size: number, sha256: 
           const end = Math.min(size, saved + BLOCK);
           await cache?.put(key(Math.floor(saved / BLOCK)), new Response(bytes.slice(saved, end))).catch(() => undefined);
           saved = end;
+          signal.throwIfAborted();
         }
         progress?.(received, size);
       }

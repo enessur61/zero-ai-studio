@@ -4,6 +4,7 @@ import type { CharacterProfile } from '../types/zero.ts';
 import { awaitProviderResponse, discardProviderResponse, readProviderMedia } from '../src/zero/core/providerStream.ts';
 import { awaitVideoRead } from './videoValidation.ts';
 import { productionMediaDigest } from './productionSignature.ts';
+import { isFeaturelessVisualSample } from './clipQuality.ts';
 
 type DirectorReferenceScene = ContinuityScene & { durationSec: number; imageUrl?: string };
 const embeddedImage = /^data:image\/(?:jpeg|png|webp);base64,/i;
@@ -70,6 +71,8 @@ export type DirectorClipReference = {
   /** Keep exact historical input available, but never start a fresh job. */
   identityConflict?: true;
   reviewedCastCut?: true;
+  /** Original bounded ensemble portraits, only for the fresh dispatch review. */
+  referenceSources?: readonly Blob[];
 };
 
 /** Only an explicitly required single-speaker cut may borrow a reviewed
@@ -94,6 +97,51 @@ export async function prepareDirectorSpeechCutReference(
  * before a new provider submission. No historical input is re-signed. */
 export function assertDirectorReferenceDispatch(reference: {identityConflict?: true}): void {
   if (reference.identityConflict) throw new Error('Verschiedenen Figuren sind identische Porträtbytes zugeordnet. Bitte eindeutige Referenzen zuordnen. Kein neuer KI-Auftrag gestartet.');
+}
+
+/** New requests only: decode the exact reference bytes locally and reject an
+ * empty, malformed or nearly uniform image before provider upload. A montage
+ * of portraits must not hide a blank cell. Never run this during exact recovery.
+ * These bounded samples cannot confirm a person's identity. */
+export async function reviewDirectorReferenceForDispatch(
+  reference: { image?: Blob; referenceSources?: readonly Blob[]; identityConflict?: true; allowFeatureless?: boolean }, signal?: AbortSignal,
+  createBitmap: (image: Blob) => Promise<ImageBitmap> = image => globalThis.createImageBitmap(image),
+  createCanvas: () => HTMLCanvasElement = () => document.createElement('canvas'),
+): Promise<void> {
+  signal?.throwIfAborted();
+  assertDirectorReferenceDispatch(reference);
+  if (!reference.image) return;
+  const images = [...new Set([...(reference.referenceSources ?? []), reference.image])];
+  if (images.length > MAX_ENSEMBLE_REFERENCES + 1) throw new Error('Zu viele Bildreferenzen. Kein neuer KI-Auftrag gestartet.');
+  const deadline = AbortSignal.timeout(REFERENCE_TIMEOUT_MS);
+  const active = signal ? AbortSignal.any([signal, deadline]) : deadline;
+  let canvas: HTMLCanvasElement | undefined;
+  try {
+    for (const image of images) {
+      active.throwIfAborted();
+      if (!(image instanceof Blob) || !['image/jpeg', 'image/png', 'image/webp'].includes(image.type) || image.size <= 0 || image.size > REFERENCE_MAX_BYTES) throw new Error(invalidReference);
+      const bitmap = await awaitVideoRead(() => createBitmap(image), active, value => value.close());
+      try {
+        active.throwIfAborted();
+        if (!Number.isInteger(bitmap.width) || !Number.isInteger(bitmap.height) || bitmap.width <= 0 || bitmap.height <= 0) throw new Error(invalidReference);
+        canvas ??= createCanvas();
+        canvas.width = canvas.height = 48;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) throw new Error('Bildreferenzprüfung nicht verfügbar.');
+        ctx.drawImage(bitmap, 0, 0, 48, 48);
+        const pixels = ctx.getImageData(0, 0, 48, 48).data;
+        const hasVisiblePixel = pixels.some((value, index) => index % 4 === 3 && value >= 16);
+        if (pixels.length !== 48 * 48 * 4 || !hasVisiblePixel || (!reference.allowFeatureless && isFeaturelessVisualSample(pixels))) throw new Error('Bildreferenz ist leer oder nahezu strukturlos. Bitte eine verwendbare Referenz auswählen.');
+      } finally { bitmap.close(); }
+    }
+    active.throwIfAborted();
+  } catch (error) {
+    signal?.throwIfAborted();
+    const detail = error instanceof Error ? error.message : 'unbekannter Decoderfehler';
+    throw new Error(`Bildreferenz nicht bestätigt: ${detail} Kein neuer KI-Auftrag gestartet.`, { cause: error });
+  } finally {
+    if (canvas) { canvas.width = canvas.height = 0; }
+  }
 }
 
 /** Before ensemble references, a multi-actor cut without an explicit image
@@ -287,6 +335,7 @@ export async function prepareDirectorClipReference(
     return {
       image, continuesShot: false, warning: [warning, incompleteCastWarning, identityConflict ? 'Verschiedenen Figuren sind identische Porträtbytes zugeordnet; Figurenidentität ist unbestätigt.' : undefined].filter(Boolean).join(' ') || undefined,
       ...(identityConflict && { identityConflict: true as const }),
+      ...(!selected && references.length > 1 && { referenceSources: Object.freeze([...references]) }),
       ...(selectedPortraits.length > 0 && {
         referenceCharacterNames: selectedPortraits.map((item, index) => {
           return item.name || `Figur ${index + 1}`;

@@ -41,7 +41,7 @@ const fetchImpl = async (input, init = {}) => {
     return new Response(JSON.stringify({ online: false, status: 'OFFLINE' }), { status: 200, headers: { 'content-type': 'application/json' } });
   }
   if (url === soundtrackUrl) return new Response(soundtrack, { status: 200, headers: { 'content-type': 'audio/wav' } });
-  return { ok: true, arrayBuffer: async () => new ArrayBuffer(8) };
+  return new Response(new Uint8Array(8), { status: 200, headers: { 'content-type': 'audio/mpeg' } });
 };
 const harness = await createVideoCompositorHarness({ suppliedWindow: window, fetchImpl });
 harness.supportsMp4 = true;

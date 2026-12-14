@@ -1,5 +1,5 @@
 import { canDispatchCloudModel, type ActivationEnvironment } from './modelActivationPolicy.ts';
-import { hasLocalRuntimeEvidence } from '../src/zero/core/modelEligibility.ts';
+import { hasLocalRuntimeEvidence, uniqueModelDefinitions } from '../src/zero/core/modelEligibility.ts';
 import { rankZeroTextCandidates, type ZeroTextTask } from '../lib/intelligentModelRouter.ts';
 import type { BudgetGuardState, ModelCategory, ModelDefinition } from '../src/types/zero.ts';
 
@@ -32,7 +32,7 @@ export function chooseZeroChatModel(
   task?: ZeroTextTask,
   env: ActivationEnvironment = process.env,
 ): ZeroRouteDecision | null {
-  const eligible = models.filter((model) => {
+  const eligible = uniqueModelDefinitions(models).filter((model) => {
     if (!ROUTABLE_MODEL_SET.has(model.id)) return false;
     if (model.category !== 'Text & Reasoning') return false;
     return canDispatchCloudModel(model, budget, now, env);
@@ -107,7 +107,7 @@ export function chooseZeroMediaModel(
   env: ActivationEnvironment = process.env,
 ): ZeroRouteDecision | null {
   const spec = MEDIA_TASKS[task];
-  const eligible = models.filter((model) => {
+  const eligible = uniqueModelDefinitions(models).filter((model) => {
     if (model.category !== spec.category) return false;
     if (spec.localModelIds.includes(model.id)) {
       // Client runtime evidence is not a server adapter test or cloud authorization.

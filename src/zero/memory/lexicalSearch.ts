@@ -2,7 +2,7 @@ import type { MemoryEntry } from '../../types/zero.ts';
 
 /** Local lexical matching; no embeddings, network calls, or provider inference. */
 function normalizeSearchText(value: string): string {
-  return value.toLowerCase()
+  return value.normalize('NFC').toLowerCase()
     .replace(/\u00e4/gu, 'ae').replace(/\u00f6/gu, 'oe')
     .replace(/\u00fc/gu, 'ue').replace(/\u00df/gu, 'ss')
     .normalize('NFKD').replace(/\p{M}/gu, '');
@@ -95,7 +95,7 @@ export function knowledgeTopicConflicts(entries: readonly MemoryEntry[]): Set<st
  * change string length (e.g. 'Ü' -> 'ue'), so offsets from a normalized
  * string must never be used to slice the unmodified source. */
 function firstRelevantContentOffset(content: string, terms: readonly string[]): number | undefined {
-  for (const token of content.matchAll(/[\p{L}\p{N}]+(?:\+\+|#)?/gu)) {
+  for (const token of content.matchAll(/[\p{L}\p{N}][\p{L}\p{N}\p{M}]*(?:\+\+|#)?/gu)) {
     const normalizedWord = searchWords(token[0])[0];
     if (normalizedWord && terms.some(term => wordMatchQuality([normalizedWord], term) > 0)) {
       return token.index;
@@ -136,7 +136,10 @@ function selectKnowledgeMatches(entries: readonly MemoryEntry[], query: string, 
 
 const oneLine = (value: string, limit: number) => value.replace(/\s+/gu, ' ').trim().slice(0, limit);
 function knowledgeExcerpt(entry: MemoryEntry, query: string): string {
-  const content = oneLine(entry.content, 4096);
+  // Search the same complete note as the ranking. The persisted project
+  // corpus admits up to 6000 characters per note; only the displayed window
+  // is bounded. Truncating before matching can cite an unrelated excerpt.
+  const content = entry.content.replace(/\s+/gu, ' ').trim();
   const hit = firstRelevantContentOffset(content, searchTerms(query));
   const start = hit === undefined ? 0 : Math.max(0, hit - 48);
   return (start ? '…' : '') + content.slice(start, start + 220) + (content.length > start + 220 ? '…' : '');

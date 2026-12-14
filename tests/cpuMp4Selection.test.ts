@@ -80,7 +80,7 @@ test('throwing AVC/Opus probe preserves generic Safari MP4 fallback', async () =
     return mime === 'video/mp4';
   };
   const choice = await chooseProductionRecorder(candidates, probe, construct, true, true, true, false, ready);
-  assert.equal(choice.conversion, 'none');
+  assert.equal(choice.conversion, 'opus-aac', 'generic hint defers the actual AAC/Opus decision to the bytes');
   assert.equal(choice.mimeType, 'video/mp4');
 });
 test('CPU conversion rejects recorder reporting a non-WebM container', async () => {
@@ -182,4 +182,27 @@ test('CPU conversion accepts exact bytes but rejects truncated responses and inv
     globalThis.fetch = (async () => new Response(new Uint8Array([1, 2, 3, 4]), { headers: { 'Content-Type': 'video/mp4', 'Content-Length': '4e0' } })) as typeof fetch;
     await assert.rejects(convertRecordedWebmOnOwnServer(webmInput, 80, true, signal), /MP4-Antwort/);
   } finally { globalThis.fetch = originalFetch; }
+});
+
+test('generic MP4 recorder that discloses AVC/Opus can use the existing local AAC path', async () => {
+  const selected = await chooseProductionRecorder(candidates, only('video/mp4'),
+    () => ({ mimeType: 'video/mp4;codecs=avc1,opus' }), true, true, true, false, ready);
+  assert.equal(selected.conversion, 'opus-aac');
+  for (const [hasAudio, decoder] of [[true, false], [false, true]]) {
+    await assert.rejects(chooseProductionRecorder(candidates, only('video/mp4'),
+      () => ({ mimeType: 'video/mp4;codecs=avc1,opus' }), true, hasAudio, decoder, false, ready), /AAC-LC/);
+  }
+});
+test('an accepted native profile with undisclosed actual audio codec retains local AAC recovery', async () => {
+  for (const mimeType of ['', 'video/mp4', 'video/mp4;codecs=avc1']) {
+    const selected = await chooseProductionRecorder(candidates, only(candidates[0]),
+      () => ({ mimeType }), true, true, true, false, ready);
+    assert.equal(selected.conversion, 'opus-aac');
+  }
+});
+test('a generic MP4 hint with contradictory codec declarations is not accepted as native AAC', async () => {
+  for (const mimeType of ['video/mp4;codecs=avc1,mp4a.40.2;codecs=avc1,opus', 'video/mp4;codecs=avc1,avc3,mp4a.40.2', 'video/mp4;codecs=avc1,mp4a.40.2,opus']) {
+    await assert.rejects(chooseProductionRecorder(candidates, only('video/mp4'),
+      () => ({ mimeType }), true, true, true, false, ready), /mehrdeutig|H\.264/i);
+  }
 });

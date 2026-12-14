@@ -1,3 +1,5 @@
+import { awaitProviderResponse, discardProviderResponse, readProviderMedia } from '../src/zero/core/providerStream.ts';
+
 export type ProjectVideoRecoveryState = 'ready' | 'offline' | 'session-expired' | 'missing' | 'error';
 
 export type RecoveryFetch = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
@@ -17,35 +19,46 @@ export async function probeProjectVideoAccess(
   signal?: AbortSignal,
   verifyRange = true,
 ): Promise<ProjectVideoRecoveryState> {
+  const active = signal ?? AbortSignal.timeout(8000);
   try {
-    const auth = await fetcher('/api/auth/status', {
-      credentials: 'same-origin', cache: 'no-store',
-      headers: { Accept: 'application/json' }, signal,
+    const auth = await awaitProviderResponse(() => fetcher('/api/auth/status', {
+      credentials: 'same-origin', cache: 'no-store', redirect: 'error',
+      headers: { Accept: 'application/json' }, signal: active,
+    }), active);
+    if (!auth.ok) {
+      discardProviderResponse(auth);
+      return auth.status === 401 || auth.status === 403 ? 'session-expired' : 'error';
+    }
+    const authBody = await readProviderMedia(auth, active, {
+      maxBytes: 64 * 1024, mimeType: 'application/json',
+      missingMessage: 'Missing authentication status', oversizeMessage: 'Oversized authentication status',
     });
-    if (auth.status === 401 || auth.status === 403) return 'session-expired';
-    if (!auth.ok) return 'error';
-    const authPayload = await auth.json() as { authenticated?: unknown };
-    if (authPayload.authenticated !== true) return 'session-expired';
+    const authPayload = JSON.parse(await authBody.text()) as { authenticated?: unknown } | null;
+    active.throwIfAborted();
+    if (authPayload?.authenticated !== true) return 'session-expired';
     if (!verifyRange) return 'ready';
 
-    const response = await fetcher(url, {
-      method: 'GET', credentials: 'same-origin', cache: 'no-store',
-      headers: { Range: 'bytes=0-0' }, signal,
-    });
-    if (response.status === 401 || response.status === 403) return 'session-expired';
-    if (response.status === 404 || response.status === 410) return 'missing';
-    const contentRange = response.headers.get('content-range');
-    const contentLength = response.headers.get('content-length');
-    const acceptsRanges = response.headers.get('accept-ranges');
-    if (response.status !== 206 || !contentRange || !/^bytes 0-0\/\d+$/.test(contentRange) ||
-        contentLength !== '1' || acceptsRanges?.toLowerCase() !== 'bytes') {
-      await response.body?.cancel().catch(() => undefined);
+    const response = await awaitProviderResponse(() => fetcher(url, {
+      method: 'GET', credentials: 'same-origin', cache: 'no-store', redirect: 'error',
+      headers: { Range: 'bytes=0-0' }, signal: active,
+    }), active);
+    const total = Number(/^bytes 0-0\/(\d+)$/.exec(response.headers.get('content-range') ?? '')?.[1]);
+    const validRange = response.status === 206 && Number.isSafeInteger(total) && total > 0 &&
+      response.headers.get('content-length') === '1' && response.headers.get('accept-ranges')?.toLowerCase() === 'bytes';
+    if (!validRange) {
+      discardProviderResponse(response);
+      if (response.status === 401 || response.status === 403) return 'session-expired';
+      if (response.status === 404 || response.status === 410) return 'missing';
       return 'error';
     }
-    await response.body?.cancel().catch(() => undefined);
-    return 'ready';
+    const byte = await readProviderMedia(response, active, {
+      maxBytes: 1, mimeType: 'application/octet-stream',
+      missingMessage: 'Missing range byte', oversizeMessage: 'Oversized range response',
+    });
+    active.throwIfAborted();
+    return byte.size === 1 ? 'ready' : 'error';
   } catch (error) {
-    return error instanceof TypeError ? 'offline' : 'error';
+    return !active.aborted && error instanceof TypeError ? 'offline' : 'error';
   }
 }
 
@@ -76,6 +89,10 @@ export function watchProjectVideoRecovery(options: ProjectVideoRecoveryOptions):
   const maxRetries = Math.max(0, options.maxRetries ?? 3);
   const retryBaseDelayMs = Math.max(50, options.retryBaseDelayMs ?? 500);
   let disposed = false;
+  let offline = false;
+  let pageHidden = false;
+  let decoderBlocked = false;
+  let generation = 0;
   let interrupted = false;
   let checking = false;
   let retryRequested = false;
@@ -83,12 +100,22 @@ export function watchProjectVideoRecovery(options: ProjectVideoRecoveryOptions):
   let retryTimer: ReturnType<typeof setTimeout> | undefined;
   let activeController: AbortController | undefined;
 
+  const canCheck = () => !disposed && !offline && !pageHidden && isVisible();
   const clearRetry = () => {
     if (retryTimer !== undefined) clearTimeout(retryTimer);
     retryTimer = undefined;
   };
+  // Lifecycle invalidation differs from a timeout: an invalidated response must
+  // never publish, even if an embedded browser ignores AbortSignal.
+  const invalidateCheck = () => {
+    generation++;
+    retryRequested = false;
+    clearRetry();
+    retryAttempts = 0;
+    activeController?.abort();
+  };
   const scheduleRetry = () => {
-    if (disposed || !isVisible() || retryTimer !== undefined || retryAttempts >= maxRetries) return;
+    if (!canCheck() || decoderBlocked || retryTimer !== undefined || retryAttempts >= maxRetries) return;
     const delay = Math.min(4000, retryBaseDelayMs * (2 ** retryAttempts));
     retryAttempts += 1;
     retryTimer = setTimeout(() => {
@@ -98,19 +125,22 @@ export function watchProjectVideoRecovery(options: ProjectVideoRecoveryOptions):
   };
 
   const check = async () => {
-    if (disposed || !isVisible()) return;
+    if (!canCheck()) return;
     if (checking) {
       retryRequested = true;
       return;
     }
     checking = true;
+    const ownGeneration = generation;
     const controller = new AbortController();
     activeController = controller;
     const timeout = setTimeout(() => controller.abort(), timeoutMs);
     try {
-      const state = await probeProjectVideoAccess(options.url, options.fetcher, controller.signal, !options.localSource);
-      if (disposed) return;
-      options.onState(state);
+      const state = await probeProjectVideoAccess(options.url, options.fetcher, controller.signal, !options.localSource && !decoderBlocked);
+      if (ownGeneration !== generation || !canCheck()) return;
+      // A healthy auth response is not proof that a failed decoder recovered.
+      options.onState(state === 'ready' && decoderBlocked ? 'error' : state);
+      if (ownGeneration !== generation || !canCheck()) return;
       if (state === 'offline' || state === 'error') {
         interrupted = true;
         scheduleRetry();
@@ -121,7 +151,7 @@ export function watchProjectVideoRecovery(options: ProjectVideoRecoveryOptions):
       } else if (state === 'ready') {
         clearRetry();
         retryAttempts = 0;
-        if (interrupted) {
+        if (interrupted && !decoderBlocked) {
           interrupted = false;
           options.onResume();
         }
@@ -130,7 +160,7 @@ export function watchProjectVideoRecovery(options: ProjectVideoRecoveryOptions):
       clearTimeout(timeout);
       if (activeController === controller) activeController = undefined;
       checking = false;
-      if (!disposed && retryRequested && isVisible()) {
+      if (retryRequested && canCheck()) {
         retryRequested = false;
         clearRetry();
         retryAttempts = 0;
@@ -139,55 +169,72 @@ export function watchProjectVideoRecovery(options: ProjectVideoRecoveryOptions):
     }
   };
 
-  const markBackgrounded = () => { interrupted = true; };
-  const markOffline = () => {
+  const markBackgrounded = () => {
     interrupted = true;
-    clearRetry();
+    invalidateCheck();
+  };
+  const markOffline = () => {
+    offline = true;
+    interrupted = true;
+    invalidateCheck();
     options.onState('offline');
   };
   const onMediaError = () => {
     const failure = classifyProjectVideoMediaError(options.getMediaErrorCode?.());
     options.onMediaFailure?.(failure);
-    if (failure === 'aborted') return;
-    if (failure === 'network') {
+    if (disposed || failure === 'aborted') return;
+    if (failure === 'network' && !decoderBlocked) {
       interrupted = true;
       void check();
     } else {
-      clearRetry();
-      retryAttempts = 0;
+      decoderBlocked = true;
+      interrupted = false;
+      invalidateCheck();
       options.onState('error');
     }
   };
   const resumeIfVisible = () => {
-    if (!isVisible()) return;
+    if (!canCheck()) return;
     clearRetry();
     retryAttempts = 0;
     void check();
   };
+  const onOnline = () => { offline = false; resumeIfVisible(); };
+  const onPageShow = () => { pageHidden = false; resumeIfVisible(); };
+  const onPageHide = () => { pageHidden = true; markBackgrounded(); };
   const onVisibilityChange = () => {
-    if (isVisible()) resumeIfVisible();
+    if (isVisible()) { pageHidden = false; resumeIfVisible(); }
     else markBackgrounded();
   };
+  const onMediaLoaded = () => {
+    if (!decoderBlocked) return;
+    decoderBlocked = false;
+    interrupted = false;
+    invalidateCheck();
+    resumeIfVisible();
+  };
 
-  windowTarget.addEventListener('online', resumeIfVisible);
+  windowTarget.addEventListener('online', onOnline);
   windowTarget.addEventListener('offline', markOffline);
   windowTarget.addEventListener('focus', resumeIfVisible);
-  windowTarget.addEventListener('pageshow', resumeIfVisible);
-  windowTarget.addEventListener('pagehide', markBackgrounded);
+  windowTarget.addEventListener('pageshow', onPageShow);
+  windowTarget.addEventListener('pagehide', onPageHide);
   documentTarget.addEventListener('visibilitychange', onVisibilityChange);
   mediaTarget?.addEventListener('error', onMediaError);
+  mediaTarget?.addEventListener('loadeddata', onMediaLoaded);
   void check();
 
   return () => {
     disposed = true;
     clearRetry();
     activeController?.abort();
-    windowTarget.removeEventListener('online', resumeIfVisible);
+    windowTarget.removeEventListener('online', onOnline);
     windowTarget.removeEventListener('offline', markOffline);
     windowTarget.removeEventListener('focus', resumeIfVisible);
-    windowTarget.removeEventListener('pageshow', resumeIfVisible);
-    windowTarget.removeEventListener('pagehide', markBackgrounded);
+    windowTarget.removeEventListener('pageshow', onPageShow);
+    windowTarget.removeEventListener('pagehide', onPageHide);
     documentTarget.removeEventListener('visibilitychange', onVisibilityChange);
     mediaTarget?.removeEventListener('error', onMediaError);
+    mediaTarget?.removeEventListener('loadeddata', onMediaLoaded);
   };
 }

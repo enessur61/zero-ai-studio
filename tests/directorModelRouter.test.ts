@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { checkZeroGpuAvailability } from '../lib/zeroGpuVideo.ts';
 import { ZeroGpuProductionPausedError } from '../lib/zeroGpuDiagnostics.ts';
-import { buildDirectorModelPrompt, directorLipSyncIntent, mayUseSeparateDialogueTrack, resolveDirectorAudioContract, routeDirectorClip, DIRECTOR_CLIP_CAPABILITIES } from '../lib/directorModelRouter.ts';
+import { buildDirectorModelPrompt, directorLipSyncIntent, directorSceneLipSyncIntents, newDirectorFilmLipSyncIntents, mayUseSeparateDialogueTrack, resolveDirectorAudioContract, routeDirectorClip, DIRECTOR_CLIP_CAPABILITIES } from '../lib/directorModelRouter.ts';
 import { applyFilmStyle, detectFilmStyleIntent, FILM_STYLES, sceneFilmStyles, sameSceneFilmStyle } from '../lib/filmStyleIntent.ts';
 import { applyDirectorCameraDirection } from '../lib/directorMotionPrompt.ts';
 
@@ -176,4 +176,31 @@ test('an explicit audio animation exclusion routes a consented single-speaker sh
   assert.equal(routeDirectorClip({ ...shot, audioAnimationExcluded: lipSync === 'excluded' }).model, 'ltx23');
   assert.equal(directorLipSyncIntent('Ohne Lippensynchronisation im Intro. Im Finale mit Lip-Sync.'), 'required');
   assert.equal(routeDirectorClip(shot).model, 'ltx25audio');
+});
+
+test('negative animation controls avoid sending dialogue to the audio adapter', () => {
+  for (const idea of ['Lippensynchronisation bitte deaktivieren', 'Lippen nicht synchronisieren', 'Disable lip sync', 'Lip-Sync aus']) {
+    const intent = directorLipSyncIntent(idea);
+    assert.equal(intent, 'excluded');
+    assert.equal(routeDirectorClip({...base, sendAudioReferences:true, sendClipReferences:true, hasImage:true,
+      hasVoiceAudio:true, singleActorDialogue:true, hasCharacterDialogue:true, audioAnimationExcluded:intent==='excluded'}).model,'ltx23');
+  }
+  assert.equal(directorLipSyncIntent('Lip-Sync aus im Intro. Lippen synchron zur Stimme im Finale.'),'required');
+});
+
+
+test('new numbered direction overrides film default per scene without changing historical projects', () => {
+  const idea = 'Film mit Lip-Sync.\nSzene 1: ohne Lip-Sync.\nSzene 2: Dialog.';
+  assert.deepEqual(directorSceneLipSyncIntents(idea, 2, 1), ['excluded','required']);
+  assert.deepEqual(directorSceneLipSyncIntents(idea, 2), ['required','required']);
+  assert.deepEqual(newDirectorFilmLipSyncIntents('Szene 1: keine Lippenanimation.\nSzene 2: Dialog.'), ['excluded','optional']);
+  assert.deepEqual(newDirectorFilmLipSyncIntents('Szene 1: Elias sagt: "Kein Lip-Sync."\nSzene 2: Dialog.\nMit Lip-Sync.'), ['required','required']);
+});
+test('conflicting unscoped instructions and mismatched numbered plans fail closed', () => {
+  const conflict = 'Ohne Lippensynchronisation im Intro. Im Finale mit Lip-Sync.';
+  assert.equal(directorLipSyncIntent(conflict), 'required');
+  assert.throws(() => directorSceneLipSyncIntents(conflict, 2, 1));
+  assert.throws(() => directorSceneLipSyncIntents('Szene 1: keine Lippenanimation.\nSzene 2: Dialog.', 3, 1));
+  assert.throws(() => directorSceneLipSyncIntents(undefined, 2, 1));
+  assert.throws(() => directorSceneLipSyncIntents('Dialog', 2, 2 as 1));
 });

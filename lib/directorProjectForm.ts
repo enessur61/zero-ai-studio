@@ -7,6 +7,8 @@ export interface DirectorSavedInput {
   deferredSceneImages?: true;
   /** Stable role-scoped admission keys for new projects only. */
   mediaAdmissionVersion?: 1;
+  /** New strict drafts may scope explicit numbered scene animation controls. */
+  lipSyncScopeVersion?: 1;
   /** Opt-in on new drafts only: authored role performance is part of the synthesis identity. */
   rolePerformanceVersion?: 1;
   qwenRoleVoices?: import('../src/zero/memory/directorCastVoices.ts').QwenRoleVoiceAssignment[];

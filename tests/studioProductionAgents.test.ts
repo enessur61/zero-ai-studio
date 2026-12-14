@@ -3,8 +3,8 @@ import { test } from 'node:test';
 import { createHash } from 'node:crypto';
 import { planLocalMusic } from '../lib/localMusicPlan.ts';
 import { renderStudioScore, verifyStudioScore, STUDIO_SCORE_BYTES, STUDIO_SCORE_RATE } from '../lib/studioScore.ts';
-import { prepareProjectReview, advanceProjectReview, presentStudioScore, verifiedStudioDelivery, listVerifiedStudioDeliveries, listStudioWorkspaceTasks, controlStudioWorkspaceTask } from '../src/zero/kernel/projectReviewScheduler.ts';
-import { materializeStudioDelivery, readStudioWorkspaceTasks, LocalArtifactShelf } from '../src/zero/studio/localArtifactShelf.ts';
+import { prepareProjectReview, advanceProjectReview, presentStudioScore, presentStudioAssets, presentAdaptiveSceneSound, verifiedStudioDelivery, listVerifiedStudioDeliveries, listStudioWorkspaceTasks, controlStudioWorkspaceTask } from '../src/zero/kernel/projectReviewScheduler.ts';
+import { materializeStudioDelivery, readStudioWorkspaceTasks, LocalArtifactShelf, verifyStudioLocalAudioAsset } from '../src/zero/studio/localArtifactShelf.ts';
 import { adoptStudioDeliveryAudio } from '../server/studioDeliveryAsset.ts';
 import { studioToolAcceptsArtifact } from '../src/zero/intelligence/studioToolEngine.ts';
 import type { AutomationRun, FilmScene, StudioProject, StudioWorkflowKind } from '../src/types/zero.ts';
@@ -130,4 +130,95 @@ test('oversized target snapshot blocks copy without deleting any media or changi
   const input=state(run,source,archived);
   const result=await adoptStudioDeliveryAudio(input,'owner',run.id,request(run,archived),'new',now);
   assert.equal(result.status,413); assert.equal(archived.assets.length,1); assert.equal(archived.snapshots[0].state.assets.length,1);
+});
+
+test('local score and SFX cannot reuse conflicting or unproven byte-identical archive assets', async () => {
+  for(const kind of ['studio-score-v1','scene-sfx-v1','studio-assets-v1'] as const) {
+    const run=await finish(start(kind));
+    const first=await adoptStudioDeliveryAudio(state(run),'owner',run.id,request(run),'new',now);
+    assert.ok(!('error' in first));
+    for(const assets of [
+      [{...first.asset,modelId:'unrelated'}],
+      [{...first.asset,durationSec:100}],
+      [{...first.asset,studioDelivery:undefined}],
+      [{...first.asset,studioDelivery:{...first.asset.studioDelivery!,sha256:'0'.repeat(64)}}],
+      [first.asset,{...first.asset,id:'alias',type:'audio' as const,modelId:'unrelated'}],
+      [first.asset,{...first.asset,id:'duplicate'}],
+    ]) {
+      const dest={...first.project,assets};
+      const input=state(run,source,dest), before=JSON.stringify(input);
+      assert.equal((await adoptStudioDeliveryAudio(input,'owner',run.id,request(run,dest),'other',now)).status,409);
+      assert.equal(JSON.stringify(input),before);
+    }
+    const repeat=await adoptStudioDeliveryAudio(state(run,source,first.project),'owner',run.id,request(run,first.project),'other',now);
+    assert.ok(!('error' in repeat) && repeat.reused);
+  }
+});
+
+
+test('client local audio acceptance verifies persisted provenance, full project and WAV rather than a detached ACK asset', async () => {
+  for(const kind of ['studio-score-v1','scene-sfx-v1','studio-assets-v1'] as const) {
+    const run=await finish(start(kind));
+    const summary=listVerifiedStudioDeliveries(state(run),'owner')[0];
+    const accepted=await adoptStudioDeliveryAudio(state(run),'owner',run.id,request(run),'new',now);
+    assert.ok(!('error' in accepted));
+    await verifyStudioLocalAudioAsset(target,accepted.project,summary,accepted.asset.id,false);
+    await verifyStudioLocalAudioAsset(accepted.project,accepted.project,summary,accepted.asset.id,true);
+    for(const changed of [
+      {...accepted.project,assets:[accepted.asset]},
+      {...accepted.project,assets:accepted.project.assets.map(asset=>asset.id===accepted.asset.id?{...asset,modelId:'wrong'}:asset)},
+      {...accepted.project,assets:accepted.project.assets.map(asset=>asset.id===accepted.asset.id?{...asset,studioDelivery:{...asset.studioDelivery!,runId:'wrong'}}:asset)},
+      {...accepted.project,assets:accepted.project.assets.map(asset=>asset.id===accepted.asset.id?{...asset,url:asset.url.slice(0,-8)+'AAAAAAAA'}:asset)},
+      {...accepted.project,screenplay:'unexpected'},
+    ]) await assert.rejects(verifyStudioLocalAudioAsset(target,changed,summary,accepted.asset.id,false));
+  }
+});
+
+test('completed scene-sound delivery is tied to the actual selected sound, not only revision metadata', async () => {
+  const run = await finish(start('scene-sfx-v1'));
+  const changed = {...source, scenes: source.scenes.map(scene=>({...scene,soundCue:'Herzschlag.'}))};
+  const original=verifiedStudioDelivery(run,source,'owner')!;
+  assert.equal(original.files[0].sha256,'f4a16fa2c833ad802852b7042b8d3dd50c69d40fd252a11cf090177db58bada2');
+  assert.equal(Boolean(verifiedStudioDelivery(run,changed,'owner')),false);
+  assert.equal(presentAdaptiveSceneSound(run,changed).status,'fehler');
+  assert.ok(presentAdaptiveSceneSound(run,changed).steps.every(step=>!step.artifact));
+  assert.deepEqual(listVerifiedStudioDeliveries(state(run,changed),'owner'),[]);
+  assert.equal(listStudioWorkspaceTasks(state(run,changed),'owner')[0].current,false);
+  assert.equal(prepareProjectReview([run],changed,'owner','replacement',now,'scene-sfx-v1')?.id,'replacement');
+  // The actual selected sound has not changed just because the prose changed.
+  const same = {...source, scenes: source.scenes.map(scene=>({...scene,soundCue:'Regen. Leise Schritte.'}))};
+  assert.ok(verifiedStudioDelivery(run,same,'owner'));
+  assert.equal(prepareProjectReview([run],same,'owner','replacement',now,'scene-sfx-v1'),run);
+});
+
+test('completed production packages reject changed subtitles or sound at the same restored revision', async () => {
+  const run=await finish(start('studio-assets-v1'));
+  const changedText={...source,scenes:source.scenes.map(scene=>({...scene,speechTurns:[{speakerId:'mara',text:'Heute kommt niemand.'}]}))};
+  const changedSound={...source,scenes:source.scenes.map(scene=>({...scene,soundCue:'Türknall.'}))};
+  const original=verifiedStudioDelivery(run,source,'owner')!;
+  assert.deepEqual(original.files.map(file=>file.sha256),['00fc4fa5985f772b0e84db3431176ebd32037c4ac390151829f802e4b3ccc582','f4a16fa2c833ad802852b7042b8d3dd50c69d40fd252a11cf090177db58bada2']);
+  for(const changed of [changedText,changedSound]) {
+    assert.equal(Boolean(verifiedStudioDelivery(run,changed,'owner')),false);
+    assert.equal(presentStudioAssets(run,changed).status,'fehler');
+    assert.ok(presentStudioAssets(run,changed).steps.every(step=>!step.artifact));
+    assert.equal(listStudioWorkspaceTasks(state(run,changed),'owner')[0].current,false);
+    assert.equal(prepareProjectReview([run],changed,'owner','replacement',now,'studio-assets-v1')?.id,'replacement');
+  }
+  assert.ok(verifiedStudioDelivery(run,{...source,logline:'Unrelated edit'},'owner'));
+});
+
+test('a retained local audio checkpoint cannot finish or resume against a changed restored source', async () => {
+  let partial=start('scene-sfx-v1');
+  for(let i=0;i<6&&!partial.steps.find(step=>step.id==='sfx')?.artifact;i++) partial=await advance(partial);
+  assert.equal(partial.status,'läuft');
+  assert.ok(partial.steps.find(step=>step.id==='sfx')?.artifact);
+  const changed={...source,scenes:source.scenes.map(scene=>({...scene,soundCue:'Herzschlag.'}))};
+  const stale=listStudioWorkspaceTasks(state(partial,changed),'owner')[0];
+  assert.equal(stale.canResume,false);
+  assert.equal(prepareProjectReview([partial],changed,'owner','other',now,'scene-sfx-v1'),undefined);
+  assert.equal(controlStudioWorkspaceTask(state(partial,changed),'owner',partial.id,stale.revision,'resume','unused',now),undefined);
+  const closed=await advance(partial,changed);
+  assert.equal(closed.status,'fehler');
+  assert.equal(closed.steps.find(step=>step.id==='verify')?.failureCode,'stale-input');
+  assert.ok(partial.steps.find(step=>step.id==='sfx')?.artifact);
 });

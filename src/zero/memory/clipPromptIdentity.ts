@@ -162,6 +162,24 @@ export function unreferencedDirectorCutInputs<M extends string>(
   return { current, historical };
 }
 
+/** Preserve exact earlier duration and audio variants for recovery only.
+ * Generate alternatives lazily so current matches do not redo PCM work. */
+async function* historicalCutInputs<T>(historical: () => Promise<T | undefined>, signal?: AbortSignal,
+  alternatives?: () => AsyncIterable<T>): AsyncGenerator<T> {
+  signal?.throwIfAborted();
+  const old = await historical();
+  signal?.throwIfAborted();
+  if (old !== undefined) yield old;
+  if (alternatives) {
+    signal?.throwIfAborted();
+    for await (const candidate of alternatives()) {
+      signal?.throwIfAborted();
+      yield candidate;
+    }
+  }
+  signal?.throwIfAborted();
+}
+
 /** Search a current cut identity first, then its precisely reconstructed
  * historical duration. A historical archive is only reusable after the caller
  * reviews its full current frame coverage. A failed review is not an archive
@@ -170,6 +188,7 @@ export async function locateDirectorCutIdentity<T>(
   current: T, identify: (input: T) => Promise<CutIdentity<T>>,
   lookup: (signatures: readonly string[]) => Promise<string | undefined>,
   historical: () => Promise<T | undefined>, signal?: AbortSignal,
+  alternatives?: () => AsyncIterable<T>,
 ): Promise<{input: T; signature: string; archive?: string}> {
   signal?.throwIfAborted();
   const preferred = await identify(current);
@@ -179,9 +198,7 @@ export async function locateDirectorCutIdentity<T>(
   const archive = await lookup(signatures);
   signal?.throwIfAborted();
   if (archive !== undefined) return {input: preferred.input, signature: preferred.signature, archive};
-  const old = await historical();
-  signal?.throwIfAborted();
-  if (old !== undefined) {
+  for await (const old of historicalCutInputs(historical, signal, alternatives)) {
     const prior = await identify(old);
     signal?.throwIfAborted();
     const signatures = await prior.archiveSignatures();
@@ -198,6 +215,7 @@ export async function locateDirectorCutIdentity<T>(
 export async function resolveDirectorPendingCut<T>(
   signature: string, current: T, identify: (input: T) => Promise<CutIdentity<T>>,
   historical: () => Promise<T | undefined>, signal?: AbortSignal,
+  alternatives?: () => AsyncIterable<T>,
 ): Promise<T | undefined> {
   signal?.throwIfAborted();
   const preferred = await identify(current);
@@ -205,12 +223,12 @@ export async function resolveDirectorPendingCut<T>(
   const exact = await preferred.exactInput(signature);
   signal?.throwIfAborted();
   if (exact !== undefined) return exact;
-  const old = await historical();
-  signal?.throwIfAborted();
-  if (old === undefined) return undefined;
-  const prior = await identify(old);
-  signal?.throwIfAborted();
-  const recovered = await prior.exactInput(signature);
-  signal?.throwIfAborted();
-  return recovered;
+  for await (const old of historicalCutInputs(historical, signal, alternatives)) {
+    const prior = await identify(old);
+    signal?.throwIfAborted();
+    const recovered = await prior.exactInput(signature);
+    signal?.throwIfAborted();
+    if (recovered !== undefined) return recovered;
+  }
+  return undefined;
 }

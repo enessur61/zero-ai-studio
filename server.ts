@@ -10,8 +10,8 @@ import { DirectorClipConflict, executeDirectorClipSubmission, executeDirectorCli
 import { readStudioCloudflareJournal, readStudioGeminiSpeechJournal } from './server/studioModelJournal.ts';
 import { executePersistentStudioModel, reconcilePersistentStudioModel } from './server/studioModelExecution.ts';
 import { createStudioModelAdapters } from './server/studioModelAdapters.ts';
-import { isModelJob, presentModelJob } from './src/zero/kernel/projectModelJob.ts';
-import { ownsSeries } from './server/continuityOwnership.ts';
+import { isModelJob, presentModelJob, removeDeletedProjectModelMedia } from './src/zero/kernel/projectModelJob.ts';
+import { activeSeriesForProject, ownsSeries } from './server/continuityOwnership.ts';
 import { ownedCharacters } from './lib/characterOwnership.ts';
 import { assertAuthoredFilmPlan, resolveAuthoredSceneTimings } from './lib/authoredScenePlan.ts';
 import { compileAuthoredDialogueDraft, resolveLocalFilmRoles } from './server/authoredFilmDraft.ts';
@@ -24,9 +24,9 @@ import { handleCpuMp4Upload } from './server/cpuMp4Http.ts';
 import { resolveFilmDirectorDraft, resolveFilmDirectorMode } from './server/offlineFilmDraft.ts';
 import { isDataFilmIdea } from './lib/dataFilm.mjs';
 import { directorSceneCount, prepareDirectorTimeline, resolveDirectorShotCast, prepareDirectorDraftImages } from './server/filmDirectorProduction.ts';
-import { directorLipSyncIntent } from './lib/directorModelRouter.ts';
+import { directorSceneLipSyncIntents } from './lib/directorModelRouter.ts';
 import { applyDirectorCameraDirection } from './lib/directorMotionPrompt.ts';
-import { assertRequiredLipSyncPlan, describeDirectorSpeechShot } from './src/zero/compiler/lipSyncPlan.ts';
+import { assertDirectorSceneLipSyncPlan } from './src/zero/compiler/lipSyncPlan.ts';
 import { prepareLocalStoryboardTools } from './src/zero/intelligence/storyboardTool.ts';
 import { generateDirectorDraftInBatches, DIRECTOR_BATCH_MAX_TOKENS } from './server/filmDirectorBatch.ts';
 import { planSeriesProductionCast } from './server/directorContinuityMemory.ts';
@@ -520,9 +520,9 @@ app.post('/api/continuity/series/:seriesId/analyze-dramaturgy', asyncRoute(async
   const principal = getZeroPrincipal(res.locals);
   if (!principal) return res.status(401).json({ error: 'Anmeldung erforderlich.' });
   const continuity = validateContinuityState(db.continuity ?? emptyContinuityState());
-  const series = continuity.series.find((item) => item.id === req.params.seriesId && !item.archivedAt && ownsSeries(item, db.projects, principal.id));
+  const series = continuity.series.find((item) => item.id === req.params.seriesId && !item.archivedAt && ownsSeries(item, db.projects, principal.id, continuity.series));
   if (!series) return res.status(404).json({ error: 'Serie nicht gefunden oder archiviert.' });
-  const input = buildStorySupervisorAiPrompt({ series, state: continuity, projects: db.projects.filter(p => p.ownerId === principal.id), characters: ownedCharacters(db.characters, principal.id) });
+  const input = buildStorySupervisorAiPrompt({ series, state: continuity, projects: db.projects, characters: ownedCharacters(db.characters, principal.id) });
   if (input.prompt.length < 80) return res.status(422).json({ error: 'Zu wenig Serienmaterial für eine belastbare dramaturgische Analyse.' });
 
   let raw = '';
@@ -2991,6 +2991,7 @@ app.post('/api/film/direct', asyncRoute(async (req, res) => {
     }
     if (!idea) return res.status(400).json({ error: 'Filmidee fehlt.' });
     if (idea.length > 30000) return res.status(400).json({ error: 'Filmidee darf maximal 30.000 Zeichen enthalten.' });
+    if (fullClipMode) directorSceneLipSyncIntents(idea, sceneCount, 1);
     if (isDataFilmIdea(idea) && (!offlineOnly || fullClipMode || generateImages)) return res.status(400).json({ error: 'ZERO Datenfilm benötigt den lokalen Storyboard-Modus ohne externe Text-, Bild- oder Video-KI.' });
 
     const localScore = offlineOnly && !fullClipMode && !isDataFilmIdea(idea) && planDirectorScore(idea,targetDurationSec);
@@ -3004,7 +3005,7 @@ app.post('/api/film/direct', asyncRoute(async (req, res) => {
       : 'Entwickle eine konsistente Hauptfigur.';
     const continuityState = validateContinuityState(db.continuity ?? emptyContinuityState());
     const seriesId = typeof req.body?.seriesId === 'string' ? req.body.seriesId.trim() : '';
-    const series = seriesId ? continuityState.series.find(item => item.id === seriesId && !item.archivedAt && ownsSeries(item, db.projects, principal.id)) : undefined;
+    const series = seriesId ? continuityState.series.find(item => item.id === seriesId && !item.archivedAt && ownsSeries(item, db.projects, principal.id, continuityState.series)) : undefined;
     if (seriesId && !series) return res.status(404).json({ error: 'Die ausgewählte Serie existiert nicht oder ist archiviert.' });
     const episode = series ? planDirectorSeriesEpisode(continuityState, series, db.projects, principal.id, idea) : undefined;
     if (episode?.duplicate) return res.status(409).json({ error: 'Diese Episode ist bereits gespeichert. Öffne das vorhandene Projekt zum Fortsetzen.', code: 'DUPLICATE_SERIES_EPISODE', projectId: episode.duplicate.id });
@@ -3255,12 +3256,11 @@ Die ${batch.count} durationSec-Werte dieses Abschnitts müssen exakt ${batch.dur
     imageGenerationWarnings.push(...await prepareDirectorDraftImages(mappedScenes, {
       fullClipMode, generateImages: generateImages && !deferredSceneImages,
       reviewStructure: () => {
-        const required = directorLipSyncIntent(idea) === 'required';
-        assertRequiredLipSyncPlan({ required, phase: 'structure',
+        assertDirectorSceneLipSyncPlan({ intents: directorSceneLipSyncIntents(idea, mappedScenes.length, 1), phase: 'structure',
           sendClipReferences: req.body?.sendClipReferences === true,
           sendAudioReferences: req.body?.sendAudioReferences === true,
           useVoice: directorVoice !== 'none',
-          scenes: mappedScenes.map(scene => ({ title: scene.title, ...describeDirectorSpeechShot(scene, required), hasVoiceAudio: false })),
+          scenes: mappedScenes.map(scene => ({ ...scene, hasVoiceAudio: false })),
         });
       },
       imageReady: () => chooseZeroMediaModel(filterConfiguredMediaModels(db.models), db.budgetGuard, 'image', [], new Date(), 'flux-1-schnell-free')?.modelId === 'flux-1-schnell-free',
@@ -3274,7 +3274,7 @@ Die ${batch.count} durationSec-Werte dieses Abschnitts müssen exakt ${batch.dur
       id: `proj-${Date.now()}`,
       ownerId: principal.id,
       directorMode: fullClipMode ? 'ltx-full' : 'storyboard',
-      directorInput: { idea, characterId: char?.id ?? '', offlineOnly, generateImages, mediaAdmissionVersion: 1, ...(localCast && {localCast}), ...(localScore && {localScore:1 as const}), ...(performanceVersion === 1 && { rolePerformanceVersion: 1 as const }), ...(qwenPlan && { qwenRoleVoices: qwenPlan.assignments }), ...(deferredSceneImages && { deferredSceneImages: true as const }), roleDialogue, mixProjectMusic: req.body?.mixProjectMusic !== false,
+      directorInput: { idea, characterId: char?.id ?? '', offlineOnly, generateImages, mediaAdmissionVersion: 1, ...(fullClipMode && { lipSyncScopeVersion: 1 as const }), ...(localCast && {localCast}), ...(localScore && {localScore:1 as const}), ...(performanceVersion === 1 && { rolePerformanceVersion: 1 as const }), ...(qwenPlan && { qwenRoleVoices: qwenPlan.assignments }), ...(deferredSceneImages && { deferredSceneImages: true as const }), roleDialogue, mixProjectMusic: req.body?.mixProjectMusic !== false,
         sendClipReferences: fullClipMode && req.body?.sendClipReferences === true,
         sendAudioReferences: fullClipMode && req.body?.sendClipReferences === true && req.body?.sendAudioReferences === true,
         allowOwnServerCpuMp4: req.body?.allowOwnServerCpuMp4 === true },
@@ -3361,7 +3361,9 @@ app.post('/api/film/regenerate-scene', asyncRoute(async (req, res) => {
     if (!scene) return res.status(404).json({ error: 'Szene nicht gefunden.' });
     if (scene.speechTurns?.length) return res.status(409).json({ error: 'Für eine bereits besetzte Rollen-Szene muss das Rollen-Drehbuch erhalten bleiben.' });
     const continuityState = validateContinuityState(db.continuity ?? emptyContinuityState());
-    const linkedSeries = continuityState.series.find((item) => !item.archivedAt && item.projectIds.includes(project.id) && ownsSeries(item, db.projects, principal.id));
+    const seriesLink = activeSeriesForProject(continuityState.series, db.projects, principal.id, project.id);
+    if (seriesLink.status === 'blocked') return res.status(409).json({ error: 'Die Serienzuordnung ist nicht eindeutig bestätigt. Keine Szenen-Neugenerierung gestartet.', code: 'CONTINUITY_CONFLICT' });
+    const linkedSeries = seriesLink.status === 'linked' ? seriesLink.series : undefined;
     const continuityContext = linkedSeries ? buildContinuityDirectorContext(continuityState, linkedSeries.id, scene.characterIds, ownedCharacters(db.characters, principal.id)) : null;
     const targetConflictId = typeof req.body?.targetConflictId === 'string' ? req.body.targetConflictId : ''; const targetedConflict = targetConflictId ? continuityContext?.semanticConflicts.find((item) => item.id === targetConflictId && item.sceneId === scene.id) : undefined; if (targetConflictId && !targetedConflict) return res.status(404).json({ error: 'Der ausgewählte Konflikt gehört nicht zu dieser Szene oder ist nicht mehr aktuell.' }); if (!targetedConflict && continuityContext && (continuityContext.conflicts.length || continuityContext.semanticConflicts.length)) return res.status(409).json({ error: 'Szenen-Neugenerierung gestoppt: Bitte einen konkreten Kontinuitätskonflikt zur gezielten Korrektur auswählen.', code: 'CONTINUITY_CONFLICT', conflicts: continuityContext.conflicts, semanticConflicts: continuityContext.semanticConflicts });
 
@@ -3501,13 +3503,12 @@ app.post('/api/projects/:id/scenes/:sceneId/image', asyncRoute(async (req, res) 
   if (scene.imageUrl) return res.json({ project });
   try {
     assertAuthoredFilmPlan(saved.idea, project.scenes, project.targetDurationSec, 10);
-    const required = directorLipSyncIntent(saved.idea) === 'required';
     const structureWarnings = await prepareDirectorDraftImages(project.scenes, {
       fullClipMode: true, generateImages: false,
-      reviewStructure: () => assertRequiredLipSyncPlan({ required, phase: 'structure',
+      reviewStructure: () => assertDirectorSceneLipSyncPlan({ intents: directorSceneLipSyncIntents(saved.idea, project.scenes.length, saved.lipSyncScopeVersion), phase: 'structure',
         sendClipReferences: saved.sendClipReferences === true, sendAudioReferences: saved.sendAudioReferences === true,
         useVoice: project.directorVoice !== 'none',
-        scenes: project.scenes.map(item => ({ title: item.title, ...describeDirectorSpeechShot(item, required), hasVoiceAudio: false })),
+        scenes: project.scenes.map(item => ({ ...item, hasVoiceAudio: false })),
       }), imageReady: () => false, generate: async () => { throw new Error('Unzulaessiger Bildauftrag.'); },
     });
     if (structureWarnings.length) throw new Error(structureWarnings.join(' '));
@@ -4076,6 +4077,7 @@ app.delete('/api/projects/:id', asyncRoute(async (req, res) => {
       );
     }
     db.projects = remainingProjects;
+    db.automationRuns = removeDeletedProjectModelMedia(db.automationRuns, deletedProject);
     const removedCast = new Set(removedCharacters);
     db.characters = db.characters.filter((character) => !removedCast.has(character));
     db.memories = removeDeletedCharacterMemories(db.memories, removedCharacters, db.characters, req.params.id, principal.id);

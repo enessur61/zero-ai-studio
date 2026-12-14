@@ -1,3 +1,4 @@
+import { hasLocalAudioDeliveryOrigin, localAudioDeliveryModel } from '../src/zero/studio/projectMediaDelivery.ts';
 import { nextProjectUpdatedAt } from '../lib/projectRevision.ts';
 import { archiveModelMediaResult, readModelMediaArchive, verifiedModelArtifact } from '../src/zero/kernel/projectModelJob.ts';
 import { MAX_STUDIO_MEDIA_BATCH, readStudioModelCommand, type StudioMediaBatchItem as BatchItem, type StudioMediaBatchRequest as BatchRequest } from '../src/zero/studio/projectModelCommand.ts';
@@ -57,8 +58,13 @@ async function adoptStudioDeliveryMedia(state: TransferState, ownerId: string, r
   // source jobs continue to see the original, unchanged database revision.
   const target = batch && originalTarget && batch.target.id === originalTarget.id &&
     batch.target.ownerId === originalTarget.ownerId && batch.target.version === originalTarget.version ? batch.target : originalTarget;
-  const source = run?.execution && owned(run.execution.projectId);
-  if (!run?.execution || !originalTarget || !target || !source) return fail(404, 'Produktionsresultat oder Zielprojekt nicht gefunden.');
+  if (!run?.execution || !originalTarget || !target) return fail(404, 'Produktionsresultat oder Zielprojekt nicht gefunden.');
+  const sourceMatches = state.projects.filter(project => project.id === run.execution!.projectId);
+  const source = sourceMatches.length === 1 && sourceMatches[0].ownerId === ownerId ? sourceMatches[0] : undefined;
+  // An exact committed receipt can acknowledge a surviving owned destination
+  // after explicit source deletion. A conflicting or foreign source is not
+  // equivalent to an absent source; never disclose or transfer in that case.
+  if (sourceMatches.length !== 0 && !source) return fail(404, 'Produktionsresultat oder Zielprojekt nicht gefunden.');
   const release = body.archiveAndRelease === true;
   const historical = body.historicalSource === true;
   const roleRequest = body.roleTarget === undefined ? undefined : body.roleTarget && typeof body.roleTarget === 'object' && !Array.isArray(body.roleTarget) ? body.roleTarget as Record<string, unknown> : null;
@@ -79,6 +85,9 @@ async function adoptStudioDeliveryMedia(state: TransferState, ownerId: string, r
     if (bytes.length !== prior.byteLength || bytes.toString('base64') !== encoded || createHash('sha256').update(bytes).digest('hex') !== prior.sha256) return fail(409, 'Zielaufnahme nicht mehr bestätigt.');
     return { status: 200, project: target, asset: matches[0], reused: true, archived: true };
   }
+  // Only an already committed, verified receipt may omit the source. Never
+  // reconstruct source bytes, revive orphaned results or perform a new copy.
+  if (!source) return fail(404, 'Produktionsresultat oder Zielprojekt nicht gefunden.');
   if (release && (run.execution.kind !== 'studio-model-v1' || run.execution.directorClip || run.execution.directorRole)) return fail(400, 'Auftragskopie darf nur für generische bestätigte Modellmedien freigegeben werden.');
   if (originalTarget.version !== body.projectVersion || originalTarget.updatedAt !== body.projectUpdatedAt) {
     return fail(409, 'Zielprojekt geändert. Bitte neu laden.');
@@ -136,6 +145,12 @@ async function adoptStudioDeliveryMedia(state: TransferState, ownerId: string, r
   const url = `data:${image ? 'image/jpeg' : 'audio/wav'};base64,${file.text}`;
   const matching = target.assets.filter(asset => asset?.url === url);
   const existing = matching.find(asset => asset.type === type);
+  const localModel = localAudioDeliveryModel(delivery.kind);
+  const modelId = image ? 'flux-1-schnell-free' : speech ? GEMINI_CAST_TTS_MODEL : localModel;
+  if (!modelId) return fail(409, 'Medienmodell nicht bestätigt.');
+  if (localModel && matching.length && (matching.length !== 1 || !hasLocalAudioDeliveryOrigin(matching[0], delivery.kind, file.sha256))) {
+    return fail(409, 'Gleiche lokale Audiobytes haben keinen eindeutigen Produktionsnachweis. Keine Überschreibung.');
+  }
   if (image && matching.some(asset => asset.type !== 'image' || asset.modelId !== 'flux-1-schnell-free' ||
     (asset.sourceText !== undefined && asset.sourceText !== sourceText) ||
     (asset.studioDelivery !== undefined && (asset.studioDelivery.kind !== 'studio-model-v1' || asset.studioDelivery.sha256 !== file.sha256)))) {
@@ -165,7 +180,7 @@ async function adoptStudioDeliveryMedia(state: TransferState, ownerId: string, r
   catch { return fail(409, 'Zielrevision konnte nicht fortgeschrieben werden.'); }
   const asset: ProjectAsset = {
     id: assetId, type, url, title: `${image ? 'FLUX-Bild' : speech ? 'Sprachaufnahme' : music ? 'Musikmotiv' : 'Szenengeräusch'} · ${delivery.projectTitle}`.slice(0, 120),
-    modelId: image ? 'flux-1-schnell-free' : speech ? GEMINI_CAST_TTS_MODEL : music ? 'zero-studio-score-local' : 'zero-studio-scene-sfx-local',
+    modelId,
     ...(!image && { durationSec: speech ? speechDuration : music ? STUDIO_SCORE_SECONDS : SCENE_SOUND_DURATION_SEC }), createdAt: updatedAt,
     ...(sourceText !== undefined && { sourceText }),
     ...(speech && { voiceLabel }),

@@ -2,6 +2,7 @@ import { LTX_SCENE_MIN_SECONDS, LTX_SCENE_MAX_SECONDS } from '../src/zero/core/m
 import { ZeroGpuContractUnavailableError } from './zeroGpuDiagnostics.ts';
 import { directorAudioAllowed } from './directorVoiceTools.ts';
 import { sceneFilmStyles } from './filmStyleIntent.ts';
+import { readNumberedFilmScenes, readAuthoredDialogue, maskAuthoredDialogueQuotes } from './authoredScenePlan.ts';
 export { buildDirectorModelPrompt, assertDirectorMotionPlan } from './directorMotionPrompt.ts';
 
 /** These are adapter contracts, not evidence of live quota or visual quality.
@@ -60,6 +61,7 @@ export function routeDirectorClip(input: SceneRouteInput): {
 }
 
 const lipSyncSignals = [
+  /\b(?:mund|lippen)(?:bewegungen)?\s+(?:müssen |sollen )?(?:exakt |genau )?synchron\s+(?:zur|zum|mit der|mit dem)\s+(?:stimme|dialog|sprache|ton|audio)/giu,
   /\b(?:lippen(?:bewegungen)?|mundbewegungen)\s+(?:(?:müssen|sollen|sollten)\s+)?(?:genau\s+)?(?:zur|zum|mit\s+der|mit\s+dem)\s+(?:gesprochenen\s+)?(?:stimme|dialog|sprache|ton|audio)\s+(?:passen|übereinstimmen|synchron\s+sein)/giu,
   /\b(?:lips|lip movements|mouth movements)\s+(?:(?:must|should|need to|have to)\s+)?(?:exactly\s+)?(?:match|follow|align with)\s+(?:the\s+)?(?:spoken\s+)?(?:dialogue|dialog|voice|speech|audio)\b/giu,
   /lippensynchron|lip[ -]?sync|mouth[ -]?sync|synchron\s+(?:zum\s+)?mund/giu,
@@ -79,17 +81,83 @@ const negativeLipSyncSignals = [
   /\b(?:lips|lip movements|mouth movements)\s+(?:must|should)\s+not\s+(?:exactly\s+)?(?:match|follow|align with)\s+(?:the\s+)?(?:spoken\s+)?(?:dialogue|dialog|voice|speech|audio)\b/iu,
 ];
 
-/** An explicit positive request takes precedence over a scoped exclusion. */
-export function directorLipSyncIntent(idea: string): 'required' | 'excluded' | 'optional' {
-  let excluded = negativeLipSyncSignals.some(signal => signal.test(idea));
+export type DirectorLipSyncIntent = 'required' | 'excluded' | 'optional';
+function readDirectorLipSyncControl(idea: string, scoped = false) {
+  // Mask only negated clauses. Scan all remaining matches to detect conflicting
+  // controls in a new scope; legacy callers retain their positive precedence.
+  let excluded = false, required = false;
+  const prohibitions = [
+    ...negativeLipSyncSignals,
+    /\b(?:lip[ -]?sync(?:ing)?|lippensynchron\p{L}*|mundbewegungen|lippen)\s+(?:(?:bitte|ausdrücklich)\s+)?(?:deaktivieren|ausschalten|vermeiden|abschalten|aus\b|nicht\s+(?:verwenden|animieren|synchronisieren|aktivieren|erzeugen))/iu,
+    /\b(?:disable|avoid|turn off|skip)\s+(?:automatic\s+)?lip[ -]?sync(?:ing)?\b/iu,
+    ...(scoped ? [
+      /\b(?:ohne|kein(?:e|en)?|without|no)\s+(?:(?:jede[nsr]?|any|sichtbare[nr]?|visible)\s+)?(?:lippenanimation(?:en)?|mundanimation(?:en)?|mundbewegungen|lippenbewegungen|(?:lip|mouth)[ -](?:animation|movements?))\b/iu,
+      /\b(?:lippenanimation|mundanimation|(?:lip|mouth)[ -]animation)\s+(?:(?:bitte|ausdrücklich)\s+)?(?:deaktivieren|ausschalten|abschalten|aus\b|nicht\s+(?:verwenden|aktivieren|erzeugen))/iu,
+      /\b(?:disable|avoid|turn off|skip)\s+(?:lip|mouth)[ -]animation\b/iu,
+    ] : []),
+  ];
+  for (const pattern of prohibitions) {
+    idea = idea.replace(new RegExp(pattern, 'giu'), () => { excluded = true; return '.'; });
+  }
   for (const signal of lipSyncSignals) {
     for (const match of idea.matchAll(signal)) {
-      // Negations of other requirements, such as "ohne Verzögerung", leave lip sync required.
-      if (!lipSyncExclusion.test(idea.slice(Math.max(0, match.index - 80), match.index))) return 'required';
-      excluded = true;
+      if (!lipSyncExclusion.test(idea.slice(Math.max(0, match.index - 80), match.index))) required = true;
+      else excluded = true;
     }
   }
-  return excluded ? 'excluded' : 'optional';
+  return { required, excluded };
+}
+
+/** Preserve the established rule for historical signed productions. */
+export function directorLipSyncIntent(idea: string): DirectorLipSyncIntent {
+  const { required, excluded } = readDirectorLipSyncControl(idea);
+  return required ? 'required' : excluded ? 'excluded' : 'optional';
+}
+
+function scopedDirectorLipSyncIntent(idea: string): DirectorLipSyncIntent {
+  const { required, excluded } = readDirectorLipSyncControl(idea, true);
+  if (required && excluded) throw new Error('Widersprüchliche Lippenanimationsregie. Bitte die Anweisungen eindeutig in nummerierten Szenenzeilen trennen. Kein neuer Medienauftrag.');
+  return required ? 'required' : excluded ? 'excluded' : 'optional';
+}
+
+/** New, numbered authored plans only. A scene's inline control wins over the
+ * film-wide default. Quoted dialogue is not a production instruction. Other
+ * lines remain global, including the existing postamble after the scenes.
+ * Do not reinterpret historical signed projects without the persisted version. */
+export function numberedDirectorLipSyncIntents(idea: string): DirectorLipSyncIntent[] | undefined {
+  const headings = readNumberedFilmScenes(idea);
+  if (!headings.length) return undefined;
+  let global = '', offset = 0;
+  for (const heading of headings) {
+    global += idea.slice(offset, heading.start) + '\n';
+    const lineEnd = idea.indexOf('\n', heading.end);
+    offset = lineEnd < 0 ? idea.length : lineEnd + 1;
+  }
+  global += idea.slice(offset);
+  const defaultIntent = scopedDirectorLipSyncIntent(global);
+  return headings.map(heading => {
+    const intent = scopedDirectorLipSyncIntent(readAuthoredDialogue(heading) ? maskAuthoredDialogueQuotes(heading.body) : heading.body);
+    return intent === 'optional' ? defaultIntent : intent;
+  });
+}
+
+/** Before creating the draft, validate the prospective controls without
+ * assuming the yet unknown scene count. */
+export function newDirectorFilmLipSyncIntents(idea: string): DirectorLipSyncIntent[] {
+  return numberedDirectorLipSyncIntents(idea) ?? [scopedDirectorLipSyncIntent(idea)];
+}
+
+/** Scope is persisted server-side only for new strict drafts. Unknown legacy
+ * intent remains unknown (never silently permits an audio-route downgrade). */
+export function directorSceneLipSyncIntents(idea: string | undefined, sceneCount: number, version?: 1): (DirectorLipSyncIntent | undefined)[] {
+  if (version !== undefined && (version !== 1 || typeof idea !== 'string')) throw new Error('Unbekannte Lippenanimationsregie. Kein neuer Medienauftrag.');
+  const scoped = version === 1 && idea !== undefined ? numberedDirectorLipSyncIntents(idea) : undefined;
+  if (scoped) {
+    if (scoped.length !== sceneCount) throw new Error('Lippenanimationsregie passt nicht zum gespeicherten Szenenplan. Kein neuer Medienauftrag.');
+    return scoped;
+  }
+  const global = idea === undefined ? undefined : version === 1 ? scopedDirectorLipSyncIntent(idea) : directorLipSyncIntent(idea);
+  return Array.from({length: sceneCount}, () => global);
 }
 
 export function mayUseSeparateDialogueTrack(idea: string): boolean {

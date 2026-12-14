@@ -1,3 +1,4 @@
+import { assertStudioMediaProjectUpdate } from '../studio/projectMediaDelivery.ts';
 import { MAX_STUDIO_MEDIA_BATCH, prepareStudioMediaBatch, type StudioMediaBatchSelection, readStudioModelResult } from '../studio/projectModelCommand.ts';
 import { materializeProjectImagePin, readProjectImagePin } from '../studio/projectImageDelivery.ts';
 import { readProjectTextPackage } from '../studio/projectTextDelivery.ts';
@@ -7,7 +8,7 @@ import type { AutomationArtifact, ProjectAsset, StudioProject, StudioDeliverySum
 import { apiRequest } from '../../../lib/api.ts';
 import { triggerBrowserDownload } from '../../../lib/videoExport.ts';
 import { StudioOperationLease, watchStudioBackground } from '../kernel/studioOperationLease.ts';
-import { materializeStudioDelivery, readStudioDeliveryList, readStudioWorkspaceTasks, sha256Blob, verifyStudioMediaBatchAck, verifyStudioModelMediaAsset, type LocalArtifactShelf } from '../studio/localArtifactShelf.ts';
+import { materializeStudioDelivery, readStudioDeliveryList, readStudioWorkspaceTasks, verifyStudioMediaBatchAck, verifyStudioModelMediaAsset, verifyStudioLocalAudioAsset, type LocalArtifactShelf } from '../studio/localArtifactShelf.ts';
 import { useStudioFusion } from './StudioFusion.tsx';
 import type { KernelTasks, TaskSource } from '../kernel/taskRegistry.ts';
 import { taskProgress, taskRows } from '../kernel/taskRegistry.ts';
@@ -241,13 +242,10 @@ function PersistentDeliveryPanel({ shelf, projects = [], onProjectUpdated }: { s
       if (result.kind === 'studio-model-v1') {
         // Use the same proof checks as the batch path, including the actual
         // project asset, without decoding and hashing a large image twice.
+        assertStudioMediaProjectUpdate(selected, project, [asset.id]);
         await verifyStudioModelMediaAsset(selected, project, {result,...(role&&{roleTarget:{sceneId:role.sceneId,turnIndex:role.turnIndex}})}, asset.id, reused, token.signal);
       } else {
-        const encoded = asset.url.slice(prefix.length), decoded = atob(encoded);
-        if (decoded.length !== file.byteLength || btoa(decoded) !== encoded ||
-            await sha256Blob(new Blob([Uint8Array.from(decoded, char => char.charCodeAt(0))])) !== file.sha256) {
-          throw new Error('Gespeicherte Datei stimmt nicht mit dem bestätigten Resultat überein. Projekt neu laden.');
-        }
+        await verifyStudioLocalAudioAsset(selected, project, result, asset.id, reused, token.signal);
       }
       if (current()) {
         onProjectUpdated(project); setResults(null); setTasks(null);

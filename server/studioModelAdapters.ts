@@ -3,7 +3,7 @@ import { isNarratorDirection, NARRATOR_DIRECTIONS } from '../lib/narratorDirecti
 import type { BudgetGuardState, ModelDefinition } from '../src/types/zero.ts';
 import type { ModelJobInput, StudioModelResult } from '../src/zero/kernel/projectModelJob.ts';
 import { canDispatchCloudModel, type ActivationEnvironment } from './modelActivationPolicy.ts';
-import { hasLockedZeroBudget } from '../src/zero/core/modelEligibility.ts';
+import { hasLockedZeroBudget, uniqueModelDefinitions } from '../src/zero/core/modelEligibility.ts';
 import { classifyZeroTextTask } from '../lib/intelligentModelRouter.ts';
 import { chooseZeroChatModel, chooseZeroMediaModel } from './zeroRouter.ts';
 import { StudioModelDispatchBlocked } from './studioModelExecution.ts';
@@ -24,7 +24,7 @@ export function createStudioModelAdapters<T extends State = State>(adapters: Ada
     state.models.filter(model => model.id === TEXT), state.budgetGuard, TEXT, new Date(),
     input.command.mode === 'coding' ? 'coding' : classifyZeroTextTask(input.command.prompt), adapters.env,
   )?.modelId === TEXT;
-  const cloudVision = (state: State) => adapters.cloudReady() && state.models.some(model => model.id === VISION && model.category === 'Multimodal & Vision' && canDispatchCloudModel(model, state.budgetGuard, new Date(), adapters.env));
+  const cloudVision = (state: State) => adapters.cloudReady() && uniqueModelDefinitions(state.models).some(model => model.id === VISION && model.category === 'Multimodal & Vision' && canDispatchCloudModel(model, state.budgetGuard, new Date(), adapters.env));
   const cloudImage = (state: State) => Boolean(adapters.cloudImage) && adapters.cloudReady() && chooseZeroMediaModel(state.models.filter(model => model.id === IMAGE), state.budgetGuard, 'image', [], new Date(), IMAGE, adapters.env)?.modelId === IMAGE;
   const speech = (state: T) => Boolean(adapters.geminiSpeech && adapters.speechReady?.()) && chooseZeroMediaModel(state.models.filter(model => model.id === GEMINI_CAST_TTS_MODEL), state.budgetGuard, 'text-to-speech', [], new Date(), GEMINI_CAST_TTS_MODEL, adapters.env)?.modelId === GEMINI_CAST_TTS_MODEL;
   const openCode = async () => {

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import type { ProjectAsset } from '../src/types/zero.ts';
 import { audioBufferToWavBlob } from '../lib/localAudioSynth.ts';
 import { compileProjectMontage, defaultMontageDraft, isMontageImage, isMontageSoundtrack, montageSourcesCurrent,
-  moveMontageShot, prepareProjectMontage, renderPreparedMontage, type MontageProject, type MontageDraft, type MontageRenderResult } from '../src/zero/studio/projectMontage.ts';
+  moveMontageShot, prepareProjectMontage, renderPreparedMontage, saveMontageDraft, restoreMontageDraft, clearMontageDraft, findMontageResumeProject, hasSavedMontageDraft, type MontageProject, type MontageDraft, type MontageRenderResult } from '../src/zero/studio/projectMontage.ts';
 
 // Embedded PNG is checked by signature in compile; real image decode is covered by browser acceptance.
 const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLbtAAAAABJRU5ErkJggg==';
@@ -132,4 +132,94 @@ test('selected audio requires actual output audio verifier; failed proof release
   const bad=fixtureResult(plan);
   await assert.rejects(renderPreparedMontage(prepared,async()=>bad,signal(),undefined,async()=>{throw Error('No audio signal');}),/No audio signal/);
   await assert.rejects(fetch(bad.videoUrl));
+});
+
+function checkpointStorage() {
+  const values = new Map<string,string>();
+  return { getItem: (key:string)=>values.get(key)??null, setItem: (key:string,value:string)=>{values.set(key,value);}, values };
+}
+const otherPng = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGNgAAIAAAUAAen63NgAAAAASUVORK5CYII=';
+
+test('saved montage rejects substituted image or soundtrack at the same restored project revision', async () => {
+  const storage=checkpointStorage(), sound=await wav(5);
+  const owned={...project,ownerId:'owner',assets:[...project.assets,asset('track','audio',sound)]};
+  const edit={...draft,soundtrackId:'track'};
+  assert.equal(await saveMontageDraft(storage,owned,edit),true);
+  assert.ok(await restoreMontageDraft(storage,owned));
+  assert.doesNotMatch([...storage.values.values()].join(''),/data:image|data:audio|blob:/);
+  const changedImage={...owned,assets:[{...owned.assets[0],url:otherPng},...owned.assets.slice(1)]};
+  assert.equal(await restoreMontageDraft(storage,changedImage),undefined);
+  const bytes=Buffer.from(sound.split(',')[1],'base64'); bytes[100]^=1;
+  const changedAudio={...owned,assets:owned.assets.map(a=>a.id==='track'?{...a,url:'data:audio/wav;base64,'+bytes.toString('base64')}:a)};
+  assert.equal(await restoreMontageDraft(storage,changedAudio),undefined);
+  assert.ok(await restoreMontageDraft(storage,{...owned,assets:[...owned.assets,asset('extra','image',otherPng)]}));
+});
+
+test('montage recovery pointer rejects ambiguous project identities, including foreign duplicates', async () => {
+  const storage=checkpointStorage(), owned={...project,ownerId:'owner'};
+  assert.equal(await saveMontageDraft(storage,owned,draft),true);
+  assert.equal(findMontageResumeProject(storage,[owned]),owned.id);
+  assert.equal(findMontageResumeProject(storage,[owned,{...owned,ownerId:'foreign'}]),undefined);
+  assert.equal(findMontageResumeProject(storage,[owned,structuredClone(owned)]),undefined);
+});
+
+test('an explicitly removed stale montage checkpoint can be cleared only by its original project owner', async () => {
+  const storage=checkpointStorage(), owned={...project,ownerId:'owner'};
+  assert.equal(await saveMontageDraft(storage,owned,draft),true);
+  const stale={...owned,version:4,assets:[]};
+  assert.equal(clearMontageDraft(storage,{...stale,ownerId:'foreign'}),false);
+  assert.equal(clearMontageDraft(storage,{...stale,id:'another'}),false);
+  assert.equal(clearMontageDraft(storage,stale),true);
+  assert.equal(await restoreMontageDraft(storage,owned),undefined);
+});
+
+test('prepared montage is bound to the project owner as well as exact revision and sources', () => {
+  const owned={...project,ownerId:'owner'}, plan=compileProjectMontage(owned,draft);
+  assert.equal(montageSourcesCurrent(owned,plan),true);
+  assert.equal(montageSourcesCurrent({...owned,ownerId:'foreign'},plan),false);
+});
+
+const montageStorageKey = 'zero:studio-session:v1:montage-checkpoint';
+
+test('legacy v1 edits remain readable without claiming decoder proof; an explicit save upgrades only the selected source pins', async () => {
+  const storage=checkpointStorage(), owned={...project,ownerId:'owner'};
+  storage.setItem(montageStorageKey,JSON.stringify(JSON.stringify({version:1,ownerId:'owner',draft})));
+  assert.deepEqual(await restoreMontageDraft(storage,owned),draft);
+  assert.equal(await saveMontageDraft(storage,owned,draft),true);
+  const payload=JSON.parse(JSON.parse(storage.getItem(montageStorageKey)!));
+  assert.equal(payload.version,2);
+  assert.deepEqual(payload.sources.map((pin:{id:string})=>pin.id),['one','two']);
+  assert.ok(payload.sources.every((pin:{sha256:string})=>/^[a-f0-9]{64}$/u.test(pin.sha256)));
+  assert.equal(payload.sources[0].sha256,payload.sources[1].sha256);
+  assert.equal(hasSavedMontageDraft(storage,{...owned,ownerId:'foreign'}),false);
+  // Inconsistent saved pin metadata cannot authorize restoration.
+  payload.sources[0].sha256='0'.repeat(64);
+  storage.setItem(montageStorageKey,JSON.stringify(JSON.stringify(payload)));
+  assert.equal(await restoreMontageDraft(storage,owned),undefined);
+  assert.equal(hasSavedMontageDraft(storage,owned),true,'stale copy is preserved for explicit removal');
+});
+
+test('late source, session or competing checkpoint changes cannot commit or publish an obsolete saved edit', async () => {
+  const storage=checkpointStorage(), owned=structuredClone({...project,ownerId:'owner'});
+  assert.equal(await saveMontageDraft(storage,owned,draft),true);
+  const original=storage.getItem(montageStorageKey);
+  let current=true;
+  const pending=saveMontageDraft(storage,owned,{...draft,burnSubtitles:false},()=>current);
+  current=false;
+  await assert.rejects(pending,/geändert/);
+  assert.equal(storage.getItem(montageStorageKey),original);
+  const sourceChange=saveMontageDraft(storage,owned,draft);
+  owned.assets[0].url=otherPng;
+  await assert.rejects(sourceChange,/geändert/);
+  assert.equal(storage.getItem(montageStorageKey),original);
+  owned.assets[0].url=png;
+  const competing=saveMontageDraft(storage,owned,{...draft,burnSubtitles:false});
+  storage.setItem(montageStorageKey,'"other explicitly saved edit"');
+  assert.equal(await competing,false);
+  assert.equal(storage.getItem(montageStorageKey),'"other explicitly saved edit"');
+  storage.setItem(montageStorageKey,original!);
+  const restoring=restoreMontageDraft(storage,owned);
+  clearMontageDraft(storage,owned);
+  assert.equal(await restoring,undefined);
+  assert.equal(storage.getItem(montageStorageKey),'""');
 });

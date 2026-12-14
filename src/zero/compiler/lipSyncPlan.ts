@@ -1,4 +1,5 @@
 import { mixedVisibleActor } from '../../../lib/actorReferenceTrack.ts';
+import type { DirectorLipSyncIntent } from '../../../lib/directorModelRouter.ts';
 
 /** Validate known prerequisites of an explicitly required lip-sync plan before
  * any new video request. Reference bytes, provider availability and exact
@@ -43,6 +44,48 @@ export function describeDirectorSpeechShot(scene: SpeechShot, required: boolean)
     singleActorDialogue: !invalidTurns && (soleActor || Boolean(required && mixedVisibleActor(scene))),
     offscreenOnly,
   };
+}
+
+/** Apply the same per-scene structure/media gate at server and client. */
+export function assertDirectorSceneLipSyncPlan<T extends SpeechShot & { title: string; hasVoiceAudio: boolean }>(input: {
+  intents: readonly (DirectorLipSyncIntent | undefined)[];
+  phase: 'structure' | 'media';
+  sendClipReferences: boolean;
+  sendAudioReferences: boolean;
+  useVoice: boolean;
+  scenes: readonly T[];
+}): void {
+  if (input.scenes.length !== input.intents.length) throw new Error('Lippenanimationsregie passt nicht zum Szenenplan.');
+  assertRequiredLipSyncPlan({ ...input, required: true,
+    scenes: input.scenes.filter((_scene, index) => input.intents[index] === 'required')
+      .map(scene => ({ title: scene.title, ...describeDirectorSpeechShot(scene, true), hasVoiceAudio: scene.hasVoiceAudio })),
+  });
+}
+
+/** New scoped productions must review all required role clocks before the
+ * first clip request. Legacy/complete exact archive recovery stays separate. */
+export function assertRequiredDirectorRoleClocks<T extends SpeechShot & { title: string }>(
+  scenes: readonly T[], intents: readonly (DirectorLipSyncIntent | undefined)[], hasClock: (scene: T) => boolean,
+): void {
+  if (scenes.length !== intents.length) throw new Error('Lippenanimationsregie passt nicht zum Szenenplan.');
+  for (const [index, scene] of scenes.entries()) {
+    if (intents[index] === 'required' && describeDirectorSpeechShot(scene, true).hasCharacterDialogue && !hasClock(scene)) {
+      throw new Error(`„${scene.title}“: Bestätigter Rollen-Sampletakt fehlt. Keine neuen Clips gestartet.`);
+    }
+  }
+}
+
+/** Server-side check for a new Director claim. Recovery of an already accepted
+ * exact event and explicitly separate Video Studio requests do not use it. */
+export function assertDirectorSceneClipModel(scene: SpeechShot, intent: DirectorLipSyncIntent | undefined, model: string): void {
+  if (intent !== 'required' && intent !== 'optional' && intent !== 'excluded') throw new Error('Unbekannte Lippenanimationsregie.');
+  const shot = describeDirectorSpeechShot(scene, intent === 'required');
+  if (model === 'ltx25audio' && (intent === 'excluded' || !shot.singleActorDialogue || !shot.hasCharacterDialogue)) {
+    throw new Error('Audiogesteuertes Modell widerspricht der gespeicherten Szenenregie.');
+  }
+  if (intent === 'required' && shot.hasCharacterDialogue && model !== 'ltx25audio') {
+    throw new Error('Angeforderte Lippenanimation darf nicht durch einen normalen Videoclip ersetzt werden.');
+  }
 }
 
 /** After a NEW draft has been saved, verify only unavoidable video contracts

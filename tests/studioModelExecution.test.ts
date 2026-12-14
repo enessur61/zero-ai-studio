@@ -7,7 +7,7 @@ import { assignMatchingProjectMedia } from '../lib/productionMedia.ts';
 import assert from 'node:assert/strict';
 import type { AutomationRun, BudgetGuardState, ModelDefinition, StudioProject } from '../src/types/zero.ts';
 import { encodeStudioModelCommand, readStudioModelCommand, readStudioModelResult, preparePersistentStudioOrder, readPersistentStudioOrderAck, expectedPersistentStudioModelRunId, prepareStudioMediaBatch } from '../src/zero/studio/projectModelCommand.ts';
-import { modelJobInput, makeModelClaim, presentModelJob, verifiedModelArtifact, readModelMediaArchive, modelWorkspaceTask } from '../src/zero/kernel/projectModelJob.ts';
+import { modelJobInput, makeModelClaim, presentModelJob, verifiedModelArtifact, readModelMediaArchive, modelWorkspaceTask, removeDeletedProjectModelMedia } from '../src/zero/kernel/projectModelJob.ts';
 import { executePersistentStudioModel, reconcilePersistentStudioModel, StudioModelDispatchBlocked } from '../server/studioModelExecution.ts';
 import { createStudioModelAdapters, STUDIO_MODEL_SYSTEM_PROMPT } from '../server/studioModelAdapters.ts';
 import { appendAutomationRun, advanceProjectReview, listStudioWorkspaceTasks, listVerifiedStudioDeliveries, verifiedStudioDelivery, controlStudioWorkspaceTask, prepareProjectReview } from '../src/zero/kernel/projectReviewScheduler.ts';
@@ -900,4 +900,216 @@ test('a redacted receipt cannot confirm another prompt on the same project revis
   assert.equal(readPersistentStudioOrderAck(receipt,first,'owner',firstId)?.runId,firstId);
   assert.equal(readPersistentStudioOrderAck(receipt,second,'owner',secondId),undefined);
   await assert.rejects(expectedPersistentStudioModelRunId({...project,version:4},first));
+});
+
+test('unarchived image and speech bytes survive ordinary history rotation and keep their storage limits', async () => {
+  const f = fixture();
+  const target = { ...project, id: 'target', assets: [] };
+  f.mutate(state => state.projects.push(target));
+  let images = 0, voices = 0;
+  const image = { ...imageDeps(f), invoke: async () => { images++; return imageResult; } };
+  const voice = { ...speechDeps(f), invoke: async () => { voices++; return speechResult; } };
+  const imageRequests = Array.from({ length: 5 }, (_, i) => ({ ...imageRequest, query: encodeStudioModelCommand('image', `Retention Bild ${i}`)! }));
+  const voiceRequests = Array.from({ length: 5 }, (_, i) => ({ ...speechRequest, query: encodeStudioModelCommand('speech', `Retention Sprache ${i}`, undefined, { voice: 'Charon', direction: 'actor-sad' })! }));
+  const originals: AutomationRun[] = [];
+  for (let i = 0; i < 4; i++) {
+    originals.push(resultRun(await executePersistentStudioModel(imageRequests[i], image)));
+    originals.push(resultRun(await executePersistentStudioModel(voiceRequests[i], voice)));
+  }
+  for (let i = 0; i < 30; i++) {
+    assert.equal((await executePersistentStudioModel({ ...request, query: encodeStudioModelCommand('chat', `Retention Text ${i}`)! }, f.deps)).status, 200);
+  }
+  const retained = f.state;
+  assert.equal(retained.automationRuns.length, 20);
+  const summaries = readStudioDeliveryList(listVerifiedStudioDeliveries(retained, 'owner'));
+  const tasks = readStudioWorkspaceTasks(listStudioWorkspaceTasks(retained, 'owner'));
+  for (const original of originals) {
+    const stored = retained.automationRuns.find(run => run.id === original.id);
+    assert.deepEqual(stored, original, 'unarchived original bytes must survive unrelated history rotation');
+    assert.ok(summaries.some(summary => summary.runId === original.id));
+    assert.ok(tasks.some(task => task.runId === original.id && task.status === 'abgeschlossen'));
+  }
+  assert.deepEqual(listVerifiedStudioDeliveries(retained, 'foreign'), []);
+  assert.equal((await executePersistentStudioModel(imageRequests[4], image)).status, 429);
+  assert.equal((await executePersistentStudioModel(voiceRequests[4], voice)).status, 429);
+  assert.equal(resultRun(await executePersistentStudioModel(imageRequests[0], image)).id, originals[0].id);
+  assert.equal(resultRun(await executePersistentStudioModel(voiceRequests[0], voice)).id, originals[1].id);
+  assert.equal(images, 4); assert.equal(voices, 4);
+  // Only an explicit verified archive-and-release may free a binary slot.
+  const archived = await commitStudioDeliveryMedia('owner', originals[0].id, releaseBody(originals[0], target, 'jpg'), 'jpg', transferDeps(f));
+  assert.ok(!('error' in archived)); assert.equal(archived.archived, true);
+  assert.equal((await executePersistentStudioModel(imageRequests[4], image)).status, 200);
+  assert.equal(images, 5); assert.equal(voices, 4);
+  assert.equal((await executePersistentStudioModel(voiceRequests[4], voice)).status, 429);
+});
+
+test('full protected history keeps open claims, verified historical media and the newly appended ordinary run', async () => {
+  const f = fixture();
+  const old = resultRun(await executePersistentStudioModel(imageRequest, imageDeps(f)));
+  const voice = resultRun(await executePersistentStudioModel(speechRequest, speechDeps(f)));
+  const media: AutomationRun[] = [old, voice];
+  for (let i = 0; i < 3; i++) {
+    media.push(resultRun(await executePersistentStudioModel({ ...imageRequest, query: encodeStudioModelCommand('image', `Bild ${i}`)! }, imageDeps(f))));
+    media.push(resultRun(await executePersistentStudioModel({ ...speechRequest, query: encodeStudioModelCommand('speech', `Stimme ${i}`, undefined, { voice: 'Charon', direction: 'actor-sad' })! }, speechDeps(f))));
+  }
+  const claims: AutomationRun[] = [], pending: AutomationRun[] = [];
+  for (let i = 0; i < 8; i++) {
+    const owner = `other-${Math.floor(i / 2)}`;
+    const p = { ...project, id: `other-project-${i}`, ownerId: owner };
+    claims.push(makeModelClaim(p, modelJobInput(p, request.query)!, request.query, TEXT, now)!);
+    pending.push(prepareProjectReview([], p, owner, `review-${i}`, now)!);
+  }
+  const recent = { id: 'newest', goal: 'newest', status: 'abgeschlossen', steps: [], createdAt: now } as const;
+  const retained = appendAutomationRun([...claims, ...pending, ...media], { ...recent, steps: [] });
+  assert.equal(retained.length, 25);
+  assert.equal(retained[0].id, 'newest');
+  for (const original of [...claims, ...pending, ...media]) assert.ok(retained.includes(original));
+  const changed = { ...project, version: project.version + 1, updatedAt: '2026-12-12T13:00:00Z' };
+  const state = { ...f.state, automationRuns: retained, projects: [changed] };
+  assert.deepEqual(listVerifiedStudioDeliveries(state, 'owner'), []);
+  assert.equal(readStudioDeliveryList(listVerifiedStudioDeliveries(state, 'owner', true)).filter(item => item.historical).length, 8);
+  assert.equal(readStudioWorkspaceTasks(listStudioWorkspaceTasks(state, 'owner')).filter(item => item.historicalModel).length, 8);
+});
+
+
+test('explicit source deletion releases only its own terminal binary results, not open claims or surviving media', async () => {
+  const f = fixture();
+  const ownImage = resultRun(await executePersistentStudioModel(imageRequest, imageDeps(f)));
+  const ownVoice = resultRun(await executePersistentStudioModel(speechRequest, speechDeps(f)));
+  const ownText = resultRun(await executePersistentStudioModel(request, f.deps));
+  const target = { ...project, id: 'target', assets: [] };
+  f.mutate(state => state.projects.push(target));
+  const foreign = { ...project, id: 'foreign-project', ownerId: 'foreign' };
+  f.mutate(state => state.projects.push(foreign));
+  const foreignImage = resultRun(await executePersistentStudioModel({ ...imageRequest, projectId: foreign.id, ownerId: 'foreign' }, imageDeps(f)));
+  const archived = await commitStudioDeliveryMedia('owner', ownImage.id, releaseBody(ownImage, target, 'jpg'), 'jpg', transferDeps(f));
+  assert.ok(!('error' in archived));
+  const receipt = f.state.automationRuns.find(run => run.id === ownImage.id)!;
+  assert.ok(readModelMediaArchive(receipt));
+  const otherImage = resultRun(await executePersistentStudioModel({ ...imageRequest, projectId: target.id, projectVersion: archived.project.version, projectUpdatedAt: archived.project.updatedAt }, imageDeps(f)));
+  const open = resultRun(await executePersistentStudioModel({ ...request, query: encodeStudioModelCommand('chat', 'Pending deletion')! }, { ...f.deps, invoke: async () => { throw new Error('unknown provider outcome'); } }));
+  const original = f.state.automationRuns;
+  assert.deepEqual(removeDeletedProjectModelMedia(original, { id: project.id }), original);
+  assert.deepEqual(removeDeletedProjectModelMedia(original, { id: 'missing', ownerId: 'owner' }), original);
+  assert.deepEqual(removeDeletedProjectModelMedia(original, { id: project.id, ownerId: 'foreign' }), original);
+  const retained = removeDeletedProjectModelMedia(original, project);
+  assert.equal(retained.some(run => run.id === ownVoice.id), false);
+  for (const run of [ownText, receipt, open, foreignImage, otherImage]) assert.deepEqual(retained.find(item => item.id === run.id), run);
+  assert.deepEqual(f.state.automationRuns, original);
+  f.mutate(state => { state.projects = state.projects.filter(p => p.id !== project.id); state.automationRuns = retained; });
+  assert.ok(f.state.projects.find(p => p.id === target.id)?.assets.some(asset => asset.url === imageResult.imageDataUrl));
+  assert.equal((await executePersistentStudioModel(speechRequest, speechDeps(f))).status, 404);
+  assert.equal((await executePersistentStudioModel({ ...speechRequest, projectId: target.id, projectVersion: archived.project.version, projectUpdatedAt: archived.project.updatedAt }, speechDeps(f))).status, 200);
+});
+
+test('lost archive acknowledgement survives deletion of the original owned source, never writes or dispatches', async () => {
+  const f = fixture();
+  const run = resultRun(await executePersistentStudioModel(imageRequest, imageDeps(f)));
+  const target = { ...project, id: 'target', assets: [] };
+  f.mutate(state => state.projects.push(target));
+  const body = releaseBody(run, target, 'jpg');
+  const deps = transferDeps(f);
+  const archived = await commitStudioDeliveryMedia('owner', run.id, body, 'jpg', deps);
+  assert.ok(!('error' in archived));
+  f.mutate(state => {
+    state.automationRuns = removeDeletedProjectModelMedia(state.automationRuns, project);
+    state.projects = state.projects.filter(p => p.id !== project.id);
+  });
+  const before = f.state;
+  const readOnly = { ...deps, save: async () => assert.fail('receipt replay must not write') };
+  const replay = await commitStudioDeliveryMedia('owner', run.id, body, 'jpg', readOnly);
+  assert.ok(!('error' in replay));
+  assert.equal(replay.status, 200);
+  assert.equal(replay.reused, true);
+  assert.equal(replay.asset.id, archived.asset.id);
+  assert.deepEqual(f.state, before);
+  assert.equal((await commitStudioDeliveryMedia('owner', run.id, {...body, sha256:'0'.repeat(64)}, 'jpg', readOnly)).status,409);
+  assert.equal((await commitStudioDeliveryMedia('foreign', run.id, body, 'jpg', readOnly)).status,404);
+  // A deleted source is not equivalent to a conflicting or foreign source.
+  f.mutate(state => state.projects.push({...project, ownerId:'foreign'}));
+  assert.equal((await commitStudioDeliveryMedia('owner', run.id, body, 'jpg', readOnly)).status,404);
+  f.mutate(state => {state.projects=state.projects.filter(p=>p.id!==project.id);});
+  f.mutate(state => {state.projects[0].assets[0].url='data:image/jpeg;base64,AAAA';});
+  assert.equal((await commitStudioDeliveryMedia('owner', run.id, body, 'jpg', readOnly)).status,409);
+});
+
+test('exact batch receipt remains replayable after source deletion, but an unarchived orphan cannot be transferred', async () => {
+  const f = fixture();
+  const image = resultRun(await executePersistentStudioModel(imageRequest,imageDeps(f)));
+  const speech = resultRun(await executePersistentStudioModel(speechRequest,speechDeps(f)));
+  const unarchived = resultRun(await executePersistentStudioModel({...imageRequest, query:encodeStudioModelCommand('image','Other unarchived motif')!},imageDeps(f)));
+  const target = {...project,id:'target',assets:[]};
+  f.mutate(state => state.projects.push(target));
+  const selections = listVerifiedStudioDeliveries(f.state,'owner').filter(summary=>summary.runId===image.id||summary.runId===speech.id).map(result=>({result}));
+  const body=prepareStudioMediaBatch(target,selections)!;
+  assert.ok(body);
+  const deps=transferDeps(f);
+  const first=await commitStudioDeliveryBatch('owner',body,deps);
+  assert.ok(!('error' in first));
+  f.mutate(state=>{state.projects=state.projects.filter(p=>p.id!==project.id);});
+  const before=f.state;
+  const readOnly={...deps,save:async()=>assert.fail('replay must be read only')};
+  const replay=await commitStudioDeliveryBatch('owner',{...body,items:[...body.items].reverse()},readOnly);
+  assert.ok(!('error' in replay));assert.equal(replay.status,200);
+  assert.deepEqual(replay.items.map(item=>item.assetId),first.items.map(item=>item.assetId));
+  assert.deepEqual(f.state,before);
+  assert.equal((await commitStudioDeliveryMedia('owner',unarchived.id,releaseBody(unarchived,first.project,'jpg'),'jpg',readOnly)).status,404);
+  assert.equal((await commitStudioDeliveryMedia('owner',image.id,releaseBody(image,target,'jpg'),'jpg',readOnly)).status,409);
+  f.mutate(state=>{state.projects[0].assets=state.projects[0].assets.filter(asset=>asset.id!==first.items[0].assetId);});
+  assert.equal((await commitStudioDeliveryBatch('owner',body,readOnly)).status,409);
+});
+
+test('persistent vision excludes contradictory catalog identities during selection and dispatch', async () => {
+  const f = fixture();
+  const vision = makeModel(VISION);
+  const state = { ...f.state, models: [vision, { ...vision, testPassed: false }] };
+  let calls = 0;
+  const adapters = createStudioModelAdapters({ cloudReady: () => true,
+    openStatus: async () => ({configured:false,reachable:false,modelReady:false,modelId:OPENCODE_FREE_MODEL_ID,availableModels:[],message:''}),
+    cloudText: async () => { throw new Error('unexpected text'); },
+    cloudVision: async () => { calls++; return { modelId:'@cf/moondream/moondream3.1-9B-A2B',answer:'unexpected' }; },
+    openText: async () => { throw new Error('unexpected OpenCode'); } });
+  const input = modelJobInput(project, encodeStudioModelCommand('vision','Bild?','img'))!;
+  assert.equal(await adapters.select(state, input), undefined);
+  await assert.rejects(adapters.invoke(state,input,VISION,'owner',`model-${input.planDigest}`), StudioModelDispatchBlocked);
+  assert.equal(calls,0);
+});
+
+test('media batch acknowledgement cannot erase original assets, snapshots or unrelated project content', async () => {
+  const {f,target,body,selections}=await batchFixture();
+  const result=await commitStudioDeliveryBatch('owner',body,transferDeps(f));
+  assert.ok(!('error' in result));
+  assert.deepEqual(await verifyStudioMediaBatchAck(target,selections,result),result.project);
+  const original=target.assets[0];
+  const extra={...original,id:'unexpected'};
+  for(const changed of [
+    {...result.project,assets:result.project.assets.filter(asset=>asset.id!==original.id)},
+    {...result.project,assets:result.project.assets.map(asset=>asset.id===original.id?{...asset,url:png+'AAAA'}:asset)},
+    {...result.project,assets:[...result.project.assets,extra]},
+    {...result.project,assets:[...result.project.assets,original]},
+    {...result.project,story:'overwritten'},
+    {...result.project,snapshots:[{id:'foreign',version:1,note:'',createdAt:now,sceneCount:0,totalDurationSec:0}]},
+    {...result.project,updatedAt:target.updatedAt},
+  ]) await assert.rejects(verifyStudioMediaBatchAck(target,selections,{...result,project:changed}));
+  // An exact lost response is still a valid acknowledgement of the same additions.
+  const replay=await commitStudioDeliveryBatch('owner',body,transferDeps(f));
+  assert.ok(!('error' in replay));
+  assert.deepEqual(await verifyStudioMediaBatchAck(target,selections,replay),result.project);
+});
+
+test('persistent duplicate submission refuses damaged receipts without a new dispatch or write', async () => {
+  for(const mutate of [
+    (run:AutomationRun)=>{run.execution!.query=encodeStudioModelCommand('chat','Andere Eingabe')!;},
+    (run:AutomationRun)=>{run.execution!.projectId='other';},
+    (run:AutomationRun)=>{run.steps[0].artifact!.text+='!';},
+    (run:AutomationRun)=>{run.steps[1].checkpointDigest='0'.repeat(64);},
+  ]) {
+    const f=fixture();
+    assert.equal((await executePersistentStudioModel(request,f.deps)).status,200);
+    f.mutate(state=>mutate(state.automationRuns[0]));
+    const before=f.state;
+    assert.equal((await executePersistentStudioModel(request,{...f.deps,save:async()=>assert.fail('write')})).status,409);
+    assert.equal(f.calls,1);
+    assert.deepEqual(f.state,before);
+  }
 });
