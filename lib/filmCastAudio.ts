@@ -83,6 +83,9 @@ export async function renderFilmCast(
   roleContext?: {projectId:string;sceneId:string},
 ) {
   signal?.throwIfAborted();
+  if (!Number.isInteger(context.sampleRate) || context.sampleRate < 8000 || context.sampleRate > 192000) {
+    throw new Error('Ungültiger Rollen-Sampletakt.');
+  }
   if (!Array.isArray(turns) || !turns.length || turns.length > 12 || Array.from(turns).some(turn => !turn ||
     typeof turn.speakerId !== 'string' || !/^[\w-]{1,100}$/u.test(turn.speakerId) || typeof turn.text !== 'string' || !turn.text.trim() ||
     (turn.performance !== undefined && !isNarratorDirection(turn.performance)))) throw new Error('Ungültige Sprecherrollen.');
@@ -113,7 +116,11 @@ export async function renderFilmCast(
     if (!prepared) {
       const audio = await decode(url, signal);
       signal?.throwIfAborted();
-      if (audio.sampleRate !== context.sampleRate || audio.duration > 90 || !hasUsableVoiceSignal(audio)) {
+      if (audio.sampleRate !== context.sampleRate || !Number.isSafeInteger(audio.length) || audio.length < 1 ||
+          !Number.isFinite(audio.duration) || audio.duration <= 0 || Math.abs(audio.duration * audio.sampleRate - audio.length) > 0.5) {
+        throw new Error(`Ungültiger Rollen-Sampletakt für ${speakerLabel(turn.speakerId)}.`);
+      }
+      if (audio.duration > 90 || !hasUsableVoiceSignal(audio)) {
         throw new Error(`Ungültige oder stumme Aufnahme für ${speakerLabel(turn.speakerId)}.`);
       }
       inspectVoiceBuffer(audio);
@@ -161,7 +168,15 @@ export async function renderFilmCast(
   }
   signal?.throwIfAborted();
   const output = context.createBuffer(1, length, context.sampleRate);
+  if (output.sampleRate !== context.sampleRate || output.length !== length || output.numberOfChannels !== 1) {
+    throw new Error('Rollenmix: Ausgabe-Sampletakt stimmt nicht überein.');
+  }
   const samples = output.getChannelData(0);
+  if (!(samples instanceof Float32Array) || samples.length !== length || clips.some(clip => clip.buffer === samples.buffer)) {
+    throw new Error('Rollenmix: ungültiger Ausgabepuffer.');
+  }
+  // Preserve the clock's digital silence, even if a host supplies reused PCM.
+  samples.fill(0);
   const spans = castMixSpans(turns, clips.map(clip=>clip.length), gaps);
   const trims=balanceRoles?castRoleTrims(turns,levels,peakGains,directions):undefined;
   for (const [index, clip] of clips.entries()) {

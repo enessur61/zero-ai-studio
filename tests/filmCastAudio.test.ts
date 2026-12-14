@@ -285,3 +285,32 @@ test('invalid authored role data is rejected before archive decoding or any synt
   const malformed = [{speakerId:'mara',text:'Hallo',performance:'unknown'}] as unknown as Parameters<typeof renderFilmCast>[0];
   await assert.rejects(renderFilmCast(malformed, [], {sampleRate:8000,createBuffer:()=>assert.fail()}, async()=>assert.fail(),async()=>assert.fail(),id=>id), /Ungültige Sprecherrollen/);
 });
+
+test('archived role duration must describe all PCM before missing speech is requested', async () => {
+  const sampleRate = 8000;
+  const samples = Float32Array.from({ length: 1600 }, (_, i) => .2 * Math.sin(i * .15));
+  const invalid = { sampleRate, length: samples.length, numberOfChannels: 1, duration: .1, getChannelData: () => samples } as AudioBuffer;
+  let requests = 0;
+  await assert.rejects(renderFilmCast(turns, [recorded], { sampleRate, createBuffer: () => { throw Error('unexpected allocation'); } },
+    async () => invalid, async () => { requests++; throw Error('unexpected synthesis'); }, id => id), /Sampletakt/);
+  assert.equal(requests, 0);
+});
+
+test('unsupported cast output sample rate fails before any synthesis', async () => {
+  let requests = 0;
+  await assert.rejects(renderFilmCast([turns[0]], [], { sampleRate: 4000, createBuffer: () => { throw Error('unexpected allocation'); } },
+    async () => { throw Error('unexpected decode'); }, async () => { requests++; throw Error('unexpected synthesis'); }, id => id), /Sampletakt/);
+  assert.equal(requests, 0);
+});
+
+test('cast mixer rejects a mismatched output clock before serializing archive bytes', async () => {
+  const sampleRate = 8000, samples = Float32Array.from({length: 800}, (_,i) => .2 * Math.sin(i * .15));
+  const input = { sampleRate, length: samples.length, duration: samples.length / sampleRate, numberOfChannels: 1, getChannelData: () => samples } as AudioBuffer;
+  const before = samples.slice();
+  const context = { sampleRate, createBuffer: (_c: number, length: number, rate: number) => ({
+    sampleRate: rate * 2, length, numberOfChannels: 1, getChannelData: () => new Float32Array(length),
+  }) as AudioBuffer };
+  await assert.rejects(renderFilmCast([turns[1]], [recorded], context, async () => input,
+    async () => assert.fail('archive must not synthesize'), id => id), /Ausgabe-Sampletakt/);
+  assert.deepEqual(samples, before);
+});

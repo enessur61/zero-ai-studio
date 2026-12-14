@@ -164,3 +164,21 @@ test('audio-driven preflight rejects a contradictory decoded clock before clip p
     async shot => { reviewed.push(shot.title); }), /Sampletakt/);
   assert.deepEqual(reviewed, ['a']);
 });
+
+test('exact cast clock rejects an audible signal in a declared inter-role silence interval', async () => {
+  const {scene, decoded, samples} = await roleFixture();
+  // Recreate actual WAV bytes and their digest: a valid hash alone cannot
+  // establish that the declared gap really is a silence interval.
+  for (let i=1600;i<2400;i++) samples[i]=.18*Math.sin(i*.15);
+  scene.audioDataUrl='data:audio/wav;base64,'+Buffer.from(await audioBufferToWavBlob(decoded).arrayBuffer()).toString('base64');
+  scene.voiceover.castTimeline.audioDigest=(await castAudioDigest(scene.audioDataUrl))!;
+  await assert.rejects(reviewVerifiedRoleMix(scene, decoded), /Rollenpause/);
+});
+
+test('non-finite PCM in a gap cannot grant a verified speaker clock after resampling', async () => {
+  const {scene, decoded, samples} = await roleFixture();
+  const doubled = Float32Array.from({length:samples.length*2},(_,i)=>samples[Math.floor(i/2)]);
+  doubled[4000] = NaN;
+  const resampled = {...decoded,sampleRate:16000,length:doubled.length,getChannelData:()=>doubled} as AudioBuffer;
+  await assert.rejects(reviewVerifiedRoleMix(scene,resampled), /PCM-Werte/);
+});

@@ -49,3 +49,24 @@ test('cancelled fitting stops and does not return a partial recording', () => {
   const timing = fitVideoVoiceTiming(1.05, 2, 0, 1);
   assert.throws(() => fitVoiceAudioBuffer(context, source, timing, AbortSignal.abort()), { name: 'AbortError' });
 });
+
+test('shared speech fitting rejects a changed allocation clock before publishing an MP4 timeline', () => {
+  const source = audio(1, 8400, 8000);
+  source.getChannelData(0).fill(.2);
+  const before = source.getChannelData(0).slice();
+  const timing = fitVideoVoiceTiming(1.05, 2, 0, 1);
+  for (const createBuffer of [
+    (c: number, l: number, r: number) => audio(c, l + 160, r),
+    (c: number, l: number, r: number) => audio(c, l, r * 2),
+    (c: number, l: number, r: number) => ({ ...audio(c,l,r), duration: 2 }) as AudioBuffer,
+    (c: number, l: number, r: number) => ({ ...audio(c,l,r), getChannelData: () => source.getChannelData(0).subarray(0,l) }) as AudioBuffer,
+  ]) {
+    assert.throws(() => fitVoiceAudioBuffer({ createBuffer }, source, timing), /Sampletakt|Ausgabepuffer/);
+    assert.deepEqual(source.getChannelData(0), before);
+  }
+});
+
+test('an already cancelled exact-fit recording cannot be returned as completed', () => {
+  const source = audio(1, 8000, 8000);
+  assert.throws(() => fitVoiceAudioBuffer(context, source, fitVideoVoiceTiming(1, 2, 0, 2), AbortSignal.abort()), {name:'AbortError'});
+});
