@@ -210,6 +210,7 @@ export function FilmDirectorView({
   const [exampleStarted, setExampleStarted] = useState(false);
   const [watchExample, setWatchExample] = useState(false);
   const revealExample = useRef(false);
+  const examplePlayerRef = useRef<HTMLVideoElement | null>(null);
   const [idea, setIdea] = useStudioDraft<string>('film-idea',
     initialIdea ?? 'Ein verlassener Berliner U-Bahn-Schacht sendet jede Nacht um 03:00 Uhr eine verschlüsselte Morse-Melodie.'
   );
@@ -2402,6 +2403,9 @@ export function FilmDirectorView({
   const exampleProblem = exampleStarted && !directing && !exampleReady &&
     (error || (exampleProject && activePause?.projectId === exampleProject.id && activePause.message));
   useEffect(() => {
+    if (watchExample && visible) examplePlayerRef.current?.scrollIntoView?.({ block: 'center' });
+  }, [watchExample, visible]);
+  useEffect(() => {
     if (!visible || !exampleReady || directing || !revealExample.current) return;
     const frame = window.requestAnimationFrame(() => {
       if (productionPreviewRef.current) {
@@ -2429,6 +2433,8 @@ export function FilmDirectorView({
             <h2 className="font-semibold">Stuttgart nach Berlin · 20 Sekunden</h2>
           </div>
           <p className="text-sm leading-relaxed text-slate-300">Der Browser animiert eine Route und ein Diagramm. Der Testfilm ist stumm und braucht keinen KI-Dienst.</p>
+          {typeof MediaRecorder !== 'function' && !exampleReady && !exampleProblem &&
+            <p className="text-sm text-amber-100">Hier fehlt die Aufnahmefunktion. Öffne den Link in Safari oder sieh dir das fertige Beispiel an.</p>}
           {exampleStarted && directing ? (
             <div role="status" className="space-y-2 text-sm text-emerald-100">
               <p>{productionProgress.label || 'Testfilm wird vorbereitet …'} · {productionProgress.percent}%</p>
@@ -2453,7 +2459,7 @@ export function FilmDirectorView({
               </button>
               {watchExample && visible && <div className="space-y-2">
                 <p className="text-xs text-slate-300">Bereits gerenderte MP4 zum Abspielen, auch ohne Aufnahmefunktion.</p>
-                <video aria-label="Fertig gerenderter Beispielfilm" src="/studio/stuttgart-berlin.mp4"
+                <video ref={examplePlayerRef} aria-label="Fertig gerenderter Beispielfilm" src="/studio/stuttgart-berlin.mp4"
                   poster="/studio/stuttgart-berlin.jpg" controls playsInline preload="metadata"
                   className="mx-auto aspect-[9/16] max-h-[45svh] max-w-full rounded-xl bg-black" />
                 <a className="flex min-h-[44px] items-center justify-center text-sm text-emerald-200 underline"
@@ -2848,14 +2854,17 @@ export function FilmDirectorView({
               <div>
                 <h2 className="text-sm font-semibold text-white">{exampleReady ? 'Dein Testfilm ist fertig' : productionVideo.fullSceneClipsUsed ? 'ZERO – Export mit vollständiger Szenenclip-Abdeckung' : 'ZERO – Bild-/Storyboard-Export bereit'}</h2>
                 {productionVideo.fullSceneClipsUsed && <p className="text-xs text-slate-400">Clip-Wiedergabe geprüft; Bewegungsqualität und Lippensynchronisation nicht abgenommen.</p>}
-                <p className="mt-1 text-xs text-slate-400">
+                {exampleReady && !productionVideo.hasAudioTrack ?
+                  <p className="mt-1 text-xs text-slate-300">{productionVideo.durationSec} Sekunden · MP4 · ohne Ton · {Math.ceil(productionVideo.sizeBytes / 1024)} KiB</p> :
+                  <p className="mt-1 text-xs text-slate-400">
                   {productionVideo.durationSec}s · {productionVideo.mimeType} · {productionVideo.sizeBytes.toLocaleString('de-DE')} Bytes · {productionVideo.videoDecodeVerified ? 'Video-Frames im Browser decodiert' : 'Video-Decodierung nicht bestätigt'} · {productionVideo.audioTrackMetadataVerified ? (productionVideo.hasAudioTrack ? 'AAC-Spur strukturell geprüft, nicht hörgetestet' : 'keine AAC-Spur') : (productionVideo.hasAudioTrack ? 'Audiospur angefordert, Mux nicht strukturell bestätigt' : 'keine Audiospur angefordert')} · Audioausgabe nicht hörgeprüft
-                </p>
+                  </p>}
               </div>
               <video
                 key={productionVideo.videoUrl}
                 ref={productionPreviewRef}
                 src={productionVideo.videoUrl}
+                poster={exampleReady ? '/studio/stuttgart-berlin.jpg' : undefined}
                 controls
                 playsInline
                 className={exampleReady ? 'mx-auto aspect-[9/16] max-h-[min(50svh,520px)] w-auto max-w-full rounded-xl bg-black' :
