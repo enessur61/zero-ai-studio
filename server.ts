@@ -3849,6 +3849,15 @@ app.get('/api/projects/:id/videos', asyncRoute(async (req, res) => {
   // Use the existing authenticated archive response instead of downloading all
   // project media for every new clip. This is an observed revision, not a lock.
   const projectRevision = { id: project.id, ownerId: project.ownerId, version: project.version, updatedAt: project.updatedAt };
+  // The embedded test store has no clip table or upload route. Only local
+  // storyboards with no linked video can have a provably empty clip list.
+  if (embeddedTest) {
+    if (project.directorMode !== 'storyboard' || project.directorInput?.offlineOnly !== true ||
+        project.scenes.some(scene => scene.videoUrl) || project.assets?.some(asset => asset.type === 'video')) {
+      return res.status(409).json({ error: 'Das private Teststudio hat kein externes Clip-Archiv.' });
+    }
+    return res.json({ assets: [], projectRevision, storage: 'local-storyboard' });
+  }
   const assets = await getProjectVideoAssetStore().list(req.params.id, getProjectVideoPrincipalHash());
   return res.json({ assets, projectRevision, retention: 'manual-delete', maxClipBytes: MAX_PROJECT_VIDEO_BYTES, maxProjectBytes: MAX_PROJECT_VIDEO_STORAGE_BYTES, maxProjectClips: MAX_PROJECT_VIDEO_COUNT });
 }));

@@ -119,7 +119,7 @@ test('Task Center opens the paused episode and preserves edits when it is alread
 });
 
 test('Director checks one shared ZeroGPU balance with metadata only and discards outdated checks', async () => {
-  const dom = new JSDOM('<!doctype html><meta name="zero-local-preview" content="a1b2c3d4"><div id="root"></div>', { url: 'http://localhost/studio/film', pretendToBeVisual: true });
+  const dom = new JSDOM('<!doctype html><div id="root"></div>', { url: 'http://localhost/studio/film', pretendToBeVisual: true });
   dom.window.HTMLCanvasElement.prototype.getContext = () => null;
   const { zeroGpuContract } = await import('../lib/zeroGpuContracts.ts');
   const { ZERO_GPU_QUOTA_REQUIREMENTS } = await import('../lib/zeroGpuQuotaPolicy.ts');
@@ -245,11 +245,30 @@ test('Director checks one shared ZeroGPU balance with metadata only and discards
     for (const request of metadata) {
       assert.deepEqual(request, { model: request.model, target: request.target, method: 'GET', contentType: null, bodyBase64: null });
     }
+    assert.equal(document.querySelector('[aria-label="Lokaler Testfilm"]'), null);
+    await act(async () => root.render(null));
+    const meta = document.createElement('meta');
+    meta.name = 'zero-local-preview';
+    meta.content = 'a1b2c3d4';
+    document.head.append(meta);
+    await render('Ein Gespräch in der U-Bahn.');
+    assert.doesNotMatch(document.body.textContent, /ZeroGPU-Verfügbarkeit prüfen/);
+    assert.equal(control('Sprecherstimme', 'select').value, 'none');
+    assert.deepEqual([...control('Sprecherstimme', 'select').options].map(option => option.value), ['local-cast', 'local', 'none']);
+    await changeVoice('local');
     const draft = document.querySelector('form textarea').value;
     await act(async () => document.querySelector('[aria-label="Lokaler Testfilm"] button').click());
     assert.equal(document.querySelector('form textarea').value, draft);
-    assert.equal(control('Sprecherstimme', 'select').value, 'qwen');
+    assert.equal(control('Sprecherstimme', 'select').value, 'local');
     assert.match(document.querySelector('[aria-label="Lokaler Testfilm"]').textContent, /Lokaler Videoexport in diesem Browser nicht verfügbar/);
+    const example = document.querySelector('[aria-label="Lokaler Testfilm"]');
+    assert.equal(example.querySelector('video'), null);
+    await act(async () => example.querySelector('button[aria-expanded]').click());
+    assert.equal(example.querySelector('video').getAttribute('src'), '/studio/stuttgart-berlin.mp4');
+    assert.equal(example.querySelector('video').autoplay, false);
+    assert.equal(example.querySelector('a[download]').getAttribute('href'), '/studio/stuttgart-berlin.mp4');
+    await act(async () => example.querySelector('button[aria-expanded]').click());
+    assert.equal(example.querySelector('video'), null);
     assert.equal(quotas.length, 13);
     assert.equal(metadata.length, 22);
     assert.deepEqual(unexpected, []);

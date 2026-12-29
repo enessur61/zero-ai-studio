@@ -12,9 +12,11 @@ import { materializeStudioDelivery, readStudioDeliveryList, readStudioWorkspaceT
 import { useStudioFusion } from './StudioFusion.tsx';
 import type { KernelTasks, TaskSource } from '../kernel/taskRegistry.ts';
 import { taskProgress, taskRows } from '../kernel/taskRegistry.ts';
+import { localPreviewVersion } from '../../../lib/studioSession.ts';
 
 export function TaskCenter({ tasks, onOpen, onResumeDirector, directResumeReady = false, projects, onProjectUpdated }: { tasks: KernelTasks; onOpen: (source: TaskSource, resumeProjectId?: string) => void; onResumeDirector?: (projectId:string) => void; directResumeReady?: boolean; projects?: readonly StudioProject[]; onProjectUpdated?: (project: StudioProject) => void }) {
   const rows = taskRows(tasks);
+  const compact = Boolean(localPreviewVersion());
   const shelf = useStudioFusion()?.shelf;
   if (!rows.length && !shelf) return null;
   return (
@@ -41,10 +43,10 @@ export function TaskCenter({ tasks, onOpen, onResumeDirector, directResumeReady 
             {task.state === 'running' && (
               <div className="flex items-center gap-2">
                 <progress aria-label={label + ' Fortschritt'} className="h-1 w-full" max={100} value={progress} />
-                {progress !== undefined && <span aria-hidden="true" className="text-xs tabular-nums text-slate-400">{Math.round(progress)} %</span>}
+                {progress !== undefined && <span aria-hidden="true" className="whitespace-nowrap text-xs tabular-nums text-slate-400">{Math.round(progress)} %</span>}
               </div>
             )}
-            {task.history && task.history.length > 0 && <details open className="rounded-lg border border-white/10 p-2">
+            {task.history && task.history.length > 0 && <details open={!compact} className="rounded-lg border border-white/10 p-2">
               <summary className="cursor-pointer text-xs font-medium text-slate-200">Produktionsprotokoll · {task.history.length} Meldungen</summary>
               <ol className="mt-2 max-h-64 space-y-2 overflow-y-auto" aria-label="Tatsächlich gemeldete Produktionsschritte">
                 {task.history.map((event, index) => <li key={index} className="flex gap-2 text-xs text-slate-300"><span className="shrink-0 tabular-nums text-slate-500">{Math.round(event.percent)} %</span><span className="min-w-0 break-words">{event.label}</span></li>)}

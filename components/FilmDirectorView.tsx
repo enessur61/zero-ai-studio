@@ -208,23 +208,26 @@ export function FilmDirectorView({
 }: FilmDirectorViewProps) {
   const [previewVersion] = useState(localPreviewVersion);
   const [exampleStarted, setExampleStarted] = useState(false);
+  const [watchExample, setWatchExample] = useState(false);
+  const revealExample = useRef(false);
   const [idea, setIdea] = useStudioDraft<string>('film-idea',
     initialIdea ?? 'Ein verlassener Berliner U-Bahn-Schacht sendet jede Nacht um 03:00 Uhr eine verschlüsselte Morse-Melodie.'
   );
   const [genre, setGenre] = useStudioDraft<string>('film-genre', 'Neo-Noir Mystery Thriller');
   const [targetDurationSec, setTargetDurationSec] = useStudioDraft<number>('film-duration', FILM_PRODUCTION_DEFAULT_DURATION_SEC, value => Number.isInteger(value) && value >= 20 && value <= 1200);
   const [characterId, setCharacterId] = useStudioDraft<string>('film-character', characters[0]?.id ?? '');
-  const [generateImages, setGenerateImages] = useStudioDraft<boolean>('film-images', true);
-  const [offlineOnly, setOfflineOnly] = useStudioDraft<boolean>('film-offline', true);
-  const [fullClipMode, setFullClipMode] = useStudioDraft<boolean>('film-full', true);
+  const [generateImages, setGenerateImages] = useStudioDraft<boolean>('film-images', !previewVersion, value => !previewVersion || !value);
+  const [offlineOnly, setOfflineOnly] = useStudioDraft<boolean>('film-offline', true, value => !previewVersion || value);
+  const [fullClipMode, setFullClipMode] = useStudioDraft<boolean>('film-full', !previewVersion, value => !previewVersion || !value);
   const [sendClipReferences, setSendClipReferences] = useState(false);
   const [sendAudioReferences, setSendAudioReferences] = useState(false);
   const [zeroGpuCheck, setZeroGpuCheck] = useState<FilmQuotaCheck>(idleQuotaCheck);
   const zeroGpuCheckRef = useRef<AbortController | null>(null);
   const [allowOwnServerCpuMp4, setAllowOwnServerCpuMp4] = useState(false);
-  const [mixProjectMusic, setMixProjectMusic] = useStudioDraft<boolean>('film-music', true);
-  const [voiceMode, setVoiceMode] = useStudioDraft<NonNullable<StudioProject['directorVoice']>>('film-voice', 'device', value => ['device', 'piper', 'gemini', 'qwen', 'local', 'none'].includes(value));
-  const [autoVoice, setAutoVoice] = useStudioDraft<boolean>('film-auto-voice', true);
+  const [mixProjectMusic, setMixProjectMusic] = useStudioDraft<boolean>('film-music', !previewVersion);
+  const [voiceMode, setVoiceMode] = useStudioDraft<NonNullable<StudioProject['directorVoice']>>('film-voice', previewVersion ? 'none' : 'device',
+    value => (previewVersion ? ['local', 'none'] : ['device', 'piper', 'gemini', 'qwen', 'local', 'none']).includes(value));
+  const [autoVoice, setAutoVoice] = useStudioDraft<boolean>('film-auto-voice', !previewVersion, value => !previewVersion || !value);
   const [piperStatus, setPiperStatus] = useState('');
   const [roleDialogue, setRoleDialogue] = useState(false);
   const [localCast, setLocalCast] = useState(false);
@@ -818,6 +821,7 @@ export function FilmDirectorView({
     if (!previewVersion || directing || savingRoleTakeRef.current || savingGeminiVoice ||
         !canStartVideoProduction(productionAbortControllerRef.current) || videoShareInProgress) return;
     setExampleStarted(true);
+    setWatchExample(false);
     try {
       const { plan, projectId } = prepareLocalFilmExample(projects);
       if (projectId) {
@@ -834,7 +838,6 @@ export function FilmDirectorView({
 
   async function handleCreateFilm(e: React.FormEvent) {
     e.preventDefault();
-    setExampleStarted(false);
     await produceFilm(activePause?.projectId);
   }
 
@@ -846,6 +849,15 @@ export function FilmDirectorView({
       sendClipReferences, sendAudioReferences, allowOwnServerCpuMp4, mixProjectMusic, voiceMode, autoVoice, roleDialogue, autoCloudCastConsent } = input;
     let selectedSeriesId = input.selectedSeriesId;
     if (savingRoleTakeRef.current || savingGeminiVoice || (!resumeProjectId && !idea.trim()) || !canStartVideoProduction(productionAbortControllerRef.current)) return;
+    const example = Boolean(previewVersion && workspace?.idea === DATA_FILM_EXAMPLE);
+    revealExample.current = example;
+    setExampleStarted(example);
+    setWatchExample(false);
+    if (previewVersion && (!offlineOnly || fullClipMode || generateImages || sendAudioReferences || sendClipReferences ||
+        allowOwnServerCpuMp4 || autoVoice || autoCloudCastConsent || !['none', 'local'].includes(voiceMode))) {
+      setError('Für diese Preview kannst du einen lokalen Film mit oder ohne eSpeak-Stimme erstellen.');
+      return;
+    }
     setWorkspaceRun(Boolean(workspace));
     setWorkspaceProjectId(workspace && resumeProjectId ? resumeProjectId : '');
     dispatchFilmProgress({ type: 'reset' });
@@ -2387,13 +2399,26 @@ export function FilmDirectorView({
   const exampleProject = previewVersion ? projects.find(project => project.directorInput?.idea === DATA_FILM_EXAMPLE) : undefined;
   const exampleReady = Boolean(exampleProject && productionVideo && historicalExportCurrent &&
     productionVideoProjectId === activeProject?.id && activeProject?.directorInput?.idea === DATA_FILM_EXAMPLE);
+  const exampleProblem = exampleStarted && !directing && !exampleReady &&
+    (error || (exampleProject && activePause?.projectId === exampleProject.id && activePause.message));
+  useEffect(() => {
+    if (!visible || !exampleReady || directing || !revealExample.current) return;
+    const frame = window.requestAnimationFrame(() => {
+      if (productionPreviewRef.current) {
+        revealExample.current = false;
+        productionPreviewRef.current.scrollIntoView?.({ block: 'center' });
+      }
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [directing, exampleReady, visible]);
 
   return (
     <div className="space-y-6">
       <div>
         <h1 className="text-2xl font-semibold text-white">ZERO FILM DIRECTOR</h1>
         <p className="text-xs text-slate-400 mt-1">
-          Autonome Episode: Drehbuch, Szenen, deutscher Piper-Sprecher (falls verfügbar), Schnitt und Hochkant-Export · Standard 80 Sekunden · maximal 20 Minuten
+          {previewVersion ? 'Erstelle einen Hochkantfilm mit eigenen Testdaten. Für die Aufnahme bleibt Safari im Vordergrund.' :
+            'Autonome Episode: Drehbuch, Szenen, deutscher Piper-Sprecher (falls verfügbar), Schnitt und Hochkant-Export · Standard 80 Sekunden · maximal 20 Minuten'}
         </p>
       </div>
 
@@ -2403,7 +2428,7 @@ export function FilmDirectorView({
             <Clapperboard size={18} aria-hidden="true" />
             <h2 className="font-semibold">Stuttgart nach Berlin · 20 Sekunden</h2>
           </div>
-          <p className="text-sm leading-relaxed text-slate-300">Teste den MP4-Export mit einer animierten Route und einem Diagramm. Der Film entsteht hier im Browser, ohne Ton oder KI-Auftrag. Lass das Fenster geöffnet.</p>
+          <p className="text-sm leading-relaxed text-slate-300">Der Browser animiert eine Route und ein Diagramm. Der Testfilm ist stumm und braucht keinen KI-Dienst.</p>
           {exampleStarted && directing ? (
             <div role="status" className="space-y-2 text-sm text-emerald-100">
               <p>{productionProgress.label || 'Testfilm wird vorbereitet …'} · {productionProgress.percent}%</p>
@@ -2414,11 +2439,28 @@ export function FilmDirectorView({
             <button type="button" disabled={directing || savingRoleTake || savingGeminiVoice || videoShareInProgress ||
                 Boolean(activePause && activePause.projectId !== exampleProject?.id)}
               className="min-h-[48px] w-full rounded-xl bg-emerald-300 px-4 text-sm font-semibold text-slate-950 disabled:opacity-40"
-              onClick={() => exampleReady ? productionPreviewRef.current?.scrollIntoView({ block: 'center' }) : void tryLocalFilmExample()}>
+              onClick={() => exampleReady ? productionPreviewRef.current?.scrollIntoView?.({ block: 'center' }) : void tryLocalFilmExample()}>
               {exampleReady ? 'Zum fertigen MP4' : exampleProject ? 'Testfilm fortsetzen' : 'Testfilm starten'}
             </button>
           )}
-          {exampleStarted && error && <p role="alert" className="text-sm text-rose-200">{error}</p>}
+          {exampleProblem && <p role="alert" className="text-sm text-rose-200">{exampleProblem}</p>}
+          {activePause && activePause.projectId !== exampleProject?.id && <p className="text-sm text-slate-300">Schließe zuerst die pausierte Episode ab. Das fertige Beispiel kannst du jederzeit ansehen.</p>}
+          {!directing && !exampleReady && (
+            <div className="border-t border-emerald-300/20 pt-1">
+              <button type="button" className="w-full min-h-[44px] text-sm font-medium text-emerald-200"
+                aria-expanded={watchExample} onClick={() => setWatchExample(value => !value)}>
+                {watchExample ? 'Beispiel schließen' : 'Fertiges Beispiel ansehen'}
+              </button>
+              {watchExample && visible && <div className="space-y-2">
+                <p className="text-xs text-slate-300">Bereits gerenderte MP4 zum Abspielen, auch ohne Aufnahmefunktion.</p>
+                <video aria-label="Fertig gerenderter Beispielfilm" src="/studio/stuttgart-berlin.mp4"
+                  poster="/studio/stuttgart-berlin.jpg" controls playsInline preload="metadata"
+                  className="mx-auto aspect-[9/16] max-h-[45svh] max-w-full rounded-xl bg-black" />
+                <a className="flex min-h-[44px] items-center justify-center text-sm text-emerald-200 underline"
+                  download="ZERO-Stuttgart-Berlin.mp4" href="/studio/stuttgart-berlin.mp4">Beispiel-MP4 speichern</a>
+              </div>}
+            </div>
+          )}
         </section>
       )}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
@@ -2569,6 +2611,7 @@ export function FilmDirectorView({
             </div>
           </details>
 
+          {previewVersion ? <p className="text-sm text-sky-200">Lokales Storyboard mit Schnitt auf deinem Gerät. Externe Modelle und Serverexport sind hier deaktiviert.</p> : <>
           <label className="block space-y-1 text-xs text-slate-300">
             <span>Produktionsmodus</span>
             <select value={fullClipMode ? 'full' : 'storyboard'} disabled={directing || localCast} onChange={event => {
@@ -2600,6 +2643,7 @@ export function FilmDirectorView({
             <input type="checkbox" checked={offlineOnly} disabled={directing || localCast} onChange={(event) => setOfflineOnly(event.target.checked)} />
             Drehbuch lokal erstellen (ohne externe Text- und Bild-KI)
           </label>
+          </>}
           <div className="space-y-2 rounded-xl border border-emerald-400/20 p-3">
             <p className="text-xs text-slate-300">ZERO Datenfilm: echte Kartenrouten und Diagramme aus deinen Koordinaten und Zahlen. Lokal animiert, ohne Text-, Bild- oder Video-KI. Optional je Grafik eine Erzählerzeile; die vorhandene Stimmauswahl gilt.</p>
             <button type="button" disabled={directing || Boolean(activePause)} onClick={() => {
@@ -2611,6 +2655,7 @@ export function FilmDirectorView({
             }} className="w-full min-h-[44px] rounded-lg border border-emerald-400/40 px-3 text-xs text-emerald-200 disabled:opacity-40">Datenfilm-Beispiel laden (ersetzt Eingabe, ohne Stimme)</button>
             <p className="text-[11px] text-slate-400">Kartenroute: Ort@Breite,Länge | Ort@Breite,Länge. Balkendiagramm: Name=Zahl | Name=Zahl. Dezimalpunkt; 2–8 Werte pro Grafik. Optional Format: 16:9 oder Auflösung: 1080p vor den Grafiken. Keine Navigationsberechnung oder automatischen Fakten.</p>
           </div>
+          {!previewVersion && <>
           <label className="flex items-center gap-2 text-xs text-slate-300 min-h-[40px] cursor-pointer">
             <input
               type="checkbox"
@@ -2626,6 +2671,7 @@ export function FilmDirectorView({
             <input type="checkbox" checked={allowOwnServerCpuMp4} disabled={directing || localCast} onChange={(event) => setAllowOwnServerCpuMp4(event.target.checked)} />
             Wenn natives H.264/AAC nicht bereitsteht: 720p-Ersatzexport über eigenen ZERO-CPU-Server erlauben (temporärer Filmtransfer, max. 120 s / 32 MiB, nur wenn freigegeben)
           </label>
+          </>}
           <label className="block space-y-1 text-xs text-slate-300">
             <span>Sprecherstimme</span>
             <select value={localCast ? 'local-cast' : autoVoice ? 'auto' : voiceMode} disabled={directing}
@@ -2638,13 +2684,15 @@ export function FilmDirectorView({
                 }
                 setAutoVoice(event.target.value === 'auto'); setAutoCloudCastConsent(false); setVoiceMode(roles ? 'local' : event.target.value === 'piper' ? 'piper' : event.target.value === 'gemini' ? 'gemini' : event.target.value === 'qwen' ? 'qwen' : event.target.value === 'none' ? 'none' : event.target.value === 'local' ? 'local' : 'device'); }}
               className="w-full min-h-[44px] bg-[#090B10] border border-white/[0.1] rounded-xl px-3 text-white">
+              {!previewVersion && <>
               <option value="auto">ZERO AUTO · kostenlose Sprecherwahl</option>
               <option value="device">Deutsch · Thorsten CC0 (auf diesem Gerät)</option>
               <option value="gemini">Deutsch · Gemini Free für Erzähler und Figuren</option>
               <option value="qwen">Deutsch · Qwen ZeroGPU für Erzähler und Figuren (online)</option>
+              </>}
               <option value="local-cast">Deutsch · eSpeak-Rollen lokal (synthetisch)</option>
               <option value="local">Deutsch · offline (synthetische eSpeak-Stimme)</option>
-              <option value="piper">Deutsch · Thorsten CC0 (Piper-Worker erforderlich)</option>
+              {!previewVersion && <option value="piper">Deutsch · Thorsten CC0 (Piper-Worker erforderlich)</option>}
               <option value="none">Ohne Sprecherstimme</option>
             </select>
           </label>
@@ -2655,7 +2703,7 @@ export function FilmDirectorView({
             Synthetische Figurenstimmen im Browser. Schreibe pro Szene getrennte Zeilen wie „Besetzung: [Mira, Jan]“,
             „Erzähler: Es regnet.“, „Dialog [Mira]: Komm mit!“ und „Dialog [Jan]: Wohin?“.
             Das Projekt speichert die Stimmen. Neue Namen legen Filmfiguren an.
-          </p> : <label className="flex items-center gap-2 text-xs text-slate-300 min-h-[44px]">
+          </p> : !previewVersion && <label className="flex items-center gap-2 text-xs text-slate-300 min-h-[44px]">
             <input type="checkbox" checked={roleDialogue || voiceMode === 'gemini' || voiceMode === 'qwen'} disabled={directing || voiceMode === 'none' || voiceMode === 'gemini' || voiceMode === 'qwen'}
               onChange={event => setRoleDialogue(event.target.checked)} />
             Erzähler und Figuren getrennt besetzen – fehlende Figurentexte an den öffentlichen kostenlosen Qwen ZeroGPU-Space senden (auch bei lokalem Drehbuch)
@@ -2798,7 +2846,7 @@ export function FilmDirectorView({
           {productionVideo && historicalExportCurrent && productionVideoProjectId === activeProject?.id && (
             <div className="space-y-3 rounded-2xl border border-emerald-400/20 bg-[#11151E] p-4">
               <div>
-                <h2 className="text-sm font-semibold text-white">{productionVideo.fullSceneClipsUsed ? 'ZERO – Export mit vollständiger Szenenclip-Abdeckung' : 'ZERO – Bild-/Storyboard-Export bereit'}</h2>
+                <h2 className="text-sm font-semibold text-white">{exampleReady ? 'Dein Testfilm ist fertig' : productionVideo.fullSceneClipsUsed ? 'ZERO – Export mit vollständiger Szenenclip-Abdeckung' : 'ZERO – Bild-/Storyboard-Export bereit'}</h2>
                 {productionVideo.fullSceneClipsUsed && <p className="text-xs text-slate-400">Clip-Wiedergabe geprüft; Bewegungsqualität und Lippensynchronisation nicht abgenommen.</p>}
                 <p className="mt-1 text-xs text-slate-400">
                   {productionVideo.durationSec}s · {productionVideo.mimeType} · {productionVideo.sizeBytes.toLocaleString('de-DE')} Bytes · {productionVideo.videoDecodeVerified ? 'Video-Frames im Browser decodiert' : 'Video-Decodierung nicht bestätigt'} · {productionVideo.audioTrackMetadataVerified ? (productionVideo.hasAudioTrack ? 'AAC-Spur strukturell geprüft, nicht hörgetestet' : 'keine AAC-Spur') : (productionVideo.hasAudioTrack ? 'Audiospur angefordert, Mux nicht strukturell bestätigt' : 'keine Audiospur angefordert')} · Audioausgabe nicht hörgeprüft
@@ -2810,7 +2858,8 @@ export function FilmDirectorView({
                 src={productionVideo.videoUrl}
                 controls
                 playsInline
-                className="mx-auto aspect-[9/16] max-h-[520px] w-auto max-w-full rounded-xl bg-black"
+                className={exampleReady ? 'mx-auto aspect-[9/16] max-h-[min(50svh,520px)] w-auto max-w-full rounded-xl bg-black' :
+                  'mx-auto aspect-[9/16] max-h-[520px] w-auto max-w-full rounded-xl bg-black'}
               />
               {productionVideo.subtitleSrt && (
                 <SubtitleDownloadButton key={productionVideo.videoUrl} srt={productionVideo.subtitleSrt} projectTitle={activeProject?.title || 'ZERO Film'} />

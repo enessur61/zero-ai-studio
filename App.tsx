@@ -675,7 +675,7 @@ export default function App() {
           )}
           <TaskCenter tasks={visibleTasks} onOpen={openTask} projects={projects}
             onProjectUpdated={handleProjectUpdated}
-            onResumeDirector={resumeWorkspaceFilm}
+            onResumeDirector={previewVersion ? undefined : resumeWorkspaceFilm}
             directResumeReady={workspaceFilmReady && canResumeWorkspaceFilm(projects.find(project => project.id === kernelTasks.director?.projectId))} />
           <LocalArtifactShelfPanel onOpen={navigateTo} />
           {goalNotice && <p role="status" className="zero-surface mb-3 p-3 text-xs text-slate-300">{goalNotice}</p>}
