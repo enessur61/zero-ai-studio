@@ -78,6 +78,35 @@ const blob=new Blob([new Uint8Array([0,0,0,8,102,116,121,112])],{type:'video/mp4
   const external = {...local,src:'https://example.invalid/media.mp4'};
   assert.equal(mayReopenLocalVideo(external as HTMLVideoElement,external.src),false);
 }
+for (const mode of ['stalled', 'persistent', 'progress', 'other-source', 'buffered', 'cancel']) {
+  const f = fixture();
+  const original = f.video.load.bind(f.video);
+  const controller = new AbortController();
+  let attempts = 0;
+  f.video.load = () => {
+    if (!f.video.src) return original();
+    ++attempts;
+    Object.assign(f.video, {
+      networkState: 2, currentSrc: mode === 'other-source' ? 'blob:other' : f.video.src,
+      buffered: { length: mode === 'buffered' ? 1 : 0 },
+    });
+    if (mode === 'stalled' && attempts === 2) return original();
+    if (mode === 'progress') queueMicrotask(() => f.video.dispatchEvent(new Event('progress')));
+    if (mode === 'cancel') queueMicrotask(() => controller.abort());
+  };
+  if (mode === 'stalled') {
+    const result = await f.run(blob, 1200, controller.signal);
+    assert.equal(result.decodedFrames, 3);
+    assert.equal(result.videoUrl, 'blob:decode-1');
+    assert.equal(f.created, blob);
+    assert.deepEqual(f.revoked, []);
+  } else {
+    await assert.rejects(f.run(blob, 1200, controller.signal), mode === 'cancel' ? /abort/i : /Timeout bei loadedmetadata/);
+    assert.deepEqual(f.revoked, ['blob:decode-1']);
+    assert.equal(f.video.callbackId, 0);
+  }
+  assert.equal(attempts, mode === 'stalled' || mode === 'persistent' ? 2 : 1);
+}
 for(const persistent of [false,true]) {
   const f=fixture();
   const original=f.video.load.bind(f.video);
@@ -134,6 +163,38 @@ for(const persistent of [false,true]) {
   assert.deepEqual(result.checkedTimesSec,[0,10,19.875]);
   assert.equal(result.decodedFrames,3);
   assert.equal(requests,5);
+}
+// A freshly reopened WebKit video can deliver a pre-seek sample (1.25s)
+// while the seeked playhead reads 0.065s. It must never count as proof.
+for (const mode of ['fresh', 'repeated', 'same-frame', 'playhead-moved', 'seeking', 'invalid', 'late-playback']) {
+  const f = fixture();
+  f.video.duration = 20;
+  const samples = [1.25, mode === 'repeated' ? 1.25 : 0.083, 10, 19.875];
+  let requests = 0;
+  f.video.requestVideoFrameCallback = callback => {
+    const id = ++requests;
+    queueMicrotask(() => {
+      if (id === 1) {
+        f.video.current = mode === 'playhead-moved' ? 1.25 : 0.065;
+        if (mode === 'seeking') f.video.seeking = true;
+      }
+      callback(0, {
+        mediaTime: mode === 'invalid' ? 25 : samples[id - 1],
+        presentedFrames: mode === 'late-playback' ? 80 : mode === 'same-frame' ? 2 : id + 1,
+      });
+    });
+    return id;
+  };
+  if (mode === 'fresh') {
+    const result = await f.run(blob, 20);
+    assert.deepEqual(result.checkedTimesSec, [0.083, 10, 19.875]);
+    assert.equal(requests, 4);
+    assert.equal(f.revoked.length, 0);
+  } else {
+    await assert.rejects(f.run(blob, 20), /stattdessen einen Frame|ungültigen Video-Frame|kein neues Videobild/);
+    assert.equal(requests, mode === 'repeated' || mode === 'same-frame' ? 2 : 1);
+    assert.equal(f.revoked.length, 1);
+  }
 }
 for(const badFrame of [0.625,5,11,Number.NaN]) {
   const f=fixture();

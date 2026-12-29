@@ -29,7 +29,7 @@ function mediaError(video: HTMLVideoElement): Error {
   return new Error('Safari konnte das MP4 nicht decodieren: ' + (error?.message || (error?.code ? 'MediaError-Code ' + error.code : 'unbekannter MediaError')));
 }
 /** WebKit sometimes rejects a local URL before reading its first byte, even
- * when that exact Blob just played. Only this empty, source-level code 4
+ * when that exact Blob just played. Only this empty, source-level error
  * permits a bounded reopen. A decode failure or a different URL never does. */
 export function mayReopenLocalVideo(video: HTMLVideoElement, url: string): boolean {
   return url.startsWith('blob:') && video.src === url && video.readyState === 0 &&
@@ -44,11 +44,26 @@ async function openLocalVideo(video: HTMLVideoElement, url: string, timeoutMs: n
     if (signal.aborted) throw abortReason(signal);
     const gate = new AbortController();
     const abort = () => gate.abort(abortReason(signal));
+    const stalled = new Error('Das lokale MP4 hat noch keine Daten geliefert.');
+    let watchdog: ReturnType<typeof setTimeout> | undefined;
+    let progressed = false;
+    const onProgress = () => { progressed = true; };
     signal.addEventListener('abort', abort, { once: true });
     try {
+      video.addEventListener('progress', onProgress, { once: true });
       video.src = url;
       video.load();
       const remaining = Math.max(0, deadline - performance.now());
+      // Some WebKit loads never emit either metadata or an error. Reopen
+      // only an untouched local source, with half the original time left.
+      if (!attempt && url.startsWith('blob:')) {
+        watchdog = setTimeout(() => {
+          if (!progressed && !video.error && video.src === url && video.currentSrc === url &&
+              video.readyState === 0 && video.networkState === 2 && !video.buffered.length) {
+            gate.abort(stalled);
+          }
+        }, remaining / 2);
+      }
       await Promise.all([
         waitForMediaCondition(video, () => video.readyState >= 1, 'loadedmetadata', remaining, gate.signal),
         waitForMediaCondition(video, () => video.readyState >= 3, 'canplay', remaining, gate.signal),
@@ -56,8 +71,10 @@ async function openLocalVideo(video: HTMLVideoElement, url: string, timeoutMs: n
       return;
     } catch (error) {
       if (signal.aborted) throw abortReason(signal);
-      if (attempt || performance.now() >= deadline || !mayReopenLocalVideo(video, url)) throw error;
+      if (attempt || performance.now() >= deadline || (error !== stalled && !mayReopenLocalVideo(video, url))) throw error;
     } finally {
+      clearTimeout(watchdog);
+      video.removeEventListener('progress', onProgress);
       signal.removeEventListener('abort', abort);
       gate.abort();
     }
@@ -162,6 +179,7 @@ function waitForDecodedFrame(video: VideoWithFrameCallback, targetTime: number, 
     const timer = setTimeout(() => finish(new Error('Safari-Decodierprüfung: Kein decodierter Videoframe bei ' + targetTime.toFixed(2) + ' s innerhalb des Zeitlimits.')), timeoutMs);
     video.addEventListener('error', onError); signal?.addEventListener('abort', onAbort, { once: true });
     let attempts = 0;
+    let discardedStartupFrame: number | undefined;
     const request = () => {
       if (settled) return;
       const currentAttempt = ++attempts;
@@ -172,13 +190,25 @@ function waitForDecodedFrame(video: VideoWithFrameCallback, targetTime: number, 
         if (!Number.isFinite(metadata.mediaTime) || metadata.mediaTime < 0 || metadata.mediaTime >= video.duration + 0.05) {
           finish(new Error('Safari lieferte einen ungültigen Video-Frame-Zeitstempel.')); return;
         }
+        if (discardedStartupFrame !== undefined &&
+            (!Number.isSafeInteger(metadata.presentedFrames) || metadata.presentedFrames! <= discardedStartupFrame)) {
+          finish(new Error('Safari hat nach dem Start kein neues Videobild bestätigt.')); return;
+        }
         if (Math.abs(metadata.mediaTime - targetTime) > tolerance) {
+          // On reopening an MP4, WebKit can hand off a pre-seek sample
+          // (observed 1.25s at 0.065s). Allow one fresh presentation only
+          // while the first seek is settled and the playhead is on target.
+          const startupSample = previousTarget === undefined && attempts === 1 &&
+            (metadata.presentedFrames === 1 || metadata.presentedFrames === 2) &&
+            !video.seeking && Math.abs(video.currentTime - targetTime) <= 0.15 && metadata.mediaTime > targetTime;
           // WebKit can queue more than one frame from the previous probe.
           // Discard those frames only after the playhead has actually moved.
           // The new sample must still meet its own tolerance and deadline.
-          if (previousTarget !== undefined && attempts < 4 && !video.seeking &&
-              Math.abs(video.currentTime - targetTime) <= tolerance && metadata.mediaTime < targetTime &&
-              Math.abs(metadata.mediaTime - previousTarget) <= FRAME_TOLERANCE_SEC) {
+          const previousSample = previousTarget !== undefined && attempts < 4 && !video.seeking &&
+            Math.abs(video.currentTime - targetTime) <= tolerance && metadata.mediaTime < targetTime &&
+            Math.abs(metadata.mediaTime - previousTarget) <= FRAME_TOLERANCE_SEC;
+          if (startupSample || previousSample) {
+            if (startupSample) discardedStartupFrame = metadata.presentedFrames;
             try { request(); }
             catch (error) { finish(error instanceof Error ? error : new Error('Frameprüfung fehlgeschlagen.')); }
             return;
