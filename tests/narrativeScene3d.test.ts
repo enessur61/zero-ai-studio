@@ -31,6 +31,24 @@ test('action selects interiors and daylight independently of speech or outside r
   assert.equal(authoredTimeOfDay('Morgen wird er sprechen.'),undefined);
 });
 
+test('a named viewpoint wins over distant landmarks across a change of set', () => {
+  const film = buildOfflineFilmDraft({ genre:'Küstenmärchen',targetDurationSec:80,idea:[
+    'Am nächsten Morgen treffen beide sich am Steg.', 'Erzähler: Es ist Zeit.',
+    'Auf dem Waldweg hinter dem Hafen bleiben beide an der Weggabelung stehen.', 'Dialog: Wo ist das Meer?',
+    'Im Funkraum der Station hören beide das Band.', 'Erzähler: Die Tür ist zu.',
+    'An der Küste sehen beide beim Sonnenuntergang über das Meer.', 'Erzähler: Auf dem Steg brennt Licht.',
+  ].join('\n') });
+  assert.deepEqual(film.scenes.map(s=>s.location),['Hafen am Wasser','Dichter Wald','Funkraum','Küste am offenen Meer']);
+  assert.equal(exteriorForLocation('Auf dem alten Waldweg mit Blick auf den Hafen'),'forest');
+  assert.equal(exteriorForLocation('Vom Hafen aus sichtbar stehen beide im Wald.'),'forest');
+  assert.equal(exteriorForLocation('Mit Blick auf den Hafen sitzen beide im dichten Wald.'),'forest');
+  assert.equal(exteriorForLocation('Am Kai schauen beide in den Wald.'),'harbor');
+  assert.equal(exteriorForLocation('Sie stehen nicht am Hafen, sondern in der Stadt.'),'city');
+  assert.equal(exteriorForLocation('Nicht am Hafen.'),undefined);
+  assert.equal(exteriorForLocation('An der Küste hinter dem Hafen'),'coast');
+  assert.equal(exteriorForLocation('Im Haus am Meer'),undefined);
+});
+
 test('verified two-person coverage follows the sample clock and avoids one-frame wide shots', () => {
   const ids=['a','b'];
   const clock={sampleRate:48000,totalSamples:240000,spans:[
@@ -141,10 +159,10 @@ test('exterior sets, keyed wardrobe and sight lines survive dialogue order, seek
   assert.equal(exteriorForLocation('Holzsteg'),'harbor');
   assert.equal(exteriorForLocation('Dichter Wald'),'forest');
   for(const [width,height] of [[360,640],[640,360]]){
-    const geometry = (location:string, text='Die Stadt am Meer', time='Tag', camera='Zoom-In') => {
+    const geometry = (location:string, text='Die Stadt am Meer', time='Tag', camera='Zoom-In', progress=.85) => {
       const c=recorder();
       const prompt = 'Sie spricht. '+camera+'. Renderstil: Raum 3D. Ensemble: dialog.';
-      assert.ok(drawNarrativeScene3d(c.ctx,width,height,.85,prompt,8,location,text,0,undefined,ids,undefined,time));
+      assert.ok(drawNarrativeScene3d(c.ctx,width,height,progress,prompt,8,location,text,0,undefined,ids,undefined,time));
       assert.equal(c.depth(),0);assert.equal(c.ctx.globalAlpha,.6);
       return c.coordinates;
     };
@@ -152,6 +170,9 @@ test('exterior sets, keyed wardrobe and sight lines survive dialogue order, seek
     assert.equal(new Set(frames).size,6);
     assert.deepEqual(geometry('Flur'),geometry('Flur','Im Wald'));
     assert.deepEqual(geometry('Kai'),geometry('Kai'));
+    const sunset=geometry('Küste','','Dämmerung','Statisch',.53);
+    assert.notDeepEqual(sunset,geometry('Küste','','Dämmerung','Statisch',.19));
+    assert.deepEqual(sunset,geometry('Küste','','Dämmerung','Statisch',.53));
     assert.notDeepEqual(geometry('Kai'),geometry('Kai','','Nacht'));
     assert.notDeepEqual(geometry('Kai'),geometry('Kai','','Tag','Zoom-Out'));
   }

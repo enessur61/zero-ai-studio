@@ -130,7 +130,6 @@ export function drawNarrativeScene3d(ctx:CanvasRenderingContext2D,width:number,h
   // The door, interior sets and any explicit light rig retain precedence.
   const exterior = action === 'door' || spatial.set ? undefined : exteriorForLocation(location);
   const station = action === 'door' || spatial.set ? undefined : signalRoomForLocation(location);
-  const shore = exterior === 'harbor' || exterior === 'coast';
   const night = /nacht|night|mondlicht/iu.test(timeOfDay);
   const lighting=stageLighting(resolveLightCue(context),p,duration) ?? (station ? {
     direction:unit([-.88,.64,-.77]), ambient:.55, key:.58,
@@ -195,7 +194,28 @@ export function drawNarrativeScene3d(ctx:CanvasRenderingContext2D,width:number,h
       }
     }
   } else if (exterior) {
-    if (shore) {
+    if (exterior === 'coast') {
+      // Sand under the actors, then sloping wet sand and the advancing
+      // edge of a wave. Share all adjoining vertices so camera moves and
+      // non-sequential frame requests keep the waterline watertight.
+      const beach = (x:number):Vec[] => {
+        const shoal = 1.24 + .11*Math.sin(1.9*x);
+        const edge = 2.45 + .40*Math.cos(1.17*t + .32*x) + .13*Math.sin(3.2*x + t);
+        const foam = .13 + .06*Math.sin(2.6*x + 1.39*t);
+        return [[x,0,-6],[x,0,shoal],[x,-.08*(edge-shoal),edge],
+          [x,-.07*(edge-shoal),edge+foam],[x,-.14,4.35]];
+      };
+      for (let i=0; i<32; i++) {
+        const left=beach(i*.5-8),right=beach(i*.5-7.5);
+        const bands=[rgb(212,168,113),rgb(165,119,84),rgb(231,233,206),rgb(75,147,153)];
+        for(let j=0;j<bands.length;j++)face(room,[left[j],right[j],right[j+1],left[j+1]],bands[j]);
+      }
+      for (let i=0;i<15;i++) {
+        const x=(i%2?1:-1)*(.93+.5*(1+Math.sin(i*3.2))), z=.55+1.12*Math.cos(i*5.87);
+        const r=.042+.046*(1+Math.cos(i*2.35));
+        ellipsoid(props,[x,.005,z],[r,.42*r,.74*r],i%3?rgb(127,98,78):rgb(95,99,111),i*.7,3,6);
+      }
+    } else if (exterior === 'harbor') {
       for (let i=0; i<17; i++) {
         const a = 1.65-i*.42, b=a-.407;
         face(room,[[-2.2,0,b],[2.2,0,b],[2.2,0,a],[-2.2,0,a]],rgb(134-i%3*9,99-i%3*6,75-i%3*5));

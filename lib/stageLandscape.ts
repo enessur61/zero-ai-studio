@@ -92,14 +92,24 @@ export function paintLandscape(ctx: CanvasRenderingContext2D, width: number, hei
       ctx.fillStyle = nearSun ? '#fff1beac' : i % 3 ? '#bfdee547' : '#173e5552';
       ctx.fillRect(wave.x, wave.y, width * (.021 + .012 * Math.sin(i + seconds * 1.8)), Math.max(1, width * .002));
     }
-    // A small sailboat rocks about its waterline. The nearest pier and
-    // moorings are real meshes rendered with the actors in the foreground.
-    const z = 11, x = -.7 + Math.sin(seconds * .19) * .12, y = -.07 + Math.sin(seconds * 1.5) * .04;
-    polygon('#18384a', [[x-1,y+.27,z],[x+1,y+.27,z],[x+.73,y,z],[x-.72,y,z]]);
-    plane('#67483b', x, y+.22,z,.035,1.96);
-    polygon(night ? '#849ca9' : '#ffe1a0', [[x-.74,y+.38,z],[x-.04,y+.38,z],[x-.04,y+2.18,z]]);
-    polygon(night ? '#567c92' : '#e16e46', [[x+.06,y+.38,z],[x+.75,y+.38,z],[x+.06,y+1.66,z]]);
+    if (exterior === 'coast') {
+      // A broken path of reflected light on the open sea. Project each
+      // wavelet separately to keep the highlights aligned with the sun.
+      for (let i = 0; i < 50; i++) {
+        const z=4.4+i*.22+i*i*.018;
+        const center=(z+4)*7/78+.15*Math.sin(i*5.2+seconds*1.72);
+        const y=-.13+.021*Math.sin(i+seconds*1.59);
+        const w=(z+4)*(.017+.009*Math.sin(i*2.4+seconds*1.45));
+        polygon(night ? '#bdebf39c' : '#fff3b6b0', [[center-w,y,z],[center+w,y,z],[center+w*.15,y+.019,z+.12]]);
+      }
+    }
     if (exterior === 'harbor') {
+      // A sailboat beside the pier rocks about its waterline.
+      const boat = -.7 + Math.sin(seconds * .19) * .12, y = -.07 + Math.sin(seconds * 1.5) * .04;
+      polygon('#18384a', [[boat-1,y+.27,11],[boat+1,y+.27,11],[boat+.73,y,11],[boat-.72,y,11]]);
+      plane('#67483b', boat, y+.22,11,.035,1.96);
+      polygon(night ? '#849ca9' : '#ffe1a0', [[boat-.74,y+.38,11],[boat-.04,y+.38,11],[boat-.04,y+2.18,11]]);
+      polygon(night ? '#567c92' : '#e16e46', [[boat+.06,y+.38,11],[boat+.75,y+.38,11],[boat+.06,y+1.66,11]]);
       const x = -4.5, z = 18;
       polygon(dark, [[x-4,-.23,z],[x-1,.54,z],[x+.72,.52,z],[x+2,-.23,z]]);
       polygon('#e6d5b9', [[x-.52,.4,z],[x-.31,3.8,z],[x+.31,3.8,z],[x+.52,.4,z]]);

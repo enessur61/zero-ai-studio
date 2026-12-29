@@ -18,15 +18,34 @@ export function signalRoomForLocation(location: string): SignalRoom | undefined 
       /\b(?:im|ins|in den)\s+(?:\p{L}+\s+)?(?:funkraum|funkhaus|radiostudio|sendestudio|tonstudio|regieraum)\b/iu.test(cue)) return 'radio';
 }
 
+const outdoorSets: ReadonlyArray<[Exterior, RegExp]> = [
+  ['harbor', /\b(?:hafen|hafenbecken|kai|kaimauer|mole|pier|steg|holzsteg|anleger|werft|marina|harbou?r|docks?|dockside|portside)\b|(?:fischerei|see|jacht|yacht|sportboot|industrie|fähr)hafen\b|anlegesteg\b/giu],
+  ['coast', /\b(?:meer|meeresufer|seeufer|ufer|ozean|küste|strand|klippen|wellen|ocean|seaside|coast|beach|shore|coastline)\b/giu],
+  ['forest', /\b(?:(?:tannen|nadel|laub|regen)?wald|waldlichtung|waldweg|forst|bäume|forest|woods|woodland)\b/giu],
+  ['mountains', /\b(?:berge?|gebirge|alpen|gebirgspass|gipfel|bergsee|mountains?|peaks?)\b/giu],
+  ['city', /\b(?:stadt|innenstadt|straße|hochhaus|marktplatz|gasse|skyline|stadtzentrum|city|street|downtown)\b/giu],
+];
+
 export function exteriorForLocation(location: string): Exterior | undefined {
   const cue = location.slice(0, 512).normalize('NFC');
   if (signalRoomForLocation(cue)) return;
   if (/(?:\b(?:im|ins|in der|in die|aus dem)\s+(?:\p{L}+\s+)?(?:haus|zimmer|auto|büro|café|zug|bahnhof|laden|labor|flur|wohnung|küche|kabine|schiff|halle|hütte)\b)|\b(?:innenraum|wohnzimmer|schlafzimmer|apartment|interior|corridor|hallway|indoor|küche|labor|flur)\b/iu.test(cue)) return;
-  if (/(?:\b(?:hafen|hafenbecken|kai|kaimauer|mole|pier|steg|holzsteg|anleger|werft|marina|harbou?r|docks?|dockside|portside)\b|(?:fischerei|see|jacht|yacht|sportboot|industrie|fähr)hafen\b|anlegesteg\b)/iu.test(cue)) return 'harbor';
-  if (/\b(?:meer|meeresufer|seeufer|ufer|ozean|küste|strand|klippen|wellen|ocean|seaside|coast|beach|shore|coastline)\b/iu.test(cue)) return 'coast';
-  if (/\b(?:(?:tannen|nadel|laub|regen)?wald|waldlichtung|waldweg|forst|bäume|forest|woods|woodland)\b/iu.test(cue)) return 'forest';
-  if (/\b(?:berge?|gebirge|alpen|gebirgspass|gipfel|bergsee|mountains?|peaks?)\b/iu.test(cue)) return 'mountains';
-  if (/\b(?:stadt|innenstadt|straße|hochhaus|marktplatz|gasse|skyline|stadtzentrum|city|street|downtown)\b/iu.test(cue)) return 'city';
+  // Prefer an explicit position over a background landmark or a direction
+  // of view. Keep the old priority for bare set names and unqualified cues.
+  let fallback: Exterior | undefined;
+  let position: Exterior | undefined, first = Infinity;
+  for (const [set, pattern] of outdoorSets) {
+    for (const match of cue.matchAll(pattern)) {
+      const before = cue.slice(0, match.index);
+      if (/\b(?:nicht|weder|kein(?:e|em|en)?)\s+(?:(?:am|im|an der|auf dem|in der)\s+)?(?:\p{L}{1,32}en\s+)?$/iu.test(before)) continue;
+      fallback ??= set;
+      if (match.index < first && /\b(?:am|im|(?:auf|an|in)\s+(?:dem|der))\s+(?:\p{L}{1,32}en\s+)?$/iu.test(before)) {
+        first = match.index;
+        position = set;
+      }
+    }
+  }
+  return position ?? fallback;
 }
 
 export function authoredTimeOfDay(action: string): string | undefined {
