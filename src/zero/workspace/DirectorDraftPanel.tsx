@@ -1,0 +1,155 @@
+import { useEffect, useRef, useState } from 'react';
+import { ChevronDown, Cloud, FileText, RefreshCw, Trash2 } from 'lucide-react';
+import { apiRequest, ApiRequestError } from '../../../lib/api.ts';
+import {
+  isDirectorDraftBook, isDirectorDraftInput, MAX_DIRECTOR_DRAFTS, sameDirectorDraft,
+  type DirectorDraftInput, type DraftReply, type DraftOperation, type DirectorDraft,
+} from '../memory/directorDrafts.ts';
+
+const endpoint = '/api/film/drafts';
+const actionStyle = 'min-h-[44px] rounded-xl px-3 text-sm font-medium disabled:opacity-45';
+const locationNames = {neon:'Neon · Testbereich',studio:'Studio-Datenbank',test:'Privates Teststudio'};
+const dateFormat = new Intl.DateTimeFormat('de-DE',{day:'2-digit',month:'2-digit',year:'2-digit',hour:'2-digit',minute:'2-digit'});
+
+function confirmedReply(value:DraftReply):boolean {
+  return !!value && typeof value.location === 'string' && Object.hasOwn(locationNames,value.location) &&
+    isDirectorDraftBook(value.book);
+}
+
+// No polling or implicit writes. The user must see the actual storage location
+// before saving. An unfinished request never replaces form text.
+export function DirectorDraftPanel({current,disabled,invalidDuration,onOpen}:{
+  current:DirectorDraftInput;
+  disabled:boolean;
+  invalidDuration:boolean;
+  onOpen:(draft:DirectorDraftInput)=>boolean;
+}) {
+  const [expanded,setExpanded] = useState(false);
+  const [reply,setReply] = useState<DraftReply|null>(null);
+  const [busy,setBusy] = useState<'read'|'save'|'remove'|null>(null);
+  const [problem,setProblem] = useState('');
+  const [message,setMessage] = useState('');
+  const [confirm,setConfirm] = useState<{entry:DirectorDraft;action:'open'|'remove'}|null>(null);
+  const pending = useRef<AbortController|null>(null);
+  const valid = isDirectorDraftInput(current) && !invalidDuration;
+  const stored = valid && reply?.book.entries.some(entry=>sameDirectorDraft(entry.draft,current));
+  const blocked = Boolean(busy) || disabled;
+  const full = Boolean(reply && reply.book.entries.length >= MAX_DIRECTOR_DRAFTS);
+
+  useEffect(()=>()=>{pending.current?.abort();pending.current=null;},[]);
+
+  async function request(operation?:DraftOperation) {
+    if (pending.current || disabled) return;
+    const controller = new AbortController();
+    pending.current = controller;
+    setBusy(operation?.action ?? 'read');
+    setConfirm(null);
+    setProblem('');
+    setMessage('');
+    const timeout = setTimeout(()=>controller.abort(), 20000);
+    try {
+      const response = await apiRequest<DraftReply>(endpoint,{
+        method:operation ? 'PUT' : 'GET', cache:'no-store', signal:controller.signal,
+        headers:operation && reply ? {'X-Zero-Drafts':reply.location} : undefined,
+        body:operation ? JSON.stringify(operation) : undefined,
+      });
+      if (pending.current !== controller) return;
+      if (controller.signal.aborted || !confirmedReply(response) ||
+          (operation && response.location !== reply?.location) ||
+          (operation?.action === 'save' && !response.book.entries.some(e=>sameDirectorDraft(e.draft,operation.draft))) ||
+          (operation?.action === 'remove' && response.book.entries.some(e=>e.id===operation.id))) throw Error('unconfirmed');
+      setReply(response);
+      if (operation?.action==='save') setMessage('Entwurf gespeichert.');
+      if (operation?.action==='remove') setMessage('Entwurf entfernt. Deine Projekte bleiben erhalten.');
+    } catch (error) {
+      if (pending.current !== controller) return;
+      setReply(null);
+      setProblem(error instanceof ApiRequestError && error.status===409
+        ? 'Die Liste hat sich in einem anderen Tab geändert. Aktualisiere sie vor dem nächsten Speichern.'
+        : error instanceof ApiRequestError && error.status===401 ? 'Melde dich erneut im Studio an.'
+        : 'Der Speicher ist gerade nicht bestätigt. Deine Eingabe bleibt hier. Aktualisiere die Liste.');
+    } finally {
+      clearTimeout(timeout);
+      if (pending.current === controller) { pending.current=null; setBusy(null); }
+    }
+  }
+
+  function toggle() {
+    if (blocked) return;
+    setExpanded(!expanded);
+    setConfirm(null);
+    if (!expanded) { setReply(null); void request(); }
+  }
+
+  function open(entry:DirectorDraft) {
+    if (blocked) return;
+    if (onOpen(entry.draft)) {
+      setConfirm(null);
+      setExpanded(false);
+      setProblem('');
+      setMessage('');
+    }
+  }
+
+  return <section className="min-w-0 rounded-xl border border-sky-300/20 bg-sky-400/[0.045]" aria-label="Filmentwürfe">
+    <button type="button" className="flex min-h-[48px] w-full items-center gap-2 px-3 text-left text-sm font-medium text-sky-100 disabled:opacity-60"
+      onClick={toggle} disabled={blocked} aria-expanded={expanded}>
+      <FileText size={17} aria-hidden="true"/> Meine Filmentwürfe
+      <ChevronDown size={16} aria-hidden="true" className={'ml-auto '+(expanded?'rotate-180':'')}/>
+    </button>
+    {expanded && <div className="space-y-2 border-t border-sky-300/10 px-3 pb-3">
+      <div className="flex items-center justify-between gap-2">
+        {reply ? <span className="flex min-w-0 items-center gap-1.5 text-xs text-sky-200">
+          <Cloud size={15} aria-hidden="true"/>{locationNames[reply.location]} · {reply.book.entries.length}/{MAX_DIRECTOR_DRAFTS}
+        </span> : <span className="text-sm text-slate-300">{busy ? 'Speicher wird geprüft …' : 'Speicher prüfen'}</span>}
+        <button type="button" disabled={blocked} className="flex min-h-[44px] items-center gap-1 text-xs text-sky-200 disabled:opacity-45"
+          onClick={()=>void request()}><RefreshCw size={13} aria-hidden="true"/>Aktualisieren</button>
+      </div>
+      {problem && <p role="alert" className="text-sm text-amber-100">{problem}</p>}
+      {reply && <>
+        <p className="text-xs leading-relaxed text-slate-300">
+          {reply.location==='test' && 'Nur auf dem privaten Testdienst gespeichert. Neon ist hier noch nicht verbunden. '}
+          Gespeichert werden Idee, Genre, Dauer, Figur, Serie und die lokale Stimmauswahl. Keine Freigaben für externe KI.
+        </p>
+        <button type="button" className={actionStyle+' w-full bg-sky-300 text-slate-950'}
+          disabled={blocked || !valid || stored || full || !!confirm}
+          onClick={()=>void request({action:'save',revision:reply.book.revision,draft:current})}>
+          {busy==='save'?'Speichert …':stored?'Aktueller Entwurf gesichert':'Entwurf speichern'}
+        </button>
+        {!valid && <p className="text-xs text-amber-100">Prüfe die Idee, das Genre und die Dauer. Erlaubt sind bis zu 30.000 Zeichen für die Idee und 240 für das Genre.</p>}
+        {full && !stored && <p className="text-xs text-amber-100">Alle Plätze sind belegt. Entferne zuerst einen alten Entwurf.</p>}
+        {message && <p role="status" className="text-xs text-sky-100">{message}{!stored && message==='Entwurf gespeichert.' ? ' Deine Eingabe hat sich seitdem geändert.' : ''}</p>}
+        {reply.book.entries.length===0 ? <p className="py-2 text-sm text-slate-400">Hier sind noch keine Entwürfe gespeichert.</p> :
+          <ul className="max-h-[50svh] divide-y divide-white/10 overflow-y-auto" aria-label="Gespeicherte Filmentwürfe">
+            {reply.book.entries.map(entry=>{
+              const title=entry.draft.idea.trim().split('\n')[0].slice(0,90);
+              return <li className="min-w-0 py-2" key={entry.id}>
+                <p className="line-clamp-2 text-sm text-slate-100 [overflow-wrap:anywhere]">{title}</p>
+                <p className="truncate pt-1 text-xs text-slate-400">{dateFormat.format(new Date(entry.savedAt))} · {entry.draft.durationSec} s{entry.draft.genre && ' · '+entry.draft.genre}</p>
+                {confirm?.entry.id===entry.id ? <div className="space-y-1 pt-2">
+                  <p className="text-xs text-amber-100">{confirm.action==='remove'
+                    ? 'Diesen Entwurf dauerhaft entfernen? Die fertigen Projekte bleiben erhalten.'
+                    : 'Aktuelle Eingabe durch den Entwurf ersetzen? Externe Freigaben werden zurückgesetzt.'}</p>
+                  <div className="flex flex-wrap gap-1">
+                    <button type="button" disabled={blocked} className={actionStyle+' bg-slate-700 text-white'}
+                      onClick={()=>confirm.action==='open' ? open(entry) :
+                        void request({action:'remove',revision:reply.book.revision,id:entry.id})}>
+                      {confirm.action==='remove'?'Entfernen bestätigen':'Eingabe ersetzen'}
+                    </button>
+                    <button type="button" className={actionStyle+' text-slate-200'} onClick={()=>setConfirm(null)}>Abbrechen</button>
+                  </div>
+                </div> : <div className="flex items-center justify-between">
+                  <button type="button" disabled={blocked} className="min-h-[44px] text-sm font-medium text-sky-200 disabled:opacity-45"
+                    onClick={()=>{setMessage('');setConfirm({entry,action:'open'});}}>Entwurf öffnen</button>
+                  <button type="button" disabled={blocked} className="grid min-h-[44px] min-w-[44px] place-items-center text-slate-300"
+                    aria-label={'Entwurf entfernen · '+title} onClick={()=>{setMessage('');setConfirm({entry,action:'remove'});}}>
+                    <Trash2 size={16} aria-hidden="true"/>
+                  </button>
+                </div>}
+              </li>;
+            })}
+          </ul>}
+      </>}
+    </div>}
+  </section>;
+}

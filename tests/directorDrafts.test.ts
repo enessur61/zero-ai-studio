@@ -1,0 +1,83 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  changeDirectorDrafts, emptyDirectorDrafts, isDirectorDraftBook, isDirectorDraftInput,
+  parseDraftOperation, MAX_DIRECTOR_DRAFTS, safeDraftForm, type DirectorDraftInput,
+} from '../src/zero/memory/directorDrafts.ts';
+
+const film: DirectorDraftInput = {
+  idea: 'Die Uhr am Hafen\nSzene 1 – Das Licht flackert 🕰️', genre: 'Mystery', durationSec: 80,
+  characterId: 'char-mira', seriesId: 'serie-delta', narration: 'local-cast',
+};
+const now = '2026-12-29T19:11:27.000Z';
+const save = (revision: number, draft = film) => ({action: 'save' as const, revision, draft});
+
+test('manual film briefs preserve authored text, never authority or third-party calls', () => {
+  assert.ok(isDirectorDraftInput(film));
+  for (const extra of [{ownerId:'another'}, {allowOwnServerCpuMp4:true}, {autoCloudCastConsent:true},
+    {sendAudioReferences:true}, {media:['url']}, {narration:'qwen'}, {seriesId:[]}, {genre:'a'.repeat(241)},
+    {durationSec:19}, {durationSec:1201}, {durationSec:20.1}, {durationSec:'80'}, {idea:'\n\t'},
+    {idea:'oops\0'}, {idea:'\ud800'}, {idea:'x'.repeat(30001)}, {characterId:'x'.repeat(129)}]) {
+    assert.equal(isDirectorDraftInput({...film,...extra}), false);
+  }
+  assert.ok(isDirectorDraftInput({...film, durationSec:1200, idea:'x'.repeat(30000)}));
+  assert.ok(isDirectorDraftInput({...film, durationSec:20, genre:''}));
+  assert.deepEqual(parseDraftOperation(save(0)), save(0));
+  for (const bad of [null, 1, [], {...save(0),owner:'admin:primary'}, {...save(0),action:'run'},
+    save(-1), save(1.25), save(Number.MAX_SAFE_INTEGER), {action:'remove',revision:2,id:0}]) {
+    assert.equal(parseDraftOperation(bad), null);
+  }
+});
+
+test('immutable saves deduplicate lost responses and reject stale edits and removals', () => {
+  const empty = emptyDirectorDrafts();
+  const first = changeDirectorDrafts(empty, save(0), now);
+  assert.equal(first.status,'changed');
+  assert.equal(empty.entries.length,0);
+  assert.equal(first.book.revision,1);
+  assert.deepEqual(first.book.entries[0],{id:1,savedAt:now,draft:film});
+  assert.equal(changeDirectorDrafts(first.book,save(0),now).status,'same');
+  const secondFilm = {...film, genre:'Abenteuer'};
+  assert.equal(changeDirectorDrafts(first.book,save(0,secondFilm),now).status,'conflict');
+  const second = changeDirectorDrafts(first.book,save(1,secondFilm),now);
+  assert.deepEqual(second.book.entries.map(item=>item.id),[2,1]);
+  assert.equal(changeDirectorDrafts(second.book,{action:'remove',revision:1,id:1},now).status,'conflict');
+  assert.equal(changeDirectorDrafts(second.book,{action:'remove',revision:2,id:19},now).status,'conflict');
+  const removed = changeDirectorDrafts(second.book,{action:'remove',revision:2,id:1},now);
+  assert.equal(removed.book.revision,3);
+  assert.deepEqual(removed.book.entries.map(item=>item.id),[2]);
+  assert.equal(changeDirectorDrafts(removed.book,save(0),now).status,'conflict');
+  assert.equal(changeDirectorDrafts(removed.book,save(3),now).book.entries[0].id,4);
+});
+
+test('a full or damaged book never silently replaces an older entry', () => {
+  let book = emptyDirectorDrafts();
+  for(let n=0;n<MAX_DIRECTOR_DRAFTS;n++) {
+    book=changeDirectorDrafts(book,save(n,{...film,idea:'Aufnahme '+n}),now).book;
+  }
+  assert.equal(isDirectorDraftBook(book),true);
+  assert.equal(changeDirectorDrafts(book,save(book.revision),now).status,'full');
+  const first=book.entries[0];
+  for (const bad of [{entries:[]}, {...book,revision:-1},{...book,revision:0},
+    {...book,entries:[first, first]}, {...book,entries:[{...first,savedAt:'12'}]},
+    {...book,entries:[{...first,draft:{...film,run:true}}]}, {...book,entries:[...book.entries].reverse()}]) {
+    assert.equal(isDirectorDraftBook(bad),false);
+  }
+});
+
+test('opening a draft cannot select a different character or series, or carry a cloud grant', () => {
+  const exact = safeDraftForm(film,['char-mira'],['serie-delta']);
+  assert.equal(exact.localCast,true);
+  assert.equal(exact.voiceMode,'local');
+  assert.equal(exact.seriesId,film.seriesId);
+  assert.equal(exact.characterId,film.characterId);
+  assert.equal(exact.idea,film.idea);
+  const missing = safeDraftForm({...film,narration:'choose'},['another'],[]);
+  assert.equal(missing.characterId,'');
+  assert.equal(missing.seriesId,'');
+  assert.equal(missing.missingReference,true);
+  assert.equal(missing.voiceMode,'none');
+  assert.equal(missing.localCast,false);
+  assert.equal(missing.reselectVoice,true);
+  assert.equal(safeDraftForm({...film,narration:'none'},[],[]).reselectVoice,false);
+});

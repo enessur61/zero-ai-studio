@@ -1,0 +1,101 @@
+// Only authoring fields. A draft can never be executed or restore consent, jobs or assets.
+export const MAX_DIRECTOR_DRAFTS = 12;
+export type DirectorDraftInput = {
+  idea: string;
+  genre: string;
+  durationSec: number;
+  characterId: string;
+  seriesId: string;
+  narration: 'local-cast' | 'local' | 'none' | 'choose';
+};
+export type DirectorDraft = { id: number; savedAt: string; draft: DirectorDraftInput };
+export type DirectorDraftBook = { revision: number; entries: DirectorDraft[] };
+export type DraftOperation =
+  | { action:'save'; revision:number; draft:DirectorDraftInput }
+  | { action:'remove'; revision:number; id:number };
+export type DraftLocation = 'neon' | 'studio' | 'test';
+export type DraftReply = { location: DraftLocation; book: DirectorDraftBook };
+
+export function emptyDirectorDrafts(): DirectorDraftBook { return {revision:0, entries:[]}; }
+
+function record(value: unknown): value is Record<string,unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+function exact(v: Record<string,unknown>, fields: readonly string[]) {
+  return Object.keys(v).length === fields.length && fields.every(key => Object.hasOwn(v,key));
+}
+function text(value: unknown, length: number): value is string {
+  // PostgreSQL JSONB rejects NUL and unpaired surrogates. Preserving Unicode pairs is essential.
+  return typeof value === 'string' && value.length <= length && !/[\u0000\uD800-\uDFFF]/u.test(value);
+}
+const inputKeys = ['idea','genre','durationSec','characterId','seriesId','narration'] as const;
+export function isDirectorDraftInput(value: unknown): value is DirectorDraftInput {
+  return record(value) && exact(value,inputKeys) &&
+    text(value.idea,30000) && value.idea.trim().length > 0 && text(value.genre,240) &&
+    typeof value.durationSec === 'number' && Number.isInteger(value.durationSec) &&
+    value.durationSec >= 20 && value.durationSec <= 1200 &&
+    text(value.characterId,128) && text(value.seriesId,128) &&
+    (value.narration === 'none' || value.narration === 'local' ||
+      value.narration === 'local-cast' || value.narration === 'choose');
+}
+
+function version(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 && value < Number.MAX_SAFE_INTEGER;
+}
+
+export function parseDraftOperation(value: unknown): DraftOperation | null {
+  if (!record(value) || !version(value.revision)) return null;
+  if (value.action === 'save' && exact(value,['action','revision','draft']) && isDirectorDraftInput(value.draft)) {
+    return {action:'save',revision:value.revision,draft:value.draft};
+  }
+  if (value.action === 'remove' && exact(value,['action','revision','id']) && version(value.id) && value.id > 0) {
+    return {action:'remove',revision:value.revision,id:value.id};
+  }
+  return null;
+}
+
+export function isDirectorDraftBook(value: unknown): value is DirectorDraftBook {
+  if (!record(value) || !exact(value,['revision','entries']) || !version(value.revision) ||
+      !Array.isArray(value.entries) || value.entries.length > MAX_DIRECTOR_DRAFTS) return false;
+  let previous = value.revision + 1;
+  for (const entry of value.entries) {
+    if (!record(entry) || !exact(entry,['id','savedAt','draft']) || !version(entry.id) ||
+        entry.id < 1 || entry.id >= previous || !isDirectorDraftInput(entry.draft) ||
+        !text(entry.savedAt,24) || !Number.isFinite(Date.parse(entry.savedAt)) ||
+        new Date(entry.savedAt).toISOString() !== entry.savedAt) return false;
+    previous = entry.id;
+  }
+  return true;
+}
+
+export function sameDirectorDraft(a:DirectorDraftInput,b:DirectorDraftInput) {
+  return inputKeys.every(key => a[key] === b[key]);
+}
+
+export function changeDirectorDrafts(book:DirectorDraftBook, operation:DraftOperation, savedAt:string):
+  { status:'changed'|'same'|'full'|'conflict'; book:DirectorDraftBook } {
+  if (operation.action === 'save' && book.entries.some(item => sameDirectorDraft(item.draft, operation.draft))) {
+    return {status:'same',book};
+  }
+  if (book.revision !== operation.revision || !version(book.revision + 1)) return {status:'conflict',book};
+  const revision = book.revision + 1;
+  if (operation.action === 'remove') {
+    const entries = book.entries.filter(entry => entry.id !== operation.id);
+    return entries.length === book.entries.length ? {status:'conflict',book} : {status:'changed',book:{revision,entries}};
+  }
+  if (book.entries.length >= MAX_DIRECTOR_DRAFTS) return {status:'full',book};
+  const entry = {id:revision,savedAt,draft:operation.draft};
+  return {status:'changed',book:{revision,entries:[entry,...book.entries]}};
+}
+
+export function safeDraftForm(draft: DirectorDraftInput, characters: string[], series: string[]) {
+  const characterId = characters.includes(draft.characterId) ? draft.characterId : '';
+  const seriesId = series.includes(draft.seriesId) ? draft.seriesId : '';
+  return {
+    idea:draft.idea, genre:draft.genre, durationSec:draft.durationSec, characterId, seriesId,
+    missingReference: draft.characterId !== characterId || draft.seriesId !== seriesId,
+    voiceMode: draft.narration === 'local' || draft.narration === 'local-cast' ? 'local' as const : 'none' as const,
+    localCast: draft.narration === 'local-cast',
+    reselectVoice: draft.narration === 'choose',
+  };
+}

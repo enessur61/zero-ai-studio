@@ -84,6 +84,7 @@ import { postPiperWorkerTts } from './server/piperWorkerClient.ts';
 import { createPiperTtsHandler, insertPiperCachedResult, type PiperCachedResult } from './server/piperTtsHandler.ts';
 import { createZeroIdempotencyKey, createZeroPrincipalHash, requireZeroPrincipal, runWithZeroPrincipal } from './server/zeroPrincipalContext.ts';
 import { ZERO_ADMIN_PRINCIPAL, createProjectOwnershipMiddleware, getZeroPrincipal, resolveOwnedProject } from './server/projectIdentity.ts';
+import { createDirectorDraftHandler, studioDraftStore } from './server/directorDrafts.ts';
 import { characterUsedByAnyProject, charactersToRemoveWithProject, removeDeletedCharacterMemories } from './lib/projectCharacterCleanup.ts';
 import { buildSrtFromTimedWords } from './server/srt.ts';
 import {
@@ -115,6 +116,7 @@ import {
   createVersionedZipBackup,
   deleteUnprotectedZipBackup,
   DEVELOPMENT_ROADMAP,
+  getDbRevision,
   getProjectVideoBackupFiles,
   getProjectVideoPrincipalHash,
   getZipBackupFilePath,
@@ -2968,6 +2970,13 @@ function parseCloudflareJsonObject(raw: string): Record<string, unknown> {
   return parsed as Record<string, unknown>;
 }
 
+// The private mobile harness has its own test store. Do not mount a database
+// route on the embedded test API, or enable one on the ephemeral file backend.
+if (!embeddedTest && process.env.DATABASE_URL) {
+  const drafts = createDirectorDraftHandler(studioDraftStore({load:loadDb,save:saveDb,revision:getDbRevision}));
+  app.get('/api/film/drafts', drafts);
+  app.put('/api/film/drafts', drafts);
+}
 const reserveDirectorEpisode = createDirectorEpisodeReservations();
 app.post('/api/film/direct', asyncRoute(async (req, res) => {
   const principal = getZeroPrincipal(res.locals);

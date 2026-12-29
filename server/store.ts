@@ -38,6 +38,7 @@ import {
 } from './zipExporter.ts';
 
 export interface ZeroDatabase {
+  directorDrafts?: Record<string, import('../src/zero/memory/directorDrafts.ts').DirectorDraftBook>;
   models: ModelDefinition[];
   budgetGuard: BudgetGuardState;
   memories: MemoryEntry[];

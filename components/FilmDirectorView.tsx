@@ -24,6 +24,8 @@ import { sameSceneVoice } from '../src/zero/compiler/persistedSceneContract.ts';
 import { restoreDirectorProjectForm, findDirectorSeries } from '../lib/directorProjectForm.ts';
 import { canRouteDevicePiperToWorker, chooseAutomaticFilmVoice, resolveCachedThorstenRuntime } from '../lib/intelligentModelRouter.ts';
 import { useStudioDraft } from '../lib/useStudioDraft.ts';
+import { safeDraftForm, type DirectorDraftInput } from '../src/zero/memory/directorDrafts.ts';
+import { DirectorDraftPanel } from '../src/zero/workspace/DirectorDraftPanel.tsx';
 import { localPreviewVersion, rememberFilmProject, restoreRememberedFilmProject, type StudioTask } from '../lib/studioSession.ts';
 import { useEffect, useId, useImperativeHandle, useReducer, useRef, useState, type Ref } from 'react';
 import {
@@ -834,6 +836,47 @@ export function FilmDirectorView({
     sendClipReferences, sendAudioReferences, allowOwnServerCpuMp4, mixProjectMusic, voiceMode, autoVoice,
     roleDialogue, localCast, autoCloudCastConsent, selectedSeriesId };
 
+  const manualDraft: DirectorDraftInput = {
+    idea, genre, durationSec:targetDurationSec, characterId, seriesId:selectedSeriesId,
+    narration: localCast ? 'local-cast' : !autoVoice && !roleDialogue && (voiceMode === 'local' || voiceMode === 'none')
+      ? voiceMode : 'choose',
+  };
+  function openManualDraft(draft:DirectorDraftInput):boolean {
+    if (productionAbortControllerRef.current || savingRoleTakeRef.current || savingGeminiVoice || videoShareInProgress) return false;
+    const form = safeDraftForm(draft,characters.map(c=>c.id),continuitySeries.map(s=>s.id));
+    setIdea(form.idea);
+    setGenre(form.genre);
+    setTargetDurationSec(form.durationSec);
+    setCharacterId(form.characterId);
+    setPendingSeriesProjectId('');
+    setSelectedSeriesId(form.seriesId);
+    // Load only an editable brief. Never attach old provider consent, run another
+    // project or change the persisted checkpoint of a paused production.
+    setOfflineOnly(true);
+    setFullClipMode(false);
+    setGenerateImages(false);
+    setSendAudioReferences(false);
+    setSendClipReferences(false);
+    setAllowOwnServerCpuMp4(false);
+    setAutoVoice(false);
+    setAutoCloudCastConsent(false);
+    setRoleDialogue(false);
+    setMixProjectMusic(false);
+    setVoiceMode(form.voiceMode);
+    setLocalCast(form.localCast);
+    resetZeroGpuCheck();
+    setPausedProduction(null);
+    setWorkspaceRun(false);
+    setWorkspaceProjectId('');
+    dispatchFilmProgress({type:'reset'});
+    setError(null);
+    setOpenedProjectNotice('Entwurf geöffnet. Die Produktion startet erst auf deinen Wunsch.' +
+      (form.missingReference ? ' Eine Figur oder Serie ist nicht verfügbar. Bitte wähle sie erneut aus.' : '') +
+      (form.reselectVoice ? ' Bitte wähle die Stimme erneut aus.' : '') +
+      (previewVersion ? '' : ' Externe Freigaben sind zurückgesetzt.'));
+    return true;
+  }
+
   async function tryLocalFilmExample() {
     if (!previewVersion || directing || savingRoleTakeRef.current || savingGeminiVoice ||
         !canStartVideoProduction(productionAbortControllerRef.current) || videoShareInProgress) return;
@@ -1522,7 +1565,7 @@ export function FilmDirectorView({
               genre,
               targetDurationSec: Math.min(FILM_PRODUCTION_MAX_DURATION_SEC, Math.max(20, targetDurationSec)),
               characterId,
-              ...(workspace || localRoles ? { automaticCharacter: true } : {}),
+              ...(workspace || localRoles || !characterId ? { automaticCharacter: true } : {}),
               ...(localRoles && { localCast: true }),
               offlineOnly,
               fullClipMode,
@@ -2509,6 +2552,8 @@ export function FilmDirectorView({
           className="lg:col-span-5 bg-[#11151E] border border-white/[0.08] rounded-2xl p-3 sm:p-5 space-y-4 h-fit"
         >
           <div><h2 className="text-base font-semibold text-white">Film erstellen</h2><p className="mt-1 text-xs text-slate-400">Filmidee eingeben · Dauer wählen · MP4 produzieren</p></div>
+          <DirectorDraftPanel current={manualDraft} invalidDuration={durationEdit !== null}
+            disabled={directing || savingRoleTake || savingGeminiVoice || videoShareInProgress} onOpen={openManualDraft}/>
           {openedProjectNotice && <p role="status" className="rounded-lg border border-sky-400/20 p-2 text-xs text-sky-200">{openedProjectNotice}</p>}
 
           <div>
