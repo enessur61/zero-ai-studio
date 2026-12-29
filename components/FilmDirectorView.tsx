@@ -2439,7 +2439,7 @@ export function FilmDirectorView({
   }, [directing, exampleReady, visible]);
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-6 [color-scheme:dark]">
       <div>
         <h1 className="text-2xl font-semibold text-white">ZERO FILM DIRECTOR</h1>
         <p className="text-xs text-slate-400 mt-1">
@@ -2499,7 +2499,7 @@ export function FilmDirectorView({
         {/* Director Brief */}
         <form
           onSubmit={handleCreateFilm}
-          className="lg:col-span-5 bg-[#11151E] border border-white/[0.08] rounded-2xl p-3 sm:p-5 space-y-4 h-fit [color-scheme:dark]"
+          className="lg:col-span-5 bg-[#11151E] border border-white/[0.08] rounded-2xl p-3 sm:p-5 space-y-4 h-fit"
         >
           <div><h2 className="text-base font-semibold text-white">Film erstellen</h2><p className="mt-1 text-xs text-slate-400">Filmidee eingeben · Dauer wählen · MP4 produzieren</p></div>
           {openedProjectNotice && <p role="status" className="rounded-lg border border-sky-400/20 p-2 text-xs text-sky-200">{openedProjectNotice}</p>}
@@ -2886,7 +2886,7 @@ export function FilmDirectorView({
         </form>
 
         {/* Active Production Breakdown */}
-        <div className="lg:col-span-7 space-y-4">
+        <div className="min-w-0 lg:col-span-7 space-y-4">
           {productionVideo && historicalExportCurrent && productionVideoProjectId === activeProject?.id && (
             <div className="space-y-3 rounded-2xl border border-emerald-400/20 bg-[#11151E] p-4">
               <div>
@@ -3064,11 +3064,12 @@ export function FilmDirectorView({
             <>
               <div className="bg-[#11151E] border border-white/[0.08] rounded-2xl p-5 space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div>
+                  <div className="min-w-0 max-w-full">
                     <select
+                      aria-label="Aktives Filmprojekt"
                       value={activeProject.id}
                       onChange={(e) => handleActiveProjectSelection(e.target.value)}
-                      className="bg-[#090B10] border border-white/[0.1] rounded-lg px-2.5 py-1.5 text-xs text-slate-300 mb-2"
+                      className="zero-field max-w-full px-3 mb-2"
                     >
                       {projects.map((p) => (
                         <option key={p.id} value={p.id}>
@@ -3076,7 +3077,7 @@ export function FilmDirectorView({
                         </option>
                       ))}
                     </select>
-                    <h2 className="text-lg font-semibold text-white">{activeProject.title}</h2>
+                    <h2 className="text-lg font-semibold text-white [overflow-wrap:anywhere]">{activeProject.title}</h2>
                     <p className="text-xs text-slate-400 mt-0.5">
                       {activeProject.genre} · {activeProject.scenes.length} Szenen ·{' '}
                       <span className="font-mono text-emerald-400">{totalSec}s / 1200s</span>
