@@ -14,7 +14,7 @@ export type DraftOperation =
   | { action:'save'; revision:number; draft:DirectorDraftInput }
   | { action:'remove'; revision:number; id:number };
 export type DraftLocation = 'neon' | 'studio' | 'test';
-export type DraftReply = { location: DraftLocation; book: DirectorDraftBook };
+export type DraftReply = { location: DraftLocation; book: DirectorDraftBook; neonExample?: DirectorDraftInput };
 
 export function emptyDirectorDrafts(): DirectorDraftBook { return {revision:0, entries:[]}; }
 

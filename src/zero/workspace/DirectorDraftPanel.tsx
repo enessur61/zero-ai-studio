@@ -13,7 +13,7 @@ const dateFormat = new Intl.DateTimeFormat('de-DE',{day:'2-digit',month:'2-digit
 
 function confirmedReply(value:DraftReply):boolean {
   return !!value && typeof value.location === 'string' && Object.hasOwn(locationNames,value.location) &&
-    isDirectorDraftBook(value.book);
+    isDirectorDraftBook(value.book) && (value.neonExample === undefined || isDirectorDraftInput(value.neonExample));
 }
 
 // No polling or implicit writes. The user must see the actual storage location
@@ -29,7 +29,7 @@ export function DirectorDraftPanel({current,disabled,invalidDuration,onOpen}:{
   const [busy,setBusy] = useState<'read'|'save'|'remove'|null>(null);
   const [problem,setProblem] = useState('');
   const [message,setMessage] = useState('');
-  const [confirm,setConfirm] = useState<{entry:DirectorDraft;action:'open'|'remove'}|null>(null);
+  const [confirm,setConfirm] = useState<{entry:DirectorDraft;action:'open'|'remove'}|{action:'example'}|null>(null);
   const pending = useRef<AbortController|null>(null);
   const valid = isDirectorDraftInput(current) && !invalidDuration;
   const stored = valid && reply?.book.entries.some(entry=>sameDirectorDraft(entry.draft,current));
@@ -81,9 +81,9 @@ export function DirectorDraftPanel({current,disabled,invalidDuration,onOpen}:{
     if (!expanded) { setReply(null); void request(); }
   }
 
-  function open(entry:DirectorDraft) {
+  function open(draft:DirectorDraftInput) {
     if (blocked) return;
-    if (onOpen(entry.draft)) {
+    if (onOpen(draft)) {
       setConfirm(null);
       setExpanded(false);
       setProblem('');
@@ -126,13 +126,13 @@ export function DirectorDraftPanel({current,disabled,invalidDuration,onOpen}:{
               return <li className="min-w-0 py-2" key={entry.id}>
                 <p className="line-clamp-2 text-sm text-slate-100 [overflow-wrap:anywhere]">{title}</p>
                 <p className="truncate pt-1 text-xs text-slate-400">{dateFormat.format(new Date(entry.savedAt))} · {entry.draft.durationSec} s{entry.draft.genre && ' · '+entry.draft.genre}</p>
-                {confirm?.entry.id===entry.id ? <div className="space-y-1 pt-2">
+                {confirm && confirm.action!=='example' && confirm.entry.id===entry.id ? <div className="space-y-1 pt-2">
                   <p className="text-xs text-amber-100">{confirm.action==='remove'
                     ? 'Diesen Entwurf dauerhaft entfernen? Die fertigen Projekte bleiben erhalten.'
                     : 'Aktuelle Eingabe durch den Entwurf ersetzen? Externe Freigaben werden zurückgesetzt.'}</p>
                   <div className="flex flex-wrap gap-1">
                     <button type="button" disabled={blocked} className={actionStyle+' bg-slate-700 text-white'}
-                      onClick={()=>confirm.action==='open' ? open(entry) :
+                      onClick={()=>confirm.action==='open' ? open(entry.draft) :
                         void request({action:'remove',revision:reply.book.revision,id:entry.id})}>
                       {confirm.action==='remove'?'Entfernen bestätigen':'Eingabe ersetzen'}
                     </button>
@@ -149,6 +149,19 @@ export function DirectorDraftPanel({current,disabled,invalidDuration,onOpen}:{
               </li>;
             })}
           </ul>}
+        {reply.neonExample && <div className="border-t border-sky-300/10 pt-2">
+          <p className="text-xs font-medium text-sky-200">Beispiel · Kopie aus Neon · {reply.neonExample.durationSec} s</p>
+          <p className="pt-1 text-sm leading-snug text-slate-200 [overflow-wrap:anywhere]">{reply.neonExample.idea.split('\n')[0].slice(0,120)}</p>
+          {confirm?.action==='example' ? <>
+            <p className="mt-2 text-xs text-amber-100">Eingabe durch das Beispiel ersetzen? Externe Freigaben werden zurückgesetzt.</p>
+            <div className="flex flex-wrap gap-1">
+              <button type="button" className={actionStyle+' bg-slate-700 text-white'} disabled={blocked}
+                onClick={()=>reply.neonExample && open(reply.neonExample)}>Eingabe ersetzen</button>
+              <button type="button" className={actionStyle+' text-slate-200'} onClick={()=>setConfirm(null)}>Abbrechen</button>
+            </div>
+          </> : <button type="button" disabled={blocked} className="min-h-[44px] text-sm font-medium text-sky-200 disabled:opacity-45"
+            onClick={()=>{setMessage('');setConfirm({action:'example'});}}>Beispiel öffnen</button>}
+        </div>}
       </>}
     </div>}
   </section>;

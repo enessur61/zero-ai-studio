@@ -4,13 +4,15 @@ import { getZeroPrincipal } from './projectIdentity.ts';
 import { isSameOriginRequest } from './zeroCostGuard.ts';
 import { PersistentStateConflictError } from './persistenceErrors.ts';
 import {
-  changeDirectorDrafts, emptyDirectorDrafts, isDirectorDraftBook, parseDraftOperation,
-  type DirectorDraftBook, type DraftLocation,
+  changeDirectorDrafts, emptyDirectorDrafts, isDirectorDraftBook, isDirectorDraftInput, parseDraftOperation,
+  type DirectorDraftBook, type DirectorDraftInput, type DraftLocation,
 } from '../src/zero/memory/directorDrafts.ts';
 import type { ZeroDatabase } from './store.ts';
 
 export interface DraftStore {
   readonly location: DraftLocation;
+  // An optional read-only example exported from the isolated developer shelf.
+  readonly neonExample?: DirectorDraftInput;
   read(owner: string): Promise<{
     book: DirectorDraftBook;
     // The store must atomically match the version read above, including the first write.
@@ -80,14 +82,15 @@ export function createDirectorDraftHandler(
     try {
       const {book,commit} = await store.read(principal.id);
       if (!isDirectorDraftBook(book)) throw new Error('Unreadable draft shelf');
-      if (!operation) return res.json({location:store.location,book});
+      const neonExample = isDirectorDraftInput(store.neonExample) ? store.neonExample : undefined;
+      if (!operation) return res.json({location:store.location,book,neonExample});
       const result = changeDirectorDrafts(book,operation,new Date().toISOString());
       if (result.status === 'conflict') return conflict();
       if (result.status === 'full') return res.status(422).json({
         error:'Alle Plätze sind belegt. Entferne zuerst einen nicht mehr benötigten Entwurf.',
       });
       if (result.status === 'changed' && !await commit(result.book)) return conflict();
-      return res.json({location:store.location,book:result.book});
+      return res.json({location:store.location,book:result.book,neonExample});
     } catch {
       return res.status(503).json({
         error:'Der Speicher antwortet nicht eindeutig. Deine Eingabe bleibt im Formular. Prüfe die Liste erneut.',
