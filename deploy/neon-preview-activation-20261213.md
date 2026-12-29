@@ -1,5 +1,19 @@
 # ZERO AI STUDIO · Freigabeplan für die Preview
 
+## Nachtrag vom 29. Dezember 2026
+
+**Migration 13 ist auf dem bestätigten Neon-Preview-Zweig abgeschlossen. Die Freigabe des neuen Studio-Builds bleibt offen.** Hauptstudio und historische Sicherungen blieben unverändert. Die folgenden Abschnitte vom 13. Dezember dokumentieren den damaligen Stand. Den Anwendungsschritt der Migration nicht wiederholen.
+
+- Vor der Änderung wurden der bisherige Render-Stand und der neue Migrationslauf mit PostgreSQL 18.7 in einem Container ohne Netzwerk geprüft. Ein erzwungener Abbruch auf der Preview hinterließ beide Migrationslisten auf Version 12.
+- Die Transaktion lief über die bestehende Neon-Verbindung. Der direkte PostgreSQL-Port war vom Arbeitsbereich aus gesperrt. Die verwaltete Verbindung wurde an Projekt, Nicht-Standard-Zweig, Compute, Datenbank und Eigentümer gebunden. Die Transaktion verwendete das geprüfte Original-SQL und die beiden Einträge des Migrationsrunners mit Sperren und Vor- und Nachbedingungen. Diese Prüfung belegt keine TLS-Sitzung des Render-Prozesses.
+- Eine neue lesende Transaktion bestätigte alle 13 lokalen und 9 globalen Einträge samt Prüfsummen, beide Trigger, den Funktionskörper, den Entzug von PUBLIC EXECUTE und erzwungene Zeilensicherheit auf allen 33 Trust-Tabellen. Die Fingerabdrücke von Zustand, Medien und zehn Löschmarkern blieben gleich. Revision 90 enthält keine aktiven Projekte, Figuren oder Clips.
+- Die Rolle `zero_preview_app` fehlt weiterhin. Es wurden keine Datenbank-Verbindungsrechte geändert. Die Systemdatenbanken `postgres` und `template1` gehören `cloud_admin` und erlauben PUBLIC CONNECT. Die zweite Nutzerdatenbank `neondb` auf diesem Zweig erlaubt es ebenfalls. Jede Änderung ihrer Rechte erfordert eine geprüfte Zugriffsübersicht. Die außerhalb dieses Zweigs liegende Produktion bleibt ausgenommen.
+- Die erweiterte Vorprüfung erfasst auch Spaltenrechte, weitergebbare Rechte, INHERIT, TEMPORARY und CREATE in weiteren Schemas. Das Startkriterium für fremde Datenbanken bleibt unverändert. Ein im lokalen Test vollständig isolierter Login bestätigt nur die Kompatibilität der Anwendung unter diesen Bedingungen.
+- Die geprüfte Preview liest ältere Zustände ohne automatisches Zurückschreiben und startet bei fehlender oder durch RLS unsichtbarer Hauptzeile keine Demo. Der Schutz greift nach erfolgreicher Prüfung des tatsächlichen Preview-Pools. Eine ausdrückliche Speicherung prüft weiterhin die Revision.
+- Render führt weiterhin den unten genannten Stand aus. Vor dem Wechsel sind das verbleibende kostenlose Build-Kontingent und die Auswahl des exakten freigegebenen Commits zu bestätigen. Die automatische Veröffentlichung ist aus. Der derzeit verknüpfte Branch enthält den neuen Stand nicht.
+
+## Historischer Ausgangspunkt
+
 **Status am 13. Dezember 2026: Die Aktivierung ist gesperrt.** Migration 13 ist transaktional vorbereitet. Für den Entzug der verwalteten CONNECT-Rechte ist auf den vorhandenen Ressourcen kein von Neon dokumentierter Weg für den Betreiber bestätigt. Die Schritte unten führt ausschließlich der freigegebene Operator aus. Das Hauptstudio ist ausgenommen.
 
 | Prüfpunkt | Bestätigter Stand |

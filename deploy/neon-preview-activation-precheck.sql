@@ -24,15 +24,24 @@ WITH required_tables(name) AS (
     ('zero_schema_global_migrations',''), ('zero_wan_job_reservations','SELECT INSERT UPDATE DELETE'),
     ('zero_user_app_state','SELECT INSERT UPDATE')
 ), right_diffs AS (
+  -- Match the startup guard even for a grant on just one column.
   SELECT rights.name, p.privilege,
-    CASE WHEN wanted.expected THEN 'missing' ELSE 'unexpected' END AS difference
+    CASE WHEN NOT wanted.expected THEN 'unexpected'
+         WHEN actual.table_right THEN 'grantable' ELSE 'missing' END AS difference
   FROM intended_rights rights
   CROSS JOIN candidate c
   CROSS JOIN unnest(ARRAY['SELECT','INSERT','UPDATE','DELETE','TRUNCATE','REFERENCES','TRIGGER','MAINTAIN']) p(privilege)
   CROSS JOIN LATERAL (SELECT p.privilege = ANY(string_to_array(rights.privileges,' ')) AS expected) wanted
-  WHERE pg_catalog.to_regclass(format('public.%I',rights.name)) IS NOT NULL
-    AND pg_catalog.has_table_privilege(c.oid, pg_catalog.to_regclass(format('public.%I',rights.name)), p.privilege)
-      IS DISTINCT FROM wanted.expected
+  CROSS JOIN LATERAL (SELECT pg_catalog.to_regclass(format('public.%I',rights.name)) AS relation) obj
+  CROSS JOIN LATERAL (SELECT pg_catalog.has_table_privilege(c.oid, obj.relation, p.privilege) AS table_right) actual
+  WHERE obj.relation IS NOT NULL AND (
+    actual.table_right IS DISTINCT FROM wanted.expected
+    OR pg_catalog.has_table_privilege(c.oid, obj.relation, p.privilege || ' WITH GRANT OPTION')
+    OR CASE WHEN p.privilege IN ('SELECT','INSERT','UPDATE','REFERENCES') THEN
+      pg_catalog.has_any_column_privilege(c.oid, obj.relation, p.privilege) IS DISTINCT FROM wanted.expected
+      OR pg_catalog.has_any_column_privilege(c.oid, obj.relation, p.privilege || ' WITH GRANT OPTION')
+    ELSE false END
+  )
 ), database_access AS (
   SELECT d.datname, pg_catalog.pg_get_userbyid(d.datdba) AS database_owner,
     EXISTS (SELECT 1 FROM pg_catalog.aclexplode(coalesce(d.datacl, pg_catalog.acldefault('d',d.datdba))) a
@@ -54,7 +63,7 @@ SELECT current_database() AS database, session_user AS reader, current_setting('
     (SELECT coalesce(jsonb_agg(to_jsonb(d) ORDER BY d.name,d.privilege),'[]'::jsonb) FROM right_diffs d)
   END AS app_table_acl_diffs,
   (SELECT pg_catalog.has_sequence_privilege(c.oid, pg_catalog.to_regclass('public.zero_cost_audit_events_id_seq'), 'USAGE')
-      AND NOT pg_catalog.has_sequence_privilege(c.oid, pg_catalog.to_regclass('public.zero_cost_audit_events_id_seq'), 'SELECT,UPDATE')
+      AND NOT pg_catalog.has_sequence_privilege(c.oid, pg_catalog.to_regclass('public.zero_cost_audit_events_id_seq'), 'SELECT,UPDATE,USAGE WITH GRANT OPTION')
     FROM candidate c) AS audit_sequence_rights_ok,
   (SELECT jsonb_agg(to_jsonb(d) ORDER BY datname) FROM database_access d) AS connect_acl,
   (SELECT jsonb_agg(name ORDER BY name) FROM (

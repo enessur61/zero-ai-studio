@@ -12,16 +12,19 @@ WITH expected AS (
   WHERE n.nspname = 'zero_trust' AND c.relkind IN ('r', 'p')
 ), candidate_checks AS (
   SELECT
-    r.rolcanlogin AND NOT (r.rolsuper OR r.rolbypassrls OR r.rolcreatedb OR r.rolcreaterole OR r.rolreplication) AS limited_login,
+    r.rolcanlogin AND NOT (r.rolinherit OR r.rolsuper OR r.rolbypassrls OR r.rolcreatedb OR r.rolcreaterole OR r.rolreplication) AS limited_login,
     NOT EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members m WHERE m.member = r.oid) AS no_role_membership,
     pg_catalog.has_database_privilege(r.oid, current_database(), 'CONNECT') AS can_connect_target,
+    NOT pg_catalog.has_database_privilege(r.oid, current_database(), 'TEMPORARY') AS no_temporary_tables,
     NOT EXISTS (
       SELECT 1 FROM pg_catalog.pg_database d
       WHERE d.datname <> current_database() AND d.datallowconn
         AND pg_catalog.has_database_privilege(r.oid, d.oid, 'CONNECT')
     ) AS cannot_connect_other_databases,
     NOT pg_catalog.has_database_privilege(r.oid, current_database(), 'CREATE')
-      AND NOT pg_catalog.has_schema_privilege(r.oid, 'public', 'CREATE')
+      AND NOT EXISTS (
+        SELECT 1 FROM pg_catalog.pg_namespace n WHERE pg_catalog.has_schema_privilege(r.oid, n.oid, 'CREATE')
+      )
       AND NOT EXISTS (
         SELECT 1 FROM pg_catalog.pg_class c
         WHERE c.relowner = r.oid

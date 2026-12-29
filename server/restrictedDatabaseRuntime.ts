@@ -2,10 +2,14 @@ import type { ClientBase, Pool } from 'pg';
 import { databaseTargetPolicy, type DatabaseTargetEnvironment } from './databaseTargetGuard.ts';
 import { readConfirmedPostgresClientIdentity } from './postgresRuntimeIdentity.ts';
 
-const checkedPools = new WeakSet<Pool>();
+const checkedPools = new WeakMap<Pool, string>();
 
 export function usesRestrictedDatabaseRuntime(pool: Pool): boolean {
   return checkedPools.has(pool);
+}
+
+export function usesRestrictedPreviewDatabase(pool: Pool): boolean {
+  return checkedPools.get(pool) === 'zero_preview_recovery';
 }
 
 // pg-pool awaits this hook before handing out a new connection, including
@@ -134,6 +138,6 @@ async function assertRestrictedSession(pool: Pick<ClientBase, 'query'>, expected
 export async function assertRestrictedDatabaseRuntime(pool: Pool, expectedRole: string): Promise<string> {
   checkedPools.delete(pool);
   const name = await assertRestrictedSession(pool, expectedRole);
-  checkedPools.add(pool);
+  checkedPools.set(pool, name);
   return name;
 }

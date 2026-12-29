@@ -72,6 +72,12 @@ for (const [databaseName, roleName] of [
       await db.exec(migration);
       const { rows: [staged] } = await db.query('SELECT rolcanlogin FROM pg_roles WHERE rolname=$1', [roleName]);
       assert.equal(staged.rolcanlogin, false);
+      if (databaseName === 'zero_preview_recovery') {
+        const checks = (await db.query(scout)).rows[0].app_role_checks;
+        assert.equal(checks.limited_login, false);
+        assert.equal(checks.cannot_connect_other_databases, false);
+        assert.equal(checks.no_temporary_tables, false);
+      }
 
       await db.exec(`ALTER ROLE ${roleName} LOGIN; REVOKE TEMPORARY ON DATABASE ${databaseName} FROM PUBLIC;`);
       const unsealed = new PGlite({ database: databaseName, loadDataDir: await db.dumpDataDir('none') });
@@ -91,7 +97,16 @@ for (const [databaseName, roleName] of [
           zero_backup_files TO zero_fixture_tenant;
         INSERT INTO zero_backup_files VALUES (1);`);
       if (databaseName === 'zero_preview_recovery') {
-        assert.equal((await db.query(scout)).rows[0].app_role_checks.cannot_connect_other_databases, true);
+        const inspect = async () => (await db.query(scout)).rows[0].app_role_checks;
+        assert.ok(Object.values(await inspect()).every(value => value === true));
+        await db.exec(`ALTER ROLE ${roleName} INHERIT`);
+        assert.equal((await inspect()).limited_login, false);
+        await db.exec(`ALTER ROLE ${roleName} NOINHERIT;
+          CREATE SCHEMA fixture_extra;
+          GRANT CREATE ON SCHEMA fixture_extra TO ${roleName}`);
+        assert.equal((await inspect()).no_ownership_or_schema_creation, false);
+        await db.exec(`REVOKE CREATE ON SCHEMA fixture_extra FROM ${roleName}`);
+        assert.equal((await inspect()).no_temporary_tables, true);
         const { rows: [acl] } = await db.query(activationCheck);
         assert.deepEqual(acl.app_table_acl_diffs, []);
         assert.equal(acl.audit_sequence_rights_ok, true);
@@ -101,6 +116,24 @@ for (const [databaseName, roleName] of [
           { name: 'zero_app_state', privilege: 'DELETE', difference: 'unexpected' },
         ]);
         await db.exec(`REVOKE DELETE ON zero_app_state FROM ${roleName}`);
+        await db.exec(`GRANT UPDATE (id) ON zero_backup_files TO ${roleName};
+          GRANT SELECT ON zero_app_state TO ${roleName} WITH GRANT OPTION;
+          GRANT USAGE ON SEQUENCE zero_cost_audit_events_id_seq TO ${roleName} WITH GRANT OPTION`);
+        const elevated = (await db.query(activationCheck)).rows[0];
+        assert.deepEqual(elevated.app_table_acl_diffs, [
+          { name: 'zero_app_state', privilege: 'SELECT', difference: 'grantable' },
+          { name: 'zero_backup_files', privilege: 'UPDATE', difference: 'unexpected' },
+        ]);
+        assert.equal(elevated.audit_sequence_rights_ok, false);
+        await db.exec(`REVOKE UPDATE (id) ON zero_backup_files FROM ${roleName};
+          REVOKE GRANT OPTION FOR SELECT ON zero_app_state FROM ${roleName};
+          REVOKE GRANT OPTION FOR USAGE ON SEQUENCE zero_cost_audit_events_id_seq FROM ${roleName};
+          GRANT SELECT (id) ON zero_app_state TO ${roleName} WITH GRANT OPTION`);
+        assert.deepEqual((await db.query(activationCheck)).rows[0].app_table_acl_diffs, [
+          { name: 'zero_app_state', privilege: 'SELECT', difference: 'grantable' },
+        ]);
+        await db.exec(`REVOKE SELECT (id) ON zero_app_state FROM ${roleName}`);
+        assert.deepEqual((await db.query(activationCheck)).rows[0].app_table_acl_diffs, []);
       }
       const sealed = await db.dumpDataDir('none');
       await db.exec(`CREATE POLICY incorrect_open_policy ON zero_app_state USING (true);

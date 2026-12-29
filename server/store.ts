@@ -2,7 +2,7 @@ import { canDispatchCloudModel } from './modelActivationPolicy.ts';
 import { isDeepStrictEqual } from 'node:util';
 import { migrateLegacyStaticAssetPaths } from './staticAssetPaths.ts';
 import { ZERO_ADMIN_PRINCIPAL_ID, migrateProjectOwnership } from './projectIdentity.ts';
-import { usesRestrictedDatabaseRuntime } from './restrictedDatabaseRuntime.ts';
+import { usesRestrictedDatabaseRuntime, usesRestrictedPreviewDatabase } from './restrictedDatabaseRuntime.ts';
 import { createZeroPrincipalHash, projectVideoPrincipalHash } from './zeroPrincipalContext.ts';
 import { emptyContinuityState, type ContinuityState } from '../src/types/continuity.ts';
 import { validateContinuityState } from './continuity.ts';
@@ -492,9 +492,15 @@ export async function loadDb(): Promise<ZeroDatabase> {
   }
 
   try {
+    const previewRead = persistent && usesRestrictedPreviewDatabase(getPostgresPool());
     const stored = persistent
       ? await readPersistentState<ZeroDatabase>()
       : null;
+    // A verified recovery preview must already have its own primary row.
+    // An absent or RLS-hidden row must never trigger demo initialization.
+    if (previewRead && !stored) {
+      throw new Error('ZERO Preview: Der vorhandene Datenstand ist nicht lesbar.');
+    }
     const raw = stored ? JSON.stringify(stored.payload) : persistent
       ? JSON.stringify(createDefaultDatabase())
       : await fs.readFile(DB_PATH, 'utf8');
@@ -652,8 +658,10 @@ export async function loadDb(): Promise<ZeroDatabase> {
     if (persistent) {
       // Another load can run while the initial write is waiting for its lock.
       // Only return the object that owns this request's confirmed revision.
-      const persistedShape = JSON.parse(JSON.stringify(parsed)) as ZeroDatabase;
-      const needsPersistence = !stored || !isDeepStrictEqual(persistedShape, stored.payload);
+      // Startup, health checks and GETs may normalize older preview data in
+      // memory. Only an explicit save may advance its observed revision.
+      const needsPersistence = !previewRead &&
+        (!stored || !isDeepStrictEqual(JSON.parse(JSON.stringify(parsed)), stored.payload));
       if (needsPersistence) {
         try {
           const nextRevision = await writePersistentState(parsed, stored?.revision ?? 0);
