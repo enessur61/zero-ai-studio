@@ -66,3 +66,63 @@ test('ambiguous scene in linked episodes retains history without borrowing dialo
   assert.equal(result.dramaturgyInsights.length,0);
   assert.ok(result.dataWarnings.some(message=>message.includes('mehrdeutig')));
 });
+
+const castEpisode = (id: string, title: string, stamp: number, localCast: Array<{speakerId:string; voice:string}>) => ({
+  ...project(id,title,`2026-01-0${stamp}T00:00:00Z`,[
+    scene(`scene-${stamp}`,['c1','c2']),scene(`extra-${stamp}`,['c1','c2']),
+  ]), ownerId:'owner',
+  directorInput: {idea:title,characterId:'',offlineOnly:true,generateImages:false,roleDialogue:true,mixProjectMusic:false,localCast},
+}) as StudioProject;
+const pilotCast = [{speakerId:'narrator',voice:'de'},{speakerId:'c1',voice:'m3'},{speakerId:'c2',voice:'f3'}];
+const pilot = castEpisode('ep1','Pilot',1,pilotCast);
+const nextEpisode = castEpisode('ep2','Am Kai',2,[...pilotCast].reverse());
+function seriesWithPilot() {
+  const c = emptyContinuityState();
+  c.series.push({...state.series[0],ownerId:'owner',projectIds:['ep1','ep2']});
+  c.events.push({...state.events[1]}, {...state.events[1],id:'additional-fact',kind:'fact'});
+  return c;
+}
+
+test('a later-linked pilot appears alongside an indexed episode without fabricated timeline entries or double counts', () => {
+  const timeline = seriesWithPilot();
+  const before = JSON.stringify([timeline,pilot,nextEpisode]);
+  const result = buildStorySupervisorReport(timeline,'series',[nextEpisode,pilot],characters)!;
+  assert.equal(result.episodeCount,2);
+  assert.equal(result.sceneCount,4);
+  assert.equal(result.characterArcs.length,2);
+  for (const arc of result.characterArcs) {
+    assert.equal(arc.appearanceCount,4);
+    assert.deepEqual(arc.episodeTitles,['Pilot','Am Kai']);
+    assert.equal(arc.firstAppearanceAt,state.events[1].occurredAt);
+    assert.deepEqual(arc.localVoice,{voices:[arc.characterId === 'c1' ? 'm3' : 'f3'],episodeCount:2,conflicting:false});
+    assert.match(arc.developmentSummary,/2 Folgen/);
+  }
+  assert.equal(JSON.stringify([timeline,pilot,nextEpisode]),before);
+  const noEvents = seriesWithPilot();
+  noEvents.events=[];
+  const linked = buildStorySupervisorReport(noEvents,'series',[pilot,{...nextEpisode,title:'Pilot'}],characters)!;
+  assert.equal(linked.characterArcs[0].firstAppearanceAt,undefined);
+  assert.deepEqual(linked.characterArcs[0].episodeTitles,['Pilot','Pilot']);
+  assert.deepEqual(linked.dramaturgyInsights,[]);
+});
+
+test('only valid local plans from linked, unambiguous owner episodes can contribute to casting', () => {
+  const c = seriesWithPilot();
+  c.sceneVersions.push({...state.sceneVersions[0],projectId:'foreign',sceneId:'foreign-only'});
+  const changed = [{speakerId:'c1',voice:'m2'},{speakerId:'c2',voice:'m3'}];
+  const outside = castEpisode('external','Fremder Titel',3,changed);
+  const foreign = {...outside,id:'foreign',ownerId:'other'};
+  const others = buildStorySupervisorReport(c,'series',[pilot,nextEpisode,outside,foreign],characters)!;
+  assert.deepEqual(others.characterArcs.find(arc=>arc.characterId==='c1')?.localVoice,{voices:['m3'],episodeCount:2,conflicting:false});
+  assert.ok(!JSON.stringify(others).includes('Fremder Titel'));
+  const duplicate = buildStorySupervisorReport(c,'series',[pilot,nextEpisode,{...foreign,id:'ep2'}],characters)!;
+  assert.equal(duplicate.episodeCount,1);
+  assert.equal(duplicate.characterArcs[0].localVoice?.episodeCount,1);
+  const conflict = buildStorySupervisorReport(c,'series',[pilot,castEpisode('ep2','Fortsetzung',2,changed)],characters)!;
+  assert.ok(conflict.characterArcs.every(arc=>arc.localVoice?.conflicting));
+  const reassigned = buildStorySupervisorReport(c,'series',[pilot,castEpisode('ep2','Fortsetzung',2,[changed[1]])],characters)!;
+  assert.ok(reassigned.characterArcs.find(arc=>arc.characterId==='c1')?.localVoice?.conflicting);
+  const invalid = buildStorySupervisorReport(c,'series',[pilot,castEpisode('ep2','Fehler',2,[changed[0],changed[0]])],characters)!;
+  assert.equal(invalid.characterArcs[0].localVoice?.episodeCount,1);
+  assert.ok(invalid.dataWarnings.some(message=>message.includes('Fehler') && message.includes('ungültig')));
+});

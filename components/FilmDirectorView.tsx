@@ -77,7 +77,7 @@ import { sameCastTimeline, type CastTimeline } from '../lib/castTimeline.mjs';
 import { createVideoFramePlan, VIDEO_EXPORT_FPS } from '../lib/videoFramePlan.ts';
 import { importSceneClip } from '../lib/sceneClipImport.ts';
 import type { CharacterProfile, ProjectAsset, StudioProject } from '../types/zero.ts';
-import type { CharacterKnowledge, ContinuityEvent, ContinuitySeries, SemanticContinuityConflict } from '../src/types/continuity.ts';
+import type { CharacterKnowledge, ContinuityEvent, ContinuitySeries, SemanticContinuityConflict, SeriesVoiceContinuity } from '../src/types/continuity.ts';
 
 async function readVerifiedDirectorArchive(project: StudioProject, signal?: AbortSignal) {
   const expected = { id: project.id, ownerId: project.ownerId, version: project.version, updatedAt: project.updatedAt };
@@ -112,7 +112,7 @@ interface ContinuitySeriesDetail {
   sceneVersions: Array<{ id: string; sceneId: string; version: number }>;
   conflicts: Array<{ knowledgeId: string; eventId: string; message: string }>;
   semanticConflicts: SemanticContinuityConflict[];
-  storySupervisor: { episodeCount: number; sceneCount: number; episodes: Array<{ projectId: string; title: string; sceneCount: number }>; characterArcs: Array<{ characterId: string; name: string; role: string; episodeTitles: string[]; appearanceCount: number; developmentSummary: string; knowledgeMilestones: Array<{ learnedAt: string; fact: string; factType: string }> }>; revealTimeline: Array<{ eventId: string; title: string; occurredAt: string; kind: string; characterId: string; canonicalValue: string }>; conflicts: SemanticContinuityConflict[]; dataWarnings: string[]; dramaturgyInsights: Array<{ id: string; category: 'emotion' | 'motivation' | 'contradiction'; characterName: string; episodeTitle: string; evidence: string; recommendation: string; confidence: 'heuristic' }> } | null;
+  storySupervisor: { episodeCount: number; sceneCount: number; episodes: Array<{ projectId: string; title: string; sceneCount: number }>; characterArcs: Array<{ characterId: string; name: string; role: string; episodeTitles: string[]; appearanceCount: number; localVoice?: SeriesVoiceContinuity; developmentSummary: string; knowledgeMilestones: Array<{ learnedAt: string; fact: string; factType: string }> }>; revealTimeline: Array<{ eventId: string; title: string; occurredAt: string; kind: string; characterId: string; canonicalValue: string }>; conflicts: SemanticContinuityConflict[]; dataWarnings: string[]; dramaturgyInsights: Array<{ id: string; category: 'emotion' | 'motivation' | 'contradiction'; characterName: string; episodeTitle: string; evidence: string; recommendation: string; confidence: 'heuristic' }> } | null;
 }
 
 function geminiVoiceStatusMessage(status: string) {
@@ -2647,7 +2647,24 @@ export function FilmDirectorView({
                {continuityDetail.storySupervisor && <div className="rounded-xl border border-cyan-500/20 bg-cyan-500/[0.04] p-3 space-y-3">
                  <div className="flex items-center justify-between gap-2"><h3 className="text-xs font-semibold text-cyan-200">ZERO STORY-SUPERVISOR · gesamte Serie</h3><span className="text-[10px] text-slate-400">{continuityDetail.storySupervisor.episodeCount} Episoden · {continuityDetail.storySupervisor.sceneCount} Szenen</span></div>
                  <div className="space-y-2"><p className="text-[11px] text-slate-300">Figurenentwicklungen</p>
-                   {continuityDetail.storySupervisor.characterArcs.length === 0 ? <p className="text-[11px] text-slate-500">Noch keine Figurenauftritte erfasst.</p> : continuityDetail.storySupervisor.characterArcs.map((arc) => <div key={arc.characterId} className="rounded-lg bg-black/20 p-2"><div className="flex justify-between gap-2"><span className="text-xs text-white">{arc.name}</span><span className="text-[10px] text-slate-400">{arc.appearanceCount} Szenen</span></div><p className="text-[10px] text-slate-400">{arc.developmentSummary}</p>{arc.episodeTitles.length > 0 && <p className="text-[10px] text-cyan-200/70">{arc.episodeTitles.join(' · ')}</p>}{arc.knowledgeMilestones.slice(-2).map((milestone,index) => <p key={index} className="text-[10px] text-slate-500">{new Date(milestone.learnedAt).toLocaleDateString('de-DE')} · {milestone.fact}</p>)}</div>)}
+                   {continuityDetail.storySupervisor.characterArcs.length === 0
+                     ? <p className="text-[11px] text-slate-500">Noch keine Figurenauftritte erfasst.</p>
+                     : continuityDetail.storySupervisor.characterArcs.map((arc) => (
+                       <div key={arc.characterId} className="rounded-lg bg-black/20 p-2 space-y-1 break-words">
+                         <div className="flex justify-between gap-2">
+                           <span className="min-w-0 text-xs text-white">{arc.name}</span>
+                           <span className="shrink-0 text-[11px] text-slate-300">{arc.appearanceCount === 1 ? '1 Szene' : `${arc.appearanceCount} Szenen`}</span>
+                         </div>
+                         <p className="text-[11px] text-slate-300">{arc.developmentSummary}</p>
+                         {arc.localVoice && <p className={arc.localVoice.conflicting ? 'text-xs text-amber-200' : 'text-xs text-teal-200'}>
+                           {arc.localVoice.conflicting
+                             ? `Besetzung prüfen. Die lokale Stimme ${arc.localVoice.voices.join(' / ').toUpperCase()} wechselt oder ist mehrfach vergeben.`
+                             : `Lokale Stimme ${arc.localVoice.voices[0].toUpperCase()} · ${arc.localVoice.episodeCount === 1 ? 'in einer Folge besetzt' : `in ${arc.localVoice.episodeCount} Folgen gleich besetzt`}`}
+                         </p>}
+                         {arc.episodeTitles.length > 0 && <p className="text-[11px] text-cyan-200/80">{arc.episodeTitles.join(' · ')}</p>}
+                         {arc.knowledgeMilestones.slice(-2).map((milestone,index) => <p key={index} className="text-[11px] text-slate-400">{new Date(milestone.learnedAt).toLocaleDateString('de-DE')} · {milestone.fact}</p>)}
+                       </div>
+                     ))}
                  </div>
                  <div className="space-y-1"><p className="text-[11px] text-slate-300">Enthüllungszeitachse</p>{continuityDetail.storySupervisor.revealTimeline.length === 0 ? <p className="text-[10px] text-slate-500">Keine Identitäts- oder Geheimnisenthüllungen festgelegt.</p> : continuityDetail.storySupervisor.revealTimeline.map((reveal) => <p key={reveal.eventId} className="text-[10px] text-slate-400">{new Date(reveal.occurredAt).toLocaleString('de-DE')} · {reveal.kind === 'identity_reveal' ? 'Identität' : 'Geheimnis'}: {reveal.canonicalValue}</p>)}</div>
                  <div className="space-y-2 rounded-lg border border-violet-500/20 bg-violet-500/[0.04] p-3">
@@ -2684,7 +2701,10 @@ export function FilmDirectorView({
                    <button type="button" onClick={()=>setCorrectionDraft(null)} className="min-h-[36px] rounded-md px-3 text-[10px] text-slate-400">Abbrechen</button>
                  </div>}
                  {continuityDetail.storySupervisor.dramaturgyInsights.length > 0 && <div className="space-y-2"><p className="text-[11px] text-slate-300">Dramaturgische Signale · regelbasiert, keine KI-Gewissheit</p>{continuityDetail.storySupervisor.dramaturgyInsights.slice(0, 12).map((insight) => <div key={insight.id} className="rounded-lg bg-black/20 p-2"><p className="text-[10px] text-cyan-200">{insight.category === 'emotion' ? 'Emotion' : insight.category === 'motivation' ? 'Motivation' : 'Möglicher Widerspruch'} · {insight.characterName} · {insight.episodeTitle}</p><p className="text-[10px] text-slate-300">{insight.evidence}</p><p className="text-[10px] text-slate-500">Prüfvorschlag: {insight.recommendation}</p></div>)}</div>}
-                 {continuityDetail.storySupervisor.dataWarnings.length > 0 && <p className="text-[10px] text-amber-300">{continuityDetail.storySupervisor.dataWarnings.length} Daten-/Zeitachsenhinweis(e) prüfen.</p>}
+                 {continuityDetail.storySupervisor.dataWarnings.length > 0 && <details className="text-xs text-amber-200">
+                   <summary className="cursor-pointer py-2">Hinweise zur Serie ({continuityDetail.storySupervisor.dataWarnings.length})</summary>
+                   <ul className="list-disc space-y-1 pl-4 break-words">{continuityDetail.storySupervisor.dataWarnings.map((warning,index) => <li key={index}>{warning}</li>)}</ul>
+                 </details>}
                </div>}
               {continuityDetail.conflicts.length > 0 && <p className="text-[11px] text-rose-300">{continuityDetail.conflicts.length} Kontinuitätskonflikt(e) – Produktion wird bis zur Klärung gestoppt.</p>}
               <div className="border-t border-white/[0.08] pt-3 space-y-3">

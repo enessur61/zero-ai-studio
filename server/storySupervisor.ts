@@ -1,5 +1,6 @@
 import type { CharacterProfile, StudioProject } from '../src/types/zero.ts';
-import type { ContinuityState, SemanticContinuityConflict } from '../src/types/continuity.ts';
+import type { ContinuityState, SemanticContinuityConflict, SeriesVoiceContinuity } from '../src/types/continuity.ts';
+import { readLocalCast } from '../src/zero/memory/localCast.ts';
 import { detectSemanticContinuityConflicts } from './filmDirection.ts';
 import { eventKnowledgeConflicts } from './continuity.ts';
 import { uniqueContinuitySeries } from './continuityOwnership.ts';
@@ -17,6 +18,7 @@ export interface StorySupervisorCharacterArc {
   role: string;
   episodeTitles: string[];
   appearanceCount: number;
+  localVoice?: SeriesVoiceContinuity;
   firstAppearanceAt?: string;
   lastAppearanceAt?: string;
   knowledgeMilestones: Array<{ learnedAt: string; fact: string; factType: string }>;
@@ -87,12 +89,52 @@ export function buildStorySupervisorReport(
   const sceneProject = new Map<string, string>();
   for (const [sceneId, candidates] of sceneCandidates) if (candidates.size === 1) sceneProject.set(sceneId, [...candidates][0]);
 
+  // A finished film can be linked after production. Its scene list is
+  // evidence of appearances even if it has no series timeline entries.
+  // Never synthesize events, dates, dialogue or narrative knowledge for it.
+  const scenesByActor = new Map<string, Set<string>>();
+  const recordScene = (actor: string, sceneId: string) => {
+    if (!sceneId || !actor) return;
+    const ids = scenesByActor.get(actor) ?? new Set<string>();
+    ids.add(sceneId);
+    scenesByActor.set(actor, ids);
+  };
+  const voicePlans = new Map<string, {voices: Set<string>; episodes: number}>();
+  const assignedRoles = new Map<string, Set<string>>();
+  const castWarnings: string[] = [];
+  for (const project of linkedProjects) {
+    for (const scene of Array.isArray(project.scenes) ? project.scenes : []) {
+      if (sceneProject.get(scene.id) !== project.id || !Array.isArray(scene.characterIds)) continue;
+      for (const id of scene.characterIds) recordScene(id, scene.id);
+    }
+    if (project.directorInput?.localCast === undefined) continue;
+    let cast;
+    try { cast = readLocalCast(project.directorInput.localCast); }
+    catch {
+      castWarnings.push(`Die lokale Besetzung von „${project.title || project.id}“ ist ungültig. Bitte vor der nächsten Folge prüfen.`);
+      continue;
+    }
+    for (const { speakerId, voice } of cast) {
+      if (speakerId === 'narrator') continue;
+      const plan = voicePlans.get(speakerId) ?? {voices: new Set<string>(), episodes: 0};
+      plan.voices.add(voice);
+      plan.episodes++;
+      voicePlans.set(speakerId, plan);
+      const roles = assignedRoles.get(voice) ?? new Set<string>();
+      roles.add(speakerId);
+      assignedRoles.set(voice, roles);
+    }
+  }
+
   const events = state.events.filter((event) => event.seriesId === seriesId).sort(byTime);
   const knowledge = state.knowledge.filter((item) => item.seriesId === seriesId)
     .sort((a, b) => Date.parse(a.learnedAt) - Date.parse(b.learnedAt));
   const characterMap = new Map(characters.map((character) => [character.id, character]));
   const characterIds = new Set<string>();
-  for (const event of events) for (const id of event.characterIds) characterIds.add(id);
+  for (const event of events) for (const id of event.characterIds) {
+    characterIds.add(id);
+    if (event.sceneId) recordScene(id, event.sceneId);
+  }
   for (const fact of knowledge) { characterIds.add(fact.characterId); if (fact.subjectCharacterId) characterIds.add(fact.subjectCharacterId); }
   for (const episode of episodes) for (const id of episode.characterIds) characterIds.add(id);
 
@@ -109,10 +151,14 @@ export function buildStorySupervisorReport(
   const characterArcs = [...characterIds].map((characterId) => {
     const profile = characterMap.get(characterId);
     const appearances = events.filter((event) => Boolean(event.sceneId) && Array.isArray(event.characterIds) && event.characterIds.includes(characterId));
-    const episodeTitles = [...new Set(appearances.map((event) => {
-      const projectId = event.sceneId ? sceneProject.get(event.sceneId) : undefined;
-      return projectId ? episodeById.get(projectId)?.title : undefined;
-    }).filter((title): title is string => Boolean(title)))];
+    const sceneIds = scenesByActor.get(characterId) ?? new Set<string>();
+    const appearedIn = new Set([...sceneIds].map(id => sceneProject.get(id)));
+    const episodeTitles = episodes.filter(ep => appearedIn.has(ep.projectId)).map(ep => ep.title);
+    const plan = voicePlans.get(characterId);
+    const localVoice = plan && {
+      voices: [...plan.voices], episodeCount: plan.episodes,
+      conflicting: plan.voices.size > 1 || [...plan.voices].some(voice => (assignedRoles.get(voice)?.size ?? 0) > 1),
+    };
     const milestones = knowledge.filter((item) => item.characterId === characterId)
       .map((item) => ({ learnedAt: item.learnedAt, fact: item.fact, factType: item.factType || 'fact' }));
     const first = appearances[0], last = appearances[appearances.length - 1];
@@ -152,12 +198,16 @@ export function buildStorySupervisorReport(
         });
       }
     }
-    const developmentSummary = appearances.length
-      ? `Auftritt in ${episodeTitles.length || 1} Episode(n) und ${appearances.length} erfassten Szenen; ${milestones.length} Wissensmeilenstein(e).`
-      : `Noch keine Szenenauftritte in der Serienzeitachse erfasst; ${milestones.length} Wissensmeilenstein(e).`;
+    const developmentSummary = [
+      sceneIds.size === 0 ? 'Noch kein Auftritt erfasst.' :
+        episodeTitles.length === 0 ? 'Folge noch nicht eindeutig zugeordnet.' :
+        episodeTitles.length === 1 ? 'Auftritt in einer Folge.' : `Auftritte in ${episodeTitles.length} Folgen.`,
+      milestones.length === 1 ? 'Ein Wissenseintrag.' : milestones.length ? `${milestones.length} Wissenseinträge.` : '',
+    ].filter(Boolean).join(' ');
     return {
       characterId, name: profile?.name || String(characterId), role: profile?.role || '',
-      episodeTitles, appearanceCount: appearances.length,
+      episodeTitles, appearanceCount: sceneIds.size,
+      ...(localVoice && { localVoice }),
       ...(first ? { firstAppearanceAt: first.occurredAt } : {}),
       ...(last ? { lastAppearanceAt: last.occurredAt } : {}),
       knowledgeMilestones: milestones, developmentSummary,
@@ -204,7 +254,7 @@ export function buildStorySupervisorReport(
       });
     }
   }
-  const dataWarnings = eventKnowledgeConflicts(events, knowledge).map((item) => item.message);
+  const dataWarnings = [...castWarnings, ...eventKnowledgeConflicts(events, knowledge).map((item) => item.message)];
   for (const [sceneId, candidates] of sceneCandidates) if (candidates.size > 1) {
     dataWarnings.push(`Szenenzuordnung ${sceneId} ist mehrdeutig; kein Projekttext als Beleg verwendet.`);
   }
