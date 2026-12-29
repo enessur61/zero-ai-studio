@@ -384,12 +384,7 @@ function sampleDescription(data: Uint8Array, stbl: Box, minf: Box, kind: 'vide' 
   }
   return { count, codec: entry.type as SampleDescription['codec'] };
 }
-function classicSamples(data: Uint8Array, stbl: Box, descriptions: SampleDescription, mdats: MdatRange[], claimed: ClaimedRange[]) {
-  const sizes = sampleSizes(data, stbl);
-  if (!sizes.length) return { count: 0, bytes: 0, firstSampleSync: null };
-  if (sizes.some((size) => size <= 0)) throw Error('MP4 enthält Samples ohne Nutzdaten-Größe.');
-
-  const list = children(data, stbl);
+function classicChunkTables(data: Uint8Array, list: Box[], descriptionCount: number) {
   const chunkTables = list.filter((box) => box.type === 'stco' || box.type === 'co64');
   const stscTables = list.filter((box) => box.type === 'stsc');
   if (chunkTables.length !== 1 || stscTables.length !== 1) throw Error('MP4 Sample-Tabelle ohne eindeutige Chunk-Zuordnung.');
@@ -418,9 +413,51 @@ function classicSamples(data: Uint8Array, stbl: Box, descriptions: SampleDescrip
   }));
   if (entries[0].firstChunk !== 1 || entries[entries.length - 1].firstChunk > chunkCount || entries.some((entry, index) =>
     entry.firstChunk < 1 || !entry.samplesPerChunk || !entry.descriptionIndex ||
-    entry.descriptionIndex > descriptions.count ||
+    entry.descriptionIndex > descriptionCount ||
     (index > 0 && entry.firstChunk <= entries[index - 1].firstChunk)
   )) throw Error('MP4-stsc besitzt ungültige Chunk- oder Sample-Beschreibungsindizes.');
+  return { chunkTable, stsc, offsets, entries };
+}
+
+/** Read the bounded header of our two-track fast-start writer. This is
+ * deliberately narrower than inspectMp4Tracks and never replaces it. */
+export function reservedMp4Index(data: Uint8Array, fileSize: number) {
+  const invalid = () => Error('Unerwarteter MP4-Index des gesprochenen Storyboards.');
+  if (fileSize > MAX_VIDEO_EXPORT_BYTES || data.length > fileSize) throw invalid();
+  const top = boxes(data, 0, fileSize);
+  if (top.map(box => box.type).join() !== 'ftyp,moov,free,mdat') throw invalid();
+  const [, moov, free, mdat] = top;
+  if (payload(mdat) > data.length) throw invalid();
+  function one(parent: Box, type: string) {
+    const matches = children(data, parent).filter(box => box.type === type);
+    if (matches.length !== 1) throw invalid();
+    return matches[0];
+  }
+  const tracks = children(data, moov).filter(box => box.type === 'trak').map(trak => {
+    const mdia = one(trak, 'mdia'), minf = one(mdia, 'minf'), stbl = one(minf, 'stbl');
+    const kind = handler(data, one(mdia, 'hdlr'));
+    const { offsets, entries, stsc, chunkTable } = classicChunkTables(data, children(data, stbl), 1);
+    const parents = [moov, trak, mdia, minf, stbl];
+    if (chunkTable.type !== 'stco' || [free, ...parents, chunkTable, stsc].some(box => box.headerSize !== 8)) throw invalid();
+    const sizes = sampleSizes(data, stbl);
+    const count = entries[0].samplesPerChunk;
+    if (count > sizes.length || sizes.some(n => !n)) throw invalid();
+    const start = offsets[0], end = start + sizes.slice(0, count).reduce((sum, size) => sum + size, 0);
+    if (start < payload(mdat) || end > fileSize || offsets.some((n, i) => n >= fileSize || (i && n <= offsets[i - 1]))) throw invalid();
+    return { kind, parents, sizes, offsets, entries, stsc, stco: chunkTable, count, start, end };
+  });
+  const audio = tracks.find(track => track.kind === 'soun');
+  const video = tracks.find(track => track.kind === 'vide');
+  if (tracks.length !== 2 || !audio || !video) throw invalid();
+  return { free, mdat, audio, video };
+}
+
+function classicSamples(data: Uint8Array, stbl: Box, descriptions: SampleDescription, mdats: MdatRange[], claimed: ClaimedRange[]) {
+  const sizes = sampleSizes(data, stbl);
+  if (!sizes.length) return { count: 0, bytes: 0, firstSampleSync: null };
+  if (sizes.some((size) => size <= 0)) throw Error('MP4 enthält Samples ohne Nutzdaten-Größe.');
+  const list = children(data, stbl);
+  const { offsets, entries } = classicChunkTables(data, list, descriptions.count);
 
   let sampleIndex = 0;
   let totalBytes = 0;

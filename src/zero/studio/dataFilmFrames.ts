@@ -6,6 +6,7 @@ import { MAX_VIDEO_EXPORT_BYTES } from '../../../lib/videoValidation.ts';
 import { MAX_VIDEO_DURATION_SEC } from '../../../server/filmLimits.ts';
 import type { StreamTargetChunk } from 'mediabunny';
 import { MAX_SPOKEN_FRAME_SECONDS } from '../evolution/exportReadiness.ts';
+import { interleaveSpokenStart } from './spokenStart.ts';
 
 /**
  * Frame-addressed encoding is deliberately narrow. Every scene must still
@@ -109,9 +110,11 @@ export function createDataFilmTarget(append: (part: Blob) => Promise<void>) {
       if (head < data.byteLength) await append(new Blob([data.subarray(head)]));
       size = Math.max(size, end);
     },
-    complete(tail: Blob) {
+    complete(tail: Blob, spoken = false) {
       if (!size || tail.size !== Math.max(0, size - prefix.length)) throw Error('Unvollständige MP4-Daten.');
-      return new Blob([prefix.subarray(0, Math.min(size, prefix.length)), tail], {type:'video/mp4'});
+      const head = prefix.subarray(0, Math.min(size, prefix.length));
+      const movie = new Blob([head, tail], {type:'video/mp4'});
+      return spoken ? interleaveSpokenStart(head, movie) : movie;
     },
   };
 }
@@ -210,7 +213,7 @@ async function encodeFrames(
     ]);
     await output.finalize();
     signal.throwIfAborted();
-    const blob = target.complete(await sink.finalize());
+    const blob = target.complete(await sink.finalize(), Boolean(mix));
     signal.throwIfAborted();
     return blob;
   } catch (error) {

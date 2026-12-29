@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { ensureRecordedMp4Aac, inspectMp4Tracks } from '../lib/mp4Tracks.ts';
+import { ensureRecordedMp4Aac, inspectMp4Tracks, reservedMp4Index } from '../lib/mp4Tracks.ts';
+import { interleaveSpokenStart } from '../src/zero/studio/spokenStart.ts';
 const concat=(...parts:Uint8Array[])=>{const out=new Uint8Array(parts.reduce((n,p)=>n+p.length,0));let o=0;for(const p of parts){out.set(p,o);o+=p.length;}return out;};
 const u32=(n:number)=>{const a=new Uint8Array(4);new DataView(a.buffer).setUint32(0,n);return a;};
 const box=(type:string,payload:Uint8Array)=>{const a=new Uint8Array(8+payload.length);new DataView(a.buffer).setUint32(0,a.length);a.set([...type].map(c=>c.charCodeAt(0)),4);a.set(payload,8);return a;};
@@ -35,6 +36,69 @@ function classicTrack(kind:'vide'|'soun',id:number,offset:number,sizes:number[],
  const table=concat(opus?opusStsd():stsd(kind),compact?stz2(sizes):stsz(sizes),stco(offset),stsc(descriptionIndex));
  return box('trak',concat(tkhd(id),box('mdia',concat(hdlr(kind),box('minf',box('stbl',table))))));
 }
+function spokenFixture(audioRuns = [6, 6, 1], reserve = 80) {
+  const head = box('ftyp', new Uint8Array(16));
+  const pad = box('free', new Uint8Array(reserve));
+  const audioCount = audioRuns.reduce((a,b) => a+b, 0);
+  const audioSizes = Array.from({length:audioCount}, (_,i) => 1 + i % 3);
+  const bytes = (samples: number) => audioSizes.slice(0, samples).reduce((a,b) => a+b, 0);
+  const voice = Uint8Array.from({length:bytes(audioCount)}, (_,i) => i+1);
+  const frame = Uint8Array.of(240,241,242,243,244,245,246);
+  const first = bytes(audioRuns[0]);
+  const metadata = (at: number) => {
+    const chunks = audioRuns.map((_,i) => at + (i ? bytes(audioRuns.slice(0,i).reduce((a,b) => a+b,0)) + frame.length : 0));
+    const changes = audioRuns.flatMap((n,i) => n === audioRuns[i-1] ? [] : [u32(i+1),u32(n),u32(1)]);
+    const samples = concat(stsd('soun'),stsz(audioSizes),full('stsc',concat(u32(changes.length/3),...changes)),
+      full('stco',concat(u32(chunks.length),...chunks.map(u32))));
+    const sound = box('trak',concat(tkhd(2),box('mdia',concat(hdlr('soun'),box('minf',box('stbl',samples))))));
+    return box('moov',concat(classicTrack('vide',1,at+first,[frame.length]),sound));
+  };
+  const at = head.length + metadata(0).length + pad.length + 8;
+  const raw = concat(head,metadata(at),pad,box('mdat',concat(voice.slice(0,first),frame,voice.slice(first))));
+  return { at, raw, voice, frame };
+}
+
+test('interleave only the first two AAC packets before AVC, preserving samples and later offsets', async () => {
+  for (const runs of [[6,6,1],[6,1],[24],[24,24,24],[4,4],[3]]) {
+    const {at,raw,voice,frame} = spokenFixture(runs);
+    const original = new Blob([raw], {type:'video/mp4'});
+    const prefix = raw.slice(0,at); // no media data in RAM
+    const before = reservedMp4Index(prefix,raw.length);
+    const result = interleaveSpokenStart(prefix,original);
+    assert.deepEqual(prefix,raw.slice(0,at));
+    assert.equal(result.size,original.size);
+    assert.equal(result.type,'video/mp4');
+    const data = new Uint8Array(await result.arrayBuffer());
+    const after = reservedMp4Index(data,data.length);
+    assert.deepEqual(after.audio.sizes,before.audio.sizes);
+    assert.deepEqual(after.audio.offsets.slice(2),before.audio.offsets.slice(1));
+    assert.equal(after.audio.count,2);
+    assert.equal(after.video.start,at+3);
+    assert.equal(after.audio.offsets[1],after.video.end);
+    assert.deepEqual(data.slice(at),concat(voice.slice(0,3),frame,voice.slice(3)));
+    assert.deepEqual(await inspectMp4Tracks(result),await inspectMp4Tracks(original));
+    assert.equal(interleaveSpokenStart(data,result),result);
+  }
+});
+
+test('reject a truncated header, unavailable reserved space and ambiguous initial sample ranges', () => {
+  const {at,raw} = spokenFixture();
+  const original = new Blob([raw]);
+  assert.throws(() => interleaveSpokenStart(raw.slice(0,at-1),original));
+  const short = spokenFixture([6,6], 15).raw;
+  assert.throws(() => interleaveSpokenStart(short,new Blob([short])),/Platz/);
+  const {video,audio} = reservedMp4Index(raw,raw.length);
+  for (const [pos,value] of [[video.stco.offset+16,video.start-1],[audio.stco.offset+20,video.end-1],
+    [audio.stco.offset+16,at-1],[audio.stsc.offset+20,9999]]) {
+    const bad=raw.slice();
+    new DataView(bad.buffer).setUint32(pos,value);
+    assert.throws(() => interleaveSpokenStart(bad,new Blob([bad])));
+  }
+  const compact = spokenFixture([2,1]).raw;
+  const compactBlob = new Blob([compact]);
+  assert.equal(interleaveSpokenStart(compact,compactBlob),compactBlob);
+});
+
 function classicFixture(audioSizes=[4],compact=false,audioDescriptionIndex=1){
  const ftyp=box('ftyp',new Uint8Array(16));
  const placeholder=box('moov',concat(classicTrack('vide',1,0,[4]),classicTrack('soun',2,0,audioSizes,compact,audioDescriptionIndex)));
