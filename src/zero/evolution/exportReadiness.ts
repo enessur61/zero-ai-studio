@@ -24,11 +24,20 @@ export function hasDataFrameEncoder(): boolean {
     typeof VideoFrame === 'function' && typeof WritableStream === 'function';
 }
 
-export function assertBrowserExportPrerequisites(requireVoice: boolean, silentDataFilm = false): void {
+// Limit the stereo 48 kHz float mix to 44 MiB. Longer productions retain
+// the streaming recorder, including its interruption and drift checks.
+export const MAX_SPOKEN_FRAME_SECONDS = 120;
+
+export function hasSpokenFrameEncoder(): boolean {
+  return hasDataFrameEncoder() && typeof OfflineAudioContext === 'function';
+}
+
+export function assertBrowserExportPrerequisites(requireVoice: boolean, silentDataFilm = false, spokenStoryboard = false): void {
   const canvas = document.createElement('canvas');
   canvas.width = canvas.height = 2;
   try {
-    const direct = silentDataFilm && !requireVoice && hasDataFrameEncoder();
+    const direct = (silentDataFilm && !requireVoice && hasDataFrameEncoder()) ||
+      (spokenStoryboard && requireVoice && hasSpokenFrameEncoder());
     assertExportPrerequisites({
       foreground: document.visibilityState !== 'hidden',
       recorderAvailable: direct || typeof MediaRecorder === 'function',
@@ -45,8 +54,8 @@ export function assertBrowserExportPrerequisites(requireVoice: boolean, silentDa
 /** A verified existing MP4 needs a decoder, not a recorder or audio mixer.
  * Retain the original render failure so a recovery miss cannot authorize any
  * new media generation. The caller must enforce it before normal production. */
-export function checkDirectorRenderPrerequisites(requireVoice: boolean, mayRecoverCompleted: boolean, silentDataFilm = false): Error | undefined {
-  try { assertBrowserExportPrerequisites(requireVoice, silentDataFilm); }
+export function checkDirectorRenderPrerequisites(requireVoice: boolean, mayRecoverCompleted: boolean, silentDataFilm = false, spokenStoryboard = false): Error | undefined {
+  try { assertBrowserExportPrerequisites(requireVoice, silentDataFilm, spokenStoryboard); }
   catch (error) {
     const failure = error instanceof Error ? error : new Error('Lokaler Videoexport nicht verfügbar.');
     if (!mayRecoverCompleted || document.visibilityState === 'hidden') throw failure;

@@ -8,8 +8,8 @@ import { compileVisualEffects, drawVisualEffects, type VisualEffectPlan } from '
 import { connectSceneSoundGain, isSceneAmbience, renderSceneSoundBed, planSceneSound, resolveSceneSounds, SCENE_SOUND_SAMPLE_RATE, type SceneSound, type SceneSoundCue } from './sceneSound.ts';
 import { cinematicCamera, hasActorDialogue, mouthAtFrame, speechMouthFrames, smoothSpeechMouthFrames, sceneTransitionAlphas } from './cinematicMotion.ts';
 import { planSceneEdit } from './filmStyleIntent.ts';
-import { hasDataFrameEncoder } from '../src/zero/evolution/exportReadiness.ts';
-import { encodeGraphicFrames, isExactSilentDataFilm } from '../src/zero/studio/dataFilmFrames.ts';
+import { hasDataFrameEncoder, hasSpokenFrameEncoder } from '../src/zero/evolution/exportReadiness.ts';
+import { encodeGraphicFrames, isExactSilentDataFilm, isSpokenStoryboard, prepareSpokenFrames } from '../src/zero/studio/dataFilmFrames.ts';
 import { sceneSpeechText, castSpeechSignature, CAST_VOICE_MODEL } from './sceneSpeech.ts';
 import { castCaptionWindows } from './castCaptionWindows.mjs';
 import { castFrameVoice, type CastPlaybackClock } from './castTimeline.mjs';
@@ -57,6 +57,8 @@ export interface VideoRenderOptions {
   scenes: FilmScene[];
   /** Original authored data instructions, only passed by the silent local Director. */
   dataFilmSource?: string;
+  /** Only the local Director can opt into bounded, clock-independent narration. */
+  spokenStoryboard?: boolean;
   aspectRatio: '16:9' | '9:16';
   requestedResolution?: '720p' | '1080p';
   burnSubtitles: boolean;
@@ -498,6 +500,37 @@ export async function renderTimelineVideo(
   const ctx = canvas.getContext('2d');
   if (!ctx) { removeLifecycleListeners(); stopAudioKeepAlive(); releaseCanvas(); throw new Error('Canvas 2D Kontext nicht verfügbar.'); }
 
+  const finishFrameFilm = async (blob: Blob, captions?: SubtitleCue[][]): Promise<VideoRenderResult> => {
+    const spoken = captions !== undefined;
+    onProgress?.(98, 'Prüfe Bildzahl und MP4-Zeitachse');
+    const tracks = await inspectMp4Tracks(blob, renderSignal);
+    const timeline = await inspectMp4Timeline(blob, renderSignal);
+    assertMp4TimelineMatches(timeline, renderDuration, spoken);
+    if (!tracks.hasVideoTrack || !tracks.hasVideoSamples || tracks.hasAudioTrack !== spoken ||
+        (spoken ? !tracks.hasAudioSamples || timeline.audio?.codec !== 'mp4a' : Boolean(timeline.audio)) ||
+        !['avc1', 'avc3'].includes(timeline.video.codec ?? '') || timeline.video.sampleCount !== totalFrames ||
+        Math.abs(timeline.video.durationSec - renderDuration) > 1 / fps) {
+      throw Error('Bildzahl oder Spuren stimmen nicht mit dem Schnittplan überein.');
+    }
+    const decoded = await verifyBrowserVideoDecode(blob, renderDuration, renderSignal, {
+      videoPresentationStartSec: timeline.video.presentationStartSec,
+      videoPresentationEndSec: timeline.video.presentationEndSec,
+    });
+    try {
+      throwIfAborted();
+      if (decoded.width !== width || decoded.height !== height) throw Error('Die Auflösung stimmt nicht mit dem Schnittplan überein.');
+      onProgress?.(100, spoken ? 'Storyboard mit Ton im Browser decodiert und geprüft' : 'Datenfilm im Browser decodiert und geprüft');
+      throwIfAborted();
+      return {
+        videoUrl: decoded.videoUrl, mimeType: 'video/mp4', blob, durationSec: renderDuration, sizeBytes: blob.size,
+        ...(captions ? { subtitleSrt: videoSubtitlesToSrt(captions, fps) } : {}),
+        hasAudioTrack: spoken, audioTrackMetadataVerified: true, videoDecodeVerified: true, audioPlaybackVerified: false,
+        browserAudioTrackDetected: decoded.audioTrackDetected, mediaWarnings, fullSceneClipsUsed: false,
+        mp4Recovery: { width, height, allowRecorderLeadIn: false, useVideoPresentationEnd: true },
+      };
+    } catch (error) { URL.revokeObjectURL(decoded.videoUrl); throw error; }
+  };
+
   if (options.dataFilmSource && hasDataFrameEncoder() && isExactSilentDataFilm({ ...options, scenes: renderScenes })) {
     // The local data route has no wall-clock audio or media to follow. Use
     // exact frame timestamps while retaining the same shot painter and cuts.
@@ -532,31 +565,7 @@ export async function renderTimelineVideo(
       });
       throwIfAborted();
       if (blob) {
-        onProgress?.(98, 'Prüfe Bildzahl und MP4-Zeitachse');
-        const tracks = await inspectMp4Tracks(blob, renderSignal);
-        const timeline = await inspectMp4Timeline(blob, renderSignal);
-        assertMp4TimelineMatches(timeline, renderDuration, false);
-        if (!tracks.hasVideoTrack || !tracks.hasVideoSamples || tracks.hasAudioTrack || timeline.audio ||
-            !['avc1', 'avc3'].includes(timeline.video.codec ?? '') || timeline.video.sampleCount !== totalFrames ||
-            Math.abs(timeline.video.durationSec - renderDuration) > 1 / fps) {
-          throw Error('Bildzahl oder Spuren des Datenfilms stimmen nicht mit dem Schnittplan überein.');
-        }
-        const decoded = await verifyBrowserVideoDecode(blob, renderDuration, renderSignal, {
-          videoPresentationStartSec: timeline.video.presentationStartSec,
-          videoPresentationEndSec: timeline.video.presentationEndSec,
-        });
-        try {
-          throwIfAborted();
-          if (decoded.width !== width || decoded.height !== height) throw Error('Die Auflösung des Datenfilms stimmt nicht mit dem Schnittplan überein.');
-          onProgress?.(100, 'Datenfilm im Browser decodiert und geprüft');
-          throwIfAborted();
-          return {
-            videoUrl: decoded.videoUrl, mimeType: 'video/mp4', blob, durationSec: renderDuration, sizeBytes: blob.size,
-            hasAudioTrack: false, audioTrackMetadataVerified: true, videoDecodeVerified: true, audioPlaybackVerified: false,
-            browserAudioTrackDetected: decoded.audioTrackDetected, mediaWarnings, fullSceneClipsUsed: false,
-            mp4Recovery: { width, height, allowRecorderLeadIn: false, useVideoPresentationEnd: true },
-          };
-        } catch (error) { URL.revokeObjectURL(decoded.videoUrl); throw error; }
+        return await finishFrameFilm(blob);
       }
       useRecorder = true; // H.264 configuration unavailable before any frame was submitted.
     } finally {
@@ -565,7 +574,21 @@ export async function renderTimelineVideo(
     }
   }
 
-  if (typeof MediaRecorder === 'undefined' || typeof canvas.captureStream !== 'function') {
+  let spokenFrames: Awaited<ReturnType<typeof prepareSpokenFrames>>;
+  if (hasSpokenFrameEncoder() && isSpokenStoryboard({ ...options, scenes: renderScenes })) {
+    try {
+      const { videoBitsPerSecond } = createVideoRecordingBitrates(renderDuration, isAppleMobileBrowser, true, MAX_RECORDED_BYTES);
+      spokenFrames = await prepareSpokenFrames(canvas, videoBitsPerSecond, totalFrames, renderSignal);
+      throwIfAborted();
+    } catch (error) {
+      removeLifecycleListeners();
+      stopAudioKeepAlive();
+      releaseCanvas();
+      throw error;
+    }
+  }
+
+  if (!spokenFrames && (typeof MediaRecorder === 'undefined' || typeof canvas.captureStream !== 'function')) {
     removeLifecycleListeners();
     stopAudioKeepAlive();
     releaseCanvas();
@@ -574,10 +597,10 @@ export async function renderTimelineVideo(
     );
   }
 
-  let canvasStream: MediaStream;
-  try { canvasStream = canvas.captureStream(fps); }
+  let canvasStream: MediaStream | undefined;
+  try { if (!spokenFrames) canvasStream = canvas.captureStream(fps); }
   catch (error) { removeLifecycleListeners(); stopAudioKeepAlive(); releaseCanvas(); throw error; }
-  const combinedTracks: MediaStreamTrack[] = [...canvasStream.getVideoTracks()];
+  const combinedTracks: MediaStreamTrack[] = canvasStream?.getVideoTracks() ?? [];
 
   // Optional real audio mixing via WebAudio MediaStreamAudioDestinationNode
   let audioCtx: AudioContext | null = null;
@@ -621,7 +644,9 @@ export async function renderTimelineVideo(
       }
       if (audioCtx.state === 'suspended') await awaitWithAbort(audioCtx.resume(), renderSignal);
       if (audioCtx.state !== 'running') throw new Error('ZERO konnte die Audiospur nicht starten, weil Safari den AudioContext nicht freigegeben hat. Bitte den Export erneut direkt über die ZERO-Schaltfläche beginnen.');
-      const dest = audioCtx.createMediaStreamDestination();
+      const mixContext = spokenFrames?.mixer ?? audioCtx;
+      const streamDestination = spokenFrames ? undefined : audioCtx.createMediaStreamDestination();
+      const dest = streamDestination ?? mixContext.destination;
       const measureMixPeak = createMixPeakReader(renderSignal);
       let backgroundGain: GainNode | null = null;
       let backgroundPeak = 0;
@@ -633,12 +658,12 @@ export async function renderTimelineVideo(
         const bgBuf = source ? await awaitWithAbort(audioCtx.decodeAudioData(source.bytes.buffer), renderSignal)
           : await decodeAudioFromUrl(audioCtx, audioUrl, renderSignal);
         backgroundPeak = measureMixPeak(bgBuf);
-        const bgSource = audioCtx.createBufferSource();
+        const bgSource = mixContext.createBufferSource();
         bgSource.buffer = bgBuf;
         const timing = videoAudioTiming('music', bgBuf.duration, renderDuration);
         bgSource.loop = timing.loop;
         sourceTimings.set(bgSource, timing);
-        const bgGain = audioCtx.createGain();
+        const bgGain = mixContext.createGain();
         bgGain.gain.value = 0;
         backgroundGain = bgGain;
         bgSource.connect(bgGain).connect(dest);
@@ -719,9 +744,9 @@ export async function renderTimelineVideo(
             const { buffer: fittedBuffer, timing: voiceTiming, castClock } = fitVoiceAudioBuffer(audioCtx, voiceBuf, fit, renderSignal, verifiedCast);
             const quality = inspectVoiceBuffer(fittedBuffer);
             if (quality.nearFullScaleFraction > 0.005) mediaWarnings.push(`Sprecheraufnahme „${sc.title}“ enthält viele Spitzen nahe Vollaussteuerung. Bereits vorhandene Verzerrungen sind nicht automatisch reparierbar.`);
-            const voiceSource = audioCtx.createBufferSource();
+            const voiceSource = mixContext.createBufferSource();
             voiceSource.buffer = fittedBuffer;
-            const vGain = audioCtx.createGain();
+            const vGain = mixContext.createGain();
             vGain.gain.value = 0;
             voiceSource.connect(vGain).connect(dest);
             const narratorOnly = sc.speechTurns?.length ? sc.speechTurns.every(turn => turn.speakerId === 'narrator')
@@ -833,12 +858,12 @@ export async function renderTimelineVideo(
               buffer.getChannelData(0).set(pcm);
               soundBuffers.set(kind, buffer);
             }
-            const source = audioCtx.createBufferSource();
+            const source = mixContext.createBufferSource();
             source.buffer = buffer;
-            const gain = audioCtx.createGain();
+            const gain = mixContext.createGain();
             gain.gain.value = 0;
             source.connect(gain);
-            connectSceneSoundGain(audioCtx, gain, dest, pan);
+            connectSceneSoundGain(mixContext, gain, dest, pan);
             const { timing, points } = planSceneSound(kind, buffer.duration, renderDuration, frame.startSec, duration, atSec, untilSec);
             source.loop = timing.loop;
             scheduledSources.push(source);
@@ -866,10 +891,10 @@ export async function renderTimelineVideo(
           for (const track of automation) track.points = track.points.map(point => ({ ...point, gain: point.gain * headroom.gain }));
           mediaWarnings.push(`Tonmix: ${headroom.attenuationDb.toFixed(1)} dB gemeinsame Absenkung nach Spitzenpegel-Schätzung. Keine Messung des finalen AAC-True-Peaks.`);
         }
-        audioDestination = dest;
-        dest.stream.getAudioTracks().forEach((t) => combinedTracks.push(t));
+        audioDestination = streamDestination ?? null;
+        streamDestination?.stream.getAudioTracks().forEach((t) => combinedTracks.push(t));
       } else {
-        dest.stream.getAudioTracks().forEach((t) => { try { t.stop(); } catch { /* already stopped */ } });
+        streamDestination?.stream.getAudioTracks().forEach((t) => { try { t.stop(); } catch { /* already stopped */ } });
         stopAudioKeepAlive();
         await audioCtx.close();
         audioCtx = null;
@@ -887,7 +912,7 @@ export async function renderTimelineVideo(
         await audioCtx.close().catch(() => {});
         audioCtx = null;
       }
-      canvasStream.getTracks().forEach((track) => { try { track.stop(); } catch { /* already stopped */ } });
+      canvasStream?.getTracks().forEach((track) => { try { track.stop(); } catch { /* already stopped */ } });
       releaseCanvas();
       throw audioError;
     }
@@ -895,6 +920,163 @@ export async function renderTimelineVideo(
 
   if (!audioUrl && !hasVoiceovers && !hasSceneSounds) sourceAudioProvenance = audioReview?.finish();
   if (audioReview && !sourceAudioProvenance) mediaWarnings.push('Tonspur-Provenienz unvollständig; kein vollständiger Audio-Quellnachweis gespeichert.');
+  const scheduleMix = (baseTime: number) => {
+    if (backgroundAutomation) scheduleMusicGain(backgroundAutomation.param, baseTime, backgroundAutomation.points);
+    for (const voiceGain of voiceAutomation) scheduleMusicGain(voiceGain.param, baseTime, voiceGain.points);
+    for (const src of scheduledSources) {
+      const timing = sourceTimings.get(src);
+      if (!timing) throw new Error('Audio-Timeline fehlt.');
+      startVideoAudioSource(src, baseTime, timing);
+    }
+  };
+
+  let subtitleCues: SubtitleCue[][] = [];
+  const prepareFramePainter = () => {
+    subtitleCues = buildVideoSubtitleCues(renderScenes, framePlan, fps, voiceSubtitleWindows, voiceActivityByScene, castCaptionsByScene);
+    // Compile visual plans before starting the capture/audio clocks.
+    const cameraRhythmsByScene = options.requireFullSceneClips ? [] : renderScenes.map(scene => compileSceneCameraRhythm(scene));
+    const visualEffectsByScene = options.requireFullSceneClips ? [] : renderScenes.map(scene => compileVisualEffects(scene.videoPrompt, scene.index));
+    const localEditsByScene = options.requireFullSceneClips ? [] : renderScenes.map(scene => compileLocalEdit(scene.videoPrompt));
+    const imageFocusTracksByScene = options.requireFullSceneClips ? [] : renderScenes.map(scene => compileSceneImageFocusTrack(scene));
+    const edits = renderScenes.map((scene, sIdx) => {
+      const sceneFrames = framePlan[sIdx].frameCount;
+      const { transitionFrames: baselineTransition, introFadeFrames } = planSceneEdit(sIdx > 0 ? renderScenes[sIdx - 1] : undefined, scene, sceneFrames, fps);
+      const transitionFrames = localRhythmFrames(scene.videoPrompt, baselineTransition, sceneFrames, fps, options.requireFullSceneClips, Boolean(renderScenes[sIdx - 1]?.videoUrl), Boolean(scene.videoUrl));
+      return { transitionFrames, introFadeFrames };
+    });
+    return (sIdx: number, f: number, frameIndex: number) => {
+      const scene = renderScenes[sIdx];
+      const sceneFrames = framePlan[sIdx].frameCount;
+      const { transitionFrames, introFadeFrames } = edits[sIdx];
+      const img = loadedVideos[sIdx] ?? loadedImages[sIdx];
+      const progress = f / Math.max(1, sceneFrames - 1);
+      ctx.fillStyle = '#090B10';
+      ctx.fillRect(0, 0, width, height);
+
+      // Honor the same explicit cuts and style boundaries as clip continuity.
+      // Compatible shots retain a short dissolve within the existing timeline.
+      if (sIdx > 0 && f < transitionFrames) {
+        const previousScene = renderScenes[sIdx - 1];
+        const previousImage = loadedVideos[sIdx - 1] ?? loadedImages[sIdx - 1];
+        const blend = sceneTransitionAlphas((f + 1) / transitionFrames, options.requireFullSceneClips ? '' : scene.videoPrompt);
+        drawCoverFrame(
+          sceneLayer,
+          ctx,
+          previousImage,
+          width,
+          height,
+          1,
+          previousScene.cameraMovement,
+          previousScene.title,
+          previousScene.subtitleText || sceneSpeechText(previousScene),
+          blend.previous,
+          previousScene.index,
+          previousScene.location,
+          previousScene.timeOfDay,
+          previousScene.imagePrompt + ' ' + previousScene.videoPrompt,
+          previousScene.durationSec,
+          singleSceneCharacterKey(previousScene.characterIds),
+          voiceMouthByScene.has(sIdx - 1) ? previousScene.videoPrompt + ' spricht' : previousScene.videoPrompt,
+          0,
+          visualEffectsByScene[sIdx - 1],
+          localEditsByScene[sIdx - 1]?.focus,
+          previousScene.characterIds,
+          undefined,
+          imageFocusTracksByScene[sIdx - 1],
+          cameraRhythmsByScene[sIdx - 1]
+        );
+        const mask = localTransitionKind(localEditsByScene[sIdx], options.requireFullSceneClips, previousImage instanceof HTMLVideoElement, img instanceof HTMLVideoElement);
+        drawLocalTransition(ctx, width, height, mask, blend.current, incomingAlpha => drawCoverFrame(
+          sceneLayer,
+          ctx,
+          img,
+          width,
+          height,
+          progress,
+          scene.cameraMovement,
+          scene.title,
+          scene.subtitleText || sceneSpeechText(scene),
+          incomingAlpha,
+          scene.index,
+          scene.location,
+          scene.timeOfDay,
+          scene.imagePrompt + ' ' + scene.videoPrompt,
+          scene.durationSec,
+          singleSceneCharacterKey(scene.characterIds),
+          voiceMouthByScene.has(sIdx) ? scene.videoPrompt + ' spricht' : scene.videoPrompt,
+          mouthAtFrame(voiceMouthByScene.get(sIdx), f),
+          visualEffectsByScene[sIdx],
+          localEditsByScene[sIdx]?.focus,
+          scene.characterIds,
+          ensembleVoiceAt(sIdx,f),
+          imageFocusTracksByScene[sIdx],
+          cameraRhythmsByScene[sIdx]
+        ));
+      } else {
+        const fadeInAlpha = introFadeFrames > 0 && f < introFadeFrames ? (f + 1) / introFadeFrames : 1;
+        drawCoverFrame(
+          sceneLayer,
+          ctx,
+          img,
+          width,
+          height,
+          progress,
+          scene.cameraMovement,
+          scene.title,
+          scene.subtitleText || sceneSpeechText(scene),
+          fadeInAlpha,
+          scene.index,
+          scene.location,
+          scene.timeOfDay,
+          scene.imagePrompt + ' ' + scene.videoPrompt,
+          scene.durationSec,
+          singleSceneCharacterKey(scene.characterIds),
+          voiceMouthByScene.has(sIdx) ? scene.videoPrompt + ' spricht' : scene.videoPrompt,
+          mouthAtFrame(voiceMouthByScene.get(sIdx), f),
+          visualEffectsByScene[sIdx],
+          localEditsByScene[sIdx]?.focus,
+          scene.characterIds,
+          ensembleVoiceAt(sIdx,f),
+          imageFocusTracksByScene[sIdx],
+          cameraRhythmsByScene[sIdx]
+        );
+      }
+
+      if (burnSubtitles) drawCurrentSceneSubtitle(ctx, width, height, subtitleAtFrame(subtitleCues[sIdx], frameIndex));
+    };
+  };
+
+  if (spokenFrames) {
+    const watchdog = setTimeout(() => abortLifecycle(new Error('Zeitlimit des lokalen Storyboard-Exports erreicht.')),
+      MAX_VIDEO_DURATION_SEC * 1000 + 120_000);
+    try {
+      throwIfAborted();
+      if (!hasAudioTrack || !scheduledSources.length || voiceSubtitleWindows.size !== renderScenes.length) {
+        throw Error('Die lokale Sprachspur ist unvollständig. Kein stummer Ersatzexport.');
+      }
+      const paintFrame = prepareFramePainter();
+      onProgress?.(9, 'Mische Stimmen und Geräusche auf der Bildzeitachse');
+      scheduleMix(0);
+      stopAudioKeepAlive();
+      const blob = await awaitWithAbort(spokenFrames.encode({
+        plan: framePlan,
+        progress: onProgress,
+        paint: (index, frame) => paintFrame(index, frame, Math.round(framePlan[index].startSec * fps) + frame),
+      }), renderSignal);
+      throwIfAborted();
+      return await finishFrameFilm(blob, subtitleCues);
+    } finally {
+      clearTimeout(watchdog);
+      for (const source of scheduledSources) {
+        try { source.disconnect(); } catch { /* offline mix already closed */ }
+      }
+      removeLifecycleListeners();
+      stopAudioKeepAlive();
+      if (audioCtx) await audioCtx.close().catch(() => {});
+      releaseCanvas();
+    }
+  }
+
   let finalStream: MediaStream;
   try { finalStream = new MediaStream(combinedTracks); }
   catch (error) {
@@ -1108,7 +1290,6 @@ export async function renderTimelineVideo(
   let frameIndex = 0;
   let paintedFrames = 0;
   let skippedFrames = 0;
-  let subtitleCues: SubtitleCue[][] = [];
   let renderError: unknown;
   let audioCarrier: ReturnType<typeof createContinuousAudioCarrier> | null = null;
   let playingSceneIndex = -1;
@@ -1179,25 +1360,13 @@ export async function renderTimelineVideo(
     throwIfAborted();
     if (audioCtx && audioDestination && hasAudioTrack) audioCarrier = createContinuousAudioCarrier(audioCtx, audioDestination);
     throwIfAborted();
-    subtitleCues = buildVideoSubtitleCues(renderScenes, framePlan, fps, voiceSubtitleWindows, voiceActivityByScene, castCaptionsByScene);
-    // Compile visual plans before starting the capture/audio clocks.
-    const cameraRhythmsByScene = options.requireFullSceneClips ? [] : renderScenes.map(scene => compileSceneCameraRhythm(scene));
-    const visualEffectsByScene = options.requireFullSceneClips ? [] : renderScenes.map(scene => compileVisualEffects(scene.videoPrompt, scene.index));
-    const localEditsByScene = options.requireFullSceneClips ? [] : renderScenes.map(scene => compileLocalEdit(scene.videoPrompt));
-    const imageFocusTracksByScene = options.requireFullSceneClips ? [] : renderScenes.map(scene => compileSceneImageFocusTrack(scene));
+    const paintFrame = prepareFramePainter();
     recorder.start(rawTotal >= 600 ? 5000 : 1000);
     throwIfAborted();
     const activeAudio = scheduledSources.length > 0 ? audioCtx ?? undefined : undefined;
     const { audioBaseTime, startMs, nowMs } = createVideoFrameClock(() => window.performance.now(), activeAudio);
     if (audioBaseTime !== undefined) {
-      const baseTime = audioBaseTime;
-      if (backgroundAutomation) scheduleMusicGain(backgroundAutomation.param, baseTime, backgroundAutomation.points);
-      for (const voiceGain of voiceAutomation) scheduleMusicGain(voiceGain.param, baseTime, voiceGain.points);
-      for (const src of scheduledSources) {
-        const timing = sourceTimings.get(src);
-        if (!timing) throw new Error('Audio-Timeline fehlt.');
-        startVideoAudioSource(src, baseTime, timing);
-      }
+      scheduleMix(audioBaseTime);
       stopAudioKeepAlive();
     }
     for (let sIdx = 0; sIdx < renderScenes.length; sIdx++) {
@@ -1246,8 +1415,6 @@ export async function renderTimelineVideo(
         } catch { onVideoFailure(); }
       }
       const sceneFrames = framePlan[sIdx].frameCount;
-      const { transitionFrames: baselineTransition, introFadeFrames } = planSceneEdit(sIdx > 0 ? renderScenes[sIdx - 1] : undefined, scene, sceneFrames, fps);
-      const transitionFrames = localRhythmFrames(scene.videoPrompt, baselineTransition, sceneFrames, fps, options.requireFullSceneClips, Boolean(renderScenes[sIdx - 1]?.videoUrl), Boolean(scene.videoUrl));
       const lastSceneFrame = frameIndex + sceneFrames - 1;
 
       for (let f = 0; f < sceneFrames; f++) {
@@ -1263,101 +1430,7 @@ export async function renderTimelineVideo(
         if (options.requireFullSceneClips && (!sceneVideo || loadedVideos[sIdx] !== sceneVideo || sceneVideo.readyState < 2 || (f / fps > 0.25 && sceneVideo.currentTime + 0.25 < f / fps))) {
           throw new Error(`Szenenclip „${scene.title}“ hat die Video-Timeline nicht eingehalten. Kein Ersatzexport.`);
         }
-        const img = loadedVideos[sIdx] ?? loadedImages[sIdx];
-        const progress = f / Math.max(1, sceneFrames - 1);
-        ctx.fillStyle = '#090B10';
-        ctx.fillRect(0, 0, width, height);
-
-        // Honor the same explicit cuts and style boundaries as clip continuity.
-        // Compatible shots retain a short dissolve within the existing timeline.
-        if (sIdx > 0 && f < transitionFrames) {
-          const previousScene = renderScenes[sIdx - 1];
-          const previousImage = loadedVideos[sIdx - 1] ?? loadedImages[sIdx - 1];
-          const blend = sceneTransitionAlphas((f + 1) / transitionFrames, options.requireFullSceneClips ? '' : scene.videoPrompt);
-          drawCoverFrame(
-            sceneLayer,
-            ctx,
-            previousImage,
-            width,
-            height,
-            1,
-            previousScene.cameraMovement,
-            previousScene.title,
-            previousScene.subtitleText || sceneSpeechText(previousScene),
-            blend.previous,
-            previousScene.index,
-            previousScene.location,
-            previousScene.timeOfDay,
-            previousScene.imagePrompt + ' ' + previousScene.videoPrompt,
-            previousScene.durationSec,
-            singleSceneCharacterKey(previousScene.characterIds),
-            voiceMouthByScene.has(sIdx - 1) ? previousScene.videoPrompt + ' spricht' : previousScene.videoPrompt,
-            0,
-            visualEffectsByScene[sIdx - 1],
-            localEditsByScene[sIdx - 1]?.focus,
-            previousScene.characterIds,
-            undefined,
-            imageFocusTracksByScene[sIdx - 1],
-            cameraRhythmsByScene[sIdx - 1]
-          );
-          const mask = localTransitionKind(localEditsByScene[sIdx], options.requireFullSceneClips, previousImage instanceof HTMLVideoElement, img instanceof HTMLVideoElement);
-          drawLocalTransition(ctx, width, height, mask, blend.current, incomingAlpha => drawCoverFrame(
-            sceneLayer,
-            ctx,
-            img,
-            width,
-            height,
-            progress,
-            scene.cameraMovement,
-            scene.title,
-            scene.subtitleText || sceneSpeechText(scene),
-            incomingAlpha,
-            scene.index,
-            scene.location,
-            scene.timeOfDay,
-            scene.imagePrompt + ' ' + scene.videoPrompt,
-            scene.durationSec,
-            singleSceneCharacterKey(scene.characterIds),
-            voiceMouthByScene.has(sIdx) ? scene.videoPrompt + ' spricht' : scene.videoPrompt,
-            mouthAtFrame(voiceMouthByScene.get(sIdx), f),
-            visualEffectsByScene[sIdx],
-            localEditsByScene[sIdx]?.focus,
-            scene.characterIds,
-            ensembleVoiceAt(sIdx,f),
-            imageFocusTracksByScene[sIdx],
-            cameraRhythmsByScene[sIdx]
-          ));
-        } else {
-          const fadeInAlpha = introFadeFrames > 0 && f < introFadeFrames ? (f + 1) / introFadeFrames : 1;
-          drawCoverFrame(
-            sceneLayer,
-            ctx,
-            img,
-            width,
-            height,
-            progress,
-            scene.cameraMovement,
-            scene.title,
-            scene.subtitleText || sceneSpeechText(scene),
-            fadeInAlpha,
-            scene.index,
-            scene.location,
-            scene.timeOfDay,
-            scene.imagePrompt + ' ' + scene.videoPrompt,
-            scene.durationSec,
-            singleSceneCharacterKey(scene.characterIds),
-            voiceMouthByScene.has(sIdx) ? scene.videoPrompt + ' spricht' : scene.videoPrompt,
-            mouthAtFrame(voiceMouthByScene.get(sIdx), f),
-            visualEffectsByScene[sIdx],
-            localEditsByScene[sIdx]?.focus,
-            scene.characterIds,
-            ensembleVoiceAt(sIdx,f),
-            imageFocusTracksByScene[sIdx],
-            cameraRhythmsByScene[sIdx]
-          );
-        }
-
-        if (burnSubtitles) drawCurrentSceneSubtitle(ctx, width, height, subtitleAtFrame(subtitleCues[sIdx], frameIndex));
+        paintFrame(sIdx, f, frameIndex);
         frameIndex++;
         paintedFrames++;
         if (frameIndex % 12 === 0 || f === sceneFrames - 1) {

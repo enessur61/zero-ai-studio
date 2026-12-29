@@ -13,7 +13,7 @@ import { confirmSourceAudio, sameAudioByteIdentity } from '../lib/sourceAudioPro
 import { directorResumeIntent, recoverDirectorExport, sameDirectorExportProject, type SourceClipProvenance, type SourceAudioProvenance, type AudioByteIdentity } from '../lib/directorExportResume.mjs';
 import { createLazyReadinessCheck } from '../src/zero/core/lazyReadiness.ts';
 import { prepareDirectorClipIdentity, locateDirectorCutIdentity, resolveDirectorPendingCut, unreferencedDirectorCutInputs, directorPerformanceContext, assertDirectorArchiveMiss, type DirectorReferenceOrigin } from '../src/zero/memory/clipPromptIdentity.ts';
-import { checkDirectorRenderPrerequisites, hasDataFrameEncoder } from '../src/zero/evolution/exportReadiness.ts';
+import { checkDirectorRenderPrerequisites, hasDataFrameEncoder, MAX_SPOKEN_FRAME_SECONDS } from '../src/zero/evolution/exportReadiness.ts';
 import { createRoleJobJournal } from '../src/zero/memory/roleJobJournal.ts';
 import { linkedRoleTakeMatches, matchesQwenRoleTake, resolveLinkedRoleTake } from '../src/zero/memory/roleTakeIdentity.ts';
 import { assertDirectorSceneLipSyncPlan, assertRequiredDirectorRoleClocks, describeDirectorSpeechShot, reviewNewDirectorVideoContracts, type RequiredVideoContract } from '../src/zero/compiler/lipSyncPlan.ts';
@@ -964,17 +964,23 @@ export function FilmDirectorView({
     const reuseArchivedClips = Boolean(resumeProjectId) && !strictClipRun;
     // A normal resume may decode an existing MP4 even if new rendering is blocked.
     const mayRecoverCompleted = Boolean(resumeProjectId && !localFinish && !switchVoice && (strictClipRun || savedMode === 'storyboard'));
-    // Only the locally authored, silent data path may use WebCodecs in
-    // browsers without captureStream / MediaRecorder. The compositor must
-    // independently match the actual scenes before encoding any frames.
+    // Only entirely local routes may preflight without a recorder. The
+    // compositor checks the actual scenes and encoder before drawing.
     const dataFilmSource = !strictClipRun && !useVoice && !localFinish && !switchVoice && !sendAudioReferences &&
       !sendClipReferences && !allowOwnServerCpuMp4 && !autoCloudCastConsent &&
       (resumeProjectId ? resumeProject?.directorInput?.offlineOnly && !resumeProject.directorInput.generateImages :
         silentDataFilm && offlineOnly && !generateImages)
       ? (resumeProjectId ? resumeProject?.directorInput?.idea : idea) : undefined;
     const dataFrames = Boolean(dataFilmSource && isDataFilmIdea(dataFilmSource));
+    const spokenStoryboard = selectedVoice === 'local' && !strictClipRun && !localFinish && !switchVoice &&
+      !sendAudioReferences && !sendClipReferences && !allowOwnServerCpuMp4 && !autoCloudCastConsent &&
+      !autoVoice && (resumeProjectId
+        ? Boolean(savedMode === 'storyboard' && resumeProject?.directorInput?.offlineOnly &&
+            !resumeProject.directorInput.generateImages && resumeProject.targetDurationSec <= MAX_SPOKEN_FRAME_SECONDS &&
+            resumeProject.scenes.every(scene => !scene.imageUrl && !scene.videoUrl))
+        : offlineOnly && !generateImages && targetDurationSec <= MAX_SPOKEN_FRAME_SECONDS);
     let renderPrerequisiteError: Error | undefined;
-    try { renderPrerequisiteError = checkDirectorRenderPrerequisites(useVoice, mayRecoverCompleted, dataFrames); }
+    try { renderPrerequisiteError = checkDirectorRenderPrerequisites(useVoice, mayRecoverCompleted, dataFrames, spokenStoryboard); }
     catch (error) { setError(error instanceof Error ? error.message : 'Lokaler Videoexport nicht verfügbar.'); return; }
     setDirecting(true);
     const abortController = new AbortController();
@@ -2177,6 +2183,7 @@ export function FilmDirectorView({
           return renderTimelineVideo({
           scenes: project.scenes,
           dataFilmSource: dataFrames ? dataFilmSource : undefined,
+          spokenStoryboard,
           narratorGenre: project.genre,
           aspectRatio: productionExportAspect(project.productionSpecification),
           requestedResolution: productionExportResolution(project.productionSpecification),

@@ -305,7 +305,7 @@ function browserFixture(t: import('node:test').TestContext) {
   t.after(() => keys.forEach((key, i) => previous[i] ? Object.defineProperty(globalThis, key, previous[i]!) : Reflect.deleteProperty(globalThis, key)));
   return { canvas, document, window };
 }
-test('only silent data films can use the local WebCodecs path without MediaRecorder', t => {
+test('only explicit local routes can preflight WebCodecs without MediaRecorder', t => {
   const browser = browserFixture(t);
   for (const [key, value] of [['VideoEncoder',class {static isConfigSupported() {}}],['VideoFrame',class {}]] as const) {
     const previous = Object.getOwnPropertyDescriptor(globalThis,key);
@@ -316,7 +316,20 @@ test('only silent data films can use the local WebCodecs path without MediaRecor
   assert.throws(() => checkDirectorRenderPrerequisites(false,false,false), /Videoexport/);
   assert.throws(() => checkDirectorRenderPrerequisites(true,false,true), /Videoexport/);
   assert.ok(checkDirectorRenderPrerequisites(true,true,true) instanceof Error);
+  assert.throws(() => checkDirectorRenderPrerequisites(true,false,false,true), /Videoexport/);
+  const offline = Object.getOwnPropertyDescriptor(globalThis,'OfflineAudioContext');
+  Object.defineProperty(globalThis,'OfflineAudioContext',{configurable:true,value:class {}});
+  t.after(() => {
+    if (offline) Object.defineProperty(globalThis,'OfflineAudioContext',offline);
+    else Reflect.deleteProperty(globalThis,'OfflineAudioContext');
+  });
+  assert.throws(() => checkDirectorRenderPrerequisites(true,false,false,true), /Sprachprüfung/);
+  browser.window.AudioContext = class {};
+  assert.equal(checkDirectorRenderPrerequisites(true,false,false,true),undefined);
+  assert.throws(() => checkDirectorRenderPrerequisites(false,false,false,true), /Videoexport/);
+  assert.throws(() => checkDirectorRenderPrerequisites(true,false,false,false), /Videoexport/);
   browser.document.visibilityState = 'hidden';
+  assert.throws(() => checkDirectorRenderPrerequisites(true,true,false,true), /Vordergrund/);
   assert.throws(() => checkDirectorRenderPrerequisites(false,true,true), /Vordergrund/);
 });
 test('decoder-only strict resume can recover the exact saved MP4 without requiring an encoder or audio mixer', async t => {

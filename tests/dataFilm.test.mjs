@@ -6,10 +6,51 @@ import { buildOfflineFilmDraft, resolveFilmDirectorDraft } from '../server/offli
 import { drawProceduralScene } from '../lib/proceduralMotion.ts';
 import { resolveProductionSpecification } from '../lib/productionSpecification.ts';
 import { applyFilmStyle, detectFilmStyleIntent } from '../lib/filmStyleIntent.ts';
-import { createDataFilmTarget, isExactSilentDataFilm, writeGraphicFrames } from '../src/zero/studio/dataFilmFrames.ts';
+import { createDataFilmTarget, isExactSilentDataFilm, isSpokenStoryboard, writeGraphicFrames } from '../src/zero/studio/dataFilmFrames.ts';
 import { createVideoFramePlan, VIDEO_EXPORT_FPS } from '../lib/videoFramePlan.ts';
 
-test('only an exact authored silent graphic sequence may bypass the real-time recorder', () => {
+test('only bounded, entirely local voiced storyboards can use frame-addressed audio', () => {
+  const shot = { audioDataUrl:'data:audio/wav;base64,ABCD', durationSec:20, soundCue:'Wind' };
+  const film = { scenes: Array(4).fill(shot), spokenStoryboard:true, requireMp4:true,
+    includeSceneVoiceovers:true, requireSceneVoiceovers:true };
+  assert.equal(isSpokenStoryboard(film), true);
+  assert.equal(isExactSilentDataFilm(film), false);
+  assert.equal(isSpokenStoryboard({ ...film, scenes:Array(6).fill(shot) }), true);
+  for (const change of [
+    { scenes:[] }, { scenes:Array(7).fill(shot) }, { spokenStoryboard:false }, { dataFilmSource:DATA_FILM_EXAMPLE },
+    { includeSceneVoiceovers:false }, { requireSceneVoiceovers:false }, { requireMp4:false },
+    { allowOwnServerCpuMp4:true }, { requireFullSceneClips:true }, { requireSceneStills:true },
+    { expectedMusicSource:{} }, { audioUrl:'blob:score' }, { expectedSourceAudio:{} },
+    { audioProvenanceProjectId:'original' }, { reviewedClipBytes:new Map() }, { reviewedClipProjectId:'cut' },
+    { requiredMixedActorLipSync:true }, { requiredMixedActorSceneIds:new Set(['s1']) },
+  ]) assert.equal(isSpokenStoryboard({...film,...change}),false,Object.keys(change)[0]);
+  for (const change of [
+    { imageUrl:'blob:still' }, { videoUrl:'blob:clip' }, { audioDataUrl:undefined },
+    { audioDataUrl:'https://example.invalid/speech.wav' }, { durationSec:0 }, { durationSec:NaN },
+  ]) assert.equal(isSpokenStoryboard({...film,scenes:[shot,{...shot,...change}]}),false,Object.keys(change)[0]);
+});
+
+test('one frame clock covers four spoken scenes without dropping a frame on slow writes', async () => {
+  const plan = createVideoFramePlan([20,20,20,20], VIDEO_EXPORT_FPS);
+  const keys = [];
+  let samples = 0;
+  let label = '';
+  await writeGraphicFrames({ plan, label:'Storyboard mit Ton', signal:new AbortController().signal,
+    paint(scene,frame) { assert.equal(scene * 480 + frame, samples / 2000); },
+    progress(_percent, text) { label = text; } }, async (time, duration, key) => {
+    if (key) keys.push(time);
+    assert.equal(Math.round(time * 48_000),samples);
+    if (samples % 48_000 === 0) await new Promise(resolve => setImmediate(resolve));
+    samples += duration * 48_000;
+  });
+  assert.equal(samples,80 * 48_000);
+  assert.deepEqual(keys,[0,20,40,60]);
+  assert.equal(label,'Storyboard mit Ton · Bild 1920 von 1920');
+});
+
+
+
+test('only an exact authored silent graphic sequence may use the silent frame path', () => {
   const { scenes } = buildOfflineFilmDraft({ idea: DATA_FILM_EXAMPLE, genre: 'Dokumentarfilm', targetDurationSec: 20 });
   const film = { scenes, dataFilmSource: DATA_FILM_EXAMPLE, aspectRatio: '9:16', requireMp4: true, includeSceneVoiceovers: false };
   assert.equal(isExactSilentDataFilm(film), true);

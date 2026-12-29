@@ -5,6 +5,7 @@ import { VIDEO_EXPORT_FPS, type VideoFramePlanEntry } from '../../../lib/videoFr
 import { MAX_VIDEO_EXPORT_BYTES } from '../../../lib/videoValidation.ts';
 import { MAX_VIDEO_DURATION_SEC } from '../../../server/filmLimits.ts';
 import type { StreamTargetChunk } from 'mediabunny';
+import { MAX_SPOKEN_FRAME_SECONDS } from '../evolution/exportReadiness.ts';
 
 /**
  * Frame-addressed encoding is deliberately narrow. Every scene must still
@@ -13,7 +14,7 @@ import type { StreamTargetChunk } from 'mediabunny';
  */
 export function isExactSilentDataFilm(options: VideoRenderOptions): boolean {
   const { scenes, dataFilmSource } = options;
-  if (!dataFilmSource || !scenes.length || options.requireMp4 !== true || options.includeSceneVoiceovers !== false ||
+  if (options.spokenStoryboard || !dataFilmSource || !scenes.length || options.requireMp4 !== true || options.includeSceneVoiceovers !== false ||
       options.requireSceneVoiceovers || options.requireFullSceneClips || options.requireSceneStills ||
       options.audioUrl || options.expectedMusicSource || options.expectedSourceAudio || options.audioProvenanceProjectId ||
       options.reviewedClipBytes || options.reviewedClipProjectId || options.requiredMixedActorLipSync || options.requiredMixedActorSceneIds) return false;
@@ -31,17 +32,33 @@ export function isExactSilentDataFilm(options: VideoRenderOptions): boolean {
   } catch { return false; }
 }
 
+// A spoken Director storyboard may contain authored scene sounds, but
+// never replace a clip, an image, a score or an approved source by a drawing.
+export function isSpokenStoryboard(options: VideoRenderOptions): boolean {
+  const { scenes } = options;
+  return options.spokenStoryboard === true && !options.dataFilmSource && options.requireMp4 === true &&
+    options.requireSceneVoiceovers === true && options.includeSceneVoiceovers === true &&
+    !options.requireFullSceneClips && !options.requireSceneStills && !options.allowOwnServerCpuMp4 &&
+    !options.audioUrl && !options.expectedMusicSource && !options.expectedSourceAudio && !options.audioProvenanceProjectId &&
+    !options.reviewedClipBytes && !options.reviewedClipProjectId && !options.requiredMixedActorLipSync &&
+    !options.requiredMixedActorSceneIds && scenes.length > 0 &&
+    scenes.every(scene => !scene.imageUrl && !scene.videoUrl && scene.durationSec > 0 &&
+      scene.audioDataUrl?.startsWith('data:audio/wav;base64,')) &&
+    scenes.reduce((sum, scene) => sum + scene.durationSec, 0) <= MAX_SPOKEN_FRAME_SECONDS;
+}
+
 interface FrameSequence {
   plan: readonly VideoFramePlanEntry[];
   signal: AbortSignal;
   paint: (sceneIndex: number, localFrame: number) => void;
   progress?: (percent: number, label: string) => void;
+  label?: string;
 }
 
 /** Source time comes from the same cumulative frame plan as the recorder.
  * A slow encoder increases wall-clock time, never the number of skipped frames. */
 export async function writeGraphicFrames(
-  { plan, signal, paint, progress }: FrameSequence,
+  { plan, signal, paint, progress, label = 'Datenfilm' }: FrameSequence,
   add: (timestamp: number, duration: number, keyFrame: boolean) => Promise<void>,
 ) {
   const fps = VIDEO_EXPORT_FPS;
@@ -60,7 +77,7 @@ export async function writeGraphicFrames(
       signal.throwIfAborted();
       index++;
       if (index % 12 === 0 || frame === entry.frameCount - 1) {
-        progress?.(Math.round(10 + 87 * index / total), `Datenfilm · Bild ${index} von ${total}`);
+        progress?.(Math.round(10 + 87 * index / total), `${label} · Bild ${index} von ${total}`);
       }
     }
   }
@@ -72,7 +89,8 @@ export async function writeGraphicFrames(
  * classic fast-start file writes its sample index back into a reserved
  * prefix. Keep only that prefix mutable, and append the rest to ZERO's
  * existing bounded OPFS/memory sink in order. With 28,800 frames the
- * single-track ISO sample table reservation fits inside 2 MiB.
+ * single-track ISO sample table reservation fits inside 2 MiB, as
+ * does the bounded two-track index for a 120 second spoken storyboard.
  */
 export function createDataFilmTarget(append: (part: Blob) => Promise<void>) {
   const prefix = new Uint8Array(2 * 1024 * 1024);
@@ -98,22 +116,67 @@ export function createDataFilmTarget(append: (part: Blob) => Promise<void>) {
   };
 }
 
-/** Undefined means the local AVC configuration was unavailable before
- * recording. A failed or interrupted encode is never silently retried. */
+const sampleRate = 48_000;
+const audioBitrate = 128_000;
+const avcConfig = (bitrate: number) => ({ fullCodecString: 'avc1.420028', bitrate, latencyMode: 'quality' as const });
+
+async function supportsAvc(canvas: HTMLCanvasElement, bitrate: number, signal: AbortSignal) {
+  signal.throwIfAborted();
+  const { canEncodeVideo } = await import('mediabunny');
+  signal.throwIfAborted();
+  const supported = await canEncodeVideo('avc', {
+    ...avcConfig(bitrate), width: canvas.width, height: canvas.height, frameRate: VIDEO_EXPORT_FPS,
+  }).catch(() => false);
+  signal.throwIfAborted();
+  return supported;
+}
+
+/** Undefined means the configuration was unavailable before recording.
+ * A failed or interrupted encode is never silently retried. */
 export async function encodeGraphicFrames(
   canvas: HTMLCanvasElement, bitrate: number, sequence: FrameSequence,
 ): Promise<Blob | undefined> {
+  if (await supportsAvc(canvas, bitrate, sequence.signal)) return encodeFrames(canvas, bitrate, sequence);
+}
+
+/** Keep all voice/SFX mixing in the compositor. Supply its nodes with one
+ * destination whose length is an exact integer number of PCM samples. */
+export async function prepareSpokenFrames(
+  canvas: HTMLCanvasElement, bitrate: number, frameCount: number, signal: AbortSignal,
+) {
+  if (!Number.isSafeInteger(frameCount) || frameCount < 1 || frameCount > VIDEO_EXPORT_FPS * MAX_SPOKEN_FRAME_SECONDS ||
+      !await supportsAvc(canvas, bitrate, signal)) return undefined;
+  const { canEncodeAudio } = await import('mediabunny');
+  // WebKit can advertise AAC support yet emit overlapping packet timestamps
+  // for offline PCM. Use the already bundled encoder's sample clock instead.
+  await import('../../../lib/browserAacExport.ts');
+  if (!await canEncodeAudio('aac', { numberOfChannels: 2, sampleRate, bitrate: audioBitrate }).catch(() => false)) return undefined;
+  signal.throwIfAborted();
+  const mixer = new OfflineAudioContext(2, frameCount * (sampleRate / VIDEO_EXPORT_FPS), sampleRate);
+  return {
+    mixer,
+    async encode(sequence: Omit<FrameSequence, 'signal'>) {
+      signal.throwIfAborted();
+      if (sequence.plan.reduce((sum, entry) => sum + entry.frameCount, 0) !== frameCount) {
+        throw Error('Bild- und Tonplan passen nicht zusammen.');
+      }
+      const mix = await mixer.startRendering();
+      signal.throwIfAborted();
+      if (mix.length !== mixer.length || mix.sampleRate !== sampleRate || mix.numberOfChannels !== 2) {
+        throw Error('Der gesprochene Film hat keine vollständige Stereospur.');
+      }
+      return encodeFrames(canvas, bitrate, { ...sequence, label: 'Storyboard mit Ton', signal }, mix);
+    },
+  };
+}
+
+async function encodeFrames(
+  canvas: HTMLCanvasElement, bitrate: number, sequence: FrameSequence, mix?: AudioBuffer,
+): Promise<Blob> {
   const { signal } = sequence;
   signal.throwIfAborted();
-  const { canEncodeVideo, CanvasSource, Output, Mp4OutputFormat, StreamTarget } = await import('mediabunny');
+  const { AudioBufferSource, CanvasSource, Output, Mp4OutputFormat, StreamTarget } = await import('mediabunny');
   signal.throwIfAborted();
-  // Baseline AVC at level 4.0 fits 1080p24 and avoids reordered frames.
-  const config = { fullCodecString: 'avc1.420028', bitrate, latencyMode: 'quality' as const };
-  const supported = await canEncodeVideo('avc', {
-    ...config, width: canvas.width, height: canvas.height, frameRate: VIDEO_EXPORT_FPS,
-  }).catch(() => false);
-  signal.throwIfAborted();
-  if (!supported) return undefined;
   const sink = await createVideoChunkSink('video/mp4', signal);
   let output: InstanceType<typeof Output> | undefined;
   let cancel: Promise<void> | undefined;
@@ -123,7 +186,7 @@ export async function encodeGraphicFrames(
   signal.addEventListener('abort', abort, { once: true });
   try {
     signal.throwIfAborted();
-    const source = new CanvasSource(canvas, { codec: 'avc', ...config, keyFrameInterval: 2 });
+    const source = new CanvasSource(canvas, { codec: 'avc', ...avcConfig(bitrate), keyFrameInterval: 2 });
     const target = createDataFilmTarget(part => sink.append(part));
     output = new Output({
       format: new Mp4OutputFormat({ fastStart: 'reserve' }),
@@ -136,8 +199,15 @@ export async function encodeGraphicFrames(
     });
     output.addVideoTrack(source, { frameRate: VIDEO_EXPORT_FPS,
       maximumPacketCount: sequence.plan.reduce((sum, item) => sum + item.frameCount, 0) });
+    const audio = mix ? new AudioBufferSource({ codec: 'aac', bitrate: audioBitrate }) : undefined;
+    // AAC-LC packets carry 1024 samples. Reserve for encoder priming and padding.
+    if (audio && mix) output.addAudioTrack(audio, { maximumPacketCount: Math.ceil(mix.length / 1024) + 8 });
     await output.start();
-    await writeGraphicFrames(sequence, (time, duration, keyFrame) => source.add(time, duration, keyFrame ? { keyFrame } : undefined));
+    await Promise.all([
+      writeGraphicFrames(sequence, (time, duration, keyFrame) =>
+        source.add(time, duration, keyFrame ? { keyFrame } : undefined)).then(() => source.close()),
+      audio && mix ? audio.add(mix).then(() => audio.close()) : undefined,
+    ]);
     await output.finalize();
     signal.throwIfAborted();
     const blob = target.complete(await sink.finalize());
