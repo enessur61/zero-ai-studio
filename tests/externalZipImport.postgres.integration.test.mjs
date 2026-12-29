@@ -2,12 +2,15 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
+import fs from 'node:fs/promises';
+import path from 'node:path';
 import { createServer } from 'node:net';
 import { setTimeout as delay } from 'node:timers/promises';
 import { test } from 'node:test';
 import { Pool } from 'pg';
 import { createProjectVideoAssetStore } from '../server/projectVideoStore.ts';
-import { readBackupFile } from '../server/persistence.ts';
+import { getPostgresPool, PersistentStateConflictError, readBackupFile } from '../server/persistence.ts';
+import { getDbRevision, loadDb, saveDb } from '../server/store.ts';
 import { readAppZipState } from '../server/appZipState.ts';
 import { signAppZip } from '../server/versionedZipBackup.ts';
 import { buildFullProjectZip, verifyZipBuffer } from '../server/zipExporter.ts';
@@ -201,6 +204,68 @@ test('external App-ZIP through the production HTTP server and PostgreSQL', { tim
     await stopped;
     await pool.end();
     await admin.query(`DROP SCHEMA "${schema}" CASCADE`);
+    await admin.end();
+  }
+});
+
+test('PostgreSQL cold starts own their revisions and need no local data or export directories', { timeout: 30_000 }, async t => {
+  const original = process.env.DATABASE_URL;
+  const schema = 'zero_store_test_' + randomBytes(8).toString('hex');
+  const admin = new Pool({ connectionString: original, max: 1 });
+  const url = new URL(original);
+  url.searchParams.set('options', '-c search_path=' + schema);
+  await admin.query('CREATE SCHEMA ' + schema);
+  process.env.DATABASE_URL = url.href;
+  const pool = getPostgresPool();
+  const mkdir = fs.mkdir;
+  const localDirs = ['data', 'data/backups', 'exports/zips'].map(dir => path.resolve(dir));
+  t.mock.method(fs, 'mkdir', async (dir, ...args) => {
+    if (localDirs.includes(String(dir))) assert.fail('PostgreSQL load requested a local directory');
+    return mkdir(dir, ...args);
+  });
+  try {
+    // Let both readers observe the missing row before either can initialize it.
+    // This is the same database-wide state lock used by the store.
+    await admin.query('BEGIN');
+    await admin.query('SELECT pg_advisory_xact_lock(1514480207, 1)');
+    const reads = Promise.allSettled([loadDb(), loadDb()]);
+    try {
+      for (let attempt = 0; attempt < 200; attempt++) {
+        const { rows } = await admin.query(`
+          SELECT count(*)::int AS waiting FROM pg_locks
+          WHERE locktype = 'advisory' AND classid = 1514480207 AND objid = 1
+            AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
+            AND NOT granted`);
+        if (rows[0].waiting === 2) break;
+        if (attempt === 199) assert.fail('Both initial writes must wait on the shared lock');
+        await delay(20);
+      }
+    } finally {
+      await admin.query('ROLLBACK');
+    }
+    const [a, b] = (await reads).map(outcome => {
+      if (outcome.status === 'rejected') throw outcome.reason;
+      return outcome.value;
+    });
+    assert.notEqual(a, b);
+    assert.equal(getDbRevision(a), 1);
+    assert.equal(getDbRevision(b), 1);
+    a.settings.preferredVideoDurationSec = 120;
+    assert.notEqual(b.settings.preferredVideoDurationSec, 120);
+    await saveDb(a);
+    await assert.rejects(saveDb(b), PersistentStateConflictError);
+    const latest = await loadDb();
+    assert.equal(latest.settings.preferredVideoDurationSec, 120);
+    assert.equal(getDbRevision(latest), 2);
+    // Losing the connection setting mid-request must not copy a PostgreSQL
+    // snapshot (or a restored copy carrying its revision) onto local disk.
+    delete process.env.DATABASE_URL;
+    await assert.rejects(saveDb(latest), /DATABASE_URL fehlt/);
+    await assert.rejects(saveDb(structuredClone(latest), { expectedRevision: 2 }), /DATABASE_URL fehlt/);
+  } finally {
+    process.env.DATABASE_URL = original;
+    await pool.end();
+    await admin.query('DROP SCHEMA ' + schema + ' CASCADE');
     await admin.end();
   }
 });

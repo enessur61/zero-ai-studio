@@ -466,28 +466,36 @@ function createDefaultDatabase(): ZeroDatabase {
   };
 }
 
-let dbCache: ZeroDatabase | null = null;
+let fileDbCache: ZeroDatabase | null = null;
 const dbRevisions = new WeakMap<ZeroDatabase, number>();
 const systemBackupRevisions = new WeakMap<SystemBackupMeta, number>();
 const zipBackupRevisions = new WeakMap<ZipBackupVersion, number>();
 let persistenceSaveQueue: Promise<void> = Promise.resolve();
 
+function assertFileStorageAllowed() {
+  if (process.env.ZERO_DB_RESTRICTED_RUNTIME === 'true' ||
+      (process.env.NODE_ENV === 'production' && process.env.ZERO_ALLOW_EPHEMERAL_DB !== 'true')) {
+    throw new Error('DATABASE_URL fehlt. Die lokale Dateispeicherung ist in diesem Betrieb gesperrt.');
+  }
+}
+
 export async function loadDb(): Promise<ZeroDatabase> {
   // PostgreSQL is the cross-instance source of truth. Only file-backed local
   // development may reuse the process cache between requests.
-  if (dbCache && !process.env.DATABASE_URL) return dbCache;
-  await fs.mkdir(DATA_DIR, { recursive: true });
-  await fs.mkdir(BACKUP_DIR, { recursive: true });
-  await fs.mkdir(ZIP_BACKUP_DIR, { recursive: true });
+  const persistent = Boolean(process.env.DATABASE_URL);
+  if (!persistent) {
+    assertFileStorageAllowed();
+    if (fileDbCache) return fileDbCache;
+    await fs.mkdir(DATA_DIR, { recursive: true });
+    await fs.mkdir(BACKUP_DIR, { recursive: true });
+    await fs.mkdir(ZIP_BACKUP_DIR, { recursive: true });
+  }
 
   try {
-    if (process.env.NODE_ENV === 'production' && !process.env.DATABASE_URL && process.env.ZERO_ALLOW_EPHEMERAL_DB !== 'true') {
-      throw new Error('DATABASE_URL fehlt. ZERO startet in Produktion nicht mit flüchtiger Dateispeicherung.');
-    }
-    const stored = process.env.DATABASE_URL
+    const stored = persistent
       ? await readPersistentState<ZeroDatabase>()
       : null;
-    const raw = stored ? JSON.stringify(stored.payload) : process.env.DATABASE_URL
+    const raw = stored ? JSON.stringify(stored.payload) : persistent
       ? JSON.stringify(createDefaultDatabase())
       : await fs.readFile(DB_PATH, 'utf8');
     const parsed = JSON.parse(raw) as ZeroDatabase;
@@ -641,8 +649,9 @@ export async function loadDb(): Promise<ZeroDatabase> {
         ],
       };
     }
-    dbCache = parsed;
-    if (process.env.DATABASE_URL) {
+    if (persistent) {
+      // Another load can run while the initial write is waiting for its lock.
+      // Only return the object that owns this request's confirmed revision.
       const persistedShape = JSON.parse(JSON.stringify(parsed)) as ZeroDatabase;
       const needsPersistence = !stored || !isDeepStrictEqual(persistedShape, stored.payload);
       if (needsPersistence) {
@@ -654,23 +663,30 @@ export async function loadDb(): Promise<ZeroDatabase> {
           // Another instance initialized or migrated the row first. Use its latest committed state.
           const latest = await readPersistentState<ZeroDatabase>();
           if (!latest) throw error;
-          dbCache = latest.payload;
           dbRevisions.set(latest.payload, latest.revision);
+          return latest.payload;
         }
       } else if (stored) {
         dbRevisions.set(parsed, stored.revision);
       }
-    } else if (migratedStaticAssetPathCount > 0 || migratedProjectOwnership || migratedContinuityState) {
+      return parsed;
+    }
+    if (migratedStaticAssetPathCount > 0 || migratedProjectOwnership || migratedContinuityState) {
       // Persist one-time migrations in local file-backed development too.
       await saveDb(parsed);
     }
-    return dbCache;
+    fileDbCache = parsed;
+    return parsed;
   } catch (error) {
-    if (process.env.DATABASE_URL || process.env.NODE_ENV === 'production') throw error;
-    dbCache = createDefaultDatabase();
-    dbCache.models = dbCache.models.map(enrichModelMetadata);
-    await saveDb(dbCache);
-    return dbCache;
+    // Only a missing local file is a first start. Preserve unreadable data,
+    // invalid JSON and failed migrations for recovery instead of replacing it.
+    const failure = error as NodeJS.ErrnoException;
+    if (persistent || process.env.NODE_ENV === 'production' ||
+        failure?.code !== 'ENOENT' || failure.path !== DB_PATH || failure.syscall !== 'open') throw error;
+    const initial = createDefaultDatabase();
+    initial.models = initial.models.map(enrichModelMetadata);
+    await saveDb(initial);
+    return initial;
   }
 }
 
@@ -710,29 +726,26 @@ export async function saveDb(db: ZeroDatabase, options: SaveDbOptions = {}): Pro
       if (expectedRevision === undefined) {
         throw new PersistentStateConflictError(-1, null);
       }
-      try {
-        const nextRevision = options.backupFile
-          ? await writePersistentStateWithBackupFile(
-              db, expectedRevision, options.backupFile, options.recordAutoBackupSuccess ?? false, options.projectVideoRestore
-            )
-          : await writePersistentState(db, expectedRevision, options.projectVideoRestore);
-        dbRevisions.set(db, nextRevision);
-        dbCache = db;
-      } catch (error) {
-        // A conflict means the process cache can no longer be trusted.
-        if (error instanceof PersistentStateConflictError) dbCache = null;
-        throw error;
-      }
+      const nextRevision = options.backupFile
+        ? await writePersistentStateWithBackupFile(
+            db, expectedRevision, options.backupFile, options.recordAutoBackupSuccess ?? false, options.projectVideoRestore
+          )
+        : await writePersistentState(db, expectedRevision, options.projectVideoRestore);
+      dbRevisions.set(db, nextRevision);
     });
     persistenceSaveQueue = operation.then(() => undefined, () => undefined);
     return operation;
   }
 
-  dbCache = db;
+  assertFileStorageAllowed();
+  if (dbRevisions.has(db) || options.expectedRevision !== undefined || options.backupFile) {
+    throw new Error('DATABASE_URL fehlt. Ein PostgreSQL-Datenstand darf nicht lokal gespeichert werden.');
+  }
   await fs.mkdir(DATA_DIR, { recursive: true });
   const tmpPath = `${DB_PATH}.tmp`;
   await fs.writeFile(tmpPath, JSON.stringify(db, null, 2), 'utf8');
   await fs.rename(tmpPath, DB_PATH);
+  fileDbCache = db;
 }
 
 export function recordBudgetAudit(

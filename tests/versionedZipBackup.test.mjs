@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
+import { promisify } from 'node:util';
 import { inflateSync } from 'node:zlib';
 import { appZipStateFiles, readAppZipState } from '../server/appZipState.ts';
 import { createVersionedZipBackupService, signAppZip } from '../server/versionedZipBackup.ts';
@@ -170,6 +172,43 @@ for (const trigger of ['manual', 'auto', 'pre_restore']) {
     assert.deepEqual(original, before, 'versioning must not mutate the loaded source snapshot');
   });
 }
+
+test('a broken local state is preserved and production never falls back to local writes', async t => {
+  const cwd = await fs.mkdtemp(path.join(os.tmpdir(), 'zero-file-recovery-'));
+  t.after(() => fs.rm(cwd, { recursive: true, force: true }));
+  const file = path.join(cwd, 'data', 'zero-studio-db.json');
+  await fs.mkdir(path.dirname(file));
+  const broken = '{"projects":[{"id":"preserve-me"}]';
+  await fs.writeFile(file, broken);
+  // The module binds its storage directories at import time. Start it with an
+  // isolated cwd and without any inherited provider or database configuration.
+  const exercise = script => promisify(execFile)(process.execPath, [
+    '--import', import.meta.resolve('tsx'), '--input-type=module', '--eval',
+    `import assert from 'node:assert/strict';
+     import { loadDb, saveDb } from '${import.meta.resolve('../server/store.ts')}';
+     ${script}`,
+  ], { cwd, env: { NODE_ENV: 'test' } });
+  await exercise('await assert.rejects(loadDb(), SyntaxError);');
+  assert.equal(await fs.readFile(file, 'utf8'), broken);
+  await fs.rm(file);
+  await exercise(`
+    const db = await loadDb();
+    assert.equal(await loadDb(), db);
+    db.settings.preferredVideoDurationSec = 61;
+    db.projects = [];
+    await saveDb(db);
+    process.env.NODE_ENV = 'production';
+    await assert.rejects(loadDb(), /DATABASE_URL fehlt/);
+    await assert.rejects(saveDb({ ...db, projects: [{ id: "unexpected" }] }), /DATABASE_URL fehlt/);
+    process.env.ZERO_ALLOW_EPHEMERAL_DB = 'true';
+    process.env.ZERO_DB_RESTRICTED_RUNTIME = 'true';
+    await assert.rejects(loadDb(), /DATABASE_URL fehlt/);
+    await assert.rejects(saveDb(db), /DATABASE_URL fehlt/);
+  `);
+  const saved = JSON.parse(await fs.readFile(file, 'utf8'));
+  assert.equal(saved.settings.preferredVideoDurationSec, 61);
+  assert.deepEqual(saved.projects, []);
+});
 
 test('a failed media read publishes no ZIP, version change, auto-success marker or cleanup', async t => {
   const f = await fixture(t), original = f.state.db;
