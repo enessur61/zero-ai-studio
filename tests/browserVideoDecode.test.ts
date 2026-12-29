@@ -119,6 +119,52 @@ for(const persistent of [false,true]) {
   assert.equal(f.revoked.length,0);
 }
 {
+  // WebKit can present a second early frame (0.625 s) after currentTime
+  // already reached 10. Only the subsequent frame proves the midpoint.
+  const f=fixture();
+  f.video.duration=20;
+  const timestamps=[0,0.625,10,10.625,19.875];
+  let requests=0;
+  f.video.requestVideoFrameCallback=callback=>{
+    const id=++requests;
+    queueMicrotask(()=>callback(0,{mediaTime:timestamps[id-1],presentedFrames:id}));
+    return id;
+  };
+  const result=await f.run(blob,20);
+  assert.deepEqual(result.checkedTimesSec,[0,10,19.875]);
+  assert.equal(result.decodedFrames,3);
+  assert.equal(requests,5);
+}
+for(const badFrame of [0.625,5,11,Number.NaN]) {
+  const f=fixture();
+  f.video.duration=20;
+  let requests=0;
+  f.video.requestVideoFrameCallback=callback=>{
+    const id=++requests;
+    queueMicrotask(()=>callback(0,{mediaTime:id===1?0:badFrame,presentedFrames:id}));
+    return id;
+  };
+  await assert.rejects(f.run(blob,20),/stattdessen einen Frame|ungültigen Video-Frame/);
+  assert.equal(requests,badFrame===0.625?5:2,'only earlier frames from the previous probe can be retried');
+  assert.equal(f.revoked.length,1);
+}
+{
+  const f=fixture();
+  f.video.duration=20;
+  let requests=0;
+  f.video.requestVideoFrameCallback=callback=>{
+    const id=++requests;
+    queueMicrotask(()=>{
+      if(id===2)f.video.current=0.625;
+      callback(0,{mediaTime:id===1?0:0.625,presentedFrames:id});
+    });
+    return id;
+  };
+  await assert.rejects(f.run(blob,20),/stattdessen einen Frame/);
+  assert.equal(requests,2,'a playhead at the wrong position is not just a queued callback');
+  assert.equal(f.revoked.length,1);
+}
+{
   const f=fixture();
   let requests=0;
   f.video.requestVideoFrameCallback=callback=>{

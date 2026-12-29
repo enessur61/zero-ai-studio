@@ -143,7 +143,8 @@ function playMutedVideo(video: HTMLVideoElement, timeoutMs: number, signal?: Abo
     }
   });
 }
-function waitForDecodedFrame(video: VideoWithFrameCallback, targetTime: number, timeoutMs: number, signal?: AbortSignal, tolerance = 0.9, previousTime?: number): Promise<number> {
+const FRAME_TOLERANCE_SEC = 0.9;
+function waitForDecodedFrame(video: VideoWithFrameCallback, targetTime: number, timeoutMs: number, signal: AbortSignal, tolerance: number, previousTarget?: number): Promise<number> {
   if (typeof video.requestVideoFrameCallback !== 'function') return Promise.reject(new Error('Safari stellt requestVideoFrameCallback nicht bereit; eine echte Frame-Decodierprüfung ist nicht möglich.'));
   if (signal?.aborted) return Promise.reject(abortReason(signal));
   if (video.error) return Promise.reject(mediaError(video));
@@ -172,11 +173,12 @@ function waitForDecodedFrame(video: VideoWithFrameCallback, targetTime: number, 
           finish(new Error('Safari lieferte einen ungültigen Video-Frame-Zeitstempel.')); return;
         }
         if (Math.abs(metadata.mediaTime - targetTime) > tolerance) {
-          // WebKit can deliver a queued frame from immediately before the
-          // seek. Do not count it. Request another frame under the original
-          // deadline and fail if the decoder stays at the old position.
-          if (previousTime !== undefined && attempts < 4 &&
-              Math.abs(metadata.mediaTime - previousTime) <= 0.25 && metadata.mediaTime < targetTime) {
+          // WebKit can queue more than one frame from the previous probe.
+          // Discard those frames only after the playhead has actually moved.
+          // The new sample must still meet its own tolerance and deadline.
+          if (previousTarget !== undefined && attempts < 4 && !video.seeking &&
+              Math.abs(video.currentTime - targetTime) <= tolerance && metadata.mediaTime < targetTime &&
+              Math.abs(metadata.mediaTime - previousTarget) <= FRAME_TOLERANCE_SEC) {
             try { request(); }
             catch (error) { finish(error instanceof Error ? error : new Error('Frameprüfung fehlgeschlagen.')); }
             return;
@@ -267,7 +269,7 @@ export async function verifyBrowserVideoDecode(blob: Blob, expectedDurationSec: 
       try {
         // The last frame may be presented before the native play promise
         // resolves. Subscribe first and require both pieces of evidence.
-        const frame = waitForDecodedFrame(video, target, timeoutMs, probe.signal, index === 2 ? 0.25 : 0.9, decodedTimes[index - 1]);
+        const frame = waitForDecodedFrame(video, target, timeoutMs, probe.signal, index === 2 ? 0.25 : FRAME_TOLERANCE_SEC, targets[index - 1]);
         const [mediaTime] = await Promise.all([frame, playMutedVideo(video, timeoutMs, probe.signal)]);
         decodedTimes.push(mediaTime);
       } finally {
