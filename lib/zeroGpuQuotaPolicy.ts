@@ -44,7 +44,7 @@ export function confirmedZeroGpuShortfall(value: unknown, model: string): ZeroGp
   if (!value || typeof value !== 'object' || Array.isArray(value)) return;
   const data = value as Record<string, unknown>;
   if (data.status !== 'blocked' || data.reason !== 'insufficient_quota' || data.accountType !== 'free' ||
-      (data.overquotaUsed !== null && data.overquotaUsed !== 0)) return;
+      data.overquotaUsed !== 0) return;
   return readZeroGpuQuotaShortfall(value, model);
 }
 

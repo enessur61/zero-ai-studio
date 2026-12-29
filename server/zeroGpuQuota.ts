@@ -287,8 +287,8 @@ export async function checkZeroGpuQuota(
   if (
     typeof base !== 'number' || !Number.isFinite(base) || base <= 0 ||
     typeof remaining !== 'number' || !Number.isFinite(remaining) || remaining < 0 || remaining > base ||
-    (rawOverquota !== undefined && rawOverquota !== null &&
-      (typeof rawOverquota !== 'number' || !Number.isFinite(rawOverquota) || rawOverquota < 0)) ||
+    // Missing overage information cannot establish free-only eligibility.
+    typeof rawOverquota !== 'number' || !Number.isFinite(rawOverquota) || rawOverquota < 0 ||
     (rawResetAt !== undefined && rawResetAt !== null &&
       (typeof rawResetAt !== 'string' || !Number.isFinite(Date.parse(rawResetAt))))
   ) {
@@ -296,16 +296,15 @@ export async function checkZeroGpuQuota(
   }
 
   const accountType: ZeroGpuAccountType = ACCOUNT_QUOTAS.get(base) ?? 'unknown';
-  const overquotaUsed = typeof rawOverquota === 'number' ? rawOverquota : null;
   const resetDate = typeof rawResetAt === 'string' ? new Date(rawResetAt) : null;
   const values = {
     remainingGpuSeconds: remaining,
     accountType,
-    overquotaUsed,
+    overquotaUsed: rawOverquota,
     resetAt: resetDate?.toISOString() ?? null,
   };
 
-  if (overquotaUsed !== null && overquotaUsed > 0) {
+  if (rawOverquota > 0) {
     return result('blocked', model, requiredGpuSeconds, 'paid_overquota', values);
   }
   if (accountType !== 'free') {

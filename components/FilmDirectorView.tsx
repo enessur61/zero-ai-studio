@@ -60,7 +60,8 @@ import { checkZeroGpuAvailability, generateZeroGpuVideo, resumeDirectorZeroGpuVi
 import { buildDirectorModelPrompt, assertDirectorMotionPlan, directorLipSyncIntent, newDirectorFilmLipSyncIntents, directorSceneLipSyncIntents, resolveDirectorAudioContract, routeDirectorClip } from '../lib/directorModelRouter.ts';
 import { createDirectorClipToolSelector } from '../src/zero/intelligence/directorClipTool.ts';
 import { createNewFilmQuotaProbe, planDirectorSceneVideoRoutes, preflightNewDirectorMedia, selectAutomaticCloudCast, prepareNewFilmVideoRoutes, type OptionalAudioRoute } from '../src/zero/intelligence/filmMediaRouter.ts';
-import { checkEarlyZeroGpuQuota } from '../lib/zeroGpuReadiness.ts';
+import { checkEarlyZeroGpuQuota, observeZeroGpuQuota } from '../lib/zeroGpuReadiness.ts';
+import { ZERO_GPU_QUOTA_REQUIREMENTS } from '../lib/zeroGpuQuotaPolicy.ts';
 import { archiveGeminiRoleTake } from '../src/zero/memory/geminiRoleArchive.ts';
 import { productionExportAspect, productionExportResolution, resolveProductionSpecification, assertSupportedProductionSpecification } from '../lib/productionSpecification.ts';
 import { appendFilmProgress, emptyFilmProgress, matchingWorkspaceSeries, prepareWorkspaceFilmRun, prepareWorkspaceFilmResume, assertNewWorkspaceEpisode, assertWorkspaceFilmResumeUnchanged, reduceFilmProgress, type FilmProgressEvent, type WorkspaceFilmRun, type WorkspaceFilmRequest, type WorkspaceFilmStart } from '../src/zero/workspace/workspaceFilmRun.ts';
@@ -126,6 +127,54 @@ function getLocalDateTimeInput(value: string | Date = new Date()): string {
   return new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
 }
 
+type FilmQuotaModel = RequiredVideoContract | 'qwen3tts';
+const filmModelLabels: Record<FilmQuotaModel, string> = {
+  ltx23: 'LTX 2.3', ltx25audio: 'LTX 2.5 Audio', qwen3tts: 'Qwen3-TTS',
+};
+interface FilmQuotaReport {
+  models: FilmQuotaModel[];
+  remaining: number;
+  observedAt: Date;
+}
+interface FilmQuotaCheck { checking: boolean; message: string; report?: FilmQuotaReport }
+const idleQuotaCheck: FilmQuotaCheck = { checking: false, message: '' };
+
+function FilmQuotaSummary({ report }: { report: FilmQuotaReport }) {
+  const { models, remaining, observedAt } = report;
+  const total = models.reduce((sum, model) => sum + ZERO_GPU_QUOTA_REQUIREMENTS[model], 0);
+  const short = models.filter(model => remaining < ZERO_GPU_QUOTA_REQUIREMENTS[model]).map(model => filmModelLabels[model]);
+  const seconds = (Math.floor(remaining * 100) / 100).toLocaleString('de-DE', { maximumFractionDigits: 2 });
+  return (
+    <section aria-label="ZeroGPU-Kontingent" className="space-y-2 rounded-xl border border-white/10 bg-black/20 p-3 text-sm text-slate-200">
+      <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+        <h4 className="font-semibold text-white">Gemeinsames Gratisguthaben</h4>
+        <time className="text-xs text-slate-400" dateTime={observedAt.toISOString()}>
+          Stand {observedAt.toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' })} Uhr
+        </time>
+      </div>
+      <p className="text-lg font-semibold tabular-nums text-white">{seconds} GPU-Sekunden</p>
+      <p className="text-xs text-slate-300">Mindestguthaben vor einem Auftrag</p>
+      <dl className="space-y-1">
+        {models.map(model => (
+          <div key={model} className="flex flex-wrap justify-between gap-x-3">
+            <dt>{filmModelLabels[model]}</dt>
+            <dd className="tabular-nums">{ZERO_GPU_QUOTA_REQUIREMENTS[model]} s</dd>
+          </div>
+        ))}
+      </dl>
+      {models.length > 1 && (
+        <p className={remaining < total ? 'text-amber-200' : 'text-slate-200'}>
+          Die Mindestwerte für je einen Auftrag ergeben zusammen {total} s.
+          {short.length > 0
+            ? ` Für ${new Intl.ListFormat('de-DE').format(short)} reicht das Guthaben aktuell nicht.`
+            : remaining < total && ' Die Summe liegt über dem Rest. Spätere Schritte können pausieren.'}
+        </p>
+      )}
+      <p className="text-xs leading-relaxed text-slate-300">Der tatsächliche Verbrauch kann abweichen. ZERO reserviert keine Zeit und prüft vor jedem Auftrag erneut.</p>
+    </section>
+  );
+}
+
 interface FilmDirectorViewProps {
   goalHandoff?: GoalHandoff;
   workspaceFilmStartRef?: Ref<WorkspaceFilmStart>;
@@ -168,7 +217,7 @@ export function FilmDirectorView({
   const [fullClipMode, setFullClipMode] = useStudioDraft<boolean>('film-full', true);
   const [sendClipReferences, setSendClipReferences] = useState(false);
   const [sendAudioReferences, setSendAudioReferences] = useState(false);
-  const [zeroGpuCheck, setZeroGpuCheck] = useState({ checking: false, message: '' });
+  const [zeroGpuCheck, setZeroGpuCheck] = useState<FilmQuotaCheck>(idleQuotaCheck);
   const zeroGpuCheckRef = useRef<AbortController | null>(null);
   const [allowOwnServerCpuMp4, setAllowOwnServerCpuMp4] = useState(false);
   const [mixProjectMusic, setMixProjectMusic] = useStudioDraft<boolean>('film-music', true);
@@ -310,12 +359,18 @@ export function FilmDirectorView({
     await checkQwenAvailability(signal);
   }
 
+  function resetZeroGpuCheck() {
+    zeroGpuCheckRef.current?.abort();
+    zeroGpuCheckRef.current = null;
+    setZeroGpuCheck(idleQuotaCheck);
+  }
+
   async function handleZeroGpuCheck() {
     if (zeroGpuCheckRef.current) return;
     const controller = new AbortController();
     zeroGpuCheckRef.current = controller;
     setZeroGpuCheck({ checking: true, message: 'Prüfe ZeroGPU …' });
-    let message: string;
+    let result: FilmQuotaCheck;
     try {
       const selectedCheckVoice = activePause ? activeProject?.directorVoice ?? voiceMode : voiceMode;
       const lipSyncIntents = activePause && activeProject
@@ -325,33 +380,43 @@ export function FilmDirectorView({
       const audioAllowed = directorAudioAllowed({ audioAnimationExcluded: lipSyncIntents.every(intent => intent === 'excluded'),
         sendClipReferences, sendAudioReferences, useVoice: selectedCheckVoice !== 'none' });
       if (lipSyncRequired && !audioAllowed) throw new Error('Lippenanimation benötigt freigegebene Bild- und Sprachreferenzen.');
-      const checkRoute = async (model: RequiredVideoContract) => {
-        await checkEarlyZeroGpuQuota(model, controller.signal);
-        await checkZeroGpuAvailability(model, controller.signal);
+      // These observations belong to one manual check. All models draw on
+      // the same account. Only the most recent balance may be displayed.
+      const models = new Set<FilmQuotaModel>();
+      let latest: { remaining: number; observedAt: Date } | undefined;
+      const checkRoute = async (model: FilmQuotaModel) => {
+        if (models.has(model)) return;
+        const remaining = await observeZeroGpuQuota(model, controller.signal);
+        const observedAt = new Date();
+        if (model === 'qwen3tts') await checkQwenAvailability(controller.signal);
+        else await checkZeroGpuAvailability(model, controller.signal);
+        controller.signal.throwIfAborted();
+        models.add(model);
+        latest = { remaining, observedAt };
       };
       const route = audioAllowed ? await resolveDirectorAudioContract(
         () => checkRoute('ltx25audio'), !lipSyncRequired, controller.signal,
       ) : 'separate-track';
-      if (route === 'separate-track') await checkRoute('ltx23');
+      if (route === 'separate-track' || lipSyncIntents.includes('excluded')) await checkRoute('ltx23');
       if (!activePause && autoVoice && autoCloudCastConsent) {
-        await selectAutomaticCloudCast({ gemini: probeAutomaticGeminiStatus, qwen: checkQwenFreeRoute }, controller.signal);
+        await selectAutomaticCloudCast({ gemini: probeAutomaticGeminiStatus, qwen: () => checkRoute('qwen3tts') }, controller.signal);
       } else {
         if (selectedCheckVoice === 'qwen' || (roleDialogue && selectedCheckVoice !== 'gemini' && selectedCheckVoice !== 'none' && !(activePause && activeProject?.directorLocalRoleFallback))) {
-          await checkQwenFreeRoute(controller.signal);
+          await checkRoute('qwen3tts');
         }
         if (selectedCheckVoice === 'gemini') {
           const { status } = await apiRequest<{ status: string }>('/api/audio/tts/status', { signal: controller.signal });
           if (status !== 'eligible') throw new Error(geminiVoiceStatusMessage(status));
         }
       }
-      message = (route === 'audio' ? 'LTX 2.5 Audio' : 'LTX 2.3') +
-        ' und aktuelles Freikontingent geprüft. Weitere Szenen werden einzeln geprüft. Medienerzeugung ausstehend.';
+      if (!latest) throw new Error('Das ZeroGPU-Restkontingent ist unbekannt.');
+      result = { checking: false, message: '', report: { models: [...models], ...latest } };
     } catch (error) {
-      message = error instanceof Error ? error.message : 'ZeroGPU-Status konnte nicht geprüft werden.';
+      result = { checking: false, message: error instanceof Error ? error.message : 'ZeroGPU-Status konnte nicht geprüft werden.' };
     }
     if (zeroGpuCheckRef.current !== controller) return;
     zeroGpuCheckRef.current = null;
-    setZeroGpuCheck({ checking: false, message });
+    setZeroGpuCheck(result);
   }
 
   // Keep the busy state truthful across Safari backgrounding and component
@@ -381,6 +446,15 @@ export function FilmDirectorView({
   recoveryProjectRef.current = activeProject;
   const historicalExportCurrent = !historicalExportIdentity || sameDirectorExportProject(historicalExportIdentity, activeProject);
   const activePause = pausedProduction?.projectId === activeProject?.id ? pausedProduction : null;
+  useEffect(() => {
+    resetZeroGpuCheck();
+  }, [idea, fullClipMode, sendClipReferences, sendAudioReferences, voiceMode, autoVoice, autoCloudCastConsent,
+    roleDialogue, localCast, activeProject?.id, activeProject?.version, activePause?.projectId, visible, directing]);
+  useEffect(() => {
+    const clearIfHidden = () => { if (document.hidden) resetZeroGpuCheck(); };
+    document.addEventListener('visibilitychange', clearIfHidden);
+    return () => document.removeEventListener('visibilitychange', clearIfHidden);
+  }, []);
   useGoalHandoff(goalHandoff, setIdea, !directing && !productionAbortControllerRef.current && !openProjectRequest);
   useImperativeHandle(workspaceFilmStartRef, () => startWorkspaceFilm);
   useEffect(() => {
@@ -475,9 +549,7 @@ export function FilmDirectorView({
     setSendClipReferences(false);
     setSendAudioReferences(false);
     setAllowOwnServerCpuMp4(false);
-    zeroGpuCheckRef.current?.abort();
-    zeroGpuCheckRef.current = null;
-    setZeroGpuCheck({ checking: false, message: '' });
+    resetZeroGpuCheck();
     setSelectedSeriesId(findDirectorSeries(project.id, continuitySeries));
     setPendingSeriesProjectId(project.id);
     const previousOptions = [form.previousClipReferences && 'Bildreferenzen', form.previousAudioReferences && 'Audio-/Lippenanimation', form.previousCpuMp4 && 'eigener CPU-MP4-Export'].filter(Boolean).join(', ');
@@ -2452,9 +2524,6 @@ export function FilmDirectorView({
           <label className="block space-y-1 text-xs text-slate-300">
             <span>Produktionsmodus</span>
             <select value={fullClipMode ? 'full' : 'storyboard'} disabled={directing || localCast} onChange={event => {
-              zeroGpuCheckRef.current?.abort();
-              zeroGpuCheckRef.current = null;
-              setZeroGpuCheck({ checking: false, message: '' });
               setFullClipMode(event.target.value === 'full');
             }} className="w-full min-h-[44px] bg-[#090B10] border border-white/[0.1] rounded-xl px-3 text-white">
               <option value="storyboard">Lokaler Bild-/Storyboard-Film (keine echte KI-Videogenerierung)</option>
@@ -2474,7 +2543,9 @@ export function FilmDirectorView({
               </label>
               <p className="text-[11px] text-slate-400">Erzähler- und gemischte Rollenaufnahmen werden nicht als Lippenbewegung einer Figur ausgegeben. Archivclips bleiben erhalten. Keine privaten Audio-/Bilddaten übermitteln; tatsächliche Lippensynchronisation ist nicht bestätigt.</p>
               <button type="button" onClick={handleZeroGpuCheck} disabled={directing || zeroGpuCheck.checking} className="min-h-[44px] rounded-lg border border-white/10 px-3 text-xs text-white disabled:opacity-40">ZeroGPU-Verfügbarkeit prüfen</button>
-              <p role="status" className="text-[11px] text-slate-300">{zeroGpuCheck.message}</p>
+              <div role="status" aria-atomic="true" className="text-sm text-slate-300">
+                {zeroGpuCheck.report ? <FilmQuotaSummary report={zeroGpuCheck.report} /> : zeroGpuCheck.message}
+              </div>
             </div>
           )}
           <label className="flex items-center gap-2 text-xs text-slate-300 min-h-[40px] cursor-pointer">

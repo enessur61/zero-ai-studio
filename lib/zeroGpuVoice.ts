@@ -20,7 +20,7 @@ const contract = {
 const MAX_WAV_BYTES = 2 * 1024 * 1024;
 const provider = 'Qwen3-TTS (Sprache)' as const;
 
-export function checkQwenAvailability(signal?: AbortSignal, fetcher: typeof fetch = fetch): Promise<void> {
+export function checkQwenAvailability(signal?: AbortSignal, fetcher: typeof fetch = zeroGpuServerFetcher('qwen3tts', fetch)): Promise<void> {
   return checkPublicZeroGpuContract(contract, provider, false, signal, fetcher);
 }
 export type QwenGermanVoice = 'Vivian' | 'Ryan';

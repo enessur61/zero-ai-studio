@@ -245,7 +245,7 @@ export async function checkServerZeroGpuQuota(
     throw new ZeroGpuProductionPausedError(provider + ': ' + (detail ? zeroGpuShortfallMessage(detail) : 'Konto oder Kontingent ist für eine garantiert kostenlose Ausführung nicht ausreichend. Kein Auftrag gestartet.'), 'quota', false);
   }
   if (snapshot.status !== 'available' || snapshot.reason !== 'available' || snapshot.accountType !== 'free' ||
-      snapshot.overquotaUsed !== null && snapshot.overquotaUsed > 0 ||
+      snapshot.overquotaUsed !== 0 ||
       snapshot.remainingGpuSeconds === null || snapshot.remainingGpuSeconds < required || snapshot.remainingGpuSeconds > ZERO_GPU_FREE_BASE_SECONDS) {
     throw new Error(provider + ': ZeroGPU-Restkontingent ist nicht verifizierbar. Kein Auftrag gestartet.');
   }
@@ -254,16 +254,23 @@ export async function checkServerZeroGpuQuota(
 
 /** An authenticated, read-only observation for early routing. The execution
  * adapter and server must still check again before uploading or submitting. */
-export async function checkEarlyZeroGpuQuota(model: ZeroGpuQuotaModel, signal?: AbortSignal, fetcher: typeof fetch = fetch): Promise<void> {
+export async function observeZeroGpuQuota(model: ZeroGpuQuotaModel, signal?: AbortSignal, fetcher: typeof fetch = fetch): Promise<number> {
   const deadline = AbortSignal.timeout(10_000);
   const active = signal ? AbortSignal.any([signal, deadline]) : deadline;
   try {
-    await checkServerZeroGpuQuota(model, 'ZeroGPU', active, fetcher);
+    const snapshot = await checkServerZeroGpuQuota(model, 'ZeroGPU', active, fetcher);
+    active.throwIfAborted();
+    if (snapshot.remainingGpuSeconds === null) throw new Error('Das ZeroGPU-Restkontingent ist unbekannt.');
+    return snapshot.remainingGpuSeconds;
   } catch (error) {
     signal?.throwIfAborted();
     if (deadline.aborted) throw new Error('Zeitlimit bei der Prüfung des kostenlosen ZeroGPU-Kontingents. Kein Auftrag gestartet.', { cause: error });
     throw error;
   }
+}
+
+export async function checkEarlyZeroGpuQuota(model: ZeroGpuQuotaModel, signal?: AbortSignal, fetcher: typeof fetch = fetch): Promise<void> {
+  await observeZeroGpuQuota(model, signal, fetcher);
 }
 
 /** Metadata-only readiness shared by video and voice; never spends GPU quota. */

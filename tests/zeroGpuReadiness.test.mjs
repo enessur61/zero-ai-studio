@@ -141,6 +141,40 @@ test('only known free quota, with sufficient remaining GPU-seconds and no overqu
     { HF_TOKEN: 'test-token', ZERO_GPU_FREE_USE_MODELS: 'ltx23' })).reason, 'unsupported_model');
 });
 
+test('an unreported overage cannot authorize speech, reference uploads or clip jobs', async () => {
+  const env = { HF_TOKEN: 'synthetic-token', ZERO_GPU_FREE_USE_MODELS: 'qwen3tts,ltx25audio' };
+  const audio = 'https://naicoi-ltx25-image-audio-to-video.hf.space/gradio_api';
+  for (const overquotaUsed of [null, undefined]) {
+    const calls = [];
+    const fetcher = async url => {
+      calls.push(String(url));
+      return Response.json(quotaPayload({ overquotaUsed }));
+    };
+    const observed = await checkZeroGpuQuota('qwen3tts', fetcher, env);
+    assert.equal(observed.status, 'unknown');
+    assert.equal(observed.reason, 'invalid_quota');
+    for (const [model, target] of [
+      ['qwen3tts', 'https://qwen-qwen3-tts.hf.space/gradio_api/call/generate_custom_voice'],
+      ['ltx25audio', audio + '/upload'],
+      ['ltx25audio', audio + '/call/ltx25_image_audio_to_video_generate'],
+    ]) {
+      await assert.rejects(proxyZeroGpuProviderRequest({
+        model, target, method: 'POST', bodyBase64: 'e30=',
+        contentType: target.endsWith('/upload') ? 'multipart/form-data; boundary=fixture' : 'application/json',
+      }, fetcher, env), error => error.status === 403 &&
+        error.preSubmissionRejection === (target.endsWith('/upload') ? undefined : 'unverified'));
+    }
+    assert.deepEqual(calls, Array(4).fill('https://huggingface.co/api/spaces/zero-gpu/quota'));
+  }
+});
+
+test('the client refuses an available balance without explicit zero overage, including an older server response', async () => {
+  for (const overquotaUsed of [null, undefined, 1]) {
+    await assert.rejects(checkEarlyZeroGpuQuota('ltx23', signal(), async () =>
+      Response.json(allowedQuota('ltx23', { overquotaUsed }))), /nicht verifizierbar/);
+  }
+});
+
 test('authenticated provider proxy binds quota and inference to the same server token', async () => {
   const requests = [];
   const fetcher = async (url, init) => {

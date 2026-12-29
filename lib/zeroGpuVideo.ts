@@ -17,7 +17,7 @@ export const ZERO_GPU_VIDEO_MODEL = 'LTX 2.3 Distilled';
 export interface ZeroGpuVideoInput { prompt: string; image?: Blob; seed?: number; model?: ZeroGpuModel; audio?: Blob; durationSec?: number; }
 
 /** Reads public metadata only. Clip generation and remaining quota are unverified. */
-export async function checkZeroGpuAvailability(model: ZeroGpuModel, signal?: AbortSignal, fetcher: typeof fetch = fetch): Promise<void> {
+export async function checkZeroGpuAvailability(model: ZeroGpuModel, signal?: AbortSignal, fetcher: typeof fetch = zeroGpuServerFetcher(model, fetch)): Promise<void> {
   return checkPublicZeroGpuContract(zeroGpuContract(model), providerLabels[model], model === 'ltx25audio', signal, fetcher);
 }
 

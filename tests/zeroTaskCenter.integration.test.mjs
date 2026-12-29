@@ -117,6 +117,145 @@ test('Task Center opens the paused episode and preserves edits when it is alread
   }
 });
 
+test('Director checks one shared ZeroGPU balance with metadata only and discards outdated checks', async () => {
+  const dom = new JSDOM('<!doctype html><div id="root"></div>', { url: 'http://localhost/', pretendToBeVisual: true });
+  dom.window.HTMLCanvasElement.prototype.getContext = () => null;
+  const { zeroGpuContract } = await import('../lib/zeroGpuContracts.ts');
+  const { ZERO_GPU_QUOTA_REQUIREMENTS } = await import('../lib/zeroGpuQuotaPolicy.ts');
+  const quotas = [];
+  const metadata = [];
+  const unexpected = [];
+  let pending;
+  let denied = false;
+  let finalBalance = 120;
+  const fetch = async (input, init) => {
+    const url = String(input);
+    if (url === '/api/continuity/series') return Response.json({ series: [] });
+    if (init?.credentials !== 'same-origin' || init.redirect !== 'error' || init.cache !== 'no-store') {
+      unexpected.push(url);
+      return new Response(null, { status: 501 });
+    }
+    if (url.startsWith('/api/zero-gpu/quota?model=') && init.method === 'GET' && !init.body) {
+      const model = url.split('=').at(-1);
+      quotas.push(model);
+      if (pending) {
+        pending.signal = init.signal;
+        await pending.promise;
+      }
+      return Response.json({
+        status: 'available', model, accountType: 'free', overquotaUsed: denied ? null : 0,
+        requiredGpuSeconds: ZERO_GPU_QUOTA_REQUIREMENTS[model], remainingGpuSeconds: model === 'qwen3tts' ? finalBalance : 250,
+        reason: 'available', resetAt: null,
+      });
+    }
+    if (url === '/api/zero-gpu/provider' && init.method === 'POST') {
+      const request = JSON.parse(init.body);
+      const { model, target } = request;
+      const contract = model === 'qwen3tts' ? {
+        space: 'Qwen/Qwen3-TTS', origin: 'https://qwen-qwen3-tts.hf.space',
+        endpoint: '/generate_custom_voice', parameters: ['text', 'language', 'speaker', 'instruct', 'model_size'],
+      } : zeroGpuContract(model);
+      metadata.push(request);
+      if (target === 'https://huggingface.co/api/spaces/' + contract.space + '/runtime') {
+        return Response.json({ stage: 'RUNNING', hardware: { current: 'zero-a10g', requested: 'zero-a10g' } });
+      }
+      if (target === contract.origin + '/gradio_api/info') {
+        return Response.json({ named_endpoints: {
+          [contract.endpoint]: { parameters: contract.parameters.map(parameter_name => ({ parameter_name })) },
+        } });
+      }
+    }
+    unexpected.push(url);
+    return new Response(null, { status: 501 });
+  };
+  const globals = { window: dom.window, document: dom.window.document, IS_REACT_ACT_ENVIRONMENT: true, fetch };
+  const original = Object.fromEntries(Object.keys(globals).map(key => [key, globalThis[key]]));
+  Object.assign(globalThis, globals);
+  const { createElement, act } = await import('react');
+  const { createRoot } = await import('react-dom/client');
+  const { FilmDirectorView } = await import('../components/FilmDirectorView.tsx');
+  const root = createRoot(document.getElementById('root'));
+  const render = initialIdea => act(async () => root.render(createElement(FilmDirectorView, {
+    projects: [], characters: [], initialIdea, onProjectCreated() {}, onProjectUpdated() {}, onOpenVideoStudio() {},
+  })));
+  const control = (label, selector) => [...document.querySelectorAll('label')]
+    .find(node => node.textContent.includes(label)).querySelector(selector);
+  const changeVoice = value => act(async () => {
+    const voice = control('Sprecherstimme', 'select');
+    voice.value = value;
+    voice.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
+  });
+  const check = () => act(async () => [...document.querySelectorAll('button')]
+    .find(item => item.textContent.includes('ZeroGPU-Verfügbarkeit prüfen')).click());
+  const report = () => document.querySelector('[aria-label="ZeroGPU-Kontingent"]')?.textContent ?? '';
+  try {
+    await render('Ein Gespräch in der U-Bahn.');
+    await changeVoice('qwen');
+    for (const label of ['Schnittbilder und Figurenreferenzen', 'Einzelne eindeutig sprechende Figuren']) {
+      await act(async () => control(label, 'input').click());
+    }
+    await check();
+    assert.deepEqual(unexpected, []);
+    assert.deepEqual(quotas, ['ltx25audio', 'qwen3tts']);
+    assert.match(report(), /120 GPU-Sekunden/);
+    assert.match(report(), /LTX 2.5 Audio.*92 s/);
+    assert.match(report(), /Qwen3-TTS.*60 s/);
+    assert.match(report(), /152 s/);
+    assert.match(report(), /über dem Rest/);
+    await render('Film mit Lip-Sync.\nSzene 1: ohne Lip-Sync.\nSzene 2: Dialog.');
+    assert.equal(report(), '');
+    await check();
+    assert.deepEqual(quotas.slice(2), ['ltx25audio', 'ltx23', 'qwen3tts']);
+    assert.match(report(), /227 s/);
+    assert.match(report(), /LTX 2.3.*75 s/);
+    // A concurrent job can reduce the shared balance while we check the
+    // voice contract. The first two snapshots no longer cover their floors.
+    finalBalance = 60;
+    await check();
+    assert.match(report(), /60 GPU-Sekunden/);
+    assert.match(report(), /Für LTX 2.5 Audio und LTX 2.3 reicht das Guthaben aktuell nicht/);
+    assert.doesNotMatch(report(), /Für .*Qwen3-TTS.*reicht das Guthaben aktuell nicht/);
+    await act(async () => {
+      Object.defineProperty(document, 'hidden', { value: true, configurable: true });
+      document.dispatchEvent(new dom.window.Event('visibilitychange'));
+    });
+    assert.equal(report(), '');
+    delete document.hidden;
+    finalBalance = 300;
+    await check();
+    assert.match(report(), /300 GPU-Sekunden/);
+    assert.doesNotMatch(report(), /über dem Rest|reicht das Guthaben aktuell nicht/);
+    await changeVoice('local');
+    assert.equal(report(), '');
+    pending = Promise.withResolvers();
+    await check();
+    assert.ok(pending.signal);
+    await changeVoice('qwen');
+    assert.equal(pending.signal.aborted, true);
+    const delayed = pending;
+    pending = undefined;
+    denied = true;
+    await check();
+    await act(async () => delayed.resolve());
+    assert.equal(report(), '');
+    assert.match(document.body.textContent, /Restkontingent ist nicht verifizierbar/);
+    assert.equal(quotas.length, 13);
+    assert.deepEqual(metadata.map(item => item.model), quotas.slice(0, 11).flatMap(name => [name, name]));
+    for (const request of metadata) {
+      assert.deepEqual(request, { model: request.model, target: request.target, method: 'GET', contentType: null, bodyBase64: null });
+    }
+    assert.deepEqual(unexpected, []);
+  } finally {
+    pending?.resolve();
+    await act(async () => root.unmount());
+    dom.window.close();
+    for (const [key, value] of Object.entries(original)) {
+      if (value === undefined) delete globalThis[key];
+      else globalThis[key] = value;
+    }
+  }
+});
+
 test('Task Center explicitly retrieves current delivery, transfers a WAV to the existing shelf and blocks late or revoked responses', async () => {
   const dom = new JSDOM('<div id="root"></div>', { url: 'http://localhost/', pretendToBeVisual: true });
   const globals = { window: dom.window, document: dom.window.document, IS_REACT_ACT_ENVIRONMENT: true };
