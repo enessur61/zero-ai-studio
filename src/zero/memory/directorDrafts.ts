@@ -44,6 +44,27 @@ export function isDirectorDraftInput(value: unknown): value is DirectorDraftInpu
       value.narration === 'local-cast' || value.narration === 'choose');
 }
 
+// A portable brief is not a storage operation. Never carry the owner, a
+// revision, archive media, provider consent or any job into another studio.
+const fileFormat = 'zero-director-draft-v1';
+export const MAX_DIRECTOR_FILE_BYTES = 192 * 1024;
+export function directorDraftFile(draft: DirectorDraftInput): Blob {
+  if (!isDirectorDraftInput(draft)) throw Error('Ungültiger Filmentwurf.');
+  const file = new Blob([JSON.stringify({format:fileFormat, draft}, null, 2)], {type:'application/json'});
+  if (file.size > MAX_DIRECTOR_FILE_BYTES) throw Error('Der Filmentwurf ist zu groß.');
+  return file;
+}
+
+export async function readDirectorDraftFile(file: Blob): Promise<DirectorDraftInput> {
+  if (!file.size || file.size > MAX_DIRECTOR_FILE_BYTES) throw Error('Ungültige Dateigröße.');
+  const bytes = await file.arrayBuffer();
+  if (bytes.byteLength !== file.size) throw Error('Unvollständige Datei.');
+  const value:unknown = JSON.parse(new TextDecoder('utf-8', {fatal:true}).decode(bytes));
+  if (!record(value) || !exact(value,['format','draft']) || value.format !== fileFormat ||
+      !isDirectorDraftInput(value.draft)) throw Error('Kein gültiger ZERO-Filmentwurf.');
+  return value.draft;
+}
+
 function version(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 && value < Number.MAX_SAFE_INTEGER;
 }

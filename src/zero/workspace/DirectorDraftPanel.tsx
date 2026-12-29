@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
 import { ChevronDown, Cloud, FileText, RefreshCw, Trash2 } from 'lucide-react';
 import { apiRequest, ApiRequestError } from '../../../lib/api.ts';
+import { triggerBrowserDownload } from '../../../lib/videoExport.ts';
 import {
   isDirectorDraftBook, isDirectorDraftInput, MAX_DIRECTOR_DRAFTS, sameDirectorDraft,
+  directorDraftFile, readDirectorDraftFile,
   type DirectorDraftInput, type DraftReply, type DraftOperation, type DirectorDraft,
 } from '../memory/directorDrafts.ts';
 
@@ -44,10 +46,12 @@ export function DirectorDraftPanel({current,disabled,invalidDuration,onOpen}:{
 }) {
   const [expanded,setExpanded] = useState(false);
   const [reply,setReply] = useState<DraftReply|null>(null);
-  const [busy,setBusy] = useState<'read'|'save'|'remove'|null>(null);
+  const [busy,setBusy] = useState<'read'|'save'|'remove'|'file'|null>(null);
   const [problem,setProblem] = useState('');
   const [message,setMessage] = useState('');
-  const [confirm,setConfirm] = useState<{entry:DirectorDraft;action:'open'|'remove'}|{action:'example'}|null>(null);
+  const [confirm,setConfirm] = useState<{entry:DirectorDraft;action:'open'|'remove'}|{action:'example'}|{action:'file';draft:DirectorDraftInput}|null>(null);
+  const picker = useRef<HTMLInputElement>(null);
+  const [fileMessage,setFileMessage] = useState('');
   const pending = useRef<AbortController|null>(null);
   const valid = isDirectorDraftInput(current) && !invalidDuration;
   const stored = valid && reply?.book.entries.some(entry=>sameDirectorDraft(entry.draft,current));
@@ -62,6 +66,7 @@ export function DirectorDraftPanel({current,disabled,invalidDuration,onOpen}:{
     pending.current = controller;
     setBusy(operation?.action ?? 'read');
     setConfirm(null);
+    setFileMessage('');
     setProblem('');
     setMessage('');
     const timeout = setTimeout(()=>controller.abort(), 20000);
@@ -88,6 +93,31 @@ export function DirectorDraftPanel({current,disabled,invalidDuration,onOpen}:{
         : 'Der Speicher ist gerade nicht bestätigt. Deine Eingabe bleibt hier. Aktualisiere die Liste.');
     } finally {
       clearTimeout(timeout);
+      if (pending.current === controller) { pending.current=null; setBusy(null); }
+    }
+  }
+
+  function downloadFile() {
+    if (disabled || !valid) return;
+    try {
+      triggerBrowserDownload(directorDraftFile(current),'ZERO-Entwurf-'+new Date().toISOString().slice(0,10)+'.json');
+      setFileMessage('Download angefordert. Prüfe die Datei in deinen Downloads.');
+    } catch { setFileMessage('Die Datei konnte nicht erstellt werden. Deine Eingabe bleibt erhalten.'); }
+  }
+
+  async function pickFile(file?:File) {
+    if (!file || pending.current || disabled || confirm) return;
+    const controller = new AbortController();
+    pending.current = controller;
+    setBusy('file');
+    setFileMessage('');
+    setMessage('');
+    try {
+      const draft = await readDirectorDraftFile(file);
+      if (pending.current === controller) setConfirm({action:'file',draft});
+    } catch {
+      if (pending.current === controller) setFileMessage('Bitte wähle eine gültige ZERO-Entwurfsdatei. Deine Eingabe bleibt erhalten.');
+    } finally {
       if (pending.current === controller) { pending.current=null; setBusy(null); }
     }
   }
@@ -124,6 +154,32 @@ export function DirectorDraftPanel({current,disabled,invalidDuration,onOpen}:{
           onClick={()=>void request()}><RefreshCw size={13} aria-hidden="true"/>Aktualisieren</button>
       </div>
       {problem && <p role="alert" className="text-sm text-amber-100">{problem}</p>}
+      <details className="rounded-lg border border-sky-300/15 px-2"
+        onToggle={event=>{if(!event.currentTarget.open && confirm?.action==='file')setConfirm(null);}}>
+        <summary className="min-h-[44px] cursor-pointer py-3 text-xs font-medium text-sky-100">Entwurf als Datei</summary>
+        <p className="pb-2 text-xs leading-relaxed text-slate-300">Sichere deine aktuelle Eingabe als unverschlüsselte JSON-Datei. Medien und KI-Freigaben bleiben außerhalb der Datei.</p>
+        {confirm?.action==='file' ? <div className="pb-2">
+          <p className="text-sm text-slate-100 [overflow-wrap:anywhere]">{confirm.draft.idea.slice(0,120)}{confirm.draft.idea.length>120?'…':''} · {confirm.draft.durationSec} s</p>
+          <p className="py-2 text-xs text-amber-100">Aktuelle Eingabe ersetzen? Die Liste bleibt unverändert. Externe Freigaben werden zurückgesetzt.</p>
+          <div className="flex flex-wrap gap-1">
+            <button type="button" className={actionStyle+' bg-slate-700 text-white'} disabled={blocked}
+              onClick={()=>open(confirm.draft)}>Eingabe ersetzen</button>
+            <button type="button" className={actionStyle+' text-slate-200'} onClick={()=>setConfirm(null)}>Abbrechen</button>
+          </div>
+        </div> : <div className="flex flex-wrap gap-1 pb-1">
+          <button type="button" className={actionStyle+' bg-slate-700 text-white'} disabled={!valid || disabled || !!confirm}
+            onClick={downloadFile}>Datei sichern</button>
+          <button type="button" className={actionStyle+' text-sky-200'} disabled={blocked || !!confirm}
+            onClick={()=>picker.current?.click()}>{busy==='file'?'Liest …':'Datei öffnen'}</button>
+          <input ref={picker} hidden type="file" accept=".json,application/json" aria-label="ZERO-Entwurfsdatei"
+            onChange={event=>{
+              const file=event.target.files?.[0];
+              event.target.value='';
+              void pickFile(file);
+            }}/>
+        </div>}
+        {fileMessage && <p className="pb-2 text-xs text-sky-100" role="status">{fileMessage}</p>}
+      </details>
       {reply && <>
         <p className="text-xs leading-relaxed text-slate-300">
           {reply.location==='test' && 'Eigene Entwürfe bleiben im privaten Teststudio. Sie werden noch nicht mit Neon synchronisiert. '}
@@ -144,7 +200,7 @@ export function DirectorDraftPanel({current,disabled,invalidDuration,onOpen}:{
               return <li className="min-w-0 py-2" key={entry.id}>
                 <p className="line-clamp-2 text-sm text-slate-100 [overflow-wrap:anywhere]">{title}</p>
                 <p className="truncate pt-1 text-xs text-slate-400">{dateFormat.format(new Date(entry.savedAt))} · {entry.draft.durationSec} s{entry.draft.genre && ' · '+entry.draft.genre}</p>
-                {confirm && confirm.action!=='example' && confirm.entry.id===entry.id ? <div className="space-y-1 pt-2">
+                {confirm && 'entry' in confirm && confirm.entry.id===entry.id ? <div className="space-y-1 pt-2">
                   <p className="text-xs text-amber-100">{confirm.action==='remove'
                     ? 'Diesen Entwurf dauerhaft entfernen? Die fertigen Projekte bleiben erhalten.'
                     : 'Aktuelle Eingabe durch den Entwurf ersetzen? Externe Freigaben werden zurückgesetzt.'}</p>

@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   changeDirectorDrafts, emptyDirectorDrafts, isDirectorDraftBook, isDirectorDraftInput,
+  directorDraftFile, readDirectorDraftFile, MAX_DIRECTOR_FILE_BYTES,
   parseDraftOperation, MAX_DIRECTOR_DRAFTS, safeDraftForm, type DirectorDraftInput,
 } from '../src/zero/memory/directorDrafts.ts';
 
@@ -11,6 +12,30 @@ const film: DirectorDraftInput = {
 };
 const now = '2026-12-29T19:11:27.000Z';
 const save = (revision: number, draft = film) => ({action: 'save' as const, revision, draft});
+
+test('portable files round-trip the exact Unicode brief with no jobs, credentials or write operation', async () => {
+  const file=directorDraftFile(film);
+  assert.equal(file.type,'application/json');
+  assert.deepEqual(await readDirectorDraftFile(file),film);
+  const {format}=JSON.parse(await file.text());
+  assert.deepEqual(JSON.parse(await file.text()),{format,draft:film});
+  const largest={...film,idea:'\u0001'.repeat(30000),genre:'Ü'.repeat(240)};
+  const big=directorDraftFile(largest);
+  assert.ok(big.size <= MAX_DIRECTOR_FILE_BYTES);
+  assert.deepEqual(await readDirectorDraftFile(big),largest);
+  for (const bad of [null,film,save(0),{format:'later',draft:film},{format,draft:film,revision:0},
+    {format,draft:{...film,owner:'admin:primary'}},{format,draft:{...film,autoCloudCastConsent:true}},
+    {format,draft:{...film,narration:'qwen'}},{format,draft:{...film,idea:'\ud800'}}]) {
+    await assert.rejects(readDirectorDraftFile(new Blob([JSON.stringify(bad)])));
+  }
+  assert.throws(()=>directorDraftFile({...film,owner:'other'} as DirectorDraftInput));
+  await assert.rejects(readDirectorDraftFile(new Blob([new Uint8Array([0xff])])),TypeError);
+  await assert.rejects(readDirectorDraftFile(new Blob([])));
+  let bytesRead=false;
+  const over={size:MAX_DIRECTOR_FILE_BYTES+1,arrayBuffer:async()=>{bytesRead=true;return new ArrayBuffer(0)}};
+  await assert.rejects(readDirectorDraftFile(over as Blob));
+  assert.equal(bytesRead,false);
+});
 
 test('manual film briefs preserve authored text, never authority or third-party calls', () => {
   assert.ok(isDirectorDraftInput(film));
