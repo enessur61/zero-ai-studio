@@ -13,6 +13,7 @@ export interface DraftStore {
   readonly location: DraftLocation;
   // An optional read-only example exported from the isolated developer shelf.
   readonly neonExample?: DirectorDraftInput;
+  readonly exampleVideoBytes?: number;
   read(owner: string): Promise<{
     book: DirectorDraftBook;
     // The store must atomically match the version read above, including the first write.
@@ -83,14 +84,18 @@ export function createDirectorDraftHandler(
       const {book,commit} = await store.read(principal.id);
       if (!isDirectorDraftBook(book)) throw new Error('Unreadable draft shelf');
       const neonExample = isDirectorDraftInput(store.neonExample) ? store.neonExample : undefined;
-      if (!operation) return res.json({location:store.location,book,neonExample});
+      const size = store.exampleVideoBytes;
+      const exampleVideoBytes = neonExample && typeof size==='number' && Number.isSafeInteger(size) &&
+        size>0 && size<20_000_000 ? size : undefined;
+      const details = { location:store.location,neonExample,exampleVideoBytes };
+      if (!operation) return res.json({...details,book});
       const result = changeDirectorDrafts(book,operation,new Date().toISOString());
       if (result.status === 'conflict') return conflict();
       if (result.status === 'full') return res.status(422).json({
         error:'Alle Plätze sind belegt. Entferne zuerst einen nicht mehr benötigten Entwurf.',
       });
       if (result.status === 'changed' && !await commit(result.book)) return conflict();
-      return res.json({location:store.location,book:result.book,neonExample});
+      return res.json({...details,book:result.book});
     } catch {
       return res.status(503).json({
         error:'Der Speicher antwortet nicht eindeutig. Deine Eingabe bleibt im Formular. Prüfe die Liste erneut.',

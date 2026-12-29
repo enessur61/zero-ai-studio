@@ -13,7 +13,25 @@ const dateFormat = new Intl.DateTimeFormat('de-DE',{day:'2-digit',month:'2-digit
 
 function confirmedReply(value:DraftReply):boolean {
   return !!value && typeof value.location === 'string' && Object.hasOwn(locationNames,value.location) &&
-    isDirectorDraftBook(value.book) && (value.neonExample === undefined || isDirectorDraftInput(value.neonExample));
+    isDirectorDraftBook(value.book) && (value.neonExample === undefined || isDirectorDraftInput(value.neonExample)) &&
+    (value.exampleVideoBytes === undefined || (Number.isSafeInteger(value.exampleVideoBytes) &&
+      value.exampleVideoBytes > 0 && value.exampleVideoBytes < 20_000_000 && !!value.neonExample));
+}
+
+function ExampleVideo({size}:{size:number}) {
+  const [watch,setWatch] = useState(false);
+  const mb = (size / 1_000_000).toLocaleString('de-DE',{minimumFractionDigits:1,maximumFractionDigits:1});
+  return <div className="space-y-2 border-t border-sky-300/10 pt-2">
+    <p className="text-xs leading-relaxed text-slate-300">Fertiges 3D-Storyboard mit synthetischen Stimmen und Untertiteln.</p>
+    <button type="button" aria-expanded={watch} className={actionStyle+' w-full bg-slate-700 text-white'}
+      onClick={()=>setWatch(!watch)}>{watch?'Film schließen':'Film ansehen · '+mb+' MB'}</button>
+    {watch && <>
+      <video src="/studio/example-spoken.mp4" controls playsInline preload="metadata"
+        aria-label="Gesprochener Beispielfilm" className="mx-auto max-h-[50svh] w-full rounded-xl bg-black"/>
+      <a href="/studio/example-spoken.mp4" download="ZERO-Beispielfilm.mp4"
+        className="flex min-h-[44px] items-center justify-center text-sm font-medium text-sky-200">MP4 laden · {mb} MB</a>
+    </>}
+  </div>;
 }
 
 // No polling or implicit writes. The user must see the actual storage location
@@ -108,7 +126,7 @@ export function DirectorDraftPanel({current,disabled,invalidDuration,onOpen}:{
       {problem && <p role="alert" className="text-sm text-amber-100">{problem}</p>}
       {reply && <>
         <p className="text-xs leading-relaxed text-slate-300">
-          {reply.location==='test' && 'Nur auf dem privaten Testdienst gespeichert. Neon ist hier noch nicht verbunden. '}
+          {reply.location==='test' && 'Eigene Entwürfe bleiben im privaten Teststudio. Sie werden noch nicht mit Neon synchronisiert. '}
           Gespeichert werden Idee, Genre, Dauer, Figur, Serie und die lokale Stimmauswahl. Keine Freigaben für externe KI.
         </p>
         <button type="button" className={actionStyle+' w-full bg-sky-300 text-slate-950'}
@@ -161,6 +179,7 @@ export function DirectorDraftPanel({current,disabled,invalidDuration,onOpen}:{
             </div>
           </> : <button type="button" disabled={blocked} className="min-h-[44px] text-sm font-medium text-sky-200 disabled:opacity-45"
             onClick={()=>{setMessage('');setConfirm({action:'example'});}}>Beispiel öffnen</button>}
+          {reply.exampleVideoBytes && !disabled && !confirm && <ExampleVideo size={reply.exampleVideoBytes}/>}
         </div>}
       </>}
     </div>}
