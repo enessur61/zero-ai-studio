@@ -19,14 +19,20 @@ export function assertExportPrerequisites(state: ExportPrerequisites, requireVoi
 
 /** No capture, recording, download or network call. Do not reject a browser
  * merely because isTypeSupported is absent/false: the renderer tries defaults. */
-export function assertBrowserExportPrerequisites(requireVoice: boolean): void {
+export function hasDataFrameEncoder(): boolean {
+  return typeof VideoEncoder === 'function' && typeof VideoEncoder.isConfigSupported === 'function' &&
+    typeof VideoFrame === 'function' && typeof WritableStream === 'function';
+}
+
+export function assertBrowserExportPrerequisites(requireVoice: boolean, silentDataFilm = false): void {
   const canvas = document.createElement('canvas');
   canvas.width = canvas.height = 2;
   try {
+    const direct = silentDataFilm && !requireVoice && hasDataFrameEncoder();
     assertExportPrerequisites({
       foreground: document.visibilityState !== 'hidden',
-      recorderAvailable: typeof MediaRecorder === 'function',
-      captureAvailable: typeof canvas.captureStream === 'function',
+      recorderAvailable: direct || typeof MediaRecorder === 'function',
+      captureAvailable: direct || typeof canvas.captureStream === 'function',
       canvas2dAvailable: Boolean(canvas.getContext('2d')),
       frameCallbackAvailable: typeof document.createElement('video').requestVideoFrameCallback === 'function',
       audioContextAvailable: typeof (window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext) === 'function',
@@ -39,8 +45,8 @@ export function assertBrowserExportPrerequisites(requireVoice: boolean): void {
 /** A verified existing MP4 needs a decoder, not a recorder or audio mixer.
  * Retain the original render failure so a recovery miss cannot authorize any
  * new media generation. The caller must enforce it before normal production. */
-export function checkDirectorRenderPrerequisites(requireVoice: boolean, mayRecoverCompleted: boolean): Error | undefined {
-  try { assertBrowserExportPrerequisites(requireVoice); }
+export function checkDirectorRenderPrerequisites(requireVoice: boolean, mayRecoverCompleted: boolean, silentDataFilm = false): Error | undefined {
+  try { assertBrowserExportPrerequisites(requireVoice, silentDataFilm); }
   catch (error) {
     const failure = error instanceof Error ? error : new Error('Lokaler Videoexport nicht verfügbar.');
     if (!mayRecoverCompleted || document.visibilityState === 'hidden') throw failure;

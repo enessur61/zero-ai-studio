@@ -13,7 +13,7 @@ import { confirmSourceAudio, sameAudioByteIdentity } from '../lib/sourceAudioPro
 import { directorResumeIntent, recoverDirectorExport, sameDirectorExportProject, type SourceClipProvenance, type SourceAudioProvenance, type AudioByteIdentity } from '../lib/directorExportResume.mjs';
 import { createLazyReadinessCheck } from '../src/zero/core/lazyReadiness.ts';
 import { prepareDirectorClipIdentity, locateDirectorCutIdentity, resolveDirectorPendingCut, unreferencedDirectorCutInputs, directorPerformanceContext, assertDirectorArchiveMiss, type DirectorReferenceOrigin } from '../src/zero/memory/clipPromptIdentity.ts';
-import { checkDirectorRenderPrerequisites } from '../src/zero/evolution/exportReadiness.ts';
+import { checkDirectorRenderPrerequisites, hasDataFrameEncoder } from '../src/zero/evolution/exportReadiness.ts';
 import { createRoleJobJournal } from '../src/zero/memory/roleJobJournal.ts';
 import { linkedRoleTakeMatches, matchesQwenRoleTake, resolveLinkedRoleTake } from '../src/zero/memory/roleTakeIdentity.ts';
 import { assertDirectorSceneLipSyncPlan, assertRequiredDirectorRoleClocks, describeDirectorSpeechShot, reviewNewDirectorVideoContracts, type RequiredVideoContract } from '../src/zero/compiler/lipSyncPlan.ts';
@@ -904,8 +904,17 @@ export function FilmDirectorView({
     const reuseArchivedClips = Boolean(resumeProjectId) && !strictClipRun;
     // A normal resume may decode an existing MP4 even if new rendering is blocked.
     const mayRecoverCompleted = Boolean(resumeProjectId && !localFinish && !switchVoice && (strictClipRun || savedMode === 'storyboard'));
+    // Only the locally authored, silent data path may use WebCodecs in
+    // browsers without captureStream / MediaRecorder. The compositor must
+    // independently match the actual scenes before encoding any frames.
+    const dataFilmSource = !strictClipRun && !useVoice && !localFinish && !switchVoice && !sendAudioReferences &&
+      !sendClipReferences && !allowOwnServerCpuMp4 && !autoCloudCastConsent &&
+      (resumeProjectId ? resumeProject?.directorInput?.offlineOnly && !resumeProject.directorInput.generateImages :
+        silentDataFilm && offlineOnly && !generateImages)
+      ? (resumeProjectId ? resumeProject?.directorInput?.idea : idea) : undefined;
+    const dataFrames = Boolean(dataFilmSource && isDataFilmIdea(dataFilmSource));
     let renderPrerequisiteError: Error | undefined;
-    try { renderPrerequisiteError = checkDirectorRenderPrerequisites(useVoice, mayRecoverCompleted); }
+    try { renderPrerequisiteError = checkDirectorRenderPrerequisites(useVoice, mayRecoverCompleted, dataFrames); }
     catch (error) { setError(error instanceof Error ? error.message : 'Lokaler Videoexport nicht verfügbar.'); return; }
     setDirecting(true);
     const abortController = new AbortController();
@@ -2107,6 +2116,7 @@ export function FilmDirectorView({
           const renderIntents = strictClipRun ? projectLipSyncIntents(project) : [];
           return renderTimelineVideo({
           scenes: project.scenes,
+          dataFilmSource: dataFrames ? dataFilmSource : undefined,
           narratorGenre: project.genre,
           aspectRatio: productionExportAspect(project.productionSpecification),
           requestedResolution: productionExportResolution(project.productionSpecification),
@@ -2433,7 +2443,7 @@ export function FilmDirectorView({
             <h2 className="font-semibold">Stuttgart nach Berlin · 20 Sekunden</h2>
           </div>
           <p className="text-sm leading-relaxed text-slate-300">Der Browser animiert eine Route und ein Diagramm. Der Testfilm ist stumm und braucht keinen KI-Dienst.</p>
-          {typeof MediaRecorder !== 'function' && !exampleReady && !exampleProblem &&
+          {typeof MediaRecorder !== 'function' && !hasDataFrameEncoder() && !exampleReady && !exampleProblem &&
             <p className="text-sm text-amber-100">Hier fehlt die Aufnahmefunktion. Öffne den Link in Safari oder sieh dir das fertige Beispiel an.</p>}
           {exampleStarted && directing ? (
             <div role="status" className="space-y-2 text-sm text-emerald-100">

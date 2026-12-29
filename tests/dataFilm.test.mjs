@@ -6,6 +6,68 @@ import { buildOfflineFilmDraft, resolveFilmDirectorDraft } from '../server/offli
 import { drawProceduralScene } from '../lib/proceduralMotion.ts';
 import { resolveProductionSpecification } from '../lib/productionSpecification.ts';
 import { applyFilmStyle, detectFilmStyleIntent } from '../lib/filmStyleIntent.ts';
+import { isExactSilentDataFilm, writeGraphicFrames } from '../src/zero/studio/dataFilmFrames.ts';
+import { createVideoFramePlan, VIDEO_EXPORT_FPS } from '../lib/videoFramePlan.ts';
+
+test('only an exact authored silent graphic sequence may bypass the real-time recorder', () => {
+  const { scenes } = buildOfflineFilmDraft({ idea: DATA_FILM_EXAMPLE, genre: 'Dokumentarfilm', targetDurationSec: 20 });
+  const film = { scenes, dataFilmSource: DATA_FILM_EXAMPLE, aspectRatio: '9:16', requireMp4: true, includeSceneVoiceovers: false };
+  assert.equal(isExactSilentDataFilm(film), true);
+  for (const change of [
+    { scenes: [...scenes].reverse() }, { dataFilmSource: undefined }, { dataFilmSource: 'Ein Film' },
+    { dataFilmSource: DATA_FILM_EXAMPLE.replace('Januar=12', 'Januar=13') },
+    { dataFilmSource: DATA_FILM_EXAMPLE + '\nErzähler: Beispiel.' }, { aspectRatio: '16:9' },
+    { includeSceneVoiceovers: true }, { includeSceneVoiceovers: undefined }, { requireSceneVoiceovers: true },
+    { requireFullSceneClips: true }, { requireSceneStills: true }, { requireMp4: false }, { audioUrl: 'blob:music' },
+    { audioProvenanceProjectId: 'original' }, { reviewedClipBytes: new Map() }, { requiredMixedActorLipSync: true },
+  ]) assert.equal(isExactSilentDataFilm({ ...film, ...change }), false, Object.keys(change)[0]);
+  for (const key of ['videoUrl','imageUrl','imagePrompt','soundCue','audioDataUrl','subtitleText','narrationText',
+    'dialogueText','voiceover','speechTurns','characterIds','cameraMovement']) {
+    assert.equal(isExactSilentDataFilm({ ...film, scenes: [{ ...scenes[0], [key]: 'changed' }, scenes[1]] }), false, key);
+  }
+});
+
+test('data frames use a continuous 24 fps clock, including slow paints, with only one outstanding write', async () => {
+  const plan = createVideoFramePlan([10, 10], VIDEO_EXPORT_FPS);
+  let writing = false;
+  const frames = [];
+  const keys = [];
+  const controller = new AbortController();
+  await writeGraphicFrames({ plan, signal: controller.signal, paint(i, frame) {
+    assert.equal(writing, false);
+    frames.push([i, frame]);
+  } }, async (time, duration, key) => {
+    assert.equal(writing, false);
+    writing = true;
+    await new Promise(resolve => setImmediate(resolve));
+    if (key) keys.push(time);
+    assert.equal(time, (frames.length - 1) / 24);
+    assert.equal(duration, 1 / 24);
+    writing = false;
+  });
+  assert.equal(frames.length, 480);
+  assert.deepEqual(frames[239], [0, 239]);
+  assert.deepEqual(frames[240], [1, 0]);
+  assert.deepEqual(frames.at(-1), [1, 239]);
+  assert.deepEqual(keys, [0, 10]);
+});
+
+test('a stopped, incomplete or invalid data export cannot advance to more frames', async () => {
+  const run = async (count, fail) => {
+    const controller = new AbortController();
+    let paints = 0;
+    const work = writeGraphicFrames({ plan: [{ frameCount: count }], signal: controller.signal,
+      paint: () => { paints++; } }, async () => {
+      if (fail) throw Error('encoder stopped');
+      controller.abort();
+    });
+    await assert.rejects(work, /aborted|encoder stopped|Bildplan/);
+    return paints;
+  };
+  assert.equal(await run(480, false), 1);
+  assert.equal(await run(480, true), 1);
+  for (const count of [NaN, -1, 0, 2.5, 1200 * 24 + 1]) assert.equal(await run(count, false), 0);
+});
 
 function canvas() {
   const calls=[],stack=[];

@@ -305,6 +305,20 @@ function browserFixture(t: import('node:test').TestContext) {
   t.after(() => keys.forEach((key, i) => previous[i] ? Object.defineProperty(globalThis, key, previous[i]!) : Reflect.deleteProperty(globalThis, key)));
   return { canvas, document, window };
 }
+test('only silent data films can use the local WebCodecs path without MediaRecorder', t => {
+  const browser = browserFixture(t);
+  for (const [key, value] of [['VideoEncoder',class {static isConfigSupported() {}}],['VideoFrame',class {}]] as const) {
+    const previous = Object.getOwnPropertyDescriptor(globalThis,key);
+    Object.defineProperty(globalThis,key,{configurable:true,value});
+    t.after(() => { if(previous) Object.defineProperty(globalThis,key,previous); else Reflect.deleteProperty(globalThis,key); });
+  }
+  assert.equal(checkDirectorRenderPrerequisites(false,false,true), undefined);
+  assert.throws(() => checkDirectorRenderPrerequisites(false,false,false), /Videoexport/);
+  assert.throws(() => checkDirectorRenderPrerequisites(true,false,true), /Videoexport/);
+  assert.ok(checkDirectorRenderPrerequisites(true,true,true) instanceof Error);
+  browser.document.visibilityState = 'hidden';
+  assert.throws(() => checkDirectorRenderPrerequisites(false,true,true), /Vordergrund/);
+});
 test('decoder-only strict resume can recover the exact saved MP4 without requiring an encoder or audio mixer', async t => {
   const browser = browserFixture(t);
   const settings = { strictClipRun:true, localFinish:false, voice:'qwen', localRoleFallback:false,

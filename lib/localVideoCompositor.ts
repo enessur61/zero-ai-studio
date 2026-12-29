@@ -8,6 +8,8 @@ import { compileVisualEffects, drawVisualEffects, type VisualEffectPlan } from '
 import { connectSceneSoundGain, isSceneAmbience, renderSceneSoundBed, planSceneSound, resolveSceneSounds, SCENE_SOUND_SAMPLE_RATE, type SceneSound, type SceneSoundCue } from './sceneSound.ts';
 import { cinematicCamera, hasActorDialogue, mouthAtFrame, speechMouthFrames, smoothSpeechMouthFrames, sceneTransitionAlphas } from './cinematicMotion.ts';
 import { planSceneEdit } from './filmStyleIntent.ts';
+import { hasDataFrameEncoder } from '../src/zero/evolution/exportReadiness.ts';
+import { encodeGraphicFrames, isExactSilentDataFilm } from '../src/zero/studio/dataFilmFrames.ts';
 import { sceneSpeechText, castSpeechSignature, CAST_VOICE_MODEL } from './sceneSpeech.ts';
 import { castCaptionWindows } from './castCaptionWindows.mjs';
 import { castFrameVoice, type CastPlaybackClock } from './castTimeline.mjs';
@@ -53,6 +55,8 @@ import { createSourceAudioReview, readProductionAudio, sameAudioByteIdentity } f
 
 export interface VideoRenderOptions {
   scenes: FilmScene[];
+  /** Original authored data instructions, only passed by the silent local Director. */
+  dataFilmSource?: string;
   aspectRatio: '16:9' | '9:16';
   requestedResolution?: '720p' | '1080p';
   burnSubtitles: boolean;
@@ -493,6 +497,73 @@ export async function renderTimelineVideo(
   canvas.height = height;
   const ctx = canvas.getContext('2d');
   if (!ctx) { removeLifecycleListeners(); stopAudioKeepAlive(); releaseCanvas(); throw new Error('Canvas 2D Kontext nicht verfügbar.'); }
+
+  if (options.dataFilmSource && hasDataFrameEncoder() && isExactSilentDataFilm({ ...options, scenes: renderScenes })) {
+    // The local data route has no wall-clock audio or media to follow. Use
+    // exact frame timestamps while retaining the same shot painter and cuts.
+    let useRecorder = false;
+    const watchdog = setTimeout(() => abortLifecycle(new Error('Zeitlimit des lokalen Datenfilm-Exports erreicht.')),
+      MAX_VIDEO_DURATION_SEC * 1000 + 120_000);
+    try {
+      const edits = renderScenes.map((scene, i) => planSceneEdit(renderScenes[i - 1], scene, framePlan[i].frameCount, fps));
+      const draw = (scene: FilmScene, progress: number, alpha: number) => drawCoverFrame(
+        sceneLayer, ctx, null, width, height, progress, scene.cameraMovement, scene.title, '', alpha,
+        scene.index, scene.location, scene.timeOfDay, scene.videoPrompt, scene.durationSec, undefined, scene.videoPrompt,
+      );
+      const { videoBitsPerSecond } = createVideoRecordingBitrates(renderDuration, isAppleMobileBrowser, false, MAX_RECORDED_BYTES);
+      const blob = await encodeGraphicFrames(canvas, videoBitsPerSecond, {
+        plan: framePlan,
+        signal: renderSignal,
+        progress: onProgress,
+        paint: (index, frame) => {
+          const scene = renderScenes[index];
+          const { transitionFrames, introFadeFrames } = edits[index];
+          const progress = frame / Math.max(1, framePlan[index].frameCount - 1);
+          ctx.fillStyle = '#090B10';
+          ctx.fillRect(0, 0, width, height);
+          if (index && frame < transitionFrames) {
+            const blend = sceneTransitionAlphas((frame + 1) / transitionFrames, scene.videoPrompt);
+            draw(renderScenes[index - 1], 1, blend.previous);
+            draw(scene, progress, blend.current);
+          } else {
+            draw(scene, progress, frame < introFadeFrames ? (frame + 1) / introFadeFrames : 1);
+          }
+        },
+      });
+      throwIfAborted();
+      if (blob) {
+        onProgress?.(98, 'Prüfe Bildzahl und MP4-Zeitachse');
+        const tracks = await inspectMp4Tracks(blob, renderSignal);
+        const timeline = await inspectMp4Timeline(blob, renderSignal);
+        assertMp4TimelineMatches(timeline, renderDuration, false);
+        if (!tracks.hasVideoTrack || !tracks.hasVideoSamples || tracks.hasAudioTrack || timeline.audio ||
+            !['avc1', 'avc3'].includes(timeline.video.codec ?? '') || timeline.video.sampleCount !== totalFrames ||
+            Math.abs(timeline.video.durationSec - renderDuration) > 1 / fps) {
+          throw Error('Bildzahl oder Spuren des Datenfilms stimmen nicht mit dem Schnittplan überein.');
+        }
+        const decoded = await verifyBrowserVideoDecode(blob, renderDuration, renderSignal, {
+          videoPresentationStartSec: timeline.video.presentationStartSec,
+          videoPresentationEndSec: timeline.video.presentationEndSec,
+        });
+        try {
+          throwIfAborted();
+          if (decoded.width !== width || decoded.height !== height) throw Error('Die Auflösung des Datenfilms stimmt nicht mit dem Schnittplan überein.');
+          onProgress?.(100, 'Datenfilm im Browser decodiert und geprüft');
+          throwIfAborted();
+          return {
+            videoUrl: decoded.videoUrl, mimeType: 'video/mp4', blob, durationSec: renderDuration, sizeBytes: blob.size,
+            hasAudioTrack: false, audioTrackMetadataVerified: true, videoDecodeVerified: true, audioPlaybackVerified: false,
+            browserAudioTrackDetected: decoded.audioTrackDetected, mediaWarnings, fullSceneClipsUsed: false,
+            mp4Recovery: { width, height, allowRecorderLeadIn: false, useVideoPresentationEnd: true },
+          };
+        } catch (error) { URL.revokeObjectURL(decoded.videoUrl); throw error; }
+      }
+      useRecorder = true; // H.264 configuration unavailable before any frame was submitted.
+    } finally {
+      clearTimeout(watchdog);
+      if (!useRecorder) { removeLifecycleListeners(); stopAudioKeepAlive(); releaseCanvas(); }
+    }
+  }
 
   if (typeof MediaRecorder === 'undefined' || typeof canvas.captureStream !== 'function') {
     removeLifecycleListeners();

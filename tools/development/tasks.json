@@ -145,6 +145,7 @@
         "lib/videoFramePlan.ts",
         "tests/videoFramePlan.test.ts",
         "lib/localVideoCompositor.ts",
+        "src/zero/studio/dataFilmFrames.ts",
         "lib/montageWebm.ts",
         "tests/montageWebm.test.ts",
         "lib/cinematicMotion.ts",
