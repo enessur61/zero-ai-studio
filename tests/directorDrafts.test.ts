@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  changeDirectorDrafts, emptyDirectorDrafts, isDirectorDraftBook, isDirectorDraftInput,
+  changeDirectorDrafts, emptyDirectorDrafts, isDirectorDraftBook, isDirectorDraftInput, isExampleContinuation,
   directorDraftFile, readDirectorDraftFile, MAX_DIRECTOR_FILE_BYTES,
   parseDraftOperation, MAX_DIRECTOR_DRAFTS, safeDraftForm, type DirectorDraftInput,
 } from '../src/zero/memory/directorDrafts.ts';
@@ -12,6 +12,20 @@ const film: DirectorDraftInput = {
 };
 const now = '2026-12-29T19:11:27.000Z';
 const save = (revision: number, draft = film) => ({action: 'save' as const, revision, draft});
+
+test('a private sequel is local-only, cannot inject a media URL and fits below 20 MB', () => {
+  const draft={...film,seriesId:'',characterId:''};
+  const sample={draft,videoBytes:14_649_223};
+  assert.ok(isExampleContinuation(sample));
+  assert.ok(isExampleContinuation({...sample,videoBytes:19_999_999}));
+  for (const n of [0,-1,1.5,NaN,Infinity,'240',20_000_000]) {
+    assert.equal(isExampleContinuation({...sample,videoBytes:n}),false);
+  }
+  for (const change of [{characterId:'other'},{seriesId:'other'},{narration:'choose'},{sendAudioReferences:true}]) {
+    assert.equal(isExampleContinuation({...sample,draft:{...draft,...change}}),false);
+  }
+  assert.equal(isExampleContinuation({...sample,url:'https://example.invalid/clip'}),false);
+});
 
 test('portable files round-trip the exact Unicode brief with no jobs, credentials or write operation', async () => {
   const file=directorDraftFile(film);

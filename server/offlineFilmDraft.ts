@@ -227,7 +227,11 @@ export function buildOfflineFilmDraft(input: OfflineFilmDraftInput): OfflineFilm
         : `${action ? action + '. ' : ''}${beat.action}. ${beat.camera}. Renderstil: Figur 2D.`,
     };
   });
-  const title = narrativeIdea.split(/[.!?]/)[0].slice(0, 72) || 'ZERO Offline Film';
+  const opening = narrativeIdea.split(/[.!?]/)[0].trim();
+  const titleStart = opening.slice(0,71).replace(/[\uD800-\uDBFF]$/u,'');
+  const title = opening.length > 72
+    ? (titleStart.replace(/\s+\S*$/u,'').trimEnd() || titleStart) + '…'
+    : opening || 'ZERO Offline Film';
   const previous = input.previousEpisode;
   const recap = previous ? `Anschluss an „${previous.title}“: ${previous.ending}\n\n` : '';
   return {

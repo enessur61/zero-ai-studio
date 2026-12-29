@@ -3,7 +3,7 @@ import { ChevronDown, Cloud, FileText, RefreshCw, Trash2 } from 'lucide-react';
 import { apiRequest, ApiRequestError } from '../../../lib/api.ts';
 import { triggerBrowserDownload } from '../../../lib/videoExport.ts';
 import {
-  isDirectorDraftBook, isDirectorDraftInput, MAX_DIRECTOR_DRAFTS, sameDirectorDraft,
+  isDirectorDraftBook, isDirectorDraftInput, isExampleContinuation, MAX_DIRECTOR_DRAFTS, sameDirectorDraft,
   directorDraftFile, readDirectorDraftFile,
   type DirectorDraftInput, type DraftReply, type DraftOperation, type DirectorDraft,
 } from '../memory/directorDrafts.ts';
@@ -17,20 +17,22 @@ function confirmedReply(value:DraftReply):boolean {
   return !!value && typeof value.location === 'string' && Object.hasOwn(locationNames,value.location) &&
     isDirectorDraftBook(value.book) && (value.neonExample === undefined || isDirectorDraftInput(value.neonExample)) &&
     (value.exampleVideoBytes === undefined || (Number.isSafeInteger(value.exampleVideoBytes) &&
-      value.exampleVideoBytes > 0 && value.exampleVideoBytes < 20_000_000 && !!value.neonExample));
+      value.exampleVideoBytes > 0 && value.exampleVideoBytes < 20_000_000 && !!value.neonExample)) &&
+    (value.continuation===undefined || (value.location==='test' && !!value.exampleVideoBytes && isExampleContinuation(value.continuation)));
 }
 
-function ExampleVideo({size}:{size:number}) {
+function ExampleVideo({size,second}:{size:number;second:boolean}) {
   const [watch,setWatch] = useState(false);
+  const src = second ? '/studio/der-zweite-ruf.mp4' : '/studio/example-spoken.mp4';
   const mb = (size / 1_000_000).toLocaleString('de-DE',{minimumFractionDigits:1,maximumFractionDigits:1});
   return <div className="space-y-2 border-t border-sky-300/10 pt-2">
     <p className="text-xs leading-relaxed text-slate-300">Fertiges 3D-Storyboard mit synthetischen Stimmen und Untertiteln.</p>
     <button type="button" aria-expanded={watch} className={actionStyle+' w-full bg-slate-700 text-white'}
       onClick={()=>setWatch(!watch)}>{watch?'Film schließen':'Film ansehen · '+mb+' MB'}</button>
     {watch && <>
-      <video src="/studio/example-spoken.mp4" controls playsInline preload="metadata"
-        aria-label="Gesprochener Beispielfilm" className="mx-auto max-h-[50svh] w-full rounded-xl bg-black"/>
-      <a href="/studio/example-spoken.mp4" download="ZERO-Beispielfilm.mp4"
+      <video src={src} controls playsInline preload="metadata"
+        aria-label={second ? 'Der zweite Ruf' : 'Gesprochener Beispielfilm'} className="mx-auto max-h-[50svh] w-full rounded-xl bg-black"/>
+      <a href={src} download={second ? 'ZERO-Der-zweite-Ruf.mp4' : 'ZERO-Im-alten-Funkhaus.mp4'}
         className="flex min-h-[44px] items-center justify-center text-sm font-medium text-sky-200">MP4 laden · {mb} MB</a>
     </>}
   </div>;
@@ -46,6 +48,10 @@ export function DirectorDraftPanel({current,disabled,invalidDuration,onOpen}:{
 }) {
   const [expanded,setExpanded] = useState(false);
   const [reply,setReply] = useState<DraftReply|null>(null);
+  const [part,setPart] = useState<1|2>(1);
+  const sequel = part===2 ? reply?.continuation : undefined;
+  const example = sequel?.draft ?? reply?.neonExample;
+  const videoBytes = sequel?.videoBytes ?? reply?.exampleVideoBytes;
   const [busy,setBusy] = useState<'read'|'save'|'remove'|'file'|null>(null);
   const [problem,setProblem] = useState('');
   const [message,setMessage] = useState('');
@@ -82,6 +88,7 @@ export function DirectorDraftPanel({current,disabled,invalidDuration,onOpen}:{
           (operation?.action === 'save' && !response.book.entries.some(e=>sameDirectorDraft(e.draft,operation.draft))) ||
           (operation?.action === 'remove' && response.book.entries.some(e=>e.id===operation.id))) throw Error('unconfirmed');
       setReply(response);
+      if (!response.continuation) setPart(1);
       if (operation?.action==='save') setMessage('Entwurf gespeichert.');
       if (operation?.action==='remove') setMessage('Entwurf entfernt. Deine Projekte bleiben erhalten.');
     } catch (error) {
@@ -126,7 +133,7 @@ export function DirectorDraftPanel({current,disabled,invalidDuration,onOpen}:{
     if (blocked) return;
     setExpanded(!expanded);
     setConfirm(null);
-    if (!expanded) { setReply(null); void request(); }
+    if (!expanded) { setReply(null); setPart(1); void request(); }
   }
 
   function open(draft:DirectorDraftInput) {
@@ -223,19 +230,31 @@ export function DirectorDraftPanel({current,disabled,invalidDuration,onOpen}:{
               </li>;
             })}
           </ul>}
-        {reply.neonExample && <div className="border-t border-sky-300/10 pt-2">
-          <p className="text-xs font-medium text-sky-200">Beispiel · Kopie aus Neon · {reply.neonExample.durationSec} s</p>
-          <p className="pt-1 text-sm leading-snug text-slate-200 [overflow-wrap:anywhere]">{reply.neonExample.idea.split('\n')[0].slice(0,120)}</p>
+        {example && <div className="border-t border-sky-300/10 pt-2">
+          {reply.continuation && <>
+            <p className="pb-2 text-sm font-medium text-white">Das Licht am Kai</p>
+            <div role="group" aria-label="Beispielfolge" className="mb-3 grid grid-cols-2 gap-1 rounded-xl bg-slate-950/60 p-1">
+              {([1,2] as const).map(n=><button type="button" key={n} disabled={blocked||!!confirm}
+                aria-pressed={part===n} onClick={()=>setPart(n)}
+                className={actionStyle+(part===n?' bg-sky-200 text-slate-950':' text-slate-200')}>Folge {n}</button>)}
+            </div>
+            <p className="pb-1 font-medium text-white">{sequel?'Der zweite Ruf':'Im alten Funkhaus'}</p>
+          </>}
+          <p className="text-xs font-medium text-sky-200">{sequel?'Fortsetzung · Lokale Vorlage':'Beispiel · Kopie aus Neon'} · {example.durationSec} s</p>
+          <p className="pt-1 text-sm leading-snug text-slate-200 [overflow-wrap:anywhere]">{example.idea.split('\n')[0].slice(0,120)}</p>
+          {sequel && <p className="mt-2 text-xs leading-relaxed text-slate-300">Für eine eigene Fortsetzung kannst du unter „Serien &amp; Kontinuität“ einen fertigen Film als Pilotfilm wählen.</p>}
           {confirm?.action==='example' ? <>
-            <p className="mt-2 text-xs text-amber-100">Eingabe durch das Beispiel ersetzen? Externe Freigaben werden zurückgesetzt.</p>
+            <p className="mt-2 text-xs text-amber-100">Eingabe durch das Beispiel ersetzen? Externe Freigaben werden zurückgesetzt. {sequel && current.seriesId ? 'Du kannst die aktive Serie behalten.' : 'Die Serienauswahl wird geleert.'}</p>
             <div className="flex flex-wrap gap-1">
               <button type="button" className={actionStyle+' bg-slate-700 text-white'} disabled={blocked}
-                onClick={()=>reply.neonExample && open(reply.neonExample)}>Eingabe ersetzen</button>
+                onClick={()=>open(example)}>{sequel && current.seriesId ? 'Ersetzen und Serie abwählen' : 'Eingabe ersetzen'}</button>
+              {sequel && current.seriesId && <button type="button" className={actionStyle+' bg-sky-900 text-white'} disabled={blocked}
+                onClick={()=>open({...example,seriesId:current.seriesId})}>Ersetzen und aktive Serie behalten</button>}
               <button type="button" className={actionStyle+' text-slate-200'} onClick={()=>setConfirm(null)}>Abbrechen</button>
             </div>
           </> : <button type="button" disabled={blocked} className="min-h-[44px] text-sm font-medium text-sky-200 disabled:opacity-45"
             onClick={()=>{setMessage('');setConfirm({action:'example'});}}>Beispiel öffnen</button>}
-          {reply.exampleVideoBytes && !disabled && !confirm && <ExampleVideo size={reply.exampleVideoBytes}/>}
+          {videoBytes && !disabled && !confirm && <ExampleVideo key={part} size={videoBytes} second={!!sequel}/>}
         </div>}
       </>}
     </div>}

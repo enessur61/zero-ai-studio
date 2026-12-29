@@ -4,7 +4,8 @@ import { getZeroPrincipal } from './projectIdentity.ts';
 import { isSameOriginRequest } from './zeroCostGuard.ts';
 import { PersistentStateConflictError } from './persistenceErrors.ts';
 import {
-  changeDirectorDrafts, emptyDirectorDrafts, isDirectorDraftBook, isDirectorDraftInput, parseDraftOperation,
+  changeDirectorDrafts, emptyDirectorDrafts, isDirectorDraftBook, isDirectorDraftInput, isExampleContinuation, parseDraftOperation,
+  type ExampleContinuation,
   type DirectorDraftBook, type DirectorDraftInput, type DraftLocation,
 } from '../src/zero/memory/directorDrafts.ts';
 import type { ZeroDatabase } from './store.ts';
@@ -14,6 +15,7 @@ export interface DraftStore {
   // An optional read-only example exported from the isolated developer shelf.
   readonly neonExample?: DirectorDraftInput;
   readonly exampleVideoBytes?: number;
+  readonly continuation?: ExampleContinuation;
   read(owner: string): Promise<{
     book: DirectorDraftBook;
     // The store must atomically match the version read above, including the first write.
@@ -87,7 +89,9 @@ export function createDirectorDraftHandler(
       const size = store.exampleVideoBytes;
       const exampleVideoBytes = neonExample && typeof size==='number' && Number.isSafeInteger(size) &&
         size>0 && size<20_000_000 ? size : undefined;
-      const details = { location:store.location,neonExample,exampleVideoBytes };
+      const continuation = store.location==='test' && exampleVideoBytes && isExampleContinuation(store.continuation)
+        ? store.continuation : undefined;
+      const details = { location:store.location,neonExample,exampleVideoBytes,continuation };
       if (!operation) return res.json({...details,book});
       const result = changeDirectorDrafts(book,operation,new Date().toISOString());
       if (result.status === 'conflict') return conflict();

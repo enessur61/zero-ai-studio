@@ -14,11 +14,13 @@ export type DraftOperation =
   | { action:'save'; revision:number; draft:DirectorDraftInput }
   | { action:'remove'; revision:number; id:number };
 export type DraftLocation = 'neon' | 'studio' | 'test';
+export type ExampleContinuation = {draft:DirectorDraftInput; videoBytes:number};
 export type DraftReply = {
   location: DraftLocation;
   book: DirectorDraftBook;
   neonExample?: DirectorDraftInput;
   exampleVideoBytes?: number;
+  continuation?: ExampleContinuation;
 };
 
 export function emptyDirectorDrafts(): DirectorDraftBook { return {revision:0, entries:[]}; }
@@ -42,6 +44,16 @@ export function isDirectorDraftInput(value: unknown): value is DirectorDraftInpu
     text(value.characterId,128) && text(value.seriesId,128) &&
     (value.narration === 'none' || value.narration === 'local' ||
       value.narration === 'local-cast' || value.narration === 'choose');
+}
+
+// Only the two fixed preview routes serve media. A template cannot supply
+// a URL, a saved episode link, an asset reference or a provider selection.
+export function isExampleContinuation(value:unknown):value is ExampleContinuation {
+  return record(value) && exact(value,['draft','videoBytes']) &&
+    isDirectorDraftInput(value.draft) && value.draft.narration==='local-cast' &&
+    !value.draft.seriesId && !value.draft.characterId &&
+    typeof value.videoBytes==='number' && Number.isSafeInteger(value.videoBytes) &&
+    value.videoBytes>0 && value.videoBytes<20_000_000;
 }
 
 // A portable brief is not a storage operation. Never carry the owner, a

@@ -79,6 +79,15 @@ assert.match(workspaceSeries.scenes.map(scene => scene.subtitleText).join(' '), 
 assert.doesNotMatch(workspaceSeries.scenes.map(scene => sceneSpeechText(scene)).join(' '), /Serie:|Staffel 1|Produziere|80 Sekunden/);
 assert.doesNotMatch(workspaceSeries.title, /Serie:|Staffel 1|Produziere/);
 
+{
+  const opening='Im alten Funkhaus am Hafen betrachtet Mara nachts die leere Tafel der Schiffsabfahrten.';
+  const testTitle=(idea:string)=>buildOfflineFilmDraft({idea,genre:'Drama',targetDurationSec:80}).title;
+  assert.equal(testTitle(opening),'Im alten Funkhaus am Hafen betrachtet Mara nachts die leere Tafel der…');
+  const long=testTitle('a'.repeat(70)+'🗼 keine kurze Eröffnung.');
+  assert.equal(long,'a'.repeat(70)+'…');
+  assert.equal(testTitle('Abfahrt am Hafen.'),'Abfahrt am Hafen');
+}
+
 const authoredSeries = buildOfflineFilmDraft({
   idea: 'Unter dem Meer\nS2E4\nErzähler: Staffel 1 war der Name auf der Tür.\nIben öffnet das Fenster.',
   genre: 'Drama', targetDurationSec: 20,
