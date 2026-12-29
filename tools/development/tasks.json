@@ -179,6 +179,8 @@
         "lib/narrativeScene3d.ts",
         "lib/stageLocation.ts",
         "lib/stageLandscape.ts",
+        "src/zero/studio/signalRoom.ts",
+        "src/zero/studio/dialogueCamera.ts",
         "tests/narrativeScene3d.test.ts",
         "lib/spatialStage.mjs",
         "lib/spatialStage.d.mts",

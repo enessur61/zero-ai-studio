@@ -1,4 +1,4 @@
-import { authoredTimeOfDay, exteriorForLocation } from '../lib/stageLocation.ts';
+import { authoredTimeOfDay, exteriorForLocation, signalRoomForLocation } from '../lib/stageLocation.ts';
 import { isProductionControlLine, resolveAuthoredSceneTimings, assertAuthoredFilmPlan } from '../lib/authoredScenePlan.ts';
 import { isDataFilmIdea, parseDataFilmIdea, graphicCue } from '../lib/dataFilm.mjs';
 import { directorSceneCount, splitDirectorShotTiming } from './filmDirectorProduction.ts';
@@ -42,6 +42,11 @@ const STORY_BEATS = [
 const neutralLocation = 'Atmosphärischer, filmischer Schauplatz';
 function inferLocation(text: string): string {
   const value = text.toLowerCase();
+  switch (signalRoomForLocation(value)) {
+    case 'departures': return 'Abfahrtshalle';
+    case 'radio': return 'Funkraum';
+    case 'harbor-window': return 'Fenster zum Hafen';
+  }
   if (/berlin|u-bahn|metro/.test(value)) return 'Berlin – U-Bahn-Station';
   if (/bahnhof/.test(value)) return /reg(?:e|n)/.test(value) ? 'Regnerischer Bahnhof' : 'Bahnhof';
   if (/\b(?:wohnzimmer|wohnung|küche|zimmer|hütte|apartment)\b/iu.test(value)) return 'Wohnung';

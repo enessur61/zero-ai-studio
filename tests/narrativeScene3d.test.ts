@@ -1,5 +1,6 @@
-import { stageCharacterLook } from '../lib/ensembleStage.mjs';
-import { exteriorForLocation } from '../lib/stageLocation.ts';
+import { compileEnsemble, ensembleAt, stageCharacterLook } from '../lib/ensembleStage.mjs';
+import { authoredTimeOfDay, exteriorForLocation, signalRoomForLocation } from '../lib/stageLocation.ts';
+import { dialogueCamera, dialogueShots, dialogueShotAt } from '../src/zero/studio/dialogueCamera.ts';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { buildOfflineFilmDraft } from '../server/offlineFilmDraft.ts';
@@ -7,6 +8,83 @@ import { drawProceduralScene } from '../lib/proceduralMotion.ts';
 import { drawNarrativeScene3d, narrativeCamera3d, narrativeDoorRig3d, projectNarrativePoint, usesNarrativeScene3d } from '../lib/narrativeScene3d.ts';
 
 const draft = buildOfflineFilmDraft({ idea: 'PROJECT ZERO – DIE NACHRICHT', genre: 'Mystery', targetDurationSec: 80 });
+
+test('action selects interiors and daylight independently of speech or outside references', () => {
+  const idea=[
+    'In der Schalterhalle wartet Aya nachts.', 'Erzähler: Morgen gehen wir in den Wald.',
+    'Im alten Tonstudio spielt sie das Band ab.', 'Erzähler: Unser Schiff hat abgelegt.',
+    'Am Fenster der Hafenstation steht Ben.', 'Erzähler: Auf dem Berg liegt Schnee.',
+    'Am nächsten Morgen treffen sie sich auf dem Steg.', 'Erzähler: Die Nacht ist vorbei.',
+  ].join('\n');
+  const film=buildOfflineFilmDraft({idea,genre:'Drama',targetDurationSec:80});
+  assert.deepEqual(film.scenes.map(s=>[s.location,s.timeOfDay]),[
+    ['Abfahrtshalle','Nacht'],['Funkraum','Nacht'],['Fenster zum Hafen','Nacht'],['Hafen am Wasser','Früher Morgen'],
+  ]);
+  assert.equal(signalRoomForLocation('Im Funkhaus am Hafen leuchtet die Anzeige der Schiffsabfahrten.'),'departures');
+  assert.equal(signalRoomForLocation('Im engen Funkraum knackt ein Regler.'),'radio');
+  assert.equal(signalRoomForLocation('Vor dem Funkhaus am Hafen stehen beide.'),undefined);
+  assert.equal(signalRoomForLocation('Wir sind nicht im Funkraum.'),undefined);
+  assert.equal(exteriorForLocation('Im Funkraum am Hafen'),undefined);
+  assert.equal(exteriorForLocation('Vor dem Funkhaus am Hafen'),'harbor');
+  assert.equal(authoredTimeOfDay('Am Morgen treffen sie sich.'),'Früher Morgen');
+  assert.equal(authoredTimeOfDay('Der erste Sonnenstrahl scheint durch das Glas.'),'Früher Morgen');
+  assert.equal(authoredTimeOfDay('Morgen wird er sprechen.'),undefined);
+});
+
+test('verified two-person coverage follows the sample clock and avoids one-frame wide shots', () => {
+  const ids=['a','b'];
+  const clock={sampleRate:48000,totalSamples:240000,spans:[
+    {speakerId:'narrator',startSample:0,endSample:48000},
+    {speakerId:'a',startSample:50000,endSample:144000},
+    {speakerId:'b',startSample:148800,endSample:240000},
+  ]};
+  const shots=dialogueShots(clock,ids,5);
+  assert.deepEqual(shots,[{actorId:'a',start:25,end:75},{actorId:'b',start:75,end:120}]);
+  assert.equal(dialogueShotAt(shots,24),undefined);
+  assert.equal(dialogueShotAt(shots,74)?.actorId,'a');
+  assert.deepEqual(dialogueShotAt(shots,75),{actorId:'b',progress:0});
+  assert.equal(dialogueShotAt(shots,119)?.progress,1);
+  assert.equal(dialogueShotAt(shots,120),undefined);
+  assert.deepEqual(dialogueShots({...clock,turnIndices:[0,1,2]},ids,5),[]);
+  assert.deepEqual(dialogueShots(clock,['a','a'],5),[]);
+  assert.deepEqual(dialogueShots(clock,['b','c'],5),[]);
+  assert.deepEqual(dialogueShots(clock,ids,4),[]);
+  const brief=[...clock.spans];
+  brief[1]={...brief[1],endSample:80000};
+  assert.deepEqual(dialogueShots({...clock,spans:brief},ids,5),[]);
+  const withNarrator=[...clock.spans];
+  withNarrator.splice(2,0,{speakerId:'narrator',startSample:144000,endSample:148800});
+  assert.equal(dialogueShotAt(dialogueShots({...clock,spans:withNarrator},ids,5),73),undefined);
+});
+
+test('interior geometry is seekable, respects explicit staging and keeps the selected face in frame',()=>{
+  const ids=['a','b'];
+  const prompt='Sie spricht. Renderstil: Raum 3D. Ensemble: dialog.';
+  const actors=ensembleAt(compileEnsemble(prompt,ids,'speak'),.52,20);
+  for(const [width,height] of [[360,640],[640,360]]){
+    const geometry=(location:string, actorId='', extra='')=>{
+      const c=recorder();
+      const shot=actorId?{speakerId:actorId,amplitude:0,shot:{actorId,progress:.45}}:undefined;
+      assert.ok(drawNarrativeScene3d(c.ctx,width,height,.52,prompt+extra,20,location,'',0,undefined,ids,shot,'Nacht'));
+      assert.equal(c.depth(),0);
+      return c.coordinates;
+    };
+    const sets=['Abfahrtshalle','Funkraum','Fenster zum Hafen','Hafen','Flur'];
+    assert.equal(new Set(sets.map(set=>JSON.stringify(geometry(set)))).size,sets.length);
+    assert.deepEqual(geometry('Funkraum','a'),geometry('Funkraum','a'));
+    assert.notDeepEqual(geometry('Funkraum','a'),geometry('Funkraum','b'));
+    for(const cue of [' Kameraperspektive: total.',' Ohne Schnitt.',' Kameraregie: Orbit.']){
+      assert.deepEqual(geometry('Funkraum','a',cue),geometry('Funkraum','',cue));
+    }
+    for(const actor of actors)for(const progress of [0,.5,1]){
+      const shot=dialogueCamera(actors,{actorId:actor.id,progress})!;
+      const camera=narrativeCamera3d(width,height,shot.eye,shot.target);
+      const face=projectNarrativePoint(camera,[actor.x,1.67,actor.z])!;
+      assert.ok(face.x/width>.25 && face.x/width<.75 && face.y/height>.14 && face.y/height<.6);
+      assert.equal(face.x<width/2,actor.id===ids[0]);
+    }
+  }
+});
 function recorder() {
   let depth = 0;
   const coordinates: number[][] = [], messages: string[] = [];

@@ -1,4 +1,6 @@
-import { exteriorForLocation } from './stageLocation.ts';
+import { exteriorForLocation, signalRoomForLocation } from './stageLocation.ts';
+import { paintSignalRoom } from '../src/zero/studio/signalRoom.ts';
+import { dialogueCamera } from '../src/zero/studio/dialogueCamera.ts';
 import { paintLandscape } from './stageLandscape.ts';
 import { compileEnsemble, ensembleAt, ensembleCamera, stageCharacterLook, ensembleListener, ensembleHandTarget, ensembleExpression, type EnsembleVoice } from './ensembleStage.mjs';
 import { actorBodyAt, solveMotionLimb, actorPhonemeAt, groundContactMode, solveGroundedLimb } from './actorMotionTrack.mjs';
@@ -127,9 +129,13 @@ export function drawNarrativeScene3d(ctx:CanvasRenderingContext2D,width:number,h
   const spatial=compileSpatialStage(context),jointRig=usesJointRig(context);
   // The door, interior sets and any explicit light rig retain precedence.
   const exterior = action === 'door' || spatial.set ? undefined : exteriorForLocation(location);
+  const station = action === 'door' || spatial.set ? undefined : signalRoomForLocation(location);
   const shore = exterior === 'harbor' || exterior === 'coast';
   const night = /nacht|night|mondlicht/iu.test(timeOfDay);
-  const lighting=stageLighting(resolveLightCue(context),p,duration) ?? (exterior ? {
+  const lighting=stageLighting(resolveLightCue(context),p,duration) ?? (station ? {
+    direction:unit([-.88,.64,-.77]), ambient:.55, key:.58,
+    tint:(station==='radio' ? [1.18,1.03,.86] : station==='harbor-window' ? [.9,.98,1.12] : [1.08,1.05,.99]) as RGB,
+  } : exterior ? {
     direction: unit([.68,.7,-.85]), ambient: night ? .5 : .64, key: .54,
     tint: (night ? [.87, .96, 1.13] : [1.12,1.04,.94]) as RGB,
   } : undefined);
@@ -160,9 +166,35 @@ export function drawNarrativeScene3d(ctx:CanvasRenderingContext2D,width:number,h
       groupCamera.target[1] += .15*near;
     }
   }
-  const camera=narrativeCamera3d(width,height,groupCamera.eye,groupCamera.target);
+  if (station && ensemble?.mode==='dialog' && !spatial.framing && !/Kameraregie:/iu.test(context)) {
+    groupCamera.eye[0] += station==='radio' ? .34 : station==='harbor-window' ? -.49 : .12;
+    groupCamera.target[1] += .24;
+    if(station==='radio')groupCamera.eye[2] += .24;
+  }
+  const dialogue=ensemble?.mode==='dialog' && ensembleVoice?.shot && !spatial.framing &&
+    !/Kameraregie:|Kameraperspektive:|Kamerapfad:|Totale|durchgehende Einstellung|ohne (?:Kamerawechsel|Schnitt)|Plansequenz/iu.test(context)
+    ? dialogueCamera(placements,ensembleVoice.shot) : undefined;
+  const lens=dialogue ?? groupCamera;
+  const camera=narrativeCamera3d(width,height,lens.eye,lens.target);
   const room:Face[]=[],props:Face[]=[],actor:Face[]=[];
-  if (exterior) {
+  if (station) {
+    if (station==='harbor-window') {
+      box(props,[0,.78,2.1],[12,.082,.39],rgb(133,89,61));
+      for (const x of [-2.7,-1.23,1.23,2.7]) box(props,[x,.4,2.2],[.095,.8,.2],metal);
+    } else {
+      const radio=station==='radio';
+      for(const x of [-1.75,1.75]) {
+        box(props,[x,1.76,1.99],[.165,3.52,.245],radio?rgb(119,74,45):metal);
+        for(const y of [.5,2.96])box(props,[x,y,1.97],[.21,.087,.29],rgb(166,127,83));
+      }
+      box(props,[0,.59,1.58],[3.32,1.18,.71],radio?rgb(89,52,35):rgb(28,66,79));
+      box(props,[0,1.16,1.58],[3.55,.088,.85],metal);
+      if(radio){
+        box(props,[0,1.36,1.66],[3.19,.325,.45],rgb(36,38,44));
+        for(let i=0;i<17;i++)box(props,[-1.42+i*.18,1.37,1.4],[.078,.102,.105],i%4?metal:rgb(254,142,54));
+      }
+    }
+  } else if (exterior) {
     if (shore) {
       for (let i=0; i<17; i++) {
         const a = 1.65-i*.42, b=a-.407;
@@ -324,7 +356,8 @@ export function drawNarrativeScene3d(ctx:CanvasRenderingContext2D,width:number,h
   }
   ctx.save();
   try{
-    if (exterior) paintLandscape(ctx,width,height,exterior,timeOfDay,t,point=>projectNarrativePoint(camera,point));
+    if (station) paintSignalRoom(ctx,width,height,station,timeOfDay,t,point=>projectNarrativePoint(camera,point));
+    else if (exterior) paintLandscape(ctx,width,height,exterior,timeOfDay,t,point=>projectNarrativePoint(camera,point));
     else { ctx.fillStyle='#192537';ctx.fillRect(0,0,width,height); }
     paint(ctx,camera,room,true,lighting);
     for(const point of placements.length?placements:[{x,z}]){const shadow=projectNarrativePoint(camera,[point.x,0.015,point.z]);if(shadow){ctx.fillStyle='rgba(0,0,0,.32)';ctx.beginPath();ctx.ellipse(shadow.x,shadow.y,width*0.105,width*0.031,0,0,Math.PI*2);ctx.fill();}}
