@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { verifyBrowserVideoDecode } from '../lib/browserVideoDecode.ts';
+import { mayReopenLocalVideo, verifyBrowserVideoDecode } from '../lib/browserVideoDecode.ts';
 type Mode = 'success'|'decoder-error'|'seek-timeout'|'missing-last-frame'|'audio-only-decode-failure'|'canplay-timeout'|'play-timeout'|'late-play'|'play-error'|'late-frame'|'duplicate-frame'|'late-seeked'|'late-post-success-events'|'last-frame-before-play-resolves'|'first-seek-timeout'|'load-throws';
 class FakeLifecycleDocument extends EventTarget { visibilityState = 'visible'; }
 class FakeLifecycleWindow extends EventTarget {}
@@ -69,6 +69,40 @@ function fixture(mode:Mode='success',audioTracks?:{length:number},lifecycle?:{do
   }),get created(){return created;}};
 }
 const blob=new Blob([new Uint8Array([0,0,0,8,102,116,121,112])],{type:'video/mp4'});
+{
+  const local = { src:'blob:example', readyState:0, error:{code:4,message:''} };
+  assert.equal(mayReopenLocalVideo(local as HTMLVideoElement,local.src),true);
+  for (const change of [{src:'blob:different'}, {readyState:1}, {error:null}, {error:{code:3,message:''}}, {error:{code:4,message:'unsupported'}}]) {
+    assert.equal(mayReopenLocalVideo({...local,...change} as HTMLVideoElement,local.src),false);
+  }
+  const external = {...local,src:'https://example.invalid/media.mp4'};
+  assert.equal(mayReopenLocalVideo(external as HTMLVideoElement,external.src),false);
+}
+for(const persistent of [false,true]) {
+  const f=fixture();
+  const original=f.video.load.bind(f.video);
+  let attempts=0;
+  f.video.load=()=>{
+    f.video.error=null;
+    if (!f.video.src) return original();
+    assert.equal(f.video.src,'blob:decode-1');
+    attempts++;
+    if (attempts === 1 || persistent) {
+      queueMicrotask(()=>{f.video.error={code:4,message:''} as MediaError; f.video.dispatchEvent(new Event('error'));});
+    } else original();
+  };
+  if(persistent){
+    await assert.rejects(f.run(blob),/MediaError-Code 4/);
+    assert.deepEqual(f.revoked,['blob:decode-1']);
+    assert.equal(f.video.callbackId,0);
+  } else {
+    const result=await f.run(blob);
+    assert.deepEqual(result.checkedTimesSec,[0.05,600,1199.95]);
+    assert.equal(f.revoked.length,0);
+    assert.equal(f.created,blob);
+  }
+  assert.equal(attempts,2);
+}
 {
   // WebKit can deliver a queued frame from immediately before each seek.
   const f=fixture();

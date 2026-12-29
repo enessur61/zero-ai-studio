@@ -47,6 +47,7 @@ import { shareOrDownloadVideo } from '../lib/videoExport.ts';
 import { SubtitleDownloadButton } from './SubtitleDownloadButton.tsx';
 import { ObjectUrlLease } from '../lib/objectUrlLease.ts';
 import { releaseVideoPreview, retainVideoPreview } from '../lib/videoPreviewLease.ts';
+import { mayReopenLocalVideo } from '../lib/browserVideoDecode.ts';
 import { shouldReleaseVideoAfterHandoff, canStartVideoProduction, clearVideoProductionController, isVideoShareAbort, isVideoShareLeaseActive, subscribeVideoShareLease, VideoShareOperationGate } from '../lib/videoShareLifecycle.ts';
 import { renderTimelineVideo, restoreTimelineVideo, decodeAudioFromUrl, inspectVideoVoiceDuration, type VideoRenderResult } from '../lib/localVideoCompositor.ts';
 import { narratorWorkIdentity } from '../lib/filmVoicePreparation.ts';
@@ -304,6 +305,7 @@ export function FilmDirectorView({
   const [productionExportMessage, setProductionExportMessage] = useState('');
   const [downloadFallbackAvailable, setDownloadFallbackAvailable] = useState(false);
   const productionPreviewRef = useRef<HTMLVideoElement | null>(null);
+  const [unavailablePreview, setUnavailablePreview] = useState('');
   const productionVideoUrlLeaseRef = useRef(new ObjectUrlLease());
 
   const productionAbortControllerRef = useRef<AbortController | null>(null);
@@ -2881,12 +2883,34 @@ export function FilmDirectorView({
                 ref={productionPreviewRef}
                 src={productionVideo.videoUrl}
                 poster={exampleReady ? '/studio/stuttgart-berlin.jpg' : undefined}
+                onLoadedData={event => {
+                  if (event.currentTarget === productionPreviewRef.current) setUnavailablePreview('');
+                }}
+                onError={event => {
+                  const player = event.currentTarget;
+                  if (player !== productionPreviewRef.current || player.getAttribute('src') !== productionVideo.videoUrl) return;
+                  if (!player.dataset.reopened && mayReopenLocalVideo(player, productionVideo.videoUrl)) {
+                    player.dataset.reopened = '1';
+                    player.load();
+                    return;
+                  }
+                  setUnavailablePreview(productionVideo.videoUrl);
+                }}
                 controls
                 playsInline
                 className={landscapeVideo ? 'mx-auto aspect-video w-full max-w-[920px] rounded-xl bg-black' :
                   exampleReady ? 'mx-auto aspect-[9/16] w-[min(28.125svh,292.5px)] max-w-full rounded-xl bg-black' :
                   'mx-auto aspect-[9/16] max-h-[520px] w-auto max-w-full rounded-xl bg-black'}
               />
+              {unavailablePreview === productionVideo.videoUrl && (
+                <div role="status" className="space-y-1 rounded-xl border border-amber-400/20 p-3 text-sm text-amber-100">
+                  <p>Der Browser konnte die Vorschau nicht laden. Die geprüfte Datei kannst du weiterhin speichern.</p>
+                  <button type="button" className="min-h-[44px] underline" onClick={() => {
+                    const player = productionPreviewRef.current;
+                    if (player && player.getAttribute('src') === productionVideo.videoUrl) player.load();
+                  }}>Vorschau erneut laden</button>
+                </div>
+              )}
               {productionVideo.subtitleSrt && (
                 <SubtitleDownloadButton key={productionVideo.videoUrl} srt={productionVideo.subtitleSrt} projectTitle={activeProject?.title || 'ZERO Film'} />
               )}

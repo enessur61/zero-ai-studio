@@ -28,6 +28,44 @@ function mediaError(video: HTMLVideoElement): Error {
   const error = video.error;
   return new Error('Safari konnte das MP4 nicht decodieren: ' + (error?.message || (error?.code ? 'MediaError-Code ' + error.code : 'unbekannter MediaError')));
 }
+/** WebKit sometimes rejects a local URL before reading its first byte, even
+ * when that exact Blob just played. Only this empty, source-level code 4
+ * permits a bounded reopen. A decode failure or a different URL never does. */
+export function mayReopenLocalVideo(video: HTMLVideoElement, url: string): boolean {
+  return url.startsWith('blob:') && video.src === url && video.readyState === 0 &&
+    video.error?.code === 4 && !video.error.message;
+}
+
+async function openLocalVideo(video: HTMLVideoElement, url: string, timeoutMs: number, signal: AbortSignal) {
+  // Both attempts share the same deadline. Cancel the sibling readiness
+  // listener before reopening, and retain the same URL and all frame checks.
+  const deadline = performance.now() + timeoutMs;
+  for (let attempt = 0; ; attempt++) {
+    if (signal.aborted) throw abortReason(signal);
+    const gate = new AbortController();
+    const abort = () => gate.abort(abortReason(signal));
+    signal.addEventListener('abort', abort, { once: true });
+    try {
+      video.src = url;
+      video.load();
+      const remaining = Math.max(0, deadline - performance.now());
+      await Promise.all([
+        waitForMediaCondition(video, () => video.readyState >= 1, 'loadedmetadata', remaining, gate.signal),
+        waitForMediaCondition(video, () => video.readyState >= 3, 'canplay', remaining, gate.signal),
+      ]);
+      return;
+    } catch (error) {
+      if (signal.aborted) throw abortReason(signal);
+      if (attempt || performance.now() >= deadline || !mayReopenLocalVideo(video, url)) throw error;
+    } finally {
+      signal.removeEventListener('abort', abort);
+      gate.abort();
+    }
+    if (signal.aborted) throw abortReason(signal);
+    video.removeAttribute('src');
+    video.load();
+  }
+}
 /** Fail closed if Safari backgrounds or hides the page while validation is pending. */
 function createLifecycleSignal(externalSignal: AbortSignal | undefined, lifecycle: BrowserVideoDecodeLifecycle | undefined): { signal: AbortSignal; dispose: () => void } {
   const controller = new AbortController();
@@ -193,28 +231,7 @@ export async function verifyBrowserVideoDecode(blob: Blob, expectedDurationSec: 
       video.ownerDocument.body.appendChild(video);
       attachedProbe = true;
     }
-    // Metadata and canplay are independent gates. If either fails, abort its
-    // sibling immediately so no orphaned timer/listener survives URL teardown.
-    const mediaGate = new AbortController();
-    const abortMediaGate = () => mediaGate.abort(abortReason(signal));
-    signal.addEventListener('abort', abortMediaGate, { once: true });
-    try {
-      if (signal.aborted) throw abortReason(signal);
-      // Check the readiness states after attaching the source. A synchronous
-      // load failure cannot leave readiness promises waiting on a detached video.
-      video.src = videoUrl;
-      video.load();
-      const metadataReady = waitForMediaCondition(video, () => video!.readyState >= 1, 'loadedmetadata', timeoutMs, mediaGate.signal);
-      const canPlayReady = waitForMediaCondition(video, () => video!.readyState >= 3, 'canplay', timeoutMs, mediaGate.signal);
-      try { await Promise.all([metadataReady, canPlayReady]); }
-      catch (error) {
-        if (!mediaGate.signal.aborted) mediaGate.abort(error instanceof Error ? error : new Error('Safari-Metadatenprüfung fehlgeschlagen.'));
-        throw error;
-      }
-    } finally {
-      signal.removeEventListener('abort', abortMediaGate);
-      if (!mediaGate.signal.aborted) mediaGate.abort(new DOMException('Safari-Medienbereitschaft abgeschlossen.', 'AbortError'));
-    }
+    await openLocalVideo(video, videoUrl, timeoutMs, signal);
     if (signal.aborted) throw abortReason(signal);
     if (!Number.isFinite(video.duration) || video.duration <= 0) throw new Error('Safari meldet keine endliche MP4-Metadaten-Dauer.');
     if (!video.videoWidth || !video.videoHeight) throw new Error('Safari meldet ungültige oder fehlende MP4-Videodimensionen.');
