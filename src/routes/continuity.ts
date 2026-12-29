@@ -1,8 +1,9 @@
 import { nextProjectUpdatedAt } from '../../lib/projectRevision.ts';
+import { directorPilotReference } from '../../lib/directorProjectForm.ts';
 import { sanitizeProjectAssets, sanitizeProjectScenes, sanitizeProjectSnapshots } from '../../server/safeProjectAssetUrl.ts';
 import { getZeroPrincipal } from '../../server/projectIdentity.ts';
 import { ownedCharacters } from '../../lib/characterOwnership.ts';
-import { ownsSeries, ownsSeriesProjectLinks } from '../../server/continuityOwnership.ts';
+import { activeSeriesForProject, ownsSeries, ownsSeriesProjectLinks } from '../../server/continuityOwnership.ts';
 import { Router } from 'express';
 import { randomUUID } from 'node:crypto';
 import { asyncRoute } from '../../server/asyncRoute.ts';
@@ -32,7 +33,45 @@ export function createContinuityRouter(store:Store) {
  const router=Router();
  router.get('/health',asyncRoute(async(_req,res)=>res.json({ok:true,engine:'continuity',storage:'zero_app_state.jsonb'})));
  router.get('/series',asyncRoute(async(_req,res)=>{const principal=getZeroPrincipal(res.locals);if(!principal)return res.status(401).json({error:"Anmeldung erforderlich."});const db=await store.loadDb();res.json({series:ensure(db).series.filter(x=>ownsSeries(x,db.projects,principal.id,db.continuity?.series??[]))});}));
- router.post('/series',asyncRoute(async(req,res)=>{const principal=getZeroPrincipal(res.locals);if(!principal)return res.status(401).json({error:"Anmeldung erforderlich."});const db=await store.loadDb();const c=ensure(db);const now=new Date().toISOString();const item={id:randomUUID(),ownerId:principal.id,title:required(req.body?.title,'Titel',240),logline:text(req.body?.logline,3000),genre:text(req.body?.genre,120),bible:text(req.body?.bible,20000),projectIds:Array.isArray(req.body?.projectIds)?(req.body.projectIds as unknown[]).filter((x):x is string=>typeof x==='string').slice(0,100):[],createdAt:now,updatedAt:now};if(!ownsSeriesProjectLinks(item.projectIds,db.projects,principal.id))return bad(res,"Projekt nicht gefunden.");c.series.unshift(item);await store.saveDb(db);res.status(201).json({series:item});}));
+ router.post('/series',asyncRoute(async(req,res)=>{
+   const principal=getZeroPrincipal(res.locals);
+   if(!principal)return res.status(401).json({error:"Anmeldung erforderlich."});
+   const title=text(req.body?.title,240);
+   if (!title) return bad(res,'Titel fehlt.');
+   const db=await store.loadDb();
+   const c=ensure(db);
+   const now=new Date().toISOString();
+   const item={
+     id:randomUUID(),ownerId:principal.id,title,
+     logline:text(req.body?.logline,3000),genre:text(req.body?.genre,120),bible:text(req.body?.bible,20000),
+     projectIds:Array.isArray(req.body?.projectIds)
+       ? (req.body.projectIds as unknown[]).filter((x):x is string=>typeof x==='string').slice(0,100) : [],
+     createdAt:now,updatedAt:now,
+   };
+   const pilot=req.body?.pilot;
+   if (pilot !== undefined) {
+     if (!pilot || req.body.projectIds !== undefined || typeof pilot.id !== 'string' || !pilot.id ||
+         !Number.isSafeInteger(pilot.version) || typeof pilot.updatedAt !== 'string') return bad(res,'Pilotfilm bitte erneut auswählen.');
+     if (!ownsSeriesProjectLinks([pilot.id],db.projects,principal.id)) return bad(res,'Projekt nicht gefunden.');
+     const film=db.projects.find(project=>project.id===pilot.id)!;
+     const current=directorPilotReference(film);
+     if (!current || pilot.version!==current.version || pilot.updatedAt!==current.updatedAt) {
+       return res.status(409).json({error:'Der Pilotfilm hat sich geändert oder ist noch nicht fertig. Bitte neu laden.'});
+     }
+     if (activeSeriesForProject(c.series,db.projects,principal.id,film.id).status!=='standalone') {
+       return res.status(409).json({error:'Der Film ist bereits einer Serie zugeordnet. Bitte die Serienliste neu laden.'});
+     }
+     // Only a series link. No copied assets, new timeline, mutated project
+     // or provider job. Existing revision checks protect concurrent saves.
+     item.projectIds=[film.id];
+     item.genre=text(film.genre,120);
+     item.logline=text(film.logline,3000);
+   }
+   if(!ownsSeriesProjectLinks(item.projectIds,db.projects,principal.id))return bad(res,"Projekt nicht gefunden.");
+   c.series.unshift(item);
+   await store.saveDb(db);
+   res.status(201).json({series:item});
+ }));
  router.get('/series/:seriesId',asyncRoute(async(req,res)=>{const principal=getZeroPrincipal(res.locals);if(!principal)return res.status(401).json({error:"Anmeldung erforderlich."});const db=await store.loadDb();const c=ensure(db);const series=c.series.find(x=>x.id===req.params.seriesId&&ownsSeries(x,db.projects,principal.id,db.continuity?.series??[]));if(!series)return res.status(404).json({error:'Serie nicht gefunden.'});const knowledge=c.knowledge.filter(x=>x.seriesId===series.id);const events=c.events.filter(x=>x.seriesId===series.id);const storySupervisor=buildStorySupervisorReport(c,series.id,db.projects,ownedCharacters(db.characters,principal.id));res.json({series,knowledge,relationships:c.relationships.filter(x=>x.seriesId===series.id),locations:c.locations.filter(x=>x.seriesId===series.id),events,sceneVersions:c.sceneVersions.filter(x=>x.seriesId===series.id),conflicts:eventKnowledgeConflicts(events,knowledge),semanticConflicts:detectSemanticContinuityConflicts(c,series.id,ownedCharacters(db.characters,principal.id)),storySupervisor});}));
  router.put('/series/:seriesId',asyncRoute(async(req,res)=>{const principal=getZeroPrincipal(res.locals);if(!principal)return res.status(401).json({error:"Anmeldung erforderlich."});const db=await store.loadDb();const c=ensure(db);const item=c.series.find(x=>x.id===req.params.seriesId&&ownsSeries(x,db.projects,principal.id,db.continuity?.series??[]));if(!item)return res.status(404).json({error:'Serie nicht gefunden.'});if(req.body?.title!==undefined)item.title=required(req.body.title,'Titel',240);for(const k of ['logline','genre','bible'] as const)if(req.body?.[k]!==undefined)item[k]=text(req.body[k],k==='bible'?20000:3000);if(req.body?.projectIds!==undefined){const rawProjectIds:unknown=req.body.projectIds;if(!Array.isArray(rawProjectIds)||!rawProjectIds.every((value:unknown)=>typeof value==='string'))return bad(res,'projectIds muss eine String-Liste sein.');const projectIds=rawProjectIds.filter((value:unknown):value is string=>typeof value==='string');if(!ownsSeriesProjectLinks(projectIds,db.projects,principal.id))return bad(res,"Projekt nicht gefunden.");item.projectIds=[...new Set<string>(projectIds)].slice(0,100);}item.updatedAt=new Date().toISOString();await store.saveDb(db);res.json({series:item});}));
  router.delete('/series/:seriesId',asyncRoute(async(req,res)=>{const principal=getZeroPrincipal(res.locals);if(!principal)return res.status(401).json({error:"Anmeldung erforderlich."});const db=await store.loadDb();const c=ensure(db);const item=c.series.find(x=>x.id===req.params.seriesId&&ownsSeries(x,db.projects,principal.id,db.continuity?.series??[]));if(!item)return res.status(404).json({error:'Serie nicht gefunden.'});const now=new Date().toISOString();item.archivedAt=item.archivedAt??now;item.updatedAt=now;await store.saveDb(db);res.json({ok:true,archived:true,series:item});}));

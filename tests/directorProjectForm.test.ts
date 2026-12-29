@@ -1,9 +1,18 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { restoreDirectorProjectForm, findDirectorSeries } from '../lib/directorProjectForm.ts';
+import { restoreDirectorProjectForm, findDirectorSeries, directorPilotReference } from '../lib/directorProjectForm.ts';
 
 const legacy = { id: 'a', title: 'Episode A', logline: 'Saved premise A', genre: 'Mystery', targetDurationSec: 80, characterIds: ['elias'], directorMode: 'ltx-full' as const, directorVoice: 'device' as const, scenes: [{ speechTurns: [{ speakerId: 'elias' }] }] };
 const saved = { ...legacy, directorInput: { idea: 'Original prompt A', characterId: 'elias', offlineOnly: false, generateImages: true, roleDialogue: true, mixProjectMusic: true, sendClipReferences: true, sendAudioReferences: true, allowOwnServerCpuMp4: true } };
+test('a series pilot pins the visible edition and omits the saved prompt, media and provider settings', () => {
+  const ready={...saved,version:4,updatedAt:'2026-12-29T11:00:00.001Z',status:'Schnittbereit'};
+  assert.deepEqual(directorPilotReference(ready),{id:'a',version:4,updatedAt:ready.updatedAt});
+  assert.deepEqual(directorPilotReference({...ready,status:'Exportiert'}),directorPilotReference(ready));
+  for (const change of [{version:0},{version:1.2},{updatedAt:'unknown'},{id:''},{status:'In Produktion'},{scenes:[]}]) {
+    assert.equal(directorPilotReference({...ready,...change}),undefined);
+  }
+});
+
 test('original prompt and actual project settings restore instead of defaults', () => {
   const form = restoreDirectorProjectForm(saved);
   assert.equal(form.idea, 'Original prompt A'); assert.equal(form.exactPrompt, true);

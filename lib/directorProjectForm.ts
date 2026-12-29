@@ -60,3 +60,14 @@ export function restoreDirectorProjectForm(project: DirectorProjectFormSource) {
 export function findDirectorSeries(projectId: string, series: readonly { id: string; projectIds: readonly string[]; archivedAt?: string | null }[]): string {
   return series.find(item => !item.archivedAt && item.projectIds.includes(projectId))?.id ?? '';
 }
+
+export type PilotReference = { id: string; version: number; updatedAt: string };
+/** The selection is pinned to the edition the person saw. The server
+ * independently checks ownership, active links and the current edition. */
+export function directorPilotReference(project: PilotReference & {status: string; scenes: readonly unknown[]}): PilotReference | undefined {
+  const { id, version, updatedAt, status, scenes } = project;
+  if ((status !== 'Schnittbereit' && status !== 'Exportiert') || !Array.isArray(scenes) || !scenes.length ||
+    typeof id !== 'string' || !id.trim() || !Number.isSafeInteger(version) || version < 1 ||
+    typeof updatedAt !== 'string' || !Number.isFinite(Date.parse(updatedAt))) return;
+  return {id,version,updatedAt};
+}

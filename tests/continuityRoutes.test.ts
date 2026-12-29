@@ -260,6 +260,45 @@ try {
   assert.equal(db.continuity?.locations.length, 1, 'failed revision writes must not leak into persisted state');
   assert.equal(db.continuity?.sceneVersions.length, 3, 'all original and correction snapshots must be retained');
 
+  const project={...db.projects[0],id:'my-pilot',status:'Schnittbereit' as const,version:4,
+    updatedAt:'2026-12-20T13:00:00.000Z',title:'Pilot',genre:'Drama',logline:'Ein Licht am Kai.',
+    scenes:[{...db.projects[0].scenes[0],id:'pilot-scene',characterIds:['character-a']}]};
+  db.projects.push(project);
+  const pilot={id:project.id,version:project.version,updatedAt:project.updatedAt};
+  const setup={title:'Das Licht am Kai',pilot};
+  const before=structuredClone(db);
+  assert.equal((await request('/series','POST',setup,false)).status,401);
+  assert.equal((await fetch(baseUrl+'/series',{method:'POST',headers:foreignHeaders,body:JSON.stringify(setup)})).status,400);
+  assert.equal((await request('/series','POST',{...setup,projectIds:['project-a']})).status,400);
+  assert.equal((await request('/series','POST',{...setup,pilot:null})).status,400);
+  assert.equal((await request('/series','POST',{...setup,pilot:{...pilot,version:3}})).status,409);
+  assert.equal((await request('/series','POST',{...setup,pilot:{...pilot,updatedAt:'2026-12-20T12:00:00.000Z'}})).status,409);
+  db.projects.push({...project,ownerId:foreign.id});
+  assert.equal((await request('/series','POST',setup)).status,400);
+  db.projects.pop();
+  db.projects.push({...project,id:'unfinished',status:'In Produktion'});
+  assert.equal((await request('/series','POST',{...setup,pilot:{...pilot,id:'unfinished'}})).status,409);
+  db.projects.pop();
+  forceConflict=true;
+  assert.equal((await request('/series','POST',setup)).status,409);
+  assert.deepEqual(db,before);
+  const made=await request('/series','POST',{...setup,genre:'Falscher Wert',logline:'Unrelated form idea'});
+  assert.equal(made.status,201);
+  const linked=(await json(made)).series;
+  assert.deepEqual(linked.projectIds,[pilot.id]);
+  assert.equal(linked.ownerId,ZERO_ADMIN_PRINCIPAL.id);
+  assert.equal(linked.genre,project.genre);
+  assert.equal(linked.logline,project.logline);
+  assert.deepEqual(db.projects,before.projects);
+  const {storySupervisor:pilotReport}=await json(await request('/series/'+linked.id));
+  assert.equal(pilotReport.episodeCount,1);
+  assert.equal(pilotReport.characterArcs[0].appearanceCount,1);
+  const after=structuredClone(db);
+  assert.equal((await request('/series','POST',setup)).status,409);
+  assert.deepEqual(db,after);
+  assert.deepEqual(db.continuity?.events,before.continuity?.events);
+  assert.deepEqual(db.continuity?.sceneVersions,before.continuity?.sceneVersions);
+
   console.log('Continuity HTTP route, shared auth gate, revision-conflict and non-destructive archive tests passed.');
 } finally {
   await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));

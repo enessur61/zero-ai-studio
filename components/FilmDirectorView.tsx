@@ -21,13 +21,13 @@ import { useGoalHandoff, type GoalHandoff } from '../src/zero/workspace/useGoalH
 import { compileProductionGraph, previewSceneTextImpact } from '../lib/productionGraph.ts';
 import { createVoiceCheckpoint, findVoiceReplacementSnapshot } from '../lib/voiceCheckpoint.ts';
 import { sameSceneVoice } from '../src/zero/compiler/persistedSceneContract.ts';
-import { restoreDirectorProjectForm, findDirectorSeries } from '../lib/directorProjectForm.ts';
+import { restoreDirectorProjectForm, findDirectorSeries, directorPilotReference, type PilotReference } from '../lib/directorProjectForm.ts';
 import { canRouteDevicePiperToWorker, chooseAutomaticFilmVoice, resolveCachedThorstenRuntime } from '../lib/intelligentModelRouter.ts';
 import { useStudioDraft } from '../lib/useStudioDraft.ts';
 import { safeDraftForm, type DirectorDraftInput } from '../src/zero/memory/directorDrafts.ts';
 import { DirectorDraftPanel } from '../src/zero/workspace/DirectorDraftPanel.tsx';
 import { localPreviewVersion, rememberFilmProject, restoreRememberedFilmProject, type StudioTask } from '../lib/studioSession.ts';
-import { useEffect, useId, useImperativeHandle, useReducer, useRef, useState, type Ref } from 'react';
+import { useEffect, useId, useImperativeHandle, useMemo, useReducer, useRef, useState, type Ref } from 'react';
 import {
   Clapperboard,
   Film,
@@ -350,6 +350,21 @@ export function FilmDirectorView({
     generatedAt: string;
   } | null>(null);
   const [newSeriesTitle, setNewSeriesTitle] = useState('');
+  const [pilotFilm, setPilotFilm] = useState<PilotReference>();
+  const [linkedEpisode, setLinkedEpisode] = useState<{seriesId:string; projectId:string}>();
+  const [creatingSeries, setCreatingSeries] = useState(false);
+  const seriesSubmission = useRef(false);
+  const availablePilots = useMemo(() => {
+    const linked = new Set(continuitySeries.flatMap(series => series.projectIds));
+    const seen = new Set<string>();
+    for (const project of projects) {
+      if (seen.has(project.id)) linked.add(project.id);
+      seen.add(project.id);
+    }
+    return projects.filter(project => !linked.has(project.id) && directorPilotReference(project));
+  }, [projects, continuitySeries]);
+  const pilotStale = pilotFilm && !availablePilots.some(project => project.id === pilotFilm.id &&
+    project.version === pilotFilm.version && project.updatedAt === pilotFilm.updatedAt);
   const [seriesBibleDraft, setSeriesBibleDraft] = useState('');
   const [savingSeriesBible, setSavingSeriesBible] = useState(false);
   const [continuityNotice, setContinuityNotice] = useState('');
@@ -533,7 +548,8 @@ export function FilmDirectorView({
   }, [selectedSeriesId]);
 
   useEffect(() => {
-    if (!selectedSeriesId) { setContinuityDetail(null); setSeriesBibleDraft(''); return; }
+    setContinuityDetail(null);
+    if (!selectedSeriesId) { setContinuityLoading(false); setSeriesBibleDraft(''); return; }
     let cancelled = false;
     setContinuityLoading(true);
     apiRequest<ContinuitySeriesDetail>('/api/continuity/series/' + selectedSeriesId).then((detail) => {
@@ -586,6 +602,26 @@ export function FilmDirectorView({
       : null);
     setError(null);
   }
+
+  // A new draft changes the series even when its selector did not move.
+  // Pull the confirmed link without touching unsaved edits to the bible.
+  useEffect(() => {
+    if (!linkedEpisode) return;
+    const {seriesId,projectId}=linkedEpisode;
+    const controller=new AbortController();
+    apiRequest<ContinuitySeriesDetail>('/api/continuity/series/'+seriesId, {signal:controller.signal})
+      .then(detail=>{
+        if (controller.signal.aborted) return;
+        if (detail.series.id!==seriesId || !detail.series.projectIds.includes(projectId)) throw Error('Serie prüfen');
+        setContinuitySeries(rows=>rows.map(row=>row.id===seriesId ? {...row,projectIds:detail.series.projectIds} : row));
+        setContinuityDetail(current=>current?.series.id===seriesId ? {
+          ...current,series:{...current.series,projectIds:detail.series.projectIds},storySupervisor:detail.storySupervisor,
+        } : current);
+      }).catch(()=>{
+        if (!controller.signal.aborted) setContinuityNotice('Episode gespeichert. Bitte die Serienübersicht neu laden.');
+      });
+    return ()=>controller.abort();
+  }, [linkedEpisode]);
 
   useEffect(() => {
     if (!pendingSeriesProjectId) return;
@@ -690,12 +726,27 @@ export function FilmDirectorView({
 
   async function handleCreateSeries() {
     const title = newSeriesTitle.trim();
-    if (!title) return;
+    if (!title || seriesSubmission.current || pilotStale || directing || pendingSeriesProjectId) return;
+    const previousProject = activeProjectIdRef.current;
+    seriesSubmission.current = true;
+    setCreatingSeries(true);
     setContinuityNotice('');
     try {
-      const created = await apiRequest<{ series: ContinuitySeries }>('/api/continuity/series', { method: 'POST', body: JSON.stringify({ title, logline: idea.trim(), genre, bible: '', projectIds: [] }) });
-      setContinuitySeries((current) => [created.series, ...current]); setSelectedSeriesId(created.series.id); setNewSeriesTitle(''); setContinuityNotice('Serie angelegt. Ergänze jetzt die Serienbibel.');
+      const request = pilotFilm ? { title, pilot: pilotFilm } : { title, logline: idea.trim(), genre, bible: '', projectIds: [] };
+      const { series } = await apiRequest<{ series: ContinuitySeries }>('/api/continuity/series', { method: 'POST', body: JSON.stringify(request) });
+      if (!series?.id || !Array.isArray(series.projectIds) || series.title !== title ||
+          (pilotFilm && (series.projectIds.length !== 1 || series.projectIds[0] !== pilotFilm.id))) {
+        throw new Error('Die neue Serie konnte nicht bestätigt werden. Bitte vor einem weiteren Versuch neu laden.');
+      }
+      setContinuitySeries(current => [series, ...current.filter(row => row.id !== series.id)]);
+      setPilotFilm(undefined);
+      setNewSeriesTitle('');
+      if (previousProject === activeProjectIdRef.current && !productionAbortControllerRef.current) {
+        setSelectedSeriesId(current => current === selectedSeriesId ? series.id : current);
+      }
+      setContinuityNotice(pilotFilm ? 'Serie mit Pilotfilm angelegt.' : 'Serie angelegt. Ergänze jetzt die Serienbibel.');
     } catch (err) { setContinuityNotice(err instanceof Error ? err.message : 'Serie konnte nicht angelegt werden.'); }
+    finally { seriesSubmission.current = false; setCreatingSeries(false); }
   }
 
   async function handleSaveSeriesBible() {
@@ -1602,6 +1653,7 @@ export function FilmDirectorView({
             activeProjectIdRef.current = draft.project.id;
             onProjectCreated(draft.project);
             setActiveProjectId(draft.project.id);
+            if (selectedSeriesId) setLinkedEpisode({seriesId:selectedSeriesId,projectId:draft.project.id});
           }
           productionAssets = draft.project.assets ?? [];
           checkpointProject = draft.project;
@@ -2633,11 +2685,28 @@ export function FilmDirectorView({
             <summary className="min-h-[44px] cursor-pointer py-3 text-sm font-medium text-slate-200">Serien &amp; Kontinuität {selectedSeriesId ? "· aktiv" : "· optional"}</summary>
             <div className="space-y-3">
             <label className="text-xs text-slate-300 block mb-1.5">Continuity Engine · Serienkontext</label>
-            <select value={selectedSeriesId} onChange={(event) => { setPendingSeriesProjectId(''); setSelectedSeriesId(event.target.value); }} className="w-full min-h-[42px] bg-[#11151E] border border-white/[0.1] rounded-lg px-3 text-xs text-white">
+            <select aria-label="Aktive Serie" disabled={creatingSeries} value={selectedSeriesId} onChange={(event) => { setPendingSeriesProjectId(''); setSelectedSeriesId(event.target.value); }} className="w-full min-h-[42px] bg-[#11151E] border border-white/[0.1] rounded-lg px-3 text-xs text-white">
               <option value="">Ohne Serienbindung produzieren</option>
               {continuitySeries.map((series) => <option key={series.id} value={series.id}>{series.title}</option>)}
             </select>
-            <div className="flex gap-2"><input value={newSeriesTitle} onChange={(event) => setNewSeriesTitle(event.target.value)} placeholder="Neue Serie anlegen" className="min-w-0 flex-1 min-h-[40px] bg-[#11151E] border border-white/[0.1] rounded-lg px-3 text-xs text-white" /><button type="button" onClick={handleCreateSeries} disabled={!newSeriesTitle.trim()} className="min-h-[40px] px-3 rounded-lg bg-white/[0.08] text-xs text-white disabled:opacity-40">Anlegen</button></div>
+            <div className="space-y-2 rounded-xl bg-white/[0.03] p-2">
+              <input aria-label="Neue Serie anlegen" value={newSeriesTitle} maxLength={240} disabled={creatingSeries} onChange={(event) => setNewSeriesTitle(event.target.value)} placeholder="Neue Serie anlegen" className="w-full min-w-0 min-h-[44px] bg-[#11151E] border border-white/[0.1] rounded-lg px-3 text-xs text-white" />
+              {(availablePilots.length > 0 || pilotFilm) && <label className="block text-xs text-slate-300">Pilotfilm für die neue Serie
+                <select aria-label="Pilotfilm für die neue Serie" disabled={creatingSeries} className="mt-1 w-full min-w-0 min-h-[44px] rounded-lg border border-white/10 bg-[#11151E] px-2 text-xs text-white"
+                  value={pilotStale ? '' : pilotFilm?.id ?? ''} onChange={event => {
+                    const selected = availablePilots.find(project => project.id === event.target.value);
+                    setPilotFilm(selected && directorPilotReference(selected));
+                  }}>
+                  <option value="">Ohne Pilotfilm</option>
+                  {availablePilots.map(project => <option key={project.id} value={project.id}>{project.title} · V{project.version}</option>)}
+                </select>
+              </label>}
+              {pilotStale ? <div role="alert" className="text-xs text-amber-200">Der gewählte Film hat sich geändert. Bitte erneut auswählen.
+                <button type="button" className="block min-h-[44px] underline" onClick={()=>setPilotFilm(undefined)}>Auswahl aufheben</button>
+              </div> : pilotFilm && <p className="text-xs text-slate-300">Der Film bleibt unverändert. ZERO übernimmt seine Besetzung in die Serienübersicht. Es startet keine Produktion.</p>}
+              <button type="button" onClick={handleCreateSeries} disabled={!newSeriesTitle.trim() || creatingSeries || directing || Boolean(pendingSeriesProjectId || pilotStale)}
+                className="w-full min-h-[44px] rounded-lg bg-white/[0.08] px-3 text-xs text-white disabled:opacity-40">{creatingSeries ? 'Wird angelegt…' : pilotFilm ? 'Serie mit Pilotfilm anlegen' : 'Anlegen'}</button>
+            </div>
             {continuityLoading && <p className="text-[11px] text-slate-400">Lade Serienbibel und Kontinuität...</p>}
             {continuityDetail && <div className="space-y-2 border-t border-white/[0.08] pt-3">
               <label className="text-[11px] text-slate-400 block">Serienbibel · wird ZERO DIRECTOR als Kanon übergeben</label>
