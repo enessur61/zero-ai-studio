@@ -37,8 +37,8 @@ export function mayReopenLocalVideo(video: HTMLVideoElement, url: string): boole
 }
 
 async function openLocalVideo(video: HTMLVideoElement, url: string, timeoutMs: number, signal: AbortSignal) {
-  // Both attempts share the same deadline. Cancel the sibling readiness
-  // listener before reopening, and retain the same URL and all frame checks.
+  // Both attempts and both readiness stages share the same deadline.
+  // Retain the same URL and all frame checks when reopening.
   const deadline = performance.now() + timeoutMs;
   for (let attempt = 0; ; attempt++) {
     if (signal.aborted) throw abortReason(signal);
@@ -51,6 +51,9 @@ async function openLocalVideo(video: HTMLVideoElement, url: string, timeoutMs: n
     signal.addEventListener('abort', abort, { once: true });
     try {
       video.addEventListener('progress', onProgress, { once: true });
+      // WebKit can race a full download against parsing a local MP4's
+      // sample table. Let the browser read the index before buffering.
+      video.preload = 'metadata';
       video.src = url;
       video.load();
       const remaining = Math.max(0, deadline - performance.now());
@@ -64,10 +67,12 @@ async function openLocalVideo(video: HTMLVideoElement, url: string, timeoutMs: n
           }
         }, remaining / 2);
       }
-      await Promise.all([
-        waitForMediaCondition(video, () => video.readyState >= 1, 'loadedmetadata', remaining, gate.signal),
-        waitForMediaCondition(video, () => video.readyState >= 3, 'canplay', remaining, gate.signal),
-      ]);
+      await waitForMediaCondition(video, () => video.readyState >= 1, 'loadedmetadata', remaining, gate.signal);
+      clearTimeout(watchdog);
+      if (gate.signal.aborted) throw abortReason(gate.signal);
+      if (video.readyState < 3) video.preload = 'auto';
+      await waitForMediaCondition(video, () => video.readyState >= 3, 'canplay',
+        Math.max(0, deadline - performance.now()), gate.signal);
       return;
     } catch (error) {
       if (signal.aborted) throw abortReason(signal);
@@ -251,7 +256,7 @@ export async function verifyBrowserVideoDecode(blob: Blob, expectedDurationSec: 
     if (signal.aborted) throw abortReason(signal);
     video = createVideoElement() as VideoWithFrameCallback;
     if (signal.aborted) throw abortReason(signal);
-    video.preload = 'auto'; video.muted = true; video.defaultMuted = true;
+    video.muted = true; video.defaultMuted = true;
     video.playsInline = true; video.autoplay = false; video.controls = false;
     video.setAttribute('muted', ''); video.setAttribute('playsinline', '');
     // A detached element can stop receiving presented-frame callbacks in

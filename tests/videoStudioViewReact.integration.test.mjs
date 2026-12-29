@@ -248,6 +248,7 @@ try {
   assert.ok(!revoked.includes(retryPreview), 'native share cancellation preserves the current preview URL');
   assert.equal(anchorHandoffs.length, clicksBeforeAbort, 'AbortError never triggers a synthetic download');
   assert.ok(window.document.querySelector('video[src="' + retryPreview + '"]'), 'preview remains mounted after native share cancellation');
+  assert.equal(window.document.querySelector('video[src="' + retryPreview + '"]').preload, 'metadata');
 
   nativeShareMode = 'unavailable';
   await clickButton((label) => label.includes('Auf dem iPhone teilen oder sichern'));

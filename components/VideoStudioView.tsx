@@ -2018,6 +2018,7 @@ export function VideoStudioView({ projects, activeProjectId, montageOpenRequest,
                 </ul>
               )}
               <video
+                preload="metadata"
                 src={result.videoUrl}
                 controls
                 playsInline

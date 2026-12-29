@@ -2908,6 +2908,7 @@ export function FilmDirectorView({
               <video
                 key={productionVideo.videoUrl}
                 ref={productionPreviewRef}
+                preload="metadata"
                 src={productionVideo.videoUrl}
                 poster={exampleReady ? '/studio/stuttgart-berlin.jpg' : undefined}
                 onLoadedData={event => {

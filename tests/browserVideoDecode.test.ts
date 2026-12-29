@@ -70,6 +70,36 @@ function fixture(mode:Mode='success',audioTracks?:{length:number},lifecycle?:{do
 }
 const blob=new Blob([new Uint8Array([0,0,0,8,102,116,121,112])],{type:'video/mp4'});
 {
+  // Reading the MP4 index before requesting playback prevents a racing
+  // full-file download in WebKit. Some engines stop at HAVE_METADATA.
+  const f = fixture();
+  const order: string[] = [];
+  let preload = '';
+  Object.defineProperty(f.video, 'preload', {
+    get: () => preload,
+    set: (value: string) => {
+      preload = value;
+      order.push(value);
+      if (value === 'auto' && f.video.readyState === 1) queueMicrotask(() => {
+        f.video.readyState = 3;
+        f.video.dispatchEvent(new Event('canplay'));
+      });
+    },
+  });
+  f.video.load = () => {
+    if (!f.video.src) return;
+    assert.equal(preload, 'metadata');
+    queueMicrotask(() => {
+      order.push('index');
+      f.video.readyState = 1;
+      f.video.dispatchEvent(new Event('loadedmetadata'));
+    });
+  };
+  f.video.onPlay = () => { assert.ok(f.video.readyState >= 3); };
+  assert.equal((await f.run(blob)).decodedFrames, 3);
+  assert.deepEqual(order, ['metadata', 'index', 'auto']);
+}
+{
   const local = { src:'blob:example', readyState:0, error:{code:4,message:''} };
   assert.equal(mayReopenLocalVideo(local as HTMLVideoElement,local.src),true);
   for (const change of [{src:'blob:different'}, {readyState:1}, {error:null}, {error:{code:3,message:''}}, {error:{code:4,message:'unsupported'}}]) {
