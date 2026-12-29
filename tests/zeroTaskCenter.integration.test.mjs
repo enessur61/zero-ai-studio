@@ -257,8 +257,34 @@ test('Director checks one shared ZeroGPU balance with metadata only and discards
     assert.deepEqual([...control('Sprecherstimme', 'select').options].map(option => option.value), ['local-cast', 'local', 'none']);
     await changeVoice('local');
     const draft = document.querySelector('form textarea').value;
+    const duration = document.querySelector('form input[type="number"]');
+    const { readStudioDraft } = await import('../lib/studioSession.ts');
+    const storedDuration = () => readStudioDraft(window.sessionStorage, 'film-duration', -1);
+    const edit = async value => {
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value').set.call(duration, value);
+        duration.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+      });
+      assert.equal(duration.value, value, 'do not clamp the text while typing a number');
+    };
+    const originalSeconds = storedDuration();
+    for (const value of ['', '2', '19', '20.5', '1201']) {
+      await edit(value);
+      assert.equal(duration.checkValidity(), false);
+      assert.equal(storedDuration(), originalSeconds);
+      assert.equal(duration.form.checkValidity(), false);
+    }
+    for (const value of ['20', '1200', '21']) {
+      await edit(value);
+      assert.ok(duration.checkValidity());
+      assert.equal(storedDuration(), Number(value));
+    }
+    assert.equal(duration.inputMode, 'numeric');
+    assert.ok(duration.labels.length && document.querySelector('form textarea').labels.length);
     await act(async () => document.querySelector('[aria-label="Lokaler Testfilm"] button').click());
     assert.equal(document.querySelector('form textarea').value, draft);
+    assert.equal(duration.value, '21');
+    assert.equal(storedDuration(), 21);
     assert.equal(control('Sprecherstimme', 'select').value, 'local');
     assert.match(document.querySelector('[aria-label="Lokaler Testfilm"]').textContent, /Lokaler Videoexport in diesem Browser nicht verfügbar/);
     const example = document.querySelector('[aria-label="Lokaler Testfilm"]');

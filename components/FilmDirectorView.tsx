@@ -25,7 +25,7 @@ import { restoreDirectorProjectForm, findDirectorSeries } from '../lib/directorP
 import { canRouteDevicePiperToWorker, chooseAutomaticFilmVoice, resolveCachedThorstenRuntime } from '../lib/intelligentModelRouter.ts';
 import { useStudioDraft } from '../lib/useStudioDraft.ts';
 import { localPreviewVersion, rememberFilmProject, restoreRememberedFilmProject, type StudioTask } from '../lib/studioSession.ts';
-import { useEffect, useImperativeHandle, useReducer, useRef, useState, type Ref } from 'react';
+import { useEffect, useId, useImperativeHandle, useReducer, useRef, useState, type Ref } from 'react';
 import {
   Clapperboard,
   Film,
@@ -216,7 +216,14 @@ export function FilmDirectorView({
     initialIdea ?? 'Ein verlassener Berliner U-Bahn-Schacht sendet jede Nacht um 03:00 Uhr eine verschlüsselte Morse-Melodie.'
   );
   const [genre, setGenre] = useStudioDraft<string>('film-genre', 'Neo-Noir Mystery Thriller');
-  const [targetDurationSec, setTargetDurationSec] = useStudioDraft<number>('film-duration', FILM_PRODUCTION_DEFAULT_DURATION_SEC, value => Number.isInteger(value) && value >= 20 && value <= 1200);
+  const fieldId = useId();
+  const [targetDurationSec, saveDuration] = useStudioDraft<number>('film-duration', FILM_PRODUCTION_DEFAULT_DURATION_SEC, value => Number.isInteger(value) && value >= 20 && value <= FILM_PRODUCTION_MAX_DURATION_SEC);
+  // An empty field or a first digit is a transient edit, never a saved duration.
+  const [durationEdit, setDurationEdit] = useState<string | null>(null);
+  function setTargetDurationSec(seconds: number) {
+    setDurationEdit(null);
+    saveDuration(seconds);
+  }
   const [characterId, setCharacterId] = useStudioDraft<string>('film-character', characters[0]?.id ?? '');
   const [generateImages, setGenerateImages] = useStudioDraft<boolean>('film-images', !previewVersion, value => !previewVersion || !value);
   const [offlineOnly, setOfflineOnly] = useStudioDraft<boolean>('film-offline', true, value => !previewVersion || value);
@@ -841,6 +848,7 @@ export function FilmDirectorView({
 
   async function handleCreateFilm(e: React.FormEvent) {
     e.preventDefault();
+    if (durationEdit !== null) return;
     await produceFilm(activePause?.projectId);
   }
 
@@ -2491,55 +2499,67 @@ export function FilmDirectorView({
         {/* Director Brief */}
         <form
           onSubmit={handleCreateFilm}
-          className="lg:col-span-5 bg-[#11151E] border border-white/[0.08] rounded-2xl p-3 sm:p-5 space-y-4 h-fit"
+          className="lg:col-span-5 bg-[#11151E] border border-white/[0.08] rounded-2xl p-3 sm:p-5 space-y-4 h-fit [color-scheme:dark]"
         >
           <div><h2 className="text-base font-semibold text-white">Film erstellen</h2><p className="mt-1 text-xs text-slate-400">Filmidee eingeben · Dauer wählen · MP4 produzieren</p></div>
           {openedProjectNotice && <p role="status" className="rounded-lg border border-sky-400/20 p-2 text-xs text-sky-200">{openedProjectNotice}</p>}
 
           <div>
-            <label className="text-xs text-slate-400 block mb-1.5">Filmidee / Prämisse</label>
+            <label className="text-xs text-slate-400 block mb-1.5" htmlFor={fieldId + '-idea'}>Filmidee / Prämisse</label>
             <textarea
+              id={fieldId + '-idea'}
               rows={3}
               value={idea}
               onChange={(e) => setIdea(e.target.value)}
-              className="w-full bg-[#090B10] border border-white/[0.1] rounded-xl p-3 text-sm text-white focus:outline-none focus:border-[#2563EB]"
+              className="zero-field w-full p-3"
             />
           </div>
 
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-[minmax(0,1fr)_7rem] items-end gap-x-3 gap-y-1.5">
             <div>
-              <label className="text-xs text-slate-400 block mb-1">Genre</label>
+              <label className="text-xs text-slate-400 block mb-1" htmlFor={fieldId + '-genre'}>Genre</label>
               <input
+                id={fieldId + '-genre'}
                 type="text"
                 value={genre}
                 onChange={(e) => setGenre(e.target.value)}
-                className="w-full min-h-[42px] bg-[#090B10] border border-white/[0.1] rounded-xl px-3 text-xs text-white"
+                className="zero-field w-full px-3"
               />
             </div>
 
             <div>
-              <label className="text-xs text-slate-400 block mb-1">
-                Ziel-Dauer (20–1200s, falls im Prompt nicht angegeben)
-              </label>
+              <label className="text-xs text-slate-400 block mb-1" htmlFor={fieldId + '-seconds'}>Dauer (Sek.)</label>
               <input
+                id={fieldId + '-seconds'}
+                aria-describedby={fieldId + '-duration-hint'}
+                aria-invalid={durationEdit !== null || undefined}
                 type="number"
+                inputMode="numeric"
+                required
                 min={20}
                 max={FILM_PRODUCTION_MAX_DURATION_SEC}
-                value={targetDurationSec}
-                onChange={(e) =>
-                  setTargetDurationSec(Math.min(FILM_PRODUCTION_MAX_DURATION_SEC, Math.max(20, Number(e.target.value))))
-                }
-                className="w-full min-h-[42px] bg-[#090B10] border border-white/[0.1] rounded-xl px-3 text-sm font-mono text-white"
+                step={1}
+                value={durationEdit ?? targetDurationSec}
+                onChange={({ currentTarget: field }) => {
+                  if (field.validity.valid) setTargetDurationSec(field.valueAsNumber);
+                  else setDurationEdit(field.value);
+                }}
+                className="zero-field w-full px-3 font-mono"
               />
             </div>
+            <p id={fieldId + '-duration-hint'} className={'col-span-2 text-xs ' + (durationEdit === null ? 'text-slate-400' : 'text-amber-200')}>
+              {durationEdit === null ? '20 bis 1.200 Sekunden. Die Dauer in der Filmidee hat Vorrang.' :
+                'Gib eine ganze Zahl von 20 bis 1.200 ein.'}
+            </p>
           </div>
 
           <div>
-            <label className="text-xs text-slate-400 block mb-1">Hauptfigur (Character Engine)</label>
+            <label className="text-xs text-slate-400 block mb-1" htmlFor={fieldId + '-character'}>Hauptfigur (Character Engine)</label>
             <select
+              id={fieldId + '-character'}
               value={characterId}
               onChange={(e) => setCharacterId(e.target.value)}
-              className="w-full min-h-[42px] bg-[#090B10] border border-white/[0.1] rounded-xl px-3 text-xs text-white"
+              className="zero-field w-full px-3"
             >
               <option value="">Automatische Figur</option>
               {characters.map((c) => (
@@ -2707,7 +2727,7 @@ export function FilmDirectorView({
                   setSendClipReferences(false); setSendAudioReferences(false); setAllowOwnServerCpuMp4(false);
                 }
                 setAutoVoice(event.target.value === 'auto'); setAutoCloudCastConsent(false); setVoiceMode(roles ? 'local' : event.target.value === 'piper' ? 'piper' : event.target.value === 'gemini' ? 'gemini' : event.target.value === 'qwen' ? 'qwen' : event.target.value === 'none' ? 'none' : event.target.value === 'local' ? 'local' : 'device'); }}
-              className="w-full min-h-[44px] bg-[#090B10] border border-white/[0.1] rounded-xl px-3 text-white">
+              className="zero-field w-full px-3">
               {!previewVersion && <>
               <option value="auto">ZERO AUTO · kostenlose Sprecherwahl</option>
               <option value="device">Deutsch · Thorsten CC0 (auf diesem Gerät)</option>
