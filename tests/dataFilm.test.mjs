@@ -188,3 +188,19 @@ test('actual local renderer draws geographic land, route and signed chart with e
   }
   const empty=canvas();assert.equal(drawDataFilmGraphic(empty.ctx,1080,1920,0,'Normal','Keine Grafik'),false);assert.equal(empty.calls.length,0);
 });
+
+test('data film headings and attribution keep their own lines in portrait and landscape', () => {
+  const route = parseDataFilmIdea(DATA_FILM_EXAMPLE, 20).shots[0].graphic;
+  for (const [width, height] of [[1080,1920],[1920,1080],[720,1280],[1280,720]]) {
+    const {ctx} = canvas();
+    const lines = [];
+    ctx.fillText = (content, _x, y) => lines.push({content, y, font: Number(ctx.font.match(/(\d+)px/)[1])});
+    drawDataFilmGraphic(ctx, width, height, 0.3, 'Stuttgart → Berlin', graphicCue(route));
+    assert.equal(lines.length, 6);
+    for (let i=1; i<lines.length; i++) {
+      const current = lines[i], previous = lines[i-1];
+      assert.ok(current.y - previous.y >= current.font + previous.font * .1,
+        `${current.content} overlaps ${previous.content} at ${width} × ${height}`);
+    }
+  }
+});

@@ -2410,6 +2410,8 @@ export function FilmDirectorView({
   const exampleProject = previewVersion ? projects.find(project => project.directorInput?.idea === DATA_FILM_EXAMPLE) : undefined;
   const exampleReady = Boolean(exampleProject && productionVideo && historicalExportCurrent &&
     productionVideoProjectId === activeProject?.id && activeProject?.directorInput?.idea === DATA_FILM_EXAMPLE);
+  const landscapeVideo = productionVideo?.mp4Recovery &&
+    productionVideo.mp4Recovery.width > productionVideo.mp4Recovery.height;
   const exampleProblem = exampleStarted && !directing && !exampleReady &&
     (error || (exampleProject && activePause?.projectId === exampleProject.id && activePause.message));
   useEffect(() => {
@@ -2431,7 +2433,7 @@ export function FilmDirectorView({
       <div>
         <h1 className="text-2xl font-semibold text-white">ZERO FILM DIRECTOR</h1>
         <p className="text-xs text-slate-400 mt-1">
-          {previewVersion ? 'Erstelle einen Hochkantfilm mit eigenen Testdaten. Für die Aufnahme bleibt Safari im Vordergrund.' :
+          {previewVersion ? 'Erstelle einen Film mit eigenen Testdaten. Lass Safari während des Exports im Vordergrund.' :
             'Autonome Episode: Drehbuch, Szenen, deutscher Piper-Sprecher (falls verfügbar), Schnitt und Hochkant-Export · Standard 80 Sekunden · maximal 20 Minuten'}
         </p>
       </div>
@@ -2459,7 +2461,11 @@ export function FilmDirectorView({
               {exampleReady ? 'Zum fertigen MP4' : exampleProject ? 'Testfilm fortsetzen' : 'Testfilm starten'}
             </button>
           )}
-          {exampleProblem && <p role="alert" className="text-sm text-rose-200">{exampleProblem}</p>}
+          {exampleProblem && <p role="alert" className="text-sm text-rose-200">
+            {exampleProblem}
+            {(/Safari|Decodier|Videoexport|H\.264|MediaError|Encoder|Zeitlimit/i.test(exampleProblem)) &&
+              ' Versuche es in einem normalen Safari-Tab oder öffne das fertige Beispiel.'}
+          </p>}
           {activePause && activePause.projectId !== exampleProject?.id && <p className="text-sm text-slate-300">Schließe zuerst die pausierte Episode ab. Das fertige Beispiel kannst du jederzeit ansehen.</p>}
           {!directing && !exampleReady && (
             <div className="border-t border-emerald-300/20 pt-1">
@@ -2756,7 +2762,7 @@ export function FilmDirectorView({
 
           {activePause && (
             <p role="status" className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs text-amber-200">
-              {activePause.message} Beim Fortsetzen verwendet ZERO die vollständigen archivierten Clips wieder.
+              {activePause.message} {previewVersion ? 'Du kannst mit dem gespeicherten Testprojekt fortfahren.' : 'Beim Fortsetzen verwendet ZERO die vollständigen archivierten Clips wieder.'}
             </p>
           )}
           {activePause ? (
@@ -2877,7 +2883,8 @@ export function FilmDirectorView({
                 poster={exampleReady ? '/studio/stuttgart-berlin.jpg' : undefined}
                 controls
                 playsInline
-                className={exampleReady ? 'mx-auto aspect-[9/16] w-[min(28.125svh,292.5px)] max-w-full rounded-xl bg-black' :
+                className={landscapeVideo ? 'mx-auto aspect-video w-full max-w-[920px] rounded-xl bg-black' :
+                  exampleReady ? 'mx-auto aspect-[9/16] w-[min(28.125svh,292.5px)] max-w-full rounded-xl bg-black' :
                   'mx-auto aspect-[9/16] max-h-[520px] w-auto max-w-full rounded-xl bg-black'}
               />
               {productionVideo.subtitleSrt && (
