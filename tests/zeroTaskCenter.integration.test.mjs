@@ -295,6 +295,29 @@ test('Director checks one shared ZeroGPU balance with metadata only and discards
     assert.equal(example.querySelector('a[download]').getAttribute('href'), '/studio/stuttgart-berlin.mp4');
     await act(async () => example.querySelector('button[aria-expanded]').click());
     assert.equal(example.querySelector('video'), null);
+    // The test film has its own recovery button. Reopening the tab must not
+    // replace either the manual draft or its production settings.
+    const { prepareLocalFilmExample } = await import('../src/zero/workspace/workspaceFilmRun.ts');
+    const { rememberFilmProject } = await import('../lib/studioSession.ts');
+    const { plan } = prepareLocalFilmExample([]);
+    const saved = { id: 'existing', ownerId: 'owner', title: 'Testfilm', status: 'Exportiert',
+      genre: plan.genre, targetDurationSec: 20, directorMode: 'storyboard', directorVoice: 'none',
+      directorInput: { ...plan }, scenes: [], characterIds: [], assets: [], snapshots: [], version: 1 };
+    const reopen = openProjectRequest => act(async () => root.render(createElement(FilmDirectorView, {
+      projects: [saved], characters: [], openProjectRequest,
+      onProjectCreated() {}, onProjectUpdated() {}, onOpenVideoStudio() {},
+    })));
+    await act(async () => root.render(null));
+    rememberFilmProject(saved.id);
+    await reopen();
+    assert.equal(document.querySelector('form input[type="number"]').value, '21');
+    assert.equal(document.querySelector('form textarea').value, draft);
+    assert.equal(control('Sprecherstimme', 'select').value, 'local');
+    assert.match(document.querySelector('[aria-label="Lokaler Testfilm"]').textContent, /Testfilm fortsetzen/);
+    assert.match(document.querySelector('form button[type="submit"]').textContent, /Film produzieren/);
+    await reopen({ projectId: saved.id });
+    assert.equal(document.querySelector('form input[type="number"]').value, '20');
+    assert.equal(document.querySelector('form textarea').value, plan.idea);
     assert.equal(quotas.length, 13);
     assert.equal(metadata.length, 22);
     assert.deepEqual(unexpected, []);

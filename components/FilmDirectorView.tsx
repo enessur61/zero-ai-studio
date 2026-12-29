@@ -293,8 +293,15 @@ export function FilmDirectorView({
   }, [voiceMode]);
   const [directing, setDirecting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  function rememberedFormProject() {
+    const id = restoreRememberedFilmProject(projects.map(p => p.id));
+    // Keep the example's checkpoint for its own resume action, but never
+    // restore it over a manual idea when the private tab opens again.
+    if (previewVersion && id && projects.some(p => p.id === id && p.directorInput?.idea === DATA_FILM_EXAMPLE)) return '';
+    return id;
+  }
   const [pausedProduction, setPausedProduction] = useState<{ projectId: string; message: string } | null>(() => {
-    const recovered = restoreRememberedFilmProject(projects.map(p => p.id));
+    const recovered = rememberedFormProject();
     return recovered ? { projectId: recovered, message: 'Gespeicherte Episode gefunden. Fortsetzen, um fehlende Medien zu erzeugen.' } : null;
   });
   const [{ progress: productionProgress, events: productionEvents }, dispatchFilmProgress] = useReducer(reduceFilmProgress, undefined, emptyFilmProgress);
@@ -601,7 +608,7 @@ export function FilmDirectorView({
     } else if (!restoredInitialCheckpoint.current) {
       restoredInitialCheckpoint.current = true;
       if (!initialIdea) {
-        const recovered = restoreRememberedFilmProject(projects.map(project => project.id));
+        const recovered = rememberedFormProject();
         if (recovered) handleActiveProjectSelection(recovered);
       }
     }
