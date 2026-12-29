@@ -70,6 +70,33 @@ function fixture(mode:Mode='success',audioTracks?:{length:number},lifecycle?:{do
 }
 const blob=new Blob([new Uint8Array([0,0,0,8,102,116,121,112])],{type:'video/mp4'});
 {
+  // WebKit can deliver a queued frame from immediately before each seek.
+  const f=fixture();
+  const timestamps=[0.05,0.09,600,600.04,1199.95];
+  let requests=0;
+  f.video.requestVideoFrameCallback=callback=>{
+    const id=++requests;
+    const mediaTime=timestamps[id-1];
+    queueMicrotask(()=>{ callback(0,{mediaTime}); callback(0,{mediaTime}); });
+    return id;
+  };
+  assert.deepEqual((await f.run(blob)).checkedTimesSec,[0.05,600,1199.95]);
+  assert.equal(requests,5);
+  assert.equal(f.revoked.length,0);
+}
+{
+  const f=fixture();
+  let requests=0;
+  f.video.requestVideoFrameCallback=callback=>{
+    const id=++requests;
+    callback(0,{mediaTime:0.05});
+    return id;
+  };
+  await assert.rejects(f.run(blob),/stattdessen einen Frame/);
+  assert.equal(requests,5);
+  assert.equal(f.revoked.length,1);
+}
+{
   const f=fixture();const result=await f.run(blob);
   assert.equal(f.created,blob,'original Blob is used without full ArrayBuffer copy');
   assert.equal(result.decodedFrames,3);assert.deepEqual(result.checkedTimesSec,[0.05,600,1199.95]);

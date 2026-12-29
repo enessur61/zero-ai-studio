@@ -105,7 +105,7 @@ function playMutedVideo(video: HTMLVideoElement, timeoutMs: number, signal?: Abo
     }
   });
 }
-function waitForDecodedFrame(video: VideoWithFrameCallback, targetTime: number, timeoutMs: number, signal?: AbortSignal, tolerance = 0.9): Promise<number> {
+function waitForDecodedFrame(video: VideoWithFrameCallback, targetTime: number, timeoutMs: number, signal?: AbortSignal, tolerance = 0.9, previousTime?: number): Promise<number> {
   if (typeof video.requestVideoFrameCallback !== 'function') return Promise.reject(new Error('Safari stellt requestVideoFrameCallback nicht bereit; eine echte Frame-Decodierprüfung ist nicht möglich.'));
   if (signal?.aborted) return Promise.reject(abortReason(signal));
   if (video.error) return Promise.reject(mediaError(video));
@@ -122,26 +122,39 @@ function waitForDecodedFrame(video: VideoWithFrameCallback, targetTime: number, 
     const onAbort = () => finish(abortReason(signal));
     const timer = setTimeout(() => finish(new Error('Safari-Decodierprüfung: Kein decodierter Videoframe bei ' + targetTime.toFixed(2) + ' s innerhalb des Zeitlimits.')), timeoutMs);
     video.addEventListener('error', onError); signal?.addEventListener('abort', onAbort, { once: true });
-    try {
+    let attempts = 0;
+    const request = () => {
+      if (settled) return;
+      const currentAttempt = ++attempts;
       const requestedCallbackId = video.requestVideoFrameCallback!((_now, metadata) => {
-        if (settled) return; // Ignore callbacks queued before cancellation/timeout.
+        if (settled || currentAttempt !== attempts) return; // Ignore previously queued callbacks.
         if (signal?.aborted) { finish(abortReason(signal)); return; }
         if (video.error) { finish(mediaError(video)); return; }
         if (!Number.isFinite(metadata.mediaTime) || metadata.mediaTime < 0 || metadata.mediaTime >= video.duration + 0.05) {
           finish(new Error('Safari lieferte einen ungültigen Video-Frame-Zeitstempel.')); return;
         }
         if (Math.abs(metadata.mediaTime - targetTime) > tolerance) {
+          // WebKit can deliver a queued frame from immediately before the
+          // seek. Do not count it. Request another frame under the original
+          // deadline and fail if the decoder stays at the old position.
+          if (previousTime !== undefined && attempts < 4 &&
+              Math.abs(metadata.mediaTime - previousTime) <= 0.25 && metadata.mediaTime < targetTime) {
+            try { request(); }
+            catch (error) { finish(error instanceof Error ? error : new Error('Frameprüfung fehlgeschlagen.')); }
+            return;
+          }
           finish(new Error('Safari decodierte bei ' + targetTime.toFixed(2) + ' s stattdessen einen Frame bei ' + metadata.mediaTime.toFixed(2) + ' s.')); return;
         }
         finish(undefined, metadata.mediaTime);
       });
       // Handle synchronous callbacks and aborts that occur during registration.
-      if (settled) {
+      if (settled || currentAttempt !== attempts) {
         try { video.cancelVideoFrameCallback?.(requestedCallbackId); } catch { /* already dispatched */ }
       } else {
         callbackId = requestedCallbackId;
       }
-    } catch (error) {
+    };
+    try { request(); } catch (error) {
       finish(error instanceof Error ? error : new Error('requestVideoFrameCallback fehlgeschlagen.'));
     }
   });
@@ -159,6 +172,7 @@ export async function verifyBrowserVideoDecode(blob: Blob, expectedDurationSec: 
   const createVideoElement = options.createVideoElement ?? (() => document.createElement('video'));
   const timeoutMs = Math.max(25, Math.min(options.timeoutMs ?? 12000, 30000));
   let video: VideoWithFrameCallback | undefined; let videoUrl: string | undefined; let succeeded = false;
+  let attachedProbe = false;
   try {
     if (signal.aborted) throw abortReason(signal);
     videoUrl = createObjectUrl(blob);
@@ -170,6 +184,15 @@ export async function verifyBrowserVideoDecode(blob: Blob, expectedDurationSec: 
     video.preload = 'auto'; video.muted = true; video.defaultMuted = true;
     video.playsInline = true; video.autoplay = false; video.controls = false;
     video.setAttribute('muted', ''); video.setAttribute('playsinline', '');
+    // A detached element can stop receiving presented-frame callbacks in
+    // WebKit. Give only our own muted probe a tiny in-viewport paint surface.
+    if (!options.createVideoElement && video.ownerDocument?.body && !video.isConnected) {
+      video.setAttribute('aria-hidden', 'true');
+      video.tabIndex = -1;
+      video.style.cssText = 'position:fixed;left:0;top:0;width:2px;height:2px;opacity:.01;pointer-events:none;z-index:1';
+      video.ownerDocument.body.appendChild(video);
+      attachedProbe = true;
+    }
     // Metadata and canplay are independent gates. If either fails, abort its
     // sibling immediately so no orphaned timer/listener survives URL teardown.
     const mediaGate = new AbortController();
@@ -227,7 +250,7 @@ export async function verifyBrowserVideoDecode(blob: Blob, expectedDurationSec: 
       try {
         // The last frame may be presented before the native play promise
         // resolves. Subscribe first and require both pieces of evidence.
-        const frame = waitForDecodedFrame(video, target, timeoutMs, probe.signal, index === 2 ? 0.25 : 0.9);
+        const frame = waitForDecodedFrame(video, target, timeoutMs, probe.signal, index === 2 ? 0.25 : 0.9, decodedTimes[index - 1]);
         const [mediaTime] = await Promise.all([frame, playMutedVideo(video, timeoutMs, probe.signal)]);
         decodedTimes.push(mediaTime);
       } finally {
@@ -253,6 +276,7 @@ export async function verifyBrowserVideoDecode(blob: Blob, expectedDurationSec: 
     if (video) {
       try { video.pause(); } catch { /* best effort */ }
       try { video.removeAttribute('src'); video.load(); } catch { /* detached/invalidated Safari element */ }
+      if (attachedProbe) { try { video.remove(); } catch { /* page already torn down */ } }
     }
     if (!succeeded && videoUrl !== undefined) {
       try { revokeObjectUrl(videoUrl); } catch { /* revoke once, preserve primary error */ }

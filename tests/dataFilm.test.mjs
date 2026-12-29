@@ -6,7 +6,7 @@ import { buildOfflineFilmDraft, resolveFilmDirectorDraft } from '../server/offli
 import { drawProceduralScene } from '../lib/proceduralMotion.ts';
 import { resolveProductionSpecification } from '../lib/productionSpecification.ts';
 import { applyFilmStyle, detectFilmStyleIntent } from '../lib/filmStyleIntent.ts';
-import { isExactSilentDataFilm, writeGraphicFrames } from '../src/zero/studio/dataFilmFrames.ts';
+import { createDataFilmTarget, isExactSilentDataFilm, writeGraphicFrames } from '../src/zero/studio/dataFilmFrames.ts';
 import { createVideoFramePlan, VIDEO_EXPORT_FPS } from '../lib/videoFramePlan.ts';
 
 test('only an exact authored silent graphic sequence may bypass the real-time recorder', () => {
@@ -67,6 +67,29 @@ test('a stopped, incomplete or invalid data export cannot advance to more frames
   assert.equal(await run(480, false), 1);
   assert.equal(await run(480, true), 1);
   for (const count of [NaN, -1, 0, 2.5, 1200 * 24 + 1]) assert.equal(await run(count, false), 0);
+});
+
+test('classic MP4 permits a bounded index rewrite while streaming the media body in order', async () => {
+  const tail = [];
+  const store = createDataFilmTarget(async part => { tail.push(part); });
+  const write = (position, data) => store.write({type: 'write', position, data: Uint8Array.from(data)});
+  const split = 2 * 1024 * 1024;
+  const file = () => store.complete(new Blob(tail));
+  assert.throws(file, /Unvollständige/);
+  await write(0, [1,2,0,0]);
+  await write(2, [3,4]);
+  assert.deepEqual([...new Uint8Array(await file().arrayBuffer())], [1,2,3,4]);
+  await write(split - 1, [5,6,7]);
+  await write(split + 2, [8,9]);
+  await write(1, [42]);
+  assert.equal(tail.length, 2);
+  assert.equal(file().size, split + 4);
+  assert.equal(file().type, 'video/mp4');
+  assert.deepEqual([...new Uint8Array(await file().slice(0,4).arrayBuffer())], [1,42,3,4]);
+  assert.deepEqual([...new Uint8Array(await file().slice(-5).arrayBuffer())], [5,6,7,8,9]);
+  assert.throws(() => store.complete(new Blob()), /Unvollständige/);
+  for (const pos of [split, split + 5, split - 1]) await assert.rejects(write(pos,[1,2]), /Lücke/);
+  for (const pos of [-1, 0.3, NaN, 220*1024*1024]) await assert.rejects(write(pos,[1]), /Schreibbereich/);
 });
 
 function canvas() {

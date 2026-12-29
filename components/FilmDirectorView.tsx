@@ -2471,7 +2471,7 @@ export function FilmDirectorView({
                 <p className="text-xs text-slate-300">Bereits gerenderte MP4 zum Abspielen, auch ohne Aufnahmefunktion.</p>
                 <video ref={examplePlayerRef} aria-label="Fertig gerenderter Beispielfilm" src="/studio/stuttgart-berlin.mp4"
                   poster="/studio/stuttgart-berlin.jpg" controls playsInline preload="metadata"
-                  className="mx-auto aspect-[9/16] max-h-[45svh] max-w-full rounded-xl bg-black" />
+                  className="mx-auto aspect-[9/16] w-[25.3125svh] max-w-full rounded-xl bg-black" />
                 <a className="flex min-h-[44px] items-center justify-center text-sm text-emerald-200 underline"
                   download="ZERO-Stuttgart-Berlin.mp4" href="/studio/stuttgart-berlin.mp4">Beispiel-MP4 speichern</a>
               </div>}
@@ -2811,13 +2811,13 @@ export function FilmDirectorView({
             </div>
           )}
           {activeProject?.directorLocalRoleFallback && <p className="text-xs text-amber-200">Lokale Ersatzstimme für fehlende Rollen aktiv. Vorhandene Aufnahmen bleiben erhalten.</p>}
-          {activeProject && (
+          {activeProject && !previewVersion && (
             <button type="button" disabled={directing} onClick={() => void produceFilm(activeProject.id, 'archive')}
               className="w-full min-h-[44px] rounded-xl border border-white/10 px-4 text-sm text-slate-300 disabled:opacity-50">
               „{activeProject.title}“ mit Archiv und lokalen Animationen exportieren
             </button>
           )}
-          {activeProject && !activeProject.directorInput?.localCast && (
+          {activeProject && !previewVersion && !activeProject.directorInput?.localCast && (
             <button type="button" disabled={directing} onClick={() => void produceFilm(activeProject.id, 'device')}
               className="w-full min-h-[44px] rounded-xl border border-blue-400/40 px-4 text-sm text-blue-200 disabled:opacity-50">
               „{activeProject.title}“ mit Thorsten AUTO exportieren (eigener Worker oder Gerätecache)
@@ -2877,7 +2877,7 @@ export function FilmDirectorView({
                 poster={exampleReady ? '/studio/stuttgart-berlin.jpg' : undefined}
                 controls
                 playsInline
-                className={exampleReady ? 'mx-auto aspect-[9/16] max-h-[min(50svh,520px)] w-auto max-w-full rounded-xl bg-black' :
+                className={exampleReady ? 'mx-auto aspect-[9/16] w-[min(28.125svh,292.5px)] max-w-full rounded-xl bg-black' :
                   'mx-auto aspect-[9/16] max-h-[520px] w-auto max-w-full rounded-xl bg-black'}
               />
               {productionVideo.subtitleSrt && (

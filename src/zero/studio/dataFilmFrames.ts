@@ -4,6 +4,7 @@ import { createVideoChunkSink } from '../../../lib/videoChunkSink.ts';
 import { VIDEO_EXPORT_FPS, type VideoFramePlanEntry } from '../../../lib/videoFramePlan.ts';
 import { MAX_VIDEO_EXPORT_BYTES } from '../../../lib/videoValidation.ts';
 import { MAX_VIDEO_DURATION_SEC } from '../../../server/filmLimits.ts';
+import type { StreamTargetChunk } from 'mediabunny';
 
 /**
  * Frame-addressed encoding is deliberately narrow. Every scene must still
@@ -66,6 +67,37 @@ export async function writeGraphicFrames(
   signal.throwIfAborted();
 }
 
+/**
+ * WebKit may restart at zero when seeking inside a fragmented MP4. A
+ * classic fast-start file writes its sample index back into a reserved
+ * prefix. Keep only that prefix mutable, and append the rest to ZERO's
+ * existing bounded OPFS/memory sink in order. With 28,800 frames the
+ * single-track ISO sample table reservation fits inside 2 MiB.
+ */
+export function createDataFilmTarget(append: (part: Blob) => Promise<void>) {
+  const prefix = new Uint8Array(2 * 1024 * 1024);
+  let size = 0;
+  return {
+    async write({ position, data }: StreamTargetChunk) {
+      const end = position + data.byteLength;
+      if (!Number.isSafeInteger(position) || position < 0 || end > MAX_VIDEO_EXPORT_BYTES) {
+        throw Error('Ungültiger MP4-Schreibbereich im Datenfilm.');
+      }
+      if (end > prefix.length && Math.max(position, prefix.length) !== Math.max(size, prefix.length)) {
+        throw Error('Der Datenfilm enthält eine Lücke oder einen rückwärts geschriebenen Medienblock.');
+      }
+      const head = Math.min(data.byteLength, Math.max(0, prefix.length - position));
+      if (head) prefix.set(data.subarray(0, head), position);
+      if (head < data.byteLength) await append(new Blob([data.subarray(head)]));
+      size = Math.max(size, end);
+    },
+    complete(tail: Blob) {
+      if (!size || tail.size !== Math.max(0, size - prefix.length)) throw Error('Unvollständige MP4-Daten.');
+      return new Blob([prefix.subarray(0, Math.min(size, prefix.length)), tail], {type:'video/mp4'});
+    },
+  };
+}
+
 /** Undefined means the local AVC configuration was unavailable before
  * recording. A failed or interrupted encode is never silently retried. */
 export async function encodeGraphicFrames(
@@ -73,7 +105,7 @@ export async function encodeGraphicFrames(
 ): Promise<Blob | undefined> {
   const { signal } = sequence;
   signal.throwIfAborted();
-  const { canEncodeVideo, CanvasSource, Output, Mp4OutputFormat, AppendOnlyStreamTarget } = await import('mediabunny');
+  const { canEncodeVideo, CanvasSource, Output, Mp4OutputFormat, StreamTarget } = await import('mediabunny');
   signal.throwIfAborted();
   // Baseline AVC at level 4.0 fits 1080p24 and avoids reordered frames.
   const config = { fullCodecString: 'avc1.420028', bitrate, latencyMode: 'quality' as const };
@@ -92,24 +124,25 @@ export async function encodeGraphicFrames(
   try {
     signal.throwIfAborted();
     const source = new CanvasSource(canvas, { codec: 'avc', ...config, keyFrameInterval: 2 });
+    const target = createDataFilmTarget(part => sink.append(part));
     output = new Output({
-      format: new Mp4OutputFormat({ fastStart: 'fragmented' }),
-      target: new AppendOnlyStreamTarget(new WritableStream({
-        write: async (bytes: Uint8Array<ArrayBuffer>) => {
+      format: new Mp4OutputFormat({ fastStart: 'reserve' }),
+      target: new StreamTarget(new WritableStream({
+        write: async (chunk: StreamTargetChunk) => {
           signal.throwIfAborted();
-          await sink.append(new Blob([bytes]));
+          await target.write(chunk);
         },
       })),
     });
-    output.addVideoTrack(source, { frameRate: VIDEO_EXPORT_FPS });
+    output.addVideoTrack(source, { frameRate: VIDEO_EXPORT_FPS,
+      maximumPacketCount: sequence.plan.reduce((sum, item) => sum + item.frameCount, 0) });
     await output.start();
     await writeGraphicFrames(sequence, (time, duration, keyFrame) => source.add(time, duration, keyFrame ? { keyFrame } : undefined));
     await output.finalize();
     signal.throwIfAborted();
-    const blob = await sink.finalize();
+    const blob = target.complete(await sink.finalize());
     signal.throwIfAborted();
-    if (!blob.size || blob.size > MAX_VIDEO_EXPORT_BYTES) throw Error('Unzulässige Dateigröße des Datenfilms.');
-    return blob.type === 'video/mp4' ? blob : blob.slice(0, blob.size, 'video/mp4');
+    return blob;
   } catch (error) {
     abort();
     await cancel;
