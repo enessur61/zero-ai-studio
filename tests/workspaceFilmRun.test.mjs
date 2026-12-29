@@ -1,7 +1,28 @@
 import {test} from 'node:test';
+import { DATA_FILM_EXAMPLE } from '../lib/dataFilm.mjs';
+import { prepareLocalFilmExample } from '../src/zero/workspace/workspaceFilmRun.ts';
 import assert from 'node:assert/strict';
 import {prepareWorkspaceFilmRun,matchingWorkspaceSeries,assertNewWorkspaceEpisode,prepareWorkspaceFilmResume,assertWorkspaceFilmResumeUnchanged,canResumeWorkspaceFilm,appendFilmProgress,reduceFilmProgress,emptyFilmProgress} from '../src/zero/workspace/workspaceFilmRun.ts';
 const characters=[{id:'e',name:'Elias'},{id:'m',name:'Mara'},{id:'old',name:'Elena Vance'}];
+test('the mobile example creates one silent local film, reuses it and refuses ambiguous or changed routes', () => {
+  const { plan, projectId } = prepareLocalFilmExample([]);
+  assert.equal(projectId, undefined);
+  assert.equal(plan.idea, DATA_FILM_EXAMPLE);
+  assert.equal(plan.targetDurationSec, 20);
+  assert.equal(plan.voiceMode, 'none');
+  assert.equal(plan.offlineOnly, true);
+  for (const key of ['generateImages','fullClipMode','sendClipReferences','sendAudioReferences','allowOwnServerCpuMp4',
+    'mixProjectMusic','autoVoice','roleDialogue','autoCloudCastConsent']) assert.equal(plan[key], false, key);
+  const saved = { id: 'existing', ownerId: 'owner', genre: plan.genre, targetDurationSec: 20,
+    directorMode: 'storyboard', directorVoice: 'none', directorInput: { ...plan } };
+  assert.equal(prepareLocalFilmExample([saved]).projectId, saved.id);
+  assert.throws(() => prepareLocalFilmExample([saved, {...saved, id: 'copy'}]));
+  for (const change of [{directorVoice:'qwen'}, {directorMode:'ltx-full'}, {targetDurationSec: 21},
+      {directorInput:{...plan,sendClipReferences:true}}, {directorInput:{...plan,allowOwnServerCpuMp4:true}},
+      {directorInput:{...plan,generateImages:true}}]) {
+    assert.throws(() => prepareLocalFilmExample([{...saved,...change}]));
+  }
+});
 const opts={dataFilm:false,dataNarration:false,allowPublicMedia:true,characters};
 const prompt='PROJECT ZERO – DER FEHLENDE TAG\nStaffel 1, Folge 1: „DER ANRUF AUS DER ZUKUNFT“\n80 Sekunden Mystery-Episode. Elias und Mara führen emotionale Dialoge.';
 test('new workspace film has strict real clips, automatic cast, explicit online route and no CPU quality downgrade',()=>{const p=prepareWorkspaceFilmRun(prompt,80,opts);assert.equal(p.idea,prompt);assert.equal(p.genre,'Mystery / Science-Fiction');assert.equal(p.targetDurationSec,80);assert.equal(p.seriesTitle,'PROJECT ZERO – DER FEHLENDE TAG');assert.equal(p.fullClipMode,true);assert.equal(p.autoVoice,true);assert.equal(p.roleDialogue,true);assert.equal(p.autoCloudCastConsent,true);assert.equal(p.sendAudioReferences,true);assert.equal(p.sendClipReferences,true);assert.equal(p.generateImages,true);assert.equal(p.allowOwnServerCpuMp4,false);assert.equal(p.characterId,'');assert.equal(p.selectedSeriesId,'');});

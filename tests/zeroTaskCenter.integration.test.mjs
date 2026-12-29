@@ -60,6 +60,7 @@ test('Task Center opens the paused episode and preserves edits when it is alread
   const idea = () => document.querySelector('form textarea');
   try {
     await act(async () => root.render(createElement(Harness)));
+    assert.equal(button('Testfilm starten'), undefined);
     assert.equal(idea().value, 'Aktuelle Episode');
     assert.equal([...document.querySelectorAll('button')].filter(item => item.textContent.includes('Episode direkt fortsetzen')).length, 1);
     assert.match(document.querySelector('section[aria-label="ZERO TASK CENTER"]').textContent, /34 %/);
@@ -118,7 +119,7 @@ test('Task Center opens the paused episode and preserves edits when it is alread
 });
 
 test('Director checks one shared ZeroGPU balance with metadata only and discards outdated checks', async () => {
-  const dom = new JSDOM('<!doctype html><div id="root"></div>', { url: 'http://localhost/', pretendToBeVisual: true });
+  const dom = new JSDOM('<!doctype html><meta name="zero-local-preview" content="a1b2c3d4"><div id="root"></div>', { url: 'http://localhost/studio/film', pretendToBeVisual: true });
   dom.window.HTMLCanvasElement.prototype.getContext = () => null;
   const { zeroGpuContract } = await import('../lib/zeroGpuContracts.ts');
   const { ZERO_GPU_QUOTA_REQUIREMENTS } = await import('../lib/zeroGpuQuotaPolicy.ts');
@@ -244,6 +245,13 @@ test('Director checks one shared ZeroGPU balance with metadata only and discards
     for (const request of metadata) {
       assert.deepEqual(request, { model: request.model, target: request.target, method: 'GET', contentType: null, bodyBase64: null });
     }
+    const draft = document.querySelector('form textarea').value;
+    await act(async () => document.querySelector('[aria-label="Lokaler Testfilm"] button').click());
+    assert.equal(document.querySelector('form textarea').value, draft);
+    assert.equal(control('Sprecherstimme', 'select').value, 'qwen');
+    assert.match(document.querySelector('[aria-label="Lokaler Testfilm"]').textContent, /Lokaler Videoexport in diesem Browser nicht verfügbar/);
+    assert.equal(quotas.length, 13);
+    assert.equal(metadata.length, 22);
     assert.deepEqual(unexpected, []);
   } finally {
     pending?.resolve();

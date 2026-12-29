@@ -1,4 +1,5 @@
 import { planDirectorScore } from '../studio/directorScore.ts';
+import { DATA_FILM_EXAMPLE } from '../../../lib/dataFilm.mjs';
 import { readLocalCast, type LocalCast } from '../memory/localCast.ts';
 import { directorLipSyncIntent } from '../../../lib/directorModelRouter.ts';
 import { requiresFilmSpeech } from '../intelligence/filmMediaRouter.ts';
@@ -122,6 +123,22 @@ export function prepareWorkspaceFilmRun(idea: string, durationSec: number, optio
     allowOwnServerCpuMp4:false, mixProjectMusic:online||localScore, ...(localScore && {localScore:true}), voiceMode:silent?'none':localStoryboard?'local':'device', autoVoice:!localStoryboard&&!silent, roleDialogue:(online||localCast)&&!silent, ...(localCast && {localCast:true}),
     autoCloudCastConsent:online&&!silent, selectedSeriesId:'', seriesTitle:options.dataFilm?undefined:readSeriesTitle(text) };
 }
+/** One local example, never coupled to the open draft or its permissions. */
+export function prepareLocalFilmExample(projects: readonly WorkspaceSavedFilm[]): { plan: WorkspaceFilmRun; projectId?: string } {
+  const saved = projects.filter(project => project.directorInput?.idea?.trim() === DATA_FILM_EXAMPLE);
+  if (saved.length > 1) throw Error('Mehrere Testfilme gefunden. Bitte den gewünschten Film unter Projekte öffnen.');
+  if (!saved.length) return { plan: prepareWorkspaceFilmRun(DATA_FILM_EXAMPLE, 20, {
+    dataFilm: true, dataNarration: false, allowPublicMedia: false, characters: [],
+  }) };
+  const plan = prepareWorkspaceFilmResume(saved[0], false);
+  if (!plan.offlineOnly || plan.targetDurationSec !== 20 || plan.voiceMode !== 'none' || plan.generateImages ||
+      plan.fullClipMode || plan.sendClipReferences || plan.sendAudioReferences || plan.allowOwnServerCpuMp4 ||
+      plan.mixProjectMusic || plan.roleDialogue || plan.localCast || plan.localScore) {
+    throw Error('Die Einstellungen des Testfilms haben sich geändert. Bitte den Film unter Projekte öffnen.');
+  }
+  return { plan, projectId: saved[0].id };
+}
+
 /** Local duplicate preflight, using only existing server-returned projects.
  * It is not a cross-device reservation or authority to repeat unknown jobs. */
 export function assertNewWorkspaceEpisode(idea:string, projects:readonly {directorInput?:{idea?:string}}[]):void {

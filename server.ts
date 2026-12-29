@@ -164,6 +164,15 @@ import type {
 import type { ZeroDatabase } from './server/store.ts';
 
 const PORT = Number(process.env.PORT) || 3000;
+// In-process integration tests may embed the real local API. Never select
+// this path for a database, deployment, provider account or production boot.
+const embeddedTest = process.env.ZERO_HTTP_TEST_HANDLER === '1';
+if (embeddedTest && (process.env.NODE_ENV !== 'test' || process.env.ZERO_OPENCODE_ENABLED !== 'false' ||
+    ['DATABASE_URL', 'RENDER', 'RENDER_SERVICE_NAME', 'RENDER_EXTERNAL_HOSTNAME', 'ZERO_DEPLOYMENT_ROLE',
+     'ZERO_DB_RESTRICTED_RUNTIME', 'ZERO_ADMIN_PASSWORD', 'ZERO_SESSION_SECRET', 'HF_TOKEN',
+     'HUGGINGFACE_TOKEN', 'GEMINI_API_KEY', 'CLOUDFLARE_API_TOKEN'].some(key => process.env[key] !== undefined))) {
+  throw new Error('Unzulässige Umgebung für den isolierten HTTP-Test.');
+}
 const app = express();
 app.disable('x-powered-by');
 
@@ -4870,7 +4879,8 @@ async function startServer() {
   });
 }
 
-void startServer().catch((error) => {
+export const localTestHandler = embeddedTest ? app : undefined;
+if (!embeddedTest) void startServer().catch((error) => {
   console.error('[ZERO STARTUP] Server initialization failed:', error);
   process.exitCode = 1;
 });

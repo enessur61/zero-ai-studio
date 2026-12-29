@@ -589,6 +589,7 @@
         "src/zero/intelligence/goalRouter.ts",
         "tests/zeroWorkspaceGoal.integration.test.mjs",
         "App.tsx",
+        "main.tsx",
         "src/zero/workspace/TaskCenter.tsx",
         "components/FilmDirectorView.tsx",
         "tests/zeroTaskCenter.integration.test.mjs",

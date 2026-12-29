@@ -25,7 +25,7 @@ import {
   X,
 } from 'lucide-react';
 import { apiRequest } from './lib/api.ts';
-import { clearRememberedFilmProject, clearStudioSession, sessionStorageOrUndefined, restoreRememberedFilmProject, retainVisitedStudio, shouldKeepStudioMounted, type StudioTask } from './lib/studioSession.ts';
+import { clearRememberedFilmProject, clearStudioSession, localPreviewVersion, sessionStorageOrUndefined, restoreRememberedFilmProject, retainVisitedStudio, shouldKeepStudioMounted, type StudioTask } from './lib/studioSession.ts';
 import { ObjectUrlLease } from './lib/objectUrlLease.ts';
 import { filmProgressStorage, readFilmProgressObservation, saveFilmProgressObservation } from './lib/filmProgressCheckpoint.ts';
 import { readProjectVideoPlaybackSnapshot, shouldOpenVideoStudioForPlaybackSnapshot } from './lib/projectVideoPlayback.ts';
@@ -83,8 +83,10 @@ function readSavedVideoPlayback() {
 }
 
 export default function App() {
+  const [previewVersion] = useState(localPreviewVersion);
   const [activeTab, setActiveTab] = useState<NavigationTab>(() =>
-    shouldOpenVideoStudioForPlaybackSnapshot(readSavedVideoPlayback()) ? 'video' : 'home');
+    shouldOpenVideoStudioForPlaybackSnapshot(readSavedVideoPlayback()) ? 'video' :
+      previewVersion && window.location.pathname === '/studio/film' ? 'director' : 'home');
   // Mount expensive workspaces only after their first visit. Hide them on
   // navigation rather than destroying their active workers and drafts.
   const [visitedStudios, setVisitedStudios] = useState<NavigationTab[]>([activeTab]);
@@ -645,7 +647,17 @@ export default function App() {
 
         {/* Active Studio Viewport */}
         <main className="flex-1 min-w-0 p-3 sm:p-6 lg:p-8 pb-[calc(7rem+env(safe-area-inset-bottom,0px))] lg:pb-12">
-          {showIosInstallHint && (
+          {previewVersion && (
+            <aside aria-label="Private Testversion" className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-sky-400/25 bg-sky-400/5 px-3 py-2.5">
+              <div>
+                <p className="text-sm font-semibold text-sky-200">Private Preview <span className="ml-1 font-mono text-xs font-normal text-sky-300">{previewVersion}</span></p>
+                <p className="mt-1 text-xs leading-relaxed text-slate-300">Eigene Testdaten · Keine externen KI-Aufträge</p>
+              </div>
+              {activeTab !== 'director' && <button type="button" className="min-h-[44px] rounded-lg border border-sky-400/40 px-3 text-sm text-sky-200"
+                onClick={() => navigateTo('director')}>Film testen</button>}
+            </aside>
+          )}
+          {showIosInstallHint && !previewVersion && (
             <section className="mb-5 rounded-2xl border border-rose-400/20 bg-[#11151E] p-4" aria-label="ZERO auf dem iPhone installieren">
               <div className="flex items-start justify-between gap-3">
                 <div className="min-w-0">

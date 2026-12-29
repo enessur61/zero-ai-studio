@@ -24,7 +24,7 @@ import { sameSceneVoice } from '../src/zero/compiler/persistedSceneContract.ts';
 import { restoreDirectorProjectForm, findDirectorSeries } from '../lib/directorProjectForm.ts';
 import { canRouteDevicePiperToWorker, chooseAutomaticFilmVoice, resolveCachedThorstenRuntime } from '../lib/intelligentModelRouter.ts';
 import { useStudioDraft } from '../lib/useStudioDraft.ts';
-import { rememberFilmProject, restoreRememberedFilmProject, type StudioTask } from '../lib/studioSession.ts';
+import { localPreviewVersion, rememberFilmProject, restoreRememberedFilmProject, type StudioTask } from '../lib/studioSession.ts';
 import { useEffect, useImperativeHandle, useReducer, useRef, useState, type Ref } from 'react';
 import {
   Clapperboard,
@@ -64,7 +64,7 @@ import { checkEarlyZeroGpuQuota, observeZeroGpuQuota } from '../lib/zeroGpuReadi
 import { ZERO_GPU_QUOTA_REQUIREMENTS } from '../lib/zeroGpuQuotaPolicy.ts';
 import { archiveGeminiRoleTake } from '../src/zero/memory/geminiRoleArchive.ts';
 import { productionExportAspect, productionExportResolution, resolveProductionSpecification, assertSupportedProductionSpecification } from '../lib/productionSpecification.ts';
-import { appendFilmProgress, emptyFilmProgress, matchingWorkspaceSeries, prepareWorkspaceFilmRun, prepareWorkspaceFilmResume, assertNewWorkspaceEpisode, assertWorkspaceFilmResumeUnchanged, reduceFilmProgress, type FilmProgressEvent, type WorkspaceFilmRun, type WorkspaceFilmRequest, type WorkspaceFilmStart } from '../src/zero/workspace/workspaceFilmRun.ts';
+import { appendFilmProgress, emptyFilmProgress, matchingWorkspaceSeries, prepareLocalFilmExample, prepareWorkspaceFilmRun, prepareWorkspaceFilmResume, assertNewWorkspaceEpisode, assertWorkspaceFilmResumeUnchanged, reduceFilmProgress, type FilmProgressEvent, type WorkspaceFilmRun, type WorkspaceFilmRequest, type WorkspaceFilmStart } from '../src/zero/workspace/workspaceFilmRun.ts';
 import { buildInfinityProductionPlan } from '../src/zero/compiler/infinityProductionPlan.ts';
 import { sceneCharacterSeed } from '../lib/zeroGpuContracts.ts';
 import { reviewDirectorReferenceForDispatch, canPlanDirectorSpeechReference, captureDirectorCastCutReference, prepareDirectorClipReference, prepareDirectorSpeechCutReference, wasUnreferencedEnsembleCut } from '../lib/directorClipReference.ts';
@@ -206,6 +206,8 @@ export function FilmDirectorView({
   workspaceFilmStartRef,
   onWorkspaceReady,
 }: FilmDirectorViewProps) {
+  const [previewVersion] = useState(localPreviewVersion);
+  const [exampleStarted, setExampleStarted] = useState(false);
   const [idea, setIdea] = useStudioDraft<string>('film-idea',
     initialIdea ?? 'Ein verlassener Berliner U-Bahn-Schacht sendet jede Nacht um 03:00 Uhr eine verschlüsselte Morse-Melodie.'
   );
@@ -812,8 +814,27 @@ export function FilmDirectorView({
     sendClipReferences, sendAudioReferences, allowOwnServerCpuMp4, mixProjectMusic, voiceMode, autoVoice,
     roleDialogue, localCast, autoCloudCastConsent, selectedSeriesId };
 
+  async function tryLocalFilmExample() {
+    if (!previewVersion || directing || savingRoleTakeRef.current || savingGeminiVoice ||
+        !canStartVideoProduction(productionAbortControllerRef.current) || videoShareInProgress) return;
+    setExampleStarted(true);
+    try {
+      const { plan, projectId } = prepareLocalFilmExample(projects);
+      if (projectId) {
+        activeProjectIdRef.current = projectId;
+        setActiveProjectId(projectId);
+      }
+      // Start before the first await so iOS retains the user's audio gesture.
+      // Do not change the manually entered idea, series, draft or permissions.
+      await produceFilm(projectId, undefined, undefined, false, plan);
+    } catch (reason) {
+      if (productionMountedRef.current) setError(reason instanceof Error ? reason.message : 'Testfilm konnte nicht gestartet werden.');
+    }
+  }
+
   async function handleCreateFilm(e: React.FormEvent) {
     e.preventDefault();
+    setExampleStarted(false);
     await produceFilm(activePause?.projectId);
   }
 
@@ -2363,6 +2384,9 @@ export function FilmDirectorView({
   }
 
   const totalSec = activeProject?.scenes.reduce((sum, s) => sum + s.durationSec, 0) ?? 0;
+  const exampleProject = previewVersion ? projects.find(project => project.directorInput?.idea === DATA_FILM_EXAMPLE) : undefined;
+  const exampleReady = Boolean(exampleProject && productionVideo && historicalExportCurrent &&
+    productionVideoProjectId === activeProject?.id && activeProject?.directorInput?.idea === DATA_FILM_EXAMPLE);
 
   return (
     <div className="space-y-6">
@@ -2373,6 +2397,30 @@ export function FilmDirectorView({
         </p>
       </div>
 
+      {previewVersion && (
+        <section aria-label="Lokaler Testfilm" className="space-y-3 rounded-2xl border border-emerald-300/25 bg-emerald-400/5 p-4">
+          <div className="flex items-center gap-2 text-emerald-200">
+            <Clapperboard size={18} aria-hidden="true" />
+            <h2 className="font-semibold">Stuttgart nach Berlin · 20 Sekunden</h2>
+          </div>
+          <p className="text-sm leading-relaxed text-slate-300">Teste den MP4-Export mit einer animierten Route und einem Diagramm. Der Film entsteht hier im Browser, ohne Ton oder KI-Auftrag. Lass das Fenster geöffnet.</p>
+          {exampleStarted && directing ? (
+            <div role="status" className="space-y-2 text-sm text-emerald-100">
+              <p>{productionProgress.label || 'Testfilm wird vorbereitet …'} · {productionProgress.percent}%</p>
+              <progress aria-label="Testfilm" value={productionProgress.percent} max={100} className="block h-2 w-full accent-emerald-300" />
+              <button type="button" className="min-h-[44px] text-sm underline" onClick={() => productionAbortControllerRef.current?.abort()}>Test anhalten</button>
+            </div>
+          ) : (
+            <button type="button" disabled={directing || savingRoleTake || savingGeminiVoice || videoShareInProgress ||
+                Boolean(activePause && activePause.projectId !== exampleProject?.id)}
+              className="min-h-[48px] w-full rounded-xl bg-emerald-300 px-4 text-sm font-semibold text-slate-950 disabled:opacity-40"
+              onClick={() => exampleReady ? productionPreviewRef.current?.scrollIntoView({ block: 'center' }) : void tryLocalFilmExample()}>
+              {exampleReady ? 'Zum fertigen MP4' : exampleProject ? 'Testfilm fortsetzen' : 'Testfilm starten'}
+            </button>
+          )}
+          {exampleStarted && error && <p role="alert" className="text-sm text-rose-200">{error}</p>}
+        </section>
+      )}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         {/* Director Brief */}
         <form

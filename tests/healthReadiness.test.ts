@@ -35,7 +35,34 @@ console.log('Health readiness stage tests passed.');
 
 // The startup target check is intentionally read-only and has no pg dependency.
 import { test } from 'node:test';
-import { readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, rmSync, readdirSync, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+test('the in-process HTTP fixture cannot bind a port, inherit a deployment or open a database', () => {
+  const cwd = mkdtempSync(join(tmpdir(), 'zero-http-fixture-'));
+  const run = (extra: Record<string, string>) => spawnSync(process.execPath, [
+    '--import', import.meta.resolve('tsx'), '--input-type=module', '--eval',
+    `import { Server } from 'node:net';
+     Server.prototype.listen = () => { throw Error('unexpected network listener') };
+     const api = await import(${JSON.stringify(import.meta.resolve('../server.ts'))});
+     if (typeof api.localTestHandler !== 'function') throw Error('missing test handler');`,
+  ], {
+    cwd, timeout: 15_000, encoding: 'utf8',
+    env: { NODE_ENV: 'test', ZERO_HTTP_TEST_HANDLER: '1', ZERO_OPENCODE_ENABLED: 'false', ...extra },
+  });
+  try {
+    const isolated = run({});
+    assert.equal(isolated.status, 0, isolated.stderr.slice(0, 500));
+    for (const extra of [{ NODE_ENV: 'production' }, { DATABASE_URL: 'unusable' }, { RENDER_SERVICE_NAME: 'zero-preview' }]) {
+      const result = run(extra);
+      assert.equal(result.status, 1);
+      assert.match(result.stderr, /isolierten HTTP-Test/);
+    }
+    assert.deepEqual(readdirSync(cwd), []);
+  } finally { rmSync(cwd, { force: true, recursive: true }); }
+});
 import { assertStartupDatabaseTarget, databaseTargetPolicy } from '../server/databaseTargetGuard.ts';
 
 const previewEnv = {

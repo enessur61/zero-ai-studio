@@ -1,5 +1,12 @@
 import { clearFilmProgressObservation } from './filmProgressCheckpoint.ts';
 export const STUDIO_SESSION_PREFIX = 'zero:studio-session:v1:';
+
+/** Display hint from the isolated preview shell only. Never used for API permissions. */
+export function localPreviewVersion(): string | undefined {
+  const revision = typeof document === 'undefined' ? null :
+    document.querySelector('meta[name="zero-local-preview"]')?.getAttribute('content');
+  return revision && /^[\da-f]{8,40}$/.test(revision) ? revision.slice(0, 8) : undefined;
+}
 export type StudioTask = { state: 'running' | 'interrupted' | 'ready'; label: string; percent: number; projectId?: string; cancel?: () => void; history?: readonly { percent: number; label: string; stage?: string }[]; checkpoint?: { projectId: string; ownerId: string } };
 type DraftValue = string | number | boolean;
 export function readStudioDraft<T extends DraftValue>(storage: Pick<Storage, 'getItem'> | undefined, key: string, fallback: T, valid?: (value: T) => boolean): T {
