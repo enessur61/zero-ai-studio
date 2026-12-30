@@ -1,4 +1,6 @@
 import { awaitVideoRead, MAX_VIDEO_EXPORT_BYTES, readVideoBlobRange, throwIfVideoAborted } from './videoValidation.ts';
+import { localPreviewVersion } from './studioSession.ts';
+import { canUsePreviewSlot,previewExportDirectory } from '../src/zero/memory/previewExport.ts';
 import { readDirectorResumeMetadata, sameDirectorExportProject, readSourceClipProvenance, readSourceAudioProvenance, matchesSourceAudioCut, readVerifiedMusicSource, type AudioByteIdentity, type DirectorResumeMetadata, type SourceClipProvenance, type SourceAudioProvenance } from './directorExportResume.mjs';
 
 // Preserve the existing Director slot and its automatic-resume contract.
@@ -34,6 +36,7 @@ interface Manifest {
 }
 interface CheckpointWriter { write(data: Blob): Promise<void>; close(): Promise<void>; abort(): Promise<void> }
 interface CheckpointDirectory {
+  previewCache?:true;
   getFileHandle(name: string, options?: { create?: boolean }): Promise<{
     getFile(): Promise<Blob>; createWritable(options?: { keepExistingData?: boolean }): Promise<CheckpointWriter>;
   }>;
@@ -147,11 +150,21 @@ async function browserDirectory(): Promise<CheckpointDirectory | undefined> {
   return typeof storage?.getDirectory === 'function' ? storage.getDirectory() : undefined;
 }
 
-/** One bounded origin-private slot per studio, atomic OPFS close, no network/DB.
+async function directorDirectory():Promise<CheckpointDirectory|undefined>{
+  try {
+    const root=await browserDirectory();
+    if(root)return root;
+  } catch(error) {
+    if (!canUsePreviewSlot(error))throw error;
+  }
+  if (localPreviewVersion() && typeof indexedDB!=='undefined')return previewExportDirectory(CHECKPOINT_NAMES.director);
+}
+
+/** One bounded origin-private slot per studio, atomic close, no network.
  * The legacy Director slot is unchanged. The manual studio slot never grants
  * automatic Director resume authority. Reads use bounded 1 MiB blocks.
  * Different owners or project versions are never eligible for recovery. */
-export function createVideoExportCheckpointStore(directory = browserDirectory, source: ExportCheckpointSource = 'director') {
+export function createVideoExportCheckpointStore(directory = directorDirectory, source: ExportCheckpointSource = 'director') {
   let tail: Promise<unknown> = Promise.resolve();
   let epoch = 0;
   let enabled = true;
@@ -176,6 +189,8 @@ export function createVideoExportCheckpointStore(directory = browserDirectory, s
         const checkpoint = await readCheckpointManifest(root, owner, activeRead, source, retainSourceProof);
         if (!checkpoint) return undefined;
         const { manifest } = checkpoint;
+        if (root.previewCache && (source!=='director' || manifest.fullSceneClipsUsed ||
+            manifest.sourceClipProvenance || manifest.sourceAudioProvenance || manifest.verifiedMusicSource))return undefined;
         // A corrupt MP4 body cannot erase the separately verified source-cut
         // proof or authorize fallback against a changed archive. Manual reads
         // never expose unverified bytes; only the automatic resume sees this.
@@ -224,6 +239,8 @@ export function createVideoExportCheckpointStore(directory = browserDirectory, s
         try {
           const root = await awaitVideoRead(directory, activeRead);
           if (!root || ticket !== epoch) return false;
+          if (root.previewCache && (source!=='director' || video.sizeBytes>64*1024*1024 ||
+              video.fullSceneClipsUsed || sourceClipProvenance || sourceAudioProvenance || verifiedMusicSource))return false;
           {
             const previous = await readCheckpointManifest(root, owner, activeRead, source, true);
             // Keep the normal resume target for this revision. Manual exports
@@ -292,6 +309,10 @@ export function createVideoExportCheckpointStore(directory = browserDirectory, s
       readEpoch = new AbortController();
       return queued(async () => {
         try { await (await directory())?.removeEntry(CHECKPOINT_NAMES[source]); } catch { /* missing/evicted/private storage */ }
+        if (source==='director' && directory===directorDirectory && localPreviewVersion()) {
+          // Also clear the preview slot if OPFS has become available since the last session.
+          try { await previewExportDirectory(CHECKPOINT_NAMES.director).removeEntry(CHECKPOINT_NAMES.director); } catch { /* unavailable */ }
+        }
       });
     },
   };

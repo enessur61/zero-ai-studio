@@ -1,0 +1,114 @@
+import type { InputAudioTrack } from 'mediabunny';
+import type { VideoRenderResult } from '../../../lib/localVideoCompositor.ts';
+import { assertMp4TimelineMatches,inspectMp4Timeline } from '../../../lib/mp4Timeline.ts';
+import { VIDEO_EXPORT_FPS as fps } from '../../../lib/videoFramePlan.ts';
+import { MAX_VIDEO_EXPORT_BYTES } from '../../../lib/videoValidation.ts';
+import type { StudioProject } from '../../types/zero.ts';
+import { CHECK_RATE,inspectDialogueClock,sampleLipTargets,unavailable,type LipTarget } from './dialogueInspection.ts';
+import { readLipPixels,LIP_WIDTH as width,LIP_HEIGHT as height,type LipMeasurement } from './dialoguePixels.ts';
+
+type Source = Pick<VideoRenderResult,'blob'|'sizeBytes'|'durationSec'|'mimeType'|'hasAudioTrack'|
+  'audioTrackMetadataVerified'|'fullSceneClipsUsed'|'videoDecodeVerified'>;
+type Observation=LipTarget & {measurement?:LipMeasurement;image?:string;matched:boolean};
+export const incompatible='Diese Prüfung braucht eine lokal lesbare Hochkant-MP4 mit 24 Bildern pro Sekunde und Stereoton.';
+
+export function canInspectDialogue(source:Source,project:StudioProject):source is Source & {blob:Blob} {
+  return project.directorMode==='storyboard' && project.directorInput?.offlineOnly===true &&
+    project.directorInput.localCast?.filter(r=>r.voice==='thorsten').length===1 &&
+    source.videoDecodeVerified===true && source.audioTrackMetadataVerified===true &&
+    source.hasAudioTrack===true && !source.fullSceneClipsUsed && source.mimeType==='video/mp4' &&
+    source.blob instanceof Blob && source.blob.type==='video/mp4' && source.blob.size===source.sizeBytes &&
+    source.sizeBytes>0 && source.sizeBytes<=MAX_VIDEO_EXPORT_BYTES &&
+    Number.isInteger(source.durationSec) && source.durationSec>=20 && source.durationSec<=120 &&
+    source.durationSec===project.targetDurationSec;
+}
+
+/** Downmix the delivered AAC at its actual packet timestamps. Leave silent
+ * gaps at their original offsets. No concatenation or fitted timebase. */
+async function filmAudio(track:InputAudioTrack,duration:number,signal:AbortSignal) {
+  const {AudioBufferSink}=await import('mediabunny');
+  const sink=new AudioBufferSink(track);
+  const samples=new Float32Array(CHECK_RATE*duration);
+  let stop=-Infinity;
+  for await (const {timestamp,buffer} of sink.buffers()) {
+    signal.throwIfAborted();
+    if (buffer.numberOfChannels!==2 || buffer.sampleRate!==48000 || !Number.isFinite(timestamp) ||
+        timestamp<stop-2/48000 || timestamp<-.1 || timestamp>duration+.1)throw Error(incompatible);
+    stop=timestamp+buffer.duration;
+    const a=buffer.getChannelData(0),b=buffer.getChannelData(1);
+    const start=Math.round(timestamp*48000);
+    for(let i=Math.max(0,Math.ceil(start/6));i<samples.length && i*6-start<buffer.length;i++) {
+      const index=i*6-start;
+      samples[i]=(a[index]+b[index])*.5;
+    }
+  }
+  if(Math.abs(stop-duration)>1/fps)throw Error(incompatible);
+  return samples;
+}
+
+// Retain at most one readable still per pose and one contrary result for
+// human review. Keep the crop independent of the target and the detector.
+function thumbnail(canvas:HTMLCanvasElement|OffscreenCanvas) {
+  const crop=document.createElement('canvas');
+  crop.width=216;crop.height=156;
+  const ctx=crop.getContext('2d');
+  if(!ctx)return;
+  ctx.drawImage(canvas,72,177,crop.width,crop.height,0,0,crop.width,crop.height);
+  return crop.toDataURL('image/jpeg',.92);
+}
+
+export async function inspectDialogueMovie(source:Source,project:StudioProject,signal:AbortSignal,
+                                           progress?:(value:number)=>void) {
+  signal.throwIfAborted();
+  if(!canInspectDialogue(source,project))throw Error(incompatible);
+  const timeline=await inspectMp4Timeline(source.blob,signal);
+  assertMp4TimelineMatches(timeline,source.durationSec,true);
+  if(timeline.video.codec!=='avc1' || timeline.video.sampleCount!==source.durationSec*fps ||
+      timeline.video.presentationStartSec!==0 || timeline.audio?.codec!=='mp4a' ||
+      timeline.audio.timescale!==48000)throw Error(incompatible);
+  const {Input,BlobSource,MP4,CanvasSink}=await import('mediabunny');
+  signal.throwIfAborted();
+  const input=new Input({formats:[MP4],source:new BlobSource(source.blob)});
+  const stop=()=>input.dispose();
+  signal.addEventListener('abort',stop,{once:true});
+  try {
+    const video=await input.getPrimaryVideoTrack(), audio=await input.getPrimaryAudioTrack();
+    if(!video || !audio || (await input.getTracks()).length!==2 || await video.getCodec()!=='avc' ||
+        await video.getRotation()!==0 || !await video.canDecode() || !await audio.canDecode() ||
+        await audio.getCodec()!=='aac' || await audio.getSampleRate()!==48000 || await audio.getNumberOfChannels()!==2 ||
+        !['720x1280','1080x1920'].includes(await video.getDisplayWidth()+'x'+await video.getDisplayHeight()))throw Error(incompatible);
+    progress?.(3);
+    const sound=await filmAudio(audio,source.durationSec,signal);
+    signal.throwIfAborted();
+    progress?.(20);
+    const factory={createBuffer:(numberOfChannels:number,length:number,sampleRate:number)=>
+      new AudioBuffer({numberOfChannels,length,sampleRate})};
+    const {lines,targets}=await inspectDialogueClock(project,sound,factory,signal);
+    signal.throwIfAborted();
+    const measurements:Observation[]=[];
+    const selected=sampleLipTargets(targets,48);
+    const examples=new Set<string>();
+    const sink=new CanvasSink(video,{width,height,fit:'fill',poolSize:2});
+    progress?.(35);
+    const times=selected.map(t=>(t.frame+.5)/fps);
+    for await(const item of sink.canvasesAtTimestamps(times)) {
+      signal.throwIfAborted();
+      const p=selected[measurements.length];
+      if(!p || !item || !Number.isFinite(item.timestamp) || Math.abs(item.timestamp-p.frame/fps)>.001 ||
+          !Number.isFinite(item.duration) || Math.abs(item.duration-1/fps)>.001) throw Error(incompatible);
+      const ctx=item.canvas.getContext('2d',{willReadFrequently:true});
+      if(!ctx || !('getImageData' in ctx))throw Error(incompatible);
+      const measurement=readLipPixels(ctx.getImageData(0,0,width,height).data);
+      const matched=measurement?.shape===(p.vowel?'open':'sealed');
+      const key=!measurement || measurement.shape==='unclear'?'unknown':matched?measurement.shape:'mismatch';
+      const image=examples.has(key)?undefined:thumbnail(item.canvas);
+      examples.add(key);
+      measurements.push({...p,measurement,matched,image});
+      progress?.(35+Math.round(65*measurements.length/selected.length));
+    }
+    signal.throwIfAborted();
+    if(measurements.length!==selected.length || !lines.length)throw Error(unavailable);
+    return {lines,measurements,targets:targets.length};
+  } finally { signal.removeEventListener('abort',stop);input.dispose(); }
+}
+export type DialogueResult=Awaited<ReturnType<typeof inspectDialogueMovie>>;

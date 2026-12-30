@@ -29,6 +29,7 @@ import { DialogueSample } from '../src/zero/workspace/DialogueSample.tsx';
 import { dialogueDraft, dialogueRole } from '../src/zero/workspace/dialogueDraft.ts';
 import { DirectorDraftPanel } from '../src/zero/workspace/DirectorDraftPanel.tsx';
 import { CompactMp4Panel } from '../src/zero/workspace/CompactMp4Panel.tsx';
+import { DialogueCheckPanel } from '../src/zero/workspace/DialogueCheckPanel.tsx';
 import { SeriesPlanPanel } from '../src/zero/workspace/SeriesPlanPanel.tsx';
 import { SERIES_TITLE_LIMIT } from '../src/zero/memory/seriesEpisode.ts';
 import { localPreviewVersion, rememberFilmProject, restoreRememberedFilmProject, type StudioTask } from '../lib/studioSession.ts';
@@ -501,6 +502,8 @@ export function FilmDirectorView({
   recoveryProjectRef.current = activeProject;
   const historicalExportCurrent = !historicalExportIdentity || sameDirectorExportProject(historicalExportIdentity, activeProject);
   const activePause = pausedProduction?.projectId === activeProject?.id ? pausedProduction : null;
+  const savedPiper = activeProject?.directorInput?.localCast?.find(role=>role.voice==='thorsten');
+  const savedPiperName = savedPiper && characters.find(c=>c.id===savedPiper.speakerId)?.name;
   useEffect(() => {
     resetZeroGpuCheck();
   }, [idea, fullClipMode, sendClipReferences, sendAudioReferences, voiceMode, autoVoice, autoCloudCastConsent,
@@ -2603,7 +2606,7 @@ export function FilmDirectorView({
       </div>
 
       {previewVersion && <DialogueSample canRecord={privateVoice} visible={visible}
-        busy={directing || savingRoleTake || savingGeminiVoice || videoShareInProgress || Boolean(activePause)}
+        busy={directing || savingRoleTake || savingGeminiVoice || videoShareInProgress} paused={Boolean(activePause)}
         confirmReplacement={Boolean((idea.trim() && idea!==defaultIdea && idea!==dialogueDraft.idea) ||
           selectedSeriesId || durationEdit!==null || targetDurationSec!==80 || (piperRole && piperRole!==dialogueRole) ||
           (genre!=='Neo-Noir Mystery Thriller' && genre!==dialogueDraft.genre))}
@@ -2973,11 +2976,14 @@ export function FilmDirectorView({
               <option value="none">Ohne Sprecherstimme</option>
             </select>
           </label>
-          {canResumeEpisode && activeProject?.directorVoice && (
+          {savedPiper ? <p className="text-xs leading-relaxed text-emerald-200">
+            {savedPiperName ? 'Für '+savedPiperName : 'Für eine Figur'} ist im geöffneten Projekt Thorsten gespeichert.
+            Beim Fortsetzen bleibt diese Zuordnung erhalten. Die Auswahl gilt für eine neue Episode.
+          </p> : canResumeEpisode && activeProject?.directorVoice && (
             <p className="text-xs text-slate-400">Beim Fortsetzen bleibt die ursprünglich gewählte Sprecher-Einstellung erhalten.</p>
           )}
           {localCast && privateVoice && <label className="block space-y-2 text-sm text-slate-200">
-            <span>Neuronale Stimme für eine Figur</span>
+            <span>Neuronale Stimme für eine Figur{savedPiper?' in der neuen Episode':''}</span>
             <select className="zero-field w-full px-3" value={piperRole} disabled={directing}
               onChange={event=>setPiperRole(event.target.value)}>
               <option value="">Nur eSpeak im Browser</option>
@@ -3249,6 +3255,10 @@ export function FilmDirectorView({
               <CompactMp4Panel key={'compact-'+productionVideo.videoUrl} video={productionVideo} projectId={productionVideoProjectId}
                 title={activeProject?.title??''} gate={videoShareGateRef.current} disabled={videoShareInProgress}
                 onBusy={setCompactBusy} onStart={()=>productionPreviewRef.current?.pause()}/>
+              {previewVersion && activeProject && <DialogueCheckPanel
+                key={'check-'+productionVideo.videoUrl+'-'+activeProject.id+'-'+activeProject.version}
+                video={productionVideo} project={activeProject} gate={videoShareGateRef.current}
+                disabled={videoShareInProgress || directing} onBusy={setCompactBusy} onStart={()=>productionPreviewRef.current?.pause()}/>}
               {downloadFallbackAvailable && productionVideo && productionVideoProjectId === activeProject?.id && (
                 <div className="space-y-2 rounded-xl border border-amber-400/20 bg-amber-400/[0.06] p-3">
                   <p role="status" className="text-xs text-amber-100">{productionExportMessage}</p>

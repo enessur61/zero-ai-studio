@@ -5,6 +5,7 @@ type Props={
   canRecord:boolean;
   visible:boolean;
   busy:boolean;
+  paused:boolean;
   confirmReplacement:boolean;
   onLoad:()=>boolean;
 };
@@ -15,7 +16,7 @@ function availableMovie(){
   return Number.isSafeInteger(bytes) && bytes>0 && bytes<20_000_000 ? bytes : 0;
 }
 
-export function DialogueSample({canRecord,visible,busy,confirmReplacement,onLoad}:Props){
+export function DialogueSample({canRecord,visible,busy,paused,confirmReplacement,onLoad}:Props){
   const [size]=useState(availableMovie);
   const [confirm,setConfirm]=useState(false);
   const [watch,setWatch]=useState(false);
@@ -23,12 +24,13 @@ export function DialogueSample({canRecord,visible,busy,confirmReplacement,onLoad
   useEffect(()=>{
     if(!visible || busy){setWatch(false);setConfirm(false);}
   },[visible,busy]);
+  useEffect(()=>{ if(paused)setConfirm(false); },[paused]);
   useEffect(()=>{
     if (watch && visible)player.current?.scrollIntoView?.({block:'center'});
   },[watch,visible]);
   if(!canRecord && !size)return null;
   const load=()=>{
-    if(busy)return;
+    if(busy || paused)return;
     if(confirmReplacement&&!confirm){setConfirm(true);return;}
     if(onLoad()) {setWatch(false);setConfirm(false);}
   };
@@ -56,7 +58,9 @@ export function DialogueSample({canRecord,visible,busy,confirmReplacement,onLoad
       </a>
     </div>}
     <p className="text-xs leading-relaxed text-slate-300">Jaro spricht mit der KI-Stimme Thorsten. Ida und der Erzähler nutzen eSpeak. Die Figuren sind in 3D animiert. Ein lokales Netz berechnet Himmel und Wasser.</p>
-    {canRecord && (confirm
+    {canRecord && (paused
+      ? <p className="text-sm text-amber-100">Deine Folge ist pausiert. Zum Laden der Probe zuerst die Folge abschließen oder das Projekt wechseln.</p>
+      : confirm
       ? <div className="space-y-2" role="group" aria-label="Eingabe wechseln">
           <p className="text-sm text-amber-100">Die Probe ersetzt deine aktuelle Eingabe. Gespeicherte Projekte und Entwürfe bleiben erhalten.</p>
           <div className="flex flex-wrap gap-2">

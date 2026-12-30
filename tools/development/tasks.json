@@ -337,7 +337,11 @@
         "src/zero/studio/coastalWeights.ts",
         "tests/coastalLight.test.ts",
         "src/zero/studio/stageLantern.ts",
-        "tests/stageLantern.test.ts"
+        "tests/stageLantern.test.ts",
+        "src/zero/studio/dialogueInspection.ts",
+        "src/zero/studio/dialoguePixels.ts",
+        "src/zero/studio/inspectDialogueMovie.ts",
+        "tests/dialogueInspection.test.ts"
       ],
       "tests": [
         "tests/cpuMp4Selection.test.ts",
@@ -422,7 +426,8 @@
         "tests/speechClock.test.ts",
         "tests/facialPerformance.test.ts",
         "tests/coastalLight.test.ts",
-        "tests/stageLantern.test.ts"
+        "tests/stageLantern.test.ts",
+        "tests/dialogueInspection.test.ts"
       ]
     },
     {
@@ -666,7 +671,8 @@
         "tests/videoStudioProjectLifecycle.test.ts",
         "src/zero/workspace/DialogueSample.tsx",
         "src/zero/workspace/dialogueDraft.ts",
-        "tests/dialogueDraft.test.ts"
+        "tests/dialogueDraft.test.ts",
+        "src/zero/workspace/DialogueCheckPanel.tsx"
       ],
       "tests": [
         "tests/timelineSaveQueue.test.ts",
@@ -977,7 +983,10 @@
         "lib/directorRoleScope.ts",
         "lib/services/types.ts",
         "server/directorRoleExecution.ts",
-        "tests/directorRoleExecution.test.ts"
+        "tests/directorRoleExecution.test.ts",
+        "lib/sceneVideoStore.ts",
+        "src/zero/memory/previewExport.ts",
+        "tests/previewExport.test.ts"
       ],
       "tests": [
         "tests/zeroGpuVideo.test.ts",
@@ -1020,7 +1029,8 @@
         "tests/legacyOwnershipRecovery.test.ts",
         "tests/verify-zero-backup.test.mjs",
         "tests/directorClipExecution.test.ts",
-        "tests/directorRoleExecution.test.ts"
+        "tests/directorRoleExecution.test.ts",
+        "tests/previewExport.test.ts"
       ]
     },
     {

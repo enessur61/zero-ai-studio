@@ -23,6 +23,31 @@ function clipKey(projectId: string, sceneId: string): string {
   return `${projectId}:${sceneId}`;
 }
 
+// Array keys and the scene archive's string keys are disjoint in IndexedDB.
+// One atomic record on the existing local origin, no schema/version change.
+// Some private WebKit sessions support ArrayBuffer but reject Blob values.
+export async function previewExportSlot(action:'read'|'replace'|'clear',bytes?:ArrayBuffer) {
+  if (action==='replace' && (!(bytes instanceof ArrayBuffer) || !bytes.byteLength ||
+      bytes.byteLength>65*1024*1024)) throw Error('Lokale Sicherung zu groß.');
+  const db=await openMediaDb();
+  try {
+    return await new Promise<ArrayBuffer|undefined>((resolve,reject)=>{
+      const tx=db.transaction(STORE_NAME,action==='read'?'readonly':'readwrite');
+      const store=tx.objectStore(STORE_NAME);
+      const key=['zero-preview-mp4-v1','director'];
+      const op=action==='read'?store.get(key):action==='replace'?store.put(bytes,key):store.delete(key);
+      tx.oncomplete=()=>{
+        if (action==='read' && op.result!==undefined && !(op.result instanceof ArrayBuffer)) {
+          reject(Error('Lokale Sicherung ungültig.'));
+          return;
+        }
+        resolve(action==='read'?op.result:undefined);
+      };
+      tx.onabort=()=>reject(tx.error??Error('Lokale Sicherung abgebrochen.'));
+    });
+  } finally { db.close(); }
+}
+
 export interface SceneVideoStorageStatus {
   persistent: boolean | null;
   usageBytes: number | null;
