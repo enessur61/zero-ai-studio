@@ -17,6 +17,12 @@ import type { ZeroDatabase } from '../../server/store.ts';
 type Store = { loadDb:()=>Promise<ZeroDatabase>; saveDb:(db:ZeroDatabase)=>Promise<void> };
 const text=(v:unknown,max=12000)=>typeof v==='string'?v.trim().slice(0,max):'';
 const bad=(res:any,message:string)=>res.status(400).json({error:message});
+function seriesLinks(raw:unknown, db:ZeroDatabase, ownerId:string):string[] | undefined {
+  if (!Array.isArray(raw) || !raw.every((id:unknown):id is string=>typeof id==='string' && id.trim().length>0)) return;
+  const ids = [...new Set<string>(raw)];
+  // Distinct links are bounded by the authenticated project catalog.
+  return ownsSeriesProjectLinks(ids,db.projects,ownerId) ? ids : undefined;
+}
 function ensure(db:ZeroDatabase):ContinuityState { db.continuity=validateContinuityState(db.continuity??emptyContinuityState()); return db.continuity; }
 function required(v:unknown,label:string,max=12000):string { const s=text(v,max); if(!s) throw new Error(`${label} fehlt.`); return s; }
 function knowledgeTimingError(learnedAt: string, event?: Pick<ContinuityEvent, 'occurredAt'>): string | undefined {
@@ -41,11 +47,12 @@ export function createContinuityRouter(store:Store) {
    const db=await store.loadDb();
    const c=ensure(db);
    const now=new Date().toISOString();
+   const projectIds = seriesLinks(req.body?.projectIds === undefined ? [] : req.body.projectIds, db, principal.id);
+   if (!projectIds) return bad(res,'Projekt nicht gefunden.');
    const item={
      id:randomUUID(),ownerId:principal.id,title,
      logline:text(req.body?.logline,3000),genre:text(req.body?.genre,120),bible:text(req.body?.bible,20000),
-     projectIds:Array.isArray(req.body?.projectIds)
-       ? (req.body.projectIds as unknown[]).filter((x):x is string=>typeof x==='string').slice(0,100) : [],
+     projectIds,
      createdAt:now,updatedAt:now,
    };
    const pilot=req.body?.pilot;
@@ -67,13 +74,29 @@ export function createContinuityRouter(store:Store) {
      item.genre=text(film.genre,120);
      item.logline=text(film.logline,3000);
    }
-   if(!ownsSeriesProjectLinks(item.projectIds,db.projects,principal.id))return bad(res,"Projekt nicht gefunden.");
    c.series.unshift(item);
    await store.saveDb(db);
    res.status(201).json({series:item});
  }));
  router.get('/series/:seriesId',asyncRoute(async(req,res)=>{const principal=getZeroPrincipal(res.locals);if(!principal)return res.status(401).json({error:"Anmeldung erforderlich."});const db=await store.loadDb();const c=ensure(db);const series=c.series.find(x=>x.id===req.params.seriesId&&ownsSeries(x,db.projects,principal.id,db.continuity?.series??[]));if(!series)return res.status(404).json({error:'Serie nicht gefunden.'});const knowledge=c.knowledge.filter(x=>x.seriesId===series.id);const events=c.events.filter(x=>x.seriesId===series.id);const storySupervisor=buildStorySupervisorReport(c,series.id,db.projects,ownedCharacters(db.characters,principal.id));res.json({series,knowledge,relationships:c.relationships.filter(x=>x.seriesId===series.id),locations:c.locations.filter(x=>x.seriesId===series.id),events,sceneVersions:c.sceneVersions.filter(x=>x.seriesId===series.id),conflicts:eventKnowledgeConflicts(events,knowledge),semanticConflicts:detectSemanticContinuityConflicts(c,series.id,ownedCharacters(db.characters,principal.id)),storySupervisor});}));
- router.put('/series/:seriesId',asyncRoute(async(req,res)=>{const principal=getZeroPrincipal(res.locals);if(!principal)return res.status(401).json({error:"Anmeldung erforderlich."});const db=await store.loadDb();const c=ensure(db);const item=c.series.find(x=>x.id===req.params.seriesId&&ownsSeries(x,db.projects,principal.id,db.continuity?.series??[]));if(!item)return res.status(404).json({error:'Serie nicht gefunden.'});if(req.body?.title!==undefined)item.title=required(req.body.title,'Titel',240);for(const k of ['logline','genre','bible'] as const)if(req.body?.[k]!==undefined)item[k]=text(req.body[k],k==='bible'?20000:3000);if(req.body?.projectIds!==undefined){const rawProjectIds:unknown=req.body.projectIds;if(!Array.isArray(rawProjectIds)||!rawProjectIds.every((value:unknown)=>typeof value==='string'))return bad(res,'projectIds muss eine String-Liste sein.');const projectIds=rawProjectIds.filter((value:unknown):value is string=>typeof value==='string');if(!ownsSeriesProjectLinks(projectIds,db.projects,principal.id))return bad(res,"Projekt nicht gefunden.");item.projectIds=[...new Set<string>(projectIds)].slice(0,100);}item.updatedAt=new Date().toISOString();await store.saveDb(db);res.json({series:item});}));
+ router.put('/series/:seriesId',asyncRoute(async(req,res)=>{
+   const principal=getZeroPrincipal(res.locals);
+   if(!principal)return res.status(401).json({error:"Anmeldung erforderlich."});
+   const db=await store.loadDb();
+   const c=ensure(db);
+   const item=c.series.find(x=>x.id===req.params.seriesId&&ownsSeries(x,db.projects,principal.id,c.series));
+   if(!item)return res.status(404).json({error:'Serie nicht gefunden.'});
+   if(req.body?.projectIds!==undefined){
+     const projectIds=seriesLinks(req.body.projectIds,db,principal.id);
+     if(!projectIds)return bad(res,"Projekt nicht gefunden.");
+     item.projectIds=projectIds;
+   }
+   if(req.body?.title!==undefined)item.title=required(req.body.title,'Titel',240);
+   for(const k of ['logline','genre','bible'] as const)if(req.body?.[k]!==undefined)item[k]=text(req.body[k],k==='bible'?20000:3000);
+   item.updatedAt=new Date().toISOString();
+   await store.saveDb(db);
+   res.json({series:item});
+ }));
  router.delete('/series/:seriesId',asyncRoute(async(req,res)=>{const principal=getZeroPrincipal(res.locals);if(!principal)return res.status(401).json({error:"Anmeldung erforderlich."});const db=await store.loadDb();const c=ensure(db);const item=c.series.find(x=>x.id===req.params.seriesId&&ownsSeries(x,db.projects,principal.id,db.continuity?.series??[]));if(!item)return res.status(404).json({error:'Serie nicht gefunden.'});const now=new Date().toISOString();item.archivedAt=item.archivedAt??now;item.updatedAt=now;await store.saveDb(db);res.json({ok:true,archived:true,series:item});}));
  router.get('/series/:seriesId/knowledge',asyncRoute(async(req,res)=>{const principal=getZeroPrincipal(res.locals);if(!principal)return res.status(401).json({error:"Anmeldung erforderlich."});const db=await store.loadDb();res.json({knowledge:ensure(db).knowledge.filter(x=>x.seriesId===req.params.seriesId&&ensure(db).series.some(series=>series.id===x.seriesId&&ownsSeries(series,db.projects,principal.id,db.continuity?.series??[])))});}));
  router.post('/series/:seriesId/knowledge',asyncRoute(async(req,res)=>{const principal=getZeroPrincipal(res.locals);if(!principal)return res.status(401).json({error:"Anmeldung erforderlich."});const db=await store.loadDb();const c=ensure(db);const series=c.series.find(x=>x.id===req.params.seriesId&&ownsSeries(x,db.projects,principal.id,db.continuity?.series??[]));if(!series)return res.status(404).json({error:'Serie nicht gefunden.'});const characterId=required(req.body?.characterId,'characterId',200);if(!ownedCharacters(db.characters,principal.id).some(x=>x.id===characterId))return res.status(400).json({error:'Figur existiert nicht.'});const sourceEventId=text(req.body?.sourceEventId,200)||undefined;const event=sourceEventId?findSeriesSourceEvent(c.events,series.id,sourceEventId):undefined;if(sourceEventId&&!event)return bad(res,'Quellereignis ist in dieser Serie nicht eindeutig vorhanden.');const learnedAt=text(req.body?.learnedAt,80)||new Date().toISOString();const timingError=knowledgeTimingError(learnedAt,event);if(timingError)return bad(res,timingError);const now=new Date().toISOString();const factType=req.body?.factType===undefined?'fact':req.body.factType;if(!['fact','identity','secret'].includes(factType))return bad(res,'factType ist ungültig.');const subjectCharacterId=text(req.body?.subjectCharacterId,200)||undefined;if(subjectCharacterId&&!ownedCharacters(db.characters,principal.id).some(x=>x.id===subjectCharacterId))return bad(res,'subjectCharacterId verweist auf eine unbekannte Figur.');const canonicalValue=text(req.body?.canonicalValue,1000)||undefined;if((factType==='identity'||factType==='secret')&&(!subjectCharacterId||!canonicalValue))return bad(res,'Identitäts- und Geheimniswissen benötigen Bezugsfigur und kanonischen Wert.');const item={id:randomUUID(),seriesId:series.id,characterId,fact:required(req.body?.fact,'fact'),...(sourceEventId?{sourceEventId}:{}),learnedAt,factType,...(subjectCharacterId?{subjectCharacterId}:{}),...(canonicalValue?{canonicalValue}:{}),createdAt:now,updatedAt:now};c.knowledge.unshift(item);await store.saveDb(db);res.status(201).json({knowledge:item});}));

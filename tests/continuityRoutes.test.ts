@@ -299,6 +299,22 @@ try {
   assert.deepEqual(db.continuity?.events,before.continuity?.events);
   assert.deepEqual(db.continuity?.sceneVersions,before.continuity?.sceneVersions);
 
+  const batch = Array.from({length:122},(_,i)=>'owned-'+i);
+  db.projects.push(...batch.map(id=>({...db.projects[0],id})));
+  const long = await request('/series','POST',{title:'Langfassung',projectIds:batch.slice(0,101)});
+  assert.equal(long.status,201);
+  const record=(await json(long)).series;
+  assert.deepEqual(record.projectIds,batch.slice(0,101));
+  const path='/series/'+record.id;
+  assert.equal((await request(path,'PUT',{projectIds:[...batch,batch[101]]})).status,200);
+  assert.deepEqual((await json(await request(path))).series.projectIds,batch);
+  const fullState=structuredClone(db);
+  for (const badId of [false,null,{},'missing','']) {
+    const projectIds = [...batch,badId];
+    assert.equal((await request('/series','POST',{title:'Ungültig',projectIds})).status,400);
+    assert.equal((await request(path,'PUT',{projectIds})).status,400);
+    assert.deepEqual(db,fullState);
+  }
   console.log('Continuity HTTP route, shared auth gate, revision-conflict and non-destructive archive tests passed.');
 } finally {
   await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));

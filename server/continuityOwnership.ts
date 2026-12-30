@@ -8,10 +8,18 @@ export function uniqueContinuitySeries(series: readonly ContinuitySeries[], id: 
 
 /** A matching owned row is insufficient when a restored project ID is ambiguous. */
 export function ownsSeriesProjectLinks(projectIds: readonly string[], projects: readonly {id:string;ownerId?:string}[], ownerId: string): boolean {
-  return Boolean(ownerId && projectIds.every(id => {
-    const matches = projects.filter(project => project.id === id);
-    return matches.length === 1 && matches[0].ownerId === ownerId;
-  }));
+  if (!ownerId || !Array.isArray(projectIds)) return false;
+  if (projectIds.length === 0) return true;
+  // Check every requested link in one scan, including duplicate restored IDs.
+  const wanted = new Set(projectIds);
+  if (wanted.size > projects.length) return false;
+  const seen = new Set<string>();
+  for (const project of projects) {
+    if (!wanted.has(project.id)) continue;
+    if (!project.id || project.ownerId !== ownerId || seen.has(project.id)) return false;
+    seen.add(project.id);
+  }
+  return seen.size === wanted.size;
 }
 
 /** Never infer ownership from a user-editable project link or one duplicate row. */

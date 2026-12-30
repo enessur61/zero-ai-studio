@@ -198,7 +198,9 @@ function sceneOccurredAt(project: StudioProject, scene: FilmScene): string {
 export function recordFilmProductionContinuity(state: ContinuityState, seriesId: string, project: StudioProject): { seriesId: string; eventsCreated: number; sceneVersionsCreated: number } {
   const series = state.series.find((item) => item.id === seriesId && !item.archivedAt);
   if (!series) throw new Error('Die Continuity-Serie ist nicht verfügbar.');
-  if (!series.projectIds.includes(project.id)) series.projectIds = [...series.projectIds, project.id].slice(0, 100);
+  // Bound the text sent to the director, never the canonical link list.
+  // Otherwise the 101st project loses its duplicate guard and its cast history.
+  if (!series.projectIds.includes(project.id)) series.projectIds = [...series.projectIds, project.id];
   const now = new Date().toISOString();
   let eventsCreated = 0;
   let sceneVersionsCreated = 0;

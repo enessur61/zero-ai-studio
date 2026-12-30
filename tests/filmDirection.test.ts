@@ -36,6 +36,27 @@ console.log('Film direction tests passed: valid AI camera movements are preserve
   assert.equal(buildContinuityDirectorContext(broken, 'series-b')?.conflicts.length, 1);
 }
 console.log('Continuity-aware film direction tests passed: canon context, event/knowledge conflicts, production timeline and append-only scene versions.');
+test('season rollover keeps the 101st link, duplicate preflight and prior episode across a round trip', () => {
+  const state = emptyContinuityState();
+  const series = { id:'long', ownerId:'owner', title:'Hafen', logline:'', genre:'', bible:'',
+    projectIds:Array.from({length:100},(_,i)=>'old-'+(i+1)), createdAt:'', updatedAt:'' };
+  state.series.push(series);
+  const original = [...series.projectIds];
+  const project = {id:'next',ownerId:'owner',title:'Die Rückkehr',status:'Exportiert',
+    createdAt:'2026-01-03T11:00:00Z',directorInput:{idea:'Serie: Hafen\nS2E1'},
+    scenes:[{id:'quay',index:1,title:'Ufer',durationSec:10,characterIds:[],videoPrompt:'Ein Licht.'}]} as StudioProject;
+  for (let i=0;i<2;i++) recordFilmProductionContinuity(state,series.id,project);
+  const restored = structuredClone(state);
+  assert.deepEqual(restored.series[0].projectIds,[...original,'next']);
+  assert.equal(restored.events.length,1);
+  assert.equal(restored.sceneVersions.length,1);
+  const projects = [...original.map((id,i)=>({id,ownerId:'owner',status:'Exportiert',scenes:[],
+    directorInput:{idea:'Staffel 1, Folge '+(i+1)}} as unknown as StudioProject)),project];
+  const plan = (idea:string) => planDirectorSeriesEpisode(restored,restored.series[0],projects,'owner',idea);
+  assert.equal(plan('Season 2, Episode 1').duplicate?.id,'next');
+  assert.equal(plan('S2E2').history[0]?.id,'next');
+  assert.equal(plan('S1E100').history[0]?.id,'old-99');
+});
 {
   const state = emptyContinuityState();
   const series = {
