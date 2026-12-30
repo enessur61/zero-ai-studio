@@ -3,7 +3,7 @@ import type { CharacterKnowledge, ContinuityEvent, ContinuityState, ContinuitySe
 import type { CharacterProfile, FilmScene, StudioProject } from '../src/types/zero.ts';
 import { createSceneVersion, eventKnowledgeConflicts } from './continuity.ts';
 import { uniqueContinuitySeries } from './continuityOwnership.ts';
-import { compareSeriesEpisodes, readSeriesEpisodeNumber, type SeriesEpisodeNumber } from '../src/zero/memory/seriesEpisode.ts';
+import { compareSeriesEpisodes, inspectSeriesEpisodeNumber, isEpisodeHeader, readSeriesEpisodeNumber, type SeriesEpisodeNumber } from '../src/zero/memory/seriesEpisode.ts';
 
 const CAMERA_MOVEMENTS: readonly FilmScene['cameraMovement'][] = ['Statisch', 'Langsamer Zoom-In', 'Sanfter Zoom-Out', 'Schwenk Links', 'Schwenk Rechts', 'Vertikaler Tilt'];
 export function resolveFilmCameraMovement(value: unknown, sceneIndex: number, styleDefault?: FilmScene['cameraMovement']): FilmScene['cameraMovement'] {
@@ -158,7 +158,24 @@ export function planDirectorSeriesEpisode(
       Boolean(entry.number && compareSeriesEpisodes(entry.number, target) < 0 && complete(entry)))
       .sort((a, b) => compareSeriesEpisodes(b.number, a.number))
     : linked.filter(complete);
-  return { target, reservation, duplicate, state: projectedState, history: history.map(({ project }) => project) };
+  const story=history.map(({project})=>project);
+  // A director can explicitly link an existing, unnumbered film when
+  // creating a series. It cannot be positioned in the numbered plot. Its
+  // finished local recordings can still anchor the series cast, provided
+  // the first linked revision was already complete at series creation.
+  // Never infer that relationship from similar titles or dialogue alone.
+  const first=target && linked.find(({project})=>project.id===series.projectIds[0]);
+  const pilot=first?.project;
+  const script=pilot?.directorInput?.idea;
+  const created=Date.parse(series.createdAt);
+  const includePilot=first && pilot && series.ownerId===ownerId && complete(first) &&
+    pilot.directorMode==='storyboard' && pilot.directorVoice==='local' && !pilot.directorLocalRoleFallback &&
+    pilot.directorInput?.offlineOnly && pilot.directorInput.roleDialogue && pilot.directorInput.localCast &&
+    typeof script==='string' && script.trim() && inspectSeriesEpisodeNumber(script)===undefined &&
+    !script.split(/\r?\n/u).map(s=>s.trim()).filter(Boolean).slice(0,4).some(isEpisodeHeader) &&
+    Date.parse(pilot.createdAt)<=Date.parse(pilot.updatedAt) && Date.parse(pilot.updatedAt)<=created;
+  return { target, reservation, duplicate, state: projectedState, history:story,
+    localRecordingHistory:includePilot ? [...story,pilot] : story };
 }
 
 /** One numbered episode or unnumbered script may be drafted at a time in this process.

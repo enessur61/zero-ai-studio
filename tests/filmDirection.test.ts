@@ -36,6 +36,33 @@ console.log('Film direction tests passed: valid AI camera movements are preserve
   assert.equal(buildContinuityDirectorContext(broken, 'series-b')?.conflicts.length, 1);
 }
 console.log('Continuity-aware film direction tests passed: canon context, event/knowledge conflicts, production timeline and append-only scene versions.');
+test('completed unnumbered local pilot supplies recordings but no numbered story, future or later drafts',()=>{
+  const state=emptyContinuityState();
+  const series={id:'s',ownerId:'owner',title:'Kai',genre:'',logline:'',bible:'',
+    projectIds:['pilot','old','new','unlisted'],createdAt:'2026-12-03T08:00:00Z',updatedAt:''};
+  state.series.push(series);
+  const film=(id:string,idea:string)=>({id,ownerId:'owner',status:'Schnittbereit',scenes:[],
+    createdAt:'2026-12-01T10:00:00Z',updatedAt:'2026-12-02T18:00:00Z',
+    directorMode:'storyboard',directorVoice:'local',directorInput:{idea,roleDialogue:true,offlineOnly:true,
+      localCast:[{speakerId:'jaro',voice:'thorsten'}]}} as unknown as StudioProject);
+  const pilot=film('pilot','Am Kai.\nDialog [Jaro]: Bitte bleib.');
+  const extras=[film('old','S01E01'),film('new','S01E05'),film('unlisted','Am Steg.')];
+  const plan=(first:StudioProject,idea='Staffel 1, Folge 2')=>planDirectorSeriesEpisode(state,series,[first,...extras],'owner',idea);
+  const result=plan(pilot);
+  assert.deepEqual(result.history.map(p=>p.id),['old']);
+  assert.deepEqual(result.localRecordingHistory.map(p=>p.id),['old','pilot']);
+  assert.equal(result.localRecordingHistory[1],pilot);
+  const plain=plan(pilot,'Noch ein Film am Steg.');
+  assert.deepEqual(plain.localRecordingHistory,plain.history);
+  for(const changed of [{status:'Konzept' as const},{ownerId:'other'},{updatedAt:'2026-12-04T10:00:00Z'},
+    {directorLocalRoleFallback:true},{directorInput:undefined},{directorVoice:'gemini' as const},{createdAt:'invalid'}]){
+    assert.deepEqual(plan({...pilot,...changed} as StudioProject).localRecordingHistory.map(p=>p.id),['old']);
+  }
+  for(const header of ['S01E09','Staffel 2','S01E00','S1E1\nS2E4']){
+    assert.deepEqual(plan(film('pilot',header)).localRecordingHistory.map(p=>p.id),['old']);
+  }
+});
+
 test('an unnumbered series brief has a local reservation and finds the original without guessing a sequel',()=>{
   const state=emptyContinuityState();
   const series={id:'harbor',ownerId:'owner',title:'Hafen',genre:'',logline:'',bible:'',

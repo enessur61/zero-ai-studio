@@ -3050,6 +3050,7 @@ app.post('/api/film/direct', asyncRoute(async (req, res) => {
     if (continuityContext && (continuityContext.conflicts.length || continuityContext.semanticConflicts.length)) return res.status(409).json({ error: 'Die Serienkontinuität enthält Widersprüche. Bitte zuerst die Konflikte im Continuity-Bereich beheben.', code: 'CONTINUITY_CONFLICT', conflicts: continuityContext.conflicts, semanticConflicts: continuityContext.semanticConflicts });
 
     const seriesHistory = episode?.history ?? [];
+    const localRecordingHistory=episode?.localRecordingHistory??[];
     const seriesCast = episode ? planSeriesProductionCast(visibleCast, seriesHistory, char, idea) : undefined;
     const localRoster = localRoles ? resolveLocalFilmRoles(idea, visibleCast, req.body?.automaticCharacter === true) : undefined;
     const cast = [...(localRoster?.members.length ? localRoster.members : seriesCast?.cast ?? visibleCast.filter(item => item.id !== char?.id).slice(0, 15))];
@@ -3179,7 +3180,7 @@ Die ${batch.count} durationSec-Werte dieses Abschnitts müssen exakt ${batch.dur
     const roleIds = directorSpeech.flatMap(turns => (turns ?? []).map(turn => turn.speakerId));
     const piperSpeaker = piperRole===undefined ? undefined :
       selectedPiperSpeaker(piperRole,cast,directorSpeech.flatMap(turns=>turns??[]));
-    const localCast = localRoles ? planLocalCast(roleIds, cast, seriesHistory, piperSpeaker) : undefined;
+    const localCast = localRoles ? planLocalCast(roleIds, cast, localRecordingHistory, piperSpeaker) : undefined;
     if (localCast && normalizedDirectorScenes.some((s, i) => !directorSpeech[i] && (s.dialogueText?.trim() || s.narrationText.trim()))) {
       return res.status(400).json({error: 'Unvollständige Sprecherzuordnung im lokalen Drehbuch.'});
     }
@@ -3205,7 +3206,7 @@ Die ${batch.count} durationSec-Werte dieses Abschnitts müssen exakt ${batch.dur
         const spokenTurn = { speakerId, text, ...(geminiVoice && { geminiVoice }), ...(directed && {performance: directed}) };
         if (localCast) {
           const variant = localCast.find(item => item.speakerId === speakerId)!.voice;
-          const candidate = findSeriesRecording(seriesHistory, spokenTurn, variant);
+          const candidate = findSeriesRecording(localRecordingHistory, spokenTurn, variant);
           if (candidate) {
             const previousAsset = reusedRoleAssets.get(candidate.id);
             if (previousAsset && previousAsset.url !== candidate.url) throw Error('Widersprüchliche Aufnahme-ID im Serienarchiv.');
