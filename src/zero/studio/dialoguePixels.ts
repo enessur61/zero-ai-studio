@@ -13,11 +13,14 @@ export function readLipPixels(rgba:Uint8Array|Uint8ClampedArray):LipMeasurement|
     rgba[i]>rgba[i+2]*1.16 && rgba[i+1]>=36 && rgba[i+1]>rgba[i+2]*.81;
   const point=(x:number,y:number)=>{
     const i=y*stride+4*x, up=i-14*stride, down=i+14*stride;
-    if(!skin(up)||!skin(down) || rgba[i+3]!==255 || rgba[i]<18 || rgba[i]<=rgba[i+2]*1.04 ||
-        rgba[i+1]>=rgba[i]*.80)return 0;
+    if(!skin(up)||!skin(down) || rgba[i+3]!==255 || rgba[i]<18 || rgba[i+1]>=rgba[i]*.80)return 0;
     const floor=Math.min(rgba[up],rgba[down]);
     if(floor<Math.max(rgba[up],rgba[down])*.61)return 0;
     const ratio=rgba[i]/floor;
+    // Chroma subsampling and YUV rounding can turn a dim, near-neutral
+    // mouth interior slightly blue. Only allow that hue deep in a trough,
+    // between two verified skin patches, never on a lighter lip edge.
+    if(rgba[i]<=rgba[i+2]*(ratio<.57?.8:1.04))return 0;
     if (ratio>=.88 || rgba[i+1]>.84*Math.min(rgba[up+1],rgba[down+1]))return 0;
     return ratio<.57?2:1;
   };

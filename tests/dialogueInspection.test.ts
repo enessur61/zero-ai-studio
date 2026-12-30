@@ -61,6 +61,19 @@ test('mouth inspection uses a visible trough in actual pixels and can abstain',(
   assert.equal(readLipPixels(covered),undefined);
 });
 
+test('a dark desaturated band inside the lips stays open after a small chroma rounding change',()=>{
+  const picture=box(6,.9);
+  for(let blue=42;blue<=52;blue++) {
+    for(let y=271;y<=274;y++)for(let x=160;x<197;x++) {
+      picture.set([45,24,blue,255],4*(y*width+x));
+    }
+    assert.equal(readLipPixels(picture)?.shape,'open');
+  }
+  for(let y=270;y<276;y++)for(let x=160;x<197;x++)
+    picture.set([45,24,110,255],4*(y*width+x));
+  assert.equal(readLipPixels(picture),undefined);
+});
+
 const project={targetDurationSec:80,directorMode:'storyboard',directorInput:{offlineOnly:true,
   localCast:[{speakerId:'jaro',voice:'thorsten'}]},scenes:[{durationSec:80}]} as unknown as StudioProject;
 const example={durationSec:80,mimeType:'video/mp4',blob:new Blob(['demo'],{type:'video/mp4'}),sizeBytes:4,

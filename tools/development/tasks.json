@@ -341,7 +341,9 @@
         "src/zero/studio/dialogueInspection.ts",
         "src/zero/studio/dialoguePixels.ts",
         "src/zero/studio/inspectDialogueMovie.ts",
-        "tests/dialogueInspection.test.ts"
+        "tests/dialogueInspection.test.ts",
+        "src/zero/studio/dialogueContinuity.ts",
+        "tests/dialogueContinuity.test.ts"
       ],
       "tests": [
         "tests/cpuMp4Selection.test.ts",
@@ -427,7 +429,8 @@
         "tests/facialPerformance.test.ts",
         "tests/coastalLight.test.ts",
         "tests/stageLantern.test.ts",
-        "tests/dialogueInspection.test.ts"
+        "tests/dialogueInspection.test.ts",
+        "tests/dialogueContinuity.test.ts"
       ]
     },
     {

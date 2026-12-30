@@ -6,10 +6,13 @@ import { MAX_VIDEO_EXPORT_BYTES } from '../../../lib/videoValidation.ts';
 import type { StudioProject } from '../../types/zero.ts';
 import { CHECK_RATE,inspectDialogueClock,sampleLipTargets,unavailable,type LipTarget } from './dialogueInspection.ts';
 import { readLipPixels,LIP_WIDTH as width,LIP_HEIGHT as height,type LipMeasurement } from './dialoguePixels.ts';
+import {checkStageAssignment,sampleCastFrames,type CastTarget} from './dialogueContinuity.ts';
+import {showingHarborResponse} from './signalRoom.ts';
 
 type Source = Pick<VideoRenderResult,'blob'|'sizeBytes'|'durationSec'|'mimeType'|'hasAudioTrack'|
   'audioTrackMetadataVerified'|'fullSceneClipsUsed'|'videoDecodeVerified'>;
 type Observation=LipTarget & {measurement?:LipMeasurement;image?:string;matched:boolean};
+type StageObservation=CastTarget & {result?:ReturnType<typeof checkStageAssignment>;image?:string};
 export const incompatible='Diese Prüfung braucht eine lokal lesbare Hochkant-MP4 mit 24 Bildern pro Sekunde und Stereoton.';
 
 export function canInspectDialogue(source:Source,project:StudioProject):source is Source & {blob:Blob} {
@@ -48,12 +51,12 @@ async function filmAudio(track:InputAudioTrack,duration:number,signal:AbortSigna
 
 // Retain at most one readable still per pose and one contrary result for
 // human review. Keep the crop independent of the target and the detector.
-function thumbnail(canvas:HTMLCanvasElement|OffscreenCanvas) {
+function thumbnail(canvas:HTMLCanvasElement|OffscreenCanvas,top=177,rows=156) {
   const crop=document.createElement('canvas');
-  crop.width=216;crop.height=156;
+  crop.width=216;crop.height=rows;
   const ctx=crop.getContext('2d');
   if(!ctx)return;
-  ctx.drawImage(canvas,72,177,crop.width,crop.height,0,0,crop.width,crop.height);
+  ctx.drawImage(canvas,72,top,crop.width,crop.height,0,0,crop.width,crop.height);
   return crop.toDataURL('image/jpeg',.92);
 }
 
@@ -83,32 +86,56 @@ export async function inspectDialogueMovie(source:Source,project:StudioProject,s
     progress?.(20);
     const factory={createBuffer:(numberOfChannels:number,length:number,sampleRate:number)=>
       new AudioBuffer({numberOfChannels,length,sampleRate})};
-    const {lines,targets}=await inspectDialogueClock(project,sound,factory,signal);
+    const {lines,targets,castTargets}=await inspectDialogueClock(project,sound,factory,signal);
     signal.throwIfAborted();
     const measurements:Observation[]=[];
     const selected=sampleLipTargets(targets,48);
+    const portraits=sampleCastFrames(castTargets),appearances:StageObservation[]=[];
+    const work=[...new Set([...portraits,...selected].map(p=>p.frame))].sort((a,b)=>a-b);
+    const ref=document.createElement('canvas');
+    ref.width=width;ref.height=height;
+    const stage=ref.getContext('2d',{willReadFrequently:true});
+    const wide=document.createElement('canvas');
+    const pairs=portraits.some(t=>t.group||showingHarborResponse(t.response));
+    wide.width=pairs?2*width:1;wide.height=pairs?2*height:1;
+    const oversample=pairs?wide.getContext('2d'):null;
     const examples=new Set<string>();
     const sink=new CanvasSink(video,{width,height,fit:'fill',poolSize:2});
     progress?.(35);
-    const times=selected.map(t=>(t.frame+.5)/fps);
+    const times=work.map(frame=>(frame+.5)/fps);
+    let done=0;
     for await(const item of sink.canvasesAtTimestamps(times)) {
       signal.throwIfAborted();
-      const p=selected[measurements.length];
-      if(!p || !item || !Number.isFinite(item.timestamp) || Math.abs(item.timestamp-p.frame/fps)>.001 ||
+      const frame=work[done];
+      if(frame===undefined || !item || !Number.isFinite(item.timestamp) || Math.abs(item.timestamp-frame/fps)>.001 ||
           !Number.isFinite(item.duration) || Math.abs(item.duration-1/fps)>.001) throw Error(incompatible);
       const ctx=item.canvas.getContext('2d',{willReadFrequently:true});
       if(!ctx || !('getImageData' in ctx))throw Error(incompatible);
-      const measurement=readLipPixels(ctx.getImageData(0,0,width,height).data);
-      const matched=measurement?.shape===(p.vowel?'open':'sealed');
-      const key=!measurement || measurement.shape==='unclear'?'unknown':matched?measurement.shape:'mismatch';
-      const image=examples.has(key)?undefined:thumbnail(item.canvas);
-      examples.add(key);
-      measurements.push({...p,measurement,matched,image});
-      progress?.(35+Math.round(65*measurements.length/selected.length));
+      const pixels=ctx.getImageData(0,0,width,height).data;
+      const p=selected[measurements.length];
+      if(p?.frame===frame){
+        const measurement=readLipPixels(pixels);
+        const matched=measurement?.shape===(p.vowel?'open':'sealed');
+        const key=!measurement || measurement.shape==='unclear'?'unknown':matched?measurement.shape:'mismatch';
+        const image=examples.has(key)?undefined:thumbnail(item.canvas);
+        examples.add(key);
+        measurements.push({...p,measurement,matched,image});
+      }
+      const target=portraits[appearances.length];
+      if(target?.frame===frame){
+        const scene=project.scenes[target.scene-1];
+        const result=stage?checkStageAssignment(stage,pixels,scene,target,oversample):undefined;
+        const id=scene.characterIds[target.side];
+        const key=result?.verdict==='expected'?'role-'+id:'warning-'+(result?.verdict??'unclear');
+        const image=examples.has(key) || examples.size>=10?undefined:thumbnail(item.canvas,126,228);
+        if(image)examples.add(key);
+        appearances.push({...target,result,image});
+      }
+      progress?.(35+Math.round(65*++done/work.length));
     }
     signal.throwIfAborted();
-    if(measurements.length!==selected.length || !lines.length)throw Error(unavailable);
-    return {lines,measurements,targets:targets.length};
+    if(measurements.length!==selected.length || appearances.length!==portraits.length || !lines.length)throw Error(unavailable);
+    return {lines,measurements,targets:targets.length,appearances,castTargets:castTargets.length};
   } finally { signal.removeEventListener('abort',stop);input.dispose(); }
 }
 export type DialogueResult=Awaited<ReturnType<typeof inspectDialogueMovie>>;

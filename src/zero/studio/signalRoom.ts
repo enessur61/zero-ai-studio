@@ -4,6 +4,10 @@ import { paintLandscape } from '../../../lib/stageLandscape.ts';
 type Vec = [number, number, number];
 type Project = (point:Vec)=>{x:number; y:number; depth:number}|null;
 
+export function showingHarborResponse(seconds:number|undefined) {
+  return seconds!==undefined && seconds>=-.12 && seconds<3.25;
+}
+
 /** Cue only the first explicitly visible speaking turn of the verified
  * fitted role track. An absent, inaudible or unverified cue lights nothing. */
 export function harborCallFrame(scene:{location?:string;videoPrompt?:string;characterIds?:readonly string[];

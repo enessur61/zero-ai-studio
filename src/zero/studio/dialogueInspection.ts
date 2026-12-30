@@ -4,6 +4,12 @@ import { reviewVerifiedRoleMix } from '../../../lib/directorVoiceTools.ts';
 import { VIDEO_EXPORT_FPS as fps } from '../../../lib/videoFramePlan.ts';
 import { bindSpeechClock } from './speechClock.ts';
 import { dialogueShots, dialogueShotAt } from './dialogueCamera.ts';
+import type {CastTarget} from './dialogueContinuity.ts';
+import {harborCallFrame} from './signalRoom.ts';
+import {speechMouthFrames} from '../../../lib/cinematicMotion.ts';
+import {castActorTrack} from '../../../lib/castActorFrames.mjs';
+import {compileEnsemble} from '../../../lib/ensembleStage.mjs';
+import {castFrameVoice} from '../../../lib/castTimeline.mjs';
 
 export const CHECK_RATE = 8000;
 export type DialogueLine = { scene:number; line:number; correlation:number; lagMs:number; matched:boolean };
@@ -73,7 +79,7 @@ export async function inspectDialogueClock(project:StudioProject, audio:Float32A
   if (neural?.length!==1 || !project.directorInput?.offlineOnly || project.directorMode!=='storyboard' ||
       !Number.isInteger(duration) || duration<20 || duration>120 || audio.length!==duration*CHECK_RATE ||
       !scenes.length || scenes.length>24) throw Error(unavailable);
-  const lines:DialogueLine[]=[], targets:LipTarget[]=[];
+  const lines:DialogueLine[]=[], targets:LipTarget[]=[],castTargets:CastTarget[]=[];
   let offset=0;
   for(const [sceneIndex,scene] of scenes.entries()) {
     signal.throwIfAborted();
@@ -90,15 +96,31 @@ export async function inspectDialogueClock(project:StudioProject, audio:Float32A
     const pcm=decoded.buffer.getChannelData(0),rate=clock.sampleRate;
     const ids=scene.characterIds??[];
     const shots=dialogueShots(clock,ids,decoded.buffer.duration,clock);
+    const time={durationSec:decoded.buffer.duration,playbackRate:1};
+    const ensemble=compileEnsemble(scene.videoPrompt,ids,'speak');
+    const track=ensemble?.mode==='dialog'
+      ? castActorTrack(clock,time,speechMouthFrames(decoded.buffer,time.durationSec,1,fps,0,false),fps,ids,decoded.buffer,turns)
+      : undefined;
+    const call=track ? harborCallFrame(scene,track,fps):undefined;
     for(const [n,span] of clock.spans.entries()) {
       signal.throwIfAborted();
       const {startSample:start,endSample:end,speakerId}=span;
       const check=compareDialogue(pcm,rate,start,end,offset,audio);
       const ref={scene:sceneIndex+1,line:n+1};
       lines.push({...ref,...check});
+      const side=ids.indexOf(speakerId);
+      // Take one central frame of each verified on-screen speaking turn.
+      // Keep this independent of lip shape, assigned synthesizer and pixels.
+      const local=Math.floor((start+end)*fps/(2*rate));
+      const mid=dialogueShotAt(shots,local);
+      const current=track && castFrameVoice(clock,time,track.frames,local,fps,ids);
+      if(check.matched && current?.speakerId===speakerId && ids.length===2 && (side===0 || side===1) && ensemble?.mode==='dialog' &&
+          !ensemble.blocking && (!mid || mid.actorId===speakerId) && (end-start)/rate>=.5) {
+        castTargets.push({...ref,frame:offset*fps+local,local,side,progress:mid?.progress??.5,group:!mid,
+          strength:current.amplitude,turn:current.turnProgress,response:call===undefined?undefined:(local-call)/fps});
+      }
       if(speakerId!==neural[0].speakerId) continue;
       if(!marks)throw Error(unavailable);
-      const side=ids.indexOf(speakerId);
       if(!check.matched || ids.length!==2 || (side!==0 && side!==1)) continue;
       for(let f=Math.ceil(start*fps/rate);f<Math.floor(end*fps/rate);f++){
         if(dialogueShotAt(shots,f)?.actorId!==speakerId)continue;
@@ -117,7 +139,7 @@ export async function inspectDialogueClock(project:StudioProject, audio:Float32A
     offset+=scene.durationSec;
   }
   if(offset!==duration)throw Error(unavailable);
-  return {lines,targets};
+  return {lines,targets,castTargets};
 }
 
 /** Bound decoder work and choose BOTH classes before seeing any pixels. */

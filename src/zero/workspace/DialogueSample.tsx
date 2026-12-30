@@ -18,6 +18,8 @@ function availableMovie(){
 
 export function DialogueSample({canRecord,visible,busy,paused,confirmReplacement,onLoad}:Props){
   const [size]=useState(availableMovie);
+  const [series]=useState(()=>typeof document!=='undefined' &&
+    document.querySelector('meta[name="zero-dialogue-series"]')?.getAttribute('content')==='2');
   const [confirm,setConfirm]=useState(false);
   const [watch,setWatch]=useState(false);
   const player=useRef<HTMLVideoElement>(null);
@@ -57,6 +59,10 @@ export function DialogueSample({canRecord,visible,busy,paused,confirmReplacement
         MP4 speichern · {(size/1_000_000).toLocaleString('de-DE',{maximumFractionDigits:2})} MB
       </a>
     </div>}
+    {size>0 && series && !busy && <a className="flex min-h-[44px] items-center justify-center rounded-xl border border-sky-300/30 px-2 text-center text-sm font-semibold text-sky-100"
+      href={dialogueFolder+'index.html'} target="_blank" rel="noopener noreferrer">
+      Beide Folgen und Sicherungen öffnen
+    </a>}
     <p className="text-xs leading-relaxed text-slate-300">Jaro spricht mit der KI-Stimme Thorsten. Ida und der Erzähler nutzen eSpeak. Die Figuren sind in 3D animiert. Ein lokales Netz berechnet Himmel und Wasser.</p>
     {canRecord && (paused
       ? <p className="text-sm text-amber-100">Deine Folge ist pausiert. Zum Laden der Probe zuerst die Folge abschließen oder das Projekt wechseln.</p>

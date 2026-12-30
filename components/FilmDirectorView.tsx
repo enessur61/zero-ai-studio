@@ -3269,7 +3269,7 @@ export function FilmDirectorView({
                 onBusy={setCompactBusy} onStart={()=>productionPreviewRef.current?.pause()}/>
               {previewVersion && activeProject && <DialogueCheckPanel
                 key={'check-'+productionVideo.videoUrl+'-'+activeProject.id+'-'+activeProject.version}
-                video={productionVideo} project={activeProject} gate={videoShareGateRef.current}
+                video={productionVideo} project={activeProject} characters={characters} gate={videoShareGateRef.current}
                 disabled={videoShareInProgress || directing} onBusy={setCompactBusy} onStart={()=>productionPreviewRef.current?.pause()}/>}
               {downloadFallbackAvailable && productionVideo && productionVideoProjectId === activeProject?.id && (
                 <div className="space-y-2 rounded-xl border border-amber-400/20 bg-amber-400/[0.06] p-3">

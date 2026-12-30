@@ -1,5 +1,5 @@
 import { exteriorForLocation, signalRoomForLocation } from './stageLocation.ts';
-import { paintSignalRoom } from '../src/zero/studio/signalRoom.ts';
+import { paintSignalRoom, showingHarborResponse } from '../src/zero/studio/signalRoom.ts';
 import { dialogueCamera } from '../src/zero/studio/dialogueCamera.ts';
 import { articulateHand, dialogueExpression, dialogueReach, sculptFace } from '../src/zero/studio/facialPerformance.ts';
 import { paintLandscape } from './stageLandscape.ts';
@@ -210,7 +210,7 @@ export function drawNarrativeScene3d(ctx:CanvasRenderingContext2D,width:number,h
   const giver=ensemble?.mode==='dialog' && !ensemble.blocking ? lanternGiver(context,duration) : undefined;
   const lamp=giver ? lanternAt(t,giver) : undefined;
   const response=station==='harbor-window' ? ensembleVoice?.harborResponseSec : undefined;
-  const showingLights=response!==undefined && response>=-.12 && response<3.25;
+  const showingLights=showingHarborResponse(response);
   const dialogue=ensemble?.mode==='dialog' && !showingLights && (!lamp || t>=6.1) && ensembleVoice?.shot && !spatial.framing &&
     !/Kameraregie:|Kameraperspektive:|Kamerapfad:|Totale|durchgehende Einstellung|ohne (?:Kamerawechsel|Schnitt)|Plansequenz/iu.test(context)
     ? dialogueCamera(placements,ensembleVoice.shot) : undefined;
