@@ -3,7 +3,12 @@
  * Actual PCM amplitude gates the opening. No model or extra media is needed. */
 export interface DialogueMouthShape { width: number; opening: number }
 type Unit = readonly [width: number, opening: number, weight: number];
-export interface DialogueVisemeTrack { readonly units: readonly Unit[]; readonly ends: readonly number[]; readonly total: number }
+export interface DialogueVisemeTrack {
+  readonly units: readonly Unit[];
+  readonly ends: readonly number[];
+  readonly total: number;
+  readonly breaks: readonly number[];
+}
 const closed: Unit = [1, 0, .65];
 const relaxed: Unit = [1, .32, .75];
 const open: Unit = [1.05, 1, 1.35];
@@ -26,8 +31,15 @@ export function compileDialogueVisemes(text: string): DialogueVisemeTrack | unde
   // Do not guess pronunciation of numbers, emoji, other alphabets or symbols.
   if (!/^[a-zäöüß\s\p{P}]+$/u.test(normalized) || !/[a-zäöüß]/u.test(normalized)) return undefined;
   const result: Unit[] = [];
+  const boundaries: number[] = [];
   for (const token of normalized.match(tokens) ?? []) {
-    if (/^[\s\p{P}]+$/u.test(token)) { if (result.length) result.push(pause); continue; }
+    if (/^[\s\p{P}]+$/u.test(token)) {
+      if (result.length) {
+        if (/[.,;:!?…]/u.test(token)) boundaries.push(result.length);
+        result.push(pause);
+      }
+      continue;
+    }
     if (pairs[token]) result.push(...pairs[token]);
     else result.push(units[token] ?? relaxed);
   }
@@ -35,7 +47,52 @@ export function compileDialogueVisemes(text: string): DialogueVisemeTrack | unde
   if (!result.length || result.length > 420) return undefined;
   let total = 0;
   const ends = result.map(unit => total += unit[2]);
-  return { units: result, ends, total };
+  const breaks=boundaries.filter(i=>i<result.length).map(i=>(ends[i]-.5*pause[2])/total);
+  return { units: result, ends, total, breaks };
+}
+
+/** Project estimated mouth forms onto audible frames of the same verified
+ * turn. Only matching internal pauses can anchor a punctuation boundary.
+ * The body, captions and camera retain their original presentation clock. */
+export function dialogueArticulation(tracks:readonly (DialogueVisemeTrack|undefined)[],
+  frames:Float32Array, labels:Int16Array, fps:number):Float32Array|undefined {
+  if (!tracks.length || tracks.length>12 || !tracks.some(Boolean) || !Number.isInteger(fps) ||
+      fps<1 || fps>60 || frames.length!==labels.length || !frames.length || frames.length>5401) return;
+  const voiced=tracks.map(()=>[] as number[]);
+  let prior=-1;
+  for(let f=0;f<frames.length;f++){
+    const turn=labels[f];
+    if(!Number.isFinite(frames[f]) || frames[f]<0 || frames[f]>1) return;
+    if(turn===-1 && frames[f]===0)continue;
+    if(turn<0 || turn>=tracks.length || turn<prior)return;
+    prior=turn;
+    if(frames[f]>0 && tracks[turn])voiced[turn].push(f);
+  }
+  const progress=new Float32Array(frames.length);
+  const silence=Math.max(2,Math.ceil(fps*.125));
+  for(const [turn,active] of voiced.entries()){
+    const track=tracks[turn];
+    if(!track || !active.length)continue;
+    const cuts:number[]=[];
+    for(let i=1;i<active.length;i++){
+      const start=active[i-1]+1,end=active[i];
+      // An unknown WSOLA overlap is not positive evidence of silence.
+      if(end-start>=silence && labels.subarray(start,end).every(label=>label===turn))cuts.push(i);
+    }
+    const useCuts=cuts.length===track.breaks.length &&
+      cuts.every((n,i)=>Math.abs(n/active.length-track.breaks[i])<=.20);
+    // Disagreement means there is no reliable phrase pairing. Quiet frames
+    // still consume no text, including padding before or after a take.
+    const positions=useCuts?[...track.breaks,1]:[1];
+    const indices=useCuts?[...cuts,active.length]:[active.length];
+    let from=0,begin=0;
+    for(const [i,to] of indices.entries()){
+      const end=positions[i];
+      for(let j=from;j<to;j++)progress[active[j]]=begin+(end-begin)*(j-from+.5)/(to-from);
+      from=to;begin=end;
+    }
+  }
+  return progress;
 }
 const clamp = (x: number) => Math.max(0, Math.min(1, x));
 /** Interpolate near the next grapheme shape; keep PCM silence exactly closed. */

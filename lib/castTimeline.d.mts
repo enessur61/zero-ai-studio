@@ -1,6 +1,7 @@
 export interface CastSpan{speakerId:string;startSample:number;endSample:number}
 export interface CastPlaybackClock{sampleRate:number;totalSamples:number;spans:CastSpan[];turnIndices?:number[]}
 export interface CastTimeline extends CastPlaybackClock{version:1;audioDigest:string}
+export function isCastFitOf(clock:CastPlaybackClock,original:CastTimeline):boolean;
 type Turn={speakerId:string};
 export function castMixSpans(turns:readonly Turn[],lengths:readonly number[],gaps:readonly number[]):CastSpan[];
 export function castAudioDigest(url:string):Promise<string|undefined>;

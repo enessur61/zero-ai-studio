@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {createCastFitTracker,castFrameVoice} from '../lib/castTimeline.mjs';
 import {fitVoiceAudioBuffer} from '../lib/fitVoiceAudioBuffer.ts';
+import {dialogueShotAt,dialogueShots} from '../src/zero/studio/dialogueCamera.ts';
 
 const rate=8000;
 const timeline={version:1,sampleRate:rate,totalSamples:16000,audioDigest:'a'.repeat(64),spans:[
@@ -13,6 +14,48 @@ function audio(channels,length,sampleRate){
   return {numberOfChannels:channels,length,sampleRate,duration:length/sampleRate,getChannelData:i=>pcm[i]};
 }
 const context={createBuffer:audio};
+test('real speech fitting preserves camera coverage only from its own original recording',()=>{
+ const original={...timeline,totalSamples:40000,spans:[
+   {speakerId:'narrator',startSample:0,endSample:8000},
+   {speakerId:'elias',startSample:8800,endSample:24800},
+   {speakerId:'elena',startSample:25600,endSample:40000},
+ ]};
+ const ids=['elias','elena'];
+ const source=audio(1,40000,rate);
+ for(let i=0;i<source.length;i++)source.getChannelData(0)[i]=.2*Math.sin(i/8);
+ for(const speed of [1.01,1.05,1.1,1.15]){
+   const fit=fitVoiceAudioBuffer(context,source,{...timing,durationSec:5/speed,sourceDurationSec:5,playbackRate:speed},undefined,original);
+   const clock=fit.castClock,seconds=fit.timing.durationSec;
+   const cuts=dialogueShots(clock,ids,seconds,original);
+   assert.deepEqual(cuts.map(c=>c.actorId),ids);
+   assert.equal(dialogueShotAt(cuts,0),undefined);
+   for(const cut of cuts){
+     assert.ok(cut.end-cut.start>=24);
+     const span=clock.spans.find(s=>s.speakerId===cut.actorId);
+     assert.equal(cut.start,Math.ceil(span.startSample*24/rate));
+   }
+   assert.deepEqual(dialogueShots(clock,ids,seconds),[]);
+   assert.deepEqual(dialogueShots(structuredClone(clock),ids,seconds,original),[]);
+   assert.deepEqual(dialogueShots(clock,ids,seconds,structuredClone(original)),[]);
+   assert.deepEqual(dialogueShots(clock,ids,seconds-.1,original),[]);
+ }
+});
+test('a missing narrator block cannot be mistaken for an inter-line pause',()=>{
+ const original={...timeline,totalSamples:26800,spans:[
+   {speakerId:'elias',startSample:0,endSample:12000},
+   {speakerId:'narrator',startSample:12000,endSample:14000},
+   {speakerId:'elena',startSample:14800,endSample:26800},
+ ]};
+ const tracker=createCastFitTracker(original,rate,26800,24800);
+ tracker.write(0,0,12000,0);
+ tracker.write(12000,14000,12800,0);
+ const clock=tracker.finish();
+ assert.deepEqual(clock.turnIndices,[0,2]);
+ const cuts=dialogueShots(clock,['elias','elena'],3.1,original);
+ assert.equal(cuts.length,2);
+ assert.equal(cuts[0].end,36);
+ assert.equal(dialogueShotAt(cuts,37),undefined);
+});
 const timing={offsetSec:0,durationSec:1.8,loop:false,sourceDurationSec:2,sourceOffsetSec:0,playbackRate:2/1.8,truncatedSourceSec:0};
 test('exact selected blocks keep gaps and conflicting overlaps unassigned',()=>{
  const t=createCastFitTracker(timeline,rate,16000,6000);

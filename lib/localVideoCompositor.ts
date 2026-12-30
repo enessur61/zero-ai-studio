@@ -16,8 +16,8 @@ import { castCaptionWindows } from './castCaptionWindows.mjs';
 import { castFrameVoice, type CastPlaybackClock } from './castTimeline.mjs';
 import { decodeCastPlayback } from './castPcmDecode.mjs';
 import { decodeMixedActorSource, mixedActorRouteId } from './mixedActorAudio.ts';
-import { castActorFrames, localCastActorId, localCastMotionMode } from './castActorFrames.mjs';
-import { compileDialogueVisemes, dialogueVisemeAt, type DialogueVisemeTrack } from './dialogueVisemes.ts';
+import { castActorTrack, localCastActorId, localCastMotionMode } from './castActorFrames.mjs';
+import { compileDialogueVisemes, dialogueArticulation, dialogueVisemeAt, type DialogueVisemeTrack } from './dialogueVisemes.ts';
 import { compileEnsemble, ensembleSingleSpeaker, type EnsembleVoice } from './ensembleStage.mjs';
 import { resolveNarrativeAction } from './narrativeActionMotion.ts';
 import { narratorSceneGain, narratorDirectionForScene, actorDirectionForLine, type NarratorDirection } from './narratorDirection.ts';
@@ -617,14 +617,20 @@ export async function renderTimelineVideo(
   const voiceSubtitleWindows = new Map<number, ReturnType<typeof voiceCaptionWindow>>();
   const voiceMouthByScene = new Map<number, Float32Array>();
   const shotsByScene = new Map<number,DialogueShot[]>();
-  const ensembleMouthByScene = new Map<number, {speakerId?:string;frames:Float32Array;timeline?:CastPlaybackClock;timing?:{durationSec:number;playbackRate:number;sourceOffsetSec?:number};ids?:string[];directions?:Array<NarratorDirection|undefined>;visemes?:Array<DialogueVisemeTrack|undefined>}>();
+  const ensembleMouthByScene = new Map<number, {
+    speakerId?:string;frames:Float32Array;timeline?:CastPlaybackClock;
+    timing?:{durationSec:number;playbackRate:number;sourceOffsetSec?:number};
+    ids?:string[];directions?:Array<NarratorDirection|undefined>;
+    visemes?:Array<DialogueVisemeTrack|undefined>;articulation?:Float32Array;
+  }>();
   const ensembleVoiceAt = (index:number,frame:number):EnsembleVoice|undefined => {
     const voice=ensembleMouthByScene.get(index);
     if(voice?.timeline&&voice.timing&&voice.ids){const active=castFrameVoice(voice.timeline,voice.timing,voice.frames,frame,fps,voice.ids);
       const shot=dialogueShotAt(shotsByScene.get(index),frame);
       if (!active) return shot ? {speakerId:'',amplitude:0,shot} : undefined;
       return {...active,shot,direction:voice.directions?.[active.turnIndex],
-        mouthShape:dialogueVisemeAt(voice.visemes?.[active.turnIndex],active.turnProgress,active.amplitude)};
+        mouthShape:dialogueVisemeAt(voice.visemes?.[active.turnIndex],
+          voice.articulation?.[frame]??active.turnProgress,active.amplitude)};
     }
     return voice?.speakerId?{speakerId:voice.speakerId,amplitude:mouthAtFrame(voice.frames,frame)}:undefined;
   };
@@ -794,8 +800,9 @@ export async function renderTimelineVideo(
               if (actorDialogue || ensembleSpeaker || (localCast&&(castTimeline||sc.voiceover?.castTimeline!==undefined)) || spokenCaption) {
                 const exactRolePath=Boolean(localCast&&castTimeline);
                 const frames = speechMouthFrames(fittedBuffer, voiceTiming.durationSec, voiceTiming.playbackRate, fps, voiceTiming.sourceOffsetSec,!exactRolePath);
-                const roleFrames=exactRolePath&&castTimeline
-                  ? castActorFrames(castTimeline,voiceTiming,frames,fps,sc.characterIds??[],fittedBuffer,sc.speechTurns):undefined;
+                const roleTrack=exactRolePath&&castTimeline
+                  ? castActorTrack(castTimeline,voiceTiming,frames,fps,sc.characterIds??[],fittedBuffer,sc.speechTurns):undefined;
+                const roleFrames=roleTrack?.frames;
                 // Preserve the legacy caption/activity envelope and sole-speaker
                 // fallback. The role track has its own same-turn smoothing.
                 if(exactRolePath)smoothSpeechMouthFrames(frames,fps);
@@ -807,11 +814,12 @@ export async function renderTimelineVideo(
                   if (options.spokenStoryboard && localCast && !sc.videoUrl && !sc.imageUrl &&
                       !options.requireFullSceneClips && !options.requireSceneStills &&
                       voiceTiming.playbackRate===1 && !voiceTiming.sourceOffsetSec) {
-                    shotsByScene.set(sceneIndex,dialogueShots(castTimeline,sc.characterIds??[],voiceTiming.durationSec));
+                    shotsByScene.set(sceneIndex,dialogueShots(castTimeline,sc.characterIds??[],voiceTiming.durationSec,verifiedCast));
                   }
+                  const visemes=sc.speechTurns?.map(turn=>compileDialogueVisemes(turn.text));
                   ensembleMouthByScene.set(sceneIndex,{timeline:castTimeline,timing:voiceTiming,ids:sc.characterIds,frames:roleFrames,
                     directions:sc.speechTurns?.map(turn=>turn.performance??actorDirectionForLine(sc,turn.text)),
-                    visemes:sc.speechTurns?.map(turn=>compileDialogueVisemes(turn.text))});
+                    visemes,articulation:roleTrack&&visemes?dialogueArticulation(visemes,roleFrames,roleTrack.labels,fps):undefined});
                 }
                 else if (ensembleSpeaker&&motionMode==='legacy') ensembleMouthByScene.set(sceneIndex,{speakerId:ensembleSpeaker,frames});
                 if (spokenCaption) voiceActivityByScene.set(sceneIndex, frames);

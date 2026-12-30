@@ -1,9 +1,70 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {compileDialogueVisemes,dialogueVisemeAt,automaticDialogueMouth} from '../lib/dialogueVisemes.ts';
+import {compileDialogueVisemes,dialogueVisemeAt,automaticDialogueMouth,dialogueArticulation} from '../lib/dialogueVisemes.ts';
 import {castMixSpans,castFrameVoice,createCastFitTracker} from '../lib/castTimeline.mjs';
-import {castActorFrames} from '../lib/castActorFrames.mjs';
+import {castActorFrames,castActorTrack} from '../lib/castActorFrames.mjs';
+import {speechMouthFrames} from '../lib/cinematicMotion.ts';
 const sample=(text,p,a=1)=>dialogueVisemeAt(compileDialogueVisemes(text),p,a);
+test('real PCM padding and a long breath do not consume letters or activate the narrator',()=>{
+ const rate=24000,fps=24;
+ const pcm=new Float32Array(96000);
+ const say=(from,to)=>{for(let i=from*1000;i<to*1000;i++)pcm[i]=.32*Math.sin(i/15);};
+ say(0,12);say(18,28);say(56,66);say(75,84);
+ const buffer={numberOfChannels:1,sampleRate:rate,length:pcm.length,getChannelData:()=>pcm};
+ const timing={playbackRate:1,durationSec:4};
+ const raw=speechMouthFrames(buffer,4,1,fps,0,false);
+ const turns=[{speakerId:'narrator',text:'Hi'},{speakerId:'a',text:'A. O!'},{speakerId:'b',text:'Ü'}];
+ const clock={sampleRate:rate,totalSamples:96000,spans:castMixSpans(turns,[12000,60000,24000],[0,0,0])};
+ const {frames,labels}=castActorTrack(clock,timing,raw,fps,['a','b'],buffer,turns);
+ const tracks=turns.map(t=>compileDialogueVisemes(t.text));
+ const progress=dialogueArticulation(tracks,frames,labels,fps);
+ assert.ok(progress);
+ assert.equal(labels[0],-1);
+ assert.ok(progress[18]<.04&&progress[65]>.96);
+ assert.ok(progress[75]<.07&&progress[83]>.93);
+ assert.ok(progress[27]<tracks[1].breaks[0]&&progress[56]>tracks[1].breaks[0]);
+ assert.equal(dialogueVisemeAt(tracks[1],progress[21],frames[21]).opening,1);
+ assert.ok(dialogueVisemeAt(tracks[1],progress[61],frames[61]).width<.8);
+ for(let i=0;i<96;i++){
+   if(i>=18&&i<28||i>=56&&i<66||i>=75&&i<84)continue;
+   assert.equal(frames[i],0);
+   assert.equal(dialogueVisemeAt(tracks[1],progress[i],frames[i]).opening,0);
+ }
+});
+test('unknown overlaps and unmatched pauses never force a clause boundary',()=>{
+ const track=compileDialogueVisemes('A. A!');
+ const frames=new Float32Array(24).fill(.8);
+ frames.fill(0,8,12);
+ const labels=new Int16Array(24);
+ const anchored=dialogueArticulation([track],frames,labels,24);
+ assert.ok(anchored[7]<.5&&anchored[12]>.5);
+ labels[10]=-1;
+ const unpaired=dialogueArticulation([track],frames,labels,24);
+ assert.ok(Math.abs(unpaired[12]-.425)<.00001);
+ assert.ok(Math.abs(unpaired[23]-.975)<.00001);
+ assert.equal(dialogueArticulation([undefined],frames,labels,24),undefined);
+ assert.equal(dialogueArticulation([track],frames,labels,0),undefined);
+ assert.equal(dialogueArticulation([track],frames,labels.subarray(1),24),undefined);
+ assert.equal(dialogueArticulation([track],frames,new Int16Array(24).fill(-1),24),undefined);
+ assert.equal(dialogueArticulation([track],frames,new Int16Array(24).fill(1),24),undefined);
+ const huge=new Float32Array(5402);
+ assert.equal(dialogueArticulation([track],huge,new Int16Array(5402),24),undefined);
+ frames[22]=NaN;
+ assert.equal(dialogueArticulation([track],frames,labels,24),undefined);
+});
+test('two disjoint fitted pieces advance one line only once, without borrowing an adjacent turn',()=>{
+ const clock={sampleRate:24000,totalSamples:48000,turnIndices:[0,0,1],spans:[
+   {startSample:0,endSample:8000,speakerId:'a'},
+   {startSample:12000,endSample:20000,speakerId:'a'},
+   {startSample:20000,endSample:48000,speakerId:'a'}]};
+ const pcm={numberOfChannels:1,sampleRate:24000,length:48000};
+ const roles=[{speakerId:'a',text:'Aha'},{speakerId:'a',text:'Aha'}];
+ const motion=castActorTrack(clock,{playbackRate:1,durationSec:2},new Float32Array(48).fill(1),24,['a'],pcm,roles);
+ const progress=dialogueArticulation(roles.map(t=>compileDialogueVisemes(t.text)),motion.frames,motion.labels,24);
+ assert.ok(progress[7]<.5&&progress[12]>.5&&progress[19]>.95&&progress[20]<.03);
+ assert.ok(motion.frames.subarray(8,12).every(value=>value===0));
+ assert.ok(motion.labels.subarray(8,12).every(value=>value===-1));
+});
 test('German graphemes produce distinct rounded, open, spread and closed shapes',()=>{
  assert.equal(sample('M',.5).opening,0);assert.equal(sample('P',.5).opening,0);assert.equal(sample('B',.5).opening,0);
  assert.equal(sample('A',.5).opening,1);assert.ok(sample('O',.5).width<sample('I',.5).width);assert.ok(sample('Ü',.5).width<1);
