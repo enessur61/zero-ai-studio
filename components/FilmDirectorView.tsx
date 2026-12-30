@@ -26,6 +26,7 @@ import { canRouteDevicePiperToWorker, chooseAutomaticFilmVoice, resolveCachedTho
 import { useStudioDraft } from '../lib/useStudioDraft.ts';
 import { safeDraftForm, type DirectorDraftInput } from '../src/zero/memory/directorDrafts.ts';
 import { DirectorDraftPanel } from '../src/zero/workspace/DirectorDraftPanel.tsx';
+import { CompactMp4Panel } from '../src/zero/workspace/CompactMp4Panel.tsx';
 import { SeriesPlanPanel } from '../src/zero/workspace/SeriesPlanPanel.tsx';
 import { localPreviewVersion, rememberFilmProject, restoreRememberedFilmProject, type StudioTask } from '../lib/studioSession.ts';
 import { useEffect, useId, useImperativeHandle, useMemo, useReducer, useRef, useState, type Ref } from 'react';
@@ -318,7 +319,9 @@ export function FilmDirectorView({
   const [productionVideoProjectId, setProductionVideoProjectId] = useState('');
   const [historicalExportIdentity, setHistoricalExportIdentity] = useState<ExportProjectIdentity | null>(null);
   const videoShareGateRef = useRef(new VideoShareOperationGate<VideoRenderResult>());
-  const [videoShareInProgress, setVideoShareInProgress] = useState(false);
+  const [originalHandoff, setVideoShareInProgress] = useState(false);
+  const [compactBusy,setCompactBusy]=useState(false);
+  const videoShareInProgress=originalHandoff || compactBusy;
   const [productionExportMessage, setProductionExportMessage] = useState('');
   const [downloadFallbackAvailable, setDownloadFallbackAvailable] = useState(false);
   const productionPreviewRef = useRef<HTMLVideoElement | null>(null);
@@ -3192,8 +3195,11 @@ export function FilmDirectorView({
                 }}
                 className="w-full min-h-[48px] rounded-xl bg-[#2563EB] px-4 text-sm font-semibold text-white disabled:opacity-50"
               >
-                {videoShareInProgress ? 'Video wird übergeben…' : 'MP4 speichern / teilen'}
+                {originalHandoff ? 'Video wird übergeben…' : 'MP4 speichern / teilen'}
               </button>
+              <CompactMp4Panel key={productionVideo.videoUrl} video={productionVideo} projectId={productionVideoProjectId}
+                title={activeProject?.title??''} gate={videoShareGateRef.current} disabled={videoShareInProgress}
+                onBusy={setCompactBusy} onStart={()=>productionPreviewRef.current?.pause()}/>
               {downloadFallbackAvailable && productionVideo && productionVideoProjectId === activeProject?.id && (
                 <div className="space-y-2 rounded-xl border border-amber-400/20 bg-amber-400/[0.06] p-3">
                   <p role="status" className="text-xs text-amber-100">{productionExportMessage}</p>
@@ -3242,7 +3248,7 @@ export function FilmDirectorView({
                     }}
                     className="min-h-[40px] rounded-lg border border-amber-300/30 px-3 text-xs font-semibold text-amber-50 disabled:opacity-50"
                   >
-                    {videoShareInProgress ? 'Download wird vorbereitet…' : 'Download über Safari versuchen'}
+                    {originalHandoff ? 'Download wird vorbereitet…' : 'Download über Safari versuchen'}
                   </button>
                   <button type="button" disabled={videoShareInProgress} onClick={() => {
                     setProductionVideo(null);
