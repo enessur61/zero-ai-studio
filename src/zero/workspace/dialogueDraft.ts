@@ -42,7 +42,8 @@ export const dialogueMovie=dialogueFolder+'Die-letzte-Schicht.mp4';
 /** Only select a bundled local edition. A metadata string can never
  * supply a URL or redirect film downloads to a different origin. */
 export function dialogueEdition(edition:string|null|undefined,series:boolean) {
-  const updated=series && edition==='schnitt-2';
-  const folder=updated?'/assets/zero-schnitt-301226/':dialogueFolder;
+  const extended=series && edition==='sprechprobe-1';
+  const updated=extended || (series && edition==='schnitt-2');
+  const folder=extended?'/assets/zero-sprechprobe-301226/':updated?'/assets/zero-schnitt-301226/':dialogueFolder;
   return {folder,movie:updated?folder+'Die-letzte-Schicht.mp4':dialogueMovie,updated};
 }

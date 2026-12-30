@@ -141,6 +141,16 @@ const project={targetDurationSec:80,directorMode:'storyboard',directorInput:{off
   localCast:[{speakerId:'jaro',voice:'thorsten'}]},scenes:[{durationSec:80}]} as unknown as StudioProject;
 const example={durationSec:80,mimeType:'video/mp4',blob:new Blob(['demo'],{type:'video/mp4'}),sizeBytes:4,
   hasAudioTrack:true,audioTrackMetadataVerified:true,videoDecodeVerified:true};
+test('independent titles, actor IDs and an eSpeak pair are eligible, ambiguous casts never are',()=>{
+  const local=(localCast:unknown)=>({...project,title:'Die Brücke',directorInput:{offlineOnly:true,localCast}} as StudioProject);
+  const a={speakerId:'alpha',voice:'f2'},b={speakerId:'guest',voice:'m4'};
+  assert.ok(canInspectDialogue(example,local([a,b])));
+  assert.ok(canInspectDialogue(example,local([b,a,{speakerId:'narrator',voice:'de'}])));
+  for(const rows of [[a],[a,{...b,voice:'f2'}],[b,{...b,voice:'f2'}],[b,{...a,voice:'unbekannt'}],
+    [a,{...b,voice:'de'}],[a,{speakerId:'narrator',voice:'de'}],[],null]){
+    assert.ok(!canInspectDialogue(example,local(rows)));
+  }
+});
 test('no film, web clips, changed timing and incomplete proof never produce a positive visual report',async()=>{
   assert.ok(canInspectDialogue(example,project));
   for (const fields of [{sizeBytes:5},{hasAudioTrack:false},{fullSceneClipsUsed:true},{blob:undefined},

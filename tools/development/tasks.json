@@ -339,6 +339,8 @@
         "src/zero/studio/stageLantern.ts",
         "tests/stageLantern.test.ts",
         "src/zero/studio/dialogueInspection.ts",
+        "src/zero/studio/dialogueContrast.ts",
+        "tests/dialogueContrast.test.ts",
         "src/zero/studio/dialoguePixels.ts",
         "src/zero/studio/inspectDialogueMovie.ts",
         "tests/dialogueInspection.test.ts",
@@ -436,6 +438,7 @@
         "tests/coastalLight.test.ts",
         "tests/stageLantern.test.ts",
         "tests/dialogueInspection.test.ts",
+        "tests/dialogueContrast.test.ts",
         "tests/dialogueContinuity.test.ts",
         "tests/captionChanges.test.ts",
         "tests/compareCaptions.test.ts",
@@ -688,6 +691,8 @@
         "src/zero/workspace/dialogueDraft.ts",
         "tests/dialogueDraft.test.ts",
         "src/zero/workspace/DialogueCheckPanel.tsx",
+        "src/zero/workspace/dialogueFindings.ts",
+        "tests/dialogueFindings.test.ts",
         "src/zero/workspace/SeriesCastPanel.tsx",
         "src/zero/workspace/CaptionReview.tsx",
         "tests/captionReview.integration.test.mjs",
@@ -751,6 +756,7 @@
         "tests/videoStudioProjectLifecycle.test.ts",
         "tests/dialogueDraft.test.ts",
         "tests/captionReview.integration.test.mjs",
+        "tests/dialogueFindings.test.ts",
         "tests/dialogueFrameViewer.integration.test.mjs"
       ]
     },

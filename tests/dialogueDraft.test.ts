@@ -13,12 +13,16 @@ import {selectedPiperSpeaker} from '../server/studioPiper.ts';
 import {localRoleLabel} from '../src/zero/memory/localCast.ts';
 
 const cast=[{id:'one',name:'Ida'},{id:'two',name:'Jaro'}];
-test('only the recognised second series edition can change the local gallery and inline film',()=>{
+test('only recognised series editions can change the local gallery and inline film',()=>{
   const old={folder:dialogueFolder,movie:dialogueMovie,updated:false};
   for(const meta of [null,undefined,'','//example.org/file','/studio/film','schnitt-2/','2']){
     assert.deepEqual(dialogueEdition(meta,true),old);
   }
   assert.deepEqual(dialogueEdition('schnitt-2',false),old);
+  assert.deepEqual(dialogueEdition('sprechprobe-1',false),old);
+  assert.deepEqual(dialogueEdition('sprechprobe-1/',true),old);
+  assert.deepEqual(dialogueEdition('sprechprobe-1',true),{folder:'/assets/zero-sprechprobe-301226/',
+    movie:'/assets/zero-sprechprobe-301226/Die-letzte-Schicht.mp4',updated:true});
   assert.deepEqual(dialogueEdition('schnitt-2',true),{folder:'/assets/zero-schnitt-301226/',
     movie:'/assets/zero-schnitt-301226/Die-letzte-Schicht.mp4',updated:true});
 });

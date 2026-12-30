@@ -1,6 +1,7 @@
 import type { ProjectAsset, FilmSpeechTurn } from '../../types/zero.ts';
 import { castAudioDigest, readCastTimeline, type CastTimeline } from '../../../lib/castTimeline.mjs';
-import { matchesLocalRoleTake } from '../memory/localCast.ts';
+import { isLocalVoice, matchesLocalRoleTake } from '../memory/localCast.ts';
+import { embeddedStudioWav, readStudioPcmWav } from '../../../lib/localAudioEditor.ts';
 import { resolveLinkedRoleTake } from '../memory/roleTakeIdentity.ts';
 import { piperTakeFromUrl, type PiperTake } from './piperTake.mjs';
 
@@ -10,7 +11,7 @@ type Voice = Pick<AudioBuffer,'sampleRate'|'numberOfChannels'|'length'|'getChann
 // recording in the final mix. Compare waveform samples over the entire line,
 // allowing gain changes, PCM rounding, fades and decoder sample-rate conversion.
 // This correspondence check supplements (and never replaces) the two digests.
-function corresponds(take: PiperTake, rate: number, mix: Float32Array, start: number, end: number) {
+function corresponds(take: Omit<PiperTake,'cues'>, rate: number, mix: Float32Array, start: number, end: number) {
   const ratio = rate / take.sampleRate;
   if (Math.abs(take.length * ratio - (end - start)) > 3) return false;
   const stride = Math.max(1, Math.floor(take.length / 4096));
@@ -25,6 +26,32 @@ function corresponds(take: PiperTake, rate: number, mix: Float32Array, start: nu
     power+=b*b;
   }
   return voice>1e-6 && power>1e-6 && dot / Math.sqrt(voice*power) >= .94;
+}
+
+/** eSpeak has no phoneme duration map. Only permit an energy comparison
+ * when this very take starts at the original mix offset. The mixer can
+ * shorten a quiet tail. Do not realign a clipped onset or a missing word. */
+export async function confirmedLocalLine(turn:FilmSpeechTurn, voice:unknown, assets:readonly ProjectAsset[],
+  pcm:Float32Array,rate:number,start:number,end:number,signal:AbortSignal) {
+  signal.throwIfAborted();
+  if(!isLocalVoice(voice)||voice==='de'||turn.speakerId==='narrator'||!turn.audioAssetId||
+     !Number.isInteger(rate)||rate<16000||rate>48000||!Number.isInteger(start)||start<0||
+     !Number.isInteger(end)||end>pcm.length||end-start<rate*.15)return false;
+  const asset=resolveLinkedRoleTake(assets,turn);
+  if(!asset||!matchesLocalRoleTake(asset,turn,voice)||asset.url.length>3*1024*1024)return false;
+  const digest=await castAudioDigest(asset.url);
+  signal.throwIfAborted();
+  if(!digest||asset.audioDigest!==digest)return false;
+  let wave;
+  try { wave=await readStudioPcmWav(embeddedStudioWav(asset.url)); }
+  catch { signal.throwIfAborted();return false; }
+  signal.throwIfAborted();
+  const length=Math.round((end-start)*22050/rate);
+  if(wave.sampleRate!==22050||wave.channels.length!==1||wave.frames<length||
+      wave.frames-length>22050*.65)return false;
+  const samples=wave.channels[0];
+  if(samples.subarray(length).some(x=>Math.abs(x)>.005))return false;
+  return corresponds({sampleRate:22050,length,sample:i=>samples[i]},rate,pcm,start,end);
 }
 
 /** Only for an already verified local mono role mix. Each byte carries both

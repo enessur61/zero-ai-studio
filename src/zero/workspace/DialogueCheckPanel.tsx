@@ -1,4 +1,5 @@
-import {useEffect,useRef,useState} from 'react';
+import {useEffect,useMemo,useRef,useState} from 'react';
+import {contrastSummary,openFindings} from './dialogueFindings.ts';
 import { watchStudioBackground } from '../kernel/studioOperationLease.ts';
 import { canInspectDialogue,incompatible,inspectDialogueMovie,type DialogueResult } from '../studio/inspectDialogueMovie.ts';
 import { unavailable } from '../studio/dialogueInspection.ts';
@@ -59,7 +60,7 @@ function Evidence({data,project,characters,disabled,onReview}:{data:DialogueResu
   const summary=(rows:typeof pictures)=>rows.filter(r=>r.matched).length+' von '+rows.length;
   const max=Math.max(...data.lines.map(r=>Math.abs(r.lagMs)));
   const examples=pictures.filter(r=>r.image && r.matched);
-  const review=pictures.filter(r=>!r.matched);
+  const review=useMemo(()=>openFindings(data),[data]);
   const extra=pictures.filter(r=>r.measurement?.basis==='luma').length;
   const [chosen,setChosen]=useState(0);
   const active=review[chosen];
@@ -92,24 +93,25 @@ function Evidence({data,project,characters,disabled,onReview}:{data:DialogueResu
         </figure>)}
       </div>
       {!!mismatches.length && <p className="text-xs text-amber-100">Prüfe Szene {mismatches[0].scene}, Zeile {mismatches[0].line}. Auch Licht und Kamerawinkel können die Messung beeinflussen.</p>}
-      {active && <div className="min-w-0 space-y-2 rounded-lg border border-amber-200/20 p-2">
+      <p className="text-xs text-slate-300">Stichprobe an {pictures.length} von {data.targets} geeigneten Zeitpunkten. Verglichen werden Thorstens Lautzeiten und sichtbare Mundöffnungen in 3D-Nahaufnahmen. Stimme und Ausdruck bitte selbst beurteilen.</p>
+    </> : <p className="text-xs text-amber-100">Keine passenden Mundstellungen für die Lautprüfung. Die Tonprüfung allein bestätigt die Lippenbewegung nicht.</p>}
+    {contrastSummary(data).map(line=><p key={line} className="text-xs leading-relaxed text-slate-200">{line}</p>)}
+    {active && <div className="min-w-0 space-y-2 rounded-lg border border-amber-200/20 p-2">
         <label className="block text-xs text-amber-100">Diese Stellen noch ansehen
           <select className="mt-1 block min-h-[44px] w-full min-w-0 max-w-full rounded-lg bg-slate-900 px-2 text-sm text-white"
             value={chosen} onChange={event=>setChosen(Number(event.currentTarget.value))}>
             {review.map((r,i)=><option value={i} key={r.frame}>
-              {(r.frame/fps).toLocaleString('de-DE',{minimumFractionDigits:2,maximumFractionDigits:2})} s · {r.measurement && r.measurement.shape!=='unclear'?'Abweichung':'Unklar'}
+              {(r.frame/fps).toLocaleString('de-DE',{minimumFractionDigits:2,maximumFractionDigits:2})} s · {r.reason}
             </option>)}
           </select>
         </label>
         {turn && <p className="break-words text-sm text-slate-100">{speaker && <strong>{speaker} · </strong>}„{turn.text}“</p>}
         {active.review && <img src={active.review} width="360" height="244" className="w-full rounded-lg" alt={'Ausschnitt aus Filmbild '+(active.frame+1)}/>}
-        <p className="text-xs text-slate-200">Szene {active.scene}, Zeile {active.line} · Bild {active.frame+1} · {active.vowel?'Offener Mund erwartet':'Lippenschluss erwartet'}</p>
+        <p className="text-xs text-slate-200">Szene {active.scene}, Zeile {active.line} · Bild {active.frame+1} · {active.expected}</p>
         <div ref={viewer} />
         {onReview && <button type="button" className={button} disabled={disabled}
           onClick={()=>onReview(Math.max(0,active.frame/fps-.75))}>Stelle im Film abspielen</button>}
       </div>}
-      <p className="text-xs text-slate-300">Stichprobe an {pictures.length} von {data.targets} geeigneten Zeitpunkten. Verglichen werden Thorstens Lautzeiten und sichtbare Mundöffnungen in 3D-Nahaufnahmen. Stimme, Ausdruck und weitere Laute bitte selbst beurteilen.</p>
-    </> : <p className="text-xs text-amber-100">Keine passenden Mundstellungen prüfbar. Die Tonprüfung allein bestätigt die Lippenbewegung nicht.</p>}
     <CastChecks data={data} project={project} characters={characters}/>
   </div>;
 }

@@ -2,20 +2,32 @@ import type { StudioProject } from '../../types/zero.ts';
 import { decodeVerifiedCastPcm } from '../../../lib/castPcmDecode.mjs';
 import { reviewVerifiedRoleMix } from '../../../lib/directorVoiceTools.ts';
 import { VIDEO_EXPORT_FPS as fps } from '../../../lib/videoFramePlan.ts';
-import { bindSpeechClock } from './speechClock.ts';
+import { bindSpeechClock,confirmedLocalLine } from './speechClock.ts';
+import {activityWindows,contrastFrames,dialogueAudioRate,lipWidthCue,type ContrastPoint} from './dialogueContrast.ts';
 import { dialogueShots, dialogueShotAt } from './dialogueCamera.ts';
 import type {CastTarget} from './dialogueContinuity.ts';
-import {harborCallFrame} from './signalRoom.ts';
+import {harborCallFrame,showingHarborResponse} from './signalRoom.ts';
 import {speechMouthFrames} from '../../../lib/cinematicMotion.ts';
 import {castActorTrack} from '../../../lib/castActorFrames.mjs';
 import {compileEnsemble} from '../../../lib/ensembleStage.mjs';
 import {castFrameVoice} from '../../../lib/castTimeline.mjs';
+import {readLocalCast} from '../memory/localCast.ts';
 
-export const CHECK_RATE = 8000;
+export const CHECK_RATE = dialogueAudioRate;
 export type DialogueLine = { scene:number; line:number; correlation:number; lagMs:number; matched:boolean };
 export type LipTarget = { scene:number; line:number; frame:number; vowel:boolean; side:0|1 };
 type Factory = Pick<BaseAudioContext,'createBuffer'>;
 export const unavailable = 'Für diese Aufnahme fehlen eindeutige Zeitangaben oder passende Nahaufnahmen.';
+
+/** A local cast with two eSpeak actors can verify activity without a
+ * neural performer. No new voice is chosen when inspecting an export. */
+export function inspectionCast(project:StudioProject) {
+  try {
+    const cast=readLocalCast(project.directorInput?.localCast);
+    const actors=cast.filter(row=>row.speakerId!=='narrator');
+    if(actors.some(row=>row.voice==='thorsten')||actors.length>=2)return cast;
+  } catch { return; }
+}
 
 /** Compare the centre of each original line with actual decoded film sound.
  * Retain time on the MP4 clock. Do not repair a delay by moving the pictures.
@@ -75,11 +87,14 @@ export function compareDialogue(source:Float32Array, rate:number, start:number, 
 export async function inspectDialogueClock(project:StudioProject, audio:Float32Array,
                                             factory:Factory,signal:AbortSignal) {
   const {scenes,targetDurationSec:duration}=project;
-  const neural=project.directorInput?.localCast?.filter(r=>r.voice==='thorsten');
-  if (neural?.length!==1 || !project.directorInput?.offlineOnly || project.directorMode!=='storyboard' ||
+  const cast=inspectionCast(project);
+  if (!cast || !project.directorInput?.offlineOnly || project.directorMode!=='storyboard' ||
       !Number.isInteger(duration) || duration<20 || duration>120 || audio.length!==duration*CHECK_RATE ||
       !scenes.length || scenes.length>24) throw Error(unavailable);
+  const neural=cast.find(r=>r.voice==='thorsten');
   const lines:DialogueLine[]=[], targets:LipTarget[]=[],castTargets:CastTarget[]=[];
+  const contrasts:ContrastPoint[]=[];
+  let partnerLines=0;
   let offset=0;
   for(const [sceneIndex,scene] of scenes.entries()) {
     signal.throwIfAborted();
@@ -105,6 +120,8 @@ export async function inspectDialogueClock(project:StudioProject, audio:Float32A
     for(const [n,span] of clock.spans.entries()) {
       signal.throwIfAborted();
       const {startSample:start,endSample:end,speakerId}=span;
+      const role=cast.find(r=>r.speakerId===speakerId);
+      if(!role)throw Error(unavailable);
       const check=compareDialogue(pcm,rate,start,end,offset,audio);
       const ref={scene:sceneIndex+1,line:n+1};
       lines.push({...ref,...check});
@@ -119,18 +136,36 @@ export async function inspectDialogueClock(project:StudioProject, audio:Float32A
         castTargets.push({...ref,frame:offset*fps+local,local,side,progress:mid?.progress??.5,group:!mid,
           strength:current.amplitude,turn:current.turnProgress,response:call===undefined?undefined:(local-call)/fps});
       }
-      if(speakerId!==neural[0].speakerId) continue;
+      const addContrast=(local:number,kind:ContrastPoint['kind'])=>{
+        const point={...ref,frame:local,kind,wide:false};
+        const frames=contrastFrames(point);
+        if(!frames.every(f=>dialogueShotAt(shots,f)?.actorId===speakerId))return;
+        const wide=call!==undefined && frames.some(f=>showingHarborResponse((f-call)/fps));
+        contrasts.push({...point,frame:offset*fps+local,wide});
+      };
+      if(speakerId!==neural?.speakerId) {
+        if(speakerId==='narrator')continue;
+        partnerLines++;
+        if(!check.matched||ids.length!==2||(side!==0&&side!==1)||
+            ensemble?.mode!=='dialog'||ensemble.blocking||!track||
+            !await confirmedLocalLine(turns[n],role.voice,project.assets,pcm,rate,start,end,signal))continue;
+        for(const row of activityWindows(pcm,rate,start,end,audio,offset,check.lagMs))addContrast(row.local,row.kind);
+        continue;
+      }
       if(!marks)throw Error(unavailable);
       if(!check.matched || ids.length!==2 || (side!==0 && side!==1)) continue;
       for(let f=Math.ceil(start*fps/rate);f<Math.floor(end*fps/rate);f++){
         if(dialogueShotAt(shots,f)?.actorId!==speakerId)continue;
         const center=Math.floor((f+.5)*rate/fps);
         const value=marks[center],code=(value&15)-1;
-        if ((value>>4)!==n+1 || (code!==1 && code!==4))continue;
+        if ((value>>4)!==n+1)continue;
         let power=0,count=0;
         for(let j=Math.floor(f*rate/fps);j<(f+1)*rate/fps;j+=4){
           power+=pcm[j]*pcm[j];count++;
         }
+        const width=lipWidthCue(code,power/count);
+        if(width&&track&&ensemble?.mode==='dialog'&&!ensemble.blocking)addContrast(f,width);
+        if(code!==1&&code!==4)continue;
         // Eliminate inaudible consonants and weak vowel tails.
         if (power/count<(code===4?.0004:.000004))continue;
         targets.push({...ref,frame:offset*fps+f,vowel:code===4,side});
@@ -139,7 +174,7 @@ export async function inspectDialogueClock(project:StudioProject, audio:Float32A
     offset+=scene.durationSec;
   }
   if(offset!==duration)throw Error(unavailable);
-  return {lines,targets,castTargets};
+  return {lines,targets,castTargets,contrasts,partnerLines};
 }
 
 /** Bound decoder work and choose BOTH classes before seeing any pixels. */

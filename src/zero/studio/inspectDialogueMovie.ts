@@ -4,11 +4,12 @@ import { assertMp4TimelineMatches,inspectMp4Timeline } from '../../../lib/mp4Tim
 import { VIDEO_EXPORT_FPS as fps } from '../../../lib/videoFramePlan.ts';
 import { MAX_VIDEO_EXPORT_BYTES } from '../../../lib/videoValidation.ts';
 import type { StudioProject } from '../../types/zero.ts';
-import { CHECK_RATE,inspectDialogueClock,sampleLipTargets,unavailable,type LipTarget } from './dialogueInspection.ts';
+import { CHECK_RATE,inspectionCast,inspectDialogueClock,sampleLipTargets,unavailable,type LipTarget } from './dialogueInspection.ts';
 import { readLipPixels,LIP_WIDTH as width,LIP_HEIGHT as height,type LipMeasurement } from './dialoguePixels.ts';
 import {checkStageAssignment,sampleCastFrames,type CastTarget} from './dialogueContinuity.ts';
 import {showingHarborResponse} from './signalRoom.ts';
 import {frameReader} from './dialogueFrames.ts';
+import {compareContrast,contrastFrames,sampleContrasts,type ContrastResult} from './dialogueContrast.ts';
 
 type Source = Pick<VideoRenderResult,'blob'|'sizeBytes'|'durationSec'|'mimeType'|'hasAudioTrack'|
   'audioTrackMetadataVerified'|'fullSceneClipsUsed'|'videoDecodeVerified'>;
@@ -18,7 +19,7 @@ export const incompatible='Diese Prüfung braucht eine lokal lesbare Hochkant-MP
 
 export function canInspectDialogue(source:Source,project:StudioProject):source is Source & {blob:Blob} {
   return project.directorMode==='storyboard' && project.directorInput?.offlineOnly===true &&
-    project.directorInput.localCast?.filter(r=>r.voice==='thorsten').length===1 &&
+    inspectionCast(project)!==undefined &&
     source.videoDecodeVerified===true && source.audioTrackMetadataVerified===true &&
     source.hasAudioTrack===true && !source.fullSceneClipsUsed && source.mimeType==='video/mp4' &&
     source.blob instanceof Blob && source.blob.type==='video/mp4' && source.blob.size===source.sizeBytes &&
@@ -87,12 +88,17 @@ export async function inspectDialogueMovie(source:Source,project:StudioProject,s
     progress?.(20);
     const factory={createBuffer:(numberOfChannels:number,length:number,sampleRate:number)=>
       new AudioBuffer({numberOfChannels,length,sampleRate})};
-    const {lines,targets,castTargets}=await inspectDialogueClock(project,sound,factory,signal);
+    const {lines,targets,castTargets,contrasts,partnerLines}=await inspectDialogueClock(project,sound,factory,signal);
     signal.throwIfAborted();
     const measurements:Observation[]=[];
     const selected=sampleLipTargets(targets,48);
     const portraits=sampleCastFrames(castTargets),appearances:StageObservation[]=[];
-    const work=[...new Set([...portraits,...selected].map(p=>p.frame))].sort((a,b)=>a-b);
+    const extra=sampleContrasts(contrasts);
+    const frames=new Set(extra.flatMap(contrastFrames));
+    const centres=new Map(extra.map(p=>[p.frame,p]));
+    const seen=new Map<number,LipMeasurement|undefined>();
+    const samples=new Map<number,string>();
+    const work=[...new Set([...portraits.map(p=>p.frame),...selected.map(p=>p.frame),...frames])].sort((a,b)=>a-b);
     const ref=document.createElement('canvas');
     ref.width=width;ref.height=height;
     const stage=ref.getContext('2d',{willReadFrequently:true});
@@ -113,6 +119,16 @@ export async function inspectDialogueMovie(source:Source,project:StudioProject,s
       const ctx=item.canvas.getContext('2d',{willReadFrequently:true});
       if(!ctx || !('getImageData' in ctx))throw Error(incompatible);
       const pixels=ctx.getImageData(0,0,width,height).data;
+      if(frames.has(frame)){
+        seen.set(frame,readLipPixels(pixels));
+        const point=centres.get(frame);
+        // A peak needs the next frame before we can rule out a closed
+        // mouth. Other observations can be assessed immediately.
+        if(point && samples.size<18 && (point.kind==='peak'||compareContrast(point,seen)!=='match')){
+          const crop=thumbnail(item.canvas,112,244,width);
+          if(crop)samples.set(frame,crop);
+        }
+      }
       const p=selected[measurements.length];
       if(p?.frame===frame){
         const measurement=readLipPixels(pixels);
@@ -139,8 +155,16 @@ export async function inspectDialogueMovie(source:Source,project:StudioProject,s
     }
     signal.throwIfAborted();
     if(measurements.length!==selected.length || appearances.length!==portraits.length || !lines.length)throw Error(unavailable);
-    const readFrames=frameReader(source.blob,timeline.video.sampleCount,measurements.filter(m=>!m.matched).map(m=>m.frame));
-    return {lines,measurements,targets:targets.length,appearances,castTargets:castTargets.length,readFrames};
+    if(done!==work.length||seen.size!==frames.size)throw Error(unavailable);
+    const comparisons:ContrastResult[]=extra.map(point=>{
+      const state=compareContrast(point,seen);
+      return {...point,state,review:state!=='match'?samples.get(point.frame):undefined};
+    });
+    const pending=measurements.filter(m=>!m.matched).map(m=>m.frame)
+      .concat(comparisons.filter(p=>p.state!=='match').map(p=>p.frame));
+    const readFrames=frameReader(source.blob,timeline.video.sampleCount,pending);
+    return {lines,measurements,targets:targets.length,appearances,castTargets:castTargets.length,readFrames,
+      comparisons,partnerLines,contrastCount:contrasts.length};
   } finally { signal.removeEventListener('abort',stop);input.dispose(); }
 }
 export type DialogueResult=Awaited<ReturnType<typeof inspectDialogueMovie>>;
