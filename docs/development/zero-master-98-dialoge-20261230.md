@@ -1,15 +1,15 @@
 # ZERO AI Studio · Die 98 Ziele nach dem zweiten Schnitt
 
-30. Dezember 2026 · Geprüfter Produktcode `d54cecb62b74cd0aaeb362e5302ecaa64740a634`
+30. Dezember 2026 · Geprüfter Produktcode `ed681ffeed6cbcb204a8b4eca0dc966387be6bc7`
 
 **40 Ziele sind im angegebenen Umfang erfüllt, 58 teilweise umgesetzt.** Bei 44 Zielen ändert sich die Begründung oder die Grenze der Prüfung. Die Einstufungen der [vorherigen Prüfung](zero-master-98-stand-20261230.md) bleiben bestehen. Die 98 Punkte stammen unverändert aus den Abschnitten 2 bis 11 des [Masterplans](../../ZERO_MASTER_PLAN.md). Die sieben phasenübergreifenden Abnahmen V24 bis V30 stehen im [Entwicklungsprotokoll](../../ZERO_PROGRESS.md).
 
-Für jeden Punkt nennt die Liste den Befund, den noch offenen Nachweis oder die Grenze des Tests, die Fundstellen und die ausgeführten Tests. Die Verweise betreffen 124 Implementierungsdateien und 127 Testdateien dieses Stands. Die Tests belegen die genannten Teilfunktionen. Qualitätsurteile über natürliche Sprache, freie Kamerabewegungen und einen vollständigen iPhone-Durchlauf bleiben gesonderte Abnahmen.
+Für jeden Punkt nennt die Liste den Befund, den noch offenen Nachweis oder die Grenze des Tests, die Fundstellen und die ausgeführten Tests. Die Verweise betreffen 126 Implementierungsdateien und 129 Testdateien dieses Stands. Die Tests belegen die genannten Teilfunktionen. Qualitätsurteile über natürliche Sprache, freie Kamerabewegungen und einen vollständigen iPhone-Durchlauf bleiben gesonderte Abnahmen.
 
 ## Schwerpunkte
 
 - **Punkte 10–14 und 17.** Die beiden 80-Sekunden-Filme haben 3D-Dialoge und eine Übergabe der Laterne. Ein lokal trainiertes Netz berechnet Licht am Himmel und auf dem Wasser. Figur und Kamera sind prozedural.
-- **Punkte 20–38 und 83–84.** Beide Browser bestätigten 35 Sprechzeilen und 27 Rollenbilder. Von 90 Stichproben zur Mundöffnung von Jaro waren 86 eindeutig passend. Vier blieben unklar. Eine getrennte Messung ergab dieselbe Zahl.
+- **Punkte 20–38 und 83–84.** Beide Browser bestätigten 35 Sprechzeilen und 27 Rollenbilder. Von 90 Stichproben zur Mundöffnung von Jaro waren 86 eindeutig passend. Vier blieben unklar. Eine getrennte Messung ergab dieselbe Zahl. Für jede dieser Stellen lassen sich das Messbild und seine vier Nachbarbilder prüfen.
 - **Punkte 48, 85 und 94–98.** Das erste kleine Video zeigte bei 54,54 Sekunden noch den vorherigen Untertitel. Der neue Schnitt schützt die Wechsel. Die Einzelprüfung fand bei den beiden neuen Kopien für alle 3.840 Bilder den erwarteten Textbereich oder die vorgesehene Lücke.
 
 ## Übersicht
@@ -28,7 +28,7 @@ Für jeden Punkt nennt die Liste den Befund, den noch offenen Nachweis oder die 
 | Produktion und Export | 7 | 4 | 11 |
 | **Alle** | **40** | **58** | **98** |
 
-SHA-256 der kompakten JSON-Liste in `Pruefung/Aktuell/ZERO-98-Dialoge.json` im Quellpaket ist `ff77efcf53561bb191bf9e8ca008ba535e2077b654800d236499ed4d73a612c2`.
+SHA-256 der kompakten JSON-Liste in `Pruefung/Aktuell/ZERO-98-Dialoge.json` im Quellpaket ist `f8a6e4d374f31b90759589831e68c751a3a3f53cc4f0358733327db4c43e49e6`.
 
 ## Modellauswahl
 
@@ -498,7 +498,7 @@ Die lückenlose Wiedergabe über beliebige lange Projekte und Wiederaufnahmen is
 
 **Code**
 
-`lib/filmCastAudio.ts` Z. 133–184, `lib/voiceScenePlanning.ts` Z. 53–110, `lib/castDialogueGap.mjs` Z. 21–35, `src/zero/studio/dialogueInspection.ts` Z. 23–145, `src/zero/studio/inspectDialogueMovie.ts` Z. 63–143
+`lib/filmCastAudio.ts` Z. 133–184, `lib/voiceScenePlanning.ts` Z. 53–110, `lib/castDialogueGap.mjs` Z. 21–35, `src/zero/studio/dialogueInspection.ts` Z. 23–145, `src/zero/studio/inspectDialogueMovie.ts` Z. 64–145
 
 **Tests**
 
@@ -534,7 +534,7 @@ Abgeschnittene Wörter, störende Verzerrungen und Monotonie lassen sich durch d
 
 **Code**
 
-`lib/voicePcmQuality.ts` Z. 11–35, `lib/filmCastAudio.ts` Z. 138–173, `lib/voiceLevelCorrection.ts` Z. 40–80, `src/zero/studio/dialogueInspection.ts` Z. 23–145, `src/zero/studio/inspectDialogueMovie.ts` Z. 63–143
+`lib/voicePcmQuality.ts` Z. 11–35, `lib/filmCastAudio.ts` Z. 138–173, `lib/voiceLevelCorrection.ts` Z. 40–80, `src/zero/studio/dialogueInspection.ts` Z. 23–145, `src/zero/studio/inspectDialogueMovie.ts` Z. 64–145
 
 **Tests**
 
@@ -708,7 +708,7 @@ Geprüft für den lokalen Dialog zweier sichtbarer Figuren. Bei kurzer, fremder 
 
 **Erfüllt** · Neuer Beleg · [Masterplan, Z. 71](../../ZERO_MASTER_PLAN.md#L71)
 
-Vor dem Export werden Rollensignatur, hörbare Zeitfenster und die benötigten Bild- und Clipdauern abgeglichen. Der neue Vergleich nach dem Export fand die 35 erwarteten Zeilen im fertigen Ton und bestätigte 27 Rollenbilder.
+Vor dem Export werden Rollensignatur, hörbare Zeitfenster und die benötigten Bild- und Clipdauern abgeglichen. Der neue Vergleich nach dem Export fand die 35 erwarteten Zeilen im fertigen Ton und bestätigte 27 Rollenbilder. Der ZIP-Test kann für die vier offenen Proben direkt die zugehörige Originalzeile abspielen.
 
 **Geltungsbereich**
 
@@ -716,7 +716,7 @@ Das Prüfergebnis gilt für die getesteten Ausschnitte. Der weitergehende Vergle
 
 **Code**
 
-`lib/directorVoiceTools.ts` Z. 89–129, `lib/directorVoiceTools.ts` Z. 146–178, `lib/fullSceneProduction.ts` Z. 46–57, `src/zero/studio/dialogueInspection.ts` Z. 23–145, `src/zero/studio/inspectDialogueMovie.ts` Z. 63–143, `src/zero/workspace/DialogueCheckPanel.tsx` Z. 51–154
+`lib/directorVoiceTools.ts` Z. 89–129, `lib/directorVoiceTools.ts` Z. 146–178, `lib/fullSceneProduction.ts` Z. 46–57, `src/zero/studio/dialogueInspection.ts` Z. 23–145, `src/zero/studio/inspectDialogueMovie.ts` Z. 64–145, `src/zero/workspace/DialogueCheckPanel.tsx` Z. 52–163
 
 **Tests**
 
@@ -1464,7 +1464,7 @@ Technische Prüfung im unterstützten Format mit Stichproben, keine Inspektion j
 
 **Code**
 
-`lib/mp4Tracks.ts` Z. 607–630, `lib/browserVideoDecode.ts` Z. 238–295, `lib/localVideoCompositor.ts` Z. 1603–1632, `src/zero/studio/inspectDialogueMovie.ts` Z. 31–143, `src/zero/studio/compareCaptions.ts` Z. 85–135
+`lib/mp4Tracks.ts` Z. 607–630, `lib/browserVideoDecode.ts` Z. 238–295, `lib/localVideoCompositor.ts` Z. 1603–1632, `src/zero/studio/inspectDialogueMovie.ts` Z. 32–145, `src/zero/studio/compareCaptions.ts` Z. 85–135
 
 **Tests**
 
@@ -1482,7 +1482,7 @@ Die automatische Endkontrolle im Studio muss noch Programmlautheit, Verständlic
 
 **Code**
 
-`lib/voicePcmQuality.ts` Z. 11–38, `lib/voiceLevelCorrection.ts` Z. 40–94, `lib/masterAudioHeadroom.ts` Z. 47–82, `src/zero/studio/dialogueInspection.ts` Z. 23–145, `src/zero/studio/inspectDialogueMovie.ts` Z. 31–143
+`lib/voicePcmQuality.ts` Z. 11–38, `lib/voiceLevelCorrection.ts` Z. 40–94, `lib/masterAudioHeadroom.ts` Z. 47–82, `src/zero/studio/dialogueInspection.ts` Z. 23–145, `src/zero/studio/inspectDialogueMovie.ts` Z. 32–145
 
 **Tests**
 
@@ -1536,7 +1536,7 @@ Eine lückenlose Prüfung von Gesichtern, Fingern, Kostümen und Bildfehlern üb
 
 **Code**
 
-`lib/clipQuality.ts` Z. 20–49, `lib/technicalImageGrade.ts` Z. 5–56, `src/zero/memory/directorCastAnchors.mjs` Z. 30–64, `src/zero/studio/dialogueContinuity.ts` Z. 20–103, `src/zero/workspace/DialogueCheckPanel.tsx` Z. 22–106
+`lib/clipQuality.ts` Z. 20–49, `lib/technicalImageGrade.ts` Z. 5–56, `src/zero/memory/directorCastAnchors.mjs` Z. 30–64, `src/zero/studio/dialogueContinuity.ts` Z. 20–103, `src/zero/workspace/DialogueCheckPanel.tsx` Z. 23–115
 
 **Tests**
 
@@ -1546,19 +1546,19 @@ Eine lückenlose Prüfung von Gesichtern, Fingern, Kostümen und Bildfehlern üb
 
 **Teilweise** · Neuer Beleg · [Masterplan, Z. 170](../../ZERO_MASTER_PLAN.md#L170)
 
-Beide Browser fanden 35 von 35 Zeilen im fertigen Filmton. Für Jaro wurden offene A- und Ä-Laute mit dem Lippenschluss bei M, B und P verglichen. WebKit, Chromium und eine getrennte Auswertung mit FFmpeg ergaben je 86 passende, vier unklare und keine eindeutig abweichende Mundstellung.
+Beide Browser fanden 35 von 35 Zeilen im fertigen Filmton. Für Jaro wurden offene A- und Ä-Laute mit dem Lippenschluss bei M, B und P verglichen. WebKit, Chromium und eine getrennte Auswertung mit FFmpeg ergaben je 86 passende, vier unklare und keine eindeutig abweichende Mundstellung. Im Studio und im ZIP-Test lassen sich die vier unklaren Stellen um je zwei benachbarte Bilder erweitern. Die Messung gilt jeweils allein für das mittlere Bild.
 
 **Offen**
 
-Eine Figur und zwei Lautgruppen reichen für die Abnahme aller Rollen nicht aus. Die vier unklaren Bilder sind im Film einzeln anwählbar.
+Für die Abnahme weiterer Rollen fehlen Lautgruppen und verlässliche Messungen in der Totalen. Die Nachbarbilder helfen bei der Sichtprüfung. Die vier offenen Messwerte bleiben bestehen.
 
 **Code**
 
-`lib/castTimeline.mjs` Z. 49–94, `lib/castActorFrames.mjs` Z. 16–68, `lib/dialogueVisemes.ts` Z. 57–110, `lib/localVideoCompositor.ts` Z. 813–851, `src/zero/studio/dialogueInspection.ts` Z. 23–150, `src/zero/studio/dialoguePixels.ts` Z. 7–115, `src/zero/studio/inspectDialogueMovie.ts` Z. 63–143, `src/zero/workspace/DialogueCheckPanel.tsx` Z. 51–154
+`lib/castTimeline.mjs` Z. 49–94, `lib/castActorFrames.mjs` Z. 16–68, `lib/dialogueVisemes.ts` Z. 57–110, `lib/localVideoCompositor.ts` Z. 813–851, `src/zero/studio/dialogueInspection.ts` Z. 23–150, `src/zero/studio/dialoguePixels.ts` Z. 7–115, `src/zero/studio/inspectDialogueMovie.ts` Z. 64–145, `src/zero/workspace/DialogueCheckPanel.tsx` Z. 52–163, `src/zero/studio/dialogueFrames.ts` Z. 9–85, `src/zero/workspace/dialogueFrameViewer.ts` Z. 18–118
 
 **Tests**
 
-`tests/castTimeline.test.mjs`, `tests/castActorFrames.test.mjs`, `tests/dialogueVisemes.test.mjs`, `tests/castFitClock.test.mjs`, `tests/dialogueInspection.test.ts`, `tests/dialogueContinuity.test.ts`, `tests/speechClock.test.ts`
+`tests/castTimeline.test.mjs`, `tests/castActorFrames.test.mjs`, `tests/dialogueVisemes.test.mjs`, `tests/castFitClock.test.mjs`, `tests/dialogueInspection.test.ts`, `tests/dialogueContinuity.test.ts`, `tests/speechClock.test.ts`, `tests/dialogueFrames.test.ts`, `tests/dialogueFrameViewer.integration.test.mjs`
 
 ### 85 · Audio-Video- und Untertitelsynchronisation.
 
@@ -1764,7 +1764,7 @@ Spitzenverbrauch und Absturzfreiheit unter realem iOS-Speicherdruck bleiben zu m
 
 **Teilweise** · Neuer Beleg · [Masterplan, Z. 193](../../ZERO_MASTER_PLAN.md#L193)
 
-Die kompakte Kopie wird separat geprüft und erst nach einem zweiten Tipp übergeben. Abbruch und Hintergrundwechsel lassen das Original verfügbar. WebKit und Chromium öffneten beide separat gesicherten Filmpakete und konnten MP4 und einzelne WAV-Dateien lokal ausgeben.
+Die kompakte Kopie wird separat geprüft und erst nach einem zweiten Tipp übergeben. Abbruch und Hintergrundwechsel lassen das Original verfügbar. WebKit und Chromium öffneten beide separat gesicherten Filmpakete und konnten MP4 und einzelne WAV-Dateien lokal ausgeben. Auch nach einem erzwungenen Abspielabbruch blieben die Dateien verfügbar. Eine erneute Prüfung im selben Tab war erfolgreich.
 
 **Offen**
 
@@ -1782,7 +1782,7 @@ Offen bleiben das echte iPhone, die letzte Übergabe an Dateien oder Fotos und d
 
 **Erfüllt** · Neuer Beleg · [Masterplan, Z. 194](../../ZERO_MASTER_PLAN.md#L194)
 
-Das Studio prüft Spuren, Zeitachsen und drei decodierte Bilder. Bei kleinen Kopien prüft es zusätzlich Dateigröße, Bildzahl, Abmessungen und Tonpakete. Nach der Ausgabe kann ZERO Sprechzeilen und Rollenbilder prüfen und die Untertitel an Wechseln mit dem großen Original vergleichen.
+Das Studio prüft Spuren, Zeitachsen und drei decodierte Bilder. Bei kleinen Kopien prüft es zusätzlich Dateigröße, Bildzahl, Abmessungen und Tonpakete. Nach der Ausgabe kann ZERO Sprechzeilen und Rollenbilder prüfen und die Untertitel an Wechseln mit dem großen Original vergleichen. Die Einzelbildansicht verwirft Lücken, falsche Zeitstempel und vertauschte Bilder.
 
 **Geltungsbereich**
 
@@ -1790,11 +1790,11 @@ Das ist eine technische Freigabe. Künstlerische Qualität wird unabhängig bewe
 
 **Code**
 
-`lib/localVideoCompositor.ts` Z. 1603–1635, `lib/mp4Timeline.ts` Z. 527–548, `lib/browserVideoDecode.ts` Z. 238–295, `src/zero/studio/compactMp4.ts` Z. 127–173, `src/zero/studio/compareCaptions.ts` Z. 40–135, `src/zero/studio/inspectDialogueMovie.ts` Z. 63–143
+`lib/localVideoCompositor.ts` Z. 1603–1635, `lib/mp4Timeline.ts` Z. 527–548, `lib/browserVideoDecode.ts` Z. 238–295, `src/zero/studio/compactMp4.ts` Z. 127–173, `src/zero/studio/compareCaptions.ts` Z. 40–135, `src/zero/studio/inspectDialogueMovie.ts` Z. 64–145, `src/zero/studio/dialogueFrames.ts` Z. 9–79
 
 **Tests**
 
-`tests/mp4Tracks.test.ts`, `tests/mp4RealMedia.test.ts`, `tests/browserVideoDecode.test.ts`, `tests/compactMp4.test.ts`, `tests/captionReview.integration.test.mjs`, `tests/dialogueInspection.test.ts`
+`tests/mp4Tracks.test.ts`, `tests/mp4RealMedia.test.ts`, `tests/browserVideoDecode.test.ts`, `tests/compactMp4.test.ts`, `tests/captionReview.integration.test.mjs`, `tests/dialogueInspection.test.ts`, `tests/dialogueFrames.test.ts`
 
 ### 98 · Erhaltung sämtlicher abgeschlossener Produktionsschritte.
 
