@@ -6,6 +6,7 @@ import { castSpeechLevel, castRoleTrims } from './castLoudness.mjs';
 import { compactCastGapSeconds, directedCastGapSeconds } from './castDialogueGap.mjs';
 import { isNarratorDirection, type NarratorDirection } from './narratorDirection.ts';
 import { resolveLinkedRoleTake } from '../src/zero/memory/roleTakeIdentity.ts';
+import { PIPER_ROLE_MODEL, piperTakeFromUrl } from '../src/zero/studio/piperTake.mjs';
 import { canSynthesizeUnboundTurn } from './localVoiceFallback.ts';
 import type { FilmSpeechTurn, ProjectAsset } from '../src/types/zero.ts';
 import { CAST_VOICE_MODEL, type GeminiCastVoice } from './sceneSpeech.ts';
@@ -101,12 +102,21 @@ export async function renderFilmCast(
     typeof turn.speakerId !== 'string' || !/^[\w-]{1,100}$/u.test(turn.speakerId) || typeof turn.text !== 'string' || !turn.text.trim() ||
     (turn.performance !== undefined && !isNarratorDirection(turn.performance)))) throw new Error('Ungültige Sprecherrollen.');
   const sources: (string|undefined)[] = [];
+  const timed = new Map<string,number>();
   for(const [turnIndex,turn] of turns.entries()){
     if (canSynthesizeUnboundTurn(turn, Boolean(synthesizeRole), localRoleFallback)) { sources.push(undefined); continue; }
     if (!assets.some(item => item.id === turn.audioAssetId && item.type === 'audio')) throw new Error(`Aufnahme fehlt für ${speakerLabel(turn.speakerId)}: „${turn.text.slice(0, 65)}“.`);
     const asset = resolveLinkedRoleTake(assets, turn);
     if (!asset) throw new Error(`Aufnahme passt nicht zur Rolle oder zum Text von ${speakerLabel(turn.speakerId)}. Bitte die passende Aufnahme zuordnen.`);
     await assertDurableRoleTake(asset,turn,roleContext&&{...roleContext,turnIndex},signal);
+    if (asset.modelId === PIPER_ROLE_MODEL && !timed.has(asset.url)) {
+      const take = piperTakeFromUrl(asset.url);
+      if (!take || !asset.audioDigest || await castAudioDigest(asset.url) !== asset.audioDigest) {
+        throw new Error('Die Thorsten-Aufnahme oder ihre Lautzeiten haben sich verändert.');
+      }
+      timed.set(asset.url,take.length*context.sampleRate/take.sampleRate);
+      signal?.throwIfAborted();
+    }
     sources.push(asset.url);
   }
   const clips: Float32Array[] = new Array(turns.length);
@@ -149,8 +159,14 @@ export async function renderFilmCast(
         sampleRate: audio.sampleRate, length: audio.length, numberOfChannels: 1,
         getChannelData: () => selected,
       }, timing);
-      const from = Math.max(0, Math.floor((startSec - 0.035) * audio.sampleRate));
-      const to = Math.min(audio.length, Math.ceil((endSec + 0.045) * audio.sampleRate));
+      // Preserve the clock origin of takes with native phone durations.
+      // All legacy recordings keep the existing edge trim.
+      const preciseLength = timed.get(url);
+      if (preciseLength !== undefined && Math.abs(preciseLength-audio.length)>3) {
+        throw new Error('Die Lautzeiten der Thorsten-Aufnahme passen nicht zum dekodierten Ton.');
+      }
+      const from = preciseLength !== undefined ? 0 : Math.max(0, Math.floor((startSec - 0.035) * audio.sampleRate));
+      const to = preciseLength !== undefined ? audio.length : Math.min(audio.length, Math.ceil((endSec + 0.045) * audio.sampleRate));
       const clip = selected.subarray(from, to);
       if (speechEnergy(clip, audio.sampleRate) < 0) throw new Error(`Kein hörbares Sprachsignal für ${speakerLabel(turn.speakerId)}.`);
       prepared = { clip, gain: inspectVoicePcm([clip]).gain,

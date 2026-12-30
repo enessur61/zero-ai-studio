@@ -213,6 +213,9 @@ export function FilmDirectorView({
   onWorkspaceReady,
 }: FilmDirectorViewProps) {
   const [previewVersion] = useState(localPreviewVersion);
+  const [privateVoice] = useState(() => Boolean(previewVersion && typeof document!=='undefined' &&
+    document.querySelector('meta[name="zero-preview-voice"]')?.getAttribute('content')==='thorsten-cc0'));
+  const [piperRole,setPiperRole] = useState('');
   const [exampleStarted, setExampleStarted] = useState(false);
   const [watchExample, setWatchExample] = useState(false);
   const revealExample = useRef(false);
@@ -596,6 +599,7 @@ export function FilmDirectorView({
     setAutoVoice(form.autoVoice);
     setAutoCloudCastConsent(false);
     setLocalCast(Boolean(project.directorInput?.localCast));
+    setPiperRole('');
     setRoleDialogue(form.roleDialogue && !project.directorInput?.localCast && !project.directorLocalRoleFallback);
     setMixProjectMusic(form.mixProjectMusic);
     // Permission to upload reference media must never leak to a different project.
@@ -903,7 +907,7 @@ export function FilmDirectorView({
 
   const manualDraft: DirectorDraftInput = {
     idea, genre, durationSec:targetDurationSec, characterId, seriesId:selectedSeriesId,
-    narration: localCast ? 'local-cast' : !autoVoice && !roleDialogue && (voiceMode === 'local' || voiceMode === 'none')
+    narration: localCast ? piperRole ? 'choose' : 'local-cast' : !autoVoice && !roleDialogue && (voiceMode === 'local' || voiceMode === 'none')
       ? voiceMode : 'choose',
   };
   function openManualDraft(draft:DirectorDraftInput):boolean {
@@ -930,6 +934,7 @@ export function FilmDirectorView({
     setMixProjectMusic(false);
     setVoiceMode(form.voiceMode);
     setLocalCast(form.localCast);
+    setPiperRole('');
     resetZeroGpuCheck();
     setPausedProduction(null);
     setWorkspaceRun(false);
@@ -982,7 +987,7 @@ export function FilmDirectorView({
     setWatchExample(false);
     if (previewVersion && (!offlineOnly || fullClipMode || generateImages || sendAudioReferences || sendClipReferences ||
         allowOwnServerCpuMp4 || autoVoice || autoCloudCastConsent || !['none', 'local'].includes(voiceMode))) {
-      setError('Für diese Preview kannst du einen lokalen Film mit oder ohne eSpeak-Stimme erstellen.');
+      setError('Für diese Preview kannst du einen lokalen Film mit oder ohne synthetische Stimmen erstellen.');
       return;
     }
     setWorkspaceRun(Boolean(workspace));
@@ -1429,6 +1434,16 @@ export function FilmDirectorView({
           if (!measureVoiceDuration) throw Error('Lokale Rollenaufnahmen können nicht geprüft werden.');
           const prepared = await prepareLocalCast(project, {
             validate: async (url, s) => (await measureVoiceDuration(url,s)) > 0,
+            recordPiper: privateVoice ? async (sceneId,turnIndex,expectedVersion,s) => {
+              if (isCurrentProduction()) setProductionProgress(current=>({...current,stage:'voiceover',
+                label:'Thorsten nimmt die gewählte Rolle im privaten Studio auf …'}));
+              const saved = await apiRequest<{asset:ProjectAsset;project:StudioProject}>('/api/projects/'+encodeURIComponent(project.id)+'/assets',
+                {method:'POST',body:JSON.stringify({type:'audio',studioVoice:{sceneId,turnIndex},expectedVersion}),signal:s});
+              s?.throwIfAborted();
+              if (saved.project.id!==project.id || saved.project.ownerId!==project.ownerId) throw Error('Fremdes Rollenarchiv.');
+              if (isCurrentProduction()) onProjectUpdated(saved.project);
+              return saved;
+            } : undefined,
             synthesize: async (text, voice, turn, s) => {
               if (isCurrentProduction()) setProductionProgress(current => ({...current,stage:'voiceover',
                 label:'Lokale eSpeak-Aufnahme für ' + productionSpeakerLabel(turn.speakerId)}));
@@ -1639,6 +1654,7 @@ export function FilmDirectorView({
               characterId,
               ...(workspace || localRoles || !characterId ? { automaticCharacter: true } : {}),
               ...(localRoles && { localCast: true }),
+              ...(localRoles && !workspace && privateVoice && piperRole && {studioPiperRole:piperRole}),
               offlineOnly,
               fullClipMode,
               directorVoice: selectedVoice,
@@ -2897,7 +2913,7 @@ export function FilmDirectorView({
               setTargetDurationSec(20);
               setFullClipMode(false); setOfflineOnly(true); setGenerateImages(false);
               setSendClipReferences(false); setSendAudioReferences(false);
-              setAutoVoice(false); setAutoCloudCastConsent(false); setVoiceMode('none'); setRoleDialogue(false); setLocalCast(false);
+              setAutoVoice(false); setAutoCloudCastConsent(false); setVoiceMode('none'); setRoleDialogue(false); setLocalCast(false);setPiperRole('');
             }} className="w-full min-h-[44px] rounded-lg border border-emerald-400/40 px-3 text-xs text-emerald-200 disabled:opacity-40">Datenfilm-Beispiel laden (ersetzt Eingabe, ohne Stimme)</button>
             <p className="text-[11px] text-slate-400">Kartenroute: Ort@Breite,Länge | Ort@Breite,Länge. Balkendiagramm: Name=Zahl | Name=Zahl. Dezimalpunkt; 2–8 Werte pro Grafik. Optional Format: 16:9 oder Auflösung: 1080p vor den Grafiken. Keine Navigationsberechnung oder automatischen Fakten.</p>
           </div>
@@ -2924,6 +2940,7 @@ export function FilmDirectorView({
               onChange={(event) => {
                 const roles = event.target.value === 'local-cast';
                 setLocalCast(roles);
+                setPiperRole('');
                 if (roles) {
                   setRoleDialogue(false); setOfflineOnly(true); setGenerateImages(false); setFullClipMode(false);
                   setSendClipReferences(false); setSendAudioReferences(false); setAllowOwnServerCpuMp4(false);
@@ -2936,7 +2953,7 @@ export function FilmDirectorView({
               <option value="gemini">Deutsch · Gemini Free für Erzähler und Figuren</option>
               <option value="qwen">Deutsch · Qwen ZeroGPU für Erzähler und Figuren (online)</option>
               </>}
-              <option value="local-cast">Deutsch · eSpeak-Rollen lokal (synthetisch)</option>
+              <option value="local-cast">{privateVoice ? 'Deutsch · Rollen mit optionaler KI-Stimme' : 'Deutsch · eSpeak-Rollen lokal (synthetisch)'}</option>
               <option value="local">Deutsch · offline (synthetische eSpeak-Stimme)</option>
               {!previewVersion && <option value="piper">Deutsch · Thorsten CC0 (Piper-Worker erforderlich)</option>}
               <option value="none">Ohne Sprecherstimme</option>
@@ -2945,8 +2962,20 @@ export function FilmDirectorView({
           {canResumeEpisode && activeProject?.directorVoice && (
             <p className="text-xs text-slate-400">Beim Fortsetzen bleibt die ursprünglich gewählte Sprecher-Einstellung erhalten.</p>
           )}
+          {localCast && privateVoice && <label className="block space-y-2 text-sm text-slate-200">
+            <span>Neuronale Stimme für eine Figur</span>
+            <select className="zero-field w-full px-3" value={piperRole} disabled={directing}
+              onChange={event=>setPiperRole(event.target.value)}>
+              <option value="">Nur eSpeak im Browser</option>
+              {[...new Set([...idea.matchAll(/^\s*Dialog\s+\[([^\[\]\n]{1,100})\]:/gimu)].map(m=>m[1].trim()).filter(Boolean)
+                .concat(piperRole ? [piperRole] : []))].map(name=><option key={name} value={name}>Thorsten · {name}</option>)}
+            </select>
+            <span className="block text-xs leading-relaxed text-slate-300">{piperRole
+              ? 'Die private Vorschau spricht diese Rolle mit Piper auf der eigenen CPU. Die anderen Stimmen entstehen im Browser. Keine Übertragung an externe KI-Dienste. Bei einem neuen Entwurf die Stimme erneut auswählen.'
+              : 'Schreibe Dialogzeilen mit Namen, um eine Rolle auszuwählen. Du kannst einer neuen Figur die deutsche Stimme Thorsten geben.'}</span>
+          </label>}
           {localCast ? <p className="text-xs text-emerald-200">
-            Synthetische Figurenstimmen im Browser. Schreibe pro Szene getrennte Zeilen wie „Besetzung: [Mira, Jan]“,
+            Schreibe pro Szene getrennte Zeilen wie „Besetzung: [Mira, Jan]“,
             „Erzähler: Es regnet.“, „Dialog [Mira]: Komm mit!“ und „Dialog [Jan]: Wohin?“.
             Das Projekt speichert die Stimmen. Neue Namen legen Filmfiguren an.
           </p> : !previewVersion && <label className="flex items-center gap-2 text-xs text-slate-300 min-h-[44px]">
@@ -3361,7 +3390,8 @@ export function FilmDirectorView({
                             {activeProject.directorInput?.localCast ? (
                               <div className="space-y-1">
                                 <p className="text-xs text-slate-400">
-                                  eSpeak · {activeProject.directorInput.localCast.find(role => role.speakerId === turn.speakerId)?.voice}
+                                  {activeProject.directorInput.localCast.some(role=>role.speakerId===turn.speakerId && role.voice==='thorsten')
+                                    ? 'Thorsten · Piper CC0' : 'eSpeak · '+activeProject.directorInput.localCast.find(role=>role.speakerId===turn.speakerId)?.voice}
                                   {turn.audioAssetId ? ' · im Projekt gespeichert' : ' · beim Fortsetzen prüfen'}
                                 </p>
                                 {turn.audioAssetId && resolveLinkedRoleTake(activeProject.assets,turn) &&

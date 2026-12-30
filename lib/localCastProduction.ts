@@ -1,5 +1,6 @@
 import type { StudioProject, ProjectAsset, FilmSpeechTurn } from '../src/types/zero.ts';
-import { LOCAL_ROLE_MODEL, localRoleLabel, matchesLocalRoleTake, readLocalCast, type LocalVoice } from '../src/zero/memory/localCast.ts';
+import { LOCAL_ROLE_MODEL, localRoleLabel, matchesLocalRoleTake, readLocalCast, type LocalVoice, type LocalRoleVoice } from '../src/zero/memory/localCast.ts';
+import { piperTakeFromUrl } from '../src/zero/studio/piperTake.mjs';
 import { resolveLinkedRoleTake } from '../src/zero/memory/roleTakeIdentity.ts';
 import { productionProjectIdentity, samePreparedScene } from '../src/zero/compiler/persistedSceneContract.ts';
 import { castAudioDigest } from './castTimeline.mjs';
@@ -10,6 +11,7 @@ type LocalCastServices = {
   synthesize: (text: string, voice: LocalVoice, turn: FilmSpeechTurn, signal?: AbortSignal) => Promise<string>;
   validate: (url: string, signal?: AbortSignal) => Promise<boolean>;
   save: (take: LocalTake, signal?: AbortSignal) => Promise<{asset: ProjectAsset; project: StudioProject}>;
+  recordPiper?: (sceneId:string,turnIndex:number,expectedVersion:number,signal?:AbortSignal) => Promise<{asset:ProjectAsset;project:StudioProject}>;
 };
 
 /** Resolve and validate the entire saved cast before opening a local worker.
@@ -18,17 +20,18 @@ export async function prepareLocalCast(project: StudioProject, io: LocalCastServ
   const input = project.directorInput;
   if (!project.ownerId || project.directorMode !== 'storyboard' || project.directorVoice !== 'local' ||
       project.directorLocalRoleFallback || !input?.offlineOnly || !input.roleDialogue || input.generateImages ||
-      input.sendAudioReferences || input.sendClipReferences) throw Error('Lokaler Rollenvertrag ist nicht bestätigt.');
+      input.sendAudioReferences || input.sendClipReferences || input.allowOwnServerCpuMp4) throw Error('Lokaler Rollenvertrag ist nicht bestätigt.');
   const cast = new Map(readLocalCast(input.localCast).map(item => [item.speakerId, item.voice]));
   const brief = productionProjectIdentity(project);
   const known = new Map<string, ProjectAsset>();
-  const missing = new Map<string, { turn: FilmSpeechTurn; voice: LocalVoice }>();
+  const missing = new Map<string, { turn: FilmSpeechTurn; voice: LocalRoleVoice; sceneId:string; turnIndex:number }>();
   const verified = new Set<string>();
-  const keyOf = (turn: FilmSpeechTurn, voice: LocalVoice) => JSON.stringify([localRoleLabel(turn, voice), turn.text]);
-  const checkTake = async (take: ProjectAsset, turn: FilmSpeechTurn, voice: LocalVoice) => {
+  const keyOf = (turn: FilmSpeechTurn, voice: LocalRoleVoice) => JSON.stringify([localRoleLabel(turn, voice), turn.text]);
+  const checkTake = async (take: ProjectAsset, turn: FilmSpeechTurn, voice: LocalRoleVoice) => {
     if (!matchesLocalRoleTake(take, turn, voice)) throw Error('Archivaufnahme passt nicht zur lokalen Rolle.');
     if (verified.has(take.url)) return;
     if (await castAudioDigest(take.url) !== take.audioDigest) throw Error('Prüfsumme der archivierten Rollenaufnahme stimmt nicht.');
+    if (voice==='thorsten' && !piperTakeFromUrl(take.url)) throw Error('Die Lautzeiten der Aufnahme fehlen oder sind beschädigt.');
     signal?.throwIfAborted();
     if (!await io.validate(take.url, signal)) throw Error('Archivierte Rollenaufnahme ist stumm oder beschädigt.');
     signal?.throwIfAborted();
@@ -37,7 +40,7 @@ export async function prepareLocalCast(project: StudioProject, io: LocalCastServ
   signal?.throwIfAborted();
   for (const scene of project.scenes) {
     if (sceneSpeechText(scene) && !scene.speechTurns?.length) throw Error('Sprecherzuordnung fehlt. Keine Ein-Stimmen-Ersetzung.');
-    for (const turn of scene.speechTurns ?? []) {
+    for (const [turnIndex,turn] of (scene.speechTurns ?? []).entries()) {
       const voice = cast.get(turn.speakerId);
       if (!voice || turn.geminiVoice) throw Error('Unbekannte oder fremde Rollenstimme.');
       const key = keyOf(turn, voice);
@@ -45,7 +48,7 @@ export async function prepareLocalCast(project: StudioProject, io: LocalCastServ
       if (new Set(candidates.map(a => a.url)).size > 1) throw Error('Mehrdeutige lokale Rollenaufnahme.');
       const audioAssetId = turn.audioAssetId ?? candidates[0]?.id;
       if (!audioAssetId) {
-        missing.set(key, { turn, voice });
+        if (!missing.has(key)) missing.set(key, { turn, voice, sceneId:scene.id, turnIndex });
         continue;
       }
       const take = resolveLinkedRoleTake(project.assets, { ...turn, audioAssetId });
@@ -55,18 +58,25 @@ export async function prepareLocalCast(project: StudioProject, io: LocalCastServ
     }
   }
   if (project.assets.length + missing.size > 200) throw Error('Für die fehlenden Rollenaufnahmen reicht das Projekt-Assetlimit nicht aus.');
+  if (!io.recordPiper && [...missing.values()].some(t=>t.voice==='thorsten')) throw Error('Die bestätigte Thorsten-Stimme fehlt. Keine Ersatzstimme verwendet.');
   let latest = project;
-  for (const [key, {turn,voice}] of missing) {
+  for (const [key, {turn,voice,sceneId,turnIndex}] of missing) {
     signal?.throwIfAborted();
     if (known.has(key)) continue;
-    const url = await io.synthesize(spokenGermanText(turn.text), voice, turn, signal);
-    signal?.throwIfAborted();
-    if (!url.startsWith('data:audio/wav;base64,') || url.length > 3 * 1024 * 1024 ||
-        !await io.validate(url,signal)) throw Error('Ungültige lokale Rollenaufnahme.');
-    signal?.throwIfAborted();
-    const saved = await io.save({type:'audio', title:'eSpeak ' + voice + ' · ' + turn.text.slice(0,60),
-      modelId: LOCAL_ROLE_MODEL, url, voiceLabel: localRoleLabel(turn, voice), sourceText: turn.text,
-      expectedVersion: project.version}, signal);
+    let url:string, saved:Awaited<ReturnType<LocalCastServices['save']>>;
+    if (voice==='thorsten') {
+      saved=await io.recordPiper!(sceneId,turnIndex,project.version,signal);
+      url=saved.asset.url;
+    } else {
+      url = await io.synthesize(spokenGermanText(turn.text), voice, turn, signal);
+      signal?.throwIfAborted();
+      if (!url.startsWith('data:audio/wav;base64,') || url.length > 3 * 1024 * 1024 ||
+          !await io.validate(url,signal)) throw Error('Ungültige lokale Rollenaufnahme.');
+      signal?.throwIfAborted();
+      saved = await io.save({type:'audio', title:'eSpeak ' + voice + ' · ' + turn.text.slice(0,60),
+        modelId: LOCAL_ROLE_MODEL, url, voiceLabel: localRoleLabel(turn, voice), sourceText: turn.text,
+        expectedVersion: project.version}, signal);
+    }
     signal?.throwIfAborted();
     latest = saved.project;
     if (latest.id !== project.id || latest.ownerId !== project.ownerId || latest.version !== project.version ||

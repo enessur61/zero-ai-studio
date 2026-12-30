@@ -8,7 +8,8 @@ export function fitVoiceAudioBuffer(
   timing: FittedVoiceTiming,
   signal?: AbortSignal,
   verifiedCast?: CastTimeline,
-): { buffer: AudioBuffer; timing: FittedVoiceTiming; castClock?: CastPlaybackClock } {
+  sourceMouth?: Uint8Array,
+): { buffer: AudioBuffer; timing: FittedVoiceTiming; castClock?: CastPlaybackClock; mouthClock?: Uint8Array } {
   signal?.throwIfAborted();
   if (timing.playbackRate <= 1) return { buffer, timing };
   const { sampleRate, numberOfChannels } = buffer;
@@ -50,12 +51,24 @@ export function fitVoiceAudioBuffer(
   const stride = (end - start) / outputLength;
   const tracker = verifiedCast && numberOfChannels === 1
     ? createCastFitTracker(verifiedCast, sampleRate, buffer.length, outputLength) : undefined;
+  const mouthClock = tracker && sourceMouth instanceof Uint8Array && sourceMouth.length === buffer.length
+    ? new Uint8Array(outputLength) : undefined;
+  function recordSelection(offset: number, source: number, length: number, overlap: number) {
+    tracker?.write(offset,source,length,overlap);
+    if (!mouthClock || !sourceMouth) return;
+    // Transport the exact same source blocks as the sound. A crossfade
+    // between different phones/turns must not invent a single precise cue.
+    for (let i=0; i<overlap; i++) {
+      if (mouthClock[offset+i] !== sourceMouth[source+i]) mouthClock[offset+i]=0;
+    }
+    mouthClock.set(sourceMouth.subarray(source+overlap,source+length),offset+overlap);
+  }
 
   for (let channel = 0; channel < numberOfChannels; channel++) {
     outputChannels[channel].set(inputChannels[channel].subarray(start, start + window));
   }
 
-  tracker?.write(0, start, window, 0);
+  recordSelection(0, start, window, 0);
 
   for (let offset = hop; offset < outputLength; offset += hop) {
     signal?.throwIfAborted();
@@ -111,7 +124,7 @@ export function fitVoiceAudioBuffer(
       }
       destination.set(input.subarray(selected + overlap, selected + length), offset + overlap);
     }
-    tracker?.write(offset, selected, length, Math.min(hop, length));
+    recordSelection(offset, selected, length, Math.min(hop, length));
     if (offset + length === outputLength) break;
   }
 
@@ -120,6 +133,7 @@ export function fitVoiceAudioBuffer(
   return {
     buffer: output,
     ...(castClock ? { castClock } : {}),
+    ...(castClock && mouthClock ? { mouthClock } : {}),
     timing: { ...timing, playbackRate: 1, sourceOffsetSec: 0, durationSec: output.duration, sourceDurationSec: output.duration },
   };
 }

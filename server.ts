@@ -4,6 +4,8 @@ import { currentPlanTarget } from './src/zero/memory/seriesPlan.ts';
 import { inspectSeriesEpisodeNumber } from './src/zero/memory/seriesEpisode.ts';
 import { admitLocalRecording, findSeriesRecording, validateLocalCastScenes } from './server/localCastArchive.ts';
 import { isLocalRoleTake, planLocalCast } from './src/zero/memory/localCast.ts';
+import { registerStudioPiper, planPiperTake, recordPiperRole, selectedPiperSpeaker, studioPiperReady, StudioVoiceError } from './server/studioPiper.ts';
+import { PIPER_ROLE_MODEL } from './src/zero/studio/piperTake.mjs';
 import { nextProjectUpdatedAt } from './lib/projectRevision.ts';
 import { assertRestrictedDatabaseRuntime, usesRestrictedDatabaseRuntime } from './server/restrictedDatabaseRuntime.ts';
 import { readConfirmedPostgresRuntimeIdentity } from './server/postgresRuntimeIdentity.ts';
@@ -2995,6 +2997,10 @@ app.post('/api/film/direct', asyncRoute(async (req, res) => {
     const fullClipMode = req.body?.fullClipMode === true;
     const directorVoice = req.body?.directorVoice;
     const localRoles = req.body?.localCast === true;
+    const piperRole = req.body?.studioPiperRole;
+    if (piperRole!==undefined && (!localRoles || !embeddedTest || !studioPiperReady())) {
+      return res.status(400).json({error:'Die private Thorsten-Rolle ist in diesem Modus nicht verfügbar.'});
+    }
     const roleDialogue = localRoles || req.body?.roleDialogue === true || directorVoice === 'gemini' || directorVoice === 'qwen';
     if (directorVoice !== undefined && !['device', 'local', 'piper', 'gemini', 'qwen', 'none'].includes(directorVoice)) {
       return res.status(400).json({ error: 'Unbekannte Sprecher-Einstellung.' });
@@ -3170,7 +3176,10 @@ Die ${batch.count} durationSec-Werte dieses Abschnitts müssen exakt ${batch.dur
         ? readSpeechTurns([{ speakerId: 'narrator', text: s.narrationText }]) : undefined;
       return unassigned ?? narrationOnly;
     });
-    const localCast = localRoles ? planLocalCast(directorSpeech.flatMap(turns => (turns ?? []).map(turn => turn.speakerId)), cast, seriesHistory) : undefined;
+    const roleIds = directorSpeech.flatMap(turns => (turns ?? []).map(turn => turn.speakerId));
+    const piperSpeaker = piperRole===undefined ? undefined :
+      selectedPiperSpeaker(piperRole,cast,directorSpeech.flatMap(turns=>turns??[]));
+    const localCast = localRoles ? planLocalCast(roleIds, cast, seriesHistory, piperSpeaker) : undefined;
     if (localCast && normalizedDirectorScenes.some((s, i) => !directorSpeech[i] && (s.dialogueText?.trim() || s.narrationText.trim()))) {
       return res.status(400).json({error: 'Unvollständige Sprecherzuordnung im lokalen Drehbuch.'});
     }
@@ -3982,10 +3991,30 @@ app.put(
 );
 
 app.post('/api/projects/:id/assets', asyncRoute(async (req, res) => {
-  const db = await loadDb();
+  let db = await loadDb();
   const principal = getZeroPrincipal(res.locals);
-  const project = principal && resolveOwnedProject(db.projects, principal, req.params.id);
+  let project = principal && resolveOwnedProject(db.projects, principal, req.params.id);
   if (!project) return res.status(404).json({ error: 'Projekt nicht gefunden.' });
+
+  let generatedHere=false;
+  if (req.body?.studioVoice!==undefined) {
+    if (!embeddedTest || !principal || !studioPiperReady()) return res.status(403).json({error:'Keine lokale Thorsten-Freigabe.'});
+    try {
+      const first=planPiperTake(project,principal.id,req.body);
+      if (first.existing) return res.json({asset:first.existing,project});
+      const wav=await recordPiperRole(first.turn);
+      db=await loadDb();
+      project=resolveOwnedProject(db.projects,principal,req.params.id);
+      if (!project) return res.status(404).json({error:'Projekt nicht gefunden.'});
+      const current=planPiperTake(project,principal.id,req.body);
+      if (current.stamp!==first.stamp) return res.status(409).json({error:'Das Projekt wurde während der Aufnahme geändert. Bitte neu öffnen.'});
+      req.body={...current.fields,url:wav};
+      generatedHere=true;
+    } catch (error) {
+      if (error instanceof StudioVoiceError) return res.status(error.status).json({error:error.message});
+      return res.status(409).json({error:'Die gespeicherte Rolle konnte nicht bestätigt werden.'});
+    }
+  }
 
   project.scenes = sanitizeProjectScenes(project.scenes);
   project.assets = sanitizeProjectAssets(project.assets);
@@ -4054,6 +4083,9 @@ app.post('/api/projects/:id/assets', asyncRoute(async (req, res) => {
     if (admitted.existing) return res.json({asset:admitted.asset,project});
     asset.audioDigest = admitted.asset.audioDigest;
   } else if (isLocalRoleTake(asset)) {
+    if (!generatedHere && (asset.modelId===PIPER_ROLE_MODEL || asset.voiceLabel?.startsWith('Piper1:'))) {
+      return res.status(400).json({error:'Thorsten-Rollen werden nur am gespeicherten Drehbuch aufgenommen.'});
+    }
     if (req.body?.directorRole !== undefined) return res.status(409).json({error: 'Lokale Rollenaufnahme darf keinen Qwen-Auftrag bestaetigen.'});
     const principal = getZeroPrincipal(res.locals);
     if (!principal || project.ownerId !== principal.id) return res.status(404).json({error: 'Projekt nicht gefunden.'});
@@ -4910,6 +4942,7 @@ async function startServer() {
 }
 
 export const localTestHandler = embeddedTest ? app : undefined;
+export const localTestVoice = embeddedTest ? registerStudioPiper : undefined;
 if (!embeddedTest) void startServer().catch((error) => {
   console.error('[ZERO STARTUP] Server initialization failed:', error);
   process.exitCode = 1;

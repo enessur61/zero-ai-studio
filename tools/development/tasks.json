@@ -328,7 +328,9 @@
         "src/zero/studio/speechSpectrum.ts",
         "src/zero/studio/speechWeights.ts",
         "tests/speechSpectrum.test.ts",
-        "docs/development/zero-speech-rig.md"
+        "docs/development/zero-speech-rig.md",
+        "src/zero/studio/speechClock.ts",
+        "tests/speechClock.test.ts"
       ],
       "tests": [
         "tests/cpuMp4Selection.test.ts",
@@ -409,7 +411,8 @@
         "tests/v21MediaFusion.test.ts",
         "tests/v21CreativeKeyframes.test.ts",
         "tests/productionMedia.test.ts",
-        "tests/speechSpectrum.test.ts"
+        "tests/speechSpectrum.test.ts",
+        "tests/speechClock.test.ts"
       ]
     },
     {
@@ -792,7 +795,14 @@
         "lib/localCastProduction.ts",
         "server/localCastArchive.ts",
         "tests/localCastProduction.test.ts",
-        "tests/localNarration.test.ts"
+        "tests/localNarration.test.ts",
+        "src/zero/studio/piperPronunciation.mjs",
+        "src/zero/studio/piperPronunciation.d.mts",
+        "src/zero/studio/piperTake.mjs",
+        "src/zero/studio/piperTake.d.mts",
+        "server/studioPiperWorker.mjs",
+        "server/studioPiper.ts",
+        "tests/studioPiper.test.ts"
       ],
       "tests": [
         "tests/filmVoicePreparation.test.ts",
@@ -845,7 +855,8 @@
         "tests/qwenRoleRecovery.test.ts",
         "tests/zeroGpuVoice.test.ts",
         "tests/localCastProduction.test.ts",
-        "tests/localNarration.test.ts"
+        "tests/localNarration.test.ts",
+        "tests/studioPiper.test.ts"
       ]
     },
     {

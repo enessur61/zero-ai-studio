@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { FilmScene, FilmSpeechTurn, ProjectAsset, StudioProject } from '../src/types/zero.ts';
-import { isLocalRoleTake, matchesLocalRoleTake, readLocalCast, localRoleLabel, type LocalVoice } from '../src/zero/memory/localCast.ts';
+import { isLocalRoleTake, matchesLocalRoleTake, readLocalCast, localRoleLabel, type LocalRoleVoice } from '../src/zero/memory/localCast.ts';
+import { PIPER_ROLE_MODEL, readPiperTake } from '../src/zero/studio/piperTake.mjs';
 import { resolveLinkedRoleTake } from '../src/zero/memory/roleTakeIdentity.ts';
 import { parseBase64DataUrl } from './mediaUtils.ts';
 import { isNarrationWav } from '../lib/localNarration.ts';
@@ -8,11 +9,14 @@ import { CAST_VOICE_MODEL, castSpeechSignature, sceneSpeechText } from '../lib/s
 import { readCastTimeline } from '../lib/castTimeline.mjs';
 
 const digest = (url: string) => createHash('sha256').update(url).digest('hex');
-function validWorkerWav(url: string) {
+function validWorkerWav(url: string, modelId?:string) {
   try {
     const audio = parseBase64DataUrl(url, ['audio/wav'], 2 * 1024 * 1024);
     if (!audio) return false;
     const bytes = Buffer.from(audio.data, 'base64');
+    if (modelId===PIPER_ROLE_MODEL) {
+      return Boolean(readPiperTake(bytes)) && isNarrationWav(new Uint8Array(bytes).buffer);
+    }
     // The pinned eSpeak worker emits canonical 16-bit mono PCM. A disguised,
     // oversized or ambiguous multi-data-chunk WAV is not a worker recording.
     return bytes.length >= 46 && bytes.toString('ascii', 12, 16) === 'fmt ' && bytes.readUInt32LE(16) === 16 &&
@@ -31,7 +35,7 @@ export function admitLocalRecording(project: StudioProject, upload: ProjectAsset
       input.sendClipReferences || input.allowOwnServerCpuMp4) {
     return { status: 409, error: 'Lokaler Rollenplan oder Projektversion stimmt nicht überein.' };
   }
-  if (!validWorkerWav(upload.url)) return { status: 400, error: 'Lokale Rollenaufnahme benötigt eine gültige Sprach-WAV.' };
+  if (!validWorkerWav(upload.url,upload.modelId)) return { status: 400, error: 'Lokale Rollenaufnahme benötigt eine gültige Sprach-WAV.' };
   const asset = { ...upload, audioDigest: digest(upload.url) };
   const voices = new Map(readLocalCast(input.localCast).map(item => [item.speakerId, item.voice]));
   const relevant = project.scenes.flatMap(s => s.speechTurns ?? []).filter(turn =>
@@ -50,7 +54,7 @@ export function admitLocalRecording(project: StudioProject, upload: ProjectAsset
 
 /** A matching archive entry must be intact. Never skip a corrupt match to
  * silently regenerate, or choose between distinct takes in different episodes. */
-export function findSeriesRecording(history: readonly StudioProject[], turn: FilmSpeechTurn, voice: LocalVoice) {
+export function findSeriesRecording(history: readonly StudioProject[], turn: FilmSpeechTurn, voice: LocalRoleVoice) {
   const label = localRoleLabel(turn,voice);
   let selected: ProjectAsset | undefined;
   for (const past of history) {
@@ -58,7 +62,7 @@ export function findSeriesRecording(history: readonly StudioProject[], turn: Fil
       if (asset.voiceLabel !== label || asset.sourceText !== turn.text) continue;
       const linked = resolveLinkedRoleTake(past.assets, {...turn, audioAssetId: asset.id});
       if (!linked || !matchesLocalRoleTake(linked, turn, voice) ||
-          linked.audioDigest !== digest(linked.url) || !validWorkerWav(linked.url) ||
+          linked.audioDigest !== digest(linked.url) || !validWorkerWav(linked.url,linked.modelId) ||
           (selected && linked.url !== selected.url)) throw Error('Widersprüchliche lokale Rollenaufnahme im Serienarchiv.');
       selected ??= linked;
     }
@@ -82,7 +86,7 @@ export function validateLocalCastScenes(project: StudioProject, scenes: readonly
       const asset = resolveLinkedRoleTake(project.assets,turn);
       if (!asset || !isLocalRoleTake(asset) || !matchesLocalRoleTake(asset,turn,voice)) throw Error('Rollenaufnahme passt nicht zur Besetzung.');
       if (!checked.has(asset.id)) {
-        if (asset.audioDigest !== digest(asset.url) || !validWorkerWav(asset.url)) throw Error('Beschädigte lokale Aufnahme.');
+        if (asset.audioDigest !== digest(asset.url) || !validWorkerWav(asset.url,asset.modelId)) throw Error('Beschädigte lokale Aufnahme.');
         checked.add(asset.id);
       }
     }

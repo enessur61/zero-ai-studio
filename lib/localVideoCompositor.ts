@@ -11,7 +11,8 @@ import { planSceneEdit } from './filmStyleIntent.ts';
 import { hasDataFrameEncoder, hasSpokenFrameEncoder } from '../src/zero/evolution/exportReadiness.ts';
 import { dialogueShots, dialogueShotAt, type DialogueShot } from '../src/zero/studio/dialogueCamera.ts';
 import { articulateMouth, speechCues, type MouthCue } from '../src/zero/studio/speechSpectrum.ts';
-import { matchesLocalRoleTake } from '../src/zero/memory/localCast.ts';
+import { LOCAL_ROLE_MODEL, matchesLocalRoleTake } from '../src/zero/memory/localCast.ts';
+import { bindSpeechClock } from '../src/zero/studio/speechClock.ts';
 import { resolveLinkedRoleTake } from '../src/zero/memory/roleTakeIdentity.ts';
 import { encodeGraphicFrames, isExactSilentDataFilm, isSpokenStoryboard, prepareSpokenFrames } from '../src/zero/studio/dataFilmFrames.ts';
 import { sceneSpeechText, castSpeechSignature, CAST_VOICE_MODEL } from './sceneSpeech.ts';
@@ -760,7 +761,12 @@ export async function renderTimelineVideo(
             }
             assertCompleteVoiceTiming(fit, options.requireSceneVoiceovers === true, sc.title);
             if (mixedActor && fit.playbackRate !== 1) throw new Error('LTX Audio: Filmton und Figurenreferenz benötigen denselben natürlichen Sprechertakt.');
-            const { buffer: fittedBuffer, timing: voiceTiming, castClock } = fitVoiceAudioBuffer(audioCtx, voiceBuf, fit, renderSignal, verifiedCast);
+            const localAssets = localCast && options.spokenStoryboard && !sc.videoUrl && !sc.imageUrl &&
+              !options.requireFullSceneClips && !options.requireSceneStills ? options.localRoleAssets : undefined;
+            const originalMouth = localAssets && verifiedCast && sc.speechTurns
+              ? await bindSpeechClock(verifiedCast,sc.speechTurns,localAssets,voiceBuf,renderSignal) : undefined;
+            const { buffer: fittedBuffer, timing: voiceTiming, castClock, mouthClock } =
+              fitVoiceAudioBuffer(audioCtx, voiceBuf, fit, renderSignal, verifiedCast, originalMouth);
             const quality = inspectVoiceBuffer(fittedBuffer);
             if (quality.nearFullScaleFraction > 0.005) mediaWarnings.push(`Sprecheraufnahme „${sc.title}“ enthält viele Spitzen nahe Vollaussteuerung. Bereits vorhandene Verzerrungen sind nicht automatisch reparierbar.`);
             const voiceSource = mixContext.createBufferSource();
@@ -824,14 +830,13 @@ export async function renderTimelineVideo(
                     shotsByScene.set(sceneIndex,dialogueShots(castTimeline,sc.characterIds??[],voiceTiming.durationSec,verifiedCast));
                   }
                   const visemes=sc.speechTurns?.map(turn=>compileDialogueVisemes(turn.text));
-                  const localAssets = options.spokenStoryboard && !sc.videoUrl && !sc.imageUrl &&
-                    !options.requireFullSceneClips && !options.requireSceneStills ? options.localRoleAssets : undefined;
                   const eligible = localAssets && sc.speechTurns?.map(turn => {
                     if (turn.speakerId === 'narrator' || !turn.audioAssetId) return false;
                     const take = resolveLinkedRoleTake(localAssets,turn);
-                    return Boolean(take && matchesLocalRoleTake(take,turn));
+                    return Boolean(take && take.modelId===LOCAL_ROLE_MODEL && matchesLocalRoleTake(take,turn));
                   });
-                  const cues = roleTrack && eligible ? speechCues(fittedBuffer,voiceTiming,fps,roleTrack,eligible) : undefined;
+                  const precise = fittedBuffer === voiceBuf ? originalMouth : mouthClock;
+                  const cues = roleTrack && eligible ? speechCues(fittedBuffer,voiceTiming,fps,roleTrack,eligible,precise) : undefined;
                   ensembleMouthByScene.set(sceneIndex,{timeline:castTimeline,timing:voiceTiming,ids:sc.characterIds,frames:roleFrames,
                     cues,
                     directions:sc.speechTurns?.map(turn=>turn.performance??actorDirectionForLine(sc,turn.text)),

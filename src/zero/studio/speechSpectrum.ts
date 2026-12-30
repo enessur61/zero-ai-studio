@@ -81,7 +81,7 @@ type Track = { frames: Float32Array; labels: Int16Array };
 type Voice = Pick<AudioBuffer,'sampleRate'|'numberOfChannels'|'length'|'getChannelData'>;
 
 export function speechCues(pcm: Voice, timing: Timing, fps: number, track: Track,
-                           allowed: readonly boolean[]): (MouthCue | undefined)[] | undefined {
+                           allowed: readonly boolean[], synthesis?: Uint8Array): (MouthCue | undefined)[] | undefined {
   const rate = pcm.sampleRate, count = track.frames.length;
   const offset = (timing.sourceOffsetSec ?? 0) * rate;
   if (!Number.isSafeInteger(rate) || rate < 16_000 || rate > 192_000 || pcm.numberOfChannels !== 1 ||
@@ -89,18 +89,26 @@ export function speechCues(pcm: Voice, timing: Timing, fps: number, track: Track
       !Number.isInteger(fps) || fps < 1 || fps > 60 || !Number.isFinite(offset) ||
       offset < 0 || Math.abs(offset - Math.round(offset)) > 1e-6 ||
       !count || count > 5401 || count !== track.labels.length || count !== Math.ceil(timing.durationSec * fps) ||
-      !allowed.length || allowed.length > 12 || !allowed.some(Boolean)) return;
+      !allowed.length || allowed.length > 12 || (!allowed.some(Boolean) && !synthesis)) return;
   const samples = pcm.getChannelData(0);
   if (!(samples instanceof Float32Array) || samples.length !== pcm.length) return;
-  const read = createSpectrumReader();
+  const read = allowed.some(Boolean) ? createSpectrumReader() : undefined;
   const result = Array<MouthCue | undefined>(count);
   const origin = Math.round(offset), step = rate * timing.playbackRate;
   for (let frame = 0; frame < count; frame++) {
     const turn = track.labels[frame];
-    if (turn < 0 || allowed[turn] !== true || !(track.frames[frame] > 0 && track.frames[frame] <= 1)) continue;
+    if (turn < 0 || turn >= allowed.length || !(track.frames[frame] > 0 && track.frames[frame] <= 1)) continue;
     const from = origin + Math.floor(frame * (step / fps));
     const to = Math.min(pcm.length, origin + Math.ceil(Math.min((frame + 1) / fps, timing.durationSec) * step));
-    const cue = read(samples, rate, from, to);
+    if (to <= from) continue;
+    if (!allowed[turn]) {
+      const point = Math.floor((from + to - 1)/2);
+      const marker = synthesis?.length===pcm.length ? synthesis[point] : 0;
+      const code = (marker & 15)-1;
+      if ((marker>>4)===turn+1 && code>=0 && code<=8) result[frame]={code,confidence:1,source:'synthesis'};
+      continue;
+    }
+    const cue = read?.(samples, rate, from, to);
     // Softmax is a blending heuristic, not a calibrated probability of correct speech.
     if (cue && cue.confidence >= .70) result[frame] = cue;
   }
