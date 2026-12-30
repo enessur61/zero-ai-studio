@@ -47,7 +47,7 @@ export async function planCelArchive(sheet:Sheet,signal:AbortSignal):Promise<Cel
   signal.throwIfAborted();
   return {id,meta,parts};
 }
-function base64(bytes:Uint8Array){
+export function encodeCelBytes(bytes:Uint8Array){
   let encoded='';
   // Blocks are multiples of three. Only the final block has padding.
   for(let i=0;i<bytes.length;i+=12288)encoded+=btoa(String.fromCharCode(...bytes.subarray(i,i+12288)));
@@ -61,7 +61,7 @@ export async function celArchivePart(archive:CelArchive,index:number,signal:Abor
     const bytes=await awaitVideoRead(()=>entry.file.arrayBuffer(),signal);
     if(await sha256Blob(new Blob([bytes]))!==entry.digest)throw Error(invalid);
     signal.throwIfAborted();
-    entries.push({...description(entry),data:base64(new Uint8Array(bytes))});
+    entries.push({...description(entry),data:encodeCelBytes(new Uint8Array(bytes))});
   }
   const blob=new Blob([JSON.stringify({version,id,index,count:parts.length,meta,entries})],{type:'application/json'});
   if(blob.size>=limit)throw Error('Diese Projektdatei erreicht 20 MB.');

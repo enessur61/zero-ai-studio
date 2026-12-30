@@ -4,6 +4,7 @@ import { shareOrDownloadVideo, triggerBrowserDownload } from '../../../lib/video
 import { checkLayers, distributeExposures, exposurePlan, fps, frameLimit, openDrawing, paintLayer, type Sheet } from '../studio/celAnimation.ts';
 import { makeCelMovie } from '../studio/celMovie.ts';
 import { celArchivePart,planCelArchive,readCelArchive,type CelArchive } from '../studio/celProject.ts';
+import { CelCutPanel } from './CelCutPanel.tsx';
 
 type Movie=Awaited<ReturnType<typeof makeCelMovie>>;
 const control='min-h-11 rounded-lg border border-white/15 bg-white/[.04] px-2 py-2 text-xs font-medium text-slate-100 disabled:opacity-40';
@@ -20,7 +21,7 @@ function FileChoice({text,disabled,multiple,onFiles}:{text:string;disabled:boole
   </label>;
 }
 
-function Result({result}:{result:Movie}){
+function Result({result,cut=false}:{result:Movie&{audio?:boolean};cut?:boolean}){
   const [url,setUrl]=useState('');
   const [feedback,setFeedback]=useState('');
   const [sharing,setSharing]=useState(false);
@@ -32,7 +33,7 @@ function Result({result}:{result:Movie}){
     if(sharing)return;
     try{
       setSharing(true);
-      const status=await shareOrDownloadVideo({blob:result.movie,fileName:'ZERO-Zeichenfolge.mp4',mimeType:'video/mp4',
+      const status=await shareOrDownloadVideo({blob:result.movie,fileName:cut?'ZERO-Folge.mp4':'ZERO-Zeichenfolge.mp4',mimeType:'video/mp4',
         videoDecodeVerified:true,containerVerified:true,skipNativeShare:onlyDownload});
       setFeedback(status==='shared'?'An das Teilen-Menü übergeben.':status==='share-unavailable'?'Bitte „MP4 laden“ verwenden.':
         status==='opened'?'Im neuen Tab geöffnet.':'Der Download wurde angefordert.');
@@ -40,8 +41,8 @@ function Result({result}:{result:Movie}){
     finally{setSharing(false);}
   }
   return <div className="space-y-3">
-    {url&&<video controls playsInline muted src={url} className="max-h-80 w-full rounded-lg bg-black" aria-label="Fertige Zeichenfolge"/>}
-    <p className="text-xs leading-5 text-emerald-100">{result.count} Einzelbilder gelesen · {result.width} × {result.height} · {number(result.movie.size/1e6)} MB · ohne Ton</p>
+    {url&&<video controls playsInline muted={!result.audio} src={url} className="max-h-80 w-full rounded-lg bg-black" aria-label={cut?'Fertige Folge':'Fertige Zeichenfolge'}/>}
+    <p className="text-xs leading-5 text-emerald-100">{result.count} Einzelbilder gelesen · {result.width} × {result.height} · {number(result.movie.size/1e6)} MB · {result.audio?'AAC-Stereoton':'ohne Ton'}</p>
     <div className="grid grid-cols-2 gap-2">
       <button type="button" className={primary} onClick={()=>void save(false)} disabled={sharing}>Teilen</button>
       <button type="button" className={control} onClick={()=>void save(true)} disabled={sharing}>MP4 laden</button>
@@ -91,6 +92,7 @@ export function CelAnimationPanel({disabled}:{disabled:boolean}){
   const [issue,setIssue]=useState('');
   const [activity,setActivity]=useState<{value:number;label:string}>();
   const [movie,setMovie]=useState<Movie>();
+  const [cutBusy,setCutBusy]=useState(false);
   const [backup,setBackup]=useState<{archive:CelArchive;index:number;file:Awaited<ReturnType<typeof celArchivePart>>}>();
   const [notice,setNotice]=useState('');
   const [clear,setClear]=useState(false);
@@ -99,7 +101,7 @@ export function CelAnimationPanel({disabled}:{disabled:boolean}){
   const n=drawings.length,current=drawings[index];
   const frames=drawings.reduce((total,d)=>total+d.frames,0);
   const span=frames*repetitions;
-  const locked=Boolean(activity)||disabled;
+  const locked=Boolean(activity)||disabled||cutBusy;
   const lo=drawings.slice(0,index).reduce((total,d)=>total+d.frames,0);
   const maxLoops=frames?Math.floor(frameLimit/frames):1;
   useEffect(()=>()=>{active.current?.abort();active.current=null;},[]);
@@ -189,7 +191,8 @@ export function CelAnimationPanel({disabled}:{disabled:boolean}){
     }catch(e){if(!token.signal.aborted)setIssue(describe(e));}
     finally{if(active.current===token){active.current=null;setActivity(undefined);}}
   }
-  return <details className="min-w-0 rounded-2xl border border-white/10 bg-[#151925] px-4 text-sm text-slate-200 [overflow-wrap:anywhere]">
+  return <>
+  <details className="min-w-0 rounded-2xl border border-white/10 bg-[#151925] px-4 text-sm text-slate-200 [overflow-wrap:anywhere]">
     <summary className="flex min-h-16 cursor-pointer items-center gap-3 py-3">
       <Layers3 size={22} className="shrink-0 text-[#ffc2a6]" aria-hidden="true"/>
       <span className="grow">
@@ -289,5 +292,8 @@ export function CelAnimationPanel({disabled}:{disabled:boolean}){
       </button>}
       {clear&&<button type="button" className={control+' ml-2'} disabled={locked} onClick={()=>setClear(false)}>Behalten</button>}
     </div>
-  </details>;
+  </details>
+  <CelCutPanel disabled={disabled||Boolean(activity)} onBusy={setCutBusy} latest={movie?.movie}
+    showResult={result=><Result result={result} cut/>}/>
+  </>;
 }

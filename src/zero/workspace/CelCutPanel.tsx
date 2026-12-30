@@ -1,0 +1,231 @@
+import {useEffect,useRef,useState,type ReactNode} from 'react';
+import {Clapperboard} from 'lucide-react';
+import {MAX_VIDEO_SCENES} from '../../../server/filmLimits.ts';
+import {MAX_SPOKEN_FRAME_SECONDS} from '../evolution/exportReadiness.ts';
+import {cutLimit,cutList,inspectCutClip,makeCelCut,type CutClip} from '../studio/celCut.ts';
+import {fps} from '../studio/celAnimation.ts';
+import {cutFilePart,planCutFiles,readCutFiles,type CutFiles} from '../studio/celCutProject.ts';
+import {triggerBrowserDownload} from '../../../lib/videoExport.ts';
+
+type Movie=Awaited<ReturnType<typeof makeCelCut>>;
+type Voice={file:File;start:CutClip};
+type Props={disabled:boolean;latest?:Blob;onBusy:(busy:boolean)=>void;showResult:(movie:Movie)=>ReactNode};
+const control='min-h-11 rounded-lg border border-white/15 bg-white/[.04] px-2 py-2 text-xs font-medium text-slate-100 disabled:opacity-40';
+const primary='min-h-12 w-full rounded-lg bg-[#ffc2a6] px-3 py-2 text-sm font-semibold text-[#241627] disabled:opacity-40';
+const dropdown='mt-1 min-h-11 w-full min-w-0 max-w-full truncate rounded-lg bg-slate-800 px-2 text-base text-white';
+const number=(n:number)=>n.toLocaleString('de-DE',{maximumFractionDigits:3});
+const filenameOrder=new Intl.Collator('de',{numeric:true});
+const label=(i:number)=>String(i+1).padStart(2,'0');
+const message=(e:unknown)=>e instanceof Error?e.message:'Die Datei kann nicht verarbeitet werden.';
+
+function Pick({text,locked,voice,onFiles}:{text:string;locked:boolean;voice?:boolean;onFiles:(files:File[])=>void}){
+  return <label className={control+' relative flex items-center justify-center text-center focus-within:ring-2 focus-within:ring-white '+(locked?'opacity-40':'')}>
+    {text}
+    <input type="file" className="absolute inset-0 w-full cursor-pointer opacity-0" disabled={locked}
+      accept={voice?'audio/mp4,audio/x-m4a,audio/wav,audio/x-wav,.m4a,.wav':'video/mp4,.mp4'} multiple={!voice}
+      onChange={e=>{const files=Array.from(e.target.files??[]);e.target.value='';if(files.length)onFiles(files);}}/>
+  </label>;
+}
+
+function Preview({file,voice=false}:{file:File;voice?:boolean}){
+  const [url,setUrl]=useState('');
+  useEffect(()=>{
+    const next=URL.createObjectURL(file);
+    setUrl(next);
+    return ()=>URL.revokeObjectURL(next);
+  },[file]);
+  return !url?null:voice?<audio aria-label="Eigene Aufnahme" controls preload="metadata" className="max-w-full w-full" src={url}/>:
+    <video aria-label="Gewählte Einstellung" controls playsInline muted preload="metadata" className="max-h-60 w-full rounded-lg bg-black" src={url}/>;
+}
+
+export function CelCutPanel({disabled,latest,onBusy,showResult}:Props){
+  const [clips,setClips]=useState<CutClip[]>([]);
+  const [index,setIndex]=useState(0);
+  const [voice,setVoice]=useState<Voice>();
+  const [result,setResult]=useState<Movie>();
+  const [backup,setBackup]=useState<{plan:CutFiles;part:Awaited<ReturnType<typeof cutFilePart>>;i:number}>();
+  const [issue,setIssue]=useState('');
+  const [notice,setNotice]=useState('');
+  const [activity,setActivity]=useState<{value:number;label:string}>();
+  const active=useRef<AbortController|null>(null);
+  useEffect(()=>()=>{active.current?.abort();active.current=null;},[]);
+  const n=clips.length,current=clips[index];
+  const timing=n?cutList(clips):undefined;
+  const locked=Boolean(activity)||disabled;
+  const max=n>=MAX_VIDEO_SCENES;
+  function change(next:CutClip[],pos:number,take:Voice|undefined){
+    if(next.length)cutList(next);
+    if(take&&!next.includes(take.start))throw Error('Wähle für den Ton erst einen anderen Start oder entferne die Aufnahme.');
+    setClips(next);setIndex(pos);setVoice(take);setIssue('');setNotice('');setResult(undefined);setBackup(undefined);
+  }
+  function edit(action:number|'remove'|'copy'){
+    if(locked||!current)return;
+    const next=clips.slice();
+    try{
+      if(action==='remove'){
+        next.splice(index,1);
+        change(next,Math.max(0,Math.min(index,next.length-1)),voice);
+      }else if(action==='copy'){
+        next.splice(index+1,0,{...current});
+        change(next,index+1,voice);
+      }else if(next[index+action]){
+        [next[index],next[index+action]]=[next[index+action],current];
+        change(next,index+action,voice);
+      }
+    }catch(e){setIssue(message(e));}
+  }
+  async function run(work:(signal:AbortSignal,progress:(value:number,label:string)=>void)=>Promise<void>){
+    if(disabled||active.current)return;
+    const controller=new AbortController();
+    active.current=controller;onBusy(true);setIssue('');setNotice('');
+    setActivity({value:0,label:'Vorbereiten'});
+    try{
+      await work(controller.signal,(value,label)=>{
+        if(active.current===controller&&!controller.signal.aborted)setActivity({value,label});
+      });
+    }catch(e){
+      if(active.current===controller){
+        if(controller.signal.aborted)setNotice('Abgebrochen. Die Auswahl ist erhalten.');
+        else setIssue(message(e));
+      }
+    }finally{
+      if(active.current===controller){active.current=null;setActivity(undefined);onBusy(false);}
+    }
+  }
+  function add(files:File[]){
+    void run(async(signal,progress)=>{
+      if(files.length+n>MAX_VIDEO_SCENES)throw Error('Höchstens '+MAX_VIDEO_SCENES+' Einstellungen je Folge.');
+      if(files.reduce((sum,f)=>sum+f.size,timing?.bytes??0)>=cutLimit)throw Error('Bitte insgesamt weniger als 20 MB auswählen.');
+      const next=clips.slice();
+      for(const [i,file] of files.slice().sort((a,b)=>filenameOrder.compare(a.name,b.name)).entries()){
+        progress(Math.floor(100*i/files.length),'Clip '+(i+1)+' von '+files.length+' prüfen');
+        try{next.push(await inspectCutClip(file,signal));cutList(next);}
+        catch(e){throw Error(file.name+' · '+message(e));}
+      }
+      signal.throwIfAborted();
+      change(next,n,voice);
+      setNotice(files.length===1?'Eine Einstellung hinzugefügt.':files.length+' Einstellungen hinzugefügt.');
+    });
+  }
+  function record(file:File){
+    if(!current||locked)return;
+    if(file.size<44||file.size>=cutLimit){setIssue('Bitte eine Sprachaufnahme unter 20 MB wählen.');return;}
+    change(clips,index,{file,start:current});
+  }
+  function finish(){
+    void run(async(signal,progress)=>{
+      const take=voice?{file:voice.file,at:clips.indexOf(voice.start)}:undefined;
+      const ready=await makeCelCut(clips,take,signal,progress);
+      signal.throwIfAborted();
+      setResult(ready);
+    });
+  }
+  function prepare(i=0){
+    void run(async(signal,progress)=>{
+      progress(10,'Schnittliste sichern');
+      const take=voice?{file:voice.file,at:clips.indexOf(voice.start)}:undefined;
+      const plan=backup?.plan??await planCutFiles(clips,take,signal);
+      progress(60,'Paket '+(i+1)+' von '+plan.count+' vorbereiten');
+      const part=await cutFilePart(plan,i,signal);
+      signal.throwIfAborted();
+      setBackup({plan,part,i});
+    });
+  }
+  function restore(files:File[]){
+    if(n||!files.length)return;
+    void run(async(signal,progress)=>{
+      progress(10,'Projektteile und Ton prüfen');
+      const loaded=await readCutFiles(files,signal);
+      signal.throwIfAborted();
+      const take=loaded.voice;
+      change(loaded.clips,0,take?{file:take.file,start:loaded.clips[take.at]}:undefined);
+      setNotice('Schnittprojekt mit '+loaded.clips.length+' Einstellungen geöffnet.');
+    });
+  }
+  return <details className="min-w-0 rounded-2xl border border-white/10 bg-[#151925] px-4 text-sm text-slate-200 [overflow-wrap:anywhere]">
+    <summary className="flex min-h-16 cursor-pointer items-center gap-3 py-3">
+      <Clapperboard size={22} className="shrink-0 text-[#ffc2a6]" aria-hidden="true"/>
+      <span className="grow">
+        <strong className="block text-white">Einstellungen zur Folge verbinden</strong>
+        <span className="text-xs text-slate-400">Originalbilder · eigene Stimme · MP4</span>
+      </span>
+      <span aria-hidden="true" className="text-lg text-slate-400">⌄</span>
+    </summary>
+    <div className="space-y-3 border-t border-white/10 pb-4 pt-3">
+      <p className="text-xs leading-5 text-slate-300">Lade deine stummen ZERO-Zeichenfolgen in Dateinamen-Reihenfolge. Acht Clips zu je zehn Sekunden ergeben eine Folge von 80 Sekunden. Die Bilder werden ohne erneutes Kodieren verbunden.</p>
+      <p className="text-xs leading-5 text-slate-400">Bis zu {MAX_VIDEO_SCENES} H.264-Clips mit je höchstens 10 Sekunden, 24 Bildern/s und einheitlichem Format in 720p oder 1080p. Die MP4 muss unter 20 MB bleiben. Nur lokal. Sichere die Originale und den fertigen Film vor dem Neuladen.</p>
+      <Pick text={n?'Weitere Clips':'Clips wählen'} locked={locked||max} onFiles={add}/>
+      {!n&&<label className={control+' relative flex items-center justify-center focus-within:ring-2 focus-within:ring-white'}>
+        Schnittprojekt öffnen
+        <input type="file" accept=".json,application/json" multiple disabled={locked} className="absolute inset-0 w-full cursor-pointer opacity-0"
+          onChange={e=>{const files=Array.from(e.target.files??[]);e.target.value='';restore(files);}}/>
+      </label>}
+      {latest&&<button type="button" className={control+' w-full'} disabled={locked||max} onClick={()=>{
+        add([new File([latest],'Zeichenfolge-'+label(n)+'.mp4',{type:'video/mp4'})]);
+      }}>Letzte Zeichenfolge übernehmen</button>}
+      {timing&&current&&<>
+        <div className="rounded-lg bg-black/20 p-3">
+          <p className="font-semibold text-[#ffc2a6]">{n} {n===1?'Einstellung':'Einstellungen'} · {number(timing.seconds)} s · {timing.frames} Bilder</p>
+          <div className="my-2 flex h-2 gap-px overflow-hidden rounded-sm" aria-hidden="true">{clips.map((c,i)=>
+            <span key={i} style={{flex:c.frames}} className={i===index?'bg-[#ffc2a6]':'bg-slate-500'}/>)}</div>
+          <p className="text-xs text-slate-300">{timing.width} × {timing.height} · {number(timing.bytes/1e6)} MB vor dem Schnitt</p>
+        </div>
+        <label className="block text-xs text-slate-300">Einstellung auswählen
+          <select aria-label="Einstellung auswählen" className={dropdown} disabled={locked} value={index} onChange={e=>{setIndex(+e.target.value);setNotice('');setIssue('');}}>
+            {clips.map((c,i)=><option key={i} value={i}>{label(i)} · {c.file.name}</option>)}
+          </select>
+        </label>
+        <p className="text-xs leading-5 text-slate-300">Beginn bei {number(timing.starts[index]/fps)} s · {current.frames} Bilder · {number(current.frames/fps)} s</p>
+        {!activity&&<Preview file={current.file}/>}
+        <div className="grid grid-cols-2 gap-2">
+          <button type="button" disabled={locked||index===0} className={control} onClick={()=>edit(-1)}>Früher</button>
+          <button type="button" disabled={locked||index===n-1} className={control} onClick={()=>edit(1)}>Später</button>
+          <button type="button" disabled={locked||max} className={control} onClick={()=>edit('copy')}>Duplizieren</button>
+          <button type="button" disabled={locked} className={control} onClick={()=>edit('remove')}>Clip entfernen</button>
+        </div>
+        <div className="space-y-2 border-t border-white/10 pt-3">
+          <strong className="block text-white">Eigene Stimme hinzufügen</strong>
+          <p className="text-xs leading-5 text-slate-400">Optional eine WAV- oder M4A-Aufnahme unter 20 MB. Sie beginnt mit der gewählten Einstellung. Der Rest bleibt still. Mit Ton sind bis zu {MAX_SPOKEN_FRAME_SECONDS} Sekunden möglich.</p>
+          <Pick text={voice?'Aufnahme wechseln':'Sprachaufnahme wählen'} locked={locked||timing.seconds>MAX_SPOKEN_FRAME_SECONDS} voice onFiles={files=>record(files[0])}/>
+          {voice&&<>
+            <p className="text-xs">{voice.file.name}</p>
+            {!activity&&<Preview file={voice.file} voice/>}
+            <label className="block text-xs">Stimme einsetzen ab
+              <select aria-label="Stimme einsetzen ab" className={dropdown} value={clips.indexOf(voice.start)} disabled={locked}
+                onChange={e=>change(clips,index,{...voice,start:clips[+e.target.value]})}>
+                {clips.map((_,i)=><option value={i} key={i}>Einstellung {label(i)} · {number(timing.starts[i]/fps)} s</option>)}
+              </select>
+            </label>
+            <button type="button" disabled={locked} className={control+' w-full'} onClick={()=>change(clips,index,undefined)}>Aufnahme entfernen</button>
+          </>}
+        </div>
+        {!activity&&<button type="button" className={primary} disabled={locked||Boolean(voice&&timing.seconds>MAX_SPOKEN_FRAME_SECONDS)} onClick={finish}>{voice?'Folge mit Ton erstellen':'Stumme Folge erstellen'}</button>}
+        {voice&&timing.seconds>MAX_SPOKEN_FRAME_SECONDS&&<p role="alert">Bitte die Folge kürzen oder die Aufnahme entfernen.</p>}
+      </>}
+      {activity&&<div className="space-y-2">
+        <p role="status">{activity.label}</p>
+        <progress value={activity.value} max="100" className="w-full"/>
+        <button type="button" className={control+' w-full'} onClick={()=>active.current?.abort()}>Schnitt abbrechen</button>
+      </div>}
+      {issue&&<p role="alert" className="text-xs leading-5 text-amber-100">{issue}</p>}
+      {notice&&<p role="status" className="text-xs text-slate-300">{notice}</p>}
+      {result&&!activity&&<div className="space-y-2 border-t border-white/10 pt-3">
+        <p className="text-xs text-emerald-100">Alle H.264-Bilddaten stimmen mit den Originalen überein.</p>
+        {showResult(result)}
+        <p className="pt-2 text-xs leading-5 text-slate-300">Zum Weiterschneiden alle Teile in „Dateien“ sichern. Sie enthalten die Originalclips, die Reihenfolge und deine gewählte Tonaufnahme. Beim nächsten Öffnen unter „Schnittprojekt öffnen“ gemeinsam auswählen.</p>
+        {!backup?<button type="button" className={control+' w-full'} disabled={locked} onClick={()=>prepare()}>Schnittprojekt vorbereiten</button>:<>
+          <button type="button" className={control+' w-full'} disabled={locked} onClick={()=>{
+            try{
+              const status=triggerBrowserDownload(backup.part.blob,backup.part.name);
+              setIssue('');setNotice(status==='opened'?'Im neuen Tab geöffnet.':'Download von Teil '+(backup.i+1)+' angefordert.');
+            }catch{setIssue('Bitte den Download erneut versuchen.');}
+          }}>Schnittteil {backup.i+1} von {backup.plan.count} laden · {number(backup.part.blob.size/1e6)} MB</button>
+          {backup.plan.count>1&&<div className="grid grid-cols-2 gap-2">
+            <button type="button" className={control} disabled={locked||!backup.i} onClick={()=>prepare(backup.i-1)}>Voriger Schnittteil</button>
+            <button type="button" className={control} disabled={locked||backup.i+1>=backup.plan.count} onClick={()=>prepare(backup.i+1)}>Nächster Schnittteil</button>
+          </div>}
+        </>}
+      </div>}
+    </div>
+  </details>;
+}
