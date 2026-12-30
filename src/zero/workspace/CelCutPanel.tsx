@@ -1,5 +1,7 @@
 import {useEffect,useRef,useState,type ReactNode} from 'react';
 import {Clapperboard} from 'lucide-react';
+import {CelVideoPlayer} from './CelVideoPlayer.tsx';
+import {hasCraneSample,readCraneSample} from './craneSample.ts';
 import {MAX_VIDEO_SCENES} from '../../../server/filmLimits.ts';
 import {MAX_SPOKEN_FRAME_SECONDS} from '../evolution/exportReadiness.ts';
 import {cutLimit,cutList,inspectCutClip,makeCelCut,type CutClip} from '../studio/celCut.ts';
@@ -27,15 +29,14 @@ function Pick({text,locked,voice,onFiles}:{text:string;locked:boolean;voice?:boo
   </label>;
 }
 
-function Preview({file,voice=false}:{file:File;voice?:boolean}){
+function VoicePreview({file}:{file:File}){
   const [url,setUrl]=useState('');
   useEffect(()=>{
     const next=URL.createObjectURL(file);
     setUrl(next);
     return ()=>URL.revokeObjectURL(next);
   },[file]);
-  return !url?null:voice?<audio aria-label="Eigene Aufnahme" controls preload="metadata" className="max-w-full w-full" src={url}/>:
-    <video aria-label="Gewählte Einstellung" controls playsInline muted preload="metadata" className="max-h-60 w-full rounded-lg bg-black" src={url}/>;
+  return url?<audio aria-label="Eigene Aufnahme" controls preload="metadata" className="max-w-full w-full" src={url}/>:null;
 }
 
 export function CelCutPanel({disabled,latest,onBusy,showResult}:Props){
@@ -131,11 +132,13 @@ export function CelCutPanel({disabled,latest,onBusy,showResult}:Props){
       setBackup({plan,part,i});
     });
   }
-  function restore(files:File[]){
+  function restore(files:File[]|'cut'){
     if(n||!files.length)return;
     void run(async(signal,progress)=>{
+      if(files==='cut')progress(1,'Schnitt laden');
+      const parts=files==='cut'?[await readCraneSample('cut',signal)]:files;
       progress(10,'Projektteile und Ton prüfen');
-      const loaded=await readCutFiles(files,signal);
+      const loaded=await readCutFiles(parts,signal);
       signal.throwIfAborted();
       const take=loaded.voice;
       change(loaded.clips,0,take?{file:take.file,start:loaded.clips[take.at]}:undefined);
@@ -154,6 +157,9 @@ export function CelCutPanel({disabled,latest,onBusy,showResult}:Props){
     <div className="space-y-3 border-t border-white/10 pb-4 pt-3">
       <p className="text-xs leading-5 text-slate-300">Lade deine stummen ZERO-Zeichenfolgen in Dateinamen-Reihenfolge. Acht Clips zu je zehn Sekunden ergeben eine Folge von 80 Sekunden. Die Bilder werden ohne erneutes Kodieren verbunden.</p>
       <p className="text-xs leading-5 text-slate-400">Bis zu {MAX_VIDEO_SCENES} H.264-Clips mit je höchstens 10 Sekunden, 24 Bildern/s und einheitlichem Format in 720p oder 1080p. Die MP4 muss unter 20 MB bleiben. Nur lokal. Sichere die Originale und den fertigen Film vor dem Neuladen.</p>
+      {!n&&hasCraneSample()&&<button type="button" className={primary} disabled={locked} onClick={()=>restore('cut')}>
+        Papierkranich im Schnitt öffnen · 13,96 MB
+      </button>}
       <Pick text={n?'Weitere Clips':'Clips wählen'} locked={locked||max} onFiles={add}/>
       {!n&&<label className={control+' relative flex items-center justify-center focus-within:ring-2 focus-within:ring-white'}>
         Schnittprojekt öffnen
@@ -176,7 +182,7 @@ export function CelCutPanel({disabled,latest,onBusy,showResult}:Props){
           </select>
         </label>
         <p className="text-xs leading-5 text-slate-300">Beginn bei {number(timing.starts[index]/fps)} s · {current.frames} Bilder · {number(current.frames/fps)} s</p>
-        {!activity&&<Preview file={current.file}/>}
+        {!activity&&<CelVideoPlayer file={current.file} name="Gewählte Einstellung" muted compact/>}
         <div className="grid grid-cols-2 gap-2">
           <button type="button" disabled={locked||index===0} className={control} onClick={()=>edit(-1)}>Früher</button>
           <button type="button" disabled={locked||index===n-1} className={control} onClick={()=>edit(1)}>Später</button>
@@ -189,7 +195,7 @@ export function CelCutPanel({disabled,latest,onBusy,showResult}:Props){
           <Pick text={voice?'Aufnahme wechseln':'Sprachaufnahme wählen'} locked={locked||timing.seconds>MAX_SPOKEN_FRAME_SECONDS} voice onFiles={files=>record(files[0])}/>
           {voice&&<>
             <p className="text-xs">{voice.file.name}</p>
-            {!activity&&<Preview file={voice.file} voice/>}
+            {!activity&&<VoicePreview file={voice.file}/>}
             <label className="block text-xs">Stimme einsetzen ab
               <select aria-label="Stimme einsetzen ab" className={dropdown} value={clips.indexOf(voice.start)} disabled={locked}
                 onChange={e=>change(clips,index,{...voice,start:clips[+e.target.value]})}>

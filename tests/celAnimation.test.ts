@@ -5,6 +5,27 @@ import {drawingMatches} from '../src/zero/studio/celMovie.ts';
 import {writeGraphicFrames} from '../src/zero/studio/dataFilmFrames.ts';
 import {planCelArchive,celArchivePart,readCelArchive} from '../src/zero/studio/celProject.ts';
 
+test('reviewing the timing of a shot uses bounded thumbnails at normal, half and quarter speed',async()=>{
+  const {previewFrame,reviewSize,makePencilTest}=await import('../src/zero/studio/pencilTest.ts');
+  for(let n=2;n<=240;n++){
+    const {width:w,height:h}=reviewSize(n,true);
+    assert.equal(w*9,h*16);assert.ok(w<=640&&h<=360&&w*h*4*n<=20*1024*1024);
+    assert.deepEqual(reviewSize(n,false),{height:w,width:h});
+    for(const factor of [1,.5,.25])for(const i of [0,1,n-1]){
+      const clock=i*1000/(24*factor);
+      assert.equal(previewFrame(0,clock,factor,n),i);
+      assert.equal(previewFrame(0,clock+.1,factor,n),i);
+      if(i)assert.equal(previewFrame(0,clock-.1,factor,n),i-1);
+    }
+    assert.equal(previewFrame(n-1,3000,1,n),n-1);
+    assert.equal(previewFrame(1,0,1,n),1);
+  }
+  for(const n of [0,1,1.3,NaN,241])assert.throws(()=>reviewSize(n,true));
+  for(const x of [0,2,.1,NaN])assert.throws(()=>previewFrame(0,1000,x,24));
+  for(const n of [-1,24,1.2,NaN])assert.throws(()=>previewFrame(n,1000,1,24));
+  await assert.rejects(makePencilTest({drawings:[],wide:true,hd:true,repetitions:1},AbortSignal.abort(),assert.fail),{name:'AbortError'});
+});
+
 test('a traditional exposure sheet works on ones, twos, threes and longer holds with no rounded-away poses',()=>{
   const arc=exposurePlan([3,1,1,2,5],2);
   assert.deepEqual(arc.frames,[0,0,0,1,2,3,3,4,4,4,4,4,0,0,0,1,2,3,3,4,4,4,4,4]);

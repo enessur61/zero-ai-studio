@@ -1,4 +1,5 @@
-import { useId, useState } from 'react';
+import { useId, useRef, useState } from 'react';
+import { craneFolder,hasCraneSample } from './craneSample.ts';
 import { ArrowDown, ArrowLeft, ArrowRight, Download, MoveUpRight } from 'lucide-react';
 import { triggerBrowserDownload } from '../../../lib/videoExport.ts';
 import { directionDocument, filmStyleNames, planFilmDirection, type FilmDirectionPlan } from '../compiler/cinematicShots.ts';
@@ -79,17 +80,57 @@ function Harbor(){
   </svg>;
 }
 
+function CranePlayer(){
+  const url=craneFolder+'Der-letzte-Papierkranich.mp4';
+  const video=useRef<HTMLVideoElement>(null);
+  const target=useRef<number|null>(null);
+  const [issue,setIssue]=useState(false);
+  const [take,setTake]=useState(0);
+  function seek(){
+    const element=video.current;
+    if(element&&element.readyState>=1&&target.current!==null){
+      element.currentTime=target.current;
+      target.current=null;
+    }
+  }
+  function show(start:number){
+    const player=video.current;
+    if(!player)return;
+    target.current=start;
+    seek();
+    void player.play().catch(e=>{if(e?.name!=='AbortError'&&video.current===player)setIssue(true);});
+  }
+  return <>
+    <video ref={video} key={take} controls playsInline muted preload="none" className="aspect-video w-full bg-black object-contain"
+      poster={craneFolder+'Nao.jpg'} aria-label="Der letzte Papierkranich · Filmprobe ohne Ton"
+      src={url} onLoadedMetadata={seek} onError={()=>setIssue(true)} onPlaying={()=>setIssue(false)}/>
+    <div className="flex flex-wrap gap-2 px-4 pt-3">
+      {issue?<button type="button" className="min-h-11 w-full rounded-lg border border-white/25 text-sm text-amber-100"
+        onClick={()=>{target.current=null;setIssue(false);setTake(v=>v+1);}}>Filmprobe erneut laden</button>:
+        ([['Kranich',0],['Nao',4]] as const).map(([label,start])=>
+          <button type="button" key={label} onClick={()=>show(start)}
+            className="min-h-11 grow rounded-lg bg-white/[.07] px-3 text-xs font-medium text-slate-100">
+            {label} · ab {start} s
+          </button>)}
+      <a href={url} download="ZERO-Der-letzte-Papierkranich.mp4" className="inline-flex min-h-11 items-center gap-1 px-2 text-xs text-[#ffc2a6]">
+        <Download size={15}/> 10,47 MB
+      </a>
+    </div>
+  </>;
+}
+
 export function AnimeBrief({busy,confirm,onLoad,onWrite}:{busy:boolean;confirm:boolean;onLoad:()=>boolean;onWrite:()=>void}){
   const [ask,setAsk]=useState(false);
+  const sample=hasCraneSample();
   return <section aria-label="Anime-Regie" className="overflow-hidden rounded-2xl border border-white/10 bg-[#151827]">
-    <Harbor/>
+    {sample?<CranePlayer/>:<Harbor/>}
     <div className="p-4 sm:p-5">
       <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-semibold uppercase tracking-[.15em] text-[#ffb19a]">
-        <span>Japanischer Anime</span><span className="text-slate-400">Regieentwurf</span>
+        <span>Japanischer Anime</span><span className="text-slate-400">{sample?'Filmprobe · 10 s':'Regieentwurf'}</span>
       </div>
       <h2 className="mt-1 text-[23px] font-semibold leading-tight tracking-tight text-white">Der letzte Papierkranich</h2>
       <p className="mt-2 text-sm leading-5 text-slate-300">Nao entdeckt auf einem Papierflügel die Adresse eines Hauses, das gerade im Wasser versinkt.</p>
-      <p className="mt-2 text-xs text-slate-400">8 Einstellungen · 80 Sekunden · 16:9 · Dialog auf Deutsch</p>
+      <p className="mt-2 text-xs leading-5 text-slate-400">{sample&&<>Probe aus 112 eigens gestalteten Zeichnungen · Full HD · 24 Bilder/s · ohne Ton<br/>Regieplan · </>}8 Einstellungen · 80 Sekunden · 16:9 · Dialog auf Deutsch</p>
       {ask&&confirm?<div className="mt-4 rounded-xl bg-black/20 p-3 text-sm text-slate-100">
         <p>Aktuelle Eingabe durch den Anime-Entwurf ersetzen? Sichere deinen eigenen Text vorher unter „Meine Filmentwürfe“.</p>
         <div className="flex flex-wrap gap-3">
@@ -102,7 +143,7 @@ export function AnimeBrief({busy,confirm,onLoad,onWrite}:{busy:boolean;confirm:b
           <button type="button" className="inline-flex min-h-11 grow items-center justify-center gap-2 text-sm font-medium text-slate-100"
             disabled={busy} onClick={onWrite}>Eigene Idee schreiben <ArrowDown size={16}/></button>
         </div>}
-      <p className="mt-2 text-xs leading-5 text-slate-400">Die Grafik gehört zur Oberfläche. Hier kannst du die Szenen planen und speichern. Die private Vorschau hat keinen Zugang zur KI-Videoproduktion.</p>
+      <p className="mt-2 text-xs leading-5 text-slate-400">{sample?'Öffne unten „Eigene Zeichnungen animieren“ für die Einzelbilder oder „Einstellungen zur Folge verbinden“ für den Schnitt. Diese Probe wurde eigens illustriert. Die automatische KI-Videoproduktion ist hier aus.':'Die Grafik gehört zur Oberfläche. Hier kannst du die Szenen planen und speichern. Die private Vorschau hat keinen Zugang zur KI-Videoproduktion.'}</p>
     </div>
   </section>;
 }

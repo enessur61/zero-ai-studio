@@ -5,6 +5,9 @@ import { checkLayers, distributeExposures, exposurePlan, fps, frameLimit, openDr
 import { makeCelMovie } from '../studio/celMovie.ts';
 import { celArchivePart,planCelArchive,readCelArchive,type CelArchive } from '../studio/celProject.ts';
 import { CelCutPanel } from './CelCutPanel.tsx';
+import { CelVideoPlayer } from './CelVideoPlayer.tsx';
+import { PencilTest } from './PencilTest.tsx';
+import { craneFolder,hasCraneSample,readCraneSample } from './craneSample.ts';
 
 type Movie=Awaited<ReturnType<typeof makeCelMovie>>;
 const control='min-h-11 rounded-lg border border-white/15 bg-white/[.04] px-2 py-2 text-xs font-medium text-slate-100 disabled:opacity-40';
@@ -22,13 +25,8 @@ function FileChoice({text,disabled,multiple,onFiles}:{text:string;disabled:boole
 }
 
 function Result({result,cut=false}:{result:Movie&{audio?:boolean};cut?:boolean}){
-  const [url,setUrl]=useState('');
   const [feedback,setFeedback]=useState('');
   const [sharing,setSharing]=useState(false);
-  useEffect(()=>{
-    const next=URL.createObjectURL(result.movie);
-    setUrl(next);return ()=>URL.revokeObjectURL(next);
-  },[result.movie]);
   async function save(onlyDownload:boolean){
     if(sharing)return;
     try{
@@ -41,7 +39,7 @@ function Result({result,cut=false}:{result:Movie&{audio?:boolean};cut?:boolean})
     finally{setSharing(false);}
   }
   return <div className="space-y-3">
-    {url&&<video controls playsInline muted={!result.audio} src={url} className="max-h-80 w-full rounded-lg bg-black" aria-label={cut?'Fertige Folge':'Fertige Zeichenfolge'}/>}
+    <CelVideoPlayer file={result.movie} name={cut?'Fertige Folge':'Fertige Zeichenfolge'} muted={!result.audio}/>
     <p className="text-xs leading-5 text-emerald-100">{result.count} Einzelbilder gelesen · {result.width} × {result.height} · {number(result.movie.size/1e6)} MB · {result.audio?'AAC-Stereoton':'ohne Ton'}</p>
     <div className="grid grid-cols-2 gap-2">
       <button type="button" className={primary} onClick={()=>void save(false)} disabled={sharing}>Teilen</button>
@@ -141,16 +139,17 @@ export function CelAnimationPanel({disabled}:{disabled:boolean}){
     }catch(e){if(!token.signal.aborted)setIssue(describe(e));}
     finally{if(active.current===token)active.current=null;setActivity(undefined);}
   }
-  async function project(files?:File[],index=0){
-    if(active.current||disabled)return;
+  async function project(files?:File[]|'wing'|'look',index=0){
+    if(active.current||disabled||cutBusy)return;
     const token=new AbortController();
     active.current=token;
     setIssue('');setNotice('');
-    setActivity({label:files?'Projektteile prüfen':'Projektdatei vorbereiten',value:0});
+    setActivity({label:typeof files==='string'?'Zeichnungen laden':files?'Projektteile prüfen':'Projektdatei vorbereiten',value:0});
     try{
       if(files){
         if(n||background)throw Error('Bitte die aktuelle Auswahl zuerst sichern und leeren.');
-        const restored=await readCelArchive(files,token.signal);
+        const parts=typeof files==='string'?[await readCraneSample(files,token.signal)]:files;
+        const restored=await readCelArchive(parts,token.signal);
         const layers=[...restored.drawings.map(d=>d.file),...(restored.background?[restored.background]:[])];
         for(const [i,file] of layers.entries()){
           token.signal.throwIfAborted();
@@ -204,6 +203,20 @@ export function CelAnimationPanel({disabled}:{disabled:boolean}){
     <div className="space-y-3 border-t border-white/10 pb-4 pt-3">
       <p className="text-xs leading-5 text-slate-300">Wähle mindestens zwei eigene Zeichnungen. Sie erscheinen in der Reihenfolge ihrer Dateinamen. Du bestimmst, wie lange jede Pose zu sehen ist.</p>
       <p className="text-xs leading-5 text-slate-400">PNG oder JPEG bis 8 MiB je Bild. Die Auswahl bleibt nur auf diesem Gerät. Sichere das Zeichenprojekt vor dem Neuladen und die MP4 vor weiteren Änderungen.</p>
+      {hasCraneSample()&&!n&&!background&&<div className="space-y-2 pb-2">
+        <p className="text-sm font-semibold">Zeichnungen aus der Filmprobe öffnen</p>
+        <div className="grid grid-cols-2 gap-2">
+          {([['wing','Kranich','52 Zeichnungen','13,87 MB'],['look','Nao','60 Zeichnungen','16,28 MB']] as const).map(([key,title,amount,size])=>
+            <button type="button" className="min-w-0 overflow-hidden rounded-xl border border-white/15 bg-white/5 text-left disabled:opacity-40"
+              key={key} disabled={locked} onClick={()=>void project(key)} aria-label={title+' als Zeichenprojekt öffnen'}>
+              <img src={craneFolder+title+'.jpg'} alt="" loading="lazy" className="aspect-video w-full object-cover"/>
+              <span className="block p-2 text-xs">
+                <strong className="mb-1 block text-sm text-[#ffc2a6]">{title}</strong>
+                {amount}<br/>{size}
+              </span>
+            </button>)}
+        </div>
+      </div>}
       <div className="grid grid-cols-2 gap-2">
         <FileChoice text={n?'Weitere Zeichnungen':'Zeichnungen wählen'} multiple disabled={locked||span===frameLimit} onFiles={files=>void add(files)}/>
         <FileChoice text={background?'Hintergrund wechseln':'Hintergrund wählen'} multiple={false} disabled={locked} onFiles={files=>void add(files,true)}/>
@@ -218,6 +231,7 @@ export function CelAnimationPanel({disabled}:{disabled:boolean}){
         <button type="button" disabled={locked} className={control+' shrink-0'} aria-label="Hintergrund entfernen" onClick={()=>update({background:undefined})}><X size={15}/></button>
       </div>}
       {current&&<>
+        {n>=2&&!locked&&<PencilTest sheet={sheet} select={setIndex}/>}
         <DrawingView sheet={sheet} index={index} onion={onion}/>
         <div className="flex min-w-0 items-center justify-between gap-2">
           <button type="button" disabled={!index||locked} aria-label="Vorige Zeichnung" className={control+' grid size-11 shrink-0 place-items-center'} onClick={()=>setIndex(index-1)}><ArrowLeft size={17}/></button>
